@@ -109,3 +109,7 @@ WarpChainAbortLatencyTest failed once and passed on ctest retry in M547 - Pyro L
 ### 2026-12-14T12:00:00Z — info
 - refs: M845
 - Test failures in remote run 49257444584 (fast, lavapipe, milestone/m845-gpu-clone-and-smear-brushes 9dd570bbb7), all regressions from that branch's own changes and being fixed in M845 - GPU Clone And Smear Brushes: USDTexturePaintTest.DirectPenStrokeLaidBetweenPointsNeverRestarts (node stays baking while the pen is held; ctest timeout), USDTexturePaintTest.AMoveAfterTheLastPaintFinishedIsPaintedWithoutTheMainThread and .AnAbortEndsAnInStrokePaintWaitingForThePen (new tests of the in-stroke baker wait, c3e389136a); GUI m710_stale_cue_hud (3D view 132 px in a 200 px pane, cue not shown), m709_unthreaded_viewer_close (context loss sets no engines aside), scene_viewer_budget ("[out of view] Polygon Limit 5600, framed": a demoted unit nearer than a kept one; cause under investigation, may predate the branch).
+
+### 2026-12-14T12:30:00Z — change-request
+- refs: none
+- Test failure (flake, passed on ctest's rerun): `WarpChainAbortLatencyTest.RotoReturnsPromptlyAfterAnAbort` in remote run 49269360550 (fast, lavapipe, milestone/m845-gpu-clone-and-smear-brushes 64556ea9fa): `Tests/Native/WarpChainAbortLatency_Test.cpp:641` expected probe->units > 0, actual 0 — "Roto never reached RotoFeatherRows". The probe depends on the render reaching a stage before the abort; looks timing-dependent. Worth a milestone to make the probe deterministic.

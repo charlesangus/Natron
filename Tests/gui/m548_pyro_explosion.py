@@ -43,6 +43,7 @@ FORMAT_W = 480
 FORMAT_H = 270
 STORM_ID = "HdStormRendererPlugin"
 MAX_DIFFERING_BYTES = 64
+RENDER_TIMEOUT_S = 240.0
 # A centre pixel is part of the picture when its channel sum differs from the mean corner's by more than DIFF_SUM.
 DIFF_SUM = 40
 MIN_PICTURE_FRACTION = 0.002
@@ -113,6 +114,30 @@ try:
         knob.setValue(index)
         check(knob.getValue() == 0, "Quick Setups returns to None after %r" % option_id)
 
+    def write_vdb(node, path, label):
+        """Renders CHECK_FRAME through the VDBWrite and waits until path exists with a stable size.
+
+        The 'Rendering finished' log line is also printed when a render fails or aborts, so the file, not the
+        return of renderBlocking, is what proves the write; on a miss the node's message and the folder are reported.
+        """
+        if os.path.exists(path):
+            os.remove(path)
+        app.render(node, CHECK_FRAME, CHECK_FRAME)
+        state = {"size": -1}
+
+        def stable():
+            if not os.path.exists(path):
+                return False
+            size = os.path.getsize(path)
+            same = size > 0 and size == state["size"]
+            state["size"] = size
+            return same
+
+        ok = yield ("until", stable, RENDER_TIMEOUT_S)
+        if not ok:
+            report("NOTE %s VDBWrite message %r, directory %r" % (label, node.getPersistentMessage(), sorted(os.listdir(os.path.dirname(path)))))
+        return ok
+
     app.getProjectParam("frameRange").set(1, LAST_FRAME)
     app.addFormat("m548Explosion %dx%d" % (FORMAT_W, FORMAT_H))
     project_format = app.getProjectParam("outputFormat")
@@ -169,9 +194,9 @@ try:
         param(live, "frameRange").setValue(FRAME_RANGE_MANUAL)
         param(live, "firstFrame").setValue(CHECK_FRAME)
         param(live, "lastFrame").setValue(CHECK_FRAME)
-        app.renderBlocking(live, CHECK_FRAME, CHECK_FRAME)
         live_file = os.path.join(vdb_dir, "live.%04d.vdb" % CHECK_FRAME)
-        require(os.path.isfile(live_file) and os.path.getsize(live_file) > 0,
+        live_ok = yield from write_vdb(live, live_file, "interactive")
+        require(live_ok and os.path.isfile(live_file) and os.path.getsize(live_file) > 0,
                 "the interactive solver output at frame %d is written (%s)" % (CHECK_FRAME, live_file))
         yield ("sleep", 100)
 
@@ -198,9 +223,9 @@ try:
         param(cached, "frameRange").setValue(FRAME_RANGE_MANUAL)
         param(cached, "firstFrame").setValue(CHECK_FRAME)
         param(cached, "lastFrame").setValue(CHECK_FRAME)
-        app.renderBlocking(cached, CHECK_FRAME, CHECK_FRAME)
         cached_file = os.path.join(vdb_dir, "cached.%04d.vdb" % CHECK_FRAME)
-        require(os.path.isfile(cached_file), "the cached frame %d is written (%s)" % (CHECK_FRAME, cached_file))
+        cached_ok = yield from write_vdb(cached, cached_file, "cached")
+        require(cached_ok and os.path.isfile(cached_file), "the cached frame %d is written (%s)" % (CHECK_FRAME, cached_file))
         with open(live_file, "rb") as f:
             live_bytes = f.read()
         with open(cached_file, "rb") as f:

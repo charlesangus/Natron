@@ -28,7 +28,7 @@
 # pxrConfig.cmake still names Conan build directories for its dependencies;
 # cmake/NatronUsd.cmake redirects them and checks the Python version. Re-check
 # all of that when bumping the base tag.
-FROM aswf/ci-vfxall:2027-clang21.1
+FROM ghcr.io/charlesangus/ci-vfxall:2027-clang21.1@sha256:91594dc821d790d870ceee16bd841761b88f31d32db9e789bb5b5a13b34285c8
 
 # --- Cycles: the Hydra render delegate, CPU devices only ------------------
 # Built from the project's Cycles fork (charlesangus/cycles natron/deep-5.2:

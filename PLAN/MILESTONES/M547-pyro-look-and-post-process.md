@@ -48,7 +48,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 
 ## Phase 547.2: Post-process
 
-- [ ] M547.P2.T1 — `PyroPostProcess` and Output Post-Process
+- [x] M547.P2.T1 — `PyroPostProcess` and Output Post-Process
   - files: `Engine/Geo/Pyro/PyroPost.{h,cpp}`, `Engine/Nodes/Pyro/PyroPostProcess.{h,cpp,reg.inc}`, `Engine/Nodes/Pyro/PyroSolver.{h,cpp}`, `Tests/Native/PyroPost_Test.cpp`
   - approach: Cull by a mask volume or below a threshold (prune), resample by voxel size scale, half-float conversion, combine named vector components into vector grids, add wind to velocity, compute and store min/max metadata, and fold flame into density by Flame Density.
   - verify: `PyroPost_Test`: culling a below-threshold region drops its leaves; voxel size scale 2 halves per-axis active voxels within tolerance; 16-bit output round-trips within half precision.
@@ -73,3 +73,4 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 - 2026-12-14 — **Max Vis Resolution through USD purpose (user):** the pyro nodes output a downsampled proxy-purpose copy next to the full render-purpose volume (P1.T4), so the viewer draws real authored data and renders get full resolution; the viewer purpose defaults (currently render on) change in a separate milestone, so until it lands both volumes show in the viewer unless Render purpose is turned off.
 - 2026-12-14 — **P1.T3 done (code: a0d7f45203).**
 - 2026-12-14 — **P1.T4 done (code: f0085ac26b):** one proxy prim per purpose holding all fields (`<path>/render`, `<path>/proxy`), not one prim per field, so a material binding covers every field; one integer downsample factor for all grids keeps fields aligned. `usdpurpose`/`path` names are duplicated in `PyroBake.h` because Engine/Geo cannot include GeoUsdConvert.h.
+- 2026-12-14 — **P2.T1 done (code: a35ba6fb3f):** solver output order is export + Look bake, then post-process, then the Max Vis proxy, then the material stamp (post before bake would miss the baked grids; the proxy needs unresampled grids). 16-bit is the save-as-half flag plus half-rounded values; grids stay float in memory. Cull with a mask keeps mask-active voxels at or above the threshold, without one drops voxels below it; Combine takes the max; Post-Process is its own page on PyroSolver.

@@ -82,7 +82,8 @@ public:
 
     // Main thread: the premultiplied ARGB32 image blended over every frame presented from now on,
     // and the pixels in which it differs from the one set before. Shown at the next present().
-    void setOverlay(const QImage& overlay, const SceneOverlayRect& damage);
+    // Returns the image's sequence, which frameSwapped() reports once a swap shows it.
+    std::uint64_t setOverlay(const QImage& overlay, const SceneOverlayRect& damage);
 
     // Main thread, composer current: the frame in texture with overlay blended over it as the
     // window shows them, alpha one; null when GL fails. The caller restores the GL state.
@@ -106,8 +107,9 @@ public:
     void shutDown();
 
 Q_SIGNALS:
-    // The frame serial was swapped to the window at swappedAtNs on the steady clock.
-    void frameSwapped(quint64 serial, qint64 swappedAtNs);
+    // The frame serial was swapped to the window at swappedAtNs on the steady clock, under the
+    // overlay setOverlay() returned overlaySequence for (0: none).
+    void frameSwapped(quint64 serial, qint64 swappedAtNs, quint64 overlaySequence);
 
     // The window needs a new frame: it was exposed, or a compose was refused meanwhile.
     void composeWanted();

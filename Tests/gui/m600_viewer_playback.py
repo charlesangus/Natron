@@ -106,6 +106,12 @@ try:
         value = v.property(name) if v is not None else None
         return default if value is None else value
 
+    def present_counters():
+        """Swaps the view's window reported, composes held a full swap wait because a swap went
+        unreported, and composes refused while the window's thread copied a frame."""
+        return {name: int(prop(name, 0) or 0) for name in
+                ("natronSceneSwappedFrames", "natronSceneSwapWaitReleases", "natronSceneComposesRefused")}
+
     def scene_drawn():
         v = view()
         return (v is not None and bool(v.property("natronSceneSynced")) and bool(v.property("natronSceneShown"))
@@ -288,6 +294,7 @@ try:
             check(ok, "pass %d: the view is on frame %d before playing" % (pass_index, FIRST))
             yield ("sleep", SETTLE_MS)
             resyncs = int(prop("natronGeoRefreshResyncs", 0) or 0)
+            present_before = present_counters()
             samples = []
             started = time.time()
             start_sampling(samples, started)
@@ -303,6 +310,9 @@ try:
             pv().pause()
             stop_sampling()
             diag("pass %d just after pause" % pass_index)
+            present_after = present_counters()
+            report("NOTE pass %d present counters over playback: %s" % (pass_index, ", ".join(
+                "%s +%d" % (name, present_after[name] - present_before[name]) for name in sorted(present_after))))
             if pass_index == 1:
                 for k in range(0, len(samples), 5):
                     t, tl, gf, cue, shown = samples[k]

@@ -145,12 +145,13 @@ public:
     }
 
     // Current context: blends the overlay over fbo, width x height, if the overlay is of that size.
-    void draw(GLuint fbo,
+    // False when it is not drawn.
+    bool draw(GLuint fbo,
               int width,
               int height)
     {
         if (!_texture || (_width != width) || (_height != height) || !ensureProgram()) {
-            return;
+            return false;
         }
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
         glViewport(0, 0, width, height);
@@ -173,6 +174,8 @@ public:
         glBindTexture(GL_TEXTURE_2D, 0);
         glUseProgram(0);
         glDisable(GL_BLEND);
+
+        return true;
     }
 
     // Current context, the one the layer was used in.
@@ -305,8 +308,10 @@ struct ScenePresentWindow::Implementation {
     bool shutDown = false;
     // The composer's framebuffer to read frames through when presenting inline.
     GLuint inlineReadFbo = 0;
-    // The overlay's texture in the composer, when presenting inline.
+    // The overlay's texture in the composer, when presenting inline, and the sequence of the image
+    // it holds.
     OverlayLayer inlineOverlay;
+    std::uint64_t inlineOverlaySequence = 0;
     std::function<void(QEvent*)> inputSink;
 };
 
@@ -356,11 +361,11 @@ ScenePresentWindow::setInputSink(std::function<void(QEvent*)> sink)
     _imp->inputSink = std::move(sink);
 }
 
-void
+std::uint64_t
 ScenePresentWindow::setOverlay(const QImage& overlay,
                                const SceneOverlayRect& damage)
 {
-    _imp->overlay.post(overlay, damage);
+    return _imp->overlay.post(overlay, damage);
 }
 
 QImage
@@ -458,6 +463,9 @@ ScenePresentWindow::present(unsigned int texture,
     _imp->handoff.composed(frame);
     const ScenePresentHandoff::Taken taken = _imp->handoff.take();
     deleteFences(taken.dropped);
+    if (taken.resized) {
+        QMetaObject::invokeMethod(this, [this]() { Q_EMIT composeWanted(); }, Qt::QueuedConnection);
+    }
     if (!taken.taken) {
         return;
     }
@@ -472,7 +480,7 @@ ScenePresentWindow::present(unsigned int texture,
         copyFrame(taken.frame, _imp->inlineReadFbo, windowFbo);
         const SceneOverlayQueue<QImage>::Taken overlay = _imp->overlay.take();
         _imp->inlineOverlay.upload(overlay.image, overlay.damage);
-        _imp->inlineOverlay.draw(windowFbo, taken.frame.width, taken.frame.height);
+        _imp->inlineOverlaySequence = _imp->inlineOverlay.draw(windowFbo, taken.frame.width, taken.frame.height) ? overlay.sequence : 0;
         composer->swapBuffers(this);
         swapped = true;
     }
@@ -486,7 +494,8 @@ ScenePresentWindow::present(unsigned int texture,
     if (swapped) {
         _imp->handoff.swapped(serial);
         const qint64 at = steadyNs();
-        QMetaObject::invokeMethod(this, [this, serial, at]() { Q_EMIT frameSwapped(quint64(serial), at); }, Qt::QueuedConnection);
+        const std::uint64_t overlaySequence = _imp->inlineOverlaySequence;
+        QMetaObject::invokeMethod(this, [this, serial, at, overlaySequence]() { Q_EMIT frameSwapped(quint64(serial), at, quint64(overlaySequence)); }, Qt::QueuedConnection);
     }
 }
 
@@ -531,11 +540,15 @@ ScenePresentWindow::startThread()
         glGenFramebuffers(1, &readFbo);
         // A thread started again has a new context, whose texture takes the whole image.
         OverlayLayer overlayLayer;
+        std::uint64_t overlayUploaded = 0;
         for (;;) {
             ScenePresentHandoff::Taken taken = imp->handoff.waitTake();
             deleteFences(taken.dropped);
             if (taken.stopped) {
                 break;
+            }
+            if (taken.resized) {
+                QMetaObject::invokeMethod(this, [this]() { Q_EMIT composeWanted(); }, Qt::QueuedConnection);
             }
             if (!taken.taken) {
                 continue;
@@ -549,8 +562,9 @@ ScenePresentWindow::startThread()
             {
                 const SceneOverlayQueue<QImage>::Taken overlay = imp->overlay.take();
                 overlayLayer.upload(overlay.image, overlay.damage);
+                overlayUploaded = overlay.sequence;
             }
-            overlayLayer.draw(windowFbo, taken.frame.width, taken.frame.height);
+            const std::uint64_t overlaySequence = overlayLayer.draw(windowFbo, taken.frame.width, taken.frame.height) ? overlayUploaded : 0;
             GLsync copiedFence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
             glFlush();
             const ScenePresentHandoff::Copied copied = imp->handoff.copied(copiedFence);
@@ -566,7 +580,7 @@ ScenePresentWindow::startThread()
             const qint64 at = steadyNs();
             const std::uint64_t serial = taken.frame.serial;
             imp->handoff.swapped(serial);
-            QMetaObject::invokeMethod(this, [this, serial, at]() { Q_EMIT frameSwapped(quint64(serial), at); }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(this, [this, serial, at, overlaySequence]() { Q_EMIT frameSwapped(quint64(serial), at, quint64(overlaySequence)); }, Qt::QueuedConnection);
         }
         // The composer may draw into the texture once the copy fence is gone, so the copy must
         // be done before it is.

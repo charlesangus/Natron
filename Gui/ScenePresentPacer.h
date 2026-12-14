@@ -336,6 +336,9 @@ public:
         Frame frame;
         // Fences of frames dropped for their size, to release.
         std::vector<Fence> dropped;
+        // A frame was dropped for its size: its serial is never swapped, so the composing thread
+        // is to be asked for a frame at the window's size rather than left waiting on that swap.
+        bool resized = false;
     };
 
     struct Copied {
@@ -439,7 +442,7 @@ public:
         std::unique_lock<std::mutex> lock(_mutex);
         for (;;) {
             Taken taken = takeLocked();
-            if (taken.taken || taken.stopped || !taken.dropped.empty()) {
+            if (taken.taken || taken.stopped || taken.resized) {
                 return taken;
             }
             _wake.wait(lock);
@@ -546,7 +549,8 @@ private:
                 taken.dropped.push_back(_pending->fence);
             }
             _pending.reset();
-            // The resize that changed the window's size asks for a compose at it.
+            taken.resized = true;
+
             return taken;
         }
         taken.taken = true;
@@ -670,14 +674,19 @@ public:
     struct Taken {
         Image image;
         SceneOverlayRect damage;
+        // The number of images posted up to and including image; 0 before any.
+        std::uint64_t sequence = 0;
     };
 
-    void post(const Image& image,
-              const SceneOverlayRect& damage)
+    // Returns the image's sequence, which take() hands out with it.
+    std::uint64_t post(const Image& image,
+                       const SceneOverlayRect& damage)
     {
         std::lock_guard<std::mutex> lock(_mutex);
         _image = image;
         _damage = _damage.united(damage);
+
+        return ++_sequence;
     }
 
     Taken take()
@@ -686,6 +695,7 @@ public:
         Taken taken;
         taken.image = _image;
         taken.damage = _damage;
+        taken.sequence = _sequence;
         _damage = SceneOverlayRect();
 
         return taken;
@@ -695,6 +705,7 @@ private:
     std::mutex _mutex;
     Image _image {};
     SceneOverlayRect _damage;
+    std::uint64_t _sequence = 0;
 };
 
 NATRON_NAMESPACE_EXIT

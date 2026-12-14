@@ -923,6 +923,12 @@ rulesTakeAway(const SceneDrawFilter::Rules& rules,
 
 std::atomic<U64> engineConstructionCount(0);
 
+struct SceneViewportRenderer::BudgetBoxesStamp {
+    SceneDrawBoxes::BudgetPtr budget;
+    std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet> held;
+    unsigned long long heldCount = 0;
+};
+
 struct SceneViewportRenderer::Implementation {
     // The viewer lock: held while sync edits the stage, and while anything reads the stage or
     // touches the engine (whose stage scene index queues the stage's change notices without a
@@ -1412,6 +1418,8 @@ struct SceneViewportRenderer::Implementation {
     // Drawn as the budget's boxes are, until a budget solved with them in is applied. Under
     // budgetMutex.
     std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet> heldBoxSet;
+    // Under budgetMutex. Written on the thread holding the engine.
+    std::shared_ptr<const SceneViewportRenderer::BudgetBoxesStamp> renderedBudgetBoxes;
     // As budgetBoxRows and the rest, for heldBoxSet.
     GLuint heldBoxRows[2] = { 0, 0 };
     int drawnHeldRows = 0;
@@ -5199,11 +5207,11 @@ struct SceneViewportRenderer::Implementation {
         }
     }
 
-    bool hasBoxes() const
+    bool hasBoxes(const SceneViewportRenderer::BudgetBoxesStamp* frameBoxes = nullptr) const
     {
         const SceneDrawBoxes::ListPtr list = boxes ? boxes->getList() : SceneDrawBoxes::ListPtr();
 
-        return (list && !list->boxes.empty()) || hasBudgetBoxes() || hasHeldBoxes();
+        return (list && !list->boxes.empty()) || shownBudget(frameBoxes) || shownHeldBoxes(frameBoxes);
     }
 
     bool hasBudgetBoxes() const
@@ -5306,6 +5314,17 @@ struct SceneViewportRenderer::Implementation {
     void noteBudgetFrameRendered()
     {
         ++budgetFramesRendered;
+        {
+            std::lock_guard<std::mutex> lock(budgetMutex);
+            const SceneViewportRenderer::BudgetBoxesStamp* last = renderedBudgetBoxes.get();
+            if (!last || (last->budget != appliedBudget) || (last->held != heldBoxSet) || (last->heldCount != budgetStats.held)) {
+                auto stamp = std::make_shared<SceneViewportRenderer::BudgetBoxesStamp>();
+                stamp->budget = appliedBudget;
+                stamp->held = heldBoxSet;
+                stamp->heldCount = budgetStats.held;
+                renderedBudgetBoxes = std::move(stamp);
+            }
+        }
         if (!budgetFrameOwed) {
             return;
         }
@@ -6064,15 +6083,41 @@ struct SceneViewportRenderer::Implementation {
 
     // In the budget's tint, depth-tested against the frame's depth like the boxes: one instanced
     // draw for the gprims' boxes, one for their markers, and one per prototype of each instancer.
+    // The budget whose boxes the overlays draw: the one the render under them had, when known.
+    SceneDrawBoxes::BudgetPtr shownBudget(const SceneViewportRenderer::BudgetBoxesStamp* frameBoxes) const
+    {
+        if (!frameBoxes) {
+            return hasBudgetBoxes() ? currentBudget() : SceneDrawBoxes::BudgetPtr();
+        }
+        const SceneDrawBoxes::BudgetPtr& budget = frameBoxes->budget;
+        const bool shown = budget && (budgetBoxes != SceneViewportRenderer::eBudgetBoxesOff)
+            && !budget->budgetBoxSet.empty() && solvedForCurrentUnits(budget);
+
+        return shown ? budget : SceneDrawBoxes::BudgetPtr();
+    }
+
+    // The held boxes the overlays draw: those of the render under them, when known.
+    std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet> shownHeldBoxes(const SceneViewportRenderer::BudgetBoxesStamp* frameBoxes) const
+    {
+        if (!frameBoxes) {
+            return hasHeldBoxes() ? currentHeldBoxes() : std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet>();
+        }
+        const std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet>& set = frameBoxes->held;
+        const bool shown = set && !set->empty() && (budgetBoxes != SceneViewportRenderer::eBudgetBoxesOff);
+
+        return shown ? set : std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet>();
+    }
+
     // Shaded boxes write depth, so they hide one another.
     void drawBudgetBoxes(const GfFrustum& frustum,
                          int width,
-                         int height)
+                         int height,
+                         const SceneViewportRenderer::BudgetBoxesStamp* frameBoxes)
     {
         drawnBudgetBoxes.reset();
         unsigned long long boxesShown = 0, instancesShown = 0, markersShown = 0;
         const int mode = budgetBoxes;
-        const SceneDrawBoxes::BudgetPtr latest = hasBudgetBoxes() ? currentBudget() : SceneDrawBoxes::BudgetPtr();
+        const SceneDrawBoxes::BudgetPtr latest = shownBudget(frameBoxes);
         SceneDrawBoxes::BudgetPtr budget;
         if (latest && ensureBudgetBoxesProgram()) {
             budget = ((uploadedBudgetBoxes == latest) || uploadBudgetBoxes(latest)) ? latest : uploadedBudgetBoxes;
@@ -6086,7 +6131,7 @@ struct SceneViewportRenderer::Implementation {
         }
         // What a load brought in that the budget holds back, until a budget solved with it in is
         // applied: Hydra draws none of it meanwhile.
-        const std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet> latestHeld = hasHeldBoxes() ? currentHeldBoxes() : std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet>();
+        const std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet> latestHeld = shownHeldBoxes(frameBoxes);
         std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet> held;
         if (latestHeld && ensureBudgetBoxesProgram()) {
             // Rows not all in yet leave the last ones up: those boxes are of loads still held, or
@@ -6166,7 +6211,7 @@ struct SceneViewportRenderer::Implementation {
         budgetStats.budgetBoxInstances = instancesShown;
         if (heldShown != 0) {
             ++budgetStats.heldBoxFrames;
-        } else if ((budgetStats.held != 0) && (mode != SceneViewportRenderer::eBudgetBoxesOff)) {
+        } else if (((frameBoxes ? frameBoxes->heldCount : budgetStats.held) != 0) && (mode != SceneViewportRenderer::eBudgetBoxesOff)) {
             ++budgetStats.heldBareFrames;
         }
         budgetStats.heldBoxCount = heldShown;
@@ -6287,7 +6332,8 @@ struct SceneViewportRenderer::Implementation {
                          bool handleSelection,
                          bool throughCamera,
                          bool stageReadable,
-                         bool standIn)
+                         bool standIn,
+                         const SceneViewportRenderer::BudgetBoxesStamp* frameBoxes = nullptr)
     {
         drawnGuides.clear();
         boxesDrawn = 0;
@@ -6309,7 +6355,7 @@ struct SceneViewportRenderer::Implementation {
         const std::shared_ptr<SceneStageEditor> editor = getStageEditor();
         const std::shared_ptr<const SceneOverlayLines> overlay = editor ? editor->overlayLines() : std::shared_ptr<const SceneOverlayLines>();
         const bool overlayShown = overlay && !overlay->points.empty();
-        if (!standIn && !fillBoxes && !showGrid && !showGuides && !hasHandles && !hasBoxes() && !displayHighlight && !overlayShown && !hover) {
+        if (!standIn && !fillBoxes && !showGrid && !showGuides && !hasHandles && !hasBoxes(frameBoxes) && !displayHighlight && !overlayShown && !hover) {
             return;
         }
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
@@ -6328,7 +6374,7 @@ struct SceneViewportRenderer::Implementation {
         }
         if (!held) {
             drawBoxes(frustum, width, height);
-            drawBudgetBoxes(frustum, width, height);
+            drawBudgetBoxes(frustum, width, height, frameBoxes);
         }
         if (showGuides) {
             drawGuides(frustum, width, height, stageReadable);
@@ -9535,11 +9581,20 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
     return converged ? eRenderStatusDone : eRenderStatusRefining;
 } // renderLocked
 
+std::shared_ptr<const SceneViewportRenderer::BudgetBoxesStamp>
+SceneViewportRenderer::getRenderedBudgetBoxes() const
+{
+    std::lock_guard<std::mutex> lock(_imp->budgetMutex);
+
+    return _imp->renderedBudgetBoxes;
+}
+
 void
 SceneViewportRenderer::drawOverlays(unsigned int fbo,
                                     int width,
                                     int height,
-                                    bool standIn)
+                                    bool standIn,
+                                    const std::shared_ptr<const BudgetBoxesStamp>& frameBoxes)
 {
     Implementation& imp = *_imp;
 
@@ -9591,7 +9646,7 @@ SceneViewportRenderer::drawOverlays(unsigned int fbo,
     }
     StormGLStateGuard guard;
     imp.drawOverlayPass(fbo, imp.overlayFrustum, width, height, imp.stageHeld,
-                        imp.overlayHandlesShown ? &imp.overlayHandleFrame : nullptr, imp.overlayHandleSelection, imp.overlayThroughCamera, false, standIn);
+                        imp.overlayHandlesShown ? &imp.overlayHandleFrame : nullptr, imp.overlayHandleSelection, imp.overlayThroughCamera, false, standIn, frameBoxes.get());
 }
 
 void
@@ -13929,6 +13984,13 @@ struct SceneViewport::Implementation {
     QImage overlaySpare;
     // overlayShown is handed over, but no present since shows it.
     bool overlayUnshown = false;
+    // The stale cue's corner part in each overlay image handed over, from the sequence the window
+    // gave the image on: what a swap reporting a sequence shows of the cue.
+    struct OverlayCue {
+        std::uint64_t sequence = 0;
+        QRect corner;
+    };
+    std::vector<OverlayCue> overlayCues;
     std::uint64_t composeSerial = 0;
     std::uint64_t swappedSerial = 0;
     // One compose per swap, as when the swap paced the main thread; this lets a lost swap go.
@@ -14000,6 +14062,9 @@ struct SceneViewport::Implementation {
         bool tintOnly = false;
         // The live paint the render wrote, read on the render thread right after it.
         SceneViewportRenderer::LiveStamp live;
+        // The budget and held boxes this frame was rendered with, so a budget applied after the
+        // render cannot alter the boxes drawn over it.
+        std::shared_ptr<const SceneViewportRenderer::BudgetBoxesStamp> budgetBoxes;
         // Main thread: when the frame was asked of the render thread, when its render came back,
         // and when the GPU was found to have finished it; default when not known.
         std::chrono::steady_clock::time_point postedAt;
@@ -14665,6 +14730,11 @@ SceneViewport::SceneViewport(QWidget* parent)
     _imp->swapWait->setSingleShot(true);
     _imp->swapWait->setInterval(kSwapWaitMs);
     QObject::connect(_imp->swapWait, &QTimer::timeout, this, [this]() {
+        if ((_imp->swappedSerial < _imp->composeSerial) && _imp->presentWindow && _imp->presentWindow->isPresentable()) {
+            // For GUI tests: a frame whose swap was never reported, which held the next compose
+            // for the whole wait. A hidden window swaps nothing, and composes nothing meanwhile.
+            setProperty("natronSceneSwapWaitReleases", QVariant::fromValue<qulonglong>(property("natronSceneSwapWaitReleases").toULongLong() + 1));
+        }
         _imp->swappedSerial = _imp->composeSerial;
         if (_imp->composeOwed || _imp->overlayOwed) {
             postCompose();
@@ -16053,6 +16123,7 @@ SceneViewport::startBackgroundFrame()
         finished.absorbed = finishedStats.absorbed;
         finished.tookInLoad = (finishedStats.absorbedLoadEdits != loadEditsBefore);
         finished.live = imp->renderer.getLiveStamp();
+        finished.budgetBoxes = imp->renderer.getRenderedBudgetBoxes();
         const auto done = [this, rendered, converged, fence, generation, target, finished, startMs, costMs, passes, fillCompleteAtStart]() {
             if (rendered) {
                 publishStormFrame(this, startMs, costMs, passes, fillCompleteAtStart);
@@ -20441,8 +20512,8 @@ SceneViewport::ensureView()
         const qreal dpr = devicePixelRatio();
         window->setFrameSize(int(width() * dpr), int(height() * dpr));
     }
-    QObject::connect(window, &ScenePresentWindow::frameSwapped, this, [this](quint64 serial, qint64 swappedAtNs) {
-        onFrameSwapped(serial, swappedAtNs);
+    QObject::connect(window, &ScenePresentWindow::frameSwapped, this, [this](quint64 serial, qint64 swappedAtNs, quint64 overlaySequence) {
+        onFrameSwapped(serial, swappedAtNs, overlaySequence);
     });
     QObject::connect(window, &ScenePresentWindow::composeWanted, this, [this]() {
         // A compose refused, or a window exposed anew, waits for no swap.
@@ -20624,13 +20695,13 @@ SceneViewport::compose(bool forGrab)
                 imp->composeSerial = std::max(imp->composeSerial, serial);
                 imp->overlayUnshown = false;
                 imp->swapWait->start();
-            }
 
-            return;
+                return;
+            }
         }
         if (imp->holdsPaints()) {
-            // Presenting inline makes the view's context current, which held paints are not to do;
-            // the compose after the hold shows the overlays.
+            // Presenting the target again here makes the view's context current, which held paints
+            // are not to do; the compose after the hold shows the overlays.
             return;
         }
     }
@@ -20639,6 +20710,7 @@ SceneViewport::compose(bool forGrab)
     }
     if (!imp->presentWindow->beginCompose()) {
         // The window's thread is reading the target; it asks for the compose once done.
+        setProperty("natronSceneComposesRefused", QVariant::fromValue<qulonglong>(property("natronSceneComposesRefused").toULongLong() + 1));
         if (full) {
             imp->composeOwed = true;
         } else {
@@ -20714,7 +20786,11 @@ SceneViewport::paintOverlayImage()
 
         return false;
     }
-    imp->presentWindow->setOverlay(image, damage);
+    const std::uint64_t sequence = imp->presentWindow->setOverlay(image, damage);
+    const QRect cueCorner = imp->staleCue.visible ? imp->staleCue.corner : QRect();
+    if (imp->overlayCues.empty() || (imp->overlayCues.back().corner != cueCorner)) {
+        imp->overlayCues.push_back(Implementation::OverlayCue { sequence, cueCorner });
+    }
     imp->overlayUnshown = true;
     imp->overlaySpare = std::move(imp->overlayShown);
     imp->overlayShown = std::move(image);
@@ -20728,6 +20804,11 @@ SceneViewport::readComposed()
 {
     Implementation* imp = _imp.get();
     compose(true);
+    if (imp->overlayOwed && paintOverlayImage()) {
+        // Held paints refuse the compose, which then leaves the overlays as they were: the grab
+        // takes the ones just painted, and the window is to show them too.
+        postCompose();
+    }
     if (!imp->composeFbo || !makeCurrent()) {
         return QImage();
     }
@@ -20744,11 +20825,26 @@ SceneViewport::readComposed()
 
 void
 SceneViewport::onFrameSwapped(quint64 serial,
-                              qint64 swappedAtNs)
+                              qint64 swappedAtNs,
+                              quint64 overlaySequence)
 {
     Implementation* imp = _imp.get();
     using Clock = Implementation::StrokeTiming::Clock;
     imp->swappedSerial = std::max<std::uint64_t>(imp->swappedSerial, serial);
+    {
+        std::vector<Implementation::OverlayCue>& cues = imp->overlayCues;
+        std::size_t shown = 0;
+        while ((shown < cues.size()) && (cues[shown].sequence <= overlaySequence)) {
+            ++shown;
+        }
+        const QRect corner = (overlaySequence && shown) ? cues[shown - 1].corner : QRect();
+        if (shown > 1) {
+            cues.erase(cues.begin(), cues.begin() + std::ptrdiff_t(shown - 1));
+        }
+        if (property("natronSceneStaleCueShownRect").toRect() != corner) {
+            setProperty("natronSceneStaleCueShownRect", corner);
+        }
+    }
     // Frames the window has shown, for GUI tests: a hidden view shows none, one shown again does.
     setProperty("natronSceneSwappedFrames", QVariant::fromValue<qulonglong>(property("natronSceneSwappedFrames").toULongLong() + 1));
     if (imp->swappedSerial >= imp->composeSerial) {
@@ -20983,10 +21079,12 @@ SceneViewport::paintGL()
         status = _imp->renderer.renderRefinementIfIdle(defaultFramebufferObject(), w, h);
     } else if (_imp->usesRenderThread) {
         const GLuint fbo = defaultFramebufferObject();
+        std::shared_ptr<const SceneViewportRenderer::BudgetBoxesStamp> frameBoxes;
         if (imp->frontFrame && !blank && !standInShown) {
             imp->presentRenderTarget(fbo, w, h);
             status = imp->frontFrame->status;
             newStormFrame = bool(fresh);
+            frameBoxes = imp->frontFrame->budgetBoxes;
         } else {
             if (!standInShown) {
                 noteBlankPaint();
@@ -21005,7 +21103,7 @@ SceneViewport::paintGL()
         if (imp->renderer.hasScene() && imp->renderer.getRendererError().empty()) {
             // Drawn here at the camera of this paint, not into the frame, so that they keep up with
             // the pointer however long the frame takes.
-            imp->renderer.drawOverlays(fbo, w, h, standInShown);
+            imp->renderer.drawOverlays(fbo, w, h, standInShown, frameBoxes);
         }
     } else {
         status = _imp->renderer.renderIfIdle(defaultFramebufferObject(), w, h);

@@ -582,14 +582,26 @@ public:
     bool renderBackgroundFrame(unsigned int fbo, bool* finished = nullptr);
 
     /**
+     * @brief The budget and the loads it held back as the engine last rendered: what the budget
+     * boxes and held boxes over that render stand for, whatever is applied by the time it is shown.
+     * Defined in the source. Null before the first render. The thread holding the engine, after
+     * renderBackgroundFrame().
+     **/
+    struct BudgetBoxesStamp;
+    std::shared_ptr<const BudgetBoxesStamp> getRenderedBudgetBoxes() const;
+
+    /**
      * @brief Draws the overlays (grid, boxes, guides, transform handles) into fbo of the current
      * context, width x height, with the current camera, over an image already there and
      * depth-tested against the depth buffer fbo has. Main thread, in any context sharing the one of
      * render(), for frames rendered elsewhere: it never waits for the viewer lock, and when a sync
      * holds it draws what it last read of the stage. The GL objects it makes belong to that context
-     * and go with releaseOverlayGL(). Leaves the GL state as it found it.
+     * and go with releaseOverlayGL(). Leaves the GL state as it found it. frameBoxes, from
+     * getRenderedBudgetBoxes() as the frame under the overlays rendered, gives the budget boxes and
+     * held boxes drawn; without it they are those applied now.
      **/
-    void drawOverlays(unsigned int fbo, int width, int height, bool standIn = false);
+    void drawOverlays(unsigned int fbo, int width, int height, bool standIn = false,
+                      const std::shared_ptr<const BudgetBoxesStamp>& frameBoxes = std::shared_ptr<const BudgetBoxesStamp>());
 
     /**
      * @brief Whether drawOverlays() keeps a stand-in for the scene ready: one box per model prim
@@ -1656,7 +1668,9 @@ public:
 
     // The 2D viewer's stale cue, drawn over the view the same way, with a line naming the work in
     // progress beside the corner dot. Scripts read natronStaleCueVisible, natronSceneStaleWork (the
-    // work's name, empty once current) and natronSceneStaleCueText (the line shown).
+    // work's name, empty once current) and natronSceneStaleCueText (the line shown);
+    // natronSceneStaleCueShownRect is the corner part in what the window last swapped to the
+    // screen, null when that shows none.
     void setStaleCue(StaleCueStyleEnum style, bool visible);
 
     bool isStaleCueVisible() const;
@@ -2337,7 +2351,7 @@ private:
     // The last compose with the overlays over it, as the window shows them, at the view's device
     // pixel ratio; null without one.
     QImage readComposed();
-    void onFrameSwapped(quint64 serial, qint64 swappedAtNs);
+    void onFrameSwapped(quint64 serial, qint64 swappedAtNs, quint64 overlaySequence);
     // Delivers to the view an input event that reached the present window, mapped to the view.
     void forwardPresentInput(QEvent* e);
 

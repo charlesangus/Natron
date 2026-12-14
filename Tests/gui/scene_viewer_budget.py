@@ -1059,6 +1059,16 @@ try:
             except RuntimeError:
                 return (False, "", "", None, None)
 
+        def cue_on_screen():
+            """Whether the frame the view's window swapped last carries the cue's corner part: the cue
+            is placed at once, but reaches the screen only with a later swap."""
+            try:
+                v = view()
+                shown = v.property("natronSceneStaleCueShownRect") if v is not None else None
+                return shown is not None and not shown.isNull()
+            except RuntimeError:
+                return False
+
         # With no delay or hold the cue follows the view's state alone.
         cue_delay = preferences.getParam("staleCueDelay")
         cue_hold = preferences.getParam("staleCueHold")
@@ -1099,13 +1109,15 @@ try:
                 flashes.append(sampled)
             sample = (city_loading(), int(budget().get("held", 0))) + stale_cue()
             cue_samples.append(sample)
-            if sample[0] and sample[4] and sample[5] is not None and not marker_shot:
+            if sample[0] and sample[4] and sample[5] is not None and not marker_shot and cue_on_screen():
                 marker_shot = True
                 shot("scene-budget-stale-marker.png")
             if loaded_faces() == city_faces and not loads_pending():
                 break
             yield ("sleep", 10)
             sampled += 1
+        if not marker_shot:
+            report("NOTE no screenshot of the stale cue: no swap showed it while the city loaded")
         after = yield from settles("Load All on the city", before)
         loading = [c for c in cue_samples if c[0]]
         current_while_loading = [c for c in loading if c[3] == ""]

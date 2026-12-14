@@ -54,7 +54,7 @@ Where each fix lives:
 
 ## Phase 664.2: Fixes
 
-- [ ] M664.P2.T1 — Storm: light a normalized sphere at the UsdLux level
+- [x] M664.P2.T1 — Storm: light a normalized sphere at the UsdLux level
   - files: `Engine/Nodes/Scene/StormLightUnitsFilter.{h,cpp}` (new), `Engine/CMakeLists.txt`, `Tests/Scene/DelegateLightLevels_Test.cpp`
   - approach: Add a filtering scene index that Storm alone loads, following `StormPtexBindingFilter.cpp`: registered in a static initialiser through `HdSceneIndexPluginRegistry::RegisterSceneIndexForRenderer` for Storm's display name. For each sphere light whose `normalize` is true, it serves the light's `intensity` scaled by the factor P1.T2 measured (expected 1/4) through an overlay data source. It forwards dirtying of `intensity`, `normalize` and `radius` as a dirty `intensity` locator. Other lights and non-light prims pass through untouched. No change to unnormalized lights.
   - verify: DelegateLightLevels' Storm normalized-sphere case is flipped to factor 1 and passes at both radii. A live edit of `normalize` on the stage changes the Storm level by the factor without a fresh engine. StormPtexBindingFilter_Test and USDRenderStorm tests pass.

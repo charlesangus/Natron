@@ -26,11 +26,13 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <list>
 #include <map>
 #include <memory>
@@ -80,6 +82,7 @@
 
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuDevice.h"
+#include "Engine/Gpu/GpuRecord.h"
 #include "Engine/Gpu/GpuRuntime.h"
 #include "Engine/Gpu/GpuSizeClass.h"
 #endif
@@ -99,6 +102,9 @@ const qint64 kFrameTimeoutMs = 60000;
 
 // How soon a frame aborted while a prepare waits on the abort must end.
 const qint64 kAbortDeadlineMs = 1000;
+
+// Raster passes the test node records, each in a command buffer of its own while the batch size is forced to one.
+const int kExtraPasses = 40;
 
 struct FrameRun {
     AbortableRenderInfoPtr abortInfo;
@@ -182,6 +188,24 @@ struct NoRasterFloatBlend {
 
     NoRasterFloatBlend(const NoRasterFloatBlend&) = delete;
     NoRasterFloatBlend& operator=(const NoRasterFloatBlend&) = delete;
+};
+
+// Splits a record context at every charge and runs hook after each command buffer finishes, while it lives.
+struct SplitEveryCharge {
+    explicit SplitEveryCharge(const std::function<void()>& hook)
+    {
+        gpu::GpuRecordContext::setBatchWorkForTests(1);
+        gpu::GpuRecordContext::setBatchFinishedHookForTests(hook);
+    }
+
+    ~SplitEveryCharge()
+    {
+        gpu::GpuRecordContext::setBatchFinishedHookForTests(std::function<void()>());
+        gpu::GpuRecordContext::setBatchWorkForTests(0);
+    }
+
+    SplitEveryCharge(const SplitEveryCharge&) = delete;
+    SplitEveryCharge& operator=(const SplitEveryCharge&) = delete;
 };
 #endif
 
@@ -803,3 +827,66 @@ TEST_F(GpuRegionRasterTest, AbortWhilePrepareWaitsEndsTheFrameAborted)
     EXPECT_EQ(1, effect->prepareSubmissions());
     expectMatchesCpu(raster, next);
 }
+
+#ifdef NATRON_HAVE_GPU
+TEST_F(GpuRegionRasterTest, AbortBetweenRasterPassesStopsTheDeviceWork)
+{
+    if (!gpuOrSkip() || !rasterRegionsOrSkip()) {
+        return;
+    }
+    NodePtr checker, raster;
+    ASSERT_TRUE(makeChain(&checker, &raster));
+    RasterRegionTest::RasterRegionTestEffect* effect = testEffectOf(raster);
+    ASSERT_TRUE(effect != nullptr);
+    KnobIntPtr extraPasses = std::dynamic_pointer_cast<KnobInt>(raster->getKnobByName("extraPasses"));
+    ASSERT_TRUE(extraPasses != nullptr);
+    extraPasses->setValue(kExtraPasses);
+    clearCaches();
+
+    FrameRun run;
+    std::string error;
+    ASSERT_TRUE(prepareFrame(raster, &run, &error)) << error;
+    placeOnGpu(&run, { checker, raster });
+    ASSERT_EQ(1u, run.graph.regions.size());
+
+    QElapsedTimer clock;
+    std::atomic<int> batchesRun { 0 };
+    std::atomic<qint64> abortedAtMs { -1 };
+    const AbortableRenderInfoPtr abortInfo = run.abortInfo;
+    {
+        const SplitEveryCharge split([&]() {
+            if (batchesRun.fetch_add(1) == 0) {
+                abortedAtMs = clock.elapsed();
+                abortInfo->setAborted();
+            }
+        });
+        clock.start();
+        run.future = _scheduler->submit(run.context, std::move(run.graph), RenderScheduler::Priority::Interactive);
+        while (!run.future->isFinished() && (clock.elapsed() < kFrameTimeoutMs)) {
+            QThread::msleep(1);
+        }
+        if (!run.future->isFinished()) {
+            // A frame that never ends is leaked rather than waited on, so that it fails the test instead of wedging it.
+            new FrameFuturePtr(run.future);
+            FAIL() << "the frame did not end once aborted";
+        }
+    }
+    const qint64 endedMs = clock.elapsed();
+    ASSERT_GE(abortedAtMs.load(), 0) << "no command buffer finished before the frame ended";
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, run.future->wait());
+    EXPECT_LT(endedMs - abortedAtMs.load(), kAbortDeadlineMs);
+    EXPECT_EQ(kExtraPasses, effect->extraPassesRecorded());
+    EXPECT_GE(batchesRun.load(), 1);
+    EXPECT_LT(batchesRun.load(), kExtraPasses) << "every recorded command buffer ran after the abort";
+    EXPECT_EQ(0, fallbacksOf(run));
+    EXPECT_EQ(0, renderRoICallsOf(run, raster)) << "the aborted region fell back to the CPU";
+    EXPECT_FALSE(runtime()->isLost());
+
+    FrameRun next;
+    RenderScheduler::RegionReport report;
+    ASSERT_NO_FATAL_FAILURE(renderChainOnGpu(checker, raster, &next, &report));
+    EXPECT_EQ(2 * kExtraPasses, effect->extraPassesRecorded());
+    EXPECT_FALSE(runtime()->isLost());
+    expectMatchesCpu(raster, next);
+}
+#endif

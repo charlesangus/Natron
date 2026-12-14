@@ -140,6 +140,10 @@ struct PreparedColour {
  * back through a staging buffer and hands the value read to renderOpGpu(). It keeps what it read per value of the knob,
  * submitting only for a value it has not read yet. With Spin In Prepare on, the prepare instead waits for the frame to
  * be aborted and fails.
+ *
+ * With Extra Passes above zero, the GPU render first records that many raster passes into a scratch attachment that is
+ * never read, each followed by chargeWork(), so a stop can land between command buffers. They change no output pixel,
+ * so the CPU render does not depend on the knob.
  **/
 class RasterRegionTestEffect
     : public StagedImageEffect {
@@ -154,6 +158,7 @@ public:
         , _prepareCalls(0)
         , _prepareSubmissions(0)
         , _prepareSpinning(false)
+        , _extraPassesRecorded(0)
     {
     }
 
@@ -172,6 +177,12 @@ public:
     bool prepareSpinning() const
     {
         return _prepareSpinning.load();
+    }
+
+    // The extra raster passes renderOpGpu() has recorded.
+    int extraPassesRecorded() const
+    {
+        return _extraPassesRecorded.load();
     }
 
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN
@@ -212,6 +223,12 @@ private:
         spinInPrepare->setDefaultValue(false);
         page->addKnob(spinInPrepare);
         _spinInPrepare = spinInPrepare;
+        KnobIntPtr extraPasses = createKnob<KnobInt>(std::string("Extra Passes"));
+        extraPasses->setName("extraPasses");
+        extraPasses->setAnimationEnabled(false);
+        extraPasses->setDefaultValue(0);
+        page->addKnob(extraPasses);
+        _extraPasses = extraPasses;
         addStageKnobs(page);
     }
 
@@ -229,6 +246,14 @@ private:
         KnobBoolPtr knob = _spinInPrepare.lock();
 
         return knob && knob->getValueAtTime(time, 0, view);
+    }
+
+    int extraPasses(double time,
+                    ViewIdx view) const
+    {
+        KnobIntPtr knob = _extraPasses.lock();
+
+        return knob ? std::max(0, (int)knob->getValueAtTime(time, 0, view)) : 0;
     }
 
     bool drawsRects(double time,
@@ -460,6 +485,29 @@ private:
         params.sourceSize[1] = source->bounds.height();
         params.sourceStride = (uint32_t)source->rowStrideFloats;
         params.sourceOffset = (uint32_t)(source->byteOffset / sizeof(float));
+        const int extra = extraPasses(args.query.time, args.query.view);
+        if (extra > 0) {
+            std::unique_ptr<gpu::GpuTexture> scratchTexture;
+            if (!gpu::GpuTexture::createAttachment(args.context.device(), (uint32_t)rect.width(), (uint32_t)rect.height(), 4, scratchTexture) || !scratchTexture) {
+                return eStatusFailed;
+            }
+            const gpu::GpuTexture& scratchAttachment = *scratchTexture;
+            args.context.hold(std::shared_ptr<gpu::GpuTexture>(std::move(scratchTexture)));
+            params.mode = 1;
+            for (int c = 0; c < 4; ++c) {
+                params.colour[c] = 0.f;
+            }
+            for (int i = 0; i < extra; ++i) {
+                if (!args.context.beginRaster(scratchAttachment, { 0.f, 0.f, 0.f, 0.f })
+                    || !args.context.draw(gpu::GpuRasterId::region_raster_test, gpu::GpuRasterBlend::Additive, { quadPositions, source->buffer },
+                                          std::as_bytes(std::span<const RasterParams>(&params, 1)), 6)
+                    || !args.context.endRaster()
+                    || !args.context.chargeWork(1)) {
+                    return eStatusFailed;
+                }
+                ++_extraPassesRecorded;
+            }
+        }
         params.mode = 0;
         if (!args.context.beginRaster(attachment, { 0.f, 0.f, 0.f, 0.f }) || !args.context.draw(gpu::GpuRasterId::region_raster_test, gpu::GpuRasterBlend::Replace, { quadPositions, source->buffer }, std::as_bytes(std::span<const RasterParams>(&params, 1)), 6)) {
             return eStatusFailed;
@@ -521,9 +569,11 @@ private:
     KnobBoolWPtr _drawRects;
     KnobDoubleWPtr _rectValue;
     KnobBoolWPtr _spinInPrepare;
+    KnobIntWPtr _extraPasses;
     std::atomic<int> _prepareCalls;
     std::atomic<int> _prepareSubmissions;
     std::atomic<bool> _prepareSpinning;
+    std::atomic<int> _extraPassesRecorded;
     std::mutex _preparedMutex;
     std::map<float, std::shared_ptr<const PreparedColour>> _prepared;
 };

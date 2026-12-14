@@ -265,6 +265,19 @@ private:
         std::vector<std::string> ports;
         // Keyed by output, the declared locals.
         std::map<std::string, std::string> locals;
+        // A block Begin's locals holding its values across the block, keyed by value, and the
+        // local its loop counts or tests on.
+        std::map<std::string, std::string> carried;
+        std::string control;
+    };
+
+    // A Begin and its End, and the nodes that run between them.
+    struct Block {
+        NodePtr begin;
+        NodePtr end;
+        const KernelBlockNode* beginNode = nullptr;
+        const KernelBlockNode* endNode = nullptr;
+        std::set<NodePtr> members;
     };
 
     void error(const NodePtr& node,
@@ -285,6 +298,14 @@ private:
     }
 
     std::vector<NodePtr> roots() const;
+    std::vector<Block> pairBlocks();
+    std::set<NodePtr> between(const Block& block,
+                              const std::map<NodePtr, std::vector<NodePtr>>& consumers);
+    void placeBlocks(std::vector<Block> candidates);
+    const Block* containerOf(const NodePtr& node) const;
+    void emitScope(const Block* scope);
+    void emitBlock(const Block& block);
+    void emitNode(const NodePtr& node);
     void resolveInputs(const NodePtr& node);
     void order(const std::vector<NodePtr>& roots);
     void assignLocals();
@@ -311,6 +332,12 @@ private:
     std::vector<NodePtr> _order;
     // The attributes the roots emitted so far write, and which root writes each.
     std::map<std::string, NodePtr> _written;
+    // The blocks emitted as blocks, an outer one before those it holds.
+    std::vector<Block> _blocks;
+    // Keyed by node, the innermost block it runs in; a Begin or End is in the block around its own.
+    std::map<NodePtr, const Block*> _containers;
+    std::map<NodePtr, const Block*> _blockEndedBy;
+    std::set<NodePtr> _blockBegins;
 };
 
 std::vector<NodePtr>
@@ -433,22 +460,37 @@ KernelCodeGenerator::assignLocals()
             read.insert(std::make_pair(input.second.upstream, input.second.output));
         }
     }
+    const auto claim = [&taken](const std::string& base) {
+        std::string local = base;
+        for (int n = 2; taken.count(local); ++n) {
+            local = base + "_" + std::to_string(n);
+        }
+        taken.insert(local);
+
+        return local;
+    };
     for (const NodePtr& node : _order) {
         NodeInfo& info = _nodes[node];
         // The Context gives every builtin and standard attribute; only those read are bound, since
         // binding one the geometry holds with another type fails the run.
         const bool readOnly = dynamic_cast<const KernelContextNode*>(info.effect) != nullptr;
         for (const OutputPortDescriptor& output : info.effect->getOutputPorts()) {
-            if (readOnly && !read.count(std::make_pair(node, output.name))) {
+            if ((readOnly && !read.count(std::make_pair(node, output.name))) || KernelBlockNode::isLinkType(output.type)) {
                 continue;
             }
-            const std::string base = nameOf(node) + "_" + output.name;
-            std::string local = base;
-            for (int n = 2; taken.count(local); ++n) {
-                local = base + "_" + std::to_string(n);
-            }
-            taken.insert(local);
-            info.locals[output.name] = local;
+            info.locals[output.name] = claim(nameOf(node) + "_" + output.name);
+        }
+        const KernelBlockNode* block = dynamic_cast<const KernelBlockNode*>(info.effect);
+        if (!block || !block->isBegin()) {
+            continue;
+        }
+        for (const KernelCodePort& value : block->getValues()) {
+            info.carried[value.name] = claim(nameOf(node) + "_" + value.name + "_carried");
+        }
+        if (block->getKind() == KernelBlockKind::ForLoop) {
+            info.control = claim(nameOf(node) + "_counter");
+        } else if (block->getKind() == KernelBlockKind::WhileLoop) {
+            info.control = claim(nameOf(node) + "_running");
         }
     }
 }
@@ -466,6 +508,8 @@ KernelCodeGenerator::checkProblems(const NodePtr& node,
         problem = parameter->getNameProblem();
     } else if (const KernelCodeNode* code = dynamic_cast<const KernelCodeNode*>(info.effect)) {
         problem = code->getProblem();
+    } else if (const KernelBlockNode* block = dynamic_cast<const KernelBlockNode*>(info.effect)) {
+        problem = block->getProblem();
     } else if ((typeid(effect) == typeid(KernelNode)) && !effect.getActiveSignature()) {
         problem = "The node has no kernel code.";
     }
@@ -652,34 +696,362 @@ KernelCodeGenerator::append(const NodePtr& node,
     }
 }
 
+std::vector<KernelCodeGenerator::Block>
+KernelCodeGenerator::pairBlocks()
+{
+    std::vector<NodePtr> begins;
+    std::map<NodePtr, std::vector<NodePtr>> endsOf;
+    const auto emitted = [this](const NodePtr& node) { return std::find(_order.begin(), _order.end(), node) != _order.end(); };
+
+    // A block nothing the output reads changes nothing, so only blocks with emitted nodes report.
+    for (const NodePtr& node : _builder.getNodes()) {
+        const KernelBlockNode* block = (node && node->isActivated()) ? dynamic_cast<const KernelBlockNode*>(node->getEffectInstance().get()) : nullptr;
+        if (!block) {
+            continue;
+        }
+        if (block->isBegin()) {
+            if (emitted(node)) {
+                begins.push_back(node);
+            }
+            continue;
+        }
+        const std::string beginLabel = KernelBlockNode::kindLabel(block->getKind()) + " Begin";
+        const std::vector<std::string> ports = block->getPorts();
+        const std::vector<std::string>::const_iterator port = std::find(ports.begin(), ports.end(), std::string(kKernelBlockBeginPort));
+        const NodePtr upstream = (port == ports.end()) ? NodePtr() : throughDots(node->getInput((int)(port - ports.begin())));
+        const KernelBlockNode* begin = upstream ? dynamic_cast<const KernelBlockNode*>(upstream->getEffectInstance().get()) : nullptr;
+        const bool valid = begin && begin->isBegin() && (begin->getKind() == block->getKind());
+        if (valid) {
+            endsOf[upstream].push_back(node);
+        } else if (!emitted(node)) {
+            continue;
+        } else if (!upstream) {
+            error(node, "Its begin input reads nothing: connect it to the block output of the " + beginLabel + " whose block it ends.");
+        } else {
+            error(node, "Its begin input reads " + nameOf(upstream) + ", which is not a " + beginLabel + ": connect it to the block output of one.");
+        }
+    }
+
+    std::vector<Block> ret;
+    for (const NodePtr& begin : begins) {
+        const KernelBlockNode* beginNode = dynamic_cast<const KernelBlockNode*>(begin->getEffectInstance().get());
+        const std::string endLabel = KernelBlockNode::kindLabel(beginNode->getKind()) + " End";
+        const std::vector<NodePtr>& ends = endsOf[begin];
+        if (ends.empty()) {
+            error(begin, "No " + endLabel + " ends this block: connect the block output to the begin input of one.");
+            continue;
+        }
+        if (ends.size() > 1) {
+            std::string names;
+            for (const NodePtr& end : ends) {
+                names += (names.empty() ? "" : ", ") + nameOf(end);
+            }
+            error(begin, "More than one " + endLabel + " ends this block (" + names + "): a block has one.");
+            continue;
+        }
+        const NodePtr& end = ends.front();
+        if (!emitted(end)) {
+            error(begin, "Its End, " + nameOf(end) + ", does not lead to the output, so the block never closes: connect an output of " + nameOf(end) + " on.");
+            continue;
+        }
+        const KernelBlockNode* endNode = dynamic_cast<const KernelBlockNode*>(end->getEffectInstance().get());
+        std::map<std::string, std::string> carried;
+        for (const KernelCodePort& value : beginNode->getValues()) {
+            carried[value.name] = value.type;
+        }
+        bool matches = true;
+        for (const KernelCodePort& value : endNode->getValues()) {
+            const std::map<std::string, std::string>::const_iterator found = carried.find(value.name);
+            if (found == carried.end()) {
+                error(end, "Gives out " + value.name + ", which " + nameOf(begin) + " does not carry: an End gives out only values its Begin carries.");
+                matches = false;
+            } else if (found->second != value.type) {
+                error(end, "Gives out " + value.name + " as " + value.type + ", but " + nameOf(begin) + " carries it as " + found->second + ".");
+                matches = false;
+            }
+        }
+        if (matches) {
+            Block block;
+            block.begin = begin;
+            block.end = end;
+            block.beginNode = beginNode;
+            block.endNode = endNode;
+            ret.push_back(block);
+        }
+    }
+
+    return ret;
+}
+
+std::set<NodePtr>
+KernelCodeGenerator::between(const Block& block,
+                             const std::map<NodePtr, std::vector<NodePtr>>& consumers)
+{
+    std::set<NodePtr> downstream;
+    std::vector<NodePtr> stack { block.begin };
+
+    while (!stack.empty()) {
+        const NodePtr node = stack.back();
+        stack.pop_back();
+        const std::map<NodePtr, std::vector<NodePtr>>::const_iterator readers = consumers.find(node);
+        if (readers == consumers.end()) {
+            continue;
+        }
+        for (const NodePtr& reader : readers->second) {
+            if ((reader != block.end) && downstream.insert(reader).second) {
+                stack.push_back(reader);
+            }
+        }
+    }
+
+    std::set<NodePtr> members;
+    std::set<NodePtr> upstream;
+    if (std::find(_order.begin(), _order.end(), block.end) != _order.end()) {
+        stack.assign(1, block.end);
+    }
+    while (!stack.empty()) {
+        const NodePtr node = stack.back();
+        stack.pop_back();
+        for (const std::pair<const std::string, Edge>& input : _nodes[node].inputs) {
+            const NodePtr& read = input.second.upstream;
+            if ((read != block.begin) && upstream.insert(read).second) {
+                stack.push_back(read);
+                if (downstream.count(read)) {
+                    members.insert(read);
+                }
+            }
+        }
+    }
+
+    return members;
+}
+
+void
+KernelCodeGenerator::placeBlocks(std::vector<Block> candidates)
+{
+    std::map<NodePtr, std::vector<NodePtr>> consumers;
+    for (const NodePtr& node : _order) {
+        for (const std::pair<const std::string, Edge>& input : _nodes[node].inputs) {
+            consumers[input.second.upstream].push_back(node);
+        }
+    }
+
+    std::vector<Block> blocks;
+    for (const Block& candidate : candidates) {
+        if (std::find(_order.begin(), _order.end(), candidate.begin) != _order.end()) {
+            blocks.push_back(candidate);
+        }
+    }
+    // A block with an error is no block: its Begin and End pass their values on, which changes
+    // what the others hold, so they are placed again without it.
+    for (;;) {
+        for (Block& block : blocks) {
+            block.members = between(block, consumers);
+        }
+        // A block whose End runs inside another block runs inside it whole: its Begin may read
+        // only values from outside, but the block's code cannot straddle the other's braces.
+        for (bool grew = true; grew;) {
+            grew = false;
+            for (Block& outer : blocks) {
+                for (const Block& inner : blocks) {
+                    if ((&outer == &inner) || !outer.members.count(inner.end)) {
+                        continue;
+                    }
+                    grew = outer.members.insert(inner.begin).second || grew;
+                    for (const NodePtr& node : inner.members) {
+                        grew = outer.members.insert(node).second || grew;
+                    }
+                }
+            }
+        }
+        std::vector<Block> kept;
+        for (const Block& block : blocks) {
+            std::string problem;
+            for (const NodePtr& node : _order) {
+                if ((node == block.end) || block.members.count(node)) {
+                    continue;
+                }
+                for (const std::pair<const std::string, Edge>& input : _nodes[node].inputs) {
+                    const NodePtr& read = input.second.upstream;
+                    if ((read == block.begin) || block.members.count(read)) {
+                        problem = nameOf(node) + " reads " + nameOf(read) + ", which runs inside this block, from outside it: a value leaves a block only through its End, " + nameOf(block.end) + ".";
+                        break;
+                    }
+                }
+                if (!problem.empty()) {
+                    break;
+                }
+            }
+            for (const Block& other : blocks) {
+                if (!problem.empty() || (&other == &block)) {
+                    continue;
+                }
+                const bool holds = block.members.count(other.end) > 0;
+                const bool held = other.members.count(block.end) > 0;
+                bool shared = false;
+                for (const NodePtr& node : block.members) {
+                    if (other.members.count(node)) {
+                        shared = true;
+                        break;
+                    }
+                }
+                if ((holds && held) || (shared && !holds && !held)) {
+                    problem = "This block and the one " + nameOf(other.begin) + " begins overlap: blocks must nest, one wholly inside the other.";
+                }
+            }
+            if (problem.empty()) {
+                kept.push_back(block);
+            } else {
+                error(block.begin, problem);
+            }
+        }
+        if (kept.size() == blocks.size()) {
+            break;
+        }
+        blocks.swap(kept);
+    }
+
+    // Outer blocks first, so that an inner block's claim on a node overrides theirs.
+    std::sort(blocks.begin(), blocks.end(), [](const Block& a, const Block& b) { return a.members.size() > b.members.size(); });
+    _blocks = std::move(blocks);
+    for (const Block& block : _blocks) {
+        for (const NodePtr& node : block.members) {
+            _containers[node] = &block;
+        }
+        _blockEndedBy[block.end] = &block;
+        _blockBegins.insert(block.begin);
+    }
+}
+
+const KernelCodeGenerator::Block*
+KernelCodeGenerator::containerOf(const NodePtr& node) const
+{
+    const std::map<NodePtr, const Block*>::const_iterator found = _containers.find(node);
+
+    return (found == _containers.end()) ? nullptr : found->second;
+}
+
+void
+KernelCodeGenerator::emitScope(const Block* scope)
+{
+    // A block goes where its End is in the order: after everything any of its nodes reads, before
+    // everything that reads its End.
+    for (const NodePtr& node : _order) {
+        if (containerOf(node) != scope) {
+            continue;
+        }
+        const std::map<NodePtr, const Block*>::const_iterator ended = _blockEndedBy.find(node);
+        if (ended != _blockEndedBy.end()) {
+            emitBlock(*ended->second);
+        } else if (!_blockBegins.count(node)) {
+            emitNode(node);
+        }
+    }
+}
+
+void
+KernelCodeGenerator::emitBlock(const Block& block)
+{
+    const NodePtr& begin = block.begin;
+    const NodePtr& end = block.end;
+    NodeInfo& beginInfo = _nodes[begin];
+    NodeInfo& endInfo = _nodes[end];
+    const std::vector<KernelCodePort> values = block.beginNode->getValues();
+    const auto localOf = [](const NodeInfo& info, const std::string& output) {
+        const std::map<std::string, std::string>::const_iterator local = info.locals.find(output);
+
+        return (local == info.locals.end()) ? std::string() : local->second;
+    };
+
+    checkProblems(begin, beginInfo);
+    std::string code;
+    for (const KernelCodePort& value : values) {
+        code += value.type + " " + beginInfo.carried[value.name] + " = " + inputText(beginInfo, begin, value.name) + ";\n";
+    }
+    const std::string& control = beginInfo.control;
+    switch (block.beginNode->getKind()) {
+    case KernelBlockKind::If:
+        code += "if (" + inputText(beginInfo, begin, kKernelBlockParamCondition) + ") {\n";
+        break;
+    case KernelBlockKind::ForLoop: {
+        code += "for (int " + control + " = 0; " + control + " < " + inputText(beginInfo, begin, kKernelBlockParamCount) + "; " + control + " += 1) {\n";
+        const std::string index = localOf(beginInfo, kKernelBlockIndexOutput);
+        if (!index.empty()) {
+            code += "int " + index + " = " + control + ";\n";
+        }
+        break;
+    }
+    case KernelBlockKind::WhileLoop:
+        code += "int " + control + " = " + inputText(beginInfo, begin, kKernelBlockParamCondition) + ";\n";
+        code += "while (" + control + ") {\n";
+        break;
+    }
+    for (const KernelCodePort& value : values) {
+        const std::string local = localOf(beginInfo, value.name);
+        if (!local.empty()) {
+            code += value.type + " " + local + " = " + beginInfo.carried[value.name] + ";\n";
+        }
+    }
+    append(begin, code);
+
+    emitScope(&block);
+
+    checkProblems(end, endInfo);
+    const std::vector<KernelCodePort> outputs = block.endNode->getValues();
+    code.clear();
+    for (const KernelCodePort& value : outputs) {
+        if (endInfo.inputs.count(value.name)) {
+            code += beginInfo.carried[value.name] + " = " + inputText(endInfo, end, value.name) + ";\n";
+        }
+    }
+    if (block.beginNode->getKind() == KernelBlockKind::WhileLoop) {
+        code += control + " = " + inputText(endInfo, end, kKernelBlockParamCondition) + ";\n";
+    }
+    code += "}\n";
+    for (const KernelCodePort& value : outputs) {
+        const std::string local = localOf(endInfo, value.name);
+        if (!local.empty()) {
+            code += value.type + " " + local + " = " + beginInfo.carried[value.name] + ";\n";
+        }
+    }
+    append(end, code);
+}
+
+void
+KernelCodeGenerator::emitNode(const NodePtr& node)
+{
+    NodeInfo& info = _nodes[node];
+
+    checkProblems(node, info);
+    checkWrites(node, info);
+    std::string declarations;
+    for (const OutputPortDescriptor& output : info.effect->getOutputPorts()) {
+        const std::map<std::string, std::string>::const_iterator local = info.locals.find(output.name);
+        if (local != info.locals.end()) {
+            declarations += output.type + " " + local->second + ";\n";
+        }
+    }
+    append(node, declarations);
+    const int before = (int)_result.lineToNode.size();
+    const std::string code = codeOf(node, info);
+    append(node, code);
+    const KernelNode::UserLines user = info.effect->userLines();
+    if (!code.empty() && (user.count > 0)) {
+        _result.userLines[node] = KernelNode::UserLines { before + user.first, user.count };
+    }
+    if (_result.nodeLines[node].empty()) {
+        _result.nodeLines.erase(node);
+    }
+}
+
 KernelGenResult
 KernelCodeGenerator::run()
 {
     order(roots());
+    std::vector<Block> blocks = pairBlocks();
     assignLocals();
-    for (const NodePtr& node : _order) {
-        NodeInfo& info = _nodes[node];
-        checkProblems(node, info);
-        checkWrites(node, info);
-        std::string declarations;
-        for (const OutputPortDescriptor& output : info.effect->getOutputPorts()) {
-            const std::map<std::string, std::string>::const_iterator local = info.locals.find(output.name);
-            if (local != info.locals.end()) {
-                declarations += output.type + " " + local->second + ";\n";
-            }
-        }
-        append(node, declarations);
-        const int before = (int)_result.lineToNode.size();
-        const std::string code = codeOf(node, info);
-        append(node, code);
-        const KernelNode::UserLines user = info.effect->userLines();
-        if (!code.empty() && (user.count > 0)) {
-            _result.userLines[node] = KernelNode::UserLines { before + user.first, user.count };
-        }
-        if (_result.nodeLines[node].empty()) {
-            _result.nodeLines.erase(node);
-        }
-    }
+    placeBlocks(std::move(blocks));
+    emitScope(nullptr);
 
     return _result;
 }

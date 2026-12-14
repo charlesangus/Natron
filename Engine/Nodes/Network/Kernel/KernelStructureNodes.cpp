@@ -140,12 +140,13 @@ knobAttribute(const std::string& name,
 }
 
 NetworkAttribute
-inputAttribute(const KernelCodePort& port)
+inputAttribute(const KernelCodePort& port,
+               const std::string& hint)
 {
     NetworkAttribute attribute;
     attribute.name = port.name;
     attribute.label = port.name;
-    attribute.hint = "The value of " + port.name + " in the code.";
+    attribute.hint = hint;
     attribute.page = kControlsPage;
     attribute.linkable = true;
     attribute.portOnly = true;
@@ -156,6 +157,36 @@ inputAttribute(const KernelCodePort& port)
     attribute.port.varying = true;
 
     return attribute;
+}
+
+OutputPortDescriptor
+outputDescriptor(const std::string& name,
+                 const std::string& type)
+{
+    OutputPortDescriptor descriptor;
+    descriptor.name = name;
+    descriptor.type = type;
+    descriptor.typeClass = typeClassOf(type);
+
+    return descriptor;
+}
+
+// The text a saved text knob holds, fallback when it was not saved.
+std::string
+savedText(const Serialization::NodeSerialization& serialization,
+          const char* knobName,
+          const std::string& fallback)
+{
+    for (const Serialization::KnobSerialization& knob : serialization.knobs) {
+        if ((knob.name != knobName) || knob.dimensions.empty() || !knob.dimensions[0].value) {
+            continue;
+        }
+        if (const std::string* text = std::get_if<std::string>(&*knob.dimensions[0].value)) {
+            return *text;
+        }
+    }
+
+    return fallback;
 }
 
 NetworkNodeLayout
@@ -186,6 +217,175 @@ codeLayout()
                                               kDefaultCode));
 
     return layout;
+}
+
+const char* const kDefaultValues = "float value";
+
+const KernelBlockKind kBlockKinds[] = { KernelBlockKind::If, KernelBlockKind::ForLoop, KernelBlockKind::WhileLoop };
+
+std::string
+blockPluginId(KernelBlockKind kind,
+              bool begin)
+{
+    switch (kind) {
+    case KernelBlockKind::If:
+        return begin ? PLUGINID_KERNEL_IFBEGIN : PLUGINID_KERNEL_IFEND;
+    case KernelBlockKind::ForLoop:
+        return begin ? PLUGINID_KERNEL_FORLOOPBEGIN : PLUGINID_KERNEL_FORLOOPEND;
+    case KernelBlockKind::WhileLoop:
+        break;
+    }
+
+    return begin ? PLUGINID_KERNEL_WHILELOOPBEGIN : PLUGINID_KERNEL_WHILELOOPEND;
+}
+
+typedef EffectInstance* (*EffectBuilder)(NodePtr);
+
+EffectBuilder
+blockBuilder(KernelBlockKind kind,
+             bool begin)
+{
+    switch (kind) {
+    case KernelBlockKind::If:
+        return begin ? &KernelBlockNode::BuildEffect<KernelBlockKind::If, true> : &KernelBlockNode::BuildEffect<KernelBlockKind::If, false>;
+    case KernelBlockKind::ForLoop:
+        return begin ? &KernelBlockNode::BuildEffect<KernelBlockKind::ForLoop, true> : &KernelBlockNode::BuildEffect<KernelBlockKind::ForLoop, false>;
+    case KernelBlockKind::WhileLoop:
+        break;
+    }
+
+    return begin ? &KernelBlockNode::BuildEffect<KernelBlockKind::WhileLoop, true> : &KernelBlockNode::BuildEffect<KernelBlockKind::WhileLoop, false>;
+}
+
+// A port of the block's own, with a knob of kind unless it is None.
+NetworkAttribute
+blockPortAttribute(const std::string& name,
+                   const std::string& type,
+                   NetworkKnobKind knob,
+                   double defaultValue,
+                   const std::string& hint)
+{
+    NetworkAttribute attribute;
+    attribute.name = name;
+    attribute.label = shaderLabelFromScriptName(name);
+    attribute.hint = hint;
+    attribute.page = kControlsPage;
+    attribute.knob = knob;
+    if (knob != NetworkKnobKind::None) {
+        attribute.defaults = { defaultValue };
+    } else {
+        attribute.portOnly = true;
+    }
+    if (knob == NetworkKnobKind::Int) {
+        attribute.hasMinimum = true;
+        attribute.minimum = 0.;
+        attribute.hasDisplayMaximum = true;
+        attribute.displayMaximum = 100.;
+    }
+    attribute.linkable = true;
+    attribute.port.attribute = name;
+    attribute.port.page = kControlsPage;
+    attribute.port.type = type;
+    attribute.port.typeClass = typeClassOf(type);
+    attribute.port.varying = true;
+
+    return attribute;
+}
+
+NetworkNodeLayout
+blockLayout(KernelBlockKind kind,
+            bool begin)
+{
+    const std::string label = KernelBlockNode::kindLabel(kind);
+    NetworkNodeLayout layout;
+
+    layout.pluginId = blockPluginId(kind, begin);
+    layout.label = label + (begin ? " Begin" : " End");
+    layout.category = kStructureCategory;
+    layout.grouping = std::string(kKernelNodeGroup) + "/" + kStructureCategory;
+    layout.targets = { kKernelTarget };
+    layout.pages = { kControlsPage };
+    layout.buildEffect = blockBuilder(kind, begin);
+    switch (kind) {
+    case KernelBlockKind::If:
+        layout.searchAliases = { "if", "condition", "branch", "block" };
+        layout.description = begin ? "Starts an If block. The nodes between it and its If End run only when the condition holds. "
+                                     "Inside the block its outputs are the values it carries; when the condition does not hold, "
+                                     "the If End gives them as they came in."
+                                   : "Ends an If block. When the condition holds it gives the values its inputs leave; when it does "
+                                     "not, the values as they came into the If Begin.";
+        break;
+    case KernelBlockKind::ForLoop:
+        layout.searchAliases = { "for", "loop", "repeat", "block" };
+        layout.description = begin ? "Starts a For Loop block. The nodes between it and its For Loop End run count times. Inside "
+                                     "the block its outputs are the values it carries as the previous run left them, and index "
+                                     "counts the runs from 0."
+                                   : "Ends a For Loop block. Its inputs give the values each run leaves for the next; its outputs "
+                                     "are the values after the last run.";
+        break;
+    case KernelBlockKind::WhileLoop:
+        layout.searchAliases = { "while", "loop", "repeat", "block" };
+        layout.description = begin ? "Starts a While Loop block. The nodes between it and its While Loop End run while the "
+                                     "condition holds: this node's before the first run, the While Loop End's after each run. "
+                                     "Inside the block its outputs are the values it carries as the previous run left them. A "
+                                     "loop that never ends runs until the render is cancelled."
+                                   : "Ends a While Loop block. Its inputs give the values each run leaves for the next, and its "
+                                     "condition, computed from them, whether to run again; its outputs are the values after the "
+                                     "last run.";
+        break;
+    }
+    layout.attributes.push_back(knobAttribute(kKernelBlockParamValues,
+                                              begin ? "The values the block carries, one per line as a type then a name, such as \"vector position\". "
+                                                      "Each is an input, its value before the block, and an output, its value inside it. The "
+                                                      "types are float, int, vector2, vector, vector4, matrix3, matrix and string."
+                                                    : "The values the block gives out, one per line as a type then a name, such as \"vector position\". "
+                                                      "Each must be a value the Begin carries, of the same type: an input, its value when a run ends, "
+                                                      "and an output, its value after the block.",
+                                              kDefaultValues));
+    const std::string link = KernelBlockNode::linkType(kind);
+    if (begin) {
+        if (kind == KernelBlockKind::ForLoop) {
+            layout.attributes.push_back(blockPortAttribute(kKernelBlockParamCount, "int", NetworkKnobKind::Int, 1., "How many times the block runs."));
+            layout.defaultPorts = { kKernelBlockParamCount };
+        } else {
+            layout.attributes.push_back(blockPortAttribute(kKernelBlockParamCondition, "int", NetworkKnobKind::Bool, 1.,
+                                                           (kind == KernelBlockKind::If) ? "Whether the block runs: any value but zero runs it."
+                                                                                         : "Whether the block runs at all: any value but zero runs it once, "
+                                                                                           "after which the While Loop End's condition decides."));
+            layout.defaultPorts = { kKernelBlockParamCondition };
+        }
+        layout.outputs.push_back(outputDescriptor(kKernelBlockOutput, link));
+        if (kind == KernelBlockKind::ForLoop) {
+            layout.outputs.push_back(outputDescriptor(kKernelBlockIndexOutput, "int"));
+        }
+    } else {
+        layout.attributes.push_back(blockPortAttribute(kKernelBlockBeginPort, link, NetworkKnobKind::None, 0.,
+                                                       "The block output of the " + label + " Begin this node ends the block of."));
+        layout.defaultPorts = { kKernelBlockBeginPort };
+        if (kind == KernelBlockKind::WhileLoop) {
+            layout.attributes.push_back(blockPortAttribute(kKernelBlockParamCondition, "int", NetworkKnobKind::Bool, 0.,
+                                                           "Whether to run the block again, from the values this run leaves: any value but zero runs it again."));
+            layout.defaultPorts.push_back(kKernelBlockParamCondition);
+        }
+    }
+
+    return layout;
+}
+
+// The names a block's values may not have: its own attributes' and outputs'.
+const std::vector<std::string>&
+blockReservedNames()
+{
+    static const std::vector<std::string> names = {
+        kKernelBlockParamValues,
+        kKernelBlockParamCondition,
+        kKernelBlockParamCount,
+        kKernelBlockBeginPort,
+        kKernelBlockOutput,
+        kKernelBlockIndexOutput,
+    };
+
+    return names;
 }
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
@@ -232,6 +432,13 @@ parseKernelCodePorts(const std::string& text,
 }
 
 void
+KernelOutputList::set(std::vector<OutputPortDescriptor> outputs)
+{
+    _history.push_back(std::make_unique<const std::vector<OutputPortDescriptor>>(std::move(outputs)));
+    _current.store(_history.back().get(), std::memory_order_release);
+}
+
+void
 registerKernelStructurePlugins()
 {
     static std::once_flag once;
@@ -240,13 +447,19 @@ registerKernelStructurePlugins()
         if (const NetworkNodeLayout* added = NetworkNode::addLayout(codeLayout())) {
             (void)NetworkNode::registerPlugin(*added);
         }
+        for (const KernelBlockKind kind : kBlockKinds) {
+            for (const bool begin : { true, false }) {
+                if (const NetworkNodeLayout* added = NetworkNode::addLayout(blockLayout(kind, begin))) {
+                    (void)NetworkNode::registerPlugin(*added);
+                }
+            }
+        }
     });
 }
 
 KernelCodeNode::KernelCodeNode(NodePtr node)
     : KernelNode(node)
-    , _outputs(nullptr)
-    , _outputHistory()
+    , _outputs()
 {
     setPortLists(kDefaultInputs, kDefaultOutputs);
     publishDefaultPorts();
@@ -406,7 +619,7 @@ KernelCodeNode::userLines() const
 const std::vector<OutputPortDescriptor>&
 KernelCodeNode::getOutputPorts() const
 {
-    const std::vector<OutputPortDescriptor>* outputs = _outputs.load(std::memory_order_acquire);
+    const std::vector<OutputPortDescriptor>* outputs = _outputs.get();
 
     return outputs ? *outputs : KernelNode::getOutputPorts();
 }
@@ -431,38 +644,20 @@ KernelCodeNode::setPortLists(const std::string& inputsText,
     std::vector<OutputPortDescriptor> descriptors;
 
     for (const KernelCodePort& port : inputs) {
-        attributes.push_back(inputAttribute(port));
+        attributes.push_back(inputAttribute(port, "The value of " + port.name + " in the code."));
     }
     for (const KernelCodePort& port : outputs) {
-        OutputPortDescriptor descriptor;
-        descriptor.name = port.name;
-        descriptor.type = port.type;
-        descriptor.typeClass = typeClassOf(port.type);
-        descriptors.push_back(descriptor);
+        descriptors.push_back(outputDescriptor(port.name, port.type));
     }
     setExtraAttributes(std::move(attributes));
-    _outputHistory.push_back(std::make_unique<const std::vector<OutputPortDescriptor>>(std::move(descriptors)));
-    _outputs.store(_outputHistory.back().get(), std::memory_order_release);
+    _outputs.set(std::move(descriptors));
 }
 
 void
 KernelCodeNode::restoreExtraAttributes(const Serialization::NodeSerializationPtr& serialization)
 {
-    std::string inputs = kDefaultInputs;
-    std::string outputs = kDefaultOutputs;
-
-    for (const Serialization::KnobSerialization& knob : serialization->knobs) {
-        if (knob.dimensions.empty() || !knob.dimensions[0].value) {
-            continue;
-        }
-        const std::string* text = std::get_if<std::string>(&*knob.dimensions[0].value);
-        if (text && (knob.name == kKernelCodeParamInputs)) {
-            inputs = *text;
-        } else if (text && (knob.name == kKernelCodeParamOutputs)) {
-            outputs = *text;
-        }
-    }
-    setPortLists(inputs, outputs);
+    setPortLists(savedText(*serialization, kKernelCodeParamInputs, kDefaultInputs),
+                 savedText(*serialization, kKernelCodeParamOutputs, kDefaultOutputs));
 }
 
 bool
@@ -483,6 +678,172 @@ KernelCodeNode::knobChanged(KnobI* k,
     setPortLists(textOf(kKernelCodeParamInputs), textOf(kKernelCodeParamOutputs));
     // No ports given: the inputs are shown in the order of the list.
     setPorts(std::vector<std::string>());
+    refreshInputPorts();
+
+    return true;
+}
+
+KernelBlockNode::KernelBlockNode(NodePtr node,
+                                 KernelBlockKind kind,
+                                 bool begin)
+    : KernelNode(node)
+    , _kind(kind)
+    , _begin(begin)
+    , _outputs()
+{
+    setValueList(kDefaultValues);
+    publishDefaultPorts();
+}
+
+std::string
+KernelBlockNode::kindLabel(KernelBlockKind kind)
+{
+    switch (kind) {
+    case KernelBlockKind::If:
+        return "If";
+    case KernelBlockKind::ForLoop:
+        return "For Loop";
+    case KernelBlockKind::WhileLoop:
+        break;
+    }
+
+    return "While Loop";
+}
+
+std::string
+KernelBlockNode::linkType(KernelBlockKind kind)
+{
+    switch (kind) {
+    case KernelBlockKind::If:
+        return "ifBlock";
+    case KernelBlockKind::ForLoop:
+        return "forLoopBlock";
+    case KernelBlockKind::WhileLoop:
+        break;
+    }
+
+    return "whileLoopBlock";
+}
+
+bool
+KernelBlockNode::isLinkType(const std::string& type)
+{
+    for (const KernelBlockKind kind : kBlockKinds) {
+        if (type == linkType(kind)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+std::vector<KernelCodePort>
+KernelBlockNode::readValues(const std::string& text,
+                            std::vector<std::string>* problems) const
+{
+    return parseKernelCodePorts(text, blockReservedNames(), problems);
+}
+
+std::string
+KernelBlockNode::valuesText() const
+{
+    const KnobStringPtr text = std::dynamic_pointer_cast<KnobString>(getAttributeKnob(kKernelBlockParamValues));
+
+    return text ? text->getValue() : std::string(kDefaultValues);
+}
+
+std::vector<KernelCodePort>
+KernelBlockNode::getValues() const
+{
+    return readValues(valuesText(), nullptr);
+}
+
+std::string
+KernelBlockNode::getProblem() const
+{
+    std::vector<std::string> problems;
+    std::string text;
+
+    (void)readValues(valuesText(), &problems);
+    for (const std::string& problem : problems) {
+        text += (text.empty() ? "Values: " : "\nValues: ") + problem;
+    }
+
+    return text;
+}
+
+std::string
+KernelBlockNode::expandCode(const std::function<std::string(const std::string&)>& input,
+                            const std::function<std::string(const std::string&)>& output) const
+{
+    std::string code;
+
+    for (const KernelCodePort& port : getValues()) {
+        const std::string local = output(port.name);
+        if (!local.empty()) {
+            code += local + " = " + input(port.name) + ";\n";
+        }
+    }
+    const std::string index = (_begin && (_kind == KernelBlockKind::ForLoop)) ? output(kKernelBlockIndexOutput) : std::string();
+    if (!index.empty()) {
+        code += index + " = 0;\n";
+    }
+
+    return code;
+}
+
+const std::vector<OutputPortDescriptor>&
+KernelBlockNode::getOutputPorts() const
+{
+    const std::vector<OutputPortDescriptor>* outputs = _outputs.get();
+
+    return outputs ? *outputs : KernelNode::getOutputPorts();
+}
+
+bool
+KernelBlockNode::hasVaryingOutputs() const
+{
+    return true;
+}
+
+void
+KernelBlockNode::setValueList(const std::string& text)
+{
+    const std::vector<KernelCodePort> values = readValues(text, nullptr);
+    std::vector<NetworkAttribute> attributes;
+    std::vector<OutputPortDescriptor> outputs = layout().outputs;
+
+    for (const KernelCodePort& port : values) {
+        attributes.push_back(inputAttribute(port, _begin ? "The value of " + port.name + " before the block." : "The value of " + port.name + " when a run of the block ends; unconnected, the run leaves it as it was."));
+        outputs.push_back(outputDescriptor(port.name, port.type));
+    }
+    setExtraAttributes(std::move(attributes));
+    _outputs.set(std::move(outputs));
+}
+
+void
+KernelBlockNode::restoreExtraAttributes(const Serialization::NodeSerializationPtr& serialization)
+{
+    setValueList(savedText(*serialization, kKernelBlockParamValues, kDefaultValues));
+}
+
+bool
+KernelBlockNode::knobChanged(KnobI* k,
+                             ValueChangedReasonEnum reason,
+                             ViewSpec view,
+                             double time,
+                             bool originatedFromMainThread)
+{
+    if (KernelNode::knobChanged(k, reason, view, time, originatedFromMainThread)) {
+        return true;
+    }
+    const KnobIPtr values = getAttributeKnob(kKernelBlockParamValues);
+    if (!onMainThread() || !values || (k != values.get())) {
+        return false;
+    }
+    setValueList(valuesText());
+    // The block's own ports keep their place; values no longer listed drop out and new ones follow.
+    setPorts(getPorts());
     refreshInputPorts();
 
     return true;

@@ -103,7 +103,9 @@ struct KernelGenResult {
  * upstream first, are emitted, and nothing else. Each output a node gives is a local named
  * "<node>_<output>", declared before the node's code; an input reads its upstream's local, or,
  * unconnected, its knob's value at options.time as a literal of the input's type, so editing
- * such a knob changes the source. Of two roots writing one attribute the later wins, with a
+ * such a knob changes the source. The nodes downstream of a block Begin and upstream of its End
+ * are emitted inside the block's if, for or while, and the values the block carries are locals
+ * declared before it. Of two roots writing one attribute the later wins, with a
  * warning on it. May run on any thread: the graph is read as it stands, and an edit during a
  * cook aborts it.
  **/

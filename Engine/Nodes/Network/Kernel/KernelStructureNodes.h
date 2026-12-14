@@ -45,6 +45,25 @@
 // The Code node's outputs, one "<type> <name>" per line.
 #define kKernelCodeParamOutputs "outputs"
 
+#define PLUGINID_KERNEL_IFBEGIN "kernel_IfBegin"
+#define PLUGINID_KERNEL_IFEND "kernel_IfEnd"
+#define PLUGINID_KERNEL_FORLOOPBEGIN "kernel_ForLoopBegin"
+#define PLUGINID_KERNEL_FORLOOPEND "kernel_ForLoopEnd"
+#define PLUGINID_KERNEL_WHILELOOPBEGIN "kernel_WhileLoopBegin"
+#define PLUGINID_KERNEL_WHILELOOPEND "kernel_WhileLoopEnd"
+
+// The values a block's Begin or End carries, one "<type> <name>" per line.
+#define kKernelBlockParamValues "values"
+// If Begin and While Loop Begin: whether the block runs. While Loop End: whether it runs again.
+#define kKernelBlockParamCondition "condition"
+// For Loop Begin: how many times the block runs.
+#define kKernelBlockParamCount "count"
+// The End's port that reads its Begin's kKernelBlockOutput, which pairs the two.
+#define kKernelBlockBeginPort "begin"
+#define kKernelBlockOutput "block"
+// For Loop Begin: which run of the block this is, from 0.
+#define kKernelBlockIndexOutput "index"
+
 NATRON_NAMESPACE_ENTER
 
 // One typed, named port of a Code node.
@@ -64,7 +83,27 @@ std::vector<KernelCodePort> parseKernelCodePorts(const std::string& text,
                                                  std::vector<std::string>* problems);
 
 /**
- * @brief Registers the structure plug-ins for the kernel target: Code. Main thread, after
+ * @brief Outputs that follow a node's knobs: set on the main thread, read on any. Every list ever
+ * set stays alive until the node is deleted, so that a reference get() gave stays valid.
+ **/
+class KernelOutputList {
+public:
+    // Null before the first set().
+    const std::vector<OutputPortDescriptor>* get() const
+    {
+        return _current.load(std::memory_order_acquire);
+    }
+
+    void set(std::vector<OutputPortDescriptor> outputs);
+
+private:
+    std::atomic<const std::vector<OutputPortDescriptor>*> _current { nullptr };
+    std::vector<std::unique_ptr<const std::vector<OutputPortDescriptor>>> _history;
+};
+
+/**
+ * @brief Registers the structure plug-ins for the kernel target: Code and the If, For Loop and
+ * While Loop blocks. Main thread, after
  * registerKernelPortTypes(); once, later calls do nothing.
  **/
 void registerKernelStructurePlugins();
@@ -131,9 +170,91 @@ private:
 
     std::string bodyOf() const;
 
-    std::atomic<const std::vector<OutputPortDescriptor>*> _outputs;
-    // Every list of outputs ever set, so that a reference getOutputPorts() gave stays valid.
-    std::vector<std::unique_ptr<const std::vector<OutputPortDescriptor>>> _outputHistory;
+    KernelOutputList _outputs;
+};
+
+enum class KernelBlockKind {
+    If,
+    ForLoop,
+    WhileLoop,
+};
+
+/**
+ * @brief The Begin or the End of an If, For Loop or While Loop block. The End's begin input reads
+ * the Begin's block output, which pairs them. The nodes downstream of the Begin and upstream of
+ * the End run inside the block: once when the If's condition holds, count times for a For Loop,
+ * and, for a While Loop, while the Begin's condition holds at the start and the End's condition
+ * after each run. The values the Begin carries are its inputs before the block and its outputs
+ * inside it; the End's inputs give the values a run leaves (an unconnected one leaves the value as
+ * it was), and its outputs are the values after the block. A Begin and an End that are not a pair
+ * pass their inputs on unchanged, and the code generator reports them.
+ **/
+class KernelBlockNode
+    : public KernelNode {
+public:
+    template <KernelBlockKind kind, bool begin>
+    static EffectInstance* BuildEffect(NodePtr node)
+    {
+        return new KernelBlockNode(node, kind, begin);
+    }
+
+    KernelBlockNode(NodePtr node,
+                    KernelBlockKind kind,
+                    bool begin);
+
+    KernelBlockKind getKind() const
+    {
+        return _kind;
+    }
+
+    bool isBegin() const
+    {
+        return _begin;
+    }
+
+    // "If", "For Loop" or "While Loop".
+    static std::string kindLabel(KernelBlockKind kind);
+
+    // The type of the block output and begin input of kind's blocks, which joins nothing else.
+    static std::string linkType(KernelBlockKind kind);
+
+    static bool isLinkType(const std::string& type);
+
+    // The values the list makes, those with a problem left out. Any thread.
+    std::vector<KernelCodePort> getValues() const;
+
+    // Why the list cannot be used as it is, empty when it can.
+    std::string getProblem() const;
+
+    // What the node gives when it is not one of a pair: its values as they come in.
+    virtual std::string expandCode(const std::function<std::string(const std::string&)>& input,
+                                   const std::function<std::string(const std::string&)>& output) const OVERRIDE;
+
+    virtual const std::vector<OutputPortDescriptor>& getOutputPorts() const OVERRIDE;
+
+    virtual bool hasVaryingOutputs() const OVERRIDE;
+
+protected:
+    virtual void restoreExtraAttributes(const Serialization::NodeSerializationPtr& serialization) OVERRIDE;
+
+    virtual bool knobChanged(KnobI* k,
+                             ValueChangedReasonEnum reason,
+                             ViewSpec view,
+                             double time,
+                             bool originatedFromMainThread) OVERRIDE WARN_UNUSED_RETURN;
+
+private:
+    std::vector<KernelCodePort> readValues(const std::string& text,
+                                           std::vector<std::string>* problems) const;
+
+    std::string valuesText() const;
+
+    // Makes the list's values the node's attributes and outputs, leaving the inputs as they are.
+    void setValueList(const std::string& text);
+
+    const KernelBlockKind _kind;
+    const bool _begin;
+    KernelOutputList _outputs;
 };
 
 NATRON_NAMESPACE_EXIT

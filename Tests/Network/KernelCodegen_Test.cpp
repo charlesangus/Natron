@@ -245,6 +245,17 @@ protected:
     // The positions of three points after running result over them with the builder's parameters.
     std::vector<float> runOverPoints(const KernelGenResult& result) const
     {
+        return runSourceOverPoints(result.source, result.nodeParameters);
+    }
+
+    std::vector<float> runSnippetOverPoints(const std::string& snippet) const
+    {
+        return runSourceOverPoints(snippet, GeoKernelParameters());
+    }
+
+    std::vector<float> runSourceOverPoints(const std::string& source,
+                                           const GeoKernelParameters& nodeParameters) const
+    {
         GeoDetailBuilder points;
         points.appendPoints(3);
         points.setPointPosition(0, 1., 2., 3.);
@@ -252,20 +263,64 @@ protected:
         points.setPointPosition(2, -1., 0., 2.);
         const GeoDetail input = points.finish();
         GeoKernelParameters parameters = KernelParameterNode::readParameters(*builder(), 0., ViewIdx(0));
-        for (const std::pair<const std::string, GeoKernelParameter>& parameter : result.nodeParameters) {
+        for (const std::pair<const std::string, GeoKernelParameter>& parameter : nodeParameters) {
             parameters[parameter.first] = parameter.second;
         }
         GeoKernelRunOptions options;
         options.parameters = &parameters;
         const std::array<const GeoDetail*, 2> inputs = { &input, nullptr };
-        const GeoKernelRunResult run = geoKernelRun(result.source, eGeoAttribClassPoint, std::span<const GeoDetail* const>(inputs), options);
+        const GeoKernelRunResult run = geoKernelRun(source, eGeoAttribClassPoint, std::span<const GeoDetail* const>(inputs), options);
         EXPECT_EQ(KernelRunStatus::eDone, run.status) << run.error << "\n"
-                                                      << result.source;
+                                                      << source;
         const GeoAttribute& position = run.detail.position();
         std::vector<float> out(position.size() * 3);
         position.copyDense<float>(0, position.size(), std::span<float>(out));
 
         return out;
+    }
+
+    // A block Begin or End of pluginId carrying values.
+    NodePtr createBlockNode(const std::string& pluginId,
+                            const std::string& values)
+    {
+        const NodePtr node = create(pluginId);
+        NetworkNode* effect = networkOf(node);
+        if (!effect) {
+            return NodePtr();
+        }
+        const KnobStringPtr knob = std::dynamic_pointer_cast<KnobString>(effect->getAttributeKnob(kKernelBlockParamValues));
+        if (!knob) {
+            return NodePtr();
+        }
+        knob->setValue(values);
+
+        return node;
+    }
+
+    // A Code node giving 1 when the x of its input p is above 0.
+    NodePtr createPositiveXTest()
+    {
+        return createCodeNode("vector p", "int positive", "positive = 0;\nif (p.x > 0.0) {\n    positive = 1;\n}");
+    }
+
+    // A Code node scaling its input p by 1.5 and adding its input i to the y.
+    NodePtr createLoopStep()
+    {
+        return createCodeNode("vector p\nint i", "vector q", "q = p * 1.5;\nq.y = q.y + float(i);");
+    }
+
+    static void expectEveryLineMapped(const KernelGenResult& result)
+    {
+        const std::size_t lines = (std::size_t)std::count(result.source.begin(), result.source.end(), '\n');
+        ASSERT_EQ(lines, result.lineToNode.size());
+        std::size_t mapped = 0;
+        for (const std::pair<const NodePtr, std::vector<int>>& entry : result.nodeLines) {
+            for (const int line : entry.second) {
+                EXPECT_EQ(entry.first, result.nodeAtLine(line));
+            }
+            mapped += entry.second.size();
+        }
+        EXPECT_EQ(lines, mapped);
     }
 
     NodePtr _graph;
@@ -632,4 +687,223 @@ TEST_F(KernelCodegenTest, CodePortsSurviveASaveAndLoad)
     EXPECT_EQ(std::string("vector4"), effect->findOutput("b")->type);
     EXPECT_EQ(std::string(), effect->getProblem());
     EXPECT_TRUE(generate().errors.empty());
+}
+
+TEST_F(KernelCodegenTest, BlocksIfMatchesTheWrangleSnippet)
+{
+    const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
+    const NodePtr test = createPositiveXTest();
+    const NodePtr begin = createBlockNode(PLUGINID_KERNEL_IFBEGIN, "vector p");
+    const NodePtr scale = createCodeNode("vector p", "vector q", "q = p * 2.0;");
+    const NodePtr end = createBlockNode(PLUGINID_KERNEL_IFEND, "vector p");
+    const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "P", "vector");
+    ASSERT_TRUE(read && test && begin && scale && end && write);
+    ASSERT_TRUE(connect(test, "p", read, kKernelValueOutput));
+    ASSERT_TRUE(connect(begin, kKernelBlockParamCondition, test, "positive"));
+    ASSERT_TRUE(connect(begin, "p", read, kKernelValueOutput));
+    ASSERT_TRUE(connect(scale, "p", begin, "p"));
+    ASSERT_TRUE(connect(end, kKernelBlockBeginPort, begin, kKernelBlockOutput));
+    ASSERT_TRUE(connect(end, "p", scale, "q"));
+    ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, end, "p"));
+
+    const KernelGenResult result = generate();
+    EXPECT_TRUE(result.errors.empty()) << messagesOf(result.errors);
+    EXPECT_EQ(std::string(), compileError(result));
+    expectEveryLineMapped(result);
+    ASSERT_EQ(1u, result.nodeLines.count(begin));
+    ASSERT_EQ(1u, result.nodeLines.count(end));
+    ASSERT_EQ(1u, result.nodeLines.count(scale));
+    EXPECT_LT(result.nodeLines.at(test).back(), result.nodeLines.at(begin).front());
+    EXPECT_LT(result.nodeLines.at(begin).back(), result.nodeLines.at(scale).front());
+    EXPECT_LT(result.nodeLines.at(scale).back(), result.nodeLines.at(end).front());
+    EXPECT_NE(std::string::npos, result.source.find("if (")) << result.source;
+
+    const std::vector<float> expected = runSnippetOverPoints("if (@P.x > 0.0) {\n    @P = @P * 2.0;\n}\n");
+    ASSERT_EQ(9u, expected.size());
+    EXPECT_FLOAT_EQ(2.f, expected[0]);
+    EXPECT_FLOAT_EQ(-1.f, expected[6]);
+    EXPECT_EQ(expected, runOverPoints(result));
+}
+
+TEST_F(KernelCodegenTest, BlocksForLoopMatchesTheWrangleSnippet)
+{
+    const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
+    const NodePtr begin = createBlockNode(PLUGINID_KERNEL_FORLOOPBEGIN, "vector p");
+    const NodePtr step = createLoopStep();
+    const NodePtr end = createBlockNode(PLUGINID_KERNEL_FORLOOPEND, "vector p");
+    const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "P", "vector");
+    ASSERT_TRUE(read && begin && step && end && write);
+    const KnobIntPtr count = std::dynamic_pointer_cast<KnobInt>(networkOf(begin)->getAttributeKnob(kKernelBlockParamCount));
+    ASSERT_TRUE(bool(count));
+    count->setValue(3);
+    ASSERT_TRUE(connect(begin, "p", read, kKernelValueOutput));
+    ASSERT_TRUE(connect(step, "p", begin, "p"));
+    ASSERT_TRUE(connect(step, "i", begin, kKernelBlockIndexOutput));
+    ASSERT_TRUE(connect(end, kKernelBlockBeginPort, begin, kKernelBlockOutput));
+    ASSERT_TRUE(connect(end, "p", step, "q"));
+    ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, end, "p"));
+
+    const KernelGenResult result = generate();
+    EXPECT_TRUE(result.errors.empty()) << messagesOf(result.errors);
+    EXPECT_EQ(std::string(), compileError(result));
+    expectEveryLineMapped(result);
+    EXPECT_NE(std::string::npos, result.source.find("for (")) << result.source;
+
+    const std::vector<float> expected = runSnippetOverPoints("for (int i = 0; i < 3; i++) {\n"
+                                                             "    @P = @P * 1.5;\n"
+                                                             "    @P.y = @P.y + float(i);\n"
+                                                             "}\n");
+    ASSERT_EQ(9u, expected.size());
+    EXPECT_FLOAT_EQ(3.375f, expected[0]);
+    EXPECT_EQ(expected, runOverPoints(result));
+}
+
+TEST_F(KernelCodegenTest, BlocksWhileLoopMatchesTheWrangleSnippet)
+{
+    const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
+    const NodePtr begin = createBlockNode(PLUGINID_KERNEL_WHILELOOPBEGIN, "vector p\nint n");
+    const NodePtr step = createCodeNode("vector p\nint n", "vector q\nint m\nint again",
+                                        "q = p + p * 0.25;\nm = n + 1;\nagain = 0;\nif (q.x * q.x < 100.0) {\n    again = 1;\n}");
+    const NodePtr end = createBlockNode(PLUGINID_KERNEL_WHILELOOPEND, "vector p\nint n");
+    const NodePtr count = createCodeNode("vector p\nint n", "vector q", "q = p;\nq.y = q.y + float(n);");
+    const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "P", "vector");
+    ASSERT_TRUE(read && begin && step && end && count && write);
+    ASSERT_TRUE(connect(begin, "p", read, kKernelValueOutput));
+    ASSERT_TRUE(connect(step, "p", begin, "p"));
+    ASSERT_TRUE(connect(step, "n", begin, "n"));
+    ASSERT_TRUE(connect(end, kKernelBlockBeginPort, begin, kKernelBlockOutput));
+    ASSERT_TRUE(connect(end, "p", step, "q"));
+    ASSERT_TRUE(connect(end, "n", step, "m"));
+    ASSERT_TRUE(connect(end, kKernelBlockParamCondition, step, "again"));
+    ASSERT_TRUE(connect(count, "p", end, "p"));
+    ASSERT_TRUE(connect(count, "n", end, "n"));
+    ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, count, "q"));
+
+    const KernelGenResult result = generate();
+    EXPECT_TRUE(result.errors.empty()) << messagesOf(result.errors);
+    EXPECT_EQ(std::string(), compileError(result));
+    expectEveryLineMapped(result);
+    EXPECT_NE(std::string::npos, result.source.find("while (")) << result.source;
+
+    const std::vector<float> expected = runSnippetOverPoints("int n = 0;\n"
+                                                             "int again = 1;\n"
+                                                             "while (again) {\n"
+                                                             "    @P = @P + @P * 0.25;\n"
+                                                             "    n = n + 1;\n"
+                                                             "    again = 0;\n"
+                                                             "    if (@P.x * @P.x < 100.0) {\n"
+                                                             "        again = 1;\n"
+                                                             "    }\n"
+                                                             "}\n"
+                                                             "@P.y = @P.y + float(n);\n");
+    ASSERT_EQ(9u, expected.size());
+    EXPECT_GT(expected[0] * expected[0], 100.f);
+    EXPECT_EQ(expected, runOverPoints(result));
+}
+
+TEST_F(KernelCodegenTest, BlocksNestedForInsideIfMatchesTheWrangleSnippet)
+{
+    const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
+    const NodePtr test = createPositiveXTest();
+    const NodePtr ifBegin = createBlockNode(PLUGINID_KERNEL_IFBEGIN, "vector p");
+    const NodePtr forBegin = createBlockNode(PLUGINID_KERNEL_FORLOOPBEGIN, "vector p");
+    const NodePtr step = createLoopStep();
+    const NodePtr forEnd = createBlockNode(PLUGINID_KERNEL_FORLOOPEND, "vector p");
+    const NodePtr ifEnd = createBlockNode(PLUGINID_KERNEL_IFEND, "vector p");
+    const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "P", "vector");
+    ASSERT_TRUE(read && test && ifBegin && forBegin && step && forEnd && ifEnd && write);
+    const KnobIntPtr count = std::dynamic_pointer_cast<KnobInt>(networkOf(forBegin)->getAttributeKnob(kKernelBlockParamCount));
+    ASSERT_TRUE(bool(count));
+    count->setValue(2);
+    ASSERT_TRUE(connect(test, "p", read, kKernelValueOutput));
+    ASSERT_TRUE(connect(ifBegin, kKernelBlockParamCondition, test, "positive"));
+    ASSERT_TRUE(connect(ifBegin, "p", read, kKernelValueOutput));
+    ASSERT_TRUE(connect(forBegin, "p", ifBegin, "p"));
+    ASSERT_TRUE(connect(step, "p", forBegin, "p"));
+    ASSERT_TRUE(connect(step, "i", forBegin, kKernelBlockIndexOutput));
+    ASSERT_TRUE(connect(forEnd, kKernelBlockBeginPort, forBegin, kKernelBlockOutput));
+    ASSERT_TRUE(connect(forEnd, "p", step, "q"));
+    ASSERT_TRUE(connect(ifEnd, kKernelBlockBeginPort, ifBegin, kKernelBlockOutput));
+    ASSERT_TRUE(connect(ifEnd, "p", forEnd, "p"));
+    ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, ifEnd, "p"));
+
+    const KernelGenResult result = generate();
+    EXPECT_TRUE(result.errors.empty()) << messagesOf(result.errors);
+    EXPECT_EQ(std::string(), compileError(result));
+    expectEveryLineMapped(result);
+    const std::size_t ifAt = result.source.find("if (");
+    const std::size_t forAt = result.source.find("for (");
+    ASSERT_NE(std::string::npos, ifAt) << result.source;
+    ASSERT_NE(std::string::npos, forAt) << result.source;
+    EXPECT_LT(ifAt, forAt) << result.source;
+    EXPECT_LT(result.nodeLines.at(forEnd).back(), result.nodeLines.at(ifEnd).front());
+
+    const std::vector<float> expected = runSnippetOverPoints("if (@P.x > 0.0) {\n"
+                                                             "    for (int i = 0; i < 2; i++) {\n"
+                                                             "        @P = @P * 1.5;\n"
+                                                             "        @P.y = @P.y + float(i);\n"
+                                                             "    }\n"
+                                                             "}\n");
+    ASSERT_EQ(9u, expected.size());
+    EXPECT_FLOAT_EQ(2.25f, expected[0]);
+    EXPECT_FLOAT_EQ(-1.f, expected[6]);
+    EXPECT_EQ(expected, runOverPoints(result));
+}
+
+TEST_F(KernelCodegenTest, BlocksAnUnmatchedBeginReportsOnItself)
+{
+    const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
+    const NodePtr begin = createBlockNode(PLUGINID_KERNEL_FORLOOPBEGIN, "vector p");
+    const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "P", "vector");
+    ASSERT_TRUE(read && begin && write);
+    ASSERT_TRUE(connect(begin, "p", read, kKernelValueOutput));
+    ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, begin, "p"));
+
+    const KernelGenResult result = generate();
+    ASSERT_EQ(1u, result.errors.size()) << messagesOf(result.errors);
+    EXPECT_EQ(begin, result.errors.front().node);
+}
+
+TEST_F(KernelCodegenTest, BlocksAnEndOfAnotherKindIsRefused)
+{
+    const NodePtr begin = createBlockNode(PLUGINID_KERNEL_IFBEGIN, "vector p");
+    const NodePtr end = createBlockNode(PLUGINID_KERNEL_WHILELOOPEND, "vector p");
+    ASSERT_TRUE(begin && end);
+    EXPECT_FALSE(connect(end, kKernelBlockBeginPort, begin, kKernelBlockOutput));
+}
+
+TEST_F(KernelCodegenTest, BlocksACarriedTypeMismatchReportsOnTheEnd)
+{
+    const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
+    const NodePtr begin = createBlockNode(PLUGINID_KERNEL_IFBEGIN, "vector p");
+    const NodePtr end = createBlockNode(PLUGINID_KERNEL_IFEND, "float p");
+    const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "mass", "float");
+    ASSERT_TRUE(read && begin && end && write);
+    ASSERT_TRUE(connect(begin, "p", read, kKernelValueOutput));
+    ASSERT_TRUE(connect(end, kKernelBlockBeginPort, begin, kKernelBlockOutput));
+    ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, end, "p"));
+
+    const KernelGenResult result = generate();
+    EXPECT_TRUE(hasMessageOn(result.errors, end)) << messagesOf(result.errors);
+    EXPECT_FALSE(hasMessageOn(result.errors, begin)) << messagesOf(result.errors);
+}
+
+TEST_F(KernelCodegenTest, BlocksAValueTakenOutOfTheBlockAroundItsEndReportsOnTheBegin)
+{
+    const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
+    const NodePtr begin = createBlockNode(PLUGINID_KERNEL_IFBEGIN, "vector p");
+    const NodePtr scale = createCodeNode("vector p", "vector q", "q = p * 2.0;");
+    const NodePtr end = createBlockNode(PLUGINID_KERNEL_IFEND, "vector p");
+    const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "P", "vector");
+    const NodePtr leak = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "N", "vector");
+    ASSERT_TRUE(read && begin && scale && end && write && leak);
+    ASSERT_TRUE(connect(begin, "p", read, kKernelValueOutput));
+    ASSERT_TRUE(connect(scale, "p", begin, "p"));
+    ASSERT_TRUE(connect(end, kKernelBlockBeginPort, begin, kKernelBlockOutput));
+    ASSERT_TRUE(connect(end, "p", scale, "q"));
+    ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, end, "p"));
+    ASSERT_TRUE(connect(leak, kKernelWriteAttributeValuePort, scale, "q"));
+
+    const KernelGenResult result = generate();
+    EXPECT_TRUE(hasMessageOn(result.errors, begin)) << messagesOf(result.errors);
 }

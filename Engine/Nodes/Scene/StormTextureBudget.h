@@ -34,6 +34,9 @@
 #include <string>
 #include <vector>
 
+#include <pxr/base/vt/value.h>
+#include <pxr/pxr.h>
+
 NATRON_NAMESPACE_ENTER
 
 class GpuTextureBudget;
@@ -132,10 +135,12 @@ struct LiveTextureIdentifier {
     bool flipVertically = false;
     bool premultiplyAlpha = false;
     std::string sourceColorSpace;
+    // Storm keys the texture object on the texture node's fallback value from v26.03 on.
+    PXR_NS::VtValue fallback;
 
     bool operator==(const LiveTextureIdentifier& other) const
     {
-        return (filePath == other.filePath) && (udim == other.udim) && (flipVertically == other.flipVertically) && (premultiplyAlpha == other.premultiplyAlpha) && (sourceColorSpace == other.sourceColorSpace);
+        return (filePath == other.filePath) && (udim == other.udim) && (flipVertically == other.flipVertically) && (premultiplyAlpha == other.premultiplyAlpha) && (sourceColorSpace == other.sourceColorSpace) && (fallback == other.fallback);
     }
 };
 

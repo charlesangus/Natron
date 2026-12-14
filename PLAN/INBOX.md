@@ -41,3 +41,7 @@
   - Closed ground planes snap to the nearest velocity face (`pyroGroundPlaneWalls`, `Engine/Geo/Pyro/PyroCollision.cpp`), so a plane at index 3.2 makes cell 3 (70% fluid) fully solid and overrides the SDF's partial face. Closing only cells wholly past the plane (`lo = floor(index + 0.5)`, mirrored for Closed Above) would let the rasterised SDF handle the cut cell; it leaks at most one cell where no scalar tile exists.
   - In velocity face tiles with no scalar tile, velocity faces past a plane are never reset, so advection near the floor can sample tangential velocity from below the plane (pre-existing, not a pressure leak).
   - No test covers rejecting a scalar VDB under the collider velocity name (`vectorGridOf`, `PyroCollision.cpp:293`).
+
+### 2026-12-13T19:55:00Z — change-request
+- refs: none
+- Follow-up from M545 - Pyro Collisions (gate 49178666363), possibly a design question for the user: after undo (or reconnecting an input) back to an earlier PyroSolver state, the viewer shows the smoke from the engine geometry cache but the Field/Collision guide is empty ("No guide: the frame is not solved, or no longer held in memory") until Reset Simulation. Cause: `PyroSolver::onNodeHashChanged` → `GeoSimCache::retainHash` drops other hashes' series, while the engine cache still answers for the old hash, so `renderGeometry` never runs. Options: let the guide read the field back from the engine cache, or keep a small number of recent hashes in the sim cache. Not blocking M545; the GUI check now resets explicitly.

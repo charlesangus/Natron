@@ -48,7 +48,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeCreationStageLog.h"
-#include "Engine/Nodes/Loop/GeoSolverEnd.h"
+#include "Engine/Nodes/Loop/GeoSolverCache.h"
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
 #include "Engine/TimeLine.h"
@@ -1531,11 +1531,17 @@ TimeLineGui::refreshCachedFrames()
     _imp->viewer->getActiveInputs(inputA, inputB);
     for (int input : { inputA, inputB }) {
         const NodePtr shown = (input >= 0) ? node->getInput(input) : NodePtr();
-        const std::vector<std::shared_ptr<GeoSolverEnd>> solvers = GeoSolverEnd::upstreamOf(shown);
-        for (const std::shared_ptr<GeoSolverEnd>& solver : solvers) {
+        const std::vector<std::shared_ptr<GeoSolverCache>> solvers = GeoSolverCache::upstreamOf(shown);
+        for (const std::shared_ptr<GeoSolverCache>& solver : solvers) {
             const std::map<int, bool> kept = solver->getKeptFrames();
             for (std::map<int, bool>::const_iterator it = kept.begin(); it != kept.end(); ++it) {
-                frames.insert(std::make_pair((SequenceTime)it->first, it->second ? eStorageModeRAM : eStorageModeDisk));
+                const SequenceTime frame = (SequenceTime)it->first;
+                const std::map<SequenceTime, StorageModeEnum>::iterator found = frames.find(frame);
+                if (found == frames.end()) {
+                    frames.insert(std::make_pair(frame, it->second ? eStorageModeRAM : eStorageModeDisk));
+                } else if (it->second) {
+                    found->second = eStorageModeRAM;
+                }
             }
         }
     }

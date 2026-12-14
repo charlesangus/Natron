@@ -222,3 +222,17 @@ A field guide is geometry the 3D view draws over the output, as a guide, while t
   - **Field** names a scalar or vector field, or `vel` for the velocity. A field named twice is output once; a field the simulation lacks is skipped and named in the node's message.
   - **Visualization** chooses how the viewer shows the field. **Smoke** outputs a scalar field as the fog volume it is solved as, which the viewer draws. **Invisible** sets a scalar field's grid class to unknown, so the viewer does not draw it. The values are the same either way, and vector fields are never drawn.
   3 entries by default: `density` as Smoke, `temperature` and `vel` as Invisible.
+
+### Look
+
+The Look page bakes the solved fields into the volumes a renderer reads, with the same controls as [PyroBakeVolume](PyroBakeVolume.md); see that page for what each one does. The bake runs after the simulation's cache, so editing a Look control bakes the solved frames again without solving them.
+
+- **Enable Look** bakes the controls of this page into the output: the smoke, fire and emission volumes, made from every solved field and put over the exported ones. Off by default, which leaves the output as the density, temperature and velocity fields.
+- **Enable Max Vis Resolution** and **Max Vis Resolution** add a coarser, proxy-purpose preview copy of each volume larger than that many voxels along its longest side, and tag the full-resolution volumes with the render purpose. The viewer's purpose display decides which is drawn, and renders use the render-purpose volume.
+- The **Smoke** and **Fire** groups hold the Smoke and Fire controls of PyroBakeVolume.
+- The **Material Assignment** group holds **Assign Material** and **Material Path**, which bind a USDVolumeMaterial to the output volumes through GeoToUSD. The Shadow Color, Shadow Density and Ambient Shadow Scale controls do not reach the material yet.
+- The **Bindings** group names the volumes the bake reads and writes.
+
+### Post-Process
+
+The Output Post-Process group holds the controls of [PyroPostProcess](PyroPostProcess.md): wind added to the velocity, combining volumes, culling, resampling, flame folded into density, 16-bit floats and min/max metadata. It runs on the output after the Look bake and before the proxy-purpose copy is made.

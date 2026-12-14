@@ -826,7 +826,7 @@ future core work has solid ground to build on.
 | M750 | USDRender Settings Without A Camera | todo | - |  | E9 |  | | [M750-usdrender-settings-without-a-camera.md](PLAN/MILESTONES/M750-usdrender-settings-without-a-camera.md) |
 | M751 | Traced Lens Off-Axis And Virtual Focus | todo | M473, M476 |  | E24 | F13 | | [M751-traced-lens-off-axis-and-virtual-focus.md](PLAN/MILESTONES/M751-traced-lens-off-axis-and-virtual-focus.md) |
 | M752 | Finish App-Names Docs Sweep | todo | - |  | E3 |  | | [M752-finish-app-names-docs-sweep.md](PLAN/MILESTONES/M752-finish-app-names-docs-sweep.md) |
-| M753 | Time Nodes On Geometry | doing | M726 | natron-executor-4 | E9 |  | | [M753-time-nodes-on-geometry.md](PLAN/MILESTONES/M753-time-nodes-on-geometry.md) |
+| M753 | Time Nodes On Geometry | doing | M726 | natron-executor-4 | E9 |  | uat | [M753-time-nodes-on-geometry.md](PLAN/MILESTONES/M753-time-nodes-on-geometry.md) |
 | M754 | Time Nodes On USD Scenes | todo | M726, M753 |  | E9 |  | | [M754-time-nodes-on-usd-scenes.md](PLAN/MILESTONES/M754-time-nodes-on-usd-scenes.md) |
 | M755 | hdMoonray Image Counter | todo | M725 |  | E9 |  | | [M755-hdmoonray-image-counter.md](PLAN/MILESTONES/M755-hdmoonray-image-counter.md) |
 | M756 | EdgePush GPU Edge Mask | done | M238 | | E3 | F39 | | [M756-edgepush-gpu-edge-mask.md](PLAN/MILESTONES/M756-edgepush-gpu-edge-mask.md) |

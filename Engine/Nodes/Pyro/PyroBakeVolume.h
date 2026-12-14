@@ -91,6 +91,9 @@
 
 NATRON_NAMESPACE_ENTER
 
+/** @brief The readable label of a script name: "matrixSize" is "Matrix Size". */
+std::string pyroKnobLabel(const std::string& scriptName);
+
 /**
  * @brief The look controls of a pyro bake, built on any knob holder's pages or groups with the
  * same script names, labels and defaults wherever they appear, and read into PyroBakeParams.

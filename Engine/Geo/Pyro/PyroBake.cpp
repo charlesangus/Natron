@@ -984,6 +984,7 @@ downsampledProxy(const openvdb::GridBase& grid,
     if (out) {
         out->setGridClass(grid.getGridClass());
         out->setName(grid.getName());
+        out->setSaveFloatAsHalf(grid.saveFloatAsHalf());
     }
 
     return out;

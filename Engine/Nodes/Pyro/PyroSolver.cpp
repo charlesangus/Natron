@@ -387,6 +387,7 @@ PyroSolver::initializeKnobs()
     initializeAdvancedKnobs(advanced);
 
     initializeLookKnobs(createKnob<KnobPage>(tr("Look").toStdString()));
+    initializePostProcessKnobs(createKnob<KnobPage>(tr("Post-Process").toStdString()));
 
     KnobPagePtr output = createKnob<KnobPage>(tr("Output").toStdString());
     (void)_exports.create(this, output);
@@ -421,6 +422,15 @@ PyroSolver::initializeLookKnobs(const KnobPagePtr& page)
         _look.addOwned(group);
         (_look.*g.create)(this, group);
     }
+}
+
+void
+PyroSolver::initializePostProcessKnobs(const KnobPagePtr& page)
+{
+    _post.addOwned(page);
+    const KnobGroupPtr group = GeoAttribOps::geoOpsAddGroup(this, page, tr("Output Post-Process"), "outputPostProcess", true);
+    _post.addOwned(group);
+    _post.create(this, group);
 }
 
 void
@@ -2869,11 +2879,16 @@ GeoDetailConstPtr
 PyroSolver::exportOutput(const GeoDetailConstPtr& solved,
                          int frame,
                          const GeoVDBConvertResult* look,
+                         const PyroPostParams& post,
+                         const GeoVDBAbortFunc& stop,
                          const std::string& materialPath,
                          int maxVisResolution,
-                         std::string* note) const
+                         std::string* note,
+                         std::vector<std::string>* postNotes,
+                         std::string* postError) const
 {
     note->clear();
+    postError->clear();
     if (!solved) {
         return solved;
     }
@@ -2911,6 +2926,15 @@ PyroSolver::exportOutput(const GeoDetailConstPtr& solved,
     }
     if (look) {
         pyroBakeApply(builder, *look);
+    }
+    try {
+        if (!pyroPostProcessDetail(builder, post, postNotes, postError, stop)) {
+            return GeoDetailConstPtr();
+        }
+    } catch (const std::exception& e) {
+        *postError = e.what();
+
+        return GeoDetailConstPtr();
     }
     if (maxVisResolution > 0) {
         (void)pyroBakeAddProxy(builder, maxVisResolution);
@@ -2971,7 +2995,23 @@ PyroSolver::outputFrame(const GeoDetailConstPtr& solved,
         }
     }
     std::string exportNote;
-    *outputDetail = exportOutput(solved, frame, baking ? &look : nullptr, materialPath, _look.readMaxVisResolution(time, view), &exportNote);
+    std::string postError;
+    std::vector<std::string> postNotes;
+    const GeoVDBAbortFunc postStop = [this]() {
+        return aborted();
+    };
+    *outputDetail = exportOutput(solved, frame, baking ? &look : nullptr, _post.readParams(time, view), postStop, materialPath,
+                                 _look.readMaxVisResolution(time, view), &exportNote, &postNotes, &postError);
+    if (!*outputDetail && !postError.empty()) {
+        if (aborted()) {
+            return eStatusFailed;
+        }
+
+        return fail(tr("the output could not be post-processed at frame %1: %2").arg(frame).arg(QString::fromStdString(postError)).toStdString(), errorMessage);
+    }
+    if (!postNotes.empty()) {
+        messages.push_back(getScriptName_mt_safe() + ": " + geoJoinNotes(postNotes));
+    }
     if (!*outputDetail) {
         *outputDetail = std::make_shared<const GeoDetail>();
     }
@@ -3080,7 +3120,7 @@ PyroSolver::solveHash(U64 renderHash) const
     std::vector<std::pair<std::string, U64>> entries;
     const KnobsVec knobs = getKnobs_mt_safe();
     for (const KnobIPtr& knob : knobs) {
-        if (!knob || !knob->isRenderHashed() || !knob->getHashNamespace().empty() || _look.owns(knob.get())) {
+        if (!knob || !knob->isRenderHashed() || !knob->getHashNamespace().empty() || _look.owns(knob.get()) || _post.owns(knob.get())) {
             continue;
         }
         bool hasExpression = false;

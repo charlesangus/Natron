@@ -55,6 +55,7 @@
 #include "Engine/Nodes/NativeKnobRepeat.h"
 #include "Engine/Nodes/Pyro/PyroBakeVolume.h"
 #include "Engine/Nodes/Pyro/PyroGuides.h"
+#include "Engine/Nodes/Pyro/PyroPostProcess.h"
 
 #define PLUGINID_NATRON_PYROSOLVER "PyroSolver"
 
@@ -517,6 +518,7 @@ private:
                               const KnobPagePtr& external);
     void initializeAdvancedKnobs(const KnobPagePtr& page);
     void initializeLookKnobs(const KnobPagePtr& page);
+    void initializePostProcessKnobs(const KnobPagePtr& page);
     void initializeDensityKnobs(const KnobPagePtr& page);
     void initializeTemperatureKnobs(const KnobPagePtr& page);
     void initializeFlameKnobs(const KnobPagePtr& page);
@@ -590,15 +592,21 @@ private:
                     std::string* errorMessage);
 
     // The exported fields of the solved state @p solved, with @p look's grids put over them when
-    // given, and an info message naming the fields it lacks. A non-empty @p materialPath is
-    // written onto every VDB primitive of the output. A @p maxVisResolution above 0 adds the
-    // proxy-purpose copies of the volumes larger than it.
+    // given, and an info message naming the fields it lacks. @p post processes the exported and
+    // baked volumes, so it sees the look's grids, before the proxies are made from them; what it
+    // skipped is added to @p postNotes. A non-empty @p materialPath is written onto every VDB
+    // primitive of the output. A @p maxVisResolution above 0 adds the proxy-purpose copies of the
+    // volumes larger than it. Null with @p postError set when the post-process stops.
     GeoDetailConstPtr exportOutput(const GeoDetailConstPtr& solved,
                                    int frame,
                                    const GeoVDBConvertResult* look,
+                                   const PyroPostParams& post,
+                                   const GeoVDBAbortFunc& stop,
                                    const std::string& materialPath,
                                    int maxVisResolution,
-                                   std::string* note) const;
+                                   std::string* note,
+                                   std::vector<std::string>* postNotes,
+                                   std::string* postError) const;
 
     // Outputs solved frame @p frame of @p solved, never null: its exported fields with the look
     // baked over them while Enable Look is on, and posts the message about it. An empty message
@@ -610,9 +618,10 @@ private:
                            GeoDetailConstPtr* outputDetail,
                            std::string* errorMessage);
 
-    // The hash a solved series is kept under: @p renderHash without the Look controls, so editing
-    // them re-bakes the cached frames instead of solving them again. @p renderHash itself while a
-    // knob reads something its own hash does not cover.
+    // The hash a solved series is kept under: @p renderHash without the Look and Output
+    // Post-Process controls, so editing them re-bakes or re-processes the cached frames instead of
+    // solving them again. @p renderHash itself while a knob reads something its own hash does not
+    // cover.
     U64 solveHash(U64 renderHash) const WARN_UNUSED_RETURN;
 
     // The VDB primitives of Volumes For Sourcing at @p frame, copied to its instance points under
@@ -783,6 +792,7 @@ private:
     NativeKnobRepeat _exports;
     KnobBoolWPtr _enableLook;
     PyroBakeLookKnobs _look;
+    PyroPostKnobs _post;
 
     LoopEndCooks _cooks { this };
 

@@ -397,6 +397,12 @@ addGroup(KnobHolder* holder,
 
 } // anonymous namespace
 
+std::string
+pyroKnobLabel(const std::string& scriptName)
+{
+    return labelOf(scriptName);
+}
+
 void
 PyroBakeLookKnobs::ownCreated(KnobHolder* holder,
                               const std::vector<KnobIPtr>& before)

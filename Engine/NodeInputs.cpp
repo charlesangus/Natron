@@ -1783,13 +1783,20 @@ Node::getInputNames(std::map<std::string, std::string> & inputNames) const
         return;
     }
 
+    std::vector<NodePtr> inputs;
+    {
+        QMutexLocker l(&_imp->inputsMutex);
+        inputs.reserve(_imp->guiInputs.size());
+        for (const NodeWPtr& input : _imp->guiInputs) {
+            inputs.push_back(input.lock());
+        }
+    }
     QMutexLocker l(&_imp->inputsLabelsMutex);
-    assert( _imp->inputs.size() == _imp->inputLabels.size() );
-    for (std::size_t i = 0; i < _imp->inputs.size(); ++i) {
-        NodePtr input = _imp->inputs[i].lock();
+    assert(inputs.size() == _imp->inputLabels.size());
+    for (std::size_t i = 0; (i < inputs.size()) && (i < _imp->inputLabels.size()); ++i) {
         // A node outside the project is not in the file, so its name could never be resolved on load.
-        if (input && input->isPartOfProject()) {
-            inputNames.insert( std::make_pair( _imp->inputLabels[i], input->getScriptName_mt_safe() ) );
+        if (inputs[i] && inputs[i]->isPartOfProject()) {
+            inputNames.insert(std::make_pair(_imp->inputLabels[i], inputs[i]->getScriptName_mt_safe()));
         }
     }
 }

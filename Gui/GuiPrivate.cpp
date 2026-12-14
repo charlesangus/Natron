@@ -104,6 +104,8 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/GuiDensity.h"
 #include "Gui/Histogram.h"
+#include "Gui/LiveSessionPresenceTracker.h"
+#include "Gui/LiveSessionUsersPanel.h"
 #include "Gui/Menu.h"
 #include "Gui/MessageBox.h"
 #include "Gui/MultiInstancePanel.h"
@@ -161,6 +163,11 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , actionSaveAndIncrementVersion(0)
     , actionVersionUpTake(0)
     , actionSaveAsTake(0)
+    , actionHostLiveSession(0)
+    , actionJoinLiveSession(0)
+    , actionLeaveLiveSession(0)
+    , liveSessionStatus(0)
+    , leavingLiveSession(false)
     , actionPreferences(0)
     , actionExit(0)
     , actionProject_settings(0)
@@ -219,6 +226,8 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , _geoSpreadsheetPanel(0)
     , _photoLibraryPanel(0)
     , _assetGalleryPanel(0)
+    , _liveSessionPresence(0)
+    , _liveSessionUsersPanel(0)
     , _dopeSheetEditor(0)
     , _toolBox(0)
     , _toolbarMode(eToolbarModeUniversal)
@@ -484,6 +493,17 @@ GuiPrivate::createPhotoLibraryPanelGui()
     _photoLibraryPanel->setLabel(tr("Library").toStdString());
     _photoLibraryPanel->setVisible(false);
     _gui->registerTab(_photoLibraryPanel, _photoLibraryPanel);
+}
+
+void
+GuiPrivate::createLiveSessionUsersPanelGui()
+{
+    _liveSessionPresence = new LiveSessionPresenceTracker(_gui);
+    _liveSessionUsersPanel = new LiveSessionUsersPanel(_gui, _liveSessionPresence);
+    _liveSessionUsersPanel->setScriptName("liveSessionUsersPanel");
+    _liveSessionUsersPanel->setLabel(tr("Session Users").toStdString());
+    _liveSessionUsersPanel->setVisible(false);
+    _gui->registerTab(_liveSessionUsersPanel, _liveSessionUsersPanel);
 }
 
 void

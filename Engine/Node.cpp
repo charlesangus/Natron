@@ -392,6 +392,7 @@ Node::Node(const AppInstancePtr& app,
     if (plugin && plugin->getPluginID().startsWith(QLatin1String("com.FXHOME.HitFilm"))) {
         _imp->requiresGLFinishBeforeRender = true;
     }
+    _imp->setsProjectFormatFromReads = !GraphEditRecorder::isSuppressed();
 }
 
 bool
@@ -404,6 +405,12 @@ bool
 Node::isPartOfProject() const
 {
     return _imp->isPartOfProject;
+}
+
+bool
+Node::setsProjectFormatFromReads() const
+{
+    return _imp->isPartOfProject && _imp->setsProjectFormatFromReads;
 }
 
 void
@@ -8785,6 +8792,14 @@ Node::isMaskChannelKnob(const KnobI* knob) const
     return -1;
 }
 
+KnobBoolPtr
+Node::getMaskEnabledKnob(int inputNb) const
+{
+    std::map<int, MaskSelector>::const_iterator it = _imp->maskSelectors.find(inputNb);
+
+    return (it != _imp->maskSelectors.end()) ? it->second.enabled.lock() : KnobBoolPtr();
+}
+
 bool
 Node::isMaskEnabled(int inputNb) const
 {
@@ -8936,15 +8951,20 @@ void
 Node::onFileNameParameterChanged(KnobI* fileKnob)
 {
     if (_imp->effect->isReader()) {
-        ///union the project frame range if not locked with the reader frame range
-        bool isLocked = getApp()->getProject()->isFrameRangeLocked();
-        if (!isLocked) {
+        // Every peer renders the reader, and formats added in a different order on each would
+        // number the project's formats differently: only where the file was set does a render
+        // add or set the project format, which is recorded for the others.
+        _imp->setsProjectFormatFromReads = !GraphEditRecorder::isSuppressed();
+        // Replaying an edit, as a live session does another peer's, must not set the range again:
+        // where the edit was made, setting it was recorded too. A reader out of the project, such
+        // as a file dialog's preview, is no Read of the project.
+        if (isPartOfProject() && !GraphEditRecorder::isSuppressed() && !getApp()->getProject()->isFrameRangeLocked()) {
             double leftBound = std::numeric_limits<int>::min(), rightBound = std::numeric_limits<int>::max();
             _imp->effect->getFrameRange_public(getHashValue(), &leftBound, &rightBound, true);
 
             if ( (leftBound != std::numeric_limits<int>::min()) && (rightBound != std::numeric_limits<int>::max()) ) {
                 if (getGroup()) {
-                    getApp()->getProject()->unionFrameRangeWith(leftBound, rightBound);
+                    getApp()->getProject()->setFrameRangeFromReader(leftBound, rightBound);
                 }
             }
         }
@@ -10782,6 +10802,9 @@ Node::refreshMaskEnabledNess(int inputNb)
         bool newValue = inp ? true : false;
         changed = curValue != newValue;
         if (changed) {
+            // Each copy of a shared project derives this from its own input change, which is
+            // shared already: shared too, it would land out of order with the inputs it follows.
+            GraphEditRecorder::Suppress derived;
             enabled->setValue(newValue);
         }
         enabled->unblockValueChanges();

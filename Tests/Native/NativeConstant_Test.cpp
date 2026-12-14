@@ -297,7 +297,7 @@ TEST_F(NativeConstantTest, ChannelsOutsideTheTargetSelectionAreZero)
 TEST_F(NativeConstantTest, NewGeneratorSpansTheProjectRange)
 {
     resetProject();
-    getApp()->getProject()->unionFrameRangeWith(5, 20);
+    getApp()->getProject()->setFrameRangeFromReader(5, 20);
     double projectFirst = 0., projectLast = 0.;
     getApp()->getProject()->getFrameRange(&projectFirst, &projectLast);
     NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT), kNativeConstantMajor);

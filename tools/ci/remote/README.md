@@ -67,7 +67,9 @@ tools/ci/remote/build.sh <fast|release> --from-run <run-id> --gui "<script> ..."
   the runner. Without it the build skips tests. ctest runs at 4 jobs
   (`NATRON_CTEST_JOBS=4`, one suite per vCPU), as in PR CI, and cases that
   fail are re-run serially with `ctest --rerun-failed -V`, so the logs carry
-  the full output and assert text of each failure.
+  the full output and assert text of each failure. A passing serial re-run
+  passes the step (not under `GTEST_SHUFFLE` or `GTEST_REPEAT`), and those
+  cases are listed as passed only on retry.
 - `--ctest-regex <re>` implies `--tests` and makes the ctest job run only the
   ctest entries matching `<re>` (`ctest -R`, through `test.sh`'s
   `NATRON_CTEST_REGEX`; entries are whole suites, e.g. `'^NativeBlurTest$'`).

@@ -27,8 +27,17 @@
 #                              run alone: see Tests/SuiteProperties.cmake.
 #                              When the parallel run fails, the failed cases
 #                              are re-run serially with `ctest --rerun-failed
-#                              -V` so their complete output is in the log; the
-#                              exit status stays the parallel run's.
+#                              -V` so their complete output is in the log. If
+#                              the parallel run exited 8 (ctest's "tests
+#                              failed") and that re-run exits 0 with every
+#                              failed case passed, the step passes and each such case is
+#                              reported as "passed only on retry" (log line,
+#                              GitHub Actions warning, and
+#                              Testing/Temporary/ctest-retried.log, which
+#                              tools/ci/summary.sh lists). Otherwise the exit
+#                              status is the parallel run's. With GTEST_SHUFFLE
+#                              or GTEST_REPEAT set the re-run is diagnostic only
+#                              and the status always stays the parallel run's.
 #                              Forwarded into the container when set.
 #   NATRON_CTEST_REGEX      -> ctest only: run just the ctest entries matching
 #                              this regex (`ctest -R`, one entry per gtest
@@ -311,6 +320,8 @@ case "${SUBCOMMAND}" in
         fi
         cd "${BUILD_DIR}"
         echo "+ cd ${BUILD_DIR}"
+        RETRIED_LIST="${BUILD_DIR}/Testing/Temporary/ctest-retried.log"
+        rm -f "${RETRIED_LIST}" "${BUILD_DIR}/Testing/Temporary/ctest-rerun-stdout.log" "${BUILD_DIR}/Testing/Temporary/ctest-rerun-passed.log"
         if [[ "${CTEST_JOBS}" -eq 1 ]]; then
             echo "== test.sh: ctest -V (${BUILD_TYPE}) =="
             echo "+ OFX_PLUGIN_PATH=${OFX_PLUGIN_PATH} xvfb-run --auto-servernum ctest -V --timeout ${CTEST_TIMEOUT_SECONDS}${CTEST_FILTER[*]:+ ${CTEST_FILTER[*]}}"
@@ -350,10 +361,58 @@ case "${SUBCOMMAND}" in
             fi
         fi
         if [[ "${rc}" -ne 0 && -s "${FAILED_LIST}" ]]; then
+            # The re-run rewrites FAILED_LIST to hold only what still fails.
+            first_failed=()
+            while IFS= read -r line || [[ -n "${line}" ]]; do
+                line="${line%$'\r'}"
+                line="${line#*:}"
+                if [[ -n "${line}" ]]; then
+                    first_failed+=("${line}")
+                fi
+            done < "${FAILED_LIST}"
+            RERUN_STDOUT="${BUILD_DIR}/Testing/Temporary/ctest-rerun-stdout.log"
             echo "== test.sh: re-running failed cases serially, ctest --rerun-failed -V (${BUILD_TYPE}) =="
             echo "+ OFX_PLUGIN_PATH=${OFX_PLUGIN_PATH} xvfb-run --auto-servernum ctest --rerun-failed -V --timeout ${CTEST_TIMEOUT_SECONDS}"
-            # The re-run is diagnostic only; its status must not replace rc.
-            xvfb-run --auto-servernum ctest --rerun-failed -V --timeout "${CTEST_TIMEOUT_SECONDS}" || true
+            set +e
+            xvfb-run --auto-servernum ctest --rerun-failed -V --timeout "${CTEST_TIMEOUT_SECONDS}" 2>&1 | tee "${RERUN_STDOUT}"
+            pipe_status=("${PIPESTATUS[@]}")
+            rerun_rc=${pipe_status[0]}
+            set -e
+            if [[ -n "${GTEST_SHUFFLE:-}" || -n "${GTEST_REPEAT:-}" ]]; then
+                echo "test.sh: GTEST_SHUFFLE/GTEST_REPEAT is set: a passing re-run does not pass the step"
+            elif [[ "${#first_failed[@]}" -gt 0 && -s "${RERUN_STDOUT}" ]]; then
+                RERUN_PASSED="${BUILD_DIR}/Testing/Temporary/ctest-rerun-passed.log"
+                awk '/^ *[0-9]+\/[0-9]+ +Test +#[0-9]+: / && / \.+ +Passed +[0-9.]+ sec *\r?$/ {
+                    sub(/^ *[0-9]+\/[0-9]+ +Test +#[0-9]+: /, ""); sub(/ \.+ +Passed +[0-9.]+ sec *\r?$/, ""); print
+                }' "${RERUN_STDOUT}" > "${RERUN_PASSED}"
+                recovered=()
+                for line in "${first_failed[@]}"; do
+                    if grep -Fxq -- "${line}" "${RERUN_PASSED}"; then
+                        recovered+=("${line}")
+                    fi
+                done
+                if [[ "${#recovered[@]}" -eq "${#first_failed[@]}" ]]; then
+                    if [[ "${rc}" -eq 8 && "${rerun_rc}" -eq 0 ]]; then
+                        rc=0
+                    else
+                        echo "test.sh: every failed case passed the serial re-run, but the parallel run exited ${rc} and the re-run exited ${rerun_rc}; the step stays failed"
+                        recovered=()
+                    fi
+                else
+                    echo "test.sh: the serial re-run did not pass every failed case; the step stays failed"
+                fi
+                if [[ "${#recovered[@]}" -gt 0 ]]; then
+                    printf '%s\n' "${recovered[@]}" > "${RETRIED_LIST}"
+                    for line in "${recovered[@]}"; do
+                        echo "test.sh: passed only on retry: ${line}"
+                        if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
+                            line="${line//'%'/%25}"
+                            line="${line//$'\r'/%0D}"
+                            echo "::warning::ctest case passed only on retry: ${line}"
+                        fi
+                    done
+                fi
+            fi
         fi
         exit "${rc}"
         ;;

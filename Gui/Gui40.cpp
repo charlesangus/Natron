@@ -64,6 +64,7 @@
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h" // appPTR
 #include "Gui/GuiPrivate.h"
+#include "Gui/LiveSessionPresenceTracker.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
@@ -650,6 +651,26 @@ Gui::ensurePhotoLibraryVisible()
         TabWidget::moveTab(_imp->_photoLibraryPanel, _imp->_photoLibraryPanel, pane);
     }
     pane->setCurrentWidget(_imp->_photoLibraryPanel);
+}
+
+LiveSessionUsersPanel*
+Gui::getLiveSessionUsersPanel() const
+{
+    return _imp->_liveSessionUsersPanel;
+}
+
+LiveSessionPresenceTracker*
+Gui::getLiveSessionPresenceTracker() const
+{
+    return _imp->_liveSessionPresence;
+}
+
+void
+Gui::notifyLocalPresenceChanged()
+{
+    if (_imp && _imp->_liveSessionPresence) {
+        _imp->_liveSessionPresence->scheduleLocalUpdate();
+    }
 }
 
 GeoSpreadsheetPanel*

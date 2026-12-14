@@ -42,13 +42,17 @@
 
 #include <pxr/base/plug/registry.h>
 
+#include "BaseTest.h"
 #include "CyclesTestUtils.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
+#include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/ScenePayload.h"
+#include "ShutterTestRender.h"
 
 NATRON_NAMESPACE_USING
 
@@ -245,6 +249,18 @@ partlyCovered(const std::vector<float>& rgba,
     return partly;
 }
 
+// blurred, through an open shutter, smears still's edges across the motion, along x, and leaves
+// them sharp across y.
+void
+expectBlurredAlongTheMotion(const std::vector<float>& still,
+                            const std::vector<float>& blurred)
+{
+    EXPECT_GE(partlyCovered(blurred, true), partlyCovered(still, true) + 4)
+        << "row: blurred " << partlyCovered(blurred, true) << ", still " << partlyCovered(still, true);
+    EXPECT_LE(partlyCovered(blurred, false), partlyCovered(still, false) + 1)
+        << "column: blurred " << partlyCovered(blurred, false) << ", still " << partlyCovered(still, false);
+}
+
 // An open shutter smears body's edges across the motion, along x, and leaves them sharp across y.
 void
 expectTheShutterBlursAlongTheMotion(const char* body)
@@ -254,11 +270,7 @@ expectTheShutterBlursAlongTheMotion(const char* body)
     ASSERT_TRUE(renderScene(sceneOf("", body), kSize, kSize, HydraRender::eFitModeExpand, 1., true, &still));
     std::vector<float> blurred;
     ASSERT_TRUE(renderScene(sceneOf(kOpenShutter, body), kSize, kSize, HydraRender::eFitModeExpand, 1., true, &blurred));
-
-    EXPECT_GE(partlyCovered(blurred, true), partlyCovered(still, true) + 4)
-        << "row: blurred " << partlyCovered(blurred, true) << ", still " << partlyCovered(still, true);
-    EXPECT_LE(partlyCovered(blurred, false), partlyCovered(still, false) + 1)
-        << "column: blurred " << partlyCovered(blurred, false) << ", still " << partlyCovered(still, false);
+    expectBlurredAlongTheMotion(still, blurred);
 }
 
 // Pixels whose alpha differs by more than a quarter, which sampling noise along an edge stays under.
@@ -678,4 +690,40 @@ TEST(USDRenderCyclesMotion, ALiveShutterEditBlursPointsOnTheSameEngine)
         return;
     }
     expectALiveShutterEditToBlurOnTheSameEngine(kMovingPoints);
+}
+
+class USDRenderCyclesMotionCamera
+    : public BaseTest {
+protected:
+    virtual void TearDown() OVERRIDE
+    {
+        SceneQueryPool::instance().releaseIdle();
+        BaseTest::TearDown();
+    }
+};
+
+// The shutter a USDCamera node authors blurs as the hand-written one does; a closed one stays sharp.
+TEST_F(USDRenderCyclesMotionCamera, TheCameraNodesShutterBlursAMovingTransform)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const FixedSampling sampling;
+    NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    ASSERT_TRUE(bool(camera));
+    const std::string body = std::string("over \"World\"\n{\n") + kMovingCube + "}\n";
+
+    ASSERT_TRUE(ShutterTestRender::setUpCamera(camera, 0., 0.));
+    ScenePayload closedScene;
+    ASSERT_TRUE(ShutterTestRender::evaluateNode(camera, &closedScene));
+    std::vector<float> still;
+    ASSERT_TRUE(ShutterTestRender::renderThroughCamera(closedScene, body, kRenderDelegateCyclesId, std::map<std::string, PXR_NS::VtValue>(), kSize, kSize, &still));
+
+    ASSERT_TRUE(ShutterTestRender::setUpCamera(camera, -0.25, 0.25));
+    ScenePayload openScene;
+    ASSERT_TRUE(ShutterTestRender::evaluateNode(camera, &openScene));
+    std::vector<float> blurred;
+    ASSERT_TRUE(ShutterTestRender::renderThroughCamera(openScene, body, kRenderDelegateCyclesId, std::map<std::string, PXR_NS::VtValue>(), kSize, kSize, &blurred));
+
+    expectBlurredAlongTheMotion(still, blurred);
 }

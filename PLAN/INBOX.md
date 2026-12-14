@@ -105,3 +105,7 @@
 
 ### 2026-12-14T09:40 — change-request — refs: M835
 WarpChainAbortLatencyTest failed once and passed on ctest retry in M547 - Pyro Look And Post-Process gate g10 (release, shard 2, branch milestone/m547-pyro-look-and-post-process at 3b7915cd75). Same Roto abort-latency flake already filed from M862 - Stills Crop Node; add this occurrence to M835 - Gate Flakes And Weak Checks.
+
+### 2026-12-14T12:00:00Z — info
+- refs: M845
+- Test failures in remote run 49257444584 (fast, lavapipe, milestone/m845-gpu-clone-and-smear-brushes 9dd570bbb7), all regressions from that branch's own changes and being fixed in M845 - GPU Clone And Smear Brushes: USDTexturePaintTest.DirectPenStrokeLaidBetweenPointsNeverRestarts (node stays baking while the pen is held; ctest timeout), USDTexturePaintTest.AMoveAfterTheLastPaintFinishedIsPaintedWithoutTheMainThread and .AnAbortEndsAnInStrokePaintWaitingForThePen (new tests of the in-stroke baker wait, c3e389136a); GUI m710_stale_cue_hud (3D view 132 px in a 200 px pane, cue not shown), m709_unthreaded_viewer_close (context loss sets no engines aside), scene_viewer_budget ("[out of view] Polygon Limit 5600, framed": a demoted unit nearer than a kept one; cause under investigation, may predate the branch).

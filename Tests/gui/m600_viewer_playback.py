@@ -323,6 +323,7 @@ try:
             yield ("sleep", SETTLE_MS)
             resyncs = int(prop("natronGeoRefreshResyncs", 0) or 0)
             present_before = present_counters()
+            main_wait_before = float(prop("natronSceneMainWaitMs", 0.) or 0.)
             timeline_before = max([int(e.get("serial", 0)) for e in playback_timeline()] or [0])
             samples = []
             started = time.time()
@@ -342,6 +343,10 @@ try:
             present_after = present_counters()
             report("NOTE pass %d present counters over playback: %s" % (pass_index, ", ".join(
                 "%s +%d" % (name, present_after[name] - present_before[name]) for name in sorted(present_after))))
+            # Time the main thread spent blocked on the stage lock or the render thread while playing.
+            report("NOTE pass %d main thread waits over playback: %.1f ms total, longest ever %.1f ms"
+                   % (pass_index, float(prop("natronSceneMainWaitMs", 0.) or 0.) - main_wait_before,
+                      float(prop("natronSceneMainWaitMaxMs", 0.) or 0.)))
             report("NOTE pass %d timeline (ms after stage edit: f frame, dt edit gap, r render start-end, "
                    "fs fence seen, c compose start-end, h handed, b blit, s swap start-end): %s"
                    % (pass_index, timeline_note([e for e in playback_timeline() if int(e.get("serial", 0)) > timeline_before])))

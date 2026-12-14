@@ -49,6 +49,7 @@
 #define kUSDVolumeMaterialParamEmissionColor "emissionColor"
 #define kUSDVolumeMaterialParamDensityGrid "densityGrid"
 #define kUSDVolumeMaterialParamEmissionGrid "emissionGrid"
+#define kUSDVolumeMaterialParamEmissionColorField "emissionColorField"
 #define kUSDVolumeMaterialParamUseEmissionRamp "useEmissionRamp"
 #define kUSDVolumeMaterialParamEmissionColorRamp "emissionColorRamp"
 #define kUSDVolumeMaterialParamEmissionRange "emissionRange"
@@ -56,6 +57,7 @@
 // The names of the shader prims under the material, one network per renderer.
 #define kUSDVolumeMaterialCyclesShader "CyclesVolume"
 #define kUSDVolumeMaterialCyclesEmissionGrid "CyclesEmissionGrid"
+#define kUSDVolumeMaterialCyclesEmissionColorField "CyclesEmissionColorField"
 #define kUSDVolumeMaterialCyclesEmission "CyclesEmission"
 #define kUSDVolumeMaterialCyclesEmissionRange "CyclesEmissionRange"
 #define kUSDVolumeMaterialCyclesEmissionRamp "CyclesEmissionRamp"
@@ -63,11 +65,13 @@
 #define kUSDVolumeMaterialStormShader "StormVolume"
 #define kUSDVolumeMaterialStormDensityField "StormDensityField"
 #define kUSDVolumeMaterialStormEmissionField "StormEmissionField"
+#define kUSDVolumeMaterialStormEmissionColorField "StormEmissionColorField"
 
 // natronVolume.glslfx's emission ramp inputs besides useEmissionRamp and the stops, whose names
 // USDVolumeMaterial::getStormRampStopName() gives.
 #define kUSDVolumeMaterialStormEmissionRangeMin "emissionRangeMin"
 #define kUSDVolumeMaterialStormEmissionRangeMax "emissionRangeMax"
+#define kUSDVolumeMaterialStormUseEmissionColorField "useEmissionColorField"
 
 // The Storm volume shader, installed beside the natronLiveTexture plug-in's plugInfo.json.
 #define kUSDVolumeMaterialShaderFile "natronVolume.glslfx"
@@ -158,6 +162,7 @@ private:
     KnobColorWPtr _emissionColor;
     KnobStringWPtr _densityGrid;
     KnobStringWPtr _emissionGrid;
+    KnobStringWPtr _emissionColorField;
     KnobBoolWPtr _useEmissionRamp;
     KnobParametricWPtr _emissionColorRamp;
     KnobDoubleWPtr _emissionRange;

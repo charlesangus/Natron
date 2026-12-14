@@ -54,11 +54,14 @@
 #include "Engine/Nodes/Loop/LoopEndCooks.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeKnobRepeat.h"
+#include "Engine/Nodes/Pyro/PyroBakeVolume.h"
 #include "Engine/Nodes/Pyro/PyroGuides.h"
+#include "Engine/Nodes/Pyro/PyroPostProcess.h"
 
 #define PLUGINID_NATRON_PYROSOLVER "PyroSolver"
 
 #define kPyroSolverParamResetSimulation "resetSimulation"
+#define kPyroSolverParamEnableLook "enableLook"
 #define kPyroSolverParamStartFrame "startFrame"
 #define kPyroSolverParamQuickSetups "quickSetups"
 
@@ -529,6 +532,8 @@ private:
                               const KnobPagePtr& wind,
                               const KnobPagePtr& external);
     void initializeAdvancedKnobs(const KnobPagePtr& page);
+    void initializeLookKnobs(const KnobPagePtr& page);
+    void initializePostProcessKnobs(const KnobPagePtr& page);
     void initializeDensityKnobs(const KnobPagePtr& page);
     void initializeTemperatureKnobs(const KnobPagePtr& page);
     void initializeFlameKnobs(const KnobPagePtr& page);
@@ -601,10 +606,37 @@ private:
     StatusEnum fail(const std::string& message,
                     std::string* errorMessage);
 
-    // The exported fields of the solved state @p solved, and an info message naming those it lacks.
+    // The exported fields of the solved state @p solved, with @p look's grids put over them when
+    // given, and an info message naming the fields it lacks. @p post processes the exported and
+    // baked volumes, so it sees the look's grids, before the proxies are made from them; what it
+    // skipped is added to @p postNotes. A non-empty @p materialPath is written onto every VDB
+    // primitive of the output. A @p maxVisResolution above 0 adds the proxy-purpose copies of the
+    // volumes larger than it. Null with @p postError set when the post-process stops.
     GeoDetailConstPtr exportOutput(const GeoDetailConstPtr& solved,
                                    int frame,
-                                   std::string* note) const;
+                                   const GeoVDBConvertResult* look,
+                                   const PyroPostParams& post,
+                                   const GeoVDBAbortFunc& stop,
+                                   const std::string& materialPath,
+                                   int maxVisResolution,
+                                   std::string* note,
+                                   std::vector<std::string>* postNotes,
+                                   std::string* postError) const;
+
+    // Outputs solved frame @p frame of @p solved, never null: its exported fields with the look
+    // baked over them while Enable Look is on, and posts the message about it. An empty message
+    // clears the one posted only when @p clearMessage is true.
+    StatusEnum outputFrame(const GeoDetailConstPtr& solved,
+                           int frame,
+                           ViewIdx view,
+                           bool clearMessage,
+                           GeoDetailConstPtr* outputDetail,
+                           std::string* errorMessage);
+
+    // The hash a solved series is kept under: the render hash's ingredients without the Look and
+    // Output Post-Process controls, so editing them re-bakes or re-processes the cached frames
+    // instead of solving them again.
+    U64 solveHash() const WARN_UNUSED_RETURN;
 
     // The VDB primitives of Volumes For Sourcing at @p frame, copied to its instance points under
     // Source Instances.
@@ -772,6 +804,9 @@ private:
     KnobButtonWPtr _computeGuideRange;
     KnobIntWPtr _guideDivisions;
     NativeKnobRepeat _exports;
+    KnobBoolWPtr _enableLook;
+    PyroBakeLookKnobs _look;
+    PyroPostKnobs _post;
 
     LoopEndCooks _cooks { this };
 
@@ -801,7 +836,7 @@ private:
     // Held across invalidating the cache and committing to it, so a solve that finishes during an
     // edit or a reset either has its frame removed by it or sees its series stale and commits none.
     std::mutex _commitMutex;
-    // The node's hash before the last reset: no later hash equals it, but until the hash is next
+    // The simulation hash before the last reset: no later hash equals it, but until the hash is next
     // computed it is still the one reported.
     U64 _resetFromHash = 0;
     bool _resetFromHashKnown = false;
@@ -819,7 +854,8 @@ private:
     // primitives back, and the GPU buffers holding it, live here.
     mutable std::mutex _residentMutex;
     std::unique_ptr<Resident> _resident;
-    // The node's hash as last reported, against which a walk's state is kept or dropped.
+    // The simulation hash as of the node hash last reported, against which a walk's state is kept
+    // or dropped; Look and post-process knobs leave it unchanged.
     U64 _nodeHash = 0;
     bool _nodeHashKnown = false;
 

@@ -36,7 +36,7 @@ Code (origin/feature/f40-3d-viewer-tools, 2026-12-03):
 
 ## Phase 734.1: Control
 
-- [ ] M734.P1.T1 — View control on the scene toolbar
+- [x] M734.P1.T1 — View control on the scene toolbar
   - files: `Gui/SceneToolBar.{h,cpp}`, `Gui/SceneViewport.{h,cpp}`
   - approach: add a tool button with a popup menu filled by the existing `populateViewMenu` and
     `populateLookThroughMenu` (refactor them to fill any QMenu). Emit a signal from the viewport when view

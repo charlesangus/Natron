@@ -42,7 +42,7 @@ Code facts found at elaboration (main 72675b236c):
 
 ## Phase 482.1: Kernel target and node library
 
-- [ ] M482.P1.T1 — Register the `kernel` port target
+- [x] M482.P1.T1 — Register the `kernel` port target
   - size: M
   - files: Engine/Nodes/Network/Kernel/KernelPortTypes.h, Engine/Nodes/Network/Kernel/KernelPortTypes.cpp (new), Engine/AppManager.cpp, Tests/Network/KernelPortTypes_Test.cpp (new)
   - approach: Mirror `registerShaderPortTypeTables()` (`Engine/Nodes/Scene/Shaders/ShaderManifest.cpp:1040-1075`) in a new `registerKernelPortTypes()`: `registerPortTypeTable("kernel", …)` mapping float→Float, int→Int, vector→Vector3, string→String, vector2/vector4/matrix3/matrix→Custom; `registerNetworkTargetColor`, `registerNetworkTargetLabel("kernel","Kernel")`; `registerPortConversions` with int→float, float/int→vector, vector↔vector4. Kernel ports are `varying` (diamond) except Parameter/Constant outputs. Call it from `AppManager::loadBuiltinNodePlugins` next to the shader registration (~2343).
@@ -134,3 +134,4 @@ Code facts found at elaboration (main 72675b236c):
 
 ## Decisions
 - 2026-12-14 — Elaborated after claim (opus consultant): GeoVOP cannot subclass GeoWrangle, so the cook is extracted first (P2.T1); inputs are inner Input nodes because `NodeGroup::getNInputs` is final; polymorphic operators need an input-type hook in the network core (P1.T2).
+- 2026-12-14 — vector↔vector4 conversion left out of P1.T1: conversions are per type class and vector4 is Custom, so either direction would over-allow (vector→matrix) or break the matrix→vector refusal. P1.T2 adds per-type-name conversions to the network core.

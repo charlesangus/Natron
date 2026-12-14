@@ -37,12 +37,12 @@ Where each fix lives:
 
 ## Phase 664.1: Level tests
 
-- [ ] M664.P1.T1 — Move the light-level scene and measurement helpers into a shared test header
+- [x] M664.P1.T1 — Move the light-level scene and measurement helpers into a shared test header
   - files: `Tests/Scene/LightLevelsTestUtils.h` (new), `Tests/Scene/CyclesLightLevels_Test.cpp`, `Tests/CMakeLists.txt` if headers are listed
   - approach: Move `WhiteEnvironment`, `meanLevel`, `stormOrSkip`, `moonRayOrSkip`, `pointEGLAtMesa`, `moonRaySettings`, `LightCase` and `lightCases` from `CyclesLightLevels_Test.cpp` into the header, under a `LightLevelsTestUtils` namespace. Extend `lightCases` with a stage `metersPerUnit` parameter and normalized variants of sphere, rect and disk. CyclesLightLevels keeps its two tests and the cases it runs today, unchanged. The bundled gtest is old: no GTEST_SKIP (keep the `...OrSkip` print-and-return pattern) and no ASSERT_TRUE on a raw pointer.
   - verify: ctest CyclesLightLevels passes with the same printed levels as before the move.
   - size: M
-- [ ] M664.P1.T2 — Per-delegate light-level test with the three known deviations pinned
+- [x] M664.P1.T2 — Per-delegate light-level test with the three known deviations pinned
   - files: `Tests/Scene/DelegateLightLevels_Test.cpp` (new), `Tests/CMakeLists.txt`
   - approach: For Storm, Cycles (Match Light Levels on) and MoonRay, render every light case at normalize on and off, at metersPerUnit 1 and 0.01. In the centimetre stage, the light, card and distances are scaled by 100, so the expected irradiance is unchanged. Compare each case's mean level with the analytic UsdLux level within 5%. Write the cases as a table with a per-delegate `knownFactor` (default 1):
     - MoonRay normalized distant π;
@@ -74,3 +74,6 @@ Where each fix lives:
   - size: L
 
 **Verification gate:** on the image with both new pins, ctest DelegateLightLevels, CyclesLightLevels, CyclesDelegate, MoonRayDelegate, USDRenderStorm, USDRenderMoonRay, USDRenderCycles and StormPtexBindingFilter pass with `NATRON_TEST_REQUIRE_MOONRAY=1`, with no known-factor cases left other than ones filed under `## Decisions`.
+
+## Decisions
+- 2026-12-14 — UsdLux `normalize` divides by the light's world-space area with no π (usdLux schema.usda); the shared header scales normalized-case intensity by the area in stage units. A delegate normalizing in metres would show as an unexpected deviation in the centimetre cases.

@@ -65,7 +65,7 @@ Code facts found at elaboration (main 72675b236c):
 
 ## Phase 482.2: GeoKernelGraph container and context nodes
 
-- [ ] M482.P2.T1 — Extract the geometry kernel cook out of GeoWrangle
+- [x] M482.P2.T1 — Extract the geometry kernel cook out of GeoWrangle
   - size: M
   - files: Engine/Nodes/Geometry/GeoKernelCook.{h,cpp} (new), Engine/Nodes/Geometry/GeoWrangle.{h,cpp}
   - approach: Pure refactor into a helper keyed by `(source, runOver, parameters)` that both node kinds own: the compile cache (`GeoWrangle::compile`, :433-461), the run options (`setupKernel`, :463-497: frame, time, timeInc from `loop.dt`, group) and the run (`renderGeometry`, :543-630: abort lambda with edit generation, GPU placement/rejection memo, CPU-fallback info message). GeoWrangle and ParticleWrangle (`kernelSetup`) keep their behaviour exactly.

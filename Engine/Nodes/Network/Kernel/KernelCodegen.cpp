@@ -41,29 +41,64 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/Kernel/KernelContext.h"
 #include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
+#include "Engine/Nodes/Network/Kernel/KernelGroup.h"
 #include "Engine/Nodes/Network/Kernel/KernelNode.h"
 #include "Engine/Nodes/Network/Kernel/KernelParameter.h"
 #include "Engine/Nodes/Network/Kernel/KernelStructureNodes.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
+#include "Engine/Nodes/Network/NetworkPorts.h"
 
 NATRON_NAMESPACE_ENTER
 
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
-NodePtr
-throughDots(NodePtr node)
-{
-    while (node && (node->getPluginID() == PLUGINID_NATRON_DOT)) {
-        node = node->getRealInput(0);
-    }
-
-    return node;
-}
-
 KernelNode*
 kernelNodeOf(const NodePtr& node)
 {
     return node ? dynamic_cast<KernelNode*>(node->getEffectInstance().get()) : nullptr;
+}
+
+KernelGroup*
+kernelGroupOf(const NodePtr& node)
+{
+    return node ? dynamic_cast<KernelGroup*>(node->getEffectInstance().get()) : nullptr;
+}
+
+// Whether group, or a Group nested in it, holds an exported Write Attribute.
+bool
+groupWrites(const KernelGroup& group)
+{
+    for (const NodePtr& node : group.getNodes()) {
+        if (!node || !node->isActivated()) {
+            continue;
+        }
+        const EffectInstance* effect = node->getEffectInstance().get();
+        const KernelWriteAttributeNode* write = dynamic_cast<const KernelWriteAttributeNode*>(effect);
+        const KernelGroup* nested = dynamic_cast<const KernelGroup*>(effect);
+        if ((write && write->isExported()) || (nested && groupWrites(*nested))) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// text with every character a kernel identifier cannot hold replaced by '_'.
+std::string
+identifier(const std::string& text)
+{
+    std::string ret = text;
+    for (char& c : ret) {
+        const bool letter = ((c >= 'a') && (c <= 'z')) || ((c >= 'A') && (c <= 'Z')) || (c == '_');
+        if (!letter && !((c >= '0') && (c <= '9'))) {
+            c = '_';
+        }
+    }
+    if (ret.empty() || ((ret[0] >= '0') && (ret[0] <= '9'))) {
+        ret = "_" + ret;
+    }
+
+    return ret;
 }
 
 std::string
@@ -239,16 +274,35 @@ knobType(const NetworkAttribute& attribute)
 
 class KernelCodeGenerator {
 public:
+    // What every generator of one source shares, the outermost's and those of the Groups inside.
+    struct Shared {
+        KernelGenResult result;
+        // The names declared anywhere in the source, so that no local hides another.
+        std::set<std::string> taken;
+        // The attributes the roots emitted so far write, and which root writes each.
+        std::map<std::string, NodePtr> written;
+    };
+
+    /**
+     * scope is empty for the outermost builder; for a Group it is the path of script names down
+     * to it, each followed by a '.'.
+     **/
     KernelCodeGenerator(const NetworkBuilder& builder,
                         const KernelContext& context,
-                        const KernelGenOptions& options)
+                        const KernelGenOptions& options,
+                        Shared& shared,
+                        const std::string& scope)
         : _builder(builder)
+        , _group(dynamic_cast<const KernelGroup*>(&builder))
         , _context(context)
         , _options(options)
+        , _result(shared.result)
+        , _shared(shared)
+        , _scope(scope)
     {
     }
 
-    KernelGenResult run();
+    void run();
 
 private:
     // What a connected input reads.
@@ -259,7 +313,10 @@ private:
     };
 
     struct NodeInfo {
+        // A kernel node, or else a Group.
         KernelNode* effect = nullptr;
+        KernelGroup* group = nullptr;
+        NetworkPorts* network = nullptr;
         // Keyed by port, the inputs that read an emitted node.
         std::map<std::string, Edge> inputs;
         std::vector<std::string> ports;
@@ -297,6 +354,15 @@ private:
         return node ? node->getScriptName_mt_safe() : std::string();
     }
 
+    // The base of the locals of node, unique among the Groups it is nested in.
+    std::string localBase(const NodePtr& node) const
+    {
+        std::string ret = _scope + nameOf(node);
+        std::replace(ret.begin(), ret.end(), '.', '_');
+
+        return ret;
+    }
+
     std::vector<NodePtr> roots() const;
     std::vector<Block> pairBlocks();
     std::set<NodePtr> between(const Block& block,
@@ -306,6 +372,7 @@ private:
     void emitScope(const Block* scope);
     void emitBlock(const Block& block);
     void emitNode(const NodePtr& node);
+    void emitGroup(const NodePtr& node);
     void resolveInputs(const NodePtr& node);
     void order(const std::vector<NodePtr>& roots);
     void assignLocals();
@@ -313,6 +380,8 @@ private:
                        const NodeInfo& info);
     void checkWrites(const NodePtr& node,
                      const NodeInfo& info);
+    std::string inputType(const NodeInfo& info,
+                          const std::string& attribute) const;
     std::string inputText(const NodeInfo& info,
                           const NodePtr& node,
                           const std::string& attribute);
@@ -325,13 +394,20 @@ private:
                 const std::string& code);
 
     const NetworkBuilder& _builder;
+    // _builder when it is a Group.
+    const KernelGroup* _group;
     const KernelContext& _context;
     const KernelGenOptions& _options;
-    KernelGenResult _result;
+    KernelGenResult& _result;
+    Shared& _shared;
+    const std::string _scope;
+    /**
+     * In a Group, keyed by connector: for a Group Input the value it gives, for a Group Output the
+     * local of the Group's output it sets.
+     **/
+    std::map<NodePtr, std::string> _bindings;
     std::map<NodePtr, NodeInfo> _nodes;
     std::vector<NodePtr> _order;
-    // The attributes the roots emitted so far write, and which root writes each.
-    std::map<std::string, NodePtr> _written;
     // The blocks emitted as blocks, an outer one before those it holds.
     std::vector<Block> _blocks;
     // Keyed by node, the innermost block it runs in; a Begin or End is in the block around its own.
@@ -344,19 +420,26 @@ std::vector<NodePtr>
 KernelCodeGenerator::roots() const
 {
     std::vector<NodePtr> ret;
-    const NodePtr result = _builder.getResultNode();
+    const NodePtr result = _group ? NodePtr() : _builder.getResultNode();
 
+    // A Group is a scope, not a boundary: the writes inside it count as they would outside, so
+    // a Group holding one is emitted whether or not anything reads its outputs.
     for (const NodePtr& node : _builder.getNodes()) {
         if (!node || !node->isActivated() || (node == result)) {
             continue;
         }
         const KernelWriteAttributeNode* write = dynamic_cast<const KernelWriteAttributeNode*>(node->getEffectInstance().get());
-        if (write && write->isExported()) {
+        const KernelGroup* group = kernelGroupOf(node);
+        if ((write && write->isExported()) || (group && groupWrites(*group))) {
             ret.push_back(node);
         }
     }
-    // The result node goes last, so it wins an attribute a Write Attribute also writes.
-    if (result && result->isActivated() && kernelNodeOf(result)) {
+    if (_group) {
+        for (const NodePtr& output : _group->getGroupOutputNodes()) {
+            ret.push_back(output);
+        }
+    } else if (result && result->isActivated() && kernelNodeOf(result)) {
+        // The result node goes last, so it wins an attribute a Write Attribute also writes.
         ret.push_back(result);
     }
 
@@ -369,19 +452,21 @@ KernelCodeGenerator::resolveInputs(const NodePtr& node)
     NodeInfo& info = _nodes[node];
 
     info.effect = kernelNodeOf(node);
-    info.ports = info.effect->getPorts();
+    info.group = info.effect ? nullptr : kernelGroupOf(node);
+    info.network = networkPortsOf(node);
+    info.ports = info.network ? info.network->getPorts() : std::vector<std::string>();
     for (int i = 0; i < (int)info.ports.size(); ++i) {
         const std::string& port = info.ports[i];
-        const NodePtr upstream = throughDots(node->getInput(i));
+        const NodePtr upstream = networkInputOf(*node, i);
         if (!upstream) {
             continue;
         }
-        const KernelNode* source = kernelNodeOf(upstream);
+        const NetworkPorts* source = (kernelNodeOf(upstream) || kernelGroupOf(upstream)) ? networkPortsOf(upstream) : nullptr;
         if (!source) {
             error(node, "Input " + port + " reads " + nameOf(upstream) + ", which is not a kernel node; it reads its own value instead.");
             continue;
         }
-        const std::string outputName = info.effect->getOutputForInput(port);
+        const std::string outputName = info.network->getOutputForInput(port);
         const OutputPortDescriptor* output = source->findOutput(outputName);
         if (!output) {
             error(node, "Input " + port + " reads output " + outputName + ", which " + nameOf(upstream) + " does not have; it reads its own value instead.");
@@ -450,17 +535,15 @@ void
 KernelCodeGenerator::assignLocals()
 {
     std::set<std::pair<NodePtr, std::string>> read;
-    std::set<std::string> taken;
+    std::set<std::string>& taken = _shared.taken;
 
-    for (const KernelContextBuiltin& builtin : _context.getBuiltins()) {
-        taken.insert(builtin.name);
-    }
     for (const NodePtr& node : _order) {
         for (const std::pair<const std::string, Edge>& input : _nodes[node].inputs) {
             read.insert(std::make_pair(input.second.upstream, input.second.output));
         }
     }
-    const auto claim = [&taken](const std::string& base) {
+    const auto claim = [&taken](const std::string& name) {
+        const std::string base = identifier(name);
         std::string local = base;
         for (int n = 2; taken.count(local); ++n) {
             local = base + "_" + std::to_string(n);
@@ -474,23 +557,24 @@ KernelCodeGenerator::assignLocals()
         // The Context gives every builtin and standard attribute; only those read are bound, since
         // binding one the geometry holds with another type fails the run.
         const bool readOnly = dynamic_cast<const KernelContextNode*>(info.effect) != nullptr;
-        for (const OutputPortDescriptor& output : info.effect->getOutputPorts()) {
-            if ((readOnly && !read.count(std::make_pair(node, output.name))) || KernelBlockNode::isLinkType(output.type)) {
+        for (const OutputPortDescriptor& output : info.network->getOutputPorts()) {
+            if ((readOnly && !read.count(std::make_pair(node, output.name))) || KernelBlockNode::isLinkType(output.type)
+                || info.locals.count(output.name)) {
                 continue;
             }
-            info.locals[output.name] = claim(nameOf(node) + "_" + output.name);
+            info.locals[output.name] = claim(localBase(node) + "_" + output.name);
         }
         const KernelBlockNode* block = dynamic_cast<const KernelBlockNode*>(info.effect);
         if (!block || !block->isBegin()) {
             continue;
         }
         for (const KernelCodePort& value : block->getValues()) {
-            info.carried[value.name] = claim(nameOf(node) + "_" + value.name + "_carried");
+            info.carried[value.name] = claim(localBase(node) + "_" + value.name + "_carried");
         }
         if (block->getKind() == KernelBlockKind::ForLoop) {
-            info.control = claim(nameOf(node) + "_counter");
+            info.control = claim(localBase(node) + "_counter");
         } else if (block->getKind() == KernelBlockKind::WhileLoop) {
-            info.control = claim(nameOf(node) + "_running");
+            info.control = claim(localBase(node) + "_running");
         }
     }
 }
@@ -529,23 +613,41 @@ KernelCodeGenerator::checkWrites(const NodePtr& node,
             return;
         }
         attributes.push_back(write->getAttributeName());
-    } else if (node == _builder.getResultNode()) {
+    } else if (!_group && (node == _builder.getResultNode())) {
         for (const KernelContextAttribute& attribute : _context.getStandardAttributes()) {
             const std::vector<std::string>::const_iterator port = std::find(info.ports.begin(), info.ports.end(), attribute.name);
-            if ((port != info.ports.end()) && node->getInput((int)(port - info.ports.begin()))) {
+            if ((port != info.ports.end()) && networkInputOf(*node, (int)(port - info.ports.begin()))) {
                 attributes.push_back(attribute.name);
             }
         }
     }
     for (const std::string& attribute : attributes) {
-        const std::map<std::string, NodePtr>::iterator earlier = _written.find(attribute);
-        if (earlier != _written.end()) {
+        const std::map<std::string, NodePtr>::iterator earlier = _shared.written.find(attribute);
+        if (earlier != _shared.written.end()) {
             warning(node, "Writes " + attribute + ", which " + nameOf(earlier->second) + " also writes; this node, coming later, wins.");
             earlier->second = node;
         } else {
-            _written[attribute] = node;
+            _shared.written[attribute] = node;
         }
     }
+}
+
+std::string
+KernelCodeGenerator::inputType(const NodeInfo& info,
+                               const std::string& attribute) const
+{
+    if (info.effect) {
+        const NetworkAttribute* described = info.effect->findAttribute(attribute);
+
+        return described ? info.effect->describeInputPort(*described).type : std::string();
+    }
+    const std::vector<std::string>::const_iterator port = std::find(info.ports.begin(), info.ports.end(), attribute);
+    if (!info.group || (port == info.ports.end())) {
+        return std::string();
+    }
+    const std::optional<PortDescriptor> descriptor = info.group->getInputPortDescriptor((int)(port - info.ports.begin()));
+
+    return descriptor ? descriptor->type : std::string();
 }
 
 std::string
@@ -564,8 +666,7 @@ KernelCodeGenerator::inputText(const NodeInfo& info,
     if (local == locals.end()) {
         return literal(info, node, attribute);
     }
-    const NetworkAttribute* described = info.effect->findAttribute(attribute);
-    const std::string type = described ? info.effect->describeInputPort(*described).type : std::string();
+    const std::string type = inputType(info, attribute);
     if (type.empty() || edge.outputType.empty() || (type == edge.outputType)) {
         return local->second;
     }
@@ -578,6 +679,12 @@ KernelCodeGenerator::literal(const NodeInfo& info,
                              const NodePtr& node,
                              const std::string& attribute)
 {
+    if (!info.effect) {
+        // A Group's input has no value of its own: unconnected, it gives the zero of its type.
+        const std::string type = inputType(info, attribute);
+
+        return typedLiteral(type.empty() ? std::string("float") : type, {}, std::string());
+    }
     const NetworkAttribute* described = info.effect->findAttribute(attribute);
 
     if (!described) {
@@ -603,7 +710,7 @@ KernelCodeGenerator::literal(const NodeInfo& info,
     }
     case NetworkKnobKind::Parametric: {
         // The ramp reaches the kernel as a parameter of the node's own, by name.
-        const std::string name = nameOf(node) + "." + attribute;
+        const std::string name = _scope + nameOf(node) + "." + attribute;
         const KnobParametric* ramp = dynamic_cast<const KnobParametric*>(knob.get());
         const CurvePtr curve = ramp ? ramp->getParametricCurve(0) : CurvePtr();
         GeoKernelParameter parameter;
@@ -668,6 +775,20 @@ KernelCodeGenerator::codeOf(const NodePtr& node,
         return inputText(info, node, name);
     };
 
+    if (const KernelGroupInputNode* connector = dynamic_cast<const KernelGroupInputNode*>(info.effect)) {
+        const std::map<NodePtr, std::string>::const_iterator bound = _bindings.find(node);
+        const std::string local = output(kKernelValueOutput);
+        if (local.empty()) {
+            return std::string();
+        }
+
+        return local + " = " + ((bound == _bindings.end()) ? typedLiteral(connector->getValueType(), {}, std::string()) : bound->second) + ";\n";
+    }
+    if (dynamic_cast<const KernelGroupOutputNode*>(info.effect)) {
+        const std::map<NodePtr, std::string>::const_iterator bound = _bindings.find(node);
+
+        return (bound == _bindings.end()) ? std::string() : bound->second + " = " + input(kKernelValueOutput) + ";\n";
+    }
     const KernelReadAttributeNode* read = dynamic_cast<const KernelReadAttributeNode*>(info.effect);
     if (read && _options.attributeExists && read->getProblem().empty() && !_options.attributeExists(read->getAttributeName())) {
         return output(kKernelValueOutput) + " = " + read->getDefaultLiteral() + ";\n";
@@ -718,7 +839,7 @@ KernelCodeGenerator::pairBlocks()
         const std::string beginLabel = KernelBlockNode::kindLabel(block->getKind()) + " Begin";
         const std::vector<std::string> ports = block->getPorts();
         const std::vector<std::string>::const_iterator port = std::find(ports.begin(), ports.end(), std::string(kKernelBlockBeginPort));
-        const NodePtr upstream = (port == ports.end()) ? NodePtr() : throughDots(node->getInput((int)(port - ports.begin())));
+        const NodePtr upstream = (port == ports.end()) ? NodePtr() : networkInputOf(*node, (int)(port - ports.begin()));
         const KernelBlockNode* begin = upstream ? dynamic_cast<const KernelBlockNode*>(upstream->getEffectInstance().get()) : nullptr;
         const bool valid = begin && begin->isBegin() && (begin->getKind() == block->getKind());
         if (valid) {
@@ -943,6 +1064,8 @@ KernelCodeGenerator::emitScope(const Block* scope)
         const std::map<NodePtr, const Block*>::const_iterator ended = _blockEndedBy.find(node);
         if (ended != _blockEndedBy.end()) {
             emitBlock(*ended->second);
+        } else if (_nodes[node].group) {
+            emitGroup(node);
         } else if (!_blockBegins.count(node)) {
             emitNode(node);
         }
@@ -1044,7 +1167,42 @@ KernelCodeGenerator::emitNode(const NodePtr& node)
     }
 }
 
-KernelGenResult
+void
+KernelCodeGenerator::emitGroup(const NodePtr& node)
+{
+    NodeInfo& info = _nodes[node];
+    const KernelGroup& group = *info.group;
+    std::string code;
+
+    for (const OutputPortDescriptor& output : group.getOutputPorts()) {
+        const std::map<std::string, std::string>::const_iterator local = info.locals.find(output.name);
+        if (local != info.locals.end()) {
+            code += output.type + " " + local->second + ";\n";
+        }
+    }
+    append(node, code + "{\n");
+
+    KernelCodeGenerator inner(group, _context, _options, _shared, _scope + nameOf(node) + ".");
+    for (int i = 0; i < (int)info.ports.size(); ++i) {
+        const KernelGroupInputNode* connector = group.getGroupInputConnector(i);
+        const NodePtr connectorNode = connector ? connector->getNode() : NodePtr();
+        if (connectorNode) {
+            inner._bindings[connectorNode] = inputText(info, node, info.ports[i]);
+        }
+    }
+    for (const NodePtr& output : group.getGroupOutputNodes()) {
+        const KernelGroupOutputNode* connector = dynamic_cast<const KernelGroupOutputNode*>(output->getEffectInstance().get());
+        const std::map<std::string, std::string>::const_iterator local = connector ? info.locals.find(connector->getEffectivePortName()) : info.locals.end();
+        if (local != info.locals.end()) {
+            inner._bindings[output] = local->second;
+        }
+    }
+    inner.run();
+
+    append(node, "}\n");
+}
+
+void
 KernelCodeGenerator::run()
 {
     order(roots());
@@ -1052,8 +1210,6 @@ KernelCodeGenerator::run()
     assignLocals();
     placeBlocks(std::move(blocks));
     emitScope(nullptr);
-
-    return _result;
 }
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
@@ -1082,7 +1238,14 @@ generateKernelCode(const NetworkBuilder& builder,
                    const KernelContext& context,
                    const KernelGenOptions& options)
 {
-    return KernelCodeGenerator(builder, context, options).run();
+    KernelCodeGenerator::Shared shared;
+
+    for (const KernelContextBuiltin& builtin : context.getBuiltins()) {
+        shared.taken.insert(builtin.name);
+    }
+    KernelCodeGenerator(builder, context, options, shared, std::string()).run();
+
+    return std::move(shared.result);
 }
 
 NATRON_NAMESPACE_EXIT

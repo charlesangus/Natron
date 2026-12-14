@@ -114,12 +114,16 @@ public:
      * @brief Why the parameter name cannot be read by the kernel, empty when it can: it is not a
      * valid parameter name, it is a built-in control of the builder (Run Over, Group), or an
      * earlier Parameter of the builder has it. Any thread.
+     *
+     * A Parameter inside a Group belongs to the builder around the outermost Group, whose kernel
+     * reads it: that builder's panel shows it, and its name is unique among the builder's
+     * Parameters and those of every Group nested in it.
      **/
     std::string getNameProblem() const;
 
     /**
-     * @brief The parameters of every active Parameter node of builder at time, as the ch functions
-     * read them, keyed by parameter name. A Parameter whose name has a problem is left out, and
+     * @brief The parameters of every active Parameter node of builder and of the Groups nested in
+     * it, in graph order, at time, as the ch functions read them, keyed by parameter name. A Parameter whose name has a problem is left out, and
      * of two with one name the earlier wins. Reads the value knobs, shown on the panel or not.
      * Any thread.
      **/

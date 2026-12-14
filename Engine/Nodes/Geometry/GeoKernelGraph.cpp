@@ -50,6 +50,7 @@
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Network/Kernel/KernelCodegen.h"
 #include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
+#include "Engine/Nodes/Network/Kernel/KernelGroup.h"
 #include "Engine/Nodes/Network/Kernel/KernelParameter.h"
 #include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
 #include "Engine/ParallelRenderArgs.h"
@@ -253,21 +254,60 @@ GeoKernelGraph::runOver() const
     return index >= 0 && index < int(std::size(kRunOverClasses)) ? kRunOverClasses[index] : eGeoAttribClassPoint;
 }
 
+namespace {
+
+/**
+ * Appends the nodes of group, and of the Groups nested in it, whose content the kernel depends on
+ * though no result reads them: Write Attributes and Parameters, and the Group Inputs, whose type
+ * the code converts to while the hashes of the nodes reading them skip them for what feeds the Group.
+ **/
+void
+appendExtraHashNodes(const NodeGroup& group,
+                     std::vector<NodePtr>* nodes)
+{
+    NodesList active;
+
+    group.getActiveNodes(&active);
+    for (const NodePtr& node : active) {
+        const EffectInstance* effect = node ? node->getEffectInstance().get() : nullptr;
+        if (dynamic_cast<const KernelWriteAttributeNode*>(effect) || dynamic_cast<const KernelParameterNode*>(effect)
+            || dynamic_cast<const KernelGroupInputNode*>(effect)) {
+            nodes->push_back(node);
+        } else if (const KernelGroup* nested = dynamic_cast<const KernelGroup*>(effect)) {
+            appendExtraHashNodes(*nested, nodes);
+        }
+    }
+}
+
+} // namespace
+
 std::vector<NodePtr>
 GeoKernelGraph::extraHashNodes() const
 {
     std::vector<NodePtr> ret;
-    NodesList nodes;
 
-    getActiveNodes(&nodes);
-    for (const NodePtr& node : nodes) {
-        const EffectInstance* effect = node ? node->getEffectInstance().get() : nullptr;
-        if (dynamic_cast<const KernelWriteAttributeNode*>(effect) || dynamic_cast<const KernelParameterNode*>(effect)) {
-            ret.push_back(node);
-        }
-    }
+    appendExtraHashNodes(*this, &ret);
 
     return ret;
+}
+
+std::string
+GeoKernelGraph::innerPath(const NodePtr& node) const
+{
+    std::string path = node->getLabel_mt_safe();
+    const NodeCollection* graph = this;
+
+    for (NodeCollectionPtr group = node->getGroup(); group && (group.get() != graph);) {
+        const NodeGroup* enclosing = dynamic_cast<const NodeGroup*>(group.get());
+        const NodePtr enclosingNode = enclosing ? enclosing->getNode() : NodePtr();
+        if (!enclosingNode) {
+            break;
+        }
+        path = enclosingNode->getLabel_mt_safe() + " / " + path;
+        group = enclosingNode->getGroup();
+    }
+
+    return path;
 }
 
 void
@@ -417,7 +457,7 @@ GeoKernelGraph::renderGeometry(const GeoRenderActionArgs& args,
     std::string summary;
     for (const KernelGenMessage& error : generated.errors) {
         note(error.node, eMessageTypeError, error.message);
-        summary += "\n" + (error.node ? error.node->getLabel_mt_safe() + ": " : std::string()) + error.message;
+        summary += "\n" + (error.node ? innerPath(error.node) + ": " : std::string()) + error.message;
     }
     for (const KernelGenMessage& warning : generated.warnings) {
         note(warning.node, eMessageTypeWarning, warning.message);
@@ -455,7 +495,7 @@ GeoKernelGraph::renderGeometry(const GeoRenderActionArgs& args,
             messages[node] = InnerMessage { eMessageTypeError, (userLine > 0) ? text : compiled->error.message };
         }
         postInnerMessages(messages);
-        *errorMessage = node ? node->getLabel_mt_safe() + ": " + text : text;
+        *errorMessage = node ? innerPath(node) + ": " + text : text;
         setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;

@@ -135,7 +135,7 @@ public:
     // A new graph holds its Source and Second inputs.
     virtual void populateNewGraph() OVERRIDE FINAL;
 
-    // Also folds in the Write Attribute and Parameter nodes, which the kernel reads without the result node reading them.
+    // Also folds in the Write Attribute and Parameter nodes, which the kernel reads without the result node reading them, and those in Groups.
     virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
     virtual void appendExtraHashSources(std::vector<NodePtr>* sources) const OVERRIDE FINAL;
 
@@ -162,6 +162,9 @@ private:
 
     // The inner nodes besides the result's upstream whose content the generated kernel depends on.
     std::vector<NodePtr> extraHashNodes() const;
+
+    // The labels of the Groups between this graph and node, outermost first, then node's, joined by " / ".
+    std::string innerPath(const NodePtr& node) const;
 
     /**
      * @brief Posts messages on the inner nodes and clears the ones an earlier cook posted that are

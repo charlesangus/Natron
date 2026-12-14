@@ -38,6 +38,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
+#include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 
 NATRON_NAMESPACE_ENTER
@@ -592,6 +593,10 @@ KernelTypedAttributeNode::getProblem() const
 {
     const std::string name = getAttributeName();
 
+    // A node typed without naming an attribute, such as a Group connector, names nothing wrongly.
+    if (!getAttributeKnob(kKernelContextNodeParamName)) {
+        return std::string();
+    }
     if (name.empty()) {
         return "the attribute has no name";
     }
@@ -678,7 +683,7 @@ KernelTypedAttributeNode::isPortConnected(const std::string& port) const
     const std::vector<std::string> ports = getPorts();
     const std::vector<std::string>::const_iterator it = std::find(ports.begin(), ports.end(), port);
 
-    return getNode() && (it != ports.end()) && getNode()->getInput((int)(it - ports.begin()));
+    return getNode() && (it != ports.end()) && networkInputOf(*getNode(), (int)(it - ports.begin()));
 }
 
 KernelReadAttributeNode::KernelReadAttributeNode(NodePtr node)

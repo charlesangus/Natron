@@ -43,7 +43,9 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Geometry/GeoWrangle.h"
+#include "Engine/Nodes/Network/Kernel/KernelGroup.h"
 #include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
+#include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/Nodes/Network/PortDescriptor.h"
 #include "Engine/Nodes/Network/PortTypes.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
@@ -143,19 +145,63 @@ onMainThread()
     return QThread::currentThread() == qApp->thread();
 }
 
+/**
+ * The builder whose panel shows the Parameters of node's group: the group itself, or for a Group
+ * the builder around the outermost Group holding it, whose kernel reads them all.
+ **/
+std::shared_ptr<NetworkBuilder>
+topBuilderOf(const Node& node)
+{
+    std::shared_ptr<NetworkBuilder> builder = std::dynamic_pointer_cast<NetworkBuilder>(node.getGroup());
+
+    while (std::dynamic_pointer_cast<KernelGroup>(builder)) {
+        const NodePtr groupNode = builder->getNode();
+        const std::shared_ptr<NetworkBuilder> outer = groupNode ? std::dynamic_pointer_cast<NetworkBuilder>(groupNode->getGroup()) : std::shared_ptr<NetworkBuilder>();
+        if (!outer) {
+            break;
+        }
+        builder = outer;
+    }
+
+    return builder;
+}
+
 NetworkBuilder*
 builderOf(const KernelParameterNode& parameter)
 {
     const NodePtr node = parameter.getNode();
-    const NodeCollectionPtr group = node ? node->getGroup() : NodeCollectionPtr();
 
-    return dynamic_cast<NetworkBuilder*>(group.get());
+    return node ? topBuilderOf(*node).get() : nullptr;
 }
 
 KernelParameterNode*
 parameterOf(const NodePtr& node)
 {
     return (node && node->isActivated()) ? dynamic_cast<KernelParameterNode*>(node->getEffectInstance().get()) : nullptr;
+}
+
+// The Parameter nodes of builder and of the active Groups in it, nested ones too, in graph order.
+void
+appendParameters(const NetworkBuilder& builder,
+                 std::vector<KernelParameterNode*>* parameters)
+{
+    for (const NodePtr& node : builder.getNodes()) {
+        if (KernelParameterNode* parameter = parameterOf(node)) {
+            parameters->push_back(parameter);
+        } else if (const KernelGroup* group = (node && node->isActivated()) ? dynamic_cast<const KernelGroup*>(node->getEffectInstance().get()) : nullptr) {
+            appendParameters(*group, parameters);
+        }
+    }
+}
+
+std::vector<KernelParameterNode*>
+parametersOf(const NetworkBuilder& builder)
+{
+    std::vector<KernelParameterNode*> parameters;
+
+    appendParameters(builder, &parameters);
+
+    return parameters;
 }
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
@@ -267,12 +313,11 @@ KernelParameterNode::getNameProblem() const
     if (!problem.empty()) {
         return problem;
     }
-    for (const NodePtr& node : builder->getNodes()) {
-        const KernelParameterNode* other = parameterOf(node);
+    for (const KernelParameterNode* other : parametersOf(*builder)) {
         if (other == this) {
             break;
         }
-        if (other && (other->getParameterName() == name)) {
+        if (other->getParameterName() == name) {
             return "Another Parameter of the builder is already named '" + name + "'; give this one another name.";
         }
     }
@@ -287,9 +332,8 @@ KernelParameterNode::readParameters(const NetworkBuilder& builder,
 {
     GeoKernelParameters parameters;
 
-    for (const NodePtr& node : builder.getNodes()) {
-        const KernelParameterNode* parameter = parameterOf(node);
-        if (!parameter || !parameter->getNameProblem().empty()) {
+    for (const KernelParameterNode* parameter : parametersOf(builder)) {
+        if (!parameter->getNameProblem().empty()) {
             continue;
         }
         const KnobIPtr knob = parameter->getValueKnob();
@@ -365,7 +409,7 @@ KernelParameterNode::expandCode(const std::function<std::string(const std::strin
         std::string position;
         const std::vector<std::string> ports = getPorts();
         const std::vector<std::string>::const_iterator port = std::find(ports.begin(), ports.end(), kKernelParameterParamPosition);
-        if (getNode() && (port != ports.end()) && getNode()->getInput((int)(port - ports.begin()))) {
+        if (getNode() && (port != ports.end()) && networkInputOf(*getNode(), (int)(port - ports.begin()))) {
             position = input(kKernelParameterParamPosition);
         } else if (const KnobDoublePtr knob = std::dynamic_pointer_cast<KnobDouble>(getAttributeKnob(kKernelParameterParamPosition))) {
             position = floatLiteral(knob->getValue());
@@ -398,9 +442,8 @@ KernelParameterNode::getDefaultParameterName() const
     std::string candidate = base;
     for (int n = 2;; ++n) {
         bool taken = false;
-        for (const NodePtr& node : builder->getNodes()) {
-            const KernelParameterNode* other = parameterOf(node);
-            const KnobStringPtr name = (other && (other != this)) ? std::dynamic_pointer_cast<KnobString>(other->getAttributeKnob(kKernelParameterParamName)) : KnobStringPtr();
+        for (const KernelParameterNode* other : parametersOf(*builder)) {
+            const KnobStringPtr name = (other != this) ? std::dynamic_pointer_cast<KnobString>(other->getAttributeKnob(kKernelParameterParamName)) : KnobStringPtr();
             if (name && (name->getValue() == candidate)) {
                 taken = true;
                 break;
@@ -582,7 +625,7 @@ KernelParameterNode::syncBuilderControl()
     if (!node || !node->isNodeCreated() || !project || project->isLoadingProject()) {
         return;
     }
-    const std::shared_ptr<NetworkBuilder> builder = std::dynamic_pointer_cast<NetworkBuilder>(node->getGroup());
+    const std::shared_ptr<NetworkBuilder> builder = topBuilderOf(*node);
     if (!builder) {
         return;
     }
@@ -638,11 +681,9 @@ KernelParameterNode::syncSiblings()
     if (!builder) {
         return;
     }
-    for (const NodePtr& node : builder->getNodes()) {
-        if (KernelParameterNode* other = parameterOf(node)) {
-            if (other != this) {
-                other->syncBuilderControl();
-            }
+    for (KernelParameterNode* other : parametersOf(*builder)) {
+        if (other != this) {
+            other->syncBuilderControl();
         }
     }
 }
@@ -656,7 +697,7 @@ KernelParameterNode::releaseBuilderControl()
     if (!node || !project || project->isLoadingProject() || project->isProjectClosing()) {
         return;
     }
-    const std::shared_ptr<NetworkBuilder> builder = std::dynamic_pointer_cast<NetworkBuilder>(node->getGroup());
+    const std::shared_ptr<NetworkBuilder> builder = topBuilderOf(*node);
     const NodePtr builderNode = builder ? builder->getNode() : NodePtr();
     // A builder being deleted takes its controls with it, and gets them back when undone.
     if (!builderNode || !builderNode->isActivated() || builder->getIsDeactivatingGroup()) {

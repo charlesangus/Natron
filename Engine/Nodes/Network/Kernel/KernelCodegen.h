@@ -75,8 +75,8 @@ struct KernelGenResult {
     std::vector<KernelGenMessage> errors;
     /**
      * @brief The parameters the source reads besides those of the builder's Parameter nodes:
-     * a ramp for each emitted Parametric knob, named "<node>.<attribute>", which no Parameter
-     * name can be. The cook merges them into the parameters it runs with.
+     * a ramp for each emitted Parametric knob, named "<node>.<attribute>", the node's name led
+     * by those of the Groups it is in, each followed by a '.'; no Parameter name can be one. The cook merges them into the parameters it runs with.
      **/
     GeoKernelParameters nodeParameters;
     // The lines of the source a node's user wrote (KernelNode::userLines()), as source lines from 1.
@@ -105,7 +105,12 @@ struct KernelGenResult {
  * unconnected, its knob's value at options.time as a literal of the input's type, so editing
  * such a knob changes the source. The nodes downstream of a block Begin and upstream of its End
  * are emitted inside the block's if, for or while, and the values the block carries are locals
- * declared before it. Of two roots writing one attribute the later wins, with a
+ * declared before it. A Group is emitted in a scope of its own, where its Group Inputs take the
+ * values its inputs read and its Group Outputs set its output locals, declared before the scope;
+ * the nodes inside are emitted from the Group Outputs and the exported Write Attributes as roots,
+ * so a Group holding such a write is emitted even when nothing reads it. Locals of nodes inside a
+ * Group are named after the path of Groups down to them, and every line maps to the innermost
+ * node it comes from. Of two roots writing one attribute the later wins, with a
  * warning on it. May run on any thread: the graph is read as it stands, and an edit during a
  * cook aborts it.
  **/

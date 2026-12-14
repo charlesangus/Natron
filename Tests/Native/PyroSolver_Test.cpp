@@ -839,6 +839,40 @@ TEST_F(PyroSolverTest, AnInputThatAbortsOrFailsKeepsTheSolvedState)
     }
 }
 
+TEST_F(PyroSolverTest, AResetDuringAFrameKeepsNoFrameOfTheOldSeries)
+{
+    const TriangleInputScope restore;
+    NodePtr input = add(kTestPluginIDGeoRenderTriangle);
+    ASSERT_TRUE(input != NULL);
+    NodePtr node = solverOn(input, 0.2);
+    ASSERT_TRUE(node != NULL);
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+    ASSERT_TRUE(pyro != NULL);
+
+    // The input is read during each frame's solve, after the walk's last check for an edit and
+    // before the frame is kept. A render that cannot abort never runs that check at all.
+    bool resetDuringFrame = false;
+    geoRenderTestTriangleHook() = [&]() {
+        if (!resetDuringFrame && (pyro->getSolvedFrameCount() == 2)) {
+            resetDuringFrame = true;
+            pyro->resetSimulation();
+        }
+    };
+    GeoDetailConstPtr detail;
+    std::string error;
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, pull(node, 6., &detail, &error, AbortableRenderInfo::create(false, 0)));
+    geoRenderTestTriangleHook() = std::function<void()>();
+    ASSERT_TRUE(resetDuringFrame);
+
+    EXPECT_TRUE(pyro->getKeptFrames().empty());
+    EXPECT_EQ(0u, pyro->getSimCache().ramFrameCount() + pyro->getSimCache().spilledFrameCount());
+    int resident = 0;
+    EXPECT_FALSE(pyro->getResidentFrame(&resident)) << resident;
+
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error)) << error;
+    EXPECT_EQ(2u, pyro->getKeptFrames().size());
+}
+
 TEST_F(PyroSolverTest, AnAbortAfterAnEditKeepsNoStaleState)
 {
     NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);

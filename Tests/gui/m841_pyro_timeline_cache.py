@@ -1,17 +1,6 @@
 """The timeline's cache line and the info widget read a PyroSolver's kept frames.
 
-Graph: the one of m542_pyro_smoke.py (GeoPrimitive sphere -> VDBFromPolygons -> PyroSolver -> GeoToUSD ->
-Viewer1), solved on the CPU, project range 1 to LAST_FRAME.
-
-Sections:
-  - playback: frames 1 to LAST_FRAME are shown one after the other; the timeline's cache line then holds
-    every one of them, all in the RAM set;
-  - kept frame: showing frame KEPT_FRAME again sets the info widget's kept-simulation-frame label;
-  - edit: a new Buoyancy Scale clears the line to at most the frame shown;
-  - reset: after playing again, Reset Simulation with an earlier frame shown clears the line to at most that frame.
-Screenshot: m841_pyro_timeline_cache_f24.png in $NATRON_GUI_TEST_OUT, with the line full.
-
-Usage: Tests/gui/run-gui-test.sh Tests/gui/m841_pyro_timeline_cache.py
+Solved on the CPU: it is deterministic and needs no device.
 """
 import os
 import sys
@@ -135,7 +124,6 @@ try:
         return app.timelineGetTime() == frame and synced_at_ms() >= asked_ms and scene_drawn()
 
     def show(frame):
-        """Moves the timeline to frame and waits for the scene view to show it."""
         asked_ms = now_ms()
         py_viewer.seek(frame)
         ok = yield ("until", lambda: shown(frame, asked_ms), POLL_TIMEOUT_S)

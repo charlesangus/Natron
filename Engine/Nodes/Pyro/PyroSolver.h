@@ -786,9 +786,25 @@ private:
 
     std::unique_ptr<GeoSimCache> _simCache;
 
-    void recordOutput(const GeoSimSeries& series,
+    /**
+     * @brief Inserts solved into the cache, when given, and records frame of series as the one
+     * output; false, doing neither, when an edit or a reset since resetGeneration was read left
+     * series stale.
+     **/
+    bool commitOutput(const GeoSimSeries& series,
+                      std::uint64_t resetGeneration,
                       int frame,
-                      bool kept);
+                      bool kept,
+                      const GeoDetailConstPtr& solved = GeoDetailConstPtr(),
+                      bool retainOnlySolved = false);
+
+    // Held across invalidating the cache and committing to it, so a solve that finishes during an
+    // edit or a reset either has its frame removed by it or sees its series stale and commits none.
+    std::mutex _commitMutex;
+    // The node's hash before the last reset: no later hash equals it, but until the hash is next
+    // computed it is still the one reported.
+    U64 _resetFromHash = 0;
+    bool _resetFromHashKnown = false;
 
     mutable std::mutex _outputMutex;
     GeoSimSeries _outputSeries;

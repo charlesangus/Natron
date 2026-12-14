@@ -49,7 +49,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
-#include "Engine/Nodes/Loop/GeoSolverEnd.h"
+#include "Engine/Nodes/Loop/GeoSolverCache.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneReparentNode.h"
@@ -1949,8 +1949,8 @@ ViewerTab::showEvaluatedScene(int frame,
     }
     bool keptFrame = false;
     if (ok) {
-        const std::vector<std::shared_ptr<GeoSolverEnd>> solvers = GeoSolverEnd::upstreamOf(viewedNode);
-        for (const std::shared_ptr<GeoSolverEnd>& solver : solvers) {
+        const std::vector<std::shared_ptr<GeoSolverCache>> solvers = GeoSolverCache::upstreamOf(viewedNode);
+        for (const std::shared_ptr<GeoSolverCache>& solver : solvers) {
             keptFrame = keptFrame || solver->outputKeptFrame(frame);
         }
     }

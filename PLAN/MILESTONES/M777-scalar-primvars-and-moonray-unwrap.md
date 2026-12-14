@@ -44,7 +44,7 @@ A "light blocker" card with `primvars:moonray:visible_in_camera = false` still s
   - verify: the hdMoonray sources compile in the dev image's MoonRay build (dev-image.yml run green); README no longer names `NATRON_MOONRAY_COMMIT`.
   - size: M
 
-- [ ] M777.P2.T2 — Prove a camera-invisible card in MoonRay for all three primvar forms
+- [x] M777.P2.T2 — Prove a camera-invisible card in MoonRay for all three primvar forms
   - files: `Tests/Scene/USDRenderMoonRay_Test.cpp`
   - approach: a camera, a light, a ground plane and a card between camera and ground; the card has `primvars:moonray:visible_in_camera` set three ways (scalar `bool` false, scalar `int` 0, `bool[]` `[false]`); in each, the beauty pixels where the card is are the ground's colour (not the card's) and the card's shadow is still on the ground. Follow the file's existing scene-building and pixel-sampling helpers.
   - verify: remote gate on the new dev image: the new test passes for all three forms; all `USDRenderMoonRay*`, `MoonRayDelegate*` and `MoonRayAovs*` tests stay green.

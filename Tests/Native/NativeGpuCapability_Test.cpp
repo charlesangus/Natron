@@ -63,8 +63,9 @@
 #include "Engine/Nodes/Filter/Defocus.h"
 #include "Engine/Nodes/Filter/DirBlur.h"
 #include "Engine/Nodes/Filter/EdgeBlur.h"
+#include "Engine/Nodes/Filter/EdgeClamp.h"
 #include "Engine/Nodes/Filter/EdgeDetect.h"
-#include "Engine/Nodes/Filter/EdgeExtend.h"
+#include "Engine/Nodes/Filter/EdgePush.h"
 #include "Engine/Nodes/Filter/ErodeDilate.h"
 #include "Engine/Nodes/Filter/Glow.h"
 #include "Engine/Nodes/Filter/GodRays.h"
@@ -180,7 +181,8 @@ gpuCapableIds()
         PLUGINID_NATRON_IERODEDILATE,
         PLUGINID_NATRON_ITRANSFORM,
         PLUGINID_NATRON_ICORNERPIN,
-        PLUGINID_NATRON_EDGEEXTEND,
+        PLUGINID_NATRON_EDGECLAMP,
+        PLUGINID_NATRON_EDGEPUSH,
         PLUGINID_NATRON_SHARPEN,
         PLUGINID_NATRON_BLOOM,
         PLUGINID_NATRON_GLOW,

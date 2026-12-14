@@ -1,4 +1,5 @@
 import edgesample;
+import linesampler;
 import pixelwrap;
 
 // VectorBlur::renderOp per pixel (Gather::pixel() in VectorBlur.cpp, step for step). The wrap's
@@ -155,19 +156,14 @@ float4 vectorBlurCorner(VectorBlur b, int2 p)
 // Gather::tap(): bilinear over vectorBlurCorner().
 float4 vectorBlurTap(VectorBlur b, float sx, float sy)
 {
-    const float gx = sx - 0.5;
-    const float gy = sy - 0.5;
-    const float x0f = floor(gx);
-    const float y0f = floor(gy);
-    const float ax = gx - x0f;
-    const float ay = gy - y0f;
-    const int x0 = int(x0f);
-    const int y0 = int(y0f);
+    const LineTap t = lineTap(sx, sy);
+    const int x0 = t.corner.x;
+    const int y0 = t.corner.y;
     float4 v = float4(0.0, 0.0, 0.0, 0.0);
-    v += ((1.0 - ax) * (1.0 - ay)) * vectorBlurCorner(b, int2(x0, y0));
-    v += (ax * (1.0 - ay)) * vectorBlurCorner(b, int2(x0 + 1, y0));
-    v += ((1.0 - ax) * ay) * vectorBlurCorner(b, int2(x0, y0 + 1));
-    v += (ax * ay) * vectorBlurCorner(b, int2(x0 + 1, y0 + 1));
+    v += t.weights.x * vectorBlurCorner(b, int2(x0, y0));
+    v += t.weights.y * vectorBlurCorner(b, int2(x0 + 1, y0));
+    v += t.weights.z * vectorBlurCorner(b, int2(x0, y0 + 1));
+    v += t.weights.w * vectorBlurCorner(b, int2(x0 + 1, y0 + 1));
     return v;
 }
 
@@ -185,7 +181,7 @@ struct VectorBlurOp : IPixelOp
         float3 d;
         if (!vectorBlurVector(b, xy, d))
             return v;
-        const int n = min(b.maxSamples, max(b.minSamples, int(ceil(d.z))));
+        const int n = lineSteps(d.z, b.minSamples, b.maxSamples);
         const float2 c = float2(float(xy.x) + 0.5, float(xy.y) + 0.5);
         const bool occlusion = (b.flags & kVectorBlurOcclusion) != 0;
         bool centreFar = false;
@@ -197,7 +193,7 @@ struct VectorBlurOp : IPixelOp
         float weights = 0.0;
         for (int i = 0; i < n; ++i)
         {
-            const float u = (float(i) + 0.5) / float(n);
+            const float u = lineStepPosition(i, n);
             const float t = u - b.offset;
             const float sx = c.x + t * d.x;
             const float sy = c.y + t * d.y;

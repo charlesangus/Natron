@@ -184,7 +184,9 @@ StagedImageEffect::canRenderOnGpu(const GpuQuery& query) const
     const OpKind kind = imagePipelineSpec().op;
 
     if (kind == OpKind::Passes) {
-        return opPassesOnGpu() && canRecordPassesGpu(resolveGpuPlan(query), query, opPasses(query.time, query.view, query.mappedScale));
+        ImageLayerDesc sourceLayer;
+
+        return opPassesOnGpu() && opPassesSourceLayer(query.plane, query.time, query.view, &sourceLayer) && canRecordPassesGpu(resolveGpuPlan(query), query, opPasses(query.time, query.view, query.mappedScale), sourceLayer);
     }
     if (kind == OpKind::Resample) {
         return opResamplesOnGpu() && canRecordResampleGpu(*this, resolveGpuPlan(query), query, opResample(query.time, query.view, query.mappedScale));
@@ -261,6 +263,9 @@ StagedImageEffect::getGpuInputLayer(int inputNb,
     }
     if ((kind == OpKind::Passes) && (inputNb != getSourceInput()) && isAuxInput(*nodeSpec(), inputNb)) {
         return opPassesInputLayer(inputNb, plane, time, view, layer);
+    }
+    if ((kind == OpKind::Passes) && (inputNb == getSourceInput())) {
+        return opPassesSourceLayer(plane, time, view, layer);
     }
     stageGpuInputLayer(*this, inputNb, plane, time, view, layer);
     if ((kind == OpKind::Composite) && !isInputMask(inputNb)) {
@@ -353,7 +358,12 @@ StagedImageEffect::renderGpu(const GpuRenderArgs& args)
     // has none and withdraws the error an earlier CPU frame posted.
     postStageError(std::nullopt);
     if (kind == OpKind::Passes) {
-        return recordPassesGpu(*this, resolveGpuPlan(query), args, opPasses(query.time, query.view, query.mappedScale));
+        ImageLayerDesc sourceLayer;
+        if (!opPassesSourceLayer(query.plane, query.time, query.view, &sourceLayer)) {
+            return eStatusFailed;
+        }
+
+        return recordPassesGpu(*this, resolveGpuPlan(query), args, opPasses(query.time, query.view, query.mappedScale), sourceLayer);
     }
     if (kind == OpKind::Resample) {
         if (!opResamplesOnGpu()) {

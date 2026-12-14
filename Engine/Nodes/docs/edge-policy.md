@@ -70,7 +70,8 @@ A node that sets no `list.boundary` gets the `PassList` default, Zero.
 | EdgeDetect | Nearest, `EdgeDetect.cpp:939` | Neumann, `EdgeDetect.cpp:916-917` | `edgedetect.slang:252-253` (own clamped fill), `blur_lines` with `neumann` | Nearest, fixed | none | M136.P4.T2 |
 | ErodeDilate | `fillBuffer`, Zero; the min/max window clamps to the buffer, which is clipped to the RoD (`ErodeDilate.h:112-120`) | window clamp (`ErodeDilate.h:58-63`) | `morphology.slang:12-13, 114` (`paddedAt`, zero outside source), `:161-167` | Zero beyond the source, window clamped at the RoD; the RoD grows with `expandRoD` (`ErodeDilate.h:46, 94`). **CPU and GPU agree today**: `NativeErodeDilateGpu_Test.cpp:376` (`MatchesTheCpuRender`) checks them bit for bit with the source off the format origin. The knob help no longer names Neumann. | none | M136.P4.T3 |
 | Sharpen | Nearest, `Sharpen.cpp:503` | Neumann, `Sharpen.cpp:471` (used at `:483-499`) | `sharpen.slang:62-79` (own clamped fill), then `recordSeparableBlur` / `recordLineBlur`, `Sharpen.cpp:424-442` | Nearest, fixed | none | M136.P4.T5 |
-| EdgeExtend | Nearest, `EdgeExtend.cpp:516` | Neumann, `EdgeExtend.cpp:511` | `edgeextend.slang:65-66, 116-117` (own clamped fills) | Nearest, fixed | none | M136.P4.T5 |
+| EdgePush | n/a: the nearest-seed fill covers the whole fill extent, never reading past the source | n/a | `edgepush.slang` (no read past the source) | n/a. Pixels past the source RoD under Fill Extent "Source RoD And Format" have colour and alpha 0 | none: EdgePush has no Edge Mode stage and is not in this matrix | M238 |
+| EdgeClamp | n/a: the nearest-seed fill covers the whole fill extent, never reading past the source | n/a | `edgeclamp.slang` (no read past the source) | n/a. Pixels past the source RoD under Fill Extent "Source RoD And Format" have colour and alpha 0 | none: EdgeClamp has no Edge Mode stage and is not in this matrix | M591 |
 | Bloom | Nearest, `Bloom.cpp:75` | `BloomKernels.cpp:162-169` (`resolveIndex`, nearest or zero), `plan->nearest` defaults true at `:224` | `bloom.slang:40` (nearest or zero reads past the valid pixels) | Nearest, fixed | none | M136.P4.T6 |
 | Glow | Zero, `Glow.cpp:1016`; its downsample reads zero outside, `Glow.cpp:351, 839` | n/a | `glow.slang:142`, `glow_frame.slang` | Zero, fixed | none | M136.P4.T6 |
 | IBlur | `fillBuffer`, default Zero (`IBlur.cpp:651`); summed-area table zero outside, `VariableBlurKernels.h:43`, `VariableBlurKernels.cpp:38` | n/a | `iblur.slang` | Zero, fixed ("black outside the image", `IBlur.cpp:76`). Its Map input is in 1.4a. | none | M136.P4.T7 |
@@ -262,7 +263,7 @@ Default behaviour changes this causes (no backward compatibility):
 - Blur, Glow, IBlur, IErodeDilate, ErodeDilate, Defocus, IDefocus, ZDefocus and VectorBlur read
   Zero today. Under Input on a Read they now stretch, so a blur no longer darkens a Read's
   border (Q4).
-- EdgeDetect, Sharpen, EdgeExtend and Bloom are Nearest today. Under Input on a Black
+- EdgeDetect, Sharpen and Bloom are Nearest today. Under Input on a Black
   input (after a Crop set to Black, say) they now see the black border.
 - A Read used as Merge's A now repeats its edge across a larger B, where it read zero
   past its RoD before (Q1). So does a mask, a Map, a UV or a Depth input. To keep an element's
@@ -310,7 +311,7 @@ coordinate rule and one mode constant. These import it:
 - `resamplecore.slang`, which covers resample, coordmap, stmap, iwarp, lensdistortion,
   lenscorrect and splinewarp, and `dirblur.slang`;
 - the per-kernel buffer fills: `blur_lines.slang:248`, `blur.slang`,
-  `edgedetect.slang:252-253`, `sharpen.slang:62-79`, `edgeextend.slang:65-66, 116-117`,
+  `edgedetect.slang:252-253`, `sharpen.slang:62-79`,
   `bloom.slang`, `glow.slang`, `morphology.slang:114` (`paddedAt`), `iblur.slang`,
   `ierodedilate.slang`, `defocus.slang:85`, `vectorblur.slang:139` and `zdefocus.slang`;
 - the same-position reads: `pixelwrap.slang` (`wrapReadSource`, `wrapMaskValue`),
@@ -393,7 +394,7 @@ Approved by the user on 2026-11-13.
 | EdgeDetect | M136.P4.T2 |
 | ErodeDilate (Erode, Dilate) | M136.P4.T3 |
 | CornerPin, ITransform, ICornerPin, IWarp, IDistort, STMap, LensDistortion; Mirror's hard-wired flag | M136.P4.T4 |
-| Sharpen, EdgeExtend | M136.P4.T5 |
+| Sharpen | M136.P4.T5 |
 | Glow, Bloom | M136.P4.T6 |
 | IBlur, IErodeDilate, EdgeBlur | M136.P4.T7 |
 | Mask inputs, the MaskMix stage, the mask-misses-window shortcut | M136.P4.T8 |

@@ -2404,7 +2404,10 @@ TEST_F(USDTexturePaintTest, BufferEraserThenSolidInOneSessionLaysAsTheDirectMode
     RotoLayerPtr second = effect->addSession(viewCamera());
     ASSERT_TRUE(bool(second));
     ASSERT_EQ(USDTexturePaint::ePaintModelBuffer, USDTexturePaint::getSessionPaintModel(second));
-    addBrushStroke(paint, second, eRotoStrokeTypeEraser, "eraser", kRedU, 0.5);
+    RotoStrokeItemPtr eraser = addBrushStroke(paint, second, eRotoStrokeTypeEraser, "eraser", kRedU, 0.5);
+    // Wider than the stroke it erases: on an edge both share, paint * (1 - eraser) keeps a ring
+    // as wide as a texel whose height depends on how each model antialiases that edge.
+    eraser->getBrushSizeKnob()->setValue(600.);
     RotoStrokeItemPtr over = addBrushStroke(paint, second, eRotoStrokeTypeSolid, "over", kRedU, 0.5);
     over->getBrushSizeKnob()->setValue(150.);
     setColor(over, 1., 0., 1.);

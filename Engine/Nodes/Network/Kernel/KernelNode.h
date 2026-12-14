@@ -80,6 +80,21 @@ public:
     virtual std::string expandCode(const std::function<std::string(const std::string&)>& input,
                                    const std::function<std::string(const std::string&)>& output) const;
 
+    // A run of lines of expandCode()'s result that the user wrote, from 1.
+    struct UserLines {
+        int first = 0;
+        int count = 0;
+    };
+
+    /**
+     * @brief Where in expandCode()'s result the lines the user wrote begin, so that an error in
+     * them is reported against those lines alone; count zero for a node with none. Any thread.
+     **/
+    virtual UserLines userLines() const
+    {
+        return UserLines();
+    }
+
     /**
      * @brief Chooses the active signature again from the Signature knob and, under Auto, the
      * connected inputs: the first signature that every connected input reads its own type in,

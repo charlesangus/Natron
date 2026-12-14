@@ -43,6 +43,7 @@
 #include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
 #include "Engine/Nodes/Network/Kernel/KernelNode.h"
 #include "Engine/Nodes/Network/Kernel/KernelParameter.h"
+#include "Engine/Nodes/Network/Kernel/KernelStructureNodes.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 
 NATRON_NAMESPACE_ENTER
@@ -463,6 +464,8 @@ KernelCodeGenerator::checkProblems(const NodePtr& node,
         problem = attribute->getProblem();
     } else if (const KernelParameterNode* parameter = dynamic_cast<const KernelParameterNode*>(info.effect)) {
         problem = parameter->getNameProblem();
+    } else if (const KernelCodeNode* code = dynamic_cast<const KernelCodeNode*>(info.effect)) {
+        problem = code->getProblem();
     } else if ((typeid(effect) == typeid(KernelNode)) && !effect.getActiveSignature()) {
         problem = "The node has no kernel code.";
     }
@@ -666,7 +669,13 @@ KernelCodeGenerator::run()
             }
         }
         append(node, declarations);
-        append(node, codeOf(node, info));
+        const int before = (int)_result.lineToNode.size();
+        const std::string code = codeOf(node, info);
+        append(node, code);
+        const KernelNode::UserLines user = info.effect->userLines();
+        if (!code.empty() && (user.count > 0)) {
+            _result.userLines[node] = KernelNode::UserLines { before + user.first, user.count };
+        }
         if (_result.nodeLines[node].empty()) {
             _result.nodeLines.erase(node);
         }
@@ -681,6 +690,19 @@ NodePtr
 KernelGenResult::nodeAtLine(int line) const
 {
     return ((line >= 1) && (line <= (int)lineToNode.size())) ? lineToNode[line - 1] : NodePtr();
+}
+
+int
+KernelGenResult::userLineAt(int line) const
+{
+    const NodePtr node = nodeAtLine(line);
+    const std::map<NodePtr, KernelNode::UserLines>::const_iterator found = userLines.find(node);
+
+    if ((found == userLines.end()) || (line < found->second.first) || (line >= found->second.first + found->second.count)) {
+        return 0;
+    }
+
+    return line - found->second.first + 1;
 }
 
 KernelGenResult

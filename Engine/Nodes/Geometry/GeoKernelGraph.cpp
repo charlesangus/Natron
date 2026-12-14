@@ -444,9 +444,15 @@ GeoKernelGraph::renderGeometry(const GeoRenderActionArgs& args,
     const std::shared_ptr<const GeoKernelCook::Compiled> compiled = _cook.compile(this, generated.source, cls, parameters);
     if (!compiled->program) {
         const NodePtr node = generated.nodeAtLine(compiled->error.line);
-        const std::string text = GeoKernelCook::compileErrorText(compiled->error);
+        // An error in lines the user wrote is told by their own numbering, not the generated source's.
+        KernelCompileError reported = compiled->error;
+        const int userLine = generated.userLineAt(reported.line);
+        if (userLine > 0) {
+            reported.line = userLine;
+        }
+        const std::string text = GeoKernelCook::compileErrorText(reported);
         if (node) {
-            messages[node] = InnerMessage { eMessageTypeError, compiled->error.message };
+            messages[node] = InnerMessage { eMessageTypeError, (userLine > 0) ? text : compiled->error.message };
         }
         postInnerMessages(messages);
         *errorMessage = node ? node->getLabel_mt_safe() + ": " + text : text;

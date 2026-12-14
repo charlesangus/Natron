@@ -35,6 +35,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoKernelBinding.h"
+#include "Engine/Nodes/Network/Kernel/KernelNode.h"
 #include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_ENTER
@@ -78,9 +79,17 @@ struct KernelGenResult {
      * name can be. The cook merges them into the parameters it runs with.
      **/
     GeoKernelParameters nodeParameters;
+    // The lines of the source a node's user wrote (KernelNode::userLines()), as source lines from 1.
+    std::map<NodePtr, KernelNode::UserLines> userLines;
 
     // The node line (from 1) comes from; null outside the source.
     NodePtr nodeAtLine(int line) const;
+
+    /**
+     * @brief Where line falls among the lines the user wrote in the node it comes from, from 1;
+     * zero when it is outside the source, or the node's own code rather than the user's.
+     **/
+    int userLineAt(int line) const;
 
     bool hasErrors() const
     {

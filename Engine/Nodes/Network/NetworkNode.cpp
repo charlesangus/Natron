@@ -384,6 +384,8 @@ NetworkNode::NetworkNode(NodePtr node)
     , _applyingPorts(false)
     , _portUpstreams()
     , _attributeKnobs()
+    , _extraAttributes(nullptr)
+    , _extraHistory()
     , _portsKnob()
     , _inputOutputsKnob()
 {
@@ -418,8 +420,28 @@ NetworkNode::findAttribute(const std::string& name) const
             return &attribute;
         }
     }
+    if (const std::vector<NetworkAttribute>* extra = _extraAttributes.load(std::memory_order_acquire)) {
+        for (const NetworkAttribute& attribute : *extra) {
+            if (attribute.name == name) {
+                return &attribute;
+            }
+        }
+    }
 
     return nullptr;
+}
+
+void
+NetworkNode::setExtraAttributes(std::vector<NetworkAttribute> attributes)
+{
+    _extraHistory.push_back(std::make_unique<const std::vector<NetworkAttribute>>(std::move(attributes)));
+    _extraAttributes.store(_extraHistory.back().get(), std::memory_order_release);
+}
+
+void
+NetworkNode::publishDefaultPorts()
+{
+    publishSpec(sanitizePorts(_layout->defaultPorts));
 }
 
 const OutputPortDescriptor*
@@ -656,6 +678,13 @@ NetworkNode::sanitizePorts(const std::vector<std::string>& ports) const
             ret.push_back(attribute.name);
         }
     }
+    if (const std::vector<NetworkAttribute>* extra = _extraAttributes.load(std::memory_order_acquire)) {
+        for (const NetworkAttribute& attribute : *extra) {
+            if (attribute.portOnly && seen.insert(attribute.name).second) {
+                ret.push_back(attribute.name);
+            }
+        }
+    }
 
     return ret;
 }
@@ -757,6 +786,16 @@ NetworkNode::getPortDescriptors() const
         PortDescriptor descriptor = describeInputPort(attribute);
         descriptor.shown = std::find(ports.begin(), ports.end(), attribute.name) != ports.end();
         ret.push_back(descriptor);
+    }
+    if (const std::vector<NetworkAttribute>* extra = _extraAttributes.load(std::memory_order_acquire)) {
+        for (const NetworkAttribute& attribute : *extra) {
+            if (!attribute.linkable) {
+                continue;
+            }
+            PortDescriptor descriptor = describeInputPort(attribute);
+            descriptor.shown = std::find(ports.begin(), ports.end(), attribute.name) != ports.end();
+            ret.push_back(descriptor);
+        }
     }
 
     return ret;
@@ -915,6 +954,7 @@ NetworkNode::onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& s
     if (!serialization) {
         return;
     }
+    restoreExtraAttributes(serialization);
     // The inputs must exist before the loader connects them, and it connects them by label. The
     // ports knob is saved unless it is empty, its default.
     std::vector<std::string> savedPorts;

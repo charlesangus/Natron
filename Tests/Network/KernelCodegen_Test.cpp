@@ -26,12 +26,17 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <iostream>
+#include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
+
+#include <QTemporaryDir>
 
 #include "BaseTest.h"
 #include "Scene/ShaderManifestTestUtils.h"
@@ -50,6 +55,7 @@
 #include "Engine/Nodes/Network/Kernel/KernelNode.h"
 #include "Engine/Nodes/Network/Kernel/KernelNodeLibrary.h"
 #include "Engine/Nodes/Network/Kernel/KernelParameter.h"
+#include "Engine/Nodes/Network/Kernel/KernelStructureNodes.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Project.h"
 
@@ -211,6 +217,55 @@ protected:
         }
 
         return ret;
+    }
+
+    // A Code node of the given lists and code.
+    NodePtr createCodeNode(const std::string& inputs,
+                           const std::string& outputs,
+                           const std::string& code)
+    {
+        const NodePtr node = create(PLUGINID_KERNEL_CODE);
+        NetworkNode* effect = networkOf(node);
+        if (!effect) {
+            return NodePtr();
+        }
+        const KnobStringPtr inputsKnob = std::dynamic_pointer_cast<KnobString>(effect->getAttributeKnob(kKernelCodeParamInputs));
+        const KnobStringPtr outputsKnob = std::dynamic_pointer_cast<KnobString>(effect->getAttributeKnob(kKernelCodeParamOutputs));
+        const KnobStringPtr codeKnob = std::dynamic_pointer_cast<KnobString>(effect->getAttributeKnob(kKernelCodeParamCode));
+        if (!inputsKnob || !outputsKnob || !codeKnob) {
+            return NodePtr();
+        }
+        inputsKnob->setValue(inputs);
+        outputsKnob->setValue(outputs);
+        codeKnob->setValue(code);
+
+        return node;
+    }
+
+    // The positions of three points after running result over them with the builder's parameters.
+    std::vector<float> runOverPoints(const KernelGenResult& result) const
+    {
+        GeoDetailBuilder points;
+        points.appendPoints(3);
+        points.setPointPosition(0, 1., 2., 3.);
+        points.setPointPosition(1, 4., 5., 6.);
+        points.setPointPosition(2, -1., 0., 2.);
+        const GeoDetail input = points.finish();
+        GeoKernelParameters parameters = KernelParameterNode::readParameters(*builder(), 0., ViewIdx(0));
+        for (const std::pair<const std::string, GeoKernelParameter>& parameter : result.nodeParameters) {
+            parameters[parameter.first] = parameter.second;
+        }
+        GeoKernelRunOptions options;
+        options.parameters = &parameters;
+        const std::array<const GeoDetail*, 2> inputs = { &input, nullptr };
+        const GeoKernelRunResult run = geoKernelRun(result.source, eGeoAttribClassPoint, std::span<const GeoDetail* const>(inputs), options);
+        EXPECT_EQ(KernelRunStatus::eDone, run.status) << run.error << "\n"
+                                                      << result.source;
+        const GeoAttribute& position = run.detail.position();
+        std::vector<float> out(position.size() * 3);
+        position.copyDense<float>(0, position.size(), std::span<float>(out));
+
+        return out;
     }
 
     NodePtr _graph;
@@ -443,4 +498,138 @@ TEST_F(KernelCodegenTest, GenerateAndCompileTimeOverAThousandEdits)
     EXPECT_EQ(0, failures);
     std::cout << "[ KernelCodegen ] " << edits << " edits: generate " << generating << " ms (" << generating / edits
               << " ms each), compile " << compiling << " ms (" << compiling / edits << " ms each)" << std::endl;
+}
+
+TEST_F(KernelCodegenTest, CodeMatchesTheInlineEquivalentNetwork)
+{
+    const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
+    const NodePtr multiply = create("kernel_Multiply");
+    const NodePtr amplitude = createFloatParameter("amp");
+    const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "P", "vector");
+    ASSERT_TRUE(read && multiply && amplitude && write);
+    const KnobDoublePtr value = std::dynamic_pointer_cast<KnobDouble>(networkOf(amplitude)->getAttributeKnob(kKernelParameterParamFloatValue));
+    ASSERT_TRUE(bool(value));
+    value->setValue(2.5);
+    ASSERT_TRUE(connect(multiply, "input1", read, kKernelValueOutput));
+    ASSERT_TRUE(connect(multiply, "input2", amplitude, kKernelParameterValueOutput));
+    ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, multiply, "product"));
+
+    const KernelGenResult inlined = generate();
+    EXPECT_TRUE(inlined.errors.empty()) << messagesOf(inlined.errors);
+    EXPECT_EQ(std::string(), compileError(inlined));
+    const std::vector<float> expected = runOverPoints(inlined);
+    ASSERT_EQ(9u, expected.size());
+    EXPECT_FLOAT_EQ(2.5f, expected[0]);
+    EXPECT_FLOAT_EQ(12.5f, expected[4]);
+
+    const NodePtr code = createCodeNode("vector p\nfloat amp", "vector q", "q = p * amp;");
+    ASSERT_TRUE(bool(code));
+    ASSERT_EQ((std::vector<std::string> { "p", "amp" }), networkOf(code)->getPorts());
+    ASSERT_TRUE(connect(code, "p", read, kKernelValueOutput));
+    ASSERT_TRUE(connect(code, "amp", amplitude, kKernelParameterValueOutput));
+    ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, code, "q"));
+
+    const KernelGenResult coded = generate();
+    EXPECT_TRUE(coded.errors.empty()) << messagesOf(coded.errors);
+    EXPECT_EQ(std::string(), compileError(coded));
+    EXPECT_EQ(1u, coded.nodeLines.count(code));
+    EXPECT_EQ(0u, coded.nodeLines.count(multiply));
+    EXPECT_EQ(expected, runOverPoints(coded));
+}
+
+TEST_F(KernelCodegenTest, CodeUnconnectedInputsAndOutputsStartAtZero)
+{
+    const NodePtr code = createCodeNode("float x", "float sum\nvector offset", "sum = sum + x + 1.0;");
+    const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "P", "vector");
+    ASSERT_TRUE(code && write);
+    ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, code, "offset"));
+
+    const KernelGenResult result = generate();
+    EXPECT_TRUE(result.errors.empty()) << messagesOf(result.errors);
+    EXPECT_EQ(std::string(), compileError(result));
+    EXPECT_NE(std::string::npos, result.source.find("float x = 0.0;")) << result.source;
+    const std::vector<float> positions = runOverPoints(result);
+    ASSERT_EQ(9u, positions.size());
+    EXPECT_FLOAT_EQ(0.f, positions[0]);
+    EXPECT_FLOAT_EQ(0.f, positions[8]);
+}
+
+TEST_F(KernelCodegenTest, CodeErrorReportsOnTheCodeNodeWithItsOwnLine)
+{
+    const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
+    const NodePtr code = createCodeNode("vector p", "vector q", "q = p;\n\nq = missing_name;\n");
+    const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "P", "vector");
+    ASSERT_TRUE(read && code && write);
+    ASSERT_TRUE(connect(code, "p", read, kKernelValueOutput));
+    ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, code, "q"));
+
+    const KernelGenResult result = generate();
+    EXPECT_TRUE(result.errors.empty()) << messagesOf(result.errors);
+    const GeoKernelParameters parameters = KernelParameterNode::readParameters(*builder(), 0., ViewIdx(0));
+    const GeoKernelBinding binding(eGeoAttribClassPoint, &parameters);
+    KernelProgram program;
+    KernelCompileError error;
+    ASSERT_FALSE(kernelCompile(result.source, binding, program, error)) << result.source;
+    EXPECT_EQ(code, result.nodeAtLine(error.line));
+    EXPECT_EQ(3, result.userLineAt(error.line)) << result.source;
+    EXPECT_GT(error.line, 3);
+
+    // Lines of the node's own scaffolding are not the user's.
+    const std::vector<int>& lines = result.nodeLines.at(code);
+    EXPECT_EQ(0, result.userLineAt(lines.front()));
+    EXPECT_EQ(0, result.userLineAt(lines.back()));
+    EXPECT_EQ(0, result.userLineAt(0));
+}
+
+TEST_F(KernelCodegenTest, CodePortListsWithProblemsReportOnTheNode)
+{
+    const NodePtr code = createCodeNode("vector p\nfloat 9bad\nbogus x\nint p", "float mass\nfloat code", "");
+    const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "mass", "float");
+    ASSERT_TRUE(code && write);
+    ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, code, "mass"));
+
+    EXPECT_EQ((std::vector<std::string> { "p" }), networkOf(code)->getPorts());
+    const KernelGenResult result = generate();
+    EXPECT_TRUE(hasMessageOn(result.errors, code)) << messagesOf(result.errors);
+}
+
+TEST_F(KernelCodegenTest, CodePortsSurviveASaveAndLoad)
+{
+    const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
+    const NodePtr code = createCodeNode("vector p\nint n\nstring label", "float a\nvector4 b", "a = 1.0;");
+    ASSERT_TRUE(read && code);
+    ASSERT_TRUE(connect(code, "p", read, kKernelValueOutput));
+    ASSERT_EQ((std::vector<std::string> { "p", "n", "label" }), networkOf(code)->getPorts());
+
+    const std::string graphName = _graph->getScriptName();
+    const std::string codeName = code->getScriptName();
+    ProjectPtr project = getApp()->getProject();
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString dirPath = tmp.path() + QLatin1Char('/');
+    const QString fileName = QString::fromUtf8("kernelcode.ntpz");
+    QString savedFilePath;
+    ASSERT_TRUE(project->saveProject(dirPath, fileName, &savedFilePath));
+    _graph.reset();
+    project->reset(false, true);
+    ASSERT_TRUE(project->loadProject(dirPath, fileName));
+
+    _graph = project->getNodeByName(graphName);
+    ASSERT_TRUE(bool(_graph));
+    const NodePtr loaded = nodeOf(PLUGINID_KERNEL_CODE);
+    ASSERT_TRUE(bool(loaded));
+    EXPECT_EQ(codeName, loaded->getScriptName());
+    KernelCodeNode* effect = dynamic_cast<KernelCodeNode*>(loaded->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+    EXPECT_EQ((std::vector<std::string> { "p", "n", "label" }), effect->getPorts());
+    ASSERT_EQ(3, loaded->getNInputs());
+    EXPECT_EQ(nodeOf(PLUGINID_KERNEL_READATTRIBUTE), loaded->getInput(0));
+    const std::optional<PortDescriptor> label = loaded->getInputPortDescriptor(2);
+    ASSERT_TRUE(label.has_value());
+    EXPECT_EQ(std::string("string"), label->type);
+    EXPECT_EQ(std::string("a = 1.0;"), effect->getCode());
+    ASSERT_EQ(2u, effect->getOutputPorts().size());
+    EXPECT_EQ(std::string("vector4"), effect->findOutput("b")->type);
+    EXPECT_EQ(std::string(), effect->getProblem());
+    EXPECT_TRUE(generate().errors.empty());
 }

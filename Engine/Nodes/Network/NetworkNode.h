@@ -473,6 +473,29 @@ protected:
      **/
     void refreshInputPorts();
 
+    /**
+     * @brief Makes attributes, which should be port-only, the node's attributes besides its
+     * layout's, for a node whose ports the user defines. Only the attributes change: call
+     * setPorts() with no ports afterwards, on a live node, to show them in order. An earlier
+     * list stays in memory until the node is deleted, so pointers findAttribute() gave stay
+     * valid. Main thread.
+     **/
+    void setExtraAttributes(std::vector<NetworkAttribute> attributes);
+
+    /**
+     * @brief Publishes the layout's default ports and the extra attributes as the inputs; for
+     * a constructor, before the node has any connection.
+     **/
+    void publishDefaultPorts();
+
+    /**
+     * @brief Called first when the node's saved state is about to be loaded, to set the extra
+     * attributes from serialization before the saved ports are applied.
+     **/
+    virtual void restoreExtraAttributes(const Serialization::NodeSerializationPtr& /*serialization*/)
+    {
+    }
+
     virtual void initializeKnobs() OVERRIDE;
 
     virtual void onKnobsLoaded() OVERRIDE;
@@ -544,6 +567,9 @@ private:
     std::map<std::string, NodeWPtr> _portUpstreams;
     // Attributes of one ramp share a knob.
     std::map<std::string, KnobIWPtr> _attributeKnobs;
+    // The attributes setExtraAttributes() set: the latest, and every list ever set.
+    std::atomic<const std::vector<NetworkAttribute>*> _extraAttributes;
+    std::vector<std::unique_ptr<const std::vector<NetworkAttribute>>> _extraHistory;
     // The knobs disabled because a port of theirs is connected; only these are enabled again, so
     // a knob disabled for any other reason stays disabled.
     std::set<KnobI*> _disabledKnobs;

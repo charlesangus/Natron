@@ -176,6 +176,7 @@
 #include "Engine/Nodes/Network/Kernel/KernelNodeLibrary.h"
 #include "Engine/Nodes/Network/Kernel/KernelParameter.h"
 #include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
+#include "Engine/Nodes/Network/Kernel/KernelStructureNodes.h"
 #include "Engine/Nodes/NodeSpec.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/MoonRayRuntime.h"
@@ -2352,6 +2353,7 @@ AppManager::loadBuiltinNodePlugins()
     (void)registerBuiltinKernelPlugins();
     registerKernelContextPlugins(GeoKernelContext::instance());
     registerKernelParameterPlugin();
+    registerKernelStructurePlugins();
     registerShaderOutputPlugin();
     registerShaderParameterPlugin();
 

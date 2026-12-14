@@ -51,3 +51,7 @@
 - Flakes (natron-executor-2, likely for M835 - Gate Flakes And Weak Checks), seen in M852 - Utility Renderer Points' remote gate 48484036067 (74dc20013a, 2026-12-10):
   - `USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples` failed in ctest shard 1 (another MoonRay deep case; `OpacityOnlyGivesFogTheCoverageOfFull` is already filed).
   - `Backends/NatronUtilityCancelLatency` timed out in ctest shard 2 (same pattern as the F26 / PR #635 entries).
+
+### 2026-12-13T12:30:00Z — change-request
+- refs: none
+- Test failure (natron-executor-2): `USDRenderViewerRefineTest.AViewerRequestThroughAMergeRefinesAndCachesOnlyTheFinalPass` failed at `Tests/Scene/USDRender_Test.cpp:4863` (57 samples instead of 64, same on ctest's retry) in M852 - Utility Renderer Points' gate 48484036067 (74dc20013a). The test renders only with Cycles and M852 touches no Cycles path, so it is likely on main too; check main before attributing it.

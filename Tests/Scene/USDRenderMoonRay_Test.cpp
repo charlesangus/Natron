@@ -4111,7 +4111,6 @@ const int kLitGroundColumn = 28;
 class USDRenderMoonRayVisibilityTest
     : public USDRenderMoonRayTest {
 protected:
-    // Renders the scene with the card's extra usda lines; false after a gtest failure.
     bool renderCard(const std::string& cardExtra,
                     std::vector<float>* rgba)
     {
@@ -4145,7 +4144,6 @@ protected:
         return 0.3f * channel(rgba, column, 0) + 0.6f * channel(rgba, column, 1) + 0.1f * channel(rgba, column, 2);
     }
 
-    // The card is gone from the camera's view yet its shadow is on the ground.
     void expectCardHiddenWithShadow(const std::string& cardExtra)
     {
         if (!moonRayOrSkip()) {

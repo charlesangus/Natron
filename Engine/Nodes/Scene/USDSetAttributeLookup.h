@@ -45,7 +45,7 @@ const std::vector<std::string>& getValueTypes();
  * matched prim holds it, authored or defined by its schema. typeName is that attribute's Sdf
  * type (a primvar's with its array dropped), array whether it is array-typed, and typeIndex its place in getValueTypes(), -1 when
  * unsupported (arrays, matrices...). conflict is set when another matched prim holds it with a
- * different type, named by conflictPath and conflictTypeName.
+ * different type (a primvar's compared with its array dropped, as each prim keeps its own array-ness), named by conflictPath and conflictTypeName.
  **/
 struct Result {
     bool found = false;

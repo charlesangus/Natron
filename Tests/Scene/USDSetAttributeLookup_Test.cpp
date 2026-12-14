@@ -34,6 +34,10 @@ makeStage()
     stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Ball")).CreateAttribute(PXR_NS::TfToken("primvars:foo"), PXR_NS::SdfValueTypeNames->FloatArray, true);
     stage->GetPrimAtPath(PXR_NS::SdfPath("/World/A")).CreateAttribute(PXR_NS::TfToken("m:shared"), PXR_NS::SdfValueTypeNames->Float, true);
     stage->GetPrimAtPath(PXR_NS::SdfPath("/World/B")).CreateAttribute(PXR_NS::TfToken("m:shared"), PXR_NS::SdfValueTypeNames->Int, true);
+    stage->GetPrimAtPath(PXR_NS::SdfPath("/World/A")).CreateAttribute(PXR_NS::TfToken("primvars:mix"), PXR_NS::SdfValueTypeNames->Float, true);
+    stage->GetPrimAtPath(PXR_NS::SdfPath("/World/B")).CreateAttribute(PXR_NS::TfToken("primvars:mix"), PXR_NS::SdfValueTypeNames->FloatArray, true);
+    stage->GetPrimAtPath(PXR_NS::SdfPath("/World/A")).CreateAttribute(PXR_NS::TfToken("primvars:clash"), PXR_NS::SdfValueTypeNames->Float, true);
+    stage->GetPrimAtPath(PXR_NS::SdfPath("/World/B")).CreateAttribute(PXR_NS::TfToken("primvars:clash"), PXR_NS::SdfValueTypeNames->IntArray, true);
 
     return stage;
 }
@@ -110,6 +114,26 @@ TEST(USDSetAttributeLookup, ConflictingTypesTakeTheFirstMatchAndFlagTheConflict)
     EXPECT_TRUE(result.found);
     EXPECT_EQ(std::string("float"), result.typeName);
     EXPECT_EQ(std::string("/World/A"), result.primPath);
+    EXPECT_TRUE(result.conflict);
+    EXPECT_EQ(std::string("int"), result.conflictTypeName);
+    EXPECT_EQ(std::string("/World/B"), result.conflictPath);
+}
+
+TEST(USDSetAttributeLookup, ScalarAndArrayPrimvarsOfOneTypeDoNotConflict)
+{
+    PXR_NS::UsdStageRefPtr stage = makeStage();
+    const Result result = find(stage, "/World/A /World/B", "mix", true);
+
+    EXPECT_TRUE(result.found);
+    EXPECT_EQ(std::string("float"), result.typeName);
+    EXPECT_FALSE(result.conflict);
+}
+
+TEST(USDSetAttributeLookup, PrimvarsOfDifferentElementTypesConflictWhateverTheirArrayness)
+{
+    PXR_NS::UsdStageRefPtr stage = makeStage();
+    const Result result = find(stage, "/World/A /World/B", "clash", true);
+
     EXPECT_TRUE(result.conflict);
     EXPECT_EQ(std::string("int"), result.conflictTypeName);
     EXPECT_EQ(std::string("/World/B"), result.conflictPath);

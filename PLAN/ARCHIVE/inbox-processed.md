@@ -1784,3 +1784,11 @@ User decision in M806 - ncnn Flow Model Re-export: ship SEA-RAFT as ONNX only (O
 ### 2026-12-09T16:30:00Z — change-request
 - refs: none
 - `Tests/gui/m76_write.py` is broken on main. It fails at its first step, "[create-time save dialog] the Tab menu opens", against F26's gate AppImage (run 48168001386, main as of 2026-12-08; GUI run 48340572932) and against M861 - Photo Default Raw Take's build (48320354000; GUI runs 48339623254 and earlier). The script stops there, so none of its Write checks run. That includes the Render-button-under-Read-Back check, which M861 inverted to "enabled". Likely a Tab-menu or focus change in the harness or graph; fix the script so the Write checks run again.
+
+### 2026-12-09T23:30:00Z — change-request
+- refs: F45
+- Intermittent hang: `Tests/gui/photo_library_culling.py` blocked for about 230 s in `app.resetProject()` (line 285, after New Take and Version Up) until its 240 s watchdog, in M863's gate 48411170647. It passed 53/53 against the same build on re-run (48426876788).
+- The take's `.ntpz.lock` was never removed, so `Gui::abortProject` stalled before `Project::doResetEnd`. The main thread was in C++ (a nested event loop or a blocking wait), not in the script's prompt timer.
+- Suspects: a modal other than a "Save changes" box, or a blocking wait in project teardown (`aboutToDestroyProjectNodes`, the loupe release, `quitAnyProcessing_blocking`).
+- Next step: make the script run the reset from a `QTimer.singleShot` and report any active modal on timeout, so the next occurrence names the blocker.
+- applied 2026-12-14 by natron-executor-7: the reset diagnostics it asked for exist (modal/popup report) and native-stack dumping was added (ab2acadc13 on feature/f45-photo-library); the hang itself is tracked by the 2026-12-14T06:20:00Z entry.

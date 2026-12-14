@@ -4,13 +4,6 @@
 - refs: none
 - Flake (likely for M835 - Gate Flakes And Weak Checks): `PhotoFilterPerf.Query100kUnder200ms` (`Tests/PhotoFilter_Test.cpp:603`) fails in parallel ctest runs on CI runners and passes on the serial rerun. It failed in M861 - Photo Default Raw Take's gates 48320354000 and 48343612350: the unfiltered 100k query took 554 ms against a 200 ms budget, while the filtered query took 184 ms. A wall-clock budget on shared runners is a timing gate. Measure it in a bench instead, or check the query plan or complexity rather than milliseconds.
 
-### 2026-12-09T23:30:00Z — change-request
-- refs: F45
-- Intermittent hang: `Tests/gui/photo_library_culling.py` blocked for about 230 s in `app.resetProject()` (line 285, after New Take and Version Up) until its 240 s watchdog, in M863's gate 48411170647. It passed 53/53 against the same build on re-run (48426876788).
-- The take's `.ntpz.lock` was never removed, so `Gui::abortProject` stalled before `Project::doResetEnd`. The main thread was in C++ (a nested event loop or a blocking wait), not in the script's prompt timer.
-- Suspects: a modal other than a "Save changes" box, or a blocking wait in project teardown (`aboutToDestroyProjectNodes`, the loupe release, `quitAnyProcessing_blocking`).
-- Next step: make the script run the reset from a `QTimer.singleShot` and report any active modal on timeout, so the next occurrence names the blocker.
-
 ### 2026-12-10T00:30:00Z — change-request
 - refs: none
 - Flake (likely for M835 - Gate Flakes And Weak Checks): the NatronUtility suites fail under parallel load and pass on rerun. Four gates or PR CI runs have hit this on 2026-12-08/09:
@@ -83,3 +76,8 @@
 ### 2026-12-14T07:00:00Z — change-request
 - refs: none
 - Flake (natron-executor-2, likely for M835 - Gate Flakes And Weak Checks): `USDRenderMoonRayDeepTest` failed and passed on retry in M852 - Utility Renderer Points' remote gate 49216251270 (f08761c2f9, ctest shard 1).
+
+### 2026-12-14T06:20:00Z — change-request
+- refs: F45
+- Must fix before F45 - Photo Library merges (user, 2026-12-14: UAT round 2 now, fix in parallel). `Tests/gui/photo_library_culling.py` hangs in `app.resetProject()` after New Take → Version Up: seen in M863's gate 48411170647 and the F45 ship gate 49199029942 (b575faf00a); re-runs passed (48426876788, 49221598866). The main thread is hard-blocked in C++ with no event loop (the script's 60 s Qt-timer reset timeout never fires; only the 240 s faulthandler watchdog does), no modal or popup, `.ntpz.lock` left behind, so the block is before `Project::doResetEnd`. Unproven hypothesis (opus read): `GuiAppInstance::aboutToDestroyProjectNodes` → `PhotoLibraryPanel::closeLoupe` → `PhotoLoupe::release` (`Gui/PhotoLoupe.cpp` ~502-515, ~714) restarts a viewer render, which races `Project::closeProject_blocking` → `quitAnyProcessing_blocking` → `waitForEngineToQuit_enforce_blocking` (`Engine/Node.cpp` ~4013). Since ab2acadc13 the script dumps `gdb thread apply all bt` to `native-stacks.txt` on a hang (GUI job has SYS_PTRACE); the gate AppImage is stripped, so disassemble Natron.bin frames or use --debug-symbols. Next: re-run the culling script until it hangs, read the stacks, fix.
+

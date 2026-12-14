@@ -1,0 +1,1 @@
+F45 - Photo Library goes to UAT round 2 on the ship-gate build (b575faf00a, gate 49199029942: 1427/1427 ctest, 12/13 GUI scripts) while the intermittent `resetProject()` hang in `photo_library_culling.py` is fixed in parallel (user, 2026-12-14). The hang is a must-fix before the Feature merges; the UAT steps file flags it as a known issue.

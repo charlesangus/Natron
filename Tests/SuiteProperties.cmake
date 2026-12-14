@@ -169,7 +169,7 @@ if(NATRON_MOONRAY_BUNDLED)
             USDRenderMoonRayPreviewRefractionTest
             USDRenderMoonRayEveryShader1Test USDRenderMoonRayEveryShader2Test USDRenderMoonRayEveryShader3Test
             USDRenderMoonRayEveryShader4Test USDRenderMoonRayShadersTest USDRenderMoonRayBindingsTest
-            USDRenderMoonRayLooksTest USDRenderMoonRayTerminalsTest DelegateLightLevels CyclesLightLevels)
+            USDRenderMoonRayLooksTest USDRenderMoonRayTerminalsTest)
         if(NOT "${_suite}" IN_LIST NATRON_GTEST_SUITE_TESTS)
             message(FATAL_ERROR "SuiteProperties.cmake: '${_suite}' is not a registered test; "
                                 "update the suite name or it would silently lose its properties.")
@@ -183,12 +183,14 @@ endif()
 if(NATRON_CYCLES_BUNDLED)
     foreach(_suite CyclesDelegate USDRenderCyclesMaterialTest USDRenderCyclesInstancerTest USDRenderCyclesTest
             USDRenderCyclesSubdivisionTest USDRenderCyclesLiveTextureTest USDRenderCyclesProjectionTest
-            USDRenderCyclesMotion VolumeRenderCycles USDVolumeMaterialCycles USDRenderCyclesPreviewRefractionTest)
+            USDRenderCyclesMotion VolumeRenderCycles USDVolumeMaterialCycles USDRenderCyclesPreviewRefractionTest
+            DelegateLightLevels CyclesLightLevels)
         if(NOT "${_suite}" IN_LIST NATRON_GTEST_SUITE_TESTS)
             message(FATAL_ERROR "SuiteProperties.cmake: '${_suite}' is not a registered test; "
                                 "update the suite name or it would silently lose its properties.")
         endif()
-        set_tests_properties(${_suite} PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_CYCLES=1")
+        # Appended: DelegateLightLevels and CyclesLightLevels also carry the MoonRay requirement.
+        set_property(TEST ${_suite} APPEND PROPERTY ENVIRONMENT "NATRON_TEST_REQUIRE_CYCLES=1")
     endforeach()
 endif()
 

@@ -173,6 +173,9 @@ namespace {
                     continue;
                 }
                 if (entry.dirtyLocators.Intersects(normalizeLocator()) || entry.dirtyLocators.Intersects(radiusLocator())) {
+                    if (_GetInputSceneIndex()->GetPrim(entry.primPath).primType != HdPrimTypeTokens->sphereLight) {
+                        continue;
+                    }
                     forwarded.emplace_back(entry.primPath, intensityLocator());
                 }
             }

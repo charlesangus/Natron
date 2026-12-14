@@ -1362,6 +1362,7 @@ pyroPressureSystem(const SparseTileField& field,
                    const PyroPressureSettings& settings)
 {
     checkField(settings.solidFractionField, field.scalarFieldCount(), "solid fraction");
+    checkField(settings.solidDistanceField, field.scalarFieldCount(), "solid distance");
     checkField(settings.goalDivergenceField, field.scalarFieldCount(), "goal divergence");
     checkField(settings.solidVelocityField, field.vectorFieldCount(), "solid velocity");
 
@@ -1370,7 +1371,10 @@ pyroPressureSystem(const SparseTileField& field,
     const std::size_t cells = tiles * kVoxels;
     const PyroMultigridWalls& walls = settings.walls;
     const CellSampler fraction(field, settings.solidFractionField);
+    const CellSampler distance(field, settings.solidDistanceField);
     const CellSampler goal(field, settings.goalDivergenceField);
+    const float hv = static_cast<float>(field.velocityVoxelSize());
+    const auto distanceFraction = [hv](float d) { return clamp01(0.5f - d / hv); };
 
     std::vector<std::uint8_t> domain(cells, 0);
     std::vector<float> solid(cells, 0.f);
@@ -1383,7 +1387,10 @@ pyroPressureSystem(const SparseTileField& field,
             for (int x = 0; x < kDim; ++x) {
                 for (int y = 0; y < kDim; ++y) {
                     for (int z = 0; z < kDim; ++z) {
-                        if (!walls.inside(std::int64_t(t.x) * kDim + x, std::int64_t(t.y) * kDim + y, std::int64_t(t.z) * kDim + z)) {
+                        const std::int64_t i = std::int64_t(t.x) * kDim + x;
+                        const std::int64_t j = std::int64_t(t.y) * kDim + y;
+                        const std::int64_t k = std::int64_t(t.z) * kDim + z;
+                        if (!walls.inside(i, j, k) && !walls.pastClosedSide(0, i, j, k)) {
                             d[sparseTileVoxelOffset(x, y, z)] = 0;
                         }
                     }
@@ -1394,6 +1401,14 @@ pyroPressureSystem(const SparseTileField& field,
             fraction.tile(t, solid.data() + slot * kVoxels);
             for (std::size_t i = slot * kVoxels; i < (slot + 1) * kVoxels; ++i) {
                 solid[i] = clamp01(solid[i]);
+            }
+        }
+        if (distance.enabled()) {
+            std::array<float, kVoxels> d;
+            distance.tile(t, d.data());
+            float* s = solid.data() + slot * kVoxels;
+            for (std::size_t i = 0; i < kVoxels; ++i) {
+                s[i] = std::max(s[i], distanceFraction(d[i]));
             }
         }
         if (goal.enabled()) {
@@ -1441,15 +1456,21 @@ pyroPressureSystem(const SparseTileField& field,
                         const bool dm = below >= 0 && domain[static_cast<std::size_t>(below)] != 0;
                         float w;
                         float fixed = 0.f;
-                        if (!dc && !dm) {
-                            w = (walls.pastClosedSide(0, g[0], g[1], g[2]) || walls.pastClosedSide(0, m[0], m[1], m[2])) ? 0.f : 1.f;
-                        } else if (walls.enabled && walls.inside(g[0], g[1], g[2]) != walls.inside(m[0], m[1], m[2])
-                                   && walls.closed[static_cast<std::size_t>(dc ? 2 * a : 2 * a + 1)]) {
+                        if (walls.pastClosedSide(0, g[0], g[1], g[2]) || walls.pastClosedSide(0, m[0], m[1], m[2])) {
                             w = 0.f;
+                        } else if (!dc && !dm) {
+                            w = 1.f;
                         } else {
                             float fm = 0.f;
-                            if (fraction.enabled()) {
-                                fm = below >= 0 ? solid[static_cast<std::size_t>(below)] : clamp01(fraction.at(m[0], m[1], m[2]));
+                            if (below >= 0) {
+                                fm = solid[static_cast<std::size_t>(below)];
+                            } else {
+                                if (fraction.enabled()) {
+                                    fm = clamp01(fraction.at(m[0], m[1], m[2]));
+                                }
+                                if (distance.enabled()) {
+                                    fm = std::max(fm, distanceFraction(distance.at(m[0], m[1], m[2])));
+                                }
                             }
                             w = 1.f - std::max(solid[self], fm);
                             if (w < 1.f && settings.solidVelocityField >= 0) {

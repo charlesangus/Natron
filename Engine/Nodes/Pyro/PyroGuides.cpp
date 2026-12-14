@@ -202,7 +202,7 @@ missingFieldNote(PyroFieldGuide guide)
     case PyroFieldGuide::ePressure:
         return "the Pressure guide draws nothing: solved frames do not keep the pressure, only a field named pressure.";
     case PyroFieldGuide::eCollision:
-        return "the Collision guide draws nothing: no collision field is simulated.";
+        return "the Collision guide draws nothing: the simulation has no collision field; connect a collider to Volumes Or Geometry For Collision with Build Collision Mask on, or close a ground plane.";
     default:
         return std::string("the guide draws nothing: the simulation has no ") + scalarFieldOf(guide) + " field.";
     }

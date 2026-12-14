@@ -34,6 +34,7 @@
 #include <string>
 #include <vector>
 
+#include "Engine/Geo/Pyro/PyroCollision.h"
 #include "Engine/Geo/Pyro/PyroProject.h"
 #include "Engine/Geo/Pyro/PyroShape.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
@@ -68,7 +69,6 @@ NATRON_NAMESPACE_ENTER
 
 inline constexpr const char* kPyroGuideValueAttrib = "guideValue";
 inline constexpr const char* kPyroPressureField = "pressure";
-inline constexpr const char* kPyroCollisionField = "collision";
 
 enum class PyroFieldGuide {
     eNone = 0,

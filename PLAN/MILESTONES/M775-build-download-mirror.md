@@ -41,7 +41,7 @@ Makes every pinned download a build needs come from project-owned storage first,
 
 ## Phase 775.1: Pins, mirror and fetch helper
 
-- [ ] M775.P1.T1 — Write the pins files and the fetch helper
+- [x] M775.P1.T1 — Write the pins files and the fetch helper
   - files: `tools/ci/local/deps/fetch.py`, `tools/ci/local/deps/pins-image.json`, `tools/ci/local/deps/pins-assets.json`, `tools/ci/local/deps/README.md` (all new)
   - approach: collect every download in the inventory (milestone `## Decisions` 2026-12-14 and Scope) with its current upstream URL/commit and sha256, taken from where it is pinned today; compute CImg's. Image inputs (Cycles, NanoVDB, ISPC, MoonRay super-repo + submodules, ccache helper, Slang, glslang, git-lfs, mold) go in `pins-image.json`; asset inputs (fetch-assets.sh clones, CImg.h/inpaint.h, ORT nupkg from NuGet) and tooling (LLVM/mold for measure-link-memory.sh, shellcheck, actionlint, clang-format wheel) in `pins-assets.json`. `fetch.py <name> <dest> [--extract]` looks a name up in either file; tries `https://github.com/charlesangus/natron-deps/releases/download/<name>-<version>/<asset>`, then upstream, with retries per source; verifies sha256 before moving into place; fails loudly listing both attempts. `NATRON_DEPS_UPSTREAM_ONLY=1` / `NATRON_DEPS_MIRROR_ONLY=1` env switches. Stdlib only, runs with `python3 -I`. Git entries: mirror snapshot tarball first; on miss, init+fetch the SHA like `clone_at_ref`, including submodules.
   - verify: `python3 -I tools/ci/local/deps/fetch.py --self-test` covering a hash mismatch, a mirror miss falling back to upstream, mirror-only refusing upstream, and both failing (file:// URLs in a temp dir).

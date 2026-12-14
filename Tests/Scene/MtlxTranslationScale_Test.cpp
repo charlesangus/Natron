@@ -73,13 +73,17 @@ NATRON_NAMESPACE_USING
 PXR_NAMESPACE_USING_DIRECTIVE
 
 namespace {
-// The gate's count keeps the suite short; NATRON_MTLX_SCALE_MATERIALS raises it for a measurement at
-// scale. A debug build translates several times slower.
+// Release runs the scale the timing bounds are stated for. A debug build translates several times
+// slower and asserts no timing, so it keeps a small count. NATRON_MTLX_SCALE_MATERIALS overrides
+// either for a local measurement.
 #ifdef DEBUG
 const int kDefaultMaterials = 25;
 #else
-const int kDefaultMaterials = 100;
+const int kDefaultMaterials = 2000;
+const double kColdSyncBudgetMs = 30000.;
+const double kMedianEditBudgetMs = 33.;
 #endif
+const int kEditCount = 9;
 
 int
 materialCount()
@@ -297,6 +301,21 @@ TEST(MtlxTranslationScale, ColdSyncAndOneParameterEdit)
     EXPECT_EQ(count, translated);
     EXPECT_EQ(static_cast<std::uint64_t>(count), index->translationCount() - before);
 
+    std::string stageLines;
+    double attributedMs = 0.;
+    for (std::size_t i = 0; i < stages.size(); ++i) {
+        const double ms = static_cast<double>(stages[i].nanoseconds) / 1e6;
+        attributedMs += ms;
+        char line[256];
+        std::snprintf(line, sizeof(line), "MTLX_SCALE stage_%s_ms=%.1f per_material_ms=%.3f\n",
+                      MtlxTranslationTimings::name(static_cast<MtlxTranslationStage>(i)), ms, ms / count);
+        stageLines += line;
+    }
+    char unattributed[256];
+    std::snprintf(unattributed, sizeof(unattributed), "MTLX_SCALE stage_unattributed_ms=%.1f per_material_ms=%.3f\n", coldMs - attributedMs,
+                  (coldMs - attributedMs) / count);
+    stageLines += unattributed;
+
     const std::chrono::steady_clock::time_point cachedStart = std::chrono::steady_clock::now();
     for (int i = 0; i < count; ++i) {
         (void)roughnessOf(index, materialPath(i));
@@ -304,23 +323,32 @@ TEST(MtlxTranslationScale, ColdSyncAndOneParameterEdit)
     const double cachedMs = millisecondsSince(cachedStart);
     EXPECT_EQ(static_cast<std::uint64_t>(count), index->translationCount() - before);
 
-    const int edited = count / 2;
-    values[edited]->store(0.9375f);
-    const HdDataSourceLocator locator = HdMaterialSchema::GetDefaultLocator()
-                                            .Append(TfToken("mtlx"))
-                                            .Append(TfToken("nodes"))
-                                            .Append(TfToken(surfacePath(materialPath(edited))))
-                                            .Append(TfToken("parameters"))
-                                            .Append(TfToken("specular_roughness"));
-    const std::chrono::steady_clock::time_point editStart = std::chrono::steady_clock::now();
-    HdSceneIndexObserver::DirtiedPrimEntries dirtied;
-    dirtied.emplace_back(materialPath(edited), HdDataSourceLocatorSet(locator));
-    scene->DirtyPrims(dirtied);
-    const VtValue editedRoughness = roughnessOf(index, materialPath(edited));
-    const double editMs = millisecondsSince(editStart);
-    ASSERT_TRUE(editedRoughness.IsHolding<float>());
-    EXPECT_EQ(0.9375f, editedRoughness.UncheckedGet<float>());
-    EXPECT_EQ(static_cast<std::uint64_t>(count) + 1u, index->translationCount() - before);
+    std::vector<double> editMs;
+    for (int k = 0; k < kEditCount; ++k) {
+        const int edited = (2 * k + 1) * count / (2 * kEditCount);
+        const float value = 0.9375f - 0.03125f * static_cast<float>(k);
+        const std::uint64_t translationsBefore = index->translationCount();
+        values[edited]->store(value);
+        const HdDataSourceLocator locator = HdMaterialSchema::GetDefaultLocator()
+                                                .Append(TfToken("mtlx"))
+                                                .Append(TfToken("nodes"))
+                                                .Append(TfToken(surfacePath(materialPath(edited))))
+                                                .Append(TfToken("parameters"))
+                                                .Append(TfToken("specular_roughness"));
+        const std::chrono::steady_clock::time_point editStart = std::chrono::steady_clock::now();
+        HdSceneIndexObserver::DirtiedPrimEntries dirtied;
+        dirtied.emplace_back(materialPath(edited), HdDataSourceLocatorSet(locator));
+        scene->DirtyPrims(dirtied);
+        const VtValue editedRoughness = roughnessOf(index, materialPath(edited));
+        editMs.push_back(millisecondsSince(editStart));
+        ASSERT_TRUE(editedRoughness.IsHolding<float>());
+        EXPECT_EQ(value, editedRoughness.UncheckedGet<float>());
+        EXPECT_EQ(translationsBefore + 1u, index->translationCount());
+    }
+    std::vector<double> sortedEditMs = editMs;
+    std::sort(sortedEditMs.begin(), sortedEditMs.end());
+    const double medianEditMs = sortedEditMs[sortedEditMs.size() / 2];
+    const double maxEditMs = sortedEditMs.back();
 
     // hdMtlx builds each terminal's document by importing the whole library into a fresh one, then
     // upgrades and validates it. Its call cannot be timed from inside, so the same steps run here on
@@ -380,14 +408,11 @@ TEST(MtlxTranslationScale, ColdSyncAndOneParameterEdit)
     std::printf("MTLX_SCALE materials=%d library_elements=%zu\n", count, library->getChildren().size());
     std::printf("MTLX_SCALE cold_sync_ms=%.1f per_material_ms=%.3f\n", coldMs, coldMs / count);
     std::printf("MTLX_SCALE cached_read_ms=%.1f\n", cachedMs);
-    std::printf("MTLX_SCALE one_parameter_edit_ms=%.3f\n", editMs);
-    double attributedMs = 0.;
-    for (std::size_t i = 0; i < stages.size(); ++i) {
-        const double ms = static_cast<double>(stages[i].nanoseconds) / 1e6;
-        attributedMs += ms;
-        std::printf("MTLX_SCALE stage_%s_ms=%.1f per_material_ms=%.3f\n", MtlxTranslationTimings::name(static_cast<MtlxTranslationStage>(i)), ms, ms / count);
+    for (std::size_t k = 0; k < editMs.size(); ++k) {
+        std::printf("MTLX_SCALE one_parameter_edit_%zu_ms=%.3f\n", k, editMs[k]);
     }
-    std::printf("MTLX_SCALE stage_unattributed_ms=%.1f per_material_ms=%.3f\n", coldMs - attributedMs, (coldMs - attributedMs) / count);
+    std::printf("MTLX_SCALE one_parameter_edit_median_ms=%.3f max_ms=%.3f\n", medianEditMs, maxEditMs);
+    std::fputs(stageLines.c_str(), stdout);
     const struct {
         const char* name;
         double ms;
@@ -411,4 +436,11 @@ TEST(MtlxTranslationScale, ColdSyncAndOneParameterEdit)
     std::printf("MTLX_SCALE textured_materials=%d translated=%d cold_sync_ms=%.1f per_material_ms=%.3f\n",
                 texturedCount, texturedTranslated, texturedMs, texturedMs / texturedCount);
     std::fflush(stdout);
+
+#ifndef DEBUG
+    EXPECT_LE(coldMs, kColdSyncBudgetMs) << "cold sync of " << count << " materials; stages:\n"
+                                         << stageLines;
+    EXPECT_LE(medianEditMs, kMedianEditBudgetMs) << "median of " << kEditCount << " one-parameter edits (max " << maxEditMs << " ms); cold stages:\n"
+                                                 << stageLines;
+#endif
 }

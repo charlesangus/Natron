@@ -40,6 +40,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
 #include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
 
 NATRON_NAMESPACE_ENTER
@@ -197,6 +198,14 @@ GeoKernelGraph::populateNewGraph()
         args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
         args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
         args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, context.getInputLabel(i));
+        ignore_result(getApp()->createNode(args));
+    }
+    for (const char* pluginId : { PLUGINID_KERNEL_CONTEXT, PLUGINID_KERNEL_OUTPUT }) {
+        CreateNodeArgs args(pluginId, graph);
+        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+        args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+        args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
         ignore_result(getApp()->createNode(args));
     }
 }

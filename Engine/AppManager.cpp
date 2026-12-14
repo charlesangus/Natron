@@ -172,6 +172,7 @@
 #include "Engine/Nodes/IO/RawExtensions.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeRegistry.h"
+#include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
 #include "Engine/Nodes/Network/Kernel/KernelNodeLibrary.h"
 #include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
 #include "Engine/Nodes/NodeSpec.h"
@@ -2348,6 +2349,7 @@ AppManager::loadBuiltinNodePlugins()
     (void)registerBuiltinShaderPlugins();
     registerKernelPortTypes();
     (void)registerBuiltinKernelPlugins();
+    registerKernelContextPlugins(GeoKernelContext::instance());
     registerShaderOutputPlugin();
     registerShaderParameterPlugin();
 

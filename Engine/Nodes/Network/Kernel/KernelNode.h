@@ -77,8 +77,8 @@ public:
      * @brief The active signature's code, every "$in.<name>" replaced by input(name) and every
      * "$out.<name>" by output(name); empty when the node has no spec. Any thread.
      **/
-    std::string expandCode(const std::function<std::string(const std::string&)>& input,
-                           const std::function<std::string(const std::string&)>& output) const;
+    virtual std::string expandCode(const std::function<std::string(const std::string&)>& input,
+                                   const std::function<std::string(const std::string&)>& output) const;
 
     /**
      * @brief Chooses the active signature again from the Signature knob and, under Auto, the

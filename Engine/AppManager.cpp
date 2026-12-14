@@ -171,6 +171,7 @@
 #include "Engine/Nodes/IO/RawExtensions.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeRegistry.h"
+#include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
 #include "Engine/Nodes/NodeSpec.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/MoonRayRuntime.h"
@@ -2341,6 +2342,7 @@ AppManager::loadBuiltinNodePlugins()
 
     // One plug-in per shader of each renderer's manifest, created by ID and kept out of menus.
     (void)registerBuiltinShaderPlugins();
+    registerKernelPortTypes();
     registerShaderOutputPlugin();
     registerShaderParameterPlugin();
 

@@ -628,8 +628,8 @@ future core work has solid ground to build on.
 | M544 | Pyro Shaping Forces | done | M543 | natron-executor-7 | E22 | F35 | | [M544-pyro-shaping-forces.md](PLAN/MILESTONES/M544-pyro-shaping-forces.md) |
 | M545 | Pyro Collisions | done | M543, M418 | natron-executor-7 | E22 | F35 | | [M545-pyro-collisions.md](PLAN/MILESTONES/M545-pyro-collisions.md) |
 | M546 | PyroSource And Rasterize | done | M417, M359 | natron-executor-7 | E22 | F35 | | [M546-pyrosource-and-rasterize.md](PLAN/MILESTONES/M546-pyrosource-and-rasterize.md) |
-| M547 | Pyro Look And Post-Process | doing | M543, M347 | natron-executor-7 | E22 | F35 | | [M547-pyro-look-and-post-process.md](PLAN/MILESTONES/M547-pyro-look-and-post-process.md) |
-| M548 | Pyro Quick Setups And Checkpoints | todo | M544, M545, M546, M547 |  | E22 | F35 | | [M548-pyro-quick-setups-and-checkpoints.md](PLAN/MILESTONES/M548-pyro-quick-setups-and-checkpoints.md) |
+| M547 | Pyro Look And Post-Process | done | M543, M347 | natron-executor-7 | E22 | F35 | | [M547-pyro-look-and-post-process.md](PLAN/MILESTONES/M547-pyro-look-and-post-process.md) |
+| M548 | Pyro Quick Setups And Checkpoints | doing | M544, M545, M546, M547 | natron-executor-7 | E22 | F35 | | [M548-pyro-quick-setups-and-checkpoints.md](PLAN/MILESTONES/M548-pyro-quick-setups-and-checkpoints.md) |
 | M554 | Scene Camera For Delegate Renders | done | M345 | | E9 | F1 | | [M554-scene-camera-for-delegate-renders.md](PLAN/MILESTONES/M554-scene-camera-for-delegate-renders.md) |
 | M555 | Dissolve GPU Smaller-Input Mismatch | done | M495 | | E14 |  | | [M555-dissolve-gpu-smaller-input-mismatch.md](PLAN/MILESTONES/M555-dissolve-gpu-smaller-input-mismatch.md) |
 | M556 | Scene Graph Bulk Commands | done | - | | E9 | F37 | | [M556-scene-graph-bulk-commands.md](PLAN/MILESTONES/M556-scene-graph-bulk-commands.md) |

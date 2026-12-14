@@ -46,7 +46,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
   - verify: gtest — bake through GeoToUSD gives two UsdVolVolume prims with purposes render/proxy and the proxy's voxel size coarser, its longest axis at most Max Vis Resolution voxels; knob off gives one prim with no authored purpose; editing Max Vis Resolution does not re-solve.
   - size: M
 
-- [ ] M547.P1.T5 — Volume material reads the baked colour emission grid
+- [x] M547.P1.T5 — Volume material reads the baked colour emission grid
   - files: `Engine/Nodes/Scene/USDVolumeMaterial.cpp` (Cycles attribute node ~522-558, Storm field reader ~598-623), the Storm volume shader `natronVolume.glslfx`, `Engine/Nodes/Pyro/docs/PyroBakeVolume.md`, the USDVolumeMaterial docs, `Tests/gui/m547_pyro_look.py`, the USDVolumeMaterial tests
   - approach: the bake writes `emission` as a float3 colour grid but the material reads emission as a scalar (Cycles `Fac`, Storm `HwFieldReader_float`), so fire renders grey. Add a colour emission field to USDVolumeMaterial (an Emission Color Field name; Cycles: `attribute` node `Color` into the volume shader's emission colour, times strength; Storm: a float3 field reader and shader input), keeping the scalar emission path unchanged when no colour field is named. PyroBakeVolume's Assign Material docs say to name `emission` there and set Emission Strength above 0. The GUI script sets both and keeps its red-dominant checks.
   - verify: the M547 release gate's `m547_pyro_look.py` storm and cycles "lit centre is red-dominant" checks pass; USDVolumeMaterial's existing tests and GUI checks stay green.

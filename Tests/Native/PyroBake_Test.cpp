@@ -328,6 +328,15 @@ protected:
         knob->setValue(value);
     }
 
+    static void setInt(const NodePtr& node,
+                       const char* name,
+                       int value)
+    {
+        KnobIntPtr knob = std::dynamic_pointer_cast<KnobInt>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
     static void setString(const NodePtr& node,
                           const std::string& name,
                           const std::string& value)
@@ -399,7 +408,30 @@ protected:
         return paths;
     }
 
-    NodePtr bakeOfFog()
+    // The string attribute @p name of every VDB primitive, empty where there is none.
+    static std::vector<std::string> volumeStrings(const GeoDetailConstPtr& detail,
+                                                  const char* name)
+    {
+        std::vector<std::string> values;
+        const GeoAttribute* attribute = detail->findAttribute(eGeoAttribClassPrimitive, name);
+        detail->primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+            if (detail->primitiveType(prim) == eGeoPrimitiveVDB) {
+                values.push_back(attribute ? std::string(attribute->getString(std::size_t(prim))) : std::string());
+            }
+        });
+
+        return values;
+    }
+
+    static int largestAxis(const GeoDetailConstPtr& detail,
+                           GeoOffset prim)
+    {
+        const openvdb::Coord dim = geoVDBGrid(*detail, prim)->evalActiveVoxelBoundingBox().dim();
+
+        return std::max(dim.x(), std::max(dim.y(), dim.z()));
+    }
+
+    NodePtr bakeOfFog(double voxelSize = 0.2)
     {
         NodePtr sphere = add(PLUGINID_NATRON_GEOPRIMITIVE);
         NodePtr volume = add(PLUGINID_NATRON_VDBFROMPOLYGONS);
@@ -412,7 +444,7 @@ protected:
         connectNodes(sphere, volume, 0, true);
         setBool(volume, kVDBFromPolygonsParamFogVDB, true);
         setBool(volume, kVDBFromPolygonsParamDistanceVDB, false);
-        setDouble(volume, kVDBFromPolygonsParamVoxelSize, 0.2);
+        setDouble(volume, kVDBFromPolygonsParamVoxelSize, voxelSize);
         connectNodes(volume, node, 0, true);
 
         return node;
@@ -546,4 +578,95 @@ TEST_F(PyroSolverLookTest, BakeVolumeAssignMaterialWithAnEmptyPathWarnsAndLeaves
     int type = 0;
     node->getPersistentMessage(&message, &type, false);
     EXPECT_TRUE(message.contains(QString::fromUtf8("Material Path")));
+}
+
+TEST_F(PyroSolverLookTest, MaxVisResolutionAddsAProxyPurposeCopyOfEveryLargeVolume)
+{
+    NodePtr node = bakeOfFog(0.02);
+    ASSERT_TRUE(node != NULL);
+    setBool(node, kPyroBakeParamEnableMaxVisResolution, true);
+    setInt(node, kPyroBakeParamMaxVisResolution, 16);
+    setBool(node, kPyroBakeParamAssignMaterial, true);
+    setString(node, kPyroBakeParamMaterialPath, "/materials/fire");
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 1., &detail, &error)) << error;
+    ASSERT_TRUE(detail != NULL);
+
+    const std::vector<std::string> purposes = volumeStrings(detail, "usdpurpose");
+    const std::vector<std::string> paths = volumeStrings(detail, "path");
+    const std::vector<std::string> materials = volumeStrings(detail, "usdmaterialpath");
+    const std::vector<std::string> names = vdbNames(detail);
+    ASSERT_EQ(purposes.size(), names.size());
+    std::size_t renders = 0;
+    std::size_t proxies = 0;
+    std::size_t index = 0;
+    detail->primitiveMap().forEachLive([&](GeoIndex /*i*/, GeoOffset prim) {
+        if (detail->primitiveType(prim) != eGeoPrimitiveVDB) {
+            return;
+        }
+        EXPECT_EQ("/materials/fire", materials[index]);
+        if (purposes[index] == "render") {
+            ++renders;
+            EXPECT_EQ("render", paths[index]);
+            EXPECT_GT(largestAxis(detail, prim), 16);
+        } else if (purposes[index] == "proxy") {
+            ++proxies;
+            EXPECT_EQ("proxy", paths[index]);
+            EXPECT_LE(largestAxis(detail, prim), 16);
+            EXPECT_GT(geoVDBGrid(*detail, prim)->voxelSize()[0], 0.02);
+        } else {
+            ADD_FAILURE() << "purpose '" << purposes[index] << "' of " << names[index];
+        }
+        ++index;
+    });
+    EXPECT_GT(renders, 0u);
+    EXPECT_EQ(renders, proxies);
+}
+
+TEST_F(PyroSolverLookTest, MaxVisResolutionOffOutputsTheOriginalsWithNoPurpose)
+{
+    NodePtr node = bakeOfFog(0.02);
+    ASSERT_TRUE(node != NULL);
+    setInt(node, kPyroBakeParamMaxVisResolution, 16);
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 1., &detail, &error)) << error;
+    ASSERT_TRUE(detail != NULL);
+    EXPECT_TRUE(detail->findAttribute(eGeoAttribClassPrimitive, "usdpurpose") == NULL);
+    EXPECT_TRUE(detail->findAttribute(eGeoAttribClassPrimitive, "path") == NULL);
+    EXPECT_FALSE(vdbNames(detail).empty());
+}
+
+TEST_F(PyroSolverLookTest, MaxVisResolutionAboveTheVolumeSizeAddsNoProxy)
+{
+    NodePtr node = bakeOfFog(0.02);
+    ASSERT_TRUE(node != NULL);
+    setBool(node, kPyroBakeParamEnableMaxVisResolution, true);
+    setInt(node, kPyroBakeParamMaxVisResolution, 4096);
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 1., &detail, &error)) << error;
+    ASSERT_TRUE(detail != NULL);
+    EXPECT_TRUE(detail->findAttribute(eGeoAttribClassPrimitive, "usdpurpose") == NULL);
+}
+
+TEST_F(PyroSolverLookTest, EditingMaxVisResolutionDoesNotSolveAgain)
+{
+    NodePtr node = solverWithLook();
+    ASSERT_TRUE(node != NULL);
+    const std::shared_ptr<PyroSolver> pyro = std::dynamic_pointer_cast<PyroSolver>(node->getEffectInstance());
+    ASSERT_TRUE(pyro != NULL);
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error)) << error;
+    const std::uint64_t solved = pyro->getSolvedFrameCount();
+    EXPECT_GT(solved, 0u);
+
+    setBool(node, kPyroBakeParamEnableMaxVisResolution, true);
+    setInt(node, kPyroBakeParamMaxVisResolution, 8);
+    GeoDetailConstPtr edited;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &edited, &error)) << error;
+    ASSERT_TRUE(edited != NULL);
+    EXPECT_EQ(solved, pyro->getSolvedFrameCount());
 }

@@ -425,23 +425,27 @@ boxBlur(const Vec3Grid& src,
     return current;
 }
 
-Vec3Grid::Ptr
-downsampled(const Vec3Grid& src,
+int
+coarseIndex(int v,
             int factor)
 {
-    Vec3Grid::Ptr out = Vec3Grid::create(openvdb::Vec3s(0.f));
-    out->setTransform(geoScaledVDBTransform(src, factor));
-    Vec3Grid::Accessor acc = out->getAccessor();
-    const int half = factor / 2;
-    const float norm = 1.f / float(factor * factor * factor);
-    auto coarse = [factor, half](int v) {
-        const int s = v + half;
+    const int s = v + factor / 2;
 
-        return (s >= 0) ? (s / factor) : -((-s + factor - 1) / factor);
-    };
+    return (s >= 0) ? (s / factor) : -((-s + factor - 1) / factor);
+}
+
+template <typename GridT>
+typename GridT::Ptr
+downsampled(const GridT& src,
+            int factor)
+{
+    typename GridT::Ptr out = GridT::create(openvdb::zeroVal<typename GridT::ValueType>());
+    out->setTransform(geoScaledVDBTransform(src, factor));
+    typename GridT::Accessor acc = out->getAccessor();
+    const float norm = 1.f / float(factor * factor * factor);
     for (auto it = src.cbeginValueOn(); it; ++it) {
         const openvdb::Coord ijk = it.getCoord();
-        const openvdb::Coord k(coarse(ijk.x()), coarse(ijk.y()), coarse(ijk.z()));
+        const openvdb::Coord k(coarseIndex(ijk.x(), factor), coarseIndex(ijk.y(), factor), coarseIndex(ijk.z(), factor));
         acc.setValueOn(k, acc.getValue(k) + *it * norm);
     }
 
@@ -945,6 +949,121 @@ pyroBakeApply(GeoDetailBuilder& builder,
             byName.emplace(g.name, geoAppendVDB(builder, g.grid, g.name));
         }
     }
+}
+
+namespace {
+
+// The grid's extent in coarse voxels along its longest axis once downsampled by @p factor.
+int
+longestAxis(const openvdb::GridBase& grid,
+            int factor)
+{
+    const openvdb::CoordBBox box = grid.evalActiveVoxelBoundingBox();
+    if (box.empty()) {
+        return 0;
+    }
+    int longest = 0;
+    for (int axis = 0; axis < 3; ++axis) {
+        const int extent = (factor > 1) ? (coarseIndex(box.max()[axis], factor) - coarseIndex(box.min()[axis], factor) + 1) : (box.max()[axis] - box.min()[axis] + 1);
+        longest = std::max(longest, extent);
+    }
+
+    return longest;
+}
+
+openvdb::GridBase::Ptr
+downsampledProxy(const openvdb::GridBase& grid,
+                 int factor)
+{
+    openvdb::GridBase::Ptr out;
+    if (const FloatGrid* f = dynamic_cast<const FloatGrid*>(&grid)) {
+        out = downsampled(*f, factor);
+    } else if (const Vec3Grid* v = dynamic_cast<const Vec3Grid*>(&grid)) {
+        out = downsampled(*v, factor);
+    }
+    if (out) {
+        out->setGridClass(grid.getGridClass());
+        out->setName(grid.getName());
+    }
+
+    return out;
+}
+
+void
+writePrimitiveString(GeoDetailBuilder& builder,
+                     const char* name,
+                     const std::vector<std::pair<GeoOffset, std::string>>& values)
+{
+    GeoAttributeDesc desc;
+    desc.name = name;
+    desc.storage = eGeoStorageString;
+    const GeoAttribute* existing = builder.detail().findAttribute(eGeoAttribClassPrimitive, desc.name);
+    if (!existing || !(existing->desc() == desc)) {
+        builder.addAttribute(eGeoAttribClassPrimitive, desc);
+    }
+    GeoAttribute* attribute = builder.attributeForWriting(eGeoAttribClassPrimitive, desc.name);
+    if (!attribute) {
+        return;
+    }
+    for (const auto& v : values) {
+        attribute->setString(std::size_t(v.first), v.second);
+    }
+}
+
+} // namespace
+
+bool
+pyroBakeAddProxy(GeoDetailBuilder& builder,
+                 int maxResolution)
+{
+    std::vector<GeoOffset> originals;
+    const GeoDetail& detail = builder.detail();
+    int longest = 0;
+    detail.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        if (detail.primitiveType(prim) == eGeoPrimitiveVDB) {
+            originals.push_back(prim);
+            longest = std::max(longest, longestAxis(*geoVDBGrid(detail, prim), 1));
+        }
+    });
+    if (maxResolution < 1 || longest <= maxResolution) {
+        return false;
+    }
+    int factor = (longest + maxResolution - 1) / maxResolution;
+    const auto fits = [&]() {
+        return std::all_of(originals.begin(), originals.end(), [&](GeoOffset prim) {
+            return longestAxis(*geoVDBGrid(detail, prim), factor) <= maxResolution;
+        });
+    };
+    while (!fits()) {
+        ++factor;
+    }
+
+    const GeoAttribute* pathAttribute = detail.findAttribute(eGeoAttribClassPrimitive, kPyroBakePathAttr);
+    const bool readablePath = pathAttribute && (pathAttribute->storage() == eGeoStorageString) && (pathAttribute->tupleSize() == 1) && !pathAttribute->isArray();
+    std::vector<std::string> prefixes;
+    for (const GeoOffset prim : originals) {
+        const std::string base = readablePath ? std::string(pathAttribute->getString(std::size_t(prim))) : std::string();
+        prefixes.push_back(base.empty() || base.back() == '/' ? base : base + "/");
+    }
+    std::vector<std::pair<GeoOffset, std::string>> paths;
+    std::vector<std::pair<GeoOffset, std::string>> purposes;
+    for (std::size_t i = 0; i < originals.size(); ++i) {
+        const GeoOffset prim = originals[i];
+        paths.emplace_back(prim, prefixes[i] + "render");
+        purposes.emplace_back(prim, "render");
+        const openvdb::GridBase::Ptr proxy = downsampledProxy(*geoVDBGrid(detail, prim), factor);
+        if (!proxy) {
+            continue;
+        }
+        const GeoOffset point = detail.vertexPoint(detail.primitiveVertices(prim).start);
+        const GeoOffset created = geoAppendVDB(builder, point, GeoVDBGridBaseConstPtr(proxy), geoVDBName(detail, prim));
+        paths.emplace_back(created, prefixes[i] + "proxy");
+        purposes.emplace_back(created, "proxy");
+    }
+    writePrimitiveString(builder, kPyroBakePathAttr, paths);
+    writePrimitiveString(builder, kPyroBakePurposeAttr, purposes);
+
+    return true;
 }
 
 NATRON_NAMESPACE_EXIT

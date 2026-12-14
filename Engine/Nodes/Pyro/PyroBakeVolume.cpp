@@ -510,15 +510,16 @@ PyroBakeLookKnobs::createMaxVisResolution(KnobHolder* holder,
     const std::vector<KnobIPtr> before = holder->getKnobs_mt_safe();
     KnobBoolPtr limit = geoOpsAddBoolKnob(holder, parent, qLabelOf(kPyroBakeParamEnableMaxVisResolution),
                                           kPyroBakeParamEnableMaxVisResolution,
-                                          QObject::tr("Limits the resolution of the volumes the viewer draws to Max Vis "
-                                                      "Resolution voxels along their longest side. The output volumes keep "
-                                                      "their full resolution."),
+                                          QObject::tr("Also outputs a coarser copy of every volume that is larger than Max Vis Resolution "
+                                                      "voxels along its longest side, tagged with the proxy purpose, and tags the "
+                                                      "full-resolution volumes with the render purpose. The viewer shows the "
+                                                      "proxy-purpose copy; renders use the full-resolution render-purpose volume."),
                                           false);
     limit->setAddNewLine(false);
     _enableMaxVisResolution = limit;
     KnobIntPtr maxVis = geoOpsAddIntKnob(holder, parent, qLabelOf(kPyroBakeParamMaxVisResolution), kPyroBakeParamMaxVisResolution,
-                                         QObject::tr("The most voxels the viewer's preview of a baked volume has along its "
-                                                     "longest side."),
+                                         QObject::tr("The most voxels the proxy-purpose copy of a baked volume has along its "
+                                                     "longest side. The render-purpose volume keeps its full resolution."),
                                          256, 8, 4096, 1024);
     geoOpsEnableWhen(limit, maxVis);
     _maxVisResolution = maxVis;
@@ -1048,6 +1049,17 @@ PyroBakeLookKnobs::readMaterialPath(double time,
     return geoKnobValueAt<std::string>(_materialPath, std::string(), time, view);
 }
 
+int
+PyroBakeLookKnobs::readMaxVisResolution(double time,
+                                        ViewSpec view) const
+{
+    if (!geoKnobValueAt<bool>(_enableMaxVisResolution, false, time, view)) {
+        return 0;
+    }
+
+    return geoKnobValueAt<int>(_maxVisResolution, 0, time, view);
+}
+
 PyroBakeParams
 PyroBakeLookKnobs::readParams(double time,
                               ViewSpec view) const
@@ -1170,6 +1182,7 @@ PyroBakeVolume::renderGeometry(const GeoRenderActionArgs& args,
     const PyroBakeParams params = readParams(args.time, args.view);
     const bool assignMaterial = _look.readAssignMaterial(args.time, args.view);
     const std::string materialPath = assignMaterial ? _look.readMaterialPath(args.time, args.view) : std::string();
+    const int maxVisResolution = _look.readMaxVisResolution(args.time, args.view);
     _look.setLastInput(args.getInputDetail(0));
     const NodePtr node = getNode();
     const GeoVDBAbortFunc stop = [this]() {
@@ -1183,6 +1196,9 @@ PyroBakeVolume::renderGeometry(const GeoRenderActionArgs& args,
                 return eStatusFailed;
             }
             pyroBakeApply(detail, result);
+            if (maxVisResolution > 0) {
+                (void)pyroBakeAddProxy(detail, maxVisResolution);
+            }
             if (!materialPath.empty()) {
                 PyroBakeLookKnobs::stampMaterialPath(detail, materialPath);
             }

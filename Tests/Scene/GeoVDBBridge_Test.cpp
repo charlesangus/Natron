@@ -42,6 +42,7 @@
 
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/Geo/GeoVDB.h"
+#include "Engine/Geo/Pyro/PyroBake.h"
 #include "Engine/Nodes/Geometry/GeoCopyToPoints.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 
@@ -51,6 +52,7 @@
 #include <pxr/usd/sdf/primSpec.h>
 #include <pxr/usd/sdf/relationshipSpec.h>
 #include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usdGeom/imageable.h>
 #include <pxr/usd/usdGeom/pointInstancer.h>
 #include <pxr/usd/usdGeom/xform.h>
 #include <pxr/usd/usdGeom/xformCache.h>
@@ -908,4 +910,94 @@ TEST(GeoVDBBridge, AVolumesBindingSurvivesAUsdToGeoToUsdRoundTrip)
     const SdfLayerRefPtr layer = authored(convert);
     EXPECT_EQ(SdfPath("/mats/fire"), bindingOf(layer, path));
     EXPECT_TRUE(appliesBindingSchema(layer, path));
+}
+
+namespace {
+
+// Two large fields in one detail, run through the Max Vis proxy step.
+GeoDetailConstPtr
+withMaxVisProxy(int maxResolution,
+                bool* added)
+{
+    GeoDetailBuilder b;
+    geoAppendVDB(b, GeoVDBGridBaseConstPtr(makeSphere(10.f)), "density");
+    geoAppendVDB(b, GeoVDBGridBaseConstPtr(makeSphere(10.f)), "temperature");
+    *added = pyroBakeAddProxy(b, maxResolution);
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+
+std::vector<SdfPath>
+volumePaths(const GeoUsdConvert& convert)
+{
+    std::vector<SdfPath> paths;
+    for (std::size_t i = 0; i < convert.partitionCount(); ++i) {
+        if (convert.partitionKind(i) == eGeoUsdPrimVolume) {
+            paths.push_back(convert.partitionPath(i));
+        }
+    }
+
+    return paths;
+}
+
+} // namespace
+
+TEST(GeoVDBBridge, MaxVisProxyBecomesAProxyPurposeVolumeNextToTheRenderOne)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    bool added = false;
+    const GeoDetailConstPtr detail = withMaxVisProxy(32, &added);
+    ASSERT_TRUE(added);
+    const GeoUsdConvert convert(detail, optionsIn(dir));
+    const std::vector<SdfPath> paths = volumePaths(convert);
+    ASSERT_EQ(paths.size(), 2u);
+    const UsdStageRefPtr stage = UsdStage::Open(authored(convert));
+    ASSERT_TRUE(static_cast<bool>(stage));
+
+    int renders = 0;
+    int proxies = 0;
+    for (const SdfPath& path : paths) {
+        const UsdPrim prim = stage->GetPrimAtPath(path);
+        ASSERT_TRUE(static_cast<bool>(UsdVolVolume(prim)));
+        TfToken purpose;
+        UsdGeomImageable(prim).GetPurposeAttr().Get(&purpose);
+        EXPECT_EQ(UsdVolVolume(prim).GetFieldPaths().size(), 2u);
+        renders += (purpose == UsdGeomTokens->render) ? 1 : 0;
+        proxies += (purpose == UsdGeomTokens->proxy) ? 1 : 0;
+    }
+    EXPECT_EQ(renders, 1);
+    EXPECT_EQ(proxies, 1);
+
+    double renderVoxel = 0.;
+    double proxyVoxel = 0.;
+    detail->primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        const GeoVDBGridBaseConstPtr& grid = geoVDBGrid(*detail, prim);
+        const openvdb::Coord dim = grid->evalActiveVoxelBoundingBox().dim();
+        const int longest = std::max(dim.x(), std::max(dim.y(), dim.z()));
+        const std::string_view purpose = detail->findAttribute(eGeoAttribClassPrimitive, "usdpurpose")->getString(std::size_t(prim));
+        if (purpose == "proxy") {
+            proxyVoxel = grid->voxelSize()[0];
+            EXPECT_LE(longest, 32);
+        } else {
+            renderVoxel = grid->voxelSize()[0];
+            EXPECT_GT(longest, 32);
+        }
+    });
+    EXPECT_GT(proxyVoxel, renderVoxel);
+}
+
+TEST(GeoVDBBridge, VolumesWithinMaxVisResolutionStayOneVolumeWithNoPurpose)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    bool added = true;
+    const GeoDetailConstPtr detail = withMaxVisProxy(4096, &added);
+    EXPECT_FALSE(added);
+    const GeoUsdConvert convert(detail, optionsIn(dir));
+    const std::vector<SdfPath> paths = volumePaths(convert);
+    ASSERT_EQ(paths.size(), 1u);
+    const UsdStageRefPtr stage = UsdStage::Open(authored(convert));
+    ASSERT_TRUE(static_cast<bool>(stage));
+    EXPECT_FALSE(UsdGeomImageable(stage->GetPrimAtPath(paths[0])).GetPurposeAttr().HasAuthoredValue());
 }

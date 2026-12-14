@@ -249,6 +249,21 @@ bool pyroBake(const GeoDetail& input,
 void pyroBakeApply(GeoDetailBuilder& builder,
                    const GeoVDBConvertResult& result);
 
+// The primitive attributes the proxy step writes: the volume prim path and its USD purpose.
+inline constexpr const char* kPyroBakePathAttr = "path";
+inline constexpr const char* kPyroBakePurposeAttr = "usdpurpose";
+
+/**
+ * @brief When the largest axis of any VDB primitive's active bounding box in @p builder exceeds
+ * @p maxResolution voxels, appends a box-filtered copy of every float and vector VDB primitive,
+ * all coarsened by one integer factor so no copy's largest axis passes @p maxResolution, and
+ * tags the originals with purpose render and path "<path>/render" and the copies with purpose
+ * proxy and path "<path>/proxy" (the primitive's own path attribute, or none). Returns false and
+ * writes nothing when every volume already fits.
+ **/
+bool pyroBakeAddProxy(GeoDetailBuilder& builder,
+                      int maxResolution);
+
 /**
  * @brief The smallest and largest value of the float VDB named @p name in @p detail, the
  * background included. False when there is no such float VDB.

@@ -2870,6 +2870,7 @@ PyroSolver::exportOutput(const GeoDetailConstPtr& solved,
                          int frame,
                          const GeoVDBConvertResult* look,
                          const std::string& materialPath,
+                         int maxVisResolution,
                          std::string* note) const
 {
     note->clear();
@@ -2910,6 +2911,9 @@ PyroSolver::exportOutput(const GeoDetailConstPtr& solved,
     }
     if (look) {
         pyroBakeApply(builder, *look);
+    }
+    if (maxVisResolution > 0) {
+        (void)pyroBakeAddProxy(builder, maxVisResolution);
     }
     if (!materialPath.empty()) {
         PyroBakeLookKnobs::stampMaterialPath(builder, materialPath);
@@ -2967,7 +2971,7 @@ PyroSolver::outputFrame(const GeoDetailConstPtr& solved,
         }
     }
     std::string exportNote;
-    *outputDetail = exportOutput(solved, frame, baking ? &look : nullptr, materialPath, &exportNote);
+    *outputDetail = exportOutput(solved, frame, baking ? &look : nullptr, materialPath, _look.readMaxVisResolution(time, view), &exportNote);
     if (!*outputDetail) {
         *outputDetail = std::make_shared<const GeoDetail>();
     }

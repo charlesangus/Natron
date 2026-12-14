@@ -124,6 +124,10 @@ public:
     std::string readMaterialPath(double time,
                                  ViewSpec view) const;
 
+    /** @brief Max Vis Resolution while Enable Max Vis Resolution is on, 0 otherwise. */
+    int readMaxVisResolution(double time,
+                             ViewSpec view) const;
+
     /** @brief Handles a change of Initialize or a Compute Range button; false for any other knob. */
     bool knobChanged(KnobI* k,
                      ValueChangedReasonEnum reason,

@@ -591,11 +591,13 @@ private:
 
     // The exported fields of the solved state @p solved, with @p look's grids put over them when
     // given, and an info message naming the fields it lacks. A non-empty @p materialPath is
-    // written onto every VDB primitive of the output.
+    // written onto every VDB primitive of the output. A @p maxVisResolution above 0 adds the
+    // proxy-purpose copies of the volumes larger than it.
     GeoDetailConstPtr exportOutput(const GeoDetailConstPtr& solved,
                                    int frame,
                                    const GeoVDBConvertResult* look,
                                    const std::string& materialPath,
+                                   int maxVisResolution,
                                    std::string* note) const;
 
     // Outputs solved frame @p frame of @p solved, never null: its exported fields with the look

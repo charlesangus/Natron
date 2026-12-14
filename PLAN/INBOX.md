@@ -85,3 +85,8 @@
 ### 2026-12-14T09:10:00Z — change-request
 - refs: M835
 - Flakes in M547 - Pyro Look And Post-Process's gate 49221137005 (release, both passed on ctest's retry): `NatronUtilityRasterPart4` timed out at 300 s once; `WarpChainAbortLatencyTest.RotoReturnsPromptlyAfterAnAbort` failed once (the known Roto abort flake, also in M862's gate 48478350326). M547 touches neither.
+
+### 2026-12-14T11:40:00Z — change-request
+- refs: M835
+- Flake in M547 - Pyro Look And Post-Process's gate 49229751942 (release): `USDRenderMoonRayDeepTest` failed once and passed on ctest's retry. M547 does not touch MoonRay deep rendering.
+

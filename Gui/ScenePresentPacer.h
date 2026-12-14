@@ -30,8 +30,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -283,6 +286,240 @@ public:
 private:
     std::vector<double> _samples;
     std::size_t _next = 0;
+};
+
+/**
+ * @brief Hands a view's composed frames from the thread composing them to the thread presenting
+ * them, both drawing in contexts of one share group: the composing thread draws each frame into one
+ * target, and the presenting thread copies it to the window and swaps.
+ *
+ * A frame is handed over with a fence after its last draw, which the presenting thread waits on
+ * before copying it; the copy is followed by a fence of its own, which the composing thread waits
+ * on before drawing into the target again. Between taking a frame and publishing that fence the
+ * target is being read with no fence yet to wait on, so beginCompose() refuses a compose then and
+ * copied() says that one is owed. A frame not taken before the next compose begins is dropped, and
+ * so is one whose size is not the window's, as copying it would stretch or crop it. Nothing is
+ * taken while the window is not presentable (hidden or not exposed).
+ *
+ * Fences are opaque: each is handed back exactly once to the thread that is to release it, through
+ * a return value or drain(). Any thread may call anything; waitTake() blocks.
+ **/
+class ScenePresentHandoff {
+public:
+    using Fence = void*;
+
+    struct Frame {
+        Fence fence = nullptr;
+        unsigned int texture = 0;
+        int width = 0;
+        int height = 0;
+        std::uint64_t serial = 0;
+    };
+
+    struct Begin {
+        bool may = false;
+        // The last copy's fence, to wait on before drawing; null when none is outstanding.
+        Fence copied = nullptr;
+        // The fence of a frame withdrawn untaken, to release.
+        Fence dropped = nullptr;
+    };
+
+    struct Taken {
+        bool stopped = false;
+        bool taken = false;
+        Frame frame;
+        // Fences of frames dropped for their size, to release.
+        std::vector<Fence> dropped;
+    };
+
+    struct Copied {
+        // The fence of the copy before, which the composing thread never waited on, to release.
+        Fence replaced = nullptr;
+        bool composeOwed = false;
+    };
+
+    Begin beginCompose()
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        Begin begin;
+        if (_presenting) {
+            _composeOwed = true;
+
+            return begin;
+        }
+        begin.may = true;
+        begin.copied = _copied;
+        _copied = nullptr;
+        if (_pending) {
+            begin.dropped = _pending->fence;
+            _pending.reset();
+        }
+
+        return begin;
+    }
+
+    void composed(const Frame& frame)
+    {
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            _pending = frame;
+        }
+        _wake.notify_all();
+    }
+
+    void setPresentable(bool presentable)
+    {
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            _presentable = presentable;
+        }
+        _wake.notify_all();
+    }
+
+    void setWindowSize(int width,
+                       int height)
+    {
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            _width = width;
+            _height = height;
+        }
+        _wake.notify_all();
+    }
+
+    bool isPresentable() const
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+
+        return _presentable;
+    }
+
+    Taken take()
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+
+        return takeLocked();
+    }
+
+    // Blocks until a frame is taken or stop() is called.
+    Taken waitTake()
+    {
+        std::unique_lock<std::mutex> lock(_mutex);
+        for (;;) {
+            Taken taken = takeLocked();
+            if (taken.taken || taken.stopped || !taken.dropped.empty()) {
+                return taken;
+            }
+            _wake.wait(lock);
+        }
+    }
+
+    Copied copied(Fence copyFence)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        Copied result;
+        result.replaced = _copied;
+        _copied = copyFence;
+        _presenting = false;
+        result.composeOwed = _composeOwed;
+        _composeOwed = false;
+
+        return result;
+    }
+
+    // The frame taken last has been swapped to the window.
+    void swapped(std::uint64_t serial)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _swappedSerial = serial;
+    }
+
+    std::uint64_t swappedSerial() const
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+
+        return _swappedSerial;
+    }
+
+    bool presenting() const
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+
+        return _presenting;
+    }
+
+    void stop()
+    {
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            _stopped = true;
+        }
+        _wake.notify_all();
+    }
+
+    // Undoes stop(), for a presenting thread started again.
+    void restart()
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _stopped = false;
+    }
+
+    // Every fence still held, once neither thread will touch the handoff again.
+    std::vector<Fence> drain()
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        std::vector<Fence> fences;
+        if (_pending && _pending->fence) {
+            fences.push_back(_pending->fence);
+        }
+        _pending.reset();
+        if (_copied) {
+            fences.push_back(_copied);
+        }
+        _copied = nullptr;
+
+        return fences;
+    }
+
+private:
+    Taken takeLocked()
+    {
+        Taken taken;
+        if (_stopped) {
+            taken.stopped = true;
+
+            return taken;
+        }
+        if (!_pending || !_presentable) {
+            return taken;
+        }
+        if ((_pending->width != _width) || (_pending->height != _height)) {
+            if (_pending->fence) {
+                taken.dropped.push_back(_pending->fence);
+            }
+            _pending.reset();
+            // The resize that changed the window's size asks for a compose at it.
+            return taken;
+        }
+        taken.taken = true;
+        taken.frame = *_pending;
+        _pending.reset();
+        _presenting = true;
+
+        return taken;
+    }
+
+    mutable std::mutex _mutex;
+    std::condition_variable _wake;
+    std::optional<Frame> _pending;
+    Fence _copied = nullptr;
+    bool _presenting = false;
+    bool _composeOwed = false;
+    bool _presentable = false;
+    bool _stopped = false;
+    int _width = 0;
+    int _height = 0;
+    std::uint64_t _swappedSerial = 0;
 };
 
 NATRON_NAMESPACE_EXIT

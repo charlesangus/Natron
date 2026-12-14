@@ -38,12 +38,12 @@
 
 #include "Global/GLIncludes.h" // must come before qopengl.h
 
-#include <QOpenGLWidget>
 #include <QtCore/QPoint>
 #include <QtCore/QRect>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
 #include <QtCore/QVariant>
+#include <QtWidgets/QWidget>
 
 #include <OpenColorIO/OpenColorIO.h>
 
@@ -61,10 +61,13 @@
 
 class QAction;
 class QContextMenuEvent;
+class QImage;
 class QKeyEvent;
 class QMenu;
 class QMouseEvent;
+class QOpenGLContext;
 class QOpenGLContextGroup;
+class QPaintDevice;
 class QPainter;
 class QResizeEvent;
 class QWheelEvent;
@@ -1572,7 +1575,7 @@ private:
 };
 
 /**
- * @brief The viewer tab's view of a scene input: SceneViewportRenderer in a QOpenGLWidget, with
+ * @brief The viewer tab's view of a scene input: SceneViewportRenderer in a widget, with
  * the camera driven from the mouse, prim picking, and a context menu for the draw mode and the
  * camera to look through, and transform handles that drag a node's knobs. Shows an error message
  * in place of the scene when there is one.
@@ -1581,17 +1584,22 @@ private:
  * finds the worker syncing keeps the last frame, and the widget repaints once the sync is done.
  *
  * The engine lives on the widget's render thread, in a context of its own sharing textures with the
- * widget's, drawing into a texture that paints copy to the screen. A QOpenGLWidget's context cannot
- * leave the main thread, and an engine cannot change context. A frame that takes in a stage change
- * renders there with the main thread free, showing the old image or a composing status meanwhile;
- * any other frame is a paint waiting for the render thread to draw. Where Qt or the driver cannot
- * share a context across threads, the engine stays in the widget's context on the main thread.
+ * view's, drawing into a texture that composes copy. An engine cannot change context. A frame that
+ * takes in a stage change renders there with the main thread free, showing the old image or a
+ * composing status meanwhile; any other frame is a compose waiting for the render thread to draw.
+ * Where Qt or the driver cannot share a context across threads, the engine stays in the view's
+ * context on the main thread.
+ *
+ * A compose draws the frame and the overlays into a target of the view's context on the main thread;
+ * a ScenePresentWindow filling the widget copies it to the screen and swaps on a thread of its own,
+ * so that the main thread never waits for the display. update() asks for a compose, at most one per
+ * swap.
  *
  * The stage opens with payloads unloaded. requestLoad() and requestUnload() go through a thread of
  * their own, so that slow file opens hold up neither syncs nor the main thread.
  **/
 class SceneViewport
-    : public QOpenGLWidget {
+    : public QWidget {
     GCC_DIAG_SUGGEST_OVERRIDE_OFF
     Q_OBJECT
     GCC_DIAG_SUGGEST_OVERRIDE_ON
@@ -1600,6 +1608,9 @@ public:
     explicit SceneViewport(QWidget* parent = nullptr);
 
     ~SceneViewport() override;
+
+    // Asks for a compose. Hides QWidget::update(): the widget itself paints only for grabs.
+    void update();
 
     /**
      * @brief Shows payload once the worker has synced it; a newer call before that replaces it.
@@ -2287,9 +2298,6 @@ Q_SIGNALS:
     void scopedDrawProgress(const QString& text, bool running);
 
 protected:
-    void initializeGL() override;
-    void resizeGL(int w, int h) override;
-    void paintGL() override;
     void paintEvent(QPaintEvent* e) override;
     void resizeEvent(QResizeEvent* e) override;
     void mousePressEvent(QMouseEvent* e) override;
@@ -2304,6 +2312,24 @@ protected:
     void contextMenuEvent(QContextMenuEvent* e) override;
 
 private:
+    // The view's context and the present window, made at the first show.
+    void ensureView();
+    void initializeView();
+    void releaseView();
+    QOpenGLContext* context() const;
+    // Makes the view's context current with the compose target bound.
+    bool makeCurrent();
+    void doneCurrent();
+    GLuint defaultFramebufferObject() const;
+    QPaintDevice* composeDevice() const;
+    // A grab composes whatever the pacing; on screen the present window shows the view.
+    void compose(bool forGrab);
+    void paintGL();
+    void paintStaleCueParts();
+    // The last compose, read back, at the view's device pixel ratio; null without one.
+    QImage readComposed();
+    void onFrameSwapped(quint64 serial, qint64 swappedAtNs);
+
     // Walks on with the kind-scoped draw state edit under way; returns its status line.
     QString stepScopedDraw();
 
@@ -2576,7 +2602,7 @@ private:
     // frame running for a view the camera or size has left ends at its next pass.
     void refreshPaintHold();
 
-    // Main thread: starts the frame a paint asked for, once the window has composed that paint.
+    // Main thread: starts the frame a paint asked for, once the compose of that paint is swapped.
     void startOwedFrame();
 
     // Main thread, the widget's new context current: has the render thread make its context, or

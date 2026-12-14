@@ -56,6 +56,7 @@
 
 #include <QActionGroup>
 #include <QApplication>
+#include <QBackingStore>
 #include <QCheckBox>
 #include <QContextMenuEvent>
 #include <QCursor>
@@ -77,6 +78,7 @@
 #include <QMouseEvent>
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
+#include <QOpenGLPaintDevice>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPointer>
@@ -88,6 +90,7 @@
 #include <QThread>
 #include <QTimer>
 #include <QUndoCommand>
+#include <QVBoxLayout>
 #include <QWheelEvent>
 #include <QWidgetAction>
 #include <QtConcurrentRun>
@@ -228,6 +231,7 @@
 #include "Gui/SceneGraphModel.h"
 #include "Gui/SceneGuides.h"
 #include "Gui/ScenePresentPacer.h"
+#include "Gui/ScenePresentWindow.h"
 #include "Gui/SceneStageEditor.h"
 #include "Gui/SceneTransformTarget.h"
 #include "Gui/SceneTransformWidget.h"
@@ -276,9 +280,12 @@ const std::size_t kScopedDrawPollPrims = 64;
 const int kScopedDrawBusyMs = 15;
 // How often the render thread, idle, asks whether the frame it sent the GPU is done.
 const std::chrono::milliseconds kFenceWatchInterval(1);
-// The longest a frame waits after the paint that asked for it for the window's composition, which
-// a window not shown on screen never does.
+// The longest a frame waits after the compose that asked for it for that compose's swap, which a
+// window not shown on screen never does.
 const int kFrameStartFallbackMs = 50;
+// The longest a compose waits for the swap of the one before, which a window the display stopped
+// taking frames for never returns.
+const int kSwapWaitMs = 100;
 // What a frame started after its latch keeps in hand for the main thread's own delays before the
 // vertical blank.
 const double kFrameLatchMarginMs = 3.;
@@ -11818,6 +11825,38 @@ struct GeoHandleResolution {
     QString problem;
 };
 
+// What the view's painters draw on: the compose target, with the view's font and colours.
+class SceneComposeDevice
+    : public QOpenGLPaintDevice {
+public:
+    explicit SceneComposeDevice(const QWidget* widget)
+        : _widget(widget)
+    {
+    }
+
+    void setTarget(GLuint fbo)
+    {
+        _fbo = fbo;
+    }
+
+    void ensureActiveTarget() override
+    {
+        glBindFramebuffer(GL_FRAMEBUFFER, _fbo);
+    }
+
+protected:
+    void initPainter(QPainter* painter) const override
+    {
+        painter->setPen(_widget->palette().color(_widget->foregroundRole()));
+        painter->setBackground(_widget->palette().brush(_widget->backgroundRole()));
+        painter->setFont(_widget->font());
+    }
+
+private:
+    const QWidget* _widget;
+    GLuint _fbo = 0;
+};
+
 /*
  * A part of the stale cue, a sibling over the 3D view rather than part of its paint: the view's
  * paints are held while the render thread works, which is when the cue matters most, and the
@@ -12366,8 +12405,8 @@ struct SceneViewport::Implementation {
         /*
          * Alongside moveLatencies, ms after each move: the first delivery notice the main thread took
          * after it, and of the frame that showed it, when it was asked of the render thread, when its
-         * render came back, when the GPU was found done with it, and when it was drawn. NaN where
-         * not known, as for a frame not rendered on the render thread.
+         * render came back, when the GPU was found done with it, and when the window's swap of it
+         * returned. NaN where not known, as for a frame not rendered on the render thread.
          */
         struct MoveTimes {
             double noticeMs;
@@ -12619,7 +12658,7 @@ struct SceneViewport::Implementation {
             return quint64(std::chrono::duration_cast<std::chrono::nanoseconds>(at.time_since_epoch()).count());
         }
 
-        // The live paint of the frame shown last, kept for paints that show no new frame.
+        // The live paint of the frame composed last, kept for composes that show no new frame.
         SceneViewportRenderer::LiveStamp lastStamp;
 
         /*
@@ -12627,12 +12666,13 @@ struct SceneViewport::Implementation {
          * as shown only by the first frame whose paint began reading the stroke after the input
          * came: a frame bringing a paint laid from earlier input does not show them. Without any
          * such moment, as when no delivery was laid on the device, a frame carrying patches shows
-         * every input before it.
+         * every input before it. A frame counts as shown at shownAt, when the swap that put it on
+         * the window returned.
          */
         void noteFrame(const SceneViewportRenderer::LiveStamp& live,
-                       const FrameTimes* times = nullptr)
+                       const FrameTimes* times,
+                       Clock::time_point shownAt)
         {
-            lastStamp = live;
             const quint64 uploads = live.uploads;
             const quint64 deviceDeliveries = live.deviceDeliveries;
             const quint64 hostDeliveries = live.hostDeliveries;
@@ -12641,13 +12681,13 @@ struct SceneViewport::Implementation {
             const quint64 finalSequence = live.finalSequence;
             const quint64 laidDeliveries = live.laidDeliveries;
             if (penUp && (finalSequence != seenFinalSequence)) {
-                finalFrame = Clock::now();
+                finalFrame = shownAt;
                 shownFinalSequence = finalSequence;
                 haveFinalFrame = true;
             }
             seenFinalSequence = finalSequence;
             if (penUp && (laidDeliveries != seenLaidDeliveries)) {
-                lastLaidFrame = Clock::now();
+                lastLaidFrame = shownAt;
                 haveLaidFrame = true;
             }
             seenLaidDeliveries = laidDeliveries;
@@ -12656,7 +12696,7 @@ struct SceneViewport::Implementation {
             const bool ofStroke = (strokeDeliveries != seenStrokeDeliveries);
             seenStrokeDeliveries = strokeDeliveries;
             if (penUp && (hostTexelsChanged != seenHostTexelsChanged)) {
-                lastChangedHostFrame = Clock::now();
+                lastChangedHostFrame = shownAt;
                 haveChangedHostFrame = true;
             }
             seenHostTexelsChanged = hostTexelsChanged;
@@ -12665,27 +12705,27 @@ struct SceneViewport::Implementation {
             seenDeviceDeliveries = deviceDeliveries;
             seenHostDeliveries = hostDeliveries;
             if (penUp && device) {
-                lastDeviceFrame = Clock::now();
+                lastDeviceFrame = shownAt;
                 haveDeviceFrame = true;
             }
             if (penUp && host) {
-                lastHostFrame = Clock::now();
+                lastHostFrame = shownAt;
                 haveHostFrame = true;
             }
             const quint64 laidFrom = (live.laidFromNs > laidFromAtBegin) ? live.laidFromNs : 0;
             const auto shows = [laidFrom](Clock::time_point inputAt) { return !laidFrom || (nsOf(inputAt) <= laidFrom); };
             if (begun && !haveFirstFrame && carried && ofStroke && shows(penDownAt)) {
-                firstPatchFrame = Clock::now();
+                firstPatchFrame = shownAt;
                 haveFirstFrame = true;
             }
             if (penUp && carried) {
-                lastPatchFrame = Clock::now();
+                lastPatchFrame = shownAt;
                 havePatchFrame = true;
             }
             if (!active || !carried) {
                 return;
             }
-            const Clock::time_point now = Clock::now();
+            const Clock::time_point now = shownAt;
             ++frames;
             if (haveFrame) {
                 push(intervals, intervalNext, std::chrono::duration<double, std::milli>(now - lastFrame).count());
@@ -13914,16 +13954,44 @@ struct SceneViewport::Implementation {
     std::mutex rebuildShareMutex;
     QOpenGLContext* rebuildShare = nullptr;
     U64 rebuildShareGeneration = 0;
-    // Main thread. The widget's updates are off while the render thread has work, so that neither
-    // a paint nor the window's composition it would bring waits on the driver for that work.
+    // Main thread. No compose runs while the render thread has work: making the view's context
+    // current would wait on the driver for that work.
     bool paintsHeld = false;
-    // A resize came while paints were held: QOpenGLWidget's own makes its context current.
-    bool resizeOwed = false;
-    QSize resizeOwedFrom;
-    // A move or resize came while paints were held: the window's image of the widget's area was
-    // painted without the widget, which leaves its frame hidden until that area is painted again.
-    bool composeAreaOwed = false;
-    // A paint asked for a frame, which starts once the window has composed that paint.
+    /*
+     * The view's own context, on viewSurface, made at the first show and kept through docking.
+     * Frames are composed in it into composeFbo, whose colour is composeTexture, and presented
+     * from that texture by presentWindow, inside presentContainer.
+     */
+    std::unique_ptr<QOffscreenSurface> viewSurface;
+    std::unique_ptr<QOpenGLContext> viewContext;
+    bool viewFailed = false;
+    ScenePresentWindow* presentWindow = nullptr;
+    QWidget* presentContainer = nullptr;
+    std::unique_ptr<SceneComposeDevice> composeDevice;
+    GLuint composeFbo = 0;
+    GLuint composeTexture = 0;
+    GLuint composeDepth = 0;
+    int composeWidth = 0;
+    int composeHeight = 0;
+    // A compose asked for, posted once however many update()s come before it runs.
+    bool composePosted = false;
+    // A compose asked for that waits for the window to be presentable, the paints to be let go,
+    // the presenting thread to finish reading the target, or the frame composed last to be swapped.
+    bool composeOwed = false;
+    std::uint64_t composeSerial = 0;
+    std::uint64_t swappedSerial = 0;
+    // One compose per swap, as when the swap paced the main thread; this lets a lost swap go.
+    QTimer* swapWait = nullptr;
+    // What each compose not yet swapped showed of a stroke, noted once its swap returns.
+    struct ComposedNote {
+        SceneViewportRenderer::LiveStamp live;
+        StrokeTiming::FrameTimes times;
+        bool timed = false;
+        std::uint64_t serial = 0;
+    };
+    std::vector<ComposedNote> composedNotes;
+    quint64 shownFinalSequence = 0;
+    // A paint asked for a frame, which starts once the compose of that paint is swapped.
     bool frameStartOwed = false;
     QTimer* frameStartFallback = nullptr;
     /*
@@ -14436,6 +14504,56 @@ struct SceneViewport::Implementation {
         ~ClosedView();
     };
 
+    // Main thread, the view's context current. The compose target at w by h pixels, cleared.
+    void makeComposeTarget(int w,
+                           int h,
+                           qreal dpr)
+    {
+        if (!composeFbo) {
+            glGenFramebuffers(1, &composeFbo);
+            glGenTextures(1, &composeTexture);
+            glGenRenderbuffers(1, &composeDepth);
+        }
+        glBindTexture(GL_TEXTURE_2D, composeTexture);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        // The render targets' depth format, which a blit of depth from them needs.
+        glBindRenderbuffer(GL_RENDERBUFFER, composeDepth);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, w, h);
+        glBindRenderbuffer(GL_RENDERBUFFER, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, composeFbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, composeTexture, 0);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, composeDepth);
+        glDisable(GL_SCISSOR_TEST);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glClearColor(0.f, 0.f, 0.f, 1.f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        composeWidth = w;
+        composeHeight = h;
+        composeDevice->setTarget(composeFbo);
+        composeDevice->setSize(QSize(w, h));
+        composeDevice->setDevicePixelRatio(dpr);
+    }
+
+    // Main thread, the view's context current, the present window shut down.
+    void releaseComposeTarget()
+    {
+        if (composeFbo) {
+            glDeleteFramebuffers(1, &composeFbo);
+            glDeleteTextures(1, &composeTexture);
+            glDeleteRenderbuffers(1, &composeDepth);
+        }
+        composeFbo = 0;
+        composeTexture = 0;
+        composeDepth = 0;
+        composeWidth = 0;
+        composeHeight = 0;
+    }
+
     /**
      * Main thread, the widget's context current, with that context dying or the widget going.
      * A view that stays keeps its render thread, context and engine: the next widget context
@@ -14572,7 +14690,7 @@ SceneViewport::Implementation::ClosedView::~ClosedView()
 }
 
 SceneViewport::SceneViewport(QWidget* parent)
-    : QOpenGLWidget(parent)
+    : QWidget(parent)
     , _imp(new Implementation)
 {
     _imp->openView = this;
@@ -14601,16 +14719,22 @@ SceneViewport::SceneViewport(QWidget* parent)
         setProperty("natronSceneCameraExposure", QVariantList { exposure.authored, exposure.stops, exposure.scale });
     }
     _imp->renderer.setStageEditor(_imp->geoDisplay);
-    // A paint skipped while the worker syncs leaves the framebuffer as it was. Assumed from Qt's
-    // documentation of QOpenGLWidget::UpdateBehavior, which says PartialUpdate keeps the
-    // framebuffer's content between paints; not checked against Qt's source.
-    setUpdateBehavior(QOpenGLWidget::PartialUpdate);
-    // The window composes the widget's frame under its own image of the other widgets, in which
-    // the widget's area is cleared at each of the widget's own paints. A parent painting that area
-    // while paints are held (updates off, so the widget's clear is skipped) would fill it with its
-    // background and hide the last frame; an opaque widget is left out of its parents' backgrounds.
-    // The view always fills its whole area.
+    // The present window covers the whole view, so nothing under it need be painted.
     setAttribute(Qt::WA_OpaquePaintEvent);
+    {
+        QVBoxLayout* layout = new QVBoxLayout(this);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(0);
+    }
+    _imp->swapWait = new QTimer(this);
+    _imp->swapWait->setSingleShot(true);
+    _imp->swapWait->setInterval(kSwapWaitMs);
+    QObject::connect(_imp->swapWait, &QTimer::timeout, this, [this]() {
+        _imp->swappedSerial = _imp->composeSerial;
+        if (_imp->composeOwed) {
+            update();
+        }
+    });
 
     if (SceneDrawTiming* timing = _imp->renderer.drawTiming()) {
         // A trace is read after its frame has been shown, so its record changes once more.
@@ -14877,21 +15001,6 @@ SceneViewport::SceneViewport(QWidget* parent)
     _imp->frameLatchTimer->setSingleShot(true);
     _imp->frameLatchTimer->setTimerType(Qt::PreciseTimer);
     QObject::connect(_imp->frameLatchTimer, &QTimer::timeout, this, [this]() { startOwedFrame(); });
-    // Emitted once the window has composed: a frame started before would hold the driver while the
-    // composition makes the window's context current.
-    QObject::connect(this, &QOpenGLWidget::frameSwapped, this, [this]() {
-        if (_imp->painting && _imp->frameStartOwed && !_imp->backgroundFrameRunning) {
-            const int latch = int(_imp->frameLatch.latchMs(refreshPeriodMs(this), kFrameLatchMarginMs));
-            if (latch > 0) {
-                if (!_imp->frameLatchTimer->isActive()) {
-                    _imp->frameLatchTimer->start(latch);
-                }
-
-                return;
-            }
-        }
-        startOwedFrame();
-    });
     _imp->standInRefillTimer = new QTimer(this);
     _imp->standInRefillTimer->setSingleShot(true);
     _imp->standInRefillTimer->setTimerType(Qt::PreciseTimer);
@@ -15131,7 +15240,7 @@ SceneViewport::~SceneViewport()
     // its pool thread after the viewport is gone, and its watcher, destroyed with the viewport,
     // drops its result.
     _imp->abortPaintJob();
-    GLContextLoss::releaseNow(this);
+    releaseView();
     if (_imp->renderLoop) {
         _imp->presentPacer.clear();
         Implementation* imp = _imp.get();
@@ -16083,25 +16192,10 @@ SceneViewport::refreshPaintHold()
 
     if (hold != _imp->paintsHeld) {
         _imp->paintsHeld = hold;
-        // Whether the window shows the widget's framebuffer as it is, for scripts: held, it shows
-        // the last frame however many paints are asked for.
+        // Whether the window shows the last frame as it is, for scripts: held, it does however
+        // many composes are asked for.
         setProperty("natronScenePaintsHeld", hold);
-        // With its updates off, an update() asks the window for no composition either.
-        setUpdatesEnabled(!hold);
         if (!hold) {
-            if (_imp->resizeOwed) {
-                _imp->resizeOwed = false;
-                QResizeEvent resize(size(), _imp->resizeOwedFrom);
-                QOpenGLWidget::resizeEvent(&resize);
-            }
-            if (_imp->composeAreaOwed) {
-                _imp->composeAreaOwed = false;
-                // The widget's own update() only renders its framebuffer when nothing else in the
-                // window is to be painted, and leaves the window's image of its area as it is.
-                if (QWidget* parent = parentWidget()) {
-                    parent->update(geometry());
-                }
-            }
             update();
         }
     }
@@ -16217,14 +16311,8 @@ SceneViewport::serviceOwedEngineWork()
         _imp->rendererIdOwed.reset();
         publishState();
         _imp->announcedRenderer = _imp->renderer.getActiveRendererId();
-        const QSize before = size();
         Q_EMIT rendererChanged(id);
-        // The render row shown or hidden lays the view out at once, and QOpenGLWidget paints in its
-        // resize: a repaint asked for as well would draw the frame twice, a whole Storm frame on
-        // software GL.
-        if (!isVisible() || (size() == before)) {
-            update();
-        }
+        update();
     }
 }
 
@@ -16481,7 +16569,7 @@ SceneViewport::paintComposingStatus()
     }
     setProperty("natronSceneComposingPaints", QVariant::fromValue<qulonglong>(property("natronSceneComposingPaints").toULongLong() + 1));
     const QString text = tr("Composing scene...");
-    QPainter painter(this);
+    QPainter painter(composeDevice());
     painter.setRenderHint(QPainter::TextAntialiasing);
     QRect box = painter.fontMetrics().boundingRect(text).adjusted(-10, -6, 10, 6);
     box.moveCenter(rect().center());
@@ -16506,6 +16594,8 @@ SceneViewport::setStaleCue(StaleCueStyleEnum style,
     }
     setProperty("natronStaleCueVisible", visible);
     placeStaleCue();
+    // The present window covers the cue's widgets; the compose draws them.
+    update();
 }
 
 bool
@@ -16538,6 +16628,7 @@ SceneViewport::publishOutOfDate()
         const char* const workNames[] = { "", "loading", "budget", "drawStates", "scene", "rendering" };
         setProperty("natronSceneStaleWork", QString::fromUtf8(workNames[work]));
         placeStaleCue();
+        update();
     }
     if (outOfDate == _imp->outOfDatePublished) {
         return;
@@ -17902,7 +17993,6 @@ SceneViewport::onRendererSwitched(const QString& id,
         _imp->composingTimer->stop();
     }
     _imp->announcedRenderer = _imp->renderer.getActiveRendererId();
-    const QSize before = size();
     Q_EMIT rendererChanged(id);
     if (_imp->followSceneOwed || _imp->renderer.hasPendingRendererSwitch()) {
         followSceneRenderer();
@@ -17910,12 +18000,7 @@ SceneViewport::onRendererSwitched(const QString& id,
     startBackgroundFrame();
     serviceDeferredInput();
     publishState();
-    // The render row shown or hidden lays the view out at once, and QOpenGLWidget paints in its
-    // resize: a repaint asked for as well would draw the frame twice, a whole Storm frame on
-    // software GL.
-    if (!isVisible() || (size() == before)) {
-        update();
-    }
+    update();
 }
 
 void
@@ -18638,6 +18723,8 @@ SceneViewport::openPatternSelect()
         field->setPlaceholderText(tr("Pattern, such as 0-9 group1 @P.y>0"));
         field->setToolTip(tr("Selects the components of the pick mode the group pattern matches. Enter selects, Escape closes."));
         field->setClearButtonEnabled(true);
+        // Native, so that it shows above the present window rather than under it.
+        field->setAttribute(Qt::WA_NativeWindow);
         QObject::connect(field, &QLineEdit::returnPressed, this, [this, field]() {
             std::string error;
             if (selectByPattern(field->text().trimmed().toStdString(), &error)) {
@@ -20359,74 +20446,339 @@ SceneViewport::releaseDeviceUpload()
 }
 
 void
-SceneViewport::initializeGL()
+SceneViewport::update()
 {
-    // How many contexts the widget was initialised in: a dock or split that recreates it adds one.
+    _imp->composeOwed = true;
+    if (_imp->composePosted) {
+        return;
+    }
+    _imp->composePosted = true;
+    QMetaObject::invokeMethod(this, [this]() {
+        _imp->composePosted = false;
+        if (_imp->composeOwed) {
+            compose(false);
+        } }, Qt::QueuedConnection);
+}
+
+QOpenGLContext*
+SceneViewport::context() const
+{
+    return _imp->viewContext.get();
+}
+
+bool
+SceneViewport::makeCurrent()
+{
+    if (!_imp->viewContext || !_imp->viewContext->makeCurrent(_imp->viewSurface.get())) {
+        return false;
+    }
+    if (_imp->composeFbo) {
+        glBindFramebuffer(GL_FRAMEBUFFER, _imp->composeFbo);
+    }
+
+    return true;
+}
+
+void
+SceneViewport::doneCurrent()
+{
+    if (_imp->viewContext) {
+        _imp->viewContext->doneCurrent();
+    }
+}
+
+GLuint
+SceneViewport::defaultFramebufferObject() const
+{
+    return _imp->composeFbo;
+}
+
+QPaintDevice*
+SceneViewport::composeDevice() const
+{
+    return _imp->composeDevice.get();
+}
+
+void
+SceneViewport::ensureView()
+{
+    Implementation* imp = _imp.get();
+    if (imp->viewContext || imp->viewFailed) {
+        return;
+    }
+    const QSurfaceFormat format = QSurfaceFormat::defaultFormat();
+    std::unique_ptr<QOffscreenSurface> surface(new QOffscreenSurface(screen()));
+    surface->setFormat(format);
+    surface->create();
+    std::unique_ptr<QOpenGLContext> viewContext(new QOpenGLContext());
+    viewContext->setFormat(format);
+    viewContext->setScreen(screen());
+    if (QOpenGLContext* global = QOpenGLContext::globalShareContext()) {
+        viewContext->setShareContext(global);
+    }
+    if (!surface->isValid() || !viewContext->create() || !viewContext->makeCurrent(surface.get())) {
+        imp->viewFailed = true;
+        qWarning() << "SceneViewport: no GL context could be made for the scene view";
+
+        return;
+    }
+    imp->viewSurface = std::move(surface);
+    imp->viewContext = std::move(viewContext);
+    imp->composeDevice.reset(new SceneComposeDevice(this));
+    ScenePresentWindow* window = new ScenePresentWindow(imp->viewContext.get());
+    imp->presentWindow = window;
+    QWidget* container = QWidget::createWindowContainer(window, this);
+    container->setObjectName(QString::fromUtf8("natronScenePresent"));
+    container->setFocusPolicy(Qt::NoFocus);
+    // The view takes the input: the window is transparent to it, and the container passes it on.
+    container->setAttribute(Qt::WA_TransparentForMouseEvents);
+    imp->presentContainer = container;
+    layout()->addWidget(container);
+    {
+        const qreal dpr = devicePixelRatio();
+        window->setFrameSize(int(width() * dpr), int(height() * dpr));
+    }
+    QObject::connect(window, &ScenePresentWindow::frameSwapped, this, [this](quint64 serial, qint64 swappedAtNs) {
+        onFrameSwapped(serial, swappedAtNs);
+    });
+    QObject::connect(window, &ScenePresentWindow::composeWanted, this, [this]() {
+        // A compose refused, or a window exposed anew, waits for no swap.
+        _imp->swappedSerial = _imp->composeSerial;
+        update();
+    });
+    container->show();
+    // Widgets made over the view before it had its window stay above it.
+    for (QWidget* child : findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly)) {
+        if ((child != container) && child->testAttribute(Qt::WA_NativeWindow)) {
+            child->raise();
+        }
+    }
+    initializeView();
+}
+
+void
+SceneViewport::initializeView()
+{
     setProperty("natronGlInitCount", property("natronGlInitCount").toInt() + 1);
     setProperty("natronGlSwapInterval", context()->format().swapInterval());
-    GLContextLoss::watch(this, [this]() {
-        _imp->releaseGLResources(context());
-    });
+    setProperty("natronScenePresentThreaded", _imp->presentWindow->presentsOnItsThread());
     _imp->glInitialized = true;
-    if (_imp->usesRenderThread && _imp->renderLoop) {
-        // The pane was floated or docked. A widget context of the render context's share group
-        // sees the engine's objects and the frames as they are; another needs both made again.
-        _imp->widgetContextLost = false;
-        if (context()->shareGroup() != _imp->renderShareGroup) {
-            rebuildRenderContext();
-        }
-        update();
-    } else if (_imp->prepareRenderThread(context())) {
-        // Until the render thread reports its context, frames wait and paints show the background.
+    if (_imp->prepareRenderThread(context())) {
+        // Until the render thread reports its context, frames wait and composes show the background.
         rebuildRenderContext();
     }
 }
 
 void
-SceneViewport::resizeGL(int /*w*/,
-                        int /*h*/)
+SceneViewport::releaseView()
 {
-    // Qt gave the widget a new framebuffer, with nothing of the old image in it.
-    _imp->presentedScene = false;
+    Implementation* imp = _imp.get();
+    if (!imp->viewContext) {
+        return;
+    }
+    const bool current = makeCurrent();
+    if (imp->presentWindow) {
+        // Its thread reads the compose target until it stops.
+        imp->presentWindow->shutDown();
+    }
+    if (imp->glInitialized) {
+        imp->releaseGLResources(context());
+        imp->glInitialized = false;
+    }
+    if (current || makeCurrent()) {
+        imp->releaseComposeTarget();
+    }
+    imp->composeDevice.reset();
+    doneCurrent();
+    imp->viewContext.reset();
+    imp->viewSurface.reset();
 }
 
 void
-SceneViewport::paintEvent(QPaintEvent* e)
+SceneViewport::compose(bool forGrab)
 {
-    if (_imp->holdsPaints()) {
-        // QOpenGLWidget's paint makes the widget's context current, which waits on the driver for
-        // as long as the render thread's context, of the same share group, is inside a render. The
-        // widget's framebuffer keeps the last image for the window to compose meanwhile.
+    Implementation* imp = _imp.get();
+    if (!imp->presentWindow || !isVisible()) {
+        return;
+    }
+    if (!forGrab && !imp->presentWindow->isPresentable()) {
+        // The exposure that makes it presentable asks again.
+        imp->composeOwed = true;
+
+        return;
+    }
+    if (imp->holdsPaints()) {
+        imp->composeOwed = true;
         refreshPaintHold();
 
         return;
     }
-    QOpenGLWidget::paintEvent(e);
+    if (!forGrab && (imp->swappedSerial < imp->composeSerial)) {
+        imp->composeOwed = true;
+        if (!imp->swapWait->isActive()) {
+            imp->swapWait->start();
+        }
+
+        return;
+    }
+    const qreal dpr = devicePixelRatio();
+    const int w = int(width() * dpr);
+    const int h = int(height() * dpr);
+    if ((w <= 0) || (h <= 0) || !makeCurrent()) {
+        return;
+    }
+    if (!imp->presentWindow->beginCompose()) {
+        // The window's thread is reading the target; it asks for the compose once done.
+        imp->composeOwed = true;
+
+        return;
+    }
+    imp->composeOwed = false;
+    if ((w != imp->composeWidth) || (h != imp->composeHeight)) {
+        imp->makeComposeTarget(w, h, dpr);
+        // A new target, with nothing of the old image in it.
+        imp->presentedScene = false;
+    }
+    imp->composeDevice->setDevicePixelRatio(dpr);
+    glBindFramebuffer(GL_FRAMEBUFFER, imp->composeFbo);
+    glViewport(0, 0, w, h);
+    ++imp->composeSerial;
+    paintGL();
+    paintStaleCueParts();
+    glBindFramebuffer(GL_FRAMEBUFFER, imp->composeFbo);
+    imp->presentWindow->present(imp->composeTexture, w, h, imp->composeSerial);
+    imp->swapWait->start();
+}
+
+void
+SceneViewport::paintStaleCueParts()
+{
+    std::vector<QWidget*> parts;
+    if (QWidget* corner = _imp->staleCueCorner.data()) {
+        parts.push_back(corner);
+    }
+    for (const QPointer<SceneStaleCueOverlay>& edge : _imp->staleCueEdges) {
+        if (QWidget* part = edge.data()) {
+            parts.push_back(part);
+        }
+    }
+    const qreal dpr = devicePixelRatio();
+    QPainter painter;
+    for (QWidget* part : parts) {
+        if (!part->isVisible() || part->size().isEmpty()) {
+            continue;
+        }
+        // The parts are siblings the present window covers; until the window draws them itself,
+        // each is drawn into the compose as its own paint would draw it.
+        QImage image(part->size() * dpr, QImage::Format_ARGB32_Premultiplied);
+        image.setDevicePixelRatio(dpr);
+        image.fill(Qt::transparent);
+        part->render(&image, QPoint(), QRegion(), QWidget::DrawChildren);
+        if (!painter.isActive() && !painter.begin(composeDevice())) {
+            return;
+        }
+        painter.drawImage(mapFromGlobal(part->mapToGlobal(QPoint(0, 0))), image);
+    }
+}
+
+QImage
+SceneViewport::readComposed()
+{
+    Implementation* imp = _imp.get();
+    compose(true);
+    if (!imp->composeFbo || !makeCurrent()) {
+        return QImage();
+    }
+    QImage image(imp->composeWidth, imp->composeHeight, QImage::Format_RGBA8888);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, imp->composeFbo);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+    glReadPixels(0, 0, imp->composeWidth, imp->composeHeight, GL_RGBA, GL_UNSIGNED_BYTE, image.bits());
+    glBindFramebuffer(GL_FRAMEBUFFER, imp->composeFbo);
+    // Shown opaque: the window's copy sets alpha to one.
+    image = image.mirrored().convertToFormat(QImage::Format_RGB32);
+    image.setDevicePixelRatio(devicePixelRatio());
+
+    return image;
+}
+
+void
+SceneViewport::onFrameSwapped(quint64 serial,
+                              qint64 swappedAtNs)
+{
+    Implementation* imp = _imp.get();
+    using Clock = Implementation::StrokeTiming::Clock;
+    imp->swappedSerial = std::max<std::uint64_t>(imp->swappedSerial, serial);
+    if (imp->swappedSerial >= imp->composeSerial) {
+        imp->swapWait->stop();
+    }
+    const Clock::time_point swappedAt(std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(swappedAtNs)));
+    // A compose dropped before its swap showed nothing; the frame swapped shows all it had and more.
+    std::size_t done = 0;
+    for (const Implementation::ComposedNote& note : imp->composedNotes) {
+        if (note.serial > serial) {
+            break;
+        }
+        ++done;
+        if (note.serial != serial) {
+            continue;
+        }
+        imp->strokeTiming.noteFrame(note.live, note.timed ? &note.times : nullptr, swappedAt);
+        if (note.live.finalSequence && (note.live.finalSequence != imp->shownFinalSequence)) {
+            imp->shownFinalSequence = note.live.finalSequence;
+            LivePaintFeed::instance().noteFinalShown(note.live.finalSequence);
+        }
+    }
+    imp->composedNotes.erase(imp->composedNotes.begin(), imp->composedNotes.begin() + std::ptrdiff_t(done));
+    // A frame started before the swap would hold the driver while the swap waits on the display.
+    if (imp->painting && imp->frameStartOwed && !imp->backgroundFrameRunning) {
+        const int latch = int(imp->frameLatch.latchMs(refreshPeriodMs(this), kFrameLatchMarginMs));
+        if (latch > 0) {
+            if (!imp->frameLatchTimer->isActive()) {
+                imp->frameLatchTimer->start(latch);
+            }
+        } else {
+            startOwedFrame();
+        }
+    } else {
+        startOwedFrame();
+    }
+    if (imp->composeOwed) {
+        update();
+    }
+}
+
+void
+SceneViewport::paintEvent(QPaintEvent* /*e*/)
+{
+    // On screen the present window shows the view; another device is a grab or a render().
+    QPaintDevice* target = redirected(nullptr);
+    QBackingStore* store = backingStore();
+    if (!target || (store && (target == store->paintDevice()))) {
+        // A repaint asked for through QWidget, by Qt or a script, asks for a compose.
+        update();
+
+        return;
+    }
+    const QImage image = readComposed();
+    QPainter painter(this);
+    if (image.isNull()) {
+        painter.fillRect(rect(), Qt::black);
+
+        return;
+    }
+    painter.drawImage(rect(), image);
 }
 
 void
 SceneViewport::resizeEvent(QResizeEvent* e)
 {
-    if (_imp->holdsPaints()) {
-        // QOpenGLWidget's resize makes the widget's context current to make its framebuffer anew,
-        // and paints. The window composes the old framebuffer stretched meanwhile.
-        if (!_imp->resizeOwed) {
-            _imp->resizeOwed = true;
-            _imp->resizeOwedFrom = e->oldSize();
-        }
-        _imp->composeAreaOwed = true;
-        refreshPaintHold();
-
-        return;
+    QWidget::resizeEvent(e);
+    if (_imp->presentWindow) {
+        const qreal dpr = devicePixelRatio();
+        _imp->presentWindow->setFrameSize(int(width() * dpr), int(height() * dpr));
     }
-    if (_imp->resizeOwed) {
-        _imp->resizeOwed = false;
-        QResizeEvent resize(e->size(), _imp->resizeOwedFrom);
-        QOpenGLWidget::resizeEvent(&resize);
-
-        return;
-    }
-    QOpenGLWidget::resizeEvent(e);
+    update();
 }
 
 void
@@ -20452,11 +20804,15 @@ SceneViewport::paintGL()
                 times = Implementation::StrokeTiming::FrameTimes { imp->frontFrame->postedAt, imp->frontFrame->renderedAt, imp->frontFrame->readyAt };
                 frameTimes = &times;
             }
-            const quint64 finalBefore = imp->strokeTiming.lastStamp.finalSequence;
-            imp->strokeTiming.noteFrame(live, frameTimes);
-            if (live.finalSequence && (live.finalSequence != finalBefore)) {
-                LivePaintFeed::instance().noteFinalShown(live.finalSequence);
+            imp->strokeTiming.lastStamp = live;
+            Implementation::ComposedNote note;
+            note.live = live;
+            note.timed = (frameTimes != nullptr);
+            if (frameTimes) {
+                note.times = *frameTimes;
             }
+            note.serial = imp->composeSerial;
+            imp->composedNotes.push_back(note);
         }
     } strokeFrameNote { _imp.get() };
     NodeCreationStageLog::Scope creationStage("sceneViewportPaint");
@@ -20468,7 +20824,7 @@ SceneViewport::paintGL()
     if (_imp->usesRenderThread && ((_imp->renderContextRebuilds > 0) || _imp->engineReleaseRunning)) {
         // A paint outside the hold, as a framebuffer grab: the render thread is making its context or
         // releasing GL objects the overlays and the refinement share, and the next paint after it
-        // shows the scene. The framebuffer keeps the frame it shows meanwhile.
+        // shows the scene. The compose target keeps the frame it shows meanwhile.
         if (_imp->presentedScene) {
             return;
         }
@@ -20523,7 +20879,7 @@ SceneViewport::paintGL()
         imp->renderer.setFill(imp->standInMode != Settings::eSceneStandInModeOff, imp->standInBudgetMs);
         standInShown = !blank && !imp->renderer.isStageHeld() && ((imp->standInMode == Settings::eSceneStandInModeAlways) || imp->standInLatched);
         // The paint never renders: a frame for this camera and size starts on the render thread
-        // once the window has composed this paint, and the poll that finds it finished asks for
+        // once this compose is swapped, and the poll that finds it finished asks for
         // the paint that shows it. Until then the last frame stays up, whatever camera or size it
         // was made for.
         if (!imp->frameStartOwed) {
@@ -20720,8 +21076,8 @@ SceneViewport::paintGL()
     const QString cameraWarning = QString::fromStdString(_imp->renderer.getCameraWarning());
     setProperty("natronSceneCameraWarning", cameraWarning);
     if (_imp->announcedRenderer != _imp->renderer.getActiveRendererId()) {
-        // The render row shown or hidden resizes this widget, which inside its paint frees the
-        // texture Qt then composes the window from.
+        // The render row shown or hidden resizes this widget, which inside its paint would resize
+        // the present window under the frame being composed.
         QTimer::singleShot(0, this, [this]() { publishActiveRenderer(); });
     }
     // Whether the stage's own lights lit this paint, and the guides it drew: path, kind and a
@@ -20741,7 +21097,7 @@ SceneViewport::paintGL()
         setProperty("natronSceneBoxes", drawnBoxes);
     }
 
-    QPainter painter(this);
+    QPainter painter(composeDevice());
     painter.setRenderHint(QPainter::TextAntialiasing);
     {
         // For scripts: the numbers painted, the in-place refreshes of the viewed geometry with the
@@ -20779,7 +21135,7 @@ SceneViewport::paintGL()
     } else if (isComposing() && _imp->composingShowsStatus()) {
         painter.end();
         paintComposingStatus();
-        painter.begin(this);
+        painter.begin(composeDevice());
     } else if (_imp->renderer.hasScene()) {
         QString mode;
         for (const DrawModeEntry& entry : kDrawModes) {
@@ -21705,7 +22061,7 @@ SceneViewport::mousePressEvent(QMouseEvent* e)
     }
     if ((role == Implementation::eDragRoleNone) && !clickSelects && !handleOwed) {
         // A right press with no binding opens the context menu.
-        QOpenGLWidget::mousePressEvent(e);
+        QWidget::mousePressEvent(e);
 
         return;
     }
@@ -21807,7 +22163,7 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
         highlightHandleAt(pos);
         hoverMoved(pos);
         maybePreparePaint();
-        QOpenGLWidget::mouseMoveEvent(e);
+        QWidget::mouseMoveEvent(e);
 
         return;
     }
@@ -22803,7 +23159,7 @@ SceneViewport::leaveEvent(QEvent* e)
     if (_imp->geoDisplay->setPointer(false, 0., 0.) || _imp->paintHostNode.lock() || (_imp->attribPaint && _imp->attribPaint->target())) {
         update();
     }
-    QOpenGLWidget::leaveEvent(e);
+    QWidget::leaveEvent(e);
 }
 
 void
@@ -22852,9 +23208,6 @@ SceneViewport::event(QEvent* e)
     if ((e->type() == QEvent::MouseButtonPress) || (e->type() == QEvent::TabletPress)) {
         _imp->strokeTiming.pressEventAt = Implementation::StrokeTiming::Clock::now();
     }
-    if ((e->type() == QEvent::Move) && _imp->paintsHeld) {
-        _imp->composeAreaOwed = true;
-    }
     if ((e->type() == QEvent::DynamicPropertyChange) && (static_cast<QDynamicPropertyChangeEvent*>(e)->propertyName() == "natronSceneHoldEngineLifecycleMs")) {
         // Set by GUI tests: another thread holds the engine lifecycle section for that long, or
         // lets it go at 0.
@@ -22872,8 +23225,10 @@ SceneViewport::event(QEvent* e)
         placeStaleCue();
         break;
     case QEvent::Show:
+        ensureView();
         placeStaleCue();
         publishOutOfDate();
+        update();
         break;
     default:
         break;
@@ -22981,7 +23336,7 @@ SceneViewport::event(QEvent* e)
         }
     }
 
-    return QOpenGLWidget::event(e);
+    return QWidget::event(e);
 }
 
 void
@@ -23293,7 +23648,7 @@ SceneViewport::focusOutEvent(QFocusEvent* e)
     }
     _imp->spaceHeld = false;
     setSnapHeld(false);
-    QOpenGLWidget::focusOutEvent(e);
+    QWidget::focusOutEvent(e);
 }
 
 void

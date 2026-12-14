@@ -30,6 +30,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -343,4 +344,179 @@ TEST(SceneFrameLatchTest, IgnoresInvalidSamples)
     latch.note(5.);
     latch.clear();
     EXPECT_TRUE(latch.empty());
+}
+
+namespace {
+// Fences are the addresses of ints, as for the pacer.
+class ScenePresentHandoffTest : public ::testing::Test {
+protected:
+    using Handoff = ScenePresentHandoff;
+
+    Handoff::Fence fence(int i)
+    {
+        return &_fences[i];
+    }
+
+    Handoff::Frame frame(int i,
+                         int width = 64,
+                         int height = 32)
+    {
+        Handoff::Frame f;
+        f.fence = fence(i);
+        f.texture = 7;
+        f.width = width;
+        f.height = height;
+        f.serial = std::uint64_t(i);
+
+        return f;
+    }
+
+    // A compose that draws frame i, as the composing thread does it.
+    void compose(Handoff& handoff,
+                 int i,
+                 int width = 64,
+                 int height = 32)
+    {
+        const Handoff::Begin begin = handoff.beginCompose();
+        ASSERT_TRUE(begin.may);
+        handoff.composed(frame(i, width, height));
+    }
+
+    int _fences[8] = {};
+};
+} // namespace
+
+TEST_F(ScenePresentHandoffTest, AFrameIsTakenThenCopiedThenSwappedInOrder)
+{
+    Handoff handoff;
+    handoff.setWindowSize(64, 32);
+    handoff.setPresentable(true);
+    compose(handoff, 1);
+    Handoff::Taken taken = handoff.take();
+    ASSERT_TRUE(taken.taken);
+    EXPECT_EQ(fence(1), taken.frame.fence);
+    EXPECT_EQ(1u, taken.frame.serial);
+    EXPECT_TRUE(handoff.presenting());
+    EXPECT_FALSE(handoff.take().taken);
+    const Handoff::Copied copied = handoff.copied(fence(2));
+    EXPECT_EQ(nullptr, copied.replaced);
+    EXPECT_FALSE(copied.composeOwed);
+    EXPECT_FALSE(handoff.presenting());
+    EXPECT_EQ(0u, handoff.swappedSerial());
+    handoff.swapped(taken.frame.serial);
+    EXPECT_EQ(1u, handoff.swappedSerial());
+    // The next compose waits on the copy before drawing over the target it read.
+    const Handoff::Begin begin = handoff.beginCompose();
+    EXPECT_TRUE(begin.may);
+    EXPECT_EQ(fence(2), begin.copied);
+    EXPECT_EQ(nullptr, begin.dropped);
+}
+
+TEST_F(ScenePresentHandoffTest, AComposeIsRefusedWhileTheTargetIsReadAndOwedAfter)
+{
+    Handoff handoff;
+    handoff.setWindowSize(64, 32);
+    handoff.setPresentable(true);
+    compose(handoff, 1);
+    ASSERT_TRUE(handoff.take().taken);
+    EXPECT_FALSE(handoff.beginCompose().may);
+    const Handoff::Copied copied = handoff.copied(fence(2));
+    EXPECT_TRUE(copied.composeOwed);
+    EXPECT_TRUE(handoff.beginCompose().may);
+}
+
+TEST_F(ScenePresentHandoffTest, NothingIsTakenWhileNotPresentable)
+{
+    Handoff handoff;
+    handoff.setWindowSize(64, 32);
+    compose(handoff, 1);
+    EXPECT_FALSE(handoff.take().taken);
+    handoff.setPresentable(true);
+    handoff.setPresentable(false);
+    EXPECT_FALSE(handoff.take().taken);
+    EXPECT_FALSE(handoff.presenting());
+    handoff.setPresentable(true);
+    const Handoff::Taken taken = handoff.take();
+    ASSERT_TRUE(taken.taken);
+    EXPECT_EQ(fence(1), taken.frame.fence);
+}
+
+TEST_F(ScenePresentHandoffTest, AFrameNotTakenIsDroppedByTheNextCompose)
+{
+    Handoff handoff;
+    handoff.setWindowSize(64, 32);
+    compose(handoff, 1);
+    const Handoff::Begin begin = handoff.beginCompose();
+    ASSERT_TRUE(begin.may);
+    EXPECT_EQ(fence(1), begin.dropped);
+    handoff.composed(frame(2));
+    handoff.setPresentable(true);
+    const Handoff::Taken taken = handoff.take();
+    ASSERT_TRUE(taken.taken);
+    EXPECT_EQ(fence(2), taken.frame.fence);
+}
+
+TEST_F(ScenePresentHandoffTest, AFrameOfAnotherSizeThanTheWindowIsDropped)
+{
+    Handoff handoff;
+    handoff.setWindowSize(64, 32);
+    handoff.setPresentable(true);
+    compose(handoff, 1);
+    handoff.setWindowSize(80, 40);
+    Handoff::Taken taken = handoff.take();
+    EXPECT_FALSE(taken.taken);
+    ASSERT_EQ(1u, taken.dropped.size());
+    EXPECT_EQ(fence(1), taken.dropped[0]);
+    EXPECT_FALSE(handoff.presenting());
+    compose(handoff, 2, 80, 40);
+    taken = handoff.take();
+    ASSERT_TRUE(taken.taken);
+    EXPECT_EQ(80, taken.frame.width);
+    EXPECT_EQ(40, taken.frame.height);
+}
+
+TEST_F(ScenePresentHandoffTest, ACopyNeverWaitedOnIsHandedBackWhenReplaced)
+{
+    Handoff handoff;
+    handoff.setWindowSize(64, 32);
+    handoff.setPresentable(true);
+    compose(handoff, 1);
+    ASSERT_TRUE(handoff.take().taken);
+    EXPECT_EQ(nullptr, handoff.copied(fence(2)).replaced);
+    // A frame composed before the copy was published needs no wait on it.
+    handoff.composed(frame(3));
+    ASSERT_TRUE(handoff.take().taken);
+    EXPECT_EQ(fence(2), handoff.copied(fence(4)).replaced);
+    const std::vector<Handoff::Fence> left = handoff.drain();
+    ASSERT_EQ(1u, left.size());
+    EXPECT_EQ(fence(4), left[0]);
+    EXPECT_TRUE(handoff.drain().empty());
+}
+
+TEST_F(ScenePresentHandoffTest, WaitTakeWakesForAFrameAndForStop)
+{
+    Handoff handoff;
+    handoff.setWindowSize(64, 32);
+    Handoff::Taken taken;
+    std::thread presenter([&handoff, &taken]() { taken = handoff.waitTake(); });
+    compose(handoff, 1);
+    handoff.setPresentable(true);
+    presenter.join();
+    EXPECT_TRUE(taken.taken);
+    EXPECT_FALSE(taken.stopped);
+    EXPECT_EQ(fence(1), taken.frame.fence);
+    handoff.copied(nullptr);
+
+    Handoff::Taken stopped;
+    std::thread idle([&handoff, &stopped]() { stopped = handoff.waitTake(); });
+    handoff.stop();
+    idle.join();
+    EXPECT_TRUE(stopped.stopped);
+    EXPECT_FALSE(stopped.taken);
+    compose(handoff, 2);
+    EXPECT_TRUE(handoff.take().stopped);
+    handoff.restart();
+    const Handoff::Taken again = handoff.take();
+    ASSERT_TRUE(again.taken);
+    EXPECT_EQ(fence(2), again.frame.fence);
 }

@@ -1832,6 +1832,8 @@ ViewerTab::createSceneViewport()
     _imp->sceneToolBar->setViewport(_imp->sceneViewport);
     _imp->sceneDisplayBar->setViewport(_imp->sceneViewport);
     _imp->groupList = new GeoGroupList(_imp->sceneViewport);
+    // Native, so that it shows above the scene view's present window rather than under it.
+    _imp->groupList->setAttribute(Qt::WA_NativeWindow);
     _imp->groupList->setHighlightColours(_imp->bars.groupColours);
     _imp->groupList->setHighlightCallback([this]() {
         _imp->bars.groupColours = _imp->groupList->highlightColours();

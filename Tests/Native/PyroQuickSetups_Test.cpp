@@ -51,10 +51,12 @@
 #include "Engine/Nodes/Pyro/PyroSolver.h"
 #include "Engine/Nodes/Pyro/PyroSourceNode.h"
 #include "Engine/Nodes/Pyro/VolumeRasterizeAttributes.h"
+#include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDLight.h"
 #include "Engine/Nodes/Scene/USDMerge.h"
 #include "Engine/Nodes/Scene/USDRender.h"
+#include "Engine/Nodes/Scene/USDVolumeMaterial.h"
 #include "Engine/Project.h"
 
 NATRON_NAMESPACE_USING
@@ -159,6 +161,9 @@ protected:
             break;
         case ePyroQuickSetupNone:
         case ePyroQuickSetupCount:
+        case ePyroQuickSetupCreateMaterial:
+        case ePyroQuickSetupBreakMaterialReferences:
+        case ePyroQuickSetupEnd:
             break;
         }
 
@@ -242,6 +247,9 @@ protected:
         }
         case ePyroQuickSetupNone:
         case ePyroQuickSetupCount:
+        case ePyroQuickSetupCreateMaterial:
+        case ePyroQuickSetupBreakMaterialReferences:
+        case ePyroQuickSetupEnd:
             break;
         }
     }
@@ -374,6 +382,292 @@ INSTANTIATE_TEST_CASE_P(AllSetups,
                                           ePyroQuickSetupCreateRenderStage,
                                           ePyroQuickSetupSharpenVolume,
                                           ePyroQuickSetupCacheSimulation));
+
+const char* const kFirePath = "/materials/fire";
+
+class PyroBakeQuickSetupsTest
+    : public PyroQuickSetupsTest,
+      public ::testing::WithParamInterface<PyroQuickSetupEnum> {
+protected:
+    NodePtr makeBake(const NodePtr& source)
+    {
+        const NodePtr bake = createNode(QString::fromUtf8(PLUGINID_NATRON_PYROBAKEVOLUME));
+        if (bake && source) {
+            connectNodes(source, bake, 0, true);
+        }
+
+        return bake;
+    }
+
+    static std::string stringOf(const NodePtr& node,
+                                const char* name)
+    {
+        const KnobStringPtr knob = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(name));
+
+        return knob ? knob->getValue() : std::string("<missing>");
+    }
+
+    static void setString(const NodePtr& node,
+                          const char* name,
+                          const std::string& value)
+    {
+        const KnobStringPtr knob = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(name));
+        if (knob) {
+            ignore_result(knob->setValue(value));
+        }
+    }
+
+    static PluginCounts expectedBakeCounts(PyroQuickSetupEnum setup)
+    {
+        PluginCounts counts;
+
+        switch (setup) {
+        case ePyroQuickSetupCreateMaterial:
+            counts[PLUGINID_NATRON_USDVOLUMEMATERIAL] = 1;
+            counts[PLUGINID_NATRON_GEOTOUSD] = 1;
+            break;
+        case ePyroQuickSetupCreateLights:
+            counts[PLUGINID_NATRON_USDLIGHT] = 2;
+            counts[PLUGINID_NATRON_USDMERGE] = 1;
+            break;
+        case ePyroQuickSetupCreateLightsCameras:
+            counts[PLUGINID_NATRON_USDLIGHT] = 2;
+            counts[PLUGINID_NATRON_USDCAMERA] = 1;
+            counts[PLUGINID_NATRON_USDMERGE] = 1;
+            break;
+        case ePyroQuickSetupCreateRenderStage:
+            counts[PLUGINID_NATRON_GEOTOUSD] = 1;
+            counts[PLUGINID_NATRON_USDLIGHT] = 2;
+            counts[PLUGINID_NATRON_USDCAMERA] = 1;
+            counts[PLUGINID_NATRON_USDMERGE] = 1;
+            counts[PLUGINID_NATRON_USDRENDER] = 1;
+            break;
+        case ePyroQuickSetupSharpenVolume:
+            counts[PLUGINID_NATRON_PYROPOSTPROCESS] = 1;
+            break;
+        case ePyroQuickSetupCacheSimulation:
+            counts[PLUGINID_NATRON_GEOFILECACHE] = 1;
+            break;
+        default:
+            break;
+        }
+
+        return counts;
+    }
+
+    static void expectBakeConnections(PyroQuickSetupEnum setup,
+                                      const NodePtr& solver,
+                                      const NodePtr& bake,
+                                      const NodesList& created)
+    {
+        const NodePtr merge = firstOf(created, PLUGINID_NATRON_USDMERGE);
+        const NodePtr toUsd = firstOf(created, PLUGINID_NATRON_GEOTOUSD);
+
+        EXPECT_EQ(solver, bake->getGuiInput(0));
+        switch (setup) {
+        case ePyroQuickSetupCreateMaterial: {
+            const NodePtr material = firstOf(created, PLUGINID_NATRON_USDVOLUMEMATERIAL);
+            ASSERT_TRUE(material != nullptr);
+            ASSERT_TRUE(toUsd != nullptr);
+            EXPECT_EQ(bake, toUsd->getGuiInput(0));
+            EXPECT_EQ(material, toUsd->getGuiInput(1));
+            break;
+        }
+        case ePyroQuickSetupCreateLights:
+        case ePyroQuickSetupCreateLightsCameras:
+            ASSERT_TRUE(merge != nullptr);
+            ASSERT_TRUE(merge->getGuiInput(1) != nullptr);
+            EXPECT_EQ(std::string(PLUGINID_NATRON_USDLIGHT), merge->getGuiInput(0)->getPluginID());
+            EXPECT_EQ(std::string(PLUGINID_NATRON_USDLIGHT), merge->getGuiInput(1)->getPluginID());
+            EXPECT_EQ(setup == ePyroQuickSetupCreateLightsCameras, merge->getGuiInput(2) != nullptr);
+            break;
+        case ePyroQuickSetupCreateRenderStage: {
+            const NodePtr render = firstOf(created, PLUGINID_NATRON_USDRENDER);
+            ASSERT_TRUE(toUsd != nullptr);
+            ASSERT_TRUE(merge != nullptr);
+            ASSERT_TRUE(render != nullptr);
+            EXPECT_EQ(bake, toUsd->getGuiInput(0));
+            EXPECT_EQ(toUsd, merge->getGuiInput(0));
+            EXPECT_EQ(merge, render->getGuiInput(0));
+            break;
+        }
+        case ePyroQuickSetupSharpenVolume:
+            EXPECT_EQ(solver, firstOf(created, PLUGINID_NATRON_PYROPOSTPROCESS)->getGuiInput(0));
+            break;
+        case ePyroQuickSetupCacheSimulation:
+            EXPECT_EQ(solver, firstOf(created, PLUGINID_NATRON_GEOFILECACHE)->getGuiInput(0));
+            break;
+        default:
+            break;
+        }
+    }
+
+    // The knobs each setup changes, as they read after it (applied) or before it.
+    static void expectBakeKnobs(PyroQuickSetupEnum setup,
+                                const NodePtr& solver,
+                                const NodePtr& bake,
+                                const NodesList& created,
+                                bool applied)
+    {
+        switch (setup) {
+        case ePyroQuickSetupCreateMaterial: {
+            const NodePtr material = firstOf(created, PLUGINID_NATRON_USDVOLUMEMATERIAL);
+            ASSERT_TRUE(material != nullptr);
+            const std::string path = stringOf(material, kSceneParamPrimPath);
+            EXPECT_FALSE(path.empty());
+            EXPECT_EQ(applied ? path : std::string(), stringOf(bake, kPyroBakeParamMaterialPath));
+            EXPECT_EQ(applied, boolOf(bake, kPyroBakeParamAssignMaterial));
+            break;
+        }
+        case ePyroQuickSetupBreakMaterialReferences:
+            EXPECT_EQ(applied ? std::string() : std::string(kFirePath), stringOf(bake, kPyroBakeParamMaterialPath));
+            break;
+        case ePyroQuickSetupSharpenVolume: {
+            const KnobDoublePtr sharpening = std::dynamic_pointer_cast<KnobDouble>(solver->getKnobByName(kPyroSolverParamSharpening));
+            ASSERT_TRUE(sharpening != nullptr);
+            EXPECT_EQ(applied, sharpening->getValue() > 0.);
+            break;
+        }
+        case ePyroQuickSetupCacheSimulation:
+            EXPECT_EQ(applied, boolOf(solver, kPyroSolverParamCacheSimulation));
+            break;
+        default:
+            break;
+        }
+    }
+};
+
+TEST_F(PyroBakeQuickSetupsTest, BakeMenuListsItsSetupsAndTheSolverMenuHasNoMaterialEntries)
+{
+    const std::vector<PyroQuickSetupInfo>& infos = pyroBakeQuickSetupInfos();
+    const PyroQuickSetupEnum expected[] = { ePyroQuickSetupNone, ePyroQuickSetupCreateMaterial, ePyroQuickSetupBreakMaterialReferences,
+                                            ePyroQuickSetupCreateLights, ePyroQuickSetupCreateLightsCameras, ePyroQuickSetupCreateRenderStage,
+                                            ePyroQuickSetupSharpenVolume, ePyroQuickSetupCacheSimulation };
+
+    ASSERT_EQ(sizeof(expected) / sizeof(expected[0]), infos.size());
+    for (std::size_t i = 0; i < infos.size(); ++i) {
+        EXPECT_EQ((int)expected[i], (int)infos[i].setup);
+    }
+    EXPECT_EQ((std::size_t)ePyroQuickSetupCount, pyroQuickSetupInfos().size());
+}
+
+TEST_F(PyroBakeQuickSetupsTest, RefusesTheSetupsThatNeedAnotherAnchor)
+{
+    std::string error;
+    const NodePtr solver = makeSolver();
+    const NodePtr bake = makeBake(solver);
+    ASSERT_TRUE(bake != nullptr);
+
+    EXPECT_TRUE(PyroQuickSetupCommand::create(ePyroQuickSetupCreatePyroLook, bake, getApp()->getProject(), &error) == nullptr);
+    EXPECT_FALSE(error.empty());
+    error.clear();
+    EXPECT_TRUE(PyroQuickSetupCommand::create(ePyroQuickSetupCreateMaterial, solver, getApp()->getProject(), &error) == nullptr);
+    EXPECT_FALSE(error.empty());
+    error.clear();
+    EXPECT_TRUE(PyroQuickSetupCommand::create(ePyroQuickSetupBreakMaterialReferences, NodePtr(), getApp()->getProject(), &error) == nullptr);
+    EXPECT_FALSE(error.empty());
+}
+
+TEST_P(PyroBakeQuickSetupsTest, CreatesItsNodesAndOneUndoRestoresThem)
+{
+    const PyroQuickSetupEnum setup = GetParam();
+    const NodePtr solver = makeSolver();
+    const NodePtr bake = makeBake(solver);
+    ASSERT_TRUE(solver != nullptr);
+    ASSERT_TRUE(bake != nullptr);
+    if (setup == ePyroQuickSetupBreakMaterialReferences) {
+        setString(bake, kPyroBakeParamMaterialPath, kFirePath);
+    }
+
+    std::string error;
+    const std::shared_ptr<PyroQuickSetupCommand> command = PyroQuickSetupCommand::create(setup, bake, getApp()->getProject(), &error);
+    ASSERT_TRUE(command != nullptr);
+    EXPECT_TRUE(command->getCreatedNodes().empty());
+
+    command->redo();
+    const NodesList created = command->getCreatedNodes();
+    EXPECT_EQ(solver, command->getSolver());
+    EXPECT_TRUE(countsOf(created) == expectedBakeCounts(setup));
+    expectBakeConnections(setup, solver, bake, created);
+    expectBakeKnobs(setup, solver, bake, created, true);
+    for (NodesList::const_iterator it = created.begin(); it != created.end(); ++it) {
+        EXPECT_TRUE((*it)->isActivated());
+    }
+
+    command->undo();
+    for (NodesList::const_iterator it = created.begin(); it != created.end(); ++it) {
+        EXPECT_FALSE((*it)->isActivated());
+    }
+    EXPECT_EQ(solver, bake->getGuiInput(0));
+    expectBakeKnobs(setup, solver, bake, created, false);
+
+    command->redo();
+    for (NodesList::const_iterator it = created.begin(); it != created.end(); ++it) {
+        EXPECT_TRUE((*it)->isActivated());
+    }
+    expectBakeConnections(setup, solver, bake, created);
+    expectBakeKnobs(setup, solver, bake, created, true);
+}
+
+INSTANTIATE_TEST_CASE_P(AllBakeSetups,
+                        PyroBakeQuickSetupsTest,
+                        ::testing::Values(ePyroQuickSetupCreateMaterial,
+                                          ePyroQuickSetupBreakMaterialReferences,
+                                          ePyroQuickSetupCreateLights,
+                                          ePyroQuickSetupCreateLightsCameras,
+                                          ePyroQuickSetupCreateRenderStage,
+                                          ePyroQuickSetupSharpenVolume,
+                                          ePyroQuickSetupCacheSimulation));
+
+TEST_F(PyroBakeQuickSetupsTest, WithNoSolverUpstreamSharpenAndCacheFollowTheBakeNode)
+{
+    const NodePtr bake = makeBake(NodePtr());
+    ASSERT_TRUE(bake != nullptr);
+
+    std::string error;
+    const std::shared_ptr<PyroQuickSetupCommand> sharpen = PyroQuickSetupCommand::create(ePyroQuickSetupSharpenVolume, bake, getApp()->getProject(), &error);
+    ASSERT_TRUE(sharpen != nullptr);
+    sharpen->redo();
+    EXPECT_TRUE(sharpen->getSolver() == nullptr);
+    ASSERT_EQ((std::size_t)1, sharpen->getCreatedNodes().size());
+    EXPECT_EQ(bake, sharpen->getCreatedNodes().front()->getGuiInput(0));
+
+    const std::shared_ptr<PyroQuickSetupCommand> cache = PyroQuickSetupCommand::create(ePyroQuickSetupCacheSimulation, bake, getApp()->getProject(), &error);
+    ASSERT_TRUE(cache != nullptr);
+    cache->redo();
+    ASSERT_EQ((std::size_t)1, cache->getCreatedNodes().size());
+    EXPECT_EQ(bake, cache->getCreatedNodes().front()->getGuiInput(0));
+    EXPECT_EQ(std::string(PLUGINID_NATRON_GEOFILECACHE), cache->getCreatedNodes().front()->getPluginID());
+}
+
+TEST_F(PyroBakeQuickSetupsTest, CreateMaterialFeedsTheGeoToUsdThatAlreadyFollowsAndMergesWithItsScene)
+{
+    const NodePtr bake = makeBake(makeSolver());
+    const NodePtr toUsd = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOTOUSD));
+    const NodePtr light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+    ASSERT_TRUE(bake != nullptr);
+    ASSERT_TRUE(toUsd != nullptr);
+    ASSERT_TRUE(light != nullptr);
+    connectNodes(bake, toUsd, 0, true);
+    connectNodes(light, toUsd, 1, true);
+
+    std::string error;
+    const std::shared_ptr<PyroQuickSetupCommand> command = PyroQuickSetupCommand::create(ePyroQuickSetupCreateMaterial, bake, getApp()->getProject(), &error);
+    ASSERT_TRUE(command != nullptr);
+    command->redo();
+    const NodesList created = command->getCreatedNodes();
+    const NodePtr material = firstOf(created, PLUGINID_NATRON_USDVOLUMEMATERIAL);
+    const NodePtr merge = firstOf(created, PLUGINID_NATRON_USDMERGE);
+    ASSERT_TRUE(material != nullptr);
+    ASSERT_TRUE(merge != nullptr);
+    EXPECT_TRUE(firstOf(created, PLUGINID_NATRON_GEOTOUSD) == nullptr);
+    EXPECT_EQ(merge, toUsd->getGuiInput(1));
+    EXPECT_EQ(light, merge->getGuiInput(0));
+    EXPECT_EQ(material, merge->getGuiInput(1));
+
+    command->undo();
+    EXPECT_EQ(light, toUsd->getGuiInput(1));
+}
 
 TEST_F(PyroQuickSetupsTest, FireSetupSourcesFlameAndTemperatureAndUndoRestoresTheList)
 {

@@ -47,10 +47,12 @@
 #include "Engine/Nodes/Pyro/PyroSolver.h"
 #include "Engine/Nodes/Pyro/PyroSourceNode.h"
 #include "Engine/Nodes/Pyro/VolumeRasterizeAttributes.h"
+#include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDLight.h"
 #include "Engine/Nodes/Scene/USDMerge.h"
 #include "Engine/Nodes/Scene/USDRender.h"
+#include "Engine/Nodes/Scene/USDVolumeMaterial.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -159,6 +161,66 @@ buildInfos()
     return infos;
 }
 
+const std::vector<PyroQuickSetupInfo>&
+buildBakeInfos()
+{
+    const std::vector<PyroQuickSetupInfo>& solverInfos = buildInfos();
+    static const std::vector<PyroQuickSetupInfo> infos = {
+        solverInfos[ePyroQuickSetupNone],
+        { ePyroQuickSetupCreateMaterial, "createMaterial", QT_TRANSLATE_NOOP("PyroBakeVolume", "Create Material"),
+          QT_TRANSLATE_NOOP("PyroBakeVolume", "Adds a USD Volume Material, feeds it to the GeoToUSD node after this one (adding one when there is none) and sets Assign Material and Material Path to bind it.") },
+        { ePyroQuickSetupBreakMaterialReferences, "breakMaterialReferences", QT_TRANSLATE_NOOP("PyroBakeVolume", "Break Material References"),
+          QT_TRANSLATE_NOOP("PyroBakeVolume", "Clears Material Path, so that no material is bound to the volumes. The material nodes stay.") },
+        solverInfos[ePyroQuickSetupCreateLights],
+        solverInfos[ePyroQuickSetupCreateLightsCameras],
+        solverInfos[ePyroQuickSetupCreateRenderStage],
+        solverInfos[ePyroQuickSetupSharpenVolume],
+        solverInfos[ePyroQuickSetupCacheSimulation],
+    };
+
+    return infos;
+}
+
+const PyroQuickSetupInfo*
+infoOf(PyroQuickSetupEnum setup)
+{
+    const std::vector<PyroQuickSetupInfo>& solverInfos = buildInfos();
+    if ((setup > ePyroQuickSetupNone) && (setup < ePyroQuickSetupCount)) {
+        return &solverInfos[(std::size_t)setup];
+    }
+    const std::vector<PyroQuickSetupInfo>& bakeInfos = buildBakeInfos();
+    for (std::size_t i = 0; i < bakeInfos.size(); ++i) {
+        if (bakeInfos[i].setup == setup) {
+            return &bakeInfos[i];
+        }
+    }
+
+    return nullptr;
+}
+
+bool
+isBakeOnly(PyroQuickSetupEnum setup)
+{
+    return (setup == ePyroQuickSetupCreateMaterial) || (setup == ePyroQuickSetupBreakMaterialReferences);
+}
+
+bool
+isBakeSetup(PyroQuickSetupEnum setup)
+{
+    switch (setup) {
+    case ePyroQuickSetupCreateMaterial:
+    case ePyroQuickSetupBreakMaterialReferences:
+    case ePyroQuickSetupCreateLights:
+    case ePyroQuickSetupCreateLightsCameras:
+    case ePyroQuickSetupCreateRenderStage:
+    case ePyroQuickSetupSharpenVolume:
+    case ePyroQuickSetupCacheSimulation:
+        return true;
+    default:
+        return false;
+    }
+}
+
 std::shared_ptr<PyroSolver>
 solverOf(const NodePtr& node)
 {
@@ -173,9 +235,16 @@ pyroQuickSetupInfos()
     return buildInfos();
 }
 
+const std::vector<PyroQuickSetupInfo>&
+pyroBakeQuickSetupInfos()
+{
+    return buildBakeInfos();
+}
+
 struct PyroQuickSetupCommand::Implementation {
     PyroQuickSetupEnum setup = ePyroQuickSetupNone;
     NodePtr solver;
+    NodePtr bake;
     NodeCollectionPtr group;
     bool created = false;
     bool done = false;
@@ -332,11 +401,12 @@ struct PyroQuickSetupCommand::Implementation {
     // A node that reads the solver's output as its first input, or null.
     NodePtr outputOfType(const char* pluginId) const
     {
-        const NodesWList& outputs = solver->getGuiOutputs();
+        const NodePtr anchor = bake ? bake : solver;
+        const NodesWList& outputs = anchor->getGuiOutputs();
 
         for (NodesWList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
             const NodePtr output = it->lock();
-            if (output && output->isActivated() && (output->getPluginID() == pluginId) && (output->getGuiInput(0) == solver)) {
+            if (output && output->isActivated() && (output->getPluginID() == pluginId) && (output->getGuiInput(0) == anchor)) {
                 return output;
             }
         }
@@ -414,18 +484,21 @@ struct PyroQuickSetupCommand::Implementation {
 
     NodePtr lookNode()
     {
-        NodePtr bake = outputOfType(PLUGINID_NATRON_PYROBAKEVOLUME);
         if (bake) {
             return bake;
         }
-        bake = make(PLUGINID_NATRON_PYROBAKEVOLUME, 0., kRowStep);
-        if (!bake) {
+        NodePtr look = outputOfType(PLUGINID_NATRON_PYROBAKEVOLUME);
+        if (look) {
+            return look;
+        }
+        look = make(PLUGINID_NATRON_PYROBAKEVOLUME, 0., kRowStep);
+        if (!look) {
             return NodePtr();
         }
-        initChoice(bake, kPyroBakeParamInitialize, solverBool(kPyroSolverParamCreateFlameField) ? "fire" : "smoke");
-        link(bake, 0, solver);
+        initChoice(look, kPyroBakeParamInitialize, solverBool(kPyroSolverParamCreateFlameField) ? "fire" : "smoke");
+        link(look, 0, solver);
 
-        return bake;
+        return look;
     }
 
     // The key and fill lights, and a camera when asked, merged into one scene; null when a node
@@ -463,8 +536,10 @@ struct PyroQuickSetupCommand::Implementation {
         if (!post) {
             return false;
         }
-        link(post, 0, solver);
-        edit<KnobDouble>(solver, kPyroSolverParamSharpening, kSharpeningAmount);
+        link(post, 0, solver ? solver : bake);
+        if (solver) {
+            edit<KnobDouble>(solver, kPyroSolverParamSharpening, kSharpeningAmount);
+        }
 
         return true;
     }
@@ -475,22 +550,26 @@ struct PyroQuickSetupCommand::Implementation {
         if (!file) {
             return false;
         }
-        link(file, 0, solver);
-        edit<KnobBool>(solver, kPyroSolverParamCacheSimulation, true);
+        link(file, 0, solver ? solver : bake);
+        if (solver) {
+            edit<KnobBool>(solver, kPyroSolverParamCacheSimulation, true);
+        }
 
         return true;
     }
 
     bool renderStage()
     {
-        const NodePtr bake = lookNode();
-        const NodePtr toUsd = make(PLUGINID_NATRON_GEOTOUSD, 0., 2. * kRowStep);
-        if (!bake || !toUsd) {
+        // The look sits one row below a solver, so a bake anchor leaves that row out.
+        const double shift = bake ? -kRowStep : 0.;
+        const NodePtr look = lookNode();
+        const NodePtr toUsd = make(PLUGINID_NATRON_GEOTOUSD, 0., 2. * kRowStep + shift);
+        if (!look || !toUsd) {
             return false;
         }
-        link(toUsd, 0, bake);
-        const NodePtr merge = stage(true, toUsd, 3. * kRowStep);
-        const NodePtr render = merge ? make(PLUGINID_NATRON_USDRENDER, kSideStep, 5. * kRowStep) : NodePtr();
+        link(toUsd, 0, look);
+        const NodePtr merge = stage(true, toUsd, 3. * kRowStep + shift);
+        const NodePtr render = merge ? make(PLUGINID_NATRON_USDRENDER, kSideStep, 5. * kRowStep + shift) : NodePtr();
         if (!render) {
             return false;
         }
@@ -499,15 +578,54 @@ struct PyroQuickSetupCommand::Implementation {
         return true;
     }
 
+    bool createMaterial()
+    {
+        const NodePtr material = make(PLUGINID_NATRON_USDVOLUMEMATERIAL, -kSideStep, 2. * kRowStep);
+        if (!material) {
+            return false;
+        }
+        const KnobStringPtr primPath = std::dynamic_pointer_cast<KnobString>(material->getKnobByName(kSceneParamPrimPath));
+        const std::string path = primPath ? primPath->getValue() : std::string();
+        if (path.empty()) {
+            return false;
+        }
+        const NodePtr existing = outputOfType(PLUGINID_NATRON_GEOTOUSD);
+        if (existing) {
+            const NodePtr scene = existing->getGuiInput(1);
+            if (!scene) {
+                link(existing, 1, material);
+            } else {
+                const NodePtr merge = make(PLUGINID_NATRON_USDMERGE, -kSideStep, 3. * kRowStep);
+                if (!merge) {
+                    return false;
+                }
+                link(merge, 0, scene);
+                link(merge, 1, material);
+                link(existing, 1, merge);
+            }
+        } else {
+            const NodePtr toUsd = make(PLUGINID_NATRON_GEOTOUSD, 0., kRowStep);
+            if (!toUsd) {
+                return false;
+            }
+            link(toUsd, 0, bake);
+            link(toUsd, 1, material);
+        }
+        edit<KnobBool>(bake, kPyroBakeParamAssignMaterial, true);
+        edit<KnobString>(bake, kPyroBakeParamMaterialPath, path);
+
+        return true;
+    }
+
     bool build()
     {
-        if (!solver) {
+        if (!solver && !bake) {
             solver = make(PLUGINID_NATRON_PYROSOLVER, 0., 0.);
             if (!solver) {
                 return false;
             }
         }
-        solver->getPosition(&x, &y);
+        (bake ? bake : solver)->getPosition(&x, &y);
         const std::vector<PyroQuickSource> density = { { kPyroDensityField, kPyroDensityField, (int)PyroSourceOperation::eMaximum, (int)PyroSourceRank::eScalar } };
         const std::vector<PyroQuickSource> fire = {
             { kPyroFlameField, kPyroFlameField, (int)PyroSourceOperation::eMaximum, (int)PyroSourceRank::eScalar },
@@ -587,8 +705,15 @@ struct PyroQuickSetupCommand::Implementation {
             return postProcess();
         case ePyroQuickSetupCacheSimulation:
             return cache();
+        case ePyroQuickSetupCreateMaterial:
+            return createMaterial();
+        case ePyroQuickSetupBreakMaterialReferences:
+            edit<KnobString>(bake, kPyroBakeParamMaterialPath, std::string());
+
+            return true;
         case ePyroQuickSetupNone:
         case ePyroQuickSetupCount:
+        case ePyroQuickSetupEnd:
             break;
         }
 
@@ -642,11 +767,18 @@ PyroQuickSetupCommand::PyroQuickSetupCommand(PyroQuickSetupEnum setup,
     , _imp(new Implementation)
 {
     _imp->setup = setup;
-    _imp->solver = solver;
+    if (solver && (solver->getPluginID() == PLUGINID_NATRON_PYROBAKEVOLUME)) {
+        _imp->bake = solver;
+        const NodePtr upstream = solver->getGuiInput(0);
+        if (upstream && (upstream->getPluginID() == PLUGINID_NATRON_PYROSOLVER)) {
+            _imp->solver = upstream;
+        }
+    } else {
+        _imp->solver = solver;
+    }
     _imp->group = (solver && solver->getGroup()) ? solver->getGroup() : group;
-    const std::vector<PyroQuickSetupInfo>& infos = pyroQuickSetupInfos();
-    if ((setup > ePyroQuickSetupNone) && ((std::size_t)setup < infos.size())) {
-        setText(std::string("Quick Setup ") + infos[(std::size_t)setup].label);
+    if (const PyroQuickSetupInfo* info = infoOf(setup)) {
+        setText(std::string("Quick Setup ") + info->label);
     }
 }
 
@@ -656,16 +788,31 @@ PyroQuickSetupCommand::create(PyroQuickSetupEnum setup,
                               const NodeCollectionPtr& group,
                               std::string* error)
 {
-    if ((setup <= ePyroQuickSetupNone) || (setup >= ePyroQuickSetupCount)) {
+    if ((setup <= ePyroQuickSetupNone) || (setup >= ePyroQuickSetupEnd) || (setup == ePyroQuickSetupCount)) {
         if (error) {
             *error = "Unknown quick setup.";
         }
 
         return std::shared_ptr<PyroQuickSetupCommand>();
     }
-    if (solver && (solver->getPluginID() != PLUGINID_NATRON_PYROSOLVER)) {
+    const bool bakeAnchor = solver && (solver->getPluginID() == PLUGINID_NATRON_PYROBAKEVOLUME);
+    if (solver && !bakeAnchor && (solver->getPluginID() != PLUGINID_NATRON_PYROSOLVER)) {
         if (error) {
-            *error = "The selected node is not a PyroSolver.";
+            *error = "The selected node is not a PyroSolver or a PyroBakeVolume.";
+        }
+
+        return std::shared_ptr<PyroQuickSetupCommand>();
+    }
+    if (bakeAnchor && !isBakeSetup(setup)) {
+        if (error) {
+            *error = "This quick setup needs a PyroSolver.";
+        }
+
+        return std::shared_ptr<PyroQuickSetupCommand>();
+    }
+    if (isBakeOnly(setup) && !bakeAnchor) {
+        if (error) {
+            *error = "This quick setup needs a PyroBakeVolume.";
         }
 
         return std::shared_ptr<PyroQuickSetupCommand>();

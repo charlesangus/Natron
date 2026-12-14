@@ -52,7 +52,12 @@ enum PyroQuickSetupEnum {
     ePyroQuickSetupCreateRenderStage,
     ePyroQuickSetupSharpenVolume,
     ePyroQuickSetupCacheSimulation,
-    ePyroQuickSetupCount
+    // The end of the PyroSolver menu, whose entries are the values below it; the entries after
+    // this one exist only on the PyroBakeVolume menu.
+    ePyroQuickSetupCount,
+    ePyroQuickSetupCreateMaterial,
+    ePyroQuickSetupBreakMaterialReferences,
+    ePyroQuickSetupEnd
 };
 
 struct PyroQuickSetupInfo {
@@ -64,6 +69,12 @@ struct PyroQuickSetupInfo {
 
 /** @brief The setups, in the order of the Quick Setups menu; the first is None. */
 const std::vector<PyroQuickSetupInfo>& pyroQuickSetupInfos() WARN_UNUSED_RETURN;
+
+/**
+ * @brief The setups, in the order of the PyroBakeVolume Quick Setup menu; the first is None. An
+ * entry's index is not its setup value: read PyroQuickSetupInfo::setup.
+ **/
+const std::vector<PyroQuickSetupInfo>& pyroBakeQuickSetupInfos() WARN_UNUSED_RETURN;
 
 /** @brief One entry of a PyroSolver's Source Volumes list. */
 struct PyroQuickSource {
@@ -82,17 +93,24 @@ struct PyroQuickSource {
  * @brief Builds the nodes of one Quick Setup around a PyroSolver and sets the solver's knobs the
  * setup needs, as one undoable step.
  *
- * Nothing changes until the first redo(). Created nodes sit beside the solver; undo() takes them
- * out of the graph, restores the solver's inputs and knob values, and redo() puts them back.
- * Without a solver the setup creates one in @p group first. Main thread only.
+ * Nothing changes until the first redo(). Created nodes sit beside the anchor; undo() takes them
+ * out of the graph, restores the inputs and knob values it changed, and redo() puts them back.
+ * Without an anchor the setup creates a solver in @p group first.
+ *
+ * The anchor is a PyroSolver, or a PyroBakeVolume for the setups of the bake menu. Anchored on a
+ * bake node, Create Render Stage uses that node as the look rather than adding another, and
+ * Sharpen Volume and Cache Simulation act on the PyroSolver feeding its input, or when none does,
+ * add their node after the bake node. Main thread only.
  **/
 class PyroQuickSetupCommand
     : public UndoCommand {
 public:
     /**
-     * @brief The command for @p setup, or null with @p error set when the setup is unknown, or
-     * when there is neither a solver nor a group to create one in.
-     * @param solver the PyroSolver node to build around, or null to create one in @p group.
+     * @brief The command for @p setup, or null with @p error set when the setup is unknown, when
+     * the anchor is the wrong kind of node for it, or when there is neither a solver nor a group
+     * to create one in.
+     * @param solver the PyroSolver or PyroBakeVolume node to build around, or null to create a
+     * PyroSolver in @p group (not possible for the setups only the bake menu has).
      **/
     static std::shared_ptr<PyroQuickSetupCommand> create(PyroQuickSetupEnum setup,
                                                          const NodePtr& solver,
@@ -105,7 +123,7 @@ public:
 
     virtual void undo() OVERRIDE FINAL;
 
-    /** @brief The solver the setup builds around: the given one, or the one it created. */
+    /** @brief The solver the setup builds around: the given one, the one it created, or the one feeding the given bake node; null when there is none. */
     NodePtr getSolver() const WARN_UNUSED_RETURN;
 
     /** @brief The nodes the setup created, solver included when it made one; empty before the first redo(). */

@@ -44,6 +44,7 @@
 #include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 #include "Engine/Nodes/Geometry/GeoNodeKnobUtils.h"
 #include "Engine/Nodes/Image/CurveSnapshot.h"
+#include "Engine/Nodes/Pyro/PyroQuickSetups.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -1152,6 +1153,19 @@ void
 PyroBakeVolume::initializeKnobs()
 {
     const KnobPagePtr general = createKnob<KnobPage>(tr("General").toStdString());
+    std::vector<ChoiceOption> setups;
+    const std::vector<PyroQuickSetupInfo>& setupInfos = pyroBakeQuickSetupInfos();
+    for (std::size_t i = 0; i < setupInfos.size(); ++i) {
+        setups.push_back(ChoiceOption(setupInfos[i].id, tr(setupInfos[i].label).toStdString(), tr(setupInfos[i].description).toStdString()));
+    }
+    const KnobChoicePtr quickSetup = geoAddChoiceKnob(this, general, tr("Quick Setup").toStdString(), kPyroBakeParamQuickSetup,
+                                                      tr("Builds the nodes and sets the parameters for a common step around this node, as one "
+                                                         "undoable step. The menu returns to None.")
+                                                          .toStdString(),
+                                                      setups, 0);
+    quickSetup->setHashExempt(true);
+    quickSetup->setIsPersistent(false);
+    _quickSetup = quickSetup;
     _look.createInitialize(this, general);
     _look.createAssignMaterial(this, general);
     _look.createMaxVisResolution(this, general);
@@ -1169,7 +1183,37 @@ PyroBakeVolume::knobChanged(KnobI* k,
                             double /*time*/,
                             bool /*originatedFromMainThread*/)
 {
+    const KnobChoicePtr quickSetup = _quickSetup.lock();
+    if (quickSetup && (k == quickSetup.get())) {
+        runQuickSetup(quickSetup, reason);
+
+        return true;
+    }
+
     return _look.knobChanged(k, reason, getNode());
+}
+
+void
+PyroBakeVolume::runQuickSetup(const KnobChoicePtr& menu,
+                              ValueChangedReasonEnum reason)
+{
+    const int index = menu->getValue();
+    const NodePtr node = getNode();
+    const std::vector<PyroQuickSetupInfo>& infos = pyroBakeQuickSetupInfos();
+
+    if ((index <= 0) || ((std::size_t)index >= infos.size()) || !node || node->isRestoringKnobs() || (reason == eValueChangedReasonTimeChanged) || (reason == eValueChangedReasonSlaveRefresh)) {
+        return;
+    }
+    const PyroQuickSetupEnum setup = infos[(std::size_t)index].setup;
+    ignore_result(menu->setValue(0));
+    std::string error;
+    const std::shared_ptr<PyroQuickSetupCommand> command = PyroQuickSetupCommand::create(setup, node, node->getGroup(), &error);
+    if (!command) {
+        setPersistentMessage(eMessageTypeError, error);
+
+        return;
+    }
+    node->pushUndoCommand(command);
 }
 
 PyroBakeParams

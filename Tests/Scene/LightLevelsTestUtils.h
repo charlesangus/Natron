@@ -44,6 +44,7 @@
 #include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/usd/stage.h>
 
+#include "CyclesTestUtils.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/ScenePayload.h"
@@ -149,46 +150,55 @@ private:
 };
 
 // A grey diffuse card at z = 0 facing +Z, far wider than the frame of a camera at z = 10 looking
-// down -Z, lit by light alone. The surface has no specular (an IOR of 1 for Cycles, which takes
+// down -Z, lit by light alone; a stage of metersPerUnit other than 1 scales the card, the clipping
+// range and the camera distance by 1 / metersPerUnit, so the same metres are in view. The surface has no specular (an IOR of 1 for Cycles, which takes
 // no specular colour), so each pixel is albedo / pi times the irradiance there.
 inline std::string
 litCard(const std::string& light, double metersPerUnit)
 {
-    return std::string("#usda 1.0\n"
-                       "(\n"
-                       "    metersPerUnit = "
-                       + std::to_string(metersPerUnit) + "\n"
-                                                         "    upAxis = \"Y\"\n"
-                                                         ")\n"
-                                                         "def Xform \"World\" {\n"
-                                                         "    def Camera \"Cam\" {\n"
-                                                         "        float focalLength = 50\n"
-                                                         "        float horizontalAperture = 20.955\n"
-                                                         "        float verticalAperture = 20.955\n"
-                                                         "        float2 clippingRange = (0.1, 1000)\n"
-                                                         "        double3 xformOp:translate = (0, 0, 10)\n"
-                                                         "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
-                                                         "    }\n"
-                                                         "    def Mesh \"Card\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
-                                                         "        uniform token subdivisionScheme = \"none\"\n"
-                                                         "        int[] faceVertexCounts = [4]\n"
-                                                         "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
-                                                         "        point3f[] points = [(-50, -50, 0), (50, -50, 0), (50, 50, 0), (-50, 50, 0)]\n"
-                                                         "        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = \"vertex\")\n"
-                                                         "        rel material:binding = </World/Grey>\n"
-                                                         "    }\n"
-                                                         "    def Material \"Grey\" {\n"
-                                                         "        token outputs:surface.connect = </World/Grey/Surface.outputs:surface>\n"
-                                                         "        def Shader \"Surface\" {\n"
-                                                         "            uniform token info:id = \"UsdPreviewSurface\"\n"
-                                                         "            color3f inputs:diffuseColor = (0.8, 0.8, 0.8)\n"
-                                                         "            int inputs:useSpecularWorkflow = 1\n"
-                                                         "            color3f inputs:specularColor = (0, 0, 0)\n"
-                                                         "            float inputs:roughness = 1\n"
-                                                         "            float inputs:ior = 1\n"
-                                                         "            token outputs:surface\n"
-                                                         "        }\n"
-                                                         "    }\n")
+    const double s = 1. / metersPerUnit;
+    const std::string clip = std::to_string(0.1 * s) + ", " + std::to_string(1000. * s);
+    const std::string eye = std::to_string(10. * s);
+    const std::string half = std::to_string(50. * s);
+    const std::string corner[4] = { "(-" + half + ", -" + half + ", 0)", "(" + half + ", -" + half + ", 0)", "(" + half + ", " + half + ", 0)", "(-" + half + ", " + half + ", 0)" };
+
+    return "#usda 1.0\n"
+           "(\n"
+           "    metersPerUnit = "
+        + std::to_string(metersPerUnit) + "\n"
+        + "    upAxis = \"Y\"\n"
+          ")\n"
+          "def Xform \"World\" {\n"
+          "    def Camera \"Cam\" {\n"
+          "        float focalLength = 50\n"
+          "        float horizontalAperture = 20.955\n"
+          "        float verticalAperture = 20.955\n"
+          "        float2 clippingRange = ("
+        + clip + ")\n"
+        + "        double3 xformOp:translate = (0, 0, " + eye + ")\n"
+        + "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+          "    }\n"
+          "    def Mesh \"Card\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+          "        uniform token subdivisionScheme = \"none\"\n"
+          "        int[] faceVertexCounts = [4]\n"
+          "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+          "        point3f[] points = ["
+        + corner[0] + ", " + corner[1] + ", " + corner[2] + ", " + corner[3] + "]\n"
+        + "        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = \"vertex\")\n"
+          "        rel material:binding = </World/Grey>\n"
+          "    }\n"
+          "    def Material \"Grey\" {\n"
+          "        token outputs:surface.connect = </World/Grey/Surface.outputs:surface>\n"
+          "        def Shader \"Surface\" {\n"
+          "            uniform token info:id = \"UsdPreviewSurface\"\n"
+          "            color3f inputs:diffuseColor = (0.8, 0.8, 0.8)\n"
+          "            int inputs:useSpecularWorkflow = 1\n"
+          "            color3f inputs:specularColor = (0, 0, 0)\n"
+          "            float inputs:roughness = 1\n"
+          "            float inputs:ior = 1\n"
+          "            token outputs:surface\n"
+          "        }\n"
+          "    }\n"
         + light + "}\n";
 }
 
@@ -252,6 +262,15 @@ meanLevel(const std::string& renderer,
 }
 
 inline std::map<std::string, PXR_NS::VtValue>
+cyclesSettings(bool matchLightLevels)
+{
+    std::map<std::string, PXR_NS::VtValue> settings = CyclesTestUtils::fixedSampling(64);
+    settings["natron:matchLightLevels"] = PXR_NS::VtValue(matchLightLevels);
+
+    return settings;
+}
+
+inline std::map<std::string, PXR_NS::VtValue>
 moonRaySettings()
 {
     std::map<std::string, PXR_NS::VtValue> settings;
@@ -276,10 +295,13 @@ struct LightCase {
 
 // Each light gives the card an irradiance of 1 at the centre of the frame (pi times its intensity
 // for a dome, whose radiance is that intensity from the whole hemisphere), so the expected level is
-// the albedo over pi (the albedo times the intensity for a dome).
+// the albedo over pi (the albedo times the intensity for a dome). A stage of metersPerUnit other
+// than 1 scales the light's size and distance, like the card's, by 1 / metersPerUnit.
 inline std::vector<LightCase>
 lightCases(const std::string& environment, double metersPerUnit = 1.)
 {
+    const double s = 1. / metersPerUnit;
+
     auto dome = [&environment](const char* intensity) {
         return "    def DomeLight \"Dome\" {\n"
                "        asset inputs:texture:file = @"
@@ -290,40 +312,50 @@ lightCases(const std::string& environment, double metersPerUnit = 1.)
             + "    }\n";
     };
 
-    auto shaped = [](const char* type, const char* name, const char* shape, double intensity, bool normalize) {
-        return "    def " + std::string(type) + " \"" + name + "\" {\n" + shape + "        float inputs:intensity = " + std::to_string(intensity) + "\n" + "        bool inputs:normalize = " + (normalize ? "1" : "0") + "\n"
-                                                                                                                                                                                                                          "        double3 xformOp:translate = (0, 0, 40)\n"
-                                                                                                                                                                                                                          "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
-                                                                                                                                                                                                                          "    }\n";
+    auto shaped = [s](const char* type, const char* name, const std::string& shape, double intensity, bool normalize) {
+        return "    def " + std::string(type) + " \"" + name + "\" {\n" + shape + "        float inputs:intensity = " + std::to_string(intensity) + "\n"
+            + "        bool inputs:normalize = " + (normalize ? "1" : "0") + "\n"
+            + "        double3 xformOp:translate = (0, 0, " + std::to_string(40. * s) + ")\n"
+            + "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+              "    }\n";
+    };
+
+    auto sphereShape = [s](double radius) {
+        return "        float inputs:radius = " + std::to_string(radius * s) + "\n";
     };
 
     // Far enough that the irradiance across the frame stays within 1% of the centre's: radiance
     // I over a sphere of radius r at distance d gives I pi r^2 / d^2.
-    const double sphereIntensity = 40. * 40. / (M_PI * 2. * 2.);
-    const char* const sphereShape = "        float inputs:radius = 2\n";
-    const double sphereArea = 4. * M_PI * 2. * 2.;
+    auto sphereIntensity = [](double radius) {
+        return 40. * 40. / (M_PI * radius * radius);
+    };
+    auto sphereArea = [s](double radius) {
+        return 4. * M_PI * radius * s * radius * s;
+    };
 
     // A square of half side b at distance d gives a point under its centre 4 I t atan(t), with
     // t = (b / d) / sqrt(1 + (b / d)^2).
     const double rectSlope = (2. / 40.) / std::sqrt(1. + (2. / 40.) * (2. / 40.));
     const double rectIntensity = 1. / (4. * rectSlope * std::atan(rectSlope));
-    const char* const rectShape = "        float inputs:width = 4\n"
-                                  "        float inputs:height = 4\n";
-    const double rectArea = 4. * 4.;
+    const std::string rectShape = "        float inputs:width = " + std::to_string(4. * s) + "\n"
+        + "        float inputs:height = " + std::to_string(4. * s) + "\n";
+    const double rectArea = 4. * s * 4. * s;
 
     // A disk of radius r at distance d gives a point under its centre I pi r^2 / (r^2 + d^2).
     const double diskIntensity = (2. * 2. + 40. * 40.) / (M_PI * 2. * 2.);
-    const char* const diskShape = "        float inputs:radius = 2\n";
-    const double diskArea = M_PI * 2. * 2.;
+    const std::string diskShape = sphereShape(2.);
+    const double diskArea = M_PI * 2. * s * 2. * s;
 
-    // A normalized light divides its radiance by pi times its surface area, so scaling the
-    // intensity by that gives the radiance of the unnormalized light above.
-    const std::string sphere = shaped("SphereLight", "Bulb", sphereShape, sphereIntensity, false);
+    // A normalized light divides its radiance by its world-space surface area (UsdLux's sizeFactor,
+    // in stage units), so scaling the intensity by that gives the radiance of the unnormalized
+    // light above.
+    const std::string sphere = shaped("SphereLight", "Bulb", sphereShape(2.), sphereIntensity(2.), false);
     const std::string rect = shaped("RectLight", "Panel", rectShape, rectIntensity, false);
     const std::string disk = shaped("DiskLight", "Disk", diskShape, diskIntensity, false);
-    const std::string normalizedSphere = shaped("SphereLight", "Bulb", sphereShape, sphereIntensity * M_PI * sphereArea, true);
-    const std::string normalizedRect = shaped("RectLight", "Panel", rectShape, rectIntensity * M_PI * rectArea, true);
-    const std::string normalizedDisk = shaped("DiskLight", "Disk", diskShape, diskIntensity * M_PI * diskArea, true);
+    const std::string normalizedSphere = shaped("SphereLight", "Bulb", sphereShape(2.), sphereIntensity(2.) * sphereArea(2.), true);
+    const std::string normalizedBigSphere = shaped("SphereLight", "Bulb", sphereShape(4.), sphereIntensity(4.) * sphereArea(4.), true);
+    const std::string normalizedRect = shaped("RectLight", "Panel", rectShape, rectIntensity * rectArea, true);
+    const std::string normalizedDisk = shaped("DiskLight", "Disk", diskShape, diskIntensity * diskArea, true);
 
     // Normalized, the intensity of a distant light is the irradiance it gives.
     const std::string normalizedDistant = "    def DistantLight \"Sun\" {\n"
@@ -350,6 +382,7 @@ lightCases(const std::string& environment, double metersPerUnit = 1.)
     cases.push_back({ "rect", rect, kAlbedo / M_PI, 1., true, false, metersPerUnit });
     cases.push_back({ "disk", disk, kAlbedo / M_PI, 1., true, false, metersPerUnit });
     cases.push_back({ "normalized sphere", normalizedSphere, kAlbedo / M_PI, 1., true, true, metersPerUnit });
+    cases.push_back({ "normalized sphere of radius 4", normalizedBigSphere, kAlbedo / M_PI, 1., true, true, metersPerUnit });
     cases.push_back({ "normalized rect", normalizedRect, kAlbedo / M_PI, 1., true, true, metersPerUnit });
     cases.push_back({ "normalized disk", normalizedDisk, kAlbedo / M_PI, 1., true, true, metersPerUnit });
     cases.push_back({ "normalized distant", normalizedDistant, kAlbedo / M_PI, 4., false, false, metersPerUnit });

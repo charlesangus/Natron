@@ -61,19 +61,6 @@ NATRON_NAMESPACE_USING
 
 using namespace LightLevelsTestUtils;
 
-namespace {
-const char* const kMatchLightLevels = "natron:matchLightLevels";
-
-std::map<std::string, PXR_NS::VtValue>
-cyclesSettings(bool matchLightLevels)
-{
-    std::map<std::string, PXR_NS::VtValue> settings = CyclesTestUtils::fixedSampling(64);
-    settings[kMatchLightLevels] = PXR_NS::VtValue(matchLightLevels);
-
-    return settings;
-}
-} // anon namespace
-
 // With Match Light Levels on, Cycles lights the card as UsdLux says each light does, and as Storm
 // and MoonRay do.
 TEST(CyclesLightLevels, MatchedLevelsAgreeWithStormAndMoonRay)

@@ -30,12 +30,17 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <span>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -57,6 +62,7 @@
 #include "Engine/ViewIdx.h"
 
 #ifdef NATRON_HAVE_GPU
+#include "Engine/Gpu/GpuBuffer.h"
 #include "Engine/Gpu/GpuDevice.h"
 #include "Engine/Gpu/GpuKernelRegistry.h"
 #include "Engine/Gpu/GpuRaster.h"
@@ -119,11 +125,21 @@ struct RasterParams {
 static_assert(sizeof(RasterParams) == 64);
 #endif
 
+// What prepareOpGpu() hands renderOpGpu(): the colour of the rectangles, as read back from the device.
+struct PreparedColour {
+    float value;
+};
+
 /**
- * @brief A Custom op over 4-component float images. With Draw Rects on, it adds 1 to every channel inside each of
- * kRects, so their overlap gains 2; on the GPU it draws that, the Source with a full-window quad and the rectangles
- * with additive blending, and so records on the graphics queue. With Draw Rects off it copies its Source, on the GPU
- * without drawing.
+ * @brief A Custom op over 4-component float images. With Draw Rects on, it adds Rect Value to every channel inside
+ * each of kRects, so their overlap gains twice that; on the GPU it draws that, the Source with a full-window quad and
+ * the rectangles with additive blending, and so records on the graphics queue. With Draw Rects off it copies its
+ * Source, on the GPU without drawing.
+ *
+ * On the GPU the rectangles' colour is not the knob's: prepareOpGpu() fills a device buffer with Rect Value, reads it
+ * back through a staging buffer and hands the value read to renderOpGpu(). It keeps what it read per value of the knob,
+ * submitting only for a value it has not read yet. With Spin In Prepare on, the prepare instead waits for the frame to
+ * be aborted and fails.
  **/
 class RasterRegionTestEffect
     : public StagedImageEffect {
@@ -135,7 +151,27 @@ public:
 
     explicit RasterRegionTestEffect(NodePtr node)
         : StagedImageEffect(node)
+        , _prepareCalls(0)
+        , _prepareSubmissions(0)
+        , _prepareSpinning(false)
     {
+    }
+
+    int prepareCalls() const
+    {
+        return _prepareCalls.load();
+    }
+
+    // The prepares that submitted device work and read its result back.
+    int prepareSubmissions() const
+    {
+        return _prepareSubmissions.load();
+    }
+
+    // Whether a prepare is waiting for the frame to be aborted.
+    bool prepareSpinning() const
+    {
+        return _prepareSpinning.load();
     }
 
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN
@@ -164,7 +200,35 @@ private:
         drawRects->setDefaultValue(true);
         page->addKnob(drawRects);
         _drawRects = drawRects;
+        KnobDoublePtr rectValue = createKnob<KnobDouble>(std::string("Rect Value"));
+        rectValue->setName("rectValue");
+        rectValue->setAnimationEnabled(false);
+        rectValue->setDefaultValue(1.);
+        page->addKnob(rectValue);
+        _rectValue = rectValue;
+        KnobBoolPtr spinInPrepare = createKnob<KnobBool>(std::string("Spin In Prepare"));
+        spinInPrepare->setName("spinInPrepare");
+        spinInPrepare->setAnimationEnabled(false);
+        spinInPrepare->setDefaultValue(false);
+        page->addKnob(spinInPrepare);
+        _spinInPrepare = spinInPrepare;
         addStageKnobs(page);
+    }
+
+    float rectValue(double time,
+                    ViewIdx view) const
+    {
+        KnobDoublePtr knob = _rectValue.lock();
+
+        return knob ? (float)knob->getValueAtTime(time, 0, view) : 1.f;
+    }
+
+    bool spinsInPrepare(double time,
+                        ViewIdx view) const
+    {
+        KnobBoolPtr knob = _spinInPrepare.lock();
+
+        return knob && knob->getValueAtTime(time, 0, view);
     }
 
     bool drawsRects(double time,
@@ -187,6 +251,7 @@ private:
                                 const StagePlan& /*plan*/) OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         const bool draws = drawsRects(args.time, args.view);
+        const float value = rectValue(args.time, args.view);
         const unsigned int mipmapLevel = args.mappedScale.toMipmapLevel();
         const PixelRect rects[2] = { scaledRect(kRects[0], mipmapLevel), scaledRect(kRects[1], mipmapLevel) };
         for (const std::pair<ImageLayerDesc, ImagePtr>& output : args.outputLayers) {
@@ -215,7 +280,7 @@ private:
                     if (draws) {
                         for (const PixelRect& r : rects) {
                             if ((x >= r.x1) && (x < r.x2) && (y >= r.y1) && (y < r.y2)) {
-                                added += 1.f;
+                                added += value;
                             }
                         }
                     }
@@ -254,6 +319,74 @@ private:
         return drawsRects(query.time, query.view);
     }
 
+    virtual StatusEnum prepareOpGpu(const GpuPrepareArgs& args,
+                                    std::shared_ptr<const void>* prepared) OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        ++_prepareCalls;
+        const double time = args.query.time;
+        const ViewIdx view = args.query.view;
+        if (spinsInPrepare(time, view)) {
+            _prepareSpinning = true;
+            while (!args.aborted()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            _prepareSpinning = false;
+
+            return eStatusFailed;
+        }
+        if (!drawsRects(time, view)) {
+            return eStatusOK;
+        }
+        const float value = rectValue(time, view);
+        {
+            std::lock_guard<std::mutex> lock(_preparedMutex);
+            const std::map<float, std::shared_ptr<const PreparedColour>>::const_iterator found = _prepared.find(value);
+            if (found != _prepared.end()) {
+                *prepared = found->second;
+
+                return eStatusOK;
+            }
+        }
+#ifdef NATRON_HAVE_GPU
+        std::unique_ptr<gpu::GpuRecordContext> recorder = args.newComputeContext ? args.newComputeContext() : std::unique_ptr<gpu::GpuRecordContext>();
+        if (!recorder) {
+            return eStatusFailed;
+        }
+        const VkDeviceSize bytes = 4 * sizeof(float);
+        gpu::GpuBuffer* filled = nullptr;
+        if (!recorder->scratch(bytes, filled).ok() || !filled) {
+            return recorder->ranOutOfMemory() ? eStatusOutOfMemory : eStatusFailed;
+        }
+        std::shared_ptr<gpu::GpuBuffer> staging = std::make_shared<gpu::GpuBuffer>();
+        if (!gpu::GpuBuffer::createStaging(recorder->device(), bytes, gpu::kGpuBufferDefaultUsage, *staging).ok()) {
+            return eStatusFailed;
+        }
+        // A stopped submit leaves the copy running, which must not write a freed buffer.
+        recorder->hold(staging);
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, &value, sizeof(bits));
+        if (!recorder->fillBuffer(*filled, bytes, bits).ok() || !recorder->copyBuffer(*filled, 0, *staging, 0, bytes).ok()) {
+            return eStatusFailed;
+        }
+        if (!recorder->submitAndWait(30'000'000'000ull, args.aborted).ok()) {
+            return eStatusFailed;
+        }
+        ++_prepareSubmissions;
+        PreparedColour colour;
+        std::memcpy(&colour.value, staging->mapped(), sizeof(colour.value));
+        std::shared_ptr<const PreparedColour> read = std::make_shared<const PreparedColour>(colour);
+        {
+            std::lock_guard<std::mutex> lock(_preparedMutex);
+            _prepared[value] = read;
+        }
+        *prepared = read;
+
+        return eStatusOK;
+#else
+        return eStatusFailed;
+#endif
+    }
+
     virtual bool getOpGpuInputLayer(int /*inputNb*/,
                                     const ImageLayerDesc& plane,
                                     double /*time*/,
@@ -285,7 +418,8 @@ private:
 
             return args.context.copyBuffer(*source->buffer, *output.buffer, rows).ok() ? eStatusOK : eStatusFailed;
         }
-        if (!args.context.isRaster()) {
+        const std::shared_ptr<const PreparedColour> colour = std::static_pointer_cast<const PreparedColour>(args.prepared);
+        if (!args.context.isRaster() || !colour) {
             return eStatusFailed;
         }
 
@@ -332,7 +466,7 @@ private:
         }
         params.mode = 1;
         for (int c = 0; c < 4; ++c) {
-            params.colour[c] = 1.f;
+            params.colour[c] = colour->value;
         }
         if (!args.context.draw(gpu::GpuRasterId::region_raster_test, gpu::GpuRasterBlend::Additive, { rectPositions, source->buffer },
                                std::as_bytes(std::span<const RasterParams>(&params, 1)), 12)
@@ -385,6 +519,13 @@ private:
 #endif
 
     KnobBoolWPtr _drawRects;
+    KnobDoubleWPtr _rectValue;
+    KnobBoolWPtr _spinInPrepare;
+    std::atomic<int> _prepareCalls;
+    std::atomic<int> _prepareSubmissions;
+    std::atomic<bool> _prepareSpinning;
+    std::mutex _preparedMutex;
+    std::map<float, std::shared_ptr<const PreparedColour>> _prepared;
 };
 
 } // namespace RasterRegionTest

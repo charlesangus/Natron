@@ -383,6 +383,9 @@ struct Member {
     // into outSlot at the task's level. Only that downscale reads it.
     int fullSlot = -1;
     RectI fullRect;
+
+    // What the member's prepareGpu() returned for this run, handed to each of its renderGpu() calls.
+    std::shared_ptr<const void> prepared;
 };
 
 /**
@@ -504,9 +507,18 @@ private:
                 return failed();
             }
         }
+        const Clock::time_point planEnd = Clock::now();
+        {
+            const utilityProfile::Span prepareTimed("gpu_region_prepare");
+            const EffectInstance::RenderRoIRetCode prepared = prepareMembers();
+            if (prepared != EffectInstance::eRenderRoIRetCodeOk) {
+                return (prepared == EffectInstance::eRenderRoIRetCodeFailed) ? failed() : prepared;
+            }
+        }
         const Clock::time_point begin = Clock::now();
         if (_report) {
-            _report->planMs = msBetween(planBegin, begin);
+            _report->planMs = msBetween(planBegin, planEnd);
+            _report->prepareMs = msBetween(planEnd, begin);
             _report->strips = (int)strips.size();
             _report->stripsInFlight = strips.empty() ? 0 : _inFlight;
             _report->overlapStrips = _overlapped;
@@ -599,6 +611,58 @@ private:
 
         return EffectInstance::eRenderRoIRetCodeOk;
     } // runPlanned
+
+    EffectInstance::RenderRoIRetCode prepareMembers()
+    {
+        for (Member& member : _members) {
+            if (member.identity || !member.effect) {
+                continue;
+            }
+            if (isAborted()) {
+                return EffectInstance::eRenderRoIRetCodeAborted;
+            }
+            GpuPrepareArgs args;
+            args.query = member.query;
+            args.outputRect = renderRectOf(member);
+            args.aborted = stopWhenAborted();
+            args.newComputeContext = [this]() {
+                std::unique_ptr<gpu::GpuRecordContext> recorder;
+                if (!_runtime.newRecordContext(recorder).ok()) {
+                    recorder.reset();
+                }
+
+                return recorder;
+            };
+            std::shared_ptr<const void> prepared;
+            StatusEnum status = eStatusFailed;
+            try {
+                const ContextFrameArgsScope contextScope(member.contextArgs ? member.effect->shared_from_this() : EffectInstancePtr(), member.contextArgs);
+                status = member.effect->prepareGpu(args, &prepared);
+            } catch (const std::exception& e) {
+                fail(member.task, std::string("preparing threw: ") + e.what());
+            } catch (...) {
+                fail(member.task, "preparing threw");
+            }
+            if (status == eStatusOK) {
+                member.prepared = std::move(prepared);
+                continue;
+            }
+            if (_runtime.isLost()) {
+                fail(member.task, "the device was lost while the node prepared its GPU work", FailureKind::DeviceError);
+            } else if (isAborted()) {
+                // A prepare that gives up on the abort reports a failure, which must not cost the frame a CPU fallback.
+                _stoppedByAbort = true;
+            } else if (status == eStatusOutOfMemory) {
+                fail(member.task, "the node ran out of device memory preparing its GPU work", FailureKind::OutOfMemory);
+            } else {
+                fail(member.task, "the node failed to prepare its GPU work");
+            }
+
+            return EffectInstance::eRenderRoIRetCodeFailed;
+        }
+
+        return EffectInstance::eRenderRoIRetCodeOk;
+    }
 
 public:
     enum class FailureKind {
@@ -2415,6 +2479,7 @@ private:
                 args.query = member.query;
                 args.outputRect = renderRectOf(member);
                 args.refinement = refinementOf(member);
+                args.prepared = member.prepared;
                 if (!setInputs(member, &args)) {
                     fail(member.task, "an input is not on the device");
 
@@ -3260,6 +3325,7 @@ private:
             args.query = member.query;
             args.outputRect = rect;
             args.refinement = refinementOf(member);
+            args.prepared = member.prepared;
             if (!setInputs(member, &args)) {
                 fail(member.task, "a strip of its input is not on the device");
 

@@ -55,6 +55,7 @@
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/CacheDeviceTier.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/FrameRenderContext.h"
@@ -95,6 +96,9 @@ const double kTime = 1.;
 const float kTolerance = 1e-6f;
 
 const qint64 kFrameTimeoutMs = 60000;
+
+// How soon a frame aborted while a prepare waits on the abort must end.
+const qint64 kAbortDeadlineMs = 1000;
 
 struct FrameRun {
     AbortableRenderInfoPtr abortInfo;
@@ -499,6 +503,52 @@ protected:
         return collected;
     }
 
+    static RasterRegionTest::RasterRegionTestEffect* testEffectOf(const NodePtr& node)
+    {
+        return node ? dynamic_cast<RasterRegionTest::RasterRegionTestEffect*>(node->getEffectInstance().get()) : nullptr;
+    }
+
+    // Without both tiers cleared, a render of the same graph reads the last one's output instead of running a region,
+    // and the CPU reference reads the GPU's.
+    static void clearCaches()
+    {
+        appPTR->clearAllCaches();
+        const CacheDeviceTierPtr tier = appPTR->getDeviceCacheTier();
+        if (tier) {
+            tier->clear();
+        }
+    }
+
+    // Renders checker into raster as one region on the GPU, which must run there on the graphics queue, and copies
+    // the region's report into *report.
+    void renderChainOnGpu(const NodePtr& checker,
+                          const NodePtr& raster,
+                          FrameRun* run,
+                          RenderScheduler::RegionReport* report)
+    {
+        clearCaches();
+        std::string error;
+        ASSERT_TRUE(prepareFrame(raster, run, &error)) << error;
+        placeOnGpu(run, { checker, raster });
+        ASSERT_EQ(1u, run->graph.regions.size());
+        ASSERT_EQ(2u, run->graph.regions[0].members.size());
+
+        const std::shared_ptr<RegionReports> collected = collectRegionReports();
+        ASSERT_TRUE(render(run));
+        {
+            std::lock_guard<std::mutex> lock(collected->mutex);
+            ASSERT_EQ(1u, collected->reports.size());
+            *report = collected->reports[0];
+        }
+        EXPECT_TRUE(report->graphicsQueue);
+        EXPECT_TRUE(report->cpuFallback.empty()) << report->cpuFallback;
+        EXPECT_GE(report->prepareMs, 0.);
+        EXPECT_EQ(0, fallbacksOf(*run));
+        EXPECT_GE(gpuRunsOf(*run, raster), 1);
+        EXPECT_EQ(0, renderRoICallsOf(*run, raster)) << "the raster node rendered on the CPU";
+        clearCaches();
+    }
+
     RenderScheduler* _scheduler;
     RenderScheduler::RegionBody _savedBody;
     std::unique_ptr<GpuContext> _swappedContext;
@@ -630,4 +680,126 @@ TEST_F(GpuRegionRasterTest, DrawingMemberWithoutFloatBlendIsPlacedOnTheCpu)
     EXPECT_EQ(0, gpuRunsOf(run, raster));
     EXPECT_GT(renderRoICallsOf(run, raster), 0);
     expectMatchesCpu(raster, run);
+}
+
+TEST_F(GpuRegionRasterTest, PrepareReadsBackTheRectColourAndCachesItPerValue)
+{
+    if (!gpuOrSkip() || !rasterRegionsOrSkip()) {
+        return;
+    }
+    NodePtr checker, raster;
+    ASSERT_TRUE(makeChain(&checker, &raster));
+    RasterRegionTest::RasterRegionTestEffect* effect = testEffectOf(raster);
+    ASSERT_TRUE(effect != nullptr);
+    KnobDoublePtr rectValue = std::dynamic_pointer_cast<KnobDouble>(raster->getKnobByName("rectValue"));
+    ASSERT_TRUE(rectValue != nullptr);
+    rectValue->setValue(0.5);
+
+    {
+        FrameRun run;
+        RenderScheduler::RegionReport report;
+        ASSERT_NO_FATAL_FAILURE(renderChainOnGpu(checker, raster, &run, &report));
+        EXPECT_EQ(0, report.strips);
+        EXPECT_EQ(1, effect->prepareCalls());
+        EXPECT_EQ(1, effect->prepareSubmissions());
+        expectMatchesCpu(raster, run);
+    }
+    {
+        FrameRun run;
+        RenderScheduler::RegionReport report;
+        ASSERT_NO_FATAL_FAILURE(renderChainOnGpu(checker, raster, &run, &report));
+        EXPECT_EQ(2, effect->prepareCalls());
+        EXPECT_EQ(1, effect->prepareSubmissions()) << "the prepare submitted again for a value it had read";
+        expectMatchesCpu(raster, run);
+    }
+    rectValue->setValue(2.);
+    {
+        FrameRun run;
+        RenderScheduler::RegionReport report;
+        ASSERT_NO_FATAL_FAILURE(renderChainOnGpu(checker, raster, &run, &report));
+        EXPECT_EQ(3, effect->prepareCalls());
+        EXPECT_EQ(2, effect->prepareSubmissions()) << "the prepare did not submit for a new value";
+        expectMatchesCpu(raster, run);
+    }
+}
+
+TEST_F(GpuRegionRasterTest, SerialStripsPrepareOnce)
+{
+    if (!gpuOrSkip() || !rasterRegionsOrSkip()) {
+        return;
+    }
+    NodePtr checker, raster;
+    ASSERT_TRUE(makeChain(&checker, &raster));
+    RasterRegionTest::RasterRegionTestEffect* effect = testEffectOf(raster);
+    ASSERT_TRUE(effect != nullptr);
+    KnobDoublePtr rectValue = std::dynamic_pointer_cast<KnobDouble>(raster->getKnobByName("rectValue"));
+    ASSERT_TRUE(rectValue != nullptr);
+    rectValue->setValue(0.25);
+    const StripEveryRegion stripped;
+
+    FrameRun run;
+    RenderScheduler::RegionReport report;
+    ASSERT_NO_FATAL_FAILURE(renderChainOnGpu(checker, raster, &run, &report));
+    EXPECT_GT(report.strips, 1);
+    EXPECT_GT(gpuRunsOf(run, raster), 0);
+    EXPECT_EQ(1, effect->prepareCalls());
+    EXPECT_EQ(1, effect->prepareSubmissions());
+    expectMatchesCpu(raster, run);
+}
+
+TEST_F(GpuRegionRasterTest, AbortWhilePrepareWaitsEndsTheFrameAborted)
+{
+    if (!gpuOrSkip() || !rasterRegionsOrSkip()) {
+        return;
+    }
+    NodePtr checker, raster;
+    ASSERT_TRUE(makeChain(&checker, &raster));
+    RasterRegionTest::RasterRegionTestEffect* effect = testEffectOf(raster);
+    ASSERT_TRUE(effect != nullptr);
+    KnobBoolPtr spinInPrepare = std::dynamic_pointer_cast<KnobBool>(raster->getKnobByName("spinInPrepare"));
+    ASSERT_TRUE(spinInPrepare != nullptr);
+    spinInPrepare->setValue(true);
+    clearCaches();
+
+    FrameRun run;
+    std::string error;
+    ASSERT_TRUE(prepareFrame(raster, &run, &error)) << error;
+    placeOnGpu(&run, { checker, raster });
+    ASSERT_EQ(1u, run.graph.regions.size());
+    run.future = _scheduler->submit(run.context, std::move(run.graph), RenderScheduler::Priority::Interactive);
+
+    QElapsedTimer timer;
+    timer.start();
+    while (!effect->prepareSpinning() && !run.future->isFinished() && (timer.elapsed() < kFrameTimeoutMs)) {
+        QThread::msleep(1);
+    }
+    const bool spinning = effect->prepareSpinning();
+
+    QElapsedTimer abortClock;
+    abortClock.start();
+    run.abortInfo->setAborted();
+    _scheduler->abort(run.context);
+    while (!run.future->isFinished() && (abortClock.elapsed() < kFrameTimeoutMs)) {
+        QThread::msleep(1);
+    }
+    const qint64 endedMs = abortClock.elapsed();
+    if (!run.future->isFinished()) {
+        // A frame that never ends is leaked rather than waited on, so that it fails the test instead of wedging it.
+        new FrameFuturePtr(run.future);
+        FAIL() << "the frame did not end once aborted";
+    }
+    ASSERT_TRUE(spinning) << "the prepare never ran";
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, run.future->wait());
+    EXPECT_LT(endedMs, kAbortDeadlineMs);
+    EXPECT_FALSE(effect->prepareSpinning());
+    EXPECT_EQ(0, fallbacksOf(run));
+    EXPECT_EQ(0, renderRoICallsOf(run, raster)) << "the aborted region fell back to the CPU";
+    EXPECT_EQ(0, effect->prepareSubmissions());
+
+    spinInPrepare->setValue(false);
+    FrameRun next;
+    RenderScheduler::RegionReport report;
+    ASSERT_NO_FATAL_FAILURE(renderChainOnGpu(checker, raster, &next, &report));
+    EXPECT_EQ(1, effect->prepareSubmissions());
+    expectMatchesCpu(raster, next);
 }

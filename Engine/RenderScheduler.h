@@ -433,6 +433,10 @@ public:
         // Host time before wallMs starts, planning the region and its strips and finding its inputs.
         double planMs = 0.;
 
+        // Host time in the members' prepareGpu() calls, between planning and wallMs, including the device work a
+        // prepare submits and waits for itself.
+        double prepareMs = 0.;
+
         // Host time recording the members: their renderGpu calls and the buffers acquired for their outputs.
         double recordMs = 0.;
 

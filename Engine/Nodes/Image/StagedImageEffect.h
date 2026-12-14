@@ -30,6 +30,7 @@
 
 #include <concepts>
 #include <list>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -221,6 +222,12 @@ public:
      * @brief For a Custom op, opGpuRecordsDraws(). False for every other op.
      **/
     virtual bool gpuRecordsDraws(const GpuQuery& query) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief For a Custom op, prepareOpGpu(). OK with nothing for every other op.
+     **/
+    virtual StatusEnum prepareGpu(const GpuPrepareArgs& args,
+                                  std::shared_ptr<const void>* prepared) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual GpuStageSummary getGpuStageSummary(double time,
                                                ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -540,6 +547,16 @@ protected:
     virtual bool opGpuRecordsDraws(const GpuQuery& /*query*/) const WARN_UNUSED_RETURN
     {
         return false;
+    }
+
+    /**
+     * @brief As NativeEffectBase::prepareGpu(), for a Custom op: what it puts in *prepared reaches every
+     * renderOpGpu() call of the region run as GpuRenderArgs::prepared. OK with nothing by default.
+     **/
+    virtual StatusEnum prepareOpGpu(const GpuPrepareArgs& /*args*/,
+                                    std::shared_ptr<const void>* /*prepared*/) WARN_UNUSED_RETURN
+    {
+        return eStatusOK;
     }
 
     /**

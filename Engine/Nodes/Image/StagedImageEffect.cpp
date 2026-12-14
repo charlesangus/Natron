@@ -386,6 +386,17 @@ StagedImageEffect::gpuRecordsDraws(const GpuQuery& query) const
     return (imagePipelineSpec().op == OpKind::Custom) && opGpuRecordsDraws(query);
 }
 
+StatusEnum
+StagedImageEffect::prepareGpu(const GpuPrepareArgs& args,
+                              std::shared_ptr<const void>* prepared)
+{
+    if (imagePipelineSpec().op != OpKind::Custom) {
+        return eStatusOK;
+    }
+
+    return prepareOpGpu(args, prepared);
+}
+
 GpuStageSummary
 StagedImageEffect::getGpuStageSummary(double time,
                                       ViewIdx view)

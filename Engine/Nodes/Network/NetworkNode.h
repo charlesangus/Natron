@@ -287,6 +287,25 @@ public:
     }
 
     /**
+     * @brief The port attribute describes on this node: its layout's, unless hasVaryingInputs().
+     * Main thread; the result is read by getInputPortDescriptor(), getPortDescriptors() and
+     * checkConnection().
+     **/
+    virtual PortDescriptor describeInputPort(const NetworkAttribute& attribute) const
+    {
+        return attribute.port;
+    }
+
+    /**
+     * @brief Whether describeInputPort() changes with the node's knobs; the node then calls
+     * refreshInputPorts() when it does.
+     **/
+    virtual bool hasVaryingInputs() const
+    {
+        return false;
+    }
+
+    /**
      * @brief For a node with varying outputs created from a pipe held by an input: sets its knobs so
      * that an output feeds input, of a node built for inputTargets, when one can. Main thread.
      **/
@@ -436,6 +455,13 @@ public:
     static std::string connectionCheckReason(ConnectionCheckEnum check);
 
 protected:
+    /**
+     * @brief Republishes the shown inputs' descriptors from describeInputPort() and emits
+     * Node::outputsChanged() so the node's ports are redrawn. Connections that no longer
+     * type-check stay, and checkConnection() reports them. Main thread.
+     **/
+    void refreshInputPorts();
+
     virtual void initializeKnobs() OVERRIDE;
 
     virtual void onKnobsLoaded() OVERRIDE;

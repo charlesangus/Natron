@@ -105,6 +105,17 @@ TEST(KernelPortTypes, refusesWhatDoesNotConvert)
     EXPECT_FALSE(canConnectPorts(kKernel, outputOf("float"), kKernel, portOf("int"), nullptr));
 }
 
+TEST(KernelPortTypes, vectorAndVector4ConvertBothWays)
+{
+    registerKernelPortTypes();
+    EXPECT_TRUE(canConnectPorts(kKernel, outputOf("vector"), kKernel, portOf("vector4"), nullptr));
+    EXPECT_TRUE(canConnectPorts(kKernel, outputOf("vector4"), kKernel, portOf("vector"), nullptr));
+    EXPECT_FALSE(canConnectPorts(kKernel, outputOf("vector"), kKernel, portOf("matrix"), nullptr));
+    EXPECT_FALSE(canConnectPorts(kKernel, outputOf("matrix"), kKernel, portOf("vector"), nullptr));
+    EXPECT_FALSE(canConnectPorts(kKernel, outputOf("vector2"), kKernel, portOf("vector4"), nullptr));
+    EXPECT_FALSE(canConnectPorts(kKernel, outputOf("vector4"), kKernel, portOf("vector2"), nullptr));
+}
+
 TEST(KernelPortTypes, kernelPortDoesNotFeedACyclesPort)
 {
     registerKernelPortTypes();

@@ -668,11 +668,20 @@ NetworkNode::publishSpec(const std::vector<std::string>& ports)
     for (const std::string& port : ports) {
         storage->labels.push_back(port);
         const NetworkAttribute* attribute = findAttribute(port);
-        PortDescriptor descriptor = attribute ? attribute->port : PortDescriptor();
+        PortDescriptor descriptor = attribute ? describeInputPort(*attribute) : PortDescriptor();
         descriptor.shown = true;
         storage->ports.push_back(descriptor);
     }
     _current.store(std::move(storage), std::memory_order_release);
+}
+
+void
+NetworkNode::refreshInputPorts()
+{
+    publishSpec(getPorts());
+    if (const NodePtr node = getNode()) {
+        Q_EMIT node->outputsChanged();
+    }
 }
 
 std::vector<std::string>
@@ -745,7 +754,7 @@ NetworkNode::getPortDescriptors() const
         if (!attribute.linkable) {
             continue;
         }
-        PortDescriptor descriptor = attribute.port;
+        PortDescriptor descriptor = describeInputPort(attribute);
         descriptor.shown = std::find(ports.begin(), ports.end(), attribute.name) != ports.end();
         ret.push_back(descriptor);
     }
@@ -1134,7 +1143,7 @@ NetworkNode::checkConnection(const NetworkNode& upstream,
         const std::vector<std::string>& inputTargets = attribute->targets.empty() ? downstream.layout().targets : attribute->targets;
         if (!portTargetsShared(upstream.layout().targets, inputTargets)) {
             check = eConnectionNoCommonTarget;
-        } else if (!canConnectPorts(upstream.layout().targets, *output, inputTargets, attribute->port, &why)) {
+        } else if (!canConnectPorts(upstream.layout().targets, *output, inputTargets, downstream.describeInputPort(*attribute), &why)) {
             check = eConnectionTypeMismatch;
         }
     }

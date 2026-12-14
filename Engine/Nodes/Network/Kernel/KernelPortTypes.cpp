@@ -55,6 +55,8 @@ registerKernelPortTypes()
     conversions.classes.emplace_back(PortTypeClass::Int, PortTypeClass::Float);
     conversions.classes.emplace_back(PortTypeClass::Float, PortTypeClass::Vector3);
     conversions.classes.emplace_back(PortTypeClass::Int, PortTypeClass::Vector3);
+    conversions.types.emplace_back("vector", "vector4");
+    conversions.types.emplace_back("vector4", "vector");
     registerPortConversions(kKernelTarget, conversions);
 }
 

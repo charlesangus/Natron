@@ -1728,6 +1728,8 @@ RotoPaintInteract::beginPaintStroke(const RotoLayerPtr& layer,
     StrokeConfig config = captureStrokeConfig();
     config.frame = (int)time;
     config.size *= sizeScale;
+    // The effect is a length in the same units as the size (Blur's radius), so it scales with it.
+    config.effect *= sizeScale;
     config.sourceOverride = source;
     if (layer) {
         config.layer = layer;

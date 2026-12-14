@@ -364,7 +364,7 @@ public:
      * life at frame time and goes into layer, or into the deepest selected layer (else the base
      * layer) when layer is null. A multi-stroke item only takes strokes aimed at its own layer.
      * pos is in the host's canonical coordinates, as the overlay's pen positions are; the brush
-     * size knob's value is multiplied by sizeScale into that space. False, with nothing begun,
+     * size and effect knobs' values are multiplied by sizeScale into that space. False, with nothing begun,
      * when the selected tool is not a brush. Main thread.
      **/
     bool beginPaintStroke(const RotoLayerPtr& layer, const QPointF& pos, double pressure, double time, double timestamp, double sizeScale, const SourceOverride& source);

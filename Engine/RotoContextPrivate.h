@@ -1272,7 +1272,8 @@ public:
         effectStrength->populate();
         effectStrength->setDefaultValue(15);
         effectStrength->setMinimum(0);
-        effectStrength->setMaximum(100);
+        // A host painting in a finer space than the view's pixels stores the effect scaled past the toolbar's range.
+        effectStrength->setDisplayMaximum(100);
         knobs.push_back(effectStrength);
 
         pressureOpacity = std::make_shared<KnobBool>((KnobHolder*)NULL, tr(kRotoBrushPressureOpacityParamLabel), 1, true);
@@ -2161,7 +2162,7 @@ public:
             effectStrength->setHintToolTip( tr(kRotoBrushEffectParamHint) );
             effectStrength->setDefaultValue(15);
             effectStrength->setMinimum(0.);
-            effectStrength->setMaximum(100.);
+            effectStrength->setDisplayMaximum(100.);
             effectStrength->setDefaultAllDimensionsEnabled(false);
             effectStrength->setIsPersistent(false);
             strokePage->addKnob(effectStrength);

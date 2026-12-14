@@ -272,7 +272,7 @@ The files are in the native geometry format and read back with GeoFile like any 
 
 Choosing an entry of **Quick Setups** creates its nodes beside the solver, connects them, and sets the solver's parameters. Undo removes the nodes, reconnects the inputs and restores the parameters in one step. Run on a graph with no PyroSolver selected, a setup creates one first. A node that already feeds an input of the solver is merged with the new one by a GeoMerge node, so nothing already connected is lost.
 
-- **Initialize Sources** adds a PyroSource feeding a VolumeRasterizeAttributes into Volumes For Sourcing. Connect the geometry to emit from to the PyroSource.
+- **Initialize Sources** adds a PyroSource feeding a VolumeRasterizeAttributes into Volumes For Sourcing. A GeoPrimitive sphere at the origin feeds the PyroSource as a default emitter, so the setup solves on an empty graph; replace it with the geometry to emit from. Initialize Explosion and the other setups that add a PyroSource do the same.
 - **Initialize Smoke** does the same, sources `density` only, and turns Create Flame Field off.
 - **Initialize Fire** does the same with a fire PyroSource, sources `flame` and `temperature`, and turns Create Flame Field on.
 - **Initialize Explosion** is Initialize Fire, and also turns on Add Expansion, Emit Temperature From Flame and Emit Density From Flame, so the burning flame pushes the gas outward and feeds heat and smoke.

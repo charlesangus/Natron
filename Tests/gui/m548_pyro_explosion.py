@@ -1,6 +1,6 @@
 """An explosion built by the PyroSolver's Quick Setups, cached, and rendered through Storm.
 
-Graph: a PyroSolver on an empty graph; its Quick Setups "Initialize Explosion" builds a PyroSource into a
+Graph: a PyroSolver on an empty graph; its Quick Setups "Initialize Explosion" builds a GeoPrimitive sphere emitter into a PyroSource into a
 VolumeRasterizeAttributes feeding the solver and sets its flame, expansion and emit-from-flame knobs, then
 "Create Render Stage" builds PyroBakeVolume -> GeoToUSD -> USDMerge (two USDLights and a USDCamera) -> USDRender, and
 "Cache Simulation" adds a GeoFileCache after the solver. The solver runs on the CPU at a coarse Voxel Size (SOLVER_VOXEL_SIZE)
@@ -158,6 +158,7 @@ try:
 
     sources = nodes_of("PyroSource")
     rasterizers = nodes_of("VolumeRasterizeAttributes")
+    emitters = nodes_of("GeoPrimitive")
     bakes = nodes_of("PyroBakeVolume")
     to_usds = nodes_of("GeoToUSD")
     lights = nodes_of("USDLight")
@@ -168,11 +169,13 @@ try:
     def steps():
         section("quick setups")
         for name, found, count in (("PyroSource", sources, 1), ("VolumeRasterizeAttributes", rasterizers, 1),
+                                   ("GeoPrimitive", emitters, 1),
                                    ("PyroBakeVolume", bakes, 1), ("GeoToUSD", to_usds, 1), ("USDLight", lights, 2),
                                    ("USDCamera", cameras, 1), ("USDMerge", merges, 1), ("USDRender", renders, 1)):
             require(len(found) == count, "Initialize Explosion and Create Render Stage made %d %s (%d)" % (count, name, len(found)))
         source, rasterize, bake, to_usd, camera, merge, render = (sources[0], rasterizers[0], bakes[0], to_usds[0],
                                                                    cameras[0], merges[0], renders[0])
+        check(same(input_of(source, 0), emitters[0]), "the GeoPrimitive emitter feeds the PyroSource")
         check(same(input_of(rasterize, 0), source), "the PyroSource feeds the VolumeRasterizeAttributes")
         check(same(input_of(solver, 0), rasterize), "the VolumeRasterizeAttributes feeds the PyroSolver")
         check(same(input_of(bake, 0), solver), "the PyroSolver feeds the PyroBakeVolume")

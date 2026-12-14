@@ -40,6 +40,7 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Geometry/GeoFileCache.h"
 #include "Engine/Nodes/Geometry/GeoMerge.h"
+#include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoToUSD.h"
 #include "Engine/Nodes/Geometry/VDBFromPolygons.h"
 #include "Engine/Nodes/Pyro/PyroBakeVolume.h"
@@ -65,6 +66,9 @@ const char* const kSdfColliderName = "surface";
 const char* const kBoundFieldName = "bound";
 
 const double kFillLightIntensity = 0.3;
+// About five voxels at the solver's default Voxel Size of 0.1, so the source stays inside its default bounds.
+const double kEmitterRadius = 0.5;
+const double kExplosionEmitterRadius = 0.3;
 const double kSharpeningAmount = 1.;
 
 struct EdgeChange {
@@ -436,14 +440,32 @@ struct PyroQuickSetupCommand::Implementation {
         return true;
     }
 
-    // PyroSource into Volume Rasterize Attributes, ready to feed the solver; null when a node
-    // could not be created.
+    // A sphere emitter on the PyroSource's Source input, so the setup solves from an empty graph;
+    // the PyroSource refuses to evaluate with nothing connected there.
+    bool emitter(const NodePtr& source,
+                 double dx,
+                 double radius)
+    {
+        const NodePtr sphere = make(PLUGINID_NATRON_GEOPRIMITIVE, dx - kSideStep, -2. * kRowStep);
+        if (!sphere) {
+            return false;
+        }
+        initChoice(sphere, kGeoPrimitiveParamType, "sphere");
+        init<KnobDouble>(sphere, kGeoPrimitiveParamSphereRadius, radius);
+        link(source, 0, sphere);
+
+        return true;
+    }
+
+    // PyroSource (fed by a sphere emitter) into Volume Rasterize Attributes, ready to feed the
+    // solver; null when a node could not be created.
     NodePtr sourceChain(const char* preset,
-                        double dx)
+                        double dx,
+                        double emitterRadius)
     {
         const NodePtr source = make(PLUGINID_NATRON_PYROSOURCE, dx, -2. * kRowStep);
         const NodePtr rasterize = make(PLUGINID_NATRON_VOLUMERASTERIZEATTRIBUTES, dx, -kRowStep);
-        if (!source || !rasterize) {
+        if (!source || !rasterize || !emitter(source, dx, emitterRadius)) {
             return NodePtr();
         }
         initChoice(source, kPyroSourceParamInitialize, preset);
@@ -453,9 +475,10 @@ struct PyroQuickSetupCommand::Implementation {
         return rasterize;
     }
 
-    bool initializeSources(const char* preset)
+    bool initializeSources(const char* preset,
+                           double emitterRadius)
     {
-        const NodePtr chain = sourceChain(preset, -2. * kSideStep);
+        const NodePtr chain = sourceChain(preset, -2. * kSideStep, emitterRadius);
 
         return chain && feed(0, chain);
     }
@@ -638,9 +661,9 @@ struct PyroQuickSetupCommand::Implementation {
 
         switch (setup) {
         case ePyroQuickSetupInitializeSources:
-            return initializeSources("smoke");
+            return initializeSources("smoke", kEmitterRadius);
         case ePyroQuickSetupInitializeSmoke:
-            if (!initializeSources("smoke")) {
+            if (!initializeSources("smoke", kEmitterRadius)) {
                 return false;
             }
             editSources(density);
@@ -649,7 +672,7 @@ struct PyroQuickSetupCommand::Implementation {
             return true;
         case ePyroQuickSetupInitializeFire:
         case ePyroQuickSetupInitializeExplosion:
-            if (!initializeSources("fire")) {
+            if (!initializeSources("fire", setup == ePyroQuickSetupInitializeExplosion ? kExplosionEmitterRadius : kEmitterRadius)) {
                 return false;
             }
             editSources(fire);
@@ -662,7 +685,7 @@ struct PyroQuickSetupCommand::Implementation {
 
             return true;
         case ePyroQuickSetupAddColorSource: {
-            const NodePtr chain = sourceChain("color", -2. * kSideStep);
+            const NodePtr chain = sourceChain("color", -2. * kSideStep, kEmitterRadius);
             if (!chain || !feed(0, chain)) {
                 return false;
             }

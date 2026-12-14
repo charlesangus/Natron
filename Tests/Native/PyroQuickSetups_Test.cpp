@@ -43,6 +43,7 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Geometry/GeoFileCache.h"
 #include "Engine/Nodes/Geometry/GeoMerge.h"
+#include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoToUSD.h"
 #include "Engine/Nodes/Geometry/VDBFromPolygons.h"
 #include "Engine/Nodes/Pyro/PyroBakeVolume.h"
@@ -128,6 +129,7 @@ protected:
         case ePyroQuickSetupAddColorSource:
             counts[PLUGINID_NATRON_PYROSOURCE] = 1;
             counts[PLUGINID_NATRON_VOLUMERASTERIZEATTRIBUTES] = 1;
+            counts[PLUGINID_NATRON_GEOPRIMITIVE] = 1;
             break;
         case ePyroQuickSetupReferenceBound:
         case ePyroQuickSetupSetupSdfCollision:
@@ -194,6 +196,8 @@ protected:
             ASSERT_TRUE(rasterize != nullptr);
             EXPECT_EQ(rasterize, solver->getGuiInput(0));
             EXPECT_EQ(source, rasterize->getGuiInput(0));
+            ASSERT_TRUE(source->getGuiInput(0) != nullptr);
+            EXPECT_EQ(std::string(PLUGINID_NATRON_GEOPRIMITIVE), source->getGuiInput(0)->getPluginID());
             EXPECT_TRUE(solver->getGuiInput(1) == nullptr);
             break;
         case ePyroQuickSetupReferenceBound:
@@ -744,7 +748,12 @@ TEST_F(PyroQuickSetupsTest, WithoutASolverTheSetupCreatesOneAndUndoRemovesIt)
     EXPECT_EQ(1, countsOf(created)[PLUGINID_NATRON_PYROSOLVER]);
     EXPECT_EQ(1, countsOf(created)[PLUGINID_NATRON_PYROSOURCE]);
     EXPECT_EQ(1, countsOf(created)[PLUGINID_NATRON_VOLUMERASTERIZEATTRIBUTES]);
+    EXPECT_EQ(1, countsOf(created)[PLUGINID_NATRON_GEOPRIMITIVE]);
     EXPECT_TRUE(boolOf(solver, kPyroSolverParamAddExpansion));
+    const NodePtr source = firstOf(created, PLUGINID_NATRON_PYROSOURCE);
+    ASSERT_TRUE(source != nullptr);
+    ASSERT_TRUE(source->getGuiInput(0) != nullptr);
+    EXPECT_EQ(std::string(PLUGINID_NATRON_GEOPRIMITIVE), source->getGuiInput(0)->getPluginID());
 
     command->undo();
     for (NodesList::const_iterator it = created.begin(); it != created.end(); ++it) {

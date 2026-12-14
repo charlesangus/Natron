@@ -69,7 +69,34 @@ const double kFillLightIntensity = 0.3;
 // About five voxels at the solver's default Voxel Size of 0.1, so the source stays inside its default bounds.
 const double kEmitterRadius = 0.5;
 const double kExplosionEmitterRadius = 0.3;
+// A coarser solver widens the emitter to this many of its voxels in radius, so the rasterized source
+// still covers whole voxels the solver keeps.
+const double kMinimumEmitterVoxels = 3.;
+// Room around the solver's box in the default camera's view.
+const double kFramingMargin = 1.1;
 const double kSharpeningAmount = 1.;
+
+// The PyroSource's Initialize menu id of @p preset.
+const char*
+sourcePresetId(PyroSourceInitializeEnum preset)
+{
+    switch (preset) {
+    case ePyroSourceInitializeCustom:
+        return "custom";
+    case ePyroSourceInitializeSmoke:
+        return "smoke";
+    case ePyroSourceInitializeFire:
+        return "fire";
+    case ePyroSourceInitializeBurn:
+        return "burn";
+    case ePyroSourceInitializeFuel:
+        return "fuel";
+    case ePyroSourceInitializeColor:
+        return "color";
+    }
+
+    return "custom";
+}
 
 struct EdgeChange {
     NodeWPtr node;
@@ -459,23 +486,32 @@ struct PyroQuickSetupCommand::Implementation {
 
     // PyroSource (fed by a sphere emitter) into Volume Rasterize Attributes, ready to feed the
     // solver; null when a node could not be created.
-    NodePtr sourceChain(const char* preset,
+    NodePtr sourceChain(PyroSourceInitializeEnum preset,
                         double dx,
                         double emitterRadius)
     {
+        const double voxelSize = solverDouble(kPyroSolverParamVoxelSize, 0.1);
         const NodePtr source = make(PLUGINID_NATRON_PYROSOURCE, dx, -2. * kRowStep);
         const NodePtr rasterize = make(PLUGINID_NATRON_VOLUMERASTERIZEATTRIBUTES, dx, -kRowStep);
-        if (!source || !rasterize || !emitter(source, dx, emitterRadius)) {
+        if (!source || !rasterize || !emitter(source, dx, std::max(emitterRadius, kMinimumEmitterVoxels * voxelSize))) {
             return NodePtr();
         }
-        initChoice(source, kPyroSourceParamInitialize, preset);
-        init<KnobDouble>(rasterize, kVolumeRasterizeParamVoxelSize, solverDouble(kPyroSolverParamVoxelSize, 0.1));
+        initChoice(source, kPyroSourceParamInitialize, sourcePresetId(preset));
+        // The rasterizer only splats the attributes it names, so it must name every one the preset
+        // writes or the solver finds no volume to source from.
+        std::string names;
+        for (const PyroSourceAttribute& attribute : pyroSourcePresetAttributes(preset)) {
+            names += (names.empty() ? "" : " ") + attribute.name;
+        }
+        init<KnobString>(rasterize, kVolumeRasterizeParamAttributes, names);
+        init<KnobString>(rasterize, kVolumeRasterizeParamVisibleVolumes, names);
+        init<KnobDouble>(rasterize, kVolumeRasterizeParamVoxelSize, voxelSize);
         link(rasterize, 0, source);
 
         return rasterize;
     }
 
-    bool initializeSources(const char* preset,
+    bool initializeSources(PyroSourceInitializeEnum preset,
                            double emitterRadius)
     {
         const NodePtr chain = sourceChain(preset, -2. * kSideStep, emitterRadius);
@@ -524,6 +560,33 @@ struct PyroQuickSetupCommand::Implementation {
         return look;
     }
 
+    // Backs @p cam along +Z, looking down -Z, until the solver's Size and Center box fits the
+    // narrower of its apertures.
+    void frameSolverBox(const NodePtr& cam)
+    {
+        if (!solver) {
+            return;
+        }
+        const KnobDoublePtr size = std::dynamic_pointer_cast<KnobDouble>(solver->getKnobByName(kPyroSolverParamSize));
+        const KnobDoublePtr center = std::dynamic_pointer_cast<KnobDouble>(solver->getKnobByName(kPyroSolverParamCenter));
+        const KnobDoublePtr translate = std::dynamic_pointer_cast<KnobDouble>(cam->getKnobByName(kSceneParamTranslate));
+        const KnobDoublePtr focal = std::dynamic_pointer_cast<KnobDouble>(cam->getKnobByName(kUSDCameraParamFocalLength));
+        const KnobDoublePtr horizontal = std::dynamic_pointer_cast<KnobDouble>(cam->getKnobByName(kUSDCameraParamHorizontalAperture));
+        const KnobDoublePtr vertical = std::dynamic_pointer_cast<KnobDouble>(cam->getKnobByName(kUSDCameraParamVerticalAperture));
+        if (!size || !center || !translate || !focal || !horizontal || !vertical) {
+            return;
+        }
+        const double aperture = std::min(horizontal->getValue(), vertical->getValue());
+        if (!(aperture > 0.) || !(focal->getValue() > 0.)) {
+            return;
+        }
+        const double halfExtent = 0.5 * std::max(size->getValue(0), size->getValue(1));
+        const double distance = 0.5 * size->getValue(2) + kFramingMargin * halfExtent * focal->getValue() / (0.5 * aperture);
+        ignore_result(translate->setValue(center->getValue(0), ViewSpec::all(), 0));
+        ignore_result(translate->setValue(center->getValue(1), ViewSpec::all(), 1));
+        ignore_result(translate->setValue(center->getValue(2) + distance, ViewSpec::all(), 2));
+    }
+
     // The key and fill lights, and a camera when asked, merged into one scene; null when a node
     // could not be created.
     NodePtr stage(bool camera,
@@ -548,6 +611,7 @@ struct PyroQuickSetupCommand::Implementation {
         link(merge, input++, fill);
         if (cam) {
             link(merge, input++, cam);
+            frameSolverBox(cam);
         }
 
         return merge;
@@ -661,9 +725,9 @@ struct PyroQuickSetupCommand::Implementation {
 
         switch (setup) {
         case ePyroQuickSetupInitializeSources:
-            return initializeSources("smoke", kEmitterRadius);
+            return initializeSources(ePyroSourceInitializeSmoke, kEmitterRadius);
         case ePyroQuickSetupInitializeSmoke:
-            if (!initializeSources("smoke", kEmitterRadius)) {
+            if (!initializeSources(ePyroSourceInitializeSmoke, kEmitterRadius)) {
                 return false;
             }
             editSources(density);
@@ -672,7 +736,7 @@ struct PyroQuickSetupCommand::Implementation {
             return true;
         case ePyroQuickSetupInitializeFire:
         case ePyroQuickSetupInitializeExplosion:
-            if (!initializeSources("fire", setup == ePyroQuickSetupInitializeExplosion ? kExplosionEmitterRadius : kEmitterRadius)) {
+            if (!initializeSources(ePyroSourceInitializeFire, setup == ePyroQuickSetupInitializeExplosion ? kExplosionEmitterRadius : kEmitterRadius)) {
                 return false;
             }
             editSources(fire);
@@ -685,7 +749,7 @@ struct PyroQuickSetupCommand::Implementation {
 
             return true;
         case ePyroQuickSetupAddColorSource: {
-            const NodePtr chain = sourceChain("color", -2. * kSideStep, kEmitterRadius);
+            const NodePtr chain = sourceChain(ePyroSourceInitializeColor, -2. * kSideStep, kEmitterRadius);
             if (!chain || !feed(0, chain)) {
                 return false;
             }

@@ -8,11 +8,13 @@ so 48 frames stay inside the time budget.
 
 Sections:
   - quick setups: the expected nodes exist and are connected, and the solver's knobs hold the explosion values;
-  - interactive: the solver output at CHECK_FRAME is written to a .vdb through a VDBWrite on the solver;
+  - interactive: the solver output at CHECK_FRAME is written to a .vdb through a VDBWrite on the solver, and its density
+    holds voxels (counted from the file header's metadata);
   - cache: the GeoFileCache renders frames 1 to LAST_FRAME to .ngeo files under the output directory;
   - cached: in Load From Disk mode a second VDBWrite writes the same frame from the cache, and the two .vdb files match
     (see below);
-  - render: USDRender in Storm writes a PNG of CHECK_FRAME whose centre differs from the background, and the Viewer shows it.
+  - render: with the camera where Create Render Stage placed it, USDRender in Storm writes a PNG of CHECK_FRAME whose centre
+    differs from the background, and the Viewer shows it.
 
 The Python bindings expose no geometry hash, so the cached and interactive frames are compared as the .vdb files VDBWrite
 writes from each: equal size, and at most MAX_DIFFERING_BYTES differing bytes (an OpenVDB file header carries a per-file uuid).
@@ -22,7 +24,9 @@ Solving 48 frames on the CPU is slow: run with GUI_TEST_TIMEOUT above its 300 s 
 Usage: GUI_TEST_TIMEOUT=1500 Tests/gui/run-gui-test.sh Tests/gui/m548_pyro_explosion.py
 """
 import os
+import re
 import shutil
+import struct
 import sys
 import traceback
 
@@ -38,7 +42,6 @@ SOLVER_VOXEL_SIZE = 0.2
 USE_GPU_OFF = 2
 CACHE_MODE_LOAD = 1
 FRAME_RANGE_MANUAL = 2
-CAMERA_Z = 10.0
 FORMAT_W = 480
 FORMAT_H = 270
 STORM_ID = "HdStormRendererPlugin"
@@ -113,6 +116,40 @@ try:
         require(index is not None, "Quick Setups lists %r (%r)" % (option_id, [str(o) for o in knob.getOptions()]))
         knob.setValue(index)
         check(knob.getValue() == 0, "Quick Setups returns to None after %r" % option_id)
+
+    def vdb_voxel_counts(path):
+        """Each grid's file_voxel_count, in file order, read from the metadata OpenVDB writes in the file header.
+
+        A metadata entry is the name, then a length-prefixed type name and a length-prefixed value. A grid's entries
+        are written in name order, so its "name" entry follows its count.
+        """
+        with open(path, "rb") as f:
+            data = f.read()
+
+        def entry(after):
+            type_len = struct.unpack_from("<I", data, after)[0]
+            kind = data[after + 4:after + 4 + type_len]
+            at = after + 4 + type_len
+            value_len = struct.unpack_from("<I", data, at)[0]
+            return kind, data[at + 4:at + 4 + value_len]
+
+        events = []
+        for key in (b"name", b"file_voxel_count"):
+            for m in re.finditer(re.escape(struct.pack("<I", len(key)) + key), data):
+                kind, value = entry(m.end())
+                if key == b"name" and kind == b"string":
+                    events.append((m.start(), "name", value.decode("utf-8", "replace")))
+                elif key == b"file_voxel_count" and kind == b"int64":
+                    events.append((m.start(), "count", struct.unpack("<q", value)[0]))
+        counts = {}
+        pending = None
+        for _, what, value in sorted(events):
+            if what == "count":
+                pending = value
+            elif pending is not None:
+                counts[value] = pending
+                pending = None
+        return counts
 
     def write_vdb(node, path, label):
         """Renders CHECK_FRAME through the VDBWrite and waits until path exists with a stable size.
@@ -191,6 +228,11 @@ try:
         check(param(solver, "numberOfSources").getValue() == 2, "Initialize Explosion lists two source volumes (flame and temperature)")
         check(abs(param(rasterize, "voxelSize").getValue() - SOLVER_VOXEL_SIZE) < 1e-6,
               "the VolumeRasterizeAttributes takes the solver's Voxel Size")
+        rasterized = str(param(rasterize, "attributes").getValue()).split()
+        check("flame" in rasterized and "temperature" in rasterized,
+              "the VolumeRasterizeAttributes splats the flame and temperature it sources (%r)" % (rasterized,))
+        emitter_radius = param(emitters[0], "sphereRadius").getValue()
+        report("NOTE emitter radius %.3f at Voxel Size %.3f" % (emitter_radius, SOLVER_VOXEL_SIZE))
 
         section("interactive")
         live = make("VDBWrite", 300, 100)
@@ -204,6 +246,10 @@ try:
         live_ok = yield from write_vdb(live, live_file, "interactive")
         require(live_ok and os.path.isfile(live_file) and os.path.getsize(live_file) > 0,
                 "the interactive solver output at frame %d is written (%s)" % (CHECK_FRAME, live_file))
+        counts = vdb_voxel_counts(live_file)
+        report("NOTE frame %d voxel counts %r; PyroSolver message %r, VolumeRasterizeAttributes message %r"
+               % (CHECK_FRAME, counts, solver.getPersistentMessage(), rasterize.getPersistentMessage()))
+        check(counts.get("density", 0) > 0, "the solver's density at frame %d holds voxels (%r)" % (CHECK_FRAME, counts.get("density")))
         yield ("sleep", 100)
 
         section("cache")
@@ -246,7 +292,9 @@ try:
         param(cache, "mode").setValue(0)
 
         section("render")
-        param(camera, "translate").set(0.0, 0.0, CAMERA_Z)
+        camera_at = [param(camera, "translate").getValue(d) for d in range(3)]
+        report("NOTE Create Render Stage camera at %r" % (camera_at,))
+        check(camera_at[2] > 0.0, "Create Render Stage backs the camera along +Z to frame the solver (%r)" % (camera_at,))
         renderer = param(render, "renderer")
         index = option_index(renderer, STORM_ID)
         require(index is not None, "USDRender lists Storm (%r)" % [str(o) for o in renderer.getOptions()])

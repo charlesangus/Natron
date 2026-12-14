@@ -708,6 +708,72 @@ TEST_F(PyroQuickSetupsTest, FireSetupSourcesFlameAndTemperatureAndUndoRestoresTh
     EXPECT_TRUE(effect->getSourceEntries() == before);
 }
 
+TEST_F(PyroQuickSetupsTest, FireSetupRasterizesTheFlameAndTemperatureItSources)
+{
+    const NodePtr solver = makeSolver();
+    ASSERT_TRUE(solver != nullptr);
+
+    std::string error;
+    const std::shared_ptr<PyroQuickSetupCommand> command = PyroQuickSetupCommand::create(ePyroQuickSetupInitializeExplosion, solver, getApp()->getProject(), &error);
+    ASSERT_TRUE(command != nullptr);
+    command->redo();
+    const NodesList created = command->getCreatedNodes();
+    const NodePtr rasterize = firstOf(created, PLUGINID_NATRON_VOLUMERASTERIZEATTRIBUTES);
+    ASSERT_TRUE(rasterize != nullptr);
+    const KnobStringPtr attributes = std::dynamic_pointer_cast<KnobString>(rasterize->getKnobByName(kVolumeRasterizeParamAttributes));
+    ASSERT_TRUE(attributes != nullptr);
+    EXPECT_EQ(std::string("flame temperature"), attributes->getValue());
+}
+
+TEST_F(PyroQuickSetupsTest, TheEmitterSpansSeveralVoxelsOfACoarseSolver)
+{
+    const NodePtr solver = makeSolver();
+    ASSERT_TRUE(solver != nullptr);
+    const KnobDoublePtr voxelSize = std::dynamic_pointer_cast<KnobDouble>(solver->getKnobByName(kPyroSolverParamVoxelSize));
+    ASSERT_TRUE(voxelSize != nullptr);
+    ignore_result(voxelSize->setValue(0.2));
+
+    std::string error;
+    const std::shared_ptr<PyroQuickSetupCommand> command = PyroQuickSetupCommand::create(ePyroQuickSetupInitializeExplosion, solver, getApp()->getProject(), &error);
+    ASSERT_TRUE(command != nullptr);
+    command->redo();
+    const NodePtr sphere = firstOf(command->getCreatedNodes(), PLUGINID_NATRON_GEOPRIMITIVE);
+    ASSERT_TRUE(sphere != nullptr);
+    const KnobDoublePtr radius = std::dynamic_pointer_cast<KnobDouble>(sphere->getKnobByName(kGeoPrimitiveParamSphereRadius));
+    ASSERT_TRUE(radius != nullptr);
+    EXPECT_GE(radius->getValue(), 3. * 0.2 - 1e-9);
+}
+
+TEST_F(PyroQuickSetupsTest, RenderStageCameraFramesTheSolverBox)
+{
+    const NodePtr solver = makeSolver();
+    ASSERT_TRUE(solver != nullptr);
+    const KnobDoublePtr size = std::dynamic_pointer_cast<KnobDouble>(solver->getKnobByName(kPyroSolverParamSize));
+    const KnobDoublePtr center = std::dynamic_pointer_cast<KnobDouble>(solver->getKnobByName(kPyroSolverParamCenter));
+    ASSERT_TRUE(size != nullptr);
+    ASSERT_TRUE(center != nullptr);
+
+    std::string error;
+    const std::shared_ptr<PyroQuickSetupCommand> command = PyroQuickSetupCommand::create(ePyroQuickSetupCreateRenderStage, solver, getApp()->getProject(), &error);
+    ASSERT_TRUE(command != nullptr);
+    command->redo();
+    const NodePtr camera = firstOf(command->getCreatedNodes(), PLUGINID_NATRON_USDCAMERA);
+    ASSERT_TRUE(camera != nullptr);
+    const KnobDoublePtr translate = std::dynamic_pointer_cast<KnobDouble>(camera->getKnobByName(kSceneParamTranslate));
+    const KnobDoublePtr focal = std::dynamic_pointer_cast<KnobDouble>(camera->getKnobByName(kUSDCameraParamFocalLength));
+    const KnobDoublePtr vertical = std::dynamic_pointer_cast<KnobDouble>(camera->getKnobByName(kUSDCameraParamVerticalAperture));
+    ASSERT_TRUE(translate != nullptr);
+    ASSERT_TRUE(focal != nullptr);
+    ASSERT_TRUE(vertical != nullptr);
+    EXPECT_DOUBLE_EQ(center->getValue(0), translate->getValue(0));
+    EXPECT_DOUBLE_EQ(center->getValue(1), translate->getValue(1));
+    const double distance = translate->getValue(2) - (center->getValue(2) + 0.5 * size->getValue(2));
+    ASSERT_GT(distance, 0.);
+    // The box's front face fits the vertical film back at that distance.
+    const double halfHeightSeen = distance * 0.5 * vertical->getValue() / focal->getValue();
+    EXPECT_GE(halfHeightSeen, 0.5 * size->getValue(1));
+}
+
 TEST_F(PyroQuickSetupsTest, ASetupMergesWithWhatAlreadyFeedsTheSolverAndUndoReconnectsIt)
 {
     const NodePtr solver = makeSolver();

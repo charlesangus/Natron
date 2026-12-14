@@ -272,7 +272,7 @@ The files are in the native geometry format and read back with GeoFile like any 
 
 Choosing an entry of **Quick Setups** creates its nodes beside the solver, connects them, and sets the solver's parameters. Undo removes the nodes, reconnects the inputs and restores the parameters in one step. Run on a graph with no PyroSolver selected, a setup creates one first. A node that already feeds an input of the solver is merged with the new one by a GeoMerge node, so nothing already connected is lost.
 
-- **Initialize Sources** adds a PyroSource feeding a VolumeRasterizeAttributes into Volumes For Sourcing. A GeoPrimitive sphere at the origin feeds the PyroSource as a default emitter, so the setup solves on an empty graph; replace it with the geometry to emit from. Initialize Explosion and the other setups that add a PyroSource do the same.
+- **Initialize Sources** adds a PyroSource feeding a VolumeRasterizeAttributes into Volumes For Sourcing. The VolumeRasterizeAttributes takes the solver's Voxel Size and splats every attribute the PyroSource's preset writes. A GeoPrimitive sphere at the origin feeds the PyroSource as a default emitter, so the setup solves on an empty graph; its radius is at least three of the solver's voxels, so a coarse Voxel Size still sources something. Replace it with the geometry to emit from. Initialize Explosion and the other setups that add a PyroSource do the same.
 - **Initialize Smoke** does the same, sources `density` only, and turns Create Flame Field off.
 - **Initialize Fire** does the same with a fire PyroSource, sources `flame` and `temperature`, and turns Create Flame Field on.
 - **Initialize Explosion** is Initialize Fire, and also turns on Add Expansion, Emit Temperature From Flame and Emit Density From Flame, so the burning flame pushes the gas outward and feeds heat and smoke.
@@ -281,7 +281,7 @@ Choosing an entry of **Quick Setups** creates its nodes beside the solver, conne
 - **Setup SDF Collision** adds a VDBFromPolygons that makes a distance volume named `surface` from geometry into Volumes Or Geometry For Collision, and sets Collision Type to Collision Source.
 - **Create Pyro Look** adds a PyroBakeVolume after the solver, set to Fire when Create Flame Field is on and to Smoke otherwise.
 - **Create Lights** adds a distant key light and a dome fill light, merged by a USDMerge.
-- **Create Lights/Cameras** is Create Lights with a camera added to the merge.
+- **Create Lights/Cameras** is Create Lights with a camera added to the merge. The camera looks down -Z from far enough along +Z that the solver's Size and Center box fills its view.
 - **Create Render Stage** adds a PyroBakeVolume after the solver (the one already there, if any), a GeoToUSD, the lights and camera of Create Lights/Cameras, a USDMerge uniting them, and a USDRender that draws the result.
 - **Sharpen Volume** adds a PyroPostProcess after the solver and sets Sharpening to 1.
 - **Cache Simulation** turns the solver's Cache Simulation on and adds a GeoFileCache after it. Set its Filename, then render it to write the frames.

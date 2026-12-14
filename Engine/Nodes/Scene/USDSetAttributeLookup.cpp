@@ -110,13 +110,14 @@ lookup(const PXR_NS::UsdStageRefPtr& stage,
         const PXR_NS::SdfValueTypeName type = attribute.GetTypeName();
         if (!result.found) {
             result.found = true;
+            result.array = type.IsArray();
             firstType = type;
             result.primPath = path.GetString();
             const PXR_NS::SdfValueTypeName scalar = (primvar && type.IsArray()) ? type.GetScalarType() : type;
             result.typeName = scalar.GetAsToken().GetString();
             const std::vector<std::string>& types = getValueTypes();
             const std::vector<std::string>::const_iterator it = std::find(types.begin(), types.end(), result.typeName);
-            const bool supported = (primvar == type.IsArray()) && (it != types.end());
+            const bool supported = (primvar || !type.IsArray()) && (it != types.end());
             result.typeIndex = supported ? (int)(it - types.begin()) : -1;
             result.unsupported = !supported;
             if (result.unsupported) {

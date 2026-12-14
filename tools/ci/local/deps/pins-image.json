@@ -1,0 +1,91 @@
+[
+  {
+    "name": "cycles",
+    "version": "975b70ebc910",
+    "kind": "archive",
+    "url": "https://github.com/charlesangus/cycles/archive/975b70ebc910fe1f3c1591e45e2de245cd9b5fb6.tar.gz",
+    "asset": "cycles-975b70ebc910.tar.gz",
+    "sha256": "79f1421a803ded4af12bb1acbd844af3854ee9bdf98a057ec6f660a1802bf4d6",
+    "extract": {
+      "strip": 1
+    }
+  },
+  {
+    "name": "openvdb-nanovdb",
+    "version": "13.0.0",
+    "kind": "archive",
+    "url": "https://github.com/AcademySoftwareFoundation/openvdb/archive/refs/tags/v13.0.0.tar.gz",
+    "asset": "openvdb-13.0.0.tar.gz",
+    "sha256": "4d6a91df5f347017496fe8d22c3dbb7c4b5d7289499d4eb4d53dd2c75bb454e1"
+  },
+  {
+    "name": "ispc",
+    "version": "v1.21.0",
+    "kind": "archive",
+    "url": "https://github.com/ispc/ispc/releases/download/v1.21.0/ispc-v1.21.0-linux.tar.gz",
+    "asset": "ispc-v1.21.0-linux.tar.gz",
+    "sha256": "fe658893799af46c9cac0153f0bdc9a2ff93541fff9b17cf6b09ffc7576cfdcc",
+    "extract": {
+      "strip": 1
+    }
+  },
+  {
+    "name": "openmoonray",
+    "version": "6a7279ce4912",
+    "kind": "git",
+    "repo": "https://github.com/charlesangus/openmoonray.git",
+    "commit": "6a7279ce491294d32c18c9122ca1f01282c834eb",
+    "submodules": true,
+    "asset": "openmoonray-6a7279ce4912.tar.gz",
+    "sha256": null
+  },
+  {
+    "name": "ccache-storage-http",
+    "version": "0.10.1",
+    "kind": "archive",
+    "url": "https://github.com/ccache/ccache-storage-http-go/releases/download/v0.10.1/ccache-storage-http-go-0.10.1-linux-amd64.tar.gz",
+    "asset": "ccache-storage-http-go-0.10.1-linux-amd64.tar.gz",
+    "sha256": "679a8337cdc32a8bc670a2a91a2c11624d174b41881f0fa14d3c6bd06addf3fe",
+    "extract": {
+      "strip": 1
+    }
+  },
+  {
+    "name": "slang",
+    "version": "2026.19",
+    "kind": "archive",
+    "url": "https://github.com/shader-slang/slang/releases/download/v2026.19/slang-2026.19-linux-x86_64.tar.gz",
+    "asset": "slang-2026.19-linux-x86_64.tar.gz",
+    "sha256": "bd6cfc47b7353b2cffa36a866b1584749f76f4b2dbebf6dda26bc3fb40dc3c0e"
+  },
+  {
+    "name": "glslang",
+    "version": "16.6.0",
+    "kind": "archive",
+    "url": "https://github.com/KhronosGroup/glslang/archive/refs/tags/16.6.0.tar.gz",
+    "asset": "glslang-16.6.0.tar.gz",
+    "sha256": "9c09b901149c729df745057dafa815278aaa101b84d2b6e14f16a42de52f97f2",
+    "extract": {
+      "strip": 1
+    }
+  },
+  {
+    "name": "git-lfs",
+    "version": "3.8.1",
+    "kind": "archive",
+    "url": "https://github.com/git-lfs/git-lfs/releases/download/v3.8.1/git-lfs-linux-amd64-v3.8.1.tar.gz",
+    "asset": "git-lfs-linux-amd64-v3.8.1.tar.gz",
+    "sha256": "e72cf723a4a660438862282e8aecf3885fc8123e88bfcad534cf6b941a354b75"
+  },
+  {
+    "name": "mold",
+    "version": "3.0.0",
+    "kind": "archive",
+    "url": "https://github.com/rui314/mold/releases/download/v3.0.0/mold-3.0.0-x86_64-linux.tar.gz",
+    "asset": "mold-3.0.0-x86_64-linux.tar.gz",
+    "sha256": "6c90d4a474c7c0409dfb575be03a5345878ac14fdba18de8b40fa58c60121189",
+    "extract": {
+      "strip": 1
+    }
+  }
+]

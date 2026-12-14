@@ -101,7 +101,7 @@ Code facts found at elaboration (main 72675b236c):
 
 ## Phase 482.4: Structure nodes
 
-- [ ] M482.P4.T1 — Snippet node
+- [x] M482.P4.T1 — Snippet node
   - size: M
   - files: Engine/Nodes/Network/Kernel/KernelStructureNodes.{h,cpp} (new), Engine/Nodes/Network/Kernel/KernelCodegen.cpp, Tests/Network/KernelCodegen_Test.cpp
   - approach: Per the Snippet VOP reference (`.local/docs/houdini/nodes/vop/snippet.md`): multi-line `snippet` "Snippet" knob plus user-editable typed named inputs and outputs (`setPorts`). Codegen wraps it in a `{}` scope, binds inputs to locals, writes outputs back, and records its first line so errors map to the Snippet with a snippet-relative line.
@@ -140,3 +140,4 @@ Code facts found at elaboration (main 72675b236c):
 - 2026-12-14 — P2.T3: context nodes emit their own code by overriding `KernelNode::expandCode` (attribute names come from knobs, which `$in` placeholders can't express); the generator declares `$out` locals and calls expandCode uniformly. Read Attribute's "default if missing" is not emitted yet: the kernel binding has no attribute-existence query. P3.T1 resolves it (add an existence builtin to the binding, or a generation-time check against the input's attribute list).
 - 2026-12-14 — P3.T1: Read Attribute's default-if-missing is decided at generation time (`KernelGenOptions::attributeExists`, backed by `geoKernelFindsAttribute`), not by a runtime existence builtin: no per-element branch, no GPU fallback; the source changes, and recompiles, only when the attribute appears or disappears. The Ramp node landed; each emitted Parametric knob becomes a node-scoped ramp parameter `<node>.<knob>` in `nodeParameters`, which P3.T2's cook must merge into the run's parameters.
 - 2026-12-14 — Graph Input nodes are named Input1/Input2 with labels Source/Second: projects save a group's nodes sorted by script name and a NodeGroup takes its input order from activation order, so names that sort out of input order swap on load. This affects every NodeGroup; filed to the inbox.
+- 2026-12-14 — P4.T1: the Code node's ports come from two multi-line knobs (`inputs`, `outputs`, one `<type> <name>` per line); NetworkNode gained a small hook (`setExtraAttributes`/`restoreExtraAttributes`) so a node can have user-named ports that are rebuilt before saved connections load. Renaming a Code output does not yet rewire downstream connections (known gap; P4.T3's Group needs the same, revisit there).

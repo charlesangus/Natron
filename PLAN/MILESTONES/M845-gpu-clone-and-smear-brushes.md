@@ -142,3 +142,19 @@ Fourth member of the GPU dab rendering work in F11 - Texture Painting (inbox 202
   | ClonePaint | 34 | 43 | 40 |
 
   For comparison, bench 9 had move p95 84-109 ms and bench 8 had 46-78 ms. The ready→shown gap is now ~10 ms. Blur, Smear and m600 didn't run because the VM upgraded its NVIDIA userspace mid-bench (dmesg `API mismatch`), which is not a product bug; bench scripts now hold the NVIDIA packages. Remaining: the main thread notices a stroke's first move and the tail moves 15-24 ms late, frame start lags that notice on Clone and RevealBase, the RevealBase base read is synchronous, and Clone and Blur still submit twice per move. An opus implementer is working on these.
+- 2026-12-14 — 0756ae356b adds three latency changes: a base-page prefetch for Eraser and Reveal, a direct baker wake from the paint drain (a separately owned wake state, so the node never lives on another thread), and one-submit clone, blur and sharpen lays with a bit-exact two-pass fallback (parity test `LayingInTheProbesSubmitMatchesTwoSubmits`). Gate 49343117948: 20 of 20 GUI scripts pass and ctest is 1376 of 1377 (the Roto abort flake, filed). Bench 11 ran all 10 brushes on an RTX 3060 (cloud-gpu-20261214T174106Z). p95 pen-down / move / pen-up:
+
+  | Brush | Pen-down | Move | Pen-up |
+  |---|---|---|---|
+  | Solid | 29 | 37 | 42 |
+  | Eraser | 46 | 43 | 46 |
+  | Dodge | 31 | 40 | 48 |
+  | Burn | 23 | 41 | 41 |
+  | Reveal | 27 | 39 | 39 |
+  | RevealBase | 67 | 48 | 44 |
+  | Clone | 35 | 45 | 46 |
+  | ClonePaint | 45 | 45 | 46 |
+  | Blur | 42 | 44 | 45 |
+  | Smear | 91 (exempt) | 44 | 47 |
+
+  Every pen-up now meets its target. On Solid, strokes after the first third reach move p95 33.2. The first move of each stroke is still noticed after 23 ms, against 6 ms for every move. On the GPU, m600 playback averages 47-56 ms per frame. Its renders take ~4 ms but start ~40 ms after the stage edit, and their fences are seen ~40 ms after the render ends. An opus implementer is working on both.

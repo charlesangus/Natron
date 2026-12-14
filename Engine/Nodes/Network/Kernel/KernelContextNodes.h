@@ -105,7 +105,7 @@ public:
     explicit KernelContextNode(NodePtr node);
 
     /**
-     * @brief "$out.<name> = ptnum;" for a builtin, "$out.<name> = v@P;" for an attribute, one line
+     * @brief "$out.<name> = @ptnum;" for a builtin, "$out.<name> = v@P;" for an attribute, one line
      * per output; an output output() names as empty is left out, since reading an attribute the
      * geometry holds with another type fails the run.
      **/

@@ -377,6 +377,20 @@ protected:
         }
     }
 
+    void expectSameRefusal(const NodePtr& graph,
+                           const NodePtr& reference,
+                           const std::string& reason,
+                           const std::string& what)
+    {
+        GeoDetailConstPtr detail;
+        std::string graphError;
+        std::string referenceError;
+        EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, pull(graph, 1., &detail, &graphError)) << what;
+        EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, pull(reference, 1., &detail, &referenceError)) << what;
+        EXPECT_NE(std::string::npos, graphError.find(reason)) << what << ": " << graphError;
+        EXPECT_NE(std::string::npos, referenceError.find(reason)) << what << ": " << referenceError;
+    }
+
     static bool hasMessage(const NodePtr& node,
                            int type)
     {
@@ -528,7 +542,12 @@ TEST_F(GeoKernelGraphTest, MatchesTheWrangleSnippetOverEveryRunOver)
         connectNodes(source, graph, 0, true);
         const NodePtr reference = wrangleWithAmp(source, runOver, std::string(), 0.5);
         ASSERT_TRUE(reference != NULL);
-        expectSameOutput(graph, reference, names[runOver]);
+        if (runOver == 2) {
+            // The cube's P is a point attribute, which a vertex kernel may read but not write.
+            expectSameRefusal(graph, reference, "a vertex kernel writes vertex attributes", names[runOver]);
+        } else {
+            expectSameOutput(graph, reference, names[runOver]);
+        }
     }
 }
 
@@ -558,7 +577,9 @@ TEST_F(GeoKernelGraphTest, MatchesTheWrangleSnippetWithAGroup)
         const NodePtr everything = wrangleWithAmp(grouped[runOver], runOver, std::string(), 0.5);
         ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(everything, 1., &whole, &error)) << error;
         ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(graph, 1., &picked, &error)) << error;
-        EXPECT_NE(positions(*whole), positions(*picked));
+        // A primitive kernel writes a primitive P and leaves the point positions alone.
+        const GeoAttribClassEnum written = runOver == 0 ? eGeoAttribClassPoint : eGeoAttribClassPrimitive;
+        EXPECT_NE(attributeValues(*whole, written, "P"), attributeValues(*picked, written, "P"));
     }
 }
 
@@ -605,9 +626,10 @@ TEST_F(GeoKernelGraphTest, ATypeErrorLandsOnTheOffendingNode)
     ASSERT_TRUE(read != NULL);
     ASSERT_TRUE(add != NULL);
     ASSERT_TRUE(output != NULL);
-    choose(add, kKernelNodeParamSignature, "int");
     ASSERT_TRUE(connect(add, "input1", read, kKernelValueOutput));
     ASSERT_TRUE(connect(output, "P", add, "sum"));
+    // Connecting refuses a vector into an int port, so the mismatch comes from a later signature change.
+    choose(add, kKernelNodeParamSignature, "int");
     connectNodes(source, graph, 0, true);
 
     GeoDetailConstPtr detail;

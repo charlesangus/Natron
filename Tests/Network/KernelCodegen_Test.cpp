@@ -512,7 +512,7 @@ TEST_F(KernelCodegenTest, AContextBindsOnlyTheOutputsRead)
     ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, context, "Frame"));
 
     const KernelGenResult result = generate();
-    EXPECT_NE(std::string::npos, result.source.find(" = Frame;")) << result.source;
+    EXPECT_NE(std::string::npos, result.source.find(" = @Frame;")) << result.source;
     EXPECT_EQ(std::string::npos, result.source.find("v@P")) << result.source;
     EXPECT_EQ(std::string(), compileError(result));
 }

@@ -501,7 +501,7 @@ KernelContextNode::expandCode(const std::function<std::string(const std::string&
     for (const KernelContextBuiltin& builtin : context->getBuiltins()) {
         const std::string local = findOutput(builtin.name) ? output(builtin.name) : std::string();
         if (!local.empty()) {
-            code += local + " = " + builtin.name + ";\n";
+            code += local + " = @" + builtin.name + ";\n";
         }
     }
     for (const KernelContextAttribute& attribute : context->getStandardAttributes()) {
@@ -768,7 +768,7 @@ KernelReadFromInputNode::expandCode(const std::function<std::string(const std::s
     std::string call = std::string(elementClass.function) + "(" + std::to_string(getInputIndex()) + ", " + quoted(getAttributeName());
 
     if (std::string(elementClass.id) != "detail") {
-        std::string element = "elemnum";
+        std::string element = "@elemnum";
         if (isPortConnected(kKernelReadFromInputParamElement)) {
             element = input(kKernelReadFromInputParamElement);
         } else if (const KnobIntPtr knob = std::dynamic_pointer_cast<KnobInt>(getAttributeKnob(kKernelReadFromInputParamElement))) {

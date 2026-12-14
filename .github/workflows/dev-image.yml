@@ -7,11 +7,23 @@ name: Dev image
 
 on:
   workflow_call:
+    inputs:
+      deps_mirror_only:
+        description: 'Forbid upstream fallback for pinned downloads made while building the image'
+        required: false
+        type: boolean
+        default: false
     outputs:
       image:
         description: 'Published image reference, tag included'
         value: ${{ jobs.image.outputs.image }}
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      deps_mirror_only:
+        description: 'Forbid upstream fallback for pinned downloads made while building the image'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -62,9 +74,11 @@ jobs:
         if: steps.exists.outputs.present != 'true'
         env:
           IMAGE: ${{ steps.tag.outputs.image }}
+          DEPS_MIRROR_ONLY: ${{ inputs.deps_mirror_only && '1' || '' }}
         run: |
           DOCKER_BUILDKIT=1 docker build \
             --build-arg BUILDKIT_INLINE_CACHE=1 \
+            --build-arg "NATRON_DEPS_MIRROR_ONLY=${DEPS_MIRROR_ONLY}" \
             --cache-from "${IMAGE%:*}:latest" \
             -f tools/ci/local/Dockerfile -t "$IMAGE" tools/ci/local
 

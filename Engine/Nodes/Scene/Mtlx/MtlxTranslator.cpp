@@ -25,6 +25,7 @@
 
 #include "MtlxTranslator.h"
 
+#include "MtlxDocumentBuilder.h"
 #include "MtlxTranslationTimings.h"
 
 #include <algorithm>
@@ -414,7 +415,7 @@ public:
         }
     }
 
-    void translateTerminal(const TfToken& terminalName, const mx::DocumentPtr& libraries)
+    void translateTerminal(const TfToken& terminalName, const MtlxLibrary& library)
     {
         const HdMaterialNetworkInterface::InputConnectionResult terminal = _network->GetTerminalConnection(terminalName);
         if (!terminal.first) {
@@ -426,8 +427,7 @@ public:
             mx::DocumentPtr document;
             {
                 const MtlxScopedStageTimer timer(MtlxTranslationStage::DocumentBuild);
-                document = HdMtlxCreateMtlxDocumentFromHdMaterialNetworkInterface(
-                    _network, shaderNode, _network->GetNodeInputConnectionNames(shaderNode), libraries);
+                document = mtlxBuildTerminalDocument(_network, shaderNode, _network->GetNodeInputConnectionNames(shaderNode), library);
             }
             if (!document) {
                 report(MtlxUntranslatable::Reason::BadGraph, _terminalNode, std::string(), "no MaterialX document");
@@ -1224,7 +1224,7 @@ MtlxTranslator::translate(HdMaterialNetworkInterface* network) const
     }
     std::unique_ptr<Session> session = std::make_unique<Session>(_backend, network, _colour.get());
     for (const TfToken& terminal : network->GetTerminalNames()) {
-        session->translateTerminal(terminal, _library.document());
+        session->translateTerminal(terminal, _library);
     }
     MtlxTranslation translation = session->finish();
     translation.authored = authoredTerminals(network);

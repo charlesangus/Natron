@@ -113,9 +113,10 @@ struct MtlxTranslation {
 /**
  * @brief Turns a Hydra MaterialX network into a backend's native network, by inlining nodegraph
  * implementations until only atomic or directly mapped nodes are left and then mapping each node
- * through the backend's table. The network is first normalised by hdMtlx into a MaterialX document,
- * which upgrades networks authored against older MaterialX versions. Each translation is
- * independent, so translate() may run on several threads at once.
+ * through the backend's table. The network is first built into a per-terminal MaterialX document
+ * that reads the shared library as its data library, and upgraded when it was authored against an
+ * older MaterialX version. Each translation is independent, so translate() may run on several
+ * threads at once.
  **/
 class MtlxTranslator {
 public:

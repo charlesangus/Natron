@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -72,9 +73,8 @@ NATRON_NAMESPACE_USING
 PXR_NAMESPACE_USING_DIRECTIVE
 
 namespace {
-// Each material costs a full library import and teardown, well over 100 ms in a release build, so
-// the gate's count keeps the suite to tens of seconds; NATRON_MTLX_SCALE_MATERIALS raises it for a
-// measurement at scale. A debug build translates several times slower.
+// The gate's count keeps the suite short; NATRON_MTLX_SCALE_MATERIALS raises it for a measurement at
+// scale. A debug build translates several times slower.
 #ifdef DEBUG
 const int kDefaultMaterials = 25;
 #else
@@ -324,14 +324,16 @@ TEST(MtlxTranslationScale, ColdSyncAndOneParameterEdit)
 
     // hdMtlx builds each terminal's document by importing the whole library into a fresh one, then
     // upgrades and validates it. Its call cannot be timed from inside, so the same steps run here on
-    // a fresh document each, one stage at a time.
+    // a fresh document each, one stage at a time. Each pass costs tens of milliseconds and a hundred
+    // settle the per-material figure, so a count raised for a measurement at scale stops there.
+    const int splitCount = std::min(count, 100);
     double importMs = 0.;
     double upgradeMs = 0.;
     double validateMs = 0.;
     double lookupMs = 0.;
     double destroyMs = 0.;
     std::size_t copied = 0;
-    for (int i = 0; i < count; ++i) {
+    for (int i = 0; i < splitCount; ++i) {
         std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
         MaterialX::DocumentPtr document = MaterialX::createDocument();
         document->importLibrary(library);
@@ -356,7 +358,7 @@ TEST(MtlxTranslationScale, ColdSyncAndOneParameterEdit)
         document.reset();
         destroyMs += millisecondsSince(start);
     }
-    EXPECT_EQ(library->getChildren().size() * static_cast<std::size_t>(count), copied);
+    EXPECT_EQ(library->getChildren().size() * static_cast<std::size_t>(splitCount), copied);
 
     // A textured network costs more than the bare surface above; its cold cost is printed, not asserted.
     const int texturedCount = 100;
@@ -396,12 +398,16 @@ TEST(MtlxTranslationScale, ColdSyncAndOneParameterEdit)
         { "hdmtlx_first_nodedef_lookup", lookupMs },
         { "hdmtlx_document_destroy", destroyMs }
     };
+    const double coldPerMaterialMs = coldMs / count;
+    std::printf("MTLX_SCALE hdmtlx_split_materials=%d\n", splitCount);
     for (const auto& entry : builder) {
-        std::printf("MTLX_SCALE builder_%s_ms=%.1f per_material_ms=%.3f share_of_cold=%.0f%%\n",
-                    entry.name, entry.ms, entry.ms / count, coldMs > 0. ? 100. * entry.ms / coldMs : 0.);
+        const double perMaterialMs = entry.ms / splitCount;
+        std::printf("MTLX_SCALE builder_%s_ms=%.1f per_material_ms=%.3f share_of_cold=%.0f%%\n", entry.name, entry.ms,
+                    perMaterialMs, coldPerMaterialMs > 0. ? 100. * perMaterialMs / coldPerMaterialMs : 0.);
     }
-    std::printf("MTLX_SCALE library_copy_ms=%.1f per_material_ms=%.3f share_of_cold=%.0f%%\n",
-                importMs, importMs / count, coldMs > 0. ? 100. * importMs / coldMs : 0.);
+    const double importPerMaterialMs = importMs / splitCount;
+    std::printf("MTLX_SCALE library_copy_ms=%.1f per_material_ms=%.3f share_of_cold=%.0f%%\n", importMs, importPerMaterialMs,
+                coldPerMaterialMs > 0. ? 100. * importPerMaterialMs / coldPerMaterialMs : 0.);
     std::printf("MTLX_SCALE textured_materials=%d translated=%d cold_sync_ms=%.1f per_material_ms=%.3f\n",
                 texturedCount, texturedTranslated, texturedMs, texturedMs / texturedCount);
     std::fflush(stdout);

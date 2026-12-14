@@ -109,6 +109,8 @@ jobs:
         with:
           path: .git/lfs
           key: lfs-${{ hashFiles('.lfs-assets-id') }}
+          restore-keys: |
+            lfs-
 
       - name: Pull LFS objects
         run: |
@@ -129,14 +131,23 @@ jobs:
             ccache-linux-release-${{ github.head_ref || github.ref_name }}-
             ccache-linux-release-main-
 
+      # The script is not hashed: it stamps its assets and rebuilds only stale ones, so an
+      # older entry restored by prefix is still usable.
+      - name: Read asset recipe version
+        id: asset_recipe
+        run: |
+          recipe=$(grep -m1 -oP '^ASSET_RECIPE_VERSION=\K[0-9]+' tools/ci/local/fetch-assets.sh)
+          test -n "$recipe"
+          echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
+
       # build/assets is no longer just downloads: fetch-assets.sh now compiles
       # the openfx-io plugin bundle from source (see that script's header for
       # why the prebuilt one can't be used). Caching it turns the step below
       # into a stamp check on a hit, instead of a few minutes of cmake per run.
       #
-      # Keyed on the hash of fetch-assets.sh, pins-assets.json and fetch.py, which covers BOTH pinned SHAs and
-      # the build recipe -- change either and the cache correctly misses and
-      # rebuilds. Only the output dir is cached, not build/assets in
+      # Keyed on the pins hash and the recipe version; a miss restores the
+      # newest older entry and fetch-assets.sh rebuilds only what is stale.
+      # Only the output dir is cached, not build/assets in
       # full: plugin-src/ is 62 MB of checkouts and object files needed solely
       # to *produce* Plugins/, and on a cache hit nothing reads it. The cached
       # dir is ~52 MB, negligible against the 10 GB per-repo actions/cache
@@ -150,7 +161,9 @@ jobs:
             build/assets/rawspeed
             build/assets/lensfun
             build/assets/onnxruntime
-          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh', 'tools/ci/local/deps/pins-assets.json', 'tools/ci/local/deps/fetch.py') }}
+          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-r${{ steps.asset_recipe.outputs.recipe }}
+          restore-keys: |
+            assets-linux-
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh
@@ -285,6 +298,8 @@ jobs:
         with:
           path: .git/lfs
           key: lfs-${{ hashFiles('.lfs-assets-id') }}
+          restore-keys: |
+            lfs-
 
       - name: Pull LFS objects
         run: |
@@ -304,6 +319,15 @@ jobs:
             ccache-linux-release-gpuoff-${{ github.head_ref || github.ref_name }}-
             ccache-linux-release-gpuoff-main-
 
+      # The script is not hashed: it stamps its assets and rebuilds only stale ones, so an
+      # older entry restored by prefix is still usable.
+      - name: Read asset recipe version
+        id: asset_recipe
+        run: |
+          recipe=$(grep -m1 -oP '^ASSET_RECIPE_VERSION=\K[0-9]+' tools/ci/local/fetch-assets.sh)
+          test -n "$recipe"
+          echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
+
       - name: Cache test assets
         uses: actions/cache@v6.1.0
         with:
@@ -313,7 +337,9 @@ jobs:
             build/assets/rawspeed
             build/assets/lensfun
             build/assets/onnxruntime
-          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh', 'tools/ci/local/deps/pins-assets.json', 'tools/ci/local/deps/fetch.py') }}
+          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-r${{ steps.asset_recipe.outputs.recipe }}
+          restore-keys: |
+            assets-linux-
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh

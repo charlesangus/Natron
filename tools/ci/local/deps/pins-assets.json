@@ -7,7 +7,7 @@
     "commit": "02ae4e30bc942641ecec469f6da43462f248ac82",
     "submodules": true,
     "asset": "openfx-io-02ae4e30bc94.tar.gz",
-    "sha256": null
+    "sha256": "99c8d0cafc337ba9ecf477a6914a86d5220476dc6d42fa2fba6a6b517dfa996a"
   },
   {
     "name": "SeExpr",
@@ -17,7 +17,7 @@
     "commit": "a5f02bb03199630759b0b94a64f37ce56c08675a",
     "submodules": true,
     "asset": "SeExpr-a5f02bb03199.tar.gz",
-    "sha256": null
+    "sha256": "f7484e649c23055c77f9eec68c8d046b586fd72f02ecb3f3ca9185ca1674c0bb"
   },
   {
     "name": "openfx-misc",
@@ -27,7 +27,7 @@
     "commit": "3ee7ebe46a3645ae46a66514250601a626c48449",
     "submodules": true,
     "asset": "openfx-misc-3ee7ebe46a36.tar.gz",
-    "sha256": null
+    "sha256": "a032dd8bcada5a1c942ccb28f04d2719c174049df4050fb4117defbbf1459574"
   },
   {
     "name": "Little-CMS",
@@ -37,7 +37,7 @@
     "commit": "453bafeb85b4ef96498866b7a8eadcc74dff9223",
     "submodules": true,
     "asset": "Little-CMS-453bafeb85b4.tar.gz",
-    "sha256": null
+    "sha256": "4792ffbce9922357e1cb3d0a51e563da58e7b6a8d79939441af4e7dfdb6cfa57"
   },
   {
     "name": "libzip",
@@ -47,7 +47,7 @@
     "commit": "6f8a0cdd24a0dc6cce9dac4a7679da784ab124ea",
     "submodules": true,
     "asset": "libzip-6f8a0cdd24a0.tar.gz",
-    "sha256": null
+    "sha256": "1a9c9f7bec1b5c2dc5ed7f362bb0671ab1ebc2bccab8cfa7d916193fd9c6bdfe"
   },
   {
     "name": "ImageMagick",
@@ -57,7 +57,7 @@
     "commit": "b2dd67b1681e23d0e0b9769d81bed23f05129e2a",
     "submodules": true,
     "asset": "ImageMagick-b2dd67b1681e.tar.gz",
-    "sha256": null
+    "sha256": "f982081d6b0762e24a669094d081ab5df4a828b6072e940e1875c23d6798820f"
   },
   {
     "name": "openfx-arena",
@@ -67,7 +67,7 @@
     "commit": "0458da8b58d29e760dd4571bd1ce7a08c0e54f9c",
     "submodules": true,
     "asset": "openfx-arena-0458da8b58d2.tar.gz",
-    "sha256": null
+    "sha256": "63842c0af7773d2cdea490756332e1d829b5dc0d3cb1d8f6f97123fa32685ad3"
   },
   {
     "name": "rawspeed",
@@ -77,7 +77,7 @@
     "commit": "c835b05aecfacb7343f7c424abd620aa12116c3f",
     "submodules": true,
     "asset": "rawspeed-c835b05aecfa.tar.gz",
-    "sha256": null
+    "sha256": "4eaa70cd7b487dd33614aaae213b6382f2d98e0975c8a4f66c0f1e7e6af5e74b"
   },
   {
     "name": "lensfun",
@@ -87,7 +87,7 @@
     "commit": "052c3ec6380aaa172caa6d7ea3a5eaafe0b052da",
     "submodules": true,
     "asset": "lensfun-052c3ec6380a.tar.gz",
-    "sha256": null
+    "sha256": "e33430300a8c487a5dbead535f6bc81f526e583b126b55f2597332cb65d3ba11"
   },
   {
     "name": "CImg.h",

@@ -71,7 +71,7 @@ Makes every pinned download a build needs come from project-owned storage first,
   - files: `.github/workflows/mirror-base-image.yml` (new), `tools/ci/local/Dockerfile` (`FROM`)
   - approach: workflow_dispatch job with `packages: write` running `docker buildx imagetools create -t ghcr.io/charlesangus/ci-vfxall:2027-clang21.1 aswf/ci-vfxall:2027-clang21.1` and printing the digest. The user makes the package public in its settings page (no API for it). Then `FROM ghcr.io/charlesangus/ci-vfxall@sha256:<digest>`. Lands before P2.T2's dev-image dispatch so there is one image rebuild.
   - verify: anonymous ghcr token + manifest fetch of the digest with `curl` from this host succeeds.
-  - size: S
+  - size: M
 
 - [ ] M775.P2.T5 — Fork the NatronGitHub submodules
   - files: `.gitmodules`

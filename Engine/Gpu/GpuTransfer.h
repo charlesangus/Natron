@@ -67,12 +67,21 @@ struct TimelineValue {
     }
 };
 
-// Who performs the compute-queue half of the queue-family ownership transfer of the device range.
-// All three behave the same when transfer and compute share a queue family.
+// The family that uses a device range between its upload and its download: the compute family, or the graphics
+// family of a raster record context. Graphics is the compute family itself on a device whose graphics family is
+// the compute family.
+enum class HandoffFamily {
+    Compute,
+    Graphics,
+};
+
+// Who performs the far half of the queue-family ownership transfer of the device range, on the queue of the
+// StreamOptions::family. All three behave the same when transfer and that family share a queue family.
 enum class ComputeHandoff {
-    // GpuTransfer submits it on the compute queue; the returned value already covers it.
+    // GpuTransfer submits it on the compute queue, or the graphics queue for HandoffFamily::Graphics; the
+    // returned value already covers it.
     Submit,
-    // The caller records recordComputeAcquire() / recordComputeRelease() into its own compute
+    // The caller records recordComputeAcquire() / recordComputeRelease() for the same family into its own
     // command buffer, which waits on the upload value or is waited on by the download.
     Record,
     // The range never visits the compute queue, e.g. an upload read straight back by a download.
@@ -91,6 +100,7 @@ struct StreamOptions {
     // or writes the range being downloaded.
     std::span<const TimelineValue> waits;
     ComputeHandoff handoff = ComputeHandoff::Submit;
+    HandoffFamily family = HandoffFamily::Compute;
     // Receives the path taken.
     TransferPath* path = nullptr;
     // Writes device timestamps at queries timestampQuery and timestampQuery + 1 around the
@@ -221,7 +231,8 @@ public:
 
     // Copies src into [offset, offset + src.bytes) of dst. Returns once the staging path has read
     // src; the import path reads it until `done` is reached, so src must stay unchanged until then.
-    // With ComputeHandoff::Submit, compute work that waits on `done` may use the range directly.
+    // With ComputeHandoff::Submit, work on the queue of StreamOptions::family that waits on `done` may use
+    // the range directly.
     GpuStatus upload(HostRange src, GpuBuffer& dst, VkDeviceSize offset, TimelineValue& done,
                      const StreamOptions& options = {});
 
@@ -234,12 +245,13 @@ public:
     // Blocks until `value` is reached and, for a download, its data has landed in host memory.
     GpuStatus wait(TimelineValue value);
 
-    // The compute-side halves of the ownership transfer for ComputeHandoff::Record. The range must
-    // match the upload's or download's exactly. No-ops when the families are the same.
+    // The far halves of the ownership transfer for ComputeHandoff::Record, recorded into a command buffer of
+    // `family`, which must be the upload's or download's StreamOptions::family. The range must match the
+    // upload's or download's exactly. No-ops when `family` is the transfer family.
     void recordComputeAcquire(VkCommandBuffer computeCmd, const GpuBuffer& buffer, VkDeviceSize offset,
-                              VkDeviceSize bytes) const;
+                              VkDeviceSize bytes, HandoffFamily family = HandoffFamily::Compute) const;
     void recordComputeRelease(VkCommandBuffer computeCmd, const GpuBuffer& buffer, VkDeviceSize offset,
-                              VkDeviceSize bytes) const;
+                              VkDeviceSize bytes, HandoffFamily family = HandoffFamily::Compute) const;
 
     // Streams every frame host -> device -> compute -> device -> host, pipelined
     // across frames. A null `record` copies input to output. Blocks until all

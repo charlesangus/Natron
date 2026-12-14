@@ -293,9 +293,10 @@ struct GpuTransfer::Impl {
     GpuDevice& dev;
     const GpuTransferOptions& opt;
     VkDevice vk;
-    bool ownership;
     uint32_t computeFamily;
     uint32_t transferFamily;
+    // The family raster record contexts submit to; computeFamily on a device without a graphics queue.
+    uint32_t graphicsFamily;
     bool tsTransfer = false;
     bool tsCompute = false;
     // Whether the transfer family can write the timestamps a caller asks for through StreamOptions.
@@ -317,11 +318,15 @@ struct GpuTransfer::Impl {
     uint64_t downValue = 0;
 
     // Compute-queue halves of ownership transfers get their own timeline: values signalled from two
-    // queues on one semaphore could reach the device out of order.
+    // queues on one semaphore could reach the device out of order. The graphics-queue halves get another,
+    // made only when the graphics family is not the compute family.
     VkSemaphore ownerTL = VK_NULL_HANDLE;
     std::mutex ownerMutex;
     uint64_t ownerValue = 0;
     CbPool ownerCbs;
+    VkSemaphore graphicsOwnerTL = VK_NULL_HANDLE;
+    uint64_t graphicsOwnerValue = 0;
+    CbPool graphicsOwnerCbs;
 
     std::mutex upMutex;
     CbPool upCbs;
@@ -378,9 +383,9 @@ struct GpuTransfer::Impl {
         : dev(d)
         , opt(o)
         , vk(d.device())
-        , ownership(d.info().transferFamily != d.info().computeFamily)
         , computeFamily(d.info().computeFamily)
         , transferFamily(d.info().transferFamily)
+        , graphicsFamily(d.info().graphicsQueue ? d.info().graphicsFamily : d.info().computeFamily)
         , chunk(std::max<VkDeviceSize>(1, d.info().copyChunkSize))
         , stagingPiece(std::min<VkDeviceSize>(o.stripBytes, chunk))
         , copies(o.copyThreads)
@@ -412,11 +417,11 @@ struct GpuTransfer::Impl {
                 b = {};
             }
         }
-        for (VkCommandPool p : { upCbs.pool, downCbs.pool, ownerCbs.pool, compPool }) {
+        for (VkCommandPool p : { upCbs.pool, downCbs.pool, ownerCbs.pool, graphicsOwnerCbs.pool, compPool }) {
             if (p)
                 vkDestroyCommandPool(vk, p, nullptr);
         }
-        for (VkSemaphore s : { upTL, downTL, ownerTL, compTL }) {
+        for (VkSemaphore s : { upTL, downTL, ownerTL, graphicsOwnerTL, compTL }) {
             if (s)
                 vkDestroySemaphore(vk, s, nullptr);
         }
@@ -527,6 +532,12 @@ struct GpuTransfer::Impl {
             return s;
         if (GpuStatus s = createPool(computeFamily, compPool); !s)
             return s;
+        if (separateGraphics()) {
+            if (GpuStatus s = createPool(graphicsFamily, graphicsOwnerCbs.pool); !s)
+                return s;
+            if (GpuStatus s = dev.createTimelineSemaphore(0, graphicsOwnerTL); !s)
+                return s;
+        }
         compCbs.resize(depth + 1);
         if (GpuStatus s = allocateCbs(compPool, depth + 1, compCbs.data()); !s)
             return s;
@@ -624,52 +635,66 @@ struct GpuTransfer::Impl {
         return {};
     }
 
+    bool separateGraphics() const { return graphicsFamily != computeFamily; }
+
+    // A graphics handoff on a device whose graphics family is the compute family is a compute handoff.
+    bool onGraphics(HandoffFamily family) const { return family == HandoffFamily::Graphics && separateGraphics(); }
+
+    uint32_t ownerFamily(HandoffFamily family) const { return onGraphics(family) ? graphicsFamily : computeFamily; }
+
+    bool ownership(HandoffFamily family) const { return ownerFamily(family) != transferFamily; }
+
     template <typename RecordFn>
-    GpuStatus submitOwner(RecordFn&& record, std::span<const VkSemaphoreSubmitInfo> waits, TimelineValue& done)
+    GpuStatus submitOwner(HandoffFamily family, RecordFn&& record, std::span<const VkSemaphoreSubmitInfo> waits,
+                          TimelineValue& done)
     {
+        const bool graphics = onGraphics(family);
+        CbPool& cbs = graphics ? graphicsOwnerCbs : ownerCbs;
+        const VkSemaphore timeline = graphics ? graphicsOwnerTL : ownerTL;
         std::lock_guard<std::mutex> lock(ownerMutex);
+        uint64_t& last = graphics ? graphicsOwnerValue : ownerValue;
         size_t index = 0;
-        if (GpuStatus s = acquireCb(ownerCbs, index); !s) {
+        if (GpuStatus s = acquireCb(cbs, index); !s) {
             return s;
         }
-        VkCommandBuffer cb = ownerCbs.entries[index].cb;
+        VkCommandBuffer cb = cbs.entries[index].cb;
         record(cb);
         if (GpuStatus s = dev.check(vkEndCommandBuffer(cb), "vkEndCommandBuffer"); !s) {
             return s;
         }
-        const uint64_t v = ownerValue + 1;
-        if (GpuStatus s = submit(QueueKind::Compute, cb, waits, ownerTL, v); !s) {
+        const uint64_t v = last + 1;
+        if (GpuStatus s = submit(graphics ? QueueKind::Graphics : QueueKind::Compute, cb, waits, timeline, v); !s) {
             return s;
         }
-        ownerValue = v;
-        ownerCbs.entries[index] = { cb, ownerTL, v };
-        done = { ownerTL, v };
+        last = v;
+        cbs.entries[index] = { cb, timeline, v };
+        done = { timeline, v };
         return {};
     }
 
-    void transferRelease(VkCommandBuffer cb, VkBuffer b, VkDeviceSize offset, VkDeviceSize size) const
+    void transferRelease(VkCommandBuffer cb, VkBuffer b, VkDeviceSize offset, VkDeviceSize size, uint32_t owner) const
     {
         bufferBarrier(cb, b, offset, size, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                      VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE, transferFamily, computeFamily);
+                      VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE, transferFamily, owner);
     }
 
-    void computeAcquire(VkCommandBuffer cb, VkBuffer b, VkDeviceSize offset, VkDeviceSize size) const
+    void computeAcquire(VkCommandBuffer cb, VkBuffer b, VkDeviceSize offset, VkDeviceSize size, uint32_t owner) const
     {
         bufferBarrier(cb, b, offset, size, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
                       VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
-                      transferFamily, computeFamily);
+                      transferFamily, owner);
     }
 
-    void computeRelease(VkCommandBuffer cb, VkBuffer b, VkDeviceSize offset, VkDeviceSize size) const
+    void computeRelease(VkCommandBuffer cb, VkBuffer b, VkDeviceSize offset, VkDeviceSize size, uint32_t owner) const
     {
         bufferBarrier(cb, b, offset, size, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
-                      VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE, computeFamily, transferFamily);
+                      VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE, owner, transferFamily);
     }
 
-    void transferAcquire(VkCommandBuffer cb, VkBuffer b, VkDeviceSize offset, VkDeviceSize size) const
+    void transferAcquire(VkCommandBuffer cb, VkBuffer b, VkDeviceSize offset, VkDeviceSize size, uint32_t owner) const
     {
         bufferBarrier(cb, b, offset, size, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_COPY_BIT,
-                      VK_ACCESS_2_TRANSFER_READ_BIT, computeFamily, transferFamily);
+                      VK_ACCESS_2_TRANSFER_READ_BIT, owner, transferFamily);
     }
 
     void stamp(VkCommandBuffer cb, const StreamOptions& o, uint32_t which) const
@@ -1040,7 +1065,8 @@ struct GpuTransfer::Impl {
         collectRetired();
         const Clock::time_point h0 = Clock::now();
         const std::vector<VkSemaphoreSubmitInfo> waits = waitInfos(o.waits);
-        const bool handoff = ownership && o.handoff != ComputeHandoff::None;
+        const bool handoff = ownership(o.family) && o.handoff != ComputeHandoff::None;
+        const uint32_t owner = ownerFamily(o.family);
         const VkDeviceSize bytes = src.bytes;
         uint64_t v = 0;
         {
@@ -1070,7 +1096,7 @@ struct GpuTransfer::Impl {
                     chunkedCopy(cb, seg.buffer, seg.bufferOffset, dst.buffer(), offset + seg.hostOffset, seg.bytes);
                 }
                 if (handoff) {
-                    transferRelease(cb, dst.buffer(), offset, bytes);
+                    transferRelease(cb, dst.buffer(), offset, bytes, owner);
                 }
                 stamp(cb, o, 1);
                 if (GpuStatus s = submitTransfer(QueueKind::Upload, upCbs, ci, waits, v); !s) {
@@ -1110,7 +1136,7 @@ struct GpuTransfer::Impl {
                     const VkBufferCopy region { 0, offset + off, len };
                     vkCmdCopyBuffer(cb, upSlots[r].buffer, dst.buffer(), 1, &region);
                     if (last && handoff) {
-                        transferRelease(cb, dst.buffer(), offset, bytes);
+                        transferRelease(cb, dst.buffer(), offset, bytes, owner);
                     }
                     if (last) {
                         stamp(cb, o, 1);
@@ -1126,8 +1152,7 @@ struct GpuTransfer::Impl {
         }
         if (handoff && o.handoff == ComputeHandoff::Submit) {
             const VkSemaphoreSubmitInfo w = TimelineValue { upTL, v }.waitInfo();
-            return submitOwner([&](VkCommandBuffer cb) { computeAcquire(cb, dst.buffer(), offset, bytes); },
-                               std::span<const VkSemaphoreSubmitInfo>(&w, 1), done);
+            return submitOwner(o.family, [&](VkCommandBuffer cb) { computeAcquire(cb, dst.buffer(), offset, bytes, owner); }, std::span<const VkSemaphoreSubmitInfo>(&w, 1), done);
         }
         done = { upTL, v };
         return {};
@@ -1142,13 +1167,12 @@ struct GpuTransfer::Impl {
         collectRetired();
         const Clock::time_point h0 = Clock::now();
         std::vector<VkSemaphoreSubmitInfo> waits = waitInfos(o.waits);
-        const bool handoff = ownership && o.handoff != ComputeHandoff::None;
+        const bool handoff = ownership(o.family) && o.handoff != ComputeHandoff::None;
+        const uint32_t owner = ownerFamily(o.family);
         const VkDeviceSize bytes = dst.bytes;
         if (handoff && o.handoff == ComputeHandoff::Submit) {
             TimelineValue released;
-            if (GpuStatus s = submitOwner([&](VkCommandBuffer cb) { computeRelease(cb, src.buffer(), offset, bytes); },
-                                          waits, released);
-                !s) {
+            if (GpuStatus s = submitOwner(o.family, [&](VkCommandBuffer cb) { computeRelease(cb, src.buffer(), offset, bytes, owner); }, waits, released); !s) {
                 return s;
             }
             waits = { released.waitInfo() };
@@ -1178,7 +1202,7 @@ struct GpuTransfer::Impl {
             VkCommandBuffer cb = downCbs.entries[ci].cb;
             stamp(cb, o, 0);
             if (handoff) {
-                transferAcquire(cb, src.buffer(), offset, bytes);
+                transferAcquire(cb, src.buffer(), offset, bytes, owner);
             }
             for (const ImportSeg& seg : segs) {
                 chunkedCopy(cb, src.buffer(), offset + seg.hostOffset, seg.buffer, seg.bufferOffset, seg.bytes);
@@ -1212,7 +1236,7 @@ struct GpuTransfer::Impl {
             if (i == 0) {
                 stamp(cb, o, 0);
                 if (handoff) {
-                    transferAcquire(cb, src.buffer(), offset, bytes);
+                    transferAcquire(cb, src.buffer(), offset, bytes, owner);
                 }
             }
             const VkBufferCopy region { offset + off, 0, len };
@@ -1408,19 +1432,19 @@ GpuTransfer::wait(TimelineValue value)
 
 void
 GpuTransfer::recordComputeAcquire(VkCommandBuffer computeCmd, const GpuBuffer& buffer, VkDeviceSize offset,
-                                  VkDeviceSize bytes) const
+                                  VkDeviceSize bytes, HandoffFamily family) const
 {
-    if (impl_->ownership) {
-        impl_->computeAcquire(computeCmd, buffer.buffer(), offset, bytes);
+    if (impl_->ownership(family)) {
+        impl_->computeAcquire(computeCmd, buffer.buffer(), offset, bytes, impl_->ownerFamily(family));
     }
 }
 
 void
 GpuTransfer::recordComputeRelease(VkCommandBuffer computeCmd, const GpuBuffer& buffer, VkDeviceSize offset,
-                                  VkDeviceSize bytes) const
+                                  VkDeviceSize bytes, HandoffFamily family) const
 {
-    if (impl_->ownership) {
-        impl_->computeRelease(computeCmd, buffer.buffer(), offset, bytes);
+    if (impl_->ownership(family)) {
+        impl_->computeRelease(computeCmd, buffer.buffer(), offset, bytes, impl_->ownerFamily(family));
     }
 }
 

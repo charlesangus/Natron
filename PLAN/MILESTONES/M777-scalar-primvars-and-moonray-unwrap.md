@@ -38,7 +38,7 @@ A "light blocker" card with `primvars:moonray:visible_in_camera = false` still s
 
 ## Phase 777.2: hdMoonray
 
-- [ ] M777.P2.T1 — Unwrap one-element arrays for scalar RDL attributes in hdMoonray and re-pin
+- [x] M777.P2.T1 — Unwrap one-element arrays for scalar RDL attributes in hdMoonray and re-pin
   - files: hdMoonray fork (`charlesangus/hdMoonray`, submodule `moonray/hydra/hdMoonray` of `charlesangus/openmoonray`): `lib/hydramoonray/ValueConverter.cc`, `lib/hydramoonray/Primvars.cc` (`primvarAttributeOverride`), `lib/hydramoonray/GeometryMixin.cc` (`restoreVisibility`); `tools/ci/local/deps/pins-image.json` (`openmoonray`: `commit`, `version`, `asset`, `sha256`, `submodule_commits["moonray/hydra/hdMoonray"]`); `tools/ci/local/README.md` (~100-135, stale `NATRON_MOONRAY_*` ARG text and branch name)
   - approach: in `ValueConverter::setAttribute`, for scalar RDL types, when the value is a one-element `VtArray` of a host type that case accepts, set it from the element (one small helper beside `_setAttributeRef`, not a rewrite of the switch); empty or longer arrays keep the "cannot convert" error. In `restoreVisibility`, accept `VtArray<bool>`/`VtArray<int>` of size 1. Branch both forks off the current pin (head of `natron/f24-uat-fix1`: openmoonray `6a7279ce49`, hdMoonray `21359c5b07`) as `natron/m777-primvar-unwrap`; the PM commits and pushes the fork changes, bumps the openmoonray gitlink, then sets the pin. The pin's `sha256` comes from `mirror.py --snapshot-only openmoonray`.
   - verify: the hdMoonray sources compile in the dev image's MoonRay build (dev-image.yml run green); README no longer names `NATRON_MOONRAY_COMMIT`.

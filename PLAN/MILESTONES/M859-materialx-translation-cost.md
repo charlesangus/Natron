@@ -40,7 +40,9 @@ M442 - MoonRay MaterialX Backend measured `MtlxTranslationScale.ColdSyncAndOnePa
   - size: M
 
 - [x] M859.P1.T2 — Record where the time goes and settle the plan for the later phases
-  - files: this milestone file (`## Decisions`); reads the gate log from P1.T1, `Engine/Nodes/Scene/Mtlx/MtlxTranslator.cpp`, `.local/tmp/m440/src/hdMtlx.cpp`
+  - files: this milestone file (`## Decisions`
+- 2026-12-14: 2000-material scale test (P5.T1) holds the budget: release gate repeats cold 1.19-1.52 s, median edit 0.54-0.79 ms; after review fixes cold 0.68 s, median edit 0.36 ms. Textured shapes now translate (test shader list gained ND_image_color3/ND_multiply_color3). Merged as fa4aab6107 (#658).
+); reads the gate log from P1.T1, `Engine/Nodes/Scene/Mtlx/MtlxTranslator.cpp`, `.local/tmp/m440/src/hdMtlx.cpp`
   - approach: from the P1.T1 gate's lines, write a Decisions entry with the per-stage cost per material (ms and share of cold) for both network shapes, naming which stages scale with the library size (import, upgrade, validate, cache build, teardown) and which with the network. If the unattributed remainder is above 15% of cold, sample the release test binary with eu-stack in natron-dev (`docker exec -u root --privileged`, 20 to 50 samples during the cold loop with `NATRON_MTLX_SCALE_MATERIALS=2000`; no perf in the container) from the gate run's artifacts or a local release build if the artifacts carry no test binary, and add the hot frames to the entry. Then estimate the per-material cost left once every library-sized stage is gone, against the budget's 15 ms per material (30 s / 2000) and 33 ms per edit, and record whether Phase 859.3's candidates and Phase 859.4's cache look needed. If the profile contradicts this milestone's premise (for example the library stages are a small share), stop and put the revised plan to the user before Phase 859.2.
   - verify: the Decisions entry exists, its stages account for at least 85% of cold sync, and it states the predicted per-material cost after Phase 859.2.
   - size: L
@@ -85,7 +87,7 @@ M442 - MoonRay MaterialX Backend measured `MtlxTranslationScale.ColdSyncAndOnePa
 
 ## Phase 859.5: The 2000-material budget
 
-- [ ] M859.P5.T1 — Scale the test to 2000 materials and assert the budget
+- [x] M859.P5.T1 — Scale the test to 2000 materials and assert the budget
   - files: `Tests/Scene/MtlxTranslationScale_Test.cpp` (`kDefaultMaterials` ~74-78, the edit block ~229-251, the prints ~268-274), `Tests/SuiteProperties.cmake` (`_natron_serial_suites` ~9-18)
   - approach: release default 2000 materials; debug keeps a small count and asserts no timing (it only checks every material translates and the edit lands). In release, after the existing correctness checks, assert cold sync <= 30000 ms and the median of 9 one-parameter edits (each on a different material, dirtied and read as the current single edit is) <= 33 ms, printing every edit's time and the maximum; keep `translationCount()` rising by exactly one per edit. The message of each failed bound prints the stage lines so a failure names its stage. Add `MtlxTranslationScale` to `_natron_serial_suites` with a comment, as it asserts wall-clock bounds. Keep `NATRON_MTLX_SCALE_MATERIALS` for local measurement.
   - verify: `tools/ci/remote/build.sh release --repeat-test MtlxTranslationScale:5 --repeat-parallel 1` and a debug `--ctest-regex MtlxTranslationScale` run both end with zero `FAILED` lines (count FAILED, not PASSED); the release cold and median edit times of the five runs are recorded in Decisions.

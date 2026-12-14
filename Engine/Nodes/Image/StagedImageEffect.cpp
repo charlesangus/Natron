@@ -380,6 +380,12 @@ StagedImageEffect::renderGpu(const GpuRenderArgs& args)
     return recordStagesGpu(plan, args, op);
 }
 
+bool
+StagedImageEffect::gpuRecordsDraws(const GpuQuery& query) const
+{
+    return (imagePipelineSpec().op == OpKind::Custom) && opGpuRecordsDraws(query);
+}
+
 GpuStageSummary
 StagedImageEffect::getGpuStageSummary(double time,
                                       ViewIdx view)

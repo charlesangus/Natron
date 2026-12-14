@@ -1,0 +1,407 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Tests_RasterRegionTestEffect_h
+#define Tests_RasterRegionTestEffect_h
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <list>
+#include <memory>
+#include <mutex>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "MultiTimeTestEffect.h"
+
+#include "Engine/AppManager.h"
+#include "Engine/EffectInstance.h"
+#include "Engine/Image.h"
+#include "Engine/ImageLayerDesc.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Image/GpuRender.h"
+#include "Engine/Nodes/Image/ImagePipelineSpec.h"
+#include "Engine/Nodes/Image/Op.h"
+#include "Engine/Nodes/Image/StagedImageEffect.h"
+#include "Engine/Nodes/NodeSpec.h"
+#include "Engine/RectI.h"
+#include "Engine/RenderScale.h"
+#include "Engine/ViewIdx.h"
+
+#ifdef NATRON_HAVE_GPU
+#include "Engine/Gpu/GpuDevice.h"
+#include "Engine/Gpu/GpuKernelRegistry.h"
+#include "Engine/Gpu/GpuRaster.h"
+#include "Engine/Gpu/GpuRecord.h"
+#include "Engine/Gpu/GpuRuntime.h"
+#include "Engine/Gpu/GpuTexture.h"
+#include "Engine/GpuContext.h"
+#endif
+
+#define kTestPluginIDRasterRegion "test.natron.built-in.RasterRegion"
+
+NATRON_NAMESPACE_ENTER
+
+namespace RasterRegionTest {
+
+inline constexpr InputSpec kSourceInputs[] = {
+    InputSpec { .label = "Source" },
+};
+
+inline constexpr NodeSpec kRasterRegionSpec = {
+    .id = kTestPluginIDRasterRegion,
+    .label = "Test Raster Region",
+    .grouping = "Other/Test",
+    .inputs = kSourceInputs,
+};
+
+inline constexpr ImagePipelineSpec kCustomPipeline = {
+    .stages = {},
+    .layers = LayerPolicy::none(),
+    .op = OpKind::Custom,
+};
+
+struct PixelRect {
+    int x1, y1, x2, y2;
+};
+
+// In full-scale pixels; they overlap on [30, 50) x [24, 40).
+inline constexpr PixelRect kRects[2] = { { 10, 8, 50, 40 }, { 30, 24, 80, 56 } };
+
+inline PixelRect
+scaledRect(const PixelRect& rect,
+           unsigned int mipmapLevel)
+{
+    return PixelRect { rect.x1 >> mipmapLevel, rect.y1 >> mipmapLevel, rect.x2 >> mipmapLevel, rect.y2 >> mipmapLevel };
+}
+
+#ifdef NATRON_HAVE_GPU
+// The push-constant block of region_raster_test.slang.
+struct RasterParams {
+    float viewport[2];
+    int32_t origin[2];
+    int32_t sourceSize[2];
+    uint32_t sourceStride;
+    uint32_t sourceOffset;
+    uint32_t mode;
+    uint32_t pad[3];
+    float colour[4];
+};
+
+static_assert(sizeof(RasterParams) == 64);
+#endif
+
+/**
+ * @brief A Custom op over 4-component float images. With Draw Rects on, it adds 1 to every channel inside each of
+ * kRects, so their overlap gains 2; on the GPU it draws that, the Source with a full-window quad and the rectangles
+ * with additive blending, and so records on the graphics queue. With Draw Rects off it copies its Source, on the GPU
+ * without drawing.
+ **/
+class RasterRegionTestEffect
+    : public StagedImageEffect {
+public:
+    static EffectInstance* BuildEffect(NodePtr node)
+    {
+        return new RasterRegionTestEffect(node);
+    }
+
+    explicit RasterRegionTestEffect(NodePtr node)
+        : StagedImageEffect(node)
+    {
+    }
+
+    virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return staticNodeSpec<kRasterRegionSpec>();
+    }
+
+    virtual const ImagePipelineSpec& imagePipelineSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return staticImagePipelineSpec<kCustomPipeline, kRasterRegionSpec>();
+    }
+
+    virtual void addAcceptedComponents(int /*inputNb*/,
+                                       std::list<ImageLayerDesc>* comps) OVERRIDE FINAL
+    {
+        comps->push_back(ImageLayerDesc::getRGBAComponents());
+    }
+
+private:
+    virtual void initializeKnobs() OVERRIDE FINAL
+    {
+        const KnobPagePtr page = createControlsPage();
+        KnobBoolPtr drawRects = createKnob<KnobBool>(std::string("Draw Rects"));
+        drawRects->setName("drawRects");
+        drawRects->setAnimationEnabled(false);
+        drawRects->setDefaultValue(true);
+        page->addKnob(drawRects);
+        _drawRects = drawRects;
+        addStageKnobs(page);
+    }
+
+    bool drawsRects(double time,
+                    ViewIdx view) const
+    {
+        KnobBoolPtr knob = _drawRects.lock();
+
+        return knob && knob->getValueAtTime(time, 0, view);
+    }
+
+    virtual bool isOpIdentity(double /*time*/,
+                              const RenderScale& /*scale*/,
+                              const RectI& /*roi*/,
+                              ViewIdx /*view*/) OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    virtual StatusEnum renderOp(const RenderActionArgs& args,
+                                const StagePlan& /*plan*/) OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        const bool draws = drawsRects(args.time, args.view);
+        const unsigned int mipmapLevel = args.mappedScale.toMipmapLevel();
+        const PixelRect rects[2] = { scaledRect(kRects[0], mipmapLevel), scaledRect(kRects[1], mipmapLevel) };
+        for (const std::pair<ImageLayerDesc, ImagePtr>& output : args.outputLayers) {
+            const ImagePtr& dst = output.second;
+            if (!dst || (dst->getBitDepth() != eImageBitDepthFloat) || (dst->getComponentsCount() != 4)) {
+                return eStatusFailed;
+            }
+            const ImagePtr src = fetchInputAt(0, args.time, args, &output.first);
+            if (src && (src->getBitDepth() != eImageBitDepthFloat)) {
+                return eStatusFailed;
+            }
+            const int srcComps = src ? std::min(4, (int)src->getComponentsCount()) : 0;
+            std::unique_ptr<Image::ReadAccess> srcAccess;
+            if (src) {
+                srcAccess.reset(new Image::ReadAccess(src->getReadRights()));
+            }
+            Image::WriteAccess dstAccess(dst.get());
+            for (int y = args.roi.y1; y < args.roi.y2; ++y) {
+                for (int x = args.roi.x1; x < args.roi.x2; ++x) {
+                    float* pixel = (float*)dstAccess.pixelAt(x, y);
+                    if (!pixel) {
+                        return eStatusFailed;
+                    }
+                    const float* in = srcAccess ? (const float*)srcAccess->pixelAt(x, y) : nullptr;
+                    float added = 0.f;
+                    if (draws) {
+                        for (const PixelRect& r : rects) {
+                            if ((x >= r.x1) && (x < r.x2) && (y >= r.y1) && (y < r.y2)) {
+                                added += 1.f;
+                            }
+                        }
+                    }
+                    for (int c = 0; c < 4; ++c) {
+                        pixel[c] = ((in && (c < srcComps)) ? in[c] : 0.f) + added;
+                    }
+                }
+            }
+        }
+
+        return eStatusOK;
+    }
+
+    virtual bool canRenderOpOnGpu(const GpuQuery& query) const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+#ifdef NATRON_HAVE_GPU
+        if ((query.bitDepth != eImageBitDepthFloat) || (query.nComps != 4) || query.hasMask) {
+            return false;
+        }
+        if (!drawsRects(query.time, query.view)) {
+            return true;
+        }
+        GpuContext* context = appPTR ? appPTR->getGpuContext() : nullptr;
+        gpu::GpuRuntime* runtime = (context && context->isAvailable()) ? context->runtime() : nullptr;
+
+        return runtime && runtime->device().rasterFloatBlend();
+#else
+        Q_UNUSED(query);
+
+        return false;
+#endif
+    }
+
+    virtual bool opGpuRecordsDraws(const GpuQuery& query) const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return drawsRects(query.time, query.view);
+    }
+
+    virtual bool getOpGpuInputLayer(int /*inputNb*/,
+                                    const ImageLayerDesc& plane,
+                                    double /*time*/,
+                                    ViewIdx /*view*/,
+                                    ImageLayerDesc* layer) const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        *layer = plane;
+
+        return true;
+    }
+
+    virtual StatusEnum renderOpGpu(const GpuRenderArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+#ifdef NATRON_HAVE_GPU
+        const GpuImageView* source = args.inputAt(0, args.query.time);
+        const GpuImageView& output = args.output;
+        const RectI& rect = args.outputRect;
+        if (!source || (source->nComps != 4) || ((source->byteOffset % sizeof(float)) != 0) || !output.buffer || (output.nComps != 4) || !output.bounds.contains(rect)) {
+            return eStatusFailed;
+        }
+        if ((rect.width() <= 0) || (rect.height() <= 0)) {
+            return eStatusOK;
+        }
+        if (!drawsRects(args.query.time, args.query.view)) {
+            if (!source->bounds.contains(rect)) {
+                return eStatusFailed;
+            }
+            const std::vector<VkBufferCopy> rows = rowCopies(rect, *source, (VkDeviceSize)source->rowStrideFloats * sizeof(float), output);
+
+            return args.context.copyBuffer(*source->buffer, *output.buffer, rows).ok() ? eStatusOK : eStatusFailed;
+        }
+        if (!args.context.isRaster()) {
+            return eStatusFailed;
+        }
+
+        const float w = (float)rect.width();
+        const float h = (float)rect.height();
+        const std::array<float, 12> quad = { 0.f, 0.f, w, 0.f, w, h, 0.f, 0.f, w, h, 0.f, h };
+        // Relative to the output rectangle, which in a strip run is one strip: what falls outside is clipped.
+        const unsigned int mipmapLevel = args.query.mappedScale.toMipmapLevel();
+        std::array<float, 24> rectangles {};
+        for (int i = 0; i < 2; ++i) {
+            const PixelRect r = scaledRect(kRects[i], mipmapLevel);
+            const float x0 = (float)(r.x1 - rect.x1);
+            const float y0 = (float)(r.y1 - rect.y1);
+            const float x1 = (float)(r.x2 - rect.x1);
+            const float y1 = (float)(r.y2 - rect.y1);
+            const std::array<float, 12> corners = { x0, y0, x1, y0, x1, y1, x0, y0, x1, y1, x0, y1 };
+            std::copy(corners.begin(), corners.end(), rectangles.begin() + 12 * i);
+        }
+        gpu::GpuBuffer* quadPositions = nullptr;
+        gpu::GpuBuffer* rectPositions = nullptr;
+        if (!args.context.scratch(sizeof(quad), quadPositions) || !quadPositions || !args.context.updateBuffer(*quadPositions, 0, std::as_bytes(std::span<const float>(quad))) || !args.context.scratch(sizeof(rectangles), rectPositions) || !rectPositions || !args.context.updateBuffer(*rectPositions, 0, std::as_bytes(std::span<const float>(rectangles)))) {
+            return eStatusFailed;
+        }
+
+        std::unique_ptr<gpu::GpuTexture> texture;
+        if (!gpu::GpuTexture::createAttachment(args.context.device(), (uint32_t)rect.width(), (uint32_t)rect.height(), 4, texture) || !texture) {
+            return eStatusFailed;
+        }
+        const gpu::GpuTexture& attachment = *texture;
+        args.context.hold(std::shared_ptr<gpu::GpuTexture>(std::move(texture)));
+
+        RasterParams params {};
+        params.viewport[0] = w;
+        params.viewport[1] = h;
+        params.origin[0] = rect.x1 - source->bounds.x1;
+        params.origin[1] = rect.y1 - source->bounds.y1;
+        params.sourceSize[0] = source->bounds.width();
+        params.sourceSize[1] = source->bounds.height();
+        params.sourceStride = (uint32_t)source->rowStrideFloats;
+        params.sourceOffset = (uint32_t)(source->byteOffset / sizeof(float));
+        params.mode = 0;
+        if (!args.context.beginRaster(attachment, { 0.f, 0.f, 0.f, 0.f }) || !args.context.draw(gpu::GpuRasterId::region_raster_test, gpu::GpuRasterBlend::Replace, { quadPositions, source->buffer }, std::as_bytes(std::span<const RasterParams>(&params, 1)), 6)) {
+            return eStatusFailed;
+        }
+        params.mode = 1;
+        for (int c = 0; c < 4; ++c) {
+            params.colour[c] = 1.f;
+        }
+        if (!args.context.draw(gpu::GpuRasterId::region_raster_test, gpu::GpuRasterBlend::Additive, { rectPositions, source->buffer },
+                               std::as_bytes(std::span<const RasterParams>(&params, 1)), 12)
+            || !args.context.endRaster()) {
+            return eStatusFailed;
+        }
+
+        const VkDeviceSize rowBytes = (VkDeviceSize)rect.width() * 4 * sizeof(float);
+        if ((output.bounds == rect) && (output.rowStrideFloats == rect.width() * 4) && ((output.byteOffset % (4 * sizeof(float))) == 0)) {
+            return args.context.copyToImage(*output.buffer, output.byteOffset).ok() ? eStatusOK : eStatusFailed;
+        }
+        gpu::GpuBuffer* packed = nullptr;
+        if (!args.context.scratch(attachment.packedBytes(), packed) || !packed || !args.context.copyToImage(*packed)) {
+            return eStatusFailed;
+        }
+        GpuImageView packedView;
+        packedView.bounds = rect;
+        packedView.rowStrideFloats = rect.width() * 4;
+        packedView.nComps = 4;
+        const std::vector<VkBufferCopy> rows = rowCopies(rect, packedView, rowBytes, output);
+
+        return args.context.copyBuffer(*packed, *output.buffer, rows).ok() ? eStatusOK : eStatusFailed;
+#else
+        Q_UNUSED(args);
+
+        return eStatusFailed;
+#endif
+    }
+
+#ifdef NATRON_HAVE_GPU
+    // One copy per row of rect, from src, whose rows are srcRowBytes apart, into dst.
+    static std::vector<VkBufferCopy> rowCopies(const RectI& rect,
+                                               const GpuImageView& src,
+                                               VkDeviceSize srcRowBytes,
+                                               const GpuImageView& dst)
+    {
+        std::vector<VkBufferCopy> rows;
+        const VkDeviceSize pixelBytes = 4 * sizeof(float);
+        const VkDeviceSize dstRowBytes = (VkDeviceSize)dst.rowStrideFloats * sizeof(float);
+        for (int y = rect.y1; y < rect.y2; ++y) {
+            VkBufferCopy row;
+            row.srcOffset = src.byteOffset + (VkDeviceSize)(y - src.bounds.y1) * srcRowBytes + (VkDeviceSize)(rect.x1 - src.bounds.x1) * pixelBytes;
+            row.dstOffset = dst.byteOffset + (VkDeviceSize)(y - dst.bounds.y1) * dstRowBytes + (VkDeviceSize)(rect.x1 - dst.bounds.x1) * pixelBytes;
+            row.size = (VkDeviceSize)rect.width() * pixelBytes;
+            rows.push_back(row);
+        }
+
+        return rows;
+    }
+#endif
+
+    KnobBoolWPtr _drawRects;
+};
+
+} // namespace RasterRegionTest
+
+/**
+ * @brief Registers the raster region test plug-in, once per process.
+ **/
+inline void
+registerRasterRegionTestPluginOnce()
+{
+    static std::once_flag once;
+
+    std::call_once(once, []() {
+        MultiTimeTest::registerPlugin<RasterRegionTest::RasterRegionTestEffect>();
+    });
+}
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Tests_RasterRegionTestEffect_h

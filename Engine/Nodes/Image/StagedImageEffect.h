@@ -217,6 +217,11 @@ public:
      **/
     virtual StatusEnum renderGpu(const GpuRenderArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    /**
+     * @brief For a Custom op, opGpuRecordsDraws(). False for every other op.
+     **/
+    virtual bool gpuRecordsDraws(const GpuQuery& query) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
     virtual GpuStageSummary getGpuStageSummary(double time,
                                                ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
@@ -522,6 +527,17 @@ protected:
      * metadata.
      **/
     virtual bool canRenderOpOnGpu(const GpuQuery& /*query*/) const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    /**
+     * @brief Whether renderOpGpu() records draws for query, so that its region records on the
+     * graphics queue. Answers as canRenderOpOnGpu() does, from the query and the node's settings
+     * only; a node that draws also refuses in canRenderOpOnGpu() a device without
+     * GpuDevice::rasterFloatBlend().
+     **/
+    virtual bool opGpuRecordsDraws(const GpuQuery& /*query*/) const WARN_UNUSED_RETURN
     {
         return false;
     }

@@ -205,8 +205,10 @@ buildBakeInfos()
         solverInfos[ePyroQuickSetupCreateLights],
         solverInfos[ePyroQuickSetupCreateLightsCameras],
         solverInfos[ePyroQuickSetupCreateRenderStage],
-        solverInfos[ePyroQuickSetupSharpenVolume],
-        solverInfos[ePyroQuickSetupCacheSimulation],
+        { ePyroQuickSetupSharpenVolume, "sharpenVolume", QT_TRANSLATE_NOOP("PyroBakeVolume", "Sharpen Volume"),
+          QT_TRANSLATE_NOOP("PyroBakeVolume", "Adds a Pyro Post-Process node after this one, and turns Sharpening on in the Pyro Solver feeding it.") },
+        { ePyroQuickSetupCacheSimulation, "cacheSimulation", QT_TRANSLATE_NOOP("PyroBakeVolume", "Cache Simulation"),
+          QT_TRANSLATE_NOOP("PyroBakeVolume", "Adds a Geo File Cache node after this one to write its volumes to disk, and has the Pyro Solver feeding it keep every solved frame.") },
     };
 
     return infos;
@@ -623,7 +625,7 @@ struct PyroQuickSetupCommand::Implementation {
         if (!post) {
             return false;
         }
-        link(post, 0, solver ? solver : bake);
+        link(post, 0, bake ? bake : solver);
         if (solver) {
             edit<KnobDouble>(solver, kPyroSolverParamSharpening, kSharpeningAmount);
         }
@@ -637,7 +639,7 @@ struct PyroQuickSetupCommand::Implementation {
         if (!file) {
             return false;
         }
-        link(file, 0, solver ? solver : bake);
+        link(file, 0, bake ? bake : solver);
         if (solver) {
             edit<KnobBool>(solver, kPyroSolverParamCacheSimulation, true);
         }
@@ -762,6 +764,9 @@ struct PyroQuickSetupCommand::Implementation {
             if (!volumeFromGeometry(0, false, kBoundFieldName)) {
                 return false;
             }
+            // Extra Fields only names fields the simulation already has, so the bound volume is
+            // sourced into a field of its own first.
+            appendSources({ { kBoundFieldName, kBoundFieldName, (int)PyroSourceOperation::eCopy, (int)PyroSourceRank::eScalar } });
             const KnobStringPtr extra = std::dynamic_pointer_cast<KnobString>(solver->getKnobByName(kPyroSolverParamExtraFields));
             if (extra) {
                 const std::string current = extra->getValue();

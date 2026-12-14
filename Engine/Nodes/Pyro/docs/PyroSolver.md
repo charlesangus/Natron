@@ -277,7 +277,7 @@ Choosing an entry of **Quick Setups** creates its nodes beside the solver, conne
 - **Initialize Fire** does the same with a fire PyroSource, sources `flame` and `temperature`, and turns Create Flame Field on.
 - **Initialize Explosion** is Initialize Fire, and also turns on Add Expansion, Emit Temperature From Flame and Emit Density From Flame, so the burning flame pushes the gas outward and feeds heat and smoke.
 - **Add Color Source** adds a colour PyroSource and VolumeRasterizeAttributes, adds sources for `Cd` and `alpha`, and turns Create Cd And Alpha Fields on.
-- **Reference Bound** adds a VDBFromPolygons that makes a `bound` fog volume from geometry, and adds `bound` to Extra Fields so the tiles it covers stay simulated.
+- **Reference Bound** adds a VDBFromPolygons that makes a `bound` fog volume from geometry, adds a Source Volumes entry that copies it into a `bound` field, and adds `bound` to Extra Fields so the tiles it covers stay simulated.
 - **Setup SDF Collision** adds a VDBFromPolygons that makes a distance volume named `surface` from geometry into Volumes Or Geometry For Collision, and sets Collision Type to Collision Source.
 - **Create Pyro Look** adds a PyroBakeVolume after the solver, set to Fire when Create Flame Field is on and to Smoke otherwise.
 - **Create Lights** adds a distant key light and a dome fill light, merged by a USDMerge.

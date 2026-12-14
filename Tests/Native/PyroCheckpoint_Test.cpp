@@ -147,6 +147,69 @@ TEST(PyroCheckpointFiles, NamesAndIntervalFollowTheSettings)
     EXPECT_TRUE(pyroCheckpointDue(s, 1, 1));
 }
 
+TEST(PyroCheckpointFiles, TheIdentityTellsRenderContextsAndViewsApart)
+{
+    const U64 hash = 0x1234abcdULL;
+    EXPECT_EQ(hash, pyroCheckpointIdentity(hash, 0, 0));
+    const U64 context = pyroCheckpointIdentity(hash, 0x77ULL, 0);
+    const U64 view = pyroCheckpointIdentity(hash, 0, 1);
+    EXPECT_NE(hash, context);
+    EXPECT_NE(hash, view);
+    EXPECT_NE(context, view);
+    EXPECT_NE(context, pyroCheckpointIdentity(hash, 0x78ULL, 0));
+    EXPECT_NE(view, pyroCheckpointIdentity(hash, 0, 2));
+    EXPECT_EQ(view, pyroCheckpointIdentity(hash, 0, 1));
+}
+
+TEST(PyroCheckpointFiles, AnAbortedWriteLeavesNoFileBehind)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const PyroCheckpointSettings s = settingsIn(dir);
+
+    SparseTileField field = pyroMakeField(0.1, 1.);
+    // Noise compresses badly, so the file outgrows the writer's abort polling interval and the
+    // write stops partway rather than at the end.
+    std::vector<SparseTileCoord> tiles;
+    for (int z = 0; z < 16; ++z) {
+        for (int y = 0; y < 8; ++y) {
+            for (int x = 0; x < 8; ++x) {
+                tiles.push_back({ x, y, z });
+            }
+        }
+    }
+    field.setActiveTiles(tiles);
+    const int density = field.scalarFieldIndex(kPyroDensityField);
+    ASSERT_GE(density, 0);
+    std::uint32_t seed = 12345u;
+    float* values = field.scalarData(density);
+    for (std::size_t i = 0; i < tiles.size() * (std::size_t)kSparseTileVoxels; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        values[i] = (float)(seed >> 8) / 16777216.f;
+    }
+    GeoDetailBuilder builder;
+    (void)sparseTileExportToDetail(field, builder);
+    const GeoDetail solved = builder.finish();
+
+    int polls = 0;
+    std::string error;
+    EXPECT_EQ(PyroCheckpointWriteResult::eAborted, pyroWriteCheckpoint(s, 7, 0x1234abcdULL, solved, pyroCheckpointTiles(field), &error, [&polls]() {
+                  ++polls;
+
+                  return true;
+              }));
+    EXPECT_EQ(1, polls);
+    EXPECT_TRUE(error.empty()) << error;
+    EXPECT_FALSE(std::filesystem::exists(pyroCheckpointPath(s, 7)));
+    EXPECT_TRUE(std::filesystem::is_empty(s.folder));
+
+    EXPECT_EQ(PyroCheckpointWriteResult::eWritten, pyroWriteCheckpoint(s, 7, 0x1234abcdULL, solved, pyroCheckpointTiles(field), &error, []() {
+                  return false;
+              }))
+        << error;
+    EXPECT_TRUE(std::filesystem::exists(pyroCheckpointPath(s, 7)));
+}
+
 TEST(PyroCheckpointFiles, AWrittenCheckpointReadsBackWithItsTilesAndHash)
 {
     QTemporaryDir dir;
@@ -165,7 +228,7 @@ TEST(PyroCheckpointFiles, AWrittenCheckpointReadsBackWithItsTilesAndHash)
     const GeoDetail solved = builder.finish();
 
     std::string error;
-    ASSERT_TRUE(pyroWriteCheckpoint(s, 7, 0x1234abcdULL, solved, pyroCheckpointTiles(field), &error)) << error;
+    ASSERT_EQ(PyroCheckpointWriteResult::eWritten, pyroWriteCheckpoint(s, 7, 0x1234abcdULL, solved, pyroCheckpointTiles(field), &error)) << error;
     EXPECT_TRUE(std::filesystem::exists(pyroCheckpointPath(s, 7)));
     EXPECT_EQ(std::vector<int>({ 7 }), pyroCheckpointFrames(s));
 

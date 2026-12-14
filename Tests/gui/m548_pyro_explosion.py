@@ -1,27 +1,8 @@
 """An explosion built by the PyroSolver's Quick Setups, cached, and rendered through Storm.
 
-Graph: a PyroSolver on an empty graph; its Quick Setups "Initialize Explosion" builds a GeoPrimitive sphere emitter into a PyroSource into a
-VolumeRasterizeAttributes feeding the solver and sets its flame, expansion and emit-from-flame knobs, then
-"Create Render Stage" builds PyroBakeVolume -> GeoToUSD -> USDMerge (two USDLights and a USDCamera) -> USDRender, and
-"Cache Simulation" adds a GeoFileCache after the solver. The solver runs on the CPU at a coarse Voxel Size (SOLVER_VOXEL_SIZE)
-so 48 frames stay inside the time budget.
-
-Sections:
-  - quick setups: the expected nodes exist and are connected, and the solver's knobs hold the explosion values;
-  - interactive: the solver output at CHECK_FRAME is written to a .vdb through a VDBWrite on the solver, and its density
-    holds voxels (counted from the file header's metadata);
-  - cache: the GeoFileCache renders frames 1 to LAST_FRAME to .ngeo files under the output directory;
-  - cached: in Load From Disk mode a second VDBWrite writes the same frame from the cache, and the two .vdb files match
-    (see below);
-  - render: with the camera where Create Render Stage placed it, USDRender in Storm writes a PNG of CHECK_FRAME whose centre
-    differs from the background, and the Viewer shows it.
-
 The Python bindings expose no geometry hash, so the cached and interactive frames are compared as the .vdb files VDBWrite
 writes from each: equal size, and at most MAX_DIFFERING_BYTES differing bytes (an OpenVDB file header carries a per-file uuid).
-Renders: m548_pyro_explosion_f24.png (the Storm render) and m548_pyro_explosion_viewer_f24.png (the screen) in $NATRON_GUI_TEST_OUT.
-Solving 48 frames on the CPU is slow: run with GUI_TEST_TIMEOUT above its 300 s default.
-
-Usage: GUI_TEST_TIMEOUT=1500 Tests/gui/run-gui-test.sh Tests/gui/m548_pyro_explosion.py
+Solving 48 frames on the CPU is slow, so the test needs GUI_TEST_TIMEOUT well above its 300 s default (WATCHDOG_S).
 """
 import os
 import re

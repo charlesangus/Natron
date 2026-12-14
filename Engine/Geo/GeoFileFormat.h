@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -75,6 +76,12 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+/** @brief Raised by geoFileWrite() when GeoFileWriteOptions::aborted stopped it. */
+class GeoFileAborted : public GeoFileError {
+public:
+    using GeoFileError::GeoFileError;
+};
+
 struct GeoFileWriteOptions {
     /** @brief zstd level for dense pages; 1 favours speed. */
     int compressionLevel = 1;
@@ -83,6 +90,11 @@ struct GeoFileWriteOptions {
      * crash may lose.
      **/
     bool durable = true;
+    /**
+     * @brief Polled by geoFileWrite() as it writes; once it returns true the write stops, the
+     * temporary file is removed, the destination is left as it was and GeoFileAborted is raised.
+     **/
+    std::function<bool()> aborted;
 };
 
 struct GeoFileReadOptions {
@@ -117,7 +129,8 @@ GeoDetail geoFileDecode(std::span<const unsigned char> bytes,
 /**
  * @brief Writes @p detail to a temporary file beside @p path and renames it over @p path, so a
  * reader of @p path sees either the old file or the complete new one. On failure the temporary
- * file is removed, @p path is untouched and GeoFileError carries the OS error.
+ * file is removed, @p path is untouched and GeoFileError carries the OS error, or is a
+ * GeoFileAborted when options.aborted stopped the write.
  **/
 void geoFileWrite(const GeoDetail& detail,
                   const std::string& path,

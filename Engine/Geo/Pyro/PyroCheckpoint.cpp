@@ -30,6 +30,7 @@
 #include <cstdio>
 #include <exception>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <span>
@@ -40,6 +41,8 @@
 
 #include "Engine/Geo/GeoAttribute.h"
 #include "Engine/Geo/GeoFileFormat.h"
+#include "Engine/Hash64.h"
+#include "Engine/RenderContext.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -146,6 +149,23 @@ detailAttribute(const GeoDetail& detail,
 
 } // anonymous namespace
 
+U64
+pyroCheckpointIdentity(U64 solveHash,
+                       U64 contextKey,
+                       int view)
+{
+    const U64 mixed = mixRenderContextKey(solveHash, contextKey);
+    if (view == 0) {
+        return mixed;
+    }
+    Hash64 hash;
+    hash.append(mixed);
+    hash.append(view);
+    hash.computeHash();
+
+    return hash.value();
+}
+
 bool
 pyroCheckpointsEnabled(const PyroCheckpointSettings& settings)
 {
@@ -189,18 +209,21 @@ pyroCheckpointTiles(const SparseTileField& field)
     return field.topology().coords();
 }
 
-bool
+PyroCheckpointWriteResult
 pyroWriteCheckpoint(const PyroCheckpointSettings& settings,
                     int frame,
                     U64 solveHash,
                     const GeoDetail& solved,
                     const std::vector<SparseTileCoord>& tiles,
-                    std::string* error)
+                    std::string* error,
+                    const std::function<bool()>& aborted)
 {
     std::error_code ec;
     std::filesystem::create_directories(settings.folder, ec);
     if (ec) {
-        return fail(error, "cannot create the folder " + settings.folder + ": " + ec.message());
+        (void)fail(error, "cannot create the folder " + settings.folder + ": " + ec.message());
+
+        return PyroCheckpointWriteResult::eFailed;
     }
     std::vector<std::int32_t> flat;
     flat.reserve(tiles.size() * 3);
@@ -218,12 +241,18 @@ pyroWriteCheckpoint(const PyroCheckpointSettings& settings,
         GeoAttributeDesc tilesDesc { kPyroCheckpointTilesAttr, eGeoStorageInt32, 3 };
         tilesDesc.isArray = true;
         builder.addAttribute(eGeoAttribClassDetail, tilesDesc).setArray<std::int32_t>(0, std::span<const std::int32_t>(flat.data(), flat.size()));
-        geoFileWrite(builder.finish(), pyroCheckpointPath(settings, frame));
+        GeoFileWriteOptions options;
+        options.aborted = aborted;
+        geoFileWrite(builder.finish(), pyroCheckpointPath(settings, frame), options);
+    } catch (const GeoFileAborted&) {
+        return PyroCheckpointWriteResult::eAborted;
     } catch (const std::exception& e) {
-        return fail(error, e.what());
+        (void)fail(error, e.what());
+
+        return PyroCheckpointWriteResult::eFailed;
     }
 
-    return true;
+    return PyroCheckpointWriteResult::eWritten;
 }
 
 bool

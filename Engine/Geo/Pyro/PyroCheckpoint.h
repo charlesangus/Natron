@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -89,6 +90,15 @@ struct PyroCheckpointSearch {
     std::vector<std::string> unreadable;
 };
 
+/**
+ * @brief The identity a checkpoint is saved and matched under: @p solveHash with the render context
+ * key and the view the simulation ran under folded in, since either can make it solve differently.
+ * The main view under no context gives @p solveHash itself.
+ **/
+U64 pyroCheckpointIdentity(U64 solveHash,
+                           U64 contextKey,
+                           int view) WARN_UNUSED_RETURN;
+
 /** @brief Whether checkpoints are written and read: Save Checkpoints on, with a folder and a base name. */
 bool pyroCheckpointsEnabled(const PyroCheckpointSettings& settings) WARN_UNUSED_RETURN;
 
@@ -109,17 +119,25 @@ std::vector<int> pyroCheckpointFrames(const PyroCheckpointSettings& settings) WA
 /** @brief The active tiles of @p field, in slot order. */
 std::vector<SparseTileCoord> pyroCheckpointTiles(const SparseTileField& field) WARN_UNUSED_RETURN;
 
+enum class PyroCheckpointWriteResult {
+    eWritten,
+    eFailed,
+    eAborted,
+};
+
 /**
  * @brief Writes @p solved, the detail of solved frame @p frame, with @p solveHash and @p tiles,
- * creating the folder when missing. The file is replaced whole or not at all. False with
- * @p error set on failure.
+ * creating the folder when missing. The file is replaced whole or not at all. eFailed with
+ * @p error set on failure; eAborted, leaving no file behind, once @p aborted returns true while
+ * the file is written.
  **/
-bool pyroWriteCheckpoint(const PyroCheckpointSettings& settings,
-                         int frame,
-                         U64 solveHash,
-                         const GeoDetail& solved,
-                         const std::vector<SparseTileCoord>& tiles,
-                         std::string* error) WARN_UNUSED_RETURN;
+PyroCheckpointWriteResult pyroWriteCheckpoint(const PyroCheckpointSettings& settings,
+                                              int frame,
+                                              U64 solveHash,
+                                              const GeoDetail& solved,
+                                              const std::vector<SparseTileCoord>& tiles,
+                                              std::string* error,
+                                              const std::function<bool()>& aborted = std::function<bool()>()) WARN_UNUSED_RETURN;
 
 /** @brief Reads the checkpoint at @p path. False with @p error set when it is not a readable checkpoint. */
 bool pyroReadCheckpoint(const std::string& path,

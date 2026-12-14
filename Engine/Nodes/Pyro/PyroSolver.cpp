@@ -4390,7 +4390,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
     std::vector<std::string> checkpointNotes;
     std::vector<SparseTileCoord> resumeTiles;
     if (checkpointing && (state->frame < frame)) {
-        const PyroCheckpointSearch search = pyroFindCheckpoint(s.checkpoints, std::max(state->frame + 1, s.startFrame), frame, series.hash);
+        const PyroCheckpointSearch search = pyroFindCheckpoint(s.checkpoints, std::max(state->frame + 1, s.startFrame), frame, pyroCheckpointIdentity(series.hash, series.contextKey, series.view));
         for (const int ignored : search.mismatched) {
             checkpointNotes.push_back(getScriptName_mt_safe() + ": " + tr("the checkpoint at frame %1 (%2) was saved by another simulation and is ignored.").arg(ignored).arg(QString::fromUtf8(pyroCheckpointPath(s.checkpoints, ignored).c_str())).toStdString());
         }
@@ -4709,10 +4709,12 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         state->output = result_detail;
         if (checkpointing && pyroCheckpointDue(s.checkpoints, s.startFrame, h)) {
             std::string writeError;
-            if (pyroWriteCheckpoint(s.checkpoints, h, series.hash, *result_detail, pyroCheckpointTiles(stepper.field()), &writeError)) {
+            const PyroCheckpointWriteResult written = pyroWriteCheckpoint(s.checkpoints, h, pyroCheckpointIdentity(series.hash, series.contextKey, series.view),
+                                                                          *result_detail, pyroCheckpointTiles(stepper.field()), &writeError, hooks.aborted);
+            if (written == PyroCheckpointWriteResult::eWritten) {
                 (void)pyroPruneCheckpoints(s.checkpoints, h);
                 checkpointWarning.clear();
-            } else {
+            } else if (written == PyroCheckpointWriteResult::eFailed) {
                 if (!checkpointWarning.empty() && !notes.empty() && (notes.back() == checkpointWarning)) {
                     notes.pop_back();
                 }

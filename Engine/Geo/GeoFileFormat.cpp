@@ -214,9 +214,11 @@ osError(const std::string& path,
 class FileSink : public Sink {
 public:
     FileSink(std::FILE* file,
-             const std::string& path)
+             const std::string& path,
+             const std::function<bool()>& aborted)
         : _file(file)
         , _path(path)
+        , _aborted(aborted)
     {
     }
 
@@ -225,11 +227,24 @@ public:
         if (bytes && std::fwrite(data, 1, bytes, _file) != bytes) {
             throw GeoFileError(osError(_path, "write", errno ? errno : EIO));
         }
+        // Most writes are a few bytes of headers, so the callback is polled once per megabyte
+        // written rather than once per call.
+        _unpolled += bytes;
+        if (_aborted && (_unpolled >= kAbortPollBytes)) {
+            _unpolled = 0;
+            if (_aborted()) {
+                throw GeoFileAborted("Writing " + _path + " was aborted");
+            }
+        }
     }
 
 private:
+    static constexpr std::size_t kAbortPollBytes = std::size_t(1) << 20;
+
     std::FILE* _file;
     const std::string& _path;
+    const std::function<bool()>& _aborted;
+    std::size_t _unpolled = 0;
 };
 
 struct PageRef {
@@ -1694,8 +1709,11 @@ geoFileWrite(const GeoDetail& detail,
         throw GeoFileError(osError(path, "create", errno));
     }
     try {
-        FileSink sink(file, path);
+        FileSink sink(file, path, options.aborted);
         encodeTo(sink, detail, options);
+        if (options.aborted && options.aborted()) {
+            throw GeoFileAborted("Writing " + path + " was aborted");
+        }
         if (std::fflush(file) != 0) {
             throw GeoFileError(osError(path, "write", errno));
         }

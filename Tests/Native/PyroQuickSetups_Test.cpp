@@ -35,8 +35,13 @@
 #include <QString>
 
 #include "BaseTest.h"
+#include "CacheMemoryPressureGuard.h"
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
+#include "Engine/EffectInstance.h"
+#include "Engine/GeoDetail.h"
 #include "Engine/Knob.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -58,7 +63,9 @@
 #include "Engine/Nodes/Scene/USDMerge.h"
 #include "Engine/Nodes/Scene/USDRender.h"
 #include "Engine/Nodes/Scene/USDVolumeMaterial.h"
+#include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
+#include "Engine/TimeLine.h"
 
 NATRON_NAMESPACE_USING
 
@@ -308,6 +315,64 @@ class PyroQuickSetupsEachTest
       public ::testing::WithParamInterface<PyroQuickSetupEnum> {
 };
 
+class PyroQuickSetupsCookTest
+    : public PyroQuickSetupsTest {
+protected:
+    DisableUnreachableRAMPurging _noPurging;
+
+    virtual void TearDown() OVERRIDE
+    {
+        const NodesList nodes = getApp()->getProject()->getNodes();
+        for (NodesList::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
+            appPTR->removeAllCacheEntriesForHolder(it->get(), true);
+        }
+        PyroQuickSetupsTest::TearDown();
+    }
+
+    template <typename KNOB, typename VALUE>
+    static void set(const NodePtr& node,
+                    const char* name,
+                    VALUE value,
+                    int dimension = 0)
+    {
+        const std::shared_ptr<KNOB> knob = std::dynamic_pointer_cast<KNOB>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != nullptr) << name;
+        knob->setValue(value, ViewSpec::all(), dimension);
+    }
+
+    NodePtr sphere(double radius)
+    {
+        const NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOPRIMITIVE));
+        if (node) {
+            set<KnobChoice>(node, kGeoPrimitiveParamType, (int)eGeoShapeSphere);
+            set<KnobDouble>(node, kGeoPrimitiveParamSphereRadius, radius);
+        }
+
+        return node;
+    }
+
+    EffectInstance::RenderRoIRetCode pull(const NodePtr& node,
+                                          double time,
+                                          GeoDetailConstPtr* detail,
+                                          std::string* error)
+    {
+        ParallelRenderArgsSetter frameRenderArgs(time,
+                                                 ViewIdx(0),
+                                                 true /*isRenderUserInteraction*/,
+                                                 false /*isSequential*/,
+                                                 AbortableRenderInfo::create(true, 0),
+                                                 node,
+                                                 0 /*textureIndex*/,
+                                                 getApp()->getTimeLine().get(),
+                                                 NodePtr(),
+                                                 false /*isAnalysis*/,
+                                                 false /*draftMode*/,
+                                                 RenderStatsPtr());
+
+        return node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, ViewIdx(0), true), detail, error);
+    }
+};
+
 } // anonymous namespace
 
 TEST_F(PyroQuickSetupsTest, MenuListsEverySetupInOrder)
@@ -506,10 +571,10 @@ protected:
             break;
         }
         case ePyroQuickSetupSharpenVolume:
-            EXPECT_EQ(solver, firstOf(created, PLUGINID_NATRON_PYROPOSTPROCESS)->getGuiInput(0));
+            EXPECT_EQ(bake, firstOf(created, PLUGINID_NATRON_PYROPOSTPROCESS)->getGuiInput(0));
             break;
         case ePyroQuickSetupCacheSimulation:
-            EXPECT_EQ(solver, firstOf(created, PLUGINID_NATRON_GEOFILECACHE)->getGuiInput(0));
+            EXPECT_EQ(bake, firstOf(created, PLUGINID_NATRON_GEOFILECACHE)->getGuiInput(0));
             break;
         default:
             break;
@@ -825,4 +890,49 @@ TEST_F(PyroQuickSetupsTest, WithoutASolverTheSetupCreatesOneAndUndoRemovesIt)
     for (NodesList::const_iterator it = created.begin(); it != created.end(); ++it) {
         EXPECT_FALSE((*it)->isActivated());
     }
+}
+
+TEST_F(PyroQuickSetupsCookTest, ReferenceBoundSourcesTheBoundFieldItNamesSoTheSolverCooks)
+{
+    const double voxel = 0.2;
+    const NodePtr emitter = sphere(0.5);
+    const NodePtr density = createNode(QString::fromUtf8(PLUGINID_NATRON_VDBFROMPOLYGONS));
+    const NodePtr solver = makeSolver();
+    ASSERT_TRUE(emitter != nullptr && density != nullptr && solver != nullptr);
+    connectNodes(emitter, density, 0, true);
+    set<KnobBool>(density, kVDBFromPolygonsParamFogVDB, true);
+    set<KnobBool>(density, kVDBFromPolygonsParamDistanceVDB, false);
+    set<KnobDouble>(density, kVDBFromPolygonsParamVoxelSize, voxel);
+    connectNodes(density, solver, 0, true);
+    set<KnobDouble>(solver, kPyroSolverParamVoxelSize, voxel);
+    set<KnobChoice>(solver, kPyroSolverParamSimulationType, (int)ePyroSimulationSparse);
+    for (int d = 0; d < 3; ++d) {
+        set<KnobDouble>(solver, kPyroSolverParamSize, 2.4, d);
+        set<KnobDouble>(solver, kPyroSolverParamCenter, 0., d);
+    }
+
+    std::string error;
+    const std::shared_ptr<PyroQuickSetupCommand> command = PyroQuickSetupCommand::create(ePyroQuickSetupReferenceBound, solver, getApp()->getProject(), &error);
+    ASSERT_TRUE(command != nullptr) << error;
+    command->redo();
+
+    const std::shared_ptr<PyroSolver> effect = std::dynamic_pointer_cast<PyroSolver>(solver->getEffectInstance());
+    ASSERT_TRUE(effect != nullptr);
+    const std::vector<PyroQuickSource> sources = effect->getSourceEntries();
+    const bool sourcesBound = std::any_of(sources.begin(), sources.end(), [](const PyroQuickSource& source) {
+        return (source.volume == "bound") && (source.target == "bound");
+    });
+    EXPECT_TRUE(sourcesBound);
+
+    const NodePtr bound = firstOf(command->getCreatedNodes(), PLUGINID_NATRON_VDBFROMPOLYGONS);
+    ASSERT_TRUE(bound != nullptr);
+    const NodePtr boundShape = sphere(0.8);
+    ASSERT_TRUE(boundShape != nullptr);
+    connectNodes(boundShape, bound, 0, true);
+
+    const KnobIntPtr startFrame = std::dynamic_pointer_cast<KnobInt>(solver->getKnobByName(kPyroSolverParamStartFrame));
+    ASSERT_TRUE(startFrame != nullptr);
+    GeoDetailConstPtr detail;
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(solver, startFrame->getValue() + 2, &detail, &error)) << error;
+    EXPECT_TRUE(detail != nullptr);
 }

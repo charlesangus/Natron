@@ -2268,9 +2268,10 @@ DefaultScheduler::runWriterView(WriterFrame& frame,
             std::string error;
             if (!evaluateAndWriteGeometryFrame(output, time, view, &frame.retCode, &error)) {
                 frame.fail(error.empty() ? output->getScriptName_mt_safe() + ": frame " + QString::number(time).toStdString() + " was not written" : error);
-            } else if ((frame.retCode != EffectInstance::eRenderRoIRetCodeOk) && !isBeingAborted() && !isStoppingAdmittedFrames()) {
-                // Nobody stopped this render, so an upstream node gave up on the frame on its own (a solver whose
-                // walk was cancelled or superseded): left as an abort, the frame would go missing without a word.
+            } else if ((frame.retCode != EffectInstance::eRenderRoIRetCodeOk) && !isBeingAborted() && !isStoppingAdmittedFrames() && !abortInfo->isAborted()) {
+                // Nobody stopped this render or its frame, so an upstream node gave up on the frame on its own: left as
+                // an abort, the frame would go missing without a word. A solver walk the user cancelled from the
+                // progress panel aborts the frame itself, and stays quiet like any other cancel.
                 frame.fail(output->getScriptName_mt_safe() + ": frame " + QString::number(time).toStdString() + " was not written: the evaluation of its input stopped before it finished.");
             }
             if (frame.failed) {

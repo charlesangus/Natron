@@ -127,5 +127,5 @@ Choosing an entry of **Quick Setup** creates its nodes beside this node, connect
 - **Create Lights** adds a key light and a fill light, merged into one scene.
 - **Create Lights/Cameras** adds a key light, a fill light and a camera, merged into one scene.
 - **Create Render Stage** builds this node's volumes, lights and a camera into a scene (GeoToUSD, lights, camera, USDMerge) and adds a USDRender node to draw it. This node is the look; no other PyroBakeVolume is added.
-- **Sharpen Volume** acts on the PyroSolver feeding this node: it turns Sharpening on and adds a PyroPostProcess node after the solver. With no PyroSolver feeding this node, it adds the PyroPostProcess node after this one.
-- **Cache Simulation** acts on the PyroSolver feeding this node: it keeps every solved frame and adds a GeoFileCache node after the solver. With no PyroSolver feeding this node, it adds the GeoFileCache node after this one.
+- **Sharpen Volume** adds a PyroPostProcess node after this one and turns Sharpening on in the PyroSolver feeding this node, if any.
+- **Cache Simulation** adds a GeoFileCache node after this one and makes the PyroSolver feeding this node, if any, keep every solved frame.

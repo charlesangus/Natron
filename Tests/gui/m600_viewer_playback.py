@@ -274,9 +274,12 @@ try:
             count.setValue(SCATTER_COUNT)
             # connectInput refuses an input that is already connected.
             viewer.disconnectInput(0)
+            previous = prop("natronGeoBounds")
             require(viewer.connectInput(0, scatter), "connect the Viewer to the GeoScatter")
-            ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
-            require(ok, "the 3D view shows the scatter (%r)" % (prop("natronSceneError"),))
+            # scene_drawn is already true for the previous scene until the view notices the new input.
+            ok = yield ("until", lambda: scene_drawn() and prop("natronGeoBounds") != previous, POLL_TIMEOUT_S)
+            require(ok, "the 3D view shows the scatter (bounds %r, before the connect %r, error %r)"
+                    % (prop("natronGeoBounds"), previous, prop("natronSceneError")))
             yield ("sleep", SETTLE_MS)
             check(not prop("natronStaleCueVisible", False), "stale cue: no cue on a settled view")
             samples = []

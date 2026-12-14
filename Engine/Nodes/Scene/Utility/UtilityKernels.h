@@ -224,8 +224,8 @@ struct KernelShadeParams {
     // The bounce shaded, 0 for camera rays; the bounces the frame traces; the most by reflection and by
     // refraction.
     std::uint32_t bounce[4];
-    // The camera rays aovOut holds, the light group planes after its AOVs, and the plane of what surfaces
-    // show themselves, or kKernelNoLightGroup. A nonzero fourth shades Project3D plates as a constant colour.
+    // The camera rays aovOut holds, the light group planes after its AOVs, the plane of what surfaces
+    // show themselves, or kKernelNoLightGroup, and the kKernelShade flags.
     std::uint32_t aovLayout[4];
     // First nonzero for a deep frame, whose camera rays go on through the surfaces that do not end them; second
     // nonzero when its bins hold opacity only, so that its rays sample no lights and bounce off nothing. A nonzero
@@ -233,6 +233,12 @@ struct KernelShadeParams {
     // the bits of an int, which a deep frame's fragments take.
     std::uint32_t deep[4];
 };
+
+// Mirror kShadeConstantProject3D and kShadeHideDomes in Kernels/ShadeSurface.slang: the bits of
+// KernelShadeParams::aovLayout[3]. The second hides the domes from the misses of paths that have only gone
+// straight on from the camera, for WavefrontFrame::domeCameraVisibility off.
+const std::uint32_t kKernelShadeConstantProject3D = 1;
+const std::uint32_t kKernelShadeHideDomes = 2;
 
 static_assert(sizeof(KernelShadeParams) <= 128, "KernelShadeParams must fit the 128 bytes of push constants every device has");
 

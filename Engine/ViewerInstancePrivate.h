@@ -674,6 +674,7 @@ public:
         KnobChannelSelectWPtr alphaChannel;
         KnobIntWPtr inputs[2]; // input numbers, -1 for none
         KnobStringWPtr lockedInputs[10]; // script names in this viewer's collection, empty for none
+        KnobStringWPtr owner;
         KnobChoiceWPtr operation;
         KnobDoubleWPtr wipeCenter;
         KnobDoubleWPtr wipeAmount;

@@ -33,6 +33,7 @@
 #include <cstdio>
 #include <fstream>
 #include <future>
+#include <limits>
 #include <list>
 #include <map>
 #include <memory>
@@ -1346,4 +1347,229 @@ TEST_F(USDRenderSettingsTest, TheAovChecklistKeepsTheInputScenesProducts)
     EXPECT_TRUE(findVar(vars, "depth") != nullptr);
     EXPECT_TRUE(findVar(vars, "instanceId") != nullptr);
     EXPECT_TRUE(findVar(vars, "st") != nullptr);
+}
+
+namespace {
+// The shutter of the camera at path on stage, NaN for an attribute it lacks; false for a value
+// not held as a double.
+bool
+shutterOf(const UsdStageRefPtr& stage,
+          const char* path,
+          double* open,
+          double* close)
+{
+    const UsdPrim prim = stage->GetPrimAtPath(SdfPath(path));
+    *open = std::numeric_limits<double>::quiet_NaN();
+    *close = std::numeric_limits<double>::quiet_NaN();
+    if (!prim) {
+        return false;
+    }
+    const UsdAttribute openAttribute = prim.GetAttribute(TfToken("shutter:open"));
+    const UsdAttribute closeAttribute = prim.GetAttribute(TfToken("shutter:close"));
+
+    return openAttribute && closeAttribute && (openAttribute.GetTypeName() == SdfValueTypeNames->Double) && (closeAttribute.GetTypeName() == SdfValueTypeNames->Double) && openAttribute.Get(open, UsdTimeCode(1.)) && closeAttribute.Get(close, UsdTimeCode(1.));
+}
+
+// Whether any prim of the scene node outputs has a shutter attribute.
+bool
+authorsAShutter(const NodePtr& node)
+{
+    SceneQueryPool::Lease lease;
+    ScenePayload payload;
+    std::string error;
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk,
+              node->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error))
+        << error;
+    lease = SceneQueryPool::instance().borrow(payload, SceneLoadSet::everything(), &error);
+    const UsdStageRefPtr stage = lease.getStage();
+    if (!stage) {
+        ADD_FAILURE() << "the scene does not compose: " << error;
+
+        return false;
+    }
+    for (const UsdPrim& prim : stage->TraverseAll()) {
+        if (prim.GetAttribute(TfToken("shutter:open")) || prim.GetAttribute(TfToken("shutter:close"))) {
+            return true;
+        }
+    }
+
+    return false;
+}
+} // anon namespace
+
+// Off, the camera keeps its own shutter and the node authors none; on, the input's first camera
+// takes the knobs' shutter, as doubles.
+TEST_F(USDRenderSettingsTest, TheShutterOverrideIsAuthoredOntoTheInputsCameraOnlyWhenOn)
+{
+    NodePtr cam = camera("/World/Cam");
+    NodePtr node = settings(cam);
+    ASSERT_TRUE(cam && node);
+    KnobBool* overrideShutter = knob<KnobBool>(node, kUSDRenderSettingsParamOverrideShutter);
+    KnobDouble* shutterOpen = knob<KnobDouble>(node, kUSDRenderSettingsParamShutterOpen);
+    KnobDouble* shutterClose = knob<KnobDouble>(node, kUSDRenderSettingsParamShutterClose);
+    ASSERT_TRUE(overrideShutter && shutterOpen && shutterClose);
+    EXPECT_FALSE(overrideShutter->getValue());
+    EXPECT_DOUBLE_EQ(-0.25, shutterOpen->getValue());
+    EXPECT_DOUBLE_EQ(0.25, shutterClose->getValue());
+    EXPECT_FALSE(overrideShutter->isAnimationEnabled());
+    EXPECT_FALSE(shutterOpen->isAnimationEnabled());
+    EXPECT_FALSE(shutterClose->isAnimationEnabled());
+    EXPECT_FALSE(shutterOpen->isEnabled(0));
+    EXPECT_FALSE(shutterClose->isEnabled(0));
+    knob<KnobDouble>(cam, kUSDCameraParamShutterOpen)->setValue(0.1);
+    knob<KnobDouble>(cam, kUSDCameraParamShutterClose)->setValue(0.2);
+
+    double open = 0.;
+    double close = 0.;
+    {
+        SceneQueryPool::Lease lease;
+        const UsdStageRefPtr stage = stageOf(node, &lease);
+        ASSERT_TRUE(bool(stage));
+        ASSERT_TRUE(shutterOf(stage, "/World/Cam", &open, &close));
+        EXPECT_DOUBLE_EQ(0.1, open);
+        EXPECT_DOUBLE_EQ(0.2, close);
+    }
+
+    overrideShutter->setValue(true);
+    EXPECT_TRUE(shutterOpen->isEnabled(0));
+    EXPECT_TRUE(shutterClose->isEnabled(0));
+    shutterOpen->setValue(-0.5);
+    shutterClose->setValue(0.75);
+    {
+        SceneQueryPool::Lease lease;
+        const UsdStageRefPtr stage = stageOf(node, &lease);
+        ASSERT_TRUE(bool(stage));
+        ASSERT_TRUE(shutterOf(stage, "/World/Cam", &open, &close));
+        EXPECT_DOUBLE_EQ(-0.5, open);
+        EXPECT_DOUBLE_EQ(0.75, close);
+        EXPECT_TRUE(bool(UsdGeomCamera(stage->GetPrimAtPath(SdfPath("/World/Cam"))))) << "the override keeps the camera a camera";
+    }
+    EXPECT_FALSE(node->hasPersistentMessage());
+
+    shutterClose->setValue(-0.5);
+    {
+        SceneQueryPool::Lease lease;
+        ASSERT_TRUE(bool(stageOf(node, &lease)));
+    }
+    ASSERT_TRUE(node->hasPersistentMessage());
+    QString message;
+    int type = 0;
+    node->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("Shutter Close is not after Shutter Open"))) << message.toStdString();
+}
+
+// The Camera knob's camera takes the override, not the input's first camera.
+TEST_F(USDRenderSettingsTest, TheShutterOverrideGoesOntoTheChosenCamera)
+{
+    NodePtr first = camera("/World/A");
+    NodePtr second = camera("/World/B");
+    NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+    ASSERT_TRUE(first && second && merge);
+    ASSERT_TRUE(merge->connectInput(first, 0));
+    ASSERT_TRUE(merge->connectInput(second, 1));
+    NodePtr node = settings(merge);
+    ASSERT_TRUE(bool(node));
+    USDRenderSettings* effect = dynamic_cast<USDRenderSettings*>(node->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+    {
+        const std::shared_ptr<SceneMenuJob> job = effect->refreshCameraMenu();
+        job->wait();
+        EXPECT_TRUE(effect->applyCameraMenu(job));
+    }
+    KnobChoice* cameraKnob = knob<KnobChoice>(node, kUSDRenderSettingsParamCamera);
+    ASSERT_TRUE(cameraKnob != nullptr);
+    (void)cameraKnob->setValueFromID("/World/B", 0);
+    ASSERT_EQ(std::string("/World/B"), cameraKnob->getActiveEntry().id);
+    knob<KnobBool>(node, kUSDRenderSettingsParamOverrideShutter)->setValue(true);
+    knob<KnobDouble>(node, kUSDRenderSettingsParamShutterOpen)->setValue(0.);
+    knob<KnobDouble>(node, kUSDRenderSettingsParamShutterClose)->setValue(1.);
+
+    SceneQueryPool::Lease lease;
+    const UsdStageRefPtr stage = stageOf(node, &lease);
+    ASSERT_TRUE(bool(stage));
+    double open = 0.;
+    double close = 0.;
+    ASSERT_TRUE(shutterOf(stage, "/World/B", &open, &close));
+    EXPECT_DOUBLE_EQ(0., open);
+    EXPECT_DOUBLE_EQ(1., close);
+    ASSERT_TRUE(shutterOf(stage, "/World/A", &open, &close));
+    EXPECT_DOUBLE_EQ(-0.25, open);
+    EXPECT_DOUBLE_EQ(0.25, close);
+}
+
+// Disable Motion Blur closes the render camera's shutter at the frame, over the override too.
+TEST_F(USDRenderSettingsTest, DisableMotionBlurClosesTheRenderCamerasShutter)
+{
+    NodePtr cam = camera("/World/Cam");
+    NodePtr node = settings(cam);
+    ASSERT_TRUE(cam && node);
+    knob<KnobBool>(node, kUSDRenderSettingsParamDisableMotionBlur)->setValue(true);
+
+    double open = 1.;
+    double close = 1.;
+    {
+        SceneQueryPool::Lease lease;
+        const UsdStageRefPtr stage = stageOf(node, &lease);
+        ASSERT_TRUE(bool(stage));
+        ASSERT_TRUE(shutterOf(stage, "/World/Cam", &open, &close));
+        EXPECT_DOUBLE_EQ(0., open);
+        EXPECT_DOUBLE_EQ(0., close);
+    }
+
+    knob<KnobBool>(node, kUSDRenderSettingsParamOverrideShutter)->setValue(true);
+    {
+        SceneQueryPool::Lease lease;
+        const UsdStageRefPtr stage = stageOf(node, &lease);
+        ASSERT_TRUE(bool(stage));
+        ASSERT_TRUE(shutterOf(stage, "/World/Cam", &open, &close));
+        EXPECT_DOUBLE_EQ(0., open);
+        EXPECT_DOUBLE_EQ(0., close);
+    }
+    EXPECT_FALSE(node->hasPersistentMessage()) << "a shutter Disable Motion Blur closes is no mistake";
+}
+
+// With no camera chosen and none in the input, the override authors nothing and fails nothing.
+TEST_F(USDRenderSettingsTest, TheShutterOverrideWithNoCameraAuthorsNothing)
+{
+    NodePtr node = settings(NodePtr());
+    ASSERT_TRUE(bool(node));
+    knob<KnobBool>(node, kUSDRenderSettingsParamOverrideShutter)->setValue(true);
+    knob<KnobBool>(node, kUSDRenderSettingsParamDisableMotionBlur)->setValue(true);
+
+    EXPECT_FALSE(authorsAShutter(node));
+    EXPECT_FALSE(node->hasPersistentMessage());
+}
+
+// The input's first camera is read for the override: moving it moves the override with it.
+TEST_F(USDRenderSettingsTest, ChangingTheInputsFirstCameraReauthorsTheOverride)
+{
+    NodePtr cam = camera("/World/A");
+    NodePtr node = settings(cam);
+    ASSERT_TRUE(cam && node);
+    knob<KnobBool>(node, kUSDRenderSettingsParamOverrideShutter)->setValue(true);
+    knob<KnobDouble>(node, kUSDRenderSettingsParamShutterOpen)->setValue(0.);
+    knob<KnobDouble>(node, kUSDRenderSettingsParamShutterClose)->setValue(0.5);
+
+    double open = 1.;
+    double close = 1.;
+    {
+        SceneQueryPool::Lease lease;
+        const UsdStageRefPtr stage = stageOf(node, &lease);
+        ASSERT_TRUE(bool(stage));
+        ASSERT_TRUE(shutterOf(stage, "/World/A", &open, &close));
+        EXPECT_DOUBLE_EQ(0.5, close);
+    }
+
+    knob<KnobString>(cam, kSceneParamPrimPath)->setValue(std::string("/World/B"));
+    {
+        SceneQueryPool::Lease lease;
+        const UsdStageRefPtr stage = stageOf(node, &lease);
+        ASSERT_TRUE(bool(stage));
+        ASSERT_TRUE(shutterOf(stage, "/World/B", &open, &close));
+        EXPECT_DOUBLE_EQ(0., open);
+        EXPECT_DOUBLE_EQ(0.5, close);
+        const UsdPrim stale = stage->GetPrimAtPath(SdfPath("/World/A"));
+        EXPECT_FALSE(stale && stale.GetAttribute(TfToken("shutter:close"))) << "the override stayed on the old camera";
+    }
 }

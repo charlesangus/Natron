@@ -181,6 +181,7 @@ private:
         std::uint32_t maxRayDepth = 0;
         std::uint32_t reflectionDepth = 0;
         std::uint32_t refractionDepth = 0;
+        bool domeCameraVisibility = true;
         std::uint64_t version = 0;
         PXR_NS::GfMatrix4d worldToView;
         PXR_NS::GfMatrix4d projection;

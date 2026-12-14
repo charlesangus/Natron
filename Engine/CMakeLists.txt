@@ -51,6 +51,11 @@ file(GLOB NatronEngineAi_HEADERS Ai/*.h)
 file(GLOB NatronEngineAi_SOURCES Ai/*.cpp)
 list(APPEND NatronEngine_HEADERS ${NatronEngineAi_HEADERS})
 list(APPEND NatronEngine_SOURCES ${NatronEngineAi_SOURCES})
+# Engine/LiveSession/ is the live multi-user session transport.
+file(GLOB NatronEngineLiveSession_HEADERS LiveSession/*.h)
+file(GLOB NatronEngineLiveSession_SOURCES LiveSession/*.cpp)
+list(APPEND NatronEngine_HEADERS ${NatronEngineLiveSession_HEADERS})
+list(APPEND NatronEngine_SOURCES ${NatronEngineLiveSession_SOURCES})
 # Engine/Geo/ is the native geometry data model (attributes, index maps, topology); no pxr types.
 file(GLOB NatronEngineGeo_HEADERS Geo/*.h)
 file(GLOB NatronEngineGeo_SOURCES Geo/*.cpp)

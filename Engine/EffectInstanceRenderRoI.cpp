@@ -2121,14 +2121,16 @@ EffectInstance::renderRoIInternal(EffectInstance* self,
 
     assert(!layersToRender->layers.empty());
 
-    ///Add the window to the project's available formats if the effect is a reader
-    ///This is the only reliable place where I could put these lines...which don't seem to feel right here.
-    ///Plus setOrAddProjectFormat will actually set the project format the first time we read an image in the project
-    ///hence ask for a new render... which can be expensive!
-    ///Any solution how to work around this ?
-    ///Edit: do not do this if in the main-thread (=noRenderThread = -1) otherwise we will change the parallel render args TLS
-    ///which will lead to asserts down the stream
-    if ( self->isReader() && ( QThread::currentThread() != qApp->thread() ) ) {
+    /// Add the window to the project's available formats if the effect is a reader
+    /// This is the only reliable place where I could put these lines...which don't seem to feel right here.
+    /// Plus setOrAddProjectFormat will actually set the project format the first time we read an image in the project
+    /// hence ask for a new render... which can be expensive!
+    /// Any solution how to work around this ?
+    /// Edit: do not do this if in the main-thread (=noRenderThread = -1) otherwise we will change the parallel render args TLS
+    /// which will lead to asserts down the stream
+    // A reader out of the project, such as a file dialog's preview, is no Read of the project.
+    NodePtr readerNode = self->isReader() ? self->getNode() : NodePtr();
+    if (readerNode && readerNode->setsProjectFormatFromReads() && (QThread::currentThread() != qApp->thread())) {
         Format frmt;
         RectI formatRect = self->getRenderMetadata(frameArgs, time, view)->getOutputFormat();
         frmt.set(formatRect);

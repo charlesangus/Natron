@@ -158,49 +158,6 @@ make()
     refractionDepth.displayMaximum = 8;
     c.settings.push_back(refractionDepth);
 
-    RenderSettingsKnobs::CuratedSetting overrideShutter;
-
-    overrideShutter.key = kUtilitySettingOverrideShutter;
-    overrideShutter.name = "overrideShutter";
-    overrideShutter.tooltip = "Off, the shutter is the camera's Shutter Open and Shutter Close. On, Shutter, Shutter Offset and Shutter Custom Offset set it instead.";
-    overrideShutter.defaultValue = VtValue(false);
-    c.settings.push_back(overrideShutter);
-
-    const RenderSettingsKnobs::EnabledBy byOverride = { kUtilitySettingOverrideShutter, false };
-    RenderSettingsKnobs::CuratedSetting shutter;
-
-    shutter.key = kUtilitySettingShutter;
-    shutter.name = "shutter";
-    shutter.tooltip = "How long the shutter stays open, in frames: 0.5 blurs over half a frame. 0 renders no motion blur.";
-    shutter.defaultValue = VtValue(kUtilityDefaultShutter);
-    shutter.hasRange = true;
-    shutter.minimum = 0.;
-    shutter.displayMaximum = 2.;
-    shutter.enabledBy = { byOverride };
-    c.settings.push_back(shutter);
-
-    RenderSettingsKnobs::CuratedSetting offset;
-
-    offset.key = kUtilitySettingShutterOffset;
-    offset.name = "shutterOffset";
-    offset.tooltip = "Where the shutter opens. Centred opens it half its length before the frame, Start at the frame, End so it closes at the frame, Custom Shutter Custom Offset frames from the frame.";
-    offset.defaultValue = VtValue(TfToken(kUtilityShutterCentred));
-    offset.choices = { { "centred", "Centred", VtValue(TfToken(kUtilityShutterCentred)) }, { "start", "Start", VtValue(TfToken(kUtilityShutterStart)) }, { "end", "End", VtValue(TfToken(kUtilityShutterEnd)) }, { "custom", "Custom", VtValue(TfToken(kUtilityShutterCustom)) } };
-    offset.enabledBy = { byOverride };
-    c.settings.push_back(offset);
-
-    RenderSettingsKnobs::CuratedSetting customOffset;
-
-    customOffset.key = kUtilitySettingShutterCustomOffset;
-    customOffset.name = "shutterCustomOffset";
-    customOffset.tooltip = "With Shutter Offset Custom, the frames from the frame at which the shutter opens; negative opens it before the frame.";
-    customOffset.defaultValue = VtValue(0.f);
-    customOffset.hasRange = true;
-    customOffset.minimum = -2.;
-    customOffset.displayMaximum = 2.;
-    customOffset.enabledBy = { byOverride };
-    c.settings.push_back(customOffset);
-
     RenderSettingsKnobs::CuratedSetting segments;
 
     segments.key = kUtilitySettingShutterSegments;

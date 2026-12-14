@@ -302,6 +302,7 @@ struct GpuTransfer::Impl {
     // Whether the transfer family can write the timestamps a caller asks for through StreamOptions.
     bool stampable = false;
     bool timestampsSupported = false;
+    bool graphicsTimestampsSupported = false;
     float timestampPeriod = 1.0f;
     VkDeviceSize importAlignment = 0;
     VkDeviceSize importPieceMax = 0;
@@ -495,6 +496,7 @@ struct GpuTransfer::Impl {
         tsTransfer = opt.recordTimestamps && fams[transferFamily].timestampValidBits > 0;
         stampable = fams[transferFamily].timestampValidBits > 0;
         timestampsSupported = stampable && fams[computeFamily].timestampValidBits > 0;
+        graphicsTimestampsSupported = stampable && fams[graphicsFamily].timestampValidBits > 0;
 
         const uint32_t n = std::max(1u, opt.slotCount);
         const uint32_t depth = std::max(1u, opt.framesInFlight);
@@ -1382,9 +1384,9 @@ GpuTransfer::GpuTransfer(GpuDevice& device, const GpuTransferOptions& options)
 GpuTransfer::~GpuTransfer() = default;
 
 bool
-GpuTransfer::timestampsSupported() const
+GpuTransfer::timestampsSupported(HandoffFamily record) const
 {
-    return impl_->timestampsSupported;
+    return record == HandoffFamily::Graphics ? impl_->graphicsTimestampsSupported : impl_->timestampsSupported;
 }
 
 double

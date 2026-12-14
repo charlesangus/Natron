@@ -1271,14 +1271,16 @@ needs device work done before its region records (a read-back, a lookup table) d
 
 A Point op, a generator's included, can take the same way out on the GPU alone: its
 `gpu(params)` returns `GpuOpRef::custom(acceptedComponents)` in place of a kernel, and
-the node built on it, a subclass of `ImageNode<OP>` or `GeneratorNode<OP>`, overrides
-the Custom virtuals above. Its CPU render stays the op's `row()`, so the two must agree.
-The pipeline must have no stages: they run around the op's kernel, which a Custom render
-has none of, so a Point op with stages that returns `custom()` stays on the CPU. Only a
-render of a component count in `acceptedComponents` goes to `canRenderOpOnGpu()`. The
-choice between `custom()` and anything else may depend on the knobs at a time and view
-but not on the render scale, since the host remembers it per time and view rather than
-baking the op for each input and strip it asks about.
+the node built on it, a subclass of `ImageNode<OP>` or `GeneratorNode<OP>`, returns true
+from `opRendersCustomGpu()` and overrides the Custom virtuals above. Its CPU render stays
+the op's `row()`, so the two must agree. The pipeline must have no stages: they run around
+the op's kernel, which a Custom render has none of, so a Point op with stages that returns
+`custom()` stays on the CPU. Only a render of a component count in `acceptedComponents`
+goes to `canRenderOpOnGpu()`. The op's `gpu()` may choose between `custom()` and `none()`
+from the knobs, but never returns a kernel: the host routes the input RoI, layer, draw
+and prepare calls on `opRendersCustomGpu()` alone rather than baking the op for each input
+and strip it asks about, and a render whose `gpu()` has turned to `none()` since placement
+falls back to the CPU.
 
 ### Raw nodes
 

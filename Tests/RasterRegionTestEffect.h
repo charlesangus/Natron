@@ -836,6 +836,11 @@ public:
     }
 
 private:
+    virtual bool opRendersCustomGpu() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
     virtual bool canRenderOpOnGpu(const GpuQuery& query) const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         return canDrawRectsOnGpu(query);
@@ -918,6 +923,11 @@ protected:
     }
 
 private:
+    virtual bool opRendersCustomGpu() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
     virtual bool canRenderOpOnGpu(const GpuQuery& query) const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         return canDrawRectsOnGpu(query);

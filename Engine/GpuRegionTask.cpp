@@ -1741,7 +1741,7 @@ private:
         _segmentTimed = false;
         const std::uint32_t count = (std::uint32_t)_members.size() + 2;
         if (!_segmentQueries) {
-            if (!_runtime.transfer().timestampsSupported()) {
+            if (!_runtime.transfer().timestampsSupported(handoffFamily())) {
                 return;
             }
             VkQueryPoolCreateInfo info { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
@@ -3542,7 +3542,7 @@ private:
                        bool timeMembers)
     {
         gpu::GpuDevice& device = _runtime.device();
-        if (!_runtime.transfer().timestampsSupported()) {
+        if (!_runtime.transfer().timestampsSupported(handoffFamily())) {
             return true;
         }
         int pairs = 1;

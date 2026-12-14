@@ -30,12 +30,10 @@
 
 #include <concepts>
 #include <list>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
@@ -145,9 +143,10 @@ public:
      * inputs (canRunStageSourcesGpu()) and a registry kernel. For a Passes op, canRecordPassesGpu() with the op's passes at the
      * query's time, view and scale. For a Resample op that opts into the GPU, canRecordResampleGpu()
      * with the op's request at the query's time, view and scale. For a Custom op,
-     * canRenderOpOnGpu(). For a Point op whose gpu() is Custom (a custom Point op), the same as a
-     * Custom op once the query's component count is one gpu() accepts, and never when the pipeline
-     * has stages. Every other op stays on the CPU.
+     * canRenderOpOnGpu(). For a Point op with no stages whose node opts into opRendersCustomGpu()
+     * (a custom Point op), the same as a Custom op once gpu() is Custom and accepts the query's
+     * component count. A Point op whose gpu() is Custom without that opt-in, or that opts in and
+     * whose gpu() is anything else, stays on the CPU, as does every other op.
      **/
     virtual bool canRenderOnGpu(const GpuQuery& query) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
@@ -545,6 +544,19 @@ protected:
     }
 
     /**
+     * @brief Whether the node built on a Point op with no stages renders it on the GPU through the
+     * Custom hooks (canRenderOpOnGpu(), renderOpGpu() and those beside them) whenever its gpu() is
+     * custom(); gpu() then returns custom() or none(). It must not change over the node's life: the
+     * host routes the input RoI, layer, draw and prepare calls on it alone, without baking the op's
+     * params, and renderGpu() falls back to the CPU when gpu() no longer returns custom(). False by
+     * default.
+     **/
+    virtual bool opRendersCustomGpu() const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    /**
      * @brief Whether renderOpGpu() records draws for query, so that its region records on the
      * graphics queue. Answers as canRenderOpOnGpu() does, from the query and the node's settings
      * only; a node that draws also refuses in canRenderOpOnGpu() a device without
@@ -645,14 +657,9 @@ private:
     std::optional<std::string> rawStageError(double time, ViewIdx view) const WARN_UNUSED_RETURN;
 
     /**
-     * @brief Whether the op is a Point op with no stages whose gpu() at time and view is Custom.
-     * The answer canRenderOnGpu() last found at time and view stands, so that the calls a region
-     * makes per input and per strip do not bake the op's params again; with none, gpu() is asked
-     * at scale.
+     * @brief Whether the op is a Point op with no stages whose node opts into opRendersCustomGpu().
      **/
-    bool isCustomPointOpGpu(double time, ViewIdx view, const RenderScale& scale) const WARN_UNUSED_RETURN;
-
-    void rememberCustomPointOpGpu(double time, ViewIdx view, bool custom) const;
+    bool isCustomPointOpGpu() const WARN_UNUSED_RETURN;
 
     /**
      * @brief Posts error as the node's persistent error and returns false, or with no error
@@ -676,8 +683,6 @@ private:
 
     StageKnobs _stageKnobs;
     mutable StageGpuShaderGate _gpuShaderGate;
-    mutable std::mutex _customPointOpMutex;
-    mutable std::map<std::pair<double, int>, bool> _customPointOp;
     std::mutex _stageErrorMutex;
     std::string _postedStageError;
 };

@@ -224,9 +224,10 @@ public:
     bool hostImportSupported() const { return importAlignment_ != 0; }
     VkDeviceSize hostImportAlignment() const { return importAlignment_; }
 
-    // True when both the transfer and the compute families write timestamps, so that StreamOptions::timestampPool
-    // is honoured; process() records its own only with GpuTransferOptions::recordTimestamps.
-    bool timestampsSupported() const;
+    // True when both the transfer family and the family `record` contexts submit to write timestamps, so that
+    // StreamOptions::timestampPool is honoured; process() records its own only with
+    // GpuTransferOptions::recordTimestamps.
+    bool timestampsSupported(HandoffFamily record = HandoffFamily::Compute) const;
     double timestampPeriodNs() const;
 
     // Copies src into [offset, offset + src.bytes) of dst. Returns once the staging path has read

@@ -15,6 +15,7 @@
  *
  * You should have received a copy of the GNU General Public License
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
 
 // ***** BEGIN PYTHON BLOCK *****
 // from <https://docs.python.org/3/c-api/intro.html#include-files>:
@@ -150,47 +151,46 @@ namespace {
     protected:
         void _PrimsAdded(const HdSceneIndexBase& /*sender*/,
                          const HdSceneIndexObserver::AddedPrimEntries& entries) override
-{
-    _SendPrimsAdded(entries);
-}
-
-void
-_PrimsRemoved(const HdSceneIndexBase& /*sender*/,
-              const HdSceneIndexObserver::RemovedPrimEntries& entries) override
-{
-    _SendPrimsRemoved(entries);
-}
-
-void
-_PrimsDirtied(const HdSceneIndexBase& /*sender*/,
-              const HdSceneIndexObserver::DirtiedPrimEntries& entries) override
-{
-    HdSceneIndexObserver::DirtiedPrimEntries forwarded;
-    for (const HdSceneIndexObserver::DirtiedPrimEntry& entry : entries) {
-        if (entry.dirtyLocators.Intersects(intensityLocator())) {
-            continue;
+        {
+            _SendPrimsAdded(entries);
         }
-        if (entry.dirtyLocators.Intersects(normalizeLocator()) || entry.dirtyLocators.Intersects(radiusLocator())) {
-            forwarded.emplace_back(entry.primPath, intensityLocator());
+
+        void
+        _PrimsRemoved(const HdSceneIndexBase& /*sender*/,
+                      const HdSceneIndexObserver::RemovedPrimEntries& entries) override
+        {
+            _SendPrimsRemoved(entries);
         }
-    }
-    if (forwarded.empty()) {
-        _SendPrimsDirtied(entries);
 
-        return;
-    }
-    HdSceneIndexObserver::DirtiedPrimEntries all = entries;
-    all.insert(all.end(), forwarded.begin(), forwarded.end());
-    _SendPrimsDirtied(all);
-}
+        void
+        _PrimsDirtied(const HdSceneIndexBase& /*sender*/,
+                      const HdSceneIndexObserver::DirtiedPrimEntries& entries) override
+        {
+            HdSceneIndexObserver::DirtiedPrimEntries forwarded;
+            for (const HdSceneIndexObserver::DirtiedPrimEntry& entry : entries) {
+                if (entry.dirtyLocators.Intersects(intensityLocator())) {
+                    continue;
+                }
+                if (entry.dirtyLocators.Intersects(normalizeLocator()) || entry.dirtyLocators.Intersects(radiusLocator())) {
+                    forwarded.emplace_back(entry.primPath, intensityLocator());
+                }
+            }
+            if (forwarded.empty()) {
+                _SendPrimsDirtied(entries);
 
-private:
-explicit LightUnitsFilter(const HdSceneIndexBaseRefPtr& input)
-    : HdSingleInputFilteringSceneIndexBase(input)
-{
-}
-}
-;
+                return;
+            }
+            HdSceneIndexObserver::DirtiedPrimEntries all = entries;
+            all.insert(all.end(), forwarded.begin(), forwarded.end());
+            _SendPrimsDirtied(all);
+        }
+
+    private:
+        explicit LightUnitsFilter(const HdSceneIndexBaseRefPtr& input)
+            : HdSingleInputFilteringSceneIndexBase(input)
+        {
+        }
+    };
 } // anonymous namespace
 
 void

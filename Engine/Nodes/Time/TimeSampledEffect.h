@@ -79,7 +79,8 @@ Sample filter(Filter filter, double s, double low, double high, double keepLow, 
 /**
  * @brief A node whose output at a time is a TimeSample::Sample of its only input: a route to the
  * input at one time, black, or a weighted mean of whole input frames that renders on the CPU or
- * the GPU through TimeBlend. Owns the Filter and Shutter knobs.
+ * the GPU through TimeBlend. A node with a polymorphic Source routes geometry, deep and raw data
+ * too, as the Nearest of a blend, and refuses a USD scene as TimeRouteNode does. Owns the Filter and Shutter knobs.
  **/
 class TimeSampledEffect
     : public StagedImageEffect {
@@ -94,6 +95,16 @@ public:
 
     virtual Route route(double time,
                         ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual bool canRefuseInputKinds() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual bool inputRefusesDataKind(int inputNb,
+                                      DataKindEnum kind,
+                                      std::string* reason) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual StatusEnum renderScene(const EffectInstance::SceneRenderActionArgs& args,
+                                   ScenePayload* outputScene,
+                                   std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual FramesNeededMap getFramesNeeded(double time,
                                             ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;

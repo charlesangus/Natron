@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Nodes/Time/TimeRouteNode.h"
 #include "Engine/Nodes/Time/TimeSampledEffect.h"
 
 #define PLUGINID_NATRON_RETIME "Retime"
@@ -61,10 +62,6 @@
 
 NATRON_NAMESPACE_ENTER
 
-inline constexpr InputSpec kRetimeInputs[] = {
-    InputSpec { .label = "Source", .time = InputTime::Any },
-};
-
 inline constexpr NodeSpec kRetimeNodeSpec = {
     .id = PLUGINID_NATRON_RETIME,
     .label = "Retime",
@@ -76,7 +73,8 @@ inline constexpr NodeSpec kRetimeNodeSpec = {
     .majorVersion = PLUGIN_MAJOR_NATRON_RETIME,
     .minorVersion = 0,
     .icon = NATRON_IMAGES_PATH "NativeNodes/Retime.png",
-    .inputs = kRetimeInputs,
+    .outputKind = eDataKindPolymorphic,
+    .inputs = kTimeRouteInputs,
 };
 
 inline constexpr ImagePipelineSpec kRetimePipeline = {

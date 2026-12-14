@@ -53,7 +53,9 @@
 #include "Engine/Nodes/Geometry/GeoTransform.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Time/FrameHold.h"
+#include "Engine/Nodes/Time/Retime.h"
 #include "Engine/Nodes/Time/TimeOffset.h"
+#include "Engine/Nodes/Time/TimeWarp.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/RectI.h"
@@ -414,6 +416,139 @@ TEST_F(TimeRouteKindsTest, ASceneIsRefused)
         node->disconnectInput(0);
         EXPECT_FALSE(node->hasPersistentMessage());
     }
+}
+
+TEST_F(TimeRouteKindsTest, RetimeNearestRoutesGeometry)
+{
+    NodePtr cube = createMovingCube();
+    ASSERT_TRUE(cube != NULL);
+    NodePtr retime = createOver(PLUGINID_NATRON_RETIME, cube);
+    ASSERT_TRUE(retime != NULL);
+    EXPECT_EQ(eDataKindGeometry, retime->getEffectiveOutputDataKind());
+    EXPECT_FALSE(retime->hasPersistentMessage());
+    setKnob<KnobDouble>(retime, kRetimeParamSpeed, 0.5);
+    setKnob<KnobChoice>(retime, kRetimeParamFilter, (int)TimeSample::eFilterNearest);
+
+    // Output frame t reads the source at 1 + (t - 1) * 0.5, rounded half up.
+    expectGeometryOf(retime, 11., cube, 6.);
+    expectGeometryOf(retime, 10., cube, 6.);
+    expectGeometryOf(retime, 9., cube, 5.);
+    expectGeometryOf(retime, 5., cube, 3.);
+}
+
+// A blend between two frames of geometry takes the frame with the larger weight, the earlier on a tie.
+TEST_F(TimeRouteKindsTest, RetimeBlendTakesTheNearestGeometryFrame)
+{
+    NodePtr cube = createMovingCube();
+    ASSERT_TRUE(cube != NULL);
+    NodePtr retime = createOver(PLUGINID_NATRON_RETIME, cube);
+    ASSERT_TRUE(retime != NULL);
+    setKnob<KnobDouble>(retime, kRetimeParamSpeed, 0.25);
+
+    // Output frame 4 reads source frame 1.75, output frame 3 reads 1.5.
+    expectGeometryOf(retime, 4., cube, 2.);
+    expectGeometryOf(retime, 3., cube, 1.);
+}
+
+TEST_F(TimeRouteKindsTest, TimeWarpRoutesGeometryAtTheLookup)
+{
+    NodePtr cube = createMovingCube();
+    ASSERT_TRUE(cube != NULL);
+    NodePtr warp = createOver(PLUGINID_NATRON_TIMEWARP, cube);
+    ASSERT_TRUE(warp != NULL);
+    EXPECT_EQ(eDataKindGeometry, warp->getEffectiveOutputDataKind());
+    EXPECT_FALSE(warp->hasPersistentMessage());
+    KnobDoublePtr lookup = std::dynamic_pointer_cast<KnobDouble>(warp->getKnobByName(kTimeWarpParamLookup));
+    ASSERT_TRUE(lookup != NULL);
+    lookup->removeAnimation(ViewSpec::all(), 0);
+    lookup->setValueAtTime(1, 15., ViewSpec::all(), 0);
+    lookup->setValueAtTime(20, 15., ViewSpec::all(), 0);
+
+    expectGeometryOf(warp, 3., cube, 15.);
+    expectGeometryOf(warp, 12., cube, 15.);
+}
+
+TEST_F(TimeRouteKindsTest, RetimeRoutesDeep)
+{
+    NodePtr source = createNode(QString::fromUtf8(kTestPluginIDDeepRenderSource));
+    ASSERT_TRUE(source != NULL);
+    NodePtr retime = createOver(PLUGINID_NATRON_RETIME, source);
+    ASSERT_TRUE(retime != NULL);
+    setKnob<KnobDouble>(retime, kRetimeParamSpeed, 0.5);
+    EXPECT_EQ(eDataKindDeep, retime->getEffectiveOutputDataKind());
+    EXPECT_TRUE(retime->getEffectInstance()->producesDeepData());
+
+    const Route whole = routeAt(retime, 11.);
+    EXPECT_EQ(Route::Kind::Input, whole.kind);
+    EXPECT_DOUBLE_EQ(6., whole.time);
+    EXPECT_DOUBLE_EQ(6., deepSourceTimeOf(retime, 11.));
+
+    // Frame 10 reads 5.5, a tie between 5 and 6 that goes to the earlier.
+    EXPECT_DOUBLE_EQ(5., deepSourceTimeOf(retime, 10.));
+}
+
+TEST_F(TimeRouteKindsTest, ARetimeRefusesAScene)
+{
+    NodePtr scene = createNode(QString::fromUtf8(kTestPluginIDDataKindScenePolicy));
+    ASSERT_TRUE(scene != NULL);
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_RETIME));
+    ASSERT_TRUE(node != NULL);
+
+    EXPECT_EQ(Node::eCanConnectInput_incompatibleDataKind, node->canConnectInput(scene, 0));
+
+    ASSERT_TRUE(node->connectInput(scene, 0));
+    EXPECT_TRUE(node->hasPersistentMessage());
+    QString message;
+    int type = 0;
+    node->getPersistentMessage(&message, &type, false);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("cannot change the time of a USD scene"))) << message.toStdString();
+    EXPECT_EQ(Route::Kind::None, routeAt(node, 10.).kind);
+
+    node->disconnectInput(0);
+    EXPECT_FALSE(node->hasPersistentMessage());
+
+    NodePtr source = createNode(QString::fromUtf8(kTestPluginIDSceneSource));
+    ASSERT_TRUE(source != NULL);
+    NodePtr evaluated = createNode(QString::fromUtf8(PLUGINID_NATRON_RETIME));
+    ASSERT_TRUE(evaluated != NULL);
+    ASSERT_TRUE(evaluated->connectInput(source, 0));
+    ScenePayload payload;
+    std::string error;
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeFailed,
+              evaluated->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error));
+    EXPECT_NE(std::string::npos, error.find("cannot change the time of a USD scene")) << error;
+}
+
+TEST_F(TimeRouteKindsTest, ATimeWarpRefusesAScene)
+{
+    NodePtr scene = createNode(QString::fromUtf8(kTestPluginIDDataKindScenePolicy));
+    ASSERT_TRUE(scene != NULL);
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_TIMEWARP));
+    ASSERT_TRUE(node != NULL);
+
+    EXPECT_EQ(Node::eCanConnectInput_incompatibleDataKind, node->canConnectInput(scene, 0));
+
+    ASSERT_TRUE(node->connectInput(scene, 0));
+    EXPECT_TRUE(node->hasPersistentMessage());
+    QString message;
+    int type = 0;
+    node->getPersistentMessage(&message, &type, false);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("cannot change the time of a USD scene"))) << message.toStdString();
+    EXPECT_EQ(Route::Kind::None, routeAt(node, 10.).kind);
+
+    node->disconnectInput(0);
+    EXPECT_FALSE(node->hasPersistentMessage());
+
+    NodePtr source = createNode(QString::fromUtf8(kTestPluginIDSceneSource));
+    ASSERT_TRUE(source != NULL);
+    NodePtr evaluated = createNode(QString::fromUtf8(PLUGINID_NATRON_TIMEWARP));
+    ASSERT_TRUE(evaluated != NULL);
+    ASSERT_TRUE(evaluated->connectInput(source, 0));
+    ScenePayload payload;
+    std::string error;
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeFailed,
+              evaluated->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error));
+    EXPECT_NE(std::string::npos, error.find("cannot change the time of a USD scene")) << error;
 }
 
 TEST_F(TimeRouteKindsTest, TheKindFollowsAReconnectedSource)

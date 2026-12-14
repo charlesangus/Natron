@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -36,6 +37,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Image/GpuRender.h"
 #include "Engine/Nodes/Time/TimeBlend.h"
+#include "Engine/Nodes/Time/TimeRouteNode.h"
 #include "Engine/RectD.h"
 
 NATRON_NAMESPACE_ENTER
@@ -191,6 +193,10 @@ Route
 TimeSampledEffect::route(double time,
                          ViewIdx view)
 {
+    const EffectInstancePtr source = getInput(0);
+    if (routeRefusesScene(source)) {
+        return Route::none();
+    }
     const Sample s = sample(time, view);
     switch (s.kind) {
     case Sample::eBlack:
@@ -200,8 +206,52 @@ TimeSampledEffect::route(double time,
     case Sample::eBlend:
         break;
     }
+    // Only an image can be averaged; any other kind takes the frame with the most weight.
+    if (source && (source->producesGeometryData() || source->producesDeepData()) && !s.times.empty()) {
+        std::size_t nearest = 0;
+        for (std::size_t i = 1; i < s.times.size(); ++i) {
+            if (s.weights[i] > s.weights[nearest]) {
+                nearest = i;
+            }
+        }
+
+        return Route::input(0, s.times[nearest]);
+    }
 
     return Route::none();
+}
+
+bool
+TimeSampledEffect::canRefuseInputKinds() const
+{
+    return true;
+}
+
+bool
+TimeSampledEffect::inputRefusesDataKind(int /*inputNb*/,
+                                        DataKindEnum kind,
+                                        std::string* reason) const
+{
+    if (kind != eDataKindScene) {
+        return false;
+    }
+    if (reason) {
+        *reason = sceneRefusalMessage(getPluginLabel());
+    }
+
+    return true;
+}
+
+StatusEnum
+TimeSampledEffect::renderScene(const EffectInstance::SceneRenderActionArgs& /*args*/,
+                               ScenePayload* /*outputScene*/,
+                               std::string* errorMessage)
+{
+    if (errorMessage) {
+        *errorMessage = sceneRefusalMessage(getPluginLabel());
+    }
+
+    return eStatusFailed;
 }
 
 FramesNeededMap

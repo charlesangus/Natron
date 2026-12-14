@@ -5,8 +5,131 @@
     "Add": {
       "search_aliases": ["sum", "plus"]
     },
+    "Subtract": {
+      "search_aliases": ["minus", "difference"]
+    },
     "Multiply": {
       "search_aliases": ["product", "times", "scale"]
+    },
+    "Divide": {
+      "search_aliases": ["quotient", "ratio"]
+    },
+    "Negate": {
+      "search_aliases": ["negative", "invert sign", "minus"]
+    },
+    "Abs": {
+      "search_aliases": ["absolute", "magnitude"]
+    },
+    "Modulo": {
+      "search_aliases": ["mod", "remainder", "wrap"]
+    },
+    "Power": {
+      "search_aliases": ["pow", "exponent"]
+    },
+    "Min": {
+      "search_aliases": ["minimum", "smaller"]
+    },
+    "Max": {
+      "search_aliases": ["maximum", "larger"]
+    },
+    "Clamp": {
+      "search_aliases": ["limit", "saturate"]
+    },
+    "Fit": {
+      "search_aliases": ["remap", "range", "map range"]
+    },
+    "Lerp": {
+      "search_aliases": ["mix", "blend", "interpolate"]
+    },
+    "Smooth": {
+      "search_aliases": ["smoothstep", "ease"]
+    },
+    "Floor": {
+      "search_aliases": ["round down"]
+    },
+    "Ceil": {
+      "search_aliases": ["ceiling", "round up"]
+    },
+    "Round": {
+      "search_aliases": ["nearest"]
+    },
+    "Sin": {
+      "search_aliases": ["sine"]
+    },
+    "Cos": {
+      "search_aliases": ["cosine"]
+    },
+    "Tan": {
+      "search_aliases": ["tangent"]
+    },
+    "Asin": {
+      "search_aliases": ["arc sine"]
+    },
+    "Acos": {
+      "search_aliases": ["arc cosine"]
+    },
+    "Atan2": {
+      "search_aliases": ["atan2", "atan", "arc tangent", "angle"]
+    },
+    "Dot": {
+      "search_aliases": ["dot product", "inner"]
+    },
+    "Cross": {
+      "search_aliases": ["cross product", "perpendicular"]
+    },
+    "Length": {
+      "search_aliases": ["magnitude", "size"]
+    },
+    "Normalize": {
+      "search_aliases": ["unit"]
+    },
+    "Distance": {
+      "search_aliases": ["length between"]
+    },
+    "VectorToFloat": {
+      "search_aliases": ["split", "components", "separate"]
+    },
+    "FloatToVector": {
+      "search_aliases": ["combine", "join", "compose"]
+    },
+    "MakeTransform": {
+      "search_aliases": ["transform", "compose matrix", "trs"]
+    },
+    "MultiplyMatrix": {
+      "search_aliases": ["matrix product", "concatenate", "combine matrices"]
+    },
+    "Invert": {
+      "search_aliases": ["inverse", "matrix inverse"]
+    },
+    "IdentityMatrix": {
+      "search_aliases": ["ident", "identity", "unit matrix"]
+    },
+    "Compare": {
+      "search_aliases": ["equal", "less", "greater", "test", "condition"]
+    },
+    "Select": {
+      "search_aliases": ["switch", "if", "choose", "ternary"]
+    },
+    "Noise": {
+      "search_aliases": ["perlin", "random"]
+    },
+    "PerlinNoise": {
+      "search_aliases": ["gradient noise"]
+    },
+    "SimplexNoise": {
+      "search_aliases": ["simplex"]
+    },
+    "WorleyNoise": {
+      "search_aliases": ["cellular", "voronoi", "cells"]
+    },
+    "FractalNoise": {
+      "search_aliases": ["fbm", "octaves"]
+    },
+    "TurbulenceNoise": {
+      "search_aliases": ["turbulence"]
+    },
+    "CurlNoise": {
+      "search_aliases": ["curl", "flow"]
     },
     "Constant": {
       "search_aliases": ["value", "number"]

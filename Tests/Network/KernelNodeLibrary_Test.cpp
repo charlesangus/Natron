@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -38,6 +39,8 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/Geo/GeoKernelBinding.h"
+#include "Engine/Kernel/KernelParser.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/Kernel/KernelNode.h"
@@ -65,6 +68,25 @@ targetsOf(const std::string& pluginId)
     }
 
     return std::vector<std::string>();
+}
+
+// Nonzero, so that no template divides by zero.
+std::string
+literalOf(const std::string& type)
+{
+    static const std::map<std::string, std::string> literals {
+        { "float", "0.5" },
+        { "int", "2" },
+        { "vector2", "set(0.5, 0.5)" },
+        { "vector", "set(0.5, 0.5, 0.5)" },
+        { "vector4", "set(0.5, 0.5, 0.5, 0.5)" },
+        { "matrix3", "set(1, 0, 0, 0, 1, 0, 0, 0, 1)" },
+        { "matrix", "set(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)" },
+        { "string", "\"text\"" },
+    };
+    const std::map<std::string, std::string>::const_iterator it = literals.find(type);
+
+    return (it == literals.end()) ? std::string() : it->second;
 }
 
 QByteArray
@@ -252,6 +274,78 @@ TEST_F(KernelNodeLibraryTest, TemplatesSplitIntoTextAndPorts)
     EXPECT_EQ(std::string("[sum] = <input1> + <input2>;"), expanded);
     EXPECT_FALSE(parseKernelTemplate("x = $foo;", &pieces, &error));
     EXPECT_FALSE(error.empty());
+}
+
+TEST_F(KernelNodeLibraryTest, EveryTemplateCompiles)
+{
+    const GeoKernelBinding binding(eGeoAttribClassPoint);
+    std::size_t nodes = 0;
+    std::size_t snippets = 0;
+
+    for (const std::pair<std::string, std::vector<std::string>>& registered : NetworkNode::registeredPlugins()) {
+        if (std::find(registered.second.begin(), registered.second.end(), std::string(kKernelTarget)) == registered.second.end()) {
+            continue;
+        }
+        const NetworkNodeLayout* layout = NetworkNode::findLayout(registered.first);
+        ASSERT_TRUE(layout != nullptr) << registered.first;
+        const std::shared_ptr<const KernelNodeSpec> spec = findKernelNodeSpec(registered.first);
+        if (!spec) {
+            continue;
+        }
+        ++nodes;
+        for (const KernelSignature& signature : spec->signatures) {
+            std::vector<std::map<std::string, std::string>> settings(1);
+            for (const std::string& name : signature.reads) {
+                const NetworkAttribute* attribute = nullptr;
+                for (const NetworkAttribute& candidate : layout->attributes) {
+                    if (candidate.name == name) {
+                        attribute = &candidate;
+                    }
+                }
+                ASSERT_TRUE(attribute != nullptr) << registered.first << " " << name;
+                for (const NetworkChoice& choice : attribute->choices) {
+                    settings.push_back(std::map<std::string, std::string> { { name, choice.value } });
+                }
+            }
+            for (const std::map<std::string, std::string>& chosen : settings) {
+                const std::string code = expandKernelTemplate(
+                    signature.pieces,
+                    [&](const std::string& in) {
+                        const NetworkAttribute* attribute = nullptr;
+                        for (const NetworkAttribute& candidate : layout->attributes) {
+                            if (candidate.name == in) {
+                                attribute = &candidate;
+                            }
+                        }
+                        if (!attribute) {
+                            return std::string();
+                        }
+                        if (!attribute->choices.empty()) {
+                            const std::map<std::string, std::string>::const_iterator it = chosen.find(in);
+                            const std::string& value = (it == chosen.end()) ? attribute->choices[(std::size_t)attribute->defaultChoice].value : it->second;
+
+                            return "\"" + value + "\"";
+                        }
+                        const std::map<std::string, std::string>::const_iterator typed = signature.inputs.find(in);
+
+                        return "(" + literalOf((typed == signature.inputs.end()) ? attribute->port.type : typed->second) + ")";
+                    },
+                    [](const std::string& out) { return "out_" + out; });
+                std::string snippet;
+                for (const OutputPortDescriptor& output : signature.outputs) {
+                    snippet += output.type + " out_" + output.name + "; ";
+                }
+                snippet += code;
+                SCOPED_TRACE(registered.first + " / " + signature.name + ": " + snippet);
+                KernelProgram program;
+                KernelCompileError error;
+                EXPECT_TRUE(kernelCompile(snippet, binding, program, error)) << error.line << ":" << error.column << ": " << error.message;
+                ++snippets;
+            }
+        }
+    }
+    EXPECT_GE(nodes, 44u);
+    EXPECT_GE(snippets, 129u);
 }
 
 NATRON_NAMESPACE_EXIT

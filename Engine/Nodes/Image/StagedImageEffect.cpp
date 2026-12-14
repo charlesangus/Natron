@@ -26,6 +26,7 @@
 #include "StagedImageEffect.h"
 
 #include <bitset>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -204,8 +205,55 @@ StagedImageEffect::canRenderOnGpu(const GpuQuery& query) const
     if ((kind == OpKind::Composite) && (op.kind != GpuOpRef::Kind::Kernel)) {
         return false;
     }
+    if (kind == OpKind::Point) {
+        const bool custom = (op.kind == GpuOpRef::Kind::Custom);
+        if (imagePipelineSpec().stages.empty()) {
+            rememberCustomPointOpGpu(query.time, query.view, custom);
+        } else if (custom) {
+            return false;
+        }
+        if (custom) {
+            return op.acceptsComponents(query.nComps) && canRenderOpOnGpu(query);
+        }
+    }
 
     return op.acceptsComponents(query.nComps) && canRecordGpuOp(op, _gpuShaderGate, getNode());
+}
+
+bool
+StagedImageEffect::isCustomPointOpGpu(double time,
+                                      ViewIdx view,
+                                      const RenderScale& scale) const
+{
+    if ((imagePipelineSpec().op != OpKind::Point) || !imagePipelineSpec().stages.empty()) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(_customPointOpMutex);
+        const std::map<std::pair<double, int>, bool>::const_iterator found = _customPointOp.find(std::make_pair(time, view.value()));
+        if (found != _customPointOp.end()) {
+            return found->second;
+        }
+    }
+    const bool custom = (gpuOp(time, view, scale).kind == GpuOpRef::Kind::Custom);
+    rememberCustomPointOpGpu(time, view, custom);
+
+    return custom;
+}
+
+void
+StagedImageEffect::rememberCustomPointOpGpu(double time,
+                                            ViewIdx view,
+                                            bool custom) const
+{
+    // A frame asks only about the times it renders, so a short memory serves every region of it.
+    const std::size_t kMaxRemembered = 64;
+    std::lock_guard<std::mutex> lock(_customPointOpMutex);
+
+    if (_customPointOp.size() >= kMaxRemembered) {
+        _customPointOp.clear();
+    }
+    _customPointOp[std::make_pair(time, view.value())] = custom;
 }
 
 RectI
@@ -234,7 +282,7 @@ StagedImageEffect::getGpuInputRoI(int inputNb,
     RenderScale roiScale = scale;
     if ((inputNb == source) && (kind == OpKind::Resample) && opResamplesOnGpu()) {
         roi = resampleGpuSourceRoI(*this, source, time, view, outputRect, scale);
-    } else if (kind == OpKind::Custom) {
+    } else if ((kind == OpKind::Custom) || isCustomPointOpGpu(time, view, scale)) {
         roi = getOpGpuInputRoI(inputNb, time, view, outputRect, scale);
         roiScale = getOpGpuInputScale(inputNb, time, view, scale);
     } else {
@@ -253,7 +301,7 @@ StagedImageEffect::getGpuInputLayer(int inputNb,
 {
     const OpKind kind = imagePipelineSpec().op;
 
-    if (kind == OpKind::Custom) {
+    if ((kind == OpKind::Custom) || isCustomPointOpGpu(time, view, RenderScale::identity)) {
         return getOpGpuInputLayer(inputNb, plane, time, view, layer);
     }
     if ((kind != OpKind::Point) && (kind != OpKind::Composite) && (kind != OpKind::Passes) && ((kind != OpKind::Resample) || !opResamplesOnGpu())) {
@@ -370,6 +418,13 @@ StagedImageEffect::renderGpu(const GpuRenderArgs& args)
     }
     const StagePlan plan = resolveGpuPlan(query);
     const GpuOpRef op = gpuOp(query.time, query.view, query.mappedScale);
+    if ((kind == OpKind::Point) && (op.kind == GpuOpRef::Kind::Custom)) {
+        if (!imagePipelineSpec().stages.empty() || !canRunStagesGpu(plan, query) || !op.acceptsComponents(query.nComps)) {
+            return eStatusFailed;
+        }
+
+        return renderOpGpu(args);
+    }
     if (!canRunStagesGpu(plan, query) || !op.acceptsComponents(query.nComps) || !canRecordGpuOp(op, _gpuShaderGate, getNode())) {
         return eStatusFailed;
     }
@@ -383,14 +438,17 @@ StagedImageEffect::renderGpu(const GpuRenderArgs& args)
 bool
 StagedImageEffect::gpuRecordsDraws(const GpuQuery& query) const
 {
-    return (imagePipelineSpec().op == OpKind::Custom) && opGpuRecordsDraws(query);
+    const bool custom = (imagePipelineSpec().op == OpKind::Custom) || isCustomPointOpGpu(query.time, query.view, query.mappedScale);
+
+    return custom && opGpuRecordsDraws(query);
 }
 
 StatusEnum
 StagedImageEffect::prepareGpu(const GpuPrepareArgs& args,
                               std::shared_ptr<const void>* prepared)
 {
-    if (imagePipelineSpec().op != OpKind::Custom) {
+    const GpuQuery& query = args.query;
+    if ((imagePipelineSpec().op != OpKind::Custom) && !isCustomPointOpGpu(query.time, query.view, query.mappedScale)) {
         return eStatusOK;
     }
 

@@ -706,6 +706,122 @@ TEST_F(GpuRegionRasterTest, DrawingMemberWithoutFloatBlendIsPlacedOnTheCpu)
     expectMatchesCpu(raster, run);
 }
 
+TEST_F(GpuRegionRasterTest, CustomGeneratorDrawsInARegionOfItsOwn)
+{
+    if (!gpuOrSkip() || !rasterRegionsOrSkip()) {
+        return;
+    }
+    registerRasterRegionTestPluginOnce();
+    const NodePtr generator = createNode(QString::fromUtf8(kTestPluginIDRasterRectsGenerator));
+    ASSERT_TRUE(generator != nullptr);
+
+    FrameRun run;
+    std::string error;
+    ASSERT_TRUE(prepareFrame(generator, &run, &error)) << error;
+    placeOnGpu(&run, { generator });
+    ASSERT_EQ(1u, run.graph.regions.size());
+    ASSERT_EQ(1u, run.graph.regions[0].members.size());
+
+    const std::shared_ptr<RegionReports> collected = collectRegionReports();
+    ASSERT_TRUE(render(&run));
+    {
+        std::lock_guard<std::mutex> lock(collected->mutex);
+        ASSERT_EQ(1u, collected->reports.size());
+        EXPECT_TRUE(collected->reports[0].graphicsQueue);
+        EXPECT_TRUE(collected->reports[0].cpuFallback.empty()) << collected->reports[0].cpuFallback;
+    }
+    EXPECT_EQ(1, run.stats->getGpuRegionsRun());
+    EXPECT_EQ(0, fallbacksOf(run));
+    EXPECT_EQ(1, gpuRunsOf(run, generator));
+    EXPECT_EQ(0, renderRoICallsOf(run, generator)) << "the generator rendered on the CPU";
+    clearCaches();
+    expectMatchesCpu(generator, run);
+}
+
+TEST_F(GpuRegionRasterTest, CustomPointOpDrawsItsGpuAuxInputInTheSameRegion)
+{
+    if (!gpuOrSkip() || !rasterRegionsOrSkip()) {
+        return;
+    }
+    registerRasterRegionTestPluginOnce();
+    const NodePtr source = makeNode(PLUGINID_NATRON_CHECKERBOARD, PLUGIN_MAJOR_NATRON_CHECKERBOARD);
+    const NodePtr aux = makeNode(PLUGINID_NATRON_CHECKERBOARD, PLUGIN_MAJOR_NATRON_CHECKERBOARD);
+    const NodePtr point = createNode(QString::fromUtf8(kTestPluginIDRasterAuxPoint));
+    ASSERT_TRUE(source != nullptr);
+    ASSERT_TRUE(aux != nullptr);
+    ASSERT_TRUE(point != nullptr);
+    connectNodes(source, point, 0, true);
+    connectNodes(aux, point, 1, true);
+    KnobDoublePtr rectValue = std::dynamic_pointer_cast<KnobDouble>(point->getKnobByName("rectValue"));
+    ASSERT_TRUE(rectValue != nullptr);
+    rectValue->setValue(0.5);
+
+    FrameRun run;
+    std::string error;
+    ASSERT_TRUE(prepareFrame(point, &run, &error)) << error;
+    placeOnGpu(&run, { source, aux, point });
+    ASSERT_EQ(1u, run.graph.regions.size());
+    ASSERT_EQ(3u, run.graph.regions[0].members.size());
+    ASSERT_EQ(0u, run.graph.regions[0].externalInputs.size());
+
+    const std::shared_ptr<RegionReports> collected = collectRegionReports();
+    ASSERT_TRUE(render(&run));
+    {
+        std::lock_guard<std::mutex> lock(collected->mutex);
+        ASSERT_EQ(1u, collected->reports.size());
+        EXPECT_TRUE(collected->reports[0].graphicsQueue);
+        EXPECT_TRUE(collected->reports[0].cpuFallback.empty()) << collected->reports[0].cpuFallback;
+    }
+    EXPECT_EQ(0, run.stats->getUploadCount()) << "a CheckerBoard's output was uploaded";
+    EXPECT_EQ(1, run.stats->getGpuRegionsRun());
+    EXPECT_EQ(0, fallbacksOf(run));
+    EXPECT_EQ(1, gpuRunsOf(run, aux));
+    EXPECT_EQ(1, gpuRunsOf(run, point));
+    EXPECT_EQ(0, renderRoICallsOf(run, aux)) << "the Aux CheckerBoard rendered on the CPU";
+    EXPECT_EQ(0, renderRoICallsOf(run, point)) << "the Point op rendered on the CPU";
+    clearCaches();
+    expectMatchesCpu(point, run);
+}
+
+TEST_F(GpuRegionRasterTest, PointOpWithoutCustomGpuStaysOnTheCpu)
+{
+    if (!gpuOrSkip()) {
+        return;
+    }
+    registerRasterRegionTestPluginOnce();
+    const NodePtr generator = createNode(QString::fromUtf8(kTestPluginIDRasterRectsGenerator));
+    const NodePtr source = makeNode(PLUGINID_NATRON_CHECKERBOARD, PLUGIN_MAJOR_NATRON_CHECKERBOARD);
+    const NodePtr point = createNode(QString::fromUtf8(kTestPluginIDRasterAuxPoint));
+    ASSERT_TRUE(generator != nullptr);
+    ASSERT_TRUE(source != nullptr);
+    ASSERT_TRUE(point != nullptr);
+    connectNodes(source, point, 0, true);
+    connectNodes(generator, point, 1, true);
+    for (const NodePtr& node : { generator, point }) {
+        KnobBoolPtr customGpu = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName("customGpu"));
+        ASSERT_TRUE(customGpu != nullptr);
+        customGpu->setValue(false);
+    }
+
+    FrameRun run;
+    std::string error;
+    ASSERT_TRUE(prepareFrame(point, &run, &error)) << error;
+    placeGraph(run.graph, makeRenderPlacementInputs(run.context));
+    for (const NodePtr& node : { generator, point }) {
+        const int task = taskOf(run.graph, node);
+        ASSERT_GE(task, 0);
+        EXPECT_TRUE(run.graph.tasks[task].device == FrameGraph::Device::Cpu) << node->getPluginID();
+        EXPECT_TRUE(run.graph.tasks[task].placementReason == FrameGraph::PlacementReason::NoGpuPath) << node->getPluginID();
+    }
+
+    ASSERT_TRUE(render(&run));
+    EXPECT_EQ(0, gpuRunsOf(run, generator));
+    EXPECT_EQ(0, gpuRunsOf(run, point));
+    EXPECT_GT(renderRoICallsOf(run, point), 0);
+    clearCaches();
+    expectMatchesCpu(point, run);
+}
+
 TEST_F(GpuRegionRasterTest, PrepareReadsBackTheRectColourAndCachesItPerValue)
 {
     if (!gpuOrSkip() || !rasterRegionsOrSkip()) {

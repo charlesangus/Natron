@@ -51,8 +51,12 @@ NATRON_NAMESPACE_ENTER
  * @brief How an op runs on the GPU for one set of Params: not at all (None), as a kernel of
  * the GPU registry with its parameter block (Kernel, held in kernel as for
  * PixelKernelGpu), or as a runtime shader with the uniforms and textures it is dispatched with
- * (RuntimeShader). A Kernel's block is either a trivially copyable struct (compiled()) or words
- * the op lays out itself (packed()); a block over the recorder's 64 KB limit stays on the CPU.
+ * (RuntimeShader), or by the node's own GPU render (Custom), as a Custom node renders: the node
+ * built on the op overrides StagedImageEffect's canRenderOpOnGpu(), renderOpGpu() and the hooks
+ * beside them. A Kernel's block is either a trivially copyable struct (compiled()) or words the
+ * op lays out itself (packed()); a block over the recorder's 64 KB limit stays on the CPU. Only a
+ * Point op whose pipeline has no stages renders Custom on the GPU, since nothing applies stages
+ * after the node's own render, and whether it does must not depend on the render scale.
  * acceptedComponents is the set of pixel component counts the GPU work handles, as bits
  * componentsBit(1) to componentsBit(4); a render of any other count stays on the CPU.
  **/
@@ -60,7 +64,8 @@ struct GpuOpRef {
     enum class Kind : unsigned char {
         None,
         Kernel,
-        RuntimeShader
+        RuntimeShader,
+        Custom
     };
 
     static constexpr unsigned char componentsBit(int nComps)
@@ -110,6 +115,16 @@ struct GpuOpRef {
         if (!words.empty()) {
             std::memcpy(ref.kernel.params.data(), words.data(), ref.kernel.params.size());
         }
+
+        return ref;
+    }
+
+    static GpuOpRef custom(unsigned char acceptedComponents = kAllComponents)
+    {
+        GpuOpRef ref;
+
+        ref.kind = Kind::Custom;
+        ref.acceptedComponents = acceptedComponents;
 
         return ref;
     }

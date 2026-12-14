@@ -30,10 +30,12 @@
 
 #include <concepts>
 #include <list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
@@ -143,7 +145,9 @@ public:
      * inputs (canRunStageSourcesGpu()) and a registry kernel. For a Passes op, canRecordPassesGpu() with the op's passes at the
      * query's time, view and scale. For a Resample op that opts into the GPU, canRecordResampleGpu()
      * with the op's request at the query's time, view and scale. For a Custom op,
-     * canRenderOpOnGpu(). Every other op stays on the CPU.
+     * canRenderOpOnGpu(). For a Point op whose gpu() is Custom (a custom Point op), the same as a
+     * Custom op once the query's component count is one gpu() accepts, and never when the pipeline
+     * has stages. Every other op stays on the CPU.
      **/
     virtual bool canRenderOnGpu(const GpuQuery& query) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
@@ -151,9 +155,9 @@ public:
      * @brief When inputNb is the source, at time and view: for a Passes op, outputRect
      * grown by the halo of the op's passes; for a Resample op that opts into the GPU,
      * resampleGpuSourceRoI(). For an Aux input of a Passes op, opPassesInputRoI(). For a Custom
-     * op, getOpGpuInputRoI() for any input. outputRect otherwise. A region that misses a Stretch
-     * input then moves into it, as stretchGpuInputRoI() does at the region's scale:
-     * getOpGpuInputScale() for a Custom op, scale otherwise.
+     * op or a custom Point op, getOpGpuInputRoI() for any input. outputRect otherwise. A region
+     * that misses a Stretch input then moves into it, as stretchGpuInputRoI() does at the region's
+     * scale: getOpGpuInputScale() for a Custom op or a custom Point op, scale otherwise.
      **/
     virtual RectI getGpuInputRoI(int inputNb,
                                  double time,
@@ -182,7 +186,8 @@ public:
      * its plane is read in, except for the mask input, which is read in the layer its mask channel
      * resolves in, a Composite input read in a selected colour layer of another colour layout, which
      * is read in that layer (stageGpuSourceInputLayer()), and an Aux input of a Passes op, which
-     * opPassesInputLayer() chooses. For a Custom op, getOpGpuInputLayer(). False for every other op.
+     * opPassesInputLayer() chooses. For a Custom op or a custom Point op, getOpGpuInputLayer().
+     * False for every other op.
      **/
     virtual bool getGpuInputLayer(int inputNb,
                                   const ImageLayerDesc& plane,
@@ -213,18 +218,19 @@ public:
     /**
      * @brief Records a Point or Composite op's gpu() description through the StagePlan of
      * args.query with recordStagesGpu(), a Passes op's passes with recordPassesGpu(), or a Resample op's request
-     * with recordResampleGpu(), or a Custom op's dispatches with renderOpGpu(). Only called when
-     * canRenderOnGpu() accepted args.query.
+     * with recordResampleGpu(), or a Custom op's or a custom Point op's work with renderOpGpu().
+     * Only called when canRenderOnGpu() accepted args.query.
      **/
     virtual StatusEnum renderGpu(const GpuRenderArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
-     * @brief For a Custom op, opGpuRecordsDraws(). False for every other op.
+     * @brief For a Custom op or a custom Point op, opGpuRecordsDraws(). False for every other op.
      **/
     virtual bool gpuRecordsDraws(const GpuQuery& query) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
-     * @brief For a Custom op, prepareOpGpu(). OK with nothing for every other op.
+     * @brief For a Custom op or a custom Point op, prepareOpGpu(). OK with nothing for every other
+     * op.
      **/
     virtual StatusEnum prepareGpu(const GpuPrepareArgs& args,
                                   std::shared_ptr<const void>* prepared) OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -639,6 +645,16 @@ private:
     std::optional<std::string> rawStageError(double time, ViewIdx view) const WARN_UNUSED_RETURN;
 
     /**
+     * @brief Whether the op is a Point op with no stages whose gpu() at time and view is Custom.
+     * The answer canRenderOnGpu() last found at time and view stands, so that the calls a region
+     * makes per input and per strip do not bake the op's params again; with none, gpu() is asked
+     * at scale.
+     **/
+    bool isCustomPointOpGpu(double time, ViewIdx view, const RenderScale& scale) const WARN_UNUSED_RETURN;
+
+    void rememberCustomPointOpGpu(double time, ViewIdx view, bool custom) const;
+
+    /**
      * @brief Posts error as the node's persistent error and returns false, or with no error
      * withdraws the one this last posted, if the node still shows it, and returns true.
      **/
@@ -660,6 +676,8 @@ private:
 
     StageKnobs _stageKnobs;
     mutable StageGpuShaderGate _gpuShaderGate;
+    mutable std::mutex _customPointOpMutex;
+    mutable std::map<std::pair<double, int>, bool> _customPointOp;
     std::mutex _stageErrorMutex;
     std::string _postedStageError;
 };

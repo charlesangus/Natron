@@ -432,13 +432,21 @@ PyroSolver::initializeLookKnobs(const KnobPagePtr& page)
     }
 }
 
+PyroPostParams
+PyroSolver::postParams(double time,
+                       ViewSpec view) const
+{
+    return _post.readParams(time, view);
+}
+
 void
 PyroSolver::initializePostProcessKnobs(const KnobPagePtr& page)
 {
     _post.addOwned(page);
     const KnobGroupPtr group = GeoAttribOps::geoOpsAddGroup(this, page, tr("Output Post-Process"), "outputPostProcess", true);
     _post.addOwned(group);
-    _post.create(this, group);
+    _post.create(this, group, false);
+    _post.setWindSource(_windSpeed.lock(), _windDirection.lock());
 }
 
 void
@@ -3298,7 +3306,7 @@ PyroSolver::outputFrame(const GeoDetailConstPtr& solved,
     const GeoVDBAbortFunc postStop = [this]() {
         return aborted();
     };
-    *outputDetail = exportOutput(solved, frame, baking ? &look : nullptr, _post.readParams(time, view), postStop, materialPath,
+    *outputDetail = exportOutput(solved, frame, baking ? &look : nullptr, postParams(time, view), postStop, materialPath,
                                  _look.readMaxVisResolution(time, view), &exportNote, &postNotes, &postError);
     if (!*outputDetail && !postError.empty()) {
         if (aborted()) {

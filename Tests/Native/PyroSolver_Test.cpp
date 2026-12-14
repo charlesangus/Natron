@@ -775,6 +775,32 @@ struct TriangleInputScope {
 
 } // namespace
 
+TEST_F(PyroSolverTest, ThePostProcessUsesTheSolversWindKnobs)
+{
+    NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);
+    ASSERT_TRUE(node != NULL);
+    int speedCount = 0;
+    int directionCount = 0;
+    int duplicateCount = 0;
+    const std::vector<KnobIPtr> knobs = node->getEffectInstance()->getKnobs_mt_safe();
+    for (std::size_t i = 0; i < knobs.size(); ++i) {
+        const std::string name = knobs[i]->getName();
+        speedCount += (name == kPyroSolverParamWindSpeed) ? 1 : 0;
+        directionCount += (name == kPyroSolverParamWindDirection) ? 1 : 0;
+        duplicateCount += (name == "windSpeed2" || name == "windDirection2") ? 1 : 0;
+    }
+    EXPECT_EQ(1, speedCount);
+    EXPECT_EQ(1, directionCount);
+    EXPECT_EQ(0, duplicateCount);
+
+    setDouble(node, kPyroSolverParamWindSpeed, 2.5);
+    setDouble(node, kPyroSolverParamWindDirection, 4., 1);
+
+    const PyroPostParams post = solver(node)->postParams(0., ViewSpec(0));
+    EXPECT_DOUBLE_EQ(2.5, post.windSpeed);
+    EXPECT_DOUBLE_EQ(4., post.windDirection[1]);
+}
+
 TEST_F(PyroSolverTest, AWindDroppingToZeroClearsTheVelocityBackground)
 {
     NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);

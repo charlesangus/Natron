@@ -258,7 +258,7 @@ The Look page bakes the solved fields into the volumes a renderer reads, with th
 
 ### Post-Process
 
-The Output Post-Process group holds the controls of [PyroPostProcess](PyroPostProcess.md): wind added to the velocity, combining volumes, culling, resampling, flame folded into density, 16-bit floats and min/max metadata. It runs on the output after the Look bake and before the proxy-purpose copy is made.
+The Output Post-Process group holds the controls of [PyroPostProcess](PyroPostProcess.md): wind added to the velocity, combining volumes, culling, resampling, flame folded into density, 16-bit floats and min/max metadata. It runs on the output after the Look bake and before the proxy-purpose copy is made. Its wind is the solver's own **Wind Speed** and **Wind Direction** from the Wind page, so the group has no wind controls of its own; **Add Wind To Velocity Field** and **Velocity Volume** are there.
 
 ## Checkpoints
 

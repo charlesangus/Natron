@@ -497,6 +497,10 @@ public:
                                   GeoDetailConstPtr* guide,
                                   std::string* note) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    /** @brief The post-process parameters at @p time; its wind is the solver's own Wind Speed and Wind Direction. */
+    PyroPostParams postParams(double time,
+                              ViewSpec view) const WARN_UNUSED_RETURN;
+
     /**
      * @brief A stepper going on from @p solved, the output of a solved frame, or from an empty
      * field when it is null. A non-empty @p tiles is the active set to read @p solved into, which

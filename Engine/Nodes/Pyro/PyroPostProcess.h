@@ -63,8 +63,17 @@ NATRON_NAMESPACE_ENTER
  **/
 class PyroPostKnobs {
 public:
+    /**
+     * @brief Creates the knobs. With @p ownWind false it creates no wind knobs, and the wind is
+     * read from the knobs given to setWindSource() instead, so a holder that has wind knobs of
+     * its own does not get a second pair with the same script names.
+     **/
     void create(KnobHolder* holder,
-                const GeoAttribOps::GeoOpsKnobParent& parent);
+                const GeoAttribOps::GeoOpsKnobParent& parent,
+                bool ownWind = true);
+
+    void setWindSource(const KnobDoublePtr& speed,
+                       const KnobDoublePtr& direction);
 
     /** @brief The post-process parameters the knobs give at @p time. */
     PyroPostParams readParams(double time,

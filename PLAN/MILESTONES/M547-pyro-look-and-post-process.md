@@ -23,7 +23,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 
 ## Phase 547.1: Bake
 
-- [ ] M547.P1.T1 — Bake core and `PyroBakeVolume`
+- [x] M547.P1.T1 — Bake core and `PyroBakeVolume`
   - files: `Engine/Geo/Pyro/PyroBake.{h,cpp}`, `Engine/Nodes/Pyro/PyroBakeVolume.{h,cpp,reg.inc}`, `Tests/Native/PyroBake_Test.cpp`
   - approach: Per voxel, map density through range and ramp to smoke colour with shadow tint; scatter from a source field (temperature or flame) with a hot-core boost, blurred by the chosen steps and radius; fire intensity and colour from ramps or blackbody (Kelvin range, tone mapping with adaptation and burn); masks by centre, width and ramp; write `emission`, `Cd` and density grids. Bundled gtest is old: no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`.
   - verify: `PyroBake_Test`: blackbody at 1500 K gives a red-dominant emission and 6500 K near-white; density scale 2 doubles the density grid; a mask of width 0 at the centre zeroes scatter outside it.
@@ -55,3 +55,4 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 ## Decisions
 
 - 2026-11-22 — **Convert To VDB dropped (/cat-plan):** native volumes are always VDB, so the toggle has nothing to switch.
+- 2026-12-14 — **P1.T1 landed with three items moved to P1.T2 (PM):** Max Vis Resolution (needs a viewer-vs-final-render signal in geometry renders), Assign Material's binding and its no-material warning, and handing Shadow Color/Density/Ambient Shadow Scale to the material. The blur is a hand-written dilate plus 3-axis box passes. Labels drop "(K)" to stay the readable script name; tooltips say kelvin.

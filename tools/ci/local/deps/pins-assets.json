@@ -81,13 +81,13 @@
   },
   {
     "name": "lensfun",
-    "version": "052c3ec6380a",
+    "version": "bf7b28e63f0b",
     "kind": "git",
     "repo": "https://github.com/lensfun/lensfun.git",
-    "commit": "052c3ec6380aaa172caa6d7ea3a5eaafe0b052da",
+    "commit": "bf7b28e63f0b67816399e3ce9c31094faa2f06e7",
     "submodules": true,
-    "asset": "lensfun-052c3ec6380a.tar.gz",
-    "sha256": "e33430300a8c487a5dbead535f6bc81f526e583b126b55f2597332cb65d3ba11"
+    "asset": "lensfun-bf7b28e63f0b.tar.gz",
+    "sha256": null
   },
   {
     "name": "CImg.h",

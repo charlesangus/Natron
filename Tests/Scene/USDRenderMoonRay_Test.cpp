@@ -4063,7 +4063,8 @@ namespace {
 // A camera 20 units up +Z looking down -Z, a green ground quad at z = 0, a red card at z = 2 over
 // x in [-1.2, 0], and a distant light travelling down -Z and toward +X at 45 degrees with no fill, so
 // the card's shadow lands on the ground at x in [0.8, 2] and the unlit ground is black. Both quads are
-// double sided so winding cannot hide either.
+// double sided so winding cannot hide either. The light's intensity is radiance over its half-degree
+// disc, so 48000 gives an irradiance near 3; an intensity of 3 leaves the ground near black.
 std::string
 cameraInvisibleCardScene(const std::string& cardExtra)
 {
@@ -4086,7 +4087,8 @@ cameraInvisibleCardScene(const std::string& cardExtra)
            "        color3f[] primvars:displayColor = [(0.9, 0.1, 0.1)]\n"
         + cardExtra
         + "    }\n"
-          "    def DistantLight \"Sun\"\n    {\n        float inputs:intensity = 3\n"
+          "    def DistantLight \"Sun\"\n    {\n        float inputs:intensity = 48000\n"
+          "        float inputs:angle = 0.5\n"
           "        float3 xformOp:rotateXYZ = (0, -45, 0)\n        uniform token[] xformOpOrder = [\"xformOp:rotateXYZ\"]\n    }\n"
           "    def Camera \"Cam\"\n    {\n        float focalLength = 50\n"
           "        float horizontalAperture = 20.955\n        float verticalAperture = 20.955\n"

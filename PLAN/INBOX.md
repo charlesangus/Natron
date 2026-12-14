@@ -45,3 +45,9 @@
 ### 2026-12-13T19:55:00Z — change-request
 - refs: none
 - Follow-up from M545 - Pyro Collisions (gate 49178666363), possibly a design question for the user: after undo (or reconnecting an input) back to an earlier PyroSolver state, the viewer shows the smoke from the engine geometry cache but the Field/Collision guide is empty ("No guide: the frame is not solved, or no longer held in memory") until Reset Simulation. Cause: `PyroSolver::onNodeHashChanged` → `GeoSimCache::retainHash` drops other hashes' series, while the engine cache still answers for the old hash, so `renderGeometry` never runs. Options: let the guide read the field back from the engine cache, or keep a small number of recent hashes in the sim cache. Not blocking M545; the GUI check now resets explicitly.
+
+### 2026-12-13T12:00:00Z — change-request
+- refs: none
+- Flakes (natron-executor-2, likely for M835 - Gate Flakes And Weak Checks), seen in M852 - Utility Renderer Points' remote gate 48484036067 (74dc20013a, 2026-12-10):
+  - `USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples` failed in ctest shard 1 (another MoonRay deep case; `OpacityOnlyGivesFogTheCoverageOfFull` is already filed).
+  - `Backends/NatronUtilityCancelLatency` timed out in ctest shard 2 (same pattern as the F26 / PR #635 entries).

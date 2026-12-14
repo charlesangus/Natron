@@ -20701,7 +20701,9 @@ SceneViewport::compose(bool forGrab)
         }
         if (imp->holdsPaints()) {
             // Presenting the target again here makes the view's context current, which held paints
-            // are not to do; the compose after the hold shows the overlays.
+            // are not to do; the compose the hold's end asks for shows the overlays.
+            refreshPaintHold();
+
             return;
         }
     }
@@ -20740,6 +20742,12 @@ SceneViewport::compose(bool forGrab)
     imp->presentWindow->present(imp->composeTexture, w, h, imp->composeSerial);
     imp->overlayUnshown = false;
     imp->swapWait->start();
+    if (full && !imp->painting) {
+        // The frame this compose took leaves a target free: the next one renders while this one is
+        // swapped, so frames come at the slower of the render and the swap, not at both together.
+        // Live paint keeps its start latched to the swap.
+        startOwedFrame();
+    }
 }
 
 bool
@@ -21018,8 +21026,8 @@ SceneViewport::paintGL()
         imp->renderer.setFill(imp->standInMode != Settings::eSceneStandInModeOff, imp->standInBudgetMs);
         standInShown = !blank && !imp->renderer.isStageHeld() && ((imp->standInMode == Settings::eSceneStandInModeAlways) || imp->standInLatched);
         // The paint never renders: a frame for this camera and size starts on the render thread
-        // once this compose is swapped, and the poll that finds it finished asks for
-        // the paint that shows it. Until then the last frame stays up, whatever camera or size it
+        // once this compose has handed its frame to the window (once it is swapped, under live
+        // paint), and the poll that finds it finished asks for the paint that shows it. Until then the last frame stays up, whatever camera or size it
         // was made for.
         if (!imp->frameStartOwed) {
             imp->frameStartOwed = true;

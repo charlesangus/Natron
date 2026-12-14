@@ -278,7 +278,10 @@ TEST_F(KernelNodeLibraryTest, TemplatesSplitIntoTextAndPorts)
 
 TEST_F(KernelNodeLibraryTest, EveryTemplateCompiles)
 {
-    const GeoKernelBinding binding(eGeoAttribClassPoint);
+    // The code generator names a node's Parametric knob as a ramp parameter it registers.
+    GeoKernelParameters parameters;
+    parameters["ramp"].kind = GeoKernelParameterKind::eRamp;
+    const GeoKernelBinding binding(eGeoAttribClassPoint, &parameters);
     std::size_t nodes = 0;
     std::size_t snippets = 0;
 
@@ -320,6 +323,9 @@ TEST_F(KernelNodeLibraryTest, EveryTemplateCompiles)
                         if (!attribute) {
                             return std::string();
                         }
+                        if (attribute->knob == NetworkKnobKind::Parametric) {
+                            return std::string("\"ramp\"");
+                        }
                         if (!attribute->choices.empty()) {
                             const std::map<std::string, std::string>::const_iterator it = chosen.find(in);
                             const std::string& value = (it == chosen.end()) ? attribute->choices[(std::size_t)attribute->defaultChoice].value : it->second;
@@ -344,7 +350,7 @@ TEST_F(KernelNodeLibraryTest, EveryTemplateCompiles)
             }
         }
     }
-    EXPECT_GE(nodes, 44u);
+    EXPECT_GE(nodes, 45u);
     EXPECT_GE(snippets, 129u);
 }
 

@@ -45,6 +45,12 @@
 // The Signature entry that follows the types of the connected inputs.
 #define kKernelSignatureAuto "auto"
 
+#define PLUGINID_KERNEL_RAMP "kernel_Ramp"
+// The Ramp node's curve, a Parametric knob.
+#define kKernelRampParamRamp "ramp"
+#define kKernelRampPositionPort "position"
+#define kKernelRampValueOutput "value"
+
 NATRON_NAMESPACE_ENTER
 
 /**
@@ -139,8 +145,9 @@ std::shared_ptr<const KernelNodeSpec> findKernelNodeSpec(const std::string& plug
 void addKernelNodeSpec(const KernelNodeSpec& spec);
 
 /**
- * @brief Registers a plug-in for every node of the built-in kernel manifest, once, and returns how
- * many are registered. A node's layout and spec are built when the first node of it is: an error
+ * @brief Registers a plug-in for every node of the built-in kernel manifest and for the Ramp node,
+ * once, and returns how many are registered. The Ramp's template reads its Parametric knob, which
+ * the code generator gives as the name of a ramp parameter of the node. A node's layout and spec are built when the first node of it is: an error
  * in one node is reported then, and that node has no layout. Main thread, after
  * registerKernelPortTypes().
  **/

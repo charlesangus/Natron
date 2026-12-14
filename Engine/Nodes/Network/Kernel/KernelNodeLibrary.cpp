@@ -336,6 +336,74 @@ readSpec(const QJsonObject& node,
     return true;
 }
 
+// A Parametric knob has no manifest type: the code generator hands the template the name of a
+// ramp parameter it registers for the node, so the Ramp node is built here.
+bool
+registerRampPlugin()
+{
+    NetworkNodeLayout layout;
+
+    layout.pluginId = PLUGINID_KERNEL_RAMP;
+    layout.label = "Ramp";
+    layout.description = "Reads a curve over 0 to 1 at its position: remaps a value through a shape drawn by hand.";
+    layout.category = shaderLabelFromScriptName("arithmetic");
+    layout.grouping = std::string(kKernelNodeGroup) + "/" + layout.category;
+    layout.targets = { kKernelTarget };
+    layout.pages = { kControlsPage };
+    layout.searchAliases = { "curve", "remap", "lookup", "spline" };
+    layout.buildEffect = &KernelNode::BuildEffect;
+
+    NetworkAttribute ramp;
+    ramp.name = kKernelRampParamRamp;
+    ramp.label = shaderLabelFromScriptName(ramp.name);
+    ramp.hint = "The curve the position is read in, over 0 to 1.";
+    ramp.page = kControlsPage;
+    ramp.knob = NetworkKnobKind::Parametric;
+    ramp.port.attribute = ramp.name;
+    ramp.port.page = ramp.page;
+    layout.attributes.push_back(ramp);
+
+    NetworkAttribute position;
+    position.name = kKernelRampPositionPort;
+    position.label = shaderLabelFromScriptName(position.name);
+    position.hint = "Where the curve is read, from 0 to 1.";
+    position.page = kControlsPage;
+    position.knob = NetworkKnobKind::Double;
+    position.defaults = { 0. };
+    position.linkable = true;
+    position.port.attribute = position.name;
+    position.port.page = position.page;
+    position.port.type = "float";
+    position.port.typeClass = kernelTypeClass(position.port.type);
+    position.port.varying = true;
+    layout.attributes.push_back(position);
+    layout.defaultPorts = { position.name };
+
+    OutputPortDescriptor value;
+    value.name = kKernelRampValueOutput;
+    value.type = "float";
+    value.typeClass = kernelTypeClass(value.type);
+    layout.outputs = { value };
+
+    KernelNodeSpec spec;
+    spec.pluginId = layout.pluginId;
+    KernelSignature signature;
+    signature.name = "default";
+    signature.outputs = layout.outputs;
+    signature.code = std::string("$out.") + kKernelRampValueOutput + " = chramp($in." + kKernelRampParamRamp + ", $in." + kKernelRampPositionPort + ");";
+    std::string error;
+    if (!checkTemplate(layout, &signature, &error)) {
+        qWarning() << "The Ramp kernel node cannot be built:" << QString::fromStdString(error);
+
+        return false;
+    }
+    spec.signatures.push_back(signature);
+    addKernelNodeSpec(spec);
+    const NetworkNodeLayout* added = NetworkNode::addLayout(layout);
+
+    return added && NetworkNode::registerPlugin(*added);
+}
+
 bool
 readResource(const QString& path,
              QByteArray* data)
@@ -509,6 +577,9 @@ registerBuiltinKernelPlugins()
         return registered;
     }
     done = true;
+    if (registerRampPlugin()) {
+        ++registered;
+    }
     QByteArray manifest;
     QByteArray layout;
     if (!readResource(QString::fromUtf8(":/Kernel/kernel.json"), &manifest) || !readResource(QString::fromUtf8(":/Kernel/kernel_layout.json"), &layout)) {

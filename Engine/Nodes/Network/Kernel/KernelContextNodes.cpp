@@ -499,13 +499,15 @@ KernelContextNode::expandCode(const std::function<std::string(const std::string&
         return code;
     }
     for (const KernelContextBuiltin& builtin : context->getBuiltins()) {
-        if (findOutput(builtin.name)) {
-            code += output(builtin.name) + " = " + builtin.name + ";\n";
+        const std::string local = findOutput(builtin.name) ? output(builtin.name) : std::string();
+        if (!local.empty()) {
+            code += local + " = " + builtin.name + ";\n";
         }
     }
     for (const KernelContextAttribute& attribute : context->getStandardAttributes()) {
-        if (findOutput(attribute.name)) {
-            code += output(attribute.name) + " = " + kernelAttributePrefix(attribute.type) + "@" + attribute.name + ";\n";
+        const std::string local = findOutput(attribute.name) ? output(attribute.name) : std::string();
+        if (!local.empty()) {
+            code += local + " = " + kernelAttributePrefix(attribute.type) + "@" + attribute.name + ";\n";
         }
     }
 

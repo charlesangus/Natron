@@ -104,7 +104,11 @@ public:
 
     explicit KernelContextNode(NodePtr node);
 
-    // "$out.<name> = ptnum;" for a builtin, "$out.<name> = v@P;" for an attribute, one line per output.
+    /**
+     * @brief "$out.<name> = ptnum;" for a builtin, "$out.<name> = v@P;" for an attribute, one line
+     * per output; an output output() names as empty is left out, since reading an attribute the
+     * geometry holds with another type fails the run.
+     **/
     virtual std::string expandCode(const std::function<std::string(const std::string&)>& input,
                                    const std::function<std::string(const std::string&)>& output) const OVERRIDE;
 };

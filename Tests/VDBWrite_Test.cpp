@@ -439,6 +439,7 @@ TEST_F(VDBWriteNodeTest, AnInputThatAbortsItsFrameLeavesTheWriterQuiet)
     geoRenderTestTriangleRenderCount() = 0;
     NodePtr triangle = createNode(QString::fromUtf8(kTestPluginIDGeoRenderTriangle));
     ASSERT_TRUE(triangle != NULL);
+    disconnectNodes(_reader, _writer, true);
     connectNodes(triangle, _writer, 0, true);
     const NodeWPtr weak = triangle;
     geoRenderTestTriangleHook() = [weak]() {

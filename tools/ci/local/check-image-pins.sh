@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Fails when the Slang or glslang release pinned for the dev image
 # (tools/ci/local/deps/pins-image.json) differs from the one its
-# cmake/Fetch*.cmake pins, or the mold release differs from the one
-# tools/ci/local/measure-link-memory.sh downloads, so the local image and CI
-# never build against different toolchains. Reads files only; no network access.
+# cmake/Fetch*.cmake pins, so the local image and CI never build against
+# different toolchains. Reads files only; no network access.
 #
 # Usage: check-image-pins.sh [repo-root]
 
@@ -48,10 +47,4 @@ compare cmake/FetchSlang.cmake "$(cmake_value FetchSlang.cmake NATRON_SLANG_SHA2
 compare cmake/FetchGlslang.cmake "$(cmake_value FetchGlslang.cmake NATRON_GLSLANG_VERSION)" glslang version
 compare cmake/FetchGlslang.cmake "$(cmake_value FetchGlslang.cmake NATRON_GLSLANG_SHA256)" glslang sha256
 
-measure_script="${root}/tools/ci/local/measure-link-memory.sh"
-measure_value() {
-    sed -n "s/^$1=\(.*\)$/\1/p" "$measure_script" | head -n 1
-}
-compare tools/ci/local/measure-link-memory.sh "$(measure_value MOLD_VERSION)" mold version
-compare tools/ci/local/measure-link-memory.sh "$(measure_value MOLD_SHA256)" mold sha256
 exit "$status"

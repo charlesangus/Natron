@@ -41,13 +41,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." >/dev/null 2>&1 && pwd)"
 
-MOLD_VERSION=3.0.0
-MOLD_URL="https://github.com/rui314/mold/releases/download/v${MOLD_VERSION}/mold-${MOLD_VERSION}-x86_64-linux.tar.gz"
-MOLD_SHA256=6c90d4a474c7c0409dfb575be03a5345878ac14fdba18de8b40fa58c60121189
-LLVM_VERSION=21.1.8
-LLVM_URL="https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VERSION}/LLVM-${LLVM_VERSION}-Linux-X64.tar.xz"
-LLVM_SHA256=b3b7f2801d15d50736acea3c73982994d025b01c2f035b91ae3b49d1b575732b
-
 BUILD_DIR="${REPO_ROOT}/build/debug"
 OUT_DIR="${REPO_ROOT}/build/link-memory"
 SPLIT_DWARF=0
@@ -106,32 +99,12 @@ meminfo_mib() {
 }
 
 fetch_mold() {
-    local tarball="${TOOLS}/mold.tar.gz"
-    curl -fsSL --retry 3 -o "${tarball}" "${MOLD_URL}"
-    echo "${MOLD_SHA256}  ${tarball}" | sha256sum -c - >/dev/null
-    mkdir -p "${TOOLS}/mold"
-    tar -xzf "${tarball}" -C "${TOOLS}/mold" --strip-components=1
+    python3 -I "${REPO_ROOT}/tools/ci/local/deps/fetch.py" mold "${TOOLS}/mold" --extract
     ln -sfn ../mold/bin/mold "${TOOLS}/bin/ld.mold"
 }
 
-# The LLVM tarball is about 2 GB, so it is streamed: only lld is unpacked and the
-# checksum is taken on the same stream, then the unpacked lld is discarded on a mismatch.
 fetch_lld() {
-    local fifo="${TOOLS}/llvm.fifo" sum_file="${TOOLS}/llvm.sha256" sum_pid
-    mkdir -p "${TOOLS}/llvm"
-    rm -f "${fifo}"
-    mkfifo "${fifo}"
-    sha256sum <"${fifo}" >"${sum_file}" &
-    sum_pid=$!
-    curl -fsSL --retry 3 "${LLVM_URL}" | tee "${fifo}" \
-        | tar -xJ -C "${TOOLS}/llvm" --strip-components=1 --wildcards '*/bin/lld' || true
-    wait "${sum_pid}"
-    rm -f "${fifo}"
-    if [[ "$(cut -d' ' -f1 "${sum_file}")" != "${LLVM_SHA256}" || ! -x "${TOOLS}/llvm/bin/lld" ]]; then
-        rm -rf "${TOOLS:?}/llvm"
-        echo "measure-link-memory.sh: LLVM ${LLVM_VERSION} download failed or did not match its checksum" >&2
-        return 1
-    fi
+    python3 -I "${REPO_ROOT}/tools/ci/local/deps/fetch.py" llvm "${TOOLS}/llvm" --extract
     ln -sfn ../llvm/bin/lld "${TOOLS}/bin/ld.lld"
 }
 

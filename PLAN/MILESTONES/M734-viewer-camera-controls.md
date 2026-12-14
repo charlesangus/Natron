@@ -54,4 +54,6 @@ Code (origin/feature/f40-3d-viewer-tools, 2026-12-03):
 
 **Verification gate:** release build, full ctest, and the GUI scripts above pass under Xvfb; screenshots
 of the toolbar with the menu open shared with the user and approved; UAT AppImage with steps `.md`.
+
+## Decisions
 - 2026-12-14 — (user) One icon-only control on the top bar (`Gui/SceneTopBar`) replaces both the Look Through and View buttons; its menu holds the free view, every camera and the axis views. The brief's "SceneToolBar" and line pointers were stale: the top bar is SceneTopBar and the populate*Menu(QMenu*) refactor already exists.

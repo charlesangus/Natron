@@ -1792,3 +1792,8 @@ User decision in M806 - ncnn Flow Model Re-export: ship SEA-RAFT as ONNX only (O
 - Suspects: a modal other than a "Save changes" box, or a blocking wait in project teardown (`aboutToDestroyProjectNodes`, the loupe release, `quitAnyProcessing_blocking`).
 - Next step: make the script run the reset from a `QTimer.singleShot` and report any active modal on timeout, so the next occurrence names the blocker.
 - applied 2026-12-14 by natron-executor-7: the reset diagnostics it asked for exist (modal/popup report) and native-stack dumping was added (ab2acadc13 on feature/f45-photo-library); the hang itself is tracked by the 2026-12-14T06:20:00Z entry.
+
+### 2026-12-14T09:40:00Z — info
+- refs: M775
+- Test failure (M775 - Build Download Mirror, mirror-only gate run 49243419297 on 6071c211d4): `LensfunLink.VersionNamesThePinnedCommit` failed (expected and actual both print "f"); 1 of 1402, still failing on rerun. Branch regression from fetch-assets.sh moving to snapshot fetches; being fixed on the milestone branch.
+- applied 2026-12-14 by natron-executor-4: fixed on the milestone branch in edabb1787d (Tests/CMakeLists.txt reads the lensfun pin from pins-assets.json); re-gates green.

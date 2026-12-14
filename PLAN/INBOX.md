@@ -99,10 +99,6 @@
 - `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull` failed both attempts in M859 - MaterialX Translation Cost's debug gate 49236407784 (worst alpha difference 0.0587 at (10,19), then 0.0580 at (11,26), limit 0.01; ctest-shard1.log 2376 and 330391), and failed once (passed on retry) in M547 - Pyro Look And Post-Process's release gate 49229751942. The scene (`deepScene`, Tests/Scene/USDRenderMoonRay_Test.cpp ~2833-2875) uses `dwaLook` surfaces and a native MoonRay `BaseVolume` fog, nothing through the MaterialX translator, so neither branch causes it. Looks like a stochastic bias in the opacity-only deep render, worse in debug; check its sample count or tolerance against main. `NatronUtilityRasterPart4` also timed out at 300 s again in the same debug gate (passed on retry).
 
 
-### 2026-12-14T09:40:00Z — info
-- refs: M775
-- Test failure (M775 - Build Download Mirror, mirror-only gate run 49243419297 on 6071c211d4): `LensfunLink.VersionNamesThePinnedCommit` failed (expected and actual both print "f"); 1 of 1402, still failing on rerun. Branch regression from fetch-assets.sh moving to snapshot fetches; being fixed on the milestone branch.
-
 ### 2026-12-14T09:40 — change-request — refs: M835
 WarpChainAbortLatencyTest failed once and passed on ctest retry in M547 - Pyro Look And Post-Process gate g10 (release, shard 2, branch milestone/m547-pyro-look-and-post-process at 3b7915cd75). Same Roto abort-latency flake already filed from M862 - Stills Crop Node; add this occurrence to M835 - Gate Flakes And Weak Checks.
 

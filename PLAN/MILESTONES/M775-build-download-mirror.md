@@ -53,7 +53,7 @@ Makes every pinned download a build needs come from project-owned storage first,
   - verify: PM runs `mirror.py upload` then `mirror.py verify`: every pin present and matching.
   - size: M
 
-- [ ] M775.P1.T3 — Mirror-only switch on remote dispatch
+- [x] M775.P1.T3 — Mirror-only switch on remote dispatch
   - files: `.github/workflows/remote-build.yml`, `.github/workflows/dev-image.yml`, `tools/ci/remote/build.sh`
   - approach: boolean input `deps_mirror_only` on remote-build.yml; set `NATRON_DEPS_MIRROR_ONLY=1` on every "Fetch test assets" step when true; forward it to dev-image.yml as a `workflow_call` and `workflow_dispatch` input that becomes `--build-arg NATRON_DEPS_MIRROR_ONLY=1`. `build.sh --deps-mirror-only` sets the input.
   - verify: `actionlint .github/workflows/*.yml` and `shellcheck tools/ci/remote/build.sh` clean.

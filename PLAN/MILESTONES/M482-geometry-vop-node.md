@@ -126,7 +126,7 @@ Code facts found at elaboration (main 72675b236c):
   - files: Engine/Nodes/Network/Kernel/KernelCodegen.cpp, Engine/Nodes/Network/Kernel/KernelParameter.cpp, Engine/Nodes/Network/NetworkBuilder.cpp, Engine/Nodes/Geometry/GeoKernelGraph.cpp, Tests/Network/KernelCodegen_Test.cpp
   - approach: Codegen reads a Group upstream by named output and emits it recursively in its own `{}` scope (connectors bind to outer locals; lines map to inner nodes). Parameters promote to the top provider; `readParameters` recurses. Hash recurses through `appendNodeContentHash`/`appendExtraHashSources`. Error summaries carry the nested path.
   - verify: `KernelCodegen*.Group*`: the P3 parity network wrapped in a nested Group gives identical output; an inner type error lands on the inner node with the path in the summary; editing an inner node changes GeoKernelGraph's hash; a Parameter inside a Group promotes to the top graph and animates.
-- [ ] M482.P4.T6 — Port renames keep downstream connections
+- [x] M482.P4.T6 — Port renames keep downstream connections
   - size: M
   - files: Engine/Nodes/Network/NetworkNode.cpp, Engine/Nodes/Network/Kernel/KernelStructureNodes.cpp, Engine/Nodes/Network/Kernel/KernelGroup.cpp, Tests/Network/KernelGroup_Test.cpp
   - approach: An old→new rename map applied in `setExtraAttributes`/`applyPorts`/`pruneInputOutputs`: rewrite downstream `inputOutputs` entries that name the renamed output; a renamed input keeps its upstream. Covers Code ports, block carried values and Group Port Names; undoable with the edit.

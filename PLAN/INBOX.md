@@ -90,3 +90,7 @@
 - refs: M835
 - Flake in M547 - Pyro Look And Post-Process's gate 49229751942 (release): `USDRenderMoonRayDeepTest` failed once and passed on ctest's retry. M547 does not touch MoonRay deep rendering.
 
+### 2026-12-14T12:30:00Z — change-request
+- refs: M835
+- New flake: `USDRenderMoonRayLooksTest.GoldenProcedurals` failed once in M859 - MaterialX Translation Cost's release gate 49236266224 (shard 2) because MoonRay's render process crashed ("Arras session stopped, compExited: mcrt exited due to signal 11", after a clientSocketError), so `renderRoI` returned no plane; ctest's retry passed with the same golden. M859 changes only the in-process MaterialX document builder and its translation output is byte-identical (no fixture changed), so the crash is in mcrt. Worth a stack from mcrt if it recurs.
+

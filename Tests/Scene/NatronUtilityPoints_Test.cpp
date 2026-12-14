@@ -1288,14 +1288,34 @@ deepValues(const HydraDeepBuffer& deep,
     return std::vector<float>(values, values + deep.sampleCount(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y)));
 }
 
-// Two points 6 wide, one 5 units behind the other, over pixels 5 to 10 of rows 5 to 10.
+// Two points 6 wide, one 5 units behind the other, over pixels 5 to 10 of rows 5 to 10. Their material has an ior of
+// 1: at the fallback material's 1.5 a see-through point refracts, and a refracted ray is no longer the deep chain.
 std::string
 stackedPointsStage(const char* frontOpacity)
 {
-    return pointsStage(std::string("    point3f[] points = [(0, 0, 0), (0, 0, -5)]\n"
-                                   "    float[] widths = [6] (interpolation = \"constant\")\n"
-                                   "    float[] primvars:displayOpacity = [")
-                       + frontOpacity + ", 0.5] (interpolation = \"vertex\")\n");
+    return std::string("#usda 1.0\n(\n    timeCodesPerSecond = 24\n)\n"
+                       "def Points \"Dots\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+                       "    point3f[] points = [(0, 0, 0), (0, 0, -5)]\n"
+                       "    float[] widths = [6] (interpolation = \"constant\")\n"
+                       "    float[] primvars:displayOpacity = [")
+        + frontOpacity + R"(, 0.5] (interpolation = "vertex")
+    rel material:binding = </SeeThrough>
+}
+def Material "SeeThrough" {
+    token outputs:surface.connect = </SeeThrough/Surface.outputs:surface>
+    def Shader "Surface" {
+        uniform token info:id = "UsdPreviewSurface"
+        float inputs:ior = 1
+        float inputs:opacity.connect = </SeeThrough/Opacity.outputs:result>
+        token outputs:surface
+    }
+    def Shader "Opacity" {
+        uniform token info:id = "UsdPrimvarReader_float"
+        string inputs:varname = "displayOpacity"
+        float outputs:result
+    }
+}
+)";
 }
 
 // 4 units a frame, with nothing but its velocities to say so.

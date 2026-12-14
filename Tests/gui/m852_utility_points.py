@@ -305,7 +305,8 @@ try:
     def load(name):
         param(read, "filename").setValue(stages[name])
         ok = yield ("until", lambda: "/World/Cam" in options(param(settings, "camera")), POLL_TIMEOUT_S)
-        require(ok, "the settings' Camera menu lists /World/Cam")
+        require(ok, "the settings' Camera menu lists /World/Cam (it lists %r; GeoToUSD says %r)"
+                % (options(param(settings, "camera")), str(to_usd.getPersistentMessage() or "")))
         choose(param(settings, "camera"), "/World/Cam")
         yield ("sleep", SETTLE_MS)
 
@@ -362,6 +363,8 @@ try:
         section("setup")
         close_all_panels()
         connect(to_usd, 0, end)
+        # The Camera menu is built from the stage at the current frame, where the particle stream starts empty.
+        app.getViewer(viewer.getScriptName()).seek(FRAME)
         yield from load("sharp")
         require(choose(param(settings, "defaultRenderer"), UTILITY_ID), "the settings' Default Renderer lists Natron Utility")
         param(settings, "NatronParamFormatSize").set(SIZE[0], SIZE[1])
@@ -369,7 +372,6 @@ try:
         utility_knob("PixelSamples").set(PIXEL_SAMPLES)
         utility_knob("RasterSamples").set(RASTER_SAMPLES)
         use_mode("Ray")
-        app.getViewer(viewer.getScriptName()).seek(FRAME)
 
         section("particles, Ray")
         ray = yield from matrix("particles-ray", EVERY_CELL, (("Disc", "Opaque"), ("Pixel", "Opaque"), ("Sphere", "Additive")))

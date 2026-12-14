@@ -30,6 +30,7 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <memory>
 #include <tuple>
 #include <vector>
 
@@ -271,6 +272,191 @@ fillPointStep(GfVec4f* to,
     return true;
 }
 
+// The points of one disc chunk at each time step, which its callbacks read.
+struct DiscChunk {
+    std::vector<const GfVec4f*> steps;
+};
+
+void
+discBounds(const RTCBoundsFunctionArguments* args)
+{
+    const DiscChunk* chunk = static_cast<const DiscChunk*>(args->geometryUserPtr);
+    const GfVec4f& point = chunk->steps[args->timeStep][args->primID];
+    RTCBounds* bounds = args->bounds_o;
+
+    bounds->lower_x = point[0] - point[3];
+    bounds->lower_y = point[1] - point[3];
+    bounds->lower_z = point[2] - point[3];
+    bounds->upper_x = point[0] + point[3];
+    bounds->upper_y = point[1] + point[3];
+    bounds->upper_z = point[2] + point[3];
+}
+
+// The point at the ray's time, interpolated between the steps Embree spreads evenly over 0 to 1.
+GfVec4f
+discAt(const DiscChunk& chunk,
+       unsigned int point,
+       float time)
+{
+    const std::size_t steps = chunk.steps.size();
+
+    if (steps < 2) {
+        return chunk.steps[0][point];
+    }
+
+    const float scaled = std::min(std::max(time, 0.f), 1.f) * static_cast<float>(steps - 1);
+    const std::size_t span = std::min(static_cast<std::size_t>(scaled), steps - 2);
+    const float fraction = scaled - static_cast<float>(span);
+
+    return chunk.steps[span][point] * (1.f - fraction) + chunk.steps[span + 1][point] * fraction;
+}
+
+// Embree's own ray-facing disc rejects every ray starting within the point's radius of its centre, so the near
+// plane cut a camera-facing disc that the GPU draws. This matches hitPoint() in PointHits.slang instead.
+bool
+hitDisc(const DiscChunk& chunk,
+        unsigned int point,
+        RTCRayN* rays,
+        unsigned int N,
+        unsigned int lane,
+        float* t)
+{
+    const GfVec4f disc = discAt(chunk, point, RTCRayN_time(rays, N, lane));
+    const GfVec3f origin(RTCRayN_org_x(rays, N, lane), RTCRayN_org_y(rays, N, lane), RTCRayN_org_z(rays, N, lane));
+    const GfVec3f direction(RTCRayN_dir_x(rays, N, lane), RTCRayN_dir_y(rays, N, lane), RTCRayN_dir_z(rays, N, lane));
+    const GfVec3f towards = GfVec3f(disc[0], disc[1], disc[2]) - origin;
+    const float middle = GfDot(towards, direction) / GfDot(direction, direction);
+    const GfVec3f across = towards - middle * direction;
+    const float room = disc[3] * disc[3] - GfDot(across, across);
+
+    *t = middle;
+
+    return disc[3] > 0.f && room >= 0.f && middle >= RTCRayN_tnear(rays, N, lane) && middle <= RTCRayN_tfar(rays, N, lane);
+}
+
+// A one-ray copy of a packet's lane, which the filters are handed as a packet of one.
+struct LaneRay {
+    RTCRay ray;
+    RTCHit hit;
+};
+
+LaneRay
+laneRay(RTCRayN* rays,
+        unsigned int N,
+        unsigned int lane,
+        float t,
+        const RTCIntersectFunctionNArguments* intersect,
+        const RTCOccludedFunctionNArguments* occluded)
+{
+    LaneRay one;
+    const RTCRayQueryContext* context = intersect ? intersect->context : occluded->context;
+
+    one.ray.org_x = RTCRayN_org_x(rays, N, lane);
+    one.ray.org_y = RTCRayN_org_y(rays, N, lane);
+    one.ray.org_z = RTCRayN_org_z(rays, N, lane);
+    one.ray.tnear = RTCRayN_tnear(rays, N, lane);
+    one.ray.dir_x = RTCRayN_dir_x(rays, N, lane);
+    one.ray.dir_y = RTCRayN_dir_y(rays, N, lane);
+    one.ray.dir_z = RTCRayN_dir_z(rays, N, lane);
+    one.ray.time = RTCRayN_time(rays, N, lane);
+    one.ray.tfar = t;
+    one.ray.mask = RTCRayN_mask(rays, N, lane);
+    one.ray.id = RTCRayN_id(rays, N, lane);
+    one.ray.flags = RTCRayN_flags(rays, N, lane);
+    // Two-sided, facing the ray's origin.
+    one.hit.Ng_x = -one.ray.dir_x;
+    one.hit.Ng_y = -one.ray.dir_y;
+    one.hit.Ng_z = -one.ray.dir_z;
+    one.hit.u = 0.f;
+    one.hit.v = 0.f;
+    one.hit.primID = intersect ? intersect->primID : occluded->primID;
+    one.hit.geomID = intersect ? intersect->geomID : occluded->geomID;
+    for (unsigned int level = 0; level < RTC_MAX_INSTANCE_LEVEL_COUNT; ++level) {
+        one.hit.instID[level] = context->instID[level];
+#if defined(RTC_GEOMETRY_INSTANCE_ARRAY)
+        one.hit.instPrimID[level] = context->instPrimID[level];
+#endif
+    }
+
+    return one;
+}
+
+void
+intersectDiscs(const RTCIntersectFunctionNArguments* args)
+{
+    const DiscChunk& chunk = *static_cast<const DiscChunk*>(args->geometryUserPtr);
+    const unsigned int N = args->N;
+    RTCRayN* rays = RTCRayHitN_RayN(args->rayhit, N);
+    RTCHitN* hits = RTCRayHitN_HitN(args->rayhit, N);
+
+    for (unsigned int lane = 0; lane < N; ++lane) {
+        float t;
+
+        if (args->valid[lane] == 0 || !hitDisc(chunk, args->primID, rays, N, lane, &t)) {
+            continue;
+        }
+
+        LaneRay one = laneRay(rays, N, lane, t, args, nullptr);
+        int accepted = -1;
+        RTCFilterFunctionNArguments filter;
+
+        filter.valid = &accepted;
+        filter.geometryUserPtr = args->geometryUserPtr;
+        filter.context = args->context;
+        filter.ray = reinterpret_cast<RTCRayN*>(&one.ray);
+        filter.hit = reinterpret_cast<RTCHitN*>(&one.hit);
+        filter.N = 1;
+        rtcInvokeIntersectFilterFromGeometry(args, &filter);
+        if (accepted == 0) {
+            continue;
+        }
+        RTCRayN_tfar(rays, N, lane) = t;
+        RTCHitN_Ng_x(hits, N, lane) = one.hit.Ng_x;
+        RTCHitN_Ng_y(hits, N, lane) = one.hit.Ng_y;
+        RTCHitN_Ng_z(hits, N, lane) = one.hit.Ng_z;
+        RTCHitN_u(hits, N, lane) = one.hit.u;
+        RTCHitN_v(hits, N, lane) = one.hit.v;
+        RTCHitN_primID(hits, N, lane) = one.hit.primID;
+        RTCHitN_geomID(hits, N, lane) = one.hit.geomID;
+        for (unsigned int level = 0; level < RTC_MAX_INSTANCE_LEVEL_COUNT; ++level) {
+            RTCHitN_instID(hits, N, lane, level) = one.hit.instID[level];
+#if defined(RTC_GEOMETRY_INSTANCE_ARRAY)
+            RTCHitN_instPrimID(hits, N, lane, level) = one.hit.instPrimID[level];
+#endif
+        }
+    }
+}
+
+void
+occludedByDiscs(const RTCOccludedFunctionNArguments* args)
+{
+    const DiscChunk& chunk = *static_cast<const DiscChunk*>(args->geometryUserPtr);
+    const unsigned int N = args->N;
+
+    for (unsigned int lane = 0; lane < N; ++lane) {
+        float t;
+
+        if (args->valid[lane] == 0 || !hitDisc(chunk, args->primID, args->ray, N, lane, &t)) {
+            continue;
+        }
+
+        LaneRay one = laneRay(args->ray, N, lane, t, nullptr, args);
+        int accepted = -1;
+        RTCFilterFunctionNArguments filter;
+
+        filter.valid = &accepted;
+        filter.geometryUserPtr = args->geometryUserPtr;
+        filter.context = args->context;
+        filter.ray = reinterpret_cast<RTCRayN*>(&one.ray);
+        filter.hit = reinterpret_cast<RTCHitN*>(&one.hit);
+        filter.N = 1;
+        rtcInvokeOccludedFilterFromGeometry(args, &filter);
+        if (accepted != 0) {
+            RTCRayN_tfar(args->ray, N, lane) = -std::numeric_limits<float>::infinity();
+        }
+    }
+}
+
 // One geometry's structure. A geometry with nothing to trace has a null scene and no instances.
 class GeometryScene {
 public:
@@ -395,8 +581,9 @@ public:
                 if (!fillPointStep(static_cast<GfVec4f*>(rtcGetBufferData(_vertexBuffers[step])), source, step, stop)) {
                     return true;
                 }
-                for (RTCGeometry chunk : _chunks) {
-                    rtcUpdateGeometryBuffer(chunk, RTC_BUFFER_TYPE_VERTEX, static_cast<unsigned int>(step));
+                // A disc chunk's callbacks read the buffer in place; committing it below has its bounds taken anew.
+                for (std::size_t i = 0; _shape == TracedShape::Spheres && i < _chunks.size(); ++i) {
+                    rtcUpdateGeometryBuffer(_chunks[i], RTC_BUFFER_TYPE_VERTEX, static_cast<unsigned int>(step));
                 }
             }
             for (RTCGeometry chunk : _chunks) {
@@ -439,13 +626,25 @@ private:
                 return;
             }
 
-            RTCGeometry chunk = rtcNewGeometry(device, _shape == TracedShape::Discs ? RTC_GEOMETRY_TYPE_DISC_POINT : RTC_GEOMETRY_TYPE_SPHERE_POINT);
             const std::size_t count = std::min(kTrianglesPerChunk, _pointCount - first);
+            RTCGeometry chunk = rtcNewGeometry(device, _shape == TracedShape::Discs ? RTC_GEOMETRY_TYPE_USER : RTC_GEOMETRY_TYPE_SPHERE_POINT);
 
             rtcSetGeometryTimeStepCount(chunk, static_cast<unsigned int>(_steps));
-            for (std::size_t step = 0; step < _steps; ++step) {
-                rtcSetGeometryBuffer(chunk, RTC_BUFFER_TYPE_VERTEX, static_cast<unsigned int>(step), RTC_FORMAT_FLOAT4, _vertexBuffers[step], first * sizeof(GfVec4f),
-                                     sizeof(GfVec4f), count);
+            if (_shape == TracedShape::Discs) {
+                _discChunks.push_back(std::unique_ptr<DiscChunk>(new DiscChunk));
+                for (std::size_t step = 0; step < _steps; ++step) {
+                    _discChunks.back()->steps.push_back(static_cast<const GfVec4f*>(rtcGetBufferData(_vertexBuffers[step])) + first);
+                }
+                rtcSetGeometryUserPrimitiveCount(chunk, static_cast<unsigned int>(count));
+                rtcSetGeometryUserData(chunk, _discChunks.back().get());
+                rtcSetGeometryBoundsFunction(chunk, discBounds, nullptr);
+                rtcSetGeometryIntersectFunction(chunk, intersectDiscs);
+                rtcSetGeometryOccludedFunction(chunk, occludedByDiscs);
+            } else {
+                for (std::size_t step = 0; step < _steps; ++step) {
+                    rtcSetGeometryBuffer(chunk, RTC_BUFFER_TYPE_VERTEX, static_cast<unsigned int>(step), RTC_FORMAT_FLOAT4, _vertexBuffers[step], first * sizeof(GfVec4f),
+                                         sizeof(GfVec4f), count);
+                }
             }
             // Points that move have no tree to refit, and a refit would keep the bounds of points that have
             // since been left out.
@@ -458,6 +657,8 @@ private:
 
     // kTrianglesPerChunk consecutive triangles, or points, each, the last fewer.
     std::vector<RTCGeometry> _chunks;
+    // What each disc chunk's callbacks are given, at addresses that stay put.
+    std::vector<std::unique_ptr<DiscChunk>> _discChunks;
     RTCScene _scene = nullptr;
     std::vector<RTCBuffer> _vertexBuffers;
     std::vector<GfVec3f*> _vertices;

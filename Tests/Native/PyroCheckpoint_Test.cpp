@@ -1,0 +1,516 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <QString>
+#include <QTemporaryDir>
+
+#include "BaseTest.h"
+#include "CacheMemoryPressureGuard.h"
+
+#include "Engine/AbortableRenderInfo.h"
+#include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
+#include "Engine/EffectInstance.h"
+#include "Engine/Geo/Pyro/PyroCheckpoint.h"
+#include "Engine/Geo/Pyro/PyroStep.h"
+#include "Engine/Geo/Sparse/SparseTileField.h"
+#include "Engine/Geo/Sparse/SparseTileVDB.h"
+#include "Engine/GeoDetail.h"
+#include "Engine/KnobFile.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoPrimitive.h"
+#include "Engine/Nodes/Geometry/VDBFromPolygons.h"
+#include "Engine/Nodes/Pyro/PyroSolver.h"
+#include "Engine/ParallelRenderArgs.h"
+#include "Engine/TimeLine.h"
+#include "Engine/ViewIdx.h"
+
+NATRON_NAMESPACE_USING
+
+namespace {
+
+struct DensityMoments {
+    double mass = 0.;
+    double meanY = 0.;
+};
+
+DensityMoments
+densityMoments(const SparseTileField& field)
+{
+    DensityMoments m;
+    const int density = field.scalarFieldIndex(kPyroDensityField);
+    if (density < 0) {
+        return m;
+    }
+    const float* data = field.scalarData(density);
+    double weightedY = 0.;
+    for (std::size_t slot = 0; slot < field.tileCount(); ++slot) {
+        const SparseTileCoord c = field.topology().coordOf(static_cast<std::int32_t>(slot));
+        for (int z = 0; z < kSparseTileDim; ++z) {
+            for (int y = 0; y < kSparseTileDim; ++y) {
+                for (int x = 0; x < kSparseTileDim; ++x) {
+                    const float d = data[slot * kSparseTileVoxels + sparseTileVoxelOffset(x, y, z)];
+                    if (d <= 0.f) {
+                        continue;
+                    }
+                    const SparseTileVec3d world = field.indexToWorld({ (double)(c.x * kSparseTileDim + x), (double)(c.y * kSparseTileDim + y),
+                                                                       (double)(c.z * kSparseTileDim + z) });
+                    m.mass += d;
+                    weightedY += d * world[1];
+                }
+            }
+        }
+    }
+    m.meanY = (m.mass > 0.) ? weightedY / m.mass : 0.;
+
+    return m;
+}
+
+std::size_t
+countFiles(const std::string& folder,
+           const std::string& extension)
+{
+    std::size_t count = 0;
+    for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(folder)) {
+        if (entry.is_regular_file() && (entry.path().extension().string() == extension)) {
+            ++count;
+        }
+    }
+
+    return count;
+}
+
+PyroCheckpointSettings
+settingsIn(const QTemporaryDir& dir)
+{
+    PyroCheckpointSettings s;
+    s.save = true;
+    s.folder = dir.path().toStdString();
+
+    return s;
+}
+
+} // anonymous namespace
+
+TEST(PyroCheckpointFiles, NamesAndIntervalFollowTheSettings)
+{
+    PyroCheckpointSettings s;
+    s.folder = "/checkpoints";
+    s.baseName = "smoke";
+    s.version = 3;
+    EXPECT_EQ(std::string("/checkpoints/smoke.v3.0012.ngeo"), pyroCheckpointPath(s, 12));
+    EXPECT_FALSE(pyroCheckpointsEnabled(s));
+    s.save = true;
+    EXPECT_TRUE(pyroCheckpointsEnabled(s));
+
+    s.interval = 5;
+    EXPECT_FALSE(pyroCheckpointDue(s, 1, 4));
+    EXPECT_TRUE(pyroCheckpointDue(s, 1, 5));
+    EXPECT_TRUE(pyroCheckpointDue(s, 1, 10));
+    EXPECT_FALSE(pyroCheckpointDue(s, 1, 0));
+    s.interval = 1;
+    EXPECT_TRUE(pyroCheckpointDue(s, 1, 1));
+}
+
+TEST(PyroCheckpointFiles, TheIdentityTellsRenderContextsAndViewsApart)
+{
+    const U64 hash = 0x1234abcdULL;
+    EXPECT_EQ(hash, pyroCheckpointIdentity(hash, 0, 0));
+    const U64 context = pyroCheckpointIdentity(hash, 0x77ULL, 0);
+    const U64 view = pyroCheckpointIdentity(hash, 0, 1);
+    EXPECT_NE(hash, context);
+    EXPECT_NE(hash, view);
+    EXPECT_NE(context, view);
+    EXPECT_NE(context, pyroCheckpointIdentity(hash, 0x78ULL, 0));
+    EXPECT_NE(view, pyroCheckpointIdentity(hash, 0, 2));
+    EXPECT_EQ(view, pyroCheckpointIdentity(hash, 0, 1));
+}
+
+TEST(PyroCheckpointFiles, AnAbortedWriteLeavesNoFileBehind)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const PyroCheckpointSettings s = settingsIn(dir);
+
+    SparseTileField field = pyroMakeField(0.1, 1.);
+    // Noise compresses badly, so the file outgrows the writer's abort polling interval and the
+    // write stops partway rather than at the end.
+    std::vector<SparseTileCoord> tiles;
+    for (int z = 0; z < 16; ++z) {
+        for (int y = 0; y < 8; ++y) {
+            for (int x = 0; x < 8; ++x) {
+                tiles.push_back({ x, y, z });
+            }
+        }
+    }
+    field.setActiveTiles(tiles);
+    const int density = field.scalarFieldIndex(kPyroDensityField);
+    ASSERT_GE(density, 0);
+    std::uint32_t seed = 12345u;
+    float* values = field.scalarData(density);
+    for (std::size_t i = 0; i < tiles.size() * (std::size_t)kSparseTileVoxels; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        values[i] = (float)(seed >> 8) / 16777216.f;
+    }
+    GeoDetailBuilder builder;
+    (void)sparseTileExportToDetail(field, builder);
+    const GeoDetail solved = builder.finish();
+
+    int polls = 0;
+    std::string error;
+    EXPECT_EQ(PyroCheckpointWriteResult::eAborted, pyroWriteCheckpoint(s, 7, 0x1234abcdULL, solved, pyroCheckpointTiles(field), &error, [&polls]() {
+                  ++polls;
+
+                  return true;
+              }));
+    EXPECT_EQ(1, polls);
+    EXPECT_TRUE(error.empty()) << error;
+    EXPECT_FALSE(std::filesystem::exists(pyroCheckpointPath(s, 7)));
+    EXPECT_TRUE(std::filesystem::is_empty(s.folder));
+
+    EXPECT_EQ(PyroCheckpointWriteResult::eWritten, pyroWriteCheckpoint(s, 7, 0x1234abcdULL, solved, pyroCheckpointTiles(field), &error, []() {
+                  return false;
+              }))
+        << error;
+    EXPECT_TRUE(std::filesystem::exists(pyroCheckpointPath(s, 7)));
+}
+
+TEST(PyroCheckpointFiles, AWrittenCheckpointReadsBackWithItsTilesAndHash)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const PyroCheckpointSettings s = settingsIn(dir);
+
+    SparseTileField field = pyroMakeField(0.1, 1.);
+    // The last tile holds only the background, so only the stored tile list keeps it active.
+    const std::vector<SparseTileCoord> tiles = { { 0, 0, 0 }, { 1, 0, 0 }, { 5, 5, 5 } };
+    field.setActiveTiles(tiles);
+    const int density = field.scalarFieldIndex(kPyroDensityField);
+    ASSERT_GE(density, 0);
+    field.scalarData(density)[0] = 0.75f;
+    GeoDetailBuilder builder;
+    (void)sparseTileExportToDetail(field, builder);
+    const GeoDetail solved = builder.finish();
+
+    std::string error;
+    ASSERT_EQ(PyroCheckpointWriteResult::eWritten, pyroWriteCheckpoint(s, 7, 0x1234abcdULL, solved, pyroCheckpointTiles(field), &error)) << error;
+    EXPECT_TRUE(std::filesystem::exists(pyroCheckpointPath(s, 7)));
+    EXPECT_EQ(std::vector<int>({ 7 }), pyroCheckpointFrames(s));
+
+    PyroCheckpoint read;
+    ASSERT_TRUE(pyroReadCheckpoint(pyroCheckpointPath(s, 7), &read, &error)) << error;
+    EXPECT_EQ(7, read.frame);
+    EXPECT_EQ(0x1234abcdULL, read.solveHash);
+    ASSERT_TRUE(read.solved != nullptr);
+    EXPECT_TRUE(read.solved->findAttribute(eGeoAttribClassDetail, kPyroCheckpointSolveHashAttr) == nullptr);
+    EXPECT_EQ(tiles.size(), read.tiles.size());
+
+    std::unique_ptr<PyroStepper> resumed = PyroSolver::stepperFrom(read.solved, 0.1, 1., &error, read.tiles);
+    ASSERT_TRUE(resumed.get() != nullptr) << error;
+    EXPECT_EQ(tiles.size(), resumed->field().tileCount());
+    for (const SparseTileCoord& c : tiles) {
+        EXPECT_TRUE(resumed->field().isTileActive(c)) << c.x << " " << c.y << " " << c.z;
+    }
+    const int resumedDensity = resumed->field().scalarFieldIndex(kPyroDensityField);
+    ASSERT_GE(resumedDensity, 0);
+    const std::int32_t slot = resumed->field().topology().slotOf(SparseTileCoord { 0, 0, 0 });
+    ASSERT_GE(slot, 0);
+    EXPECT_FLOAT_EQ(0.75f, resumed->field().scalarData(resumedDensity)[(std::size_t)slot * kSparseTileVoxels]);
+
+    const PyroCheckpointSearch other = pyroFindCheckpoint(s, 1, 10, 0x9999ULL);
+    EXPECT_FALSE(other.found);
+    EXPECT_EQ(std::vector<int>({ 7 }), other.mismatched);
+    const PyroCheckpointSearch same = pyroFindCheckpoint(s, 1, 10, 0x1234abcdULL);
+    EXPECT_TRUE(same.found);
+    EXPECT_EQ(7, same.checkpoint.frame);
+    EXPECT_FALSE(pyroFindCheckpoint(s, 1, 6, 0x1234abcdULL).found);
+}
+
+class PyroCheckpointTest
+    : public BaseTest {
+protected:
+    DisableUnreachableRAMPurging _noPurging;
+
+    virtual void TearDown() OVERRIDE
+    {
+        for (auto it = _nodes.rbegin(); it != _nodes.rend(); ++it) {
+            appPTR->removeAllCacheEntriesForHolder(it->get(), true);
+            (*it)->destroyNode(false, false);
+        }
+        _nodes.clear();
+        BaseTest::TearDown();
+    }
+
+    NodePtr add(const char* pluginID)
+    {
+        NodePtr node = createNode(QString::fromUtf8(pluginID));
+
+        EXPECT_TRUE(node != NULL) << pluginID;
+        if (node) {
+            _nodes.push_back(node);
+        }
+
+        return node;
+    }
+
+    // A fog sphere of radius 0.5 named density, sourced by a sparse PyroSolver of voxel 0.2.
+    NodePtr smallSolver()
+    {
+        NodePtr sphere = add(PLUGINID_NATRON_GEOPRIMITIVE);
+        NodePtr volume = add(PLUGINID_NATRON_VDBFROMPOLYGONS);
+        NodePtr node = add(PLUGINID_NATRON_PYROSOLVER);
+        if (!sphere || !volume || !node) {
+            return NodePtr();
+        }
+        setChoice(sphere, kGeoPrimitiveParamType, (int)eGeoShapeSphere);
+        setDouble(sphere, kGeoPrimitiveParamSphereRadius, 0.5);
+        connectNodes(sphere, volume, 0, true);
+        setBool(volume, kVDBFromPolygonsParamFogVDB, true);
+        setBool(volume, kVDBFromPolygonsParamDistanceVDB, false);
+        setDouble(volume, kVDBFromPolygonsParamVoxelSize, kVoxel);
+        connectNodes(volume, node, 0, true);
+        setDouble(node, kPyroSolverParamVoxelSize, kVoxel);
+        setChoice(node, kPyroSolverParamSimulationType, (int)ePyroSimulationSparse);
+        for (int d = 0; d < 3; ++d) {
+            setDouble(node, kPyroSolverParamSize, 2.4, d);
+            setDouble(node, kPyroSolverParamCenter, 0., d);
+        }
+
+        return node;
+    }
+
+    static void saveCheckpointsTo(const NodePtr& node,
+                                  const QTemporaryDir& dir,
+                                  int trailLength)
+    {
+        setBool(node, kPyroSolverParamSaveCheckpoints, true);
+        KnobPathPtr folder = std::dynamic_pointer_cast<KnobPath>(node->getKnobByName(kPyroSolverParamCheckpointFolder));
+        ASSERT_TRUE(folder != NULL);
+        folder->setValue(dir.path().toStdString());
+        setInt(node, kPyroSolverParamCheckpointInterval, 5);
+        setInt(node, kPyroSolverParamCheckpointTrailLength, trailLength);
+    }
+
+    static std::shared_ptr<PyroSolver> solver(const NodePtr& node)
+    {
+        return std::dynamic_pointer_cast<PyroSolver>(node->getEffectInstance());
+    }
+
+    static void setChoice(const NodePtr& node,
+                          const char* name,
+                          int value)
+    {
+        KnobChoicePtr knob = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
+    static void setBool(const NodePtr& node,
+                        const char* name,
+                        bool value)
+    {
+        KnobBoolPtr knob = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
+    static void setDouble(const NodePtr& node,
+                          const char* name,
+                          double value,
+                          int dimension = 0)
+    {
+        KnobDoublePtr knob = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value, ViewSpec::all(), dimension);
+    }
+
+    static void setInt(const NodePtr& node,
+                       const char* name,
+                       int value)
+    {
+        KnobIntPtr knob = std::dynamic_pointer_cast<KnobInt>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
+    EffectInstance::RenderRoIRetCode pull(const NodePtr& node,
+                                          double time,
+                                          GeoDetailConstPtr* detail,
+                                          std::string* error)
+    {
+        ParallelRenderArgsSetter frameRenderArgs(time,
+                                                 ViewIdx(0),
+                                                 true /*isRenderUserInteraction*/,
+                                                 false /*isSequential*/,
+                                                 AbortableRenderInfo::create(true, 0),
+                                                 node,
+                                                 0 /*textureIndex*/,
+                                                 getApp()->getTimeLine().get(),
+                                                 NodePtr(),
+                                                 false /*isAnalysis*/,
+                                                 false /*draftMode*/,
+                                                 RenderStatsPtr());
+
+        return node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, ViewIdx(0), true), detail, error);
+    }
+
+    DensityMoments solvedAt(const NodePtr& node,
+                            double time)
+    {
+        GeoDetailConstPtr detail;
+        std::string error;
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, time, &detail, &error)) << error;
+        EXPECT_TRUE(detail != NULL);
+        if (!detail) {
+            return DensityMoments();
+        }
+        SparseTileField field = pyroMakeField(kVoxel, 1.);
+        EXPECT_TRUE(sparseTileImportFromDetail(field, *detail, &error)) << error;
+
+        return densityMoments(field);
+    }
+
+    static constexpr double kVoxel = 0.2;
+    std::vector<NodePtr> _nodes;
+};
+
+TEST_F(PyroCheckpointTest, ColdCacheGoesOnFromTheNewestCheckpoint)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr node = smallSolver();
+    ASSERT_TRUE(node != NULL);
+    saveCheckpointsTo(node, dir, 2);
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+    ASSERT_TRUE(pyro != NULL);
+    (void)solvedAt(node, 20.);
+    ASSERT_EQ(20u, pyro->getSolvedFrameCount());
+    ASSERT_TRUE(std::filesystem::exists(dir.path().toStdString() + "/pyro.v1.0020.ngeo"));
+
+    pyro->forgetSolvedFrames();
+    EXPECT_EQ(0u, pyro->getSimCache().ramFrameCount());
+    EXPECT_FALSE(pyro->getResidentFrame(nullptr));
+    const DensityMoments resumed = solvedAt(node, 22.);
+    EXPECT_EQ(22u, pyro->getSolvedFrameCount()) << "only frames 21 and 22 should be solved";
+
+    NodePtr reference = smallSolver();
+    ASSERT_TRUE(reference != NULL);
+    const DensityMoments whole = solvedAt(reference, 22.);
+    EXPECT_EQ(22u, solver(reference)->getSolvedFrameCount());
+    ASSERT_GT(whole.mass, 0.);
+    EXPECT_NEAR(whole.mass, resumed.mass, 1e-3 * whole.mass);
+    EXPECT_NEAR(whole.meanY, resumed.meanY, 1e-3);
+}
+
+TEST_F(PyroCheckpointTest, ACheckpointOfAnotherSimulationIsIgnored)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr node = smallSolver();
+    ASSERT_TRUE(node != NULL);
+    saveCheckpointsTo(node, dir, 0);
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+    ASSERT_TRUE(pyro != NULL);
+    (void)solvedAt(node, 6.);
+    ASSERT_EQ(6u, pyro->getSolvedFrameCount());
+    ASSERT_TRUE(std::filesystem::exists(dir.path().toStdString() + "/pyro.v1.0005.ngeo"));
+
+    setDouble(node, kPyroSolverParamTimeScale, 0.5);
+    (void)solvedAt(node, 7.);
+    EXPECT_EQ(13u, pyro->getSolvedFrameCount()) << "the checkpoint at frame 5 was resumed from";
+    QString message;
+    int type = 0;
+    node->getPersistentMessage(&message, &type, false);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("ignored"))) << message.toStdString();
+    EXPECT_EQ((int)eMessageTypeInfo, type);
+}
+
+TEST_F(PyroCheckpointTest, TrailLengthTwoKeepsTwoFiles)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr node = smallSolver();
+    ASSERT_TRUE(node != NULL);
+    saveCheckpointsTo(node, dir, 2);
+    (void)solvedAt(node, 20.);
+    EXPECT_EQ(2u, countFiles(dir.path().toStdString(), ".ngeo"));
+    EXPECT_TRUE(std::filesystem::exists(dir.path().toStdString() + "/pyro.v1.0015.ngeo"));
+    EXPECT_TRUE(std::filesystem::exists(dir.path().toStdString() + "/pyro.v1.0020.ngeo"));
+}
+
+TEST_F(PyroCheckpointTest, TrailLengthZeroKeepsEveryFile)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr node = smallSolver();
+    ASSERT_TRUE(node != NULL);
+    saveCheckpointsTo(node, dir, 0);
+    (void)solvedAt(node, 20.);
+    EXPECT_EQ(4u, countFiles(dir.path().toStdString(), ".ngeo"));
+}
+
+TEST_F(PyroCheckpointTest, CheckpointKnobsLeaveTheSolveHashAlone)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr node = smallSolver();
+    ASSERT_TRUE(node != NULL);
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+    ASSERT_TRUE(pyro != NULL);
+    (void)solvedAt(node, 3.);
+    ASSERT_EQ(3u, pyro->getSolvedFrameCount());
+    saveCheckpointsTo(node, dir, 4);
+    setInt(node, kPyroSolverParamCheckpointVersion, 2);
+    (void)solvedAt(node, 3.);
+    EXPECT_EQ(3u, pyro->getSolvedFrameCount()) << "a checkpoint knob started the simulation over";
+
+    const char* labels[][2] = {
+        { kPyroSolverParamSaveCheckpoints, "Save Checkpoints" },
+        { kPyroSolverParamCheckpointBaseName, "Base Name" },
+        { kPyroSolverParamCheckpointFolder, "Base Folder" },
+        { kPyroSolverParamCheckpointVersion, "Version" },
+        { kPyroSolverParamCheckpointTrailLength, "Checkpoint Trail Length" },
+        { kPyroSolverParamCheckpointInterval, "Checkpoint Interval" },
+    };
+    for (const auto& pair : labels) {
+        KnobIPtr knob = node->getKnobByName(pair[0]);
+        ASSERT_TRUE(knob != NULL) << pair[0];
+        EXPECT_EQ(std::string(pair[1]), knob->getLabel()) << pair[0];
+        EXPECT_FALSE(knob->isRenderHashed()) << pair[0];
+    }
+}

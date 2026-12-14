@@ -58,6 +58,7 @@
 #include "Engine/Geo/Sparse/SparseTileVDB.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/GpuWeight.h"
+#include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
@@ -352,14 +353,21 @@ PyroSolver::initializeKnobs()
     _startFrame = startFrame;
 
     std::vector<ChoiceOption> setups;
-    setups.push_back(ChoiceOption("none", tr("None").toStdString(), tr("Leaves every parameter as it is.").toStdString()));
+    const std::vector<PyroQuickSetupInfo>& setupInfos = pyroQuickSetupInfos();
+    for (std::size_t i = 0; i < setupInfos.size(); ++i) {
+        setups.push_back(ChoiceOption(setupInfos[i].id, tr(setupInfos[i].label).toStdString(), tr(setupInfos[i].description).toStdString()));
+    }
     KnobChoicePtr quickSetups = geoAddChoiceKnob(this, setup, tr("Quick Setups").toStdString(), kPyroSolverParamQuickSetups,
-                                                 tr("Sets the parameters for a common kind of simulation.").toStdString(), setups, 0);
+                                                 tr("Builds the nodes and sets the parameters for a common kind of simulation, as one "
+                                                    "undoable step. The menu returns to None.")
+                                                     .toStdString(),
+                                                 setups, 0);
     quickSetups->setHashExempt(true);
     quickSetups->setIsPersistent(false);
     _quickSetups = quickSetups;
 
     initializeSetupKnobs(setup);
+    initializeCheckpointKnobs(setup);
 
     KnobPagePtr bounds = createKnob<KnobPage>(tr("Bounds").toStdString());
     initializeBoundsKnobs(bounds);
@@ -424,13 +432,21 @@ PyroSolver::initializeLookKnobs(const KnobPagePtr& page)
     }
 }
 
+PyroPostParams
+PyroSolver::postParams(double time,
+                       ViewSpec view) const
+{
+    return _post.readParams(time, view);
+}
+
 void
 PyroSolver::initializePostProcessKnobs(const KnobPagePtr& page)
 {
     _post.addOwned(page);
     const KnobGroupPtr group = GeoAttribOps::geoOpsAddGroup(this, page, tr("Output Post-Process"), "outputPostProcess", true);
     _post.addOwned(group);
-    _post.create(this, group);
+    _post.create(this, group, false);
+    _post.setWindSource(_windSpeed.lock(), _windDirection.lock());
 }
 
 void
@@ -542,6 +558,81 @@ PyroSolver::initializeSetupKnobs(const KnobPagePtr& page)
     cacheMemory->setDefaultValue(kPyroSolverDefaultCacheMemoryMB);
     _cacheMemory = cacheMemory;
 } // PyroSolver::initializeSetupKnobs
+
+void
+PyroSolver::initializeCheckpointKnobs(const KnobPagePtr& page)
+{
+    // None of these change what is solved, so they stay out of the simulation hash: turning
+    // checkpoints on or moving them keeps every solved frame.
+    const PyroCheckpointSettings defaults;
+    KnobGroupPtr group = AppManager::createKnob<KnobGroup>(this, tr("Checkpoints").toStdString());
+    group->setName(kPyroSolverParamCheckpoints);
+    page->addKnob(group);
+
+    KnobBoolPtr save = geoAddBoolKnob(this, page, labelOf(kPyroSolverParamSaveCheckpoints), kPyroSolverParamSaveCheckpoints,
+                                      tr("Writes the whole state of the simulation every Checkpoint Interval frames to Base Folder. "
+                                         "When the solved frames are no longer in memory, as after reopening the project, the "
+                                         "simulation goes on from the newest checkpoint at or before the frame asked for, instead "
+                                         "of solving again from Start Frame. A checkpoint saved with other settings or inputs is "
+                                         "ignored.")
+                                          .toStdString(),
+                                      defaults.save);
+    save->setHashExempt(true);
+    (void)group->addKnob(save);
+    _saveCheckpoints = save;
+
+    KnobStringPtr baseName = geoAddStringKnob(this, page, tr("Base Name").toStdString(),
+                                              kPyroSolverParamCheckpointBaseName,
+                                              tr("The start of each checkpoint's file name: <Base Name>.v<Version>.<frame>.ngeo.").toStdString(),
+                                              defaults.baseName);
+    baseName->setHashExempt(true);
+    (void)group->addKnob(baseName);
+    _checkpointBaseName = baseName;
+
+    KnobPathPtr folder = geoAddKnob<KnobPath>(this, page, tr("Base Folder").toStdString(), kPyroSolverParamCheckpointFolder,
+                                              tr("The folder the checkpoints are written to, created when missing. Project path "
+                                                 "variables such as [Project] are expanded.")
+                                                  .toStdString());
+    folder->setMultiPath(false);
+    folder->setHashExempt(true);
+    (void)group->addKnob(folder);
+    _checkpointFolder = folder;
+
+    KnobIntPtr version = geoAddKnob<KnobInt>(this, page, tr("Version").toStdString(),
+                                             kPyroSolverParamCheckpointVersion,
+                                             tr("The version in the file names, so a new series of checkpoints can be written beside "
+                                                "an earlier one.")
+                                                 .toStdString());
+    version->setHashExempt(true);
+    version->setMinimum(0);
+    version->setDisplayMinimum(0);
+    version->setDisplayMaximum(100);
+    version->setDefaultValue(defaults.version);
+    (void)group->addKnob(version);
+    _checkpointVersion = version;
+
+    KnobIntPtr trail = geoAddKnob<KnobInt>(this, page, labelOf(kPyroSolverParamCheckpointTrailLength), kPyroSolverParamCheckpointTrailLength,
+                                           tr("How many of the newest checkpoints are kept; older ones are deleted as new ones are "
+                                              "written. 0 keeps every checkpoint.")
+                                               .toStdString());
+    trail->setHashExempt(true);
+    trail->setMinimum(0);
+    trail->setDisplayMinimum(0);
+    trail->setDisplayMaximum(10);
+    trail->setDefaultValue(defaults.trailLength);
+    (void)group->addKnob(trail);
+    _checkpointTrailLength = trail;
+
+    KnobIntPtr interval = geoAddKnob<KnobInt>(this, page, labelOf(kPyroSolverParamCheckpointInterval), kPyroSolverParamCheckpointInterval,
+                                              tr("A checkpoint is written every this many solved frames, counted from Start Frame.").toStdString());
+    interval->setHashExempt(true);
+    interval->setMinimum(1);
+    interval->setDisplayMinimum(1);
+    interval->setDisplayMaximum(50);
+    interval->setDefaultValue(defaults.interval);
+    (void)group->addKnob(interval);
+    _checkpointInterval = interval;
+} // PyroSolver::initializeCheckpointKnobs
 
 void
 PyroSolver::initializeBoundsKnobs(const KnobPagePtr& page)
@@ -1198,7 +1289,137 @@ PyroSolver::initializeAdvancedKnobs(const KnobPagePtr& page)
                                       tr("Space-separated scalar or vector field names that Reset Rule resets; vel is the velocity.")
                                           .toStdString(),
                                       std::string(kSparseTileVelocityGridName));
+
+    initializeAdvectionKnobs(page);
 } // PyroSolver::initializeAdvancedKnobs
+
+void
+PyroSolver::addAdvectSchemeKnobs(const KnobPagePtr& page,
+                                 const KnobGroupPtr& group,
+                                 AdvectSchemeKnobs& knobs,
+                                 const char* prefix,
+                                 const PyroAdvectSchemeSettings& defaults)
+{
+    const std::string stem = prefix;
+    const auto nameOf = [&stem](const char* tail) { return stem + tail; };
+    const auto labelFor = [&nameOf](const char* tail) { return labelOf(nameOf(tail).c_str()); };
+    const QString where = (stem == "advection") ? tr("the fields") : tr("velocity");
+
+    std::vector<ChoiceOption> schemes;
+    schemes.push_back(option("semiLagrangian", tr("Semi-Lagrangian"), tr("One back-trace per voxel.")));
+    schemes.push_back(option("modifiedMacCormack", tr("Modified MacCormack"),
+                             tr("A forward trace of the semi-Lagrangian result estimates its error, half of which is added back.")));
+    schemes.push_back(option("bfecc", tr("BFECC"),
+                             tr("Back and forth error compensation: the source is corrected by the estimated error, then advected.")));
+    KnobChoicePtr scheme = geoAddChoiceKnob(this, page, labelFor("Scheme"), nameOf("Scheme").c_str(),
+                                            tr("How the values of %1 are carried along the velocity.").arg(where).toStdString(), schemes,
+                                            (int)defaults.scheme);
+    (void)group->addKnob(scheme);
+    knobs.scheme = scheme;
+
+    std::vector<ChoiceOption> clamps;
+    clamps.push_back(option("none", tr("None"), tr("Corrected values are kept as they are.")));
+    clamps.push_back(option("clamp", tr("Clamp"),
+                            tr("Limited to the range of the source values the back-traced point interpolates.")));
+    clamps.push_back(option("revert", tr("Revert"), tr("A value outside that range becomes the semi-Lagrangian value.")));
+    KnobChoicePtr clamp = geoAddChoiceKnob(this, page, labelFor("ClampValues"), nameOf("ClampValues").c_str(),
+                                           tr("What a corrected value outside the range semi-Lagrangian advection could produce "
+                                              "becomes. Not used by Semi-Lagrangian.")
+                                               .toStdString(),
+                                           clamps, (int)defaults.clampValues);
+    (void)group->addKnob(clamp);
+    knobs.clampValues = clamp;
+
+    KnobDoublePtr blend = geoAddDoubleKnob(this, page, labelFor("Blend"), nameOf("Blend").c_str(),
+                                           tr("The width of the band below each clamping limit across which the corrected value "
+                                              "blends into the limited one, as a fraction of the source range at the voxel. 0 "
+                                              "limits sharply.")
+                                               .toStdString(),
+                                           defaults.blend, 0., 1.);
+    (void)group->addKnob(blend);
+    knobs.blend = blend;
+
+    std::vector<ChoiceOption> traces;
+    traces.push_back(option("forwardEuler", tr("Forward Euler"), tr("First order: a straight step with the current velocity.")));
+    traces.push_back(option("averageOfTwo", tr("Average Of Two"),
+                            tr("Second order: the mean of the velocities at both ends of an Euler step.")));
+    traces.push_back(option("explicitMidpoint", tr("Explicit Midpoint"), tr("Second order: the velocity at the half-step point.")));
+    traces.push_back(option("rungeKutta3", tr("Runge-Kutta 3"), tr("Third order.")));
+    traces.push_back(option("rungeKutta4", tr("Runge-Kutta 4"), tr("The classic fourth-order method.")));
+    KnobChoicePtr trace = geoAddChoiceKnob(this, page, labelFor("TraceMethod"), nameOf("TraceMethod").c_str(),
+                                           tr("The integrator of one trace step, in increasing order of accuracy and cost.").toStdString(),
+                                           traces, (int)defaults.traceMethod);
+    (void)group->addKnob(trace);
+    knobs.traceMethod = trace;
+
+    KnobDoublePtr cfl = geoAddDoubleKnob(this, page, labelFor("CflCondition"), nameOf("CflCondition").c_str(),
+                                         tr("A trace is split into steps of at most this many voxels, the step count taken from "
+                                            "the speed where the trace starts.")
+                                             .toStdString(),
+                                         defaults.cflCondition, 1e-3, 10.);
+    (void)group->addKnob(cfl);
+    knobs.cflCondition = cfl;
+}
+
+void
+PyroSolver::initializeAdvectionKnobs(const KnobPagePtr& page)
+{
+    const PyroAdvectSettings defaults;
+    KnobGroupPtr group = AppManager::createKnob<KnobGroup>(this, tr("Advection").toStdString());
+    group->setName(kPyroSolverParamAdvection);
+    page->addKnob(group);
+
+    addAdvectSchemeKnobs(page, group, _fieldAdvection, "advection", defaults.fields);
+
+    KnobBoolPtr limitSteps = geoAddBoolKnob(this, page, labelOf(kPyroSolverParamAdvectionLimitSteps), kPyroSolverParamAdvectionLimitSteps,
+                                            tr("Caps the steps one trace is split into at Advection Max Steps, for the fields and velocity.")
+                                                .toStdString(),
+                                            defaults.limitSteps);
+    (void)group->addKnob(limitSteps);
+    _advectionLimitSteps = limitSteps;
+
+    KnobIntPtr maxSteps = geoAddKnob<KnobInt>(this, page, labelOf(kPyroSolverParamAdvectionMaxSteps), kPyroSolverParamAdvectionMaxSteps,
+                                              tr("The most steps one trace is split into.").toStdString());
+    maxSteps->setMinimum(1);
+    maxSteps->setDisplayMinimum(1);
+    maxSteps->setDisplayMaximum(64);
+    maxSteps->setDefaultValue(defaults.maxSteps);
+    (void)group->addKnob(maxSteps);
+    _advectionMaxSteps = maxSteps;
+
+    KnobBoolPtr limitBatch = geoAddBoolKnob(this, page, labelOf(kPyroSolverParamAdvectionLimitBatchSize), kPyroSolverParamAdvectionLimitBatchSize,
+                                            tr("Caps how many fields share one trace at Advection Max Batch Size. Off, all of them do.")
+                                                .toStdString(),
+                                            defaults.limitBatchSize);
+    (void)group->addKnob(limitBatch);
+    _advectionLimitBatchSize = limitBatch;
+
+    KnobIntPtr maxBatch = geoAddKnob<KnobInt>(this, page, labelOf(kPyroSolverParamAdvectionMaxBatchSize), kPyroSolverParamAdvectionMaxBatchSize,
+                                              tr("The most fields that share one trace, a vector field counting as one. Velocity is "
+                                                 "always advected one component at a time.")
+                                                  .toStdString());
+    maxBatch->setMinimum(1);
+    maxBatch->setDisplayMinimum(1);
+    maxBatch->setDisplayMaximum(16);
+    maxBatch->setDefaultValue(defaults.maxBatchSize);
+    (void)group->addKnob(maxBatch);
+    _advectionMaxBatchSize = maxBatch;
+
+    KnobStringPtr extra = geoAddStringKnob(this, page, labelOf(kPyroSolverParamAdvectionExtraFields), kPyroSolverParamAdvectionExtraFields,
+                                           tr("Fields, separated by spaces, advected besides density, temperature and flame.").toStdString(),
+                                           std::string());
+    (void)group->addKnob(extra);
+    _advectionExtraFields = extra;
+
+    KnobBoolPtr shared = geoAddBoolKnob(this, page, labelOf(kPyroSolverParamUseFieldAdvectionSettingsForVelocity),
+                                        kPyroSolverParamUseFieldAdvectionSettingsForVelocity,
+                                        tr("Advects velocity with the settings above. Off, it uses its own below.").toStdString(),
+                                        defaults.velocityUsesFieldSettings);
+    (void)group->addKnob(shared);
+    _useFieldAdvectionSettingsForVelocity = shared;
+
+    addAdvectSchemeKnobs(page, group, _velocityAdvection, "velocityAdvection", defaults.velocity);
+} // PyroSolver::initializeAdvectionKnobs
 
 void
 PyroSolver::addRemapKnobs(const KnobPagePtr& page,
@@ -2045,6 +2266,15 @@ PyroSolver::refreshEnabledKnobs()
     setKnobEnabled(_cflCondition, !minimal);
     setKnobEnabled(_cacheSimulation, !minimal);
     setKnobEnabled(_cacheMemory, !minimal);
+    {
+        const KnobBoolPtr save = _saveCheckpoints.lock();
+        const bool saving = save && save->getValue();
+        setKnobEnabled(_checkpointBaseName, saving);
+        setKnobEnabled(_checkpointFolder, saving);
+        setKnobEnabled(_checkpointVersion, saving);
+        setKnobEnabled(_checkpointTrailLength, saving);
+        setKnobEnabled(_checkpointInterval, saving);
+    }
 
     setKnobEnabled(_limitMaximumSize, sparse);
     setKnobEnabled(_padding, sparse);
@@ -2205,6 +2435,15 @@ PyroSolver::refreshEnabledKnobs()
         setKnobEnabled(_groundPlanePosition[a], plane && (plane->getValue() != (int)PyroGroundPlaneMode::eOpen));
     }
     setKnobEnabled(_fieldsToCorrect, on(_correctCollisions));
+
+    setKnobEnabled(_advectionMaxSteps, on(_advectionLimitSteps));
+    setKnobEnabled(_advectionMaxBatchSize, on(_advectionLimitBatchSize));
+    const bool ownVelocity = !on(_useFieldAdvectionSettingsForVelocity);
+    setKnobEnabled(_velocityAdvection.scheme, ownVelocity);
+    setKnobEnabled(_velocityAdvection.clampValues, ownVelocity);
+    setKnobEnabled(_velocityAdvection.blend, ownVelocity);
+    setKnobEnabled(_velocityAdvection.traceMethod, ownVelocity);
+    setKnobEnabled(_velocityAdvection.cflCondition, ownVelocity);
 } // PyroSolver::refreshEnabledKnobs
 
 void
@@ -2269,6 +2508,14 @@ PyroSolver::onKnobsLoaded()
     refreshEnabledKnobs();
 }
 
+// A new node loads no knobs, so its enabled states come from the defaults here.
+void
+PyroSolver::onEffectCreated(bool /*mayCreateFileDialog*/,
+                            const CreateNodeArgs& /*args*/)
+{
+    refreshEnabledKnobs();
+}
+
 bool
 PyroSolver::knobChanged(KnobI* k,
                         ValueChangedReasonEnum reason,
@@ -2279,6 +2526,12 @@ PyroSolver::knobChanged(KnobI* k,
     const KnobButtonPtr reset = _resetSimulation.lock();
     if (reset && (k == reset.get())) {
         resetSimulation();
+
+        return true;
+    }
+    const KnobChoicePtr quickSetups = _quickSetups.lock();
+    if (quickSetups && (k == quickSetups.get())) {
+        runQuickSetup(quickSetups, reason);
 
         return true;
     }
@@ -2396,6 +2649,10 @@ PyroSolver::knobChanged(KnobI* k,
         _buildCollisionMask.lock(),
         _limitCollisionBandwidth.lock(),
         _correctCollisions.lock(),
+        _advectionLimitSteps.lock(),
+        _advectionLimitBatchSize.lock(),
+        _useFieldAdvectionSettingsForVelocity.lock(),
+        _saveCheckpoints.lock(),
     };
     for (const KnobIPtr& knob : refreshing) {
         if (knob && (k == knob.get())) {
@@ -2443,6 +2700,28 @@ PyroSolver::readSettings() const
     }
     if (const KnobIntPtr k = _framesBeforeSolve.lock()) {
         s.framesBeforeSolve = std::max(0, k->getValue());
+    }
+    if (const KnobBoolPtr k = _saveCheckpoints.lock()) {
+        s.checkpoints.save = k->getValue();
+    }
+    if (const KnobStringPtr k = _checkpointBaseName.lock()) {
+        s.checkpoints.baseName = k->getValue();
+    }
+    if (const KnobPathPtr k = _checkpointFolder.lock()) {
+        s.checkpoints.folder = k->getValue();
+        const AppInstancePtr app = getApp();
+        if (!s.checkpoints.folder.empty() && app && app->getProject()) {
+            app->getProject()->canonicalizePath(s.checkpoints.folder);
+        }
+    }
+    if (const KnobIntPtr k = _checkpointVersion.lock()) {
+        s.checkpoints.version = std::max(0, k->getValue());
+    }
+    if (const KnobIntPtr k = _checkpointTrailLength.lock()) {
+        s.checkpoints.trailLength = std::max(0, k->getValue());
+    }
+    if (const KnobIntPtr k = _checkpointInterval.lock()) {
+        s.checkpoints.interval = std::max(1, k->getValue());
     }
 
     return s;
@@ -2780,6 +3059,40 @@ PyroSolver::readCollisionSettings(double time) const
     return c;
 } // PyroSolver::readCollisionSettings
 
+PyroAdvectSchemeSettings
+PyroSolver::readAdvectScheme(const AdvectSchemeKnobs& knobs,
+                             const PyroAdvectSchemeSettings& fallback,
+                             double time) const
+{
+    const ViewSpec view = ViewSpec::current();
+    PyroAdvectSchemeSettings a = fallback;
+    a.scheme = (PyroAdvectionScheme)std::clamp(geoKnobValueAt<int>(knobs.scheme, (int)a.scheme, time, view), 0, (int)PyroAdvectionScheme::eBFECC);
+    a.clampValues = (PyroAdvectClamp)std::clamp(geoKnobValueAt<int>(knobs.clampValues, (int)a.clampValues, time, view), 0, (int)PyroAdvectClamp::eRevert);
+    a.blend = geoKnobValueAt<double>(knobs.blend, a.blend, time, view);
+    a.traceMethod = (PyroTraceMethod)std::clamp(geoKnobValueAt<int>(knobs.traceMethod, (int)a.traceMethod, time, view), 0,
+                                                (int)PyroTraceMethod::eTraceRungeKutta4);
+    a.cflCondition = geoKnobValueAt<double>(knobs.cflCondition, a.cflCondition, time, view);
+
+    return a;
+}
+
+PyroAdvectSettings
+PyroSolver::readAdvectSettings(double time) const
+{
+    const ViewSpec view = ViewSpec::current();
+    PyroAdvectSettings a;
+    a.fields = readAdvectScheme(_fieldAdvection, a.fields, time);
+    a.velocityUsesFieldSettings = geoKnobValueAt<bool>(_useFieldAdvectionSettingsForVelocity, a.velocityUsesFieldSettings, time, view);
+    a.velocity = readAdvectScheme(_velocityAdvection, a.velocity, time);
+    a.limitSteps = geoKnobValueAt<bool>(_advectionLimitSteps, a.limitSteps, time, view);
+    a.maxSteps = geoKnobValueAt<int>(_advectionMaxSteps, a.maxSteps, time, view);
+    a.limitBatchSize = geoKnobValueAt<bool>(_advectionLimitBatchSize, a.limitBatchSize, time, view);
+    a.maxBatchSize = geoKnobValueAt<int>(_advectionMaxBatchSize, a.maxBatchSize, time, view);
+    a.extraFields = pyroSplitNames(geoKnobValueAt<std::string>(_advectionExtraFields, std::string(), time, view));
+
+    return a;
+}
+
 PyroStepSettings
 PyroSolver::readStepSettings(double time) const
 {
@@ -2791,6 +3104,7 @@ PyroSolver::readStepSettings(double time) const
     p.globalSubsteps = geoKnobValueAt<int>(_globalSubsteps, p.globalSubsteps, time, view);
     p.maxSubsteps = geoKnobValueAt<int>(_maxSubsteps, p.maxSubsteps, time, view);
     p.cflCondition = geoKnobValueAt<double>(_cflCondition, p.cflCondition, time, view);
+    p.advect = readAdvectSettings(time);
     const int reflection = geoKnobValueAt<int>(_advectionReflection, (int)p.project.reflection, time, view);
     p.project.reflection = (PyroAdvectionReflection)std::clamp(reflection, 0, (int)PyroAdvectionReflection::eDoubleProject);
     p.project.reflectionAmount = geoKnobValueAt<double>(_reflectionAmount, p.project.reflectionAmount, time, view);
@@ -3000,7 +3314,7 @@ PyroSolver::outputFrame(const GeoDetailConstPtr& solved,
     const GeoVDBAbortFunc postStop = [this]() {
         return aborted();
     };
-    *outputDetail = exportOutput(solved, frame, baking ? &look : nullptr, _post.readParams(time, view), postStop, materialPath,
+    *outputDetail = exportOutput(solved, frame, baking ? &look : nullptr, postParams(time, view), postStop, materialPath,
                                  _look.readMaxVisResolution(time, view), &exportNote, &postNotes, &postError);
     if (!*outputDetail && !postError.empty()) {
         if (aborted()) {
@@ -3024,6 +3338,81 @@ PyroSolver::outputFrame(const GeoDetailConstPtr& solved,
     }
 
     return eStatusOK;
+}
+
+void
+PyroSolver::runQuickSetup(const KnobChoicePtr& menu,
+                          ValueChangedReasonEnum reason)
+{
+    const int index = menu->getValue();
+    const NodePtr node = getNode();
+
+    if ((index <= 0) || !node || node->isRestoringKnobs() || (reason == eValueChangedReasonTimeChanged) || (reason == eValueChangedReasonSlaveRefresh)) {
+        return;
+    }
+    ignore_result(menu->setValue(0));
+    std::string error;
+    const std::shared_ptr<PyroQuickSetupCommand> command = PyroQuickSetupCommand::create((PyroQuickSetupEnum)index, node, node->getGroup(), &error);
+    if (!command) {
+        setPersistentMessage(eMessageTypeError, error);
+
+        return;
+    }
+    node->pushUndoCommand(command);
+}
+
+std::vector<PyroQuickSource>
+PyroSolver::getSourceEntries() const
+{
+    std::vector<PyroQuickSource> entries;
+    const int count = _sources.getBlockCount();
+
+    for (int block = 1; block <= count; ++block) {
+        PyroQuickSource entry;
+        if (const KnobStringPtr k = _sources.getKnob<KnobString>(block, kPyroSolverSourceVolume)) {
+            entry.volume = k->getValue();
+        }
+        if (const KnobStringPtr k = _sources.getKnob<KnobString>(block, kPyroSolverSourceTargetField)) {
+            entry.target = k->getValue();
+        }
+        if (const KnobChoicePtr k = _sources.getKnob<KnobChoice>(block, kPyroSolverSourceOperation)) {
+            entry.operation = k->getValue();
+        }
+        if (const KnobChoicePtr k = _sources.getKnob<KnobChoice>(block, kPyroSolverSourceRank)) {
+            entry.rank = k->getValue();
+        }
+        entries.push_back(entry);
+    }
+
+    return entries;
+}
+
+void
+PyroSolver::setSourceEntries(const std::vector<PyroQuickSource>& entries)
+{
+    const KnobIntPtr count = _sources.getCountKnob();
+
+    if (!count) {
+        return;
+    }
+    ignore_result(count->setValue((int)entries.size()));
+    _sources.onKnobsLoaded();
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        const int block = (int)i + 1;
+        if (const KnobStringPtr k = _sources.getKnob<KnobString>(block, kPyroSolverSourceVolume)) {
+            ignore_result(k->setValue(entries[i].volume));
+        }
+        if (const KnobStringPtr k = _sources.getKnob<KnobString>(block, kPyroSolverSourceTargetField)) {
+            ignore_result(k->setValue(entries[i].target));
+        }
+        if (const KnobChoicePtr k = _sources.getKnob<KnobChoice>(block, kPyroSolverSourceOperation)) {
+            ignore_result(k->setValue(entries[i].operation));
+        }
+        if (const KnobChoicePtr k = _sources.getKnob<KnobChoice>(block, kPyroSolverSourceRank)) {
+            ignore_result(k->setValue(entries[i].rank));
+        }
+    }
+    refreshEnabledKnobs();
 }
 
 void
@@ -3053,6 +3442,25 @@ PyroSolver::resetSimulation()
     if (app && qApp && (QThread::currentThread() == qApp->thread())) {
         app->renderAllViewers(true);
     }
+}
+
+void
+PyroSolver::forgetSolvedFrames()
+{
+    std::unique_ptr<Resident> stale;
+    {
+        std::lock_guard<std::mutex> commit(_commitMutex);
+        {
+            std::lock_guard<std::mutex> lock(_residentMutex);
+            stale = std::move(_resident);
+        }
+        _simCache->clear();
+    }
+    if (stale) {
+        dropPartialFrame(*stale);
+    }
+    stale.reset();
+    GeoSolverWalks::notifyKeptFramesChanged(0);
 }
 
 std::uint64_t
@@ -3783,9 +4191,21 @@ std::unique_ptr<PyroStepper>
 PyroSolver::stepperFrom(const GeoDetailConstPtr& solved,
                         double voxelSize,
                         double velocityVoxelScale,
-                        std::string* error)
+                        std::string* error,
+                        const std::vector<SparseTileCoord>& tiles)
 {
     SparseTileField field = pyroMakeField(voxelSize, velocityVoxelScale);
+    if (!tiles.empty()) {
+        try {
+            field.setActiveTiles(tiles);
+        } catch (const std::invalid_argument& e) {
+            if (error) {
+                *error = e.what();
+            }
+
+            return std::unique_ptr<PyroStepper>();
+        }
+    }
     if (solved) {
         // The import reads only fields the field already has, so the optional ones a solved frame
         // carries (flame, Cd, alpha, speed, sourced extras) are added first, with their backgrounds.
@@ -3966,9 +4386,36 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
             state->output = previous;
         }
     }
+    const bool checkpointing = pyroCheckpointsEnabled(s.checkpoints);
+    std::vector<std::string> checkpointNotes;
+    std::vector<SparseTileCoord> resumeTiles;
+    if (checkpointing && (state->frame < frame)) {
+        const PyroCheckpointSearch search = pyroFindCheckpoint(s.checkpoints, std::max(state->frame + 1, s.startFrame), frame, pyroCheckpointIdentity(series.hash, series.contextKey, series.view));
+        for (const int ignored : search.mismatched) {
+            checkpointNotes.push_back(getScriptName_mt_safe() + ": " + tr("the checkpoint at frame %1 (%2) was saved by another simulation and is ignored.").arg(ignored).arg(QString::fromUtf8(pyroCheckpointPath(s.checkpoints, ignored).c_str())).toStdString());
+        }
+        for (const std::string& unreadable : search.unreadable) {
+            checkpointNotes.push_back(getScriptName_mt_safe() + ": " + tr("a checkpoint could not be read and is ignored: %1").arg(QString::fromUtf8(unreadable.c_str())).toStdString());
+        }
+        if (search.found) {
+            dropPartialFrame(*state);
+            state.reset(new Resident);
+            state->series = series;
+            state->frame = search.checkpoint.frame;
+            state->output = search.checkpoint.solved;
+            resumeTiles = search.checkpoint.tiles;
+            if (caching && !commitOutput(series, resetGeneration, state->frame, true, state->output, !s.cacheSimulation)) {
+                return eStatusFailed;
+            }
+        }
+        if (!checkpointNotes.empty()) {
+            postMessage(eMessageTypeInfo, geoJoinNotes(checkpointNotes));
+        }
+    }
+    std::string checkpointWarning;
     if (!state->stepper) {
         std::string importError;
-        state->stepper = stepperFrom(state->output, s.voxelSize, s.velocityVoxelScale, &importError);
+        state->stepper = stepperFrom(state->output, s.voxelSize, s.velocityVoxelScale, &importError, resumeTiles);
         if (!state->stepper) {
             return fail(tr("frame %1 could not be read back: %2").arg(state->frame).arg(QString::fromUtf8(importError.c_str())).toStdString(),
                         errorMessage);
@@ -4218,7 +4665,11 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         for (const std::string& note : colliderNotes) {
             notes.push_back(getScriptName_mt_safe() + ": " + note);
         }
-        postMessage(gpu.unavailable.empty() ? eMessageTypeInfo : eMessageTypeWarning, geoJoinNotes(notes));
+        notes.insert(notes.end(), checkpointNotes.begin(), checkpointNotes.end());
+        if (!checkpointWarning.empty()) {
+            notes.push_back(checkpointWarning);
+        }
+        postMessage((gpu.unavailable.empty() && checkpointWarning.empty()) ? eMessageTypeInfo : eMessageTypeWarning, geoJoinNotes(notes));
 
         std::string stepError;
         PyroStepStats stats;
@@ -4256,6 +4707,22 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         }
         state->frame = h;
         state->output = result_detail;
+        if (checkpointing && pyroCheckpointDue(s.checkpoints, s.startFrame, h)) {
+            std::string writeError;
+            const PyroCheckpointWriteResult written = pyroWriteCheckpoint(s.checkpoints, h, pyroCheckpointIdentity(series.hash, series.contextKey, series.view),
+                                                                          *result_detail, pyroCheckpointTiles(stepper.field()), &writeError, hooks.aborted);
+            if (written == PyroCheckpointWriteResult::eWritten) {
+                (void)pyroPruneCheckpoints(s.checkpoints, h);
+                checkpointWarning.clear();
+            } else if (written == PyroCheckpointWriteResult::eFailed) {
+                if (!checkpointWarning.empty() && !notes.empty() && (notes.back() == checkpointWarning)) {
+                    notes.pop_back();
+                }
+                checkpointWarning = getScriptName_mt_safe() + ": " + tr("the checkpoint at frame %1 could not be written: %2").arg(h).arg(QString::fromUtf8(writeError.c_str())).toStdString();
+                notes.push_back(checkpointWarning);
+                postMessage(eMessageTypeWarning, geoJoinNotes(notes));
+            }
+        }
         if (!progress.solved(h, (double)(h - from) / (double)total)) {
             // Cancelled: the frames solved so far are kept, the one asked for is not output.
             keepResident(std::move(state));

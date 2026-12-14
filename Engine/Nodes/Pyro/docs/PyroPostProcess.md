@@ -2,7 +2,7 @@
 
 Tolerance: none recorded.
 
-PyroPostProcess prepares a pyro simulation's volumes for output: it can add wind to the velocity, combine volumes, cull voxels, resample, fold the flame into the density and store the volumes as 16-bit floats. Each step is switched on separately and does nothing while off. The steps run in this order: combine same-named volumes, merge vector components, add wind, fold the flame into the density, cull, resample, convert to half precision, compute min and max. PyroSolver's Output Post-Process page holds the same controls.
+PyroPostProcess prepares a pyro simulation's volumes for output: it can add wind to the velocity, combine volumes, cull voxels, resample, fold the flame into the density and store the volumes as 16-bit floats. Each step is switched on separately and does nothing while off. The steps run in this order: combine same-named volumes, merge vector components, add wind, fold the flame into the density, cull, resample, convert to half precision, compute min and max. PyroSolver's Output Post-Process group holds the same controls, except that its wind is the solver's own Wind Speed and Wind Direction.
 
 ## Input
 

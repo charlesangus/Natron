@@ -19,7 +19,7 @@ Solved frames are kept, in RAM and then on disk, so playing back or scrubbing do
 
 - **Reset Simulation** forgets every solved frame, so the simulation solves again from Start Frame.
 - **Start Frame** is the first frame solved, from an empty field. 1 by default.
-- **Quick Setups** has no presets yet.
+- **Quick Setups** builds the nodes of a common setup around this solver and sets the parameters it needs, as one undoable step; see [Quick Setups](#quick-setups). The menu returns to None after each choice.
 - **Voxel Size** is the edge of a scalar voxel, in world units. Halving it multiplies the voxels, and the cost, by eight. 0.1 by default.
 - **Velocity Voxel Scale** is the velocity's voxel size as a multiple of Voxel Size. Above 1 the velocity and its pressure solve are coarser and cheaper. 1 by default.
 - **Time Scale** is the simulated time a frame lasts, as a multiple of the project's frame duration: below 1 the smoke moves in slow motion. 1 by default.
@@ -44,6 +44,13 @@ Solved frames are kept, in RAM and then on disk, so playing back or scrubbing do
 - **Reflection Amount** is how much of the reflection is applied; 0 behaves as Disabled. 1 by default.
 - **Cache Simulation** keeps every solved frame. Off, only the last solved frame is kept. On by default.
 - **Cache Memory** is the RAM, in MB, the solved frames may hold before the least recently used go to the disk cache. 4096 by default.
+- **Checkpoints** writes the simulation state to files the solver can go on from; see [Checkpoints](#checkpoints).
+  - **Save Checkpoints** writes and reads checkpoints. Off by default.
+  - **Base Name** starts each file name. pyro by default.
+  - **Base Folder** is the folder the files go to, created when missing. Project path variables are expanded.
+  - **Version** is the version in the file names. 1 by default.
+  - **Checkpoint Trail Length** is how many of the newest checkpoints are kept; 0 keeps every one. 2 by default.
+  - **Checkpoint Interval** is how many solved frames go between checkpoints, counted from Start Frame. 5 by default.
 
 ### Bounds
 
@@ -215,6 +222,22 @@ A field guide is geometry the 3D view draws over the output, as a guide, while t
   - **Newly Occupied Or Deoccupied** does both.
   Disabled by default; Fields To Reset is `vel`.
 
+#### Advection
+
+The Advection group sets how the fields and the velocity are carried along the velocity each substep. The defaults are the solver's own, so a simulation made before these controls existed solves the same.
+
+- **Advection Scheme** is how values are moved: **Semi-Lagrangian** takes one back-trace per voxel, **Modified MacCormack** estimates its error with a forward trace and adds half of it back, and **BFECC** corrects the source by the estimated error and then advects it. Modified MacCormack by default.
+- **Advection Clamp Values** is what a corrected value outside the range semi-Lagrangian advection could produce becomes: **None** keeps it, **Clamp** limits it to the range of the source values the back-traced point interpolates, **Revert** takes the semi-Lagrangian value. Revert by default. Semi-Lagrangian ignores it.
+- **Advection Blend** is the width of the band below each clamping limit over which the corrected value blends into the limited one, as a fraction of the source range at the voxel. 0 limits sharply, as it does by default.
+- **Advection Trace Method** is the integrator of one trace step, from **Forward Euler** (first order) through **Average Of Two**, **Explicit Midpoint** and **Runge-Kutta 3** to **Runge-Kutta 4**, in increasing accuracy and cost. Explicit Midpoint by default.
+- **Advection Cfl Condition** splits a trace into steps of at most this many voxels, the count taken from the speed where the trace starts. 1 by default.
+- **Advection Limit Steps** and **Advection Max Steps** cap the steps one trace is split into, for the fields and velocity. On and 16 by default.
+- **Advection Limit Batch Size** and **Advection Max Batch Size** cap how many fields share one trace, a vector field counting as one. Off by default, so all of them share one; 4 when on. Velocity is always advected one component at a time.
+- **Advection Extra Fields** lists, separated by spaces, fields advected besides density, temperature and flame. It is separate from Extra Fields in Bounds, which keeps tiles simulated.
+- **Use Field Advection Settings For Velocity** advects velocity with the settings above. On by default. Off, **Velocity Advection Scheme**, **Velocity Advection Clamp Values**, **Velocity Advection Blend**, **Velocity Advection Trace Method** and **Velocity Advection Cfl Condition** apply to velocity instead, and are greyed out while it is on.
+
+Every advection control is part of the simulation: changing one solves the simulation again.
+
 ### Output
 
 - **Fields To Export** is the length of the Export Fields list. Each entry has:
@@ -235,4 +258,30 @@ The Look page bakes the solved fields into the volumes a renderer reads, with th
 
 ### Post-Process
 
-The Output Post-Process group holds the controls of [PyroPostProcess](PyroPostProcess.md): wind added to the velocity, combining volumes, culling, resampling, flame folded into density, 16-bit floats and min/max metadata. It runs on the output after the Look bake and before the proxy-purpose copy is made.
+The Output Post-Process group holds the controls of [PyroPostProcess](PyroPostProcess.md): wind added to the velocity, combining volumes, culling, resampling, flame folded into density, 16-bit floats and min/max metadata. It runs on the output after the Look bake and before the proxy-purpose copy is made. Its wind is the solver's own **Wind Speed** and **Wind Direction** from the Wind page, so the group has no wind controls of its own; **Add Wind To Velocity Field** and **Velocity Volume** are there.
+
+## Checkpoints
+
+With **Save Checkpoints** on, every **Checkpoint Interval** solved frames the solver writes its whole state to `<Base Folder>/<Base Name>.v<Version>.<frame>.ngeo`, the frame padded to four digits: every scalar and vector field, the staggered velocity, the active tiles, the frame, and a hash of everything the simulation depends on. After writing one it deletes the oldest checkpoints beyond **Checkpoint Trail Length**, among the frames up to the one just written.
+
+When a frame is asked for that is not in memory, as after reopening the project or once the cache has been purged, the solver goes on from the newest checkpoint at or before that frame whose hash matches the current simulation, rather than solving again from **Start Frame**. A checkpoint saved by a different simulation, with other parameters or inputs, is ignored, and the node's info says so. The checkpoint parameters do not change the simulation, so turning them on or changing them keeps every solved frame.
+
+The files are in the native geometry format and read back with GeoFile like any other geometry cache.
+
+## Quick Setups
+
+Choosing an entry of **Quick Setups** creates its nodes beside the solver, connects them, and sets the solver's parameters. Undo removes the nodes, reconnects the inputs and restores the parameters in one step. Run on a graph with no PyroSolver selected, a setup creates one first. A node that already feeds an input of the solver is merged with the new one by a GeoMerge node, so nothing already connected is lost.
+
+- **Initialize Sources** adds a PyroSource feeding a VolumeRasterizeAttributes into Volumes For Sourcing. The VolumeRasterizeAttributes takes the solver's Voxel Size and splats every attribute the PyroSource's preset writes. A GeoPrimitive sphere at the origin feeds the PyroSource as a default emitter, so the setup solves on an empty graph; its radius is at least three of the solver's voxels, so a coarse Voxel Size still sources something. Replace it with the geometry to emit from. Initialize Explosion and the other setups that add a PyroSource do the same.
+- **Initialize Smoke** does the same, sources `density` only, and turns Create Flame Field off.
+- **Initialize Fire** does the same with a fire PyroSource, sources `flame` and `temperature`, and turns Create Flame Field on.
+- **Initialize Explosion** is Initialize Fire, and also turns on Add Expansion, Emit Temperature From Flame and Emit Density From Flame, so the burning flame pushes the gas outward and feeds heat and smoke.
+- **Add Color Source** adds a colour PyroSource and VolumeRasterizeAttributes, adds sources for `Cd` and `alpha`, and turns Create Cd And Alpha Fields on.
+- **Reference Bound** adds a VDBFromPolygons that makes a `bound` fog volume from geometry, adds a Source Volumes entry that copies it into a `bound` field, and adds `bound` to Extra Fields so the tiles it covers stay simulated.
+- **Setup SDF Collision** adds a VDBFromPolygons that makes a distance volume named `surface` from geometry into Volumes Or Geometry For Collision, and sets Collision Type to Collision Source.
+- **Create Pyro Look** adds a PyroBakeVolume after the solver, set to Fire when Create Flame Field is on and to Smoke otherwise.
+- **Create Lights** adds a distant key light and a dome fill light, merged by a USDMerge.
+- **Create Lights/Cameras** is Create Lights with a camera added to the merge. The camera looks down -Z from far enough along +Z that the solver's Size and Center box fills its view.
+- **Create Render Stage** adds a PyroBakeVolume after the solver (the one already there, if any), a GeoToUSD, the lights and camera of Create Lights/Cameras, a USDMerge uniting them, and a USDRender that draws the result.
+- **Sharpen Volume** adds a PyroPostProcess after the solver and sets Sharpening to 1.
+- **Cache Simulation** turns the solver's Cache Simulation on and adds a GeoFileCache after it. Set its Filename, then render it to write the frames.

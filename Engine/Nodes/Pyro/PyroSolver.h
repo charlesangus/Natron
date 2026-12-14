@@ -39,6 +39,7 @@
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Geo/Pyro/PyroCheckpoint.h"
 #include "Engine/Geo/Pyro/PyroCollision.h"
 #include "Engine/Geo/Pyro/PyroCombustion.h"
 #include "Engine/Geo/Pyro/PyroControlField.h"
@@ -57,6 +58,7 @@
 #include "Engine/Nodes/Pyro/PyroBakeVolume.h"
 #include "Engine/Nodes/Pyro/PyroGuides.h"
 #include "Engine/Nodes/Pyro/PyroPostProcess.h"
+#include "Engine/Nodes/Pyro/PyroQuickSetups.h"
 
 #define PLUGINID_NATRON_PYROSOLVER "PyroSolver"
 
@@ -77,6 +79,13 @@
 #define kPyroSolverParamReflectionAmount "reflectionAmount"
 #define kPyroSolverParamCacheSimulation "cacheSimulation"
 #define kPyroSolverParamCacheMemory "cacheMemory"
+#define kPyroSolverParamCheckpoints "checkpoints"
+#define kPyroSolverParamSaveCheckpoints "saveCheckpoints"
+#define kPyroSolverParamCheckpointBaseName "checkpointBaseName"
+#define kPyroSolverParamCheckpointFolder "checkpointFolder"
+#define kPyroSolverParamCheckpointVersion "checkpointVersion"
+#define kPyroSolverParamCheckpointTrailLength "checkpointTrailLength"
+#define kPyroSolverParamCheckpointInterval "checkpointInterval"
 
 #define kPyroSolverParamLimitMaximumSize "limitMaximumSize"
 #define kPyroSolverParamSize "size"
@@ -85,6 +94,23 @@
 #define kPyroSolverParamReferenceFields "referenceFields"
 #define kPyroSolverParamReferenceThreshold "referenceThreshold"
 #define kPyroSolverParamExtraFields "extraFields"
+#define kPyroSolverParamAdvection "advection"
+#define kPyroSolverParamAdvectionScheme "advectionScheme"
+#define kPyroSolverParamAdvectionClampValues "advectionClampValues"
+#define kPyroSolverParamAdvectionBlend "advectionBlend"
+#define kPyroSolverParamAdvectionTraceMethod "advectionTraceMethod"
+#define kPyroSolverParamAdvectionCflCondition "advectionCflCondition"
+#define kPyroSolverParamAdvectionLimitSteps "advectionLimitSteps"
+#define kPyroSolverParamAdvectionMaxSteps "advectionMaxSteps"
+#define kPyroSolverParamAdvectionLimitBatchSize "advectionLimitBatchSize"
+#define kPyroSolverParamAdvectionMaxBatchSize "advectionMaxBatchSize"
+#define kPyroSolverParamAdvectionExtraFields "advectionExtraFields"
+#define kPyroSolverParamUseFieldAdvectionSettingsForVelocity "useFieldAdvectionSettingsForVelocity"
+#define kPyroSolverParamVelocityAdvectionScheme "velocityAdvectionScheme"
+#define kPyroSolverParamVelocityAdvectionClampValues "velocityAdvectionClampValues"
+#define kPyroSolverParamVelocityAdvectionBlend "velocityAdvectionBlend"
+#define kPyroSolverParamVelocityAdvectionTraceMethod "velocityAdvectionTraceMethod"
+#define kPyroSolverParamVelocityAdvectionCflCondition "velocityAdvectionCflCondition"
 #define kPyroSolverParamResizeInFullTiles "resizeInFullTiles"
 #define kPyroSolverParamExtrapolateVelocityIntoNewTiles "extrapolateVelocityIntoNewTiles"
 #define kPyroSolverParamFalloff "falloff"
@@ -369,6 +395,7 @@ public:
         bool cacheSimulation = true;
         std::size_t cacheBytes = 0;
         int framesBeforeSolve = 0;
+        PyroCheckpointSettings checkpoints;
     };
 
     Settings readSettings() const WARN_UNUSED_RETURN;
@@ -419,7 +446,23 @@ public:
     /** @brief The step settings at @p time, with the simulation type's restrictions applied. */
     PyroStepSettings readStepSettings(double time) const WARN_UNUSED_RETURN;
 
+    /** @brief The Advection group at @p time. */
+    PyroAdvectSettings readAdvectSettings(double time) const WARN_UNUSED_RETURN;
+
     void resetSimulation();
+
+    /** @brief The Source Volumes list, one entry per block. */
+    std::vector<PyroQuickSource> getSourceEntries() const WARN_UNUSED_RETURN;
+
+    /** @brief Replaces the Source Volumes list with @p entries, keeping the other settings of the blocks that stay. */
+    void setSourceEntries(const std::vector<PyroQuickSource>& entries);
+
+    /**
+     * @brief Drops the solved frames kept, in RAM and on disk, and the solved state held in memory,
+     * without starting the simulation over: the next render goes on from a checkpoint, or else
+     * solves again from Start Frame.
+     **/
+    void forgetSolvedFrames();
 
     /** @brief Frames solved since the node was created, cached or not. */
     std::uint64_t getSolvedFrameCount() const WARN_UNUSED_RETURN;
@@ -454,14 +497,20 @@ public:
                                   GeoDetailConstPtr* guide,
                                   std::string* note) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    /** @brief The post-process parameters at @p time; its wind is the solver's own Wind Speed and Wind Direction. */
+    PyroPostParams postParams(double time,
+                              ViewSpec view) const WARN_UNUSED_RETURN;
+
     /**
      * @brief A stepper going on from @p solved, the output of a solved frame, or from an empty
-     * field when it is null. Null, with @p error set, when @p solved cannot be read back.
+     * field when it is null. A non-empty @p tiles is the active set to read @p solved into, which
+     * the grids then add to. Null, with @p error set, when @p solved cannot be read back.
      **/
     static std::unique_ptr<PyroStepper> stepperFrom(const GeoDetailConstPtr& solved,
                                                     double voxelSize,
                                                     double velocityVoxelScale,
-                                                    std::string* error) WARN_UNUSED_RETURN;
+                                                    std::string* error,
+                                                    const std::vector<SparseTileCoord>& tiles = std::vector<SparseTileCoord>()) WARN_UNUSED_RETURN;
 
 private:
     struct Resident;
@@ -508,6 +557,7 @@ private:
                              bool originatedFromMainThread) OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& serialization) OVERRIDE FINAL;
     virtual void onKnobsLoaded() OVERRIDE FINAL;
+    virtual void onEffectCreated(bool mayCreateFileDialog, const CreateNodeArgs& args) OVERRIDE FINAL;
     virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
     virtual bool needsOrderedFrames() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual StatusEnum getPreferredMetadataAt(double time,
@@ -525,6 +575,7 @@ private:
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     void initializeSetupKnobs(const KnobPagePtr& page);
+    void initializeCheckpointKnobs(const KnobPagePtr& page);
     void initializeBoundsKnobs(const KnobPagePtr& page);
     void initializeSourcingKnobs(const KnobPagePtr& page);
     void initializeCollisionKnobs(const KnobPagePtr& page);
@@ -532,6 +583,7 @@ private:
                               const KnobPagePtr& wind,
                               const KnobPagePtr& external);
     void initializeAdvancedKnobs(const KnobPagePtr& page);
+    void initializeAdvectionKnobs(const KnobPagePtr& page);
     void initializeLookKnobs(const KnobPagePtr& page);
     void initializePostProcessKnobs(const KnobPagePtr& page);
     void initializeDensityKnobs(const KnobPagePtr& page);
@@ -663,6 +715,9 @@ private:
     KnobIntWPtr _startFrame;
     KnobChoiceWPtr _quickSetups;
 
+    void runQuickSetup(const KnobChoicePtr& menu,
+                       ValueChangedReasonEnum reason);
+
     KnobDoubleWPtr _voxelSize;
     KnobDoubleWPtr _velocityVoxelScale;
     KnobDoubleWPtr _timeScale;
@@ -675,6 +730,36 @@ private:
     KnobDoubleWPtr _reflectionAmount;
     KnobBoolWPtr _cacheSimulation;
     KnobIntWPtr _cacheMemory;
+    KnobBoolWPtr _saveCheckpoints;
+    KnobStringWPtr _checkpointBaseName;
+    KnobPathWPtr _checkpointFolder;
+    KnobIntWPtr _checkpointVersion;
+    KnobIntWPtr _checkpointTrailLength;
+    KnobIntWPtr _checkpointInterval;
+
+    struct AdvectSchemeKnobs {
+        KnobChoiceWPtr scheme;
+        KnobChoiceWPtr clampValues;
+        KnobDoubleWPtr blend;
+        KnobChoiceWPtr traceMethod;
+        KnobDoubleWPtr cflCondition;
+    };
+    void addAdvectSchemeKnobs(const KnobPagePtr& page,
+                              const KnobGroupPtr& group,
+                              AdvectSchemeKnobs& knobs,
+                              const char* prefix,
+                              const PyroAdvectSchemeSettings& defaults);
+    PyroAdvectSchemeSettings readAdvectScheme(const AdvectSchemeKnobs& knobs,
+                                              const PyroAdvectSchemeSettings& fallback,
+                                              double time) const WARN_UNUSED_RETURN;
+    AdvectSchemeKnobs _fieldAdvection;
+    AdvectSchemeKnobs _velocityAdvection;
+    KnobBoolWPtr _advectionLimitSteps;
+    KnobIntWPtr _advectionMaxSteps;
+    KnobBoolWPtr _advectionLimitBatchSize;
+    KnobIntWPtr _advectionMaxBatchSize;
+    KnobStringWPtr _advectionExtraFields;
+    KnobBoolWPtr _useFieldAdvectionSettingsForVelocity;
 
     KnobBoolWPtr _limitMaximumSize;
     KnobDoubleWPtr _size;

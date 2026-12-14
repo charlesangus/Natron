@@ -52,7 +52,8 @@ labelFor(const char* scriptName)
 
 void
 PyroPostKnobs::create(KnobHolder* holder,
-                      const GeoOpsKnobParent& parent)
+                      const GeoOpsKnobParent& parent,
+                      bool ownWind)
 {
     const std::vector<KnobIPtr> before = holder->getKnobs_mt_safe();
     const PyroPostParams d;
@@ -73,17 +74,21 @@ PyroPostKnobs::create(KnobHolder* holder,
                                  d.addWind);
     _velocityVolume = geoOpsAddStringKnob(holder, parent, labelFor(kPyroPostParamVelocityVolume), kPyroPostParamVelocityVolume,
                                           QObject::tr("The vector volume the wind is added to."), d.velocityVolume);
-    const KnobDoublePtr direction = geoOpsAddDoubleKnob(holder, parent, labelFor(kPyroPostParamWindDirection), kPyroPostParamWindDirection,
-                                                        QObject::tr("The direction the wind blows in. Its length does not matter."), 3, 0., -1., 1.);
-    for (int axis = 0; axis < 3; ++axis) {
-        direction->setDefaultValue(d.windDirection[std::size_t(axis)], axis);
+    if (ownWind) {
+        const KnobDoublePtr direction = geoOpsAddDoubleKnob(holder, parent, labelFor(kPyroPostParamWindDirection), kPyroPostParamWindDirection,
+                                                            QObject::tr("The direction the wind blows in. Its length does not matter."), 3, 0., -1., 1.);
+        for (int axis = 0; axis < 3; ++axis) {
+            direction->setDefaultValue(d.windDirection[std::size_t(axis)], axis);
+        }
+        _windDirection = direction;
+        _windSpeed = geoOpsAddDoubleKnob(holder, parent, labelFor(kPyroPostParamWindSpeed), kPyroPostParamWindSpeed,
+                                         QObject::tr("The wind's speed, in world units per second."), 1, d.windSpeed, 0., 10.);
     }
-    _windDirection = direction;
-    _windSpeed = geoOpsAddDoubleKnob(holder, parent, labelFor(kPyroPostParamWindSpeed), kPyroPostParamWindSpeed,
-                                     QObject::tr("The wind's speed, in world units per second."), 1, d.windSpeed, 0., 10.);
     geoOpsEnableWhen(_addWind.lock(), _velocityVolume.lock());
-    geoOpsEnableWhen(_addWind.lock(), _windDirection.lock());
-    geoOpsEnableWhen(_addWind.lock(), _windSpeed.lock());
+    if (ownWind) {
+        geoOpsEnableWhen(_addWind.lock(), _windDirection.lock());
+        geoOpsEnableWhen(_addWind.lock(), _windSpeed.lock());
+    }
 
     _densityVolume = geoOpsAddStringKnob(holder, parent, labelFor(kPyroPostParamDensityVolume), kPyroPostParamDensityVolume,
                                          QObject::tr("The density volume Flame Density raises."), d.densityVolume);
@@ -138,6 +143,14 @@ PyroPostKnobs::create(KnobHolder* holder,
             _owned.insert(k.get());
         }
     }
+}
+
+void
+PyroPostKnobs::setWindSource(const KnobDoublePtr& speed,
+                             const KnobDoublePtr& direction)
+{
+    _windSpeed = speed;
+    _windDirection = direction;
 }
 
 void

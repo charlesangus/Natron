@@ -40,6 +40,7 @@
 
 #define PLUGINID_NATRON_PYROBAKEVOLUME "PyroBakeVolume"
 
+#define kPyroBakeParamQuickSetup "quickSetup"
 #define kPyroBakeParamInitialize "initialize"
 #define kPyroBakeParamAssignMaterial "assignMaterial"
 #define kPyroBakeParamMaterialPath "materialPath"
@@ -328,7 +329,11 @@ private:
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    void runQuickSetup(const KnobChoicePtr& menu,
+                       ValueChangedReasonEnum reason);
+
     PyroBakeLookKnobs _look;
+    KnobChoiceWPtr _quickSetup;
 };
 
 NATRON_NAMESPACE_EXIT

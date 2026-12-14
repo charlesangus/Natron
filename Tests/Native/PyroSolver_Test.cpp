@@ -775,6 +775,32 @@ struct TriangleInputScope {
 
 } // namespace
 
+TEST_F(PyroSolverTest, ThePostProcessUsesTheSolversWindKnobs)
+{
+    NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);
+    ASSERT_TRUE(node != NULL);
+    int speedCount = 0;
+    int directionCount = 0;
+    int duplicateCount = 0;
+    const std::vector<KnobIPtr> knobs = node->getEffectInstance()->getKnobs_mt_safe();
+    for (std::size_t i = 0; i < knobs.size(); ++i) {
+        const std::string name = knobs[i]->getName();
+        speedCount += (name == kPyroSolverParamWindSpeed) ? 1 : 0;
+        directionCount += (name == kPyroSolverParamWindDirection) ? 1 : 0;
+        duplicateCount += (name == "windSpeed2" || name == "windDirection2") ? 1 : 0;
+    }
+    EXPECT_EQ(1, speedCount);
+    EXPECT_EQ(1, directionCount);
+    EXPECT_EQ(0, duplicateCount);
+
+    setDouble(node, kPyroSolverParamWindSpeed, 2.5);
+    setDouble(node, kPyroSolverParamWindDirection, 4., 1);
+
+    const PyroPostParams post = solver(node)->postParams(0., ViewSpec(0));
+    EXPECT_DOUBLE_EQ(2.5, post.windSpeed);
+    EXPECT_DOUBLE_EQ(4., post.windDirection[1]);
+}
+
 TEST_F(PyroSolverTest, AWindDroppingToZeroClearsTheVelocityBackground)
 {
     NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);
@@ -1314,4 +1340,124 @@ TEST_F(PyroSolverCollisionTest, TheCollisionGuideDrawsTheCollider)
         }
     });
     EXPECT_GT(insideCollider, 0);
+}
+
+namespace {
+void
+expectSameScheme(const PyroAdvectSchemeSettings& a,
+                 const PyroAdvectSchemeSettings& b)
+{
+    EXPECT_EQ((int)a.scheme, (int)b.scheme);
+    EXPECT_EQ((int)a.clampValues, (int)b.clampValues);
+    EXPECT_EQ(a.blend, b.blend);
+    EXPECT_EQ((int)a.traceMethod, (int)b.traceMethod);
+    EXPECT_EQ(a.useCfl, b.useCfl);
+    EXPECT_EQ(a.cflCondition, b.cflCondition);
+}
+} // namespace
+
+TEST_F(PyroSolverTest, AdvectionLabelsAreTheirScriptNames)
+{
+    NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);
+    ASSERT_TRUE(node != NULL);
+    const struct {
+        const char* name;
+        const char* label;
+    } expected[] = {
+        { kPyroSolverParamAdvectionScheme, "Advection Scheme" },
+        { kPyroSolverParamAdvectionClampValues, "Advection Clamp Values" },
+        { kPyroSolverParamAdvectionBlend, "Advection Blend" },
+        { kPyroSolverParamAdvectionTraceMethod, "Advection Trace Method" },
+        { kPyroSolverParamAdvectionCflCondition, "Advection Cfl Condition" },
+        { kPyroSolverParamAdvectionLimitSteps, "Advection Limit Steps" },
+        { kPyroSolverParamAdvectionMaxSteps, "Advection Max Steps" },
+        { kPyroSolverParamAdvectionLimitBatchSize, "Advection Limit Batch Size" },
+        { kPyroSolverParamAdvectionMaxBatchSize, "Advection Max Batch Size" },
+        { kPyroSolverParamAdvectionExtraFields, "Advection Extra Fields" },
+        { kPyroSolverParamUseFieldAdvectionSettingsForVelocity, "Use Field Advection Settings For Velocity" },
+        { kPyroSolverParamVelocityAdvectionScheme, "Velocity Advection Scheme" },
+        { kPyroSolverParamVelocityAdvectionClampValues, "Velocity Advection Clamp Values" },
+        { kPyroSolverParamVelocityAdvectionBlend, "Velocity Advection Blend" },
+        { kPyroSolverParamVelocityAdvectionTraceMethod, "Velocity Advection Trace Method" },
+        { kPyroSolverParamVelocityAdvectionCflCondition, "Velocity Advection Cfl Condition" },
+    };
+    for (const auto& e : expected) {
+        const KnobIPtr knob = node->getKnobByName(e.name);
+        ASSERT_TRUE(knob != NULL) << e.name;
+        EXPECT_EQ(std::string(e.label), knob->getLabel()) << e.name;
+    }
+}
+
+TEST_F(PyroSolverTest, DefaultAdvectionKnobsMatchTheEngineDefaults)
+{
+    NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);
+    ASSERT_TRUE(node != NULL);
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+    ASSERT_TRUE(pyro != NULL);
+    const PyroAdvectSettings defaults;
+    const PyroAdvectSettings read = pyro->readStepSettings(1.).advect;
+    expectSameScheme(defaults.fields, read.fields);
+    expectSameScheme(defaults.velocity, read.velocity);
+    EXPECT_EQ(defaults.velocityUsesFieldSettings, read.velocityUsesFieldSettings);
+    EXPECT_EQ(defaults.limitSteps, read.limitSteps);
+    EXPECT_EQ(defaults.maxSteps, read.maxSteps);
+    EXPECT_EQ(defaults.limitBatchSize, read.limitBatchSize);
+    EXPECT_EQ(defaults.maxBatchSize, read.maxBatchSize);
+    EXPECT_TRUE(read.extraFields.empty());
+}
+
+TEST_F(PyroSolverTest, AdvectionKnobsReachTheStepSettings)
+{
+    NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);
+    ASSERT_TRUE(node != NULL);
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+    ASSERT_TRUE(pyro != NULL);
+    setChoice(node, kPyroSolverParamAdvectionScheme, (int)PyroAdvectionScheme::eBFECC);
+    setChoice(node, kPyroSolverParamAdvectionClampValues, (int)PyroAdvectClamp::eClamp);
+    setDouble(node, kPyroSolverParamAdvectionBlend, 0.25);
+    setChoice(node, kPyroSolverParamAdvectionTraceMethod, (int)PyroTraceMethod::eTraceRungeKutta4);
+    setDouble(node, kPyroSolverParamAdvectionCflCondition, 0.5);
+    setBool(node, kPyroSolverParamAdvectionLimitSteps, false);
+    setInt(node, kPyroSolverParamAdvectionMaxSteps, 7);
+    setBool(node, kPyroSolverParamAdvectionLimitBatchSize, true);
+    setInt(node, kPyroSolverParamAdvectionMaxBatchSize, 3);
+    setString(node, kPyroSolverParamAdvectionExtraFields, "dye  smoke2");
+    setBool(node, kPyroSolverParamUseFieldAdvectionSettingsForVelocity, false);
+    setChoice(node, kPyroSolverParamVelocityAdvectionScheme, (int)PyroAdvectionScheme::eSemiLagrangian);
+    setChoice(node, kPyroSolverParamVelocityAdvectionClampValues, (int)PyroAdvectClamp::eNone);
+    setDouble(node, kPyroSolverParamVelocityAdvectionBlend, 0.5);
+    setChoice(node, kPyroSolverParamVelocityAdvectionTraceMethod, (int)PyroTraceMethod::eTraceForwardEuler);
+    setDouble(node, kPyroSolverParamVelocityAdvectionCflCondition, 2.);
+
+    const PyroAdvectSettings a = pyro->readStepSettings(1.).advect;
+    EXPECT_EQ((int)PyroAdvectionScheme::eBFECC, (int)a.fields.scheme);
+    EXPECT_EQ((int)PyroAdvectClamp::eClamp, (int)a.fields.clampValues);
+    EXPECT_EQ(0.25, a.fields.blend);
+    EXPECT_EQ((int)PyroTraceMethod::eTraceRungeKutta4, (int)a.fields.traceMethod);
+    EXPECT_EQ(0.5, a.fields.cflCondition);
+    EXPECT_FALSE(a.limitSteps);
+    EXPECT_EQ(7, a.maxSteps);
+    EXPECT_TRUE(a.limitBatchSize);
+    EXPECT_EQ(3, a.maxBatchSize);
+    ASSERT_EQ((std::size_t)2, a.extraFields.size());
+    EXPECT_EQ(std::string("dye"), a.extraFields[0]);
+    EXPECT_EQ(std::string("smoke2"), a.extraFields[1]);
+    EXPECT_FALSE(a.velocityUsesFieldSettings);
+    EXPECT_EQ((int)PyroAdvectionScheme::eSemiLagrangian, (int)a.velocity.scheme);
+    EXPECT_EQ((int)PyroAdvectClamp::eNone, (int)a.velocity.clampValues);
+    EXPECT_EQ(0.5, a.velocity.blend);
+    EXPECT_EQ((int)PyroTraceMethod::eTraceForwardEuler, (int)a.velocity.traceMethod);
+    EXPECT_EQ(2., a.velocity.cflCondition);
+    expectSameScheme(a.velocity, a.velocitySettings());
+}
+
+TEST_F(PyroSolverTest, VelocityAdvectionKnobsFollowTheSharedToggle)
+{
+    NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);
+    ASSERT_TRUE(node != NULL);
+    const KnobIPtr velocityScheme = node->getKnobByName(kPyroSolverParamVelocityAdvectionScheme);
+    ASSERT_TRUE(velocityScheme != NULL);
+    EXPECT_FALSE(velocityScheme->isEnabled(0));
+    setBool(node, kPyroSolverParamUseFieldAdvectionSettingsForVelocity, false);
+    EXPECT_TRUE(velocityScheme->isEnabled(0));
 }

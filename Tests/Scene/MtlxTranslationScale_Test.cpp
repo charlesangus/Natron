@@ -33,6 +33,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -43,12 +44,14 @@
 #include "Engine/Nodes/Scene/Mtlx/MtlxLibrary.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxMoonRayBackend.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxTranslationTimings.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 #ifdef emit
 #define NATRON_MTLXTRANSLATIONSCALE_TEST_RESTORE_EMIT
 #undef emit
 #endif
+#include <pxr/base/gf/vec3f.h>
 #include <pxr/imaging/hd/dataSourceMaterialNetworkInterface.h>
 #include <pxr/imaging/hd/materialConnectionSchema.h>
 #include <pxr/imaging/hd/materialNetworkSchema.h>
@@ -59,6 +62,7 @@
 #include <pxr/imaging/hd/retainedSceneIndex.h>
 #include <pxr/imaging/hd/sceneIndexObserver.h>
 #include <pxr/imaging/hd/tokens.h>
+#include <pxr/usd/sdf/assetPath.h>
 #ifdef NATRON_MTLXTRANSLATIONSCALE_TEST_RESTORE_EMIT
 #undef NATRON_MTLXTRANSLATIONSCALE_TEST_RESTORE_EMIT
 #define emit
@@ -159,6 +163,69 @@ materialPath(int i)
     return SdfPath("/Looks/M" + std::to_string(i));
 }
 
+HdDataSourceBaseHandle
+connectionTo(const std::string& node)
+{
+    return HdMaterialConnectionSchema::Builder().SetUpstreamNodePath(token(node)).SetUpstreamNodeOutputName(token("out")).Build();
+}
+
+template <typename T>
+HdDataSourceBaseHandle
+parameterOf(const T& value)
+{
+    return HdMaterialNodeParameterSchema::Builder().SetValue(HdRetainedTypedSampledDataSource<T>::New(value)).Build();
+}
+
+// A standard_surface whose base_color comes from an image multiplied by a constant: the shape of
+// a textured material, with a three-node nodegraph for the translator to walk.
+HdContainerDataSourceHandle
+texturedMaterialPrim(const SdfPath& material)
+{
+    const std::string image = material.AppendChild(TfToken("Image")).GetString();
+    const std::string multiply = material.AppendChild(TfToken("Multiply")).GetString();
+    const std::string surface = surfacePath(material);
+
+    const HdDataSourceBaseHandle toImage = connectionTo(image);
+    const HdDataSourceBaseHandle toMultiply = connectionTo(multiply);
+
+    const TfToken names[] = { TfToken(image), TfToken(multiply), TfToken(surface) };
+    const HdDataSourceBaseHandle nodes[] = {
+        HdMaterialNodeSchema::Builder()
+            .SetParameters(HdRetainedContainerDataSource::New(TfToken("file"), parameterOf(SdfAssetPath("tex/grid.exr"))))
+            .SetInputConnections(HdRetainedContainerDataSource::New())
+            .SetNodeIdentifier(token("ND_image_color3"))
+            .Build(),
+        HdMaterialNodeSchema::Builder()
+            .SetParameters(HdRetainedContainerDataSource::New(TfToken("in2"), parameterOf(GfVec3f(0.5f, 0.25f, 0.75f))))
+            .SetInputConnections(HdRetainedContainerDataSource::New(TfToken("in1"), HdRetainedSmallVectorDataSource::New(1, &toImage)))
+            .SetNodeIdentifier(token("ND_multiply_color3"))
+            .Build(),
+        HdMaterialNodeSchema::Builder()
+            .SetParameters(HdRetainedContainerDataSource::New())
+            .SetInputConnections(HdRetainedContainerDataSource::New(TfToken("base_color"), HdRetainedSmallVectorDataSource::New(1, &toMultiply)))
+            .SetNodeIdentifier(token("ND_standard_surface_surfaceshader"))
+            .Build()
+    };
+    const HdDataSourceBaseHandle network = HdMaterialNetworkSchema::Builder()
+                                               .SetNodes(HdRetainedContainerDataSource::New(3, names, nodes))
+                                               .SetTerminals(HdRetainedContainerDataSource::New(TfToken("surface"), connectionTo(surface)))
+                                               .Build();
+    const TfToken context("mtlx");
+    return HdRetainedContainerDataSource::New(HdMaterialSchemaTokens->material, HdMaterialSchema::BuildRetained(1, &context, &network));
+}
+
+bool
+hasTranslatedNetwork(const HdSceneIndexBaseRefPtr& index,
+                     const SdfPath& path)
+{
+    const HdSceneIndexPrim prim = index->GetPrim(path);
+    if (!prim.dataSource) {
+        return false;
+    }
+    const HdContainerDataSourceHandle material = HdContainerDataSource::Cast(prim.dataSource->Get(HdMaterialSchemaTokens->material));
+    return material && HdContainerDataSource::Cast(material->Get(TfToken(kMtlxMoonRayContext)));
+}
+
 // The translated roughness of path's material, or an empty value when it did not translate.
 VtValue
 roughnessOf(const HdSceneIndexBaseRefPtr& index,
@@ -218,6 +285,7 @@ TEST(MtlxTranslationScale, ColdSyncAndOneParameterEdit)
     ASSERT_TRUE(roughnessOf(index, warm).IsHolding<float>());
     const std::uint64_t before = index->translationCount();
 
+    MtlxTranslationTimings::reset();
     const std::chrono::steady_clock::time_point coldStart = std::chrono::steady_clock::now();
     int translated = 0;
     for (int i = 0; i < count; ++i) {
@@ -225,6 +293,7 @@ TEST(MtlxTranslationScale, ColdSyncAndOneParameterEdit)
         translated += roughness.IsHolding<float>() && roughness.UncheckedGet<float>() == roughnessFor(i) ? 1 : 0;
     }
     const double coldMs = millisecondsSince(coldStart);
+    const MtlxTranslationTimings::Snapshot stages = MtlxTranslationTimings::snapshot();
     EXPECT_EQ(count, translated);
     EXPECT_EQ(static_cast<std::uint64_t>(count), index->translationCount() - before);
 
@@ -253,23 +322,87 @@ TEST(MtlxTranslationScale, ColdSyncAndOneParameterEdit)
     EXPECT_EQ(0.9375f, editedRoughness.UncheckedGet<float>());
     EXPECT_EQ(static_cast<std::uint64_t>(count) + 1u, index->translationCount() - before);
 
-    // hdMtlx builds each terminal's document by importing the whole library into a fresh one; this
-    // isolates that copy so its share of the cold sync can be read off the printed lines.
-    const std::chrono::steady_clock::time_point copyStart = std::chrono::steady_clock::now();
+    // hdMtlx builds each terminal's document by importing the whole library into a fresh one, then
+    // upgrades and validates it. Its call cannot be timed from inside, so the same steps run here on
+    // a fresh document each, one stage at a time.
+    double importMs = 0.;
+    double upgradeMs = 0.;
+    double validateMs = 0.;
+    double lookupMs = 0.;
+    double destroyMs = 0.;
     std::size_t copied = 0;
     for (int i = 0; i < count; ++i) {
-        const MaterialX::DocumentPtr document = MaterialX::createDocument();
+        std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        MaterialX::DocumentPtr document = MaterialX::createDocument();
         document->importLibrary(library);
+        importMs += millisecondsSince(start);
         copied += document->getChildren().size();
+
+        start = std::chrono::steady_clock::now();
+        document->setVersionString("1.38");
+        document->upgradeVersion();
+        upgradeMs += millisecondsSince(start);
+
+        start = std::chrono::steady_clock::now();
+        document->validate();
+        validateMs += millisecondsSince(start);
+
+        start = std::chrono::steady_clock::now();
+        const std::size_t matching = document->getMatchingNodeDefs("standard_surface").size();
+        lookupMs += millisecondsSince(start);
+        EXPECT_NE(std::size_t(0), matching);
+
+        start = std::chrono::steady_clock::now();
+        document.reset();
+        destroyMs += millisecondsSince(start);
     }
-    const double copyMs = millisecondsSince(copyStart);
     EXPECT_EQ(library->getChildren().size() * static_cast<std::size_t>(count), copied);
+
+    // A textured network costs more than the bare surface above; its cold cost is printed, not asserted.
+    const int texturedCount = 100;
+    HdRetainedSceneIndexRefPtr texturedScene = HdRetainedSceneIndex::New();
+    HdRetainedSceneIndex::AddedPrimEntries texturedAdded;
+    texturedAdded.reserve(texturedCount);
+    for (int i = 0; i < texturedCount; ++i) {
+        texturedAdded.push_back({ materialPath(i), HdPrimTypeTokens->material, texturedMaterialPrim(materialPath(i)) });
+    }
+    texturedScene->AddPrims(texturedAdded);
+    const MtlxSceneIndexRefPtr texturedIndex = MtlxSceneIndex::New(texturedScene, mtlxMoonRayBackend(shaderClasses()), nullptr);
+    const std::chrono::steady_clock::time_point texturedStart = std::chrono::steady_clock::now();
+    int texturedTranslated = 0;
+    for (int i = 0; i < texturedCount; ++i) {
+        texturedTranslated += hasTranslatedNetwork(texturedIndex, materialPath(i)) ? 1 : 0;
+    }
+    const double texturedMs = millisecondsSince(texturedStart);
 
     std::printf("MTLX_SCALE materials=%d library_elements=%zu\n", count, library->getChildren().size());
     std::printf("MTLX_SCALE cold_sync_ms=%.1f per_material_ms=%.3f\n", coldMs, coldMs / count);
     std::printf("MTLX_SCALE cached_read_ms=%.1f\n", cachedMs);
     std::printf("MTLX_SCALE one_parameter_edit_ms=%.3f\n", editMs);
+    double attributedMs = 0.;
+    for (std::size_t i = 0; i < stages.size(); ++i) {
+        const double ms = static_cast<double>(stages[i].nanoseconds) / 1e6;
+        attributedMs += ms;
+        std::printf("MTLX_SCALE stage_%s_ms=%.1f per_material_ms=%.3f\n", MtlxTranslationTimings::name(static_cast<MtlxTranslationStage>(i)), ms, ms / count);
+    }
+    std::printf("MTLX_SCALE stage_unattributed_ms=%.1f per_material_ms=%.3f\n", coldMs - attributedMs, (coldMs - attributedMs) / count);
+    const struct {
+        const char* name;
+        double ms;
+    } builder[] = {
+        { "hdmtlx_create_and_import", importMs },
+        { "hdmtlx_upgrade_version", upgradeMs },
+        { "hdmtlx_validate", validateMs },
+        { "hdmtlx_first_nodedef_lookup", lookupMs },
+        { "hdmtlx_document_destroy", destroyMs }
+    };
+    for (const auto& entry : builder) {
+        std::printf("MTLX_SCALE builder_%s_ms=%.1f per_material_ms=%.3f share_of_cold=%.0f%%\n",
+                    entry.name, entry.ms, entry.ms / count, coldMs > 0. ? 100. * entry.ms / coldMs : 0.);
+    }
     std::printf("MTLX_SCALE library_copy_ms=%.1f per_material_ms=%.3f share_of_cold=%.0f%%\n",
-                copyMs, copyMs / count, coldMs > 0. ? 100. * copyMs / coldMs : 0.);
+                importMs, importMs / count, coldMs > 0. ? 100. * importMs / coldMs : 0.);
+    std::printf("MTLX_SCALE textured_materials=%d translated=%d cold_sync_ms=%.1f per_material_ms=%.3f\n",
+                texturedCount, texturedTranslated, texturedMs, texturedMs / texturedCount);
     std::fflush(stdout);
 }

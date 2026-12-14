@@ -25,6 +25,8 @@
 
 #include "MtlxSceneIndex.h"
 
+#include "MtlxTranslationTimings.h"
+
 #include <algorithm>
 #include <atomic>
 #include <exception>
@@ -235,10 +237,15 @@ struct MtlxSceneIndexState {
         const MtlxFrameScope frameScope(entry.frame);
         MtlxTranslation translation;
         try {
-            HdDataSourceMaterialNetworkInterface network(path, mtlx, prim);
-            translation = translator.translateInPlace(&network);
+            std::optional<HdDataSourceMaterialNetworkInterface> network;
+            {
+                const MtlxScopedStageTimer timer(MtlxTranslationStage::NetworkInterface);
+                network.emplace(path, mtlx, prim);
+            }
+            translation = translator.translateInPlace(&*network);
+            const MtlxScopedStageTimer timer(MtlxTranslationStage::FinishNetwork);
             entry.network = withoutDeletedEntries(withDefaultConfig(
-                network.Finish(), translator.renderedNetwork(translation).defaultConfig));
+                network->Finish(), translator.renderedNetwork(translation).defaultConfig));
         } catch (...) {
             translation = MtlxTranslation();
             translation.untranslatable.push_back(MtlxUntranslatable { MtlxUntranslatable::Reason::BadGraph, path.GetString(), std::string(), failureText() });

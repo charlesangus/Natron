@@ -25,6 +25,8 @@
 
 #include "MtlxTranslator.h"
 
+#include "MtlxTranslationTimings.h"
+
 #include <algorithm>
 #include <cstddef>
 #include <exception>
@@ -421,8 +423,12 @@ public:
         const TfToken shaderNode = terminal.second.upstreamNodeName;
         _terminalNode = shaderNode.GetString();
         try {
-            const mx::DocumentPtr document = HdMtlxCreateMtlxDocumentFromHdMaterialNetworkInterface(
-                _network, shaderNode, _network->GetNodeInputConnectionNames(shaderNode), libraries);
+            mx::DocumentPtr document;
+            {
+                const MtlxScopedStageTimer timer(MtlxTranslationStage::DocumentBuild);
+                document = HdMtlxCreateMtlxDocumentFromHdMaterialNetworkInterface(
+                    _network, shaderNode, _network->GetNodeInputConnectionNames(shaderNode), libraries);
+            }
             if (!document) {
                 report(MtlxUntranslatable::Reason::BadGraph, _terminalNode, std::string(), "no MaterialX document");
                 return;
@@ -441,6 +447,7 @@ public:
                 report(MtlxUntranslatable::Reason::BadGraph, _terminalNode, std::string(), "no shader in the MaterialX document");
                 return;
             }
+            const MtlxScopedStageTimer timer(MtlxTranslationStage::Resolve);
             const Resolved out = resolveOutput(_top, _shader, std::string());
             if (out.kind == Resolved::Kind::Connection) {
                 _result.terminals[terminalName.GetString()] = out.connection;
@@ -453,15 +460,18 @@ public:
     MtlxTranslation finish()
     {
         if (_errors.empty()) {
+            const MtlxScopedStageTimer timer(MtlxTranslationStage::ConvertColours);
             convertColours();
         }
         if (_errors.empty()) {
+            const MtlxScopedStageTimer timer(MtlxTranslationStage::MapNetwork);
             mapNetwork();
         }
         MtlxTranslation translation;
         translation.untranslatable = std::move(_errors);
         if (translation.untranslatable.empty()) {
             translation.network = std::move(_native);
+            const MtlxScopedStageTimer timer(MtlxTranslationStage::Prune);
             for (auto it = translation.network.nodes.begin(); it != translation.network.nodes.end();) {
                 it = it->second.foldedOnly ? translation.network.nodes.erase(it) : std::next(it);
             }
@@ -1212,12 +1222,16 @@ MtlxTranslator::translate(HdMaterialNetworkInterface* network) const
     if (!network) {
         return MtlxTranslation();
     }
-    Session session(_backend, network, _colour.get());
+    std::unique_ptr<Session> session = std::make_unique<Session>(_backend, network, _colour.get());
     for (const TfToken& terminal : network->GetTerminalNames()) {
-        session.translateTerminal(terminal, _library.document());
+        session->translateTerminal(terminal, _library.document());
     }
-    MtlxTranslation translation = session.finish();
+    MtlxTranslation translation = session->finish();
     translation.authored = authoredTerminals(network);
+    {
+        const MtlxScopedStageTimer timer(MtlxTranslationStage::SessionTeardown);
+        session.reset();
+    }
     return translation;
 }
 
@@ -1242,6 +1256,7 @@ MtlxTranslator::translateInPlace(HdMaterialNetworkInterface* network) const
 {
     MtlxTranslation translation = translate(network);
     if (network) {
+        const MtlxScopedStageTimer timer(MtlxTranslationStage::Write);
         write(renderedNetwork(translation), network);
     }
     return translation;

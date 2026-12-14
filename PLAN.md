@@ -917,7 +917,7 @@ future core work has solid ground to build on.
 | M857 | MoonRay Deep Abort Timing Flake | todo | - | | E8 |  |  | [M857-moonray-deep-abort-timing-flake.md](PLAN/MILESTONES/M857-moonray-deep-abort-timing-flake.md) |
 | M876 | Surface Overlay Handle Depth | todo | - | | E23 |  |  | [M876-surface-overlay-handle-depth.md](PLAN/MILESTONES/M876-surface-overlay-handle-depth.md) |
 | M858 | Scene Camera Menu Helper | todo | M470 | | E24 |  | | [M858-scene-camera-menu-helper.md](PLAN/MILESTONES/M858-scene-camera-menu-helper.md) |
-| M859 | MaterialX Translation Cost | todo | M442 | | E9 | F26 | | [M859-materialx-translation-cost.md](PLAN/MILESTONES/M859-materialx-translation-cost.md) |
+| M859 | MaterialX Translation Cost | doing | M442 | natron-executor-7 | E9 | F26 | | [M859-materialx-translation-cost.md](PLAN/MILESTONES/M859-materialx-translation-cost.md) |
 | M860 | Geometry Drag Transform Preview | todo | - | | E9 |  | | [M860-geometry-drag-transform-preview.md](PLAN/MILESTONES/M860-geometry-drag-transform-preview.md) |
 | M861 | Photo Default Raw Take | done | - | natron-executor-7 | E29 | F45 | | [M861-photo-default-raw-take.md](PLAN/MILESTONES/M861-photo-default-raw-take.md) |
 | M862 | Stills Crop Node | done | M861 | natron-executor-7 | E29 | F45 | | [M862-stills-crop-node.md](PLAN/MILESTONES/M862-stills-crop-node.md) |

@@ -44,6 +44,13 @@ Solved frames are kept, in RAM and then on disk, so playing back or scrubbing do
 - **Reflection Amount** is how much of the reflection is applied; 0 behaves as Disabled. 1 by default.
 - **Cache Simulation** keeps every solved frame. Off, only the last solved frame is kept. On by default.
 - **Cache Memory** is the RAM, in MB, the solved frames may hold before the least recently used go to the disk cache. 4096 by default.
+- **Checkpoints** writes the simulation state to files the solver can go on from; see [Checkpoints](#checkpoints).
+  - **Save Checkpoints** writes and reads checkpoints. Off by default.
+  - **Base Name** starts each file name. pyro by default.
+  - **Base Folder** is the folder the files go to, created when missing. Project path variables are expanded.
+  - **Version** is the version in the file names. 1 by default.
+  - **Checkpoint Trail Length** is how many of the newest checkpoints are kept; 0 keeps every one. 2 by default.
+  - **Checkpoint Interval** is how many solved frames go between checkpoints, counted from Start Frame. 5 by default.
 
 ### Bounds
 
@@ -236,6 +243,14 @@ The Look page bakes the solved fields into the volumes a renderer reads, with th
 ### Post-Process
 
 The Output Post-Process group holds the controls of [PyroPostProcess](PyroPostProcess.md): wind added to the velocity, combining volumes, culling, resampling, flame folded into density, 16-bit floats and min/max metadata. It runs on the output after the Look bake and before the proxy-purpose copy is made.
+
+## Checkpoints
+
+With **Save Checkpoints** on, every **Checkpoint Interval** solved frames the solver writes its whole state to `<Base Folder>/<Base Name>.v<Version>.<frame>.ngeo`, the frame padded to four digits: every scalar and vector field, the staggered velocity, the active tiles, the frame, and a hash of everything the simulation depends on. After writing one it deletes the oldest checkpoints beyond **Checkpoint Trail Length**, among the frames up to the one just written.
+
+When a frame is asked for that is not in memory, as after reopening the project or once the cache has been purged, the solver goes on from the newest checkpoint at or before that frame whose hash matches the current simulation, rather than solving again from **Start Frame**. A checkpoint saved by a different simulation, with other parameters or inputs, is ignored, and the node's info says so. The checkpoint parameters do not change the simulation, so turning them on or changing them keeps every solved frame.
+
+The files are in the native geometry format and read back with GeoFile like any other geometry cache.
 
 ## Quick Setups
 

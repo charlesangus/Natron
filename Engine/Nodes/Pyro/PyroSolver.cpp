@@ -58,6 +58,7 @@
 #include "Engine/Geo/Sparse/SparseTileVDB.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/GpuWeight.h"
+#include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
@@ -366,6 +367,7 @@ PyroSolver::initializeKnobs()
     _quickSetups = quickSetups;
 
     initializeSetupKnobs(setup);
+    initializeCheckpointKnobs(setup);
 
     KnobPagePtr bounds = createKnob<KnobPage>(tr("Bounds").toStdString());
     initializeBoundsKnobs(bounds);
@@ -548,6 +550,81 @@ PyroSolver::initializeSetupKnobs(const KnobPagePtr& page)
     cacheMemory->setDefaultValue(kPyroSolverDefaultCacheMemoryMB);
     _cacheMemory = cacheMemory;
 } // PyroSolver::initializeSetupKnobs
+
+void
+PyroSolver::initializeCheckpointKnobs(const KnobPagePtr& page)
+{
+    // None of these change what is solved, so they stay out of the simulation hash: turning
+    // checkpoints on or moving them keeps every solved frame.
+    const PyroCheckpointSettings defaults;
+    KnobGroupPtr group = AppManager::createKnob<KnobGroup>(this, tr("Checkpoints").toStdString());
+    group->setName(kPyroSolverParamCheckpoints);
+    page->addKnob(group);
+
+    KnobBoolPtr save = geoAddBoolKnob(this, page, labelOf(kPyroSolverParamSaveCheckpoints), kPyroSolverParamSaveCheckpoints,
+                                      tr("Writes the whole state of the simulation every Checkpoint Interval frames to Base Folder. "
+                                         "When the solved frames are no longer in memory, as after reopening the project, the "
+                                         "simulation goes on from the newest checkpoint at or before the frame asked for, instead "
+                                         "of solving again from Start Frame. A checkpoint saved with other settings or inputs is "
+                                         "ignored.")
+                                          .toStdString(),
+                                      defaults.save);
+    save->setHashExempt(true);
+    (void)group->addKnob(save);
+    _saveCheckpoints = save;
+
+    KnobStringPtr baseName = geoAddStringKnob(this, page, tr("Base Name").toStdString(),
+                                              kPyroSolverParamCheckpointBaseName,
+                                              tr("The start of each checkpoint's file name: <Base Name>.v<Version>.<frame>.ngeo.").toStdString(),
+                                              defaults.baseName);
+    baseName->setHashExempt(true);
+    (void)group->addKnob(baseName);
+    _checkpointBaseName = baseName;
+
+    KnobPathPtr folder = geoAddKnob<KnobPath>(this, page, tr("Base Folder").toStdString(), kPyroSolverParamCheckpointFolder,
+                                              tr("The folder the checkpoints are written to, created when missing. Project path "
+                                                 "variables such as [Project] are expanded.")
+                                                  .toStdString());
+    folder->setMultiPath(false);
+    folder->setHashExempt(true);
+    (void)group->addKnob(folder);
+    _checkpointFolder = folder;
+
+    KnobIntPtr version = geoAddKnob<KnobInt>(this, page, tr("Version").toStdString(),
+                                             kPyroSolverParamCheckpointVersion,
+                                             tr("The version in the file names, so a new series of checkpoints can be written beside "
+                                                "an earlier one.")
+                                                 .toStdString());
+    version->setHashExempt(true);
+    version->setMinimum(0);
+    version->setDisplayMinimum(0);
+    version->setDisplayMaximum(100);
+    version->setDefaultValue(defaults.version);
+    (void)group->addKnob(version);
+    _checkpointVersion = version;
+
+    KnobIntPtr trail = geoAddKnob<KnobInt>(this, page, labelOf(kPyroSolverParamCheckpointTrailLength), kPyroSolverParamCheckpointTrailLength,
+                                           tr("How many of the newest checkpoints are kept; older ones are deleted as new ones are "
+                                              "written. 0 keeps every checkpoint.")
+                                               .toStdString());
+    trail->setHashExempt(true);
+    trail->setMinimum(0);
+    trail->setDisplayMinimum(0);
+    trail->setDisplayMaximum(10);
+    trail->setDefaultValue(defaults.trailLength);
+    (void)group->addKnob(trail);
+    _checkpointTrailLength = trail;
+
+    KnobIntPtr interval = geoAddKnob<KnobInt>(this, page, labelOf(kPyroSolverParamCheckpointInterval), kPyroSolverParamCheckpointInterval,
+                                              tr("A checkpoint is written every this many solved frames, counted from Start Frame.").toStdString());
+    interval->setHashExempt(true);
+    interval->setMinimum(1);
+    interval->setDisplayMinimum(1);
+    interval->setDisplayMaximum(50);
+    interval->setDefaultValue(defaults.interval);
+    (void)group->addKnob(interval);
+    _checkpointInterval = interval;
+} // PyroSolver::initializeCheckpointKnobs
 
 void
 PyroSolver::initializeBoundsKnobs(const KnobPagePtr& page)
@@ -2051,6 +2128,15 @@ PyroSolver::refreshEnabledKnobs()
     setKnobEnabled(_cflCondition, !minimal);
     setKnobEnabled(_cacheSimulation, !minimal);
     setKnobEnabled(_cacheMemory, !minimal);
+    {
+        const KnobBoolPtr save = _saveCheckpoints.lock();
+        const bool saving = save && save->getValue();
+        setKnobEnabled(_checkpointBaseName, saving);
+        setKnobEnabled(_checkpointFolder, saving);
+        setKnobEnabled(_checkpointVersion, saving);
+        setKnobEnabled(_checkpointTrailLength, saving);
+        setKnobEnabled(_checkpointInterval, saving);
+    }
 
     setKnobEnabled(_limitMaximumSize, sparse);
     setKnobEnabled(_padding, sparse);
@@ -2408,6 +2494,7 @@ PyroSolver::knobChanged(KnobI* k,
         _buildCollisionMask.lock(),
         _limitCollisionBandwidth.lock(),
         _correctCollisions.lock(),
+        _saveCheckpoints.lock(),
     };
     for (const KnobIPtr& knob : refreshing) {
         if (knob && (k == knob.get())) {
@@ -2455,6 +2542,28 @@ PyroSolver::readSettings() const
     }
     if (const KnobIntPtr k = _framesBeforeSolve.lock()) {
         s.framesBeforeSolve = std::max(0, k->getValue());
+    }
+    if (const KnobBoolPtr k = _saveCheckpoints.lock()) {
+        s.checkpoints.save = k->getValue();
+    }
+    if (const KnobStringPtr k = _checkpointBaseName.lock()) {
+        s.checkpoints.baseName = k->getValue();
+    }
+    if (const KnobPathPtr k = _checkpointFolder.lock()) {
+        s.checkpoints.folder = k->getValue();
+        const AppInstancePtr app = getApp();
+        if (!s.checkpoints.folder.empty() && app && app->getProject()) {
+            app->getProject()->canonicalizePath(s.checkpoints.folder);
+        }
+    }
+    if (const KnobIntPtr k = _checkpointVersion.lock()) {
+        s.checkpoints.version = std::max(0, k->getValue());
+    }
+    if (const KnobIntPtr k = _checkpointTrailLength.lock()) {
+        s.checkpoints.trailLength = std::max(0, k->getValue());
+    }
+    if (const KnobIntPtr k = _checkpointInterval.lock()) {
+        s.checkpoints.interval = std::max(1, k->getValue());
     }
 
     return s;
@@ -3140,6 +3249,25 @@ PyroSolver::resetSimulation()
     if (app && qApp && (QThread::currentThread() == qApp->thread())) {
         app->renderAllViewers(true);
     }
+}
+
+void
+PyroSolver::forgetSolvedFrames()
+{
+    std::unique_ptr<Resident> stale;
+    {
+        std::lock_guard<std::mutex> commit(_commitMutex);
+        {
+            std::lock_guard<std::mutex> lock(_residentMutex);
+            stale = std::move(_resident);
+        }
+        _simCache->clear();
+    }
+    if (stale) {
+        dropPartialFrame(*stale);
+    }
+    stale.reset();
+    GeoSolverWalks::notifyKeptFramesChanged(0);
 }
 
 std::uint64_t
@@ -3870,9 +3998,21 @@ std::unique_ptr<PyroStepper>
 PyroSolver::stepperFrom(const GeoDetailConstPtr& solved,
                         double voxelSize,
                         double velocityVoxelScale,
-                        std::string* error)
+                        std::string* error,
+                        const std::vector<SparseTileCoord>& tiles)
 {
     SparseTileField field = pyroMakeField(voxelSize, velocityVoxelScale);
+    if (!tiles.empty()) {
+        try {
+            field.setActiveTiles(tiles);
+        } catch (const std::invalid_argument& e) {
+            if (error) {
+                *error = e.what();
+            }
+
+            return std::unique_ptr<PyroStepper>();
+        }
+    }
     if (solved) {
         // The import reads only fields the field already has, so the optional ones a solved frame
         // carries (flame, Cd, alpha, speed, sourced extras) are added first, with their backgrounds.
@@ -4053,9 +4193,36 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
             state->output = previous;
         }
     }
+    const bool checkpointing = pyroCheckpointsEnabled(s.checkpoints);
+    std::vector<std::string> checkpointNotes;
+    std::vector<SparseTileCoord> resumeTiles;
+    if (checkpointing && (state->frame < frame)) {
+        const PyroCheckpointSearch search = pyroFindCheckpoint(s.checkpoints, std::max(state->frame + 1, s.startFrame), frame, series.hash);
+        for (const int ignored : search.mismatched) {
+            checkpointNotes.push_back(getScriptName_mt_safe() + ": " + tr("the checkpoint at frame %1 (%2) was saved by another simulation and is ignored.").arg(ignored).arg(QString::fromUtf8(pyroCheckpointPath(s.checkpoints, ignored).c_str())).toStdString());
+        }
+        for (const std::string& unreadable : search.unreadable) {
+            checkpointNotes.push_back(getScriptName_mt_safe() + ": " + tr("a checkpoint could not be read and is ignored: %1").arg(QString::fromUtf8(unreadable.c_str())).toStdString());
+        }
+        if (search.found) {
+            dropPartialFrame(*state);
+            state.reset(new Resident);
+            state->series = series;
+            state->frame = search.checkpoint.frame;
+            state->output = search.checkpoint.solved;
+            resumeTiles = search.checkpoint.tiles;
+            if (caching && !commitOutput(series, resetGeneration, state->frame, true, state->output, !s.cacheSimulation)) {
+                return eStatusFailed;
+            }
+        }
+        if (!checkpointNotes.empty()) {
+            postMessage(eMessageTypeInfo, geoJoinNotes(checkpointNotes));
+        }
+    }
+    std::string checkpointWarning;
     if (!state->stepper) {
         std::string importError;
-        state->stepper = stepperFrom(state->output, s.voxelSize, s.velocityVoxelScale, &importError);
+        state->stepper = stepperFrom(state->output, s.voxelSize, s.velocityVoxelScale, &importError, resumeTiles);
         if (!state->stepper) {
             return fail(tr("frame %1 could not be read back: %2").arg(state->frame).arg(QString::fromUtf8(importError.c_str())).toStdString(),
                         errorMessage);
@@ -4305,7 +4472,11 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         for (const std::string& note : colliderNotes) {
             notes.push_back(getScriptName_mt_safe() + ": " + note);
         }
-        postMessage(gpu.unavailable.empty() ? eMessageTypeInfo : eMessageTypeWarning, geoJoinNotes(notes));
+        notes.insert(notes.end(), checkpointNotes.begin(), checkpointNotes.end());
+        if (!checkpointWarning.empty()) {
+            notes.push_back(checkpointWarning);
+        }
+        postMessage((gpu.unavailable.empty() && checkpointWarning.empty()) ? eMessageTypeInfo : eMessageTypeWarning, geoJoinNotes(notes));
 
         std::string stepError;
         PyroStepStats stats;
@@ -4343,6 +4514,20 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         }
         state->frame = h;
         state->output = result_detail;
+        if (checkpointing && pyroCheckpointDue(s.checkpoints, s.startFrame, h)) {
+            std::string writeError;
+            if (pyroWriteCheckpoint(s.checkpoints, h, series.hash, *result_detail, pyroCheckpointTiles(stepper.field()), &writeError)) {
+                (void)pyroPruneCheckpoints(s.checkpoints, h);
+                checkpointWarning.clear();
+            } else {
+                if (!checkpointWarning.empty() && !notes.empty() && (notes.back() == checkpointWarning)) {
+                    notes.pop_back();
+                }
+                checkpointWarning = getScriptName_mt_safe() + ": " + tr("the checkpoint at frame %1 could not be written: %2").arg(h).arg(QString::fromUtf8(writeError.c_str())).toStdString();
+                notes.push_back(checkpointWarning);
+                postMessage(eMessageTypeWarning, geoJoinNotes(notes));
+            }
+        }
         if (!progress.solved(h, (double)(h - from) / (double)total)) {
             // Cancelled: the frames solved so far are kept, the one asked for is not output.
             keepResident(std::move(state));

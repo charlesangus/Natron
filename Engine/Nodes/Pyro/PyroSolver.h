@@ -39,6 +39,7 @@
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Geo/Pyro/PyroCheckpoint.h"
 #include "Engine/Geo/Pyro/PyroCollision.h"
 #include "Engine/Geo/Pyro/PyroCombustion.h"
 #include "Engine/Geo/Pyro/PyroControlField.h"
@@ -78,6 +79,13 @@
 #define kPyroSolverParamReflectionAmount "reflectionAmount"
 #define kPyroSolverParamCacheSimulation "cacheSimulation"
 #define kPyroSolverParamCacheMemory "cacheMemory"
+#define kPyroSolverParamCheckpoints "checkpoints"
+#define kPyroSolverParamSaveCheckpoints "saveCheckpoints"
+#define kPyroSolverParamCheckpointBaseName "checkpointBaseName"
+#define kPyroSolverParamCheckpointFolder "checkpointFolder"
+#define kPyroSolverParamCheckpointVersion "checkpointVersion"
+#define kPyroSolverParamCheckpointTrailLength "checkpointTrailLength"
+#define kPyroSolverParamCheckpointInterval "checkpointInterval"
 
 #define kPyroSolverParamLimitMaximumSize "limitMaximumSize"
 #define kPyroSolverParamSize "size"
@@ -370,6 +378,7 @@ public:
         bool cacheSimulation = true;
         std::size_t cacheBytes = 0;
         int framesBeforeSolve = 0;
+        PyroCheckpointSettings checkpoints;
     };
 
     Settings readSettings() const WARN_UNUSED_RETURN;
@@ -428,6 +437,13 @@ public:
     /** @brief Replaces the Source Volumes list with @p entries, keeping the other settings of the blocks that stay. */
     void setSourceEntries(const std::vector<PyroQuickSource>& entries);
 
+    /**
+     * @brief Drops the solved frames kept, in RAM and on disk, and the solved state held in memory,
+     * without starting the simulation over: the next render goes on from a checkpoint, or else
+     * solves again from Start Frame.
+     **/
+    void forgetSolvedFrames();
+
     /** @brief Frames solved since the node was created, cached or not. */
     std::uint64_t getSolvedFrameCount() const WARN_UNUSED_RETURN;
 
@@ -463,12 +479,14 @@ public:
 
     /**
      * @brief A stepper going on from @p solved, the output of a solved frame, or from an empty
-     * field when it is null. Null, with @p error set, when @p solved cannot be read back.
+     * field when it is null. A non-empty @p tiles is the active set to read @p solved into, which
+     * the grids then add to. Null, with @p error set, when @p solved cannot be read back.
      **/
     static std::unique_ptr<PyroStepper> stepperFrom(const GeoDetailConstPtr& solved,
                                                     double voxelSize,
                                                     double velocityVoxelScale,
-                                                    std::string* error) WARN_UNUSED_RETURN;
+                                                    std::string* error,
+                                                    const std::vector<SparseTileCoord>& tiles = std::vector<SparseTileCoord>()) WARN_UNUSED_RETURN;
 
 private:
     struct Resident;
@@ -532,6 +550,7 @@ private:
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     void initializeSetupKnobs(const KnobPagePtr& page);
+    void initializeCheckpointKnobs(const KnobPagePtr& page);
     void initializeBoundsKnobs(const KnobPagePtr& page);
     void initializeSourcingKnobs(const KnobPagePtr& page);
     void initializeCollisionKnobs(const KnobPagePtr& page);
@@ -685,6 +704,12 @@ private:
     KnobDoubleWPtr _reflectionAmount;
     KnobBoolWPtr _cacheSimulation;
     KnobIntWPtr _cacheMemory;
+    KnobBoolWPtr _saveCheckpoints;
+    KnobStringWPtr _checkpointBaseName;
+    KnobPathWPtr _checkpointFolder;
+    KnobIntWPtr _checkpointVersion;
+    KnobIntWPtr _checkpointTrailLength;
+    KnobIntWPtr _checkpointInterval;
 
     KnobBoolWPtr _limitMaximumSize;
     KnobDoubleWPtr _size;

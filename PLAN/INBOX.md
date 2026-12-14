@@ -168,3 +168,7 @@ USDRenderMoonRayDeepTest failed both attempts in M548 - Pyro Quick Setups And Ch
 - refs: M734
 - from: natron-executor-2
 - body: Flake: `USDComponentThumbnailTest` failed once and passed on retry in the M734 - Viewer Camera Controls gate (run for 2eca939661, ctest shard 2). Unrelated to M734 (viewer top bar only). Investigate if it recurs.
+
+### 2026-12-14T20:55:00Z — info
+- refs: none
+- `USDRenderMoonRayDeepTest` failed again in M777 - Scalar Primvars And MoonRay Unwrap gate g3 (release shard 2, run 49367538927) and passed on retry. Same cross-branch flake as the two earlier entries today; this run used the new openmoonray pin 0e88b18.

@@ -719,15 +719,18 @@ error with the effect's own explanation. Evaluating the node as a scene fails.
 output and the same scene refusal. Their `route()` answers a single-frame
 sample of an image, deep image or raw data with the Source at that frame; a
 blend of images renders through `TimeBlend`, and a blend of deep images takes
-its heaviest frame. Geometry is routed only while the node plays at speed 1
-(`TimeSampledEffect::speed()`, the slope of its time mapping) on a single
-frame. Otherwise `route()` answers None and `renderGeometry()` reads the Source
-at the sample's frames, through `getFramesNeeded()`: one frame is copied
-page-sharing, several are blended by `geoTimeBlend()`
-(`Engine/Nodes/Time/GeoTimeBlend.h`), which falls back to the heaviest frame
-when topology or attributes differ or a VDB volume is present; a point or
-vertex velocity `v` is then multiplied by the speed. Without `v` the output
-shares every page of its input.
+its heaviest frame, the only one it plans or reads. Geometry is routed only
+while the node plays at speed 1 (`TimeSampledEffect::speed()`, the slope of its
+time mapping) on a single frame. Otherwise `route()` answers None and
+`renderGeometry()` reads the Source at the sample's frames. One frame comes
+through `getFramesNeeded()` and is copied page-sharing. Several are pulled by
+the node itself (`pullsInputInRender()`), heaviest first and one at a time,
+into a `GeoTimeBlendAccumulator` (`Engine/Nodes/Time/GeoTimeBlend.h`), so a
+long Box holds the base frame and the running sums of the pages that change,
+never every frame it spans; the blend falls back to the heaviest frame when
+topology or attributes differ or a VDB volume is present. A point or vertex
+velocity `v` is then multiplied by the speed. A single frame without `v` shares
+every page of its input; a blend shares the pages no frame changes.
 
 **Knob-driven source kinds.** A source node whose kind depends on what it
 reads declares `outputKind = eDataKindPolymorphic` and overrides

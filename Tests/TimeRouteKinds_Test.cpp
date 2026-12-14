@@ -45,6 +45,7 @@
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/Curve.h"
 #include "Engine/DeepImage.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/GeoDetail.h"
@@ -89,7 +90,6 @@ xminOf(const GeoDetailConstPtr& detail)
     return xmin;
 }
 
-// The point velocities "v" of a geometry, by point index; empty without them.
 std::vector<std::array<double, 3>>
 velocitiesOf(const GeoDetailConstPtr& detail)
 {
@@ -219,7 +219,6 @@ protected:
         return trail;
     }
 
-    // The single input frame node's sample reads at time.
     static double sampledFrameOf(const NodePtr& node,
                                  double time)
     {
@@ -235,7 +234,6 @@ protected:
         return s.times.empty() ? std::numeric_limits<double>::quiet_NaN() : s.times[0];
     }
 
-    // node at time shows source at sourceTime with every point velocity multiplied by factor.
     void expectVelocityScaled(const NodePtr& node,
                               double time,
                               const NodePtr& source,
@@ -676,6 +674,58 @@ TEST_F(TimeRouteKindsTest, RetimeRoutesDeep)
 
     // Frame 10 reads 5.5, a tie between 5 and 6 that goes to the earlier.
     EXPECT_DOUBLE_EQ(5., deepSourceTimeOf(retime, 10.));
+}
+
+TEST_F(TimeRouteKindsTest, ADeepBlendNeedsOnlyItsHeaviestFrame)
+{
+    NodePtr source = createNode(QString::fromUtf8(kTestPluginIDDeepRenderSource));
+    ASSERT_TRUE(source != NULL);
+    NodePtr retime = createOver(PLUGINID_NATRON_RETIME, source);
+    ASSERT_TRUE(retime != NULL);
+    setKnob<KnobDouble>(retime, kRetimeParamSpeed, 0.25);
+    setKnob<KnobChoice>(retime, kRetimeParamFilter, (int)TimeSample::eFilterBlend);
+    TimeSampledEffect* effect = dynamic_cast<TimeSampledEffect*>(retime->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+
+    // Output frame 4 reads source frame 1.75: frame 1 weighs 0.25, frame 2 weighs 0.75.
+    const TimeSample::Sample s = effect->sample(4., ViewIdx(0));
+    ASSERT_EQ(TimeSample::Sample::eBlend, s.kind);
+    const FramesNeededMap frames = effect->getFramesNeeded(4., ViewIdx(0));
+    ASSERT_EQ((std::size_t)1, frames.size());
+    const FramesNeededMap::const_iterator input = frames.find(0);
+    ASSERT_TRUE(input != frames.end());
+    const FrameRangesMap::const_iterator view = input->second.find(ViewIdx(0));
+    ASSERT_TRUE(view != input->second.end());
+    ASSERT_EQ((std::size_t)1, view->second.size());
+    EXPECT_DOUBLE_EQ(2., view->second[0].min);
+    EXPECT_DOUBLE_EQ(2., view->second[0].max);
+    EXPECT_DOUBLE_EQ(2., deepSourceTimeOf(retime, 4.));
+}
+
+TEST_F(TimeRouteKindsTest, TimeWarpSpeedIsTheLookupSlope)
+{
+    NodePtr cube = createMovingCube();
+    ASSERT_TRUE(cube != NULL);
+    NodePtr warp = createOver(PLUGINID_NATRON_TIMEWARP, cube);
+    ASSERT_TRUE(warp != NULL);
+    KnobDoublePtr lookup = std::dynamic_pointer_cast<KnobDouble>(warp->getKnobByName(kTimeWarpParamLookup));
+    ASSERT_TRUE(lookup != NULL);
+    lookup->removeAnimation(ViewSpec::all(), 0);
+    lookup->setValueAtTime(1, 1., ViewSpec::all(), 0);
+    lookup->setValueAtTime(5, 20., ViewSpec::all(), 0);
+    lookup->setValueAtTime(9, 22., ViewSpec::all(), 0);
+    for (double frame : { 1., 5., 9. }) {
+        KeyFrame key;
+        EXPECT_TRUE(lookup->setInterpolationAtTime(eCurveChangeReasonInternal, ViewSpec::all(), 0, frame, eKeyframeTypeCubic, &key));
+    }
+    TimeSampledEffect* effect = dynamic_cast<TimeSampledEffect*>(warp->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+
+    // Across a curved key segment a one-frame secant differs from the slope.
+    const double slope = lookup->getDerivativeAtTime(3., ViewSpec(0), 0);
+    const double secant = lookup->getValueAtTime(3.5, 0, ViewIdx(0)) - lookup->getValueAtTime(2.5, 0, ViewIdx(0));
+    EXPECT_GT(std::abs(secant - slope), 1e-3);
+    EXPECT_NEAR(slope, effect->speed(3., ViewIdx(0)), 1e-9);
 }
 
 TEST_F(TimeRouteKindsTest, ARetimeRefusesAScene)

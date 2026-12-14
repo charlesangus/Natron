@@ -29,6 +29,7 @@
 #include <cmath>
 #include <initializer_list>
 #include <limits>
+#include <stdexcept>
 
 #include "Engine/AppInstance.h"
 #include "Engine/CreateNodeArgs.h"
@@ -37,6 +38,10 @@
 #include "Engine/Project.h"
 
 NATRON_NAMESPACE_ENTER
+
+namespace {
+constexpr double kExpressionSlopeStep = 1e-3;
+} // anonymous namespace
 
 TimeWarp::TimeWarp(NodePtr node)
     : TimeSampledEffect(node)
@@ -151,10 +156,21 @@ TimeWarp::speed(double time,
     if (!lookupKnob) {
         return 1.;
     }
-    const double ahead = lookupKnob->getValueAtTime(time + 0.5, 0, view);
-    const double behind = lookupKnob->getValueAtTime(time - 0.5, 0, view);
+    double slope = 1.;
+    try {
+        if (lookupKnob->getExpression(0).empty()) {
+            slope = lookupKnob->getDerivativeAtTime(time, view, 0);
+        } else {
+            // Knob::getDerivativeAtTime() halves an expression's slope.
+            const double ahead = lookupKnob->getValueAtTime(time + kExpressionSlopeStep, 0, view);
+            const double behind = lookupKnob->getValueAtTime(time - kExpressionSlopeStep, 0, view);
+            slope = (ahead - behind) / (2. * kExpressionSlopeStep);
+        }
+    } catch (const std::exception&) {
+        return 1.;
+    }
 
-    return (std::isfinite(ahead) && std::isfinite(behind)) ? (ahead - behind) : 1.;
+    return std::isfinite(slope) ? slope : 1.;
 }
 
 NATRON_NAMESPACE_EXIT

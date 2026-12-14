@@ -85,7 +85,6 @@ fillPointInt(GeoDetailBuilder& b,
     a.fill<std::int32_t>(0, a.size(), std::span<const std::int32_t>(&value, 1));
 }
 
-// A cube moved dx along X, with a float and an int point attribute.
 GeoDetailConstPtr
 movedBox(double dx,
          float temperature,
@@ -102,7 +101,6 @@ movedBox(double dx,
     return share(b);
 }
 
-// One quad's four points shifted dx along X, as a polygon or a polyline.
 GeoDetailConstPtr
 quad(double dx,
      GeoPrimitiveTypeEnum type,
@@ -309,41 +307,123 @@ TEST(GeoTimeBlend, IdenticalFramesReturnTheBaseFrame)
     expectHeavierFrame(geoTimeBlend(frames), a);
 }
 
+namespace {
+
+GeoDetailConstPtr
+pointLine(std::size_t count,
+          float dx)
+{
+    std::vector<float> positions(count * 3);
+    for (std::size_t i = 0; i < count; ++i) {
+        positions[i * 3] = float(i) * 1e-3f + dx;
+        positions[i * 3 + 1] = 0.f;
+        positions[i * 3 + 2] = 0.f;
+    }
+    GeoDetailBuilder b;
+    b.appendPoints(GeoIndex(count));
+    GeoAttribute* p = b.attributeForWriting(eGeoAttribClassPoint, GeoDetail::kPositionName);
+    p->scatterDense<float>(0, count, std::span<const float>(positions));
+
+    return share(b);
+}
+
+} // anonymous namespace
+
 TEST(GeoTimeBlend, CancelReturnsPromptly)
 {
     constexpr std::size_t kPoints = 2000000;
-    const auto frame = [&](float dx) {
-        std::vector<float> positions(kPoints * 3);
-        for (std::size_t i = 0; i < kPoints; ++i) {
-            positions[i * 3] = float(i) * 1e-3f + dx;
-            positions[i * 3 + 1] = 0.f;
-            positions[i * 3 + 2] = 0.f;
-        }
-        GeoDetailBuilder b;
-        b.appendPoints(GeoIndex(kPoints));
-        GeoAttribute* p = b.attributeForWriting(eGeoAttribClassPoint, GeoDetail::kPositionName);
-        p->scatterDense<float>(0, kPoints, std::span<const float>(positions));
+    const std::vector<GeoTimeBlendFrame> frames = twoFrames(pointLine(kPoints, 0.f), pointLine(kPoints, 1.f));
 
-        return share(b);
-    };
-    const GeoDetailConstPtr a = frame(0.f);
-    const GeoDetailConstPtr b = frame(1.f);
-    const std::vector<GeoTimeBlendFrame> frames = twoFrames(a, b);
+    int total = 0;
+    const GeoDetailConstPtr complete = geoTimeBlend(frames, [&]() {
+        ++total;
 
-    // Two polls precede the attribute loop (one per frame) and the third covers the first chunk.
+        return false;
+    });
+    ASSERT_NE(nullptr, complete);
+    // Three float components of two million points, summed then written, poll once per million.
+    EXPECT_GE(total, 12);
+
+    const int flagAt = total / 2;
     int polls = 0;
     std::chrono::steady_clock::time_point flaggedAt;
     const std::function<bool()> aborted = [&]() {
         ++polls;
-        if (polls == 4) {
+        if (polls == flagAt) {
             flaggedAt = std::chrono::steady_clock::now();
         }
 
-        return polls >= 4;
+        return polls >= flagAt;
     };
     const GeoDetailConstPtr out = geoTimeBlend(frames, aborted);
     const auto elapsed = std::chrono::steady_clock::now() - flaggedAt;
     EXPECT_EQ(nullptr, out);
-    ASSERT_GE(polls, 4);
+    ASSERT_GE(polls, flagAt);
     EXPECT_LT(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count(), 100);
+}
+
+TEST(GeoTimeBlend, AccumulatorKeepsNoAddedFrame)
+{
+    const GeoDetailConstPtr base = movedBox(0., 1.f, 1);
+    GeoTimeBlendAccumulator accumulator(base, 1.);
+    std::weak_ptr<const GeoDetail> added;
+    for (int f = 1; f <= 3; ++f) {
+        GeoDetailConstPtr frame = movedBox(double(f), 1.f + float(f), 1);
+        added = frame;
+        ASSERT_TRUE(accumulator.add(*frame, 1.));
+        frame.reset();
+        EXPECT_TRUE(added.expired()) << "frame " << f;
+    }
+    EXPECT_TRUE(accumulator.blending());
+    const GeoDetailConstPtr out = accumulator.result();
+    ASSERT_NE(nullptr, out);
+    const GeoAttribute* temperature = out->findAttribute(eGeoAttribClassPoint, "temperature");
+    ASSERT_NE(nullptr, temperature);
+    for (GeoOffset p = 0; p < out->pointMap().offsetSize(); ++p) {
+        EXPECT_NEAR(base->pointPosition(p)[0] + 1.5, out->pointPosition(p)[0], kTolerance);
+        EXPECT_NEAR(2.5, temperature->get<float>(std::size_t(p)), kTolerance);
+    }
+}
+
+TEST(GeoTimeBlend, AccumulatorMatchesTheBlendInAnyOrder)
+{
+    std::vector<GeoTimeBlendFrame> frames;
+    for (int f = 0; f < 5; ++f) {
+        frames.push_back(GeoTimeBlendFrame { movedBox(double(f) * double(f), float(f), 1), 1. + double(f % 3) });
+    }
+    const GeoDetailConstPtr blended = geoTimeBlend(frames);
+    ASSERT_NE(nullptr, blended);
+
+    // Frame 2 weighs most, so it is the base.
+    GeoTimeBlendAccumulator accumulator(frames[2].detail, frames[2].weight);
+    for (int f : { 4, 0, 3, 1 }) {
+        ASSERT_TRUE(accumulator.add(*frames[f].detail, frames[f].weight));
+    }
+    const GeoDetailConstPtr streamed = accumulator.result();
+    ASSERT_NE(nullptr, streamed);
+    for (GeoOffset p = 0; p < blended->pointMap().offsetSize(); ++p) {
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_NEAR(blended->pointPosition(p)[c], streamed->pointPosition(p)[c], kTolerance);
+        }
+    }
+}
+
+TEST(GeoTimeBlend, AccumulatorStopsAtAnIncompatibleFrame)
+{
+    const GeoDetailConstPtr base = quad(0., eGeoPrimitivePolygon);
+    GeoTimeBlendAccumulator accumulator(base, 1.);
+    ASSERT_TRUE(accumulator.add(*quad(1., eGeoPrimitivePolygon), 1.));
+    EXPECT_TRUE(accumulator.blending());
+    ASSERT_TRUE(accumulator.add(*quad(2., eGeoPrimitivePolygon, 1), 1.));
+    EXPECT_FALSE(accumulator.blending());
+    ASSERT_TRUE(accumulator.add(*quad(3., eGeoPrimitivePolygon), 1.));
+    expectHeavierFrame(accumulator.result(), base);
+}
+
+TEST(GeoTimeBlend, AnAbortedAccumulatorReturnsNothing)
+{
+    GeoTimeBlendAccumulator accumulator(movedBox(0., 1.f, 1), 1.);
+    EXPECT_FALSE(accumulator.add(*movedBox(1., 2.f, 1), 1., []() { return true; }));
+    EXPECT_FALSE(accumulator.add(*movedBox(2., 3.f, 1), 1.));
+    EXPECT_EQ(nullptr, accumulator.result());
 }

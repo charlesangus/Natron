@@ -75,8 +75,9 @@ what is made of them depends on its kind.
   motion blur downstream matches the retimed motion: double speed doubles `v`, a held frame
   zeroes it and playing backwards flips it. The speed is the change of the source time `s` over
   the output frames half a frame either side; where a Bounce turns, a Loop wraps or a Hold starts
-  inside one of those halves, the other half's slope is used. Geometry without `v` is passed on
-  sharing its input's storage; at speed 1 a single frame is the input's geometry itself.
+  inside one of those halves, the other half's slope is used. A single frame without `v` is
+  passed on sharing its input's storage, a blend shares what no frame changes; at speed 1 a
+  single frame is the input's geometry itself.
 - **USD scenes** are refused: the node cannot be connected to a scene, and an edge that comes to
   carry one puts the node in error.
 

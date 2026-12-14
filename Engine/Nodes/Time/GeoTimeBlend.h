@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <functional>
+#include <memory>
 #include <span>
 
 #include "Engine/GeoDetail.h"
@@ -45,27 +46,57 @@ struct GeoTimeBlendFrame {
  * @brief Whether @p a and @p b have the same live elements, topology (exact, not by hash) and
  * attributes (name, class, storage, tuple size, type info, array flag), and neither holds a VDB
  * grid: the conditions under which their float attributes can be blended element for element.
+ * False as soon as @p aborted returns true.
  **/
 bool geoTimeBlendCompatible(const GeoDetail& a,
-                            const GeoDetail& b);
+                            const GeoDetail& b,
+                            const std::function<bool()>& aborted = std::function<bool()>());
 
 /**
- * @brief The weighted mean of several frames of one geometry stream.
+ * @brief The weighted mean of frames of one geometry stream, taken one frame at a time: it holds
+ * the base frame and, for each page some frame differs on, a running sum, never another frame.
  *
- * Frames with a null detail or a weight of zero or less take no part. The base frame is the
- * largest-weight one, the earliest on a tie. When every other frame is geoTimeBlendCompatible()
- * with it, the result is the base frame with each non-array float32/float64 attribute of every
- * class (P included) replaced by the mean weighted by the normalised weights; normal and
- * quaternion attributes are renormalised, a quaternion first aligned to the base frame's
- * hemisphere. Integer, string and dict attributes, array attributes, groups and topology are the
- * base frame's. Pages identical across frames stay shared with the base frame, and when no page
- * changes the base frame's pointer is returned.
+ * Start it from the base frame, the largest-weight one, add() the others in any order, then call
+ * result() once. While
+ * every frame added is geoTimeBlendCompatible() with the base, result() is the base frame with
+ * each non-array float32/float64 attribute of every class (P included) replaced by the weighted
+ * mean over all frames; normal and quaternion attributes are renormalised, a quaternion first
+ * aligned to the base frame's hemisphere. Integer, string and dict attributes, array attributes,
+ * groups and topology are the base frame's. Pages every frame shares with the base stay shared,
+ * and when no page changes result() is the base frame's pointer. Once a frame is not compatible
+ * (topology, element counts or attribute layout differ, or a volume is present) blending() turns
+ * false, the sums are released, later frames are ignored and result() is the base frame's pointer.
  *
- * Otherwise (topology, element counts or attribute layout differ, or a volume is present) the
- * base frame's detail pointer is returned unchanged.
- *
- * @p aborted is polled between frames and once per 64 pages (64k elements) of each attribute;
- * once it returns true the result is nullptr. Also nullptr when no frame takes part.
+ * add() and result() poll @p aborted about once per million tuple components they touch. Once it
+ * returns true they return false and nullptr, and so does every later call.
+ **/
+class GeoTimeBlendAccumulator {
+public:
+    GeoTimeBlendAccumulator(const GeoDetailConstPtr& base,
+                            double baseWeight);
+    ~GeoTimeBlendAccumulator();
+
+    GeoTimeBlendAccumulator(const GeoTimeBlendAccumulator&) = delete;
+    GeoTimeBlendAccumulator& operator=(const GeoTimeBlendAccumulator&) = delete;
+
+    /** @brief Adds @p frame with @p weight; a weight of zero or less is ignored. */
+    bool add(const GeoDetail& frame,
+             double weight,
+             const std::function<bool()>& aborted = std::function<bool()>()) WARN_UNUSED_RETURN;
+
+    bool blending() const WARN_UNUSED_RETURN;
+
+    GeoDetailConstPtr result(const std::function<bool()>& aborted = std::function<bool()>()) WARN_UNUSED_RETURN;
+
+private:
+    struct Imp;
+    std::unique_ptr<Imp> _imp;
+};
+
+/**
+ * @brief GeoTimeBlendAccumulator over @p frames: frames with a null detail or a weight of zero or
+ * less take no part, the base is the largest-weight frame, the earliest on a tie. nullptr when no
+ * frame takes part or once @p aborted returns true.
  **/
 GeoDetailConstPtr geoTimeBlend(std::span<const GeoTimeBlendFrame> frames,
                                const std::function<bool()>& aborted = std::function<bool()>());

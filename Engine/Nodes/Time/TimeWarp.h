@@ -91,7 +91,8 @@ public:
     virtual Sample sample(double time, ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
-     * @brief The slope of the lookup at time: its difference over half a frame either side.
+     * @brief The slope of the lookup at time: its curve's derivative, or a narrow symmetric
+     * difference when an expression drives it.
      **/
     virtual double speed(double time, ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 

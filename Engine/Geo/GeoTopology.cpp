@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <functional>
 #include <stdexcept>
 
 #include "Engine/ContentHasher.h"
@@ -35,6 +36,8 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
+
+constexpr std::size_t kPagesPerAbortCheck = 16;
 
 bool
 samePageContent(const GeoPage& a,
@@ -58,12 +61,16 @@ samePageContent(const GeoPage& a,
 
 bool
 sameColumnContent(const GeoPagedColumn& a,
-                  const GeoPagedColumn& b)
+                  const GeoPagedColumn& b,
+                  const std::function<bool()>& aborted)
 {
     if (a.size() != b.size() || a.elementBytes() != b.elementBytes() || a.pageCount() != b.pageCount()) {
         return false;
     }
     for (std::size_t p = 0; p < a.pageCount(); ++p) {
+        if (aborted && ((p % kPagesPerAbortCheck) == 0) && aborted()) {
+            return false;
+        }
         const GeoPageConstPtr& pa = a.page(p);
         const GeoPageConstPtr& pb = b.page(p);
         if (pa != pb && !samePageContent(*pa, *pb)) {
@@ -322,12 +329,13 @@ GeoTopology::contentHash() const
 }
 
 bool
-GeoTopology::sameLayout(const GeoTopology& other) const
+GeoTopology::sameLayout(const GeoTopology& other,
+                        const std::function<bool()>& aborted) const
 {
     const std::array<const GeoAttribute*, 5> mine = columns();
     const std::array<const GeoAttribute*, 5> theirs = other.columns();
     for (std::size_t c = 0; c < mine.size(); ++c) {
-        if (!sameColumnContent(mine[c]->values(), theirs[c]->values())) {
+        if (!sameColumnContent(mine[c]->values(), theirs[c]->values(), aborted)) {
             return false;
         }
     }

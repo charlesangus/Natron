@@ -40,15 +40,23 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 
-constexpr std::size_t kPagesPerAbortCheck = 64;
+constexpr std::size_t kComponentsPerAbortCheck = std::size_t(1) << 20;
+constexpr std::size_t kRunsPerAbortCheck = std::size_t(1) << 16;
 
 constexpr std::array<GeoAttribClassEnum, kGeoAttribClassCount> kAllClasses = {
     eGeoAttribClassPoint, eGeoAttribClassVertex, eGeoAttribClassPrimitive, eGeoAttribClassDetail
 };
 
 bool
+isAborted(const std::function<bool()>& aborted)
+{
+    return aborted && aborted();
+}
+
+bool
 sameIndexMap(const GeoIndexMap& a,
-             const GeoIndexMap& b)
+             const GeoIndexMap& b,
+             const std::function<bool()>& aborted)
 {
     if (a.offsetSize() != b.offsetSize() || a.size() != b.size()) {
         return false;
@@ -64,6 +72,11 @@ sameIndexMap(const GeoIndexMap& a,
     bool same = true;
     b.forEachLiveRun([&](GeoIndex, GeoOffset offset, GeoOffset count) {
         if (!same) {
+            return;
+        }
+        if (((i % kRunsPerAbortCheck) == 0) && isAborted(aborted)) {
+            same = false;
+
             return;
         }
         same = i < runs.size() && runs[i][0] == offset && runs[i][1] == count;
@@ -100,140 +113,320 @@ isBlendable(const GeoAttribute& attr)
 }
 
 bool
-pageSharedByAll(const std::vector<const GeoAttribute*>& sources,
-                const GeoAttribute& base,
-                std::size_t pageIndex)
+samePage(const GeoAttribute& frame,
+         const GeoAttribute& base,
+         std::size_t pageIndex)
 {
     const GeoPageConstPtr& basePage = base.values().page(pageIndex);
-    for (const GeoAttribute* source : sources) {
-        const GeoPageConstPtr& page = source->values().page(pageIndex);
-        if (page == basePage) {
-            continue;
-        }
-        if (page->isConstant() && basePage->isConstant()
-            && std::memcmp(page->data(), basePage->data(), page->elementBytes()) == 0) {
-            continue;
-        }
+    const GeoPageConstPtr& page = frame.values().page(pageIndex);
 
-        return false;
+    return (page == basePage)
+        || (page->isConstant() && basePage->isConstant() && std::memcmp(page->data(), basePage->data(), page->elementBytes()) == 0);
+}
+
+template <typename Body>
+bool
+forEachPageChunk(const GeoAttribute& attr,
+                 const std::vector<std::size_t>& pages,
+                 const std::function<bool()>& aborted,
+                 Body&& body)
+{
+    const std::size_t tupleSize = std::max<std::size_t>(1, static_cast<std::size_t>(attr.tupleSize()));
+    std::size_t begin = 0;
+    while (begin < pages.size()) {
+        if (isAborted(aborted)) {
+            return false;
+        }
+        std::size_t end = begin;
+        std::size_t components = 0;
+        do {
+            components += attr.pageElementCount(pages[end]) * tupleSize;
+            ++end;
+        } while (end < pages.size() && components < kComponentsPerAbortCheck);
+        geoParallelFor(end - begin, [&](std::size_t k) { body(pages[begin + k]); }, 2);
+        begin = end;
     }
 
     return true;
 }
 
+// The weighted sum, over the frames added so far, of each frame's difference from the base frame,
+// for the pages where some frame differs. Summing differences leaves every page a frame shares
+// with the base at zero, so a page's sum is first allocated by the first frame differing on it.
+struct AttributeSum {
+    GeoAttribClassEnum cls = eGeoAttribClassPoint;
+    const GeoAttribute* base = nullptr;
+    std::vector<std::unique_ptr<double[]>> pages;
+    bool any = false;
+};
+
+bool
+isQuaternion(const GeoAttribute& attr)
+{
+    return attr.typeInfo() == eGeoTypeInfoQuaternion;
+}
+
 template <typename T>
 void
-blendPage(const std::vector<const GeoAttribute*>& sources,
-          const std::vector<double>& weights,
-          const GeoAttribute& base,
+addPage(AttributeSum& sum,
+        const GeoAttribute& frame,
+        double weight,
+        std::size_t pageIndex)
+{
+    const GeoAttribute& base = *sum.base;
+    const std::size_t n = base.pageElementCount(pageIndex);
+    const std::size_t tupleSize = static_cast<std::size_t>(base.tupleSize());
+    const bool quaternion = isQuaternion(base);
+    const GeoPageView<T> baseView = base.pageView<T>(pageIndex);
+    const GeoPageView<T> view = frame.pageView<T>(pageIndex);
+    std::unique_ptr<double[]>& acc = sum.pages[pageIndex];
+    if (!acc) {
+        acc = std::make_unique<double[]>(n * tupleSize);
+    }
+    for (std::size_t e = 0; e < n; ++e) {
+        const T* t = view.tuple(e);
+        const T* b = baseView.tuple(e);
+        double sign = 1.;
+        // q and -q are the same rotation; averaging them unaligned can cancel to zero.
+        if (quaternion) {
+            double dot = 0.;
+            for (std::size_t c = 0; c < tupleSize; ++c) {
+                dot += double(t[c]) * double(b[c]);
+            }
+            if (dot < 0.) {
+                sign = -1.;
+            }
+        }
+        double* a = acc.get() + e * tupleSize;
+        for (std::size_t c = 0; c < tupleSize; ++c) {
+            a[c] += weight * (sign * double(t[c]) - double(b[c]));
+        }
+    }
+}
+
+template <typename T>
+bool
+addAttribute(AttributeSum& sum,
+             const GeoAttribute& frame,
+             double weight,
+             const std::function<bool()>& aborted)
+{
+    const std::size_t pageCount = sum.base->pageCount();
+    std::vector<std::size_t> changing;
+    for (std::size_t p = 0; p < pageCount; ++p) {
+        if (!samePage(frame, *sum.base, p)) {
+            changing.push_back(p);
+        }
+    }
+    if (changing.empty()) {
+        return true;
+    }
+    sum.any = true;
+
+    return forEachPageChunk(*sum.base, changing, aborted, [&](std::size_t p) { addPage<T>(sum, frame, weight, p); });
+}
+
+template <typename T>
+void
+writePage(AttributeSum& sum,
+          double weightSum,
           GeoAttribute& out,
           std::size_t pageIndex)
 {
+    const GeoAttribute& base = *sum.base;
     const std::size_t n = base.pageElementCount(pageIndex);
     const std::size_t tupleSize = static_cast<std::size_t>(base.tupleSize());
-    const GeoTypeInfoEnum typeInfo = base.typeInfo();
-    const bool quaternion = typeInfo == eGeoTypeInfoQuaternion;
-    const bool unit = quaternion || typeInfo == eGeoTypeInfoNormal;
+    const bool unit = isQuaternion(base) || base.typeInfo() == eGeoTypeInfoNormal;
     const GeoPageView<T> baseView = base.pageView<T>(pageIndex);
-
-    std::vector<double> acc(n * tupleSize, 0.);
-    for (std::size_t f = 0; f < sources.size(); ++f) {
-        const GeoPageView<T> view = sources[f]->pageView<T>(pageIndex);
-        const double w = weights[f];
-        for (std::size_t e = 0; e < n; ++e) {
-            const T* t = view.tuple(e);
-            double we = w;
-            // q and -q are the same rotation; averaging them unaligned can cancel to zero.
-            if (quaternion) {
-                const T* b = baseView.tuple(e);
-                double dot = 0.;
-                for (std::size_t c = 0; c < tupleSize; ++c) {
-                    dot += double(t[c]) * double(b[c]);
-                }
-                if (dot < 0.) {
-                    we = -w;
-                }
-            }
-            double* a = acc.data() + e * tupleSize;
-            for (std::size_t c = 0; c < tupleSize; ++c) {
-                a[c] += we * double(t[c]);
-            }
-        }
-    }
-
+    std::unique_ptr<double[]> acc = std::move(sum.pages[pageIndex]);
+    const double inverse = 1. / weightSum;
+    std::vector<double> mean(tupleSize);
     T* dst = out.pageForWriting<T>(pageIndex);
     for (std::size_t e = 0; e < n; ++e) {
-        const double* a = acc.data() + e * tupleSize;
+        const T* b = baseView.tuple(e);
+        const double* a = acc.get() + e * tupleSize;
         T* d = dst + e * tupleSize;
+        double len2 = 0.;
+        for (std::size_t c = 0; c < tupleSize; ++c) {
+            mean[c] = double(b[c]) + a[c] * inverse;
+            len2 += mean[c] * mean[c];
+        }
         double scale = 1.;
         if (unit) {
-            double len2 = 0.;
-            for (std::size_t c = 0; c < tupleSize; ++c) {
-                len2 += a[c] * a[c];
-            }
             const double len = std::sqrt(len2);
             if (!(len > 0.) || !std::isfinite(len)) {
-                const T* b = baseView.tuple(e);
                 std::copy_n(b, tupleSize, d);
                 continue;
             }
             scale = 1. / len;
         }
         for (std::size_t c = 0; c < tupleSize; ++c) {
-            d[c] = static_cast<T>(a[c] * scale);
+            d[c] = static_cast<T>(mean[c] * scale);
         }
     }
 }
 
 template <typename T>
 bool
-blendAttribute(GeoDetailBuilder& builder,
-               GeoAttribClassEnum cls,
-               const GeoAttribute& base,
-               const std::vector<const GeoAttribute*>& sources,
-               const std::vector<double>& weights,
-               const std::function<bool()>& aborted,
-               bool* changed)
+writeAttribute(AttributeSum& sum,
+               double weightSum,
+               GeoDetailBuilder& builder,
+               const std::function<bool()>& aborted)
 {
-    GeoAttribute* out = nullptr;
-    const std::size_t pages = base.pageCount();
-    std::vector<std::size_t> changing;
-    for (std::size_t chunk = 0; chunk < pages; chunk += kPagesPerAbortCheck) {
-        if (aborted && aborted()) {
-            return false;
+    std::vector<std::size_t> changed;
+    for (std::size_t p = 0; p < sum.pages.size(); ++p) {
+        if (sum.pages[p]) {
+            changed.push_back(p);
         }
-        const std::size_t chunkEnd = std::min(pages, chunk + kPagesPerAbortCheck);
-        changing.clear();
-        for (std::size_t p = chunk; p < chunkEnd; ++p) {
-            if (!pageSharedByAll(sources, base, p)) {
-                changing.push_back(p);
-            }
-        }
-        if (changing.empty()) {
-            continue;
-        }
-        if (!out) {
-            out = builder.attributeForWriting(cls, base.name());
-        }
-        out->makePageTableUnique();
-        geoParallelFor(changing.size(), [&](std::size_t k) { blendPage<T>(sources, weights, base, *out, changing[k]); }, 2);
-        *changed = true;
     }
+    GeoAttribute* out = builder.attributeForWriting(sum.cls, sum.base->name());
+    if (!out) {
+        return false;
+    }
+    out->makePageTableUnique();
 
-    return true;
+    return forEachPageChunk(*sum.base, changed, aborted, [&](std::size_t p) { writePage<T>(sum, weightSum, *out, p); });
 }
 
 } // anonymous namespace
 
+struct GeoTimeBlendAccumulator::Imp {
+    GeoDetailConstPtr base;
+    double weightSum = 0.;
+    bool blending = true;
+    bool aborted = false;
+    std::vector<AttributeSum> sums;
+};
+
+GeoTimeBlendAccumulator::GeoTimeBlendAccumulator(const GeoDetailConstPtr& base,
+                                                 double baseWeight)
+    : _imp(std::make_unique<Imp>())
+{
+    _imp->base = base;
+    _imp->weightSum = std::max(0., baseWeight);
+    if (!base) {
+        _imp->blending = false;
+
+        return;
+    }
+    for (GeoAttribClassEnum cls : kAllClasses) {
+        const std::size_t count = base->attributeCount(cls);
+        for (std::size_t i = 0; i < count; ++i) {
+            const GeoAttribute& attr = base->attribute(cls, i);
+            if (!isBlendable(attr)) {
+                continue;
+            }
+            AttributeSum sum;
+            sum.cls = cls;
+            sum.base = &attr;
+            sum.pages.resize(attr.pageCount());
+            _imp->sums.push_back(std::move(sum));
+        }
+    }
+}
+
+GeoTimeBlendAccumulator::~GeoTimeBlendAccumulator()
+{
+}
+
+bool
+GeoTimeBlendAccumulator::add(const GeoDetail& frame,
+                             double weight,
+                             const std::function<bool()>& aborted)
+{
+    if (_imp->aborted) {
+        return false;
+    }
+    if (!_imp->blending || !(weight > 0.)) {
+        return true;
+    }
+    if (&frame == _imp->base.get()) {
+        _imp->weightSum += weight;
+
+        return true;
+    }
+    if (!geoTimeBlendCompatible(*_imp->base, frame, aborted)) {
+        if (isAborted(aborted)) {
+            _imp->aborted = true;
+
+            return false;
+        }
+        _imp->blending = false;
+        _imp->sums.clear();
+
+        return true;
+    }
+    for (AttributeSum& sum : _imp->sums) {
+        const GeoAttribute* source = frame.findAttribute(sum.cls, sum.base->name());
+        const bool finished = sum.base->storage() == eGeoStorageFloat32
+            ? addAttribute<float>(sum, *source, weight, aborted)
+            : addAttribute<double>(sum, *source, weight, aborted);
+        if (!finished) {
+            _imp->aborted = true;
+            _imp->sums.clear();
+
+            return false;
+        }
+    }
+    _imp->weightSum += weight;
+
+    return true;
+}
+
+bool
+GeoTimeBlendAccumulator::blending() const
+{
+    return _imp->blending;
+}
+
+GeoDetailConstPtr
+GeoTimeBlendAccumulator::result(const std::function<bool()>& aborted)
+{
+    if (_imp->aborted) {
+        return GeoDetailConstPtr();
+    }
+    bool any = false;
+    for (const AttributeSum& sum : _imp->sums) {
+        any = any || sum.any;
+    }
+    if (!_imp->blending || !any || !(_imp->weightSum > 0.)) {
+        return _imp->base;
+    }
+    GeoDetailBuilder builder(*_imp->base);
+    for (AttributeSum& sum : _imp->sums) {
+        if (!sum.any) {
+            continue;
+        }
+        const bool finished = sum.base->storage() == eGeoStorageFloat32
+            ? writeAttribute<float>(sum, _imp->weightSum, builder, aborted)
+            : writeAttribute<double>(sum, _imp->weightSum, builder, aborted);
+        if (!finished) {
+            _imp->aborted = true;
+            _imp->sums.clear();
+
+            return GeoDetailConstPtr();
+        }
+    }
+    _imp->sums.clear();
+    if (isAborted(aborted)) {
+        _imp->aborted = true;
+
+        return GeoDetailConstPtr();
+    }
+
+    return std::make_shared<const GeoDetail>(builder.finish());
+}
+
 bool
 geoTimeBlendCompatible(const GeoDetail& a,
-                       const GeoDetail& b)
+                       const GeoDetail& b,
+                       const std::function<bool()>& aborted)
 {
     if (!a.sharedGrids().empty() || !b.sharedGrids().empty()) {
         return false;
     }
-    if (!sameIndexMap(a.pointMap(), b.pointMap()) || !sameIndexMap(a.vertexMap(), b.vertexMap())
-        || !sameIndexMap(a.primitiveMap(), b.primitiveMap())) {
+    if (!sameIndexMap(a.pointMap(), b.pointMap(), aborted) || !sameIndexMap(a.vertexMap(), b.vertexMap(), aborted)
+        || !sameIndexMap(a.primitiveMap(), b.primitiveMap(), aborted)) {
         return false;
     }
     for (GeoAttribClassEnum cls : kAllClasses) {
@@ -242,78 +435,36 @@ geoTimeBlendCompatible(const GeoDetail& a,
         }
     }
 
-    return a.topology().sameLayout(b.topology());
+    return a.topology().sameLayout(b.topology(), aborted);
 }
 
 GeoDetailConstPtr
 geoTimeBlend(std::span<const GeoTimeBlendFrame> frames,
              const std::function<bool()>& aborted)
 {
-    std::vector<const GeoTimeBlendFrame*> used;
-    used.reserve(frames.size());
     const GeoTimeBlendFrame* base = nullptr;
     for (const GeoTimeBlendFrame& frame : frames) {
-        if (!frame.detail || !(frame.weight > 0.)) {
-            continue;
-        }
-        used.push_back(&frame);
-        if (!base || frame.weight > base->weight) {
+        if (frame.detail && (frame.weight > 0.) && (!base || frame.weight > base->weight)) {
             base = &frame;
         }
     }
     if (!base) {
         return GeoDetailConstPtr();
     }
-    if (used.size() == 1) {
-        return base->detail;
-    }
-
-    double weightSum = 0.;
-    for (const GeoTimeBlendFrame* frame : used) {
-        if (aborted && aborted()) {
+    GeoTimeBlendAccumulator accumulator(base->detail, base->weight);
+    for (const GeoTimeBlendFrame& frame : frames) {
+        if ((&frame == base) || !frame.detail) {
+            continue;
+        }
+        if (isAborted(aborted) || !accumulator.add(*frame.detail, frame.weight, aborted)) {
             return GeoDetailConstPtr();
         }
-        if (frame->detail != base->detail && !geoTimeBlendCompatible(*base->detail, *frame->detail)) {
-            return base->detail;
-        }
-        weightSum += frame->weight;
-    }
-    std::vector<double> weights;
-    weights.reserve(used.size());
-    for (const GeoTimeBlendFrame* frame : used) {
-        weights.push_back(frame->weight / weightSum);
-    }
-
-    const GeoDetail& baseDetail = *base->detail;
-    GeoDetailBuilder builder(baseDetail);
-    bool changed = false;
-    std::vector<const GeoAttribute*> sources(used.size());
-    for (GeoAttribClassEnum cls : kAllClasses) {
-        const std::size_t count = baseDetail.attributeCount(cls);
-        for (std::size_t i = 0; i < count; ++i) {
-            const GeoAttribute& attr = baseDetail.attribute(cls, i);
-            if (!isBlendable(attr)) {
-                continue;
-            }
-            for (std::size_t f = 0; f < used.size(); ++f) {
-                sources[f] = used[f]->detail->findAttribute(cls, attr.name());
-            }
-            const bool finished = attr.storage() == eGeoStorageFloat32
-                ? blendAttribute<float>(builder, cls, attr, sources, weights, aborted, &changed)
-                : blendAttribute<double>(builder, cls, attr, sources, weights, aborted, &changed);
-            if (!finished) {
-                return GeoDetailConstPtr();
-            }
+        if (!accumulator.blending()) {
+            break;
         }
     }
-    if (!changed) {
-        return base->detail;
-    }
-    if (aborted && aborted()) {
-        return GeoDetailConstPtr();
-    }
 
-    return std::make_shared<const GeoDetail>(builder.finish());
+    return accumulator.result(aborted);
 }
 
 NATRON_NAMESPACE_EXIT

@@ -31,6 +31,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <vector>
 
@@ -202,8 +203,10 @@ public:
     /**
      * @brief Whether every column holds exactly the same references, element for element, unlike
      * contentHash() equality which can collide. Shared pages compare without reading them.
+     * False as soon as @p aborted, polled between pages, returns true.
      **/
-    bool sameLayout(const GeoTopology& other) const;
+    bool sameLayout(const GeoTopology& other,
+                    const std::function<bool()>& aborted = std::function<bool()>()) const;
 
     std::size_t getSizeInBytes() const;
 

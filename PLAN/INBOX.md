@@ -134,3 +134,7 @@ USDRenderMoonRayDeepTest failed both attempts in M548 - Pyro Quick Setups And Ch
 ### 2026-12-14T17:40:00Z — info
 - refs: none
 - Flake, now frequent (likely for M835 - Gate Flakes And Weak Checks): `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` failed both attempts again in M776 - Asset Cache Resilience's re-gate (run 49335287459, 7721deb93f, remote fast shard 2). The result is the same worstDeep 0.0807453 as in run 49323580741, against a bound of about 0.0231. M548 - Pyro Quick Setups And Checkpoints' run 49331553520 failed it as well. Gate runs A and B on the same M776 base passed it, so it varies by runner rather than by branch. `USDRenderViewerRefineTest` also failed once in this run and passed on retry.
+
+### 2026-12-14T19:30:00Z — change-request
+- refs: none
+- Test failure (flake, again): `WarpChainAbortLatencyTest.RotoReturnsPromptlyAfterAnAbort`, "Roto never reached RotoFeatherRows" (`Tests/Native/WarpChainAbortLatency_Test.cpp:641`), remote run 49343117948 on milestone/m845-gpu-clone-and-smear-brushes 0756ae356b. The code under test hasn't changed there. Second sighting today after run 49269360550; see the earlier entry.

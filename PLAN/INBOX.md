@@ -79,3 +79,7 @@
 ### 2026-12-14T06:00:00Z — change-request
 - refs: none
 - Deferred review finding from M852 - Utility Renderer Points (PR #654, comment 4868025326, low): the GPU tracer's `entry.points` (host copy of each point's centre and radius, duplicating the shade table's rows) is not counted in the GPU memory budget checked in `GpuTracer::updateScene`. Count it, or read the shade table instead of keeping a copy. (`entry.boxes` staging is already released after the build.)
+
+### 2026-12-14T07:00:00Z — change-request
+- refs: none
+- Flake (natron-executor-2, likely for M835 - Gate Flakes And Weak Checks): `USDRenderMoonRayDeepTest` failed and passed on retry in M852 - Utility Renderer Points' remote gate 49216251270 (f08761c2f9, ctest shard 1).

@@ -158,46 +158,20 @@ protected:
     }
 };
 
-// The four spheres SpheresCoverAndColourAsInCycles compares, with what lies between the points and the widths
-// given by the caller.
+// The four spheres of different widths SpheresCoverAsInCycles compares. The stage carries no displayColor and no
+// material because the Cycles delegate corrupts the heap syncing coloured points.
 std::string
-sphereStage(const std::string& widths,
-            bool colored)
+sphereStage()
 {
-    std::string usda = "#usda 1.0\n"
-                       "def Points \"Dots\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
-                       "    point3f[] points = [(-16, -16, 0), (16, -16, 0), (-16, 16, 0), (16, 16, 0)]\n";
-
-    usda += "    " + widths + "\n";
-    if (colored) {
-        usda += R"(    color3f[] primvars:displayColor = [(0.8, 0.2, 0.1), (0.1, 0.7, 0.2), (0.2, 0.1, 0.9), (0.5, 0.6, 0.4)] (interpolation = "vertex")
-    rel material:binding = </Emit>
-}
-def Material "Emit" {
-    token outputs:surface.connect = </Emit/Surface.outputs:surface>
-    def Shader "Surface" {
-        uniform token info:id = "UsdPreviewSurface"
-        color3f inputs:diffuseColor = (0, 0, 0)
-        color3f inputs:emissiveColor.connect = </Emit/Color.outputs:result>
-        token outputs:surface
-    }
-    def Shader "Color" {
-        uniform token info:id = "UsdPrimvarReader_float3"
-        string inputs:varname = "displayColor"
-        float3 outputs:result
-    }
+    return R"(#usda 1.0
+def Points "Dots" {
+    point3f[] points = [(-16, -16, 0), (16, -16, 0), (-16, 16, 0), (16, 16, 0)]
+    float[] widths = [20, 16, 12, 8] (interpolation = "vertex")
 }
 )";
-    } else {
-        usda += "}\n";
-    }
-
-    return usda;
 }
 
-const char* const kSphereWidths = "float[] widths = [20, 16, 12, 8] (interpolation = \"vertex\")";
-
-// Renders usda in Cycles as SpheresCoverAndColourAsInCycles does, then waits for its stage and engine to be gone,
+// Renders usda in Cycles as SpheresCoverAsInCycles does, then waits for its stage and engine to be gone,
 // so that whatever their teardown trips on fails this case rather than the next render.
 void
 expectCyclesRendersAndReleases(const std::string& usda)
@@ -227,58 +201,20 @@ TEST_F(NatronUtilityPointsParity, PlainSpheresRenderInCyclesAndReleaseCleanly)
     if (!CyclesTestUtils::cyclesOrSkip()) {
         return;
     }
-    expectCyclesRendersAndReleases(sphereStage(kSphereWidths, false));
-}
-
-TEST_F(NatronUtilityPointsParity, ColouredSpheresOfOneWidthRenderInCyclesAndReleaseCleanly)
-{
-    if (!CyclesTestUtils::cyclesOrSkip()) {
-        return;
-    }
-    expectCyclesRendersAndReleases(sphereStage("float[] widths = [12] (interpolation = \"constant\")", true));
-}
-
-TEST_F(NatronUtilityPointsParity, TheParityStageRendersInCyclesAndReleasesCleanly)
-{
-    if (!CyclesTestUtils::cyclesOrSkip()) {
-        return;
-    }
-    expectCyclesRendersAndReleases(sphereStage(kSphereWidths, true));
+    expectCyclesRendersAndReleases(sphereStage());
 }
 
 // Each renderer gives its own pixel filter to an edge, so spheres are compared over the quarter of the frame each
-// has to itself. They show only what they emit, the same in both whatever lights a renderer adds.
-TEST_F(NatronUtilityPointsParity, SpheresCoverAndColourAsInCycles)
+// has to itself.
+TEST_F(NatronUtilityPointsParity, SpheresCoverAsInCycles)
 {
     if (!CyclesTestUtils::cyclesOrSkip()) {
         return;
     }
     // One scene unit is one pixel.
     const int size = 64;
-    const std::string usda = R"(#usda 1.0
-def Points "Dots" (prepend apiSchemas = ["MaterialBindingAPI"]) {
-    point3f[] points = [(-16, -16, 0), (16, -16, 0), (-16, 16, 0), (16, 16, 0)]
-    float[] widths = [20, 16, 12, 8] (interpolation = "vertex")
-    color3f[] primvars:displayColor = [(0.8, 0.2, 0.1), (0.1, 0.7, 0.2), (0.2, 0.1, 0.9), (0.5, 0.6, 0.4)] (interpolation = "vertex")
-    rel material:binding = </Emit>
-}
-def Material "Emit" {
-    token outputs:surface.connect = </Emit/Surface.outputs:surface>
-    def Shader "Surface" {
-        uniform token info:id = "UsdPreviewSurface"
-        color3f inputs:diffuseColor = (0, 0, 0)
-        color3f inputs:emissiveColor.connect = </Emit/Color.outputs:result>
-        token outputs:surface
-    }
-    def Shader "Color" {
-        uniform token info:id = "UsdPrimvarReader_float3"
-        string inputs:varname = "displayColor"
-        float3 outputs:result
-    }
-}
-)";
+    const std::string usda = sphereStage();
     const double radii[4] = { 10., 8., 6., 4. };
-    const double colors[4][3] = { { 0.8, 0.2, 0.1 }, { 0.1, 0.7, 0.2 }, { 0.2, 0.1, 0.9 }, { 0.5, 0.6, 0.4 } };
     PXR_NS::GfFrustum frustum;
 
     frustum.SetOrthographic(-32., 32., -32., 32., 1., 100.);
@@ -310,10 +246,6 @@ def Material "Emit" {
         EXPECT_NEAR(a[3], b[3], 0.05 * area);
         ASSERT_GT(a[3], 0.);
         ASSERT_GT(b[3], 0.);
-        for (std::size_t c = 0; c < 3; ++c) {
-            EXPECT_NEAR(colors[sphere][c], b[c] / b[3], 0.005) << "channel " << c;
-            EXPECT_NEAR(a[c] / a[3], b[c] / b[3], 0.03) << "channel " << c;
-        }
     }
 }
 

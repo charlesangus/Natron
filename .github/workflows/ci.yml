@@ -160,7 +160,7 @@ jobs:
       # ctest cases fail without it. Caching turns the fetch step into a
       # stamp check on a hit instead of a few minutes of cmake per run.
       #
-      # Keyed on fetch-assets.sh's own hash, which covers BOTH the pinned
+      # Keyed on the hash of fetch-assets.sh, pins-assets.json and fetch.py, which covers BOTH the pinned
       # SHAs and the build recipe -- change either and the cache
       # correctly misses and rebuilds. Only the output dir is
       # cached, not build/assets in full: plugin-src/ is 62 MB of
@@ -191,7 +191,7 @@ jobs:
             build/assets/rawspeed
             build/assets/lensfun
             build/assets/onnxruntime
-          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh', 'tools/ci/local/deps/pins-assets.json', 'tools/ci/local/deps/fetch.py') }}
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh
@@ -336,7 +336,7 @@ jobs:
             build/assets/rawspeed
             build/assets/lensfun
             build/assets/onnxruntime
-          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh', 'tools/ci/local/deps/pins-assets.json', 'tools/ci/local/deps/fetch.py') }}
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh
@@ -420,7 +420,7 @@ jobs:
             build/assets/rawspeed
             build/assets/lensfun
             build/assets/onnxruntime
-          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh', 'tools/ci/local/deps/pins-assets.json', 'tools/ci/local/deps/fetch.py') }}
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh

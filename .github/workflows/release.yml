@@ -127,7 +127,7 @@ jobs:
             build/assets/rawspeed
             build/assets/lensfun
             build/assets/onnxruntime
-          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh', 'tools/ci/local/deps/pins-assets.json', 'tools/ci/local/deps/fetch.py') }}
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh

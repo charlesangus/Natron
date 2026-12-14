@@ -32,7 +32,7 @@ The Actions asset cache is keyed on `hashFiles('tools/ci/local/fetch-assets.sh')
   - verify: on this host (no container), with a scratch `ASSETS_DIR` under the worktree's `build/` holding stamp files written by the script's own stamp code for the current pins plus one stale dir: the pruning pass removes only the stale dir; changing one pin in a scratch copy of `pins-assets.json` (via `NATRON_DEPS_PINS`) marks only that asset's stamp stale; `--check-pins` exits 0 with current stamps and 1 with a changed recipe version. `bash -n` + shellcheck clean. The real rebuild behaviour is proven at the gate.
   - size: M
 
-- [ ] M776.P1.T2 — Key the asset and LFS caches on pins with restore fallback
+- [x] M776.P1.T2 — Key the asset and LFS caches on pins with restore fallback
   - files: `.github/workflows/ci.yml` (~193, 337, 421), `nightly.yml` (~153, 316), `release.yml` (~130), `remote-build.yml` (~217, 420, 560), LFS cache steps in the same files
   - approach: `key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-r<ASSET_RECIPE_VERSION read by a prior step>` and `restore-keys: assets-linux-` on every asset cache; same pattern for every occurrence. LFS: add `restore-keys: lfs-`. Check every workflow with `actionlint`.
   - verify: `actionlint` passes with no new findings; no asset-cache key hashes `tools/ci/local/fetch-assets.sh` or `deps/fetch.py` any more (M775 - Build Download Mirror keyed them on `fetch-assets.sh`, `deps/pins-assets.json` and `deps/fetch.py`).

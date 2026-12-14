@@ -48,38 +48,6 @@ NATRON_NAMESPACE_USING
 using namespace LightLevelsTestUtils;
 
 namespace {
-// A light whose level a delegate renders as a fixed multiple of UsdLux's. The test asserts the
-// deviation is still there, so removing it means deleting its row.
-struct KnownDeviation {
-    const char* delegate;
-    const char* lightCase;
-    // 0 for a stage of any metersPerUnit.
-    double metersPerUnit;
-    double factor;
-};
-
-// MoonRay ignores normalize on area lights; this is the measured, shape-independent deviation, to be removed when fixed.
-constexpr double kMoonRayNormalizedAreaFactor = 3170.5;
-
-const KnownDeviation kKnownDeviations[] = {
-    { "MoonRay", "normalized distant", 0., M_PI },
-};
-
-double
-knownFactor(const char* delegate, const LightCase& c)
-{
-    if ((std::strcmp(delegate, "MoonRay") == 0) && c.normalizedArea) {
-        return kMoonRayNormalizedAreaFactor;
-    }
-    for (const KnownDeviation& d : kKnownDeviations) {
-        if ((std::strcmp(d.delegate, delegate) == 0) && (std::strcmp(d.lightCase, c.name) == 0) && ((d.metersPerUnit == 0.) || (d.metersPerUnit == c.metersPerUnit))) {
-            return d.factor;
-        }
-    }
-
-    return 1.;
-}
-
 void
 expectUsdLuxLevels(const char* delegate,
                    const std::string& renderer,
@@ -93,9 +61,8 @@ expectUsdLuxLevels(const char* delegate,
             if (!meanLevel(renderer, c.light, c.metersPerUnit, settings, &level)) {
                 continue;
             }
-            const double factor = knownFactor(delegate, c);
-            std::printf("[          ] %s, %s, metersPerUnit %g: level %.4f, expected %.4f, ratio %.4f, pinned factor %.4f\n", delegate, c.name, c.metersPerUnit, level, c.expected, level / c.expected, factor);
-            EXPECT_NEAR(c.expected * factor, level, kTolerance * c.expected * factor) << delegate << ", " << c.name << ", metersPerUnit " << c.metersPerUnit;
+            std::printf("[          ] %s, %s, metersPerUnit %g: level %.4f, expected %.4f, ratio %.4f\n", delegate, c.name, c.metersPerUnit, level, c.expected, level / c.expected);
+            EXPECT_NEAR(c.expected, level, kTolerance * c.expected) << delegate << ", " << c.name << ", metersPerUnit " << c.metersPerUnit;
         }
     }
     HydraRender::releaseAllCpuEngines();

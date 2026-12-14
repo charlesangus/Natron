@@ -286,7 +286,6 @@ struct LightCase {
     double expected;
     // How much brighter Cycles renders the light with Match Light Levels off.
     double unmatchedRatio;
-    // MoonRay's normalized distant light is pi brighter than UsdLux, so it is left out of that one.
     bool moonRay;
     // A light whose intensity is normalized by its area; only the delegate-level tests use these.
     bool normalizedArea;
@@ -387,7 +386,7 @@ lightCases(const std::string& environment, double metersPerUnit = 1.)
     cases.push_back({ "normalized sphere of radius 4", normalizedBigSphere, kAlbedo / M_PI, 1., true, true, metersPerUnit, sphereArea(4.) });
     cases.push_back({ "normalized rect", normalizedRect, kAlbedo / M_PI, 1., true, true, metersPerUnit, rectArea });
     cases.push_back({ "normalized disk", normalizedDisk, kAlbedo / M_PI, 1., true, true, metersPerUnit, diskArea });
-    cases.push_back({ "normalized distant", normalizedDistant, kAlbedo / M_PI, 4., false, false, metersPerUnit });
+    cases.push_back({ "normalized distant", normalizedDistant, kAlbedo / M_PI, 4., true, false, metersPerUnit });
     cases.push_back({ "distant", distant, kAlbedo / M_PI, 4., true, false, metersPerUnit });
 
     return cases;

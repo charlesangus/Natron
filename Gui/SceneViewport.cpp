@@ -1547,6 +1547,8 @@ struct SceneViewportRenderer::Implementation {
     // Read by the threads that work out the first framing.
     std::atomic<bool> framedOnce { false };
     std::string lookThrough;
+    // The camera looked through has been in the stage's camera list.
+    bool lookThroughSeen = false;
     // The transform the camera at lookThroughOverridePath is drawn with instead of its prim's.
     std::string lookThroughOverridePath;
     GfMatrix4d lookThroughOverride = GfMatrix4d(1.);
@@ -8551,6 +8553,7 @@ void
 SceneViewportRenderer::setLookThroughCamera(const std::string& path)
 {
     _imp->lookThrough = path;
+    _imp->lookThroughSeen = false;
     _imp->guideBatchesValid = false;
     _imp->lookThroughOverridePath.clear();
 }
@@ -8559,6 +8562,22 @@ const std::string&
 SceneViewportRenderer::getLookThroughCamera() const
 {
     return _imp->lookThrough;
+}
+
+bool
+SceneViewportRenderer::dropMissingLookThroughCamera()
+{
+    if (_imp->lookThrough.empty()) {
+        return false;
+    }
+    const std::vector<std::string> paths = getStageCameraPaths();
+    if (std::find(paths.begin(), paths.end(), _imp->lookThrough) != paths.end()) {
+        _imp->lookThroughSeen = true;
+
+        return false;
+    }
+
+    return _imp->lookThroughSeen;
 }
 
 void
@@ -14285,7 +14304,12 @@ SceneViewport::SceneViewport(QWidget* parent)
                 }
             }
             if (stageEdit && !sync && imp->renderer.refreshStageEdits()) {
-                imp->postToView([this]() { update(); });
+                imp->postToView([this]() {
+                    if (_imp->renderer.dropMissingLookThroughCamera()) {
+                        setLookThroughCamera(QString());
+                    }
+                    update();
+                });
             }
             if (framingId != 0) {
                 const SceneViewportRenderer::FrameBounds bounds = imp->renderer.computeFrameBounds(framingSelection, imp->renderer.getTimeCode());
@@ -14495,6 +14519,9 @@ SceneViewport::onSynced(U64 serial,
         // The stage has the written move: the camera's prim is where the view shows it.
         _imp->lockedMoveAwaitsSync = false;
         _imp->renderer.clearLookThroughTransform();
+    }
+    if (_imp->renderer.dropMissingLookThroughCamera()) {
+        setLookThroughCamera(QString());
     }
     if (ok && _imp->renderer.hasScene() && !_imp->renderer.isFramed()) {
         _imp->renderer.applyFrameBounds(bounds);
@@ -21381,6 +21408,79 @@ SceneViewport::populateViewMenu(QMenu* views)
             setViewMode(mode);
         });
     }
+}
+
+void
+SceneViewport::populateViewControlMenu(QMenu* menu)
+{
+    resetMenu(menu);
+    QActionGroup* views = new QActionGroup(menu);
+    const std::string current = _imp->renderer.getLookThroughCamera();
+    const SceneViewportRenderer::ViewModeEnum mode = _imp->renderer.getViewMode();
+    QAction* free = menu->addAction(tr("Free Camera"));
+    free->setCheckable(true);
+    free->setChecked(current.empty() && (mode == SceneViewportRenderer::eViewModePerspective));
+    free->setActionGroup(views);
+    free->setShortcut(keySequenceOf(kShortcutIDActionViewer3DPerspective));
+    QObject::connect(free, &QAction::triggered, this, [this]() {
+        setViewMode(SceneViewportRenderer::eViewModePerspective);
+    });
+    const std::vector<std::string> paths = _imp->renderer.getStageCameraPaths();
+    if (!paths.empty()) {
+        menu->addSeparator();
+    }
+    for (const std::string& path : paths) {
+        const QString qpath = QString::fromStdString(path);
+        QAction* action = menu->addAction(qpath);
+        action->setCheckable(true);
+        action->setChecked(current == path);
+        action->setActionGroup(views);
+        QObject::connect(action, &QAction::triggered, this, [this, qpath]() {
+            setLookThroughCamera(qpath);
+        });
+    }
+    menu->addSeparator();
+    for (const ViewModeEntry& entry : kViewModes) {
+        if (entry.mode == SceneViewportRenderer::eViewModePerspective) {
+            continue;
+        }
+        QAction* action = menu->addAction(shortcutText(entry.label));
+        action->setCheckable(true);
+        action->setChecked(current.empty() && (mode == entry.mode));
+        action->setActionGroup(views);
+        action->setShortcut(keySequenceOf(entry.actionID));
+        const SceneViewportRenderer::ViewModeEnum target = entry.mode;
+        QObject::connect(action, &QAction::triggered, this, [this, target]() {
+            setViewMode(target);
+        });
+    }
+} // populateViewControlMenu
+
+QString
+SceneViewport::getViewDescription() const
+{
+    const std::string& camera = _imp->renderer.getLookThroughCamera();
+    if (!camera.empty()) {
+        return QString::fromStdString(camera);
+    }
+    const SceneViewportRenderer::ViewModeEnum mode = _imp->renderer.getViewMode();
+    if (mode != SceneViewportRenderer::eViewModePerspective) {
+        for (const ViewModeEntry& entry : kViewModes) {
+            if (entry.mode == mode) {
+                QString name = shortcutText(entry.label);
+                const QString suffix = QString::fromUtf8(" View");
+                if (name.endsWith(suffix)) {
+                    name.chop(suffix.size());
+                }
+
+                return name;
+            }
+        }
+
+        return tr("Orthographic");
+    }
+
+    return tr("Free");
 }
 
 void

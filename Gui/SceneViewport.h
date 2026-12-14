@@ -851,6 +851,13 @@ public:
     const std::string& getLookThroughCamera() const;
 
     /**
+     * @brief True once, when the camera looked through was in the stage and no longer is. Clears the
+     * look-through then, so the view is the free camera again. A path never seen in the stage is
+     * left alone: its payload may not have loaded yet.
+     **/
+    bool dropMissingLookThroughCamera();
+
+    /**
      * @brief Draws the camera looked through from cameraToWorld (a Gf row-major matrix) in place of
      * its prim's transform, until clearLookThroughTransform() or another camera is looked through.
      * Lets a move of the camera show at once, before its edit reaches the stage.
@@ -1912,6 +1919,18 @@ public:
     void populateRendererMenu(QMenu* menu);
     void populateLookThroughMenu(QMenu* menu);
     void populateViewMenu(QMenu* menu);
+
+    /**
+     * @brief Empties menu and fills it with the free view, each camera of the stage to look
+     * through, and the axis views, one of them checked: what the view stands at now.
+     **/
+    void populateViewControlMenu(QMenu* menu);
+
+    /**
+     * @brief The view in words: "Free", the path of the camera looked through, or the axis view's
+     * name such as "Top".
+     **/
+    QString getViewDescription() const;
     void populateClippingMenu(QMenu* menu);
 
     // Called with the context menu before it opens, to add entries the view does not own.

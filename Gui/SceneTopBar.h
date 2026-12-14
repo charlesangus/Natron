@@ -93,11 +93,11 @@ private:
     };
 
     void refreshToolOptions();
-    // Shows on the View button whether the view is in perspective or orthographic.
+    // Shows on the view control the view the 3D view stands at, as its icon and its tooltip.
     void refreshView();
 
     QPointer<SceneViewport> _viewport;
-    QToolButton* _menus[4];
+    QToolButton* _menus[3];
     Label* _maxSamplesLabel;
     SpinBox* _maxSamples;
     Button* _refinementPaused;

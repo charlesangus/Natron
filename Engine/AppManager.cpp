@@ -174,6 +174,7 @@
 #include "Engine/Nodes/NativeRegistry.h"
 #include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
 #include "Engine/Nodes/Network/Kernel/KernelNodeLibrary.h"
+#include "Engine/Nodes/Network/Kernel/KernelParameter.h"
 #include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
 #include "Engine/Nodes/NodeSpec.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
@@ -2350,6 +2351,7 @@ AppManager::loadBuiltinNodePlugins()
     registerKernelPortTypes();
     (void)registerBuiltinKernelPlugins();
     registerKernelContextPlugins(GeoKernelContext::instance());
+    registerKernelParameterPlugin();
     registerShaderOutputPlugin();
     registerShaderParameterPlugin();
 

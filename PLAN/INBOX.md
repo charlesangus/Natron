@@ -130,3 +130,7 @@ RenderIsolation failed once and passed on ctest retry in M548 - Pyro Quick Setup
 
 ### 2026-12-14T19:40 — change-request — refs: M835
 USDRenderMoonRayDeepTest failed both attempts in M548 - Pyro Quick Setups And Checkpoints gate g6 (release, shard 1, run 49331553520, branch milestone/m548-pyro-quick-setups-and-checkpoints at de8002ed05; the branch touches no MoonRay code). Same test filed earlier from M859 - MaterialX Translation Cost (debug, both attempts) and M548 g2 (passed on retry); it is now failing outright in release too. Add to M835 - Gate Flakes And Weak Checks.
+
+### 2026-12-14T17:40:00Z — info
+- refs: none
+- Flake, now frequent (likely for M835 - Gate Flakes And Weak Checks): `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` failed both attempts again in M776 - Asset Cache Resilience's re-gate (run 49335287459, 7721deb93f, remote fast shard 2). The result is the same worstDeep 0.0807453 as in run 49323580741, against a bound of about 0.0231. M548 - Pyro Quick Setups And Checkpoints' run 49331553520 failed it as well. Gate runs A and B on the same M776 base passed it, so it varies by runner rather than by branch. `USDRenderViewerRefineTest` also failed once in this run and passed on retry.

@@ -120,3 +120,6 @@ USDRenderMoonRayDeepTest failed once and passed on ctest retry in M548 - Pyro Qu
 ### 2026-12-14T19:30:00Z — info
 - refs: none
 - Flake: `RenderIsolation` failed once and passed on ctest retry in M776 - Asset Cache Resilience gate run B (remote fast, shard 2, run 49316535667, milestone/m776-asset-cache-resilience at f8ca556563). The change under test only touches asset caching, so it is unrelated.
+
+### 2026-12-14T17:10 — change-request — refs: M835
+RenderIsolation failed once and passed on ctest retry in M548 - Pyro Quick Setups And Checkpoints gate g5 (release, shard 2, branch milestone/m548-pyro-quick-setups-and-checkpoints at 77cf52baa0). Add to M835 - Gate Flakes And Weak Checks.

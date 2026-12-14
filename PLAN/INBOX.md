@@ -81,3 +81,7 @@
 - refs: F45
 - Must fix before F45 - Photo Library merges (user, 2026-12-14: UAT round 2 now, fix in parallel). `Tests/gui/photo_library_culling.py` hangs in `app.resetProject()` after New Take → Version Up: seen in M863's gate 48411170647 and the F45 ship gate 49199029942 (b575faf00a); re-runs passed (48426876788, 49221598866). The main thread is hard-blocked in C++ with no event loop (the script's 60 s Qt-timer reset timeout never fires; only the 240 s faulthandler watchdog does), no modal or popup, `.ntpz.lock` left behind, so the block is before `Project::doResetEnd`. Unproven hypothesis (opus read): `GuiAppInstance::aboutToDestroyProjectNodes` → `PhotoLibraryPanel::closeLoupe` → `PhotoLoupe::release` (`Gui/PhotoLoupe.cpp` ~502-515, ~714) restarts a viewer render, which races `Project::closeProject_blocking` → `quitAnyProcessing_blocking` → `waitForEngineToQuit_enforce_blocking` (`Engine/Node.cpp` ~4013). Since ab2acadc13 the script dumps `gdb thread apply all bt` to `native-stacks.txt` on a hang (GUI job has SYS_PTRACE); the gate AppImage is stripped, so disassemble Natron.bin frames or use --debug-symbols. Next: re-run the culling script until it hangs, read the stacks, fix.
 
+
+### 2026-12-14T09:10:00Z — change-request
+- refs: M835
+- Flakes in M547 - Pyro Look And Post-Process's gate 49221137005 (release, both passed on ctest's retry): `NatronUtilityRasterPart4` timed out at 300 s once; `WarpChainAbortLatencyTest.RotoReturnsPromptlyAfterAnAbort` failed once (the known Roto abort flake, also in M862's gate 48478350326). M547 touches neither.

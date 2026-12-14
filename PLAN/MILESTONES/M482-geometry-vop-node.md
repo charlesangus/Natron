@@ -131,7 +131,7 @@ Code facts found at elaboration (main 72675b236c):
   - files: Engine/Nodes/Network/NetworkNode.cpp, Engine/Nodes/Network/Kernel/KernelStructureNodes.cpp, Engine/Nodes/Network/Kernel/KernelGroup.cpp, Tests/Network/KernelGroup_Test.cpp
   - approach: An old→new rename map applied in `setExtraAttributes`/`applyPorts`/`pruneInputOutputs`: rewrite downstream `inputOutputs` entries that name the renamed output; a renamed input keeps its upstream. Covers Code ports, block carried values and Group Port Names; undoable with the edit.
   - verify: gtest: renaming a Code output, a block value and a Group Output keeps downstream wiring through undo/redo and save/load.
-- [ ] M482.P4.T7 — Port rows for the Group in the node graph
+- [x] M482.P4.T7 — Port rows for the Group in the node graph
   - size: M
   - files: Gui/NodeGraph.cpp, Gui/PortListLayout.{h,cpp}, Gui/PortNodeGui.cpp, Gui/Edge.cpp, Tests/gui/kernel_group_ports.py (new)
   - approach: `PortListLayout` holds `NetworkPorts*`; layout-only calls fall back safely for a Group. The Group keeps dive-in; rows redraw on `outputsChanged`.

@@ -34,6 +34,12 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
   - verify: `PyroBake_Test`: a solver with Look on exports the baked `emission` grid; the bridged USD carries a material binding on the volume prim.
   - size: M
 
+- [ ] M547.P1.T3 — Bind volume materials through `usdmaterialpath`
+  - files: `Engine/Nodes/Geometry/GeoUsdConvert.cpp` (`planMaterials` volume guard ~3514, the non-mesh branch ~3659, hash ~4668, input-binding comparison ~3636-3658), `Engine/Nodes/Pyro/PyroBakeVolume.{h,cpp}`, `Engine/Nodes/Pyro/PyroSolver.cpp`, `Engine/Nodes/Geometry/docs/GeoToUSD.md`, a GeoUsdConvert test suite and `Tests/Native/PyroBake_Test.cpp`
+  - approach: let `planMaterials` bind volume prims from the VDB primitives' `usdmaterialpath` (`kGeoUsdMaterialPathAttr`) exactly as it does points and curves (first material wins, warn on several); `authorMaterials` is already kind-agnostic. Assign Material becomes a toggle plus a Material Path string knob (label = readable script name) shared by both pyro nodes; while on, every output VDB primitive gets the path. Empty path → warning, grids output unbound; a path that is not a Material in GeoToUSD's input scene → GeoToUSD's existing `resolveTarget` warnings. The pyro node does not create the material.
+  - verify: gtests — a volume with `usdmaterialpath` gets `material:binding` and `MaterialBindingAPI`; two materials on one volume bind the first and warn; USD→geo→USD keeps a volume's binding; pyro with Assign Material on stamps every VDB primitive; empty path warns.
+  - size: M
+
 ## Phase 547.2: Post-process
 
 - [ ] M547.P2.T1 — `PyroPostProcess` and Output Post-Process
@@ -57,3 +63,4 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 - 2026-11-22 — **Convert To VDB dropped (/cat-plan):** native volumes are always VDB, so the toggle has nothing to switch.
 - 2026-12-14 — **P1.T1 landed with three items moved to P1.T2 (PM):** Max Vis Resolution (needs a viewer-vs-final-render signal in geometry renders), Assign Material's binding and its no-material warning, and handing Shadow Color/Density/Ambient Shadow Scale to the material. The blur is a hand-written dilate plus 3-axis box passes. Labels drop "(K)" to stay the readable script name; tooltips say kelvin.
 - 2026-12-14 — **P1.T2 partial (PM):** the Look tab bakes after the sim cache, keyed by a `solveHash` without the look knobs, so look edits re-bake without re-solving; an Enable Look knob (default off) keeps the default output density-only. PyroBakeVolume renamed `densityRange`/`computeDensityRange`/`blur` to `smokeDensityRange`/`computeSmokeDensityRange`/`scatterBlur` to share script names with the solver. Assign Material only warns: native→USD conversion binds materials on meshes, curves and points, never volumes (follow-up task P1.T3). Max Vis Resolution is inert: no viewer-vs-final signal exists in geometry renders.
+- 2026-12-14 — **Material binding route (PM, from an opus consultant):** volumes bind like meshes/points/curves, through the `usdmaterialpath` primitive attribute that GeoToUSD turns into `material:binding` (P1.T3); the material is a `USDVolumeMaterial` the user points Material Path at. Shadow Color/Density/Ambient Shadow Scale need new `USDVolumeMaterial` controls per renderer plus a Create Material action: filed as a follow-up; until then those knobs are inert and their tooltips say so.

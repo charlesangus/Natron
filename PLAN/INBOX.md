@@ -63,3 +63,7 @@
 ### 2026-12-13T23:10:00Z — change-request
 - refs: M845
 - Test failure (flake): `USDTexturePaintSyncTest.PenUpLandsIdleBeforeItsPagesSync` failed in remote run 49202647171 (fast, lavapipe, on milestone/m845-gpu-clone-and-smear-brushes 4f5e7d955c): `Tests/Scene/USDTexturePaint_Test.cpp:7941` expected millisSince(penUp) < 3000, actual 3410 ("the pen-up lands without waiting for its pages"). Wall-clock bound on a shared CI runner; the change under test (delivery counters) does not touch that path. Owner M845 - GPU Clone And Smear Brushes; consider a non-timing assertion.
+
+### 2026-12-14T04:10:00Z — change-request
+- refs: none
+- New milestone for F35 - Pyro / E22 - Simulation And Solvers, from M547 - Pyro Look And Post-Process: "Pyro Volume Material Shadows And Create Material". (1) Add Shadow Color, Shadow Density and Ambient Shadow Scale controls to `USDVolumeMaterial` (`Engine/Nodes/Scene/USDVolumeMaterial.cpp`) with a mapping per renderer: Cycles (a light-path "is shadow ray" mix on density and colour), Storm (`natronVolume.glslfx`), MoonRay (check whether BaseVolume has a shadow-only input; unverified). (2) A Create Material button on PyroBakeVolume and PyroSolver's Look tab that creates a `USDVolumeMaterial`, fills Material Path (added in M547.P1.T3) and links the pyro shadow knobs to the material's by expression. Until this lands, the pyro shadow knobs are inert. Verify with Cycles/Storm renders of a shadowed smoke column.

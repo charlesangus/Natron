@@ -6,7 +6,9 @@ Variables header, a divider and the Project Variables header, in that order: wit
 add declares a reverse-flow variable, a Button aimed at that group lands in Project Variables, an add
 next to a Project Variables knob joins that group, and a drop at the bottom of the page lands in
 Project Variables. Renaming a path variable through the editor's name field rewrites a Write's file,
-and one Ctrl+Z restores the variable's name and the Write's file together.
+and one Ctrl+Z restores the variable's name and the Write's file together. An Int and a Choice made
+in the editor, in either group, expand inside a Write's path ([shot]/[choiceName].exr): the render
+writes the file the values name, the Choice as its selected item.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
     docker exec natron-dev bash -c 'cd /home/bosley/git/Natron && \\
@@ -22,8 +24,9 @@ import guitest as gt
 from guitest import check
 import knob_edit_common as cm
 
-from PySide6.QtCore import QMetaObject, QPoint
-from PySide6.QtWidgets import QAbstractButton, QApplication, QFrame, QLineEdit, QTabWidget
+from PySide6.QtCore import QEvent, QMetaObject, QPoint, Qt
+from PySide6.QtGui import QFocusEvent
+from PySide6.QtWidgets import QAbstractButton, QApplication, QFrame, QLineEdit, QPlainTextEdit, QTabWidget
 import shiboken6
 
 PROJ = "project"
@@ -157,6 +160,51 @@ def has_tab(text):
 def expression_of(p):
     e = p.getExpression(0)
     return e[0] if isinstance(e, (tuple, list)) else (e or "")
+
+
+def name_new_knob(made, name, items=None):
+    """Gives the knob the editor just made, which must be selected, the script name name and, for a
+    Choice, the menu items items, through the property form as a user types them."""
+    gt.require(cm.select(PROJ, made), "%s is selected" % made)
+    ok = yield ("until", lambda: cm.visible_child(PROJ, QLineEdit, "KnobEditPropertiesName") is not None, 3.0)
+    gt.require(ok, "the property form of %s is shown" % made)
+    gt.require(cm.commit_line(PROJ, "KnobEditPropertiesName", name), "typed %s into the script name" % name)
+    ok = yield ("until", lambda: project_param(PROJ, name) is not None, 5.0)
+    gt.require(ok, "%s is now %s" % (made, name))
+    if items is None:
+        return
+    yield ("sleep", 300)
+    ok = yield ("until", lambda: cm.visible_child(PROJ, QPlainTextEdit, "KnobEditPropertiesMenuItems") is not None, 3.0)
+    gt.require(ok, "the property form of %s shows its menu items" % name)
+    edit = cm.visible_child(PROJ, QPlainTextEdit, "KnobEditPropertiesMenuItems")
+    edit.setPlainText("\n".join(items))
+    QApplication.sendEvent(edit, QFocusEvent(QEvent.FocusOut, Qt.OtherFocusReason))
+    QApplication.processEvents()
+    ok = yield ("until", lambda: list(project_param(PROJ, name).getOptions()) == list(items), 5.0)
+    gt.require(ok, "%s offers %r (%r)" % (name, items, list(project_param(PROJ, name).getOptions())))
+
+
+def render_write(write, path):
+    """Renders frame 1 of write and waits for path, the file the expanded path names."""
+    if os.path.exists(path):
+        os.remove(path)
+    write.getParam("frameRange").setValue(2)
+    write.getParam("firstFrame").setValue(1)
+    write.getParam("lastFrame").setValue(1)
+    cm.natron_app().render(write, 1, 1)
+    state = {"size": -1}
+
+    def stable():
+        if not os.path.exists(path):
+            return False
+        size = os.path.getsize(path)
+        same = size > 0 and size == state["size"]
+        state["size"] = size
+        return same
+
+    ok = yield ("until", stable, 60.0)
+    check(ok, "the render wrote %s (file %r, message %r)" % (
+        path, write.getParam("filename").getValue(), write.getPersistentMessage()))
 
 
 def steps():
@@ -383,6 +431,57 @@ def steps():
     check(project_param(PROJ, "footage") is None, "footage is gone after the one undo")
     ok = yield ("until", lambda: filename.getValue() == "[shots]/plate.####.exr", 5.0)
     check(ok, "the same undo restored the Write's file (%r)" % filename.getValue())
+
+    gt.section("[name] inside a Write path, either group")
+    out_dir = os.path.join(os.environ.get("NATRON_GUI_TEST_OUT", "/tmp"), "m247_expand")
+    gt.require(show_tab(VARIABLES_TAB), "the Variables tab is shown")
+    yield ("sleep", 300)
+    gt.require(cm.select(PROJ, "shots"), "shots is selected")
+    cm.add(PROJ, "Int")
+    ok = yield ("until", lambda: project_param(PROJ, "int1") is not None, 5.0)
+    gt.require(ok, "an Int was added next to shots")
+    yield from name_new_knob("int1", "shot")
+    cm.add(PROJ, "Choice")
+    ok = yield ("until", lambda: project_param(PROJ, "choice1") is not None, 5.0)
+    gt.require(ok, "a Choice was added next to shot")
+    yield from name_new_knob("choice1", "choiceName", ["alpha", "beta"])
+    check(parent_of("shot") == VARIABLES_GROUP and parent_of("choiceName") == VARIABLES_GROUP,
+          "shot and choiceName are Reverse-Flow Variables (%r, %r)" % (parent_of("shot"), parent_of("choiceName")))
+
+    for kind in ("Int", "Choice"):
+        ov = cm.overlay(PROJ)
+        gt.require(ov is not None, "the Variables page has an edit overlay")
+        accepted = cm.send_drop(ov, QPoint(ov.width() // 2, ov.height() - 4),
+                                cm.mime_of(cm.EDITOR_MIME, cm.editor_payload(PROJ, "new", kind)))
+        check(accepted, "a %s dropped at the bottom of the Variables page is accepted" % kind)
+        made = kind.lower() + "1"
+        ok = yield ("until", lambda: project_param(PROJ, made) is not None, 5.0)
+        gt.require(ok, "the drop added %s" % made)
+        yield ("sleep", 300)
+        if kind == "Int":
+            yield from name_new_knob(made, "shotB")
+        else:
+            yield from name_new_knob(made, "choiceB", ["gamma", "delta"])
+    check(parent_of("shotB") == PROJECT_VARIABLES_GROUP and parent_of("choiceB") == PROJECT_VARIABLES_GROUP,
+          "shotB and choiceB are Project Variables (%r, %r)" % (parent_of("shotB"), parent_of("choiceB")))
+
+    project_param(PROJ, "shot").set(12)
+    project_param(PROJ, "choiceName").set(1)
+    project_param(PROJ, "shotB").set(3)
+    project_param(PROJ, "choiceB").set(1)
+    app = cm.natron_app()
+    constant = app.createNode("Constant")
+    gt.require(constant is not None, "create Constant", gt.plugin_problem("Constant"))
+    for spelled, expected in (("[shot]/[choiceName].exr", "12/beta.exr"),
+                              ("[shotB]/[choiceB].exr", "3/delta.exr")):
+        out = app.createNode("Write")
+        gt.require(out is not None, "create Write", gt.plugin_problem("Write"))
+        out.connectInput(0, constant)
+        out.getParam("filename").set(os.path.join(out_dir, spelled))
+        check(out.getParam("filename").getValue() == os.path.join(out_dir, spelled),
+              "the Write's file is kept as typed (%r)" % out.getParam("filename").getValue())
+        yield from render_write(out, os.path.join(out_dir, expected))
+    gt.shot("m247_project_variables_in_write_path.png")
 
     gt.require(cm.set_editing(PROJ, False), "the pencil is available")
     ok = yield ("until", lambda: not cm.is_editing(PROJ), 5.0)

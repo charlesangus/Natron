@@ -547,15 +547,14 @@ public:
     bool renamePathVariable(const std::string& oldName, const std::string& newName, const std::string& label);
 
     /**
-     * @brief Spells value through newName when it starts with the project path [oldName], the
-     * only place a project path is expanded in a file path. Returns whether value is different.
+     * @brief Spells value through newName wherever it spells the project path [oldName]. Returns
+     * whether value is different.
      **/
     static bool renamePathVariableInValue(const std::string& oldName, const std::string& newName, std::string* value);
 
     /**
-     * @brief The project paths the expansion of value goes through: the one value starts with,
-     * the one that path's value starts with, and so on, plus [Project] when the expansion is a
-     * relative path.
+     * @brief The project paths the expansion of value goes through: those value spells, those
+     * their values spell, and so on, plus [Project] when the expansion is a relative path.
      **/
     std::set<std::string> getPathVariablesUsedBy(const std::string& value) const;
 
@@ -568,7 +567,7 @@ public:
 
     /**
      * @brief The file-path parameters of the project's nodes and the string variables of the
-     * project whose value starts with [name], as the value is typed.
+     * project whose value spells [name] anywhere, as the value is typed.
      **/
     KnobsVec getKnobsSpellingPathVariable(const std::string& name) const;
 
@@ -603,9 +602,14 @@ public:
     void fixRelativePathVariables(const std::string& projectPathName, const std::string& newProjectPath);
 
     /**
-     * @brief Expands the environment variables in the given string that are found in env
+     * @brief Replaces every [name] in str, wherever it sits, by the value env gives name, then
+     * again in what that produced, up to NATRON_PROJECT_ENV_VAR_MAX_RECURSION times.
      **/
     static void expandVariable(const std::map<std::string, std::string>& env, std::string& str);
+
+    /**
+     * @brief Replaces every [varName] in str by varValue, and returns whether there was one.
+     **/
     static bool expandVariable(const std::string& varName, const std::string& varValue, std::string& str);
 
     /**

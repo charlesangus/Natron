@@ -4320,10 +4320,10 @@ Project::addPathVariable(const std::string& name,
 
 namespace {
 bool
-startsWithPathVariable(const std::string& value,
-                       const std::string& name)
+spellsPathVariable(const std::string& value,
+                   const std::string& name)
 {
-    return !name.empty() && (value.size() >= (name.size() + 2)) && (value[0] == '[') && (value.compare(1, name.size(), name) == 0) && (value[name.size() + 1] == ']');
+    return !name.empty() && (value.find('[' + name + ']') != std::string::npos);
 }
 
 bool
@@ -4399,10 +4399,14 @@ Project::renamePathVariableInValue(const std::string& oldName,
                                    const std::string& newName,
                                    std::string* value)
 {
-    if (!value || (oldName == newName) || !startsWithPathVariable(*value, oldName)) {
+    if (!value || (oldName == newName) || !spellsPathVariable(*value, oldName)) {
         return false;
     }
-    value->replace(1, oldName.size(), newName);
+    const std::string from = '[' + oldName + ']';
+    const std::string to = '[' + newName + ']';
+    for (std::size_t pos = value->find(from); pos != std::string::npos; pos = value->find(from, pos + to.size())) {
+        value->replace(pos, from.size(), to);
+    }
 
     return true;
 }
@@ -4415,15 +4419,16 @@ pathVariablesUsedBy(const std::map<std::string, std::string>& env,
     std::set<std::string> used;
     std::string str = value;
     for (int i = 0; i < NATRON_PROJECT_ENV_VAR_MAX_RECURSION; ++i) {
-        std::map<std::string, std::string>::const_iterator it = env.begin();
-        while ((it != env.end()) && !startsWithPathVariable(str, it->first)) {
-            ++it;
+        bool expanded = false;
+        for (std::map<std::string, std::string>::const_iterator it = env.begin(); it != env.end(); ++it) {
+            if (Project::expandVariable(it->first, it->second, str)) {
+                used.insert(it->first);
+                expanded = true;
+            }
         }
-        if (it == env.end()) {
+        if (!expanded) {
             break;
         }
-        used.insert(it->first);
-        Project::expandVariable(it->first, it->second, str);
     }
     if (!str.empty() && Project::isRelative(str)) {
         used.insert(NATRON_PROJECT_ENV_VAR_NAME);
@@ -4520,7 +4525,7 @@ Project::getKnobsSpellingPathVariable(const std::string& name) const
         }
         const KnobsVec& knobs = effect->getKnobs();
         for (KnobsVec::const_iterator k = knobs.begin(); k != knobs.end(); ++k) {
-            if (isFilePathKnob(*k) && startsWithPathVariable(pathKnobValue(*k), name)) {
+            if (isFilePathKnob(*k) && spellsPathVariable(pathKnobValue(*k), name)) {
                 ret.push_back(*k);
             }
         }
@@ -4531,7 +4536,7 @@ Project::getKnobsSpellingPathVariable(const std::string& name) const
         }
         const KnobsVec variables = group->getChildren();
         for (KnobsVec::const_iterator k = variables.begin(); k != variables.end(); ++k) {
-            if (isPathValuedKnob(**k) && startsWithPathVariable(pathKnobValue(*k), name)) {
+            if (isPathValuedKnob(**k) && spellsPathVariable(pathKnobValue(*k), name)) {
                 ret.push_back(*k);
             }
         }
@@ -4650,12 +4655,14 @@ void
 Project::expandVariable(const std::map<std::string, std::string>& env,
                         std::string& str)
 {
-    ///Loop while we can still expand variables, up to NATRON_PROJECT_ENV_VAR_MAX_RECURSION recursions
+    // A value may itself spell variables; the bound stops one that spells itself.
     for (int i = 0; i < NATRON_PROJECT_ENV_VAR_MAX_RECURSION; ++i) {
+        bool expanded = false;
         for (std::map<std::string, std::string>::const_iterator it = env.begin(); it != env.end(); ++it) {
-            if ( expandVariable(it->first, it->second, str) ) {
-                break;
-            }
+            expanded = expandVariable(it->first, it->second, str) || expanded;
+        }
+        if (!expanded) {
+            return;
         }
     }
 }
@@ -4665,18 +4672,19 @@ Project::expandVariable(const std::string& varName,
                         const std::string& varValue,
                         std::string& str)
 {
-    if ((str.size() >= (varName.size() + 2)) && /// can contain the environment variable name
-        (str[0] == '[') && /// env var name is bracketed
-        (str.substr(1, varName.size()) == varName) && /// starts with the environment variable name
-        (str[varName.size() + 1] == ']')) { /// env var name is bracketed
-        str.erase(str.begin() + varName.size() + 1);
-        str.erase( str.begin() );
-        str.replace(0, varName.size(), varValue);
-
-        return true;
+    if (varName.empty()) {
+        return false;
+    }
+    const std::string spelled = '[' + varName + ']';
+    bool expanded = false;
+    // The search resumes after the inserted value, so a value spelling its own name is not
+    // expanded again within this call.
+    for (std::size_t pos = str.find(spelled); pos != std::string::npos; pos = str.find(spelled, pos + varValue.size())) {
+        str.replace(pos, spelled.size(), varValue);
+        expanded = true;
     }
 
-    return false;
+    return expanded;
 }
 
 void

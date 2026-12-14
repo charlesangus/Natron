@@ -20,6 +20,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -35,6 +36,8 @@
 #include <QFile>
 #include <QString>
 #include <QTemporaryDir>
+
+#include <ofxImageEffect.h>
 
 #include "BaseTest.h"
 
@@ -2487,6 +2490,105 @@ TEST_F(UserKnobEdit, RenamingAnIntVariableRewritesThePathsSpellingIt)
     EXPECT_EQ(std::string("take"), take->getName());
     EXPECT_EQ(std::string("[take]/s01"), shot->getValue());
 }
+
+class UserKnobEditVariablesGroup
+    : public UserKnobEdit,
+      public ::testing::WithParamInterface<std::string> {
+protected:
+    NodePtr createWrite(const std::string& pattern)
+    {
+        CreateNodeArgs args(PLUGINID_NATRON_WRITE, getApp()->getProject());
+        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        NodePtr node = getApp()->createNode(args);
+        KnobOutputFile* file = node ? outputFile(node) : nullptr;
+        if (file) {
+            file->setValue(pattern, ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
+        }
+        recorder->commands.clear();
+
+        return node;
+    }
+
+    static KnobOutputFile* outputFile(const NodePtr& node)
+    {
+        return dynamic_cast<KnobOutputFile*>(node->getKnobByName(kOfxImageEffectFileParamName).get());
+    }
+
+    static std::string renderedPath(const NodePtr& node)
+    {
+        return outputFile(node)->generateFileNameAtTime(1, ViewIdx(0)).toStdString();
+    }
+};
+
+// The user's steps: an Int and a Choice made in the Variables tab's editor, then a Write whose
+// path spells both inside the path, not at its start. The render path expands both, the Choice as
+// its option's label, and follows later edits; a Float and a Bool stay as typed.
+TEST_P(UserKnobEditVariablesGroup, IntAndChoiceVariablesExpandInsideAWritePath)
+{
+    ProjectPtr project = getApp()->getProject();
+    ASSERT_NE(project, nullptr);
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string root = dir.path().toStdString();
+    const std::string groupName = GetParam();
+    std::string error;
+
+    UserKnobSpec shotSpec = makeSpec(KnobInt::typeNameStatic(), "shot", 1, groupName);
+    shotSpec.defaults = { Serialization::KnobValueSerialization(std::in_place_type<int>, 0) };
+    KnobIntPtr shot = std::dynamic_pointer_cast<KnobInt>(createUserKnob(project.get(), shotSpec, &error));
+    ASSERT_NE(shot, nullptr) << error;
+    UserKnobSpec choiceSpec = makeSpec(KnobChoice::typeNameStatic(), "choiceName", 1, groupName);
+    Serialization::KnobChoiceExtraSerialization entries;
+    entries.entries = { "alpha", "beta" };
+    choiceSpec.extra = entries;
+    choiceSpec.defaults = { Serialization::KnobValueSerialization(std::in_place_type<std::string>, "alpha") };
+    KnobChoicePtr choice = std::dynamic_pointer_cast<KnobChoice>(createUserKnob(project.get(), choiceSpec, &error));
+    ASSERT_NE(choice, nullptr) << error;
+    UserKnobSpec gainSpec = makeSpec(KnobDouble::typeNameStatic(), "gain", 1, groupName);
+    ASSERT_NE(createUserKnob(project.get(), gainSpec, &error), nullptr) << error;
+    UserKnobSpec flagSpec = makeSpec(KnobBool::typeNameStatic(), "flag", 1, groupName);
+    ASSERT_NE(createUserKnob(project.get(), flagSpec, &error), nullptr) << error;
+    ASSERT_NE(shot->getParentKnob(), nullptr);
+    EXPECT_EQ(groupName, shot->getParentKnob()->getName());
+    EXPECT_EQ(groupName, choice->getParentKnob()->getName());
+    EXPECT_TRUE(project->isPathVariable(shot.get()));
+    EXPECT_TRUE(project->isPathVariable(choice.get()));
+
+    shot->setValue(12, ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
+    choice->setValue(1, ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
+
+    NodePtr write = createWrite(root + "/[shot]/[choiceName].exr");
+    ASSERT_NE(write, nullptr);
+    ASSERT_NE(outputFile(write), nullptr);
+    EXPECT_EQ(root + "/12/beta.exr", renderedPath(write));
+
+    std::map<std::string, std::string> env;
+    project->getEnvironmentVariables(env);
+    std::string expanded = root + "/[shot]/[choiceName].exr";
+    Project::expandVariable(env, expanded);
+    EXPECT_EQ(root + "/12/beta.exr", expanded);
+
+    const KnobsVec users = project->getFilePathKnobsUsingPathVariable("choiceName");
+    EXPECT_NE(users.end(), std::find(users.begin(), users.end(), write->getKnobByName(kOfxImageEffectFileParamName)));
+
+    shot->setValue(7, ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
+    choice->setValue(0, ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
+    EXPECT_EQ(root + "/7/alpha.exr", renderedPath(write));
+
+    NodePtr literal = createWrite(root + "/[gain]/[flag].exr");
+    ASSERT_NE(literal, nullptr);
+    EXPECT_EQ(root + "/[gain]/[flag].exr", renderedPath(literal));
+
+    UserKnobSpec renamed = specFromKnob(shot);
+    renamed.name = "shotNumber";
+    ASSERT_TRUE(applySpec(project.get(), shot, renamed, &error)) << error;
+    EXPECT_EQ(root + "/[shotNumber]/[choiceName].exr", outputFile(write)->getValue());
+    EXPECT_EQ(root + "/7/alpha.exr", renderedPath(write));
+}
+
+INSTANTIATE_TEST_CASE_P(BothGroups,
+                        UserKnobEditVariablesGroup,
+                        ::testing::Values(std::string(kProjectParamRFVVariables), std::string(kProjectParamProjectVariables)));
 
 TEST_F(UserKnobEdit, AStringVariableIsAddedDeletedAndRenamedUndoably)
 {

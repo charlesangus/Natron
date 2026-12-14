@@ -329,6 +329,10 @@ public:
         uint64_t basePagesFromResident = 0;
         // Deferred layDabs() batches, each submitted ahead of a later call's work.
         uint64_t deferredLays = 0;
+        // Clone and blur lays recorded in their probe's submit from the source pages already held,
+        // and those of them whose probe marked a page they lacked, laid again once it was uploaded.
+        uint64_t probedLays = 0;
+        uint64_t probedLayMisses = 0;
     };
 
     /**
@@ -355,6 +359,9 @@ public:
     // Caps every painter's atlases at `bytes` in all, in place of the device's budget; 0 lifts the cap.
     // For tests that need the budget passed on a device with room to spare.
     static void setBudgetForTests(uint64_t bytes);
+    // With twoPass, a clone or blur always lays in a submit after its probe's, as when its probe marks
+    // a source page not yet on the device; for tests that compare the two.
+    static void setTwoPassProbesForTests(bool twoPass);
 
     // The meshes painted on, and those that only hide them from the camera. Drops the surface map.
     GpuStatus setMeshes(std::span<const Mesh> targets, std::span<const Mesh> occluders);

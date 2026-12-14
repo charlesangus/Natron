@@ -104,9 +104,9 @@ namespace {
         int32_t side;
         float transform[3][4];
         uint32_t nodeCount;
+        uint32_t sourceTable;
+        uint32_t sourceMiss;
         uint32_t pad0;
-        uint32_t pad1;
-        uint32_t pad2;
     };
     static_assert(sizeof(DabPush) == 112);
 
@@ -148,8 +148,8 @@ namespace {
         int32_t side;
         float sigmaScale;
         uint32_t nodeCount;
-        uint32_t pad0;
-        uint32_t pad1;
+        uint32_t sourceTable;
+        uint32_t sourceMiss;
     };
     static_assert(sizeof(BlurPush) == 32);
 
@@ -458,6 +458,7 @@ namespace {
     constexpr VkDeviceSize kBaseSlotBytes = 4 * kTexelWordBytes;
 
     std::atomic<uint64_t> gBudgetForTests { 0 };
+    std::atomic<bool> gTwoPassProbesForTests { false };
 
     // Process-wide, so that a consumer keying its imports by buffer address and generation never takes
     // another painter's buffer, made at a freed one's address, for the one it imported.
@@ -617,6 +618,12 @@ void
 GpuTexelPaint::setBudgetForTests(uint64_t bytes)
 {
     gBudgetForTests.store(bytes, std::memory_order_relaxed);
+}
+
+void
+GpuTexelPaint::setTwoPassProbesForTests(bool twoPass)
+{
+    gTwoPassProbesForTests.store(twoPass, std::memory_order_relaxed);
 }
 
 uint64_t
@@ -2535,7 +2542,12 @@ GpuTexelPaint::layDabs(const Brush& brush,
     }
     // The probing modes' table of the pages they read: per page of the tiles the targets reach.
     const std::size_t sourceEntries = probing ? std::size_t(compactTileCount_) * std::size_t(side) * std::size_t(side) : 0;
-    const VkDeviceSize sourceBytes = VkDeviceSize(std::max<std::size_t>(sourceEntries, 1)) * sizeof(uint32_t);
+    const VkDeviceSize markBytes = VkDeviceSize(std::max<std::size_t>(sourceEntries, 1)) * sizeof(uint32_t);
+    // A clone or blur also holds a miss word and a table of the slots the source pages already have,
+    // so that its probe and its lay go in one submit; paint_smear reads its table from the buffer's
+    // start, so a smear keeps two.
+    const bool layWithProbe = probing && !smearing;
+    const VkDeviceSize sourceBytes = layWithProbe ? VkDeviceSize(2 * sourceEntries + 1) * sizeof(uint32_t) : markBytes;
     const VkDeviceSize scratchBytes = VkDeviceSize(smearWidest) * kSmearScratchPageBytes;
     if (s.ok() && smearing) {
         s = withinBudget(scratchBytes <= smearScratch_.size() ? 0 : scratchBytes);
@@ -2565,9 +2577,36 @@ GpuTexelPaint::layDabs(const Brush& brush,
     upload.copy(bytesOf(binValues), dabBins_);
     upload.copy(bytesOf(gutterEntries), gutterEntries_);
     upload.copy(bytesOf(storeEntries), storeEntries_);
-    // The probing path plans its read after the probe, with the source pages' slots taken.
+    // The source pages already held, as the table the probe's second pass would build were they all
+    // it marked. A lay from it takes no slot, so its read is planned here as it would be after the
+    // probe; any other probing lay plans its read once the source pages' slots are taken.
+    std::vector<uint32_t> heldTable;
+    bool tableHeld = false;
+    if (s.ok() && layWithProbe && !candidates.empty() && !gTwoPassProbesForTests.load(std::memory_order_relaxed)) {
+        heldTable.assign(sourceEntries, 0u);
+        const int plane = candidates.front().plane;
+        std::map<int, std::size_t> compact;
+        for (std::size_t i = 0; i < compactTiles_.size(); ++i) {
+            compact[compactTiles_[i]] = i;
+        }
+        for (const std::pair<const PageKey, uint32_t>& held : paintSlots_) {
+            const PageKey& key = held.first;
+            const std::map<int, std::size_t>::const_iterator tile = compact.find(key.tile);
+            if ((key.plane != plane) || (tile == compact.end()) || (key.px < 0) || (key.py < 0) || (key.px >= side) || (key.py >= side)) {
+                continue;
+            }
+            if ((brush.mode == Mode::cloneBase) && !basePages_.count(key)) {
+                continue;
+            }
+            heldTable[tile->second * std::size_t(side) * std::size_t(side) + std::size_t(key.py) * std::size_t(side) + std::size_t(key.px)] = held.second + 1u;
+            tableHeld = true;
+        }
+        if (tableHeld) {
+            upload.copy(bytesOf(heldTable), sources_, VkDeviceSize(sourceEntries + 1) * sizeof(uint32_t));
+        }
+    }
     PendingRead read;
-    if (s.ok() && readBack && !probing) {
+    if (s.ok() && readBack && (!probing || tableHeld)) {
         s = planRead(readBack->keys, read);
     }
     std::vector<uint32_t> journalSlots;
@@ -2772,8 +2811,31 @@ GpuTexelPaint::layDabs(const Brush& brush,
     // before it laid, so one pass of each serves every dab in the call. The blur's dabs lay their
     // masks in the first pass, which its probe reads. The first pass is never deferred, as its marks
     // are read back before the second is planned; it takes the journal, which must precede any dab.
+    // A clone or blur whose source pages are already held lays in the first pass from heldTable; the
+    // probe sets the miss word where it marks a page the table lacks, which keeps that lay from laying
+    // anything, and the pass after the pages are planned lays it as though it were the only one.
+    const uint32_t tableAt = uint32_t(sourceEntries + 1);
+    DabPush tableProbePush = probePush;
+    DabPush tableDabPush = dabPush;
+    BlurPush tableBlurProbePush = blurProbePush;
+    BlurPush tableBlurPush = blurPush;
+    tableProbePush.sourceTable = tableDabPush.sourceTable = tableBlurProbePush.sourceTable = tableBlurPush.sourceTable = tableAt;
+    tableProbePush.sourceMiss = tableDabPush.sourceMiss = tableBlurProbePush.sourceMiss = tableBlurPush.sourceMiss = tableAt;
+    // The gutter rewrites every filled flag of its pages from the paint, and a fill is only read where
+    // flagged, so a run over a missed lay's unchanged pages before the one after the lay changes nothing.
+    const auto gutter = [this, gutterPush, gutterCount = uint32_t(targets.size())](GpuRecordContext& ctx) {
+        if (gutterCount == 0) {
+            return GpuStatus();
+        }
+        ctx.computeBarrier();
+
+        return ctx.dispatch(GpuKernelId::paint_gutter, { &gutterEntries_, &surfaceAtlas_, &out_, &laid_, &fill_, &filled_ }, gutterPush,
+                            { uint32_t(kPageTexels), gutterCount, 1u });
+    };
     bool mapsInFirstPass = false;
+    bool laidWithProbe = false;
     if (probing) {
+        const VkDeviceSize probedBytes = tableHeld ? VkDeviceSize(tableAt) * sizeof(uint32_t) : markBytes;
         s = run([&](GpuRecordContext& ctx) {
             GpuStatus r = recordUpload(ctx, upload, staging);
             if (r.ok() && !journalSlots.empty()) {
@@ -2786,18 +2848,28 @@ GpuTexelPaint::layDabs(const Brush& brush,
                 r = recordSurface(ctx, chunks);
             }
             if (r.ok()) {
-                r = ctx.fillBuffer(sources_, sourceBytes, 0u);
+                r = ctx.fillBuffer(sources_, probedBytes, 0u);
             }
             if (r.ok()) {
                 ctx.computeBarrier();
-                r = smearing ? smearProbe(ctx) : layDispatch(ctx, blurring ? dabPush : probePush);
+                r = smearing ? smearProbe(ctx) : layDispatch(ctx, blurring ? dabPush : (tableHeld ? tableProbePush : probePush));
             }
             if (r.ok() && blurring) {
                 ctx.computeBarrier();
-                r = blurDispatch(ctx, blurProbePush);
+                r = blurDispatch(ctx, tableHeld ? tableBlurProbePush : blurProbePush);
+            }
+            if (r.ok() && tableHeld) {
+                ctx.computeBarrier();
+                r = blurring ? blurDispatch(ctx, tableBlurPush) : layDispatch(ctx, tableDabPush);
+                if (r.ok()) {
+                    r = gutter(ctx);
+                }
+                if (r.ok() && readBack) {
+                    r = recordRead(ctx, read, 0);
+                }
             }
             if (r.ok()) {
-                r = ctx.copyBuffer(sources_, 0, sourcesStaging_, 0, sourceBytes);
+                r = ctx.copyBuffer(sources_, 0, sourcesStaging_, 0, probedBytes);
             }
             return r;
         });
@@ -2807,6 +2879,15 @@ GpuTexelPaint::layDabs(const Brush& brush,
         uploaded();
         mapsDrawn();
         mapsInFirstPass = true;
+        if (tableHeld) {
+            ++counters_.probedLays;
+            laidWithProbe = static_cast<const uint32_t*>(sourcesStaging_.mapped())[sourceEntries] == 0u;
+            if (!laidWithProbe) {
+                ++counters_.probedLayMisses;
+            }
+        }
+    }
+    if (probing && !laidWithProbe) {
         const int plane = candidates.front().plane;
         const std::vector<PageKey> sourceKeys = markedSources(plane);
         Upload second;
@@ -2840,53 +2921,52 @@ GpuTexelPaint::layDabs(const Brush& brush,
         upload = std::move(second);
     }
 
-    // Captures by value, as a deferred batch is recorded after this call returns.
-    std::function<GpuStatus(GpuRecordContext&)> lay = [this, upload = std::move(upload), from = &staging,
-                                                       journalled = mapsInFirstPass ? std::vector<uint32_t>() : journalSlots,
-                                                       drawDepth = drawDepth && !mapsInFirstPass, drawSurface = !mapsInFirstPass,
-                                                       chunks = std::move(chunks), smearing, blurring, smearLay, blurDispatch, layDispatch,
-                                                       dabPush, blurPush, gutterPush,
-                                                       gutterCount = uint32_t(targets.size())](GpuRecordContext& ctx) {
-        GpuStatus r = recordUpload(ctx, upload, *from);
-        // Before any dab, so that the journal holds the pages as they were.
-        if (r.ok() && !journalled.empty()) {
-            r = recordSlotCopies(ctx, journalled, journalStaging_);
-        }
-        if (r.ok() && drawDepth) {
-            r = recordDepthMap(ctx);
-        }
-        if (r.ok() && drawSurface) {
-            r = recordSurface(ctx, chunks);
-        }
-        if (r.ok()) {
-            ctx.computeBarrier();
-            r = smearing ? smearLay(ctx) : (blurring ? blurDispatch(ctx, blurPush) : layDispatch(ctx, dabPush));
-        }
-        if (r.ok() && (gutterCount > 0)) {
-            ctx.computeBarrier();
-            r = ctx.dispatch(GpuKernelId::paint_gutter, { &gutterEntries_, &surfaceAtlas_, &out_, &laid_, &fill_, &filled_ }, gutterPush,
-                             { uint32_t(kPageTexels), gutterCount, 1u });
-        }
-        return r;
-    };
-    if (defer) {
-        pendingLay_ = std::move(lay);
-        ++counters_.deferredLays;
-    } else {
-        s = run([&](GpuRecordContext& ctx) {
-            GpuStatus r = lay(ctx);
-            if (r.ok() && readBack) {
-                r = recordRead(ctx, read, 0);
+    if (!laidWithProbe) {
+        // Captures by value, as a deferred batch is recorded after this call returns.
+        std::function<GpuStatus(GpuRecordContext&)> lay = [this, upload = std::move(upload), from = &staging,
+                                                           journalled = mapsInFirstPass ? std::vector<uint32_t>() : journalSlots,
+                                                           drawDepth = drawDepth && !mapsInFirstPass, drawSurface = !mapsInFirstPass,
+                                                           chunks = std::move(chunks), smearing, blurring, smearLay, blurDispatch, layDispatch,
+                                                           dabPush, blurPush, gutter](GpuRecordContext& ctx) {
+            GpuStatus r = recordUpload(ctx, upload, *from);
+            // Before any dab, so that the journal holds the pages as they were.
+            if (r.ok() && !journalled.empty()) {
+                r = recordSlotCopies(ctx, journalled, journalStaging_);
+            }
+            if (r.ok() && drawDepth) {
+                r = recordDepthMap(ctx);
+            }
+            if (r.ok() && drawSurface) {
+                r = recordSurface(ctx, chunks);
+            }
+            if (r.ok()) {
+                ctx.computeBarrier();
+                r = smearing ? smearLay(ctx) : (blurring ? blurDispatch(ctx, blurPush) : layDispatch(ctx, dabPush));
+            }
+            if (r.ok()) {
+                r = gutter(ctx);
             }
             return r;
-        });
-    }
-    if (!s.ok()) {
-        return failedRun(s);
-    }
-    uploaded();
-    if (!mapsInFirstPass) {
-        mapsDrawn();
+        };
+        if (defer) {
+            pendingLay_ = std::move(lay);
+            ++counters_.deferredLays;
+        } else {
+            s = run([&](GpuRecordContext& ctx) {
+                GpuStatus r = lay(ctx);
+                if (r.ok() && readBack) {
+                    r = recordRead(ctx, read, 0);
+                }
+                return r;
+            });
+        }
+        if (!s.ok()) {
+            return failedRun(s);
+        }
+        uploaded();
+        if (!mapsInFirstPass) {
+            mapsDrawn();
+        }
     }
     dirty_.insert(paintKeys.begin(), paintKeys.end());
     if (journal) {

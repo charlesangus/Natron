@@ -2300,6 +2300,8 @@ namespace {
                 _stats->heldReadBacks += now.readBacks - _start.readBacks;
             }
             _stats->pagesJournalled += now.pagesJournalled - _start.pagesJournalled;
+            _stats->probedLays += now.probedLays - _start.probedLays;
+            _stats->probedLayMisses += now.probedLayMisses - _start.probedLayMisses;
         }
 
     private:
@@ -2355,7 +2357,8 @@ namespace {
      * them. The paint never waits for it: a page not read yet is read by the paint as before, and one
      * written since it was read is dropped. Its pages are found by raycasts into a mesh index that
      * only lives through the paint() that hands it over, so finding them stops with that paint();
-     * reading them carries on between paint()s.
+     * reading them carries on between paint()s. Asked to fill, it reads the base pages ahead of the
+     * Eraser and Reveal dabs that read them, so their file decodes leave the paint().
      **/
     class SourcePrefetch {
     public:
@@ -2367,6 +2370,11 @@ namespace {
             std::array<double, 9> transform {};
             // Paint-space discs (x, y, radius) whose source is read, the first first.
             std::vector<std::array<double, 3>> discs;
+            // The pages are only read, into pages themselves, which keep them: a base page costs
+            // a file decode the first time it is read and next to nothing after.
+            bool fill = false;
+            // Tiles whose base pages the device expands from its resident uploads, never reading them.
+            std::set<int> skipTiles;
         };
 
         SourcePrefetch() = default;
@@ -2671,8 +2679,20 @@ namespace {
                 if (chunk.empty()) {
                     continue;
                 }
-                std::vector<TexelPages::Snapshot> current;
                 std::string error;
+                if (request.fill) {
+                    for (const PageKey& key : chunk) {
+                        if (stale(ticket)) {
+                            return;
+                        }
+                        PageData page;
+                        if (!request.skipTiles.count(key.tile) && !request.pages->holds(key) && request.pages->read(key, &page, &error)) {
+                            ++_prefetched;
+                        }
+                    }
+                    continue;
+                }
+                std::vector<TexelPages::Snapshot> current;
                 if (!request.pages->snapshot(chunk, &current, &error) || (current.size() != chunk.size())) {
                     return;
                 }
@@ -3464,6 +3484,7 @@ struct LiveStroke::Implementation {
     {
 #ifdef NATRON_HAVE_GPU
         prefetch.reset();
+        basePrefetch.reset();
 #endif
         releaseDevice();
     }
@@ -3752,6 +3773,9 @@ struct LiveStroke::Implementation {
         if (prefetch) {
             prefetch->dropDevice();
         }
+        if (basePrefetch) {
+            basePrefetch->dropDevice();
+        }
     }
 
     static bool clonesPaint(const Context& now,
@@ -3760,10 +3784,16 @@ struct LiveStroke::Implementation {
         return now.gpu && now.prefetchSources && (stroke.type == eRotoStrokeTypeClone) && !stroke.through && !stroke.cloneFromBase;
     }
 
+    static bool readsBase(const Context& now,
+                          const Stroke& stroke)
+    {
+        return now.gpu && now.prefetchSources && now.base && ((stroke.type == eRotoStrokeTypeEraser) || ((stroke.type == eRotoStrokeTypeReveal) && !stroke.through));
+    }
+
     /**
      * Asks the prefetch for the source of the stroke ahead of its last dab, and with alongPath of
      * its dabs from laidFrom on as well. How far ahead follows how far the stroke went since
-     * laidFrom, so a fast stroke reads further.
+     * laidFrom, so a fast stroke reads further. The base prefetch reads the base of the same discs.
      **/
     void postPrefetch(const Setup& s,
                       const Context& now,
@@ -3771,7 +3801,7 @@ struct LiveStroke::Implementation {
                       std::size_t laidFrom,
                       bool alongPath)
     {
-        if (!prefetch || walked.empty()) {
+        if ((!prefetch && !basePrefetch) || walked.empty()) {
             return;
         }
         laidFrom = std::min(laidFrom, walked.size() - 1);
@@ -3813,7 +3843,29 @@ struct LiveStroke::Implementation {
             // No way yet: all round the pen.
             request.discs.push_back({ last.x, last.y, 2.5 * radius });
         }
-        prefetch->post(std::move(request));
+        if (basePrefetch) {
+            SourcePrefetch::Request base = request;
+            base.pages = now.base;
+            base.transform = { 1., 0., 0., 0., 1., 0., 0., 0., 1. };
+            base.fill = true;
+            bool reads = !now.residentBaseOfBase;
+            if (now.residentBaseOfBase && now.coverage) {
+                for (int tile : now.coverage->tiles()) {
+                    std::uint64_t identity = 0;
+                    if (now.residentBaseOfBase(tile, now.plane, &identity)) {
+                        base.skipTiles.insert(tile);
+                    } else {
+                        reads = true;
+                    }
+                }
+            }
+            if (reads) {
+                basePrefetch->post(std::move(base));
+            }
+        }
+        if (prefetch) {
+            prefetch->post(std::move(request));
+        }
     }
 #endif
 
@@ -3833,6 +3885,9 @@ struct LiveStroke::Implementation {
         device.reset();
         if (prefetch) {
             prefetch->dropDevice();
+        }
+        if (basePrefetch) {
+            basePrefetch->dropDevice();
         }
         sharedDevice = false;
         deviceLaid = 0;
@@ -4114,6 +4169,9 @@ struct LiveStroke::Implementation {
             if (prefetch) {
                 prefetch->dropDevice();
             }
+            if (basePrefetch) {
+                basePrefetch->dropDevice();
+            }
             if (device->pagesOwner != id) {
                 // Another stroke's surface map may hold far more pages than this one reaches.
                 if (paint->surfacePages() > kKeptSurfacePages) {
@@ -4256,7 +4314,14 @@ struct LiveStroke::Implementation {
         brush.readBase = [&](std::span<const DevicePaint::PageKey> keys,
                              float* data,
                              std::string* message) {
-            return readFrom(base, keys, data, message);
+            if (!readFrom(base, keys, data, message)) {
+                return false;
+            }
+            if (basePrefetch) {
+                basePrefetch->onDevice(keys);
+            }
+
+            return true;
         };
         if (now.residentBaseOfBase) {
             brush.baseResident = [&now](const DevicePaint::PageKey& key, std::uint64_t* identity) {
@@ -4509,6 +4574,9 @@ struct LiveStroke::Implementation {
             }
             deviceStats.sourcePagesPrefetched = prefetch->prefetched();
         }
+        if (basePrefetch && (outcome != eDeviceLaid)) {
+            basePrefetch->abandon();
+        }
         const std::uint64_t elapsed = (std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - began).count();
         const std::uint64_t waited = deviceStats.submitWaitNs - waitedBefore;
         deviceNs += elapsed;
@@ -4603,6 +4671,8 @@ struct LiveStroke::Implementation {
     std::set<PageKey> synced;
     // Set while a Clone stroke on the GPU copies from the paint.
     std::unique_ptr<SourcePrefetch> prefetch;
+    // Set while a stroke on the GPU reads the base.
+    std::unique_ptr<SourcePrefetch> basePrefetch;
 #endif
 };
 
@@ -4643,6 +4713,9 @@ LiveStroke::paint(const Context& context,
     if (!st.prefetch && Implementation::clonesPaint(context, stroke)) {
         st.prefetch.reset(new SourcePrefetch);
     }
+    if (!st.basePrefetch && Implementation::readsBase(context, stroke)) {
+        st.basePrefetch.reset(new SourcePrefetch);
+    }
     // context.index may change or go once this returns.
     struct IndexWindow {
         SourcePrefetch* prefetch;
@@ -4652,9 +4725,12 @@ LiveStroke::paint(const Context& context,
                 prefetch->close();
             }
         }
-    } const window { st.prefetch.get() };
+    } const window { st.prefetch.get() }, baseWindow { st.basePrefetch.get() };
     if (st.prefetch) {
         st.prefetch->open(context.index);
+    }
+    if (st.basePrefetch) {
+        st.basePrefetch->open(context.index);
     }
 #endif
 
@@ -4819,6 +4895,7 @@ LiveStroke::takeJournal()
     Implementation& st = *_imp;
 #ifdef NATRON_HAVE_GPU
     st.prefetch.reset();
+    st.basePrefetch.reset();
 #endif
     std::vector<TexelPages::Snapshot> journal;
     std::string resolveError;
@@ -4979,7 +5056,9 @@ LiveStroke::prefetch(const Context& context,
 {
 #ifdef NATRON_HAVE_GPU
     Implementation& st = *_imp;
-    if (st.settled || !context.index || !context.pages || !Implementation::clonesPaint(context, stroke)) {
+    const bool clones = Implementation::clonesPaint(context, stroke);
+    const bool fillsBase = Implementation::readsBase(context, stroke);
+    if (st.settled || !context.index || !context.pages || (!clones && !fillsBase)) {
         return;
     }
     Setup s;
@@ -4991,10 +5070,17 @@ LiveStroke::prefetch(const Context& context,
         return;
     }
     st.walk(stroke);
-    if (!st.prefetch) {
+    if (clones && !st.prefetch) {
         st.prefetch.reset(new SourcePrefetch);
     }
-    st.prefetch->open(context.index);
+    if (fillsBase && !st.basePrefetch) {
+        st.basePrefetch.reset(new SourcePrefetch);
+    }
+    for (SourcePrefetch* prefetch : { st.prefetch.get(), st.basePrefetch.get() }) {
+        if (prefetch) {
+            prefetch->open(context.index);
+        }
+    }
     st.postPrefetch(s, context, stroke, st.laid, true);
 #else
     (void)context;
@@ -5006,7 +5092,7 @@ bool
 LiveStroke::awaitPrefetchForTests(int timeoutMs)
 {
 #ifdef NATRON_HAVE_GPU
-    return !_imp->prefetch || _imp->prefetch->awaitIdle(timeoutMs);
+    return (!_imp->prefetch || _imp->prefetch->awaitIdle(timeoutMs)) && (!_imp->basePrefetch || _imp->basePrefetch->awaitIdle(timeoutMs));
 #else
     (void)timeoutMs;
 

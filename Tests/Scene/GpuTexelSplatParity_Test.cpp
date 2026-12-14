@@ -1558,6 +1558,7 @@ protected:
             _runtime->device().injectFault(gpu::GpuFaultPlan::Kind::Off, 0);
         }
         Paint::setBudgetForTests(0);
+        Paint::setTwoPassProbesForTests(false);
         _context.reset();
         _check.expectClean("the test");
     }
@@ -2019,6 +2020,51 @@ GPU_TEST_F(GpuLiveStrokeParity, APrefetchedCloneReadsNoSourcePageOnTheHost)
         }
         EXPECT_EQ(0, differing);
     }
+}
+
+// A growing Clone, Blur or Sharpen stroke laid in its probe's submit wherever the source pages it
+// reads are already on the device lays exactly what it lays with every batch in a submit after its
+// probe's. As the stroke grows its sources reach pages the device does not hold yet, whose batches
+// are laid again after their pages are uploaded, and the rest are laid in the probe's submit.
+GPU_TEST_F(GpuLiveStrokeParity, LayingInTheProbesSubmitMatchesTwoSubmits)
+{
+    std::uint64_t probedLays = 0;
+    std::uint64_t probedLayMisses = 0;
+    for (const Case& c : parityCases()) {
+        const bool cloning = (c.type == eRotoStrokeTypeClone) && (c.through == eThroughNone);
+        if (!cloning && (c.type != eRotoStrokeTypeBlur) && (c.type != eRotoStrokeTypeSharpen)) {
+            continue;
+        }
+        SCOPED_TRACE(caseName(c));
+        std::vector<Texel> laid[2];
+        for (int twoPass = 0; twoPass < 2; ++twoPass) {
+            Paint::setTwoPassProbesForTests(twoPass != 0);
+            TexelPages pages(kTileSize, greyBase());
+            TexelSplat::LiveStroke live;
+            ASSERT_NO_FATAL_FAILURE(layLive(c, true, -1, &pages, &live));
+            Paint::setTwoPassProbesForTests(false);
+            EXPECT_EQ(TexelSplat::eBackendGpu, live.backend());
+            EXPECT_EQ(std::string(), live.fallbackReason());
+            if (twoPass) {
+                EXPECT_EQ(0u, live.deviceStats().probedLays);
+            } else {
+                EXPECT_GE(live.deviceStats().probedLays, live.deviceStats().probedLayMisses);
+                probedLays += live.deviceStats().probedLays;
+                probedLayMisses += live.deviceStats().probedLayMisses;
+            }
+            ASSERT_NO_FATAL_FAILURE(readQuad(pages, &laid[twoPass]));
+        }
+        ASSERT_EQ(laid[0].size(), laid[1].size());
+        int differing = 0;
+        for (std::size_t i = 0; i < laid[0].size(); ++i) {
+            if ((laid[0][i] != laid[1][i]) && (differing++ < 8)) {
+                ADD_FAILURE() << "texel " << i % kTileSize << ", " << i / kTileSize << " differs from the two submits'";
+            }
+        }
+        EXPECT_EQ(0, differing);
+    }
+    EXPECT_GT(probedLayMisses, 0u) << "no batch's source reached a page the device did not hold";
+    EXPECT_GT(probedLays, probedLayMisses) << "no batch was laid in its probe's submit";
 }
 
 // A smear of at least 100 dabs laid on the GPU in one paint(), after a first dab that uploaded the

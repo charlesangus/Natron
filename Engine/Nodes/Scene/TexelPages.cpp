@@ -990,6 +990,14 @@ TexelPages::read(const PageKey& key,
 } // TexelPages::read
 
 bool
+TexelPages::holds(const PageKey& key) const
+{
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+
+    return _imp->entries.count(key) != 0;
+}
+
+bool
 TexelPages::isUnwritten(const PageKey& key) const
 {
     std::lock_guard<std::mutex> lock(_imp->mutex);

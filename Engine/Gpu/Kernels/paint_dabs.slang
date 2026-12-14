@@ -42,7 +42,8 @@ import paintview;
 // Per UDIM tile from 1001, its index among the tiles the targets' st reaches, -1 for none.
 [[vk::binding(19, 0)]] StructuredBuffer<int> paintDabTileIndex;
 // Per page of those tiles, row by row: in the probe pass 1 where a clone reads it; otherwise its
-// paint slot + 1, 0 where it has none.
+// paint slot + 1, 0 where it has none. With sourceMiss, the marks are followed by the miss word and
+// then the slots, from sourceTable on.
 [[vk::binding(20, 0)]] RWStructuredBuffer<uint> paintDabSources;
 // A through sampler's width x height float rgba image, row 0 at its bottom.
 [[vk::binding(21, 0)]] StructuredBuffer<float> paintDabImage;
@@ -72,7 +73,9 @@ static const uint kPaintDabProbe = 128u;
 // flags: bit 0 Build Up, bit 1 the Surface footprint, bit 2 the perspective camera, bits 3 to 6 the
 // painted channels, then kPaintDabProbe. mode: one of the kPaintDab modes. size: the texels on a
 // tile's side, and side its pages'. transform: the rows of the stroke's source transform. nodeCount:
-// the nodes of the hierarchy paintview casts the view's rays through.
+// the nodes of the hierarchy paintview casts the view's rays through. sourceTable: where the slots
+// start in paintDabSources. sourceMiss: 0, or 1 + the word the probe sets where it marks a page the
+// slots lack, and that keeps the main pass from laying anything.
 struct PaintDabParams
 {
     uint dabCount;
@@ -91,9 +94,9 @@ struct PaintDabParams
     float4 transform1;
     float4 transform2;
     uint nodeCount;
+    uint sourceTable;
+    uint sourceMiss;
     uint pad0;
-    uint pad1;
-    uint pad2;
 };
 [[vk::push_constant]] ConstantBuffer<PaintDabParams> paintDab;
 
@@ -201,7 +204,7 @@ int paintDabSourceEntry(int tile, int x, int y)
 uint paintDabSourceSlot(int tile, int x, int y)
 {
     const int entry = paintDabSourceEntry(tile, x, y);
-    return (entry >= 0) ? paintDabSources[uint(entry)] : 0u;
+    return (entry >= 0) ? paintDabSources[paintDab.sourceTable + uint(entry)] : 0u;
 }
 
 // Texel (x, y) of the page in paint slot + 1 `slot`, from the base or from the paint before the
@@ -246,6 +249,9 @@ void paintDabMarkSource(int tile, int x, int y)
     const int entry = paintDabSourceEntry(tile, x, y);
     if (entry >= 0) {
         paintDabSources[uint(entry)] = 1u;
+        if ((paintDab.sourceMiss != 0u) && (paintDabSources[paintDab.sourceTable + uint(entry)] == 0u)) {
+            paintDabSources[paintDab.sourceMiss - 1u] = 1u;
+        }
     }
 }
 
@@ -439,6 +445,11 @@ void paint_dabs(uint3 tid : SV_DispatchThreadID)
                 paintDabMarkSource(found.tile, c.x1, c.y1);
             }
         }
+        return;
+    }
+    // Laying nothing, so that the pass laid again once the pages are uploaded lays what it would
+    // have laid alone.
+    if ((paintDab.sourceMiss != 0u) && (paintDabSources[paintDab.sourceMiss - 1u] != 0u)) {
         return;
     }
     paintDabMask[texel] = mask;

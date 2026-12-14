@@ -875,6 +875,7 @@ TexturePaintBase::~TexturePaintBase()
     // Before the thaw: a job rewrites the textures the store holds under this node's address.
     stopPenUpSyncJobs(*_penUpSyncs);
     joinPenUpSyncJobs(*_penUpSyncs, true);
+    _directWake->frozenNode = nullptr;
     // The store compares the node's address, which a later node may take.
     if (const Node* frozen = _frozenNode.exchange(nullptr)) {
         LivePaintFeed::instance().setDrain(frozen, nullptr);
@@ -6107,7 +6108,7 @@ TexturePaintBase::staleDirectSession(double* time) const
 void
 TexturePaintBase::catchUpDirectPaint()
 {
-    if (!_directCatchUpEnabled.load() || _directPenDown.load() || _directPainting.load()) {
+    if (!_directCatchUpEnabled.load() || _directWake->penDown.load() || _directPainting.load()) {
         return;
     }
     double time = 1.;
@@ -6149,7 +6150,7 @@ TexturePaintBase::requestDirectPaint(const RotoLayerPtr& session,
     if (_directQueued && (_directQueuedStops != _directStops.load())) {
         _directQueued = false;
     }
-    if (!final && !_directPenDown.load()) {
+    if (!final && !_directWake->penDown.load()) {
         _directFirstPending = true;
         paintPhaseCounters().firstPaintQueuedAtNs = steadyNowNs();
     }
@@ -6162,7 +6163,7 @@ TexturePaintBase::requestDirectPaint(const RotoLayerPtr& session,
     if (_directQueued) {
         const bool same = _directRelease.expired() && (session.get() == _directQueuedSession) && (time == _directQueuedTime) && (view.value() == _directQueuedView);
         if (!final && !_directFinal && same) {
-            ++_directRepaintAsks;
+            ++_directWake->asks;
         } else if (final && !_directQueuedFinal && same && !_directRepaintClosed.load()) {
             _directFinalAskedAt = _directFinalRequests;
             _directFinalAsk = true;
@@ -6170,7 +6171,7 @@ TexturePaintBase::requestDirectPaint(const RotoLayerPtr& session,
             _directRepaintClosed = true;
         }
     }
-    _directPenDown = !final;
+    _directWake->penDown = !final;
     _directPainting = session.get();
     _directSession = session;
     _directTime = time;
@@ -6189,29 +6190,35 @@ void
 TexturePaintBase::waitForDirectAsk(quint64 asked,
                                    quint64 stops)
 {
-    std::unique_lock<std::mutex> lock(_directAskMutex);
+    std::unique_lock<std::mutex> lock(_directWake->mutex);
     const auto asking = [this, asked]() {
-        return (_directRepaintAsks.load() != asked) || _directFinalAsk.load() || _directRepaintClosed.load() || !_directPenDown.load();
+        return (_directWake->asks.load() != asked) || _directFinalAsk.load() || _directRepaintClosed.load() || !_directWake->penDown.load();
     };
     // Looked at under the lock a wake takes, so that a request made before it is never counted as
     // served.
     if (asking()) {
         return;
     }
-    _directAwaitingPen = stops + 1;
-    (void)_directAskChanged.wait_for(lock, kDirectAskPoll, asking);
+    _directWake->awaitingPen = stops + 1;
+    (void)_directWake->changed.wait_for(lock, kDirectAskPoll, asking);
+}
+
+void
+TexturePaintBase::DirectPaintWake::wake()
+{
+    // Taken between the change and the notify, so that a paint that has just found nothing to do
+    // is already waiting when the notify comes.
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        awaitingPen = 0;
+    }
+    changed.notify_all();
 }
 
 void
 TexturePaintBase::wakeDirectPaint()
 {
-    // Taken between the change and the notify, so that a paint that has just found nothing to do
-    // is already waiting when the notify comes.
-    {
-        std::lock_guard<std::mutex> lock(_directAskMutex);
-        _directAwaitingPen = 0;
-    }
-    _directAskChanged.notify_all();
+    _directWake->wake();
 }
 
 void
@@ -6255,7 +6262,7 @@ TexturePaintBase::enqueueDirectPaint()
     const std::weak_ptr<TexturePaintBase> weak = weakSelf();
     const RotoLayerWPtr weakSession = session;
     const std::shared_ptr<std::string> failure = std::make_shared<std::string>();
-    const std::shared_ptr<std::atomic<quint64>> served = std::make_shared<std::atomic<quint64>>(_directRepaintAsks.load());
+    const std::shared_ptr<std::atomic<quint64>> served = std::make_shared<std::atomic<quint64>>(_directWake->asks.load());
     USDTexturePaintBaker* const baker = getBaker();
     const quint64 stops = _directStops.load();
     const quint64 syncStops = _penUpSyncs->stops.load();
@@ -6298,7 +6305,7 @@ TexturePaintBase::enqueueDirectPaint()
 
         bool painting = final;
         bool firstPaint = first;
-        quint64 asked = self->_directRepaintAsks.load();
+        quint64 asked = self->_directWake->asks.load();
         for (;;) {
             const quint64 evaluateNs = counters.evaluateNs.load();
             const quint64 layHostNs = counters.gpuDabHostNs.load();
@@ -6351,7 +6358,7 @@ TexturePaintBase::enqueueDirectPaint()
             bool again = false;
             for (;;) {
                 // Read before the final ask: requestDirectPaint() asks it before it lifts the pen.
-                const bool penDown = self->_directPenDown.load();
+                const bool penDown = self->_directWake->penDown.load();
                 // Another bake waiting on the baker, or a stroke that lands through the completion, ends the run.
                 const bool open = !painting && !self->_directRepaintClosed.load() && self->_strokeFrozen.load() && !context.cancelled() && (self->_directStops.load() == stops);
                 if (open && self->_directFinalAsk.exchange(false)) {
@@ -6360,14 +6367,14 @@ TexturePaintBase::enqueueDirectPaint()
                     tookFinal->store(true);
                     penUp.emplace(self->_penUpSyncs);
                     painting = true;
-                    asked = self->_directRepaintAsks.load();
+                    asked = self->_directWake->asks.load();
                     again = true;
                     break;
                 }
                 if (!open || (baker->getPendingCount() > 1)) {
                     break;
                 }
-                const quint64 now = self->_directRepaintAsks.load();
+                const quint64 now = self->_directWake->asks.load();
                 if (now != asked) {
                     asked = now;
                     again = true;
@@ -6378,7 +6385,7 @@ TexturePaintBase::enqueueDirectPaint()
                 }
                 self->waitForDirectAsk(asked, stops);
             }
-            self->_directAwaitingPen = 0;
+            self->_directWake->awaitingPen = 0;
             if (!again) {
                 break;
             }
@@ -6420,7 +6427,7 @@ TexturePaintBase::enqueueDirectPaint()
         }
         self->_directFinalAsk = false;
         // The paint took up every request made since it was queued.
-        if (ok && !self->_directRepaintClosed.load() && (self->_directRepaintAsks.load() == served->load())) {
+        if (ok && !self->_directRepaintClosed.load() && (self->_directWake->asks.load() == served->load())) {
             self->_directDirty = false;
         }
         const bool again = self->_directDirty || self->_directFinal || !self->_directRelease.expired();
@@ -6478,7 +6485,7 @@ TexturePaintBase::landDirectPaint(bool final)
         // A paint queued before the next undo step wrote strokes that are no longer the node's; the
         // paint its catch-up asks lands the freeze.
         const bool stale = _strokeFrozenByEdit && (_directEdits.load() != _directEditsAtQueue);
-        if (final && !_directPenDown.load() && !stale) {
+        if (final && !_directWake->penDown.load() && !stale) {
             commitStroke(true, true);
         }
 
@@ -6781,14 +6788,21 @@ TexturePaintBase::freezeStroke()
     // the main thread as the pen asks it, so that what it owes shows with the pen held still.
     const Node* const frozen = node.get();
     const std::weak_ptr<TexturePaintBase> weak = weakSelf();
-    LivePaintFeed::instance().setDrain(frozen, [weak, frozen]() {
+    const std::shared_ptr<DirectPaintWake> wake = _directWake;
+    LivePaintFeed::instance().setDrain(frozen, [weak, wake, frozen]() {
         QCoreApplication* qapp = QCoreApplication::instance();
         if (!qapp) {
             return;
         }
+        // A paint still waiting for the pen takes the ask at once rather than after whatever the
+        // main thread is busy with; the main thread's ask below still covers a paint that has ended.
+        if ((wake->frozenNode.load() == frozen) && wake->penDown.load()) {
+            ++wake->asks;
+            wake->wake();
+        }
         QMetaObject::invokeMethod(qapp, [weak, frozen]() {
             const std::shared_ptr<TexturePaintBase> self = weak.lock();
-            if (!self || !self->_strokeFrozen.load() || (self->_frozenNode.load() != frozen) || !self->_directPenDown.load()) {
+            if (!self || !self->_strokeFrozen.load() || (self->_frozenNode.load() != frozen) || !self->_directWake->penDown.load()) {
                 return;
             }
             if (const RotoLayerPtr session = self->_directSession.lock()) {
@@ -6806,6 +6820,7 @@ TexturePaintBase::freezeStroke()
         }
     }
     _strokeFrozen = true;
+    _directWake->frozenNode = frozen;
     notePaintBusy();
 
     return true;
@@ -6933,6 +6948,7 @@ TexturePaintBase::commitStroke(bool land,
     }
     _strokeFrozenByEdit = false;
     PhaseTimer phase(paintPhaseCounters().commitStrokeNs);
+    _directWake->frozenNode = nullptr;
     const Node* const frozen = _frozenNode.exchange(nullptr);
     U64 address = 0;
     bool varying = true;
@@ -7016,6 +7032,7 @@ TexturePaintBase::abandonStroke()
     _strokeFrozenByEdit = false;
     // Whatever was written meanwhile is in the textures of the address held.
     forgetLiveTextureAddress();
+    _directWake->frozenNode = nullptr;
     const Node* const frozen = _frozenNode.exchange(nullptr);
     LivePaintFeed::instance().endStroke(frozen);
     (void)LiveTextureStore::instance().thaw(frozen);
@@ -7953,6 +7970,7 @@ TexturePaintBase::quitBackgroundWork(bool blocking)
     if (_strokeFrozen.exchange(false)) {
         _strokeFrozenByEdit = false;
         forgetLiveTextureAddress();
+        _directWake->frozenNode = nullptr;
         const Node* const frozen = _frozenNode.exchange(nullptr);
         LivePaintFeed::instance().setDrain(frozen, nullptr);
         (void)LiveTextureStore::instance().thaw(frozen);
@@ -7972,7 +7990,7 @@ TexturePaintBase::quitBackgroundWork(bool blocking)
     }
     paints.clear();
     _directPainting = nullptr;
-    _directPenDown = false;
+    _directWake->penDown = false;
     _directCatchUpPosted = false;
     // The request they hold is dropped with its paint. A project close quits from a watcher
     // thread, but only a delete, on the main thread, can be undone.
@@ -8252,7 +8270,7 @@ bool
 TexturePaintBase::isDirectPaintAwaitingPen() const
 {
     // A stop drops the waiting paint's count before the paint has seen it.
-    return _directAwaitingPen.load() == (_directStops.load() + 1);
+    return _directWake->awaitingPen.load() == (_directStops.load() + 1);
 }
 
 bool
@@ -8281,7 +8299,7 @@ TexturePaintBase::isPaintWorkIdle() const
     }
     // A bake whose completion runs now is done with.
     const bool baking = _baker && (_baker->getPendingCount() > _bakeCompletions.load());
-    if (baking || _directCatchUpPosted.load() || _directPenDown.load() || _directPainting.load()) {
+    if (baking || _directCatchUpPosted.load() || _directWake->penDown.load() || _directPainting.load()) {
         return false;
     }
 
@@ -9132,7 +9150,7 @@ TexturePaintBase::pollPaintIdle()
     }
     if (!isPaintIdle()) {
         // A frozen stroke whose last paint failed, or that laid none, lands once nothing is left.
-        if (_strokeFrozen.load() && !_directPenDown.load() && isPaintWorkIdle()) {
+        if (_strokeFrozen.load() && !_directWake->penDown.load() && isPaintWorkIdle()) {
             ++liveAdoptCounters().refusedNoFinalPaint;
             commitStroke(true);
             if (isPaintIdle()) {
@@ -9167,7 +9185,7 @@ TexturePaintBase::pollPaintIdle()
         self->_trimQueued = false;
         // Painting meanwhile waits for the idle after it. This node's polls its idle again by
         // itself; another node's does not, so this one waits again from now.
-        if ((gPaintActivity.load() != activity) || !self->isPaintIdle() || self->_directPenDown.load()) {
+        if ((gPaintActivity.load() != activity) || !self->isPaintIdle() || self->_directWake->penDown.load()) {
             if (self->isPaintIdle()) {
                 self->pollPaintIdle();
             }

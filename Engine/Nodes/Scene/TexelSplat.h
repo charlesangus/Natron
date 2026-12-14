@@ -267,6 +267,10 @@ struct DeviceStats {
     std::uint64_t sourcePagesPrefetched = 0;
     std::uint64_t sourcePrefetchHits = 0;
     std::uint64_t sourcePagesRead = 0;
+    // Clone and blur batches laid in their probe's submit from the source pages already on the device,
+    // and those of them laid again in a second submit as their probe marked a page the device lacked.
+    std::uint64_t probedLays = 0;
+    std::uint64_t probedLayMisses = 0;
     std::uint64_t surfaceChunks = 0;
     std::uint64_t meshUploads = 0;
     std::uint64_t depthMaps = 0;

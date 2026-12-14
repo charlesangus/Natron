@@ -31,7 +31,8 @@ import paintview;
 // Per UDIM tile from 1001, its index among the tiles the targets' st reaches, -1 for none.
 [[vk::binding(12, 0)]] StructuredBuffer<int> paintBlurTileIndex;
 // Per page of those tiles, row by row: in the probe pass 1 where the grid reads it; otherwise its
-// paint slot + 1, 0 where it has none.
+// paint slot + 1, 0 where it has none. With sourceMiss, the marks are followed by the miss word and
+// then the slots, from sourceTable on.
 [[vk::binding(13, 0)]] RWStructuredBuffer<uint> paintBlurSources;
 // Per node in depth-first order, eight words: its box's low and high corners as float bits, the
 // node past its subtree, then for a leaf (first << 3) | count of its triangles in paintBlurOrder,
@@ -46,7 +47,8 @@ static const uint kPaintBlurPerspective = 4u;
 
 // flags: kPaintBlurProbe, kPaintBlurSharpen, kPaintBlurPerspective, then the painted channels from
 // bit 3. size: the texels on a tile's side, and side its pages'. sigmaScale: the effect's sigma in
-// world units per unit of PaintView::worldPerUnit()'s depth factor.
+// world units per unit of PaintView::worldPerUnit()'s depth factor. sourceTable and sourceMiss: as
+// paint_dabs has them.
 struct PaintBlurParams
 {
     uint pageCount;
@@ -55,8 +57,8 @@ struct PaintBlurParams
     int side;
     float sigmaScale;
     uint nodeCount;
-    uint pad0;
-    uint pad1;
+    uint sourceTable;
+    uint sourceMiss;
 };
 [[vk::push_constant]] ConstantBuffer<PaintBlurParams> paintBlur;
 
@@ -110,6 +112,9 @@ void paintBlurMark(int tile, int x, int y)
     // Neighbouring texels mark the same few pages, so a page already marked is not stored again.
     if ((entry >= 0) && (paintBlurSources[uint(entry)] == 0u)) {
         paintBlurSources[uint(entry)] = 1u;
+        if ((paintBlur.sourceMiss != 0u) && (paintBlurSources[paintBlur.sourceTable + uint(entry)] == 0u)) {
+            paintBlurSources[paintBlur.sourceMiss - 1u] = 1u;
+        }
     }
 }
 
@@ -124,7 +129,7 @@ struct PaintBlurSample
 PaintBlurSample paintBlurTexel(int tile, int x, int y)
 {
     const int entry = paintBlurSourceEntry(tile, x, y);
-    const uint slot = (entry >= 0) ? paintBlurSources[uint(entry)] : 0u;
+    const uint slot = (entry >= 0) ? paintBlurSources[paintBlur.sourceTable + uint(entry)] : 0u;
     const uint local = uint(x % 64) + uint(y % 64) * 64u;
     const uint p = ((slot > 0u) ? slot - 1u : 0u) * 20480u + 4u * local;
     PaintBlurSample o;
@@ -239,6 +244,10 @@ void paint_blur(uint3 tid : SV_DispatchThreadID)
         return;
     }
     const bool probe = (paintBlur.flags & kPaintBlurProbe) != 0u;
+    // As in paint_dabs: the pass laid again once the pages are uploaded lays it.
+    if (!probe && (paintBlur.sourceMiss != 0u) && (paintBlurSources[paintBlur.sourceMiss - 1u] != 0u)) {
+        return;
+    }
     const uint surface = 4u * (surfaceSlot * 4096u + local);
     const uint triangle = paintBlurSurface[surface] - 1u;
     const float w0 = asfloat(paintBlurSurface[surface + 1u]);

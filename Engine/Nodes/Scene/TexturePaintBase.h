@@ -1852,8 +1852,6 @@ private:
     std::atomic<quint64> _directEdits { 0 };
     // _directEdits when the queued paint, or the first of the paints that followed it, was requested.
     quint64 _directEditsAtQueue = 0;
-    // Between the pen's first request of a stroke and its final one.
-    std::atomic<bool> _directPenDown { false };
     // Bumped by quitBackgroundWork(), which drops a queued paint and its completion.
     std::atomic<quint64> _directStops { 0 };
     // What requestDirectPaint() recorded for the baker to take, and the hand-off's state. Main thread.
@@ -1871,11 +1869,11 @@ private:
     double _directQueuedTime = 0.;
     int _directQueuedView = 0;
     /*
-     * A frozen stroke's in-stroke requests that the running paint may take up itself, painting again
-     * on the baker's thread rather than waiting for its completion to reach the main thread; any
-     * other request closes that until the next paint is queued, and is left to the completion.
+     * A frozen stroke's in-stroke requests, DirectPaintWake::asks, the running paint may take up
+     * itself, painting again on the baker's thread rather than waiting for its completion to reach
+     * the main thread; any other request closes that until the next paint is queued, and is left to
+     * the completion.
      */
-    std::atomic<quint64> _directRepaintAsks { 0 };
     std::atomic<bool> _directRepaintClosed { false };
     // The stroke's final request, which the running in-stroke paint takes up as it would a repaint.
     std::atomic<bool> _directFinalAsk { false };
@@ -1884,14 +1882,28 @@ private:
      * returning: its completion runs on the main thread, which can be held up to a frame in its
      * present, and only that completion would queue the next paint.
      */
-    std::mutex _directAskMutex;
-    std::condition_variable _directAskChanged;
+    struct DirectPaintWake {
+        std::mutex mutex;
+        std::condition_variable changed;
+        std::atomic<quint64> asks { 0 };
+        /*
+         * One more than the stops the in-stroke paint waiting for the pen was queued at, zero when
+         * none waits: a held pen is not a bake, while a move it has not painted yet is. Set by the
+         * paint and cleared by a wake, both under mutex, so that a move's request is never hidden.
+         */
+        std::atomic<quint64> awaitingPen { 0 };
+        // Between the pen's first request of a stroke and its final one.
+        std::atomic<bool> penDown { false };
+        // _frozenNode while _strokeFrozen, else null.
+        std::atomic<const Node*> frozenNode { nullptr };
+
+        void wake();
+    };
     /*
-     * One more than the stops the in-stroke paint waiting for the pen was queued at, zero when none
-     * waits: a held pen is not a bake, while a move it has not painted yet is. Set by the paint and
-     * cleared by a wake, both under _directAskMutex, so that a move's request is never hidden.
+     * Owned apart from the node because the live feed's drain wakes the paint from the feed's
+     * thread, and holding the node there could make that thread the one that destroys it.
      */
-    std::atomic<quint64> _directAwaitingPen { 0 };
+    const std::shared_ptr<DirectPaintWake> _directWake = std::make_shared<DirectPaintWake>();
     // Whether the queued paint is a final one; the final requests made, and how many were made when
     // the last was asked of the running paint. Main thread.
     bool _directQueuedFinal = false;

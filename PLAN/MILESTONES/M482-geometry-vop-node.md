@@ -144,7 +144,7 @@ Code facts found at elaboration (main 72675b236c):
   - files: Gui/KernelCodeDialog.{h,cpp} (new), Gui/KnobGuiButton.cpp, Engine/Nodes/Geometry/GeoKernelGraph.cpp
   - approach: GeoKernelGraph gets a `viewCode` "View Code" button and a non-persistent read-only `generatedCode` string knob (readable by scripts). `KnobGuiButton::emitValueChanged` special-cases a kernel builder's View Code like `showRenderDialog` (KnobGuiButton.cpp:232-240) and opens `KernelCodeDialog`: read-only `QPlainTextEdit` with line numbers, `ExtraSelections` highlighting the selected inner node's `nodeLines` and the error line, refreshed on selection or graph change. Fits 1920x1080.
   - verify: covered by P5.T2 (checks `generatedCode` and the highlighted range, screenshot).
-- [ ] M482.P5.T2 — GeoKernelGraph GUI workflow script
+- [x] M482.P5.T2 — GeoKernelGraph GUI workflow script
   - size: M
   - files: Tests/gui/geo_kernel_graph_workflow.py (new), Tests/gui/geometry_toolbar_submenus.py
   - approach: Reuse `Tests/gui/shader_graph_util.py` (`create`, `open_graph`, `open_tab_menu`). Create GeoKernelGraph from the geometry toolbar and dive in; Tab lists kernel nodes only, and a USDMaterialBuilder's Tab lists none; wire Global P → Noise × Parameter → Output P and check the panel shows the Parameter; keyframe it and confirm per-frame output differs; make a type mismatch and check the error badge on that node; open View Code and check highlighted lines. Screenshots at 1920x1080. Add GeoKernelGraph to the toolbar expectations.

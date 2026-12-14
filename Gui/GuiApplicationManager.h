@@ -141,8 +141,8 @@ public:
     QMenu* getNodesMenu() const;
 
     /**
-     * @brief The process-wide menu of every network plug-in (see NetworkNode::registerPlugin()),
-     * one submenu per grouping, which the nodes menu leaves out: the tab menu lists it inside a
+     * @brief The process-wide menu of every network plug-in (see
+     * NetworkBuilder::networkMenuPlugins()), one submenu per grouping, which the nodes menu leaves out: the tab menu lists it inside a
      * network builder's graph. Built on the first call; null without a QApplication.
      **/
     QMenu* getNetworkNodesMenu();

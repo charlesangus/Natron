@@ -706,7 +706,7 @@ PortConnectCommand::PortConnectCommand(NodeGraph* graph,
     if (oldSrc) {
         _oldSrc = std::dynamic_pointer_cast<NodeGui>(oldSrc->getNodeGui());
     }
-    NetworkNode* network = dynamic_cast<NetworkNode*>(node->getEffectInstance().get());
+    const NetworkPorts* network = networkPortsOf(node);
     if (network && (inputNb >= 0) && (inputNb < node->getNInputs())) {
         _oldOutput = network->getOutputForInput(node->getInputLabel(inputNb));
     }
@@ -735,7 +735,7 @@ PortConnectCommand::apply(const NodeGuiWPtr& src,
                           const std::string& output)
 {
     NodeGuiPtr dst = _dst.lock();
-    NetworkNode* network = dst ? dynamic_cast<NetworkNode*>(dst->getNode()->getEffectInstance().get()) : NULL;
+    NetworkPorts* network = dst ? networkPortsOf(dst->getNode()) : NULL;
 
     if (!network || lostNode(_oldSrc) || lostNode(_newSrc)) {
         setObsolete(true);

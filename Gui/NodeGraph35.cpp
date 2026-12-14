@@ -104,7 +104,7 @@ NodeGraph::portPipeEnd(const QString& scriptName,
         if (!node || (QString::fromStdString(node->getScriptName()) != scriptName)) {
             continue;
         }
-        const NetworkNode* network = dynamic_cast<const NetworkNode*>(node->getEffectInstance().get());
+        const NetworkPorts* network = networkPortsOf(node);
         if (!network) {
             return QVariantList();
         }

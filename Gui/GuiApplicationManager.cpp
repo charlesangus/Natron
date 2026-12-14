@@ -2006,7 +2006,7 @@ GuiApplicationManager::getNetworkNodesMenu()
     root->setObjectName(QString::fromUtf8(kNetworkNodesMenuObjectName));
     _imp->networkNodesMenu = root;
 
-    for (const std::pair<std::string, std::vector<std::string>>& entry : NetworkNode::registeredPlugins()) {
+    for (const std::pair<std::string, std::vector<std::string>>& entry : NetworkBuilder::networkMenuPlugins()) {
         const QString pluginID = QString::fromStdString(entry.first);
         const PluginsMap& plugins = getPluginsList();
         const PluginsMap::const_iterator found = plugins.find(entry.first);
@@ -2044,6 +2044,10 @@ GuiApplicationManager::getNetworkNodesMenu()
                 aliases.push_back(QString::fromStdString(alias));
             }
             category = QString::fromStdString(layout->category);
+        } else if (!plugin->getGrouping().isEmpty()) {
+            // A builder listed here has no network layout; its innermost grouping files it with
+            // the network types sharing it.
+            category = plugin->getGrouping().last();
         }
         action->setProperty(kNodesMenuPropSearchAliases, aliases.join(QLatin1Char(',')));
         action->setProperty(kNodesMenuPropNetworkCategory, category);

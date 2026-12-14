@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Engine/NodeGroup.h"
@@ -124,9 +125,19 @@ public:
     /**
      * @brief Records pluginId as a NetworkBuilder subclass building for targets, so that it can
      * be nested inside builders sharing one of them. Called once per builder type at startup.
+     * inNetworkMenu lists it with the network node types (see networkMenuPlugins()), for a builder
+     * made to be created inside other builders, such as a Group.
      **/
     static void registerBuilderPlugin(const std::string& pluginId,
-                                      const std::vector<std::string>& targets);
+                                      const std::vector<std::string>& targets,
+                                      bool inNetworkMenu = false);
+
+    /**
+     * @brief The plug-in ID and targets of every type a builder's node menu lists: the network
+     * node types (see NetworkNode::registerPlugin()), in their order, then the builders registered
+     * with inNetworkMenu.
+     **/
+    static std::vector<std::pair<std::string, std::vector<std::string>>> networkMenuPlugins();
 
     /**
      * @brief Creates the nodes a builder the user creates starts with; never called for one loaded

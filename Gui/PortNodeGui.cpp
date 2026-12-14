@@ -56,6 +56,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Node.h"
 #include "Engine/Nodes/MissingPluginNode.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/Settings.h"
 
 #include "Gui/Edge.h"
@@ -871,10 +872,11 @@ PortNodeGui::createGui()
             }
             _drawnUpstreams[inputNb] = upstream;
         });
-        const NetworkNode* network = dynamic_cast<const NetworkNode*>(node->getEffectInstance().get());
+        const NetworkPorts* ports = portLayout()->getNetworkPorts();
+        const NetworkNode* network = portLayout()->getNetworkNode();
         // A missing plug-in's outputs are only known from the nodes reading them; varying outputs
         // follow the node's knobs, and so can its inputs' types.
-        if (isMissingPlugin() || (network && (network->hasVaryingOutputs() || network->hasVaryingInputs()))) {
+        if (isMissingPlugin() || (ports && ports->hasVaryingOutputs()) || (network && network->hasVaryingInputs())) {
             QObject::connect(node.get(), &Node::outputsChanged, this, [this]() {
                 refreshPorts();
                 refreshDownstreamPipes();
@@ -1032,31 +1034,36 @@ PortNodeGui::refreshPorts()
     _outputs.clear();
     _targetColors.clear();
 
+    NetworkPorts* ports = portLayout()->getNetworkPorts();
+    // Null for a Group, whose ports have no attribute, knob or page and are drawn in input order.
     NetworkNode* network = portLayout()->getNetworkNode();
-    if (network) {
-        const std::vector<std::string> ports = network->getPorts();
-        for (std::size_t i = 0; i < ports.size(); ++i) {
+    if (ports) {
+        const std::vector<std::string> names = ports->getPorts();
+        for (std::size_t i = 0; i < names.size(); ++i) {
             PortNodeRow row;
-            row.name = ports[i];
-            const NetworkAttribute* attribute = network->findAttribute(ports[i]);
-            row.label = QString::fromUtf8((attribute && !attribute->label.empty()) ? attribute->label.c_str() : ports[i].c_str());
-            const std::optional<PortDescriptor> descriptor = network->getInputPortDescriptor((int)i);
+            row.name = names[i];
+            const NetworkAttribute* attribute = network ? network->findAttribute(names[i]) : nullptr;
+            row.label = QString::fromUtf8((attribute && !attribute->label.empty()) ? attribute->label.c_str() : names[i].c_str());
+            const std::optional<PortDescriptor> descriptor = ports->getInputPortDescriptor((int)i);
             if (descriptor) {
                 row.look = portLookFor(*descriptor);
             }
-            row.knob = network->getAttributeKnob(ports[i]);
+            row.knob = network ? network->getAttributeKnob(names[i]) : KnobIPtr();
             row.page = attribute ? attribute->page : std::string();
+            row.row = (int)i;
             _inputs.push_back(row);
         }
-        assignInputRows(*network, &_inputs);
-        for (const OutputPortDescriptor& output : network->getOutputPorts()) {
+        if (network) {
+            assignInputRows(*network, &_inputs);
+        }
+        for (const OutputPortDescriptor& output : ports->getOutputPorts()) {
             PortNodeRow row;
             row.name = output.name;
             row.label = QString::fromUtf8(output.name.c_str());
             row.look = portLookFor(output.typeClass, output.type, output.array, false);
             _outputs.push_back(row);
         }
-        for (const std::string& target : network->layout().targets) {
+        for (const std::string& target : ports->getPortTargets()) {
             PortColor color;
             if (networkTargetColor(target, &color)) {
                 _targetColors.push_back(toQColor(color));

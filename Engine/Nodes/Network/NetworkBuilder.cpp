@@ -42,6 +42,7 @@ NATRON_NAMESPACE_ANONYMOUS_ENTER
 struct BuilderRegistry {
     std::mutex mutex;
     std::map<std::string, std::vector<std::string>> targets;
+    std::vector<std::string> inNetworkMenu;
 };
 
 BuilderRegistry&
@@ -304,12 +305,37 @@ NetworkBuilder::getConnectableParameters(const KnobIPtr& knob) const
 
 void
 NetworkBuilder::registerBuilderPlugin(const std::string& pluginId,
-                                      const std::vector<std::string>& targets)
+                                      const std::vector<std::string>& targets,
+                                      bool inNetworkMenu)
 {
     BuilderRegistry& registry = builderRegistry();
     std::lock_guard<std::mutex> lock(registry.mutex);
 
     registry.targets[pluginId] = targets;
+    std::vector<std::string>& listed = registry.inNetworkMenu;
+    const std::vector<std::string>::iterator found = std::find(listed.begin(), listed.end(), pluginId);
+    if (inNetworkMenu && (found == listed.end())) {
+        listed.push_back(pluginId);
+    } else if (!inNetworkMenu && (found != listed.end())) {
+        listed.erase(found);
+    }
+}
+
+std::vector<std::pair<std::string, std::vector<std::string>>>
+NetworkBuilder::networkMenuPlugins()
+{
+    std::vector<std::pair<std::string, std::vector<std::string>>> plugins = NetworkNode::registeredPlugins();
+    BuilderRegistry& registry = builderRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+
+    for (const std::string& pluginId : registry.inNetworkMenu) {
+        const std::map<std::string, std::vector<std::string>>::const_iterator found = registry.targets.find(pluginId);
+        if (found != registry.targets.end()) {
+            plugins.push_back(*found);
+        }
+    }
+
+    return plugins;
 }
 
 NATRON_NAMESPACE_EXIT

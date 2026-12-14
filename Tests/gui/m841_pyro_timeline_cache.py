@@ -123,16 +123,19 @@ try:
     def shown(frame, asked_ms):
         return app.timelineGetTime() == frame and synced_at_ms() >= asked_ms and scene_drawn()
 
-    def show(frame):
-        asked_ms = now_ms()
+    def show(frame, asked_ms=None):
+        # Seeking to the frame the timeline already holds redraws nothing, so a caller in that
+        # case passes the time of the change that does make the view sync.
+        asked_ms = now_ms() if asked_ms is None else asked_ms
         py_viewer.seek(frame)
         ok = yield ("until", lambda: shown(frame, asked_ms), POLL_TIMEOUT_S)
         v = view()
         check(ok, "the scene view shows frame %d (%r)" % (frame, v.property("natronSceneError") if v else None))
 
-    def play():
+    def play(first_asked_ms=None):
         started = time.monotonic()
-        for frame in range(1, LAST_FRAME + 1):
+        yield from show(1, first_asked_ms)
+        for frame in range(2, LAST_FRAME + 1):
             yield from show(frame)
         report("NOTE frames 1 to %d shown in %.2f s" % (LAST_FRAME, time.monotonic() - started))
 
@@ -145,13 +148,13 @@ try:
 
     def steps():
         section("setup")
+        connected_ms = now_ms()
         require(viewer.connectInput(0, to_usd), "connect the Viewer to the GeoToUSD")
         ok = yield ("until", lambda: view() is not None and timeline() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the scene view and the timeline are up")
 
         section("playback")
-        yield from show(1)
-        yield from play()
+        yield from play(connected_ms)
         ok = yield ("until", line_covers_all, POLL_TIMEOUT_S)
         check(ok, "the cache line holds frames 1 to %d (%r)" % (LAST_FRAME, cached_frames()))
         ram = ram_frames()
@@ -172,7 +175,6 @@ try:
         check(ok, "a new Buoyancy Scale clears the cache line to at most frame %d (%r)" % (KEPT_FRAME, cached_frames()))
 
         section("reset")
-        yield from show(1)
         yield from play()
         ok = yield ("until", line_covers_all, POLL_TIMEOUT_S)
         check(ok, "after the edit, playing again fills the cache line to frame %d (%r)" % (LAST_FRAME, cached_frames()))

@@ -43,7 +43,6 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 #include "Engine/Nodes/Geometry/GeoNodeKnobUtils.h"
-#include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 #include "Engine/Nodes/Image/CurveSnapshot.h"
 
 NATRON_NAMESPACE_ENTER
@@ -454,7 +453,7 @@ PyroBakeLookKnobs::stampMaterialPath(GeoDetailBuilder& builder,
         return;
     }
     GeoAttributeDesc desc;
-    desc.name = kGeoUsdMaterialPathAttr;
+    desc.name = kPyroBakeMaterialPathAttr;
     desc.storage = eGeoStorageString;
     const GeoAttribute* existing = detail.findAttribute(eGeoAttribClassPrimitive, desc.name);
     if (!existing || !(existing->desc() == desc)) {

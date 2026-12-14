@@ -252,6 +252,7 @@ void pyroBakeApply(GeoDetailBuilder& builder,
 // The primitive attributes the proxy step writes: the volume prim path and its USD purpose.
 inline constexpr const char* kPyroBakePathAttr = "path";
 inline constexpr const char* kPyroBakePurposeAttr = "usdpurpose";
+inline constexpr const char* kPyroBakeMaterialPathAttr = "usdmaterialpath";
 
 /**
  * @brief When the largest axis of any VDB primitive's active bounding box in @p builder exceeds

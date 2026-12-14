@@ -36,13 +36,13 @@
 
 #include <pxr/pxr.h>
 
-NATRON_NAMESPACE_ENTER
-
-class GpuTextureBudget;
-
 PXR_NAMESPACE_OPEN_SCOPE
 class VtValue;
 PXR_NAMESPACE_CLOSE_SCOPE
+
+NATRON_NAMESPACE_ENTER
+
+class GpuTextureBudget;
 
 /**
  * @brief Keeps Storm's textures within the GPU's memory: a texture whose upload would take the

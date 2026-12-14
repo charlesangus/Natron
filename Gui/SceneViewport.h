@@ -1612,6 +1612,10 @@ public:
     // Asks for a compose. Hides QWidget::update(): the widget itself paints only for grabs.
     void update();
 
+    // Asks for the overlays drawn with QPainter to be painted again and shown over the frame the
+    // window has, without a compose: for changes to them alone, such as the brush outline's.
+    void updateOverlay();
+
     /**
      * @brief Shows payload once the worker has synced it; a newer call before that replaces it.
      * The free camera is framed on the first scene shown.
@@ -2321,12 +2325,17 @@ private:
     bool makeCurrent();
     void doneCurrent();
     GLuint defaultFramebufferObject() const;
-    QPaintDevice* composeDevice() const;
+    void postCompose();
     // A grab composes whatever the pacing; on screen the present window shows the view.
     void compose(bool forGrab);
     void paintGL();
-    void paintStaleCueParts();
-    // The last compose, read back, at the view's device pixel ratio; null without one.
+    // Paints the overlays into an image and hands it to the present window if it differs from
+    // the last one; returns whether it did.
+    bool paintOverlayImage();
+    // The overlays of overlayContent eOverlayContentFull: labels, HUD, paint previews and the rest.
+    void paintOverlay(QPainter& painter);
+    // The last compose with the overlays over it, as the window shows them, at the view's device
+    // pixel ratio; null without one.
     QImage readComposed();
     void onFrameSwapped(quint64 serial, qint64 swappedAtNs);
 
@@ -2652,8 +2661,10 @@ private:
     // Runs fn with the engine's context current, on whichever thread that context lives.
     void runWithEngineContext(const std::function<void()>& fn);
 
-    // Draws the composing status over what the framebuffer has, or the background if it has no scene.
+    // Clears the framebuffer to the background if it has no scene, and has the overlays show the
+    // composing status alone.
     void paintComposingStatus();
+    void paintComposingStatusText(QPainter& painter);
     void noteBlankPaint();
 
     // What keeps the frame shown from being the frame of the view's state, eStaleWorkNone when it is.

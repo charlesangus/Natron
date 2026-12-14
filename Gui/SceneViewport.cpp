@@ -78,7 +78,6 @@
 #include <QMouseEvent>
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
-#include <QOpenGLPaintDevice>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPointer>
@@ -11825,125 +11824,66 @@ struct GeoHandleResolution {
     QString problem;
 };
 
-// What the view's painters draw on: the compose target, with the view's font and colours.
-class SceneComposeDevice
-    : public QOpenGLPaintDevice {
-public:
-    explicit SceneComposeDevice(const QWidget* widget)
-        : _widget(widget)
-    {
-    }
-
-    void setTarget(GLuint fbo)
-    {
-        _fbo = fbo;
-    }
-
-    void ensureActiveTarget() override
-    {
-        glBindFramebuffer(GL_FRAMEBUFFER, _fbo);
-    }
-
-protected:
-    void initPainter(QPainter* painter) const override
-    {
-        painter->setPen(_widget->palette().color(_widget->foregroundRole()));
-        painter->setBackground(_widget->palette().brush(_widget->backgroundRole()));
-        painter->setFont(_widget->font());
-    }
-
-private:
-    const QWidget* _widget;
-    GLuint _fbo = 0;
-};
-
 /*
- * A part of the stale cue, a sibling over the 3D view rather than part of its paint: the view's
- * paints are held while the render thread works, which is when the cue matters most, and the
- * window still composes a sibling over the frame the view keeps. The corner part draws the dot and
- * the line naming the work; an edge part is one side of the outline.
+ * The stale cue, drawn with the view's other overlays, which the present window blends over the
+ * frame it keeps while the view's paints are held: the render thread is working then, which is
+ * when the cue matters most. The corner part draws the dot and the line naming the work; an edge
+ * part is one side of the outline.
  */
-class SceneStaleCueOverlay
-    : public QWidget {
-public:
-    enum PartEnum {
-        ePartCorner,
-        ePartEdge
-    };
-
+struct SceneStaleCue {
     // Widget pixels from the corner part's right edge to the dot's, and from the dot to the line.
     static constexpr int kCornerPad = 2;
     static constexpr int kTextGap = 6;
     static constexpr int kShadowOffset = 1;
 
-    SceneStaleCueOverlay(QWidget* parent,
-                         PartEnum part)
-        : QWidget(parent)
-        , _part(part)
+    // In view coordinates; null for a part not drawn.
+    QRect corner;
+    std::array<QRect, 4> edges;
+    StaleCueStyleEnum style = eStaleCueStyleOff;
+    bool visible = false;
+    QString text;
+
+    bool operator==(const SceneStaleCue& other) const
     {
-        setAttribute(Qt::WA_TransparentForMouseEvents);
-        setAttribute(Qt::WA_NoSystemBackground);
-        setFocusPolicy(Qt::NoFocus);
-        setObjectName(QString::fromUtf8((part == ePartCorner) ? "natronSceneStaleCue" : "natronSceneStaleCueEdge"));
+        return (corner == other.corner) && (edges == other.edges) && (style == other.style) && (visible == other.visible) && (text == other.text);
     }
 
-    void setCue(StaleCueStyleEnum style,
-                bool visible,
-                const QString& text)
+    void paint(QPainter& painter) const
     {
-        if ((style == _style) && (visible == _visible) && (text == _text)) {
+        if (!visible) {
             return;
         }
-        _style = style;
-        _visible = visible;
-        _text = text;
-        update();
-    }
-
-protected:
-    void paintEvent(QPaintEvent* /*e*/) override
-    {
-        QPainter painter(this);
-        // Over a view whose paints are held nothing else repaints this area, so the cue drawn last
-        // must be wiped here or it would stay.
-        painter.setCompositionMode(QPainter::CompositionMode_Source);
-        painter.fillRect(rect(), Qt::transparent);
-        painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
-        if (!_visible) {
-            return;
-        }
-        if (_part == ePartEdge) {
-            if (_style == eStaleCueStyleSubtleOutline) {
-                painter.fillRect(rect(), QColor::fromRgbF(StaleCueLook::kRed, StaleCueLook::kGreen, StaleCueLook::kBlue, StaleCueLook::kOutlineAlpha));
+        painter.save();
+        if (style == eStaleCueStyleSubtleOutline) {
+            for (const QRect& edge : edges) {
+                if (!edge.isEmpty()) {
+                    painter.fillRect(edge, QColor::fromRgbF(StaleCueLook::kRed, StaleCueLook::kGreen, StaleCueLook::kBlue, StaleCueLook::kOutlineAlpha));
+                }
             }
-
-            return;
         }
-        double textRight = width() - kCornerPad;
-        if (_style == eStaleCueStyleCornerDot) {
-            const double radius = StaleCueLook::kDotRadius;
-            const QPointF centre(width() - kCornerPad - radius, height() / 2.);
-            painter.setRenderHint(QPainter::Antialiasing);
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(QColor::fromRgbF(StaleCueLook::kRed, StaleCueLook::kGreen, StaleCueLook::kBlue, StaleCueLook::kDotAlpha));
-            painter.drawEllipse(centre, radius, radius);
-            textRight = centre.x() - radius - kTextGap;
+        if (!corner.isEmpty()) {
+            double textRight = corner.width() - kCornerPad;
+            painter.translate(corner.topLeft());
+            if (style == eStaleCueStyleCornerDot) {
+                const double radius = StaleCueLook::kDotRadius;
+                const QPointF centre(corner.width() - kCornerPad - radius, corner.height() / 2.);
+                painter.setRenderHint(QPainter::Antialiasing);
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(QColor::fromRgbF(StaleCueLook::kRed, StaleCueLook::kGreen, StaleCueLook::kBlue, StaleCueLook::kDotAlpha));
+                painter.drawEllipse(centre, radius, radius);
+                textRight = centre.x() - radius - kTextGap;
+            }
+            if (!text.isEmpty()) {
+                const QRectF textRect(0., 0., std::max(0., textRight - kShadowOffset), corner.height() - kShadowOffset);
+                // The shadow keeps the line readable over a bright scene, where the cue's colour alone washes out.
+                painter.setPen(QColor(0, 0, 0, 160));
+                painter.drawText(textRect.translated(kShadowOffset, kShadowOffset), Qt::AlignRight | Qt::AlignVCenter, text);
+                painter.setPen(QColor::fromRgbF(StaleCueLook::kRed, StaleCueLook::kGreen, StaleCueLook::kBlue, 1.));
+                painter.drawText(textRect, Qt::AlignRight | Qt::AlignVCenter, text);
+            }
         }
-        if (!_text.isEmpty()) {
-            const QRectF textRect(0., 0., std::max(0., textRight - kShadowOffset), height() - kShadowOffset);
-            // The shadow keeps the line readable over a bright scene, where the cue's colour alone washes out.
-            painter.setPen(QColor(0, 0, 0, 160));
-            painter.drawText(textRect.translated(kShadowOffset, kShadowOffset), Qt::AlignRight | Qt::AlignVCenter, _text);
-            painter.setPen(QColor::fromRgbF(StaleCueLook::kRed, StaleCueLook::kGreen, StaleCueLook::kBlue, 1.));
-            painter.drawText(textRect, Qt::AlignRight | Qt::AlignVCenter, _text);
-        }
+        painter.restore();
     }
-
-private:
-    PartEnum _part;
-    StaleCueStyleEnum _style = eStaleCueStyleOff;
-    bool _visible = false;
-    QString _text;
 };
 
 /**
@@ -13941,12 +13881,7 @@ struct SceneViewport::Implementation {
     std::unique_ptr<QOffscreenSurface> renderSurface;
     // Render thread: its context, sharing the widget's.
     std::unique_ptr<QOpenGLContext> renderContext;
-    // Main thread: the share group of renderContext once made, null while it is being made.
-    // A widget context of this group, after a reparent, uses the render thread as it is.
-    QOpenGLContextGroup* renderShareGroup = nullptr;
-    // The widget's context is gone and no new one has come: no frame starts meanwhile.
-    bool widgetContextLost = false;
-    // Render contexts being made: the first, or again for a widget context of another share group.
+    // Render contexts being made.
     int renderContextRebuilds = 0;
     // The context a render context being made again shares with. The render thread makes it under
     // the mutex, and the main thread, before that context dies, takes it away and bumps the
@@ -13967,7 +13902,6 @@ struct SceneViewport::Implementation {
     bool viewFailed = false;
     ScenePresentWindow* presentWindow = nullptr;
     QWidget* presentContainer = nullptr;
-    std::unique_ptr<SceneComposeDevice> composeDevice;
     GLuint composeFbo = 0;
     GLuint composeTexture = 0;
     GLuint composeDepth = 0;
@@ -13978,6 +13912,23 @@ struct SceneViewport::Implementation {
     // A compose asked for that waits for the window to be presentable, the paints to be let go,
     // the presenting thread to finish reading the target, or the frame composed last to be swapped.
     bool composeOwed = false;
+    // A repaint of the overlays alone, over the frame composed last, asked for; it waits as a
+    // compose does, but for held paints.
+    bool overlayOwed = false;
+    // What the overlays over the frame composed last show, which a repaint of the overlays alone
+    // draws again: nothing, the composing status alone, or the labels, HUD and the rest.
+    enum OverlayContentEnum {
+        eOverlayContentNone,
+        eOverlayContentStatus,
+        eOverlayContentFull
+    };
+    OverlayContentEnum overlayContent = eOverlayContentNone;
+    // The overlay image handed to the present window last, which the next is compared with, and
+    // an older one to paint the next into once the window has let go of it.
+    QImage overlayShown;
+    QImage overlaySpare;
+    // overlayShown is handed over, but no present since shows it.
+    bool overlayUnshown = false;
     std::uint64_t composeSerial = 0;
     std::uint64_t swappedSerial = 0;
     // One compose per swap, as when the swap paced the main thread; this lets a lost swap go.
@@ -14278,9 +14229,8 @@ struct SceneViewport::Implementation {
 
     StaleCueStyleEnum staleCueStyle = eStaleCueStyleOff;
     bool staleCueVisible = false;
-    // Made at the first cue with a parent to put them in; the parent may delete them first.
-    QPointer<SceneStaleCueOverlay> staleCueCorner;
-    std::array<QPointer<SceneStaleCueOverlay>, 4> staleCueEdges;
+    // As the overlays draw it next.
+    SceneStaleCue staleCue;
     // The work the cue names: the latest seen, kept while the cue's hold keeps it up after the work ends.
     SceneViewport::StaleWorkEnum staleCueWork = SceneViewport::eStaleWorkNone;
     // The HUD lines last drawn, top to bottom; empty while no HUD shows.
@@ -14365,9 +14315,7 @@ struct SceneViewport::Implementation {
             return false;
         }
         startRenderThread();
-        renderShareGroup = nullptr;
         usesRenderThread = true;
-        widgetContextLost = false;
 
         return true;
     }
@@ -14506,8 +14454,7 @@ struct SceneViewport::Implementation {
 
     // Main thread, the view's context current. The compose target at w by h pixels, cleared.
     void makeComposeTarget(int w,
-                           int h,
-                           qreal dpr)
+                           int h)
     {
         if (!composeFbo) {
             glGenFramebuffers(1, &composeFbo);
@@ -14534,9 +14481,6 @@ struct SceneViewport::Implementation {
         glClear(GL_COLOR_BUFFER_BIT);
         composeWidth = w;
         composeHeight = h;
-        composeDevice->setTarget(composeFbo);
-        composeDevice->setSize(QSize(w, h));
-        composeDevice->setDevicePixelRatio(dpr);
     }
 
     // Main thread, the view's context current, the present window shut down.
@@ -14555,10 +14499,7 @@ struct SceneViewport::Implementation {
     }
 
     /**
-     * Main thread, the widget's context current, with that context dying or the widget going.
-     * A view that stays keeps its render thread, context and engine: the next widget context
-     * usually shares with them, and otherwise the render thread makes its context again, the engine
-     * going first under the viewer lock, without the main thread waiting for either.
+     * Main thread, the widget's context current, with the widget going.
      **/
     void releaseGLResources(QOpenGLContext* context)
     {
@@ -14586,7 +14527,6 @@ struct SceneViewport::Implementation {
         // The overlays are drawn in the widget's context, not the render thread's.
         renderer.releaseOverlayGL();
         overlayGLReleaseOwed = false;
-        // A frame of the old widget context's share group is never shown.
         renderer.cancelBackgroundFrame();
         presentPacer.clear();
         ++renderContextGeneration;
@@ -14597,11 +14537,6 @@ struct SceneViewport::Implementation {
             presentFbo = 0;
         }
         presentedScene = false;
-        if (!closing) {
-            widgetContextLost = true;
-
-            return;
-        }
         closedRenderLoop = detachRenderLoop([this]() {
             std::shared_ptr<void> engine = renderer.releaseGLKeepingEngine();
             releaseRenderTargets();
@@ -14731,8 +14666,8 @@ SceneViewport::SceneViewport(QWidget* parent)
     _imp->swapWait->setInterval(kSwapWaitMs);
     QObject::connect(_imp->swapWait, &QTimer::timeout, this, [this]() {
         _imp->swappedSerial = _imp->composeSerial;
-        if (_imp->composeOwed) {
-            update();
+        if (_imp->composeOwed || _imp->overlayOwed) {
+            postCompose();
         }
     });
 
@@ -15211,10 +15146,6 @@ SceneViewport::~SceneViewport()
 {
     Q_EMIT closing();
     _imp->attribPaint.reset();
-    delete _imp->staleCueCorner.data();
-    for (const QPointer<SceneStaleCueOverlay>& edge : _imp->staleCueEdges) {
-        delete edge.data();
-    }
     _imp->closeView();
     _imp->renderer.watchLivePaint(std::function<void()>());
     _imp->drawStates.reset();
@@ -16057,7 +15988,7 @@ SceneViewport::startBackgroundFrame()
      * blank later.
      */
     const bool renderAhead = _imp->liveDeliveryOwed && _imp->presentPacer.mayRenderAhead();
-    if (!_imp->usesRenderThread || _imp->widgetContextLost || _imp->renderThreadBusy() || (_imp->presentPacer.pending() && !renderAhead) || _imp->engineRetry->isActive() || !isVisible() || (_imp->syncedSerial < _imp->paintHeldUntilSerial) || _imp->stageAwaitsTakeIn() || _imp->policyHeld()) {
+    if (!_imp->usesRenderThread || _imp->renderThreadBusy() || (_imp->presentPacer.pending() && !renderAhead) || _imp->engineRetry->isActive() || !isVisible() || (_imp->syncedSerial < _imp->paintHeldUntilSerial) || _imp->stageAwaitsTakeIn() || _imp->policyHeld()) {
         return;
     }
     const int target = _imp->presentPacer.backTarget();
@@ -16228,7 +16159,6 @@ SceneViewport::rebuildRenderContext()
     U64 shareGeneration = 0;
 
     ++imp->renderContextGeneration;
-    imp->renderShareGroup = nullptr;
     ++imp->renderContextRebuilds;
     {
         std::lock_guard<std::mutex> lock(imp->rebuildShareMutex);
@@ -16261,16 +16191,12 @@ SceneViewport::onRenderContextRebuilt(U64 shareGeneration,
         latest = (shareGeneration == _imp->rebuildShareGeneration);
     }
     // A later rebuild, or the next initializeGL(), answers for the newer widget context.
-    if (latest) {
-        if (group) {
-            _imp->renderShareGroup = group;
-        } else {
-            // The loop stays, idle, until the widget goes: joining it here could wait on the viewer
-            // lock for draw changes still queued. The engine is made again in the widget's context.
-            _imp->usesRenderThread = false;
-            _imp->backgroundFrameRunning = false;
-            _imp->renderSurface.reset();
-        }
+    if (latest && !group) {
+        // The loop stays, idle, until the widget goes: joining it here could wait on the viewer
+        // lock for draw changes still queued. The engine is made again in the widget's context.
+        _imp->usesRenderThread = false;
+        _imp->backgroundFrameRunning = false;
+        _imp->renderSurface.reset();
     }
     onFrameHoldCleared();
 }
@@ -16568,16 +16494,19 @@ SceneViewport::paintComposingStatus()
         glClear(GL_COLOR_BUFFER_BIT);
     }
     setProperty("natronSceneComposingPaints", QVariant::fromValue<qulonglong>(property("natronSceneComposingPaints").toULongLong() + 1));
+    _imp->overlayContent = Implementation::eOverlayContentStatus;
+}
+
+void
+SceneViewport::paintComposingStatusText(QPainter& painter)
+{
     const QString text = tr("Composing scene...");
-    QPainter painter(composeDevice());
-    painter.setRenderHint(QPainter::TextAntialiasing);
     QRect box = painter.fontMetrics().boundingRect(text).adjusted(-10, -6, 10, 6);
     box.moveCenter(rect().center());
-    // Opaque: paints repeat over a framebuffer that keeps its content, and text alone would pile up.
+    // Opaque, so that the frame kept under it does not show through the text.
     painter.fillRect(box, QColor(40, 40, 40));
     painter.setPen(QColor(200, 200, 200));
     painter.drawText(box, Qt::AlignCenter, text);
-    painter.end();
 }
 
 void
@@ -16594,8 +16523,6 @@ SceneViewport::setStaleCue(StaleCueStyleEnum style,
     }
     setProperty("natronStaleCueVisible", visible);
     placeStaleCue();
-    // The present window covers the cue's widgets; the compose draws them.
-    update();
 }
 
 bool
@@ -17677,7 +17604,7 @@ SceneViewport::setHudMessages(const QStringList& messages)
 {
     if (_imp->hudMessages != messages) {
         _imp->hudMessages = messages;
-        update();
+        updateOverlay();
     }
 }
 
@@ -17712,9 +17639,6 @@ SceneViewport::publishFrameHolds()
     QStringList holds;
     if (_imp->backgroundFrameRunning) {
         holds.push_back(QString::fromUtf8("frameRunning"));
-    }
-    if (_imp->widgetContextLost) {
-        holds.push_back(QString::fromUtf8("contextLost"));
     }
     if (_imp->drawJobsQueued > 0) {
         holds.push_back(QString::fromUtf8("drawJobsQueued:%1").arg(_imp->drawJobsQueued));
@@ -19253,11 +19177,11 @@ SceneViewport::showTransformMessage(const QString& message)
         _imp->transformMessageTimer->setInterval(3000);
         QObject::connect(_imp->transformMessageTimer, &QTimer::timeout, this, [this]() {
             _imp->transformMessage.clear();
-            update();
+            updateOverlay();
         });
     }
     _imp->transformMessageTimer->start();
-    update();
+    updateOverlay();
 }
 
 void
@@ -19583,96 +19507,61 @@ SceneViewport::placeStaleCue()
     if (property("natronSceneHudRect").toRect() != hudRect) {
         setProperty("natronSceneHudRect", hudRect);
     }
-    QWidget* parent = parentWidget();
     const StaleCueStyleEnum style = imp.staleCueStyle;
-    const bool shown = parent && !isHidden() && isVisible() && (style != eStaleCueStyleOff);
+    const bool shown = !isHidden() && isVisible() && (style != eStaleCueStyleOff);
     const QString text = imp.staleCueVisible ? staleWorkText(imp.staleCueWork) : QString();
 
     if (property("natronSceneStaleCueText").toString() != text) {
         setProperty("natronSceneStaleCueText", text);
     }
-    if (!shown) {
-        if (imp.staleCueCorner) {
-            imp.staleCueCorner->hide();
-        }
-        for (const QPointer<SceneStaleCueOverlay>& edge : imp.staleCueEdges) {
-            if (edge) {
-                edge->hide();
-            }
-        }
-
-        return;
-    }
-    const auto ensure = [parent](QPointer<SceneStaleCueOverlay>& part, SceneStaleCueOverlay::PartEnum kind) {
-        if (!part) {
-            part = new SceneStaleCueOverlay(parent, kind);
-        } else if (part->parentWidget() != parent) {
-            part->setParent(parent);
-        }
-    };
-    const auto place = [](SceneStaleCueOverlay* part, const QRect& rect) {
-        if (part->geometry() != rect) {
-            part->setGeometry(rect);
-        }
-        if (part->isHidden()) {
-            part->show();
-            part->raise();
-        }
-    };
-    const QRect area = geometry();
-
-    ensure(imp.staleCueCorner, SceneStaleCueOverlay::ePartCorner);
-    {
-        // Sized for the longest line, so that a change of line never uncovers what a held view
-        // would not repaint.
-        const QFontMetrics metrics = imp.staleCueCorner->fontMetrics();
+    SceneStaleCue cue;
+    cue.style = style;
+    cue.visible = imp.staleCueVisible;
+    cue.text = text;
+    const QRect area = rect();
+    if (shown) {
+        // Sized for the longest line, so that the cue keeps its place from one line to the next.
+        const QFontMetrics metrics = fontMetrics();
         int textWidth = 0;
         for (int work = eStaleWorkLoading; work <= eStaleWorkRendering; ++work) {
             textWidth = std::max(textWidth, metrics.horizontalAdvance(staleWorkText(StaleWorkEnum(work))));
         }
         const int radius = int(std::ceil(StaleCueLook::kDotRadius));
         const int inset = int(StaleCueLook::kDotInset);
-        const int height = std::max(metrics.height() + SceneStaleCueOverlay::kShadowOffset, 2 * radius) + 2 * SceneStaleCueOverlay::kCornerPad;
-        const int width = textWidth + SceneStaleCueOverlay::kShadowOffset + SceneStaleCueOverlay::kTextGap + 2 * radius + 2 * SceneStaleCueOverlay::kCornerPad;
-        const int right = area.right() + 1 - inset + SceneStaleCueOverlay::kCornerPad;
+        const int height = std::max(metrics.height() + SceneStaleCue::kShadowOffset, 2 * radius) + 2 * SceneStaleCue::kCornerPad;
+        const int width = textWidth + SceneStaleCue::kShadowOffset + SceneStaleCue::kTextGap + 2 * radius + 2 * SceneStaleCue::kCornerPad;
+        const int right = area.right() + 1 - inset + SceneStaleCue::kCornerPad;
         const int centreY = area.top() + inset + radius;
-        const int pad = SceneStaleCueOverlay::kCornerPad;
+        const int pad = SceneStaleCue::kCornerPad;
         QRect corner(right - width, centreY - height / 2, width, height);
         bool fits = true;
         if (!hudRect.isNull()) {
-            const QRect hud = hudRect.translated(area.topLeft());
-            if (corner.adjusted(pad, pad, -pad, -pad).intersects(hud)) {
-                corner.moveTop(hud.bottom() + 1 - pad);
+            if (corner.adjusted(pad, pad, -pad, -pad).intersects(hudRect)) {
+                corner.moveTop(hudRect.bottom() + 1 - pad);
                 // Below the HUD or nowhere: a cue clipped to a sliver, or over the text, says nothing.
                 fits = area.contains(corner.adjusted(pad, pad, -pad, -pad));
             }
         }
         if (fits) {
-            place(imp.staleCueCorner, corner.intersected(area));
-            imp.staleCueCorner->setCue(style, imp.staleCueVisible, text);
-        } else {
-            imp.staleCueCorner->hide();
+            cue.corner = corner.intersected(area);
+        }
+        if (style == eStaleCueStyleSubtleOutline) {
+            const int line = std::max(1, int(std::ceil(StaleCueLook::kOutlineWidth)));
+            cue.edges = {
+                QRect(area.left(), area.top(), area.width(), line),
+                QRect(area.left(), area.bottom() + 1 - line, area.width(), line),
+                QRect(area.left(), area.top() + line, line, std::max(0, area.height() - 2 * line)),
+                QRect(area.right() + 1 - line, area.top() + line, line, std::max(0, area.height() - 2 * line)),
+            };
         }
     }
-    const bool outline = (style == eStaleCueStyleSubtleOutline);
-    const int line = std::max(1, int(std::ceil(StaleCueLook::kOutlineWidth)));
-    const QRect sides[4] = {
-        QRect(area.left(), area.top(), area.width(), line),
-        QRect(area.left(), area.bottom() + 1 - line, area.width(), line),
-        QRect(area.left(), area.top() + line, line, std::max(0, area.height() - 2 * line)),
-        QRect(area.right() + 1 - line, area.top() + line, line, std::max(0, area.height() - 2 * line)),
-    };
-    for (std::size_t i = 0; i < imp.staleCueEdges.size(); ++i) {
-        QPointer<SceneStaleCueOverlay>& edge = imp.staleCueEdges[i];
-        if (!outline) {
-            if (edge) {
-                edge->hide();
-            }
-            continue;
-        }
-        ensure(edge, SceneStaleCueOverlay::ePartEdge);
-        place(edge, sides[i]);
-        edge->setCue(style, imp.staleCueVisible, QString());
+    // For scripts: where the corner part is drawn in the view, null when it is not.
+    if (property("natronSceneStaleCueRect").toRect() != cue.corner) {
+        setProperty("natronSceneStaleCueRect", cue.corner);
+    }
+    if (!(cue == imp.staleCue)) {
+        imp.staleCue = cue;
+        updateOverlay();
     }
 } // placeStaleCue
 
@@ -20449,13 +20338,26 @@ void
 SceneViewport::update()
 {
     _imp->composeOwed = true;
+    postCompose();
+}
+
+void
+SceneViewport::updateOverlay()
+{
+    _imp->overlayOwed = true;
+    postCompose();
+}
+
+void
+SceneViewport::postCompose()
+{
     if (_imp->composePosted) {
         return;
     }
     _imp->composePosted = true;
     QMetaObject::invokeMethod(this, [this]() {
         _imp->composePosted = false;
-        if (_imp->composeOwed) {
+        if (_imp->composeOwed || _imp->overlayOwed) {
             compose(false);
         } }, Qt::QueuedConnection);
 }
@@ -20493,12 +20395,6 @@ SceneViewport::defaultFramebufferObject() const
     return _imp->composeFbo;
 }
 
-QPaintDevice*
-SceneViewport::composeDevice() const
-{
-    return _imp->composeDevice.get();
-}
-
 void
 SceneViewport::ensureView()
 {
@@ -20524,7 +20420,6 @@ SceneViewport::ensureView()
     }
     imp->viewSurface = std::move(surface);
     imp->viewContext = std::move(viewContext);
-    imp->composeDevice.reset(new SceneComposeDevice(this));
     ScenePresentWindow* window = new ScenePresentWindow(imp->viewContext.get());
     imp->presentWindow = window;
     QWidget* container = QWidget::createWindowContainer(window, this);
@@ -20588,7 +20483,6 @@ SceneViewport::releaseView()
     if (current || makeCurrent()) {
         imp->releaseComposeTarget();
     }
-    imp->composeDevice.reset();
     doneCurrent();
     imp->viewContext.reset();
     imp->viewSurface.reset();
@@ -20603,18 +20497,20 @@ SceneViewport::compose(bool forGrab)
     }
     if (!forGrab && !imp->presentWindow->isPresentable()) {
         // The exposure that makes it presentable asks again.
-        imp->composeOwed = true;
-
         return;
     }
-    if (imp->holdsPaints()) {
+    // A repaint of the overlays alone draws nothing in the view's context, so held paints do not
+    // hold it.
+    bool full = imp->composeOwed || forGrab;
+    if (full && imp->holdsPaints()) {
         imp->composeOwed = true;
         refreshPaintHold();
-
-        return;
+        if (forGrab || !imp->overlayOwed) {
+            return;
+        }
+        full = false;
     }
     if (!forGrab && (imp->swappedSerial < imp->composeSerial)) {
-        imp->composeOwed = true;
         if (!imp->swapWait->isActive()) {
             imp->swapWait->start();
         }
@@ -20624,61 +20520,122 @@ SceneViewport::compose(bool forGrab)
     const qreal dpr = devicePixelRatio();
     const int w = int(width() * dpr);
     const int h = int(height() * dpr);
-    if ((w <= 0) || (h <= 0) || !makeCurrent()) {
+    if ((w <= 0) || (h <= 0)) {
+        return;
+    }
+    if (!full) {
+        if ((w != imp->composeWidth) || (h != imp->composeHeight)) {
+            // The frame the window has is of another size, which only a compose replaces.
+            return;
+        }
+        imp->overlayOwed = false;
+        paintOverlayImage();
+        if (!imp->overlayUnshown) {
+            return;
+        }
+        if (imp->presentWindow->presentsOnItsThread()) {
+            const std::uint64_t serial = imp->presentWindow->presentAgain(imp->composeSerial + 1);
+            if (serial) {
+                imp->composeSerial = std::max(imp->composeSerial, serial);
+                imp->overlayUnshown = false;
+                imp->swapWait->start();
+            }
+
+            return;
+        }
+        if (imp->holdsPaints()) {
+            // Presenting inline makes the view's context current, which held paints are not to do;
+            // the compose after the hold shows the overlays.
+            return;
+        }
+    }
+    if (!makeCurrent()) {
         return;
     }
     if (!imp->presentWindow->beginCompose()) {
         // The window's thread is reading the target; it asks for the compose once done.
-        imp->composeOwed = true;
+        if (full) {
+            imp->composeOwed = true;
+        } else {
+            imp->overlayOwed = true;
+        }
 
         return;
     }
-    imp->composeOwed = false;
-    if ((w != imp->composeWidth) || (h != imp->composeHeight)) {
-        imp->makeComposeTarget(w, h, dpr);
-        // A new target, with nothing of the old image in it.
-        imp->presentedScene = false;
+    if (full) {
+        imp->composeOwed = false;
+        imp->overlayOwed = false;
+        if ((w != imp->composeWidth) || (h != imp->composeHeight)) {
+            imp->makeComposeTarget(w, h);
+            // A new target, with nothing of the old image in it.
+            imp->presentedScene = false;
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, imp->composeFbo);
+        glViewport(0, 0, w, h);
+        ++imp->composeSerial;
+        paintGL();
+        paintOverlayImage();
+    } else {
+        // The same target again, which the window shows with the new overlays over it.
+        ++imp->composeSerial;
     }
-    imp->composeDevice->setDevicePixelRatio(dpr);
-    glBindFramebuffer(GL_FRAMEBUFFER, imp->composeFbo);
-    glViewport(0, 0, w, h);
-    ++imp->composeSerial;
-    paintGL();
-    paintStaleCueParts();
     glBindFramebuffer(GL_FRAMEBUFFER, imp->composeFbo);
     imp->presentWindow->present(imp->composeTexture, w, h, imp->composeSerial);
+    imp->overlayUnshown = false;
     imp->swapWait->start();
 }
 
-void
-SceneViewport::paintStaleCueParts()
+bool
+SceneViewport::paintOverlayImage()
 {
-    std::vector<QWidget*> parts;
-    if (QWidget* corner = _imp->staleCueCorner.data()) {
-        parts.push_back(corner);
-    }
-    for (const QPointer<SceneStaleCueOverlay>& edge : _imp->staleCueEdges) {
-        if (QWidget* part = edge.data()) {
-            parts.push_back(part);
-        }
-    }
+    Implementation* imp = _imp.get();
     const qreal dpr = devicePixelRatio();
-    QPainter painter;
-    for (QWidget* part : parts) {
-        if (!part->isVisible() || part->size().isEmpty()) {
-            continue;
-        }
-        // The parts are siblings the present window covers; until the window draws them itself,
-        // each is drawn into the compose as its own paint would draw it.
-        QImage image(part->size() * dpr, QImage::Format_ARGB32_Premultiplied);
-        image.setDevicePixelRatio(dpr);
-        image.fill(Qt::transparent);
-        part->render(&image, QPoint(), QRegion(), QWidget::DrawChildren);
-        if (!painter.isActive() && !painter.begin(composeDevice())) {
-            return;
-        }
-        painter.drawImage(mapFromGlobal(part->mapToGlobal(QPoint(0, 0))), image);
+    const QSize size(int(width() * dpr), int(height() * dpr));
+    if (size.isEmpty() || !imp->presentWindow) {
+        return false;
     }
+    QImage image;
+    std::swap(image, imp->overlaySpare);
+    // The window may still hold the spare, to upload it; painting into it then would copy it.
+    if ((image.size() != size) || !image.isDetached()) {
+        image = QImage(size, QImage::Format_ARGB32_Premultiplied);
+    }
+    image.setDevicePixelRatio(dpr);
+    image.fill(Qt::transparent);
+    {
+        QPainter painter(&image);
+        painter.setPen(palette().color(foregroundRole()));
+        painter.setBackground(palette().brush(backgroundRole()));
+        painter.setFont(font());
+        painter.setRenderHint(QPainter::TextAntialiasing);
+        switch (imp->overlayContent) {
+        case Implementation::eOverlayContentNone:
+            break;
+        case Implementation::eOverlayContentStatus:
+            paintComposingStatusText(painter);
+            break;
+        case Implementation::eOverlayContentFull:
+            paintOverlay(painter);
+            break;
+        }
+        imp->staleCue.paint(painter);
+    }
+    SceneOverlayRect damage { 0, 0, size.width(), size.height() };
+    if (imp->overlayShown.size() == size) {
+        damage = sceneOverlayDamage(imp->overlayShown.constBits(), imp->overlayShown.bytesPerLine(), image.constBits(), image.bytesPerLine(), size.width(), size.height());
+    }
+    if (damage.empty()) {
+        imp->overlaySpare = std::move(image);
+
+        return false;
+    }
+    imp->presentWindow->setOverlay(image, damage);
+    imp->overlayUnshown = true;
+    imp->overlaySpare = std::move(imp->overlayShown);
+    imp->overlayShown = std::move(image);
+    setProperty("natronSceneOverlayPaints", QVariant::fromValue<qulonglong>(property("natronSceneOverlayPaints").toULongLong() + 1));
+
+    return true;
 }
 
 QImage
@@ -20689,14 +20646,12 @@ SceneViewport::readComposed()
     if (!imp->composeFbo || !makeCurrent()) {
         return QImage();
     }
-    QImage image(imp->composeWidth, imp->composeHeight, QImage::Format_RGBA8888);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, imp->composeFbo);
-    glPixelStorei(GL_PACK_ALIGNMENT, 4);
-    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
-    glReadPixels(0, 0, imp->composeWidth, imp->composeHeight, GL_RGBA, GL_UNSIGNED_BYTE, image.bits());
+    QImage image;
+    {
+        StormGLStateGuard guard;
+        image = ScenePresentWindow::readBack(imp->composeTexture, imp->composeWidth, imp->composeHeight, imp->overlayShown);
+    }
     glBindFramebuffer(GL_FRAMEBUFFER, imp->composeFbo);
-    // Shown opaque: the window's copy sets alpha to one.
-    image = image.mirrored().convertToFormat(QImage::Format_RGB32);
     image.setDevicePixelRatio(devicePixelRatio());
 
     return image;
@@ -20743,8 +20698,8 @@ SceneViewport::onFrameSwapped(quint64 serial,
     } else {
         startOwedFrame();
     }
-    if (imp->composeOwed) {
-        update();
+    if (imp->composeOwed || imp->overlayOwed) {
+        postCompose();
     }
 }
 
@@ -20833,6 +20788,7 @@ SceneViewport::paintGL()
         _imp->renderer.getBackgroundColor(background);
         glClearColor(background[0], background[1], background[2], 1.f);
         glClear(GL_COLOR_BUFFER_BIT);
+        _imp->overlayContent = Implementation::eOverlayContentNone;
 
         return;
     }
@@ -21097,8 +21053,29 @@ SceneViewport::paintGL()
         setProperty("natronSceneBoxes", drawnBoxes);
     }
 
-    QPainter painter(composeDevice());
-    painter.setRenderHint(QPainter::TextAntialiasing);
+    if (_imp->error.isEmpty() && rendererError.isEmpty() && isComposing() && _imp->composingShowsStatus()) {
+        paintComposingStatus();
+    }
+    _imp->overlayContent = Implementation::eOverlayContentFull;
+    publishOutOfDate();
+    if (converged) {
+        // When the last finished frame was drawn, for benchmarks and scripts.
+        setProperty("natronSceneLastPaintMs", QVariant::fromValue<qlonglong>(QDateTime::currentMSecsSinceEpoch()));
+    } else if ((status == SceneViewportRenderer::eRenderStatusRefining) && !stormOnRenderThread) {
+        update();
+    }
+    // eRenderStatusWaiting: the background render's listener asks for the next paint.
+} // paintGL
+
+void
+SceneViewport::paintOverlay(QPainter& painter)
+{
+    const qreal dpr = devicePixelRatio();
+    const int w = int(width() * dpr);
+    const int h = int(height() * dpr);
+    const QString rendererError = QString::fromStdString(_imp->renderer.getRendererError());
+    const QString cameraWarning = QString::fromStdString(_imp->renderer.getCameraWarning());
+    const SceneViewportRenderer::RefineStatus refine = _imp->renderer.getRefineStatus();
     {
         // For scripts: the numbers painted, the in-place refreshes of the viewed geometry with the
         // resyncs they caused, and the frame the geometry shown was evaluated at.
@@ -21133,9 +21110,7 @@ SceneViewport::paintGL()
         painter.setPen(QColor(230, 90, 80));
         painter.drawText(rect().adjusted(12, 12, -12, -12), Qt::AlignCenter | Qt::TextWordWrap, _imp->error.isEmpty() ? rendererError : _imp->error);
     } else if (isComposing() && _imp->composingShowsStatus()) {
-        painter.end();
-        paintComposingStatus();
-        painter.begin(composeDevice());
+        paintComposingStatusText(painter);
     } else if (_imp->renderer.hasScene()) {
         QString mode;
         for (const DrawModeEntry& entry : kDrawModes) {
@@ -21248,20 +21223,11 @@ SceneViewport::paintGL()
         painter.setBrush(QColor(255, 255, 255, 30));
         painter.drawRect(QRect(_imp->pressPos, _imp->lastPos).normalized());
     }
-    painter.end();
     if (hudLines != _imp->hudLines) {
         _imp->hudLines = hudLines;
         placeStaleCue();
     }
-    publishOutOfDate();
-    if (converged) {
-        // When the last finished frame was drawn, for benchmarks and scripts.
-        setProperty("natronSceneLastPaintMs", QVariant::fromValue<qlonglong>(QDateTime::currentMSecsSinceEpoch()));
-    } else if ((status == SceneViewportRenderer::eRenderStatusRefining) && !stormOnRenderThread) {
-        update();
-    }
-    // eRenderStatusWaiting: the background render's listener asks for the next paint.
-} // paintGL
+} // paintOverlay
 
 namespace {
 bool
@@ -22099,7 +22065,7 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
     _imp->cursorPos = e->position();
     _imp->cursorInside = true;
     if (_imp->paintHostNode.lock()) {
-        update();
+        updateOverlay();
     }
     if (_imp->attribPaint) {
         if (_imp->attribPaint->isBusy()) {
@@ -22114,7 +22080,7 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
             return;
         }
         if (_imp->attribPaint->target()) {
-            update();
+            updateOverlay();
         }
     }
     const QPoint pos = e->position().toPoint();
@@ -22210,7 +22176,11 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
     if (navigates) {
         endLockOutsideLookThrough();
     }
-    update();
+    if (_imp->dragRole == Implementation::eDragRoleMarquee) {
+        updateOverlay();
+    } else {
+        update();
+    }
     e->accept();
 }
 
@@ -22336,7 +22306,7 @@ SceneViewport::clearGesture()
     _imp->pressOwedHandle = false;
     _imp->pressOwedPick = false;
     if (marquee) {
-        update();
+        updateOverlay();
     }
 }
 
@@ -22452,7 +22422,7 @@ SceneViewport::checkPaintPrepareShown()
         return;
     }
     // A view that cannot draw has nothing to wait for; the stroke pays what drawing would have.
-    if (!isVisible() || _imp->widgetContextLost) {
+    if (!isVisible()) {
         effect->notePaintPrepareShown(generation);
         _imp->prepareShownTimer->stop();
 
@@ -23156,8 +23126,10 @@ SceneViewport::leaveEvent(QEvent* e)
     clearHover(false);
     _imp->hoverThrottle.left();
     _imp->cursorInside = false;
-    if (_imp->geoDisplay->setPointer(false, 0., 0.) || _imp->paintHostNode.lock() || (_imp->attribPaint && _imp->attribPaint->target())) {
+    if (_imp->geoDisplay->setPointer(false, 0., 0.)) {
         update();
+    } else if (_imp->paintHostNode.lock() || (_imp->attribPaint && _imp->attribPaint->target())) {
+        updateOverlay();
     }
     QWidget::leaveEvent(e);
 }

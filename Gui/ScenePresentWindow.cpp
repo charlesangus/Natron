@@ -25,6 +25,7 @@
 
 #include "ScenePresentWindow.h"
 
+#include <algorithm>
 #include <chrono>
 #include <thread>
 #include <vector>
@@ -32,6 +33,7 @@
 #include "Global/GLIncludes.h" //!<must be included before QOpenGLContext because of gl.h
 
 #include <QOpenGLContext>
+#include <QtCore/QDebug>
 #include <QtCore/QMetaObject>
 #include <QtCore/QThread>
 #include <QtGui/QExposeEvent>
@@ -82,6 +84,207 @@ copyFrame(const ScenePresentHandoff::Frame& frame,
     glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
 }
 
+/*
+ * The overlay image's texture in one context, and what blends it over that context's framebuffer.
+ * The texture keeps the last image uploaded; an upload of a newer one sends only the area changed
+ * since, unless the size differs or there is no texture yet.
+ */
+class OverlayLayer {
+public:
+    // Current context. damage: where image differs from the image uploaded last.
+    void upload(const QImage& image,
+                const SceneOverlayRect& damage)
+    {
+        if (image.isNull() || (image.format() != QImage::Format_ARGB32_Premultiplied)) {
+            _width = 0;
+            _height = 0;
+
+            return;
+        }
+        const bool whole = !_texture || (image.width() != _width) || (image.height() != _height);
+        if (!whole && damage.empty()) {
+            return;
+        }
+        if (!_texture) {
+            glGenTextures(1, &_texture);
+        }
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, _texture);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, int(image.bytesPerLine() / 4));
+        // ARGB32 is stored as one native-endian word per pixel: on little-endian x86, B, G, R, A.
+        if (whole) {
+            glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+            glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, image.width(), image.height(), 0, GL_BGRA, GL_UNSIGNED_BYTE, image.constBits());
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+            _width = image.width();
+            _height = image.height();
+        } else {
+            const int x = std::max(0, damage.x);
+            const int y = std::max(0, damage.y);
+            const int w = std::min(_width, damage.x + damage.width) - x;
+            const int h = std::min(_height, damage.y + damage.height) - y;
+            if ((w > 0) && (h > 0)) {
+                glPixelStorei(GL_UNPACK_SKIP_PIXELS, x);
+                glPixelStorei(GL_UNPACK_SKIP_ROWS, y);
+                // Texture rows are the image's rows top first; the blend reads them flipped.
+                glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_BGRA, GL_UNSIGNED_BYTE, image.constBits());
+            }
+        }
+        glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+        glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
+
+    // Current context: blends the overlay over fbo, width x height, if the overlay is of that size.
+    void draw(GLuint fbo,
+              int width,
+              int height)
+    {
+        if (!_texture || (_width != width) || (_height != height) || !ensureProgram()) {
+            return;
+        }
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+        glViewport(0, 0, width, height);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_STENCIL_TEST);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_FRAMEBUFFER_SRGB);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glEnable(GL_BLEND);
+        glBlendEquation(GL_FUNC_ADD);
+        // The image is premultiplied, as QPainter draws it; over an opaque frame alpha stays one.
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        glUseProgram(_program);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, _texture);
+        glBindVertexArray(_vertexArray);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glBindVertexArray(0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glUseProgram(0);
+        glDisable(GL_BLEND);
+    }
+
+    // Current context, the one the layer was used in.
+    void release()
+    {
+        if (_texture) {
+            glDeleteTextures(1, &_texture);
+        }
+        if (_program) {
+            glDeleteProgram(_program);
+        }
+        if (_vertexArray) {
+            glDeleteVertexArrays(1, &_vertexArray);
+        }
+        _texture = 0;
+        _program = 0;
+        _vertexArray = 0;
+        _programFailed = false;
+        _width = 0;
+        _height = 0;
+    }
+
+private:
+    static GLuint compile(GLenum kind,
+                          const char* source)
+    {
+        const GLuint shader = glCreateShader(kind);
+        glShaderSource(shader, 1, &source, nullptr);
+        glCompileShader(shader);
+        GLint ok = GL_FALSE;
+        glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+        if (!ok) {
+            char log[512] = {};
+            glGetShaderInfoLog(shader, sizeof(log) - 1, nullptr, log);
+            qWarning() << "ScenePresentWindow: the overlay shader did not compile:" << log;
+            glDeleteShader(shader);
+
+            return 0;
+        }
+
+        return shader;
+    }
+
+    bool ensureProgram()
+    {
+        if (_program) {
+            return true;
+        }
+        if (_programFailed) {
+            return false;
+        }
+        // One triangle over the viewport; each fragment takes its own texel, so the image lands
+        // pixel for pixel, unfiltered.
+        static const char* const kVertex = "#version 330 core\n"
+                                           "void main()\n"
+                                           "{\n"
+                                           "    vec2 corner = vec2((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0);\n"
+                                           "    gl_Position = vec4(corner, 0.0, 1.0);\n"
+                                           "}\n";
+        static const char* const kFragment = "#version 330 core\n"
+                                             "uniform sampler2D overlay;\n"
+                                             "out vec4 colour;\n"
+                                             "void main()\n"
+                                             "{\n"
+                                             "    ivec2 size = textureSize(overlay, 0);\n"
+                                             "    ivec2 at = ivec2(gl_FragCoord.xy);\n"
+                                             "    colour = texelFetch(overlay, ivec2(at.x, size.y - 1 - at.y), 0);\n"
+                                             "}\n";
+        const GLuint vertex = compile(GL_VERTEX_SHADER, kVertex);
+        const GLuint fragment = compile(GL_FRAGMENT_SHADER, kFragment);
+        GLuint program = 0;
+        if (vertex && fragment) {
+            program = glCreateProgram();
+            glAttachShader(program, vertex);
+            glAttachShader(program, fragment);
+            glLinkProgram(program);
+            GLint ok = GL_FALSE;
+            glGetProgramiv(program, GL_LINK_STATUS, &ok);
+            if (!ok) {
+                qWarning() << "ScenePresentWindow: the overlay shader did not link";
+                glDeleteProgram(program);
+                program = 0;
+            }
+        }
+        if (vertex) {
+            glDeleteShader(vertex);
+        }
+        if (fragment) {
+            glDeleteShader(fragment);
+        }
+        if (!program) {
+            _programFailed = true;
+
+            return false;
+        }
+        _program = program;
+        glUseProgram(_program);
+        glUniform1i(glGetUniformLocation(_program, "overlay"), 0);
+        glUseProgram(0);
+        // A core profile draws nothing without a vertex array bound, though this one feeds none.
+        glGenVertexArrays(1, &_vertexArray);
+
+        return true;
+    }
+
+    GLuint _texture = 0;
+    GLuint _program = 0;
+    GLuint _vertexArray = 0;
+    bool _programFailed = false;
+    int _width = 0;
+    int _height = 0;
+};
+
 qint64
 steadyNs()
 {
@@ -93,6 +296,7 @@ NATRON_NAMESPACE_ANONYMOUS_EXIT
 struct ScenePresentWindow::Implementation {
     QOpenGLContext* composer = nullptr;
     ScenePresentHandoff handoff;
+    SceneOverlayQueue<QImage> overlay;
     std::thread thread;
     bool threadStarted = false;
     // Main thread only.
@@ -100,6 +304,8 @@ struct ScenePresentWindow::Implementation {
     bool shutDown = false;
     // The composer's framebuffer to read frames through when presenting inline.
     GLuint inlineReadFbo = 0;
+    // The overlay's texture in the composer, when presenting inline.
+    OverlayLayer inlineOverlay;
 };
 
 ScenePresentWindow::ScenePresentWindow(QOpenGLContext* composer)
@@ -130,6 +336,67 @@ bool
 ScenePresentWindow::isPresentable() const
 {
     return !_imp->shutDown && _imp->handoff.isPresentable();
+}
+
+std::uint64_t
+ScenePresentWindow::presentAgain(std::uint64_t serial)
+{
+    if (_imp->shutDown || _imp->inlinePresent) {
+        return 0;
+    }
+
+    return _imp->handoff.presentAgain(serial);
+}
+
+void
+ScenePresentWindow::setOverlay(const QImage& overlay,
+                               const SceneOverlayRect& damage)
+{
+    _imp->overlay.post(overlay, damage);
+}
+
+QImage
+ScenePresentWindow::readBack(unsigned int texture,
+                             int width,
+                             int height,
+                             const QImage& overlay)
+{
+    if (!texture || (width <= 0) || (height <= 0)) {
+        return QImage();
+    }
+    GLuint fbos[2] = {};
+    GLuint target = 0;
+    glGenFramebuffers(2, fbos);
+    glGenTextures(1, &target);
+    glBindTexture(GL_TEXTURE_2D, target);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbos[1]);
+    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target, 0);
+    ScenePresentHandoff::Frame frame;
+    frame.texture = texture;
+    frame.width = width;
+    frame.height = height;
+    // The same copy and blend as a present, so that the image is the one the window shows.
+    copyFrame(frame, fbos[0], fbos[1]);
+    OverlayLayer layer;
+    if (!overlay.isNull()) {
+        layer.upload(overlay, SceneOverlayRect());
+        layer.draw(fbos[1], width, height);
+    }
+    layer.release();
+    QImage image(width, height, QImage::Format_RGBA8888);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, fbos[1]);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+    glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, image.bits());
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(2, fbos);
+    glDeleteTextures(1, &target);
+
+    return image.mirrored().convertToFormat(QImage::Format_RGB32);
 }
 
 void
@@ -193,7 +460,11 @@ ScenePresentWindow::present(unsigned int texture,
         if (!_imp->inlineReadFbo) {
             glGenFramebuffers(1, &_imp->inlineReadFbo);
         }
-        copyFrame(taken.frame, _imp->inlineReadFbo, composer->defaultFramebufferObject());
+        const GLuint windowFbo = composer->defaultFramebufferObject();
+        copyFrame(taken.frame, _imp->inlineReadFbo, windowFbo);
+        const SceneOverlayQueue<QImage>::Taken overlay = _imp->overlay.take();
+        _imp->inlineOverlay.upload(overlay.image, overlay.damage);
+        _imp->inlineOverlay.draw(windowFbo, taken.frame.width, taken.frame.height);
         composer->swapBuffers(this);
         swapped = true;
     }
@@ -225,6 +496,7 @@ ScenePresentWindow::shutDown()
         glDeleteFramebuffers(1, &_imp->inlineReadFbo);
         _imp->inlineReadFbo = 0;
     }
+    _imp->inlineOverlay.release();
 }
 
 void
@@ -249,6 +521,8 @@ ScenePresentWindow::startThread()
         }
         GLuint readFbo = 0;
         glGenFramebuffers(1, &readFbo);
+        // A thread started again has a new context, whose texture takes the whole image.
+        OverlayLayer overlayLayer;
         for (;;) {
             ScenePresentHandoff::Taken taken = imp->handoff.waitTake();
             deleteFences(taken.dropped);
@@ -262,7 +536,13 @@ ScenePresentWindow::startThread()
                 glWaitSync(syncOf(taken.frame.fence), 0, GL_TIMEOUT_IGNORED);
                 glDeleteSync(syncOf(taken.frame.fence));
             }
-            copyFrame(taken.frame, readFbo, context.defaultFramebufferObject());
+            const GLuint windowFbo = context.defaultFramebufferObject();
+            copyFrame(taken.frame, readFbo, windowFbo);
+            {
+                const SceneOverlayQueue<QImage>::Taken overlay = imp->overlay.take();
+                overlayLayer.upload(overlay.image, overlay.damage);
+            }
+            overlayLayer.draw(windowFbo, taken.frame.width, taken.frame.height);
             GLsync copiedFence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
             glFlush();
             const ScenePresentHandoff::Copied copied = imp->handoff.copied(copiedFence);
@@ -285,6 +565,7 @@ ScenePresentWindow::startThread()
         glFinish();
         deleteFences(imp->handoff.drain());
         glDeleteFramebuffers(1, &readFbo);
+        overlayLayer.release();
         context.doneCurrent();
     });
 }

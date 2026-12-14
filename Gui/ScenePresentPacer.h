@@ -33,6 +33,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -301,6 +302,11 @@ private:
  * so is one whose size is not the window's, as copying it would stretch or crop it. Nothing is
  * taken while the window is not presentable (hidden or not exposed).
  *
+ * presentAgain() hands over the frame taken last once more, with no fence and nothing drawn, for
+ * the presenting thread to copy again with what it draws over it changed. The composing thread
+ * draws into the target only between beginCompose() and composed(), so the target still holds
+ * that frame whenever the composing thread calls it.
+ *
  * Fences are opaque: each is handed back exactly once to the thread that is to release it, through
  * a return value or drain(). Any thread may call anything; waitTake() blocks.
  **/
@@ -356,6 +362,32 @@ public:
         }
 
         return begin;
+    }
+
+    // The serial whose swap will show the frame again: serial, or that of a frame waiting to be
+    // taken, which stands in for it. Zero when no frame was taken since the last drain(). A frame
+    // being copied is followed by another copy.
+    std::uint64_t presentAgain(std::uint64_t serial)
+    {
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            if (!_last) {
+                return 0;
+            }
+            if (_pending) {
+                return _pending->serial;
+            }
+            _againSerial = serial;
+            if (_presenting) {
+                _againOwed = true;
+
+                return serial;
+            }
+            queueAgainLocked();
+        }
+        _wake.notify_all();
+
+        return serial;
     }
 
     void composed(const Frame& frame)
@@ -423,6 +455,12 @@ public:
         _presenting = false;
         result.composeOwed = _composeOwed;
         _composeOwed = false;
+        if (_againOwed) {
+            _againOwed = false;
+            if (!_pending) {
+                queueAgainLocked();
+            }
+        }
 
         return result;
     }
@@ -477,11 +515,21 @@ public:
             fences.push_back(_copied);
         }
         _copied = nullptr;
+        _last.reset();
+        _againOwed = false;
 
         return fences;
     }
 
 private:
+    void queueAgainLocked()
+    {
+        Frame frame = *_last;
+        frame.fence = nullptr;
+        frame.serial = _againSerial;
+        _pending = frame;
+    }
+
     Taken takeLocked()
     {
         Taken taken;
@@ -505,6 +553,7 @@ private:
         taken.frame = *_pending;
         _pending.reset();
         _presenting = true;
+        _last = taken.frame;
 
         return taken;
     }
@@ -512,6 +561,10 @@ private:
     mutable std::mutex _mutex;
     std::condition_variable _wake;
     std::optional<Frame> _pending;
+    // The frame taken last, its fence long released, for presentAgain().
+    std::optional<Frame> _last;
+    bool _againOwed = false;
+    std::uint64_t _againSerial = 0;
     Fence _copied = nullptr;
     bool _presenting = false;
     bool _composeOwed = false;
@@ -520,6 +573,128 @@ private:
     int _width = 0;
     int _height = 0;
     std::uint64_t _swappedSerial = 0;
+};
+
+// A rectangle of pixels, top-left origin; empty when width or height is not positive.
+struct SceneOverlayRect {
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+
+    bool empty() const
+    {
+        return (width <= 0) || (height <= 0);
+    }
+
+    SceneOverlayRect united(const SceneOverlayRect& other) const
+    {
+        if (empty()) {
+            return other;
+        }
+        if (other.empty()) {
+            return *this;
+        }
+        const int left = std::min(x, other.x);
+        const int top = std::min(y, other.y);
+        const int right = std::max(x + width, other.x + other.width);
+        const int bottom = std::max(y + height, other.y + other.height);
+
+        return SceneOverlayRect { left, top, right - left, bottom - top };
+    }
+
+    bool operator==(const SceneOverlayRect& other) const
+    {
+        return (x == other.x) && (y == other.y) && (width == other.width) && (height == other.height);
+    }
+};
+
+/**
+ * @brief The bounds of the pixels that differ between two images of width x height 32-bit pixels,
+ * rows top first, each image's rows stride bytes apart; empty when they are the same.
+ **/
+inline SceneOverlayRect
+sceneOverlayDamage(const unsigned char* before,
+                   std::ptrdiff_t beforeStride,
+                   const unsigned char* after,
+                   std::ptrdiff_t afterStride,
+                   int width,
+                   int height)
+{
+    const std::size_t rowBytes = std::size_t(std::max(0, width)) * 4;
+    const auto rowDiffers = [&](int row) {
+        return std::memcmp(before + row * beforeStride, after + row * afterStride, rowBytes) != 0;
+    };
+    int top = 0;
+    while ((top < height) && !rowDiffers(top)) {
+        ++top;
+    }
+    if (top >= height) {
+        return SceneOverlayRect();
+    }
+    int bottom = height - 1;
+    while ((bottom > top) && !rowDiffers(bottom)) {
+        --bottom;
+    }
+    int left = width;
+    int right = -1;
+    for (int row = top; row <= bottom; ++row) {
+        const unsigned char* a = before + row * beforeStride;
+        const unsigned char* b = after + row * afterStride;
+        for (int column = 0; column < left; ++column) {
+            if (std::memcmp(a + column * 4, b + column * 4, 4) != 0) {
+                left = column;
+                break;
+            }
+        }
+        for (int column = width - 1; column > right; --column) {
+            if (std::memcmp(a + column * 4, b + column * 4, 4) != 0) {
+                right = column;
+                break;
+            }
+        }
+    }
+
+    return SceneOverlayRect { left, top, right + 1 - left, bottom + 1 - top };
+}
+
+/**
+ * @brief An overlay image handed from the thread drawing it to the thread uploading it. Each image
+ * posted comes with the area in which it differs from the one before; take() returns the newest
+ * image with the union of the areas posted since the last take(), which is what an upload of the
+ * newest image over the last one taken must cover. Any thread may call either.
+ **/
+template <typename Image>
+class SceneOverlayQueue {
+public:
+    struct Taken {
+        Image image;
+        SceneOverlayRect damage;
+    };
+
+    void post(const Image& image,
+              const SceneOverlayRect& damage)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _image = image;
+        _damage = _damage.united(damage);
+    }
+
+    Taken take()
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        Taken taken;
+        taken.image = _image;
+        taken.damage = _damage;
+        _damage = SceneOverlayRect();
+
+        return taken;
+    }
+
+private:
+    std::mutex _mutex;
+    Image _image {};
+    SceneOverlayRect _damage;
 };
 
 NATRON_NAMESPACE_EXIT

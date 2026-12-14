@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <memory>
 
+#include <QtGui/QImage>
 #include <QtGui/QWindow>
 
 #include "Gui/ScenePresentPacer.h"
@@ -47,7 +48,9 @@ NATRON_NAMESPACE_ENTER
  * The main thread composes each frame into a texture of the composing context's share group and
  * hands it over with present(); the presenting thread, in a context of that share group made
  * current on this window, waits on the frame's fence, copies the texture to the window and swaps.
- * ScenePresentHandoff keeps the two from touching the texture at once.
+ * ScenePresentHandoff keeps the two from touching the texture at once. Over each frame the window
+ * blends the overlay image the main thread painted last, uploaded to a texture of the presenting
+ * context as far as it changed.
  *
  * Where Qt cannot make a context current on a window from another thread, the composing context
  * itself is made current on the window to copy and swap, on the main thread.
@@ -70,6 +73,19 @@ public:
 
     // Main thread, composer current, after the frame's last draw into texture.
     void present(unsigned int texture, int width, int height, std::uint64_t serial);
+
+    // Main thread: has the frame presented last copied to the window again, with the overlay set
+    // since over it. Returns the serial whose frameSwapped() shows it; zero when presenting
+    // inline or with no frame to show again. Needs no context current.
+    std::uint64_t presentAgain(std::uint64_t serial);
+
+    // Main thread: the premultiplied ARGB32 image blended over every frame presented from now on,
+    // and the pixels in which it differs from the one set before. Shown at the next present().
+    void setOverlay(const QImage& overlay, const SceneOverlayRect& damage);
+
+    // Main thread, composer current: the frame in texture with overlay blended over it as the
+    // window shows them, alpha one; null when GL fails. The caller restores the GL state.
+    static QImage readBack(unsigned int texture, int width, int height, const QImage& overlay);
 
     // Main thread: the size in pixels frames are composed at, which the window is laid out to.
     void setFrameSize(int width, int height);

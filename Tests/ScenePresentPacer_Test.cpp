@@ -520,3 +520,231 @@ TEST_F(ScenePresentHandoffTest, WaitTakeWakesForAFrameAndForStop)
     ASSERT_TRUE(again.taken);
     EXPECT_EQ(fence(2), again.frame.fence);
 }
+
+TEST_F(ScenePresentHandoffTest, PresentAgainCopiesTheLastFrameWithNoFence)
+{
+    Handoff handoff;
+    handoff.setWindowSize(64, 32);
+    handoff.setPresentable(true);
+    EXPECT_EQ(0u, handoff.presentAgain(5)) << "nothing was taken to show again";
+    compose(handoff, 1);
+    ASSERT_TRUE(handoff.take().taken);
+    EXPECT_EQ(nullptr, handoff.copied(fence(2)).replaced);
+    handoff.swapped(1);
+
+    EXPECT_EQ(5u, handoff.presentAgain(5));
+    const Handoff::Taken again = handoff.take();
+    ASSERT_TRUE(again.taken);
+    EXPECT_EQ(nullptr, again.frame.fence);
+    EXPECT_EQ(7u, again.frame.texture);
+    EXPECT_EQ(5u, again.frame.serial);
+    EXPECT_TRUE(handoff.presenting());
+    EXPECT_FALSE(handoff.beginCompose().may) << "the target is being copied again";
+    const Handoff::Copied copied = handoff.copied(fence(3));
+    EXPECT_EQ(fence(2), copied.replaced);
+    EXPECT_TRUE(copied.composeOwed);
+    const Handoff::Begin begin = handoff.beginCompose();
+    ASSERT_TRUE(begin.may);
+    EXPECT_EQ(fence(3), begin.copied);
+}
+
+TEST_F(ScenePresentHandoffTest, PresentAgainWhileCopyingCopiesOnceMoreAfter)
+{
+    Handoff handoff;
+    handoff.setWindowSize(64, 32);
+    handoff.setPresentable(true);
+    compose(handoff, 1);
+    ASSERT_TRUE(handoff.take().taken);
+    EXPECT_EQ(6u, handoff.presentAgain(6));
+    EXPECT_FALSE(handoff.take().taken) << "one copy at a time";
+    handoff.copied(fence(2));
+    const Handoff::Taken again = handoff.take();
+    ASSERT_TRUE(again.taken);
+    EXPECT_EQ(nullptr, again.frame.fence);
+    EXPECT_EQ(6u, again.frame.serial);
+    handoff.copied(fence(3));
+    EXPECT_FALSE(handoff.take().taken) << "asked once, copied once";
+}
+
+TEST_F(ScenePresentHandoffTest, AFrameWaitingStandsInForPresentAgain)
+{
+    Handoff handoff;
+    handoff.setWindowSize(64, 32);
+    handoff.setPresentable(true);
+    compose(handoff, 1);
+    ASSERT_TRUE(handoff.take().taken);
+    handoff.copied(fence(2));
+    compose(handoff, 3);
+    EXPECT_EQ(3u, handoff.presentAgain(9));
+    const Handoff::Taken taken = handoff.take();
+    ASSERT_TRUE(taken.taken);
+    EXPECT_EQ(fence(3), taken.frame.fence);
+    EXPECT_EQ(3u, taken.frame.serial);
+    handoff.copied(fence(4));
+    EXPECT_FALSE(handoff.take().taken);
+}
+
+TEST_F(ScenePresentHandoffTest, PresentAgainAfterDrainShowsNothing)
+{
+    Handoff handoff;
+    handoff.setWindowSize(64, 32);
+    handoff.setPresentable(true);
+    compose(handoff, 1);
+    ASSERT_TRUE(handoff.take().taken);
+    handoff.copied(fence(2));
+    handoff.drain();
+    EXPECT_EQ(0u, handoff.presentAgain(4));
+    EXPECT_FALSE(handoff.take().taken);
+}
+
+TEST_F(ScenePresentHandoffTest, AComposeDropsAFramePresentedAgainUntaken)
+{
+    Handoff handoff;
+    handoff.setWindowSize(64, 32);
+    handoff.setPresentable(true);
+    compose(handoff, 1);
+    ASSERT_TRUE(handoff.take().taken);
+    handoff.copied(fence(2));
+    EXPECT_EQ(4u, handoff.presentAgain(4));
+    const Handoff::Begin begin = handoff.beginCompose();
+    ASSERT_TRUE(begin.may);
+    EXPECT_EQ(nullptr, begin.dropped) << "a frame shown again carries no fence";
+    EXPECT_EQ(fence(2), begin.copied);
+    handoff.composed(frame(5));
+    const Handoff::Taken taken = handoff.take();
+    ASSERT_TRUE(taken.taken);
+    EXPECT_EQ(fence(5), taken.frame.fence);
+}
+
+namespace {
+// Overlay images of 32-bit pixels, rows padded past the width as QImage pads them.
+struct OverlayPixels {
+    int width;
+    int height;
+    std::ptrdiff_t stride;
+    std::vector<unsigned char> bytes;
+
+    OverlayPixels(int w,
+                  int h)
+        : width(w)
+        , height(h)
+        , stride(std::ptrdiff_t(w) * 4 + 8)
+        , bytes(std::size_t(stride) * std::size_t(h), 0)
+    {
+    }
+
+    void set(int x,
+             int y,
+             unsigned char value)
+    {
+        bytes[std::size_t(y * stride + x * 4 + 3)] = value;
+    }
+
+    SceneOverlayRect damageTo(const OverlayPixels& after) const
+    {
+        return sceneOverlayDamage(bytes.data(), stride, after.bytes.data(), after.stride, width, height);
+    }
+};
+
+SceneOverlayRect
+overlayRect(int x,
+            int y,
+            int w,
+            int h)
+{
+    return SceneOverlayRect { x, y, w, h };
+}
+} // namespace
+
+TEST(SceneOverlayDamageTest, SameImagesHaveNoDamage)
+{
+    OverlayPixels a(16, 8);
+    OverlayPixels b(16, 8);
+    // Padding past the width is never part of the image.
+    b.bytes[std::size_t(16 * 4)] = 9;
+    EXPECT_TRUE(a.damageTo(b).empty());
+    EXPECT_TRUE(a.damageTo(a).empty());
+}
+
+TEST(SceneOverlayDamageTest, BoundsEveryChangedPixel)
+{
+    OverlayPixels a(16, 8);
+    OverlayPixels b(16, 8);
+    b.set(3, 2, 255);
+    EXPECT_EQ(overlayRect(3, 2, 1, 1), a.damageTo(b));
+    b.set(12, 5, 10);
+    EXPECT_EQ(overlayRect(3, 2, 10, 4), a.damageTo(b));
+    // A pixel cleared is as much a change as one drawn.
+    EXPECT_EQ(overlayRect(3, 2, 10, 4), b.damageTo(a));
+    OverlayPixels c(16, 8);
+    c.set(0, 7, 1);
+    c.set(15, 0, 1);
+    EXPECT_EQ(overlayRect(0, 0, 16, 8), a.damageTo(c));
+}
+
+TEST(SceneOverlayDamageTest, RowsBetweenChangesKeepTheWidestColumns)
+{
+    OverlayPixels a(32, 16);
+    OverlayPixels b(32, 16);
+    b.set(10, 1, 1);
+    b.set(4, 7, 1);
+    b.set(20, 9, 1);
+    b.set(11, 14, 1);
+    EXPECT_EQ(overlayRect(4, 1, 17, 14), a.damageTo(b));
+}
+
+TEST(SceneOverlayDamageTest, UnionOfRects)
+{
+    EXPECT_EQ(overlayRect(1, 2, 3, 4), SceneOverlayRect().united(overlayRect(1, 2, 3, 4)));
+    EXPECT_EQ(overlayRect(1, 2, 3, 4), overlayRect(1, 2, 3, 4).united(SceneOverlayRect()));
+    EXPECT_EQ(overlayRect(0, 0, 10, 10), overlayRect(0, 0, 2, 2).united(overlayRect(8, 8, 2, 2)));
+    EXPECT_TRUE(overlayRect(5, 5, 0, 3).empty());
+}
+
+TEST(SceneOverlayQueueTest, TakeHasTheNewestImageAndEveryChangeSinceTheLastTake)
+{
+    SceneOverlayQueue<int> queue;
+    SceneOverlayQueue<int>::Taken taken = queue.take();
+    EXPECT_EQ(0, taken.image);
+    EXPECT_TRUE(taken.damage.empty());
+
+    queue.post(1, overlayRect(0, 0, 2, 2));
+    queue.post(2, overlayRect(10, 10, 2, 2));
+    // An image the same as the one before changes nothing, but is still the newest.
+    queue.post(3, SceneOverlayRect());
+    taken = queue.take();
+    EXPECT_EQ(3, taken.image);
+    EXPECT_EQ(overlayRect(0, 0, 12, 12), taken.damage);
+
+    taken = queue.take();
+    EXPECT_EQ(3, taken.image);
+    EXPECT_TRUE(taken.damage.empty());
+
+    queue.post(4, overlayRect(4, 4, 1, 1));
+    taken = queue.take();
+    EXPECT_EQ(4, taken.image);
+    EXPECT_EQ(overlayRect(4, 4, 1, 1), taken.damage);
+}
+
+TEST(SceneOverlayQueueTest, PostsFromAnotherThreadAreAllCovered)
+{
+    SceneOverlayQueue<int> queue;
+    std::thread drawer([&queue]() {
+        for (int i = 0; i < 1000; ++i) {
+            queue.post(i + 1, overlayRect(i % 50, i / 50, 1, 1));
+        }
+    });
+    SceneOverlayRect covered;
+    int newest = 0;
+    for (int i = 0; i < 200; ++i) {
+        const SceneOverlayQueue<int>::Taken taken = queue.take();
+        EXPECT_GE(taken.image, newest);
+        newest = taken.image;
+        covered = covered.united(taken.damage);
+    }
+    drawer.join();
+    const SceneOverlayQueue<int>::Taken last = queue.take();
+    covered = covered.united(last.damage);
+    EXPECT_EQ(1000, last.image);
+    EXPECT_EQ(overlayRect(0, 0, 50, 20), covered);
+}

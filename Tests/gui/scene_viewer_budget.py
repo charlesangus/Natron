@@ -1043,21 +1043,19 @@ try:
         def stale_cue():
             """The view's stale cue: (shown, the work it is behind on, the line drawn, the corner part's
             geometry in the view's parent and the view's own, or None for either before the first cue)."""
-            # Nothing is held across a call or a yield, and no parent wrapper is made: a wrapper of
-            # the cue part dies with the C++ widget whenever the view's parent tears down, so each
-            # read finds the part by name and a part that is gone reads as not shown.
+            # Nothing is held across a call or a yield, and no parent wrapper is made: one dies with
+            # the C++ widget whenever the view's parent tears down.
             try:
                 v = view()
                 if v is None:
                     return (False, "", "", None, None)
-                corner = None
-                for w in QApplication.allWidgets():
-                    if w.objectName() == "natronSceneStaleCue":
-                        corner = w
-                        break
+                geometry = v.geometry()
+                corner = v.property("natronSceneStaleCueRect")
+                cue = None
+                if corner is not None and not corner.isNull():
+                    cue = corner.translated(geometry.left(), geometry.top())
                 return (bool(v.property("natronStaleCueVisible")), str(v.property("natronSceneStaleWork") or ""),
-                        str(v.property("natronSceneStaleCueText") or ""),
-                        corner.geometry() if corner is not None and corner.isVisible() else None, v.geometry())
+                        str(v.property("natronSceneStaleCueText") or ""), cue, geometry)
             except RuntimeError:
                 return (False, "", "", None, None)
 

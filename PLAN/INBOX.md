@@ -109,3 +109,7 @@ WarpChainAbortLatencyTest failed once and passed on ctest retry in M547 - Pyro L
 ### 2026-12-14T12:30:00Z — change-request
 - refs: none
 - Test failure (flake, passed on ctest's rerun): `WarpChainAbortLatencyTest.RotoReturnsPromptlyAfterAnAbort` in remote run 49269360550 (fast, lavapipe, milestone/m845-gpu-clone-and-smear-brushes 64556ea9fa): `Tests/Native/WarpChainAbortLatency_Test.cpp:641` expected probe->units > 0, actual 0 — "Roto never reached RotoFeatherRows". The probe depends on the render reaching a stage before the abort; looks timing-dependent. Worth a milestone to make the probe deterministic.
+
+### 2026-12-14T14:30:00Z — change-request
+- refs: none
+- Test failures predating M845 - GPU Clone And Smear Brushes' present work, seen on ship/f11-based builds (remote runs 49257444584, 49269360550, 49287161354 on d3cbd8f0a9 and later): `Tests/gui/m600_viewer_playback.py` "pass 1: no frame skipped" and "frames come at the project rate (mean ~56 ms, budget 46 ms)" on CI llvmpipe; `Tests/gui/scene_viewer_budget.py` "[out of view] Polygon Limit 5600, framed: no kept unit is farther than a demoted one" (fixed on main by #612; F11's branch needs main merged). The m600 rate miss needs a look at whether the budget suits llvmpipe or playback is slow on F11's branch.

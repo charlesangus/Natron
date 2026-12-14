@@ -140,3 +140,7 @@ USDRenderMoonRayDeepTest failed both attempts in M548 - Pyro Quick Setups And Ch
 - Test failure (flake, again): `WarpChainAbortLatencyTest.RotoReturnsPromptlyAfterAnAbort`, "Roto never reached RotoFeatherRows" (`Tests/Native/WarpChainAbortLatency_Test.cpp:641`), remote run 49343117948 on milestone/m845-gpu-clone-and-smear-brushes 0756ae356b. The code under test hasn't changed there. Second sighting today after run 49269360550; see the earlier entry.
 
 - 2026-12-14 — **Flake (natron-executor-7):** `GeoWrangleGpuTest` failed and then passed on retry in M548 - Pyro Quick Setups And Checkpoints' release gate 49343956030 (0f1437d142, shard 1). M548 touches no GeoWrangle code. For M835 - Gate Flakes And Weak Checks.
+
+### 2026-12-14T10:00:00Z — change-request
+- refs: M483, M485, M488
+- Naming decision (user, 2026-12-14, recorded in M482 - Geometry VOP Node's Decisions): kernel graph containers are `<Context>KernelGraph` — `ParticleKernelGraph` (not PopVOP), `ImageKernelGraph`, `ChannelKernelGraph` — and inner nodes use plain names (Read Attribute, Write Attribute, Read From Input, Context, Code, Select, Group, If, For Loop, While Loop). Update M483 - Particle VOP Node, M485 - Image VOP Node and M488 - Channel Operators And Channel VOP (and consider renaming those milestones away from "VOP").

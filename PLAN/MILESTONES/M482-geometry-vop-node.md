@@ -1,11 +1,11 @@
 # M482 - Geometry VOP Node
 
-The first kernel-target network. `GeoVOP` is a `NetworkBuilder` (M351 - Shader Graph Presentation) in the geometry graph. It is the graph twin of `GeoWrangle` from M360 - Geometry Kernel Language. The network generates kernel-language source and runs through the existing front end and runner on `GeoKernelBinding` (`PLAN/DECISIONS/2026-11-17-generic-port-networks.md`). This milestone also lands the context-neutral kernel node library and code generator, which M483 - Particle VOP Node, M485 - Image VOP Node and M488 - Channel Operators And Channel VOP reuse.
+The first kernel-target network. `GeoKernelGraph` is a `NetworkBuilder` (M351 - Shader Graph Presentation) in the geometry graph. It is the graph twin of `GeoWrangle` from M360 - Geometry Kernel Language. The network generates kernel-language source and runs through the existing front end and runner on `GeoKernelBinding` (`PLAN/DECISIONS/2026-11-17-generic-port-networks.md`). This milestone also lands the context-neutral kernel node library and code generator, which M483 - Particle VOP Node, M485 - Image VOP Node and M488 - Channel Operators And Channel VOP reuse.
 
 Acceptance sketch:
-- A GeoVOP that binds `P`, adds noise scaled by a Parameter node and exports `P` matches the equivalent `GeoWrangle` snippet bit-for-bit.
+- A GeoKernelGraph that binds `P`, adds noise scaled by a Parameter node and exports `P` matches the equivalent `GeoWrangle` snippet bit-for-bit.
 - A wiring or type error shows on the offending node, and "View Code" shows the generated snippet with that node's lines highlighted.
-- Parameter nodes appear on the GeoVOP's panel and can be animated.
+- Parameter nodes appear on the GeoKernelGraph's panel and can be animated.
 
 Code facts found at elaboration (main 72675b236c):
 - GeoWrangle is a `NativeEffectBase` (`Engine/Nodes/Geometry/GeoWrangle.h`) while `NetworkBuilder` is a `NodeGroup` (`Engine/Nodes/Network/NetworkBuilder.h:43`), so GeoWrangle's cook (compile cache, abort, GPU fallback, errors; `GeoWrangle.cpp:433-630`) is extracted into a shared helper first.
@@ -23,7 +23,7 @@ Code facts found at elaboration (main 72675b236c):
 - Bind and Bind Export (read and write an `@attr`), Global (context globals from the binding, e.g. `@ptnum`, `@Frame`), and Parameter (a container knob read through `ch()`).
 - Structure nodes: Snippet (inline kernel source), Subnet (nesting the same container class), If block and For/While loop blocks.
 - A code generator: topological emission into kernel source, a line-to-node map, compile errors routed to nodes, and a "View Code" panel.
-- The `GeoVOP` node: run over points, primitives, vertices or detail, as GeoWrangle does; second-input reads.
+- The `GeoKernelGraph` node: run over points, primitives, vertices or detail, as GeoWrangle does; second-input reads.
 
 **Out:**
 - Particle, image and channel contexts: M483 - Particle VOP Node, M485 - Image VOP Node, M488 - Channel Operators And Channel VOP.
@@ -37,7 +37,7 @@ Code facts found at elaboration (main 72675b236c):
 - Two Bind Exports of one attribute: the later one in topological order wins, and the node warns.
 
 **Assumptions:**
-- Unconfirmed: the node names `GeoVOP` and `PopVOP`.
+- Unconfirmed: the node names `GeoKernelGraph` and `PopVOP`.
 - Codegen plus compile stays under about 1 ms per edit (M360's front end compiles in about 0.1 ms). Printed by a test, never asserted (no timing gates).
 
 ## Phase 482.1: Kernel target and node library
@@ -63,28 +63,28 @@ Code facts found at elaboration (main 72675b236c):
   - approach: Operator families mapping to existing kernel builtins only (KernelParser.cpp), no new language features. Arithmetic: Add, Subtract, Multiply, Divide, Negate, Abs, Modulo, Power, Min, Max, Clamp, Fit, Lerp, Smooth, Floor, Ceil, Round. Trig: Sin, Cos, Tan, Asin, Acos, Atan2. Vector: Dot, Cross, Length, Normalize, Distance, Vector To Float, Float To Vector. Matrix: Make Transform, Multiply Matrix, Invert, Ident. Logic: Compare (equal, less, …), Two Way Switch. Noise, one node each: noise, snoise, onoise, anoise, pnoise, vnoise/wnoise, xnoise, curlnoise, flownoise. Constant: the full signature list. Defaults and inputs follow the VOP reference docs under `.local/docs/houdini/nodes/vop/`. Ramp has a Parametric knob `ramp` whose template reads `chramp` on a node-scoped parameter (registered by P3.T1). Labels are readable script names; no tooltip names another product.
   - verify: gtest `KernelNodeLibrary*.EveryTemplateCompiles`: every node × signature, wrapped with default literals into a one-line snippet, compiles with `kernelCompile` on `GeoKernelBinding(eGeoAttribClassPoint)` (INSTANTIATE_TEST_CASE_P, no GTEST_SKIP).
 
-## Phase 482.2: GeoVOP container and context nodes
+## Phase 482.2: GeoKernelGraph container and context nodes
 
 - [ ] M482.P2.T1 — Extract the geometry kernel cook out of GeoWrangle
   - size: M
   - files: Engine/Nodes/Geometry/GeoKernelCook.{h,cpp} (new), Engine/Nodes/Geometry/GeoWrangle.{h,cpp}
   - approach: Pure refactor into a helper keyed by `(source, runOver, parameters)` that both node kinds own: the compile cache (`GeoWrangle::compile`, :433-461), the run options (`setupKernel`, :463-497: frame, time, timeInc from `loop.dt`, group) and the run (`renderGeometry`, :543-630: abort lambda with edit generation, GPU placement/rejection memo, CPU-fallback info message). GeoWrangle and ParticleWrangle (`kernelSetup`) keep their behaviour exactly.
   - verify: gtest `GeoWrangle*:GeoWrangleParams*:GeoKernelRunner*:ParticleWrangle*` and `GeoWrangleGpu*` unchanged and green.
-- [ ] M482.P2.T2 — `KernelContext` seam and the GeoVOP node shell
+- [ ] M482.P2.T2 — `KernelContext` seam and the GeoKernelGraph node shell
   - size: M
-  - files: Engine/Nodes/Network/Kernel/KernelContext.h (new), Engine/Nodes/Geometry/GeoVOP.{h,cpp} (new), Engine/AppManager.cpp, Tests/Native/GeoVOP_Test.cpp (new)
-  - approach: `KernelContext` is the abstract per-context description M483/M485/M488 implement: binding factory (`std::unique_ptr<KernelBinding>`), builtin global names and types, standard attributes the Global and Output nodes offer (geometry: P, N, Cd, v, force, id; OpInput handles 0/1). `GeoVOP : NetworkBuilder` with targets `{"kernel"}`, registered like USDMaterialBuilder (AppManager.cpp:2329-2330) under `PLUGIN_GROUP_GEOMETRY_SCRIPT`; geometry in and out. Knobs mirror GeoWrangle's: `runOver` "Run Over" (same option ids and tooltips), `group` "Group" (ignored for Detail). `populateNewGraph` (mirror USDMaterialBuilder.cpp:115-127) creates Input nodes "Source" and "Second", and the Global and Output nodes once T3 exists. Cook is a passthrough for now.
-  - verify: gtest `GeoVOP*.Shell`: Source/Second inputs, Run Over/Group with GeoWrangle's options, passthrough output; save/load keeps the inner graph.
+  - files: Engine/Nodes/Network/Kernel/KernelContext.h (new), Engine/Nodes/Geometry/GeoKernelGraph.{h,cpp} (new), Engine/AppManager.cpp, Tests/Native/GeoKernelGraph_Test.cpp (new)
+  - approach: `KernelContext` is the abstract per-context description M483/M485/M488 implement: binding factory (`std::unique_ptr<KernelBinding>`), builtin global names and types, standard attributes the Global and Output nodes offer (geometry: P, N, Cd, v, force, id; OpInput handles 0/1). `GeoKernelGraph : NetworkBuilder` with targets `{"kernel"}`, registered like USDMaterialBuilder (AppManager.cpp:2329-2330) under `PLUGIN_GROUP_GEOMETRY_SCRIPT`; geometry in and out. Knobs mirror GeoWrangle's: `runOver` "Run Over" (same option ids and tooltips), `group` "Group" (ignored for Detail). `populateNewGraph` (mirror USDMaterialBuilder.cpp:115-127) creates Input nodes "Source" and "Second", and the Global and Output nodes once T3 exists. Cook is a passthrough for now.
+  - verify: gtest `GeoKernelGraph*.Shell`: Source/Second inputs, Run Over/Group with GeoWrangle's options, passthrough output; save/load keeps the inner graph.
 - [ ] M482.P2.T3 — Global, Output, Bind, Bind Export and Import Attribute nodes
   - size: M
-  - files: Engine/Nodes/Network/Kernel/KernelContextNodes.{h,cpp} (new), Engine/Nodes/Network/Kernel/manifest/kernel.json, Engine/Nodes/Geometry/GeoVOP.cpp, Tests/Network/KernelContextNodes_Test.cpp (new)
-  - approach: `KernelNode` subclasses whose outputs come from the parent builder's `KernelContext` (`hasVaryingOutputs`). Global: every builtin as an output. Output: `builderResult:true`, inputs from the context's standard attributes, each exported when connected. Bind: name, type, default if missing. Bind Export: name, type, Export choice (Never/Always/When Input Connected), input. Import Attribute: input number, class, name, element — second-input reads via `point()`/`prim()`/`vertex()`/`detail()`. GeoVOP's `populateNewGraph` adds Global and Output.
-  - verify: gtest `KernelContextNodes*`: inside a GeoVOP, Global lists `ptnum`, `Frame`, `TimeInc`, `P`…; Output is undeletable and unique (`refusesNewNode`); Bind's output type follows its Type knob.
-- [ ] M482.P2.T4 — Parameter node, promoted to the GeoVOP panel
+  - files: Engine/Nodes/Network/Kernel/KernelContextNodes.{h,cpp} (new), Engine/Nodes/Network/Kernel/manifest/kernel.json, Engine/Nodes/Geometry/GeoKernelGraph.cpp, Tests/Network/KernelContextNodes_Test.cpp (new)
+  - approach: `KernelNode` subclasses whose outputs come from the parent builder's `KernelContext` (`hasVaryingOutputs`). Global: every builtin as an output. Output: `builderResult:true`, inputs from the context's standard attributes, each exported when connected. Bind: name, type, default if missing. Bind Export: name, type, Export choice (Never/Always/When Input Connected), input. Import Attribute: input number, class, name, element — second-input reads via `point()`/`prim()`/`vertex()`/`detail()`. GeoKernelGraph's `populateNewGraph` adds Global and Output.
+  - verify: gtest `KernelContextNodes*`: inside a GeoKernelGraph, Global lists `ptnum`, `Frame`, `TimeInc`, `P`…; Output is undeletable and unique (`refusesNewNode`); Bind's output type follows its Type knob.
+- [ ] M482.P2.T4 — Parameter node, promoted to the GeoKernelGraph panel
   - size: M
-  - files: Engine/Nodes/Network/Kernel/KernelParameter.{h,cpp} (new), Engine/Nodes/Geometry/GeoVOP.cpp, Tests/Network/KernelParameter_Test.cpp (new)
+  - files: Engine/Nodes/Network/Kernel/KernelParameter.{h,cpp} (new), Engine/Nodes/Geometry/GeoKernelGraph.cpp, Tests/Network/KernelParameter_Test.cpp (new)
   - approach: Mirror `ShaderParameter` (Engine/Nodes/Scene/Shaders/ShaderParameter.h; promotion via builder alias, as `Tests/gui/material_builder_promote.py` exercises). Knobs: `type` "Type" (Float, Int, Toggle, Vector, Color, String, Ramp — what `ch/chf/chi/chv/chs/chramp` read), `parameterName` "Parameter Name", `showOnBuilderPanel` "Show On Builder Panel" (default on), one value knob per type. Names checked with `geoWrangleParameterNameProblem`; a new node's name is unique among the container's Parameters. `KernelParameter::readParameters(builder, time, view)` fills `GeoKernelParameters` from every Parameter's value knob, so animation needs no recompile.
-  - verify: gtest `KernelParameter*`: promoted knob appears on GeoVOP as an alias; animating it changes `readParameters` across frames; renaming updates the panel; a clash with Run Over is refused.
+  - verify: gtest `KernelParameter*`: promoted knob appears on GeoKernelGraph as an alias; animating it changes `readParameters` across frames; renaming updates the panel; a clash with Run Over is refused.
 
 ## Phase 482.3: Code generation and cook
 
@@ -93,11 +93,11 @@ Code facts found at elaboration (main 72675b236c):
   - files: Engine/Nodes/Network/Kernel/KernelCodegen.{h,cpp} (new), Tests/Network/KernelCodegen_Test.cpp (new)
   - approach: Input a `NetworkBuilder` plus its `KernelContext`; output `KernelGenResult {source, lineToNode, nodeLines, warnings, nodeParameters}`. Roots: the Output node and every Bind Export (always cooked). Topological order via `getResultUpstreamNodes`-style walks. Unique locals (`<node>_<output>`), templates expanded; unconnected inputs emit the knob value as a literal (an animated literal changes the source key and recompiles). Duplicate Bind Exports: later wins, warning on it. Ramp nodes register node-scoped `eRamp` parameters. Guard against cycles.
   - verify: gtest `KernelCodegen*`: Bind P → noise × Parameter → Bind Export P compiles; an unconnected input emits its default; the duplicate-export warning lands on the later node; `lineToNode` covers every line; generate+compile time over 1000 edits printed, not asserted.
-- [ ] M482.P3.T2 — GeoVOP cooks its network, with errors routed to nodes
+- [ ] M482.P3.T2 — GeoKernelGraph cooks its network, with errors routed to nodes
   - size: L
-  - files: Engine/Nodes/Geometry/GeoVOP.{h,cpp}, Tests/Native/GeoVOP_Test.cpp
-  - approach: `renderGeometry` runs `KernelCodegen` then P2.T1's `GeoKernelCook` with Run Over, Group, Source/Second and `KernelParameter::readParameters` — same behaviour as GeoWrangle (GPU placement and fallback message, abort on edit, `TimeInc`, frame-varying metadata via `geoKernelReadsTime`). Empty network passes through. A compile error's line maps via `lineToNode` to `setPersistentMessage` on that inner node plus a summary on GeoVOP; codegen warnings as warnings. Hash from inner nodes via `NetworkBuilder::appendNodeContentHash`.
-  - verify: gtest `GeoVOP*`: bit-for-bit parity with GeoWrangle `@P += noise(@P) * ch("amp");` over all four Run Over values and with a Group; Import Attribute reading Second matches `point(1,"P",@ptnum)`; a type error lands on the offending node; Parameter animation changes output per frame. Fixtures built in code.
+  - files: Engine/Nodes/Geometry/GeoKernelGraph.{h,cpp}, Tests/Native/GeoKernelGraph_Test.cpp
+  - approach: `renderGeometry` runs `KernelCodegen` then P2.T1's `GeoKernelCook` with Run Over, Group, Source/Second and `KernelParameter::readParameters` — same behaviour as GeoWrangle (GPU placement and fallback message, abort on edit, `TimeInc`, frame-varying metadata via `geoKernelReadsTime`). Empty network passes through. A compile error's line maps via `lineToNode` to `setPersistentMessage` on that inner node plus a summary on GeoKernelGraph; codegen warnings as warnings. Hash from inner nodes via `NetworkBuilder::appendNodeContentHash`.
+  - verify: gtest `GeoKernelGraph*`: bit-for-bit parity with GeoWrangle `@P += noise(@P) * ch("amp");` over all four Run Over values and with a Group; Import Attribute reading Second matches `point(1,"P",@ptnum)`; a type error lands on the offending node; Parameter animation changes output per frame. Fixtures built in code.
 
 ## Phase 482.4: Structure nodes
 
@@ -114,24 +114,25 @@ Code facts found at elaboration (main 72675b236c):
 - [ ] M482.P4.T3 — Subnet node
   - size: L
   - files: Engine/Nodes/Network/Kernel/KernelSubnet.{h,cpp} (new), Engine/Nodes/Network/Kernel/KernelCodegen.cpp, Engine/AppManager.cpp, Tests/Network/KernelCodegen_Test.cpp
-  - approach: A `NetworkBuilder` with targets `{"kernel"}`, registered with `NetworkBuilder::registerBuilderPlugin` so it nests in any kernel builder (`acceptsPlugin`). Ports are its Subnet Input/Subnet Output connector nodes (`subnet.md`, `subnetconnector.md`); it inherits the outer `KernelContext`. Codegen inlines it in its own scope, lines mapping to inner nodes. Parameters inside promote to the top GeoVOP.
+  - approach: A `NetworkBuilder` with targets `{"kernel"}`, registered with `NetworkBuilder::registerBuilderPlugin` so it nests in any kernel builder (`acceptsPlugin`). Ports are its Subnet Input/Subnet Output connector nodes (`subnet.md`, `subnetconnector.md`); it inherits the outer `KernelContext`. Codegen inlines it in its own scope, lines mapping to inner nodes. Parameters inside promote to the top GeoKernelGraph.
   - verify: gtest `KernelCodegen*.Subnet*`: wrapping the P3 parity network in a Subnet gives identical output; an error inside reports on the inner node.
 
 ## Phase 482.5: View Code and GUI
 
 - [ ] M482.P5.T1 — View Code panel
   - size: M
-  - files: Gui/KernelCodeDialog.{h,cpp} (new), Gui/KnobGuiButton.cpp, Engine/Nodes/Geometry/GeoVOP.cpp
-  - approach: GeoVOP gets a `viewCode` "View Code" button and a non-persistent read-only `generatedCode` string knob (readable by scripts). `KnobGuiButton::emitValueChanged` special-cases a kernel builder's View Code like `showRenderDialog` (KnobGuiButton.cpp:232-240) and opens `KernelCodeDialog`: read-only `QPlainTextEdit` with line numbers, `ExtraSelections` highlighting the selected inner node's `nodeLines` and the error line, refreshed on selection or graph change. Fits 1920x1080.
+  - files: Gui/KernelCodeDialog.{h,cpp} (new), Gui/KnobGuiButton.cpp, Engine/Nodes/Geometry/GeoKernelGraph.cpp
+  - approach: GeoKernelGraph gets a `viewCode` "View Code" button and a non-persistent read-only `generatedCode` string knob (readable by scripts). `KnobGuiButton::emitValueChanged` special-cases a kernel builder's View Code like `showRenderDialog` (KnobGuiButton.cpp:232-240) and opens `KernelCodeDialog`: read-only `QPlainTextEdit` with line numbers, `ExtraSelections` highlighting the selected inner node's `nodeLines` and the error line, refreshed on selection or graph change. Fits 1920x1080.
   - verify: covered by P5.T2 (checks `generatedCode` and the highlighted range, screenshot).
-- [ ] M482.P5.T2 — GeoVOP GUI workflow script
+- [ ] M482.P5.T2 — GeoKernelGraph GUI workflow script
   - size: M
-  - files: Tests/gui/geo_vop_workflow.py (new), Tests/gui/geometry_toolbar_submenus.py
-  - approach: Reuse `Tests/gui/shader_graph_util.py` (`create`, `open_graph`, `open_tab_menu`). Create GeoVOP from the geometry toolbar and dive in; Tab lists kernel nodes only, and a USDMaterialBuilder's Tab lists none; wire Global P → Noise × Parameter → Output P and check the panel shows the Parameter; keyframe it and confirm per-frame output differs; make a type mismatch and check the error badge on that node; open View Code and check highlighted lines. Screenshots at 1920x1080. Add GeoVOP to the toolbar expectations.
-  - verify: `Tests/gui/geo_vop_workflow.py` and `Tests/gui/geometry_toolbar_submenus.py` pass under the remote `--gui` run.
+  - files: Tests/gui/geo_kernel_graph_workflow.py (new), Tests/gui/geometry_toolbar_submenus.py
+  - approach: Reuse `Tests/gui/shader_graph_util.py` (`create`, `open_graph`, `open_tab_menu`). Create GeoKernelGraph from the geometry toolbar and dive in; Tab lists kernel nodes only, and a USDMaterialBuilder's Tab lists none; wire Global P → Noise × Parameter → Output P and check the panel shows the Parameter; keyframe it and confirm per-frame output differs; make a type mismatch and check the error badge on that node; open View Code and check highlighted lines. Screenshots at 1920x1080. Add GeoKernelGraph to the toolbar expectations.
+  - verify: `Tests/gui/geo_kernel_graph_workflow.py` and `Tests/gui/geometry_toolbar_submenus.py` pass under the remote `--gui` run.
 
-**Verification gate:** `tools/ci/remote/build.sh release --tests --appimage --gui "Tests/gui/geo_vop_workflow.py Tests/gui/geometry_toolbar_submenus.py Tests/gui/shader_graph_tab.py"` green, including `KernelPortTypes*:NetworkNodeSignature*:KernelNodeLibrary*:KernelContextNodes*:KernelParameter*:KernelCodegen*:GeoVOP*` and the unchanged `GeoWrangle*:ParticleWrangle*:ShaderNode*` suites. If the diff touches `Gui/NodeGraph*`, `Gui/NodeGui*` or `Engine/Knob*`, a GUI bench A/B recorded in Decisions. View Code and panel screenshots sent to the user; UAT AppImage with a same-basename steps `.md` covering the acceptance sketch.
+**Verification gate:** `tools/ci/remote/build.sh release --tests --appimage --gui "Tests/gui/geo_kernel_graph_workflow.py Tests/gui/geometry_toolbar_submenus.py Tests/gui/shader_graph_tab.py"` green, including `KernelPortTypes*:NetworkNodeSignature*:KernelNodeLibrary*:KernelContextNodes*:KernelParameter*:KernelCodegen*:GeoKernelGraph*` and the unchanged `GeoWrangle*:ParticleWrangle*:ShaderNode*` suites. If the diff touches `Gui/NodeGraph*`, `Gui/NodeGui*` or `Engine/Knob*`, a GUI bench A/B recorded in Decisions. View Code and panel screenshots sent to the user; UAT AppImage with a same-basename steps `.md` covering the acceptance sketch.
 
 ## Decisions
-- 2026-12-14 — Elaborated after claim (opus consultant): GeoVOP cannot subclass GeoWrangle, so the cook is extracted first (P2.T1); inputs are inner Input nodes because `NodeGroup::getNInputs` is final; polymorphic operators need an input-type hook in the network core (P1.T2).
+- 2026-12-14 — Elaborated after claim (opus consultant): GeoKernelGraph cannot subclass GeoWrangle, so the cook is extracted first (P2.T1); inputs are inner Input nodes because `NodeGroup::getNInputs` is final; polymorphic operators need an input-type hook in the network core (P1.T2).
 - 2026-12-14 — vector↔vector4 conversion left out of P1.T1: conversions are per type class and vector4 is Custom, so either direction would over-allow (vector→matrix) or break the matrix→vector refusal. P1.T2 adds per-type-name conversions to the network core.
+- 2026-12-14 — (user) Names move away from borrowed terminology: the container is `GeoKernelGraph` (siblings ParticleKernelGraph, ImageKernelGraph, ChannelKernelGraph). Inner nodes: Bind → Read Attribute, Bind Export → Write Attribute, Import Attribute → Read From Input, Global → Context, Snippet → Code, Two Way Switch → Select, Subnet → Group; blocks are If, For Loop, While Loop. Task text below still uses the old inner-node names as behaviour references; implement under the new names. External docs stay private behaviour references only.

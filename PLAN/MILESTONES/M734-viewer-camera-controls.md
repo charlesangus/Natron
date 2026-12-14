@@ -44,7 +44,7 @@ Code (origin/feature/f40-3d-viewer-tools, 2026-12-03):
   - verify: build passes; `Tests/gui/m602_viewer_toolbars.py` and `m511_viewer_toolbar_fit.py` still pass.
   - size: M
 
-- [ ] M734.P1.T2 — View control GUI script
+- [x] M734.P1.T2 — View control GUI script
   - files: `Tests/gui/m734_viewer_camera_controls.py`
   - approach: load a scene with two cameras; pick each camera, Top, and Free from the control and check
     `lookThroughCamera()`/view mode; press the Top shortcut and check the button text follows; delete the

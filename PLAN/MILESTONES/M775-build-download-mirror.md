@@ -48,7 +48,7 @@ Makes every pinned download a build needs come from project-owned storage first,
   - verify: `python3 -I tools/ci/local/deps/fetch.py --self-test` covering a hash mismatch, a mirror miss falling back to upstream, mirror-only refusing upstream, and both failing (file:// URLs in a temp dir).
   - size: M
 
-- [ ] M775.P1.T2 — Write the mirror tool and populate natron-deps
+- [x] M775.P1.T2 — Write the mirror tool and populate natron-deps
   - files: `tools/ci/local/deps/mirror.py` (new), `tools/ci/local/deps/pins-*.json` (snapshot sha256s)
   - approach: `mirror.py upload [names…]` downloads each pin from upstream (archive) or builds a `tar.gz` of the pinned checkout with submodules and no `.git` (git), refuses anything over 2 GB, uploads it with `gh release create/upload --repo charlesangus/natron-deps`, and writes the snapshot sha256 back into the pins file. `mirror.py verify` checks every asset exists and spot-checks hashes. Creates the repo with `gh repo create charlesangus/natron-deps --public` if absent. Downloads go into a fresh empty directory; nothing from them is executed.
   - verify: PM runs `mirror.py upload` then `mirror.py verify`: every pin present and matching.

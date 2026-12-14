@@ -39,9 +39,10 @@
 #include <utility>
 #include <vector>
 
-#include <QtGlobal>      // for Q_UNUSED
-#include <QObject>  // for Q_OBJECT, Q_SIGNALS, Q_SLOTS
 #include <QMutex>
+#include <QObject> // for Q_OBJECT, Q_SIGNALS, Q_SLOTS
+#include <QtCore/QStringList>
+#include <QtGlobal> // for Q_UNUSED
 
 #include "Global/GlobalDefines.h"
 #include "Engine/RectD.h"
@@ -53,6 +54,9 @@
 NATRON_NAMESPACE_ENTER
 
 struct AppInstancePrivate;
+class SessionClient;
+class SessionHost;
+class SessionPresence;
 
 /**
  * @brief The Natron build that saved the project being loaded, -1 and empty strings for what
@@ -626,8 +630,75 @@ public:
     virtual bool isRenderStatsActionChecked() const { return false; }
 
     bool saveTemp(const std::string& filename);
+
+    /**
+     * @brief Saves the project, or asks the host to when this app is a live session client.
+     **/
     virtual bool save(const std::string& filename);
+
+    /**
+     * @brief Saves the project to filename. A live session client leaves the session first: the
+     * file is its own copy.
+     **/
     virtual bool saveAs(const std::string& filename);
+
+    enum class LiveSessionState {
+        eNone,
+        eHosting,
+        eConnecting,
+        eJoined,
+    };
+
+    /**
+     * @brief Shares this app's project in a live session on bindAddress (every interface when
+     * empty) and port (0 picks a free one). Returns false with a message for the user in error
+     * when it cannot, or when this app is already in a session.
+     **/
+    bool hostLiveSession(const QString& bindAddress, quint16 port, const QString& displayName, QString* error);
+
+    /**
+     * @brief Leaves any session, then joins the one at host and port: once joined, the project is
+     * the host's, titled "Live: <host project> @ <host>". liveSessionEnded() follows when the
+     * join fails.
+     **/
+    void joinLiveSession(const QString& host, quint16 port, const QString& displayName);
+
+    /**
+     * @brief Stops hosting, or leaves the session joined, telling the other peers. liveSessionEnded()
+     * gives reason, or a default one when it is empty.
+     **/
+    void leaveLiveSession(const QString& reason = QString());
+
+    /**
+     * @brief Asks the host to save the shared project. False when this app has not joined a session.
+     **/
+    bool requestLiveSessionSave();
+
+    LiveSessionState getLiveSessionState() const;
+
+    /**
+     * @brief The clients connected when hosting, else 0.
+     **/
+    int getLiveSessionPeerCount() const;
+
+    /**
+     * @brief host:port of the session hosted or joined, empty without one.
+     **/
+    QString getLiveSessionAddress() const;
+
+    SessionHost* getLiveSessionHost() const;
+    SessionClient* getLiveSessionClient() const;
+
+    /**
+     * @brief Who is in the live session hosted or joined, or null without one.
+     **/
+    SessionPresence* getLiveSessionPresence() const;
+
+    /**
+     * @brief This user's own viewer in the live session hosted or joined, found, claimed or made
+     * on hosting, on joining and when the host's project is reloaded; null without one.
+     **/
+    NodePtr getLiveSessionPersonalViewer() const;
     virtual AppInstancePtr loadProject(const std::string& filename);
 
     ///Close the current project but keep the window
@@ -709,11 +780,54 @@ Q_SIGNALS:
     void pluginsPopulated();
 
     /**
+     * @brief The live session state, its address or its peer count changed.
+     **/
+    void liveSessionChanged();
+
+    /**
+     * @brief A line for the user about the live session.
+     **/
+    void liveSessionMessage(const QString& message);
+
+    /**
+     * @brief The live session ended for this app; reason is for the user. A client's project is
+     * then an unsaved copy.
+     **/
+    void liveSessionEnded(const QString& reason);
+
+    /**
      * @brief Emitted by EffectInstance::evaluate() for a change that calls for a new render of a
      * node and of what is downstream of it, made by the user, a script or the node itself. From
      * whichever thread evaluates, usually the main thread.
      **/
     void nodeEvaluated();
+
+    /**
+     * @brief Emitted when a user enters or leaves the live session, or takes another name.
+     **/
+    void liveSessionUsersChanged();
+
+    /**
+     * @brief Emitted when what userId selects, has open or views differs, or the user is gone.
+     **/
+    void liveSessionPresenceChanged(quint32 userId);
+
+    /**
+     * @brief Emitted when the viewer of userId differs, or the user is gone.
+     **/
+    void liveSessionViewerChanged(quint32 userId);
+
+    /**
+     * @brief Another user's edit, applied here, deleted the nodes with the IDs in deleted and
+     * changed those in edited.
+     **/
+    void liveSessionRemoteEdit(const QStringList& deleted, const QStringList& edited);
+
+    /**
+     * @brief getLiveSessionPersonalViewer() was found, claimed or made again, or the session
+     * ended.
+     **/
+    void liveSessionPersonalViewerChanged();
 
 protected:
     virtual void onGroupCreationFinished(const NodePtr& node, const Serialization::NodeSerializationPtr& serialization, bool autoConnect);
@@ -724,6 +838,10 @@ protected:
     }
 
 private:
+    void forwardPresence(SessionPresence* presence);
+
+    void ensureLiveSessionPersonalViewer(bool claimUnowned);
+
     void startNextQueuedRender(OutputEffectInstance* finishedWriter, const ProcessHandler* finishedProcess);
 
     NodePtr createNodeInternal(CreateNodeArgs& args, CreateNodeStatusEnum* status = nullptr);

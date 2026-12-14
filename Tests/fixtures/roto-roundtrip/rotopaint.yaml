@@ -1,7 +1,7 @@
 format: natron-project
 formatVersion: 1
 knobs:
-  projectPaths: "<Name>Project</Name><Value>@TMP@</Value>"
+  projectPaths: {value: "<Name>Project</Name><Value>@TMP@</Value>", secret: true}
 layers:
   P: {channels: ["x", "y", "z"], origin: 1}
   deepMatte: {channels: ["alpha"], origin: 1}

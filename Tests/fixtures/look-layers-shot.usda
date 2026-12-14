@@ -1,0 +1,40 @@
+#usda 1.0
+
+def Xform "set"
+{
+    def Xform "chairs"
+    {
+        def Xform "chair_01" (
+            prepend references = @./look-layers-asset.usda@</chair>
+        )
+        {
+        }
+
+        def Xform "chair_02" (
+            instanceable = true
+            prepend references = @./look-layers-asset.usda@</chair>
+        )
+        {
+        }
+
+        def Xform "chair_03" (
+            prepend references = @./look-layers-asset.usda@</chair>
+            prepend variantSets = "finish"
+            variants = {
+                string finish = "matte"
+            }
+        )
+        {
+            variantSet "finish" = {
+                "gloss"
+                {
+                    custom string finishName = "gloss"
+                }
+                "matte"
+                {
+                    custom string finishName = "matte"
+                }
+            }
+        }
+    }
+}

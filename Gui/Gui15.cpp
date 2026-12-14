@@ -728,6 +728,7 @@ Gui::notifyPanelForegroundChanged() const
 void
 Gui::addVisibleDockablePanel(DockablePanel* panel)
 {
+    notifyLocalPresenceChanged();
     DockablePanel* found = 0;
     int nbDockedPanels = 0;
     {
@@ -822,6 +823,7 @@ Gui::addVisibleDockablePanel(DockablePanel* panel)
 void
 Gui::removeVisibleDockablePanel(DockablePanel* panel)
 {
+    notifyLocalPresenceChanged();
     bool removed = false;
     {
         QMutexLocker k(&_imp->openedPanelsMutex);

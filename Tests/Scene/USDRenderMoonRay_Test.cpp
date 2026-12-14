@@ -1121,6 +1121,7 @@ moonRayScriptNames()
         { "denoiseAlbedoGuiding", "moonrayDenoiseAlbedoGuiding" },
         { "denoiseNormalGuiding", "moonrayDenoiseNormalGuiding" },
         { "moonray:sceneVariable:deep_z_tolerance", "moonrayDeepZTolerance" },
+        { "moonray:sceneVariable:deep_vol_compression_res", "moonrayVolumeCompressionRes" },
         { kHydraDeepMaxSamplesKey, "moonrayDeepMaxSamples" },
         { kHydraDeepAlphaCullKey, "moonrayDeepAlphaCull" },
         { kHydraDeepOcclusionCutoffKey, "moonrayDeepOcclusionCutoff" },
@@ -1165,7 +1166,7 @@ moonRayLayout()
         { "moonrayDepth", "moonray", true, { "moonrayMaxDepth", "moonrayMaxDiffuseDepth", "moonrayMaxGlossyDepth", "moonrayMaxMirrorDepth", "moonrayMaxVolumeDepth" } },
         { "moonrayFiltering", "moonray", true, { "moonrayPixelFilter", "moonrayPixelFilterWidth" } },
         { "moonrayDenoise", "moonray", true, { "moonrayEnableDenoise", "moonrayEnableOIDN", "moonrayDenoiseAlbedoGuiding", "moonrayDenoiseNormalGuiding" } },
-        { "moonrayDeep", "moonray", false, { "moonrayDeepZTolerance", "moonrayDeepMaxSamples", "moonrayDeepAlphaCull", "moonrayDeepOcclusionCutoff" } },
+        { "moonrayDeep", "moonray", false, { "moonrayDeepZTolerance", "moonrayVolumeCompressionRes", "moonrayDeepMaxSamples", "moonrayDeepAlphaCull", "moonrayDeepOcclusionCutoff" } },
         { "moonraySceneToggles", "moonray", false, { "moonrayEnableMotionBlur", "moonrayDisableLighting", "moonrayCullBackfaces", "moonrayDecodeNormals", "moonrayPrune" } },
         { "moonrayPrune", "moonraySceneToggles", false, { "moonrayPruneWillow", "moonrayPruneFurDeform", "moonrayPruneVolume", "moonrayPruneWrapDeform", "moonrayPruneCurveDeform" } },
         { "moonraySubdivision", "moonray", false, { "moonraySubdivisionSurfaces", "moonrayMeshResolution", "moonrayAdaptiveError", "moonrayDicingCamera" } },
@@ -2873,6 +2874,41 @@ deepScene(bool back,
     return text;
 }
 
+// deepScene(false, 0.) with a VDB fog sphere of radius 1 at the origin behind the Veil. There is no
+// opaque card behind the fog, so its density decides the alpha. Its density
+// is 1 inside and falls smoothly to 0 over the outer fifth of the radius, so sigmaT varies along a
+// ray, which MoonRay's volume compression needs in order to have anything to merge or keep apart.
+std::string
+deepVdbFogScene()
+{
+    std::string text = deepScene(false, 0.);
+    const std::string volume = "    def Volume \"Smoke\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                               "        rel material:binding = </World/VdbFog>\n"
+                               "        rel field:density = </World/Smoke/density>\n"
+                               "        def OpenVDBAsset \"density\"\n        {\n"
+                               "            asset filePath = @" NATRON_TESTS_FIXTURES_DIR "/m417-fog-sphere.vdb@\n"
+                               "            token fieldName = \"density\"\n        }\n    }\n"
+                               "    def Material \"VdbFog\"\n    {\n"
+                               "        token outputs:moonray:volume.connect = </World/VdbFog/Volume.outputs:volume>\n"
+                               "        def Shader \"Volume\"\n        {\n"
+                               "            uniform token info:id = \"BaseVolume\"\n"
+                               "            color3f inputs:diffuse_color = (0, 0, 0)\n"
+                               "            float inputs:attenuation_intensity = 2\n"
+                               "            color3f inputs:emission_color = (1, 0.5, 0.25)\n"
+                               "            float inputs:emission_intensity = 1\n"
+                               "            token outputs:volume\n        }\n    }\n";
+    const std::string sun = "    def DistantLight \"Sun\"";
+    const size_t at = text.find(sun);
+    if (at == std::string::npos) {
+        ADD_FAILURE() << "deepScene has no Sun";
+
+        return text;
+    }
+    text.insert(at, volume);
+
+    return text;
+}
+
 std::string
 writeDeepScene(const QTemporaryDir& dir,
                const char* name,
@@ -3353,6 +3389,69 @@ TEST_F(USDRenderMoonRayDeepTest, OpacityOnlyGivesFogTheCoverageOfFull)
     }
     EXPECT_GT(least, 0.) << "a pixel the fog does not cover";
     EXPECT_LE(worst, 0.01) << "at pixel " << worstX << "," << worstY;
+}
+
+// A low Volume Compression Res merges a VDB fog's volume samples into fewer than a high one keeps,
+// and the fog's coverage stays what it was. The fog is a VDB because a homogeneous one has equal
+// sigmaT in every segment and merges completely at any resolution.
+TEST_F(USDRenderMoonRayDeepTest, VolumeCompressionResMergesFogSamples)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = writeDeepScene(tmp, "veil-back-vdb-fog.usda", deepVdbFogScene());
+    ASSERT_FALSE(path.empty());
+    NodePtr reader;
+    NodePtr node = createGraph(path.c_str(), &reader);
+    ASSERT_TRUE(node && reader);
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+
+    HydraRender::Result low;
+    HydraRender::Result high;
+    std::string key;
+    for (const RenderSettingsKnobs::CuratedSetting& c : MoonRaySettings::curated().settings) {
+        if (c.name == "volumeCompressionRes") {
+            key = c.key;
+        }
+    }
+    ASSERT_FALSE(key.empty());
+    std::map<std::string, PXR_NS::VtValue> settings = pixelSamples(2);
+    settings[key] = PXR_NS::VtValue(1);
+    HydraRender::setRendererSettings(kMoonRayRendererId, settings);
+    bool rendered = renderDeepAndColour(request, false, &low);
+    HydraRender::release(&owner);
+    settings[key] = PXR_NS::VtValue(100);
+    HydraRender::setRendererSettings(kMoonRayRendererId, settings);
+    rendered = rendered && renderDeepAndColour(request, false, &high);
+    HydraRender::release(&owner);
+    ASSERT_TRUE(rendered);
+
+    std::uint64_t lowSamples = 0;
+    std::uint64_t highSamples = 0;
+    double worst = 0.;
+    double worstFlat = 0.;
+    int partial = 0;
+    const std::vector<std::string> alpha = { "A" };
+    for (int y = 0; y < kSize; ++y) {
+        for (int x = 0; x < kSize; ++x) {
+            lowSamples += low.deep.sampleCount((std::uint32_t)x, (std::uint32_t)y);
+            highSamples += high.deep.sampleCount((std::uint32_t)x, (std::uint32_t)y);
+            const double flatLow = flattenedChannels(low.deep, x, y, alpha)[0];
+            worst = std::max(worst, std::abs(flatLow - flattenedChannels(high.deep, x, y, alpha)[0]));
+            worstFlat = std::max(worstFlat, (double)std::abs(low.rgba[pixel(y, x) * 4 + 3] - high.rgba[pixel(y, x) * 4 + 3]));
+            if (flatLow > 0.05 && flatLow < 0.99) {
+                ++partial;
+            }
+        }
+    }
+    EXPECT_LT(lowSamples, highSamples);
+    EXPECT_LE(worst, 0.01);
+    EXPECT_LE(worstFlat, 0.01) << "the flat render's alpha";
+    EXPECT_GT(partial, 20) << "pixels where the fog, not an opaque card, decides the alpha";
 }
 
 // An opaque card behind the Veil, held out by MoonRay's deep render, keeps what the Veil lets

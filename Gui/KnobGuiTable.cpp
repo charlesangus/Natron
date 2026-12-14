@@ -416,7 +416,6 @@ KnobGuiTable::onAddButtonClicked()
     assert(knob);
 
     const int numCols = knob->getColumnsCount();
-    std::string oldTable = knob->getValue();
     QStringList row;
 
     if (numCols == 1) {
@@ -438,6 +437,8 @@ KnobGuiTable::onAddButtonClicked()
         }
     }
 
+    // Read after addNewUserEntry(): a live-session op may have changed the table while its dialog was open.
+    std::string oldTable = knob->getValue();
     int rowCount = (int)_imp->items.size();
 
     _imp->createItem(knob, rowCount, row);
@@ -451,23 +452,23 @@ KnobGuiTable::onEditButtonClicked()
     KnobTablePtr knob = std::dynamic_pointer_cast<KnobTable>( getKnob() );
 
     assert(knob);
-    std::string oldTable = knob->getValue();
     QModelIndexList selection = _imp->table->selectionModel()->selectedRows();
 
     if (selection.size() != 1) {
         return;
     }
 
-    if ( (selection[0].row() >= 0) && ( selection[0].row() < (int)_imp->items.size() ) ) {
-        Row& r = _imp->items[selection[0].row()];
+    const int rowIndex = selection[0].row();
+    if ((rowIndex >= 0) && (rowIndex < (int)_imp->items.size())) {
         QStringList row;
-        for (std::size_t i = 0; i < r.items.size(); ++i) {
-            row.push_back( r.items[i]->text() );
+        for (std::size_t i = 0; i < _imp->items[rowIndex].items.size(); ++i) {
+            row.push_back(_imp->items[rowIndex].items[i]->text());
         }
-        if ( !editUserEntry(row) ) {
+        if (!editUserEntry(row) || !isRowShaped(rowIndex, row)) {
             return;
         }
-
+        std::string oldTable = knob->getValue();
+        Row& r = _imp->items[rowIndex];
         for (std::size_t i = 0; i < r.items.size(); ++i) {
             r.items[i]->setText(row[i]);
         }
@@ -475,6 +476,13 @@ KnobGuiTable::onEditButtonClicked()
         std::string newTable = _imp->encodeTable(knob);
         pushUndoCommand( new KnobUndoCommand<std::string>( shared_from_this(), oldTable, newTable) );
     }
+}
+
+bool
+KnobGuiTable::isRowShaped(int rowIndex,
+                          const QStringList& values) const
+{
+    return (rowIndex >= 0) && (rowIndex < (int)_imp->items.size()) && ((int)_imp->items[rowIndex].items.size() == (int)values.size());
 }
 
 void
@@ -644,12 +652,12 @@ KnobGuiTable::onItemDoubleClicked(TableItem* item)
     if ( knob->isColumnEditable(col) ) {
         return;
     }
-    if ( !editUserEntry(values) ) {
+    if (!editUserEntry(values) || !isRowShaped(row, values)) {
         return;
     }
-
-    for (std::size_t i = 0; i < r.items.size(); ++i) {
-        r.items[i]->setText(values[i]);
+    Row& edited = _imp->items[row];
+    for (std::size_t i = 0; i < edited.items.size(); ++i) {
+        edited.items[i]->setText(values[i]);
     }
 
     std::string oldTable = knob->getValue();
@@ -715,6 +723,12 @@ KnobGuiTable::rowValues(int row) const
     }
 
     return values;
+}
+
+QWidget*
+KnobGuiTable::tableContainer() const
+{
+    return _imp->mainContainer;
 }
 
 QList<int>

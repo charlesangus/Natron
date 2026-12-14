@@ -2070,9 +2070,6 @@ TEST_F(USDRenderRendererTest, TheShutterReachesNatronUtilityAndTheHash)
     QTemporaryDir tmp;
     ASSERT_TRUE(tmp.isValid());
     const std::string id = kRenderDelegateUtilityId;
-    const std::string overrides = std::string("        bool ") + RenderSettingsPrim::attributeName(id, kUtilitySettingOverrideShutter) + " = 1\n"
-        + "        float " + RenderSettingsPrim::attributeName(id, kUtilitySettingShutter) + " = 1\n"
-        + "        token " + RenderSettingsPrim::attributeName(id, kUtilitySettingShutterOffset) + " = \"" + kUtilityShutterStart + "\"\n";
     const std::string noBlur = std::string("        bool ") + RenderSettingsPrim::attributeName(id, kUtilitySettingCameraMotionBlur) + " = 0\n"
         + "        bool " + RenderSettingsPrim::attributeName(id, kUtilitySettingTransformMotionBlur) + " = 0\n"
         + "        bool " + RenderSettingsPrim::attributeName(id, kUtilitySettingDeformationMotionBlur) + " = 0\n";
@@ -2084,7 +2081,7 @@ TEST_F(USDRenderRendererTest, TheShutterReachesNatronUtilityAndTheHash)
     const std::vector<Case> cases = {
         { "centred", shutterScene(-0.25, 0.25, std::string()), PXR_NS::GfVec2d(-0.25, 0.25) },
         { "opening", shutterScene(0., 0.5, std::string()), PXR_NS::GfVec2d(0., 0.5) },
-        { "overridden", shutterScene(0., 0.5, overrides), PXR_NS::GfVec2d(0., 1.) },
+        { "closing", shutterScene(-0.5, 0., std::string()), PXR_NS::GfVec2d(-0.5, 0.) },
         { "unblurred", shutterScene(0., 0.5, noBlur), PXR_NS::GfVec2d(0., 0.) },
     };
     std::vector<std::string> paths;

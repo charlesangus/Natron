@@ -839,6 +839,7 @@ CTEST_RESULT_LINES=()
 # An artifact from a run without shards already has ctest.log and is left as it is.
 merge_ctest_shards() {
     local dir="$1" shard log line rerun failed total sum_failed=0 sum_total=0 seeds=() seed name
+    local retried_names retried_count
     local missing=() re='tests passed, ([0-9]+) tests? failed out of ([0-9]+)' note combined
     [[ -n "$(find "${dir}" -maxdepth 1 -name 'ctest-shard*.log' -print -quit)" ]] || return 0
     : >"${dir}/ctest.log"
@@ -864,19 +865,28 @@ merge_ctest_shards() {
         [[ "${line}" =~ ${re} ]]
         failed="${BASH_REMATCH[1]}"
         total="${BASH_REMATCH[2]}"
+        note=""
+        # test.sh passes the step when the serial re-run passes every case that failed; those
+        # cases are in the result line as failures but must not count against the shard.
+        retried_names="$(sed -n 's/^test\.sh: passed only on retry: //p' "${log}" | tr -d '\r' || true)"
+        retried_count=0
+        [[ -z "${retried_names}" ]] || retried_count="$(grep -c . <<<"${retried_names}")"
+        if ((retried_count > 0 && retried_count <= failed)); then
+            failed=$((failed - retried_count))
+            note=" (${retried_count} passed only on retry: $(tr '\n' ' ' <<<"${retried_names}" | sed 's/ $//'))"
+        fi
         sum_failed=$((sum_failed + failed))
         sum_total=$((sum_total + total))
-        note=""
         if ((failed > 0)); then
             rerun="$(grep -E "${re}" "${log}" | sed -n 2p || true)"
             if [[ "${rerun}" =~ ${re} ]]; then
                 if ((BASH_REMATCH[1] == 0)); then
-                    note=" (rerun of the failures passed: flaky)"
+                    note+=" (rerun of the failures passed: flaky)"
                 else
-                    note=" (rerun of the failures: ${BASH_REMATCH[1]} still failed)"
+                    note+=" (rerun of the failures: ${BASH_REMATCH[1]} still failed)"
                 fi
             else
-                note=" (no rerun result)"
+                note+=" (no rerun result)"
             fi
         fi
         CTEST_RESULT_LINES+=("shard ${shard} of ${CTEST_SHARDS}: ${line}${note}")

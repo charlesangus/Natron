@@ -51,6 +51,8 @@
 #define kUSDCameraParamFar "far"
 #define kUSDCameraParamFStop "fStop"
 #define kUSDCameraParamFocusDistance "focusDistance"
+#define kUSDCameraParamShutterOpen "shutterOpen"
+#define kUSDCameraParamShutterClose "shutterClose"
 #define kUSDCameraParamReadFromFile "readFromFile"
 #define kUSDCameraParamFile "file"
 #define kUSDCameraParamReload "reload"
@@ -87,7 +89,8 @@ public:
         .label = "USDCamera",
         .description = "Create a scene holding one camera prim (UsdGeomCamera). "
                        "Focal length and aperture are in millimetres, written in USD's camera units (tenths of a scene unit); "
-                       "clipping and focus distance are in scene units. Animated knobs are written as time samples.",
+                       "clipping and focus distance are in scene units; the shutter is in frames relative to the frame. "
+                       "Animated knobs are written as time samples.",
         .grouping = PLUGIN_GROUP_USD_CAMERAS,
         .majorVersion = 1,
         .minorVersion = 0,
@@ -197,6 +200,8 @@ private:
     KnobDoubleWPtr _far;
     KnobDoubleWPtr _fStop;
     KnobDoubleWPtr _focusDistance;
+    KnobDoubleWPtr _shutterOpen;
+    KnobDoubleWPtr _shutterClose;
     KnobBoolWPtr _readFromFile;
     KnobFileWPtr _file;
     KnobButtonWPtr _reload;

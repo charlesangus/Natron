@@ -45,12 +45,30 @@ namespace LayeredDocs {
 /**
  * @brief An in-tree layered document format: its OIIO format name, the lower-case extensions it
  * claims, and its reader, which returns a finalised document or null with `error` filled.
+ *
+ * `probe`, when set, checks the file's signature from its first bytes only, false with `error`
+ * filled when it is not of this format. OIIO asks every format whether it can read a file whose
+ * extension no format claims, so the reader is never run on a file the probe refuses. Without a
+ * probe, the reader is.
  **/
 struct Format {
     std::string name;
     std::vector<std::string> extensions;
     std::function<std::shared_ptr<LayeredDocument>(const std::string& path, std::string* error)> read;
+    std::function<bool(const std::string& path, std::string* error)> probe;
 };
+
+/**
+ * @brief The signatures of the in-tree formats: a zip whose first member is a stored `mimetype`
+ * holding `mimeType` (OpenRaster, Krita), "8BPS" with version 1 or 2 (Photoshop), "gimp xcf "
+ * (GIMP). False with `error` filled, naming `formatLabel`, when the file does not match.
+ **/
+bool probeZipMimeType(const std::string& path,
+                      const std::string& mimeType,
+                      const std::string& formatLabel,
+                      std::string* error);
+bool probePsd(const std::string& path, std::string* error);
+bool probeXcf(const std::string& path, std::string* error);
 
 std::shared_ptr<LayeredDocument> readOra(const std::string& path, std::string* error);
 std::shared_ptr<LayeredDocument> readPsd(const std::string& path, std::string* error);

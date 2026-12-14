@@ -1614,7 +1614,6 @@ cyclesScriptNames()
         { "cycles:integrator:max_transmission_bounce", "cyclesMaxTransmissionBounce" },
         { "cycles:integrator:max_volume_bounce", "cyclesMaxVolumeBounce" },
         { "cycles:integrator:min_bounce", "cyclesMinBounce" },
-        { "cycles:integrator:motion_blur", "cyclesMotionBlur" },
         { "cycles:integrator:sample_clamp_direct", "cyclesSampleClampDirect" },
         { "cycles:integrator:sample_clamp_indirect", "cyclesSampleClampIndirect" },
         { "cycles:integrator:sample_subset_length", "cyclesSampleSubsetLength" },
@@ -1712,7 +1711,7 @@ cyclesLayout()
         { "cyclesPasses", "cycles", false, { "cyclesMistStart", "cyclesMistDepth", "cyclesMistFalloff", "cyclesCryptomattePasses", "cyclesCryptomatteDepth", "cyclesPassAlphaThreshold" } },
         { "cyclesDeep", "cycles", false, { "cyclesDeepMergeDistance", "cyclesVolumeCompression", "cyclesDeepMaxSamples", "cyclesDeepAlphaCull", "cyclesDeepOcclusionCutoff", "cyclesDeepWorkingSamples", "cyclesDeepPeel" } },
         { "cyclesWorld", "cycles", false, { "cyclesUseShader", "cyclesVisibility", "cyclesLightgroup" } },
-        { "cyclesAdvanced", "cycles", false, { "cyclesSamplingPattern", "cyclesScramblingDistance", "cyclesAaSamples", "cyclesMinBounce", "cyclesTransparentMinBounce", "cyclesMotionBlur", "cyclesUsePixelJitter", "cyclesUseCustomPixelJitterSample", "cyclesCustomPixelJitterSample", "cyclesSampleSubset" } },
+        { "cyclesAdvanced", "cycles", false, { "cyclesSamplingPattern", "cyclesScramblingDistance", "cyclesAaSamples", "cyclesMinBounce", "cyclesTransparentMinBounce", "cyclesUsePixelJitter", "cyclesUseCustomPixelJitterSample", "cyclesCustomPixelJitterSample", "cyclesSampleSubset" } },
         { "cyclesSampleSubset", "cyclesAdvanced", false, { "cyclesSampleOffset", "cyclesUseSampleSubset", "cyclesSampleSubsetOffset", "cyclesSampleSubsetLength" } },
     };
 
@@ -2024,7 +2023,7 @@ TEST_F(USDRenderCyclesTest, EveryDeclaredSettingHasAKnob)
         EXPECT_TRUE(names.insert(reach.second).second) << reach.second << " reaches two settings";
         reached[reach.first] = reach.second;
     }
-    EXPECT_EQ(std::set<std::string>({ "cycles:film:display_pass", "cycles:film:show_active_pixels", "cycles:film:use_sample_count" }), setByNatron);
+    EXPECT_EQ(std::set<std::string>({ "cycles:film:display_pass", "cycles:film:show_active_pixels", "cycles:film:use_sample_count", "cycles:integrator:motion_blur" }), setByNatron);
     std::map<std::string, std::string> declaredNames = cyclesScriptNames();
     for (const std::string& key : cyclesHostDeepKeys()) {
         ASSERT_EQ(1u, declaredNames.count(key)) << key;

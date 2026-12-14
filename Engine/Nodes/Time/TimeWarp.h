@@ -46,7 +46,8 @@ inline constexpr NodeSpec kTimeWarpNodeSpec = {
     .label = "TimeWarp",
     .description = "Shows, at each output frame, the input frame a curve looks up: animate Lookup to slow down, speed "
                    "up, hold or reverse parts of the input without changing its length. A new TimeWarp's curve is the "
-                   "identity. Chooses how a frame between two input frames is made.",
+                   "identity. Chooses how a frame between two input frames is made. Works on images, deep images, "
+                   "geometry and raw data.",
     .grouping = PLUGIN_GROUP_TIME,
     .majorVersion = PLUGIN_MAJOR_NATRON_TIMEWARP,
     .minorVersion = 0,
@@ -88,6 +89,11 @@ public:
      * it. Black without an input.
      **/
     virtual Sample sample(double time, ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The slope of the lookup at time: its difference over half a frame either side.
+     **/
+    virtual double speed(double time, ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
 private:
     virtual void initializeKnobs() OVERRIDE FINAL;

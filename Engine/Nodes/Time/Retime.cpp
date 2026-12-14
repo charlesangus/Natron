@@ -409,6 +409,67 @@ Retime::sample(double time,
     return TimeSample::filter(filter, s, low, high, std::min(r.originalIn, r.originalOut), std::max(r.originalIn, r.originalOut));
 } // Retime::sample
 
+double
+Retime::speed(double time,
+              ViewIdx view) const
+{
+    Ranges r;
+    double mapped = 0.;
+    bool moving = true;
+    bool reverse = false;
+    double s = 0.;
+    if (!mapSource(time, view, &r, &mapped, &moving, &reverse, &s)) {
+        return 1.;
+    }
+    if (!moving) {
+        return 0.;
+    }
+
+    struct Half {
+        bool linear = false;
+        double direction = 0.;
+        double slope = 0.;
+    };
+    // A half is linear when the output time moved the mapped time by a full half frame across it,
+    // which a turn, a wrap or a hold inside it never does.
+    const auto half = [&](double step) {
+        Half h;
+        Ranges hr;
+        double hm = 0.;
+        bool hmoving = true;
+        bool hreverse = false;
+        double hs = 0.;
+        if (mapSource(time + step, view, &hr, &hm, &hmoving, &hreverse, &hs)) {
+            h.direction = (hm - mapped) / step;
+            h.linear = std::abs(std::abs(h.direction) - 1.) < 1e-6;
+            h.slope = (hs - s) / step;
+        }
+
+        return h;
+    };
+    const Half ahead = half(0.5);
+    const Half behind = half(-0.5);
+    if (ahead.linear && behind.linear) {
+        if (ahead.direction == behind.direction) {
+            return 0.5 * (ahead.slope + behind.slope);
+        }
+        // A turn at time itself: inside the new range the output time maps onto itself.
+        const bool inRange = (mapped == time);
+
+        return ((ahead.direction > 0.) == inRange) ? ahead.slope : behind.slope;
+    }
+    if (ahead.linear) {
+        return ahead.slope;
+    }
+    if (behind.linear) {
+        return behind.slope;
+    }
+    const double forward = inputTime(mapped + 0.5, r, reverse, view);
+    const double backward = inputTime(mapped - 0.5, r, reverse, view);
+
+    return (std::isfinite(forward) && std::isfinite(backward)) ? (forward - backward) : 1.;
+} // Retime::speed
+
 void
 Retime::getFrameRange(double* first,
                       double* last)

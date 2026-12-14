@@ -79,8 +79,11 @@ Sample filter(Filter filter, double s, double low, double high, double keepLow, 
 /**
  * @brief A node whose output at a time is a TimeSample::Sample of its only input: a route to the
  * input at one time, black, or a weighted mean of whole input frames that renders on the CPU or
- * the GPU through TimeBlend. A node with a polymorphic Source routes geometry, deep and raw data
- * too, as the Nearest of a blend, and refuses a USD scene as TimeRouteNode does. Owns the Filter and Shutter knobs.
+ * the GPU through TimeBlend. A node with a polymorphic Source routes deep and raw data too, a
+ * blend of deep taking its Nearest frame, and refuses a USD scene as TimeRouteNode does.
+ * Geometry is routed while the node plays at speed 1 and its sample is a single frame; otherwise
+ * renderGeometry() reads the input at the sample's times, blends several through geoTimeBlend()
+ * and scales a point or vertex velocity "v" by speed(). Owns the Filter and Shutter knobs.
  **/
 class TimeSampledEffect
     : public StagedImageEffect {
@@ -93,6 +96,13 @@ public:
 
     virtual Sample sample(double time, ViewIdx view) const WARN_UNUSED_RETURN = 0;
 
+    /**
+     * @brief How many input frames the output advances per output frame at time: the slope of
+     * the node's input-time mapping, negative when the input plays backwards and 0 where it holds.
+     * Geometry velocities are multiplied by it. 1 by default.
+     **/
+    virtual double speed(double time, ViewIdx view) const WARN_UNUSED_RETURN;
+
     virtual Route route(double time,
                         ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
@@ -101,6 +111,10 @@ public:
     virtual bool inputRefusesDataKind(int inputNb,
                                       DataKindEnum kind,
                                       std::string* reason) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual StatusEnum renderGeometry(const GeoRenderActionArgs& args,
+                                      GeoDetailConstPtr* outputDetail,
+                                      std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual StatusEnum renderScene(const EffectInstance::SceneRenderActionArgs& args,
                                    ScenePayload* outputScene,
@@ -129,6 +143,12 @@ protected:
     double shutterAt(double time, ViewIdx view) const WARN_UNUSED_RETURN;
 
 private:
+    // Whether route() leaves the geometry at time to renderGeometry().
+    bool rendersGeometry(const EffectInstancePtr& source,
+                         const Sample& s,
+                         double time,
+                         ViewIdx view) const WARN_UNUSED_RETURN;
+
     virtual bool isOpIdentity(double time,
                               const RenderScale& scale,
                               const RectI& roi,

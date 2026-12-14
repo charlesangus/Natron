@@ -27,8 +27,11 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <limits>
+#include <span>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -50,6 +53,8 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Geometry/GeoFileCache.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
+#include "Engine/Nodes/Geometry/GeoScatter.h"
+#include "Engine/Nodes/Geometry/GeoTrail.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Time/FrameHold.h"
@@ -82,6 +87,24 @@ xminOf(const GeoDetailConstPtr& detail)
     }
 
     return xmin;
+}
+
+// The point velocities "v" of a geometry, by point index; empty without them.
+std::vector<std::array<double, 3>>
+velocitiesOf(const GeoDetailConstPtr& detail)
+{
+    std::vector<std::array<double, 3>> velocities;
+    const GeoAttribute* v = detail ? detail->findAttribute(eGeoAttribClassPoint, "v") : NULL;
+    if (!v || (v->storage() != eGeoStorageFloat32) || (v->tupleSize() != 3)) {
+        return velocities;
+    }
+    for (GeoIndex i = 0; i < detail->pointCount(); ++i) {
+        float f[3] = { 0.f, 0.f, 0.f };
+        v->getTuple<float>((std::size_t)detail->pointMap().offsetFromIndex(i), std::span<float>(f, 3));
+        velocities.push_back({ { (double)f[0], (double)f[1], (double)f[2] } });
+    }
+
+    return velocities;
 }
 
 } // anon namespace
@@ -158,8 +181,8 @@ protected:
         knob->setValue(value);
     }
 
-    double xminAt(const NodePtr& node,
-                  double time)
+    GeoDetailConstPtr geometryAt(const NodePtr& node,
+                                 double time)
     {
         GeoDetailConstPtr detail;
         std::string error;
@@ -170,7 +193,79 @@ protected:
             EXPECT_GT(detail->pointCount(), (GeoIndex)0) << node->getScriptName_mt_safe() << " at " << time;
         }
 
-        return xminOf(detail);
+        return detail;
+    }
+
+    double xminAt(const NodePtr& node,
+                  double time)
+    {
+        return xminOf(geometryAt(node, time));
+    }
+
+    // The moving cube with a point velocity "v" of one unit per frame along x, in units per second.
+    NodePtr createMovingCubeWithVelocity()
+    {
+        NodePtr cube = createMovingCube();
+        if (!cube) {
+            return NodePtr();
+        }
+        NodePtr trail = createOver(PLUGINID_NATRON_GEOTRAIL, cube);
+        if (!trail) {
+            return NodePtr();
+        }
+        setKnob<KnobChoice>(trail, kGeoTrailParamResultType, (int)eGeoTrailResultComputeVelocity);
+        setKnob<KnobBool>(trail, kGeoTrailParamMatchByAttribute, false);
+
+        return trail;
+    }
+
+    // The single input frame node's sample reads at time.
+    static double sampledFrameOf(const NodePtr& node,
+                                 double time)
+    {
+        TimeSampledEffect* effect = node ? dynamic_cast<TimeSampledEffect*>(node->getEffectInstance().get()) : NULL;
+        EXPECT_TRUE(effect != NULL);
+        if (!effect) {
+            return std::numeric_limits<double>::quiet_NaN();
+        }
+        const TimeSample::Sample s = effect->sample(time, ViewIdx(0));
+        EXPECT_EQ(TimeSample::Sample::eInput, s.kind) << "at " << time;
+        EXPECT_EQ((std::size_t)1, s.times.size()) << "at " << time;
+
+        return s.times.empty() ? std::numeric_limits<double>::quiet_NaN() : s.times[0];
+    }
+
+    // node at time shows source at sourceTime with every point velocity multiplied by factor.
+    void expectVelocityScaled(const NodePtr& node,
+                              double time,
+                              const NodePtr& source,
+                              double sourceTime,
+                              double factor)
+    {
+        const GeoDetailConstPtr out = geometryAt(node, time);
+        const GeoDetailConstPtr in = geometryAt(source, sourceTime);
+        ASSERT_NE(nullptr, out.get());
+        ASSERT_NE(nullptr, in.get());
+        ASSERT_EQ(in->pointCount(), out->pointCount());
+        for (GeoIndex i = 0; i < in->pointCount(); ++i) {
+            const std::array<double, 3> pIn = in->pointPosition(in->pointMap().offsetFromIndex(i));
+            const std::array<double, 3> pOut = out->pointPosition(out->pointMap().offsetFromIndex(i));
+            for (int c = 0; c < 3; ++c) {
+                EXPECT_NEAR(pIn[c], pOut[c], 1e-9) << "P of point " << i << " at " << time;
+            }
+        }
+        const std::vector<std::array<double, 3>> vIn = velocitiesOf(in);
+        const std::vector<std::array<double, 3>> vOut = velocitiesOf(out);
+        ASSERT_EQ((std::size_t)in->pointCount(), vIn.size());
+        ASSERT_EQ(vIn.size(), vOut.size());
+        bool moving = false;
+        for (std::size_t i = 0; i < vIn.size(); ++i) {
+            for (int c = 0; c < 3; ++c) {
+                EXPECT_NEAR(factor * vIn[i][c], vOut[i][c], 1e-4 * (1. + std::abs(vIn[i][c]))) << "v of point " << i << " at " << time;
+                moving = moving || (std::abs(vIn[i][c]) > 1e-3);
+            }
+        }
+        EXPECT_TRUE(moving) << "the source at " << sourceTime << " has no velocity to scale";
     }
 
     // The geometry of node at time is that of source at sourceTime.
@@ -436,18 +531,114 @@ TEST_F(TimeRouteKindsTest, RetimeNearestRoutesGeometry)
     expectGeometryOf(retime, 5., cube, 3.);
 }
 
-// A blend between two frames of geometry takes the frame with the larger weight, the earlier on a tie.
-TEST_F(TimeRouteKindsTest, RetimeBlendTakesTheNearestGeometryFrame)
+// Output frame 2 reads source frame 1.5: the cube's points move rigidly, so the blend's smallest
+// x is the mean of the two frames'.
+TEST_F(TimeRouteKindsTest, RetimeBlendInterpolatesGeometry)
 {
     NodePtr cube = createMovingCube();
     ASSERT_TRUE(cube != NULL);
     NodePtr retime = createOver(PLUGINID_NATRON_RETIME, cube);
     ASSERT_TRUE(retime != NULL);
+    setKnob<KnobDouble>(retime, kRetimeParamSpeed, 0.5);
+    setKnob<KnobChoice>(retime, kRetimeParamFilter, (int)TimeSample::eFilterBlend);
+
+    EXPECT_EQ(Route::Kind::None, routeAt(retime, 2.).kind);
+    const double expected = 0.5 * (xminAt(cube, 1.) + xminAt(cube, 2.));
+    EXPECT_GT(xminAt(cube, 2.) - xminAt(cube, 1.), 1e-3);
+    EXPECT_NEAR(expected, xminAt(retime, 2.), 1e-5);
+    const GeoDetailConstPtr in = geometryAt(cube, 1.);
+    const GeoDetailConstPtr out = geometryAt(retime, 2.);
+    ASSERT_NE(nullptr, in.get());
+    ASSERT_NE(nullptr, out.get());
+    EXPECT_EQ(in->pointCount(), out->pointCount());
+}
+
+// The scatter's point count changes from frame 1 to 2, so the blend takes the frame with the larger
+// weight, the earlier on a tie.
+TEST_F(TimeRouteKindsTest, RetimeBlendFallsBackWhenTopologyChanges)
+{
+    NodePtr cube = createMovingCube();
+    ASSERT_TRUE(cube != NULL);
+    NodePtr scatter = createOver(PLUGINID_NATRON_GEOSCATTER, cube);
+    ASSERT_TRUE(scatter != NULL);
+    KnobIntPtr count = std::dynamic_pointer_cast<KnobInt>(scatter->getKnobByName(kGeoScatterParamCount));
+    ASSERT_TRUE(count != NULL);
+    count->setValueAtTime(1, 50, ViewSpec::all(), 0);
+    count->setValueAtTime(2, 60, ViewSpec::all(), 0);
+    NodePtr retime = createOver(PLUGINID_NATRON_RETIME, scatter);
+    ASSERT_TRUE(retime != NULL);
     setKnob<KnobDouble>(retime, kRetimeParamSpeed, 0.25);
+    setKnob<KnobChoice>(retime, kRetimeParamFilter, (int)TimeSample::eFilterBlend);
+
+    const GeoDetailConstPtr first = geometryAt(scatter, 1.);
+    const GeoDetailConstPtr second = geometryAt(scatter, 2.);
+    ASSERT_NE(nullptr, first.get());
+    ASSERT_NE(nullptr, second.get());
+    ASSERT_NE(first->pointCount(), second->pointCount());
 
     // Output frame 4 reads source frame 1.75, output frame 3 reads 1.5.
-    expectGeometryOf(retime, 4., cube, 2.);
-    expectGeometryOf(retime, 3., cube, 1.);
+    const GeoDetailConstPtr at4 = geometryAt(retime, 4.);
+    const GeoDetailConstPtr at3 = geometryAt(retime, 3.);
+    ASSERT_NE(nullptr, at4.get());
+    ASSERT_NE(nullptr, at3.get());
+    EXPECT_EQ(second->contentHash(), at4->contentHash());
+    EXPECT_EQ(first->contentHash(), at3->contentHash());
+}
+
+TEST_F(TimeRouteKindsTest, RetimeScalesVelocityBySpeed)
+{
+    NodePtr source = createMovingCubeWithVelocity();
+    ASSERT_TRUE(source != NULL);
+    NodePtr retime = createOver(PLUGINID_NATRON_RETIME, source);
+    ASSERT_TRUE(retime != NULL);
+    setKnob<KnobDouble>(retime, kRetimeParamSpeed, 2.);
+    setKnob<KnobChoice>(retime, kRetimeParamFilter, (int)TimeSample::eFilterNearest);
+
+    // Output frame 4 reads source frame 1 + 3 * 2.
+    EXPECT_DOUBLE_EQ(7., sampledFrameOf(retime, 4.));
+    EXPECT_EQ(Route::Kind::None, routeAt(retime, 4.).kind);
+    expectVelocityScaled(retime, 4., source, 7., 2.);
+
+    // Reversed, the original range plays from Original Out (100) downwards.
+    setKnob<KnobBool>(retime, kRetimeParamReverse, true);
+    const double reversed = sampledFrameOf(retime, 45.);
+    EXPECT_DOUBLE_EQ(12., reversed);
+    expectVelocityScaled(retime, 45., source, reversed, -2.);
+}
+
+TEST_F(TimeRouteKindsTest, TimeWarpHoldZeroesVelocity)
+{
+    NodePtr source = createMovingCubeWithVelocity();
+    ASSERT_TRUE(source != NULL);
+    NodePtr warp = createOver(PLUGINID_NATRON_TIMEWARP, source);
+    ASSERT_TRUE(warp != NULL);
+    KnobDoublePtr lookup = std::dynamic_pointer_cast<KnobDouble>(warp->getKnobByName(kTimeWarpParamLookup));
+    ASSERT_TRUE(lookup != NULL);
+    lookup->removeAnimation(ViewSpec::all(), 0);
+    lookup->setValueAtTime(1, 10., ViewSpec::all(), 0);
+    lookup->setValueAtTime(20, 10., ViewSpec::all(), 0);
+
+    EXPECT_EQ(Route::Kind::None, routeAt(warp, 5.).kind);
+    expectVelocityScaled(warp, 5., source, 10., 0.);
+}
+
+TEST_F(TimeRouteKindsTest, SpeedOneKeepsTheRoute)
+{
+    NodePtr source = createMovingCubeWithVelocity();
+    ASSERT_TRUE(source != NULL);
+    NodePtr retime = createOver(PLUGINID_NATRON_RETIME, source);
+    ASSERT_TRUE(retime != NULL);
+    setKnob<KnobChoice>(retime, kRetimeParamFilter, (int)TimeSample::eFilterNearest);
+
+    const Route r = routeAt(retime, 5.);
+    EXPECT_EQ(Route::Kind::Input, r.kind);
+    EXPECT_DOUBLE_EQ(5., r.time);
+    const GeoDetailConstPtr out = geometryAt(retime, 5.);
+    const GeoDetailConstPtr in = geometryAt(source, 5.);
+    ASSERT_NE(nullptr, out.get());
+    ASSERT_NE(nullptr, in.get());
+    EXPECT_FALSE(velocitiesOf(in).empty());
+    EXPECT_EQ(in->contentHash(), out->contentHash());
 }
 
 TEST_F(TimeRouteKindsTest, TimeWarpRoutesGeometryAtTheLookup)

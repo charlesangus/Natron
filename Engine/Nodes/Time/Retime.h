@@ -68,7 +68,7 @@ inline constexpr NodeSpec kRetimeNodeSpec = {
     .description = "Changes the speed of the input: an original frame lands on a new frame and the speed, which may "
                    "be animated, plays the input from there, or two original frames land on two new frames and the "
                    "speed is the one that fits them. Chooses what the frames outside the new range show and how a "
-                   "frame between two input frames is made.",
+                   "frame between two input frames is made. Works on images, deep images, geometry and raw data.",
     .grouping = PLUGIN_GROUP_TIME,
     .majorVersion = PLUGIN_MAJOR_NATRON_RETIME,
     .minorVersion = 0,
@@ -147,6 +147,15 @@ public:
      * input frames like time.
      **/
     virtual Sample sample(double time, ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The slope of sourceTime() at time: the difference of the source times half a frame
+     * either side. Where a Bounce turns, a Loop wraps, a Hold starts or Black begins inside one of
+     * those halves, the other half's one-sided difference; where a Bounce turns at time itself,
+     * the half in the output frame's own segment, the new range's when time is inside it. 0 where
+     * the output holds, 1 where it reads nothing.
+     **/
+    virtual double speed(double time, ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
      * @brief The new range, its ends rounded outwards to whole frames.

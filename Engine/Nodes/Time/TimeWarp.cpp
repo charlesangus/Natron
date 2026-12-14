@@ -143,4 +143,18 @@ TimeWarp::sample(double time,
     return TimeSample::filter(filter, s, low, high, keepLow, keepHigh);
 }
 
+double
+TimeWarp::speed(double time,
+                ViewIdx view) const
+{
+    KnobDoublePtr lookupKnob = _lookup.lock();
+    if (!lookupKnob) {
+        return 1.;
+    }
+    const double ahead = lookupKnob->getValueAtTime(time + 0.5, 0, view);
+    const double behind = lookupKnob->getValueAtTime(time - 0.5, 0, view);
+
+    return (std::isfinite(ahead) && std::isfinite(behind)) ? (ahead - behind) : 1.;
+}
+
 NATRON_NAMESPACE_EXIT

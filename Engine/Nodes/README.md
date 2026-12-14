@@ -629,9 +629,9 @@ plug-in. Neither checks the doc, icon or kernel fragments.
   them only through `UsdIncludes.h`.
 - `eDataKindPolymorphic` -- on an input, "I accept any kind"; on an output,
   "I have no fixed kind of my own." For pass-through utility nodes (`Dot`, the
-  other `NoOps`, group boundaries, `TypedPassthrough`), for time nodes that only
-  route their input to another time (`FrameHold`, `TimeOffset`, see "Polymorphic
-  time nodes" below), and for a source whose
+  other `NoOps`, group boundaries, `TypedPassthrough`), for time nodes that
+  route their input to another time (`FrameHold`, `TimeOffset`, `Retime`,
+  `TimeWarp`, see "Polymorphic time nodes" below), and for a source whose
   kind follows one of its knobs (the native Read, see "Knob-driven source
   kinds" below), not for nodes that otherwise produce or transform data. Only
   nodes that override the kind
@@ -703,16 +703,31 @@ They render nothing: each render path asks `isIdentity()`, which answers from
 `route()`, and follows the answer to the Source at another time, so images,
 deep images and geometry (VDB volumes travel as geometry) all go through the
 same controls. `ImagePipelineSpec` allows a polymorphic output for a Route op
-only. A Source whose frame range is bounded (GeoFileCache's manual range, a
-Read's sequence) drives Reverse Input and Clip To Input Range; an unbounded one
-leaves them without effect, for every kind. A scene is refused, because the
-scene path stacks layers without evaluating them at a time, so routing one to
-another time would hand it on unchanged. The refusal goes through
-`EffectInstance::inputRefusesDataKind()`: a polymorphic input naming a kind it
-refuses is treated like a declared kind that does not match. The connection is
-refused at connection time, including through pass-throughs upstream. An edge
-that comes to carry the kind puts the node in error with the effect's own
-explanation. Evaluating the node as a scene fails.
+and for a Custom op that answers `route()` itself. A Source whose frame range
+is bounded (GeoFileCache's manual range, a Read's sequence) drives Reverse
+Input and Clip To Input Range; an unbounded one leaves them without effect, for
+every kind. A scene is refused, because the scene path stacks layers without
+evaluating them at a time, so routing one to another time would hand it on
+unchanged. The refusal goes through `EffectInstance::inputRefusesDataKind()`: a
+polymorphic input naming a kind it refuses is treated like a declared kind that
+does not match. The connection is refused at connection time, including through
+pass-throughs upstream. An edge that comes to carry the kind puts the node in
+error with the effect's own explanation. Evaluating the node as a scene fails.
+
+`Retime` and `TimeWarp` are Custom ops
+(`Engine/Nodes/Time/TimeSampledEffect.h`) with the same polymorphic Source and
+output and the same scene refusal. Their `route()` answers a single-frame
+sample of an image, deep image or raw data with the Source at that frame; a
+blend of images renders through `TimeBlend`, and a blend of deep images takes
+its heaviest frame. Geometry is routed only while the node plays at speed 1
+(`TimeSampledEffect::speed()`, the slope of its time mapping) on a single
+frame. Otherwise `route()` answers None and `renderGeometry()` reads the Source
+at the sample's frames, through `getFramesNeeded()`: one frame is copied
+page-sharing, several are blended by `geoTimeBlend()`
+(`Engine/Nodes/Time/GeoTimeBlend.h`), which falls back to the heaviest frame
+when topology or attributes differ or a VDB volume is present; a point or
+vertex velocity `v` is then multiplied by the speed. Without `v` the output
+shares every page of its input.
 
 **Knob-driven source kinds.** A source node whose kind depends on what it
 reads declares `outputKind = eDataKindPolymorphic` and overrides

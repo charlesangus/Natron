@@ -27,15 +27,19 @@
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "Engine/ChoiceOption.h"
+#include "Engine/GeoDetail.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Image/GpuRender.h"
+#include "Engine/Nodes/Time/GeoTimeBlend.h"
 #include "Engine/Nodes/Time/TimeBlend.h"
 #include "Engine/Nodes/Time/TimeRouteNode.h"
 #include "Engine/RectD.h"
@@ -63,6 +67,52 @@ isWholeFrame(double time,
     *frame = rounded;
 
     return true;
+}
+
+void
+scaleTuples(GeoAttribute& attribute,
+            double factor)
+{
+    if (attribute.storage() == eGeoStorageFloat32) {
+        const float f = (float)factor;
+        attribute.visitPagesForWriting<float>([f](const GeoMutablePageView<float>& page) {
+            const std::size_t n = page.count * (std::size_t)page.tupleSize;
+            for (std::size_t i = 0; i < n; ++i) {
+                page.values[i] *= f;
+            }
+        });
+    } else {
+        attribute.visitPagesForWriting<double>([factor](const GeoMutablePageView<double>& page) {
+            const std::size_t n = page.count * (std::size_t)page.tupleSize;
+            for (std::size_t i = 0; i < n; ++i) {
+                page.values[i] *= factor;
+            }
+        });
+    }
+}
+
+// Multiplies the point and vertex velocities "v" by factor. Without one the builder, and so every
+// page of the detail, is left untouched.
+void
+scaleVelocity(GeoDetailBuilder& builder,
+              double factor)
+{
+    for (GeoAttribClassEnum cls : { eGeoAttribClassPoint, eGeoAttribClassVertex }) {
+        const GeoAttribute* v = builder.detail().findAttribute(cls, "v");
+        if (!v || v->isArray() || (v->tupleSize() != 3) || (v->typeInfo() != eGeoTypeInfoVector) || ((v->storage() != eGeoStorageFloat32) && (v->storage() != eGeoStorageFloat64))) {
+            continue;
+        }
+        GeoAttribute* writable = builder.attributeForWriting(cls, "v");
+        if (writable) {
+            scaleTuples(*writable, factor);
+        }
+    }
+}
+
+bool
+hasVelocity(const GeoDetail& detail)
+{
+    return detail.findAttribute(eGeoAttribClassPoint, "v") || detail.findAttribute(eGeoAttribClassVertex, "v");
 }
 } // anonymous namespace
 
@@ -142,7 +192,12 @@ TimeSampledEffect::createFilterKnobs(const KnobPagePtr& page)
 {
     KnobChoicePtr filterKnob = createKnob<KnobChoice>(tr("Filter").toStdString());
     filterKnob->setName(kTimeSampleParamFilter);
-    filterKnob->setHintToolTip(tr("How an output frame that falls between two input frames is made.").toStdString());
+    filterKnob->setHintToolTip(tr("How an output frame that falls between two input frames is made. Geometry is blended "
+                                  "attribute by attribute when the frames share their topology and attributes, and shows the "
+                                  "frame with the most weight otherwise; deep images and VDB volumes always show that frame. "
+                                  "Fractional cooks geometry upstream at every sub-frame time it reads. A geometry velocity "
+                                  "\"v\" is multiplied by the speed the input plays at.")
+                                   .toStdString());
     {
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption(kTimeSampleFilterNearest, tr("Nearest").toStdString(), tr("The nearest input frame.").toStdString()));
@@ -198,6 +253,9 @@ TimeSampledEffect::route(double time,
         return Route::none();
     }
     const Sample s = sample(time, view);
+    if (rendersGeometry(source, s, time, view)) {
+        return Route::none();
+    }
     switch (s.kind) {
     case Sample::eBlack:
         return Route::black();
@@ -206,8 +264,8 @@ TimeSampledEffect::route(double time,
     case Sample::eBlend:
         break;
     }
-    // Only an image can be averaged; any other kind takes the frame with the most weight.
-    if (source && (source->producesGeometryData() || source->producesDeepData()) && !s.times.empty()) {
+    // Deep samples cannot be averaged; a deep blend takes the frame with the most weight.
+    if (source && source->producesDeepData() && !s.times.empty()) {
         std::size_t nearest = 0;
         for (std::size_t i = 1; i < s.times.size(); ++i) {
             if (s.weights[i] > s.weights[nearest]) {
@@ -219,6 +277,84 @@ TimeSampledEffect::route(double time,
     }
 
     return Route::none();
+}
+
+double
+TimeSampledEffect::speed(double /*time*/,
+                         ViewIdx /*view*/) const
+{
+    return 1.;
+}
+
+bool
+TimeSampledEffect::rendersGeometry(const EffectInstancePtr& source,
+                                   const Sample& s,
+                                   double time,
+                                   ViewIdx view) const
+{
+    if (!source || !source->producesGeometryData() || s.times.empty()) {
+        return false;
+    }
+    switch (s.kind) {
+    case Sample::eBlack:
+        return false;
+    case Sample::eInput:
+        // A route cannot rescale velocities, so only speed 1 stays one.
+        return std::abs(speed(time, view) - 1.) > kWholeFrameTolerance;
+    case Sample::eBlend:
+        return true;
+    }
+
+    return false;
+}
+
+StatusEnum
+TimeSampledEffect::renderGeometry(const GeoRenderActionArgs& args,
+                                  GeoDetailConstPtr* outputDetail,
+                                  std::string* errorMessage)
+{
+    const Sample s = sample(args.time, args.view);
+    if ((s.kind == Sample::eBlack) || s.times.empty()) {
+        *outputDetail = std::make_shared<const GeoDetail>();
+
+        return eStatusOK;
+    }
+    const double factor = speed(args.time, args.view);
+    const GeoBuildFunc rescale = [factor](GeoDetailBuilder& builder, std::string* /*error*/) {
+        scaleVelocity(builder, factor);
+
+        return eStatusOK;
+    };
+    if (s.kind == Sample::eInput) {
+        GeoRenderActionArgs atSample = args;
+        atSample.time = s.times[0];
+
+        return renderGeometryFromInput(atSample, 0, rescale, outputDetail, errorMessage);
+    }
+
+    std::vector<GeoTimeBlendFrame> frames(s.times.size());
+    for (std::size_t i = 0; i < s.times.size(); ++i) {
+        frames[i].detail = args.getInputDetail(0, s.times[i]);
+        frames[i].weight = s.weights[i];
+    }
+    const GeoDetailConstPtr blended = geoTimeBlend(frames, [this]() { return aborted(); });
+    if (!blended) {
+        if (errorMessage && !aborted()) {
+            *errorMessage = getScriptName_mt_safe() + ": no geometry on input " + getInputLabel(0);
+        }
+
+        return eStatusFailed;
+    }
+    if ((factor == 1.) || !hasVelocity(*blended)) {
+        *outputDetail = blended;
+
+        return eStatusOK;
+    }
+    GeoDetailBuilder builder(*blended);
+    scaleVelocity(builder, factor);
+    *outputDetail = std::make_shared<const GeoDetail>(builder.finish());
+
+    return eStatusOK;
 }
 
 bool
@@ -259,7 +395,7 @@ TimeSampledEffect::getFramesNeeded(double time,
                                    ViewIdx view)
 {
     const Sample s = sample(time, view);
-    if (s.kind != Sample::eBlend) {
+    if ((s.kind == Sample::eBlack) || ((s.kind == Sample::eInput) && !rendersGeometry(getInput(0), s, time, view))) {
         return StagedImageEffect::getFramesNeeded(time, view);
     }
     FramesNeededMap frames;

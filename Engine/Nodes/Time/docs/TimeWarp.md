@@ -20,6 +20,34 @@ end key holds its value past the end instead. A loaded node keeps its saved curv
 The renders, routes and GPU path are Retime's (the `timeblend` kernel, colour plane, at most 8
 frames besides the output's own). The output frame range is the input's.
 
+## Geometry, VDB and deep
+
+Nearest, Fractional, Blend and Box choose input frames as above whatever the Source carries;
+what is made of them depends on its kind.
+
+- **Raw data** is treated like an image.
+- **Deep images** cannot be averaged sample for sample: Blend and Box over several frames
+  take the frame with the largest weight (the earlier on a tie), as Nearest would.
+- **Geometry** is read at the chosen frames. Nearest and a single-frame Box read one frame.
+  Fractional reads the Source at the fractional time itself, so every geometry node upstream cooks
+  again at each sub-frame time it is asked for: a full upstream evaluation per output frame that
+  the whole frames already cooked cannot serve. Blend, and Box over several frames, average the
+  frames: when every frame has the same points, vertices, primitives and attributes, each
+  floating-point attribute, position included, becomes the weighted mean of the frames (normals and
+  orientations are renormalised); integer, string and array attributes, groups and topology are the
+  heaviest frame's. When topology, element counts or attributes differ between the frames, the
+  frame with the largest weight is shown unchanged instead.
+- **VDB volumes** travel as geometry but are never averaged: a frame holding one makes Blend and
+  Box take the frame with the largest weight.
+- **Velocity.** A point or vertex velocity `v` (three floats tagged as a vector) is multiplied by
+  the node's speed at the output frame, whether one frame is read or several are blended, so
+  motion blur downstream matches the retimed motion: double speed doubles `v`, a held frame
+  zeroes it and playing backwards flips it. The speed is the slope of `lookup`: its change over
+  the output frames half a frame either side. Geometry without `v` is passed on sharing its
+  input's storage; at speed 1 a single frame is the input's geometry itself.
+- **USD scenes** are refused: the node cannot be connected to a scene, and an edge that comes to
+  carry one puts the node in error.
+
 | Parameter | Default | Meaning |
 |---|---|---|
 | `lookup` | identity keys at the project range | Input frame shown at each output frame; animates |

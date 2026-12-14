@@ -85,6 +85,25 @@ fi
 
 ASSETS_DIR="${REPO_ROOT}/build/assets"
 
+# Every download is pinned in pins-assets.json and fetched through fetch.py
+# (project mirror first, then upstream, sha256 enforced); the values below that
+# name a ref or version are read from those pins.
+FETCH_PY="${REPO_ROOT}/tools/ci/local/deps/fetch.py"
+PINS_ASSETS="${REPO_ROOT}/tools/ci/local/deps/pins-assets.json"
+
+pin_field() {
+    python3 -I -c 'import json, sys
+for entry in json.load(open(sys.argv[1])):
+    if entry["name"] == sys.argv[2]:
+        print(entry[sys.argv[3]])
+        sys.exit(0)
+sys.exit("fetch-assets.sh: no pin named " + sys.argv[2])' "${PINS_ASSETS}" "$1" "$2"
+}
+
+fetch_pin() {
+    python3 -I "${FETCH_PY}" "$@"
+}
+
 if [[ "${CHECK_PINS}" -eq 0 ]]; then
     mkdir -p "${ASSETS_DIR}"
 
@@ -135,10 +154,8 @@ fi
 #
 # SEEXPR_REF: wdas/SeExpr, branch v1-2.11, not v2/v3 -- openfx-io's
 # SeNoise.cpp targets the v1-2.11 header layout. Not forked.
-OPENFX_IO_REPO="https://github.com/charlesangus/openfx-io.git"
-OPENFX_IO_REF="02ae4e30bc942641ecec469f6da43462f248ac82"
-SEEXPR_REPO="https://github.com/wdas/SeExpr.git"
-SEEXPR_REF="a5f02bb03199630759b0b94a64f37ce56c08675a"
+OPENFX_IO_REF="$(pin_field openfx-io commit)"
+SEEXPR_REF="$(pin_field SeExpr commit)"
 
 # OPENFX_MISC_REF: charlesangus/openfx-misc -- our fork, ahead of
 # NatronGitHub/openfx-misc. Fork-and-fix is the standing pattern for small
@@ -181,8 +198,7 @@ SEEXPR_REF="a5f02bb03199630759b0b94a64f37ce56c08675a"
 # Unlike openfx-io, its CMakeLists.txt has no variable-name bug and nothing in
 # it depends on OIIO/OCIO/SeExpr, so it configures and links clean against
 # this container with no other source changes needed.
-OPENFX_MISC_REPO="https://github.com/charlesangus/openfx-misc.git"
-OPENFX_MISC_REF="3ee7ebe46a3645ae46a66514250601a626c48449"
+OPENFX_MISC_REF="$(pin_field openfx-misc commit)"
 
 # LCMS2_REF: mm2/Little-CMS at the lcms2.16 tag. Built from source even
 # though the image already ships /usr/local/lib/liblcms2.so.2.0.19 with a
@@ -195,10 +211,8 @@ OPENFX_MISC_REF="3ee7ebe46a3645ae46a66514250601a626c48449"
 # LIBZIP_REF: nih-at/libzip at the v1.11.4 tag. Absent from the image
 # entirely (no header, no library, no package) -- also needed by
 # openfx-arena.
-LCMS2_REPO="https://github.com/mm2/Little-CMS.git"
-LCMS2_REF="453bafeb85b4ef96498866b7a8eadcc74dff9223"
-LIBZIP_REPO="https://github.com/nih-at/libzip.git"
-LIBZIP_REF="6f8a0cdd24a0dc6cce9dac4a7679da784ab124ea"
+LCMS2_REF="$(pin_field Little-CMS commit)"
+LIBZIP_REF="$(pin_field libzip commit)"
 
 # IMAGEMAGICK_REF: ImageMagick/ImageMagick at the 7.1.1-6 tag, also needed by
 # openfx-arena. Built Q32/HDRI: every Magick-based OFX plugin round-trips
@@ -208,8 +222,7 @@ LIBZIP_REF="6f8a0cdd24a0dc6cce9dac4a7679da784ab124ea"
 # 576c2078^, before that tree was deleted), minus its CentOS-6 conditionals,
 # plus two deltas this container forces -- see the comments on the build step
 # below.
-IMAGEMAGICK_REPO="https://github.com/ImageMagick/ImageMagick.git"
-IMAGEMAGICK_REF="b2dd67b1681e23d0e0b9769d81bed23f05129e2a"
+IMAGEMAGICK_REF="$(pin_field ImageMagick commit)"
 
 # OPENFX_ARENA_REF: charlesangus/openfx-arena -- our fork. It fetches
 # SupportExt from our fork, since the NatronGitHub mirror lacks the fix that
@@ -233,8 +246,7 @@ IMAGEMAGICK_REF="b2dd67b1681e23d0e0b9769d81bed23f05129e2a"
 # concurrent renders. The effects also hold ImageMagick's process-global
 # thread limit fixed while they run, so renders with different OpenMP
 # settings cannot change it under one another's per-thread arrays.
-OPENFX_ARENA_REPO="https://github.com/charlesangus/openfx-arena.git"
-OPENFX_ARENA_REF="0458da8b58d29e760dd4571bd1ce7a08c0e54f9c"
+OPENFX_ARENA_REF="$(pin_field openfx-arena commit)"
 
 # RAWSPEED_REF: darktable-org/rawspeed at the commit darktable's release
 # below pins as its src/external/rawspeed submodule, so the decoder and the
@@ -247,8 +259,7 @@ OPENFX_ARENA_REF="0458da8b58d29e760dd4571bd1ce7a08c0e54f9c"
 # DARKTABLE_REF: darktable-org/darktable at the release-5.6.2 tag, the latest
 # release. Nothing here builds darktable; this is the source revision the raw
 # nodes are ported from and the reference renders are made with.
-RAWSPEED_REPO="https://github.com/darktable-org/rawspeed.git"
-RAWSPEED_REF="c835b05aecfacb7343f7c424abd620aa12116c3f"
+RAWSPEED_REF="$(pin_field rawspeed commit)"
 DARKTABLE_REPO="https://github.com/darktable-org/darktable.git"
 DARKTABLE_REF="20891f6c6fa7be995e5bf9dff9d1ee5062051773"
 #
@@ -264,8 +275,7 @@ DARKTABLE_MASTER_REF="fee19b421fdbf1bddd74307b68499943394993b6"
 # (format version 1, timestamped 2022-02) predates every recent camera body,
 # while master carries the maintained format-version-2 database. Linked
 # statically like rawspeed, with its own stamp, into a directory CI caches.
-LENSFUN_REPO="https://github.com/lensfun/lensfun.git"
-LENSFUN_REF="052c3ec6380aaa172caa6d7ea3a5eaafe0b052da"
+LENSFUN_REF="$(pin_field lensfun commit)"
 
 # ONNXRUNTIME_VERSION: the Microsoft.ML.OnnxRuntime NuGet package (the official
 # Linux x64 CPU build), downloaded prebuilt and checked against the sha256
@@ -276,18 +286,23 @@ LENSFUN_REF="052c3ec6380aaa172caa6d7ea3a5eaafe0b052da"
 # EL9 baseline. The .nupkg is a zip: headers under build/native/include,
 # runtimes/linux-x64/native/libonnxruntime.so, and LICENSE and
 # ThirdPartyNotices.txt at the top level.
-ONNXRUNTIME_VERSION="1.31.1"
-ONNXRUNTIME_SHA256="6871ccbc97f3d5bdb4095a1dcec33aa78d56f6ed8de5980ef5fa1d9f2e7c679a"
-ONNXRUNTIME_URL="https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${ONNXRUNTIME_VERSION}/microsoft.ml.onnxruntime.${ONNXRUNTIME_VERSION}.nupkg"
+ONNXRUNTIME_VERSION="$(pin_field onnxruntime version)"
+ONNXRUNTIME_SHA256="$(pin_field onnxruntime sha256)"
 
 PLUGINS_TARGET="${ASSETS_DIR}/Plugins"
 PLUGINS_SRC_DIR="${ASSETS_DIR}/plugin-src"
 DEPS_PREFIX="${PLUGINS_SRC_DIR}/deps-install"
 PLUGINS_STAMP="${PLUGINS_TARGET}/.natron-plugin-pins"
+# Both CImg pins name one dtschump/CImg commit; the build step checks it against
+# openfx-misc's CImg/Makefile.
+CIMG_PIN_URL="$(pin_field CImg.h url)"
+CIMG_PIN_COMMIT="${CIMG_PIN_URL#*/dtschump/CImg/}"
+CIMG_PIN_COMMIT="${CIMG_PIN_COMMIT%%/*}"
+CIMG_PIN_SHA256="$(pin_field CImg.h sha256)-$(pin_field inpaint.h sha256)"
 # CImg.h outlives plugin-src/ (which CI does not cache) because the native
 # kernel tests compare against it; Tests/CMakeLists.txt reads this path.
 CIMG_HEADER_KEPT="${ASSETS_DIR}/CImg/CImg.h"
-PLUGINS_WANT="openfx-io=${OPENFX_IO_REF} seexpr=${SEEXPR_REF} openfx-misc=${OPENFX_MISC_REF} lcms2=${LCMS2_REF} libzip=${LIBZIP_REF} imagemagick=${IMAGEMAGICK_REF} openfx-arena=${OPENFX_ARENA_REF}"
+PLUGINS_WANT="openfx-io=${OPENFX_IO_REF} seexpr=${SEEXPR_REF} openfx-misc=${OPENFX_MISC_REF} lcms2=${LCMS2_REF} libzip=${LIBZIP_REF} imagemagick=${IMAGEMAGICK_REF} openfx-arena=${OPENFX_ARENA_REF} cimg=${CIMG_PIN_COMMIT} cimg-sha256=${CIMG_PIN_SHA256}"
 
 RAWSPEED_PREFIX="${ASSETS_DIR}/rawspeed"
 RAWSPEED_STAMP="${RAWSPEED_PREFIX}/.natron-rawspeed-pin"
@@ -336,24 +351,6 @@ if [[ "${CHECK_PINS}" -eq 1 ]]; then
     exit 1
 fi
 
-# Fetch exactly one commit. `git clone --depth 1` cannot take a raw SHA on most
-# servers, so init + fetch that SHA directly instead; it is the cheapest way to
-# land on an exact pin without cloning history.
-clone_at_ref() {
-    local repo="$1" ref="$2" dest="$3"
-    if [ -d "${dest}/.git" ] && [ "$(git -C "${dest}" rev-parse HEAD 2>/dev/null)" = "${ref}" ]; then
-        echo "[fetch]   ${dest##*/}: already at ${ref}"
-        return 0
-    fi
-    rm -rf "${dest}"
-    mkdir -p "${dest}"
-    git -C "${dest}" init -q
-    git -C "${dest}" remote add origin "${repo}"
-    git -C "${dest}" fetch -q --depth 1 origin "${ref}"
-    git -C "${dest}" checkout -q FETCH_HEAD
-    git -C "${dest}" submodule update -q --init --recursive --depth 1
-}
-
 # Defined unconditionally (not just in the build branch below) so both the
 # "already built -- skipping" and the "building..." paths can probe these
 # bundles with verify_plugin_loads afterwards.
@@ -380,13 +377,13 @@ else
 
     mkdir -p "${PLUGINS_SRC_DIR}"
 
-    clone_at_ref "${OPENFX_IO_REPO}"   "${OPENFX_IO_REF}"   "${PLUGINS_SRC_DIR}/openfx-io"
-    clone_at_ref "${SEEXPR_REPO}"      "${SEEXPR_REF}"      "${PLUGINS_SRC_DIR}/SeExpr"
-    clone_at_ref "${OPENFX_MISC_REPO}" "${OPENFX_MISC_REF}" "${PLUGINS_SRC_DIR}/openfx-misc"
-    clone_at_ref "${LCMS2_REPO}"       "${LCMS2_REF}"       "${PLUGINS_SRC_DIR}/Little-CMS"
-    clone_at_ref "${LIBZIP_REPO}"      "${LIBZIP_REF}"      "${PLUGINS_SRC_DIR}/libzip"
-    clone_at_ref "${IMAGEMAGICK_REPO}" "${IMAGEMAGICK_REF}" "${PLUGINS_SRC_DIR}/ImageMagick"
-    clone_at_ref "${OPENFX_ARENA_REPO}" "${OPENFX_ARENA_REF}" "${PLUGINS_SRC_DIR}/openfx-arena"
+    fetch_pin openfx-io "${PLUGINS_SRC_DIR}/openfx-io"
+    fetch_pin SeExpr "${PLUGINS_SRC_DIR}/SeExpr"
+    fetch_pin openfx-misc "${PLUGINS_SRC_DIR}/openfx-misc"
+    fetch_pin Little-CMS "${PLUGINS_SRC_DIR}/Little-CMS"
+    fetch_pin libzip "${PLUGINS_SRC_DIR}/libzip"
+    fetch_pin ImageMagick "${PLUGINS_SRC_DIR}/ImageMagick"
+    fetch_pin openfx-arena "${PLUGINS_SRC_DIR}/openfx-arena"
 
     # --- lcms2 ---------------------------------------------------------
     # `configure` is checked into the tag (not generated at release time
@@ -522,16 +519,12 @@ else
     # openfx-misc's CMakeLists.txt globs CImg/CImg.h and
     # CImg/Inpaint/inpaint.h as sources for the CImg.ofx target, but never
     # fetches them -- it assumes they're already there. Upstream's own
-    # Makefile build (not the CMake build CI uses) has rules that curl both
-    # files from dtschump/CImg and patch inpaint.h for abort support; CMake
-    # has no equivalent, so a plain `cmake --build` links Misc.ofx (it doesn't
-    # need CImg.h) and then fails partway through CImg.ofx with a "no such
-    # file" on Inpaint/inpaint.h. We replicate upstream's two curl calls and
-    # the patches (inpaint.h abort support, a CImg.h uninitialised-variable
-    # fix), sourcing the CImg commit from openfx-misc's own
-    # CImg/Makefile rather than pinning it separately here -- that keeps it
-    # locked to whatever openfx-misc's own recipe expects at OPENFX_MISC_REF,
-    # so it can never drift out of sync when that ref is bumped.
+    # Makefile build (not the CMake build CI uses) fetches both files from
+    # dtschump/CImg and patches them; CMake has no equivalent, so a plain
+    # `cmake --build` links Misc.ofx (it doesn't need CImg.h) and then fails
+    # partway through CImg.ofx with a "no such file" on Inpaint/inpaint.h.
+    # The CImg pins hold the commit openfx-misc's own CImg/Makefile expects at
+    # OPENFX_MISC_REF; a bump of one without the other fails here.
     echo "[Plugins] building openfx-misc..."
     MISC_SRC="${PLUGINS_SRC_DIR}/openfx-misc"
     MISC_BUILD="${MISC_SRC}/build"
@@ -541,14 +534,12 @@ else
         echo "[Plugins] ERROR: could not read CIMGVERSION from ${MISC_SRC}/CImg/Makefile" >&2
         exit 1
     fi
-    # -f (fail on HTTP error) matters here: without it, a 404 writes GitHub's
-    # HTML error page to CImg.h/inpaint.h instead of failing the fetch, and
-    # the build then dies confusingly deep in a C++ parse error instead of a
-    # clear "couldn't fetch" message.
-    curl -fsS -o "${MISC_SRC}/CImg/CImg.h" \
-        "https://raw.githubusercontent.com/dtschump/CImg/${CIMG_VERSION}/CImg.h"
-    curl -fsS -o "${MISC_SRC}/CImg/Inpaint/inpaint.h" \
-        "https://raw.githubusercontent.com/dtschump/CImg/${CIMG_VERSION}/plugins/inpaint.h"
+    if [ "${CIMG_PIN_COMMIT}" != "${CIMG_VERSION}" ]; then
+        echo "[Plugins] ERROR: openfx-misc's CImg/Makefile wants CImg ${CIMG_VERSION}, but the CImg.h and inpaint.h pins are at ${CIMG_PIN_COMMIT}" >&2
+        exit 1
+    fi
+    fetch_pin CImg.h "${MISC_SRC}/CImg/CImg.h"
+    fetch_pin inpaint.h "${MISC_SRC}/CImg/Inpaint/inpaint.h"
     patch -p0 -d "${MISC_SRC}/CImg" < "${MISC_SRC}/CImg/Inpaint/inpaint.h.patch" > /dev/null
     patch -p0 -d "${MISC_SRC}/CImg" < "${MISC_SRC}/CImg/CImg.h.patch" > /dev/null
     mkdir -p "${ASSETS_DIR}/CImg"
@@ -721,7 +712,7 @@ else
     # CMAKE_DISABLE_SOURCE_CHANGES.
     RAWSPEED_BUILD="${PLUGINS_SRC_DIR}/rawspeed-build"
     RAWSPEED_STAGE="${RAWSPEED_PREFIX}.partial"
-    clone_at_ref "${RAWSPEED_REPO}" "${RAWSPEED_REF}" "${RAWSPEED_SRC}"
+    fetch_pin rawspeed "${RAWSPEED_SRC}"
 
     rm -rf "${RAWSPEED_BUILD}"
     cmake -S "${RAWSPEED_SRC}" -B "${RAWSPEED_BUILD}" \
@@ -843,7 +834,7 @@ else
     LENSFUN_SRC="${PLUGINS_SRC_DIR}/lensfun"
     LENSFUN_BUILD="${PLUGINS_SRC_DIR}/lensfun-build"
     LENSFUN_STAGE="${LENSFUN_PREFIX}.partial"
-    clone_at_ref "${LENSFUN_REPO}" "${LENSFUN_REF}" "${LENSFUN_SRC}"
+    fetch_pin lensfun "${LENSFUN_SRC}"
 
     rm -rf "${LENSFUN_BUILD}"
     cmake -S "${LENSFUN_SRC}" -B "${LENSFUN_BUILD}" \
@@ -902,11 +893,6 @@ fi
 ONNXRUNTIME_LIB="${ONNXRUNTIME_PREFIX}/lib/libonnxruntime.so.${ONNXRUNTIME_VERSION}"
 ONNXRUNTIME_HEADER="${ONNXRUNTIME_PREFIX}/include/onnxruntime_c_api.h"
 
-# unzip is not guaranteed in the image; python3 already is.
-zip_extract() {
-    if command -v unzip > /dev/null 2>&1; then unzip -q -o "$1" -d "$2"; else python3 -I -m zipfile -e "$1" "$2"; fi
-}
-
 if [ -f "${ONNXRUNTIME_STAMP}" ] && [ "$(cat "${ONNXRUNTIME_STAMP}")" = "${ONNXRUNTIME_WANT}" ] \
     && [ -f "${ONNXRUNTIME_LIB}" ] && [ -f "${ONNXRUNTIME_HEADER}" ]; then
     echo "[onnxruntime] already unpacked at the pinned version -- skipping."
@@ -914,18 +900,10 @@ if [ -f "${ONNXRUNTIME_STAMP}" ] && [ "$(cat "${ONNXRUNTIME_STAMP}")" = "${ONNXR
 else
     echo "[onnxruntime] downloading ONNX Runtime ${ONNXRUNTIME_VERSION}..."
     ONNXRUNTIME_STAGE="${ONNXRUNTIME_PREFIX}.partial"
-    ONNXRUNTIME_PKG="${ASSETS_DIR}/onnxruntime-${ONNXRUNTIME_VERSION}.nupkg"
     ONNXRUNTIME_PKG_TMP="${ASSETS_DIR}/onnxruntime-${ONNXRUNTIME_VERSION}.unpack"
     rm -rf "${ONNXRUNTIME_STAGE}" "${ONNXRUNTIME_PKG_TMP}"
-    curl -fsSL --retry 3 -o "${ONNXRUNTIME_PKG}" "${ONNXRUNTIME_URL}"
-    if ! echo "${ONNXRUNTIME_SHA256}  ${ONNXRUNTIME_PKG}" | sha256sum -c --quiet -; then
-        echo "[onnxruntime] ERROR: ${ONNXRUNTIME_URL} does not match the pinned sha256" >&2
-        rm -f "${ONNXRUNTIME_PKG}"
-        exit 1
-    fi
-    mkdir -p "${ONNXRUNTIME_PKG_TMP}" "${ONNXRUNTIME_STAGE}/include" "${ONNXRUNTIME_STAGE}/lib"
-    zip_extract "${ONNXRUNTIME_PKG}" "${ONNXRUNTIME_PKG_TMP}"
-    rm -f "${ONNXRUNTIME_PKG}"
+    fetch_pin onnxruntime "${ONNXRUNTIME_PKG_TMP}" --extract
+    mkdir -p "${ONNXRUNTIME_STAGE}/include" "${ONNXRUNTIME_STAGE}/lib"
     ORT_SRC_LIB="${ONNXRUNTIME_PKG_TMP}/runtimes/linux-x64/native/libonnxruntime.so"
     ORT_SRC_INCLUDE="${ONNXRUNTIME_PKG_TMP}/build/native/include"
     if [ ! -f "${ORT_SRC_LIB}" ]; then

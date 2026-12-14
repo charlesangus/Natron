@@ -112,6 +112,11 @@ on:
         required: false
         type: boolean
         default: false
+      deps_mirror_only:
+        description: 'Forbid upstream fallback for pinned build downloads: every job and the dev image build take them from the mirror only'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -124,6 +129,7 @@ env:
   OCIO_CONFIG_VERSION: 2.5
   NATRON_IN_CONTAINER: 1
   PRESET: ${{ inputs.preset || 'fast' }}
+  NATRON_DEPS_MIRROR_ONLY: ${{ inputs.deps_mirror_only && '1' || '' }}
 
 jobs:
   dev-image:
@@ -132,6 +138,8 @@ jobs:
       contents: read
       packages: write
     uses: ./.github/workflows/dev-image.yml
+    with:
+      deps_mirror_only: ${{ inputs.deps_mirror_only || false }}
 
   # Builds once; the ctest job and the package job below run off the build tree it uploads.
   remote-build:
@@ -224,7 +232,7 @@ jobs:
             build/assets/rawspeed
             build/assets/lensfun
             build/assets/onnxruntime
-          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh', 'tools/ci/local/deps/pins-assets.json', 'tools/ci/local/deps/fetch.py') }}
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh
@@ -453,7 +461,7 @@ jobs:
             build/assets/rawspeed
             build/assets/lensfun
             build/assets/onnxruntime
-          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh', 'tools/ci/local/deps/pins-assets.json', 'tools/ci/local/deps/fetch.py') }}
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh
@@ -603,7 +611,7 @@ jobs:
             build/assets/rawspeed
             build/assets/lensfun
             build/assets/onnxruntime
-          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh', 'tools/ci/local/deps/pins-assets.json', 'tools/ci/local/deps/fetch.py') }}
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh

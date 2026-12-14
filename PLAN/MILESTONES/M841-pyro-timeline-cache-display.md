@@ -40,13 +40,13 @@ What the code does today. `TimeLineGui::refreshCachedFrames` (`Gui/TimeLineGui.c
 
 ## Phase 841.2: PyroSolver keeps and reports its frames
 
-- [ ] M841.P2.T1 — PyroSolver implements the interface
+- [x] M841.P2.T1 — PyroSolver implements the interface
   - files: `Engine/Nodes/Pyro/PyroSolver.h` (~234, the members ~581-594), `Engine/Nodes/Pyro/PyroSolver.cpp` (the render path ~2540-2640, `_simCache->insert` ~2822, `onNodeHashChanged` ~2019, `resetSimulation` ~1931), `Engine/Nodes/Loop/GeoSolverEnd.cpp` (the model: `recordOutput` ~396, `getKeptFrames` ~333, `outputKeptFrame` ~376)
   - approach: give PyroSolver the same output record GeoSolverEnd has (`_outputSeries`, `_outputFrame`, `_outputKept`, `_hasOutput` under a mutex) and set it at each return of a frame, with `kept` true when the frame came from the cache or the resident state and false when this render solved it (follow `GeoSolverEnd::recordOutput`'s calls at ~713, ~726, ~735 and ~776 for what each case means). `getKeptFrames()` returns `_simCache->frames(series)` for the recorded series; `outputKeptFrame(frame)` as in GeoSolverEnd. The series is the one built at ~2540 (`getContextFreeRenderHash`, `getCurrentRenderContextKey`, view).
   - verify: a unit test in `Tests/Native/PyroSolver_Test.cpp`: render frames 1 to 6 of a small solver through the engine, then `getKeptFrames()` holds 1 to 6 and `outputKeptFrame(6)` is false right after the render that solved it and true when frame 3 is asked again from the cache; after an edit (a hashed knob) `getKeptFrames()` for the new series is empty until it renders.
   - size: M
 
-- [ ] M841.P2.T2 — PyroSolver tells the timelines when its kept frames change
+- [x] M841.P2.T2 — PyroSolver tells the timelines when its kept frames change
   - files: `Engine/Nodes/Pyro/PyroSolver.cpp` (`GeoSolverWalks::Progress progress(&_walks, false)` ~2636, `resetSimulation` ~1931, `onNodeHashChanged` ~2019 and the `_simCache->retainHash` / `retainOnly` calls ~2549, ~2824), `Engine/Nodes/Loop/GeoSolverWalk.cpp` (~98-123, the `Progress` notify rate limit)
   - approach: build the walk's Progress with `notifyKeptFrames` true, so each solved frame is reported at most once per `kReportInterval` (off the main thread) and the last one on destruction, as GeoSolverEnd does at ~760. Call `GeoSolverWalks::notifyKeptFramesChanged(0)` in `resetSimulation`, as GeoSolverEnd does at ~412, and where a hash change drops the old hash's frames (`onNodeHashChanged`, ~2024) so an edit clears the line without waiting for the next render. Keep notifications off the cooking thread's lock paths: the helper only emits a signal.
   - verify: the unit test above extended: a counter on the cache-entry signal (or a probe on `notifyKeptFramesChanged`) shows at least one notification during a six-frame walk, one on reset and one on a hash change; the existing PyroSolver suites stay green.
@@ -63,3 +63,7 @@ What the code does today. `TimeLineGui::refreshCachedFrames` (`Gui/TimeLineGui.c
   - size: M
 
 **Verification gate:** one remote gate with the GeoSolverEnd and PyroSolver suites and `--gui` over `Tests/gui/m841_pyro_timeline_cache.py`, `Tests/gui/m404_geo_solver.py`, `Tests/gui/m542_pyro_smoke.py` and `Tests/gui/m178_cache_line.py`, zero FAILED/FAIL lines; the timeline screenshot of a played PyroSolver 1-24 is shared with the user before the milestone is marked done; PR CI green.
+
+## Decisions
+
+- 2026-12-14 — **Notification counts tested in the GUI script, not natively (PM):** native tests run with `appPTR->isBackground()` true, where `notifyKeptFramesChanged` is a no-op, so P2.T2's signal-count check moves to P3.T1's script (edit and reset must clear the timeline). No production test hook added.

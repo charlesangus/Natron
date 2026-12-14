@@ -174,8 +174,8 @@ TEST_F(KernelContextNodesTest, ContextListsTheBuiltinsAndStandardAttributes)
     EXPECT_EQ("vector", context->findOutput("P")->type);
 
     const std::string code = context->expandCode(inName, outName);
-    EXPECT_NE(std::string::npos, code.find("OUT_ptnum = ptnum;\n"));
-    EXPECT_NE(std::string::npos, code.find("OUT_TimeInc = TimeInc;\n"));
+    EXPECT_NE(std::string::npos, code.find("OUT_ptnum = @ptnum;\n"));
+    EXPECT_NE(std::string::npos, code.find("OUT_TimeInc = @TimeInc;\n"));
     EXPECT_NE(std::string::npos, code.find("OUT_P = v@P;\n"));
     EXPECT_NE(std::string::npos, code.find("OUT_id = i@id;\n"));
 }
@@ -319,17 +319,17 @@ TEST_F(KernelContextNodesTest, ReadFromInputReadsTheSecondInputByClass)
     ASSERT_EQ(1u, read->getOutputPorts().size());
     EXPECT_EQ("vector", read->getOutputPorts()[0].type);
 
-    EXPECT_EQ("OUT_value = point(1, \"P\", elemnum);\n", read->expandCode(inName, outName));
+    EXPECT_EQ("OUT_value = point(1, \"P\", @elemnum);\n", read->expandCode(inName, outName));
     choose(node, kKernelReadFromInputParamClass, "primitive");
-    EXPECT_EQ("OUT_value = prim(1, \"P\", elemnum);\n", read->expandCode(inName, outName));
+    EXPECT_EQ("OUT_value = prim(1, \"P\", @elemnum);\n", read->expandCode(inName, outName));
     choose(node, kKernelReadFromInputParamClass, "vertex");
-    EXPECT_EQ("OUT_value = vertex(1, \"P\", elemnum);\n", read->expandCode(inName, outName));
+    EXPECT_EQ("OUT_value = vertex(1, \"P\", @elemnum);\n", read->expandCode(inName, outName));
     choose(node, kKernelReadFromInputParamClass, "detail");
     EXPECT_EQ("OUT_value = detail(1, \"P\");\n", read->expandCode(inName, outName));
 
     choose(node, kKernelReadFromInputParamClass, "point");
     choose(node, kKernelReadFromInputParamInput, "0");
-    EXPECT_EQ("OUT_value = point(0, \"P\", elemnum);\n", read->expandCode(inName, outName));
+    EXPECT_EQ("OUT_value = point(0, \"P\", @elemnum);\n", read->expandCode(inName, outName));
     const KnobIntPtr element = std::dynamic_pointer_cast<KnobInt>(node->getKnobByName(kKernelReadFromInputParamElement));
     ASSERT_TRUE(bool(element));
     element->setValue(7);

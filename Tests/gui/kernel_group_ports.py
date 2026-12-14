@@ -158,7 +158,7 @@ try:
         builder_name = builder.getScriptName()
         group_script = group.getScriptName()
         add_script = add.getScriptName()
-        path = os.path.join(os.path.abspath(gt.OUT), "kernel_group_ports.ntp")
+        path = os.path.join(os.path.abspath(gt.OUT), "kernel_group_ports.ntpz")
         host, builder = yield from pg.save_and_reload(app, path, builder_name)
         graph = yield from pg.show_builder(host, builder)
         group = host.getNode("%s.%s" % (builder_name, group_script))

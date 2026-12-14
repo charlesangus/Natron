@@ -43,7 +43,7 @@ try:
     import faulthandler
 
     from PySide6.QtCore import QMetaObject
-    from PySide6.QtWidgets import QApplication, QDialog, QLabel, QLineEdit, QPushButton, QTableView, QToolButton, QWidget
+    from PySide6.QtWidgets import QApplication, QDialog, QLabel, QLineEdit, QPushButton, QTabWidget, QTableView, QToolButton, QWidget
 
     import NatronGui
     import guitest as gt
@@ -121,6 +121,23 @@ try:
                     return True
             except RuntimeError:
                 continue
+        return False
+
+    def page_tabs(panel):
+        return [hold(t) for t in panel.findChildren(QTabWidget) if t.isVisible()]
+
+    def current_page(panel):
+        for tabs in page_tabs(panel):
+            return tabs.tabText(tabs.currentIndex()).replace("&", "")
+        return None
+
+    def show_page(panel, label):
+        for tabs in page_tabs(panel):
+            for i in range(tabs.count()):
+                if tabs.tabText(i).replace("&", "") == label:
+                    tabs.tabBar().setCurrentIndex(i)
+                    QApplication.processEvents()
+                    return True
         return False
 
     def view_code_dialogs():
@@ -278,8 +295,12 @@ try:
         amp = builder.getParam(PARAMETER)
         require(amp is not None, "the graph's panel has the promoted Parameter %s" % PARAMETER)
         panel = yield from open_panel(builder)
+        check(current_page(panel) == "Controls", "the graph's panel opens on its Controls page (got %r)" % current_page(panel))
+        # Promoted Parameters are user knobs, so they sit on the User page as on a USDMaterialBuilder.
+        require(show_page(panel, "User"), "the graph's panel has a User page")
         ok = yield ("until", lambda: panel_has_label(panel, PARAMETER), POLL_TIMEOUT_S)
         check(ok, "the graph's panel draws a control labelled %s" % PARAMETER)
+        require(show_page(panel, "Controls"), "the graph's panel has a Controls page")
 
         gt.section("generated code")
         ok = yield ("until", lambda: "noise" in str(builder.getParam("generatedCode").get()), POLL_TIMEOUT_S)
@@ -313,6 +334,7 @@ try:
         ok = yield from sg.focus_graph(graph)
         require(ok, "the graph's window is active")
         panel = yield from open_panel(builder)
+        require(show_page(panel, "Controls"), "the graph's panel shows its Controls page")
         buttons = [hold(b) for b in panel.findChildren(QPushButton) if b.isVisible() and b.text() == "View Code"]
         require(len(buttons) == 1, "the graph's panel has a View Code button (got %d)" % len(buttons))
         buttons[0].click()

@@ -26,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -277,6 +278,11 @@ TEST_F(KernelGroupTest, AChosenOutputNameSurvivesConnectSaveLoadAndPaste)
         args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
         pasted[i] = getApp()->createNode(args);
         ASSERT_TRUE(pasted[i] != nullptr);
+        // As a paste does, the Group's inner nodes are made after the Group itself.
+        const NodeGroupPtr pastedGroup = std::dynamic_pointer_cast<NodeGroup>(pasted[i]->getEffectInstance());
+        ASSERT_TRUE(bool(pastedGroup));
+        std::map<std::string, bool> moduleUpdatesProcessed;
+        EXPECT_TRUE(NodeCollection::restoreFromSerialization(copies[i]->children, pastedGroup, true, &moduleUpdatesProcessed));
     }
     ASSERT_TRUE(groupOf(pasted[0]) && groupOf(pasted[1]));
     EXPECT_EQ((std::vector<std::string> { "out", "second" }), outputNames(*groupOf(pasted[0])));

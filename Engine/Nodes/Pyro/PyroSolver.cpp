@@ -1281,7 +1281,137 @@ PyroSolver::initializeAdvancedKnobs(const KnobPagePtr& page)
                                       tr("Space-separated scalar or vector field names that Reset Rule resets; vel is the velocity.")
                                           .toStdString(),
                                       std::string(kSparseTileVelocityGridName));
+
+    initializeAdvectionKnobs(page);
 } // PyroSolver::initializeAdvancedKnobs
+
+void
+PyroSolver::addAdvectSchemeKnobs(const KnobPagePtr& page,
+                                 const KnobGroupPtr& group,
+                                 AdvectSchemeKnobs& knobs,
+                                 const char* prefix,
+                                 const PyroAdvectSchemeSettings& defaults)
+{
+    const std::string stem = prefix;
+    const auto nameOf = [&stem](const char* tail) { return stem + tail; };
+    const auto labelFor = [&nameOf](const char* tail) { return labelOf(nameOf(tail).c_str()); };
+    const QString where = (stem == "advection") ? tr("the fields") : tr("velocity");
+
+    std::vector<ChoiceOption> schemes;
+    schemes.push_back(option("semiLagrangian", tr("Semi-Lagrangian"), tr("One back-trace per voxel.")));
+    schemes.push_back(option("modifiedMacCormack", tr("Modified MacCormack"),
+                             tr("A forward trace of the semi-Lagrangian result estimates its error, half of which is added back.")));
+    schemes.push_back(option("bfecc", tr("BFECC"),
+                             tr("Back and forth error compensation: the source is corrected by the estimated error, then advected.")));
+    KnobChoicePtr scheme = geoAddChoiceKnob(this, page, labelFor("Scheme"), nameOf("Scheme").c_str(),
+                                            tr("How the values of %1 are carried along the velocity.").arg(where).toStdString(), schemes,
+                                            (int)defaults.scheme);
+    (void)group->addKnob(scheme);
+    knobs.scheme = scheme;
+
+    std::vector<ChoiceOption> clamps;
+    clamps.push_back(option("none", tr("None"), tr("Corrected values are kept as they are.")));
+    clamps.push_back(option("clamp", tr("Clamp"),
+                            tr("Limited to the range of the source values the back-traced point interpolates.")));
+    clamps.push_back(option("revert", tr("Revert"), tr("A value outside that range becomes the semi-Lagrangian value.")));
+    KnobChoicePtr clamp = geoAddChoiceKnob(this, page, labelFor("ClampValues"), nameOf("ClampValues").c_str(),
+                                           tr("What a corrected value outside the range semi-Lagrangian advection could produce "
+                                              "becomes. Not used by Semi-Lagrangian.")
+                                               .toStdString(),
+                                           clamps, (int)defaults.clampValues);
+    (void)group->addKnob(clamp);
+    knobs.clampValues = clamp;
+
+    KnobDoublePtr blend = geoAddDoubleKnob(this, page, labelFor("Blend"), nameOf("Blend").c_str(),
+                                           tr("The width of the band below each clamping limit across which the corrected value "
+                                              "blends into the limited one, as a fraction of the source range at the voxel. 0 "
+                                              "limits sharply.")
+                                               .toStdString(),
+                                           defaults.blend, 0., 1.);
+    (void)group->addKnob(blend);
+    knobs.blend = blend;
+
+    std::vector<ChoiceOption> traces;
+    traces.push_back(option("forwardEuler", tr("Forward Euler"), tr("First order: a straight step with the current velocity.")));
+    traces.push_back(option("averageOfTwo", tr("Average Of Two"),
+                            tr("Second order: the mean of the velocities at both ends of an Euler step.")));
+    traces.push_back(option("explicitMidpoint", tr("Explicit Midpoint"), tr("Second order: the velocity at the half-step point.")));
+    traces.push_back(option("rungeKutta3", tr("Runge-Kutta 3"), tr("Third order.")));
+    traces.push_back(option("rungeKutta4", tr("Runge-Kutta 4"), tr("The classic fourth-order method.")));
+    KnobChoicePtr trace = geoAddChoiceKnob(this, page, labelFor("TraceMethod"), nameOf("TraceMethod").c_str(),
+                                           tr("The integrator of one trace step, in increasing order of accuracy and cost.").toStdString(),
+                                           traces, (int)defaults.traceMethod);
+    (void)group->addKnob(trace);
+    knobs.traceMethod = trace;
+
+    KnobDoublePtr cfl = geoAddDoubleKnob(this, page, labelFor("CflCondition"), nameOf("CflCondition").c_str(),
+                                         tr("A trace is split into steps of at most this many voxels, the step count taken from "
+                                            "the speed where the trace starts.")
+                                             .toStdString(),
+                                         defaults.cflCondition, 1e-3, 10.);
+    (void)group->addKnob(cfl);
+    knobs.cflCondition = cfl;
+}
+
+void
+PyroSolver::initializeAdvectionKnobs(const KnobPagePtr& page)
+{
+    const PyroAdvectSettings defaults;
+    KnobGroupPtr group = AppManager::createKnob<KnobGroup>(this, tr("Advection").toStdString());
+    group->setName(kPyroSolverParamAdvection);
+    page->addKnob(group);
+
+    addAdvectSchemeKnobs(page, group, _fieldAdvection, "advection", defaults.fields);
+
+    KnobBoolPtr limitSteps = geoAddBoolKnob(this, page, labelOf(kPyroSolverParamAdvectionLimitSteps), kPyroSolverParamAdvectionLimitSteps,
+                                            tr("Caps the steps one trace is split into at Advection Max Steps, for the fields and velocity.")
+                                                .toStdString(),
+                                            defaults.limitSteps);
+    (void)group->addKnob(limitSteps);
+    _advectionLimitSteps = limitSteps;
+
+    KnobIntPtr maxSteps = geoAddKnob<KnobInt>(this, page, labelOf(kPyroSolverParamAdvectionMaxSteps), kPyroSolverParamAdvectionMaxSteps,
+                                              tr("The most steps one trace is split into.").toStdString());
+    maxSteps->setMinimum(1);
+    maxSteps->setDisplayMinimum(1);
+    maxSteps->setDisplayMaximum(64);
+    maxSteps->setDefaultValue(defaults.maxSteps);
+    (void)group->addKnob(maxSteps);
+    _advectionMaxSteps = maxSteps;
+
+    KnobBoolPtr limitBatch = geoAddBoolKnob(this, page, labelOf(kPyroSolverParamAdvectionLimitBatchSize), kPyroSolverParamAdvectionLimitBatchSize,
+                                            tr("Caps how many fields share one trace at Advection Max Batch Size. Off, all of them do.")
+                                                .toStdString(),
+                                            defaults.limitBatchSize);
+    (void)group->addKnob(limitBatch);
+    _advectionLimitBatchSize = limitBatch;
+
+    KnobIntPtr maxBatch = geoAddKnob<KnobInt>(this, page, labelOf(kPyroSolverParamAdvectionMaxBatchSize), kPyroSolverParamAdvectionMaxBatchSize,
+                                              tr("The most fields that share one trace, a vector field counting as one. Velocity is "
+                                                 "always advected one component at a time.")
+                                                  .toStdString());
+    maxBatch->setMinimum(1);
+    maxBatch->setDisplayMinimum(1);
+    maxBatch->setDisplayMaximum(16);
+    maxBatch->setDefaultValue(defaults.maxBatchSize);
+    (void)group->addKnob(maxBatch);
+    _advectionMaxBatchSize = maxBatch;
+
+    KnobStringPtr extra = geoAddStringKnob(this, page, labelOf(kPyroSolverParamAdvectionExtraFields), kPyroSolverParamAdvectionExtraFields,
+                                           tr("Fields, separated by spaces, advected besides density, temperature and flame.").toStdString(),
+                                           std::string());
+    (void)group->addKnob(extra);
+    _advectionExtraFields = extra;
+
+    KnobBoolPtr shared = geoAddBoolKnob(this, page, labelOf(kPyroSolverParamUseFieldAdvectionSettingsForVelocity),
+                                        kPyroSolverParamUseFieldAdvectionSettingsForVelocity,
+                                        tr("Advects velocity with the settings above. Off, it uses its own below.").toStdString(),
+                                        defaults.velocityUsesFieldSettings);
+    (void)group->addKnob(shared);
+    _useFieldAdvectionSettingsForVelocity = shared;
+
+    addAdvectSchemeKnobs(page, group, _velocityAdvection, "velocityAdvection", defaults.velocity);
+} // PyroSolver::initializeAdvectionKnobs
 
 void
 PyroSolver::addRemapKnobs(const KnobPagePtr& page,
@@ -2297,6 +2427,15 @@ PyroSolver::refreshEnabledKnobs()
         setKnobEnabled(_groundPlanePosition[a], plane && (plane->getValue() != (int)PyroGroundPlaneMode::eOpen));
     }
     setKnobEnabled(_fieldsToCorrect, on(_correctCollisions));
+
+    setKnobEnabled(_advectionMaxSteps, on(_advectionLimitSteps));
+    setKnobEnabled(_advectionMaxBatchSize, on(_advectionLimitBatchSize));
+    const bool ownVelocity = !on(_useFieldAdvectionSettingsForVelocity);
+    setKnobEnabled(_velocityAdvection.scheme, ownVelocity);
+    setKnobEnabled(_velocityAdvection.clampValues, ownVelocity);
+    setKnobEnabled(_velocityAdvection.blend, ownVelocity);
+    setKnobEnabled(_velocityAdvection.traceMethod, ownVelocity);
+    setKnobEnabled(_velocityAdvection.cflCondition, ownVelocity);
 } // PyroSolver::refreshEnabledKnobs
 
 void
@@ -2494,6 +2633,9 @@ PyroSolver::knobChanged(KnobI* k,
         _buildCollisionMask.lock(),
         _limitCollisionBandwidth.lock(),
         _correctCollisions.lock(),
+        _advectionLimitSteps.lock(),
+        _advectionLimitBatchSize.lock(),
+        _useFieldAdvectionSettingsForVelocity.lock(),
         _saveCheckpoints.lock(),
     };
     for (const KnobIPtr& knob : refreshing) {
@@ -2901,6 +3043,40 @@ PyroSolver::readCollisionSettings(double time) const
     return c;
 } // PyroSolver::readCollisionSettings
 
+PyroAdvectSchemeSettings
+PyroSolver::readAdvectScheme(const AdvectSchemeKnobs& knobs,
+                             const PyroAdvectSchemeSettings& fallback,
+                             double time) const
+{
+    const ViewSpec view = ViewSpec::current();
+    PyroAdvectSchemeSettings a = fallback;
+    a.scheme = (PyroAdvectionScheme)std::clamp(geoKnobValueAt<int>(knobs.scheme, (int)a.scheme, time, view), 0, (int)PyroAdvectionScheme::eBFECC);
+    a.clampValues = (PyroAdvectClamp)std::clamp(geoKnobValueAt<int>(knobs.clampValues, (int)a.clampValues, time, view), 0, (int)PyroAdvectClamp::eRevert);
+    a.blend = geoKnobValueAt<double>(knobs.blend, a.blend, time, view);
+    a.traceMethod = (PyroTraceMethod)std::clamp(geoKnobValueAt<int>(knobs.traceMethod, (int)a.traceMethod, time, view), 0,
+                                                (int)PyroTraceMethod::eTraceRungeKutta4);
+    a.cflCondition = geoKnobValueAt<double>(knobs.cflCondition, a.cflCondition, time, view);
+
+    return a;
+}
+
+PyroAdvectSettings
+PyroSolver::readAdvectSettings(double time) const
+{
+    const ViewSpec view = ViewSpec::current();
+    PyroAdvectSettings a;
+    a.fields = readAdvectScheme(_fieldAdvection, a.fields, time);
+    a.velocityUsesFieldSettings = geoKnobValueAt<bool>(_useFieldAdvectionSettingsForVelocity, a.velocityUsesFieldSettings, time, view);
+    a.velocity = readAdvectScheme(_velocityAdvection, a.velocity, time);
+    a.limitSteps = geoKnobValueAt<bool>(_advectionLimitSteps, a.limitSteps, time, view);
+    a.maxSteps = geoKnobValueAt<int>(_advectionMaxSteps, a.maxSteps, time, view);
+    a.limitBatchSize = geoKnobValueAt<bool>(_advectionLimitBatchSize, a.limitBatchSize, time, view);
+    a.maxBatchSize = geoKnobValueAt<int>(_advectionMaxBatchSize, a.maxBatchSize, time, view);
+    a.extraFields = pyroSplitNames(geoKnobValueAt<std::string>(_advectionExtraFields, std::string(), time, view));
+
+    return a;
+}
+
 PyroStepSettings
 PyroSolver::readStepSettings(double time) const
 {
@@ -2912,6 +3088,7 @@ PyroSolver::readStepSettings(double time) const
     p.globalSubsteps = geoKnobValueAt<int>(_globalSubsteps, p.globalSubsteps, time, view);
     p.maxSubsteps = geoKnobValueAt<int>(_maxSubsteps, p.maxSubsteps, time, view);
     p.cflCondition = geoKnobValueAt<double>(_cflCondition, p.cflCondition, time, view);
+    p.advect = readAdvectSettings(time);
     const int reflection = geoKnobValueAt<int>(_advectionReflection, (int)p.project.reflection, time, view);
     p.project.reflection = (PyroAdvectionReflection)std::clamp(reflection, 0, (int)PyroAdvectionReflection::eDoubleProject);
     p.project.reflectionAmount = geoKnobValueAt<double>(_reflectionAmount, p.project.reflectionAmount, time, view);

@@ -222,6 +222,22 @@ A field guide is geometry the 3D view draws over the output, as a guide, while t
   - **Newly Occupied Or Deoccupied** does both.
   Disabled by default; Fields To Reset is `vel`.
 
+#### Advection
+
+The Advection group sets how the fields and the velocity are carried along the velocity each substep. The defaults are the solver's own, so a simulation made before these controls existed solves the same.
+
+- **Advection Scheme** is how values are moved: **Semi-Lagrangian** takes one back-trace per voxel, **Modified MacCormack** estimates its error with a forward trace and adds half of it back, and **BFECC** corrects the source by the estimated error and then advects it. Modified MacCormack by default.
+- **Advection Clamp Values** is what a corrected value outside the range semi-Lagrangian advection could produce becomes: **None** keeps it, **Clamp** limits it to the range of the source values the back-traced point interpolates, **Revert** takes the semi-Lagrangian value. Revert by default. Semi-Lagrangian ignores it.
+- **Advection Blend** is the width of the band below each clamping limit over which the corrected value blends into the limited one, as a fraction of the source range at the voxel. 0 limits sharply, as it does by default.
+- **Advection Trace Method** is the integrator of one trace step, from **Forward Euler** (first order) through **Average Of Two**, **Explicit Midpoint** and **Runge-Kutta 3** to **Runge-Kutta 4**, in increasing accuracy and cost. Explicit Midpoint by default.
+- **Advection Cfl Condition** splits a trace into steps of at most this many voxels, the count taken from the speed where the trace starts. 1 by default.
+- **Advection Limit Steps** and **Advection Max Steps** cap the steps one trace is split into, for the fields and velocity. On and 16 by default.
+- **Advection Limit Batch Size** and **Advection Max Batch Size** cap how many fields share one trace, a vector field counting as one. Off by default, so all of them share one; 4 when on. Velocity is always advected one component at a time.
+- **Advection Extra Fields** lists, separated by spaces, fields advected besides density, temperature and flame. It is separate from Extra Fields in Bounds, which keeps tiles simulated.
+- **Use Field Advection Settings For Velocity** advects velocity with the settings above. On by default. Off, **Velocity Advection Scheme**, **Velocity Advection Clamp Values**, **Velocity Advection Blend**, **Velocity Advection Trace Method** and **Velocity Advection Cfl Condition** apply to velocity instead, and are greyed out while it is on.
+
+Every advection control is part of the simulation: changing one solves the simulation again.
+
 ### Output
 
 - **Fields To Export** is the length of the Export Fields list. Each entry has:

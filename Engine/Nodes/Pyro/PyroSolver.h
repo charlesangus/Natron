@@ -94,6 +94,23 @@
 #define kPyroSolverParamReferenceFields "referenceFields"
 #define kPyroSolverParamReferenceThreshold "referenceThreshold"
 #define kPyroSolverParamExtraFields "extraFields"
+#define kPyroSolverParamAdvection "advection"
+#define kPyroSolverParamAdvectionScheme "advectionScheme"
+#define kPyroSolverParamAdvectionClampValues "advectionClampValues"
+#define kPyroSolverParamAdvectionBlend "advectionBlend"
+#define kPyroSolverParamAdvectionTraceMethod "advectionTraceMethod"
+#define kPyroSolverParamAdvectionCflCondition "advectionCflCondition"
+#define kPyroSolverParamAdvectionLimitSteps "advectionLimitSteps"
+#define kPyroSolverParamAdvectionMaxSteps "advectionMaxSteps"
+#define kPyroSolverParamAdvectionLimitBatchSize "advectionLimitBatchSize"
+#define kPyroSolverParamAdvectionMaxBatchSize "advectionMaxBatchSize"
+#define kPyroSolverParamAdvectionExtraFields "advectionExtraFields"
+#define kPyroSolverParamUseFieldAdvectionSettingsForVelocity "useFieldAdvectionSettingsForVelocity"
+#define kPyroSolverParamVelocityAdvectionScheme "velocityAdvectionScheme"
+#define kPyroSolverParamVelocityAdvectionClampValues "velocityAdvectionClampValues"
+#define kPyroSolverParamVelocityAdvectionBlend "velocityAdvectionBlend"
+#define kPyroSolverParamVelocityAdvectionTraceMethod "velocityAdvectionTraceMethod"
+#define kPyroSolverParamVelocityAdvectionCflCondition "velocityAdvectionCflCondition"
 #define kPyroSolverParamResizeInFullTiles "resizeInFullTiles"
 #define kPyroSolverParamExtrapolateVelocityIntoNewTiles "extrapolateVelocityIntoNewTiles"
 #define kPyroSolverParamFalloff "falloff"
@@ -429,6 +446,9 @@ public:
     /** @brief The step settings at @p time, with the simulation type's restrictions applied. */
     PyroStepSettings readStepSettings(double time) const WARN_UNUSED_RETURN;
 
+    /** @brief The Advection group at @p time. */
+    PyroAdvectSettings readAdvectSettings(double time) const WARN_UNUSED_RETURN;
+
     void resetSimulation();
 
     /** @brief The Source Volumes list, one entry per block. */
@@ -558,6 +578,7 @@ private:
                               const KnobPagePtr& wind,
                               const KnobPagePtr& external);
     void initializeAdvancedKnobs(const KnobPagePtr& page);
+    void initializeAdvectionKnobs(const KnobPagePtr& page);
     void initializeLookKnobs(const KnobPagePtr& page);
     void initializePostProcessKnobs(const KnobPagePtr& page);
     void initializeDensityKnobs(const KnobPagePtr& page);
@@ -710,6 +731,30 @@ private:
     KnobIntWPtr _checkpointVersion;
     KnobIntWPtr _checkpointTrailLength;
     KnobIntWPtr _checkpointInterval;
+
+    struct AdvectSchemeKnobs {
+        KnobChoiceWPtr scheme;
+        KnobChoiceWPtr clampValues;
+        KnobDoubleWPtr blend;
+        KnobChoiceWPtr traceMethod;
+        KnobDoubleWPtr cflCondition;
+    };
+    void addAdvectSchemeKnobs(const KnobPagePtr& page,
+                              const KnobGroupPtr& group,
+                              AdvectSchemeKnobs& knobs,
+                              const char* prefix,
+                              const PyroAdvectSchemeSettings& defaults);
+    PyroAdvectSchemeSettings readAdvectScheme(const AdvectSchemeKnobs& knobs,
+                                              const PyroAdvectSchemeSettings& fallback,
+                                              double time) const WARN_UNUSED_RETURN;
+    AdvectSchemeKnobs _fieldAdvection;
+    AdvectSchemeKnobs _velocityAdvection;
+    KnobBoolWPtr _advectionLimitSteps;
+    KnobIntWPtr _advectionMaxSteps;
+    KnobBoolWPtr _advectionLimitBatchSize;
+    KnobIntWPtr _advectionMaxBatchSize;
+    KnobStringWPtr _advectionExtraFields;
+    KnobBoolWPtr _useFieldAdvectionSettingsForVelocity;
 
     KnobBoolWPtr _limitMaximumSize;
     KnobDoubleWPtr _size;

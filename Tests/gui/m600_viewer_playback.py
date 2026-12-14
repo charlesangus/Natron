@@ -108,9 +108,34 @@ try:
 
     def present_counters():
         """Swaps the view's window reported, composes held a full swap wait because a swap went
-        unreported, and composes refused while the window's thread copied a frame."""
+        unreported, composes refused while the window's thread copied a frame, and frames the window
+        copied and swapped again for new overlays alone."""
         return {name: int(prop(name, 0) or 0) for name in
-                ("natronSceneSwappedFrames", "natronSceneSwapWaitReleases", "natronSceneComposesRefused")}
+                ("natronSceneSwappedFrames", "natronSceneSwapWaitReleases", "natronSceneComposesRefused",
+                 "natronScenePresentAgains")}
+
+    def playback_timeline():
+        """The view's newest swapped frames of the scatter, each a dict of when its stage edit landed
+        and the stages after it, in ms after the edit."""
+        return [dict(e) for e in (prop("natronScenePlaybackTimeline") or [])]
+
+    def timeline_note(entries):
+        """One compact line: per frame f<n>, dt (ms since the edit before), render start-end,
+        fence seen, compose start-end, handed over, blit start, swap start-end, each in ms after
+        its stage edit, '-' when not known."""
+        def ms(value):
+            return "-" if value is None else "%.0f" % value
+        parts = []
+        previous = None
+        for e in entries:
+            edit = e.get("editAt")
+            dt = "-" if edit is None or previous is None else "%.0f" % (edit - previous)
+            previous = edit
+            parts.append("f%s dt%s r%s-%s fs%s c%s-%s h%s b%s s%s-%s" % (
+                e.get("frame"), dt, ms(e.get("renderStart")), ms(e.get("rendered")), ms(e.get("ready")),
+                ms(e.get("composeStart")), ms(e.get("composeEnd")), ms(e.get("handed")), ms(e.get("blit")),
+                ms(e.get("swapStart")), ms(e.get("swapped"))))
+        return "; ".join(parts)
 
     def scene_drawn():
         v = view()
@@ -295,6 +320,7 @@ try:
             yield ("sleep", SETTLE_MS)
             resyncs = int(prop("natronGeoRefreshResyncs", 0) or 0)
             present_before = present_counters()
+            timeline_before = max([int(e.get("serial", 0)) for e in playback_timeline()] or [0])
             samples = []
             started = time.time()
             start_sampling(samples, started)
@@ -313,6 +339,9 @@ try:
             present_after = present_counters()
             report("NOTE pass %d present counters over playback: %s" % (pass_index, ", ".join(
                 "%s +%d" % (name, present_after[name] - present_before[name]) for name in sorted(present_after))))
+            report("NOTE pass %d timeline (ms after stage edit: f frame, dt edit gap, r render start-end, "
+                   "fs fence seen, c compose start-end, h handed, b blit, s swap start-end): %s"
+                   % (pass_index, timeline_note([e for e in playback_timeline() if int(e.get("serial", 0)) > timeline_before])))
             if pass_index == 1:
                 for k in range(0, len(samples), 5):
                     t, tl, gf, cue, shown = samples[k]

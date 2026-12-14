@@ -472,6 +472,8 @@ ScenePresentWindow::present(unsigned int texture,
     QOpenGLContext* composer = _imp->composer;
     QSurface* composing = composer->surface();
     bool swapped = false;
+    const qint64 takenAt = steadyNs();
+    qint64 swapStart = 0;
     if (composer->makeCurrent(this)) {
         if (!_imp->inlineReadFbo) {
             glGenFramebuffers(1, &_imp->inlineReadFbo);
@@ -481,6 +483,7 @@ ScenePresentWindow::present(unsigned int texture,
         const SceneOverlayQueue<QImage>::Taken overlay = _imp->overlay.take();
         _imp->inlineOverlay.upload(overlay.image, overlay.damage);
         _imp->inlineOverlaySequence = _imp->inlineOverlay.draw(windowFbo, taken.frame.width, taken.frame.height) ? overlay.sequence : 0;
+        swapStart = steadyNs();
         composer->swapBuffers(this);
         swapped = true;
     }
@@ -495,7 +498,7 @@ ScenePresentWindow::present(unsigned int texture,
         _imp->handoff.swapped(serial);
         const qint64 at = steadyNs();
         const std::uint64_t overlaySequence = _imp->inlineOverlaySequence;
-        QMetaObject::invokeMethod(this, [this, serial, at, overlaySequence]() { Q_EMIT frameSwapped(quint64(serial), at, quint64(overlaySequence)); }, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this, [this, serial, at, overlaySequence, takenAt, swapStart]() { Q_EMIT frameSwapped(quint64(serial), at, quint64(overlaySequence), takenAt, swapStart); }, Qt::QueuedConnection);
     }
 }
 
@@ -553,6 +556,7 @@ ScenePresentWindow::startThread()
             if (!taken.taken) {
                 continue;
             }
+            const qint64 takenAt = steadyNs();
             if (taken.frame.fence) {
                 glWaitSync(syncOf(taken.frame.fence), 0, GL_TIMEOUT_IGNORED);
                 glDeleteSync(syncOf(taken.frame.fence));
@@ -571,16 +575,18 @@ ScenePresentWindow::startThread()
             if (copied.replaced) {
                 glDeleteSync(syncOf(copied.replaced));
             }
+            const std::uint64_t serial = taken.frame.serial;
             if (copied.composeOwed) {
                 QMetaObject::invokeMethod(this, [this]() { Q_EMIT composeWanted(); }, Qt::QueuedConnection);
             }
+            QMetaObject::invokeMethod(this, [this, serial]() { Q_EMIT frameCopied(quint64(serial)); }, Qt::QueuedConnection);
             // Blocks until the display takes the frame, at its refresh when the swap interval
             // asks for that.
+            const qint64 swapStart = steadyNs();
             context.swapBuffers(this);
             const qint64 at = steadyNs();
-            const std::uint64_t serial = taken.frame.serial;
             imp->handoff.swapped(serial);
-            QMetaObject::invokeMethod(this, [this, serial, at, overlaySequence]() { Q_EMIT frameSwapped(quint64(serial), at, quint64(overlaySequence)); }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(this, [this, serial, at, overlaySequence, takenAt, swapStart]() { Q_EMIT frameSwapped(quint64(serial), at, quint64(overlaySequence), takenAt, swapStart); }, Qt::QueuedConnection);
         }
         // The composer may draw into the texture once the copy fence is gone, so the copy must
         // be done before it is.

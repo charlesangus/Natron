@@ -108,8 +108,13 @@ public:
 
 Q_SIGNALS:
     // The frame serial was swapped to the window at swappedAtNs on the steady clock, under the
-    // overlay setOverlay() returned overlaySequence for (0: none).
-    void frameSwapped(quint64 serial, qint64 swappedAtNs, quint64 overlaySequence);
+    // overlay setOverlay() returned overlaySequence for (0: none). The window took the frame to
+    // copy it at takenAtNs and began the swap at swapStartNs.
+    void frameSwapped(quint64 serial, qint64 swappedAtNs, quint64 overlaySequence, qint64 takenAtNs, qint64 swapStartNs);
+
+    // The window's thread has copied the frame serial to the back buffer and is swapping it: the
+    // next frame may be composed, and is taken once that swap is done.
+    void frameCopied(quint64 serial);
 
     // The window needs a new frame: it was exposed, or a compose was refused meanwhile.
     void composeWanted();

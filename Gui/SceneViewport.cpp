@@ -1317,6 +1317,11 @@ struct SceneViewportRenderer::Implementation {
     std::unique_ptr<LivePaintGl> livePaint;
     // The passes the last Storm frame ran, and whether the fill was complete when it began.
     std::atomic<int> lastFramePasses { 0 };
+    // Render thread: what SceneStageEditor::getStagedFrame() said under the lock of the last
+    // renderBackgroundFrame().
+    bool lastFrameStaged = false;
+    int lastFrameStagedFrame = 0;
+    quint64 lastFrameStagedAtNs = 0;
     std::atomic<bool> lastFrameFillComplete { false };
     // What the last frame drew, which is what a click picks from.
     SceneDrawBoxes::ListPtr drawnBoxList;
@@ -7179,6 +7184,23 @@ SceneViewportRenderer::getLastFramePasses() const
 }
 
 bool
+SceneViewportRenderer::getLastFrameStagedFrame(int* frame,
+                                               quint64* stagedAtNs) const
+{
+    if (!_imp->lastFrameStaged) {
+        return false;
+    }
+    if (frame) {
+        *frame = _imp->lastFrameStagedFrame;
+    }
+    if (stagedAtNs) {
+        *stagedAtNs = _imp->lastFrameStagedAtNs;
+    }
+
+    return true;
+}
+
+bool
 SceneViewportRenderer::wasFillCompleteAtLastFrameStart() const
 {
     return _imp->lastFrameFillComplete;
@@ -7440,6 +7462,12 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
     std::shared_lock<std::shared_mutex> lock = _imp->lockShared();
     StormGLStateGuard guard;
     StormGLSection section;
+    {
+        const std::shared_ptr<SceneStageEditor> editor = _imp->getStageEditor();
+        std::uint64_t stagedAtNs = 0;
+        _imp->lastFrameStaged = editor && editor->getStagedFrame(&_imp->lastFrameStagedFrame, &stagedAtNs);
+        _imp->lastFrameStagedAtNs = quint64(stagedAtNs);
+    }
 
     Implementation::bindFrameTarget(fbo, frame.width, frame.height);
     Implementation::clearFrameTarget(frame.background);
@@ -12224,6 +12252,26 @@ lifecycleHoldForTesting()
 }
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
+namespace {
+/*
+ * The stages of a render-thread frame of the stage editor's geometry, from the edit that put it
+ * on the stage to the swap that showed it, for natronScenePlaybackTimeline. Steady clock, ns; zero
+ * when not known.
+ */
+struct ScenePlaybackStageTimes {
+    int frame = 0;
+    quint64 stagedNs = 0;
+    quint64 renderStartNs = 0;
+    quint64 renderEndNs = 0;
+    quint64 readyNs = 0;
+    quint64 composeStartNs = 0;
+    quint64 composeEndNs = 0;
+    quint64 handedNs = 0;
+};
+
+constexpr int kPlaybackTimelineKept = 64;
+} // anon namespace
+
 struct SceneViewport::Implementation {
     SceneViewportRenderer renderer;
     // Made by the widget, which its deliveries run on.
@@ -13993,16 +14041,23 @@ struct SceneViewport::Implementation {
     std::vector<OverlayCue> overlayCues;
     std::uint64_t composeSerial = 0;
     std::uint64_t swappedSerial = 0;
+    // The newest serial the window has copied to its back buffer, swapped or still being swapped.
+    std::uint64_t copiedSerial = 0;
     // One compose per swap, as when the swap paced the main thread; this lets a lost swap go.
     QTimer* swapWait = nullptr;
+    // The compose under way took a frame the render thread finished since the compose before.
+    bool composedFreshFrame = false;
     // What each compose not yet swapped showed of a stroke, noted once its swap returns.
     struct ComposedNote {
         SceneViewportRenderer::LiveStamp live;
         StrokeTiming::FrameTimes times;
         bool timed = false;
         std::uint64_t serial = 0;
+        std::optional<ScenePlaybackStageTimes> staged;
     };
     std::vector<ComposedNote> composedNotes;
+    // The newest staged frames swapped, oldest first.
+    QVariantList playbackTimeline;
     quint64 shownFinalSequence = 0;
     // A paint asked for a frame, which starts once the compose of that paint is swapped.
     bool frameStartOwed = false;
@@ -14070,6 +14125,12 @@ struct SceneViewport::Implementation {
         std::chrono::steady_clock::time_point postedAt;
         std::chrono::steady_clock::time_point renderedAt;
         std::chrono::steady_clock::time_point readyAt;
+        // Render thread: when the render's commands were flushed.
+        std::chrono::steady_clock::time_point renderEndedAt;
+        // The stage editor's frame the render drew, and when it reached the stage.
+        bool staged = false;
+        int stagedFrame = 0;
+        quint64 stagedAtNs = 0;
     };
     // Main thread, and the render thread while the main thread waits for it. Only the render
     // thread asks whether a fence has signalled.
@@ -14736,6 +14797,7 @@ SceneViewport::SceneViewport(QWidget* parent)
             setProperty("natronSceneSwapWaitReleases", QVariant::fromValue<qulonglong>(property("natronSceneSwapWaitReleases").toULongLong() + 1));
         }
         _imp->swappedSerial = _imp->composeSerial;
+        _imp->copiedSerial = _imp->composeSerial;
         if (_imp->composeOwed || _imp->overlayOwed) {
             postCompose();
         }
@@ -16113,9 +16175,12 @@ SceneViewport::startBackgroundFrame()
         // A fence asked after without a flush has to reach the GPU first, and the commands must be
         // on their way before this thread goes idle.
         glFlush();
-        const double costMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        const std::chrono::steady_clock::time_point flushed = std::chrono::steady_clock::now();
+        const double costMs = std::chrono::duration<double, std::milli>(flushed - start).count();
         Implementation::PresentFrame finished = frame;
         finished.startedAt = start;
+        finished.renderEndedAt = flushed;
+        finished.staged = rendered && imp->renderer.getLastFrameStagedFrame(&finished.stagedFrame, &finished.stagedAtNs);
         finished.status = converged ? SceneViewportRenderer::eRenderStatusDone : SceneViewportRenderer::eRenderStatusRefining;
         // Read here: draw changes posted after the frame are taken in by the render thread before
         // the main thread hears of the frame.
@@ -20512,12 +20577,14 @@ SceneViewport::ensureView()
         const qreal dpr = devicePixelRatio();
         window->setFrameSize(int(width() * dpr), int(height() * dpr));
     }
-    QObject::connect(window, &ScenePresentWindow::frameSwapped, this, [this](quint64 serial, qint64 swappedAtNs, quint64 overlaySequence) {
-        onFrameSwapped(serial, swappedAtNs, overlaySequence);
+    QObject::connect(window, &ScenePresentWindow::frameSwapped, this, [this](quint64 serial, qint64 swappedAtNs, quint64 overlaySequence, qint64 takenAtNs, qint64 swapStartNs) {
+        onFrameSwapped(serial, swappedAtNs, overlaySequence, takenAtNs, swapStartNs);
     });
+    QObject::connect(window, &ScenePresentWindow::frameCopied, this, [this](quint64 serial) { onFrameCopied(serial); });
     QObject::connect(window, &ScenePresentWindow::composeWanted, this, [this]() {
         // A compose refused, or a window exposed anew, waits for no swap.
         _imp->swappedSerial = _imp->composeSerial;
+        _imp->copiedSerial = _imp->composeSerial;
         update();
     });
     container->show();
@@ -20666,7 +20733,7 @@ SceneViewport::compose(bool forGrab)
         }
         full = false;
     }
-    if (!forGrab && (imp->swappedSerial < imp->composeSerial)) {
+    if (!forGrab && (imp->swappedSerial < imp->composeSerial) && !(full && (imp->copiedSerial >= imp->composeSerial) && composesDuringSwap())) {
         if (!imp->swapWait->isActive()) {
             imp->swapWait->start();
         }
@@ -20692,6 +20759,8 @@ SceneViewport::compose(bool forGrab)
         if (imp->presentWindow->presentsOnItsThread()) {
             const std::uint64_t serial = imp->presentWindow->presentAgain(imp->composeSerial + 1);
             if (serial) {
+                // Each costs the window a copy and a swap of its own, for GUI tests to count.
+                setProperty("natronScenePresentAgains", QVariant::fromValue<qulonglong>(property("natronScenePresentAgains").toULongLong() + 1));
                 imp->composeSerial = std::max(imp->composeSerial, serial);
                 imp->overlayUnshown = false;
                 imp->swapWait->start();
@@ -20721,6 +20790,9 @@ SceneViewport::compose(bool forGrab)
 
         return;
     }
+    const std::chrono::steady_clock::time_point composeStart = std::chrono::steady_clock::now();
+    const std::size_t notesBefore = imp->composedNotes.size();
+    imp->composedFreshFrame = false;
     if (full) {
         imp->composeOwed = false;
         imp->overlayOwed = false;
@@ -20739,7 +20811,25 @@ SceneViewport::compose(bool forGrab)
         ++imp->composeSerial;
     }
     glBindFramebuffer(GL_FRAMEBUFFER, imp->composeFbo);
+    const std::chrono::steady_clock::time_point composeEnd = std::chrono::steady_clock::now();
     imp->presentWindow->present(imp->composeTexture, w, h, imp->composeSerial);
+    if (imp->composedFreshFrame && imp->frontFrame && imp->frontFrame->staged && (imp->composedNotes.size() > notesBefore) && (imp->composedNotes.back().serial == imp->composeSerial)) {
+        const auto ns = [](std::chrono::steady_clock::time_point at) {
+            return (at == std::chrono::steady_clock::time_point()) ? quint64(0) : quint64(std::chrono::duration_cast<std::chrono::nanoseconds>(at.time_since_epoch()).count());
+        };
+        const Implementation::PresentFrame& shown = *imp->frontFrame;
+        ScenePlaybackStageTimes times;
+        times.frame = shown.stagedFrame;
+        times.stagedNs = shown.stagedAtNs;
+        times.renderStartNs = ns(shown.startedAt);
+        times.renderEndNs = ns(shown.renderEndedAt);
+        times.readyNs = ns(shown.readyAt);
+        times.composeStartNs = ns(composeStart);
+        times.composeEndNs = ns(composeEnd);
+        times.handedNs = ns(std::chrono::steady_clock::now());
+        imp->composedNotes.back().staged = times;
+    }
+    imp->composedFreshFrame = false;
     imp->overlayUnshown = false;
     imp->swapWait->start();
     if (full && !imp->painting) {
@@ -20831,14 +20921,79 @@ SceneViewport::readComposed()
     return image;
 }
 
+/*
+ * Adds a swapped frame of the stage editor's geometry to natronScenePlaybackTimeline: per frame,
+ * the stage edit's time on the steady clock (ms) and each later stage in ms after it, null when
+ * not known, for GUI tests to show where a playback frame's time goes.
+ */
+static void
+notePlaybackFrame(QObject* view,
+                  QVariantList& timeline,
+                  std::uint64_t serial,
+                  const ScenePlaybackStageTimes& times,
+                  qint64 takenAtNs,
+                  qint64 swapStartNs,
+                  qint64 swappedAtNs)
+{
+    const qint64 base = qint64(times.stagedNs);
+    const auto after = [base](qint64 at) {
+        return ((base == 0) || (at == 0)) ? QVariant() : QVariant(double(at - base) / 1e6);
+    };
+    QVariantMap entry;
+    entry.insert(QStringLiteral("serial"), QVariant::fromValue<qulonglong>(serial));
+    entry.insert(QStringLiteral("frame"), times.frame);
+    entry.insert(QStringLiteral("editAt"), (base == 0) ? QVariant() : QVariant(double(base) / 1e6));
+    entry.insert(QStringLiteral("renderStart"), after(qint64(times.renderStartNs)));
+    entry.insert(QStringLiteral("rendered"), after(qint64(times.renderEndNs)));
+    entry.insert(QStringLiteral("ready"), after(qint64(times.readyNs)));
+    entry.insert(QStringLiteral("composeStart"), after(qint64(times.composeStartNs)));
+    entry.insert(QStringLiteral("composeEnd"), after(qint64(times.composeEndNs)));
+    entry.insert(QStringLiteral("handed"), after(qint64(times.handedNs)));
+    entry.insert(QStringLiteral("blit"), after(takenAtNs));
+    entry.insert(QStringLiteral("swapStart"), after(swapStartNs));
+    entry.insert(QStringLiteral("swapped"), after(swappedAtNs));
+    timeline.append(entry);
+    while (timeline.size() > kPlaybackTimelineKept) {
+        timeline.removeFirst();
+    }
+    view->setProperty("natronScenePlaybackTimeline", timeline);
+}
+
+bool
+SceneViewport::composesDuringSwap()
+{
+    Implementation* imp = _imp.get();
+    /*
+     * A frame the render thread finished waits, and the window's thread is swapping the one before
+     * it: composed now, it is taken the moment that swap is done instead of being composed only
+     * then, so a swap as slow as a render (software GL) no longer adds to it. Live paint keeps its
+     * frames latched to the swap; anything else, the overlays alone or a frame still to come, waits
+     * for the swap, so that it shows what the pointer did up to then.
+     */
+    return !imp->painting && imp->usesRenderThread && imp->presentWindow && imp->presentWindow->presentsOnItsThread() && imp->presentPacer.waiting();
+}
+
+void
+SceneViewport::onFrameCopied(quint64 serial)
+{
+    Implementation* imp = _imp.get();
+    imp->copiedSerial = std::max<std::uint64_t>(imp->copiedSerial, serial);
+    if (imp->composeOwed && (imp->copiedSerial >= imp->composeSerial) && composesDuringSwap()) {
+        postCompose();
+    }
+}
+
 void
 SceneViewport::onFrameSwapped(quint64 serial,
                               qint64 swappedAtNs,
-                              quint64 overlaySequence)
+                              quint64 overlaySequence,
+                              qint64 takenAtNs,
+                              qint64 swapStartNs)
 {
     Implementation* imp = _imp.get();
     using Clock = Implementation::StrokeTiming::Clock;
     imp->swappedSerial = std::max<std::uint64_t>(imp->swappedSerial, serial);
+    imp->copiedSerial = std::max<std::uint64_t>(imp->copiedSerial, serial);
     {
         std::vector<Implementation::OverlayCue>& cues = imp->overlayCues;
         std::size_t shown = 0;
@@ -20868,6 +21023,9 @@ SceneViewport::onFrameSwapped(quint64 serial,
         ++done;
         if (note.serial != serial) {
             continue;
+        }
+        if (note.staged) {
+            notePlaybackFrame(this, imp->playbackTimeline, note.serial, *note.staged, takenAtNs, swapStartNs, swappedAtNs);
         }
         imp->strokeTiming.noteFrame(note.live, note.timed ? &note.times : nullptr, swappedAt);
         if (note.live.finalSequence && (note.live.finalSequence != imp->shownFinalSequence)) {
@@ -21010,6 +21168,7 @@ SceneViewport::paintGL()
         if (fresh) {
             imp->noteFrameReady(*fresh);
             imp->frontFrame = fresh;
+            imp->composedFreshFrame = true;
             if (fresh->tookInLoad) {
                 // Its cost is the load's sync, which would clear the view to boxes at every load chunk.
                 ++imp->loadFramesSkipped;

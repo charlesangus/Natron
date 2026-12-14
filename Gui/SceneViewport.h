@@ -473,6 +473,10 @@ public:
     // The passes the last Storm frame ran, and whether the fill was complete when it began. Any thread.
     int getLastFramePasses() const;
     bool wasFillCompleteAtLastFrameStart() const;
+    // The frame the stage editor's geometry was evaluated at that the last renderBackgroundFrame()
+    // drew, and when it was put on the stage (steady clock, ns); false when it drew none. Render
+    // thread.
+    bool getLastFrameStagedFrame(int* frame, quint64* stagedAtNs) const;
 
     /** @brief The image of the last reveal step is on screen, so the next step may go. */
     void noteDrawRevealPresented();
@@ -2351,7 +2355,11 @@ private:
     // The last compose with the overlays over it, as the window shows them, at the view's device
     // pixel ratio; null without one.
     QImage readComposed();
-    void onFrameSwapped(quint64 serial, qint64 swappedAtNs, quint64 overlaySequence);
+    void onFrameSwapped(quint64 serial, qint64 swappedAtNs, quint64 overlaySequence, qint64 takenAtNs, qint64 swapStartNs);
+    void onFrameCopied(quint64 serial);
+    // Whether the compose asked for now may run while the window still swaps the frame composed
+    // last, rather than wait for that swap.
+    bool composesDuringSwap();
     // Delivers to the view an input event that reached the present window, mapped to the view.
     void forwardPresentInput(QEvent* e);
 

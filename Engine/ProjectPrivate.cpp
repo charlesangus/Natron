@@ -124,6 +124,7 @@ ProjectPrivate::ProjectPrivate(Project* project)
 bool
 ProjectPrivate::restoreFromSerializedData(qint64 creationDate,
                                           const std::list<Format>& serializedAdditionalFormats,
+                                          int serializedAutomaticFormat,
                                           const std::list<LayerRegistryEntry>& serializedLayers,
                                           const std::list<Serialization::KnobSerialization>& projectSerializedValues,
                                           SequenceTime currentTime,
@@ -162,6 +163,7 @@ ProjectPrivate::restoreFromSerializedData(qint64 creationDate,
             }
         }
         additionalFormats = serializedAdditionalFormats;
+        automaticFormat = serializedAutomaticFormat;
         ++formatsGeneration;
         Node::invalidateAllHashes("project formats changed");
 

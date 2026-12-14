@@ -420,6 +420,33 @@ public:
 
     void setOrAddProjectFormat(const Format & frmt, bool skipAdd = false);
 
+    /**
+     * @brief Makes frmt the project format, adding it to the format list when it is new, and turns
+     * off the automatic setting of the format from the first Read. frmt takes the name of a known
+     * format of the same size and pixel aspect ratio. A format added here is automatic: the next
+     * call replaces it, unless a node's format choice has it selected or something else added the
+     * same format since. Main thread only.
+     **/
+    void setProjectFormat(const Format& frmt);
+
+    /**
+     * @brief The index in getAdditionalFormats() of the automatic format, see setProjectFormat(),
+     * or -1 when there is none.
+     **/
+    int getAutomaticFormatIndex() const;
+
+    /**
+     * @brief Makes f the automatic format, see setProjectFormat(), without selecting it. Does
+     * nothing when the project already holds f. Main thread only.
+     **/
+    void setAutomaticFormat(const Format& f);
+
+    /**
+     * @brief Takes the automatic format out of the list, unless it is selected in the project or
+     * a node or is not the last one. Main thread only.
+     **/
+    void dropAutomaticFormat();
+
     bool isAutoSetProjectFormatEnabled() const;
 
     void setAutoSetProjectFormatEnabled(bool enabled);
@@ -921,6 +948,19 @@ private:
 
     /*Returns the index of the format*/
     int tryAddProjectFormat(const Format & f, bool* existed);
+
+    // Returns the index of the format, or -1.
+    int findProjectFormat(const Format& f) const;
+
+    // Adds f as the automatic format or puts it in place of the one there is, and returns its index
+    // among all the formats. A format the project already holds is returned as it is.
+    int addAutomaticFormat(const Format& f);
+
+    // Whether a node's format choice has the automatic format selected.
+    bool isAutomaticFormatUsed() const;
+
+    // Puts every format in the format menus; a menu keeps its choice by name.
+    void refreshFormatEntries();
 
     void setProjectDefaultFormat(const Format & f);
 

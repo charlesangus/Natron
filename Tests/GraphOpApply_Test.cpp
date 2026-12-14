@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -407,6 +408,73 @@ TEST_F(GraphOpApplyTest, RefusedProjectDataChangesNothing)
     project()->getAdditionalFormats(&formatsAfter);
     EXPECT_EQ(formatsAfter.size(), formatsBefore.size());
     EXPECT_EQ(project()->getLayerRegistrySnapshot()->size(), layersBefore);
+}
+
+namespace {
+FormatSerialization
+formatEntry(const Format& format,
+            bool automatic)
+{
+    FormatSerialization entry;
+    entry.x1 = format.x1;
+    entry.y1 = format.y1;
+    entry.x2 = format.x2;
+    entry.y2 = format.y2;
+    entry.pixelAspectRatio = format.getPixelAspectRatio();
+    entry.name = format.getName();
+    entry.automatic = automatic;
+
+    return entry;
+}
+}
+
+TEST_F(GraphOpApplyTest, ProjectDataPromotesTheAutomaticFormatTheOpListsAsRegular)
+{
+    project()->setProjectFormat(Format(0, 0, 777, 333, "Promoted", 1.));
+    ASSERT_GE(project()->getAutomaticFormatIndex(), 0);
+    std::list<Format> formats;
+    project()->getAdditionalFormats(&formats);
+
+    SetProjectDataOp keep;
+    keep.formats.emplace();
+    for (const Format& format : formats) {
+        keep.formats->push_back(formatEntry(format, false));
+    }
+    expectAllApplied(apply({ keep }));
+
+    EXPECT_EQ(project()->getAutomaticFormatIndex(), -1);
+    std::list<Format> after;
+    project()->getAdditionalFormats(&after);
+    ASSERT_EQ(after.size(), formats.size());
+    EXPECT_TRUE(std::equal(after.begin(), after.end(), formats.begin()));
+}
+
+TEST_F(GraphOpApplyTest, ProjectDataKeepsThePromotedFormatWhenItSetsANewAutomaticOne)
+{
+    project()->setProjectFormat(Format(0, 0, 777, 333, "Promoted", 1.));
+    ASSERT_GE(project()->getAutomaticFormatIndex(), 0);
+    std::list<Format> formats;
+    project()->getAdditionalFormats(&formats);
+
+    const Format replacement(0, 0, 555, 222, "Replacement", 1.);
+    SetProjectDataOp op;
+    op.formats.emplace();
+    for (const Format& format : formats) {
+        op.formats->push_back(formatEntry(format, false));
+    }
+    op.formats->push_back(formatEntry(replacement, true));
+    expectAllApplied(apply({ op }));
+
+    std::list<Format> after;
+    project()->getAdditionalFormats(&after);
+    ASSERT_EQ(after.size(), formats.size() + 1);
+    std::list<Format>::const_iterator next = after.begin();
+    for (const Format& format : formats) {
+        EXPECT_TRUE(*next == format);
+        ++next;
+    }
+    EXPECT_TRUE(*next == replacement);
+    EXPECT_EQ(project()->getAutomaticFormatIndex(), (int)formats.size());
 }
 
 TEST_F(GraphOpApplyTest, ProjectDataSetsTheVariablesInOrder)

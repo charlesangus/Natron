@@ -457,6 +457,7 @@ STMap::getPreferredMetadataAt(double time,
         const RectI format = uvMetadata->getOutputFormat();
         if (!format.isNull()) {
             metadata.setOutputFormat(format);
+            metadata.setOutputFormatFromProject(uvMetadata->isOutputFormatFromProject());
         }
     }
     // The defaults take the UV input's edge mode, which gives the format.

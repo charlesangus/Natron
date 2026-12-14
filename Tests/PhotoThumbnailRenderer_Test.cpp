@@ -57,6 +57,7 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Color/Grade.h"
 #include "Engine/Nodes/IO/RenderOutput.h"
+#include "Engine/Nodes/Transform/StillsCrop.h"
 #include "Engine/Photo/PhotoCatalog.h"
 #include "Engine/Photo/PhotoTakes.h"
 #include "Engine/Photo/PhotoThumbnailRenderer.h"
@@ -254,9 +255,70 @@ protected:
         savedGraph = describeTake(opened);
     }
 
+    // Cuts the take's crop to a quarter off its left margin and saves the take.
+    void cropLeftQuarter(const Library& library)
+    {
+        TakeName mainTake;
+        ASSERT_TRUE(catalogTakeName(library.image, "", 1, &mainTake));
+        AppInstancePtr opened;
+        ASSERT_EQ(std::string(), openTake(getApp(), mainTake, &opened));
+        ASSERT_TRUE(opened != nullptr);
+        NodesList nodes;
+        opened->getProject()->getNodes_recursive(nodes, true);
+        NodePtr crop;
+        for (const NodePtr& node : nodes) {
+            if (node->getPluginID() == PLUGINID_NATRON_STILLSCROP) {
+                crop = node;
+            }
+        }
+        ASSERT_TRUE(crop != nullptr);
+        KnobChoice* aspect = dynamic_cast<KnobChoice*>(crop->getKnobByName(kStillsCropParamAspect).get());
+        ASSERT_TRUE(aspect != nullptr);
+        aspect->setValueFromID("free", 0);
+        KnobDouble* marginLeft = dynamic_cast<KnobDouble*>(crop->getKnobByName(kStillsCropParamMarginLeft).get());
+        ASSERT_TRUE(marginLeft != nullptr);
+        marginLeft->setValue(25.);
+        ASSERT_EQ(std::string(), saveTake(opened));
+    }
+
     std::string savedGraph;
 };
 } // namespace
+
+TEST_F(ThumbnailRendererFixture, TheThumbnailOfACroppedTakeHasTheCroppedShape)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library);
+    if (HasFatalFailure()) {
+        return;
+    }
+    getApp()->setPhotoCatalog(library.catalog);
+
+    PhotoThumbnailRenderer renderer;
+    renderer.setBusyCheck([]() { return false; });
+    renderer.setCatalog(library.catalog.get());
+
+    const Outcome plain = renderOnce(renderer, library.imageId);
+    ASSERT_TRUE(plain.ready) << plain.error.toStdString();
+    QImage plainImage;
+    ASSERT_TRUE(plainImage.loadFromData(plain.jpeg));
+    EXPECT_NEAR(2., (double)plainImage.width() / plainImage.height(), 0.05) << "the 16x8 source is 2:1";
+
+    cropLeftQuarter(library);
+    if (HasFatalFailure()) {
+        return;
+    }
+    const Outcome cropped = renderOnce(renderer, library.imageId);
+    ASSERT_TRUE(cropped.ready) << cropped.error.toStdString();
+    QImage croppedImage;
+    ASSERT_TRUE(croppedImage.loadFromData(cropped.jpeg));
+    EXPECT_NEAR(1.5, (double)croppedImage.width() / croppedImage.height(), 0.05) << "a quarter off the left of 16x8 is 12x8";
+
+    renderer.setCatalog(nullptr);
+    getApp()->setPhotoCatalog(std::shared_ptr<PhotoCatalog>());
+}
 
 TEST_F(ThumbnailRendererFixture, RendersTheTakeThroughItsGraphAndCachesIt)
 {

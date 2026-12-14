@@ -61,6 +61,7 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/IO/RenderOutput.h"
+#include "Engine/Nodes/Transform/StillsCrop.h"
 #include "Engine/Photo/PhotoCatalog.h"
 #include "Engine/Photo/PhotoExport.h"
 #include "Engine/Photo/PhotoTakes.h"
@@ -559,6 +560,54 @@ TEST_F(PhotoExportFixture, AllPurposesWritesEveryOutputOfEachImage)
     expectImage(folder + "/export/print/A_print.tif", "tiff", 64, 32, 16);
     expectImage(folder + "/export/print/B_print.tif", "tiff", 64, 32, 16);
     expectImage(folder + "/export/C.jpg", "jpeg", 64, 32, 0);
+}
+
+TEST_F(PhotoExportFixture, ExportOfACroppedTakeHasTheCroppedSize)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    makeCatalog(dir);
+    std::int64_t id = 0;
+    addImage("Cropped.png", &id);
+    TakeName created;
+    ASSERT_EQ(std::string(), createTake(folder + "/Cropped.png", "", "", &created));
+    ASSERT_EQ(std::string(), catalog->setTakeLatestVersion(id, "", created.version));
+
+    AppInstancePtr opened;
+    ASSERT_EQ(std::string(), openTake(getApp(), created, &opened));
+    ASSERT_TRUE(opened != nullptr);
+    NodesList nodes;
+    opened->getProject()->getNodes_recursive(nodes, true);
+    NodePtr crop;
+    for (const NodePtr& node : nodes) {
+        if (node->getPluginID() == PLUGINID_NATRON_STILLSCROP) {
+            crop = node;
+        }
+    }
+    ASSERT_TRUE(crop != nullptr);
+    KnobChoice* aspect = dynamic_cast<KnobChoice*>(crop->getKnobByName(kStillsCropParamAspect).get());
+    ASSERT_TRUE(aspect != nullptr);
+    aspect->setValueFromID("free", 0);
+    KnobDouble* marginLeft = dynamic_cast<KnobDouble*>(crop->getKnobByName(kStillsCropParamMarginLeft).get());
+    ASSERT_TRUE(marginLeft != nullptr);
+    marginLeft->setValue(25.);
+    ASSERT_EQ(std::string(), saveTake(opened));
+
+    std::vector<PhotoExportItem> items;
+    std::vector<std::string> skipped;
+    std::vector<std::int64_t> imageIds(1, id);
+    ASSERT_EQ(std::string(), resolveExportItems(*catalog, imageIds, std::vector<std::int64_t>(), &items, &skipped));
+    ASSERT_EQ((std::size_t)1, items.size());
+    EXPECT_FALSE(items[0].takeFile.empty());
+
+    PhotoExportPreset preset = allPurposes(folder + "/out", PhotoExportPreset::eConflictUniqueName);
+    preset.fileType = "tif";
+    PhotoExportJob job(items, preset);
+    runJob(job);
+    ASSERT_TRUE(job.isFinished()) << describe(job);
+    EXPECT_TRUE(job.errors().empty()) << describe(job);
+    ASSERT_EQ((std::size_t)1, job.files().size()) << describe(job);
+    expectImage(job.files().front(), "tiff", 48, 32, 0);
 }
 
 TEST_F(PhotoExportFixture, PresetSettingsAndPurposesApply)

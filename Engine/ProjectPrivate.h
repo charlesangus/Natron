@@ -81,6 +81,7 @@ public:
     std::atomic<qint64> projectCreationTime;
     std::list<Format> builtinFormats;
     std::list<Format> additionalFormats; //< added by the user
+    int automaticFormat = -1; //< index in additionalFormats of the one setProjectFormat() added, or -1; under formatMutex
     std::atomic<U64> formatsGeneration { 0 }; //< moves whenever builtinFormats or additionalFormats change
     mutable QRecursiveMutex formatMutex;
 
@@ -208,6 +209,7 @@ public:
 
     bool restoreFromSerializedData(qint64 creationDate,
                                    const std::list<Format>& serializedAdditionalFormats,
+                                   int serializedAutomaticFormat,
                                    const std::list<LayerRegistryEntry>& serializedLayers,
                                    const std::list<Serialization::KnobSerialization>& projectSerializedValues,
                                    SequenceTime currentTime,

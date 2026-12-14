@@ -26,7 +26,10 @@
 #include "GraphOpApply.h"
 
 #include <algorithm>
+#include <iterator>
+#include <list>
 #include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -505,18 +508,34 @@ private:
     OpResult applyOne(const Serialization::SetProjectDataOp& op)
     {
         std::list<Format> formatsToAdd;
+        std::optional<Format> automaticFormat;
+        std::optional<Format> promotedFormat;
         if (op.formats) {
             std::list<Format> current;
             _project->getAdditionalFormats(&current);
-            std::list<Serialization::FormatSerialization>::const_iterator target = op.formats->begin();
+            for (const Serialization::FormatSerialization& format : *op.formats) {
+                const Format target(format.x1, format.y1, format.x2, format.y2, format.name, format.pixelAspectRatio);
+                if (format.automatic) {
+                    automaticFormat = target;
+                } else {
+                    formatsToAdd.push_back(target);
+                }
+            }
+            // The automatic format may change or go, unless the target has it as a regular one.
+            const int automaticIndex = _project->getAutomaticFormatIndex();
+            if ((automaticIndex >= 0) && (automaticIndex < (int)current.size())) {
+                const std::list<Format>::iterator automatic = std::next(current.begin(), automaticIndex);
+                if (std::find(formatsToAdd.begin(), formatsToAdd.end(), *automatic) == formatsToAdd.end()) {
+                    current.erase(automatic);
+                } else {
+                    promotedFormat = *automatic;
+                }
+            }
             for (const Format& format : current) {
-                if ((target == op.formats->end()) || (format.x1 != target->x1) || (format.y1 != target->y1) || (format.x2 != target->x2) || (format.y2 != target->y2) || (format.getPixelAspectRatio() != target->pixelAspectRatio) || (format.getName() != target->name)) {
+                if (formatsToAdd.empty() || !(format == formatsToAdd.front()) || (format.getName() != formatsToAdd.front().getName())) {
                     return OpResult::invalid("the formats of an open project can only be appended to");
                 }
-                ++target;
-            }
-            for (; target != op.formats->end(); ++target) {
-                formatsToAdd.push_back(Format(target->x1, target->y1, target->x2, target->y2, target->name, target->pixelAspectRatio));
+                formatsToAdd.pop_front();
             }
         }
 
@@ -577,8 +596,18 @@ private:
             }
         }
 
+        // Asking for the format by name makes it a regular one in place, so the replacement or drop
+        // below leaves it alone.
+        if (promotedFormat) {
+            _project->addAdditionalFormat(*promotedFormat);
+        }
         for (const Format& format : formatsToAdd) {
             _project->addAdditionalFormat(format);
+        }
+        if (automaticFormat) {
+            _project->setAutomaticFormat(*automaticFormat);
+        } else if (op.formats) {
+            _project->dropAutomaticFormat();
         }
         for (const std::string& id : layersToRemove) {
             ignore_result(_project->removeLayer(id, &error));

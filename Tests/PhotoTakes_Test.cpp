@@ -43,6 +43,7 @@
 
 #include <OpenImageIO/imageio.h>
 
+#include <QCoreApplication>
 #include <QImage>
 #include <QString>
 #include <QTemporaryDir>
@@ -75,6 +76,7 @@
 #include "Engine/Nodes/Raw/RawNeuralDenoise.h"
 #include "Engine/Nodes/Raw/RawPrepare.h"
 #include "Engine/Nodes/Raw/RawTemperature.h"
+#include "Engine/Nodes/Transform/StillsCrop.h"
 #include "Engine/OutputEffectInstance.h"
 #include "Engine/Photo/PhotoCatalog.h"
 #include "Engine/Photo/PhotoTakes.h"
@@ -244,6 +246,17 @@ protected:
         return dir.path().toStdString() + "/baked.ntpz";
     }
 
+    // A 16x12 image, where writeImage() gives one of 8x8.
+    std::string writeLargerImage(const QTemporaryDir& dir) const
+    {
+        const std::string path = dir.path().toStdString() + "/IMG_0002.png";
+        QImage image(16, 12, QImage::Format_RGB32);
+        image.fill(Qt::gray);
+        image.save(QString::fromStdString(path));
+
+        return path;
+    }
+
     std::string writeImage(const QTemporaryDir& dir) const
     {
         const std::string path = dir.path().toStdString() + "/IMG_0001.png";
@@ -402,7 +415,14 @@ TEST_F(TakeFixture, CreateTakeWithoutTemplateBuildsReadRenderOutputViewer)
     ASSERT_EQ(1u, nodesOf(PLUGINID_NATRON_RENDEROUTPUT).size());
     EXPECT_EQ(1u, nodesOf(PLUGINID_NATRON_VIEWER).size());
     NodePtr output = nodesOf(PLUGINID_NATRON_RENDEROUTPUT).front();
-    EXPECT_EQ(reads.front(), output->getInput(0));
+    ASSERT_EQ(1u, nodesOf(PLUGINID_NATRON_STILLSCROP).size());
+    const NodePtr crop = nodesOf(PLUGINID_NATRON_STILLSCROP).front();
+    EXPECT_EQ(std::string("crop"), crop->getScriptName());
+    EXPECT_EQ(reads.front(), crop->getInput(0));
+    EXPECT_EQ(crop, output->getInput(0));
+    KnobBool* setsFormat = dynamic_cast<KnobBool*>(crop->getKnobByName(kStillsCropParamSetsProjectFormat).get());
+    ASSERT_TRUE(setsFormat != nullptr);
+    EXPECT_TRUE(setsFormat->getValue());
     EXPECT_EQ(0u, nodesOf(PLUGINID_NATRON_WRITE).size());
 
     const ProjectPtr project = getApp()->getProject();
@@ -415,6 +435,114 @@ TEST_F(TakeFixture, CreateTakeWithoutTemplateBuildsReadRenderOutputViewer)
     EXPECT_EQ(1., first);
     EXPECT_EQ(1., last);
     EXPECT_TRUE(project->isFrameRangeLocked());
+}
+
+TEST_F(TakeFixture, ChangingTheCropsMarginChangesTheProjectFormat)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string image = writeImage(dir);
+
+    TakeName created;
+    ASSERT_EQ(std::string(), createTake(image, "", std::string(), &created));
+    ASSERT_TRUE(getApp()->loadProject(created.format()) != nullptr);
+    const ProjectPtr project = getApp()->getProject();
+    Format format;
+    project->getProjectDefaultFormat(&format);
+    ASSERT_EQ(8, format.width());
+    ASSERT_EQ(8, format.height());
+
+    ASSERT_EQ(1u, nodesOf(PLUGINID_NATRON_STILLSCROP).size());
+    const NodePtr crop = nodesOf(PLUGINID_NATRON_STILLSCROP).front();
+    KnobChoice* aspect = dynamic_cast<KnobChoice*>(crop->getKnobByName(kStillsCropParamAspect).get());
+    ASSERT_TRUE(aspect != nullptr);
+    aspect->setValueFromID("free", 0);
+    KnobDouble* marginLeft = dynamic_cast<KnobDouble*>(crop->getKnobByName(kStillsCropParamMarginLeft).get());
+    ASSERT_TRUE(marginLeft != nullptr);
+    marginLeft->setValue(25.);
+
+    project->getProjectDefaultFormat(&format);
+    EXPECT_EQ(6, format.width());
+    EXPECT_EQ(8, format.height());
+}
+
+// With its image gone the Read takes the project's format, which the crop must not cut again.
+TEST_F(TakeFixture, ATakeWhoseImageIsMissingKeepsItsFormat)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string image = writeImage(dir);
+
+    TakeName created;
+    ASSERT_EQ(std::string(), createTake(image, "", std::string(), &created));
+    ASSERT_TRUE(getApp()->loadProject(created.format()) != nullptr);
+    const QString folder = dir.path() + QString::fromUtf8("/");
+    const QString file = QString::fromStdString(std::filesystem::path(created.format()).filename().string());
+    {
+        ASSERT_EQ(1u, nodesOf(PLUGINID_NATRON_STILLSCROP).size());
+        const NodePtr crop = nodesOf(PLUGINID_NATRON_STILLSCROP).front();
+        dynamic_cast<KnobChoice*>(crop->getKnobByName(kStillsCropParamAspect).get())->setValueFromID("free", 0);
+        dynamic_cast<KnobDouble*>(crop->getKnobByName(kStillsCropParamMarginLeft).get())->setValue(25.);
+    }
+    QString saved;
+    ASSERT_TRUE(getApp()->getProject()->saveProject(folder, file, &saved));
+    ASSERT_TRUE(std::filesystem::remove(image));
+
+    for (int i = 0; i < 2; ++i) {
+        ASSERT_TRUE(getApp()->loadProject(created.format()) != nullptr);
+        QCoreApplication::processEvents();
+        Format format;
+        getApp()->getProject()->getProjectDefaultFormat(&format);
+        EXPECT_EQ(6, format.width()) << "load " << i;
+        EXPECT_EQ(8, format.height()) << "load " << i;
+        ASSERT_TRUE(getApp()->getProject()->saveProject(folder, file, &saved));
+    }
+}
+
+TEST_F(TakeFixture, ATakeFollowsTheSizeOfItsReadsFile)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string image = writeImage(dir);
+    const std::string larger = writeLargerImage(dir);
+
+    TakeName created;
+    ASSERT_EQ(std::string(), createTake(image, "", std::string(), &created));
+    ASSERT_TRUE(getApp()->loadProject(created.format()) != nullptr);
+    ASSERT_EQ(1u, readers().size());
+    ASSERT_EQ(1u, nodesOf(PLUGINID_NATRON_STILLSCROP).size());
+
+    dynamic_cast<KnobFile*>(readers().front()->getKnobByName(kOfxImageEffectFileParamName).get())->setValue(larger);
+    // What a viewer or a render reads.
+    EXPECT_NE(0u, nodesOf(PLUGINID_NATRON_STILLSCROP).front()->getEffectInstance()->getRenderHash());
+    QCoreApplication::processEvents();
+    Format format;
+    getApp()->getProject()->getProjectDefaultFormat(&format);
+    EXPECT_EQ(16, format.width());
+    EXPECT_EQ(12, format.height());
+}
+
+TEST_F(TakeFixture, ATemplateTakeHasItsOwnImagesFormat)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string image = writeImage(dir);
+    const std::string larger = writeLargerImage(dir);
+
+    TakeName created;
+    ASSERT_EQ(std::string(), createTake(image, "", std::string(), &created));
+    ASSERT_TRUE(getApp()->loadProject(created.format()) != nullptr);
+    ASSERT_EQ(1u, readers().size());
+    dynamic_cast<KnobFile*>(readers().front()->getKnobByName(kOfxImageEffectFileParamName).get())->setValue(kPhotoTemplateImagePlaceholder);
+    QString saved;
+    ASSERT_TRUE(getApp()->getProject()->saveProject(dir.path() + QString::fromUtf8("/"), QString::fromUtf8("template.ntpz"), &saved));
+    ASSERT_TRUE(getApp()->resetProject());
+
+    ASSERT_EQ(std::string(), buildTakeGraph(getApp(), larger, dir.path().toStdString() + "/template.ntpz"));
+    Format format;
+    getApp()->getProject()->getProjectDefaultFormat(&format);
+    EXPECT_EQ(16, format.width());
+    EXPECT_EQ(12, format.height());
 }
 
 TEST_F(TakeFixture, RawTakeBuildsTheDevelopGraph)
@@ -440,6 +568,7 @@ TEST_F(TakeFixture, RawTakeBuildsTheDevelopGraph)
         PLUGINID_NATRON_RAWINPUTCOLOR,
         PLUGINID_NATRON_RAWCOLORCALIBRATION,
         PLUGINID_NATRON_WRITE,
+        PLUGINID_NATRON_STILLSCROP,
         PLUGINID_NATRON_RENDEROUTPUT,
         PLUGINID_NATRON_VIEWER,
     };
@@ -461,6 +590,7 @@ TEST_F(TakeFixture, RawTakeBuildsTheDevelopGraph)
     const NodePtr inputColor = nodesOf(PLUGINID_NATRON_RAWINPUTCOLOR).front();
     const NodePtr calibration = nodesOf(PLUGINID_NATRON_RAWCOLORCALIBRATION).front();
     const NodePtr bake = nodesOf(PLUGINID_NATRON_WRITE).front();
+    const NodePtr crop = nodesOf(PLUGINID_NATRON_STILLSCROP).front();
     const NodePtr output = nodesOf(PLUGINID_NATRON_RENDEROUTPUT).front();
     const NodePtr viewer = nodesOf(PLUGINID_NATRON_VIEWER).front();
 
@@ -476,8 +606,14 @@ TEST_F(TakeFixture, RawTakeBuildsTheDevelopGraph)
     EXPECT_EQ(denoise, inputColor->getInput(0));
     EXPECT_EQ(inputColor, calibration->getInput(0));
     EXPECT_EQ(calibration, bake->getInput(0));
-    EXPECT_EQ(bake, output->getInput(0));
+    EXPECT_EQ(bake, crop->getInput(0));
+    EXPECT_EQ(crop, output->getInput(0));
     EXPECT_EQ(output, viewer->getInput(0));
+
+    EXPECT_EQ(std::string("crop"), crop->getScriptName());
+    KnobBool* setsFormat = dynamic_cast<KnobBool*>(crop->getKnobByName(kStillsCropParamSetsProjectFormat).get());
+    ASSERT_TRUE(setsFormat != nullptr);
+    EXPECT_TRUE(setsFormat->getValue());
 
     EXPECT_EQ(std::string("denoise"), denoise->getScriptName());
     KnobInt* which = dynamic_cast<KnobInt*>(denoise->getKnobByName(kSwitchParamWhich).get());
@@ -1628,6 +1764,32 @@ TEST_F(PasteFixture, EachPastedVersionBakesToItsOwnFile)
     for (const std::string& bake : bakes) {
         EXPECT_TRUE(std::filesystem::exists(bake)) << bake;
     }
+}
+
+// The project format saved is the pasted image's own. With the image gone, loading cannot correct it.
+TEST_F(PasteFixture, APastedTakeIsSavedInItsImagesFormat)
+{
+    const std::string source = writePng("src.png");
+    const std::string a = image("a.png");
+    QImage pixels(16, 12, QImage::Format_RGB32);
+    pixels.fill(Qt::gray);
+    ASSERT_TRUE(pixels.save(QString::fromStdString(a)));
+    addImage("src.png");
+    const std::int64_t aId = addImage("a.png");
+    TakeName created;
+    ASSERT_EQ(std::string(), createTake(source, "", std::string(), &created));
+
+    std::vector<PasteDevelopTarget> targets(1, target(aId));
+    PasteDevelopBatch batch;
+    ASSERT_EQ(std::string(), pasteDevelop(*catalog, created.format(), targets, &batch));
+    ASSERT_EQ(1u, batch.versions.size());
+    ASSERT_TRUE(std::filesystem::remove(a));
+
+    ASSERT_TRUE(getApp()->loadProject(batch.versions[0].take.format()) != nullptr);
+    Format format;
+    getApp()->getProject()->getProjectDefaultFormat(&format);
+    EXPECT_EQ(16, format.width());
+    EXPECT_EQ(12, format.height());
 }
 
 TEST_F(PasteFixture, TheDefaultDevelopOfAnImageWithNoTakeReadsTheImage)

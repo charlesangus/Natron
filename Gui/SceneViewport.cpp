@@ -231,6 +231,7 @@
 #include "Gui/SceneGuides.h"
 #include "Gui/ScenePresentPacer.h"
 #include "Gui/ScenePresentWindow.h"
+#include "Gui/SceneRenderPaintGate.h"
 #include "Gui/SceneStageEditor.h"
 #include "Gui/SceneTransformTarget.h"
 #include "Gui/SceneTransformWidget.h"
@@ -279,6 +280,8 @@ const std::size_t kScopedDrawPollPrims = 64;
 const int kScopedDrawBusyMs = 15;
 // How often the render thread, idle, asks whether the frame it sent the GPU is done.
 const std::chrono::milliseconds kFenceWatchInterval(1);
+// The longest a render thread job that has waited for the stage lock gives way to a compose.
+const std::chrono::milliseconds kComposeYieldLimit(50);
 // The longest a frame waits after the compose that asked for it for that compose's swap, which a
 // window not shown on screen never does.
 const int kFrameStartFallbackMs = 50;
@@ -1075,6 +1078,32 @@ struct SceneViewportRenderer::Implementation {
         }
 
         return lock;
+    }
+
+    // Off the main thread: lockShared(), waiting through wait while the lock is taken.
+    std::shared_lock<std::shared_mutex> lockSharedWaiting(const SceneViewportRenderer::StageLockWait& wait)
+    {
+        std::shared_lock<std::shared_mutex> lock(stageMutex, std::try_to_lock);
+        if (lock.owns_lock()) {
+            return lock;
+        }
+        if (!wait.pause || !wait.claim || onMainThread()) {
+            lock.lock();
+
+            return lock;
+        }
+        if (wait.begin) {
+            wait.begin();
+        }
+        for (;;) {
+            wait.pause();
+            if (lock.try_lock()) {
+                if (wait.claim()) {
+                    return lock;
+                }
+                lock.unlock();
+            }
+        }
     }
 
     std::shared_lock<std::shared_mutex> lockShared()
@@ -7107,12 +7136,12 @@ SceneViewportRenderer::postDrawDelta(const SceneDrawDelta& delta,
 }
 
 void
-SceneViewportRenderer::applyPendingDrawDeltas()
+SceneViewportRenderer::applyPendingDrawDeltas(const StageLockWait& wait)
 {
     // Before the viewer lock, the order every reader takes them in.
     SceneWriteBarrier::ReadScope read;
     {
-        std::shared_lock<std::shared_mutex> lock = _imp->lockShared();
+        std::shared_lock<std::shared_mutex> lock = _imp->lockSharedWaiting(wait);
         if (_imp->engine) {
             StormGLStateGuard guard;
             StormGLSection section;
@@ -7456,7 +7485,8 @@ SceneViewportRenderer::forgetBackgroundView()
 
 bool
 SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
-                                             bool* finished)
+                                             bool* finished,
+                                             const StageLockWait& wait)
 {
     if (finished) {
         *finished = false;
@@ -7465,7 +7495,7 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
     // Before the viewer lock, the order every reader takes them in.
     SceneWriteBarrier::ReadScope read;
 
-    std::shared_lock<std::shared_mutex> lock = _imp->lockShared();
+    std::shared_lock<std::shared_mutex> lock = _imp->lockSharedWaiting(wait);
     StormGLStateGuard guard;
     StormGLSection section;
     {
@@ -13805,8 +13835,13 @@ struct SceneViewport::Implementation {
         bool quit = false;
         // Jobs posted and not yet over, the one running included.
         std::atomic<int> outstanding { 0 };
-        // Called with mutex held when the last job outstanding is over, so that clearing it under
-        // the mutex leaves no call in flight to a view that has gone.
+        // Under mutex.
+        SceneRenderPaintGate paintGate;
+        // When a compose first kept the job running from starting. Render thread.
+        std::optional<std::chrono::steady_clock::time_point> composeYieldStart;
+        // Called with mutex held when the paints held may have been let go: the last job
+        // outstanding is over, or the one running waits for the stage lock. Clearing it under the
+        // mutex leaves no call in flight to a view that has gone.
         std::function<void()> idle;
         // Looked after between jobs, without counting as one, so that they hold no paint: a fence
         // asked after without waiting, in the context it was made in, and fences to delete. The
@@ -13849,6 +13884,7 @@ struct SceneViewport::Implementation {
                     }
                     job = nullptr;
                     lock.lock();
+                    paintGate.endJob();
                     if ((--outstanding == 0) && idle) {
                         idle();
                     }
@@ -13894,6 +13930,62 @@ struct SceneViewport::Implementation {
                     signalled(done);
                 }
             }
+        }
+
+        bool holdsPaints()
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+
+            return paintGate.holds(outstanding.load());
+        }
+
+        void beginCompose()
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            paintGate.beginCompose();
+        }
+
+        void endCompose()
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            paintGate.endCompose();
+        }
+
+        // From a job that found the stage lock taken: it holds no paint until claimStage().
+        void beginStageWait()
+        {
+            composeYieldStart.reset();
+            std::lock_guard<std::mutex> lock(mutex);
+            paintGate.beginWait();
+            if (idle) {
+                idle();
+            }
+        }
+
+        // From a job waiting for the stage lock, without it: the frame it would otherwise hold
+        // back is noticed as soon as the GPU is done with it.
+        void pauseStageWait()
+        {
+            std::unique_lock<std::mutex> lock(mutex);
+            tendFences();
+            changed.wait_for(lock, kFenceWatchInterval);
+        }
+
+        // From a job waiting for the stage lock, with it: whether it may start.
+        bool claimStage()
+        {
+            const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+            // A compose that waits on this thread would otherwise never end.
+            const bool force = composeYieldStart && ((now - *composeYieldStart) >= kComposeYieldLimit);
+            std::lock_guard<std::mutex> lock(mutex);
+            if (paintGate.claim(force)) {
+                return true;
+            }
+            if (!composeYieldStart) {
+                composeYieldStart = now;
+            }
+
+            return false;
         }
 
         // From a job: fence, flushed in the context current, is told of through signalled.
@@ -14487,8 +14579,46 @@ struct SceneViewport::Implementation {
             return false;
         }
 
-        return (renderLoop->outstanding.load() > 0) || (presentPacer.inFlight() && (std::chrono::steady_clock::now() < presentHoldEnd));
+        return renderLoop->holdsPaints() || (presentPacer.inFlight() && (std::chrono::steady_clock::now() < presentHoldEnd));
     }
+
+    // For a job of loop: waits for the stage lock holding no paint and tending the fences.
+    static SceneViewportRenderer::StageLockWait stageLockWait(RenderLoop* loop)
+    {
+        SceneViewportRenderer::StageLockWait wait;
+        wait.begin = [loop]() { loop->beginStageWait(); };
+        wait.pause = [loop]() { loop->pauseStageWait(); };
+        wait.claim = [loop]() { return loop->claimStage(); };
+
+        return wait;
+    }
+
+    // Main thread, for the length of a compose: a job waiting for the stage lock starts after it.
+    class ComposeScope {
+    public:
+        explicit ComposeScope(Implementation* imp)
+            : _imp(imp)
+            , _loop((imp->usesRenderThread && imp->renderLoop) ? imp->renderLoop.get() : nullptr)
+        {
+            if (_loop) {
+                _loop->beginCompose();
+            }
+        }
+
+        ~ComposeScope()
+        {
+            if (_loop && (_imp->renderLoop.get() == _loop)) {
+                _loop->endCompose();
+            }
+        }
+
+    private:
+        ComposeScope(const ComposeScope&) = delete;
+        ComposeScope& operator=(const ComposeScope&) = delete;
+
+        Implementation* _imp;
+        RenderLoop* _loop;
+    };
 
     // Render thread. Target index of a width x height frame, reallocated when the size changes.
     GLuint ensureRenderTarget(int index,
@@ -16196,7 +16326,7 @@ SceneViewport::startBackgroundFrame()
         const unsigned long long loadEditsBefore = imp->renderer.getDrawFilterStats().absorbedLoadEdits;
         bool converged = false;
         bool rendered = false;
-        runLogged("rendering a frame", [imp, target, w, h, &converged, &rendered]() { rendered = imp->renderer.renderBackgroundFrame(imp->ensureRenderTarget(target, w, h), &converged); });
+        runLogged("rendering a frame", [imp, loop, target, w, h, &converged, &rendered]() { rendered = imp->renderer.renderBackgroundFrame(imp->ensureRenderTarget(target, w, h), &converged, Implementation::stageLockWait(loop)); });
         const int passes = imp->renderer.getLastFramePasses();
         const bool fillCompleteAtStart = imp->renderer.wasFillCompleteAtLastFrameStart();
         GLsync fence = nullptr;
@@ -16972,12 +17102,13 @@ SceneViewport::deliverDrawChange(const SceneDrawChange& change)
         if (fail) {
             setProperty("natronSceneFailNextDrawApply", false);
         }
-        _imp->postToRenderThread([this, imp, fail]() {
-            runLogged("taking in a draw state change", [imp, fail]() {
+        Implementation::RenderLoop* loop = _imp->renderLoop.get();
+        _imp->postToRenderThread([this, imp, loop, fail]() {
+            runLogged("taking in a draw state change", [imp, loop, fail]() {
                 if (fail) {
                     throw std::runtime_error("natronSceneFailNextDrawApply");
                 }
-                imp->renderer.applyPendingDrawDeltas();
+                imp->renderer.applyPendingDrawDeltas(Implementation::stageLockWait(loop));
             });
             // Dropped by Qt if the widget is gone by then.
             imp->postToView([this]() { onDrawChangesTakenIn(); });
@@ -20756,6 +20887,7 @@ SceneViewport::compose(bool forGrab)
     // A repaint of the overlays alone draws nothing in the view's context, so held paints do not
     // hold it.
     bool full = imp->composeOwed || forGrab;
+    const Implementation::ComposeScope composing(imp);
     if (full && imp->holdsPaints()) {
         imp->composeOwed = true;
         refreshPaintHold();

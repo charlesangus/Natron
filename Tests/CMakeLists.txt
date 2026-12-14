@@ -522,6 +522,7 @@ set(GuiTests_SOURCES
     SceneGuides_Test.cpp
     SceneHover_Test.cpp
     ScenePresentPacer_Test.cpp
+    SceneRenderPaintGate_Test.cpp
     SceneSelectionActions_Test.cpp
     SceneSelectionTasks_Test.cpp
     SceneViewport_Test.cpp

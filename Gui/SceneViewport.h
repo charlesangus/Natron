@@ -439,8 +439,20 @@ public:
                        std::size_t revealBatch,
                        std::chrono::steady_clock::time_point startedAt = std::chrono::steady_clock::time_point());
 
+    /**
+     * @brief How a render thread job that finds the viewer lock taken waits for it, so that the
+     * thread goes on looking after what it owes the view meanwhile. begin is called once, pause
+     * between tries without the lock, and claim once it is taken: false lets it go and pauses
+     * again. Without pause and claim, the job blocks on the lock.
+     **/
+    struct StageLockWait {
+        std::function<void()> begin;
+        std::function<void()> pause;
+        std::function<bool()> claim;
+    };
+
     /** @brief Render thread. Sends what postDrawDelta() queued to the engine's filter. */
-    void applyPendingDrawDeltas();
+    void applyPendingDrawDeltas(const StageLockWait& wait = StageLockWait());
 
     /**
      * @brief Takes in one change of the viewer's draw states: posts its delta as postDrawDelta()
@@ -581,9 +593,9 @@ public:
      * image and only draws the overlays. Needs the context of render() current. Renders up to a
      * few passes, and after the first ends early for stopBackgroundFrame() or a thread waiting to
      * edit the stage; then it keeps nothing for render() to reuse. True if it rendered a pass;
-     * *finished, if given, tells whether the image converged.
+     * *finished, if given, tells whether the image converged. Waits for the viewer lock through wait.
      **/
-    bool renderBackgroundFrame(unsigned int fbo, bool* finished = nullptr);
+    bool renderBackgroundFrame(unsigned int fbo, bool* finished = nullptr, const StageLockWait& wait = StageLockWait());
 
     /**
      * @brief The budget and the loads it held back as the engine last rendered: what the budget

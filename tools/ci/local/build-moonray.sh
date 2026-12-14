@@ -6,7 +6,8 @@
 # MoonRay comes from Natron's fork of DreamWorks' openmoonray (github.com/charlesangus/openmoonray,
 # branch natron/v2026.29.1, on upstream v2026.29.1), Apache-2.0, a super-repository of submodules. It
 # is fetched by commit, and that commit pins every submodule; the forks of arras4_core, moonray,
-# mcrt_dataio and hdMoonray carry Natron's changes as commits, so the build applies no source patches.
+# mcrt_messages, mcrt_dataio, mcrt_computation and hdMoonray carry Natron's changes as commits, so the
+# build applies no source patches.
 # CPU only: OptiX/CUDA (the XPU path) is off. The Qt applications, the unit tests, distributed Arras
 # (arras4_node, minicoord), the Houdini plug-ins, the USD geometry procedural (moonshine_usd), the
 # profile viewer, the shader discovery plug-ins and the MaterialX shaders are not built, so their

@@ -127,6 +127,8 @@ public:
         .inputs = kInputs,
         .geoGroupKnob = kGeoAttribTransferParamDestinationGroup,
         .geoGroupClasses = eGeoGroupClassPoints | eGeoGroupClassPrimitives,
+        // Source only lends its attributes; Destination is the geometry that gets them.
+        .mainInput = 0,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)

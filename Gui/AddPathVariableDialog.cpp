@@ -45,7 +45,9 @@
 #include "Engine/ProjectPathVariableCommands.h"
 
 #include "Gui/DialogButtonBox.h"
+#include "Gui/Gui.h"
 #include "Gui/LineEdit.h"
+#include "Gui/ModalDialogGuard.h"
 #include "Gui/PathVariableUndo.h"
 #include "Gui/SequenceFileDialog.h"
 
@@ -352,7 +354,7 @@ bool
 AddPathVariableDialog::runForFilePath(Gui* gui,
                                       const ProjectPtr& project,
                                       const KnobIPtr& fileKnob,
-                                      QWidget* parent,
+                                      std::initializer_list<QObject*> owners,
                                       std::string* newFilePath,
                                       bool* created)
 {
@@ -371,7 +373,7 @@ AddPathVariableDialog::runForFilePath(Gui* gui,
     const std::string value = folder.empty() ? std::string() : spellThroughProjectPaths(*project, folder);
     const std::string name = folder.empty() ? std::string() : availableName(*project, QFileInfo(QString::fromUtf8(folder.c_str())).fileName().toStdString());
 
-    AddPathVariableDialog dialog(gui, project, QString::fromUtf8(name.c_str()), QString::fromUtf8(value.c_str()), parent);
+    AddPathVariableDialog dialog(gui, project, QString::fromUtf8(name.c_str()), QString::fromUtf8(value.c_str()), gui);
     // The file part is kept as typed, so a frame pattern or a view token survives unexpanded.
     const std::size_t slash = filePath.find_last_of('/');
     // An empty file path stays empty: there is nothing to spell through the variable.
@@ -380,7 +382,7 @@ AddPathVariableDialog::runForFilePath(Gui* gui,
     }
     dialog._fileName = (slash == std::string::npos) ? filePath : filePath.substr(slash + 1);
     dialog._fileIsFolder = isFolder;
-    if (!dialog.exec()) {
+    if (!execWhileOwnersAlive(dialog, owners)) {
         return false;
     }
     *newFilePath = filePath.empty() ? filePath : filePathUnder(dialog.getVariableName().toStdString(), dialog._fileName, dialog._fileIsFolder);

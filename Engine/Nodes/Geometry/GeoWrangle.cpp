@@ -29,8 +29,10 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <mutex>
 #include <set>
 #include <span>
 #include <string>
@@ -45,7 +47,11 @@
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/Curve.h"
+#include "Engine/Geo/GeoKernelGpuRunner.h"
 #include "Engine/GeoDetail.h"
+#ifdef NATRON_HAVE_GPU
+#include "Engine/GpuContext.h"
+#endif
 #include "Engine/Kernel/KernelParser.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -337,6 +343,7 @@ GeoWrangle::initializeKnobs()
     runOver->populateChoices(options);
     runOver->setDefaultValue(0);
     runOver->setAnimationEnabled(false);
+    runOver->setSecret(runsOverPointsOnly());
     page->addKnob(runOver);
     _runOver = runOver;
 
@@ -355,6 +362,7 @@ GeoWrangle::initializeKnobs()
     snippet->setHintToolTip(tr("The geometry kernel language code to run. An empty snippet passes the input through.")
                                 .toStdString());
     snippet->setAnimationEnabled(false);
+    snippet->setDefaultValue(defaultSnippet());
     page->addKnob(snippet);
     _snippet = snippet;
 
@@ -413,6 +421,9 @@ GeoWrangle::createParameters()
 GeoAttribClassEnum
 GeoWrangle::runOver() const
 {
+    if (runsOverPointsOnly()) {
+        return eGeoAttribClassPoint;
+    }
     KnobChoicePtr knob = _runOver.lock();
     const int index = knob ? knob->getValue() : 0;
 
@@ -437,6 +448,7 @@ GeoWrangle::compile(const std::string& snippet,
         const GeoKernelBinding binding(runOver, &parameters);
         std::shared_ptr<KernelProgram> program = std::make_shared<KernelProgram>();
         if (kernelCompile(snippet, binding, *program, compiled->error)) {
+            compiled->gpuPlan = kernelGpuPlan(*program, geoKernelGpuTarget());
             compiled->program = std::move(program);
         }
     }
@@ -446,6 +458,50 @@ GeoWrangle::compile(const std::string& snippet,
     _compiled = compiled;
 
     return compiled;
+}
+
+std::shared_ptr<const GeoWrangle::Compiled>
+GeoWrangle::setupKernel(double time,
+                        ViewIdx view,
+                        KernelSetup* setup) const
+{
+    KnobStringPtr snippetKnob = _snippet.lock();
+    KnobStringPtr groupKnob = _group.lock();
+    const std::string snippet = snippetKnob ? snippetKnob->getValue() : std::string();
+    setup->blank = isBlank(snippet);
+    setup->runOver = runOver();
+    setup->parameters = geoWrangleReadParameters(*this, time, view);
+
+    const std::shared_ptr<const Compiled> compiled = compile(snippet, setup->runOver, setup->parameters);
+    setup->program = compiled->program;
+    setup->compileError = compiled->program ? std::string() : compileErrorText(compiled->error);
+
+    GeoKernelRunOptions& options = setup->options;
+    options.frame = time;
+    const double fps = getApp() ? getApp()->getProjectFrameRate() : 0.;
+    options.time = fps > 0. ? time / fps : 0.;
+    {
+        // loop.dt is the frames a geometry solver substep covers; outside one a step is a frame.
+        double frames = 1.;
+        const RenderContextPtr context = getCurrentRenderContext();
+        const RenderContextValue* dt = context ? context->find(RenderContextName::loop("dt")) : NULL;
+        if (const double* value = dt ? std::get_if<double>(dt) : NULL) {
+            frames = *value;
+        }
+        options.timeInc = fps > 0. ? frames / fps : 0.;
+    }
+    options.group = setup->runOver == eGeoAttribClassDetail || !groupKnob ? std::string() : trimmed(groupKnob->getValue());
+    options.parameters = &setup->parameters;
+
+    return compiled;
+}
+
+void
+GeoWrangle::kernelSetup(double time,
+                        ViewIdx view,
+                        KernelSetup* setup) const
+{
+    (void)setupKernel(time, view, setup);
 }
 
 Route
@@ -489,15 +545,11 @@ GeoWrangle::renderGeometry(const GeoRenderActionArgs& args,
                            GeoDetailConstPtr* outputDetail,
                            std::string* errorMessage)
 {
-    KnobStringPtr snippetKnob = _snippet.lock();
-    KnobStringPtr groupKnob = _group.lock();
-    const std::string snippet = snippetKnob ? snippetKnob->getValue() : std::string();
-    const GeoAttribClassEnum cls = runOver();
-    const GeoKernelParameters parameters = geoWrangleReadParameters(*this, args.time, args.view);
-
-    const std::shared_ptr<const Compiled> compiled = compile(snippet, cls, parameters);
+    KernelSetup setup;
+    const std::shared_ptr<const Compiled> compiled = setupKernel(args.time, args.view, &setup);
+    const GeoAttribClassEnum cls = setup.runOver;
     if (!compiled->program) {
-        const std::string message = compileErrorText(compiled->error);
+        const std::string message = setup.compileError;
         setPersistentMessage(eMessageTypeError, message);
         *errorMessage = message;
 
@@ -509,22 +561,7 @@ GeoWrangle::renderGeometry(const GeoRenderActionArgs& args,
     const GeoDetail empty;
     const std::array<const GeoDetail*, 2> inputs = { source ? source.get() : &empty, second.get() };
 
-    GeoKernelRunOptions options;
-    options.frame = args.time;
-    const double fps = getApp() ? getApp()->getProjectFrameRate() : 0.;
-    options.time = fps > 0. ? args.time / fps : 0.;
-    {
-        // loop.dt is the frames a geometry solver substep covers; outside one a step is a frame.
-        double frames = 1.;
-        const RenderContextPtr context = getCurrentRenderContext();
-        const RenderContextValue* dt = context ? context->find(RenderContextName::loop("dt")) : NULL;
-        if (const double* value = dt ? std::get_if<double>(dt) : NULL) {
-            frames = *value;
-        }
-        options.timeInc = fps > 0. ? frames / fps : 0.;
-    }
-    options.group = cls == eGeoAttribClassDetail || !groupKnob ? std::string() : trimmed(groupKnob->getValue());
-    options.parameters = &parameters;
+    GeoKernelRunOptions& options = setup.options;
     // The kernel polls from pool threads, where this node's abort state is not visible: they read
     // the render's abort info, and the stop latched by the render thread, which also runs batches
     // and can ask aborted(). An edit stops the run even when none of those exist.
@@ -546,7 +583,32 @@ GeoWrangle::renderGeometry(const GeoRenderActionArgs& args,
         return stop;
     };
 
-    GeoKernelRunResult result = geoKernelRun(*compiled->program, cls, std::span<const GeoDetail* const>(inputs), options);
+    std::string rejection;
+    {
+        std::lock_guard<std::mutex> lock(compiled->gpuRejectionLock);
+        rejection = compiled->gpuRejection;
+    }
+    gpu::GpuRuntime* runtime = nullptr;
+    std::shared_ptr<void> runtimeHold;
+#ifdef NATRON_HAVE_GPU
+    const std::size_t elements = cls == eGeoAttribClassDetail ? 1 : std::size_t(inputs[0]->indexMap(cls).size());
+    GpuContext* const gpuContext = appPTR ? appPTR->getGpuContext() : nullptr;
+    if (rejection.empty() && gpuContext && gpuContext->isAvailable()
+        && geoKernelGpuPlaced(*compiled->program, compiled->gpuPlan, elements)) {
+        runtimeHold = gpuContext->holdRuntime();
+        runtime = runtimeHold ? gpuContext->runtime() : nullptr;
+    }
+#endif
+    GeoKernelGpuRunResult ran = geoKernelRunGpu(*compiled->program, compiled->gpuPlan, cls, std::span<const GeoDetail* const>(inputs), options, runtime);
+    runtimeHold.reset();
+    if (ran.compilerRejected) {
+        std::lock_guard<std::mutex> lock(compiled->gpuRejectionLock);
+        compiled->gpuRejection = ran.fallback;
+    }
+    if (ran.fallback.empty()) {
+        ran.fallback = rejection;
+    }
+    GeoKernelRunResult& result = ran.result;
     if (result.status == KernelRunStatus::eAborted) {
         return eStatusFailed;
     }
@@ -557,7 +619,11 @@ GeoWrangle::renderGeometry(const GeoRenderActionArgs& args,
         return eStatusFailed;
     }
 
-    clearPersistentMessage(false);
+    if (ran.fallback.empty()) {
+        clearPersistentMessage(false);
+    } else {
+        setPersistentMessage(eMessageTypeInfo, "Ran on the CPU: " + ran.fallback);
+    }
     *outputDetail = std::make_shared<const GeoDetail>(std::move(result.detail));
 
     return eStatusOK;

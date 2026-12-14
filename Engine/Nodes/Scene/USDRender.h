@@ -55,6 +55,8 @@
 
 #define kUSDRenderParamSettingsPrim "settingsPrim"
 #define kUSDRenderParamHeadlight "headlight"
+#define kUSDRenderParamOutputKind "outputKind"
+#define kUSDRenderParamDeepContent "deepContent"
 #define kUSDRenderParamRenderer "renderer"
 #define kUSDRenderParamRenderPurpose "renderPurpose"
 #define kUSDRenderParamProxyPurpose "proxyPurpose"
@@ -112,7 +114,7 @@ public:
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_IMAGES_PATH "NativeNodes/USDRender.png",
-        .outputKind = eDataKindImage,
+        .outputKind = eDataKindPolymorphic,
         .inputs = kInputs,
     };
 
@@ -145,6 +147,15 @@ public:
                                              RectD* rod) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual StatusEnum render(const RenderActionArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    // The output is deep when the Output knob says so, an image otherwise.
+    virtual DataKindEnum resolveOutputDataKind(bool* isAmbiguous) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual void getDeepLayers(double time,
+                               ViewIdx view,
+                               std::list<ImageLayerDesc>* layers) OVERRIDE FINAL;
+
+    virtual StatusEnum renderDeep(const DeepRenderActionArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual void getComponentsNeededAndProduced(double time,
                                                 ViewIdx view,
@@ -282,6 +293,17 @@ private:
 
     void scheduleSettingsPrimMenuRefresh();
 
+    bool isDeepOutput() const;
+
+    // Whether a deep output holds alpha and depth only.
+    bool isOpacityOnlyOutput() const;
+
+    // Shows the Deep Content knob when the output is deep.
+    void refreshDeepContentVisibility();
+
+    // Invalidates the node's data-kind cache when the Output knob has moved the kind.
+    void refreshOutputDataKind();
+
     // Keeps a loaded renderer that is not installed as an entry of its own, so the project keeps it.
     void keepLoadedRenderer();
 
@@ -299,6 +321,12 @@ private:
     struct ActiveSettings;
 
     struct SpecAovs;
+
+    // The channels of a deep output over spec's declared layers, each as its name in the output and
+    // the name of the delegate's deep channel that fills it: R, G, B and A, then those layers'; A alone when opacityOnly.
+    static void deepChannelPlan(const SpecAovs* spec,
+                                bool opacityOnly,
+                                std::vector<std::pair<std::string, std::string>>* plan);
 
     typedef std::pair<double, int> FrameKey;
 
@@ -582,6 +610,8 @@ private:
     KnobBoolWPtr _proxyPurpose;
     KnobBoolWPtr _guidePurpose;
     KnobChoiceWPtr _renderer;
+    KnobChoiceWPtr _outputKind;
+    KnobChoiceWPtr _deepContent;
     KnobBoolWPtr _progressive;
     KnobBoolWPtr _pauseRefinement;
     KnobChoiceWPtr _playbackSamples;

@@ -13,7 +13,7 @@ Checks:
     starts on and the one it stops on; the old bug was 0.22 refreshes per frame);
   - each refresh shows the frame the timeline was on when it landed (natronGeoFrame), so the
     view never shows a frame the timeline has not reached or one it left more than a frame ago;
-  - playback resyncs no prim (natronGeoRefreshResyncs stays 0);
+  - playback rebuilds no prim (natronGeoRefreshRebuilds stays 0);
   - stepping frames one at a time still refreshes each frame, at that frame.
 
 Reported, not checked: the timeline rate, the refresh rate, and the delay from a timeline frame
@@ -162,7 +162,7 @@ try:
         for run_index in range(2):
             pv().seek(FIRST)
             yield ("sleep", SETTLE_MS)
-            resyncs0 = int(prop("natronGeoRefreshResyncs", 0))
+            rebuilds0 = int(prop("natronGeoRefreshRebuilds", 0))
             samples = []
             started = time.time()
             start_sampling(samples, started)
@@ -207,8 +207,8 @@ try:
             check(played >= FRAMES // 2, "run %d: playback advances the timeline (%d frames)" % (run_index, played))
             check(played > 0 and 0.9 * played - 1 <= refreshes <= played + 2,
                   "run %d: about one refresh per played frame (%d refreshes, %d frames)" % (run_index, refreshes, played))
-            check(int(prop("natronGeoRefreshResyncs", 0)) == resyncs0,
-                  "run %d: playback resyncs no prim (%r)" % (run_index, prop("natronGeoRefreshResyncs")))
+            check(int(prop("natronGeoRefreshRebuilds", 0)) == rebuilds0,
+                  "run %d: playback rebuilds no prim (%r)" % (run_index, prop("natronGeoRefreshRebuilds")))
             off = [(round(t, 3), frame, shown) for t, frame, _, shown in refresh_events
                    if shown is None or shown > frame or shown < frame - 1]
             check(not off, "run %d: every refresh shows the timeline's frame or the one before it (%d off: %r)"

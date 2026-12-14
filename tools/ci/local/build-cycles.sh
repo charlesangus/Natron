@@ -247,6 +247,7 @@ It compiles in the NanoVDB headers of OpenVDB ${nanovdb_version}
 SHA-256 ${nanovdb_sha256}), licensed under the Apache License 2.0.
 Cycles is licensed under the Apache License 2.0 (LICENSE). src/session/IMB_deep_sample.hh and
 src/session/IMB_deep_sample_merge.hh are Blender code under the GNU GPL version 2 or later.
+src/hydra/natron/HydraDeepBuffer.h is Natron code under the GNU GPL version 2 or later.
 EOF
 chmod 0644 "${plugin_dir}/hdCycles/SOURCE"
 

@@ -30,17 +30,36 @@ the scene, USDWrite writes them out with it and other USD tools can read them.
     instead and shows a warning.
 - Data Window (`dataWindow`): the part of the format to render, in normalized
   coordinates (`dataWindowNDC`).
-- Disable Motion Blur (`disableMotionBlur`) and Disable Depth Of Field
-  (`disableDepthOfField`): authored for renderers and tools that read them.
-  USDRender always renders the whole format and does not read these three
-  attributes (Data Window and the two Disable switches).
+- Disable Motion Blur (`disableMotionBlur`): authored as the prim's
+  `disableMotionBlur`. It also closes the render camera's shutter at the
+  frame (`shutter:open` and `shutter:close` both 0), which Cycles, MoonRay and
+  Natron Utility follow, so they all render without motion blur. This wins
+  over Override Shutter.
+- Override Shutter (`overrideShutter`, off by default), Shutter Open
+  (`shutterOpen`, -0.25) and Shutter Close (`shutterClose`, 0.25): when on,
+  the render camera's shutter is replaced by these two values for every
+  renderer. They are in frames relative to the frame rendered and are
+  authored as an `over` of the camera's `shutter:open` and `shutter:close`
+  (doubles) in this node's layer. The render camera is the Camera knob's
+  camera. If that is empty, it is the first camera of the input scene at this
+  node. A camera added after this node that comes first in the scene is the
+  one USDRender renders through, and it has no override from this node. If
+  the input has no camera, nothing is authored. A Shutter Close that is not after Shutter Open renders without
+  motion blur, and the node shows a warning. A camera node placed after this
+  node authors its own shutter, which wins. A viewer looking through another
+  camera keeps that camera's shutter.
+- Disable Depth Of Field (`disableDepthOfField`): authored for renderers and
+  tools that read it. USDRender always renders the whole format and does not
+  read Data Window or Disable Depth Of Field.
 - Transparent Background (`transparentBackground`, off by default): hides the
   dome light and the world background from the camera, so the background
   renders with zero alpha while the dome still lights the scene. It authors
-  `cycles:background:transparent` for Cycles and
-  `storm:domeLightCameraVisibility` for Storm, and wins over the Transparent
-  setting on the Cycles tab. Off, it authors neither, and each renderer keeps
-  its own default.
+  `cycles:background:transparent` for Cycles,
+  `storm:domeLightCameraVisibility` for Storm and
+  `natronUtility:domeLightCameraVisibility` for Natron Utility, and wins over
+  the Transparent setting on the Cycles tab. Natron Utility still shows the
+  dome in reflections and through refractive surfaces. Off, it authors none of
+  them, and each renderer keeps its own default.
 - Default Renderer (`defaultRenderer`): the renderer for the prim, authored as
   `natron:renderer`. Storm is the default. If the chosen renderer is not
   installed or cannot run here, it stays chosen and is marked unavailable.
@@ -112,9 +131,9 @@ with no settings says only that.
 - Ray depths: Max Cutouts, the surfaces a ray passes through before it gives
   up, and Max Ray Depth (10), Reflection Depth (0) and Refraction Depth (0),
   how far rays go on past the first surface they meet.
-- Motion blur: Override Shutter, Shutter, Shutter Offset, Shutter Custom Offset
-  and Shutter Segments, and Camera Motion Blur, Transform Motion Blur and
-  Deformation Motion Blur to turn each kind of motion off.
+- Motion blur: Shutter Segments, and Camera Motion Blur, Transform Motion Blur
+  and Deformation Motion Blur to turn each kind of motion off. The shutter is
+  the render camera's (see Override Shutter above).
 - Subdivision: Subdiv Level (0, the cage as authored) and Max Subdiv
   Triangles, the most one mesh refines to.
 - Projection: Camera, Spherical, Cylindrical or UV Unwrap, and Overscan, the
@@ -156,9 +175,18 @@ with no settings says only that.
 - Passes: mist, Cryptomatte and the alpha threshold for data passes. Natron
   reads every pass by name, so Cycles' choice of the pass it shows, and its
   view of the pixels adaptive sampling still works on, have no knobs.
+- Deep: how the deep output is rendered and compacted. Deep Merge Distance
+  merges samples of a pixel lying closer in depth than it as Cycles renders;
+  when Cycles hands the samples over, it merges only surface samples, and
+  volume samples merge only to fit Deep Max Samples. Deep Max Samples, Deep
+  Alpha Cull and Deep Occlusion Cutoff compact each pixel as the Natron Utility
+  renderer's settings of those names do. Deep Working Samples is how many
+  samples a pixel holds while it renders, and Deep Peel lets camera rays pass
+  through the first objects they meet.
 - World: whether the world shader is used, which rays see the background,
   and its light group.
-- Advanced: sampling pattern, minimum bounces, motion blur and pixel jitter.
+- Advanced: sampling pattern, minimum bounces and pixel jitter. Cycles blurs whenever the
+  render camera's shutter is open.
   - Sample Subset: rendering part of the sample sequence. Only Sample Offset
     has an effect.
 - Other Settings: every other setting Cycles declares.
@@ -170,6 +198,18 @@ with no settings says only that.
 - Filtering: the pixel filter and its width.
 - Denoise: denoising and its guides. In this build MoonRay asks for a denoiser
   it lacks, so expect the image to stay noisy.
+- Deep: Deep Z Tolerance, how far apart in depth two surface samples of a
+  pixel may be and still merge into one deep sample; volume samples are kept
+  apart. Natron sends 0.1 to every MoonRay render, so layers more than 0.05
+  scene units apart, such as cards stacked a little behind one another, stay
+  separate. MoonRay's own default, 2, merges
+  layers less than 1 apart. Lower keeps closer layers apart and gives more deep
+  samples where a surface slopes away from the camera. It changes deep output
+  only.
+  Volume Compression Res, 1 or more and 10 by default as MoonRay's own,
+  sets how finely a volume's deep samples are kept apart along each camera
+  ray; lower merges more of them and gives smaller deep images, with a coarser
+  fall-off of density inside the volume. It changes deep output only.
 - Scene Toggles: motion blur, lighting and how geometry and normals are read.
   MoonRay renders every mesh from both sides. Cull Backfaces, off by default,
   shows meshes not authored double-sided from the front only, for every ray,

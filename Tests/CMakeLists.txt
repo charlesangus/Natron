@@ -40,6 +40,9 @@ set(Tests_SOURCES
     CacheStressConcurrent_Test.cpp
     CacheStressSelf_Test.cpp
     AbortableRenderInfo_Test.cpp
+    AssetGalleryScan_Test.cpp
+    AssetGallerySettings_Test.cpp
+    AssetGallerySidecar_Test.cpp
     BlockingRenderIdle_Test.cpp
     ChannelSetRender_Test.cpp
     CLArgs_Test.cpp
@@ -59,6 +62,7 @@ set(Tests_SOURCES
     DeepChannelMerge_Test.cpp
     DeepColorNodes_Test.cpp
     DeepExpressionEvaluator_Test.cpp
+    DeepCompaction_Test.cpp
     DeepFlatten_Test.cpp
     DeepHueMatrixLookup_Test.cpp
     DeepHoldoutOutputs_Test.cpp
@@ -174,6 +178,7 @@ set(Tests_SOURCES
     HashPluginSweep_Test.cpp
     IdentityHop_Test.cpp
     Image_Test.cpp
+    KernelGpuCodegen_Test.cpp
     KernelParser_Test.cpp
     KnobChannelSet_Test.cpp
     KnobFile_Test.cpp
@@ -197,6 +202,10 @@ set(Tests_SOURCES
     NodeConvert_Test.cpp
     NodeId_Test.cpp
     GraphOpApply_Test.cpp
+    LiveSessionConvergence_Test.cpp
+    LiveSessionProject_Test.cpp
+    LiveSessionPresence_Test.cpp
+    LiveSessionPersonalViewer_Test.cpp
     GraphEditRecorder_Test.cpp
     GraphEditReplay_Test.cpp
     GenericSchedulerAbortWait_Test.cpp
@@ -249,6 +258,7 @@ set(Tests_SOURCES
     Gpu/GpuTvL1Flow_Test.cpp
     Gpu/GpuFlowConfidence_Test.cpp
     Gpu/GpuSplitWork_Test.cpp
+    Gpu/GeoWrangleGpu_Test.cpp
     Ai/AiSettings_Test.cpp
     Ai/OrtLoader_Test.cpp
     Ai/OrtTelemetry_Test.cpp
@@ -461,6 +471,9 @@ set(GuiTests_SOURCES
     google-test/src/gtest-all.cc
     google-mock/src/gmock-all.cc
     ActionShortcuts_Test.cpp
+    AssetGalleryModel_Test.cpp
+    AssetGalleryScanner_Test.cpp
+    AssetGalleryThumbnails_Test.cpp
     ColorAdjustPanel_Test.cpp
     ColorEditSlider_Test.cpp
     ColorKnobUndoMerge_Test.cpp
@@ -507,6 +520,7 @@ set(GuiTests_SOURCES
     RotoLatencyProbe_Test.cpp
     RotoItemKnobKeyframes_Test.cpp
     ScaleSliderQWidget_Test.cpp
+    SceneDragWritePacer_Test.cpp
     SceneDrawBoxes_Test.cpp
     SceneDrawFilter_Test.cpp
     SceneGizmo_Test.cpp

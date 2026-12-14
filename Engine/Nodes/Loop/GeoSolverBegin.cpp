@@ -37,6 +37,7 @@
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Loop/LoopBegin.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
+#include "Engine/Nodes/Particles/ParticleSolverBegin.h"
 #include "Engine/RenderContext.h"
 
 NATRON_NAMESPACE_ENTER
@@ -59,7 +60,12 @@ GeoSolverBegin::nodeSpec() const
 bool
 GeoSolverBegin::isGeoSolverBegin(const NodePtr& node)
 {
-    return node && (node->getPluginID() == PLUGINID_NATRON_GEOSOLVERBEGIN);
+    if (!node) {
+        return false;
+    }
+    const std::string id = node->getPluginID();
+
+    return (id == PLUGINID_NATRON_GEOSOLVERBEGIN) || (id == PLUGINID_NATRON_PARTICLESOLVERBEGIN);
 }
 
 GeoSolverBeginMethodEnum
@@ -73,6 +79,10 @@ GeoSolverBegin::getMethod() const
 void
 GeoSolverBegin::initializeKnobs()
 {
+    if (!offersMethod()) {
+        return;
+    }
+
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
     KnobChoicePtr method = createKnob<KnobChoice>(tr("Method").toStdString());
@@ -201,7 +211,7 @@ GeoSolverBegin::renderGeometry(const GeoRenderActionArgs& args,
     const RenderContextPtr context = getCurrentRenderContext();
 
     if (!end) {
-        postMessage(eMessageTypeWarning, getScriptName_mt_safe() + ": " + tr("no GeoSolverEnd closes this solver, or several do.").toStdString());
+        postMessage(eMessageTypeWarning, getScriptName_mt_safe() + ": " + tr("no end node closes this solver, or several do.").toStdString());
     } else {
         postMessage(eMessageTypeInfo, std::string());
     }

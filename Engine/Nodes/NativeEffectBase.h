@@ -205,6 +205,7 @@ public:
     virtual std::string getInputLabel(int inputNb) const OVERRIDE WARN_UNUSED_RETURN;
     virtual bool isInputOptional(int inputNb) const OVERRIDE WARN_UNUSED_RETURN;
     virtual bool isInputMask(int inputNb) const OVERRIDE WARN_UNUSED_RETURN;
+    virtual int getMainInput() const OVERRIDE WARN_UNUSED_RETURN;
     virtual DataKindEnum getOutputDataKind() const OVERRIDE WARN_UNUSED_RETURN;
     virtual DataKindEnum getInputDataKind(int inputNb) const OVERRIDE WARN_UNUSED_RETURN;
     virtual std::string getSublabel() const OVERRIDE FINAL WARN_UNUSED_RETURN;

@@ -214,8 +214,9 @@ TEST_F(RenderSettingsPrimTest, SettingsLeaveOutReservedAndDisabledKeys)
 }
 
 // Every cycles: attribute is sent under its own name, whatever node of Cycles' scene it names and
-// whether or not the delegate declares it. Storm's skydome reads domeLightCameraVisibility though
-// Storm declares no such setting, so the attribute is sent under the bare Hydra key.
+// whether or not the delegate declares it. Storm's skydome and Natron Utility read
+// domeLightCameraVisibility though neither declares such a setting, so the attribute is sent under
+// the bare Hydra key.
 TEST_F(RenderSettingsPrimTest, CyclesAttributesAndDomeVisibilityAreSent)
 {
     UsdStageRefPtr stage = stageFrom("#usda 1.0\n"
@@ -240,8 +241,19 @@ TEST_F(RenderSettingsPrimTest, CyclesAttributesAndDomeVisibilityAreSent)
     EXPECT_EQ(1u, storm.size());
     EXPECT_EQ(VtValue(false), storm["domeLightCameraVisibility"]);
     EXPECT_EQ(std::string("storm:domeLightCameraVisibility"), RenderSettingsPrim::attributeName(kRenderDelegateStormId, "domeLightCameraVisibility"));
-    // Only Storm reads the bare key: another delegate's attribute of that name keeps its namespace.
+    EXPECT_EQ(std::string("domeLightCameraVisibility"),
+              RenderSettingsPrim::keyFromAttribute(kRenderDelegateUtilityId, RenderSettingsPrim::attributeName(kRenderDelegateUtilityId, "domeLightCameraVisibility")));
+    // Only Storm and Natron Utility read the bare key: another delegate's attribute of that name keeps its namespace.
     EXPECT_EQ(std::string("cycles:domeLightCameraVisibility"), RenderSettingsPrim::keyFromAttribute("HdCyclesPlugin", "cycles:domeLightCameraVisibility"));
+}
+
+// Each renderer's transparent background setting, by the key its delegate is sent.
+TEST_F(RenderSettingsPrimTest, TransparentBackgroundSettingsHideTheDomeFromTheCamera)
+{
+    EXPECT_EQ((RenderSettingsPrim::Values { { "domeLightCameraVisibility", VtValue(false) } }), RenderSettingsPrim::transparentBackground(kRenderDelegateStormId));
+    EXPECT_EQ((RenderSettingsPrim::Values { { "domeLightCameraVisibility", VtValue(false) } }), RenderSettingsPrim::transparentBackground(kRenderDelegateUtilityId));
+    EXPECT_EQ((RenderSettingsPrim::Values { { "cycles:background:transparent", VtValue(true) } }), RenderSettingsPrim::transparentBackground("HdCyclesPlugin"));
+    EXPECT_TRUE(RenderSettingsPrim::transparentBackground("HdNoSuchRendererPlugin").empty());
 }
 
 // An override path beats the stage's renderSettingsPrimPath; with neither there is no prim, and a

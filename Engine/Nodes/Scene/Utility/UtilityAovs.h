@@ -74,6 +74,7 @@ enum class UtilityAov : std::uint8_t {
     CryptoObject,
     CryptoMaterial,
     CryptoAsset,
+    Deep,
     Count
 };
 

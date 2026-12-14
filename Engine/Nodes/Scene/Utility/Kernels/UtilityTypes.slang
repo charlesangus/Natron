@@ -256,11 +256,20 @@ public bool bendsLight(float ior)
 // throughput scales the light the ray finds, w the share of the pixel's alpha what it hits adds.
 // counters: the pixel's index in the batch, then the bounces taken in all in the low 16 bits with the
 // path's kPath lobe of AovData.slang above them, then the bounces by reflection and by refraction.
+// A deep frame also keeps in counters.y what DeepBins.slang and ShadeSurface.slang pass between them.
 public struct PathState
 {
     public float4 throughput;
     public uint4 counters;
 };
+
+// The bits of PathState::counters.y above the lobe, which kDeepLobeMask masks. kDeepChainBit marks a path that
+// ShadeSurface queued to go on straight through a deep surface that does not end it. The bits from kDeepSlotShift
+// hold one more than the bin of the fragment a path ended in, which the bounces after it add their light to; zero
+// until it has ended in one.
+public static const uint kDeepLobeMask = 0x7u;
+public static const uint kDeepChainBit = 0x80000u;
+public static const uint kDeepSlotShift = 20u;
 
 // UtilityTextureRef::Wrap
 public static const int kWrapBlack = 0;

@@ -30,13 +30,19 @@
 
 #include <array>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "Engine/ScenePayload.h"
 
 NATRON_NAMESPACE_ENTER
 
+class GeoSceneIndex;
 class SceneStage;
+
+namespace SceneGuides {
+struct ServedVolume;
+}
 
 /**
  * @brief Lines the view draws over what the stage renders, in world space, two points a line,
@@ -54,6 +60,10 @@ struct SceneOverlayLines {
  * payload, and in-place edits of layers no other stage composes. SceneViewportRenderer calls all
  * three from its sync, on the thread syncing: stagedPayload() before it takes its stage lock,
  * hasPendingEdits() with the lock held shared, and editStage() with it held exclusively.
+ *
+ * The native geometry a payload carries is the editor's to show: through the scene index the
+ * renderer hands it, which the renderer's Storm engine draws, or as a layer it stacks over the
+ * payload when it has none.
  **/
 class SceneStageEditor {
 public:
@@ -61,8 +71,14 @@ public:
     {
     }
 
-    // The stack the stage composes for @p payload: the payload itself when the editor adds nothing.
-    virtual ScenePayload stagedPayload(const ScenePayload& payload) = 0;
+    /**
+     * @brief The stack the stage composes for @p payload: the payload itself when the editor adds
+     * nothing. Sets *error when what the editor stacks could not be made, the stack it returns
+     * then lacking it.
+     **/
+    virtual ScenePayload stagedPayload(const ScenePayload& payload,
+                                       std::string* error)
+        = 0;
 
     /**
      * @brief Edits the layers the editor owns in the stage synced to stagedPayload(). True if any
@@ -79,10 +95,26 @@ public:
     // Whether what the editor adds is guide-purpose geometry the view must draw. Any thread.
     virtual bool showsGuidePurpose() const = 0;
 
+    /**
+     * @brief The scene index to serve native geometry from, null to stack it as a layer instead.
+     * The caller keeps it alive until it sets another, and sets it with the stage lock held
+     * exclusively, or before any sync; the next sync applies it.
+     **/
+    virtual void setGeometrySceneIndex(GeoSceneIndex* sceneIndex) = 0;
+
     // The lines drawn over the stage as editStage() last left them; null for none. Any thread.
     virtual std::shared_ptr<const SceneOverlayLines> overlayLines() const
     {
         return std::shared_ptr<const SceneOverlayLines>();
+    }
+
+    /**
+     * @brief The volumes the scene index serves, which no stage holds for the view to find their
+     * guides on; null or empty for none. A new pointer each time they change. Any thread.
+     **/
+    virtual std::shared_ptr<const std::vector<SceneGuides::ServedVolume>> servedVolumes() const
+    {
+        return std::shared_ptr<const std::vector<SceneGuides::ServedVolume>>();
     }
 };
 

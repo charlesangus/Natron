@@ -344,6 +344,17 @@ PyroSolver::initializeKnobs()
     setup->addKnob(resetSimulation);
     _resetSimulation = resetSimulation;
 
+    // Saved with the project and hashed into the solve, so a reset still holds after a reopen
+    // while checkpoints written since it keep matching.
+    KnobIntPtr simulationEpoch = createKnob<KnobInt>(tr("Simulation Epoch").toStdString());
+    simulationEpoch->setName(kPyroSolverParamSimulationEpoch);
+    simulationEpoch->setAnimationEnabled(false);
+    simulationEpoch->setEvaluateOnChange(false);
+    simulationEpoch->setSecretByDefault(true);
+    simulationEpoch->setHintToolTip(tr("Counts the resets of the simulation; solved frames and checkpoints from another count are not reused.").toStdString());
+    setup->addKnob(simulationEpoch);
+    _simulationEpoch = simulationEpoch;
+
     KnobIntPtr startFrame = createKnob<KnobInt>(tr("Start Frame").toStdString());
     startFrame->setName(kPyroSolverParamStartFrame);
     startFrame->setAnimationEnabled(false);
@@ -3415,6 +3426,53 @@ PyroSolver::setSourceEntries(const std::vector<PyroQuickSource>& entries)
     refreshEnabledKnobs();
 }
 
+std::vector<PyroQuickExport>
+PyroSolver::getExportEntries() const
+{
+    std::vector<PyroQuickExport> entries;
+    const int count = _exports.getBlockCount();
+
+    for (int block = 1; block <= count; ++block) {
+        PyroQuickExport entry;
+        if (const KnobBoolPtr k = _exports.getKnob<KnobBool>(block, kPyroSolverExportEnabled)) {
+            entry.enabled = k->getValue();
+        }
+        if (const KnobStringPtr k = _exports.getKnob<KnobString>(block, kPyroSolverExportField)) {
+            entry.field = k->getValue();
+        }
+        if (const KnobChoicePtr k = _exports.getKnob<KnobChoice>(block, kPyroSolverExportVisualization)) {
+            entry.visualization = k->getValue();
+        }
+        entries.push_back(entry);
+    }
+
+    return entries;
+}
+
+void
+PyroSolver::setExportEntries(const std::vector<PyroQuickExport>& entries)
+{
+    const KnobIntPtr count = _exports.getCountKnob();
+
+    if (!count) {
+        return;
+    }
+    ignore_result(count->setValue((int)entries.size()));
+    _exports.onKnobsLoaded();
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        const int block = (int)i + 1;
+        if (const KnobBoolPtr k = _exports.getKnob<KnobBool>(block, kPyroSolverExportEnabled)) {
+            ignore_result(k->setValue(entries[i].enabled));
+        }
+        if (const KnobStringPtr k = _exports.getKnob<KnobString>(block, kPyroSolverExportField)) {
+            ignore_result(k->setValue(entries[i].field));
+        }
+        if (const KnobChoicePtr k = _exports.getKnob<KnobChoice>(block, kPyroSolverExportVisualization)) {
+            ignore_result(k->setValue(entries[i].visualization));
+        }
+    }
+}
+
 void
 PyroSolver::resetSimulation()
 {
@@ -3427,11 +3485,14 @@ PyroSolver::resetSimulation()
             _resetFromHash = _nodeHash;
             _resetFromHashKnown = _nodeHashKnown;
         }
-        // The output at every frame changes, though no knob that is hashed did.
         ++_resetGeneration;
         _simCache->clear();
     }
     stale.reset();
+    const KnobIntPtr epoch = _simulationEpoch.lock();
+    if (epoch) {
+        (void)epoch->setValue(epoch->getValue() + 1);
+    }
     GeoSolverWalks::notifyKeptFramesChanged(0);
     const NodePtr node = getNode();
     if (!node || !node->isActivated()) {
@@ -3596,7 +3657,6 @@ PyroSolver::pullsInputInRender(int inputNb,
 void
 PyroSolver::appendNodeContentHash(ContentHasher& h) const
 {
-    h.appendI64((std::int64_t)_resetGeneration.load());
     // Every step's length follows the project's frame rate, which is no knob of this node.
     const AppInstancePtr app = getApp();
     h.appendDouble(app ? app->getProjectFrameRate() : 24.);
@@ -3608,8 +3668,13 @@ PyroSolver::solveHash() const
     std::vector<std::pair<std::string, U64>> entries;
     bool anyExpression = false;
     const KnobsVec knobs = getKnobs_mt_safe();
+    const KnobIntPtr exportCount = _exports.getCountKnob();
     for (const KnobIPtr& knob : knobs) {
         if (!knob || !knob->isRenderHashed() || !knob->getHashNamespace().empty() || _look.owns(knob.get()) || _post.owns(knob.get())) {
+            continue;
+        }
+        // Export Fields only picks which solved fields reach the output, after the solve.
+        if ((knob == exportCount) || (_exports.blockOfKnob(knob.get()) != 0)) {
             continue;
         }
         bool hasExpression = false;
@@ -4390,7 +4455,18 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
     std::vector<std::string> checkpointNotes;
     std::vector<SparseTileCoord> resumeTiles;
     if (checkpointing && (state->frame < frame)) {
-        const PyroCheckpointSearch search = pyroFindCheckpoint(s.checkpoints, std::max(state->frame + 1, s.startFrame), frame, pyroCheckpointIdentity(series.hash, series.contextKey, series.view));
+        const auto stopSearch = [&]() {
+            return running.editedSinceStart() || aborted() || abortIfSuperseded();
+        };
+        const PyroCheckpointSearch search = pyroFindCheckpoint(s.checkpoints, std::max(state->frame + 1, s.startFrame), frame, pyroCheckpointIdentity(series.hash, series.contextKey, series.view), stopSearch);
+        if (search.aborted) {
+            // A state made here holds no stepper and must not displace the one kept for a later frame.
+            if (state->stepper) {
+                keepResident(std::move(state));
+            }
+
+            return eStatusFailed;
+        }
         for (const int ignored : search.mismatched) {
             checkpointNotes.push_back(getScriptName_mt_safe() + ": " + tr("the checkpoint at frame %1 (%2) was saved by another simulation and is ignored.").arg(ignored).arg(QString::fromUtf8(pyroCheckpointPath(s.checkpoints, ignored).c_str())).toStdString());
         }

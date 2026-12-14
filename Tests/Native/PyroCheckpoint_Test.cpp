@@ -261,6 +261,55 @@ TEST(PyroCheckpointFiles, AWrittenCheckpointReadsBackWithItsTilesAndHash)
     EXPECT_FALSE(pyroFindCheckpoint(s, 1, 6, 0x1234abcdULL).found);
 }
 
+TEST(PyroCheckpointFiles, AnAbortedSearchReadsNoCheckpointAndStops)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const PyroCheckpointSettings s = settingsIn(dir);
+
+    SparseTileField field = pyroMakeField(0.1, 1.);
+    field.setActiveTiles({ { 0, 0, 0 }, { 1, 0, 0 } });
+    const int density = field.scalarFieldIndex(kPyroDensityField);
+    ASSERT_GE(density, 0);
+    field.scalarData(density)[0] = 0.5f;
+    GeoDetailBuilder builder;
+    (void)sparseTileExportToDetail(field, builder);
+    const GeoDetail solved = builder.finish();
+    std::string error;
+    for (const int frame : { 5, 10 }) {
+        ASSERT_EQ(PyroCheckpointWriteResult::eWritten, pyroWriteCheckpoint(s, frame, 0x1234abcdULL, solved, pyroCheckpointTiles(field), &error)) << error;
+    }
+
+    PyroCheckpoint read;
+    int readPolls = 0;
+    EXPECT_FALSE(pyroReadCheckpoint(pyroCheckpointPath(s, 10), &read, &error, [&readPolls]() {
+        ++readPolls;
+
+        return readPolls > 1;
+    }));
+    EXPECT_EQ(2, readPolls) << "the read went on after the abort";
+    EXPECT_TRUE(read.solved == nullptr);
+
+    int searchPolls = 0;
+    const PyroCheckpointSearch stopped = pyroFindCheckpoint(s, 1, 10, 0x1234abcdULL, [&searchPolls]() {
+        ++searchPolls;
+
+        return true;
+    });
+    EXPECT_TRUE(stopped.aborted);
+    EXPECT_FALSE(stopped.found);
+    EXPECT_TRUE(stopped.unreadable.empty());
+    EXPECT_TRUE(stopped.mismatched.empty());
+    EXPECT_EQ(1, searchPolls) << "the search read a checkpoint after the abort";
+
+    const PyroCheckpointSearch whole = pyroFindCheckpoint(s, 1, 10, 0x1234abcdULL, []() {
+        return false;
+    });
+    EXPECT_FALSE(whole.aborted);
+    ASSERT_TRUE(whole.found);
+    EXPECT_EQ(10, whole.checkpoint.frame);
+}
+
 class PyroCheckpointTest
     : public BaseTest {
 protected:
@@ -513,4 +562,40 @@ TEST_F(PyroCheckpointTest, CheckpointKnobsLeaveTheSolveHashAlone)
         EXPECT_EQ(std::string(pair[1]), knob->getLabel()) << pair[0];
         EXPECT_FALSE(knob->isRenderHashed()) << pair[0];
     }
+}
+
+TEST_F(PyroCheckpointTest, AResetHoldsAcrossAReopenWithoutLosingNewerCheckpoints)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr node = smallSolver();
+    ASSERT_TRUE(node != NULL);
+    saveCheckpointsTo(node, dir, 0);
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+    ASSERT_TRUE(pyro != NULL);
+    KnobIntPtr epoch = std::dynamic_pointer_cast<KnobInt>(node->getKnobByName(kPyroSolverParamSimulationEpoch));
+    ASSERT_TRUE(epoch != NULL);
+    EXPECT_EQ(std::string("Simulation Epoch"), epoch->getLabel());
+    EXPECT_TRUE(epoch->getIsSecret());
+    EXPECT_TRUE(epoch->getIsPersistent());
+    EXPECT_TRUE(epoch->isRenderHashed());
+    EXPECT_EQ(0, epoch->getValue());
+
+    (void)solvedAt(node, 6.);
+    ASSERT_EQ(6u, pyro->getSolvedFrameCount());
+    pyro->resetSimulation();
+    EXPECT_EQ(1, epoch->getValue());
+    (void)solvedAt(node, 6.);
+    EXPECT_EQ(12u, pyro->getSolvedFrameCount()) << "the checkpoint from before the reset was resumed from";
+
+    // A node made like the saved one stands in for the project reopened: no state of the session
+    // that reset it reaches it, only the saved knobs.
+    NodePtr reopened = smallSolver();
+    ASSERT_TRUE(reopened != NULL);
+    saveCheckpointsTo(reopened, dir, 0);
+    setInt(reopened, kPyroSolverParamSimulationEpoch, epoch->getValue());
+    const std::shared_ptr<PyroSolver> again = solver(reopened);
+    ASSERT_TRUE(again != NULL);
+    (void)solvedAt(reopened, 7.);
+    EXPECT_EQ(2u, again->getSolvedFrameCount()) << "the checkpoint written since the reset was not resumed from";
 }

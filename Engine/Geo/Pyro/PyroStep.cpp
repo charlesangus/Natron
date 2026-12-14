@@ -399,6 +399,7 @@ PyroStepper::substep(const PyroStepSettings& settings,
         }
     }
     PyroProjectSettings project = settings.project;
+    project.pressure.aborted = hooks.aborted;
     if (expansion >= 0) {
         project.pressure.goalDivergenceField = expansion;
     }
@@ -431,7 +432,7 @@ PyroStepper::substep(const PyroStepSettings& settings,
         PyroSolveStats diffused;
         diffused.converged = true;
         if (s && pyroDiffusesTemperature(settings.fields.temperature, sub.dt)) {
-            s = ctx->submitAndWait();
+            s = ctx->submitAndWait(30'000'000'000ull, hooks.aborted);
             if (s) {
                 s = _fields.diffuseGpu(*_runtime, _field, _device, sub.dt, settings.fields.temperature, diffused);
             }
@@ -446,7 +447,7 @@ PyroStepper::substep(const PyroStepSettings& settings,
             s = pyroCorrectCollisionsGpu(*ctx, _field, _device, settings.correctFields);
         }
         if (s) {
-            s = ctx->submitAndWait();
+            s = ctx->submitAndWait(30'000'000'000ull, hooks.aborted);
         }
         PyroProjectStats projected;
         if (s) {
@@ -458,7 +459,7 @@ PyroStepper::substep(const PyroStepSettings& settings,
                 s = pyroCalculateSpeedGpu(*ctx, _field, _device);
             }
             if (s) {
-                s = ctx->submitAndWait();
+                s = ctx->submitAndWait(30'000'000'000ull, hooks.aborted);
             }
         }
         _hostCurrent = false;
@@ -473,11 +474,21 @@ PyroStepper::substep(const PyroStepSettings& settings,
         return true;
     }
 #endif
+    // A stop part way returns with the field half stepped; step() sees the abort and reports it.
+    const auto stopped = [&hooks]() {
+        return hooks.aborted && hooks.aborted();
+    };
     try {
         const PyroSolveStats diffused = _fields.apply(_field, sub.dt, settings.fields, settings.combustion);
+        if (stopped()) {
+            return true;
+        }
         pyroAdvectFields(_field, sub.dt, settings.advect, names);
         if (correct) {
             pyroCorrectCollisions(_field, settings.correctFields);
+        }
+        if (stopped()) {
+            return true;
         }
         const PyroProjectStats projected = _project.step(_field, sub.dt, settings.advect, project);
         if (speed) {
@@ -570,7 +581,15 @@ PyroStepper::step(int frame,
             sub.fraction = (g + end) / settings.globalSubsteps;
             sub.index = index++;
             sub.dt = quantize ? globalDt * (end - begin) : globalDt / count;
-            if (!substep(settings, hooks, sub, out, error)) {
+            const bool stepped = substep(settings, hooks, sub, out, error);
+            // The substep polls the callback too and may have stopped part way, with or without a
+            // failure; the stopped substep counts as run because it may have touched the field.
+            if (hooks.aborted && hooks.aborted()) {
+                out->substeps = index;
+
+                return PyroStepResult::eAborted;
+            }
+            if (!stepped) {
                 return PyroStepResult::eFailed;
             }
         }

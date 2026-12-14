@@ -232,3 +232,35 @@ TEST(PyroCombustion, ExpansionInASealedDomainRemovesTheNetDivergence)
     ASSERT_EQ(PyroStepResult::eOk, stepper.step(1, s, PyroStepHooks(), &stats, &error)) << error;
     EXPECT_TRUE(stats.removedNetDivergence);
 }
+
+TEST(PyroCombustion, AnAbortInsideASubstepStopsTheFrame)
+{
+    PyroStepSettings s = boxSettings(2);
+    s.combustion.createFlame = true;
+    s.combustion.flameLifespan = 0.5;
+    s.project.pressure.tolerance = 0.;
+    s.project.pressure.maxIterations = 400;
+    std::string error;
+
+    PyroStepper untouched(flameBall(2, 5, 1.f));
+    PyroStepHooks before;
+    before.aborted = []() {
+        return true;
+    };
+    PyroStepStats stopped;
+    EXPECT_EQ(PyroStepResult::eAborted, untouched.step(1, s, before, &stopped, &error)) << error;
+    EXPECT_EQ(0, stopped.substeps);
+
+    PyroStepper stepper(flameBall(2, 5, 1.f));
+    int polls = 0;
+    PyroStepHooks inside;
+    inside.aborted = [&polls]() {
+        ++polls;
+
+        return polls > 1;
+    };
+    PyroStepStats stats;
+    EXPECT_EQ(PyroStepResult::eAborted, stepper.step(1, s, inside, &stats, &error)) << error;
+    EXPECT_EQ(1, stats.substeps) << "a substep stopped part way may have touched the field";
+    EXPECT_LE(polls, 4) << "the frame ran on after the abort";
+}

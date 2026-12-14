@@ -258,10 +258,13 @@ pyroWriteCheckpoint(const PyroCheckpointSettings& settings,
 bool
 pyroReadCheckpoint(const std::string& path,
                    PyroCheckpoint* checkpoint,
-                   std::string* error)
+                   std::string* error,
+                   const std::function<bool()>& aborted)
 {
     try {
-        GeoDetail read = geoFileRead(path);
+        GeoFileReadOptions options;
+        options.aborted = aborted;
+        GeoDetail read = geoFileRead(path, options);
         const GeoAttribute* format = detailAttribute(read, kPyroCheckpointFormatAttr, eGeoStorageInt64, 1, false);
         const GeoAttribute* frame = detailAttribute(read, kPyroCheckpointFrameAttr, eGeoStorageInt64, 1, false);
         const GeoAttribute* hash = detailAttribute(read, kPyroCheckpointSolveHashAttr, eGeoStorageInt64, 1, false);
@@ -323,7 +326,8 @@ PyroCheckpointSearch
 pyroFindCheckpoint(const PyroCheckpointSettings& settings,
                    int first,
                    int last,
-                   U64 solveHash)
+                   U64 solveHash,
+                   const std::function<bool()>& aborted)
 {
     PyroCheckpointSearch search;
     const std::map<int, std::string> files = checkpointFiles(settings);
@@ -335,10 +339,18 @@ pyroFindCheckpoint(const PyroCheckpointSettings& settings,
         if (frame < first) {
             break;
         }
+        if (aborted && aborted()) {
+            search.aborted = true;
+            break;
+        }
         const std::string& path = it->second;
         PyroCheckpoint checkpoint;
         std::string error;
-        if (!pyroReadCheckpoint(path, &checkpoint, &error)) {
+        if (!pyroReadCheckpoint(path, &checkpoint, &error, aborted)) {
+            if (aborted && aborted()) {
+                search.aborted = true;
+                break;
+            }
             search.unreadable.push_back(error);
             continue;
         }

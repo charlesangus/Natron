@@ -773,6 +773,53 @@ TEST_F(PyroQuickSetupsTest, FireSetupSourcesFlameAndTemperatureAndUndoRestoresTh
     EXPECT_TRUE(effect->getSourceEntries() == before);
 }
 
+TEST_F(PyroQuickSetupsTest, SetupsExportTheFieldsTheyCreateAndUndoRestoresTheList)
+{
+    const NodePtr solver = makeSolver();
+    ASSERT_TRUE(solver != nullptr);
+    const std::shared_ptr<PyroSolver> effect = std::dynamic_pointer_cast<PyroSolver>(solver->getEffectInstance());
+    ASSERT_TRUE(effect != nullptr);
+    const std::vector<PyroQuickExport> before = effect->getExportEntries();
+    const auto exported = [&effect](const char* field) {
+        for (const PyroQuickExport& entry : effect->getExportEntries()) {
+            if (entry.enabled && (entry.field == field)) {
+                return true;
+            }
+        }
+
+        return false;
+    };
+    ASSERT_FALSE(exported("flame"));
+    ASSERT_FALSE(exported("Cd"));
+    ASSERT_FALSE(exported("alpha"));
+
+    std::string error;
+    const std::shared_ptr<PyroQuickSetupCommand> fire = PyroQuickSetupCommand::create(ePyroQuickSetupInitializeFire, solver, getApp()->getProject(), &error);
+    ASSERT_TRUE(fire != nullptr) << error;
+    fire->redo();
+    EXPECT_TRUE(exported("flame"));
+    const std::vector<PyroQuickExport> afterFire = effect->getExportEntries();
+    ASSERT_EQ(before.size() + 1, afterFire.size());
+    EXPECT_TRUE(std::equal(before.begin(), before.end(), afterFire.begin())) << "the entries already listed changed";
+    EXPECT_EQ((int)ePyroExportVisualizationInvisible, afterFire.back().visualization);
+
+    fire->undo();
+    EXPECT_TRUE(effect->getExportEntries() == before);
+    fire->redo();
+    EXPECT_TRUE(effect->getExportEntries() == afterFire);
+
+    const std::shared_ptr<PyroQuickSetupCommand> color = PyroQuickSetupCommand::create(ePyroQuickSetupAddColorSource, solver, getApp()->getProject(), &error);
+    ASSERT_TRUE(color != nullptr) << error;
+    color->redo();
+    EXPECT_TRUE(exported("flame"));
+    EXPECT_TRUE(exported("Cd"));
+    EXPECT_TRUE(exported("alpha"));
+    EXPECT_EQ(afterFire.size() + 2, effect->getExportEntries().size());
+
+    color->undo();
+    EXPECT_TRUE(effect->getExportEntries() == afterFire);
+}
+
 TEST_F(PyroQuickSetupsTest, FireSetupRasterizesTheFlameAndTemperatureItSources)
 {
     const NodePtr solver = makeSolver();

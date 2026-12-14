@@ -396,6 +396,7 @@ applyViscosity(SparseTileField& field,
         buildViscosity(field.velocityTopology(), bits, a, coupling, domain, multigrid);
         PyroSolveSettings solve = viscositySolve(settings);
         solve.tolerance *= static_cast<double>(peak);
+        solve.aborted = domain.aborted;
         stats[static_cast<std::size_t>(a)] = multigrid.solve(b, x, solve);
         finishViscosity(bits, a, x, field.velocityData(a));
     }
@@ -610,6 +611,7 @@ waitFor(gpu::GpuRuntime& runtime,
 
 gpu::GpuStatus
 recordAndWait(gpu::GpuRuntime& runtime,
+              const std::function<bool()>& stop,
               const std::function<gpu::GpuStatus(gpu::GpuRecordContext&)>& record)
 {
     std::unique_ptr<gpu::GpuRecordContext> ctx;
@@ -618,7 +620,7 @@ recordAndWait(gpu::GpuRuntime& runtime,
         s = record(*ctx);
     }
     if (s) {
-        s = ctx->submitAndWait();
+        s = ctx->submitAndWait(30'000'000'000ull, stop);
     }
 
     return s;
@@ -794,11 +796,11 @@ PyroProjectStepperGpu::step(gpu::GpuRuntime& runtime,
             return {};
         }
 
-        return recordAndWait(runtime, [&](gpu::GpuRecordContext& ctx) { return ProjectRecorder(ctx, device, masks).hourglass(settings.hourglass, hv); });
+        return recordAndWait(runtime, pressure.aborted, [&](gpu::GpuRecordContext& ctx) { return ProjectRecorder(ctx, device, masks).hourglass(settings.hourglass, hv); });
     };
 
     if (s) {
-        s = recordAndWait(runtime, [&](gpu::GpuRecordContext& ctx) {
+        s = recordAndWait(runtime, pressure.aborted, [&](gpu::GpuRecordContext& ctx) {
             gpu::GpuStatus r = pyroAdvectVelocityGpu(ctx, field, device, reflect ? 0.5 * dt : dt, advect);
             if (r && reflect && !viscous) {
                 r = keepUnprojected(ctx);
@@ -815,7 +817,8 @@ PyroProjectStepperGpu::step(gpu::GpuRuntime& runtime,
         if (coupling > 0.) {
             s = prepareViscosity(runtime, field, coupling, pressure);
         }
-        const PyroSolveSettings solve = viscositySolve(settings.viscosity);
+        PyroSolveSettings solve = viscositySolve(settings.viscosity);
+        solve.aborted = pressure.aborted;
         for (int a = 0; s && coupling > 0. && a < 3; ++a) {
             PyroPressureSolverGpu& solver = _viscosity[static_cast<std::size_t>(a)];
             if (solver.prepared()) {
@@ -825,7 +828,7 @@ PyroProjectStepperGpu::step(gpu::GpuRuntime& runtime,
         }
         stats.converged = stats.converged && allConverged(stats.viscosity);
         if (s && reflect) {
-            s = recordAndWait(runtime, keepUnprojected);
+            s = recordAndWait(runtime, pressure.aborted, keepUnprojected);
         }
     }
     if (s) {
@@ -835,7 +838,7 @@ PyroProjectStepperGpu::step(gpu::GpuRuntime& runtime,
         return filter();
     }
     if (s) {
-        s = recordAndWait(runtime, [&](gpu::GpuRecordContext& ctx) {
+        s = recordAndWait(runtime, pressure.aborted, [&](gpu::GpuRecordContext& ctx) {
             ProjectRecorder rec(ctx, device, masks);
             const float alpha = static_cast<float>(settings.reflectionAmount);
             gpu::GpuStatus r = rec.reflect(kReflectRemoved, removed.buffer(), alpha);

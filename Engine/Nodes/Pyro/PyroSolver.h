@@ -63,6 +63,7 @@
 #define PLUGINID_NATRON_PYROSOLVER "PyroSolver"
 
 #define kPyroSolverParamResetSimulation "resetSimulation"
+#define kPyroSolverParamSimulationEpoch "simulationEpoch"
 #define kPyroSolverParamEnableLook "enableLook"
 #define kPyroSolverParamStartFrame "startFrame"
 #define kPyroSolverParamQuickSetups "quickSetups"
@@ -457,6 +458,12 @@ public:
     /** @brief Replaces the Source Volumes list with @p entries, keeping the other settings of the blocks that stay. */
     void setSourceEntries(const std::vector<PyroQuickSource>& entries);
 
+    /** @brief The Export Fields list, one entry per block. */
+    std::vector<PyroQuickExport> getExportEntries() const WARN_UNUSED_RETURN;
+
+    /** @brief Replaces the Export Fields list with @p entries. */
+    void setExportEntries(const std::vector<PyroQuickExport>& entries);
+
     /**
      * @brief Drops the solved frames kept, in RAM and on disk, and the solved state held in memory,
      * without starting the simulation over: the next render goes on from a checkpoint, or else
@@ -712,6 +719,7 @@ private:
     void keepResident(std::unique_ptr<Resident> resident);
 
     KnobButtonWPtr _resetSimulation;
+    KnobIntWPtr _simulationEpoch;
     KnobIntWPtr _startFrame;
     KnobChoiceWPtr _quickSetups;
 
@@ -899,7 +907,7 @@ private:
     std::string _posted;
     MessageTypeEnum _postedType = eMessageTypeInfo;
 
-    // Bumped by Reset Simulation, which changes no hashed knob.
+    // Bumped by Reset Simulation; a walk started before it commits nothing.
     std::atomic<std::uint64_t> _resetGeneration { 0 };
     std::atomic<std::uint64_t> _solvedFrames { 0 };
     std::atomic<std::uint64_t> _gpuSolvedFrames { 0 };

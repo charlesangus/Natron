@@ -166,11 +166,11 @@ buildInfos()
         { ePyroQuickSetupInitializeSmoke, "initializeSmoke", QT_TRANSLATE_NOOP("PyroSolver", "Initialize Smoke"),
           QT_TRANSLATE_NOOP("PyroSolver", "Sources density, and turns the flame field off.") },
         { ePyroQuickSetupInitializeFire, "initializeFire", QT_TRANSLATE_NOOP("PyroSolver", "Initialize Fire"),
-          QT_TRANSLATE_NOOP("PyroSolver", "Sources flame and temperature, with the flame field on.") },
+          QT_TRANSLATE_NOOP("PyroSolver", "Sources flame and temperature, with the flame field on and exported.") },
         { ePyroQuickSetupInitializeExplosion, "initializeExplosion", QT_TRANSLATE_NOOP("PyroSolver", "Initialize Explosion"),
-          QT_TRANSLATE_NOOP("PyroSolver", "Sources flame and temperature, and has the burning flame add expansion and emit temperature and density.") },
+          QT_TRANSLATE_NOOP("PyroSolver", "Sources flame and temperature, exports flame, and has the burning flame add expansion and emit temperature and density.") },
         { ePyroQuickSetupAddColorSource, "addColorSource", QT_TRANSLATE_NOOP("PyroSolver", "Add Color Source"),
-          QT_TRANSLATE_NOOP("PyroSolver", "Adds sources for colour and its alpha, and turns the Cd and alpha fields on.") },
+          QT_TRANSLATE_NOOP("PyroSolver", "Adds sources for colour and its alpha, and turns the Cd and alpha fields on and exports them.") },
         { ePyroQuickSetupReferenceBound, "referenceBound", QT_TRANSLATE_NOOP("PyroSolver", "Reference Bound"),
           QT_TRANSLATE_NOOP("PyroSolver", "Adds a volume from geometry that keeps the tiles it covers simulated.") },
         { ePyroQuickSetupSetupSdfCollision, "setupSdfCollision", QT_TRANSLATE_NOOP("PyroSolver", "Setup SDF Collision"),
@@ -416,6 +416,49 @@ struct PyroQuickSetupCommand::Implementation {
         editSources(list);
     }
 
+    // Turns on, or appends, the Export Fields entries of @p fields, so the nodes downstream of
+    // the solver receive the fields the setup makes it create.
+    void exportFields(const std::vector<std::string>& fields)
+    {
+        const std::shared_ptr<PyroSolver> effect = solverOf(solver);
+        if (!effect) {
+            return;
+        }
+        const std::vector<PyroQuickExport> before = effect->getExportEntries();
+        std::vector<PyroQuickExport> entries = before;
+        for (const std::string& field : fields) {
+            const auto found = std::find_if(entries.begin(), entries.end(), [&field](const PyroQuickExport& entry) {
+                return entry.field == field;
+            });
+            if (found != entries.end()) {
+                found->enabled = true;
+                continue;
+            }
+            PyroQuickExport added;
+            added.field = field;
+            added.visualization = (int)ePyroExportVisualizationInvisible;
+            entries.push_back(added);
+        }
+        if (entries == before) {
+            return;
+        }
+        const NodeWPtr weak = solver;
+        const auto setter = [weak](const std::vector<PyroQuickExport>& list) {
+            if (const std::shared_ptr<PyroSolver> s = solverOf(weak.lock())) {
+                s->setExportEntries(list);
+            }
+        };
+        KnobEdit e;
+        e.apply = [setter, entries]() {
+            setter(entries);
+        };
+        e.revert = [setter, before]() {
+            setter(before);
+        };
+        edits.push_back(e);
+        e.apply();
+    }
+
     double solverDouble(const char* name,
                         double fallback) const
     {
@@ -556,8 +599,12 @@ struct PyroQuickSetupCommand::Implementation {
         if (!look) {
             return NodePtr();
         }
-        initChoice(look, kPyroBakeParamInitialize, solverBool(kPyroSolverParamCreateFlameField) ? "fire" : "smoke");
+        const bool fire = solverBool(kPyroSolverParamCreateFlameField);
+        initChoice(look, kPyroBakeParamInitialize, fire ? "fire" : "smoke");
         link(look, 0, solver);
+        if (fire) {
+            exportFields({ kPyroFlameField });
+        }
 
         return look;
     }
@@ -743,6 +790,7 @@ struct PyroQuickSetupCommand::Implementation {
             }
             editSources(fire);
             edit<KnobBool>(solver, kPyroSolverParamCreateFlameField, true);
+            exportFields({ kPyroFlameField });
             if (setup == ePyroQuickSetupInitializeExplosion) {
                 edit<KnobBool>(solver, kPyroSolverParamAddExpansion, true);
                 edit<KnobBool>(solver, kPyroSolverParamEmitTemperatureFromFlame, true);
@@ -757,6 +805,7 @@ struct PyroQuickSetupCommand::Implementation {
             }
             appendSources(color);
             edit<KnobBool>(solver, kPyroSolverParamCreateCdAndAlphaFields, true);
+            exportFields({ kPyroColorField, kPyroAlphaField });
 
             return true;
         }

@@ -232,6 +232,32 @@ TEST(PyroPressure, PoissonProblemConvergesToTolerance)
     EXPECT_LT(maxFluidAbs(mg.level(0), error), 2e-3);
 }
 
+TEST(PyroPressure, AnAbortedSolveStopsWithinItsIterations)
+{
+    PoissonProblem problem;
+    PyroMultigrid mg;
+    mg.build(problem.topology, problem.types, problem.weights, PyroMultigridSettings());
+    std::vector<float> b = problem.b;
+    std::vector<float> x;
+    PyroSolveSettings settings;
+    settings.tolerance = 0.;
+    settings.maxIterations = 50;
+    int polls = 0;
+    settings.aborted = [&polls]() {
+        ++polls;
+
+        return polls > 3;
+    };
+    const PyroSolveStats stats = mg.solve(b, x, settings);
+    EXPECT_FALSE(stats.converged);
+    EXPECT_GT(polls, 3);
+    EXPECT_EQ(2, stats.iterations) << "the solve went on after the abort";
+    ASSERT_EQ(x.size(), problem.exact.size());
+    for (const float v : x) {
+        EXPECT_TRUE(std::isfinite(v));
+    }
+}
+
 TEST(PyroPressure, SingleVCycleRunsOneCycle)
 {
     PoissonProblem problem;

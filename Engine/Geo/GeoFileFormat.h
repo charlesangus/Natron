@@ -76,7 +76,7 @@ public:
     using std::runtime_error::runtime_error;
 };
 
-/** @brief Raised by geoFileWrite() when GeoFileWriteOptions::aborted stopped it. */
+/** @brief Raised by geoFileWrite() or geoFileRead() when the options' aborted stopped it. */
 class GeoFileAborted : public GeoFileError {
 public:
     using GeoFileError::GeoFileError;
@@ -103,6 +103,11 @@ struct GeoFileReadOptions {
      * Page checksums do not cover names, defaults, counts or the header; this does.
      **/
     bool verifyContentHash = true;
+    /**
+     * @brief Polled on the calling thread before each column, grid and attribute is decoded; once
+     * it returns true the read stops and GeoFileAborted is raised.
+     **/
+    std::function<bool()> aborted;
 };
 
 struct GeoFileInfo {

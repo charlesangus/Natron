@@ -743,6 +743,37 @@ TEST_F(PyroSolverTest, ExportingOnlyDensityOutputsOnePrimitive)
     EXPECT_EQ(std::string(kPyroDensityField), names.front());
 }
 
+TEST_F(PyroSolverTest, ExportFieldsEditsKeepTheSolvedFrames)
+{
+    NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);
+    ASSERT_TRUE(node != NULL);
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+    ASSERT_TRUE(pyro != NULL);
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 3., &detail, &error)) << error;
+    ASSERT_EQ(3u, pyro->getSolvedFrameCount());
+
+    setInt(node, kPyroSolverParamFieldsToExport, 4);
+    setString(node, NativeKnobRepeat::knobName(kPyroSolverExportField, 4).c_str(), kPyroTemperatureField);
+    for (int block = 2; block <= 3; ++block) {
+        setBool(node, NativeKnobRepeat::knobName(kPyroSolverExportEnabled, block).c_str(), false);
+    }
+    setChoice(node, NativeKnobRepeat::knobName(kPyroSolverExportVisualization, 1).c_str(), (int)ePyroExportVisualizationInvisible);
+
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 3., &detail, &error)) << error;
+    EXPECT_EQ(3u, pyro->getSolvedFrameCount()) << "an Export Fields edit solved the simulation again";
+    ASSERT_TRUE(detail != NULL);
+    std::vector<std::string> names;
+    detail->primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        if (detail->primitiveType(prim) == eGeoPrimitiveVDB) {
+            names.push_back(std::string(geoVDBName(*detail, prim)));
+        }
+    });
+    const std::vector<std::string> expected = { kPyroDensityField, kPyroTemperatureField };
+    EXPECT_EQ(expected, names);
+}
+
 namespace {
 
 // The background of the velocity grid in `detail`, false without one.

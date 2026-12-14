@@ -31,6 +31,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 #include "Global/GlobalDefines.h"
@@ -139,6 +140,11 @@ struct PyroSolveSettings {
     /** @brief Convergence when max |b - A x| over the fluid cells is at most this. */
     double tolerance = 1e-6;
     int maxIterations = 100;
+    /**
+     * @brief Polled on the calling thread before each iteration; once it returns true the solve
+     * stops and returns the x it has, unconverged.
+     **/
+    std::function<bool()> aborted;
 };
 
 struct PyroSolveStats {
@@ -305,6 +311,8 @@ struct PyroPressureSettings {
     int maxLevels = 16;
     int smoothingSweeps = 2;
     int coarsestSweeps = 32;
+    /** @brief Handed to the projection's and the viscosity's solves as PyroSolveSettings::aborted. */
+    std::function<bool()> aborted;
 };
 
 struct PyroPressureStats {

@@ -88,6 +88,8 @@ struct PyroCheckpointSearch {
     std::vector<int> mismatched;
     // One message per checkpoint that could not be read, newest first.
     std::vector<std::string> unreadable;
+    // The search was stopped by its abort callback; nothing was found.
+    bool aborted = false;
 };
 
 /**
@@ -139,10 +141,14 @@ PyroCheckpointWriteResult pyroWriteCheckpoint(const PyroCheckpointSettings& sett
                                               std::string* error,
                                               const std::function<bool()>& aborted = std::function<bool()>()) WARN_UNUSED_RETURN;
 
-/** @brief Reads the checkpoint at @p path. False with @p error set when it is not a readable checkpoint. */
+/**
+ * @brief Reads the checkpoint at @p path. False with @p error set when it is not a readable
+ * checkpoint, or when @p aborted returned true while it was read.
+ **/
 bool pyroReadCheckpoint(const std::string& path,
                         PyroCheckpoint* checkpoint,
-                        std::string* error) WARN_UNUSED_RETURN;
+                        std::string* error,
+                        const std::function<bool()>& aborted = std::function<bool()>()) WARN_UNUSED_RETURN;
 
 /**
  * @brief Deletes the checkpoints of frames up to @p newest beyond the Trail Length newest of
@@ -153,12 +159,14 @@ int pyroPruneCheckpoints(const PyroCheckpointSettings& settings,
 
 /**
  * @brief The newest checkpoint of a frame in [@p first, @p last] saved by the simulation of
- * @p solveHash, reporting the newer ones skipped on the way.
+ * @p solveHash, reporting the newer ones skipped on the way. Polls @p aborted before and while
+ * reading each candidate, and stops with PyroCheckpointSearch::aborted set once it returns true.
  **/
 PyroCheckpointSearch pyroFindCheckpoint(const PyroCheckpointSettings& settings,
                                         int first,
                                         int last,
-                                        U64 solveHash) WARN_UNUSED_RETURN;
+                                        U64 solveHash,
+                                        const std::function<bool()>& aborted = std::function<bool()>()) WARN_UNUSED_RETURN;
 
 NATRON_NAMESPACE_EXIT
 

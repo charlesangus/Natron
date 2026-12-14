@@ -1158,9 +1158,15 @@ PyroMultigrid::solve(std::vector<float>& b,
         removeFloatingMeans(z.data(), nullptr);
     };
 
+    const auto stopped = [&settings]() {
+        return settings.aborted && settings.aborted();
+    };
     // Each pass restarts CG from the true residual, so float drift in the recurrence cannot report
     // convergence the returned x does not have.
     while (true) {
+        if (stopped()) {
+            break;
+        }
         stats.residual = trueResidual();
         if (stats.residual <= tolerance) {
             stats.converged = true;
@@ -1188,6 +1194,9 @@ PyroMultigrid::solve(std::vector<float>& b,
         double rz = dot(level, r.data(), z.data());
         const int before = stats.iterations;
         while (stats.iterations < maxIterations) {
+            if (stopped()) {
+                break;
+            }
             applyOperator(0, p.data(), ap.data());
             const double pap = dot(level, p.data(), ap.data());
             if (!(pap > 0.) || !(rz > 0.)) {
@@ -1581,6 +1590,7 @@ PyroPressureSolver::project(SparseTileField& field,
     solve.method = settings.method;
     solve.tolerance = std::max(0., settings.tolerance) * hv2;
     solve.maxIterations = settings.maxIterations;
+    solve.aborted = settings.aborted;
     std::vector<float> phi;
     const PyroSolveStats solved = _multigrid.solve(rhs, phi, solve);
 

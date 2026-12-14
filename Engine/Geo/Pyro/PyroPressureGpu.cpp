@@ -760,6 +760,15 @@ PyroPressureSolverGpu::run(gpu::GpuRuntime& runtime,
     const gpu::GpuBuffer& b = _levels[0].b.buffer();
 
     const auto submit = [&](const std::function<gpu::GpuStatus(Recorder&)>& record) -> gpu::GpuStatus {
+        // A short wait may never reach submitAndWait()'s own polling, so each batch asks first.
+        if (settings.aborted && settings.aborted()) {
+            gpu::GpuStatus stopped;
+            stopped.result = VK_INCOMPLETE;
+            stopped.aborted = true;
+            stopped.message = "pyro pressure: the solve was aborted";
+
+            return stopped;
+        }
         std::unique_ptr<gpu::GpuRecordContext> ctx;
         gpu::GpuStatus s = runtime.newRecordContext(ctx);
         if (!s) {
@@ -768,7 +777,7 @@ PyroPressureSolverGpu::run(gpu::GpuRuntime& runtime,
         Recorder recorder(*this, *ctx);
         s = record(recorder);
         if (s) {
-            s = ctx->submitAndWait();
+            s = ctx->submitAndWait(30'000'000'000ull, settings.aborted);
         }
         if (s) {
             s = readControl(runtime);
@@ -1141,6 +1150,7 @@ PyroPressureSolverGpu::project(gpu::GpuRuntime& runtime,
     solve.method = settings.method;
     solve.tolerance = std::max(0., settings.tolerance) * hv2;
     solve.maxIterations = settings.maxIterations;
+    solve.aborted = settings.aborted;
     PyroSolveStats solved;
     s = run(runtime, solve, false, solved, prelude, epilogue);
     if (!s) {

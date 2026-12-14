@@ -89,6 +89,18 @@ struct PyroQuickSource {
     }
 };
 
+/** @brief One entry of a PyroSolver's Export Fields list. */
+struct PyroQuickExport {
+    bool enabled = true;
+    std::string field;
+    int visualization = 0; // PyroExportVisualizationEnum
+
+    bool operator==(const PyroQuickExport& other) const
+    {
+        return enabled == other.enabled && field == other.field && visualization == other.visualization;
+    }
+};
+
 /**
  * @brief Builds the nodes of one Quick Setup around a PyroSolver and sets the solver's knobs the
  * setup needs, as one undoable step.

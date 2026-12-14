@@ -139,12 +139,12 @@ struct PyroStepHooks {
     // the one it was uploaded from.
     std::function<gpu::GpuStatus(gpu::GpuRecordContext&, const SparseTileField&, SparseTileFieldGpu&, const PyroSubstep&)> forcesGpu;
 #endif
-    // Polled between substeps; true stops the frame.
+    // Polled between substeps and between the phases and solver iterations inside one; true stops the frame.
     std::function<bool()> aborted;
 };
 
 struct PyroStepStats {
-    // The substeps run; on eAborted, those run before the abort, so 0 leaves the field as it was.
+    // The substeps run; on eAborted, those started before the abort, so 0 leaves the field as it was.
     int substeps = 0;
     bool converged = true;
     // A projection removed the mean of the goal divergence over a region with no open side.

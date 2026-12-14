@@ -34,6 +34,8 @@
 #include <string>
 #include <vector>
 
+#include <QCoreApplication>
+#include <QMetaObject>
 #include <QString>
 #include <QStringList>
 
@@ -211,6 +213,95 @@ GeoKernelGraph::initializeKnobs()
     group->setAnimationEnabled(false);
     page->addKnob(group);
     _group = group;
+
+    KnobButtonPtr viewCode = AppManager::createKnob<KnobButton>(this, tr("View Code"));
+    viewCode->setName(kGeoKernelGraphParamViewCode);
+    viewCode->setHintToolTip(tr("Shows the code the network generates, with the lines of the selected node and the line "
+                                "that failed to compile highlighted.")
+                                 .toStdString());
+    viewCode->setEvaluateOnChange(false);
+    page->addKnob(viewCode);
+
+    KnobStringPtr generatedCode = AppManager::createKnob<KnobString>(this, tr("Generated Code"));
+    generatedCode->setName(kGeoKernelGraphParamGeneratedCode);
+    generatedCode->setHintToolTip(tr("The code the network generates, for scripts to read.").toStdString());
+    generatedCode->setAsMultiLine();
+    generatedCode->setAnimationEnabled(false);
+    generatedCode->setEvaluateOnChange(false);
+    generatedCode->setHashExempt(true);
+    generatedCode->setIsPersistent(false);
+    generatedCode->setAllDimensionsEnabled(false);
+    generatedCode->setSecret(true);
+    page->addKnob(generatedCode);
+    _generatedCode = generatedCode;
+
+    KnobIntPtr codeErrorLine = AppManager::createKnob<KnobInt>(this, tr("Code Error Line"));
+    codeErrorLine->setName(kGeoKernelGraphParamCodeErrorLine);
+    codeErrorLine->setHintToolTip(tr("The line of the generated code that failed to compile, or 0.").toStdString());
+    codeErrorLine->setDefaultValue(0);
+    codeErrorLine->setAnimationEnabled(false);
+    codeErrorLine->setEvaluateOnChange(false);
+    codeErrorLine->setHashExempt(true);
+    codeErrorLine->setIsPersistent(false);
+    codeErrorLine->setAllDimensionsEnabled(false);
+    codeErrorLine->setSecret(true);
+    page->addKnob(codeErrorLine);
+    _codeErrorLine = codeErrorLine;
+
+    scheduleCodeRefresh();
+}
+
+void
+GeoKernelGraph::scheduleCodeRefresh()
+{
+    const NodePtr node = getNode();
+    if (!node || !qApp || _codeRefreshPending.exchange(true)) {
+        return;
+    }
+    const NodeWPtr weakNode = node;
+    QMetaObject::invokeMethod(qApp, [weakNode]() {
+        const NodePtr locked = weakNode.lock();
+        const std::shared_ptr<GeoKernelGraph> graph = locked ? std::dynamic_pointer_cast<GeoKernelGraph>(locked->getEffectInstance()) : std::shared_ptr<GeoKernelGraph>();
+        if (graph) {
+            graph->_codeRefreshPending.store(false);
+            graph->refreshCodeKnobs();
+        } }, Qt::QueuedConnection);
+}
+
+GeoKernelGraph::CodeSnapshot
+GeoKernelGraph::getCodeSnapshot() const
+{
+    {
+        std::lock_guard<std::mutex> lock(_codeLock);
+        if (_cookedCode.valid && (_cookedCode.edits == _codeEdits.load())) {
+            return _cookedCode.code;
+        }
+    }
+    KernelGenOptions options;
+    options.time = getCurrentTime();
+    const KernelGenResult generated = generateKernelCode(*this, GeoKernelContext::instance(), options);
+    CodeSnapshot snapshot;
+    snapshot.source = generated.source;
+    for (const std::pair<const NodePtr, std::vector<int>>& entry : generated.nodeLines) {
+        snapshot.nodeLines.emplace(entry.first, entry.second);
+    }
+
+    return snapshot;
+}
+
+void
+GeoKernelGraph::refreshCodeKnobs()
+{
+    const CodeSnapshot snapshot = getCodeSnapshot();
+    const KnobStringPtr code = _generatedCode.lock();
+    const KnobIntPtr errorLine = _codeErrorLine.lock();
+
+    if (code && (code->getValue() != snapshot.source)) {
+        (void)code->setValue(snapshot.source, ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited, nullptr);
+    }
+    if (errorLine && (errorLine->getValue() != snapshot.errorLine)) {
+        (void)errorLine->setValue(snapshot.errorLine, ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited, nullptr);
+    }
 }
 
 void
@@ -337,6 +428,8 @@ GeoKernelGraph::abortCooksStaleAfterEdit()
 {
     NetworkBuilder::abortCooksStaleAfterEdit();
     _cook.noteEdit();
+    _codeEdits.fetch_add(1);
+    scheduleCodeRefresh();
 }
 
 void
@@ -346,6 +439,8 @@ GeoKernelGraph::onNodeHashChanged(U64 hash)
     // An inner node's edit reaches the graph only through its hash: a cook still running has
     // the network it was generated from.
     _cook.noteEdit();
+    _codeEdits.fetch_add(1);
+    scheduleCodeRefresh();
 }
 
 RenderContextReadSet
@@ -431,6 +526,7 @@ GeoKernelGraph::renderGeometry(const GeoRenderActionArgs& args,
     const GeoDetail empty;
     const GeoDetail& primary = source ? *source : empty;
     const GeoAttribClassEnum cls = runOver();
+    const std::uint64_t editsAtStart = _codeEdits.load();
 
     KernelGenOptions options;
     options.time = args.time;
@@ -439,6 +535,21 @@ GeoKernelGraph::renderGeometry(const GeoRenderActionArgs& args,
         return geoKernelFindsAttribute(primary, cls, name);
     };
     const KernelGenResult generated = generateKernelCode(*this, GeoKernelContext::instance(), options);
+    const auto recordCooked = [this, &generated, editsAtStart](int errorLine) {
+        CookedCode cooked;
+        cooked.code.source = generated.source;
+        for (const std::pair<const NodePtr, std::vector<int>>& entry : generated.nodeLines) {
+            cooked.code.nodeLines.emplace(entry.first, entry.second);
+        }
+        cooked.code.errorLine = errorLine;
+        cooked.edits = editsAtStart;
+        cooked.valid = true;
+        {
+            std::lock_guard<std::mutex> lock(_codeLock);
+            _cookedCode = std::move(cooked);
+        }
+        scheduleCodeRefresh();
+    };
 
     std::map<NodePtr, InnerMessage> messages;
     const auto note = [&messages](const NodePtr& node,
@@ -463,6 +574,7 @@ GeoKernelGraph::renderGeometry(const GeoRenderActionArgs& args,
         note(warning.node, eMessageTypeWarning, warning.message);
     }
     if (generated.hasErrors()) {
+        recordCooked(0);
         postInnerMessages(messages);
         *errorMessage = "The network has errors:" + summary;
         setPersistentMessage(eMessageTypeError, *errorMessage);
@@ -470,6 +582,7 @@ GeoKernelGraph::renderGeometry(const GeoRenderActionArgs& args,
         return eStatusFailed;
     }
     if (isBlank(generated.source)) {
+        recordCooked(0);
         postInnerMessages(messages);
         clearPersistentMessage(false);
         *outputDetail = source ? source : std::make_shared<const GeoDetail>();
@@ -482,6 +595,7 @@ GeoKernelGraph::renderGeometry(const GeoRenderActionArgs& args,
         parameters[parameter.first] = parameter.second;
     }
     const std::shared_ptr<const GeoKernelCook::Compiled> compiled = _cook.compile(this, generated.source, cls, parameters);
+    recordCooked(compiled->program ? 0 : compiled->error.line);
     if (!compiled->program) {
         const NodePtr node = generated.nodeAtLine(compiled->error.line);
         // An error in lines the user wrote is told by their own numbering, not the generated source's.

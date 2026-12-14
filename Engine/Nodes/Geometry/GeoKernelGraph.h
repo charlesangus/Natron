@@ -28,6 +28,8 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -44,6 +46,9 @@
 
 #define kGeoKernelGraphParamRunOver "runOver"
 #define kGeoKernelGraphParamGroup "group"
+#define kGeoKernelGraphParamViewCode "viewCode"
+#define kGeoKernelGraphParamGeneratedCode "generatedCode"
+#define kGeoKernelGraphParamCodeErrorLine "codeErrorLine"
 
 NATRON_NAMESPACE_ENTER
 
@@ -142,6 +147,21 @@ public:
     virtual void abortCooksStaleAfterEdit() OVERRIDE FINAL;
     virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
 
+    /** @brief The generated source and where it came from, for showing it. */
+    struct CodeSnapshot {
+        std::string source;
+        // The lines, from 1, of each emitted node.
+        std::map<NodePtr, std::vector<int>> nodeLines;
+        // The line of source the last cook failed to compile, from 1; zero when it did not fail on this source.
+        int errorLine = 0;
+    };
+
+    /**
+     * @brief The source of the network as the last cook generated it while no edit has come since,
+     * otherwise generated now at the current time. Main thread.
+     **/
+    CodeSnapshot getCodeSnapshot() const WARN_UNUSED_RETURN;
+
 private:
     // A persistent message a cook posted on an inner node.
     struct InnerMessage {
@@ -172,8 +192,29 @@ private:
      **/
     void postInnerMessages(const std::map<NodePtr, InnerMessage>& messages);
 
+    // Brings generatedCode and codeErrorLine up to date; always runs on the main thread.
+    void refreshCodeKnobs();
+
+    // Asks the main thread to refreshCodeKnobs(): render threads and hash recomputes must not set knobs.
+    void scheduleCodeRefresh();
+
+    // What the last cook generated and how it fared, under _codeLock.
+    struct CookedCode {
+        CodeSnapshot code;
+        // _codeEdits when the cook started; stale once an edit moved it on.
+        std::uint64_t edits = 0;
+        bool valid = false;
+    };
+
     KnobChoiceWPtr _runOver;
     KnobStringWPtr _group;
+    KnobStringWPtr _generatedCode;
+    KnobIntWPtr _codeErrorLine;
+
+    mutable std::mutex _codeLock;
+    CookedCode _cookedCode;
+    std::atomic<std::uint64_t> _codeEdits { 0 };
+    std::atomic<bool> _codeRefreshPending { false };
 
     GeoKernelCook _cook;
     // Metadata compiles sources generated without the input geometry, which would evict the

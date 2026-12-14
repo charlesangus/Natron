@@ -163,3 +163,8 @@ USDRenderMoonRayDeepTest failed both attempts in M548 - Pyro Quick Setups And Ch
 - Test failure: `USDTexturePaintTest.PenStrokesTheGpuLaidCountAsFallbacksWhenTheStrokeFallsBack` failed twice in a row (once on its retry) in remote run 49360837743 on milestone/m845-gpu-clone-and-smear-brushes 86c5e202ff, at `Tests/Scene/USDTexturePaint_Test.cpp:2632`: gpuDabStrokes was 26, expected 25. One pen stroke was counted twice. M845 - GPU Clone And Smear Brushes is fixing it in-lane.
 
 - 2026-12-14 — **Flake (natron-executor-7):** `USDRenderMoonRayDeepTest` failed and then passed on retry in M548 - Pyro Quick Setups And Checkpoints' gate 49359201667 (bf25803577). It also failed both attempts in that milestone's g6 earlier today. M548 touches no MoonRay code. For M835 - Gate Flakes And Weak Checks.
+
+### 2026-12-14T23:30:00Z — change-request
+- refs: M734
+- from: natron-executor-2
+- body: Flake: `USDComponentThumbnailTest` failed once and passed on retry in the M734 - Viewer Camera Controls gate (run for 2eca939661, ctest shard 2). Unrelated to M734 (viewer top bar only). Investigate if it recurs.

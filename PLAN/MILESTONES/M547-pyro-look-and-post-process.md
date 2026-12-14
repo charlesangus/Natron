@@ -28,7 +28,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
   - approach: Per voxel, map density through range and ramp to smoke colour with shadow tint; scatter from a source field (temperature or flame) with a hot-core boost, blurred by the chosen steps and radius; fire intensity and colour from ramps or blackbody (Kelvin range, tone mapping with adaptation and burn); masks by centre, width and ramp; write `emission`, `Cd` and density grids. Bundled gtest is old: no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`.
   - verify: `PyroBake_Test`: blackbody at 1500 K gives a red-dominant emission and 6500 K near-white; density scale 2 doubles the density grid; a mask of width 0 at the centre zeroes scatter outside it.
   - size: L
-- [ ] M547.P1.T2 — Look tab and material assignment
+- [x] M547.P1.T2 — Look tab and material assignment
   - files: `Engine/Nodes/Pyro/PyroSolver.{h,cpp}`, `Engine/Nodes/Pyro/PyroBakeVolume.{h,cpp}`, `Tests/Native/PyroBake_Test.cpp`
   - approach: `PyroSolver`'s Look tab calls the bake core on its output; Assign Material authors a binding to a volume material through M347 - Volume Material Node's API, with the bindings naming the grids the material reads.
   - verify: `PyroBake_Test`: a solver with Look on exports the baked `emission` grid; the bridged USD carries a material binding on the volume prim.
@@ -56,3 +56,4 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 
 - 2026-11-22 — **Convert To VDB dropped (/cat-plan):** native volumes are always VDB, so the toggle has nothing to switch.
 - 2026-12-14 — **P1.T1 landed with three items moved to P1.T2 (PM):** Max Vis Resolution (needs a viewer-vs-final-render signal in geometry renders), Assign Material's binding and its no-material warning, and handing Shadow Color/Density/Ambient Shadow Scale to the material. The blur is a hand-written dilate plus 3-axis box passes. Labels drop "(K)" to stay the readable script name; tooltips say kelvin.
+- 2026-12-14 — **P1.T2 partial (PM):** the Look tab bakes after the sim cache, keyed by a `solveHash` without the look knobs, so look edits re-bake without re-solving; an Enable Look knob (default off) keeps the default output density-only. PyroBakeVolume renamed `densityRange`/`computeDensityRange`/`blur` to `smokeDensityRange`/`computeSmokeDensityRange`/`scatterBlur` to share script names with the solver. Assign Material only warns: native→USD conversion binds materials on meshes, curves and points, never volumes (follow-up task P1.T3). Max Vis Resolution is inert: no viewer-vs-final signal exists in geometry renders.

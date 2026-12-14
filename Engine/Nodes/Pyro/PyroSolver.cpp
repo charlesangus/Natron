@@ -352,9 +352,15 @@ PyroSolver::initializeKnobs()
     _startFrame = startFrame;
 
     std::vector<ChoiceOption> setups;
-    setups.push_back(ChoiceOption("none", tr("None").toStdString(), tr("Leaves every parameter as it is.").toStdString()));
+    const std::vector<PyroQuickSetupInfo>& setupInfos = pyroQuickSetupInfos();
+    for (std::size_t i = 0; i < setupInfos.size(); ++i) {
+        setups.push_back(ChoiceOption(setupInfos[i].id, tr(setupInfos[i].label).toStdString(), tr(setupInfos[i].description).toStdString()));
+    }
     KnobChoicePtr quickSetups = geoAddChoiceKnob(this, setup, tr("Quick Setups").toStdString(), kPyroSolverParamQuickSetups,
-                                                 tr("Sets the parameters for a common kind of simulation.").toStdString(), setups, 0);
+                                                 tr("Builds the nodes and sets the parameters for a common kind of simulation, as one "
+                                                    "undoable step. The menu returns to None.")
+                                                     .toStdString(),
+                                                 setups, 0);
     quickSetups->setHashExempt(true);
     quickSetups->setIsPersistent(false);
     _quickSetups = quickSetups;
@@ -2282,6 +2288,12 @@ PyroSolver::knobChanged(KnobI* k,
 
         return true;
     }
+    const KnobChoicePtr quickSetups = _quickSetups.lock();
+    if (quickSetups && (k == quickSetups.get())) {
+        runQuickSetup(quickSetups, reason);
+
+        return true;
+    }
     if (_sources.onKnobChanged(k)) {
         refreshEnabledKnobs();
 
@@ -3024,6 +3036,81 @@ PyroSolver::outputFrame(const GeoDetailConstPtr& solved,
     }
 
     return eStatusOK;
+}
+
+void
+PyroSolver::runQuickSetup(const KnobChoicePtr& menu,
+                          ValueChangedReasonEnum reason)
+{
+    const int index = menu->getValue();
+    const NodePtr node = getNode();
+
+    if ((index <= 0) || !node || node->isRestoringKnobs() || (reason == eValueChangedReasonTimeChanged) || (reason == eValueChangedReasonSlaveRefresh)) {
+        return;
+    }
+    ignore_result(menu->setValue(0));
+    std::string error;
+    const std::shared_ptr<PyroQuickSetupCommand> command = PyroQuickSetupCommand::create((PyroQuickSetupEnum)index, node, node->getGroup(), &error);
+    if (!command) {
+        setPersistentMessage(eMessageTypeError, error);
+
+        return;
+    }
+    node->pushUndoCommand(command);
+}
+
+std::vector<PyroQuickSource>
+PyroSolver::getSourceEntries() const
+{
+    std::vector<PyroQuickSource> entries;
+    const int count = _sources.getBlockCount();
+
+    for (int block = 1; block <= count; ++block) {
+        PyroQuickSource entry;
+        if (const KnobStringPtr k = _sources.getKnob<KnobString>(block, kPyroSolverSourceVolume)) {
+            entry.volume = k->getValue();
+        }
+        if (const KnobStringPtr k = _sources.getKnob<KnobString>(block, kPyroSolverSourceTargetField)) {
+            entry.target = k->getValue();
+        }
+        if (const KnobChoicePtr k = _sources.getKnob<KnobChoice>(block, kPyroSolverSourceOperation)) {
+            entry.operation = k->getValue();
+        }
+        if (const KnobChoicePtr k = _sources.getKnob<KnobChoice>(block, kPyroSolverSourceRank)) {
+            entry.rank = k->getValue();
+        }
+        entries.push_back(entry);
+    }
+
+    return entries;
+}
+
+void
+PyroSolver::setSourceEntries(const std::vector<PyroQuickSource>& entries)
+{
+    const KnobIntPtr count = _sources.getCountKnob();
+
+    if (!count) {
+        return;
+    }
+    ignore_result(count->setValue((int)entries.size()));
+    _sources.onKnobsLoaded();
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        const int block = (int)i + 1;
+        if (const KnobStringPtr k = _sources.getKnob<KnobString>(block, kPyroSolverSourceVolume)) {
+            ignore_result(k->setValue(entries[i].volume));
+        }
+        if (const KnobStringPtr k = _sources.getKnob<KnobString>(block, kPyroSolverSourceTargetField)) {
+            ignore_result(k->setValue(entries[i].target));
+        }
+        if (const KnobChoicePtr k = _sources.getKnob<KnobChoice>(block, kPyroSolverSourceOperation)) {
+            ignore_result(k->setValue(entries[i].operation));
+        }
+        if (const KnobChoicePtr k = _sources.getKnob<KnobChoice>(block, kPyroSolverSourceRank)) {
+            ignore_result(k->setValue(entries[i].rank));
+        }
+    }
+    refreshEnabledKnobs();
 }
 
 void

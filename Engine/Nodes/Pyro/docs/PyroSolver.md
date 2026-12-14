@@ -19,7 +19,7 @@ Solved frames are kept, in RAM and then on disk, so playing back or scrubbing do
 
 - **Reset Simulation** forgets every solved frame, so the simulation solves again from Start Frame.
 - **Start Frame** is the first frame solved, from an empty field. 1 by default.
-- **Quick Setups** has no presets yet.
+- **Quick Setups** builds the nodes of a common setup around this solver and sets the parameters it needs, as one undoable step; see [Quick Setups](#quick-setups). The menu returns to None after each choice.
 - **Voxel Size** is the edge of a scalar voxel, in world units. Halving it multiplies the voxels, and the cost, by eight. 0.1 by default.
 - **Velocity Voxel Scale** is the velocity's voxel size as a multiple of Voxel Size. Above 1 the velocity and its pressure solve are coarser and cheaper. 1 by default.
 - **Time Scale** is the simulated time a frame lasts, as a multiple of the project's frame duration: below 1 the smoke moves in slow motion. 1 by default.
@@ -236,3 +236,21 @@ The Look page bakes the solved fields into the volumes a renderer reads, with th
 ### Post-Process
 
 The Output Post-Process group holds the controls of [PyroPostProcess](PyroPostProcess.md): wind added to the velocity, combining volumes, culling, resampling, flame folded into density, 16-bit floats and min/max metadata. It runs on the output after the Look bake and before the proxy-purpose copy is made.
+
+## Quick Setups
+
+Choosing an entry of **Quick Setups** creates its nodes beside the solver, connects them, and sets the solver's parameters. Undo removes the nodes, reconnects the inputs and restores the parameters in one step. Run on a graph with no PyroSolver selected, a setup creates one first. A node that already feeds an input of the solver is merged with the new one by a GeoMerge node, so nothing already connected is lost.
+
+- **Initialize Sources** adds a PyroSource feeding a VolumeRasterizeAttributes into Volumes For Sourcing. Connect the geometry to emit from to the PyroSource.
+- **Initialize Smoke** does the same, sources `density` only, and turns Create Flame Field off.
+- **Initialize Fire** does the same with a fire PyroSource, sources `flame` and `temperature`, and turns Create Flame Field on.
+- **Initialize Explosion** is Initialize Fire, and also turns on Add Expansion, Emit Temperature From Flame and Emit Density From Flame, so the burning flame pushes the gas outward and feeds heat and smoke.
+- **Add Color Source** adds a colour PyroSource and VolumeRasterizeAttributes, adds sources for `Cd` and `alpha`, and turns Create Cd And Alpha Fields on.
+- **Reference Bound** adds a VDBFromPolygons that makes a `bound` fog volume from geometry, and adds `bound` to Extra Fields so the tiles it covers stay simulated.
+- **Setup SDF Collision** adds a VDBFromPolygons that makes a distance volume named `surface` from geometry into Volumes Or Geometry For Collision, and sets Collision Type to Collision Source.
+- **Create Pyro Look** adds a PyroBakeVolume after the solver, set to Fire when Create Flame Field is on and to Smoke otherwise.
+- **Create Lights** adds a distant key light and a dome fill light, merged by a USDMerge.
+- **Create Lights/Cameras** is Create Lights with a camera added to the merge.
+- **Create Render Stage** adds a PyroBakeVolume after the solver (the one already there, if any), a GeoToUSD, the lights and camera of Create Lights/Cameras, a USDMerge uniting them, and a USDRender that draws the result.
+- **Sharpen Volume** adds a PyroPostProcess after the solver and sets Sharpening to 1.
+- **Cache Simulation** turns the solver's Cache Simulation on and adds a GeoFileCache after it. Set its Filename, then render it to write the frames.

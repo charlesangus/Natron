@@ -57,6 +57,7 @@
 #include "Engine/Nodes/Pyro/PyroBakeVolume.h"
 #include "Engine/Nodes/Pyro/PyroGuides.h"
 #include "Engine/Nodes/Pyro/PyroPostProcess.h"
+#include "Engine/Nodes/Pyro/PyroQuickSetups.h"
 
 #define PLUGINID_NATRON_PYROSOLVER "PyroSolver"
 
@@ -421,6 +422,12 @@ public:
 
     void resetSimulation();
 
+    /** @brief The Source Volumes list, one entry per block. */
+    std::vector<PyroQuickSource> getSourceEntries() const WARN_UNUSED_RETURN;
+
+    /** @brief Replaces the Source Volumes list with @p entries, keeping the other settings of the blocks that stay. */
+    void setSourceEntries(const std::vector<PyroQuickSource>& entries);
+
     /** @brief Frames solved since the node was created, cached or not. */
     std::uint64_t getSolvedFrameCount() const WARN_UNUSED_RETURN;
 
@@ -662,6 +669,9 @@ private:
     KnobButtonWPtr _resetSimulation;
     KnobIntWPtr _startFrame;
     KnobChoiceWPtr _quickSetups;
+
+    void runQuickSetup(const KnobChoicePtr& menu,
+                       ValueChangedReasonEnum reason);
 
     KnobDoubleWPtr _voxelSize;
     KnobDoubleWPtr _velocityVoxelScale;

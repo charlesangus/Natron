@@ -25,6 +25,8 @@
 
 #include "Global/Macros.h"
 
+#include <cstddef>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <set>
@@ -276,4 +278,69 @@ TEST_F(ScenePresentPacerTest, ClearForgetsTheShownAndWaitingFrames)
     EXPECT_FALSE(pacer->pending());
     EXPECT_FALSE(pacer->takeReady().has_value());
     EXPECT_EQ(0, pacer->backTarget());
+}
+
+TEST(SceneFrameLatchTest, UntimedFramesStartAtOnce)
+{
+    SceneFrameLatch latch;
+    EXPECT_TRUE(latch.empty());
+    EXPECT_EQ(0., latch.costP90());
+    EXPECT_EQ(0., latch.latchMs(16.7, 3.));
+}
+
+TEST(SceneFrameLatchTest, WaitsThePeriodLessTheFrameCostAndMargin)
+{
+    SceneFrameLatch latch;
+    for (int i = 0; i < 10; ++i) {
+        latch.note(4.);
+    }
+    EXPECT_DOUBLE_EQ(4., latch.costP90());
+    EXPECT_NEAR(9.7, latch.latchMs(16.7, 3.), 1e-9);
+    EXPECT_NEAR(1.3, latch.latchMs(8.3, 3.), 1e-9) << "a faster screen leaves less to wait";
+}
+
+TEST(SceneFrameLatchTest, FollowsTheSlowFramesNotTheMedian)
+{
+    SceneFrameLatch latch;
+    for (int i = 0; i < 8; ++i) {
+        latch.note(2.);
+    }
+    latch.note(10.);
+    latch.note(12.);
+    EXPECT_DOUBLE_EQ(10., latch.costP90()) << "nearest rank 9 of 10";
+    EXPECT_NEAR(3.7, latch.latchMs(16.7, 3.), 1e-9);
+}
+
+TEST(SceneFrameLatchTest, ASlowGpuNeverWaits)
+{
+    SceneFrameLatch latch;
+    for (int i = 0; i < 5; ++i) {
+        latch.note(20.);
+    }
+    EXPECT_EQ(0., latch.latchMs(16.7, 3.));
+    EXPECT_EQ(0., SceneFrameLatch::latchMs(16.7, 14., 3.));
+}
+
+TEST(SceneFrameLatchTest, KeepsOnlyTheLatestFrames)
+{
+    SceneFrameLatch latch;
+    for (std::size_t i = 0; i < SceneFrameLatch::kSamples; ++i) {
+        latch.note(15.);
+    }
+    EXPECT_EQ(0., latch.latchMs(16.7, 3.));
+    for (std::size_t i = 0; i < SceneFrameLatch::kSamples; ++i) {
+        latch.note(1.);
+    }
+    EXPECT_DOUBLE_EQ(1., latch.costP90()) << "the slow frames have all been replaced";
+}
+
+TEST(SceneFrameLatchTest, IgnoresInvalidSamples)
+{
+    SceneFrameLatch latch;
+    latch.note(-1.);
+    latch.note(std::numeric_limits<double>::quiet_NaN());
+    EXPECT_TRUE(latch.empty());
+    latch.note(5.);
+    latch.clear();
+    EXPECT_TRUE(latch.empty());
 }

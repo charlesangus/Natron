@@ -303,6 +303,8 @@ public:
     quint64 getLiveFinalWrittenAtNs() const;
     // The deliveries written here that brought texels laid since the publish before them.
     quint64 getLiveLaidDeliveryCount() const;
+    // The live paint deliveries that have arrived to be written here, written or not. Any thread.
+    quint64 getLiveArrivalCount() const;
     // The texels host deliveries changed while LivePaintGl counts them, and when one last did, or 0.
     quint64 getLiveHostTexelsChanged() const;
     quint64 getLiveHostTexelsChangedAtNs() const;
@@ -319,6 +321,8 @@ public:
         // The greatest LivePaintFeed::Delivery::laidFromNs written here, or 0: the frame shows every
         // input the paint read before that steady_clock moment.
         quint64 laidFromNs = 0;
+        // Every delivery up to this getLiveArrivalCount() had been written when the frame rendered.
+        quint64 arrivalsTaken = 0;
     };
     LiveStamp getLiveStamp() const;
 

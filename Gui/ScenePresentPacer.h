@@ -28,9 +28,13 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <functional>
 #include <optional>
 #include <utility>
+#include <vector>
 
 NATRON_NAMESPACE_ENTER
 
@@ -212,6 +216,73 @@ private:
     std::optional<Slot> _ready;
     int _shown = -1;
     bool _owed = false;
+};
+
+/**
+ * @brief How long after a present a frame of live paint may wait for the paint before it starts,
+ * so that it still makes the next vertical blank: the refresh period less what frames have lately
+ * taken from their start to the GPU finishing them, at the 90th percentile, less a margin. Never
+ * negative, and 0 until a frame has been timed, which starts it at once.
+ **/
+class SceneFrameLatch {
+public:
+    static constexpr std::size_t kSamples = 32;
+
+    // ms from a frame's start to the GPU being found done with it.
+    void note(double ms)
+    {
+        if (!(ms >= 0.)) {
+            return;
+        }
+        if (_samples.size() < kSamples) {
+            _samples.push_back(ms);
+        } else {
+            _samples[_next] = ms;
+        }
+        _next = (_next + 1) % kSamples;
+    }
+
+    bool empty() const
+    {
+        return _samples.empty();
+    }
+
+    // The 90th percentile, nearest rank, of the frames timed last; 0 when none.
+    double costP90() const
+    {
+        if (_samples.empty()) {
+            return 0.;
+        }
+        std::vector<double> sorted(_samples);
+        const std::size_t rank = (std::size_t)std::ceil(0.9 * (double)sorted.size());
+        const std::size_t index = std::min(sorted.size() - 1, (rank > 0) ? (rank - 1) : 0);
+        std::nth_element(sorted.begin(), sorted.begin() + (std::ptrdiff_t)index, sorted.end());
+
+        return sorted[index];
+    }
+
+    static double latchMs(double periodMs,
+                          double costMs,
+                          double marginMs)
+    {
+        return std::max(0., periodMs - costMs - marginMs);
+    }
+
+    double latchMs(double periodMs,
+                   double marginMs) const
+    {
+        return _samples.empty() ? 0. : latchMs(periodMs, costP90(), marginMs);
+    }
+
+    void clear()
+    {
+        _samples.clear();
+        _next = 0;
+    }
+
+private:
+    std::vector<double> _samples;
+    std::size_t _next = 0;
 };
 
 NATRON_NAMESPACE_EXIT

@@ -4654,6 +4654,9 @@ namespace {
 // The Direct sessions whose texels a node keeps, so that a few frames or views each keep theirs.
 const std::size_t kDirectPaintsKept = 4;
 const std::chrono::milliseconds kDirectLandInterval(100);
+// How often an in-stroke paint waiting for the pen looks at what no request wakes it for: a cancel,
+// a stop, the stroke's thaw or another bake waiting on the baker.
+const std::chrono::milliseconds kDirectAskPoll(2);
 const int kPaintIdlePollMs = 50;
 // How long a render that must show a session's strokes as they are waits for the baker to catch up
 // before painting them itself.
@@ -6177,7 +6180,29 @@ TexturePaintBase::requestDirectPaint(const RotoLayerPtr& session,
     if (!_directQueued) {
         _directEditsAtQueue = _directEdits.load();
         enqueueDirectPaint();
+    } else {
+        wakeDirectPaint();
     }
+}
+
+void
+TexturePaintBase::waitForDirectAsk(quint64 asked)
+{
+    std::unique_lock<std::mutex> lock(_directAskMutex);
+    (void)_directAskChanged.wait_for(lock, kDirectAskPoll, [this, asked]() {
+        return (_directRepaintAsks.load() != asked) || _directFinalAsk.load() || _directRepaintClosed.load() || !_directPenDown.load();
+    });
+}
+
+void
+TexturePaintBase::wakeDirectPaint()
+{
+    // Taken between the change and the notify, so that a paint that has just found nothing to do
+    // is already waiting when the notify comes.
+    {
+        std::lock_guard<std::mutex> lock(_directAskMutex);
+    }
+    _directAskChanged.notify_all();
 }
 
 void
@@ -6314,22 +6339,39 @@ TexturePaintBase::enqueueDirectPaint()
                 counters.finalPaintEndedAtNs = steadyNowNs();
             }
             served->store(asked);
-            // Another bake waiting on the baker, or a stroke that lands through the completion, ends the run.
-            const bool open = !painting && !self->_directRepaintClosed.load() && self->_strokeFrozen.load() && !context.cancelled() && (self->_directStops.load() == stops);
-            if (open && self->_directFinalAsk.exchange(false)) {
-                // Painted here, the pen-up's paint skips the completion's trip to the main thread
-                // and back.
-                tookFinal->store(true);
-                penUp.emplace(self->_penUpSyncs);
-                painting = true;
-                asked = self->_directRepaintAsks.load();
-                continue;
+            bool again = false;
+            for (;;) {
+                // Read before the final ask: requestDirectPaint() asks it before it lifts the pen.
+                const bool penDown = self->_directPenDown.load();
+                // Another bake waiting on the baker, or a stroke that lands through the completion, ends the run.
+                const bool open = !painting && !self->_directRepaintClosed.load() && self->_strokeFrozen.load() && !context.cancelled() && (self->_directStops.load() == stops);
+                if (open && self->_directFinalAsk.exchange(false)) {
+                    // Painted here, the pen-up's paint skips the completion's trip to the main thread
+                    // and back.
+                    tookFinal->store(true);
+                    penUp.emplace(self->_penUpSyncs);
+                    painting = true;
+                    asked = self->_directRepaintAsks.load();
+                    again = true;
+                    break;
+                }
+                if (!open || (baker->getPendingCount() > 1)) {
+                    break;
+                }
+                const quint64 now = self->_directRepaintAsks.load();
+                if (now != asked) {
+                    asked = now;
+                    again = true;
+                    break;
+                }
+                if (!penDown) {
+                    break;
+                }
+                self->waitForDirectAsk(asked);
             }
-            const quint64 now = self->_directRepaintAsks.load();
-            if (!open || (now == asked) || (baker->getPendingCount() > 1)) {
+            if (!again) {
                 break;
             }
-            asked = now;
         }
         if (const RotoLayerPtr closed = release.lock()) {
             self->dropDirectPaintThrough(closed);
@@ -7937,6 +7979,7 @@ TexturePaintBase::quitBackgroundWork(bool blocking)
     // and Node::deactivate() calls this on the main thread.
     _baker->requestStop(true);
     ++_directStops;
+    wakeDirectPaint();
     std::lock_guard<std::mutex> lock(_pendingSessionBakesMutex);
     _pendingSessionBakes.clear();
 }

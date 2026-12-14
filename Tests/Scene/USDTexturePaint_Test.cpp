@@ -2851,6 +2851,93 @@ struct DirectPaintGate {
 };
 } // anon namespace
 
+namespace {
+// Never runs the event loop, so nothing queued to the main thread runs meanwhile.
+bool
+waitWithoutEvents(const std::function<bool()>& done,
+                  int timeoutMs)
+{
+    const Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (!done()) {
+        if (Clock::now() > deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
+    return true;
+}
+} // anon namespace
+
+TEST_F(USDTexturePaintTest, AMoveAfterTheLastPaintFinishedIsPaintedWithoutTheMainThread)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr unused;
+    NodePtr paint = createPaintedQuads(dir, &unused);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    setPaintModel(paint, USDTexturePaint::ePaintModelDirect);
+    pickBrush(effect);
+    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
+    const std::vector<float> before = tileTexels(renderTile(paint));
+
+    USDTexturePaintInteract* view = effect->getViewInteract();
+    ASSERT_TRUE(view != nullptr);
+    const double time = paint->getRotoContext()->getTimelineCurrentTime();
+    const quint64 dabsBefore = effect->getDirectDabsLaidCount();
+    ASSERT_TRUE(view->penDown(viewCamera(), 1500, 1000, kRedU, 0.5, 1., 1., time));
+    ASSERT_TRUE(effect->isStrokeFrozen());
+    ASSERT_TRUE(waitWithoutEvents([&]() { return effect->getDirectDabsLaidCount() > dabsBefore; }, 30000)) << "the pen-down's paint";
+    // Long enough for the pen-down's paint to have finished, its completion left queued.
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+    for (int i = 1; i <= 3; ++i) {
+        const quint64 dabs = effect->getDirectDabsLaidCount();
+        EXPECT_TRUE(view->penMotion(kRedU + 0.02 * i, 0.5, 1., 1. + i));
+        EXPECT_TRUE(waitWithoutEvents([&]() { return effect->getDirectDabsLaidCount() > dabs; }, 10000))
+            << "move " << i << " waits on no completion running on the main thread";
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+
+    EXPECT_TRUE(view->penUp());
+    EXPECT_TRUE(pumpUntil([&]() { return !effect->isBaking() && !effect->getPaintInteract()->isPaintStrokePending(); }, 30000));
+    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
+    EXPECT_FALSE(effect->isStrokeFrozen()) << "the pen-up landed the stroke";
+    EXPECT_GT(countDifferences(before, tileTexels(renderTile(paint)), 0.f), 0u);
+}
+
+TEST_F(USDTexturePaintTest, AnAbortEndsAnInStrokePaintWaitingForThePen)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr unused;
+    NodePtr paint = createPaintedQuads(dir, &unused);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    setPaintModel(paint, USDTexturePaint::ePaintModelDirect);
+    pickBrush(effect);
+    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
+
+    USDTexturePaintInteract* view = effect->getViewInteract();
+    ASSERT_TRUE(view != nullptr);
+    const double time = paint->getRotoContext()->getTimelineCurrentTime();
+    const quint64 dabsBefore = effect->getDirectDabsLaidCount();
+    ASSERT_TRUE(view->penDown(viewCamera(), 1500, 1000, kRedU, 0.5, 1., 1., time));
+    ASSERT_TRUE(waitWithoutEvents([&]() { return effect->getDirectDabsLaidCount() > dabsBefore; }, 30000));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    EXPECT_TRUE(effect->isBaking()) << "the in-stroke paint waits for the pen";
+
+    const Clock::time_point stopAt = Clock::now();
+    paint->deactivate(NodesList(), true, false, true, false);
+    EXPECT_TRUE(pumpUntil([&]() { return !effect->isBaking(); }, 5000));
+    EXPECT_LT(millisSince(stopAt), 1000L) << "the waiting paint gives up at once";
+    paint->activate(NodesList(), true, false);
+    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
+}
+
 TEST_F(USDTexturePaintTest, PaintIdleWaitsForTheDirectPaintAndTheCatchUpOfStrokesQueuedBehindIt)
 {
     QTemporaryDir dir;

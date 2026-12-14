@@ -80,6 +80,7 @@
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPointer>
+#include <QScreen>
 #include <QSet>
 #include <QSignalBlocker>
 #include <QSurface>
@@ -278,6 +279,11 @@ const std::chrono::milliseconds kFenceWatchInterval(1);
 // The longest a frame waits after the paint that asked for it for the window's composition, which
 // a window not shown on screen never does.
 const int kFrameStartFallbackMs = 50;
+// What a frame started after its latch keeps in hand for the main thread's own delays before the
+// vertical blank.
+const double kFrameLatchMarginMs = 3.;
+// The refresh period assumed for a screen that reports no rate.
+const double kDefaultRefreshPeriodMs = 1000. / 60.;
 // How long a frame or pick that found another thread building or destroying an engine waits
 // before trying again; trying at once would keep a render-thread job posted, holding paints.
 const int kEngineRetryMs = 40;
@@ -356,6 +362,15 @@ double
 degreesToRadians(double d)
 {
     return d * M_PI / 180.;
+}
+
+double
+refreshPeriodMs(const QWidget* widget)
+{
+    const QScreen* screen = widget->screen();
+    const double hz = screen ? screen->refreshRate() : 0.;
+
+    return (hz > 1.) ? (1000. / hz) : kDefaultRefreshPeriodMs;
 }
 
 /**
@@ -1283,6 +1298,9 @@ struct SceneViewportRenderer::Implementation {
     std::atomic<quint64> liveLaidFromNs { 0 };
     std::atomic<quint64> liveHostTexelsChanged { 0 };
     std::atomic<quint64> liveHostTexelsChangedAtNs { 0 };
+    std::atomic<quint64> liveArrivals { 0 };
+    // Written by the render thread only.
+    std::atomic<quint64> liveArrivalsTaken { 0 };
     // Writes live paint into the engine's textures in this context; made and dropped under stageMutex.
     std::unique_ptr<LivePaintGl> livePaint;
     // The passes the last Storm frame ran, and whether the fill was complete when it began.
@@ -2751,6 +2769,8 @@ struct SceneViewportRenderer::Implementation {
         if (!livePaint || !engine || !RenderDelegates::isStorm(rendererId)) {
             return;
         }
+        // Read before the feed is looked at: a delivery is in the feed before its arrival is counted.
+        const quint64 arrivals = liveArrivals.load(std::memory_order_acquire);
         if (context && livePaint->pending()) {
             const quint64 consumeStart = steadyNs();
             const LivePaintGl::ConsumeTimes split = livePaint->consumeTimes();
@@ -2787,6 +2807,10 @@ struct SceneViewportRenderer::Implementation {
             frameNow.writeNs += after.writeNs - split.writeNs;
             frameNow.mipsNs += after.mipsNs - split.mipsNs;
             frameNow.deliveries += (livePaint->deviceDeliveries() - device) + (livePaint->hostDeliveries() - host);
+        }
+        // A delivery still in the feed, as one waiting for its compose, leaves the count as it was.
+        if (context && !livePaint->pending() && (arrivals > liveArrivalsTaken.load(std::memory_order_relaxed))) {
+            liveArrivalsTaken.store(arrivals, std::memory_order_relaxed);
         }
     }
 
@@ -6760,6 +6784,7 @@ SceneViewportRenderer::watchLivePaint(const std::function<void()>& arrived)
         [](const std::string& uri) { return !StormTextureBudget::getLiveTextureIdentifiers(std::string(), uri).empty(); },
         [imp, arrived]() {
             imp->livePatchesOwed = true;
+            imp->liveArrivals.fetch_add(1, std::memory_order_release);
             arrived();
         }));
 }
@@ -6818,6 +6843,12 @@ SceneViewportRenderer::getLiveLaidDeliveryCount() const
     return _imp->liveLaidDeliveries.load(std::memory_order_relaxed);
 }
 
+quint64
+SceneViewportRenderer::getLiveArrivalCount() const
+{
+    return _imp->liveArrivals.load(std::memory_order_acquire);
+}
+
 SceneViewportRenderer::LiveStamp
 SceneViewportRenderer::getLiveStamp() const
 {
@@ -6830,6 +6861,7 @@ SceneViewportRenderer::getLiveStamp() const
     stamp.finalSequence = _imp->liveFinalSequence.load(std::memory_order_relaxed);
     stamp.laidDeliveries = _imp->liveLaidDeliveries.load(std::memory_order_relaxed);
     stamp.laidFromNs = _imp->liveLaidFromNs.load(std::memory_order_relaxed);
+    stamp.arrivalsTaken = _imp->liveArrivalsTaken.load(std::memory_order_relaxed);
 
     return stamp;
 }
@@ -13894,6 +13926,13 @@ struct SceneViewport::Implementation {
     // A paint asked for a frame, which starts once the window has composed that paint.
     bool frameStartOwed = false;
     QTimer* frameStartFallback = nullptr;
+    /*
+     * During a stroke the frame owed after a present waits this long for the paint's notice, so
+     * that it carries the paint rather than starting just before it and leaving it to the frame
+     * after; frameLatch keeps it short enough for the frame to make the next vertical blank.
+     */
+    QTimer* frameLatchTimer = nullptr;
+    SceneFrameLatch frameLatch;
     // The overlays' GL objects go at the next paint, in the widget's context.
     bool overlayGLReleaseOwed = false;
     // An engine release posted to the render thread has not come back.
@@ -13960,6 +13999,22 @@ struct SceneViewport::Implementation {
     bool submittedTintOnly = false;
     // Main thread: a live paint delivery came that no frame started since has taken in.
     bool liveDeliveryOwed = false;
+    // Main thread: the renderer's arrival count when liveDeliveryOwed was last set, and the newest
+    // LiveStamp::arrivalsTaken of a frame handed to presentPacer.
+    quint64 liveOwedArrivals = 0;
+    quint64 liveArrivalsTaken = 0;
+
+    // Main thread, the first time the GPU is found done with frame.
+    void noteFrameReady(PresentFrame& frame)
+    {
+        if (frame.readyAt != std::chrono::steady_clock::time_point()) {
+            return;
+        }
+        frame.readyAt = std::chrono::steady_clock::now();
+        if (frame.postedAt != std::chrono::steady_clock::time_point()) {
+            frameLatch.note(std::chrono::duration<double, std::milli>(frame.readyAt - frame.postedAt).count());
+        }
+    }
     // Main thread: until when the frame on the GPU holds the paints.
     std::chrono::steady_clock::time_point presentHoldEnd;
 
@@ -14746,8 +14801,18 @@ SceneViewport::SceneViewport(QWidget* parent)
         const bool inFlight = _imp->presentPacer.inFlight();
         const bool ready = _imp->presentPacer.pending() && !inFlight;
         _imp->strokeTiming.noteNotice(Implementation::StrokeTiming::Clock::now());
-        _imp->liveDeliveryOwed = true;
-        startBackgroundFrame();
+        // A frame already handed over may have written this delivery: it was in the feed before
+        // its notice was posted, and the frame read the feed after.
+        const quint64 arrivals = _imp->renderer.getLiveArrivalCount();
+        if (arrivals > _imp->liveArrivalsTaken) {
+            _imp->liveDeliveryOwed = true;
+            _imp->liveOwedArrivals = std::max(_imp->liveOwedArrivals, arrivals);
+        }
+        if (_imp->frameLatchTimer->isActive()) {
+            startOwedFrame();
+        } else {
+            startBackgroundFrame();
+        }
         const bool started = !running && _imp->backgroundFrameRunning;
         _imp->strokeTiming.noteArrival(started);
         using Timing = Implementation::StrokeTiming;
@@ -14808,9 +14873,25 @@ SceneViewport::SceneViewport(QWidget* parent)
     _imp->frameStartFallback->setSingleShot(true);
     _imp->frameStartFallback->setInterval(kFrameStartFallbackMs);
     QObject::connect(_imp->frameStartFallback, &QTimer::timeout, this, [this]() { startOwedFrame(); });
+    _imp->frameLatchTimer = new QTimer(this);
+    _imp->frameLatchTimer->setSingleShot(true);
+    _imp->frameLatchTimer->setTimerType(Qt::PreciseTimer);
+    QObject::connect(_imp->frameLatchTimer, &QTimer::timeout, this, [this]() { startOwedFrame(); });
     // Emitted once the window has composed: a frame started before would hold the driver while the
     // composition makes the window's context current.
-    QObject::connect(this, &QOpenGLWidget::frameSwapped, this, [this]() { startOwedFrame(); });
+    QObject::connect(this, &QOpenGLWidget::frameSwapped, this, [this]() {
+        if (_imp->painting && _imp->frameStartOwed && !_imp->backgroundFrameRunning) {
+            const int latch = int(_imp->frameLatch.latchMs(refreshPeriodMs(this), kFrameLatchMarginMs));
+            if (latch > 0) {
+                if (!_imp->frameLatchTimer->isActive()) {
+                    _imp->frameLatchTimer->start(latch);
+                }
+
+                return;
+            }
+        }
+        startOwedFrame();
+    });
     _imp->standInRefillTimer = new QTimer(this);
     _imp->standInRefillTimer->setSingleShot(true);
     _imp->standInRefillTimer->setTimerType(Qt::PreciseTimer);
@@ -15942,6 +16023,11 @@ SceneViewport::startBackgroundFrame()
                 submitted.renderedAt = std::chrono::steady_clock::now();
                 _imp->presentPacer.submitted(fence, std::move(submitted), target);
                 _imp->submittedTintOnly = finished.tintOnly;
+                _imp->liveArrivalsTaken = std::max(_imp->liveArrivalsTaken, finished.live.arrivalsTaken);
+                // Notices taken while it rendered owe no frame for what it wrote.
+                if (_imp->liveDeliveryOwed && (_imp->liveOwedArrivals <= _imp->liveArrivalsTaken)) {
+                    _imp->liveDeliveryOwed = false;
+                }
                 _imp->presentHoldEnd = std::chrono::steady_clock::now() + kPresentHoldLimit;
             }
             // A frame never shown leaves the view to render again, or none would start for it.
@@ -16032,6 +16118,7 @@ SceneViewport::startOwedFrame()
     }
     _imp->frameStartOwed = false;
     _imp->frameStartFallback->stop();
+    _imp->frameLatchTimer->stop();
     Implementation* imp = _imp.get();
     startBackgroundFrame();
     if (!imp->renderThreadBusy() && !imp->presentPacer.inFlight() && !imp->stageAwaitsTakeIn() && imp->renderer.needsBackgroundFrame() && !imp->standInHoldsFrames()) {
@@ -16184,9 +16271,7 @@ SceneViewport::pollPresent()
         return;
     }
     if (Implementation::PresentFrame* waiting = _imp->presentPacer.waiting()) {
-        if (waiting->readyAt == std::chrono::steady_clock::time_point()) {
-            waiting->readyAt = std::chrono::steady_clock::now();
-        }
+        _imp->noteFrameReady(*waiting);
     }
     if (_imp->liveDeliveryOwed) {
         startBackgroundFrame();
@@ -20420,9 +20505,7 @@ SceneViewport::paintGL()
         imp->presentPacer.poll();
         fresh = imp->presentPacer.takeReady();
         if (fresh) {
-            if (fresh->readyAt == std::chrono::steady_clock::time_point()) {
-                fresh->readyAt = std::chrono::steady_clock::now();
-            }
+            imp->noteFrameReady(*fresh);
             imp->frontFrame = fresh;
             if (fresh->tookInLoad) {
                 // Its cost is the load's sync, which would clear the view to boxes at every load chunk.

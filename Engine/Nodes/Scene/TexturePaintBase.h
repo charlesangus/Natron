@@ -1638,6 +1638,15 @@ private:
 
     // Queues the request requestDirectPaint() recorded on the baker. Main thread.
     void enqueueDirectPaint();
+
+    /**
+     * @brief Waits, at most a short poll, until a request made since asked, a final ask, a request
+     * that closes the running paint, or a pen-up. The baker, in the in-stroke paint.
+     **/
+    void waitForDirectAsk(quint64 asked);
+
+    // Wakes the in-stroke paint waiting in waitForDirectAsk() to look at the requests again.
+    void wakeDirectPaint();
     void pollPaintIdle();
     // Sets paintSynced once isPaintSynced(), polling until then. Main thread.
     void pollPaintSynced();
@@ -1866,6 +1875,13 @@ private:
     std::atomic<bool> _directRepaintClosed { false };
     // The stroke's final request, which the running in-stroke paint takes up as it would a repaint.
     std::atomic<bool> _directFinalAsk { false };
+    /*
+     * While the pen is down, the in-stroke paint waits here for the next request rather than
+     * returning: its completion runs on the main thread, which can be held up to a frame in its
+     * present, and only that completion would queue the next paint.
+     */
+    std::mutex _directAskMutex;
+    std::condition_variable _directAskChanged;
     // Whether the queued paint is a final one; the final requests made, and how many were made when
     // the last was asked of the running paint. Main thread.
     bool _directQueuedFinal = false;

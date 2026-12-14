@@ -48,7 +48,7 @@
       "moonray/hydra/hdMoonray"
     ],
     "asset": "openmoonray-6a7279ce4912-2.tar.gz",
-    "sha256": null
+    "sha256": "2e5cb427d6dde8e7a0b55b229cc8e11b11b8833acb91c971f8e82c73c4627460"
   },
   {
     "name": "ccache-storage-http",

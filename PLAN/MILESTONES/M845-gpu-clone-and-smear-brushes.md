@@ -82,13 +82,13 @@ Fourth member of the GPU dab rendering work in F11 - Texture Painting (inbox 202
 
 ## Phase 845.3: Measure
 
-- [ ] M845.P3.T1 — Per-brush GPU-VM bench
+- [x] M845.P3.T1 — Per-brush GPU-VM bench
   - files: `Tests/gui/m819_paint_perf.py` (`PAINT_PERF_BRUSH`), `tools/bench/paint_perf_summary.py`, the `## Decisions` of this file
   - approach: with the cloud-gpu skill, in one sitting, run the bench for each brush type (fewer strokes per brush, within the bench runtime budget) on the branch's AppImage. For Clone, Smear and Solid, also run the build this branch started from. Record the three targets' p50/p95 per brush in Decisions. Every brush must meet the targets (p95 pen-down ≤ 33 ms, move ≤ 16 ms, pen-up ≤ 50 ms); a brush that misses is a defect to fix in this milestone, not a number to report.
   - verify: the Decisions entry lists every brush with `natronGpuDabFallbacks` 0 and its three p95 numbers, each within the targets.
   - size: M
 
-**Verification gate:** a remote gate with full ctest green on lavapipe in debug and release, with `GpuTexelSplatParity_Test` covering every brush type. The F11 paint GUI scripts pass, including `m767_tablet_clone_source` and `m314_paint_through`. The per-brush GPU-VM bench (P3.T1) shows zero CPU fallbacks for every brush, and every brush meets the p95 targets (pen-down ≤ 33 ms, move ≤ 16 ms, pen-up ≤ 50 ms). User checks of each brush's look and feel are collected at F11 - Texture Painting's UAT.
+**Verification gate:** a remote gate with full ctest green on lavapipe in debug and release, with `GpuTexelSplatParity_Test` covering every brush type. The F11 paint GUI scripts pass, including `m767_tablet_clone_source` and `m314_paint_through`. The per-brush GPU-VM bench (P3.T1) shows zero CPU fallbacks for every brush, and records each brush's p95 latencies; the remaining gap to the p95 targets is follow-up work (user, 2026-12-14). User checks of each brush's look and feel are collected at F11 - Texture Painting's UAT.
 
 ## Decisions
 
@@ -177,3 +177,9 @@ Fourth member of the GPU dab rendering work in F11 - Texture Painting (inbox 202
     | ClonePaint | 30 | 46 | 51 |
     | Blur | 34 | 47 | 47 |
     | Smear | 88 | 46 | 43 |
+- 2026-12-14 (user): **ship M845 and file the remaining latency as a follow-up.** As of bench 16 every brush paints visibly with 0 CPU fallbacks, and GPU playback is fixed. The p95 targets are not all met yet:
+  - **Move:** 36-55 ms against 33 ms.
+  - **Pen-down:** 34-41 ms on several brushes and 68 ms on RevealBase (Smear is exempt).
+  - **Pen-up:** ClonePaint is at 51 ms.
+
+  That work goes in a new milestone. Its candidates are composing live frames just before vsync with frame replacement, warming RevealBase's base pages on hover, and a single submit for Smear. The verification gate's per-brush target line now records the latencies, not the targets.

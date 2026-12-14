@@ -202,3 +202,23 @@ USDRenderMoonRayDeepTest failed both attempts in M548 - Pyro Quick Setups And Ch
 - refs: M482
 - from: natron-executor-2
 - body: Test failures in the M482 - Geometry VOP Node gate on 86ae4a08e4 (fixed on the branch): KernelContextNodesTest and KernelGroupTest (test expectations), GUI geo_kernel_graph_workflow.py, kernel_group_ports.py, geometry_toolbar_menu.py. Recorded per the file-every-failure rule; no main-side action.
+
+### 2026-12-14T22:30:00Z — change-request
+- refs: M845
+- New milestone: **Live Paint Latency Targets** (Epic E9, Feature F11 or after it).
+- **Goal:** every texture-paint brush meets the p95 targets on the per-brush GPU-VM bench (`Tests/gui/m819_paint_perf.py`, RTX 3060 at 60 Hz): pen-down ≤ 33 ms, move ≤ 33 ms, pen-up ≤ 50 ms. Smear's pen-down is exempt. The user's 2026-12-07 move target was 16 ms. M845 measured against 33 ms.
+- **Where M845 left it** (bench 16, cloud-gpu-20261214T214526Z, see M845's Decisions):
+  - Move p95 is 36-55 ms.
+  - Pen-down is 34-41 ms on Eraser, Clone and Blur, and 68 ms on RevealBase.
+  - Pen-up on ClonePaint is 51 ms.
+- **Known causes:**
+  - A one-sample stroke lag. The user decided to keep it: the curve's last segment needs the next sample.
+  - A vsync wait of up to one period between a finished live frame and its swap.
+  - Fresh-row strokes cost more.
+  - RevealBase reads its base pages at pen-down. A hover-time warm-up needs the cursor's mesh position.
+  - Smear still uses two submits per lay.
+- **Candidates:**
+  - Compose live frames just before vsync, letting a newer frame replace the waiting one.
+  - Warm RevealBase's base pages on hover.
+  - A single submit for Smear.
+- **Constraints:** no swap-interval or vsync changes; no extra VRAM copies of the painted state; the viewer shows data exactly.

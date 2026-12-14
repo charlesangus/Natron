@@ -43,6 +43,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 #include "Engine/Nodes/Geometry/GeoNodeKnobUtils.h"
+#include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 #include "Engine/Nodes/Image/CurveSnapshot.h"
 
 NATRON_NAMESPACE_ENTER
@@ -428,9 +429,38 @@ PyroBakeLookKnobs::owns(const KnobI* knob) const
 std::string
 PyroBakeLookKnobs::assignMaterialWarning()
 {
-    return QObject::tr("Assign Material: volume primitives cannot carry a material binding yet, so the baked volumes "
-                       "are output without one. Bind a volume material to them downstream.")
+    return QObject::tr("Assign Material: Material Path is empty, so the baked volumes are output without a material.")
         .toStdString();
+}
+
+void
+PyroBakeLookKnobs::stampMaterialPath(GeoDetailBuilder& builder,
+                                     const std::string& materialPath)
+{
+    std::vector<GeoOffset> volumes;
+    const GeoDetail& detail = builder.detail();
+    detail.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        if (detail.primitiveType(prim) == eGeoPrimitiveVDB) {
+            volumes.push_back(prim);
+        }
+    });
+    if (volumes.empty()) {
+        return;
+    }
+    GeoAttributeDesc desc;
+    desc.name = kGeoUsdMaterialPathAttr;
+    desc.storage = eGeoStorageString;
+    const GeoAttribute* existing = detail.findAttribute(eGeoAttribClassPrimitive, desc.name);
+    if (!existing || !(existing->desc() == desc)) {
+        builder.addAttribute(eGeoAttribClassPrimitive, desc);
+    }
+    GeoAttribute* attribute = builder.attributeForWriting(eGeoAttribClassPrimitive, desc.name);
+    if (!attribute) {
+        return;
+    }
+    for (const GeoOffset prim : volumes) {
+        attribute->setString(std::size_t(prim), materialPath);
+    }
 }
 
 void
@@ -458,12 +488,18 @@ PyroBakeLookKnobs::createAssignMaterial(KnobHolder* holder,
                                         const GeoOpsKnobParent& parent)
 {
     const std::vector<KnobIPtr> before = holder->getKnobs_mt_safe();
-    _assignMaterial = geoOpsAddBoolKnob(holder, parent, qLabelOf(kPyroBakeParamAssignMaterial), kPyroBakeParamAssignMaterial,
-                                        QObject::tr("Binds a volume material reading the baked density and emission volumes, "
-                                                    "with the shadow controls of the Smoke group, to the output so it renders "
-                                                    "without further setup. Volume primitives cannot carry a binding yet: "
-                                                    "while it is on, the volumes are output unbound with a warning."),
-                                        false);
+    const KnobBoolPtr assign = geoOpsAddBoolKnob(holder, parent, qLabelOf(kPyroBakeParamAssignMaterial), kPyroBakeParamAssignMaterial,
+                                                 QObject::tr("Writes Material Path onto every output volume, so that GeoToUSD binds that "
+                                                             "material to it. The material is not created here: it must be a Material "
+                                                             "in the scene GeoToUSD writes into. With Material Path empty, the "
+                                                             "volumes are output unbound with a warning."),
+                                                 false);
+    const KnobStringPtr path = geoOpsAddStringKnob(holder, parent, qLabelOf(kPyroBakeParamMaterialPath), kPyroBakeParamMaterialPath,
+                                                   QObject::tr("The prim path of the material to bind, such as /materials/fire."),
+                                                   std::string());
+    _assignMaterial = assign;
+    _materialPath = path;
+    geoOpsEnableWhen(assign, path);
     ownCreated(holder, before);
 }
 
@@ -522,15 +558,18 @@ PyroBakeLookKnobs::createSmoke(KnobHolder* holder,
                                                "channel."),
                                    kGreyRamp, 2);
     _shadowColor = addColor(holder, parent, kPyroBakeParamShadowColor,
-                            QObject::tr("The colour of the smoke's shadows, for the volume material."), defaults.shadowColor);
+                            QObject::tr("The colour of the smoke's shadows. The volume material does not read it yet, so it does not "
+                                        "change the render."),
+                            defaults.shadowColor);
     _shadowDensity = geoOpsAddDoubleKnob(holder, parent, qLabelOf(kPyroBakeParamShadowDensity), kPyroBakeParamShadowDensity,
-                                         QObject::tr("Scales the density the smoke's shadows are cast with, for the volume "
-                                                     "material: below 1 lets more light through."),
+                                         QObject::tr("Scales the density the smoke's shadows are cast with: below 1 lets more light "
+                                                     "through. The volume material does not read it yet, so it does not "
+                                                     "change the render."),
                                          1, defaults.shadowDensity, 0., 2.);
     _ambientShadowScale = geoOpsAddDoubleKnob(holder, parent, qLabelOf(kPyroBakeParamAmbientShadowScale),
                                               kPyroBakeParamAmbientShadowScale,
-                                              QObject::tr("Scales how much the smoke shadows the ambient light, for the volume "
-                                                          "material."),
+                                              QObject::tr("Scales how much the smoke shadows the ambient light. The volume material does "
+                                                          "not read it yet, so it does not change the render."),
                                               1, defaults.ambientShadowScale, 0., 2.);
     ownCreated(holder, before);
 }
@@ -1002,6 +1041,13 @@ PyroBakeLookKnobs::readAssignMaterial(double time,
     return geoKnobValueAt<bool>(_assignMaterial, false, time, view);
 }
 
+std::string
+PyroBakeLookKnobs::readMaterialPath(double time,
+                                    ViewSpec view) const
+{
+    return geoKnobValueAt<std::string>(_materialPath, std::string(), time, view);
+}
+
 PyroBakeParams
 PyroBakeLookKnobs::readParams(double time,
                               ViewSpec view) const
@@ -1123,6 +1169,7 @@ PyroBakeVolume::renderGeometry(const GeoRenderActionArgs& args,
 {
     const PyroBakeParams params = readParams(args.time, args.view);
     const bool assignMaterial = _look.readAssignMaterial(args.time, args.view);
+    const std::string materialPath = assignMaterial ? _look.readMaterialPath(args.time, args.view) : std::string();
     _look.setLastInput(args.getInputDetail(0));
     const NodePtr node = getNode();
     const GeoVDBAbortFunc stop = [this]() {
@@ -1136,6 +1183,9 @@ PyroBakeVolume::renderGeometry(const GeoRenderActionArgs& args,
                 return eStatusFailed;
             }
             pyroBakeApply(detail, result);
+            if (!materialPath.empty()) {
+                PyroBakeLookKnobs::stampMaterialPath(detail, materialPath);
+            }
             notes = result.notes;
 
             return eStatusOK;
@@ -1147,7 +1197,7 @@ PyroBakeVolume::renderGeometry(const GeoRenderActionArgs& args,
             return eStatusFailed;
         } }, outputDetail, errorMessage);
     if (status == eStatusOK) {
-        if (assignMaterial) {
+        if (assignMaterial && materialPath.empty()) {
             setPersistentMessage(eMessageTypeWarning, PyroBakeLookKnobs::assignMaterialWarning());
         } else {
             clearPersistentMessage(false);

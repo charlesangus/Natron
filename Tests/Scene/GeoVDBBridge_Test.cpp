@@ -46,10 +46,16 @@
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 
 #include <pxr/usd/sdf/assetPath.h>
+#include <pxr/usd/sdf/layer.h>
+#include <pxr/usd/sdf/listOp.h>
+#include <pxr/usd/sdf/primSpec.h>
+#include <pxr/usd/sdf/relationshipSpec.h>
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usdGeom/pointInstancer.h>
 #include <pxr/usd/usdGeom/xform.h>
 #include <pxr/usd/usdGeom/xformCache.h>
+#include <pxr/usd/usdShade/material.h>
+#include <pxr/usd/usdShade/materialBindingAPI.h>
 #include <pxr/usd/usdVol/openVDBAsset.h>
 #include <pxr/usd/usdVol/volume.h>
 
@@ -774,4 +780,132 @@ TEST(GeoVDBBridge, UnpackedVolumeCopiesAreOneVolumeEachWithItsFile)
     for (std::size_t c = 0; c < centres.size(); ++c) {
         EXPECT_TRUE(found[c]) << "no volume file holds copy " << c;
     }
+}
+
+namespace {
+
+// A volume of two fields whose primitives name the given materials, which may be empty.
+GeoDetailConstPtr
+makeVolumeWithMaterials(const char* densityMaterial,
+                        const char* heatMaterial)
+{
+    GeoDetailBuilder b;
+    const GeoOffset density = geoAppendVDB(b, GeoVDBGridBaseConstPtr(makeSphere(1.f)), "density");
+    const GeoOffset heat = geoAppendVDB(b, GeoVDBGridBaseConstPtr(makeSphere(2.f)), "heat");
+    GeoAttributeDesc desc;
+    desc.name = kGeoUsdMaterialPathAttr;
+    desc.storage = eGeoStorageString;
+    GeoAttribute& material = b.addAttribute(eGeoAttribClassPrimitive, desc);
+    material.setString(std::size_t(density), densityMaterial);
+    material.setString(std::size_t(heat), heatMaterial);
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+
+SdfPath
+bindingOf(const SdfLayerRefPtr& layer,
+          const SdfPath& prim)
+{
+    const SdfRelationshipSpecHandle rel = layer->GetRelationshipAtPath(prim.AppendProperty(TfToken("material:binding")));
+    if (!rel) {
+        return SdfPath();
+    }
+    const SdfPathVector targets = rel->GetTargetPathList().GetExplicitItems();
+
+    return targets.size() == 1 ? targets.front() : SdfPath();
+}
+
+bool
+appliesBindingSchema(const SdfLayerRefPtr& layer,
+                     const SdfPath& prim)
+{
+    const SdfPrimSpecHandle spec = layer->GetPrimAtPath(prim);
+    if (!spec || !spec->HasField(TfToken("apiSchemas"))) {
+        return false;
+    }
+    const SdfTokenListOp schemas = spec->GetField(TfToken("apiSchemas")).GetWithDefault<SdfTokenListOp>();
+    const std::vector<TfToken> items = schemas.GetPrependedItems();
+
+    return std::find(items.begin(), items.end(), TfToken("MaterialBindingAPI")) != items.end();
+}
+
+bool
+anyWarningMentions(const GeoUsdConvert& convert,
+                   const std::string& text)
+{
+    for (const std::string& warning : convert.warnings()) {
+        if (warning.find(text) != std::string::npos) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+} // namespace
+
+TEST(GeoVDBBridge, AVolumeWithAMaterialPathBindsIt)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const GeoUsdConvert convert(makeVolumeWithMaterials("/mats/fire", "/mats/fire"), optionsIn(dir));
+    const SdfPath path = volumePath(convert);
+    ASSERT_FALSE(path.IsEmpty());
+    const SdfLayerRefPtr layer = authored(convert);
+    EXPECT_EQ(SdfPath("/mats/fire"), bindingOf(layer, path));
+    EXPECT_TRUE(appliesBindingSchema(layer, path));
+    EXPECT_TRUE(convert.warnings().empty());
+}
+
+TEST(GeoVDBBridge, AVolumeWithNoMaterialPathStaysUnbound)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const GeoUsdConvert convert(makeVolumeWithMaterials("", ""), optionsIn(dir));
+    const SdfPath path = volumePath(convert);
+    ASSERT_FALSE(path.IsEmpty());
+    const SdfLayerRefPtr layer = authored(convert);
+    EXPECT_EQ(SdfPath(), bindingOf(layer, path));
+}
+
+TEST(GeoVDBBridge, TwoMaterialsOnOneVolumeBindTheFirstAndWarn)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const GeoUsdConvert convert(makeVolumeWithMaterials("/mats/fire", "/mats/smoke"), optionsIn(dir));
+    const SdfPath path = volumePath(convert);
+    ASSERT_FALSE(path.IsEmpty());
+    const SdfLayerRefPtr layer = authored(convert);
+    EXPECT_EQ(SdfPath("/mats/fire"), bindingOf(layer, path));
+    EXPECT_TRUE(anyWarningMentions(convert, "holds several materials"));
+}
+
+TEST(GeoVDBBridge, AVolumesBindingSurvivesAUsdToGeoToUsdRoundTrip)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const UsdStageRefPtr input = inputVolumeStage(dir);
+    const UsdShadeMaterial material = UsdShadeMaterial::Define(input, SdfPath("/mats/fire"));
+    ASSERT_TRUE(static_cast<bool>(material));
+    ASSERT_TRUE(UsdShadeMaterialBindingAPI::Apply(input->GetPrimAtPath(SdfPath("/scene/vol"))).Bind(material));
+
+    GeoUsdReadOptions readOptions;
+    readOptions.importMaterialPath = true;
+    GeoDetailBuilder read;
+    std::vector<std::string> warnings;
+    std::string err;
+    ASSERT_TRUE(geoUsdReadPrim(input->GetPrimAtPath(SdfPath("/scene/vol")), UsdTimeCode::Default(), nullptr, readOptions, read, &warnings, &err)) << err;
+    const GeoDetailConstPtr back = std::make_shared<const GeoDetail>(read.finish());
+    ASSERT_EQ(back->primitiveCount(), GeoIndex(2));
+    const GeoAttribute* recorded = back->findAttribute(eGeoAttribClassPrimitive, kGeoUsdMaterialPathAttr);
+    ASSERT_NE(recorded, nullptr);
+    EXPECT_EQ(recorded->getString(0), "/mats/fire");
+    EXPECT_EQ(recorded->getString(1), "/mats/fire");
+
+    const GeoUsdConvert convert(back, optionsIn(dir));
+    const SdfPath path = volumePath(convert);
+    ASSERT_FALSE(path.IsEmpty());
+    const SdfLayerRefPtr layer = authored(convert);
+    EXPECT_EQ(SdfPath("/mats/fire"), bindingOf(layer, path));
+    EXPECT_TRUE(appliesBindingSchema(layer, path));
 }

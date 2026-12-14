@@ -590,10 +590,12 @@ private:
                     std::string* errorMessage);
 
     // The exported fields of the solved state @p solved, with @p look's grids put over them when
-    // given, and an info message naming the fields it lacks.
+    // given, and an info message naming the fields it lacks. A non-empty @p materialPath is
+    // written onto every VDB primitive of the output.
     GeoDetailConstPtr exportOutput(const GeoDetailConstPtr& solved,
                                    int frame,
                                    const GeoVDBConvertResult* look,
+                                   const std::string& materialPath,
                                    std::string* note) const;
 
     // Outputs solved frame @p frame of @p solved, never null: its exported fields with the look

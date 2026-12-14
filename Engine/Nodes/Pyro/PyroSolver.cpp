@@ -2869,6 +2869,7 @@ GeoDetailConstPtr
 PyroSolver::exportOutput(const GeoDetailConstPtr& solved,
                          int frame,
                          const GeoVDBConvertResult* look,
+                         const std::string& materialPath,
                          std::string* note) const
 {
     note->clear();
@@ -2910,6 +2911,9 @@ PyroSolver::exportOutput(const GeoDetailConstPtr& solved,
     if (look) {
         pyroBakeApply(builder, *look);
     }
+    if (!materialPath.empty()) {
+        PyroBakeLookKnobs::stampMaterialPath(builder, materialPath);
+    }
     if (!missing.empty()) {
         *note = getScriptName_mt_safe() + ": " + tr("the simulation has no field named %1 to export at frame %2.").arg(QString::fromUtf8(missing.c_str())).arg(frame).toStdString();
     }
@@ -2930,6 +2934,7 @@ PyroSolver::outputFrame(const GeoDetailConstPtr& solved,
     MessageTypeEnum type = eMessageTypeInfo;
     GeoVDBConvertResult look;
     const bool baking = solved && geoKnobValueAt<bool>(_enableLook, false, time, view);
+    std::string materialPath;
     if (baking) {
         _look.setLastInput(solved);
         const PyroBakeParams params = _look.readParams(time, view);
@@ -2954,12 +2959,15 @@ PyroSolver::outputFrame(const GeoDetailConstPtr& solved,
             messages.push_back(getScriptName_mt_safe() + ": " + geoJoinNotes(look.notes));
         }
         if (_look.readAssignMaterial(time, view)) {
-            messages.push_back(getScriptName_mt_safe() + ": " + PyroBakeLookKnobs::assignMaterialWarning());
-            type = eMessageTypeWarning;
+            materialPath = _look.readMaterialPath(time, view);
+            if (materialPath.empty()) {
+                messages.push_back(getScriptName_mt_safe() + ": " + PyroBakeLookKnobs::assignMaterialWarning());
+                type = eMessageTypeWarning;
+            }
         }
     }
     std::string exportNote;
-    *outputDetail = exportOutput(solved, frame, baking ? &look : nullptr, &exportNote);
+    *outputDetail = exportOutput(solved, frame, baking ? &look : nullptr, materialPath, &exportNote);
     if (!*outputDetail) {
         *outputDetail = std::make_shared<const GeoDetail>();
     }

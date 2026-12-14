@@ -42,6 +42,7 @@
 
 #define kPyroBakeParamInitialize "initialize"
 #define kPyroBakeParamAssignMaterial "assignMaterial"
+#define kPyroBakeParamMaterialPath "materialPath"
 #define kPyroBakeParamEnableMaxVisResolution "enableMaxVisResolution"
 #define kPyroBakeParamMaxVisResolution "maxVisResolution"
 
@@ -120,6 +121,8 @@ public:
                               ViewSpec view) const;
     bool readAssignMaterial(double time,
                             ViewSpec view) const;
+    std::string readMaterialPath(double time,
+                                 ViewSpec view) const;
 
     /** @brief Handles a change of Initialize or a Compute Range button; false for any other knob. */
     bool knobChanged(KnobI* k,
@@ -133,8 +136,12 @@ public:
     bool owns(const KnobI* knob) const;
     void addOwned(const KnobIPtr& knob);
 
-    /** @brief The warning shown while Assign Material is on, as no volume material can be bound. */
+    /** @brief The warning shown while Assign Material is on and Material Path is empty. */
     static std::string assignMaterialWarning();
+
+    /** @brief Writes @p materialPath as the material path of every VDB primitive of @p builder. */
+    static void stampMaterialPath(GeoDetailBuilder& builder,
+                                  const std::string& materialPath);
 
 private:
     struct MaskKnobs {
@@ -207,6 +214,7 @@ private:
 
     KnobChoiceWPtr _initialize;
     KnobBoolWPtr _assignMaterial;
+    KnobStringWPtr _materialPath;
     KnobBoolWPtr _enableMaxVisResolution;
     KnobIntWPtr _maxVisResolution;
 

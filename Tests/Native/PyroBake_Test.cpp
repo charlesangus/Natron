@@ -242,10 +242,14 @@ TEST_F(PyroBakeVolumeTest, RegisteredIdentityAndKnobDefaults)
 
     for (const char* name : { "secondFireMaskCenter", "fireMaskCenter", "scatterMaskingRamp", "fireColorRamp", "secondFireColorRamp",
                               "computeFireSourceRange", "computeSecondFireColorRange", kPyroBakeParamDownsample,
-                              kPyroBakeParamAssignMaterial, kPyroBakeParamMaxVisResolution, kPyroBakeParamBakeFireDensity }) {
+                              kPyroBakeParamAssignMaterial, kPyroBakeParamMaterialPath, kPyroBakeParamMaxVisResolution, kPyroBakeParamBakeFireDensity }) {
         const bool expected = std::string(name) != "secondFireMaskCenter";
         EXPECT_EQ(expected, node->getKnobByName(name) != nullptr) << name;
     }
+    const KnobStringPtr materialPath = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kPyroBakeParamMaterialPath));
+    ASSERT_TRUE(materialPath != nullptr);
+    EXPECT_EQ(std::string("Material Path"), materialPath->getLabel());
+    EXPECT_EQ("", materialPath->getValue());
 }
 
 class PyroSolverLookTest
@@ -382,6 +386,38 @@ protected:
         return std::find(names.begin(), names.end(), name) != names.end();
     }
 
+    static std::vector<std::string> materialPaths(const GeoDetailConstPtr& detail)
+    {
+        std::vector<std::string> paths;
+        const GeoAttribute* attribute = detail->findAttribute(eGeoAttribClassPrimitive, "usdmaterialpath");
+        detail->primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+            if (detail->primitiveType(prim) == eGeoPrimitiveVDB) {
+                paths.push_back(attribute ? std::string(attribute->getString(std::size_t(prim))) : std::string());
+            }
+        });
+
+        return paths;
+    }
+
+    NodePtr bakeOfFog()
+    {
+        NodePtr sphere = add(PLUGINID_NATRON_GEOPRIMITIVE);
+        NodePtr volume = add(PLUGINID_NATRON_VDBFROMPOLYGONS);
+        NodePtr node = add(PLUGINID_NATRON_PYROBAKEVOLUME);
+        if (!sphere || !volume || !node) {
+            return NodePtr();
+        }
+        setChoice(sphere, kGeoPrimitiveParamType, (int)eGeoShapeSphere);
+        setDouble(sphere, kGeoPrimitiveParamSphereRadius, 0.5);
+        connectNodes(sphere, volume, 0, true);
+        setBool(volume, kVDBFromPolygonsParamFogVDB, true);
+        setBool(volume, kVDBFromPolygonsParamDistanceVDB, false);
+        setDouble(volume, kVDBFromPolygonsParamVoxelSize, 0.2);
+        connectNodes(volume, node, 0, true);
+
+        return node;
+    }
+
     std::vector<NodePtr> _nodes;
 };
 
@@ -421,4 +457,93 @@ TEST_F(PyroSolverLookTest, EditingTheLookDoesNotSolveAgain)
     setDouble(node, kPyroSolverParamTimeScale, 0.5);
     ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &edited, &error)) << error;
     EXPECT_GT(pyro->getSolvedFrameCount(), solved);
+}
+
+TEST_F(PyroSolverLookTest, AssignMaterialStampsEveryVolumeWithThePath)
+{
+    NodePtr node = solverWithLook();
+    ASSERT_TRUE(node != NULL);
+    setBool(node, kPyroBakeParamAssignMaterial, true);
+    setString(node, kPyroBakeParamMaterialPath, "/materials/fire");
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error)) << error;
+    ASSERT_TRUE(detail != NULL);
+    const std::vector<std::string> paths = materialPaths(detail);
+    ASSERT_GE(paths.size(), 2u);
+    for (const std::string& path : paths) {
+        EXPECT_EQ("/materials/fire", path);
+    }
+}
+
+TEST_F(PyroSolverLookTest, AssignMaterialOffLeavesTheVolumesUnbound)
+{
+    NodePtr node = solverWithLook();
+    ASSERT_TRUE(node != NULL);
+    setString(node, kPyroBakeParamMaterialPath, "/materials/fire");
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error)) << error;
+    ASSERT_TRUE(detail != NULL);
+    for (const std::string& path : materialPaths(detail)) {
+        EXPECT_TRUE(path.empty());
+    }
+}
+
+TEST_F(PyroSolverLookTest, EditingTheMaterialPathDoesNotSolveAgain)
+{
+    NodePtr node = solverWithLook();
+    ASSERT_TRUE(node != NULL);
+    const std::shared_ptr<PyroSolver> pyro = std::dynamic_pointer_cast<PyroSolver>(node->getEffectInstance());
+    ASSERT_TRUE(pyro != NULL);
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error)) << error;
+    const std::uint64_t solved = pyro->getSolvedFrameCount();
+
+    setBool(node, kPyroBakeParamAssignMaterial, true);
+    setString(node, kPyroBakeParamMaterialPath, "/materials/smoke");
+    GeoDetailConstPtr edited;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &edited, &error)) << error;
+    EXPECT_EQ(solved, pyro->getSolvedFrameCount());
+    ASSERT_TRUE(edited != NULL);
+    for (const std::string& path : materialPaths(edited)) {
+        EXPECT_EQ("/materials/smoke", path);
+    }
+}
+
+TEST_F(PyroSolverLookTest, BakeVolumeAssignMaterialStampsEveryVolume)
+{
+    NodePtr node = bakeOfFog();
+    ASSERT_TRUE(node != NULL);
+    setBool(node, kPyroBakeParamAssignMaterial, true);
+    setString(node, kPyroBakeParamMaterialPath, "/materials/fire");
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 1., &detail, &error)) << error;
+    ASSERT_TRUE(detail != NULL);
+    const std::vector<std::string> paths = materialPaths(detail);
+    ASSERT_FALSE(paths.empty());
+    for (const std::string& path : paths) {
+        EXPECT_EQ("/materials/fire", path);
+    }
+}
+
+TEST_F(PyroSolverLookTest, BakeVolumeAssignMaterialWithAnEmptyPathWarnsAndLeavesVolumesUnbound)
+{
+    NodePtr node = bakeOfFog();
+    ASSERT_TRUE(node != NULL);
+    setBool(node, kPyroBakeParamAssignMaterial, true);
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 1., &detail, &error)) << error;
+    ASSERT_TRUE(detail != NULL);
+    ASSERT_FALSE(materialPaths(detail).empty());
+    for (const std::string& path : materialPaths(detail)) {
+        EXPECT_TRUE(path.empty());
+    }
+    QString message;
+    int type = 0;
+    node->getPersistentMessage(&message, &type, false);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("Material Path")));
 }

@@ -12,7 +12,6 @@ set(_natron_serial_suites
     StagedImageEffectTiming
     BezierEditScalingTiming
     AiAbortTiming
-    # Asserts wall-clock bounds on a cold sync and a one-parameter edit.
     MtlxTranslationScale
     # About 147 s alone, but every render clears the whole cache, which walks a 70-node Merge chain,
     # so beside other suites under `ctest -j` it passes the default timeout.

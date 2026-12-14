@@ -49,7 +49,8 @@ struct MtlxStageTotal {
 
 /**
 Process-wide per-stage totals of material translation, summed over every thread. The stages do not
-nest, so their total never exceeds the wall time spent translating. Cheap enough to stay on in
+nest, but scopes on different threads overlap, so the sum can exceed wall time; subtracting it from
+wall time is meaningful only for a serial measurement. Cheap enough to stay on in
 release: a scope costs two steady_clock reads and two relaxed atomic adds.
 **/
 class MtlxTranslationTimings {

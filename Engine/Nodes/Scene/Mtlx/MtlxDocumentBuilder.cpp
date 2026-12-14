@@ -18,8 +18,6 @@
  * ***** END LICENSE BLOCK ***** */
 
 /*
- * The functions below are ported from OpenUSD 26.08, pxr/imaging/hdMtlx/hdMtlx.cpp:
- *
  * Copyright 2021 Pixar
  *
  * Licensed under the terms set forth in the LICENSE.txt file available at

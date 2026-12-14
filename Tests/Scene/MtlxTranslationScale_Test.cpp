@@ -227,7 +227,13 @@ hasTranslatedNetwork(const HdSceneIndexBaseRefPtr& index,
         return false;
     }
     const HdContainerDataSourceHandle material = HdContainerDataSource::Cast(prim.dataSource->Get(HdMaterialSchemaTokens->material));
-    return material && HdContainerDataSource::Cast(material->Get(TfToken(kMtlxMoonRayContext)));
+    const HdContainerDataSourceHandle network = material ? HdContainerDataSource::Cast(material->Get(TfToken(kMtlxMoonRayContext))) : HdContainerDataSourceHandle();
+    if (!network) {
+        return false;
+    }
+    // An untranslatable material gets the single-node fallback network under the same context.
+    HdDataSourceMaterialNetworkInterface read(path, network, HdContainerDataSourceHandle());
+    return read.GetNodeNames().size() > 1;
 }
 
 // The translated roughness of path's material, or an empty value when it did not translate.

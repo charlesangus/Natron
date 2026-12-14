@@ -296,10 +296,23 @@ struct NamedNetwork {
     HdMaterialNetwork2 network;
 };
 
+// hdMtlx writes both the value and the connection of a connected input, which never validates, so
+// the shapes that should validate drop the authored value of every connected input.
+HdMaterialNetwork2
+withoutValuesOnConnectedInputs(HdMaterialNetwork2 network)
+{
+    for (auto& node : network.nodes) {
+        for (const auto& connection : node.second.inputConnections) {
+            node.second.parameters.erase(connection.first);
+        }
+    }
+    return network;
+}
+
 std::vector<NamedNetwork>
 networks()
 {
-    return {
+    std::vector<NamedNetwork> valid = {
         { "surface", surfaceNetwork() },
         { "typed_parameters", typedParametersNetwork() },
         { "two_node", twoNodeNetwork() },
@@ -315,6 +328,11 @@ networks()
         { "version_1_38_upgrades", swizzleNetwork() },
         { "version_1_37_imports", withVersion(geomPropNetwork(), "1.37") }
     };
+    for (NamedNetwork& named : valid) {
+        named.network = withoutValuesOnConnectedInputs(named.network);
+    }
+    valid.push_back({ "connected_input_with_value", texturedNetwork() });
+    return valid;
 }
 
 // The library elements of hdMtlx's document are imported copies, each marked with the file it
@@ -378,6 +396,7 @@ TEST(MtlxDocumentBuilder, MatchesHdMtlxForEveryNetworkShape)
             std::string expectedMessage;
             std::string builtMessage;
             EXPECT_EQ(expected->validate(&expectedMessage), built->validate(&builtMessage)) << builtMessage;
+            EXPECT_EQ(expectedMessage, builtMessage);
         }
     }
     EXPECT_EQ(libraryChildren, library.document()->getChildren().size());

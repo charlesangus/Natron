@@ -59,8 +59,15 @@ def gh(args, check=True):
     return proc
 
 
-def repo_exists():
-    return gh(["repo", "view", MIRROR_REPO, "--json", "name"], check=False).returncode == 0
+def repo_state():
+    """None if the repository is missing, else True when it has no commits."""
+    proc = gh(["repo", "view", MIRROR_REPO, "--json", "isEmpty"], check=False)
+    if proc.returncode != 0:
+        return None
+    try:
+        return bool(json.loads(proc.stdout)["isEmpty"])
+    except (ValueError, KeyError):
+        raise MirrorError("unexpected gh repo view output: %s" % proc.stdout.strip()[-400:])
 
 
 def release_assets(tag):
@@ -201,17 +208,21 @@ def cmd_upload(args):
     entries = select(pins, args.names)
     base = args.workdir or tempfile.mkdtemp(prefix="natron-deps-mirror-")
     os.makedirs(base, exist_ok=True)
-    if not repo_exists():
+    state = repo_state()
+    if state is True:
+        print("repository %s exists but is empty; GitHub refuses releases on an empty repository. "
+              "Add an initial commit (for example a README) and rerun." % MIRROR_REPO, file=sys.stderr)
+        return 1
+    fresh_repo = state is None
+    if fresh_repo:
         if args.dry_run:
             print("would create public repository %s" % MIRROR_REPO)
         else:
-            gh(["repo", "create", MIRROR_REPO, "--public", "--description",
+            gh(["repo", "create", MIRROR_REPO, "--public", "--add-readme", "--description",
                 "Mirror of the pinned build downloads for Natron"])
             print("created repository %s" % MIRROR_REPO)
-        fresh_repo = True
-    else:
-        fresh_repo = False
     status = 0
+    refused = []
     for entry in entries:
         name = entry["name"]
         try:
@@ -228,7 +239,13 @@ def cmd_upload(args):
             result = "refused (%s)" % exc
         if result.startswith("refused"):
             status = 1
+            refused.append((name, result))
         print("%s: %s" % (name, result))
+    if refused:
+        print("\n%d of %d pins refused:" % (len(refused), len(entries)), file=sys.stderr)
+        for name, result in refused:
+            print("  %s: %s" % (name, result), file=sys.stderr)
+        print("retry with: mirror.py upload %s" % " ".join(n for n, _ in refused), file=sys.stderr)
     if not args.workdir:
         shutil.rmtree(base, ignore_errors=True)
     return status
@@ -308,13 +325,18 @@ def self_test():
     try:
         sub = os.path.join(tmp, "sub")
         top = os.path.join(tmp, "top")
-        for d in (sub, top):
+        rel = os.path.join(tmp, "rel")
+        for d in (sub, rel, top):
             os.makedirs(d)
             git(["init", "-q"], d)
         with open(os.path.join(sub, "inner.txt"), "w") as f:
             f.write("inner\n")
         git(["add", "."], sub)
         git(["commit", "-q", "-m", "sub"], sub)
+        with open(os.path.join(rel, "relative.txt"), "w") as f:
+            f.write("relative\n")
+        git(["add", "."], rel)
+        git(["commit", "-q", "-m", "rel"], rel)
         with open(os.path.join(top, "outer.txt"), "w") as f:
             f.write("outer\n")
         script = os.path.join(top, "run.sh")
@@ -322,6 +344,8 @@ def self_test():
             f.write("#!/bin/sh\n")
         os.chmod(script, 0o755)
         git(["submodule", "add", "-q", "file://" + sub, "vendor/sub"], top)
+        git(["submodule", "add", "-q", "file://" + rel, "vendor/rel"], top)
+        git(["config", "-f", ".gitmodules", "submodule.vendor/rel.url", "../rel"], top)
         git(["add", "."], top)
         git(["commit", "-q", "-m", "top"], top)
         commit = git(["rev-parse", "HEAD"], top)
@@ -344,6 +368,7 @@ def self_test():
             infos = tf.getmembers()
         check("no .git members", not any(".git" in n.split("/") for n in names))
         check("submodule content present", "vendor/sub/inner.txt" in names and "outer.txt" in names)
+        check("relative-URL submodule content present", "vendor/rel/relative.txt" in names)
         check(".gitmodules kept", ".gitmodules" in names)
         check("members sorted", names == sorted(names))
         check("ownership and times fixed",
@@ -352,6 +377,14 @@ def self_test():
               {m.name: m.mode for m in infos}.get("run.sh") == 0o755)
         with open(paths[0], "rb") as f:
             check("gzip header mtime is zero", f.read(10)[4:8] == b"\0\0\0\0")
+
+        workdir = os.path.join(tmp, "work3")
+        os.makedirs(workdir)
+        listed = build_git_asset(dict(entry, submodules=["vendor/rel"]), workdir)
+        with tarfile.open(listed) as tf:
+            listed_names = tf.getnames()
+        check("listed submodule paths only",
+              "vendor/rel/relative.txt" in listed_names and "vendor/sub/inner.txt" not in listed_names)
 
         pins = os.path.join(tmp, "pins.json")
         with open(pins, "w") as f:

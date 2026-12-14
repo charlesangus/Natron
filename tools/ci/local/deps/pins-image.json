@@ -35,7 +35,18 @@
     "kind": "git",
     "repo": "https://github.com/charlesangus/openmoonray.git",
     "commit": "6a7279ce491294d32c18c9122ca1f01282c834eb",
-    "submodules": true,
+    "submodules": [
+      "cmake_modules",
+      "arras/arras4_core",
+      "moonray/scene_rdl2",
+      "moonray/mcrt_denoise",
+      "moonray/moonray",
+      "moonray/moonshine",
+      "moonray/moonray_arras/mcrt_messages",
+      "moonray/moonray_arras/mcrt_dataio",
+      "moonray/moonray_arras/mcrt_computation",
+      "moonray/hydra/hdMoonray"
+    ],
     "asset": "openmoonray-6a7279ce4912.tar.gz",
     "sha256": null
   },

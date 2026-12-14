@@ -16,7 +16,7 @@ upstream, with the sha256 enforced on both. This directory sits under
 | `version` | release tag suffix; for git entries the first 12 characters of the commit |
 | `kind` | `archive` (one file at `url`) or `git` (`repo` + full `commit`) |
 | `url` | upstream URL (archive) |
-| `repo`, `commit`, `submodules` | upstream repository, commit, and whether to fetch submodules (git) |
+| `repo`, `commit`, `submodules` | upstream repository, commit, and which submodules to fetch (git): `true` for all, recursively, or a list of paths, initialised non-recursively |
 | `asset` | file name of the mirrored copy |
 | `sha256` | of the file served; for git, of the mirrored snapshot tarball. `null` until measured |
 | `extract` | optional hint for `--extract`: `{"strip": N}` tar components to drop, `{"format": "zip"}` |
@@ -51,7 +51,7 @@ sha256 is null.
 `upload` creates the public `charlesangus/natron-deps` repository if it is
 missing. An archive is downloaded upstream and its pinned sha256 enforced; a
 null sha256 is measured, warned about, and recorded in the pins file. A git
-pin is fetched (recursively with submodules) and packed as a `tar.gz` with no
+pin is fetched (with its submodules, per the pin) and packed as a `tar.gz` with no
 `.git` entries, sorted members, zeroed ownership and times, and a zero gzip
 mtime; its sha256 is recorded in the pins file after the upload succeeds.
 Reproducing the same bytes later also needs the same zlib, so the pinned

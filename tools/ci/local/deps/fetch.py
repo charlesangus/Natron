@@ -160,8 +160,15 @@ def git_checkout(entry, dest_tmp):
                 raise last
             time.sleep(RETRY_DELAY * attempt)
     run_git(["checkout", "-q", "FETCH_HEAD"], dest_tmp)
-    if entry.get("submodules"):
-        run_git(["submodule", "update", "-q", "--init", "--recursive", "--depth", "1"], dest_tmp)
+    submodules = entry.get("submodules")
+    if submodules:
+        # Relative submodule URLs resolve against the origin remote.
+        run_git(["remote", "add", "origin", entry["repo"]], dest_tmp)
+        if submodules is True:
+            run_git(["submodule", "update", "-q", "--init", "--recursive", "--depth", "1"], dest_tmp)
+        else:
+            run_git(["submodule", "update", "-q", "--init", "--depth", "1", "--"] + list(submodules),
+                    dest_tmp)
 
 
 def stage_dir(dest):

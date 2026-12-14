@@ -8566,7 +8566,8 @@ void
 SceneViewportRenderer::setLookThroughCamera(const std::string& path)
 {
     _imp->lookThrough = path;
-    _imp->lookThroughSeen = false;
+    const std::vector<std::string> paths = getStageCameraPaths();
+    _imp->lookThroughSeen = std::find(paths.begin(), paths.end(), path) != paths.end();
     _imp->guideBatchesValid = false;
     _imp->lookThroughOverridePath.clear();
 }
@@ -11015,16 +11016,17 @@ struct ViewModeEntry {
     SceneViewportRenderer::ViewModeEnum mode;
     const char* actionID;
     const char* label;
+    const char* shortName;
 };
 
 const ViewModeEntry kViewModes[] = {
-    { SceneViewportRenderer::eViewModePerspective, kShortcutIDActionViewer3DPerspective, kShortcutDescActionViewer3DPerspective },
-    { SceneViewportRenderer::eViewModeFront, kShortcutIDActionViewer3DFront, kShortcutDescActionViewer3DFront },
-    { SceneViewportRenderer::eViewModeBack, kShortcutIDActionViewer3DBack, kShortcutDescActionViewer3DBack },
-    { SceneViewportRenderer::eViewModeRight, kShortcutIDActionViewer3DRight, kShortcutDescActionViewer3DRight },
-    { SceneViewportRenderer::eViewModeLeft, kShortcutIDActionViewer3DLeft, kShortcutDescActionViewer3DLeft },
-    { SceneViewportRenderer::eViewModeTop, kShortcutIDActionViewer3DTop, kShortcutDescActionViewer3DTop },
-    { SceneViewportRenderer::eViewModeBottom, kShortcutIDActionViewer3DBottom, kShortcutDescActionViewer3DBottom },
+    { SceneViewportRenderer::eViewModePerspective, kShortcutIDActionViewer3DPerspective, kShortcutDescActionViewer3DPerspective, QT_TRANSLATE_NOOP("SceneViewport", "Perspective") },
+    { SceneViewportRenderer::eViewModeFront, kShortcutIDActionViewer3DFront, kShortcutDescActionViewer3DFront, QT_TRANSLATE_NOOP("SceneViewport", "Front") },
+    { SceneViewportRenderer::eViewModeBack, kShortcutIDActionViewer3DBack, kShortcutDescActionViewer3DBack, QT_TRANSLATE_NOOP("SceneViewport", "Back") },
+    { SceneViewportRenderer::eViewModeRight, kShortcutIDActionViewer3DRight, kShortcutDescActionViewer3DRight, QT_TRANSLATE_NOOP("SceneViewport", "Right") },
+    { SceneViewportRenderer::eViewModeLeft, kShortcutIDActionViewer3DLeft, kShortcutDescActionViewer3DLeft, QT_TRANSLATE_NOOP("SceneViewport", "Left") },
+    { SceneViewportRenderer::eViewModeTop, kShortcutIDActionViewer3DTop, kShortcutDescActionViewer3DTop, QT_TRANSLATE_NOOP("SceneViewport", "Top") },
+    { SceneViewportRenderer::eViewModeBottom, kShortcutIDActionViewer3DBottom, kShortcutDescActionViewer3DBottom, QT_TRANSLATE_NOOP("SceneViewport", "Bottom") },
 };
 
 // The view mode a key press asks for, or -1.
@@ -15000,6 +15002,9 @@ SceneViewport::onStageLoadsServiced(const SceneViewportRenderer::FrameBounds& bo
     _imp->loadRoundsServiced = std::max(_imp->loadRoundsServiced, loadRound);
     if (!_imp->renderer.hasPendingStageLoads()) {
         forgetRestoredLoads();
+    }
+    if (_imp->renderer.dropMissingLookThroughCamera()) {
+        fallBackToFreeView();
     }
     if (!bounds.empty && !_imp->renderer.isFramed()) {
         applyFrameBounds(bounds);
@@ -21455,7 +21460,7 @@ SceneViewport::populateViewControlMenu(QMenu* menu)
     const SceneViewportRenderer::ViewModeEnum mode = _imp->renderer.getViewMode();
     QAction* free = menu->addAction(tr("Free Camera"));
     free->setCheckable(true);
-    free->setChecked(current.empty() && (mode == SceneViewportRenderer::eViewModePerspective));
+    free->setChecked(current.empty() && ((mode == SceneViewportRenderer::eViewModePerspective) || (mode == SceneViewportRenderer::eViewModeOrthographic)));
     free->setActionGroup(views);
     free->setShortcut(keySequenceOf(kShortcutIDActionViewer3DPerspective));
     QObject::connect(free, &QAction::triggered, this, [this]() {
@@ -21503,17 +21508,9 @@ SceneViewport::getViewDescription() const
     if (mode != SceneViewportRenderer::eViewModePerspective) {
         for (const ViewModeEntry& entry : kViewModes) {
             if (entry.mode == mode) {
-                QString name = shortcutText(entry.label);
-                const QString suffix = QString::fromUtf8(" View");
-                if (name.endsWith(suffix)) {
-                    name.chop(suffix.size());
-                }
-
-                return name;
+                return QCoreApplication::translate("SceneViewport", entry.shortName);
             }
         }
-
-        return tr("Orthographic");
     }
 
     return tr("Free");

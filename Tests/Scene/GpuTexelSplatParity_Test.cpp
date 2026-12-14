@@ -1026,6 +1026,59 @@ protected:
         EXPECT_EQ(0, tally.failures);
         EXPECT_LE(tally.visibilityDiffs, (int)(0.005 * reached)) << "of " << reached << " texels the mask reaches";
         EXPECT_LE(tally.coverageDiffs, (int)(0.005 * tally.covered)) << "of " << tally.covered << " covered texels";
+
+        if ((c.type == eRotoStrokeTypeEraser) && (c.opacity >= 1.)) {
+            int restored = 0;
+            for (int tile : scene.tiles) {
+                int count = 0;
+                ASSERT_NO_FATAL_FAILURE(countRestored(index, tile, stroke, basePages, cpuPages, gpuPages, &count));
+                restored += count;
+            }
+            EXPECT_GT(restored, 200) << "a full-strength Eraser should restore the base, painted or not, under its brush";
+        }
+    }
+
+    // The texels a target owns that both backends hold at the base's value on the stroke's channels,
+    // all but untouched, where the prior paint differed from the base.
+    void countRestored(const PaintMeshIndex& index,
+                       int tile,
+                       const TexelSplat::Stroke& stroke,
+                       TexelPages& basePages,
+                       TexelPages& cpuPages,
+                       TexelPages& gpuPages,
+                       int* restored)
+    {
+        std::string error;
+        std::vector<Texel> prior;
+        std::vector<Texel> base;
+        std::vector<Texel> cpu;
+        std::vector<Texel> gpu;
+        {
+            TexelPages priorPages(kTileSize, greyBase());
+            ASSERT_TRUE(layPrior(&priorPages, std::vector<int>(1, tile), &error)) << error;
+            ASSERT_TRUE(readTile(priorPages, tile, &prior, &error)) << error;
+        }
+        ASSERT_TRUE(readTile(basePages, tile, &base, &error)) << error;
+        ASSERT_TRUE(readTile(cpuPages, tile, &cpu, &error)) << error;
+        ASSERT_TRUE(readTile(gpuPages, tile, &gpu, &error)) << error;
+        std::vector<int> owner((std::size_t)kTileSize * kTileSize, -1);
+        coverage(index, tile, owner.data());
+        *restored = 0;
+        for (std::size_t i = 0; i < owner.size(); ++i) {
+            if (owner[i] < 0) {
+                continue;
+            }
+            bool atBase = (cpu[i][4] < 1e-3f) && (gpu[i][4] < 1e-3f);
+            bool wasPainted = false;
+            for (int k = 0; (k < 4) && atBase; ++k) {
+                if (!stroke.channels[k]) {
+                    continue;
+                }
+                atBase = (halfSteps(cpu[i][k], base[i][k]) <= 1) && (halfSteps(gpu[i][k], base[i][k]) <= 1);
+                wasPainted = wasPainted || (halfSteps(prior[i][k], base[i][k]) > 1);
+            }
+            *restored += (atBase && wasPainted) ? 1 : 0;
+        }
     }
 
     // The base pages of the eraser, reveal and cloneBase modes expanded from resident tiles lay the

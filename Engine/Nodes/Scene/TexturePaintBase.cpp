@@ -4522,11 +4522,12 @@ struct USDTexturePaintDirect {
     std::shared_ptr<const TexelSplat::Coverage> coverage;
     SceneRaster::ExplicitCamera camera;
     TexelSplat::FootprintEnum footprint = TexelSplat::eFootprintSurface;
-    // What Reveal and Clone from the background read: the base the tiles are composed over.
+    // What Eraser restores, and Reveal and Clone from the background read: the base the tiles are
+    // composed over, under the paint of every session laid.
     std::unique_ptr<TexelPages> base;
     // The tiles whose base holds bit for bit what their file holds while no session is under this one.
     std::set<int> exactBaseTiles;
-    // What Eraser restores: the tiles of the sessions under this one, as is every page's start.
+    // The tiles of the sessions under this one, as is every page's start.
     std::unique_ptr<TexelPages> below;
     std::unique_ptr<TexelPages> pages;
     // The pages' fills read these from the painting threads.
@@ -5819,11 +5820,11 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
             if (!setDirectPaintThrough(direct, *items[i], cancelled, &stroke, &entry.throughWarning, error)) {
                 return false;
             }
-            context.base = (stroke.type == eRotoStrokeTypeEraser) ? direct.below.get() : direct.base.get();
-            // The resident tiles are uploaded from belowPaths, which below reads. base reads other
-            // files, whose texels are the same only where nothing is laid over them and no rounding
-            // or filtering came between.
-            context.residentBaseOfBase = (context.base == direct.below.get()) ? context.residentBase : residentUnpaintedBase;
+            context.base = direct.base.get();
+            // The resident tiles are uploaded from belowPaths, the tiles of the sessions under this
+            // one. base reads other files, whose texels are the same only where nothing is laid
+            // over them and no rounding or filtering came between.
+            context.residentBaseOfBase = residentUnpaintedBase;
             const std::size_t dabsBefore = entry.live->dabCount();
             const int restartsBefore = entry.live->restarts();
             for (std::size_t attempt = 0;; ++attempt) {

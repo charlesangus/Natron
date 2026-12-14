@@ -2273,6 +2273,62 @@ TEST_F(USDTexturePaintTest, UndoingADirectStrokeIsExactFromTheJournalAndFromARep
     EXPECT_EQ(privateReplays, effect->getDirectPrivateReplayCount());
 }
 
+TEST_F(USDTexturePaintTest, DirectEraserRestoresTheBaseUnderAnEarlierSessionsPaintAndItsUndoBringsThePaintBack)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr first;
+    NodePtr paint = createPaintedQuads(dir, &first);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    setPaintModel(paint, USDTexturePaint::ePaintModelDirect);
+    USDTexturePaint::setSessionPaintModel(first, USDTexturePaint::ePaintModelDirect);
+    ImagePtr tile = renderTile(paint);
+    ASSERT_TRUE(bool(tile));
+    const BufferPixel base = texelAt(tile, 0.5, 0.5);
+    const std::vector<float> unpainted = tileTexels(tile);
+
+    setColor(addBrushStroke(paint, first, eRotoStrokeTypeSolid, "solid", kRedU, 0.5), 0., 1., 0.);
+    endStroke(paint);
+    awaitDirectCatchUp(paint, first);
+    tile = renderTile(paint);
+    ASSERT_TRUE(bool(tile));
+    expectColor(texelAt(tile, 0.5, 0.5), 0.f, 1.f, 0.f, 1.f, "the solid stroke");
+    const std::vector<float> painted = tileTexels(tile);
+    const std::size_t paintedTexels = countDifferences(unpainted, painted, 1e-3f);
+    ASSERT_GT(paintedTexels, 0u);
+
+    // A session of its own, as a tool switch makes: the solid paint is then the tiles under it.
+    RotoLayerPtr second = effect->addSession(viewCamera());
+    ASSERT_TRUE(bool(second));
+    EXPECT_EQ(USDTexturePaint::ePaintModelDirect, USDTexturePaint::getSessionPaintModel(second));
+    RotoStrokeItemPtr eraser = addBrushStroke(paint, second, eRotoStrokeTypeEraser, "eraser", kRedU, 0.5);
+    endStroke(paint);
+    RotoCurveInteractPtr interact = RotoCurveInteract::create(effect);
+    ASSERT_TRUE(bool(interact));
+    AddStrokeUndoCommand command(interact, eraser);
+    command.redo();
+    awaitDirectCatchUp(paint, second);
+    appPTR->clearAllCaches();
+    tile = renderTile(paint);
+    ASSERT_TRUE(bool(tile));
+    expectColor(texelAt(tile, 0.5, 0.5), base.rgba[0], base.rgba[1], base.rgba[2], base.rgba[3], "erased back to the base");
+    const std::vector<float> erased = tileTexels(tile);
+    EXPECT_LT(countDifferences(unpainted, erased, 1e-3f), paintedTexels) << "the eraser takes the paint off";
+    EXPECT_GT(countDifferences(painted, erased, 1e-3f), 0u);
+
+    command.undo();
+    awaitDirectCatchUp(paint, second);
+    appPTR->clearAllCaches();
+    EXPECT_EQ(0u, countDifferences(painted, tileTexels(renderTile(paint)), 0.f)) << "undone";
+
+    command.redo();
+    awaitDirectCatchUp(paint, second);
+    appPTR->clearAllCaches();
+    EXPECT_EQ(0u, countDifferences(erased, tileTexels(renderTile(paint)), 0.f)) << "redone";
+}
+
 TEST_F(USDTexturePaintTest, PaintMemoryStatsFollowFiveDirectStrokes)
 {
     QTemporaryDir dir;

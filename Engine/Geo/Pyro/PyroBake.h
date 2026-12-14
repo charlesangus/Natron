@@ -261,8 +261,9 @@ inline constexpr const char* kPyroBakeMaterialPathAttr = "usdmaterialpath";
  * (a level set is resampled with its distance field rebuilt instead), all coarsened by one integer
  * factor so no copy's largest axis passes @p maxResolution, and
  * tags the originals with purpose render and path "<path>/render" and the copies with purpose
- * proxy and path "<path>/proxy" (the primitive's own path attribute, or none). Returns false and
- * writes nothing when every volume already fits.
+ * proxy and path "<path>/proxy" (the primitive's own path attribute, or none). A level set whose
+ * rebuilt narrow band alone is wider than @p maxResolution gets no copy. Returns false and
+ * writes nothing when every volume already fits or no copy fits.
  **/
 bool pyroBakeAddProxy(GeoDetailBuilder& builder,
                       int maxResolution);

@@ -71,7 +71,6 @@
 // USDVolumeMaterial::getStormRampStopName() gives.
 #define kUSDVolumeMaterialStormEmissionRangeMin "emissionRangeMin"
 #define kUSDVolumeMaterialStormEmissionRangeMax "emissionRangeMax"
-// Above 0.5, natronVolume.glslfx's emissionField is a colour, read from the Emission Color Field.
 #define kUSDVolumeMaterialStormUseEmissionColorField "useEmissionColorField"
 
 // The Storm volume shader, installed beside the natronLiveTexture plug-in's plugInfo.json.

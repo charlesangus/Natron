@@ -593,8 +593,6 @@ TEST_F(USDVolumeMaterialTest, AnEmissionGridIsReadForTheEmission)
     EXPECT_EQ(PXR_NS::TfToken("heat"), inputOf<PXR_NS::TfToken>(sourceOf(storm, "emissionField"), "fieldname"));
 }
 
-// A named colour field replaces the scalar emission, ramp included, in Cycles and Storm; MoonRay
-// is written the same; an empty one writes the network the scalar emission always had.
 TEST_F(USDVolumeMaterialTest, AnEmissionColorFieldIsTheEmissionColour)
 {
     NodePtr material = node(PLUGINID_NATRON_USDVOLUMEMATERIAL, "VolumeMaterial1");

@@ -1230,12 +1230,11 @@ pyroBakeApply(GeoDetailBuilder& builder,
 
 namespace {
 
-// The grid's extent in coarse voxels along its longest axis once downsampled by @p factor.
+// @p box's extent in coarse voxels along its longest axis once downsampled by @p factor.
 int
-longestAxis(const openvdb::GridBase& grid,
+longestAxis(const openvdb::CoordBBox& box,
             int factor)
 {
-    const openvdb::CoordBBox box = grid.evalActiveVoxelBoundingBox();
     if (box.empty()) {
         return 0;
     }
@@ -1248,13 +1247,36 @@ longestAxis(const openvdb::GridBase& grid,
     return longest;
 }
 
+bool
+isLevelSet(const openvdb::GridBase& grid)
+{
+    return grid.isType<FloatGrid>() && (grid.getGridClass() == openvdb::GRID_LEVEL_SET);
+}
+
+// The level set's narrow band half width in voxels, which a resample keeps in the coarse voxels.
+int
+bandVoxels(const openvdb::GridBase& grid)
+{
+    const double voxel = grid.voxelSize()[0];
+    const double background = std::abs(double(static_cast<const FloatGrid&>(grid).background()));
+
+    return (voxel > 0.) ? int(std::ceil(background / voxel)) : 3;
+}
+
+int
+ceilDiv(int a,
+        int b)
+{
+    return (a + b - 1) / b;
+}
+
 GeoVDBGridBaseConstPtr
 downsampledProxy(const openvdb::GridBase& grid,
                  int factor)
 {
     // Averaged distances are no longer a distance field with a band of the same width in voxels;
     // a resample rebuilds one.
-    if (grid.isType<FloatGrid>() && (grid.getGridClass() == openvdb::GRID_LEVEL_SET)) {
+    if (isLevelSet(grid)) {
         std::string error;
 
         return geoResampleVDB(grid, *geoScaledVDBTransform(grid, factor), GeoVDBResampleParams(), &error);
@@ -1302,42 +1324,91 @@ pyroBakeAddProxy(GeoDetailBuilder& builder,
                  int maxResolution)
 {
     std::vector<GeoOffset> originals;
+    std::vector<openvdb::CoordBBox> boxes;
     const GeoDetail& detail = builder.detail();
     int longest = 0;
     detail.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
         if (detail.primitiveType(prim) == eGeoPrimitiveVDB) {
             originals.push_back(prim);
-            longest = std::max(longest, longestAxis(*geoVDBGrid(detail, prim), 1));
+            boxes.push_back(geoVDBGrid(detail, prim)->evalActiveVoxelBoundingBox());
+            longest = std::max(longest, longestAxis(boxes.back(), 1));
         }
     });
     if (maxResolution < 1 || longest <= maxResolution) {
         return false;
     }
-    int factor = (longest + maxResolution - 1) / maxResolution;
-    const auto fits = [&]() {
-        return std::all_of(originals.begin(), originals.end(), [&](GeoOffset prim) {
-            return longestAxis(*geoVDBGrid(detail, prim), factor) <= maxResolution;
-        });
+
+    // Box-filtered grids only shrink to the coarse cells their bounding box covers, so their
+    // factor is exact from the boxes alone.
+    int factor = ceilDiv(longest, maxResolution);
+    const auto boxesFit = [&](int f) {
+        return std::all_of(boxes.begin(), boxes.end(), [&](const openvdb::CoordBBox& box) { return longestAxis(box, f) <= maxResolution; });
     };
-    while (!fits()) {
+    while (!boxesFit(factor)) {
         ++factor;
     }
-    // A level set's proxy is resampled with a rebuilt narrow band, which is wider in coarse
-    // voxels than the estimate above, so the factor is checked against the proxies themselves.
-    std::vector<GeoVDBGridBaseConstPtr> proxies;
-    for (;;) {
-        proxies.clear();
-        bool fit = true;
-        for (const GeoOffset prim : originals) {
-            proxies.push_back(downsampledProxy(*geoVDBGrid(detail, prim), factor));
-            if (proxies.back() && (longestAxis(*proxies.back(), 1) > maxResolution)) {
-                fit = false;
+
+    // A rebuilt level set keeps its band width in coarse voxels, so only its surface shrinks with
+    // the factor: the factor is predicted from the surface extent and the band, then corrected
+    // from the band the rebuild actually produced. A limit no wider than the band cannot be met
+    // at any factor, and that level set gets no proxy.
+    std::vector<GeoVDBGridBaseConstPtr> proxies(originals.size());
+    std::vector<std::size_t> levelSets;
+    std::vector<int> surfaces(originals.size(), 0);
+    std::vector<bool> reachable(originals.size(), true);
+    for (std::size_t i = 0; i < originals.size(); ++i) {
+        const openvdb::GridBase& grid = *geoVDBGrid(detail, originals[i]);
+        if (!isLevelSet(grid) || boxes[i].empty()) {
+            continue;
+        }
+        levelSets.push_back(i);
+        const int band = bandVoxels(grid);
+        surfaces[i] = std::max(1, longestAxis(boxes[i], 1) - 2 * band);
+        const int room = maxResolution - 2 * band - 1;
+        if (room < 1) {
+            reachable[i] = false;
+        } else {
+            factor = std::max(factor, ceilDiv(surfaces[i], room));
+        }
+    }
+    const int kMaxLevelSetAttempts = 4;
+    for (int attempt = 0; !levelSets.empty() && (attempt < kMaxLevelSetAttempts); ++attempt) {
+        int next = factor;
+        for (const std::size_t i : levelSets) {
+            if (!reachable[i]) {
+                proxies[i].reset();
+                continue;
+            }
+            proxies[i] = downsampledProxy(*geoVDBGrid(detail, originals[i]), factor);
+            const int extent = proxies[i] ? longestAxis(proxies[i]->evalActiveVoxelBoundingBox(), 1) : 0;
+            if (extent <= maxResolution) {
+                continue;
+            }
+            const int band = extent - ceilDiv(surfaces[i], factor);
+            const int room = maxResolution - band;
+            if ((room < 1) || (factor >= surfaces[i])) {
+                reachable[i] = false;
+            } else {
+                next = std::max(next, std::max(factor + 1, ceilDiv(surfaces[i], room)));
             }
         }
-        if (fit || (factor >= longest)) {
+        if ((next == factor) || (attempt + 1 == kMaxLevelSetAttempts)) {
             break;
         }
-        ++factor;
+        factor = next;
+    }
+    for (const std::size_t i : levelSets) {
+        if (proxies[i] && (longestAxis(proxies[i]->evalActiveVoxelBoundingBox(), 1) > maxResolution)) {
+            proxies[i].reset();
+        }
+    }
+    for (std::size_t i = 0; i < originals.size(); ++i) {
+        if (std::find(levelSets.begin(), levelSets.end(), i) == levelSets.end()) {
+            proxies[i] = downsampledProxy(*geoVDBGrid(detail, originals[i]), factor);
+        }
+    }
+    if (std::none_of(proxies.begin(), proxies.end(), [](const GeoVDBGridBaseConstPtr& p) { return bool(p); })) {
+        return false;
     }
 
     const GeoAttribute* pathAttribute = detail.findAttribute(eGeoAttribClassPrimitive, kPyroBakePathAttr);

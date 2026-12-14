@@ -10,8 +10,7 @@
 // the extinction, as the ray-marcher expects. With the emission ramp off it is
 // Emission Strength x the emission grid x Emission Color; with it on, Emission
 // Strength x the ramp's colour at the grid's value, the ramp carrying the
-// brightness as well as the hue. With a colour field it is Emission Strength x
-// the field's colour.
+// brightness as well as the hue.
 //
 
 -- configuration

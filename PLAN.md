@@ -755,7 +755,7 @@ future core work has solid ground to build on.
 | M661 | Forced Geometry Draw States | done | M481 | | E9 | F44 | | [M661-forced-geometry-draw-states.md](PLAN/MILESTONES/M661-forced-geometry-draw-states.md) |
 | M662 | Type-Aware Input Wiring | done | - | | E10 | F44 | | [M662-type-aware-input-wiring.md](PLAN/MILESTONES/M662-type-aware-input-wiring.md) |
 | M663 | Roto Still Frame And Edit Speed | todo | M299 |  | E6 |  | | [M663-roto-still-frame-and-edit-speed.md](PLAN/MILESTONES/M663-roto-still-frame-and-edit-speed.md) |
-| M664 | Delegate Light Unit Parity | doing | M365 | natron-executor-2 | E9 |  | | [M664-delegate-light-unit-parity.md](PLAN/MILESTONES/M664-delegate-light-unit-parity.md) |
+| M664 | Delegate Light Unit Parity | doing | M365 | natron-executor-2 | E9 |  | uat | [M664-delegate-light-unit-parity.md](PLAN/MILESTONES/M664-delegate-light-unit-parity.md) |
 | M778 | USDLight Full Schema | todo | - |  | E27 | F38 | | [M778-usdlight-full-schema.md](PLAN/MILESTONES/M778-usdlight-full-schema.md) |
 | M779 | USD Light Filters | todo | M778 |  | E27 | F38 | | [M779-usd-light-filters.md](PLAN/MILESTONES/M779-usd-light-filters.md) |
 | M780 | Delegate Light Feature Parity | todo | M664, M778 |  | E9 | F38 | | [M780-delegate-light-feature-parity.md](PLAN/MILESTONES/M780-delegate-light-feature-parity.md) |

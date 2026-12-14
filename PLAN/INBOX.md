@@ -181,3 +181,8 @@ USDRenderMoonRayDeepTest failed both attempts in M548 - Pyro Quick Setups And Ch
 ### 2026-12-14T21:50:00Z — info
 - refs: none
 - Flakes (natron-executor-6), both passed on ctest's serial retry, in M826 - Raster In The Region Recorder's remote gate 49362386837 (34e62deeb1, ctest shard 1). Neither suite is touched by M826 (GPU region recorder and StagedImageEffect only). (1) `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull`: worst pixel difference 0.117 against 0.01 at pixel 9,20 (`Tests/Scene/USDRenderMoonRay_Test.cpp:3391`), a third different pixel after the two already filed, so still a non-repeatable fog-coverage render. (2) `USDRenderViewerRefineTest.AViewerRequestThroughAMergeRefinesAndCachesOnlyTheFinalPass`: 57 refinement samples instead of 64 (`Tests/Scene/USDRender_Test.cpp:4829`), the same 57 as natron-executor-2's entry for M852's gate, but here it passed on retry. Likely for M835 - Gate Flakes And Weak Checks.
+
+### 2026-12-15T01:30:00Z — change-request
+- refs: M664
+- from: natron-executor-2
+- body: Flake: `USDRenderMoonRayDeepTest` failed once and passed on retry in the M664 - Delegate Light Unit Parity gate on e589f9ce44 (same suite as the main-side failure filed from the M734 gate).

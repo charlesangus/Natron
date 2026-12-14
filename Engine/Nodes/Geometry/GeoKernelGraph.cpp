@@ -197,8 +197,13 @@ GeoKernelGraph::populateNewGraph()
         args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
         args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
         args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
-        args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, context.getInputLabel(i));
-        ignore_result(getApp()->createNode(args));
+        // A saved project lists a group's nodes sorted by script name and a load recreates the
+        // inputs in that order, so the script names must sort in input order; the label is what shows.
+        args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, "Input" + std::to_string(i + 1));
+        const NodePtr input = getApp()->createNode(args);
+        if (input) {
+            input->setLabel(context.getInputLabel(i));
+        }
     }
     for (const char* pluginId : { PLUGINID_KERNEL_CONTEXT, PLUGINID_KERNEL_OUTPUT }) {
         CreateNodeArgs args(pluginId, graph);

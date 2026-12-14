@@ -182,7 +182,7 @@ TEST_F(GeoKernelGraphTest, ShellSurvivesSaveLoad)
     NodeGroup* group = groupOf(graph);
     ASSERT_TRUE(group != nullptr);
     const std::size_t innerCount = group->getNodes().size();
-    EXPECT_EQ(2u, innerCount);
+    EXPECT_EQ(4u, innerCount);
     choiceKnob(graph, kGeoKernelGraphParamRunOver)->setValue(3);
 
     ProjectPtr project = getApp()->getProject();

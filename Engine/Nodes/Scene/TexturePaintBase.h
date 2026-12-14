@@ -99,6 +99,7 @@ struct USDTexturePaintFileStep;
 class USDTexturePaintInteract;
 struct USDTexturePaintDirect;
 struct TexturePaintPenUpSyncs;
+struct TexturePaintDirectStrokeCounts;
 struct TexturePaintPrepare;
 struct TexturePaintPrepareRequest;
 class PaintMeshSource;
@@ -1835,6 +1836,8 @@ private:
     // What a preparation opened for a session not made yet, which the next one on top takes when the
     // tiles under it are the same.
     std::shared_ptr<USDTexturePaintDirect> _preparedDirect;
+    // The pen strokes of each item counted in the paint phase stats, by every Direct paint of the node.
+    std::shared_ptr<TexturePaintDirectStrokeCounts> _directStrokeCounts;
     std::atomic<quint64> _directReplays { 0 };
     std::atomic<quint64> _directDeviceUndos { 0 };
     std::atomic<quint64> _directPrivateReplays { 0 };

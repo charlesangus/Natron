@@ -32,7 +32,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
   - verify: `PyroCheckpoint_Test`: sim to 20 with interval 5, clear the cache, request 22: steps run only for 21–22, and frame 22 matches an uninterrupted run within tolerance.
   - size: M
 
-- [ ] M548.P1.T3 — PyroBakeVolume Quick Setups menu
+- [x] M548.P1.T3 — PyroBakeVolume Quick Setups menu
   - files: `Engine/Nodes/Pyro/PyroBakeVolume.{h,cpp}`, `Engine/Nodes/Pyro/PyroQuickSetups.{h,cpp}`, `Tests/Native/PyroQuickSetups_Test.cpp`, `Engine/Nodes/Pyro/docs/PyroBakeVolume.md`
   - approach: A Quick Setup menu on `PyroBakeVolume` with Create Material, Break Material References, Create Lights, Create Lights/Cameras, Create Render Stage, Sharpen Volume and Cache Simulation. The last five reuse the P1.T1 builders anchored on the bake node; Create Material creates a `USDVolumeMaterial` bound through the bake node's Material Path; Break Material References clears the material-path attribute. One undo macro per entry.
   - verify: `PyroQuickSetups_Test` covers each bake-node entry: expected nodes and connections; one undo removes them.
@@ -61,3 +61,4 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 ## Decisions
 - 2026-12-14: Audit (P2.T1) found 9 PyroSolver advection controls never wired (engine struct `PyroAdvectSettings` already exists; gap dates from M541 - Pyro Advection And Pressure) and 7 PyroBakeVolume Quick Setups entries missing. Both are knob wiring, not new solver features, so they stay in M548 as P1.T4 and P1.T3. Dropped controls (Height Field, Feedback Scale, IOP Iterations, Convert to VDB) already carry recorded reasons. Table: `.local/tmp/m548/audit.md` (PR body only).
 - 2026-12-14: P1.T1 choices: Sharpen Volume adds a PyroPostProcess after the solver and sets solver Sharpening to 1 (PyroPostProcess has no sharpen control); Initialize Smoke sources density only with Create Flame Field off; Create Render Stage reuses an existing bake node, feeds GeoToUSD + USDMerge (key distant light, dome fill, camera) into USDRender; existing solver inputs are kept behind a GeoMerge. No GUI entry point for the no-solver case yet (core path only).
+- 2026-12-14: P1.T3 choices: bake-node Create Material also turns Assign Material on (else the path is never written); it attaches the material to an existing downstream GeoToUSD scene input (USDMerge if taken) or adds a GeoToUSD; Sharpen Volume / Cache Simulation act on the upstream solver, or only add the node after the bake node when none.

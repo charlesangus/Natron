@@ -102,3 +102,6 @@
 ### 2026-12-14T09:40:00Z — info
 - refs: M775
 - Test failure (M775 - Build Download Mirror, mirror-only gate run 49243419297 on 6071c211d4): `LensfunLink.VersionNamesThePinnedCommit` failed (expected and actual both print "f"); 1 of 1402, still failing on rerun. Branch regression from fetch-assets.sh moving to snapshot fetches; being fixed on the milestone branch.
+
+### 2026-12-14T09:40 — change-request — refs: M835
+WarpChainAbortLatencyTest failed once and passed on ctest retry in M547 - Pyro Look And Post-Process gate g10 (release, shard 2, branch milestone/m547-pyro-look-and-post-process at 3b7915cd75). Same Roto abort-latency flake already filed from M862 - Stills Crop Node; add this occurrence to M835 - Gate Flakes And Weak Checks.

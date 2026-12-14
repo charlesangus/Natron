@@ -306,6 +306,17 @@ public:
     }
 
     /**
+     * @brief Whether attribute's port on this node may read output, of a node built for
+     * outputTargets, on inputTargets: canConnectPorts() against describeInputPort(), unless the
+     * node retypes the port to what it is connected to. *reason, if given, receives why not.
+     **/
+    virtual bool acceptsInput(const NetworkAttribute& attribute,
+                              const std::vector<std::string>& outputTargets,
+                              const OutputPortDescriptor& output,
+                              const std::vector<std::string>& inputTargets,
+                              std::string* reason) const;
+
+    /**
      * @brief For a node with varying outputs created from a pipe held by an input: sets its knobs so
      * that an output feeds input, of a node built for inputTargets, when one can. Main thread.
      **/
@@ -402,7 +413,7 @@ public:
     /**
      * @brief Whether input inputLabel of downstream may read output outputName of upstream: the
      * nodes must share a target, the output must exist, the input must be a shown port taking
-     * upstream's targets (NetworkAttribute::targets), and canConnectPorts() must accept the two.
+     * upstream's targets (NetworkAttribute::targets), and downstream's acceptsInput() must accept the two.
      * *reason, if given, receives why a refused connection is refused.
      **/
     static ConnectionCheckEnum checkConnection(const NetworkNode& upstream,

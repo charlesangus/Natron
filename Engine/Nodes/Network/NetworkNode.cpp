@@ -1118,6 +1118,16 @@ NetworkNode::onInputChanged(int inputNb)
     }
 }
 
+bool
+NetworkNode::acceptsInput(const NetworkAttribute& attribute,
+                          const std::vector<std::string>& outputTargets,
+                          const OutputPortDescriptor& output,
+                          const std::vector<std::string>& inputTargets,
+                          std::string* reason) const
+{
+    return canConnectPorts(outputTargets, output, inputTargets, describeInputPort(attribute), reason);
+}
+
 NetworkNode::ConnectionCheckEnum
 NetworkNode::checkConnection(const NetworkNode& upstream,
                              const std::string& outputName,
@@ -1143,7 +1153,7 @@ NetworkNode::checkConnection(const NetworkNode& upstream,
         const std::vector<std::string>& inputTargets = attribute->targets.empty() ? downstream.layout().targets : attribute->targets;
         if (!portTargetsShared(upstream.layout().targets, inputTargets)) {
             check = eConnectionNoCommonTarget;
-        } else if (!canConnectPorts(upstream.layout().targets, *output, inputTargets, downstream.describeInputPort(*attribute), &why)) {
+        } else if (!downstream.acceptsInput(*attribute, upstream.layout().targets, *output, inputTargets, &why)) {
             check = eConnectionTypeMismatch;
         }
     }

@@ -245,6 +245,16 @@ qt_add_resources(NatronEngine ShaderManifest
         "${NatronEngine_SHADER_MANIFEST_DIR}/preview_layout.json"
         "${NatronEngine_SHADER_MANIFEST_DIR}/preview_map.json"
 )
+# The kernel node manifest and page layout Nodes/Network/Kernel/KernelNodeLibrary reads, as
+# :/Kernel/kernel.json and :/Kernel/kernel_layout.json.
+set(NatronEngine_KERNEL_MANIFEST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/Kernel/manifest")
+qt_add_resources(NatronEngine KernelManifest
+    PREFIX "/Kernel"
+    BASE "${NatronEngine_KERNEL_MANIFEST_DIR}"
+    FILES
+        "${NatronEngine_KERNEL_MANIFEST_DIR}/kernel.json"
+        "${NatronEngine_KERNEL_MANIFEST_DIR}/kernel_layout.json"
+)
 # The nodes whose docs/<PluginID>.md is a user-facing reference rather than a developer note
 # are bundled as :/Docs/Nodes/<PluginID>.md; Node::makeDocumentation appends it to the node's
 # Help page.

@@ -41,6 +41,7 @@
 #include <QJsonParseError>
 #include <QJsonValue>
 
+#include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
 #include "Engine/Nodes/Network/PortTypes.h"
 
 NATRON_NAMESPACE_ENTER
@@ -50,6 +51,7 @@ NATRON_NAMESPACE_ANONYMOUS_ENTER
 const char* const kRendererCycles = kShaderTargetCycles;
 const char* const kRendererMoonRay = kShaderTargetMoonRay;
 const char* const kRendererPreview = kShaderTargetPreview;
+const char* const kRendererKernel = kKernelTarget;
 
 // Attributes no group lists go on this page, or on kControlsPage when the node has no groups.
 const char* const kOtherPage = "Other";
@@ -139,6 +141,9 @@ typeTableOf(const std::string& renderer)
     if (renderer == kRendererCycles) {
         return cyclesTypeTable();
     }
+    if (renderer == kRendererKernel) {
+        return kernelPortTypeTable();
+    }
 
     return (renderer == kRendererPreview) ? previewTypeTable() : moonRayTypeTable();
 }
@@ -148,6 +153,9 @@ rendererLabel(const std::string& renderer)
 {
     if (renderer == kRendererCycles) {
         return "Cycles";
+    }
+    if (renderer == kRendererKernel) {
+        return "Kernel";
     }
 
     return (renderer == kRendererPreview) ? "USD Preview" : "MoonRay";
@@ -585,6 +593,60 @@ mapPreviewAttribute(const QJsonObject& json,
     return true;
 }
 
+// A kernel attribute's type is its type under the node's first signature; the signatures retype
+// its port, never its knob.
+bool
+mapKernelAttribute(const QJsonObject& json,
+                   NetworkAttribute* attribute,
+                   std::string* error)
+{
+    const std::string type = toStd(json.value(QLatin1String("type")));
+    const QJsonValue value = json.value(QLatin1String("default"));
+    const QJsonArray choices = json.value(QLatin1String("enum")).toArray();
+
+    if (!kernelPortTypeTable().count(type)) {
+        *error = "attribute " + attribute->name + " has the unknown type " + type;
+
+        return false;
+    }
+    if (!choices.isEmpty()) {
+        attribute->knob = NetworkKnobKind::Choice;
+        const std::string defaultName = toStd(value);
+        for (const QJsonValue& item : choices) {
+            NetworkChoice choice;
+            choice.id = toStd(item);
+            choice.label = shaderChoiceLabel(choice.id);
+            choice.value = choice.id;
+            if (choice.id == defaultName) {
+                attribute->defaultChoice = (int)attribute->choices.size();
+            }
+            attribute->choices.push_back(choice);
+        }
+    } else if (type == "float") {
+        setDimensions(attribute, NetworkKnobKind::Double, 1, value);
+    } else if (type == "int") {
+        setDimensions(attribute, NetworkKnobKind::Int, 1, value);
+    } else if (type == "vector") {
+        setDimensions(attribute, NetworkKnobKind::Double, 3, value, xyz());
+    } else if (type == "vector2") {
+        setDimensions(attribute, NetworkKnobKind::Double, 2, value, { "x", "y" });
+    } else if (type == "vector4") {
+        setDimensions(attribute, NetworkKnobKind::Double, 4, value, { "x", "y", "z", "w" });
+    } else if (type == "string") {
+        attribute->knob = NetworkKnobKind::String;
+        attribute->defaultText = toStd(value);
+    } else if (!attribute->portOnly) {
+        *error = "attribute " + attribute->name + " of type " + type + " has no knob, so it must be port_only";
+
+        return false;
+    }
+    attribute->port.type = type;
+    attribute->port.typeClass = typeClassOf(kernelPortTypeTable(), type);
+    attribute->hint = toStd(json.value(QLatin1String("hint")));
+
+    return true;
+}
+
 // Gives every attribute of each ramp the ramp's knob: its label, and curves with one control point
 // per position, from the ramp's positions, values and interpolations arrays.
 void
@@ -657,9 +719,13 @@ setIdentity(const std::string& renderer,
     layout->pluginId = pluginId.empty() ? id : pluginId;
     layout->shaderId = pluginId.empty() ? std::string() : id;
     layout->label = shaderLabelFromScriptName(toStd(node.value(QLatin1String("name"))));
-    layout->grouping = (renderer == kRendererCycles) ? kShaderGroupCycles : (renderer == kRendererPreview) ? kShaderGroupPreview
-                                                                                                           : kShaderGroupMoonRay;
     layout->category = shaderLabelFromScriptName(toStd(node.value(QLatin1String("kind"))));
+    if (renderer == kRendererKernel) {
+        layout->grouping = std::string(kKernelNodeGroup) + "/" + layout->category;
+    } else {
+        layout->grouping = (renderer == kRendererCycles) ? kShaderGroupCycles : (renderer == kRendererPreview) ? kShaderGroupPreview
+                                                                                                               : kShaderGroupMoonRay;
+    }
     layout->targets.clear();
     for (const QJsonValue& target : node.value(QLatin1String("targets")).toArray()) {
         layout->targets.push_back(toStd(target));
@@ -719,10 +785,14 @@ buildLayout(const std::string& renderer,
 {
     const bool cycles = (renderer == kRendererCycles);
     const bool preview = (renderer == kRendererPreview);
+    const bool kernel = (renderer == kRendererKernel);
     const std::string name = toStd(node.value(QLatin1String("name")));
 
     setIdentity(renderer, node, layout);
     layout->description = rendererLabel(renderer) + " " + toStd(node.value(QLatin1String("kind"))) + " " + name + ".";
+    if (kernel && node.contains(QLatin1String("description"))) {
+        layout->description = toStd(node.value(QLatin1String("description")));
+    }
 
     // The page of each attribute a layout group lists, and the pages in their order.
     std::map<std::string, std::string> listedPage;
@@ -770,8 +840,16 @@ buildLayout(const std::string& renderer,
                 groupOrder.push_back(attribute.page);
             }
         }
-        const bool mapped = cycles ? mapCyclesAttribute(json, &attribute, error) : preview ? mapPreviewAttribute(json, &attribute, error)
-                                                                                           : mapMoonRayAttribute(json, &attribute, error);
+        bool mapped = false;
+        if (cycles) {
+            mapped = mapCyclesAttribute(json, &attribute, error);
+        } else if (preview) {
+            mapped = mapPreviewAttribute(json, &attribute, error);
+        } else if (kernel) {
+            mapped = mapKernelAttribute(json, &attribute, error);
+        } else {
+            mapped = mapMoonRayAttribute(json, &attribute, error);
+        }
         if (!mapped) {
             *error = layout->pluginId + ": " + *error;
 
@@ -780,7 +858,8 @@ buildLayout(const std::string& renderer,
         attribute.port.attribute = attribute.name;
         attribute.port.page = attribute.page;
         attribute.port.array = json.value(QLatin1String("array")).toBool();
-        attribute.port.varying = attribute.linkable && !attribute.portOnly;
+        // Every kernel port carries a per-element value, port-only ones included.
+        attribute.port.varying = kernel ? attribute.linkable : (attribute.linkable && !attribute.portOnly);
         if (attribute.knob != NetworkKnobKind::None) {
             knobPages.insert(attribute.page);
         }
@@ -791,7 +870,7 @@ buildLayout(const std::string& renderer,
 
         return false;
     }
-    if (!cycles && !preview) {
+    if (renderer == kRendererMoonRay) {
         rampCurves(node.value(QLatin1String("attributes")).toArray(), layout);
     }
     if (!readImageInputs(nodeLayout.value(QLatin1String("image_inputs")).toObject(), layout, error)) {
@@ -992,7 +1071,8 @@ readManifest(const QByteArray& manifest,
     }
     const QJsonObject root = manifestDocument.object();
     document->renderer = toStd(root.value(QLatin1String("renderer")));
-    if ((document->renderer != kRendererCycles) && (document->renderer != kRendererMoonRay) && (document->renderer != kRendererPreview)) {
+    if ((document->renderer != kRendererCycles) && (document->renderer != kRendererMoonRay) && (document->renderer != kRendererPreview)
+        && (document->renderer != kRendererKernel)) {
         *error = "the manifest's renderer \"" + document->renderer + "\" is not one this build reads";
 
         return false;

@@ -22,10 +22,23 @@
 
 #include "Global/Macros.h"
 
+#include <map>
+#include <string>
+
+#include "Engine/Nodes/Network/PortDescriptor.h"
+
 NATRON_NAMESPACE_ENTER
 
 // The network target of kernel nodes.
 #define kKernelTarget "kernel"
+// The menu path kernel nodes are listed under, followed by their category.
+#define kKernelNodeGroup "Kernel"
+
+/**
+ * @brief The kernel target's type names and the class of each: every type a kernel port can
+ * have.
+ **/
+const std::map<std::string, PortTypeClass>& kernelPortTypeTable();
 
 /**
  * @brief Registers the kernel target's type table, stripe colour, label and conversions. Main

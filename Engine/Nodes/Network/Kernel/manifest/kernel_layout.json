@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "renderer": "kernel",
+  "nodes": {
+    "Add": {
+      "search_aliases": ["sum", "plus"]
+    },
+    "Multiply": {
+      "search_aliases": ["product", "times", "scale"]
+    },
+    "Constant": {
+      "search_aliases": ["value", "number"]
+    }
+  }
+}

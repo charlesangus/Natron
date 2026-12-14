@@ -19,20 +19,16 @@
 
 #include "KernelPortTypes.h"
 
-#include <map>
-#include <string>
-
-#include "Engine/Nodes/Network/PortDescriptor.h"
 #include "Engine/Nodes/Network/PortTypes.h"
 
 NATRON_NAMESPACE_ENTER
 
-void
-registerKernelPortTypes()
+const std::map<std::string, PortTypeClass>&
+kernelPortTypeTable()
 {
     // The widths and matrices have no class of their own: they stay Custom and connect only to
     // their own type.
-    const std::map<std::string, PortTypeClass> table = {
+    static const std::map<std::string, PortTypeClass> table = {
         { "float", PortTypeClass::Float },
         { "int", PortTypeClass::Int },
         { "vector", PortTypeClass::Vector3 },
@@ -42,7 +38,14 @@ registerKernelPortTypes()
         { "matrix3", PortTypeClass::Custom },
         { "matrix", PortTypeClass::Custom },
     };
-    registerPortTypeTable(kKernelTarget, table);
+
+    return table;
+}
+
+void
+registerKernelPortTypes()
+{
+    registerPortTypeTable(kKernelTarget, kernelPortTypeTable());
 
     PortColor color;
     color.r = 176;

@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "renderer": "kernel",
+  "nodes": [
+    {
+      "id": "Add",
+      "plugin_id": "kernel_Add",
+      "name": "add",
+      "kind": "arithmetic",
+      "description": "Adds its two inputs.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "input1", "type": "float", "default": 0.0, "linkable": true, "port_only": false },
+        { "name": "input2", "type": "float", "default": 0.0, "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "sum", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": { "input1": "float", "input2": "float" }, "outputs": { "sum": "float" } },
+        { "name": "int", "inputs": { "input1": "int", "input2": "int" }, "outputs": { "sum": "int" } },
+        { "name": "vector", "inputs": { "input1": "vector", "input2": "vector" }, "outputs": { "sum": "vector" } }
+      ],
+      "code": "$out.sum = $in.input1 + $in.input2;"
+    },
+    {
+      "id": "Multiply",
+      "plugin_id": "kernel_Multiply",
+      "name": "multiply",
+      "kind": "arithmetic",
+      "description": "Multiplies its two inputs.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "input1", "type": "float", "default": 1.0, "linkable": true, "port_only": false },
+        { "name": "input2", "type": "float", "default": 1.0, "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "product", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": { "input1": "float", "input2": "float" }, "outputs": { "product": "float" } },
+        { "name": "int", "inputs": { "input1": "int", "input2": "int" }, "outputs": { "product": "int" } },
+        { "name": "vector", "inputs": { "input1": "vector", "input2": "vector" }, "outputs": { "product": "vector" } },
+        { "name": "vector_float", "inputs": { "input1": "vector", "input2": "float" }, "outputs": { "product": "vector" } }
+      ],
+      "code": "$out.product = $in.input1 * $in.input2;"
+    },
+    {
+      "id": "Constant",
+      "plugin_id": "kernel_Constant",
+      "name": "constant",
+      "kind": "constant",
+      "description": "A value that is the same for every element.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "floatValue", "type": "float", "default": 0.0, "linkable": false, "port_only": false },
+        { "name": "intValue", "type": "int", "default": 0, "linkable": false, "port_only": false },
+        { "name": "vectorValue", "type": "vector", "default": [0.0, 0.0, 0.0], "linkable": false, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "value", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "outputs": { "value": "float" } },
+        { "name": "int", "outputs": { "value": "int" } },
+        { "name": "vector", "outputs": { "value": "vector" } }
+      ],
+      "code": {
+        "float": "$out.value = $in.floatValue;",
+        "int": "$out.value = $in.intValue;",
+        "vector": "$out.value = $in.vectorValue;"
+      }
+    }
+  ]
+}

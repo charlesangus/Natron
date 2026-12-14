@@ -1,0 +1,146 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Engine_Nodes_Geometry_GeoKernelGraph_h
+#define Engine_Nodes_Geometry_GeoKernelGraph_h
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "Engine/Geo/GeoKernelBinding.h"
+#include "Engine/Nodes/Network/Kernel/KernelContext.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
+
+#define PLUGINID_NATRON_GEOKERNELGRAPH "GeoKernelGraph"
+
+#define kGeoKernelGraphParamRunOver "runOver"
+#define kGeoKernelGraphParamGroup "group"
+
+NATRON_NAMESPACE_ENTER
+
+/**
+ * @brief The kernel context of geometry: programs run over points, primitives, vertices or the
+ * whole detail of the first of two geometry inputs.
+ **/
+class GeoKernelContext
+    : public KernelContext {
+public:
+    static const GeoKernelContext& instance();
+
+    /** @brief The binding for a run over runOver, reading the ch functions from parameters, which must outlive it. */
+    std::unique_ptr<GeoKernelBinding> createGeoBinding(GeoAttribClassEnum runOver,
+                                                       const GeoKernelParameters* parameters = nullptr) const;
+
+    virtual std::string getName() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual std::unique_ptr<KernelBinding> createBinding(int domain) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual const std::vector<KernelContextBuiltin>& getBuiltins() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual const std::vector<KernelContextAttribute>& getStandardAttributes() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual int getInputCount() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return 2;
+    }
+
+    virtual std::string getInputLabel(int inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+};
+
+/**
+ * @brief A network builder for geometry kernels: the kernel nodes inside it make one program that
+ * runs over the points, primitives, vertices or detail of its Source geometry, which Second
+ * supplies a second geometry to read.
+ **/
+class GeoKernelGraph
+    : public NetworkBuilder,
+      public KernelContextProvider {
+public:
+    static EffectInstance* BuildEffect(NodePtr n)
+    {
+        return new GeoKernelGraph(n);
+    }
+
+    explicit GeoKernelGraph(const NodePtr& node);
+
+    static std::vector<std::string> builderTargets();
+
+    virtual ~GeoKernelGraph();
+
+    virtual int getMajorVersion() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return 1;
+    }
+
+    virtual int getMinorVersion() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return 0;
+    }
+
+    virtual std::string getPluginID() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return PLUGINID_NATRON_GEOKERNELGRAPH;
+    }
+
+    virtual std::string getPluginLabel() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return "Geo Kernel Graph";
+    }
+
+    virtual std::string getPluginDescription() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual void getPluginGrouping(std::list<std::string>* grouping) const OVERRIDE FINAL;
+
+    virtual DataKindEnum getOutputDataKind() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return eDataKindGeometry;
+    }
+
+    virtual DataKindEnum getInputDataKind(int /*inputNb*/) const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return eDataKindGeometry;
+    }
+
+    virtual const KernelContext& getKernelContext() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return GeoKernelContext::instance();
+    }
+
+    // A new graph holds its Source and Second inputs.
+    virtual void populateNewGraph() OVERRIDE FINAL;
+
+private:
+    virtual void initializeKnobs() OVERRIDE FINAL;
+    virtual StatusEnum renderGeometry(const GeoRenderActionArgs& args,
+                                      GeoDetailConstPtr* outputDetail,
+                                      std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    KnobChoiceWPtr _runOver;
+    KnobStringWPtr _group;
+};
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Engine_Nodes_Geometry_GeoKernelGraph_h

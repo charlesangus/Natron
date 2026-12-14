@@ -368,7 +368,7 @@ cullBelow(GridT& grid,
             it.setValueOff();
         }
     }
-    openvdb::tools::prune(grid.tree(), openvdb::zeroVal<typename GridT::ValueType>());
+    openvdb::tools::pruneInactive(grid.tree());
 }
 
 template <typename GridT>
@@ -392,7 +392,7 @@ cullOutside(GridT& grid,
             it.setValueOff();
         }
     }
-    openvdb::tools::prune(grid.tree(), openvdb::zeroVal<typename GridT::ValueType>());
+    openvdb::tools::pruneInactive(grid.tree());
 }
 
 void

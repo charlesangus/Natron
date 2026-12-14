@@ -1218,13 +1218,15 @@ PyroBakeVolume::renderGeometry(const GeoRenderActionArgs& args,
             return eStatusFailed;
         } }, outputDetail, errorMessage);
     if (status == eStatusOK) {
+        // One message slot per node: the info notes would replace a separately posted warning.
         if (assignMaterial && materialPath.empty()) {
-            setPersistentMessage(eMessageTypeWarning, PyroBakeLookKnobs::assignMaterialWarning());
+            notes.insert(notes.begin(), PyroBakeLookKnobs::assignMaterialWarning());
+            setPersistentMessage(eMessageTypeWarning, geoJoinNotes(notes));
         } else {
             clearPersistentMessage(false);
-        }
-        if (node) {
-            node->setQuietInfoMessage(geoJoinNotes(notes));
+            if (node) {
+                node->setQuietInfoMessage(geoJoinNotes(notes));
+            }
         }
     }
 

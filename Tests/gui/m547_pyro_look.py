@@ -274,11 +274,13 @@ try:
             check_fire("cycles", cycles)
 
         section("post-process")
-        require(to_usd.connectInput(0, post), "connect the PyroPostProcess into the GeoToUSD")
         require(post.connectInput(0, bake), "connect the PyroBakeVolume into the PyroPostProcess")
+        to_usd.disconnectInput(0)
+        require(to_usd.connectInput(0, post), "connect the PyroPostProcess into the GeoToUSD")
         post_image = render_to("post_process", STORM_ID)
         check(post_image is not None, "USDRender renders through Storm with Use 16bit Float on")
         check_fire("post process", post_image)
+        to_usd.disconnectInput(0)
         require(to_usd.connectInput(0, bake), "connect the PyroBakeVolume back into the GeoToUSD")
 
         section("max vis resolution")

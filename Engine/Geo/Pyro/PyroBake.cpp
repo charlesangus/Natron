@@ -1322,6 +1322,23 @@ pyroBakeAddProxy(GeoDetailBuilder& builder,
     while (!fits()) {
         ++factor;
     }
+    // A level set's proxy is resampled with a rebuilt narrow band, which is wider in coarse
+    // voxels than the estimate above, so the factor is checked against the proxies themselves.
+    std::vector<GeoVDBGridBaseConstPtr> proxies;
+    for (;;) {
+        proxies.clear();
+        bool fit = true;
+        for (const GeoOffset prim : originals) {
+            proxies.push_back(downsampledProxy(*geoVDBGrid(detail, prim), factor));
+            if (proxies.back() && (longestAxis(*proxies.back(), 1) > maxResolution)) {
+                fit = false;
+            }
+        }
+        if (fit || (factor >= longest)) {
+            break;
+        }
+        ++factor;
+    }
 
     const GeoAttribute* pathAttribute = detail.findAttribute(eGeoAttribClassPrimitive, kPyroBakePathAttr);
     const bool readablePath = pathAttribute && (pathAttribute->storage() == eGeoStorageString) && (pathAttribute->tupleSize() == 1) && !pathAttribute->isArray();
@@ -1336,7 +1353,7 @@ pyroBakeAddProxy(GeoDetailBuilder& builder,
         const GeoOffset prim = originals[i];
         paths.emplace_back(prim, prefixes[i] + "render");
         purposes.emplace_back(prim, "render");
-        const GeoVDBGridBaseConstPtr proxy = downsampledProxy(*geoVDBGrid(detail, prim), factor);
+        const GeoVDBGridBaseConstPtr& proxy = proxies[i];
         if (!proxy) {
             continue;
         }

@@ -135,7 +135,10 @@ try:
 
         ok = yield ("until", stable, RENDER_TIMEOUT_S)
         if not ok:
-            report("NOTE %s VDBWrite message %r, directory %r" % (label, node.getPersistentMessage(), sorted(os.listdir(os.path.dirname(path)))))
+            folder = os.path.dirname(path)
+            report("NOTE %s VDBWrite message %r, PyroSolver message %r, directory %r"
+                   % (label, node.getPersistentMessage(), solver.getPersistentMessage(),
+                      sorted(os.listdir(folder)) if os.path.isdir(folder) else None))
         return ok
 
     app.getProjectParam("frameRange").set(1, LAST_FRAME)

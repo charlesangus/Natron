@@ -414,3 +414,18 @@ TEST_F(VDBWriteNodeTest, ARangeWithoutAFrameNumberFails)
     _writer->getPersistentMessage(&message, &type, false);
     EXPECT_NE(-1, message.indexOf(QString::fromUtf8("no frame number"))) << message.toStdString();
 }
+
+TEST_F(VDBWriteNodeTest, AnInputThatFailsToEvaluateShowsOnTheWriter)
+{
+    KnobFilePtr readerFile = std::dynamic_pointer_cast<KnobFile>(_reader->getKnobByName(kVDBReadParamFile));
+    ASSERT_TRUE(readerFile != NULL);
+    readerFile->setValue(path("missing.vdb"));
+    setFile(path("failed/vol.####.vdb"));
+    render(1, 1);
+    EXPECT_FALSE(QFile::exists(QString::fromStdString(path("failed/vol.0001.vdb"))));
+    QString message;
+    int type = 0;
+    _writer->getPersistentMessage(&message, &type, false);
+    EXPECT_FALSE(message.isEmpty());
+    EXPECT_EQ((int)eMessageTypeError, type) << message.toStdString();
+}

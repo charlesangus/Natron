@@ -47,7 +47,7 @@ Code facts found at elaboration (main 72675b236c):
   - files: Engine/Nodes/Network/Kernel/KernelPortTypes.h, Engine/Nodes/Network/Kernel/KernelPortTypes.cpp (new), Engine/AppManager.cpp, Tests/Network/KernelPortTypes_Test.cpp (new)
   - approach: Mirror `registerShaderPortTypeTables()` (`Engine/Nodes/Scene/Shaders/ShaderManifest.cpp:1040-1075`) in a new `registerKernelPortTypes()`: `registerPortTypeTable("kernel", …)` mapping float→Float, int→Int, vector→Vector3, string→String, vector2/vector4/matrix3/matrix→Custom; `registerNetworkTargetColor`, `registerNetworkTargetLabel("kernel","Kernel")`; `registerPortConversions` with int→float, float/int→vector, vector↔vector4. Kernel ports are `varying` (diamond) except Parameter/Constant outputs. Call it from `AppManager::loadBuiltinNodePlugins` next to the shader registration (~2343).
   - verify: gtest `KernelPortTypes*`: `canConnectPorts` allows int→float and float→vector, refuses string→float and matrix→vector, and refuses a kernel node into a `cycles` port.
-- [ ] M482.P1.T2 — Let a network node's input port types follow its knobs
+- [x] M482.P1.T2 — Let a network node's input port types follow its knobs
   - size: M
   - files: Engine/Nodes/Network/NetworkNode.h, Engine/Nodes/Network/NetworkNode.cpp, Tests/Network/NetworkNodeSignature_Test.cpp (new)
   - approach: Add a virtual input-type hook next to `getOutputPorts()`/`hasVaryingOutputs()` (NetworkNode.h:275-296). `getInputPortDescriptor`/`getPortDescriptors` read it, and `checkConnection` uses it. Emit the existing `outputsChanged` signal (or a sibling) so `PortNodeGui` redraws. Existing connections that no longer type-check stay connected and are reported by `checkConnection`. Shaders keep the layout default.

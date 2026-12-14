@@ -92,7 +92,7 @@ Makes every pinned download a build needs come from project-owned storage first,
   - verify: on this host, `NATRON_DEPS_MIRROR_ONLY=1 ASSETS_DIR=<scratch> tools/ci/local/fetch-assets.sh` completes its download steps; `--check-pins` exits 0.
   - size: M
 
-- [ ] M775.P2.T4 — Route the cmake and tooling fetches through the mirror
+- [x] M775.P2.T4 — Route the cmake and tooling fetches through the mirror
   - files: `cmake/FetchSlang.cmake`, `cmake/FetchGlslang.cmake` (absent if #649 has merged), `tools/ci/local/measure-link-memory.sh`
   - approach: Fetch*.cmake loop over the mirror URL then upstream with the same `EXPECTED_HASH`, honouring `NATRON_DEPS_MIRROR_ONLY`; measure-link-memory.sh fetches mold and LLVM through fetch.py.
   - verify: a `cmake -P` driver including each Fetch file with `NATRON_DEPS_MIRROR_ONLY=1` into a scratch dir succeeds; shellcheck clean.

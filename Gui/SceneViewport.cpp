@@ -1543,6 +1543,9 @@ struct SceneViewportRenderer::Implementation {
     // Whether the stage's lights lit the last frame rendered; written by the render thread.
     std::atomic<bool> sceneLit { false };
     FreeCamera freeCamera;
+    // The perspective angles an axis view was entered from, which leaving it restores.
+    double perspectiveAzimuth = 0.;
+    double perspectiveElevation = 0.;
     ClipPlanes clipPlanes;
     // Read by the threads that work out the first framing.
     std::atomic<bool> framedOnce { false };
@@ -8113,10 +8116,20 @@ void
 SceneViewportRenderer::setViewMode(ViewModeEnum mode)
 {
     _imp->lookThrough.clear();
+    const ViewModeEnum previous = _imp->freeCamera.viewMode;
+    const bool wasAxisView = (previous != eViewModePerspective) && (previous != eViewModeOrthographic);
+    if (!wasAxisView && (mode != eViewModePerspective) && (mode != eViewModeOrthographic)) {
+        _imp->perspectiveAzimuth = _imp->freeCamera.azimuth;
+        _imp->perspectiveElevation = _imp->freeCamera.elevation;
+    }
     _imp->freeCamera.viewMode = mode;
-    // Perspective (V) after an orthographic view starts from its angle.
     switch (mode) {
     case eViewModePerspective:
+        if (wasAxisView) {
+            _imp->freeCamera.azimuth = _imp->perspectiveAzimuth;
+            _imp->freeCamera.elevation = _imp->perspectiveElevation;
+        }
+        break;
     case eViewModeOrthographic:
         break;
     case eViewModeFront:
@@ -14307,6 +14320,7 @@ SceneViewport::SceneViewport(QWidget* parent)
                 imp->postToView([this]() {
                     if (_imp->renderer.dropMissingLookThroughCamera()) {
                         setLookThroughCamera(QString());
+                        setViewMode(SceneViewportRenderer::eViewModePerspective);
                     }
                     update();
                 });
@@ -14522,6 +14536,7 @@ SceneViewport::onSynced(U64 serial,
     }
     if (_imp->renderer.dropMissingLookThroughCamera()) {
         setLookThroughCamera(QString());
+        setViewMode(SceneViewportRenderer::eViewModePerspective);
     }
     if (ok && _imp->renderer.hasScene() && !_imp->renderer.isFramed()) {
         _imp->renderer.applyFrameBounds(bounds);

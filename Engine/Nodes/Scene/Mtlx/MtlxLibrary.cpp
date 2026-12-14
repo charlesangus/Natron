@@ -86,6 +86,12 @@ MtlxLibrary::MtlxLibrary(const std::vector<std::string>& extraSearchPaths)
             }
         }
     }
+
+    // MaterialX builds a document's nodedef, implementation and port lookup tables on the first
+    // lookup. Every per-material document reads this one as its data library from several sync
+    // threads, so the tables are built here, once, before it is shared; nothing writes to the
+    // document afterwards, which would discard them.
+    (void)_document->getMatchingNodeDefs(std::string());
 }
 
 mx::NodeDefPtr

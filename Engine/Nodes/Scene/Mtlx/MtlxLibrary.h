@@ -41,7 +41,8 @@ NATRON_NAMESPACE_ENTER
  * @brief The MaterialX nodedefs and their implementations, loaded from every directory on USD's
  * MaterialX search path (PXR_MTLX_PLUGIN_SEARCH_PATHS, PXR_MTLX_STDLIB_SEARCH_PATHS, then the
  * standard libraries USD was built with) plus any extra directories given. The document is
- * read-only once built and may be read from several threads.
+ * read-only once built and may be read from several threads; it is the data library of every
+ * per-material document the translator builds, so nothing may add to or edit it.
  **/
 class MtlxLibrary {
 public:

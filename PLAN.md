@@ -884,7 +884,7 @@ future core work has solid ground to build on.
 | M823 | Viewer Presents Once Per Frame | todo | M626 |  | E9 |  |  | [M823-viewer-presents-once-per-frame.md](PLAN/MILESTONES/M823-viewer-presents-once-per-frame.md) |
 | M824 | Selection Halo Follows Placed Nodes | doing | - | natron-executor-1 | E10 |  |  | [M824-selection-halo-follows-placed-nodes.md](PLAN/MILESTONES/M824-selection-halo-follows-placed-nodes.md) |
 | M825 | Icons For Remaining Native Nodes | todo | M655 |  | E10 |  |  | [M825-icons-for-remaining-native-nodes.md](PLAN/MILESTONES/M825-icons-for-remaining-native-nodes.md) |
-| M826 | Raster In The Region Recorder | todo | M472 |  | E5 |  |  | [M826-raster-in-the-region-recorder.md](PLAN/MILESTONES/M826-raster-in-the-region-recorder.md) |
+| M826 | Raster In The Region Recorder | doing | M472 | natron-executor-6 | E5 |  |  | [M826-raster-in-the-region-recorder.md](PLAN/MILESTONES/M826-raster-in-the-region-recorder.md) |
 | M827 | Edge Fill Follow-ups | todo | M595, M756 |  | E3 |  |  | [M827-edge-fill-follow-ups.md](PLAN/MILESTONES/M827-edge-fill-follow-ups.md) |
 | M828 | Lone Roto Bench Stalls | todo | M766 |  | E23 |  |  | [M828-lone-roto-bench-stalls.md](PLAN/MILESTONES/M828-lone-roto-bench-stalls.md) |
 | M829 | Overlay Curve Density Under Zoom | todo | M766 |  | E23 |  |  | [M829-overlay-curve-density-under-zoom.md](PLAN/MILESTONES/M829-overlay-curve-density-under-zoom.md) |

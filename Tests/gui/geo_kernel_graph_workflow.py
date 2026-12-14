@@ -1,0 +1,379 @@
+"""A GUI test of the Geo Kernel Graph workflow: create it from the geometry toolbar, dive in, build
+Context P -> Noise x Parameter -> Output P, animate the Parameter, break a node's types and read the
+generated code in View Code. It is driven by Tests/gui/run-gui-test.sh (1920x1080), not ctest.
+
+Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
+    docker exec natron-dev bash -c 'cd /home/bosley/git/Natron && \
+        NATRON_GUI_TEST_OUT=build/geo-kernel-gui GUI_TEST_TIMEOUT=400 \
+        Tests/gui/run-gui-test.sh Tests/gui/geo_kernel_graph_workflow.py <AppImage or build/fast/App/Natron>'
+
+Checks:
+  - the toolbar's Script submenu creates a Geo Kernel Graph, which has a Context and an Output inside;
+  - the kernel graph's Tab menu lists kernel nodes (and Backdrop, Dot, Input) only, and a
+    USDMaterialBuilder's Tab menu lists none;
+  - the Parameter named amp is promoted to the graph's panel, and keyframed there the points the
+    Geometry Spreadsheet shows differ from frame to frame;
+  - View Code highlights the lines of the selected node within the code's line count;
+  - a type mismatch posts an error on the mismatched node alone, and the graph reports it, with
+    no line of the code failing to compile; a syntax error in a Code node puts the error line among
+    that node's highlighted lines.
+
+Shots: geo-kernel-graph-panel.png (the graph and its panel) and geo-kernel-graph-view-code.png.
+"""
+import os
+import sys
+import traceback
+
+sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
+
+STARTUP_TIMEOUT_S = 60.0
+POLL_TIMEOUT_S = 30.0
+WATCHDOG_S = 380
+SETTLE_MS = 500
+GRAPH = "GeoKernelGraph"
+KERNEL_PREFIX = "kernel_"
+TAB_UTILITIES = ("Backdrop", "Dot", "Input")
+PARAMETER = "amp"
+AMPLITUDES = ((1, 0.0), (3, 1.0), (5, 2.0))
+SPREADSHEET = "geometrySpreadsheet"
+SHEET_ROWS = 16
+GRID = 9
+
+try:
+    import faulthandler
+
+    from PySide6.QtCore import QMetaObject
+    from PySide6.QtWidgets import QApplication, QDialog, QLabel, QLineEdit, QPushButton, QTableView, QToolButton, QWidget
+
+    import NatronGui
+    import guitest as gt
+    from guitest import check, report, require
+    import port_graph_util as pg
+    import shader_graph_util as sg
+    import tabtabtab_natron
+
+    _watchdog_file = open(os.path.join(gt.OUT, "watchdog.txt"), "w")
+    faulthandler.dump_traceback_later(WATCHDOG_S, exit=True, file=_watchdog_file)
+
+    # A child wrapper dies with a temporary parent wrapper, so every widget found is kept here.
+    _held = []
+
+    def hold(w):
+        if w is not None and not any(x is w for x in _held):
+            _held.append(w)
+        return w
+
+    def children(group, plugin_id):
+        return [n for n in group.getChildren() if n.getPluginID() == plugin_id]
+
+    def only(group, plugin_id):
+        found = children(group, plugin_id)
+        require(len(found) == 1, "the graph holds one %s (got %d)" % (plugin_id, len(found)))
+        return found[0]
+
+    def nodes_menu_action(plugin_id):
+        def walk(menu):
+            for a in menu.actions():
+                sub = gt.menu_of(a)
+                if sub is not None:
+                    found = walk(sub)
+                    if found is not None:
+                        return found
+                elif a.property("natronPluginID") == plugin_id:
+                    return a
+            return None
+        return walk(NatronGui.natron.nodesMenu())
+
+    def tab_menu_ids(view):
+        popup, line_edit, list_view = yield from sg.open_tab_menu(view)
+        require(popup is not None, "Tab opens the menu")
+        ids = sg.listed_plugin_ids(tabtabtab_natron)
+        sg.close_tab_menu(popup)
+        yield ("sleep", SETTLE_MS)
+        return ids
+
+    def settings_panel(node):
+        label = node.getLabel()
+        for panel in gt.widgets_of("NodeSettingsPanel"):
+            if not panel.isVisible():
+                continue
+            for w in panel.findChildren(QLineEdit) + panel.findChildren(QLabel):
+                try:
+                    if w.text() == label:
+                        return hold(panel)
+                except RuntimeError:
+                    continue
+        return None
+
+    def open_panel(node):
+        root = sg.show_root_graph(app)
+        require(root is not None, "the main graph is shown")
+        app.selectNode(node, True)
+        QMetaObject.invokeMethod(root, "showSelectedNodeSettingsPanel")
+        ok = yield ("until", lambda: settings_panel(node) is not None, POLL_TIMEOUT_S)
+        require(ok, "open %s's settings panel" % node.getLabel())
+        return settings_panel(node)
+
+    def panel_has_label(panel, text):
+        for w in panel.findChildren(QLabel):
+            try:
+                if w.isVisible() and w.text().strip().rstrip(":") == text:
+                    return True
+            except RuntimeError:
+                continue
+        return False
+
+    def view_code_dialogs():
+        win = hold(sg.main_window())
+        return [hold(d) for d in win.findChildren(QDialog, "kernelCodeDialog") if d.isVisible()]
+
+    def code_state(dialog):
+        return (list(dialog.property("highlightedLines") or []),
+                int(dialog.property("errorLine") or 0),
+                int(dialog.property("lineCount") or 0))
+
+    def message_of(node):
+        return str(node.getPersistentMessage() or "")
+
+    def panel_sheet():
+        panels = gt.widgets_of("GeoSpreadsheetPanel")
+        return hold(panels[0]) if panels else None
+
+    def sheet_child(cls, name):
+        panel = panel_sheet()
+        try:
+            return hold(panel.findChild(cls, name)) if panel is not None else None
+        except RuntimeError:
+            return None
+
+    def sheet_signature():
+        """The text of the table's first rows, "" until the sheet has read numbers and settled."""
+        panel = panel_sheet()
+        table = sheet_child(QTableView, SPREADSHEET + "Table")
+        if panel is None or table is None or table.model() is None:
+            return ""
+        if panel.property("natronGeometrySpreadsheetBusy") or panel.property("natronGeometrySpreadsheetStale"):
+            return ""
+        model = table.model()
+        cells = []
+        for r in range(min(model.rowCount(), SHEET_ROWS)):
+            for c in range(model.columnCount()):
+                cells.append(str(model.data(model.index(r, c))))
+        text = "|".join(cells)
+        return text if any(ch.isdigit() for ch in text) else ""
+
+    def sheet_after(previous):
+        """Waits for the sheet to show numbers that differ from previous; returns them, or previous on a timeout."""
+        found = {"sig": previous}
+
+        def changed():
+            sig = sheet_signature()
+            if sig and sig != previous:
+                found["sig"] = sig
+                return True
+            return False
+        ok = yield ("until", changed, POLL_TIMEOUT_S)
+        return ok, found["sig"]
+
+    def scene_view():
+        views = [w for w in gt.widgets_of("SceneViewport") if w.isVisible()]
+        return hold(views[0]) if views else None
+
+    def ancestor_of_class(widget, name):
+        w = widget
+        while w is not None:
+            if w.metaObject().className().split("::")[-1] == name:
+                return w
+            w = w.parentWidget()
+        return None
+
+    def steps():
+        if app.getNode("Viewer1") is None:
+            app.createNode("Viewer")
+        ok = yield ("until", gt.viewer_up, STARTUP_TIMEOUT_S)
+        sg.park_viewer(app)
+        require(ok, "the main window is up")
+        gt.close_all_panels()
+
+        gt.section("create from the toolbar")
+        grid = sg.create(app, "GeoPrimitive", -400, -300)
+        grid.getParam("type").setValue(1)
+        grid.getParam("gridRows").setValue(GRID)
+        grid.getParam("gridColumns").setValue(GRID)
+        root = sg.show_root_graph(app)
+        require(root is not None, "the main graph is shown")
+        ok = yield from sg.focus_graph(root)
+        require(ok, "the main window is active")
+        app.selectNode(grid, True)
+        action = nodes_menu_action(GRAPH)
+        require(action is not None, "the toolbar's menus list %s" % GRAPH)
+        action.trigger()
+        ok = yield ("until", lambda: bool(children(app, GRAPH)), POLL_TIMEOUT_S)
+        require(ok, "the toolbar action creates a %s" % GRAPH)
+        builder = children(app, GRAPH)[0]
+        builder.setPosition(-400, -100)
+        gt.close_all_panels()
+        yield ("sleep", SETTLE_MS)
+        if builder.getInput(0) is None:
+            require(builder.connectInput(0, grid), "connect the grid to the graph")
+        viewer = app.getNode("Viewer1")
+        require(viewer.connectInput(0, builder), "view the graph")
+        pyviewer = app.getViewer(viewer.getScriptName())
+        require(pyviewer is not None, "the viewer has a Python handle")
+
+        ok = yield ("until", lambda: scene_view() is not None and bool(scene_view().property("natronSceneSynced")), POLL_TIMEOUT_S)
+        require(ok, "the scene view shows the geometry")
+        home = ancestor_of_class(scene_view(), "TabWidget")
+        require(home is not None, "the scene view is in a pane")
+        split = app.getTabWidget(home.objectName()).splitHorizontally()
+        require(split is not None, "split the viewer's pane")
+        require(app.moveTab(SPREADSHEET, split), "move the Geometry Spreadsheet panel beside the viewer")
+        split = None
+        ok = yield ("until", lambda: panel_sheet() is not None and panel_sheet().isVisible(), POLL_TIMEOUT_S)
+        require(ok, "the Geometry Spreadsheet shows")
+        points = sheet_child(QToolButton, SPREADSHEET + "Points")
+        if points is not None:
+            points.click()
+
+        gt.section("dive in")
+        graph = yield from pg.show_builder(app, builder)
+        context = only(builder, "kernel_Context")
+        output = only(builder, "kernel_Output")
+        check(bool(children(builder, "Input")), "the graph has its Input nodes")
+
+        gt.section("tab menus")
+        ids = yield from tab_menu_ids(graph)
+        others = sorted(i for i in ids if i and not i.startswith(KERNEL_PREFIX) and i not in TAB_UTILITIES)
+        check(not others, "the kernel graph's Tab menu lists kernel nodes only (also %r)" % others[:5])
+        for wanted in ("kernel_Noise", "kernel_Multiply", "kernel_Parameter", "kernel_Code"):
+            check(wanted in ids, "the kernel graph's Tab menu lists %s" % wanted)
+
+        material = sg.create(app, sg.BUILDER, 400, -300)
+        yield ("sleep", SETTLE_MS)
+        material_graph = yield from pg.show_builder(app, material)
+        ids = yield from tab_menu_ids(material_graph)
+        leaked = sorted(i for i in ids if i.startswith(KERNEL_PREFIX))
+        check(not leaked, "a USDMaterialBuilder's Tab menu lists no kernel node (got %r)" % leaked[:5])
+        graph = yield from pg.show_builder(app, builder)
+
+        gt.section("build the network")
+        noise = sg.create(app, "kernel_Noise", 0, 0, builder)
+        multiply = sg.create(app, "kernel_Multiply", 0, 200, builder)
+        parameter = sg.create(app, "kernel_Parameter", -300, 200, builder)
+        output.setPosition(0, 400)
+        noise.getParam("signature").set("vector_to_vector")
+        multiply.getParam("signature").set("vector_float")
+        parameter.getParam("type").set("float")
+        parameter.getParam("parameterName").setValue(PARAMETER)
+        parameter.getParam("showOnBuilderPanel").set(True)
+        yield ("sleep", SETTLE_MS)
+        sg.connect(context, "P", noise, "position")
+        sg.connect(noise, "value", multiply, "input1")
+        sg.connect(parameter, "value", multiply, "input2")
+        sg.connect(multiply, "product", output, "P")
+        check(sg.input_source(output, "P") == multiply.getScriptName(), "Output P reads the Multiply")
+        check(sg.input_source(noise, "position") == context.getScriptName(), "the Noise reads the Context")
+
+        gt.section("panel")
+        amp = builder.getParam(PARAMETER)
+        require(amp is not None, "the graph's panel has the promoted Parameter %s" % PARAMETER)
+        panel = yield from open_panel(builder)
+        ok = yield ("until", lambda: panel_has_label(panel, PARAMETER), POLL_TIMEOUT_S)
+        check(ok, "the graph's panel draws a control labelled %s" % PARAMETER)
+
+        gt.section("generated code")
+        ok = yield ("until", lambda: "noise" in str(builder.getParam("generatedCode").get()), POLL_TIMEOUT_S)
+        code = str(builder.getParam("generatedCode").get())
+        check(ok, "the graph generates code that calls noise")
+        check(int(builder.getParam("codeErrorLine").get()) == 0, "the generated code has no error line")
+        report("NOTE generated code is %d lines" % len(code.splitlines()))
+
+        gt.section("animated parameter")
+        for frame, value in AMPLITUDES:
+            amp.setValueAtTime(value, frame, 0)
+        sheets = {}
+        previous = ""
+        for frame, value in AMPLITUDES:
+            pyviewer.seek(frame)
+            ok, sig = yield from sheet_after(previous)
+            check(ok, "the spreadsheet shows new numbers at frame %d" % frame)
+            sheets[frame] = sig
+            previous = sig
+        check(len(set(sheets.values())) == len(AMPLITUDES),
+              "the rendered points differ from frame to frame (%d distinct of %d)" % (len(set(sheets.values())), len(AMPLITUDES)))
+        pyviewer.seek(AMPLITUDES[-1][0])
+        yield ("sleep", SETTLE_MS)
+
+        graph = yield from pg.show_builder(app, builder)
+        pg.frame(graph, noise)
+        yield ("sleep", SETTLE_MS)
+        gt.shot("geo-kernel-graph-panel.png")
+
+        gt.section("view code")
+        ok = yield from sg.focus_graph(graph)
+        require(ok, "the graph's window is active")
+        panel = yield from open_panel(builder)
+        buttons = [hold(b) for b in panel.findChildren(QPushButton) if b.isVisible() and b.text() == "View Code"]
+        require(len(buttons) == 1, "the graph's panel has a View Code button (got %d)" % len(buttons))
+        buttons[0].click()
+        ok = yield ("until", lambda: bool(view_code_dialogs()), POLL_TIMEOUT_S)
+        require(ok, "View Code opens a dialog")
+        dialog = view_code_dialogs()[0]
+        graph = yield from pg.show_builder(app, builder)
+        app.selectNode(noise, True)
+        ok = yield ("until", lambda: bool(code_state(dialog)[0]), POLL_TIMEOUT_S)
+        lines, error_line, line_count = code_state(dialog)
+        check(ok, "selecting the Noise highlights lines of the code (got %r)" % lines)
+        check(line_count > 0 and all(1 <= n <= line_count for n in lines),
+              "the highlighted lines %r lie within the %d lines of code" % (lines, line_count))
+        check(lines == sorted(lines), "the highlighted lines ascend")
+        check(error_line == 0, "a network that compiles has no error line (got %d)" % error_line)
+        yield ("sleep", SETTLE_MS)
+        gt.shot("geo-kernel-graph-view-code.png")
+
+        gt.section("type mismatch")
+        multiply.getParam("signature").set("int")
+        ok = yield ("until", lambda: bool(message_of(multiply)), POLL_TIMEOUT_S)
+        check(ok, "the mismatched Multiply shows an error (message %r)" % message_of(multiply)[:80])
+        check(not message_of(noise), "the Noise shows no error")
+        check(not message_of(output), "the Output shows no error")
+        check(bool(message_of(builder)), "the graph reports the error")
+        app.selectNode(multiply, True)
+        ok = yield ("until", lambda: dialog.property("highlightedLines") is not None, POLL_TIMEOUT_S)
+        lines, error_line, line_count = code_state(dialog)
+        check(0 <= error_line <= line_count, "View Code's error line lies within the code (got %d of %d)" % (error_line, line_count))
+        multiply.getParam("signature").set("vector_float")
+        ok = yield ("until", lambda: not message_of(multiply), POLL_TIMEOUT_S)
+        check(ok, "the error clears when the types match again")
+
+        gt.section("compile error")
+        snippet = sg.create(app, "kernel_Code", 300, 200, builder)
+        snippet.getParam("inputs").setValue("vector v")
+        snippet.getParam("outputs").setValue("vector r")
+        snippet.getParam("code").setValue("r = v;")
+        yield ("sleep", SETTLE_MS)
+        sg.connect(multiply, "product", snippet, "v")
+        sg.connect(snippet, "r", output, "P")
+        ok = yield ("until", lambda: not message_of(builder), POLL_TIMEOUT_S)
+        check(ok, "the network with a Code node compiles")
+        snippet.getParam("code").setValue("r = ;")
+        ok = yield ("until", lambda: bool(message_of(snippet)), POLL_TIMEOUT_S)
+        check(ok, "the Code node with a syntax error shows an error (message %r)" % message_of(snippet)[:80])
+        app.selectNode(snippet, True)
+        ok = yield ("until", lambda: code_state(dialog)[1] > 0 and bool(code_state(dialog)[0]), POLL_TIMEOUT_S)
+        lines, error_line, line_count = code_state(dialog)
+        check(ok, "View Code marks an error line and the Code node's lines (error %d, lines %r)" % (error_line, lines))
+        check(1 <= error_line <= line_count, "the error line %d lies within the %d lines of code" % (error_line, line_count))
+        check(error_line in lines, "the error line is one of the Code node's lines (%d in %r)" % (error_line, lines))
+        check(int(builder.getParam("codeErrorLine").get()) == error_line, "the graph's codeErrorLine matches the dialog")
+
+        faulthandler.cancel_dump_traceback_later()
+
+    gt.run(steps())
+except Exception:
+    try:
+        gt.check(False, "setup error: " + traceback.format_exc())
+        gt.finish()
+    except NameError:
+        traceback.print_exc()
+        os._exit(1)

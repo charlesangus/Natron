@@ -26,7 +26,7 @@ The Actions asset cache is keyed on `hashFiles('tools/ci/local/fetch-assets.sh')
 
 ## Phase 776.1: Cache keys
 
-- [ ] M776.P1.T1 — Recipe version and stale-asset pruning in fetch-assets.sh
+- [x] M776.P1.T1 — Recipe version and stale-asset pruning in fetch-assets.sh
   - files: `tools/ci/local/fetch-assets.sh`
   - approach: add `ASSET_RECIPE_VERSION=1` near the top with a comment saying when to bump it; include it and each asset's build flags in that asset's stamp; at start, remove any `build/assets/<dir>` whose stamp is missing or names no pin in `pins-assets.json`. `--check-pins` also compares the recipe version.
   - verify: on this host (no container), with a scratch `ASSETS_DIR` under the worktree's `build/` holding stamp files written by the script's own stamp code for the current pins plus one stale dir: the pruning pass removes only the stale dir; changing one pin in a scratch copy of `pins-assets.json` (via `NATRON_DEPS_PINS`) marks only that asset's stamp stale; `--check-pins` exits 0 with current stamps and 1 with a changed recipe version. `bash -n` + shellcheck clean. The real rebuild behaviour is proven at the gate.

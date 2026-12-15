@@ -51,8 +51,18 @@ SAMPLE_STEP = 4
 PROXY_BLOCK = 16
 PROXY_TOLERANCE = 8.0
 PROXY_LIT_RATIO = 0.25
-# How many screen pixels higher the smoke's centroid at frame 48 must be than at frame 12.
-RISE_MIN_PX = 10
+# How many format pixels higher the smoke's centroid and topmost lit row at frame 48 must be than
+# at frame 12.
+CENTROID_RISE_MIN_PX = 10
+TOP_RISE_MIN_PX = 40
+FORMAT_HEIGHT = 1080
+# Luma from which a pixel counts as part of the format border when the displayed rect is located,
+# the fraction of the longest bright line a row or column needs to be a border line, and the
+# number of screen pixels kept clear of the border when sampling inside it.
+BORDER_LEVEL = 100
+BORDER_LINE_FRACTION = 0.8
+BORDER_INSET = 3
+BORDER_ASPECT_TOLERANCE = 0.03
 # Two grabs of the same frame at different times must agree this closely (mean luma difference).
 REPEAT_TOLERANCE = 3.0
 
@@ -140,6 +150,49 @@ try:
             return 0, None, None
         return lit, moment / weight, top
 
+    def luma_at(img, x, y):
+        c = img.pixelColor(x, y)
+        return (c.red() + c.green() + c.blue()) / 3.0
+
+    def format_rect(img):
+        """(left, top, right, bottom) screen pixels of the format border drawn in the viewer, or None.
+        The border is the only long bright line in the grab; the smoke is far shorter."""
+        cols = [0] * img.width()
+        rows = [0] * img.height()
+        for y in range(0, img.height(), 2):
+            for x in range(0, img.width(), 2):
+                if luma_at(img, x, y) > BORDER_LEVEL:
+                    cols[x] += 1
+                    rows[y] += 1
+        if max(cols) == 0 or max(rows) == 0:
+            return None
+        xs = [x for x, n in enumerate(cols) if n >= BORDER_LINE_FRACTION * max(cols)]
+        ys = [y for y, n in enumerate(rows) if n >= BORDER_LINE_FRACTION * max(rows)]
+        return min(xs), min(ys), max(xs), max(ys)
+
+    def smoke_rows(img, rect):
+        """(lit pixel count, luma-weighted centroid row, topmost lit row) of the pixels inside rect
+        (clear of the border) in format pixels from the format's top edge; None entries when nothing
+        is lit."""
+        left, top, right, bottom = rect
+        scale = (right - left) / float(FORMAT_WIDTH)
+        lit = 0
+        weight = 0.0
+        moment = 0.0
+        first = None
+        for y in range(top + BORDER_INSET, bottom - BORDER_INSET + 1):
+            for x in range(left + BORDER_INSET, right - BORDER_INSET + 1):
+                v = luma_at(img, x, y)
+                if v > LIT_LEVEL:
+                    lit += 1
+                    weight += v
+                    moment += v * y
+                    if first is None:
+                        first = y
+        if lit == 0:
+            return 0, None, None
+        return lit, (moment / weight - top) / scale, (first - top) / scale
+
     def mean_difference(a, b):
         if len(a) != len(b) or not a or len(a[0]) != len(b[0]):
             return None
@@ -164,6 +217,8 @@ try:
             out.append(row)
         return out
 
+    settled_image = [None]
+
     def settled_grid(want_lit):
         """Steps that wait until two grabs half a second apart agree (the viewer has stopped changing)
         and, with want_lit, show smoke; returns the sample grid, or None on a timeout."""
@@ -176,6 +231,7 @@ try:
                 continue
             grid = luma_grid(img, SAMPLE_STEP)
             if previous is not None and mean_difference(previous, grid) == 0.0 and (not want_lit or stats(grid)[0] > 0):
+                settled_image[0] = img
                 return grid
             previous = grid
         return None
@@ -241,6 +297,7 @@ try:
         require(ok, "the viewer is up")
         started = time.monotonic()
         grids = {}
+        images = {}
         for frame in range(1, LAST_FRAME + 1):
             grid = yield from show_frame(py_viewer, frame, frame >= EARLY_FRAME)
             check(grid is not None, "the viewer settles on frame %d" % frame)
@@ -248,6 +305,7 @@ try:
                 break
             if frame in (EARLY_FRAME, LAST_FRAME):
                 grids[frame] = grid
+                images[frame] = settled_image[0]
             if frame == EARLY_FRAME:
                 shot("m410-fluid2d-frame12.png")
         report("NOTE frames 1 to %d shown in %.2f s" % (LAST_FRAME, time.monotonic() - started))
@@ -255,18 +313,30 @@ try:
         shot("m410-fluid2d-frame48-full.png")
 
         section("density")
-        lit_early, centroid_early, top_early = stats(grids[EARLY_FRAME])
-        lit_last, centroid_last, top_last = stats(grids[LAST_FRAME])
-        report("NOTE frame %d: %d lit samples, centroid row %s, top row %s" % (EARLY_FRAME, lit_early, centroid_early, top_early))
-        report("NOTE frame %d: %d lit samples, centroid row %s, top row %s" % (LAST_FRAME, lit_last, centroid_last, top_last))
-        check(lit_early > 0, "frame %d shows density (%d lit samples)" % (EARLY_FRAME, lit_early))
-        check(lit_last > 0, "frame %d shows density (%d lit samples)" % (LAST_FRAME, lit_last))
+        rect = format_rect(images[EARLY_FRAME])
+        require(rect is not None, "the format border is visible in the viewer")
+        width = rect[2] - rect[0]
+        height = rect[3] - rect[1]
+        report("NOTE format border on screen: %s" % (rect,))
+        check(abs(width / float(height) - FORMAT_WIDTH / float(FORMAT_HEIGHT)) <= BORDER_ASPECT_TOLERANCE * FORMAT_WIDTH / FORMAT_HEIGHT,
+              "the located border has the format's aspect (%dx%d screen px)" % (width, height))
+        lit_early, centroid_early, top_early = smoke_rows(images[EARLY_FRAME], rect)
+        lit_last, centroid_last, top_last = smoke_rows(images[LAST_FRAME], rect)
+        report("NOTE frame %d: %d lit pixels, centroid row %s, top row %s (format px from the top)"
+               % (EARLY_FRAME, lit_early, centroid_early, top_early))
+        report("NOTE frame %d: %d lit pixels, centroid row %s, top row %s (format px from the top)"
+               % (LAST_FRAME, lit_last, centroid_last, top_last))
+        check(lit_early > 0, "frame %d shows density (%d lit pixels)" % (EARLY_FRAME, lit_early))
+        check(lit_last > 0, "frame %d shows density (%d lit pixels)" % (LAST_FRAME, lit_last))
         if lit_early > 0 and lit_last > 0:
-            rise = (centroid_early - centroid_last) * SAMPLE_STEP
-            check(rise >= RISE_MIN_PX, "the density's centroid is higher at frame %d than at frame %d (%.0f px)"
-                  % (LAST_FRAME, EARLY_FRAME, rise))
-            check(top_last < top_early, "the topmost lit row is higher at frame %d than at frame %d (%d vs %d)"
-                  % (LAST_FRAME, EARLY_FRAME, top_last * SAMPLE_STEP, top_early * SAMPLE_STEP))
+            centroid_rise = centroid_early - centroid_last
+            top_rise = top_early - top_last
+            check(centroid_rise >= CENTROID_RISE_MIN_PX,
+                  "the density's centroid is at least %d px higher at frame %d than at frame %d (%.0f px)"
+                  % (CENTROID_RISE_MIN_PX, LAST_FRAME, EARLY_FRAME, centroid_rise))
+            check(top_rise >= TOP_RISE_MIN_PX,
+                  "the topmost lit row is at least %d px higher at frame %d than at frame %d (%.0f px)"
+                  % (TOP_RISE_MIN_PX, LAST_FRAME, EARLY_FRAME, top_rise))
 
         section("proxy")
         downscale = param(viewer, "downscaleLevel")

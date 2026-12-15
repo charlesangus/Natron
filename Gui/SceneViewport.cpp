@@ -14129,6 +14129,9 @@ struct SceneViewport::Implementation {
     // an older one to paint the next into once the window has let go of it.
     QImage overlayShown;
     QImage overlaySpare;
+    // The overlay image the frame in the compose target was handed over with, which the window
+    // blends over it.
+    QImage handedOverlay;
     // overlayShown is handed over, but no present since shows it.
     bool overlayUnshown = false;
     // The stale cue's corner part in each overlay image handed over, from the sequence the window
@@ -14754,10 +14757,11 @@ struct SceneViewport::Implementation {
         composeHeight = h;
     }
 
-    // Main thread, the view's context current, the present window shut down.
-    void releaseComposeTarget()
+    // Main thread, the present window shut down. Without the view's context current the names are
+    // left to die with it.
+    void releaseComposeTarget(bool current)
     {
-        if (composeFbo) {
+        if (composeFbo && current) {
             glDeleteFramebuffers(1, &composeFbo);
             glDeleteTextures(1, &composeTexture);
             glDeleteRenderbuffers(1, &composeDepth);
@@ -14770,9 +14774,11 @@ struct SceneViewport::Implementation {
     }
 
     /**
-     * Main thread, the widget's context current, with the widget going.
+     * Main thread, with the widget going: current says whether its context is current. Without it
+     * the GL objects of that context are left to die with it.
      **/
-    void releaseGLResources(QOpenGLContext* context)
+    void releaseGLResources(QOpenGLContext* context,
+                            bool current)
     {
         {
             std::lock_guard<std::mutex> lock(rebuildShareMutex);
@@ -14782,7 +14788,9 @@ struct SceneViewport::Implementation {
         if (!usesRenderThread) {
             if (AppManager::isTearingDown()) {
                 // No event loop is left to destroy them later.
-                renderer.releaseGL();
+                if (current) {
+                    renderer.releaseGL();
+                }
 
                 return;
             }
@@ -14796,17 +14804,19 @@ struct SceneViewport::Implementation {
             return;
         }
         // The overlays are drawn in the widget's context, not the render thread's.
-        renderer.releaseOverlayGL();
+        if (current) {
+            renderer.releaseOverlayGL();
+        }
         overlayGLReleaseOwed = false;
         renderer.cancelBackgroundFrame();
         presentPacer.clear();
         ++renderContextGeneration;
         frontFrame.reset();
         renderer.forgetBackgroundView();
-        if (presentFbo) {
+        if (presentFbo && current) {
             glDeleteFramebuffers(1, &presentFbo);
-            presentFbo = 0;
         }
+        presentFbo = 0;
         presentedScene = false;
         closedRenderLoop = detachRenderLoop([this]() {
             std::shared_ptr<void> engine = renderer.releaseGLKeepingEngine();
@@ -14967,8 +14977,8 @@ SceneViewport::SceneViewport(QWidget* parent)
     _imp->swapWait->setInterval(kSwapWaitMs);
     QObject::connect(_imp->swapWait, &QTimer::timeout, this, [this]() {
         if ((_imp->swappedSerial < _imp->composeSerial) && _imp->presentWindow && _imp->presentWindow->isPresentable()) {
-            // For GUI tests: a frame whose swap was never reported, which held the next compose
-            // for the whole wait. A hidden window swaps nothing, and composes nothing meanwhile.
+            // A frame whose swap was never reported, which held the next compose for the whole
+            // wait. A hidden window swaps nothing, and composes nothing meanwhile.
             setProperty("natronSceneSwapWaitReleases", QVariant::fromValue<qulonglong>(property("natronSceneSwapWaitReleases").toULongLong() + 1));
         }
         _imp->swappedSerial = _imp->composeSerial;
@@ -20802,7 +20812,7 @@ SceneViewport::ensureView()
 void
 SceneViewport::forwardPresentInput(QEvent* e)
 {
-    // How many reached the window, which a GUI test expects to stay zero.
+    // Events that reached the window although it is transparent to input.
     setProperty("natronScenePresentWindowInput", property("natronScenePresentWindowInput").toInt() + 1);
     QWidget* container = _imp->presentContainer;
     if (!container) {
@@ -20897,18 +20907,27 @@ SceneViewport::releaseView()
         return;
     }
     const bool current = makeCurrent();
+    if (!current) {
+        // Whatever is current is not the view's: the fences released below go to the render
+        // thread instead of being deleted in another context.
+        if (QOpenGLContext* other = QOpenGLContext::currentContext()) {
+            other->doneCurrent();
+        }
+    }
     if (imp->presentWindow) {
         // Its thread reads the compose target until it stops.
-        imp->presentWindow->shutDown();
+        imp->presentWindow->shutDown(current);
     }
     if (imp->glInitialized) {
-        imp->releaseGLResources(context());
+        imp->releaseGLResources(context(), current);
         imp->glInitialized = false;
     }
-    if (current || makeCurrent()) {
-        imp->releaseComposeTarget();
+    // Releasing the render thread's resources may have made another context current.
+    const bool stillCurrent = current && makeCurrent();
+    imp->releaseComposeTarget(stillCurrent);
+    if (stillCurrent) {
+        doneCurrent();
     }
-    doneCurrent();
     imp->viewContext.reset();
     imp->viewSurface.reset();
 }
@@ -20969,7 +20988,8 @@ SceneViewport::compose(bool forGrab)
         if (imp->presentWindow->presentsOnItsThread()) {
             const std::uint64_t serial = imp->presentWindow->presentAgain(imp->composeSerial + 1);
             if (serial) {
-                // Each costs the window a copy and a swap of its own, for GUI tests to count.
+                imp->handedOverlay = imp->overlayShown;
+                // Each costs the window a copy and a swap of its own.
                 setProperty("natronScenePresentAgains", QVariant::fromValue<qulonglong>(property("natronScenePresentAgains").toULongLong() + 1));
                 imp->composeSerial = std::max(imp->composeSerial, serial);
                 imp->overlayUnshown = false;
@@ -21023,7 +21043,8 @@ SceneViewport::compose(bool forGrab)
     glBindFramebuffer(GL_FRAMEBUFFER, imp->composeFbo);
     const std::chrono::steady_clock::time_point composeEnd = std::chrono::steady_clock::now();
     imp->presentWindow->present(imp->composeTexture, w, h, imp->composeSerial);
-    if (imp->composedFreshFrame && imp->frontFrame && imp->frontFrame->staged && (imp->composedNotes.size() > notesBefore) && (imp->composedNotes.back().serial == imp->composeSerial)) {
+    imp->handedOverlay = imp->overlayShown;
+    if (imp->composedFreshFrame && imp->frontFrame && imp->frontFrame->staged && (imp->composedNotes.size() > notesBefore) && (imp->composedNotes.back().serial == imp->composeSerial) && property("natronSceneRecordPlayback").toBool()) {
         const auto ns = [](std::chrono::steady_clock::time_point at) {
             return (at == std::chrono::steady_clock::time_point()) ? quint64(0) : quint64(std::chrono::duration_cast<std::chrono::nanoseconds>(at.time_since_epoch()).count());
         };
@@ -21115,10 +21136,15 @@ QImage
 SceneViewport::readComposed()
 {
     Implementation* imp = _imp.get();
+    const bool owedBefore = imp->composeOwed;
     compose(true);
-    if (imp->overlayOwed && paintOverlayImage()) {
-        // Held paints refuse the compose, which then leaves the overlays as they were: the grab
-        // takes the ones just painted, and the window is to show them too.
+    // A compose owed before the grab and still owed means the target holds a frame older than the
+    // view: the one handed over last, which the window shows or is about to, under the overlays
+    // handed with it. Overlays painted now belong to the frame that compose makes.
+    const bool frameHanded = owedBefore && imp->composeOwed;
+    if (!frameHanded && imp->overlayOwed && paintOverlayImage()) {
+        // Held paints refuse the overlay's present, which leaves the target as it is: the grab
+        // takes the overlays just painted over it, and the window is to show them too.
         postCompose();
     }
     if (!imp->composeFbo || !makeCurrent()) {
@@ -21127,7 +21153,7 @@ SceneViewport::readComposed()
     QImage image;
     {
         StormGLStateGuard guard;
-        image = ScenePresentWindow::readBack(imp->composeTexture, imp->composeWidth, imp->composeHeight, imp->overlayShown);
+        image = ScenePresentWindow::readBack(imp->composeTexture, imp->composeWidth, imp->composeHeight, frameHanded ? imp->handedOverlay : imp->overlayShown);
     }
     glBindFramebuffer(GL_FRAMEBUFFER, imp->composeFbo);
     image.setDevicePixelRatio(devicePixelRatio());
@@ -21136,9 +21162,9 @@ SceneViewport::readComposed()
 }
 
 /*
- * Adds a swapped frame of the stage editor's geometry to natronScenePlaybackTimeline: per frame,
- * the stage edit's time on the steady clock (ms) and each later stage in ms after it, null when
- * not known, for GUI tests to show where a playback frame's time goes. While the view's
+ * Adds a swapped frame of the stage editor's geometry to natronScenePlaybackTimeline, kept only
+ * while the view's natronSceneRecordPlayback is on: per frame, the stage edit's time on the steady
+ * clock (ms) and each later stage in ms after it, null when not known. While the view's
  * natronSceneRecordMainEvents is on, mainBusy is how long the main thread ran events between the
  * edit and the compose start, and mainLongest the longest of them, as the compose and the frame
  * start before it are main-thread work that waits behind them.
@@ -21238,7 +21264,7 @@ SceneViewport::onFrameSwapped(quint64 serial,
             setProperty("natronSceneStaleCueShownRect", corner);
         }
     }
-    // Frames the window has shown, for GUI tests: a hidden view shows none, one shown again does.
+    // Frames the window has shown: a hidden view shows none, one shown again does.
     setProperty("natronSceneSwappedFrames", QVariant::fromValue<qulonglong>(property("natronSceneSwappedFrames").toULongLong() + 1));
     if (imp->swappedSerial >= imp->composeSerial) {
         imp->swapWait->stop();

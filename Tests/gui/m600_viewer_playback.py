@@ -365,6 +365,7 @@ try:
         # The timeline splits each frame's wait for its compose into the main-thread events in it.
         v = view()
         if v is not None:
+            v.setProperty("natronSceneRecordPlayback", True)
             v.setProperty("natronSceneRecordMainEvents", True)
         for pass_index in range(2):
             diag("pass %d before seeks" % pass_index)

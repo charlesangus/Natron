@@ -674,6 +674,56 @@ TEST_F(ScenePresentHandoffTest, AComposeDropsAFramePresentedAgainUntaken)
     EXPECT_EQ(fence(5), taken.frame.fence);
 }
 
+TEST_F(ScenePresentHandoffTest, PresentAgainCarriesTheOverlayItWasAskedFor)
+{
+    Handoff handoff;
+    handoff.setWindowSize(64, 32);
+    handoff.setPresentable(true);
+    const Handoff::Begin begin = handoff.beginCompose();
+    ASSERT_TRUE(begin.may);
+    Handoff::Frame first = frame(1);
+    first.overlaySequence = 2;
+    handoff.composed(first);
+    Handoff::Taken taken = handoff.take();
+    ASSERT_TRUE(taken.taken);
+    EXPECT_EQ(2u, taken.frame.overlaySequence);
+    handoff.copied(fence(2));
+
+    EXPECT_EQ(5u, handoff.presentAgain(5, 3));
+    taken = handoff.take();
+    ASSERT_TRUE(taken.taken);
+    EXPECT_EQ(3u, taken.frame.overlaySequence);
+
+    // Asked while copying: the copy after carries it.
+    EXPECT_EQ(6u, handoff.presentAgain(6, 4));
+    EXPECT_FALSE(handoff.take().taken);
+    handoff.copied(fence(3));
+    taken = handoff.take();
+    ASSERT_TRUE(taken.taken);
+    EXPECT_EQ(6u, taken.frame.serial);
+    EXPECT_EQ(4u, taken.frame.overlaySequence);
+}
+
+TEST_F(ScenePresentHandoffTest, AFrameWaitingForPresentAgainTakesTheNewerOverlay)
+{
+    Handoff handoff;
+    handoff.setWindowSize(64, 32);
+    handoff.setPresentable(true);
+    compose(handoff, 1);
+    ASSERT_TRUE(handoff.take().taken);
+    handoff.copied(fence(2));
+    const Handoff::Begin begin = handoff.beginCompose();
+    ASSERT_TRUE(begin.may);
+    Handoff::Frame waiting = frame(3);
+    waiting.overlaySequence = 4;
+    handoff.composed(waiting);
+    EXPECT_EQ(3u, handoff.presentAgain(9, 6));
+    const Handoff::Taken taken = handoff.take();
+    ASSERT_TRUE(taken.taken);
+    EXPECT_EQ(3u, taken.frame.serial);
+    EXPECT_EQ(6u, taken.frame.overlaySequence);
+}
+
 namespace {
 // Overlay images of 32-bit pixels, rows padded past the width as QImage pads them.
 struct OverlayPixels {
@@ -782,6 +832,54 @@ TEST(SceneOverlayQueueTest, TakeHasTheNewestImageAndEveryChangeSinceTheLastTake)
     taken = queue.take();
     EXPECT_EQ(4, taken.image);
     EXPECT_EQ(overlayRect(4, 4, 1, 1), taken.damage);
+}
+
+TEST(SceneOverlayQueueTest, ATakeUpToASequenceLeavesNewerImagesForLater)
+{
+    SceneOverlayQueue<int> queue;
+    EXPECT_EQ(0u, queue.newest());
+    EXPECT_EQ(1u, queue.post(1, overlayRect(0, 0, 2, 2)));
+    EXPECT_EQ(2u, queue.post(2, overlayRect(10, 10, 2, 2)));
+    EXPECT_EQ(3u, queue.post(3, overlayRect(20, 20, 1, 1)));
+    EXPECT_EQ(3u, queue.newest());
+
+    // The frame was handed over with image 2: image 3, drawn after, is not blended over it.
+    SceneOverlayQueue<int>::Taken taken = queue.take(2);
+    EXPECT_EQ(2, taken.image);
+    EXPECT_EQ(2u, taken.sequence);
+    EXPECT_EQ(overlayRect(0, 0, 12, 12), taken.damage);
+
+    // A frame handed over before any image newer than the one taken keeps it, changing nothing.
+    taken = queue.take(2);
+    EXPECT_EQ(2, taken.image);
+    EXPECT_EQ(2u, taken.sequence);
+    EXPECT_TRUE(taken.damage.empty());
+
+    taken = queue.take(3);
+    EXPECT_EQ(3, taken.image);
+    EXPECT_EQ(3u, taken.sequence);
+    EXPECT_EQ(overlayRect(20, 20, 1, 1), taken.damage);
+}
+
+TEST(SceneOverlayQueueTest, MergedPostsNeverHandOutANewerImage)
+{
+    SceneOverlayQueue<int> queue;
+    queue.post(1, overlayRect(0, 0, 1, 1));
+    queue.take();
+    const int posts = int(SceneOverlayQueue<int>::kKept) + 2;
+    for (int i = 0; i < posts; ++i) {
+        queue.post(2 + i, overlayRect(i + 1, 0, 1, 1));
+    }
+    // Image 2 was merged into a newer one: a frame handed over with it gets the image taken before.
+    SceneOverlayQueue<int>::Taken taken = queue.take(2);
+    EXPECT_EQ(1, taken.image);
+    EXPECT_EQ(1u, taken.sequence);
+    EXPECT_TRUE(taken.damage.empty());
+
+    // Every change since the last take is still covered once a newer image is taken.
+    taken = queue.take();
+    EXPECT_EQ(1 + posts, taken.image);
+    EXPECT_EQ(overlayRect(1, 0, posts, 1), taken.damage);
 }
 
 TEST(SceneOverlayQueueTest, PostsFromAnotherThreadAreAllCovered)

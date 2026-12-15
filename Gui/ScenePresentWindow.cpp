@@ -181,6 +181,17 @@ public:
         return true;
     }
 
+    // Forgets its GL objects without deleting them, for a context that cannot be made current.
+    void abandon()
+    {
+        _texture = 0;
+        _program = 0;
+        _vertexArray = 0;
+        _programFailed = false;
+        _width = 0;
+        _height = 0;
+    }
+
     // Current context, the one the layer was used in.
     void release()
     {
@@ -405,7 +416,7 @@ ScenePresentWindow::presentAgain(std::uint64_t serial)
         return 0;
     }
 
-    return _imp->handoff.presentAgain(serial);
+    return _imp->handoff.presentAgain(serial, _imp->overlay.newest());
 }
 
 void
@@ -505,6 +516,7 @@ ScenePresentWindow::present(unsigned int texture,
     frame.width = width;
     frame.height = height;
     frame.serial = serial;
+    frame.overlaySequence = _imp->overlay.newest();
     if (!_imp->inlinePresent) {
         frame.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         // Another context waits on the fence, which it never sees signalled unflushed.
@@ -533,7 +545,7 @@ ScenePresentWindow::present(unsigned int texture,
         }
         const GLuint windowFbo = composer->defaultFramebufferObject();
         copyFrame(taken.frame, _imp->inlineReadFbo, windowFbo);
-        const SceneOverlayQueue<QImage>::Taken overlay = _imp->overlay.take();
+        const SceneOverlayQueue<QImage>::Taken overlay = _imp->overlay.take(taken.frame.overlaySequence);
         _imp->inlineOverlay.upload(overlay.image, overlay.damage);
         _imp->inlineOverlaySequence = _imp->inlineOverlay.draw(windowFbo, taken.frame.width, taken.frame.height) ? overlay.sequence : 0;
         swapStart = steadyNs();
@@ -556,7 +568,7 @@ ScenePresentWindow::present(unsigned int texture,
 }
 
 void
-ScenePresentWindow::shutDown()
+ScenePresentWindow::shutDown(bool composerCurrent)
 {
     if (_imp->shutDown) {
         return;
@@ -564,7 +576,15 @@ ScenePresentWindow::shutDown()
     _imp->shutDown = true;
     _imp->handoff.setPresentable(false);
     stopThread();
-    deleteFences(_imp->handoff.drain());
+    const std::vector<ScenePresentHandoff::Fence> fences = _imp->handoff.drain();
+    if (!composerCurrent) {
+        // Names of a context that cannot be made current are left to die with it.
+        _imp->inlineReadFbo = 0;
+        _imp->inlineOverlay.abandon();
+
+        return;
+    }
+    deleteFences(fences);
     if (_imp->inlineReadFbo) {
         glDeleteFramebuffers(1, &_imp->inlineReadFbo);
         _imp->inlineReadFbo = 0;
@@ -617,7 +637,7 @@ ScenePresentWindow::startThread()
             const GLuint windowFbo = context.defaultFramebufferObject();
             copyFrame(taken.frame, readFbo, windowFbo);
             {
-                const SceneOverlayQueue<QImage>::Taken overlay = imp->overlay.take();
+                const SceneOverlayQueue<QImage>::Taken overlay = imp->overlay.take(taken.frame.overlaySequence);
                 overlayLayer.upload(overlay.image, overlay.damage);
                 overlayUploaded = overlay.sequence;
             }

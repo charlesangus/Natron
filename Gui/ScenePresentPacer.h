@@ -35,6 +35,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <utility>
@@ -394,6 +395,8 @@ public:
         int width = 0;
         int height = 0;
         std::uint64_t serial = 0;
+        // The newest overlay posted when the frame was handed over, which is the one blended over it.
+        std::uint64_t overlaySequence = 0;
     };
 
     struct Begin {
@@ -441,10 +444,11 @@ public:
         return begin;
     }
 
-    // The serial whose swap will show the frame again: serial, or that of a frame waiting to be
-    // taken, which stands in for it. Zero when no frame was taken since the last drain(). A frame
-    // being copied is followed by another copy.
-    std::uint64_t presentAgain(std::uint64_t serial)
+    // The serial whose swap will show the frame again under overlaySequence: serial, or that of a
+    // frame waiting to be taken, which stands in for it. Zero when no frame was taken since the last
+    // drain(). A frame being copied is followed by another copy.
+    std::uint64_t presentAgain(std::uint64_t serial,
+                               std::uint64_t overlaySequence = 0)
     {
         {
             std::lock_guard<std::mutex> lock(_mutex);
@@ -452,9 +456,12 @@ public:
                 return 0;
             }
             if (_pending) {
+                _pending->overlaySequence = std::max(_pending->overlaySequence, overlaySequence);
+
                 return _pending->serial;
             }
             _againSerial = serial;
+            _againOverlaySequence = overlaySequence;
             if (_presenting) {
                 _againOwed = true;
 
@@ -604,6 +611,7 @@ private:
         Frame frame = *_last;
         frame.fence = nullptr;
         frame.serial = _againSerial;
+        frame.overlaySequence = std::max(frame.overlaySequence, _againOverlaySequence);
         _pending = frame;
     }
 
@@ -643,6 +651,7 @@ private:
     std::optional<Frame> _last;
     bool _againOwed = false;
     std::uint64_t _againSerial = 0;
+    std::uint64_t _againOverlaySequence = 0;
     Fence _copied = nullptr;
     bool _presenting = false;
     bool _composeOwed = false;
@@ -737,14 +746,22 @@ sceneOverlayDamage(const unsigned char* before,
 }
 
 /**
- * @brief An overlay image handed from the thread drawing it to the thread uploading it. Each image
- * posted comes with the area in which it differs from the one before; take() returns the newest
- * image with the union of the areas posted since the last take(), which is what an upload of the
- * newest image over the last one taken must cover. Any thread may call either.
+ * @brief Overlay images handed from the thread drawing them to the thread uploading them. Each
+ * image posted comes with the area in which it differs from the one before. take(upTo) returns the
+ * newest image posted up to sequence upTo, with the union of the areas posted since the last take,
+ * which is what an upload of it over the image taken last must cover; images posted after upTo wait
+ * for a later take, so that a frame is never blended with an overlay drawn after it was handed
+ * over. Without an image up to upTo it returns the image taken last and no damage. Any thread may
+ * call any of them.
  **/
 template <typename Image>
 class SceneOverlayQueue {
 public:
+    // Posts kept apart at most, the oldest merged into the next beyond that. Posts pile up only
+    // while nothing is taken, and a frame then handed over for a merged post shows the image taken
+    // before it: an older overlay, never a newer one.
+    static constexpr std::size_t kKept = 4;
+
     struct Taken {
         Image image;
         SceneOverlayRect damage;
@@ -757,28 +774,52 @@ public:
                        const SceneOverlayRect& damage)
     {
         std::lock_guard<std::mutex> lock(_mutex);
-        _image = image;
-        _damage = _damage.united(damage);
+        if (_posted.size() >= kKept) {
+            _posted[1].damage = _posted[1].damage.united(_posted[0].damage);
+            _posted.erase(_posted.begin());
+        }
+        _posted.push_back(Taken { image, damage, ++_sequence });
 
-        return ++_sequence;
+        return _sequence;
     }
 
-    Taken take()
+    // The sequence of the image posted last; 0 before any.
+    std::uint64_t newest() const
     {
         std::lock_guard<std::mutex> lock(_mutex);
-        Taken taken;
-        taken.image = _image;
-        taken.damage = _damage;
-        taken.sequence = _sequence;
-        _damage = SceneOverlayRect();
+
+        return _sequence;
+    }
+
+    Taken take(std::uint64_t upTo)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        Taken taken = _taken;
+        taken.damage = SceneOverlayRect();
+        std::size_t used = 0;
+        while ((used < _posted.size()) && (_posted[used].sequence <= upTo)) {
+            taken.image = _posted[used].image;
+            taken.sequence = _posted[used].sequence;
+            taken.damage = taken.damage.united(_posted[used].damage);
+            ++used;
+        }
+        _posted.erase(_posted.begin(), _posted.begin() + std::ptrdiff_t(used));
+        _taken.image = taken.image;
+        _taken.sequence = taken.sequence;
 
         return taken;
     }
 
+    // Takes every image posted so far.
+    Taken take()
+    {
+        return take(std::numeric_limits<std::uint64_t>::max());
+    }
+
 private:
-    std::mutex _mutex;
-    Image _image {};
-    SceneOverlayRect _damage;
+    mutable std::mutex _mutex;
+    std::vector<Taken> _posted;
+    Taken _taken {};
     std::uint64_t _sequence = 0;
 };
 

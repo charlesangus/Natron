@@ -12,7 +12,8 @@ paints.
 Checks:
   - the view renders with Storm, which serves the mesh from the scene index (natronGeoIndexAdded
     above 0, natronGeoLayerStaged false);
-  - before binding, the green and yellow halves meet along a line tilted by the Xform's turn;
+  - before binding, the green and yellow halves meet along a straight line down the top view: in
+    local space the Xform's turn is recorded, not baked, and the viewer shows positions as they are;
   - binding: the pixels that showed green turn blue, the yellow ones stay yellow, and nothing else
     turns blue, so the texture sits where the transformed group's faces project and the other
     faces keep the base look;
@@ -20,14 +21,20 @@ Checks:
   - Group blank binds the whole mesh: the yellow half turns blue too; Group "left" again brings
     the yellow half back;
   - none of binding, baking or rebinding removes or adds a scene index prim (natronGeoIndexRemoved
-    and natronGeoIndexAdded stay put).
+    and natronGeoIndexAdded stay put);
+  - transformed parent: a second USDToGeo reads /World/Xf packed, in world space, and a GeoMerge
+    puts that packed USD primitive beside the GeoUVFlatten output. The scene index then serves the
+    Xform's translate, turn and scale as the world transform of /World/Xf/Grid. With
+    GeoTexturePaint unplugged the view shows the merge's base look, its green-yellow boundary
+    tilted by the turn; with GeoTexturePaint fed by the merge, the green pixels turn blue, the
+    yellow ones stay yellow, the blue-yellow boundary keeps the tilt, and no scene index prim is
+    removed or added.
 
 Mouse events are sent to the SceneViewport (synthesized window-system events do not reach Natron's
 widgets under Xvfb). Run through Tests/gui/run-gui-test.sh at 1920x1080. Screenshots and results.txt
 go to $NATRON_GUI_TEST_OUT (default build/gui-test-out/), one PNG per screenshot. Exit status 0 only
 if every check passed.
 """
-import math
 import os
 import sys
 import traceback
@@ -42,6 +49,8 @@ NUKE = 0
 PRIMITIVES = 1
 BOX = 0
 TILE_1K = 0
+BUFFER_MODEL = 0
+WORLD_SPACE = 1
 LOCAL_SPACE = 2
 GRID_HALF = 1.
 GRID_DIVISIONS = 4
@@ -60,9 +69,13 @@ MIN_SHARE = 0.6
 MIN_KEPT_SHARE = 0.8
 MAX_STRAY_FRACTION = 0.02
 SLOPE_TOLERANCE = 0.2
+XFORM_PATH = "/World/Xf"
+MAX_EDGE_GAP = 16
 
 try:
     import NatronEngine
+    import math
+
     from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Qt
     from PySide6.QtGui import QGuiApplication, QImage, QMouseEvent
     from PySide6.QtTest import QTest
@@ -143,6 +156,9 @@ try:
     paint = make("GeoTexturePaint")
     paint.getParam("tileResolution").setValue(TILE_1K)
     paint.getParam("group").setValue(GROUP)
+    # Buffer, so that the stroke stays an overlay until B bakes it: a Direct stroke, the default,
+    # lands in the texels as it is laid and is never overlaid.
+    paint.getParam("paintModel").setValue(BUFFER_MODEL)
     constant = make("Constant")
     constant.getParam("color").set(0., 0., 1., 1.)
     viewer = app.getNode("Viewer1")
@@ -356,13 +372,14 @@ try:
         rows = [int(top + f * (bottom - top)) for f in (0.35, 0.65)]
         xs = [colours.boundary(y) for y in rows]
         report("NOTE green-yellow boundary at rows %r: %r" % (rows, xs))
-        tilted = False
+        # In local space the Xform's turn is only recorded (usdrootxform), and the viewer shows the
+        # detail's positions as they are, so the grid's own x = 0 runs straight down the top view.
+        straight = False
         if None not in xs:
             slope = abs((xs[1] - xs[0]) / float(rows[1] - rows[0]))
-            turn = math.tan(math.radians(TURN_DEGREES))
-            tilted = abs(slope - turn) <= SLOPE_TOLERANCE or abs(slope - 1. / turn) <= 2. * SLOPE_TOLERANCE
-            report("NOTE boundary slope %.3f (the turn's %.3f)" % (slope, turn))
-        check(tilted, "the halves meet along a line tilted by the Xform's %g degree turn" % TURN_DEGREES)
+            straight = slope <= SLOPE_TOLERANCE
+            report("NOTE boundary slope %.3f" % slope)
+        check(straight, "the halves meet along a straight line: the Xform's %g degree turn is not applied" % TURN_DEGREES)
         state["before"] = colours
         state["box"] = (left, top, right, bottom)
         removed, added = notices()
@@ -459,6 +476,94 @@ try:
         check_notices("binding the group again")
         shot("m878-group-again.png")
 
+    def transition(colours, y, first, second):
+        """The x where the row at y passes from a run of the first colours to one of the second, or
+        the other way, across a gap of at most MAX_EDGE_GAP, or None. Isolated pixels of either side
+        away from the meeting, such as the packed bounds guide, do not move it."""
+        last, last_x = None, None
+        for x in range(0, colours.width, ROW_STEP):
+            c = colours.at(x, y)
+            side = 0 if c in first else 1 if c in second else None
+            if side is None:
+                continue
+            if last is not None and side != last and x - last_x <= MAX_EDGE_GAP:
+                return 0.5 * (last_x + x)
+            last, last_x = side, x
+        return None
+
+    def tilt(colours, first, second):
+        """The boundary's |dx/dy| between the first and second colours, from two rows of the grid's
+        box, or None."""
+        left, top, right, bottom = colours.box(*(first + second))
+        rows = [int(top + f * (bottom - top)) for f in (0.35, 0.65)]
+        xs = [transition(colours, y, first, second) for y in rows]
+        report("NOTE %s-%s boundary at rows %r: %r" % ("/".join(first), "/".join(second), rows, xs))
+        if None in xs:
+            return None
+        return abs((xs[1] - xs[0]) / float(rows[1] - rows[0]))
+
+    def tilted(slope):
+        return slope is not None and abs(slope - math.tan(math.radians(TURN_DEGREES))) <= SLOPE_TOLERANCE
+
+    def transformed_parent_section():
+        section("transformed parent")
+        packed = make("USDToGeo")
+        packed.getParam("primPattern").setValue(XFORM_PATH)
+        packed.getParam("unpack").setValue(False)
+        packed.getParam("space").setValue(WORLD_SPACE)
+        merge = make("GeoMerge")
+        packed.setPosition(-250, 100)
+        merge.setPosition(-100, 450)
+        require(packed.connectInput(0, reader), "connect the packed USDToGeo to the USDRead")
+        require(merge.connectInput(0, flatten), "connect GeoUVFlatten to the GeoMerge")
+        require(merge.connectInput(1, packed), "connect the packed /World/Xf to the GeoMerge")
+        # With no Geometry input, GeoTexturePaint has no geometry upstream of the view to preview on.
+        paint.disconnectInput(0)
+        viewer.disconnectInput(0)
+        require(viewer.connectInput(0, merge), "connect the Viewer to the GeoMerge")
+        ok = yield ("until", lambda: scene_drawn() and view_colours().count("green") >= MIN_GRID_SAMPLES // 2
+                    and view_colours().count("yellow") >= MIN_GRID_SAMPLES // 2 and view_colours().count("blue") == 0,
+                    POLL_TIMEOUT_S)
+        for node in (packed, merge):
+            message = node.getPersistentMessage()
+            check(not message, "%s reports no error (%r)" % (node.getPluginID(), message))
+        key(view(), Qt.Key_A)
+        yield settle()
+        colours = view_colours()
+        report("NOTE samples of the merge, unbound %r" % (colours.counts(),))
+        require(ok, "the merge shows the grid's green and yellow halves, untextured (%r)" % (colours.counts(),))
+        check(not prop("natronGeoLayerStaged", False), "Storm stages no natrongeo layer for the merge")
+        slope = tilt(colours, ("green",), ("yellow",))
+        report("NOTE unbound boundary |dx/dy| %r, the turn's tan %.3f" % (slope, math.tan(math.radians(TURN_DEGREES))))
+        check(tilted(slope), "the halves meet along a line tilted by the Xform's %g degree turn (|dx/dy| %r)"
+              % (TURN_DEGREES, slope))
+        state["notices"] = notices()
+        shot("m878-parent-base-look.png")
+
+        was_green = [p for p, c in colours.samples.items() if c == "green"]
+        was_yellow = [p for p, c in colours.samples.items() if c == "yellow"]
+        was_other = [p for p, c in colours.samples.items() if c not in ("green", "yellow")]
+        require(paint.connectInput(0, merge), "connect GeoTexturePaint's Geometry input to the GeoMerge")
+        ok = yield ("until", lambda: share(was_green, view_colours(), "blue", "red") >= MIN_SHARE, POLL_TIMEOUT_S)
+        yield settle()
+        bound = view_colours()
+        report("NOTE samples of the merge, bound %r" % (bound.counts(),))
+        check(ok and len(was_green) >= MIN_COLOUR_SAMPLES,
+              "the grouped faces under the transformed parent show the texture (%.2f of %d samples)"
+              % (share(was_green, bound, "blue", "red"), len(was_green)))
+        check(share(was_yellow, bound, "yellow") >= MIN_KEPT_SHARE,
+              "the other faces keep their Cd (%.2f of %d samples yellow)" % (share(was_yellow, bound, "yellow"),
+                                                                            len(was_yellow)))
+        stray = sum(1 for p in was_yellow + was_other if bound.samples.get(p) in ("blue", "red"))
+        check(stray <= MAX_STRAY_FRACTION * max(1, len(was_yellow)),
+              "no pixel off the grouped faces takes the texture (%d)" % stray)
+        slope = tilt(bound, ("blue", "red"), ("yellow",))
+        check(tilted(slope), "bound, the textured faces keep the Xform's %g degree turn (|dx/dy| %r)"
+              % (TURN_DEGREES, slope))
+        check(not prop("natronGeoLayerStaged", False), "binding under a transformed parent stages no natrongeo layer")
+        check_notices("binding under a transformed parent")
+        shot("m878-parent-bound-group.png")
+
     def steps():
         gui = main_gui()
         if gui is not None:
@@ -486,6 +591,7 @@ try:
         yield from bind_section()
         yield from bake_section()
         yield from rebind_section()
+        yield from transformed_parent_section()
 
     run(steps())
 except Exception:

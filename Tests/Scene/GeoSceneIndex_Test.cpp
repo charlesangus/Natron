@@ -2285,3 +2285,31 @@ TEST(GeoSceneIndex, FacesOutsideTheMeshServeNoSubset)
     EXPECT_EQ(index->GetPrim(SdfPath("/geo/mesh_0").AppendChild(TfToken(kSubset))).dataSource, nullptr);
     EXPECT_EQ(index->GetChildPrimPaths(SdfPath("/geo/mesh_0")), SdfPathVector());
 }
+
+TEST(GeoSceneIndex, ABoundMeshKeepsItsAncestorsWorldTransform)
+{
+    const GeoSceneIndexRefPtr index = serve(makeTransformedParent(1., 2., 3.));
+    GfMatrix4d expected(1.0);
+    expected.SetTranslate(GfVec3d(1., 2., 3.));
+    const SdfPath mesh("/geo/xf/m");
+    const SdfPath subsetPath = mesh.AppendChild(TfToken(kSubset));
+
+    const auto expectWorld = [&](const char* when) {
+        for (const SdfPath& path : { SdfPath("/geo/xf"), mesh }) {
+            const HdXformSchema xform = HdXformSchema::GetFromParent(index->GetPrim(path).dataSource);
+            EXPECT_EQ(typed<GfMatrix4d>(xform.GetMatrix()), expected) << path.GetString() << " " << when;
+            EXPECT_TRUE(typed<bool>(xform.GetResetXformStack())) << path.GetString() << " " << when;
+        }
+    };
+
+    index->setMaterialBindings(subsetAssignment(mesh.GetString(), { 0 }));
+    const std::map<SdfPath, TfToken> prims = pullAll(*index);
+    ASSERT_EQ(prims.count(subsetPath), 1u);
+    EXPECT_EQ(prims.at(subsetPath), HdPrimTypeTokens->geomSubset);
+    EXPECT_EQ(boundTo(index->GetPrim(subsetPath), HdMaterialBindingsSchemaTokens->allPurpose), SdfPath(kLook));
+    expectWorld("with a subset bound");
+
+    index->setMaterialBindings(meshAssignment({ mesh.GetString() }));
+    EXPECT_EQ(boundTo(index->GetPrim(mesh), HdTokens->preview), SdfPath(kLook));
+    expectWorld("with the whole mesh bound");
+}

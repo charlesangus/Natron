@@ -498,6 +498,7 @@ set(GuiTests_SOURCES
     KnobGuiTrapezoid_Test.cpp
     KnobUndoHash_Test.cpp
     LayerChannelRow_Test.cpp
+    MainThreadEventLog_Test.cpp
     NearestMemberLines_Test.cpp
     NodeGraphConnect_Test.cpp
     NodeGraphDeleteLinks_Test.cpp
@@ -522,6 +523,7 @@ set(GuiTests_SOURCES
     SceneGuides_Test.cpp
     SceneHover_Test.cpp
     ScenePresentPacer_Test.cpp
+    SceneRenderPaintGate_Test.cpp
     SceneSelectionActions_Test.cpp
     SceneSelectionTasks_Test.cpp
     SceneViewport_Test.cpp

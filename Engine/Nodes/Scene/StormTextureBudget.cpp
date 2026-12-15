@@ -61,6 +61,7 @@
 #include <pxr/imaging/hd/materialBindingsSchema.h>
 #include <pxr/imaging/hd/materialFilteringSceneIndexBase.h>
 #include <pxr/imaging/hd/materialNetworkInterface.h>
+#include <pxr/imaging/hd/materialNodeParameterSchema.h>
 #include <pxr/imaging/hd/materialSchema.h>
 #include <pxr/imaging/hd/sceneIndexObserver.h>
 #include <pxr/imaging/hd/sceneIndexPluginRegistry.h>
@@ -594,14 +595,52 @@ resolveParameter(const HdMaterialNetworkInterface& network,
     return false;
 }
 
+#if PXR_VERSION >= 2603
+// The fallback hdSt/materialNetwork.cpp _GetFallbackForNode() gives the texture node's identifier:
+// its default or fallback parameter, else the default of the output read, else of its first output.
+VtValue
+textureFallback(const HdMaterialNetworkInterface& network,
+                const TfToken& node,
+                const SdrShaderNodeConstPtr& sdrNode,
+                const TfToken& outputName)
+{
+    static const TfToken defaultParameter("default");
+    static const TfToken fallbackParameter("fallback");
+    const TfTokenVector names = network.GetAuthoredNodeParameterNames(node);
+    for (const TfToken& name : { defaultParameter, fallbackParameter }) {
+        if (std::find(names.begin(), names.end(), name) != names.end()) {
+            return network.GetNodeParameterValue(node, name);
+        }
+    }
+    if (!sdrNode) {
+        return VtValue();
+    }
+    if (const SdrShaderPropertyConstPtr output = sdrNode->GetShaderOutput(outputName)) {
+        return output->GetDefaultValue();
+    }
+    for (const TfToken& name : sdrNode->GetShaderOutputNames()) {
+        if (const SdrShaderPropertyConstPtr output = sdrNode->GetShaderOutput(name)) {
+            return output->GetDefaultValue();
+        }
+    }
+
+    return VtValue();
+}
+#endif
+
 /**
  * Records the identifiers of the natron:// textures a UsdPreviewSurface terminal reads, following
  * hdSt/materialNetwork.cpp: _GetMaterialTag() (the masked tag of an opacityThreshold above 0;
  * UsdPreviewSurface's glslfx sets no tag), _MakeMaterialParamsForTexture() (a texture is
  * premultiplied on load for the diffuseColor input when the terminal's first opacity connection
- * is the same node's a output, unless masked; sourceColorSpace as a token, else a string, else
- * auto) and _GetSubtextureIdentifier() (HwUvTexture_1 flipped, a <UDIM> path a UDIM set). Each
- * terminal input makes a texture of its own, so a node read twice has two.
+ * is the same node's a output, unless masked) and _GetSubtextureIdentifier() (HwUvTexture_1
+ * flipped, a <UDIM> path a UDIM set). Each terminal input makes a texture of its own, so a node
+ * read twice has two.
+ *
+ * Before v26.03 the source colour space is the sourceColorSpace input as a token, else a string,
+ * else auto. From v26.03 on it is the colour space of the file input, which UsdImaging fills from
+ * sourceColorSpace while leaving that input out of the network, else a colorSpace:file parameter,
+ * else auto; and the identifier carries the node's fallback value too.
  **/
 void
 recordLiveTextures(const HdMaterialNetworkInterface& network,
@@ -612,7 +651,6 @@ recordLiveTextures(const HdMaterialNetworkInterface& network,
     static const TfToken opacity("opacity");
     static const TfToken opacityThreshold("opacityThreshold");
     static const TfToken alphaOutput("a");
-    static const TfToken sourceColorSpaceInput("sourceColorSpace");
     static const TfToken legacyTexture("HwUvTexture_1");
     static const std::string scheme(kLiveTextureScheme "://");
 
@@ -650,6 +688,14 @@ recordLiveTextures(const HdMaterialNetworkInterface& network,
                 identifier.premultiplyAlpha = (alpha.upstreamNodeName == textureNode) && (alpha.upstreamOutputName == alphaOutput);
             }
             const SdrShaderNodeConstPtr sdrNode = SdrRegistry::GetInstance().GetShaderNodeByIdentifier(nodeType, { HioGlslfxTokens->glslfx, TfToken("mtlx") });
+#if PXR_VERSION >= 2603
+            TfToken colorSpace = network.GetNodeParameterData(textureNode, kind->fileInput).colorSpace;
+            if (colorSpace.IsEmpty() && !resolveParameter(network, textureNode, sdrNode, TfToken(SdfPath::JoinIdentifier(HdMaterialNodeParameterSchemaTokens->colorSpace, kind->fileInput)), &colorSpace)) {
+                colorSpace = HdStTokens->colorSpaceAuto;
+            }
+            identifier.setFallback(textureFallback(network, textureNode, sdrNode, connections.front().upstreamOutputName));
+#else
+            static const TfToken sourceColorSpaceInput("sourceColorSpace");
             TfToken colorSpace;
             if (!resolveParameter(network, textureNode, sdrNode, sourceColorSpaceInput, &colorSpace) || colorSpace.IsEmpty()) {
                 std::string text;
@@ -658,6 +704,7 @@ recordLiveTextures(const HdMaterialNetworkInterface& network,
                 }
                 colorSpace = TfToken(text);
             }
+#endif
             identifier.sourceColorSpace = colorSpace.GetString();
             if (std::find(identifiers.begin(), identifiers.end(), identifier) == identifiers.end()) {
                 identifiers.push_back(identifier);
@@ -938,6 +985,24 @@ private:
 
 namespace StormTextureBudget {
 void
+LiveTextureIdentifier::setFallback(const VtValue& value)
+{
+    fallback = value.IsEmpty() ? std::shared_ptr<const VtValue>() : std::make_shared<const VtValue>(value);
+}
+
+VtValue
+LiveTextureIdentifier::fallbackValue() const
+{
+    return fallback ? *fallback : VtValue();
+}
+
+bool
+LiveTextureIdentifier::operator==(const LiveTextureIdentifier& other) const
+{
+    return (filePath == other.filePath) && (udim == other.udim) && (flipVertically == other.flipVertically) && (premultiplyAlpha == other.premultiplyAlpha) && (sourceColorSpace == other.sourceColorSpace) && (fallbackValue() == other.fallbackValue());
+}
+
+void
 registerForStorm()
 {
     static std::once_flag once;
@@ -1061,7 +1126,7 @@ getLiveTextureIdentifiers(const std::string& renderInstanceId,
             continue;
         }
         for (const LiveTextureIdentifier& identifier : material.second) {
-            if ((identifier.filePath == filePath) && (std::find(found.begin(), found.end(), identifier) == found.end())) {
+            if ((filePath.empty() || (identifier.filePath == filePath)) && (std::find(found.begin(), found.end(), identifier) == found.end())) {
                 found.push_back(identifier);
             }
         }

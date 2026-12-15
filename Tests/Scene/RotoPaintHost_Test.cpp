@@ -408,3 +408,38 @@ TEST_F(RotoPaintHostTest, USDTexturePaintSmearStrokesCreateTheirNodes)
 
     getApp()->getProject()->reset(false, true);
 }
+
+TEST_F(RotoPaintHostTest, BeginPaintStrokeScalesTheEffectWithTheSize)
+{
+    getApp()->getProject()->reset(false, true);
+
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
+    ASSERT_TRUE(bool(node));
+    USDTexturePaint* effect = dynamic_cast<USDTexturePaint*>(node->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+    const RotoPaintInteractPtr interact = effect->getPaintInteract();
+    ASSERT_TRUE(bool(interact));
+    const RotoLayerPtr session = effect->addSession(SceneRaster::ExplicitCamera());
+    ASSERT_TRUE(bool(session));
+
+    const KnobButtonPtr blur = interact->blurAction.lock();
+    const KnobGroupPtr effectRole = interact->effectBrushToolGroup.lock();
+    const KnobDoublePtr size = interact->sizeSpinbox.lock();
+    const KnobDoublePtr strength = interact->effectSpinBox.lock();
+    ASSERT_TRUE(blur && effectRole && size && strength);
+    pickPaintTool(interact, blur, effectRole);
+    size->setValue(25.);
+    strength->setValue(15.);
+
+    const double time = node->getRotoContext()->getTimelineCurrentTime();
+    ASSERT_TRUE(interact->beginPaintStroke(session, QPointF(100., 100.), 1., time, 1., 8.));
+    EXPECT_TRUE(interact->continuePaintStroke(QPointF(140., 100.), 1., 2.));
+    const RotoStrokeItemPtr blurred = interact->finishPaintStroke();
+    ASSERT_TRUE(bool(blurred)) << "no Blur stroke was painted";
+    EXPECT_EQ(eRotoStrokeTypeBlur, blurred->getBrushType());
+    EXPECT_DOUBLE_EQ(200., blurred->getBrushSizeKnob()->getValue());
+    EXPECT_DOUBLE_EQ(120., blurred->getBrushEffectKnob()->getValue()) << "the effect keeps its size relative to the brush";
+
+    landNeatRender();
+    getApp()->getProject()->reset(false, true);
+}

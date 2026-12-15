@@ -99,6 +99,7 @@ struct USDTexturePaintFileStep;
 class USDTexturePaintInteract;
 struct USDTexturePaintDirect;
 struct TexturePaintPenUpSyncs;
+struct TexturePaintDirectStrokeCounts;
 struct TexturePaintPrepare;
 struct TexturePaintPrepareRequest;
 class PaintMeshSource;
@@ -400,6 +401,9 @@ public:
     // How many dabs the Direct paints laid, a stroke laid again from its start counting all of its dabs again.
     quint64 getDirectDabsLaidCount() const WARN_UNUSED_RETURN;
 
+    // Whether a held pen's paint has served every request and waits on the baker for the next move.
+    bool isDirectPaintAwaitingPen() const WARN_UNUSED_RETURN;
+
     /**
      * @brief What every paint node of the process holds and has done, for attributing memory and
      * time while painting. Bytes are those resident in memory; counts are since each node was made.
@@ -481,6 +485,8 @@ public:
         quint64 gpuDabSubmits = 0;
         // The paints that laid on the GPU, over which gpuDabSubmits are spread.
         quint64 gpuDabLays = 0;
+        // The dabs worked out from strokes' points, laid or not.
+        quint64 dabsWalked = 0;
         quint64 bandDecodes = 0;
         quint64 pagesRead = 0;
         quint64 pagesUploaded = 0;
@@ -489,6 +495,11 @@ public:
         quint64 composeAroundPagesRead = 0;
         // The pages laid on or read around the paint that the GPU expanded from resident base tiles.
         quint64 pagesFromResident = 0;
+        // Clone's source pages read ahead on the stroke's prefetch worker, those of them its paints
+        // took, and those its paints still read themselves.
+        quint64 sourcePagesPrefetched = 0;
+        quint64 sourcePrefetchHits = 0;
+        quint64 sourcePagesRead = 0;
         quint64 surfaceChunks = 0;
         /*
          * The ...AtNs are the latest such moment, in steady-clock nanoseconds since its epoch, 0
@@ -668,6 +679,14 @@ public:
         bool alone = false;
         std::vector<float> paint;
         bool channels[4] = { true, true, true, true };
+        /**
+         * One float per pixel, empty when the session has no Eraser stroke: how far its Eraser
+         * strokes take the texture back to its unpainted base there, from 0 to 1. The view is
+         * that base, but rgba and paint cannot say so: rgba only lands where touched, and paint
+         * only lays over what the texture holds. The base is put back by this first, so the
+         * strokes after an Eraser stroke lay over it from rgba or paint.
+         **/
+        std::vector<float> erase;
     };
 
     /**
@@ -1071,9 +1090,11 @@ public:
      * session resident there as far as the GPU texture budget lets them (phase B, which a stroke
      * never waits for). With depthOnly, only the depth map is drawn again for a moved camera. A
      * request replaces the one before. The hidden paintPrepared knob turns on once both phases are
-     * done. Main thread.
+     * done and, with shownInView, once the view asking has shown the prepared scene
+     * (notePaintPrepareShown()). Main thread.
      **/
-    void requestPaintPrepare(const SceneRaster::ExplicitCamera& camera, double time, ViewIdx view, bool depthOnly = false);
+    void requestPaintPrepare(const SceneRaster::ExplicitCamera& camera, double time, ViewIdx view, bool depthOnly = false,
+                             bool shownInView = false);
 
     /**
      * @brief Stops the preparation running, if any; its resident tiles leave the GPU a few seconds
@@ -1081,8 +1102,19 @@ public:
      **/
     void cancelPaintPrepare();
 
-    // Whether the last request's preparation is done. Any thread.
+    // Whether the last request's preparation is done and, when it waits for one, a view showed it. Any thread.
     bool isPaintPrepared() const WARN_UNUSED_RETURN;
+    // Whether the last request's preparation is done, shown or not. Any thread.
+    bool isPaintPrepareWorkDone() const WARN_UNUSED_RETURN;
+    // Whether a preparation is asked for or running. Any thread.
+    bool isPaintPrepareActive() const WARN_UNUSED_RETURN;
+    // Bumped by every request, cancel and stop. Any thread.
+    quint64 getPaintPrepareGeneration() const WARN_UNUSED_RETURN;
+    /**
+     * @brief Tells a request made with shownInView that the view drew the prepared scene, once its
+     * work is done; ignored when generation is not the request's. Main thread.
+     **/
+    void notePaintPrepareShown(quint64 generation);
 
     // The device bytes of the tiles the node's preparations hold resident. Any thread.
     std::uint64_t getResidentBaseBytes() const WARN_UNUSED_RETURN;
@@ -1133,9 +1165,10 @@ public:
 
     /**
      * @brief The inputs, as numbers of getInput(), that a stroke of a session not frozen reads
-     * as its Source, in increasing order.
+     * as its Source, in increasing order. With stopAt, only the strokes of the sessions under it,
+     * as getTileCacheKey() lays them.
      **/
-    std::vector<int> getPaintThroughInputsInUse() const WARN_UNUSED_RETURN;
+    std::vector<int> getPaintThroughInputsInUse(const RotoLayer* stopAt = nullptr) const WARN_UNUSED_RETURN;
 
     /**
      * @brief The Bg input, one of paintThroughInputs(), that the selected Reveal or Clone tool's Source names; -1 for
@@ -1437,13 +1470,16 @@ private:
      * @brief What the tiles of view are cached under; changes with anything they depend on. In
      * Animated mode the frame is in the tile's file name instead, so the key is that of every frame.
      * With only or stopAt, the key of tiles laying getLaidSessions(only, stopAt) alone, *narrowed
-     * as it tells.
+     * as it tells. The Bg inputs any session reads are in it, unless readsUnderStopAtOnly, which
+     * keeps those the sessions under stopAt read alone, as a preparation saw them before the
+     * session at stopAt was made.
      **/
     U64 getTileCacheKey(double time,
                         ViewIdx view,
                         const std::vector<RotoLayerPtr>* only = nullptr,
                         bool* narrowed = nullptr,
-                        const RotoLayer* stopAt = nullptr) const WARN_UNUSED_RETURN;
+                        const RotoLayer* stopAt = nullptr,
+                        bool readsUnderStopAtOnly = false) const WARN_UNUSED_RETURN;
 
     void scheduleCameraMenuRefresh();
 
@@ -1606,6 +1642,16 @@ private:
 
     // Queues the request requestDirectPaint() recorded on the baker. Main thread.
     void enqueueDirectPaint();
+
+    /**
+     * @brief Waits, at most a short poll, until a request made since asked, a final ask, a request
+     * that closes the running paint, or a pen-up. The baker, in the in-stroke paint queued at stops.
+     **/
+    void waitForDirectAsk(quint64 asked, quint64 stops);
+
+    // Wakes the in-stroke paint waiting in waitForDirectAsk() to look at the requests again, and
+    // counts it as a bake again until it waits once more.
+    void wakeDirectPaint();
     void pollPaintIdle();
     // Sets paintSynced once isPaintSynced(), polling until then. Main thread.
     void pollPaintSynced();
@@ -1790,6 +1836,8 @@ private:
     // What a preparation opened for a session not made yet, which the next one on top takes when the
     // tiles under it are the same.
     std::shared_ptr<USDTexturePaintDirect> _preparedDirect;
+    // The pen strokes of each item counted in the paint phase stats, by every Direct paint of the node.
+    std::shared_ptr<TexturePaintDirectStrokeCounts> _directStrokeCounts;
     std::atomic<quint64> _directReplays { 0 };
     std::atomic<quint64> _directDeviceUndos { 0 };
     std::atomic<quint64> _directPrivateReplays { 0 };
@@ -1807,8 +1855,6 @@ private:
     std::atomic<quint64> _directEdits { 0 };
     // _directEdits when the queued paint, or the first of the paints that followed it, was requested.
     quint64 _directEditsAtQueue = 0;
-    // Between the pen's first request of a stroke and its final one.
-    std::atomic<bool> _directPenDown { false };
     // Bumped by quitBackgroundWork(), which drops a queued paint and its completion.
     std::atomic<quint64> _directStops { 0 };
     // What requestDirectPaint() recorded for the baker to take, and the hand-off's state. Main thread.
@@ -1826,14 +1872,41 @@ private:
     double _directQueuedTime = 0.;
     int _directQueuedView = 0;
     /*
-     * A frozen stroke's in-stroke requests that the running paint may take up itself, painting again
-     * on the baker's thread rather than waiting for its completion to reach the main thread; any
-     * other request closes that until the next paint is queued, and is left to the completion.
+     * A frozen stroke's in-stroke requests, DirectPaintWake::asks, the running paint may take up
+     * itself, painting again on the baker's thread rather than waiting for its completion to reach
+     * the main thread; any other request closes that until the next paint is queued, and is left to
+     * the completion.
      */
-    std::atomic<quint64> _directRepaintAsks { 0 };
     std::atomic<bool> _directRepaintClosed { false };
     // The stroke's final request, which the running in-stroke paint takes up as it would a repaint.
     std::atomic<bool> _directFinalAsk { false };
+    /*
+     * While the pen is down, the in-stroke paint waits here for the next request rather than
+     * returning: its completion runs on the main thread, which can be held up to a frame in its
+     * present, and only that completion would queue the next paint.
+     */
+    struct DirectPaintWake {
+        std::mutex mutex;
+        std::condition_variable changed;
+        std::atomic<quint64> asks { 0 };
+        /*
+         * One more than the stops the in-stroke paint waiting for the pen was queued at, zero when
+         * none waits: a held pen is not a bake, while a move it has not painted yet is. Set by the
+         * paint and cleared by a wake, both under mutex, so that a move's request is never hidden.
+         */
+        std::atomic<quint64> awaitingPen { 0 };
+        // Between the pen's first request of a stroke and its final one.
+        std::atomic<bool> penDown { false };
+        // _frozenNode while _strokeFrozen, else null.
+        std::atomic<const Node*> frozenNode { nullptr };
+
+        void wake();
+    };
+    /*
+     * Owned apart from the node because the live feed's drain wakes the paint from the feed's
+     * thread, and holding the node there could make that thread the one that destroys it.
+     */
+    const std::shared_ptr<DirectPaintWake> _directWake = std::make_shared<DirectPaintWake>();
     // Whether the queued paint is a final one; the final requests made, and how many were made when
     // the last was asked of the running paint. Main thread.
     bool _directQueuedFinal = false;

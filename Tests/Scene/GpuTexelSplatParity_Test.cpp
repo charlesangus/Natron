@@ -35,6 +35,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <ostream>
 #include <span>
@@ -45,7 +46,9 @@
 
 #include <gtest/gtest.h>
 
+#include <pxr/base/gf/camera.h>
 #include <pxr/base/gf/frustum.h>
+#include <pxr/base/gf/half.h>
 #include <pxr/base/gf/matrix4d.h>
 #include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec3d.h>
@@ -54,8 +57,10 @@
 #include <pxr/base/gf/vec4d.h>
 #include <pxr/usd/sdf/path.h>
 #include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usdGeom/camera.h>
 
 #include "Engine/Nodes/Scene/PaintMeshIndex.h"
+#include "Engine/Nodes/Scene/PaintThroughProjection.h"
 #include "Engine/Nodes/Scene/SceneRaster.h"
 #include "Engine/Nodes/Scene/TexelPages.h"
 #include "Engine/Nodes/Scene/TexelSplat.h"
@@ -330,17 +335,75 @@ twoTileScene()
     return scene;
 }
 
+// Where a Clone or through Reveal takes its colour from, relative to the stroke.
+enum SourceEnum {
+    eSourceNone,
+    // Clear of the stroke's own path.
+    eSourceBeside,
+    // Overlapping the stroke's own path.
+    eSourceOverlapping,
+    // Partly off the view, where the CPU still casts into the scene.
+    eSourceOffView,
+    // Half the path on along it: on the surface for the first dabs, past its end for the last, so
+    // that texels both halves of the stroke reach are laid again where their source misses.
+    eSourceAlongPath,
+};
+
+// What a through sampler reads.
+enum ThroughEnum {
+    eThroughNone,
+    // An image placed on the paint.
+    eThroughScreen,
+    // An image projected from a camera: Reveal reads it at the texel's world point.
+    eThroughCamera,
+};
+
 struct Case {
+    RotoStrokeType type = eRotoStrokeTypeSolid;
     bool surface = false;
     bool buildUp = false;
     double opacity = 1.;
     bool allChannels = true;
+    SourceEnum source = eSourceNone;
+    bool fromBase = false;
+    ThroughEnum through = eThroughNone;
 };
 
 void
 PrintTo(const Case& c,
         std::ostream* os)
 {
+    switch (c.type) {
+    case eRotoStrokeTypeEraser:
+        *os << "Eraser";
+        break;
+    case eRotoStrokeTypeDodge:
+        *os << "Dodge";
+        break;
+    case eRotoStrokeTypeBurn:
+        *os << "Burn";
+        break;
+    case eRotoStrokeTypeReveal:
+        *os << "Reveal";
+        break;
+    case eRotoStrokeTypeClone:
+        *os << "Clone";
+        break;
+    case eRotoStrokeTypeBlur:
+        *os << "Blur";
+        break;
+    case eRotoStrokeTypeSharpen:
+        *os << "Sharpen";
+        break;
+    case eRotoStrokeTypeSmear:
+        *os << "Smear";
+        break;
+    default:
+        break;
+    }
+    const char* const sources[] = { "", "Beside", "Overlapping", "OffView", "AlongPath" };
+    const char* const throughs[] = { "", "ThroughScreen", "ThroughCamera" };
+    *os << sources[c.source] << (c.fromBase ? "FromBase" : "") << throughs[c.through];
     *os << (c.surface ? "Surface" : "View") << (c.buildUp ? "BuildUp" : "") << "Opacity" << c.opacity << (c.allChannels ? "Rgba" : "RB");
 }
 
@@ -375,6 +438,131 @@ allCases()
     return cases;
 }
 
+// Every Solid case, then each brush the GPU also lays over four cases that between them take every
+// footprint, Build Up, opacity and channel choice.
+std::vector<Case>
+parityCases()
+{
+    std::vector<Case> cases = allCases();
+    const RotoStrokeType types[] = { eRotoStrokeTypeEraser, eRotoStrokeTypeDodge, eRotoStrokeTypeBurn, eRotoStrokeTypeReveal, eRotoStrokeTypeBlur, eRotoStrokeTypeSharpen, eRotoStrokeTypeSmear };
+    for (RotoStrokeType type : types) {
+        for (int k = 0; k < 4; ++k) {
+            Case c;
+            c.type = type;
+            c.surface = (k & 1) != 0;
+            c.buildUp = (k == 1) || (k == 2);
+            c.opacity = (k < 2) ? 1. : 0.6;
+            c.allChannels = (k % 2) == 0;
+            cases.push_back(c);
+        }
+    }
+    // The brushes that read another place: Clone from the paint on both footprints, from the base,
+    // through an image, onto its own path and from off the view; Reveal through an image on the
+    // paint and through one projected onto the world.
+    const auto sampling = [&cases](RotoStrokeType type, SourceEnum source, bool fromBase, ThroughEnum through, bool surface) {
+        Case c;
+        c.type = type;
+        c.source = source;
+        c.fromBase = fromBase;
+        c.through = through;
+        c.surface = surface;
+        c.buildUp = surface;
+        c.opacity = surface ? 0.6 : 1.;
+        cases.push_back(c);
+    };
+    sampling(eRotoStrokeTypeClone, eSourceBeside, false, eThroughNone, false);
+    sampling(eRotoStrokeTypeClone, eSourceBeside, false, eThroughNone, true);
+    sampling(eRotoStrokeTypeClone, eSourceBeside, true, eThroughNone, false);
+    sampling(eRotoStrokeTypeClone, eSourceBeside, false, eThroughScreen, false);
+    sampling(eRotoStrokeTypeClone, eSourceOverlapping, false, eThroughNone, false);
+    sampling(eRotoStrokeTypeClone, eSourceOffView, false, eThroughNone, false);
+    sampling(eRotoStrokeTypeClone, eSourceAlongPath, false, eThroughNone, false);
+    sampling(eRotoStrokeTypeClone, eSourceAlongPath, false, eThroughNone, true);
+    sampling(eRotoStrokeTypeReveal, eSourceBeside, false, eThroughScreen, false);
+    sampling(eRotoStrokeTypeReveal, eSourceNone, false, eThroughCamera, true);
+
+    return cases;
+}
+
+// A plate whose every texel differs from its neighbours, its alpha below 1 in places so that it
+// shows the paint under it.
+std::shared_ptr<PaintThrough::Plate>
+throughPlate(double aspect)
+{
+    std::shared_ptr<PaintThrough::Plate> plate = std::make_shared<PaintThrough::Plate>();
+    plate->width = 96;
+    plate->height = std::max(1, (int)std::lround(96. / aspect));
+    plate->aspect = double(plate->width) / plate->height;
+    plate->rgba.resize((std::size_t)plate->width * plate->height * 4);
+    for (int y = 0; y < plate->height; ++y) {
+        for (int x = 0; x < plate->width; ++x) {
+            float* texel = plate->rgba.data() + ((std::size_t)y * plate->width + x) * 4;
+            texel[0] = float(x) / plate->width;
+            texel[1] = float(y) / plate->height;
+            texel[2] = float((x * 7 + y * 13) % 17) / 16.f;
+            texel[3] = 0.4f + 0.6f * float((x + y) % 5) / 4.f;
+        }
+    }
+
+    return plate;
+}
+
+// The case's through sampler: a plate on the paint view, or one projected by a camera that sees
+// what view sees.
+std::shared_ptr<const TexelSplat::ThroughSampler>
+throughSampler(const Case& c,
+               const PaintMeshIndex& index,
+               const PaintView& view)
+{
+    const double aspect = view.width / view.height;
+    if (c.through == eThroughScreen) {
+        return std::make_shared<PaintThrough::ScreenSampler>(throughPlate(aspect), aspect);
+    }
+    if (c.through != eThroughCamera) {
+        return nullptr;
+    }
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory();
+    PXR_NS::GfCamera camera;
+    camera.SetFromViewAndProjectionMatrix(view.frustum.ComputeViewMatrix(), view.frustum.ComputeProjectionMatrix());
+    PXR_NS::UsdGeomCamera::Define(stage, PXR_NS::SdfPath("/Projector")).SetFromCamera(camera, PXR_NS::UsdTimeCode(1.));
+    PaintThrough::Projector projector;
+    std::string error;
+    EXPECT_TRUE(projector.resolve(stage, "/Projector", PXR_NS::UsdTimeCode(1.), aspect, PaintThrough::eFitModeFill, &error)) << error;
+
+    return std::make_shared<PaintThrough::CameraSampler>(throughPlate(aspect), projector, &index, view.frustum, view.width, view.height);
+}
+
+Paint::Mode
+deviceMode(const Case& c)
+{
+    switch (c.type) {
+    case eRotoStrokeTypeEraser:
+        return Paint::Mode::eraser;
+    case eRotoStrokeTypeDodge:
+        return Paint::Mode::dodge;
+    case eRotoStrokeTypeBurn:
+        return Paint::Mode::burn;
+    case eRotoStrokeTypeReveal:
+        if (c.through == eThroughNone) {
+            return Paint::Mode::reveal;
+        }
+        return (c.through == eThroughScreen) ? Paint::Mode::throughPaint : Paint::Mode::throughWorld;
+    case eRotoStrokeTypeClone:
+        if (c.through != eThroughNone) {
+            return Paint::Mode::throughPaint;
+        }
+        return c.fromBase ? Paint::Mode::cloneBase : Paint::Mode::clone;
+    case eRotoStrokeTypeBlur:
+        return Paint::Mode::blur;
+    case eRotoStrokeTypeSharpen:
+        return Paint::Mode::sharpen;
+    case eRotoStrokeTypeSmear:
+        return Paint::Mode::smear;
+    default:
+        return Paint::Mode::solid;
+    }
+}
+
 TexelSplat::Stroke
 makeStroke(const Scene& scene,
            const PaintView& view,
@@ -382,7 +570,7 @@ makeStroke(const Scene& scene,
 {
     TexelSplat::Stroke stroke;
 
-    stroke.type = eRotoStrokeTypeSolid;
+    stroke.type = c.type;
     RotoStrokeDabs::StrokePoints line;
     for (const GfVec3d& p : scene.path) {
         Point point;
@@ -398,8 +586,54 @@ makeStroke(const Scene& scene,
     std::copy(kColour, kColour + 3, stroke.color);
     const bool channels[4] = { true, c.allChannels, true, c.allChannels };
     std::copy(channels, channels + 4, stroke.channels);
+    const double size = stroke.brush.brushSizePixel;
+    const Point& first = line.front().first;
+    const Point& last = line.back().first;
+    const double shifts[][2] = { { 0., 0. },
+                                 { 0.4 * size, 1.2 * size },
+                                 { 0.3 * size, 0.2 * size },
+                                 { 0.6 * view.width, 0.5 * size },
+                                 { 0.5 * (last.x - first.x), 0.5 * (last.y - first.y) } };
+    stroke.sourceTransform[2] = shifts[c.source][0];
+    stroke.sourceTransform[5] = shifts[c.source][1];
+    stroke.cloneFromBase = c.fromBase;
+    stroke.throughScreen = c.through != eThroughCamera;
 
     return stroke;
+}
+
+// The scene's path in paint space, four points to a segment, then its mirror across y = 0 as a
+// second sub-stroke and, with three lines, its mirror across x = 0 as a third.
+std::vector<RotoStrokeDabs::StrokePoints>
+denseLines(const Scene& scene,
+           const PaintView& view,
+           int count = 2)
+{
+    std::vector<RotoStrokeDabs::StrokePoints> lines;
+
+    for (int mirror = 0; mirror < count; ++mirror) {
+        std::vector<Point> projected;
+        for (const GfVec3d& p : scene.path) {
+            const GfVec3d mirrored((mirror == 2) ? -p[0] : p[0], (mirror == 1) ? -p[1] : p[1], p[2]);
+            Point point;
+            EXPECT_TRUE(view.project(mirrored, &point.x, &point.y));
+            projected.push_back(point);
+        }
+        RotoStrokeDabs::StrokePoints line;
+        for (std::size_t i = 0; i + 1 < projected.size(); ++i) {
+            for (int k = 0; k < 4; ++k) {
+                const double t = k / 4.;
+                Point point;
+                point.x = projected[i].x + t * (projected[i + 1].x - projected[i].x);
+                point.y = projected[i].y + t * (projected[i + 1].y - projected[i].y);
+                line.push_back(std::make_pair(point, 1.));
+            }
+        }
+        line.push_back(std::make_pair(projected.back(), 1.));
+        lines.push_back(line);
+    }
+
+    return lines;
 }
 
 // The stroke's dabs as TexelSplat walks them, on the Surface footprint each with the surface point
@@ -417,6 +651,22 @@ deviceDabs(const TexelSplat::Stroke& stroke,
     });
 
     return TexelSplatDevice::dabs(walked, index, view, surface);
+}
+
+// The stroke's smears as TexelSplat lays them: a dab at each smear's to, shifted to read at its from.
+std::vector<Paint::Dab>
+smearDeviceDabs(const TexelSplat::Stroke& stroke,
+                const PaintMeshIndex& index,
+                const PaintView& view,
+                bool surface)
+{
+    const std::vector<RotoStrokeDabs::Smear> smears = RotoStrokeDabs::smears(stroke.points, stroke.brush);
+    std::vector<Paint::Dab> dabs = TexelSplatDevice::dabs(RotoStrokeDabs::smearDabs(smears, stroke.brush, stroke.opacity), index, view, surface);
+    for (std::size_t i = 0; i < dabs.size(); ++i) {
+        dabs[i].shift = { smears[i].from.x - smears[i].to.x, smears[i].from.y - smears[i].to.y };
+    }
+
+    return dabs;
 }
 
 std::vector<Paint::PageKey>
@@ -439,6 +689,46 @@ greyBase()
 {
     return [](int, int, const RectI& texels, float* rgba, std::string*) {
         std::fill_n(rgba, (std::size_t)texels.width() * (std::size_t)texels.height() * 4, 0.5f);
+
+        return true;
+    };
+}
+
+// What Eraser restores and Reveal reveals: a ramp unlike the prior paint, its alpha under 1 so that
+// Reveal differs from Eraser.
+TexelPages::BaseFill
+rampBase()
+{
+    return [](int, int, const RectI& texels, float* rgba, std::string*) {
+        for (int y = texels.y1; y < texels.y2; ++y) {
+            for (int x = texels.x1; x < texels.x2; ++x) {
+                const float u = (float)x / (float)kTileSize;
+                const float v = (float)y / (float)kTileSize;
+                float* texel = rgba + 4 * ((std::size_t)(x - texels.x1) + (std::size_t)(y - texels.y1) * (std::size_t)texels.width());
+                texel[0] = 0.1f + 0.4f * u;
+                texel[1] = 0.45f - 0.2f * v;
+                texel[2] = 0.3f;
+                texel[3] = 0.55f + 0.4f * v;
+            }
+        }
+
+        return true;
+    };
+}
+
+// rampBase() held at half precision, as a base read from a half file is: what a resident tile's
+// halves expand to on the device.
+TexelPages::BaseFill
+halfRampBase()
+{
+    return [](int tile, int plane, const RectI& texels, float* rgba, std::string* error) {
+        if (!rampBase()(tile, plane, texels, rgba, error)) {
+            return false;
+        }
+        const std::size_t count = (std::size_t)texels.width() * (std::size_t)texels.height() * 4;
+        for (std::size_t i = 0; i < count; ++i) {
+            rgba[i] = float(PXR_NS::GfHalf(rgba[i]));
+        }
 
         return true;
     };
@@ -518,6 +808,30 @@ halfSteps(float a,
     return (int)std::min<long long>(std::llabs(ordered(a) - ordered(b)), 1 << 20);
 }
 
+// The device derives a dab's alpha, and so the mask, in float from float positions where the CPU
+// derives it in double; the two masks differ by some float epsilons. Every brush moves a channel
+// from below toward a target by the mask, so the channels differ by up to that many epsilons times
+// the larger of the two. Half floats resolve far finer than that near 0, where Burn and Dodge's
+// targets well past 1 and the touched weight Eraser drives toward 0 cancel; there a channel may
+// differ by more than a half step and still match to float resolution.
+const double kMaskEpsilons = 64.;
+
+double
+maskTolerance(RotoStrokeType type,
+              float below,
+              bool colour)
+{
+    double target = 1.;
+    if (colour && (type == eRotoStrokeTypeBurn)) {
+        target = (below > 0.f) ? 1. - (1. - below) / below : below;
+    } else if (colour && (type == eRotoStrokeTypeDodge)) {
+        target = (below < 1.f) ? below / (1. - below) : below;
+    }
+    const double magnitude = std::max({ 1., std::abs((double)below), std::abs(target) });
+
+    return kMaskEpsilons * std::numeric_limits<float>::epsilon() * magnitude;
+}
+
 // Whether flags holds a set texel within radius texels of (x, y), in either direction.
 bool
 anyWithin(const std::vector<uint8_t>& flags,
@@ -579,6 +893,8 @@ struct Tally {
     int compared = 0;
     int maxSteps = 0;
     double maxAbs = 0.;
+    int floatResolution = 0;
+    int floatResolutionSteps = 0;
     int coverageDiffs = 0;
     int coverageFollowers = 0;
     int visibilityDiffs = 0;
@@ -640,10 +956,17 @@ protected:
         std::string error;
         ASSERT_TRUE(index.build(scene.targets, scene.occluders, 1, &error)) << error;
         const PaintView view = paintView(scene.camera);
-        const TexelSplat::Stroke stroke = makeStroke(scene, view, c);
+        TexelSplat::Stroke stroke = makeStroke(scene, view, c);
+        stroke.through = throughSampler(c, index, view);
+        // Smear walks its dabs from a stroke's third point on, as RotoPaint's does, so a path of
+        // three points would smear once.
+        if (c.type == eRotoStrokeTypeSmear) {
+            stroke.points = RotoStrokeDabs::Strokes(1, denseLines(scene, view).front());
+        }
 
         TexelPages cpuPages(kTileSize, greyBase());
         TexelPages gpuPages(kTileSize, greyBase());
+        TexelPages basePages(kTileSize, rampBase());
         ASSERT_TRUE(layPrior(&cpuPages, scene.tiles, &error)) << error;
         ASSERT_TRUE(layPrior(&gpuPages, scene.tiles, &error)) << error;
 
@@ -654,39 +977,167 @@ protected:
         context.camera = scene.camera;
         context.footprint = c.surface ? TexelSplat::eFootprintSurface : TexelSplat::eFootprintView;
         context.pages = &cpuPages;
+        context.base = &basePages;
         context.depthBias = kDepthBias;
         context.threads = 4;
         context.gpu = false;
         ASSERT_TRUE(TexelSplat::paint(context, stroke, &error)) << error;
 
-        ASSERT_NO_FATAL_FAILURE(layOnDevice(index, view, stroke, c, scene.tiles, &gpuPages));
+        ASSERT_NO_FATAL_FAILURE(layOnDevice(index, view, stroke, c, scene.tiles, &gpuPages, &basePages));
 
         Tally tally;
         for (int tile : scene.tiles) {
-            ASSERT_NO_FATAL_FAILURE(compareTile(index, view, tile, cpuPages, gpuPages, &tally));
+            ASSERT_NO_FATAL_FAILURE(compareTile(index, view, c.type, tile, cpuPages, gpuPages, &tally));
+        }
+        // A clone leaves the texels whose source the view misses as they were, though the camera
+        // sees them all the same: its visibility differences scale with the texels its mask
+        // reaches, which the stroke laid as a Solid one paints.
+        int reached = tally.painted;
+        if (c.type == eRotoStrokeTypeClone) {
+            TexelSplat::Stroke solid = stroke;
+            solid.type = eRotoStrokeTypeSolid;
+            solid.through.reset();
+            TexelPages solidPages(kTileSize, greyBase());
+            ASSERT_TRUE(layPrior(&solidPages, scene.tiles, &error)) << error;
+            context.pages = &solidPages;
+            ASSERT_TRUE(TexelSplat::paint(context, solid, &error)) << error;
+            reached = 0;
+            for (int tile : scene.tiles) {
+                int painted = 0;
+                ASSERT_NO_FATAL_FAILURE(countPainted(index, tile, solidPages, &painted));
+                reached += painted;
+            }
         }
 
         std::cout << "[ parity   ] " << scene.name << "/" << caseName(c) << ": painted " << tally.painted << " of " << tally.covered
                   << " covered; max " << tally.maxSteps << " half steps, max |delta| " << tally.maxAbs << " over " << tally.compared
-                  << " texels; visibility differs on " << tally.visibilityDiffs << " (" << tally.visibilityOnEdge << " on an occlusion edge, "
-                  << tally.visibilityBesideEdge << " beside one), gutter texels following them " << tally.gutterFollowers
+                  << " texels, " << tally.floatResolution << " more within float resolution of the blend (max "
+                  << tally.floatResolutionSteps << " half steps); visibility differs on " << tally.visibilityDiffs << " (" << tally.visibilityOnEdge << " on an occlusion edge, "
+                  << tally.visibilityBesideEdge << " beside one, of " << reached << " the mask reaches); gutter texels following them "
+                  << tally.gutterFollowers
                   << "; coverage differs on " << tally.coverageDiffs << ", texels following it " << tally.coverageFollowers << std::endl;
 
-        EXPECT_GT(tally.painted, 500) << "the stroke should paint a fair part of the scene";
+        // A source off the view or along the path may land past the scene's edge, where the stroke
+        // paints nothing.
+        if ((c.source != eSourceOffView) && (c.source != eSourceAlongPath)) {
+            EXPECT_GT(tally.painted, 500) << "the stroke should paint a fair part of the scene";
+        }
         EXPECT_LE(tally.maxSteps, 1);
         EXPECT_EQ(0, tally.failures);
-        EXPECT_LE(tally.visibilityDiffs, (int)(0.005 * tally.painted)) << "of " << tally.painted << " painted texels";
+        EXPECT_LE(tally.visibilityDiffs, (int)(0.005 * reached)) << "of " << reached << " texels the mask reaches";
         EXPECT_LE(tally.coverageDiffs, (int)(0.005 * tally.covered)) << "of " << tally.covered << " covered texels";
+
+        if ((c.type == eRotoStrokeTypeEraser) && (c.opacity >= 1.)) {
+            int restored = 0;
+            for (int tile : scene.tiles) {
+                int count = 0;
+                ASSERT_NO_FATAL_FAILURE(countRestored(index, tile, stroke, basePages, cpuPages, gpuPages, &count));
+                restored += count;
+            }
+            EXPECT_GT(restored, 200) << "a full-strength Eraser should restore the base, painted or not, under its brush";
+        }
+    }
+
+    // The texels a target owns that both backends hold at the base's value on the stroke's channels,
+    // all but untouched, where the prior paint differed from the base.
+    void countRestored(const PaintMeshIndex& index,
+                       int tile,
+                       const TexelSplat::Stroke& stroke,
+                       TexelPages& basePages,
+                       TexelPages& cpuPages,
+                       TexelPages& gpuPages,
+                       int* restored)
+    {
+        std::string error;
+        std::vector<Texel> prior;
+        std::vector<Texel> base;
+        std::vector<Texel> cpu;
+        std::vector<Texel> gpu;
+        {
+            TexelPages priorPages(kTileSize, greyBase());
+            ASSERT_TRUE(layPrior(&priorPages, std::vector<int>(1, tile), &error)) << error;
+            ASSERT_TRUE(readTile(priorPages, tile, &prior, &error)) << error;
+        }
+        ASSERT_TRUE(readTile(basePages, tile, &base, &error)) << error;
+        ASSERT_TRUE(readTile(cpuPages, tile, &cpu, &error)) << error;
+        ASSERT_TRUE(readTile(gpuPages, tile, &gpu, &error)) << error;
+        std::vector<int> owner((std::size_t)kTileSize * kTileSize, -1);
+        coverage(index, tile, owner.data());
+        *restored = 0;
+        for (std::size_t i = 0; i < owner.size(); ++i) {
+            if (owner[i] < 0) {
+                continue;
+            }
+            bool atBase = (cpu[i][4] < 1e-3f) && (gpu[i][4] < 1e-3f);
+            bool wasPainted = false;
+            for (int k = 0; (k < 4) && atBase; ++k) {
+                if (!stroke.channels[k]) {
+                    continue;
+                }
+                atBase = (halfSteps(cpu[i][k], base[i][k]) <= 1) && (halfSteps(gpu[i][k], base[i][k]) <= 1);
+                wasPainted = wasPainted || (halfSteps(prior[i][k], base[i][k]) > 1);
+            }
+            *restored += (atBase && wasPainted) ? 1 : 0;
+        }
+    }
+
+    // The base pages of the eraser, reveal and cloneBase modes expanded from resident tiles lay the
+    // stroke bit for bit as the same pages read on the host.
+    void checkBaseFromResident(const Scene& scene)
+    {
+        if (!_available) {
+            return;
+        }
+        const Case c = GetParam();
+        const Paint::Mode mode = deviceMode(c);
+        if ((mode != Paint::Mode::eraser) && (mode != Paint::Mode::reveal) && (mode != Paint::Mode::cloneBase)) {
+            return;
+        }
+        PaintMeshIndex index;
+        std::string error;
+        ASSERT_TRUE(index.build(scene.targets, scene.occluders, 1, &error)) << error;
+        const PaintView view = paintView(scene.camera);
+        const TexelSplat::Stroke stroke = makeStroke(scene, view, c);
+
+        TexelPages hostPages(kTileSize, greyBase());
+        TexelPages residentPages(kTileSize, greyBase());
+        TexelPages basePages(kTileSize, halfRampBase());
+        ASSERT_TRUE(layPrior(&hostPages, scene.tiles, &error)) << error;
+        ASSERT_TRUE(layPrior(&residentPages, scene.tiles, &error)) << error;
+
+        const Paint::Counters before = _paint->counters();
+        ASSERT_NO_FATAL_FAILURE(layOnDevice(index, view, stroke, c, scene.tiles, &hostPages, &basePages));
+        const Paint::Counters host = _paint->counters();
+        EXPECT_EQ(0u, host.basePagesFromResident - before.basePagesFromResident);
+        EXPECT_LT(0u, host.pagesRead - before.pagesRead);
+        ASSERT_NO_FATAL_FAILURE(layOnDevice(index, view, stroke, c, scene.tiles, &residentPages, &basePages, true));
+        const Paint::Counters resident = _paint->counters();
+        EXPECT_LT(0u, resident.basePagesFromResident - host.basePagesFromResident);
+
+        int differing = 0;
+        for (int tile : scene.tiles) {
+            std::vector<Texel> fromHost;
+            std::vector<Texel> fromResident;
+            ASSERT_TRUE(readTile(hostPages, tile, &fromHost, &error)) << error;
+            ASSERT_TRUE(readTile(residentPages, tile, &fromResident, &error)) << error;
+            for (std::size_t i = 0; i < fromHost.size(); ++i) {
+                differing += (fromHost[i] != fromResident[i]) ? 1 : 0;
+            }
+        }
+        EXPECT_EQ(0, differing) << scene.name << "/" << caseName(c);
     }
 
     // As TexelSplat::paint() lays the stroke, in two calls, with the pages read from and written back
-    // to pages.
+    // to pages. With baseFromResident, base's tiles are first uploaded as resident tiles and the
+    // brush's base pages are expanded from them.
     void layOnDevice(const PaintMeshIndex& index,
                      const PaintView& view,
                      const TexelSplat::Stroke& stroke,
                      const Case& c,
                      const std::vector<int>& tiles,
-                     TexelPages* pages)
+                     TexelPages* pages,
+                     TexelPages* base,
+                     bool baseFromResident = false)
     {
         std::vector<TexelSplatDevice::Mesh> targets;
         std::vector<TexelSplatDevice::Mesh> occluders;
@@ -711,31 +1162,72 @@ protected:
         _paint->setTileSize(kTileSize);
 
         Paint::Brush brush;
+        brush.mode = deviceMode(c);
+        std::copy_n(stroke.sourceTransform, 9, brush.sourceTransform.begin());
+        if (stroke.through) {
+            TexelSplat::ThroughImage image;
+            ASSERT_TRUE(stroke.through->deviceImage(&image));
+            brush.image = TexelSplatDevice::image(image);
+        }
         brush.surfaceFootprint = c.surface;
         brush.buildUp = stroke.buildUp;
         brush.color = { (float)stroke.color[0], (float)stroke.color[1], (float)stroke.color[2] };
         brush.channels = { stroke.channels[0], stroke.channels[1], stroke.channels[2], stroke.channels[3] };
         brush.depthBias = kDepthBias;
         brush.gutter = true;
+        brush.effectStrength = stroke.effectStrength;
 
         std::vector<Paint::PageKey> keys;
         for (int tile : tiles) {
             const std::vector<Paint::PageKey> tileKeys = tilePages(tile);
             keys.insert(keys.end(), tileKeys.begin(), tileKeys.end());
         }
-        const Paint::ReadPages readPages = [pages](std::span<const Paint::PageKey> keys, float* data, std::string* error) {
-            for (std::size_t i = 0; i < keys.size(); ++i) {
-                TexelPages::PageData page;
-                if (!pages->read(TexelSplatDevice::pageKey(keys[i]), &page, error)) {
-                    return false;
+        const auto reader = [](TexelPages* from) -> Paint::ReadPages {
+            return [from](std::span<const Paint::PageKey> keys, float* data, std::string* error) {
+                for (std::size_t i = 0; i < keys.size(); ++i) {
+                    TexelPages::PageData page;
+                    if (!from->read(TexelSplatDevice::pageKey(keys[i]), &page, error)) {
+                        return false;
+                    }
+                    TexelSplatDevice::toFloats(page, data + i * (std::size_t)Paint::kPageFloats);
                 }
-                TexelSplatDevice::toFloats(page, data + i * (std::size_t)Paint::kPageFloats);
-            }
 
-            return true;
+                return true;
+            };
         };
+        const Paint::ReadPages readPages = reader(pages);
+        brush.readBase = reader(base);
+        // Any identity the test names serves, so long as the upload and the brush agree on it.
+        const auto residentIdentity = [](int tile) { return uint64_t(7000 + tile); };
+        if (baseFromResident) {
+            for (int tile : tiles) {
+                std::vector<float> rgba((std::size_t)kTileSize * kTileSize * 4);
+                std::string error;
+                for (const Paint::PageKey& key : tilePages(tile)) {
+                    TexelPages::PageData page;
+                    ASSERT_TRUE(base->read(TexelSplatDevice::pageKey(key), &page, &error)) << error;
+                    for (int local = 0; local < Paint::kPageTexels; ++local) {
+                        const int x = key.px * Paint::kPageSize + local % Paint::kPageSize;
+                        const int y = key.py * Paint::kPageSize + local / Paint::kPageSize;
+                        std::copy_n(page.rgba.begin() + 4 * local, 4, rgba.begin() + 4 * ((std::size_t)x + (std::size_t)y * kTileSize));
+                    }
+                }
+                std::vector<uint16_t> halves(rgba.size());
+                for (std::size_t i = 0; i < rgba.size(); ++i) {
+                    halves[i] = PXR_NS::GfHalf(rgba[i]).bits();
+                }
+                const gpu::GpuStatus uploaded = _paint->uploadResident(tile, 0, residentIdentity(tile), kTileSize, 0, kTileSize, halves);
+                ASSERT_TRUE(uploaded.ok()) << uploaded.message;
+                ASSERT_TRUE(_paint->residentReady(tile, 0, residentIdentity(tile)));
+            }
+            brush.baseResident = [residentIdentity](const Paint::PageKey& key, uint64_t* identity) {
+                *identity = residentIdentity(key.tile);
 
-        const std::vector<Paint::Dab> dabs = deviceDabs(stroke, index, view, c.surface);
+                return key.plane == 0;
+            };
+        }
+
+        const std::vector<Paint::Dab> dabs = (c.type == eRotoStrokeTypeSmear) ? smearDeviceDabs(stroke, index, view, c.surface) : deviceDabs(stroke, index, view, c.surface);
         ASSERT_GT(dabs.size(), 2u);
         const std::size_t half = dabs.size() / 2;
         s = _paint->layDabs(brush, std::span<const Paint::Dab>(dabs.data(), half), keys, readPages);
@@ -763,13 +1255,17 @@ protected:
             ASSERT_TRUE(pages->write(TexelSplatDevice::pageKey(uploaded[i]), page, &error)) << error;
         }
         _paint->dropPages();
+        if (baseFromResident) {
+            _paint->dropResidents();
+        }
     }
 
-    // Every texel of the tile: equal within a half step, or explained by a visibility difference
-    // beside an occlusion edge, a coverage difference on an island's edge, or the gutter grown from
-    // either.
+    // Every texel of the tile: equal within a half step or within maskTolerance(), or explained by a
+    // visibility difference beside an occlusion edge, a coverage difference on an island's edge, or
+    // the gutter grown from either.
     void compareTile(const PaintMeshIndex& index,
                      const PaintView& view,
+                     RotoStrokeType type,
                      int tile,
                      TexelPages& cpuPages,
                      TexelPages& gpuPages,
@@ -874,6 +1370,17 @@ protected:
                     tally->maxAbs = std::max(tally->maxAbs, delta);
                     continue;
                 }
+                bool withinFloat = true;
+                for (int k = 0; k < 5; ++k) {
+                    const double apart = std::abs((double)cpu[i][k] - (double)gpu[i][k]);
+                    withinFloat = withinFloat && ((halfSteps(cpu[i][k], gpu[i][k]) <= 1) || (apart <= maskTolerance(type, prior[i][k], k < 4)));
+                }
+                if (withinFloat) {
+                    ++tally->floatResolution;
+                    tally->floatResolutionSteps = std::max(tally->floatResolutionSteps, steps);
+                    tally->maxAbs = std::max(tally->maxAbs, delta);
+                    continue;
+                }
                 if (anyWithin(coverageDiff, x, y, Paint::kSeamGutter)) {
                     ++tally->coverageFollowers;
                     continue;
@@ -906,6 +1413,29 @@ protected:
             } else {
                 report(i, "the gutter differs away from any visibility difference");
             }
+        }
+    }
+
+    // The texels of the tile a target owns that pages holds changed from the prior paint.
+    void countPainted(const PaintMeshIndex& index,
+                      int tile,
+                      TexelPages& pages,
+                      int* painted)
+    {
+        std::string error;
+        std::vector<Texel> prior;
+        std::vector<Texel> laid;
+        {
+            TexelPages priorPages(kTileSize, greyBase());
+            ASSERT_TRUE(layPrior(&priorPages, std::vector<int>(1, tile), &error)) << error;
+            ASSERT_TRUE(readTile(priorPages, tile, &prior, &error)) << error;
+        }
+        ASSERT_TRUE(readTile(pages, tile, &laid, &error)) << error;
+        std::vector<int> owner((std::size_t)kTileSize * kTileSize, -1);
+        coverage(index, tile, owner.data());
+        *painted = 0;
+        for (std::size_t i = 0; i < owner.size(); ++i) {
+            *painted += ((owner[i] >= 0) && (laid[i] != prior[i])) ? 1 : 0;
         }
     }
 
@@ -952,41 +1482,17 @@ TEST_P(GpuTexelSplatParity, TwoUdimTiles)
     checkParity(twoTileScene());
 }
 
-INSTANTIATE_TEST_CASE_P(Strokes, GpuTexelSplatParity, ::testing::ValuesIn(allCases()));
-
-// The scene's path in paint space, four points to a segment, then its mirror across y = 0 as a
-// second sub-stroke and, with three lines, its mirror across x = 0 as a third.
-std::vector<RotoStrokeDabs::StrokePoints>
-denseLines(const Scene& scene,
-           const PaintView& view,
-           int count = 2)
+TEST_P(GpuTexelSplatParity, BaseFromResidentMatchesHostReadQuad)
 {
-    std::vector<RotoStrokeDabs::StrokePoints> lines;
-
-    for (int mirror = 0; mirror < count; ++mirror) {
-        std::vector<Point> projected;
-        for (const GfVec3d& p : scene.path) {
-            const GfVec3d mirrored((mirror == 2) ? -p[0] : p[0], (mirror == 1) ? -p[1] : p[1], p[2]);
-            Point point;
-            EXPECT_TRUE(view.project(mirrored, &point.x, &point.y));
-            projected.push_back(point);
-        }
-        RotoStrokeDabs::StrokePoints line;
-        for (std::size_t i = 0; i + 1 < projected.size(); ++i) {
-            for (int k = 0; k < 4; ++k) {
-                const double t = k / 4.;
-                Point point;
-                point.x = projected[i].x + t * (projected[i + 1].x - projected[i].x);
-                point.y = projected[i].y + t * (projected[i + 1].y - projected[i].y);
-                line.push_back(std::make_pair(point, 1.));
-            }
-        }
-        line.push_back(std::make_pair(projected.back(), 1.));
-        lines.push_back(line);
-    }
-
-    return lines;
+    checkBaseFromResident(quadScene());
 }
+
+TEST_P(GpuTexelSplatParity, BaseFromResidentMatchesHostReadTwoUdimTiles)
+{
+    checkBaseFromResident(twoTileScene());
+}
+
+INSTANTIATE_TEST_CASE_P(Strokes, GpuTexelSplatParity, ::testing::ValuesIn(parityCases()));
 
 // The stroke as it grows: each line a few points at a time, the second once the first is whole.
 std::vector<RotoStrokeDabs::Strokes>
@@ -1052,6 +1558,7 @@ protected:
             _runtime->device().injectFault(gpu::GpuFaultPlan::Kind::Off, 0);
         }
         Paint::setBudgetForTests(0);
+        Paint::setTwoPassProbesForTests(false);
         _context.reset();
         _check.expectClean("the test");
     }
@@ -1441,6 +1948,184 @@ GPU_TEST_F(GpuLiveStrokeParity, TwoStrokesOnOneDeviceCacheMatchTheCpu)
             }
         }
     }
+}
+
+// A Clone stroke whose source was read ahead copies every painted source page from what was read
+// rather than reading it on the host, and lays exactly what the same stroke lays reading them all.
+// The pages a stroke paints, with the gutter's ring of pages around them, are never read as sources,
+// so a short stroke in one corner of the quad clones from the opposite corner, two pages clear of it.
+GPU_TEST_F(GpuLiveStrokeParity, APrefetchedCloneReadsNoSourcePageOnTheHost)
+{
+    for (int surface = 0; surface < 2; ++surface) {
+        Case c;
+        c.type = eRotoStrokeTypeClone;
+        c.surface = surface != 0;
+        c.opacity = 0.5;
+        c.source = eSourceBeside;
+        SCOPED_TRACE(caseName(c));
+        Scene scene = quadScene();
+        scene.path = { GfVec3d(-0.85, -0.8, 0.), GfVec3d(-0.7, -0.8, 0.) };
+        scene.diameter = 0.2;
+        PaintMeshIndex index;
+        std::string error;
+        ASSERT_TRUE(index.build(scene.targets, scene.occluders, 1, &error)) << error;
+        const PaintView view = paintView(scene.camera);
+        TexelSplat::Stroke stroke = makeStroke(scene, view, c);
+        const GfVec3d sourceOffset(1.4, 1.4, 0.);
+        Point from;
+        Point to;
+        ASSERT_TRUE(view.project(scene.path.front(), &from.x, &from.y));
+        ASSERT_TRUE(view.project(scene.path.front() + sourceOffset, &to.x, &to.y));
+        stroke.sourceTransform[2] = to.x - from.x;
+        stroke.sourceTransform[5] = to.y - from.y;
+        TexelSplat::Coverage coverage(index, kTileSize);
+
+        std::vector<Texel> laid[2];
+        TexelSplat::DeviceStats stats[2];
+        for (int prefetched = 0; prefetched < 2; ++prefetched) {
+            TexelPages pages(kTileSize, greyBase());
+            ASSERT_TRUE(layPrior(&pages, scene.tiles, &error)) << error;
+            TexelSplat::Context context;
+            context.index = &index;
+            context.coverage = &coverage;
+            context.camera = scene.camera;
+            context.footprint = c.surface ? TexelSplat::eFootprintSurface : TexelSplat::eFootprintView;
+            context.pages = &pages;
+            context.depthBias = kDepthBias;
+            context.threads = 4;
+            context.gpu = true;
+            context.prefetchSources = prefetched != 0;
+            TexelSplat::LiveStroke live;
+            if (prefetched) {
+                live.prefetch(context, stroke);
+                ASSERT_TRUE(live.awaitPrefetchForTests(60000)) << "the prefetch did not finish";
+            }
+            ASSERT_TRUE(live.paint(context, stroke, &error)) << error;
+            EXPECT_EQ(TexelSplat::eBackendGpu, live.backend());
+            stats[prefetched] = live.deviceStats();
+            ASSERT_NO_FATAL_FAILURE(readQuad(pages, &laid[prefetched]));
+        }
+
+        EXPECT_GT(stats[0].sourcePagesRead, 0u) << "the stroke should read painted source pages";
+        EXPECT_EQ(0u, stats[0].sourcePrefetchHits);
+        EXPECT_EQ(0u, stats[1].sourcePagesRead);
+        EXPECT_EQ(stats[0].sourcePagesRead, stats[1].sourcePrefetchHits);
+        EXPECT_GE(stats[1].sourcePagesPrefetched, stats[1].sourcePrefetchHits);
+        ASSERT_EQ(laid[0].size(), laid[1].size());
+        int differing = 0;
+        for (std::size_t i = 0; i < laid[0].size(); ++i) {
+            if ((laid[0][i] != laid[1][i]) && (differing++ < 8)) {
+                ADD_FAILURE() << "texel " << i % kTileSize << ", " << i / kTileSize << " differs with the prefetch";
+            }
+        }
+        EXPECT_EQ(0, differing);
+    }
+}
+
+// A growing Clone, Blur or Sharpen stroke laid in its probe's submit wherever the source pages it
+// reads are already on the device lays exactly what it lays with every batch in a submit after its
+// probe's. As the stroke grows its sources reach pages the device does not hold yet, whose batches
+// are laid again after their pages are uploaded, and the rest are laid in the probe's submit.
+GPU_TEST_F(GpuLiveStrokeParity, LayingInTheProbesSubmitMatchesTwoSubmits)
+{
+    std::uint64_t probedLays = 0;
+    std::uint64_t probedLayMisses = 0;
+    for (const Case& c : parityCases()) {
+        const bool cloning = (c.type == eRotoStrokeTypeClone) && (c.through == eThroughNone);
+        if (!cloning && (c.type != eRotoStrokeTypeBlur) && (c.type != eRotoStrokeTypeSharpen)) {
+            continue;
+        }
+        SCOPED_TRACE(caseName(c));
+        std::vector<Texel> laid[2];
+        for (int twoPass = 0; twoPass < 2; ++twoPass) {
+            Paint::setTwoPassProbesForTests(twoPass != 0);
+            TexelPages pages(kTileSize, greyBase());
+            TexelSplat::LiveStroke live;
+            ASSERT_NO_FATAL_FAILURE(layLive(c, true, -1, &pages, &live));
+            Paint::setTwoPassProbesForTests(false);
+            EXPECT_EQ(TexelSplat::eBackendGpu, live.backend());
+            EXPECT_EQ(std::string(), live.fallbackReason());
+            if (twoPass) {
+                EXPECT_EQ(0u, live.deviceStats().probedLays);
+            } else {
+                EXPECT_GE(live.deviceStats().probedLays, live.deviceStats().probedLayMisses);
+                probedLays += live.deviceStats().probedLays;
+                probedLayMisses += live.deviceStats().probedLayMisses;
+            }
+            ASSERT_NO_FATAL_FAILURE(readQuad(pages, &laid[twoPass]));
+        }
+        ASSERT_EQ(laid[0].size(), laid[1].size());
+        int differing = 0;
+        for (std::size_t i = 0; i < laid[0].size(); ++i) {
+            if ((laid[0][i] != laid[1][i]) && (differing++ < 8)) {
+                ADD_FAILURE() << "texel " << i % kTileSize << ", " << i / kTileSize << " differs from the two submits'";
+            }
+        }
+        EXPECT_EQ(0, differing);
+    }
+    EXPECT_GT(probedLayMisses, 0u) << "no batch's source reached a page the device did not hold";
+    EXPECT_GT(probedLays, probedLayMisses) << "no batch was laid in its probe's submit";
+}
+
+// A smear of at least 100 dabs laid on the GPU in one paint(), after a first dab that uploaded the
+// mesh and pages: the device time each further dab costs.
+GPU_TEST_F(GpuLiveStrokeParity, ASmearsDeviceTimePerDabIsReported)
+{
+    Case c;
+    c.type = eRotoStrokeTypeSmear;
+    const Scene scene = quadScene();
+    PaintMeshIndex index;
+    std::string error;
+    ASSERT_TRUE(index.build(scene.targets, scene.occluders, 1, &error)) << error;
+    const PaintView view = paintView(scene.camera);
+    TexelSplat::Stroke stroke = makeStroke(scene, view, c);
+    stroke.brush.brushSizePixel *= 0.5;
+    stroke.brush.brushSpacing = 0.05;
+
+    const std::size_t wanted = 101;
+    RotoStrokeDabs::StrokePoints line;
+    for (std::size_t i = 0; (i + 1 < scene.path.size()) && (RotoStrokeDabs::smears(RotoStrokeDabs::Strokes(1, line), stroke.brush).size() < wanted); ++i) {
+        Point a;
+        Point b;
+        ASSERT_TRUE(view.project(scene.path[i], &a.x, &a.y));
+        ASSERT_TRUE(view.project(scene.path[i + 1], &b.x, &b.y));
+        for (int k = 0; (k < 64) && (RotoStrokeDabs::smears(RotoStrokeDabs::Strokes(1, line), stroke.brush).size() < wanted); ++k) {
+            Point point;
+            point.x = a.x + (k / 64.) * (b.x - a.x);
+            point.y = a.y + (k / 64.) * (b.y - a.y);
+            line.push_back(std::make_pair(point, 1.));
+        }
+    }
+    ASSERT_GE(RotoStrokeDabs::smears(RotoStrokeDabs::Strokes(1, line), stroke.brush).size(), wanted);
+
+    TexelPages pages(kTileSize, greyBase());
+    ASSERT_TRUE(layPrior(&pages, scene.tiles, &error)) << error;
+    TexelSplat::Coverage coverage(index, kTileSize);
+    TexelSplat::Context context;
+    context.index = &index;
+    context.coverage = &coverage;
+    context.camera = scene.camera;
+    context.footprint = TexelSplat::eFootprintView;
+    context.pages = &pages;
+    context.depthBias = kDepthBias;
+    context.threads = 4;
+    context.gpu = true;
+    TexelSplat::LiveStroke live;
+    stroke.points = RotoStrokeDabs::Strokes(1, RotoStrokeDabs::StrokePoints(line.begin(), std::next(line.begin(), 2)));
+    ASSERT_TRUE(live.paint(context, stroke, &error)) << error;
+    const TexelSplat::DeviceStats first = live.deviceStats();
+    const std::size_t firstDabs = live.dabCount();
+    stroke.points = RotoStrokeDabs::Strokes(1, line);
+    ASSERT_TRUE(live.paint(context, stroke, &error)) << error;
+    EXPECT_EQ(TexelSplat::eBackendGpu, live.backend());
+    EXPECT_EQ(std::string(), live.fallbackReason());
+
+    const TexelSplat::DeviceStats& whole = live.deviceStats();
+    const std::size_t dabs = live.dabCount() - firstDabs;
+    ASSERT_GE(dabs, wanted - 1);
+    std::cout << "[ smear    ] " << dabs << " dabs in one paint(): " << (double)(whole.submitWaitNs - first.submitWaitNs) / (double)dabs / 1000.
+              << " us of device time and " << (double)(whole.hostNs - first.hostNs) / (double)dabs / 1000. << " us of host time per dab, over "
+              << (whole.submits - first.submits) << " submits" << std::endl;
 }
 } // namespace
 

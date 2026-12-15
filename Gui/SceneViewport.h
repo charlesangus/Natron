@@ -38,12 +38,12 @@
 
 #include "Global/GLIncludes.h" // must come before qopengl.h
 
-#include <QOpenGLWidget>
 #include <QtCore/QPoint>
 #include <QtCore/QRect>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
 #include <QtCore/QVariant>
+#include <QtWidgets/QWidget>
 
 #include <OpenColorIO/OpenColorIO.h>
 
@@ -61,10 +61,13 @@
 
 class QAction;
 class QContextMenuEvent;
+class QImage;
 class QKeyEvent;
 class QMenu;
 class QMouseEvent;
+class QOpenGLContext;
 class QOpenGLContextGroup;
+class QPaintDevice;
 class QPainter;
 class QResizeEvent;
 class QWheelEvent;
@@ -303,6 +306,8 @@ public:
     quint64 getLiveFinalWrittenAtNs() const;
     // The deliveries written here that brought texels laid since the publish before them.
     quint64 getLiveLaidDeliveryCount() const;
+    // The live paint deliveries that have arrived to be written here, written or not. Any thread.
+    quint64 getLiveArrivalCount() const;
     // The texels host deliveries changed while LivePaintGl counts them, and when one last did, or 0.
     quint64 getLiveHostTexelsChanged() const;
     quint64 getLiveHostTexelsChangedAtNs() const;
@@ -319,8 +324,43 @@ public:
         // The greatest LivePaintFeed::Delivery::laidFromNs written here, or 0: the frame shows every
         // input the paint read before that steady_clock moment.
         quint64 laidFromNs = 0;
+        // Every delivery up to this getLiveArrivalCount() had been written when the frame rendered.
+        quint64 arrivalsTaken = 0;
     };
     LiveStamp getLiveStamp() const;
+
+    // What a frame's renders took, as steady_clock nanoseconds since its epoch for startNs and endNs.
+    struct FrameTimes {
+        quint64 startNs = 0;
+        quint64 endNs = 0;
+        int passes = 0;
+        // The textures streamed in and what that took, live paint deliveries left out.
+        quint64 streamBytes = 0;
+        quint64 streamNs = 0;
+        // Writing the live paint deliveries, split as LivePaintGl::ConsumeTimes splits it.
+        quint64 consumeNs = 0;
+        quint64 deliveries = 0;
+        quint64 chooseNs = 0;
+        quint64 importNs = 0;
+        quint64 waitNs = 0;
+        quint64 writeNs = 0;
+        quint64 mipsNs = 0;
+        // LivePaintGl::warm() at a requestLivePaintWarm().
+        quint64 warmNs = 0;
+        // The Storm renders.
+        quint64 executeNs = 0;
+    };
+    // The frames of the last 128 rendered that overlap [fromNs, toNs], oldest first. Any thread.
+    std::vector<FrameTimes> getFrameTimes(quint64 fromNs, quint64 toNs) const;
+    // The start of the last frame rendered, 0 before any. Any thread.
+    quint64 getLastFrameStartNs() const;
+
+    /**
+     * @brief Has the next frame do what the first live paint delivery would do first (LivePaintGl::warm()),
+     * so that a stroke about to start does not. isLivePaintWarm() is false until a frame has.
+     **/
+    void requestLivePaintWarm();
+    bool isLivePaintWarm() const;
 
     // The shown stage's edit count, without the lock: 0 before the first sync.
     U64 getStageEditCount() const;
@@ -399,8 +439,20 @@ public:
                        std::size_t revealBatch,
                        std::chrono::steady_clock::time_point startedAt = std::chrono::steady_clock::time_point());
 
+    /**
+     * @brief How a render thread job that finds the viewer lock taken waits for it, so that the
+     * thread goes on looking after what it owes the view meanwhile. begin is called once, pause
+     * between tries without the lock, and claim once it is taken: false lets it go and pauses
+     * again. Without pause and claim, the job blocks on the lock.
+     **/
+    struct StageLockWait {
+        std::function<void()> begin;
+        std::function<void()> pause;
+        std::function<bool()> claim;
+    };
+
     /** @brief Render thread. Sends what postDrawDelta() queued to the engine's filter. */
-    void applyPendingDrawDeltas();
+    void applyPendingDrawDeltas(const StageLockWait& wait = StageLockWait());
 
     /**
      * @brief Takes in one change of the viewer's draw states: posts its delta as postDrawDelta()
@@ -433,6 +485,10 @@ public:
     // The passes the last Storm frame ran, and whether the fill was complete when it began. Any thread.
     int getLastFramePasses() const;
     bool wasFillCompleteAtLastFrameStart() const;
+    // The frame the stage editor's geometry was evaluated at that the last renderBackgroundFrame()
+    // drew, and when it was put on the stage (steady clock, ns); false when it drew none. Render
+    // thread.
+    bool getLastFrameStagedFrame(int* frame, quint64* stagedAtNs) const;
 
     /** @brief The image of the last reveal step is on screen, so the next step may go. */
     void noteDrawRevealPresented();
@@ -537,9 +593,18 @@ public:
      * image and only draws the overlays. Needs the context of render() current. Renders up to a
      * few passes, and after the first ends early for stopBackgroundFrame() or a thread waiting to
      * edit the stage; then it keeps nothing for render() to reuse. True if it rendered a pass;
-     * *finished, if given, tells whether the image converged.
+     * *finished, if given, tells whether the image converged. Waits for the viewer lock through wait.
      **/
-    bool renderBackgroundFrame(unsigned int fbo, bool* finished = nullptr);
+    bool renderBackgroundFrame(unsigned int fbo, bool* finished = nullptr, const StageLockWait& wait = StageLockWait());
+
+    /**
+     * @brief The budget and the loads it held back as the engine last rendered: what the budget
+     * boxes and held boxes over that render stand for, whatever is applied by the time it is shown.
+     * Defined in the source. Null before the first render. The thread holding the engine, after
+     * renderBackgroundFrame().
+     **/
+    struct BudgetBoxesStamp;
+    std::shared_ptr<const BudgetBoxesStamp> getRenderedBudgetBoxes() const;
 
     /**
      * @brief Draws the overlays (grid, boxes, guides, transform handles) into fbo of the current
@@ -547,9 +612,12 @@ public:
      * depth-tested against the depth buffer fbo has. Main thread, in any context sharing the one of
      * render(), for frames rendered elsewhere: it never waits for the viewer lock, and when a sync
      * holds it draws what it last read of the stage. The GL objects it makes belong to that context
-     * and go with releaseOverlayGL(). Leaves the GL state as it found it.
+     * and go with releaseOverlayGL(). Leaves the GL state as it found it. frameBoxes, from
+     * getRenderedBudgetBoxes() as the frame under the overlays rendered, gives the budget boxes and
+     * held boxes drawn; without it they are those applied now.
      **/
-    void drawOverlays(unsigned int fbo, int width, int height, bool standIn = false);
+    void drawOverlays(unsigned int fbo, int width, int height, bool standIn = false,
+                      const std::shared_ptr<const BudgetBoxesStamp>& frameBoxes = std::shared_ptr<const BudgetBoxesStamp>());
 
     /**
      * @brief Whether drawOverlays() keeps a stand-in for the scene ready: one box per model prim
@@ -1535,7 +1603,7 @@ private:
 };
 
 /**
- * @brief The viewer tab's view of a scene input: SceneViewportRenderer in a QOpenGLWidget, with
+ * @brief The viewer tab's view of a scene input: SceneViewportRenderer in a widget, with
  * the camera driven from the mouse, prim picking, and a context menu for the draw mode and the
  * camera to look through, and transform handles that drag a node's knobs. Shows an error message
  * in place of the scene when there is one.
@@ -1544,17 +1612,22 @@ private:
  * finds the worker syncing keeps the last frame, and the widget repaints once the sync is done.
  *
  * The engine lives on the widget's render thread, in a context of its own sharing textures with the
- * widget's, drawing into a texture that paints copy to the screen. A QOpenGLWidget's context cannot
- * leave the main thread, and an engine cannot change context. A frame that takes in a stage change
- * renders there with the main thread free, showing the old image or a composing status meanwhile;
- * any other frame is a paint waiting for the render thread to draw. Where Qt or the driver cannot
- * share a context across threads, the engine stays in the widget's context on the main thread.
+ * view's, drawing into a texture that composes copy. An engine cannot change context. A frame that
+ * takes in a stage change renders there with the main thread free, showing the old image or a
+ * composing status meanwhile; any other frame is a compose waiting for the render thread to draw.
+ * Where Qt or the driver cannot share a context across threads, the engine stays in the view's
+ * context on the main thread.
+ *
+ * A compose draws the frame and the overlays into a target of the view's context on the main thread;
+ * a ScenePresentWindow filling the widget copies it to the screen and swaps on a thread of its own,
+ * so that the main thread never waits for the display. update() asks for a compose, at most one per
+ * swap.
  *
  * The stage opens with payloads unloaded. requestLoad() and requestUnload() go through a thread of
  * their own, so that slow file opens hold up neither syncs nor the main thread.
  **/
 class SceneViewport
-    : public QOpenGLWidget {
+    : public QWidget {
     GCC_DIAG_SUGGEST_OVERRIDE_OFF
     Q_OBJECT
     GCC_DIAG_SUGGEST_OVERRIDE_ON
@@ -1563,6 +1636,13 @@ public:
     explicit SceneViewport(QWidget* parent = nullptr);
 
     ~SceneViewport() override;
+
+    // Asks for a compose. Hides QWidget::update(): the widget itself paints only for grabs.
+    void update();
+
+    // Asks for the overlays drawn with QPainter to be painted again and shown over the frame the
+    // window has, without a compose: for changes to them alone, such as the brush outline's.
+    void updateOverlay();
 
     /**
      * @brief Shows payload once the worker has synced it; a newer call before that replaces it.
@@ -1604,7 +1684,9 @@ public:
 
     // The 2D viewer's stale cue, drawn over the view the same way, with a line naming the work in
     // progress beside the corner dot. Scripts read natronStaleCueVisible, natronSceneStaleWork (the
-    // work's name, empty once current) and natronSceneStaleCueText (the line shown).
+    // work's name, empty once current) and natronSceneStaleCueText (the line shown);
+    // natronSceneStaleCueShownRect is the corner part in what the window last swapped to the
+    // screen, null when that shows none.
     void setStaleCue(StaleCueStyleEnum style, bool visible);
 
     bool isStaleCueVisible() const;
@@ -1800,6 +1882,12 @@ public:
      * typed there matches, as selectByPattern() does, and closes it; Escape closes it.
      **/
     void openPatternSelect();
+
+    /**
+     * @brief The parent for widgets shown over the view, such as the group list. It covers the
+     * view and holds the present window, so that a native child of it stacks above the scene.
+     **/
+    QWidget* overlayParent() const;
 
     /**
      * @brief Replaces the component selection with what the group @p pattern selects in the
@@ -2250,9 +2338,6 @@ Q_SIGNALS:
     void scopedDrawProgress(const QString& text, bool running);
 
 protected:
-    void initializeGL() override;
-    void resizeGL(int w, int h) override;
-    void paintGL() override;
     void paintEvent(QPaintEvent* e) override;
     void resizeEvent(QResizeEvent* e) override;
     void mousePressEvent(QMouseEvent* e) override;
@@ -2267,6 +2352,35 @@ protected:
     void contextMenuEvent(QContextMenuEvent* e) override;
 
 private:
+    // The view's context and the present window, made at the first show.
+    void ensureView();
+    void initializeView();
+    void releaseView();
+    QOpenGLContext* context() const;
+    // Makes the view's context current with the compose target bound.
+    bool makeCurrent();
+    void doneCurrent();
+    GLuint defaultFramebufferObject() const;
+    void postCompose();
+    // A grab composes whatever the pacing; on screen the present window shows the view.
+    void compose(bool forGrab);
+    void paintGL();
+    // Paints the overlays into an image and hands it to the present window if it differs from
+    // the last one; returns whether it did.
+    bool paintOverlayImage();
+    // The overlays of overlayContent eOverlayContentFull: labels, HUD, paint previews and the rest.
+    void paintOverlay(QPainter& painter);
+    // The last compose with the overlays over it, as the window shows them, at the view's device
+    // pixel ratio; null without one.
+    QImage readComposed();
+    void onFrameSwapped(quint64 serial, qint64 swappedAtNs, quint64 overlaySequence, qint64 takenAtNs, qint64 swapStartNs);
+    void onFrameCopied(quint64 serial);
+    // Whether the compose asked for now may run while the window still swaps the frame composed
+    // last, rather than wait for that swap.
+    bool composesDuringSwap();
+    // Delivers to the view an input event that reached the present window, mapped to the view.
+    void forwardPresentInput(QEvent* e);
+
     // Walks on with the kind-scoped draw state edit under way; returns its status line.
     QString stepScopedDraw();
 
@@ -2421,6 +2535,8 @@ private:
      * Another painted node, or a tool that is no brush, cancels what was asked of the last one.
      **/
     void maybePreparePaint();
+    // Tells the node maybePreparePaint() asked that this view drew what its preparation left. Polled.
+    void checkPaintPrepareShown();
 
     void continuePaint(const QPointF& pos, double pressure, double timestamp);
 
@@ -2537,7 +2653,7 @@ private:
     // frame running for a view the camera or size has left ends at its next pass.
     void refreshPaintHold();
 
-    // Main thread: starts the frame a paint asked for, once the window has composed that paint.
+    // Main thread: starts the frame a paint asked for, once the compose of that paint is swapped.
     void startOwedFrame();
 
     // Main thread, the widget's new context current: has the render thread make its context, or
@@ -2587,8 +2703,10 @@ private:
     // Runs fn with the engine's context current, on whichever thread that context lives.
     void runWithEngineContext(const std::function<void()>& fn);
 
-    // Draws the composing status over what the framebuffer has, or the background if it has no scene.
+    // Clears the framebuffer to the background if it has no scene, and has the overlays show the
+    // composing status alone.
     void paintComposingStatus();
+    void paintComposingStatusText(QPainter& painter);
     void noteBlankPaint();
 
     // What keeps the frame shown from being the frame of the view's state, eStaleWorkNone when it is.

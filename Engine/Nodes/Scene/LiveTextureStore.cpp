@@ -931,6 +931,9 @@ LiveTextureStore::getStats() const
 {
     Stats stats;
     stats.prepareCount = _prepareCount.load(std::memory_order_relaxed);
+    stats.heldRewrites = _heldRewrites.load(std::memory_order_relaxed);
+    stats.heldRewritesUntargeted = _heldRewritesUntargeted.load(std::memory_order_relaxed);
+    stats.heldTexturesWritten = _heldTexturesWritten.load(std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(_mutex);
     stats.bytes = _byteSize;
     stats.versions = _entries.size();
@@ -1962,6 +1965,10 @@ LiveTextureStore::rewriteLocked(std::map<const Node*, Frozen>* held,
         }
     }
 
+    _heldRewrites.fetch_add(1, std::memory_order_relaxed);
+    if (targets.empty()) {
+        _heldRewritesUntargeted.fetch_add(1, std::memory_order_relaxed);
+    }
     const int band = LiveTextureBuffer::kTransparentFillBand;
     for (const Target& target : targets) {
         const RectI& window = target.origin.window;
@@ -2059,6 +2066,7 @@ LiveTextureStore::rewriteLocked(std::map<const Node*, Frozen>* held,
             rewritten(into, written, rgba);
         }
     }
+    _heldTexturesWritten.fetch_add(count, std::memory_order_relaxed);
     if (grew) {
         (void)PaintMemory::balance();
     }

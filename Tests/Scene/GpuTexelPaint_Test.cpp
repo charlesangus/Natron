@@ -172,6 +172,7 @@ fromTriangulated(const SceneRaster::TriangulatedMesh& source)
 
 struct TestCamera {
     Paint::Camera camera;
+    GfFrustum frustum;
     GfMatrix4d view;
     GfMatrix4d viewProjection;
 };
@@ -191,6 +192,7 @@ makeCamera(const SceneRaster::ExplicitCamera& explicitCamera,
     GfFrustum frustum;
     std::string error;
     EXPECT_TRUE(SceneRaster::cameraFrustum(UsdStageRefPtr(), args, &frustum, &error)) << error;
+    result.frustum = frustum;
     result.view = frustum.ComputeViewMatrix();
     result.viewProjection = result.view * frustum.ComputeProjectionMatrix();
     std::copy(result.view.data(), result.view.data() + 16, result.camera.worldToCamera.begin());
@@ -253,6 +255,91 @@ viewDepth(const TestCamera& camera,
           const GfVec3d& p)
 {
     return -(GfVec4d(p[0], p[1], p[2], 1.) * camera.view)[2];
+}
+
+SceneRaster::TriangulatedMesh
+toTriangulated(const MeshData& mesh)
+{
+    SceneRaster::TriangulatedMesh result;
+
+    for (std::size_t i = 0; i + 2 < mesh.points.size(); i += 3) {
+        result.worldPoints.emplace_back(mesh.points[i], mesh.points[i + 1], mesh.points[i + 2]);
+    }
+    for (int t = 0; t < mesh.triangleCount(); ++t) {
+        const std::size_t i = std::size_t(3 * t);
+        result.triangles.emplace_back(mesh.triangles[i], mesh.triangles[i + 1], mesh.triangles[i + 2]);
+        result.faceIndices.push_back(t / 2);
+        result.normals.emplace_back(mesh.normals[i], mesh.normals[i + 1], mesh.normals[i + 2]);
+        for (std::size_t k = 0; k < 3; ++k) {
+            result.st.emplace_back(mesh.st[2 * (i + k)], mesh.st[2 * (i + k) + 1]);
+        }
+    }
+    result.hasSt = mesh.hasSt;
+
+    return result;
+}
+
+// A box from a to b, each face's st the cell of a 4 x 3 grid over [0, 1]^2 from firstCell on, inset
+// so that no two faces share an st edge.
+void
+addBox(MeshData* mesh,
+       const GfVec3d& a,
+       const GfVec3d& b,
+       int firstCell)
+{
+    const GfVec3d size = b - a;
+    const GfVec3d x(size[0], 0., 0.);
+    const GfVec3d y(0., size[1], 0.);
+    const GfVec3d z(0., 0., size[2]);
+    const Quad faces[6] = {
+        { a + z, x, y },
+        { a + x + z, -z, y },
+        { a + y + z, x, -z },
+        { a, z, y },
+        { a, x, z },
+        { a + x, -x, y },
+    };
+    const double margin = 0.03;
+    for (int f = 0; f < 6; ++f) {
+        const int cell = firstCell + f;
+        const GfVec2d st0((cell % 4) / 4. + margin, (cell / 4) / 3. + margin);
+        const GfVec2d st1((cell % 4 + 1) / 4. - margin, (cell / 4 + 1) / 3. - margin);
+        addQuad(mesh, faces[f], st0, st1);
+    }
+}
+
+// What Setup::raycast() finds: a target with st in a UDIM tile.
+bool
+cpuViewHit(const PaintMeshIndex& index,
+           const GfFrustum& frustum,
+           double u,
+           double v,
+           PaintMeshIndex::Hit* hit)
+{
+    return index.raycast(frustum, u, v, hit) && hit->hasSt && (hit->udimTile >= 1001);
+}
+
+// Whether the CPU finds another triangle, or none, within reach of (u, v) in the view, so that a
+// rasteriser may give that point to either.
+bool
+nearViewEdge(const PaintMeshIndex& index,
+             const GfFrustum& frustum,
+             double u,
+             double v,
+             double reach)
+{
+    PaintMeshIndex::Hit centre;
+    const bool found = cpuViewHit(index, frustum, u, v, &centre);
+    bool near = false;
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            PaintMeshIndex::Hit other;
+            const bool otherFound = cpuViewHit(index, frustum, u + dx * reach, v + dy * reach, &other);
+            near = near || (otherFound != found) || (found && ((other.mesh != centre.mesh) || (other.triangle != centre.triangle)));
+        }
+    }
+
+    return near;
 }
 
 // 1 where the ray through the pixel hits the quad more than margin world units inside its edges, 0
@@ -614,6 +701,63 @@ readLayer(GLuint texture,
     return texels;
 }
 
+// Fills layer of a texture array and checks that rewrite leaves every texel of it and every counter of
+// live as they were, however the texture's rows and alpha are read. The context is current.
+void
+checkRewriteChangesNothing(LivePaintGl& live,
+                           GLuint texture,
+                           int layer,
+                           int size,
+                           bool half,
+                           const std::function<std::size_t(const std::vector<LiveGlTexture>&)>& rewrite)
+{
+    const int levels = mipLevels(size);
+    std::vector<float> texels(std::size_t(size) * std::size_t(size) * 4);
+    for (std::size_t i = 0; i < texels.size(); ++i) {
+        texels[i] = float((i * 31) % 257) / 64.f - 1.f;
+    }
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glTextureSubImage3D(texture, 0, 0, 0, layer, size, size, 1, GL_RGBA, GL_FLOAT, texels.data());
+    // Unlike what a box filter of level 0 holds, so that a rebuilt level shows.
+    for (int level = 1; level < levels; ++level) {
+        const int width = std::max(1, size >> level);
+        glTextureSubImage3D(texture, level, 0, 0, layer, width, width, 1, GL_RGBA, GL_FLOAT, texels.data());
+    }
+    std::vector<std::vector<float>> before;
+    for (int level = 0; level < levels; ++level) {
+        before.push_back(readLayer(texture, level, layer, size));
+    }
+    const uint64_t device = live.deviceDeliveries();
+    const uint64_t host = live.hostDeliveries();
+    const uint64_t stroke = live.strokeDeliveries();
+    const uint64_t laid = live.laidDeliveries();
+
+    for (int mode = 0; mode < 4; ++mode) {
+        LiveGlTexture held;
+        held.id = texture;
+        held.layered = true;
+        held.layer = layer;
+        held.width = size;
+        held.height = size;
+        held.levels = levels;
+        held.half = half;
+        held.flip = (mode & 1) != 0;
+        held.premultiply = (mode & 2) != 0;
+        EXPECT_EQ(std::size_t(1), rewrite(std::vector<LiveGlTexture>(1, held)));
+        for (int level = 0; level < levels; ++level) {
+            const std::vector<float> after = readLayer(texture, level, layer, size);
+            EXPECT_EQ(0, std::memcmp(before[std::size_t(level)].data(), after.data(), after.size() * sizeof(float))) << "level " << level << " mode " << mode;
+        }
+    }
+    EXPECT_EQ(GLenum(GL_NO_ERROR), glGetError());
+    EXPECT_FALSE(live.pending());
+    EXPECT_EQ(device, live.deviceDeliveries());
+    EXPECT_EQ(host, live.hostDeliveries());
+    EXPECT_EQ(stroke, live.strokeDeliveries());
+    EXPECT_EQ(laid, live.laidDeliveries());
+    EXPECT_EQ(0u, live.lastDeliveryWrittenAtNs());
+}
+
 class GpuTexelPaintTest : public gputest::SkippableTest {
 protected:
     void SetUp() override
@@ -872,6 +1016,112 @@ protected:
         }
         EXPECT_GT(painted, 200);
         EXPECT_GT(compared, Paint::kPageTexels * 3);
+    }
+
+    // The view map and its lookups against PaintMeshIndex::raycast() over a grid of view points on
+    // a box standing in front of a larger one, a corner of the larger behind an occluder.
+    void checkViewMap(const SceneRaster::ExplicitCamera& explicitCamera)
+    {
+        std::vector<MeshData> targets(1);
+        std::vector<MeshData> occluders(1);
+        addBox(&targets[0], GfVec3d(-1.), GfVec3d(1.), 0);
+        addBox(&targets[0], GfVec3d(-0.35, -0.2, 1.5), GfVec3d(0.35, 0.5, 2.1), 6);
+        addQuad(&occluders[0], { GfVec3d(-1.3, -1.3, 2.4), GfVec3d(0.9, 0., 0.), GfVec3d(0., 0.7, 0.) }, GfVec2d(0.), GfVec2d(1.));
+        ASSERT_NO_FATAL_FAILURE(setMeshes(targets, occluders));
+        PaintMeshIndex index;
+        std::string error;
+        ASSERT_TRUE(index.build({ toTriangulated(targets[0]) }, { toTriangulated(occluders[0]) }, 1, &error)) << error;
+
+        const uint32_t mapSize = 256;
+        const int tileSize = 512;
+        const TestCamera camera = makeCamera(explicitCamera, kPaintSpace, kPaintSpace, mapSize);
+        gpu::GpuStatus status = _paint->setCamera(camera.camera);
+        ASSERT_TRUE(status.ok()) << status.message;
+        _paint->setTileSize(tileSize);
+        const double reach = 1.5 / mapSize;
+
+        std::vector<Paint::ViewPixel> pixels;
+        status = _paint->readViewMap(pixels);
+        ASSERT_TRUE(status.ok()) << status.message;
+        ASSERT_EQ(std::size_t(mapSize) * mapSize, pixels.size());
+        int pixelsCompared = 0;
+        for (uint32_t y = 0; y < mapSize; y += 3) {
+            for (uint32_t x = 0; x < mapSize; x += 3) {
+                const double u = (x + 0.5) / mapSize;
+                const double v = (y + 0.5) / mapSize;
+                if (nearViewEdge(index, camera.frustum, u, v, reach)) {
+                    continue;
+                }
+                PaintMeshIndex::Hit hit;
+                const bool found = index.raycast(camera.frustum, u, v, &hit);
+                const Paint::ViewPixel& pixel = pixels[std::size_t(x + y * mapSize)];
+                EXPECT_EQ(found ? hit.mesh : -1, pixel.mesh) << "pixel " << x << ", " << y;
+                EXPECT_EQ(found ? hit.triangle : -1, pixel.triangle) << "pixel " << x << ", " << y;
+                for (int k = 0; found && (k < 3); ++k) {
+                    EXPECT_NEAR(hit.barycentrics[k], pixel.weights[std::size_t(k)], 1e-3) << "pixel " << x << ", " << y;
+                }
+                ++pixelsCompared;
+            }
+        }
+        EXPECT_GT(pixelsCompared, int(mapSize * mapSize / 9 / 2));
+
+        const int grid = 97;
+        std::vector<std::array<double, 2>> points;
+        for (int j = 0; j < grid; ++j) {
+            for (int i = 0; i < grid; ++i) {
+                points.push_back({ (i + 0.37) / grid * kPaintSpace, (j + 0.61) / grid * kPaintSpace });
+            }
+        }
+        std::vector<Paint::ViewHit> hits;
+        status = _paint->probeView(points, hits);
+        ASSERT_TRUE(status.ok()) << status.message;
+        ASSERT_EQ(points.size(), hits.size());
+        int found = 0;
+        int missed = 0;
+        int ties = 0;
+        for (std::size_t p = 0; p < points.size(); ++p) {
+            const double u = points[p][0] / kPaintSpace;
+            const double v = points[p][1] / kPaintSpace;
+            PaintMeshIndex::Hit hit;
+            const bool cpuFound = cpuViewHit(index, camera.frustum, u, v, &hit);
+            const Paint::ViewHit& gpu = hits[p];
+            const bool same = cpuFound ? ((gpu.mesh == hit.mesh) && (gpu.triangle == hit.triangle)) : (gpu.mesh < 0);
+            if (!same) {
+                EXPECT_TRUE(nearViewEdge(index, camera.frustum, u, v, reach))
+                    << "at " << points[p][0] << ", " << points[p][1] << ": " << gpu.mesh << "/" << gpu.triangle << " against "
+                    << (cpuFound ? hit.mesh : -1) << "/" << (cpuFound ? hit.triangle : -1);
+                ++ties;
+                continue;
+            }
+            if (!cpuFound) {
+                ++missed;
+                continue;
+            }
+            ++found;
+            for (int k = 0; k < 3; ++k) {
+                EXPECT_NEAR(hit.position[k], gpu.position[std::size_t(k)], 1e-4) << "at " << points[p][0] << ", " << points[p][1];
+            }
+            for (int k = 0; k < 2; ++k) {
+                EXPECT_NEAR(hit.st[k], gpu.st[std::size_t(k)], 1e-5) << "at " << points[p][0] << ", " << points[p][1];
+            }
+            EXPECT_EQ(hit.udimTile, gpu.tile);
+            const double fx = (double(hit.st[0]) - (hit.udimTile - 1001) % 10) * tileSize - 0.5;
+            const double fy = (double(hit.st[1]) - (hit.udimTile - 1001) / 10) * tileSize - 0.5;
+            const bool onTexelX = std::abs(fx - std::round(fx)) < 1e-2;
+            const bool onTexelY = std::abs(fy - std::round(fy)) < 1e-2;
+            if (!onTexelX) {
+                EXPECT_EQ(int(std::floor(fx)), gpu.bilinearX);
+                EXPECT_NEAR(fx - std::floor(fx), gpu.bilinearWeights[0], 1e-2);
+            }
+            if (!onTexelY) {
+                EXPECT_EQ(int(std::floor(fy)), gpu.bilinearY);
+                EXPECT_NEAR(fy - std::floor(fy), gpu.bilinearWeights[1], 1e-2);
+            }
+        }
+        // The boxes fill about a fifth of the perspective view.
+        EXPECT_GT(found, grid * grid / 6);
+        EXPECT_GT(missed, grid * 2);
+        EXPECT_LT(ties, grid * grid / 50);
     }
 
     // Lays a dab over the middle pages of a tile whose texture under the stroke has transparent
@@ -1244,6 +1494,17 @@ protected:
             return;
         }
 
+        ASSERT_TRUE(HydraRender::withContext([&](const std::function<void*(const char*)>&) {
+            for (int i = 0; i < 2; ++i) {
+                checkRewriteChangesNothing(*consumers[i], textures[i], layers[i], size, false, [&](const std::vector<LiveGlTexture>& held) {
+                    return consumers[i]->rewriteHeld(held, _device.get());
+                });
+                EXPECT_EQ(gpu::overrideName(forced), consumers[i]->rung()) << consumers[i]->rungReason();
+            }
+        },
+                                             &error))
+            << error;
+
         Paint::Brush brush;
         brush.color = { 0.8f, 0.3f, 0.1f };
         brush.gutter = false;
@@ -1429,6 +1690,16 @@ GPU_TEST_F(GpuTexelPaintTest, DepthMapOrthographic)
 GPU_TEST_F(GpuTexelPaintTest, DepthMapPerspective)
 {
     checkDepthMap(lookAtCamera(GfVec3d(0.4, 0.3, 5.)));
+}
+
+GPU_TEST_F(GpuTexelPaintTest, ViewMapOrthographic)
+{
+    checkViewMap(orthoCamera(5., 3.));
+}
+
+GPU_TEST_F(GpuTexelPaintTest, ViewMapPerspective)
+{
+    checkViewMap(lookAtCamera(GfVec3d(1.8, 1.4, 5.)));
 }
 
 GPU_TEST_F(GpuTexelPaintTest, SurfaceAcrossTwoTilesWithOverlap)
@@ -2563,6 +2834,28 @@ TEST_P(LivePaintMipTest, DirtyRegionsMatchGeneratedMips)
         << error;
     LivePaintFeed::instance().dropNode(node);
     EXPECT_EQ(0u, readbacks) << "mip levels are rebuilt on the GPU";
+}
+
+// What a preparation writes before any rung is chosen, as with the GPU off.
+TEST_P(LivePaintMipTest, RewriteOnHostChangesNoTexel)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    const bool half = GetParam();
+    const int size = 256;
+    std::string error;
+    ASSERT_TRUE(HydraRender::withContext([&](const std::function<void*(const char*)>&) {
+        GLuint texture = makeTextureArray(size, 2, mipLevels(size), half);
+        LivePaintGl live([](const std::string&) { return false; }, []() {});
+        checkRewriteChangesNothing(live, texture, 1, size, half, [&live](const std::vector<LiveGlTexture>& held) { return live.rewriteHeld(held, nullptr); });
+        EXPECT_TRUE(live.rung().empty());
+        EXPECT_EQ(std::size_t(0), live.rewriteHeld(std::vector<LiveGlTexture>(), nullptr));
+        live.releaseGL();
+        glDeleteTextures(1, &texture);
+    },
+                                         &error))
+        << error;
 }
 
 INSTANTIATE_TEST_CASE_P(Formats, LivePaintMipTest, ::testing::Values(false, true));

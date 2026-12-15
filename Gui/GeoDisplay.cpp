@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
@@ -1854,6 +1855,8 @@ struct GeoDisplay::Implementation {
     std::atomic<U64> refreshResyncs { 0 };
     std::atomic<int> refreshFrame { 0 };
     std::atomic<bool> hasRefreshFrame { false };
+    // editStage()'s, read under the stage lock it runs under.
+    std::uint64_t stagedAtNs = 0;
     std::atomic<U64> authoredPointerVersion { 0 };
 
     // The syncing thread's. converts holds the details authoredDetails names alive, so a pointer
@@ -2048,6 +2051,9 @@ GeoDisplay::editStage(SceneStage& stage,
     const std::vector<std::string> identifiers = GeoViewerLayer::findLayers(_imp->stagedSource);
     int frame = 0;
     if (!identifiers.empty() && GeoViewerLayer::getServedFrame(identifiers.front(), &frame)) {
+        if (edited || !_imp->hasRefreshFrame || (_imp->refreshFrame != frame)) {
+            _imp->stagedAtNs = std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+        }
         _imp->refreshFrame = frame;
         _imp->hasRefreshFrame = true;
     }
@@ -2551,6 +2557,23 @@ U64
 GeoDisplay::getRefreshResyncCount() const
 {
     return _imp->refreshResyncs;
+}
+
+bool
+GeoDisplay::getStagedFrame(int* frame,
+                           std::uint64_t* stagedAtNs) const
+{
+    if (!_imp->hasRefreshFrame) {
+        return false;
+    }
+    if (frame) {
+        *frame = _imp->refreshFrame;
+    }
+    if (stagedAtNs) {
+        *stagedAtNs = _imp->stagedAtNs;
+    }
+
+    return true;
 }
 
 bool

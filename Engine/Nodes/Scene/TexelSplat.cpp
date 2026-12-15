@@ -30,7 +30,9 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -133,6 +135,7 @@ namespace {
     typedef TexelPages::PageKey PageKey;
     typedef TexelPages::PageData PageData;
     typedef RotoStrokeDabs::Dab Dab;
+    typedef RotoStrokeDabs::Smear SmearDab;
     typedef PaintMeshIndex::TriangleRef TriangleRef;
 
     constexpr int kPage = TexelPages::kPageSize;
@@ -1449,6 +1452,30 @@ namespace {
         return (type == eRotoStrokeTypeClone) || ((type == eRotoStrokeTypeReveal) && stroke.through) || (type == eRotoStrokeTypeBlur) || (type == eRotoStrokeTypeSharpen);
     }
 
+    // The brushes the GPU lays: those that read the texel, its base, the paint around it on the
+    // surface, the paint or base the view shows elsewhere, the paint as the stroke's earlier dabs
+    // left it, or a through image the device can sample.
+    bool
+    layableOnDevice(const Stroke& stroke)
+    {
+        ThroughImage image;
+        switch (stroke.type) {
+        case eRotoStrokeTypeSolid:
+        case eRotoStrokeTypeEraser:
+        case eRotoStrokeTypeDodge:
+        case eRotoStrokeTypeBurn:
+        case eRotoStrokeTypeBlur:
+        case eRotoStrokeTypeSharpen:
+        case eRotoStrokeTypeSmear:
+            return true;
+        case eRotoStrokeTypeReveal:
+        case eRotoStrokeTypeClone:
+            return !stroke.through || stroke.through->deviceImage(&image);
+        default:
+            return false;
+        }
+    }
+
     /**
      * Adds dabs to the masks of the pages under them, each page copied into changed from works when
      * there, and lays the brush again from before on the texels whose mask they changed. Laying a
@@ -1575,81 +1602,6 @@ namespace {
         return !s.cancelled();
     }
 
-    // The dabs RotoPaint's Smear lays along strokes: each copies what lies at from to to.
-    struct SmearDab {
-        Point from;
-        Point to;
-    };
-
-    std::vector<SmearDab>
-    smearDabs(const RotoStrokeDabs::Strokes& strokes,
-              const RotoStrokeDabs::BrushParams& brush)
-    {
-        std::vector<SmearDab> dabs;
-        const double spacing = std::max(brush.brushSpacing, 0.05);
-        const double maxDistPerSegment = brush.brushSizePixel * spacing;
-        const double halfSize = maxDistPerSegment / 2.;
-        if ((brush.writeOnEnd - brush.writeOnStart) <= 0.) {
-            return dabs;
-        }
-        for (const RotoStrokeDabs::StrokePoints& points : strokes) {
-            if (points.size() <= 1) {
-                continue;
-            }
-            const int firstPoint = (int)std::floor(points.size() * brush.writeOnStart);
-            const int endPoint = (int)std::ceil(points.size() * brush.writeOnEnd);
-            if ((firstPoint < 0) || (endPoint <= firstPoint) || (endPoint > (int)points.size())) {
-                continue;
-            }
-            std::vector<std::pair<Point, double>> visible;
-            RotoStrokeDabs::StrokePoints::const_iterator it = points.begin();
-            std::advance(it, firstPoint);
-            for (int i = firstPoint; i < endPoint; ++i, ++it) {
-                visible.push_back(*it);
-            }
-            if (visible.size() <= 1) {
-                continue;
-            }
-            std::pair<Point, double> prev = visible[0];
-            std::pair<Point, double> renderPoint = visible[1];
-            dabs.push_back(SmearDab { prev.first, renderPoint.first });
-            prev = renderPoint;
-            std::pair<Point, double> cur = (visible.size() > 2) ? visible[2] : prev;
-            double distToNext = 0.;
-            for (std::size_t i = 2; i < visible.size();) {
-                const double dx = visible[i].first.x - cur.first.x;
-                const double dy = visible[i].first.y - cur.first.y;
-                const double dist = std::sqrt(dx * dx + dy * dy);
-                distToNext += dist;
-                if ((distToNext < maxDistPerSegment) || (dist == 0)) {
-                    cur = visible[i];
-                    ++i;
-                    continue;
-                }
-                double a;
-                if (maxDistPerSegment >= dist) {
-                    a = ((distToNext - dist) == 0) ? (maxDistPerSegment - dist) / dist : (maxDistPerSegment - dist) / (distToNext - dist);
-                } else {
-                    a = maxDistPerSegment / dist;
-                }
-                renderPoint.first.x = dx * a + cur.first.x;
-                renderPoint.first.y = dy * a + cur.first.y;
-                renderPoint.second = (visible[i].second - cur.second) * a + cur.second;
-                const double vx = renderPoint.first.x - prev.first.x;
-                const double vy = renderPoint.first.y - prev.first.y;
-                Point from;
-                from.x = prev.first.x + std::max(0., std::min(.7, std::abs(vx / halfSize))) * vx;
-                from.y = prev.first.y + std::max(0., std::min(.7, std::abs(vy / halfSize))) * vy;
-                dabs.push_back(SmearDab { from, renderPoint.first });
-                prev = renderPoint;
-                cur = renderPoint;
-                distToNext = 0;
-            }
-        }
-
-        return dabs;
-    }
-
     /**
      * Smear's dabs one after the other, each reading what the ones before it laid: the pages they
      * change are copied into changed from works when there, else read from before.
@@ -1664,17 +1616,7 @@ namespace {
              std::string* error)
     {
         const int plane = s.context->plane;
-        std::vector<Dab> dabs(smears.size());
-        for (std::size_t i = 0; i < smears.size(); ++i) {
-            Dab& dab = dabs[i];
-            double spacing;
-            getRenderDotParams(stroke.opacity, stroke.brush.brushSizePixel, stroke.brush.brushHardness, 0., 1., false, false, false,
-                               &dab.internalRadius, &dab.externalRadius, &spacing, &dab.opacityStops);
-            dab.center = smears[i].to;
-            dab.pressure = 1.;
-            dab.buildUp = true;
-            dab.opacity = stroke.opacity;
-        }
+        const std::vector<Dab> dabs = RotoStrokeDabs::smearDabs(smears, stroke.brush, stroke.opacity);
         std::unique_ptr<ScreenBins> bins;
         if ((s.context->footprint == eFootprintView) && !dabs.empty()) {
             bins.reset(new ScreenBins);
@@ -2032,23 +1974,18 @@ namespace {
         return (a.from.x == b.from.x) && (a.from.y == b.from.y) && (a.to.x == b.to.x) && (a.to.y == b.to.y);
     }
 
-    // Whether laid is where now starts.
-    template <typename T, typename Same>
     bool
-    startsWith(const std::vector<T>& now,
-               const std::vector<T>& laid,
-               Same same)
+    sameBrush(const RotoStrokeDabs::BrushParams& p,
+              const RotoStrokeDabs::BrushParams& q)
     {
-        if (laid.size() > now.size()) {
-            return false;
-        }
-        for (std::size_t i = 0; i < laid.size(); ++i) {
-            if (!same(laid[i], now[i])) {
-                return false;
-            }
-        }
+        return (p.brushSizePixel == q.brushSizePixel) && (p.brushSpacing == q.brushSpacing) && (p.brushHardness == q.brushHardness) && (p.writeOnStart == q.writeOnStart) && (p.writeOnEnd == q.writeOnEnd) && (p.pressureAffectsOpacity == q.pressureAffectsOpacity) && (p.pressureAffectsSize == q.pressureAffectsSize) && (p.pressureAffectsHardness == q.pressureAffectsHardness);
+    }
 
-        return true;
+    bool
+    samePoint(const std::pair<Point, double>& a,
+              const std::pair<Point, double>& b)
+    {
+        return (a.first.x == b.first.x) && (a.first.y == b.first.y) && (a.second == b.second);
     }
 
     // Whether a and b paint alike but for their points.
@@ -2056,10 +1993,7 @@ namespace {
     sameSettings(const Stroke& a,
                  const Stroke& b)
     {
-        const RotoStrokeDabs::BrushParams& p = a.brush;
-        const RotoStrokeDabs::BrushParams& q = b.brush;
-
-        return (a.type == b.type) && (p.brushSizePixel == q.brushSizePixel) && (p.brushSpacing == q.brushSpacing) && (p.brushHardness == q.brushHardness) && (p.writeOnStart == q.writeOnStart) && (p.writeOnEnd == q.writeOnEnd) && (p.pressureAffectsOpacity == q.pressureAffectsOpacity) && (p.pressureAffectsSize == q.pressureAffectsSize) && (p.pressureAffectsHardness == q.pressureAffectsHardness) && (a.buildUp == b.buildUp) && (a.opacity == b.opacity) && std::equal(a.color, a.color + 3, b.color) && std::equal(a.channels, a.channels + 4, b.channels) && (a.effectStrength == b.effectStrength) && std::equal(a.sourceTransform, a.sourceTransform + 9, b.sourceTransform) && (a.cloneFromBase == b.cloneFromBase) && (a.through == b.through) && (a.throughScreen == b.throughScreen);
+        return (a.type == b.type) && sameBrush(a.brush, b.brush) && (a.buildUp == b.buildUp) && (a.opacity == b.opacity) && std::equal(a.color, a.color + 3, b.color) && std::equal(a.channels, a.channels + 4, b.channels) && (a.effectStrength == b.effectStrength) && std::equal(a.sourceTransform, a.sourceTransform + 9, b.sourceTransform) && (a.cloneFromBase == b.cloneFromBase) && (a.through == b.through) && (a.throughScreen == b.throughScreen);
     }
 
     bool
@@ -2105,6 +2039,8 @@ namespace {
     // Dabs laid per device call: a cancel is seen between calls, never inside one, so the device
     // always holds every dab it was given.
     const std::size_t kDeviceBatch = 256;
+    // What layDevice() fails with for a through sampler the device cannot follow.
+    const VkResult kDeviceBrushResult = VK_ERROR_FEATURE_NOT_PRESENT;
 
     // Past this many pages a shared painter's surface map is drawn again for the next stroke rather than kept.
     const std::size_t kKeptSurfacePages = 2048;
@@ -2364,6 +2300,8 @@ namespace {
                 _stats->heldReadBacks += now.readBacks - _start.readBacks;
             }
             _stats->pagesJournalled += now.pagesJournalled - _start.pagesJournalled;
+            _stats->probedLays += now.probedLays - _start.probedLays;
+            _stats->probedLayMisses += now.probedLayMisses - _start.probedLayMisses;
         }
 
     private:
@@ -2412,6 +2350,445 @@ namespace {
         // Cancelled, or a page could not be read or written: as on the CPU.
         eDeviceStopped,
         eDeviceFailed
+    };
+
+    /**
+     * Clone's painted source pages, read on a thread of its own ahead of the paint()s that copy from
+     * them. The paint never waits for it: a page not read yet is read by the paint as before, and one
+     * written since it was read is dropped. Its pages are found by raycasts into a mesh index that
+     * only lives through the paint() that hands it over, so finding them stops with that paint();
+     * reading them carries on between paint()s. Asked to fill, it reads the base pages ahead of the
+     * Eraser and Reveal dabs that read them, so their file decodes leave the paint().
+     **/
+    class SourcePrefetch {
+    public:
+        struct Request {
+            TexelPages* pages = nullptr;
+            int plane = 0;
+            int size = 0;
+            PaintView view;
+            std::array<double, 9> transform {};
+            // Paint-space discs (x, y, radius) whose source is read, the first first.
+            std::vector<std::array<double, 3>> discs;
+            // The pages are only read, into pages themselves, which keep them: a base page costs
+            // a file decode the first time it is read and next to nothing after.
+            bool fill = false;
+            // Tiles whose base pages the device expands from its resident uploads, never reading them.
+            std::set<int> skipTiles;
+        };
+
+        SourcePrefetch() = default;
+        SourcePrefetch(const SourcePrefetch&) = delete;
+        SourcePrefetch& operator=(const SourcePrefetch&) = delete;
+
+        ~SourcePrefetch()
+        {
+            stop();
+        }
+
+        void open(const PaintMeshIndex* index)
+        {
+            std::lock_guard<std::mutex> lock(_indexMutex);
+            _index = index;
+        }
+
+        // Waits for at most one row of raycasts.
+        void close()
+        {
+            std::lock_guard<std::mutex> lock(_indexMutex);
+            _index = nullptr;
+        }
+
+        // Replaces whatever the worker was asked before.
+        void post(Request request)
+        {
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                if (_stopping) {
+                    return;
+                }
+                _request = std::move(request);
+                _requested = true;
+                ++_generation;
+                if (!_worker.joinable()) {
+                    _worker = std::thread([this]() { run(); });
+                }
+            }
+            _changed.notify_all();
+        }
+
+        void abandon()
+        {
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                _requested = false;
+                ++_generation;
+            }
+            _changed.notify_all();
+        }
+
+        void stop()
+        {
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                _stopping = true;
+                _requested = false;
+                ++_generation;
+            }
+            _changed.notify_all();
+            if (_worker.joinable()) {
+                _worker.join();
+            }
+        }
+
+        bool awaitIdle(int timeoutMs)
+        {
+            std::unique_lock<std::mutex> lock(_mutex);
+
+            return _changed.wait_for(lock, std::chrono::milliseconds(timeoutMs), [this]() { return !_requested && !_busy; });
+        }
+
+        // The pages the device holds now, which it never asks for again until they are dropped.
+        void onDevice(std::span<const DevicePaint::PageKey> keys)
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            for (const DevicePaint::PageKey& key : keys) {
+                _onDevice.insert(TexelSplatDevice::pageKey(key));
+            }
+        }
+
+        void dropDevice()
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            _onDevice.clear();
+        }
+
+        std::uint64_t prefetched() const
+        {
+            return _prefetched.load();
+        }
+
+        /**
+         * Copies the pages it holds of keys, as pages hold them now and where usable(), into data at
+         * their place in keys, setting taken for each. Every page of keys it held leaves it.
+         **/
+        std::size_t take(TexelPages* pages,
+                         std::span<const DevicePaint::PageKey> keys,
+                         const std::function<bool(const PageKey&)>& usable,
+                         float* data,
+                         std::vector<std::uint8_t>* taken,
+                         int threads)
+        {
+            taken->assign(keys.size(), 0);
+            std::vector<std::size_t> at;
+            std::vector<PageKey> found;
+            std::vector<Entry> entries;
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                for (std::size_t i = 0; i < keys.size(); ++i) {
+                    const PageKey key = TexelSplatDevice::pageKey(keys[i]);
+                    const std::map<PageKey, Entry>::iterator it = _cache.find(key);
+                    if (it == _cache.end()) {
+                        continue;
+                    }
+                    Entry entry = std::move(it->second);
+                    _cache.erase(it);
+                    _bytes -= kEntryBytes;
+                    if ((entry.pages != pages) || !usable(key)) {
+                        continue;
+                    }
+                    at.push_back(i);
+                    found.push_back(key);
+                    entries.push_back(std::move(entry));
+                }
+            }
+            if (entries.empty()) {
+                return 0;
+            }
+            std::vector<TexelPages::Snapshot> current;
+            std::string error;
+            if (!pages->snapshot(found, &current, &error) || (current.size() != found.size())) {
+                return 0;
+            }
+            std::size_t hits = 0;
+            for (std::size_t j = 0; j < entries.size(); ++j) {
+                if (current[j].page && (current[j].page == entries[j].page)) {
+                    (*taken)[at[j]] = 1;
+                    ++hits;
+                }
+            }
+            parallelForOnGlobalPool((int)entries.size(), threads, [&](int j) {
+                if ((*taken)[at[j]]) {
+                    std::copy(entries[j].data.begin(), entries[j].data.end(), data + at[j] * (std::size_t)DevicePaint::kPageFloats);
+                }
+            });
+
+            return hits;
+        }
+
+    private:
+        struct Entry {
+            TexelPages* pages = nullptr;
+            // The page as it was read: a page written since is another one.
+            TexelPages::PagePtr page;
+            std::vector<float> data;
+            std::uint64_t stamp = 0;
+        };
+
+        static constexpr std::size_t kEntryBytes = (std::size_t)DevicePaint::kPageFloats * sizeof(float);
+        // A stroke's fresh source seldom reaches more pages than this between two paint()s.
+        static constexpr std::size_t kMaxEntries = 512;
+        // Raycasts per side of the grid laid over each disc.
+        static constexpr int kCells = 12;
+
+        bool stale(std::uint64_t ticket) const
+        {
+            return _generation.load() != ticket;
+        }
+
+        void run()
+        {
+            std::unique_lock<std::mutex> lock(_mutex);
+            for (;;) {
+                _changed.wait(lock, [this]() { return _stopping || _requested; });
+                if (_stopping) {
+                    return;
+                }
+                const Request request = std::move(_request);
+                _requested = false;
+                const std::uint64_t ticket = _generation.load();
+                _busy = true;
+                lock.unlock();
+                read(request, find(request, ticket), ticket);
+                lock.lock();
+                _busy = false;
+                _changed.notify_all();
+            }
+        }
+
+        // The pages, nearest disc first, whose texels Sampler::bilinear() reads for the discs' source.
+        std::vector<PageKey> find(const Request& request,
+                                  std::uint64_t ticket)
+        {
+            std::vector<PageKey> keys;
+            std::set<PageKey> seen;
+            const auto add = [&](int tile, double x1, double y1, double x2, double y2) {
+                const auto clampTexel = [&request](double t) {
+                    return (int)std::max(0., std::min((double)(request.size - 1), t));
+                };
+                const int px1 = clampTexel(std::floor(x1)) / kPage;
+                const int py1 = clampTexel(std::floor(y1)) / kPage;
+                const int px2 = clampTexel(std::floor(x2) + 1.) / kPage;
+                const int py2 = clampTexel(std::floor(y2) + 1.) / kPage;
+                for (int py = py1; py <= py2; ++py) {
+                    for (int px = px1; px <= px2; ++px) {
+                        PageKey key;
+                        key.tile = tile;
+                        key.plane = request.plane;
+                        key.px = px;
+                        key.py = py;
+                        if (seen.insert(key).second) {
+                            keys.push_back(key);
+                        }
+                    }
+                }
+            };
+            const int n = kCells + 1;
+            std::vector<int> tiles(n * n);
+            std::vector<std::array<double, 2>> texels(n * n);
+            for (const std::array<double, 3>& disc : request.discs) {
+                std::fill(tiles.begin(), tiles.end(), 0);
+                for (int j = 0; j < n; ++j) {
+                    if (stale(ticket)) {
+                        return keys;
+                    }
+                    std::lock_guard<std::mutex> lock(_indexMutex);
+                    if (!_index) {
+                        return keys;
+                    }
+                    for (int i = 0; i < n; ++i) {
+                        const double x = disc[0] + disc[2] * (2. * i / kCells - 1.);
+                        const double y = disc[1] + disc[2] * (2. * j / kCells - 1.);
+                        double sx = 0.;
+                        double sy = 0.;
+                        PaintMeshIndex::Hit hit;
+                        if (!transformPoint(request.transform.data(), x, y, &sx, &sy)
+                            || !_index->raycast(request.view.frustum, sx / request.view.width, sy / request.view.height, &hit)
+                            || !hit.hasSt || (hit.udimTile < 1001)) {
+                            continue;
+                        }
+                        tiles[j * n + i] = hit.udimTile;
+                        texels[j * n + i] = { (hit.st[0] - (double)((hit.udimTile - 1001) % 10)) * request.size - 0.5,
+                                              (hit.st[1] - (double)((hit.udimTile - 1001) / 10)) * request.size - 0.5 };
+                    }
+                }
+                // A cell whose corners land close together on one tile reads what lies between them;
+                // one across a seam reads around its corners alone.
+                for (int j = 0; j < kCells; ++j) {
+                    for (int i = 0; i < kCells; ++i) {
+                        const int corners[4] = { j * n + i, j * n + i + 1, (j + 1) * n + i, (j + 1) * n + i + 1 };
+                        const int tile = tiles[corners[0]];
+                        bool joined = tile != 0;
+                        double x1 = texels[corners[0]][0];
+                        double y1 = texels[corners[0]][1];
+                        double x2 = x1;
+                        double y2 = y1;
+                        for (int c = 1; c < 4; ++c) {
+                            joined = joined && (tiles[corners[c]] == tile);
+                            x1 = std::min(x1, texels[corners[c]][0]);
+                            y1 = std::min(y1, texels[corners[c]][1]);
+                            x2 = std::max(x2, texels[corners[c]][0]);
+                            y2 = std::max(y2, texels[corners[c]][1]);
+                        }
+                        if (joined && (x2 - x1 <= 2. * kPage) && (y2 - y1 <= 2. * kPage)) {
+                            add(tile, x1, y1, x2, y2);
+                            continue;
+                        }
+                        for (int c = 0; c < 4; ++c) {
+                            if (tiles[corners[c]]) {
+                                const std::array<double, 2>& t = texels[corners[c]];
+                                add(tiles[corners[c]], t[0], t[1], t[0], t[1]);
+                            }
+                        }
+                    }
+                }
+            }
+
+            return keys;
+        } // find
+
+        void read(const Request& request,
+                  const std::vector<PageKey>& keys,
+                  std::uint64_t ticket)
+        {
+            const std::size_t kChunk = 16;
+            const std::uint64_t first = _stamps + 1;
+            for (std::size_t begin = 0; begin < keys.size(); begin += kChunk) {
+                if (stale(ticket)) {
+                    return;
+                }
+                std::vector<PageKey> chunk;
+                {
+                    std::lock_guard<std::mutex> lock(_mutex);
+                    for (std::size_t i = begin; i < std::min(keys.size(), begin + kChunk); ++i) {
+                        if (!_onDevice.count(keys[i])) {
+                            chunk.push_back(keys[i]);
+                        }
+                    }
+                }
+                if (chunk.empty()) {
+                    continue;
+                }
+                std::string error;
+                if (request.fill) {
+                    for (const PageKey& key : chunk) {
+                        if (stale(ticket)) {
+                            return;
+                        }
+                        PageData page;
+                        if (!request.skipTiles.count(key.tile) && !request.pages->holds(key) && request.pages->read(key, &page, &error)) {
+                            ++_prefetched;
+                        }
+                    }
+                    continue;
+                }
+                std::vector<TexelPages::Snapshot> current;
+                if (!request.pages->snapshot(chunk, &current, &error) || (current.size() != chunk.size())) {
+                    return;
+                }
+                // Held like the resident pages, so only within what the paint budget leaves.
+                const std::size_t limit = PaintMemory::limitBytes();
+                const std::size_t resident = PaintMemory::residentBytes();
+                const std::size_t room = (limit > resident) ? (limit - resident) : 0;
+                std::vector<TexelPages::Snapshot> wanted;
+                bool full = false;
+                {
+                    std::lock_guard<std::mutex> lock(_mutex);
+                    for (TexelPages::Snapshot& snap : current) {
+                        if (!snap.page) {
+                            continue;
+                        }
+                        const std::map<PageKey, Entry>::iterator it = _cache.find(snap.key);
+                        if ((it != _cache.end()) && (it->second.pages == request.pages) && (it->second.page == snap.page)) {
+                            it->second.stamp = ++_stamps;
+                            continue;
+                        }
+                        wanted.push_back(std::move(snap));
+                    }
+                    const std::size_t allowed = std::min(kMaxEntries * kEntryBytes, _bytes + room);
+                    bool evicted = true;
+                    while (evicted && !wanted.empty() && (_bytes + wanted.size() * kEntryBytes > allowed)) {
+                        evicted = evictOlder(first);
+                    }
+                    const std::size_t fits = (allowed > _bytes) ? (allowed - _bytes) / kEntryBytes : 0;
+                    full = wanted.size() > fits;
+                    if (full) {
+                        wanted.resize(fits);
+                    }
+                }
+                for (const TexelPages::Snapshot& snap : wanted) {
+                    if (stale(ticket)) {
+                        return;
+                    }
+                    PageData page;
+                    if (!TexelPages::readPage(snap.page, &page, &error)) {
+                        continue;
+                    }
+                    Entry entry;
+                    entry.pages = request.pages;
+                    entry.page = snap.page;
+                    entry.data.resize(DevicePaint::kPageFloats);
+                    TexelSplatDevice::toFloats(page, entry.data.data());
+                    std::lock_guard<std::mutex> lock(_mutex);
+                    entry.stamp = ++_stamps;
+                    const std::map<PageKey, Entry>::iterator it = _cache.find(snap.key);
+                    if (it == _cache.end()) {
+                        _bytes += kEntryBytes;
+                        _cache.emplace(snap.key, std::move(entry));
+                    } else {
+                        it->second = std::move(entry);
+                    }
+                    ++_prefetched;
+                }
+                if (full) {
+                    return;
+                }
+            }
+        } // read
+
+        // Under _mutex. Lets go of the coldest page read for an earlier request than the one from first.
+        bool evictOlder(std::uint64_t first)
+        {
+            std::map<PageKey, Entry>::iterator coldest = _cache.end();
+            for (std::map<PageKey, Entry>::iterator it = _cache.begin(); it != _cache.end(); ++it) {
+                if ((it->second.stamp < first) && ((coldest == _cache.end()) || (it->second.stamp < coldest->second.stamp))) {
+                    coldest = it;
+                }
+            }
+            if (coldest == _cache.end()) {
+                return false;
+            }
+            _cache.erase(coldest);
+            _bytes -= kEntryBytes;
+
+            return true;
+        }
+
+        std::mutex _mutex;
+        std::condition_variable _changed;
+        std::thread _worker;
+        bool _stopping = false;
+        bool _requested = false;
+        bool _busy = false;
+        Request _request;
+        std::atomic<std::uint64_t> _generation { 0 };
+        std::uint64_t _stamps = 0;
+        std::map<PageKey, Entry> _cache;
+        std::size_t _bytes = 0;
+        std::set<PageKey> _onDevice;
+        std::atomic<std::uint64_t> _prefetched { 0 };
+        std::mutex _indexMutex;
+        const PaintMeshIndex* _index = nullptr;
     };
 #endif // NATRON_HAVE_GPU
 } // namespace
@@ -2647,6 +3024,10 @@ prepareDevice(const Context& context,
     if (status.ok()) {
         status = painter->paint->buildDepthMap();
     }
+    // Only the first preparation of a process builds them.
+    if (status.ok()) {
+        status = painter->paint->warmPipelines();
+    }
     if (!status.ok() && (status.result != VK_INCOMPLETE)) {
         *error = status.message;
     }
@@ -2785,6 +3166,7 @@ const char* const kFallbackUnsupportedDevice = "GPU unsupported";
 const char* const kFallbackBrush = "brush not on the GPU";
 const char* const kFallbackDeviceError = "GPU error";
 const char* const kFallbackOutOfMemory = "out of device memory";
+const char* const kFallbackTooLarge = "too large for the GPU";
 
 struct PageSync::Implementation {
     std::timed_mutex mutex;
@@ -2797,15 +3179,33 @@ struct PageSync::Implementation {
     std::map<PageKey, TexelPages::Snapshot> journals;
     // The rest of the journal of keys, taken as this lands.
     std::shared_ptr<DeferredJournal> deferred;
+    /*
+     * The deferred journals of the stroke's earlier syncs that hold some of keys, which those syncs
+     * take as they land: before lands them first, so they hold what the stroke found.
+     */
+    std::vector<std::shared_ptr<DeferredJournal>> earlier;
 
-    // Takes deferred, adding it to journals; the pages it covers have yet to take this sync.
+    // Takes earlier and deferred, adding them to journals; the pages they cover have yet to take this sync.
     bool takeDeferred()
     {
+        std::string error;
+        const std::set<PageKey> held(keys.begin(), keys.end());
+        for (const std::shared_ptr<DeferredJournal>& journal : earlier) {
+            std::lock_guard<std::mutex> lock(journal->mutex);
+            if (!journal->take(&error)) {
+                return false;
+            }
+            for (const std::pair<const PageKey, Written>& entry : journal->entries) {
+                if (held.count(entry.first)) {
+                    journals[entry.first] = entry.second.journal;
+                }
+            }
+        }
+        earlier.clear();
         if (!deferred) {
             return true;
         }
         std::lock_guard<std::mutex> lock(deferred->mutex);
-        std::string error;
         if (!deferred->take(&error)) {
             return false;
         }
@@ -2858,6 +3258,7 @@ struct PageSync::Implementation {
 #endif
         before.reset();
         journals.clear();
+        earlier.clear();
     }
 
     bool fail()
@@ -3081,6 +3482,10 @@ struct LiveStroke::Implementation {
 
     ~Implementation()
     {
+#ifdef NATRON_HAVE_GPU
+        prefetch.reset();
+        basePrefetch.reset();
+#endif
         releaseDevice();
     }
 
@@ -3147,8 +3552,8 @@ struct LiveStroke::Implementation {
     {
         started = false;
         broken = false;
-        dabs.clear();
-        smears.clear();
+        laid = 0;
+        laidStale = false;
         works.clear();
         grown.clear();
         written.clear();
@@ -3161,7 +3566,8 @@ struct LiveStroke::Implementation {
             device->startSyncs();
             dropOwnPages();
         }
-        deviceDabs.clear();
+        deviceLaid = 0;
+        deviceStale = false;
         pending.clear();
         synced.clear();
 #endif
@@ -3177,6 +3583,146 @@ struct LiveStroke::Implementation {
         context.releasingDevice = nullptr;
         settings = stroke;
         settings.points.clear();
+        settings.sharedPoints.clear();
+    }
+
+    /*
+     * Brings walked to the dabs of the whole stroke, working out those of the sub-strokes that changed
+     * since the last call and of what the last one gained only. Dabs already laid that came out
+     * otherwise set laidStale and deviceStale.
+     */
+    void walk(const Stroke& stroke)
+    {
+        const bool smear = stroke.type == eRotoStrokeTypeSmear;
+        std::size_t kept = walked.size();
+        if ((walkType != stroke.type) || (walkBuildUp != stroke.buildUp) || (walkOpacity != stroke.opacity) || !sameBrush(walkBrush, stroke.brush)) {
+            subWalks.clear();
+            walkType = stroke.type;
+            walkBuildUp = stroke.buildUp;
+            walkOpacity = stroke.opacity;
+            walkBrush = stroke.brush;
+        }
+        const std::size_t count = stroke.subStrokeCount();
+        std::size_t unchanged = 0;
+        RotoStrokeDabs::Strokes::const_iterator own = stroke.points.begin();
+        for (std::size_t i = 0; i < count; ++i) {
+            const bool shared = i < stroke.sharedPoints.size();
+            const RotoStrokeDabs::StrokePoints& points = shared ? *stroke.sharedPoints[i] : *own;
+            if (!shared) {
+                ++own;
+            }
+            if ((i >= subWalks.size()) || (shared ? (subWalks[i].points != stroke.sharedPoints[i]) : !std::equal(points.begin(), points.end(), subWalks[i].points->begin(), subWalks[i].points->end(), samePoint))) {
+                break;
+            }
+            ++unchanged;
+        }
+        const std::size_t tail = unchanged ? subWalks[unchanged - 1].dabEnd : 0;
+        if ((unchanged == count) && (unchanged == subWalks.size()) && (walked.size() == tail)) {
+            return;
+        }
+        // The dabs past the unchanged sub-strokes, told against those worked out in their place.
+        std::vector<Dab> oldDabs;
+        std::vector<SmearDab> oldSmears;
+        const auto resume = [&](const RotoStrokeDabs::StrokePoints& points) {
+            // Smears carry more than a distance, and a partly written stroke's dabs move as it grows.
+            if (smear || (unchanged + 1 != subWalks.size()) || (stroke.brush.writeOnStart != 0.) || (stroke.brush.writeOnEnd != 1.)) {
+                return false;
+            }
+            SubWalk& sub = subWalks.back();
+            if (sub.points->empty() || (sub.points->size() > points.size())) {
+                return false;
+            }
+            RotoStrokeDabs::StrokePoints::const_iterator from = points.begin();
+            RotoStrokeDabs::StrokePoints::const_iterator last = from;
+            for (const std::pair<Point, double>& point : *sub.points) {
+                if (!samePoint(point, *from)) {
+                    return false;
+                }
+                last = from++;
+            }
+            if (from != points.end()) {
+                RotoStrokeDabs::Strokes gained(1);
+                gained.front().assign(last, points.end());
+                sub.carry = RotoStrokeDabs::walk(gained, sub.carry, stroke.brush, stroke.buildUp, stroke.opacity, [this](const Dab& dab) {
+                    walked.push_back(dab);
+                    ++dabsWalked;
+                });
+            }
+            sub.dabEnd = walked.size();
+
+            return true;
+        };
+        own = stroke.points.begin();
+        if (unchanged > stroke.sharedPoints.size()) {
+            std::advance(own, (std::ptrdiff_t)(unchanged - stroke.sharedPoints.size()));
+        }
+        bool first = true;
+        for (std::size_t i = unchanged; i < count; ++i) {
+            std::shared_ptr<const RotoStrokeDabs::StrokePoints> points;
+            if (i < stroke.sharedPoints.size()) {
+                points = stroke.sharedPoints[i];
+            } else {
+                points = std::make_shared<RotoStrokeDabs::StrokePoints>(*own++);
+            }
+            if (first) {
+                first = false;
+                if (resume(*points)) {
+                    subWalks.back().points = points;
+                    continue;
+                }
+                cutWalk(unchanged, tail, &oldDabs, &oldSmears);
+            }
+            SubWalk sub;
+            sub.points = points;
+            if (!points->empty()) {
+                const RotoStrokeDabs::Strokes alone(1, *points);
+                if (smear) {
+                    const std::vector<SmearDab> gained = RotoStrokeDabs::smears(alone, stroke.brush);
+                    const std::vector<Dab> gainedDabs = RotoStrokeDabs::smearDabs(gained, stroke.brush, stroke.opacity);
+                    walkedSmears.insert(walkedSmears.end(), gained.begin(), gained.end());
+                    walked.insert(walked.end(), gainedDabs.begin(), gainedDabs.end());
+                    dabsWalked += gained.size();
+                } else {
+                    sub.carry = RotoStrokeDabs::walk(alone, 0., stroke.brush, stroke.buildUp, stroke.opacity, [this](const Dab& dab) {
+                        walked.push_back(dab);
+                        ++dabsWalked;
+                    });
+                }
+            }
+            sub.dabEnd = walked.size();
+            subWalks.push_back(std::move(sub));
+        }
+        if (first) {
+            cutWalk(unchanged, tail, &oldDabs, &oldSmears);
+        }
+        if (walked.size() < tail + oldDabs.size()) {
+            kept = walked.size();
+        }
+        for (std::size_t i = 0; (i < oldDabs.size()) && (tail + i < kept); ++i) {
+            const bool smeared = i < oldSmears.size();
+            if (!sameDab(oldDabs[i], walked[tail + i]) || (smear != smeared) || (smear && !sameSmear(oldSmears[i], walkedSmears[tail + i]))) {
+                kept = tail + i;
+            }
+        }
+        laidStale |= kept < laid;
+#ifdef NATRON_HAVE_GPU
+        deviceStale |= kept < deviceLaid;
+#endif
+    }
+
+    // Takes the walk back to its first count sub-strokes, dabEnd dabs, the rest into dabs and smears.
+    void cutWalk(std::size_t count,
+                 std::size_t dabEnd,
+                 std::vector<Dab>* dabs,
+                 std::vector<SmearDab>* smears)
+    {
+        subWalks.resize(count);
+        dabs->assign(std::make_move_iterator(walked.begin() + (std::ptrdiff_t)dabEnd), std::make_move_iterator(walked.end()));
+        walked.resize(dabEnd);
+        if (walkedSmears.size() > dabEnd) {
+            smears->assign(walkedSmears.begin() + (std::ptrdiff_t)dabEnd, walkedSmears.end());
+        }
+        walkedSmears.resize(std::min(walkedSmears.size(), dabEnd));
     }
 
     void chooseBackend(const Context& now,
@@ -3187,7 +3733,7 @@ struct LiveStroke::Implementation {
         if (!now.gpu) {
             return;
         }
-        if (stroke.type != eRotoStrokeTypeSolid) {
+        if (!layableOnDevice(stroke)) {
             fallback = kFallbackBrush;
 
             return;
@@ -3224,6 +3770,102 @@ struct LiveStroke::Implementation {
             device->paint->dropPages();
             device->pagesOwner = 0;
         }
+        if (prefetch) {
+            prefetch->dropDevice();
+        }
+        if (basePrefetch) {
+            basePrefetch->dropDevice();
+        }
+    }
+
+    static bool clonesPaint(const Context& now,
+                            const Stroke& stroke)
+    {
+        return now.gpu && now.prefetchSources && (stroke.type == eRotoStrokeTypeClone) && !stroke.through && !stroke.cloneFromBase;
+    }
+
+    static bool readsBase(const Context& now,
+                          const Stroke& stroke)
+    {
+        return now.gpu && now.prefetchSources && now.base && ((stroke.type == eRotoStrokeTypeEraser) || ((stroke.type == eRotoStrokeTypeReveal) && !stroke.through));
+    }
+
+    /**
+     * Asks the prefetch for the source of the stroke ahead of its last dab, and with alongPath of
+     * its dabs from laidFrom on as well. How far ahead follows how far the stroke went since
+     * laidFrom, so a fast stroke reads further. The base prefetch reads the base of the same discs.
+     **/
+    void postPrefetch(const Setup& s,
+                      const Context& now,
+                      const Stroke& stroke,
+                      std::size_t laidFrom,
+                      bool alongPath)
+    {
+        if ((!prefetch && !basePrefetch) || walked.empty()) {
+            return;
+        }
+        laidFrom = std::min(laidFrom, walked.size() - 1);
+        double radius = 0.;
+        for (std::size_t i = laidFrom; i < walked.size(); ++i) {
+            radius = std::max(radius, walked[i].externalRadius);
+        }
+        // Past the dab, for the texels around it that project a little outside it.
+        radius = radius * 1.25 + 2.;
+        SourcePrefetch::Request request;
+        request.pages = now.pages;
+        request.plane = now.plane;
+        request.size = s.size;
+        request.view = s.view;
+        std::copy_n(stroke.sourceTransform, 9, request.transform.begin());
+        if (alongPath) {
+            for (std::size_t i = laidFrom; i < walked.size(); ++i) {
+                const Point& c = walked[i].center;
+                if (request.discs.empty() || (std::hypot(c.x - request.discs.back()[0], c.y - request.discs.back()[1]) > 0.5 * radius)) {
+                    request.discs.push_back({ c.x, c.y, radius });
+                }
+            }
+        }
+        const Point& last = walked.back().center;
+        std::size_t back = walked.size() - 1;
+        while ((back > 0) && (std::hypot(last.x - walked[back].center.x, last.y - walked[back].center.y) < radius)) {
+            --back;
+        }
+        const double dx = last.x - walked[back].center.x;
+        const double dy = last.y - walked[back].center.y;
+        const double length = std::hypot(dx, dy);
+        if (length > 0.) {
+            const double moved = std::hypot(last.x - walked[laidFrom].center.x, last.y - walked[laidFrom].center.y);
+            const double ahead = std::min(16. * radius, std::max(4. * radius, 3. * moved));
+            for (double d = radius; d <= ahead; d += radius) {
+                request.discs.push_back({ last.x + dx / length * d, last.y + dy / length * d, radius });
+            }
+        } else {
+            // No way yet: all round the pen.
+            request.discs.push_back({ last.x, last.y, 2.5 * radius });
+        }
+        if (basePrefetch) {
+            SourcePrefetch::Request base = request;
+            base.pages = now.base;
+            base.transform = { 1., 0., 0., 0., 1., 0., 0., 0., 1. };
+            base.fill = true;
+            bool reads = !now.residentBaseOfBase;
+            if (now.residentBaseOfBase && now.coverage) {
+                for (int tile : now.coverage->tiles()) {
+                    std::uint64_t identity = 0;
+                    if (now.residentBaseOfBase(tile, now.plane, &identity)) {
+                        base.skipTiles.insert(tile);
+                    } else {
+                        reads = true;
+                    }
+                }
+            }
+            if (reads) {
+                basePrefetch->post(std::move(base));
+            }
+        }
+        if (prefetch) {
+            prefetch->post(std::move(request));
+        }
     }
 #endif
 
@@ -3241,8 +3883,15 @@ struct LiveStroke::Implementation {
             }
         }
         device.reset();
+        if (prefetch) {
+            prefetch->dropDevice();
+        }
+        if (basePrefetch) {
+            basePrefetch->dropDevice();
+        }
         sharedDevice = false;
-        deviceDabs.clear();
+        deviceLaid = 0;
+        deviceStale = false;
         pending.clear();
         synced.clear();
 #endif
@@ -3329,15 +3978,12 @@ struct LiveStroke::Implementation {
         return putBack.empty() || now.pages->restore(putBack, error);
     }
 
-    void finish(std::vector<Dab>& laidDabs,
-                std::vector<SmearDab>& laidSmears,
-                const Stroke& stroke,
+    void finish(const Stroke& stroke,
                 const std::vector<Out>& outs)
     {
-        dabs.swap(laidDabs);
-        smears.swap(laidSmears);
+        laid = walked.size();
         started = true;
-        subStrokes = stroke.points.size();
+        subStrokes = stroke.subStrokeCount();
         broken = false;
         if (!keepsJournal && !outs.empty()) {
             settled = true;
@@ -3347,9 +3993,16 @@ struct LiveStroke::Implementation {
 #ifdef NATRON_HAVE_GPU
     void deviceFailed(const gpu::GpuStatus& status)
     {
+        backend = eBackendCpu;
+        // A stroke the device cannot hold, or a sampler it cannot follow, leaves the painter sound.
+        if ((status.result == DevicePaint::kTooLarge) || (status.result == kDeviceBrushResult)) {
+            fallback = (status.result == DevicePaint::kTooLarge) ? kFallbackTooLarge : kFallbackBrush;
+            releaseDevice();
+
+            return;
+        }
         const bool memory = (status.result == VK_ERROR_OUT_OF_DEVICE_MEMORY) || (status.result == VK_ERROR_OUT_OF_HOST_MEMORY) || status.budgetContention;
         fallback = memory ? kFallbackOutOfMemory : kFallbackDeviceError;
-        backend = eBackendCpu;
         // A shared painter goes too: the next stroke starts on a painter of its own.
         if (device) {
             std::lock_guard<std::timed_mutex> lock(device->mutex);
@@ -3412,7 +4065,6 @@ struct LiveStroke::Implementation {
     DeviceOutcomeEnum layDevice(const Setup& s,
                                 const Context& now,
                                 const Stroke& stroke,
-                                const std::vector<Dab>& walked,
                                 std::vector<Out>* outs,
                                 gpu::GpuStatus* status,
                                 std::string* error)
@@ -3437,11 +4089,12 @@ struct LiveStroke::Implementation {
         carriedOuts.clear();
         // A fresh stroke on the pages the last one left on the device starts from them as they are there.
         // Any other start reads them back first.
+        const bool smear = stroke.type == eRotoStrokeTypeSmear;
         const bool resized = paint->tileSize() != s.size;
-        const bool restart = resized || (device->pagesOwner != id) || !startsWith(walked, deviceDabs, sameDab);
+        const bool restart = resized || (device->pagesOwner != id) || deviceStale;
         bool inherit = false;
         if (restart && !device->newer.empty()) {
-            inherit = !resized && (device->pagesOwner == 0) && deviceDabs.empty() && written.empty() && (device->newerPages == now.pages);
+            inherit = !resized && (device->pagesOwner == 0) && (deviceLaid == 0) && written.empty() && (device->newerPages == now.pages);
             if (!inherit) {
                 device->syncNewer();
             }
@@ -3467,7 +4120,7 @@ struct LiveStroke::Implementation {
         }
         // A failed device call that was told to stop: a cancel keeps the pages as they were, and a
         // teardown sends the stroke to the CPU. Either way the device's pages no longer follow
-        // deviceDabs, so the next call lays the stroke on it afresh.
+        // deviceLaid, so the next call lays the stroke on it afresh.
         const auto failed = [&]() {
             // The pages left by another stroke hold none of this one's dabs, as the batches that lay on
             // them are never stopped, so they are read back before the restart drops them.
@@ -3513,6 +4166,12 @@ struct LiveStroke::Implementation {
                 return eDeviceStopped;
             }
             paint->dropPages();
+            if (prefetch) {
+                prefetch->dropDevice();
+            }
+            if (basePrefetch) {
+                basePrefetch->dropDevice();
+            }
             if (device->pagesOwner != id) {
                 // Another stroke's surface map may hold far more pages than this one reaches.
                 if (paint->surfacePages() > kKeptSurfacePages) {
@@ -3520,7 +4179,8 @@ struct LiveStroke::Implementation {
                 }
             }
             device->pagesOwner = id;
-            deviceDabs.clear();
+            deviceLaid = 0;
+            deviceStale = false;
             for (const std::pair<const PageKey, Written>& entry : written) {
                 pending.insert(entry.first);
             }
@@ -3528,21 +4188,68 @@ struct LiveStroke::Implementation {
 
         const bool surface = now.footprint == eFootprintSurface;
         DevicePaint::Brush brush;
+        switch (stroke.type) {
+        case eRotoStrokeTypeEraser:
+            brush.mode = DevicePaint::Mode::eraser;
+            break;
+        case eRotoStrokeTypeDodge:
+            brush.mode = DevicePaint::Mode::dodge;
+            break;
+        case eRotoStrokeTypeBurn:
+            brush.mode = DevicePaint::Mode::burn;
+            break;
+        case eRotoStrokeTypeReveal:
+            brush.mode = !stroke.through ? DevicePaint::Mode::reveal : (stroke.throughScreen ? DevicePaint::Mode::throughPaint : DevicePaint::Mode::throughWorld);
+            break;
+        case eRotoStrokeTypeClone:
+            brush.mode = stroke.through ? DevicePaint::Mode::throughPaint : (stroke.cloneFromBase ? DevicePaint::Mode::cloneBase : DevicePaint::Mode::clone);
+            break;
+        case eRotoStrokeTypeBlur:
+            brush.mode = DevicePaint::Mode::blur;
+            break;
+        case eRotoStrokeTypeSharpen:
+            brush.mode = DevicePaint::Mode::sharpen;
+            break;
+        case eRotoStrokeTypeSmear:
+            brush.mode = DevicePaint::Mode::smear;
+            break;
+        default:
+            brush.mode = DevicePaint::Mode::solid;
+            break;
+        }
+        std::copy_n(stroke.sourceTransform, 9, brush.sourceTransform.begin());
+        if (stroke.through) {
+            ThroughImage image;
+            const bool sampled = stroke.through->deviceImage(&image);
+            // A projected image finds a paint-space point's surface in the device's view of the
+            // stroke's own meshes and camera; it can stand in for no other.
+            const bool sameView = (image.kind != ThroughImage::eKindProjected)
+                || ((image.index == s.index) && (image.view == s.view.frustum) && (image.viewWidth == s.view.width) && (image.viewHeight == s.view.height));
+            if (!sampled || !sameView) {
+                status->result = kDeviceBrushResult;
+                status->message = "the through sampler cannot be sampled on the device";
+
+                return failed();
+            }
+            brush.image = TexelSplatDevice::image(image);
+        }
         brush.surfaceFootprint = surface;
         brush.buildUp = stroke.buildUp;
         brush.color = { (float)stroke.color[0], (float)stroke.color[1], (float)stroke.color[2] };
         brush.channels = { stroke.channels[0], stroke.channels[1], stroke.channels[2], stroke.channels[3] };
         brush.depthBias = now.depthBias;
         brush.gutter = now.coverage != nullptr;
+        brush.effectStrength = stroke.effectStrength;
 
         const PageSource before(now.pages, &written);
         std::string readError;
         bool readStopped = false;
-        const DevicePaint::ReadPages readPages = [&](std::span<const DevicePaint::PageKey> keys,
-                                                     float* data,
-                                                     std::string* message) {
-            const TexelSplatDevice::ReadPage read = [&before](const PageKey& key, PageData* page, std::string* why) {
-                return before.read(key, page, why);
+        const auto readFrom = [&](const PageSource& source,
+                                  std::span<const DevicePaint::PageKey> keys,
+                                  float* data,
+                                  std::string* message) {
+            const TexelSplatDevice::ReadPage read = [&source](const PageKey& key, PageData* page, std::string* why) {
+                return source.read(key, page, why);
             };
             std::string failure;
             if (TexelSplatDevice::readRows(keys, data, s.threads, [&s]() { return s.cancelled(); }, read, &failure)) {
@@ -3557,6 +4264,70 @@ struct LiveStroke::Implementation {
 
             return false;
         };
+        const DevicePaint::ReadPages readPages = [&](std::span<const DevicePaint::PageKey> keys,
+                                                     float* data,
+                                                     std::string* message) {
+            if (!readFrom(before, keys, data, message)) {
+                return false;
+            }
+            if (prefetch) {
+                prefetch->onDevice(keys);
+            }
+
+            return true;
+        };
+        if (brush.mode == DevicePaint::Mode::clone) {
+            // The stroke's own pages read as they were before it, so the prefetch serves no other.
+            brush.readSources = [&](std::span<const DevicePaint::PageKey> keys,
+                                    float* data,
+                                    std::string* message) {
+                std::vector<std::uint8_t> taken;
+                const std::size_t hits = prefetch ? prefetch->take(now.pages, keys, [this](const PageKey& key) { return !written.count(key); }, data, &taken, s.threads) : 0;
+                std::vector<DevicePaint::PageKey> rest;
+                std::vector<std::size_t> at;
+                for (std::size_t i = 0; i < keys.size(); ++i) {
+                    if (!hits || !taken[i]) {
+                        rest.push_back(keys[i]);
+                        at.push_back(i);
+                    }
+                }
+                deviceStats.sourcePrefetchHits += hits;
+                deviceStats.sourcePagesRead += rest.size();
+                if (!hits) {
+                    return readPages(keys, data, message);
+                }
+                if (!rest.empty()) {
+                    std::vector<float> read(rest.size() * (std::size_t)DevicePaint::kPageFloats);
+                    if (!readPages(rest, read.data(), message)) {
+                        return false;
+                    }
+                    for (std::size_t j = 0; j < rest.size(); ++j) {
+                        std::copy_n(read.data() + j * (std::size_t)DevicePaint::kPageFloats, DevicePaint::kPageFloats, data + at[j] * (std::size_t)DevicePaint::kPageFloats);
+                    }
+                }
+                prefetch->onDevice(keys);
+
+                return true;
+            };
+        }
+        const PageSource base(now.base);
+        brush.readBase = [&](std::span<const DevicePaint::PageKey> keys,
+                             float* data,
+                             std::string* message) {
+            if (!readFrom(base, keys, data, message)) {
+                return false;
+            }
+            if (basePrefetch) {
+                basePrefetch->onDevice(keys);
+            }
+
+            return true;
+        };
+        if (now.residentBaseOfBase) {
+            brush.baseResident = [&now](const DevicePaint::PageKey& key, std::uint64_t* identity) {
+                return now.residentBaseOfBase(key.tile, key.plane, identity);
+            };
+        }
 
         std::vector<PageKey> readKeys;
         std::vector<DevicePaint::PageKey> readDeviceKeys;
@@ -3564,7 +4335,7 @@ struct LiveStroke::Implementation {
         std::vector<std::uint8_t> laid;
         DevicePaint::ReadBack readBack;
         bool readDone = false;
-        std::size_t next = deviceDabs.size();
+        std::size_t next = deviceLaid;
         ScreenBins bins;
         if (!surface && (next < walked.size())) {
             bins.build(s, dabArea(std::vector<Dab>(walked.begin() + (std::ptrdiff_t)next, walked.end())));
@@ -3623,6 +4394,10 @@ struct LiveStroke::Implementation {
             for (int i = 0; i < count; ++i) {
                 const DabPlan& plan = plans[i];
                 batch.push_back(TexelSplatDevice::dab(walked[next + i], surface, (plan.worldPerUnit > 0.) ? &plan.centre : nullptr, plan.worldPerUnit));
+                if (smear) {
+                    const SmearDab& smeared = walkedSmears[next + i];
+                    batch.back().shift = { smeared.from.x - smeared.to.x, smeared.from.y - smeared.to.y };
+                }
             }
             std::vector<DevicePaint::PageKey> keys;
             keys.reserve(pages.size());
@@ -3727,7 +4502,7 @@ struct LiveStroke::Implementation {
                 return eDeviceStopped;
             }
             pending.swap(changed);
-            deviceDabs.insert(deviceDabs.end(), walked.begin() + (std::ptrdiff_t)next, walked.begin() + (std::ptrdiff_t)end);
+            deviceLaid = end;
             next = end;
             readDone = last;
         }
@@ -3783,15 +4558,25 @@ struct LiveStroke::Implementation {
     DeviceOutcomeEnum layOnDevice(const Setup& s,
                                   const Context& now,
                                   const Stroke& stroke,
-                                  std::vector<Dab>& walked,
                                   gpu::GpuStatus* status,
                                   std::string* error)
     {
         const std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
         const std::uint64_t waitedBefore = deviceStats.submitWaitNs;
         const std::uint64_t decodesBefore = TexelPages::bandDecodeCount();
+        // Ahead of this paint()'s dabs, which read their own sources before the prefetch could.
+        postPrefetch(s, now, stroke, deviceLaid, false);
         std::vector<Out> outs;
-        const DeviceOutcomeEnum outcome = layDevice(s, now, stroke, walked, &outs, status, error);
+        const DeviceOutcomeEnum outcome = layDevice(s, now, stroke, &outs, status, error);
+        if (prefetch) {
+            if (outcome != eDeviceLaid) {
+                prefetch->abandon();
+            }
+            deviceStats.sourcePagesPrefetched = prefetch->prefetched();
+        }
+        if (basePrefetch && (outcome != eDeviceLaid)) {
+            basePrefetch->abandon();
+        }
         const std::uint64_t elapsed = (std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - began).count();
         const std::uint64_t waited = deviceStats.submitWaitNs - waitedBefore;
         deviceNs += elapsed;
@@ -3813,8 +4598,7 @@ struct LiveStroke::Implementation {
             pending.clear();
             carriedOuts.clear();
         }
-        std::vector<SmearDab> noSmears;
-        finish(walked, noSmears, stroke, outs);
+        finish(stroke, outs);
         if (settled) {
             releaseDevice();
         }
@@ -3835,8 +4619,26 @@ struct LiveStroke::Implementation {
     int restarts = 0;
     Context context;
     Stroke settings;
-    std::vector<Dab> dabs;
-    std::vector<SmearDab> smears;
+    // One sub-stroke of walked, whose dabs end at dabEnd, and the distance to its next one.
+    struct SubWalk {
+        std::shared_ptr<const RotoStrokeDabs::StrokePoints> points;
+        std::size_t dabEnd = 0;
+        double carry = 0.;
+    };
+    std::vector<SubWalk> subWalks;
+    // The brush subWalks were worked out with.
+    RotoStrokeType walkType = eRotoStrokeTypeSolid;
+    RotoStrokeDabs::BrushParams walkBrush;
+    bool walkBuildUp = false;
+    double walkOpacity = 0.;
+    // The dabs of the whole stroke as paint() was last given it, kept through clear(); for a smear,
+    // also the smears they are laid for.
+    std::vector<Dab> walked;
+    std::vector<SmearDab> walkedSmears;
+    std::uint64_t dabsWalked = 0;
+    // How many of walked are laid, and whether one of those is no longer what was laid.
+    std::size_t laid = 0;
+    bool laidStale = false;
     // What the brush laid on each page it touched, the gutter aside.
     Works works;
     std::map<PageKey, Grown> grown;
@@ -3859,12 +4661,18 @@ struct LiveStroke::Implementation {
     std::shared_ptr<DevicePainter> device;
     // Whether device is a DeviceCache's, which outlives the stroke.
     bool sharedDevice = false;
-    // The dabs the device laid since its pages were last dropped, ahead of dabs after a cancel.
-    std::vector<Dab> deviceDabs;
+    // How many of walked the device laid since its pages were last dropped, ahead of laid after a cancel,
+    // and whether one of those is no longer what it laid.
+    std::size_t deviceLaid = 0;
+    bool deviceStale = false;
     // The pages the device changed that the pages have not taken yet.
     std::set<PageKey> pending;
     // The pages syncHeld() handed to a PageSync since the device's pages were last dropped.
     std::set<PageKey> synced;
+    // Set while a Clone stroke on the GPU copies from the paint.
+    std::unique_ptr<SourcePrefetch> prefetch;
+    // Set while a stroke on the GPU reads the base.
+    std::unique_ptr<SourcePrefetch> basePrefetch;
 #endif
 };
 
@@ -3901,20 +4709,36 @@ LiveStroke::paint(const Context& context,
     if (context.coverage && (context.coverage->tileSize() != s.size)) {
         return fail(error, "The texel coverage is not at the painted tiles' resolution.");
     }
+#ifdef NATRON_HAVE_GPU
+    if (!st.prefetch && Implementation::clonesPaint(context, stroke)) {
+        st.prefetch.reset(new SourcePrefetch);
+    }
+    if (!st.basePrefetch && Implementation::readsBase(context, stroke)) {
+        st.basePrefetch.reset(new SourcePrefetch);
+    }
+    // context.index may change or go once this returns.
+    struct IndexWindow {
+        SourcePrefetch* prefetch;
+        ~IndexWindow()
+        {
+            if (prefetch) {
+                prefetch->close();
+            }
+        }
+    } const window { st.prefetch.get() }, baseWindow { st.basePrefetch.get() };
+    if (st.prefetch) {
+        st.prefetch->open(context.index);
+    }
+    if (st.basePrefetch) {
+        st.basePrefetch->open(context.index);
+    }
+#endif
 
     const bool smear = stroke.type == eRotoStrokeTypeSmear;
-    std::vector<Dab> dabs;
-    std::vector<SmearDab> smears;
-    if (smear) {
-        smears = smearDabs(stroke.points, stroke.brush);
-    } else {
-        RotoStrokeDabs::walk(stroke.points, 0., stroke.brush, stroke.buildUp, stroke.opacity, [&dabs](const Dab& dab) {
-            dabs.push_back(dab);
-        });
-    }
+    st.walk(stroke);
     bool restart = st.broken;
     if (st.started && !restart) {
-        restart = !sameContext(st.context, context) || !sameSettings(st.settings, stroke) || !startsWith(dabs, st.dabs, sameDab) || !startsWith(smears, st.smears, sameSmear);
+        restart = !sameContext(st.context, context) || !sameSettings(st.settings, stroke) || st.laidStale;
     }
     if (restart) {
         if (!st.putBack(error)) {
@@ -3927,14 +4751,14 @@ LiveStroke::paint(const Context& context,
     }
     if (st.backend == eBackendNone) {
         st.chooseBackend(context, stroke);
-    } else if ((st.backend == eBackendGpu) && (stroke.type != eRotoStrokeTypeSolid)) {
+    } else if ((st.backend == eBackendGpu) && !layableOnDevice(stroke)) {
         st.releaseDevice();
         st.backend = eBackendCpu;
         st.fallback = kFallbackBrush;
     }
     // A carried stroke keeps no visibility from its earlier sub-strokes: the cache would otherwise
     // grow by every page ever touched, and a later sub-stroke seldom revisits those texels.
-    if (!st.started || (stroke.points.size() != st.subStrokes)) {
+    if (!st.started || (stroke.subStrokeCount() != st.subStrokes)) {
         st.visibility.clear();
     }
     if (!st.started) {
@@ -3944,7 +4768,7 @@ LiveStroke::paint(const Context& context,
 #ifdef NATRON_HAVE_GPU
     if (st.backend == eBackendGpu) {
         gpu::GpuStatus status;
-        const DeviceOutcomeEnum outcome = st.layOnDevice(s, context, stroke, dabs, &status, error);
+        const DeviceOutcomeEnum outcome = st.layOnDevice(s, context, stroke, &status, error);
         if (outcome != eDeviceFailed) {
             return outcome == eDeviceLaid;
         }
@@ -3966,12 +4790,12 @@ LiveStroke::paint(const Context& context,
     s.visibility = &st.visibility;
     const PageSource before(context.pages, &st.written);
     Works changed;
-    if (smear && (smears.size() > st.smears.size())) {
-        if (!laySmear(s, stroke, before, st.works, std::vector<SmearDab>(smears.begin() + (std::ptrdiff_t)st.smears.size(), smears.end()), &changed, error)) {
+    if (smear && (st.walkedSmears.size() > st.laid)) {
+        if (!laySmear(s, stroke, before, st.works, std::vector<SmearDab>(st.walkedSmears.begin() + (std::ptrdiff_t)st.laid, st.walkedSmears.end()), &changed, error)) {
             return false;
         }
-    } else if (!smear && (dabs.size() > st.dabs.size())) {
-        if (!layMasked(s, stroke, before, st.works, std::vector<Dab>(dabs.begin() + (std::ptrdiff_t)st.dabs.size(), dabs.end()), &changed, error)) {
+    } else if (!smear && (st.walked.size() > st.laid)) {
+        if (!layMasked(s, stroke, before, st.works, std::vector<Dab>(st.walked.begin() + (std::ptrdiff_t)st.laid, st.walked.end()), &changed, error)) {
             return false;
         }
     }
@@ -4060,7 +4884,7 @@ LiveStroke::paint(const Context& context,
     if (!st.writeOuts(context, s.threads, added, outs, error)) {
         return false;
     }
-    st.finish(dabs, smears, stroke, outs);
+    st.finish(stroke, outs);
 
     return true;
 } // LiveStroke::paint
@@ -4069,6 +4893,10 @@ std::vector<TexelPages::Snapshot>
 LiveStroke::takeJournal()
 {
     Implementation& st = *_imp;
+#ifdef NATRON_HAVE_GPU
+    st.prefetch.reset();
+    st.basePrefetch.reset();
+#endif
     std::vector<TexelPages::Snapshot> journal;
     std::string resolveError;
     if (!st.resolveJournals(nullptr, &resolveError)) {
@@ -4120,6 +4948,9 @@ LiveStroke::takeJournal()
     }
 #endif
     st.clear();
+    st.subWalks.clear();
+    st.walked.clear();
+    st.walkedSmears.clear();
     st.releaseDevice();
     st.settled = true;
 
@@ -4143,9 +4974,8 @@ LiveStroke::syncHeld()
         return PageSyncPtr();
     }
     std::string error;
-    if (!st.resolveJournals(nullptr, &error)) {
-        return PageSyncPtr();
-    }
+    // The earlier syncs' journals are left to them rather than landed here, which would wait on the
+    // pen-up's path for their copy off the device.
     // Those another stroke left on the device are not this one's to journal, as takeJournal() leaves them.
     std::shared_ptr<DeferredJournal> deferred;
     if (st.keepsJournal) {
@@ -4173,9 +5003,22 @@ LiveStroke::syncHeld()
     for (const PageKey& key : out.keys) {
         deviceKeys.push_back(TexelSplatDevice::pageKey(key));
     }
+    std::set<PageKey> unresolved;
+    for (const std::pair<std::shared_ptr<DeferredJournal>, std::weak_ptr<PageSync>>& entry : st.deferred) {
+        bool holds = false;
+        for (const PageKey& key : entry.first->keys) {
+            if (st.pending.count(key)) {
+                unresolved.insert(key);
+                holds = true;
+            }
+        }
+        if (holds) {
+            out.earlier.push_back(entry.first);
+        }
+    }
     for (const PageKey& key : out.keys) {
         const std::map<PageKey, Written>::const_iterator written = st.written.find(key);
-        if (written != st.written.end()) {
+        if ((written != st.written.end()) && !unresolved.count(key)) {
             out.journals[key] = written->second.journal;
         }
     }
@@ -4208,6 +5051,56 @@ LiveStroke::syncHeld()
 }
 
 void
+LiveStroke::prefetch(const Context& context,
+                     const Stroke& stroke)
+{
+#ifdef NATRON_HAVE_GPU
+    Implementation& st = *_imp;
+    const bool clones = Implementation::clonesPaint(context, stroke);
+    const bool fillsBase = Implementation::readsBase(context, stroke);
+    if (st.settled || !context.index || !context.pages || (!clones && !fillsBase)) {
+        return;
+    }
+    Setup s;
+    s.context = &context;
+    s.index = context.index;
+    s.size = context.pages->tileSize();
+    std::string error;
+    if (!s.view.init(context.camera, &error)) {
+        return;
+    }
+    st.walk(stroke);
+    if (clones && !st.prefetch) {
+        st.prefetch.reset(new SourcePrefetch);
+    }
+    if (fillsBase && !st.basePrefetch) {
+        st.basePrefetch.reset(new SourcePrefetch);
+    }
+    for (SourcePrefetch* prefetch : { st.prefetch.get(), st.basePrefetch.get() }) {
+        if (prefetch) {
+            prefetch->open(context.index);
+        }
+    }
+    st.postPrefetch(s, context, stroke, st.laid, true);
+#else
+    (void)context;
+    (void)stroke;
+#endif
+}
+
+bool
+LiveStroke::awaitPrefetchForTests(int timeoutMs)
+{
+#ifdef NATRON_HAVE_GPU
+    return (!_imp->prefetch || _imp->prefetch->awaitIdle(timeoutMs)) && (!_imp->basePrefetch || _imp->basePrefetch->awaitIdle(timeoutMs));
+#else
+    (void)timeoutMs;
+
+    return true;
+#endif
+}
+
+void
 LiveStroke::holdPenUpReadbackForTests(bool hold)
 {
 #ifdef NATRON_HAVE_GPU
@@ -4226,7 +5119,13 @@ LiveStroke::restarts() const
 std::size_t
 LiveStroke::dabCount() const
 {
-    return _imp->dabs.size() + _imp->smears.size();
+    return _imp->laid;
+}
+
+std::uint64_t
+LiveStroke::dabsWalked() const
+{
+    return _imp->dabsWalked;
 }
 
 std::uint64_t

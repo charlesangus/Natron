@@ -377,6 +377,9 @@ settledFor(const Subscriber& subscriber,
 
 struct LivePaintFeed::Implementation {
     mutable std::mutex mutex;
+    std::atomic<uint64_t> wanted { 0 };
+    std::atomic<uint64_t> unwanted { 0 };
+    std::atomic<uint64_t> hostQueued { 0 };
     int next = 1;
     uint64_t sequence = 0;
     uint64_t finals = 0;
@@ -419,6 +422,7 @@ struct LivePaintFeed::Implementation {
             }
             out.emplace_back(entry.first, channel);
         }
+        ++(out.empty() ? unwanted : wanted);
 
         return out;
     }
@@ -943,6 +947,7 @@ LivePaintFeed::publishHost(const Node* node,
             }
             delivery.sequence = ++_imp->sequence;
             entry.second->onHost.push_back(std::move(delivery));
+            ++_imp->hostQueued;
             if (subscriber.gate) {
                 notify.push_back(subscriber.gate);
             }
@@ -1027,6 +1032,17 @@ LivePaintFeed::dropNode(const Node* node)
         }
     }
     callGates(notify);
+}
+
+LivePaintFeed::Stats
+LivePaintFeed::getStats() const
+{
+    Stats stats;
+    stats.wanted = _imp->wanted.load(std::memory_order_relaxed);
+    stats.unwanted = _imp->unwanted.load(std::memory_order_relaxed);
+    stats.hostQueued = _imp->hostQueued.load(std::memory_order_relaxed);
+
+    return stats;
 }
 
 bool

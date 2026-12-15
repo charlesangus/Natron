@@ -102,6 +102,24 @@ using LiveGlTextures = std::function<std::vector<LiveGlTexture>(const std::strin
  **/
 LiveGlTextures stormLiveTextures(PXR_NS::Hgi* hgi, const std::string& renderInstanceId);
 
+// What the lookups of stormLiveTextures() found since the process began. Any thread.
+struct StormLiveTextureLookups {
+    // Lookups that found a texture to write.
+    uint64_t found = 0;
+    // Lookups that found none: no material recorded the URI for the engine, no material held a
+    // texture under its identifiers, or the held texture's format, shape or size was not the upload's.
+    uint64_t unrecorded = 0;
+    uint64_t unheld = 0;
+    uint64_t mismatched = 0;
+};
+StormLiveTextureLookups getStormLiveTextureLookups();
+
+/**
+ * @brief Every image of the live textures the materials of renderInstanceId's Storm engine on hgi
+ * hold, a UDIM set's layers each one. Called as stormLiveTextures() is.
+ **/
+std::vector<LiveGlTexture> stormHeldLiveTextures(PXR_NS::Hgi* hgi, const std::string& renderInstanceId);
+
 /**
  * @brief Writes live paint into the textures of one GL context, so a stroke shows before its
  * texture is read again, and rebuilds the mip levels below what it wrote on the GPU.
@@ -135,9 +153,37 @@ public:
     // Writes every delivery waiting, choosing the rung first if it is not yet.
     void consume(const LiveGlTextures& textures, const ProcLoader& loader);
 
+    /**
+     * @brief Does now what the first delivery would do first: builds the GL programs the writes and the
+     * mip levels use and, with GPU support, chooses the rung for the application's GPU when none is
+     * chosen.
+     **/
+    void warm(const ProcLoader& loader);
+
+    /**
+     * @brief Writes a few texels each of textures holds back over themselves, on the chosen rung's
+     * path, so that what the first write into a texture costs is paid before a stroke's delivery. No texel and no counter changes.
+     * @returns The textures written.
+     **/
+    std::size_t rewriteHeld(const std::vector<LiveGlTexture>& textures);
+
+    // Nanoseconds consume() spent, since construction: choosing the rung, importing buffers and
+    // semaphores, waiting for the device, writing the textures and building their mip levels.
+    struct ConsumeTimes {
+        uint64_t chooseNs = 0;
+        uint64_t importNs = 0;
+        uint64_t waitNs = 0;
+        uint64_t writeNs = 0;
+        uint64_t mipsNs = 0;
+    };
+    // Any thread.
+    ConsumeTimes consumeTimes() const;
+
 #ifdef NATRON_HAVE_GPU
     // Chooses the rung for device now, rather than at the first delivery.
     void prepare(gpu::GpuDevice& device, const ProcLoader& loader);
+    // As above, for a rung chosen for device, in host memory when it is null or another.
+    std::size_t rewriteHeld(const std::vector<LiveGlTexture>& textures, gpu::GpuDevice* device);
     // Makes every rung choice start at path, or follow NATRON_VIEWER_HANDOFF again when empty.
     static void setForcedRungForTests(std::optional<gpu::GlHandoffPath> path);
 #endif

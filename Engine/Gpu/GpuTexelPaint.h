@@ -24,9 +24,10 @@ class GpuKernelRegistry;
 class GpuPipelineCache;
 class GpuRecordContext;
 
-// Lays Solid paint strokes on texture pages on the device, as TexelSplat lays them on the CPU: a
-// depth map of the paint camera for visibility, a texture-space map of which target triangle covers
-// each texel and where, and a page atlas that the dabs are laid into in stroke order, with the seam
+// Lays the per-texel paint brushes on texture pages on the device, as TexelSplat lays them on the CPU: a
+// depth map of the paint camera for visibility, a ray hierarchy of the drawn triangles for the
+// brushes that sample the view or cast rays, a texture-space map of which target triangle covers each
+// texel and where, and a page atlas that the dabs are laid into in stroke order, with the seam
 // gutter grown around the laid paint.
 //
 // Pages are laid out as TexelPages lays them: kPageSize texels on a side, rows bottom-up, and per
@@ -77,6 +78,9 @@ public:
         // The paint space the View footprint measures dab radii in.
         double viewWidth = 0.;
         double viewHeight = 0.;
+        // The world units a paint-space pixel spans, per unit of view depth for a perspective
+        // camera, as PaintView::worldPerUnit() measures it.
+        double worldPerUnit = 0.;
         // The depth map's resolution.
         uint32_t mapWidth = 0;
         uint32_t mapHeight = 0;
@@ -106,9 +110,84 @@ public:
         bool valid = true;
         std::array<double, 3> centre {};
         double worldPerUnit = 0.;
+        // The smear mode: the paint-space offset from where the dab lays to where it copies from.
+        std::array<double, 2> shift {};
     };
 
+    // What a brush lays under its mask, as TexelSplat's brushTexel() makes it from the texel's paint
+    // before the stroke and its base.
+    enum class Mode : uint32_t {
+        // The brush's colour, opaque.
+        solid = 0,
+        // The base, with touched falling by the mask.
+        eraser,
+        // The paint colour-dodged and colour-burnt with itself.
+        dodge,
+        burn,
+        // The base over the paint.
+        reveal,
+        // What the view shows where the source transform takes the texel's view point, over the
+        // paint: the paint before the stroke, or the base.
+        clone,
+        cloneBase,
+        // The image over the paint: where the source transform takes the texel's view point, or
+        // where its surface point projects into a camera image.
+        throughPaint,
+        throughWorld,
+        // A Gaussian of the paint before the stroke over the surface around the texel, and the
+        // texel pushed away from that.
+        blur,
+        sharpen,
+        // What the view shows at the texel's view point moved by the dab's shift, as the stroke's
+        // earlier dabs left it. Each dab is laid in turn, after the one before it.
+        smear,
+    };
+
+    // A through sampler's image as the throughPaint and throughWorld modes read it.
+    struct Image {
+        enum class Kind : uint32_t {
+            none = 0,
+            // Placed on the paint: paintToImage takes a paint-space (x, y) to the image's (u, v)
+            // as u = m0 x + m1 y + m2, v = m3 x + m4 y + m5.
+            placed,
+            // Projected from a camera: worldToImage takes a world point, as a row vector, to the
+            // image's clip space and worldToView to its camera's view space; row-major as
+            // GfMatrix4d holds them.
+            projected,
+        };
+        Kind kind = Kind::none;
+        // Who holds the image; layDabs() uploads it again only when this changes.
+        std::shared_ptr<const void> owner;
+        // width x height float rgba, row 0 at the bottom.
+        std::span<const float> rgba;
+        int width = 0;
+        int height = 0;
+        std::array<double, 6> paintToImage {};
+        std::array<double, 16> worldToImage {};
+        std::array<double, 16> worldToView {};
+    };
+
+    // What layDabs() fails with when the stroke needs more than one of the device's images or buffers
+    // can hold, which no memory freed elsewhere would change.
+    static constexpr VkResult kTooLarge = VK_ERROR_TOO_MANY_OBJECTS;
+
+    // Reads what pages hold before the stroke, kPageFloats floats per page in the keys' order. The keys
+    // come sorted by tile, plane, then row by row, so that pages sharing a band of the tile's file are
+    // read together. False fails the call, with *error set unless the reader was stopped.
+    using ReadPages = std::function<bool(std::span<const PageKey> keys, float* data, std::string* error)>;
+
     struct Brush {
+        Mode mode = Mode::solid;
+        // Where the eraser and reveal modes read the base, as readPages reads the paint; each page's
+        // base is read once, beside its paint, and kept until dropPages().
+        ReadPages readBase;
+        // Whether a base page may be expanded from the resident tile of its tile and plane instead, and
+        // the identity that tile must have been uploaded with, as a ResidentRead answers for the paint:
+        // true only where readBase would read that tile's base. Null reads every base with readBase.
+        std::function<bool(const PageKey& key, uint64_t* identity)> baseResident;
+        // Where the clone mode reads the pages only its source reaches, as readPages reads the paint;
+        // null reads them with readPages.
+        ReadPages readSources;
         bool surfaceFootprint = false;
         bool buildUp = false;
         std::array<float, 3> color {};
@@ -116,6 +195,12 @@ public:
         double depthBias = 0.01;
         // Whether paint grows into the seam gutter, as it does where TexelSplat has a coverage.
         bool gutter = true;
+        // The clone and throughPaint modes: the paint-space point a view point copies from, this
+        // times (x, y, 1), row-major.
+        std::array<double, 9> sourceTransform { 1., 0., 0., 0., 1., 0., 0., 0., 1. };
+        Image image;
+        // The blur and sharpen modes' Gaussian width in paint-space pixels, 2.4 per sigma.
+        double effectStrength = 0.;
     };
 
     // What the surface map holds at one texel: the target mesh and triangle covering it, -1 for
@@ -126,10 +211,30 @@ public:
         std::array<float, 3> weights {};
     };
 
-    // Reads what pages hold before the stroke, kPageFloats floats per page in the keys' order. The keys
-    // come sorted by tile, plane, then row by row, so that pages sharing a band of the tile's file are
-    // read together. False fails the call, with *error set unless the reader was stopped.
-    using ReadPages = std::function<bool(std::span<const PageKey> keys, float* data, std::string* error)>;
+    // What the view map holds at one pixel: the drawn triangle nearest the camera there, as a target
+    // mesh and triangle or as an occluder, and the weights of its corners at the pixel's centre.
+    struct ViewPixel {
+        int mesh = -1;
+        int triangle = -1;
+        bool occluder = false;
+        std::array<float, 3> weights {};
+    };
+
+    // What the view shows at a point of paint space, as paintview's lookup finds it on the device.
+    // mesh is -1 for a miss: nothing there, an occluder, a triangle without st or st outside the UDIM
+    // tiles. bilinearX, bilinearY and bilinearWeights are where Sampler::bilinear() reads st in a
+    // tile of the probe's size.
+    struct ViewHit {
+        int mesh = -1;
+        int triangle = -1;
+        std::array<float, 3> weights {};
+        std::array<float, 3> position {};
+        std::array<float, 2> st {};
+        int tile = 0;
+        int bilinearX = 0;
+        int bilinearY = 0;
+        std::array<float, 2> bilinearWeights {};
+    };
 
     // Where layDabs() reads pages back once its dabs are laid, as readPages() does.
     struct ReadBack {
@@ -201,6 +306,7 @@ public:
         uint64_t submitWaitNs = 0;
         uint64_t meshUploads = 0;
         uint64_t depthMaps = 0;
+        uint64_t viewMaps = 0;
         uint64_t surfaceChunks = 0;
         uint64_t pagesRead = 0;
         uint64_t pagesUploaded = 0;
@@ -218,8 +324,15 @@ public:
         // Pages laid on or read around a stroke that were expanded from a resident tile on the device
         // rather than read on the host.
         uint64_t pagesFromResident = 0;
+        // The bases of the eraser, reveal and cloneBase modes expanded from a resident tile rather than
+        // read with Brush::readBase.
+        uint64_t basePagesFromResident = 0;
         // Deferred layDabs() batches, each submitted ahead of a later call's work.
         uint64_t deferredLays = 0;
+        // Clone and blur lays recorded in their probe's submit from the source pages already held,
+        // and those of them whose probe marked a page they lacked, laid again once it was uploaded.
+        uint64_t probedLays = 0;
+        uint64_t probedLayMisses = 0;
     };
 
     /**
@@ -246,6 +359,9 @@ public:
     // Caps every painter's atlases at `bytes` in all, in place of the device's budget; 0 lifts the cap.
     // For tests that need the budget passed on a device with room to spare.
     static void setBudgetForTests(uint64_t bytes);
+    // With twoPass, a clone or blur always lays in a submit after its probe's, as when its probe marks
+    // a source page not yet on the device; for tests that compare the two.
+    static void setTwoPassProbesForTests(bool twoPass);
 
     // The meshes painted on, and those that only hide them from the camera. Drops the surface map.
     GpuStatus setMeshes(std::span<const Mesh> targets, std::span<const Mesh> occluders);
@@ -256,8 +372,22 @@ public:
 
     // Draws the depth map if the meshes or camera changed since it was last drawn.
     GpuStatus buildDepthMap();
+
+    // Creates the pipelines of every kernel and raster the brushes and the compose run, so that the
+    // first stroke does not wait for the driver to compile them.
+    GpuStatus warmPipelines();
     // The view depth of the nearest surface per pixel, rows bottom-up; infinity where there is none.
     GpuStatus readDepthMap(std::vector<float>& depth);
+
+    // Draws the view map, and the depth map with it, if the meshes or camera changed since either was
+    // last drawn. The view map is the depth map's size and fails past the memory budget. The brushes
+    // cast their view rays through the hierarchy; the map serves these lookups only.
+    GpuStatus buildViewMap();
+    // The view map's pixels, rows bottom-up.
+    GpuStatus readViewMap(std::vector<ViewPixel>& pixels);
+    // Looks up paint-space (x, y) points through the view map; bilinear reads are placed in tiles of
+    // tileSize() texels.
+    GpuStatus probeView(std::span<const std::array<double, 2>> points, std::vector<ViewHit>& hits);
 
     // Draws the surface map of each page not yet drawn; plane is ignored.
     GpuStatus prepareSurface(std::span<const PageKey> pages);
@@ -272,13 +402,14 @@ public:
     // Lays dabs, in order, on the texels of `pages` they reach, then grows the gutter around them.
     // `pages` must hold every page the dabs reach; the pages the gutter may reach are added. Pages not
     // yet uploaded are read through readPages first. `reached`, when not empty, holds per dab the pages
-    // it reaches, and a page takes only those dabs; otherwise every dab is tried on every page. With
-    // readBack, its pages are read back in the same submit, and with journal its pages are copied in it. The pages of `around` neither laid on nor
-    // held yet are read in the same readPages call and kept for compose() as compose.below would read
-    // them, so readPages must read those as it does. With defer, and neither readBack nor journal, the
-    // batch is planned and staged but recorded only ahead of the next submit, which no stop cuts short;
-    // the pages count as laid at once. A failure of that submit drops the pages and the surface map,
-    // and the next flush() returns it.
+    // it reaches, and a page takes only those dabs; otherwise every dab is tried on every page. The
+    // smear mode lays each dab after the one before it, reading what that left. With readBack, its
+    // pages are read back in the same submit, and with journal its pages are copied in it. The pages
+    // of `around` neither laid on nor held yet are read in the same readPages call and kept for
+    // compose() as compose.below would read them, so readPages must read those as it does. With
+    // defer, and neither readBack nor journal, the batch is planned and staged but recorded only ahead
+    // of the next submit, which no stop cuts short; the pages count as laid at once. A failure of that
+    // submit drops the pages and the surface map, and the next flush() returns it.
     GpuStatus layDabs(const Brush& brush, std::span<const Dab> dabs, std::span<const PageKey> pages,
                       const ReadPages& readPages, std::span<const std::vector<PageKey>> reached = {},
                       const ReadBack* readBack = nullptr, std::span<const PageKey> around = {},
@@ -365,7 +496,8 @@ public:
 
     // How many pages the surface map holds.
     std::size_t surfacePages() const { return surfaceSlots_.size(); }
-    // The bytes the page and surface atlases, the compose buffers and the resident tiles hold on the device.
+    // The bytes the page and surface atlases, the view map, the compose buffers and the resident tiles
+    // hold on the device.
     uint64_t atlasBytes() const;
 
     // Every resident tile is a size * size tile of half RGBA, R, G, B and A per texel, rows bottom-up.
@@ -428,7 +560,8 @@ private:
         };
 
         // Pages expanded from a resident tile, recorded after the device copies: count entries of
-        // fetchEntries from first on, each written to first and second alike.
+        // fetchEntries from first on, each written to first and second alike, as a page or, with
+        // base, as a base slot.
         struct Fetch {
             const GpuBuffer* resident = nullptr;
             const GpuBuffer* first = nullptr;
@@ -436,6 +569,7 @@ private:
             uint32_t firstEntry = 0;
             uint32_t count = 0;
             uint32_t size = 0;
+            bool base = false;
         };
 
         std::vector<std::byte> bytes;
@@ -444,6 +578,8 @@ private:
         std::vector<Fetch> fetches;
         // Per page fetched: its slot, column, row and a pad.
         std::vector<int32_t> fetchEntries;
+        // The fetch entries finishFetches() has staged.
+        std::size_t fetchEntriesStaged = 0;
 
         // Zeroed room for `size` bytes, where the returned offset begins.
         VkDeviceSize reserve(std::size_t size);
@@ -468,10 +604,11 @@ private:
     void loseLay(const GpuStatus& s);
     // Whether residentRead_ lets key be expanded from a resident tile that is ready.
     bool fromResident(const PageKey& key) const;
-    // Adds fetches of keys from their resident tiles, each into its slot of first and second.
+    // Adds fetches of keys from their resident tiles, each into its slot of first and second, or with
+    // base into its slot of base_.
     void addFetches(Upload& upload, std::span<const PageKey> keys, std::span<const uint32_t> slots,
-                    const GpuBuffer* first, const GpuBuffer* second);
-    // Stages the fetch entries; called once every fetch is added, before stage().
+                    const GpuBuffer* first, const GpuBuffer* second, bool base = false);
+    // Stages the fetch entries added since it last ran; called after the fetches are added, before stage().
     GpuStatus finishFetches(Upload& upload);
     GpuStatus ensureBuffer(GpuBuffer& buffer, VkDeviceSize bytes);
     // The bytes the atlases may still grow by, negative when the device is already past its budget.
@@ -481,11 +618,30 @@ private:
     GpuStatus planSurface(std::span<const PageKey> pages, std::vector<SurfaceChunk>& chunks, std::vector<int32_t>& entries);
     GpuStatus recordSurface(GpuRecordContext& ctx, const std::vector<SurfaceChunk>& chunks);
     GpuStatus recordDepthMap(GpuRecordContext& ctx);
+    GpuStatus recordViewMap(GpuRecordContext& ctx);
+    uint64_t viewMapBytes() const;
+    // Points the view map at region, its camera floats going into upload.
+    GpuStatus useRegion(const std::array<int, 4>& region, Upload& upload);
+    // Uploads the brush's image unless it is the one on the device.
+    GpuStatus planImage(const Image& image, Upload& upload);
+    // Builds the bounding volume hierarchy of the drawn triangles the blur modes and the modes that
+    // read the view cast rays through, into upload, unless the device holds it already.
+    GpuStatus planHierarchy(Upload& upload);
+    // The pages paintDabSources marks after the probe pass, for the plane of `plane`.
+    std::vector<PageKey> markedSources(int plane) const;
     GpuStatus assignPaintSlots(std::span<const PageKey> keys);
     // Copies each key's page, kPageFloats floats at its offset in the upload, to its slot and starts its stroke.
     void addPageCopies(Upload& upload, std::span<const PageKey> keys, std::span<const VkDeviceSize> offsets);
     GpuStatus planPages(std::span<const PageKey> keys, const ReadPages& readPages, Upload& upload,
                         std::span<const PageKey> around);
+    // Reads the base of each key's page that has none on the device yet into the upload, or with
+    // brush.baseResident lists it in fetched when its resident tile is ready; slots are taken by
+    // finishBase() once the paint's are.
+    GpuStatus planBase(std::span<const PageKey> keys, const Brush& brush, Upload& upload, std::vector<PageKey>& read, VkDeviceSize& at,
+                       std::vector<PageKey>& fetched);
+    // Grows the base atlas to the paint slots, copies the bases planBase() read to theirs and expands
+    // those it fetched there.
+    GpuStatus finishBase(Upload& upload, std::span<const PageKey> read, VkDeviceSize at, std::span<const PageKey> fetched);
     // Sizes the read staging buffer for one chunk of the read.
     GpuStatus planRead(std::span<const PageKey> keys, PendingRead& read);
     // Records the chunk of the read's pages that begins at `first`.
@@ -543,7 +699,20 @@ private:
     uint32_t targetTriangleCount_ = 0;
     // The first triangle of each target mesh in the concatenated buffers, then their total.
     std::vector<uint32_t> meshFirst_;
+    // Per triangle of depthTriangles_: its target triangle + 1 where that has st, 0 otherwise; on the
+    // host, its target triangle or -1 for an occluder.
+    GpuBuffer viewOwners_;
+    std::vector<int32_t> drawnTargets_;
     bool meshesSet_ = false;
+    // The drawn triangles' points and corners as uploaded, kept for planHierarchy() until its
+    // hierarchy is on the device, and that hierarchy, kept until the meshes change: per node eight
+    // words, as paintview reads them, and the triangles by leaf.
+    std::vector<float> drawnPoints_;
+    std::vector<uint32_t> drawnCorners_;
+    GpuBuffer hierarchyNodes_;
+    GpuBuffer hierarchyOrder_;
+    uint32_t hierarchyNodeCount_ = 0;
+    bool hierarchyCurrent_ = false;
 
     Camera camera_;
     bool cameraSet_ = false;
@@ -552,6 +721,27 @@ private:
     std::unique_ptr<GpuTexture> depthColour_;
     std::unique_ptr<GpuTexture> depthAttachment_;
     GpuBuffer depthMap_;
+    bool viewCurrent_ = false;
+    std::unique_ptr<GpuTexture> viewColour_;
+    // The view map's own depth attachment when its region differs from the depth map in size.
+    std::unique_ptr<GpuTexture> viewDepth_;
+    GpuBuffer viewMap_;
+    // x, y, width and height in depth map pixels; the whole depth map unless useRegion() moved it.
+    std::array<int, 4> viewRegion_ {};
+
+    // Per UDIM tile from 1001, its index among the tiles the targets' st reaches, -1 for none.
+    GpuBuffer tileIndex_;
+    std::vector<int32_t> compactTiles_;
+    int compactTileCount_ = 0;
+    // Per page of those tiles: which pages the clone modes read, then their paint slots + 1.
+    GpuBuffer sources_;
+    GpuBuffer sourcesStaging_;
+
+    GpuBuffer image_;
+    GpuBuffer imageParams_;
+    std::shared_ptr<const void> imageOwner_;
+    // Bound where a mode reads none of a binding.
+    GpuBuffer placeholder_;
 
     GpuBuffer surfaceAtlas_;
     uint32_t surfaceCapacity_ = 0;
@@ -571,12 +761,18 @@ private:
     GpuBuffer carried_;
     uint32_t paintCapacity_ = 0;
     std::map<PageKey, uint32_t> paintSlots_;
+    // Per paint slot, the rgba of its page's base, for the pages in basePages_.
+    GpuBuffer base_;
+    uint32_t baseCapacity_ = 0;
+    std::set<PageKey> basePages_;
 
     GpuBuffer dabs_;
     GpuBuffer stops_;
     GpuBuffer dabEntries_;
     GpuBuffer dabBins_;
     GpuBuffer gutterEntries_;
+    // The smear mode: what a dab lays on its pages, held until it is copied into out_.
+    GpuBuffer smearScratch_;
 
     std::set<PageKey> dirty_;
     // Pages of the tile under the stroke, as compose.below reads them, kPageFloats floats per slot.

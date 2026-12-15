@@ -137,6 +137,9 @@ public:
 
     std::shared_ptr<const SceneOverlayLines> overlayLines() const override;
 
+    bool getStagedFrame(int* frame,
+                        std::uint64_t* stagedAtNs) const override;
+
     /**
      * @brief Paints the labels turned on that land in view, over a widget of @p width by @p height
      * logical pixels drawn with @p viewProjection, a row-major matrix taking a world-space row

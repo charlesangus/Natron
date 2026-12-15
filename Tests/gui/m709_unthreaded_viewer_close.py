@@ -1,4 +1,4 @@
-"""Without a render thread, a 3D viewer that loses its GL context or closes while another thread
+"""Without a render thread, a 3D viewer that is floated or closes while another thread
 holds the engine lifecycle section never waits for it on the main thread
 (M709 - Non-Blocking Unthreaded Viewer Close).
 
@@ -7,11 +7,11 @@ on the main thread, as on a platform without threaded GL. Graph: USDCube into Vi
 cube is drawn (natronSceneRenderThread false), the script has another thread hold the engine
 lifecycle section (natronSceneHoldEngineLifecycleMs), as a render delegate ending its session
 would, and triggers Cache > Free GPU Memory so that the view's engine build waits on it. Then:
-  - context loss: Viewer1's tab goes to a pane of its own, which is floated, so the view's GL
-    context goes. floatPane returns within BUDGET_MS, the engines it could not destroy are set
-    aside (natronSceneEnginesBuried > 0), a timer started before the float keeps firing within
-    BUDGET_MS through the release and while the section stays held, and once it is let go they
-    are destroyed (natronSceneEnginesBuried back to 0) and the floated view draws the cube again;
+  - float: Viewer1's tab goes to a pane of its own, which is floated. The view's GL context lives
+    on an offscreen surface of its own and survives the move (natronGlInitCount unchanged), so no
+    engine is set aside (natronSceneEnginesBuried stays 0). floatPane returns within BUDGET_MS, a
+    timer started before the float keeps firing within BUDGET_MS while the section stays held,
+    and once it is let go the floated view builds its engine and draws the cube again;
   - close: the section is held again, the build owed again, and Viewer1 is deleted. The delete
     returns within BUDGET_MS, a timer started before the delete keeps firing within BUDGET_MS
     through the release and while the section stays held, and once it is let go the engines set
@@ -184,42 +184,46 @@ try:
             report("NOTE no natronMainHeartbeat; run with NATRON_MAIN_HEARTBEAT=1 to report main-thread gaps")
         shot("m709-before.png")
 
-        section("context loss")
-        yield from hold_and_owe_build("context loss")
+        section("float")
+        yield from hold_and_owe_build("float")
         home = pane_name_of_view()
-        require(home is not None, "context loss: the scene view is in a pane")
+        require(home is not None, "float: the scene view is in a pane")
         split = app.getTabWidget(home).splitHorizontally()
-        require(split is not None, "context loss: split the %s pane" % home)
+        require(split is not None, "float: split the %s pane" % home)
         split_name = split.getScriptName()
         split = None
         require(app.moveTab(viewer_name, app.getTabWidget(split_name)),
-                "context loss: move %s into a pane of its own" % viewer_name)
+                "float: move %s into a pane of its own" % viewer_name)
         yield ("sleep", SETTLE_MS)
+        inits = prop("natronGlInitCount")
         poke("natronMainGapReset")
         ticks, timer = start_ticks()
         started = time.perf_counter()
         app.getTabWidget(split_name).floatPane()
         float_ms = (time.perf_counter() - started) * 1000.0
-        check(float_ms < BUDGET_MS, "context loss: floatPane returns within %d ms (%.1f ms)" % (BUDGET_MS, float_ms))
+        check(float_ms < BUDGET_MS, "float: floatPane returns within %d ms (%.1f ms)" % (BUDGET_MS, float_ms))
         ok = yield ("until", view_floating, POLL_TIMEOUT_S)
-        require(ok, "context loss: the scene view is in a floating window")
-        ok = yield ("until", lambda: buried() > 0, POLL_TIMEOUT_S)
-        check(ok, "context loss: the engines the lost context could not destroy are set aside (%d)" % buried())
+        require(ok, "float: the scene view is in a floating window")
+        check(prop("natronGlInitCount") == inits,
+              "float: the view keeps its GL context (natronGlInitCount %r -> %r)" % (inits, prop("natronGlInitCount")))
         poke("natronMainGapReset")
         mark = time.perf_counter()
-        yield from held_stretch("context loss", ticks, timer, mark)
-        check(buried() > 0, "context loss: they stay set aside while the section is held (%d)" % buried())
-        shot("m709-context-loss-held.png")
-        check(hold_lifecycle(0), "context loss: the scene view is up to let the section go")
-        ok = yield ("until", lambda: buried() == 0, POLL_TIMEOUT_S)
-        check(ok, "context loss: the engines set aside are destroyed once the section is let go (%d)" % buried())
+        yield from held_stretch("float", ticks, timer, mark)
+        check(buried() == 0, "float: no engine is set aside while the section is held (%d)" % buried())
+        check(deferred(), "float: the view's engine build still waits on the held section")
+        shot("m709-float-held.png")
+        check(hold_lifecycle(0), "float: the scene view is up to let the section go")
         ok = yield ("until", lambda: not deferred() and scene_drawn(), POLL_TIMEOUT_S)
-        check(ok, "context loss: the floated view builds its engine and draws the cube (%r)"
+        check(ok, "float: the floated view builds its engine and draws the cube (%r)"
               % (prop("natronSceneError"),))
+        check(buried() == 0, "float: no engine was set aside (%d)" % buried())
         check(app.moveTab(viewer_name, app.getTabWidget(home)),
-              "context loss: moveTab puts %s back in %s" % (viewer_name, home))
+              "float: moveTab puts %s back in %s" % (viewer_name, home))
         ok = yield ("until", lambda: view() is not None and not view_floating() and scene_drawn(), POLL_TIMEOUT_S)
-        check(ok, "context loss: the redocked view draws the cube")
+        check(ok, "float: the redocked view draws the cube")
+        check(prop("natronGlInitCount") == inits,
+              "float: the redocked view keeps its GL context (natronGlInitCount %r -> %r)"
+              % (inits, prop("natronGlInitCount")))
         yield ("sleep", SETTLE_MS)
 
         section("close")

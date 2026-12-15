@@ -483,8 +483,12 @@ struct PaintPhaseCounters {
     std::atomic<quint64> pagesReadBack { 0 };
     std::atomic<quint64> composeAroundPagesRead { 0 };
     std::atomic<quint64> pagesFromResident { 0 };
+    std::atomic<quint64> sourcePagesPrefetched { 0 };
+    std::atomic<quint64> sourcePrefetchHits { 0 };
+    std::atomic<quint64> sourcePagesRead { 0 };
     std::atomic<quint64> surfaceChunks { 0 };
     std::atomic<quint64> dabsPlanned { 0 };
+    std::atomic<quint64> dabsWalked { 0 };
     std::atomic<quint64> dabMisses { 0 };
     std::atomic<quint64> dabsWithoutPages { 0 };
     std::atomic<quint64> emptyBatches { 0 };
@@ -603,12 +607,16 @@ TexturePaintBase::getPaintPhaseStats()
     stats.gpuDabHostNs = counters.gpuDabHostNs.load();
     stats.gpuDabSubmits = counters.gpuDabSubmits.load();
     stats.gpuDabLays = counters.gpuDabLays.load();
+    stats.dabsWalked = counters.dabsWalked.load();
     stats.bandDecodes = counters.bandDecodes.load();
     stats.pagesRead = counters.pagesRead.load();
     stats.pagesUploaded = counters.pagesUploaded.load();
     stats.pagesReadBack = counters.pagesReadBack.load();
     stats.composeAroundPagesRead = counters.composeAroundPagesRead.load();
     stats.pagesFromResident = counters.pagesFromResident.load();
+    stats.sourcePagesPrefetched = counters.sourcePagesPrefetched.load();
+    stats.sourcePrefetchHits = counters.sourcePrefetchHits.load();
+    stats.sourcePagesRead = counters.sourcePagesRead.load();
     stats.surfaceChunks = counters.surfaceChunks.load();
     stats.firstPaintQueuedAtNs = counters.firstPaintQueuedAtNs.load();
     stats.firstPaintStartedAtNs = counters.firstPaintStartedAtNs.load();
@@ -829,6 +837,9 @@ struct TexturePaintPrepare {
     // Bumped by every request, cancel and stop: the work of an older one stops.
     std::atomic<quint64> generation { 0 };
     std::atomic<bool> prepared { false };
+    // Whether the last request waits for a view to show the prepared scene, and whether one did.
+    std::atomic<bool> awaitsView { false };
+    std::atomic<bool> shown { false };
     // Where the last preparation laid its resident tiles, and, once cancelled, when they go.
     std::weak_ptr<USDTexturePaintDirect> target;
     bool dropDue = false;
@@ -846,6 +857,7 @@ TexturePaintBase::TexturePaintBase(NodePtr node)
     , _cameraMenuRefreshPending(false)
     , _viewsSyncPending(false)
 {
+    _directStrokeCounts = std::make_shared<TexturePaintDirectStrokeCounts>();
     // paintThroughInputs() is not the derived node's while it is being constructed.
     for (int i = 0; i < kMaxPaintThroughInputs; ++i) {
         _cameraMenuRefresh[i].setRerun([this, i]() { return refreshPaintThroughCameraMenu(paintThroughInputs().first + i); });
@@ -864,6 +876,7 @@ TexturePaintBase::~TexturePaintBase()
     // Before the thaw: a job rewrites the textures the store holds under this node's address.
     stopPenUpSyncJobs(*_penUpSyncs);
     joinPenUpSyncJobs(*_penUpSyncs, true);
+    _directWake->frozenNode = nullptr;
     // The store compares the node's address, which a later node may take.
     if (const Node* frozen = _frozenNode.exchange(nullptr)) {
         LivePaintFeed::instance().setDrain(frozen, nullptr);
@@ -1644,12 +1657,20 @@ TexturePaintBase::getUncomposedSession(const std::vector<RotoLayerPtr>* only) co
 }
 
 std::vector<int>
-TexturePaintBase::getPaintThroughInputsInUse() const
+TexturePaintBase::getPaintThroughInputsInUse(const RotoLayer* stopAt) const
 {
+    std::set<const RotoLayer*> under;
+    for (const RotoLayerPtr& session : (stopAt ? getSessions() : std::list<RotoLayerPtr>())) {
+        if (session.get() == stopAt) {
+            break;
+        }
+        under.insert(session.get());
+    }
     std::set<int> inputs;
-
     for (const std::pair<const RotoLayer*, int>& read : getPaintThroughReads()) {
-        inputs.insert(read.second);
+        if (!stopAt || under.count(read.first)) {
+            inputs.insert(read.second);
+        }
     }
 
     return std::vector<int>(inputs.begin(), inputs.end());
@@ -1982,7 +2003,8 @@ TexturePaintBase::getTileCacheKey(double time,
                                   ViewIdx view,
                                   const std::vector<RotoLayerPtr>* only,
                                   bool* narrowed,
-                                  const RotoLayer* stopAt) const
+                                  const RotoLayer* stopAt,
+                                  bool readsUnderStopAtOnly) const
 {
     ContentHasher hasher;
     bool narrower = false;
@@ -2036,7 +2058,7 @@ TexturePaintBase::getTileCacheKey(double time,
     }
 
     // A Bg input is read only by the strokes that name it as their Source, so only those tiles change with it.
-    for (const int inputNb : getPaintThroughInputsInUse()) {
+    for (const int inputNb : getPaintThroughInputsInUse(readsUnderStopAtOnly ? stopAt : nullptr)) {
         const NodePtr bg = getNode()->getInput(inputNb);
         hasher.appendI64(inputNb);
         hasher.appendU64(bg ? bg->getHashValue() : 0);
@@ -3851,6 +3873,26 @@ TexturePaintBase::ensureTiles(double time,
     }
 } // TexturePaintBase::ensureTiles
 
+namespace {
+bool
+hasEraserStroke(const RotoLayer& layer)
+{
+    for (const RotoItemPtr& item : layer.getItems_mt_safe()) {
+        if (const RotoLayerPtr child = std::dynamic_pointer_cast<RotoLayer>(item)) {
+            if (hasEraserStroke(*child)) {
+                return true;
+            }
+        } else if (const RotoStrokeItemPtr stroke = std::dynamic_pointer_cast<RotoStrokeItem>(item)) {
+            if (stroke->getBrushType() == eRotoStrokeTypeEraser) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+} // namespace
+
 bool
 TexturePaintBase::buildTiles(double time,
                              ViewIdx view,
@@ -3994,6 +4036,7 @@ TexturePaintBase::buildTiles(double time,
                     layered.push_back(entry);
                     continue;
                 }
+                entry.erases = hasEraserStroke(*layer);
                 entry.renderBuffer = [this, layer, viewNode, plane, time, view, cancelled, parentAbort](SessionBuffer* buffer, std::string* bufferError) -> bool {
                     // A bake has no render of its own to abort the session's with, so it gets one
                     // this thread aborts when the bake is cancelled.
@@ -4376,6 +4419,54 @@ struct DirectResidents {
     ~DirectResidents() { StormTextureBudget::budget().release(StormTextureBudget::kPaintResidentScope, owner); }
 };
 
+/*
+ * The pen strokes of each item counted so far, and those of them counted on the GPU and not since as
+ * fallbacks. Held by the node rather than by a paint's laid strokes: a pass cancelled or failing
+ * after it took a stroke off, a replay, or a paint state dropped and made again lays the stroke anew,
+ * and its pen strokes must not count again.
+ */
+struct TexturePaintDirectStrokeCounts {
+    struct Item {
+        std::weak_ptr<RotoDrawableItem> weak;
+        std::size_t subStrokes = 0;
+        std::size_t gpuSubStrokes = 0;
+    };
+
+    std::mutex mutex;
+    std::map<const RotoDrawableItem*, Item> items;
+    std::size_t pruneAt = 64;
+
+    // Under mutex.
+    Item& of(const RotoDrawableItem* item,
+             const std::weak_ptr<RotoDrawableItem>& weak)
+    {
+        std::map<const RotoDrawableItem*, Item>::iterator it = items.find(item);
+        if (it != items.end()) {
+            // An expired entry was an item deleted since, whose address this one took.
+            if (it->second.weak.expired()) {
+                it->second = Item();
+                it->second.weak = weak;
+            }
+
+            return it->second;
+        }
+        if (items.size() >= pruneAt) {
+            for (it = items.begin(); it != items.end();) {
+                if (it->second.weak.expired()) {
+                    it = items.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            pruneAt = std::max<std::size_t>(64, items.size() * 2);
+        }
+        Item& entry = items[item];
+        entry.weak = weak;
+
+        return entry;
+    }
+};
+
 struct USDTexturePaintDirect {
     // A stroke laid into the pages, and the pages as they were before it, to take it off again.
     struct Laid {
@@ -4391,25 +4482,25 @@ struct USDTexturePaintDirect {
         // Whether only the settled part of the live stroke is laid, its last segment waiting for the pen.
         bool partial = false;
 
-        // The pen strokes of the item already counted, those of them counted on the GPU and not since as
-        // fallbacks, and live's GPU time. Each pen-down of a multi-stroke item is a stroke of its own, all
-        // of them laid by one live stroke.
+        // What of live's work the stats hold already.
         struct Counted {
-            std::size_t subStrokes = 0;
-            std::size_t gpuSubStrokes = 0;
             std::uint64_t deviceNs = 0;
+            std::uint64_t dabsWalked = 0;
             TexelSplat::DeviceStats device;
         };
         Counted counted;
 
-        // Counts each pen stroke of the item once, by the backend that first laid it, unless strokes is
-        // false, and adds the GPU time live spent since the last count.
+        // Counts each pen stroke of the item once in strokes, by the backend that first laid it, unless
+        // strokes is null, and adds the GPU time live spent since the last count. Each pen-down of a
+        // multi-stroke item is a stroke of its own, all of them laid by one live stroke.
         void countDevice(std::size_t subStrokes,
-                         bool strokes)
+                         TexturePaintDirectStrokeCounts* strokes)
         {
             PaintPhaseCounters& counters = paintPhaseCounters();
             counters.gpuDabNs += (quint64)(live->deviceNs() - counted.deviceNs);
             counted.deviceNs = live->deviceNs();
+            counters.dabsWalked += (quint64)(live->dabsWalked() - counted.dabsWalked);
+            counted.dabsWalked = live->dabsWalked();
             const TexelSplat::DeviceStats& device = live->deviceStats();
             counters.gpuDabDeviceNs += (quint64)(device.submitWaitNs - counted.device.submitWaitNs);
             counters.gpuDabHostNs += (quint64)(device.hostNs - counted.device.hostNs);
@@ -4421,6 +4512,9 @@ struct USDTexturePaintDirect {
             counters.pagesReadBack += (quint64)(device.pagesReadBack - counted.device.pagesReadBack);
             counters.composeAroundPagesRead += (quint64)(device.composeAroundPagesRead - counted.device.composeAroundPagesRead);
             counters.pagesFromResident += (quint64)(device.pagesFromResident - counted.device.pagesFromResident);
+            counters.sourcePagesPrefetched += (quint64)(device.sourcePagesPrefetched - counted.device.sourcePagesPrefetched);
+            counters.sourcePrefetchHits += (quint64)(device.sourcePrefetchHits - counted.device.sourcePrefetchHits);
+            counters.sourcePagesRead += (quint64)(device.sourcePagesRead - counted.device.sourcePagesRead);
             counters.surfaceChunks += (quint64)(device.surfaceChunks - counted.device.surfaceChunks);
             counters.dabsPlanned += (quint64)(device.dabs - counted.device.dabs);
             counters.dabMisses += (quint64)(device.dabMisses - counted.device.dabMisses);
@@ -4430,16 +4524,18 @@ struct USDTexturePaintDirect {
             if (!strokes || (live->backend() == TexelSplat::eBackendNone)) {
                 return;
             }
-            const quint64 fresh = (subStrokes > counted.subStrokes) ? (quint64)(subStrokes - counted.subStrokes) : 0;
-            counted.subStrokes = std::max(counted.subStrokes, subStrokes);
+            std::lock_guard<std::mutex> counting(strokes->mutex);
+            TexturePaintDirectStrokeCounts::Item& itemCounted = strokes->of(item, weak);
+            const quint64 fresh = (subStrokes > itemCounted.subStrokes) ? (quint64)(subStrokes - itemCounted.subStrokes) : 0;
+            itemCounted.subStrokes = std::max(itemCounted.subStrokes, subStrokes);
             const std::string& fallback = live->fallbackReason();
             if (live->backend() == TexelSplat::eBackendGpu) {
                 counters.gpuDabStrokes += fresh;
-                counted.gpuSubStrokes += (std::size_t)fresh;
+                itemCounted.gpuSubStrokes += (std::size_t)fresh;
             } else if (!fallback.empty()) {
                 // The CPU lays again every pen stroke the device had laid, so each of those falls back too.
-                const quint64 fallbacks = fresh + (quint64)counted.gpuSubStrokes;
-                counted.gpuSubStrokes = 0;
+                const quint64 fallbacks = fresh + (quint64)itemCounted.gpuSubStrokes;
+                itemCounted.gpuSubStrokes = 0;
                 if (fallbacks > 0) {
                     std::lock_guard<std::mutex> lock(counters.fallbacksMutex);
                     counters.gpuDabFallbacks[fallback] += fallbacks;
@@ -4496,9 +4592,12 @@ struct USDTexturePaintDirect {
     std::shared_ptr<const TexelSplat::Coverage> coverage;
     SceneRaster::ExplicitCamera camera;
     TexelSplat::FootprintEnum footprint = TexelSplat::eFootprintSurface;
-    // What Reveal and Clone from the background read: the base the tiles are composed over.
+    // What Eraser restores, and Reveal and Clone from the background read: the base the tiles are
+    // composed over, under the paint of every session laid.
     std::unique_ptr<TexelPages> base;
-    // What Eraser restores: the tiles of the sessions under this one, as is every page's start.
+    // The tiles whose base holds bit for bit what their file holds while no session is under this one.
+    std::set<int> exactBaseTiles;
+    // The tiles of the sessions under this one, as is every page's start.
     std::unique_ptr<TexelPages> below;
     std::unique_ptr<TexelPages> pages;
     // The pages' fills read these from the painting threads.
@@ -4604,11 +4703,35 @@ namespace {
 // The Direct sessions whose texels a node keeps, so that a few frames or views each keep theirs.
 const std::size_t kDirectPaintsKept = 4;
 const std::chrono::milliseconds kDirectLandInterval(100);
+// How often an in-stroke paint waiting for the pen looks at what no request wakes it for: a cancel,
+// a stop, the stroke's thaw or another bake waiting on the baker.
+const std::chrono::milliseconds kDirectAskPoll(2);
 const int kPaintIdlePollMs = 50;
 // How long a render that must show a session's strokes as they are waits for the baker to catch up
 // before painting them itself.
 const std::chrono::milliseconds kDirectCatchUpWait(2000);
 const char* const kDirectTileNotReady = "The tile under the session is not built yet.";
+
+// Whether a tile file composed over the file at path alone holds the very texels path reads as at
+// size: tile files are size * size half floats, so any other format rounds and any other size filters.
+bool
+tileKeepsBase(const std::string& path,
+              int size)
+{
+    std::string error;
+    const std::shared_ptr<const OiioReadSupport::Header> header = OiioReadSupport::readHeader(path, &error, FilePin::eDisk);
+
+    if (!header || header->subimages.empty()) {
+        return false;
+    }
+    const OIIO::ImageSpec& spec = header->subimages.front();
+    if ((spec.format != OIIO::TypeDesc::HALF) || !spec.channelformats.empty() || (spec.nchannels > 4)) {
+        return false;
+    }
+    const RectI window = OiioReadSupport::dataWindowOf(spec);
+
+    return (window.width() == size) && (window.height() == size);
+}
 
 // Writes the published pages of tile in window over rgba, as layDirectPaint() does.
 bool
@@ -4921,8 +5044,8 @@ directStrokeOf(const RotoDrawableItem& item,
     if (!strokeItem || !RotoStrokeDabs::readBrushParams(&item, time, 0, &stroke->brush)) {
         return false;
     }
-    strokeItem->evaluateStroke(0, time, &stroke->points, nullptr, settledOnly);
-    if (stroke->points.empty()) {
+    strokeItem->evaluateSharedStroke(0, time, &stroke->sharedPoints, nullptr, settledOnly);
+    if (stroke->sharedPoints.empty()) {
         return false;
     }
     stroke->type = strokeItem->getBrushType();
@@ -5319,6 +5442,14 @@ TexturePaintBase::prepareDirectPaint(USDTexturePaintDirect& direct,
         colours = TexelSplat::meshColourBase(direct.coverage, meshColours);
     }
     const int size = direct.size;
+    direct.exactBaseTiles.clear();
+    for (int tile : direct.coverage->tiles()) {
+        const std::map<int, std::string>::const_iterator it = basePaths.find(tile);
+        // The meshes' colours are full floats, which the tile files round.
+        if ((it != basePaths.end()) ? tileKeepsBase(it->second, size) : !colours) {
+            direct.exactBaseTiles.insert(tile);
+        }
+    }
     const TexelPages::BaseFill baseFill = [basePaths, colours, size](int tile, int plane, const RectI& texels, float* rgba, std::string* fillError) -> bool {
         const std::map<int, std::string>::const_iterator it = basePaths.find(tile);
         if (it != basePaths.end()) {
@@ -5390,7 +5521,9 @@ TexturePaintBase::getPreparedBelowKey(const RotoLayer* stopAt,
     const ImageLayerDesc painted = getPaintedPlane(textureTime, view);
     ContentHasher hasher;
 
-    hasher.appendU64(getTileCacheKey(textureTime, view, nullptr, nullptr, stopAt));
+    // A Direct paint's key holds the Bg inputs its own session reads, but the tiles under it do not
+    // depend on them, and a preparation took this before the session, and its Reveal, were made.
+    hasher.appendU64(getTileCacheKey(textureTime, view, nullptr, nullptr, stopAt, true));
     hasher.appendDouble(textureTime);
     hasher.appendI64(view.value());
     hasher.appendI64(getTileResolution());
@@ -5590,13 +5723,6 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
     const bool carry = !syncLost && (prefix + 1 == direct.laid.size()) && (prefix < items.size()) && direct.laid[prefix].live && (direct.laid[prefix].item == items[prefix].get()) && !direct.laid[prefix].weak.expired();
     bool replay = syncLost;
     std::vector<TexelPages::PageKey> restored;
-    // A stroke taken off and laid again in this pass, edited or replayed, keeps the count of its pen strokes.
-    std::map<const RotoDrawableItem*, USDTexturePaintDirect::Laid::Counted> recounted;
-    const auto keepCount = [&recounted](const USDTexturePaintDirect::Laid& entry) {
-        if (!entry.weak.expired()) {
-            recounted[entry.item] = entry.counted;
-        }
-    };
     while (!replay && (direct.laid.size() > prefix + (carry ? 1 : 0))) {
         if (!landOwed()) {
             error->clear();
@@ -5608,7 +5734,6 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
             break;
         }
         USDTexturePaintDirect::Laid& last = direct.laid.back();
-        keepCount(last);
         settle(last);
         std::vector<TexelPages::Snapshot> journal;
         std::string restoreError;
@@ -5627,9 +5752,6 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
             error->clear();
 
             return false;
-        }
-        for (const USDTexturePaintDirect::Laid& entry : direct.laid) {
-            keepCount(entry);
         }
         direct.pages->clear();
         direct.laid.clear();
@@ -5668,6 +5790,12 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
             *identity = it->second;
 
             return true;
+        };
+    }
+    std::function<bool(int tile, int plane, std::uint64_t* identity)> residentUnpaintedBase;
+    if (context.residentBase && !only && getLaidSessions(nullptr, nullptr, session.get()).empty()) {
+        residentUnpaintedBase = [&direct, resident = context.residentBase](int tile, int plane, std::uint64_t* identity) {
+            return direct.exactBaseTiles.count(tile) && resident(tile, plane, identity);
         };
     }
 #ifdef NATRON_HAVE_GPU
@@ -5729,11 +5857,6 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
             entry.item = items[i].get();
             entry.weak = items[i];
             entry.live.reset(new TexelSplat::LiveStroke);
-            std::map<const RotoDrawableItem*, USDTexturePaintDirect::Laid::Counted>::const_iterator kept = recounted.find(entry.item);
-            if (kept != recounted.end()) {
-                entry.counted.subStrokes = kept->second.subStrokes;
-                entry.counted.gpuSubStrokes = kept->second.gpuSubStrokes;
-            }
             direct.laid.push_back(std::move(entry));
         }
         USDTexturePaintDirect::Laid& entry = direct.laid.back();
@@ -5754,14 +5877,18 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
             if (!setDirectPaintThrough(direct, *items[i], cancelled, &stroke, &entry.throughWarning, error)) {
                 return false;
             }
-            context.base = (stroke.type == eRotoStrokeTypeEraser) ? direct.below.get() : direct.base.get();
+            context.base = direct.base.get();
+            // The resident tiles are uploaded from belowPaths, the tiles of the sessions under this
+            // one. base reads other files, whose texels are the same only where nothing is laid
+            // over them and no rounding or filtering came between.
+            context.residentBaseOfBase = residentUnpaintedBase;
             const std::size_t dabsBefore = entry.live->dabCount();
             const int restartsBefore = entry.live->restarts();
             for (std::size_t attempt = 0;; ++attempt) {
                 std::string paintError;
                 // A stroke that fails keeps its hash stale, so that the next reconcile carries on with it.
                 const bool painted = entry.live->paint(context, stroke, &paintError);
-                entry.countDevice(stroke.points.size(), direct.countsStrokes);
+                entry.countDevice(stroke.subStrokeCount(), direct.countsStrokes ? _directStrokeCounts.get() : nullptr);
                 if (painted) {
                     break;
                 }
@@ -5821,9 +5948,7 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
             std::string deviceError;
             (void)TexelSplat::restoreOnDevice(undone, keys, &deviceError);
             entry.live.reset(new TexelSplat::LiveStroke);
-            // Its pen strokes stay counted, so that drawing again does not count them twice.
-            entry.counted.deviceNs = 0;
-            entry.counted.device = TexelSplat::DeviceStats();
+            entry.counted = USDTexturePaintDirect::Laid::Counted();
             entry.throughWarning.clear();
         }
         entry.hash = hashes[i];
@@ -6012,7 +6137,7 @@ TexturePaintBase::staleDirectSession(double* time) const
 void
 TexturePaintBase::catchUpDirectPaint()
 {
-    if (!_directCatchUpEnabled.load() || _directPenDown.load() || _directPainting.load()) {
+    if (!_directCatchUpEnabled.load() || _directWake->penDown.load() || _directPainting.load()) {
         return;
     }
     double time = 1.;
@@ -6054,7 +6179,7 @@ TexturePaintBase::requestDirectPaint(const RotoLayerPtr& session,
     if (_directQueued && (_directQueuedStops != _directStops.load())) {
         _directQueued = false;
     }
-    if (!final && !_directPenDown.load()) {
+    if (!final && !_directWake->penDown.load()) {
         _directFirstPending = true;
         paintPhaseCounters().firstPaintQueuedAtNs = steadyNowNs();
     }
@@ -6067,7 +6192,7 @@ TexturePaintBase::requestDirectPaint(const RotoLayerPtr& session,
     if (_directQueued) {
         const bool same = _directRelease.expired() && (session.get() == _directQueuedSession) && (time == _directQueuedTime) && (view.value() == _directQueuedView);
         if (!final && !_directFinal && same) {
-            ++_directRepaintAsks;
+            ++_directWake->asks;
         } else if (final && !_directQueuedFinal && same && !_directRepaintClosed.load()) {
             _directFinalAskedAt = _directFinalRequests;
             _directFinalAsk = true;
@@ -6075,7 +6200,7 @@ TexturePaintBase::requestDirectPaint(const RotoLayerPtr& session,
             _directRepaintClosed = true;
         }
     }
-    _directPenDown = !final;
+    _directWake->penDown = !final;
     _directPainting = session.get();
     _directSession = session;
     _directTime = time;
@@ -6085,7 +6210,44 @@ TexturePaintBase::requestDirectPaint(const RotoLayerPtr& session,
     if (!_directQueued) {
         _directEditsAtQueue = _directEdits.load();
         enqueueDirectPaint();
+    } else {
+        wakeDirectPaint();
     }
+}
+
+void
+TexturePaintBase::waitForDirectAsk(quint64 asked,
+                                   quint64 stops)
+{
+    std::unique_lock<std::mutex> lock(_directWake->mutex);
+    const auto asking = [this, asked]() {
+        return (_directWake->asks.load() != asked) || _directFinalAsk.load() || _directRepaintClosed.load() || !_directWake->penDown.load();
+    };
+    // Looked at under the lock a wake takes, so that a request made before it is never counted as
+    // served.
+    if (asking()) {
+        return;
+    }
+    _directWake->awaitingPen = stops + 1;
+    (void)_directWake->changed.wait_for(lock, kDirectAskPoll, asking);
+}
+
+void
+TexturePaintBase::DirectPaintWake::wake()
+{
+    // Taken between the change and the notify, so that a paint that has just found nothing to do
+    // is already waiting when the notify comes.
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        awaitingPen = 0;
+    }
+    changed.notify_all();
+}
+
+void
+TexturePaintBase::wakeDirectPaint()
+{
+    _directWake->wake();
 }
 
 void
@@ -6129,7 +6291,7 @@ TexturePaintBase::enqueueDirectPaint()
     const std::weak_ptr<TexturePaintBase> weak = weakSelf();
     const RotoLayerWPtr weakSession = session;
     const std::shared_ptr<std::string> failure = std::make_shared<std::string>();
-    const std::shared_ptr<std::atomic<quint64>> served = std::make_shared<std::atomic<quint64>>(_directRepaintAsks.load());
+    const std::shared_ptr<std::atomic<quint64>> served = std::make_shared<std::atomic<quint64>>(_directWake->asks.load());
     USDTexturePaintBaker* const baker = getBaker();
     const quint64 stops = _directStops.load();
     const quint64 syncStops = _penUpSyncs->stops.load();
@@ -6172,7 +6334,7 @@ TexturePaintBase::enqueueDirectPaint()
 
         bool painting = final;
         bool firstPaint = first;
-        quint64 asked = self->_directRepaintAsks.load();
+        quint64 asked = self->_directWake->asks.load();
         for (;;) {
             const quint64 evaluateNs = counters.evaluateNs.load();
             const quint64 layHostNs = counters.gpuDabHostNs.load();
@@ -6222,22 +6384,40 @@ TexturePaintBase::enqueueDirectPaint()
                 counters.finalPaintEndedAtNs = steadyNowNs();
             }
             served->store(asked);
-            // Another bake waiting on the baker, or a stroke that lands through the completion, ends the run.
-            const bool open = !painting && !self->_directRepaintClosed.load() && self->_strokeFrozen.load() && !context.cancelled() && (self->_directStops.load() == stops);
-            if (open && self->_directFinalAsk.exchange(false)) {
-                // Painted here, the pen-up's paint skips the completion's trip to the main thread
-                // and back.
-                tookFinal->store(true);
-                penUp.emplace(self->_penUpSyncs);
-                painting = true;
-                asked = self->_directRepaintAsks.load();
-                continue;
+            bool again = false;
+            for (;;) {
+                // Read before the final ask: requestDirectPaint() asks it before it lifts the pen.
+                const bool penDown = self->_directWake->penDown.load();
+                // Another bake waiting on the baker, or a stroke that lands through the completion, ends the run.
+                const bool open = !painting && !self->_directRepaintClosed.load() && self->_strokeFrozen.load() && !context.cancelled() && (self->_directStops.load() == stops);
+                if (open && self->_directFinalAsk.exchange(false)) {
+                    // Painted here, the pen-up's paint skips the completion's trip to the main thread
+                    // and back.
+                    tookFinal->store(true);
+                    penUp.emplace(self->_penUpSyncs);
+                    painting = true;
+                    asked = self->_directWake->asks.load();
+                    again = true;
+                    break;
+                }
+                if (!open || (baker->getPendingCount() > 1)) {
+                    break;
+                }
+                const quint64 now = self->_directWake->asks.load();
+                if (now != asked) {
+                    asked = now;
+                    again = true;
+                    break;
+                }
+                if (!penDown) {
+                    break;
+                }
+                self->waitForDirectAsk(asked, stops);
             }
-            const quint64 now = self->_directRepaintAsks.load();
-            if (!open || (now == asked) || (baker->getPendingCount() > 1)) {
+            self->_directWake->awaitingPen = 0;
+            if (!again) {
                 break;
             }
-            asked = now;
         }
         if (const RotoLayerPtr closed = release.lock()) {
             self->dropDirectPaintThrough(closed);
@@ -6276,7 +6456,7 @@ TexturePaintBase::enqueueDirectPaint()
         }
         self->_directFinalAsk = false;
         // The paint took up every request made since it was queued.
-        if (ok && !self->_directRepaintClosed.load() && (self->_directRepaintAsks.load() == served->load())) {
+        if (ok && !self->_directRepaintClosed.load() && (self->_directWake->asks.load() == served->load())) {
             self->_directDirty = false;
         }
         const bool again = self->_directDirty || self->_directFinal || !self->_directRelease.expired();
@@ -6334,7 +6514,7 @@ TexturePaintBase::landDirectPaint(bool final)
         // A paint queued before the next undo step wrote strokes that are no longer the node's; the
         // paint its catch-up asks lands the freeze.
         const bool stale = _strokeFrozenByEdit && (_directEdits.load() != _directEditsAtQueue);
-        if (final && !_directPenDown.load() && !stale) {
+        if (final && !_directWake->penDown.load() && !stale) {
             commitStroke(true, true);
         }
 
@@ -6637,14 +6817,21 @@ TexturePaintBase::freezeStroke()
     // the main thread as the pen asks it, so that what it owes shows with the pen held still.
     const Node* const frozen = node.get();
     const std::weak_ptr<TexturePaintBase> weak = weakSelf();
-    LivePaintFeed::instance().setDrain(frozen, [weak, frozen]() {
+    const std::shared_ptr<DirectPaintWake> wake = _directWake;
+    LivePaintFeed::instance().setDrain(frozen, [weak, wake, frozen]() {
         QCoreApplication* qapp = QCoreApplication::instance();
         if (!qapp) {
             return;
         }
+        // A paint still waiting for the pen takes the ask at once rather than after whatever the
+        // main thread is busy with; the main thread's ask below still covers a paint that has ended.
+        if ((wake->frozenNode.load() == frozen) && wake->penDown.load()) {
+            ++wake->asks;
+            wake->wake();
+        }
         QMetaObject::invokeMethod(qapp, [weak, frozen]() {
             const std::shared_ptr<TexturePaintBase> self = weak.lock();
-            if (!self || !self->_strokeFrozen.load() || (self->_frozenNode.load() != frozen) || !self->_directPenDown.load()) {
+            if (!self || !self->_strokeFrozen.load() || (self->_frozenNode.load() != frozen) || !self->_directWake->penDown.load()) {
                 return;
             }
             if (const RotoLayerPtr session = self->_directSession.lock()) {
@@ -6662,6 +6849,7 @@ TexturePaintBase::freezeStroke()
         }
     }
     _strokeFrozen = true;
+    _directWake->frozenNode = frozen;
     notePaintBusy();
 
     return true;
@@ -6789,6 +6977,7 @@ TexturePaintBase::commitStroke(bool land,
     }
     _strokeFrozenByEdit = false;
     PhaseTimer phase(paintPhaseCounters().commitStrokeNs);
+    _directWake->frozenNode = nullptr;
     const Node* const frozen = _frozenNode.exchange(nullptr);
     U64 address = 0;
     bool varying = true;
@@ -6872,6 +7061,7 @@ TexturePaintBase::abandonStroke()
     _strokeFrozenByEdit = false;
     // Whatever was written meanwhile is in the textures of the address held.
     forgetLiveTextureAddress();
+    _directWake->frozenNode = nullptr;
     const Node* const frozen = _frozenNode.exchange(nullptr);
     LivePaintFeed::instance().endStroke(frozen);
     (void)LiveTextureStore::instance().thaw(frozen);
@@ -7809,6 +7999,7 @@ TexturePaintBase::quitBackgroundWork(bool blocking)
     if (_strokeFrozen.exchange(false)) {
         _strokeFrozenByEdit = false;
         forgetLiveTextureAddress();
+        _directWake->frozenNode = nullptr;
         const Node* const frozen = _frozenNode.exchange(nullptr);
         LivePaintFeed::instance().setDrain(frozen, nullptr);
         (void)LiveTextureStore::instance().thaw(frozen);
@@ -7828,7 +8019,7 @@ TexturePaintBase::quitBackgroundWork(bool blocking)
     }
     paints.clear();
     _directPainting = nullptr;
-    _directPenDown = false;
+    _directWake->penDown = false;
     _directCatchUpPosted = false;
     // The request they hold is dropped with its paint. A project close quits from a watcher
     // thread, but only a delete, on the main thread, can be undone.
@@ -7845,6 +8036,7 @@ TexturePaintBase::quitBackgroundWork(bool blocking)
     // and Node::deactivate() calls this on the main thread.
     _baker->requestStop(true);
     ++_directStops;
+    wakeDirectPaint();
     std::lock_guard<std::mutex> lock(_pendingSessionBakesMutex);
     _pendingSessionBakes.clear();
 }
@@ -8096,7 +8288,18 @@ TexturePaintBase::getBaker()
 bool
 TexturePaintBase::isBaking() const
 {
-    return _baker && _baker->isBaking();
+    if (!_baker) {
+        return false;
+    }
+    // The paint waiting for a held pen stays on the baker until the pen lifts, yet has nothing left to do.
+    return _baker->getPendingCount() > (isDirectPaintAwaitingPen() ? 1 : 0);
+}
+
+bool
+TexturePaintBase::isDirectPaintAwaitingPen() const
+{
+    // A stop drops the waiting paint's count before the paint has seen it.
+    return _directWake->awaitingPen.load() == (_directStops.load() + 1);
 }
 
 bool
@@ -8125,7 +8328,7 @@ TexturePaintBase::isPaintWorkIdle() const
     }
     // A bake whose completion runs now is done with.
     const bool baking = _baker && (_baker->getPendingCount() > _bakeCompletions.load());
-    if (baking || _directCatchUpPosted.load() || _directPenDown.load() || _directPainting.load()) {
+    if (baking || _directCatchUpPosted.load() || _directWake->penDown.load() || _directPainting.load()) {
         return false;
     }
 
@@ -8396,7 +8599,40 @@ TexturePaintBase::stopPaintPrepareForTesting()
 bool
 TexturePaintBase::isPaintPrepared() const
 {
+    return _prepare->prepared.load() && (!_prepare->awaitsView.load() || _prepare->shown.load());
+}
+
+bool
+TexturePaintBase::isPaintPrepareWorkDone() const
+{
     return _prepare->prepared.load();
+}
+
+bool
+TexturePaintBase::isPaintPrepareActive() const
+{
+    std::lock_guard<std::mutex> lock(_prepare->mutex);
+
+    return _prepare->active;
+}
+
+quint64
+TexturePaintBase::getPaintPrepareGeneration() const
+{
+    return _prepare->generation.load();
+}
+
+void
+TexturePaintBase::notePaintPrepareShown(quint64 generation)
+{
+    {
+        std::lock_guard<std::mutex> lock(_prepare->mutex);
+        if ((_prepare->generation.load() != generation) || !_prepare->prepared.load()) {
+            return;
+        }
+        _prepare->shown = true;
+    }
+    pollPaintPrepared();
 }
 
 std::uint64_t
@@ -8425,7 +8661,8 @@ void
 TexturePaintBase::requestPaintPrepare(const SceneRaster::ExplicitCamera& camera,
                                       double time,
                                       ViewIdx view,
-                                      bool depthOnly)
+                                      bool depthOnly,
+                                      bool shownInView)
 {
     const NodePtr node = getNode();
     if (!node || !node->isActivated() || (getPaintModel() != ePaintModelDirect)) {
@@ -8461,6 +8698,8 @@ TexturePaintBase::requestPaintPrepare(const SceneRaster::ExplicitCamera& camera,
         prepare.active = true;
         prepare.dropDue = false;
         prepare.prepared = false;
+        prepare.awaitsView = shownInView;
+        prepare.shown = false;
         ++prepare.generation;
         // A stop running starts the thread for it once it has joined the last one.
         if ((prepare.stopping == 0) && !prepare.thread.joinable()) {
@@ -8480,6 +8719,7 @@ TexturePaintBase::cancelPaintPrepare()
         prepare.pending = false;
         prepare.active = false;
         prepare.prepared = false;
+        prepare.shown = false;
         ++prepare.generation;
         prepare.dropDue = !prepare.target.expired();
         prepare.dropAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(gResidentGraceMs.load());
@@ -8517,6 +8757,7 @@ TexturePaintBase::stopPaintPrepare(bool close)
         prepare.pending = false;
         prepare.active = false;
         prepare.prepared = false;
+        prepare.shown = false;
         prepare.dropDue = false;
         ++prepare.generation;
         thread.swap(prepare.thread);
@@ -8938,7 +9179,7 @@ TexturePaintBase::pollPaintIdle()
     }
     if (!isPaintIdle()) {
         // A frozen stroke whose last paint failed, or that laid none, lands once nothing is left.
-        if (_strokeFrozen.load() && !_directPenDown.load() && isPaintWorkIdle()) {
+        if (_strokeFrozen.load() && !_directWake->penDown.load() && isPaintWorkIdle()) {
             ++liveAdoptCounters().refusedNoFinalPaint;
             commitStroke(true);
             if (isPaintIdle()) {
@@ -8973,7 +9214,7 @@ TexturePaintBase::pollPaintIdle()
         self->_trimQueued = false;
         // Painting meanwhile waits for the idle after it. This node's polls its idle again by
         // itself; another node's does not, so this one waits again from now.
-        if ((gPaintActivity.load() != activity) || !self->isPaintIdle() || self->_directPenDown.load()) {
+        if ((gPaintActivity.load() != activity) || !self->isPaintIdle() || self->_directWake->penDown.load()) {
             if (self->isPaintIdle()) {
                 self->pollPaintIdle();
             }
@@ -9371,6 +9612,74 @@ renderStrokesIfAny(const NodePtr& top,
 
     return true;
 }
+
+bool
+isEraser(const RotoDrawableItem& item)
+{
+    const RotoStrokeItem* stroke = dynamic_cast<const RotoStrokeItem*>(&item);
+
+    return stroke && (stroke->getBrushType() == eRotoStrokeTypeEraser);
+}
+
+/**
+ * Puts in *erase, one float per pixel of area row-major from its bottom-left, how far the Eraser
+ * strokes of items take each pixel back to the view: their masks, the ones their merges copy the
+ * view through, combined as 1 - (1 - m1)(1 - m2)..., as erasing twice towards the same base does.
+ * False when abortInfo was aborted, with *error empty, or when a mask cannot be rendered.
+ **/
+bool
+renderEraserCoverage(const std::vector<RotoDrawableItemPtr>& items,
+                     double time,
+                     ViewIdx view,
+                     unsigned int level,
+                     const RectI& area,
+                     const AbortableRenderInfoPtr& abortInfo,
+                     std::vector<float>* erase,
+                     std::string* error)
+{
+    const std::size_t width = (std::size_t)area.width();
+
+    erase->assign(width * (std::size_t)area.height(), 0.f);
+    for (const RotoDrawableItemPtr& item : items) {
+        if (!item || !isEraser(*item) || !item->isActivated(time)) {
+            continue;
+        }
+        if (abortInfo && abortInfo->isAborted()) {
+            error->clear();
+
+            return false;
+        }
+        const ImagePtr mask = item->renderMaskFromStroke(ImageLayerDesc::getAlphaComponents(), time, view, eImageBitDepthFloat, level, RectD());
+        // renderMaskFromStroke() reports a mask it could not allocate itself.
+        if (!mask) {
+            continue;
+        }
+        if (mask->getBitDepth() != eImageBitDepthFloat) {
+            *error = QObject::tr("An eraser stroke's coverage did not render in floating point.").toStdString();
+
+            return false;
+        }
+        const RectI covered = area.intersect(mask->getBounds());
+        const int nComps = (int)mask->getComponentsCount();
+        if (covered.isNull() || (nComps <= 0)) {
+            continue;
+        }
+        Image::ReadAccess access(mask.get());
+        for (int y = covered.y1; y < covered.y2; ++y) {
+            for (int x = covered.x1; x < covered.x2; ++x) {
+                const float* in = reinterpret_cast<const float*>(access.pixelAt(x, y));
+                if (!in) {
+                    continue;
+                }
+                const float m = std::min(1.f, std::max(0.f, in[nComps - 1]));
+                float& out = (*erase)[(std::size_t)(y - area.y1) * width + (std::size_t)(x - area.x1)];
+                out = 1.f - (1.f - out) * (1.f - m);
+            }
+        }
+    }
+
+    return true;
+}
 } // namespace
 
 bool
@@ -9414,6 +9723,7 @@ TexturePaintBase::renderSessionBufferFrom(const NodePtr& viewNode,
     buffer->height = pixels.height();
     buffer->alone = false;
     buffer->paint.clear();
+    buffer->erase.clear();
     std::fill_n(buffer->channels, 4, true);
 
     RectI rendered;
@@ -9434,6 +9744,7 @@ TexturePaintBase::renderSessionBufferFrom(const NodePtr& viewNode,
     // that of its first.
     NodePtr top;
     NodePtr bottom;
+    std::vector<RotoDrawableItemPtr> erasers;
     if (painted) {
         RotoCurveContextPtr context = getNode()->getCurveContext();
         const std::list<RotoDrawableItemPtr> items = context ? context->getCurvesByRenderOrder(false) : std::list<RotoDrawableItemPtr>();
@@ -9442,6 +9753,9 @@ TexturePaintBase::renderSessionBufferFrom(const NodePtr& viewNode,
                 top = item->getMergeNode();
                 if (!bottom) {
                     bottom = top;
+                }
+                if (isEraser(*item)) {
+                    erasers.push_back(item);
                 }
             }
         }
@@ -9479,9 +9793,14 @@ TexturePaintBase::renderSessionBufferFrom(const NodePtr& viewNode,
             selected[c] = exists && (std::find(channels.begin(), channels.end(), names[(std::size_t)c]) != channels.end());
         }
     }
+    std::vector<float> erase;
+    if (!erasers.empty() && !renderEraserCoverage(erasers, time, view, level, pixels, abortInfo, &erase, error)) {
+        return false;
+    }
     std::copy_n(selected, 4, buffer->channels);
     buffer->alone = alone;
     buffer->paint.clear();
+    buffer->erase.swap(erase);
     if (alone) {
         if (strokesEmpty) {
             buffer->paint.assign(count * 4, 0.f);
@@ -9708,6 +10027,12 @@ TexturePaintBase::updateSessionBufferFrom(const NodePtr& viewNode,
     const NodePtr top = items.empty() ? NodePtr() : items.back()->getMergeNode();
     const NodePtr bottom = items.empty() ? NodePtr() : items.front()->getMergeNode();
     const bool alone = bottom && !bottom->getInput(0);
+    std::vector<RotoDrawableItemPtr> erasers;
+    for (const RotoDrawableItemPtr& item : items) {
+        if (isEraser(*item)) {
+            erasers.push_back(item);
+        }
+    }
 
     const auto keyOf = [&](U64 viewContent,
                            U64 bakes) {
@@ -9732,6 +10057,8 @@ TexturePaintBase::updateSessionBufferFrom(const NodePtr& viewNode,
         keyHash.appendBool(painted);
         keyHash.appendBool(bool(top));
         keyHash.appendBool(alone);
+        // A buffer rendered without an Eraser stroke holds no coverage to update.
+        keyHash.appendBool(!erasers.empty());
 
         return keyHash.finalize();
     };
@@ -9874,11 +10201,20 @@ TexturePaintBase::updateSessionBufferFrom(const NodePtr& viewNode,
 
         return false;
     }
+    std::vector<float> erase;
+    if (!erasers.empty() && !renderEraserCoverage(erasers, time, view, level, rect, abortInfo, &erase, error)) {
+        return false;
+    }
 
     // As renderSessionBufferFrom() and layStrokesOverBase() lay the whole buffer, over rect.
     SessionBuffer& buffer = cache->buffer;
     const std::size_t width = (std::size_t)buffer.width;
     const std::size_t rectWidth = (std::size_t)rect.width();
+    if (!erase.empty() && (buffer.erase.size() != (std::size_t)buffer.width * (std::size_t)buffer.height)) {
+        *error = tr("The session's eraser coverage was not kept with its buffer.").toStdString();
+
+        return false;
+    }
     for (int y = rect.y1; y < rect.y2; ++y) {
         for (int x = rect.x1; x < rect.x2; ++x) {
             const std::size_t i = (std::size_t)(y - pixels.y1) * width + (std::size_t)(x - pixels.x1);
@@ -9886,6 +10222,9 @@ TexturePaintBase::updateSessionBufferFrom(const NodePtr& viewNode,
             const float* under = base.data() + r * 4;
             float* out = buffer.rgba.data() + i * 4;
             buffer.touched[i] = 0;
+            if (!erase.empty()) {
+                buffer.erase[i] = erase[r];
+            }
             if (strokesEmpty) {
                 if (alone) {
                     std::fill_n(buffer.paint.data() + i * 4, 4, 0.f);

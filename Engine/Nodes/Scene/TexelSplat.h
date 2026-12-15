@@ -186,9 +186,10 @@ struct Context {
      **/
     bool reuseVisibility = true;
     /**
-     * Whether a Solid stroke may be laid on the application's GPU, when it has one that can. The
-     * GPU tests visibility against a depth map, so texels beside an occlusion edge may differ from
-     * the CPU's; reuseVisibility and the visibility counters are the CPU's alone.
+     * Whether every stroke the GPU can lay, as TexelSplat.cpp's layableOnDevice() judges its brush
+     * and through sampler, may be laid on the application's GPU, when it has one that can. The GPU
+     * tests visibility against a depth map, so texels beside an occlusion edge may differ from the
+     * CPU's; reuseVisibility and the visibility counters are the CPU's alone.
      **/
     bool gpu = true;
     /**
@@ -224,6 +225,17 @@ struct Context {
      * having them read and uploaded. Only consulted for pages nothing has written to.
      **/
     std::function<bool(int tile, int plane, std::uint64_t* identity)> residentBase;
+    /**
+     * As residentBase, for base: true only where base reads the very texels the resident uploads
+     * hold, so that the GPU expands the base pages Eraser, Reveal and Clone read from them.
+     **/
+    std::function<bool(int tile, int plane, std::uint64_t* identity)> residentBaseOfBase;
+    /**
+     * Whether a Clone stroke laid on the GPU reads the painted pages its source is about to reach on
+     * a worker of its own, ahead of the paint()s that copy from them. The paint is the same either
+     * way, so changing it never lays a stroke again.
+     **/
+    bool prefetchSources = true;
 };
 
 // What a stroke's paint()s cost on the GPU.
@@ -250,6 +262,15 @@ struct DeviceStats {
     std::uint64_t composeAroundPagesRead = 0;
     // The pages laid on or read around the stroke that were expanded from resident base tiles.
     std::uint64_t pagesFromResident = 0;
+    // Clone's source pages: those read ahead on the prefetch worker, those of them a paint() took
+    // instead of reading them, and those a paint() still read on the host itself.
+    std::uint64_t sourcePagesPrefetched = 0;
+    std::uint64_t sourcePrefetchHits = 0;
+    std::uint64_t sourcePagesRead = 0;
+    // Clone and blur batches laid in their probe's submit from the source pages already on the device,
+    // and those of them laid again in a second submit as their probe marked a page the device lacked.
+    std::uint64_t probedLays = 0;
+    std::uint64_t probedLayMisses = 0;
     std::uint64_t surfaceChunks = 0;
     std::uint64_t meshUploads = 0;
     std::uint64_t depthMaps = 0;
@@ -259,6 +280,36 @@ struct DeviceStats {
     std::uint64_t dabMisses = 0;
     std::uint64_t dabsWithoutPages = 0;
     std::uint64_t emptyBatches = 0;
+};
+
+/**
+ * @brief A ThroughSampler's image as the GPU samples it. A placed image maps a paint-space (x, y) to
+ * its (u, v) as u = m0 x + m1 y + m2, v = m3 x + m4 y + m5 by paintToImage. A projected one maps a
+ * world point, a row vector, to its clip space by worldToImage and to its camera's view space by
+ * worldToView, and finds a paint-space point's world point by casting it through view, of
+ * viewWidth by viewHeight paint units, into index.
+ **/
+struct ThroughImage {
+    enum KindEnum {
+        eKindNone,
+        eKindPlaced,
+        eKindProjected
+    };
+
+    KindEnum kind = eKindNone;
+    // Holds rgba; the device uploads the image again only when this changes.
+    std::shared_ptr<const void> owner;
+    // width x height float RGBA, row 0 at the bottom.
+    const float* rgba = nullptr;
+    int width = 0;
+    int height = 0;
+    double paintToImage[6] = {};
+    double worldToImage[16] = {};
+    double worldToView[16] = {};
+    const PaintMeshIndex* index = nullptr;
+    PXR_NS::GfFrustum view;
+    double viewWidth = 0.;
+    double viewHeight = 0.;
 };
 
 /**
@@ -273,12 +324,18 @@ public:
     virtual bool sampleWorld(const double pos[3], float rgba[4]) const = 0;
 
     virtual bool samplePaint(double x, double y, float rgba[4]) const = 0;
+
+    // False where the GPU cannot sample this the way samplePaint() and sampleWorld() do.
+    virtual bool deviceImage(ThroughImage* /*image*/) const { return false; }
 };
 
 struct Stroke {
     RotoStrokeType type = eRotoStrokeTypeSolid;
     // In paint space (USDTexturePaintView::paintSpaceBounds() of the camera's aspect) at mipmap level 0.
     RotoStrokeDabs::Strokes points;
+    // The sub-strokes ahead of points, in the same space. Nothing changes a list once it is here, so
+    // that LiveStroke knows one it laid by its pointer.
+    std::vector<std::shared_ptr<const RotoStrokeDabs::StrokePoints>> sharedPoints;
     RotoStrokeDabs::BrushParams brush;
     bool buildUp = false;
     double opacity = 1.;
@@ -301,6 +358,8 @@ struct Stroke {
      **/
     std::shared_ptr<const ThroughSampler> through;
     bool throughScreen = true;
+
+    std::size_t subStrokeCount() const { return sharedPoints.size() + points.size(); }
 };
 
 /**
@@ -323,6 +382,7 @@ extern const char* const kFallbackUnsupportedDevice;
 extern const char* const kFallbackBrush;
 extern const char* const kFallbackDeviceError;
 extern const char* const kFallbackOutOfMemory;
+extern const char* const kFallbackTooLarge;
 
 /**
  * @brief A copy to the pages of what a stroke held on the device laid, made by LiveStroke::syncHeld()
@@ -429,6 +489,16 @@ public:
      **/
     PageSyncPtr syncHeld();
 
+    /**
+     * Starts reading ahead, as paint() does from its first call on, the painted pages a Clone stroke's
+     * source reaches along its points so far, without waiting for them. context.index must stay as it
+     * is until the next paint() of the stroke, or its end.
+     **/
+    void prefetch(const Context& context, const Stroke& stroke);
+
+    // Waits up to timeoutMs for the read-ahead to finish what it was asked; true once it has.
+    bool awaitPrefetchForTests(int timeoutMs);
+
     // While set, a paint() that is not held on the device is laid as if it were, so its pages are left
     // on the device for takeJournal().
     static void holdPenUpReadbackForTests(bool hold);
@@ -437,6 +507,9 @@ public:
     int restarts() const;
 
     std::size_t dabCount() const;
+
+    // The dabs worked out from the stroke's points over its life, whether or not they were laid.
+    std::uint64_t dabsWalked() const;
 
     /**
      * Over the stroke's life, the texel hits whose visibility from the camera was tested, and those

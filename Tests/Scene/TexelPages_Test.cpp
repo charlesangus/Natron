@@ -203,6 +203,32 @@ TEST(TexelPages, PagesExistOnlyOnceReadOrWritten)
     }
 }
 
+TEST(TexelPages, AHeldPageIsReadWithoutTheBase)
+{
+    std::atomic<int> calls(0);
+    TexelPages pages(256, countingBase(&calls));
+    const PageKey read = keyAt(1001, 0, 1);
+    const PageKey written = keyAt(1001, 2, 3);
+    EXPECT_FALSE(pages.holds(read));
+    EXPECT_FALSE(pages.holds(written));
+
+    PageData page;
+    std::string error;
+    ASSERT_TRUE(pages.read(read, &page, &error)) << error;
+    ASSERT_TRUE(pages.write(written, filledPage(0.5f), &error)) << error;
+    EXPECT_TRUE(pages.holds(read));
+    EXPECT_TRUE(pages.holds(written));
+    EXPECT_FALSE(pages.holds(keyAt(1001, 1, 1)));
+    EXPECT_FALSE(pages.holds(keyAt(1002, 0, 1)));
+
+    ASSERT_TRUE(pages.read(read, &page, &error)) << error;
+    EXPECT_EQ(1, calls.load());
+
+    pages.clear();
+    EXPECT_FALSE(pages.holds(read));
+    EXPECT_FALSE(pages.holds(written));
+}
+
 TEST(TexelPages, AnEdgePageCoversOnlyTheTile)
 {
     TexelPages pages(100, TexelPages::BaseFill());

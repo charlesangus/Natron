@@ -1832,6 +1832,9 @@ ViewerTab::createSceneViewport()
     _imp->sceneToolBar->setViewport(_imp->sceneViewport);
     _imp->sceneDisplayBar->setViewport(_imp->sceneViewport);
     _imp->groupList = new GeoGroupList(_imp->sceneViewport);
+    // Native, so that it shows above the scene view's present window rather than under it; its
+    // parent is native already, so no widget outside the view turns native with it.
+    _imp->groupList->setAttribute(Qt::WA_NativeWindow);
     _imp->groupList->setHighlightColours(_imp->bars.groupColours);
     _imp->groupList->setHighlightCallback([this]() {
         _imp->bars.groupColours = _imp->groupList->highlightColours();
@@ -2481,7 +2484,11 @@ ViewerTab::refreshRefineSamplesLabel()
         return;
     }
     if (_imp->sceneViewport->getRenderer().getActiveRendererId() == kRenderDelegateStormId) {
-        _imp->refineSamplesLabel->clear();
+        // Unlike setText(), clear() repaints and relayouts the bar even on an empty label, and
+        // this runs on every frame the view shows.
+        if (!_imp->refineSamplesLabel->text().isEmpty()) {
+            _imp->refineSamplesLabel->clear();
+        }
 
         return;
     }

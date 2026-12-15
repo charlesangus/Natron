@@ -34,6 +34,12 @@
 #include <string>
 #include <vector>
 
+#include <pxr/pxr.h>
+
+PXR_NAMESPACE_OPEN_SCOPE
+class VtValue;
+PXR_NAMESPACE_CLOSE_SCOPE
+
 NATRON_NAMESPACE_ENTER
 
 class GpuTextureBudget;
@@ -132,15 +138,17 @@ struct LiveTextureIdentifier {
     bool flipVertically = false;
     bool premultiplyAlpha = false;
     std::string sourceColorSpace;
+    // Storm keys the texture object on the texture node's fallback value from v26.03 on. Held
+    // behind a pointer so this header needs none of OpenUSD's value headers; null is an empty value.
+    std::shared_ptr<const PXR_NS::VtValue> fallback;
 
-    bool operator==(const LiveTextureIdentifier& other) const
-    {
-        return (filePath == other.filePath) && (udim == other.udim) && (flipVertically == other.flipVertically) && (premultiplyAlpha == other.premultiplyAlpha) && (sourceColorSpace == other.sourceColorSpace);
-    }
+    void setFallback(const PXR_NS::VtValue& value);
+    PXR_NS::VtValue fallbackValue() const;
+    bool operator==(const LiveTextureIdentifier& other) const;
 };
 
 // The identifiers the materials Storm was last handed read filePath under, in the engine of
-// renderInstanceId, or in any engine for an empty one.
+// renderInstanceId, or in any engine for an empty one. An empty filePath is every live texture's.
 std::vector<LiveTextureIdentifier> getLiveTextureIdentifiers(const std::string& renderInstanceId,
                                                              const std::string& filePath);
 } // namespace StormTextureBudget

@@ -93,6 +93,16 @@ Projector::toInput(const double worldPoint[3],
     return true;
 }
 
+bool
+Projector::matrices(PXR_NS::GfMatrix4d* worldToProjector,
+                    PXR_NS::GfMatrix4d* worldToView) const
+{
+    *worldToProjector = _worldToProjector;
+    *worldToView = _worldToView;
+
+    return _resolved;
+}
+
 void
 sampleBilinear(const float* rgba,
                int w,
@@ -184,6 +194,53 @@ CameraSampler::sampleWorld(const double pos[3],
 }
 
 bool
+ScreenSampler::deviceImage(TexelSplat::ThroughImage* image) const
+{
+    *image = TexelSplat::ThroughImage();
+    if (!_valid) {
+        return true;
+    }
+    image->kind = TexelSplat::ThroughImage::eKindPlaced;
+    image->owner = _plate;
+    image->rgba = _plate->rgba.data();
+    image->width = _plate->width;
+    image->height = _plate->height;
+    for (int i = 0; i < 6; ++i) {
+        image->paintToImage[i] = _paintToPlate[i];
+    }
+
+    return true;
+}
+
+bool
+CameraSampler::deviceImage(TexelSplat::ThroughImage* image) const
+{
+    *image = TexelSplat::ThroughImage();
+    PXR_NS::GfMatrix4d worldToProjector;
+    PXR_NS::GfMatrix4d worldToView;
+    if (!_plate || (_plate->width <= 0) || (_plate->height <= 0) || !_projector.matrices(&worldToProjector, &worldToView)) {
+        return true;
+    }
+    image->kind = TexelSplat::ThroughImage::eKindProjected;
+    image->owner = _plate;
+    image->rgba = _plate->rgba.data();
+    image->width = _plate->width;
+    image->height = _plate->height;
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            image->worldToImage[4 * r + c] = worldToProjector[r][c];
+            image->worldToView[4 * r + c] = worldToView[r][c];
+        }
+    }
+    image->index = _index;
+    image->view = _view;
+    image->viewWidth = _viewWidth;
+    image->viewHeight = _viewHeight;
+
+    return true;
+}
+
+bool
 CameraSampler::samplePaint(double x,
                            double y,
                            float rgba[4]) const
@@ -213,6 +270,14 @@ EmptySampler::samplePaint(double /*x*/,
                           float /*rgba*/[4]) const
 {
     return false;
+}
+
+bool
+EmptySampler::deviceImage(TexelSplat::ThroughImage* image) const
+{
+    *image = TexelSplat::ThroughImage();
+
+    return true;
 }
 } // namespace PaintThrough
 

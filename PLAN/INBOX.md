@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-15T21:45:00Z — info
+- refs: F25
+- Test failure (F25 - Overlay Flow, UAT round 1 gate run 49625592939, GUI group 4): `Tests/gui/m435_overlays_through_warps.py` section `roto-splinewarp-panels` failed "the rubber band start (751, -40) is in the viewer". It is a test-geometry bug in the newly added section: the band starts ~80 px above a corner sitting 42 px below the viewer's top edge. Every other section passed. A test-only fix is in progress on the Feature branch; no product code is implicated.
+
 ### 2026-12-15 — change-request — Backends/NatronUtilityCancelLatency passed only on retry
 - **refs:** M835
 - **from:** natron-executor-7

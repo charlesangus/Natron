@@ -16,7 +16,10 @@
 
 #include <gtest/gtest.h>
 
+#include <QDir>
+#include <QFileInfo>
 #include <QString>
+#include <QTemporaryDir>
 
 #include <ofxNatron.h>
 
@@ -34,6 +37,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/ImageLayerDesc.h"
+#include "Engine/KnobFile.h"
 #include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -41,6 +45,7 @@
 #include "Engine/Nodes/Fluid/Fluid2D.h"
 #include "Engine/Nodes/Generator/Radial.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
+#include "Engine/Nodes/Loop/LoopFrameBake.h"
 #include "Engine/Nodes/Loop/LoopFrameCache.h"
 #include "Engine/RectD.h"
 #include "Engine/RectI.h"
@@ -68,7 +73,7 @@ const KnobExpectation kLabels[] = {
     { kFluid2DParamVelocityScale, "Velocity Scale" },
     { kFluid2DParamAdvection, "Advection" },
     { kFluid2DParamTolerance, "Tolerance" },
-    { kFluid2DParamMaxVCycles, "Max V-Cycles" },
+    { kFluid2DParamMaxVCycles, "Max V Cycles" },
     { kFluid2DParamBuoyancy, "Buoyancy" },
     { kFluid2DParamDensityWeight, "Density Weight" },
     { kFluid2DParamDissipation, "Dissipation" },
@@ -81,6 +86,11 @@ const KnobExpectation kLabels[] = {
     { kFluid2DParamSubsteps, "Substeps" },
     { kFluid2DParamReset, "Reset" },
     { kFluid2DParamInfo, "Info" },
+    { kFluid2DParamCacheFile, "Cache File" },
+    { kFluid2DParamBakeEnd, "Bake End" },
+    { kFluid2DParamBake, "Bake" },
+    { kFluid2DParamLoadFromCache, "Load From Cache" },
+    { kFluid2DParamClearCache, "Clear Cache" },
 };
 
 ImageLayerDesc
@@ -719,6 +729,167 @@ TEST_F(Fluid2DTest, VectorBlurReadsTheVelocityLayerAsMotion)
         moved = std::max(moved, (double)std::fabs(before.pixels[i] - after.pixels[i]));
     }
     EXPECT_GT(moved, 1e-4);
+}
+
+namespace {
+bool
+setCacheFile(const NodePtr& node,
+             const QString& pattern)
+{
+    KnobOutputFilePtr cacheFile = node ? std::dynamic_pointer_cast<KnobOutputFile>(node->getKnobByName(kFluid2DParamCacheFile)) : KnobOutputFilePtr();
+
+    if (!cacheFile) {
+        return false;
+    }
+    cacheFile->setValue(pattern.toStdString());
+
+    return true;
+}
+
+// The simulated frame stored for the node's current settings, unpacked.
+bool
+storedGrid(Fluid2D* fluid,
+           int frame,
+           Fluid2DGrid* grid)
+{
+    ImagePtr image = fluid->frameCache()->lookup(seriesOf(fluid->simulationHash()), frame);
+
+    return image && fluid2DUnpack(*image, grid);
+}
+
+void
+expectNear(const std::vector<float>& a,
+           const std::vector<float>& b,
+           const char* what)
+{
+    ASSERT_EQ(a.size(), b.size()) << what;
+    float worst = 0.f;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        worst = std::max(worst, std::fabs(a[i] - b[i]));
+    }
+    EXPECT_LE(worst, 1e-6f) << what;
+}
+} // namespace
+
+// A tight solve keeps the solver's warm start, which a loaded frame does not have, below the
+// tolerance of the comparison.
+#define BAKE_TEST_PREPARE(node)                                         \
+    ASSERT_TRUE(setKnobValues(node, kFluid2DParamTolerance, { 1e-9 })); \
+    ASSERT_TRUE(setKnobValues(node, kFluid2DParamMaxVCycles, { 100. }))
+
+TEST_F(Fluid2DTest, LoadingBakedFramesContinuesLikeAnUnbakedRun)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr node = addBuoyantFluid();
+    ASSERT_TRUE(node != NULL);
+    Fluid2D* fluid = fluidOf(node);
+    ASSERT_TRUE(fluid != NULL);
+    BAKE_TEST_PREPARE(node);
+
+    RenderedPlane unbaked;
+    ASSERT_TRUE(renderDensity(node, 14, true, &unbaked));
+    Fluid2DGrid reference;
+    ASSERT_TRUE(storedGrid(fluid, 14, &reference));
+
+    ASSERT_TRUE(setCacheFile(node, dir.path() + QString::fromUtf8("/smoke.####.exr")));
+    ASSERT_TRUE(setKnobValues(node, kFluid2DParamBakeEnd, { 10. }));
+    const U64 hash = fluid->simulationHash();
+    std::string error;
+    ASSERT_TRUE(fluid->bakeFrames(&error)) << error;
+    for (int frame = 1; frame <= 10; ++frame) {
+        const std::string path = fluid->bakedFramePath(frame);
+        ASSERT_TRUE(QFileInfo(QString::fromUtf8(path.c_str())).isFile()) << path;
+        LoopFrameBake::FrameInfo info;
+        ASSERT_TRUE(LoopFrameBake::readFrameInfo(path, &info, &error)) << error;
+        EXPECT_TRUE(info.hasHash) << "frame " << frame;
+        EXPECT_EQ(hash, info.hash) << "frame " << frame;
+    }
+    EXPECT_FALSE(QFileInfo(QString::fromUtf8(fluid->bakedFramePath(11).c_str())).exists());
+    EXPECT_EQ(hash, fluid->simulationHash());
+
+    fluid->frameCache()->clear();
+    ASSERT_TRUE(setKnobValues(node, kFluid2DParamLoadFromCache, { 1. }));
+    EXPECT_EQ(hash, fluid->simulationHash());
+    const int stepsBefore = fluid->stepCount();
+    RenderedPlane loaded;
+    ASSERT_TRUE(renderDensity(node, 14, true, &loaded));
+    EXPECT_EQ(4, fluid->stepCount() - stepsBefore);
+
+    Fluid2DGrid continued;
+    ASSERT_TRUE(storedGrid(fluid, 14, &continued));
+    expectNear(reference.density, continued.density, "density");
+    expectNear(reference.temperature, continued.temperature, "temperature");
+    expectNear(reference.u, continued.u, "u");
+    expectNear(reference.v, continued.v, "v");
+    ASSERT_EQ(unbaked.pixels.size(), loaded.pixels.size());
+    expectNear(unbaked.pixels, loaded.pixels, "density plane");
+}
+
+TEST_F(Fluid2DTest, ASettingEditedAfterBakingMakesTheFramesStaleAndNotLoaded)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr node = addBuoyantFluid();
+    ASSERT_TRUE(node != NULL);
+    Fluid2D* fluid = fluidOf(node);
+    ASSERT_TRUE(fluid != NULL);
+
+    ASSERT_TRUE(setCacheFile(node, dir.path() + QString::fromUtf8("/smoke.####.exr")));
+    ASSERT_TRUE(setKnobValues(node, kFluid2DParamBakeEnd, { 6. }));
+    std::string error;
+    ASSERT_TRUE(fluid->bakeFrames(&error)) << error;
+    ASSERT_TRUE(setKnobValues(node, kFluid2DParamLoadFromCache, { 1. }));
+
+    ASSERT_TRUE(setKnobValues(node, kFluid2DParamBuoyancy, { 2. }));
+    fluid->frameCache()->clear();
+    const int stepsBefore = fluid->stepCount();
+    RenderedPlane plane;
+    ASSERT_TRUE(renderDensity(node, 6, true, &plane));
+    EXPECT_EQ(6, fluid->stepCount() - stepsBefore) << "the stale frames were used";
+
+    QString message;
+    int type = 0;
+    node->getPersistentMessage(&message, &type, false);
+    EXPECT_NE(std::string::npos, message.toStdString().find("baked under other settings")) << message.toStdString();
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+}
+
+TEST_F(Fluid2DTest, TheBakeKnobsAreNotPartOfTheSimulation)
+{
+    NodePtr node = addBuoyantFluid();
+    ASSERT_TRUE(node != NULL);
+    Fluid2D* fluid = fluidOf(node);
+    ASSERT_TRUE(fluid != NULL);
+    const U64 before = fluid->simulationHash();
+
+    ASSERT_TRUE(setCacheFile(node, QString::fromUtf8("/tmp/smoke.####.exr")));
+    ASSERT_TRUE(setKnobValues(node, kFluid2DParamBakeEnd, { 37. }));
+    ASSERT_TRUE(setKnobValues(node, kFluid2DParamLoadFromCache, { 1. }));
+    EXPECT_EQ(before, fluid->simulationHash());
+}
+
+TEST_F(Fluid2DTest, ClearCacheEmptiesTheStoreAndLeavesTheFiles)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr node = addBuoyantFluid();
+    ASSERT_TRUE(node != NULL);
+    Fluid2D* fluid = fluidOf(node);
+    ASSERT_TRUE(fluid != NULL);
+
+    ASSERT_TRUE(setCacheFile(node, dir.path() + QString::fromUtf8("/smoke.####.exr")));
+    ASSERT_TRUE(setKnobValues(node, kFluid2DParamBakeEnd, { 4. }));
+    std::string error;
+    ASSERT_TRUE(fluid->bakeFrames(&error)) << error;
+    EXPECT_LT(0u, fluid->frameCache()->bytes());
+
+    KnobButtonPtr clearCache = std::dynamic_pointer_cast<KnobButton>(node->getKnobByName(kFluid2DParamClearCache));
+    ASSERT_TRUE(clearCache != NULL);
+    clearCache->trigger();
+    EXPECT_EQ(0u, fluid->frameCache()->bytes());
+    EXPECT_TRUE(fluid->frameCache()->frames(seriesOf(fluid->simulationHash())).empty());
+    EXPECT_TRUE(QFileInfo(QString::fromUtf8(fluid->bakedFramePath(4).c_str())).isFile());
 }
 
 TEST(Fluid2DMemory, GrowsWithTheDomainAndHasNoCap)

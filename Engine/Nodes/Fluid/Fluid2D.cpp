@@ -32,15 +32,23 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QDir>
+#include <QtCore/QFileInfo>
+#include <QtCore/QMetaObject>
 #include <QtCore/QString>
 #include <QtCore/QThread>
 
+#include <SequenceParsing.h>
+
 #include <ofxNatron.h>
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
@@ -49,14 +57,18 @@
 #include "Engine/GpuWeight.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
+#include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Loop/LoopBegin.h"
+#include "Engine/Nodes/Loop/LoopFrameBake.h"
 #include "Engine/Nodes/Loop/LoopFrameCache.h"
 #include "Engine/ParallelRenderArgs.h"
+#include "Engine/Project.h"
 #include "Engine/RectD.h"
+#include "Engine/TLSHolder.h"
 
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuRuntime.h"
@@ -198,11 +210,23 @@ Fluid2D::Fluid2D(NodePtr node)
     , _resetGeneration(0)
     , _progressShown(false)
     , _warnedHash(0)
+    , _baking(false)
+    , _bakeCancelled(false)
+    , _bakeGeneration(0)
 {
 }
 
 Fluid2D::~Fluid2D()
 {
+    cancelBake();
+    {
+        std::lock_guard<std::mutex> l(_bakeThreadMutex);
+        // The bake let go of the last reference to this node: it ends right after.
+        if (_bakeThread.joinable() && (_bakeThread.get_id() == std::this_thread::get_id())) {
+            _bakeThread.detach();
+        }
+    }
+    waitForBake();
 }
 
 const NodeSpec*
@@ -306,9 +330,9 @@ Fluid2D::initializeKnobs()
         addChoice(solver, &_advection, kFluid2DParamAdvection, tr("Advection"), tr("How density, temperature and velocity are carried along by the flow."), options, (int)eFluid2DAdvectionMacCormack);
     }
     addDouble(solver, &_tolerance, kFluid2DParamTolerance, tr("Tolerance"),
-              tr("How much squeezing or stretching of the fluid the pressure solve may leave behind. Smaller values keep the fluid more incompressible but need more V-Cycles."),
+              tr("How much squeezing or stretching of the fluid the pressure solve may leave behind. Smaller values keep the fluid more incompressible but need more V Cycles."),
               1e-4, 1e-9, 1e-6, 1e-2);
-    addInt(solver, &_maxVCycles, kFluid2DParamMaxVCycles, tr("Max V-Cycles"),
+    addInt(solver, &_maxVCycles, kFluid2DParamMaxVCycles, tr("Max V Cycles"),
            tr("The most pressure solver iterations per substep. If it runs out before reaching Tolerance, the last result is used and the node warns."),
            30, 1, 1, 100);
     addDouble(solver, &_buoyancy, kFluid2DParamBuoyancy, tr("Buoyancy"),
@@ -352,6 +376,62 @@ Fluid2D::initializeKnobs()
         _reset = reset;
     }
 
+    KnobGroupPtr cache = group("cacheGroup", tr("Cache"));
+    {
+        KnobOutputFilePtr cacheFile = createKnob<KnobOutputFile>(tr("Cache File").toStdString());
+        cacheFile->setName(kFluid2DParamCacheFile);
+        cacheFile->setAsOutputImageFile();
+        cacheFile->setAnimationEnabled(false);
+        cacheFile->setHintToolTip(tr("The EXR sequence Bake writes the frames to and Load From Cache reads them from, "
+                                     "its frame number written #### or %04d, as in smoke.####.exr. Each file holds the "
+                                     "whole simulation state of a frame, one pixel wider and taller than the grid, and "
+                                     "is not an image to view.")
+                                      .toStdString());
+        cache->addKnob(cacheFile);
+        _cacheFile = cacheFile;
+
+        KnobIntPtr bakeEnd = createKnob<KnobInt>(tr("Bake End").toStdString());
+        bakeEnd->setName(kFluid2DParamBakeEnd);
+        bakeEnd->setAnimationEnabled(false);
+        bakeEnd->setHashExempt(true);
+        bakeEnd->setHintToolTip(tr("The last frame Bake writes: it simulates Start Frame to Bake End in order.").toStdString());
+        bakeEnd->setDisplayMinimum(1);
+        bakeEnd->setDisplayMaximum(1000);
+        bakeEnd->setDefaultValue(100);
+        cache->addKnob(bakeEnd);
+        _bakeEnd = bakeEnd;
+
+        KnobButtonPtr bake = createKnob<KnobButton>(tr("Bake").toStdString());
+        bake->setName(kFluid2DParamBake);
+        bake->setHashExempt(true);
+        bake->setEvaluateOnChange(false);
+        bake->setHintToolTip(tr("Simulates Start Frame to Bake End in order, in the background, and writes each frame "
+                                "to Cache File as a float EXR stamped with the simulation's settings. The progress "
+                                "panel shows it and cancels it; the frames written by then stay.")
+                                 .toStdString());
+        cache->addKnob(bake);
+        _bake = bake;
+
+        KnobBoolPtr loadFromCache = createKnob<KnobBool>(tr("Load From Cache").toStdString());
+        loadFromCache->setName(kFluid2DParamLoadFromCache);
+        loadFromCache->setAnimationEnabled(false);
+        loadFromCache->setDefaultValue(false);
+        loadFromCache->setHintToolTip(tr("Reads the frames Cache File holds instead of simulating them, and simulates the "
+                                         "frames past the last one baked from it. Frames baked under other settings are "
+                                         "not used: the node warns and simulates instead. Bake again to update them.")
+                                          .toStdString());
+        cache->addKnob(loadFromCache);
+        _loadFromCache = loadFromCache;
+
+        KnobButtonPtr clearCache = createKnob<KnobButton>(tr("Clear Cache").toStdString());
+        clearCache->setName(kFluid2DParamClearCache);
+        clearCache->setHashExempt(true);
+        clearCache->setEvaluateOnChange(false);
+        clearCache->setHintToolTip(tr("Forgets the frames kept in RAM. The files in Cache File stay.").toStdString());
+        cache->addKnob(clearCache);
+        _clearCache = clearCache;
+    }
+
     KnobStringPtr info = createKnob<KnobString>(tr("Info").toStdString());
     info->setName(kFluid2DParamInfo);
     info->setHintToolTip(tr("The simulation grid size and the memory it needs, in the pressure solver and the fluid state together.").toStdString());
@@ -381,6 +461,26 @@ Fluid2D::knobChanged(KnobI* k,
     const KnobButtonPtr reset = _reset.lock();
     if (reset && (k == reset.get())) {
         onReset();
+
+        return true;
+    }
+    const KnobButtonPtr bake = _bake.lock();
+    if (bake && (k == bake.get())) {
+        startBake();
+
+        return true;
+    }
+    const KnobButtonPtr clearCache = _clearCache.lock();
+    if (clearCache && (k == clearCache.get())) {
+        _frameCache->clear();
+
+        return true;
+    }
+    const KnobBoolPtr loadFromCache = _loadFromCache.lock();
+    const KnobOutputFilePtr cacheFile = _cacheFile.lock();
+    if ((loadFromCache && (k == loadFromCache.get())) || (cacheFile && (k == cacheFile.get()))) {
+        // A warning about other frames than those now loaded, if any.
+        refreshBakeMessage(std::string());
 
         return true;
     }
@@ -815,7 +915,12 @@ Fluid2D::simulationHash() const
         if (!knob || !knob->isRenderHashed()) {
             continue;
         }
-        entries.push_back(std::make_pair(knob->getName(), knob->getContentHash()));
+        const std::string name = knob->getName();
+        // Where the frames are kept, and whether they are read, are not the simulation.
+        if ((name == kFluid2DParamCacheFile) || (name == kFluid2DParamLoadFromCache)) {
+            continue;
+        }
+        entries.push_back(std::make_pair(name, knob->getContentHash()));
     }
     std::sort(entries.begin(), entries.end());
     ContentHasher h;
@@ -844,6 +949,12 @@ Fluid2D::appendNodeContentHash(ContentHasher& h) const
 {
     // A reset renders the frames again, which the cached outputs would otherwise stand in for.
     h.appendU64(_resetGeneration.load());
+    // The output reads the files of the latest bake.
+    const bool loading = loadsBaked();
+    h.appendBool(loading);
+    if (loading) {
+        h.appendU64(_bakeGeneration.load());
+    }
 }
 
 FramesNeededMap
@@ -887,6 +998,364 @@ Fluid2D::refreshSolverWarning(U64 hash,
     }
     _warnedHash = hash;
     refreshLoopMessage(getNode(), eMessageTypeWarning, message, &_posted);
+}
+
+void
+Fluid2D::refreshBakeMessage(const std::string& message)
+{
+    QMutexLocker k(&_messageMutex);
+
+    if (message.empty() && _bakePosted.empty()) {
+        return;
+    }
+    refreshLoopMessage(getNode(), eMessageTypeWarning, message, &_bakePosted);
+}
+
+std::string
+Fluid2D::bakedFramePath(int frame) const
+{
+    const KnobOutputFilePtr cacheFile = _cacheFile.lock();
+
+    return bakedFramePath(cacheFile ? cacheFile->getValue() : std::string(), frame);
+}
+
+std::string
+Fluid2D::bakedFramePath(const std::string& cacheFile,
+                        int frame) const
+{
+    if (cacheFile.empty()) {
+        return std::string();
+    }
+    std::vector<std::string> views;
+    const AppInstancePtr app = getApp();
+    if (app && app->getProject()) {
+        views = app->getProject()->getProjectViewNames();
+    }
+    std::string path = SequenceParsing::generateFileNameFromPattern(cacheFile, views, frame, 0);
+    if (app && app->getProject()) {
+        app->getProject()->canonicalizePath(path);
+    }
+
+    return path;
+}
+
+Fluid2D::BakeSettings
+Fluid2D::bakeSettings() const
+{
+    const KnobOutputFilePtr cacheFile = _cacheFile.lock();
+    const KnobIntPtr bakeEnd = _bakeEnd.lock();
+    const KnobIntPtr startFrame = _startFrame.lock();
+    BakeSettings settings;
+
+    settings.cacheFile = cacheFile ? cacheFile->getValue() : std::string();
+    settings.start = startFrame ? (int)startFrame->getValue() : 1;
+    settings.end = bakeEnd ? (int)bakeEnd->getValue() : settings.start;
+
+    return settings;
+}
+
+bool
+Fluid2D::loadsBaked() const
+{
+    const KnobBoolPtr loadFromCache = _loadFromCache.lock();
+    const KnobOutputFilePtr cacheFile = _cacheFile.lock();
+
+    // A bake simulates the frames whatever the files hold.
+    return !_baking.load() && loadFromCache && loadFromCache->getValue() && cacheFile && !cacheFile->getValue().empty();
+}
+
+bool
+Fluid2D::loadBakedFrame(int frame,
+                        int width,
+                        int height,
+                        ImagePtr* image,
+                        Fluid2DGrid* grid)
+{
+    const std::string path = bakedFramePath(frame);
+
+    if (path.empty() || !QFileInfo(QString::fromUtf8(path.c_str())).isFile()) {
+        return false;
+    }
+    LoopFrameBake::FrameInfo info;
+    std::string error;
+    if (!LoopFrameBake::readFrameInfo(path, &info, &error)) {
+        refreshBakeMessage(tr("Frame %1 could not be read from %2, so it is simulated: %3")
+                               .arg(frame)
+                               .arg(QString::fromUtf8(path.c_str()))
+                               .arg(QString::fromUtf8(error.c_str()))
+                               .toStdString());
+
+        return false;
+    }
+    // Checked from the header, before the pixels are read.
+    if (!info.hasHash || (info.hash != simulationHash())) {
+        refreshBakeMessage(tr("The frames in %1 were baked under other settings than the current ones, so they are "
+                              "not loaded and the frames are simulated. Bake again to update them.")
+                               .arg(QString::fromUtf8(path.c_str()))
+                               .toStdString());
+
+        return false;
+    }
+    ImagePtr baked = LoopFrameBake::readFrame(path, ImageLayerDesc::getRGBAComponents(), &info, &error);
+    if (!baked) {
+        refreshBakeMessage(tr("Frame %1 could not be read from %2, so it is simulated: %3")
+                               .arg(frame)
+                               .arg(QString::fromUtf8(path.c_str()))
+                               .arg(QString::fromUtf8(error.c_str()))
+                               .toStdString());
+
+        return false;
+    }
+    Fluid2DGrid unpacked;
+    if (!fluid2DUnpack(*baked, &unpacked) || (unpacked.width != width) || (unpacked.height != height)) {
+        refreshBakeMessage(tr("Frame %1 of %2 does not fit the simulation grid, so it is simulated.")
+                               .arg(frame)
+                               .arg(QString::fromUtf8(path.c_str()))
+                               .toStdString());
+
+        return false;
+    }
+    refreshBakeMessage(std::string());
+    *image = baked;
+    *grid = std::move(unpacked);
+
+    return true;
+}
+
+bool
+Fluid2D::bakeFrames(std::string* error)
+{
+    if (_baking.exchange(true)) {
+        *error = tr("A bake of this node is running.").toStdString();
+
+        return false;
+    }
+    _bakeCancelled = false;
+    const bool ok = bakeSequence(bakeSettings(), error);
+    _baking = false;
+    onBakeFinished();
+
+    return ok;
+}
+
+bool
+Fluid2D::bakeSequence(const BakeSettings& settings,
+                      std::string* error)
+{
+    const AppInstancePtr app = getApp();
+    const NodePtr node = getNode();
+    const int start = settings.start;
+    const int end = settings.end;
+
+    if (end < start) {
+        *error = tr("Bake End (%1) is before Start Frame (%2).").arg(end).arg(start).toStdString();
+
+        return false;
+    }
+    const std::string first = bakedFramePath(settings.cacheFile, start);
+    if (first.empty()) {
+        *error = tr("Cache File is empty.").toStdString();
+
+        return false;
+    }
+    if (first == bakedFramePath(settings.cacheFile, start + 1)) {
+        *error = tr("Cache File names every frame %1: put the frame number in it, as in smoke.####.exr.")
+                     .arg(QString::fromUtf8(first.c_str()))
+                     .toStdString();
+
+        return false;
+    }
+
+    const AbortableRenderInfoPtr render = AbortableRenderInfo::create(true, 0);
+    {
+        QMutexLocker k(&_bakeMutex);
+        _bakeRender = render;
+    }
+    struct RenderReset {
+        QMutex* mutex;
+        AbortableRenderInfoPtr* render;
+        ~RenderReset()
+        {
+            QMutexLocker k(mutex);
+            render->reset();
+        }
+    } renderReset { &_bakeMutex, &_bakeRender };
+    if (_bakeCancelled.load()) {
+        render->setAborted();
+    }
+    StepProgress progress(this, &_progressShown);
+    progress.start(tr("Baking frames %1 to %2 to %3").arg(start).arg(end).arg(QString::fromUtf8(first.c_str())).toStdString());
+    const std::function<bool()> cancelled = [this, render]() {
+        return _bakeCancelled.load() || render->isAborted();
+    };
+    for (int frame = start; frame <= end; ++frame) {
+        if (cancelled()) {
+            *error = tr("The bake was cancelled before frame %1.").arg(frame).toStdString();
+
+            return false;
+        }
+        // The hash of what this frame simulates from; an edit made meanwhile makes the frame stale.
+        const U64 hash = simulationHash();
+        Fluid2DGrid grid;
+        RenderRoIRetCode code = eRenderRoIRetCodeFailed;
+        {
+            ParallelRenderArgsSetter frameArgs((double)frame,
+                                               ViewIdx(0),
+                                               true /*isRenderUserInteraction*/,
+                                               false /*isSequential*/,
+                                               render,
+                                               node,
+                                               0 /*textureIndex*/,
+                                               app ? app->getTimeLine().get() : 0,
+                                               NodePtr(),
+                                               false /*isAnalysis*/,
+                                               false /*draftMode*/,
+                                               RenderStatsPtr());
+            RectD window;
+            bool isProjectFormat = false;
+            if (getRegionOfDefinition_public(getRenderHash(), (double)frame, RenderScale::identity, ViewIdx(0), &window, &isProjectFormat) == eStatusFailed) {
+                window.clear();
+            }
+            if (!window.isNull()) {
+                FrameRequestMap request;
+                if (EffectInstance::computeRequestPass((double)frame, ViewIdx(0), 0, window, node, request) != eStatusFailed) {
+                    frameArgs.updateNodesRequest(request);
+                }
+            }
+            code = simulatedFrame(frame, ViewIdx(0), true, &grid);
+        }
+        if ((code == eRenderRoIRetCodeAborted) || cancelled()) {
+            *error = tr("The bake was cancelled at frame %1.").arg(frame).toStdString();
+
+            return false;
+        }
+        if (code != eRenderRoIRetCodeOk) {
+            *error = tr("Frame %1 did not simulate.").arg(frame).toStdString();
+
+            return false;
+        }
+        if (simulationHash() != hash) {
+            *error = tr("The settings were edited while frame %1 was simulated.").arg(frame).toStdString();
+
+            return false;
+        }
+        const ImagePtr packed = fluid2DPack(grid);
+        if (!packed) {
+            *error = tr("Frame %1 is empty.").arg(frame).toStdString();
+
+            return false;
+        }
+        const std::string path = bakedFramePath(settings.cacheFile, frame);
+        QDir().mkpath(QFileInfo(QString::fromUtf8(path.c_str())).absolutePath());
+        std::string writeError;
+        if (!LoopFrameBake::writeFrame(path, *packed, packed->getBounds(), hash, cancelled, &writeError)) {
+            *error = cancelled() ? tr("The bake was cancelled at frame %1.").arg(frame).toStdString()
+                                 : tr("Frame %1 could not be written to %2: %3").arg(frame).arg(QString::fromUtf8(path.c_str())).arg(QString::fromUtf8(writeError.c_str())).toStdString();
+
+            return false;
+        }
+        if (!progress.update((double)(frame - start + 1) / (double)(end - start + 1))) {
+            _bakeCancelled = true;
+            *error = tr("The bake was cancelled after frame %1.").arg(frame).toStdString();
+
+            return false;
+        }
+    }
+
+    return true;
+} // Fluid2D::bakeSequence
+
+bool
+Fluid2D::startBake()
+{
+    if (_baking.exchange(true)) {
+        return false;
+    }
+    waitForBake();
+    _bakeCancelled = false;
+    refreshBakeMessage(std::string());
+    const NodeWPtr weakNode = getNode();
+    const EffectInstanceWPtr weakSelf = shared_from_this();
+    const BakeSettings settings = bakeSettings();
+    std::lock_guard<std::mutex> l(_bakeThreadMutex);
+    // Only weak references outlive the bake: deleting the node or closing the project cancels it
+    // and waits for it. Should this thread still drop the last reference, ~Fluid2D detaches it,
+    // so nothing here touches the effect after self is released.
+    _bakeThread = std::thread([weakSelf, weakNode, settings]() mutable {
+        EffectInstancePtr self = weakSelf.lock();
+        Fluid2D* effect = dynamic_cast<Fluid2D*>(self.get());
+        if (!effect) {
+            return;
+        }
+        std::string error;
+        const bool ok = effect->bakeSequence(settings, &error);
+        const bool wasCancelled = effect->_bakeCancelled.load();
+        appPTR->getAppTLS()->cleanupTLSForThread();
+        effect->_baking = false;
+        if (qApp) {
+            QMetaObject::invokeMethod(qApp, [weakNode, ok, wasCancelled, error]() {
+                NodePtr node = weakNode.lock();
+                Fluid2D* effect = node ? dynamic_cast<Fluid2D*>(node->getEffectInstance().get()) : 0;
+                if (!effect) {
+                    return;
+                }
+                effect->onBakeFinished();
+                if (!ok && !wasCancelled) {
+                    QMutexLocker k(&effect->_messageMutex);
+                    refreshLoopMessage(effect->getNode(), eMessageTypeError, error, &effect->_bakePosted);
+                } }, Qt::QueuedConnection);
+        }
+        self.reset();
+    });
+
+    return true;
+}
+
+void
+Fluid2D::cancelBake()
+{
+    _bakeCancelled = true;
+    QMutexLocker k(&_bakeMutex);
+    if (_bakeRender) {
+        _bakeRender->setAborted();
+    }
+}
+
+void
+Fluid2D::waitForBake()
+{
+    std::lock_guard<std::mutex> l(_bakeThreadMutex);
+
+    if (!_bakeThread.joinable() || (_bakeThread.get_id() == std::this_thread::get_id())) {
+        return;
+    }
+    _bakeThread.join();
+}
+
+void
+Fluid2D::quitBackgroundWork(bool blocking)
+{
+    if (_baking.load()) {
+        cancelBake();
+    }
+    if (blocking) {
+        waitForBake();
+    }
+}
+
+void
+Fluid2D::onBakeFinished()
+{
+    ++_bakeGeneration;
+    const NodePtr node = getNode();
+    if (!node || !node->isActivated()) {
+        return;
+    }
+    node->markHashDirty();
+    const AppInstancePtr app = getApp();
+    if (app && qApp && (QThread::currentThread() == qApp->thread())) {
+        app->renderAllViewers(true);
+    }
 }
 
 EffectInstance::RenderRoIRetCode
@@ -1037,6 +1506,16 @@ Fluid2D::simulatedFrame(int frame,
     if (stored) {
         return fluid2DUnpack(*stored, grid) ? eRenderRoIRetCodeOk : eRenderRoIRetCodeFailed;
     }
+    const bool fromFiles = loadsBaked();
+    if (fromFiles) {
+        ImagePtr baked;
+        if (loadBakedFrame(frame, width, height, &baked, grid)) {
+            _frameCache->insert(key, start, frame, baked);
+
+            return eRenderRoIRetCodeOk;
+        }
+        *grid = Fluid2DGrid();
+    }
     int from = start;
     int found = 0;
     ImagePtr previous;
@@ -1045,6 +1524,19 @@ Fluid2D::simulatedFrame(int frame,
         from = found + 1;
     } else {
         state = Fluid2DGrid(width, height);
+    }
+    if (fromFiles) {
+        // A later frame baked than any in RAM: the frames past the bake follow from it.
+        for (int j = frame - 1; j >= from; --j) {
+            ImagePtr baked;
+            Fluid2DGrid bakedState;
+            if (loadBakedFrame(j, width, height, &baked, &bakedState)) {
+                _frameCache->insert(key, start, j, baked);
+                state = std::move(bakedState);
+                from = j + 1;
+                break;
+            }
+        }
     }
 #ifdef NATRON_HAVE_GPU
     // Asked once per run of frames: a decline holds for the whole run, as does a failure.
@@ -1121,8 +1613,8 @@ Fluid2D::simulatedFrame(int frame,
         const Fluid2DPressureResult& pressure = *result;
         if (!pressure.converged) {
             refreshSolverWarning(key.hash,
-                                 tr("The pressure solve stopped at Max V-Cycles before reaching Tolerance at frame %1 (residual %2); "
-                                    "the fluid is a little compressible there. Raise Max V-Cycles or Tolerance.")
+                                 tr("The pressure solve stopped at Max V Cycles before reaching Tolerance at frame %1 (residual %2); "
+                                    "the fluid is a little compressible there. Raise Max V Cycles or Tolerance.")
                                      .arg(j)
                                      .arg((double)pressure.residual)
                                      .toStdString());

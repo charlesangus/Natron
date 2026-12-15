@@ -32,7 +32,9 @@
 #include <cstddef>
 #include <list>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <QtCore/QMutex>
@@ -65,6 +67,11 @@
 #define kFluid2DParamSubsteps "substeps"
 #define kFluid2DParamReset "reset"
 #define kFluid2DParamInfo "info"
+#define kFluid2DParamCacheFile "cacheFile"
+#define kFluid2DParamBakeEnd "bakeEnd"
+#define kFluid2DParamBake "bake"
+#define kFluid2DParamLoadFromCache "loadFromCache"
+#define kFluid2DParamClearCache "clearCache"
 
 #define kFluid2DLayerDensity "density"
 #define kFluid2DLayerTemperature "temperature"
@@ -167,6 +174,26 @@ public:
         return _gpuStepCount.load();
     }
 
+    /** @brief The file Cache File names for frame; empty when Cache File is. */
+    std::string bakedFramePath(int frame) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Steps Start Frame to Bake End in order on the calling thread and writes each frame to
+     * Cache File, stamped with simulationHash(). False with error on failure, cancellation or a
+     * bake running already; the frames written so far stay.
+     **/
+    bool bakeFrames(std::string* error) WARN_UNUSED_RETURN;
+
+    /** @brief What Bake does: bakeFrames() on a thread of its own. False when a bake is running. */
+    bool startBake();
+
+    bool isBaking() const WARN_UNUSED_RETURN
+    {
+        return _baking.load();
+    }
+
+    virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
+
     /** @brief Puts every simulation on the GPU, whatever its size, while true. */
     static void forceGpuPlacementForTests(bool force);
 
@@ -258,6 +285,40 @@ private:
     void refreshSolverWarning(U64 hash,
                               const std::string& message);
 
+    void refreshBakeMessage(const std::string& message);
+
+    struct BakeSettings {
+        std::string cacheFile;
+        int start = 1;
+        int end = 1;
+    };
+
+    BakeSettings bakeSettings() const WARN_UNUSED_RETURN;
+
+    std::string bakedFramePath(const std::string& cacheFile,
+                               int frame) const WARN_UNUSED_RETURN;
+
+    /** @brief Whether renders read the baked frames: Load From Cache on with a file named, and no bake running. */
+    bool loadsBaked() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The frame baked under the current simulationHash(), unpacked into grid. False, with a
+     * warning posted when the file is there but unusable or baked under other settings, when it
+     * is not used.
+     **/
+    bool loadBakedFrame(int frame,
+                        int width,
+                        int height,
+                        ImagePtr* image,
+                        Fluid2DGrid* grid);
+
+    bool bakeSequence(const BakeSettings& settings,
+                      std::string* error);
+
+    void cancelBake();
+    void waitForBake();
+    void onBakeFinished();
+
     StatusEnum writeOutput(const RenderActionArgs& args,
                            const Fluid2DGrid& grid);
 
@@ -285,6 +346,11 @@ private:
     KnobIntWPtr _substeps;
     KnobButtonWPtr _reset;
     KnobStringWPtr _info;
+    KnobOutputFileWPtr _cacheFile;
+    KnobIntWPtr _bakeEnd;
+    KnobButtonWPtr _bake;
+    KnobBoolWPtr _loadFromCache;
+    KnobButtonWPtr _clearCache;
 
     const std::unique_ptr<LoopFrameCache> _frameCache;
     QMutex _seriesMutex;
@@ -296,6 +362,17 @@ private:
     QMutex _messageMutex;
     std::string _posted;
     U64 _warnedHash;
+    std::string _bakePosted;
+
+    std::atomic<bool> _baking;
+    std::atomic<bool> _bakeCancelled;
+    std::atomic<U64> _bakeGeneration;
+    // The bake's render, aborted by cancelBake(); under _bakeMutex.
+    QMutex _bakeMutex;
+    AbortableRenderInfoPtr _bakeRender;
+    // Joined or detached under _bakeThreadMutex, which nothing on the bake thread takes.
+    std::mutex _bakeThreadMutex;
+    std::thread _bakeThread;
 };
 
 NATRON_NAMESPACE_EXIT

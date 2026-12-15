@@ -106,6 +106,13 @@ struct GeoGuideSummary {
  * Displayed for the rest. When the two differ, a guide is split into a prim for each, so that each
  * is drawn at its own size.
  *
+ * While visualisers are shown, each active Marker visualiser draws the displayed detail's attribute
+ * on its elements, at a point's position, a vertex's point or a primitive's centre. A Vector one is
+ * a guide prim of a segment per element, as long as the value times the Displayed category's
+ * vector scale and named Visualiser<n>Vectors; a Text one paints labels of the kind "visualiser",
+ * kept to the elements its visibility mode allows. A missing or non-numeric attribute draws
+ * nothing.
+ *
  * In the same layer, a volume whose grids include a level set and no fog volume is shown as the
  * zero isosurface of its level sets: an over of the volume's prim retypes it as a mesh, so it is
  * lit, shaded and picked as the VDB primitives it was made from. The view alone shows it so; a

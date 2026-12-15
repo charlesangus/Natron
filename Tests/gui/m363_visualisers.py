@@ -20,6 +20,14 @@ Asserts:
     was first turned on;
   - with the grid at 1000 x 1000 points the main thread's worst gap stays within STALL_LIMIT_MS
     while the visualiser repaints it, and the last point is white;
+  - a Vector Marker visualiser of the point attribute v = (0, 1, 0) authors one Visualiser0Vectors
+    guide with a segment per point, drawn in its fixed colour; Line Size changes only its width,
+    Vector Scale and the vector colour rewrite its points, and a missing attribute, Show
+    Visualisers off or the visualiser turned inactive leave no guide;
+  - a Text Marker visualiser paints "visualiser" labels, one per point, whose text matches the
+    attribute's values; Near Pointer keeps them within the pointer's reach;
+  - with the million-point grid the Vector Marker visualiser's guide has a segment per point and
+    the main thread's worst gap stays within STALL_LIMIT_MS;
   - under Cycles, when the build has it, the grid's centre reads grey with the visualiser on.
 
 Shots: m363-visualisers.png (the ramped grid on Storm), m363-visualisers-cycles.png.
@@ -51,6 +59,13 @@ GREY_SPREAD = 40
 CORNER_INSET = 0.08
 CYCLES_SAMPLES = 4
 HEARTBEAT_MS = 10
+NEAR_POINTER_RADIUS = 60.0
+MAGENTA_MIN = 180
+MAGENTA_MAX_GREEN = 90
+PIXEL_STEP = 3
+LINE_SIZE = 3.0
+WIDTH_TOLERANCE = 0.05
+VECTOR_TEXT = "(0.000, 1.000, 0.000)"
 STALL_LIMIT_MS = 100.0
 STALL_LOG = os.environ.get("NATRON_STALL_LOG", "")
 CYCLES_ID = "HdCyclesPlugin"
@@ -97,6 +112,19 @@ try:
             "ramp": "grey",
         }])
 
+    def marker_json(style, attribute="v", vector_colour="fixed", visibility="always", active=True):
+        return json.dumps([{
+            "name": "marker",
+            "active": active,
+            "type": "marker",
+            "attribute": attribute,
+            "class": "point",
+            "markerStyle": style,
+            "vectorColour": vector_colour,
+            "fixedColour": [1.0, 0.0, 1.0],
+            "visibility": visibility,
+        }])
+
     def create(plugin_id, x, y):
         props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(False)}
         node = app.createNode(plugin_id, -1, None, props)
@@ -112,7 +140,7 @@ try:
         ramp = create("GeoWrangle", 0, NODE_GAP)
         require(ramp.connectInput(0, grid), "connect the ramp GeoWrangle to the grid")
         ramp.getParam("runOver").setValue(RUN_OVER_POINTS)
-        ramp.getParam("snippet").setValue("f@ramp = @ptnum / (@numpt - 1.0);")
+        ramp.getParam("snippet").setValue("f@ramp = @ptnum / (@numpt - 1.0); v@v = {0, 1, 0};")
         bound = create("GeoWrangle", 0, 2 * NODE_GAP)
         require(bound.connectInput(0, ramp), "connect the material GeoWrangle to the ramp")
         bound.getParam("runOver").setValue(RUN_OVER_PRIMITIVES)
@@ -196,6 +224,34 @@ try:
         def greyish(rgb):
             return max(rgb) - min(rgb) <= GREY_SPREAD
 
+        def guide(name):
+            """The [count, width, version] of a guide prim, or None while it is not authored."""
+            entry = prop("natronGeoGuides", {}).get(name)
+            return list(entry) if entry else None
+
+        def visualiser_guides():
+            return sorted(str(name) for name in prop("natronGeoGuides", {}).keys() if str(name).startswith("Visualiser"))
+
+        def labels(kind):
+            return [list(entry) for entry in prop("natronGeoLabelList", []) if entry[0] == kind]
+
+        def mouse(v, kind, pos, button, buttons):
+            QApplication.sendEvent(v, QMouseEvent(kind, QPointF(pos), QPointF(v.mapToGlobal(pos)), button, buttons, Qt.NoModifier))
+
+        def hover(pos):
+            v = scene_view()
+            mouse(v, QEvent.MouseMove, pos, Qt.NoButton, Qt.NoButton)
+            QApplication.processEvents()
+
+        def magenta_pixels(image):
+            found = 0
+            for y in range(0, image.height(), PIXEL_STEP):
+                for x in range(0, image.width(), PIXEL_STEP):
+                    c = image.pixelColor(x, y)
+                    if c.red() >= MAGENTA_MIN and c.blue() >= MAGENTA_MIN and c.green() <= MAGENTA_MAX_GREEN:
+                        found += 1
+            return found
+
         gt.section("the grid is viewed without visualisers")
         ok = yield ("until", lambda: gt.viewer_up() or scene_view() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the viewer is up")
@@ -275,6 +331,97 @@ try:
                             if before.pixel(x, y) != restored.pixel(x, y))
             report("NOTE %d sampled pixels differ from the grab before visualising" % differing)
         check(same, "the view grab is byte-identical to the one before visualising")
+
+
+        gt.section("a Vector Marker visualiser draws a segment per point")
+        set_knob("visualisers", marker_json("vector"))
+        set_knob("showVisualisers", True)
+        ok = yield ("until", lambda: guide("Visualiser0Vectors") is not None and guide("Visualiser0Vectors")[0] == GRID_POINTS, POLL_TIMEOUT_S)
+        check(ok, "the vector visualiser authors a segment per point (%r)" % (guide("Visualiser0Vectors"),))
+        check(visualiser_guides() == ["Visualiser0Vectors"], "no other visualiser prim is authored (%r)" % (visualiser_guides(),))
+        vectors = guide("Visualiser0Vectors")
+        check(vectors is not None and float(vectors[1]) > 0.0, "the vectors have a width (%r)" % (vectors,))
+        yield settle()
+        yield settle()
+        check(magenta_pixels(grab_view()) > 0, "the vectors are drawn in their fixed colour")
+        check(magenta_pixels(before) == 0, "the view before visualising has no vector colour")
+        gt.shot("m363-visualisers-vectors.png")
+
+        gt.section("sizes change widths, scale and colour rewrite points")
+        set_knob("lineSize", LINE_SIZE)
+        ok = yield ("until", lambda: guide("Visualiser0Vectors") is not None
+                    and abs(float(guide("Visualiser0Vectors")[1]) / float(vectors[1]) - LINE_SIZE) <= WIDTH_TOLERANCE * LINE_SIZE, POLL_TIMEOUT_S)
+        check(ok, "Line Size scales the vectors' width (%r -> %r)" % (vectors, guide("Visualiser0Vectors")))
+        sized = guide("Visualiser0Vectors")
+        check(sized is not None and sized[2] == vectors[2], "a Line Size edit rewrites no points (version %r -> %r)" % (vectors[2], sized and sized[2]))
+        set_knob("lineSize", 1.0)
+        set_knob("vectorScale", 2.0)
+        ok = yield ("until", lambda: guide("Visualiser0Vectors") is not None and guide("Visualiser0Vectors")[2] > sized[2], POLL_TIMEOUT_S)
+        check(ok, "Vector Scale rewrites the vectors' points (%r -> %r)" % (sized, guide("Visualiser0Vectors")))
+        scaled = guide("Visualiser0Vectors")
+        check(scaled is not None and scaled[0] == GRID_POINTS, "a scaled vector set still has a segment per point (%r)" % (scaled,))
+        set_knob("vectorScale", 1.0)
+        yield settle()
+        rewritten = guide("Visualiser0Vectors")
+        set_knob("visualisers", marker_json("vector", vector_colour="rampedLength"))
+        ok = yield ("until", lambda: guide("Visualiser0Vectors") is not None and guide("Visualiser0Vectors")[2] > rewritten[2], POLL_TIMEOUT_S)
+        check(ok, "coloured by ramped length the vectors are authored again (%r -> %r)" % (rewritten, guide("Visualiser0Vectors")))
+        check(guide("Visualiser0Vectors") is not None and guide("Visualiser0Vectors")[0] == GRID_POINTS,
+              "ramped vectors keep a segment per point (%r)" % (guide("Visualiser0Vectors"),))
+
+        gt.section("a Vector Marker visualiser with nothing to draw leaves no guide")
+        set_knob("visualisers", marker_json("vector", attribute="missing"))
+        ok = yield ("until", lambda: visualiser_guides() == [], POLL_TIMEOUT_S)
+        check(ok, "a missing attribute draws nothing (%r)" % (visualiser_guides(),))
+        set_knob("visualisers", marker_json("vector"))
+        ok = yield ("until", lambda: visualiser_guides() == ["Visualiser0Vectors"], POLL_TIMEOUT_S)
+        require(ok, "the vector guide is back (%r)" % (visualiser_guides(),))
+        set_knob("visualisers", marker_json("vector", active=False))
+        ok = yield ("until", lambda: visualiser_guides() == [], POLL_TIMEOUT_S)
+        check(ok, "an inactive visualiser draws nothing (%r)" % (visualiser_guides(),))
+        set_knob("visualisers", marker_json("vector"))
+        ok = yield ("until", lambda: visualiser_guides() == ["Visualiser0Vectors"], POLL_TIMEOUT_S)
+        require(ok, "the vector guide is back again (%r)" % (visualiser_guides(),))
+        set_knob("showVisualisers", False)
+        ok = yield ("until", lambda: visualiser_guides() == [], POLL_TIMEOUT_S)
+        check(ok, "Show Visualisers off removes the vectors (%r)" % (visualiser_guides(),))
+        set_knob("showVisualisers", True)
+
+        gt.section("a Text Marker visualiser paints the attribute's values")
+        set_knob("visualisers", marker_json("text"))
+        ok = yield ("until", lambda: (scene_view().update() or True) and len(labels("visualiser")) == GRID_POINTS, POLL_TIMEOUT_S)
+        check(ok, "the text visualiser labels every point (%d labels)" % len(labels("visualiser")))
+        check(visualiser_guides() == [], "a Text visualiser authors no guide (%r)" % (visualiser_guides(),))
+        wrong = [e for e in labels("visualiser") if str(e[1]) != VECTOR_TEXT]
+        check(not wrong, "every label reads the vector %s (%r)" % (VECTOR_TEXT, [str(e[1]) for e in wrong[:3]]))
+        check(int(dict(prop("natronGeoLabelKinds", {})).get("visualiser", 0)) == GRID_POINTS,
+              "the visualiser kind counts its labels (%r)" % (dict(prop("natronGeoLabelKinds", {})),))
+        set_knob("visualisers", marker_json("text", attribute="ramp"))
+
+        def label_near(pos):
+            found = [e for e in labels("visualiser") if abs(float(e[2]) - pos.x()) <= 1.0 and abs(float(e[3]) - pos.y()) <= 1.0]
+            return str(found[0][1]) if found else None
+
+        ok = yield ("until", lambda: (scene_view().update() or True) and label_near(first_pos) == "0.000" and label_near(last_pos) == "1.000", POLL_TIMEOUT_S)
+        check(ok, "a scalar attribute's labels read its value at each point (%r at the first, %r at the last)" %
+              (label_near(first_pos), label_near(last_pos)))
+
+        gt.section("Near Pointer keeps the text to the pointer's reach")
+        set_knob("visualisers", marker_json("text", visibility="nearPointer"))
+        pointer = scene_view().rect().center()
+        hover(pointer)
+        ok = yield ("until", lambda: (scene_view().update() or True) and 0 < len(labels("visualiser")) < GRID_POINTS, POLL_TIMEOUT_S)
+        near = labels("visualiser")
+        far = [e for e in near if ((float(e[2]) - pointer.x()) ** 2 + (float(e[3]) - pointer.y()) ** 2) ** 0.5 > NEAR_POINTER_RADIUS + 1.0]
+        check(ok, "Near Pointer paints some but not all of the labels (%d of %d)" % (len(near), GRID_POINTS))
+        check(not far, "Near Pointer paints no label beyond the pointer's reach (%d of %d)" % (len(far), len(near)))
+        QApplication.sendEvent(scene_view(), QEvent(QEvent.Leave))
+        QApplication.processEvents()
+        ok = yield ("until", lambda: (scene_view().update() or True) and len(labels("visualiser")) == 0, POLL_TIMEOUT_S)
+        check(ok, "Near Pointer paints no label once the pointer leaves the view")
+        set_knob("visualisers", visualisers_json(1.0))
+        ok = yield ("until", lambda: len(coloured_prims()) == 1 and visualiser_guides() == [] and not labels("visualiser"), POLL_TIMEOUT_S)
+        require(ok, "the Colour visualiser is back and the Marker one is gone (%r)" % (visualiser_guides(),))
 
         gt.section("a million-point grid stays interactive")
 
@@ -371,6 +518,34 @@ try:
         grid.getParam("gridColumns").setValue(GRID_SEGMENTS)
         ok = yield ("until", lambda: num("natronGeoShownPoints") == GRID_POINTS and len(coloured_prims()) == 1, HEAVY_TIMEOUT_S)
         require(ok, "the grid is back to %d points (%r)" % (GRID_POINTS, prop("natronGeoShownPoints")))
+
+        gt.section("a million vectors stay interactive")
+        set_knob("visualisers", marker_json("vector"))
+        ok = yield ("until", lambda: visualiser_guides() == ["Visualiser0Vectors"], POLL_TIMEOUT_S)
+        require(ok, "the vector guide is authored on the small grid (%r)" % (visualiser_guides(),))
+
+        def heavy_vectors():
+            moves[0] += 1
+            QApplication.sendEvent(heavy_view, QMouseEvent(QEvent.MouseMove, QPointF(centre + QPoint(moves[0] % 40, 0)),
+                                                           QPointF(heavy_view.mapToGlobal(centre)), Qt.NoButton, Qt.NoButton,
+                                                           Qt.NoModifier))
+            entry = (heavy_view.property("natronGeoGuides") or {}).get("Visualiser0Vectors")
+            return heavy_view.property("natronGeoShownPoints") == HEAVY_POINTS and bool(entry) and int(entry[0]) == HEAVY_POINTS
+
+        window.start()
+        grid.getParam("gridRows").setValue(HEAVY_SEGMENTS)
+        grid.getParam("gridColumns").setValue(HEAVY_SEGMENTS)
+        ok = yield ("until", heavy_vectors, HEAVY_TIMEOUT_S)
+        end_window("drawing a million vectors")
+        check(ok, "the million-point grid has a segment per point (%r)" % ((heavy_view.property("natronGeoGuides") or {}).get("Visualiser0Vectors"),))
+
+        grid.getParam("gridRows").setValue(GRID_SEGMENTS)
+        grid.getParam("gridColumns").setValue(GRID_SEGMENTS)
+        ok = yield ("until", lambda: num("natronGeoShownPoints") == GRID_POINTS, HEAVY_TIMEOUT_S)
+        require(ok, "the grid is back to %d points after the vectors (%r)" % (GRID_POINTS, prop("natronGeoShownPoints")))
+        set_knob("visualisers", visualisers_json(1.0))
+        ok = yield ("until", lambda: len(coloured_prims()) == 1 and visualiser_guides() == [], HEAVY_TIMEOUT_S)
+        require(ok, "the Colour visualiser is back for Cycles (%r)" % (coloured_prims(),))
 
         gt.section("Cycles shows the ramp")
 

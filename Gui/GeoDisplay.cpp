@@ -32,6 +32,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <map>
@@ -39,6 +40,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -498,6 +500,12 @@ struct LabelSet {
     // are found through so that only the anchors near it are scanned.
     std::vector<std::size_t> roots;
     std::vector<SpatialNode> nodes;
+    // A visualiser's labels write the tuple of `tuple` values at row `number` of an anchor, in
+    // the colour given; the other kinds leave these as they are.
+    std::vector<double> values;
+    int tuple = 0;
+    int colour[3] = { 255, 255, 255 };
+    bool nearPointer = false;
 
     bool empty() const
     {
@@ -511,6 +519,8 @@ struct GuideBuffer {
     VtVec3fArray points;
     // Per curve or face, its point count; none for points and segments.
     VtIntArray counts;
+    // One colour per point, when the guide is not drawn in the one colour it is authored with.
+    VtVec3fArray colours;
 
     int elementCount(GuideShapeEnum shape) const
     {
@@ -1435,10 +1445,312 @@ collectLabels(const GeoDetail& detail,
     });
 } // collectLabels
 
+// Every Marker visualiser prim is named with this prefix and the visualiser's place in the list.
+const char* const kVisualiserPrefix = "Visualiser";
+const char* const kVisualiserVectorsSuffix = "Vectors";
+const char* const kVisualiserLabelKind = "visualiser";
+// The elements a vector guide is built from in runs of about this many, at most a few runs a thread.
+const std::size_t kVisualiserRunSize = 4096;
+
+std::string
+visualiserVectorsName(std::size_t index)
+{
+    return std::string(kVisualiserPrefix) + std::to_string(index) + kVisualiserVectorsSuffix;
+}
+
+/**
+ * @brief What a Marker visualiser draws from, besides the detail: its own settings, the length
+ * scale of its vectors, and the pick a label shown on the selected components follows. Entries
+ * that draw nothing are left default, so an equal one is an unchanged drawing.
+ **/
+struct VisualiserState {
+    bool drawn = false;
+    GeoVisualiser visualiser;
+    double vectorScale = 0.;
+    U64 selection = 0;
+
+    bool operator==(const VisualiserState&) const = default;
+};
+
+VisualiserState
+visualiserState(const GeoVisualiser& visualiser,
+                bool show,
+                const ViewerMarkerSettings& displayed,
+                U64 selectionVersion)
+{
+    VisualiserState state;
+    if (!show || !visualiser.active || (visualiser.type != eGeoVisualiserMarker)) {
+        return state;
+    }
+    state.drawn = true;
+    state.visualiser = visualiser;
+    state.visualiser.name.clear();
+    if (visualiser.markerStyle == eGeoVisualiserMarkerVector) {
+        state.vectorScale = displayed.vectorScale;
+        state.visualiser.visibility = eViewerMarkerVisibilityAlways;
+    } else if (visualiser.visibility == eViewerMarkerVisibilitySelectedOnly) {
+        state.selection = selectionVersion;
+    }
+
+    return state;
+}
+
+// Whether a visualiser shows labels near the pointer.
+bool
+visualiserLabelsNearPointer(const std::vector<LabelSet>& sets)
+{
+    for (const LabelSet& set : sets) {
+        if (set.nearPointer && !set.empty()) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/**
+ * @brief The elements of a detail that a visualiser's attribute is read on, in dense order: where
+ * each is drawn (a point's position, a vertex's point, a primitive's centre) and the attribute's
+ * tuple there. An element with no place has a NaN position.
+ **/
+struct VisualiserElements {
+    GeoAttribClassEnum elementClass = eGeoAttribClassPoint;
+    int tuple = 0;
+    std::vector<float> positions;
+    std::vector<double> values;
+    // Per element, whether it is selected; filled only when asked for.
+    std::vector<unsigned char> selected;
+
+    std::size_t count() const
+    {
+        return positions.size() / 3;
+    }
+};
+
+bool
+resolveVisualiserClass(const GeoDetail& detail,
+                       const GeoVisualiser& visualiser,
+                       GeoAttribClassEnum* cls,
+                       const GeoAttribute** attribute)
+{
+    static const GeoAttribClassEnum order[] = { eGeoAttribClassPoint, eGeoAttribClassVertex, eGeoAttribClassPrimitive, eGeoAttribClassDetail };
+    switch (visualiser.attributeClass) {
+    case eGeoVisualiserClassPoint:
+        *cls = eGeoAttribClassPoint;
+        break;
+    case eGeoVisualiserClassVertex:
+        *cls = eGeoAttribClassVertex;
+        break;
+    case eGeoVisualiserClassPrimitive:
+        *cls = eGeoAttribClassPrimitive;
+        break;
+    case eGeoVisualiserClassDetail:
+        *cls = eGeoAttribClassDetail;
+        break;
+    default:
+        for (const GeoAttribClassEnum c : order) {
+            if (detail.findAttribute(c, visualiser.attribute)) {
+                *cls = c;
+                *attribute = detail.findAttribute(c, visualiser.attribute);
+
+                return true;
+            }
+        }
+
+        return false;
+    }
+    *attribute = detail.findAttribute(*cls, visualiser.attribute);
+
+    return *attribute != nullptr;
+}
+
+template <typename T>
+void
+readVisualiserTuple(const GeoAttribute& attribute,
+                    std::size_t offset,
+                    double* out)
+{
+    T buffer[GeoAttribute::kMaxTupleSize];
+    const int n = attribute.tupleSize();
+    attribute.getTuple<T>(offset, std::span<T>(buffer, std::size_t(n)));
+    for (int i = 0; i < n; ++i) {
+        out[i] = double(buffer[i]);
+    }
+}
+
+void
+readVisualiserValue(const GeoAttribute& attribute,
+                    std::size_t offset,
+                    double* out)
+{
+    switch (attribute.storage()) {
+    case eGeoStorageInt32:
+        readVisualiserTuple<std::int32_t>(attribute, offset, out);
+        break;
+    case eGeoStorageInt64:
+        readVisualiserTuple<std::int64_t>(attribute, offset, out);
+        break;
+    case eGeoStorageFloat32:
+        readVisualiserTuple<float>(attribute, offset, out);
+        break;
+    default:
+        readVisualiserTuple<double>(attribute, offset, out);
+        break;
+    }
+}
+
+// False, with nothing drawn, for a missing, non-numeric or array attribute, and for one of the
+// detail's, which sits on no element.
+bool
+collectVisualiserElements(const GeoDetail& detail,
+                          const GeoVisualiser& visualiser,
+                          const MarkerContext& ctx,
+                          bool wantSelected,
+                          VisualiserElements* elements)
+{
+    GeoAttribClassEnum cls = eGeoAttribClassPoint;
+    const GeoAttribute* attribute = nullptr;
+    if (!resolveVisualiserClass(detail, visualiser, &cls, &attribute) || (cls == eGeoAttribClassDetail)) {
+        return false;
+    }
+    if ((attribute->storage() == eGeoStorageString) || (attribute->storage() == eGeoStorageDict) || attribute->isArray()) {
+        return false;
+    }
+    const GeoIndexMap& map = detail.indexMap(cls);
+    const GeoIndexMap& points = detail.pointMap();
+    const std::size_t count = std::size_t(std::max<GeoIndex>(0, map.size()));
+    const int tuple = attribute->tupleSize();
+    elements->elementClass = cls;
+    elements->tuple = tuple;
+    elements->positions.assign(count * 3, std::numeric_limits<float>::quiet_NaN());
+    elements->values.assign(count * std::size_t(tuple), 0.);
+    if (wantSelected) {
+        elements->selected.assign(count, 0);
+    }
+    geoParallelFor(std::size_t(map.pageCount()), [&](std::size_t page) { map.forEachLiveRunInPage(GeoOffset(page), [&](GeoIndex index, GeoOffset offset, GeoOffset runCount) {
+                                                                             for (GeoOffset k = 0; k < runCount; ++k) {
+                                                                                 const std::size_t element = std::size_t(index + k);
+                                                                                 const GeoOffset at = offset + k;
+                                                                                 std::array<double, 3> p;
+                                                                                 bool selected = false;
+                                                                                 if (cls == eGeoAttribClassPoint) {
+                                                                                     p = detail.pointPosition(at);
+                                                                                     selected = wantSelected && ctx.pointSelected(GeoIndex(index + k));
+                                                                                 } else if (cls == eGeoAttribClassVertex) {
+                                                                                     const GeoOffset point = detail.vertexPoint(at);
+                                                                                     p = detail.pointPosition(point);
+                                                                                     selected = wantSelected && ctx.pointSelected(points.indexFromOffset(point));
+                                                                                 } else {
+                                                                                     const GeoVertexRange vertices = detail.primitiveVertices(at);
+                                                                                     if (vertices.count <= 0) {
+                                                                                         continue;
+                                                                                     }
+                                                                                     p = primitiveCentre(detail, vertices);
+                                                                                     selected = wantSelected && ctx.primitiveSelected(GeoIndex(index + k));
+                                                                                 }
+                                                                                 for (int axis = 0; axis < 3; ++axis) {
+                                                                                     elements->positions[element * 3 + std::size_t(axis)] = float(p[std::size_t(axis)]);
+                                                                                 }
+                                                                                 readVisualiserValue(*attribute, std::size_t(at), elements->values.data() + element * std::size_t(tuple));
+                                                                                 if (selected) {
+                                                                                     elements->selected[element] = 1;
+                                                                                 }
+                                                                             }
+                                                                         }); }, 1);
+
+    return true;
+}
+
+// One segment per element, from its place to the place plus its value times @p scale, appended to @p out.
+void
+appendVisualiserVectors(const GeoDetail& detail,
+                        const GeoVisualiser& visualiser,
+                        const VisualiserElements& elements,
+                        double scale,
+                        GuideBuffer* out)
+{
+    const std::size_t count = elements.count();
+    if (count == 0) {
+        return;
+    }
+    GeoAttribRampResult ramp;
+    if (visualiser.vectorColour == eGeoVisualiserVectorColourRampedLength) {
+        GeoVisualiser lengths = visualiser;
+        lengths.colourMode = eGeoVisualiserColourRamped;
+        lengths.reduction = eGeoVisualiserReductionLength;
+        ramp = geoAttribRamp(detail, lengths);
+    }
+    const bool ramped = ramp.ok() && (ramp.elementClass == elements.elementClass) && (ramp.colours.size() == count);
+    const std::size_t threads = std::max(1u, std::thread::hardware_concurrency());
+    const std::size_t runs = std::clamp<std::size_t>(count / kVisualiserRunSize, 1, threads * 4);
+    std::vector<GuideBuffer> parts(runs);
+    const int tuple = elements.tuple;
+    geoParallelFor(runs, [&](std::size_t r) {
+        GuideBuffer& part = parts[r];
+        const std::size_t end = count * (r + 1) / runs;
+        for (std::size_t i = count * r / runs; i < end; ++i) {
+            const float* p = elements.positions.data() + i * 3;
+            if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) {
+                continue;
+            }
+            const double* v = elements.values.data() + i * std::size_t(tuple);
+            GfVec3f tip;
+            for (int axis = 0; axis < 3; ++axis) {
+                tip[axis] = float(double(p[axis]) + ((axis < tuple) ? v[axis] : 0.) * scale);
+            }
+            if (!std::isfinite(tip[0]) || !std::isfinite(tip[1]) || !std::isfinite(tip[2])) {
+                continue;
+            }
+            part.points.push_back(GfVec3f(p[0], p[1], p[2]));
+            part.points.push_back(tip);
+            if (ramped) {
+                part.colours.push_back(ramp.colours[i]);
+                part.colours.push_back(ramp.colours[i]);
+            }
+        } }, 1);
+    for (const GuideBuffer& part : parts) {
+        out->points.insert(out->points.end(), part.points.begin(), part.points.end());
+        out->colours.insert(out->colours.end(), part.colours.begin(), part.colours.end());
+    }
+}
+
+// The labels of one visualiser's elements, which writes each element's tuple where it is.
+// @p anchors and @p values are appended to, and handed to bucketLabels() once every detail is in.
+void
+appendVisualiserLabels(const GeoVisualiser& visualiser,
+                       const VisualiserElements& elements,
+                       std::vector<LabelAnchor>* anchors,
+                       std::vector<double>* values)
+{
+    const std::size_t row = values->size() / std::size_t(std::max(1, elements.tuple));
+    const bool selectedOnly = (visualiser.visibility == eViewerMarkerVisibilitySelectedOnly);
+    for (std::size_t i = 0; i < elements.count(); ++i) {
+        const float* p = elements.positions.data() + i * 3;
+        if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2]) || (selectedOnly && !elements.selected[i])) {
+            continue;
+        }
+        anchors->push_back(makeAnchor({ double(p[0]), double(p[1]), double(p[2]) }, GeoIndex(row + i)));
+    }
+    values->insert(values->end(), elements.values.begin(), elements.values.end());
+}
+
 QString
 labelText(LabelKindEnum kind,
+          const LabelSet& set,
           const LabelAnchor& anchor)
 {
+    if (set.tuple > 0) {
+        QString text;
+        const double* value = set.values.data() + std::size_t(anchor.number) * std::size_t(set.tuple);
+        for (int i = 0; i < set.tuple; ++i) {
+            text += QString::number(value[i], 'f', 3);
+            if (i + 1 < set.tuple) {
+                text += QString::fromUtf8(", ");
+            }
+        }
+
+        return (set.tuple > 1) ? QString::fromUtf8("(") + text + QString::fromUtf8(")") : text;
+    }
     switch (kind) {
     case eLabelPointUVs:
         return QString::fromUtf8("%1, %2").arg(anchor.value[0], 0, 'f', 3).arg(anchor.value[1], 0, 'f', 3);
@@ -1471,7 +1783,7 @@ paintAnchors(QPainter& painter,
     if (set.empty() || (*budget <= 0)) {
         return;
     }
-    const int* rgb = kLabelKinds[kind].colour;
+    const int* rgb = (set.tuple > 0) ? set.colour : kLabelKinds[kind].colour;
     painter.setPen(QColor(rgb[0], rgb[1], rgb[2]));
     // The cells in view take turns, an anchor each, so a budget spent before the scan ends still
     // spreads its labels over the view.
@@ -1517,7 +1829,7 @@ paintAnchors(QPainter& painter,
                 continue;
             }
             const QPointF at(px + 3., py - 3.);
-            const QString text = labelText(kind, anchor);
+            const QString text = labelText(kind, set, anchor);
             painter.drawText(at, text);
             --*budget;
             if (paint && paint->keepLabels) {
@@ -1765,7 +2077,19 @@ authorGuide(const SdfLayerHandle& layer,
     if (shape != eGuideShapeMesh) {
         setAttribute(prim, "widths", SdfValueTypeNames->FloatArray, VtValue(VtFloatArray(1, width)), SdfVariabilityVarying, true);
     }
-    setAttribute(prim, "primvars:displayColor", SdfValueTypeNames->Color3fArray, VtValue(VtVec3fArray(1, colour)), SdfVariabilityVarying, true);
+    if (buffer.colours.empty()) {
+        setAttribute(prim, "primvars:displayColor", SdfValueTypeNames->Color3fArray, VtValue(VtVec3fArray(1, colour)), SdfVariabilityVarying, true);
+
+        return;
+    }
+    const char* colourName = "primvars:displayColor";
+    if (!layer->GetAttributeAtPath(prim->GetPath().AppendProperty(TfToken(colourName)))) {
+        const SdfAttributeSpecHandle attribute = SdfAttributeSpec::New(prim, colourName, SdfValueTypeNames->Color3fArray);
+        if (attribute) {
+            attribute->SetInfo(TfToken("interpolation"), VtValue(TfToken("vertex")));
+        }
+    }
+    setAttribute(prim, colourName, SdfValueTypeNames->Color3fArray, VtValue(buffer.colours));
 }
 
 // Sets the width of the guide named @p name, if it is authored, leaving its points as they are.
@@ -2216,7 +2540,11 @@ public:
 
             return;
         }
-        set(name, shape, buffer, width, VtVec3fArray(1, colour), false);
+        if (buffer.colours.empty()) {
+            set(name, shape, buffer, width, VtVec3fArray(1, colour), false);
+        } else {
+            set(name, shape, buffer, width, buffer.colours, true);
+        }
     }
 
     void author(const std::string& name,
@@ -2848,6 +3176,8 @@ struct GeoDisplay::Implementation {
     std::vector<std::shared_ptr<const GeoUsdConvert>> converts;
     LabelSets labels;
     std::array<LabelSet, eLabelCount> templateLabels;
+    // Per visualiser of options, the labels of a Text one, empty for any other.
+    std::vector<LabelSet> visualiserLabels;
     GeoComponentEnum componentMode = eGeoComponentObjects;
     GeoComponentSelection componentSelection;
     U64 componentVersion = 0;
@@ -2922,6 +3252,8 @@ struct GeoDisplay::Implementation {
     // and what its markers and labels were built with.
     std::optional<U64> authoredTemplateHash;
     std::vector<double> authoredTemplateKey;
+    // Per visualiser of authoredOptions, what its prims and labels were built from.
+    std::vector<VisualiserState> authoredVisualisers;
     // Per detail of authoredDetails, what its guides near the pointer are found through.
     std::vector<GuideAnchorTrees> guideAnchors;
     std::map<std::string, GeoGuideSummary> summary;
@@ -3218,6 +3550,7 @@ GeoDisplay::stagedPayload(const ScenePayload& payload,
             _imp->backfaceOffsetValid = false;
             _imp->authoredTemplateHash.reset();
             _imp->authoredTemplateKey.clear();
+            _imp->authoredVisualisers.clear();
             _imp->guideLayer.Reset();
             std::lock_guard<std::mutex> lock(_imp->mutex);
             _imp->converts.clear();
@@ -3225,6 +3558,7 @@ GeoDisplay::stagedPayload(const ScenePayload& payload,
             _imp->selectedPoints.clear();
             _imp->labels = LabelSets();
             _imp->templateLabels = std::array<LabelSet, eLabelCount>();
+            _imp->visualiserLabels.clear();
             _imp->guideSummary.clear();
             _imp->mesher.request(std::vector<GeoVDBDisplayMesher::Request>());
             _imp->sdfSurfaces = 0;
@@ -3584,6 +3918,33 @@ GeoDisplay::editStage(SceneStage& stage,
     const bool surfacesOwed = detailsChanged || convertsChanged || (options.sdfAdaptivity != _imp->authoredOptions.sdfAdaptivity)
         || ((_imp->sdfPending > 0) && (landed != _imp->surfacesLanded));
     const bool optionsChanged = !(options == _imp->authoredOptions);
+    // A Marker visualiser is built again for another detail, attribute or setting of its own, and
+    // not for a size, which only changes the width of its prims.
+    const std::size_t visualiserCount = options.visualisers.size();
+    std::vector<VisualiserState> visualiserStates(visualiserCount);
+    std::vector<bool> visualiserOwed(visualiserCount, false);
+    std::vector<bool> visualiserGone(visualiserCount, false);
+    bool anyVisualiserOwed = _imp->authoredVisualisers.size() != visualiserCount;
+    for (std::size_t i = 0; i < visualiserCount; ++i) {
+        const GeoVisualiser& visualiser = options.visualisers[i];
+        visualiserStates[i] = visualiserState(visualiser, options.showVisualisers, displayed, componentVersion);
+        const bool authoredBefore = (i < _imp->authoredVisualisers.size());
+        if (!visualiserStates[i].drawn) {
+            visualiserGone[i] = authoredBefore && _imp->authoredVisualisers[i].drawn;
+        } else {
+            bool changed = !authoredBefore || (visualiserStates[i] != _imp->authoredVisualisers[i]) || inputs.geometry;
+            for (std::size_t d = 0; !changed && (d < details.size()); ++d) {
+                for (const GeoAttribClassEnum cls : { eGeoAttribClassPoint, eGeoAttribClassVertex, eGeoAttribClassPrimitive }) {
+                    if (_imp->authoredDetails[d]->findAttribute(cls, visualiser.attribute) != details[d]->findAttribute(cls, visualiser.attribute)) {
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            visualiserOwed[i] = changed;
+        }
+        anyVisualiserOwed = anyVisualiserOwed || visualiserOwed[i] || visualiserGone[i];
+    }
     const bool viewScaleChanged = (viewScale != _imp->authoredViewScale);
     // The template is rebuilt only for another template, or for markers or labels turned on or
     // off on it: a size alone changes its widths.
@@ -3599,7 +3960,7 @@ GeoDisplay::editStage(SceneStage& stage,
     _imp->authoredPointerVersion = pointerVersion;
     _imp->authoredViewScale = viewScale;
     if (!anyGuideOwed && !anyLabelOwed && !highlightOwed && !selectionOwed && !falloffOwed && !edgeMarkersOwed && !convertsChanged && !optionsChanged
-        && !surfacesOwed && !viewScaleChanged && !templateMarkersOwed) {
+        && !surfacesOwed && !viewScaleChanged && !templateMarkersOwed && !anyVisualiserOwed) {
         return edited;
     }
 
@@ -3707,6 +4068,42 @@ GeoDisplay::editStage(SceneStage& stage,
                     labels[k][bucket] = bucketLabels(std::move(anchors[k][bucket]));
                 }
             }
+        }
+    }
+    std::vector<GuideBuffer> visualiserVectors(visualiserCount);
+    std::vector<LabelSet> visualiserLabelSets(visualiserCount);
+    for (std::size_t i = 0; i < visualiserCount; ++i) {
+        if (!visualiserOwed[i]) {
+            continue;
+        }
+        const GeoVisualiser& visualiser = options.visualisers[i];
+        const bool vectors = (visualiser.markerStyle == eGeoVisualiserMarkerVector);
+        const bool wantSelected = !vectors && (visualiser.visibility == eViewerMarkerVisibilitySelectedOnly);
+        std::vector<LabelAnchor> anchors;
+        std::vector<double> values;
+        int tuple = 0;
+        for (const std::shared_ptr<const GeoUsdConvert>& convert : converts) {
+            const GeoDetail& detail = *convert->detail();
+            VisualiserElements elements;
+            if (!collectVisualiserElements(detail, visualiser, ctx, wantSelected, &elements)) {
+                continue;
+            }
+            if (vectors) {
+                appendVisualiserVectors(detail, visualiser, elements, displayed.vectorScale, &visualiserVectors[i]);
+            } else {
+                tuple = elements.tuple;
+                appendVisualiserLabels(visualiser, elements, &anchors, &values);
+            }
+        }
+        if (!vectors && !anchors.empty()) {
+            LabelSet set = bucketLabels(std::move(anchors));
+            set.values = std::move(values);
+            set.tuple = tuple;
+            for (int c = 0; c < 3; ++c) {
+                set.colour[c] = std::clamp(int(std::lround(visualiser.fixedColour[std::size_t(c)] * 255.f)), 0, 255);
+            }
+            set.nearPointer = (visualiser.visibility == eViewerMarkerVisibilityNearPointer);
+            visualiserLabelSets[i] = std::move(set);
         }
     }
     if (selectionOwed && single) {
@@ -3974,6 +4371,44 @@ GeoDisplay::editStage(SceneStage& stage,
                 }
             }
         }
+        if (writer->valid()) {
+            const float visualiserLine = viewerMarkerLineWidth(displayed, lineWidth, false);
+            std::set<std::string> visualiserNames;
+            for (std::size_t i = 0; i < visualiserCount; ++i) {
+                const VisualiserState& state = visualiserStates[i];
+                if (!state.drawn || (state.visualiser.markerStyle != eGeoVisualiserMarkerVector)) {
+                    continue;
+                }
+                const std::string name = visualiserVectorsName(i);
+                visualiserNames.insert(name);
+                if (!visualiserOwed[i]) {
+                    resized(name, visualiserLine);
+                    continue;
+                }
+                const GuideBuffer& buffer = visualiserVectors[i];
+                if (buffer.points.empty()) {
+                    removed(name);
+                    continue;
+                }
+                // A prim drawn in one colour and one drawn per point differ in their colour's interpolation.
+                if ((i < _imp->authoredVisualisers.size()) && (_imp->authoredVisualisers[i].visualiser.vectorColour != state.visualiser.vectorColour)) {
+                    removed(name);
+                }
+                const std::array<float, 3>& c = state.visualiser.fixedColour;
+                writer->author(name, eGuideShapeSegments, buffer, visualiserLine, GfVec3f(c[0], c[1], c[2]));
+                authored(name, buffer.elementCount(eGuideShapeSegments), visualiserLine);
+            }
+            // A visualiser dropped or turned off leaves its prim behind.
+            std::vector<std::string> staleVisualisers;
+            for (const auto& entry : summary) {
+                if ((entry.first.compare(0, std::strlen(kVisualiserPrefix), kVisualiserPrefix) == 0) && !visualiserNames.count(entry.first)) {
+                    staleVisualisers.push_back(entry.first);
+                }
+            }
+            for (const std::string& name : staleVisualisers) {
+                removed(name);
+            }
+        }
         if (surfacesOwed) {
             std::set<SdfPath> shown;
             int ready = 0, pending = 0;
@@ -4027,9 +4462,16 @@ GeoDisplay::editStage(SceneStage& stage,
     _imp->authoredLabelKeys = labelKeys;
     _imp->authoredTemplateHash = templateHash;
     _imp->authoredTemplateKey = templateKey;
+    _imp->authoredVisualisers = std::move(visualiserStates);
     {
         std::lock_guard<std::mutex> lock(_imp->mutex);
         _imp->converts.swap(converts);
+        _imp->visualiserLabels.resize(visualiserCount);
+        for (std::size_t i = 0; i < visualiserCount; ++i) {
+            if (visualiserOwed[i] || visualiserGone[i]) {
+                _imp->visualiserLabels[i] = std::move(visualiserLabelSets[i]);
+            }
+        }
         if (selectionOwed) {
             _imp->selectedPoints.swap(selectedPoints);
         }
@@ -4181,6 +4623,21 @@ GeoDisplay::paintLabels(QPainter& painter,
             paint->height = std::max(paint->height, QFontMetrics(font).height());
         }
     }
+    // After the template's: a visualiser's labels are the last to spend the budget.
+    const ViewerMarkerSettings& displayed = markers.resolved(eViewerMarkerCategoryDisplayed);
+    for (const LabelSet& set : _imp->visualiserLabels) {
+        if (set.empty() || (set.nearPointer && !_imp->pointerInside)) {
+            continue;
+        }
+        font.setPixelSize(std::max(1, displayed.labelSize));
+        painter.setFont(font);
+        const int before = budget;
+        paintAnchors(painter, set, eLabelPointNumbers, kVisualiserLabelKind, viewProjection, width, height, set.nearPointer ? &pointer : nullptr, &budget, &scanned, paint);
+        if (paint && (budget != before)) {
+            paint->kinds[kVisualiserLabelKind] += before - budget;
+            paint->height = std::max(paint->height, QFontMetrics(font).height());
+        }
+    }
     painter.restore();
     if (paint) {
         paint->painted = kMaxLabelsPerPaint - budget;
@@ -4205,7 +4662,7 @@ GeoDisplay::setPointer(bool inside,
         ++_imp->pointerVersion;
     }
 
-    return usesNearPointer(_imp->options.markers, true);
+    return usesNearPointer(_imp->options.markers, true) || visualiserLabelsNearPointer(_imp->visualiserLabels);
 }
 
 bool

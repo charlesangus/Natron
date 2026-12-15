@@ -185,15 +185,47 @@ uint3 discTriangle(uint t)
     return uint3(discVertex(inner, innerPoint + 1), discVertex(ring, point + 1), discVertex(ring, point));
 }
 
-// Twice the signed area of triangle abc. Kahan's fused determinant: a sliver's two products nearly cancel, and the
-// rounding of each would otherwise be most of what is left.
+// Veltkamp's split: hi carries the top 12 bits of the significand, so products of halves are exact.
+void splitHalves(float a, out float hi, out float lo)
+{
+    precise float t = a * 4097.0;
+    precise float h = t - (t - a);
+    precise float l = a - h;
+    hi = h;
+    lo = l;
+}
+
+// a * b as a rounded product and its exact error, by Dekker's product, as Vulkan does not require fma() to round once
+// (lavapipe does not).
+void twoProd(float a, float b, out float hi, out float lo)
+{
+    precise float p = a * b;
+    float ah;
+    float al;
+    float bh;
+    float bl;
+    splitHalves(a, ah, al);
+    splitHalves(b, bh, bl);
+    precise float e = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
+    hi = p;
+    lo = e;
+}
+
+// Twice the signed area of triangle abc. A sliver's two products nearly cancel, so each is taken with its exact
+// rounding error and the errors are added back after the products are subtracted.
 float doubleArea(float2 a, float2 b, float2 c)
 {
     const float p = a.x - b.x;
     const float q = c.y - a.y;
     const float r = a.y - b.y;
     const float s = c.x - a.x;
-    const float rs = r * s;
-    const float error = fma(-r, s, rs);
-    return fma(p, q, -rs) + error;
+    float pqHi;
+    float pqLo;
+    float rsHi;
+    float rsLo;
+    twoProd(p, q, pqHi, pqLo);
+    twoProd(r, s, rsHi, rsLo);
+    precise float hi = pqHi - rsHi;
+    precise float lo = pqLo - rsLo;
+    return hi + lo;
 }

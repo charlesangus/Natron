@@ -22,8 +22,8 @@ Nothing is clamped: negative and over-range values go through. Mask and mix are 
 There is no "(Un)premult by": a blur of a premultiplied image is the premultiplied blur, so the
 source is bloomed as it comes. Glow uses the same bloom on its thresholded highlights.
 
-Bloom replaces the OFX CImg Bloom, whose ID, `net.sf.cimg.CImgBloom`, is retired
-(`Engine/OfxRetired/`): a project naming it gets the missing-plug-in node.
+Bloom replaces the OFX CImg Bloom, whose ID, `net.sf.cimg.CImgBloom`, is no longer
+shipped: a project naming it gets the missing-plug-in node.
 
 Tolerance:
 

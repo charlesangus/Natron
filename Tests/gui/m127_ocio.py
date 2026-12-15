@@ -400,9 +400,6 @@ try:
         ids = set(str(i) for i in NatronEngine.natron.getPluginIDs())
         for rid in RETIRED_IDS:
             check(rid not in ids, "the retired plug-in %s is not in the plug-in list" % rid)
-            marker = os.path.join(gt.ROOT, "Engine", "OfxRetired", rid)
-            if os.path.isdir(os.path.dirname(marker)):
-                check(os.path.exists(marker), "the source tree keeps a retirement marker for %s" % rid)
         for nid in NATIVE_IDS:
             check(nid in ids, "the native node %s is in the plug-in list" % nid)
         return

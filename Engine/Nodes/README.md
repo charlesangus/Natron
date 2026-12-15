@@ -594,19 +594,22 @@ Files a port adds, per node (`<Dir>` is the node's directory under
       `.slang` file (see `blur.cmake`).
 - [ ] `Gui/Resources/Images/NativeNodes/<icon>.png`: the icon, globbed by
       `Gui/CMakeLists.txt`; the `NodeSpec` icon path names it.
-- [ ] `Engine/OfxRetired/<ofx-id>`: one marker per OFX ID the port retires, see
-      `Engine/OfxRetired/README.md`. The native node registers under its own plain
-      ID (see "IDs and versions"), never under the retired one.
+- [ ] The OFX plug-in the port replaces: delete it from its fork
+      (`charlesangus/openfx-misc` or `charlesangus/openfx-io`), then bump the fork's
+      pin in `tools/ci/local/deps/pins-assets.json`, which
+      `tools/ci/local/fetch-assets.sh` reads. The native node registers under its own
+      plain ID (see "IDs and versions"), never under the retired one. Add the old ID
+      and its replacement to `RetiredOfxIdsResolveToASingleNativeVersion` in
+      `Tests/Native/NativePluginList_Test.cpp`.
 - [ ] Any test that used a retired ID as a fixture moves to the test-only bundle
       in `Tests/OfxTestPlugins/`.
 
-Two tests catch a mistake here. `NativePluginList_Test` fails when a `.reg.inc`
+`NativePluginList_Test` catches a mistake here. It fails when a `.reg.inc`
 fragment is not registered (or registers a different class), when a native
-plug-in has no fragment, when two fragments share an ID, when a marker names an
-ID a native node registers, or names a replacement that is not a registered
-native plug-in. `OfxRetired_Test` fails when a marker names an ID no loaded OFX
-bundle provides (a typo), or when a retired ID is still registered as an OFX
-plug-in. Neither checks the doc, icon or kernel fragments.
+plug-in has no fragment, when two fragments share an ID, when a replaced OFX ID
+is still registered (the fork still ships it), or when its replacement is not a
+native plug-in registered once. It does not check the doc, icon or kernel
+fragments.
 
 ## Data kinds
 

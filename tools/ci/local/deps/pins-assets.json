@@ -1,13 +1,13 @@
 [
   {
     "name": "openfx-io",
-    "version": "02ae4e30bc94",
+    "version": "1e212293a6ec",
     "kind": "git",
     "repo": "https://github.com/charlesangus/openfx-io.git",
-    "commit": "02ae4e30bc942641ecec469f6da43462f248ac82",
+    "commit": "1e212293a6ec7bbcbbbf60720781db2f4c1b5b14",
     "submodules": true,
-    "asset": "openfx-io-02ae4e30bc94.tar.gz",
-    "sha256": "99c8d0cafc337ba9ecf477a6914a86d5220476dc6d42fa2fba6a6b517dfa996a"
+    "asset": "openfx-io-1e212293a6ec.tar.gz",
+    "sha256": null
   },
   {
     "name": "SeExpr",
@@ -21,13 +21,13 @@
   },
   {
     "name": "openfx-misc",
-    "version": "3ee7ebe46a36",
+    "version": "0f5f557771c0",
     "kind": "git",
     "repo": "https://github.com/charlesangus/openfx-misc.git",
-    "commit": "3ee7ebe46a3645ae46a66514250601a626c48449",
+    "commit": "0f5f557771c00175a7b9348cfc9d4349b3916e5b",
     "submodules": true,
-    "asset": "openfx-misc-3ee7ebe46a36.tar.gz",
-    "sha256": "a032dd8bcada5a1c942ccb28f04d2719c174049df4050fb4117defbbf1459574"
+    "asset": "openfx-misc-0f5f557771c0.tar.gz",
+    "sha256": null
   },
   {
     "name": "Little-CMS",

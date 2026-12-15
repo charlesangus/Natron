@@ -16,8 +16,8 @@ inverse, with `interpolation` (nearest, linear, tetrahedral or best) and the con
 - **Reload.** `reload` reads the file again through the project's colour management, so a file
   changed on disk is what the node applies.
 - **Errors.** A file that cannot be read is a persistent error, and the input passes through.
-- **Retired.** It replaces openfx-io's OCIOFileTransform, whose ID `Engine/OfxRetired/`
-  retires.
+- **Retired.** It replaces openfx-io's OCIOFileTransform, which is no longer
+  shipped.
 - **GPU.** None yet: the node renders on the CPU.
 
 The tolerance is the `expectRender()` default in `Tests/Native/OcioNodeTestSupport.h`

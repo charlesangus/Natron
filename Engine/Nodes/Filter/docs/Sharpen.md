@@ -18,8 +18,8 @@ is clamped: negative and over-range values go through. Mask, mix and "(Un)premul
 host's stages.
 
 Sharpen replaces the OFX CImg Sharpen, Soften and Laplacian plug-ins as one node. Their IDs
-(`net.sf.cimg.CImgSharpen`, `net.sf.cimg.CImgSoften`, `net.sf.cimg.CImgLaplacian`) are retired
-(`Engine/OfxRetired/`): a project naming one gets the missing-plug-in node.
+(`net.sf.cimg.CImgSharpen`, `net.sf.cimg.CImgSoften`, `net.sf.cimg.CImgLaplacian`) are no longer
+shipped: a project naming one gets the missing-plug-in node.
 
 Tolerance:
 

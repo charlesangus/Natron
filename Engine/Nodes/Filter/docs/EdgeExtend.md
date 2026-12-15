@@ -34,8 +34,7 @@ unpremultiplication and premultiplication. Nothing is clamped.
 
 EdgeExtend replaces the OFX CImg EdgeExtend, whose default IIR filter it does not offer: that
 filter's tails spread colour indefinitely, and its documentation recommends FIR. Its ID,
-`eu.cimg.EdgeExtend`, is retired (`Engine/OfxRetired/`): a project naming it gets the missing-plug-in
-node.
+`eu.cimg.EdgeExtend`, is no longer shipped: a project naming it gets the missing-plug-in node.
 
 Tolerance:
 

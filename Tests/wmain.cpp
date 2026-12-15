@@ -45,7 +45,6 @@
 #include "TestBuiltInPlugins.h"
 #include "TestOfxPluginPath.h"
 #include "TestPlaneChoiceTakeOvers.h"
-#include "TestRetiredOfxIds.h"
 // Registers the fatal-signal stack dump and the stall dump for every suite, not only the ones
 // that start a TestWatchdog.
 #include "TestWatchdog.h"
@@ -325,7 +324,6 @@ GTEST_API_ int main(int argc, char **argv)
     // Custom kinds for the kind walk tests; USD reads kinds when it first asks for one.
     RenderDelegates::registerPluginDirectory(NATRON_TESTS_FIXTURES_DIR "/sceneKinds");
     appendTestOfxPluginDir();
-    applyTestRetiredOfxIds();
     applyTestPlaneChoiceTakeOvers();
     AppManager manager;
 

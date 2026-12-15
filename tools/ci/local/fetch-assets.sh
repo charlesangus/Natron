@@ -159,17 +159,18 @@ fi
 # Its reader and writer targets (ReadOIIO, ReadEXR, ReadPNG, ReadPFM,
 # ReadFFmpeg and WriteOIIO, WriteEXR, WritePNG, WritePFM, WriteFFmpeg) are
 # disabled because the native Read and Write handle those files, so the EXR,
-# FFmpeg and PNG libraries are not linked. OIIOText, OIIOResize, the OCIO
-# plugins, SeExpr and RunScript are built. The OCIO plugins are retired
-# (Engine/OfxRetired/) in favour of the native OCIO nodes, so Natron does
-# not load them.
+# FFmpeg and PNG libraries are not linked. OIIOText, OIIOResize, SeExpr and
+# RunScript are built.
+#
+# The fork ships no OCIO plugins (OCIOCDLTransform, OCIOColorSpace,
+# OCIODisplay, OCIOFileTransform, OCIOLogConvert, OCIOLookTransform): the
+# native OCIO nodes replace them.
 #
 # It also takes the OCIO config from the host's instance property and
 # the working space and per-file-type colourspaces (8-bit, 16-bit, log,
 # float) as defaults for new Reads and Writes, rebuilding the colourspace
-# menus when the config changes. Its OCIO plugins use that instance config
-# instead of the process-wide OCIO variable, and ReadPNG/ReadOIIO/WritePNG/
-# WriteOIIO classify files by bit depth for those defaults.
+# menus when the config changes. ReadPNG/ReadOIIO/WritePNG/WriteOIIO
+# classify files by bit depth for those defaults.
 #
 # SEEXPR_REF: wdas/SeExpr, branch v1-2.11, not v2/v3 -- openfx-io's
 # SeNoise.cpp targets the v1-2.11 header layout. Not forked.
@@ -186,30 +187,29 @@ SEEXPR_REF="$(pin_field SeExpr commit)"
 # This revision excludes the OFX Shuffle plugin, so Natron does not ship it
 # alongside the native Shuffle and ShuffleCopy.
 #
-# It also has Grade, Premult/Unpremult, ColorCorrect, ColorSuppress,
-# ContactSheet and LayerContactSheet accept alpha-only (1-component) images,
-# and the Distortion UV/mask channel pickers and its SupportExt read a
-# missing channel, alpha included, as zero rather than one.
+# It also has Grade, ColorCorrect, ContactSheet and LayerContactSheet accept
+# alpha-only (1-component) images, and its SupportExt read a missing channel,
+# alpha included, as zero rather than one.
 #
 # TimeBufferRead/Write accept alpha-only images too (they build only under
-# DEBUG), and the deprecated HueCorrect 1.0 is registered as
-# net.sf.openfx.HueCorrect1 so only HueCorrect 2.0 owns net.sf.openfx.HueCorrect.
-# Natron retires both through Engine/OfxRetired markers; the native HueCorrect replaces them.
+# DEBUG).
+#
+# Misc.ofx and CImg.ofx ship no plugin that a native node supersedes;
+# NativePluginList_Test lists the IDs that must stay absent.
 #
 # This revision excludes the OFX Grade, ColorCorrect, Saturation, Clamp,
 # Invert, Add, Multiply and Gamma plugins; the native nodes in Engine/Nodes/Color
 # take their IDs. It also excludes Merge (with its presets, MergeRoto and the
 # Merge 1.0 compat factories), Dissolve, Constant, Solid and CheckerBoard,
 # which the native nodes in Engine/Nodes/Merge and Engine/Nodes/Generator take over.
-# It also excludes Transform, TransformMasked (DirBlur stays OFX), Crop, Position,
+# It also excludes Transform, TransformMasked, Crop, Position,
 # Reformat (with its 1.1 compat factory) and CImgBlur, which the native nodes in
 # Engine/Nodes/Transform and Engine/Nodes/Filter take over.
 # It also excludes Keyer, ChromaKeyer, ColorLookup, CImgErode, CImgDilate and
 # EdgeDetect, which the native nodes in Engine/Nodes/Keyer, Engine/Nodes/Color and Engine/Nodes/Filter take over.
 #
-# EdgeExtend passes non-RGBA input through unchanged rather than premultiplying
-# a channel the buffer lacks, and CImg/CImg.h.patch initialises the expression
-# parser's variable name even when cimg_mp_operator_dollar is undefined.
+# CImg/CImg.h.patch initialises the expression parser's variable name even when
+# cimg_mp_operator_dollar is undefined.
 #
 # The plugins that stay OFX hold no premult state: premultChanged, the
 # clip-premult auto-toggle and NoOp's output premult params are removed.

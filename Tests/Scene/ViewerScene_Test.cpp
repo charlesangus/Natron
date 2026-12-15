@@ -673,6 +673,7 @@ TEST_F(ViewerSceneTest, View3DOfAGeoTexturePaintBindsItsGroupOnTheGeometry)
     std::string error;
     ASSERT_TRUE(_viewer->getLastEvaluatedScene(0, &gridScene, &error)) << error;
     ASSERT_TRUE(gridScene.getGeometry() != nullptr);
+    EXPECT_TRUE(gridScene.getGeometryBinding() == nullptr);
     EXPECT_EQ(0u, countViewerBoundMeshes(gridScene));
 
     _viewerNode->disconnectInput(0);
@@ -692,6 +693,8 @@ TEST_F(ViewerSceneTest, View3DOfAGeoTexturePaintBindsItsGroupOnTheGeometry)
     ASSERT_TRUE(_viewer->getLastEvaluatedScene(0, &scene, &error)) << error;
     EXPECT_EQ(gridScene.getNumLayers() + 1, scene.getNumLayers());
     EXPECT_TRUE(scene.getGeometry() != nullptr);
+    ASSERT_TRUE(scene.getGeometryBinding() != nullptr);
+    EXPECT_TRUE(scene.getGeometryBinding()->overs != nullptr);
     EXPECT_GT(countViewerBoundMeshes(scene), 0u);
     NodePtr shownSource;
     EXPECT_TRUE(_viewer->getLastEvaluatedSceneDisplay(0, NULL, &shownSource));
@@ -720,6 +723,7 @@ TEST_F(ViewerSceneTest, View3DOfAGeoTexturePaintBindsItsGroupOnTheGeometry)
     ScenePayload unbound;
     ASSERT_TRUE(_viewer->getLastEvaluatedScene(0, &unbound, &error)) << error;
     EXPECT_EQ(gridScene.getNumLayers(), unbound.getNumLayers());
+    EXPECT_TRUE(unbound.getGeometryBinding() == nullptr);
     const std::vector<std::string> messages = _viewer->getLastEvaluatedSceneMessages(0);
     ASSERT_FALSE(messages.empty());
     EXPECT_NE(std::string::npos, messages.front().find("nothing"));
@@ -758,6 +762,7 @@ TEST_F(ViewerSceneTest, GeometryPaintPreviewBindsGeometryFeedingIt)
     ScenePayload plain;
     std::string error;
     ASSERT_TRUE(_viewer->getLastEvaluatedScene(0, &plain, &error)) << error;
+    EXPECT_TRUE(plain.getGeometryBinding() == nullptr);
     EXPECT_EQ(0u, countViewerBoundMeshes(plain));
     EXPECT_TRUE(_viewer->showGeometryFrame(0, getApp()->getTimeLine()->currentFrame()));
 
@@ -772,6 +777,7 @@ TEST_F(ViewerSceneTest, GeometryPaintPreviewBindsGeometryFeedingIt)
     ASSERT_TRUE(_viewer->getLastEvaluatedScene(0, &previewed, &error)) << error;
     EXPECT_EQ(plain.getNumLayers() + 1, previewed.getNumLayers());
     EXPECT_TRUE(previewed.getGeometry() != nullptr);
+    EXPECT_TRUE(previewed.getGeometryBinding() != nullptr);
     EXPECT_GT(countViewerBoundMeshes(previewed), 0u);
     // The geometry shown is unchanged, so the 3D view learns of the preview from the stack alone.
     const int frame = getApp()->getTimeLine()->currentFrame();
@@ -830,6 +836,7 @@ TEST_F(ViewerSceneTest, GeometryPaintPreviewBindsGeometryFeedingIt)
     ScenePayload unrelated;
     ASSERT_TRUE(_viewer->getLastEvaluatedScene(0, &unrelated, &error)) << error;
     EXPECT_EQ(plain.getNumLayers(), unrelated.getNumLayers());
+    EXPECT_TRUE(unrelated.getGeometryBinding() == nullptr);
     EXPECT_EQ(0u, countViewerBoundMeshes(unrelated));
 
     // Clearing the preview drops the binding layer.
@@ -844,6 +851,7 @@ TEST_F(ViewerSceneTest, GeometryPaintPreviewBindsGeometryFeedingIt)
     ScenePayload cleared;
     ASSERT_TRUE(_viewer->getLastEvaluatedScene(0, &cleared, &error)) << error;
     EXPECT_EQ(plain.getNumLayers(), cleared.getNumLayers());
+    EXPECT_TRUE(cleared.getGeometryBinding() == nullptr);
     EXPECT_EQ(0u, countViewerBoundMeshes(cleared));
 }
 

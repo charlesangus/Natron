@@ -1745,6 +1745,14 @@ GeoSceneIndex::setMaterialBindings(std::shared_ptr<const GeoMaterialAssignment> 
     }
 }
 
+std::shared_ptr<const GeoMaterialAssignment>
+GeoSceneIndex::materialBindings() const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    return _assignment;
+}
+
 std::shared_ptr<const GeoUsdConvert>
 GeoSceneIndex::convert() const
 {

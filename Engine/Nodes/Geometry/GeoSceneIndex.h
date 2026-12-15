@@ -246,6 +246,9 @@ public:
      **/
     void setMaterialBindings(std::shared_ptr<const GeoMaterialAssignment> assignment);
 
+    /** @brief The assignment setMaterialBindings() was last given, null for none. Any thread. */
+    std::shared_ptr<const GeoMaterialAssignment> materialBindings() const;
+
     /**
      * @brief How many prims update() has removed and added since this scene index was made,
      * whether sent as notices or, before anything observed it, left for the first observer to

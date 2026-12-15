@@ -989,6 +989,98 @@ GeoBVH::closest(const std::array<double, 3>& position, double maxDistance, const
     return best;
 }
 
+GeoBVH::Hit
+GeoBVH::closestMapped(const std::array<std::array<double, 4>, 3>& toSpace, const std::array<double, 3>& position,
+                      double maxDistance, const GeoElementGroup* group) const
+{
+    Hit best;
+    if (_nodes.empty() || !(maxDistance >= 0.)) {
+        return best;
+    }
+    auto map = [&toSpace](const Vec3& p) -> Vec3 {
+        Vec3 out;
+        for (int r = 0; r < 3; ++r) {
+            out[r] = toSpace[r][0] * p[0] + toSpace[r][1] * p[1] + toSpace[r][2] * p[2] + toSpace[r][3];
+        }
+        return out;
+    };
+    // The mapped box lies inside the aligned box of its mapped corners, so this never exceeds
+    // the true distance and pruning by it stays exact.
+    auto nodeDistance2 = [&](const Node& node) {
+        Vec3 lo { std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity() };
+        Vec3 hi { -lo[0], -lo[1], -lo[2] };
+        for (int corner = 0; corner < 8; ++corner) {
+            const Vec3 p = map({ (corner & 1) ? node.hi[0] : node.lo[0], (corner & 2) ? node.hi[1] : node.lo[1], (corner & 4) ? node.hi[2] : node.lo[2] });
+            for (int c = 0; c < 3; ++c) {
+                lo[c] = std::min(lo[c], p[c]);
+                hi[c] = std::max(hi[c], p[c]);
+            }
+        }
+        return boxDistance2(lo, hi, position);
+    };
+    double bestD2 = maxDistance * maxDistance;
+    std::int64_t bestPrim = -1;
+    std::uint32_t bestTriangle = 0;
+    double bestB1 = 0.;
+    double bestB2 = 0.;
+    std::int32_t stack[kStackSize];
+    int top = 0;
+    stack[top++] = 0;
+    while (top > 0) {
+        const Node& node = _nodes[std::size_t(stack[--top])];
+        if (nodeDistance2(node) > bestD2) {
+            continue;
+        }
+        if (node.left < 0) {
+            for (std::uint32_t k = node.begin; k < node.end; ++k) {
+                const std::uint32_t ti = _order[k];
+                const Triangle& tri = _triangles[ti];
+                if (!included(tri, group)) {
+                    continue;
+                }
+                const std::array<Vec3, 3> mapped { map(tri.p[0]), map(tri.p[1]), map(tri.p[2]) };
+                double b1, b2;
+                const Vec3 p = closestOnTriangle(mapped, position, b1, b2);
+                const double d2 = distance2(p, position);
+                if (!(d2 <= bestD2)) {
+                    continue;
+                }
+                if (bestPrim >= 0 && d2 == bestD2 && std::int64_t(tri.primitive) >= bestPrim) {
+                    continue;
+                }
+                bestD2 = d2;
+                bestPrim = tri.primitive;
+                bestTriangle = ti;
+                bestB1 = b1;
+                bestB2 = b2;
+            }
+            continue;
+        }
+        if (top + 2 > kStackSize) {
+            throw std::runtime_error("GeoBVH: tree too deep");
+        }
+        const double dl = nodeDistance2(_nodes[std::size_t(node.left)]);
+        const double dr = nodeDistance2(_nodes[std::size_t(node.right)]);
+        if (dl <= dr) {
+            stack[top++] = node.right;
+            stack[top++] = node.left;
+        } else {
+            stack[top++] = node.left;
+            stack[top++] = node.right;
+        }
+    }
+    if (bestPrim < 0) {
+        return best;
+    }
+    const Triangle& tri = _triangles[bestTriangle];
+    best.primitive = bestPrim;
+    best.distance = std::sqrt(bestD2);
+    // An affine map keeps barycentric weights, so the mapped point's weights place it here too.
+    best.position = interpolate(tri.p, 1. - bestB1 - bestB2, bestB1, bestB2);
+    best.uv = triangleUV(tri, bestB1, bestB2);
+    return best;
+}
+
 bool
 GeoBVH::locate(GeoIndex primitive, const std::array<double, 2>& uv, std::uint32_t& triangle,
                std::array<double, 3>& weights) const

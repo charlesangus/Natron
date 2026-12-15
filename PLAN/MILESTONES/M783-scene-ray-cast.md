@@ -41,12 +41,12 @@ Code (origin/main, 2026-12-05):
 
 ## Phase 783.1: Ray caster
 
-- [ ] M783.P1.T1 — Mesh BVH cache and top-level tree
+- [x] M783.P1.T1 — Mesh BVH cache and top-level tree
   - files: `Engine/Scene/SceneRayCaster.{h,cpp}` (new), `Engine/CMakeLists.txt`, `Tests/SceneRayCaster_Test.cpp` (new)
   - approach: Walk `UsdPrimRange` over the loaded, active, imageable prims and apply the purpose rule. For each mesh, convert it through the existing USD→Geo mesh path to a `GeoDetail` (lazily, behind a bounds test) and build `GeoBVH::forDetail`. Build the top-level BVH over world bounds (`UsdGeomBBoxCache`), and expand PointInstancer and native instances into entries that point at a shared prototype BVH plus a matrix. Implement `intersect`, `intersectAll` and `closestPoint` with path and instancer filters.
   - verify: gtests on in-memory stages. A ray down onto a ground plane hits at y=0 with normal +Y. A ray onto a 1000-instance PointInstancer of cubes returns the right instance index and instancer path. An `invisibleIds` instance is skipped. An unloaded payload is not hit. A proxy-only prim is hit under Render purpose.
   - size: L
-- [ ] M783.P1.T2 — Memoisation, digests and binding
+- [x] M783.P1.T2 — Memoisation, digests and binding
   - files: `Engine/Scene/SceneRayCaster.{h,cpp}`, `Engine/PySide/` typesystem and wrapper sources for `SceneRayCaster`, `Tests/SceneRayCaster_Test.cpp`, `Tests/python/` (a binding test)
   - approach: Add a process-wide cache keyed on (stage, time, purpose) and a per-mesh BVH cache keyed on prim path plus a digest of the points value, so a time change on an animated stage only rebuilds the animated meshes. Expose `intersect` and `closestPoint` to Python with a plain hit struct.
   - verify: gtest. Two casts at the same time reuse every BVH (a counter). Moving to the next frame on a stage with one animated mesh rebuilds exactly one. A Python test casts a ray and reads the prim path and instance index.

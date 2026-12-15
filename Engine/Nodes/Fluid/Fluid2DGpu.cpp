@@ -1073,11 +1073,11 @@ Fluid2DGpu::step(gpu::GpuRuntime& runtime,
     const int width = state->width;
     const int height = state->height;
     RenderCancellation cancel([&abort]() { return abort && abort(); });
-    const Fluid2DHierarchyStatusEnum hierarchy = fluid2DEnsureHierarchy(&_cache, width, height, params.boundary, inputs.collision, cancel);
-    if (hierarchy == eFluid2DHierarchyCancelled) {
+    const Fluid2DHierarchyStatusEnum hierarchyStatus = fluid2DEnsureHierarchy(&_cache, width, height, params.boundary, inputs.collision, cancel);
+    if (hierarchyStatus == eFluid2DHierarchyCancelled) {
         return eFluid2DGpuCancelled;
     }
-    if (hierarchy == eFluid2DHierarchyRebuilt) {
+    if (hierarchyStatus == eFluid2DHierarchyRebuilt) {
         _pressure.assign(state->cellCount(), 0.f);
         if (!fluid2DPackPressureHierarchy(_cache.hierarchy, &_pack)) {
             _cache.valid = false;

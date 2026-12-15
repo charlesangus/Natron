@@ -2448,18 +2448,6 @@ Project::initializeKnobs()
     _imp->rfvGroup->setAsRFVGroup(true);
     rfvPage->addKnob(_imp->rfvGroup);
 
-    // Not a user knob, so that neither saves, undo snapshots nor graph edits carry it.
-    _imp->variablesDivider = AppManager::createKnob<KnobSeparator>(this, std::string());
-    _imp->variablesDivider->setName(kProjectParamVariablesDivider);
-    _imp->variablesDivider->setIsPersistent(false);
-    rfvPage->addKnob(_imp->variablesDivider);
-
-    _imp->projectVariablesGroup = AppManager::createKnob<KnobGroup>(this, tr(kProjectParamProjectVariablesLabel));
-    _imp->projectVariablesGroup->setName(kProjectParamProjectVariables);
-    _imp->projectVariablesGroup->setAsUserKnob(true);
-    _imp->projectVariablesGroup->setDefaultValue(true);
-    rfvPage->addKnob(_imp->projectVariablesGroup);
-
     comments->setAsMultiLine();
     comments->setAnimationEnabled(false);
     infoPage->addKnob(comments);
@@ -4393,7 +4381,7 @@ Project::isPathVariable(const KnobI* knob) const
     }
     const KnobIPtr parent = knob->getParentKnob();
 
-    return parent && ((parent == _imp->rfvGroup) || (parent == _imp->projectVariablesGroup));
+    return parent && (parent == _imp->rfvGroup);
 }
 
 void
@@ -4720,10 +4708,7 @@ Project::getKnobsSpellingPathVariable(const std::string& name) const
             }
         }
     }
-    for (const KnobGroupPtr& group : { _imp->rfvGroup, _imp->projectVariablesGroup }) {
-        if (!group) {
-            continue;
-        }
+    if (const KnobGroupPtr& group = _imp->rfvGroup) {
         const KnobsVec variables = group->getChildren();
         for (KnobsVec::const_iterator k = variables.begin(); k != variables.end(); ++k) {
             if (isPathValuedKnob(**k) && spellsPathVariable(pathKnobValue(*k), name)) {
@@ -4745,10 +4730,7 @@ void
 Project::onPathVariableDeclarationsChanged()
 {
     std::shared_ptr<std::map<std::string, KnobIPtr>> after = std::make_shared<std::map<std::string, KnobIPtr>>();
-    for (const KnobGroupPtr& group : { _imp->rfvGroup, _imp->projectVariablesGroup }) {
-        if (!group) {
-            continue;
-        }
+    if (const KnobGroupPtr& group = _imp->rfvGroup) {
         const KnobsVec children = group->getChildren();
         for (KnobsVec::const_iterator it = children.begin(); it != children.end(); ++it) {
             const std::string& name = (*it)->getName();
@@ -4823,10 +4805,7 @@ void
 Project::fixRelativePathVariables(const std::string& projectPathName,
                                   const std::string& newProjectPath)
 {
-    for (const KnobGroupPtr& group : { _imp->rfvGroup, _imp->projectVariablesGroup }) {
-        if (!group) {
-            continue;
-        }
+    if (const KnobGroupPtr& group = _imp->rfvGroup) {
         const KnobsVec variables = group->getChildren();
         for (KnobsVec::const_iterator it = variables.begin(); it != variables.end(); ++it) {
             KnobStringBase* isString = dynamic_cast<KnobStringBase*>(it->get());
@@ -5188,72 +5167,17 @@ Project::isOnVariablesPage(const KnobIPtr& knob)
     return false;
 }
 
-KnobGroupPtr
-Project::getProjectVariablesGroup() const
-{
-    return _imp->projectVariablesGroup;
-}
-
 bool
 Project::isVariablesPageOrGroup(const KnobIPtr& knob) const
 {
     if (!knob || (knob->getHolder() != this)) {
         return false;
     }
-    if ((knob == _imp->rfvGroup) || (knob == _imp->variablesDivider) || (knob == _imp->projectVariablesGroup)) {
+    if (knob == _imp->rfvGroup) {
         return true;
     }
 
     return _imp->rfvGroup && (knob == _imp->rfvGroup->getParentKnob());
-}
-
-KnobIPtr
-Project::variablesPageDestination(const KnobIPtr& parent,
-                                  bool admittedInRFVGroup,
-                                  int* index) const
-{
-    const KnobGroupPtr& rfv = _imp->rfvGroup;
-    const KnobGroupPtr& others = _imp->projectVariablesGroup;
-    if (!parent || !rfv || !others) {
-        return parent;
-    }
-    if (parent == rfv) {
-        if (admittedInRFVGroup) {
-            return parent;
-        }
-        *index = -1;
-
-        return others;
-    }
-    if (parent != rfv->getParentKnob()) {
-        return parent;
-    }
-    // The page holds the RFV group, the divider and the Project Variables group, in that order:
-    // an index names the gap before one of them.
-    const int gap = *index;
-    if (admittedInRFVGroup && (gap >= 0) && (gap <= 1)) {
-        *index = (gap == 0) ? 0 : -1;
-
-        return rfv;
-    }
-    *index = (gap == 2) ? 0 : -1;
-
-    return others;
-}
-
-void
-Project::keepVariablesPageLayout()
-{
-    const KnobPagePtr page = _imp->rfvGroup ? std::dynamic_pointer_cast<KnobPage>(_imp->rfvGroup->getParentKnob()) : KnobPagePtr();
-    if (!page || !_imp->projectVariablesGroup) {
-        return;
-    }
-    const KnobsVec children = page->getChildren();
-    for (KnobsVec::const_iterator it = children.begin(); it != children.end(); ++it) {
-        if (((*it)->getParentKnob() == page) && (*it)->isUserKnob() && !isVariablesPageOrGroup(*it)) {
-            _imp->projectVariablesGroup->addKnob(*it);
-        }
-    }
 }
 
 void
@@ -5261,10 +5185,7 @@ Project::refreshVariablesAfterTimeChange(bool isPlayback,
                                          double time)
 {
     assert(QThread::currentThread() == qApp->thread());
-    for (const KnobGroupPtr& group : { _imp->rfvGroup, _imp->projectVariablesGroup }) {
-        if (!group) {
-            continue;
-        }
+    if (const KnobGroupPtr& group = _imp->rfvGroup) {
         const KnobsVec children = group->getChildren();
         for (KnobsVec::const_iterator it = children.begin(); it != children.end(); ++it) {
             (*it)->onTimeChanged(isPlayback, time);
@@ -5275,7 +5196,6 @@ Project::refreshVariablesAfterTimeChange(bool isPlayback,
 void
 Project::onUserKnobsChanged()
 {
-    keepVariablesPageLayout();
     onPathVariableDeclarationsChanged();
     RFV::refreshNodeVariableGroups(*this);
     // An expression reading rfv may name a variable the project declares only from here on.

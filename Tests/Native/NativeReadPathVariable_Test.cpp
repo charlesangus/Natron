@@ -144,16 +144,17 @@ protected:
     }
 };
 
-// Every string, file, path, integer and menu knob of either variables group expands as [name] in
+// Every string, file, path, integer and menu knob of the variables group expands as [name] in
 // a file path, a menu as its selected option's label.
-TEST_F(NativeReadPathVariableTest, TheVariablesOfEitherGroupExpandInAReadFilePath)
+TEST_F(NativeReadPathVariableTest, TheVariablesExpandInAReadFilePath)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
     const std::string root = dir.path().toStdString();
     setProjectDirectory(root);
 
-    for (const KnobGroupPtr& group : { project()->getRFVGroup(), project()->getProjectVariablesGroup() }) {
+    {
+        const KnobGroupPtr group = project()->getRFVGroup();
         ASSERT_TRUE(bool(group));
         const std::string prefix = group->getName();
         KnobStringPtr text = project()->createStringKnob(prefix + "String", "String");
@@ -191,8 +192,8 @@ TEST_F(NativeReadPathVariableTest, TheVariablesOfEitherGroupExpandInAReadFilePat
     }
 }
 
-// A float or a checkbox has no one spelling a path could rely on: neither expands, in either
-// group, and its [name] stays as typed.
+// A float or a checkbox has no one spelling a path could rely on: neither expands
+// and its [name] stays as typed.
 TEST_F(NativeReadPathVariableTest, AFloatOrBoolVariableStaysUnexpanded)
 {
     QTemporaryDir dir;
@@ -200,7 +201,8 @@ TEST_F(NativeReadPathVariableTest, AFloatOrBoolVariableStaysUnexpanded)
     const std::string root = dir.path().toStdString();
     setProjectDirectory(root);
 
-    for (const KnobGroupPtr& group : { project()->getRFVGroup(), project()->getProjectVariablesGroup() }) {
+    {
+        const KnobGroupPtr group = project()->getRFVGroup();
         ASSERT_TRUE(bool(group));
         const std::string prefix = group->getName();
         KnobDoublePtr gain = project()->createDoubleKnob(prefix + "Float", "Float", 1);

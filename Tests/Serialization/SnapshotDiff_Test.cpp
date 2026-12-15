@@ -457,8 +457,7 @@ variable(const std::string& name,
     return knob;
 }
 
-// project with the Variables page every project saves, holding variables in its RFV group and an
-// empty Project Variables group.
+// project with the Variables page every project saves, holding variables in its RFV group.
 ProjectSerialization
 withVariables(ProjectSerialization project,
               const std::list<KnobSerialization>& variables)
@@ -469,7 +468,7 @@ withVariables(ProjectSerialization project,
     GroupKnobChildSerialization group;
     group.isGroup = true;
     group.group.name = "rfvVariables";
-    group.group.label = "Reverse-Flow Variables";
+    group.group.label = "Variables";
     group.group.isOpened = true;
     group.group.isRFVGroup = true;
     for (const KnobSerialization& variable : variables) {
@@ -478,12 +477,6 @@ withVariables(ProjectSerialization project,
         group.group.children.push_back(child);
     }
     page.children.push_back(group);
-    GroupKnobChildSerialization others;
-    others.isGroup = true;
-    others.group.name = "projectVariables";
-    others.group.label = "Project Variables";
-    others.group.isOpened = true;
-    page.children.push_back(others);
     project.userPages.push_front(page);
 
     return project;

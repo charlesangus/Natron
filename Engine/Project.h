@@ -60,14 +60,11 @@ CLANG_DIAG_ON(uninitialized)
 #include "Serialization/SerializationFwd.h"
 
 // The project's Variables page: the RFV group holding the project's Reverse-Flow Variables (see
-// RFV.h), a divider, then the group holding the project's other user knobs.
+// RFV.h).
 #define kProjectParamRFVPage "rfvPage"
 #define kProjectParamRFVPageLabel "Variables"
 #define kProjectParamRFVVariables "rfvVariables"
-#define kProjectParamRFVVariablesLabel "Reverse-Flow Variables"
-#define kProjectParamVariablesDivider "variablesDivider"
-#define kProjectParamProjectVariables "projectVariables"
-#define kProjectParamProjectVariablesLabel "Project Variables"
+#define kProjectParamRFVVariablesLabel "Variables"
 
 NATRON_NAMESPACE_ENTER
 
@@ -529,7 +526,7 @@ public:
 
     /**
      * @brief Whether knob expands as [name] in file paths: a string, file, path (not a list of
-     * paths), one-dimension integer or menu knob of the variables page's RFV or Project Variables
+     * paths), one-dimension integer or menu knob of the variables page's RFV
      * group. Only the string, file and path ones can name a folder (see getPathVariableTargets()).
      **/
     bool isPathVariable(const KnobI* knob) const;
@@ -752,40 +749,15 @@ public:
     KnobGroupPtr getRFVGroup() const;
 
     /**
-     * @brief The group below the RFV group on the variables page holding the project's other user
-     * knobs on that page.
-     **/
-    KnobGroupPtr getProjectVariablesGroup() const;
-
-    /**
      * @brief Whether knob is a project knob that is the variables page or sits on it.
      **/
     static bool isOnVariablesPage(const KnobIPtr& knob);
 
     /**
-     * @brief Whether knob is the variables page, its RFV group, its divider or its Project
-     * Variables group, which every project has: they are never deleted, moved or rebuilt, and
+     * @brief Whether knob is the variables page or its RFV group, which every project has: they are never deleted, moved or rebuilt, and
      * saved pages and undo snapshots are restored into them by name.
      **/
     bool isVariablesPageOrGroup(const KnobIPtr& knob) const;
-
-    /**
-     * @brief Where a knob aimed at parent at index lands on the variables page: nothing sits on
-     * the page itself, so an index above the divider goes into the RFV group and one below it into
-     * the Project Variables group, and a knob the RFV group refuses goes to the end of the Project
-     * Variables group. Any other parent is returned unchanged.
-     * @param admittedInRFVGroup whether the RFV group would take the knob, see
-     * RFV::isAdmittedInRFVGroup().
-     **/
-    KnobIPtr variablesPageDestination(const KnobIPtr& parent,
-                                      bool admittedInRFVGroup,
-                                      int* index) const;
-
-    /**
-     * @brief Moves a user knob left directly on the variables page, as a hand-written file can
-     * leave one, to the end of the Project Variables group.
-     **/
-    void keepVariablesPageLayout();
 
     /**
      * @brief Appends the layout of every user page, the variables page included, in page order.

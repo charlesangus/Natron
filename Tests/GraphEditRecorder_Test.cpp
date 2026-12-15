@@ -639,7 +639,7 @@ TEST_F(GraphEditRecorderTest, AddingALayerGivesOneSetProjectData)
     EXPECT_TRUE(data->layers.has_value());
 }
 
-TEST_F(GraphEditRecorderTest, ProjectVariablesGiveSetProjectDataInTheirOrder)
+TEST_F(GraphEditRecorderTest, VariablesOnTheProjectGiveSetProjectDataInTheirOrder)
 {
     KnobGroupPtr variables = project()->getRFVGroup();
     ASSERT_NE(variables, nullptr);

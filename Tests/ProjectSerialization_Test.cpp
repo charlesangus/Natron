@@ -1325,29 +1325,19 @@ TEST_F(BaseTest, ProjectUserPagesSurviveSaveAndLoad)
     EXPECT_TRUE(projectUserKnobNamesBesidesVariables(project).empty());
 }
 
-// The variables page is saved as a user page holding its two groups, the RFV group first. The
-// divider between them is not saved, and a load keeps the page's order: RFV group, divider,
-// Project Variables.
-TEST_F(BaseTest, ProjectVariablesPageSavesItsVariablesAndOrdinaryKnobs)
+// The variables page is saved as a user page holding only the RFV group, and a load keeps it.
+TEST_F(BaseTest, VariablesPageSavesOnlyItsVariables)
 {
     ProjectPtr project = getApp()->getProject();
     KnobGroupPtr group = project->getRFVGroup();
     ASSERT_TRUE(group != nullptr);
-    KnobGroupPtr others = project->getProjectVariablesGroup();
-    ASSERT_TRUE(others != nullptr);
     KnobPagePtr variablesPage = std::dynamic_pointer_cast<KnobPage>(project->getKnobByName(kProjectParamRFVPage));
     ASSERT_TRUE(variablesPage != nullptr);
-    KnobIPtr divider = project->getKnobByName(kProjectParamVariablesDivider);
-    ASSERT_TRUE(divider != nullptr);
 
     KnobDoublePtr gain = project->createDoubleKnob("rfvGain", "Gain", 1);
     ASSERT_TRUE(gain != nullptr);
     ASSERT_TRUE(group->addKnob(gain));
     gain->setValue(0.25);
-    KnobIntPtr take = project->createIntKnob("takeNumber", "Take Number", 1);
-    ASSERT_TRUE(take != nullptr);
-    ASSERT_TRUE(others->addKnob(take));
-    take->setValue(3);
 
     QTemporaryDir tmp;
     ASSERT_TRUE(tmp.isValid());
@@ -1361,27 +1351,19 @@ TEST_F(BaseTest, ProjectVariablesPageSavesItsVariablesAndOrdinaryKnobs)
         ASSERT_EQ((std::size_t)1, saved.userPages.size());
         const Serialization::GroupKnobSerialization& page = saved.userPages.front();
         EXPECT_EQ(std::string(kProjectParamRFVPage), page.name);
-        ASSERT_EQ((std::size_t)2, page.children.size());
+        ASSERT_EQ((std::size_t)1, page.children.size());
         const Serialization::GroupKnobChildSerialization& first = page.children.front();
         ASSERT_TRUE(first.isGroup);
         EXPECT_EQ(std::string(kProjectParamRFVVariables), first.group.name);
         EXPECT_TRUE(first.group.isRFVGroup);
         ASSERT_EQ((std::size_t)1, first.group.children.size());
         EXPECT_EQ(std::string("rfvGain"), first.group.children.front().knob.name);
-        const Serialization::GroupKnobChildSerialization& second = page.children.back();
-        ASSERT_TRUE(second.isGroup);
-        EXPECT_EQ(std::string(kProjectParamProjectVariables), second.group.name);
-        EXPECT_FALSE(second.group.isRFVGroup);
-        ASSERT_EQ((std::size_t)1, second.group.children.size());
-        EXPECT_EQ(std::string("takeNumber"), second.group.children.front().knob.name);
         for (const Serialization::KnobSerialization& knob : saved.projectKnobs) {
             EXPECT_NE(std::string("rfvGain"), knob.name);
-            EXPECT_NE(std::string("takeNumber"), knob.name);
         }
     }
 
     gain.reset();
-    take.reset();
     project->reset(false, true);
     EXPECT_TRUE(projectUserKnobNamesBesidesVariables(project).empty());
     EXPECT_TRUE(project->getRFVGroup() == group);
@@ -1393,16 +1375,9 @@ TEST_F(BaseTest, ProjectVariablesPageSavesItsVariablesAndOrdinaryKnobs)
     ASSERT_TRUE(gain2 != NULL);
     EXPECT_TRUE(gain2->getParentKnob() == group);
     EXPECT_DOUBLE_EQ(0.25, gain2->getValue());
-    KnobInt* take2 = dynamic_cast<KnobInt*>(project->getKnobByName("takeNumber").get());
-    ASSERT_TRUE(take2 != NULL);
-    EXPECT_TRUE(take2->isUserKnob());
-    EXPECT_TRUE(take2->getParentKnob() == others);
-    EXPECT_EQ(3, take2->getValue());
     const KnobsVec pageChildren = variablesPage->getChildren();
-    ASSERT_EQ((std::size_t)3, pageChildren.size());
+    ASSERT_EQ((std::size_t)1, pageChildren.size());
     EXPECT_TRUE(pageChildren[0] == group);
-    EXPECT_TRUE(pageChildren[1] == divider);
-    EXPECT_TRUE(pageChildren[2] == others);
 
     project->reset(false, true);
     EXPECT_TRUE(projectUserKnobNamesBesidesVariables(project).empty());

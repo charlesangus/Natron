@@ -203,17 +203,16 @@ findUserContainer(KnobHolder* holder,
 }
 
 bool
-isProjectVariablesPageOrGroup(KnobHolder* holder,
-                              const KnobIPtr& knob)
+isVariablesPageOrGroupOf(KnobHolder* holder,
+                         const KnobIPtr& knob)
 {
     Project* project = dynamic_cast<Project*>(holder);
 
     return project && project->isVariablesPageOrGroup(knob);
 }
 
-// Nothing sits on the project's Variables page outside its two groups: a place on that page, or
-// in the RFV group for a knob it refuses, maps into one of them (see
-// Project::variablesPageDestination()). Any other place is kept.
+// The project's Variables page holds only its group: a knob aimed at the page lands at the end of
+// that group. Any other place is kept.
 KnobIPtr
 variablesDestination(const KnobIPtr& parent,
                      const KnobIPtr& knob,
@@ -224,9 +223,12 @@ variablesDestination(const KnobIPtr& parent,
         return parent;
     }
     const KnobGroupPtr rfv = project->getRFVGroup();
-    const bool admitted = rfv && RFV::isAdmittedInRFVGroup(*rfv, knob);
+    if (!rfv || (parent == rfv)) {
+        return parent;
+    }
+    *index = -1;
 
-    return project->variablesPageDestination(parent, admitted, index);
+    return rfv;
 }
 
 bool
@@ -1417,7 +1419,7 @@ validateSpec(KnobHolder* holder,
         if ((spec.typeName != knob->typeName()) || (spec.dimension != knob->getDimension())) {
             return "The type of a parameter is changed with changeUserKnobType().";
         }
-        if (isProjectVariablesPageOrGroup(holder, knob)) {
+        if (isVariablesPageOrGroupOf(holder, knob)) {
             return "The project's Variables page and group cannot be edited.";
         }
     } else if (!isCreatableUserKnobType(spec.typeName, spec.dimension)) {
@@ -1459,6 +1461,9 @@ validateSpec(KnobHolder* holder,
         }
         if (knob && isAncestorOrSelf(knob, parent)) {
             return "A group cannot be moved into itself.";
+        }
+        if (isVariablesPageOrGroupOf(holder, parent) && !(knob ? RFV::isVariableKnobType(knob) : Serialization::getKnobTypeTraits(spec.typeName).hasValue)) {
+            return "The project's Variables page holds only parameters that hold a value, so a " + spec.typeName + " cannot be added to " + spec.parentName + ".";
         }
         int index = spec.index;
         if (knob && !isPlacedAt(holder, knob, spec.parentName, spec.index) && !acceptsChild(variablesDestination(parent, knob, &index), knob)) {
@@ -1608,7 +1613,7 @@ bool
 deleteUserKnob(KnobHolder* holder,
                const KnobIPtr& knob)
 {
-    if (!holder || !knob || !knob->isUserKnob() || (knob->getHolder() != holder) || isProjectVariablesPageOrGroup(holder, knob)) {
+    if (!holder || !knob || !knob->isUserKnob() || (knob->getHolder() != holder) || isVariablesPageOrGroupOf(holder, knob)) {
         return false;
     }
     UserKnobsUndoScope undo(holder, "Remove parameter " + knob->getName());
@@ -1624,7 +1629,7 @@ moveUserKnob(KnobHolder* holder,
              const KnobIPtr& knob,
              bool up)
 {
-    if (!holder || !knob || !knob->isUserKnob() || (knob->getHolder() != holder) || isProjectVariablesPageOrGroup(holder, knob)) {
+    if (!holder || !knob || !knob->isUserKnob() || (knob->getHolder() != holder) || isVariablesPageOrGroupOf(holder, knob)) {
         return false;
     }
     UserKnobsUndoScope undo(holder, "Move parameter " + knob->getName(), false);

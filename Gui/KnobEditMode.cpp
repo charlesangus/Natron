@@ -124,19 +124,19 @@ childrenOf(const KnobIPtr& parent)
 }
 
 bool
-isProjectVariablesBuiltIn(const KnobIPtr& knob)
+isVariablesBuiltIn(const KnobIPtr& knob)
 {
     const Project* isProject = knob ? dynamic_cast<const Project*>(knob->getHolder()) : nullptr;
 
     return isProject && isProject->isVariablesPageOrGroup(knob);
 }
 
-// An RFV group, the project's Variables page with its groups and divider, the page or group
+// An RFV group, the project's Variables page and its group, the page or group
 // holding one, and a plug-in's own control placed in one can be neither edited, deleted nor moved.
 bool
 isPinnedKnob(const KnobIPtr& knob)
 {
-    if (RFV::isPluginControl(knob) || isProjectVariablesBuiltIn(knob)) {
+    if (RFV::isPluginControl(knob) || isVariablesBuiltIn(knob)) {
         return true;
     }
     KnobGroup* isGroup = dynamic_cast<KnobGroup*>(knob.get());
@@ -435,9 +435,9 @@ private:
             paintSelectionFrame(p, rect(), false);
         }
         // A pinned user knob, such as the variables group, keeps its look: only a plug-in's own
-        // rows are dimmed, but for the divider between the project's variables groups.
+        // rows are dimmed.
         for (std::size_t i = 0; i < rs.size(); ++i) {
-            if (!rs[i].knob->isUserKnob() && !isProjectVariablesBuiltIn(rs[i].knob)) {
+            if (!rs[i].knob->isUserKnob()) {
                 p.fillRect(rs[i].rect, QColor(30, 30, 30, 140));
             }
         }
@@ -768,23 +768,6 @@ private:
                 ret.valid = false;
             }
         }
-        // Nothing sits on the project's Variables page outside its two groups, so a drop between
-        // them goes into the nearer one. A new knob the RFV group refuses lands in Project
-        // Variables when it is added.
-        Project* isProject = dynamic_cast<Project*>(_mode->getHolder());
-        const KnobGroupPtr rfv = isProject ? isProject->getRFVGroup() : KnobGroupPtr();
-        const KnobIPtr dropParent = ret.parent.lock();
-        if (rfv && ret.valid && dropParent && ((dropParent == rfv) || (dropParent == rfv->getParentKnob()))) {
-            const bool admitted = !moving || RFV::isAdmittedInRFVGroup(*rfv, moving);
-            int index = ret.index;
-            const KnobIPtr destination = isProject->variablesPageDestination(dropParent, admitted, &index);
-            if (destination != dropParent) {
-                ret.parent = destination;
-                ret.index = (index < 0) ? (int)childrenOf(destination).size() : index;
-                ret.text = QObject::tr("Insert into %1").arg(displayName(destination));
-            }
-        }
-
         return ret;
     } // dropTargetAt
 
@@ -1368,10 +1351,7 @@ KnobEditMode::addKnob(const QString& entryId,
     KnobGroup* isRFVGroup = dynamic_cast<KnobGroup*>(parent.get());
     const bool isVariableType = !entry->isLabel && (spec.typeName != KnobGroup::typeNameStatic()) && (spec.typeName != KnobButton::typeNameStatic()) && (spec.typeName != KnobSeparator::typeNameStatic());
     Project* isProject = dynamic_cast<Project*>(holder);
-    if (isProject && isProject->isVariablesPageOrGroup(parent)) {
-        // Only a value can be a reverse-flow variable: anything else goes in Project Variables.
-        target = isProject->variablesPageDestination(parent, isVariableType, &index);
-    } else if (isRFVGroup && isRFVGroup->isRFVGroup() && !isVariableType && parent->getParentKnob()) {
+    if (!isProject && isRFVGroup && isRFVGroup->isRFVGroup() && !isVariableType && parent->getParentKnob()) {
         // Only a value can be a variable: anything else goes on the group's page, below it.
         target = parent->getParentKnob();
         index = -1;
@@ -1469,10 +1449,6 @@ KnobEditMode::addKnobFrom(const KnobIPtr& source,
         return KnobIPtr();
     }
     KnobIPtr target = parent;
-    Project* isProject = dynamic_cast<Project*>(holder);
-    if (isProject && isProject->isVariablesPageOrGroup(parent)) {
-        target = isProject->variablesPageDestination(parent, RFV::isVariableKnobType(source), &index);
-    }
     KnobPagePtr page = std::dynamic_pointer_cast<KnobPage>(target);
     KnobGroupPtr group = std::dynamic_pointer_cast<KnobGroup>(target);
     if (page && !page->isUserKnob()) {

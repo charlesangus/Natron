@@ -102,7 +102,7 @@ protected:
     }
 };
 
-TEST_F(RFVPythonTest, AddsProjectVariablesReadableThroughTheApp)
+TEST_F(RFVPythonTest, AddsVariablesToTheProjectReadableThroughTheApp)
 {
     const std::string a = app();
     const std::string script = "gain = " + a + ".createDoubleParam('gain', 'Gain')\n"

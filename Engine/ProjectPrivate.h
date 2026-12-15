@@ -137,8 +137,6 @@ public:
     KnobStringPtr onNodeCreated;
     KnobStringPtr onNodeDeleted;
     KnobGroupPtr rfvGroup;
-    KnobSeparatorPtr variablesDivider;
-    KnobGroupPtr projectVariablesGroup;
     // The knobs of the variables page that expand as [name] in file paths, by name, for render
     // threads. Retaken on the main thread whenever the user knobs change.
     std::shared_ptr<const std::map<std::string, KnobIPtr>> pathVariables;

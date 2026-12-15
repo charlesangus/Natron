@@ -282,7 +282,7 @@ createTextForKnob(const KnobIPtr& knob)
     return text;
 }
 
-// An RFV group, the project's Variables page with its groups and divider, the page holding one,
+// An RFV group, the project's Variables page, the page holding one,
 // and a plug-in's own control placed in one can be neither deleted, edited nor moved.
 static bool
 isPinnedKnob(const KnobIPtr& knob)

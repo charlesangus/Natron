@@ -311,7 +311,7 @@ ProjectPrivate::restoreFromSerializedData(qint64 creationDate,
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
 // Leaves out of children what would land on a knob the project already has, but for the
-// Variables page's two groups, which are refilled: restoring any other would turn that knob into
+// Variables page's group, which is refilled: restoring any other would turn that knob into
 // a user knob.
 void
 dropTakenUserKnobNames(const Project& project,
@@ -321,7 +321,7 @@ dropTakenUserKnobNames(const Project& project,
     for (std::list<Serialization::GroupKnobChildSerialization>::iterator it = children->begin(); it != children->end();) {
         const std::string name = it->isGroup ? it->group.name : NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly(it->knob.name);
         const KnobIPtr taken = project.getKnobByName(name);
-        if (taken && !(it->isGroup && ((taken == project.getRFVGroup()) || (taken == project.getProjectVariablesGroup())))) {
+        if (taken && !(it->isGroup && (taken == project.getRFVGroup()))) {
             dropped->push_back(name);
             it = children->erase(it);
             continue;

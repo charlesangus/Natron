@@ -58,3 +58,6 @@ Code (origin/main, 2026-12-05):
 - 2026-12-05 — CPU BVH for headless placement, plus Hydra picking for viewer hover and snapping (user, grill).
 - 2026-12-05 — Collision purpose is a per-node choice (Default / Render / Proxy) on every node that casts rays (user, grill).
 - 2026-12-05 — Ships on its own, not in F50 - Set Dressing Tools: M792 - Instance Overlap Removal and M793 - USD Scatter Instances (outside the Feature) need it, and M584 - Layout Instance Painting needs M792, so membership would deadlock the Feature (planner).
+- 2026-12-14 — Code lives in `Engine/Nodes/Scene/` (auto-globbed), not `Engine/Scene/` (doesn't exist). Top-level `Engine/` TUs build under the restricted Python API, and pxr headers don't compile there. The Python wrapper header `Engine/PySceneRayCaster.h` is pxr-free (implementer).
+- 2026-12-14 — Python takes the stage as a `UsdUtils.StageCache` id (`cache.Insert(stage).ToLongInt()`), because the Python API exposes no USD types (implementer).
+- 2026-12-14 — Purpose rule: every purpose includes `default` geometry. Render uses proxy only where a prim's parent has no render mesh; Proxy is the reverse. Guide geometry and invisible prims are never hit. A hit inside nested instancers reports the outermost instancer (implementer).

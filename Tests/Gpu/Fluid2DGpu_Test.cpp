@@ -20,8 +20,8 @@
 
 #include "BaseTest.h"
 #include "CacheMemoryPressureGuard.h"
+#include "Native/NativePluginIdentity.h"
 #include "NativeParity.h"
-#include "NativePluginIdentity.h"
 #include "RenderBothWays.h"
 
 #include "Gpu/GpuTestSelector.h"

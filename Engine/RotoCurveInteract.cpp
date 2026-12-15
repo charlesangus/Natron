@@ -4114,7 +4114,7 @@ RotoCurveInteract::onViewportSelectionCleared()
 }
 
 void
-RotoCurveInteract::onViewportSelectionUpdated(const RectD& rectangle,
+RotoCurveInteract::onViewportSelectionUpdated(const ViewportSelection& selection,
                                               bool onRelease)
 {
     if (!onRelease || !getNode()->isSettingsPanelVisible()) {
@@ -4147,7 +4147,10 @@ RotoCurveInteract::onViewportSelectionUpdated(const RectD& rectangle,
         }
 
         if (isBezier) {
-            SelectedCPs points = isBezier->controlPointsWithinRect(rectangle.x1, rectangle.x2, rectangle.y1, rectangle.y2, 0, selectionMode);
+            SelectedCPs points = isBezier->controlPointsWhere([&selection](double x, double y) {
+                return selection.contains(x, y);
+            },
+                                                              selectionMode);
             if (selectedTool != eRotoToolSelectCurves) {
                 for (SelectedCPs::iterator ptIt = points.begin(); ptIt != points.end(); ++ptIt) {
                     if (!featherVisible && ptIt->first->isFeatherPoint()) {
@@ -4277,6 +4280,55 @@ RotoCurveInteract::claimsAltPenDown(double time,
     }
 
     return false;
+}
+
+bool
+RotoCurveInteract::pressPicksDrawnItem(double time,
+                                       const QPointF& pos) const
+{
+    // Every other tool makes or changes something wherever it is pressed.
+    switch (selectedTool) {
+    case eRotoToolSelectAll:
+    case eRotoToolSelectPoints:
+    case eRotoToolSelectFeatherPoints:
+    case eRotoToolSelectCurves:
+        break;
+    default:
+
+        return false;
+    }
+    const bool featherVisible = isFeatherVisible();
+    if ((selectedTool == eRotoToolSelectFeatherPoints) && !featherVisible) {
+        return false;
+    }
+    const std::pair<double, double> pixelScale = getPixelScale();
+
+    // The same tests, tolerances and tools as onOverlayPenDown.
+    int nearbyBezierCPIndex;
+    double nearbyBezierT;
+    bool isFeather;
+    if (nearbyShownBezier(pos, kBezierSelectionTolerance * pixelScale.first, &nearbyBezierCPIndex, &nearbyBezierT, &isFeather)) {
+        return true;
+    }
+    if (selectedTool != eRotoToolSelectCurves) {
+        const double tangentSelectionTol = kTangentHandleSelectionTolerance * pixelScale.first;
+        for (SelectedCPs::const_iterator it = selectedCps.begin(); it != selectedCps.end(); ++it) {
+            for (const BezierCPPtr& cp : { it->first, it->second }) {
+                if (!cp || (cp->isFeatherPoint() && !featherVisible)) {
+                    continue;
+                }
+                const bool toolTakes = (selectedTool == eRotoToolSelectAll) || ((selectedTool == eRotoToolSelectFeatherPoints) == cp->isFeatherPoint());
+                if (toolTakes && (cp->isNearbyTangent(true, time, ViewIdx(0), pos.x(), pos.y(), tangentSelectionTol) >= 0)) {
+                    return true;
+                }
+            }
+        }
+        if ((selectedTool != eRotoToolSelectPoints) && featherVisible && isNearbyFeatherBar(time, pixelScale, pos).first) {
+            return true;
+        }
+    }
+
+    return isMouseInteractingWithCPSBbox(pos, kControlPointSelectionTolerance * pixelScale.first, pixelScale) != eEventStateNone;
 }
 
 void

@@ -26,6 +26,7 @@
 #include "NodeViewerContext.h"
 
 #include <map>
+#include <optional>
 
 #include <QAction>
 #include <QCoreApplication>
@@ -853,12 +854,16 @@ NodeViewerContext::updateSelectionFromViewerSelectionRectangle(bool onRelease)
         return;
     }
     NodePtr node = n->getNode();
-    if ( !node || !node->isActivated() ) {
+    if (!node || !node->isActivated() || !_imp->viewerTab) {
         return;
     }
     RectD rect;
     _imp->viewer->getSelectionRectangle(rect.x1, rect.x2, rect.y1, rect.y2);
-    node->getEffectInstance()->onInteractViewportSelectionUpdated(rect, onRelease);
+    const std::optional<ViewportSelection> selection = _imp->viewerTab->overlayViewportSelection(node, rect);
+    if (!selection) {
+        return;
+    }
+    node->getEffectInstance()->onInteractViewportSelectionUpdated(*selection, onRelease);
 }
 
 void
@@ -870,7 +875,7 @@ NodeViewerContext::onViewerSelectionCleared()
         return;
     }
     NodePtr node = n->getNode();
-    if ( !node || !node->isActivated() ) {
+    if (!node || !node->isActivated() || !_imp->viewerTab || !_imp->viewerTab->overlayTakesPenEvents(node)) {
         return;
     }
     node->getEffectInstance()->onInteractViewportSelectionCleared();

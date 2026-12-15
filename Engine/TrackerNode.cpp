@@ -2409,7 +2409,7 @@ TrackerNode::onInteractViewportSelectionCleared()
 }
 
 void
-TrackerNode::onInteractViewportSelectionUpdated(const RectD& rectangle,
+TrackerNode::onInteractViewportSelectionUpdated(const ViewportSelection& selection,
                                                 bool onRelease)
 {
     if (!onRelease) {
@@ -2434,7 +2434,7 @@ TrackerNode::onInteractViewportSelectionUpdated(const RectD& rectangle,
         double x, y;
         x = center->getValue(0);
         y = center->getValue(1);
-        if ( (x >= rectangle.x1) && (x <= rectangle.x2) && (y >= rectangle.y1) && (y <= rectangle.y2) ) {
+        if (selection.contains(x, y)) {
             selectedMarkers.push_back(allMarkers[i]);
         }
     }

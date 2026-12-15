@@ -1058,6 +1058,13 @@ SplineWarp::drawOverlay(double time,
 }
 
 bool
+SplineWarp::onOverlayPressPicksDrawnItem(double time,
+                                         const QPointF& pos)
+{
+    return _ui->pressPicksDrawnItem(time, pos);
+}
+
+bool
 SplineWarp::onOverlayPenDown(double time,
                              const RenderScale& /*renderScale*/,
                              ViewIdx /*view*/,
@@ -1161,10 +1168,10 @@ SplineWarp::onInteractViewportSelectionCleared()
 }
 
 void
-SplineWarp::onInteractViewportSelectionUpdated(const RectD& rectangle,
+SplineWarp::onInteractViewportSelectionUpdated(const ViewportSelection& selection,
                                                bool onRelease)
 {
-    _ui->onViewportSelectionUpdated(rectangle, onRelease);
+    _ui->onViewportSelectionUpdated(selection, onRelease);
 }
 
 std::vector<double>

@@ -1543,6 +1543,19 @@ Retouch::drawOverlay(double time,
 } // Retouch::drawOverlay
 
 bool
+Retouch::onOverlayPressPicksDrawnItem(double time,
+                                      const QPointF& pos)
+{
+    const RotoToolEnum tool = _ui->getSelectedTool();
+    // onOverlayPenDown picks a brush or a source under these tools before the curve interact.
+    if (((tool == eRotoToolSelectAll) || (tool == eRotoToolSelectCurves) || (tool == eRotoToolSelectPoints)) && (pickSource(time, pos) || pickBrush(time, pos))) {
+        return true;
+    }
+
+    return _ui->pressPicksDrawnItem(time, pos);
+}
+
+bool
 Retouch::onOverlayPenDown(double time,
                           const RenderScale& /*renderScale*/,
                           ViewIdx /*view*/,
@@ -1749,10 +1762,10 @@ Retouch::onInteractViewportSelectionCleared()
 }
 
 void
-Retouch::onInteractViewportSelectionUpdated(const RectD& rectangle,
+Retouch::onInteractViewportSelectionUpdated(const ViewportSelection& selection,
                                             bool onRelease)
 {
-    _ui->onViewportSelectionUpdated(rectangle, onRelease);
+    _ui->onViewportSelectionUpdated(selection, onRelease);
 }
 
 RC::Params

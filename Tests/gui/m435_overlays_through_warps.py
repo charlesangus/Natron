@@ -16,6 +16,16 @@ For each Roto case the test waits for the "Overlay mapping pending" cue to clear
     Roto point to have moved.
 After the SplineWarp drag, a press made at once after a state change, and one made at once on a frame no
 pen map was prepared for, must each drag the point; the fresh-frame press must be held and replayed.
+The roto-splinewarp-panels case opens the SplineWarp's panel as well as the Roto's. While the SplineWarp's
+panel holds the curve hosts' viewer slot, a rubber band over where the Roto corner would be without the
+warp must leave the Roto shape unselected; a click on a SplineWarp handle must select in the SplineWarp and
+not the Roto; a click where the corner would be without the warp must select nothing; and a click on the
+corner where the warp draws it, which the SplineWarp declines, must fall through to the Roto and select its
+shape, handing the Roto the slot so that a rubber band over the drawn corner then selects the shape too.
+With the Roto's panel reopened, so that it holds the slot, a
+rubber band and a click on the corner where the warp draws it must select the shape, and a rubber band
+and a click where the corner would be without the warp must not. The Roto selection is read from its
+panel's curve list.
 For the CornerPin case it compares the drawn handle with the corner of the rendered quad within 2 px, and
 requires the handle to have left its matrix-only position towards the rendered corner. The offset
 measured is recorded either way.
@@ -44,7 +54,7 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 
 STARTUP_TIMEOUT_S = 60.0
 POLL_TIMEOUT_S = 30.0
-WATCHDOG_S = 400
+WATCHDOG_S = 560
 SETTLE_MS = 500
 RENDER_MS = 1500
 CUE_CLEAR_TIMEOUT_S = 60.0
@@ -59,6 +69,9 @@ EDGE_WINDOW = 70
 CORNER_RADIUS = 90
 DRAG_PX = (-30.0, 25.0)
 DRAG_STEPS = 6
+SELECT_BEND_MIN_PX = 18.0
+SELECT_FAR_PX = 60.0
+SELECT_INSIDE_PX = 20.0
 EDGE_TOL_PX = 1.0
 DRAG_TOL_PX = 3.0
 HANDLE_TOL_PX = 2.0
@@ -78,7 +91,7 @@ try:
     import NatronEngine
     from PySide6.QtCore import Q_ARG, QEvent, QMetaObject, QPoint, QPointF, Qt
     from PySide6.QtGui import QGuiApplication, QKeyEvent, QMouseEvent
-    from PySide6.QtWidgets import QApplication, QMainWindow
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMainWindow, QTreeWidget
 
     import guitest as gt
     from guitest import check, report
@@ -156,6 +169,7 @@ try:
         for node in reversed(held.pop("nodes", [])):
             node.destroy()
         held.pop("shapes", None)
+        held.pop("tree_panel", None)
         QApplication.processEvents()
 
     def widget_with_tip(class_name, needle):
@@ -175,6 +189,66 @@ try:
                 QApplication.processEvents()
                 return True
         return False
+
+    def node_graph_view():
+        views = [v for v in gt.widgets_of("NodeGraph") if v.isVisible()]
+        return views[0] if views else None
+
+    def open_panel(node):
+        app.selectNode(node, True)
+        QMetaObject.invokeMethod(node_graph_view(), "showSelectedNodeSettingsPanel")
+        QApplication.processEvents()
+
+    def panel_of(node):
+        label = node.getLabel()
+        for panel in gt.widgets_of("NodeSettingsPanel"):
+            if not panel.isVisible():
+                continue
+            for w in panel.findChildren(QLineEdit) + panel.findChildren(QLabel):
+                try:
+                    if w.text() == label:
+                        return panel
+                except RuntimeError:
+                    continue
+        return None
+
+    def curve_tree(node):
+        """The node's curve list. The panel wrapper is held so the tree's wrapper outlives this call."""
+        panel = panel_of(node)
+        if panel is None:
+            return None
+        held["tree_panel"] = panel
+        for tree in panel.findChildren(QTreeWidget):
+            parent = tree.parentWidget()
+            while parent is not None and parent is not panel:
+                if gt.class_name(parent) == "RotoPanel":
+                    return tree
+                parent = parent.parentWidget()
+        return None
+
+    def curves_selected(node):
+        tree = curve_tree(node)
+        gt.require(tree is not None, "found %s's curve list" % node.getScriptName())
+        return len(tree.selectedItems())
+
+    def clear_curve_selection(node):
+        tree = curve_tree(node)
+        gt.require(tree is not None, "found %s's curve list" % node.getScriptName())
+        tree.clearSelection()
+        QApplication.processEvents()
+
+    def rubber_band(start, end):
+        activate()
+        mouse(QEvent.MouseButtonPress, start[0], start[1], Qt.LeftButton, Qt.LeftButton)
+        for i in range(1, DRAG_STEPS + 1):
+            mouse(QEvent.MouseMove, start[0] + (end[0] - start[0]) * i / DRAG_STEPS,
+                  start[1] + (end[1] - start[1]) * i / DRAG_STEPS, Qt.NoButton, Qt.LeftButton)
+        mouse(QEvent.MouseButtonRelease, end[0], end[1], Qt.LeftButton, Qt.NoButton)
+
+    def click_at(at):
+        activate()
+        mouse(QEvent.MouseButtonPress, at[0], at[1], Qt.LeftButton, Qt.LeftButton)
+        mouse(QEvent.MouseButtonRelease, at[0], at[1], Qt.LeftButton, Qt.NoButton)
 
     # ---- pixels ----------------------------------------------------------------------------
 
@@ -586,6 +660,127 @@ try:
         viewer.seek(t)
         yield ("sleep", RENDER_MS)
 
+    # ---- both panels open -------------------------------------------------------------------
+
+    def both_panels_case():
+        label = "roto-splinewarp-panels"
+        gt.section(label)
+        t = app.timelineGetTime()
+        ax, ay, half = square()
+        roto, shape, warp = build_splinewarp(ax, ay, half, t)
+        show(warp)
+        yield ("sleep", RENDER_MS)
+        open_panel(warp)
+        ok = yield ("until", lambda: panel_of(warp) is not None and panel_of(roto) is not None, POLL_TIMEOUT_S)
+        gt.require(ok, "%s: the Roto and SplineWarp panels are both open" % label)
+        yield ("sleep", RENDER_MS)
+        yield from wait_cue_clear(label)
+
+        # Where the corner is without the warp (w0) and where the warp draws it (drawn).
+        corner = corners(ax, ay, half)[T_CORNER]
+        w0 = to_widget(*corner)
+        centre = to_widget(ax, ay)
+        v = unit(w0[0] - centre[0], w0[1] - centre[1])
+        toggle_overlays()
+        yield ("sleep", SETTLE_MS)
+        matte = grab()
+        toggle_overlays()
+        yield ("sleep", SETTLE_MS)
+        drawn = render_corner(matte, w0, v)
+        gt.require(drawn is not None, "%s: found the rendered corner near (%.0f, %.0f)" % (label, w0[0], w0[1]))
+        dx, dy = w0[0] - drawn[0], w0[1] - drawn[1]
+        report("NOTE %s: the corner is at widget (%.1f, %.1f) without the warp and drawn at (%.1f, %.1f)"
+               % (label, w0[0], w0[1], drawn[0], drawn[1]))
+        gt.require(min(abs(dx), abs(dy)) >= SELECT_BEND_MIN_PX,
+                   "%s: the warp moves the corner at least %g px on each axis (%.1f, %.1f)" % (label, SELECT_BEND_MIN_PX, dx, dy))
+        sgn = (1.0 if dx > 0 else -1.0, 1.0 if dy > 0 else -1.0)
+        midway = (w0[0] - dx / 2.0, w0[1] - dy / 2.0)
+        # Each band starts away from every drawn curve, so it is a rubber band and not a pick. The band
+        # over w0 runs outwards from midway and leaves the drawn corner out; the one over the drawn corner
+        # runs inwards from midway and leaves w0 out.
+        far = (w0[0] + sgn[0] * (SELECT_FAR_PX + abs(dx)), w0[1] + sgn[1] * (SELECT_FAR_PX + abs(dy)))
+        inside = (drawn[0] - sgn[0] * SELECT_INSIDE_PX, drawn[1] - sgn[1] * SELECT_INSIDE_PX)
+        gl = held["gl"]
+        gt.require(0 <= far[0] < gl.width() and 0 <= far[1] < gl.height(),
+                   "%s: the rubber band start (%.0f, %.0f) is in the viewer" % (label, far[0], far[1]))
+
+        # The SplineWarp's panel opened last, so it holds the slot; the Roto overlay takes no pen events.
+        clear_curve_selection(roto)
+        rubber_band(far, midway)
+        yield ("sleep", SETTLE_MS)
+        check(curves_selected(roto) == 0,
+              "%s: with the SplineWarp panel active, a rubber band over the unwarped corner leaves the Roto shape unselected (%d selected)"
+              % (label, curves_selected(roto)))
+
+        # Presses the SplineWarp declines fall through to the Roto overlay drawn behind its slot. A
+        # SplineWarp corner away from the tested one, where the warp leaves the Roto overlay apart.
+        warp_corner = to_widget(*corners(ax, ay, 1.1 * half)[0])
+        clear_curve_selection(warp)
+        clear_curve_selection(roto)
+        click_at(warp_corner)
+        yield ("sleep", SETTLE_MS)
+        check(curves_selected(warp) >= 1,
+              "%s: a click on a SplineWarp handle selects in the SplineWarp (%d selected)" % (label, curves_selected(warp)))
+        check(curves_selected(roto) == 0,
+              "%s: a click on a SplineWarp handle leaves the Roto shape unselected (%d selected)" % (label, curves_selected(roto)))
+
+        click_at(w0)
+        yield ("sleep", SETTLE_MS)
+        check(curves_selected(roto) == 0,
+              "%s: with the SplineWarp panel active, a click on the unwarped corner selects nothing (%d selected)"
+              % (label, curves_selected(roto)))
+
+        click_at(drawn)
+        yield ("sleep", SETTLE_MS)
+        check(curves_selected(roto) == 1,
+              "%s: with the SplineWarp panel active, a click on the drawn corner selects the Roto shape (%d selected)"
+              % (label, curves_selected(roto)))
+
+        # The press that fell through handed the Roto its slot, so the rubber band, which only the slot's
+        # holder takes, now reaches it.
+        clear_curve_selection(roto)
+        rubber_band(midway, inside)
+        yield ("sleep", SETTLE_MS)
+        check(curves_selected(roto) == 1,
+              "%s: after the click fell through to it, a rubber band over the drawn corner selects the Roto shape (%d selected)"
+              % (label, curves_selected(roto)))
+        clear_curve_selection(roto)
+
+        # Reopening the Roto panel hands it the slot, with the SplineWarp panel still open.
+        QMetaObject.invokeMethod(panel_of(roto), "closePanel")
+        QApplication.processEvents()
+        ok = yield ("until", lambda: panel_of(roto) is None, POLL_TIMEOUT_S)
+        gt.require(ok, "%s: closed the Roto panel" % label)
+        open_panel(roto)
+        ok = yield ("until", lambda: panel_of(roto) is not None and panel_of(warp) is not None, POLL_TIMEOUT_S)
+        gt.require(ok, "%s: reopened the Roto panel with the SplineWarp panel open" % label)
+        yield ("sleep", SETTLE_MS)
+        activate()
+        key(Qt.Key_Q)
+        yield from wait_cue_clear(label)
+        gt.shot("m435_%s.png" % label)
+
+        rubber_band(far, midway)
+        yield ("sleep", SETTLE_MS)
+        check(curves_selected(roto) == 0,
+              "%s: a rubber band over the unwarped corner leaves the Roto shape unselected (%d selected)"
+              % (label, curves_selected(roto)))
+
+        rubber_band(midway, inside)
+        yield ("sleep", SETTLE_MS)
+        check(curves_selected(roto) == 1,
+              "%s: a rubber band over the drawn corner selects the Roto shape (%d selected)" % (label, curves_selected(roto)))
+
+        click_at(w0)
+        yield ("sleep", SETTLE_MS)
+        check(curves_selected(roto) == 0,
+              "%s: a click on the unwarped corner selects nothing (%d selected)" % (label, curves_selected(roto)))
+
+        click_at(drawn)
+        yield ("sleep", SETTLE_MS)
+        check(curves_selected(roto) == 1,
+              "%s: a click on the drawn corner selects the Roto shape (%d selected)" % (label, curves_selected(roto)))
+
     # ---- the CornerPin case -------------------------------------------------------------------
 
     def cornerpin_case():
@@ -676,6 +871,9 @@ try:
             yield from roto_case(label, build)
             destroy_case()
             yield ("sleep", SETTLE_MS)
+        yield from both_panels_case()
+        destroy_case()
+        yield ("sleep", SETTLE_MS)
         yield from cornerpin_case()
         destroy_case()
         faulthandler.cancel_dump_traceback_later()

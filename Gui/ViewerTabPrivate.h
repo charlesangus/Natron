@@ -284,6 +284,10 @@ struct ViewerTabPrivate
     NodeWPtr penDownOverlay;
     OverlayPathResult penDownPlacement;
 
+    // Whether penDownOverlay took the press from behind another node's viewer slot: it then gets
+    // the drag before the slot's holder, and takes the slot at pen up.
+    bool penDownFellThrough = false;
+
     mutable OverlayPathCache overlayPathCache;
 
     // A press held while the pen map of the overlay it is for prepares, with what it needs to be

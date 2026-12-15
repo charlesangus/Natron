@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
 #include <limits>
 #include <list>
 #include <set>
@@ -777,6 +778,9 @@ public:
      * mode == 2: Add only the fp within the rect and their repsective control points counter parts
      **/
     std::list<std::pair<BezierCPPtr, BezierCPPtr> >controlPointsWithinRect(double l, double r, double b, double t, double acceptance, int mode) const;
+
+    // As controlPointsWithinRect, for the points whose shown position (x, y) satisfies inside.
+    std::list<std::pair<BezierCPPtr, BezierCPPtr>> controlPointsWhere(const std::function<bool(double x, double y)>& inside, int mode) const;
     static void leftDerivativeAtPoint(bool useGuiCurves, double time, const BezierCP & p, const BezierCP & prev, const Transform::Matrix3x3& transform, double *dx, double *dy);
     static void rightDerivativeAtPoint(bool useGuiCurves, double time, const BezierCP & p, const BezierCP & next, const Transform::Matrix3x3& transform, double *dx, double *dy);
 

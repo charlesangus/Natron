@@ -51,6 +51,7 @@
 #include "Engine/RotoDragRenderThrottle.h"
 #include "Engine/Transform.h"
 #include "Engine/UndoGesture.h"
+#include "Engine/ViewportSelection.h"
 #include "Global/Enums.h"
 #include "Global/KeySymbols.h"
 
@@ -1180,6 +1181,11 @@ public:
      **/
     bool claimsAltPenDown(double time, const QPointF& pos);
     /**
+     * @brief True when, with a selection tool, onOverlayPenDown would take a press at pos on an
+     * existing point, tangent handle, feather bar, shape or the selected points' box.
+     **/
+    bool pressPicksDrawnItem(double time, const QPointF& pos) const;
+    /**
      * @brief Matches shiftDown, ctrlDown and altDown, counted from key events, to the modifiers
      * held at a pen press. A modifier release the viewer never receives (a window manager or
      * another widget taking it mid-gesture) would otherwise stay held for every later gesture.
@@ -1192,7 +1198,7 @@ public:
     bool onOverlayKeyUp(Key key);
     bool onOverlayFocusLost();
     void onViewportSelectionCleared();
-    void onViewportSelectionUpdated(const RectD& rectangle, bool onRelease);
+    void onViewportSelectionUpdated(const ViewportSelection& selection, bool onRelease);
 
 protected:
     // Paint hooks: no-ops here, RotoPaintInteract implements the paint roles and tools with them.

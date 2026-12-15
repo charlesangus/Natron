@@ -33,6 +33,7 @@
 #include <memory>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 #include "Global/GLIncludes.h" //!<must be included before QGlWidget because of gl.h and glew.h
 
@@ -692,6 +693,45 @@ ViewerTab::notifyOverlaysPenDown_internal(const NodePtr& node,
 } // ViewerTab::notifyOverlaysPenDown_internal
 
 bool
+ViewerTab::notifyFallThroughOverlayPenDown(const NodePtr& node,
+                                           const RenderScale& renderScale,
+                                           PenType pen,
+                                           const QPointF& viewportPos,
+                                           const QPointF& pos,
+                                           double pressure,
+                                           double timestamp,
+                                           Qt::KeyboardModifiers modifiers,
+                                           bool* pending)
+{
+    QPointF transformPos;
+    double time;
+    bool held = false;
+    const ViewIdx view = getCurrentView();
+    *pending = false;
+    if (!overlayTimeAndPosition(node, pos, &time, &held, &transformPos, false, pending)) {
+        return false;
+    }
+    EffectInstancePtr effect = node->getEffectInstance();
+    assert(effect);
+    effect->setCurrentViewportForOverlays_public(_imp->viewer);
+    const OverlayPathResult placement = _imp->resolveOverlay(getGui()->getApp()->getTimeLine()->currentFrame(), view, node);
+    HeldOverlayTimeScope heldTime(effect.get(), held, time, view);
+    // Key events reach only the overlays taking pen events, so this one's modifiers may be stale.
+    effect->onOverlayPenDownModifiers(QtEnumConvert::fromQtModifiers(modifiers));
+    if (!effect->onOverlayPressPicksDrawnItem(time, transformPos)) {
+        return false;
+    }
+    if (!effect->onOverlayPenDown_public(time, renderScale, view, viewportPos, transformPos, pressure, timestamp, pen)) {
+        return false;
+    }
+    _imp->penDownOverlay = node;
+    _imp->penDownPlacement = placement;
+    _imp->penDownFellThrough = true;
+
+    return true;
+} // ViewerTab::notifyFallThroughOverlayPenDown
+
+bool
 ViewerTab::notifyOverlaysPenDown(const RenderScale& renderScale,
                                  PenType pen,
                                  const QPointF& viewportPos,
@@ -749,19 +789,45 @@ ViewerTab::dispatchOverlaysPenDown(const RenderScale& renderScale,
     _imp->hasPenDown = true;
     _imp->hasCaughtPenMotionWhileDragging = false;
     _imp->penDownOverlay.reset();
+    _imp->penDownFellThrough = false;
     _imp->beginPenGesture();
 
     NodesList nodes;
     getGui()->getNodesEntitledForOverlays(nodes);
 
+    /*
+     * The overlays taking pen events come first, so a viewer slot's holder keeps first claim. A
+     * press they all decline falls through to the overlays drawn behind another node's slot,
+     * topmost first as drawn, each mapped through its own path; the first to take it has the
+     * whole gesture, so two overlays never act on one press.
+     */
+    std::vector<std::pair<NodePtr, bool>> candidates;
+    candidates.reserve(nodes.size());
+    for (const NodePtr& node : nodes) {
+        if (!_imp->hasInactiveNodeViewerContext(node)) {
+            candidates.emplace_back(node, false);
+        }
+    }
+    for (const NodePtr& node : nodes) {
+        if (_imp->hasInactiveNodeViewerContext(node) && !_imp->isOverlayHiddenByViewerSlot(node)) {
+            candidates.emplace_back(node, true);
+        }
+    }
+
     bool reachedPassOn = !passOnAfter;
-    for (NodesList::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
+    for (std::vector<std::pair<NodePtr, bool>>::const_iterator it = candidates.begin(); it != candidates.end(); ++it) {
         if (!reachedPassOn) {
-            reachedPassOn = (*it == passOnAfter);
+            reachedPassOn = (it->first == passOnAfter);
             continue;
         }
         bool pending = false;
-        if (notifyOverlaysPenDown_internal(*it, renderScale, pen, viewportPos, pos, pressure, timestamp, &pending)) {
+        bool taken = false;
+        if (it->second) {
+            taken = notifyFallThroughOverlayPenDown(it->first, renderScale, pen, viewportPos, pos, pressure, timestamp, modifiers, &pending);
+        } else {
+            taken = notifyOverlaysPenDown_internal(it->first, renderScale, pen, viewportPos, pos, pressure, timestamp, &pending);
+        }
+        if (taken) {
             if (!replaying) {
                 _imp->lastPressPath = _imp->penPlacedBy;
             }
@@ -772,17 +838,19 @@ ViewerTab::dispatchOverlaysPenDown(const RenderScale& renderScale,
             /*
              * The press would reach this overlay but its map is still preparing: rather than let
              * the press fall through to the overlays below or to the viewer's own selection, it
-             * waits for the map, and the whole gesture is replayed once it is ready.
+             * waits for the map, and the whole gesture is replayed once it is ready. An overlay
+             * the press would fall through to waits too: only its map tells whether the press
+             * lands on something it draws.
              */
             *held = true;
             if (pendingNode) {
-                *pendingNode = *it;
+                *pendingNode = it->first;
             }
             if (replaying) {
                 return false;
             }
             _imp->lastPressPath = OverlayPressPath::Held;
-            holdOverlayPress(*it, pen, viewportPos, pos, pressure, timestamp, modifiers);
+            holdOverlayPress(it->first, pen, viewportPos, pos, pressure, timestamp, modifiers);
 
             return true;
         }
@@ -891,6 +959,7 @@ ViewerTab::endHeldPenPress(bool endPenDown)
         _imp->hasPenDown = false;
         _imp->hasCaughtPenMotionWhileDragging = false;
         _imp->penDownOverlay.reset();
+        _imp->penDownFellThrough = false;
         _imp->endPenGesture();
     }
 }
@@ -1073,7 +1142,7 @@ ViewerTab::isOverlayPenMapReady()
     getGui()->getNodesEntitledForOverlays(nodes);
     bool ready = true;
     for (NodesList::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
-        if (_imp->hasInactiveNodeViewerContext(*it)) {
+        if (_imp->isOverlayHiddenByViewerSlot(*it)) {
             continue;
         }
         const OverlayPathResult placement = _imp->resolveOverlay(viewerTime, view, *it);
@@ -1089,6 +1158,102 @@ ViewerTab::isOverlayPenMapReady()
 
     return ready;
 } // ViewerTab::isOverlayPenMapReady
+
+bool
+ViewerTab::overlayTakesPenEvents(const NodePtr& node)
+{
+    return node && !_imp->hasInactiveNodeViewerContext(node);
+}
+
+std::optional<ViewportSelection>
+ViewerTab::overlayViewportSelection(const NodePtr& node,
+                                    const RectD& rect)
+{
+    GuiAppInstancePtr app = getGui() ? getGui()->getApp() : GuiAppInstancePtr();
+    if (!app || app->isClosing() || !overlayTakesPenEvents(node)) {
+        return std::nullopt;
+    }
+    const double viewerTime = app->getTimeLine()->currentFrame();
+    const ViewIdx view = getCurrentView();
+    const OverlayPathResult placement = _imp->resolveOverlay(viewerTime, view, node);
+    _imp->viewer->clearPixelScaleOverride();
+    if (!placement.visible || ((placement.time != viewerTime) && !placement.held)) {
+        return std::nullopt;
+    }
+
+    if (placement.surface) {
+        if (placement.surface->render.expired()) {
+            return std::nullopt;
+        }
+        const OverlayPointMap::PreparedSurfacePathConstPtr path = _imp->surfacePathOf(node, *placement.surface, view);
+        if (!path) {
+            return std::nullopt;
+        }
+
+        // A point is selected where the pen would pick it: on the surface nearest the view.
+        return ViewportSelection(rect, [path](double x, double y, double* viewerX, double* viewerY) {
+            Point in;
+            in.x = x;
+            in.y = y;
+            std::vector<OverlayPointMap::ViewPoint> images;
+            if (!OverlayPointMap::isUsable(path->mapPoint(in, &images))) {
+                return false;
+            }
+            for (const OverlayPointMap::ViewPoint& image : images) {
+                if (!image.hidden && image.nearest) {
+                    *viewerX = image.point.x;
+                    *viewerY = image.point.y;
+
+                    return true;
+                }
+            }
+
+            return false;
+        });
+    }
+
+    if (!placement.chain.empty()) {
+        const OverlayPointMap::PreparedOverlayMapChainConstPtr forward = placement.chain.preparedIfReady(viewerTime, view);
+        if (!forward) {
+            placement.chain.prepareInBackground(viewerTime, view);
+
+            return std::nullopt;
+        }
+
+        return ViewportSelection(rect, [forward](double x, double y, double* viewerX, double* viewerY) {
+            Point in;
+            in.x = x;
+            in.y = y;
+            Point out;
+            if (!OverlayPointMap::isUsable(forward->mapPoint(in, &out))) {
+                return false;
+            }
+            *viewerX = out.x;
+            *viewerY = out.y;
+
+            return true;
+        });
+    }
+
+    if (placement.matrix.isIdentity()) {
+        return ViewportSelection(rect);
+    }
+    const Transform::Matrix3x3 matrix = placement.matrix;
+
+    return ViewportSelection(rect, [matrix](double x, double y, double* viewerX, double* viewerY) {
+        Point in;
+        in.x = x;
+        in.y = y;
+        Point out;
+        if (!OverlayPointMap::isUsable(OverlayPointMap::applyMatrix(matrix, in, &out))) {
+            return false;
+        }
+        *viewerX = out.x;
+        *viewerY = out.y;
+
+        return true;
+    });
+} // ViewerTab::overlayViewportSelection
 
 bool
 ViewerTab::overlaysClaimAltPenDown(const QPointF& pos,
@@ -1220,11 +1385,12 @@ private:
 
 bool
 ViewerTab::notifyOverlaysPenMotion_internal(const NodePtr& node,
-                                            const RenderScale & renderScale,
-                                            const QPointF & viewportPos,
-                                            const QPointF & pos,
+                                            const RenderScale& renderScale,
+                                            const QPointF& viewportPos,
+                                            const QPointF& pos,
                                             double pressure,
-                                            double timestamp)
+                                            double timestamp,
+                                            bool fellThrough)
 {
     ViewIdx view = getCurrentView();
     double time;
@@ -1234,8 +1400,7 @@ ViewerTab::notifyOverlaysPenMotion_internal(const NodePtr& node,
         return false;
     }
 
-    bool isInActiveViewerUI = _imp->hasInactiveNodeViewerContext(node);
-    if (!isInActiveViewerUI) {
+    if (fellThrough || !_imp->hasInactiveNodeViewerContext(node)) {
         ///If we are dragging with mouse, set draft mode (not for roto though)
         if ( _imp->hasPenDown && !getGui()->isDraftRenderEnabled() ) {
             getGui()->setDraftRenderEnabled(true);
@@ -1295,8 +1460,13 @@ ViewerTab::notifyOverlaysPenMotion(const RenderScale & renderScale,
     NodesList nodes;
     getGui()->getNodesEntitledForOverlays(nodes);
 
+    // The overlay a press fell through to drags first, through the same map that took the press.
+    const NodePtr fellThrough = (_imp->hasPenDown && _imp->penDownFellThrough) ? _imp->penDownOverlay.lock() : NodePtr();
+    if (fellThrough && notifyOverlaysPenMotion_internal(fellThrough, renderScale, viewportPos, pos, pressure, timestamp, true)) {
+        return true;
+    }
     for (NodesList::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
-        if ( notifyOverlaysPenMotion_internal(*it, renderScale, viewportPos, pos, pressure, timestamp) ) {
+        if ((*it != fellThrough) && notifyOverlaysPenMotion_internal(*it, renderScale, viewportPos, pos, pressure, timestamp)) {
             return true;
         }
     }
@@ -1397,7 +1567,9 @@ ViewerTab::notifyOverlaysPenUp(const RenderScale & renderScale,
     _imp->hasPenDown = false;
     _imp->hasCaughtPenMotionWhileDragging = false;
     NodePtr penDownOverlay = _imp->penDownOverlay.lock();
+    const bool penDownFellThrough = _imp->penDownFellThrough;
     _imp->penDownOverlay.reset();
+    _imp->penDownFellThrough = false;
 
     NodesList nodes;
     getGui()->getNodesEntitledForOverlays(nodes);
@@ -1454,6 +1626,18 @@ ViewerTab::notifyOverlaysPenUp(const RenderScale & renderScale,
         }
     }
     _imp->endPenGesture();
+
+    /*
+     * The overlay a press fell through to takes its viewer slot, as opening its panel last would,
+     * so its tools and the next presses go to it. Only once the gesture is over: the slot's holder
+     * declined the press but still gets its pen up above.
+     */
+    if (penDownFellThrough && penDownOverlay) {
+        NodeGuiPtr nodeUi = std::dynamic_pointer_cast<NodeGui>(penDownOverlay->getNodeGui());
+        if (nodeUi && nodeUi->isSettingsPanelVisible()) {
+            getGui()->setNodeViewerInterface(nodeUi);
+        }
+    }
 
     if ( !mustTriggerRender && !didSomething && (getGui()->getApp()->getOverlayRedrawRequestsCount() > 0) ) {
         getGui()->getApp()->redrawAllViewers();

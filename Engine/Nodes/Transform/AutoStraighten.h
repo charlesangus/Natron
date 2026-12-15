@@ -376,6 +376,7 @@ protected:
 
     virtual void drawOverlay(double time, const RenderScale& renderScale, ViewIdx view) OVERRIDE FINAL;
 
+    virtual bool onOverlayPressPicksDrawnItem(double time, const QPointF& pos) OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual bool onOverlayPenDown(double time,
                                   const RenderScale& renderScale,
                                   ViewIdx view,
@@ -425,7 +426,7 @@ protected:
 
     virtual void onInteractViewportSelectionCleared() OVERRIDE FINAL;
 
-    virtual void onInteractViewportSelectionUpdated(const RectD& rectangle,
+    virtual void onInteractViewportSelectionUpdated(const ViewportSelection& selection,
                                                     bool onRelease) OVERRIDE FINAL;
 
 private:

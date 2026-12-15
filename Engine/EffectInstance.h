@@ -53,6 +53,7 @@
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
+#include "Engine/ViewportSelection.h"
 
 #include "Serialization/SerializationFwd.h"
 
@@ -3603,6 +3604,18 @@ public:
     }
 
     /**
+     * @brief Whether a press at pos lands on something this overlay draws and its current tool
+     * would pick (a point, a tangent handle, a shape) without making anything new. An overlay drawn
+     * while another node holds its viewer slot is offered a press that slot's holder declined only
+     * where this is true: a drawing tool would otherwise take every press on empty space.
+     **/
+    virtual bool onOverlayPressPicksDrawnItem(double /*time*/,
+                                              const QPointF& /*pos*/) WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    /**
      * @brief The keyboard modifiers held at a pen press in the viewer. An overlay that tracks
      * modifiers from key events matches its state to these, since a key release can be lost.
      **/
@@ -3750,8 +3763,8 @@ public:
     virtual bool isDoingInteractAction() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void onInteractViewportSelectionCleared() {}
 
-    virtual void onInteractViewportSelectionUpdated(const RectD& /*rectangle*/,
-                                                    bool /*onRelease*/) {}
+    virtual void onInteractViewportSelectionUpdated(const ViewportSelection& /*selection*/,
+                                                    bool /*onRelease*/) { }
 
     void setDoingInteractAction(bool doing);
 

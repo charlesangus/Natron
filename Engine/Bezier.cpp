@@ -4498,8 +4498,16 @@ Bezier::controlPointsWithinRect(double l,
                                 double acceptance,
                                 int mode) const
 {
-    std::list<std::pair<BezierCPPtr, BezierCPPtr> > ret;
+    return controlPointsWhere([=](double x, double y) {
+        return (x >= (l - acceptance)) && (x <= (r + acceptance)) && (y >= (b - acceptance)) && (y <= (t - acceptance));
+    },
+                              mode);
+}
 
+std::list<std::pair<BezierCPPtr, BezierCPPtr>>
+Bezier::controlPointsWhere(const std::function<bool(double x, double y)>& inside,
+                           int mode) const
+{
     ///only called on the main-thread
     assert(QThread::currentThread() == qApp->thread());
     double time = getContext()->getTimelineCurrentTime();
@@ -4507,59 +4515,64 @@ Bezier::controlPointsWithinRect(double l,
     // which a context's composeItemTransform may lock.
     Transform::Matrix3x3 transform;
     getTransformAtTime(time, &transform);
-    QMutexLocker locker(&itemMutex);
-    const auto shownPosition = [&](const BezierCP& cp, double* x, double* y) {
-        Transform::Point3D p(0., 0., 1.);
-        cp.getPositionAtTime(true, time, ViewIdx(0), &p.x, &p.y);
-        p = Transform::matApplyProjected(transform, p);
-        *x = p.x;
-        *y = p.y;
+
+    struct Shown {
+        BezierCPPtr point;
+        BezierCPPtr counterpart;
+        double x;
+        double y;
     };
-    int i = 0;
-    if ( (mode == 0) || (mode == 1) ) {
-        for (BezierCPs::const_iterator it = _imp->guiPoints.begin(); it != _imp->guiPoints.end(); ++it, ++i) {
-            double x, y;
-            shownPosition(**it, &x, &y);
-            if ( ( x >= (l - acceptance) ) && ( x <= (r + acceptance) ) && ( y >= (b - acceptance) ) && ( y <= (t - acceptance) ) ) {
-                std::pair<BezierCPPtr, BezierCPPtr> p;
-                p.first = *it;
-                BezierCPs::const_iterator itF = _imp->guiFeatherPoints.begin();
-                std::advance(itF, i);
-                p.second = *itF;
-                ret.push_back(p);
+    std::vector<Shown> points, feathers;
+    {
+        QMutexLocker locker(&itemMutex);
+        const auto shownPosition = [&](const BezierCP& cp, double* x, double* y) {
+            Transform::Point3D p(0., 0., 1.);
+            cp.getPositionAtTime(true, time, ViewIdx(0), &p.x, &p.y);
+            p = Transform::matApplyProjected(transform, p);
+            *x = p.x;
+            *y = p.y;
+        };
+        const auto collect = [&](const BezierCPs& from, const BezierCPs& counterparts, std::vector<Shown>* to) {
+            BezierCPs::const_iterator itC = counterparts.begin();
+            for (BezierCPs::const_iterator it = from.begin(); (it != from.end()) && (itC != counterparts.end()); ++it, ++itC) {
+                Shown shown { *it, *itC, 0., 0. };
+                shownPosition(**it, &shown.x, &shown.y);
+                to->push_back(shown);
             }
+        };
+        if ((mode == 0) || (mode == 1)) {
+            collect(_imp->guiPoints, _imp->guiFeatherPoints, &points);
+        }
+        if ((mode == 0) || (mode == 2)) {
+            collect(_imp->guiFeatherPoints, _imp->guiPoints, &feathers);
         }
     }
-    i = 0;
-    if ( (mode == 0) || (mode == 2) ) {
-        for (BezierCPs::const_iterator it = _imp->guiFeatherPoints.begin(); it != _imp->guiFeatherPoints.end(); ++it, ++i) {
-            double x, y;
-            shownPosition(**it, &x, &y);
-            if ( ( x >= (l - acceptance) ) && ( x <= (r + acceptance) ) && ( y >= (b - acceptance) ) && ( y <= (t - acceptance) ) ) {
-                std::pair<BezierCPPtr, BezierCPPtr> p;
-                p.first = *it;
-                BezierCPs::const_iterator itF = _imp->guiPoints.begin();
-                std::advance(itF, i);
-                p.second = *itF;
 
-                ///avoid duplicates
-                bool found = false;
-                for (std::list<std::pair<BezierCPPtr, BezierCPPtr> >::iterator it2 = ret.begin();
-                     it2 != ret.end(); ++it2) {
-                    if (it2->first == *itF) {
-                        found = true;
-                        break;
-                    }
-                }
-                if (!found) {
-                    ret.push_back(p);
-                }
+    // inside may map each point through other nodes' warps, so it runs without itemMutex held.
+    std::list<std::pair<BezierCPPtr, BezierCPPtr>> ret;
+    for (const Shown& shown : points) {
+        if (inside(shown.x, shown.y)) {
+            ret.push_back(std::make_pair(shown.point, shown.counterpart));
+        }
+    }
+    for (const Shown& shown : feathers) {
+        if (!inside(shown.x, shown.y)) {
+            continue;
+        }
+        bool found = false;
+        for (const std::pair<BezierCPPtr, BezierCPPtr>& existing : ret) {
+            if (existing.first == shown.counterpart) {
+                found = true;
+                break;
             }
+        }
+        if (!found) {
+            ret.push_back(std::make_pair(shown.point, shown.counterpart));
         }
     }
 
     return ret;
-} // controlPointsWithinRect
+} // controlPointsWhere
 
 BezierCPPtr
 Bezier::getFeatherPointForControlPoint(const BezierCPPtr & cp) const

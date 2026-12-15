@@ -32,15 +32,17 @@
 #include "Global/KeySymbols.h" // Key
 #include "Global/QtCompat.h"
 
+#include "Engine/EngineFwd.h"
 #include "Engine/RenderStats.h"
 #include "Engine/ViewIdx.h"
-#include "Engine/EngineFwd.h"
+#include "Engine/ViewportSelection.h"
 
 #include "Gui/GuiFwd.h"
 #include "Gui/HeldOverlayPress.h"
 #include "Gui/PanelWidget.h"
 
 #include <functional>
+#include <optional>
 
 #include <QEnterEvent>
 #include <QList>
@@ -148,12 +150,26 @@ public:
     bool hasHeldOverlayPress() const;
 
     /**
-     * @brief Whether every overlay mapped through a chain that would take a press has its chain
+     * @brief Whether every overlay mapped through a chain that may take a press, including one
+     * drawn while another node holds its viewer slot, has its chain
      * and inverse prepared for the current state at the current frame and view. Starts preparing
      * the chains that are not. While false, a press is still mapped, and so not held, where the
      * map last prepared for the same legs, frame and view stands in for the one preparing.
      **/
     bool isOverlayPenMapReady();
+
+    // Whether node's overlay takes pen events in this viewer: false while another node holds its
+    // viewer tool slot, as a curve host's does while another curve host's panel is the active one.
+    bool overlayTakesPenEvents(const NodePtr& node);
+
+    /**
+     * @brief The viewer's selection rectangle rect, in the viewed node's canonical space, as
+     * node's overlay tests its points against it: each point goes through the matrix, warp chain
+     * or surface the overlay is drawn through. None when the overlay takes no pen events here,
+     * is not placed or is retimed at the current frame, or its map is not prepared yet (which
+     * starts preparing it).
+     **/
+    std::optional<ViewportSelection> overlayViewportSelection(const NodePtr& node, const RectD& rect);
 
     // The path the last press that arrived at the overlays took, before any replay.
     OverlayPressPath lastOverlayPressPath() const;
@@ -218,6 +234,10 @@ private:
 
     bool notifyOverlaysPenDown_internal(const NodePtr& node, const RenderScale& renderScale, PenType pen, const QPointF& viewportPos, const QPointF& pos, double pressure, double timestamp, bool* pending);
 
+    // Offers a press the overlays taking pen events declined to node, drawn while another node
+    // holds its viewer slot, through node's own map, where it picks something node draws.
+    bool notifyFallThroughOverlayPenDown(const NodePtr& node, const RenderScale& renderScale, PenType pen, const QPointF& viewportPos, const QPointF& pos, double pressure, double timestamp, Qt::KeyboardModifiers modifiers, bool* pending);
+
     // Runs the press dispatch; with replaying, a press still pending is reported in held and
     // pendingNode rather than starting a hold. With passOnAfter, only the overlays after it are
     // offered the press, and one whose map is pending declines it.
@@ -235,7 +255,8 @@ private:
     // Ends the hold's re-checks and the pen-down the held press set.
     void endHeldPenPress(bool endPenDown);
 
-    bool notifyOverlaysPenMotion_internal(const NodePtr& node, const RenderScale & renderScale, const QPointF & viewportPos, const QPointF & pos, double pressure, double timestamp);
+    // fellThrough sends the motion to node even while another node holds its viewer slot.
+    bool notifyOverlaysPenMotion_internal(const NodePtr& node, const RenderScale& renderScale, const QPointF& viewportPos, const QPointF& pos, double pressure, double timestamp, bool fellThrough = false);
     bool notifyOverlaysKeyDown_internal(const NodePtr& node, const RenderScale & renderScale, Key k,
                                         KeyboardModifiers km, Qt::Key qKey, const Qt::KeyboardModifiers& mods);
 

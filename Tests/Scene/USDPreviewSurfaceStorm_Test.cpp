@@ -121,7 +121,7 @@ public:
     {
         std::string error;
         _context = HeadlessGLContext::create(&error);
-        if (!_context || !PXR_NS::GarchGLApiLoad()) {
+        if (!_context || !PXR_NS::internal::GLApi::GarchGLApiLoad()) {
             _error = error.empty() ? std::string("GL entry points could not be loaded") : error;
 
             return;

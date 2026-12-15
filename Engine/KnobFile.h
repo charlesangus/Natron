@@ -28,8 +28,10 @@
 
 #include "Global/Macros.h"
 
-#include <vector>
 #include <map>
+#include <set>
+#include <string>
+#include <vector>
 
 CLANG_DIAG_OFF(deprecated)
 #include <QObject>
@@ -179,6 +181,26 @@ public:
     std::string getResolvedPath();
 
     /**
+     * @brief getResolvedPath() as the knob's node reads it at time and view: in a render, a
+     * variable the render's context sets takes its value there (see Project::canonicalizePath()).
+     **/
+    std::string getResolvedPathAt(double time, ViewIdx view);
+
+    /**
+     * @brief Whether the knob's value or a keyframe of it spells a project variable as [name].
+     **/
+    bool spellsPathVariables() const;
+
+    /**
+     * @brief The file or sequence the knob names under context, a node's restricted render
+     * context, when it differs from getResolvedPath() there: path receives it and stamp its
+     * FileStampRegistry stamp, the file then being stamped again by a Reload as the resolved one
+     * is. False for a path context leaves as it is, or that only Python or a time can expand (see
+     * Project::canonicalizePathUnder()).
+     **/
+    bool getContextFileStamp(const RenderContextPtr& context, std::string* path, U64* stamp);
+
+    /**
      * @brief Forces the file or sequence the knob names to be stamped again on the next
      * content hash, and marks the holder's hash dirty.
      **/
@@ -219,10 +241,20 @@ private:
     virtual bool canAnimate() const OVERRIDE FINAL;
     virtual const std::string & typeName() const OVERRIDE FINAL;
     static const std::string _typeNameStr;
+    // The value and every keyframe of it, as written.
+    void getPathTexts(std::vector<std::string>* texts) const;
+
     int _isInputImage;
     bool _opensSequences;
     KnobButtonWPtr _reloadButton;
     std::vector<std::string> _fileExtensions;
+
+    // getContextFileStamp() results by context hash, valid for one read-sets generation, and
+    // every path one named, which a Reload stamps again.
+    mutable QMutex _contextStampsMutex;
+    U64 _contextStampsGeneration;
+    std::map<U64, std::pair<std::string, U64>> _contextStamps;
+    std::set<std::string> _contextPaths;
 };
 
 /******************************KnobOutputFile**************************************/

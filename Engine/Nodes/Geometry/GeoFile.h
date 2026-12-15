@@ -98,6 +98,16 @@ public:
     static std::string expandPattern(EffectInstance* effect,
                                      const std::string& value);
 
+    /**
+     * @brief expandPattern() as @p effect reads @p reader at @p time and @p view: in a render, a
+     * variable the render's context sets takes its value there (see Project::canonicalizePath()).
+     **/
+    static std::string expandPatternFor(EffectInstance* effect,
+                                        const KnobI* reader,
+                                        const std::string& value,
+                                        double time,
+                                        ViewIdx view);
+
     /** @brief The file @p pattern names at @p frame and @p view. */
     static std::string resolvePath(EffectInstance* effect,
                                    const std::string& pattern,
@@ -217,6 +227,8 @@ private:
     virtual void onFilesReloaded() OVERRIDE FINAL;
 
     std::string currentPattern() const;
+    // currentPattern() as a render reads it at time and view.
+    std::string patternAt(double time, ViewIdx view) const;
 
     void refreshOriginalFrameRange();
 

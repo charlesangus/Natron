@@ -46,6 +46,7 @@
 #include "Engine/GroupOutput.h"
 #include "Engine/IsolatedJob.h"
 #include "Engine/KnobChannelSelect.h"
+#include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/NodeMetadata.h"
@@ -2789,5 +2790,74 @@ Node::getUpstreamContextReadSet() const
 
     return visits[0].closure;
 } // Node::getUpstreamContextReadSet
+
+std::shared_ptr<const std::vector<KnobFileWPtr>>
+Node::getUpstreamPathVariableFiles() const
+{
+    const U64 generation = getRenderContextReadsGeneration();
+    {
+        std::lock_guard<std::mutex> l(_imp->pathVariableFilesMutex);
+        if (_imp->pathVariableFiles && (_imp->pathVariableFilesGeneration == generation)) {
+            return _imp->pathVariableFiles;
+        }
+    }
+
+    std::vector<KnobFileWPtr> files;
+    std::unordered_set<const KnobFile*> seenFiles;
+    const auto addFile = [&files, &seenFiles](const KnobFilePtr& file) {
+        if (file && seenFiles.insert(file.get()).second) {
+            files.push_back(file);
+        }
+    };
+    std::unordered_set<const Node*> seenNodes;
+    std::vector<NodePtr> held;
+    std::vector<const Node*> pending(1, this);
+    seenNodes.insert(this);
+    while (!pending.empty()) {
+        const Node* node = pending.back();
+        pending.pop_back();
+        if (node != this) {
+            // A node walked at this generation already lists everything upstream of it.
+            std::shared_ptr<const std::vector<KnobFileWPtr>> memo;
+            {
+                std::lock_guard<std::mutex> l(node->_imp->pathVariableFilesMutex);
+                if (node->_imp->pathVariableFilesGeneration == generation) {
+                    memo = node->_imp->pathVariableFiles;
+                }
+            }
+            if (memo) {
+                for (const KnobFileWPtr& file : *memo) {
+                    addFile(file.lock());
+                }
+                continue;
+            }
+        }
+        const EffectInstancePtr effect = node->_imp->effectForWorker();
+        if (effect) {
+            for (const KnobIPtr& knob : effect->getKnobs_mt_safe()) {
+                const KnobFilePtr file = std::dynamic_pointer_cast<KnobFile>(knob);
+                if (file && file->spellsPathVariables()) {
+                    addFile(file);
+                }
+            }
+        }
+        std::vector<NodePtr> successors;
+        std::vector<RenderContextReadSet> overridden;
+        node->getContextReadSuccessors(&successors, &overridden);
+        for (const NodePtr& successor : successors) {
+            if (successor && seenNodes.insert(successor.get()).second) {
+                pending.push_back(successor.get());
+                held.push_back(successor);
+            }
+        }
+    }
+
+    const std::shared_ptr<const std::vector<KnobFileWPtr>> result = std::make_shared<const std::vector<KnobFileWPtr>>(std::move(files));
+    std::lock_guard<std::mutex> l(_imp->pathVariableFilesMutex);
+    _imp->pathVariableFilesGeneration = generation;
+    _imp->pathVariableFiles = result;
+
+    return result;
+} // Node::getUpstreamPathVariableFiles
 
 NATRON_NAMESPACE_EXIT

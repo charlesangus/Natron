@@ -109,6 +109,7 @@
 #include "Engine/RFV.h"
 #include "Engine/RectDSerialization.h"
 #include "Engine/RectISerialization.h"
+#include "Engine/RenderContext.h"
 #include "Engine/RotoLayer.h"
 #include "Engine/Settings.h"
 #include "Engine/StandardPaths.h"
@@ -4974,21 +4975,19 @@ Project::hasUriScheme(const std::string& str)
     return true;
 }
 
+namespace {
 void
-Project::canonicalizePath(std::string& str)
+canonicalizeWithEnv(const std::map<std::string, std::string>& envvar,
+                    std::string& str)
 {
-    std::map<std::string, std::string> envvar;
-
-    getEnvironmentVariables(envvar);
-
-    expandVariable(envvar, str);
+    Project::expandVariable(envvar, str);
 
     if ( !str.empty() ) {
         ///Now check if the string is relative
 
-        if ( isRelative(str) ) {
+        if (Project::isRelative(str)) {
             ///If it doesn't start with an env var but is relative, prepend the project env var
-            std::map<std::string, std::string>::iterator foundProject = envvar.find(NATRON_PROJECT_ENV_VAR_NAME);
+            std::map<std::string, std::string>::const_iterator foundProject = envvar.find(NATRON_PROJECT_ENV_VAR_NAME);
             if ( foundProject != envvar.end() ) {
                 if ( foundProject->second.empty() ) {
                     return;
@@ -5013,6 +5012,127 @@ Project::canonicalizePath(std::string& str)
             str = canonical.toStdString();
         }
     }
+}
+
+// Whether name is spelled [name] in str or in any value of env, which expansion substitutes too.
+bool
+spellsVariable(const std::map<std::string, std::string>& env,
+               const std::string& str,
+               const std::string& name)
+{
+    const std::string spelled = '[' + name + ']';
+    if (str.find(spelled) != std::string::npos) {
+        return true;
+    }
+    for (std::map<std::string, std::string>::const_iterator it = env.begin(); it != env.end(); ++it) {
+        if (it->second.find(spelled) != std::string::npos) {
+            return true;
+        }
+    }
+
+    return false;
+}
+} // anon namespace
+
+void
+Project::canonicalizePath(std::string& str)
+{
+    std::map<std::string, std::string> envvar;
+
+    getEnvironmentVariables(envvar);
+    canonicalizeWithEnv(envvar, str);
+}
+
+void
+Project::getEnvironmentVariablesFor(const KnobI* reader,
+                                    const std::string& str,
+                                    double time,
+                                    ViewIdx view,
+                                    std::map<std::string, std::string>& env) const
+{
+    getEnvironmentVariables(env);
+    const RenderContextPtr context = RFV::readerContext(reader);
+    if (!context || context->isEmpty()) {
+        return;
+    }
+    PathVariablesConstPtr variables;
+    {
+        QMutexLocker l(&_imp->pathVariablesMutex);
+        variables = _imp->pathVariables;
+    }
+    if (!variables) {
+        return;
+    }
+    const std::map<std::string, std::string> base = env;
+    for (std::map<std::string, KnobIPtr>::const_iterator it = variables->begin(); it != variables->end(); ++it) {
+        if (!context->find(RenderContextName::plain(it->first)) || !spellsVariable(base, str, it->first)) {
+            continue;
+        }
+        std::string text;
+        std::string error;
+        if (RFV::readVariableText(reader, it->first, time, view, &text, &error)) {
+            env[it->first] = text;
+        } else {
+            // Unset where rfv gives None, so the path keeps [name] rather than the project's value.
+            env.erase(it->first);
+        }
+    }
+}
+
+void
+Project::expandPathFor(const KnobI* reader,
+                       std::string& str,
+                       double time,
+                       ViewIdx view) const
+{
+    std::map<std::string, std::string> envvar;
+
+    getEnvironmentVariablesFor(reader, str, time, view, envvar);
+    expandVariable(envvar, str);
+}
+
+void
+Project::canonicalizePath(const KnobI* reader,
+                          std::string& str,
+                          double time,
+                          ViewIdx view) const
+{
+    std::map<std::string, std::string> envvar;
+
+    getEnvironmentVariablesFor(reader, str, time, view, envvar);
+    canonicalizeWithEnv(envvar, str);
+}
+
+bool
+Project::canonicalizePathUnder(const RenderContextPtr& context,
+                               std::string& str) const
+{
+    std::map<std::string, std::string> envvar;
+
+    getEnvironmentVariables(envvar);
+    if (context && !context->isEmpty()) {
+        PathVariablesConstPtr variables;
+        {
+            QMutexLocker l(&_imp->pathVariablesMutex);
+            variables = _imp->pathVariables;
+        }
+        if (variables) {
+            const std::map<std::string, std::string> base = envvar;
+            for (std::map<std::string, KnobIPtr>::const_iterator it = variables->begin(); it != variables->end(); ++it) {
+                if (!context->find(RenderContextName::plain(it->first)) || !spellsVariable(base, str, it->first)) {
+                    continue;
+                }
+                std::string text;
+                if (!RFV::contextVariableText(context, it->first, &text)) {
+                    return false;
+                }
+                envvar[it->first] = text;
+            }
+        }
+    }
+    canonicalizeWithEnv(envvar, str);
+
+    return true;
 }
 
 void

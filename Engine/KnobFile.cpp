@@ -25,10 +25,12 @@
 
 #include "KnobFile.h"
 
-#include <utility>
 #include <cassert>
-#include <stdexcept>
+#include <functional>
+#include <set>
 #include <sstream> // stringstream
+#include <stdexcept>
+#include <utility>
 
 #include <QStringList>
 #include <QMutexLocker>
@@ -43,6 +45,8 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Project.h"
+#include "Engine/RFV.h"
+#include "Engine/RenderContext.h"
 #include "Engine/StringAnimationManager.h"
 #include "Engine/Transform.h"
 #include "Engine/ViewIdx.h"
@@ -65,6 +69,122 @@ expandProjectPath(KnobHolder* holder,
     }
     holder->getApp()->getProject()->canonicalizePath(path);
 }
+
+void
+expandProjectPathFor(const KnobI* reader,
+                     KnobHolder* holder,
+                     std::string& path,
+                     double time,
+                     ViewIdx view)
+{
+    if (path.empty() || !holder || !holder->getApp()) {
+        return;
+    }
+    holder->getApp()->getProject()->canonicalizePath(reader, path, time, view);
+}
+
+// Every name text spells as [name] that a project variable could have.
+void
+appendSpelledVariables(const std::string& text,
+                       std::set<std::string>* names)
+{
+    std::size_t open = text.find('[');
+    while (open != std::string::npos) {
+        const std::size_t close = text.find_first_of("[]", open + 1);
+        if (close == std::string::npos) {
+            return;
+        }
+        if (text[close] == ']') {
+            const std::string name = text.substr(open + 1, close - open - 1);
+            if (RFV::isValidVariableName(name) && !Project::isBuiltinPathVariableName(name)) {
+                names->insert(name);
+            }
+            open = text.find('[', close + 1);
+        } else {
+            open = close;
+        }
+    }
+}
+
+bool
+spellsVariable(const std::vector<std::string>& texts)
+{
+    std::set<std::string> names;
+    for (const std::string& text : texts) {
+        appendSpelledVariables(text, &names);
+        if (!names.empty()) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// What a file knob's paths read of the render context: each variable they spell, through the
+// values of the project variables they spell too, since expansion substitutes those as well (see
+// Project::canonicalizePath()). Recomputed on every ask, which the node's read-set memoizes.
+class PathVariableReadSource
+    : public ContextReadSource {
+public:
+    typedef std::function<void(std::vector<std::string>*)> TextsGetter;
+
+    PathVariableReadSource(const KnobHelper* knob,
+                           const TextsGetter& texts)
+        : _knob(knob)
+        , _texts(texts)
+    {
+    }
+
+    virtual void appendContextReads(RenderContextReadSet* reads) const OVERRIDE FINAL
+    {
+        std::vector<std::string> texts;
+        _texts(&texts);
+        std::set<std::string> names;
+        for (const std::string& text : texts) {
+            appendSpelledVariables(text, &names);
+        }
+        if (names.empty()) {
+            return;
+        }
+        KnobHolderPtr pin;
+        KnobHolder* holder = _knob->pinHolder(&pin);
+        const AppInstancePtr app = holder ? holder->getApp() : AppInstancePtr();
+        const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+        if (project) {
+            std::map<std::string, std::string> env;
+            project->getEnvironmentVariables(env);
+            std::vector<std::string> pending(names.begin(), names.end());
+            while (!pending.empty()) {
+                const std::string name = pending.back();
+                pending.pop_back();
+                std::map<std::string, std::string>::const_iterator found = env.find(name);
+                if (found == env.end()) {
+                    continue;
+                }
+                std::set<std::string> spelled;
+                appendSpelledVariables(found->second, &spelled);
+                for (const std::string& other : spelled) {
+                    if (names.insert(other).second) {
+                        pending.push_back(other);
+                    }
+                }
+            }
+        }
+        RenderContextReadSet own;
+        for (const std::string& name : names) {
+            own.add(RenderContextName::plain(name));
+            own.add(RenderContextName::choiceLabels(name));
+        }
+        if (project) {
+            RFV::appendProjectVariableReads(*project, &own);
+        }
+        reads->merge(own);
+    }
+
+private:
+    const KnobHelper* const _knob;
+    const TextsGetter _texts;
+};
 } // anon namespace
 
 /***********************************KnobFile*****************************************/
@@ -77,7 +197,14 @@ KnobFile::KnobFile(KnobHolder* holder,
     , _isInputImage(false)
     , _opensSequences(false)
     , _reloadButton()
+    , _contextStampsMutex()
+    , _contextStampsGeneration(0)
+    , _contextStamps()
+    , _contextPaths()
 {
+    addContextReadSource(std::make_shared<PathVariableReadSource>(this, [this](std::vector<std::string>* texts) {
+        getPathTexts(texts);
+    }));
 }
 
 KnobFile::~KnobFile()
@@ -220,7 +347,90 @@ KnobFile::invalidateFileStamp()
     if (!path.empty()) {
         FileStampRegistry::instance().invalidate(path);
     }
+    std::set<std::string> contextPaths;
+    {
+        QMutexLocker l(&_contextStampsMutex);
+        contextPaths.swap(_contextPaths);
+        _contextStamps.clear();
+    }
+    for (const std::string& contextPath : contextPaths) {
+        FileStampRegistry::instance().invalidate(contextPath);
+    }
     invalidateContentHash();
+}
+
+void
+KnobFile::getPathTexts(std::vector<std::string>* texts) const
+{
+    texts->push_back(getRawValue(0));
+    std::map<int, std::string> keyframes;
+    getAnimation().save(&keyframes);
+    for (std::map<int, std::string>::const_iterator it = keyframes.begin(); it != keyframes.end(); ++it) {
+        texts->push_back(it->second);
+    }
+}
+
+bool
+KnobFile::spellsPathVariables() const
+{
+    std::vector<std::string> texts;
+    getPathTexts(&texts);
+
+    return spellsVariable(texts);
+}
+
+bool
+KnobFile::getContextFileStamp(const RenderContextPtr& context,
+                              std::string* path,
+                              U64* stamp)
+{
+    if (!context || context->isEmpty()) {
+        return false;
+    }
+    const U64 generation = getRenderContextReadsGeneration();
+    const U64 contextHash = context->hash();
+    {
+        QMutexLocker l(&_contextStampsMutex);
+        if (_contextStampsGeneration != generation) {
+            _contextStampsGeneration = generation;
+            _contextStamps.clear();
+        }
+        std::map<U64, std::pair<std::string, U64>>::const_iterator found = _contextStamps.find(contextHash);
+        if (found != _contextStamps.end()) {
+            *path = found->second.first;
+            *stamp = found->second.second;
+
+            return !path->empty();
+        }
+    }
+
+    KnobHolderPtr pin;
+    KnobHolder* holder = pinHolder(&pin);
+    const AppInstancePtr app = holder ? holder->getApp() : AppInstancePtr();
+    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    std::string expanded = getValue();
+    std::pair<std::string, U64> result;
+    if (project && !expanded.empty() && spellsPathVariables() && project->canonicalizePathUnder(context, expanded) && (expanded != getResolvedPath())) {
+        FileStampRegistry& registry = FileStampRegistry::instance();
+        result.first = expanded;
+        result.second = FileStampRegistry::hasFramePattern(expanded) ? registry.sequenceStamp(expanded) : registry.stamp(expanded);
+    }
+
+    QMutexLocker l(&_contextStampsMutex);
+    if (_contextStampsGeneration == generation) {
+        // Each context a render under Set nodes keys the node under adds one.
+        if (_contextStamps.size() >= 64) {
+            _contextStamps.clear();
+        }
+        _contextStamps[contextHash] = result;
+    }
+    if (!result.first.empty()) {
+        _contextPaths.insert(result.first);
+    }
+    *path = result.first;
+    *stamp = result.second;
+
+    return !path->empty();
 }
 
 void
@@ -261,9 +471,11 @@ KnobFile::getFileName(int time,
     KnobHolderPtr pin;
     KnobHolder* holder = pinHolder(&pin);
 
+    const ViewIdx readView = view.isViewIdx() ? ViewIdx(view.value()) : ViewIdx(0);
+
     if (!_isInputImage) {
         std::string path = getValue(0, view);
-        expandProjectPath(holder, path);
+        expandProjectPathFor(this, holder, path, time, readView);
 
         return path;
     } else {
@@ -277,10 +489,22 @@ KnobFile::getFileName(int time,
         }
 
         std::string pattern = getValue(0, ViewIdx(0));
-        expandProjectPath(holder, pattern);
+        expandProjectPathFor(this, holder, pattern, time, readView);
 
         return SequenceParsing::generateFileNameFromPattern(pattern, views, time, view);
     }
+}
+
+std::string
+KnobFile::getResolvedPathAt(double time,
+                            ViewIdx view)
+{
+    std::string path = getValue();
+    KnobHolderPtr pin;
+
+    expandProjectPathFor(this, pinHolder(&pin), path, time, view);
+
+    return path;
 }
 
 /***********************************KnobOutputFile*****************************************/
@@ -295,6 +519,9 @@ KnobOutputFile::KnobOutputFile(KnobHolder* holder,
     , _showsRewriteButton(true)
     , _fileExtensions()
 {
+    addContextReadSource(std::make_shared<PathVariableReadSource>(this, [this](std::vector<std::string>* texts) {
+        texts->push_back(getRawValue(0));
+    }));
 }
 
 
@@ -360,6 +587,9 @@ KnobPath::KnobPath(KnobHolder* holder,
     , _isMultiPath(false)
     , _isStringList(false)
 {
+    addContextReadSource(std::make_shared<PathVariableReadSource>(this, [this](std::vector<std::string>* texts) {
+        texts->push_back(getRawValue(0));
+    }));
 }
 
 const std::string KnobPath::_typeNameStr("Path");

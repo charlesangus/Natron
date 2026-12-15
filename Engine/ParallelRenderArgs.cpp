@@ -30,6 +30,7 @@
 #include <cassert>
 #include <iterator>
 #include <list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -45,9 +46,11 @@
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/GPUContextPool.h"
 #include "Engine/Image.h"
+#include "Engine/KnobFile.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
@@ -1870,6 +1873,53 @@ FrameRequestMap::getContextArgs(const NodeCtxKey& key) const
     return (found == contextArgs->end()) ? ParallelRenderArgsPtr() : found->second;
 }
 
+namespace {
+// kept with RenderContextName::fileStamps() set to the stamps of the files the node and its
+// upstream read at a path kept changes, or without it when there are none. The base paths' stamps
+// are in the node hashes already; these are not, so without them a file edited at an overridden
+// path would be served stale from a persistent cache.
+RenderContextPtr
+withFileStamps(const RenderContextPtr& kept,
+               const NodePtr& node)
+{
+    const RenderContextName stampsName = RenderContextName::fileStamps();
+    bool setsPlainVariable = false;
+    for (const RenderContext::Entry& entry : kept->entries()) {
+        if (entry.first.ns.empty()) {
+            setsPlainVariable = true;
+            break;
+        }
+    }
+    std::map<std::string, U64> stamps;
+    if (setsPlainVariable) {
+        const std::shared_ptr<const std::vector<KnobFileWPtr>> files = node->getUpstreamPathVariableFiles();
+        for (const KnobFileWPtr& weakFile : *files) {
+            const KnobFilePtr file = weakFile.lock();
+            std::string path;
+            U64 stamp = 0;
+            if (file && file->getContextFileStamp(kept, &path, &stamp)) {
+                stamps[path] = stamp;
+            }
+        }
+    }
+    if (stamps.empty()) {
+        if (!kept->find(stampsName)) {
+            return kept;
+        }
+        RenderContextPtr without = RenderContext::Builder(kept).erase(stampsName).build();
+
+        return without;
+    }
+    ContentHasher h;
+    for (std::map<std::string, U64>::const_iterator it = stamps.begin(); it != stamps.end(); ++it) {
+        h.appendString(it->first);
+        h.appendU64(it->second);
+    }
+
+    return RenderContext::Builder(kept).set(stampsName, RenderContextValue((std::int64_t)h.finalize())).build();
+}
+} // anonymous namespace
+
 U64
 restrictContextToNode(const RenderContextPtr& context,
                       const NodePtr& node,
@@ -1885,8 +1935,12 @@ restrictContextToNode(const RenderContextPtr& context,
     if (!reads) {
         return 0;
     }
-    const RenderContextPtr kept = context->restrictTo(*reads);
+    RenderContextPtr kept = context->restrictTo(*reads);
     if (!kept || kept->isEmpty()) {
+        return 0;
+    }
+    kept = withFileStamps(kept, node);
+    if (kept->isEmpty()) {
         return 0;
     }
     if (restricted) {

@@ -473,6 +473,14 @@ public:
     RenderContextReadSetConstPtr getUpstreamContextReadSet() const;
 
     /**
+     * @brief The file knobs whose value spells a project variable (see
+     * KnobFile::spellsPathVariables()) of this node and of every node its read-set folds in (see
+     * getContextReadSuccessors()), whose files a render under a context setting that variable
+     * reads at another path. Memoized until the next invalidateRenderContextReads(). MT-safe.
+     **/
+    std::shared_ptr<const std::vector<KnobFileWPtr>> getUpstreamPathVariableFiles() const;
+
+    /**
      * @brief Context variables the node reads that no knob source reports. Defaults to the
      * effect's EffectInstance::getExtraContextReads().
      **/

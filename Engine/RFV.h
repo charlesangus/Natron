@@ -249,6 +249,35 @@ std::vector<std::string> getChoiceLabels(const KnobIPtr& knob);
 bool choiceLabel(const RenderContextValue& value, const std::vector<std::string>& labels, std::string* label);
 
 /**
+ * @brief The context rfv reads an expression of reader's node under on the calling thread: the
+ * context of an ActionContextScope, else in a render of the node the render's context, else null.
+ **/
+RenderContextPtr readerContext(const KnobI* reader);
+
+/**
+ * @brief The text of the variable name in context when it is held there as text needs no Python to
+ * produce: a string as is, an integer as the label of its option when context holds the
+ * RenderContextName::choiceLabels() of name and the index selects one (see choiceLabel()), as a
+ * decimal otherwise.
+ * @returns false when context is null, lacks name, or holds another kind of value.
+ **/
+bool contextVariableText(const RenderContextPtr& context, const std::string& name, std::string* text);
+
+/**
+ * @brief The variable name as rfv gives it to an expression of reader at time and view, as text: a
+ * Choice as the label of its option (see choiceLabel()), a bool as True or False, a whole number
+ * without a decimal point, any other number as repr() writes it, a list as its items joined by ", ".
+ * Takes the Python GIL only for a value contextVariableText() cannot give.
+ * @returns false when the variable is unset; error then receives why, if the read failed.
+ **/
+bool readVariableText(const KnobI* reader,
+                      const std::string& name,
+                      double time,
+                      ViewIdx view,
+                      std::string* text,
+                      std::string* error);
+
+/**
  * @brief Whether the variable knob's value may differ between times: it has keyframes or an
  * expression (any, whatever it reads), is linked to a time-varying master, or, unlinked, hashes
  * state outside itself.

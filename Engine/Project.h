@@ -701,6 +701,29 @@ public:
     void canonicalizePath(std::string& str);
 
     /**
+     * @brief canonicalizePath() as reader's node reads the path: a variable spelled [name] that the
+     * context of the render reading the node sets (see RFV::readerContext()) expands to its value
+     * there at time and view, as rfv gives it (see RFV::readVariableText()), and stays spelled
+     * when it is unset there. Outside a render, the same as canonicalizePath(). May take the
+     * Python GIL for a value only Python can turn into text.
+     **/
+    void canonicalizePath(const KnobI* reader, std::string& str, double time, ViewIdx view) const;
+
+    /**
+     * @brief expandVariable() of str with the variables canonicalizePath(reader, ...) uses,
+     * leaving str otherwise as written.
+     **/
+    void expandPathFor(const KnobI* reader, std::string& str, double time, ViewIdx view) const;
+
+    /**
+     * @brief canonicalizePath() with every variable of str that context sets taking its value
+     * there, without Python and without a render.
+     * @returns false, leaving str alone or partly expanded, when context sets one as a value only
+     * Python or a time can turn into text (see RFV::contextVariableText()).
+     **/
+    bool canonicalizePathUnder(const RenderContextPtr& context, std::string& str) const;
+
+    /**
      * @brief Tries to find any project path whose folder (see getPathVariableTargets()) str could
      * start with and simplify the given path with the longest one. It internally uses
      * findReplaceVariable
@@ -825,6 +848,13 @@ public:
                            bool* mustSave);
 
 private:
+    // getEnvironmentVariables() with the variables str spells that reader's render context sets
+    // taking their value there.
+    void getEnvironmentVariablesFor(const KnobI* reader,
+                                    const std::string& str,
+                                    double time,
+                                    ViewIdx view,
+                                    std::map<std::string, std::string>& env) const;
 
     Project(const Project&) = delete;
 

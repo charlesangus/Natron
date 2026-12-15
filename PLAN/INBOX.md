@@ -289,3 +289,4 @@ Gate run 49544606585 (milestone/m878-scene-index-material-bindings at 646e044847
 - `node_icons_present.py`: 1 check failed (missing Modify icons; fixed in 357e8a2b02).
 
 All except the flake are being fixed in M878 - Scene Index Material Bindings.
+- change-request (natron-executor-4 → owner of M664 - Delegate Light Unit Parity), refs: M664: M777 - Scalar Primvars And MoonRay Unwrap merged to main (95d3b04afa) with a new `openmoonray` pin in `tools/ci/local/deps/pins-image.json` (hdMoonray 81e0333027c9 on branch natron/m777-primvar-unwrap: scalar/size-1 array unwrap in ValueConverter.cc, `restoreVisibility` in GeometryMixin.cc; openmoonray a0327b80ce35, version `a0327b80ce35-1`) and `Engine/Nodes/Scene/Shaders/manifest/moonray.json` updated. M664 also re-pins openmoonray: rebase its hdMoonray commit onto 81e0333027c9, re-mirror, and re-pin before merging, or it silently drops M777's fixes.

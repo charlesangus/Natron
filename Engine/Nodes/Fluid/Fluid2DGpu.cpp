@@ -558,6 +558,14 @@ append(std::vector<float>& to,
     }
 }
 
+// The state of a solve with nothing to solve: all zeros reads as converged after no cycles.
+GpuStatus
+clearState(GpuRecordContext& ctx,
+           const GpuBuffer& state)
+{
+    return ctx.fillBuffer(state, kFluid2DGpuPressureStateFloats * sizeof(float), 0u);
+}
+
 // Records one pressure solve, from source or, without one, from the grid's divergence, and
 // subtracts the gradient from the grid's velocity when there is a grid.
 class PressureRecorder {
@@ -617,6 +625,9 @@ public:
             _b.v = grid->v;
         }
         FLUID2D_GPU_TRY(_ctx.fillBuffer(*_b.direction, (VkDeviceSize)n * sizeof(float), 0u));
+        // The right-hand side's mean removal runs before kScalarsInit sets the stop flag, and its
+        // kernels return at entry on a stop flag left in the state by an earlier solve.
+        FLUID2D_GPU_TRY(clearState(_ctx, *_b.state));
 
         PressurePush p = levelPush(0);
         p.mode = source ? kPrepareRhs : kPrepareDivergence;
@@ -829,13 +840,6 @@ checkHierarchy(const Fluid2DGpuPressureHierarchy& hierarchy)
     return {};
 }
 
-// The state of a solve with nothing to solve: all zeros reads as converged after no cycles.
-GpuStatus
-clearState(GpuRecordContext& ctx,
-           const GpuBuffer& state)
-{
-    return ctx.fillBuffer(state, kFluid2DGpuPressureStateFloats * sizeof(float), 0u);
-}
 } // anonymous namespace
 
 bool

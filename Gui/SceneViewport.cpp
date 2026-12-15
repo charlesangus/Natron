@@ -16869,6 +16869,9 @@ SceneViewport::pickPrimAt(const QPoint& pos,
         const int h = int(height() * dpr);
         runWithEngineContext([&]() { path = _imp->renderer.pick(x, y, w, h, busy); });
     }
+    if (GeoDisplay::isTemplatePath(path)) {
+        path.clear();
+    }
 
     return QString::fromStdString(path);
 }
@@ -16897,6 +16900,7 @@ SceneViewport::pickPrimsIn(const QRect& rect,
         const int h = int(height() * dpr);
         runWithEngineContext([&]() { paths = _imp->renderer.pickRect(left, top, right, bottom, w, h, busy); });
     }
+    paths.erase(std::remove_if(paths.begin(), paths.end(), [](const std::string& path) { return GeoDisplay::isTemplatePath(path); }), paths.end());
 
     return toStringList(paths);
 }

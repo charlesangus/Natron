@@ -37,7 +37,9 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -51,8 +53,10 @@
 #include <QPointF>
 #include <QString>
 
+#include "Engine/Geo/GeoBezier.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPacked.h"
+#include "Engine/Geo/GeoPage.h"
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Geometry/GeoSceneIndex.h"
@@ -117,6 +121,17 @@ const GfVec3f kNoFalloffColour(0.1f, 0.25f, 1.f);
 const GfVec3f kEdgeMarkerColour(0.45f, 0.55f, 0.65f);
 // How many device pixels wider than the line size the selected edges are drawn.
 const float kSelectedEdgeExtraPixels = 2.f;
+// Every prim drawn from the template detail is named with this prefix, which picks skip.
+const char* const kTemplatePrefix = "Template";
+const char* const kTemplateWireName = "TemplateWire";
+const char* const kTemplateCurvesName = "TemplateCurves";
+const char* const kTemplatePointsName = "TemplatePoints";
+// Subdued and grey, so that the geometry viewed reads over the template beside it.
+const GfVec3f kTemplateColour(0.5f, 0.52f, 0.56f);
+// The template's primitives are read in runs of about this many, at most a few runs a thread.
+const std::size_t kTemplateRunSize = 4096;
+// Straight segments per span a template's Bezier curve is drawn with.
+const int kTemplateBezierSamples = 16;
 
 // The layer's content changes in place, so one hash stands for it whatever it holds.
 const U64 kGuideLayerHash = 0x4e47656f44697370ULL;
@@ -229,6 +244,15 @@ usesNearPointer(const ViewerMarkerOptions& markers,
         const ViewerMarkerSettings& settings = bucketSettings(markers, bucket);
         for (int m = 0; m < eViewerMarkerCount; ++m) {
             if (settings.shown[m] && (settings.visibility[m] == eViewerMarkerVisibilityNearPointer) && (labels || isGuideMarker(ViewerMarkerEnum(m)))) {
+                return true;
+            }
+        }
+    }
+    // The template's guides are drawn whole or not at all; only its labels follow the pointer.
+    if (labels) {
+        const ViewerMarkerSettings& templated = markers.resolved(eViewerMarkerCategoryTemplate);
+        for (const LabelKindInfo& kind : kLabelKinds) {
+            if (templated.shown[kind.marker] && (templated.visibility[kind.marker] == eViewerMarkerVisibilityNearPointer)) {
                 return true;
             }
         }
@@ -1434,6 +1458,7 @@ void
 paintAnchors(QPainter& painter,
              const LabelSet& set,
              LabelKindEnum kind,
+             const std::string& kindName,
              const double m[16],
              int width,
              int height,
@@ -1496,7 +1521,7 @@ paintAnchors(QPainter& painter,
             --*budget;
             if (paint && paint->keepLabels) {
                 GeoLabelPaint::Label label;
-                label.kind = viewerMarkerName(kLabelKinds[kind].marker);
+                label.kind = kindName;
                 label.text = text;
                 label.x = px;
                 label.y = py;
@@ -1560,6 +1585,148 @@ collectEdgeMarkers(const GeoDetail& detail,
     for (const GeoEdge& edge : edges) {
         addSegment(lines, toVec(detail.pointPosition(edge.p0)), toVec(detail.pointPosition(edge.p1)));
     }
+}
+
+// The template's wireframe: its polygon edges, its curves and the points no primitive uses.
+struct TemplateWire {
+    VtVec3fArray segments;
+    GuideBuffer curves;
+    VtVec3fArray points;
+};
+
+void
+addTemplateCurve(const GeoDetail& detail,
+                 GeoOffset primitive,
+                 GeoPrimitiveTypeEnum type,
+                 const GeoVertexRange& vertices,
+                 GuideBuffer* curves)
+{
+    if (type == eGeoPrimitivePolyline) {
+        for (GeoOffset i = 0; i < vertices.count; ++i) {
+            curves->points.push_back(toVec(detail.pointPosition(detail.vertexPoint(vertices.start + i))));
+        }
+        curves->counts.push_back(int(vertices.count));
+
+        return;
+    }
+    try {
+        const GeoBezierCurve curve(detail, primitive);
+        const int samples = curve.spanCount() * kTemplateBezierSamples;
+        if (samples <= 0) {
+            return;
+        }
+        for (int i = 0; i <= samples; ++i) {
+            curves->points.push_back(toVec(curve.position(double(i) / kTemplateBezierSamples)));
+        }
+        curves->counts.push_back(samples + 1);
+    } catch (const std::invalid_argument&) {
+        // Not a whole Bezier curve, so there is no curve to draw.
+    }
+}
+
+/**
+ * @brief Collects @p detail's wireframe. Its primitives are read in runs in parallel; each run
+ * files the polygon edges by their lower point into bands, and the bands are then merged, sorted
+ * and deduplicated in parallel, so that an edge shared by several faces is drawn once.
+ **/
+void
+collectTemplateWire(const GeoDetail& detail,
+                    TemplateWire* wire)
+{
+    const GeoIndexMap& primitives = detail.primitiveMap();
+    const std::size_t primitiveOffsets = std::size_t(std::max<GeoOffset>(0, primitives.offsetSize()));
+    const std::size_t pointOffsets = std::size_t(std::max<GeoOffset>(0, detail.pointMap().offsetSize()));
+    if (pointOffsets == 0) {
+        return;
+    }
+    const std::size_t threads = std::max(1u, std::thread::hardware_concurrency());
+    const std::size_t runs = std::clamp<std::size_t>(primitiveOffsets / kTemplateRunSize, 1, threads * 4);
+    const std::size_t bands = runs;
+    std::vector<std::vector<std::vector<GeoEdge>>> filed(runs, std::vector<std::vector<GeoEdge>>(bands));
+    std::vector<GuideBuffer> runCurves(runs);
+    const std::unique_ptr<std::atomic<bool>[]> used = std::make_unique<std::atomic<bool>[]>(pointOffsets);
+    geoParallelFor(runs, [&](std::size_t r) {
+        const GeoOffset begin = GeoOffset(primitiveOffsets * r / runs);
+        const GeoOffset end = GeoOffset(primitiveOffsets * (r + 1) / runs);
+        std::vector<std::vector<GeoEdge>>& byBand = filed[r];
+        for (GeoOffset primitive = begin; primitive < end; ++primitive) {
+            if (!primitives.isLive(primitive)) {
+                continue;
+            }
+            const GeoVertexRange vertices = detail.primitiveVertices(primitive);
+            for (GeoOffset i = 0; i < vertices.count; ++i) {
+                const GeoOffset point = detail.vertexPoint(vertices.start + i);
+                if ((point >= 0) && (std::size_t(point) < pointOffsets)) {
+                    used[std::size_t(point)].store(true, std::memory_order_relaxed);
+                }
+            }
+            const GeoPrimitiveTypeEnum type = detail.primitiveType(primitive);
+            if (type == eGeoPrimitivePolygon) {
+                geoForEachPrimitiveEdge(detail, primitive, [&](const GeoEdge& edge) {
+                    byBand[std::min(bands - 1, std::size_t(edge.p0) * bands / pointOffsets)].push_back(edge);
+                });
+            } else if (((type == eGeoPrimitivePolyline) || (type == eGeoPrimitiveBezierCurve)) && (vertices.count >= 2)) {
+                addTemplateCurve(detail, primitive, type, vertices, &runCurves[r]);
+            }
+        } }, 2);
+    std::vector<std::vector<GeoEdge>> banded(bands);
+    geoParallelFor(bands, [&](std::size_t b) {
+        std::size_t total = 0;
+        for (std::size_t r = 0; r < runs; ++r) {
+            total += filed[r][b].size();
+        }
+        std::vector<GeoEdge>& edges = banded[b];
+        edges.reserve(total);
+        for (std::size_t r = 0; r < runs; ++r) {
+            edges.insert(edges.end(), filed[r][b].begin(), filed[r][b].end());
+            std::vector<GeoEdge>().swap(filed[r][b]);
+        }
+        std::sort(edges.begin(), edges.end());
+        edges.erase(std::unique(edges.begin(), edges.end()), edges.end()); }, 2);
+    std::vector<std::size_t> starts(bands + 1, 0);
+    for (std::size_t b = 0; b < bands; ++b) {
+        starts[b + 1] = starts[b] + banded[b].size();
+    }
+    wire->segments.resize(starts[bands] * 2);
+    GfVec3f* const out = wire->segments.data();
+    geoParallelFor(bands, [&](std::size_t b) {
+        std::size_t at = starts[b] * 2;
+        for (const GeoEdge& edge : banded[b]) {
+            out[at++] = toVec(detail.pointPosition(edge.p0));
+            out[at++] = toVec(detail.pointPosition(edge.p1));
+        } }, 2);
+    for (const GuideBuffer& curves : runCurves) {
+        wire->curves.points.insert(wire->curves.points.end(), curves.points.begin(), curves.points.end());
+        wire->curves.counts.insert(wire->curves.counts.end(), curves.counts.begin(), curves.counts.end());
+    }
+    detail.pointMap().forEachLive([&](GeoIndex, GeoOffset offset) {
+        if (!used[std::size_t(offset)].load(std::memory_order_relaxed)) {
+            wire->points.push_back(toVec(detail.pointPosition(offset)));
+        }
+    });
+} // collectTemplateWire
+
+// What the template's marker guides and labels are built from besides its detail.
+std::vector<double>
+templateMarkerKey(const ViewerMarkerSettings& settings)
+{
+    std::vector<double> key { settings.normalScale };
+    for (int m = 0; m < eViewerMarkerCount; ++m) {
+        key.push_back(settings.shown[m] ? 1. : 0.);
+        key.push_back(double(settings.visibility[m]));
+    }
+
+    return key;
+}
+
+// How far behind its face a back face tint of geometry within @p bounds is set.
+double
+backfaceOffsetWithin(const GeoBounds& bounds)
+{
+    const double dx = bounds.max[0] - bounds.min[0], dy = bounds.max[1] - bounds.min[1], dz = bounds.max[2] - bounds.min[2];
+    const double diagonal = std::sqrt(dx * dx + dy * dy + dz * dz);
+
+    return ((diagonal > 0.) ? diagonal : 1.) * 0.001;
 }
 
 void
@@ -2679,6 +2846,7 @@ struct GeoDisplay::Implementation {
     GeoDisplayOptions options;
     std::vector<std::shared_ptr<const GeoUsdConvert>> converts;
     LabelSets labels;
+    std::array<LabelSet, eLabelCount> templateLabels;
     GeoComponentEnum componentMode = eGeoComponentObjects;
     GeoComponentSelection componentSelection;
     U64 componentVersion = 0;
@@ -2743,6 +2911,10 @@ struct GeoDisplay::Implementation {
     bool authoredEdgeMarkers = false;
     std::array<std::vector<double>, eGuideCount> authoredGuideKeys;
     std::array<std::vector<double>, eLabelCount> authoredLabelKeys;
+    // The hash of the template the template prims were last built from, none while none is drawn,
+    // and what its markers and labels were built with.
+    std::optional<U64> authoredTemplateHash;
+    std::vector<double> authoredTemplateKey;
     // Per detail of authoredDetails, what its guides near the pointer are found through.
     std::vector<GuideAnchorTrees> guideAnchors;
     std::map<std::string, GeoGuideSummary> summary;
@@ -2973,11 +3145,14 @@ GeoDisplay::stagedPayload(const ScenePayload& payload,
             _imp->guideAnchors.clear();
             _imp->summary.clear();
             _imp->backfaceOffsetValid = false;
+            _imp->authoredTemplateHash.reset();
+            _imp->authoredTemplateKey.clear();
             _imp->guideLayer.Reset();
             std::lock_guard<std::mutex> lock(_imp->mutex);
             _imp->converts.clear();
             _imp->selectedPoints.clear();
             _imp->labels = LabelSets();
+            _imp->templateLabels = std::array<LabelSet, eLabelCount>();
             _imp->guideSummary.clear();
             _imp->mesher.request(std::vector<GeoVDBDisplayMesher::Request>());
             _imp->sdfSurfaces = 0;
@@ -3062,6 +3237,26 @@ layerRefreshOwed(const GeoViewerLayer& geometry)
     return GeoLayers::currentDetail(key, consumer) != convert->detail();
 }
 
+// The template served with @p geometry's frame, if it has one drawn.
+std::optional<GeoViewerLayer::Template>
+drawnTemplate(const GeoViewerLayer& geometry)
+{
+    std::optional<GeoViewerLayer::Template> shown = geometry.getTemplate();
+    if (shown && !shown->detail) {
+        shown.reset();
+    }
+
+    return shown;
+}
+
+std::optional<U64>
+templateHashOf(const GeoViewerLayer& geometry)
+{
+    const std::optional<GeoViewerLayer::Template> shown = drawnTemplate(geometry);
+
+    return shown ? std::optional<U64>(shown->hash) : std::nullopt;
+}
+
 } // namespace
 
 bool
@@ -3076,7 +3271,7 @@ GeoDisplay::hasPendingEdits() const
     if (!_imp->staged || (index != _imp->stagedIndex) || (!fromIndex && !_imp->guideLayer)) {
         return false;
     }
-    if (!_imp->authored) {
+    if (!_imp->authored || (templateHashOf(*_imp->stagedGeometry) != _imp->authoredTemplateHash)) {
         return true;
     }
     {
@@ -3313,13 +3508,21 @@ GeoDisplay::editStage(SceneStage& stage,
         || ((_imp->sdfPending > 0) && (landed != _imp->surfacesLanded));
     const bool optionsChanged = !(options == _imp->authoredOptions);
     const bool viewScaleChanged = (viewScale != _imp->authoredViewScale);
+    // The template is rebuilt only for another template, or for markers or labels turned on or
+    // off on it: a size alone changes its widths.
+    const std::optional<GeoViewerLayer::Template> shownTemplate = drawnTemplate(*_imp->stagedGeometry);
+    const std::optional<U64> templateHash = shownTemplate ? std::optional<U64>(shownTemplate->hash) : std::nullopt;
+    const ViewerMarkerSettings& templated = markers.resolved(eViewerMarkerCategoryTemplate);
+    const std::vector<double> templateKey = templateMarkerKey(templated);
+    const bool templateWireOwed = !_imp->authored || (templateHash != _imp->authoredTemplateHash);
+    const bool templateMarkersOwed = templateWireOwed || (templateKey != _imp->authoredTemplateKey);
     _imp->authoredOptions = options;
     _imp->authoredComponentVersion = componentVersion;
     _imp->authoredFalloffVersion = falloffVersion;
     _imp->authoredPointerVersion = pointerVersion;
     _imp->authoredViewScale = viewScale;
     if (!anyGuideOwed && !anyLabelOwed && !highlightOwed && !selectionOwed && !falloffOwed && !edgeMarkersOwed && !convertsChanged && !optionsChanged
-        && !surfacesOwed && !viewScaleChanged) {
+        && !surfacesOwed && !viewScaleChanged && !templateMarkersOwed) {
         return edited;
     }
 
@@ -3435,6 +3638,48 @@ GeoDisplay::editStage(SceneStage& stage,
     VtVec3fArray edgeMarkers;
     if (edgeMarkersOwed && markAllEdges) {
         collectEdgeMarkers(*converts.front()->detail(), &edgeMarkers);
+    }
+    // The template has no selection and is not rebuilt as the pointer moves: its marker guides
+    // shown on selected components or near the pointer only are empty, and its labels shown near
+    // the pointer are told apart at paint.
+    TemplateWire templateWire;
+    MarkerGuides templateGuides;
+    std::array<LabelSet, eLabelCount> templateLabels;
+    if (shownTemplate) {
+        const GeoDetail& detail = *shownTemplate->detail;
+        if (templateWireOwed) {
+            collectTemplateWire(detail, &templateWire);
+        }
+        if (templateMarkersOwed) {
+            MarkerContext templateCtx;
+            templateCtx.settings[0] = &templated;
+            templateCtx.settings[1] = &templated;
+            GuideBuckets wanted {};
+            bool anyWanted = false;
+            for (int g = 0; g < eGuideCount; ++g) {
+                wanted[g][0] = templated.shown[kMarkerGuides[g].marker];
+                anyWanted = anyWanted || wanted[g][0];
+            }
+            if (wanted[eGuideBackfaces][0] && (detail.pointCount() > 0)) {
+                templateCtx.backfaceOffset = backfaceOffsetWithin(geoDetailBounds(detail));
+            }
+            if (anyWanted) {
+                collectMarkerGuides(detail, GuideCollector(detail, templateCtx, wanted, false, &templateGuides));
+            }
+            std::array<bool, eLabelCount> labelled;
+            bool anyLabelled = false;
+            for (int k = 0; k < eLabelCount; ++k) {
+                labelled[k] = templated.shown[kLabelKinds[k].marker];
+                anyLabelled = anyLabelled || labelled[k];
+            }
+            if (anyLabelled) {
+                LabelAnchors anchors;
+                collectLabels(detail, templateCtx, labelled, &anchors);
+                for (int k = 0; k < eLabelCount; ++k) {
+                    templateLabels[k] = bucketLabels(std::move(anchors[k][0]));
+                }
+            }
+        }
     }
 
     std::map<std::string, GeoGuideSummary>& summary = _imp->summary;
@@ -3602,6 +3847,55 @@ GeoDisplay::editStage(SceneStage& stage,
             } else {
                 resized(kSdfPendingName, pendingLine);
             }
+            const float templateLine = viewerMarkerLineWidth(templated, lineWidth, false);
+            const float templatePoint = viewerMarkerPointWidth(templated, markerWidth, false);
+            if (templateWireOwed) {
+                if (!templateWire.segments.empty()) {
+                    writer->author(kTemplateWireName, true, templateWire.segments, templateLine, kTemplateColour);
+                    authored(kTemplateWireName, int(templateWire.segments.size() / 2), templateLine);
+                } else {
+                    removed(kTemplateWireName);
+                }
+                if (!templateWire.curves.counts.empty()) {
+                    writer->author(kTemplateCurvesName, eGuideShapeCurves, templateWire.curves, templateLine, kTemplateColour);
+                    authored(kTemplateCurvesName, templateWire.curves.elementCount(eGuideShapeCurves), templateLine);
+                } else {
+                    removed(kTemplateCurvesName);
+                }
+                if (!templateWire.points.empty()) {
+                    writer->author(kTemplatePointsName, false, templateWire.points, templatePoint, kTemplateColour);
+                    authored(kTemplatePointsName, int(templateWire.points.size()), templatePoint);
+                } else {
+                    removed(kTemplatePointsName);
+                }
+            } else {
+                resized(kTemplateWireName, templateLine);
+                resized(kTemplateCurvesName, templateLine);
+                resized(kTemplatePointsName, templatePoint);
+            }
+            for (int g = 0; g < eGuideCount; ++g) {
+                const MarkerGuideInfo& info = kMarkerGuides[g];
+                const std::string name = std::string(kTemplatePrefix) + info.name;
+                float width = 0.f;
+                if (info.shape == eGuideShapePoints) {
+                    width = viewerMarkerPointWidth(templated, markerWidth, false) * ((g == eGuideVertexMarkers) ? 0.75f : 1.f);
+                } else if (info.shape != eGuideShapeMesh) {
+                    width = viewerMarkerLineWidth(templated, lineWidth, false);
+                }
+                if (!templateMarkersOwed) {
+                    if (info.shape != eGuideShapeMesh) {
+                        resized(name, width);
+                    }
+                    continue;
+                }
+                const GuideBuffer& buffer = templateGuides[g][0];
+                if (!buffer.points.empty()) {
+                    writer->author(name, info.shape, buffer, width, GfVec3f(info.colour[0], info.colour[1], info.colour[2]));
+                    authored(name, buffer.elementCount(info.shape), width);
+                } else {
+                    removed(name);
+                }
+            }
         }
         if (surfacesOwed) {
             std::set<SdfPath> shown;
@@ -3654,6 +3948,8 @@ GeoDisplay::editStage(SceneStage& stage,
     _imp->authoredDetails = details;
     _imp->authoredGuideKeys = guideKeys;
     _imp->authoredLabelKeys = labelKeys;
+    _imp->authoredTemplateHash = templateHash;
+    _imp->authoredTemplateKey = templateKey;
     {
         std::lock_guard<std::mutex> lock(_imp->mutex);
         _imp->converts.swap(converts);
@@ -3680,6 +3976,9 @@ GeoDisplay::editStage(SceneStage& stage,
             if (labelOwed[k]) {
                 _imp->labels[k] = std::move(labels[k]);
             }
+        }
+        if (templateMarkersOwed) {
+            _imp->templateLabels = std::move(templateLabels);
         }
         _imp->guideSummary = summary;
     }
@@ -3777,11 +4076,32 @@ GeoDisplay::paintLabels(QPainter& painter,
             font.setPixelSize(std::max(1, settings.labelSize));
             painter.setFont(font);
             const int before = budget;
-            paintAnchors(painter, set, LabelKindEnum(k), viewProjection, width, height, near ? &pointer : nullptr, &budget, &scanned, paint);
+            const std::string kindName = viewerMarkerName(marker);
+            paintAnchors(painter, set, LabelKindEnum(k), kindName, viewProjection, width, height, near ? &pointer : nullptr, &budget, &scanned, paint);
             if (paint && (budget != before)) {
-                paint->kinds[viewerMarkerName(marker)] += before - budget;
+                paint->kinds[kindName] += before - budget;
                 paint->height = std::max(paint->height, QFontMetrics(font).height());
             }
+        }
+    }
+    // After the viewed geometry's, which keep the budget first. Reported under the Template
+    // category's knob names, so that they are told apart from the viewed geometry's.
+    const ViewerMarkerSettings& templated = markers.resolved(eViewerMarkerCategoryTemplate);
+    for (int k = 0; k < eLabelCount; ++k) {
+        const ViewerMarkerEnum marker = kLabelKinds[k].marker;
+        const LabelSet& set = _imp->templateLabels[k];
+        const bool near = (templated.visibility[marker] == eViewerMarkerVisibilityNearPointer);
+        if (set.empty() || !templated.shown[marker] || (near && !_imp->pointerInside)) {
+            continue;
+        }
+        font.setPixelSize(std::max(1, templated.labelSize));
+        painter.setFont(font);
+        const int before = budget;
+        const std::string kindName = viewerMarkerKnobName(marker, eViewerMarkerCategoryTemplate);
+        paintAnchors(painter, set, LabelKindEnum(k), kindName, viewProjection, width, height, near ? &pointer : nullptr, &budget, &scanned, paint);
+        if (paint && (budget != before)) {
+            paint->kinds[kindName] += before - budget;
+            paint->height = std::max(paint->height, QFontMetrics(font).height());
         }
     }
     painter.restore();
@@ -3956,6 +4276,14 @@ GeoDisplay::setFalloff(std::vector<std::pair<GeoIndex, float>> weights)
     ++_imp->falloffVersion;
 
     return true;
+}
+
+bool
+GeoDisplay::isTemplatePath(const std::string& path)
+{
+    const std::string prefix = guideRootPath().AppendChild(TfToken(kTemplatePrefix)).GetString();
+
+    return path.compare(0, prefix.size(), prefix) == 0;
 }
 
 std::shared_ptr<const GeoUsdConvert>

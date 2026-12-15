@@ -10,10 +10,21 @@ Asserts:
     enabled, and triggering it leaves only B flagged and one ring drawn;
   - one undo flags A again and clears B;
   - with a third GeoPrimitive viewed and A flagged, the 3D view's natronGeoTemplateNode property is A's
-    name; flagging B switches it to B's name, and unflagging B empties it.
+    name; flagging B switches it to B's name, and unflagging B empties it;
+  - with that GeoPrimitive a sphere and a one-face-a-side cube moved beside it by a GeoTransform
+    flagged, the guide summary (natronGeoGuides) lists TemplateWire with the cube's 12 edges;
+  - with Use Displayed Settings off for Template, Template point numbers on and the displayed ones
+    off, the cube's 8 points are labelled under pointNumbersTemplate and no pointNumbers label is painted;
+  - a click on the middle of each cube edge and a marquee around the cube select nothing;
+  - unflagging the GeoTransform removes every Template guide prim and label;
+  - flagging a 999 x 999 face grid authors its 1,998,000 edges while the main thread's worst gap
+    stays within STALL_LIMIT_MS.
 
-Shots: m363-template-display.png (the node graph after the menu action).
+Shots: m363-template-display.png (the node graph after the menu action), m363-template-wire.png
+(the sphere viewed beside the cube template's wireframe and point numbers).
 """
+import json
+import time
 import os
 import sys
 import traceback
@@ -24,14 +35,25 @@ STARTUP_TIMEOUT_S = 60.0
 SETTLE_MS = 500
 POPUP_DELAY_MS = 500
 POLL_TIMEOUT_S = 30.0
-WATCHDOG_S = 120
+WATCHDOG_S = 300
 NODE_GAP = 300
 KNOB_NAME = "templateDisplay"
 ACTION_NAME = "templateDisplay"
+SPHERE, CUBE, GRID = 3, 2, 1
+CUBE_OFFSET_X = 2.5
+CUBE_EDGES = 12
+CUBE_POINTS = 8
+GRID_SEGMENTS = 999
+GRID_EDGES = 2 * GRID_SEGMENTS * (GRID_SEGMENTS + 1)
+HEAVY_TIMEOUT_S = 120.0
+HEARTBEAT_MS = 10
+STALL_LIMIT_MS = 100.0
+STALL_LOG = os.environ.get("NATRON_STALL_LOG", "")
+PICK_MARGIN = 12
 
 try:
     import NatronEngine
-    from PySide6.QtCore import QEvent, QMetaObject, QPointF, Q_ARG, Q_RETURN_ARG, Qt, QTimer
+    from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Q_ARG, Q_RETURN_ARG, Qt, QTimer
     from PySide6.QtGui import QMouseEvent
     from PySide6.QtWidgets import QApplication, QMainWindow, QMenu
 
@@ -205,6 +227,213 @@ try:
         flag_of(b).setValue(False)
         ok = yield ("until", lambda: template_node() == "", POLL_TIMEOUT_S)
         check(ok, "unflagging B leaves no template (%r)" % (template_node(),))
+
+        gt.section("the template draws as a wireframe")
+
+        def prop(name, default=None):
+            v = scene_view()
+            value = v.property(name) if v is not None else None
+            return default if value is None else value
+
+        def scene_drawn():
+            return bool(prop("natronSceneSynced")) and bool(prop("natronSceneShown")) and not prop("natronSceneError")
+
+        def guide(name):
+            """The [count, width, version] of a guide prim, or None while it is not authored."""
+            entry = prop("natronGeoGuides", {}).get(name)
+            return list(entry) if entry else None
+
+        def template_guides():
+            return sorted(str(name) for name in prop("natronGeoGuides", {}).keys() if str(name).startswith("Template"))
+
+        def label_kinds():
+            return dict(prop("natronGeoLabelKinds", {}))
+
+        def labels(kind):
+            return [list(entry) for entry in prop("natronGeoLabelList", []) if entry[0] == kind]
+
+        def set_knob(name, value):
+            param = viewer.getParam(name)
+            require(param is not None, "the Viewer has a %s knob" % name)
+            param.setValue(value)
+
+        def selection():
+            value = prop("natronSceneSelection")
+            return sorted(str(p) for p in value) if value else []
+
+        def mouse(v, kind, pos, button, buttons):
+            QApplication.sendEvent(v, QMouseEvent(kind, QPointF(pos), QPointF(v.mapToGlobal(pos)), button, buttons, Qt.NoModifier))
+
+        def click(pos):
+            v = scene_view()
+            mouse(v, QEvent.MouseButtonPress, pos, Qt.LeftButton, Qt.LeftButton)
+            mouse(v, QEvent.MouseButtonRelease, pos, Qt.LeftButton, Qt.NoButton)
+            QApplication.processEvents()
+
+        def drag(start, end, steps=8):
+            v = scene_view()
+            mouse(v, QEvent.MouseButtonPress, start, Qt.LeftButton, Qt.LeftButton)
+            for i in range(1, steps + 1):
+                mouse(v, QEvent.MouseMove, start + (end - start) * (float(i) / steps), Qt.NoButton, Qt.LeftButton)
+            mouse(v, QEvent.MouseButtonRelease, end, Qt.LeftButton, Qt.NoButton)
+            QApplication.processEvents()
+
+        def hover(pos):
+            v = scene_view()
+            mouse(v, QEvent.MouseMove, pos, Qt.NoButton, Qt.NoButton)
+            QApplication.processEvents()
+
+        def settle():
+            v = scene_view()
+            if v is not None:
+                v.update()
+            return ("sleep", SETTLE_MS)
+
+        viewed.getParam("type").setValue(SPHERE)
+        cube = create("GeoPrimitive", 600, 0)
+        cube.getParam("type").setValue(CUBE)
+        cube.getParam("cubeSubdivisions").set(1, 1, 1)
+        moved = create("GeoTransform", 600, NODE_GAP)
+        require(moved.connectInput(0, cube), "connect the GeoTransform to the cube")
+        moved.getParam("translate").set(CUBE_OFFSET_X, 0.0, 0.0)
+        require(flag_of(moved) is not None, "the GeoTransform has the Template Display knob")
+        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        require(ok, "the 3D view shows the sphere (%r)" % (prop("natronSceneError"),))
+        scene_view().setProperty("natronGeoPublishLabels", True)
+        set_knob("pointNumbers", False)
+        set_knob("useDisplayedSettingsTemplate", False)
+        set_knob("pointNumbersTemplate", True)
+        flag_of(moved).setValue(True)
+        ok = yield ("until", lambda: template_node() == moved.getScriptName(), POLL_TIMEOUT_S)
+        require(ok, "the flagged GeoTransform is the template (%r)" % (template_node(),))
+
+        ok = yield ("until", lambda: guide("TemplateWire") is not None and guide("TemplateWire")[0] == CUBE_EDGES, POLL_TIMEOUT_S)
+        check(ok, "the guides list the cube's wireframe with %d segments (%r)" % (CUBE_EDGES, guide("TemplateWire")))
+
+        def numbered():
+            kinds = label_kinds()
+            return kinds.get("pointNumbersTemplate", 0) == CUBE_POINTS and "pointNumbers" not in kinds
+
+        ok = yield ("until", lambda: (scene_view().update() or True) and numbered(), POLL_TIMEOUT_S)
+        check(ok, "Template point numbers label the cube's %d points and no displayed point number is painted (%r)"
+              % (CUBE_POINTS, label_kinds()))
+        gt.shot("m363-template-wire.png")
+
+        set_knob("pointPositionsTemplate", True)
+        ok = yield ("until", lambda: (scene_view().update() or True) and len(labels("pointPositionsTemplate")) == CUBE_POINTS,
+                    POLL_TIMEOUT_S)
+        require(ok, "Template point positions label the cube's points (%r)" % (label_kinds(),))
+        corners = {}
+        for _, text, x, y in labels("pointPositionsTemplate"):
+            corners[tuple(round(float(c), 3) for c in str(text).split(","))] = QPointF(float(x), float(y))
+        set_knob("pointPositionsTemplate", False)
+        require(len(corners) == CUBE_POINTS, "the cube's %d corners are told apart (%r)" % (CUBE_POINTS, corners))
+        edges = [(a, b) for a in corners for b in corners if a < b and sum(1 for i in range(3) if a[i] != b[i]) == 1]
+        check(len(edges) == CUBE_EDGES, "the corners make %d edges (%d)" % (CUBE_EDGES, len(edges)))
+        for a, b in edges:
+            middle = (corners[a] + corners[b]) * 0.5
+            click(QPoint(int(round(middle.x())), int(round(middle.y()))))
+            yield settle()
+            check(selection() == [], "a click on the cube's edge %r-%r selects nothing (%r)" % (a, b, selection()))
+        xs = [p.x() for p in corners.values()]
+        ys = [p.y() for p in corners.values()]
+        drag(QPointF(min(xs) - PICK_MARGIN, min(ys) - PICK_MARGIN), QPointF(max(xs) + PICK_MARGIN, max(ys) + PICK_MARGIN))
+        yield settle()
+        check(selection() == [], "a marquee around the cube selects nothing (%r)" % (selection(),))
+
+        flag_of(moved).setValue(False)
+        ok = yield ("until", lambda: (scene_view().update() or True) and not template_guides()
+                    and not any(str(k).endswith("Template") for k in label_kinds()), POLL_TIMEOUT_S)
+        check(ok, "unflagging the GeoTransform removes every Template prim and label (%r, %r)" % (template_guides(), label_kinds()))
+        set_knob("pointNumbersTemplate", False)
+
+        gt.section("a million-point template keeps the viewer interactive")
+
+        def main_thread_waited_ms():
+            """The calling thread's total time ready to run without a CPU."""
+            with open("/proc/thread-self/schedstat") as f:
+                return int(f.read().split()[1]) / 1000000.0
+
+        # The main thread's gaps over a window, from a heartbeat timer, and StallMonitor's log if set.
+        # A gap leaves out the time the thread waited for a CPU, which a host busy rendering adds.
+        class Window(object):
+            def __init__(self):
+                self.timer = QTimer()
+                self.timer.setInterval(HEARTBEAT_MS)
+                self.timer.timeout.connect(self.tick)
+                self.worst = 0.0
+                self.worst_wall = 0.0
+                self.begin = 0.0
+                self.last = 0.0
+                self.waited = 0.0
+
+            def tick(self):
+                now = time.monotonic()
+                waited = main_thread_waited_ms()
+                wall = (now - self.last) * 1000.0 - HEARTBEAT_MS
+                self.worst_wall = max(self.worst_wall, wall)
+                self.worst = max(self.worst, wall - (waited - self.waited))
+                self.last = now
+                self.waited = waited
+
+            def start(self):
+                self.worst = 0.0
+                self.worst_wall = 0.0
+                self.begin = self.last = time.monotonic()
+                self.waited = main_thread_waited_ms()
+                self.timer.start()
+
+            def stop(self):
+                self.tick()
+                self.timer.stop()
+                stalls = []
+                if STALL_LOG and os.path.isfile(STALL_LOG):
+                    with open(STALL_LOG) as f:
+                        for raw in f:
+                            try:
+                                s = json.loads(raw)
+                                if float(s["start_ms"]) >= self.begin * 1000.0 and float(s["duration_ms"]) > STALL_LIMIT_MS:
+                                    stalls.append((float(s["start_ms"]) - self.begin * 1000.0, float(s["duration_ms"])))
+                            except (KeyError, TypeError, ValueError):
+                                continue
+                return self.worst, stalls
+
+        window = Window()
+
+        def end_window(label):
+            worst, stalls = window.stop()
+            gt.report("NOTE %s: worst main-thread gap %.1f ms, %.1f ms with waiting for a CPU (budget %.0f ms)%s" %
+                      (label, worst, window.worst_wall, STALL_LIMIT_MS, "" if STALL_LOG else "; NATRON_STALL_LOG not set, heartbeat only"))
+            check(worst <= STALL_LIMIT_MS, "%s: the main thread's worst gap %.1f ms stays within %.0f ms" % (label, worst, STALL_LIMIT_MS))
+            check(not stalls, "%s: StallMonitor logs no stall over %.0f ms (got %r)" % (label, STALL_LIMIT_MS, stalls[:5]))
+
+        grid = create("GeoPrimitive", 900, 0)
+        grid.getParam("type").setValue(GRID)
+        grid.getParam("gridRows").setValue(GRID_SEGMENTS)
+        grid.getParam("gridColumns").setValue(GRID_SEGMENTS)
+        yield settle()
+        # The view is looked up once: wrapping every widget each poll would itself stall the thread.
+        heavy_view = scene_view()
+        require(heavy_view is not None, "the 3D view is still up")
+        _held.append(heavy_view)
+        centre = QPoint(heavy_view.width() // 2, heavy_view.height() // 2)
+        moves = [0]
+
+        def wired():
+            moves[0] += 1
+            mouse(heavy_view, QEvent.MouseMove, centre + QPoint(moves[0] % 40, 0), Qt.NoButton, Qt.NoButton)
+            entry = heavy_view.property("natronGeoGuides")
+            wire = entry.get("TemplateWire") if entry else None
+            return wire is not None and int(wire[0]) == GRID_EDGES
+
+        window.start()
+        flag_of(grid).setValue(True)
+        ok = yield ("until", wired, HEAVY_TIMEOUT_S)
+        end_window("flagging the million-point grid")
+        check(ok, "the grid's template wireframe holds its %d edges (%r)" % (GRID_EDGES, guide("TemplateWire")))
+        flag_of(grid).setValue(False)
+        ok = yield ("until", lambda: not template_guides(), HEAVY_TIMEOUT_S)
+        check(ok, "unflagging the grid removes its Template prims (%r)" % (template_guides(),))
 
         faulthandler.cancel_dump_traceback_later()
 

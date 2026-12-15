@@ -244,7 +244,10 @@ SceneDisplayBar::SceneDisplayBar(QWidget* parent)
     _category->setObjectName(QString::fromUtf8(kViewerParamMarkerCategory));
     _category->addItems({ tr("Displayed"), tr("Selected"), tr("Template"), tr("Ghost") });
     _category->setToolTip(tr("The category of geometry whose markers the bar and these options set: the geometry viewed, its "
-                             "selected components, or template and ghost geometry shown beside it."));
+                             "selected components, or template and ghost geometry shown beside it. Template sets the markers, "
+                             "labels and line size of the wireframe drawn from the node flagged Template Display in the "
+                             "viewed group. The template has no selection, so its markers shown on selected components only "
+                             "are not drawn, and only its labels can be shown near the pointer."));
     form->addRow(tr("Marker Category"), _category);
 
     _useDisplayed = new QCheckBox(tr("Use Displayed Settings"), options);

@@ -234,6 +234,9 @@ public:
      **/
     void setMeshListener(const std::function<void()>& listener);
 
+    // Whether @p primPath is a prim drawn from the template, which nothing picks.
+    static bool isTemplatePath(const std::string& primPath);
+
     // The primitives the prim at @p primPath of the geometry last synced was made from.
     bool pickPrimitives(const std::string& primPath,
                         GeoViewerLayer::Pick* pick) const;

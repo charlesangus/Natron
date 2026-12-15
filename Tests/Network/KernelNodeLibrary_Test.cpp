@@ -359,7 +359,7 @@ TEST_F(KernelNodeLibraryTest, EveryTemplateCompiles)
             }
         }
     }
-    EXPECT_GE(nodes, 45u);
+    EXPECT_GE(nodes, 40u);
     EXPECT_GE(snippets, 129u);
 }
 

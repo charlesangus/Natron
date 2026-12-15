@@ -141,6 +141,7 @@ set(Tests_SOURCES
     GeoSubdivide_Test.cpp
     GeoTrail_Test.cpp
     GeoTrailGraph_Test.cpp
+    GeoTimeBlend_Test.cpp
     GeoSweep_Test.cpp
     GeoTransform_Test.cpp
     GeoTriangulate_Test.cpp

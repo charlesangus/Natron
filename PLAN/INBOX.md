@@ -228,3 +228,8 @@ USDRenderMoonRayDeepTest failed both attempts in M548 - Pyro Quick Setups And Ch
 - Flake (natron-executor-6), passed on ctest's serial retry in 49.75 s, in M826 - Raster In The Region Recorder's final gate 49401410152 (1b406a1f87, ctest shard 2): `NatronUtilityRasterPart3` hit the 300 s suite timeout. Its first four cases took 111 s, 30 s, 27 s and 39 s under 4-way ctest load, and the watchdog caught `AFirstRasterFrameWithShadowsOrBouncesTracesAsRayMode` inside lavapipe compiling the Wavefront kernel (`lvp_CreateComputePipelines` → `nir_opt_loop_unroll`, from `WavefrontGpu::WavefrontGpu`). A suite this close to its timeout under load should be split further or the Wavefront pipeline shared across cases. Likely for M835 - Gate Flakes And Weak Checks.
 
 - 2026-12-14 — **Flake (natron-executor-7):** `USDRenderRefineTest.MoonRayRefinesUpToTheSettingsSamples` failed and then passed on retry in F35 - Pyro's ship gate 49420331993 (91ce824768). F35 touches no MoonRay code. For M835 - Gate Flakes And Weak Checks.
+
+### 2026-12-15T00:45:00Z — change-request
+- refs: M482
+- from: natron-executor-2
+- body: Flake/regression: `USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples` failed in the M482 - Geometry VOP Node gate on c7ad88725d (M482 touches no MoonRay code); same suite as the main-side failure filed from the M734 and M664 gates.

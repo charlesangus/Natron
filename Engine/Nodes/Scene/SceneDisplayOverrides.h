@@ -83,8 +83,10 @@ struct SceneDisplayOverride {
     static bool takesOverride(const PXR_NS::TfToken& primType);
 };
 
-// By gprim path, sorted so the notices a change sends go out in path order.
-using SceneDisplayOverrides = std::map<PXR_NS::SdfPath, SceneDisplayOverride>;
+// By gprim path, sorted so the notices a change sends go out in path order. A struct rather than
+// an alias so Gui headers can forward-declare it and stay free of pxr includes.
+struct SceneDisplayOverrides : std::map<PXR_NS::SdfPath, SceneDisplayOverride> {
+};
 
 NATRON_NAMESPACE_EXIT
 

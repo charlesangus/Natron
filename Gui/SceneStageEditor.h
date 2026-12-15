@@ -33,13 +33,13 @@
 #include <string>
 #include <vector>
 
-#include "Engine/Nodes/Scene/SceneDisplayOverrides.h"
 #include "Engine/ScenePayload.h"
 
 NATRON_NAMESPACE_ENTER
 
 class GeoSceneIndex;
 class SceneStage;
+struct SceneDisplayOverrides;
 
 namespace SceneGuides {
 struct ServedVolume;

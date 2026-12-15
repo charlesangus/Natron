@@ -87,3 +87,4 @@ result falls back to Nearest when it changes. Velocity is rescaled by the node's
   - size: M
 
 **Verification gate:** build + ctest `TimeRouteKinds*`, `GeoTimeBlend*`, `NativeRetime*`, `NativeRetimeGpu*`, `NativeTimeWarp*`, `NativeTimeBlur*`, `GeoTrailGraph*` pass; PR CI green; a UAT AppImage with its steps `.md` (TimeWarp and Retime on an animated GeoFile and on a VDB, Blend on matching and changing topology, a USD input refused) accepted by the user.
+- 2026-12-15 — UAT (user, build a69a977ab1): approved apart from the `v` special case. Remove the velocity scaling by speed from Retime/TimeWarp geometry renders: `v` passes through unchanged, and users recompute or scale it themselves (e.g. in a wrangle); the special case is fragile. No further UAT needed after the change.

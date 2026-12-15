@@ -266,3 +266,13 @@ refs: M845
 ### 2026-12-15T09:00:00Z — info
 - refs: none
 - Flake (natron-executor-6), passed on ctest's serial retry, in M467 - LensFlare GPU Ghosts' remote gate 49486800093 (c7d8f277d7, ctest shard 1): `USDComponentThumbnailTest.AKnobChangeCancelsTheWriteThumbnailInFlight` saw 2 renders instead of 1 (`Tests/Scene/USDComponentThumbnail_Test.cpp:1267`), a cancellation race in the thumbnail write. M467 touches no USD code. Likely for M835 - Gate Flakes And Weak Checks.
+
+### 2026-12-15T16:00:00Z — change-request
+- refs: M664
+- from: natron-executor-2
+- body: USDAssignMaterial with a blank Prim Pattern binds nothing and says nothing (`Engine/Nodes/Scene/USDAssignMaterial.cpp:780`, warnings at :953/:958 are inside the non-blank branch). Add a warning ("Prim Pattern is empty: the material is bound to nothing") and a test; consider a match-everything default. Found in M664 - Delegate Light Unit Parity UAT, where it made renderers look 1.5x/0.37x apart.
+
+### 2026-12-15T16:00:00Z — change-request
+- refs: M664
+- from: natron-executor-2
+- body: New milestone candidate "Consistent No-Material Fallback": geometry with no bound material renders at different levels per renderer — Storm (≈0.5 grey, 2.7x a default PreviewSurface), Cycles (≈4x, hdCycles default surface from object colour) and Natron Utility (0.18 grey diffuse/π, matches a default USDPreviewSurface). Make Storm and Cycles fall back to the same 0.18 diffuse/π surface (Storm scene-index filter beside StormLightUnitsFilter; Cycles fork default or a Natron-side filter), plus a DelegateLightLevels unbound-card case.

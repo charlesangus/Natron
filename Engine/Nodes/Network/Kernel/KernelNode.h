@@ -30,6 +30,7 @@
 
 #include <atomic>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -72,6 +73,14 @@ public:
 
     // Whether the Signature knob is on Auto. Main thread.
     bool isSignatureAuto() const;
+
+    /**
+     * @brief The knob holding attribute's value under the active signature: an input whose
+     * signatures give it types of different knobs has a knob per type, named
+     * "<attribute>_<type>" but for the attribute's own type, and only the active one is shown.
+     * Null for an attribute without a knob. Any thread.
+     **/
+    KnobIPtr getInputKnob(const std::string& attribute) const;
 
     /**
      * @brief The active signature's code, every "$in.<name>" replaced by input(name) and every
@@ -163,11 +172,24 @@ private:
     // signatures' code reads.
     void refreshValueKnobs();
 
+    // Gives each input a knob for every other type its signatures give it a value knob of.
+    void createTypedKnobs();
+
+    /**
+     * @brief Moves the values of the inputs' knobs under signature from to their knobs under
+     * signature to, where those hold no value of their own: a lone value fills every component,
+     * a vector gives its first components.
+     **/
+    void carryInputValues(int from,
+                          int to);
+
     // Refreshes the signature when a node an input reads changes its outputs.
     void watchUpstreams();
 
     std::shared_ptr<const KernelNodeSpec> _spec;
     std::atomic<int> _active;
+    // For each input with knobs of several types, its knob of each type, its own included.
+    std::map<std::string, std::map<std::string, KnobIWPtr>> _typedKnobs;
     std::vector<QMetaObject::Connection> _upstreamConnections;
 };
 

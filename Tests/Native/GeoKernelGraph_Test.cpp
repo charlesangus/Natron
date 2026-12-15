@@ -328,8 +328,10 @@ protected:
         choose(add, kKernelNodeParamSignature, "vector");
         EXPECT_TRUE(connect(noise, "position", read, kKernelValueOutput));
         EXPECT_TRUE(connect(multiply, "input1", noise, "value"));
+        EXPECT_TRUE(networkOf(multiply)->showPort("input2"));
         EXPECT_TRUE(connect(multiply, "input2", amplitude, kKernelParameterValueOutput));
         EXPECT_TRUE(connect(add, "input1", read, kKernelValueOutput));
+        EXPECT_TRUE(networkOf(add)->showPort("input2"));
         EXPECT_TRUE(connect(add, "input2", multiply, "product"));
         EXPECT_TRUE(connect(output, "P", add, "sum"));
         const KnobDoublePtr value = parameterValue(amplitude);
@@ -877,8 +879,10 @@ protected:
         choose(w.add, kKernelNodeParamSignature, "vector");
         EXPECT_TRUE(connectPorts(noise, "position", position, kKernelValueOutput));
         EXPECT_TRUE(connectPorts(w.multiply, "input1", noise, "value"));
+        EXPECT_TRUE(networkOf(w.multiply)->showPort("input2"));
         EXPECT_TRUE(connectPorts(w.multiply, "input2", w.amplitude, kKernelParameterValueOutput));
         EXPECT_TRUE(connectPorts(w.add, "input1", position, kKernelValueOutput));
+        EXPECT_TRUE(networkOf(w.add)->showPort("input2"));
         EXPECT_TRUE(connectPorts(w.add, "input2", w.multiply, "product"));
         EXPECT_TRUE(connectPorts(result, kKernelWriteAttributeValuePort, w.add, "sum"));
         const KnobDoublePtr value = parameterValue(w.amplitude);

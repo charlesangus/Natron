@@ -35,6 +35,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
 #include "Engine/Nodes/Network/PortTypes.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -44,6 +45,26 @@ bool
 onMainThread()
 {
     return QThread::currentThread() == qApp->thread();
+}
+
+// The components of a value knob of type; zero for a type no knob holds.
+int
+knobDimensionsOf(const std::string& type)
+{
+    if ((type == "float") || (type == "int")) {
+        return 1;
+    }
+    if (type == "vector2") {
+        return 2;
+    }
+    if (type == "vector") {
+        return 3;
+    }
+    if (type == "vector4") {
+        return 4;
+    }
+
+    return 0;
 }
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
@@ -78,6 +99,104 @@ bool
 KernelNode::isSignatureAuto() const
 {
     return chosenSignature() < 0;
+}
+
+KnobIPtr
+KernelNode::getInputKnob(const std::string& attribute) const
+{
+    const std::map<std::string, std::map<std::string, KnobIWPtr>>::const_iterator typed = _typedKnobs.find(attribute);
+    const KernelSignature* signature = getActiveSignature();
+    const NetworkAttribute* described = findAttribute(attribute);
+
+    if ((typed == _typedKnobs.end()) || !signature || !described) {
+        return getAttributeKnob(attribute);
+    }
+    const std::map<std::string, KnobIWPtr>::const_iterator knob = typed->second.find(portUnder(*signature, *described).type);
+
+    return (knob == typed->second.end()) ? getAttributeKnob(attribute) : knob->second.lock();
+}
+
+void
+KernelNode::createTypedKnobs()
+{
+    if (!_spec || (_spec->signatures.size() < 2)) {
+        return;
+    }
+    for (const NetworkAttribute& attribute : layout().attributes) {
+        const bool numeric = (attribute.knob == NetworkKnobKind::Double) || (attribute.knob == NetworkKnobKind::Int);
+        const KnobIPtr base = numeric && attribute.linkable ? getAttributeKnob(attribute.name) : KnobIPtr();
+        if (!base || !knobDimensionsOf(attribute.port.type)) {
+            continue;
+        }
+        std::map<std::string, KnobIWPtr> knobs;
+        knobs[attribute.port.type] = base;
+        for (const KernelSignature& signature : _spec->signatures) {
+            const std::string type = portUnder(signature, attribute).type;
+            const int dimensions = knobDimensionsOf(type);
+            if (!dimensions || knobs.count(type)) {
+                continue;
+            }
+            NetworkAttribute variant = attribute;
+            variant.name = attribute.name + "_" + type;
+            variant.label = shaderLabelFromScriptName(variant.name);
+            variant.knob = (type == "int") ? NetworkKnobKind::Int : NetworkKnobKind::Double;
+            variant.dimensions = dimensions;
+            variant.defaults.assign(dimensions, 0.);
+            for (int d = 0; d < dimensions; ++d) {
+                if (attribute.defaults.size() == 1) {
+                    variant.defaults[d] = attribute.defaults[0];
+                } else if (d < (int)attribute.defaults.size()) {
+                    variant.defaults[d] = attribute.defaults[d];
+                }
+            }
+            static const char* const components[] = { "x", "y", "z", "w" };
+            variant.dimensionNames.clear();
+            for (int d = 0; (dimensions > 1) && (d < dimensions); ++d) {
+                variant.dimensionNames.push_back(components[d]);
+            }
+            variant.choices.clear();
+            if (const KnobIPtr knob = addVariantKnob(attribute.name, variant)) {
+                knobs[type] = knob;
+            }
+        }
+        if (knobs.size() > 1) {
+            _typedKnobs[attribute.name] = knobs;
+        }
+    }
+}
+
+void
+KernelNode::carryInputValues(int from,
+                             int to)
+{
+    if (!_spec || (from == to) || (from < 0) || (to < 0) || (from >= (int)_spec->signatures.size()) || (to >= (int)_spec->signatures.size())) {
+        return;
+    }
+    for (const std::pair<const std::string, std::map<std::string, KnobIWPtr>>& typed : _typedKnobs) {
+        const NetworkAttribute* attribute = findAttribute(typed.first);
+        if (!attribute) {
+            continue;
+        }
+        const std::map<std::string, KnobIWPtr>::const_iterator source = typed.second.find(portUnder(_spec->signatures[from], *attribute).type);
+        const std::map<std::string, KnobIWPtr>::const_iterator target = typed.second.find(portUnder(_spec->signatures[to], *attribute).type);
+        if ((source == typed.second.end()) || (target == typed.second.end())) {
+            continue;
+        }
+        const KnobIPtr sourceKnob = source->second.lock();
+        const KnobIPtr targetKnob = target->second.lock();
+        // A value the target already holds, a saved one above all, is the user's and stays.
+        if (!sourceKnob || !targetKnob || (sourceKnob == targetKnob) || !sourceKnob->hasModifications() || targetKnob->hasModifications()) {
+            continue;
+        }
+        const int sourceDimensions = sourceKnob->getDimension();
+        for (int d = 0; d < targetKnob->getDimension(); ++d) {
+            if (sourceDimensions == 1) {
+                targetKnob->clone(sourceKnob.get(), d, 0);
+            } else if (d < sourceDimensions) {
+                targetKnob->clone(sourceKnob.get(), d, d);
+            }
+        }
+    }
 }
 
 std::string
@@ -259,6 +378,9 @@ KernelNode::applySignature(int signature,
 {
     const int previous = _active.exchange(signature);
 
+    if (!force) {
+        carryInputValues(previous, signature);
+    }
     refreshValueKnobs();
     watchUpstreams();
     if (force || (previous != signature)) {
@@ -286,6 +408,15 @@ KernelNode::refreshValueKnobs()
         }
         if (const KnobIPtr knob = getAttributeKnob(attribute.name)) {
             knob->setSecret(active->reads.count(attribute.name) == 0);
+        }
+    }
+    for (const std::pair<const std::string, std::map<std::string, KnobIWPtr>>& typed : _typedKnobs) {
+        const NetworkAttribute* attribute = findAttribute(typed.first);
+        const std::string type = attribute ? portUnder(*active, *attribute).type : std::string();
+        for (const std::pair<const std::string, KnobIWPtr>& entry : typed.second) {
+            if (const KnobIPtr knob = entry.second.lock()) {
+                knob->setSecret(entry.first != type);
+            }
         }
     }
 }
@@ -345,6 +476,7 @@ KernelNode::initializeKnobs()
     if (const KnobIPtr knob = getAttributeKnob(kKernelNodeParamSignature)) {
         knob->setAnimationEnabled(false);
     }
+    createTypedKnobs();
     if (const NodePtr node = getNode()) {
         const auto refresh = [this]() {
             if (onMainThread()) {

@@ -384,6 +384,7 @@ try:
         yield ("sleep", SETTLE_MS)
         sg.connect(context, "P", noise, "position")
         sg.connect(noise, "value", multiply, "input1")
+        require(multiply.showPort("input2"), "show Multiply's input2")
         sg.connect(parameter, "value", multiply, "input2")
         sg.connect(multiply, "product", output, "P")
         check(sg.input_source(output, "P") == multiply.getScriptName(), "Output P reads the Multiply")

@@ -75,7 +75,8 @@ struct KernelGenResult {
     std::vector<KernelGenMessage> errors;
     /**
      * @brief The parameters the source reads besides those of the builder's Parameter nodes:
-     * a ramp for each emitted Parametric knob, named "<node>.<attribute>", the node's name led
+     * a ramp for each emitted Parametric knob, and a number for each emitted float, int or
+     * vector knob whose value changes with the frame, named "<node>.<attribute>", the node's name led
      * by those of the Groups it is in, each followed by a '.'; no Parameter name can be one. The cook merges them into the parameters it runs with.
      **/
     GeoKernelParameters nodeParameters;
@@ -102,8 +103,11 @@ struct KernelGenResult {
  * builder's result node and every exported Write Attribute; a root and the nodes it reads from,
  * upstream first, are emitted, and nothing else. Each output a node gives is a local named
  * "<node>_<output>", declared before the node's code; an input reads its upstream's local, or,
- * unconnected, its knob's value at options.time as a literal of the input's type, so editing
- * such a knob changes the source. The nodes downstream of a block Begin and upstream of its End
+ * unconnected, the value at options.time of its knob under the node's signature
+ * (KernelNode::getInputKnob()) as a literal of the input's type, so editing such a knob changes
+ * the source; a float, int or vector knob whose value changes with the frame is read instead
+ * through a ch function from a parameter in nodeParameters, so the source stays the same from
+ * frame to frame. The nodes downstream of a block Begin and upstream of its End
  * are emitted inside the block's for or while, and the values the block carries are locals
  * declared before it. A Group is emitted in a scope of its own, where its Group Inputs take the
  * values its inputs read and its Group Outputs set its output locals, declared before the scope;

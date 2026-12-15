@@ -296,6 +296,46 @@ typedLiteral(const std::string& type,
     return scalar(floatText(first));
 }
 
+// Whether knob's value can change with the frame: a driver, an expression, a link to another
+// knob, or a curve that is not constant.
+bool
+knobVariesWithTime(const KnobIPtr& knob)
+{
+    const KnobHelper* helper = dynamic_cast<const KnobHelper*>(knob.get());
+
+    if (helper && helper->hasDrivers()) {
+        return true;
+    }
+    for (int d = 0; d < knob->getDimension(); ++d) {
+        if (!knob->getExpression(d).empty() || knob->getMaster(d).second) {
+            return true;
+        }
+        const CurvePtr curve = knob->canAnimate() ? knob->getCurve(ViewIdx(0), d, true) : CurvePtr();
+        if (curve && !curve->isConstant()) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// The parameter reader returning type, for the types a number parameter holds; empty for others.
+std::string
+numberReaderOf(const std::string& type)
+{
+    if (type == "float") {
+        return "chf";
+    }
+    if (type == "int") {
+        return "chi";
+    }
+    if (type == "vector") {
+        return "chv";
+    }
+
+    return std::string();
+}
+
 // The kernel type a value knob of attribute holds when its port names none.
 std::string
 knobType(const NetworkAttribute& attribute)
@@ -764,7 +804,7 @@ KernelCodeGenerator::literal(const NodeInfo& info,
     if (type.empty()) {
         type = knobType(*described);
     }
-    const KnobIPtr knob = info.effect->getAttributeKnob(attribute);
+    const KnobIPtr knob = info.effect->getInputKnob(attribute);
     const double time = _options.time;
     const ViewIdx view = _options.view;
 
@@ -820,6 +860,32 @@ KernelCodeGenerator::literal(const NodeInfo& info,
     }
 
     std::vector<double> values;
+    const std::string reader = numberReaderOf(type);
+    // A value changing with the frame is read as a parameter of the node's own, so that the source,
+    // and with it the compiled kernel, stays the same from frame to frame.
+    if (knob && !reader.empty() && knobVariesWithTime(knob)) {
+        const std::string name = _scope + nameOf(node) + "." + attribute;
+        GeoKernelParameter parameter;
+        parameter.kind = GeoKernelParameterKind::eNumber;
+        parameter.components = (type == "vector") ? 3 : 1;
+        const int dimensions = std::min(knob->getDimension(), parameter.components);
+        for (int d = 0; d < parameter.components; ++d) {
+            const int read = (dimensions == 1) ? 0 : d;
+            if (read >= dimensions) {
+                break;
+            }
+            if (const KnobDoubleBasePtr number = std::dynamic_pointer_cast<KnobDoubleBase>(knob)) {
+                parameter.values[d] = number->getValueAtTime(time, read, view);
+            } else if (const KnobIntBasePtr integer = std::dynamic_pointer_cast<KnobIntBase>(knob)) {
+                parameter.values[d] = integer->getValueAtTime(time, read, view);
+            } else if (const KnobBoolBasePtr toggle = std::dynamic_pointer_cast<KnobBoolBase>(knob)) {
+                parameter.values[d] = toggle->getValueAtTime(time, read, view) ? 1. : 0.;
+            }
+        }
+        _result.nodeParameters[name] = parameter;
+
+        return reader + "(" + quoted(name) + ")";
+    }
     if (const KnobDoubleBasePtr number = std::dynamic_pointer_cast<KnobDoubleBase>(knob)) {
         for (int d = 0; d < number->getDimension(); ++d) {
             values.push_back(number->getValueAtTime(time, d, view));

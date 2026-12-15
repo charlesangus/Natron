@@ -372,6 +372,7 @@ NetworkNode::NetworkNode(NodePtr node)
     , _current()
     , _applyingPorts(false)
     , _attributeKnobs()
+    , _variantKnobs()
     , _extraAttributes(nullptr)
     , _extraHistory()
     , _portsKnob()
@@ -450,6 +451,63 @@ NetworkNode::getAttributeKnob(const std::string& attribute) const
     const std::map<std::string, KnobIWPtr>::const_iterator it = _attributeKnobs.find(attribute);
 
     return (it == _attributeKnobs.end()) ? KnobIPtr() : it->second.lock();
+}
+
+std::string
+NetworkNode::findKnobAttribute(const KnobI* knob) const
+{
+    std::string found;
+
+    if (!knob) {
+        return found;
+    }
+    for (const auto& entry : _attributeKnobs) {
+        if (entry.second.lock().get() != knob) {
+            continue;
+        }
+        if (!found.empty()) {
+            return std::string();
+        }
+        found = entry.first;
+    }
+    if (!found.empty()) {
+        return found;
+    }
+    for (const auto& entry : _variantKnobs) {
+        if (entry.second.lock().get() == knob) {
+            return entry.first;
+        }
+    }
+
+    return found;
+}
+
+KnobIPtr
+NetworkNode::addVariantKnob(const std::string& attribute,
+                            const NetworkAttribute& variant)
+{
+    const KnobIPtr base = getAttributeKnob(attribute);
+    if (!base) {
+        return KnobIPtr();
+    }
+    const KnobIPtr knob = createAttributeKnob(this, variant);
+    if (!knob) {
+        return KnobIPtr();
+    }
+    const int placed = (int)_variantKnobs.count(attribute) + 1;
+    const KnobIPtr parent = base->getParentKnob();
+    if (const KnobGroupPtr group = std::dynamic_pointer_cast<KnobGroup>(parent)) {
+        const std::vector<KnobIPtr> children = group->getChildren();
+        const std::vector<KnobIPtr>::const_iterator it = std::find(children.begin(), children.end(), base);
+        group->insertKnob(std::min((int)(it - children.begin()) + placed, (int)children.size()), knob);
+    } else if (const KnobPagePtr page = std::dynamic_pointer_cast<KnobPage>(parent)) {
+        const std::vector<KnobIPtr> children = page->getChildren();
+        const std::vector<KnobIPtr>::const_iterator it = std::find(children.begin(), children.end(), base);
+        (void)page->insertKnob(std::min((int)(it - children.begin()) + placed, (int)children.size()), knob);
+    }
+    _variantKnobs.emplace(attribute, knob);
+
+    return knob;
 }
 
 void
@@ -908,6 +966,16 @@ NetworkNode::refreshKnobsEnabled()
             driven.insert(knob.get());
         }
     }
+    for (const auto& entry : _variantKnobs) {
+        KnobIPtr knob = entry.second.lock();
+        if (!knob) {
+            continue;
+        }
+        knobs[knob.get()] = knob;
+        if (connected.count(entry.first)) {
+            driven.insert(knob.get());
+        }
+    }
     for (const auto& entry : knobs) {
         KnobI* knob = entry.first;
         const bool disabledHere = _disabledKnobs.count(knob) != 0;
@@ -981,6 +1049,11 @@ NetworkNode::onKnobsLoaded()
     // The loader restores the saved enabled states, which only record which ports were connected
     // then; refreshKnobsEnabled() disables the knobs of the ports connected now.
     for (const auto& entry : _attributeKnobs) {
+        if (KnobIPtr knob = entry.second.lock()) {
+            enableUnlinkedDimensions(knob.get());
+        }
+    }
+    for (const auto& entry : _variantKnobs) {
         if (KnobIPtr knob = entry.second.lock()) {
             enableUnlinkedDimensions(knob.get());
         }

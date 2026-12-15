@@ -116,6 +116,11 @@ protected:
         return node ? dynamic_cast<NetworkNode*>(node->getEffectInstance().get()) : nullptr;
     }
 
+    static KernelNode* kernelOf(const NodePtr& node)
+    {
+        return node ? dynamic_cast<KernelNode*>(node->getEffectInstance().get()) : nullptr;
+    }
+
     // Connects port of downstream to output of upstream.
     static bool connect(const NodePtr& downstream,
                         const std::string& port,
@@ -372,12 +377,12 @@ protected:
     NodePtr createScale(double factor)
     {
         const NodePtr node = create("kernel_Multiply");
-        NetworkNode* effect = networkOf(node);
-        if (!effect) {
+        KernelNode* kernel = kernelOf(node);
+        if (!kernel) {
             return NodePtr();
         }
         choose(node, kKernelNodeParamSignature, "vector_float");
-        const KnobDoublePtr knob = std::dynamic_pointer_cast<KnobDouble>(effect->getAttributeKnob("input2"));
+        const KnobDoublePtr knob = std::dynamic_pointer_cast<KnobDouble>(kernel->getInputKnob("input2"));
         if (!knob) {
             return NodePtr();
         }
@@ -459,7 +464,7 @@ TEST_F(KernelCodegenTest, NoisedPositionScaledByAParameterCompiles)
     choose(noise, kKernelNodeParamSignature, "vector_to_vector");
     ASSERT_TRUE(connect(noise, "position", read, kKernelValueOutput));
     ASSERT_TRUE(connect(multiply, "input1", noise, "value"));
-    ASSERT_TRUE(connect(multiply, "input2", amplitude, kKernelParameterValueOutput));
+    ASSERT_TRUE(link(multiply, "input2", amplitude, kKernelParameterValueOutput));
     ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, multiply, "product"));
 
     const KernelGenResult result = generate();
@@ -575,12 +580,18 @@ TEST_F(KernelCodegenTest, AnUnconnectedInputReadsItsValue)
     EXPECT_NE(std::string::npos, result.source.find(" * (-2.5);")) << result.source;
     EXPECT_EQ(std::string(), compileError(result));
 
-    // An animated value is read at the time the source is generated for.
+    // An animated value is read as a parameter of the node's own, valued at the generated time.
     input2->setValueAtTime(1., 3., ViewSpec::all(), 0);
     input2->setValueAtTime(11., 5., ViewSpec::all(), 0);
     KernelGenOptions options;
     options.time = 11.;
-    EXPECT_NE(std::string::npos, generate(options).source.find(" * 5.0;"));
+    result = generate(options);
+    const std::string name = multiply->getScriptName_mt_safe() + ".input2";
+    EXPECT_NE(std::string::npos, result.source.find(" * chf(\"" + name + "\");")) << result.source;
+    ASSERT_EQ(1u, result.nodeParameters.count(name));
+    EXPECT_EQ(GeoKernelParameterKind::eNumber, result.nodeParameters.at(name).kind);
+    EXPECT_DOUBLE_EQ(5., result.nodeParameters.at(name).values[0]);
+    EXPECT_EQ(std::string(), compileError(result));
 }
 
 TEST_F(KernelCodegenTest, TheLaterOfTwoWritesOfOneAttributeWinsWithAWarning)
@@ -709,7 +720,8 @@ TEST_F(KernelCodegenTest, GenerateAndCompileTimeOverAThousandEdits)
     ASSERT_TRUE(connect(noise, "position", read, kKernelValueOutput));
     ASSERT_TRUE(connect(multiply, "input1", noise, "value"));
     ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, multiply, "product"));
-    const KnobDoublePtr input2 = std::dynamic_pointer_cast<KnobDouble>(networkOf(multiply)->getAttributeKnob("input2"));
+    ASSERT_TRUE(kernelOf(multiply) != nullptr);
+    const KnobDoublePtr input2 = std::dynamic_pointer_cast<KnobDouble>(kernelOf(multiply)->getInputKnob("input2"));
     ASSERT_TRUE(bool(input2));
 
     const GeoKernelBinding binding(eGeoAttribClassPoint);
@@ -747,7 +759,7 @@ TEST_F(KernelCodegenTest, CodeMatchesTheInlineEquivalentNetwork)
     ASSERT_TRUE(bool(value));
     value->setValue(2.5);
     ASSERT_TRUE(connect(multiply, "input1", read, kKernelValueOutput));
-    ASSERT_TRUE(connect(multiply, "input2", amplitude, kKernelParameterValueOutput));
+    ASSERT_TRUE(link(multiply, "input2", amplitude, kKernelParameterValueOutput));
     ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, multiply, "product"));
 
     const KernelGenResult inlined = generate();
@@ -1333,4 +1345,142 @@ TEST_F(KernelCodegenTest, BlocksAValueTakenOutOfTheBlockAroundItsEndReportsOnThe
 
     const KernelGenResult result = generate();
     EXPECT_TRUE(hasMessageOn(result.errors, begin)) << messagesOf(result.errors);
+}
+
+TEST_F(KernelCodegenTest, OnlyTheMainInputsStartAsPorts)
+{
+    const NodePtr multiply = create("kernel_Multiply");
+    const NodePtr lerp = create("kernel_Lerp");
+    const NodePtr clamp = create("kernel_Clamp");
+    ASSERT_TRUE(multiply && lerp && clamp);
+    EXPECT_EQ(std::vector<std::string>({ "input1" }), networkOf(multiply)->getPorts());
+    EXPECT_EQ(std::vector<std::string>({ "input1", "input2" }), networkOf(lerp)->getPorts());
+    EXPECT_EQ(std::vector<std::string>({ "value" }), networkOf(clamp)->getPorts());
+    EXPECT_TRUE(networkOf(multiply)->showPort("input2"));
+    EXPECT_EQ(std::vector<std::string>({ "input1", "input2" }), networkOf(multiply)->getPorts());
+}
+
+TEST_F(KernelCodegenTest, MultiplyByAKnobMatchesTheSnippet)
+{
+    const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
+    const NodePtr multiply = create("kernel_Multiply");
+    const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "P", "vector");
+    ASSERT_TRUE(read && multiply && write);
+    ASSERT_TRUE(connect(multiply, "input1", read, kKernelValueOutput));
+    ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, multiply, "product"));
+    ASSERT_TRUE(kernelOf(multiply) != nullptr);
+    const KnobDoublePtr input2 = std::dynamic_pointer_cast<KnobDouble>(kernelOf(multiply)->getInputKnob("input2"));
+    ASSERT_TRUE(bool(input2));
+    ASSERT_EQ(3, input2->getDimension());
+    input2->setValue(2., ViewSpec::all(), 0);
+    input2->setValue(0.5, ViewSpec::all(), 1);
+    input2->setValue(-1.5, ViewSpec::all(), 2);
+
+    const KernelGenResult result = generate();
+    EXPECT_TRUE(result.errors.empty()) << messagesOf(result.errors);
+    EXPECT_EQ(std::string(), compileError(result));
+    EXPECT_EQ(runSnippetOverPoints("@P = @P * {2.0, 0.5, -1.5};\n"), runOverPoints(result));
+}
+
+TEST_F(KernelCodegenTest, MultiplyByAPortMatchesTheSnippet)
+{
+    const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
+    const NodePtr multiply = create("kernel_Multiply");
+    const NodePtr amplitude = createFloatParameter("amp");
+    const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "P", "vector");
+    ASSERT_TRUE(read && multiply && amplitude && write);
+    const KnobDoublePtr value = std::dynamic_pointer_cast<KnobDouble>(networkOf(amplitude)->getAttributeKnob(kKernelParameterParamFloatValue));
+    ASSERT_TRUE(bool(value));
+    value->setValue(-0.75);
+    ASSERT_TRUE(connect(multiply, "input1", read, kKernelValueOutput));
+    ASSERT_TRUE(link(multiply, "input2", amplitude, kKernelParameterValueOutput));
+    ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, multiply, "product"));
+
+    const KernelGenResult result = generate();
+    EXPECT_TRUE(result.errors.empty()) << messagesOf(result.errors);
+    EXPECT_EQ(std::string(), compileError(result));
+    EXPECT_EQ(runSnippetOverPoints("@P = @P * (-0.75);\n"), runOverPoints(result));
+}
+
+TEST_F(KernelCodegenTest, AnInputKnobTakesTheSizeOfTheSignature)
+{
+    const NodePtr multiply = create("kernel_Multiply");
+    const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "P", "vector");
+    ASSERT_TRUE(multiply && write);
+    KernelNode* kernel = kernelOf(multiply);
+    ASSERT_TRUE(kernel != nullptr);
+    choose(multiply, kKernelNodeParamSignature, "float");
+    const KnobIPtr scalarKnob = kernel->getInputKnob("input1");
+    ASSERT_TRUE(bool(scalarKnob));
+    EXPECT_EQ(1, scalarKnob->getDimension());
+    EXPECT_EQ(kernel->getAttributeKnob("input1"), scalarKnob);
+    const KnobDoublePtr scalar = std::dynamic_pointer_cast<KnobDouble>(scalarKnob);
+    ASSERT_TRUE(bool(scalar));
+    scalar->setValue(4.);
+
+    choose(multiply, kKernelNodeParamSignature, "vector_float");
+    const KnobDoublePtr vector = std::dynamic_pointer_cast<KnobDouble>(kernel->getInputKnob("input1"));
+    ASSERT_TRUE(bool(vector));
+    EXPECT_EQ(3, vector->getDimension());
+    EXPECT_FALSE(vector->getIsSecret());
+    EXPECT_TRUE(scalar->getIsSecret());
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_DOUBLE_EQ(4., vector->getValue(d)) << d;
+    }
+    const KnobIPtr factor = kernel->getInputKnob("input2");
+    ASSERT_TRUE(bool(factor));
+    EXPECT_EQ(1, factor->getDimension());
+    EXPECT_FALSE(factor->getIsSecret());
+    vector->setValue(-2., ViewSpec::all(), 1);
+    const KnobDoublePtr factorValue = std::dynamic_pointer_cast<KnobDouble>(factor);
+    ASSERT_TRUE(bool(factorValue));
+    factorValue->setValue(0.5);
+    ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, multiply, "product"));
+
+    const KernelGenResult result = generate();
+    EXPECT_TRUE(result.errors.empty()) << messagesOf(result.errors);
+    EXPECT_EQ(std::string(), compileError(result));
+    const std::vector<float> positions = runOverPoints(result);
+    ASSERT_EQ(9u, positions.size());
+    for (std::size_t i = 0; i < positions.size(); ++i) {
+        EXPECT_FLOAT_EQ((i % 3 == 1) ? -1.f : 2.f, positions[i]) << i;
+    }
+
+    choose(multiply, kKernelNodeParamSignature, "vector");
+    const KnobIPtr factors = kernel->getInputKnob("input2");
+    ASSERT_TRUE(bool(factors));
+    EXPECT_EQ(3, factors->getDimension());
+    EXPECT_EQ(vector, kernel->getInputKnob("input1"));
+}
+
+TEST_F(KernelCodegenTest, AnAnimatedKnobKeepsTheSourceFromFrameToFrame)
+{
+    const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
+    const NodePtr multiply = createScale(1.);
+    const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "P", "vector");
+    ASSERT_TRUE(read && multiply && write);
+    ASSERT_TRUE(connect(multiply, "input1", read, kKernelValueOutput));
+    ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, multiply, "product"));
+    const KnobDoublePtr input2 = std::dynamic_pointer_cast<KnobDouble>(kernelOf(multiply)->getInputKnob("input2"));
+    ASSERT_TRUE(bool(input2));
+
+    const KernelGenResult still = generate();
+    EXPECT_TRUE(still.nodeParameters.empty()) << still.source;
+    EXPECT_EQ(std::string::npos, still.source.find("chf(")) << still.source;
+
+    input2->setValueAtTime(1., 1., ViewSpec::all(), 0);
+    input2->setValueAtTime(11., 3., ViewSpec::all(), 0);
+    KernelGenOptions first;
+    first.time = 1.;
+    KernelGenOptions last;
+    last.time = 11.;
+    const KernelGenResult atFirst = generate(first);
+    const KernelGenResult atLast = generate(last);
+    EXPECT_TRUE(atFirst.errors.empty()) << messagesOf(atFirst.errors);
+    EXPECT_EQ(std::string(), compileError(atLast));
+    EXPECT_EQ(atFirst.source, atLast.source);
+    const std::string name = multiply->getScriptName_mt_safe() + ".input2";
+    EXPECT_NE(std::string::npos, atLast.source.find("chf(\"" + name + "\")")) << atLast.source;
+    EXPECT_EQ(runSnippetOverPoints("@P = @P * 1.0;\n"), runOverPoints(atFirst));
+    EXPECT_EQ(runSnippetOverPoints("@P = @P * 3.0;\n"), runOverPoints(atLast));
 }

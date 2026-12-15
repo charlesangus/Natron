@@ -378,6 +378,12 @@ public:
     KnobIPtr getAttributeKnob(const std::string& attribute) const;
 
     /**
+     * @brief The attribute knob is the knob, or a variant knob (addVariantKnob()), of; empty when
+     * it is no attribute's, or the knob of several (a ramp's).
+     **/
+    std::string findKnobAttribute(const KnobI* knob) const;
+
+    /**
      * @brief The fold a new node of layout starts in: Connected when it starts with more than
      * kNetworkNodeFoldPortCount ports, All otherwise. Saved nodes keep their fold whatever their
      * port count becomes.
@@ -432,6 +438,17 @@ protected:
      * valid. Main thread.
      **/
     void setExtraAttributes(std::vector<NetworkAttribute> attributes);
+
+    /**
+     * @brief Creates another knob of attribute, of variant's kind, dimensions, defaults, name and
+     * label, placed after the attribute's knob and its earlier variants. A connection to the
+     * attribute's port disables it like the attribute's own knob, and its show-port button
+     * shows the attribute's port: for an input whose value type changes with the node's state,
+     * each type then has a knob of its own. Null when the attribute has no knob. Main thread,
+     * from initializeKnobs().
+     **/
+    KnobIPtr addVariantKnob(const std::string& attribute,
+                            const NetworkAttribute& variant);
 
     // The list setExtraAttributes() set last, null before the first.
     const std::vector<NetworkAttribute>* getExtraAttributes() const
@@ -526,6 +543,7 @@ private:
     std::pair<std::string, std::string> _pendingRename;
     // Attributes of one ramp share a knob.
     std::map<std::string, KnobIWPtr> _attributeKnobs;
+    std::multimap<std::string, KnobIWPtr> _variantKnobs;
     // The attributes setExtraAttributes() set: the latest, and every list ever set.
     std::atomic<const std::vector<NetworkAttribute>*> _extraAttributes;
     std::vector<std::unique_ptr<const std::vector<NetworkAttribute>>> _extraHistory;

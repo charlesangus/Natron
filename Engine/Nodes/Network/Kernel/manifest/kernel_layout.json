@@ -3,111 +3,147 @@
   "renderer": "kernel",
   "nodes": {
     "Add": {
+      "key_ports": ["input1"],
       "search_aliases": ["sum", "plus"]
     },
     "Subtract": {
+      "key_ports": ["input1"],
       "search_aliases": ["minus", "difference"]
     },
     "Multiply": {
+      "key_ports": ["input1"],
       "search_aliases": ["product", "times", "scale"]
     },
     "Divide": {
+      "key_ports": ["input1"],
       "search_aliases": ["quotient", "ratio"]
     },
     "Negate": {
+      "key_ports": ["input"],
       "search_aliases": ["negative", "invert sign", "minus"]
     },
     "Abs": {
+      "key_ports": ["input"],
       "search_aliases": ["absolute", "magnitude"]
     },
     "Modulo": {
+      "key_ports": ["input1"],
       "search_aliases": ["mod", "remainder", "wrap"]
     },
     "Power": {
+      "key_ports": ["base"],
       "search_aliases": ["pow", "exponent"]
     },
     "Min": {
+      "key_ports": ["input1"],
       "search_aliases": ["minimum", "smaller"]
     },
     "Max": {
+      "key_ports": ["input1"],
       "search_aliases": ["maximum", "larger"]
     },
     "Clamp": {
+      "key_ports": ["value"],
       "search_aliases": ["limit", "saturate"]
     },
     "Fit": {
+      "key_ports": ["value"],
       "search_aliases": ["remap", "range", "map range"]
     },
     "Lerp": {
+      "key_ports": ["input1", "input2"],
       "search_aliases": ["mix", "blend", "interpolate"]
     },
     "Smooth": {
+      "key_ports": ["value"],
       "search_aliases": ["smoothstep", "ease"]
     },
     "Floor": {
+      "key_ports": ["input"],
       "search_aliases": ["round down"]
     },
     "Ceil": {
+      "key_ports": ["input"],
       "search_aliases": ["ceiling", "round up"]
     },
     "Round": {
+      "key_ports": ["input"],
       "search_aliases": ["nearest"]
     },
     "Sin": {
+      "key_ports": ["angle"],
       "search_aliases": ["sine"]
     },
     "Cos": {
+      "key_ports": ["angle"],
       "search_aliases": ["cosine"]
     },
     "Tan": {
+      "key_ports": ["angle"],
       "search_aliases": ["tangent"]
     },
     "Asin": {
+      "key_ports": ["value"],
       "search_aliases": ["arc sine"]
     },
     "Acos": {
+      "key_ports": ["value"],
       "search_aliases": ["arc cosine"]
     },
     "Atan2": {
+      "key_ports": ["y", "x"],
       "search_aliases": ["atan2", "atan", "arc tangent", "angle"]
     },
     "Dot": {
+      "key_ports": ["input1", "input2"],
       "search_aliases": ["dot product", "inner"]
     },
     "Cross": {
+      "key_ports": ["input1", "input2"],
       "search_aliases": ["cross product", "perpendicular"]
     },
     "Length": {
+      "key_ports": ["vector"],
       "search_aliases": ["magnitude", "size"]
     },
     "Normalize": {
+      "key_ports": ["vector"],
       "search_aliases": ["unit"]
     },
     "Distance": {
+      "key_ports": ["input1", "input2"],
       "search_aliases": ["length between"]
     },
     "VectorToFloat": {
+      "key_ports": ["vector"],
       "search_aliases": ["split", "components", "separate"]
     },
     "FloatToVector": {
+      "key_ports": ["x", "y", "z"],
       "search_aliases": ["combine", "join", "compose"]
     },
     "MakeTransform": {
+      "key_ports": [],
       "search_aliases": ["transform", "compose matrix", "trs"]
     },
     "MultiplyMatrix": {
+      "key_ports": [],
       "search_aliases": ["matrix product", "concatenate", "combine matrices"]
     },
     "Invert": {
+      "key_ports": [],
       "search_aliases": ["inverse", "matrix inverse"]
     },
     "IdentityMatrix": {
+      "key_ports": [],
       "search_aliases": ["ident", "identity", "unit matrix"]
     },
     "Compare": {
+      "key_ports": ["input1", "input2"],
       "search_aliases": ["equal", "less", "greater", "test", "condition"]
     },
     "Select": {
+      "key_ports": ["condition", "ifTrue", "ifFalse"],
       "search_aliases": ["switch", "if", "choose", "ternary"]
     },
     "Noise": {
@@ -119,6 +155,7 @@
       "search_aliases": ["curl", "flow"]
     },
     "Constant": {
+      "key_ports": [],
       "search_aliases": ["value", "number"]
     }
   }

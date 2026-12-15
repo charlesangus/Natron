@@ -177,7 +177,7 @@ public:
                        "area, writing the vertex uv. Pins, axis-aligned vertex groups, straightened loops and a "
                        "rectify group steer the flattening; existing uv can keep its seams, its layout or the "
                        "shape of its island boundaries.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = false,

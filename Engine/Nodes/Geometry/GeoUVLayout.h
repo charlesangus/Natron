@@ -190,7 +190,7 @@ public:
                        "geometry on the Targets input, moving, turning and scaling each island as a whole. Islands "
                        "come from uv connectivity or separator edges; targets, scales and offsets can be set per "
                        "island, and identical islands can be stacked.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = false,

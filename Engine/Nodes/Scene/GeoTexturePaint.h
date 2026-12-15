@@ -85,7 +85,7 @@ public:
                        "page's Camera mode projects through. Bg2 to Bg10 are images that the Reveal and Clone brushes "
                        "read as their Source, \"background2\" to \"background10\": the Paint Through page places "
                        "each on the view or projects it through a camera.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
         .outputKind = eDataKindImage,

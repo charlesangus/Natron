@@ -202,7 +202,7 @@ public:
         .label = "GeoTexturePaintView",
         .description = "The unlit view of a GeoTexturePaint session's polygons through its camera, which the session's "
                        "strokes are painted over.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
         .internal = true,

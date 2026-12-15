@@ -46,8 +46,6 @@
 // The Code node's outputs, one "<type> <name>" per line.
 #define kKernelCodeParamOutputs "outputs"
 
-#define PLUGINID_KERNEL_IFBEGIN "kernel_IfBegin"
-#define PLUGINID_KERNEL_IFEND "kernel_IfEnd"
 #define PLUGINID_KERNEL_FORLOOPBEGIN "kernel_ForLoopBegin"
 #define PLUGINID_KERNEL_FORLOOPEND "kernel_ForLoopEnd"
 #define PLUGINID_KERNEL_WHILELOOPBEGIN "kernel_WhileLoopBegin"
@@ -55,7 +53,7 @@
 
 // The values a block's Begin or End carries, one "<type> <name>" per line.
 #define kKernelBlockParamValues "values"
-// If Begin and While Loop Begin: whether the block runs. While Loop End: whether it runs again.
+// While Loop Begin: whether the block runs. While Loop End: whether it runs again.
 #define kKernelBlockParamCondition "condition"
 // For Loop Begin: how many times the block runs.
 #define kKernelBlockParamCount "count"
@@ -108,9 +106,8 @@ private:
 };
 
 /**
- * @brief Registers the structure plug-ins for the kernel target: Code and the If, For Loop and
- * While Loop blocks. Main thread, after
- * registerKernelPortTypes(); once, later calls do nothing.
+ * @brief Registers the structure plug-ins for the kernel target: Code and the For Loop and While
+ * Loop blocks. Main thread, after registerKernelPortTypes(); once, later calls do nothing.
  **/
 void registerKernelStructurePlugins();
 
@@ -183,17 +180,15 @@ private:
 };
 
 enum class KernelBlockKind {
-    If,
     ForLoop,
     WhileLoop,
 };
 
 /**
- * @brief The Begin or the End of an If, For Loop or While Loop block. The End's begin input reads
- * the Begin's block output, which pairs them. The nodes downstream of the Begin and upstream of
- * the End run inside the block: once when the If's condition holds, count times for a For Loop,
- * and, for a While Loop, while the Begin's condition holds at the start and the End's condition
- * after each run. The values the Begin carries are its inputs before the block and its outputs
+ * @brief The Begin or the End of a For Loop or While Loop block. The End's begin input reads the
+ * Begin's block output, which pairs them. The nodes downstream of the Begin and upstream of the
+ * End run inside the block: count times for a For Loop, and, for a While Loop, while the Begin's
+ * condition holds at the start and the End's condition after each run. The values the Begin carries are its inputs before the block and its outputs
  * inside it; the End's inputs give the values a run leaves (an unconnected one leaves the value as
  * it was), and its outputs are the values after the block. A Begin and an End that are not a pair
  * pass their inputs on unchanged, and the code generator reports them.
@@ -222,7 +217,7 @@ public:
         return _begin;
     }
 
-    // "If", "For Loop" or "While Loop".
+    // "For Loop" or "While Loop".
     static std::string kindLabel(KernelBlockKind kind);
 
     // The type of the block output and begin input of kind's blocks, which joins nothing else.
@@ -244,7 +239,7 @@ public:
 
     virtual bool hasVaryingOutputs() const OVERRIDE;
 
-    // The loop block a For Loop or While Loop End ends, for the node graph's hull; an If has none.
+    // The loop block an End ends, for the node graph's hull.
     virtual std::string getBlockLoopName() const OVERRIDE;
 
     virtual std::vector<NodePtr> getBlockBegins() const OVERRIDE;
@@ -268,11 +263,6 @@ protected:
     virtual bool beginsOutlinedBlock() const OVERRIDE;
 
 private:
-    bool isLoop() const
-    {
-        return _kind != KernelBlockKind::If;
-    }
-
     std::vector<KernelCodePort> readValues(const std::string& text,
                                            std::vector<std::string>* problems) const;
 

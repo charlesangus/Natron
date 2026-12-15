@@ -83,6 +83,30 @@ groupWrites(const KernelGroup& group)
     return false;
 }
 
+// Whether group, or a Group nested in it, holds a Code node.
+bool
+groupHoldsCode(const KernelGroup& group)
+{
+    for (const NodePtr& node : group.getNodes()) {
+        if (!node || !node->isActivated()) {
+            continue;
+        }
+        const EffectInstance* effect = node->getEffectInstance().get();
+        const KernelGroup* nested = dynamic_cast<const KernelGroup*>(effect);
+        if (dynamic_cast<const KernelCodeNode*>(effect) || (nested && groupHoldsCode(*nested))) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+const char* const kSelectPluginId = "kernel_Select";
+const char* const kSelectCondition = "condition";
+const char* const kSelectIfTrue = "ifTrue";
+const char* const kSelectIfFalse = "ifFalse";
+const char* const kSelectResult = "result";
+
 // Adds the port names of every Code node in collection, or in a Group nested in it, to taken.
 void
 reserveCodePortNames(const NodeCollection& collection,
@@ -360,6 +384,13 @@ private:
         std::set<NodePtr> members;
     };
 
+    // The nodes only one side of a Select reads, which run only when that side is selected.
+    struct Branch {
+        NodePtr select;
+        bool whenTrue = true;
+        std::set<NodePtr> members;
+    };
+
     void error(const NodePtr& node,
                const std::string& message)
     {
@@ -392,8 +423,16 @@ private:
                               const std::map<NodePtr, std::vector<NodePtr>>& consumers);
     void placeBlocks(std::vector<Block> candidates);
     const Block* containerOf(const NodePtr& node) const;
+    bool isBranchingSelect(const NodePtr& node) const;
+    bool canBranch(const NodePtr& node,
+                   const NodePtr& select) const;
+    void placeBranches();
+    const Branch* branchOf(const NodePtr& node) const;
     void emitScope(const Block* scope);
+    void emitNodes(const Block* scope,
+                   const Branch* branch);
     void emitBlock(const Block& block);
+    void emitSelect(const NodePtr& node);
     void emitNode(const NodePtr& node);
     void emitGroup(const NodePtr& node);
     void resolveInputs(const NodePtr& node);
@@ -437,6 +476,13 @@ private:
     std::map<NodePtr, const Block*> _containers;
     std::map<NodePtr, const Block*> _blockEndedBy;
     std::set<NodePtr> _blockBegins;
+    std::set<NodePtr> _roots;
+    // Larger first, so that a branch nested in another comes after it.
+    std::vector<Branch> _branches;
+    // Keyed by node, the innermost branch it runs in.
+    std::map<NodePtr, const Branch*> _branchOf;
+    // Keyed by Select, its true and false branches; either may be null.
+    std::map<NodePtr, std::pair<const Branch*, const Branch*>> _selectBranches;
 };
 
 std::vector<NodePtr>
@@ -1081,13 +1127,112 @@ KernelCodeGenerator::containerOf(const NodePtr& node) const
     return (found == _containers.end()) ? nullptr : found->second;
 }
 
+bool
+KernelCodeGenerator::isBranchingSelect(const NodePtr& node) const
+{
+    const std::map<NodePtr, NodeInfo>::const_iterator info = _nodes.find(node);
+
+    return (info != _nodes.end()) && info->second.effect && info->second.effect->getActiveSignature()
+        && (node->getPluginID() == kSelectPluginId);
+}
+
+bool
+KernelCodeGenerator::canBranch(const NodePtr& node,
+                               const NodePtr& select) const
+{
+    if ((containerOf(node) != containerOf(select)) || _roots.count(node) || _blockBegins.count(node) || _blockEndedBy.count(node)) {
+        return false;
+    }
+    const NodeInfo& info = _nodes.find(node)->second;
+    // A Code node may write attributes, which skipping it would drop.
+    if (info.group) {
+        return !groupHoldsCode(*info.group);
+    }
+
+    return info.effect && !dynamic_cast<const KernelCodeNode*>(info.effect) && !dynamic_cast<const KernelBlockNode*>(info.effect)
+        && !dynamic_cast<const KernelWriteAttributeNode*>(info.effect);
+}
+
+void
+KernelCodeGenerator::placeBranches()
+{
+    std::map<NodePtr, std::vector<std::pair<NodePtr, std::string>>> readers;
+    for (const NodePtr& node : _order) {
+        for (const std::pair<const std::string, Edge>& input : _nodes[node].inputs) {
+            readers[input.second.upstream].push_back(std::make_pair(node, input.first));
+        }
+    }
+
+    std::vector<Branch> branches;
+    for (std::size_t s = 0; s < _order.size(); ++s) {
+        const NodePtr& select = _order[s];
+        if (!isBranchingSelect(select)) {
+            continue;
+        }
+        for (const bool whenTrue : { true, false }) {
+            const std::string side = whenTrue ? kSelectIfTrue : kSelectIfFalse;
+            Branch branch;
+            branch.select = select;
+            branch.whenTrue = whenTrue;
+            // Readers come after what they read in the order, so walking back from the Select
+            // decides every reader of a node before the node.
+            for (std::size_t i = s; i-- > 0;) {
+                const NodePtr& node = _order[i];
+                const std::map<NodePtr, std::vector<std::pair<NodePtr, std::string>>>::const_iterator read = readers.find(node);
+                if ((read == readers.end()) || !canBranch(node, select)) {
+                    continue;
+                }
+                bool only = true;
+                for (const std::pair<NodePtr, std::string>& reader : read->second) {
+                    if (!(((reader.first == select) && (reader.second == side)) || branch.members.count(reader.first))) {
+                        only = false;
+                        break;
+                    }
+                }
+                if (only) {
+                    branch.members.insert(node);
+                }
+            }
+            if (!branch.members.empty()) {
+                branches.push_back(std::move(branch));
+            }
+        }
+    }
+
+    // Two branches share nodes only when one holds the other's Select, and so all its nodes.
+    std::stable_sort(branches.begin(), branches.end(), [](const Branch& a, const Branch& b) { return a.members.size() > b.members.size(); });
+    _branches = std::move(branches);
+    for (const Branch& branch : _branches) {
+        for (const NodePtr& node : branch.members) {
+            _branchOf[node] = &branch;
+        }
+        std::pair<const Branch*, const Branch*>& sides = _selectBranches[branch.select];
+        (branch.whenTrue ? sides.first : sides.second) = &branch;
+    }
+}
+
+const KernelCodeGenerator::Branch*
+KernelCodeGenerator::branchOf(const NodePtr& node) const
+{
+    const std::map<NodePtr, const Branch*>::const_iterator found = _branchOf.find(node);
+
+    return (found == _branchOf.end()) ? nullptr : found->second;
+}
+
 void
 KernelCodeGenerator::emitScope(const Block* scope)
 {
+    emitNodes(scope, nullptr);
+}
+
+void
+KernelCodeGenerator::emitNodes(const Block* scope,
+                               const Branch* branch)
+{
     // A block goes where its End is in the order: after everything any of its nodes reads, before
-    // everything that reads its End.
+    // everything that reads its End. A branch goes where its Select is, which comes after all of it.
     for (const NodePtr& node : _order) {
-        if (containerOf(node) != scope) {
+        if ((containerOf(node) != scope) || (branchOf(node) != branch)) {
             continue;
         }
         const std::map<NodePtr, const Block*>::const_iterator ended = _blockEndedBy.find(node);
@@ -1095,9 +1240,39 @@ KernelCodeGenerator::emitScope(const Block* scope)
             emitBlock(*ended->second);
         } else if (_nodes[node].group) {
             emitGroup(node);
+        } else if (_selectBranches.count(node)) {
+            emitSelect(node);
         } else if (!_blockBegins.count(node)) {
             emitNode(node);
         }
+    }
+}
+
+void
+KernelCodeGenerator::emitSelect(const NodePtr& node)
+{
+    NodeInfo& info = _nodes[node];
+    const std::pair<const Branch*, const Branch*> sides = _selectBranches[node];
+    const std::map<std::string, std::string>::const_iterator found = info.locals.find(kSelectResult);
+    const std::string result = (found == info.locals.end()) ? std::string() : found->second;
+
+    checkProblems(node, info);
+    std::string code;
+    for (const OutputPortDescriptor& output : info.effect->getOutputPorts()) {
+        const std::map<std::string, std::string>::const_iterator local = info.locals.find(output.name);
+        if (local != info.locals.end()) {
+            code += output.type + " " + local->second + ";\n";
+        }
+    }
+    code += "if (" + inputText(info, node, kSelectCondition) + ") {\n";
+    append(node, code);
+    for (const bool whenTrue : { true, false }) {
+        const Branch* branch = whenTrue ? sides.first : sides.second;
+        if (branch) {
+            emitNodes(containerOf(node), branch);
+        }
+        code = result.empty() ? std::string() : result + " = " + inputText(info, node, whenTrue ? kSelectIfTrue : kSelectIfFalse) + ";\n";
+        append(node, code + (whenTrue ? "} else {\n" : "}\n"));
     }
 }
 
@@ -1122,9 +1297,6 @@ KernelCodeGenerator::emitBlock(const Block& block)
     }
     const std::string& control = beginInfo.control;
     switch (block.beginNode->getKind()) {
-    case KernelBlockKind::If:
-        code += "if (" + inputText(beginInfo, begin, kKernelBlockParamCondition) + ") {\n";
-        break;
     case KernelBlockKind::ForLoop: {
         code += "for (int " + control + " = 0; " + control + " < " + inputText(beginInfo, begin, kKernelBlockParamCount) + "; " + control + " += 1) {\n";
         const std::string index = localOf(beginInfo, kKernelBlockIndexOutput);
@@ -1239,10 +1411,13 @@ KernelCodeGenerator::emitGroup(const NodePtr& node)
 void
 KernelCodeGenerator::run()
 {
-    order(roots());
+    const std::vector<NodePtr> starts = roots();
+    _roots.insert(starts.begin(), starts.end());
+    order(starts);
     std::vector<Block> blocks = pairBlocks();
     assignLocals();
     placeBlocks(std::move(blocks));
+    placeBranches();
     emitScope(nullptr);
 }
 

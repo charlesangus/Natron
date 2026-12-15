@@ -335,6 +335,15 @@ writeAttributeLayout()
     exportMode.defaultChoice = (int)KernelExportMode::WhenInputConnected;
     layout.attributes.push_back(exportMode);
     layout.attributes.push_back(portAttribute(kKernelWriteAttributeValuePort, "float", "The value to write."));
+    NetworkAttribute condition = knobAttribute(kKernelWriteAttributeParamCondition, NetworkKnobKind::Bool,
+                                               "Whether the node writes: it writes the elements where the condition is not zero and "
+                                               "leaves the others as they are.");
+    condition.defaults = { 1. };
+    condition.linkable = true;
+    condition.port.type = "int";
+    condition.port.typeClass = typeClassOf("int");
+    condition.port.varying = true;
+    layout.attributes.push_back(condition);
     layout.defaultPorts = { kKernelWriteAttributeValuePort };
     layout.searchAliases = { "attribute", "export", "set attribute" };
 
@@ -869,7 +878,16 @@ KernelWriteAttributeNode::expandCode(const std::function<std::string(const std::
         value = literalOf(getValueType(), zeros, std::string());
     }
 
-    return kernelAttributePrefix(getValueType()) + "@" + getAttributeName() + " = " + value + ";\n";
+    const std::string write = kernelAttributePrefix(getValueType()) + "@" + getAttributeName() + " = " + value + ";\n";
+    const KnobIPtr condition = getAttributeKnob(kKernelWriteAttributeParamCondition);
+    const KnobBoolPtr toggle = std::dynamic_pointer_cast<KnobBool>(condition);
+    const bool always = !isPortConnected(kKernelWriteAttributeParamCondition)
+        && (!toggle || (!toggle->isAnimated(0) && toggle->getExpression(0).empty() && toggle->getValue()));
+    if (always) {
+        return write;
+    }
+
+    return "if (" + input(kKernelWriteAttributeParamCondition) + ") {\n" + write + "}\n";
 }
 
 KernelReadFromInputNode::KernelReadFromInputNode(NodePtr node)

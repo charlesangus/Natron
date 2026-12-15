@@ -242,15 +242,13 @@ codeLayout()
 
 const char* const kDefaultValues = "float value";
 
-const KernelBlockKind kBlockKinds[] = { KernelBlockKind::If, KernelBlockKind::ForLoop, KernelBlockKind::WhileLoop };
+const KernelBlockKind kBlockKinds[] = { KernelBlockKind::ForLoop, KernelBlockKind::WhileLoop };
 
 std::string
 blockPluginId(KernelBlockKind kind,
               bool begin)
 {
     switch (kind) {
-    case KernelBlockKind::If:
-        return begin ? PLUGINID_KERNEL_IFBEGIN : PLUGINID_KERNEL_IFEND;
     case KernelBlockKind::ForLoop:
         return begin ? PLUGINID_KERNEL_FORLOOPBEGIN : PLUGINID_KERNEL_FORLOOPEND;
     case KernelBlockKind::WhileLoop:
@@ -267,8 +265,6 @@ blockBuilder(KernelBlockKind kind,
              bool begin)
 {
     switch (kind) {
-    case KernelBlockKind::If:
-        return begin ? &KernelBlockNode::BuildEffect<KernelBlockKind::If, true> : &KernelBlockNode::BuildEffect<KernelBlockKind::If, false>;
     case KernelBlockKind::ForLoop:
         return begin ? &KernelBlockNode::BuildEffect<KernelBlockKind::ForLoop, true> : &KernelBlockNode::BuildEffect<KernelBlockKind::ForLoop, false>;
     case KernelBlockKind::WhileLoop:
@@ -328,14 +324,6 @@ blockLayout(KernelBlockKind kind,
     layout.pages = { kControlsPage };
     layout.buildEffect = blockBuilder(kind, begin);
     switch (kind) {
-    case KernelBlockKind::If:
-        layout.searchAliases = { "if", "condition", "branch", "block" };
-        layout.description = begin ? "Starts an If block. The nodes between it and its If End run only when the condition holds. "
-                                     "Inside the block its outputs are the values it carries; when the condition does not hold, "
-                                     "the If End gives them as they came in."
-                                   : "Ends an If block. When the condition holds it gives the values its inputs leave; when it does "
-                                     "not, the values as they came into the If Begin.";
-        break;
     case KernelBlockKind::ForLoop:
         layout.searchAliases = { "for", "loop", "repeat", "block" };
         layout.description = begin ? "Starts a For Loop block. The nodes between it and its For Loop End run count times. Inside "
@@ -355,7 +343,7 @@ blockLayout(KernelBlockKind kind,
                                      "last run.";
         break;
     }
-    if (!begin && (kind != KernelBlockKind::If)) {
+    if (!begin) {
         NetworkAttribute name;
         name.name = kKernelBlockParamLoopName;
         name.label = shaderLabelFromScriptName(kKernelBlockParamLoopName);
@@ -379,9 +367,8 @@ blockLayout(KernelBlockKind kind,
             layout.defaultPorts = { kKernelBlockParamCount };
         } else {
             layout.attributes.push_back(blockPortAttribute(kKernelBlockParamCondition, "int", NetworkKnobKind::Bool, 1.,
-                                                           (kind == KernelBlockKind::If) ? "Whether the block runs: any value but zero runs it."
-                                                                                         : "Whether the block runs at all: any value but zero runs it once, "
-                                                                                           "after which the While Loop End's condition decides."));
+                                                           "Whether the block runs at all: any value but zero runs it once, "
+                                                           "after which the While Loop End's condition decides."));
             layout.defaultPorts = { kKernelBlockParamCondition };
         }
         layout.outputs.push_back(outputDescriptor(kKernelBlockOutput, link));
@@ -750,8 +737,6 @@ std::string
 KernelBlockNode::kindLabel(KernelBlockKind kind)
 {
     switch (kind) {
-    case KernelBlockKind::If:
-        return "If";
     case KernelBlockKind::ForLoop:
         return "For Loop";
     case KernelBlockKind::WhileLoop:
@@ -765,8 +750,6 @@ std::string
 KernelBlockNode::linkType(KernelBlockKind kind)
 {
     switch (kind) {
-    case KernelBlockKind::If:
-        return "ifBlock";
     case KernelBlockKind::ForLoop:
         return "forLoopBlock";
     case KernelBlockKind::WhileLoop:
@@ -869,7 +852,7 @@ std::vector<NodePtr>
 KernelBlockNode::getBlockBegins() const
 {
     const NodePtr node = getNode();
-    if (_begin || !isLoop() || !node) {
+    if (_begin || !node) {
         return std::vector<NodePtr>();
     }
     const std::vector<std::string> ports = getPorts();
@@ -886,7 +869,7 @@ KernelBlockNode::getBlockBegins() const
 KnobStringPtr
 KernelBlockNode::getBlockNameKnob() const
 {
-    return (_begin || !isLoop()) ? KnobStringPtr() : std::dynamic_pointer_cast<KnobString>(getAttributeKnob(kKernelBlockParamLoopName));
+    return _begin ? KnobStringPtr() : std::dynamic_pointer_cast<KnobString>(getAttributeKnob(kKernelBlockParamLoopName));
 }
 
 std::vector<int>
@@ -905,13 +888,13 @@ KernelBlockNode::getBlockBodyInputs() const
 bool
 KernelBlockNode::endsOutlinedBlock() const
 {
-    return !_begin && isLoop();
+    return !_begin;
 }
 
 bool
 KernelBlockNode::beginsOutlinedBlock() const
 {
-    return _begin && isLoop();
+    return _begin;
 }
 
 void

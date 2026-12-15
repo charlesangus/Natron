@@ -54,6 +54,8 @@
 #define kKernelWriteAttributeParamExport "export"
 // Write Attribute: the port holding the value.
 #define kKernelWriteAttributeValuePort "value"
+// Write Attribute: an int; the node writes only where it is not zero.
+#define kKernelWriteAttributeParamCondition "condition"
 // Read From Input: which input to read, an index of the context's inputs.
 #define kKernelReadFromInputParamInput "input"
 // Read From Input: the element class, a choice of point, primitive, vertex and detail.
@@ -264,7 +266,7 @@ public:
 
 /**
  * @brief Writes its value input to the attribute Name, according to Export: never, always, or
- * only when the input is connected.
+ * only when the input is connected; and then only on the elements where its Condition is not zero.
  **/
 class KernelWriteAttributeNode
     : public KernelTypedAttributeNode {
@@ -281,7 +283,11 @@ public:
     // Whether the node writes under its Export choice and its connections: a root the code generator always emits.
     bool isExported() const;
 
-    // "f@name = <value>;" when exported; an unconnected value input under Always writes the type's zero.
+    /**
+     * @brief "f@name = <value>;" when exported, inside "if (<condition>) { }" unless the condition
+     * is an unconnected, unanimated knob that is on; an unconnected value input under Always
+     * writes the type's zero.
+     **/
     virtual std::string expandCode(const std::function<std::string(const std::string&)>& input,
                                    const std::function<std::string(const std::string&)>& output) const OVERRIDE;
 };

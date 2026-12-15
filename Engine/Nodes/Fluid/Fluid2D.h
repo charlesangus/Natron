@@ -161,6 +161,15 @@ public:
         return _stepCount.load();
     }
 
+    /** @brief How many of stepCount()'s frames were stepped on the GPU. */
+    int gpuStepCount() const WARN_UNUSED_RETURN
+    {
+        return _gpuStepCount.load();
+    }
+
+    /** @brief Puts every simulation on the GPU, whatever its size, while true. */
+    static void forceGpuPlacementForTests(bool force);
+
     virtual bool supportsTiles() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         return false;
@@ -281,6 +290,7 @@ private:
     QMutex _seriesMutex;
     std::vector<std::shared_ptr<Series>> _series;
     std::atomic<int> _stepCount;
+    std::atomic<int> _gpuStepCount;
     std::atomic<U64> _resetGeneration;
     std::atomic<bool> _progressShown;
     QMutex _messageMutex;

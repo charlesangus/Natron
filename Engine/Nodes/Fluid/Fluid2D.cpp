@@ -26,6 +26,7 @@
 #include "Fluid2D.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cfloat>
 #include <climits>
 #include <cmath>
@@ -44,6 +45,8 @@
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/ContentHasher.h"
+#include "Engine/GpuContext.h"
+#include "Engine/GpuWeight.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobTypes.h"
@@ -54,6 +57,11 @@
 #include "Engine/Nodes/Loop/LoopFrameCache.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/RectD.h"
+
+#ifdef NATRON_HAVE_GPU
+#include "Engine/Gpu/GpuRuntime.h"
+#include "Engine/Nodes/Fluid/Fluid2DGpu.h"
+#endif
 
 NATRON_NAMESPACE_ENTER
 
@@ -134,6 +142,16 @@ fluid2DEstimateMemoryBytes(int width,
     return (stateFloats + levelFloats + finestFloats) * sizeof(float);
 }
 
+namespace {
+std::atomic<bool> gForceGpuPlacement { false };
+}
+
+void
+Fluid2D::forceGpuPlacementForTests(bool force)
+{
+    gForceGpuPlacement.store(force);
+}
+
 struct Fluid2D::Series {
     LoopFrameSeries key;
     // Held while frames are stepped, so each frame of a series is simulated once.
@@ -142,6 +160,11 @@ struct Fluid2D::Series {
     Fluid2DSolver solver;
     // The frame solver last stepped to; its warm start only fits the step after it.
     int solverFrame = INT_MIN;
+#ifdef NATRON_HAVE_GPU
+    Fluid2DGpu gpuSolver;
+    // As solverFrame, for gpuSolver.
+    int gpuSolverFrame = INT_MIN;
+#endif
 };
 
 struct Fluid2D::InputPlanes {
@@ -171,6 +194,7 @@ Fluid2D::Fluid2D(NodePtr node)
     : NativeEffectBase(node)
     , _frameCache(new LoopFrameCache(LoopFrameBudget::shared()))
     , _stepCount(0)
+    , _gpuStepCount(0)
     , _resetGeneration(0)
     , _progressShown(false)
     , _warnedHash(0)
@@ -1022,9 +1046,25 @@ Fluid2D::simulatedFrame(int frame,
     } else {
         state = Fluid2DGrid(width, height);
     }
-    if (series->solverFrame != from - 1) {
-        series->solver.reset();
+#ifdef NATRON_HAVE_GPU
+    // Asked once per run of frames: a decline holds for the whole run, as does a failure.
+    std::shared_ptr<void> runtimeHold;
+    gpu::GpuRuntime* runtime = nullptr;
+    {
+        GpuContext* const gpuContext = appPTR ? appPTR->getGpuContext() : nullptr;
+        if (gpuContext && gpuContext->isAvailable()) {
+            const double cells = (double)width * (double)height;
+            const double weight = cells * (double)readParams((double)frame, view).substeps * kGpuPointWeight;
+            if (gForceGpuPlacement.load() || gpuWeightAccepts(cells, weight, true)) {
+                runtimeHold = gpuContext->holdRuntime();
+                runtime = runtimeHold ? gpuContext->runtime() : nullptr;
+                if (runtime && runtime->isLost()) {
+                    runtime = nullptr;
+                }
+            }
+        }
     }
+#endif
 
     const int total = frame - from + 1;
     StepProgress progress(this, &_progressShown);
@@ -1044,15 +1084,41 @@ Fluid2D::simulatedFrame(int frame,
         }
         Fluid2DParams params = readParams((double)j, view);
         params.turbulenceTime = (float)(j - start);
-        if (!series->solver.step(&state, planes.inputs(width, height), params, 1.f, cancel, maxThreads)) {
-            // A step stopped part way leaves the solver's warm start from no stored frame.
-            series->solverFrame = INT_MIN;
-
-            return aborted() ? eRenderRoIRetCodeAborted : eRenderRoIRetCodeFailed;
+        const Fluid2DPressureResult* result = nullptr;
+#ifdef NATRON_HAVE_GPU
+        if (runtime) {
+            if (series->gpuSolverFrame != j - 1) {
+                series->gpuSolver.reset();
+            }
+            const Fluid2DGpuStatusEnum status = series->gpuSolver.step(*runtime, &state, planes.inputs(width, height), params, 1.f, [&cancel]() { return cancel.check(); });
+            if (status == eFluid2DGpuDone) {
+                series->gpuSolverFrame = j;
+                ++_gpuStepCount;
+                result = &series->gpuSolver.lastPressure();
+            } else {
+                series->gpuSolverFrame = INT_MIN;
+                if (status == eFluid2DGpuCancelled) {
+                    return aborted() ? eRenderRoIRetCodeAborted : eRenderRoIRetCodeFailed;
+                }
+                runtime = nullptr;
+            }
         }
-        series->solverFrame = j;
+#endif
+        if (!result) {
+            if (series->solverFrame != j - 1) {
+                series->solver.reset();
+            }
+            if (!series->solver.step(&state, planes.inputs(width, height), params, 1.f, cancel, maxThreads)) {
+                // A step stopped part way leaves the solver's warm start from no stored frame.
+                series->solverFrame = INT_MIN;
+
+                return aborted() ? eRenderRoIRetCodeAborted : eRenderRoIRetCodeFailed;
+            }
+            series->solverFrame = j;
+            result = &series->solver.lastPressure();
+        }
         ++_stepCount;
-        const Fluid2DPressureResult& pressure = series->solver.lastPressure();
+        const Fluid2DPressureResult& pressure = *result;
         if (!pressure.converged) {
             refreshSolverWarning(key.hash,
                                  tr("The pressure solve stopped at Max V-Cycles before reaching Tolerance at frame %1 (residual %2); "

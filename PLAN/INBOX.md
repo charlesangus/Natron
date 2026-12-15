@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-15T23:10:00Z — info
+- refs: M363, F25
+- Test failures: (1) M363 - Geometry Display Extras Phase 1 gate run 49628426895: `Tests/gui/m363_template_display.py` "the template draws as a wireframe" 2 fails (label kinds empty); `Tests/gui/m376_geo_playback.py` run 1 one refresh off the timeline frame ([(2.479, 1, 60)]) — being checked against the template per-frame hold. (2) F25 - Overlay Flow m435 GUI re-gate run 49657982490: `roto-splinewarp-panels` "found the rendered corner" fails with the redesigned test geometry (test-only).
+
 ### 2026-12-15T22:40:00Z — info
 - refs: none
 - Flaky test: `ParticleSolverGpuGraphTest` failed in ctest shard 1 of F25 - Overlay Flow gate run 49625592939 (release) and passed on rerun. F25 does not touch the particle solver.

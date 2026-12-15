@@ -47,7 +47,7 @@ struct Fluid2DPressureParams {
     Fluid2DBoundaryEnum boundary = eFluid2DBoundaryOpen;
     float tolerance = 1e-4f;
     // Conjugate-gradient iterations, each preconditioned by one V-cycle.
-    int maxVCycles = 20;
+    int maxVCycles = 30;
     // Red/black Gauss-Seidel sweep pairs before and after each coarse correction. Equal counts
     // keep the V-cycle symmetric, which conjugate gradients rely on.
     int preSmoothing = 2;
@@ -173,12 +173,12 @@ bool fluid2DSolvePressure(Fluid2DPressureHierarchy* hierarchy,
  * keeping it across steps reuses the previous pressure as the starting guess. Returns false
  * when cancel fired, with the grid's velocity untouched.
  **/
-bool fluid2DProject(Fluid2DGrid* grid,
-                    Fluid2DPressureHierarchy* hierarchy,
-                    const Fluid2DPressureParams& params,
-                    RenderCancellation& cancel,
-                    int maxThreads,
-                    Fluid2DPressureResult* result);
+bool fluid2DProjectWithHierarchy(Fluid2DGrid* grid,
+                                 Fluid2DPressureHierarchy* hierarchy,
+                                 const Fluid2DPressureParams& params,
+                                 RenderCancellation& cancel,
+                                 int maxThreads,
+                                 Fluid2DPressureResult* result);
 
 /** @brief fluid2DProject() with a hierarchy built for this call from collision (may be null). */
 bool fluid2DProject(Fluid2DGrid* grid,

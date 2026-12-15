@@ -1032,12 +1032,12 @@ fluid2DSolvePressure(Fluid2DPressureHierarchy* hierarchy,
 }
 
 bool
-fluid2DProject(Fluid2DGrid* grid,
-               Fluid2DPressureHierarchy* hierarchy,
-               const Fluid2DPressureParams& params,
-               RenderCancellation& cancel,
-               int maxThreads,
-               Fluid2DPressureResult* result)
+fluid2DProjectWithHierarchy(Fluid2DGrid* grid,
+                            Fluid2DPressureHierarchy* hierarchy,
+                            const Fluid2DPressureParams& params,
+                            RenderCancellation& cancel,
+                            int maxThreads,
+                            Fluid2DPressureResult* result)
 {
     if ((grid->width <= 0) || (grid->height <= 0) || hierarchy->levels.empty()) {
         if (result) {
@@ -1085,7 +1085,7 @@ fluid2DProject(Fluid2DGrid* grid,
     Fluid2DPressureHierarchy hierarchy;
     fluid2DBuildPressureHierarchy(grid->width, grid->height, params.boundary, collision, &hierarchy);
 
-    return fluid2DProject(grid, &hierarchy, params, cancel, maxThreads, result);
+    return fluid2DProjectWithHierarchy(grid, &hierarchy, params, cancel, maxThreads, result);
 }
 
 float

@@ -265,12 +265,12 @@ TEST_P(Fluid2DPressureBoundaryTest, AKeptHierarchyWarmStartsTheNextSolve)
     RenderCancellation cancel([]() { return false; });
     Fluid2DPressureResult result;
     Fluid2DGrid first = divergent;
-    ASSERT_TRUE(fluid2DProject(&first, &hierarchy, params, cancel, kThreads, &result));
+    ASSERT_TRUE(fluid2DProjectWithHierarchy(&first, &hierarchy, params, cancel, kThreads, &result));
     ASSERT_TRUE(result.converged);
     EXPECT_GT(result.vCycles, 0);
 
     Fluid2DGrid second = divergent;
-    ASSERT_TRUE(fluid2DProject(&second, &hierarchy, params, cancel, kThreads, &result));
+    ASSERT_TRUE(fluid2DProjectWithHierarchy(&second, &hierarchy, params, cancel, kThreads, &result));
     EXPECT_TRUE(result.converged);
     EXPECT_EQ(0, result.vCycles);
     EXPECT_TRUE(first == second);

@@ -155,13 +155,13 @@ Code facts, read at `origin/main` on 2026-10-27. Re-check line numbers before st
 
 ## Phase 247.5: `[name]` through the render context
 
-- [ ] M247.P5.T1 — Context-aware path expansion for readers
+- [x] M247.P5.T1 — Context-aware path expansion for readers
   - files: Engine/RFV.h, Engine/RFV.cpp, Engine/Nodes/RFV/RFVSwitch.cpp, Engine/Project.h, Engine/Project.cpp, Engine/KnobFile.cpp, Engine/OfxParamInstance.cpp, Engine/Nodes/IO/NativeRead.cpp, Engine/Nodes/Deep/DeepRead.cpp, Engine/Nodes/Scene/USDRead.cpp, Engine/Nodes/Geometry/GeoFile.cpp, Engine/Optics/LensKnobs.cpp, new Tests/Native/NativeReadPathVariableContext_Test.cpp, Tests/CMakeLists.txt
   - approach: Factor `RFV::readVariableText(reader, name, time, view, &text, &err)` out of `RFVSwitch::readVariable` (Choice → option label). Add `Project::expandPathFor(const KnobI* reader, std::string&, double time, ViewIdx)`: builtins as now; each declared expandable RFV spelled in the string reads from the reader's effect's current render context (`EffectInstance::getCurrentRenderContext()`) when it holds the name, else the base value. A reader-aware `canonicalizePath` overload is used by `KnobFile::getFileName`, NativeRead's `frameListing` and the OFX file param and the other readers listed; panels, previews and dialogs keep base values. `getResolvedPath` and the content hash stay on base values. NativeRead's single-slot listing cache becomes a small pattern-keyed map. Writers are render roots and keep base values.
   - verify: NativeReadPathVariableContext_Test: dirs A and B with different solid colours, project RFV shot="A", Read "<dir>/[shot]/img.exr", a ReverseFlowVariableSet downstream sets shot="B": through the Set the render is B, the Read alone is A; a Choice RFV expands to its label under the Set; a Float RFV stays literal; an OFX reader follows the override too.
   - size: L
 
-- [ ] M247.P5.T2 — File-path `[name]` counts as a context read, and override renders key on the overridden file
+- [x] M247.P5.T2 — File-path `[name]` counts as a context read, and override renders key on the overridden file
   - files: Engine/KnobFile.h, Engine/KnobFile.cpp, Engine/Knob.cpp, Engine/EffectInstance.cpp (context key), Tests/Native/NativeReadPathVariableContext_Test.cpp
   - approach: Add `PathVariableReadSource` beside `RFVExpressionReadSource`: `plain(name)` and `choiceLabels(name)` for every `[token]` that is a valid variable name, plus `appendProjectVariableReads`; rescanned in a KnobFile/KnobOutputFile/KnobPath `onInternalValueChanged` override over the value and its string keyframes. Mix the file stamp of the context-expanded path into the context key when it differs from the base path, so a file edited at the overridden path is never reused stale from the persistent cache.
   - verify: the Read's context reads contain plain("shot"); its context key differs with and without the Set; changing the Set's value re-renders; touching the file at the overridden path changes the key; replacing `[shot]` with a literal path empties the read-set.

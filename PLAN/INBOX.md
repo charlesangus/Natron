@@ -222,3 +222,7 @@ USDRenderMoonRayDeepTest failed both attempts in M548 - Pyro Quick Setups And Ch
   - Warm RevealBase's base pages on hover.
   - A single submit for Smear.
 - **Constraints:** no swap-interval or vsync changes; no extra VRAM copies of the painted state; the viewer shows data exactly.
+
+### 2026-12-15T00:40:00Z — info
+- refs: none
+- Flake (natron-executor-6), passed on ctest's serial retry in 49.75 s, in M826 - Raster In The Region Recorder's final gate 49401410152 (1b406a1f87, ctest shard 2): `NatronUtilityRasterPart3` hit the 300 s suite timeout. Its first four cases took 111 s, 30 s, 27 s and 39 s under 4-way ctest load, and the watchdog caught `AFirstRasterFrameWithShadowsOrBouncesTracesAsRayMode` inside lavapipe compiling the Wavefront kernel (`lvp_CreateComputePipelines` → `nir_opt_loop_unroll`, from `WavefrontGpu::WavefrontGpu`). A suite this close to its timeout under load should be split further or the Wavefront pipeline shared across cases. Likely for M835 - Gate Flakes And Weak Checks.

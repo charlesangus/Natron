@@ -177,7 +177,8 @@ const std::vector<std::string>& allVariables() WARN_UNUSED_RETURN;
 
 /**
  * @brief current when no other block end in end's group is named so, else the first free
- * loop<N>. Block names share the loops.<name>.* variables, so they are unique across kinds.
+ * loop<N>. Block names share the loops.<name>.* variables, so they are unique across kinds, and
+ * every end the node graph outlines counts, kernel loops included.
  **/
 std::string freeName(const NodePtr& end,
                      const std::string& current) WARN_UNUSED_RETURN;

@@ -815,6 +815,12 @@ KernelCodeGenerator::literal(const NodeInfo& info,
         // An int menu is its option's index, so it folds into a builtin's int argument and has a
         // GPU form, which a string comparison would not.
         if (type == "int") {
+            if (knob && knobVariesWithTime(knob)) {
+                // A menu driven over time is read as a parameter, like any varying int, so the
+                // source stays the same from frame to frame.
+                break;
+            }
+
             return scalar(intText(((index >= 0) && (index < (int)described->choices.size())) ? index : described->defaultChoice));
         }
         if ((index >= 0) && (index < (int)described->choices.size())) {

@@ -252,6 +252,9 @@ public:
 protected:
     virtual void restoreExtraAttributes(const Serialization::NodeSerializationPtr& serialization) OVERRIDE;
 
+    virtual void onEffectCreated(bool mayCreateFileDialog,
+                                 const CreateNodeArgs& args) OVERRIDE;
+
     virtual bool knobChanged(KnobI* k,
                              ValueChangedReasonEnum reason,
                              ViewSpec view,

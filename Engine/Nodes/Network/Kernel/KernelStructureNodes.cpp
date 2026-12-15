@@ -922,6 +922,13 @@ KernelBlockNode::restoreExtraAttributes(const Serialization::NodeSerializationPt
     setValueList(savedText(*serialization, kKernelBlockParamValues, kDefaultValues));
 }
 
+void
+KernelBlockNode::onEffectCreated(bool /*mayCreateFileDialog*/,
+                                 const CreateNodeArgs& /*args*/)
+{
+    LoopBlocks::assignFreeName(this);
+}
+
 bool
 KernelBlockNode::knobChanged(KnobI* k,
                              ValueChangedReasonEnum reason,

@@ -1279,6 +1279,20 @@ TEST_F(KernelCodegenTest, LoopPairsAreCreatedNamedWiredAndPlaced)
     }
 }
 
+TEST_F(KernelCodegenTest, NewLoopEndsTakeDistinctLoopNames)
+{
+    const NodePtr first = create(PLUGINID_KERNEL_FORLOOPEND);
+    const NodePtr second = create(PLUGINID_KERNEL_WHILELOOPEND);
+    ASSERT_TRUE(first && second);
+    const LoopBlockOutline* firstBlock = LoopBlockOutline::endOf(first);
+    const LoopBlockOutline* secondBlock = LoopBlockOutline::endOf(second);
+    ASSERT_TRUE(firstBlock != nullptr);
+    ASSERT_TRUE(secondBlock != nullptr);
+
+    EXPECT_EQ(std::string("loop1"), firstBlock->getBlockLoopName());
+    EXPECT_EQ(std::string("loop2"), secondBlock->getBlockLoopName());
+}
+
 TEST_F(KernelCodegenTest, LoopPairsAreOutlinedButNotRenderLoops)
 {
     const LoopPairNodes pair = createPair("ForLoop", "vector p");
@@ -1451,6 +1465,35 @@ TEST_F(KernelCodegenTest, AnInputKnobTakesTheSizeOfTheSignature)
     ASSERT_TRUE(bool(factors));
     EXPECT_EQ(3, factors->getDimension());
     EXPECT_EQ(vector, kernel->getInputKnob("input1"));
+}
+
+TEST_F(KernelCodegenTest, AnAnimatedNoiseMenuKeepsTheSourceFromFrameToFrame)
+{
+    const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
+    const NodePtr noise = create("kernel_Noise");
+    const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "P", "vector");
+    ASSERT_TRUE(read && noise && write);
+    choose(noise, kKernelNodeParamSignature, "vector_to_vector");
+    ASSERT_TRUE(connect(noise, "position", read, kKernelValueOutput));
+    ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, noise, "value"));
+    const KnobChoicePtr fractal = std::dynamic_pointer_cast<KnobChoice>(networkOf(noise)->getAttributeKnob("fractal"));
+    ASSERT_TRUE(bool(fractal));
+
+    const KernelGenResult still = generate();
+    EXPECT_TRUE(still.nodeParameters.empty()) << still.source;
+
+    fractal->setValueAtTime(1., 1, ViewSpec::all(), 0);
+    fractal->setValueAtTime(3., 3, ViewSpec::all(), 0);
+    KernelGenOptions first;
+    first.time = 1.;
+    KernelGenOptions last;
+    last.time = 3.;
+    const KernelGenResult atFirst = generate(first);
+    const KernelGenResult atLast = generate(last);
+    EXPECT_TRUE(atFirst.errors.empty()) << messagesOf(atFirst.errors);
+    EXPECT_EQ(std::string(), compileError(atLast));
+    EXPECT_EQ(atFirst.source, atLast.source);
+    EXPECT_NE(std::string::npos, atLast.source.find("chi(\"" + noise->getScriptName_mt_safe() + ".fractal\")")) << atLast.source;
 }
 
 TEST_F(KernelCodegenTest, AnAnimatedKnobKeepsTheSourceFromFrameToFrame)

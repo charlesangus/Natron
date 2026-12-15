@@ -903,6 +903,7 @@ future core work has solid ground to build on.
 | M843 | Paint Into Storm UDIM Texture | done | M842 | natron-executor-3 | E9 | F11 |  | [M843-paint-into-storm-udim-texture.md](PLAN/MILESTONES/M843-paint-into-storm-udim-texture.md) |
 | M844 | Async Paint Undo And Sync | done | M843 | natron-executor-3 | E9 | F11 |  | [M844-async-paint-undo-and-sync.md](PLAN/MILESTONES/M844-async-paint-undo-and-sync.md) |
 | M845 | GPU Clone And Smear Brushes | done | M842 | natron-executor-3 | E9 | F11 |  | [M845-gpu-clone-and-smear-brushes.md](PLAN/MILESTONES/M845-gpu-clone-and-smear-brushes.md) |
+| M878 | Scene Index Material Bindings | doing | M845 | natron-executor-3 | E9 | F11 |  | [M878-scene-index-material-bindings.md](PLAN/MILESTONES/M878-scene-index-material-bindings.md) |
 | M846 | USDRender Refine Stale Owner Fix | todo | - |  | E14 |  |  | [M846-usdrender-refine-stale-owner-fix.md](PLAN/MILESTONES/M846-usdrender-refine-stale-owner-fix.md) |
 | M847 | Particles UAT Round 2 | done | M821 | natron-executor-2 | E22 | F19 |  | [M847-particles-uat-round-2.md](PLAN/MILESTONES/M847-particles-uat-round-2.md) |
 | M848 | Particle Volume Advection | todo | M821, M543 |  | E22 |  |  | [M848-particle-volume-advection.md](PLAN/MILESTONES/M848-particle-volume-advection.md) |
@@ -985,7 +986,7 @@ future core work has solid ground to build on.
 | F8 | Motion Vectors | landed | | | feature/f8-motion-vectors | Generate dense motion vectors classically, on the GPU and with a neural model, and move Roto and SplineWarp curves along them. |
 | F9 | Delegate Projection | landed | bosley-native-nodes |  | feature/f9-delegate-projection | Live textures and camera projection in Cycles and MoonRay, with per-placement and deforming-geometry projection. |
 | F10 | Viewer Polish | landed | bosley-native-nodes |  | feature/f10-viewer-polish | Ship a batch of small viewer and properties-panel fixes on one build and one UAT. |
-| F11 | Texture Painting | shipping | natron-executor-3 |  | ship/f11-texture-painting | Paint directly on meshes in the 3D view with UDIM textures, layering over existing materials, baking and paint-through inputs, including painting native geometry with its own UV operators, attribute painting, and a Viewer 2D/3D switch. |
+| F11 | Texture Painting | open | natron-executor-3 |  | ship/f11-texture-painting | Paint directly on meshes in the 3D view with UDIM textures, layering over existing materials, baking and paint-through inputs, including painting native geometry with its own UV operators, attribute painting, and a Viewer 2D/3D switch. |
 | F12 | Expression Speed | landed | natron-executor-5 |  | feature/f12-expression-speed | Benchmark Python knob expressions and make them cheap on large graphs, through a lighter interpreter path and a result cache. |
 | F13 | ZDefocus Rework | open | natron-executor-6 |  | feature/f13-zdefocus-rework | Measure ZDefocus against ground truth, add traced lenses and debug outputs, match or exceed Higx Optics' traced bokeh, and revisit its engine from the results. |
 | F14 | Map Blend I-Nodes | landed | bosley-executor |  | feature/f14-map-blend-i-nodes | Turn any subgraph into a Map-driven I-node through LoopEnd's Map blend and one Make I-Node action. |

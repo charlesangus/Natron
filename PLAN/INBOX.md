@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-15T23:30:00Z — change-request
+- refs: none
+- Fix a wrap flake in `Tests/gui/m376_geo_playback.py` (seen in M363 - Geometry Display Extras gate run 49628426895, run 1: `[(2.479, 1, 60)]`). When the sampler misses the timeline sitting on the last frame, the window ends on the loop wrap. `at_end` keeps the sample after the wrap, and the off check (`shown < frame - 1`) doesn't treat the last frame as the one before the first. The refresh was correct. Fix: count `frame == FIRST and shown == LAST` as one behind, or drop samples after the wrap. No product change.
+
 ### 2026-12-15T23:10:00Z — info
 - refs: M363, F25
 - Test failures: (1) M363 - Geometry Display Extras Phase 1 gate run 49628426895: `Tests/gui/m363_template_display.py` "the template draws as a wireframe" 2 fails (label kinds empty); `Tests/gui/m376_geo_playback.py` run 1 one refresh off the timeline frame ([(2.479, 1, 60)]) — being checked against the template per-frame hold. (2) F25 - Overlay Flow m435 GUI re-gate run 49657982490: `roto-splinewarp-panels` "found the rendered corner" fails with the redesigned test geometry (test-only).

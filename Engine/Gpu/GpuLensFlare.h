@@ -448,6 +448,28 @@ GpuStatus recordLensFlareOutput(GpuRecordContext& ctx,
                                 uint32_t rowStride,
                                 uint32_t channels);
 
+// Mirrors ApertureImagePass in Kernels/lensflare_aperture.slang.
+struct GpuLensFlareApertureImagePass {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t offset = 0;
+    uint32_t rowStride = 0;
+    uint32_t nComps = 1;
+};
+
+// Records the copy of channel 0 of width x height pixels of source into out as width x height floats with row 0 at
+// the start, the layout recordAperture() reads an aperture image in. source holds nComps floats per pixel, its
+// pixel (0, 0) of the copy at float offset and its rows rowStride floats apart. source must be ordered before this
+// when written by the same context; nothing orders this against later work.
+GpuStatus recordLensFlareApertureImage(GpuRecordContext& ctx,
+                                       const GpuBuffer& source,
+                                       uint32_t offset,
+                                       uint32_t rowStride,
+                                       uint32_t nComps,
+                                       uint32_t width,
+                                       uint32_t height,
+                                       const GpuBuffer& out);
+
 // LensFlareGhostImage::Settings past the aperture, which the caller turns into aperture tables, and its constants.
 struct GpuLensFlareGhostImageSettings {
     // A power of two up to kGpuFftMaxSize.

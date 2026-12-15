@@ -554,7 +554,7 @@ recordLensFlareRasterLights(GpuRecordContext& ctx,
                 return s;
             }
             // Fragments are not known on the host, so each ghost is charged as covering the whole attachment.
-            if (GpuStatus s = ctx.chargeWork((uint64_t)chunkCount * samples * targetPixels); !s) {
+            if (GpuStatus s = ctx.chargeWork((uint64_t)chunkCount * samples * targetPixels, false); !s) {
                 return s;
             }
             chunkFirst += chunkCount;
@@ -610,6 +610,30 @@ recordLensFlareOutput(GpuRecordContext& ctx,
     }
     const GpuLensFlareOutputPass pass { width, height, offset, rowStride, channels };
     return ctx.dispatch(GpuKernelId::lensflare_output, { &image, &output }, pass, { width, height, 1 });
+}
+
+GpuStatus
+recordLensFlareApertureImage(GpuRecordContext& ctx,
+                             const GpuBuffer& source,
+                             uint32_t offset,
+                             uint32_t rowStride,
+                             uint32_t nComps,
+                             uint32_t width,
+                             uint32_t height,
+                             const GpuBuffer& out)
+{
+    if (width == 0 || height == 0) {
+        return {};
+    }
+    if (nComps == 0 || rowStride < (uint64_t)nComps * width || (uint64_t)width * height * sizeof(float) > out.size()
+        || ((uint64_t)offset + (uint64_t)(height - 1) * rowStride + (uint64_t)nComps * (width - 1) + 1) * sizeof(float) > source.size()) {
+        return refused("recordLensFlareApertureImage", "the source or the packed image is smaller than the copy");
+    }
+    if (width > kMaxGroups * kOutputGroup || height > kMaxGroups * kOutputGroup) {
+        return refused("recordLensFlareApertureImage", "the copy is larger than one dispatch");
+    }
+    const GpuLensFlareApertureImagePass pass { width, height, offset, rowStride, nComps };
+    return ctx.dispatch(GpuKernelId::lensflare_aperture, { &source, &out }, pass, { width, height, 1 });
 }
 
 std::vector<float>

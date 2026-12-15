@@ -480,9 +480,27 @@ protected:
                                 const StagePlan& plan) OVERRIDE WARN_UNUSED_RETURN;
 
     // The GPU draws Comp, Flare and Starburst into the RGBA plane. Every other plane, ghosts on a
-    // device that cannot blend float attachments, and a connected Depth or aperture input render on
-    // the CPU.
+    // device that cannot blend float attachments, and a connected Depth input render on the CPU.
     virtual bool canRenderOpOnGpu(const GpuQuery& query) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    // An aperture input is read on the GPU as the CPU reads it: its whole region of definition, in
+    // the layer of its clip preferences, at the render's scale. The Scene and Depth inputs are not.
+    virtual bool readsGpuInput(int inputNb,
+                               const ImageLayerDesc& plane,
+                               double time,
+                               ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual bool getOpGpuInputLayer(int inputNb,
+                                    const ImageLayerDesc& plane,
+                                    double time,
+                                    ViewIdx view,
+                                    ImageLayerDesc* layer) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual RectI getOpGpuInputRoI(int inputNb,
+                                   double time,
+                                   ViewIdx view,
+                                   const RectI& outputRect,
+                                   const RenderScale& scale) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual bool opRendersCustomGpu() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
@@ -494,7 +512,9 @@ protected:
     /**
      * @brief Resolves the lights and the lens as drawFlare() does, runs the CPU preprocess of each
      * light it has no device trace for, and records on the device what the cache lacks: the
-     * traces, their triangles, the ghost image and the starburst textures. Fails, so that the CPU
+     * traces, their triangles, the ghost image and the starburst textures. An image or texture made
+     * from an aperture input is left to renderOpGpu(), which records it in the region after the
+     * input, without a cache. Fails, so that the CPU
      * renders and shows the error, wherever drawFlare() would set one.
      **/
     virtual StatusEnum prepareOpGpu(const GpuPrepareArgs& args,

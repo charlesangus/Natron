@@ -78,6 +78,7 @@
 #include "Engine/Nodes/Generator/LensFlareGhosts.h"
 #include "Engine/Nodes/Generator/LensFlareRaster.h"
 #include "Engine/Nodes/Generator/LensFlareStarburst.h"
+#include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Optics/Aperture.h"
 #include "Engine/Optics/Coating.h"
 #include "Engine/Optics/Glass.h"
@@ -1574,6 +1575,25 @@ protected:
         placeGraph(run->graph, inputs);
     }
 
+    // placeOnGpu() for the tasks of every node of gpuNodes.
+    static void placeEachOnGpu(FrameRun* run,
+                               const std::vector<NodePtr>& gpuNodes)
+    {
+        std::set<const Node*> gpu;
+        for (const NodePtr& node : gpuNodes) {
+            gpu.insert(node.get());
+        }
+        const FrameRenderContextPtr context = run->context;
+        PlacementInputs inputs;
+        inputs.canRenderOnGpu = [gpu, context](const FrameGraph::Task& task, GpuRefusal*) {
+            std::vector<GpuTaskPlane> planes;
+
+            return gpu.count(task.key.node.get()) && makeGpuTaskPlanes(task, *context, &planes);
+        };
+        inputs.readsRaw = taskReadsRaw;
+        placeGraph(run->graph, inputs);
+    }
+
     bool render(FrameRun* run)
     {
         run->future = _scheduler->submit(run->context, std::move(run->graph), RenderScheduler::Priority::Interactive);
@@ -1734,6 +1754,14 @@ protected:
         clearCaches();
         std::vector<float> cpuPixels;
         ASSERT_NO_FATAL_FAILURE(renderOnCpu(flare, &cpuPixels));
+        expectMatches(cpuPixels, gpuPixels, perPixel);
+    }
+
+    // Compares the totals of a GPU render with the CPU's and, when `perPixel`, every pixel against the brightest.
+    static void expectMatches(const std::vector<float>& cpuPixels,
+                              const std::vector<float>& gpuPixels,
+                              bool perPixel)
+    {
         ASSERT_EQ(cpuPixels.size(), gpuPixels.size());
 
         const double cpuEnergy = rgbEnergy(cpuPixels);
@@ -1772,6 +1800,66 @@ protected:
         ASSERT_TRUE(render(&run));
         EXPECT_EQ(0, gpuRunsOf(run, flare));
         EXPECT_GT(renderRoICallsOf(run, flare), 0);
+    }
+
+    // Puts a CheckerBoard smaller than the frame, and not square, on aperture input inputNb at Image Strength 1, renders
+    // both in one region, where the flare must read the CheckerBoard's image on the device, and holds the result to
+    // the CPU's.
+    void expectApertureReadOnTheGpu(int inputNb,
+                                    const std::string& imageStrength)
+    {
+        const NodePtr flare = makeFlare();
+        ASSERT_TRUE(flare != nullptr);
+        const NodePtr checker = createNode(QString::fromUtf8(PLUGINID_NATRON_CHECKERBOARD), PLUGIN_MAJOR_NATRON_CHECKERBOARD);
+        ASSERT_TRUE(checker != nullptr);
+        ASSERT_TRUE(setKnobValue(checker, kNativeGeneratorParamExtent, kNativeGeneratorExtentSize));
+        ASSERT_TRUE(setKnobValues(checker, kNativeGeneratorParamBottomLeft, { 0., 0. }));
+        ASSERT_TRUE(setKnobValues(checker, kNativeGeneratorParamSize, { 48., 40. }));
+        ASSERT_TRUE(setKnobValues(checker, kCheckerBoardParamBoxSize, { 8., 8. }));
+        connectNodes(checker, flare, inputNb, true);
+
+        // Without the image the flare must differ, or the comparison below proves nothing about it.
+        clearCaches();
+        std::vector<float> unshaped;
+        ASSERT_NO_FATAL_FAILURE(renderOnCpu(flare, &unshaped));
+        ASSERT_TRUE(setKnobValues(flare, imageStrength, { 1. }));
+
+        clearCaches();
+        FrameRun run;
+        std::string error;
+        ASSERT_TRUE(prepareFrame(flare, &run, &error)) << error;
+        placeEachOnGpu(&run, { checker, flare });
+        ASSERT_EQ(1u, run.graph.regions.size());
+        ASSERT_EQ(2u, run.graph.regions[0].members.size());
+        ASSERT_EQ(0u, run.graph.regions[0].externalInputs.size());
+
+        const std::shared_ptr<RegionReports> collected = collectRegionReports();
+        ASSERT_TRUE(render(&run));
+        {
+            std::lock_guard<std::mutex> lock(collected->mutex);
+            ASSERT_EQ(1u, collected->reports.size());
+            EXPECT_TRUE(collected->reports[0].graphicsQueue);
+            EXPECT_TRUE(collected->reports[0].cpuFallback.empty()) << collected->reports[0].cpuFallback;
+        }
+        EXPECT_EQ(0, run.stats->getUploadCount()) << "the CheckerBoard's image was uploaded";
+        EXPECT_EQ(1, run.stats->getGpuRegionsRun());
+        EXPECT_EQ(0, fallbacksOf(run));
+        EXPECT_GE(gpuRunsOf(run, checker), 1);
+        EXPECT_GE(gpuRunsOf(run, flare), 1);
+        EXPECT_EQ(0, renderRoICallsOf(run, checker)) << "the CheckerBoard rendered on the CPU";
+        EXPECT_EQ(0, renderRoICallsOf(run, flare)) << "the flare rendered on the CPU";
+        const std::vector<float> gpuPixels = colourOf(run);
+
+        clearCaches();
+        std::vector<float> cpuPixels;
+        ASSERT_NO_FATAL_FAILURE(renderOnCpu(flare, &cpuPixels));
+        ASSERT_EQ(unshaped.size(), cpuPixels.size());
+        float shaping = 0.f;
+        for (std::size_t i = 0; i < cpuPixels.size(); ++i) {
+            shaping = std::max(shaping, std::fabs(cpuPixels[i] - unshaped[i]));
+        }
+        EXPECT_GT(shaping, kPixelTolerance * rgbPeak(cpuPixels)) << "the aperture image leaves the CPU flare as it was";
+        expectMatches(cpuPixels, gpuPixels, true);
     }
 
     RenderScheduler* _scheduler;
@@ -1896,6 +1984,22 @@ TEST_F(LensFlareGpuRegionTest, ConnectedDepthPlacesItOnTheCpu)
     ASSERT_TRUE(depth != nullptr);
     connectNodes(depth, flare, kLensFlareInputDepth, true);
     expectPlacedOnTheCpu(flare);
+}
+
+TEST_F(LensFlareGpuRegionTest, GhostApertureInputIsReadOnTheGpu)
+{
+    if (!gpuOrSkip() || !rasterRegionsOrSkip()) {
+        return;
+    }
+    expectApertureReadOnTheGpu(kLensFlareInputGhostAperture, std::string(kLensFlareGhostAperturePrefix) + "ImageStrength");
+}
+
+TEST_F(LensFlareGpuRegionTest, StarburstApertureInputIsReadOnTheGpu)
+{
+    if (!gpuOrSkip() || !rasterRegionsOrSkip()) {
+        return;
+    }
+    expectApertureReadOnTheGpu(kLensFlareInputStarburstAperture, std::string(kLensFlareStarburstAperturePrefix) + "ImageStrength");
 }
 
 TEST_F(LensFlareGpuRegionTest, DefaultLensMatchesTheCpuPerPixel)

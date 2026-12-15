@@ -18,6 +18,8 @@
 
 #include <QString>
 
+#include <ofxNatron.h>
+
 #include "BaseTest.h"
 #include "CacheMemoryPressureGuard.h"
 #include "Native/NativePluginIdentity.h"

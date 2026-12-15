@@ -20,8 +20,6 @@ it currently stands for ("Project default (ACEScg)"). The node shares the hidden
   the preset to Custom.
 - **Errors.** A space the config lacks, or a config that failed to load, is a persistent error,
   and the input passes through. The menus and the error follow every config change.
-- **Retired.** It replaces openfx-io's OCIOColorSpace and OCIOLogConvert, which are no
-  longer shipped.
 - **GPU.** None yet: the node renders on the CPU, one `CPUProcessor` call per row.
 
 The tolerance is the `expectRender()` default in `Tests/Native/OcioNodeTestSupport.h`: absolute

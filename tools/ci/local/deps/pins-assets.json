@@ -7,7 +7,7 @@
     "commit": "1e212293a6ec7bbcbbbf60720781db2f4c1b5b14",
     "submodules": true,
     "asset": "openfx-io-1e212293a6ec.tar.gz",
-    "sha256": null
+    "sha256": "0d0f84c5dc67837cf0e4fbcc6569c1c043c79717418e49de9dd07de62e59eb7b"
   },
   {
     "name": "SeExpr",
@@ -27,7 +27,7 @@
     "commit": "0f5f557771c00175a7b9348cfc9d4349b3916e5b",
     "submodules": true,
     "asset": "openfx-misc-0f5f557771c0.tar.gz",
-    "sha256": null
+    "sha256": "9944d856332aa66ad22aaec07e817498e1d0a17dc5fb09ec23a82d16fcd74228"
   },
   {
     "name": "Little-CMS",

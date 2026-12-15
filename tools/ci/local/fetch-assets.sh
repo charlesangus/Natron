@@ -162,10 +162,6 @@ fi
 # FFmpeg and PNG libraries are not linked. OIIOText, OIIOResize, SeExpr and
 # RunScript are built.
 #
-# The fork ships no OCIO plugins (OCIOCDLTransform, OCIOColorSpace,
-# OCIODisplay, OCIOFileTransform, OCIOLogConvert, OCIOLookTransform): the
-# native OCIO nodes replace them.
-#
 # It also takes the OCIO config from the host's instance property and
 # the working space and per-file-type colourspaces (8-bit, 16-bit, log,
 # float) as defaults for new Reads and Writes, rebuilding the colourspace
@@ -193,9 +189,6 @@ SEEXPR_REF="$(pin_field SeExpr commit)"
 #
 # TimeBufferRead/Write accept alpha-only images too (they build only under
 # DEBUG).
-#
-# Misc.ofx and CImg.ofx ship no plugin that a native node supersedes;
-# NativePluginList_Test lists the IDs that must stay absent.
 #
 # This revision excludes the OFX Grade, ColorCorrect, Saturation, Clamp,
 # Invert, Add, Multiply and Gamma plugins; the native nodes in Engine/Nodes/Color

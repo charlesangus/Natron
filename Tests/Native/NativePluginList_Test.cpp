@@ -230,10 +230,8 @@ TEST_F(NativePluginListTest, NativeIdsArePlainAtMajorOne)
     }
 }
 
-// The OFX plug-ins the native nodes replaced, deleted from the openfx-misc and openfx-io bundles,
-// each with its native replacement (empty when none was ported). No bundle provides the old ID and
-// no native node takes it over, so a project naming one gets the missing-plug-in node.
-TEST_F(NativePluginListTest, RetiredOfxIdsResolveToASingleNativeVersion)
+// Log2Lin and PLogLin have no native replacement (empty nativeId).
+TEST_F(NativePluginListTest, ShippedOfxIdsAreAbsentAndNativeIdsRegisteredOnce)
 {
     struct Replaced {
         const char* ofxId;
@@ -327,6 +325,16 @@ TEST_F(NativePluginListTest, RetiredOfxIdsResolveToASingleNativeVersion)
     };
     const PluginsMap& plugins = appPTR->getPluginsList();
     const std::set<std::string> nativeIds = fragmentIds();
+
+    // A bundle that failed to load would make every absence check below pass.
+    const char* const survivors[] = {
+        "net.sf.openfx.CopyRectanglePlugin", // Misc.ofx
+        "net.sf.cimg.CImgSmooth", // CImg.ofx
+        "fr.inria.openfx.OIIOResize", // IO.ofx
+    };
+    for (const char* survivor : survivors) {
+        EXPECT_TRUE(plugins.find(survivor) != plugins.end()) << survivor << " is not registered: its OFX bundle did not load";
+    }
 
     for (const Replaced& r : retired) {
         EXPECT_TRUE(plugins.find(r.ofxId) == plugins.end()) << r.ofxId << " is still registered";

@@ -22,7 +22,6 @@ for.
   space's weights, shown in R, G and B.
 - **Errors.** A transform OpenColorIO cannot build, such as from a space the config lacks, is a
   persistent error, and the input passes through.
-- **Retired.** It replaces openfx-io's OCIODisplay, which is no longer shipped.
 - **GPU.** None yet: the node renders on the CPU.
 
 `Tests/Native/NativeOCIODisplay_Test.cpp` holds the bound, absolute below 1 and relative above.

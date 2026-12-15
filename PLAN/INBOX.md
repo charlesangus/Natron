@@ -310,3 +310,7 @@ Release gate run 49617397065 (15135d91bf): `NatronUtilityRasterPart4` and `USDRe
 ### change-request — 2026-12-15 — natron-executor-3
 refs: M878
 **Paint Preview Follows Upstream Rewiring.** With a geometry paint node's panel open, the viewer re-checks whether the preview binding applies only when the viewer's inputs or the paint node's own inputs change, since M878 - Scene Index Material Bindings (18e6e38c78). Rewiring further upstream, so that the paint node's input newly reaches the viewed node (or stops reaching it), still leaves the preview stale until the panel is re-raised. Goal: re-check on any graph change that can alter whether the viewed node feeds the paint node, without walking the graph on every edit.
+
+### 2026-12-16T01:30:00Z — info
+- refs: none
+- Flake (natron-executor-6), passed only on retry, in M410 - 2D Fluid Solver Core's remote gate 49631375167 (e68c7b3a0f, shard 2): `USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples`. This is the third MoonRay deep case to misbehave in three gates on a branch that touches no USD or MoonRay code (see the 2026-12-15 entries). Likely for M835 - Gate Flakes And Weak Checks.

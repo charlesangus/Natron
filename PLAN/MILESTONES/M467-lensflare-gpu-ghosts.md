@@ -49,10 +49,28 @@ Run LensFlare's ghost path on the GPU: the spectral ghost tracer, preprocessing,
 
 ## Phase 467.3: Placement
 
-- [ ] M467.P3.T1 — LensFlare on the GPU with fallback
-  - files: `Engine/Nodes/Generator/LensFlare.{h,cpp}`, `Tests/Native/NativeLensFlareGpu_Test.cpp`
-  - approach: Add `gpu()` returning the GPU op as `CheckerBoardOp::gpu()` does, `GpuOpRef::none()` when `rasterFloatBlend` is false; the GPU trace cache mirrors the CPU one. A GPU failure falls back to the CPU path. Log the 2K default render time on the GPU next to the CPU time.
-  - verify: gtest: with a GPU the node renders on it (placement counter) and matches the CPU within the P2.T1 tolerance; with `rasterFloatBlend` forced false it renders on the CPU; abort during a GPU render returns within 1 s.
+- [ ] M467.P3.T1 — LensFlare opts into the custom GPU route, with prepare and fallback
+  - files: `Engine/Nodes/Generator/LensFlare.{h,cpp}`, `Engine/Gpu/GpuLensFlare.{h,cpp}`, `Engine/Gpu/GpuBuffer.{h,cpp}` (`invalidate()`), `Tests/Native/NativeLensFlareGpu_Test.cpp`
+  - approach: Override `opRendersCustomGpu()` to true; `LensFlareOp::gpu()` (now `none()`) returns `custom()`. `canRenderOpOnGpu` refuses when `rasterFloatBlend` is off (→ `NoGpuPath`), for the Diagram output, and when the Depth input is in use (pending the open question). `opGpuRecordsDraws` is true. `prepareOpGpu` runs the CPU preprocess (cull, divisions, grid fit), cached per light direction and lens key, so the GPU selects the same ghosts as the CPU fallback and needs no readback. Add `GpuBuffer::invalidate()` and call it in `lensFlarePreprocessStats` so the GPU preprocess is safe on non-coherent memory. `renderOpGpu` traces, weights, rasterises and adds the starburst over `args.outputRect`; under serial strips each strip re-records with its own viewport, so the device trace is cached per direction in `GpuLensFlareCache` rather than re-traced per strip. Any non-OK status falls back to the CPU. Written against M826 - Raster In The Region Recorder's API (`Tests/RasterRegionTestEffect.h` is the worked example).
+  - verify: gtest on lavapipe: the region reports `graphicsQueue` and the node is placed on the GPU; forced strips (`setGpuStripOverridesForTests`) match the whole render; a second render runs no new preprocess; with `rasterFloatBlend` forced off placement is CPU with `NoGpuPath`. End-to-end parity: total energy within 0.5% plus a per-pixel bound (pending the open question), on the default lens.
+  - size: L
+
+- [ ] M467.P3.T3 — Chunked ghost draws and abort within 1 s
+  - files: `Engine/Gpu/GpuRecord.{h,cpp}` (a keep-contents option on `beginRaster`, which always clears today), `Engine/Gpu/GpuLensFlare.{h,cpp}` (`recordLensFlareRaster` over a ghost range), `Tests/Native/NativeLensFlareGpu_Test.cpp`
+  - approach: One raster pass per bounded ghost range and per light, keeping the attachment's contents, with `chargeWork` after each pass so the context splits into bounded command buffers. If a load-op change is not viable, use a scratch attachment per chunk plus a compute add.
+  - verify: abort via `GpuRecordContext::setBatchFinishedHookForTests` after the first command buffer: the frame ends aborted within 1 s, fewer command buffers ran than were recorded, the device is not lost, and the next render matches. A ×10 repeat of NativeLensFlareGpu_Test has zero FAILED lines.
+  - size: M
+
+- [ ] M467.P3.T4 — Ghost and Starburst Aperture inputs read on the GPU
+  - files: `Engine/Nodes/Generator/LensFlare.{h,cpp}` (`getOpGpuInputRoI`/`getOpGpuInputScale`/`getOpGpuInputLayer`: the whole input RoD, channel 0, as the CPU path requests), `Engine/Gpu/GpuLensFlare.{h,cpp}` (pack an input view into the aperture image), `Tests/Native/NativeLensFlareGpu_Test.cpp`
+  - approach: A GPU source on an aperture input runs in the same region ahead of LensFlare; the device ghost image and starburst texture are keyed like the CPU `imageKey`.
+  - verify: a GPU CheckerBoard on each aperture input: no upload of the aperture input, and the result matches the CPU within the P2.T2/P3.T2 tolerances.
+  - size: M
+
+- [ ] M467.P3.T5 — Every layer in one GPU task, plus the timing line
+  - files: `Engine/Nodes/Generator/LensFlare.cpp`, `Tests/Native/NativeLensFlareGpu_Test.cpp`
+  - approach: The engine makes one region member per plane of one task, and prepare and render run per member. Serve every plane from the per-direction and device caches so that only the raster repeats per plane (pending the open question). Cover every Output choice except Diagram.
+  - verify: a parity case per layer (flare, starburst, ghost, ghostAperture, starburstAperture) with all planes requested together; the node appears in one task in `RegionReport`. The test prints a 2K default GPU-vs-CPU time line for information only.
   - size: M
 
 - [x] M467.P3.T2 — Starburst on the GPU
@@ -61,7 +79,7 @@ Run LensFlare's ghost path on the GPU: the spectral ghost tracer, preprocessing,
   - verify: parity with M468.P1.T2 within 1e-3 of the peak at 2K with 7 sample bits, on RADV and llvmpipe.
   - size: M
 
-**Verification gate:** build and ctest green with GPU parity on RADV and llvmpipe; the GPU and CPU 2K default render times recorded in Decisions; existing GPU suites unchanged.
+**Verification gate:** build and ctest green on the release preset and in PR CI's debug job (lavapipe). NativeLensFlareGpu_Test covers GPU placement, `NoGpuPath`, strips, per-layer parity, aperture inputs on the GPU and abort within 1 s, with a ×10 repeat at zero FAILED lines. GPU parity on a hardware driver as well as lavapipe: the gate build's NativeLensFlareGpu_Test run on a real GPU (device, driver and pass count recorded in Decisions); this first hardware run covers P1–P3. Existing GPU suites unchanged.
 
 ## Decisions
 
@@ -77,3 +95,4 @@ Run LensFlare's ghost path on the GPU: the spectral ghost tracer, preprocessing,
 - 2026-12-07 — **GPU starburst uses a split-float summed-area table (user):** float32 high + low parts, keeping the CPU's exact box integral; parity within 1e-3 of the peak. This replaces the spec's mip chain.
 - 2026-12-07 — P3.T2 code 27123296a6; gate4 run 47821984199 green (1333/1333; starburst at 2K and with blur and rotation). Blocked: P3.T1 waits on the engine milestone "Raster In The Region Recorder" (inbox 2026-12-07T09:00). Branch milestone/m467-lensflare-gpu-ghosts is pushed with phases 1–2 and P3.T2.
 - 2026-12-08 — From M813 (natron-executor-6): LensFlare is multi-planar on the CPU (one draw for all requested layers, opt-in `hostPlansMultiPlanarLayers`). When P3.T1 adds GPU placement, render all requested planes in one GPU task rather than one per plane.
+- 2026-12-15 — P3.T1 re-planned after M826 - Raster In The Region Recorder landed (consultant): split into P3.T1 (opt-in, prepare, fallback), P3.T3 (chunked draws and abort; `beginRaster` always clears, so it needs a keep-contents option), P3.T4 (aperture inputs on the GPU) and P3.T5 (every layer in one task, timing log line). End-to-end parity cannot use P2.T1's tolerance, which compared meshes built from the GPU trace on both sides. GPU timings are a log line only, per the no-GPU-host-timing-gates rule. No hardware (RADV) run has happened yet for P1–P2.

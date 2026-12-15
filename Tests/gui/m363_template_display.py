@@ -41,6 +41,7 @@ KNOB_NAME = "templateDisplay"
 ACTION_NAME = "templateDisplay"
 SPHERE, CUBE, GRID = 3, 2, 1
 CUBE_OFFSET_X = 2.5
+DOLLY_OUT_STEPS = 6
 CUBE_EDGES = 12
 CUBE_POINTS = 8
 GRID_SEGMENTS = 999
@@ -54,7 +55,7 @@ PICK_MARGIN = 12
 try:
     import NatronEngine
     from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Q_ARG, Q_RETURN_ARG, Qt, QTimer
-    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtGui import QMouseEvent, QWheelEvent
     from PySide6.QtWidgets import QApplication, QMainWindow, QMenu
 
     import guitest as gt
@@ -289,6 +290,14 @@ try:
                 v.update()
             return ("sleep", SETTLE_MS)
 
+        def dolly_out(steps):
+            v = scene_view()
+            pos = QPointF(v.width() / 2.0, v.height() / 2.0)
+            for _ in range(steps):
+                QApplication.sendEvent(v, QWheelEvent(pos, QPointF(v.mapToGlobal(pos.toPoint())), QPoint(0, 0), QPoint(0, -120),
+                                                      Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False))
+            QApplication.processEvents()
+
         viewed.getParam("type").setValue(SPHERE)
         cube = create("GeoPrimitive", 600, 0)
         cube.getParam("type").setValue(CUBE)
@@ -300,6 +309,9 @@ try:
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         require(ok, "the 3D view shows the sphere (%r)" % (prop("natronSceneError"),))
         scene_view().setProperty("natronGeoPublishLabels", True)
+        # The view was framed on the card viewed first, and framing leaves guides out, so the cube
+        # beside the sphere starts outside it and none of its labels would be painted.
+        dolly_out(DOLLY_OUT_STEPS)
         set_knob("pointNumbers", False)
         set_knob("useDisplayedSettingsTemplate", False)
         set_knob("pointNumbersTemplate", True)

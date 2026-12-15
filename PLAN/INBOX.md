@@ -240,3 +240,7 @@ USDRenderMoonRayDeepTest failed both attempts in M548 - Pyro Quick Setups And Ch
 - refs: M482
 - from: natron-executor-2
 - body: Flakes in the M482 - Geometry VOP Node gate on 96c668cd03 (passed on retry): `WarpChainAbortLatencyTest.RotoReturnsPromptlyAfterAnAbort` and `NatronUtilityRasterPart4`. Same gate also failed `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull` on retry (main-side MoonRay deep failure already filed).
+
+### 2026-12-15T01:30:00Z — change-request
+- refs: none
+- New milestone (natron-executor-6, from M467 - LensFlare GPU Ghosts, user decision 2026-12-15): **LensFlare GPU Depth Visibility.** Goal: when LensFlare's Depth input is connected (USD-light occlusion from M470 - LensFlare From USD Lights, read on the host in `LensFlare.cpp` ~1754-1785), keep the node on the GPU by reading the depth image in the same region and computing each light's visibility in a kernel, instead of refusing GPU placement. Context: M467 refuses the GPU when Depth is in use (`canRenderOpOnGpu`, `NoGpuPath`); the prepare hook from M826 - Raster In The Region Recorder (`prepareOpGpu`) runs before recording, and the aperture inputs already read on the GPU through `getOpGpuInputRoI`/`Layer` (M467.P3.T4). Deps: M467. Feature: F31 - Lens Flares or after it lands.

@@ -88,6 +88,7 @@ set(Tests_SOURCES
     GeneratorLayer_Test.cpp
     GeoAttribCreate_Test.cpp
     GeoAttribPromote_Test.cpp
+    GeoAttribRamp_Test.cpp
     GeoAttribOps_Test.cpp
     GeoAttribTransfer_Test.cpp
     GeoAttribute_Test.cpp

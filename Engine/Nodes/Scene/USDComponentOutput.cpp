@@ -1613,7 +1613,7 @@ USDComponentOutput::writeThumbnail(const QString& topPath,
     source.varying = true;
     source.firstFrame = frame;
     source.lastFrame = frame;
-    source.windows.push_back(LiveTextureWindow { window, window });
+    source.windows = std::make_shared<const std::vector<LiveTextureWindow>>(1, LiveTextureWindow { window, window });
 
     LiveTextureStore& store = LiveTextureStore::instance();
     const std::string uri = source.getUri(frame);

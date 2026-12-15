@@ -24819,7 +24819,7 @@ SceneViewport::enterEvent(QEnterEvent* e)
             break;
         }
     }
-    QOpenGLWidget::enterEvent(e);
+    QWidget::enterEvent(e);
 }
 
 void

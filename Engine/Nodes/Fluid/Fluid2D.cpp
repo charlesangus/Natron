@@ -1072,6 +1072,60 @@ Fluid2D::simulatedFrame(int frame,
     return eRenderRoIRetCodeOk;
 } // Fluid2D::simulatedFrame
 
+namespace {
+// The cells of one axis that an output pixel reads, with their weights. A pixel finer than
+// a cell reads two cells bilinearly; a coarser one averages the cells under its footprint by
+// overlap, so the result for a pixel depends on that pixel alone and never on the window.
+struct AxisTaps {
+    int first = 0;
+    int count = 0;
+    std::vector<float> weights;
+};
+
+void
+buildAxisTaps(int pixel,
+              double cellsPerPixel,
+              int cells,
+              AxisTaps* taps)
+{
+    taps->weights.clear();
+    taps->first = 0;
+    taps->count = 0;
+    if (cellsPerPixel <= 1.) {
+        const double centre = (pixel + 0.5) * cellsPerPixel - 0.5;
+        const double base = std::floor(centre);
+        const float t = (float)(centre - base);
+        const int a = std::min(cells - 1, std::max(0, (int)base));
+        const int b = std::min(cells - 1, std::max(0, (int)base + 1));
+        taps->first = a;
+        if (a == b) {
+            taps->count = 1;
+            taps->weights.push_back(1.f);
+        } else {
+            taps->count = 2;
+            taps->weights.push_back(1.f - t);
+            taps->weights.push_back(t);
+        }
+
+        return;
+    }
+    // A pixel past the format's edge averages only the part of its footprint inside it.
+    const double lo = std::min((double)cells, std::max(0., pixel * cellsPerPixel));
+    const double hi = std::min((double)cells, std::max(0., (pixel + 1) * cellsPerPixel));
+    if (hi <= lo) {
+        return;
+    }
+    const int i0 = (int)std::floor(lo);
+    const int i1 = std::min(cells, (int)std::ceil(hi));
+    taps->first = i0;
+    taps->count = i1 - i0;
+    for (int i = i0; i < i1; ++i) {
+        const double overlap = std::min(hi, (double)(i + 1)) - std::max(lo, (double)i);
+        taps->weights.push_back((float)(overlap / (hi - lo)));
+    }
+}
+} // namespace
+
 StatusEnum
 Fluid2D::writeOutput(const RenderActionArgs& args,
                      const Fluid2DGrid& grid)
@@ -1080,15 +1134,40 @@ Fluid2D::writeOutput(const RenderActionArgs& args,
     int formatHeight = 0;
     double par = 1.;
     const bool simulated = (grid.width > 0) && (grid.height > 0) && getFormat(args.time, args.view, &formatWidth, &formatHeight, &par) && (formatWidth > 0) && (formatHeight > 0);
-    // Format pixels per output pixel.
+    // Format pixels per output pixel. The pixel aspect scales the canonical width and the
+    // format width alike, so it does not enter the pixel-to-cell mapping.
     const double step = (double)(1u << args.mappedScale.toMipmapLevel());
-    const float velocityX = simulated ? (float)formatWidth / (float)grid.width : 0.f;
-    const float velocityY = simulated ? (float)formatHeight / (float)grid.height : 0.f;
-    auto cellOf = [&](int pixel, int formatSize, int cells) {
-        const int cell = (int)std::floor((pixel + 0.5) * step * (double)cells / (double)formatSize);
+    const double cellsPerPixelX = simulated ? step * (double)grid.width / (double)formatWidth : 1.;
+    const double cellsPerPixelY = simulated ? step * (double)grid.height / (double)formatHeight : 1.;
+    RenderCancellation cancel(this);
+    const int maxThreads = appPTR->getNCPUsAvailableForEffect();
 
-        return std::min(cells - 1, std::max(0, cell));
-    };
+    // vel is stored on faces in cells per frame; the output is collocated, in full-res pixels per frame.
+    std::vector<float> velocityX;
+    std::vector<float> velocityY;
+    bool velocityNeeded = false;
+    for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it) {
+        velocityNeeded = velocityNeeded || (it->second && it->first.getLayerID() == kFluid2DLayerVelocity);
+    }
+    if (simulated && velocityNeeded) {
+        const float toPixelsX = (float)formatWidth / (float)grid.width;
+        const float toPixelsY = (float)formatHeight / (float)grid.height;
+        velocityX.resize(grid.cellCount());
+        velocityY.resize(grid.cellCount());
+        const int rows = grid.height;
+        const int bands = std::max(1, std::min(rows, std::max(1, maxThreads) * 4));
+        parallelForCancellable(bands, maxThreads, cancel, [&](int band) {
+            const int j0 = (int)((long long)rows * band / bands);
+            const int j1 = (int)((long long)rows * (band + 1) / bands);
+            for (int j = j0; j < j1; ++j) {
+                for (int i = 0; i < grid.width; ++i) {
+                    const std::size_t cell = (std::size_t)j * grid.cellStride() + i;
+                    velocityX[cell] = 0.5f * (grid.u[(std::size_t)j * grid.uStride() + i] + grid.u[(std::size_t)j * grid.uStride() + i + 1]) * toPixelsX;
+                    velocityY[cell] = 0.5f * (grid.v[(std::size_t)j * grid.vStride() + i] + grid.v[(std::size_t)(j + 1) * grid.vStride() + i]) * toPixelsY;
+                }
+            }
+        });
+    }
 
     for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it) {
         const ImagePtr& image = it->second;
@@ -1104,39 +1183,76 @@ Fluid2D::writeOutput(const RenderActionArgs& args,
         }
         const std::string& layer = it->first.getLayerID();
         const int nComps = (int)image->getComponentsCount();
-        Image::WriteAccess access(image.get());
-        for (int y = area.y1; y < area.y2; ++y) {
-            float* row = (float*)access.pixelAt(area.x1, y);
-            if (!row) {
-                continue;
-            }
-            std::fill(row, row + (std::size_t)area.width() * (std::size_t)nComps, 0.f);
-            if (!simulated) {
-                continue;
-            }
-            const int j = cellOf(y, formatHeight, grid.height);
-            for (int x = area.x1; x < area.x2; ++x) {
-                const int i = cellOf(x, formatWidth, grid.width);
-                const std::size_t cell = (std::size_t)j * grid.cellStride() + i;
-                float* pixel = row + (std::size_t)(x - area.x1) * nComps;
+        // The field each output channel reads; null channels are zero.
+        std::vector<const float*> sources((std::size_t)nComps, nullptr);
+        if (simulated) {
+            for (int c = 0; c < nComps; ++c) {
                 if (layer == kFluid2DLayerTemperature) {
-                    pixel[0] = grid.temperature[cell];
+                    sources[c] = (c == 0) ? grid.temperature.data() : nullptr;
                 } else if (layer == kFluid2DLayerVelocity) {
-                    pixel[0] = 0.5f * (grid.u[(std::size_t)j * grid.uStride() + i] + grid.u[(std::size_t)j * grid.uStride() + i + 1]) * velocityX;
-                    if (nComps > 1) {
-                        pixel[1] = 0.5f * (grid.v[(std::size_t)j * grid.vStride() + i] + grid.v[(std::size_t)(j + 1) * grid.vStride() + i]) * velocityY;
-                    }
+                    sources[c] = (c == 0) ? velocityX.data() : ((c == 1) ? velocityY.data() : nullptr);
                 } else if (layer == kFluid2DLayerDensity) {
-                    pixel[0] = grid.density[cell];
+                    sources[c] = (c == 0) ? grid.density.data() : nullptr;
                 } else {
-                    std::fill(pixel, pixel + nComps, grid.density[cell]);
+                    // The colour plane previews the density in every channel.
+                    sources[c] = grid.density.data();
                 }
             }
         }
+
+        std::vector<AxisTaps> columns((std::size_t)area.width());
+        if (simulated) {
+            for (int x = area.x1; x < area.x2; ++x) {
+                buildAxisTaps(x, cellsPerPixelX, grid.width, &columns[(std::size_t)(x - area.x1)]);
+            }
+        }
+        Image::WriteAccess access(image.get());
+        const int rows = area.height();
+        const int bands = std::max(1, std::min(rows, std::max(1, maxThreads) * 4));
+        parallelForCancellable(bands, maxThreads, cancel, [&](int band) {
+            AxisTaps rowTaps;
+            const int r0 = (int)((long long)rows * band / bands);
+            const int r1 = (int)((long long)rows * (band + 1) / bands);
+            for (int r = r0; r < r1; ++r) {
+                if (cancel.check()) {
+                    return;
+                }
+                const int y = area.y1 + r;
+                float* row = (float*)access.pixelAt(area.x1, y);
+                if (!row) {
+                    continue;
+                }
+                std::fill(row, row + (std::size_t)area.width() * (std::size_t)nComps, 0.f);
+                if (!simulated) {
+                    continue;
+                }
+                buildAxisTaps(y, cellsPerPixelY, grid.height, &rowTaps);
+                for (int x = 0; x < area.width(); ++x) {
+                    const AxisTaps& col = columns[(std::size_t)x];
+                    float* pixel = row + (std::size_t)x * nComps;
+                    for (int c = 0; c < nComps; ++c) {
+                        const float* src = sources[c];
+                        if (!src) {
+                            continue;
+                        }
+                        double sum = 0.;
+                        for (int j = 0; j < rowTaps.count; ++j) {
+                            const float* line = src + (std::size_t)(rowTaps.first + j) * grid.cellStride() + col.first;
+                            double lineSum = 0.;
+                            for (int i = 0; i < col.count; ++i) {
+                                lineSum += (double)col.weights[i] * (double)line[i];
+                            }
+                            sum += (double)rowTaps.weights[j] * lineSum;
+                        }
+                        pixel[c] = (float)sum;
+                    }
+                }
+            }
+        });
     }
 
     return eStatusOK;
-}
+} // Fluid2D::writeOutput
 
 StatusEnum
 Fluid2D::render(const RenderActionArgs& args)

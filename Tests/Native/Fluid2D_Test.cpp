@@ -6,7 +6,9 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <bitset>
+#include <cmath>
 #include <list>
 #include <map>
 #include <string>
@@ -32,8 +34,10 @@
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/ImageLayerDesc.h"
+#include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Filter/VectorBlur.h"
 #include "Engine/Nodes/Fluid/Fluid2D.h"
 #include "Engine/Nodes/Generator/Radial.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
@@ -533,6 +537,188 @@ TEST_F(Fluid2DTest, ConcurrentRendersOfAFrameStepItOnce)
     ASSERT_TRUE(rendered[1]);
     EXPECT_EQ(20, fluid->stepCount());
     EXPECT_EQ(planes[0].pixels, planes[1].pixels);
+}
+
+namespace {
+ImageLayerDesc
+layerNamed(const std::string& name)
+{
+    if (name == kFluid2DLayerVelocity) {
+        const char* channels[] = { "x", "y" };
+
+        return ImageLayerDesc(name, std::vector<std::string>(channels, channels + 2));
+    }
+
+    return ImageLayerDesc(name, std::vector<std::string>(1, name));
+}
+
+bool
+renderLayer(const NodePtr& node,
+            const ImageLayerDesc& layer,
+            unsigned mipmapLevel,
+            const RectI& window,
+            RenderedPlane* plane)
+{
+    std::vector<RenderedPlane> planes;
+    std::string error;
+
+    if (!renderNodePlanesDirect(node, kTime, ViewIdx(0), mipmapLevel, window, std::list<ImageLayerDesc>(1, layer), &planes, &error, false) || planes.size() != 1) {
+        ADD_FAILURE() << layer.getLayerID() << ": " << error;
+
+        return false;
+    }
+    *plane = planes.front();
+
+    return true;
+}
+
+// The mean of each 2 x 2 block of full: the plane a half-scale request must equal.
+std::vector<float>
+boxDownscale(const RenderedPlane& full)
+{
+    const int width = full.window.width();
+    const int height = full.window.height();
+    const std::size_t nComps = full.pixels.size() / ((std::size_t)width * (std::size_t)height);
+    std::vector<float> out((std::size_t)(width / 2) * (std::size_t)(height / 2) * nComps);
+
+    for (int y = 0; y < height / 2; ++y) {
+        for (int x = 0; x < width / 2; ++x) {
+            for (std::size_t c = 0; c < nComps; ++c) {
+                double sum = 0.;
+                for (int dy = 0; dy < 2; ++dy) {
+                    for (int dx = 0; dx < 2; ++dx) {
+                        sum += full.pixels[((std::size_t)(2 * y + dy) * width + (2 * x + dx)) * nComps + c];
+                    }
+                }
+                out[((std::size_t)y * (width / 2) + x) * nComps + c] = (float)(sum / 4.);
+            }
+        }
+    }
+
+    return out;
+}
+
+double
+maxAbs(const std::vector<float>& values)
+{
+    double m = 0.;
+
+    for (float v : values) {
+        m = std::max(m, (double)std::fabs(v));
+    }
+
+    return m;
+}
+} // namespace
+
+TEST_F(Fluid2DTest, AHalfScaleRequestIsABoxDownscaleOfTheFullRender)
+{
+    NodePtr node = addBuoyantFluid();
+    ASSERT_TRUE(node != NULL);
+    setScale(node, 1.);
+
+    for (const char* name : { kFluid2DLayerDensity, kFluid2DLayerTemperature, kFluid2DLayerVelocity }) {
+        RenderedPlane full;
+        RenderedPlane half;
+        ASSERT_TRUE(renderLayer(node, layerNamed(name), 0, RectI(0, 0, kFormatWidth, kFormatHeight), &full)) << name;
+        ASSERT_TRUE(renderLayer(node, layerNamed(name), 1, RectI(0, 0, kFormatWidth / 2, kFormatHeight / 2), &half)) << name;
+        const std::vector<float> expected = boxDownscale(full);
+
+        ASSERT_EQ(expected.size(), half.pixels.size()) << name;
+        EXPECT_GT(maxAbs(expected), 0.) << name << " is empty, the comparison proves nothing";
+        double worst = 0.;
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            worst = std::max(worst, (double)std::fabs(expected[i] - half.pixels[i]));
+        }
+        EXPECT_LT(worst, 1e-5) << name;
+    }
+}
+
+TEST_F(Fluid2DTest, ARegionOfInterestRenderIsTheCropOfTheFullRender)
+{
+    NodePtr node = addBuoyantFluid();
+    ASSERT_TRUE(node != NULL);
+
+    // Cell-per-pixel ratios on both sides of 1, at full and half scale.
+    for (double resolution : { 1., 0.75, 2. }) {
+        setScale(node, resolution);
+        for (unsigned level = 0; level < 2; ++level) {
+            const int width = kFormatWidth >> level;
+            const int height = kFormatHeight >> level;
+            const RectI crop(width / 5, height / 4, width - width / 6, height - height / 5);
+            for (const char* name : { kFluid2DLayerDensity, kFluid2DLayerVelocity }) {
+                RenderedPlane full;
+                RenderedPlane part;
+                ASSERT_TRUE(renderLayer(node, layerNamed(name), level, RectI(0, 0, width, height), &full));
+                ASSERT_TRUE(renderLayer(node, layerNamed(name), level, crop, &part));
+                const std::size_t nComps = full.pixels.size() / ((std::size_t)width * (std::size_t)height);
+                ASSERT_EQ((std::size_t)crop.width() * crop.height() * nComps, part.pixels.size());
+                bool same = true;
+                for (int y = crop.y1; y < crop.y2 && same; ++y) {
+                    for (int x = crop.x1; x < crop.x2 && same; ++x) {
+                        for (std::size_t c = 0; c < nComps; ++c) {
+                            const float a = full.pixels[((std::size_t)y * width + x) * nComps + c];
+                            const float b = part.pixels[((std::size_t)(y - crop.y1) * crop.width() + (x - crop.x1)) * nComps + c];
+                            if (a != b) {
+                                same = false;
+                                ADD_FAILURE() << name << " scale " << resolution << " level " << level << " differs at " << x << "," << y;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST_F(Fluid2DTest, TheColourPlaneIsAPreviewOfTheDensity)
+{
+    NodePtr node = addBuoyantFluid();
+    ASSERT_TRUE(node != NULL);
+    setScale(node, 1.);
+
+    RenderedPlane density;
+    RenderedPlane colour;
+    ASSERT_TRUE(renderLayer(node, layerNamed(kFluid2DLayerDensity), 0, RectI(0, 0, kFormatWidth, kFormatHeight), &density));
+    ASSERT_TRUE(renderLayer(node, ImageLayerDesc::getRGBAComponents(), 0, RectI(0, 0, kFormatWidth, kFormatHeight), &colour));
+    ASSERT_EQ(density.pixels.size() * 4, colour.pixels.size());
+    EXPECT_GT(maxAbs(density.pixels), 0.);
+    for (std::size_t i = 0; i < density.pixels.size(); ++i) {
+        for (std::size_t c = 0; c < 4; ++c) {
+            ASSERT_EQ(density.pixels[i], colour.pixels[i * 4 + c]) << i;
+        }
+    }
+}
+
+TEST_F(Fluid2DTest, VectorBlurReadsTheVelocityLayerAsMotion)
+{
+    NodePtr node = addBuoyantFluid();
+    ASSERT_TRUE(node != NULL);
+    setScale(node, 1.);
+    NodePtr blur = add(PLUGINID_NATRON_VECTORBLUR);
+    ASSERT_TRUE(blur != NULL);
+    connectNodes(node, blur, kVectorBlurInputSource, true);
+    KnobLayerSelect* uv = dynamic_cast<KnobLayerSelect*>(blur->getKnobByName(kVectorBlurParamUV).get());
+    ASSERT_TRUE(uv != NULL);
+    uv->setLayer(kFluid2DLayerVelocity);
+    uv->setChannels({ "x", "y" });
+    ASSERT_TRUE(setKnobValues(blur, kVectorBlurParamScale, { 4. }));
+
+    const RectI window(0, 0, kFormatWidth, kFormatHeight);
+    RenderedPlane velocity;
+    RenderedPlane before;
+    RenderedPlane after;
+    ASSERT_TRUE(renderLayer(node, layerNamed(kFluid2DLayerVelocity), 0, window, &velocity));
+    EXPECT_GT(maxAbs(velocity.pixels), 0.) << "the fluid is not moving";
+    ASSERT_TRUE(renderLayer(node, ImageLayerDesc::getRGBAComponents(), 0, window, &before));
+    ASSERT_TRUE(renderLayer(blur, ImageLayerDesc::getRGBAComponents(), 0, window, &after));
+    ASSERT_EQ(before.pixels.size(), after.pixels.size());
+    double moved = 0.;
+    for (std::size_t i = 0; i < before.pixels.size(); ++i) {
+        moved = std::max(moved, (double)std::fabs(before.pixels[i] - after.pixels[i]));
+    }
+    EXPECT_GT(moved, 1e-4);
 }
 
 TEST(Fluid2DMemory, GrowsWithTheDomainAndHasNoCap)

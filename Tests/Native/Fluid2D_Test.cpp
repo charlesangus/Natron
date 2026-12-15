@@ -1,0 +1,344 @@
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <bitset>
+#include <list>
+#include <map>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <QString>
+
+#include <ofxNatron.h>
+
+#include "BaseTest.h"
+#include "CacheMemoryPressureGuard.h"
+#include "NativePluginIdentity.h"
+
+#include "Engine/AppManager.h"
+#include "Engine/EffectInstance.h"
+#include "Engine/ImageLayerDesc.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Fluid/Fluid2D.h"
+#include "Engine/Nodes/Generator/Radial.h"
+#include "Engine/RectD.h"
+#include "Engine/ViewIdx.h"
+
+NATRON_NAMESPACE_USING
+
+namespace {
+const double kTime = 1.;
+const int kFormatWidth = 64;
+const int kFormatHeight = 32;
+
+struct KnobExpectation {
+    const char* name;
+    const char* label;
+};
+
+const KnobExpectation kLabels[] = {
+    { kNatronParamFormatChoice, "Format" },
+    { kFluid2DParamResolutionScale, "Resolution Scale" },
+    { kFluid2DParamBoundary, "Boundary" },
+    { kFluid2DParamDensityChannel, "Density Channel" },
+    { kFluid2DParamTemperatureChannel, "Temperature Channel" },
+    { kFluid2DParamVelocityMode, "Velocity Mode" },
+    { kFluid2DParamVelocityScale, "Velocity Scale" },
+    { kFluid2DParamAdvection, "Advection" },
+    { kFluid2DParamTolerance, "Tolerance" },
+    { kFluid2DParamMaxVCycles, "Max V-Cycles" },
+    { kFluid2DParamBuoyancy, "Buoyancy" },
+    { kFluid2DParamDensityWeight, "Density Weight" },
+    { kFluid2DParamDissipation, "Dissipation" },
+    { kFluid2DParamCooling, "Cooling" },
+    { kFluid2DParamVorticity, "Vorticity" },
+    { kFluid2DParamTurbulence, "Turbulence" },
+    { kFluid2DParamTurbulenceScale, "Turbulence Scale" },
+    { kFluid2DParamTurbulenceSeed, "Turbulence Seed" },
+    { kFluid2DParamStartFrame, "Start Frame" },
+    { kFluid2DParamSubsteps, "Substeps" },
+    { kFluid2DParamReset, "Reset" },
+    { kFluid2DParamInfo, "Info" },
+};
+} // namespace
+
+class Fluid2DTest
+    : public BaseTest {
+protected:
+    DisableUnreachableRAMPurging _noPurging;
+
+    virtual void TearDown() OVERRIDE
+    {
+        for (auto it = _nodes.rbegin(); it != _nodes.rend(); ++it) {
+            appPTR->removeAllCacheEntriesForHolder(it->get(), true);
+            (*it)->destroyNode(false, false);
+        }
+        _nodes.clear();
+        BaseTest::TearDown();
+    }
+
+    NodePtr add(const char* pluginID)
+    {
+        NodePtr node = createNode(QString::fromUtf8(pluginID));
+
+        EXPECT_TRUE(node != NULL) << pluginID;
+        if (node) {
+            _nodes.push_back(node);
+        }
+
+        return node;
+    }
+
+    NodePtr addFluid()
+    {
+        NodePtr node = add(PLUGINID_NATRON_FLUID2D);
+
+        if (node) {
+            KnobIntPtr size = std::dynamic_pointer_cast<KnobInt>(node->getKnobByName(kNatronParamFormatSize));
+            KnobDoublePtr par = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kNatronParamFormatPar));
+            EXPECT_TRUE(size != NULL);
+            EXPECT_TRUE(par != NULL);
+            if (size && par) {
+                size->setValue(kFormatWidth, ViewSpec::all(), 0);
+                size->setValue(kFormatHeight, ViewSpec::all(), 1);
+                par->setValue(1.);
+            }
+        }
+
+        return node;
+    }
+
+    static void setScale(const NodePtr& node,
+                         double scale)
+    {
+        KnobDoublePtr knob = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kFluid2DParamResolutionScale));
+
+        ASSERT_TRUE(knob != NULL);
+        knob->setValue(scale);
+    }
+
+    static RectD rodAt(const NodePtr& node,
+                       unsigned mipmapLevel)
+    {
+        EffectInstancePtr effect = node->getEffectInstance();
+        RectD rod;
+        bool isProjectFormat = false;
+        const StatusEnum stat = effect->getRegionOfDefinition_public(effect->getRenderHash(), kTime, RenderScale::fromMipmapLevel(mipmapLevel), ViewIdx(0), &rod, &isProjectFormat);
+
+        EXPECT_EQ(eStatusOK, stat);
+
+        return rod;
+    }
+
+    static std::map<std::string, int> producedPlanes(const NodePtr& node)
+    {
+        EffectInstancePtr effect = node->getEffectInstance();
+        EffectInstance::ComponentsNeededMap comps;
+        std::list<ImageLayerDesc> passThroughLayers;
+        double passThroughTime = 0.;
+        int passThroughView = 0;
+        std::bitset<4> processChannels;
+        EffectInstance::ProcessChannelsPerPlaneMap processChannelsPerPlane;
+        int passThroughInputNb = -1;
+        std::map<std::string, int> planes;
+
+        effect->getComponentsNeededAndProduced_public(effect->getRenderHash(), kTime, ViewIdx(0), &comps, &passThroughLayers, &passThroughTime, &passThroughView, &processChannels, &processChannelsPerPlane, &passThroughInputNb);
+        const std::list<ImageLayerDesc>& outputs = comps[-1];
+        for (std::list<ImageLayerDesc>::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
+            planes[it->getLayerID()] = it->getNumComponents();
+        }
+
+        return planes;
+    }
+
+    std::vector<NodePtr> _nodes;
+};
+
+TEST_F(Fluid2DTest, PluginIdentity)
+{
+    expectNativeIdentity(PLUGINID_NATRON_FLUID2D, 1, "Fluid2D");
+}
+
+TEST_F(Fluid2DTest, EveryControlIsAKnobLabelledWithItsReadableName)
+{
+    NodePtr node = addFluid();
+    ASSERT_TRUE(node != NULL);
+    for (const KnobExpectation& expected : kLabels) {
+        KnobIPtr knob = node->getKnobByName(expected.name);
+        ASSERT_TRUE(knob != NULL) << expected.name;
+        EXPECT_EQ(std::string(expected.label), knob->getLabel()) << expected.name;
+    }
+}
+
+TEST_F(Fluid2DTest, EveryControlHasATooltip)
+{
+    NodePtr node = addFluid();
+    ASSERT_TRUE(node != NULL);
+    for (const KnobExpectation& expected : kLabels) {
+        KnobIPtr knob = node->getKnobByName(expected.name);
+        ASSERT_TRUE(knob != NULL) << expected.name;
+        EXPECT_FALSE(knob->getHintToolTip().empty()) << expected.name;
+    }
+}
+
+TEST_F(Fluid2DTest, NodeDefaultsAreTheUsefulOnes)
+{
+    NodePtr node = addFluid();
+    ASSERT_TRUE(node != NULL);
+    Fluid2D* fluid = dynamic_cast<Fluid2D*>(node->getEffectInstance().get());
+    ASSERT_TRUE(fluid != NULL);
+
+    const Fluid2DParams read = fluid->readParams(kTime, ViewIdx(0));
+
+    EXPECT_EQ(eFluid2DBoundaryOpen, read.boundary);
+    EXPECT_EQ(eFluid2DAdvectionMacCormack, read.advection);
+    EXPECT_EQ(eFluid2DVelocityInputAdd, read.velocityMode);
+    EXPECT_EQ(1.f, read.velocityScale);
+    EXPECT_EQ(1.f, read.buoyancy);
+    EXPECT_EQ(0.f, read.densityWeight);
+    EXPECT_EQ(0.f, read.dissipation);
+    EXPECT_FLOAT_EQ(0.1f, read.cooling);
+    EXPECT_FLOAT_EQ(0.2f, read.vorticity);
+    EXPECT_EQ(0.f, read.turbulence);
+    EXPECT_EQ(0u, read.turbulenceSeed);
+    EXPECT_FLOAT_EQ(1e-4f, read.tolerance);
+    EXPECT_EQ(1, read.substeps);
+    EXPECT_EQ(48.f, read.turbulenceScale);
+    EXPECT_EQ(30, read.maxVCycles);
+}
+
+TEST_F(Fluid2DTest, SourceAndDomainDefaults)
+{
+    NodePtr node = addFluid();
+    ASSERT_TRUE(node != NULL);
+    KnobDoublePtr scale = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kFluid2DParamResolutionScale));
+    KnobChoicePtr density = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kFluid2DParamDensityChannel));
+    KnobChoicePtr temperature = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kFluid2DParamTemperatureChannel));
+    KnobIntPtr start = std::dynamic_pointer_cast<KnobInt>(node->getKnobByName(kFluid2DParamStartFrame));
+    ASSERT_TRUE(scale != NULL);
+    ASSERT_TRUE(density != NULL);
+    ASSERT_TRUE(temperature != NULL);
+    ASSERT_TRUE(start != NULL);
+
+    EXPECT_EQ(1., scale->getValue());
+    EXPECT_EQ((int)eFluid2DChannelAlpha, density->getValue());
+    EXPECT_EQ((int)eFluid2DChannelAlpha, temperature->getValue());
+    EXPECT_EQ(1, start->getValue());
+}
+
+TEST_F(Fluid2DTest, TheNodeHasSourceVelocityAndCollisionInputs)
+{
+    NodePtr node = addFluid();
+    ASSERT_TRUE(node != NULL);
+
+    ASSERT_EQ(3, node->getNInputs());
+    EXPECT_EQ(std::string("Source"), node->getInputLabel(Fluid2D::kInputSource));
+    EXPECT_EQ(std::string("Velocity"), node->getInputLabel(Fluid2D::kInputVelocity));
+    EXPECT_EQ(std::string("Collision"), node->getInputLabel(Fluid2D::kInputCollision));
+}
+
+TEST_F(Fluid2DTest, RegionOfDefinitionIsTheFormatAtAnyRenderScaleAndResolutionScale)
+{
+    NodePtr node = addFluid();
+    ASSERT_TRUE(node != NULL);
+
+    for (unsigned level = 0; level <= 1; ++level) {
+        const RectD rod = rodAt(node, level);
+        EXPECT_EQ(0., rod.x1) << "mipmap level " << level;
+        EXPECT_EQ(0., rod.y1) << "mipmap level " << level;
+        EXPECT_EQ((double)kFormatWidth, rod.x2) << "mipmap level " << level;
+        EXPECT_EQ((double)kFormatHeight, rod.y2) << "mipmap level " << level;
+    }
+
+    setScale(node, 0.5);
+    for (unsigned level = 0; level <= 1; ++level) {
+        const RectD rod = rodAt(node, level);
+        EXPECT_EQ(0., rod.x1) << "mipmap level " << level;
+        EXPECT_EQ(0., rod.y1) << "mipmap level " << level;
+        EXPECT_EQ((double)kFormatWidth, rod.x2) << "mipmap level " << level;
+        EXPECT_EQ((double)kFormatHeight, rod.y2) << "mipmap level " << level;
+    }
+
+    Fluid2D* fluid = dynamic_cast<Fluid2D*>(node->getEffectInstance().get());
+    ASSERT_TRUE(fluid != NULL);
+    int width = 0;
+    int height = 0;
+    ASSERT_TRUE(fluid->getDomainSize(kTime, ViewIdx(0), &width, &height));
+    EXPECT_EQ(kFormatWidth / 2, width);
+    EXPECT_EQ(kFormatHeight / 2, height);
+}
+
+TEST_F(Fluid2DTest, DeclaresTheDensityTemperatureAndVelocityPlanes)
+{
+    NodePtr node = addFluid();
+    ASSERT_TRUE(node != NULL);
+
+    const std::map<std::string, int> planes = producedPlanes(node);
+
+    ASSERT_EQ(1u, planes.count(kFluid2DLayerDensity));
+    ASSERT_EQ(1u, planes.count(kFluid2DLayerTemperature));
+    ASSERT_EQ(1u, planes.count(kFluid2DLayerVelocity));
+    EXPECT_EQ(1, planes.find(kFluid2DLayerDensity)->second);
+    EXPECT_EQ(1, planes.find(kFluid2DLayerTemperature)->second);
+    EXPECT_EQ(2, planes.find(kFluid2DLayerVelocity)->second);
+}
+
+TEST_F(Fluid2DTest, EveryInputIsAskedForTheWholeFormatWhateverTheWindowAndScales)
+{
+    NodePtr node = addFluid();
+    NodePtr source = add(PLUGINID_NATRON_RADIAL);
+    NodePtr velocity = add(PLUGINID_NATRON_RADIAL);
+    NodePtr collision = add(PLUGINID_NATRON_RADIAL);
+    ASSERT_TRUE(node != NULL);
+    ASSERT_TRUE(source != NULL);
+    ASSERT_TRUE(velocity != NULL);
+    ASSERT_TRUE(collision != NULL);
+    connectNodes(source, node, Fluid2D::kInputSource, true);
+    connectNodes(velocity, node, Fluid2D::kInputVelocity, true);
+    connectNodes(collision, node, Fluid2D::kInputCollision, true);
+    setScale(node, 0.5);
+
+    EffectInstancePtr effect = node->getEffectInstance();
+    const RectD domain(0., 0., (double)kFormatWidth, (double)kFormatHeight);
+    const RectD window(3., 2., 9., 7.);
+    const NodePtr inputs[] = { source, velocity, collision };
+
+    for (unsigned level = 0; level <= 1; ++level) {
+        RoIMap rois;
+        effect->getRegionsOfInterest_public(kTime, RenderScale::fromMipmapLevel(level), domain, window, ViewIdx(0), &rois);
+        for (const NodePtr& input : inputs) {
+            const RoIMap::const_iterator found = rois.find(input->getEffectInstance());
+            ASSERT_TRUE(found != rois.end()) << "mipmap level " << level;
+            EXPECT_TRUE(found->second == domain) << "mipmap level " << level;
+        }
+    }
+}
+
+TEST_F(Fluid2DTest, InfoShowsTheDomainAndTheMemoryEstimate)
+{
+    NodePtr node = addFluid();
+    ASSERT_TRUE(node != NULL);
+    KnobStringPtr info = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kFluid2DParamInfo));
+    ASSERT_TRUE(info != NULL);
+
+    setScale(node, 2.);
+    EXPECT_NE(std::string::npos, info->getValue().find("128 x 64 cells")) << info->getValue();
+}
+
+TEST(Fluid2DMemory, GrowsWithTheDomainAndHasNoCap)
+{
+    EXPECT_EQ(0u, fluid2DEstimateMemoryBytes(0, 10));
+    const std::size_t small = fluid2DEstimateMemoryBytes(256, 256);
+    const std::size_t large = fluid2DEstimateMemoryBytes(8192, 4096);
+
+    EXPECT_GT(small, (std::size_t)256 * 256 * 4 * 4);
+    EXPECT_GT(large, small * 400);
+}

@@ -227,7 +227,6 @@ private:
     virtual void onFilesReloaded() OVERRIDE FINAL;
 
     std::string currentPattern() const;
-    // currentPattern() as a render reads it at time and view.
     std::string patternAt(double time, ViewIdx view) const;
 
     void refreshOriginalFrameRange();

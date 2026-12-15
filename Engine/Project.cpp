@@ -5014,23 +5014,62 @@ canonicalizeWithEnv(const std::map<std::string, std::string>& envvar,
     }
 }
 
-// Whether name is spelled [name] in str or in any value of env, which expansion substitutes too.
+// What a variable context holds gives a path, for setContextPathVariables().
+enum ContextPathText {
+    eContextPathTextSet,
+    eContextPathTextUnset,
+    eContextPathTextUnknown
+};
+
+// Sets in env what context gives each project variable the expansion of str goes through,
+// following the values context sets as well as the project's: a value set downstream may spell a
+// variable the project's value does not. A variable left unset, as for rfv's None, keeps [name] in
+// the path. False, env then partly set, as soon as textOf cannot tell one.
 bool
-spellsVariable(const std::map<std::string, std::string>& env,
-               const std::string& str,
-               const std::string& name)
+setContextPathVariables(const std::map<std::string, KnobIPtr>& variables,
+                        const RenderContext& context,
+                        const std::string& str,
+                        std::map<std::string, std::string>* env,
+                        const std::function<ContextPathText(const std::string&, std::string*)>& textOf)
 {
-    const std::string spelled = '[' + name + ']';
-    if (str.find(spelled) != std::string::npos) {
-        return true;
+    std::vector<std::string> names;
+    for (std::map<std::string, std::string>::const_iterator it = env->begin(); it != env->end(); ++it) {
+        names.push_back(it->first);
     }
-    for (std::map<std::string, std::string>::const_iterator it = env.begin(); it != env.end(); ++it) {
-        if (it->second.find(spelled) != std::string::npos) {
-            return true;
+    for (std::map<std::string, KnobIPtr>::const_iterator it = variables.begin(); it != variables.end(); ++it) {
+        if (env->find(it->first) == env->end()) {
+            names.push_back(it->first);
+        }
+    }
+    std::set<std::string> visited;
+    std::vector<std::string> texts(1, str);
+    for (std::size_t i = 0; i < texts.size(); ++i) {
+        for (const std::string& name : names) {
+            if ((visited.find(name) != visited.end()) || (texts[i].find('[' + name + ']') == std::string::npos)) {
+                continue;
+            }
+            visited.insert(name);
+            if ((variables.find(name) != variables.end()) && context.find(RenderContextName::plain(name))) {
+                std::string text;
+                switch (textOf(name, &text)) {
+                case eContextPathTextSet:
+                    (*env)[name] = text;
+                    break;
+                case eContextPathTextUnset:
+                    env->erase(name);
+                    break;
+                case eContextPathTextUnknown:
+                    return false;
+                }
+            }
+            std::map<std::string, std::string>::const_iterator found = env->find(name);
+            if (found != env->end()) {
+                texts.push_back(found->second);
+            }
         }
     }
 
-    return false;
+    return true;
 }
 } // anon namespace
 
@@ -5063,20 +5102,9 @@ Project::getEnvironmentVariablesFor(const KnobI* reader,
     if (!variables) {
         return;
     }
-    const std::map<std::string, std::string> base = env;
-    for (std::map<std::string, KnobIPtr>::const_iterator it = variables->begin(); it != variables->end(); ++it) {
-        if (!context->find(RenderContextName::plain(it->first)) || !spellsVariable(base, str, it->first)) {
-            continue;
-        }
-        std::string text;
-        std::string error;
-        if (RFV::readVariableText(reader, it->first, time, view, &text, &error)) {
-            env[it->first] = text;
-        } else {
-            // Unset where rfv gives None, so the path keeps [name] rather than the project's value.
-            env.erase(it->first);
-        }
-    }
+    (void)setContextPathVariables(*variables, *context, str, &env, [&context, time, view](const std::string& name, std::string* text) {
+        return RFV::pathVariableText(context, name, time, view, text) ? eContextPathTextSet : eContextPathTextUnset;
+    });
 }
 
 void
@@ -5116,18 +5144,15 @@ Project::canonicalizePathUnder(const RenderContextPtr& context,
             QMutexLocker l(&_imp->pathVariablesMutex);
             variables = _imp->pathVariables;
         }
-        if (variables) {
-            const std::map<std::string, std::string> base = envvar;
-            for (std::map<std::string, KnobIPtr>::const_iterator it = variables->begin(); it != variables->end(); ++it) {
-                if (!context->find(RenderContextName::plain(it->first)) || !spellsVariable(base, str, it->first)) {
-                    continue;
-                }
-                std::string text;
-                if (!RFV::contextVariableText(context, it->first, &text)) {
-                    return false;
-                }
-                envvar[it->first] = text;
+        const bool told = !variables || setContextPathVariables(*variables, *context, str, &envvar, [&context](const std::string& name, std::string* text) {
+            if (RFV::isContextBinding(context, name)) {
+                return eContextPathTextUnknown;
             }
+
+            return RFV::contextVariableText(context, name, text) ? eContextPathTextSet : eContextPathTextUnset;
+        });
+        if (!told) {
+            return false;
         }
     }
     canonicalizeWithEnv(envvar, str);

@@ -35,7 +35,9 @@
 #include <mutex>
 #include <set>
 #include <stdexcept>
+#include <string>
 #include <tuple>
+#include <variant>
 #include <vector>
 
 #include <QCoreApplication>
@@ -55,6 +57,7 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/OSGLContext.h"
+#include "Engine/Project.h"
 #include "Engine/RenderContext.h"
 #include "Engine/RotoContext.h"
 #include "Engine/RotoDrawableItem.h"
@@ -1874,6 +1877,98 @@ FrameRequestMap::getContextArgs(const NodeCtxKey& key) const
 }
 
 namespace {
+// kept with what context holds of every variable that a path expanding a kept string goes
+// through. The read-sets close over the project's values only, so a variable that only a value
+// set downstream spells would be dropped and the path would expand it to the project's value. A
+// kept binding of a project variable is a value that may spell any of them at some time, so all
+// that context holds are kept with it.
+RenderContextPtr
+withSpelledVariables(const RenderContextPtr& context,
+                     const RenderContextPtr& kept,
+                     const NodePtr& node)
+{
+    std::vector<std::string> texts;
+    std::vector<std::string> bound;
+    for (const RenderContext::Entry& entry : kept->entries()) {
+        if (!entry.first.ns.empty()) {
+            continue;
+        }
+        if (const std::string* text = std::get_if<std::string>(&entry.second)) {
+            if (text->find('[') != std::string::npos) {
+                texts.push_back(*text);
+            }
+        } else if (std::holds_alternative<RenderContextBinding>(entry.second)) {
+            bound.push_back(entry.first.name);
+        }
+    }
+    if (texts.empty() && bound.empty()) {
+        return kept;
+    }
+    const AppInstancePtr app = node->getApp();
+    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    if (!project) {
+        return kept;
+    }
+    std::map<std::string, std::string> env;
+    project->getEnvironmentVariables(env);
+
+    RenderContext::Builder builder(kept);
+    bool added = false;
+    std::set<std::string> visited;
+    const auto keep = [&](const std::string& name) {
+        if (!visited.insert(name).second) {
+            return;
+        }
+        const RenderContextName plain = RenderContextName::plain(name);
+        const RenderContextValue* value = context->find(plain);
+        if (!value) {
+            // The project's value is what expands; it may spell more.
+            std::map<std::string, std::string>::const_iterator found = env.find(name);
+            if (found != env.end()) {
+                texts.push_back(found->second);
+            }
+
+            return;
+        }
+        if (!kept->find(plain)) {
+            builder.set(plain, *value);
+            const RenderContextName labelsName = RenderContextName::choiceLabels(name);
+            if (const RenderContextValue* labels = context->find(labelsName)) {
+                builder.set(labelsName, *labels);
+            }
+            added = true;
+        }
+        if (const std::string* text = std::get_if<std::string>(value)) {
+            texts.push_back(*text);
+        } else if (std::holds_alternative<RenderContextBinding>(*value)) {
+            bound.push_back(name);
+        }
+    };
+    bool allKept = false;
+    while (!texts.empty() || !bound.empty()) {
+        if (!bound.empty()) {
+            const bool projectVariable = env.find(bound.back()) != env.end();
+            bound.pop_back();
+            if (projectVariable && !allKept) {
+                allKept = true;
+                for (std::map<std::string, std::string>::const_iterator it = env.begin(); it != env.end(); ++it) {
+                    keep(it->first);
+                }
+            }
+            continue;
+        }
+        const std::string text = texts.back();
+        texts.pop_back();
+        for (std::map<std::string, std::string>::const_iterator it = env.begin(); it != env.end(); ++it) {
+            if (text.find('[' + it->first + ']') != std::string::npos) {
+                keep(it->first);
+            }
+        }
+    }
+
+    return added ? builder.build() : kept;
+} // withSpelledVariables
+
 // kept with RenderContextName::fileStamps() set to the stamps of the files the node and its
 // upstream read at a path kept changes, or without it when there are none. The base paths' stamps
 // are in the node hashes already; these are not, so without them a file edited at an overridden
@@ -1894,11 +1989,8 @@ withFileStamps(const RenderContextPtr& kept,
     if (setsPlainVariable) {
         const std::shared_ptr<const std::vector<KnobFileWPtr>> files = node->getUpstreamPathVariableFiles();
         for (const KnobFileWPtr& weakFile : *files) {
-            const KnobFilePtr file = weakFile.lock();
-            std::string path;
-            U64 stamp = 0;
-            if (file && file->getContextFileStamp(kept, &path, &stamp)) {
-                stamps[path] = stamp;
+            if (const KnobFilePtr file = weakFile.lock()) {
+                file->appendContextFileStamps(kept, &stamps);
             }
         }
     }
@@ -1939,6 +2031,7 @@ restrictContextToNode(const RenderContextPtr& context,
     if (!kept || kept->isEmpty()) {
         return 0;
     }
+    kept = withSpelledVariables(context, kept, node);
     kept = withFileStamps(kept, node);
     if (kept->isEmpty()) {
         return 0;

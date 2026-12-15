@@ -2794,70 +2794,158 @@ Node::getUpstreamContextReadSet() const
 std::shared_ptr<const std::vector<KnobFileWPtr>>
 Node::getUpstreamPathVariableFiles() const
 {
+    typedef std::shared_ptr<const std::vector<KnobFileWPtr>> FilesPtr;
     const U64 generation = getRenderContextReadsGeneration();
-    {
-        std::lock_guard<std::mutex> l(_imp->pathVariableFilesMutex);
-        if (_imp->pathVariableFiles && (_imp->pathVariableFilesGeneration == generation)) {
-            return _imp->pathVariableFiles;
-        }
+    const auto memoOf = [generation](const Node* node) {
+        std::lock_guard<std::mutex> l(node->_imp->pathVariableFilesMutex);
+
+        return (node->_imp->pathVariableFilesGeneration == generation) ? node->_imp->pathVariableFiles : FilesPtr();
+    };
+    if (FilesPtr memo = memoOf(this)) {
+        return memo;
     }
 
-    std::vector<KnobFileWPtr> files;
-    std::unordered_set<const KnobFile*> seenFiles;
-    const auto addFile = [&files, &seenFiles](const KnobFilePtr& file) {
-        if (file && seenFiles.insert(file.get()).second) {
-            files.push_back(file);
-        }
+    static const FilesPtr noFiles = std::make_shared<const std::vector<KnobFileWPtr>>();
+
+    // Tarjan's strongly connected components, iteratively, as getUpstreamContextReadSet() walks:
+    // every node walked gets its memo, so asking each node of a graph in turn walks it once. The
+    // members of a cycle see the same files. A node with no file of its own below one input shares
+    // that input's list, so a deep chain holds one list rather than one per node.
+    struct Visit {
+        const Node* node;
+        NodePtr hold;
+        std::vector<NodePtr> successors;
+        std::size_t next;
+        std::size_t index;
+        std::size_t lowlink;
+        bool onStack;
+        std::vector<KnobFilePtr> own;
+        std::vector<FilesPtr> below;
+        FilesPtr closure;
     };
-    std::unordered_set<const Node*> seenNodes;
-    std::vector<NodePtr> held;
-    std::vector<const Node*> pending(1, this);
-    seenNodes.insert(this);
-    while (!pending.empty()) {
-        const Node* node = pending.back();
-        pending.pop_back();
-        if (node != this) {
-            // A node walked at this generation already lists everything upstream of it.
-            std::shared_ptr<const std::vector<KnobFileWPtr>> memo;
-            {
-                std::lock_guard<std::mutex> l(node->_imp->pathVariableFilesMutex);
-                if (node->_imp->pathVariableFilesGeneration == generation) {
-                    memo = node->_imp->pathVariableFiles;
-                }
-            }
-            if (memo) {
-                for (const KnobFileWPtr& file : *memo) {
-                    addFile(file.lock());
-                }
-                continue;
-            }
-        }
-        const EffectInstancePtr effect = node->_imp->effectForWorker();
-        if (effect) {
+    std::vector<Visit> visits;
+    std::unordered_map<const Node*, std::size_t> visitOf;
+    std::vector<std::size_t> callStack;
+    std::vector<std::size_t> componentStack;
+
+    auto open = [&](const Node* node,
+                    const NodePtr& hold) {
+        const std::size_t v = visits.size();
+        visits.emplace_back();
+        Visit& visit = visits.back();
+        visit.node = node;
+        visit.hold = hold;
+        visit.next = 0;
+        visit.index = v;
+        visit.lowlink = v;
+        visit.onStack = true;
+        if (const EffectInstancePtr effect = node->_imp->effectForWorker()) {
             for (const KnobIPtr& knob : effect->getKnobs_mt_safe()) {
                 const KnobFilePtr file = std::dynamic_pointer_cast<KnobFile>(knob);
                 if (file && file->spellsPathVariables()) {
-                    addFile(file);
+                    visit.own.push_back(file);
                 }
             }
         }
-        std::vector<NodePtr> successors;
         std::vector<RenderContextReadSet> overridden;
-        node->getContextReadSuccessors(&successors, &overridden);
-        for (const NodePtr& successor : successors) {
-            if (successor && seenNodes.insert(successor.get()).second) {
-                pending.push_back(successor.get());
-                held.push_back(successor);
+        node->getContextReadSuccessors(&visit.successors, &overridden);
+        visitOf[node] = v;
+        callStack.push_back(v);
+        componentStack.push_back(v);
+    };
+    const auto addBelow = [](Visit* visit,
+                             const FilesPtr& files) {
+        if (files && !files->empty()) {
+            visit->below.push_back(files);
+        }
+    };
+
+    open(this, NodePtr());
+    while (!callStack.empty()) {
+        const std::size_t v = callStack.back();
+        if (visits[v].next < visits[v].successors.size()) {
+            const NodePtr w = visits[v].successors[visits[v].next++];
+            if (!w) {
+                continue;
+            }
+            std::unordered_map<const Node*, std::size_t>::const_iterator found = visitOf.find(w.get());
+            if (found == visitOf.end()) {
+                if (FilesPtr memo = memoOf(w.get())) {
+                    addBelow(&visits[v], memo);
+                } else {
+                    open(w.get(), w);
+                }
+            } else if (visits[found->second].onStack) {
+                visits[v].lowlink = std::min(visits[v].lowlink, visits[found->second].index);
+            } else {
+                addBelow(&visits[v], visits[found->second].closure);
+            }
+            continue;
+        }
+
+        callStack.pop_back();
+        if (visits[v].lowlink == visits[v].index) {
+            std::size_t first = componentStack.size();
+            do {
+                --first;
+            } while (componentStack[first] != v);
+            std::size_t nOwn = 0;
+            std::vector<FilesPtr> below;
+            for (std::size_t i = first; i < componentStack.size(); ++i) {
+                const Visit& member = visits[componentStack[i]];
+                nOwn += member.own.size();
+                for (const FilesPtr& files : member.below) {
+                    if (std::find(below.begin(), below.end(), files) == below.end()) {
+                        below.push_back(files);
+                    }
+                }
+            }
+            FilesPtr closure;
+            if ((nOwn == 0) && below.empty()) {
+                closure = noFiles;
+            } else if ((nOwn == 0) && (below.size() == 1)) {
+                closure = below.front();
+            } else {
+                std::vector<KnobFileWPtr> files;
+                std::unordered_set<const KnobFile*> seen;
+                const auto add = [&files, &seen](const KnobFilePtr& file) {
+                    if (file && seen.insert(file.get()).second) {
+                        files.push_back(file);
+                    }
+                };
+                for (std::size_t i = first; i < componentStack.size(); ++i) {
+                    for (const KnobFilePtr& file : visits[componentStack[i]].own) {
+                        add(file);
+                    }
+                }
+                for (const FilesPtr& list : below) {
+                    for (const KnobFileWPtr& file : *list) {
+                        add(file.lock());
+                    }
+                }
+                closure = std::make_shared<const std::vector<KnobFileWPtr>>(std::move(files));
+            }
+            for (std::size_t i = first; i < componentStack.size(); ++i) {
+                Visit& member = visits[componentStack[i]];
+                member.closure = closure;
+                member.onStack = false;
+                member.below.clear();
+                std::lock_guard<std::mutex> l(member.node->_imp->pathVariableFilesMutex);
+                member.node->_imp->pathVariableFilesGeneration = generation;
+                member.node->_imp->pathVariableFiles = closure;
+            }
+            componentStack.resize(first);
+        }
+        if (!callStack.empty()) {
+            Visit& parent = visits[callStack.back()];
+            parent.lowlink = std::min(parent.lowlink, visits[v].lowlink);
+            if (!visits[v].onStack) {
+                addBelow(&parent, visits[v].closure);
             }
         }
     }
 
-    const std::shared_ptr<const std::vector<KnobFileWPtr>> result = std::make_shared<const std::vector<KnobFileWPtr>>(std::move(files));
-    std::lock_guard<std::mutex> l(_imp->pathVariableFilesMutex);
-    _imp->pathVariableFilesGeneration = generation;
-    _imp->pathVariableFiles = result;
-
-    return result;
+    return visits[0].closure;
 } // Node::getUpstreamPathVariableFiles
 
 NATRON_NAMESPACE_EXIT

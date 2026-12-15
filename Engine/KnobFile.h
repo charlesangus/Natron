@@ -192,13 +192,14 @@ public:
     bool spellsPathVariables() const;
 
     /**
-     * @brief The file or sequence the knob names under context, a node's restricted render
-     * context, when it differs from getResolvedPath() there: path receives it and stamp its
-     * FileStampRegistry stamp, the file then being stamped again by a Reload as the resolved one
-     * is. False for a path context leaves as it is, or that only Python or a time can expand (see
-     * Project::canonicalizePathUnder()).
+     * @brief Adds to stamps, by path, the FileStampRegistry stamp of each file or sequence the
+     * knob names under context, a node's restricted render context, that differs from what it
+     * names without one: the value's, or every keyframe's of an animated value, each file then
+     * being stamped again by a Reload as the resolved one is. A path whose expansion depends on
+     * the time through a binding (see Project::canonicalizePathUnder()), or a value given by an
+     * expression or a link, adds FileStampRegistry::sessionStamp() under the empty path instead.
      **/
-    bool getContextFileStamp(const RenderContextPtr& context, std::string* path, U64* stamp);
+    void appendContextFileStamps(const RenderContextPtr& context, std::map<std::string, U64>* stamps);
 
     /**
      * @brief Forces the file or sequence the knob names to be stamped again on the next
@@ -249,11 +250,11 @@ private:
     KnobButtonWPtr _reloadButton;
     std::vector<std::string> _fileExtensions;
 
-    // getContextFileStamp() results by context hash, valid for one read-sets generation, and
+    // appendContextFileStamps() results by context hash, valid for one read-sets generation, and
     // every path one named, which a Reload stamps again.
     mutable QMutex _contextStampsMutex;
     U64 _contextStampsGeneration;
-    std::map<U64, std::pair<std::string, U64>> _contextStamps;
+    std::map<U64, std::vector<std::pair<std::string, U64>>> _contextStamps;
     std::set<std::string> _contextPaths;
 };
 

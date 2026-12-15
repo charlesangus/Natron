@@ -1449,6 +1449,23 @@ KnobEditMode::addKnobFrom(const KnobIPtr& source,
         return KnobIPtr();
     }
     KnobIPtr target = parent;
+    Project* isProject = dynamic_cast<Project*>(holder);
+    if (isProject && isProject->isVariablesPageOrGroup(target)) {
+        // A link is created straight on its container, so the Variables page's one-group layout
+        // is kept here rather than by the insertion a copy goes through.
+        if (!RFV::isVariableKnobType(source)) {
+            if (holder->getApp()) {
+                holder->getApp()->showStatusMessage(tr("The project's Variables page holds only parameters that hold a value."));
+            }
+
+            return KnobIPtr();
+        }
+        const KnobGroupPtr rfv = isProject->getRFVGroup();
+        if (rfv && (target != rfv)) {
+            target = rfv;
+            index = -1;
+        }
+    }
     KnobPagePtr page = std::dynamic_pointer_cast<KnobPage>(target);
     KnobGroupPtr group = std::dynamic_pointer_cast<KnobGroup>(target);
     if (page && !page->isUserKnob()) {

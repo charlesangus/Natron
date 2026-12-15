@@ -379,59 +379,95 @@ KnobFile::spellsPathVariables() const
     return spellsVariable(texts);
 }
 
-bool
-KnobFile::getContextFileStamp(const RenderContextPtr& context,
-                              std::string* path,
-                              U64* stamp)
+void
+KnobFile::appendContextFileStamps(const RenderContextPtr& context,
+                                  std::map<std::string, U64>* stamps)
 {
     if (!context || context->isEmpty()) {
-        return false;
+        return;
     }
     const U64 generation = getRenderContextReadsGeneration();
     const U64 contextHash = context->hash();
+    std::vector<std::pair<std::string, U64>> result;
+    bool cached = false;
     {
         QMutexLocker l(&_contextStampsMutex);
         if (_contextStampsGeneration != generation) {
             _contextStampsGeneration = generation;
             _contextStamps.clear();
         }
-        std::map<U64, std::pair<std::string, U64>>::const_iterator found = _contextStamps.find(contextHash);
+        std::map<U64, std::vector<std::pair<std::string, U64>>>::const_iterator found = _contextStamps.find(contextHash);
         if (found != _contextStamps.end()) {
-            *path = found->second.first;
-            *stamp = found->second.second;
-
-            return !path->empty();
+            result = found->second;
+            cached = true;
         }
     }
 
-    KnobHolderPtr pin;
-    KnobHolder* holder = pinHolder(&pin);
-    const AppInstancePtr app = holder ? holder->getApp() : AppInstancePtr();
-    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
-    std::string expanded = getValue();
-    std::pair<std::string, U64> result;
-    if (project && !expanded.empty() && spellsPathVariables() && project->canonicalizePathUnder(context, expanded) && (expanded != getResolvedPath())) {
-        FileStampRegistry& registry = FileStampRegistry::instance();
-        result.first = expanded;
-        result.second = FileStampRegistry::hasFramePattern(expanded) ? registry.sequenceStamp(expanded) : registry.stamp(expanded);
-    }
-
-    QMutexLocker l(&_contextStampsMutex);
-    if (_contextStampsGeneration == generation) {
-        // Each context a render under Set nodes keys the node under adds one.
-        if (_contextStamps.size() >= 64) {
-            _contextStamps.clear();
+    if (!cached) {
+        KnobHolderPtr pin;
+        KnobHolder* holder = pinHolder(&pin);
+        const AppInstancePtr app = holder ? holder->getApp() : AppInstancePtr();
+        const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+        const std::pair<std::string, U64> unknown(std::string(), FileStampRegistry::sessionStamp());
+        if (project && (!getExpression(0).empty() || getMaster(0).second)) {
+            // The value at the frames a render reads cannot be listed without evaluating it there.
+            result.push_back(unknown);
+        } else if (project && spellsPathVariables()) {
+            // A step-interpolated value only ever takes its keyframes' values, so stamping each
+            // keys every frame without knowing which one the render reads.
+            std::map<int, std::string> keyframes;
+            getAnimation().save(&keyframes);
+            std::vector<std::string> texts;
+            if (keyframes.empty()) {
+                texts.push_back(getValue());
+            } else {
+                for (std::map<int, std::string>::const_iterator it = keyframes.begin(); it != keyframes.end(); ++it) {
+                    texts.push_back(it->second);
+                }
+            }
+            FileStampRegistry& registry = FileStampRegistry::instance();
+            std::set<std::string> seen;
+            bool unknownAdded = false;
+            for (const std::string& text : texts) {
+                if (text.empty() || !seen.insert(text).second) {
+                    continue;
+                }
+                std::string expanded = text;
+                if (!project->canonicalizePathUnder(context, expanded)) {
+                    if (!unknownAdded) {
+                        result.push_back(unknown);
+                        unknownAdded = true;
+                    }
+                    continue;
+                }
+                std::string base = text;
+                project->canonicalizePath(base);
+                if (expanded == base) {
+                    continue;
+                }
+                result.push_back(std::make_pair(expanded, FileStampRegistry::hasFramePattern(expanded) ? registry.sequenceStamp(expanded) : registry.stamp(expanded)));
+            }
         }
-        _contextStamps[contextHash] = result;
-    }
-    if (!result.first.empty()) {
-        _contextPaths.insert(result.first);
-    }
-    *path = result.first;
-    *stamp = result.second;
 
-    return !path->empty();
-}
+        QMutexLocker l(&_contextStampsMutex);
+        if (_contextStampsGeneration == generation) {
+            // Each context a render under Set nodes keys the node under adds one.
+            if (_contextStamps.size() >= 64) {
+                _contextStamps.clear();
+            }
+            _contextStamps[contextHash] = result;
+        }
+        for (const std::pair<std::string, U64>& entry : result) {
+            if (!entry.first.empty()) {
+                _contextPaths.insert(entry.first);
+            }
+        }
+    }
+
+    for (const std::pair<std::string, U64>& entry : result) {
+        (*stamps)[entry.first] = entry.second;
+    }
+} // KnobFile::appendContextFileStamps
 
 void
 KnobFile::appendUnmemoizedContentHash(ContentHasher& h) const

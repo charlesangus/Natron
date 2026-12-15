@@ -703,9 +703,10 @@ public:
     /**
      * @brief canonicalizePath() as reader's node reads the path: a variable spelled [name] that the
      * context of the render reading the node sets (see RFV::readerContext()) expands to its value
-     * there at time and view, as rfv gives it (see RFV::readVariableText()), and stays spelled
-     * when it is unset there. Outside a render, the same as canonicalizePath(). May take the
-     * Python GIL for a value only Python can turn into text.
+     * there at time and view (see RFV::pathVariableText()), and stays spelled when it is unset
+     * there or holds a kind of value that does not expand. A variable only a value set there
+     * spells takes its value there too. Outside a render, the same as canonicalizePath(). Never
+     * takes the Python GIL.
      **/
     void canonicalizePath(const KnobI* reader, std::string& str, double time, ViewIdx view) const;
 
@@ -717,9 +718,10 @@ public:
 
     /**
      * @brief canonicalizePath() with every variable of str that context sets taking its value
-     * there, without Python and without a render.
-     * @returns false, leaving str alone or partly expanded, when context sets one as a value only
-     * Python or a time can turn into text (see RFV::contextVariableText()).
+     * there, as canonicalizePath(reader, ...) would under context, without Python and without a
+     * render.
+     * @returns false, leaving str alone or partly expanded, when context sets one the expansion
+     * goes through as a binding, whose text depends on the time (see RFV::isContextBinding()).
      **/
     bool canonicalizePathUnder(const RenderContextPtr& context, std::string& str) const;
 

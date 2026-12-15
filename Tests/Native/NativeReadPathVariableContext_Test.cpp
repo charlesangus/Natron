@@ -335,3 +335,133 @@ TEST_F(NativeReadPathVariableContextTest, AnOverriddenPathKeysTheRead)
     EXPECT_TRUE(!reads || reads->empty());
     EXPECT_EQ(0u, restrictContextToNode(contextSetting("shot", "B"), read, &restricted));
 }
+
+// A bool has no spelling a path relies on either: a context setting a project String variable to
+// one leaves [name] as typed.
+TEST_F(NativeReadPathVariableContextTest, ABoolOverrideStaysLiteral)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string root = dir.path().toStdString();
+    std::string error;
+    ASSERT_TRUE(bool(project()->addPathVariable("shot", "A", &error))) << error;
+
+    NodePtr read = createRead(root + "/[shot]/img.exr");
+    ASSERT_TRUE(bool(read));
+
+    const RenderContextPtr context = RenderContext::Builder().set(RenderContextName::plain("shot"), RenderContextValue(true)).build();
+    ActionContextScope scope(true, context);
+    EXPECT_EQ(root + "/[shot]/img.exr", fileKnob(read)->getFileName(0, ViewIdx(0)));
+}
+
+// A value set downstream may spell a variable the project's value does not: the Read's restricted
+// context keeps that variable too, and the path expands it to the value set there.
+TEST_F(NativeReadPathVariableContextTest, AVariableOnlyAnOverrideSpellsIsKept)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string root = dir.path().toStdString();
+    std::string error;
+    ASSERT_TRUE(bool(project()->addPathVariable("shot", "A", &error))) << error;
+    ASSERT_TRUE(bool(project()->addPathVariable("seq", "S", &error))) << error;
+
+    NodePtr read = createRead(root + "/[shot]/img.exr");
+    ASSERT_TRUE(bool(read));
+
+    const RenderContextPtr context = RenderContext::Builder()
+                                         .set(RenderContextName::plain("shot"), std::string("[seq]_B"))
+                                         .set(RenderContextName::plain("seq"), std::string("T"))
+                                         .build();
+    RenderContextPtr restricted;
+    const U64 key = restrictContextToNode(context, read, &restricted);
+    EXPECT_NE(0u, key);
+    ASSERT_TRUE(restricted != nullptr);
+    EXPECT_TRUE(restricted->find(RenderContextName::plain("seq")) != nullptr);
+
+    const RenderContextPtr otherSeq = RenderContext::Builder()
+                                          .set(RenderContextName::plain("shot"), std::string("[seq]_B"))
+                                          .set(RenderContextName::plain("seq"), std::string("U"))
+                                          .build();
+    EXPECT_NE(key, restrictContextToNode(otherSeq, read, nullptr));
+
+    ActionContextScope scope(true, restricted);
+    EXPECT_EQ(root + "/T_B/img.exr", fileKnob(read)->getFileName(0, ViewIdx(0)));
+}
+
+// A time-varying Set variable reaches the context as a binding: the path expands it to the bound
+// knob's value, and the Read's key carries a stamp no later launch gives, since which file each
+// frame names is not known when the key is made.
+TEST_F(NativeReadPathVariableContextTest, ABindingExpandsAndKeysTheReadForThisLaunchOnly)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string root = dir.path().toStdString();
+    std::string error;
+    ASSERT_TRUE(bool(project()->addPathVariable("shot", "A", &error))) << error;
+
+    NodePtr read = createRead(root + "/[shot]/img.exr");
+    NodePtr set = createStringSet("shot", "B");
+    ASSERT_TRUE(read && set);
+    const KnobIPtr bound = set->getKnobByName("shot");
+    ASSERT_TRUE(bool(bound));
+
+    const RenderContextPtr context = RenderContext::Builder()
+                                         .set(RenderContextName::plain("shot"), RenderContextBinding::create(bound, "shot", RenderContext::empty()))
+                                         .build();
+    {
+        ActionContextScope scope(true, context);
+        EXPECT_EQ(root + "/B/img.exr", fileKnob(read)->getFileName(0, ViewIdx(0)));
+    }
+
+    RenderContextPtr restricted;
+    EXPECT_NE(0u, restrictContextToNode(context, read, &restricted));
+    ASSERT_TRUE(restricted != nullptr);
+    EXPECT_TRUE(restricted->find(RenderContextName::fileStamps()) != nullptr);
+}
+
+// Every keyframe of an animated path is stamped under a context, so a file edited at the path
+// another frame names re-keys the Read.
+TEST_F(NativeReadPathVariableContextTest, EveryKeyframePathKeysTheRead)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    ASSERT_TRUE(writeSolid(dir, "B", 0.25f));
+    ASSERT_TRUE(writeSolid(dir, "B2", 0.75f));
+    const std::string root = dir.path().toStdString();
+    std::string error;
+    ASSERT_TRUE(bool(project()->addPathVariable("shot", "A", &error))) << error;
+
+    NodePtr read = createRead(root + "/[shot]/img.exr");
+    ASSERT_TRUE(bool(read));
+    fileKnob(read)->setValueAtTime(1, root + "/[shot]/img.exr", ViewSpec::all(), 0);
+    fileKnob(read)->setValueAtTime(10, root + "/[shot]2/img.exr", ViewSpec::all(), 0);
+
+    const U64 before = restrictContextToNode(contextSetting("shot", "B"), read, nullptr);
+    EXPECT_NE(0u, before);
+    ASSERT_TRUE(writeSolid(dir, "B2", 0.5f, 2 * kSize));
+    fileKnob(read)->invalidateFileStamp();
+    EXPECT_NE(before, restrictContextToNode(contextSetting("shot", "B"), read, nullptr));
+}
+
+// The upstream file lists are memoized for every node one walk visits, and a node with no file of
+// its own below a single input shares that input's list.
+TEST_F(NativeReadPathVariableContextTest, UpstreamFileListsAreSharedAlongAChain)
+{
+    std::string error;
+    ASSERT_TRUE(bool(project()->addPathVariable("shot", "A", &error))) << error;
+
+    NodePtr read = createRead("/nowhere/[shot]/img.exr");
+    NodePtr first = createStringSet("other", "x");
+    NodePtr second = createStringSet("another", "y");
+    ASSERT_TRUE(read && first && second);
+    connectNodes(read, first, 0, true);
+    connectNodes(first, second, 0, true);
+
+    const std::shared_ptr<const std::vector<KnobFileWPtr>> below = second->getUpstreamPathVariableFiles();
+    ASSERT_TRUE(below != nullptr);
+    ASSERT_EQ(1u, below->size());
+    EXPECT_EQ(fileKnob(read), below->front().lock().get());
+    const std::shared_ptr<const std::vector<KnobFileWPtr>> middle = first->getUpstreamPathVariableFiles();
+    EXPECT_EQ(below.get(), middle.get());
+    EXPECT_EQ(below.get(), read->getUpstreamPathVariableFiles().get());
+}

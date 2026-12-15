@@ -264,10 +264,26 @@ RenderContextPtr readerContext(const KnobI* reader);
 bool contextVariableText(const RenderContextPtr& context, const std::string& name, std::string* text);
 
 /**
+ * @brief Whether context holds name as a RenderContextBinding, whose value depends on the time it
+ * is read at.
+ **/
+bool isContextBinding(const RenderContextPtr& context, const std::string& name);
+
+/**
+ * @brief The text [name] in a file path expands to under context: contextVariableText(), or for a
+ * binding the value its knob has at time and view under the context it captured, turned into text
+ * the same way. Never takes the Python GIL. Only a string, an integer and a Choice expand.
+ * @returns false when context lacks name, holds a value of another kind, or a binding whose knob
+ * is gone or fails to evaluate: the path then keeps [name].
+ **/
+bool pathVariableText(const RenderContextPtr& context, const std::string& name, double time, ViewIdx view, std::string* text);
+
+/**
  * @brief The variable name as rfv gives it to an expression of reader at time and view, as text: a
  * Choice as the label of its option (see choiceLabel()), a bool as True or False, a whole number
  * without a decimal point, any other number as repr() writes it, a list as its items joined by ", ".
- * Takes the Python GIL only for a value contextVariableText() cannot give.
+ * Takes the Python GIL only for a bool, a number other than an integer, or a list, a binding's
+ * value included.
  * @returns false when the variable is unset; error then receives why, if the read failed.
  **/
 bool readVariableText(const KnobI* reader,

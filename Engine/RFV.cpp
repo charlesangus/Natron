@@ -981,6 +981,54 @@ readerContext(const KnobI* reader)
     return RenderContextPtr();
 }
 
+namespace {
+    // The value of the binding's knob at time and view under the context it captured, as rfv
+    // reads it, with the labels of its options. False for a knob deleted since, or off its node.
+    bool
+    resolveBinding(const RenderContextBinding& binding,
+                   double time,
+                   ViewIdx view,
+                   RenderContextValue* value,
+                   std::vector<std::string>* labels)
+    {
+        const KnobIPtr knob = binding.knob.lock();
+        const KnobHolder* holder = knob ? knob->getHolder() : NULL;
+        const EffectInstance* effect = dynamic_cast<const EffectInstance*>(holder);
+        if (!holder || (effect && !effect->getNode())) {
+            return false;
+        }
+        ActionContextScope bindingContext(true, binding.captured);
+        if (!getVariableValue(knob, time, view, value)) {
+            return false;
+        }
+        *labels = getChoiceLabels(knob);
+
+        return true;
+    }
+
+    // The text of a string or of an integer, a Choice's as the label of its option.
+    bool
+    plainValueText(const RenderContextValue& value,
+                   const std::vector<std::string>& labels,
+                   std::string* text)
+    {
+        if (const std::string* string = std::get_if<std::string>(&value)) {
+            *text = *string;
+
+            return true;
+        }
+        const std::int64_t* integer = std::get_if<std::int64_t>(&value);
+        if (!integer) {
+            return false;
+        }
+        if (labels.empty() || !choiceLabel(value, labels, text)) {
+            *text = std::to_string((long long)*integer);
+        }
+
+        return true;
+    }
+} // namespace
+
 bool
 contextVariableText(const RenderContextPtr& context,
                     const std::string& name,
@@ -990,22 +1038,44 @@ contextVariableText(const RenderContextPtr& context,
     if (!value) {
         return false;
     }
-    if (const std::string* string = std::get_if<std::string>(value)) {
-        *text = *string;
-
-        return true;
-    }
-    const std::int64_t* integer = std::get_if<std::int64_t>(value);
-    if (!integer) {
-        return false;
-    }
     const RenderContextValue* labels = context->find(RenderContextName::choiceLabels(name));
     const std::vector<std::string>* labelList = labels ? std::get_if<std::vector<std::string>>(labels) : NULL;
-    if (!labelList || labelList->empty() || !choiceLabel(*value, *labelList, text)) {
-        *text = std::to_string((long long)*integer);
+
+    return plainValueText(*value, labelList ? *labelList : std::vector<std::string>(), text);
+}
+
+bool
+isContextBinding(const RenderContextPtr& context,
+                 const std::string& name)
+{
+    const RenderContextValue* value = context ? context->find(RenderContextName::plain(name)) : NULL;
+
+    return value && std::holds_alternative<RenderContextBinding>(*value);
+}
+
+bool
+pathVariableText(const RenderContextPtr& context,
+                 const std::string& name,
+                 double time,
+                 ViewIdx view,
+                 std::string* text)
+{
+    const RenderContextValue* value = context ? context->find(RenderContextName::plain(name)) : NULL;
+    const RenderContextBinding* binding = value ? std::get_if<RenderContextBinding>(value) : NULL;
+    if (!binding) {
+        return contextVariableText(context, name, text);
+    }
+    RenderContextValue bound;
+    std::vector<std::string> labels;
+    try {
+        if (!resolveBinding(*binding, time, view, &bound, &labels)) {
+            return false;
+        }
+    } catch (const std::exception&) {
+        return false;
     }
 
-    return true;
+    return plainValueText(bound, labels, text);
 }
 
 bool
@@ -1020,8 +1090,27 @@ readVariableText(const KnobI* reader,
         return false;
     }
     // A render thread reading a plain value never waits on the GIL another thread may hold.
-    if (contextVariableText(readerContext(reader), name, text)) {
+    const RenderContextPtr context = readerContext(reader);
+    if (contextVariableText(context, name, text)) {
         return true;
+    }
+    const RenderContextValue* held = context ? context->find(RenderContextName::plain(name)) : NULL;
+    if (const RenderContextBinding* binding = held ? std::get_if<RenderContextBinding>(held) : NULL) {
+        RenderContextValue bound;
+        std::vector<std::string> labels;
+        try {
+            if (!resolveBinding(*binding, time, view, &bound, &labels)) {
+                return false;
+            }
+        } catch (const std::exception& e) {
+            *error = e.what();
+
+            return false;
+        }
+        if (plainValueText(bound, labels, text)) {
+            return true;
+        }
+        // Python spells a bool, a float or a list as rfv gives it; it reads the binding again.
     }
     PythonGILLocker pgl;
     PyRFV::ExpressionScope scope(reader, time, view);

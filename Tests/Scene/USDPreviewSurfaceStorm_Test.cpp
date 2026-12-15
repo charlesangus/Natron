@@ -38,7 +38,7 @@
 
 #include <gtest/gtest.h>
 
-#include <QImage>
+#include <QFile>
 #include <QString>
 #include <QTemporaryDir>
 
@@ -365,11 +365,15 @@ protected:
     // A small white image at dir/white.png, its path; empty when it cannot be written.
     static std::string writeWhiteTexture(const QTemporaryDir& dir)
     {
-        QImage image(4, 4, QImage::Format_RGB32);
-        image.fill(Qt::white);
+        static const char bytes[] = "\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x04\x00\x00\x00\x04\x08\x02\x00\x00\x00\x26\x93\x09\x29\x00\x00\x00\x0f\x49\x44\x41\x54\x78\x9c\x63\xf8\x8f\x04\x18\x88\xe3\x00\x00\xdb\x90\x2f\xd1\x6e\x45\xb0\xb2\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
         const QString path = dir.filePath(QString::fromUtf8("white.png"));
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            return std::string();
+        }
+        const qint64 size = (qint64)(sizeof(bytes) - 1);
 
-        return image.save(path) ? path.toStdString() : std::string();
+        return f.write(bytes, size) == size ? path.toStdString() : std::string();
     }
 };
 

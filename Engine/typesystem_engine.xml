@@ -270,6 +270,10 @@
        <modify-function signature="splitIntoSmallerRects(int)const" remove="all"/>
    </object-type>
 
+   <value-type name="SceneRayHit"/>
+
+   <object-type name="SceneRayCaster" copyable="false"/>
+
    <object-type name="ExprUtils">
        <modify-function signature="noise(Double2DTuple)">
            <modify-argument index="1">

@@ -290,7 +290,12 @@ public:
     // long multi-pass node runs as bounded submits that a caller's stop can fall between. Call it only where every
     // later command may run in a later submit, which is anywhere after computeBarrier(): the barrier's scope
     // spans command buffers in submission order. One unit of work is about one sampled value.
-    GpuStatus chargeWork(uint64_t work);
+    GpuStatus chargeWork(uint64_t work) { return chargeWork(work, true); }
+
+    // Pass `measured` false when `work` is a coarse upper bound: it still splits the buffer, but the buffer's run
+    // time is not used to learn batchWork(), which every node on the device shares, as an inflated charge would
+    // make that size too large.
+    GpuStatus chargeWork(uint64_t work, bool measured);
 
     // The work a command buffer holds before chargeWork() ends it: what the device was last seen to finish in about
     // a tenth of a second, or setBatchWorkForTests().
@@ -344,6 +349,7 @@ private:
     struct FinishedBatch {
         VkCommandBuffer cmd = VK_NULL_HANDLE;
         uint64_t work = 0;
+        bool unmeasured = false;
     };
 
     static GpuStatus createOn(QueueKind queue, GpuKernelRegistry& registry, std::unique_ptr<GpuRecordContext>& out,
@@ -407,6 +413,7 @@ private:
     GpuBuffer* accelScratch_ = nullptr;
     std::vector<FinishedBatch> finished_;
     uint64_t work_ = 0;
+    bool unmeasured_ = false;
     // Barriers name the conditional-rendering stage only where the device and the queue support it.
     bool conditionalStages() const;
 

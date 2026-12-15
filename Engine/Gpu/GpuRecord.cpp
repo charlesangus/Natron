@@ -178,12 +178,15 @@ GpuRecordContext::beginCommandBuffer(VkCommandBuffer& out)
 }
 
 GpuStatus
-GpuRecordContext::chargeWork(uint64_t work)
+GpuRecordContext::chargeWork(uint64_t work, bool measured)
 {
     if (GpuStatus s = recordable("GpuRecordContext::chargeWork"); !s) {
         return s;
     }
     work_ += work;
+    if (!measured) {
+        unmeasured_ = true;
+    }
     if (work_ < batchWork()) {
         return {};
     }
@@ -199,7 +202,7 @@ GpuRecordContext::chargeWork(uint64_t work)
         }
         return status;
     }
-    finished_.push_back({ cmd_, work_ });
+    finished_.push_back({ cmd_, work_, unmeasured_ });
     if (gBatchWorkForTests.load(std::memory_order_relaxed) != 0) {
         uint64_t largest = gLargestBatchWorkForTests.load(std::memory_order_relaxed);
         while ((work_ > largest) && !gLargestBatchWorkForTests.compare_exchange_weak(largest, work_, std::memory_order_relaxed)) {
@@ -207,6 +210,7 @@ GpuRecordContext::chargeWork(uint64_t work)
     }
     cmd_ = next;
     work_ = 0;
+    unmeasured_ = false;
     return {};
 }
 
@@ -1546,6 +1550,7 @@ GpuRecordContext::runBatchesBeforeLast(std::span<const VkSemaphoreSubmitInfo> wa
             return stopped();
         }
         const uint64_t work = finished_[i].work;
+        const bool unmeasured = finished_[i].unmeasured;
         const auto begin = std::chrono::steady_clock::now();
         GpuStatus status = submitFenced(finished_[i].cmd, (i == 0) ? waits : std::span<const VkSemaphoreSubmitInfo>(), timeoutNs, stop);
         if (!status) {
@@ -1553,7 +1558,7 @@ GpuRecordContext::runBatchesBeforeLast(std::span<const VkSemaphoreSubmitInfo> wa
         }
         const uint64_t ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - begin).count());
         // A batch behind others on the queue looks slow, which only makes later batches shorter than they need be.
-        if ((ns > 0) && (work > 0) && ((i > 0) || (externalWaits_.empty() && timelineWaits_.empty()))) {
+        if (!unmeasured && (ns > 0) && (work > 0) && ((i > 0) || (externalWaits_.empty() && timelineWaits_.empty()))) {
             const double sample = static_cast<double>(work) * static_cast<double>(kBatchTargetNs) / static_cast<double>(ns);
             const uint64_t measured = (sample >= static_cast<double>(kMaxBatchWork)) ? kMaxBatchWork : std::max(kMinBatchWork, static_cast<uint64_t>(sample));
             std::atomic<uint64_t>& learned = registry_.learnedBatchWork_;

@@ -199,6 +199,42 @@ TEST(GpuSplitWork, ChargingUpToTheBudgetEndsTheCommandBuffer)
     EXPECT_FALSE(bool(ctx->chargeWork(1)));
 }
 
+TEST(GpuSplitWork, AnUnmeasuredChargeSplitsButDoesNotTrainTheBatchSize)
+{
+    Harness harness;
+    if (!harness.create()) {
+        return;
+    }
+    const std::uint64_t huge = (std::uint64_t)1 << 40;
+    // Charges `work` alone under a split-every-charge override and runs the buffers; returns the learned size seen
+    // with no override.
+    auto chargeAndRun = [&harness](std::uint64_t work, bool measured) -> std::uint64_t {
+        {
+            const BatchOverride split(kSplitEveryCharge);
+            std::unique_ptr<gpu::GpuRecordContext> ctx;
+            gpu::GpuStatus status = harness.runtime().newRecordContext(ctx);
+            EXPECT_TRUE(bool(status)) << status.message;
+            if (!status) {
+                return 0;
+            }
+            status = ctx->chargeWork(work, measured);
+            EXPECT_TRUE(bool(status)) << status.message;
+            EXPECT_EQ(2u, ctx->batchCount());
+            status = ctx->submitAndWait();
+            EXPECT_TRUE(bool(status)) << status.message;
+        }
+        std::unique_ptr<gpu::GpuRecordContext> reader;
+        gpu::GpuStatus status = harness.runtime().newRecordContext(reader);
+        EXPECT_TRUE(bool(status)) << status.message;
+        return status ? reader->batchWork() : 0;
+    };
+    // A small measured sample keeps the learned size below its ceiling, so the large one below must move it.
+    chargeAndRun(1, true);
+    const std::uint64_t seeded = chargeAndRun(1, true);
+    EXPECT_EQ(seeded, chargeAndRun(huge, false));
+    EXPECT_GT(chargeAndRun(huge, true), seeded);
+}
+
 TEST(GpuSplitWork, AnUnsplitContextNeverCallsTheHookOrTheStop)
 {
     Harness harness;

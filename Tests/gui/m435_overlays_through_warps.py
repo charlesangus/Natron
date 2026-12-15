@@ -673,6 +673,48 @@ try:
 
     # ---- both panels open -------------------------------------------------------------------
 
+    def click_noted(label, what, at):
+        click_at(at)
+        report("NOTE %s: %s at (%.1f, %.1f): press path %s"
+               % (label, what, at[0], at[1], held["pyviewer"].getLastOverlayPressPath()))
+
+    def measure_panels_corner(label, ax, ay, half, big, when, pts):
+        """Fills `pts` with where the Roto corner is without the warp (w0), where the warp draws it
+        (drawn), and the rubber band ends around them, all in widget pixels as the viewer is laid out now."""
+        corner = corners(ax, ay, half)[T_CORNER]
+        w0 = to_widget(*corner)
+        centre = to_widget(ax, ay)
+        v = unit(w0[0] - centre[0], w0[1] - centre[1])
+        gt.shot("m435_%s%s_before.png" % (label, when))
+        toggle_overlays()
+        yield ("sleep", SETTLE_MS)
+        matte = grab()
+        matte_path = os.path.join(gt.OUT, "m435_%s%s_matte.png" % (label, when))
+        if matte.save(matte_path):
+            report("SHOT " + matte_path)
+        toggle_overlays()
+        yield ("sleep", SETTLE_MS)
+        report("NOTE %s%s: viewer %dx%d, canonical to widget %r, square centre (%.0f, %.0f) half %.0f, warp curve half %.1f"
+               % (label, when, held["gl"].width(), held["gl"].height(), mapping(), ax, ay, half, big))
+        drawn = render_corner(matte, w0, v)
+        gt.require(drawn is not None, "%s%s: found the rendered corner near (%.0f, %.0f)" % (label, when, w0[0], w0[1]))
+        dx, dy = w0[0] - drawn[0], w0[1] - drawn[1]
+        report("NOTE %s%s: the corner is at widget (%.1f, %.1f) without the warp and drawn at (%.1f, %.1f)"
+               % (label, when, w0[0], w0[1], drawn[0], drawn[1]))
+        gt.require(min(abs(dx), abs(dy)) >= SELECT_BEND_MIN_PX,
+                   "%s%s: the warp moves the corner at least %g px on each axis (%.1f, %.1f)"
+                   % (label, when, SELECT_BEND_MIN_PX, dx, dy))
+        sgn = (1.0 if dx > 0 else -1.0, 1.0 if dy > 0 else -1.0)
+        # Each band starts away from every drawn curve, so it is a rubber band and not a pick. The band
+        # over w0 runs outwards from midway and leaves the drawn corner out; the one over the drawn corner
+        # runs inwards from midway and leaves w0 out.
+        far = (w0[0] + sgn[0] * PANELS_FAR_PX, w0[1] + sgn[1] * PANELS_FAR_PX)
+        gl = held["gl"]
+        gt.require(0 <= far[0] < gl.width() and 0 <= far[1] < gl.height(),
+                   "%s%s: the rubber band start (%.0f, %.0f) is in the viewer" % (label, when, far[0], far[1]))
+        pts.update(w0=w0, drawn=drawn, far=far, midway=(w0[0] - dx / 2.0, w0[1] - dy / 2.0),
+                   inside=(drawn[0] - sgn[0] * SELECT_INSIDE_PX, drawn[1] - sgn[1] * SELECT_INSIDE_PX))
+
     def both_panels_case():
         label = "roto-splinewarp-panels"
         gt.section(label)
@@ -690,45 +732,19 @@ try:
         param(warp, "boundaryBBox").set(False)
         show(warp)
         yield ("sleep", RENDER_MS)
+        # A new Roto starts on its Bezier drawing tool, under which a press makes a point wherever it
+        # lands, so no press falls through to it. Its selection tool is chosen while it holds the slot.
+        activate()
+        key(Qt.Key_Q)
         open_panel(warp)
         ok = yield ("until", lambda: panel_of(warp) is not None and panel_of(roto) is not None, POLL_TIMEOUT_S)
         gt.require(ok, "%s: the Roto and SplineWarp panels are both open" % label)
         yield ("sleep", RENDER_MS)
         yield from wait_cue_clear(label)
 
-        # Where the corner is without the warp (w0) and where the warp draws it (drawn).
-        corner = corners(ax, ay, half)[T_CORNER]
-        w0 = to_widget(*corner)
-        centre = to_widget(ax, ay)
-        v = unit(w0[0] - centre[0], w0[1] - centre[1])
-        gt.shot("m435_%s_before.png" % label)
-        toggle_overlays()
-        yield ("sleep", SETTLE_MS)
-        matte = grab()
-        matte_path = os.path.join(gt.OUT, "m435_%s_matte.png" % label)
-        if matte.save(matte_path):
-            report("SHOT " + matte_path)
-        toggle_overlays()
-        yield ("sleep", SETTLE_MS)
-        report("NOTE %s: viewer %dx%d, canonical to widget %r, square centre (%.0f, %.0f) half %.0f, warp curve half %.1f"
-               % (label, held["gl"].width(), held["gl"].height(), mapping(), ax, ay, half, big))
-        drawn = render_corner(matte, w0, v)
-        gt.require(drawn is not None, "%s: found the rendered corner near (%.0f, %.0f)" % (label, w0[0], w0[1]))
-        dx, dy = w0[0] - drawn[0], w0[1] - drawn[1]
-        report("NOTE %s: the corner is at widget (%.1f, %.1f) without the warp and drawn at (%.1f, %.1f)"
-               % (label, w0[0], w0[1], drawn[0], drawn[1]))
-        gt.require(min(abs(dx), abs(dy)) >= SELECT_BEND_MIN_PX,
-                   "%s: the warp moves the corner at least %g px on each axis (%.1f, %.1f)" % (label, SELECT_BEND_MIN_PX, dx, dy))
-        sgn = (1.0 if dx > 0 else -1.0, 1.0 if dy > 0 else -1.0)
-        midway = (w0[0] - dx / 2.0, w0[1] - dy / 2.0)
-        # Each band starts away from every drawn curve, so it is a rubber band and not a pick. The band
-        # over w0 runs outwards from midway and leaves the drawn corner out; the one over the drawn corner
-        # runs inwards from midway and leaves w0 out.
-        far = (w0[0] + sgn[0] * PANELS_FAR_PX, w0[1] + sgn[1] * PANELS_FAR_PX)
-        inside = (drawn[0] - sgn[0] * SELECT_INSIDE_PX, drawn[1] - sgn[1] * SELECT_INSIDE_PX)
-        gl = held["gl"]
-        gt.require(0 <= far[0] < gl.width() and 0 <= far[1] < gl.height(),
-                   "%s: the rubber band start (%.0f, %.0f) is in the viewer" % (label, far[0], far[1]))
+        pts = {}
+        yield from measure_panels_corner(label, ax, ay, half, big, "", pts)
+        w0, drawn, midway, inside, far = pts["w0"], pts["drawn"], pts["midway"], pts["inside"], pts["far"]
 
         # The SplineWarp's panel opened last, so it holds the slot; the Roto overlay takes no pen events.
         clear_curve_selection(roto)
@@ -743,27 +759,31 @@ try:
         warp_corner = to_widget(*corners(ax, ay, big)[0])
         clear_curve_selection(warp)
         clear_curve_selection(roto)
-        click_at(warp_corner)
+        click_noted(label, "click on a SplineWarp handle", warp_corner)
         yield ("sleep", SETTLE_MS)
         check(curves_selected(warp) >= 1,
               "%s: a click on a SplineWarp handle selects in the SplineWarp (%d selected)" % (label, curves_selected(warp)))
         check(curves_selected(roto) == 0,
               "%s: a click on a SplineWarp handle leaves the Roto shape unselected (%d selected)" % (label, curves_selected(roto)))
 
-        click_at(w0)
+        click_noted(label, "click on the unwarped corner, SplineWarp panel active", w0)
         yield ("sleep", SETTLE_MS)
         check(curves_selected(roto) == 0,
               "%s: with the SplineWarp panel active, a click on the unwarped corner selects nothing (%d selected)"
               % (label, curves_selected(roto)))
 
-        click_at(drawn)
+        click_noted(label, "click on the drawn corner, SplineWarp panel active", drawn)
         yield ("sleep", SETTLE_MS)
         check(curves_selected(roto) == 1,
               "%s: with the SplineWarp panel active, a click on the drawn corner selects the Roto shape (%d selected)"
               % (label, curves_selected(roto)))
 
         # The press that fell through handed the Roto its slot, so the rubber band, which only the slot's
-        # holder takes, now reaches it.
+        # holder takes, now reaches it. The slot's holder brings its own viewer toolbar, whose height
+        # resizes the viewer and moves every widget position measured above.
+        yield from wait_cue_clear(label)
+        yield from measure_panels_corner(label, ax, ay, half, big, "-fell-through", pts)
+        w0, drawn, midway, inside, far = pts["w0"], pts["drawn"], pts["midway"], pts["inside"], pts["far"]
         clear_curve_selection(roto)
         rubber_band(midway, inside)
         yield ("sleep", SETTLE_MS)
@@ -785,6 +805,8 @@ try:
         key(Qt.Key_Q)
         yield from wait_cue_clear(label)
         gt.shot("m435_%s.png" % label)
+        yield from measure_panels_corner(label, ax, ay, half, big, "-reopened", pts)
+        w0, drawn, midway, inside, far = pts["w0"], pts["drawn"], pts["midway"], pts["inside"], pts["far"]
 
         rubber_band(far, midway)
         yield ("sleep", SETTLE_MS)
@@ -797,12 +819,12 @@ try:
         check(curves_selected(roto) == 1,
               "%s: a rubber band over the drawn corner selects the Roto shape (%d selected)" % (label, curves_selected(roto)))
 
-        click_at(w0)
+        click_noted(label, "click on the unwarped corner, Roto panel active", w0)
         yield ("sleep", SETTLE_MS)
         check(curves_selected(roto) == 0,
               "%s: a click on the unwarped corner selects nothing (%d selected)" % (label, curves_selected(roto)))
 
-        click_at(drawn)
+        click_noted(label, "click on the drawn corner, Roto panel active", drawn)
         yield ("sleep", SETTLE_MS)
         check(curves_selected(roto) == 1,
               "%s: a click on the drawn corner selects the Roto shape (%d selected)" % (label, curves_selected(roto)))

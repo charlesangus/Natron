@@ -492,12 +492,33 @@ try:
             last, last_x = side, x
         return None
 
-    def tilt(colours, first, second):
+    def facing_edge(colours, y, first, second):
+        """The x of the first colours' extreme pixel toward the second colours on the row at y, or
+        None. Only the widest run of the first colours counts, so the interpolated band between the
+        two and isolated guide pixels do not move it."""
+        xs = [x for x in range(0, colours.width, ROW_STEP) if colours.at(x, y) in first]
+        others = [x for x in range(0, colours.width, ROW_STEP) if colours.at(x, y) in second]
+        if not xs or not others:
+            return None
+        runs = [[xs[0]]]
+        for x in xs[1:]:
+            if x - runs[-1][-1] <= MAX_EDGE_GAP:
+                runs[-1].append(x)
+            else:
+                runs.append([x])
+        run = max(runs, key=len)
+        if len(run) < 3:
+            return None
+        toward_right = sum(others) / len(others) > sum(run) / len(run)
+        return float(max(run) if toward_right else min(run))
+
+    def tilt(colours, first, second, band=False):
         """The boundary's |dx/dy| between the first and second colours, from two rows of the grid's
-        box, or None."""
+        box, or None. With band, the first colours' edge facing the second is measured, for halves
+        separated by a blended band."""
         left, top, right, bottom = colours.box(*(first + second))
         rows = [int(top + f * (bottom - top)) for f in (0.35, 0.65)]
-        xs = [transition(colours, y, first, second) for y in rows]
+        xs = [(facing_edge if band else transition)(colours, y, first, second) for y in rows]
         report("NOTE %s-%s boundary at rows %r: %r" % ("/".join(first), "/".join(second), rows, xs))
         if None in xs:
             return None
@@ -561,7 +582,7 @@ try:
         stray = sum(1 for p in was_yellow + was_other if bound.samples.get(p) in ("blue", "red"))
         check(stray <= MAX_STRAY_FRACTION * max(1, len(was_yellow)),
               "no pixel off the grouped faces takes the texture (%d)" % stray)
-        slope = tilt(bound, ("blue", "red"), ("yellow",))
+        slope = tilt(bound, ("blue", "red"), ("yellow",), band=True)
         check(tilted(slope), "bound, the textured faces keep the Xform's %g degree turn (|dx/dy| %r)"
               % (TURN_DEGREES, slope))
         check(not prop("natronGeoLayerStaged", False), "binding under a transformed parent stages no natrongeo layer")

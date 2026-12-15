@@ -330,6 +330,7 @@ try:
         downscale.set(PROXY_LEVEL)
         check(downscale.get() == PROXY_LEVEL, "the viewer is at proxy level %d" % PROXY_LEVEL)
         proxy_grid = yield from settled_grid(True)
+        proxy_image = settled_image[0]
         check(proxy_grid is not None, "the viewer settles at proxy 1/2 on frame %d" % LAST_FRAME)
         shot("m410-fluid2d-frame48-proxy.png")
         if proxy_grid is not None:
@@ -338,7 +339,7 @@ try:
             diff = mean_difference(full, proxy)
             check(diff is not None and diff <= PROXY_TOLERANCE,
                   "the proxy picture matches the full one (mean block difference %s, limit %.1f)" % (diff, PROXY_TOLERANCE))
-            lit_proxy = stats(proxy_grid)[0]
+            lit_proxy = smoke_rows(proxy_image)[0]
             check(abs(lit_proxy - lit_last) <= PROXY_LIT_RATIO * lit_last,
                   "the proxy lights about as many samples as the full picture (%d vs %d)" % (lit_proxy, lit_last))
         downscale.set(0)

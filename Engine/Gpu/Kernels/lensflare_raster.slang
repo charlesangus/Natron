@@ -1,10 +1,8 @@
 import lensflare_mesh;
 
-// The LensFlare ghost raster: LensFlareRaster::rasteriseGhosts (Engine/Nodes/Generator/LensFlareRaster.cpp), which ports
-// realflare's flare.vert and flare.frag, drawn by the hardware rasteriser. One instance per sample wavelength; the
-// vertex stage pulls the traced rays of lensflare_trace and the triangle weights of lensflare_prim, and the fragment
-// stage adds the shaded sample into an RGBA32F attachment with additive blending. Engine/Gpu/GpuLensFlare.h mirrors
-// the push block.
+// Held to LensFlareRaster::rasteriseGhosts by the parity tests; Engine/Gpu/GpuLensFlare.h mirrors the push block.
+// Overlapping ghosts sum through additive RGBA32F blending, so a device that cannot blend float attachments renders
+// LensFlare's ghosts on the CPU.
 
 struct PrimHeader
 {

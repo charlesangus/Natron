@@ -1784,12 +1784,13 @@ protected:
         clearImageCaches();
     }
 
-    // Renders flare on the GPU as a region of its own, which must run there on the graphics queue with no fallback,
-    // and reads its colour into *pixels.
+    // Renders flare on the GPU as a region of its own, which must run there with no fallback, on the graphics queue
+    // when it draws, and reads its colour into *pixels.
     void renderOnGpu(const NodePtr& flare,
                      FrameRun* run,
                      RenderScheduler::RegionReport* report,
-                     std::vector<float>* pixels)
+                     std::vector<float>* pixels,
+                     bool draws = true)
     {
         std::string error;
         ASSERT_TRUE(prepareFrame(flare, run, &error)) << error;
@@ -1804,7 +1805,7 @@ protected:
             ASSERT_EQ(1u, collected->reports.size());
             *report = collected->reports[0];
         }
-        EXPECT_TRUE(report->graphicsQueue);
+        EXPECT_EQ(draws, report->graphicsQueue);
         EXPECT_TRUE(report->cpuFallback.empty()) << report->cpuFallback;
         EXPECT_EQ(0, fallbacksOf(*run));
         EXPECT_GE(gpuRunsOf(*run, flare), 1);
@@ -1826,13 +1827,14 @@ protected:
     // Renders flare on the GPU, then on the CPU with every cache cleared, and compares the totals and, when
     // `perPixel`, every pixel against the brightest.
     void expectParity(const NodePtr& flare,
-                      bool perPixel)
+                      bool perPixel,
+                      bool draws = true)
     {
         clearCaches();
         FrameRun run;
         RenderScheduler::RegionReport report;
         std::vector<float> gpuPixels;
-        ASSERT_NO_FATAL_FAILURE(renderOnGpu(flare, &run, &report, &gpuPixels));
+        ASSERT_NO_FATAL_FAILURE(renderOnGpu(flare, &run, &report, &gpuPixels, draws));
         clearCaches();
         std::vector<float> cpuPixels;
         ASSERT_NO_FATAL_FAILURE(renderOnCpu(flare, &cpuPixels));
@@ -1867,13 +1869,15 @@ protected:
         EXPECT_LE(worst, pixelTolerance * peak) << "worst at pixel " << (worstAt / 4) << " channel " << (worstAt % 4) << ": CPU " << cpuPixels[worstAt] << ", GPU " << gpuPixels[worstAt] << ", peak " << peak;
     }
 
-    // Places flare as a render would and expects it on the CPU for want of a GPU path, then renders it there.
-    void expectPlacedOnTheCpu(const NodePtr& flare)
+    // Places flare's request for planes as a render would and expects it on the CPU for want of a GPU path, then
+    // renders it there.
+    void expectPlacedOnTheCpu(const NodePtr& flare,
+                              const std::list<ImageLayerDesc>& planes = std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()))
     {
         clearCaches();
         FrameRun run;
         std::string error;
-        ASSERT_TRUE(prepareFrame(flare, &run, &error)) << error;
+        ASSERT_TRUE(prepareFrame(flare, &run, &error, planes)) << error;
         placeGraph(run.graph, makeRenderPlacementInputs(run.context));
         const int task = taskOf(run.graph, flare);
         ASSERT_GE(task, 0);
@@ -2080,7 +2084,14 @@ TEST_F(LensFlareGpuRegionTest, NoFloatBlendPlacesItOnTheCpu)
     const NoRasterFloatBlend noBlend;
     const NodePtr flare = makeFlare();
     ASSERT_TRUE(flare != nullptr);
-    expectPlacedOnTheCpu(flare);
+    ASSERT_NO_FATAL_FAILURE(expectPlacedOnTheCpu(flare));
+
+    // With a colour plane that draws nothing, only the flare layer in the same task needs the blend.
+    ASSERT_TRUE(setKnobValue(flare, kLensFlareParamOutput, std::string(kLensFlareOutputStarburst)));
+    ASSERT_NO_FATAL_FAILURE(expectPlacedOnTheCpu(flare, everyFlarePlane()));
+
+    // The starburst is compute only, so a device that cannot blend still renders it.
+    ASSERT_NO_FATAL_FAILURE(expectParity(flare, true, false));
 }
 
 TEST_F(LensFlareGpuRegionTest, ConnectedDepthPlacesItOnTheCpu)

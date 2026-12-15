@@ -1,9 +1,7 @@
 import lensflare_mesh;
 
-// The LensFlare ghost tracer and the statistics its preprocessing sizes grids by: Optics::TraceSystem::traceGhost
-// (Engine/Optics/Trace.cpp), Optics::surfaceReflectance (Engine/Optics/Coating.cpp) and
-// LensFlareGhosts::measureGhost (Engine/Nodes/Generator/LensFlareGhosts.cpp), which port realflare's raytracing.comp
-// and preprocess.comp. Engine/Gpu/GpuLensFlare.h mirrors the structs.
+// Held to Optics::TraceSystem::traceGhost, Optics::surfaceReflectance and LensFlareGhosts::measureGhost by the
+// parity tests; Engine/Gpu/GpuLensFlare.h mirrors the structs.
 //
 // Devices need not have doubles, so the tracer differs from the CPU's in two places. A ray's z is kept relative to the
 // vertex of the surface it is about to meet and shifted by the host's double gaps between vertices, so that its
@@ -360,7 +358,7 @@ float fresnelAntiReflection(float s0, float c0, float wavelength, float thicknes
     const float rs01 = -sinMinus01 / sinPlus01;
     const float rp01 = sinMinus01 * cosPlus01 / (cosMinus01 * sinPlus01);
     const float ts01 = 2.0 * s1 * c0 / sinPlus01;
-    // The CPU follows realflare in multiplying by cos(theta0 - theta1).
+    // Multiplies by cos(theta0 - theta1) where the Fresnel formula divides by it, because the CPU does.
     const float tp01 = ts01 * cosMinus01;
     const float rs12 = -sinMinus12 / sinPlus12;
     const float rp12 = sinMinus12 * cosPlus12 / (cosMinus12 * sinPlus12);

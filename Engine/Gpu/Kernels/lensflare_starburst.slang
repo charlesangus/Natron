@@ -1,5 +1,5 @@
-// The LensFlare starburst: the far field's summed-area table and the per-pixel sampler of rasteriseStarburst
-// (Engine/Nodes/Generator/LensFlareStarburst.cpp). Engine/Gpu/GpuLensFlare.h mirrors the push block.
+// Held to LensFlareStarburst::rasteriseStarburst by the parity tests; Engine/Gpu/GpuLensFlare.h mirrors the push
+// block.
 //
 // The table holds every entry as a float2 of a high part and the float nearest what it leaves, about 48 bits in
 // all: the faint outer pattern is a difference of sums close to the total, which one float cannot resolve. The

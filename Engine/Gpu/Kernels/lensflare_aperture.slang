@@ -1,6 +1,3 @@
-// Channel 0 of a region's input image packed into width x height floats, row 0 first, as the CPU reads an aperture
-// input's image.
-
 StructuredBuffer<float> source;
 RWStructuredBuffer<float> packed;
 

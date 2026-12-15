@@ -1,6 +1,5 @@
-// The LensFlare image written into a region's output of 3 or 4 floats a pixel: each colour channels selects kept only
-// when finite and positive, as the CPU's finitePositive keeps it, every other colour and any alpha 0, as a generator
-// leaves the channels it does not write.
+// Keeps a colour only when finite and positive, as the CPU's finitePositive does. Unselected colours and alpha are
+// written as 0 rather than skipped, because a generator has no input to pass them through from.
 
 StructuredBuffer<float4> image;
 RWStructuredBuffer<float> output;

@@ -1,6 +1,5 @@
-// The LensFlare ghost aperture image after its forward FFT: LensFlareGhostImage::fresnelIntensity's transfer, the
-// squared magnitude normalised to its maximum, and applyFade (Engine/Nodes/Generator/LensFlareGhostImage.cpp).
-// Engine/Gpu/GpuLensFlare.h mirrors the push block.
+// Held to LensFlareGhostImage::fresnelIntensity and applyFade by the parity tests; Engine/Gpu/GpuLensFlare.h mirrors
+// the push block.
 
 // size x size interleaved complex values: the spectrum for the transfer, the inverse transform after it.
 RWStructuredBuffer<float2> field;

@@ -1,7 +1,6 @@
-// The LensFlare ghost grids as lensflare_trace.slang and lensflare_prim.slang address them: the ghost record and the
-// traced ray mirrored by Engine/Gpu/GpuLensFlare.h, and LensFlareGhosts::DiscMesh's vertex and triangle numbering
-// (Engine/Nodes/Generator/LensFlareGhosts.cpp). The numbering is decoded per thread rather than read from tables
-// because a grid may have up to LensFlareGhosts::kMaxDivisions rings.
+// Engine/Gpu/GpuLensFlare.h mirrors GhostJob and TracedRay, and the vertex and triangle numbering must match
+// LensFlareGhosts::DiscMesh. The numbering is decoded per thread rather than read from tables because a grid may have
+// up to LensFlareGhosts::kMaxDivisions rings.
 
 // One ghost's grid: its two bounces, its DiscMesh and where its vertices and triangles start among every ghost's.
 struct GhostJob

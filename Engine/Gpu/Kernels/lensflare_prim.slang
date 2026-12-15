@@ -1,8 +1,7 @@
 import lensflare_mesh;
 
-// The LensFlare ghost triangles kept for the raster, their weights and the draw commands that raster them:
-// LensFlareGhosts::buildGhostMesh and triangleIntensity (Engine/Nodes/Generator/LensFlareGhosts.cpp), which port
-// realflare's flare_prim.comp, and realflare's flare_commands.comp. Engine/Gpu/GpuLensFlare.h mirrors the structs.
+// Held to LensFlareGhosts::buildGhostMesh and triangleIntensity by the parity tests; Engine/Gpu/GpuLensFlare.h
+// mirrors the structs.
 
 struct PrimHeader
 {

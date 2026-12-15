@@ -1,6 +1,5 @@
-// A square single-channel LensFlare image shown as grey over a render window, as the CPU's drawCentred shows the ghost
-// image and the aperture masks: each window pixel takes the image pixel nearest its centre at render scale 1, and
-// pixels the image does not cover are black. Engine/Gpu/GpuLensFlare.h mirrors the push block.
+// Held to the CPU's drawCentred, which samples the image at render scale 1 whatever the render's scale;
+// Engine/Gpu/GpuLensFlare.h mirrors the push block.
 
 StructuredBuffer<float> source;
 RWStructuredBuffer<float4> image;

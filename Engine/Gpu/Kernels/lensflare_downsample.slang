@@ -1,5 +1,5 @@
-// The LensFlare raster's supersampling: each pixel the mean of a 2x2 block of the double-size attachment, summed in
-// LensFlareRaster::rasteriseGhosts's order so a block of equal fragments gives the CPU's value.
+// Sums each 2x2 block in LensFlareRaster::rasteriseGhosts's order, so that a block of equal fragments rounds to the
+// CPU's value.
 
 StructuredBuffer<float4> supersampled;
 RWStructuredBuffer<float4> downsampled;

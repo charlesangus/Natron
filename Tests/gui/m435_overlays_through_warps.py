@@ -64,15 +64,18 @@ T_CORNER = 2
 HALF_FRACTION = 0.22
 FORMAT_SIZE = (1920.0, 1080.0)
 OFFSET_FRACTION = 0.25
-PANELS_OFFSET_FRACTION = -0.1
-WARP_CURVE_SCALE = 1.15
+WARP_CURVE_SCALE = 1.1
+PANELS_OFFSET_FRACTION = 0.0
+PANELS_HALF_FRACTION = 0.1
+PANELS_WARP_MARGIN_PX = 75.0
+PANELS_WARP_SHIFT_PX = 40.0
+PANELS_FAR_PX = 15.0
 WARP_MIN_PX = 10.0
 EDGE_WINDOW = 70
 CORNER_RADIUS = 90
 DRAG_PX = (-30.0, 25.0)
 DRAG_STEPS = 6
 SELECT_BEND_MIN_PX = 18.0
-SELECT_FAR_PX = 60.0
 SELECT_INSIDE_PX = 20.0
 EDGE_TOL_PX = 1.0
 DRAG_TOL_PX = 3.0
@@ -362,14 +365,14 @@ try:
 
     # ---- scene -----------------------------------------------------------------------------
 
-    def square(offset=OFFSET_FRACTION):
-        """(ax, ay, half) in canonical units: a square of HALF_FRACTION of the viewer, centred towards the
+    def square(offset=OFFSET_FRACTION, fraction=HALF_FRACTION):
+        """(ax, ay, half) in canonical units: a square of `fraction` of the viewer, centred towards the
         top right corner of the frame so the lens bends its top right corner clearly."""
         gl = held["gl"]
         cx = FORMAT_SIZE[0] / 2.0 * (1.0 + offset)
         cy = FORMAT_SIZE[1] / 2.0 * (1.0 + offset)
         ox, oy, sx, sy = mapping()
-        half = HALF_FRACTION * min(gl.width(), gl.height()) / min(abs(sx), abs(sy))
+        half = fraction * min(gl.width(), gl.height()) / min(abs(sx), abs(sy))
         return float(round(cx)), float(round(cy)), float(round(half))
 
     def corners(ax, ay, half):
@@ -404,22 +407,28 @@ try:
         connect(lens, 0, premult)
         return roto, shape, lens
 
-    def build_splinewarp(ax, ay, half, t):
+    def build_splinewarp(ax, ay, half, t, big=None, shift=None):
+        """The source curve is a square of half side `big` (WARP_CURVE_SCALE * half by default). With `shift`
+        the destination is the source moved by -shift on both axes, otherwise it pushes in one corner."""
         roto, shape, premult, bg = matte_source(ax, ay, half, t)
         warp = create("SplineWarp")
         connect(warp, 0, premult)
         ctx = warp.getRotoContext()
         sw = warp.getSplineWarp()
         gt.require(ctx is not None and sw is not None, "the SplineWarp has curves and links")
-        # The source curve hugs the matte so the warp's displacement is nearly whole at the matte's corners.
-        big = WARP_CURVE_SCALE * half
+        if big is None:
+            # The source curve hugs the matte so the warp's displacement is nearly whole at its corners.
+            big = WARP_CURVE_SCALE * half
         src = make_square(ctx, corners(ax, ay, big), t)
-        # The destination equals the source except at the tested top right corner, which it pushes inwards,
-        # so that corner's displacement is not lost to the shear of a symmetric reshape.
-        sx = abs(mapping()[2])
-        push = 40.0 / math.sqrt(2.0) / sx
         dst_pts = corners(ax, ay, big)
-        dst_pts[T_CORNER] = (dst_pts[T_CORNER][0] - push, dst_pts[T_CORNER][1] - push)
+        if shift is not None:
+            dst_pts = [(x - shift, y - shift) for x, y in dst_pts]
+        else:
+            # The destination equals the source except at the tested top right corner, which it pushes
+            # inwards, so that corner's displacement is not lost to the shear of a symmetric reshape.
+            sx = abs(mapping()[2])
+            push = 40.0 / math.sqrt(2.0) / sx
+            dst_pts[T_CORNER] = (dst_pts[T_CORNER][0] - push, dst_pts[T_CORNER][1] - push)
         dst = make_square(ctx, dst_pts, t)
         held["warp"] = sw
         held["warp_node"] = warp
@@ -668,8 +677,14 @@ try:
         label = "roto-splinewarp-panels"
         gt.section(label)
         t = app.timelineGetTime()
-        ax, ay, half = square(PANELS_OFFSET_FRACTION)
-        roto, shape, warp = build_splinewarp(ax, ay, half, t)
+        # A pushed-in corner carries its destination handle to where it draws the Roto corner, so that handle
+        # would own every press there. Moving the whole destination curve instead moves the Roto square as a
+        # piece while every SplineWarp curve stays tens of pixels from the corner, drawn or not, and from
+        # the band corners.
+        ax, ay, half = square(PANELS_OFFSET_FRACTION, PANELS_HALF_FRACTION)
+        sx = abs(mapping()[2])
+        big = half + PANELS_WARP_MARGIN_PX / sx
+        roto, shape, warp = build_splinewarp(ax, ay, half, t, big, PANELS_WARP_SHIFT_PX / sx)
         show(warp)
         yield ("sleep", RENDER_MS)
         open_panel(warp)
@@ -700,7 +715,7 @@ try:
         # Each band starts away from every drawn curve, so it is a rubber band and not a pick. The band
         # over w0 runs outwards from midway and leaves the drawn corner out; the one over the drawn corner
         # runs inwards from midway and leaves w0 out.
-        far = (w0[0] + sgn[0] * (SELECT_FAR_PX + abs(dx)), w0[1] + sgn[1] * (SELECT_FAR_PX + abs(dy)))
+        far = (w0[0] + sgn[0] * PANELS_FAR_PX, w0[1] + sgn[1] * PANELS_FAR_PX)
         inside = (drawn[0] - sgn[0] * SELECT_INSIDE_PX, drawn[1] - sgn[1] * SELECT_INSIDE_PX)
         gl = held["gl"]
         gt.require(0 <= far[0] < gl.width() and 0 <= far[1] < gl.height(),
@@ -716,7 +731,7 @@ try:
 
         # Presses the SplineWarp declines fall through to the Roto overlay drawn behind its slot. A
         # SplineWarp corner away from the tested one, where the warp leaves the Roto overlay apart.
-        warp_corner = to_widget(*corners(ax, ay, WARP_CURVE_SCALE * half)[0])
+        warp_corner = to_widget(*corners(ax, ay, big)[0])
         clear_curve_selection(warp)
         clear_curve_selection(roto)
         click_at(warp_corner)

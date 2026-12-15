@@ -260,6 +260,7 @@ set(Tests_SOURCES
     Gpu/GpuFlowConfidence_Test.cpp
     Gpu/GpuSplitWork_Test.cpp
     Gpu/GeoWrangleGpu_Test.cpp
+    Gpu/Fluid2DKernelsGpu_Test.cpp
     Ai/AiSettings_Test.cpp
     Ai/OrtLoader_Test.cpp
     Ai/OrtTelemetry_Test.cpp

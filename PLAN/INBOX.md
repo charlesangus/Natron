@@ -343,3 +343,7 @@ refs: M878
 ### 2026-12-16T05:00:00Z — info
 - refs: none
 - Flake (natron-executor-6), passed only on retry, in M145 - OFX Fork Plugin Purge's remote gate 49657158811 (167a1a5464, shard 2): `Seeds/LiveSessionConvergenceTest.ConcurrentRandomEditsConverge/17` (GetParam() = 18). Likely for M835 - Gate Flakes And Weak Checks.
+
+### 2026-12-16T05:40:00Z — change-request
+- refs: none
+- Test failure (natron-executor-6), in M145 - OFX Fork Plugin Purge's remote gate 49657158811 (167a1a5464). It predates that milestone, which changes no OCIO code. `Tests/gui/m127_ocio.py` fails "[chain] choosing another view changes the picture (0 sampled pixels differ)". `OCIODisplayOp::refreshViewMenu` (`Engine/Nodes/OCIO/OCIODisplay.cpp` ~214) builds the menu as [Project default (<config default view>), view0, view1, ...]. The script moves from index 0 to index 1 (~323), and on studio-config-v4.0.0's sRGB display view0 is the default view, so the picture can't change. Fix the test: pick the first view whose name differs from the default.

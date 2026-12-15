@@ -32,11 +32,13 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <span>
 #include <string>
 #include <type_traits>
 #include <vector>
 
+#include "Engine/Gpu/GpuRuntime.h"
 #include "Engine/Nodes/Geometry/GeoAttribNoise.h"
 #include "Engine/Nodes/Particles/ParticleNoiseField.h"
 
@@ -994,6 +996,241 @@ fluid2DGpuPressureResult(const float* state)
     result.converged = (state[kStateNotConverged] == 0.f);
 
     return result;
+}
+
+void
+Fluid2DGpu::reset()
+{
+    _cache = Fluid2DHierarchyCache();
+    _pack = Fluid2DGpuPressurePack();
+    _pressure.clear();
+    _lastPressure = Fluid2DPressureResult();
+}
+
+namespace {
+Fluid2DGpuStatusEnum
+failed(std::string* error,
+       const std::string& why)
+{
+    if (error) {
+        *error = why;
+    }
+
+    return eFluid2DGpuFailed;
+}
+
+// A failed or aborted device call as the step reports it.
+Fluid2DGpuStatusEnum
+outcome(gpu::GpuRuntime& runtime,
+        const GpuStatus& status,
+        const char* what,
+        std::string* error)
+{
+    if (status.aborted || (status.result == VK_INCOMPLETE)) {
+        return eFluid2DGpuCancelled;
+    }
+    (void)runtime.note(status);
+
+    return failed(error, std::string("the GPU fluid step failed at ") + what + (status.message.empty() ? std::string() : ": " + status.message));
+}
+
+// A host range the device only reads; the transfer API takes a mutable pointer.
+gpu::HostRange
+readRange(const float* data,
+          std::size_t floats)
+{
+    return gpu::HostRange { const_cast<float*>(data), (VkDeviceSize)(floats * sizeof(float)) };
+}
+} // anonymous namespace
+
+Fluid2DGpuStatusEnum
+Fluid2DGpu::step(gpu::GpuRuntime& runtime,
+                 Fluid2DGrid* state,
+                 const Fluid2DInputs& inputs,
+                 const Fluid2DParams& params,
+                 float dt,
+                 const std::function<bool()>& abort,
+                 std::string* error)
+{
+    if ((state->width <= 0) || (state->height <= 0)) {
+        return eFluid2DGpuDone;
+    }
+    if (inputs.any() && ((inputs.width != state->width) || (inputs.height != state->height))) {
+        return failed(error, "the fluid inputs differ in size from the grid");
+    }
+    if (abort && abort()) {
+        return eFluid2DGpuCancelled;
+    }
+    if (runtime.isLost()) {
+        return failed(error, "the GPU device is lost");
+    }
+
+    const int width = state->width;
+    const int height = state->height;
+    if (fluid2DEnsureHierarchy(&_cache, width, height, params.boundary, inputs.collision)) {
+        _pressure.assign(state->cellCount(), 0.f);
+        if (!fluid2DPackPressureHierarchy(_cache.hierarchy, &_pack)) {
+            _cache.valid = false;
+
+            return failed(error, "the pressure hierarchy exceeds the GPU kernels' indexing");
+        }
+    }
+
+    std::vector<gpu::GpuBufferHandle> held;
+    GpuStatus status;
+    const auto acquire = [&](std::size_t floats) -> GpuBuffer* {
+        gpu::GpuBufferHandle handle;
+        status = runtime.acquire((VkDeviceSize)(std::max<std::size_t>(floats, 1) * sizeof(float)), handle);
+        if (!status || !handle) {
+            return nullptr;
+        }
+        held.push_back(handle);
+
+        return &handle.buffer();
+    };
+    std::vector<gpu::TimelineValue> uploads;
+    const auto upload = [&](const float* data,
+                            std::size_t floats) -> GpuBuffer* {
+        GpuBuffer* const buffer = acquire(floats);
+        if (!buffer) {
+            return nullptr;
+        }
+        gpu::TimelineValue done;
+        status = runtime.upload(readRange(data, floats), *buffer, 0, done);
+        if (!status) {
+            return nullptr;
+        }
+        uploads.push_back(done);
+
+        return buffer;
+    };
+
+    const std::size_t cells = state->cellCount();
+    Fluid2DGpuGrid grids[2];
+    for (Fluid2DGpuGrid& g : grids) {
+        g.width = width;
+        g.height = height;
+    }
+    grids[0].density = upload(state->density.data(), cells);
+    grids[0].temperature = grids[0].density ? upload(state->temperature.data(), cells) : nullptr;
+    grids[0].u = grids[0].temperature ? upload(state->u.data(), state->uCount()) : nullptr;
+    grids[0].v = grids[0].u ? upload(state->v.data(), state->vCount()) : nullptr;
+    grids[1].density = grids[0].v ? acquire(cells) : nullptr;
+    grids[1].temperature = grids[1].density ? acquire(cells) : nullptr;
+    grids[1].u = grids[1].temperature ? acquire(state->uCount()) : nullptr;
+    grids[1].v = grids[1].u ? acquire(state->vCount()) : nullptr;
+    const GpuBuffer* sourceDensity = nullptr;
+    const GpuBuffer* sourceTemperature = nullptr;
+    const GpuBuffer* velocityX = nullptr;
+    const GpuBuffer* velocityY = nullptr;
+    const GpuBuffer* collision = nullptr;
+    GpuBuffer* pressure = nullptr;
+    GpuBuffer* pressureState = nullptr;
+    if (grids[1].v) {
+        const bool velocity = inputs.velocityX && inputs.velocityY;
+        const bool inputsUp = (!inputs.sourceDensity || (sourceDensity = upload(inputs.sourceDensity, cells)))
+            && (!inputs.sourceTemperature || (sourceTemperature = upload(inputs.sourceTemperature, cells)))
+            && (!velocity || ((velocityX = upload(inputs.velocityX, cells)) && (velocityY = upload(inputs.velocityY, cells))))
+            && (!inputs.collision || (collision = upload(inputs.collision, cells)));
+        if (inputsUp) {
+            pressure = upload(_pressure.data(), cells);
+            pressureState = pressure ? acquire(kFluid2DGpuPressureStateFloats) : nullptr;
+        }
+    }
+    // The transfers read host memory the caller owns, so none is left running past a return.
+    GpuStatus transferred;
+    for (const gpu::TimelineValue& done : uploads) {
+        if (const GpuStatus waited = runtime.wait(done); !waited && transferred) {
+            transferred = waited;
+        }
+    }
+    if (!pressureState) {
+        return outcome(runtime, status, "allocating the grid", error);
+    }
+    if (!transferred) {
+        return outcome(runtime, transferred, "uploading the grid", error);
+    }
+
+    std::unique_ptr<GpuRecordContext> ctx;
+    if (status = runtime.newRecordContext(ctx); !status || !ctx) {
+        return outcome(runtime, status, "creating the recording", error);
+    }
+    ctx->setAbortCheck(abort);
+
+    const int substeps = std::max(1, params.substeps);
+    const float subDt = dt / (float)substeps;
+    const Fluid2DPressureParams pressureParams = params.pressureParams();
+    const Fluid2DAdvectParams advectParams = params.advectParams(subDt);
+    Fluid2DGpuPressureHierarchy hierarchy;
+    if (status = recordFluid2DUploadPressureHierarchy(*ctx, _pack, &hierarchy); !status) {
+        return outcome(runtime, status, "uploading the pressure hierarchy", error);
+    }
+    int live = 0;
+    for (int s = 0; s < substeps; ++s) {
+        const Fluid2DForceParams force = params.forceParams(subDt, params.turbulenceTime + subDt * (float)s);
+        const Fluid2DGpuGrid& grid = grids[live];
+        const GpuStatus recorded = [&]() {
+            FLUID2D_GPU_TRY(recordFluid2DInjectSources(*ctx, grid, sourceDensity, sourceTemperature, collision));
+            FLUID2D_GPU_TRY(recordFluid2DApplyVelocityInput(*ctx, grid, velocityX, velocityY, force));
+            FLUID2D_GPU_TRY(recordFluid2DApplyCollision(*ctx, grid, collision));
+            FLUID2D_GPU_TRY(recordFluid2DApplyBuoyancy(*ctx, grid, force));
+            FLUID2D_GPU_TRY(recordFluid2DApplyVorticityConfinement(*ctx, grid, force));
+            FLUID2D_GPU_TRY(recordFluid2DApplyTurbulence(*ctx, grid, force));
+            FLUID2D_GPU_TRY(recordFluid2DApplyDissipation(*ctx, grid, force));
+            FLUID2D_GPU_TRY(recordFluid2DProject(*ctx, grid, hierarchy, *pressure, *pressureState, pressureParams));
+            FLUID2D_GPU_TRY(recordFluid2DAdvect(*ctx, grid, grids[1 - live], advectParams));
+
+            return recordFluid2DApplyCollision(*ctx, grids[1 - live], collision);
+        }();
+        if (!recorded) {
+            return outcome(runtime, recorded, "recording a substep", error);
+        }
+        live = 1 - live;
+    }
+    if (status = ctx->submitAndWait(30'000'000'000ull, abort); !status) {
+        return outcome(runtime, status, "running the substeps", error);
+    }
+
+    Fluid2DGrid work(width, height);
+    std::vector<float> pressureOut(cells, 0.f);
+    float stateOut[kFluid2DGpuPressureStateFloats] = {};
+    const Fluid2DGpuGrid& result = grids[live];
+    struct Readback {
+        const GpuBuffer* buffer;
+        float* data;
+        std::size_t floats;
+    };
+    const Readback readbacks[] = {
+        { result.density, work.density.data(), cells },
+        { result.temperature, work.temperature.data(), cells },
+        { result.u, work.u.data(), work.uCount() },
+        { result.v, work.v.data(), work.vCount() },
+        { pressure, pressureOut.data(), cells },
+        { pressureState, stateOut, (std::size_t)kFluid2DGpuPressureStateFloats },
+    };
+    std::vector<gpu::TimelineValue> downloads;
+    for (const Readback& r : readbacks) {
+        gpu::TimelineValue done;
+        status = runtime.download(const_cast<GpuBuffer&>(*r.buffer), 0, gpu::HostRange { r.data, (VkDeviceSize)(r.floats * sizeof(float)) }, done);
+        if (!status) {
+            break;
+        }
+        downloads.push_back(done);
+    }
+    for (const gpu::TimelineValue& done : downloads) {
+        if (const GpuStatus waited = runtime.wait(done); !waited && status) {
+            status = waited;
+        }
+    }
+    if (!status) {
+        return outcome(runtime, status, "reading back the grid", error);
+    }
+
+    *state = std::move(work);
+    _pressure = std::move(pressureOut);
+    _lastPressure = fluid2DGpuPressureResult(stateOut);
+
+    return eFluid2DGpuDone;
 }
 
 NATRON_NAMESPACE_EXIT

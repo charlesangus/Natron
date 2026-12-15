@@ -136,6 +136,31 @@ struct Fluid2DInputs {
 };
 
 /**
+ * @brief A pressure hierarchy and the key it was built for: the grid size, the boundary and the
+ * binarised collision mask.
+ **/
+struct Fluid2DHierarchyCache {
+    Fluid2DPressureHierarchy hierarchy;
+    bool valid = false;
+    int width = 0;
+    int height = 0;
+    Fluid2DBoundaryEnum boundary = eFluid2DBoundaryOpen;
+    // 1 where solid, 0 elsewhere.
+    std::vector<float> solid;
+};
+
+/**
+ * @brief Rebuilds cache->hierarchy unless it already matches the size, the boundary and the set
+ * of cells above kFluid2DSolidThreshold in collision (may be null). Returns whether it rebuilt,
+ * which also zeroes the hierarchy's pressure. Both step drivers use this one rule.
+ **/
+bool fluid2DEnsureHierarchy(Fluid2DHierarchyCache* cache,
+                            int width,
+                            int height,
+                            Fluid2DBoundaryEnum boundary,
+                            const float* collision);
+
+/**
  * @brief Steps a Fluid2DGrid. It owns the pressure hierarchy and the last pressure, which warm
  * starts the next solve; the hierarchy is rebuilt only when the grid size, the boundary or the
  * set of solid cells changes. One solver per simulation, not safe to call concurrently.
@@ -168,18 +193,7 @@ public:
     void reset();
 
 private:
-    bool ensureHierarchy(int width,
-                         int height,
-                         Fluid2DBoundaryEnum boundary,
-                         const float* collision);
-
-    Fluid2DPressureHierarchy _hierarchy;
-    bool _hierarchyValid = false;
-    int _width = 0;
-    int _height = 0;
-    Fluid2DBoundaryEnum _boundary = eFluid2DBoundaryOpen;
-    // 1 where solid, 0 elsewhere: the key the hierarchy was built for.
-    std::vector<float> _solid;
+    Fluid2DHierarchyCache _cache;
     Fluid2DPressureResult _lastPressure;
 };
 

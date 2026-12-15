@@ -45,6 +45,7 @@
 #include "Engine/Nodes/Fluid/Fluid2DForces.h"
 #include "Engine/Nodes/Fluid/Fluid2DGrid.h"
 #include "Engine/Nodes/Fluid/Fluid2DPressure.h"
+#include "Engine/Nodes/Fluid/Fluid2DSolver.h"
 
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuRecord.h"
@@ -269,7 +270,8 @@ private:
 void
 expectField(const std::vector<float>& want,
             const std::vector<float>& got,
-            const std::string& what)
+            const std::string& what,
+            double relativeTolerance = kRelativeTolerance)
 {
     ASSERT_EQ(want.size(), got.size()) << what;
     float largest = 0.f;
@@ -277,7 +279,7 @@ expectField(const std::vector<float>& want,
         largest = std::max(largest, std::fabs(value));
     }
     // A floor keeps an all-zero field from demanding exact zeros of a device that flushes denormals.
-    const double tolerance = kRelativeTolerance * std::max(1e-6, (double)largest);
+    const double tolerance = relativeTolerance * std::max(1e-6, (double)largest);
     std::size_t mismatches = 0;
     std::size_t worst = 0;
     double worstError = -1.;
@@ -298,12 +300,13 @@ expectField(const std::vector<float>& want,
 void
 expectGrid(const Fluid2DGrid& want,
            const Fluid2DGrid& got,
-           const std::string& what)
+           const std::string& what,
+           double relativeTolerance = kRelativeTolerance)
 {
-    expectField(want.density, got.density, what + " density");
-    expectField(want.temperature, got.temperature, what + " temperature");
-    expectField(want.u, got.u, what + " u");
-    expectField(want.v, got.v, what + " v");
+    expectField(want.density, got.density, what + " density", relativeTolerance);
+    expectField(want.temperature, got.temperature, what + " temperature", relativeTolerance);
+    expectField(want.u, got.u, what + " u", relativeTolerance);
+    expectField(want.v, got.v, what + " v", relativeTolerance);
 }
 
 std::string
@@ -805,6 +808,153 @@ TEST(Fluid2DKernelsGpu, SolveMatchesTheCpu)
         EXPECT_EQ(want.converged, result.converged) << what;
         EXPECT_LE(std::abs(want.vCycles - result.vCycles), 1) << what;
     }
+}
+
+namespace {
+const double kStepTolerance = 1e-3;
+const int kStepCount = 5;
+
+// A warm blob at the bottom of the grid and nothing moving.
+Fluid2DGrid
+blobGrid(const Size& size)
+{
+    Fluid2DGrid grid(size.width, size.height);
+    const float cx = size.width * 0.5f;
+    const float cy = size.height * 0.25f;
+    for (int j = 0; j < size.height; ++j) {
+        for (int i = 0; i < size.width; ++i) {
+            const float dx = (i + 0.5f - cx) / 5.f;
+            const float dy = (j + 0.5f - cy) / 5.f;
+            const float bump = std::exp(-(dx * dx + dy * dy));
+            grid.density[(std::size_t)j * size.width + i] = bump;
+            grid.temperature[(std::size_t)j * size.width + i] = 2.f * bump;
+        }
+    }
+
+    return grid;
+}
+
+Fluid2DParams
+stepParams(Fluid2DBoundaryEnum boundary)
+{
+    Fluid2DParams p;
+    p.boundary = boundary;
+    p.tolerance = 1e-5f;
+    p.maxVCycles = 40;
+    p.substeps = 2;
+    p.buoyancy = 1.5f;
+    p.densityWeight = 0.3f;
+    p.vorticity = 0.4f;
+    p.dissipation = 0.1f;
+    p.cooling = 0.2f;
+
+    return p;
+}
+
+// Steps the CPU driver and the device driver side by side and compares the grids after each step.
+void
+checkSteps(GpuParityRuntime& runtime,
+           const std::string& what,
+           const Fluid2DGrid& start,
+           const Fluid2DInputs& inputs,
+           Fluid2DParams params,
+           float dt)
+{
+    Fluid2DSolver cpu;
+    Fluid2DGpu device;
+    Fluid2DGrid want = start;
+    Fluid2DGrid got = start;
+    const std::function<bool()> never = []() { return false; };
+    for (int step = 0; step < kStepCount; ++step) {
+        std::ostringstream label;
+        label << what << " step " << step;
+        params.turbulenceTime = 0.35f * (float)step;
+        ASSERT_TRUE(cpu.step(&want, inputs, params, dt, neverCancel(), kThreads)) << label.str();
+        std::string error;
+        ASSERT_EQ(eFluid2DGpuDone, device.step(runtime.runtime(), &got, inputs, params, dt, never, &error)) << label.str() << ": " << error;
+        expectGrid(want, got, label.str(), kStepTolerance);
+        EXPECT_EQ(cpu.lastPressure().converged, device.lastPressure().converged) << label.str();
+        EXPECT_LE(std::abs(cpu.lastPressure().vCycles - device.lastPressure().vCycles), 1) << label.str();
+    }
+}
+} // anonymous namespace
+
+TEST(Fluid2DKernelsGpu, StepsMatchTheCpuOnABuoyantBlobWithACollider)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const Size size = { 48, 40 };
+    const std::vector<float> collision = blockCollision(size);
+    Fluid2DInputs inputs;
+    inputs.width = size.width;
+    inputs.height = size.height;
+    inputs.collision = collision.data();
+    checkSteps(*runtime, "closed blob", blobGrid(size), inputs, stepParams(eFluid2DBoundaryClosed), 0.5f);
+}
+
+TEST(Fluid2DKernelsGpu, StepsMatchTheCpuOnAnOpenSceneWithTurbulenceAndVelocityInput)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const Size size = { 40, 33 };
+    const std::size_t cells = (std::size_t)size.width * size.height;
+    std::vector<float> sourceDensity(cells, 0.f);
+    std::vector<float> sourceTemperature(cells, 0.f);
+    std::vector<float> velocityX(cells, 0.f);
+    std::vector<float> velocityY(cells, 0.f);
+    for (int j = 2; j < 8; ++j) {
+        for (int i = 6; i < 14; ++i) {
+            const std::size_t k = (std::size_t)j * size.width + i;
+            sourceDensity[k] = 0.8f;
+            sourceTemperature[k] = 1.2f;
+            velocityX[k] = 3.f;
+            velocityY[k] = 1.5f;
+        }
+    }
+    Fluid2DInputs inputs;
+    inputs.width = size.width;
+    inputs.height = size.height;
+    inputs.sourceDensity = sourceDensity.data();
+    inputs.sourceTemperature = sourceTemperature.data();
+    inputs.velocityX = velocityX.data();
+    inputs.velocityY = velocityY.data();
+    Fluid2DParams params = stepParams(eFluid2DBoundaryOpen);
+    params.turbulence = 2.f;
+    params.turbulenceScale = 8.f;
+    params.turbulenceSeed = 5u;
+    params.velocityScale = 0.8f;
+    checkSteps(*runtime, "open turbulence", blobGrid(size), inputs, params, 0.4f);
+}
+
+TEST(Fluid2DKernelsGpu, AnAbortMidChainCancelsAndLeavesTheStateAlone)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const Size size = { 48, 40 };
+    const std::vector<float> collision = blockCollision(size);
+    Fluid2DInputs inputs;
+    inputs.width = size.width;
+    inputs.height = size.height;
+    inputs.collision = collision.data();
+    const Fluid2DGrid start = blobGrid(size);
+    Fluid2DGrid state = start;
+    Fluid2DGpu device;
+    int asked = 0;
+    // Passes the entry check and the first dispatches, then stops.
+    const std::function<bool()> stopAfterAFew = [&asked]() { return ++asked > 4; };
+    std::string error;
+    EXPECT_EQ(eFluid2DGpuCancelled, device.step(runtime->runtime(), &state, inputs, stepParams(eFluid2DBoundaryClosed), 0.5f, stopAfterAFew, &error)) << error;
+    EXPECT_TRUE(state == start);
+
+    const std::function<bool()> stopAtOnce = []() { return true; };
+    EXPECT_EQ(eFluid2DGpuCancelled, device.step(runtime->runtime(), &state, inputs, stepParams(eFluid2DBoundaryClosed), 0.5f, stopAtOnce, &error));
+    EXPECT_TRUE(state == start);
 }
 
 #else // NATRON_HAVE_GPU

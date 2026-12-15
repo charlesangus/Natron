@@ -34,9 +34,16 @@
 #include "Engine/Nodes/Fluid/Fluid2DAdvect.h"
 #include "Engine/Nodes/Fluid/Fluid2DForces.h"
 #include "Engine/Nodes/Fluid/Fluid2DPressure.h"
+#include "Engine/Nodes/Fluid/Fluid2DSolver.h"
 
 #include <cstdint>
+#include <functional>
+#include <string>
 #include <vector>
+
+namespace gpu {
+class GpuRuntime;
+}
 
 NATRON_NAMESPACE_ENTER
 
@@ -185,6 +192,51 @@ gpu::GpuStatus recordFluid2DProject(gpu::GpuRecordContext& ctx,
 
 /** @brief The result a state buffer of kFluid2DGpuPressureStateFloats floats holds. */
 Fluid2DPressureResult fluid2DGpuPressureResult(const float* state);
+
+enum Fluid2DGpuStatusEnum {
+    eFluid2DGpuDone,
+    // The abort check fired; the state is as it was.
+    eFluid2DGpuCancelled,
+    // The device or the request failed; the state is as it was and the CPU can run the step.
+    eFluid2DGpuFailed,
+};
+
+/**
+ * @brief Fluid2DSolver::step() on the device. The grid goes up, all substeps run in the CPU
+ * driver's order, and the grid and the last pressure come back, every step: the state lives in
+ * host memory between steps. It keeps the pressure hierarchy, rebuilt under Fluid2DSolver's rule,
+ * and the pressure that warm starts the next solve. One per simulation, not safe to call
+ * concurrently.
+ **/
+class Fluid2DGpu {
+public:
+    Fluid2DGpu() { }
+
+    /**
+     * @brief Advances state by dt in params.substeps equal substeps, all recorded into one
+     * context, whose submit asks abort between command buffers and while it waits. state is replaced
+     * only on eFluid2DGpuDone. On eFluid2DGpuFailed, *error says why when it is not null.
+     **/
+    Fluid2DGpuStatusEnum step(gpu::GpuRuntime& runtime,
+                              Fluid2DGrid* state,
+                              const Fluid2DInputs& inputs,
+                              const Fluid2DParams& params,
+                              float dt,
+                              const std::function<bool()>& abort,
+                              std::string* error = nullptr);
+
+    /** @brief The last substep's pressure solve; default-constructed before any step. */
+    const Fluid2DPressureResult& lastPressure() const { return _lastPressure; }
+
+    /** @brief Drops the hierarchy and the warm start, as after a reset. */
+    void reset();
+
+private:
+    Fluid2DHierarchyCache _cache;
+    Fluid2DGpuPressurePack _pack;
+    std::vector<float> _pressure;
+    Fluid2DPressureResult _lastPressure;
+};
 
 NATRON_NAMESPACE_EXIT
 

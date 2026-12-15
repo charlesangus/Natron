@@ -29,17 +29,16 @@ NATRON_NAMESPACE_ENTER
 void
 Fluid2DSolver::reset()
 {
-    _hierarchy = Fluid2DPressureHierarchy();
-    _hierarchyValid = false;
-    _solid.clear();
+    _cache = Fluid2DHierarchyCache();
     _lastPressure = Fluid2DPressureResult();
 }
 
 bool
-Fluid2DSolver::ensureHierarchy(int width,
-                               int height,
-                               Fluid2DBoundaryEnum boundary,
-                               const float* collision)
+fluid2DEnsureHierarchy(Fluid2DHierarchyCache* cache,
+                       int width,
+                       int height,
+                       Fluid2DBoundaryEnum boundary,
+                       const float* collision)
 {
     const std::size_t count = (std::size_t)width * (std::size_t)height;
     std::vector<float> solid(count, 0.f);
@@ -48,15 +47,15 @@ Fluid2DSolver::ensureHierarchy(int width,
             solid[i] = (collision[i] > kFluid2DSolidThreshold) ? 1.f : 0.f;
         }
     }
-    if (_hierarchyValid && (_width == width) && (_height == height) && (_boundary == boundary) && (_solid == solid)) {
+    if (cache->valid && (cache->width == width) && (cache->height == height) && (cache->boundary == boundary) && (cache->solid == solid)) {
         return false;
     }
-    fluid2DBuildPressureHierarchy(width, height, boundary, collision ? solid.data() : nullptr, &_hierarchy);
-    _hierarchyValid = true;
-    _width = width;
-    _height = height;
-    _boundary = boundary;
-    _solid.swap(solid);
+    fluid2DBuildPressureHierarchy(width, height, boundary, collision ? solid.data() : nullptr, &cache->hierarchy);
+    cache->valid = true;
+    cache->width = width;
+    cache->height = height;
+    cache->boundary = boundary;
+    cache->solid.swap(solid);
 
     return true;
 }
@@ -79,7 +78,7 @@ Fluid2DSolver::step(Fluid2DGrid* state,
         return false;
     }
 
-    ensureHierarchy(state->width, state->height, params.boundary, inputs.collision);
+    fluid2DEnsureHierarchy(&_cache, state->width, state->height, params.boundary, inputs.collision);
 
     const int substeps = std::max(1, params.substeps);
     const float subDt = dt / (float)substeps;
@@ -89,7 +88,7 @@ Fluid2DSolver::step(Fluid2DGrid* state,
     Fluid2DPressureResult pressure = _lastPressure;
     for (int s = 0; s < substeps; ++s) {
         const Fluid2DForceParams force = params.forceParams(subDt, params.turbulenceTime + subDt * (float)s);
-        if (!fluid2DInjectSources(&work, inputs.sourceDensity, inputs.sourceTemperature, inputs.collision, cancel, maxThreads) || !fluid2DApplyVelocityInput(&work, inputs.velocityX, inputs.velocityY, force, cancel, maxThreads) || !fluid2DApplyCollision(&work, inputs.collision, cancel, maxThreads) || !fluid2DApplyBuoyancy(&work, force, cancel, maxThreads) || !fluid2DApplyVorticityConfinement(&work, force, cancel, maxThreads) || !fluid2DApplyTurbulence(&work, force, cancel, maxThreads) || !fluid2DApplyDissipation(&work, force, cancel, maxThreads) || !fluid2DProjectWithHierarchy(&work, &_hierarchy, pressureParams, cancel, maxThreads, &pressure) || !fluid2DAdvect(&work, advectParams, cancel, maxThreads) || !fluid2DApplyCollision(&work, inputs.collision, cancel, maxThreads)) {
+        if (!fluid2DInjectSources(&work, inputs.sourceDensity, inputs.sourceTemperature, inputs.collision, cancel, maxThreads) || !fluid2DApplyVelocityInput(&work, inputs.velocityX, inputs.velocityY, force, cancel, maxThreads) || !fluid2DApplyCollision(&work, inputs.collision, cancel, maxThreads) || !fluid2DApplyBuoyancy(&work, force, cancel, maxThreads) || !fluid2DApplyVorticityConfinement(&work, force, cancel, maxThreads) || !fluid2DApplyTurbulence(&work, force, cancel, maxThreads) || !fluid2DApplyDissipation(&work, force, cancel, maxThreads) || !fluid2DProjectWithHierarchy(&work, &_cache.hierarchy, pressureParams, cancel, maxThreads, &pressure) || !fluid2DAdvect(&work, advectParams, cancel, maxThreads) || !fluid2DApplyCollision(&work, inputs.collision, cancel, maxThreads)) {
             return false;
         }
     }

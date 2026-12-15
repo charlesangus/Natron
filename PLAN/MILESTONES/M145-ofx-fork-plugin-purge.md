@@ -29,13 +29,13 @@ Context:
 
 ## Phase 145.1: Fork deletions
 
-- [ ] M145.P1.T1 — Delete retired plug-ins from the openfx-misc fork
+- [x] M145.P1.T1 — Delete retired plug-ins from the openfx-misc fork
   - files: the openfx-misc fork: each marked plug-in's source directory, the bundle plug-in lists (`Misc/Misc.cpp`, `CImg/CImg.cpp` or their equivalents) and the Makefiles or CMake lists
   - approach: list `Engine/OfxRetired/` on main, keep the IDs that the openfx-misc bundles provide, and remove each one's factory registration and its now-unused sources in one fork commit. Keep shared helpers that remaining plug-ins still use. Push to a branch of the fork.
   - verify: the fork builds, and its plug-in list, dumped by loading `Misc.ofx` and `CImg.ofx` into Natron and listing `getPluginIDs()`, contains none of the marked IDs and still contains every unmarked one.
   - size: M
 
-- [ ] M145.P1.T2 — Delete retired OCIO plug-ins from the openfx-io fork
+- [x] M145.P1.T2 — Delete retired OCIO plug-ins from the openfx-io fork
   - files: the openfx-io fork: `OCIO/` plug-in sources and the `IO.ofx` plug-in list and build lists
   - approach: same as P1.T1, for the `fr.inria.openfx.OCIO*` markers. The readers and writers in `IO.ofx` stay.
   - verify: the fork builds, and `IO.ofx`'s plug-in list has no OCIO IDs while its readers and writers remain.
@@ -68,3 +68,7 @@ Context:
 - Full build and ctest pass on a clean build dir with freshly fetched assets.
 - `python3 tools/ci/smoke_test.py` passes against the AppImage.
 - A dump of every loaded plug-in ID contains none of the formerly marked IDs, and every native replacement is registered.
+
+## Decisions
+
+- **Phase 1 fork commits (2026-12-16):** the deletions are on branch `m145-plugin-purge` in both forks: openfx-misc 0f5f557771, removing every marked Misc.ofx and CImg.ofx plug-in, and openfx-io 1e212293a6, removing `OCIO/`. All 85 marker IDs were found in these two forks. TransformPlugin and TransformMaskedPlugin left with `Transform/`; their factories were already unregistered. The refs are bumped to these branch commits for the gate, and the branches merge into each fork's master before this milestone's PR merges.

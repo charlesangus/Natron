@@ -294,3 +294,7 @@ All except the flake are being fixed in M878 - Scene Index Material Bindings.
 ### 2026-12-15T19:30:00Z — info
 - refs: none
 - Failure (natron-executor-6), failed both the run and ctest's serial rerun, in M410 - 2D Fluid Solver Core's remote gate 49599830089 (facaa80e55, shard 2): `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull` worst 0.059 vs 0.01 at pixel 15,15 (`Tests/Scene/USDRenderMoonRay_Test.cpp:3391`). M410 touches no USD or MoonRay code; the same suite flaked in M826 - Raster In The Region Recorder's gate 49362386837. Likely for M835 - Gate Flakes And Weak Checks.
+
+### test-failure — 2026-12-15 — natron-executor-3
+refs: M878
+Release gate run 49587736884 (15135d91bf): the `Tests/Tests` link was killed by ld signal 9 (runner out of memory) at step 3057 of 3120. Infrastructure, not code; the release half was relaunched.

@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-15T22:30:00Z — info
+- refs: F25
+- Test failures (F25 - Overlay Flow, GUI re-gate run 49654269618 against build run 49625592939): `Tests/gui/m435_overlays_through_warps.py` `roto-splinewarp-panels` 4 fails — clicks and rubber bands on Roto's drawn (warped) corner select nothing, both via fall-through and with Roto owning the slot; `roto-splinewarp` "drawn top edge within 1 px" missed by 1.6 px (passed 28/28 on the previous run of the same code, so possibly a flake). Being diagnosed on the Feature branch.
+
 ### 2026-12-15T21:45:00Z — info
 - refs: F25
 - Test failure (F25 - Overlay Flow, UAT round 1 gate run 49625592939, GUI group 4): `Tests/gui/m435_overlays_through_warps.py` section `roto-splinewarp-panels` failed "the rubber band start (751, -40) is in the viewer". It is a test-geometry bug in the newly added section: the band starts ~80 px above a corner sitting 42 px below the viewer's top edge. Every other section passed. A test-only fix is in progress on the Feature branch; no product code is implicated.

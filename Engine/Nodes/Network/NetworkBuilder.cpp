@@ -33,6 +33,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 
 NATRON_NAMESPACE_ENTER
@@ -266,8 +267,8 @@ NetworkBuilder::refusesNewNode(const std::string& pluginId,
         } else if (layout->builderResult && getResultNode()) {
             why = "A builder holds one " + layout->label + " node.";
         }
-    } else if (isUnnestedBuilder(pluginId)) {
-        // Only a builder made to nest compiles inside another; any other is never read.
+    } else if (supportsTarget(kKernelTarget) && isUnnestedBuilder(pluginId)) {
+        // A kernel graph is compiled whole into its owner's code, so only a builder made to nest, a Group, can sit in one.
         why = "Only Groups can be created inside this graph, not other builders.";
     }
     if (why.empty()) {

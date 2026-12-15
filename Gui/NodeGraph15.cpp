@@ -715,10 +715,10 @@ isWired(const NodeGuiPtr& node,
         const ConnectorHit& hit)
 {
     if (fromOutput) {
-        return node->getNode()->getInput(hit.inputNb) == fixed->getNode();
+        return node->getNode()->getRealInput(hit.inputNb) == fixed->getNode();
     }
 
-    return (fixed->getNode()->getInput(fixedInput) == node->getNode()) && (outputReadByInput(fixed, fixedInput, node) == hit.outputName);
+    return (fixed->getNode()->getRealInput(fixedInput) == node->getNode()) && (outputReadByInput(fixed, fixedInput, node) == hit.outputName);
 }
 
 QPointF
@@ -990,7 +990,7 @@ NodeGraph::dropPortPipe(const QPoint& viewportPos,
         return;
     }
     if (!onPort) {
-        if (lifted && lifted->getNode()->getInput(pipe.liftedInput)) {
+        if (lifted && lifted->getNode()->getRealInput(pipe.liftedInput)) {
             pushUndoCommand(new PortConnectCommand(this, lifted, pipe.liftedInput, NodeGuiPtr(), outputNamedForInput(lifted, pipe.liftedInput)),
                             NodesGuiList { lifted });
         }
@@ -1023,7 +1023,7 @@ NodeGraph::dropPortPipe(const QPoint& viewportPos,
     if (!network) {
         return;
     }
-    NodePtr current = dst->getNode()->getInput(inputNb);
+    NodePtr current = dst->getNode()->getRealInput(inputNb);
     const bool liftedElsewhere = lifted && ((lifted != dst) || (pipe.liftedInput != inputNb));
     if (!liftedElsewhere && (current == src->getNode()) && (outputReadByInput(dst, inputNb, src) == output)) {
         return;
@@ -1039,7 +1039,7 @@ NodeGraph::dropPortPipe(const QPoint& viewportPos,
     }
 
     NodesGuiList touched { dst, src };
-    if (liftedElsewhere && lifted->getNode()->getInput(pipe.liftedInput)) {
+    if (liftedElsewhere && lifted->getNode()->getRealInput(pipe.liftedInput)) {
         QUndoCommand* move = new QUndoCommand(tr("Move connection"));
         new PortConnectCommand(this, lifted, pipe.liftedInput, NodeGuiPtr(), outputNamedForInput(lifted, pipe.liftedInput), move);
         new PortConnectCommand(this, dst, inputNb, src, output, move);
@@ -1087,11 +1087,11 @@ NodeGraph::openPortAttributeList(const NodeGuiPtr& target,
         const std::vector<std::string>::const_iterator port = std::find(ports.begin(), ports.end(), attribute);
         const int inputNb = (port == ports.end()) ? -1 : (int)(port - ports.begin());
         const bool liftedHere = from && (from == dst) && (liftedInput == inputNb);
-        if ((inputNb >= 0) && (dst->getNode()->getInput(inputNb) == src->getNode()) && (outputReadByInput(dst, inputNb, src) == output)
+        if ((inputNb >= 0) && (dst->getNode()->getRealInput(inputNb) == src->getNode()) && (outputReadByInput(dst, inputNb, src) == output)
             && (!from || liftedHere)) {
             return;
         }
-        if (!from || liftedHere || !from->getNode()->getInput(liftedInput)) {
+        if (!from || liftedHere || !from->getNode()->getRealInput(liftedInput)) {
             pushUndoCommand(new PortPromoteConnectCommand(this, dst, attribute, src, output), NodesGuiList { dst, src });
 
             return;
@@ -1293,7 +1293,7 @@ NodeGraph::launchShiftDropMenu()
             return;
         }
         // The lifted input of a pipe held by its input end is that end, which the wire reconnects.
-        if (lifted && pipe.anchorIsOutput && lifted->getNode()->getInput(pipe.liftedInput)) {
+        if (lifted && pipe.anchorIsOutput && lifted->getNode()->getRealInput(pipe.liftedInput)) {
             pushUndoCommand(new PortConnectCommand(this, lifted, pipe.liftedInput, NodeGuiPtr(), outputNamedForInput(lifted, pipe.liftedInput)),
                             NodesGuiList { lifted });
         }
@@ -1417,7 +1417,7 @@ NodeGraph::endPortCycle(bool keep)
     history->undo();
     history->discardUndone();
     NodeGuiPtr lifted = cycle.liftedNode.lock();
-    if (lifted && lifted->getNode()->getInput(cycle.liftedInput)) {
+    if (lifted && lifted->getNode()->getRealInput(cycle.liftedInput)) {
         pushUndoCommand(new PortConnectCommand(this, lifted, cycle.liftedInput, NodeGuiPtr(), outputNamedForInput(lifted, cycle.liftedInput)),
                         NodesGuiList { lifted });
     }

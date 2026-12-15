@@ -53,6 +53,17 @@ builderRegistry()
     return registry;
 }
 
+// Whether pluginId is a registered builder not registered to be created inside other builders.
+bool
+isUnnestedBuilder(const std::string& pluginId)
+{
+    BuilderRegistry& registry = builderRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+
+    return registry.targets.count(pluginId)
+        && (std::find(registry.inNetworkMenu.begin(), registry.inNetworkMenu.end(), pluginId) == registry.inNetworkMenu.end());
+}
+
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 NetworkBuilder::NetworkBuilder(const NodePtr& node,
@@ -255,6 +266,9 @@ NetworkBuilder::refusesNewNode(const std::string& pluginId,
         } else if (layout->builderResult && getResultNode()) {
             why = "A builder holds one " + layout->label + " node.";
         }
+    } else if (isUnnestedBuilder(pluginId)) {
+        // Only a builder made to nest compiles inside another; any other is never read.
+        why = "Only Groups can be created inside this graph, not other builders.";
     }
     if (why.empty()) {
         return false;

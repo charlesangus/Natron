@@ -702,7 +702,7 @@ PortConnectCommand::PortConnectCommand(NodeGraph* graph,
 {
     assert(dst);
     NodePtr node = dst->getNode();
-    NodePtr oldSrc = node->getInput(inputNb);
+    NodePtr oldSrc = node->getRealInput(inputNb);
     if (oldSrc) {
         _oldSrc = std::dynamic_pointer_cast<NodeGui>(oldSrc->getNodeGui());
     }

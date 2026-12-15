@@ -82,6 +82,9 @@ findInnerGraph(const NodePtr& graphNode)
     if (!group) {
         return nullptr;
     }
+    if (NodeGraph* graph = dynamic_cast<NodeGraph*>(group->getNodeGraph())) {
+        return graph;
+    }
     NodesList inner;
     group->getActiveNodes(&inner);
     for (const NodePtr& node : inner) {
@@ -170,11 +173,10 @@ KernelCodeEdit::paintGutter(QPaintEvent* event)
 }
 
 KernelCodeDialog::KernelCodeDialog(const NodePtr& graphNode,
-                                   NodeGraph* graph,
-                                   QWidget* parent)
-    : QDialog(parent)
+                                   Gui* gui)
+    : QDialog(gui)
     , _graphNode(graphNode)
-    , _graph(graph)
+    , _graph(findInnerGraph(graphNode))
     , _edit(new KernelCodeEdit(this))
 {
     setObjectName(QString::fromUtf8(kDialogObjectName));
@@ -194,10 +196,10 @@ KernelCodeDialog::KernelCodeDialog(const NodePtr& graphNode,
     }
     resize(size);
 
-    if (_graph) {
-        connect(_graph.data(), &NodeGraph::selectionChanged, this, &KernelCodeDialog::refresh);
-        connect(_graph.data(), &NodeGraph::topologyChanged, this, &KernelCodeDialog::refresh);
-    }
+    // Through the Gui, which every graph forwards to, so that a graph made after the dialog opened
+    // is followed too.
+    connect(gui, &Gui::nodeSelectionChanged, this, &KernelCodeDialog::refresh);
+    connect(gui, &Gui::nodeGraphTopologyChanged, this, &KernelCodeDialog::refresh);
     for (const char* name : { kGeoKernelGraphParamGeneratedCode, kGeoKernelGraphParamCodeErrorLine }) {
         const KnobIPtr knob = graphNode->getKnobByName(name);
         if (knob) {
@@ -226,7 +228,7 @@ KernelCodeDialog::showFor(Gui* gui,
             return;
         }
     }
-    KernelCodeDialog* dialog = new KernelCodeDialog(graphNode, findInnerGraph(graphNode), gui);
+    KernelCodeDialog* dialog = new KernelCodeDialog(graphNode, gui);
     dialog->show();
 }
 
@@ -248,6 +250,9 @@ KernelCodeDialog::refresh()
     }
 
     std::set<int> lines;
+    if (!_graph) {
+        _graph = findInnerGraph(node);
+    }
     if (_graph) {
         for (const NodeGuiPtr& selected : _graph->getSelectedNodes()) {
             const NodePtr selectedNode = selected ? selected->getNode() : NodePtr();

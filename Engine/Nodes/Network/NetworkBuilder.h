@@ -110,7 +110,8 @@ public:
     /**
      * @brief Whether a node of pluginId, which acceptsPlugin() accepts, is refused here now: a
      * result node when the graph holds one already; in a Group (see acceptsGroupConnectors()) an
-     * Input or a result node, elsewhere a Group connector. *reason, if given, receives why.
+     * Input or a result node, elsewhere a Group connector; and a builder not registered with
+     * inNetworkMenu (see registerBuilderPlugin()). *reason, if given, receives why.
      **/
     bool refusesNewNode(const std::string& pluginId,
                         std::string* reason) const;

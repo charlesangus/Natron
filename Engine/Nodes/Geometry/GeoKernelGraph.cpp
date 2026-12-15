@@ -282,6 +282,7 @@ GeoKernelGraph::getCodeSnapshot() const
     }
     KernelGenOptions options;
     options.time = getCurrentTime();
+    useCookedAttributes(&options, nullptr);
     const KernelGenResult generated = generateKernelCode(*this, GeoKernelContext::instance(), options);
     CodeSnapshot snapshot;
     snapshot.source = generated.source;
@@ -314,17 +315,25 @@ GeoKernelGraph::clearFixedCodeError()
     if (!_codeErrorPosted.load()) {
         return;
     }
+    std::uint64_t cookCount = 0;
     {
         std::lock_guard<std::mutex> lock(_codeLock);
-        if (_cookedCode.valid && (_cookedCode.edits == _codeEdits.load())) {
+        if (!_cookedCode.valid || (_cookedCode.edits == _codeEdits.load())) {
             return;
         }
+        cookCount = _cookCount;
     }
     const double time = getCurrentTime();
     KernelGenOptions options;
     options.time = time;
+    bool unknown = false;
+    useCookedAttributes(&options, &unknown);
+    if (!options.attributeExists) {
+        return;
+    }
     const KernelGenResult generated = generateKernelCode(*this, GeoKernelContext::instance(), options);
-    if (generated.hasErrors()) {
+    // Code that reads an attribute the last cook never looked up may differ on the real input.
+    if (unknown || generated.hasErrors()) {
         return;
     }
     if (!isBlank(generated.source)) {
@@ -348,9 +357,55 @@ GeoKernelGraph::clearFixedCodeError()
             found->second.text += "\n" + warning.message;
         }
     }
-    _codeErrorPosted.store(false);
+    {
+        std::lock_guard<std::mutex> lock(_codeLock);
+        if (_cookCount != cookCount) {
+            return;
+        }
+        _codeErrorPosted.store(false);
+    }
     postInnerMessages(messages);
     clearPersistentMessage(false);
+}
+
+void
+GeoKernelGraph::recordCooked(CookedCode cooked,
+                             bool codeError)
+{
+    {
+        std::lock_guard<std::mutex> lock(_codeLock);
+        _cookedCode = std::move(cooked);
+        ++_cookCount;
+        _codeErrorPosted.store(codeError);
+    }
+    scheduleCodeRefresh();
+}
+
+void
+GeoKernelGraph::useCookedAttributes(KernelGenOptions* options,
+                                    bool* unknown) const
+{
+    const GeoAttribClassEnum cls = runOver();
+    std::map<std::string, bool> attributes;
+    {
+        std::lock_guard<std::mutex> lock(_codeLock);
+        if (!_cookedCode.valid || (_cookedCode.attributeClass != cls)) {
+            return;
+        }
+        attributes = _cookedCode.attributes;
+    }
+    options->attributeExists = [attributes, unknown](const std::string& name) {
+        const std::map<std::string, bool>::const_iterator found = attributes.find(name);
+        if (found == attributes.end()) {
+            if (unknown) {
+                *unknown = true;
+            }
+
+            return true;
+        }
+
+        return found->second;
+    };
 }
 
 void
@@ -586,11 +641,16 @@ GeoKernelGraph::renderGeometry(const GeoRenderActionArgs& args,
     KernelGenOptions options;
     options.time = args.time;
     options.view = args.view;
-    options.attributeExists = [&primary, cls](const std::string& name) {
-        return geoKernelFindsAttribute(primary, cls, name);
+    std::map<std::string, bool> attributes;
+    options.attributeExists = [&primary, cls, &attributes](const std::string& name) {
+        const bool exists = geoKernelFindsAttribute(primary, cls, name);
+        attributes[name] = exists;
+
+        return exists;
     };
     const KernelGenResult generated = generateKernelCode(*this, GeoKernelContext::instance(), options);
-    const auto recordCooked = [this, &generated, editsAtStart](int errorLine) {
+    const auto record = [this, &generated, &attributes, cls, editsAtStart](int errorLine,
+                                                                           bool codeError) {
         CookedCode cooked;
         cooked.code.source = generated.source;
         for (const std::pair<const NodePtr, std::vector<int>>& entry : generated.nodeLines) {
@@ -599,11 +659,9 @@ GeoKernelGraph::renderGeometry(const GeoRenderActionArgs& args,
         cooked.code.errorLine = errorLine;
         cooked.edits = editsAtStart;
         cooked.valid = true;
-        {
-            std::lock_guard<std::mutex> lock(_codeLock);
-            _cookedCode = std::move(cooked);
-        }
-        scheduleCodeRefresh();
+        cooked.attributes = attributes;
+        cooked.attributeClass = cls;
+        recordCooked(std::move(cooked), codeError);
     };
 
     std::map<NodePtr, InnerMessage> messages;
@@ -629,8 +687,7 @@ GeoKernelGraph::renderGeometry(const GeoRenderActionArgs& args,
         note(warning.node, eMessageTypeWarning, warning.message);
     }
     if (generated.hasErrors()) {
-        _codeErrorPosted.store(true);
-        recordCooked(0);
+        record(0, true);
         postInnerMessages(messages);
         *errorMessage = "The network has errors:" + summary;
         setPersistentMessage(eMessageTypeError, *errorMessage);
@@ -638,8 +695,7 @@ GeoKernelGraph::renderGeometry(const GeoRenderActionArgs& args,
         return eStatusFailed;
     }
     if (isBlank(generated.source)) {
-        _codeErrorPosted.store(false);
-        recordCooked(0);
+        record(0, false);
         postInnerMessages(messages);
         clearPersistentMessage(false);
         *outputDetail = source ? source : std::make_shared<const GeoDetail>();
@@ -652,8 +708,7 @@ GeoKernelGraph::renderGeometry(const GeoRenderActionArgs& args,
         parameters[parameter.first] = parameter.second;
     }
     const std::shared_ptr<const GeoKernelCook::Compiled> compiled = _cook.compile(this, generated.source, cls, parameters);
-    _codeErrorPosted.store(!compiled->program);
-    recordCooked(compiled->program ? 0 : compiled->error.line);
+    record(compiled->program ? 0 : compiled->error.line, !compiled->program);
     if (!compiled->program) {
         const NodePtr node = generated.nodeAtLine(compiled->error.line);
         // An error in lines the user wrote is told by their own numbering, not the generated source's.

@@ -85,7 +85,7 @@ private Q_SLOTS:
     void refresh();
 
 private:
-    KernelCodeDialog(const NodePtr& graphNode, NodeGraph* graph, QWidget* parent);
+    KernelCodeDialog(const NodePtr& graphNode, Gui* gui);
 
     NodeWPtr _graphNode;
     QPointer<NodeGraph> _graph;

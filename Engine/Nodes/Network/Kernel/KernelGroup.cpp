@@ -300,7 +300,7 @@ KernelGroupConnectorNode::knobChanged(KnobI* k,
     const NodePtr node = getNode();
     KernelGroup* group = kernelGroupOf(node);
     if (!group) {
-        return true;
+        return handled;
     }
     if (k == portName.get()) {
         group->refreshGroupPorts(true);
@@ -740,6 +740,13 @@ KernelGroup::notifyNodeDeactivated(const NodePtr& node)
 void
 KernelGroup::notifyNodeNameChanged(const NodePtr& node)
 {
+    const KernelGroupConnectorNode* connector = node ? dynamic_cast<const KernelGroupConnectorNode*>(node->getEffectInstance().get()) : nullptr;
+
+    // An unnamed connector's port takes the node's label. The rename is recorded before the
+    // base rebuilds the inputs, as a Port Name edit does, so the readers keep their outputs.
+    if (connector && connector->getPortName().empty()) {
+        refreshGroupPorts(true);
+    }
     NetworkBuilder::notifyNodeNameChanged(node);
     refreshGroupPorts();
 }

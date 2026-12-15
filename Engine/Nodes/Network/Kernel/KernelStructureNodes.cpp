@@ -159,6 +159,26 @@ inputAttribute(const KernelCodePort& port,
     return attribute;
 }
 
+// Whether next, made by inputAttribute(), is current again: every published list is kept for the
+// node's life, so an unchanged one is not published twice.
+bool
+sameInputAttributes(const std::vector<NetworkAttribute>* current,
+                    const std::vector<NetworkAttribute>& next)
+{
+    if (!current || (current->size() != next.size())) {
+        return false;
+    }
+    for (std::size_t i = 0; i < next.size(); ++i) {
+        const NetworkAttribute& a = (*current)[i];
+        const NetworkAttribute& b = next[i];
+        if ((a.name != b.name) || (a.hint != b.hint) || (a.port.type != b.port.type)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 OutputPortDescriptor
 outputDescriptor(const std::string& name,
                  const std::string& type)
@@ -434,6 +454,10 @@ parseKernelCodePorts(const std::string& text,
 void
 KernelOutputList::set(std::vector<OutputPortDescriptor> outputs)
 {
+    const std::vector<OutputPortDescriptor>* current = get();
+    if (current && (*current == outputs)) {
+        return;
+    }
     _history.push_back(std::make_unique<const std::vector<OutputPortDescriptor>>(std::move(outputs)));
     _current.store(_history.back().get(), std::memory_order_release);
 }
@@ -653,7 +677,9 @@ KernelCodeNode::setPortLists(const std::string& inputsText,
         descriptors.push_back(outputDescriptor(port.name, port.type));
         _outputNames.push_back(port.name);
     }
-    setExtraAttributes(std::move(attributes));
+    if (!sameInputAttributes(getExtraAttributes(), attributes)) {
+        setExtraAttributes(std::move(attributes));
+    }
     _outputs.set(std::move(descriptors));
 }
 
@@ -833,7 +859,9 @@ KernelBlockNode::setValueList(const std::string& text)
         attributes.push_back(inputAttribute(port, _begin ? "The value of " + port.name + " before the block." : "The value of " + port.name + " when a run of the block ends; unconnected, the run leaves it as it was."));
         outputs.push_back(outputDescriptor(port.name, port.type));
     }
-    setExtraAttributes(std::move(attributes));
+    if (!sameInputAttributes(getExtraAttributes(), attributes)) {
+        setExtraAttributes(std::move(attributes));
+    }
     _outputs.set(std::move(outputs));
 }
 

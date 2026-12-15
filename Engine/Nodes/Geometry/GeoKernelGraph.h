@@ -52,6 +52,8 @@
 
 NATRON_NAMESPACE_ENTER
 
+struct KernelGenOptions;
+
 /**
  * @brief The kernel context of geometry: programs run over points, primitives, vertices or the
  * whole detail of the first of two geometry inputs.
@@ -158,7 +160,8 @@ public:
 
     /**
      * @brief The source of the network as the last cook generated it while no edit has come since,
-     * otherwise generated now at the current time. Main thread.
+     * otherwise generated now at the current time, with the attributes the last cook's input
+     * had (see useCookedAttributes()). Main thread.
      **/
     CodeSnapshot getCodeSnapshot() const WARN_UNUSED_RETURN;
 
@@ -200,7 +203,9 @@ private:
 
     /**
      * @brief Clears the error a cook posted for code that did not generate or compile once the
-     * network has been edited into code that does. Main thread.
+     * network has been edited into code that does, judged with the attributes the last cook's
+     * input had; it leaves the error when the code reads one that cook never looked up, or when
+     * a cook records while it judges. Main thread.
      **/
     void clearFixedCodeError();
 
@@ -210,7 +215,25 @@ private:
         // _codeEdits when the cook started; stale once an edit moved it on.
         std::uint64_t edits = 0;
         bool valid = false;
+        // Whether each attribute the generator asked about was on the cooked input, and the
+        // class it was looked up in, so the main thread can generate the code the cook did.
+        std::map<std::string, bool> attributes;
+        GeoAttribClassEnum attributeClass {};
     };
+
+    /**
+     * @brief Records a cook's result and whether it posted a code error. Any thread.
+     **/
+    void recordCooked(CookedCode cooked,
+                      bool codeError);
+
+    /**
+     * @brief Sets options.attributeExists to answer as the last cook's input did, while one is
+     * recorded for the current Run Over. A name it was never asked about is taken to exist and
+     * sets *unknown, if given.
+     **/
+    void useCookedAttributes(KernelGenOptions* options,
+                             bool* unknown) const;
 
     KnobChoiceWPtr _runOver;
     KnobStringWPtr _group;
@@ -224,6 +247,9 @@ private:
     // A cook that hits the geometry cache never runs renderGeometry, so an error posted for an
     // earlier network would outlive an edit back to a state that cooked cleanly before.
     std::atomic<bool> _codeErrorPosted { false };
+    // Counts recordCooked() calls, under _codeLock: a main-thread clear stands down when a cook
+    // recorded since it looked.
+    std::uint64_t _cookCount = 0;
 
     GeoKernelCook _cook;
     // Metadata compiles sources generated without the input geometry, which would evict the

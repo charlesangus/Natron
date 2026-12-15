@@ -609,6 +609,28 @@ TEST_F(KernelCodegenTest, CodeUnconnectedInputsAndOutputsStartAtZero)
     EXPECT_FLOAT_EQ(0.f, positions[8]);
 }
 
+TEST_F(KernelCodegenTest, CodePortsNamedLikeAGeneratedLocalReadTheirUpstream)
+{
+    const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
+    ASSERT_TRUE(bool(read));
+    // The name the generator would otherwise give the Read's output.
+    const std::string clash = read->getScriptName_mt_safe() + "_" + kKernelValueOutput;
+    const NodePtr code = createCodeNode("vector " + clash, "vector q", "q = " + clash + " * 2.0;");
+    const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "P", "vector");
+    ASSERT_TRUE(code && write);
+    ASSERT_TRUE(connect(code, clash, read, kKernelValueOutput));
+    ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, code, "q"));
+
+    const KernelGenResult result = generate();
+    EXPECT_TRUE(result.errors.empty()) << messagesOf(result.errors);
+    EXPECT_EQ(std::string(), compileError(result));
+    EXPECT_EQ(std::string::npos, result.source.find("vector " + clash + " = " + clash + ";")) << result.source;
+    const std::vector<float> positions = runOverPoints(result);
+    ASSERT_EQ(9u, positions.size());
+    EXPECT_FLOAT_EQ(2.f, positions[0]);
+    EXPECT_FLOAT_EQ(10.f, positions[4]);
+}
+
 TEST_F(KernelCodegenTest, CodeErrorReportsOnTheCodeNodeWithItsOwnLine)
 {
     const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");

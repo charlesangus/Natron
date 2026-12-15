@@ -418,7 +418,7 @@ PortNodeBody::paint(QPainter* painter,
         const std::vector<PortNodeRow>& inputs = _node->getInputRows();
         painter->save();
         for (std::size_t i = 0; i < inputs.size(); ++i) {
-            if (node && node->getInput((int)i) && !inputs[i].onHeader) {
+            if (node && node->getRealInput((int)i) && !inputs[i].onHeader) {
                 const double y = body.top() + rowsTop + rowHeight * (inputs[i].row + 0.5);
                 painter->setPen(QPen(toQColor(inputs[i].look.fill), kPipeStubWidth));
                 painter->drawLine(QPointF(body.left(), y), QPointF(body.left() + inset - r, y));
@@ -456,7 +456,7 @@ PortNodeBody::paint(QPainter* painter,
         const double left = labelLeft + (indented ? PortNodeGui::groupIndent() : 0.);
         const QRectF labelRect(left, top, summaryLeft - left, rowHeight);
         painter->drawText(labelRect, Qt::AlignLeft | Qt::AlignVCenter, inputs[i].label);
-        if (inputs[i].knob && (summaryWidth > 0.) && node && !node->getInput((int)i)) {
+        if (inputs[i].knob && (summaryWidth > 0.) && node && !node->getRealInput((int)i)) {
             paintSummary(painter, inputs[i], QRectF(summaryLeft, top, summaryWidth, rowHeight));
             painter->setPen(portTextColor());
         }
@@ -863,7 +863,7 @@ PortNodeGui::createGui()
                 _drawnUpstreams.resize(inputNb + 1);
             }
             NodePtr self = getNode();
-            NodePtr upstream = self ? self->getInput(inputNb) : NodePtr();
+            NodePtr upstream = self ? self->getRealInput(inputNb) : NodePtr();
             for (const NodePtr& changed : { _drawnUpstreams[inputNb].lock(), upstream }) {
                 PortNodeGui* gui = changed ? dynamic_cast<PortNodeGui*>(changed->getNodeGui().get()) : nullptr;
                 if (gui) {
@@ -986,7 +986,7 @@ PortNodeGui::refreshMissingPluginRows()
     for (const NodeWPtr& weakOutput : node->getOutputs()) {
         NodePtr output = weakOutput.lock();
         for (int i = 0; output && (i < output->getNInputs()); ++i) {
-            if (output->getInput(i) == node) {
+            if (output->getRealInput(i) == node) {
                 names.insert(PortListLayout::outputReadBy(output, i));
             }
         }
@@ -1129,7 +1129,7 @@ PortNodeGui::assignRows(NetworkNode* network)
     NodePtr node = getNode();
     const NetworkPortFold fold = network ? network->getPortFold() : NetworkPortFold::All;
     const auto connected = [&node](std::size_t inputNb) {
-        return node && node->getInput((int)inputNb);
+        return node && node->getRealInput((int)inputNb);
     };
     // The inputs in the order they are drawn in, which assignInputRows() left in their rows.
     std::vector<std::size_t> order(_inputs.size());
@@ -1876,7 +1876,7 @@ PortNodeGui::isOutputConnected(int outputIndex) const
         NodePtr output = weakOutput.lock();
         const int inputCount = output ? output->getNInputs() : 0;
         for (int i = 0; i < inputCount; ++i) {
-            if ((output->getInput(i) == node) && (portLayout()->outputIndexOf(PortListLayout::outputReadBy(output, i)) == outputIndex)) {
+            if ((output->getRealInput(i) == node) && (portLayout()->outputIndexOf(PortListLayout::outputReadBy(output, i)) == outputIndex)) {
                 return true;
             }
         }

@@ -430,6 +430,12 @@ protected:
      **/
     void setExtraAttributes(std::vector<NetworkAttribute> attributes);
 
+    // The list setExtraAttributes() set last, null before the first.
+    const std::vector<NetworkAttribute>* getExtraAttributes() const
+    {
+        return _extraAttributes.load(std::memory_order_acquire);
+    }
+
     /**
      * @brief Makes the next setPorts() treat port from as the same port as to: the connection
      * and the output name it reads stay with it, whatever its place in the list. Call it when

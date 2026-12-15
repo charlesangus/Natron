@@ -548,7 +548,7 @@ KernelOutputNode::expandCode(const std::function<std::string(const std::string&)
     }
     for (const KernelContextAttribute& attribute : context->getStandardAttributes()) {
         const std::vector<std::string>::const_iterator port = std::find(ports.begin(), ports.end(), attribute.name);
-        if ((port == ports.end()) || !getNode()->getInput((int)(port - ports.begin()))) {
+        if ((port == ports.end()) || !getNode()->getRealInput((int)(port - ports.begin()))) {
             continue;
         }
         code += kernelAttributePrefix(attribute.type) + "@" + attribute.name + " = " + input(attribute.name) + ";\n";

@@ -94,6 +94,8 @@ public:
         return _current.load(std::memory_order_acquire);
     }
 
+    // Every list set stays in memory for the list's life, since get() hands out raw pointers;
+    // setting the current list again keeps no copy.
     void set(std::vector<OutputPortDescriptor> outputs);
 
 private:

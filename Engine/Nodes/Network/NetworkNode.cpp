@@ -892,7 +892,7 @@ NetworkNode::refreshKnobsEnabled()
     std::set<std::string> connected;
 
     for (std::size_t i = 0; node && (i < ports.size()); ++i) {
-        if (node->getInput((int)i)) {
+        if (node->getRealInput((int)i)) {
             connected.insert(ports[i]);
         }
     }

@@ -83,6 +83,29 @@ groupWrites(const KernelGroup& group)
     return false;
 }
 
+// Adds the port names of every Code node in collection, or in a Group nested in it, to taken.
+void
+reserveCodePortNames(const NodeCollection& collection,
+                     std::set<std::string>* taken)
+{
+    for (const NodePtr& node : collection.getNodes()) {
+        if (!node || !node->isActivated()) {
+            continue;
+        }
+        const EffectInstance* effect = node->getEffectInstance().get();
+        if (const KernelCodeNode* code = dynamic_cast<const KernelCodeNode*>(effect)) {
+            for (const KernelCodePort& port : code->getInputs()) {
+                taken->insert(port.name);
+            }
+            for (const KernelCodePort& port : code->getOutputs()) {
+                taken->insert(port.name);
+            }
+        } else if (const KernelGroup* nested = dynamic_cast<const KernelGroup*>(effect)) {
+            reserveCodePortNames(*nested, taken);
+        }
+    }
+}
+
 // text with every character a kernel identifier cannot hold replaced by '_'.
 std::string
 identifier(const std::string& text)
@@ -680,7 +703,8 @@ KernelCodeGenerator::literal(const NodeInfo& info,
                              const std::string& attribute)
 {
     if (!info.effect) {
-        // A Group's input has no value of its own: unconnected, it gives the zero of its type.
+        // A Group's input has no value of its own: unconnected, it gives the zero of its type, or
+        // the identity for a matrix.
         const std::string type = inputType(info, attribute);
 
         return typedLiteral(type.empty() ? std::string("float") : type, {}, std::string());
@@ -1248,6 +1272,9 @@ generateKernelCode(const NetworkBuilder& builder,
     for (const KernelContextBuiltin& builtin : context.getBuiltins()) {
         shared.taken.insert(builtin.name);
     }
+    // A Code node declares its ports as locals of its own scope, which would hide a generated
+    // local of the same name that the scope reads or writes.
+    reserveCodePortNames(builder, &shared.taken);
     KernelCodeGenerator(builder, context, options, shared, std::string()).run();
 
     return std::move(shared.result);

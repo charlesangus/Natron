@@ -568,7 +568,7 @@ NodeGraph::showMenu(const QPoint & pos)
                     if (!node) {
                         return;
                     }
-                    if (node->getInput(inputNb)) {
+                    if (node->getRealInput(inputNb)) {
                         getGui()->statusBar()->showMessage(tr("Cannot hide %1: it is connected. Disconnect it first.").arg(QString::fromUtf8(attribute.c_str())),
                                                            kHidePortRefusedTimeoutMs);
 

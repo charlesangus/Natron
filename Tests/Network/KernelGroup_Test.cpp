@@ -421,6 +421,86 @@ TEST_F(KernelGroupTest, ConnectorsStayOutsideOfGroups)
     EXPECT_FALSE(createIn(_graph, PLUGINID_KERNEL_GROUPOUTPUT));
 }
 
+TEST_F(KernelGroupTest, OnlyGroupsNestInsideKernelBuilders)
+{
+    NodePtr node = createGroup();
+    KernelGroup* group = groupOf(node);
+    const NetworkBuilder* builder = dynamic_cast<const NetworkBuilder*>(collectionOf(_graph).get());
+    ASSERT_TRUE(group != nullptr);
+    ASSERT_TRUE(builder != nullptr);
+
+    std::string reason;
+    EXPECT_TRUE(builder->refusesNewNode(PLUGINID_NATRON_GEOKERNELGRAPH, &reason));
+    EXPECT_FALSE(reason.empty());
+    EXPECT_TRUE(group->refusesNewNode(PLUGINID_NATRON_GEOKERNELGRAPH, nullptr));
+    EXPECT_FALSE(builder->refusesNewNode(PLUGINID_KERNEL_GROUP, nullptr));
+    EXPECT_FALSE(group->refusesNewNode(PLUGINID_KERNEL_GROUP, nullptr));
+    EXPECT_FALSE(createIn(_graph, PLUGINID_NATRON_GEOKERNELGRAPH));
+    EXPECT_FALSE(createIn(node, PLUGINID_NATRON_GEOKERNELGRAPH));
+}
+
+TEST_F(KernelGroupTest, ANodeFedByAGroupInputHasTheFedKnobDisabled)
+{
+    NodePtr group = createGroup();
+    ASSERT_TRUE(group != nullptr);
+    const std::vector<NodePtr> inputs = nodesOf(group, PLUGINID_KERNEL_GROUPINPUT);
+    ASSERT_EQ(1u, inputs.size());
+    NodePtr add = createIn(group, "kernel_Add");
+    ASSERT_TRUE(add != nullptr);
+    NetworkNode* network = dynamic_cast<NetworkNode*>(add->getEffectInstance().get());
+    ASSERT_TRUE(network != nullptr);
+    const std::vector<std::string> ports = network->getPorts();
+    const std::vector<std::string>::const_iterator port = std::find(ports.begin(), ports.end(), std::string("input1"));
+    ASSERT_TRUE(port != ports.end());
+    const int inputNb = (int)(port - ports.begin());
+    const KnobIPtr knob = network->getAttributeKnob("input1");
+    ASSERT_TRUE(bool(knob));
+    EXPECT_TRUE(knob->isEnabled(0));
+
+    // The Group's own input is left unconnected, so only the connector feeds the node.
+    ASSERT_TRUE(add->connectInput(inputs.front(), inputNb));
+    EXPECT_EQ(inputs.front(), add->getRealInput(inputNb));
+    EXPECT_FALSE(knob->isEnabled(0));
+
+    add->disconnectInput(inputNb);
+    EXPECT_TRUE(knob->isEnabled(0));
+}
+
+TEST_F(KernelGroupTest, RelabellingAnUnnamedConnectorKeepsItsReadersWired)
+{
+    NodePtr feeder = createCode("float value", "float a\nfloat b");
+    NodePtr upstream = createGroup();
+    NodePtr downstream = createGroup();
+    ASSERT_TRUE(feeder && upstream && downstream);
+    const std::vector<NodePtr> inputs = nodesOf(upstream, PLUGINID_KERNEL_GROUPINPUT);
+    const std::vector<NodePtr> outputs = nodesOf(upstream, PLUGINID_KERNEL_GROUPOUTPUT);
+    ASSERT_EQ(1u, inputs.size());
+    ASSERT_EQ(1u, outputs.size());
+
+    setPortName(inputs.front(), "");
+    setPortName(outputs.front(), "");
+    inputs.front()->setLabel("speed");
+    outputs.front()->setLabel("result");
+    ASSERT_TRUE(groupOf(upstream)->connectPort(0, feeder, "b"));
+    ASSERT_TRUE(groupOf(downstream)->connectPort(0, upstream, "result"));
+
+    inputs.front()->setLabel("velocity");
+    EXPECT_EQ((std::vector<std::string> { "velocity" }), groupOf(upstream)->getPorts());
+    EXPECT_EQ(feeder, upstream->getRealInput(0));
+    EXPECT_EQ(std::string("b"), groupOf(upstream)->getOutputForInput("velocity"));
+
+    outputs.front()->setLabel("total");
+    EXPECT_EQ((std::vector<std::string> { "total" }), outputNames(*groupOf(upstream)));
+    EXPECT_EQ(upstream, downstream->getRealInput(0));
+    EXPECT_EQ(std::string("total"), groupOf(downstream)->getOutputForInput("in"));
+
+    // Undoing a rename sets the old label back.
+    inputs.front()->setLabel("speed");
+    outputs.front()->setLabel("result");
+    EXPECT_EQ(std::string("b"), groupOf(upstream)->getOutputForInput("speed"));
+    EXPECT_EQ(std::string("result"), groupOf(downstream)->getOutputForInput("in"));
+}
+
 TEST_F(KernelGroupTest, AStockInputCannotFeedAGroup)
 {
     NodePtr node = createGroup();

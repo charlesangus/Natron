@@ -44,6 +44,11 @@ namespace {
 #include "Engine/NoiseTables.h"
 }
 
+#ifdef NATRON_HAVE_GPU
+// kFullNoise(), slangc's GLSL of Engine/Gpu/Kernels/kernelnoise.slang.
+#include "kernelnoise_glsl.h"
+#endif
+
 NATRON_NAMESPACE_ENTER
 
 namespace {
@@ -628,6 +633,8 @@ private:
     bool emitCall(std::uint32_t index, const KernelInstruction& in, std::string& out);
     bool emitCoreCall(const KernelProgramFunction& fn, std::span<const KernelOperand> res,
                       std::span<const KernelOperand> args, std::string& out);
+    bool emitFullNoise(bool toVector, std::span<const KernelOperand> res, std::span<const KernelOperand> args,
+                       std::string& out);
     bool emitBody(std::string& out);
     std::string assemble(const std::string& prologue, const std::string& body) const;
 
@@ -635,6 +642,7 @@ private:
     const KernelGpuTarget& _target;
     KernelGpuPlan& _plan;
     bool _noise = false;
+    bool _fullNoise = false;
     bool _rand = false;
     bool _invert3 = false;
     bool _invert4 = false;
@@ -747,6 +755,9 @@ Generator::emitCoreCall(const KernelProgramFunction& fn, std::span<const KernelO
         }
         out += "}\n";
         return true;
+    case KernelCoreFunction::eFullNoise4:
+    case KernelCoreFunction::eFullNoise4ToVector:
+        return emitFullNoise(id == KernelCoreFunction::eFullNoise4ToVector, res, args, out);
     case KernelCoreFunction::eRandFloat:
     case KernelCoreFunction::eRandVector:
     case KernelCoreFunction::eRandFloatToVector:
@@ -840,6 +851,72 @@ Generator::emitCoreCall(const KernelProgramFunction& fn, std::span<const KernelO
         break;
     }
     return fail(name + "() has no GPU form", name);
+}
+
+// fullnoise() reads every argument before it writes a result, as the interpreter does, since a
+// result register may also be an argument. The fields of a vector share one call site because the
+// driver inlines kFullNoise at each, and its compile time grows with them.
+bool
+Generator::emitFullNoise(bool toVector, std::span<const KernelOperand> res, std::span<const KernelOperand> args,
+                         [[maybe_unused]] std::string& out)
+{
+    // p.xyzw, type, seed, fractal, octaves, lacunarity, gain, weighted strength, metric, output,
+    // jitter, smoothness, warp, warp amount, warp frequency: the parser's fullnoise() order.
+    static const KernelBank kArgBanks[] = {
+        KernelBank::eFloat,
+        KernelBank::eFloat,
+        KernelBank::eFloat,
+        KernelBank::eFloat,
+        KernelBank::eInt,
+        KernelBank::eInt,
+        KernelBank::eInt,
+        KernelBank::eInt,
+        KernelBank::eFloat,
+        KernelBank::eFloat,
+        KernelBank::eFloat,
+        KernelBank::eInt,
+        KernelBank::eInt,
+        KernelBank::eFloat,
+        KernelBank::eFloat,
+        KernelBank::eInt,
+        KernelBank::eFloat,
+        KernelBank::eFloat,
+    };
+    constexpr std::size_t kArgCount = sizeof(kArgBanks) / sizeof(kArgBanks[0]);
+    const std::size_t outs = toVector ? 3 : 1;
+    if (res.size() < outs || args.size() < kArgCount) {
+        return malformed();
+    }
+    for (std::size_t k = 0; k < outs; ++k) {
+        if (res[k].bank != KernelBank::eFloat || !validF(res[k].reg)) {
+            return malformed();
+        }
+    }
+    for (std::size_t k = 0; k < kArgCount; ++k) {
+        if (args[k].bank != kArgBanks[k] || !validOperand(args[k])) {
+            return malformed();
+        }
+    }
+    _fullNoise = true;
+#ifdef NATRON_HAVE_GPU
+    out += "{\n";
+    std::string call = "kFullNoise(";
+    for (std::size_t k = 0; k < kArgCount; ++k) {
+        const std::string a = "a" + std::to_string(k);
+        out += std::string(kArgBanks[k] == KernelBank::eInt ? "int " : "precise float ") + a + " = " + operandName(args[k]) + ";\n";
+        call += a + ", ";
+    }
+    if (!toVector) {
+        out += fr(res[0].reg) + " = " + call + "0u);\n}\n";
+        return true;
+    }
+    out += "for (uint c = 0u; c < 3u; ++c) {\nprecise float v = " + call + "c);\n";
+    out += "if (c == 0u) {\n" + fr(res[0].reg) + " = v;\n} else if (c == 1u) {\n" + fr(res[1].reg) + " = v;\n} else {\n"
+        + fr(res[2].reg) + " = v;\n}\n}\n}\n";
+    return true;
+#else
+    return fail("fullnoise() has no GPU form in a build without the GPU backend", "fullnoise");
+#endif
 }
 
 bool
@@ -1195,6 +1272,11 @@ Generator::assemble(const std::string& prologue, const std::string& body) const
         s += noiseTables();
         s += kNoiseFunctions;
     }
+#ifdef NATRON_HAVE_GPU
+    if (_fullNoise) {
+        s += kernelnoise_glsl;
+    }
+#endif
     if (_invert3) {
         s += invertFunction(3);
     }

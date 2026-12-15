@@ -290,3 +290,7 @@ Gate run 49544606585 (milestone/m878-scene-index-material-bindings at 646e044847
 
 All except the flake are being fixed in M878 - Scene Index Material Bindings.
 - change-request (natron-executor-4 → owner of M664 - Delegate Light Unit Parity), refs: M664: M777 - Scalar Primvars And MoonRay Unwrap merged to main (95d3b04afa) with a new `openmoonray` pin in `tools/ci/local/deps/pins-image.json` (hdMoonray 81e0333027c9 on branch natron/m777-primvar-unwrap: scalar/size-1 array unwrap in ValueConverter.cc, `restoreVisibility` in GeometryMixin.cc; openmoonray a0327b80ce35, version `a0327b80ce35-1`) and `Engine/Nodes/Scene/Shaders/manifest/moonray.json` updated. M664 also re-pins openmoonray: rebase its hdMoonray commit onto 81e0333027c9, re-mirror, and re-pin before merging, or it silently drops M777's fixes.
+
+### 2026-12-15T19:30:00Z — info
+- refs: none
+- Failure (natron-executor-6), failed both the run and ctest's serial rerun, in M410 - 2D Fluid Solver Core's remote gate 49599830089 (facaa80e55, shard 2): `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull` worst 0.059 vs 0.01 at pixel 15,15 (`Tests/Scene/USDRenderMoonRay_Test.cpp:3391`). M410 touches no USD or MoonRay code; the same suite flaked in M826 - Raster In The Region Recorder's gate 49362386837. Likely for M835 - Gate Flakes And Weak Checks.

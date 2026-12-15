@@ -31,6 +31,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -39,6 +40,7 @@
 #include <QTemporaryDir>
 
 #include "Engine/Geo/GeoVDB.h"
+#include "Engine/Nodes/Geometry/GeoMerge.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoSceneIndex.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
@@ -46,6 +48,8 @@
 #include "Tests/Scene/GeoSceneIndexFixtures.h"
 
 #include <pxr/base/gf/matrix4d.h>
+#include <pxr/base/gf/rotation.h>
+#include <pxr/base/gf/vec3d.h>
 #include <pxr/base/tf/errorMark.h>
 #include <pxr/base/vt/types.h>
 #include <pxr/imaging/hd/basisCurvesSchema.h>
@@ -2312,4 +2316,171 @@ TEST(GeoSceneIndex, ABoundMeshKeepsItsAncestorsWorldTransform)
     index->setMaterialBindings(meshAssignment({ mesh.GetString() }));
     EXPECT_EQ(boundTo(index->GetPrim(mesh), HdTokens->preview), SdfPath(kLook));
     expectWorld("with the whole mesh bound");
+}
+
+namespace {
+
+// As USD composes an Xform's translate (1.5, 0, -0.5), 30 degree turn about Y and scale by 1.5.
+GfMatrix4d
+turnedParentWorld()
+{
+    GfMatrix4d scale, turn, move;
+    scale.SetScale(1.5);
+    turn.SetRotate(GfRotation(GfVec3d(0., 1., 0.), 30.));
+    move.SetTranslate(GfVec3d(1.5, 0., -0.5));
+
+    return scale * turn * move;
+}
+
+GeoOffset
+addParentOverride(GeoDetailBuilder& b,
+                  const GfMatrix4d& world)
+{
+    const GeoOffset pivot = b.appendPoints(1);
+    const GfVec3d at = world.ExtractTranslation();
+    b.setPointPosition(pivot, at[0], at[1], at[2]);
+
+    return geoAppendPackedUSD(b, pivot, "/geo/xf", geoMatrixIdentity(), geoMatrixFromUsd(world), GeoBounds { { 0., 0., 0. }, { 2., 1., 0. } });
+}
+
+// Two quads at /geo/xf/m, read in their own space, group "left" holding the first.
+GeoDetailConstPtr
+makeChildMesh()
+{
+    GeoDetailBuilder b;
+    addQuad(b, 0., 0., nullptr);
+    addQuad(b, 1., 0., nullptr);
+    GeoAttribute& path = addPathAttribute(b);
+    path.setString(0, "/geo/xf/m");
+    path.setString(1, "/geo/xf/m");
+    b.addGroup(eGeoAttribClassPrimitive, "left").add(GeoOffset(0));
+
+    return finish(b);
+}
+
+// makeChildMesh() followed, in the same detail, by a packed USD primitive overriding /geo/xf
+// with @p world.
+GeoDetailConstPtr
+makeChildThenOverride(const GfMatrix4d& world)
+{
+    GeoDetailBuilder b;
+    addQuad(b, 0., 0., nullptr);
+    addQuad(b, 1., 0., nullptr);
+    const GeoOffset packed = addParentOverride(b, world);
+    GeoAttribute& path = addPathAttribute(b);
+    path.setString(0, "/geo/xf/m");
+    path.setString(1, "/geo/xf/m");
+    path.setString(std::size_t(packed), "/geo/xf");
+    b.addGroup(eGeoAttribClassPrimitive, "left").add(GeoOffset(0));
+
+    return finish(b);
+}
+
+// makeChildMesh() merged with a detail holding only the override of /geo/xf, the mesh first.
+GeoDetailConstPtr
+mergedChildThenOverride(const GfMatrix4d& world)
+{
+    GeoDetailBuilder b;
+    const GeoOffset packed = addParentOverride(b, world);
+    addPathAttribute(b).setString(std::size_t(packed), "/geo/xf");
+    const GeoDetailConstPtr inputs[] = { makeChildMesh(), finish(b) };
+
+    return std::make_shared<const GeoDetail>(GeoMerge::merge(std::span<const GeoDetailConstPtr>(inputs, 2), nullptr));
+}
+
+void
+expectServedWorld(const HdSceneIndexBase& index,
+                  const SdfPath& path,
+                  const GfMatrix4d& expected,
+                  const std::string& when)
+{
+    const HdXformSchema xform = HdXformSchema::GetFromParent(index.GetPrim(path).dataSource);
+    const GfMatrix4d served = typed<GfMatrix4d>(xform.GetMatrix());
+    EXPECT_TRUE(GfIsClose(served, expected, 1e-9)) << path.GetString() << " " << when << ": served " << served << ", expected " << expected;
+    EXPECT_TRUE(typed<bool>(xform.GetResetXformStack())) << path.GetString() << " " << when;
+}
+
+// Whether Hydra was told to read the xform of @p path again: dirtied there, or added anew.
+bool
+xformSent(const Recorder& r,
+          const std::string& path)
+{
+    if (std::find(r.added.begin(), r.added.end(), path) != r.added.end()) {
+        return true;
+    }
+    const auto it = r.dirtied.find(path);
+
+    return it != r.dirtied.end() && it->second.Intersects(HdXformSchema::GetDefaultLocator());
+}
+
+const char* const kChild = "/geo/xf/m";
+const char* const kChildGroup = "/geo/xf/m/left";
+
+} // namespace
+
+TEST(GeoSceneIndex, AnOverrideAfterItsChildPlacesTheChildFromScratch)
+{
+    const GfMatrix4d world = turnedParentWorld();
+    const std::pair<const char*, GeoDetailConstPtr> details[] = { { "one detail", makeChildThenOverride(world) }, { "merged", mergedChildThenOverride(world) } };
+    for (const auto& [name, detail] : details) {
+        const GeoSceneIndexRefPtr index = serve(detail);
+        const std::map<SdfPath, TfToken> prims = pullAll(*index);
+        ASSERT_EQ(prims.count(SdfPath("/geo/xf")), 1u) << name;
+        EXPECT_EQ(prims.at(SdfPath("/geo/xf")), TfToken()) << name;
+        ASSERT_EQ(prims.count(SdfPath(kChild)), 1u) << name;
+        EXPECT_EQ(prims.at(SdfPath(kChild)), HdPrimTypeTokens->mesh) << name;
+        ASSERT_EQ(prims.count(SdfPath(kChildGroup)), 1u) << name;
+        EXPECT_EQ(prims.at(SdfPath(kChildGroup)), HdPrimTypeTokens->geomSubset) << name;
+        expectServedWorld(*index, SdfPath("/geo/xf"), world, name);
+        expectServedWorld(*index, SdfPath(kChild), world, name);
+    }
+}
+
+TEST(GeoSceneIndex, AnOverrideAddedAfterItsChildPlacesTheChild)
+{
+    const GfMatrix4d world = turnedParentWorld();
+    const std::pair<const char*, GeoDetailConstPtr> details[] = { { "one detail", makeChildThenOverride(world) }, { "merged", mergedChildThenOverride(world) } };
+    for (const auto& [name, detail] : details) {
+        const Transition t(makeChildMesh(), detail);
+        EXPECT_TRUE(xformSent(t.recorder, "/geo/xf")) << name;
+        EXPECT_TRUE(xformSent(t.recorder, kChild)) << name;
+        expectServedWorld(*t.index, SdfPath("/geo/xf"), world, name);
+        expectServedWorld(*t.index, SdfPath(kChild), world, name);
+        EXPECT_EQ(t.index->GetPrim(SdfPath(kChild)).primType, HdPrimTypeTokens->mesh) << name;
+        EXPECT_EQ(t.index->GetPrim(SdfPath(kChildGroup)).primType, HdPrimTypeTokens->geomSubset) << name;
+    }
+}
+
+TEST(GeoSceneIndex, ASubsetBoundAroundAnAddedOverrideKeepsItsBindingAndPlace)
+{
+    const GfMatrix4d world = turnedParentWorld();
+    const SdfPath mesh(kChild);
+    const SdfPath subsetPath = mesh.AppendChild(TfToken(kSubset));
+    const auto expectBound = [&](const GeoSceneIndex& index, const std::string& when) {
+        const HdSceneIndexPrim subset = index.GetPrim(subsetPath);
+        EXPECT_EQ(subset.primType, HdPrimTypeTokens->geomSubset) << when;
+        EXPECT_EQ(typed<VtIntArray>(HdGeomSubsetSchema::GetFromParent(subset.dataSource).GetIndices()), VtIntArray({ 0 })) << when;
+        EXPECT_EQ(boundTo(subset, HdMaterialBindingsSchemaTokens->allPurpose), SdfPath(kLook)) << when;
+        EXPECT_TRUE(hasChild(index, mesh, subsetPath)) << when;
+        EXPECT_EQ(index.GetPrim(mesh).primType, HdPrimTypeTokens->mesh) << when;
+        expectServedWorld(index, SdfPath("/geo/xf"), world, when);
+        expectServedWorld(index, mesh, world, when);
+    };
+
+    {
+        Observed o(serve(makeChildMesh()));
+        o.index->setMaterialBindings(subsetAssignment(kChild, { 0 }));
+        pullAll(*o.index);
+        o.recorder.clear();
+        o.index->update(convertOf(mergedChildThenOverride(world)));
+        EXPECT_TRUE(xformSent(o.recorder, kChild));
+        expectBound(*o.index, "bound before the override");
+    }
+    {
+        Observed o(serve(makeChildMesh()));
+        o.index->update(convertOf(mergedChildThenOverride(world)));
+        pullAll(*o.index);
+        o.index->setMaterialBindings(subsetAssignment(kChild, { 0 }));
+        expectBound(*o.index, "bound after the override");
+    }
 }

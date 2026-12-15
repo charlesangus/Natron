@@ -52,6 +52,7 @@ TILE_1K = 0
 BUFFER_MODEL = 0
 WORLD_SPACE = 1
 LOCAL_SPACE = 2
+NO_TRAVERSAL = 0
 GRID_HALF = 1.
 GRID_DIVISIONS = 4
 TURN_DEGREES = 30.
@@ -509,6 +510,9 @@ try:
         section("transformed parent")
         packed = make("USDToGeo")
         packed.getParam("primPattern").setValue(XFORM_PATH)
+        # The default traversal descends to the gprims below a match, which would pack the grid
+        # itself rather than the Xform above it.
+        packed.getParam("traversal").setValue(NO_TRAVERSAL)
         packed.getParam("unpack").setValue(False)
         packed.getParam("space").setValue(WORLD_SPACE)
         merge = make("GeoMerge")

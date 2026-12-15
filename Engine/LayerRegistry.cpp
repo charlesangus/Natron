@@ -240,6 +240,31 @@ LayerRegistry::LayerRegistry()
         initial.push_back(e);
     }
 
+    {
+        // Fluid2D's smoke density, temperature and velocity fields.
+        static const char* densityChannels[1] = { "density" };
+        LayerRegistryEntry e;
+        e.desc = ImageLayerDesc("density", densityChannels, 1);
+        e.origin = LayerRegistryEntry::eOriginUser;
+        initial.push_back(e);
+    }
+
+    {
+        static const char* temperatureChannels[1] = { "temperature" };
+        LayerRegistryEntry e;
+        e.desc = ImageLayerDesc("temperature", temperatureChannels, 1);
+        e.origin = LayerRegistryEntry::eOriginUser;
+        initial.push_back(e);
+    }
+
+    {
+        static const char* velChannels[2] = { "x", "y" };
+        LayerRegistryEntry e;
+        e.desc = ImageLayerDesc("vel", velChannels, 2);
+        e.origin = LayerRegistryEntry::eOriginUser;
+        initial.push_back(e);
+    }
+
     _entries.reset(new std::vector<LayerRegistryEntry>(initial));
 }
 

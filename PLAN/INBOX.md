@@ -235,3 +235,8 @@ USDRenderMoonRayDeepTest failed both attempts in M548 - Pyro Quick Setups And Ch
 - body: Flake/regression: `USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples` failed in the M482 - Geometry VOP Node gate on c7ad88725d (M482 touches no MoonRay code); same suite as the main-side failure filed from the M734 and M664 gates.
 
 - 2026-12-14 — **Flake (natron-executor-7):** `USDRenderMoonRayDeepTest` failed and then passed on retry in F35 - Pyro's ship gate 49430526466 (756dd1efc2). It is the third Pyro gate today to hit it. For M835 - Gate Flakes And Weak Checks.
+
+### 2026-12-15T02:30:00Z — change-request
+- refs: M482
+- from: natron-executor-2
+- body: Flakes in the M482 - Geometry VOP Node gate on 96c668cd03 (passed on retry): `WarpChainAbortLatencyTest.RotoReturnsPromptlyAfterAnAbort` and `NatronUtilityRasterPart4`. Same gate also failed `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull` on retry (main-side MoonRay deep failure already filed).

@@ -219,6 +219,7 @@ public:
         , nodeSettingsPage()
         , nodeLabelKnob()
         , previewEnabledKnob()
+        , templateDisplayKnob()
         , disableNodeKnob()
         , infoPage()
         , nodeInfos()
@@ -513,6 +514,9 @@ public:
     KnobPageWPtr nodeSettingsPage;
     KnobStringWPtr nodeLabelKnob;
     KnobBoolWPtr previewEnabledKnob;
+    KnobBoolWPtr templateDisplayKnob;
+    // Set while the group writes the knob itself, so the knob-changed handler does not clear the group again.
+    std::atomic<bool> templateDisplayApplying { false };
     KnobBoolWPtr disableNodeKnob;
     KnobChoiceWPtr openglRenderingEnabledKnob;
     KnobIntWPtr lifeTimeKnob;

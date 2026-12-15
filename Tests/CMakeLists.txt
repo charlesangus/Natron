@@ -139,6 +139,7 @@ set(Tests_SOURCES
     GeoSmooth_Test.cpp
     GeoSpreadsheet_Test.cpp
     GeoSubdivide_Test.cpp
+    GeoDisplayFlags_Test.cpp
     GeoTrail_Test.cpp
     GeoTrailGraph_Test.cpp
     GeoTimeBlend_Test.cpp

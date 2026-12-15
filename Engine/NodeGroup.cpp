@@ -739,6 +739,33 @@ NodeCollection::clearNodesInternal(bool blocking)
 }
 
 void
+NodeCollection::setTemplateNode(const NodePtr& node)
+{
+    const NodesList nodes = getNodes();
+    for (const NodePtr& other : nodes) {
+        if (other != node) {
+            other->setTemplateDisplayValue(false);
+        }
+    }
+    if (node) {
+        node->setTemplateDisplayValue(true);
+    }
+}
+
+NodesList
+NodeCollection::getTemplateNodes() const
+{
+    NodesList flagged;
+    for (const NodePtr& node : getNodes()) {
+        if (node->isTemplateDisplayEnabled()) {
+            flagged.push_back(node);
+        }
+    }
+
+    return flagged;
+}
+
+void
 NodeCollection::clearNodesBlocking()
 {
     quitAnyProcessingForAllNodes_blocking();

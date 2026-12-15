@@ -4346,6 +4346,22 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
     settingsPage->addKnob(previewEnabled);
     _imp->previewEnabledKnob = previewEnabled;
 
+    if (_imp->effect->getOutputDataKind() == eDataKindGeometry) {
+        KnobBoolPtr templateDisplay = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Template Display"), 1, false);
+        assert(templateDisplay);
+        templateDisplay->setDefaultValue(false);
+        templateDisplay->setName(kTemplateDisplayKnobName);
+        templateDisplay->setHashExempt(true);
+        templateDisplay->setAnimationEnabled(false);
+        templateDisplay->setIsPersistent(true);
+        templateDisplay->setEvaluateOnChange(false);
+        templateDisplay->setSecret(true);
+        templateDisplay->setHintToolTip(tr("Draws this node's geometry as a wireframe behind the geometry being viewed. "
+                                           "Only one node per group is the template: turning it on here turns it off on the others."));
+        settingsPage->addKnob(templateDisplay);
+        _imp->templateDisplayKnob = templateDisplay;
+    }
+
     KnobBoolPtr disableNodeKnob = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Disable"), 1, false);
     assert(disableNodeKnob);
     disableNodeKnob->setIsMetadataSlave(true);
@@ -7549,6 +7565,33 @@ Node::isPreviewEnabled() const
 }
 
 bool
+Node::hasTemplateDisplayKnob() const
+{
+    return _imp->templateDisplayKnob.lock() != nullptr;
+}
+
+bool
+Node::isTemplateDisplayEnabled() const
+{
+    KnobBoolPtr b = _imp->templateDisplayKnob.lock();
+
+    return b && b->getValue();
+}
+
+void
+Node::setTemplateDisplayValue(bool enabled)
+{
+    KnobBoolPtr b = _imp->templateDisplayKnob.lock();
+    if (!b || (b->getValue() == enabled)) {
+        return;
+    }
+    _imp->templateDisplayApplying = true;
+    b->setValue(enabled);
+    _imp->templateDisplayApplying = false;
+    Q_EMIT templateDisplayChanged();
+}
+
+bool
 Node::aborted() const
 {
     ///MT-safe from EffectInstance
@@ -9345,11 +9388,22 @@ Node::onEffectKnobValueChanged(KnobI* what,
     }
 
     bool ret = true;
-    if ( what == _imp->previewEnabledKnob.lock().get() ) {
+    if (what == _imp->templateDisplayKnob.lock().get()) {
+        if (!_imp->templateDisplayApplying) {
+            ProjectPtr project = getApp()->getProject();
+            if (isTemplateDisplayEnabled() && project && !project->isLoadingProject() && !project->isProjectClosing()) {
+                NodeCollectionPtr group = getGroup();
+                if (group) {
+                    group->setTemplateNode(shared_from_this());
+                }
+            }
+        }
+        Q_EMIT templateDisplayChanged();
+    } else if (what == _imp->previewEnabledKnob.lock().get()) {
         if ( (reason == eValueChangedReasonUserEdited) || (reason == eValueChangedReasonSlaveRefresh) || (reason == eValueChangedReasonNatronInternalEdited) ) {
             Q_EMIT previewKnobToggled();
         }
-    } else if ( what == _imp->renderButton.lock().get() ) {
+    } else if (what == _imp->renderButton.lock().get()) {
         if (getEffectInstance()->isWriter() && !_imp->renderButton.lock()->isTriggeringCallbacksOnly()) {
             /*if this is a button and it is a render button,we're safe to assume the plug-ins wants to start rendering.*/
             AppInstance::RenderWork w;
@@ -9362,12 +9416,12 @@ Node::onEffectKnobValueChanged(KnobI* what,
             works.push_back(w);
             getApp()->renderForeground(works);
         }
-    } else if ( ( what == _imp->disableNodeKnob.lock().get() ) && !_imp->isMultiInstance && !_imp->multiInstanceParent.lock() ) {
+    } else if ((what == _imp->disableNodeKnob.lock().get()) && !_imp->isMultiInstance && !_imp->multiInstanceParent.lock()) {
         Q_EMIT disabledKnobToggled( _imp->disableNodeKnob.lock()->getValue() );
         if ( QThread::currentThread() == qApp->thread() ) {
             getApp()->redrawAllViewers();
         }
-    } else if ( what == _imp->nodeLabelKnob.lock().get() ) {
+    } else if (what == _imp->nodeLabelKnob.lock().get()) {
         Q_EMIT nodeExtraLabelChanged( QString::fromUtf8( _imp->nodeLabelKnob.lock()->getValue().c_str() ) );
     } else if (what->getName() == kNatronOfxParamStringSublabelName) {
         KnobString* strKnob = dynamic_cast<KnobString*>(what);

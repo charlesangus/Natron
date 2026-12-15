@@ -78,6 +78,7 @@ CLANG_DIAG_ON(deprecated)
 #define kUnPremultByChannelPluginKnobName "unPremultByChannel"
 #define kInputChannelKnobName "inputChannel"
 #define kEnablePreviewKnobName "enablePreview"
+#define kTemplateDisplayKnobName "templateDisplay"
 #define kNodeParamChannelSet "channels"
 #define kNodeParamChannelSetLabel "Channels"
 #define kNodeParamLayerSelect "layer"
@@ -1460,6 +1461,21 @@ public:
     void togglePreview();
 
     bool isPreviewEnabled() const;
+
+    /**
+     * @brief Whether this node's geometry is drawn as the template wireframe behind the viewed geometry.
+     * False for a node without the knob, which only geometry nodes have. MT-safe.
+     **/
+    bool isTemplateDisplayEnabled() const;
+
+    bool hasTemplateDisplayKnob() const;
+
+    /**
+     * @brief Writes the template flag on this node alone, without clearing the flag on the rest of its group.
+     * Does nothing on a node without the knob. NodeCollection::setTemplateNode() is the call that keeps one
+     * flagged node per group.
+     **/
+    void setTemplateDisplayValue(bool enabled);
 
     /**
      * @brief Makes a small 8bits preview image of size width x height of format ARGB32.
@@ -2978,6 +2994,8 @@ Q_SIGNALS:
     void knobSlaved();
 
     void previewKnobToggled();
+
+    void templateDisplayChanged();
 
     void disabledKnobToggled(bool disabled);
 

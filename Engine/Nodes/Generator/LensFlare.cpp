@@ -94,6 +94,7 @@
 #include "Serialization/NodeSerialization.h"
 
 #ifdef NATRON_HAVE_GPU
+#include "Engine/Gpu/GpuAperture.h"
 #include "Engine/Gpu/GpuBuffer.h"
 #include "Engine/Gpu/GpuDevice.h"
 #include "Engine/Gpu/GpuLensFlare.h"
@@ -2777,6 +2778,15 @@ struct GpuFlareLight {
 
 // What prepareOpGpu() hands renderOpGpu(): everything but the window the region draws.
 struct GpuFlarePrepared {
+    LensFlareOutputEnum output = eLensFlareOutputComp;
+    double renderScale = 1.;
+    // Where the Ghost, Ghost Aperture or Starburst Aperture output's image sits, at render scale 1.
+    RectI centred;
+    // The aperture mask an aperture output shows, made in the region from these tables and, when
+    // maskInput is not -1, that input's pixels maskPixels. Empty tables leave the output black.
+    std::vector<uint32_t> maskTables;
+    int maskInput = -1;
+    RectI maskPixels;
     std::vector<GpuFlareLight> lights;
     std::shared_ptr<const gpu::GpuBuffer> ghostImage;
     uint32_t ghostImageSize = 0;
@@ -2812,7 +2822,8 @@ bool
 LensFlare::canRenderOpOnGpu(const GpuQuery& query) const
 {
 #ifdef NATRON_HAVE_GPU
-    if ((query.bitDepth != eImageBitDepthFloat) || query.hasMask || (query.nComps != 4)) {
+    // The produced layers are RGB planes; the colour plane is RGBA.
+    if ((query.bitDepth != eImageBitDepthFloat) || query.hasMask || ((query.nComps != 3) && (query.nComps != 4))) {
         return false;
     }
     // The Depth input hides USD lights by reading pixels the device render does not read.
@@ -2827,7 +2838,7 @@ LensFlare::canRenderOpOnGpu(const GpuQuery& query) const
         }
     }
     const LensFlareOutputEnum output = planeOutput(query.plane, bakeParams(op(), query.time, query.view).output);
-    if (!drawsGhosts(output) && !drawsStarbursts(output)) {
+    if (output == eLensFlareOutputDiagram) {
         return false;
     }
     if (drawsGhosts(output)) {
@@ -2922,7 +2933,7 @@ LensFlare::prepareOpGpu(const GpuPrepareArgs& args,
     const LensFlareOutputEnum output = planeOutput(args.query.plane, params.output);
     const bool ghostsWanted = drawsGhosts(output);
     const bool starburstsWanted = drawsStarbursts(output);
-    if (!ghostsWanted && !starburstsWanted) {
+    if (output == eLensFlareOutputDiagram) {
         return eStatusFailed;
     }
 
@@ -2968,6 +2979,8 @@ LensFlare::prepareOpGpu(const GpuPrepareArgs& args,
     LensFlareRaster::RasterSettings raster;
     LensFlareGhostImage::applyStopScale(raster, params.fStop);
     std::shared_ptr<GpuFlarePrepared> result = std::make_shared<GpuFlarePrepared>();
+    result->output = output;
+    result->renderScale = renderScale;
     result->raster.format = film;
     result->raster.sensorWidthMm = params.sensorWidth;
     result->raster.pixelAspectRatio = par;
@@ -3149,11 +3162,36 @@ LensFlare::prepareOpGpu(const GpuPrepareArgs& args,
         }
     }
 
+    if ((output == eLensFlareOutputGhostAperture) || (output == eLensFlareOutputStarburstAperture)) {
+        const bool ghost = (output == eLensFlareOutputGhostAperture);
+        const int size = ghost ? params.ghostResolution : params.starburstResolution;
+        const int input = ghost ? kLensFlareInputGhostAperture : kLensFlareInputStarburstAperture;
+        result->centred = centredImageRect(time, view, size);
+        RectI pixels;
+        if (apertureInputUsed(flare, reader, input) && getInput(input)) {
+            pixels = aperturePixels(*this, input, time, view, args.query.mappedScale);
+        }
+        Optics::ApertureFrame frame;
+        frame.width = size;
+        frame.height = size;
+        std::vector<uint32_t> tables = Optics::buildApertureTables(ghost ? flare.ghostAperture.params(reader) : starburstSettings.aperture, frame, pixels.width(), pixels.height());
+        // Settings the aperture rejects leave the output black, as on the CPU.
+        if ((size >= 1) && Optics::apertureTablesValid(tables.data(), tables.size())) {
+            result->maskTables = std::move(tables);
+            result->maskInput = pixels.isNull() ? -1 : input;
+            result->maskPixels = pixels;
+        }
+    }
+
     bool anyGhosts = false;
     for (const GpuFlareLight& light : result->lights) {
         anyGhosts = anyGhosts || light.ghosts;
     }
-    if (anyGhosts) {
+    if (output == eLensFlareOutputGhost) {
+        result->centred = centredImageRect(time, view, params.ghostResolution);
+    }
+    // The Ghost output shows the ghost image whether or not a light draws ghosts.
+    if (anyGhosts || (output == eLensFlareOutputGhost)) {
         LensFlareGhostImage::Settings ghostSettings;
         ghostSettings.aperture = flare.ghostAperture.params(reader);
         ghostSettings.resolution = params.ghostResolution;
@@ -3248,7 +3286,7 @@ LensFlare::renderOpGpu(const GpuRenderArgs& args)
     const std::shared_ptr<const GpuFlarePrepared> flare = std::static_pointer_cast<const GpuFlarePrepared>(args.prepared);
     const GpuImageView& output = args.output;
     const RectI& rect = args.outputRect;
-    if (!flare || !output.buffer || (output.nComps != 4) || !output.bounds.contains(rect) || ((output.byteOffset % sizeof(float)) != 0) || (output.rowStrideFloats < output.bounds.width() * 4)) {
+    if (!flare || !output.buffer || ((output.nComps != 3) && (output.nComps != 4)) || !output.bounds.contains(rect) || ((output.byteOffset % sizeof(float)) != 0) || (output.rowStrideFloats < output.bounds.width() * output.nComps)) {
         return eStatusFailed;
     }
     if ((rect.width() <= 0) || (rect.height() <= 0)) {
@@ -3258,7 +3296,7 @@ LensFlare::renderOpGpu(const GpuRenderArgs& args)
     if (base + (std::uint64_t)output.bounds.height() * (std::uint64_t)output.rowStrideFloats > UINT32_MAX) {
         return eStatusFailed;
     }
-    const uint32_t offset = (uint32_t)(base + (std::uint64_t)(rect.y1 - output.bounds.y1) * output.rowStrideFloats + (std::uint64_t)(rect.x1 - output.bounds.x1) * 4);
+    const uint32_t offset = (uint32_t)(base + (std::uint64_t)(rect.y1 - output.bounds.y1) * output.rowStrideFloats + (std::uint64_t)(rect.x1 - output.bounds.x1) * output.nComps);
     const uint32_t width = (uint32_t)rect.width();
     const uint32_t height = (uint32_t)rect.height();
     gpu::GpuRecordContext& context = args.context;
@@ -3339,6 +3377,60 @@ LensFlare::renderOpGpu(const GpuRenderArgs& args)
         context.workBarrier();
     }
 
+    // The Ghost and aperture outputs show one image, centred, in place of the flare.
+    const auto writeOutput = [&](const gpu::GpuBuffer& image) -> StatusEnum {
+        context.computeBarrier();
+        uint32_t channels = 0;
+        for (int c = 0; c < 3; ++c) {
+            if (args.query.processChannels[c]) {
+                channels |= 1u << c;
+            }
+        }
+
+        return gpu::recordLensFlareOutput(context, image, width, height, *output.buffer, offset, (uint32_t)output.rowStrideFloats, channels, (uint32_t)output.nComps) ? eStatusOK : recordFailed();
+    };
+    const auto writeCentred = [&](const gpu::GpuBuffer* source,
+                                  uint32_t size) -> StatusEnum {
+        gpu::GpuBuffer* image = nullptr;
+        const VkDeviceSize bytes = (VkDeviceSize)width * height * 4 * sizeof(float);
+        if (!context.scratch(bytes, image) || !image) {
+            return recordFailed();
+        }
+        if (source && (size > 0)) {
+            if (!gpu::recordLensFlareCentred(context, *source, size, flare->centred.x1, flare->centred.y1, flare->renderScale, rect.x1, rect.y1, width, height, *image)) {
+                return recordFailed();
+            }
+        } else if (!context.fillBuffer(*image, bytes, 0)) {
+            return recordFailed();
+        }
+
+        return writeOutput(*image);
+    };
+    if (flare->output == eLensFlareOutputGhost) {
+        return writeCentred(ghostImage, flare->ghostImageSize);
+    }
+    if ((flare->output == eLensFlareOutputGhostAperture) || (flare->output == eLensFlareOutputStarburstAperture)) {
+        if (flare->maskTables.empty()) {
+            return writeCentred(nullptr, 0);
+        }
+        std::shared_ptr<gpu::GpuBuffer> maskInput;
+        if (flare->maskInput >= 0) {
+            maskInput = packAperture(flare->maskInput, flare->maskPixels);
+            if (!maskInput) {
+                return recordFailed();
+            }
+            context.computeBarrier();
+        }
+        const uint32_t size = (uint32_t)flare->centred.width();
+        std::shared_ptr<gpu::GpuBuffer> mask = deviceBuffer((VkDeviceSize)size * size * sizeof(float));
+        if (!mask || !gpu::recordAperture(context, flare->maskTables, maskInput.get(), gpu::GpuApertureView { mask.get(), 0, size })) {
+            return recordFailed();
+        }
+        context.computeBarrier();
+
+        return writeCentred(mask.get(), size);
+    }
+
     std::vector<gpu::GpuLensFlareRasterLight> ghostLights;
     for (const GpuFlareLight& light : flare->lights) {
         if (light.ghosts) {
@@ -3396,15 +3488,8 @@ LensFlare::renderOpGpu(const GpuRenderArgs& args)
             return context.ranOutOfMemory() ? eStatusOutOfMemory : eStatusFailed;
         }
     }
-    context.computeBarrier();
-    uint32_t channels = 0;
-    for (int c = 0; c < 3; ++c) {
-        if (args.query.processChannels[c]) {
-            channels |= 1u << c;
-        }
-    }
 
-    return gpu::recordLensFlareOutput(context, *image, width, height, *output.buffer, offset, (uint32_t)output.rowStrideFloats, channels) ? eStatusOK : eStatusFailed;
+    return writeOutput(*image);
 #else
     (void)args;
 

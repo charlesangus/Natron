@@ -479,8 +479,8 @@ protected:
     virtual StatusEnum renderOp(const RenderActionArgs& args,
                                 const StagePlan& plan) OVERRIDE WARN_UNUSED_RETURN;
 
-    // The GPU draws Comp, Flare and Starburst into the RGBA plane. Every other plane, ghosts on a
-    // device that cannot blend float attachments, and a connected Depth input render on the CPU.
+    // The GPU renders every plane and Output choice but Diagram. Diagram, ghosts on a device that
+    // cannot blend float attachments, and a connected Depth input render on the CPU.
     virtual bool canRenderOpOnGpu(const GpuQuery& query) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     // An aperture input is read on the GPU as the CPU reads it: its whole region of definition, in

@@ -1332,6 +1332,35 @@ rgbPeak(const std::vector<float>& rgba)
     return peak;
 }
 
+// The colour plane and every layer the flare produces, as one request asks for them all.
+std::list<ImageLayerDesc>
+everyFlarePlane()
+{
+    std::list<ImageLayerDesc> planes(1, ImageLayerDesc::getRGBAComponents());
+    for (const LensFlareOutputEnum output : { eLensFlareOutputFlare, eLensFlareOutputStarburst, eLensFlareOutputGhost, eLensFlareOutputGhostAperture, eLensFlareOutputStarburstAperture }) {
+        planes.push_back(LensFlare::outputLayer(output));
+    }
+
+    return planes;
+}
+
+// A plane read back on the CPU as readRgba() reads one: float RGBA rows from the bottom one, alpha 0 where it has none.
+std::vector<float>
+asRgba(const RenderedPlane& plane)
+{
+    const std::size_t nComps = plane.channels.size();
+    const std::size_t count = nComps ? plane.pixels.size() / nComps : 0;
+    std::vector<float> out(count * 4, 0.f);
+
+    for (std::size_t i = 0; i < count; ++i) {
+        for (std::size_t c = 0; c < std::min<std::size_t>(nComps, 4); ++c) {
+            out[i * 4 + c] = plane.pixels[i * nComps + c];
+        }
+    }
+
+    return out;
+}
+
 // Strips every region while it lives, so a failed assertion cannot leave the override on.
 struct StripEveryRegion {
     StripEveryRegion()
@@ -1503,11 +1532,13 @@ protected:
         return node;
     }
 
+    // Plans a frame of root over renderWindow asking for planes, by default the colour plane over the 96x64 frame.
     bool prepareFrame(const NodePtr& root,
                       FrameRun* run,
-                      std::string* error)
+                      std::string* error,
+                      const std::list<ImageLayerDesc>& planes = std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()),
+                      const RectI& renderWindow = RectI(0, 0, kRegionWidth, kRegionHeight))
     {
-        const RectI renderWindow(0, 0, kRegionWidth, kRegionHeight);
 
         run->abortInfo = AbortableRenderInfo::create(true, 0);
         run->stats = std::make_shared<RenderStats>(false);
@@ -1553,8 +1584,8 @@ protected:
 
             return false;
         }
-        // The flare's layers are its default planes too; a viewer asks for the colour plane alone.
-        run->graph.tasks.front().components.assign(1, ImageLayerDesc::getRGBAComponents());
+        // The flare's layers are its default planes too, where a viewer asks for the colour plane alone.
+        run->graph.tasks.front().components.assign(planes.begin(), planes.end());
 
         return true;
     }
@@ -1623,6 +1654,19 @@ protected:
         ADD_FAILURE() << "the frame has no colour plane";
 
         return std::vector<float>();
+    }
+
+    // Every root plane of run over window, by layer name.
+    static std::map<std::string, std::vector<float>> planesOf(const FrameRun& run,
+                                                              const RectI& window)
+    {
+        std::map<std::string, std::vector<float>> planes;
+        const std::map<ImageLayerDesc, ImagePtr> rootPlanes = run.future->getRootPlanes();
+        for (std::map<ImageLayerDesc, ImagePtr>::const_iterator it = rootPlanes.begin(); it != rootPlanes.end(); ++it) {
+            planes[it->first.getLayerID()] = readRgba(it->second, window);
+        }
+
+        return planes;
     }
 
     static int renderRoICallsOf(const FrameRun& run,
@@ -2077,6 +2121,101 @@ TEST_F(LensFlareGpuRegionTest, AbortBetweenGhostPassesEndsTheFrameWithinASecond)
 
     ASSERT_NO_FATAL_FAILURE(expectParity(flare, true));
     EXPECT_FALSE(appPTR->getGpuContext()->runtime()->isLost());
+}
+
+// Every plane in one request renders as one task of one region, which preprocesses the light once, and each plane
+// holds to the CPU's render of the same request.
+TEST_F(LensFlareGpuRegionTest, EveryLayerRendersInOneTaskAndMatchesTheCpu)
+{
+    if (!gpuOrSkip() || !rasterRegionsOrSkip()) {
+        return;
+    }
+    const NodePtr flare = makeFlare();
+    ASSERT_TRUE(flare != nullptr);
+    const std::list<ImageLayerDesc> planes = everyFlarePlane();
+    const RectI window(0, 0, kRegionWidth, kRegionHeight);
+
+    clearCaches();
+    const std::uint64_t preprocessesBefore = LensFlare::preprocessCount();
+    FrameRun run;
+    std::string error;
+    ASSERT_TRUE(prepareFrame(flare, &run, &error, planes)) << error;
+    placeOnGpu(&run, flare);
+    ASSERT_EQ(1u, run.graph.regions.size());
+    ASSERT_EQ(1u, run.graph.regions[0].members.size()) << "the planes were split over tasks";
+    const int task = taskOf(run.graph, flare);
+    ASSERT_GE(task, 0);
+    EXPECT_EQ(planes.size(), run.graph.tasks[task].components.size());
+
+    const std::shared_ptr<RegionReports> collected = collectRegionReports();
+    ASSERT_TRUE(render(&run));
+    {
+        std::lock_guard<std::mutex> lock(collected->mutex);
+        ASSERT_EQ(1u, collected->reports.size());
+        EXPECT_EQ(1u, collected->reports[0].memberNs.size());
+        EXPECT_TRUE(collected->reports[0].graphicsQueue);
+        EXPECT_TRUE(collected->reports[0].cpuFallback.empty()) << collected->reports[0].cpuFallback;
+    }
+    EXPECT_EQ(1, run.stats->getGpuRegionsRun());
+    EXPECT_EQ(0, fallbacksOf(run));
+    EXPECT_EQ(0, renderRoICallsOf(run, flare)) << "the flare rendered on the CPU";
+    EXPECT_EQ(preprocessesBefore + 1, LensFlare::preprocessCount()) << "the planes preprocessed the light more than once";
+    const std::map<std::string, std::vector<float>> gpuPlanes = planesOf(run, window);
+    EXPECT_EQ(planes.size(), gpuPlanes.size());
+
+    clearCaches();
+    std::vector<RenderedPlane> cpuPlanes;
+    {
+        GpuPlacementOffGuard off;
+        ASSERT_TRUE(renderNodePlanesDirect(flare, kRegionTime, ViewIdx(0), 0, window, planes, &cpuPlanes, &error)) << error;
+    }
+    ASSERT_EQ(planes.size(), cpuPlanes.size());
+    for (const RenderedPlane& plane : cpuPlanes) {
+        const std::string id = plane.layer.getLayerID();
+        SCOPED_TRACE(id);
+        const std::map<std::string, std::vector<float>>::const_iterator found = gpuPlanes.find(id);
+        ASSERT_TRUE(found != gpuPlanes.end()) << "the GPU frame has no " << id << " plane";
+        expectMatches(asRgba(plane), found->second, true);
+    }
+}
+
+// For information only: GPU timings are not gated.
+TEST_F(LensFlareGpuRegionTest, Prints2KDefaultGpuAndCpuTimes)
+{
+    if (!gpuOrSkip() || !rasterRegionsOrSkip()) {
+        return;
+    }
+    const int width = 2048;
+    const int height = 1080;
+    getApp()->getProject()->setOrAddProjectFormat(Format(0, 0, width, height, "lensFlareGpu2K", 1.));
+    const NodePtr flare = createNode(QString::fromUtf8(PLUGINID_NATRON_LENSFLARE), PLUGIN_MAJOR_NATRON_LENSFLARE);
+    ASSERT_TRUE(flare != nullptr);
+    const RectI window(0, 0, width, height);
+    const std::list<ImageLayerDesc> colour(1, ImageLayerDesc::getRGBAComponents());
+
+    clearCaches();
+    FrameRun run;
+    std::string error;
+    ASSERT_TRUE(prepareFrame(flare, &run, &error, colour, window)) << error;
+    placeOnGpu(&run, flare);
+    ASSERT_EQ(1u, run.graph.regions.size());
+    QElapsedTimer gpuClock;
+    gpuClock.start();
+    ASSERT_TRUE(render(&run));
+    const qint64 gpuMs = gpuClock.elapsed();
+    EXPECT_EQ(0, renderRoICallsOf(run, flare)) << "the flare rendered on the CPU, so the GPU time is not the GPU's";
+
+    clearCaches();
+    std::vector<RenderedPlane> cpuPlanes;
+    qint64 cpuMs = 0;
+    {
+        GpuPlacementOffGuard off;
+        QElapsedTimer cpuClock;
+        cpuClock.start();
+        ASSERT_TRUE(renderNodePlanesDirect(flare, kRegionTime, ViewIdx(0), 0, window, colour, &cpuPlanes, &error)) << error;
+        cpuMs = cpuClock.elapsed();
+    }
+    std::printf("[   NOTE   ] LensFlare at %dx%d with default settings, caches cleared: GPU %lld ms, CPU %lld ms\n", width, height, (long long)gpuMs, (long long)cpuMs);
 }
 
 #else // NATRON_HAVE_GPU

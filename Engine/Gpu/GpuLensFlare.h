@@ -433,12 +433,14 @@ struct GpuLensFlareOutputPass {
     uint32_t offset = 0;
     uint32_t rowStride = 0;
     uint32_t channels = 7;
+    uint32_t nComps = 4;
 };
 
-// Records the copy of image, width x height RGBA floats, into output, an RGBA image whose pixel (0, 0) of the copy
-// starts at float offset and whose rows are rowStride floats apart, with LensFlare's finitePositive on each colour
-// whose bit (1 red, 2 green, 4 blue) channels sets, 0 in every other colour and alpha 0. image must be ordered before this by a computeBarrier() when written by a dispatch of the same
-// context; nothing orders this against later work.
+// Records the copy of image, width x height RGBA floats, into output, an RGB or RGBA image of nComps floats a pixel
+// whose pixel (0, 0) of the copy starts at float offset and whose rows are rowStride floats apart, with LensFlare's
+// finitePositive on each colour whose bit (1 red, 2 green, 4 blue) channels sets, 0 in every other colour and any
+// alpha 0. image must be ordered before this by a computeBarrier() when written by a dispatch of the same context;
+// nothing orders this against later work.
 GpuStatus recordLensFlareOutput(GpuRecordContext& ctx,
                                 const GpuBuffer& image,
                                 uint32_t width,
@@ -446,7 +448,37 @@ GpuStatus recordLensFlareOutput(GpuRecordContext& ctx,
                                 const GpuBuffer& output,
                                 uint32_t offset,
                                 uint32_t rowStride,
-                                uint32_t channels);
+                                uint32_t channels,
+                                uint32_t nComps);
+
+// Mirrors CentredPass in Kernels/lensflare_centred.slang.
+struct GpuLensFlareCentredPass {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    int32_t windowX1 = 0;
+    int32_t windowY1 = 0;
+    int32_t rectX1 = 0;
+    int32_t rectY1 = 0;
+    uint32_t size = 0;
+    float renderScale = 1.f;
+};
+
+// Records into image, width x height RGBA floats over the window whose bottom-left pixel at renderScale is
+// (windowX1, windowY1), the size x size floats of source, row 0 first, shown as grey with their bottom-left pixel at
+// (rectX1, rectY1) at render scale 1: what LensFlare's CPU drawCentred writes, with alpha 0 and black where source
+// does not reach. source must be ordered before this by a computeBarrier() when written by a dispatch of the same
+// context; nothing orders this against later work.
+GpuStatus recordLensFlareCentred(GpuRecordContext& ctx,
+                                 const GpuBuffer& source,
+                                 uint32_t size,
+                                 int32_t rectX1,
+                                 int32_t rectY1,
+                                 double renderScale,
+                                 int32_t windowX1,
+                                 int32_t windowY1,
+                                 uint32_t width,
+                                 uint32_t height,
+                                 const GpuBuffer& image);
 
 // Mirrors ApertureImagePass in Kernels/lensflare_aperture.slang.
 struct GpuLensFlareApertureImagePass {

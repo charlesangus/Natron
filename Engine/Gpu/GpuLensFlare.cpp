@@ -596,20 +596,51 @@ recordLensFlareOutput(GpuRecordContext& ctx,
                       const GpuBuffer& output,
                       uint32_t offset,
                       uint32_t rowStride,
-                      uint32_t channels)
+                      uint32_t channels,
+                      uint32_t nComps)
 {
     if (width == 0 || height == 0) {
         return {};
     }
-    if ((uint64_t)width * height * 4 * sizeof(float) > image.size() || rowStride < 4 * width
-        || ((uint64_t)offset + (uint64_t)(height - 1) * rowStride + 4 * (uint64_t)width) * sizeof(float) > output.size()) {
+    if (nComps != 3 && nComps != 4) {
+        return refused("recordLensFlareOutput", "the output has " + std::to_string(nComps) + " channels, not 3 or 4");
+    }
+    if ((uint64_t)width * height * 4 * sizeof(float) > image.size() || rowStride < (uint64_t)nComps * width
+        || ((uint64_t)offset + (uint64_t)(height - 1) * rowStride + (uint64_t)nComps * width) * sizeof(float) > output.size()) {
         return refused("recordLensFlareOutput", "the image or the output is smaller than the copy");
     }
     if (width > kMaxGroups * kOutputGroup || height > kMaxGroups * kOutputGroup) {
         return refused("recordLensFlareOutput", "the copy is larger than one dispatch");
     }
-    const GpuLensFlareOutputPass pass { width, height, offset, rowStride, channels };
+    const GpuLensFlareOutputPass pass { width, height, offset, rowStride, channels, nComps };
     return ctx.dispatch(GpuKernelId::lensflare_output, { &image, &output }, pass, { width, height, 1 });
+}
+
+GpuStatus
+recordLensFlareCentred(GpuRecordContext& ctx,
+                       const GpuBuffer& source,
+                       uint32_t size,
+                       int32_t rectX1,
+                       int32_t rectY1,
+                       double renderScale,
+                       int32_t windowX1,
+                       int32_t windowY1,
+                       uint32_t width,
+                       uint32_t height,
+                       const GpuBuffer& image)
+{
+    if (width == 0 || height == 0) {
+        return {};
+    }
+    if (size == 0 || !(renderScale > 0.) || (uint64_t)size * size * sizeof(float) > source.size()
+        || (uint64_t)width * height * 4 * sizeof(float) > image.size()) {
+        return refused("recordLensFlareCentred", "the source or the image is smaller than the window, or the scale is not positive");
+    }
+    if (width > kMaxGroups * kOutputGroup || height > kMaxGroups * kOutputGroup) {
+        return refused("recordLensFlareCentred", "the window is larger than one dispatch");
+    }
+    const GpuLensFlareCentredPass pass { width, height, windowX1, windowY1, rectX1, rectY1, size, (float)renderScale };
+    return ctx.dispatch(GpuKernelId::lensflare_centred, { &source, &image }, pass, { width, height, 1 });
 }
 
 GpuStatus

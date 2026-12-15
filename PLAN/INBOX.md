@@ -302,3 +302,7 @@ Release gate run 49587736884 (15135d91bf): the `Tests/Tests` link was killed by 
 ### 2026-12-15T21:10:00Z — info
 - refs: none
 - Failures and a flake (natron-executor-6) in M410 - 2D Fluid Solver Core's remote gate 49612931227 (19ae0803fc, shard 2). `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` failed the run and ctest's serial rerun; this is the second MoonRay deep case to fail in two consecutive gates on a branch that touches no USD or MoonRay code (see the 19:30 entry). `GeoWrangleGpuTest` passed only on retry. Likely for M835 - Gate Flakes And Weak Checks.
+
+### test-failure — 2026-12-15 — natron-executor-3
+refs: M878
+Release gate run 49617397065 (15135d91bf): `NatronUtilityRasterPart4` and `USDRenderNodeTest` passed only on retry (flakes).

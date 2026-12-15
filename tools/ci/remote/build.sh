@@ -7,7 +7,7 @@
 # Usage:
 #   tools/ci/remote/build.sh <fast|release|debug> [--tests] [--ctest-regex <re>] [--record-goldens]
 #                            [--shuffle-seeds <n,n,...>] [--repeat-test <name>:<N> [--repeat-parallel <P>] [--repeat-timeout <S>]] [--appimage] [--no-remote-ccache] [--debug-symbols] [--cmake-arg <arg>]... [--gui "<script> ..."]
-#                            [--measure-link-memory [--measure-split-dwarf]]
+#                            [--measure-link-memory [--measure-split-dwarf]] [--deps-mirror-only]
 #   tools/ci/remote/build.sh <fast|release> --from-run <run-id> --gui "<script> ..."
 #   tools/ci/remote/build.sh <fast|release|debug> --attach <run-id>
 #   tools/ci/remote/build.sh --mode
@@ -96,6 +96,9 @@
 #                        --cmake-arg -DNATRON_GPU=OFF. Repeatable. The args reach
 #                        the workflow as one space-separated input, so an arg
 #                        containing whitespace is rejected.
+#   --deps-mirror-only -> forbid upstream fallback for pinned build downloads
+#                        (NATRON_DEPS_MIRROR_ONLY=1 for the asset fetch steps and
+#                        the dev image build). Not with --from-run or --attach.
 #   --gui "<script> ..." -> after the build, run each Tests/gui/<name>.py script
 #                        (space-separated) under Xvfb against the AppImage, in up
 #                        to 4 parallel jobs that each run a group of the scripts
@@ -160,7 +163,7 @@ for interval_var in FIND_INTERVAL_SECS WATCH_INTERVAL_SECS; do
 done
 
 usage() {
-    echo "usage: build.sh <fast|release|debug> [--tests] [--ctest-regex <re>] [--record-goldens] [--shuffle-seeds <n,n,...>] [--repeat-test <name>:<N> [--repeat-parallel <P>] [--repeat-timeout <S>]] [--appimage] [--no-remote-ccache] [--debug-symbols] [--cmake-arg <arg>]... [--gui \"<script> ...\"] [--measure-link-memory [--measure-split-dwarf]]" >&2
+    echo "usage: build.sh <fast|release|debug> [--tests] [--ctest-regex <re>] [--record-goldens] [--shuffle-seeds <n,n,...>] [--repeat-test <name>:<N> [--repeat-parallel <P>] [--repeat-timeout <S>]] [--appimage] [--no-remote-ccache] [--debug-symbols] [--cmake-arg <arg>]... [--gui \"<script> ...\"] [--measure-link-memory [--measure-split-dwarf]] [--deps-mirror-only]" >&2
     echo "       build.sh <fast|release|debug> --attach <run-id>" >&2
     echo "       build.sh <fast|release> --from-run <run-id> [--gui-ref <ref>] --gui \"<script> ...\"" >&2
     echo "       build.sh --mode" >&2
@@ -217,6 +220,7 @@ ATTACH=""
 ATTACH_GUI=false
 REPEAT_COLLECT=false
 BUILD_OPTION=false
+DEPS_MIRROR_ONLY=false
 
 if [[ " $* " == *" --mode "* ]]; then
     if [[ $# -ne 1 ]]; then
@@ -338,6 +342,9 @@ while [[ $# -gt 0 ]]; do
             shift
             BUILD_OPTION=true
             ;;
+        --deps-mirror-only)
+            DEPS_MIRROR_ONLY=true
+            ;;
         --gui)
             if [[ $# -eq 0 ]]; then
                 echo "build.sh: --gui needs a space-separated list of Tests/gui scripts" >&2
@@ -426,8 +433,8 @@ if [[ -n "${GUI_REF}" && -z "${FROM_RUN}" ]]; then
 fi
 
 if [[ -n "${ATTACH}" ]]; then
-    if [[ "${BUILD_OPTION}" == "true" || -n "${GUI_SCRIPTS}" || -n "${FROM_RUN}" || -n "${GUI_REF}" ]]; then
-        echo "build.sh: --attach collects an existing run and reads what it was asked to do from the run; it takes no dispatch options (build, test, --gui, --from-run, --gui-ref)" >&2
+    if [[ "${BUILD_OPTION}" == "true" || "${DEPS_MIRROR_ONLY}" == "true" || -n "${GUI_SCRIPTS}" || -n "${FROM_RUN}" || -n "${GUI_REF}" ]]; then
+        echo "build.sh: --attach collects an existing run and reads what it was asked to do from the run; it takes no dispatch options (build, test, --deps-mirror-only, --gui, --from-run, --gui-ref)" >&2
         usage
         exit 1
     fi
@@ -437,7 +444,7 @@ elif [[ -n "${FROM_RUN}" ]]; then
         usage
         exit 1
     fi
-    if [[ "${BUILD_OPTION}" == "true" ]]; then
+    if [[ "${BUILD_OPTION}" == "true" || "${DEPS_MIRROR_ONLY}" == "true" ]]; then
         echo "build.sh: --from-run skips the build and tests; it takes no build or test options" >&2
         usage
         exit 1
@@ -619,6 +626,11 @@ else
         REMOTE_CCACHE_ARGS=(-f "remote_ccache=false")
     fi
 
+    DEPS_MIRROR_ARGS=()
+    if [[ "${DEPS_MIRROR_ONLY}" == true ]]; then
+        DEPS_MIRROR_ARGS=(-f "deps_mirror_only=true")
+    fi
+
     echo "== build.sh: dispatching ${WORKFLOW} on ${BRANCH} (${HEAD_SHA:0:10}) token=${TOKEN} =="
     gh workflow run "${WORKFLOW}" --ref "${BRANCH}" \
         -f "preset=${PRESET}" \
@@ -628,6 +640,7 @@ else
         -f "shuffle_seeds=${SHUFFLE_SEEDS}" \
         ${REPEAT_ARGS[@]+"${REPEAT_ARGS[@]}"} \
         ${REMOTE_CCACHE_ARGS[@]+"${REMOTE_CCACHE_ARGS[@]}"} \
+        ${DEPS_MIRROR_ARGS[@]+"${DEPS_MIRROR_ARGS[@]}"} \
         -f "cmake_args=${CMAKE_ARGS}" \
         -f "label=${LABEL}" \
         -f "token=${TOKEN}" \

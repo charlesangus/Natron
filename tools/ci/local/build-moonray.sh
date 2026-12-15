@@ -29,19 +29,47 @@
 # path; Natron finds the prefix at start-up (AppManager) and stage-bundle.sh copies it into the
 # bundle as moonray/.
 #
-# Required environment: NATRON_MOONRAY_COMMIT (a full commit SHA of the super-repository),
-# NATRON_MOONRAY_ISPC_VERSION (e.g. v1.21.0), NATRON_MOONRAY_ISPC_SHA256 (of the ISPC Linux release
-# archive). Optional: NATRON_MOONRAY_REPO (the super-repository's https URL, default
-# https://github.com/charlesangus/openmoonray.git), NATRON_MOONRAY_PREFIX (default /opt/moonray).
+# The super-repository commit, the submodules fetched with it and the ISPC release are the openmoonray
+# and ispc pins of deps/pins-image.json, fetched with deps/fetch.py.
+#
+# Required environment: NATRON_DEPS_FETCH (the path of fetch.py). Optional: NATRON_DEPS_PINS (the
+# pins files, default pins-image.json next to fetch.py), NATRON_DEPS_MIRROR_ONLY (see fetch.py),
+# NATRON_MOONRAY_PREFIX (default /opt/moonray).
 
 set -euo pipefail
 
-repo="${NATRON_MOONRAY_REPO:-https://github.com/charlesangus/openmoonray.git}"
-commit="${NATRON_MOONRAY_COMMIT:?}"
-ispc_version="${NATRON_MOONRAY_ISPC_VERSION:?}"
-ispc_sha256="${NATRON_MOONRAY_ISPC_SHA256:?}"
+fetch="${NATRON_DEPS_FETCH:?}"
+NATRON_DEPS_PINS="${NATRON_DEPS_PINS:-$(dirname "$fetch")/pins-image.json}"
+export NATRON_DEPS_PINS
 prefix="${NATRON_MOONRAY_PREFIX:-/opt/moonray}"
-ispc_url="https://github.com/ispc/ispc/releases/download/${ispc_version}/ispc-${ispc_version}-linux.tar.gz"
+
+pin_field() {
+    python3 -I -c '
+import json, sys
+name, field, files = sys.argv[1], sys.argv[2], sys.argv[3]
+for path in files.split(","):
+    with open(path) as f:
+        for entry in json.load(f):
+            if entry["name"] == name:
+                value = entry[field]
+                if value is True:
+                    sys.exit("pin %s lists %s as true, not paths" % (name, field))
+                if isinstance(value, dict):
+                    value = ["%s %s" % kv for kv in value.items()]
+                print("\n".join(value) if isinstance(value, list) else value)
+                sys.exit(0)
+sys.exit("no pin named %s in %s" % (name, files))
+' "$1" "$2" "$NATRON_DEPS_PINS"
+}
+
+repo="$(pin_field openmoonray repo)"
+commit="$(pin_field openmoonray commit)"
+submodule_paths="$(pin_field openmoonray submodules)"
+# The snapshot has no .git, so the commits the super-repository records come from the pin.
+declare -A submodule_commit
+while read -r path sha; do
+    submodule_commit["$path"]="$sha"
+done <<<"$(pin_field openmoonray submodule_commits)"
 
 usd_prefix=/usr/local
 test -f "${usd_prefix}/pxrConfig.cmake"
@@ -61,9 +89,7 @@ build="${work}/build"
 ispc_dir="${work}/ispc"
 mkdir -p "$build" "$ispc_dir"
 
-wget -q -O "${work}/ispc.tar.gz" "$ispc_url"
-echo "${ispc_sha256}  ${work}/ispc.tar.gz" | sha256sum -c -
-tar -xzf "${work}/ispc.tar.gz" -C "$ispc_dir" --strip-components=1
+python3 -I "$fetch" ispc "$ispc_dir" --extract
 ispc="${ispc_dir}/bin/ispc"
 "$ispc" --version
 
@@ -80,52 +106,41 @@ check_origin() {
 }
 
 if ! [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; then
-    echo "build-moonray: NATRON_MOONRAY_COMMIT ${commit} is not a full commit SHA" >&2
+    echo "build-moonray: the openmoonray pin's commit ${commit} is not a full commit SHA" >&2
     exit 1
 fi
 check_origin "$repo"
-mkdir -p "$src"
-git -C "$src" init -q
-git -C "$src" fetch -q --depth 1 "$repo" "$commit"
-git -C "$src" checkout -q FETCH_HEAD
-if [ "$(git -C "$src" rev-parse HEAD)" != "$commit" ]; then
-    echo "build-moonray: ${repo} fetched $(git -C "$src" rev-parse HEAD), not ${commit}" >&2
-    exit 1
-fi
+# rats is fetched for its CMake module only; its Git LFS reference images are left as pointers.
+GIT_LFS_SKIP_SMUDGE=1 python3 -I "$fetch" openmoonray "$src"
 
-# Each submodule is fetched at the commit the pinned super-repository records for it, from the URL its
-# .gitmodules names. A relative URL resolves against the super-repository's URL, as git does.
+# The tree comes from the mirror's snapshot or from git, so the origins checked are the pin's
+# repository and the URLs the pinned commit's .gitmodules names for each fetched submodule. A
+# relative URL resolves against the super-repository's URL, as git does.
 submodules=()
-fetch_submodule() {
-    local path="$1" sha url
-    sha="$(git -C "$src" ls-tree HEAD "$path" | awk '$2 == "commit" { print $3 }')"
-    if [ -z "$sha" ]; then
+while IFS= read -r path; do
+    url="$(git config -f "${src}/.gitmodules" --get "submodule.${path}.url" || true)"
+    if [ -z "$url" ]; then
         echo "build-moonray: ${path} is not a submodule at ${commit}" >&2
         exit 1
     fi
-    url="$(git -C "$src" config -f .gitmodules --get "submodule.${path}.url")"
     case "$url" in
     ../*) url="${repo%/*}/${url#../}" ;;
     esac
     check_origin "$url"
-    mkdir -p "$src/$path"
-    git -C "$src/$path" init -q
-    git -C "$src/$path" fetch -q --depth 1 "$url" "$sha"
-    GIT_LFS_SKIP_SMUDGE=1 git -C "$src/$path" checkout -q FETCH_HEAD
-    if [ "$(git -C "$src/$path" rev-parse HEAD)" != "$sha" ]; then
-        echo "build-moonray: ${url} fetched $(git -C "$src/$path" rev-parse HEAD), not ${sha}" >&2
+    sha="${submodule_commit[$path]:-}"
+    if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+        echo "build-moonray: the openmoonray pin has no submodule_commits entry for ${path}" >&2
+        exit 1
+    fi
+    if [ -z "$(ls -A "${src}/${path}")" ]; then
+        echo "build-moonray: submodule ${path} is empty in the fetched tree" >&2
         exit 1
     fi
     case "$url" in
     https://github.com/charlesangus/*) submodules+=("${path}: ${url}, commit ${sha} (Natron's fork)") ;;
     *) submodules+=("${path}: ${url}, commit ${sha} (upstream, unmodified)") ;;
     esac
-}
-for path in cmake_modules arras/arras4_core moonray/scene_rdl2 moonray/mcrt_denoise moonray/moonray \
-    moonray/moonshine moonray/moonray_arras/mcrt_messages moonray/moonray_arras/mcrt_dataio \
-    moonray/moonray_arras/mcrt_computation moonray/hydra/hdMoonray moonray/materialx_shaders rats; do
-    fetch_submodule "$path"
-done
+done <<<"$submodule_paths"
 
 # USD sorts render delegates by ascending priority and defaults to the first that loads, so
 # upstream's 99 keeps MoonRay behind Storm (0); it is only used when asked for by id.

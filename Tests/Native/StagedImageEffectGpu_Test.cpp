@@ -102,6 +102,9 @@ std::atomic<int> gScaleKernel(-1);
 // When set, the op hands over a parameter block over the 64 KB limit.
 std::atomic<bool> gOversizeParams(false);
 
+// When set, the op asks for the node's own GPU render instead of a kernel.
+std::atomic<bool> gCustomGpu(false);
+
 const std::size_t kMaxParamBytes = 65536;
 
 struct ScaleParams {
@@ -167,6 +170,9 @@ struct GpuScaleTestOp {
     {
         const int kernel = gScaleKernel.load();
 
+        if (gCustomGpu.load()) {
+            return GpuOpRef::custom();
+        }
         if (kernel < 0) {
             return GpuOpRef::none();
         }
@@ -575,6 +581,7 @@ protected:
         gScaleKernel = -1;
         gAlphaFoldKernel = -1;
         gOversizeParams = false;
+        gCustomGpu = false;
         BaseTest::TearDown();
     }
 
@@ -782,6 +789,29 @@ TEST_F(StagedImageEffectGpuTest, HostAcceptsAPointOpOnlyWithAKernel)
     ASSERT_TRUE(effect->opKind().has_value());
     ASSERT_EQ(OpKind::Point, *effect->opKind());
     EXPECT_FALSE(effect->canRenderOnGpu(q));
+}
+
+// The stages of a Point op run around its kernel, which a node's own GPU render has no place for.
+TEST_F(StagedImageEffectGpuTest, HostRefusesACustomPointOpWithStagesOnTheGpu)
+{
+    NodePtr op = createOp(createSource("rgba"));
+    ASSERT_TRUE(bool(op));
+    StagedImageEffect* effect = effectOf(op);
+    ASSERT_TRUE(effect != NULL);
+    ASSERT_FALSE(effect->imagePipelineSpec().stages.empty());
+
+    gCustomGpu = true;
+    GpuQuery q;
+    q.bitDepth = eImageBitDepthFloat;
+    for (int nComps = 1; nComps <= 4; ++nComps) {
+        GpuQuery c = q;
+        c.nComps = nComps;
+        EXPECT_FALSE(effect->canRenderOnGpu(c)) << nComps << " components";
+        EXPECT_FALSE(effect->gpuRecordsDraws(c)) << nComps << " components";
+    }
+
+    RenderedPlane plane;
+    EXPECT_TRUE(renderColorPlane(op, RectI(0, 0, 8, 8), &plane)) << "the CPU still renders it";
 }
 
 #ifdef NATRON_HAVE_GPU

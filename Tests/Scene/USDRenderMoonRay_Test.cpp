@@ -4058,3 +4058,141 @@ TEST_F(USDRenderMoonRayDeepTest, ACardInsideFogHeldOutBehindItMatchesItsOwnDeepS
     file->setValue(cut);
     checkFlat(holderDepth, "the fog cut at the holder");
 }
+
+namespace {
+// A camera 20 units up +Z looking down -Z, a green ground quad at z = 0, a red card at z = 2 over
+// x in [-1.2, 0], and a distant light travelling down -Z and toward +X at 45 degrees with no fill, so
+// the card's shadow lands on the ground at x in [0.8, 2] and the unlit ground is black. Both quads are
+// double sided so winding cannot hide either. The light's intensity is radiance over its half-degree
+// disc, so 48000 gives an irradiance near 3; an intensity of 3 leaves the ground near black.
+std::string
+cameraInvisibleCardScene(const std::string& cardExtra)
+{
+    return "#usda 1.0\n(\n    defaultPrim = \"World\"\n    upAxis = \"Y\"\n)\n\n"
+           "def Xform \"World\"\n{\n"
+           "    def Mesh \"Ground\"\n    {\n"
+           "        int[] faceVertexCounts = [4]\n"
+           "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+           "        point3f[] points = [(-10, -10, 0), (10, -10, 0), (10, 10, 0), (-10, 10, 0)]\n"
+           "        uniform token subdivisionScheme = \"none\"\n"
+           "        uniform bool doubleSided = true\n"
+           "        color3f[] primvars:displayColor = [(0.1, 0.7, 0.1)]\n"
+           "    }\n"
+           "    def Mesh \"Card\"\n    {\n"
+           "        int[] faceVertexCounts = [4]\n"
+           "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+           "        point3f[] points = [(-1.2, -1, 2), (0, -1, 2), (0, 1, 2), (-1.2, 1, 2)]\n"
+           "        uniform token subdivisionScheme = \"none\"\n"
+           "        uniform bool doubleSided = true\n"
+           "        color3f[] primvars:displayColor = [(0.9, 0.1, 0.1)]\n"
+        + cardExtra
+        + "    }\n"
+          "    def DistantLight \"Sun\"\n    {\n        float inputs:intensity = 48000\n"
+          "        float inputs:angle = 0.5\n"
+          "        float3 xformOp:rotateXYZ = (0, -45, 0)\n        uniform token[] xformOpOrder = [\"xformOp:rotateXYZ\"]\n    }\n"
+          "    def Camera \"Cam\"\n    {\n        float focalLength = 50\n"
+          "        float horizontalAperture = 20.955\n        float verticalAperture = 20.955\n"
+          "        float2 clippingRange = (0.1, 100)\n        double3 xformOp:translate = (0, 0, 20)\n"
+          "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n}\n";
+}
+
+std::string
+visibleInCameraPrimvar(const char* typeAndValue)
+{
+    return std::string("        ") + typeAndValue + " (\n            interpolation = \"constant\"\n        )\n";
+}
+
+// The camera sees the card in columns 11 to 16 and its shadow falls on columns 19 to 24, both in row 16.
+const int kCardColumn = 13;
+const int kShadowColumn = 21;
+const int kLitGroundColumn = 28;
+} // anon namespace
+
+class USDRenderMoonRayVisibilityTest
+    : public USDRenderMoonRayTest {
+protected:
+    bool renderCard(const std::string& cardExtra,
+                    std::vector<float>* rgba)
+    {
+        const std::string path = writeDeepScene(_dir, "visibility.usda", cameraInvisibleCardScene(cardExtra));
+        if (path.empty()) {
+            return false;
+        }
+        NodePtr render = createGraph(path.c_str());
+        if (!render) {
+            return false;
+        }
+        std::vector<RenderedPlane> planes;
+        if (!renderAll(render, &planes)) {
+            return false;
+        }
+        *rgba = planes[0].pixels;
+
+        return true;
+    }
+
+    static float channel(const std::vector<float>& rgba,
+                         int column,
+                         int c)
+    {
+        return rgba[pixel(kRow, column) * 4 + c];
+    }
+
+    static float luma(const std::vector<float>& rgba,
+                      int column)
+    {
+        return 0.3f * channel(rgba, column, 0) + 0.6f * channel(rgba, column, 1) + 0.1f * channel(rgba, column, 2);
+    }
+
+    void expectCardHiddenWithShadow(const std::string& cardExtra)
+    {
+        if (!moonRayOrSkip()) {
+            return;
+        }
+        std::vector<float> rgba;
+        ASSERT_TRUE(renderCard(cardExtra, &rgba));
+
+        const float ground = luma(rgba, kLitGroundColumn);
+        ASSERT_GT(ground, 0.05f) << "the unshadowed ground is not lit";
+        EXPECT_GT(channel(rgba, kLitGroundColumn, 1), channel(rgba, kLitGroundColumn, 0));
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_NEAR(channel(rgba, kLitGroundColumn, c), channel(rgba, kCardColumn, c), 0.15f * ground)
+                << "channel " << c << " where the card projects is not the ground's";
+        }
+        EXPECT_LT(luma(rgba, kShadowColumn), 0.5f * ground) << "the hidden card casts no shadow";
+    }
+
+    QTemporaryDir _dir;
+};
+
+// With no primvar the card is seen: red where it projects, and its shadow is there, which
+// proves the sampled pixels.
+TEST_F(USDRenderMoonRayVisibilityTest, ACardWithoutThePrimvarIsSeenAndCastsItsShadow)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    std::vector<float> rgba;
+    ASSERT_TRUE(renderCard(std::string(), &rgba));
+
+    const float ground = luma(rgba, kLitGroundColumn);
+    ASSERT_GT(ground, 0.05f) << "the unshadowed ground is not lit";
+    EXPECT_GT(channel(rgba, kCardColumn, 0), channel(rgba, kCardColumn, 1));
+    EXPECT_GT(std::fabs(channel(rgba, kCardColumn, 1) - channel(rgba, kLitGroundColumn, 1)), 0.15f * ground);
+    EXPECT_LT(luma(rgba, kShadowColumn), 0.5f * ground);
+}
+
+TEST_F(USDRenderMoonRayVisibilityTest, ACameraInvisibleCardStillCastsItsShadowWithAScalarBool)
+{
+    expectCardHiddenWithShadow(visibleInCameraPrimvar("bool primvars:moonray:visible_in_camera = 0"));
+}
+
+TEST_F(USDRenderMoonRayVisibilityTest, ACameraInvisibleCardStillCastsItsShadowWithAScalarInt)
+{
+    expectCardHiddenWithShadow(visibleInCameraPrimvar("int primvars:moonray:visible_in_camera = 0"));
+}
+
+TEST_F(USDRenderMoonRayVisibilityTest, ACameraInvisibleCardStillCastsItsShadowWithAOneElementBoolArray)
+{
+    expectCardHiddenWithShadow(visibleInCameraPrimvar("bool[] primvars:moonray:visible_in_camera = [0]"));
+}

@@ -2544,6 +2544,7 @@ RenderScheduler::executeRegion(const FramePtr& frame,
             times.transferHiddenMs = report.transferHiddenMs;
             times.transferExposedMs = report.transferExposedMs;
             times.planMs = report.planMs;
+            times.prepareMs = report.prepareMs;
             times.recordMs = report.recordMs;
             times.acquireMs = report.acquireMs;
             times.submitWaitMs = report.submitWaitMs;

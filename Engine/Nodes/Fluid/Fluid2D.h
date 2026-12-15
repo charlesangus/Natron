@@ -28,8 +28,14 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <cstddef>
 #include <list>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <QtCore/QMutex>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Fluid/Fluid2DSolver.h"
@@ -65,6 +71,8 @@
 #define kFluid2DLayerVelocity "vel"
 
 NATRON_NAMESPACE_ENTER
+
+class LoopFrameCache;
 
 /** @brief Which channel of a Source image feeds a field. Stable values: they are saved. */
 enum Fluid2DChannelEnum {
@@ -138,6 +146,21 @@ public:
                        int* width,
                        int* height) const;
 
+    /**
+     * @brief The generation of the simulation: this node's render-affecting knobs, its inputs'
+     * hashes and the count of Reset presses. Any edit that changes what is simulated moves it.
+     **/
+    U64 simulationHash() const WARN_UNUSED_RETURN;
+
+    /** @brief The simulated frames, as packed grids, keyed by simulationHash(). */
+    LoopFrameCache* frameCache() const WARN_UNUSED_RETURN;
+
+    /** @brief How many frames this node has stepped since it was created. */
+    int stepCount() const WARN_UNUSED_RETURN
+    {
+        return _stepCount.load();
+    }
+
     virtual bool supportsTiles() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         return false;
@@ -173,7 +196,15 @@ public:
                                     ViewIdx view,
                                     std::list<ImageLayerDesc>* layers) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    // The simulation pulls its inputs itself, at every frame it steps through.
+    virtual FramesNeededMap getFramesNeeded(double time,
+                                            ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
+
 private:
+    struct Series;
+    struct InputPlanes;
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual void onKnobsLoaded() OVERRIDE FINAL;
@@ -194,6 +225,32 @@ private:
                    double* par) const;
 
     void refreshInfo();
+
+    void onReset();
+
+    /**
+     * @brief The simulated state at frame: read from the frame cache, or stepped there from the
+     * latest stored frame before it (from the empty state at Start Frame when none is). Empty
+     * before Start Frame.
+     **/
+    RenderRoIRetCode simulatedFrame(int frame,
+                                    ViewIdx view,
+                                    bool byPassCache,
+                                    Fluid2DGrid* grid);
+
+    /** @brief Renders the inputs at frame and resamples them into a width x height grid. */
+    RenderRoIRetCode pullInputs(int frame,
+                                ViewIdx view,
+                                bool byPassCache,
+                                int width,
+                                int height,
+                                InputPlanes* planes);
+
+    void refreshSolverWarning(U64 hash,
+                              const std::string& message);
+
+    StatusEnum writeOutput(const RenderActionArgs& args,
+                           const Fluid2DGrid& grid);
 
     KnobChoiceWPtr _format;
     KnobIntWPtr _formatSize;
@@ -219,6 +276,16 @@ private:
     KnobIntWPtr _substeps;
     KnobButtonWPtr _reset;
     KnobStringWPtr _info;
+
+    const std::unique_ptr<LoopFrameCache> _frameCache;
+    QMutex _seriesMutex;
+    std::vector<std::shared_ptr<Series>> _series;
+    std::atomic<int> _stepCount;
+    std::atomic<U64> _resetGeneration;
+    std::atomic<bool> _progressShown;
+    QMutex _messageMutex;
+    std::string _posted;
+    U64 _warnedHash;
 };
 
 NATRON_NAMESPACE_EXIT

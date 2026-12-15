@@ -18,9 +18,16 @@
 
 #include <ofxNatron.h>
 
+#include <list>
+#include <string>
+#include <thread>
+#include <vector>
+
 #include "BaseTest.h"
 #include "CacheMemoryPressureGuard.h"
+#include "NativeParity.h"
 #include "NativePluginIdentity.h"
+#include "RenderBothWays.h"
 
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
@@ -29,7 +36,10 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Fluid/Fluid2D.h"
 #include "Engine/Nodes/Generator/Radial.h"
+#include "Engine/Nodes/Image/ExtentKnobs.h"
+#include "Engine/Nodes/Loop/LoopFrameCache.h"
 #include "Engine/RectD.h"
+#include "Engine/RectI.h"
 #include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_USING
@@ -68,6 +78,75 @@ const KnobExpectation kLabels[] = {
     { kFluid2DParamReset, "Reset" },
     { kFluid2DParamInfo, "Info" },
 };
+
+ImageLayerDesc
+densityLayer()
+{
+    return ImageLayerDesc(kFluid2DLayerDensity, std::vector<std::string>(1, "density"));
+}
+
+// The density plane of node at frame over the whole format.
+bool
+renderDensity(const NodePtr& node,
+              int frame,
+              bool byPassCache,
+              RenderedPlane* plane)
+{
+    std::vector<RenderedPlane> planes;
+    std::string error;
+
+    if (!renderNodePlanesDirect(node, (double)frame, ViewIdx(0), 0, RectI(0, 0, kFormatWidth, kFormatHeight), std::list<ImageLayerDesc>(1, densityLayer()), &planes, &error, byPassCache)) {
+        ADD_FAILURE() << "frame " << frame << ": " << error;
+
+        return false;
+    }
+    if (planes.size() != 1) {
+        ADD_FAILURE() << "frame " << frame << ": " << planes.size() << " planes rendered";
+
+        return false;
+    }
+    *plane = planes.front();
+
+    return true;
+}
+
+double
+totalDensity(const RenderedPlane& plane)
+{
+    double total = 0.;
+
+    for (float value : plane.pixels) {
+        total += value;
+    }
+
+    return total;
+}
+
+// The density-weighted mean height of plane, in pixels.
+double
+densityCentroidY(const RenderedPlane& plane)
+{
+    const std::size_t width = (std::size_t)plane.window.width();
+    double weighted = 0.;
+    double total = 0.;
+
+    for (std::size_t index = 0; index < plane.pixels.size(); ++index) {
+        const double y = (double)plane.window.y1 + (double)(index / width) + 0.5;
+        weighted += y * plane.pixels[index];
+        total += plane.pixels[index];
+    }
+
+    return (total > 0.) ? weighted / total : -1.;
+}
+
+LoopFrameSeries
+seriesOf(U64 hash)
+{
+    LoopFrameSeries series;
+    series.hash = hash;
+
+    return series;
+}
 } // namespace
 
 class Fluid2DTest
@@ -157,6 +236,30 @@ protected:
         }
 
         return planes;
+    }
+
+    // A Fluid2D in a Closed box fed by a hot, dense disc near the bottom of the format.
+    NodePtr addBuoyantFluid()
+    {
+        NodePtr node = addFluid();
+        NodePtr source = add(PLUGINID_NATRON_RADIAL);
+
+        if (!node || !source) {
+            return NodePtr();
+        }
+        EXPECT_TRUE(setKnobValue(source, kNativeGeneratorParamExtent, std::string(kNativeGeneratorExtentSize)));
+        EXPECT_TRUE(setKnobValues(source, kNativeGeneratorParamBottomLeft, { 26., 2. }));
+        EXPECT_TRUE(setKnobValues(source, kNativeGeneratorParamSize, { 12., 8. }));
+        EXPECT_TRUE(setKnobValues(source, kRadialParamSoftness, { 0. }));
+        EXPECT_TRUE(setKnobValue(node, kFluid2DParamBoundary, std::string("closed")));
+        connectNodes(source, node, Fluid2D::kInputSource, true);
+
+        return node;
+    }
+
+    static Fluid2D* fluidOf(const NodePtr& node)
+    {
+        return node ? dynamic_cast<Fluid2D*>(node->getEffectInstance().get()) : 0;
     }
 
     std::vector<NodePtr> _nodes;
@@ -331,6 +434,105 @@ TEST_F(Fluid2DTest, InfoShowsTheDomainAndTheMemoryEstimate)
 
     setScale(node, 2.);
     EXPECT_NE(std::string::npos, info->getValue().find("128 x 64 cells")) << info->getValue();
+}
+
+TEST_F(Fluid2DTest, ABuoyantSourceRisesFrameByFrame)
+{
+    NodePtr node = addBuoyantFluid();
+    ASSERT_TRUE(node != NULL);
+    Fluid2D* fluid = fluidOf(node);
+    ASSERT_TRUE(fluid != NULL);
+
+    RenderedPlane early;
+    RenderedPlane late;
+    ASSERT_TRUE(renderDensity(node, 4, true, &early));
+    EXPECT_EQ(4, fluid->stepCount());
+    ASSERT_TRUE(renderDensity(node, 24, true, &late));
+    EXPECT_EQ(24, fluid->stepCount());
+
+    ASSERT_GT(totalDensity(early), 0.);
+    ASSERT_GT(totalDensity(late), 0.);
+    const double earlyY = densityCentroidY(early);
+    const double lateY = densityCentroidY(late);
+    EXPECT_GT(lateY, earlyY + 2.) << "centroid at frame 4: " << earlyY << ", at frame 24: " << lateY;
+
+    const std::vector<int> frames = fluid->frameCache()->frames(seriesOf(fluid->simulationHash()));
+    ASSERT_EQ(24u, frames.size());
+    EXPECT_EQ(1, frames.front());
+    EXPECT_EQ(24, frames.back());
+}
+
+TEST_F(Fluid2DTest, ScrubbingBackReplaysStoredFramesWithoutStepping)
+{
+    NodePtr node = addBuoyantFluid();
+    ASSERT_TRUE(node != NULL);
+    Fluid2D* fluid = fluidOf(node);
+    ASSERT_TRUE(fluid != NULL);
+
+    RenderedPlane plane;
+    ASSERT_TRUE(renderDensity(node, 24, true, &plane));
+    ASSERT_EQ(24, fluid->stepCount());
+
+    RenderedPlane scrubbed;
+    ASSERT_TRUE(renderDensity(node, 10, true, &scrubbed));
+    EXPECT_EQ(24, fluid->stepCount());
+    EXPECT_GT(totalDensity(scrubbed), 0.);
+
+    RenderedPlane before;
+    ASSERT_TRUE(renderDensity(node, 0, true, &before));
+    EXPECT_EQ(24, fluid->stepCount());
+    EXPECT_EQ(0., totalDensity(before));
+}
+
+TEST_F(Fluid2DTest, AnEditRestartsFromTheStartFrame)
+{
+    NodePtr node = addBuoyantFluid();
+    ASSERT_TRUE(node != NULL);
+    Fluid2D* fluid = fluidOf(node);
+    ASSERT_TRUE(fluid != NULL);
+
+    RenderedPlane plane;
+    ASSERT_TRUE(renderDensity(node, 12, true, &plane));
+    ASSERT_EQ(12, fluid->stepCount());
+    const U64 before = fluid->simulationHash();
+
+    ASSERT_TRUE(setKnobValues(node, kFluid2DParamBuoyancy, { 2. }));
+    const U64 edited = fluid->simulationHash();
+    EXPECT_NE(before, edited);
+    ASSERT_TRUE(renderDensity(node, 6, true, &plane));
+    EXPECT_EQ(12 + 6, fluid->stepCount());
+    EXPECT_TRUE(fluid->frameCache()->frames(seriesOf(before)).empty());
+    const std::vector<int> frames = fluid->frameCache()->frames(seriesOf(edited));
+    ASSERT_EQ(6u, frames.size());
+    EXPECT_EQ(1, frames.front());
+
+    KnobButtonPtr reset = std::dynamic_pointer_cast<KnobButton>(node->getKnobByName(kFluid2DParamReset));
+    ASSERT_TRUE(reset != NULL);
+    reset->trigger();
+    EXPECT_NE(edited, fluid->simulationHash());
+    EXPECT_TRUE(fluid->frameCache()->frames(seriesOf(edited)).empty());
+    ASSERT_TRUE(renderDensity(node, 6, true, &plane));
+    EXPECT_EQ(12 + 6 + 6, fluid->stepCount());
+}
+
+TEST_F(Fluid2DTest, ConcurrentRendersOfAFrameStepItOnce)
+{
+    NodePtr node = addBuoyantFluid();
+    ASSERT_TRUE(node != NULL);
+    Fluid2D* fluid = fluidOf(node);
+    ASSERT_TRUE(fluid != NULL);
+
+    RenderedPlane planes[2];
+    bool rendered[2] = { false, false };
+    std::thread first([&]() { rendered[0] = renderDensity(node, 20, false, &planes[0]); });
+    std::thread second([&]() { rendered[1] = renderDensity(node, 20, false, &planes[1]); });
+    first.join();
+    second.join();
+
+    ASSERT_TRUE(rendered[0]);
+    ASSERT_TRUE(rendered[1]);
+    EXPECT_EQ(20, fluid->stepCount());
+    EXPECT_EQ(planes[0].pixels, planes[1].pixels);
 }
 
 TEST(Fluid2DMemory, GrowsWithTheDomainAndHasNoCap)

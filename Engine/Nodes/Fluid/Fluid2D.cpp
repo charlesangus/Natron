@@ -34,17 +34,25 @@
 #include <string>
 #include <vector>
 
+#include <QtCore/QCoreApplication>
 #include <QtCore/QString>
+#include <QtCore/QThread>
 
 #include <ofxNatron.h>
 
+#include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
+#include "Engine/Nodes/Loop/LoopBegin.h"
+#include "Engine/Nodes/Loop/LoopFrameCache.h"
+#include "Engine/ParallelRenderArgs.h"
 #include "Engine/RectD.h"
 
 NATRON_NAMESPACE_ENTER
@@ -126,8 +134,46 @@ fluid2DEstimateMemoryBytes(int width,
     return (stateFloats + levelFloats + finestFloats) * sizeof(float);
 }
 
+struct Fluid2D::Series {
+    LoopFrameSeries key;
+    // Held while frames are stepped, so each frame of a series is simulated once.
+    QMutex driving;
+    // The rest under driving.
+    Fluid2DSolver solver;
+    // The frame solver last stepped to; its warm start only fits the step after it.
+    int solverFrame = INT_MIN;
+};
+
+struct Fluid2D::InputPlanes {
+    std::vector<float> density;
+    std::vector<float> temperature;
+    std::vector<float> velocityX;
+    std::vector<float> velocityY;
+    std::vector<float> collision;
+
+    Fluid2DInputs inputs(int width,
+                         int height) const
+    {
+        Fluid2DInputs in;
+        in.width = width;
+        in.height = height;
+        in.sourceDensity = density.empty() ? nullptr : density.data();
+        in.sourceTemperature = temperature.empty() ? nullptr : temperature.data();
+        in.velocityX = velocityX.empty() ? nullptr : velocityX.data();
+        in.velocityY = velocityY.empty() ? nullptr : velocityY.data();
+        in.collision = collision.empty() ? nullptr : collision.data();
+
+        return in;
+    }
+};
+
 Fluid2D::Fluid2D(NodePtr node)
     : NativeEffectBase(node)
+    , _frameCache(new LoopFrameCache(LoopFrameBudget::shared()))
+    , _stepCount(0)
+    , _resetGeneration(0)
+    , _progressShown(false)
+    , _warnedHash(0)
 {
 }
 
@@ -308,6 +354,12 @@ Fluid2D::knobChanged(KnobI* k,
                      double /*time*/,
                      bool /*originatedFromMainThread*/)
 {
+    const KnobButtonPtr reset = _reset.lock();
+    if (reset && (k == reset.get())) {
+        onReset();
+
+        return true;
+    }
     const KnobChoicePtr format = _format.lock();
     const KnobIntPtr size = _formatSize.lock();
     const KnobDoublePtr par = _formatPar.lock();
@@ -521,9 +573,523 @@ Fluid2D::getPreferredMetadataAt(double time,
     return eStatusOK;
 }
 
-StatusEnum
-Fluid2D::render(const RenderActionArgs& args)
+namespace {
+const float kLumaRed = 0.2126f;
+const float kLumaGreen = 0.7152f;
+const float kLumaBlue = 0.0722f;
+
+float
+channelValue(const float* pixel,
+             int nComps,
+             int channel)
 {
+    auto at = [&](int c) {
+        return (c < nComps) ? pixel[c] : 0.f;
+    };
+
+    if (channel == eFluid2DChannelLuminance) {
+        return (nComps == 1) ? 0.f : (kLumaRed * at(0) + kLumaGreen * at(1) + kLumaBlue * at(2));
+    }
+    // A single-channel image is an alpha mask.
+    if (nComps == 1) {
+        return (channel == eFluid2DChannelAlpha) ? pixel[0] : 0.f;
+    }
+
+    return at(channel);
+}
+
+// channel of src over window, row-major from the bottom row, zero where src does not reach.
+std::vector<float>
+windowPlane(const ImagePtr& src,
+            const RectI& window,
+            int channel)
+{
+    std::vector<float> plane((std::size_t)window.width() * (std::size_t)window.height(), 0.f);
+
+    if (!src || (src->getBitDepth() != eImageBitDepthFloat)) {
+        return plane;
+    }
+    const int nComps = (int)src->getComponentsCount();
+    const RectI covered = window.intersect(src->getBounds());
+    if ((nComps <= 0) || covered.isNull()) {
+        return plane;
+    }
+    Image::ReadAccess access(src.get());
+    for (int y = covered.y1; y < covered.y2; ++y) {
+        const float* row = (const float*)access.pixelAt(covered.x1, y);
+        if (!row) {
+            continue;
+        }
+        float* out = &plane[(std::size_t)(y - window.y1) * (std::size_t)window.width() + (std::size_t)(covered.x1 - window.x1)];
+        for (int x = 0; x < covered.width(); ++x) {
+            out[x] = channelValue(row + (std::size_t)x * nComps, nComps, channel);
+        }
+    }
+
+    return plane;
+}
+
+struct AreaTap {
+    int index;
+    float weight;
+};
+
+// For each of targetCount equal cells over sourceCount pixels, the pixels it overlaps and the
+// fraction of the cell each covers, so a resample keeps the mean of what it covers.
+std::vector<std::vector<AreaTap>>
+areaTaps(int sourceCount,
+         int targetCount)
+{
+    std::vector<std::vector<AreaTap>> taps((std::size_t)targetCount);
+    const double size = (double)sourceCount / (double)targetCount;
+
+    for (int t = 0; t < targetCount; ++t) {
+        const double a = t * size;
+        const double b = (t + 1) * size;
+        const int first = std::max(0, (int)std::floor(a));
+        const int last = std::min(sourceCount, (int)std::ceil(b));
+        for (int k = first; k < last; ++k) {
+            const double overlap = std::min(b, (double)(k + 1)) - std::max(a, (double)k);
+            if (overlap > 0.) {
+                taps[(std::size_t)t].push_back(AreaTap { k, (float)(overlap / size) });
+            }
+        }
+    }
+
+    return taps;
+}
+
+std::vector<float>
+resampleArea(const std::vector<float>& source,
+             int sourceWidth,
+             int sourceHeight,
+             int width,
+             int height)
+{
+    if ((sourceWidth == width) && (sourceHeight == height)) {
+        return source;
+    }
+    const std::vector<std::vector<AreaTap>> xTaps = areaTaps(sourceWidth, width);
+    const std::vector<std::vector<AreaTap>> yTaps = areaTaps(sourceHeight, height);
+    std::vector<float> rows((std::size_t)width * (std::size_t)sourceHeight, 0.f);
+
+    for (int y = 0; y < sourceHeight; ++y) {
+        const float* in = &source[(std::size_t)y * (std::size_t)sourceWidth];
+        float* out = &rows[(std::size_t)y * (std::size_t)width];
+        for (int x = 0; x < width; ++x) {
+            float sum = 0.f;
+            for (const AreaTap& tap : xTaps[(std::size_t)x]) {
+                sum += tap.weight * in[tap.index];
+            }
+            out[x] = sum;
+        }
+    }
+    std::vector<float> result((std::size_t)width * (std::size_t)height, 0.f);
+    for (int y = 0; y < height; ++y) {
+        float* out = &result[(std::size_t)y * (std::size_t)width];
+        for (const AreaTap& tap : yTaps[(std::size_t)y]) {
+            const float* in = &rows[(std::size_t)tap.index * (std::size_t)width];
+            for (int x = 0; x < width; ++x) {
+                out[x] += tap.weight * in[x];
+            }
+        }
+    }
+
+    return result;
+}
+
+void
+scaleValues(std::vector<float>* values,
+            float factor)
+{
+    for (float& value : *values) {
+        value *= factor;
+    }
+}
+
+// The node's progress task while frames are stepped; one at a time per node.
+class StepProgress {
+public:
+    StepProgress(EffectInstance* effect,
+                 std::atomic<bool>* shown)
+        : _app(effect->getApp())
+        , _node(effect->getNode())
+        , _shown(shown)
+    {
+    }
+
+    ~StepProgress()
+    {
+        if (!_started) {
+            return;
+        }
+        const AppInstancePtr app = _app.lock();
+        const NodePtr node = _node.lock();
+        if (app && node) {
+            app->progressEnd(node);
+        }
+        _shown->store(false);
+    }
+
+    StepProgress(const StepProgress&) = delete;
+    StepProgress& operator=(const StepProgress&) = delete;
+
+    void start(const std::string& message)
+    {
+        const AppInstancePtr app = _app.lock();
+        const NodePtr node = _node.lock();
+
+        if (!app || !node || _started || _shown->exchange(true)) {
+            return;
+        }
+        _started = true;
+        // From another thread the task is registered later, when the main thread gets to it:
+        // until then an update finds none, which is no cancel.
+        _registered = !qApp || (QThread::currentThread() == qApp->thread());
+        app->progressStart(node, message, std::string(), true);
+    }
+
+    // False only when the user cancelled the task.
+    bool update(double progress)
+    {
+        const AppInstancePtr app = _app.lock();
+        const NodePtr node = _node.lock();
+
+        if (!_started || !app || !node) {
+            return true;
+        }
+        if (app->progressUpdate(node, progress)) {
+            _registered = true;
+
+            return true;
+        }
+
+        return !_registered;
+    }
+
+private:
+    const AppInstanceWPtr _app;
+    const NodeWPtr _node;
+    std::atomic<bool>* const _shown;
+    bool _started = false;
+    bool _registered = false;
+};
+} // anon namespace
+
+LoopFrameCache*
+Fluid2D::frameCache() const
+{
+    return _frameCache.get();
+}
+
+U64
+Fluid2D::simulationHash() const
+{
+    std::vector<std::pair<std::string, U64>> entries;
+
+    for (const KnobIPtr& knob : getKnobs_mt_safe()) {
+        if (!knob || !knob->isRenderHashed()) {
+            continue;
+        }
+        entries.push_back(std::make_pair(knob->getName(), knob->getContentHash()));
+    }
+    std::sort(entries.begin(), entries.end());
+    ContentHasher h;
+    h.appendString(std::string("Fluid2D simulation"));
+    h.appendU64(entries.size());
+    for (const std::pair<std::string, U64>& entry : entries) {
+        h.appendString(entry.first);
+        h.appendU64(entry.second);
+    }
+    h.appendU64(_resetGeneration.load());
+    const NodePtr node = getNode();
+    for (int i = 0; i < getNInputs(); ++i) {
+        const NodePtr inputNode = node ? node->getInput(i) : NodePtr();
+        const EffectInstancePtr input = inputNode ? inputNode->getEffectInstance() : EffectInstancePtr();
+        h.appendBool(bool(input));
+        if (input) {
+            h.appendU64(input->getHash());
+        }
+    }
+
+    return h.finalize();
+}
+
+void
+Fluid2D::appendNodeContentHash(ContentHasher& h) const
+{
+    // A reset renders the frames again, which the cached outputs would otherwise stand in for.
+    h.appendU64(_resetGeneration.load());
+}
+
+FramesNeededMap
+Fluid2D::getFramesNeeded(double /*time*/,
+                         ViewIdx /*view*/)
+{
+    return FramesNeededMap();
+}
+
+void
+Fluid2D::onReset()
+{
+    ++_resetGeneration;
+    _frameCache->clear();
+    const NodePtr node = getNode();
+    if (!node || !node->isActivated()) {
+        return;
+    }
+    node->markHashDirty();
+    const AppInstancePtr app = getApp();
+    if (app && qApp && (QThread::currentThread() == qApp->thread())) {
+        app->renderAllViewers(true);
+    }
+}
+
+void
+Fluid2D::refreshSolverWarning(U64 hash,
+                              const std::string& message)
+{
+    QMutexLocker k(&_messageMutex);
+
+    if (message.empty()) {
+        if (!_posted.empty() && (_warnedHash != hash)) {
+            refreshLoopMessage(getNode(), eMessageTypeWarning, std::string(), &_posted);
+        }
+
+        return;
+    }
+    if (_warnedHash == hash) {
+        return;
+    }
+    _warnedHash = hash;
+    refreshLoopMessage(getNode(), eMessageTypeWarning, message, &_posted);
+}
+
+EffectInstance::RenderRoIRetCode
+Fluid2D::pullInputs(int frame,
+                    ViewIdx view,
+                    bool byPassCache,
+                    int width,
+                    int height,
+                    InputPlanes* planes)
+{
+    *planes = InputPlanes();
+    const double time = (double)frame;
+    int formatWidth = 0;
+    int formatHeight = 0;
+    double par = 1.;
+    if (!getFormat(time, view, &formatWidth, &formatHeight, &par) || (formatWidth <= 0) || (formatHeight <= 0)) {
+        return eRenderRoIRetCodeOk;
+    }
+    const KnobChoicePtr densityKnob = _densityChannel.lock();
+    const KnobChoicePtr temperatureKnob = _temperatureChannel.lock();
+    const int densityChannel = densityKnob ? (int)densityKnob->getValueAtTime(time, 0, view) : (int)eFluid2DChannelAlpha;
+    const int temperatureChannel = temperatureKnob ? (int)temperatureKnob->getValueAtTime(time, 0, view) : (int)eFluid2DChannelAlpha;
+    // At full resolution over the whole format, whatever the render asks of this node.
+    const RectI window(0, 0, formatWidth, formatHeight);
+    auto inGrid = [&](const ImagePtr& src, int channel) {
+        return resampleArea(windowPlane(src, window, channel), formatWidth, formatHeight, width, height);
+    };
+
+    for (int inputNb = 0; inputNb < getNInputs(); ++inputNb) {
+        const EffectInstancePtr input = getInput(inputNb);
+        if (!input) {
+            continue;
+        }
+        if ((inputNb == kInputSource) && (densityChannel == eFluid2DChannelNone) && (temperatureChannel == eFluid2DChannelNone)) {
+            continue;
+        }
+        if (aborted()) {
+            return eRenderRoIRetCodeAborted;
+        }
+        ImagePtr src;
+        {
+            InputContextArgs context(this, input, inputNb, time, view);
+            RenderRoIArgs args(time,
+                               RenderScale::identity,
+                               0,
+                               view,
+                               byPassCache,
+                               window,
+                               RectD(),
+                               std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()),
+                               eImageBitDepthFloat,
+                               false,
+                               this,
+                               eStorageModeRAM,
+                               time);
+            std::map<ImageLayerDesc, ImagePtr> images;
+            const RenderRoIRetCode code = renderInputOrTakeFromStore(input, inputNb, &args, &images, this, &context);
+            if (code != eRenderRoIRetCodeOk) {
+                return code;
+            }
+            if (!images.empty()) {
+                src = images.begin()->second;
+            }
+        }
+        if (inputNb == kInputSource) {
+            if (densityChannel != eFluid2DChannelNone) {
+                planes->density = inGrid(src, densityChannel);
+            }
+            if (temperatureChannel != eFluid2DChannelNone) {
+                planes->temperature = inGrid(src, temperatureChannel);
+            }
+        } else if (inputNb == kInputVelocity) {
+            // Full-resolution pixels per frame to cells per frame.
+            planes->velocityX = inGrid(src, eFluid2DChannelRed);
+            planes->velocityY = inGrid(src, eFluid2DChannelGreen);
+            scaleValues(&planes->velocityX, (float)width / (float)formatWidth);
+            scaleValues(&planes->velocityY, (float)height / (float)formatHeight);
+        } else if (inputNb == kInputCollision) {
+            planes->collision = inGrid(src, eFluid2DChannelAlpha);
+        }
+    }
+
+    return eRenderRoIRetCodeOk;
+}
+
+EffectInstance::RenderRoIRetCode
+Fluid2D::simulatedFrame(int frame,
+                        ViewIdx view,
+                        bool byPassCache,
+                        Fluid2DGrid* grid)
+{
+    *grid = Fluid2DGrid();
+    const KnobIntPtr startKnob = _startFrame.lock();
+    const int start = startKnob ? (int)startKnob->getValue() : 1;
+    int width = 0;
+    int height = 0;
+    if (!getDomainSize((double)frame, view, &width, &height)) {
+        return eRenderRoIRetCodeFailed;
+    }
+    if (frame < start) {
+        *grid = Fluid2DGrid(width, height);
+
+        return eRenderRoIRetCodeOk;
+    }
+
+    LoopFrameSeries key;
+    // Taken once: an edit made while the frames step does not mix generations in a series.
+    key.hash = simulationHash();
+    key.view = view;
+    refreshSolverWarning(key.hash, std::string());
+    _frameCache->purgeOtherGenerations(key.hash);
+    ImagePtr stored = _frameCache->lookup(key, frame);
+    if (stored) {
+        return fluid2DUnpack(*stored, grid) ? eRenderRoIRetCodeOk : eRenderRoIRetCodeFailed;
+    }
+
+    std::shared_ptr<Series> series;
+    {
+        QMutexLocker k(&_seriesMutex);
+        _series.erase(std::remove_if(_series.begin(), _series.end(), [&key](const std::shared_ptr<Series>& s) { return (s->key.hash != key.hash) && (s.use_count() == 1); }), _series.end());
+        for (const std::shared_ptr<Series>& s : _series) {
+            if (s->key == key) {
+                series = s;
+                break;
+            }
+        }
+        if (!series) {
+            series = std::make_shared<Series>();
+            series->key = key;
+            _series.push_back(series);
+        }
+    }
+    while (!series->driving.tryLock(50)) {
+        if (aborted()) {
+            return eRenderRoIRetCodeAborted;
+        }
+    }
+    struct DrivingUnlock {
+        QMutex* mutex;
+        ~DrivingUnlock()
+        {
+            mutex->unlock();
+        }
+    } drivingUnlock { &series->driving };
+
+    // Another render may have stepped there meanwhile.
+    stored = _frameCache->lookup(key, frame);
+    if (stored) {
+        return fluid2DUnpack(*stored, grid) ? eRenderRoIRetCodeOk : eRenderRoIRetCodeFailed;
+    }
+    int from = start;
+    int found = 0;
+    ImagePtr previous;
+    Fluid2DGrid state;
+    if ((frame > start) && _frameCache->nearestBefore(key, frame, &found, &previous) && (found >= start) && previous && fluid2DUnpack(*previous, &state) && (state.width == width) && (state.height == height)) {
+        from = found + 1;
+    } else {
+        state = Fluid2DGrid(width, height);
+    }
+    if (series->solverFrame != from - 1) {
+        series->solver.reset();
+    }
+
+    const int total = frame - from + 1;
+    StepProgress progress(this, &_progressShown);
+    if (total > 2) {
+        progress.start(tr("Simulating frames %1 to %2").arg(from).arg(frame).toStdString());
+    }
+    RenderCancellation cancel(this);
+    const int maxThreads = appPTR->getNCPUsAvailableForEffect();
+    for (int j = from; j <= frame; ++j) {
+        if (aborted()) {
+            return eRenderRoIRetCodeAborted;
+        }
+        InputPlanes planes;
+        const RenderRoIRetCode code = pullInputs(j, view, byPassCache, width, height, &planes);
+        if (code != eRenderRoIRetCodeOk) {
+            return code;
+        }
+        Fluid2DParams params = readParams((double)j, view);
+        params.turbulenceTime = (float)(j - start);
+        if (!series->solver.step(&state, planes.inputs(width, height), params, 1.f, cancel, maxThreads)) {
+            // A step stopped part way leaves the solver's warm start from no stored frame.
+            series->solverFrame = INT_MIN;
+
+            return aborted() ? eRenderRoIRetCodeAborted : eRenderRoIRetCodeFailed;
+        }
+        series->solverFrame = j;
+        ++_stepCount;
+        const Fluid2DPressureResult& pressure = series->solver.lastPressure();
+        if (!pressure.converged) {
+            refreshSolverWarning(key.hash,
+                                 tr("The pressure solve stopped at Max V-Cycles before reaching Tolerance at frame %1 (residual %2); "
+                                    "the fluid is a little compressible there. Raise Max V-Cycles or Tolerance.")
+                                     .arg(j)
+                                     .arg((double)pressure.residual)
+                                     .toStdString());
+        }
+        _frameCache->insert(key, start, j, fluid2DPack(state));
+        if (!progress.update((double)(j - from + 1) / (double)total)) {
+            // Cancelled: the frames stepped so far are kept, this one is not output.
+            return eRenderRoIRetCodeFailed;
+        }
+    }
+    *grid = std::move(state);
+
+    return eRenderRoIRetCodeOk;
+} // Fluid2D::simulatedFrame
+
+StatusEnum
+Fluid2D::writeOutput(const RenderActionArgs& args,
+                     const Fluid2DGrid& grid)
+{
+    int formatWidth = 0;
+    int formatHeight = 0;
+    double par = 1.;
+    const bool simulated = (grid.width > 0) && (grid.height > 0) && getFormat(args.time, args.view, &formatWidth, &formatHeight, &par) && (formatWidth > 0) && (formatHeight > 0);
+    // Format pixels per output pixel.
+    const double step = (double)(1u << args.mappedScale.toMipmapLevel());
+    const float velocityX = simulated ? (float)formatWidth / (float)grid.width : 0.f;
+    const float velocityY = simulated ? (float)formatHeight / (float)grid.height : 0.f;
+    auto cellOf = [&](int pixel, int formatSize, int cells) {
+        const int cell = (int)std::floor((pixel + 0.5) * step * (double)cells / (double)formatSize);
+
+        return std::min(cells - 1, std::max(0, cell));
+    };
+
     for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it) {
         const ImagePtr& image = it->second;
         if (!image) {
@@ -532,16 +1098,60 @@ Fluid2D::render(const RenderActionArgs& args)
         if (image->getBitDepth() != eImageBitDepthFloat) {
             return eStatusFailed;
         }
-        const RectI bounds = image->getBounds();
-        if (bounds.isNull()) {
+        const RectI area = args.roi.intersect(image->getBounds());
+        if (area.isNull()) {
             continue;
         }
+        const std::string& layer = it->first.getLayerID();
+        const int nComps = (int)image->getComponentsCount();
         Image::WriteAccess access(image.get());
-        float* pixels = (float*)access.pixelAt(bounds.x1, bounds.y1);
-        std::fill(pixels, pixels + (std::size_t)bounds.width() * (std::size_t)bounds.height() * (std::size_t)image->getComponentsCount(), 0.f);
+        for (int y = area.y1; y < area.y2; ++y) {
+            float* row = (float*)access.pixelAt(area.x1, y);
+            if (!row) {
+                continue;
+            }
+            std::fill(row, row + (std::size_t)area.width() * (std::size_t)nComps, 0.f);
+            if (!simulated) {
+                continue;
+            }
+            const int j = cellOf(y, formatHeight, grid.height);
+            for (int x = area.x1; x < area.x2; ++x) {
+                const int i = cellOf(x, formatWidth, grid.width);
+                const std::size_t cell = (std::size_t)j * grid.cellStride() + i;
+                float* pixel = row + (std::size_t)(x - area.x1) * nComps;
+                if (layer == kFluid2DLayerTemperature) {
+                    pixel[0] = grid.temperature[cell];
+                } else if (layer == kFluid2DLayerVelocity) {
+                    pixel[0] = 0.5f * (grid.u[(std::size_t)j * grid.uStride() + i] + grid.u[(std::size_t)j * grid.uStride() + i + 1]) * velocityX;
+                    if (nComps > 1) {
+                        pixel[1] = 0.5f * (grid.v[(std::size_t)j * grid.vStride() + i] + grid.v[(std::size_t)(j + 1) * grid.vStride() + i]) * velocityY;
+                    }
+                } else if (layer == kFluid2DLayerDensity) {
+                    pixel[0] = grid.density[cell];
+                } else {
+                    std::fill(pixel, pixel + nComps, grid.density[cell]);
+                }
+            }
+        }
     }
 
     return eStatusOK;
+}
+
+StatusEnum
+Fluid2D::render(const RenderActionArgs& args)
+{
+    Fluid2DGrid grid;
+    const RenderRoIRetCode code = simulatedFrame((int)std::floor(args.time), args.view, args.byPassCache, &grid);
+
+    if (code == eRenderRoIRetCodeAborted) {
+        return eStatusOK;
+    }
+    if (code != eRenderRoIRetCodeOk) {
+        return eStatusFailed;
+    }
+
+    return writeOutput(args, grid);
 }
 
 NATRON_NAMESPACE_EXIT

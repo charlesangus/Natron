@@ -26,22 +26,53 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <functional>
+#include <list>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <numbers>
 #include <set>
 #include <span>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <gtest/gtest.h>
 
-#include "Native/NativeGpuParity.h"
+#include <QElapsedTimer>
+#include <QString>
+#include <QThread>
 
+#include "BaseTest.h"
+#include "Gpu/GpuTestSelector.h"
+#include "Native/NativeGpuParity.h"
+#include "NativeParity.h"
+#include "RenderBothWays.h"
+
+#include "Engine/AbortableRenderInfo.h"
+#include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
+#include "Engine/CacheDeviceTier.h"
+#include "Engine/EffectInstance.h"
+#include "Engine/Format.h"
+#include "Engine/FrameRenderContext.h"
+#include "Engine/GpuContext.h"
+#include "Engine/GpuPlacement.h"
+#include "Engine/GpuRegionStrips.h"
+#include "Engine/GpuRegionTask.h"
+#include "Engine/Image.h"
+#include "Engine/ImageLayerDesc.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Generator/CheckerBoard.h"
+#include "Engine/Nodes/Generator/LensFlare.h"
 #include "Engine/Nodes/Generator/LensFlareGhostImage.h"
 #include "Engine/Nodes/Generator/LensFlareGhosts.h"
 #include "Engine/Nodes/Generator/LensFlareRaster.h"
@@ -53,12 +84,22 @@
 #include "Engine/Optics/Prescription.h"
 #include "Engine/Optics/Spectral.h"
 #include "Engine/Optics/Trace.h"
+#include "Engine/ParallelRenderArgs.h"
+#include "Engine/Project.h"
+#include "Engine/RectD.h"
+#include "Engine/RectI.h"
+#include "Engine/RenderScheduler.h"
+#include "Engine/RenderStats.h"
+#include "Engine/TimeLine.h"
+#include "Engine/ViewIdx.h"
 
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuBuffer.h"
+#include "Engine/Gpu/GpuDevice.h"
 #include "Engine/Gpu/GpuLensFlare.h"
 #include "Engine/Gpu/GpuRecord.h"
 #include "Engine/Gpu/GpuRuntime.h"
+#include "Engine/Gpu/GpuSizeClass.h"
 #include "Engine/Gpu/GpuTransfer.h"
 #endif
 
@@ -1196,6 +1237,666 @@ TEST(LensFlareGpu, StarburstMatchesTheCpuWithBlurAndRotation)
     layout.mmPerPixelY = 36. / 2048.;
     layout.renderScale = 0.5;
     expectStarburstParity(vk, texture, cpuTexture, sampler, layout, false);
+}
+
+namespace {
+
+const int kRegionWidth = 96;
+const int kRegionHeight = 64;
+const double kRegionTime = 1.;
+const qint64 kRegionFrameTimeoutMs = 120000;
+const char* const kGlassCatalogue = NATRON_TESTS_FIXTURES_DIR "/../../Gui/Resources/Optics/glass.json";
+const char* const kGrazingLens = "Classic Designs/sonnar50";
+
+// Parity bars of a whole frame: total energy everywhere, and on lenses that trace in float without grazing rays
+// every pixel against the brightest one.
+constexpr double kEnergyTolerance = 0.005;
+constexpr double kPixelTolerance = 1e-3;
+
+struct FrameRun {
+    AbortableRenderInfoPtr abortInfo;
+    RenderStatsPtr stats;
+    FrameRenderContextPtr context;
+    FrameGraph graph;
+    FrameFuturePtr future;
+};
+
+int
+taskOf(const FrameGraph& graph,
+       const NodePtr& node)
+{
+    for (std::size_t i = 0; i < graph.tasks.size(); ++i) {
+        if (graph.tasks[i].key.node == node) {
+            return (int)i;
+        }
+    }
+
+    return -1;
+}
+
+// The pixels of image over window, zero where it has none, as float RGBA rows from the bottom one.
+std::vector<float>
+readRgba(const ImagePtr& image,
+         const RectI& window)
+{
+    std::vector<float> out((std::size_t)window.area() * 4, 0.f);
+
+    if (!image || (image->getBitDepth() != eImageBitDepthFloat)) {
+        return out;
+    }
+    const int nComps = (int)image->getComponentsCount();
+    Image::ReadAccess access = image->getReadRights();
+    for (int y = window.y1; y < window.y2; ++y) {
+        for (int x = window.x1; x < window.x2; ++x) {
+            const float* pixel = (const float*)access.pixelAt(x, y);
+            if (!pixel) {
+                continue;
+            }
+            float* dst = &out[((std::size_t)(y - window.y1) * window.width() + (x - window.x1)) * 4];
+            for (int c = 0; c < std::min(nComps, 4); ++c) {
+                dst[c] = pixel[c];
+            }
+        }
+    }
+
+    return out;
+}
+
+double
+rgbEnergy(const std::vector<float>& rgba)
+{
+    double sum = 0.;
+    for (std::size_t i = 0; i < rgba.size(); ++i) {
+        if ((i % 4) != 3) {
+            sum += rgba[i];
+        }
+    }
+
+    return sum;
+}
+
+float
+rgbPeak(const std::vector<float>& rgba)
+{
+    float peak = 0.f;
+    for (std::size_t i = 0; i < rgba.size(); ++i) {
+        if ((i % 4) != 3) {
+            peak = std::max(peak, rgba[i]);
+        }
+    }
+
+    return peak;
+}
+
+// Strips every region while it lives, so a failed assertion cannot leave the override on.
+struct StripEveryRegion {
+    StripEveryRegion()
+    {
+        // A storage buffer range under one 96x64 RGBA float image (96 KiB) that still holds the pool's smallest
+        // buffer, which every strip is rounded up to.
+        setGpuStripOverridesForTests(gpu::kMinSizeClass, 0);
+    }
+
+    ~StripEveryRegion()
+    {
+        setGpuStripOverridesForTests(0, 0);
+    }
+
+    StripEveryRegion(const StripEveryRegion&) = delete;
+    StripEveryRegion& operator=(const StripEveryRegion&) = delete;
+};
+
+// Makes the device report that it cannot blend float attachments while it lives.
+struct NoRasterFloatBlend {
+    NoRasterFloatBlend()
+    {
+        gpu::GpuDevice::setRasterFloatBlendOffForTests(true);
+    }
+
+    ~NoRasterFloatBlend()
+    {
+        gpu::GpuDevice::setRasterFloatBlendOffForTests(false);
+    }
+
+    NoRasterFloatBlend(const NoRasterFloatBlend&) = delete;
+    NoRasterFloatBlend& operator=(const NoRasterFloatBlend&) = delete;
+};
+
+} // namespace
+
+class LensFlareGpuRegionTest
+    : public BaseTest {
+protected:
+    LensFlareGpuRegionTest()
+        : BaseTest()
+        , _scheduler(0)
+        , _savedBody()
+        , _swappedContext()
+        , _swapped(false)
+        , _gpuReady(false)
+        , _skipReason()
+    {
+    }
+
+    virtual void SetUp() OVERRIDE
+    {
+        BaseTest::SetUp();
+        // Both are false once another test loaded them, from the same bundled files.
+        Optics::LensDatabase::setSharedArchivePath(kLensArchive);
+        Optics::GlassCatalogue::setSharedPath(kGlassCatalogue);
+        ProjectPtr project = getApp()->getProject();
+        project->reset(false, true);
+        project->setAutoSetProjectFormatEnabled(true);
+        project->setOrAddProjectFormat(Format(0, 0, kRegionWidth, kRegionHeight, "lensFlareGpuRegion96x64", 1.));
+        appPTR->clearAllCaches();
+
+        _scheduler = appPTR->getRenderScheduler();
+        _savedBody = _scheduler->getRegionBody();
+        _scheduler->setRegionBody(&runGpuRegion);
+
+        // The application's context may refuse the device (Auto ignores CPU-type ones), so a forced one stands in.
+        GpuContext* app = appPTR->getGpuContext();
+        if (app) {
+            app->waitForInit(std::chrono::seconds(60));
+        }
+        if (app && app->isAvailable()) {
+            _gpuReady = true;
+
+            return;
+        }
+        GpuContextOptions options;
+        options.mode = GpuResolvedMode::Force;
+        options.device = gputest::cpuFallbackSelector();
+        // The context outlives SetUp() and logs again when it recovers from a device loss.
+        std::shared_ptr<std::string> unavailable = std::make_shared<std::string>();
+        options.infoLog = [unavailable](const std::string& line) {
+            *unavailable = line;
+        };
+        std::unique_ptr<GpuContext> forced(new GpuContext(options));
+        if (!forced->waitForInit(std::chrono::seconds(60)) || !forced->isAvailable()) {
+            _skipReason = unavailable->empty() ? std::string("no Vulkan device") : *unavailable;
+
+            return;
+        }
+        _swappedContext = appPTR->swapGpuContextForTests(std::move(forced));
+        _swapped = true;
+        _gpuReady = true;
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        _scheduler->setRegionBody(_savedBody);
+        appPTR->clearAllCaches();
+        getApp()->getProject()->reset(false, true);
+        if (_swapped) {
+            std::unique_ptr<GpuContext> forced = appPTR->swapGpuContextForTests(std::move(_swappedContext));
+            forced.reset();
+            _swapped = false;
+        }
+        BaseTest::TearDown();
+    }
+
+    // The bundled gtest has no GTEST_SKIP, so each test returns early on false.
+    bool gpuOrSkip()
+    {
+        if (_gpuReady) {
+            return true;
+        }
+        const char* require = std::getenv("NATRON_TEST_REQUIRE_GPU");
+        if (require && (std::strcmp(require, "1") == 0)) {
+            ADD_FAILURE() << "NATRON_TEST_REQUIRE_GPU=1 but " << _skipReason;
+        } else {
+            std::printf("[  SKIPPED ] %s\n", _skipReason.c_str());
+        }
+
+        return false;
+    }
+
+    // The ghosts are drawn, which the GPU does only on a device that blends float attachments.
+    static bool rasterRegionsOrSkip()
+    {
+        if (appPTR->getGpuContext()->runtime()->device().info().rasterFloatBlend) {
+            return true;
+        }
+        std::printf("[  SKIPPED ] the device cannot blend float attachments\n");
+
+        return false;
+    }
+
+    // A flare of one light off-centre, with few wavelengths and coarse grids so that a render takes little time.
+    NodePtr makeFlare()
+    {
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_LENSFLARE), PLUGIN_MAJOR_NATRON_LENSFLARE);
+
+        EXPECT_TRUE(bool(node));
+        if (!node) {
+            return node;
+        }
+        EXPECT_TRUE(setKnobValues(node, kLensFlareParamWavelengths, { 3. }));
+        EXPECT_TRUE(setKnobValues(node, kLensFlareParamMinDivisions, { 4. }));
+        EXPECT_TRUE(setKnobValues(node, kLensFlareParamMaxDivisions, { 8. }));
+        EXPECT_TRUE(setKnobValues(node, kLensFlareParamGhostResolution, { 0. }));
+        EXPECT_TRUE(setKnobValues(node, LensFlareOp::lightKnobName(1, kLensFlareLightPositionSuffix), { 30., 40. }));
+
+        return node;
+    }
+
+    bool prepareFrame(const NodePtr& root,
+                      FrameRun* run,
+                      std::string* error)
+    {
+        const RectI renderWindow(0, 0, kRegionWidth, kRegionHeight);
+
+        run->abortInfo = AbortableRenderInfo::create(true, 0);
+        run->stats = std::make_shared<RenderStats>(false);
+        run->stats->setTrackRenderRoICalls(true);
+
+        ParallelRenderArgsSetter frameArgs(kRegionTime,
+                                           ViewIdx(0),
+                                           false /*isRenderUserInteraction*/,
+                                           false /*isSequential*/,
+                                           run->abortInfo,
+                                           root,
+                                           0 /*textureIndex*/,
+                                           getApp()->getTimeLine().get(),
+                                           NodePtr(),
+                                           false /*isAnalysis*/,
+                                           false /*draftMode*/,
+                                           run->stats);
+        std::shared_ptr<FrameRequestMap> request = std::make_shared<FrameRequestMap>();
+        const RectD window(renderWindow.x1, renderWindow.y1, renderWindow.x2, renderWindow.y2);
+        if (EffectInstance::computeRequestPass(kRegionTime, ViewIdx(0), 0, window, root, *request) == eStatusFailed) {
+            *error = "request pass failed";
+
+            return false;
+        }
+        frameArgs.updateNodesRequest(*request);
+
+        run->context = FrameRenderContext::create(kRegionTime,
+                                                  ViewIdx(0),
+                                                  false /*isRenderUserInteraction*/,
+                                                  false /*isSequential*/,
+                                                  run->abortInfo,
+                                                  root,
+                                                  0 /*textureIndex*/,
+                                                  getApp()->getTimeLine().get(),
+                                                  NodePtr(),
+                                                  false /*isAnalysis*/,
+                                                  false /*draftMode*/,
+                                                  run->stats);
+        run->context->setRequest(request);
+        run->graph = RenderScheduler::buildGraph(run->context, root, kRegionTime, ViewIdx(0), 0);
+        if (run->graph.tasks.empty()) {
+            *error = "empty graph";
+
+            return false;
+        }
+        // The flare's layers are its default planes too; a viewer asks for the colour plane alone.
+        run->graph.tasks.front().components.assign(1, ImageLayerDesc::getRGBAComponents());
+
+        return true;
+    }
+
+    // Places, as placeGraph() would if every region were accepted, the tasks of node its effect can render on the GPU.
+    static void placeOnGpu(FrameRun* run,
+                           const NodePtr& node)
+    {
+        const Node* gpuNode = node.get();
+        const FrameRenderContextPtr context = run->context;
+        PlacementInputs inputs;
+        inputs.canRenderOnGpu = [gpuNode, context](const FrameGraph::Task& task, GpuRefusal*) {
+            std::vector<GpuTaskPlane> planes;
+
+            return (task.key.node.get() == gpuNode) && makeGpuTaskPlanes(task, *context, &planes);
+        };
+        inputs.readsRaw = taskReadsRaw;
+        placeGraph(run->graph, inputs);
+    }
+
+    bool render(FrameRun* run)
+    {
+        run->future = _scheduler->submit(run->context, std::move(run->graph), RenderScheduler::Priority::Interactive);
+        QElapsedTimer timer;
+        timer.start();
+        while (!run->future->isFinished()) {
+            if (timer.elapsed() > kRegionFrameTimeoutMs) {
+                _scheduler->abort(run->context);
+                run->future->wait();
+
+                return false;
+            }
+            QThread::msleep(1);
+        }
+
+        return run->future->wait() == EffectInstance::eRenderRoIRetCodeOk;
+    }
+
+    static std::vector<float> colourOf(const FrameRun& run)
+    {
+        const std::map<ImageLayerDesc, ImagePtr> rootPlanes = run.future->getRootPlanes();
+        for (std::map<ImageLayerDesc, ImagePtr>::const_iterator it = rootPlanes.begin(); it != rootPlanes.end(); ++it) {
+            if (it->first.isColorLayer()) {
+                return readRgba(it->second, RectI(0, 0, kRegionWidth, kRegionHeight));
+            }
+        }
+        ADD_FAILURE() << "the frame has no colour plane";
+
+        return std::vector<float>();
+    }
+
+    static int renderRoICallsOf(const FrameRun& run,
+                                const NodePtr& node)
+    {
+        int calls = 0;
+        const std::map<std::tuple<std::string, double, int>, int> all = run.stats->getRenderRoICalls();
+        for (std::map<std::tuple<std::string, double, int>, int>::const_iterator it = all.begin(); it != all.end(); ++it) {
+            if (std::get<0>(it->first) == node->getScriptName_mt_safe()) {
+                calls += it->second;
+            }
+        }
+
+        return calls;
+    }
+
+    static int gpuRunsOf(const FrameRun& run,
+                         const NodePtr& node)
+    {
+        const std::map<std::string, int> runs = run.stats->getGpuTasksPerNode();
+        const std::map<std::string, int>::const_iterator found = runs.find(node->getScriptName_mt_safe());
+
+        return (found == runs.end()) ? 0 : found->second;
+    }
+
+    static int fallbacksOf(const FrameRun& run)
+    {
+        int total = 0;
+        for (const std::pair<const std::string, int>& reason : run.stats->getCpuFallbackReasons()) {
+            total += reason.second;
+        }
+
+        return total;
+    }
+
+    // Regions of one frame may run at once, so their reports are collected under a lock.
+    struct RegionReports {
+        std::mutex mutex;
+        std::vector<RenderScheduler::RegionReport> reports;
+    };
+
+    // Runs the regions on the GPU and keeps a copy of each one's report.
+    std::shared_ptr<RegionReports> collectRegionReports()
+    {
+        std::shared_ptr<RegionReports> collected = std::make_shared<RegionReports>();
+        _scheduler->setRegionBody([collected](const FrameRenderContextPtr& context,
+                                              const FrameGraph& graph,
+                                              int region,
+                                              const RenderScheduler::CpuFallbackLease& lease,
+                                              std::map<ImageLayerDesc, ImagePtr>* rootPlanes,
+                                              RenderScheduler::RegionReport* report) {
+            const EffectInstance::RenderRoIRetCode code = runGpuRegion(context, graph, region, lease, rootPlanes, report);
+            std::lock_guard<std::mutex> lock(collected->mutex);
+            collected->reports.push_back(*report);
+
+            return code;
+        });
+
+        return collected;
+    }
+
+    // Drops the images of earlier renders from both tiers, so that the next render runs the flare again. The flare's
+    // own caches of traces stay.
+    static void clearImageCaches()
+    {
+        appPTR->clearNodeCache();
+        const CacheDeviceTierPtr tier = appPTR->getDeviceCacheTier();
+        if (tier) {
+            tier->clear();
+        }
+    }
+
+    // Also drops the flare's caches of traces, as Clear All Caches does.
+    static void clearCaches()
+    {
+        appPTR->clearAllCaches();
+        clearImageCaches();
+    }
+
+    // Renders flare on the GPU as a region of its own, which must run there on the graphics queue with no fallback,
+    // and reads its colour into *pixels.
+    void renderOnGpu(const NodePtr& flare,
+                     FrameRun* run,
+                     RenderScheduler::RegionReport* report,
+                     std::vector<float>* pixels)
+    {
+        std::string error;
+        ASSERT_TRUE(prepareFrame(flare, run, &error)) << error;
+        placeOnGpu(run, flare);
+        ASSERT_EQ(1u, run->graph.regions.size());
+        ASSERT_EQ(1u, run->graph.regions[0].members.size());
+
+        const std::shared_ptr<RegionReports> collected = collectRegionReports();
+        ASSERT_TRUE(render(run));
+        {
+            std::lock_guard<std::mutex> lock(collected->mutex);
+            ASSERT_EQ(1u, collected->reports.size());
+            *report = collected->reports[0];
+        }
+        EXPECT_TRUE(report->graphicsQueue);
+        EXPECT_TRUE(report->cpuFallback.empty()) << report->cpuFallback;
+        EXPECT_EQ(0, fallbacksOf(*run));
+        EXPECT_GE(gpuRunsOf(*run, flare), 1);
+        EXPECT_EQ(0, renderRoICallsOf(*run, flare)) << "the flare rendered on the CPU";
+        *pixels = colourOf(*run);
+    }
+
+    void renderOnCpu(const NodePtr& flare,
+                     std::vector<float>* pixels)
+    {
+        GpuPlacementOffGuard off;
+        std::vector<RenderedPlane> planes;
+        std::string error;
+        ASSERT_TRUE(renderNodePlanesDirect(flare, kRegionTime, ViewIdx(0), 0, RectI(0, 0, kRegionWidth, kRegionHeight), std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()), &planes, &error)) << error;
+        ASSERT_EQ(1u, planes.size());
+        *pixels = planes.front().pixels;
+    }
+
+    // Renders flare on the GPU, then on the CPU with every cache cleared, and compares the totals and, when
+    // `perPixel`, every pixel against the brightest.
+    void expectParity(const NodePtr& flare,
+                      bool perPixel)
+    {
+        clearCaches();
+        FrameRun run;
+        RenderScheduler::RegionReport report;
+        std::vector<float> gpuPixels;
+        ASSERT_NO_FATAL_FAILURE(renderOnGpu(flare, &run, &report, &gpuPixels));
+        clearCaches();
+        std::vector<float> cpuPixels;
+        ASSERT_NO_FATAL_FAILURE(renderOnCpu(flare, &cpuPixels));
+        ASSERT_EQ(cpuPixels.size(), gpuPixels.size());
+
+        const double cpuEnergy = rgbEnergy(cpuPixels);
+        const double gpuEnergy = rgbEnergy(gpuPixels);
+        ASSERT_GT(cpuEnergy, 0.) << "the CPU render is black, which proves nothing";
+        EXPECT_LE(std::fabs(gpuEnergy - cpuEnergy), kEnergyTolerance * cpuEnergy) << "CPU " << cpuEnergy << ", GPU " << gpuEnergy;
+        if (!perPixel) {
+            return;
+        }
+        const float peak = rgbPeak(cpuPixels);
+        float worst = 0.f;
+        std::size_t worstAt = 0;
+        for (std::size_t i = 0; i < cpuPixels.size(); ++i) {
+            const float diff = std::fabs(cpuPixels[i] - gpuPixels[i]);
+            if (!(diff <= worst)) {
+                worst = diff;
+                worstAt = i;
+            }
+        }
+        EXPECT_LE(worst, kPixelTolerance * peak) << "worst at pixel " << (worstAt / 4) << " channel " << (worstAt % 4) << ": CPU " << cpuPixels[worstAt] << ", GPU " << gpuPixels[worstAt] << ", peak " << peak;
+    }
+
+    // Places flare as a render would and expects it on the CPU for want of a GPU path, then renders it there.
+    void expectPlacedOnTheCpu(const NodePtr& flare)
+    {
+        clearCaches();
+        FrameRun run;
+        std::string error;
+        ASSERT_TRUE(prepareFrame(flare, &run, &error)) << error;
+        placeGraph(run.graph, makeRenderPlacementInputs(run.context));
+        const int task = taskOf(run.graph, flare);
+        ASSERT_GE(task, 0);
+        EXPECT_TRUE(run.graph.tasks[task].device == FrameGraph::Device::Cpu);
+        EXPECT_TRUE(run.graph.tasks[task].placementReason == FrameGraph::PlacementReason::NoGpuPath);
+
+        ASSERT_TRUE(render(&run));
+        EXPECT_EQ(0, gpuRunsOf(run, flare));
+        EXPECT_GT(renderRoICallsOf(run, flare), 0);
+    }
+
+    RenderScheduler* _scheduler;
+    RenderScheduler::RegionBody _savedBody;
+    std::unique_ptr<GpuContext> _swappedContext;
+    bool _swapped;
+    bool _gpuReady;
+    std::string _skipReason;
+};
+
+TEST_F(LensFlareGpuRegionTest, DrawsInARegionOnTheGraphicsQueue)
+{
+    if (!gpuOrSkip() || !rasterRegionsOrSkip()) {
+        return;
+    }
+    const NodePtr flare = makeFlare();
+    ASSERT_TRUE(flare != nullptr);
+
+    clearCaches();
+    FrameRun run;
+    RenderScheduler::RegionReport report;
+    std::vector<float> pixels;
+    ASSERT_NO_FATAL_FAILURE(renderOnGpu(flare, &run, &report, &pixels));
+    EXPECT_EQ(1, run.stats->getGpuRegionsRun());
+    EXPECT_EQ(0, report.strips);
+    EXPECT_GT(rgbEnergy(pixels), 0.) << "the GPU render is black";
+}
+
+TEST_F(LensFlareGpuRegionTest, StripsMatchTheWholeRender)
+{
+    if (!gpuOrSkip() || !rasterRegionsOrSkip()) {
+        return;
+    }
+    const NodePtr flare = makeFlare();
+    ASSERT_TRUE(flare != nullptr);
+
+    clearCaches();
+    FrameRun wholeRun;
+    RenderScheduler::RegionReport wholeReport;
+    std::vector<float> whole;
+    ASSERT_NO_FATAL_FAILURE(renderOnGpu(flare, &wholeRun, &wholeReport, &whole));
+    ASSERT_EQ(0, wholeReport.strips);
+
+    const std::uint64_t traces = LensFlare::gpuTraceCount();
+    clearImageCaches();
+    std::vector<float> stripped;
+    {
+        const StripEveryRegion strip;
+        FrameRun stripRun;
+        RenderScheduler::RegionReport stripReport;
+        ASSERT_NO_FATAL_FAILURE(renderOnGpu(flare, &stripRun, &stripReport, &stripped));
+        EXPECT_GT(stripReport.strips, 1);
+    }
+    EXPECT_EQ(traces, LensFlare::gpuTraceCount()) << "the strips traced the lens again";
+    ASSERT_EQ(whole.size(), stripped.size());
+
+    const float peak = rgbPeak(whole);
+    ASSERT_GT(peak, 0.f) << "the GPU render is black, which proves nothing";
+    float worst = 0.f;
+    std::size_t worstAt = 0;
+    for (std::size_t i = 0; i < whole.size(); ++i) {
+        const float diff = std::fabs(whole[i] - stripped[i]);
+        if (!(diff <= worst)) {
+            worst = diff;
+            worstAt = i;
+        }
+    }
+    // A strip draws the same triangles in the same order over its own rows; only the blend's rounding may differ.
+    EXPECT_LE(worst, 1e-5f * peak) << "worst at pixel " << (worstAt / 4) << " channel " << (worstAt % 4) << ": whole " << whole[worstAt] << ", stripped " << stripped[worstAt];
+}
+
+TEST_F(LensFlareGpuRegionTest, SecondRenderOfAFrameRunsNoNewPreprocess)
+{
+    if (!gpuOrSkip() || !rasterRegionsOrSkip()) {
+        return;
+    }
+    const NodePtr flare = makeFlare();
+    ASSERT_TRUE(flare != nullptr);
+
+    clearCaches();
+    const std::uint64_t preprocessesBefore = LensFlare::preprocessCount();
+    const std::uint64_t tracesBefore = LensFlare::gpuTraceCount();
+    {
+        FrameRun run;
+        RenderScheduler::RegionReport report;
+        std::vector<float> pixels;
+        ASSERT_NO_FATAL_FAILURE(renderOnGpu(flare, &run, &report, &pixels));
+    }
+    const std::uint64_t preprocesses = LensFlare::preprocessCount();
+    const std::uint64_t traces = LensFlare::gpuTraceCount();
+    EXPECT_GT(preprocesses, preprocessesBefore);
+    EXPECT_GT(traces, tracesBefore);
+
+    clearImageCaches();
+    FrameRun again;
+    RenderScheduler::RegionReport report;
+    std::vector<float> pixels;
+    ASSERT_NO_FATAL_FAILURE(renderOnGpu(flare, &again, &report, &pixels));
+    EXPECT_EQ(preprocesses, LensFlare::preprocessCount()) << "the second render preprocessed the ghosts again";
+    EXPECT_EQ(traces, LensFlare::gpuTraceCount()) << "the second render traced the lens again";
+}
+
+TEST_F(LensFlareGpuRegionTest, NoFloatBlendPlacesItOnTheCpu)
+{
+    if (!gpuOrSkip()) {
+        return;
+    }
+    const NoRasterFloatBlend noBlend;
+    const NodePtr flare = makeFlare();
+    ASSERT_TRUE(flare != nullptr);
+    expectPlacedOnTheCpu(flare);
+}
+
+TEST_F(LensFlareGpuRegionTest, ConnectedDepthPlacesItOnTheCpu)
+{
+    if (!gpuOrSkip()) {
+        return;
+    }
+    const NodePtr flare = makeFlare();
+    ASSERT_TRUE(flare != nullptr);
+    const NodePtr depth = createNode(QString::fromUtf8(PLUGINID_NATRON_CHECKERBOARD), PLUGIN_MAJOR_NATRON_CHECKERBOARD);
+    ASSERT_TRUE(depth != nullptr);
+    connectNodes(depth, flare, kLensFlareInputDepth, true);
+    expectPlacedOnTheCpu(flare);
+}
+
+TEST_F(LensFlareGpuRegionTest, DefaultLensMatchesTheCpuPerPixel)
+{
+    if (!gpuOrSkip() || !rasterRegionsOrSkip()) {
+        return;
+    }
+    const NodePtr flare = makeFlare();
+    ASSERT_TRUE(flare != nullptr);
+    expectParity(flare, true);
+}
+
+// Float tracing moves grazing rays by more than a pixel, so only the energy is held to the CPU's.
+TEST_F(LensFlareGpuRegionTest, GrazingLensMatchesTheCpuEnergy)
+{
+    if (!gpuOrSkip() || !rasterRegionsOrSkip()) {
+        return;
+    }
+    const NodePtr flare = makeFlare();
+    ASSERT_TRUE(flare != nullptr);
+    ASSERT_TRUE(setKnobValue(flare, "lens", std::string(kGrazingLens)));
+    expectParity(flare, false);
 }
 
 #else // NATRON_HAVE_GPU

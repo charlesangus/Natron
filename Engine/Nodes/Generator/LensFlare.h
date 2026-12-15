@@ -364,6 +364,7 @@ private:
 static_assert(PointOp<LensFlareOp>);
 
 class LensFlareTraceCache;
+class LensFlareGridCache;
 
 /**
  * @brief The LensFlare node: a GeneratorNode over LensFlareOp whose render traces every enabled
@@ -401,6 +402,18 @@ public:
      * action, whatever planes it drew.
      **/
     static std::uint64_t drawCount();
+
+    /**
+     * @brief How many times every LensFlare in the process has run the CPU preprocess of one
+     * light (the cull, the divisions and the grid fit), for a CPU render or a GPU one.
+     **/
+    static std::uint64_t preprocessCount();
+
+    /**
+     * @brief How many light traces every LensFlare in the process has recorded on a device rather
+     * than found in the device's cache.
+     **/
+    static std::uint64_t gpuTraceCount();
 
     /**
      * @brief The layer that carries output, which is neither Comp nor Diagram: RGB, the
@@ -465,6 +478,29 @@ protected:
 
     virtual StatusEnum renderOp(const RenderActionArgs& args,
                                 const StagePlan& plan) OVERRIDE WARN_UNUSED_RETURN;
+
+    // The GPU draws Comp, Flare and Starburst into the RGBA plane. Every other plane, ghosts on a
+    // device that cannot blend float attachments, and a connected Depth or aperture input render on
+    // the CPU.
+    virtual bool canRenderOpOnGpu(const GpuQuery& query) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual bool opRendersCustomGpu() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
+    virtual bool opGpuRecordsDraws(const GpuQuery& query) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Resolves the lights and the lens as drawFlare() does, runs the CPU preprocess of each
+     * light it has no device trace for, and records on the device what the cache lacks: the
+     * traces, their triangles, the ghost image and the starburst textures. Fails, so that the CPU
+     * renders and shows the error, wherever drawFlare() would set one.
+     **/
+    virtual StatusEnum prepareOpGpu(const GpuPrepareArgs& args,
+                                    std::shared_ptr<const void>* prepared) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual StatusEnum renderOpGpu(const GpuRenderArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
 private:
     // One interleaved RGB buffer over the render window, row y1 first, per output to draw; null
@@ -536,6 +572,8 @@ private:
                    int* channel);
 
     std::unique_ptr<LensFlareTraceCache> _traceCache;
+    // The preprocessed grids of recent lights, which a GPU render traces on the device.
+    std::unique_ptr<LensFlareGridCache> _gridCache;
     std::unique_ptr<LensFlareUsdLights> _usdLights;
     std::mutex _renderErrorMutex;
     std::string _renderError;

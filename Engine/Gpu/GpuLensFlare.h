@@ -380,8 +380,8 @@ struct GpuLensFlareRaster {
     GpuBuffer supersampled;
     // width x height RGBA floats, row windowY1 first; alpha is 0.
     GpuBuffer image;
-    // The draws' sample weights and, without a ghost image, the empty one they bind.
-    GpuBuffer colours;
+    // Each light's sample weights and, without a ghost image, the empty one the draws bind.
+    std::vector<GpuBuffer> colours;
     GpuBuffer noImage;
     uint32_t width = 0;
     uint32_t height = 0;
@@ -403,6 +403,46 @@ GpuStatus recordLensFlareRaster(GpuRecordContext& ctx,
                                 const std::vector<std::array<double, 3>>& colours,
                                 const GpuLensFlareRasterSettings& settings,
                                 GpuLensFlareRaster& out);
+
+// One light of recordLensFlareRasterLights(): its trace, its triangles and their sample weights.
+struct GpuLensFlareRasterLight {
+    const GpuLensFlareTrace* trace = nullptr;
+    const GpuLensFlareTriangles* triangles = nullptr;
+    std::vector<std::array<double, 3>> colours;
+};
+
+// recordLensFlareRaster() of several lights into one attachment, in the order given, as LensFlare adds each light's
+// ghosts into the same image. A light with no ghosts draws nothing, and no lights leave the image black. Every light
+// must hold as many colours as its triangles have instances.
+GpuStatus recordLensFlareRasterLights(GpuRecordContext& ctx,
+                                      std::span<const GpuLensFlareRasterLight> lights,
+                                      const GpuBuffer* image,
+                                      uint32_t imageWidth,
+                                      uint32_t imageHeight,
+                                      const GpuLensFlareRasterSettings& settings,
+                                      GpuLensFlareRaster& out);
+
+// Mirrors OutputPass in Kernels/lensflare_output.slang.
+struct GpuLensFlareOutputPass {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t offset = 0;
+    uint32_t rowStride = 0;
+    uint32_t channels = 7;
+};
+
+// Records the copy of image, width x height RGBA floats, into output, an RGBA image whose pixel (0, 0) of the copy
+// starts at float offset and whose rows are rowStride floats apart, with LensFlare's finitePositive on each colour
+// whose bit (1 red, 2 green, 4 blue) channels sets, 0 in every other colour and alpha 0. image must be ordered before this by a computeBarrier() when written by a dispatch of the same
+// context; nothing orders this against later work.
+GpuStatus recordLensFlareOutput(GpuRecordContext& ctx,
+                                const GpuBuffer& image,
+                                uint32_t width,
+                                uint32_t height,
+                                const GpuBuffer& output,
+                                uint32_t offset,
+                                uint32_t rowStride,
+                                uint32_t channels);
 
 // LensFlareGhostImage::Settings past the aperture, which the caller turns into aperture tables, and its constants.
 struct GpuLensFlareGhostImageSettings {

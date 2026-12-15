@@ -209,9 +209,9 @@ public:
     bool cloneAndCheckIfChanged(const Curve& other);
 
     /**
-     * @brief Makes the keyframes from the one before time to the one after time those of other:
-     * its keyframe at time, or the lack of one, and the neighbours whose derivatives adding,
-     * moving or removing it refreshed. Derivatives are copied, not recomputed. The keyframes
+     * @brief Makes the keyframes from two before time to two after time those of other: its
+     * keyframe at time, or the lack of one, and the neighbours whose derivatives adding,
+     * changing or removing it refreshed. Derivatives are copied, not recomputed. The keyframes
      * outside that span must already equal other's; a periodic curve is cloned whole.
      **/
     void copyKeyFrameFrom(const Curve& other, double time);
@@ -442,6 +442,28 @@ private:
      * The value pointed to by key before this call is now pointed to by the iterator returned by this function.
      **/
     KeyFrameSet::iterator evaluateCurveChanged(CurveChangedReasonEnum reason, KeyFrameSet::iterator key) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Same as evaluateCurveChanged() for a keyframe that setKeyFrameValueAndTimeNoUpdate()
+     * took from previousTime: the keyframes on both sides of previousTime are refreshed as well.
+     **/
+    KeyFrameSet::iterator evaluateKeyFrameMoved(double previousTime, KeyFrameSet::iterator key) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Appends to times the time of each keyframe with automatic derivatives within two
+     * keyframes of pos, wrapping around a periodic curve. pos may be end(), standing for the
+     * place after the last keyframe. pos itself is skipped when includePos is false.
+     **/
+    void appendAutomaticKeyTimesNear(KeyFrameSet::const_iterator pos, bool includePos, std::vector<double>* times) const;
+
+    /**
+     * @brief Recomputes the automatic derivatives of the keyframes at the given times, so that they
+     * equal those refreshAllAutomaticDerivatives() would give. Cubic keys are the exception: each
+     * reads its neighbour's derivative along the whole run of cubic keys.
+     **/
+    void refreshAutomaticDerivatives(const std::vector<double>& times);
+    void refreshAllAutomaticDerivatives();
+
     KeyFrameSet::iterator refreshDerivatives(CurveChangedReasonEnum reason, KeyFrameSet::iterator key);
     KeyFrameSet::iterator setKeyFrameValueAndTimeNoUpdate(double value, double time, KeyFrameSet::iterator k) WARN_UNUSED_RETURN;
 

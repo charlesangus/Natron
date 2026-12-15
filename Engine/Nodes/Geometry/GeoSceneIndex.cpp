@@ -60,8 +60,11 @@
 #include <pxr/imaging/hd/geomSubsetSchema.h>
 #include <pxr/imaging/hd/instancedBySchema.h>
 #include <pxr/imaging/hd/instancerTopologySchema.h>
+#include <pxr/imaging/hd/materialBindingSchema.h>
+#include <pxr/imaging/hd/materialBindingsSchema.h>
 #include <pxr/imaging/hd/meshSchema.h>
 #include <pxr/imaging/hd/meshTopologySchema.h>
+#include <pxr/imaging/hd/overlayContainerDataSource.h>
 #include <pxr/imaging/hd/primOriginSchema.h>
 #include <pxr/imaging/hd/primvarSchema.h>
 #include <pxr/imaging/hd/primvarsSchema.h>
@@ -925,6 +928,86 @@ struct GeoSceneIndex::Snapshot {
     void splitByViewportLod(const SdfPath& instancerPath, const ValuesReader& valuesOf);
 };
 
+struct GeoSceneIndex::Bindings {
+    struct Subset {
+        VtIntArray faces;
+        HdContainerDataSourceHandle dataSource;
+    };
+
+    SdfPath material;
+    TfToken subsetName;
+    // The materialBindings container every bound prim carries, and a prim-level container holding
+    // only it, which a whole mesh's own data source is overlaid with.
+    HdContainerDataSourceHandle bindings;
+    HdContainerDataSourceHandle bound;
+    // Index paths of the mesh prims bound whole.
+    std::set<SdfPath> meshes;
+    // By the subset prim's index path.
+    std::map<SdfPath, Subset> subsets;
+
+    const Subset* findSubset(const SdfPath& path) const
+    {
+        const auto it = subsets.find(path);
+
+        return it == subsets.end() ? nullptr : &it->second;
+    }
+
+    /**
+     * The notices that turn the prims @p before serves into those @p after serves. @p rebuilt
+     * tells whether the same notices add the prim at a path, which then needs no dirty and has
+     * its subset added afresh; @p dropped tells whether they remove it, with its subset.
+     **/
+    static void diff(const Bindings* before,
+                     const Bindings* after,
+                     const std::function<bool(const SdfPath&)>& rebuilt,
+                     const std::function<bool(const SdfPath&)>& dropped,
+                     HdSceneIndexObserver::RemovedPrimEntries* removed,
+                     HdSceneIndexObserver::AddedPrimEntries* added,
+                     HdSceneIndexObserver::DirtiedPrimEntries* dirtied);
+};
+
+void
+GeoSceneIndex::Bindings::diff(const Bindings* before,
+                              const Bindings* after,
+                              const std::function<bool(const SdfPath&)>& rebuilt,
+                              const std::function<bool(const SdfPath&)>& dropped,
+                              HdSceneIndexObserver::RemovedPrimEntries* removed,
+                              HdSceneIndexObserver::AddedPrimEntries* added,
+                              HdSceneIndexObserver::DirtiedPrimEntries* dirtied)
+{
+    static const std::set<SdfPath> noMeshes;
+    static const std::map<SdfPath, Subset> noSubsets;
+    const std::set<SdfPath>& meshesBefore = before ? before->meshes : noMeshes;
+    const std::set<SdfPath>& meshesAfter = after ? after->meshes : noMeshes;
+    const bool sameMaterial = before && after && (before->material == after->material);
+
+    std::set<SdfPath> meshes(meshesBefore.begin(), meshesBefore.end());
+    meshes.insert(meshesAfter.begin(), meshesAfter.end());
+    for (const SdfPath& mesh : meshes) {
+        const bool wasBound = meshesBefore.count(mesh) > 0;
+        const bool isBound = meshesAfter.count(mesh) > 0;
+        if (((wasBound != isBound) || !sameMaterial) && !rebuilt(mesh) && !dropped(mesh)) {
+            dirtied->emplace_back(mesh, HdDataSourceLocatorSet { HdMaterialBindingsSchema::GetDefaultLocator() });
+        }
+    }
+
+    const std::map<SdfPath, Subset>& subsetsBefore = before ? before->subsets : noSubsets;
+    const std::map<SdfPath, Subset>& subsetsAfter = after ? after->subsets : noSubsets;
+    for (const auto& entry : subsetsBefore) {
+        if (!subsetsAfter.count(entry.first) && !dropped(entry.first.GetParentPath())) {
+            removed->emplace_back(entry.first);
+        }
+    }
+    for (const auto& entry : subsetsAfter) {
+        const auto was = subsetsBefore.find(entry.first);
+        if ((was == subsetsBefore.end()) || rebuilt(entry.first.GetParentPath())) {
+            added->emplace_back(entry.first, HdPrimTypeTokens->geomSubset);
+        } else if (!sameMaterial || (was->second.faces != entry.second.faces)) {
+            dirtied->emplace_back(entry.first, HdDataSourceLocatorSet { HdGeomSubsetSchema::GetDefaultLocator(), HdMaterialBindingsSchema::GetDefaultLocator() });
+        }
+    }
+} // GeoSceneIndex::Bindings::diff
+
 HdContainerDataSourceHandle
 GeoSceneIndex::Snapshot::buildInstancePrimvars(const Prim& prim,
                                                const GeoUsdValueMap* values) const
@@ -1536,6 +1619,132 @@ GeoSceneIndex::snapshot() const
     return _snapshot;
 }
 
+void
+GeoSceneIndex::served(std::shared_ptr<const Snapshot>* snapshot,
+                      std::shared_ptr<const Bindings>* bindings) const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    *snapshot = _snapshot;
+    *bindings = _bindings;
+}
+
+std::shared_ptr<const GeoSceneIndex::Bindings>
+GeoSceneIndex::resolveBindings(const Snapshot& snapshot,
+                               const GeoMaterialAssignment* assignment) const
+{
+    if (!assignment || !snapshot.convert || !SdfPath::IsValidPathString(assignment->material)) {
+        return nullptr;
+    }
+    const SdfPath material(assignment->material);
+    if (!material.IsAbsolutePath() || !material.IsPrimPath()) {
+        return nullptr;
+    }
+    const GeoUsdConvert& c = *snapshot.convert;
+    auto bindings = std::make_shared<Bindings>();
+    bindings->material = material;
+    const HdDataSourceBaseHandle binding = HdMaterialBindingSchema::Builder().SetPath(HdRetainedTypedSampledDataSource<SdfPath>::New(material)).Build();
+    const TfToken purposes[] = { HdMaterialBindingsSchemaTokens->allPurpose, HdTokens->preview };
+    const HdDataSourceBaseHandle values[] = { binding, binding };
+    bindings->bindings = HdMaterialBindingsSchema::BuildRetained(2, purposes, values);
+    bindings->bound = HdRetainedContainerDataSource::New(HdMaterialBindingsSchema::GetSchemaToken(), bindings->bindings);
+
+    // Only a mesh served from its own partition: a prototype's prims belong to the prototype's
+    // convert, and a stand-in draws no faces of its own.
+    const auto meshAt = [&](const std::string& convertPath, SdfPath* path) -> const Prim* {
+        if (!SdfPath::IsValidPathString(convertPath)) {
+            return nullptr;
+        }
+        const SdfPath source(convertPath);
+        if (!source.IsAbsolutePath() || !source.IsPrimPath()) {
+            return nullptr;
+        }
+        *path = indexPath(source);
+        const Prim* prim = snapshot.find(*path);
+        if (!prim || (prim->type != HdPrimTypeTokens->mesh) || (prim->partition < 0) || !prim->instancer.IsEmpty() || (prim->lod != eViewportLodFull)
+            || (c.partitionKind(std::size_t(prim->partition)) != eGeoUsdPrimMesh)) {
+            return nullptr;
+        }
+
+        return prim;
+    };
+    for (const std::string& mesh : assignment->meshes) {
+        SdfPath path;
+        if (meshAt(mesh, &path)) {
+            bindings->meshes.insert(path);
+        }
+    }
+    if (SdfPath::IsValidIdentifier(assignment->subsetName)) {
+        bindings->subsetName = TfToken(assignment->subsetName);
+        for (const GeoMaterialAssignment::Subset& subset : assignment->subsets) {
+            SdfPath meshPath;
+            const Prim* mesh = meshAt(subset.mesh, &meshPath);
+            if (!mesh || subset.faces.empty()) {
+                continue;
+            }
+            const std::size_t faceCount = c.partitionPrimitives(std::size_t(mesh->partition)).size();
+            VtIntArray faces;
+            faces.reserve(subset.faces.size());
+            bool within = true;
+            for (int face : subset.faces) {
+                within = within && (face >= 0) && (std::size_t(face) < faceCount);
+                faces.push_back(face);
+            }
+            const SdfPath path = meshPath.AppendChild(bindings->subsetName);
+            // A prim the convert serves at that path keeps it.
+            if (!within || snapshot.find(path)) {
+                continue;
+            }
+            const TfToken names[] = { HdPrimOriginSchema::GetSchemaToken(), HdGeomSubsetSchema::GetSchemaToken(), HdMaterialBindingsSchema::GetSchemaToken() };
+            const HdDataSourceBaseHandle sources[] = { primOriginSource(mesh->source.AppendChild(bindings->subsetName)),
+                                                       HdGeomSubsetSchema::Builder()
+                                                           .SetType(HdGeomSubsetSchema::BuildTypeDataSource(HdGeomSubsetSchemaTokens->typeFaceSet))
+                                                           .SetIndices(HdRetainedTypedSampledDataSource<VtIntArray>::New(faces))
+                                                           .Build(),
+                                                       bindings->bindings };
+            Bindings::Subset& entry = bindings->subsets[path];
+            entry.faces = faces;
+            entry.dataSource = HdRetainedContainerDataSource::New(3, names, sources);
+        }
+    }
+    if (bindings->meshes.empty() && bindings->subsets.empty()) {
+        return nullptr;
+    }
+
+    return bindings;
+} // GeoSceneIndex::resolveBindings
+
+void
+GeoSceneIndex::setMaterialBindings(std::shared_ptr<const GeoMaterialAssignment> assignment)
+{
+    std::shared_ptr<const Snapshot> current;
+    std::shared_ptr<const Bindings> before;
+    served(&current, &before);
+    const std::shared_ptr<const Bindings> after = resolveBindings(*current, assignment.get());
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _assignment = std::move(assignment);
+        _bindings = after;
+    }
+    if (!_IsObserved() || (!before && !after)) {
+        return;
+    }
+    HdSceneIndexObserver::RemovedPrimEntries removed;
+    HdSceneIndexObserver::AddedPrimEntries added;
+    HdSceneIndexObserver::DirtiedPrimEntries dirtied;
+    const auto never = [](const SdfPath&) { return false; };
+    Bindings::diff(before.get(), after.get(), never, never, &removed, &added, &dirtied);
+    if (!removed.empty()) {
+        _SendPrimsRemoved(removed);
+    }
+    if (!added.empty()) {
+        _SendPrimsAdded(added);
+    }
+    if (!dirtied.empty()) {
+        _SendPrimsDirtied(dirtied);
+    }
+}
+
 std::shared_ptr<const GeoUsdConvert>
 GeoSceneIndex::convert() const
 {
@@ -1630,14 +1839,24 @@ GeoSceneIndex::instanceViewportLods(const GeoUsdConvert& convert,
 HdSceneIndexPrim
 GeoSceneIndex::GetPrim(const SdfPath& primPath) const
 {
-    const std::shared_ptr<const Snapshot> s = snapshot();
+    std::shared_ptr<const Snapshot> s;
+    std::shared_ptr<const Bindings> b;
+    served(&s, &b);
     const Prim* prim = s->find(primPath);
-    if (!prim || primPath.IsAbsoluteRootPath()) {
+    if (!prim) {
+        const Bindings::Subset* subset = b ? b->findSubset(primPath) : nullptr;
+
+        return subset ? HdSceneIndexPrim { HdPrimTypeTokens->geomSubset, subset->dataSource } : HdSceneIndexPrim();
+    }
+    if (primPath.IsAbsoluteRootPath()) {
         return HdSceneIndexPrim();
     }
     std::call_once(prim->built, [&] {
         prim->dataSource = s->build(*prim);
     });
+    if (b && b->meshes.count(primPath)) {
+        return HdSceneIndexPrim { prim->type, HdOverlayContainerDataSource::New(b->bound, prim->dataSource) };
+    }
 
     return HdSceneIndexPrim { prim->type, prim->dataSource };
 }
@@ -1645,10 +1864,24 @@ GeoSceneIndex::GetPrim(const SdfPath& primPath) const
 SdfPathVector
 GeoSceneIndex::GetChildPrimPaths(const SdfPath& primPath) const
 {
-    const std::shared_ptr<const Snapshot> s = snapshot();
+    std::shared_ptr<const Snapshot> s;
+    std::shared_ptr<const Bindings> b;
+    served(&s, &b);
     const Prim* prim = s->find(primPath);
+    if (!prim) {
+        return SdfPathVector();
+    }
+    if (b && !b->subsets.empty() && (prim->type == HdPrimTypeTokens->mesh)) {
+        const SdfPath subset = primPath.AppendChild(b->subsetName);
+        if (b->findSubset(subset)) {
+            SdfPathVector children = prim->children;
+            children.push_back(subset);
 
-    return prim ? prim->children : SdfPathVector();
+            return children;
+        }
+    }
+
+    return prim->children;
 }
 
 SdfPathVector
@@ -1967,16 +2200,66 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next,
     }
 
     const PhaseTimer sendTimer(_timing, "geoSend");
+    const std::size_t removedPrims = removed.size();
+    const std::size_t addedPrims = added.size();
+    std::shared_ptr<const Bindings> bindingsBefore;
+    std::shared_ptr<const GeoMaterialAssignment> assignment;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        bindingsBefore = _bindings;
+        assignment = _assignment;
+    }
+    const std::shared_ptr<const Bindings> bindingsAfter = resolveBindings(*after, assignment.get());
+    if (bindingsBefore || bindingsAfter) {
+        std::set<SdfPath> addedPaths;
+        for (const HdSceneIndexObserver::AddedPrimEntry& entry : added) {
+            addedPaths.insert(entry.primPath);
+        }
+        std::vector<SdfPath> removedRoots;
+        for (const HdSceneIndexObserver::RemovedPrimEntry& entry : removed) {
+            removedRoots.push_back(entry.primPath);
+        }
+        const auto dropped = [&](const SdfPath& path) {
+            if (!after->find(path)) {
+                return true;
+            }
+            for (const SdfPath& root : removedRoots) {
+                if (path.HasPrefix(root)) {
+                    return true;
+                }
+            }
+
+            return false;
+        };
+        const auto rebuilt = [&](const SdfPath& path) {
+            return addedPaths.count(path) > 0;
+        };
+        HdSceneIndexObserver::DirtiedPrimEntries bindingDirties;
+        Bindings::diff(bindingsBefore.get(), bindingsAfter.get(), rebuilt, dropped, &removed, &added, &bindingDirties);
+        if (observed) {
+            for (HdSceneIndexObserver::DirtiedPrimEntry& extra : bindingDirties) {
+                const auto same = std::find_if(dirtied.begin(), dirtied.end(), [&extra](const HdSceneIndexObserver::DirtiedPrimEntry& entry) {
+                    return entry.primPath == extra.primPath;
+                });
+                if (same == dirtied.end()) {
+                    dirtied.push_back(std::move(extra));
+                } else {
+                    same->dirtyLocators.insert(extra.dirtyLocators);
+                }
+            }
+        }
+    }
     if (beforeAdding && !added.empty()) {
         beforeAdding(added);
     }
     {
         std::lock_guard<std::mutex> lock(_mutex);
         _snapshot = after;
+        _bindings = bindingsAfter;
     }
     ++_generation;
-    _removedNotices += removed.size();
-    _addedNotices += added.size();
+    _removedNotices += removedPrims;
+    _addedNotices += addedPrims;
     if (!observed) {
         return;
     }

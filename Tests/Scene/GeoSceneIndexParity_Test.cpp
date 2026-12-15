@@ -51,6 +51,8 @@
 #include <pxr/imaging/hd/basisCurvesTopologySchema.h>
 #include <pxr/imaging/hd/containerDataSourceEditor.h>
 #include <pxr/imaging/hd/instancerTopologySchema.h>
+#include <pxr/imaging/hd/materialBindingSchema.h>
+#include <pxr/imaging/hd/materialBindingsSchema.h>
 #include <pxr/imaging/hd/meshSchema.h>
 #include <pxr/imaging/hd/meshTopologySchema.h>
 #include <pxr/imaging/hd/primvarSchema.h>
@@ -409,6 +411,70 @@ TEST(GeoSceneIndexParity, PathsAndSubsetsMatchUsdImagingUnderAPrefix)
 {
     expectParity("parity-grouped", makeGrouped(), SdfPath("/viewer/geo"));
     expectParity("parity-nested", makeNested(), SdfPath("/viewer/geo"));
+}
+
+// The overs SceneDisplayBinding authors for a face group, against the subset and bindings the
+// native index serves for the same assignment.
+TEST(GeoSceneIndexParity, ABoundSubsetMatchesUsdImagingOfTheOvers)
+{
+    const char* const overs = R"usda(#usda 1.0
+over "geo"
+{
+    over "mesh_0"
+    {
+        def GeomSubset "NatronViewerPreview" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            uniform token elementType = "face"
+            uniform token familyName = "materialBind"
+            int[] indices = [0, 1]
+            rel material:binding = </Looks/viewerPreview>
+        }
+    }
+}
+
+def Scope "Looks"
+{
+    def Material "viewerPreview"
+    {
+    }
+}
+)usda";
+    const GeoDetailConstPtr detail = makeQuads(0., true);
+    const Reference reference("parity-bound-subset", detail, std::string(), overs);
+    const SdfPath prefix("/viewer/geo");
+    const GeoSceneIndexRefPtr ours = GeoSceneIndex::New(prefix);
+    ours->update(std::make_shared<GeoUsdConvert>(detail, GeoUsdConvertOptions()));
+    auto assignment = std::make_shared<GeoMaterialAssignment>();
+    assignment->material = "/Looks/viewerPreview";
+    assignment->subsetName = "NatronViewerPreview";
+    assignment->subsets.push_back({ "/geo/mesh_0", { 0, 1 } });
+    ours->setMaterialBindings(assignment);
+
+    GeoSceneIndexParity::Options options;
+    options.prefix = prefix;
+    const std::vector<std::string> mismatches = GeoSceneIndexParity::compare(*ours, reference.index(), options);
+    EXPECT_TRUE(mismatches.empty()) << joined(mismatches);
+
+    const SdfPath subset("/geo/mesh_0/NatronViewerPreview");
+    const HdSceneIndexPrim theirs = reference.index().GetPrim(subset);
+    ASSERT_EQ(theirs.primType, HdPrimTypeTokens->geomSubset);
+    const HdSceneIndexPrim mine = ours->GetPrim(subset.ReplacePrefix(SdfPath::AbsoluteRootPath(), prefix));
+    const HdMaterialBindingsSchema theirBindings = HdMaterialBindingsSchema::GetFromParent(theirs.dataSource);
+    const HdMaterialBindingsSchema myBindings = HdMaterialBindingsSchema::GetFromParent(mine.dataSource);
+    ASSERT_TRUE(bool(myBindings));
+    // UsdImaging serves resolved bindings only behind its binding-resolving scene index, so a
+    // bare UsdImagingSceneIndex may carry none to compare with.
+    for (const TfToken& purpose : { HdMaterialBindingsSchemaTokens->allPurpose, HdTokens->preview }) {
+        const HdPathDataSourceHandle mySource = myBindings.GetMaterialBinding(purpose).GetPath();
+        ASSERT_NE(mySource, nullptr) << purpose;
+        EXPECT_EQ(mySource->GetTypedValue(0.f), SdfPath("/Looks/viewerPreview")) << purpose;
+        const HdPathDataSourceHandle theirSource = theirBindings ? theirBindings.GetMaterialBinding(purpose).GetPath() : HdPathDataSourceHandle();
+        if (theirSource) {
+            EXPECT_EQ(mySource->GetTypedValue(0.f), theirSource->GetTypedValue(0.f)) << purpose;
+        }
+    }
 }
 
 TEST(GeoSceneIndexParity, AnAncestorTransformMatchesUsdImaging)

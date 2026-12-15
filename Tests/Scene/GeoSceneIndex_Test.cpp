@@ -54,6 +54,8 @@
 #include <pxr/imaging/hd/geomSubsetSchema.h>
 #include <pxr/imaging/hd/instancedBySchema.h>
 #include <pxr/imaging/hd/instancerTopologySchema.h>
+#include <pxr/imaging/hd/materialBindingSchema.h>
+#include <pxr/imaging/hd/materialBindingsSchema.h>
 #include <pxr/imaging/hd/meshSchema.h>
 #include <pxr/imaging/hd/meshTopologySchema.h>
 #include <pxr/imaging/hd/primOriginSchema.h>
@@ -2064,4 +2066,222 @@ TEST(GeoSceneIndex, AVolumeOnlyStandInBoxesTheGridBounds)
 
         EXPECT_EQ(pointsOf(index->GetPrim(standInOf(lodRoot(), "centroid"))), VtVec3fArray({ (GfVec3f(lo) + GfVec3f(hi)) * 0.5f })) << kind;
     }
+}
+
+namespace {
+
+const char* const kLook = "/Looks/viewerPreview";
+const char* const kSubset = "NatronViewerPreview";
+
+std::shared_ptr<const GeoMaterialAssignment>
+subsetAssignment(const std::string& mesh,
+                 const std::vector<int>& faces,
+                 const std::string& material = kLook)
+{
+    auto assignment = std::make_shared<GeoMaterialAssignment>();
+    assignment->material = material;
+    assignment->subsetName = kSubset;
+    assignment->subsets.push_back({ mesh, faces });
+
+    return assignment;
+}
+
+std::shared_ptr<const GeoMaterialAssignment>
+meshAssignment(const std::vector<std::string>& meshes,
+               const std::string& material = kLook)
+{
+    auto assignment = std::make_shared<GeoMaterialAssignment>();
+    assignment->material = material;
+    assignment->subsetName = kSubset;
+    assignment->meshes = meshes;
+
+    return assignment;
+}
+
+SdfPath
+boundTo(const HdSceneIndexPrim& prim,
+        const TfToken& purpose)
+{
+    const HdMaterialBindingsSchema bindings = HdMaterialBindingsSchema::GetFromParent(prim.dataSource);
+    if (!bindings) {
+        return SdfPath();
+    }
+
+    return typed<SdfPath>(bindings.GetMaterialBinding(purpose).GetPath());
+}
+
+bool
+hasChild(const HdSceneIndexBase& index,
+         const SdfPath& parent,
+         const SdfPath& child)
+{
+    const SdfPathVector children = index.GetChildPrimPaths(parent);
+
+    return std::find(children.begin(), children.end(), child) != children.end();
+}
+
+// Observes @p index from construction, after pulling every prim it serves, as Hydra would.
+struct Observed {
+    explicit Observed(const GeoSceneIndexRefPtr& sceneIndex)
+        : index(sceneIndex)
+    {
+        index->AddObserver(HdSceneIndexObserverPtr(&recorder));
+        pullAll(*index);
+    }
+
+    ~Observed()
+    {
+        index->RemoveObserver(HdSceneIndexObserverPtr(&recorder));
+    }
+
+    Recorder recorder;
+    GeoSceneIndexRefPtr index;
+};
+
+} // namespace
+
+TEST(GeoSceneIndex, ASubsetAssignmentServesABoundGeomSubset)
+{
+    const SdfPath prefix("/viewer/geo0");
+    const GeoSceneIndexRefPtr index = serve(makeQuads(0., true), prefix);
+    index->setMaterialBindings(subsetAssignment("/geo/mesh_0", { 0, 1 }));
+
+    const SdfPath mesh("/viewer/geo0/geo/mesh_0");
+    const SdfPath subsetPath = mesh.AppendChild(TfToken(kSubset));
+    EXPECT_TRUE(hasChild(*index, mesh, subsetPath));
+    const std::map<SdfPath, TfToken> prims = pullAll(*index);
+    ASSERT_EQ(prims.count(subsetPath), 1u);
+    EXPECT_EQ(prims.at(subsetPath), HdPrimTypeTokens->geomSubset);
+
+    const HdSceneIndexPrim subset = index->GetPrim(subsetPath);
+    EXPECT_EQ(subset.primType, HdPrimTypeTokens->geomSubset);
+    const HdGeomSubsetSchema schema = HdGeomSubsetSchema::GetFromParent(subset.dataSource);
+    EXPECT_EQ(typed<TfToken>(schema.GetType()), HdGeomSubsetSchemaTokens->typeFaceSet);
+    EXPECT_EQ(typed<VtIntArray>(schema.GetIndices()), VtIntArray({ 0, 1 }));
+    EXPECT_EQ(boundTo(subset, HdMaterialBindingsSchemaTokens->allPurpose), SdfPath(kLook));
+    EXPECT_EQ(boundTo(subset, HdTokens->preview), SdfPath(kLook));
+    EXPECT_EQ(originOf(subset), SdfPath("/geo/mesh_0").AppendChild(TfToken(kSubset)));
+
+    const HdSceneIndexPrim grid = index->GetPrim(mesh);
+    EXPECT_EQ(grid.primType, HdPrimTypeTokens->mesh);
+    EXPECT_FALSE(HdMaterialBindingsSchema::GetFromParent(grid.dataSource));
+    EXPECT_EQ(typed<VtIntArray>(HdMeshSchema::GetFromParent(grid.dataSource).GetTopology().GetFaceVertexCounts()), VtIntArray({ 4, 4 }));
+
+    index->setMaterialBindings(nullptr);
+    EXPECT_FALSE(hasChild(*index, mesh, subsetPath));
+    EXPECT_EQ(index->GetPrim(subsetPath).dataSource, nullptr);
+}
+
+TEST(GeoSceneIndex, AWholeMeshAssignmentBindsTheMeshItself)
+{
+    const GeoSceneIndexRefPtr index = serve(makeGrouped());
+    index->setMaterialBindings(meshAssignment({ "/geo/b" }));
+
+    const HdSceneIndexPrim b = index->GetPrim(SdfPath("/geo/b"));
+    EXPECT_EQ(boundTo(b, HdMaterialBindingsSchemaTokens->allPurpose), SdfPath(kLook));
+    EXPECT_EQ(boundTo(b, HdTokens->preview), SdfPath(kLook));
+    EXPECT_EQ(originOf(b), SdfPath("/geo/b"));
+    EXPECT_TRUE(primvarValue(b, HdPrimvarsSchemaTokens->points).IsHolding<VtVec3fArray>());
+    EXPECT_EQ(index->GetChildPrimPaths(SdfPath("/geo/b")), SdfPathVector());
+
+    EXPECT_FALSE(HdMaterialBindingsSchema::GetFromParent(index->GetPrim(SdfPath("/geo/a")).dataSource));
+}
+
+TEST(GeoSceneIndex, ABindingChangeNeverRemovesOrAddsTheMesh)
+{
+    Observed o(serve(makeQuads(0., true)));
+    const std::size_t added = o.index->addedNoticeCount();
+    const std::size_t removed = o.index->removedNoticeCount();
+    const std::string mesh = "/geo/mesh_0";
+    const std::string subset = mesh + "/" + kSubset;
+    Recorder& r = o.recorder;
+
+    o.index->setMaterialBindings(subsetAssignment(mesh, { 0, 1 }));
+    EXPECT_EQ(r.added, std::vector<std::string>({ subset }));
+    EXPECT_TRUE(r.removed.empty());
+    EXPECT_EQ(r.dirtied.count(mesh), 0u);
+    r.clear();
+
+    o.index->setMaterialBindings(subsetAssignment(mesh, { 1 }));
+    EXPECT_TRUE(r.added.empty());
+    EXPECT_TRUE(r.removed.empty());
+    ASSERT_EQ(r.dirtied.count(subset), 1u);
+    EXPECT_EQ(r.dirtied.at(subset), locators({ HdGeomSubsetSchema::GetDefaultLocator(), HdMaterialBindingsSchema::GetDefaultLocator() })) << describe(r.dirtied.at(subset));
+    r.clear();
+
+    o.index->setMaterialBindings(meshAssignment({ mesh }));
+    EXPECT_TRUE(r.added.empty());
+    EXPECT_EQ(r.removed, std::vector<std::string>({ subset }));
+    ASSERT_EQ(r.dirtied.size(), 1u);
+    EXPECT_EQ(r.dirtied.at(mesh), locators({ HdMaterialBindingsSchema::GetDefaultLocator() })) << describe(r.dirtied.at(mesh));
+    r.clear();
+
+    o.index->setMaterialBindings(meshAssignment({ mesh }, "/Looks/other"));
+    EXPECT_TRUE(r.added.empty());
+    EXPECT_TRUE(r.removed.empty());
+    ASSERT_EQ(r.dirtied.size(), 1u);
+    EXPECT_EQ(r.dirtied.at(mesh), locators({ HdMaterialBindingsSchema::GetDefaultLocator() })) << describe(r.dirtied.at(mesh));
+    EXPECT_EQ(boundTo(o.index->GetPrim(SdfPath(mesh)), HdTokens->preview), SdfPath("/Looks/other"));
+    r.clear();
+
+    o.index->setMaterialBindings(meshAssignment({ mesh }, "/Looks/other"));
+    EXPECT_TRUE(r.silent());
+
+    o.index->setMaterialBindings(nullptr);
+    EXPECT_TRUE(r.added.empty());
+    EXPECT_TRUE(r.removed.empty());
+    EXPECT_EQ(r.dirtied.size(), 1u);
+    EXPECT_FALSE(HdMaterialBindingsSchema::GetFromParent(o.index->GetPrim(SdfPath(mesh)).dataSource));
+
+    EXPECT_EQ(o.index->addedNoticeCount(), added);
+    EXPECT_EQ(o.index->removedNoticeCount(), removed);
+}
+
+TEST(GeoSceneIndex, AMoveKeepsTheSubsetServed)
+{
+    Observed o(serve(makeQuads(0., true)));
+    o.index->setMaterialBindings(subsetAssignment("/geo/mesh_0", { 0 }));
+    Recorder& r = o.recorder;
+    r.clear();
+
+    o.index->update(convertOf(makeQuads(3., true)));
+    EXPECT_TRUE(r.added.empty());
+    EXPECT_TRUE(r.removed.empty());
+    EXPECT_EQ(r.dirtied.count("/geo/mesh_0/" + std::string(kSubset)), 0u);
+    const HdSceneIndexPrim subset = o.index->GetPrim(SdfPath("/geo/mesh_0").AppendChild(TfToken(kSubset)));
+    EXPECT_EQ(typed<VtIntArray>(HdGeomSubsetSchema::GetFromParent(subset.dataSource).GetIndices()), VtIntArray({ 0 }));
+}
+
+TEST(GeoSceneIndex, OnlyMeshesInTheSnapshotAreBound)
+{
+    Observed o(serve(makeGrouped("c")));
+    auto assignment = std::make_shared<GeoMaterialAssignment>(*subsetAssignment("/geo/b", { 0 }));
+    assignment->meshes = { "/geo/b", "/geo/missing" };
+    o.index->setMaterialBindings(assignment);
+    Recorder& r = o.recorder;
+    EXPECT_TRUE(r.silent());
+    EXPECT_EQ(o.index->GetPrim(SdfPath("/geo/b").AppendChild(TfToken(kSubset))).dataSource, nullptr);
+
+    o.index->update(convertOf(makeGrouped("b")));
+    const std::string subset = "/geo/b/" + std::string(kSubset);
+    EXPECT_EQ(std::count(r.added.begin(), r.added.end(), "/geo/b"), 1);
+    EXPECT_EQ(std::count(r.added.begin(), r.added.end(), subset), 1);
+    EXPECT_EQ(r.dirtied.count("/geo/b"), 0u);
+    EXPECT_EQ(boundTo(o.index->GetPrim(SdfPath("/geo/b")), HdTokens->preview), SdfPath(kLook));
+    EXPECT_EQ(o.index->GetPrim(SdfPath(subset)).primType, HdPrimTypeTokens->geomSubset);
+    r.clear();
+
+    o.index->update(convertOf(makeGrouped("c")));
+    EXPECT_EQ(std::count(r.removed.begin(), r.removed.end(), "/geo/b"), 1);
+    EXPECT_EQ(std::count(r.removed.begin(), r.removed.end(), subset), 0);
+    EXPECT_EQ(r.dirtied.count("/geo/b"), 0u);
+    EXPECT_EQ(o.index->GetPrim(SdfPath(subset)).dataSource, nullptr);
+}
+
+TEST(GeoSceneIndex, FacesOutsideTheMeshServeNoSubset)
+{
+    const GeoSceneIndexRefPtr index = serve(makeQuads(0., true));
+    index->setMaterialBindings(subsetAssignment("/geo/mesh_0", { 0, 2 }));
+    EXPECT_EQ(index->GetPrim(SdfPath("/geo/mesh_0").AppendChild(TfToken(kSubset))).dataSource, nullptr);
+    EXPECT_EQ(index->GetChildPrimPaths(SdfPath("/geo/mesh_0")), SdfPathVector());
 }

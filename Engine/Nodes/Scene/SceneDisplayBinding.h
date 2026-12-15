@@ -58,10 +58,12 @@ NATRON_NAMESPACE_ENTER
  * meshes' own materials are overridden on purpose: the paint is what the view is for. A binding
  * an ancestor makes strongerThanDescendants still wins, as USD resolves it, and is reported.
  *
- * A binding with a primitive group binds on the viewer geometry layers of the scene instead: each
- * mesh prim whose polygons the group all selects is bound as a whole, and a mesh prim it selects
- * some polygons of gets a materialBind GeomSubset of those faces, bound the same way. A
- * conversion's partitions say which prim and face each primitive is.
+ * A binding with a primitive group binds on the scene's native geometry instead: each mesh prim
+ * whose polygons the group all selects is bound as a whole, and a mesh prim it selects some
+ * polygons of gets a materialBind GeomSubset of those faces, bound the same way. A conversion's
+ * partitions say which prim and face each primitive is. The layer then holds the material only,
+ * and the bindings go on the payload as a GeoMaterialAssignment, whose overs the delegates that
+ * draw the composed stage stack after the geometry layer (SceneOps::withGeometryLayer).
  *
  * The layer is memoized on the scene's stack hash, the load set, the binding and the live
  * sources' versions, a few at once, so re-evaluating an unchanged scene authors nothing. Free of

@@ -255,6 +255,36 @@ traceSensitivity(const TraceSystem& system,
     return out;
 }
 
+// Whether the CPU's own trace changes validity when the start moves by the float trace's rounding budget: kFloatRoundings
+// float ulps of the grid radius in position, or of a unit in direction. Such a ray meets a validity boundary, such as
+// total internal reflection with k a few 1e-7 from zero, closer than float32 resolves, so the GPU may classify it
+// either way.
+bool
+nearValidityBoundary(const TraceSystem& system,
+                     const Optics::Ray& start,
+                     double radius,
+                     bool valid,
+                     int wavelength,
+                     const Optics::GhostPath& path)
+{
+    const double positionStep = kFloatRoundings * kFloatEpsilon * radius;
+    const double directionStep = kFloatRoundings * kFloatEpsilon;
+    for (int axis = 0; axis < 2; ++axis) {
+        for (const double sign : { -1., 1. }) {
+            for (const bool alongDirection : { false, true }) {
+                Optics::Ray moved = start;
+                Vec3& v = alongDirection ? moved.direction : moved.position;
+                (axis == 0 ? v.x : v.y) += sign * (alongDirection ? directionStep : positionStep);
+                if (system.traceGhost(moved, wavelength, path.bounce1, path.bounce2).valid != valid) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    return false;
+}
+
 TraceResult
 asTraceResult(const gpu::GpuLensFlareRay& ray)
 {
@@ -309,6 +339,7 @@ TEST(LensFlareGpu, TracedPositionsMatchTheCpu)
 
         size_t compared = 0;
         size_t validityMismatches = 0;
+        size_t boundaryMismatches = 0;
         size_t positionMismatches = 0;
         size_t reflectanceMismatches = 0;
         double worstPosition = 0.;
@@ -326,6 +357,10 @@ TEST(LensFlareGpu, TracedPositionsMatchTheCpu)
                         + ", " + std::to_string(grids[g].path.bounce2) + ") wavelength " + std::to_string(w) + " vertex "
                         + std::to_string(v);
                     if (cpu[v].valid != (gpuRay.valid != 0)) {
+                        if (nearValidityBoundary(system, starts[v], grids[g].radius, cpu[v].valid, w, grids[g].path)) {
+                            ++boundaryMismatches;
+                            continue;
+                        }
                         ++validityMismatches;
                         if (reported++ < 10) {
                             ADD_FAILURE() << where << ": the CPU ray is " << (cpu[v].valid ? "valid" : "invalid")
@@ -374,8 +409,8 @@ TEST(LensFlareGpu, TracedPositionsMatchTheCpu)
         EXPECT_EQ(reflectanceMismatches, (size_t)0);
         EXPECT_GT(compared, (size_t)0);
         std::printf("[  PARITY  ] %s: %zu rays, worst position %.3g mm, worst position %.3g of its tolerance, worst "
-                    "reflectance %.3g relative\n",
-                    named.id.c_str(), compared, worstPosition, worstPositionShare, worstReflectance);
+                    "reflectance %.3g relative, %zu validity flips at a boundary\n",
+                    named.id.c_str(), compared, worstPosition, worstPositionShare, worstReflectance, boundaryMismatches);
     }
 }
 

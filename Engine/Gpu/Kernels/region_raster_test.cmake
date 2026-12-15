@@ -1,0 +1,1 @@
+slang_add_raster(region_raster_test Kernels/region_raster_test.slang VERTEX regionRasterVertex FRAGMENT regionRasterFragment REGISTRY NatronGpu)

@@ -2039,7 +2039,7 @@ TEST_F(LensFlareGpuRegionTest, GhostApertureInputIsReadOnTheGpu)
     if (!gpuOrSkip() || !rasterRegionsOrSkip()) {
         return;
     }
-    expectApertureReadOnTheGpu(kLensFlareInputGhostAperture, std::string(kLensFlareGhostAperturePrefix) + "ImageStrength", kLensFlareOutputGhost);
+    expectApertureReadOnTheGpu(kLensFlareInputGhostAperture, std::string(kLensFlareGhostAperturePrefix) + "ImageStrength", kLensFlareOutputFlare);
 }
 
 TEST_F(LensFlareGpuRegionTest, StarburstApertureInputIsReadOnTheGpu)

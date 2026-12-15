@@ -902,7 +902,7 @@ future core work has solid ground to build on.
 | M842 | GPU Dab Rasteriser | done | M819 | natron-executor-3 | E9 | F11 |  | [M842-gpu-dab-rasteriser.md](PLAN/MILESTONES/M842-gpu-dab-rasteriser.md) |
 | M843 | Paint Into Storm UDIM Texture | done | M842 | natron-executor-3 | E9 | F11 |  | [M843-paint-into-storm-udim-texture.md](PLAN/MILESTONES/M843-paint-into-storm-udim-texture.md) |
 | M844 | Async Paint Undo And Sync | done | M843 | natron-executor-3 | E9 | F11 |  | [M844-async-paint-undo-and-sync.md](PLAN/MILESTONES/M844-async-paint-undo-and-sync.md) |
-| M845 | GPU Clone And Smear Brushes | doing | M842 | natron-executor-3 | E9 | F11 |  | [M845-gpu-clone-and-smear-brushes.md](PLAN/MILESTONES/M845-gpu-clone-and-smear-brushes.md) |
+| M845 | GPU Clone And Smear Brushes | done | M842 | natron-executor-3 | E9 | F11 |  | [M845-gpu-clone-and-smear-brushes.md](PLAN/MILESTONES/M845-gpu-clone-and-smear-brushes.md) |
 | M846 | USDRender Refine Stale Owner Fix | todo | - |  | E14 |  |  | [M846-usdrender-refine-stale-owner-fix.md](PLAN/MILESTONES/M846-usdrender-refine-stale-owner-fix.md) |
 | M847 | Particles UAT Round 2 | done | M821 | natron-executor-2 | E22 | F19 |  | [M847-particles-uat-round-2.md](PLAN/MILESTONES/M847-particles-uat-round-2.md) |
 | M848 | Particle Volume Advection | todo | M821, M543 |  | E22 |  |  | [M848-particle-volume-advection.md](PLAN/MILESTONES/M848-particle-volume-advection.md) |

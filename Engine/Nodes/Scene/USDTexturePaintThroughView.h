@@ -221,7 +221,7 @@ public:
         .description = "A paint-through input of a GeoTexturePaint session, placed on the session's view or projected "
                        "through a camera of the Camera scene onto its polygons, which the session's Reveal and Clone "
                        "strokes read.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
         .internal = true,

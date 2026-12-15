@@ -133,7 +133,7 @@ public:
         .description = "Paint point attributes with a brush in the 3D view. List the attributes in the Attributes "
                        "table, open this node's panel and paint the geometry it shows. Strokes are recorded and "
                        "replayed onto a point cache, which is rebuilt when the input's point count changes.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = false,

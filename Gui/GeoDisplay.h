@@ -32,6 +32,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -66,6 +67,18 @@ struct GeoDisplayOptions {
     bool showVisualisers = true;
 
     bool operator==(const GeoDisplayOptions&) const = default;
+};
+
+// What painting the surfaces with the first active Colour visualiser found, for the panel that edits it.
+struct GeoVisualiserPaint {
+    // The visualiser painted, empty when none paints.
+    std::optional<GeoVisualiser> visualiser;
+    // The range its colours were mapped with, when it is ramped.
+    bool hasRange = false;
+    double rangeMin = 0.;
+    double rangeMax = 1.;
+    // Why it painted nothing, empty when it painted.
+    std::string error;
 };
 
 // What a paint of the labels drew, for scripts to check.
@@ -221,6 +234,9 @@ public:
      * that visualiser changes.
      **/
     std::shared_ptr<const SceneDisplayOverrides> displayOverrides() const override;
+
+    // What the last surface paint found; its visualiser is empty when none paints.
+    GeoVisualiserPaint surfacePaint() const;
 
     // Whether any geometry has been synced since the view last showed none.
     bool hasGeometry() const;

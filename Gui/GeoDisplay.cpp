@@ -3192,6 +3192,7 @@ struct GeoDisplay::Implementation {
     std::weak_ptr<const GeoUsdConvert> surfaceColoursConvert;
     GeoSceneIndex* surfaceColoursIndex = nullptr;
     std::optional<GeoVisualiser> surfaceColoursVisualiser;
+    GeoVisualiserPaint surfaceColoursPaint;
     // The convert the served volumes were collected from, the volumes with the boxes read so far,
     // and the generation the reader's next boxes must carry to replace them. Need mutex.
     std::shared_ptr<const GeoUsdConvert> servedVolumesConvert;
@@ -3355,10 +3356,12 @@ struct GeoDisplay::Implementation {
             }
         }
         std::shared_ptr<const SceneDisplayOverrides> painted;
+        GeoVisualiserPaint paint;
         if (visualiser) {
-            painted = paintSurfaceColours(*convert, index, *visualiser);
+            painted = paintSurfaceColours(*convert, index, *visualiser, &paint);
         }
         std::lock_guard<std::mutex> lock(mutex);
+        surfaceColoursPaint = std::move(paint);
         surfaceColours = painted;
         surfaceColoursConvert = convert;
         surfaceColoursIndex = index;
@@ -3372,17 +3375,24 @@ struct GeoDisplay::Implementation {
         surfaceColoursConvert.reset();
         surfaceColoursIndex = nullptr;
         surfaceColoursVisualiser.reset();
+        surfaceColoursPaint = GeoVisualiserPaint();
     }
 
     static std::shared_ptr<const SceneDisplayOverrides> paintSurfaceColours(const GeoUsdConvert& convert,
                                                                             GeoSceneIndex* index,
-                                                                            const GeoVisualiser& visualiser)
+                                                                            const GeoVisualiser& visualiser,
+                                                                            GeoVisualiserPaint* paint)
     {
+        paint->visualiser = visualiser;
         const GeoDetailConstPtr detail = convert.detail();
         if (!detail) {
             return std::shared_ptr<const SceneDisplayOverrides>();
         }
         const GeoAttribRampResult ramp = geoAttribRamp(*detail, visualiser);
+        paint->hasRange = ramp.hasRange;
+        paint->rangeMin = ramp.rangeMin;
+        paint->rangeMax = ramp.rangeMax;
+        paint->error = ramp.error;
         if (!ramp.ok()) {
             return std::shared_ptr<const SceneDisplayOverrides>();
         }
@@ -4728,6 +4738,14 @@ GeoDisplay::displayOverrides() const
     std::lock_guard<std::mutex> lock(_imp->mutex);
 
     return _imp->surfaceColours;
+}
+
+GeoVisualiserPaint
+GeoDisplay::surfacePaint() const
+{
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+
+    return _imp->surfaceColoursPaint;
 }
 
 std::shared_ptr<const std::vector<SceneGuides::ServedVolume>>

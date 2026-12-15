@@ -41,9 +41,12 @@
 #include <QWidgetAction>
 
 #include "Engine/AppManager.h"
+#include "Engine/Geo/GeoAttribute.h"
+#include "Engine/GeoDetail.h"
 #include "Engine/ViewerInstance.h"
 #include "Gui/ActionShortcuts.h"
 #include "Gui/GeoDisplay.h"
+#include "Gui/GeoVisualiserPanel.h"
 #include "Gui/GuiDensity.h"
 #include "Gui/SceneBarCommon.h"
 #include "Gui/SceneViewport.h"
@@ -334,6 +337,14 @@ SceneDisplayBar::SceneDisplayBar(QWidget* parent)
     }
     visibilities->setRowStretch(eViewerMarkerCount + 1, 1);
 
+    _visualiserPanel = new GeoVisualiserPanel(options);
+    columns->addWidget(_visualiserPanel);
+    QObject::connect(optionsMenu, &QMenu::aboutToShow, this, [this]() { refreshVisualiserContext(); });
+    _visualiserPanel->setEditCallback([this](const std::vector<GeoVisualiser>& visualisers) {
+        _options.visualisers = visualisers;
+        edited();
+    });
+
     QWidgetAction* optionsAction = new QWidgetAction(optionsMenu);
     optionsAction->setDefaultWidget(options);
     optionsMenu->addAction(optionsAction);
@@ -346,7 +357,14 @@ SceneDisplayBar::SceneDisplayBar(QWidget* parent)
             _groupListCallback(checked);
         }
     });
+    _showVisualisers = SceneBar::makeIconButton(this, "sceneShowVisualisers", "natron/show-visualisers.svg", true);
+    _showVisualisers->setToolTip(tr("Show Visualisers: draws the visualisers over the geometry, the colours they paint and their markers."));
+    QObject::connect(_showVisualisers, &QToolButton::clicked, this, [this](bool checked) {
+        _options.showVisualisers = checked;
+        edited();
+    });
     layout->addWidget(_groupList, 0, Qt::AlignHCenter);
+    layout->addWidget(_showVisualisers, 0, Qt::AlignHCenter);
     layout->addWidget(_displayOptions, 0, Qt::AlignHCenter);
     layout->addStretch();
 
@@ -400,6 +418,7 @@ SceneDisplayBar::setActive(bool shown,
     }
     _displayOptions->setEnabled(geo);
     _groupList->setEnabled(geo);
+    _showVisualisers->setEnabled(geo);
     refreshDisplay();
 }
 
@@ -410,6 +429,12 @@ SceneDisplayBar::setOptions(const GeoDisplayOptions& options,
     _options = options;
     _editedCategory = category;
     showOptions();
+    _visualiserPanel->setVisualisers(options.visualisers);
+    {
+        const QSignalBlocker blocker(_showVisualisers);
+        _showVisualisers->setChecked(options.showVisualisers);
+    }
+    refreshVisualiserContext();
 }
 
 void
@@ -480,6 +505,37 @@ SceneDisplayBar::showOptions()
     const bool displayed = (_editedCategory == eViewerMarkerCategoryDisplayed);
     _useDisplayed->setEnabled(!displayed);
     _useDisplayed->setChecked(displayed || _options.markers.useDisplayed[_editedCategory]);
+}
+
+void
+SceneDisplayBar::refreshVisualiserContext()
+{
+    GeoVisualiserContext context;
+    const GeoDetailConstPtr detail = _viewport ? _viewport->shownDetail() : GeoDetailConstPtr();
+    if (detail) {
+        context.hasGeometry = true;
+        const struct
+        {
+            GeoAttribClassEnum geo;
+            GeoVisualiserClassEnum visualiser;
+        } classes[] = {
+            { eGeoAttribClassPoint, eGeoVisualiserClassPoint },
+            { eGeoAttribClassVertex, eGeoVisualiserClassVertex },
+            { eGeoAttribClassPrimitive, eGeoVisualiserClassPrimitive },
+            { eGeoAttribClassDetail, eGeoVisualiserClassDetail },
+        };
+        for (const auto& cls : classes) {
+            for (std::size_t i = 0; i < detail->attributeCount(cls.geo); ++i) {
+                const GeoAttribute& attribute = detail->attribute(cls.geo, i);
+                if ((attribute.storage() == eGeoStorageString) || (attribute.storage() == eGeoStorageDict) || attribute.isArray()) {
+                    continue;
+                }
+                context.attributes.push_back({ cls.visualiser, attribute.name() });
+            }
+        }
+        context.paint = _viewport->visualiserPaint();
+    }
+    _visualiserPanel->setContext(context);
 }
 
 void

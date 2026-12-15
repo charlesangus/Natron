@@ -17295,6 +17295,12 @@ SceneViewport::shownDetail() const
     return convert ? convert->detail() : GeoDetailConstPtr();
 }
 
+GeoVisualiserPaint
+SceneViewport::visualiserPaint() const
+{
+    return _imp->geoDisplay->surfacePaint();
+}
+
 bool
 SceneViewport::isReselecting() const
 {

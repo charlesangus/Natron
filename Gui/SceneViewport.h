@@ -83,6 +83,7 @@ class SceneDrawStates;
 class SceneDrawTiming;
 class SceneStageEditor;
 struct GeoDisplayOptions;
+struct GeoVisualiserPaint;
 struct GeoLabelPaint;
 class UndoHistory;
 class SceneTransformTarget;
@@ -1783,6 +1784,9 @@ public:
 
     // The geometry the component selection is picked on, null when none is shown.
     GeoDetailConstPtr shownDetail() const;
+
+    // What the last surface paint of the geometry's colour visualiser found.
+    GeoVisualiserPaint visualiserPaint() const;
 
     /**
      * @brief Whether the view is reselecting, as beginReselect() starts it. While it is, Enter

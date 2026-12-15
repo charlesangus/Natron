@@ -166,6 +166,8 @@ viewerKnobNames()
         std::vector<std::string> all(std::begin(kViewerToolbarKnobNames), std::end(kViewerToolbarKnobNames));
         const std::vector<std::string> markers = viewerMarkerKnobNames();
         all.insert(all.end(), markers.begin(), markers.end());
+        all.push_back(kViewerParamVisualisers);
+        all.push_back(kViewerParamShowVisualisers);
 
         return all;
     }();
@@ -1051,6 +1053,10 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
             }
             _imp->setViewerValue<int>(kViewerParamMarkerCategory, int(category));
             _imp->setViewerValue<double>(kViewerParamSdfAdaptivity, options.sdfAdaptivity);
+            _imp->setViewerValue<bool>(kViewerParamShowVisualisers, options.showVisualisers);
+            if (_imp->viewerNode && (_imp->viewerNode->getVisualisers() != options.visualisers)) {
+                _imp->setViewerValue<std::string>(kViewerParamVisualisers, geoVisualisersToJson(options.visualisers));
+            }
         });
         refreshSceneRenderFromKnobs();
     });

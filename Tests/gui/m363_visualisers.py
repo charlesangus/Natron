@@ -20,6 +20,11 @@ Asserts:
     was first turned on;
   - with the grid at 1000 x 1000 points the main thread's worst gap stays within STALL_LIMIT_MS
     while the visualiser repaints it, and the last point is white;
+  - through the Display Options popup's Visualisers panel and the bar's Show Visualisers toggle: Add
+    and the attribute menu make a Colour visualiser of ramp that writes the visualisers knob and
+    repaints the grid, its Auto range reads 0 to 1, a second active Colour visualiser shows "not
+    painting: another Colour visualiser is active", and undo takes the visualisers away again with
+    a view grab byte-identical to the one before;
   - a Vector Marker visualiser of the point attribute v = (0, 1, 0) authors one Visualiser0Vectors
     guide with a segment per point, drawn in its fixed colour; Line Size changes only its width,
     Vector Scale and the vector colour rewrite its points, and a missing attribute, Show
@@ -30,7 +35,8 @@ Asserts:
     the main thread's worst gap stays within STALL_LIMIT_MS;
   - under Cycles, when the build has it, the grid's centre reads grey with the visualiser on.
 
-Shots: m363-visualisers.png (the ramped grid on Storm), m363-visualisers-cycles.png.
+Shots: m363-visualisers.png (the ramped grid on Storm), m363-visualiser-panel.png (the panel),
+m363-visualisers-cycles.png.
 """
 import json
 import os
@@ -75,10 +81,11 @@ try:
     from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Q_ARG, Q_RETURN_ARG, Qt, QTimer
     from PySide6.QtGui import QContextMenuEvent, QGuiApplication, QMouseEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
     import guitest as gt
     from guitest import check, report, require
+    import knob_edit_common as kec
 
     import faulthandler
     _watchdog_file = open(os.path.join(gt.OUT, "watchdog.txt"), "w")
@@ -331,6 +338,114 @@ try:
                             if before.pixel(x, y) != restored.pixel(x, y))
             report("NOTE %d sampled pixels differ from the grab before visualising" % differing)
         check(same, "the view grab is byte-identical to the one before visualising")
+
+        gt.section("the Visualisers panel and the Show Visualisers toggle edit the viewer's knobs")
+        bar_wrappers = []
+
+        def bar():
+            bars = [w for w in QApplication.allWidgets() if w.objectName() == "sceneDisplayBar"]
+            if not bars:
+                return None
+            # Child wrappers die with their parent wrapper, so the bar's wrapper is kept for the whole run.
+            bar_wrappers[:] = [bars[0]]
+            return bars[0]
+
+        def control(name):
+            b = bar()
+            if b is None:
+                return None
+            found = [w for w in b.findChildren(QWidget) if w.objectName() == name]
+            return found[0] if found else None
+
+        def visualiser_knob():
+            return json.loads(viewer.getParam("visualisers").get() or "[]")
+
+        def pick(name, text):
+            box = control(name)
+            if box is None:
+                return False
+            for i in range(box.count()):
+                if box.itemText(i).startswith(text):
+                    box.setCurrentIndex(i)
+                    box.activated.emit(i)
+                    return True
+            return False
+
+        def label_text(name):
+            w = control(name)
+            return w.text() if w is not None else None
+
+        set_knob("visualisers", "[]")
+        set_knob("showVisualisers", False)
+        toggle = control("sceneShowVisualisers")
+        require(toggle is not None and toggle.isCheckable(), "the display bar has the Show Visualisers toggle")
+        check(not toggle.isChecked(), "the toggle shows the knob's off state")
+        toggle.click()
+        ok = yield ("until", lambda: bool(viewer.getParam("showVisualisers").get()), POLL_TIMEOUT_S)
+        check(ok, "the toggle sets the showVisualisers knob")
+        yield settle()
+        yield settle()
+        panel_before = grab_view()
+
+        button = control("sceneDisplayOptions")
+        menu = [m for m in QApplication.allWidgets() if isinstance(m, QMenu) and m.objectName() == "sceneDisplayOptionsMenu"]
+        require(button is not None and bool(menu), "the display bar has the Display Options popup")
+        menu[0].popup(button.mapToGlobal(QPoint(0, button.height())))
+        yield settle()
+        for name in ("visualiserTable", "addVisualiser", "removeVisualiser", "visualiserName", "visualiserType",
+                     "visualiserAttribute", "visualiserClass", "visualiserRangeMode"):
+            check(control(name) is not None, "the Visualisers panel has a %s control" % name)
+
+        control("addVisualiser").click()
+        ok = yield ("until", lambda: len(visualiser_knob()) == 1, POLL_TIMEOUT_S)
+        require(ok, "Add writes a visualiser to the knob (%r)" % (visualiser_knob(),))
+        added = visualiser_knob()[0]
+        check(added.get("type") == "colour" and bool(added.get("active")), "Add makes an active Colour visualiser (%r)" % (added,))
+        check(control("visualiserTable").rowCount() == 1, "the table lists it")
+        check("attribute" in (label_text("visualiserMessage") or "").lower(),
+              "without an attribute the panel says what is missing (%r)" % (label_text("visualiserMessage"),))
+        check(pick("visualiserAttribute", "ramp"), "the attribute menu lists the grid's ramp attribute")
+        ok = yield ("until", lambda: visualiser_knob() and visualiser_knob()[0].get("attribute") == "ramp", POLL_TIMEOUT_S)
+        check(ok, "picking ramp from the attribute menu writes it to the knob (%r)" % (visualiser_knob(),))
+        ok = yield ("until", lambda: len(coloured_prims()) == 1, POLL_TIMEOUT_S)
+        require(ok, "the picked visualiser repaints the grid (%r)" % (coloured_prims(),))
+        painted = coloured_prims()[0]
+        ok = yield ("until", lambda: colour_at(painted, GRID_POINTS - 1) is not None and colour_at(painted, 0) is not None
+                    and colour_at(painted, GRID_POINTS - 1)[:3] != colour_at(painted, 0)[:3], POLL_TIMEOUT_S)
+        check(ok, "the surface colours differ between the first and the last point")
+        ok = yield ("until", lambda: "0 to 1" in (label_text("visualiserRangeInUse") or ""), POLL_TIMEOUT_S)
+        check(ok, "the Auto range in use reads 0 to 1 (%r)" % (label_text("visualiserRangeInUse"),))
+        check(not (label_text("visualiserMessage") or ""), "no message is shown while it paints (%r)" % (label_text("visualiserMessage"),))
+        check(not (label_text("visualiserNote") or ""), "no note is shown for the painting visualiser")
+
+        control("addVisualiser").click()
+        ok = yield ("until", lambda: len(visualiser_knob()) == 2, POLL_TIMEOUT_S)
+        require(ok, "a second Add writes a second visualiser (%r)" % (visualiser_knob(),))
+        check(pick("visualiserAttribute", "ramp"), "the second visualiser picks ramp too")
+        ok = yield ("until", lambda: "not painting: another Colour visualiser is active" in (label_text("visualiserNote") or ""), POLL_TIMEOUT_S)
+        check(ok, "the second active Colour visualiser is marked as not painting (%r)" % (label_text("visualiserNote"),))
+        yield settle()
+        gt.shot("m363-visualiser-panel.png")
+
+        control("removeVisualiser").click()
+        ok = yield ("until", lambda: len(visualiser_knob()) == 1, POLL_TIMEOUT_S)
+        check(ok, "Remove drops the selected visualiser (%r)" % (visualiser_knob(),))
+        menu[0].hide()
+        yield settle()
+
+        undone = 0
+        while visualiser_knob() and undone < 10:
+            require(kec.undo(), "undo step %d of the visualiser edits" % (undone + 1))
+            undone += 1
+            yield ("sleep", 100)
+        check(visualiser_knob() == [], "undoing the panel's edits removes the visualisers (%d steps)" % undone)
+        ok = yield ("until", lambda: coloured_prims() == [], POLL_TIMEOUT_S)
+        check(ok, "undo drops the repaint (%r)" % (coloured_prims(),))
+        yield settle()
+        yield settle()
+        panel_after = grab_view()
+        check(panel_after.size() == panel_before.size() and panel_after == panel_before,
+              "the view grab is byte-identical to the one before the panel's edits")
 
 
         gt.section("a Vector Marker visualiser draws a segment per point")

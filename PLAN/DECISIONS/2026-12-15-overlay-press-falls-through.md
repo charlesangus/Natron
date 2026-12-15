@@ -1,0 +1,3 @@
+# Overlay press falls through past the slot owner
+
+Curve hosts (Roto, SplineWarp and the rest) still share one viewer overlay slot, and the panel opened last still owns it (M146). The owner gets first claim on every press. If its handler consumes nothing, the press falls through to the other drawn overlays. Each of them receives the pen mapped through its own warp chain, and the first that consumes the press keeps the drag. Box selection stays with the owner only, mapped through the owner's warp chain. User, 2026-12-15, from F25 - Overlay Flow UAT round 1: with Roto → SplineWarp and both panels open, Roto's warped points could not be clicked.

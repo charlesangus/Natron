@@ -480,6 +480,7 @@ TEST(RenderStatsGpuCounters, RegionRecordFormat)
     times.transferHiddenMs = 1.75;
     times.transferExposedMs = 0.25;
     times.planMs = 0.125;
+    times.prepareMs = 0.5;
     times.recordMs = 0.375;
     times.acquireMs = 0.0625;
     times.submitWaitMs = 0.875;
@@ -521,7 +522,7 @@ TEST(RenderStatsGpuCounters, RegionRecordFormat)
               "\"uploadMs\":1.500000,\"uploadBytes\":64,\"kernelMs\":2.250000,"
               "\"downloadMs\":0.500000,\"downloadBytes\":32,\"wallMs\":3.000000,\"strips\":4,"
               "\"stripsInFlight\":3,\"transferHiddenMs\":1.750000,\"transferExposedMs\":0.250000,"
-              "\"planMs\":0.125000,\"recordMs\":0.375000,\"acquireMs\":0.062500,\"submitWaitMs\":0.875000,"
+              "\"planMs\":0.125000,\"prepareMs\":0.500000,\"recordMs\":0.375000,\"acquireMs\":0.062500,\"submitWaitMs\":0.875000,"
               "\"poolMisses\":2,\"importCount\":5,\"newImportBytes\":4096,\"predictedTransferMs\":1.250000,"
               "\"overlapStrips\":1,\"prepareWaitMs\":0.750000,\"uploadsImported\":6,\"uploadsStaged\":1,"
               "\"downloadsImported\":7,\"downloadsStaged\":2,\"importsAtUpload\":3,\"importsAtDownload\":4,"

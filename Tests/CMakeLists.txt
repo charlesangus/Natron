@@ -165,6 +165,7 @@ set(Tests_SOURCES
     GpuMemberTiming_Test.cpp
     GpuPlacement_Test.cpp
     GpuRegionFallback_Test.cpp
+    GpuRegionRaster_Test.cpp
     GpuResidency_Test.cpp
     GpuWeight_Test.cpp
     GraphScaling_Test.cpp
@@ -435,8 +436,21 @@ string(STRIP "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${NATRON_GOLDEN_BUILD_TYPE_UP
 string(REGEX REPLACE "[^A-Za-z0-9.+=-]+" "_" NATRON_GOLDEN_FLAGS "${NATRON_GOLDEN_FLAGS}")
 set(NATRON_GOLDEN_CONFIG "${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}-${CMAKE_BUILD_TYPE}-${NATRON_GOLDEN_FLAGS}")
 # What fetch-assets.sh pins, against what the installed lensfun was built from: stale assets fail.
-file(STRINGS "${CMAKE_SOURCE_DIR}/tools/ci/local/fetch-assets.sh" NATRON_TESTS_LENSFUN_PIN REGEX "^LENSFUN_REF=")
-string(REGEX MATCH "[0-9a-f]+" NATRON_TESTS_LENSFUN_PIN "${NATRON_TESTS_LENSFUN_PIN}")
+set(NATRON_ASSET_PINS_FILE "${CMAKE_SOURCE_DIR}/tools/ci/local/deps/pins-assets.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NATRON_ASSET_PINS_FILE}")
+file(READ "${NATRON_ASSET_PINS_FILE}" NATRON_ASSET_PINS_JSON)
+string(JSON NATRON_ASSET_PINS_COUNT LENGTH "${NATRON_ASSET_PINS_JSON}")
+math(EXPR NATRON_ASSET_PINS_LAST "${NATRON_ASSET_PINS_COUNT} - 1")
+set(NATRON_TESTS_LENSFUN_PIN "")
+foreach(pin_index RANGE ${NATRON_ASSET_PINS_LAST})
+    string(JSON pin_name GET "${NATRON_ASSET_PINS_JSON}" ${pin_index} name)
+    if(pin_name STREQUAL "lensfun")
+        string(JSON NATRON_TESTS_LENSFUN_PIN GET "${NATRON_ASSET_PINS_JSON}" ${pin_index} commit)
+    endif()
+endforeach()
+if(NOT NATRON_TESTS_LENSFUN_PIN)
+    message(FATAL_ERROR "no lensfun pin in ${NATRON_ASSET_PINS_FILE}")
+endif()
 target_compile_definitions(Tests
     PRIVATE
         NATRON_GOLDEN_CONFIG="${NATRON_GOLDEN_CONFIG}"
@@ -444,6 +458,7 @@ target_compile_definitions(Tests
         NATRON_TESTS_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
         NATRON_TESTS_PYPLUGS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../Gui/Resources/PyPlugs"
         NATRON_TESTS_ENGINE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../Engine"
+        NATRON_TESTS_PYTHON_DIR="${CMAKE_CURRENT_SOURCE_DIR}/python"
         NATRON_TESTS_CIMG_HEADER="${CMAKE_CURRENT_SOURCE_DIR}/../build/assets/CImg/CImg.h"
         # Tests/Ai loads this ONNX Runtime directly, whatever the Preferences say.
         NATRON_TESTS_ONNXRUNTIME_DIR="${NATRON_ONNXRUNTIME_ROOT}"

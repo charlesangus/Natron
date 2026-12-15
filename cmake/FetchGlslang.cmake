@@ -8,6 +8,8 @@ set(NATRON_GLSLANG_SHA256
     "9c09b901149c729df745057dafa815278aaa101b84d2b6e14f16a42de52f97f2")
 set(NATRON_GLSLANG_URL
     "https://github.com/KhronosGroup/glslang/archive/refs/tags/${NATRON_GLSLANG_VERSION}.tar.gz")
+set(NATRON_GLSLANG_MIRROR_URL
+    "https://github.com/charlesangus/natron-deps/releases/download/glslang-${NATRON_GLSLANG_VERSION}/glslang-${NATRON_GLSLANG_VERSION}.tar.gz")
 
 function(_natron_glslang_use_root root)
   if(NOT EXISTS "${root}/CMakeLists.txt" OR NOT EXISTS "${root}/glslang/Public/ShaderLang.h")
@@ -36,9 +38,31 @@ else()
     set(_tarball "${_cache}/glslang-${NATRON_GLSLANG_VERSION}.tar.gz")
     message(STATUS "Downloading glslang ${NATRON_GLSLANG_VERSION} to ${_cache}")
     file(MAKE_DIRECTORY "${_cache}")
-    file(DOWNLOAD "${NATRON_GLSLANG_URL}" "${_tarball}"
-         EXPECTED_HASH SHA256=${NATRON_GLSLANG_SHA256}
-         SHOW_PROGRESS)
+    set(_urls "${NATRON_GLSLANG_MIRROR_URL}")
+    if("$ENV{NATRON_DEPS_MIRROR_ONLY}" MATCHES "^(|0|OFF|NO|FALSE|N)$")
+      list(APPEND _urls "${NATRON_GLSLANG_URL}")
+    endif()
+    set(_attempts "")
+    set(_downloaded FALSE)
+    foreach(_url IN LISTS _urls)
+      # EXPECTED_HASH would abort on a mirror miss instead of falling through,
+      # so the hash is checked by hand.
+      file(DOWNLOAD "${_url}" "${_tarball}" STATUS _status SHOW_PROGRESS)
+      list(GET _status 0 _code)
+      if(_code EQUAL 0)
+        file(SHA256 "${_tarball}" _actual)
+        if(_actual STREQUAL NATRON_GLSLANG_SHA256)
+          set(_downloaded TRUE)
+          break()
+        endif()
+        set(_status "sha256 ${_actual} does not match ${NATRON_GLSLANG_SHA256}")
+      endif()
+      file(REMOVE "${_tarball}")
+      string(APPEND _attempts "\n  ${_url}: ${_status}")
+    endforeach()
+    if(NOT _downloaded)
+      message(FATAL_ERROR "Could not download glslang ${NATRON_GLSLANG_VERSION}:${_attempts}")
+    endif()
     # Extract beside the final directory and rename so an interrupted
     # extraction is never mistaken for a complete one.
     set(_stage "${_root}.partial")

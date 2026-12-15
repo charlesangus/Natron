@@ -112,6 +112,11 @@ on:
         required: false
         type: boolean
         default: false
+      deps_mirror_only:
+        description: 'Forbid upstream fallback for pinned build downloads: every job and the dev image build take them from the mirror only'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -124,6 +129,7 @@ env:
   OCIO_CONFIG_VERSION: 2.5
   NATRON_IN_CONTAINER: 1
   PRESET: ${{ inputs.preset || 'fast' }}
+  NATRON_DEPS_MIRROR_ONLY: ${{ inputs.deps_mirror_only && '1' || '' }}
 
 jobs:
   dev-image:
@@ -132,6 +138,8 @@ jobs:
       contents: read
       packages: write
     uses: ./.github/workflows/dev-image.yml
+    with:
+      deps_mirror_only: ${{ inputs.deps_mirror_only || false }}
 
   # Builds once; the ctest job and the package job below run off the build tree it uploads.
   remote-build:
@@ -182,6 +190,8 @@ jobs:
         with:
           path: .git/lfs
           key: lfs-${{ hashFiles('.lfs-assets-id') }}
+          restore-keys: |
+            lfs-
 
       - name: Pull LFS objects
         run: |
@@ -215,6 +225,16 @@ jobs:
       - name: Normalise remote ccache layout
         run: tools/ci/ccache-remote-setup.sh
 
+      # The script itself is not hashed: its recipe key digests every non-pin
+      # input of its stamps, and it rebuilds only stale assets, so an older
+      # entry restored by prefix is still usable.
+      - name: Compute asset recipe key
+        id: asset_recipe
+        run: |
+          recipe=$(tools/ci/local/fetch-assets.sh --print-recipe-key)
+          test -n "$recipe"
+          echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
+
       - name: Cache test assets
         uses: actions/cache@v6.1.0
         with:
@@ -224,7 +244,9 @@ jobs:
             build/assets/rawspeed
             build/assets/lensfun
             build/assets/onnxruntime
-          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
+          restore-keys: |
+            assets-linux-
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh
@@ -444,6 +466,16 @@ jobs:
 
       # The bundle ships the OFX plugins and ONNX Runtime that fetch-assets.sh puts under
       # build/assets; the build job saved the entry, so fetch-assets.sh is a stamp check.
+      # The script itself is not hashed: its recipe key digests every non-pin
+      # input of its stamps, and it rebuilds only stale assets, so an older
+      # entry restored by prefix is still usable.
+      - name: Compute asset recipe key
+        id: asset_recipe
+        run: |
+          recipe=$(tools/ci/local/fetch-assets.sh --print-recipe-key)
+          test -n "$recipe"
+          echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
+
       - name: Restore test assets
         uses: actions/cache/restore@v6.1.0
         with:
@@ -453,7 +485,9 @@ jobs:
             build/assets/rawspeed
             build/assets/lensfun
             build/assets/onnxruntime
-          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
+          restore-keys: |
+            assets-linux-
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh
@@ -587,6 +621,8 @@ jobs:
         with:
           path: .git/lfs
           key: lfs-${{ hashFiles('.lfs-assets-id') }}
+          restore-keys: |
+            lfs-
 
       - name: Pull LFS objects
         run: |
@@ -594,6 +630,16 @@ jobs:
           git lfs pull
 
       # The build job saved both entries, so these hit and fetch-assets.sh is a stamp check.
+      # The script itself is not hashed: its recipe key digests every non-pin
+      # input of its stamps, and it rebuilds only stale assets, so an older
+      # entry restored by prefix is still usable.
+      - name: Compute asset recipe key
+        id: asset_recipe
+        run: |
+          recipe=$(tools/ci/local/fetch-assets.sh --print-recipe-key)
+          test -n "$recipe"
+          echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
+
       - name: Restore test assets
         uses: actions/cache/restore@v6.1.0
         with:
@@ -603,7 +649,9 @@ jobs:
             build/assets/rawspeed
             build/assets/lensfun
             build/assets/onnxruntime
-          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
+          restore-keys: |
+            assets-linux-
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh
@@ -970,6 +1018,8 @@ jobs:
         with:
           path: .git/lfs
           key: lfs-${{ hashFiles('.lfs-assets-id') }}
+          restore-keys: |
+            lfs-
 
       - name: Pull LFS fixtures
         if: steps.lfs.outputs.include != ''

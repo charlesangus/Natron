@@ -293,7 +293,8 @@ and n the strips (1 when unstripped). `--import-rate` takes a measured GpuBench 
 computes T as `(uploadBytes + downloadBytes) / rate` instead.
 
 Which fields lie in `wallMs`: `kernelMs`, `transferExposedMs`, `recordMs`, `acquireMs` and
-`submitWaitMs` are inside it; `planMs` is outside (a region costs `planMs + wallMs`);
+`submitWaitMs` are inside it; `planMs` and `prepareMs` are outside (a region costs
+`planMs + prepareMs + wallMs`);
 `transferHiddenMs` overlaps kernels, and `uploadMs`/`downloadMs` are transfer totals of which only the
 exposed part is in the wall. `other` = `wallMs` minus the five inside parts. Pipelined regions
 overlap recording and waiting with kernels, so `other` can go negative there. A node's kernel time is

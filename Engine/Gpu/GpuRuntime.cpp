@@ -611,6 +611,15 @@ GpuRuntime::newRecordContext(std::unique_ptr<GpuRecordContext>& out)
 }
 
 GpuStatus
+GpuRuntime::newRasterRecordContext(std::unique_ptr<GpuRecordContext>& out)
+{
+    if (isLost()) {
+        return lostStatus();
+    }
+    return note(GpuRecordContext::createRaster(*registry_, out, pool_.get(), pipelines_.get(), textures_.get()));
+}
+
+GpuStatus
 GpuRuntime::upload(HostRange src, GpuBuffer& dst, VkDeviceSize offset, TimelineValue& done,
                    const StreamOptions& options)
 {

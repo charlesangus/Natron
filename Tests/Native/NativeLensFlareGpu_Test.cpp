@@ -1291,6 +1291,9 @@ const char* const kGrazingLens = "Classic Designs/sonnar50";
 // every pixel against the brightest one.
 constexpr double kEnergyTolerance = 0.005;
 constexpr double kPixelTolerance = 1e-3;
+// A float32 stop coordinate differs from the CPU's double one by up to ~3e-5, and the CheckerBoard's steep fringes
+// magnify that in the ghost image; the ghost-only peak the bar scales with is dim, so this needs more than 1e-3.
+constexpr double kCheckerGhostAperturePixelTolerance = 2e-3;
 
 struct FrameRun {
     AbortableRenderInfoPtr abortInfo;
@@ -1839,7 +1842,8 @@ protected:
     // Compares the totals of a GPU render with the CPU's and, when `perPixel`, every pixel against the brightest.
     static void expectMatches(const std::vector<float>& cpuPixels,
                               const std::vector<float>& gpuPixels,
-                              bool perPixel)
+                              bool perPixel,
+                              double pixelTolerance = kPixelTolerance)
     {
         ASSERT_EQ(cpuPixels.size(), gpuPixels.size());
 
@@ -1860,7 +1864,7 @@ protected:
                 worstAt = i;
             }
         }
-        EXPECT_LE(worst, kPixelTolerance * peak) << "worst at pixel " << (worstAt / 4) << " channel " << (worstAt % 4) << ": CPU " << cpuPixels[worstAt] << ", GPU " << gpuPixels[worstAt] << ", peak " << peak;
+        EXPECT_LE(worst, pixelTolerance * peak) << "worst at pixel " << (worstAt / 4) << " channel " << (worstAt % 4) << ": CPU " << cpuPixels[worstAt] << ", GPU " << gpuPixels[worstAt] << ", peak " << peak;
     }
 
     // Places flare as a render would and expects it on the CPU for want of a GPU path, then renders it there.
@@ -1881,32 +1885,10 @@ protected:
         EXPECT_GT(renderRoICallsOf(run, flare), 0);
     }
 
-    // Puts a CheckerBoard smaller than the frame, and not square, on aperture input inputNb at Image Strength 1, renders
-    // both in one region, where the flare must read the CheckerBoard's image on the device, and holds the result to
-    // the CPU's. The flare shows output, which must be one the input shapes well above the parity bar: the parity bar
-    // scales with the frame's peak, and the ghost image is normalised to its own maximum, so in the comp the bright
-    // core hides what a ghost aperture image does to the dim ghosts.
-    void expectApertureReadOnTheGpu(int inputNb,
-                                    const std::string& imageStrength,
-                                    const char* output)
+    // Renders the flare and the CheckerBoard feeding it as one GPU region and expects the flare to read the
+    // CheckerBoard's image on the device, with no upload.
+    void renderApertureOnTheGpu(const NodePtr& flare, const NodePtr& checker, std::vector<float>* gpuPixels)
     {
-        const NodePtr flare = makeFlare();
-        ASSERT_TRUE(flare != nullptr);
-        ASSERT_TRUE(setKnobValue(flare, kLensFlareParamOutput, std::string(output)));
-        const NodePtr checker = createNode(QString::fromUtf8(PLUGINID_NATRON_CHECKERBOARD), PLUGIN_MAJOR_NATRON_CHECKERBOARD);
-        ASSERT_TRUE(checker != nullptr);
-        ASSERT_TRUE(setKnobValue(checker, kNativeGeneratorParamExtent, kNativeGeneratorExtentSize));
-        ASSERT_TRUE(setKnobValues(checker, kNativeGeneratorParamBottomLeft, { 0., 0. }));
-        ASSERT_TRUE(setKnobValues(checker, kNativeGeneratorParamSize, { 48., 40. }));
-        ASSERT_TRUE(setKnobValues(checker, kCheckerBoardParamBoxSize, { 8., 8. }));
-        connectNodes(checker, flare, inputNb, true);
-
-        // Without the image the flare must differ, or the comparison below proves nothing about it.
-        clearCaches();
-        std::vector<float> unshaped;
-        ASSERT_NO_FATAL_FAILURE(renderOnCpu(flare, &unshaped));
-        ASSERT_TRUE(setKnobValues(flare, imageStrength, { 1. }));
-
         clearCaches();
         FrameRun run;
         std::string error;
@@ -1931,7 +1913,40 @@ protected:
         EXPECT_GE(gpuRunsOf(run, flare), 1);
         EXPECT_EQ(0, renderRoICallsOf(run, checker)) << "the CheckerBoard rendered on the CPU";
         EXPECT_EQ(0, renderRoICallsOf(run, flare)) << "the flare rendered on the CPU";
-        const std::vector<float> gpuPixels = colourOf(run);
+        *gpuPixels = colourOf(run);
+    }
+
+    // Puts a CheckerBoard smaller than the frame, and not square, on aperture input inputNb at Image Strength 1, renders
+    // both in one region, where the flare must read the CheckerBoard's image on the device, and holds the result to
+    // the CPU's. The flare shows output, which must be one the input shapes well above the parity bar: the parity bar
+    // scales with the frame's peak, and the ghost image is normalised to its own maximum, so in the comp the bright
+    // core hides what a ghost aperture image does to the dim ghosts. A non-null compOutput then renders that
+    // output too and holds it to kPixelTolerance.
+    void expectApertureReadOnTheGpu(int inputNb,
+                                    const std::string& imageStrength,
+                                    const char* output,
+                                    double pixelTolerance = kPixelTolerance,
+                                    const char* compOutput = nullptr)
+    {
+        const NodePtr flare = makeFlare();
+        ASSERT_TRUE(flare != nullptr);
+        ASSERT_TRUE(setKnobValue(flare, kLensFlareParamOutput, std::string(output)));
+        const NodePtr checker = createNode(QString::fromUtf8(PLUGINID_NATRON_CHECKERBOARD), PLUGIN_MAJOR_NATRON_CHECKERBOARD);
+        ASSERT_TRUE(checker != nullptr);
+        ASSERT_TRUE(setKnobValue(checker, kNativeGeneratorParamExtent, kNativeGeneratorExtentSize));
+        ASSERT_TRUE(setKnobValues(checker, kNativeGeneratorParamBottomLeft, { 0., 0. }));
+        ASSERT_TRUE(setKnobValues(checker, kNativeGeneratorParamSize, { 48., 40. }));
+        ASSERT_TRUE(setKnobValues(checker, kCheckerBoardParamBoxSize, { 8., 8. }));
+        connectNodes(checker, flare, inputNb, true);
+
+        // Without the image the flare must differ, or the comparison below proves nothing about it.
+        clearCaches();
+        std::vector<float> unshaped;
+        ASSERT_NO_FATAL_FAILURE(renderOnCpu(flare, &unshaped));
+        ASSERT_TRUE(setKnobValues(flare, imageStrength, { 1. }));
+
+        std::vector<float> gpuPixels;
+        ASSERT_NO_FATAL_FAILURE(renderApertureOnTheGpu(flare, checker, &gpuPixels));
 
         clearCaches();
         std::vector<float> cpuPixels;
@@ -1942,7 +1957,19 @@ protected:
             shaping = std::max(shaping, std::fabs(cpuPixels[i] - unshaped[i]));
         }
         EXPECT_GT(shaping, kPixelTolerance * rgbPeak(cpuPixels)) << "the aperture image leaves the CPU flare as it was";
-        expectMatches(cpuPixels, gpuPixels, true);
+        expectMatches(cpuPixels, gpuPixels, true, pixelTolerance);
+        if (compOutput == nullptr) {
+            return;
+        }
+
+        ASSERT_TRUE(setKnobValue(flare, kLensFlareParamOutput, std::string(compOutput)));
+        clearCaches();
+        std::vector<float> compGpuPixels;
+        ASSERT_NO_FATAL_FAILURE(renderApertureOnTheGpu(flare, checker, &compGpuPixels));
+        clearCaches();
+        std::vector<float> compCpuPixels;
+        ASSERT_NO_FATAL_FAILURE(renderOnCpu(flare, &compCpuPixels));
+        expectMatches(compCpuPixels, compGpuPixels, true);
     }
 
     RenderScheduler* _scheduler;
@@ -2074,7 +2101,8 @@ TEST_F(LensFlareGpuRegionTest, GhostApertureInputIsReadOnTheGpu)
     if (!gpuOrSkip() || !rasterRegionsOrSkip()) {
         return;
     }
-    expectApertureReadOnTheGpu(kLensFlareInputGhostAperture, std::string(kLensFlareGhostAperturePrefix) + "ImageStrength", kLensFlareOutputFlare);
+    expectApertureReadOnTheGpu(kLensFlareInputGhostAperture, std::string(kLensFlareGhostAperturePrefix) + "ImageStrength", kLensFlareOutputFlare,
+                               kCheckerGhostAperturePixelTolerance, kLensFlareOutputComp);
 }
 
 TEST_F(LensFlareGpuRegionTest, StarburstApertureInputIsReadOnTheGpu)

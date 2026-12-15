@@ -33,31 +33,35 @@ Fluid2DSolver::reset()
     _lastPressure = Fluid2DPressureResult();
 }
 
-bool
+Fluid2DHierarchyStatusEnum
 fluid2DEnsureHierarchy(Fluid2DHierarchyCache* cache,
                        int width,
                        int height,
                        Fluid2DBoundaryEnum boundary,
-                       const float* collision)
+                       const float* collision,
+                       RenderCancellation& cancel)
 {
     const std::size_t count = (std::size_t)width * (std::size_t)height;
     std::vector<float> solid(count, 0.f);
     if (collision) {
         for (std::size_t i = 0; i < count; ++i) {
-            solid[i] = (collision[i] > kFluid2DSolidThreshold) ? 1.f : 0.f;
+            solid[i] = (collision[i] >= kFluid2DSolidThreshold) ? 1.f : 0.f;
         }
     }
     if (cache->valid && (cache->width == width) && (cache->height == height) && (cache->boundary == boundary) && (cache->solid == solid)) {
-        return false;
+        return eFluid2DHierarchyKept;
     }
-    fluid2DBuildPressureHierarchy(width, height, boundary, collision ? solid.data() : nullptr, &cache->hierarchy);
+    cache->valid = false;
+    if (!fluid2DBuildPressureHierarchy(width, height, boundary, collision ? solid.data() : nullptr, &cache->hierarchy, &cancel)) {
+        return eFluid2DHierarchyCancelled;
+    }
     cache->valid = true;
     cache->width = width;
     cache->height = height;
     cache->boundary = boundary;
     cache->solid.swap(solid);
 
-    return true;
+    return eFluid2DHierarchyRebuilt;
 }
 
 bool
@@ -78,7 +82,9 @@ Fluid2DSolver::step(Fluid2DGrid* state,
         return false;
     }
 
-    fluid2DEnsureHierarchy(&_cache, state->width, state->height, params.boundary, inputs.collision);
+    if (fluid2DEnsureHierarchy(&_cache, state->width, state->height, params.boundary, inputs.collision, cancel) == eFluid2DHierarchyCancelled) {
+        return false;
+    }
 
     const int substeps = std::max(1, params.substeps);
     const float subDt = dt / (float)substeps;

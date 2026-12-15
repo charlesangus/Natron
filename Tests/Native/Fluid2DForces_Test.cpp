@@ -362,6 +362,19 @@ TEST(Fluid2DForcesTest, CollisionClearsSolidCellsAndTheirFaces)
     EXPECT_EQ(0.f, grid.u[(std::size_t)10 * grid.uStride() + 1]);
 }
 
+TEST(Fluid2DForcesTest, ACollisionValueOfExactlyTheThresholdIsSolid)
+{
+    Fluid2DGrid grid(kSize, kSize);
+    std::fill(grid.density.begin(), grid.density.end(), 1.f);
+    std::vector<float> solid(grid.cellCount(), 0.f);
+    solid[(std::size_t)5 * kSize + 5] = kFluid2DSolidThreshold;
+    solid[(std::size_t)5 * kSize + 9] = std::nextafter(kFluid2DSolidThreshold, 0.f);
+    ASSERT_TRUE(fluid2DApplyCollision(&grid, solid.data(), neverCancel(), kThreads));
+
+    EXPECT_EQ(0.f, grid.density[(std::size_t)5 * kSize + 5]);
+    EXPECT_EQ(1.f, grid.density[(std::size_t)5 * kSize + 9]);
+}
+
 TEST(Fluid2DForcesTest, ResultsDoNotDependOnTheThreadCount)
 {
     Fluid2DGrid one = vortexGrid();

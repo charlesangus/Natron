@@ -134,12 +134,14 @@ struct Fluid2DPressureHierarchy {
 /**
  * @brief Builds the hierarchy for a width x height grid. collision (width x height row-major,
  * may be null) marks solid cells the way fluid2DApplyCollision() does. The pressure starts at 0.
+ * Returns false when cancel (may be null) fired, with the hierarchy left without levels.
  **/
-void fluid2DBuildPressureHierarchy(int width,
+bool fluid2DBuildPressureHierarchy(int width,
                                    int height,
                                    Fluid2DBoundaryEnum boundary,
                                    const float* collision,
-                                   Fluid2DPressureHierarchy* hierarchy);
+                                   Fluid2DPressureHierarchy* hierarchy,
+                                   RenderCancellation* cancel = nullptr);
 
 /**
  * @brief Solves A p = rhs on the finest level (rhs width x height; inactive cells are ignored),

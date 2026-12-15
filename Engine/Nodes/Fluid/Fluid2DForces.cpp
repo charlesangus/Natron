@@ -87,7 +87,7 @@ isSolid(const float* collision,
         int i,
         int j)
 {
-    return collision && (collision[(std::size_t)j * w + i] > kFluid2DSolidThreshold);
+    return collision && (collision[(std::size_t)j * w + i] >= kFluid2DSolidThreshold);
 }
 
 // Mean of the two cells either side of u face (i, j); a face on the domain edge has one.

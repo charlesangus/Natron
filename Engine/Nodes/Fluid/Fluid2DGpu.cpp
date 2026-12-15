@@ -74,8 +74,9 @@ struct Fluid2DPush {
     float temperatureKeep = 1.f;
     float strength = 0.f;
     float noiseTime = 0.f;
+    float solidThreshold = kFluid2DSolidThreshold;
 };
-static_assert(sizeof(Fluid2DPush) == 60, "Fluid2DPush must match the kernel's push-constant block");
+static_assert(sizeof(Fluid2DPush) == 64, "Fluid2DPush must match the kernel's push-constant block");
 static_assert(std::is_trivially_copyable_v<Fluid2DPush>);
 
 constexpr std::uint32_t kPadded = 1u;
@@ -1071,7 +1072,12 @@ Fluid2DGpu::step(gpu::GpuRuntime& runtime,
 
     const int width = state->width;
     const int height = state->height;
-    if (fluid2DEnsureHierarchy(&_cache, width, height, params.boundary, inputs.collision)) {
+    RenderCancellation cancel([&abort]() { return abort && abort(); });
+    const Fluid2DHierarchyStatusEnum hierarchy = fluid2DEnsureHierarchy(&_cache, width, height, params.boundary, inputs.collision, cancel);
+    if (hierarchy == eFluid2DHierarchyCancelled) {
+        return eFluid2DGpuCancelled;
+    }
+    if (hierarchy == eFluid2DHierarchyRebuilt) {
         _pressure.assign(state->cellCount(), 0.f);
         if (!fluid2DPackPressureHierarchy(_cache.hierarchy, &_pack)) {
             _cache.valid = false;

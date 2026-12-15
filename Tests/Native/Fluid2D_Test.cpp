@@ -30,6 +30,7 @@
 
 #include "BaseTest.h"
 #include "CacheMemoryPressureGuard.h"
+#include "ContextTestEffects.h"
 #include "NativeParity.h"
 #include "NativePluginIdentity.h"
 #include "RenderBothWays.h"
@@ -47,8 +48,10 @@
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Loop/LoopFrameBake.h"
 #include "Engine/Nodes/Loop/LoopFrameCache.h"
+#include "Engine/ParallelRenderArgs.h"
 #include "Engine/RectD.h"
 #include "Engine/RectI.h"
+#include "Engine/RenderContext.h"
 #include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_USING
@@ -349,6 +352,57 @@ TEST_F(Fluid2DTest, SourceAndDomainDefaults)
     EXPECT_EQ((int)eFluid2DChannelAlpha, density->getValue());
     EXPECT_EQ((int)eFluid2DChannelAlpha, temperature->getValue());
     EXPECT_EQ(1, start->getValue());
+}
+
+// The grid size and the first frame are read once per run of frames, so they cannot vary over time.
+TEST_F(Fluid2DTest, ResolutionScaleAndStartFrameCannotBeAnimated)
+{
+    NodePtr node = addFluid();
+    ASSERT_TRUE(node != NULL);
+    KnobIPtr scale = node->getKnobByName(kFluid2DParamResolutionScale);
+    KnobIPtr start = node->getKnobByName(kFluid2DParamStartFrame);
+    ASSERT_TRUE(scale != NULL);
+    ASSERT_TRUE(start != NULL);
+
+    EXPECT_FALSE(scale->isAnimationEnabled());
+    EXPECT_FALSE(start->isAnimationEnabled());
+}
+
+TEST_F(Fluid2DTest, EachRenderContextAnInputReadsHasItsOwnFrameSeries)
+{
+    NodePtr node = addFluid();
+    NodePtr reader = add(kTestPluginIDContextReader);
+    NodePtr alone = addFluid();
+    ASSERT_TRUE(node != NULL);
+    ASSERT_TRUE(reader != NULL);
+    ASSERT_TRUE(alone != NULL);
+    connectNodes(reader, node, Fluid2D::kInputSource, true);
+    Fluid2D* fluid = fluidOf(node);
+    Fluid2D* aloneFluid = fluidOf(alone);
+    ASSERT_TRUE(fluid != NULL);
+    ASSERT_TRUE(aloneFluid != NULL);
+    const RenderContextPtr two = RenderContext::Builder().set(contextTestVariable(), RenderContextValue(2.)).build();
+    const RenderContextPtr three = RenderContext::Builder().set(contextTestVariable(), RenderContextValue(3.)).build();
+
+    EXPECT_EQ(0u, fluid->frameSeries(ViewIdx(0)).contextKey);
+    LoopFrameSeries underTwo;
+    LoopFrameSeries underThree;
+    LoopFrameSeries aloneUnderTwo;
+    {
+        ActionContextScope scope(true, two);
+        underTwo = fluid->frameSeries(ViewIdx(0));
+        aloneUnderTwo = aloneFluid->frameSeries(ViewIdx(0));
+    }
+    {
+        ActionContextScope scope(true, three);
+        underThree = fluid->frameSeries(ViewIdx(0));
+    }
+    EXPECT_NE(0u, underTwo.contextKey);
+    EXPECT_NE(0u, underThree.contextKey);
+    EXPECT_NE(underTwo.contextKey, underThree.contextKey);
+    EXPECT_FALSE(underTwo == underThree);
+    // A simulation that reads no variable shares one series across contexts.
+    EXPECT_EQ(0u, aloneUnderTwo.contextKey);
 }
 
 TEST_F(Fluid2DTest, TheNodeHasSourceVelocityAndCollisionInputs)

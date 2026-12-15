@@ -80,6 +80,7 @@
 NATRON_NAMESPACE_ENTER
 
 class LoopFrameCache;
+struct LoopFrameSeries;
 
 /** @brief Which channel of a Source image feeds a field. Stable values: they are saved. */
 enum Fluid2DChannelEnum {
@@ -159,8 +160,14 @@ public:
      **/
     U64 simulationHash() const WARN_UNUSED_RETURN;
 
-    /** @brief The simulated frames, as packed grids, keyed by simulationHash(). */
+    /** @brief The simulated frames, as packed grids, keyed by frameSeries(). */
     LoopFrameCache* frameCache() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The frame-cache series a render of view on the calling thread steps and reads:
+     * simulationHash() and the key of the render context this node and its inputs read.
+     **/
+    LoopFrameSeries frameSeries(ViewIdx view) const WARN_UNUSED_RETURN;
 
     /** @brief How many frames this node has stepped since it was created. */
     int stepCount() const WARN_UNUSED_RETURN
@@ -200,6 +207,12 @@ public:
     virtual bool supportsTiles() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         return false;
+    }
+
+    // Each input is read over the format's canonical extent through its own pixel aspect ratio.
+    virtual bool supportsMultipleClipPARs() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
     }
 
     // The solver is the one that fills the cores, and the steps of a frame are ordered.

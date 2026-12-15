@@ -294,6 +294,8 @@ Fluid2D::initializeKnobs()
                  "The grid is the same whatever the viewer's proxy scale or region of interest, so the look never "
                  "depends on them. A bigger grid is finer but slower and needs more memory; see Info."),
               1., 0.01, 0.1, 4.);
+    // The grid keeps one size for a whole run of frames, so a size that varied over time could not be followed.
+    _resolutionScale.lock()->setAnimationEnabled(false);
     {
         std::vector<ChoiceOption> options;
         options.push_back(option("open", tr("Open"), tr("Fluid flows out through the edges of the domain and the edge pixels are repeated outside it.")));
@@ -364,6 +366,7 @@ Fluid2D::initializeKnobs()
     addInt(time, &_startFrame, kFluid2DParamStartFrame, tr("Start Frame"),
            tr("The frame the simulation starts from, empty. Frames before it show the empty start state."),
            1, INT_MIN, 0, 100);
+    _startFrame.lock()->setAnimationEnabled(false);
     addInt(time, &_substeps, kFluid2DParamSubsteps, tr("Substeps"),
            tr("How many simulation steps make up one frame. More substeps follow fast motion more accurately but cost proportionally more."),
            1, 1, 1, 10);
@@ -906,6 +909,18 @@ Fluid2D::frameCache() const
     return _frameCache.get();
 }
 
+LoopFrameSeries
+Fluid2D::frameSeries(ViewIdx view) const
+{
+    LoopFrameSeries series;
+
+    series.hash = simulationHash();
+    series.contextKey = getCurrentRenderContextKey();
+    series.view = view;
+
+    return series;
+}
+
 U64
 Fluid2D::simulationHash() const
 {
@@ -1229,13 +1244,13 @@ Fluid2D::bakeSequence(const BakeSettings& settings,
 
             return false;
         }
-        if (code != eRenderRoIRetCodeOk) {
-            *error = tr("Frame %1 did not simulate.").arg(frame).toStdString();
+        if (simulationHash() != hash) {
+            *error = tr("The settings were edited while frame %1 was simulated.").arg(frame).toStdString();
 
             return false;
         }
-        if (simulationHash() != hash) {
-            *error = tr("The settings were edited while frame %1 was simulated.").arg(frame).toStdString();
+        if (code != eRenderRoIRetCodeOk) {
+            *error = tr("Frame %1 did not simulate.").arg(frame).toStdString();
 
             return false;
         }
@@ -1379,10 +1394,8 @@ Fluid2D::pullInputs(int frame,
     const int densityChannel = densityKnob ? (int)densityKnob->getValueAtTime(time, 0, view) : (int)eFluid2DChannelAlpha;
     const int temperatureChannel = temperatureKnob ? (int)temperatureKnob->getValueAtTime(time, 0, view) : (int)eFluid2DChannelAlpha;
     // At full resolution over the whole format, whatever the render asks of this node.
-    const RectI window(0, 0, formatWidth, formatHeight);
-    auto inGrid = [&](const ImagePtr& src, int channel) {
-        return resampleArea(windowPlane(src, window, channel), formatWidth, formatHeight, width, height);
-    };
+    const RectD domain(0., 0., formatWidth * par, formatHeight);
+    const NodeMetadataConstPtr metadata = getRenderMetadata(time, view);
 
     for (int inputNb = 0; inputNb < getNInputs(); ++inputNb) {
         const EffectInstancePtr input = getInput(inputNb);
@@ -1395,6 +1408,14 @@ Fluid2D::pullInputs(int frame,
         if (aborted()) {
             return eRenderRoIRetCodeAborted;
         }
+        const double inputPar = (metadata && (metadata->getPixelAspectRatio(inputNb) > 0.)) ? metadata->getPixelAspectRatio(inputNb) : par;
+        const RectI window = domain.toPixelEnclosing(RenderScale::identity, inputPar);
+        if (window.isNull()) {
+            continue;
+        }
+        auto inGrid = [&](const ImagePtr& src, int channel) {
+            return resampleArea(windowPlane(src, window, channel), window.width(), window.height(), width, height);
+        };
         ImagePtr src;
         {
             InputContextArgs context(this, input, inputNb, time, view);
@@ -1428,10 +1449,10 @@ Fluid2D::pullInputs(int frame,
                 planes->temperature = inGrid(src, temperatureChannel);
             }
         } else if (inputNb == kInputVelocity) {
-            // Full-resolution pixels per frame to cells per frame.
+            // The input's full-resolution pixels per frame to cells per frame.
             planes->velocityX = inGrid(src, eFluid2DChannelRed);
             planes->velocityY = inGrid(src, eFluid2DChannelGreen);
-            scaleValues(&planes->velocityX, (float)width / (float)formatWidth);
+            scaleValues(&planes->velocityX, (float)(inputPar * width / (formatWidth * par)));
             scaleValues(&planes->velocityY, (float)height / (float)formatHeight);
         } else if (inputNb == kInputCollision) {
             planes->collision = inGrid(src, eFluid2DChannelAlpha);
@@ -1452,7 +1473,8 @@ Fluid2D::simulatedFrame(int frame,
     const int start = startKnob ? (int)startKnob->getValue() : 1;
     int width = 0;
     int height = 0;
-    if (!getDomainSize((double)frame, view, &width, &height)) {
+    // One size for the whole series: every frame steps the same grid.
+    if (!getDomainSize((double)start, view, &width, &height)) {
         return eRenderRoIRetCodeFailed;
     }
     if (frame < start) {
@@ -1461,10 +1483,10 @@ Fluid2D::simulatedFrame(int frame,
         return eRenderRoIRetCodeOk;
     }
 
-    LoopFrameSeries key;
-    // Taken once: an edit made while the frames step does not mix generations in a series.
-    key.hash = simulationHash();
-    key.view = view;
+    // Taken once, and checked again before each frame is stored: an edit made while the frames
+    // step must not leave a frame of the new settings under the old generation.
+    const LoopFrameSeries key = frameSeries(view);
+    const auto sameGeneration = [this, &key]() { return simulationHash() == key.hash; };
     refreshSolverWarning(key.hash, std::string());
     _frameCache->purgeOtherGenerations(key.hash);
     ImagePtr stored = _frameCache->lookup(key, frame);
@@ -1506,10 +1528,16 @@ Fluid2D::simulatedFrame(int frame,
     if (stored) {
         return fluid2DUnpack(*stored, grid) ? eRenderRoIRetCodeOk : eRenderRoIRetCodeFailed;
     }
-    const bool fromFiles = loadsBaked();
+    // A bake steps view 0 under no render context, so its files stand for that series alone.
+    const bool fromFiles = loadsBaked() && (key.contextKey == 0) && (view.value() == 0);
     if (fromFiles) {
         ImagePtr baked;
         if (loadBakedFrame(frame, width, height, &baked, grid)) {
+            if (!sameGeneration()) {
+                *grid = Fluid2DGrid();
+
+                return aborted() ? eRenderRoIRetCodeAborted : eRenderRoIRetCodeFailed;
+            }
             _frameCache->insert(key, start, frame, baked);
 
             return eRenderRoIRetCodeOk;
@@ -1531,6 +1559,9 @@ Fluid2D::simulatedFrame(int frame,
             ImagePtr baked;
             Fluid2DGrid bakedState;
             if (loadBakedFrame(j, width, height, &baked, &bakedState)) {
+                if (!sameGeneration()) {
+                    return aborted() ? eRenderRoIRetCodeAborted : eRenderRoIRetCodeFailed;
+                }
                 _frameCache->insert(key, start, j, baked);
                 state = std::move(bakedState);
                 from = j + 1;
@@ -1618,6 +1649,9 @@ Fluid2D::simulatedFrame(int frame,
                                      .arg(j)
                                      .arg((double)pressure.residual)
                                      .toStdString());
+        }
+        if (!sameGeneration()) {
+            return aborted() ? eRenderRoIRetCodeAborted : eRenderRoIRetCodeFailed;
         }
         _frameCache->insert(key, start, j, fluid2DPack(state));
         if (!progress.update((double)(j - from + 1) / (double)total)) {

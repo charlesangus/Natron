@@ -126,7 +126,7 @@ struct Fluid2DInputs {
     const float* sourceTemperature = nullptr;
     const float* velocityX = nullptr;
     const float* velocityY = nullptr;
-    // Solid where above kFluid2DSolidThreshold.
+    // Solid where at or above kFluid2DSolidThreshold.
     const float* collision = nullptr;
 
     bool any() const
@@ -149,16 +149,24 @@ struct Fluid2DHierarchyCache {
     std::vector<float> solid;
 };
 
+enum Fluid2DHierarchyStatusEnum {
+    eFluid2DHierarchyKept,
+    eFluid2DHierarchyRebuilt,
+    eFluid2DHierarchyCancelled,
+};
+
 /**
  * @brief Rebuilds cache->hierarchy unless it already matches the size, the boundary and the set
- * of cells above kFluid2DSolidThreshold in collision (may be null). Returns whether it rebuilt,
- * which also zeroes the hierarchy's pressure. Both step drivers use this one rule.
+ * of cells at or above kFluid2DSolidThreshold in collision (may be null). A rebuild also zeroes
+ * the hierarchy's pressure. A rebuild that cancel stops leaves the cache invalid, so the next
+ * call builds it again. Both step drivers use this one rule.
  **/
-bool fluid2DEnsureHierarchy(Fluid2DHierarchyCache* cache,
-                            int width,
-                            int height,
-                            Fluid2DBoundaryEnum boundary,
-                            const float* collision);
+Fluid2DHierarchyStatusEnum fluid2DEnsureHierarchy(Fluid2DHierarchyCache* cache,
+                                                  int width,
+                                                  int height,
+                                                  Fluid2DBoundaryEnum boundary,
+                                                  const float* collision,
+                                                  RenderCancellation& cancel);
 
 /**
  * @brief Steps a Fluid2DGrid. It owns the pressure hierarchy and the last pressure, which warm

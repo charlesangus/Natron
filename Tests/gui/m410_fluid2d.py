@@ -1,27 +1,6 @@
-"""Fluid2D in the GUI: a small Radial near the bottom of a 2K frame feeds a Closed Fluid2D shown in the viewer.
-
-Graph: Radial -> Fluid2D (Closed, every other knob at its default) -> Viewer1. The Radial is a soft
-disc of alpha 1 at the bottom of the format, so Fluid2D's default Density and Temperature
-Channels (Alpha) inject smoke and heat there and Buoyancy lifts it. The viewer shows Fluid2D's RGBA
-density preview.
-
-Checks:
-  - graph: Fluid2D is a Fluid2D node whose Source is the Radial, Closed boundary, on a 2K format;
-  - playback: the timeline steps through frames 1 to LAST_FRAME, each shown in the viewer; frames
-    EARLY_FRAME and LAST_FRAME are screenshot;
-  - density: at frame 48 the viewer shows density (lit pixels), and its centroid and its topmost lit
-    row are above those at frame 12;
-  - proxy: with the viewer at proxy 1/2 the frame-48 picture matches the full-resolution one at the
-    same screen size within PROXY_TOLERANCE (mean luma difference of PROXY_BLOCK-pixel blocks, 0..255)
-    and lights about as many pixels;
-  - cancel: after Reset, playback is started and paused mid-play; a timer on the main thread fires
-    within RESPONSIVE_MS during and after it, and frame 48 afterwards looks like it did before.
-Not covered: the pixels' float values (the viewer is read from a screen grab, 8 bit).
-Screenshots: m410-fluid2d-frame12.png, m410-fluid2d-frame48-full.png and
-m410-fluid2d-frame48-proxy.png in $NATRON_GUI_TEST_OUT.
-
-Usage: Tests/gui/run-gui-test.sh Tests/gui/m410_fluid2d.py
-"""
+"""Fluid2D in the viewer: a buoyant source rises over playback, a proxy render matches the full one,
+and the UI stays responsive while a simulation is paused part way. The viewer is compared from a
+screen grab, so values are 8-bit and only shapes and positions are checked."""
 import os
 import sys
 import time

@@ -42,7 +42,7 @@ enum Fluid2DVelocityInputEnum {
     eFluid2DVelocityInputSet = 1,
 };
 
-/** @brief A collision cell is solid when its mask value is above this. */
+/** @brief A collision cell is solid when its mask value is at or above this. */
 constexpr float kFluid2DSolidThreshold = .5f;
 
 /**

@@ -326,7 +326,7 @@ struct Inputs {
     std::vector<float> sourceTemperature;
     std::vector<float> velocityX;
     std::vector<float> velocityY;
-    // About a quarter of the cells solid.
+    // About a quarter of the cells solid, and some exactly at the threshold, which is solid.
     std::vector<float> collision;
 };
 
@@ -342,6 +342,9 @@ randomInputs(const Size& size,
     in.velocityX = randomField(cells, -2.f, 2.f, rng);
     in.velocityY = randomField(cells, -2.f, 2.f, rng);
     in.collision = randomField(cells, 0.f, 0.67f, rng);
+    for (std::size_t k = 0; k < cells; k += 7) {
+        in.collision[k] = kFluid2DSolidThreshold;
+    }
 
     return in;
 }

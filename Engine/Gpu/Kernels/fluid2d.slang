@@ -56,6 +56,8 @@ struct Fluid2DPush
     // The confinement or turbulence strength times dt.
     float strength;
     float noiseTime;
+    // A collision cell is solid at or above this.
+    float solidThreshold;
 };
 [[vk::push_constant]] ConstantBuffer<Fluid2DPush> pushed;
 
@@ -72,8 +74,6 @@ static const uint kWallV = 128u;
 static const uint kBackFromSource = 256u;
 // The clamp pass resamples aux at the forward trace (BFECC) rather than reading it in place.
 static const uint kResample = 512u;
-
-static const float kSolidThreshold = 0.5f;
 
 static const uint kWordNoise = 0u;
 static const uint kWordFrequency = 14u;
@@ -224,7 +224,7 @@ bool solidAt(int i, int j)
 {
     const bool inside = i >= 0 && i < pushed.width && j >= 0 && j < pushed.height;
     const float c = collision[at(clamp(i, 0, pushed.width - 1), clamp(j, 0, pushed.height - 1), pushed.width)];
-    return hasFlag(kHasCollision) && inside && c > kSolidThreshold;
+    return hasFlag(kHasCollision) && inside && c >= pushed.solidThreshold;
 }
 
 // The mean of the two cells either side of u face (i, j); a face on the domain edge has one.

@@ -90,7 +90,7 @@ solidAt(const std::vector<float>& collision,
         int i,
         int j)
 {
-    return !collision.empty() && (collision[(std::size_t)j * width + i] > kFluid2DSolidThreshold);
+    return !collision.empty() && (collision[(std::size_t)j * width + i] >= kFluid2DSolidThreshold);
 }
 
 // The largest |velocity| on a face that touches a solid cell.
@@ -315,5 +315,21 @@ TEST(Fluid2DPressureTest, ACancelledProjectionLeavesTheVelocityUntouched)
         RenderCancellation midway([&checks, after]() { return ++checks > after; });
         EXPECT_FALSE(fluid2DProject(&grid, collision.data(), params, midway, kThreads, &result)) << after;
         EXPECT_TRUE(before == grid) << after;
+    }
+}
+
+TEST(Fluid2DPressureTest, ACancelledHierarchyBuildStopsWithNoLevels)
+{
+    const std::vector<float> collision = blockCollision(64, 64);
+    Fluid2DPressureHierarchy whole;
+    ASSERT_TRUE(fluid2DBuildPressureHierarchy(64, 64, eFluid2DBoundaryClosed, collision.data(), &whole));
+    ASSERT_FALSE(whole.levels.empty());
+
+    for (int after : { 0, 1, 10, 100 }) {
+        std::atomic<int> checks(0);
+        RenderCancellation midway([&checks, after]() { return ++checks > after; });
+        Fluid2DPressureHierarchy hierarchy;
+        EXPECT_FALSE(fluid2DBuildPressureHierarchy(64, 64, eFluid2DBoundaryClosed, collision.data(), &hierarchy, &midway)) << after;
+        EXPECT_TRUE(hierarchy.levels.empty()) << after;
     }
 }

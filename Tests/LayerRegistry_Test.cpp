@@ -86,8 +86,10 @@ TEST(LayerRegistry, BuiltinOrder)
     EXPECT_EQ(LayerRegistryEntry::eOriginUser, (*snap)[12].origin);
     EXPECT_EQ("density", (*snap)[13].desc.getLayerID());
     EXPECT_EQ(1, (*snap)[13].desc.getNumComponents());
+    EXPECT_EQ(LayerRegistryEntry::eOriginUser, (*snap)[13].origin);
     EXPECT_EQ("temperature", (*snap)[14].desc.getLayerID());
     EXPECT_EQ(1, (*snap)[14].desc.getNumComponents());
+    EXPECT_EQ(LayerRegistryEntry::eOriginUser, (*snap)[14].origin);
     EXPECT_EQ("vel", (*snap)[15].desc.getLayerID());
     EXPECT_EQ(std::vector<std::string>({ "x", "y" }), (*snap)[15].desc.getChannels());
     EXPECT_EQ(LayerRegistryEntry::eOriginUser, (*snap)[15].origin);

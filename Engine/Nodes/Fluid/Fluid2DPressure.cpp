@@ -49,7 +49,13 @@ isSolid(const float* collision,
         int i,
         int j)
 {
-    return collision && (collision[(std::size_t)j * width + i] > kFluid2DSolidThreshold);
+    return collision && (collision[(std::size_t)j * width + i] >= kFluid2DSolidThreshold);
+}
+
+inline bool
+stopped(RenderCancellation* cancel)
+{
+    return cancel && cancel->check();
 }
 
 // Runs fn(j) for every row, banded over the pool. Every stage writes only its own rows and reads
@@ -161,7 +167,8 @@ applyOperator(const Fluid2DPressureLevel& level,
 // not active, so an inactive cell never acts as a p = 0 neighbour.
 void
 finalizeLevel(Fluid2DPressureLevel* level,
-              const std::vector<char>& seed)
+              const std::vector<char>& seed,
+              RenderCancellation* cancel)
 {
     const int w = level->width;
     const int h = level->height;
@@ -169,6 +176,9 @@ finalizeLevel(Fluid2DPressureLevel* level,
     const int sy = level->faceYStride();
     std::vector<char> active(cellCount(*level), 0);
     for (int j = 0; j < h; ++j) {
+        if (stopped(cancel)) {
+            return;
+        }
         for (int i = 0; i < w; ++i) {
             const std::size_t k = (std::size_t)j * w + i;
             const float sum = level->faceX[(std::size_t)j * sx + i] + level->faceX[(std::size_t)j * sx + i + 1]
@@ -177,6 +187,9 @@ finalizeLevel(Fluid2DPressureLevel* level,
         }
     }
     for (int j = 0; j < h; ++j) {
+        if (stopped(cancel)) {
+            return;
+        }
         for (int i = 0; i < w; ++i) {
             if (active[(std::size_t)j * w + i]) {
                 continue;
@@ -189,6 +202,9 @@ finalizeLevel(Fluid2DPressureLevel* level,
     }
     level->invDiagonal.assign(cellCount(*level), 0.f);
     for (int j = 0; j < h; ++j) {
+        if (stopped(cancel)) {
+            return;
+        }
         for (int i = 0; i < w; ++i) {
             const std::size_t k = (std::size_t)j * w + i;
             const float sum = level->faceX[(std::size_t)j * sx + i] + level->faceX[(std::size_t)j * sx + i + 1]
@@ -207,7 +223,8 @@ buildFinest(int width,
             int height,
             Fluid2DBoundaryEnum boundary,
             const float* collision,
-            Fluid2DPressureLevel* level)
+            Fluid2DPressureLevel* level,
+            RenderCancellation* cancel)
 {
     // p = 0 on the edge, half a cell from the centre, doubles the coupling.
     const float edge = (boundary == eFluid2DBoundaryClosed) ? 0.f : 2.f;
@@ -221,11 +238,17 @@ buildFinest(int width,
     level->faceY.assign((std::size_t)sy * (height + 1), 0.f);
     std::vector<char> seed(cellCount(*level), 0);
     for (int j = 0; j < height; ++j) {
+        if (stopped(cancel)) {
+            return;
+        }
         for (int i = 0; i < width; ++i) {
             seed[(std::size_t)j * width + i] = !isSolid(collision, width, i, j);
         }
     }
     for (int j = 0; j < height; ++j) {
+        if (stopped(cancel)) {
+            return;
+        }
         for (int i = 0; i <= width; ++i) {
             const bool left = (i > 0) && seed[(std::size_t)j * width + i - 1];
             const bool right = (i < width) && seed[(std::size_t)j * width + i];
@@ -239,6 +262,9 @@ buildFinest(int width,
         }
     }
     for (int j = 0; j <= height; ++j) {
+        if (stopped(cancel)) {
+            return;
+        }
         for (int i = 0; i < width; ++i) {
             const bool below = (j > 0) && seed[(std::size_t)(j - 1) * width + i];
             const bool above = (j < height) && seed[(std::size_t)j * width + i];
@@ -251,7 +277,7 @@ buildFinest(int width,
             level->faceY[(std::size_t)j * sy + i] = c;
         }
     }
-    finalizeLevel(level, seed);
+    finalizeLevel(level, seed, cancel);
 }
 
 // A coarse axis keeps the cells whose centre lies inside the domain, so the last centre is at
@@ -300,7 +326,8 @@ coarsen(const Fluid2DPressureLevel& fine,
         bool halveY,
         const double spacing[2],
         const int extent[2],
-        Fluid2DPressureLevel* coarse)
+        Fluid2DPressureLevel* coarse,
+        RenderCancellation* cancel)
 {
     const int fw = fine.width;
     const int fh = fine.height;
@@ -329,6 +356,9 @@ coarsen(const Fluid2DPressureLevel& fine,
                                         / (2. * spacing[1] * farEdgeDistance(h, 2. * spacing[1], extent[1])))
                               : 1.f;
     for (int j = 0; j < h; ++j) {
+        if (stopped(cancel)) {
+            return;
+        }
         const int r0 = halveY ? 2 * j : j;
         const int r1 = (halveY && (r0 + 1 < fh)) ? r0 + 1 : r0;
         for (int i = 0; i <= w; ++i) {
@@ -339,6 +369,9 @@ coarsen(const Fluid2DPressureLevel& fine,
         }
     }
     for (int j = 0; j <= h; ++j) {
+        if (stopped(cancel)) {
+            return;
+        }
         const int fj = halveY ? ((j == h) ? fh : 2 * j) : j;
         for (int i = 0; i < w; ++i) {
             const int c0 = halveX ? 2 * i : i;
@@ -351,6 +384,9 @@ coarsen(const Fluid2DPressureLevel& fine,
 
     std::vector<char> seed(cellCount(*coarse), 0);
     for (int fj = 0; fj < fh; ++fj) {
+        if (stopped(cancel)) {
+            return;
+        }
         for (int fi = 0; fi < fw; ++fi) {
             if (fine.invDiagonal[(std::size_t)fj * fw + fi] > 0.f) {
                 const int ci = halveX ? std::min(fi / 2, w - 1) : fi;
@@ -359,17 +395,21 @@ coarsen(const Fluid2DPressureLevel& fine,
             }
         }
     }
-    finalizeLevel(coarse, seed);
+    finalizeLevel(coarse, seed, cancel);
     coarse->rhs.assign(cellCount(*coarse), 0.f);
 }
 
 void
 buildProlongNorm(Fluid2DPressureLevel* fine,
-                 const Fluid2DPressureLevel& coarse)
+                 const Fluid2DPressureLevel& coarse,
+                 RenderCancellation* cancel)
 {
     const int fw = fine->width;
     fine->prolongNorm.assign(cellCount(*fine), 0.f);
     for (int j = 0; j < fine->height; ++j) {
+        if (stopped(cancel)) {
+            return;
+        }
         const Taps ty = taps1D(j, coarse.halvedY, coarse.height, coarse.edgeTapY);
         for (int i = 0; i < fw; ++i) {
             if (fine->invDiagonal[(std::size_t)j * fw + i] == 0.f) {
@@ -698,7 +738,8 @@ removeNullSpace(const Fluid2DPressureHierarchy& hierarchy,
 // Labels the finest level's connected active cells, keeping the labels of those components
 // that have no coupling to a Dirichlet edge.
 void
-labelSingularComponents(Fluid2DPressureHierarchy* hierarchy)
+labelSingularComponents(Fluid2DPressureHierarchy* hierarchy,
+                        RenderCancellation* cancel)
 {
     const Fluid2DPressureLevel& level = hierarchy->levels.front();
     const int w = level.width;
@@ -714,6 +755,9 @@ labelSingularComponents(Fluid2DPressureHierarchy* hierarchy)
     hierarchy->singularComponents = 0;
     std::vector<std::size_t> members;
     for (std::size_t seed = 0; seed < n; ++seed) {
+        if (((seed % (std::size_t)w) == 0) && stopped(cancel)) {
+            return;
+        }
         if ((level.invDiagonal[seed] == 0.f) || (label[seed] >= 0)) {
             continue;
         }
@@ -722,6 +766,10 @@ labelSingularComponents(Fluid2DPressureHierarchy* hierarchy)
         stack.push_back(seed);
         label[seed] = 0;
         while (!stack.empty()) {
+            // One component can span the whole grid, so the flood fill polls as often as a row does.
+            if (((members.size() % (std::size_t)w) == 0) && stopped(cancel)) {
+                return;
+            }
             const std::size_t k = stack.back();
             stack.pop_back();
             members.push_back(k);
@@ -898,12 +946,13 @@ computeProjectedVelocity(const Fluid2DGrid& grid,
 }
 } // anonymous namespace
 
-void
+bool
 fluid2DBuildPressureHierarchy(int width,
                               int height,
                               Fluid2DBoundaryEnum boundary,
                               const float* collision,
-                              Fluid2DPressureHierarchy* hierarchy)
+                              Fluid2DPressureHierarchy* hierarchy,
+                              RenderCancellation* cancel)
 {
     hierarchy->boundary = boundary;
     hierarchy->levels.clear();
@@ -914,11 +963,21 @@ fluid2DBuildPressureHierarchy(int width,
     hierarchy->direction.assign(n, 0.f);
     hierarchy->product.assign(n, 0.f);
     if (n == 0) {
-        return;
+        return true;
     }
     hierarchy->levels.emplace_back();
-    buildFinest(width, height, boundary, collision, &hierarchy->levels.back());
-    labelSingularComponents(hierarchy);
+    buildFinest(width, height, boundary, collision, &hierarchy->levels.back(), cancel);
+    if (stopped(cancel)) {
+        hierarchy->levels.clear();
+
+        return false;
+    }
+    labelSingularComponents(hierarchy, cancel);
+    if (stopped(cancel)) {
+        hierarchy->levels.clear();
+
+        return false;
+    }
 
     // Cell spacing along each axis, in finest cells.
     double spacing[2] = { 1., 1. };
@@ -933,12 +992,19 @@ fluid2DBuildPressureHierarchy(int width,
         const bool halveX = (last.width > 1) && ((spacing[0] <= spacing[1]) || (last.height == 1));
         const bool halveY = (last.height > 1) && ((spacing[1] <= spacing[0]) || (last.width == 1));
         Fluid2DPressureLevel coarse;
-        coarsen(last, boundary, halveX, halveY, spacing, extent, &coarse);
+        coarsen(last, boundary, halveX, halveY, spacing, extent, &coarse, cancel);
         spacing[0] *= halveX ? 2. : 1.;
         spacing[1] *= halveY ? 2. : 1.;
-        buildProlongNorm(&hierarchy->levels.back(), coarse);
+        buildProlongNorm(&hierarchy->levels.back(), coarse, cancel);
+        if (stopped(cancel)) {
+            hierarchy->levels.clear();
+
+            return false;
+        }
         hierarchy->levels.push_back(std::move(coarse));
     }
+
+    return true;
 }
 
 bool
@@ -1083,7 +1149,9 @@ fluid2DProject(Fluid2DGrid* grid,
                Fluid2DPressureResult* result)
 {
     Fluid2DPressureHierarchy hierarchy;
-    fluid2DBuildPressureHierarchy(grid->width, grid->height, params.boundary, collision, &hierarchy);
+    if (!fluid2DBuildPressureHierarchy(grid->width, grid->height, params.boundary, collision, &hierarchy, &cancel)) {
+        return false;
+    }
 
     return fluid2DProjectWithHierarchy(grid, &hierarchy, params, cancel, maxThreads, result);
 }

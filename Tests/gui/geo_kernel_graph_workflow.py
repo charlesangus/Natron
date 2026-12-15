@@ -357,6 +357,18 @@ try:
         multiply.getParam("signature").set("int")
         ok = yield ("until", lambda: bool(message_of(multiply)), POLL_TIMEOUT_S)
         check(ok, "the mismatched Multiply shows an error (message %r)" % message_of(multiply)[:80])
+        if not ok:
+            # Tells an edit that never re-cooked from a cached result and from a cook raising no error.
+            declared = [line for line in str(builder.getParam("generatedCode").get()).splitlines() if line.endswith(" Multiply1_product;")]
+            report("NOTE after the mismatch the code declares %r" % declared)
+            for use_cache in (True, False):
+                pyviewer.renderCurrentFrame(use_cache)
+                forced = yield ("until", lambda: bool(message_of(multiply)), POLL_TIMEOUT_S / 3)
+                report("NOTE a render with useCache=%s %s the error (Multiply %r, graph %r, error line %d)"
+                       % (use_cache, "raises" if forced else "does not raise", message_of(multiply)[:80],
+                          message_of(builder)[:80], int(builder.getParam("codeErrorLine").get())))
+                if forced:
+                    break
         check(not message_of(noise), "the Noise shows no error")
         check(not message_of(output), "the Output shows no error")
         check(bool(message_of(builder)), "the graph reports the error")
@@ -375,6 +387,8 @@ try:
         snippet.getParam("code").setValue("r = v;")
         yield ("sleep", SETTLE_MS)
         sg.connect(multiply, "product", snippet, "v")
+        # connectInput refuses an input that is already connected, and P reads the Multiply.
+        output.disconnectInput(sg.input_index(output, "P"))
         sg.connect(snippet, "r", output, "P")
         ok = yield ("until", lambda: not message_of(builder), POLL_TIMEOUT_S)
         check(ok, "the network with a Code node compiles")

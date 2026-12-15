@@ -165,6 +165,7 @@ set(Tests_SOURCES
     GpuMemberTiming_Test.cpp
     GpuPlacement_Test.cpp
     GpuRegionFallback_Test.cpp
+    GpuRegionRaster_Test.cpp
     GpuResidency_Test.cpp
     GpuWeight_Test.cpp
     GraphScaling_Test.cpp

@@ -631,6 +631,48 @@ TEST_F(USDOpenPBRTest, UseAlphaWiresTheOpacityFromTheImagesAlpha)
     EXPECT_FALSE(previewOpacity && previewOpacity.HasConnectedSource());
 }
 
+TEST_F(USDOpenPBRTest, GeometryOpacityMultipliesTheImagesAlpha)
+{
+    NodePtr base = node(PLUGINID_NATRON_CONSTANT, "Constant1");
+    NodePtr material = node(PLUGINID_NATRON_USDOPENPBR, "Material1");
+    ASSERT_TRUE(base && material);
+    ASSERT_TRUE(material->connectInput(base, kUSDOpenPBRInputBaseColor));
+    KnobDouble* opacity = dynamic_cast<KnobDouble*>(material->getKnobByName("geometry_opacity").get());
+    ASSERT_TRUE(opacity != NULL);
+
+    // At the default of 1 the alpha drives the opacity on its own.
+    PXR_NS::UsdStageRefPtr stage = compose(material);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(PXR_NS::TfToken("ND_extract_color4"), idOf(sourceOf(mtlxSurfaceOf(stage).GetInput(PXR_NS::TfToken("geometry_opacity")))));
+    PXR_NS::TfToken alphaName;
+    EXPECT_EQ(PXR_NS::TfToken("UsdUVTexture"), idOf(sourceOf(previewSurfaceOf(stage).GetInput(PXR_NS::TfToken("opacity")), &alphaName)));
+
+    opacity->setValue(0.25);
+    stage = compose(material);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeShader surface = mtlxSurfaceOf(stage);
+    const PXR_NS::UsdShadeShader product = sourceOf(surface.GetInput(PXR_NS::TfToken("geometry_opacity")));
+    EXPECT_EQ(PXR_NS::TfToken("ND_multiply_float"), idOf(product));
+    float knobValue = 0.f;
+    ASSERT_TRUE(product.GetInput(PXR_NS::TfToken("in1")).Get(&knobValue));
+    EXPECT_FLOAT_EQ(0.25f, knobValue);
+    const PXR_NS::UsdShadeShader alpha = sourceOf(product.GetInput(PXR_NS::TfToken("in2")));
+    EXPECT_EQ(PXR_NS::TfToken("ND_extract_color4"), idOf(alpha));
+    int index = -1;
+    ASSERT_TRUE(alpha.GetInput(PXR_NS::TfToken("index")).Get(&index));
+    EXPECT_EQ(3, index);
+
+    // The preview reads the alpha of the same texture as the colour, scaled by the knob.
+    const PXR_NS::UsdShadeShader preview = previewSurfaceOf(stage);
+    const PXR_NS::UsdShadeShader texture = sourceOf(preview.GetInput(PXR_NS::TfToken("opacity")), &alphaName);
+    EXPECT_EQ(PXR_NS::TfToken("a"), alphaName);
+    EXPECT_EQ(sourceOf(preview.GetInput(PXR_NS::TfToken("diffuseColor"))).GetPath(), texture.GetPath());
+    PXR_NS::GfVec4f scale;
+    ASSERT_TRUE(texture.GetInput(PXR_NS::TfToken("scale")).Get(&scale));
+    EXPECT_FLOAT_EQ(0.25f, scale[3]);
+    EXPECT_FLOAT_EQ(1.f, scale[0]);
+}
+
 TEST_F(USDOpenPBRTest, AnOpacityTextureFileWinsOverTheImagesAlpha)
 {
     NodePtr base = node(PLUGINID_NATRON_CONSTANT, "Constant1");

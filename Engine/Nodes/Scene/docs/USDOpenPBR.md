@@ -64,9 +64,15 @@ shows as magenta, and the node shows a warning that names it.
 With Use Alpha on, the default, the alpha of the image on the Base Color input,
 or on Emission Color when Base Color has none, is the surface's Geometry
 Opacity: where it is transparent the surface shows what is behind it, as the
-image would composited over it. An image connected to Geometry Opacity, or a
-texture file set on it, wins over it. With Use Alpha off the alpha is not read,
-and the Geometry Opacity knob is the opacity.
+image would composited over it. The opacity is the Geometry Opacity control
+multiplied by that alpha, so the default of 1 leaves the alpha unchanged. An
+image connected to Geometry Opacity, or a texture file set on it, wins over the
+alpha. With Use Alpha off the alpha is not read, and the Geometry Opacity
+control is the opacity.
+
+Cycles treats a base colour that carries an alpha as premultiplied, as though
+its colour were already multiplied by that alpha.
+MoonRay treats it as unpremultiplied, its colour not multiplied by that alpha.
 
 ## Preview surface
 

@@ -454,7 +454,8 @@ authorMtlxConversion(const PXR_NS::UsdStageRefPtr& stage,
 
 // The preview's texture of a surface input: a UsdUVTexture named after previewInput, read at
 // coordinates (through the live texture's window when live is set), its rgb or r output connected
-// to input. Its values are multiplied by scaleAt's, and a normal map's -1..1 in 0..1 is undone.
+// to input. Its values are multiplied by scaleAt's, its alpha by alphaScaleAt's, and a normal map's
+// -1..1 in 0..1 is undone.
 // A colour file's colorSpace, when not empty, is carried onto the file as its metadata, and
 // colorSpaceIsLinear reads it raw.
 bool
@@ -470,6 +471,7 @@ authorPreviewTexture(const PXR_NS::UsdStageRefPtr& stage,
                      bool colorSpaceIsLinear,
                      bool scaleAnimated,
                      const std::function<float(double)>& scaleAt,
+                     const std::function<float(double)>& alphaScaleAt,
                      const PXR_NS::UsdShadeOutput& coordinates,
                      PXR_NS::UsdShadeInput& input,
                      PXR_NS::UsdShadeShader* texture)
@@ -492,11 +494,11 @@ authorPreviewTexture(const PXR_NS::UsdStageRefPtr& stage,
         if (!scale.Set(PXR_NS::GfVec4f(2.f, 2.f, 2.f, 1.f)) || !bias || !bias.Set(PXR_NS::GfVec4f(-1.f, -1.f, -1.f, 0.f))) {
             return false;
         }
-    } else if (scaleAt) {
-        const bool scaled = SceneNodeAuthoring::authorValue(scale.GetAttr(), edit, scaleAnimated, [&scaleAt](double frame) {
-            const float s = scaleAt(frame);
+    } else if (scaleAt || alphaScaleAt) {
+        const bool scaled = SceneNodeAuthoring::authorValue(scale.GetAttr(), edit, scaleAnimated, [&scaleAt, &alphaScaleAt](double frame) {
+            const float s = scaleAt ? scaleAt(frame) : 1.f;
 
-            return PXR_NS::GfVec4f(s, s, s, 1.f);
+            return PXR_NS::GfVec4f(s, s, s, alphaScaleAt ? alphaScaleAt(frame) : 1.f);
         });
         if (!scaled) {
             return false;
@@ -565,7 +567,7 @@ USDOpenPBR::initializeKnobs()
     useAlpha->setHintToolTip(tr("When on, the alpha of the image connected to the Base Color input, or to the Emission "
                                 "Color input when Base Color has none, is the surface's Geometry Opacity: where it is "
                                 "transparent the surface shows what is behind it, as the image would composited over it. "
-                                "An image connected to the Geometry Opacity input, or a texture file set on it, wins "
+                                "The Geometry Opacity control multiplies that alpha. An image connected to the Geometry Opacity input, or a texture file set on it, wins "
                                 "over it. When off, the alpha is not read.")
                                  .toStdString());
     useAlpha->setDefaultValue(true);
@@ -855,9 +857,9 @@ USDOpenPBR::authorLayer(const SceneLayerEdit& edit,
             sources[i].file = SceneNodeAuthoring::getAnchoredFilePath(texture);
         }
     }
-    // The image input whose alpha is the opacity: the base colour, the colour a lit surface shows,
-    // or failing that the emission colour. Only while Geometry Opacity has neither an image nor a
-    // texture file of its own.
+    // The image input whose alpha, times Geometry Opacity, is the opacity: the base colour, the colour
+    // a lit surface shows, or failing that the emission colour. Only while Geometry Opacity has
+    // neither an image nor a texture file of its own.
     const int opacityIndex = inputIndexOf("geometry_opacity");
     int alphaFrom = -1;
     if (useAlpha->getValue() && (opacityIndex >= 0) && !sources[opacityIndex].live && sources[opacityIndex].file.empty()) {
@@ -867,6 +869,11 @@ USDOpenPBR::authorLayer(const SceneLayerEdit& edit,
             alphaFrom = kUSDOpenPBRInputEmissionColor;
         }
     }
+
+    // Geometry Opacity multiplies the image alpha; left out while it is a constant 1.
+    const KnobIPtr opacityKnob = (alphaFrom >= 0) ? values[opacityIndex] : KnobIPtr();
+    const bool opacityScales = opacityKnob
+        && (isAnimated(opacityKnob) || (knobValueOf(kUSDOpenPBRInputSpecs[opacityIndex], opacityKnob, edit.firstFrame) != defaultValueOf(kUSDOpenPBRInputSpecs[opacityIndex])));
 
     auto fileAuthor = [&edit](const TextureSource& source) -> AuthorFileFunc {
         if (source.live) {
@@ -952,8 +959,18 @@ USDOpenPBR::authorLayer(const SceneLayerEdit& edit,
             const PXR_NS::UsdShadeInput alphaIndex = alpha ? alpha.CreateInput(PXR_NS::TfToken("index"), PXR_NS::SdfValueTypeNames->Int) : PXR_NS::UsdShadeInput();
             const PXR_NS::UsdShadeOutput alphaOut = alpha ? alpha.CreateOutput(PXR_NS::TfToken("out"), PXR_NS::SdfValueTypeNames->Float) : PXR_NS::UsdShadeOutput();
             const PXR_NS::UsdShadeInput opacity = surface.CreateInput(PXR_NS::TfToken("geometry_opacity"), PXR_NS::SdfValueTypeNames->Float);
-            authored = alphaIn && alphaIndex && alphaOut && opacity
-                && alphaIn.ConnectToSource(imageOutput) && alphaIndex.Set(3) && opacity.ConnectToSource(alphaOut)
+            PXR_NS::UsdShadeOutput opacityOut = alphaOut;
+            bool opacityAuthored = alphaIn && alphaIndex && alphaOut && opacity && alphaIn.ConnectToSource(imageOutput) && alphaIndex.Set(3);
+            if (opacityAuthored && opacityScales) {
+                PXR_NS::UsdShadeShader product = defineShader(stage, path, name + "_opacity", "ND_multiply_float");
+                const PXR_NS::UsdShadeInput knobIn = product ? product.CreateInput(PXR_NS::TfToken("in1"), PXR_NS::SdfValueTypeNames->Float) : PXR_NS::UsdShadeInput();
+                const PXR_NS::UsdShadeInput alphaProduct = product ? product.CreateInput(PXR_NS::TfToken("in2"), PXR_NS::SdfValueTypeNames->Float) : PXR_NS::UsdShadeInput();
+                opacityOut = product ? product.CreateOutput(PXR_NS::TfToken("out"), PXR_NS::SdfValueTypeNames->Float) : PXR_NS::UsdShadeOutput();
+                const USDOpenPBRInputSpec& opacitySpec = kUSDOpenPBRInputSpecs[opacityIndex];
+                opacityAuthored = knobIn && alphaProduct && opacityOut && alphaProduct.ConnectToSource(alphaOut)
+                    && authorValue(knobIn.GetAttr(), edit, isAnimated(opacityKnob), [&opacitySpec, &opacityKnob](double frame) { return knobValueOf(opacitySpec, opacityKnob, frame); });
+            }
+            authored = opacityAuthored && opacity.ConnectToSource(opacityOut)
                 && authorMtlxConversion(stage, path, name + "_rgb", "ND_convert_color4_color3", PXR_NS::SdfValueTypeNames->Color4f,
                                         imageOutput, PXR_NS::SdfValueTypeNames->Color3f, &conversion, &connected);
         } else if (authored && isNormalInput(name)) {
@@ -1035,13 +1052,20 @@ USDOpenPBR::authorLayer(const SceneLayerEdit& edit,
                 const USDOpenPBRInputSpec& weightSpec = kUSDOpenPBRInputSpecs[weightIndex];
                 scaleAt = [&weightSpec, weight](double frame) { return knobValueOf(weightSpec, weight, frame).Get<float>(); };
             }
+            const bool alphaSource = (alphaFrom >= 0) && (std::string(mapping.input) == kLiveInputNames[alphaFrom]);
+            std::function<float(double)> alphaScaleAt;
+            if (alphaSource && opacityScales) {
+                const USDOpenPBRInputSpec& opacitySpec = kUSDOpenPBRInputSpecs[opacityIndex];
+                alphaScaleAt = [&opacitySpec, opacityKnob](double frame) { return knobValueOf(opacitySpec, opacityKnob, frame).Get<float>(); };
+            }
             PXR_NS::UsdShadeShader texture;
             const std::string fileColorSpace = fileColorSpaceOf(index, source);
             const bool linear = !fileColorSpace.empty() && _knobs->spaces[index] && (fileColorSpace == _knobs->spaces[index]->workingSpace());
             authored = previewReader()
                 && authorPreviewTexture(stage, edit, path, mapping.previewInput, fileAuthor(source), source.live, mapping.isColor, mapping.isNormal,
-                                        fileColorSpace, linear, weight && isAnimated(weight), scaleAt, previewCoordinates, input, &texture);
-            if (authored && (alphaFrom >= 0) && (std::string(mapping.input) == kLiveInputNames[alphaFrom])) {
+                                        fileColorSpace, linear, (weight && isAnimated(weight)) || (alphaSource && isAnimated(opacityKnob)), scaleAt, alphaScaleAt,
+                                        previewCoordinates, input, &texture);
+            if (authored && alphaSource) {
                 alphaTexture = texture;
             }
         } else if (authored) {

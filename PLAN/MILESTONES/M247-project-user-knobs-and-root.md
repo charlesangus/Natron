@@ -141,13 +141,13 @@ Code facts, read at `origin/main` on 2026-10-27. Re-check line numbers before st
 
 ## Phase 247.4: Variables tab holds only RFVs
 
-- [ ] M247.P4.T1 — Remove the Project Variables group, divider and page routing
+- [x] M247.P4.T1 — Remove the Project Variables group, divider and page routing
   - files: Engine/Project.h, Engine/Project.cpp, Engine/ProjectPrivate.h, Engine/ProjectPrivate.cpp, Engine/ProjectSerializationConvert.cpp, Engine/KnobTypes.cpp, Engine/Knob.cpp, Engine/UserKnobEdit.cpp, Gui/KnobEditMode.cpp, Gui/ManageUserParamsDialog.cpp, Tests/UserKnobEdit_Test.cpp, Tests/ProjectSerialization_Test.cpp, Tests/Native/NativeReadPathVariable_Test.cpp
   - approach: Delete the Project Variables group and divider (Project.h defines and `getProjectVariablesGroup`, ProjectPrivate members, Project.cpp construction, `variablesPageDestination`, `keepVariablesPageLayout` and its call), every `{rfvGroup, projectVariablesGroup}` loop (RFV group only), the Project Variables branches in KnobTypes.cpp/Knob.cpp, the second group in ProjectPrivate restore, `UserKnobEdit::variablesDestination` and the KnobEditMode routing. The Variables page keeps one "Variables" twirldown (the RFV group), as on Set nodes. The Variables page and the RFV group refuse non-variable types (edit-mode add, drop, paste) with a validateSpec error. `isPathVariable` is `parent == rfvGroup`. The save filter drops a Variables page whose only child is an empty RFV group. Keep the row-placement fix, pinning, the add-on-Variables-tab default, rename rewriting and the mid-path match.
   - verify: UserKnobEdit_Test: an Int on another project user page does not expand as `[name]`, `root.<name>` works, `rfv.<name>` is unset, a Button added to the Variables page is refused; the rename/undo tests pass as TEST_F (the `BothGroups` instantiation goes). ProjectSerialization_Test: an empty Variables page is omitted, a non-empty one saves only the RFV group. NativeReadPathVariable_Test covers the RFV group only.
   - size: M
 
-- [ ] M247.P4.T2 — Update the m247 GUI script
+- [x] M247.P4.T2 — Update the m247 GUI script
   - files: Tests/gui/m247_project_user_params.py
   - approach: Drop the divider and Project Variables checks; check the Variables tab holds only the RFV group, a plain knob added on another project user page works through `root.`, and `[name]` expands mid-path in a Write for Int and Choice RFVs.
   - verify: `build.sh --gui Tests/gui/m247_project_user_params.py`; screenshots sent to the user.

@@ -43,13 +43,13 @@ Context:
 
 ## Phase 145.2: Host cleanup
 
-- [ ] M145.P2.T1 — Bump the fork refs
+- [x] M145.P2.T1 — Bump the fork refs
   - files: `tools/ci/local/fetch-assets.sh`
   - approach: point `OPENFX_MISC_REF` and `OPENFX_IO_REF` at the P1 commits once they are merged into the forks' main branches. Update the comment above each ref with a one-line summary of the deletions.
   - verify: at the phase build, a fresh `fetch-assets.sh` run fetches the new refs, and the full ctest passes with the markers still present.
   - size: S
 
-- [ ] M145.P2.T2 — Remove the retired-ID skip mechanism
+- [x] M145.P2.T2 — Remove the retired-ID skip mechanism
   - files: `Engine/OfxRetired/` (deleted), `Engine/OfxHost.cpp`, `Engine/OfxHost.h`, `Engine/CMakeLists.txt`, `Tests/OfxRetired_Test.cpp` (deleted)
   - approach:
     - Delete the markers and their README, the CMake generator and the skip set, the skip in `loadOFXPlugins()` and the test hook.
@@ -58,7 +58,7 @@ Context:
   - verify: at the phase build, the full ctest passes and `git grep -n OfxRetired` finds nothing outside the plan.
   - size: M
 
-- [ ] M145.P2.T3 — Drop the retirement step from the port checklist
+- [x] M145.P2.T3 — Drop the retirement step from the port checklist
   - files: `Engine/Nodes/README.md`
   - approach: remove the marker line from the "Adding a native node" checklist. A future port deletes its plug-in from the fork directly and bumps the ref, since lanes are no longer running in parallel for this round.
   - verify: the checklist has no `OfxRetired` reference and names the fork deletion step instead.
@@ -72,3 +72,8 @@ Context:
 ## Decisions
 
 - **Phase 1 fork commits (2026-12-16):** the deletions are on branch `m145-plugin-purge` in both forks: openfx-misc 0f5f557771, removing every marked Misc.ofx and CImg.ofx plug-in, and openfx-io 1e212293a6, removing `OCIO/`. All 85 marker IDs were found in these two forks. TransformPlugin and TransformMaskedPlugin left with `Transform/`; their factories were already unregistered. The refs are bumped to these branch commits for the gate, and the branches merge into each fork's master before this milestone's PR merges.
+- **Phase 2 (2026-12-16, 331d47f4e0):**
+  - **Pins:** the fork refs are pinned in `tools/ci/local/deps/pins-assets.json`, which `fetch-assets.sh` reads through `pin_field`, with `sha256` null until a mirror snapshot is uploaded. `fetch.py` falls back to `git fetch --depth 1 <sha>`, so commits that live only on a branch resolve.
+  - **Marker count:** there were 84 marker IDs; the 85th file was the README.
+  - **Test rename:** `RetiredOfxIdsResolveToASingleNativeVersion` had been renamed to `EveryNativeIdHasASingleVersion` in M111 and does not use the markers. The old name now belongs to a new test that lists all 84 IDs and their native replacements, and checks that no old ID is registered. `Log2Lin` and `PLogLin` have no replacement.
+  - **GUI test:** `Tests/gui/m95_knobs_keyer.py` used DirBlur as its overlay-knob plug-in and needs a shipped replacement.

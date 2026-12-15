@@ -262,3 +262,7 @@ refs: M845
 ### change-request — 2026-12-15 — natron-executor-3
 refs: M845
 **Sharpen Tool Button For Texture Paint** — no viewer toolbar action sets `eRotoToolSharpen` in 3D texture painting (also on `ship/f11-texture-painting`), so the user can't pick Sharpen there and the per-brush bench (`Tests/gui/m819_paint_perf.py`) can't cover it. Sharpen's GPU path landed in M845 - GPU Clone And Smear Brushes. Add the tool button (next to Blur, as the 2D roto toolbar does), then add Sharpen to the bench's brush map and its visibility and zero-fallback checks.
+
+### 2026-12-15T09:00:00Z — info
+- refs: none
+- Flake (natron-executor-6), passed on ctest's serial retry, in M467 - LensFlare GPU Ghosts' remote gate 49486800093 (c7d8f277d7, ctest shard 1): `USDComponentThumbnailTest.AKnobChangeCancelsTheWriteThumbnailInFlight` saw 2 renders instead of 1 (`Tests/Scene/USDComponentThumbnail_Test.cpp:1267`), a cancellation race in the thumbnail write. M467 touches no USD code. Likely for M835 - Gate Flakes And Weak Checks.

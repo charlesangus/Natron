@@ -305,6 +305,52 @@ GeoKernelGraph::refreshCodeKnobs()
     if (errorLine && (errorLine->getValue() != snapshot.errorLine)) {
         (void)errorLine->setValue(snapshot.errorLine, ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited, nullptr);
     }
+    clearFixedCodeError();
+}
+
+void
+GeoKernelGraph::clearFixedCodeError()
+{
+    if (!_codeErrorPosted.load()) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(_codeLock);
+        if (_cookedCode.valid && (_cookedCode.edits == _codeEdits.load())) {
+            return;
+        }
+    }
+    const double time = getCurrentTime();
+    KernelGenOptions options;
+    options.time = time;
+    const KernelGenResult generated = generateKernelCode(*this, GeoKernelContext::instance(), options);
+    if (generated.hasErrors()) {
+        return;
+    }
+    if (!isBlank(generated.source)) {
+        GeoKernelParameters parameters = KernelParameterNode::readParameters(*this, time, ViewIdx(0));
+        for (const std::pair<const std::string, GeoKernelParameter>& parameter : generated.nodeParameters) {
+            parameters[parameter.first] = parameter.second;
+        }
+        if (!_metadataCook.compile(this, generated.source, runOver(), parameters)->program) {
+            return;
+        }
+    }
+    std::map<NodePtr, InnerMessage> messages;
+    for (const KernelGenMessage& warning : generated.warnings) {
+        if (!warning.node) {
+            continue;
+        }
+        const std::map<NodePtr, InnerMessage>::iterator found = messages.find(warning.node);
+        if (found == messages.end()) {
+            messages.emplace(warning.node, InnerMessage { eMessageTypeWarning, warning.message });
+        } else {
+            found->second.text += "\n" + warning.message;
+        }
+    }
+    _codeErrorPosted.store(false);
+    postInnerMessages(messages);
+    clearPersistentMessage(false);
 }
 
 void
@@ -327,6 +373,12 @@ GeoKernelGraph::populateNewGraph()
         const NodePtr input = getApp()->createNode(args);
         if (input) {
             input->setLabel(context.getInputLabel(i));
+            // The viewer does not rerender the current frame after an edit while a required input
+            // upstream is unconnected, so the graph would not recook until the frame changed.
+            const KnobBoolPtr optional = std::dynamic_pointer_cast<KnobBool>(input->getEffectInstance()->getKnobByName(kNatronGroupInputIsOptionalParamName));
+            if (optional) {
+                (void)optional->setValue(true);
+            }
         }
     }
     for (const char* pluginId : { PLUGINID_KERNEL_CONTEXT, PLUGINID_KERNEL_OUTPUT }) {
@@ -577,6 +629,7 @@ GeoKernelGraph::renderGeometry(const GeoRenderActionArgs& args,
         note(warning.node, eMessageTypeWarning, warning.message);
     }
     if (generated.hasErrors()) {
+        _codeErrorPosted.store(true);
         recordCooked(0);
         postInnerMessages(messages);
         *errorMessage = "The network has errors:" + summary;
@@ -585,6 +638,7 @@ GeoKernelGraph::renderGeometry(const GeoRenderActionArgs& args,
         return eStatusFailed;
     }
     if (isBlank(generated.source)) {
+        _codeErrorPosted.store(false);
         recordCooked(0);
         postInnerMessages(messages);
         clearPersistentMessage(false);
@@ -598,6 +652,7 @@ GeoKernelGraph::renderGeometry(const GeoRenderActionArgs& args,
         parameters[parameter.first] = parameter.second;
     }
     const std::shared_ptr<const GeoKernelCook::Compiled> compiled = _cook.compile(this, generated.source, cls, parameters);
+    _codeErrorPosted.store(!compiled->program);
     recordCooked(compiled->program ? 0 : compiled->error.line);
     if (!compiled->program) {
         const NodePtr node = generated.nodeAtLine(compiled->error.line);

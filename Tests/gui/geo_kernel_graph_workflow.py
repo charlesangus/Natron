@@ -304,10 +304,8 @@ try:
 
         gt.section("generated code")
         ok = yield ("until", lambda: "noise" in str(builder.getParam("generatedCode").get()), POLL_TIMEOUT_S)
-        code = str(builder.getParam("generatedCode").get())
         check(ok, "the graph generates code that calls noise")
         check(int(builder.getParam("codeErrorLine").get()) == 0, "the generated code has no error line")
-        report("NOTE generated code is %d lines" % len(code.splitlines()))
 
         gt.section("animated parameter")
         for frame, value in AMPLITUDES:
@@ -357,18 +355,6 @@ try:
         multiply.getParam("signature").set("int")
         ok = yield ("until", lambda: bool(message_of(multiply)), POLL_TIMEOUT_S)
         check(ok, "the mismatched Multiply shows an error (message %r)" % message_of(multiply)[:80])
-        if not ok:
-            # Tells an edit that never re-cooked from a cached result and from a cook raising no error.
-            declared = [line for line in str(builder.getParam("generatedCode").get()).splitlines() if line.endswith(" Multiply1_product;")]
-            report("NOTE after the mismatch the code declares %r" % declared)
-            for use_cache in (True, False):
-                pyviewer.renderCurrentFrame(use_cache)
-                forced = yield ("until", lambda: bool(message_of(multiply)), POLL_TIMEOUT_S / 3)
-                report("NOTE a render with useCache=%s %s the error (Multiply %r, graph %r, error line %d)"
-                       % (use_cache, "raises" if forced else "does not raise", message_of(multiply)[:80],
-                          message_of(builder)[:80], int(builder.getParam("codeErrorLine").get())))
-                if forced:
-                    break
         check(not message_of(noise), "the Noise shows no error")
         check(not message_of(output), "the Output shows no error")
         check(bool(message_of(builder)), "the graph reports the error")
@@ -379,6 +365,8 @@ try:
         multiply.getParam("signature").set("vector_float")
         ok = yield ("until", lambda: not message_of(multiply), POLL_TIMEOUT_S)
         check(ok, "the error clears when the types match again")
+        ok = yield ("until", lambda: not message_of(builder), POLL_TIMEOUT_S)
+        check(ok, "the graph's error clears when the types match again")
 
         gt.section("compile error")
         snippet = sg.create(app, "kernel_Code", 300, 200, builder)

@@ -198,6 +198,12 @@ private:
     // Asks the main thread to refreshCodeKnobs(): render threads and hash recomputes must not set knobs.
     void scheduleCodeRefresh();
 
+    /**
+     * @brief Clears the error a cook posted for code that did not generate or compile once the
+     * network has been edited into code that does. Main thread.
+     **/
+    void clearFixedCodeError();
+
     // What the last cook generated and how it fared, under _codeLock.
     struct CookedCode {
         CodeSnapshot code;
@@ -215,6 +221,9 @@ private:
     CookedCode _cookedCode;
     std::atomic<std::uint64_t> _codeEdits { 0 };
     std::atomic<bool> _codeRefreshPending { false };
+    // A cook that hits the geometry cache never runs renderGeometry, so an error posted for an
+    // earlier network would outlive an edit back to a state that cooked cleanly before.
+    std::atomic<bool> _codeErrorPosted { false };
 
     GeoKernelCook _cook;
     // Metadata compiles sources generated without the input geometry, which would evict the

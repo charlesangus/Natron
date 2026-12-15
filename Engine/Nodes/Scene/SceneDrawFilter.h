@@ -41,6 +41,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "Engine/Nodes/Scene/SceneDisplayOverrides.h"
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/Nodes/Scene/SceneViewBudget.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
@@ -109,6 +110,12 @@ NATRON_NAMESPACE_ENTER
  * mesh's faces through a geomSubset child whose visibility is false, which the scene index adapter
  * turns into the topology's invisible faces (HdMeshTopologySchema has none of its own). It only
  * takes away from what the rules draw, and clearing it leaves exactly what they draw.
+ *
+ * Display overrides are a third layer, which only the viewer's own view is given: a gprim they
+ * name shows their displayColor and binds, with its geomSubsets, the private material
+ * SceneDisplayOverride serves under its reserved root while any override is in place. They change
+ * how a prim looks and never whether Hydra holds it, and clearing them gives back the input's data
+ * at every locator.
  *
  * The notices of one call go out together, once per prim, and a prim that ends where it started
  * sends none. They reach the render index directly, so callers hold the viewer lock and the GL
@@ -359,6 +366,16 @@ public:
      */
     void releaseBudgetHolds(unsigned long long epoch);
 
+    /**
+     * @brief Replaces the display overrides, sending only what the difference changes: a prim that
+     * gains or loses one has its displayColor and materialBindings dirtied, and its geomSubsets'
+     * materialBindings; one whose override only changes value, its displayColor alone. The private
+     * material comes into Hydra with the first override and leaves with the last.
+     */
+    void applyDisplayOverrides(const SceneDisplayOverrides& overrides);
+    void clearDisplayOverrides() { applyDisplayOverrides(SceneDisplayOverrides()); }
+    const SceneDisplayOverrides& getDisplayOverrides() const { return _displayOverrides; }
+
     // Gprims held until a budget knows them, whatever the rules make of them.
     std::size_t getBudgetHeldCount() const { return _budgetHeld.size(); }
 
@@ -390,6 +407,12 @@ public:
     // Native instances the rules turn off in their instancer's mask.
     std::size_t getMaskedInstanceCount() const { return _maskedCount; }
     Clock::time_point getLastInputAddedTime() const { return _lastInputAdded; }
+    // The notices display overrides sent: the private material added and removed, and prims
+    // dirtied at each locator.
+    unsigned long long getOverrideAddedSentCount() const { return _overrideAddedSent; }
+    unsigned long long getOverrideRemovedSentCount() const { return _overrideRemovedSent; }
+    unsigned long long getDisplayColorDirtiedSentCount() const { return _displayColorDirtiedSent; }
+    unsigned long long getMaterialBindingsDirtiedSentCount() const { return _materialBindingsDirtiedSent; }
 
 protected:
     void _PrimsAdded(const PXR_NS::HdSceneIndexBase& sender, const PXR_NS::HdSceneIndexObserver::AddedPrimEntries& entries) override;
@@ -465,6 +488,9 @@ private:
     void forgetInstancer(const PXR_NS::SdfPath& path);
     PXR_NS::HdSceneIndexPrim withMask(const PXR_NS::SdfPath& primPath, PXR_NS::HdSceneIndexPrim prim) const;
     PXR_NS::HdSceneIndexPrim withBudget(const PXR_NS::SdfPath& primPath, PXR_NS::HdSceneIndexPrim prim) const;
+    PXR_NS::HdSceneIndexPrim withDisplayOverride(const PXR_NS::SdfPath& primPath, PXR_NS::HdSceneIndexPrim prim) const;
+    // The node of a gprim an override can reach in Hydra, or null.
+    const Node* overridableNode(const PXR_NS::SdfPath& path) const;
     // The native instance a path lies under, as its instancer and index, or null.
     const std::pair<PXR_NS::SdfPath, std::size_t>* nativeInstanceOf(const PXR_NS::SdfPath& path) const;
     bool hasBudgetLayer() const { return !_budgetHidden.empty() || !_budgetMasks.empty() || !_budgetFaces.empty() || !_budgetHeld.empty(); }
@@ -594,6 +620,12 @@ private:
     // The gprims and instancers the input took away this render, kept to come back as they were.
     std::unordered_set<PXR_NS::SdfPath, PXR_NS::SdfPath::Hash> _budgetForgotten;
     std::unordered_map<PXR_NS::SdfPath, PXR_NS::VtIntArray, PXR_NS::SdfPath::Hash> _budgetForgottenFaces;
+
+    SceneDisplayOverrides _displayOverrides;
+    unsigned long long _overrideAddedSent = 0;
+    unsigned long long _overrideRemovedSent = 0;
+    unsigned long long _displayColorDirtiedSent = 0;
+    unsigned long long _materialBindingsDirtiedSent = 0;
 
     unsigned long long _inputAdded = 0;
     unsigned long long _inputRemoved = 0;

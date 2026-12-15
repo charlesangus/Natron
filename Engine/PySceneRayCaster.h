@@ -87,6 +87,9 @@ public:
                              const std::vector<std::string>& exclude,
                              const std::vector<std::string>& skipInstancesOf) const;
 
+    /** @brief How many mesh BVHs every caster has built in this process so far. */
+    static long long meshBuildCount();
+
 private:
     struct Implementation;
     std::shared_ptr<Implementation> _imp;

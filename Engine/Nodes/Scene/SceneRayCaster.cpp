@@ -343,20 +343,6 @@ distanceToBox(const GfRange3d& box,
     return std::sqrt(squared);
 }
 
-// An upper bound of how far the matrix's linear part can stretch a vector.
-double
-stretchBound(const GfMatrix4d& m)
-{
-    double sum = 0.;
-    for (int r = 0; r < 3; ++r) {
-        for (int c = 0; c < 3; ++c) {
-            sum += m[r][c] * m[r][c];
-        }
-    }
-
-    return std::sqrt(sum);
-}
-
 GfVec3d
 toVec(const std::array<double, 3>& a)
 {
@@ -379,7 +365,8 @@ transformNormal(const GfMatrix4d& toWorld,
     return length > 0. ? n / length : n;
 }
 
-// Interpolates a numeric attribute, on vertices, points or primitives, at a hit's weights.
+// Interpolates a numeric attribute, on vertices, points, primitives or the detail, at a hit's
+// weights. Constant primvars are read onto the detail.
 bool
 interpolateAttribute(const GeoDetail& detail,
                      std::string_view name,
@@ -389,7 +376,7 @@ interpolateAttribute(const GeoDetail& detail,
                      const std::array<double, 3>& weights,
                      double* out)
 {
-    for (GeoAttribClassEnum cls : { eGeoAttribClassVertex, eGeoAttribClassPoint, eGeoAttribClassPrimitive }) {
+    for (GeoAttribClassEnum cls : { eGeoAttribClassVertex, eGeoAttribClassPoint, eGeoAttribClassPrimitive, eGeoAttribClassDetail }) {
         const GeoAttribute* attribute = detail.findAttribute(cls, name);
         if (!attribute || !geoIsNumeric(*attribute) || attribute->tupleSize() < components) {
             continue;
@@ -397,8 +384,8 @@ interpolateAttribute(const GeoDetail& detail,
         double value[GeoAttribute::kMaxTupleSize];
         const std::span<double> span(value, std::size_t(attribute->tupleSize()));
         std::fill(out, out + components, 0.);
-        if (cls == eGeoAttribClassPrimitive) {
-            geoReadNumeric(*attribute, std::size_t(primitive), span);
+        if (cls == eGeoAttribClassPrimitive || cls == eGeoAttribClassDetail) {
+            geoReadNumeric(*attribute, cls == eGeoAttribClassDetail ? 0 : std::size_t(primitive), span);
             std::copy(value, value + components, out);
 
             return true;
@@ -444,6 +431,14 @@ public:
     }
 
     void build(const UsdStageRefPtr& stageRef);
+
+    // The stage is not pinned for a query: promoting the weak pointer races with another thread
+    // releasing the stage's last reference. A query reads only what the caster holds, apart from
+    // meshOf(), which checks the stage itself.
+    bool live() const
+    {
+        return stage && !groups.empty();
+    }
 
     struct Frame {
         const TreeItem* item = nullptr;
@@ -494,15 +489,23 @@ namespace {
 
 using Implementation = SceneRayCaster::Implementation;
 
+// A prim's computed purpose, and whether the collision purpose takes geometry of it there. A
+// rejected prim is still walked, since a descendant may author a purpose that is accepted.
+struct PurposeState {
+    UsdGeomImageable::PurposeInfo info;
+    bool accepted = true;
+};
+
 struct PrototypeKey {
     SdfPath path;
     TfToken purpose;
     bool inheritable = false;
+    bool accepted = true;
     bool native = false;
 
     bool operator<(const PrototypeKey& other) const
     {
-        return std::tie(path, purpose, inheritable, native) < std::tie(other.path, other.purpose, other.inheritable, other.native);
+        return std::tie(path, purpose, inheritable, accepted, native) < std::tie(other.path, other.purpose, other.inheritable, other.accepted, other.native);
     }
 };
 
@@ -535,7 +538,7 @@ public:
         _imp.groups.emplace_back();
         std::vector<TreeItem> items;
         const UsdPrim root = _stage->GetPseudoRoot();
-        walkChildren(root, root, UsdGeomImageable::PurposeInfo(), items);
+        walkChildren(root, root, PurposeState(), items);
         _imp.groups[0] = makeGroup(std::move(items), SdfPath());
     }
 
@@ -600,7 +603,7 @@ private:
     bool purposeAccepted(const UsdPrim& prim,
                          const UsdPrim& root,
                          const UsdGeomImageable::PurposeInfo& info,
-                         const UsdGeomImageable::PurposeInfo& parentInfo)
+                         const PurposeState& parent)
     {
         const TfToken purpose = purposeOf(prim, info);
         if (purpose == UsdGeomTokens->default_ || purpose == _preferred) {
@@ -609,9 +612,9 @@ private:
         if (_fallback.IsEmpty() || purpose != _fallback) {
             return false;
         }
-        const TfToken parentPurpose = parentInfo ? parentInfo.purpose : UsdGeomTokens->default_;
+        const TfToken parentPurpose = parent.info ? parent.info.purpose : UsdGeomTokens->default_;
         if (parentPurpose == _fallback) {
-            return true;
+            return parent.accepted;
         }
         const UsdPrim scope = (prim == root || prim.GetParent().IsPseudoRoot()) ? prim : prim.GetParent();
 
@@ -620,11 +623,11 @@ private:
 
     void walkChildren(const UsdPrim& parent,
                       const UsdPrim& root,
-                      const UsdGeomImageable::PurposeInfo& parentInfo,
+                      const PurposeState& parentState,
                       std::vector<TreeItem>& items)
     {
-        std::unordered_map<SdfPath, UsdGeomImageable::PurposeInfo, SdfPath::Hash> infos;
-        infos.emplace(parent.GetPath(), parentInfo);
+        std::unordered_map<SdfPath, PurposeState, SdfPath::Hash> infos;
+        infos.emplace(parent.GetPath(), parentState);
         for (const UsdPrim& child : parent.GetFilteredChildren(UsdPrimDefaultPredicate)) {
             UsdPrimRange range(child, UsdPrimDefaultPredicate);
             for (UsdPrimRange::iterator it = range.begin(); it != range.end(); ++it) {
@@ -633,12 +636,12 @@ private:
                     it.PruneChildren();
                     continue;
                 }
-                UsdGeomImageable::PurposeInfo info;
-                if (!visit(*it, root, found->second, items, &info)) {
+                PurposeState state;
+                if (!visit(*it, root, found->second, items, &state)) {
                     it.PruneChildren();
                     continue;
                 }
-                infos.emplace(it->GetPath(), info);
+                infos.emplace(it->GetPath(), state);
             }
         }
     }
@@ -646,24 +649,26 @@ private:
     // Adds what the prim draws to items; true when its children are to be walked.
     bool visit(const UsdPrim& prim,
                const UsdPrim& root,
-               const UsdGeomImageable::PurposeInfo& parentInfo,
+               const PurposeState& parent,
                std::vector<TreeItem>& items,
-               UsdGeomImageable::PurposeInfo* infoOut)
+               PurposeState* stateOut)
     {
         const UsdGeomImageable imageable(prim);
-        const UsdGeomImageable::PurposeInfo info = imageable ? imageable.ComputePurposeInfo(parentInfo) : parentInfo;
+        PurposeState state;
+        state.info = imageable ? imageable.ComputePurposeInfo(parent.info) : parent.info;
         if (imageable) {
             TfToken visibility;
             if (imageable.GetVisibilityAttr().Get(&visibility, _imp.time) && visibility == UsdGeomTokens->invisible) {
                 return false;
             }
         }
-        if (!purposeAccepted(prim, root, info, parentInfo)) {
+        state.accepted = imageable ? purposeAccepted(prim, root, state.info, parent) : parent.accepted;
+        if (prim.IsInstance()) {
+            addNativeInstance(prim, root, state, items);
+
             return false;
         }
-        if (prim.IsInstance()) {
-            addNativeInstance(prim, root, info, items);
-
+        if (!state.accepted && (prim.IsA<UsdGeomPointInstancer>() || prim.IsA<UsdGeomGprim>())) {
             return false;
         }
         if (prim.IsA<UsdGeomPointInstancer>()) {
@@ -679,7 +684,7 @@ private:
         if (prim.IsA<UsdGeomGprim>()) {
             return false;
         }
-        *infoOut = info;
+        *stateOut = state;
 
         return true;
     }
@@ -734,14 +739,14 @@ private:
 
     void addNativeInstance(const UsdPrim& prim,
                            const UsdPrim& root,
-                           const UsdGeomImageable::PurposeInfo& info,
+                           const PurposeState& state,
                            std::vector<TreeItem>& items)
     {
         const UsdPrim prototype = prim.GetPrototype();
         if (!prototype) {
             return;
         }
-        const int group = prototypeGroup(prototype, info, true);
+        const int group = prototypeGroup(prototype, state, true);
         if (group < 0) {
             return;
         }
@@ -791,7 +796,7 @@ private:
             int& group = groups[std::size_t(protoIndex)];
             if (group == -2) {
                 const UsdPrim prototype = _stage->GetPrimAtPath(prototypes[std::size_t(protoIndex)]);
-                group = passesTraversal(prototype) ? prototypeGroup(prototype, inheritedPurposeInfo(prototype), false) : -1;
+                group = passesTraversal(prototype) ? prototypeGroup(prototype, PurposeState { inheritedPurposeInfo(prototype), true }, false) : -1;
             }
             if (group < 0) {
                 continue;
@@ -810,10 +815,10 @@ private:
     // A native prototype's children are drawn by each instance, whose transform places them; a
     // point instancer's prototype is drawn whole, its own transform included in the instance's.
     int prototypeGroup(const UsdPrim& prototype,
-                       const UsdGeomImageable::PurposeInfo& inherited,
+                       const PurposeState& inherited,
                        bool native)
     {
-        const PrototypeKey key { prototype.GetPath(), inherited.purpose, inherited.isInheritable, native };
+        const PrototypeKey key { prototype.GetPath(), inherited.info.purpose, inherited.info.isInheritable, inherited.accepted, native };
         const auto found = _prototypes.find(key);
         if (found != _prototypes.end()) {
             return found->second;
@@ -825,9 +830,9 @@ private:
         if (native) {
             walkChildren(prototype, prototype, inherited, items);
         } else {
-            UsdGeomImageable::PurposeInfo info;
-            if (visit(prototype, prototype, inherited, items, &info)) {
-                walkChildren(prototype, prototype, info, items);
+            PurposeState state;
+            if (visit(prototype, prototype, inherited, items, &state)) {
+                walkChildren(prototype, prototype, state, items);
             }
         }
         _building.erase(key);
@@ -1090,18 +1095,20 @@ SceneRayCaster::Implementation::findClosest(std::uint32_t groupIndex,
                 if (!geom) {
                     continue;
                 }
-                double det = 0.;
-                const GfMatrix4d inverse = toWorld.GetInverse(&det);
-                if (det == 0.) {
-                    continue;
+                // Searched in world space: under a non-uniform scale the nearest point in the
+                // mesh's own space is not the nearest in the world.
+                std::array<std::array<double, 4>, 3> toSpace;
+                for (int r = 0; r < 3; ++r) {
+                    for (int c = 0; c < 4; ++c) {
+                        toSpace[std::size_t(r)][std::size_t(c)] = toWorld[c][r];
+                    }
                 }
-                const double radius = std::isinf(best.distance) ? best.distance : best.distance * stretchBound(inverse);
-                const GeoBVH::Hit hit = geom->bvh->closest(toArray(inverse.Transform(point)), radius);
+                const GeoBVH::Hit hit = geom->bvh->closestMapped(toSpace, toArray(point), best.distance);
                 if (hit.primitive < 0) {
                     continue;
                 }
                 const GfVec3d world = toWorld.Transform(toVec(hit.position));
-                const double distance = (world - point).GetLength();
+                const double distance = hit.distance;
                 if (distance <= best.distance) {
                     best.frames = walk.frames;
                     best.mesh = &item;
@@ -1213,73 +1220,63 @@ public:
     {
         const UsdStage* raw = get_pointer(stage);
         const CasterKey key { time.IsDefault(), time.IsDefault() ? 0. : time.GetValue(), int(purpose) };
-        std::shared_ptr<MeshCache> meshes;
-        U64 id = 0;
-        U64 serial = 0;
-        bool registerStage = false;
-        std::vector<TfNotice::Key> revoked;
-        {
-            std::lock_guard<std::mutex> lock(_mutex);
-            sweep(&revoked);
-            auto found = _stages.find(raw);
-            if (found == _stages.end()) {
-                StageRecord record;
-                record.stage = UsdStagePtr(stage);
-                record.id = ++_serial;
-                record.serial = record.id;
-                record.meshes = std::make_shared<MeshCache>();
-                found = _stages.emplace(raw, std::move(record)).first;
-                registerStage = true;
-            }
-            StageRecord& record = found->second;
-            const auto cached = record.casters.find(key);
-            if (cached != record.casters.end()) {
-                if (std::shared_ptr<const SceneRayCaster> caster = cached->second.lock()) {
-                    record.latest[std::size_t(purpose)] = caster;
-
-                    return caster;
+        // Each pass that does not return saw the stage change during its build, so the caster it
+        // built may mix states and is thrown away.
+        for (;;) {
+            std::shared_ptr<MeshCache> meshes;
+            std::shared_ptr<const SceneRayCaster> cached;
+            U64 serial = 0;
+            std::vector<TfNotice::Key> revoked;
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                sweep(&revoked);
+                const auto found = _stages.find(raw);
+                if (found != _stages.end()) {
+                    StageRecord& record = found->second;
+                    const auto slot = record.casters.find(key);
+                    if (slot != record.casters.end()) {
+                        cached = slot->second.lock();
+                    }
+                    if (cached) {
+                        record.latest[std::size_t(purpose)] = cached;
+                    } else {
+                        meshes = record.meshes;
+                        serial = record.serial;
+                    }
                 }
             }
-            meshes = record.meshes;
-            id = record.id;
-            serial = record.serial;
-        }
-        if (registerStage) {
-            TfNotice::Key noticeKey = TfNotice::Register(TfCreateWeakPtr(this), &CasterRegistry::changed, UsdStagePtr(stage));
+            revoke(revoked);
+            if (cached) {
+                return cached;
+            }
+            if (!meshes) {
+                watch(stage);
+                continue;
+            }
+
+            auto imp = std::make_unique<SceneRayCaster::Implementation>(stage, time, purpose, meshes);
+            imp->build(stage);
+            const std::shared_ptr<const SceneRayCaster> caster = std::make_shared<SceneRayCaster>(std::move(imp));
+
             std::lock_guard<std::mutex> lock(_mutex);
             const auto found = _stages.find(raw);
-            if (found != _stages.end() && found->second.id == id) {
-                found->second.key = noticeKey;
-                found->second.registered = true;
-            } else {
-                revoked.push_back(noticeKey);
+            if (found == _stages.end() || found->second.serial != serial) {
+                continue;
             }
-        }
-        for (TfNotice::Key& stale : revoked) {
-            TfNotice::Revoke(stale);
-        }
+            StageRecord& record = found->second;
+            std::weak_ptr<const SceneRayCaster>& slot = record.casters[key];
+            std::shared_ptr<const SceneRayCaster> published = slot.lock();
+            if (!published) {
+                published = caster;
+                slot = caster;
+            }
+            record.latest[std::size_t(purpose)] = published;
+            for (auto it = record.casters.begin(); it != record.casters.end();) {
+                it = it->second.expired() ? record.casters.erase(it) : std::next(it);
+            }
 
-        auto imp = std::make_unique<SceneRayCaster::Implementation>(stage, time, purpose, meshes);
-        imp->build(stage);
-        const std::shared_ptr<const SceneRayCaster> caster = std::make_shared<SceneRayCaster>(std::move(imp));
-
-        std::lock_guard<std::mutex> lock(_mutex);
-        const auto found = _stages.find(raw);
-        if (found == _stages.end() || found->second.serial != serial) {
-            return caster;
+            return published;
         }
-        StageRecord& record = found->second;
-        std::weak_ptr<const SceneRayCaster>& slot = record.casters[key];
-        if (std::shared_ptr<const SceneRayCaster> existing = slot.lock()) {
-            return existing;
-        }
-        slot = caster;
-        record.latest[std::size_t(purpose)] = caster;
-        for (auto it = record.casters.begin(); it != record.casters.end();) {
-            it = it->second.expired() ? record.casters.erase(it) : std::next(it);
-        }
-
-        return caster;
     }
 
     void clear()
@@ -1288,23 +1285,17 @@ public:
         {
             std::lock_guard<std::mutex> lock(_mutex);
             for (auto& entry : _stages) {
-                if (entry.second.registered) {
-                    revoked.push_back(entry.second.key);
-                }
+                revoked.push_back(entry.second.key);
             }
             _stages.clear();
         }
-        for (TfNotice::Key& key : revoked) {
-            TfNotice::Revoke(key);
-        }
+        revoke(revoked);
     }
 
 private:
     struct StageRecord {
         UsdStagePtr stage;
         TfNotice::Key key;
-        bool registered = false;
-        U64 id = 0;
         // Changes on every edit of the stage, so a caster built across an edit is not kept.
         U64 serial = 0;
         std::map<CasterKey, std::weak_ptr<const SceneRayCaster>> casters;
@@ -1314,6 +1305,37 @@ private:
         std::shared_ptr<MeshCache> meshes;
     };
 
+    static void revoke(std::vector<TfNotice::Key>& keys)
+    {
+        for (TfNotice::Key& key : keys) {
+            TfNotice::Revoke(key);
+        }
+    }
+
+    // The listener is registered before the stage's record exists, so no edit can land between
+    // a build reading the record's serial and the listener seeing that edit.
+    void watch(const UsdStageRefPtr& stage)
+    {
+        const UsdStage* raw = get_pointer(stage);
+        TfNotice::Key noticeKey = TfNotice::Register(TfCreateWeakPtr(this), &CasterRegistry::changed, UsdStagePtr(stage));
+        std::vector<TfNotice::Key> revoked;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            sweep(&revoked);
+            if (_stages.find(raw) == _stages.end()) {
+                StageRecord record;
+                record.stage = UsdStagePtr(stage);
+                record.key = noticeKey;
+                record.serial = ++_serial;
+                record.meshes = std::make_shared<MeshCache>();
+                _stages.emplace(raw, std::move(record));
+            } else {
+                revoked.push_back(noticeKey);
+            }
+        }
+        revoke(revoked);
+    }
+
     void sweep(std::vector<TfNotice::Key>* revoked)
     {
         for (auto it = _stages.begin(); it != _stages.end();) {
@@ -1321,9 +1343,7 @@ private:
                 ++it;
                 continue;
             }
-            if (it->second.registered) {
-                revoked->push_back(it->second.key);
-            }
+            revoked->push_back(it->second.key);
             it = _stages.erase(it);
         }
     }
@@ -1382,7 +1402,7 @@ SceneRayCaster::intersect(const Ray& ray,
                           const Filter& filter) const
 {
     const double length = ray.direction.GetLength();
-    if (_imp->groups.empty() || !(length > 0.)) {
+    if (!_imp->live() || !(length > 0.)) {
         return Hit();
     }
     Implementation::Walk walk;
@@ -1405,7 +1425,7 @@ SceneRayCaster::intersectAll(const Ray& ray,
 {
     std::vector<Hit> hits;
     const double length = ray.direction.GetLength();
-    if (_imp->groups.empty() || !(length > 0.)) {
+    if (!_imp->live() || !(length > 0.)) {
         return hits;
     }
     Implementation::Walk walk;
@@ -1429,7 +1449,7 @@ SceneRayCaster::closestPoint(const GfVec3d& point,
                              double maxDistance,
                              const Filter& filter) const
 {
-    if (_imp->groups.empty()) {
+    if (!_imp->live()) {
         return Hit();
     }
     Implementation::Walk walk;

@@ -128,10 +128,7 @@ public:
     std::vector<Hit> intersectAll(const Ray& ray,
                                   const Filter& filter = Filter()) const;
 
-    /**
-     * @brief The surface point nearest @p point within @p maxDistance. Under a non-uniform scale
-     * the point is the nearest in the mesh's own space, which may not be the nearest in the world.
-     **/
+    /** @brief The surface point nearest @p point in world space within @p maxDistance. */
     Hit closestPoint(const PXR_NS::GfVec3d& point,
                      double maxDistance = std::numeric_limits<double>::infinity(),
                      const Filter& filter = Filter()) const;

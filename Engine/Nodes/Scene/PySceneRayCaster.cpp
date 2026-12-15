@@ -149,6 +149,12 @@ SceneRayCaster::SceneRayCaster(long long stageCacheId,
 
 SceneRayCaster::~SceneRayCaster() = default;
 
+long long
+SceneRayCaster::meshBuildCount()
+{
+    return (long long)NATRON_NAMESPACE::SceneRayCaster::meshBuildCount();
+}
+
 bool
 SceneRayCaster::isValid() const
 {

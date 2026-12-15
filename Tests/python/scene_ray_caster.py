@@ -48,6 +48,7 @@ def _sceneRayCasterCheck():
     cache = UsdUtils.StageCache.Get()
     cacheId = cache.Insert(stage)
     try:
+        builtBefore = NatronEngine.SceneRayCaster.meshBuildCount()
         caster = NatronEngine.SceneRayCaster(cacheId.ToLongInt(), 1.0, 0)
         _expect(caster.isValid(), "no caster for a cached stage")
 
@@ -59,6 +60,8 @@ def _sceneRayCasterCheck():
         _expect(_close(hit.point[1], 1.5), "point is %r" % (hit.point,))
         _expect(_close(hit.distance, 8.5), "distance is %r" % hit.distance)
         _expect(_close(hit.geometricNormal[1], 1.0), "normal is %r" % (hit.geometricNormal,))
+        built = NatronEngine.SceneRayCaster.meshBuildCount()
+        _expect(built > builtBefore, "meshBuildCount went from %r to %r" % (builtBefore, built))
 
         skipped = caster.intersect([4.0, 10.0, 0.0], [0.0, -1.0, 0.0], 100.0, [], [], ["/World/Scatter"])
         _expect(skipped.hit and skipped.primPath == "/World/Ground",

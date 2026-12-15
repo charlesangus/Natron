@@ -36,8 +36,17 @@
 
 #include <gtest/gtest.h>
 
+#include <pxr/base/gf/vec2f.h>
+#include <pxr/base/gf/vec3f.h>
+#include <pxr/base/tf/token.h>
 #include <pxr/base/vt/array.h>
+#include <pxr/usd/sdf/types.h>
 #include <pxr/usd/usd/payloads.h>
+#include <pxr/usd/usdGeom/imageable.h>
+#include <pxr/usd/usdGeom/mesh.h>
+#include <pxr/usd/usdGeom/primvarsAPI.h>
+#include <pxr/usd/usdGeom/tokens.h>
+#include <pxr/usd/usdGeom/xform.h>
 #include <pxr/usd/usdGeom/xformable.h>
 
 #include <QString>
@@ -213,7 +222,6 @@ TEST(SceneRayCaster, AThousandInstancePointInstancerReportsTheInstanceHit)
         EXPECT_NEAR(1., hit.geometricNormal[1], kTolerance);
     }
     EXPECT_FALSE(castDown(caster, 1.5, 1.5).isHit());
-    // Every instance shares the prototype's one BVH.
     EXPECT_EQ((std::size_t)1, caster->meshCount());
 }
 
@@ -454,6 +462,112 @@ TEST(SceneRayCaster, AFrameChangeRebuildsOnlyTheAnimatedMesh)
     EXPECT_NEAR(2.5, castDown(frame2, 0., 0.).point[1], kTolerance);
     EXPECT_TRUE(castDown(frame2, 5., 0.).isHit());
     EXPECT_EQ(built + 1, Caster::meshBuildCount());
+}
+
+TEST(SceneRayCaster, ClosestPointIsNearestInWorldSpaceUnderNonUniformScale)
+{
+    Caster::clearCaches();
+    const UsdStageRefPtr stage = UsdStage::CreateInMemory();
+    // In the mesh's own space face 0 (x = 1) is nearer the origin than face 1 (y = 1.5); scaled
+    // by 10 along x, face 1 is the nearer in the world.
+    defineMesh(stage, "/World/Walls",
+               VtVec3fArray { GfVec3f(1.f, -0.5f, -0.5f), GfVec3f(1.f, 0.5f, -0.5f), GfVec3f(1.f, 0.5f, 0.5f), GfVec3f(1.f, -0.5f, 0.5f),
+                              GfVec3f(-0.5f, 1.5f, -0.5f), GfVec3f(0.5f, 1.5f, -0.5f), GfVec3f(0.5f, 1.5f, 0.5f), GfVec3f(-0.5f, 1.5f, 0.5f) },
+               VtIntArray { 4, 4 },
+               VtIntArray { 0, 1, 2, 3, 4, 5, 6, 7 });
+    UsdGeomXformable(stage->GetPrimAtPath(SdfPath("/World/Walls"))).AddScaleOp().Set(GfVec3f(10.f, 1.f, 1.f));
+
+    const Caster::Hit hit = casterAt(stage)->closestPoint(GfVec3d(0., 0., 0.));
+    ASSERT_TRUE(hit.isHit());
+    EXPECT_EQ(1, hit.faceIndex);
+    EXPECT_NEAR(0., hit.point[0], kTolerance);
+    EXPECT_NEAR(1.5, hit.point[1], kTolerance);
+    EXPECT_NEAR(0., hit.point[2], kTolerance);
+    EXPECT_NEAR(1.5, hit.distance, kTolerance);
+}
+
+TEST(SceneRayCaster, AMeshAuthoringItsPurposeUnderARejectedScopeIsHit)
+{
+    Caster::clearCaches();
+    const UsdStageRefPtr stage = UsdStage::CreateInMemory();
+    UsdGeomImageable(UsdGeomXform::Define(stage, SdfPath("/World/Guides")).GetPrim()).CreatePurposeAttr().Set(UsdGeomTokens->guide);
+    defineCube(stage, "/World/Guides/Render", 0.5f);
+    UsdGeomImageable(stage->GetPrimAtPath(SdfPath("/World/Guides/Render"))).CreatePurposeAttr().Set(UsdGeomTokens->render);
+    defineCube(stage, "/World/Guides/Inherited", 0.5f, GfVec3f(5.f, 0.f, 0.f));
+
+    const std::shared_ptr<const Caster> caster = casterAt(stage);
+    const Caster::Hit hit = castDown(caster, 0., 0.);
+    ASSERT_TRUE(hit.isHit());
+    EXPECT_EQ(SdfPath("/World/Guides/Render"), hit.primPath);
+    EXPECT_FALSE(castDown(caster, 5., 0.).isHit());
+
+    // A proxy group that loses to a render sibling keeps its inheriting children out too.
+    UsdGeomXform::Define(stage, SdfPath("/World/Both"));
+    defineCube(stage, "/World/Both/Render", 0.5f, GfVec3f(10.f, 0.f, 0.f));
+    UsdGeomImageable(stage->GetPrimAtPath(SdfPath("/World/Both/Render"))).CreatePurposeAttr().Set(UsdGeomTokens->render);
+    UsdGeomImageable(UsdGeomXform::Define(stage, SdfPath("/World/Both/ProxyGroup")).GetPrim()).CreatePurposeAttr().Set(UsdGeomTokens->proxy);
+    defineCube(stage, "/World/Both/ProxyGroup/Proxy", 2.f, GfVec3f(10.f, 0.f, 0.f));
+    defineCube(stage, "/World/Both/ProxyGroup/Render", 0.5f, GfVec3f(15.f, 0.f, 0.f));
+    UsdGeomImageable(stage->GetPrimAtPath(SdfPath("/World/Both/ProxyGroup/Render"))).CreatePurposeAttr().Set(UsdGeomTokens->render);
+
+    const std::shared_ptr<const Caster> render = casterAt(stage, eSceneCollisionPurposeRender);
+    EXPECT_EQ(SdfPath("/World/Both/Render"), castDown(render, 10., 0.).primPath);
+    EXPECT_EQ(SdfPath("/World/Both/ProxyGroup/Render"), castDown(render, 15., 0.).primPath);
+}
+
+TEST(SceneRayCaster, ConstantNormalsAndUVsReachTheHit)
+{
+    Caster::clearCaches();
+    const UsdStageRefPtr stage = UsdStage::CreateInMemory();
+    defineGround(stage, "/World/Ground");
+    UsdGeomMesh ground(stage->GetPrimAtPath(SdfPath("/World/Ground")));
+    ground.CreateNormalsAttr().Set(VtVec3fArray { GfVec3f(0.f, 0.6f, 0.8f) });
+    ground.SetNormalsInterpolation(UsdGeomTokens->constant);
+    UsdGeomPrimvarsAPI(ground.GetPrim()).CreatePrimvar(TfToken("st"), SdfValueTypeNames->TexCoord2f, UsdGeomTokens->constant).Set(GfVec2f(0.25f, 0.75f));
+
+    const Caster::Hit hit = castDown(casterAt(stage), 1., 2.);
+    ASSERT_TRUE(hit.isHit());
+    EXPECT_NEAR(1., hit.geometricNormal[1], kTolerance);
+    EXPECT_NEAR(0., hit.shadingNormal[0], kTolerance);
+    EXPECT_NEAR(0.6, hit.shadingNormal[1], kTolerance);
+    EXPECT_NEAR(0.8, hit.shadingNormal[2], kTolerance);
+    ASSERT_TRUE(hit.hasUV);
+    EXPECT_NEAR(0.25, hit.uv[0], kTolerance);
+    EXPECT_NEAR(0.75, hit.uv[1], kTolerance);
+}
+
+TEST(SceneRayCaster, ACasterWhoseStageIsGoneHitsNothing)
+{
+    Caster::clearCaches();
+    UsdStageRefPtr stage = UsdStage::CreateInMemory();
+    defineGround(stage, "/World/Ground");
+    const std::shared_ptr<const Caster> caster = casterAt(stage);
+    ASSERT_TRUE(castDown(caster, 0., 0.).isHit());
+    ASSERT_TRUE(caster->closestPoint(GfVec3d(0., 1., 0.)).isHit());
+
+    stage.Reset();
+    EXPECT_FALSE(castDown(caster, 0., 0.).isHit());
+    Caster::Ray ray;
+    ray.origin = GfVec3d(0., 10., 0.);
+    ray.direction = GfVec3d(0., -1., 0.);
+    EXPECT_TRUE(caster->intersectAll(ray).empty());
+    EXPECT_FALSE(caster->closestPoint(GfVec3d(0., 1., 0.)).isHit());
+}
+
+TEST(SceneRayCaster, AnEditGivesANewCasterThatSeesIt)
+{
+    Caster::clearCaches();
+    const UsdStageRefPtr stage = UsdStage::CreateInMemory();
+    defineGround(stage, "/World/Ground");
+    const std::shared_ptr<const Caster> before = casterAt(stage);
+    EXPECT_EQ(before.get(), casterAt(stage).get());
+    EXPECT_EQ(SdfPath("/World/Ground"), castDown(before, 0., 0.).primPath);
+
+    defineCube(stage, "/World/Box", 0.5f, GfVec3f(0.f, 1.f, 0.f));
+    const std::shared_ptr<const Caster> after = casterAt(stage);
+    EXPECT_NE(before.get(), after.get());
+    EXPECT_EQ(SdfPath("/World/Box"), castDown(after, 0., 0.).primPath);
+    EXPECT_EQ(after.get(), casterAt(stage).get());
 }
 
 class SceneRayCasterPythonTest

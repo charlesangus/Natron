@@ -23,9 +23,9 @@ import guitest as gt
 from guitest import check
 import knob_edit_common as cm
 
-from PySide6.QtCore import QEvent, QMetaObject, QPoint, Qt
+from PySide6.QtCore import QEvent, QMetaObject, QPoint, Qt, QTimer
 from PySide6.QtGui import QFocusEvent
-from PySide6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QPlainTextEdit, QTabWidget
+from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QLineEdit, QPlainTextEdit, QTabWidget, QTextEdit
 import shiboken6
 
 PROJ = "project"
@@ -35,6 +35,17 @@ USER_TAB = "User"
 VARIABLES_PAGE = "rfvPage"
 VARIABLES_GROUP = "rfvVariables"
 VARIABLES_HEADER = "Variables"
+
+
+def modal_message_box():
+    w = QApplication.activeModalWidget()
+    return w if w is not None and gt.class_name(w) in ("MessageBox", "QMessageBox") else None
+
+
+def dialog_text(dialog):
+    texts = [l.text() for l in dialog.findChildren(QLabel) if l.text()]
+    texts += [e.toPlainText() for e in dialog.findChildren(QTextEdit) if e.toPlainText()]
+    return "\n".join(texts)
 
 
 def project_panel():
@@ -229,8 +240,26 @@ def steps():
     check(parent_of("float1") == VARIABLES_GROUP,
           "an add next to a variable joins the group (parent %r)" % parent_of("float1"))
 
-    cm.add(PROJ, "Button")
-    yield ("sleep", 500)
+    # The refusal shows a modal error dialog, so the add runs from a timer and the step closes it.
+    refusal = {"returned": False}
+
+    def add_button():
+        try:
+            cm.add(PROJ, "Button")
+        finally:
+            refusal["returned"] = True
+
+    QTimer.singleShot(0, add_button)
+    ok = yield ("until", lambda: refusal["returned"] or modal_message_box() is not None, 5.0)
+    dialog = modal_message_box()
+    check(ok and dialog is not None, "adding a Button on the Variables page shows an error dialog")
+    if dialog is not None:
+        text = dialog_text(dialog)
+        check("holds only parameters that hold a value" in text,
+              "the error dialog says the Variables page holds only parameters that hold a value (%r)" % text)
+        dialog.reject()
+    ok = yield ("until", lambda: refusal["returned"], 5.0)
+    gt.require(ok and QApplication.activeModalWidget() is None, "the error dialog closed")
     check(project_param(PROJ, "button1") is None, "a Button is refused on the Variables page")
     page_children = cm.child_names(PROJ, VARIABLES_PAGE)
     check(page_children == [VARIABLES_GROUP],

@@ -133,24 +133,18 @@ namespace OpsDetail {
         if (found) {
             return found;
         }
-        // The names of the page and groups every project creates, which a load refills, saved as
-        // a save of a project holding a variable in either group has them.
+        // The names of the page and group every project creates, which a load refills, saved as
+        // a save of a project holding a variable has them.
         GroupKnobSerialization page;
         page.name = "rfvPage";
         page.label = "Variables";
         GroupKnobChildSerialization group;
         group.isGroup = true;
         group.group.name = "rfvVariables";
-        group.group.label = "Reverse-Flow Variables";
+        group.group.label = "Variables";
         group.group.isOpened = true;
         group.group.isRFVGroup = true;
         page.children.push_back(group);
-        GroupKnobChildSerialization others;
-        others.isGroup = true;
-        others.group.name = "projectVariables";
-        others.group.label = "Project Variables";
-        others.group.isOpened = true;
-        page.children.push_back(others);
         // The saved pages are in page order, and without a saved order the Variables page comes
         // before every other user page.
         std::list<GroupKnobSerialization>::iterator at = project->userPages.begin();
@@ -169,16 +163,12 @@ namespace OpsDetail {
     void dropEmptyProjectVariablesPage(ProjectSerialization* project)
     {
         project->userPages.remove_if([](const GroupKnobSerialization& page) {
-            if ((page.name != "rfvPage") || (page.children.size() != 2)) {
+            if ((page.name != "rfvPage") || (page.children.size() != 1)) {
                 return false;
             }
-            for (const GroupKnobChildSerialization& child : page.children) {
-                if (!child.isGroup || !child.group.children.empty() || ((child.group.name != "rfvVariables") && (child.group.name != "projectVariables"))) {
-                    return false;
-                }
-            }
+            const GroupKnobChildSerialization& child = page.children.front();
 
-            return true;
+            return child.isGroup && child.group.children.empty() && (child.group.name == "rfvVariables");
         });
     }
 

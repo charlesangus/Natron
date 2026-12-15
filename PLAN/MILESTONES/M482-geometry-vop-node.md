@@ -152,6 +152,36 @@ Code facts found at elaboration (main 72675b236c):
 
 **Verification gate:** `tools/ci/remote/build.sh release --tests --appimage --gui "Tests/gui/geo_kernel_graph_workflow.py Tests/gui/geometry_toolbar_submenus.py Tests/gui/shader_graph_tab.py"` green, including `KernelPortTypes*:NetworkNodeSignature*:KernelNodeLibrary*:KernelContextNodes*:KernelParameter*:KernelCodegen*:GeoKernelGraph*` and the unchanged `GeoWrangle*:ParticleWrangle*:ShaderNode*` suites. If the diff touches `Gui/NodeGraph*`, `Gui/NodeGui*` or `Engine/Knob*`, a GUI bench A/B recorded in Decisions. View Code and panel screenshots sent to the user; UAT AppImage with a same-basename steps `.md` covering the acceptance sketch.
 
+## Phase 482.6: UAT round 1 rework
+
+- [ ] M482.P6.T1 — Input 0 / Input 1 port nodes and default layout
+  - size: L
+  - files: Engine/Nodes/Geometry/GeoKernelGraph.cpp, Engine/Nodes/Network/Kernel/KernelContextNodes.{h,cpp}, Engine/Nodes/Network/Kernel/KernelGroup.cpp (connector hook reference), Tests/Network/*, Tests/gui/geo_kernel_graph_workflow.py
+  - approach: Replace the stock Input nodes Source/Second with kernel connector nodes through the group-input hook (`isGroupInputConnector`/`getGroupInputOrder`), labelled "Input 0" and "Input 1" (the kernel language's input numbering). Each carries the Context node's output ports (builtins and standard attributes): Input 0 reads the current element, Input 1 the matching element of the second input (as Read From Input at the current element number). The default graph no longer creates a Context node (it stays in Tab). Default nodes get positions: inputs side by side at the top, Output below, sized from the node size like `placeBelow` (Engine/Nodes/Loop/LoopPair.cpp:117).
+  - verify: gtests for the input nodes' ports and codegen; GUI script checks the default nodes don't overlap.
+- [ ] M482.P6.T2 — Knob-or-port inputs like the material graph
+  - size: L
+  - files: Engine/Nodes/Network/Kernel/manifest/kernel_layout.json (or kernel.json), Engine/Nodes/Scene/Shaders/ShaderManifest.cpp, Engine/Nodes/Network/Kernel/KernelCodegen.cpp, Tests/Network/*
+  - approach: Add `key_ports` per kernel node so only the main inputs start as ports (Multiply: input1 port, input2 a knob). Size each input knob from the active signature, not the manifest type. Emit an animated or expression-driven knob as a node-scoped `ch()` read through the Ramp `nodeParameters` path, so animation needs no recompile; static values stay literals.
+  - verify: gtests: Multiply by a knob value and by a port; animated knob changes per frame with one compile.
+- [ ] M482.P6.T3 — Full-control Noise node
+  - size: L
+  - files: Engine/Kernel/KernelParser.cpp, Engine/Kernel/KernelRunner.cpp, Engine/Nodes/Generator/NoiseCore.h, noisecore.slang (GPU side), Engine/Nodes/Network/Kernel/manifest/kernel.json, Tests/Kernel*, Tests/Network/*
+  - approach: Add a kernel-language noise builtin that takes the whole `NoiseCore::NoiseParams` set (type, fractal none/fBm/turbulence/ridged/hybrid, seed, octaves, lacunarity, gain, weighted strength, cellular metric/output/jitter, smoothness, warp type/amount/frequency) on CPU and GPU. Replace the Noise/Perlin/Simplex/Worley/Fractal/Turbulence kernel nodes with one Noise node (vector→float and vector→vector signatures) whose knobs, all promotable to ports, are those controls plus Frequency (vector), Offset (vector) and Amplitude. Curl Noise keeps its own node with the same fractal controls. Every control of the 2D Noise generator that applies is present (a port means every control).
+  - verify: gtests: builtin matches NoiseCore output for several types/fractals on CPU; GPU parity where the suite covers it; node codegen.
+- [ ] M482.P6.T4 — Replace the If block with a conditional write and branch skipping
+  - size: L
+  - files: Engine/Nodes/Network/Kernel/KernelStructureNodes.{h,cpp}, Engine/Nodes/Network/Kernel/KernelContextNodes.{h,cpp}, Engine/Nodes/Network/Kernel/KernelCodegen.cpp, Tests/Network/*
+  - approach: Remove If Begin/End. Write Attribute gets a linkable Condition input (default on) that wraps its write in `if (...)`. The code generator moves nodes that only feed one branch of a Select into `if/else`, so the branch not taken is not computed; View Code line mapping and error routing keep working.
+  - verify: gtests: conditional write, and a Select whose branch-only nodes are emitted inside the branch.
+- [ ] M482.P6.T5 — For/While loops on the existing loop machinery
+  - size: L
+  - files: Engine/Nodes/Loop/LoopBlock.h, Engine/Nodes/Loop/LoopPair.cpp, Gui/LoopBlockOverlay.{h,cpp}, Gui/GuiApplicationManager.cpp, Engine/Nodes/Network/Kernel/KernelStructureNodes.{h,cpp}, Tests/*
+  - approach: Split `LoopBlockEnd` into a light base (`getBlockLoopName`, `getBlockBegins`, `getBlockNameKnob`) used by the overlay, keeping render-only methods on a subclass. Kernel For/While End nodes implement it. Add For Loop and While Loop `LoopPairKind`s so Tab and the menu create a named, placed, coloured Begin/End pair with the same hull as the other loops. Kernel semantics stay (For: count + index; While: condition).
+  - verify: gtests for pair creation and codegen; GUI check that the pair is created together and the hull is drawn.
+
+**Verification gate:** same as phase 5, plus the new suites, `NoiseCore*`/kernel noise suites, the loop suites, and GUI screenshots of the default graph, a For loop and the Noise panel sent to the user. GUI bench A/B if `Gui/NodeGraph*`/`Gui/NodeGui*`/`Engine/Knob*` changed.
+
 ## Decisions
 - 2026-12-14 — Elaborated after claim (opus consultant): GeoKernelGraph cannot subclass GeoWrangle, so the cook is extracted first (P2.T1); inputs are inner Input nodes because `NodeGroup::getNInputs` is final; polymorphic operators need an input-type hook in the network core (P1.T2).
 - 2026-12-14 — vector↔vector4 conversion left out of P1.T1: conversions are per type class and vector4 is Custom, so either direction would over-allow (vector→matrix) or break the matrix→vector refusal. P1.T2 adds per-type-name conversions to the network core.
@@ -169,3 +199,4 @@ Code facts found at elaboration (main 72675b236c):
 - 2026-12-14 — P4.T5: a Group is a scope, not a boundary — an exported Write Attribute inside a Group is a root of that Group, and a Group holding one at any depth is a root of the graph around it, so wrapping a network never drops its writes. Parameters inside Groups promote to the top graph's panel. Ramp parameter names carry the Group path.
 - 2026-12-14 — A promoted Parameter goes on the graph's User page, as ShaderParameter does in the material graph; the graph's panel opens on Controls (which holds View Code). Confirm at UAT.
 - 2026-12-15 — Review round 1 (Claude fallback; Codex run failed): 9 fixed, 1 declined. Nested builders are refused only inside kernel-target graphs; material builders still nest. Gates: m482-g12 (full, 7208a80394's parent ab7ec7e0f6) green apart from main's MoonRay deep failure, m482-g13 (Shader/Kernel/Network suites on 7208a80394) green. GUI bench for the NodeGroup/NodeGraph changes still owed (no Docker on this host).
+- 2026-12-15 — (user, UAT round 1) The graph's inputs become port nodes "Input 0" and "Input 1" carrying the context ports; no Context node in the default graph. Noise gets every NoiseCore control (new kernel builtin, CPU and GPU). The If block is replaced by Select plus a Condition on Write Attribute, with branch skipping done now. For/While loops reuse the existing loop pair and hull machinery. Default nodes are laid out, not stacked. Inputs follow the material graph's knob-or-port model.

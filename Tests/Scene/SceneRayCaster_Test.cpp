@@ -36,6 +36,10 @@
 
 #include <gtest/gtest.h>
 
+#include <pxr/base/vt/array.h>
+#include <pxr/usd/usd/payloads.h>
+#include <pxr/usd/usdGeom/xformable.h>
+
 #include <QString>
 #include <QTemporaryDir>
 

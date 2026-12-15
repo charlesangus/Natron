@@ -332,7 +332,7 @@ USDRead::initializeKnobs()
                                            .toStdString()));
         options.push_back(ChoiceOption(kUSDReadInitialDrawGeometry, tr("Geometry").toStdString(),
                                        tr("The top-level prims draw their geometry, as far as their payloads are loaded.").toStdString()));
-        options.push_back(ChoiceOption(kUSDReadInitialDrawLoadAndDraw, tr("Load + Draw").toStdString(),
+        options.push_back(ChoiceOption(kUSDReadInitialDrawGeometryLoad, tr("Geometry (Load Payloads)").toStdString(),
                                        tr("The top-level prims draw their geometry, and viewers load every payload below them.").toStdString()));
         initialDraw->populateChoices(options);
     }
@@ -432,7 +432,7 @@ USDRead::getInitialDrawRules(const std::string& path) const
         }
     } else if (mode == kUSDReadInitialDrawGeometry) {
         rule.state = eSceneDrawStateFull;
-    } else if (mode == kUSDReadInitialDrawLoadAndDraw) {
+    } else if (mode == kUSDReadInitialDrawGeometryLoad) {
         rule.state = eSceneDrawStateLoadAll;
     } else {
         rule.state = eSceneDrawStateBBox;

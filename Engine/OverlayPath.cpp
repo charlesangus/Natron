@@ -69,13 +69,14 @@ public:
     }
 
     // The connected inputs of node: its main input first, then non-optional before optional,
-    // each from last to first.
-    static std::vector<int> orderedInputs(EffectInstance* node)
+    // each from last to first. A node disabled at time has the input it passes through as main.
+    static std::vector<int> orderedInputs(EffectInstance* node,
+                                          double time)
     {
         std::vector<int> nonOptional;
         std::vector<int> optional;
         const NodePtr owner = node->getNode();
-        const int mainInput = owner ? owner->getPreferredInput() : -1;
+        const int mainInput = !owner ? -1 : (owner->isNodeDisabled(time) ? owner->getDisabledInput() : owner->getPreferredInput());
         if ((mainInput >= 0) && node->getInput(mainInput)) {
             nonOptional.push_back(mainInput);
         }
@@ -292,7 +293,7 @@ public:
                 inputs.push_back(inputNb);
             }
         } else {
-            inputs = orderedInputs(current);
+            inputs = orderedInputs(current, time);
         }
 
         for (int inputNb : inputs) {
@@ -315,6 +316,7 @@ public:
     // was taken then, nor will be.
     template <class Accept>
     static bool searchInputs(EffectInstance* node,
+                             double time,
                              const Accept& accept,
                              std::vector<PathStep>* steps,
                              std::set<EffectInstance*>* explored)
@@ -325,9 +327,9 @@ public:
         if (!explored->insert(node).second) {
             return false;
         }
-        for (int inputNb : orderedInputs(node)) {
+        for (int inputNb : orderedInputs(node, time)) {
             steps->push_back(PathStep { node, inputNb });
-            if (searchInputs(node->getInput(inputNb).get(), accept, steps, explored)) {
+            if (searchInputs(node->getInput(inputNb).get(), time, accept, steps, explored)) {
                 return true;
             }
             steps->pop_back();
@@ -338,6 +340,7 @@ public:
 
     // Every node root reads, root included.
     static void collectAncestors(EffectInstance* root,
+                                 double time,
                                  std::set<EffectInstance*>* ancestors)
     {
         std::vector<EffectInstance*> stack(1, root);
@@ -347,7 +350,7 @@ public:
             if (!ancestors->insert(node).second) {
                 continue;
             }
-            for (int inputNb : orderedInputs(node)) {
+            for (int inputNb : orderedInputs(node, time)) {
                 stack.push_back(node->getInput(inputNb).get());
             }
         }
@@ -356,11 +359,12 @@ public:
     // The preference-order path from root to target, root first; false when root does not read it.
     static bool pathTo(EffectInstance* root,
                        EffectInstance* target,
+                       double time,
                        std::vector<PathStep>* steps)
     {
         std::set<EffectInstance*> explored;
 
-        return searchInputs(root, [target](EffectInstance* node) { return node == target; }, steps, &explored);
+        return searchInputs(root, time, [target](EffectInstance* node) { return node == target; }, steps, &explored);
     }
 
     // Composes steps forward from the time the first of them is shown at.
@@ -519,7 +523,7 @@ resolveResolvedOverlayPath(EffectInstance* viewed,
     }
 
     std::set<EffectInstance*> viewedAncestors;
-    OverlayPathResolver::collectAncestors(viewed, &viewedAncestors);
+    OverlayPathResolver::collectAncestors(viewed, time, &viewedAncestors);
 
     std::vector<PathStep> fromOverlay;
     std::vector<PathStep> fromViewed;
@@ -527,7 +531,7 @@ resolveResolvedOverlayPath(EffectInstance* viewed,
         // Reached only through an input a transform does not move, such as a mask, or across a
         // leg whose transform failed, which the composition hides.
         result.relation = OverlayPathRelation::eDownstream;
-        OverlayPathResolver::pathTo(viewed, targetEffect, &fromViewed);
+        OverlayPathResolver::pathTo(viewed, targetEffect, time, &fromViewed);
         bool visible = true;
         double targetTime = time;
         result.matrix = resolver.composeForward(fromViewed, time, &targetTime, &visible);
@@ -548,7 +552,7 @@ resolveResolvedOverlayPath(EffectInstance* viewed,
 
             return true;
         };
-        if (OverlayPathResolver::searchInputs(targetEffect, isViewed, &fromOverlay, &explored)) {
+        if (OverlayPathResolver::searchInputs(targetEffect, time, isViewed, &fromOverlay, &explored)) {
             result.relation = OverlayPathRelation::eUpstream;
         }
     }
@@ -563,7 +567,7 @@ resolveResolvedOverlayPath(EffectInstance* viewed,
 
             return true;
         };
-        if (!OverlayPathResolver::searchInputs(targetEffect, isShared, &fromOverlay, &explored)) {
+        if (!OverlayPathResolver::searchInputs(targetEffect, time, isShared, &fromOverlay, &explored)) {
             return result;
         }
         result.relation = OverlayPathRelation::eSibling;
@@ -571,7 +575,7 @@ resolveResolvedOverlayPath(EffectInstance* viewed,
             return result;
         }
     }
-    OverlayPathResolver::pathTo(viewed, ancestor, &fromViewed);
+    OverlayPathResolver::pathTo(viewed, ancestor, time, &fromViewed);
 
     bool visible = true;
     double ancestorTime = time;

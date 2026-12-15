@@ -1495,6 +1495,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->staleCueTimer.setTimerType(Qt::PreciseTimer);
     QObject::connect(&_imp->staleCueTimer, &QTimer::timeout, this, &ViewerTab::onStaleCueTimeout);
     QObject::connect(_imp->viewerNode, &ViewerInstance::staleChanged, this, &ViewerTab::onViewerStaleChanged);
+    QObject::connect(_imp->viewerNode, &ViewerInstance::staleProgressed, this, &ViewerTab::onViewerStaleProgressed);
 
     _imp->mustSetUpPlaybackButtonsTimer.setSingleShot(true);
     QObject::connect( &_imp->mustSetUpPlaybackButtonsTimer, SIGNAL(timeout()), this, SLOT(onSetDownPlaybackButtonsTimeout()) );
@@ -1633,6 +1634,7 @@ ViewerTab::createSceneViewport()
     _imp->sceneViewport->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     _imp->sceneViewport->hide();
     QObject::connect(_imp->sceneViewport, &SceneViewport::outOfDateChanged, this, &ViewerTab::onSceneOutOfDateChanged);
+    QObject::connect(_imp->sceneViewport, &SceneViewport::sceneProgressed, this, &ViewerTab::onSceneProgressed);
     const int index = _imp->viewerSubContainerLayout->indexOf(_imp->viewer);
     _imp->sceneBreadcrumbBar = new SceneBreadcrumbBar(_imp->sceneViewport, _imp->viewerSubContainer);
     _imp->sceneBreadcrumbBar->hide();
@@ -2059,6 +2061,7 @@ ViewerTab::showEvaluatedScene(int frame,
     if (!ok) {
         _imp->sceneHandedOver = ScenePayload();
         _imp->sceneViewport->setError(QString::fromStdString(error));
+        _imp->sceneCookErrorShown = true;
 
         return;
     }
@@ -2070,8 +2073,10 @@ ViewerTab::showEvaluatedScene(int frame,
     if (_imp->viewerNode->getActiveInputDataKind() == eDataKindGeometry) {
         const bool changed = _imp->viewerNode->showGeometryFrame(0, frame);
         // The geometry layer refreshes in place, but the layers stacked over it, such as a texture
-        // paint preview's binding, change the stack without changing the geometry.
-        if (!changed && onlyNewGeometry && scene.isSameStack(_imp->sceneHandedOver)) {
+        // paint preview's binding, change the stack without changing the geometry. A failed cook
+        // took the scene off the view, and the good cook after it may serve the very detail shown
+        // before the failure, from the cache: it is new to the view all the same.
+        if (!changed && onlyNewGeometry && scene.isSameStack(_imp->sceneHandedOver) && !_imp->sceneCookErrorShown) {
             return;
         }
     }
@@ -2086,6 +2091,7 @@ ViewerTab::showEvaluatedScene(int frame,
     _imp->sceneViewport->setSceneEvaluatedFor(loadSet, reach);
     _imp->sceneHandedOver = scene;
     _imp->sceneViewport->setScene(scene, frame, fps);
+    _imp->sceneCookErrorShown = false;
 }
 
 void

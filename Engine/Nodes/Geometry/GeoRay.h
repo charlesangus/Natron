@@ -132,9 +132,10 @@ public:
         .description = "Move the points of the Geometry onto the surface of the Collision geometry, along rays "
                        "or to the closest surface point. Optionally records the hit distance, primitive and "
                        "parametric position, and imports collision attributes at the hit.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoRay.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

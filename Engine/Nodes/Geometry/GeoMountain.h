@@ -111,9 +111,10 @@ public:
         .label = "GeoMountain",
         .description = "Displace points along their normals or a fixed direction with fractal "
                        "noise, for terrain and rough surfaces.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoMountain.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

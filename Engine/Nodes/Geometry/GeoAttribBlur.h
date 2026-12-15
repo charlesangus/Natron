@@ -109,9 +109,10 @@ public:
         .description = "Smooth point attributes by averaging each point with its neighbours, over "
                        "several iterations. Neighbours come from the polygon edges, or from the "
                        "points within a radius.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoAttribBlur.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

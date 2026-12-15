@@ -595,7 +595,7 @@ protected:
             return;
 #endif
         }
-        HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) }, { kUtilitySettingDevice, PXR_NS::VtValue(TfToken(GetParam() == Backend::Cpu ? kUtilityDeviceCpu : kUtilityDeviceGpu)) } });
+        HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) }, { kUtilitySettingRenderMode, PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay)) }, { kUtilitySettingDevice, PXR_NS::VtValue(TfToken(GetParam() == Backend::Cpu ? kUtilityDeviceCpu : kUtilityDeviceGpu)) } });
     }
 
     virtual void TearDown() OVERRIDE

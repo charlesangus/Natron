@@ -13,6 +13,17 @@ is not linked to the project format. Defaults are a 50 mm lens, a 36 x 24 mm
 aperture and clipping 0.1 to 10000 scene units. F-Stop is written as is and Focus
 Distance in scene units.
 
+Shutter Open and Shutter Close (defaults -0.25 and 0.25) are written as
+`shutter:open` and `shutter:close`, doubles in frames relative to the frame
+rendered. Cycles, MoonRay and NatronUtility blur over that interval. A Shutter Close
+not after Shutter Open renders without motion blur, and the node warns "Shutter
+Close is not after Shutter Open". A USDRenderSettings with Override Shutter on
+replaces the render camera's shutter, unless a camera node after it in the graph
+authors the camera again: the later node's opinion is the stronger one.
+
+With Read From File on, the file camera's shutter is kept, like the rest of its lens,
+until Edit Lens is on; the shutter knobs are part of the lens group.
+
 The transform is translate (double), rotate in the chosen order (degrees) and scale
 (scale x Uniform Scale), authored as the prim's xformOpOrder.
 

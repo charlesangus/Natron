@@ -106,9 +106,10 @@ public:
         .label = "GeoBend",
         .description = "Bend, twist, taper and stretch points about a capture axis, optionally "
                        "limited to the capture region, rotating normals and other vectors with them.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoBend.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

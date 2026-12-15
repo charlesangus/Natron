@@ -224,9 +224,10 @@ public:
         .label = "GeoFuse",
         .description = "Snap points onto nearby points, optionally of a target geometry, and fuse the points that meet into one, "
                        "removing the repeated vertices and degenerate primitives this leaves.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoFuse.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

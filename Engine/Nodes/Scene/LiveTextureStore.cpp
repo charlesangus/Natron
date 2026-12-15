@@ -39,6 +39,7 @@
 #include <list>
 #include <new>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -1195,6 +1196,8 @@ LiveTextureStore::exportToSharedMemory(const std::string& uri)
     int errorNumber = 0;
     std::string what;
     const auto write = [&]() {
+        const utilityProfile::Span timed("live_texture_export", [&uri]() { return nodeNameOfUri(uri); });
+
         return LiveTextureSharedMemory::exportImage(uri, source->getWidth(), source->getHeight(), source->getRow(0), &file, &errorNumber, &what, aborted);
     };
     bool exported = write();
@@ -1447,177 +1450,251 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
     };
     std::vector<UnsizedTile> unsizedTiles;
     for (const PrepareJob& job : jobs) {
-        const LiveTextureSource& source = *job.source;
         if (job.tile) {
             setFailures.insert(std::make_pair(job.setUri, std::string()));
         }
-        const std::map<std::string, std::string>::const_iterator failedEarlier = failedHere.find(job.uri);
-        if (failedEarlier != failedHere.end()) {
-            warn(source, failedEarlier->second);
-            continue;
-        }
-        // Computed only for a tile the store lacks, as it walks the whole graph upstream.
-        U64 tileKey = 0;
-        if (job.tile) {
-            bool stored;
-            {
-                std::lock_guard<std::mutex> lock(_mutex);
-                const std::map<std::string, Entry>::const_iterator found = _entries.find(job.uri);
-                stored = (found != _entries.end()) && !found->second.fallback;
-            }
-            if (!stored) {
-                tileKey = makeTileKey(job, frame);
-            }
-        }
-        {
-            std::unique_lock<std::mutex> lock(_mutex);
-            // Another consumer rendering the same texture: wait for it rather than render twice.
-            const auto idle = [&]() { return _rendering.find(job.uri) == _rendering.end(); };
-            if (!idle()) {
-                const utilityProfile::Span waited("live_texture_wait", [&source]() { return source.nodeName; });
-
-                while (!idle() && !isAborted()) {
-                    _rendered.wait_for(lock, kAbortPoll);
-                }
-            }
-            if (!idle()) {
-                gaveUp = true;
-                break;
-            }
-            std::map<std::string, Entry>::iterator found = _entries.find(job.uri);
-            if ((found != _entries.end()) && !found->second.fallback) {
-                touchLocked(found);
-                addConsumerLocked(job.uri, source.consumer);
-                noteSetFormat(job, found->second.buffer);
-                continue;
-            }
-            if (tileKey) {
-                std::map<U64, std::weak_ptr<const LiveTextureBuffer>>::iterator held = _tiles.find(tileKey);
-                const LiveTextureBufferConstPtr buffer = (held == _tiles.end()) ? LiveTextureBufferConstPtr() : held->second.lock();
-                if (buffer) {
-                    // A tile is rendered over its format whichever URI it was rendered for.
-                    RectI window;
-                    for (const std::pair<const std::string, Entry>& other : _entries) {
-                        if ((other.second.buffer == buffer) && other.second.origin.node) {
-                            window = other.second.origin.window;
-                            break;
-                        }
-                    }
-                    insertLocked(job.uri, buffer, false, window.isNull() ? LiveTextureOrigin() : makeOrigin(job, frame, window));
-                    _failures.erase(job.uri);
-                    addConsumerLocked(job.uri, source.consumer);
-                    noteSetFormat(job, buffer);
-                    continue;
-                }
-            }
-            _rendering.insert(job.uri);
-        }
-
-        // On a thread of its own: a render resets the render state of the thread it runs on, and
-        // the caller may be in the middle of a render of its own (USDRender).
-        std::string failure;
-        RectI format;
-        RectI untiledFormat;
-        RectI held;
-        LiveTextureBufferConstPtr buffer;
-        const AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
-        std::promise<void> finished;
-        std::future<void> done = finished.get_future();
-        {
-            const utilityProfile::Span timed("live_texture_render", [&source]() { return source.nodeName; });
-
-            std::thread renderer([&]() {
-                try {
-                    buffer = renderSource(source, source.getSourceFrame(frame), kLiveTextureView, job.tile, &format, &untiledFormat, &held, abortInfo, &failure);
-                } catch (const std::exception& e) {
-                    buffer.reset();
-                    failure = e.what();
-                } catch (...) {
-                    buffer.reset();
-                    failure = "an unknown error occurred";
-                }
-                finished.set_value();
-            });
-            // aborted reads the caller's render state, so it is asked here, on the caller's thread.
-            while (aborted && (done.wait_for(kAbortPoll) != std::future_status::ready)) {
-                if (!abortInfo->isAborted() && aborted()) {
-                    abortInfo->setAborted();
-                }
-            }
-            renderer.join();
-        }
-        // A render stopped half way says nothing about the texture, so it is neither kept, stood
-        // in for nor recorded as failed, and the next prepare() renders it again.
-        const bool stopped = abortInfo->isAborted();
-        if (stopped) {
-            buffer.reset();
-        }
-        if (job.tile && !format.isNull()) {
-            setFormats.insert(std::make_pair(job.setUri, format));
-        }
-        noteSetFormat(job, buffer);
-        const bool unsized = !buffer && !stopped && job.tile && format.isNull();
-        const LiveTextureBufferConstPtr magenta = (!buffer && !stopped && job.tile && !unsized) ? makeMagenta(format) : LiveTextureBufferConstPtr();
-        {
-            std::lock_guard<std::mutex> lock(_mutex);
-            _rendering.erase(job.uri);
-            if (!stopped) {
-                ++_renderCounts[job.tile];
-            }
-            if (buffer) {
-                insertLocked(job.uri, buffer, false, makeOrigin(job, frame, held));
-                addConsumerLocked(job.uri, source.consumer);
-                if (tileKey) {
-                    _tiles[tileKey] = buffer;
-                }
-            } else if (magenta) {
-                insertLocked(job.uri, magenta, true);
-            }
-            if (!stopped) {
-                setFailureLocked(job.uri, buffer ? std::string() : failure);
-            }
-            evictLocked();
-        }
-        _rendered.notify_all();
-
-        if (!buffer && !stopped) {
-            ++numFailed;
-            std::string message;
-            if (job.tile) {
-                std::string& tileFailures = setFailures[job.setUri];
-                tileFailures += (tileFailures.empty() ? "" : "; ") + failure;
-                setFailedTiles[job.setUri].push_back(job.tile);
-                message = "The UDIM tile " + std::to_string(job.tile) + " of the live texture " + job.setUri + " shows magenta: " + failure + ".";
-                if (unsized) {
-                    UnsizedTile pending;
-                    pending.uri = job.uri;
-                    pending.setUri = job.setUri;
-                    pending.untiledFormat = untiledFormat;
-                    unsizedTiles.push_back(pending);
-                }
-            } else {
-                message = fallbackWarning(job.uri, failure);
-            }
-            failedHere[job.uri] = message;
-            warn(source, message);
-        }
-        if (stopped || isAborted()) {
+    }
+    // Computed only for a tile the store lacks, as it walks the whole graph upstream.
+    std::map<const PrepareJob*, U64> tileKeys;
+    std::vector<const PrepareJob*> pending;
+    for (const PrepareJob& job : jobs) {
+        pending.push_back(&job);
+    }
+    while (!pending.empty() && !gaveUp) {
+        if (isAborted()) {
             gaveUp = true;
             break;
         }
+        for (const PrepareJob* job : pending) {
+            if (!job->tile || (tileKeys.find(job) != tileKeys.end())) {
+                continue;
+            }
+            bool stored;
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                const std::map<std::string, Entry>::const_iterator found = _entries.find(job->uri);
+                stored = (found != _entries.end()) && !found->second.fallback;
+            }
+            if (!stored) {
+                tileKeys[job] = makeTileKey(*job, frame);
+            }
+        }
+        // One render per missing texture, shared by every job that names it.
+        struct Render {
+            const PrepareJob* job = nullptr;
+            U64 tileKey = 0;
+            std::vector<const PrepareJob*> sharers;
+            std::string failure;
+            RectI format;
+            RectI untiledFormat;
+            RectI held;
+            LiveTextureBufferConstPtr buffer;
+            AbortableRenderInfoPtr abortInfo;
+            std::promise<void> finished;
+            std::future<void> done;
+        };
+        std::vector<std::unique_ptr<Render>> renders;
+        std::vector<const PrepareJob*> busy;
+        {
+            std::unique_lock<std::mutex> lock(_mutex);
+            for (const PrepareJob* job : pending) {
+                const LiveTextureSource& source = *job->source;
+                const std::map<std::string, std::string>::const_iterator failedEarlier = failedHere.find(job->uri);
+                if (failedEarlier != failedHere.end()) {
+                    warn(source, failedEarlier->second);
+                    continue;
+                }
+                const auto mine = std::find_if(renders.begin(), renders.end(), [job](const std::unique_ptr<Render>& render) { return render->job->uri == job->uri; });
+                if (mine != renders.end()) {
+                    (*mine)->sharers.push_back(job);
+                    continue;
+                }
+                std::map<std::string, Entry>::iterator found = _entries.find(job->uri);
+                if ((found != _entries.end()) && !found->second.fallback) {
+                    touchLocked(found);
+                    addConsumerLocked(job->uri, source.consumer);
+                    noteSetFormat(*job, found->second.buffer);
+                    continue;
+                }
+                const std::map<const PrepareJob*, U64>::const_iterator keyed = tileKeys.find(job);
+                const U64 tileKey = (keyed == tileKeys.end()) ? 0 : keyed->second;
+                if (tileKey) {
+                    std::map<U64, std::weak_ptr<const LiveTextureBuffer>>::iterator held = _tiles.find(tileKey);
+                    const LiveTextureBufferConstPtr buffer = (held == _tiles.end()) ? LiveTextureBufferConstPtr() : held->second.lock();
+                    if (buffer) {
+                        // A tile is rendered over its format whichever URI it was rendered for.
+                        RectI window;
+                        for (const std::pair<const std::string, Entry>& other : _entries) {
+                            if ((other.second.buffer == buffer) && other.second.origin.node) {
+                                window = other.second.origin.window;
+                                break;
+                            }
+                        }
+                        insertLocked(job->uri, buffer, false, window.isNull() ? LiveTextureOrigin() : makeOrigin(*job, frame, window));
+                        _failures.erase(job->uri);
+                        addConsumerLocked(job->uri, source.consumer);
+                        noteSetFormat(*job, buffer);
+                        continue;
+                    }
+                }
+                if (_rendering.find(job->uri) != _rendering.end()) {
+                    busy.push_back(job);
+                    continue;
+                }
+                _rendering.insert(job->uri);
+                std::unique_ptr<Render> render(new Render);
+                render->job = job;
+                render->tileKey = tileKey;
+                renders.push_back(std::move(render));
+            }
+            if (renders.empty() && !busy.empty()) {
+                // Another consumer rendering the same textures: wait for one rather than render twice.
+                const utilityProfile::Span waited("live_texture_wait", [&busy]() { return busy.front()->source->nodeName; });
+                const auto anyIdle = [&]() {
+                    return std::any_of(busy.begin(), busy.end(), [&](const PrepareJob* job) { return _rendering.find(job->uri) == _rendering.end(); });
+                };
+                while (!anyIdle() && !isAborted()) {
+                    _rendered.wait_for(lock, kAbortPoll);
+                }
+                if (!anyIdle()) {
+                    gaveUp = true;
+                    break;
+                }
+            }
+        }
+
+        // Each on a thread of its own: a render resets the render state of the thread it runs on, and
+        // the caller may be in the middle of a render of its own (USDRender). They run at once, each
+        // splitting its own work over the global pool, so the textures of a frame take the longest one's time.
+        std::vector<std::thread> renderers;
+        for (const std::unique_ptr<Render>& render : renders) {
+            render->abortInfo = AbortableRenderInfo::create(true, 0);
+            render->done = render->finished.get_future();
+            Render* const running = render.get();
+            const double sourceFrame = running->job->source->getSourceFrame(frame);
+            try {
+                renderers.emplace_back([running, sourceFrame]() {
+                    const LiveTextureSource& source = *running->job->source;
+                    try {
+                        const utilityProfile::Span timed("live_texture_render", [&source]() { return source.nodeName; });
+
+                        running->buffer = renderSource(source, sourceFrame, kLiveTextureView, running->job->tile, &running->format, &running->untiledFormat, &running->held, running->abortInfo, &running->failure);
+                    } catch (const std::exception& e) {
+                        running->buffer.reset();
+                        running->failure = e.what();
+                    } catch (...) {
+                        running->buffer.reset();
+                        running->failure = "an unknown error occurred";
+                    }
+                    running->finished.set_value();
+                });
+            } catch (const std::system_error& e) {
+                running->failure = e.what();
+                running->finished.set_value();
+            }
+        }
+        // aborted reads the caller's render state, so it is asked here, on the caller's thread.
+        bool stopping = false;
+        for (const std::unique_ptr<Render>& render : renders) {
+            while (aborted && (render->done.wait_for(kAbortPoll) != std::future_status::ready)) {
+                if (!stopping && aborted()) {
+                    stopping = true;
+                    for (const std::unique_ptr<Render>& each : renders) {
+                        each->abortInfo->setAborted();
+                    }
+                }
+            }
+        }
+        for (std::thread& renderer : renderers) {
+            renderer.join();
+        }
+
+        for (const std::unique_ptr<Render>& render : renders) {
+            const PrepareJob& job = *render->job;
+            const LiveTextureSource& source = *job.source;
+            const LiveTextureBufferConstPtr& buffer = render->buffer;
+            const RectI& format = render->format;
+            const std::string& failure = render->failure;
+            // A render stopped half way says nothing about the texture, so it is neither kept, stood
+            // in for nor recorded as failed, and the next prepare() renders it again.
+            const bool stopped = render->abortInfo->isAborted();
+            if (stopped) {
+                render->buffer.reset();
+            }
+            if (job.tile && !format.isNull()) {
+                setFormats.insert(std::make_pair(job.setUri, format));
+            }
+            noteSetFormat(job, buffer);
+            const bool unsized = !buffer && !stopped && job.tile && format.isNull();
+            const LiveTextureBufferConstPtr magenta = (!buffer && !stopped && job.tile && !unsized) ? makeMagenta(format) : LiveTextureBufferConstPtr();
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                _rendering.erase(job.uri);
+                if (!stopped) {
+                    ++_renderCounts[job.tile];
+                }
+                if (buffer) {
+                    insertLocked(job.uri, buffer, false, makeOrigin(job, frame, render->held));
+                    addConsumerLocked(job.uri, source.consumer);
+                    for (const PrepareJob* sharer : render->sharers) {
+                        addConsumerLocked(job.uri, sharer->source->consumer);
+                    }
+                    if (render->tileKey) {
+                        _tiles[render->tileKey] = buffer;
+                    }
+                } else if (magenta) {
+                    insertLocked(job.uri, magenta, true);
+                }
+                if (!stopped) {
+                    setFailureLocked(job.uri, buffer ? std::string() : failure);
+                }
+                evictLocked();
+            }
+            _rendered.notify_all();
+
+            if (!buffer && !stopped) {
+                ++numFailed;
+                std::string message;
+                if (job.tile) {
+                    std::string& tileFailures = setFailures[job.setUri];
+                    tileFailures += (tileFailures.empty() ? "" : "; ") + failure;
+                    setFailedTiles[job.setUri].push_back(job.tile);
+                    message = "The UDIM tile " + std::to_string(job.tile) + " of the live texture " + job.setUri + " shows magenta: " + failure + ".";
+                    if (unsized) {
+                        UnsizedTile pendingTile;
+                        pendingTile.uri = job.uri;
+                        pendingTile.setUri = job.setUri;
+                        pendingTile.untiledFormat = render->untiledFormat;
+                        unsizedTiles.push_back(pendingTile);
+                    }
+                } else {
+                    message = fallbackWarning(job.uri, failure);
+                }
+                failedHere[job.uri] = message;
+                warn(source, message);
+                for (const PrepareJob* sharer : render->sharers) {
+                    warn(*sharer->source, message);
+                }
+            }
+            gaveUp = gaveUp || stopped;
+        }
+        if (isAborted()) {
+            gaveUp = true;
+        }
+        pending.swap(busy);
     }
     // Storm sizes a whole set from its lowest tile, so a 1x1 stand-in there would shrink every
     // other tile to a texel.
-    for (const UnsizedTile& pending : unsizedTiles) {
-        const std::map<std::string, RectI>::const_iterator known = setFormats.find(pending.setUri);
-        const LiveTextureBufferConstPtr magenta = makeMagenta((known != setFormats.end()) ? known->second : pending.untiledFormat);
+    for (const UnsizedTile& pendingTile : unsizedTiles) {
+        const std::map<std::string, RectI>::const_iterator known = setFormats.find(pendingTile.setUri);
+        const LiveTextureBufferConstPtr magenta = makeMagenta((known != setFormats.end()) ? known->second : pendingTile.untiledFormat);
         if (!magenta) {
             continue;
         }
         std::lock_guard<std::mutex> lock(_mutex);
-        const std::map<std::string, Entry>::const_iterator found = _entries.find(pending.uri);
+        const std::map<std::string, Entry>::const_iterator found = _entries.find(pendingTile.uri);
         if ((found == _entries.end()) || found->second.fallback) {
-            insertLocked(pending.uri, magenta, true);
+            insertLocked(pendingTile.uri, magenta, true);
             evictLocked();
         }
     }
@@ -1630,7 +1707,6 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
             warn(source, source.missingTilesWarning);
         }
     }
-
     {
         std::lock_guard<std::mutex> lock(_mutex);
         // A set left part way by an abort keeps what its tiles recorded before.

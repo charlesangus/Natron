@@ -79,6 +79,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/GuiDefines.h"
 #include "Gui/GuiMacros.h"
 #include "Gui/Menu.h"
+#include "Gui/ModalDialogGuard.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
 #include "Gui/SpinBox.h"
@@ -1652,7 +1653,11 @@ RotoPanel::onItemDoubleClicked(QTreeWidgetItem* item,
                 color.setAlphaF(oc[3]);
                 dialog.setCurrentColor(color);
                 QObject::connect( &dialog, SIGNAL(currentColorChanged(QColor)), this, SLOT(onItemColorDialogEdited(QColor)) );
-                if ( dialog.exec() ) {
+                const ModalDialogOutcomeEnum outcome = runModalWhileOwnersAlive(dialog, { this });
+                if (outcome == eModalDialogOutcomeOwnerDestroyed) {
+                    return;
+                }
+                if (outcome == eModalDialogOutcomeAccepted) {
                     color = dialog.selectedColor();
                     oc[0] = color.redF();
                     oc[1] = color.greenF();
@@ -1665,7 +1670,9 @@ RotoPanel::onItemDoubleClicked(QTreeWidgetItem* item,
                 QList<QTreeWidgetItem*> selected = _imp->tree->selectedItems();
                 for (int i = 0; i < selected.size(); ++i) {
                     TreeItems::iterator found = _imp->findItem(selected[i]);
-                    assert( found != _imp->items.end() );
+                    if (found == _imp->items.end()) {
+                        continue;
+                    }
                     drawable = dynamic_cast<RotoDrawableItem*>( found->rotoItem.get() );
                     if (drawable) {
                         drawable->setOverlayColor(oc);
@@ -1692,7 +1699,13 @@ RotoPanel::onItemDoubleClicked(QTreeWidgetItem* item,
                 color.setRgbF(shapeColor[0], shapeColor[1], shapeColor[2]);
                 dialog.setCurrentColor(color);
                 QObject::connect( &dialog, SIGNAL(currentColorChanged(QColor)), this, SLOT(onItemColorDialogEdited(QColor)) );
-                if ( dialog.exec() ) {
+                const ModalDialogOutcomeEnum outcome = runModalWhileOwnersAlive(dialog, { this });
+                if (outcome == eModalDialogOutcomeOwnerDestroyed) {
+                    return;
+                }
+                // A live-session op applied while the dialog was open can rebuild the tree.
+                selected = _imp->tree->selectedItems();
+                if (outcome == eModalDialogOutcomeAccepted) {
                     color = dialog.selectedColor();
                     shapeColor[0] = color.redF();
                     shapeColor[1] = color.greenF();
@@ -1704,7 +1717,9 @@ RotoPanel::onItemDoubleClicked(QTreeWidgetItem* item,
                 colorChosen = true;
                 for (int i = 0; i < selected.size(); ++i) {
                     TreeItems::iterator found = _imp->findItem(selected[i]);
-                    assert( found != _imp->items.end() );
+                    if (found == _imp->items.end()) {
+                        continue;
+                    }
                     drawable = dynamic_cast<RotoDrawableItem*>( found->rotoItem.get() );
                     if (drawable) {
                         KnobColorPtr colorKnob = drawable->getColorKnob();

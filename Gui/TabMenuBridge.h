@@ -80,6 +80,9 @@ struct LaunchContext {
     std::function<void(const NodePtr& created)> stepClosed;
     // When set, inputKind and needsPrimPathKnob are ignored.
     std::optional<NetworkFilter> network;
+    // When engaged, the search field opens holding this text in place of the one the last choice
+    // left, which an empty string clears. Disengaged, the field opens as after any other launch.
+    std::optional<std::string> initialText;
 };
 
 // The name the tab menu's adapter knows kind by: "image", "deep", "scene", "polymorphic" or "raw".
@@ -93,6 +96,13 @@ QString dataKindKey(DataKindEnum kind);
  * this one call only; a null action, which the menu sends when it closes with no choice, drops it.
  **/
 void triggerAction(QAction* action);
+
+/**
+ * @brief While triggerAction() runs the tab menu's choice, the widget that had keyboard focus when
+ * the menu opened, so that the creation can hand focus back to it; null at any other time, or when
+ * that widget is gone.
+ **/
+QWidget* creationFocusOrigin();
 
 /**
  * @brief Triggers action with a node creation context on graph at scenePos, as triggerAction() does
@@ -118,8 +128,10 @@ void launch(NodeGraph* graph);
  * undo step, with nothing selected in graph so that the node it creates connects to nothing by
  * itself; context.created is then called with that node. The selection ends as after any tab menu
  * choice, with the node created selected; the selection the user had before is not restored.
+ * Returns false when the menu could not be opened, such as when its Python module failed to load;
+ * the context is then dropped.
  **/
-void launch(NodeGraph* graph, const LaunchContext& context);
+bool launch(NodeGraph* graph, const LaunchContext& context);
 
 /**
  * @brief The filter of a builder's graph: the builder's targets, keyed by its name, and, when the

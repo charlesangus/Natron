@@ -14,7 +14,7 @@ Checks:
     own; others would each be flushed, and swapped when holding a GL widget, on every repaint.
     The paints and window syncs of the first playback pass are reported;
   - playback: GeoScatter with seed = frame plays frames 1-24 twice; the per-frame time between
-    shown frames is reported. On the second pass every frame is shown, none of them resyncs a
+    shown frames is reported. On the second pass every frame is shown, none of them rebuilds a
     prim (each frame's points are edited in place), the frames past the first (which also waits
     for playback to start) come at the project rate on average (one frame plus the sampling
     interval), and none takes as long as two. A single frame over one frame's time is not a
@@ -380,7 +380,7 @@ try:
             diag("pass %d after seeks" % pass_index)
             check(ok, "pass %d: the view is on frame %d before playing" % (pass_index, FIRST))
             yield ("sleep", SETTLE_MS)
-            resyncs = int(prop("natronGeoRefreshResyncs", 0) or 0)
+            rebuilds = int(prop("natronGeoRefreshRebuilds", 0) or 0)
             present_before = present_counters()
             main_wait_before = float(prop("natronSceneMainWaitMs", 0.) or 0.)
             timeline_before = max([int(e.get("serial", 0)) for e in playback_timeline()] or [0])
@@ -446,8 +446,8 @@ try:
             report("NOTE pass %d: mean %.1f ms per frame, over %.0f ms: %r" % (pass_index, mean_ms, budget_ms, over))
             if pass_index == 1:
                 check(not skipped, "pass 1: no frame skipped (%r)" % (skipped,))
-                check(int(prop("natronGeoRefreshResyncs", 0) or 0) == resyncs,
-                      "pass 1: no frame resyncs a prim (%r, was %d)" % (prop("natronGeoRefreshResyncs"), resyncs))
+                check(int(prop("natronGeoRefreshRebuilds", 0) or 0) == rebuilds,
+                      "pass 1: no frame rebuilds a prim (%r, was %d)" % (prop("natronGeoRefreshRebuilds"), rebuilds))
                 check(paced and mean_ms <= budget_ms, "pass 1: frames come at the project rate (mean %.1f ms, budget %.0f ms)" % (mean_ms, budget_ms))
                 stalls = [(f, round(ms)) for f, ms in paced if ms >= stall_ms]
                 check(not stalls, "pass 1: no frame takes two frames' time, %.0f ms (%r)" % (stall_ms, stalls))

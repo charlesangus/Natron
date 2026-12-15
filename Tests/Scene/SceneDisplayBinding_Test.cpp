@@ -393,20 +393,20 @@ TEST_F(SceneDisplayBindingTest, GeoGroupBindsSubset)
 {
     ASSERT_TRUE(_tiles && _consumer);
 
-    GeoViewerLayer layer("binding-test-subset");
-    ScenePayload base;
+    const std::shared_ptr<GeoViewerLayer> layer = std::make_shared<GeoViewerLayer>("binding-test-subset");
+    layer->serve(makeGeoGrid(true));
+    const ScenePayload base = ScenePayload().withGeometry(layer);
     std::string error;
-    ASSERT_TRUE(layer.serve(makeGeoGrid(true), &base, &error)) << error;
     SceneDisplayBinding binding;
     ScenePayload payload;
     std::vector<std::string> messages;
 
     ASSERT_EQ(SceneDisplayBinding::eResultBound, apply(binding, base, makeGeoBinding("half"), loadingEverything(), &payload, &messages)) << joined(messages);
     EXPECT_FALSE(payload.isSameStack(base));
-    EXPECT_EQ(1u, GeoViewerLayer::findLayers(payload).size());
+    EXPECT_TRUE(payload.getGeometry() == layer);
 
-    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
-    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(SceneOps::withGeometryLayer(payload, true, NULL, &error));
+    ASSERT_TRUE(bool(stage)) << error;
     const PXR_NS::UsdPrim grid = stage->GetPrimAtPath(PXR_NS::SdfPath("/geo/grid"));
     ASSERT_TRUE(bool(grid));
     const std::vector<PXR_NS::UsdGeomSubset> subsets = PXR_NS::UsdShadeMaterialBindingAPI(grid).GetMaterialBindSubsets();
@@ -429,17 +429,17 @@ TEST_F(SceneDisplayBindingTest, GeoAllSelectedBindsPrim)
 {
     ASSERT_TRUE(_tiles && _consumer);
 
-    GeoViewerLayer layer("binding-test-all");
-    ScenePayload base;
+    const std::shared_ptr<GeoViewerLayer> layer = std::make_shared<GeoViewerLayer>("binding-test-all");
+    layer->serve(makeGeoGrid(true));
+    const ScenePayload base = ScenePayload().withGeometry(layer);
     std::string error;
-    ASSERT_TRUE(layer.serve(makeGeoGrid(true), &base, &error)) << error;
     SceneDisplayBinding binding;
     ScenePayload payload;
     std::vector<std::string> messages;
 
     ASSERT_EQ(SceneDisplayBinding::eResultBound, apply(binding, base, makeGeoBinding(""), loadingEverything(), &payload, &messages)) << joined(messages);
-    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
-    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(SceneOps::withGeometryLayer(payload, true, NULL, &error));
+    ASSERT_TRUE(bool(stage)) << error;
     EXPECT_EQ(getMaterialPath(), getBoundMaterial(stage, "/geo/grid"));
     EXPECT_EQ(getMaterialPath(), getBoundMaterial(stage, "/geo/card"));
     EXPECT_TRUE(PXR_NS::UsdShadeMaterialBindingAPI(stage->GetPrimAtPath(PXR_NS::SdfPath("/geo/grid"))).GetMaterialBindSubsets().empty());
@@ -452,15 +452,15 @@ TEST_F(SceneDisplayBindingTest, GeoAllSelectedBindsPrim)
 
     // A detail served but not yet refreshed into the layer is bound on as given.
     const GeoDetailConstPtr next = makeGeoGrid(true);
-    ScenePayload nextBase;
-    ASSERT_TRUE(layer.serveFrame(next, 1, false, &nextBase, &error)) << error;
+    layer->serveFrame(next, 1, false);
+    const ScenePayload nextBase = base;
     ScenePayload nextPayload;
     ASSERT_EQ(SceneDisplayBinding::eResultBound,
               binding.apply(nextBase, *_tiles->getEffectInstance(), *_consumer->getEffectInstance(), makeGeoBinding("half"), loadingEverything(), 1., std::function<bool()>(), &nextPayload, &messages, next))
         << joined(messages);
     EXPECT_EQ(2u, binding.getAuthorCount());
-    const PXR_NS::UsdStageRefPtr nextStage = SceneOps::compose(nextPayload);
-    ASSERT_TRUE(bool(nextStage));
+    const PXR_NS::UsdStageRefPtr nextStage = SceneOps::compose(SceneOps::withGeometryLayer(nextPayload, true, NULL, &error));
+    ASSERT_TRUE(bool(nextStage)) << error;
     EXPECT_EQ(1u, PXR_NS::UsdShadeMaterialBindingAPI(nextStage->GetPrimAtPath(PXR_NS::SdfPath("/geo/grid"))).GetMaterialBindSubsets().size());
 }
 
@@ -468,10 +468,10 @@ TEST_F(SceneDisplayBindingTest, GeoNoMatchMessage)
 {
     ASSERT_TRUE(_tiles && _consumer);
 
-    GeoViewerLayer layer("binding-test-none");
-    ScenePayload base;
+    const std::shared_ptr<GeoViewerLayer> layer = std::make_shared<GeoViewerLayer>("binding-test-none");
+    layer->serve(makeGeoGrid(true));
+    const ScenePayload base = ScenePayload().withGeometry(layer);
     std::string error;
-    ASSERT_TRUE(layer.serve(makeGeoGrid(true), &base, &error)) << error;
     SceneDisplayBinding binding;
     ScenePayload payload;
     std::vector<std::string> messages;
@@ -481,9 +481,9 @@ TEST_F(SceneDisplayBindingTest, GeoNoMatchMessage)
     EXPECT_TRUE(mentions(messages, "nothing")) << joined(messages);
     EXPECT_EQ(0u, binding.getAuthorCount());
 
-    GeoViewerLayer bare("binding-test-no-uv");
-    ScenePayload bareBase;
-    ASSERT_TRUE(bare.serve(makeGeoGrid(false), &bareBase, &error)) << error;
+    const std::shared_ptr<GeoViewerLayer> bare = std::make_shared<GeoViewerLayer>("binding-test-no-uv");
+    bare->serve(makeGeoGrid(false));
+    const ScenePayload bareBase = ScenePayload().withGeometry(bare);
     EXPECT_EQ(SceneDisplayBinding::eResultUnbound, apply(binding, bareBase, makeGeoBinding("half"), loadingEverything(), &payload, &messages));
     EXPECT_TRUE(payload.isSameStack(bareBase));
     EXPECT_TRUE(mentions(messages, "2 polygons")) << joined(messages);

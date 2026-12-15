@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -33,6 +34,7 @@
 #include "Engine/Nodes/Geometry/GeoDelete.h"
 #include "Engine/Nodes/Geometry/GeoMerge.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
+#include "Engine/Nodes/Geometry/GeoSceneIndex.h"
 #include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
 #include "Engine/Nodes/Geometry/GeoToUSD.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
@@ -42,10 +44,14 @@
 #include "Engine/Nodes/Geometry/USDToGeo.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
-#include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Project.h"
 #include "Engine/ViewIdx.h"
+
+#include <pxr/imaging/hd/primvarSchema.h>
+#include <pxr/imaging/hd/primvarsSchema.h>
+#include <pxr/imaging/hd/tokens.h>
+#include <pxr/imaging/hd/xformSchema.h>
 
 NATRON_NAMESPACE_USING
 
@@ -1507,8 +1513,6 @@ TEST_F(GeoComponentMetricsTest, AnEditGoesBackExactly)
 
 TEST_F(GeoComponentMetricsTest, TheViewerDrawsTheComponentWhereItIs)
 {
-    std::string error;
-    ASSERT_TRUE(GeoLayers::registerPlugin(&error)) << error;
     NodePtr reader;
     const NodePtr toGeo = correctedChain(kChair, &reader);
     ASSERT_TRUE(toGeo && reader);
@@ -1516,17 +1520,40 @@ TEST_F(GeoComponentMetricsTest, TheViewerDrawsTheComponentWhereItIs)
     ASSERT_TRUE(detail != nullptr);
 
     GeoViewerLayer viewer("component-metrics-test");
-    ScenePayload payload;
-    ASSERT_TRUE(viewer.serve(detail, &payload, &error)) << error;
-    SceneStage stage;
-    stage.sync(payload);
-    const PXR_NS::UsdStageRefPtr& usd = stage.getStage();
-    ASSERT_TRUE(usd);
+    viewer.serve(detail);
+    const GeoDetailConstPtr served = viewer.readDetail();
+    ASSERT_TRUE(served != nullptr);
+    // Storm draws the served detail from a scene index over the viewer's default conversion.
+    const GeoSceneIndexRefPtr index = GeoSceneIndex::New();
+    index->update(std::make_shared<GeoUsdConvert>(served, GeoUsdConvertOptions()));
+
     std::vector<PXR_NS::GfVec3d> drawn;
-    for (const PXR_NS::UsdPrim& prim : usd->Traverse()) {
-        if (prim.IsA<PXR_NS::UsdGeomMesh>()) {
-            const std::vector<PXR_NS::GfVec3d> world = worldPoints(usd, prim.GetPath().GetText(), 1.);
-            drawn.insert(drawn.end(), world.begin(), world.end());
+    std::vector<PXR_NS::SdfPath> pending { PXR_NS::SdfPath::AbsoluteRootPath() };
+    while (!pending.empty()) {
+        const PXR_NS::SdfPath path = pending.back();
+        pending.pop_back();
+        for (const PXR_NS::SdfPath& child : index->GetChildPrimPaths(path)) {
+            pending.push_back(child);
+            const PXR_NS::HdSceneIndexPrim prim = index->GetPrim(child);
+            if (prim.primType != PXR_NS::HdPrimTypeTokens->mesh) {
+                continue;
+            }
+            const PXR_NS::HdPrimvarSchema primvar = PXR_NS::HdPrimvarsSchema::GetFromParent(prim.dataSource).GetPrimvar(PXR_NS::HdPrimvarsSchemaTokens->points);
+            const PXR_NS::HdSampledDataSourceHandle value = primvar.GetPrimvarValue();
+            ASSERT_TRUE(value != nullptr) << child.GetString();
+            const PXR_NS::VtValue points = value->GetValue(0.f);
+            ASSERT_TRUE(points.IsHolding<PXR_NS::VtVec3fArray>()) << child.GetString();
+            // The scene index flattens every ancestor transform into the prim's own.
+            const PXR_NS::HdXformSchema xform = PXR_NS::HdXformSchema::GetFromParent(prim.dataSource);
+            const PXR_NS::HdMatrixDataSourceHandle matrix = xform.GetMatrix();
+            ASSERT_TRUE(matrix != nullptr) << child.GetString();
+            const PXR_NS::HdBoolDataSourceHandle reset = xform.GetResetXformStack();
+            ASSERT_TRUE(reset != nullptr) << child.GetString();
+            EXPECT_TRUE(reset->GetTypedValue(0.f)) << child.GetString();
+            const PXR_NS::GfMatrix4d world = matrix->GetTypedValue(0.f);
+            for (const PXR_NS::GfVec3f& point : points.UncheckedGet<PXR_NS::VtVec3fArray>()) {
+                drawn.push_back(world.Transform(PXR_NS::GfVec3d(point)));
+            }
         }
     }
     expectSamePointSet(std::vector<PXR_NS::GfVec3d>(std::begin(kComponentPoints), std::end(kComponentPoints)), drawn, 1e-6);

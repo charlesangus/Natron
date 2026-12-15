@@ -185,9 +185,10 @@ public:
                        "back into quads. A Rest input measures the reduction on undeformed positions so it holds "
                        "steady across frames; a View input keeps more detail on the silhouette and front as seen "
                        "from its points.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoPolyReduce.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

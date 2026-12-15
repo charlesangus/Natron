@@ -56,6 +56,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/KnobTypes.h"
 #include "Engine/Utils.h" // convertFromPlainText
 
+#include "Gui/FlowLayout.h"
 #include "Gui/GuiDensity.h"
 #include "Gui/GuiMacros.h"
 #include "Gui/KnobEditMode.h"
@@ -149,109 +150,6 @@ findKnobEditTypeEntry(const std::string& typeName,
 
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
-// Lays its items out left to right, starting a new row when the next one would not fit.
-class PaletteFlowLayout
-    : public QLayout {
-public:
-    explicit PaletteFlowLayout(QWidget* parent)
-        : QLayout(parent)
-        , _items()
-        , _spacing(TO_DPIX(3))
-    {
-        setContentsMargins(0, 0, 0, 0);
-    }
-
-    virtual ~PaletteFlowLayout() OVERRIDE
-    {
-        while (QLayoutItem* item = takeAt(0)) {
-            delete item;
-        }
-    }
-
-    virtual void addItem(QLayoutItem* item) OVERRIDE FINAL
-    {
-        _items.append(item);
-    }
-
-    virtual int count() const OVERRIDE FINAL
-    {
-        return _items.size();
-    }
-
-    virtual QLayoutItem* itemAt(int index) const OVERRIDE FINAL
-    {
-        return ((index >= 0) && (index < _items.size())) ? _items[index] : 0;
-    }
-
-    virtual QLayoutItem* takeAt(int index) OVERRIDE FINAL
-    {
-        return ((index >= 0) && (index < _items.size())) ? _items.takeAt(index) : 0;
-    }
-
-    virtual Qt::Orientations expandingDirections() const OVERRIDE FINAL
-    {
-        return Qt::Orientations();
-    }
-
-    virtual bool hasHeightForWidth() const OVERRIDE FINAL
-    {
-        return true;
-    }
-
-    virtual int heightForWidth(int width) const OVERRIDE FINAL
-    {
-        return arrange(QRect(0, 0, width, 0), false);
-    }
-
-    virtual void setGeometry(const QRect& rect) OVERRIDE FINAL
-    {
-        QLayout::setGeometry(rect);
-        arrange(rect, true);
-    }
-
-    virtual QSize sizeHint() const OVERRIDE FINAL
-    {
-        return minimumSize();
-    }
-
-    virtual QSize minimumSize() const OVERRIDE FINAL
-    {
-        QSize size;
-        for (int i = 0; i < _items.size(); ++i) {
-            size = size.expandedTo(_items[i]->minimumSize());
-        }
-
-        return size;
-    }
-
-private:
-    int arrange(const QRect& rect,
-                bool apply) const
-    {
-        int x = rect.x();
-        int y = rect.y();
-        int rowHeight = 0;
-        for (int i = 0; i < _items.size(); ++i) {
-            const QSize hint = _items[i]->sizeHint();
-            if ((x > rect.x()) && (x + hint.width() > rect.right() + 1)) {
-                x = rect.x();
-                y += rowHeight + _spacing;
-                rowHeight = 0;
-            }
-            if (apply) {
-                _items[i]->setGeometry(QRect(QPoint(x, y), hint));
-            }
-            x += hint.width() + _spacing;
-            rowHeight = std::max(rowHeight, hint.height());
-        }
-
-        return y + rowHeight - rect.y();
-    }
-
-    QList<QLayoutItem*> _items;
-    int _spacing;
-};
-
 // A palette entry: a click adds, a drag carries the entry into the panel.
 class PaletteButton
     : public QPushButton {
@@ -330,7 +228,7 @@ KnobEditPalette::KnobEditPalette(KnobEditMode* mode,
     mainLayout->addWidget(_title);
 
     QWidget* buttons = new QWidget(this);
-    PaletteFlowLayout* flow = new PaletteFlowLayout(buttons);
+    FlowLayout* flow = new FlowLayout(buttons, TO_DPIX(3), TO_DPIX(3));
     std::vector<std::pair<QString, QString>> items;
     const std::vector<KnobEditTypeEntry>& entries = knobEditTypeEntries();
     for (std::size_t i = 0; i < entries.size(); ++i) {

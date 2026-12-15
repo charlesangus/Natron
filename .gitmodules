@@ -6,10 +6,10 @@
 	url = https://github.com/charlesangus/openfx-natron.git
 [submodule "Tests/google-test"]
 	path = Tests/google-test
-	url = https://github.com/NatronGitHub/google-test.git
+	url = https://github.com/charlesangus/google-test.git
 [submodule "Tests/google-mock"]
 	path = Tests/google-mock
-	url = https://github.com/NatronGitHub/google-mock
+	url = https://github.com/charlesangus/google-mock
 [submodule "libs/SequenceParsing"]
 	path = libs/SequenceParsing
-	url = https://github.com/NatronGitHub/SequenceParsing
+	url = https://github.com/charlesangus/SequenceParsing

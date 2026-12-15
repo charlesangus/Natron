@@ -217,6 +217,8 @@ public:
         _engine->SetRendererSetting(TfToken(kUtilitySettingPixelSamples), VtValue(int(1)));
         // Direct lighting only, which the expected values are worked out for.
         _engine->SetRendererSetting(TfToken(kUtilitySettingMaxRayDepth), VtValue(int(0)));
+        // Ray draws the pixels these tests read; Raster is the delegate's default.
+        _engine->SetRendererSetting(TfToken(kUtilitySettingRenderMode), VtValue(TfToken(kUtilityRenderModeRay)));
     }
 
     // A frame draws on the delegate's thread, and Render() only starts it.

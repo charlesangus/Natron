@@ -26,6 +26,8 @@
 #include "NodeGraph.h"
 #include "NodeGraphPrivate.h"
 
+#include <deque>
+#include <set>
 #include <stdexcept>
 #include <vector>
 
@@ -56,6 +58,8 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/ActionShortcuts.h"
 #include "Gui/Edge.h"
 #include "Gui/FloatingWidget.h"
+#include <algorithm>
+
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h" // isKeyBind
@@ -73,21 +77,61 @@ CLANG_DIAG_ON(uninitialized)
 
 NATRON_NAMESPACE_ENTER
 
+static bool
+ensureSettingsPanel(NodeGui* node)
+{
+    node->ensurePanelCreatedFloating();
+
+    return node->getSettingPanel() != nullptr;
+}
+
+// Horizontal extent the node would have at its default width, centred on the node and scaled by the zoom.
+QRect
+NodeGraph::globalDefaultWidthRect(const NodeGui* node, const QPoint& globalPos) const
+{
+    if (!node || globalPos.isNull()) {
+        return QRect();
+    }
+    double x, y;
+    node->getPosition(&x, &y);
+    const QSize size = node->getSize();
+    const double centerX = x + size.width() / 2.;
+    const double halfWidth = node->getDefaultWidth() / 2.;
+    const int left = mapFromScene(QPointF(centerX - halfWidth, y)).x();
+    const int right = mapFromScene(QPointF(centerX + halfWidth, y)).x();
+    const int top = mapFromScene(QPointF(centerX, y)).y();
+    const QPoint globalLeft = viewport()->mapToGlobal(QPoint(left, top));
+    const QPoint globalRight = viewport()->mapToGlobal(QPoint(right, top));
+
+    return QRect(globalLeft, QSize(std::max(1, globalRight.x() - globalLeft.x()), 1));
+}
+
 void
-NodeGraph::showNodePanel(bool casIsCtrl, bool casIsShift, NodeGui* nearbyNode)
+NodeGraph::showNodePanel(bool casIsCtrl, bool casIsShift, NodeGui* nearbyNode, const QPoint& globalPos)
 {
     if (!nearbyNode) {
         return;
+    }
+    bool wasShowing = false;
+    if (DockablePanel* prior = nearbyNode->getSettingPanel()) {
+        FloatingWidget* w = prior->getFloatingWindow();
+        wasShowing = w && w->isVisible() && !w->isMinimized();
     }
     if ( casIsCtrl ) {
         nearbyNode->ensurePanelCreated();
         if ( nearbyNode->getSettingPanel() ) {
             nearbyNode->getSettingPanel()->floatPanel();
         }
+    } else if (getGui()->getPropertiesPaneState() == Gui::eNotInLayout && ensureSettingsPanel(nearbyNode)) {
+        getGui()->showPanelFloating(nearbyNode->getSettingPanel(), globalPos, !wasShowing,
+                                    globalDefaultWidthRect(nearbyNode, globalPos));
     } else {
         nearbyNode->setVisibleSettingsPanel(true);
         if ( nearbyNode->getSettingPanel() ) {
             getGui()->putSettingsPanelFirst( nearbyNode->getSettingPanel() );
+            if (getGui()->getPropertiesPaneState() == Gui::eHiddenTab) {
+                getGui()->revealPropertiesPane();
+            }
         } else {
             ViewerInstance* isViewer = nearbyNode->getNode()->isEffectViewer();
             if (isViewer) {
@@ -189,7 +233,7 @@ NodeGraph::mouseDoubleClickEvent(QMouseEvent* e)
     NearbyItemEnum nearbyItemCode = hasItemNearbyMouse(e->pos(), &nearbyNode, &nearbyEdge);
 
     if (nearbyItemCode == eNearbyItemNode || nearbyItemCode == eNearbyItemBackdropFrame) {
-        showNodePanel(modCASIsControl(e), modCASIsShift(e), nearbyNode);
+        showNodePanel(modCASIsControl(e), modCASIsShift(e), nearbyNode, e->globalPos());
     }
 } // NodeGraph::mouseDoubleClickEvent
 
@@ -525,6 +569,8 @@ NodeGraph::keyPressEvent(QKeyEvent* e)
         selectAllNodes(false);
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphSelectAllVisible, modifiers, key)) {
         selectAllNodes(true);
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphSelectAllUpstream, modifiers, key)) {
+        selectAllUpstreamOfSelection();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphMakeGroup, modifiers, key)) {
         createGroupFromSelection();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphExpandGroup, modifiers, key)) {
@@ -733,6 +779,52 @@ NodeGraph::selectAllNodes(bool onlyInVisiblePortion)
         }
     }
     _imp->replaceSelection(nodes);
+}
+
+void
+NodeGraph::selectAllUpstreamOfSelection()
+{
+    NodesGuiList result(_imp->_selection.begin(), _imp->_selection.end());
+    std::set<Node*> visited;
+    std::deque<NodePtr> queue;
+    for (NodesGuiList::const_iterator it = result.begin(); it != result.end(); ++it) {
+        NodePtr node = (*it)->getNode();
+        if (node && visited.insert(node.get()).second) {
+            queue.push_back(node);
+        }
+    }
+
+    const NodeCollectionPtr graphGroup = getGroup();
+    while (!queue.empty()) {
+        NodePtr node = queue.front();
+        queue.pop_front();
+        if (node->getHideInputsKnobValue()) {
+            continue;
+        }
+        const int nInputs = node->getNInputs();
+        for (int i = 0; i < nInputs; ++i) {
+            if (!node->isInputVisible(i)) {
+                continue;
+            }
+            // The real input, not the group-redirected one, so the walk neither enters a Group nor crosses a Group Input.
+            NodePtr input = node->getRealInput(i);
+            if (!input || !visited.insert(input.get()).second) {
+                continue;
+            }
+            if (input->getGroup() != graphGroup) {
+                continue;
+            }
+            NodeGuiPtr inputGui = std::dynamic_pointer_cast<NodeGui>(input->getNodeGui());
+            if (!inputGui || !inputGui->isVisible()) {
+                continue;
+            }
+            if (!inputGui->getIsSelected()) {
+                result.push_back(inputGui);
+            }
+            queue.push_back(input);
+        }
+    }
+    _imp->replaceSelection(result);
 }
 
 NATRON_NAMESPACE_EXIT

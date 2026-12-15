@@ -58,6 +58,9 @@ CLANG_DIAG_ON(uninitialized)
 
 NATRON_NAMESPACE_ENTER
 
+class LiveSessionPresenceTracker;
+class LiveSessionUsersPanel;
+
 struct GuiPrivate;
 
 class Gui
@@ -132,6 +135,10 @@ public:
     void setActiveViewer(ViewerTab* viewer);
     ViewerTab* getActiveViewer() const;
 
+    // Makes the viewer of node current in its pane and the active viewer. Does nothing for a null
+    // node, one without a viewer tab, or while following another user.
+    void showLiveSessionPersonalViewer(const NodePtr& node);
+
     // Every viewer tab that was made active or given the click focus, most recent first.
     std::list<ViewerTab*> getViewersByRecentFocus() const;
     NodeCollectionPtr getLastSelectedNodeCollection() const;
@@ -149,7 +156,7 @@ public:
 
     /*Called internally by the viewer node. It adds
        a new Viewer tab GUI and returns a pointer to it.*/
-    ViewerTab* addNewViewerTab(ViewerInstance* node, TabWidget* where);
+    ViewerTab* addNewViewerTab(ViewerInstance* node, TabWidget* where, bool makeCurrent = true);
 
     void addViewerTab(ViewerTab* tab, TabWidget* where);
 
@@ -385,6 +392,8 @@ public:
 
     GeoSpreadsheetPanel* getGeoSpreadsheetPanel() const;
 
+    AssetGalleryPanel* getAssetGalleryPanel() const;
+
     // A further Scene Graph panel following the active viewer, not yet in a pane. scriptName, a
     // layout's sceneGraph<N> with N >= 2, is used when no tab has it; otherwise the lowest free N is.
     SceneGraphPanel* addNewSceneGraphPanel(const std::string& scriptName = std::string());
@@ -410,8 +419,34 @@ public:
     // Destroys the panels addNewSceneGraphPanel made that are in no pane.
     void removeSceneGraphPanelsOutsidePanes();
 
+    LiveSessionUsersPanel* getLiveSessionUsersPanel() const;
+
+    LiveSessionPresenceTracker* getLiveSessionPresenceTracker() const;
+
+    /**
+     * @brief Tells the live session, if any, that this user's selection or open panels may differ.
+     **/
+    void notifyLocalPresenceChanged();
     QVBoxLayout* getPropertiesLayout() const;
     PropertiesBinWrapper* getPropertiesBin() const;
+
+    enum PropertiesPaneStateEnum {
+        eShown,
+        eHiddenTab,
+        eNotInLayout
+    };
+
+    // eHiddenTab: the pane sits in a tab widget but another tab is in front of it.
+    // eNotInLayout: the pane is in no tab widget (closed or never placed).
+    PropertiesPaneStateEnum getPropertiesPaneState() const;
+
+    // Makes the Properties tab current in its tab widget and raises the window holding it when floating.
+    void revealPropertiesPane();
+
+    // Shows the panel in a floating window, raising it; a panel that already floats stays floating.
+    // A window that is not already showing is placed beside anchorGlobalPos (the cursor when null),
+    // right of it when that fits on the screen holding it, left otherwise, and kept on that screen.
+    void showPanelFloating(DockablePanel* panel, const QPoint& anchorGlobalPos = QPoint(), bool forcePlacement = false, const QRect& avoidGlobalRect = QRect());
     const RegisteredTabs & getRegisteredTabs() const;
 
     void updateLastSequenceOpenedPath(const QString & path);
@@ -497,6 +532,17 @@ public:
 
     void setLeftToolBarVisible(bool visible);
 
+    /**
+     * @brief Sets what the left toolbar's buttons offer, saves it in the settings and rebuilds the
+     * toolbar. A mode whose grouping has no submenu shows the Universal buttons.
+     **/
+    void setToolbarMode(ToolbarModeEnum mode);
+    ToolbarModeEnum getToolbarMode() const;
+
+    // "universal", "usd" or "geometry", as saved in the settings and taken by Python.
+    static std::string toolbarModeName(ToolbarModeEnum mode);
+    static bool toolbarModeFromName(const std::string& name, ToolbarModeEnum* mode);
+
     void redrawAllViewers();
 
     void renderAllViewers(bool canAbort);
@@ -562,6 +608,13 @@ public:
      */
     static bool isFocusStealingPossible();
     PanelWidget* getCurrentPanelFocus() const;
+
+    /*
+     * @brief The panel that key presses are routed to: the one under the mouse pointer while no text field
+     * is being edited, otherwise (or when the pointer is over no panel) the click-focus panel.
+     */
+    PanelWidget* getKeyRoutingPanel() const;
+    PanelWidget* getKeyReleaseRoutingPanel(int key) const;
 
     void setLastKeyPressVisitedClickFocus(bool visited);
     void setLastKeyUpVisitedClickFocus(bool visited);
@@ -643,6 +696,13 @@ public Q_SLOTS:
     bool saveProjectAs();
     void exportProjectAsGroup();
     void saveAndIncrVersion();
+
+    void hostLiveSession();
+    void joinLiveSession();
+    void leaveLiveSession();
+    void onLiveSessionChanged();
+    void onLiveSessionMessage(const QString& message);
+    void onLiveSessionEnded(const QString& reason);
 
     void autoSave();
 

@@ -30,8 +30,10 @@
 #include "Gui/GuiApplicationManager.h"
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
-#include <QToolTip>
+#include <QAction>
+#include <QActionEvent>
 #include <QApplication>
+#include <QToolTip>
 GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
 // /opt/local/include/QtGui/qmime.h:119:10: warning: private field 'type' is not used [-Wunused-private-field]
 #include <QHelpEvent>
@@ -77,6 +79,53 @@ MenuWithToolTips::event (QEvent* e)
     }
 
     return QMenu::event(e);
+}
+
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+const char* const kMenuPropFlowsIntoColumns = "natronFlowsIntoColumns";
+
+class ColumnFlowFilter
+    : public QObject {
+public:
+    explicit ColumnFlowFilter(QObject* parent)
+        : QObject(parent)
+    {
+    }
+
+    virtual bool eventFilter(QObject* watched,
+                             QEvent* e) OVERRIDE FINAL
+    {
+        if (e->type() == QEvent::ActionAdded) {
+            QAction* action = static_cast<QActionEvent*>(e)->action();
+            if (action) {
+                flowMenuIntoColumns(action->menu());
+            }
+        }
+
+        return QObject::eventFilter(watched, e);
+    }
+};
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+void
+flowMenuIntoColumns(QMenu* menu)
+{
+    if (!menu || menu->property(kMenuPropFlowsIntoColumns).toBool()) {
+        return;
+    }
+    menu->setProperty(kMenuPropFlowsIntoColumns, true);
+    // QMenu starts a new column only when its style says it may not scroll, and the application
+    // style sheet's menu-scrollable rule overrides a proxy style's answer. A widget style sheet
+    // outranks the application's while its other menu rules, hence the theme, stay in effect.
+    menu->setStyleSheet(QString::fromUtf8("QMenu { menu-scrollable: 0; }"));
+    // Submenus parented elsewhere do not inherit the widget style sheet, so each one gets its own.
+    menu->installEventFilter(new ColumnFlowFilter(menu));
+    const QList<QAction*> actions = menu->actions();
+    for (QAction* action : actions) {
+        flowMenuIntoColumns(action->menu());
+    }
 }
 
 NATRON_NAMESPACE_EXIT

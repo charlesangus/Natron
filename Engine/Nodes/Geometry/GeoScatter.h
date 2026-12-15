@@ -109,9 +109,10 @@ public:
                        "each point, and which polygon each came from (sourceprim, sourceprimuv). They do not "
                        "take the polygons' path, so written to USD they become a prim of their own. The same seed "
                        "always gives the same points.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_CREATE,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoScatter.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

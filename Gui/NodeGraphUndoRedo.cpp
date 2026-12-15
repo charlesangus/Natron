@@ -146,6 +146,7 @@ AddMultipleNodesCommand::AddMultipleNodesCommand(NodeGraph* graph,
     for (std::list<NodeGuiPtr> ::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
         _nodes.push_back(*it);
     }
+    setText(tr("Add node"));
 }
 
 AddMultipleNodesCommand::AddMultipleNodesCommand(NodeGraph* graph,
@@ -159,6 +160,7 @@ AddMultipleNodesCommand::AddMultipleNodesCommand(NodeGraph* graph,
     , _creationAutoSaves(false)
 {
     _nodes.push_back(node);
+    setText(tr("Add node"));
 }
 
 namespace {
@@ -212,7 +214,6 @@ AddMultipleNodesCommand::~AddMultipleNodesCommand()
             }
         }
     }
-    setText( tr("Add node") );
 }
 
 void
@@ -1042,7 +1043,7 @@ InsertNodeCommand::redo()
 
     _connectedEntryInput = -1;
     if (oldSrcInternal && !alreadyConnected) {
-        int prefInput = (_entryInput != -1) ? _entryInput : entryNodeInternal->getPreferredInputForConnection();
+        int prefInput = (_entryInput != -1) ? _entryInput : entryNodeInternal->getPreferredInputForConnection(oldSrcInternal->getOutputDataKindIfKnown());
         Edge* entryEdge = (prefInput != -1) ? entryNode->getInputArrow(prefInput) : 0;
         if (entryEdge) {
             doConnect(entryEdge->getSource(), oldSrc, entryNode, prefInput);

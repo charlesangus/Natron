@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Geo/GeoImageSampler.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/NativeEffectBase.h"
@@ -72,20 +73,8 @@ enum GeoDisplaceChannelEnum {
     eGeoDisplaceChannelAlpha,
 };
 
-/**
- * @brief One channel of an image as the displacement samples it: width x height values, rows
- * bottom to top, uv (0, 0) at the bottom-left corner of the first pixel and (1, 1) at the
- * top-right corner of the last.
- **/
-struct GeoDisplaceImage {
-    int width = 0;
-    int height = 0;
-    std::vector<float> values;
-
-    /** @brief Bilinear, the edge pixels extending past 0 and 1. Zero for an empty image. */
-    double sample(double u,
-                  double v) const;
-};
+/** @brief One channel of an image as the displacement samples it (channels 1). */
+typedef GeoImageSampler GeoDisplaceImage;
 
 struct GeoDisplaceParams {
     // A group pattern over groupType's class (see geoSelectElements() and geoSelectEdges()); empty for every point.
@@ -143,9 +132,10 @@ public:
         .description = "Push points along their normals (N) by a noise evaluated at their position, or by the Image "
                        "input sampled at their texture coordinates (uv). Normals are computed first when the input "
                        "has none, and can be recomputed from the displaced surface afterwards.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoDisplace.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

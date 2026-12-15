@@ -41,6 +41,9 @@ set(Tests_SOURCES
     CacheStressConcurrent_Test.cpp
     CacheStressSelf_Test.cpp
     AbortableRenderInfo_Test.cpp
+    AssetGalleryScan_Test.cpp
+    AssetGallerySettings_Test.cpp
+    AssetGallerySidecar_Test.cpp
     BlockingRenderIdle_Test.cpp
     ChannelSetRender_Test.cpp
     CLArgs_Test.cpp
@@ -60,6 +63,7 @@ set(Tests_SOURCES
     DeepChannelMerge_Test.cpp
     DeepColorNodes_Test.cpp
     DeepExpressionEvaluator_Test.cpp
+    DeepCompaction_Test.cpp
     DeepFlatten_Test.cpp
     DeepHueMatrixLookup_Test.cpp
     DeepHoldoutOutputs_Test.cpp
@@ -167,6 +171,7 @@ set(Tests_SOURCES
     GpuMemberTiming_Test.cpp
     GpuPlacement_Test.cpp
     GpuRegionFallback_Test.cpp
+    GpuRegionRaster_Test.cpp
     GpuResidency_Test.cpp
     GpuWeight_Test.cpp
     GraphScaling_Test.cpp
@@ -180,6 +185,7 @@ set(Tests_SOURCES
     HashPluginSweep_Test.cpp
     IdentityHop_Test.cpp
     Image_Test.cpp
+    KernelGpuCodegen_Test.cpp
     KernelParser_Test.cpp
     KnobChannelSet_Test.cpp
     KnobFile_Test.cpp
@@ -197,11 +203,16 @@ set(Tests_SOURCES
     KnobQueuedValueChange_Test.cpp
     LazyHash_Test.cpp
     LinkedNode_Test.cpp
+    NodeAutoConnect_Test.cpp
     NodeContentHash_Test.cpp
     NodeDestroyWatcher_Test.cpp
     NodeConvert_Test.cpp
     NodeId_Test.cpp
     GraphOpApply_Test.cpp
+    LiveSessionConvergence_Test.cpp
+    LiveSessionProject_Test.cpp
+    LiveSessionPresence_Test.cpp
+    LiveSessionPersonalViewer_Test.cpp
     GraphEditRecorder_Test.cpp
     GraphEditReplay_Test.cpp
     GenericSchedulerAbortWait_Test.cpp
@@ -255,6 +266,7 @@ set(Tests_SOURCES
     Gpu/GpuTvL1Flow_Test.cpp
     Gpu/GpuFlowConfidence_Test.cpp
     Gpu/GpuSplitWork_Test.cpp
+    Gpu/GeoWrangleGpu_Test.cpp
     Ai/AiSettings_Test.cpp
     Ai/OrtLoader_Test.cpp
     Ai/OrtTelemetry_Test.cpp
@@ -432,8 +444,21 @@ string(STRIP "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${NATRON_GOLDEN_BUILD_TYPE_UP
 string(REGEX REPLACE "[^A-Za-z0-9.+=-]+" "_" NATRON_GOLDEN_FLAGS "${NATRON_GOLDEN_FLAGS}")
 set(NATRON_GOLDEN_CONFIG "${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}-${CMAKE_BUILD_TYPE}-${NATRON_GOLDEN_FLAGS}")
 # What fetch-assets.sh pins, against what the installed lensfun was built from: stale assets fail.
-file(STRINGS "${CMAKE_SOURCE_DIR}/tools/ci/local/fetch-assets.sh" NATRON_TESTS_LENSFUN_PIN REGEX "^LENSFUN_REF=")
-string(REGEX MATCH "[0-9a-f]+" NATRON_TESTS_LENSFUN_PIN "${NATRON_TESTS_LENSFUN_PIN}")
+set(NATRON_ASSET_PINS_FILE "${CMAKE_SOURCE_DIR}/tools/ci/local/deps/pins-assets.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NATRON_ASSET_PINS_FILE}")
+file(READ "${NATRON_ASSET_PINS_FILE}" NATRON_ASSET_PINS_JSON)
+string(JSON NATRON_ASSET_PINS_COUNT LENGTH "${NATRON_ASSET_PINS_JSON}")
+math(EXPR NATRON_ASSET_PINS_LAST "${NATRON_ASSET_PINS_COUNT} - 1")
+set(NATRON_TESTS_LENSFUN_PIN "")
+foreach(pin_index RANGE ${NATRON_ASSET_PINS_LAST})
+    string(JSON pin_name GET "${NATRON_ASSET_PINS_JSON}" ${pin_index} name)
+    if(pin_name STREQUAL "lensfun")
+        string(JSON NATRON_TESTS_LENSFUN_PIN GET "${NATRON_ASSET_PINS_JSON}" ${pin_index} commit)
+    endif()
+endforeach()
+if(NOT NATRON_TESTS_LENSFUN_PIN)
+    message(FATAL_ERROR "no lensfun pin in ${NATRON_ASSET_PINS_FILE}")
+endif()
 target_compile_definitions(Tests
     PRIVATE
         NATRON_GOLDEN_CONFIG="${NATRON_GOLDEN_CONFIG}"
@@ -441,6 +466,7 @@ target_compile_definitions(Tests
         NATRON_TESTS_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
         NATRON_TESTS_PYPLUGS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../Gui/Resources/PyPlugs"
         NATRON_TESTS_ENGINE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../Engine"
+        NATRON_TESTS_PYTHON_DIR="${CMAKE_CURRENT_SOURCE_DIR}/python"
         NATRON_TESTS_CIMG_HEADER="${CMAKE_CURRENT_SOURCE_DIR}/../build/assets/CImg/CImg.h"
         # Tests/Ai loads this ONNX Runtime directly, whatever the Preferences say.
         NATRON_TESTS_ONNXRUNTIME_DIR="${NATRON_ONNXRUNTIME_ROOT}"
@@ -468,6 +494,9 @@ set(GuiTests_SOURCES
     google-test/src/gtest-all.cc
     google-mock/src/gmock-all.cc
     ActionShortcuts_Test.cpp
+    AssetGalleryModel_Test.cpp
+    AssetGalleryScanner_Test.cpp
+    AssetGalleryThumbnails_Test.cpp
     ColorAdjustPanel_Test.cpp
     ColorEditSlider_Test.cpp
     ColorKnobUndoMerge_Test.cpp
@@ -515,6 +544,7 @@ set(GuiTests_SOURCES
     RotoLatencyProbe_Test.cpp
     RotoItemKnobKeyframes_Test.cpp
     ScaleSliderQWidget_Test.cpp
+    SceneDragWritePacer_Test.cpp
     SceneDrawBoxes_Test.cpp
     SceneDrawFilter_Test.cpp
     SceneGizmo_Test.cpp
@@ -527,6 +557,7 @@ set(GuiTests_SOURCES
     SceneSelectionActions_Test.cpp
     SceneSelectionTasks_Test.cpp
     SceneViewport_Test.cpp
+    SceneViewportCamera_Test.cpp
     ShuffleMatrix_Test.cpp
     SpinBox_Test.cpp
     StallMonitor_Test.cpp
@@ -549,7 +580,7 @@ set(GuiTests_SOURCES
 find_package(Qt6 6.8 CONFIG REQUIRED COMPONENTS Test)
 add_executable(GuiTests ${GuiTests_SOURCES})
 # Build their scenes with OpenUSD, whose headers need the full Python API.
-set_source_files_properties(ExportPreviewModel_Test.cpp GeoDisplayMarkers_Test.cpp SceneDrawBoxes_Test.cpp SceneDrawFilter_Test.cpp SceneGizmo_Test.cpp SceneGraphModel_Test.cpp SceneGuides_Test.cpp SceneSelectionTasks_Test.cpp SceneViewport_Test.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
+set_source_files_properties(ExportPreviewModel_Test.cpp GeoDisplayMarkers_Test.cpp SceneDrawBoxes_Test.cpp SceneDrawFilter_Test.cpp SceneGizmo_Test.cpp SceneGraphModel_Test.cpp SceneGuides_Test.cpp SceneSelectionTasks_Test.cpp SceneViewport_Test.cpp SceneViewportCamera_Test.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 target_link_libraries(GuiTests
     PRIVATE
         NatronGui
@@ -642,6 +673,9 @@ if(Python3_Interpreter_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/bench/gui/compare.py --self-test)
     add_test(NAME TabTabTabPython
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/Tests/python/run_tabtabtab_tests.py)
+    add_test(NAME NodeIconCentring
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/icons/recentre_icons.py
+                     --check ${CMAKE_SOURCE_DIR}/Gui/Resources/Images/NativeNodes)
     add_test(NAME ShaderManifestPython
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/Tests/python/test_shader_manifest.py)
     add_test(NAME ShaderDocsPython

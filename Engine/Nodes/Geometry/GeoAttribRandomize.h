@@ -118,9 +118,10 @@ public:
         .description = "Fill an attribute with random values: uniform or normal numbers, unit "
                        "directions, or unit quaternions. Elements with an id attribute keep their "
                        "values when other elements are added or removed.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoAttribRandomize.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

@@ -212,6 +212,8 @@ public:
 
     void selectAllNodes(bool onlyInVisiblePortion);
 
+    void selectAllUpstreamOfSelection();
+
     /**
      * @brief Calls setParentItem(NULL) on all items of the scene to avoid Qt to double delete the nodes.
      **/
@@ -374,6 +376,11 @@ public:
     // Takes the node out of the schedulePanelBuild() queue; returns whether it was queued.
     bool cancelPanelBuild(const NodeGuiPtr& node);
 
+    // Returns keyboard focus after a node was created from this graph: to origin, the widget focused
+    // when the Tab menu opened, when it lies outside the graph, else to the graph. Does nothing if the
+    // user has moved focus somewhere else since.
+    void restoreFocusAfterCreation(const NodeGuiPtr& created, QWidget* origin);
+
     // The activated Viewer of this graph's group whose tab was focused last, other than excluded.
     ViewerTab* mostRecentlyFocusedViewer(const ViewerTab* excluded) const;
 
@@ -507,7 +514,8 @@ private:
     // the graph has keyboard focus.
     bool isNodeCreationShortcutTarget() const;
 
-    void showNodePanel(bool casIsCtrl, bool casIsShift, NodeGui* nearbyNode);
+    QRect globalDefaultWidthRect(const NodeGui* node, const QPoint& globalPos) const;
+    void showNodePanel(bool casIsCtrl, bool casIsShift, NodeGui* nearbyNode, const QPoint& globalPos = QPoint());
 
     void checkForSpliceHint();
 
@@ -550,6 +558,10 @@ private:
     bool moveInputArrowDestinationToNode(Edge* arrow, const NodeGuiPtr& target);
 
     bool connectOutputArrowToNode(Edge* arrow, const NodeGuiPtr& target);
+
+    bool connectSourceToPreferredInput(const NodeGuiPtr& source, const NodeGuiPtr& target);
+
+    bool launchTabMenuForDroppedArrow(Edge* arrow, const QPointF& dropScenePos);
 
     void applyConnectPlan(const std::vector<ConnectPlanConnection>& plan, const QString& undoText);
 

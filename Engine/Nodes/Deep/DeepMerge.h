@@ -81,6 +81,7 @@ public:
         .isWriter = false,
         .outputKind = eDataKindDeep,
         .inputs = kDeepMergeInputs,
+        .mainInput = 1,
     };
 
     enum OperationEnum {

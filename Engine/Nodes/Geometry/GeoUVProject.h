@@ -197,9 +197,10 @@ public:
                        "transform, or through a camera taken from the scene on the Camera input. The camera "
                        "projection maps its frame to 0 to 1, so an image the camera sees lands where it saw it. "
                        "Writing vertices lets the seams of the round projections be fixed polygon by polygon.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoUVProject.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

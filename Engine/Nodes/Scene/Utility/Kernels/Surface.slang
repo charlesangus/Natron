@@ -187,7 +187,7 @@ public int textureOf(MaterialRecord material, uint slot)
 }
 
 // footprint: the base 2 log of the pixel's width in texture coordinates, before any UsdTransform2d.
-public float4 readTexture(StructuredBuffer<TextureBinding> bindings, StructuredBuffer<uint4> images, Float4Table texels,
+public float4 readTexture(StructuredBuffer<TextureBinding> bindings, StructuredBuffer<uint4> images, TexelTable texels,
                           int binding, bool hasSt, float2 st, float footprint)
 {
     if (!hasSt)
@@ -212,7 +212,7 @@ public float stFootprint(float width, float3 dp1, float3 dp2, float2 dst1, float
 
 // A PreviewSurface's opacity at a hit, before its opacityThreshold. An input reading displayOpacity keeps
 // its reader's fallback in its constant, for geometry without the primvar.
-public float surfaceOpacity(StructuredBuffer<TextureBinding> bindings, StructuredBuffer<uint4> images, Float4Table texels,
+public float surfaceOpacity(StructuredBuffer<TextureBinding> bindings, StructuredBuffer<uint4> images, TexelTable texels,
                             MaterialRecord material, GeometryRecord geometry, float4 display, bool hasSt, float2 st, float footprint)
 {
     const bool fromDisplay = (material.kind.z & kMaterialOpacityFromDisplayOpacity) != 0 && hasDisplayOpacity(geometry);
@@ -240,7 +240,7 @@ public bool surfaceAbsent(Float4Table colors,
                           Float2Table sts,
                           StructuredBuffer<TextureBinding> bindings,
                           StructuredBuffer<uint4> images,
-                          Float4Table texels,
+                          TexelTable texels,
                           StructuredBuffer<ProjectionRecord> projections,
                           GeometryRecord geometry,
                           MaterialRecord material,
@@ -297,7 +297,7 @@ public float3 surfaceTransmission(Float4Table colors,
                                   Float2Table sts,
                                   StructuredBuffer<TextureBinding> bindings,
                                   StructuredBuffer<uint4> images,
-                                  Float4Table texels,
+                                  TexelTable texels,
                                   GeometryRecord geometry,
                                   MaterialRecord material,
                                   uint primitive,

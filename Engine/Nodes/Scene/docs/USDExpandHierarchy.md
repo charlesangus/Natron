@@ -17,7 +17,7 @@ Each rule is one row:
     boxes.
   - Geometry (the default) draws everything below the prim, as far as its
     payloads are loaded. Nothing is loaded.
-  - Load + Draw draws everything below the prim and has the viewers load every
+  - Geometry (Load Payloads) draws everything below the prim and has the viewers load every
     payload below it.
   - Hide draws nothing, not even a box.
 - Levels opens that many levels below each match before Draw applies. 0 sets
@@ -35,7 +35,7 @@ the node as their origin.
 
 Each viewer matches the patterns against the prims it has loaded, and matches
 them again after each load. A pattern can therefore name prims inside a payload
-that is not loaded yet. A Load + Draw rule loads the payloads below its matches,
+that is not loaded yet. A Geometry (Load Payloads) rule loads the payloads below its matches,
 then matches again, and loads what the new matches add. It stops when a match
 adds nothing new to load, and closing the viewer or showing another node
 cancels it. A pattern that matches nothing does nothing and shows no error. A

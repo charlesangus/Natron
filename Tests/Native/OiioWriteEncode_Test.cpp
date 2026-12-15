@@ -32,6 +32,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -395,6 +396,129 @@ twoExrParts()
 
     return parts;
 }
+
+// Every value class the float to half conversion treats on its own path: normal values, values
+// that round, half denormals, values past half's range, signed zeros, infinities and NaNs.
+float
+edgeValue(int row,
+          int col,
+          int c)
+{
+    const std::uint32_t h = (std::uint32_t)col * 2654435761u ^ (std::uint32_t)row * 40503u ^ (std::uint32_t)c * 977u;
+    switch (h % 16u) {
+    case 0:
+        return std::numeric_limits<float>::quiet_NaN();
+    case 1:
+        return std::numeric_limits<float>::infinity();
+    case 2:
+        return -std::numeric_limits<float>::infinity();
+    case 3:
+        return -0.f;
+    case 4:
+        return 7.0e4f + (float)(h % 1000u);
+    case 5:
+        return (float)(h % 1024u) * 1.0e-8f;
+    case 6:
+        return -(float)(h % 4096u) * 3.1e-5f;
+    default:
+        return (float)(h % 100003u) / 9973.f - 3.f;
+    }
+}
+
+// OIIO's own float path: float bands of the writer's band size, which OIIO converts to half
+// inside each write call.
+bool
+encodeWithOiioConversion(const std::string& path,
+                         const OIIO::ImageSpec& spec,
+                         const std::vector<float>& pixels,
+                         std::string* error)
+{
+    OIIO::ImageOutput::unique_ptr output = OIIO::ImageOutput::create(path);
+    if (!output || !output->open(path, spec)) {
+        *error = output ? output->geterror() : OIIO::geterror();
+
+        return false;
+    }
+    const std::size_t rowFloats = (std::size_t)spec.width * (std::size_t)spec.nchannels;
+    const std::size_t rowBytes = rowFloats * sizeof(float);
+    const bool tiled = spec.tile_width > 0;
+    const std::size_t unit = tiled ? (std::size_t)spec.tile_height : 1;
+    const std::size_t bandRows = std::min((std::size_t)spec.height, std::max<std::size_t>(1, OiioWriteSupport::kDefaultBandBytes / (rowBytes * unit)) * unit);
+    const OIIO::stride_t xStride = (OIIO::stride_t)((std::size_t)spec.nchannels * sizeof(float));
+    for (std::size_t first = 0; first < (std::size_t)spec.height; first += bandRows) {
+        const std::size_t last = std::min((std::size_t)spec.height, first + bandRows);
+        const float* band = pixels.data() + first * rowFloats;
+        const bool ok = tiled ? output->write_tiles(spec.x, spec.x + spec.width, spec.y + (int)first, spec.y + (int)last, 0, 1, OIIO::TypeDesc::FLOAT, band, xStride, (OIIO::stride_t)rowBytes, OIIO::AutoStride)
+                              : output->write_scanlines(spec.y + (int)first, spec.y + (int)last, 0, OIIO::TypeDesc::FLOAT, band, xStride, (OIIO::stride_t)rowBytes);
+        if (!ok) {
+            *error = output->geterror();
+
+            return false;
+        }
+    }
+    if (!output->close()) {
+        *error = output->geterror();
+
+        return false;
+    }
+
+    return true;
+}
+
+// Writes a 1080p RGBA half frame through writeFile and through OIIO's own float to half path,
+// and expects the two files to be the same bytes.
+void
+expectHalfMatchesOiioConversion(const std::string& compression,
+                                int tile)
+{
+    SCOPED_TRACE(compression + " tile " + std::to_string(tile));
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+
+    OIIO::ImageSpec spec(1920, 1080, 4, kHalf);
+    spec.attribute("compression", compression);
+    spec.attribute("oiio:UnassociatedAlpha", 1);
+    // OIIO's EXR writer stamps the current time, to the second, when no DateTime is given, so two
+    // writes either side of a second boundary would differ in the header.
+    spec.attribute("DateTime", "2026:01:01 00:00:00");
+    if (tile > 0) {
+        spec.tile_width = tile;
+        spec.tile_height = tile;
+        spec.tile_depth = 1;
+    }
+    std::vector<float> pixels((std::size_t)spec.width * (std::size_t)spec.height * (std::size_t)spec.nchannels);
+    for (int row = 0; row < spec.height; ++row) {
+        for (int col = 0; col < spec.width; ++col) {
+            for (int c = 0; c < spec.nchannels; ++c) {
+                pixels[((std::size_t)row * (std::size_t)spec.width + (std::size_t)col) * (std::size_t)spec.nchannels + (std::size_t)c] = edgeValue(row, col, c);
+            }
+        }
+    }
+
+    const std::string reference = pathIn(dir, "reference.exr");
+    std::string error;
+    ASSERT_TRUE(encodeWithOiioConversion(reference, spec, pixels, &error)) << error;
+
+    std::vector<WritePart> parts(1);
+    parts[0].spec = spec;
+    const RowSource source = [&spec, &pixels](int, int rowBegin, int rowEnd, float* band, OIIO::stride_t rowStride) {
+        const std::size_t rowFloats = (std::size_t)spec.width * (std::size_t)spec.nchannels;
+        for (int row = rowBegin; row < rowEnd; ++row) {
+            float* dst = reinterpret_cast<float*>(reinterpret_cast<char*>(band) + (std::ptrdiff_t)(row - rowBegin) * rowStride);
+            std::copy(pixels.begin() + (std::ptrdiff_t)((std::size_t)row * rowFloats), pixels.begin() + (std::ptrdiff_t)((std::size_t)(row + 1) * rowFloats), dst);
+        }
+
+        return true;
+    };
+    const std::string written = pathIn(dir, "written.exr");
+    ASSERT_TRUE(OiioWriteSupport::writeFile(written, parts, source, OiioWriteSupport::CancelCheck(), &error)) << error;
+
+    const std::string want = fileContent(reference);
+    const std::string got = fileContent(written);
+    ASSERT_FALSE(want.empty());
+    EXPECT_EQ(want.size(), got.size());
+    EXPECT_TRUE(want == got) << "the written file differs from OIIO's own encode of the same floats";
+}
 } // anonymous namespace
 
 TEST(OiioWriteEncode, ExrHalfAndFloatScanlineWithAnOffsetDataWindow)
@@ -592,4 +716,72 @@ TEST(OiioWriteEncode, FailuresLeaveNothingBehind)
     EXPECT_FALSE(error.empty());
 
     EXPECT_EQ(std::vector<std::string>(1, "failed.exr"), entriesOf(dir));
+}
+
+TEST(OiioWriteEncode, HalfExrIsByteIdenticalToOiiosOwnConversion)
+{
+    expectHalfMatchesOiioConversion("none", 0);
+    expectHalfMatchesOiioConversion("zip", 0);
+    expectHalfMatchesOiioConversion("none", 64);
+}
+
+// One scratch serves frames of different content and size in turn, as a Write's frames do: what a
+// larger frame left in the bands never reaches a later file, and each file is the bytes a write
+// with bands of its own gives.
+TEST(OiioWriteEncode, AReusedScratchWritesEachFrameAsAFreshWriteDoes)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+
+    struct Frame {
+        int width;
+        int height;
+        OIIO::TypeDesc type;
+        int seed;
+    };
+    const Frame frames[] = {
+        { 1920, 1080, kHalf, 0 },
+        { 640, 360, kHalf, 1 },
+        { 1920, 1080, kHalf, 2 },
+        { 800, 600, kFloat, 3 },
+        { 1920, 1080, kFloat, 4 },
+        { 320, 200, kHalf, 5 },
+    };
+    OiioWriteSupport::WriteScratch scratch;
+    for (std::size_t f = 0; f < sizeof(frames) / sizeof(frames[0]); ++f) {
+        const Frame& frame = frames[f];
+        SCOPED_TRACE("frame " + std::to_string(f));
+        OIIO::ImageSpec spec(frame.width, frame.height, 4, frame.type);
+        spec.attribute("compression", "none");
+        spec.attribute("oiio:UnassociatedAlpha", 1);
+        spec.attribute("DateTime", "2026:01:01 00:00:00");
+        std::vector<WritePart> parts(1);
+        parts[0].spec = spec;
+        const RowSource source = [&frame](int, int rowBegin, int rowEnd, float* band, OIIO::stride_t rowStride) {
+            for (int row = rowBegin; row < rowEnd; ++row) {
+                float* dst = reinterpret_cast<float*>(reinterpret_cast<char*>(band) + (std::ptrdiff_t)(row - rowBegin) * rowStride);
+                for (int col = 0; col < frame.width; ++col) {
+                    for (int c = 0; c < 4; ++c) {
+                        dst[(std::size_t)col * 4 + (std::size_t)c] = edgeValue(row + 977 * frame.seed, col, c);
+                    }
+                }
+            }
+
+            return true;
+        };
+
+        std::string error;
+        const std::string fresh = pathIn(dir, "fresh" + std::to_string(f) + ".exr");
+        ASSERT_TRUE(OiioWriteSupport::writeFile(fresh, parts, source, OiioWriteSupport::CancelCheck(), &error)) << error;
+        const std::string reused = pathIn(dir, "reused" + std::to_string(f) + ".exr");
+        ASSERT_TRUE(OiioWriteSupport::writeFile(reused, parts, source, OiioWriteSupport::CancelCheck(), &error, OiioWriteSupport::kDefaultBandBytes, &scratch)) << error;
+
+        const std::string want = fileContent(fresh);
+        const std::string got = fileContent(reused);
+        ASSERT_FALSE(want.empty());
+        EXPECT_EQ(want.size(), got.size());
+        EXPECT_TRUE(want == got) << "a write through a reused scratch differs from a fresh write";
+    }
+    EXPECT_FALSE(scratch.band.empty());
+    EXPECT_FALSE(scratch.halfBand.empty());
 }

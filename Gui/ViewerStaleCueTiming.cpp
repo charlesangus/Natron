@@ -97,6 +97,15 @@ ViewerStaleCueTiming::advance(std::int64_t nowMs)
     }
 }
 
+void
+ViewerStaleCueTiming::noteProgress(std::int64_t nowMs)
+{
+    if (_stale && !_visible && !_playback) {
+        _staleSinceMs = nowMs;
+    }
+    advance(nowMs);
+}
+
 std::optional<std::int64_t>
 ViewerStaleCueTiming::nextDeadlineMs() const
 {

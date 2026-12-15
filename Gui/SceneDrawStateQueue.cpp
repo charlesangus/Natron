@@ -145,6 +145,13 @@ SceneDrawStateQueue::run(const Edit& edit,
     for (const SceneDrawLoadRequest& load : change.delta.loads) {
         _issued[load.path] = load;
     }
+    // forcedRows() walks every stored row; with no forced row it can only be empty.
+    if (_states.forcedCount() != 0) {
+        _forced = std::make_shared<const SceneDrawStates::ForcedRows>(_states.forcedRows());
+    } else if (!_forced || !_forced->empty()) {
+        _forced = std::make_shared<const SceneDrawStates::ForcedRows>();
+    }
+    change.forced = _forced;
     std::shared_ptr<const SetStates> setStates = std::make_shared<const SetStates>(_states.getSetStates());
     {
         std::lock_guard<std::mutex> lock(_setStatesMutex);

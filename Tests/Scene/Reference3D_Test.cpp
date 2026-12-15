@@ -182,6 +182,23 @@ TEST_F(Reference3DTest, TheFileKnobLeavesReloadToTheReloadButton)
     EXPECT_EQ(node->getKnobByName(kUSDReferenceParamReload), file->getReloadButton());
 }
 
+TEST_F(Reference3DTest, TheFileKnobIsFirstOnTheMainPage)
+{
+    NodePtr node = createReference(NodePtr(), "/Ref");
+    ASSERT_TRUE(bool(node));
+    KnobPagePtr page;
+    for (const KnobIPtr& knob : node->getKnobs()) {
+        page = std::dynamic_pointer_cast<KnobPage>(knob);
+        if (page) {
+            break;
+        }
+    }
+    ASSERT_TRUE(bool(page));
+    const std::vector<KnobIPtr> children = page->getChildren();
+    ASSERT_FALSE(children.empty());
+    EXPECT_EQ(std::string(kUSDReferenceParamFile), children.front()->getName());
+}
+
 TEST_F(Reference3DTest, TheReloadButtonRereadsASublayerOfTheFile)
 {
     QTemporaryDir dir;

@@ -9,7 +9,7 @@ The script checks:
   - the merged /Cube stays Geometry, inherited from the default;
   - no payload file is opened;
   - Geometry draws the two prims in full, still with no payload file opened;
-  - Load + Draw has the viewer load every building's payload.
+  - Geometry (Load Payloads) has the viewer load every building's payload.
 
 Screenshots for sign-off: scene-initial-draw-bbox, scene-initial-draw-full,
 scene-initial-draw-full-load.
@@ -33,9 +33,9 @@ BUILDINGS = ["B0", "B1"]
 CUBE = "/Cube"
 PAYLOAD_MARK = "scene_initial_draw_payloads"
 # The Initial Draw menu, in order.
-INITIAL_DRAW = ["bbox", "levels", "toKind", "geometry", "loadAndDraw"]
+INITIAL_DRAW = ["bbox", "levels", "toKind", "geometry", "geometryLoad"]
 # SceneDrawStateEnum, which the panel's draw state role holds.
-STATES = ["bbox", "passThrough", "geometry", "loadAndDraw", "hide"]
+STATES = ["bbox", "passThrough", "geometry", "geometryLoad", "hide"]
 
 BUILDING = """#usda 1.0
 
@@ -275,12 +275,12 @@ try:
         check(opened_payloads() == [], "Geometry opens no payload file (%r)" % opened_payloads()[:3])
 
         section("full + load")
-        set_initial_draw("loadAndDraw")
+        set_initial_draw("geometryLoad")
         ok = yield ("until", lambda: len(opened_payloads()) == len(payload_files), LOAD_TIMEOUT_S)
-        check(ok, "Load + Draw loads every building's payload (%r)" % opened_payloads())
-        expected = dict((p, ("loadAndDraw", False)) for p in TOP_LEVEL)
+        check(ok, "Geometry (Load Payloads) loads every building's payload (%r)" % opened_payloads())
+        expected = dict((p, ("geometryLoad", False)) for p in TOP_LEVEL)
         expected[CUBE] = ("geometry", True)
-        yield from expect_rows("Load + Draw", expected)
+        yield from expect_rows("Geometry (Load Payloads)", expected)
         ok = yield ("until", scene_drawn, LOAD_TIMEOUT_S)
         check(ok, "the scene view shows the loaded city")
         yield ("sleep", SETTLE_MS)

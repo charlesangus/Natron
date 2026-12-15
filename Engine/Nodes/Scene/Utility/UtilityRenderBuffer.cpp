@@ -1308,6 +1308,44 @@ UtilityDeviceAovs::recordBatch(gpu::GpuRecordContext& context,
     return gpu::GpuStatus();
 }
 
+gpu::GpuStatus
+UtilityDeviceAovs::recordBatchWith(gpu::GpuRecordContext& context,
+                                   int y,
+                                   int rows,
+                                   const std::function<gpu::GpuStatus(const UtilityDevicePicksTarget& target)>& record)
+{
+    Implementation& imp = *_imp;
+
+    if (!imp.picks) {
+        return failure("The Utility renderer's depth and ids are not on the GPU");
+    }
+    if (rows <= 0) {
+        return gpu::GpuStatus();
+    }
+    if ((y < imp.y) || (y + rows > imp.y + imp.height)) {
+        return failure("The Utility renderer drew a batch outside the window its depth and ids were kept for");
+    }
+
+    UtilityDevicePicksTarget target;
+
+    target.picks = &imp.picks->buffer();
+    target.bytes = imp.bytes();
+    target.first = static_cast<std::uint32_t>(y - imp.y) * static_cast<std::uint32_t>(imp.width);
+    target.fresh = imp.fresh ? 1u : 0u;
+    target.pixels = static_cast<std::uint32_t>(imp.width) * static_cast<std::uint32_t>(imp.height);
+    for (std::size_t i = 0; i < 3; ++i) {
+        target.misses[i] = imp.misses[i];
+        target.planes[i] = imp.layout.plane[i];
+    }
+    context.computeBarrier();
+    if (gpu::GpuStatus s = record(target); !s) {
+        return s;
+    }
+    context.hold(imp.picks);
+
+    return gpu::GpuStatus();
+}
+
 void
 UtilityDeviceAovs::endPass()
 {
@@ -2493,6 +2531,61 @@ UtilityRenderBuffer::recordDeviceBatch(gpu::GpuRecordContext& context,
     context.hold(std::make_shared<UtilityDeviceFilm::Lease>(std::move(lease)));
 
     return gpu::GpuStatus();
+}
+
+gpu::GpuStatus
+UtilityRenderBuffer::recordDeviceBatchWith(gpu::GpuRecordContext& context,
+                                           const std::function<gpu::GpuStatus(const UtilityDeviceFilmTarget& target)>& record)
+{
+    std::shared_ptr<UtilityDeviceFilm> film;
+    UtilityDeviceFilmTarget target;
+
+    {
+        const std::lock_guard<std::mutex> l(_deviceMutex);
+
+        if (_film && !_film->released()) {
+            film = _film;
+        }
+        if (_clearPixel.size() == kFilmPixelBytes) {
+            std::memcpy(target.clearValue, _clearPixel.data(), kFilmPixelBytes);
+        }
+    }
+    UtilityDeviceFilm::Lease lease;
+
+    if (!film || !film->lease(&lease)) {
+        return failure("The Utility renderer's colour is not on the GPU");
+    }
+    target.pixels = &lease.pixels.buffer();
+    target.accumulation = &lease.accumulation.buffer();
+    target.width = film->width;
+    target.height = film->height;
+    target.bandRows = filmBandRows(context, film->width, film->height);
+    if (target.bandRows == 0) {
+        return filmTooWide(film->width);
+    }
+    context.computeBarrier();
+    if (gpu::GpuStatus s = record(target); !s) {
+        return s;
+    }
+    context.hold(std::make_shared<UtilityDeviceFilm::Lease>(std::move(lease)));
+
+    return gpu::GpuStatus();
+}
+
+gpu::GpuBinding
+UtilityDeviceFilmTarget::pixelsBand(std::uint32_t binding,
+                                    std::uint32_t firstRow,
+                                    std::uint32_t rows) const
+{
+    return filmPixelsBand(binding, *pixels, width, firstRow, rows);
+}
+
+gpu::GpuBinding
+UtilityDeviceFilmTarget::accumulationBand(std::uint32_t binding,
+                                          std::uint32_t firstRow,
+                                          std::uint32_t rows) const
+{
+    return filmAccumulationBand(binding, *accumulation, width, firstRow, rows);
 }
 #endif // NATRON_HAVE_GPU
 

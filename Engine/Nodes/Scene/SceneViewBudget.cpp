@@ -533,9 +533,30 @@ SceneViewBudget::solve(const std::vector<Unit>& units,
         return true;
     };
 
+    std::unordered_set<SdfPath, SdfPath::Hash> exemptNativeInstances;
+    for (const Unit& unit : units) {
+        if (unit.exempt && !unit.nativeInstance.IsEmpty()) {
+            exemptNativeInstances.insert(unit.nativeInstance);
+        }
+    }
     for (std::size_t unitIndex = 0; unitIndex < units.size(); ++unitIndex) {
         const Unit& unit = units[unitIndex];
         if (unit.state != eStateDrawn) {
+            continue;
+        }
+        if (unit.exempt || (!unit.nativeInstance.IsEmpty() && (exemptNativeInstances.count(unit.nativeInstance) != 0))) {
+            if (!unit.instances) {
+                ++result.exemptCount;
+                result.exemptFaces += unit.faces;
+                continue;
+            }
+            const Instances& instances = *unit.instances;
+            for (std::size_t index = 0; index < instances.size(); ++index) {
+                if (instances.draws(index)) {
+                    ++result.exemptCount;
+                    result.exemptFaces += instances.prototypes[instances.protoIndices[index]].faces;
+                }
+            }
             continue;
         }
         if (!unit.instances) {

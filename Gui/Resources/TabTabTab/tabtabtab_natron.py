@@ -150,13 +150,20 @@ def _accepts_info(info, context):
         if _NETWORK_KIND not in (context.get('inputKind'), context.get('selectedKind')):
             return False
     kind = context.get('inputKind')
-    if kind and input_kind not in (kind, _ANY_KIND):
+    # A node with no input cannot take the pipe; one that carries any kind
+    # can feed every other node type.
+    if kind and not input_kind:
+        return False
+    if kind and kind != _ANY_KIND and input_kind not in (kind, _ANY_KIND):
         return False
     selected = context.get('selectedKind')
     # A script's action declares no inputs, which must not read as a source
     # node's empty list: nothing says it cannot use the selection.
     if selected and has_plugin:
-        if selected not in input_kinds and _ANY_KIND not in input_kinds:
+        # A generator takes no input and so cannot reject the selection; it
+        # stays listed. A mask-only node has a first input, so it does not
+        # reach this and is still filtered by kind.
+        if input_kind and selected not in input_kinds and _ANY_KIND not in input_kinds:
             return False
     if context.get('needsPrimPathKnob') and not has_prim_knob:
         return False
@@ -167,8 +174,11 @@ def _accepts(action, context):
     """Whether the node type of `action` fits a launch `context`: its first
     input takes context['inputKind'], one of its inputs other than masks
     takes context['selectedKind'], and it declares a prim path knob when
-    context['needsPrimPathKnob'] says so. An action with no plug-in behind
-    it passes context['selectedKind'] as a menu command does."""
+    context['needsPrimPathKnob'] says so. A generator, a plug-in node with no
+    input at all, is also accepted for context['selectedKind'] (only that one;
+    context['inputKind'] and the prim path knob still filter it). An action
+    with no plug-in behind it passes context['selectedKind'] as a menu command
+    does."""
     return _accepts_info(_filter_info(action), context)
 
 
@@ -817,7 +827,7 @@ def _watch_target_key(popup):
     _target_watched_input = line_edit
 
 
-def launch(app, context=None):
+def launch(app, context=None, initial_text=None):
     """Open the tab menu for `app`, the GuiApp whose node graph has focus.
 
     `context`, when given, lists only the node types that fit it, see
@@ -833,6 +843,9 @@ def launch(app, context=None):
     'networkKey' (what the current target is remembered for), and
     optionally 'networkPluginIds' (the only node types to list) and
     'networkUtilityNodes' (whether Backdrop, Dot and Input are listed too).
+
+    `initial_text`, when not None, is what the search field opens with, in
+    place of the text the last choice left; "" opens it empty.
     """
     window = _window_for(app)
     _plugin.set_app(app)
@@ -847,6 +860,7 @@ def launch(app, context=None):
         _plugin,
         space_mode_order=space_mode_order,
         scroll_enabled=scroll_enabled,
+        initial_text=initial_text,
     )
     # A popup the core has just made shows no label yet.
     popup = _live_popup()

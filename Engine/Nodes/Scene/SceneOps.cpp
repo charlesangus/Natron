@@ -57,6 +57,7 @@
 #include "Engine/FileStampRegistry.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
+#include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneKindWalk.h"
 #include "Engine/Nodes/Scene/SceneLayerMemo.h"
@@ -469,6 +470,12 @@ namespace {
         if (entry.context) {
             h.appendString("context");
         }
+        if (entry.componentPart.part != SceneComponentPart::eComponentPartNone) {
+            h.appendString("componentPart");
+            h.appendU64(static_cast<U64>(entry.componentPart.part));
+            h.appendString(entry.componentPart.variantSet);
+            h.appendString(entry.componentPart.variantName);
+        }
         if (entry.region) {
             h.appendString("region");
             h.appendU64(entry.region->id);
@@ -688,6 +695,35 @@ getLayers(const ScenePayload& payload)
 }
 
 ScenePayload
+withGeometryLayer(const ScenePayload& payload,
+                  bool openLayer,
+                  bool* layerStaged,
+                  std::string* error)
+{
+    const std::shared_ptr<GeoViewerLayer>& geometry = payload.getGeometry();
+    ScenePayload base = payload.withGeometry(std::shared_ptr<GeoViewerLayer>());
+    ScenePayload geometryLayer;
+    if (geometry) {
+        if (!openLayer) {
+            geometry->closeLayer();
+        } else if (!geometry->openLayer(&geometryLayer, error)) {
+            geometryLayer = ScenePayload();
+            if (error && error->empty()) {
+                *error = "The viewer could not open its geometry layer.";
+            }
+        }
+    }
+    for (const SceneLayerEntry& entry : getLayers(geometryLayer)) {
+        base = appendEntry(base, entry);
+    }
+    if (layerStaged) {
+        *layerStaged = !geometryLayer.isEmpty();
+    }
+
+    return base;
+}
+
+ScenePayload
 markContext(const ScenePayload& payload)
 {
     ScenePayload result;
@@ -698,6 +734,24 @@ markContext(const ScenePayload& payload)
     }
 
     return result;
+}
+
+ScenePayload
+tagComponentPart(const ScenePayload& payload,
+                 const SceneComponentPart& part)
+{
+    const std::vector<const ScenePayloadImpl*> links = getStackLinks(payload);
+
+    if (links.empty() || !links.back()->top.layer || (links.back()->top.componentPart == part)) {
+        return payload;
+    }
+    SceneLayerEntry entry = links.back()->top;
+    entry.componentPart = part;
+    ScenePayload result = appendRaw(stackPrefix(payload, links.size() - 1), entry, links.back()->openRegions);
+    std::shared_ptr<ScenePayloadImpl> imp = std::make_shared<ScenePayloadImpl>(*result.getImpl());
+    imp->metadata = payload.getMetadata();
+
+    return ScenePayload(imp);
 }
 
 bool
@@ -715,10 +769,19 @@ hasContext(const ScenePayload& payload)
 ScenePayload
 stripContext(const ScenePayload& payload)
 {
+    return stripEntries(payload, [](const SceneLayerEntry& entry) {
+        return entry.context;
+    });
+}
+
+ScenePayload
+stripEntries(const ScenePayload& payload,
+             const std::function<bool(const SceneLayerEntry&)>& drop)
+{
     ScenePayload result;
 
     for (const SceneLayerEntry& entry : getLayers(payload)) {
-        if (!entry.context) {
+        if (!drop(entry)) {
             result = appendRaw(result, entry, std::vector<SceneLayerRegionPtr>());
         }
     }
@@ -5195,6 +5258,7 @@ SceneLayerMemo::produce(const Key& key,
         entry.hash = layerHash;
         // Where the layer sits in the stack is not content: appendEntry() places it afresh.
         entry.context = false;
+        entry.componentPart = SceneComponentPart();
         entry.region.reset();
         entry.sealed = false;
         entry.mergeTop = false;

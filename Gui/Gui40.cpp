@@ -57,14 +57,17 @@
 
 #include "Gui/AboutWindow.h"
 #include "Gui/ActionShortcuts.h"
+#include "Gui/FloatingWidget.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h" // appPTR
 #include "Gui/GuiPrivate.h"
+#include "Gui/LiveSessionPresenceTracker.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
 #include "Gui/ProgressPanel.h"
 #include "Gui/ProjectGui.h"
+#include "Gui/PropertiesBinWrapper.h"
 #include "Gui/RenderDialog.h"
 #include "Gui/RenderStatsDialog.h"
 #include "Gui/ScriptEditor.h"
@@ -574,16 +577,95 @@ Gui::getSceneGraphPanel() const
     return _imp->_sceneGraphPanel;
 }
 
+LiveSessionUsersPanel*
+Gui::getLiveSessionUsersPanel() const
+{
+    return _imp->_liveSessionUsersPanel;
+}
+
+LiveSessionPresenceTracker*
+Gui::getLiveSessionPresenceTracker() const
+{
+    return _imp->_liveSessionPresence;
+}
+
+void
+Gui::notifyLocalPresenceChanged()
+{
+    if (_imp && _imp->_liveSessionPresence) {
+        _imp->_liveSessionPresence->scheduleLocalUpdate();
+    }
+}
+
 GeoSpreadsheetPanel*
 Gui::getGeoSpreadsheetPanel() const
 {
     return _imp->_geoSpreadsheetPanel;
 }
 
+AssetGalleryPanel*
+Gui::getAssetGalleryPanel() const
+{
+    return _imp->_assetGalleryPanel;
+}
+
 PropertiesBinWrapper*
 Gui::getPropertiesBin() const
 {
     return _imp->_propertiesBin;
+}
+
+namespace {
+TabWidget*
+findParentTabWidget(QWidget* w)
+{
+    for (QWidget* p = w->parentWidget(); p; p = p->parentWidget()) {
+        TabWidget* tab = dynamic_cast<TabWidget*>(p);
+        if (tab) {
+            return tab;
+        }
+    }
+
+    return nullptr;
+}
+}
+
+Gui::PropertiesPaneStateEnum
+Gui::getPropertiesPaneState() const
+{
+    PropertiesBinWrapper* bin = _imp->_propertiesBin;
+    if (!bin) {
+        return eNotInLayout;
+    }
+    TabWidget* tab = findParentTabWidget(bin);
+    if (!tab) {
+        return eNotInLayout;
+    }
+
+    return tab->currentWidget() == bin ? eShown : eHiddenTab;
+}
+
+void
+Gui::revealPropertiesPane()
+{
+    PropertiesBinWrapper* bin = _imp->_propertiesBin;
+    if (!bin) {
+        return;
+    }
+    TabWidget* tab = findParentTabWidget(bin);
+    if (!tab) {
+        return;
+    }
+    tab->setCurrentWidget(bin);
+    for (QWidget* p = tab->parentWidget(); p; p = p->parentWidget()) {
+        FloatingWidget* floating = dynamic_cast<FloatingWidget*>(p);
+        if (floating) {
+            floating->show();
+            floating->raise();
+            floating->activateWindow();
+            break;
+        }
+    }
 }
 
 QVBoxLayout*

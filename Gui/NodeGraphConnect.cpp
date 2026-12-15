@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <map>
+#include <optional>
 
 #include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
@@ -36,6 +37,37 @@
 NATRON_NAMESPACE_ENTER
 
 std::vector<ConnectPlanEntry>
+planFeedAnchorBySource(ConnectNodeId anchorId,
+                       const std::vector<int>& anchorFreeInputs,
+                       const std::vector<int>& anchorFreeMaskInputs,
+                       int anchorNonMaskInputCount,
+                       const std::function<int(ConnectNodeId, const std::vector<int>&)>& preferredInputFor,
+                       const std::vector<ConnectNodeId>& sourcesInOrder)
+{
+    std::vector<ConnectPlanEntry> plan;
+
+    std::vector<int> usable(anchorFreeInputs);
+    if (anchorNonMaskInputCount <= 1) {
+        usable.insert(usable.end(), anchorFreeMaskInputs.begin(), anchorFreeMaskInputs.end());
+    }
+
+    std::vector<int> taken;
+    for (std::size_t i = 0; (i < sourcesInOrder.size()) && (taken.size() < usable.size()); ++i) {
+        const auto isFree = [&taken](int input) {
+            return std::find(taken.begin(), taken.end(), input) == taken.end();
+        };
+        int input = preferredInputFor(sourcesInOrder[i], taken);
+        if (!isFree(input) || (std::find(anchorFreeInputs.begin(), anchorFreeInputs.end(), input) == anchorFreeInputs.end())) {
+            input = *std::find_if(usable.begin(), usable.end(), isFree);
+        }
+        taken.push_back(input);
+        plan.push_back(ConnectPlanEntry(sourcesInOrder[i], anchorId, input));
+    }
+
+    return plan;
+} // planFeedAnchorBySource
+
+std::vector<ConnectPlanEntry>
 planFeedAnchor(ConnectNodeId anchorId,
                const std::vector<int>& anchorFreeInputs,
                const std::vector<int>& anchorFreeMaskInputs,
@@ -43,33 +75,11 @@ planFeedAnchor(ConnectNodeId anchorId,
                int anchorPreferredInput,
                const std::vector<ConnectNodeId>& sourcesInOrder)
 {
-    std::vector<ConnectPlanEntry> plan;
+    const auto preferred = [anchorPreferredInput](ConnectNodeId, const std::vector<int>&) {
+        return anchorPreferredInput;
+    };
 
-    std::vector<int> orderedFreeInputs;
-    orderedFreeInputs.reserve(anchorFreeInputs.size());
-    for (std::size_t i = 0; i < anchorFreeInputs.size(); ++i) {
-        if (anchorFreeInputs[i] == anchorPreferredInput) {
-            orderedFreeInputs.push_back(anchorPreferredInput);
-            break;
-        }
-    }
-    for (std::size_t i = 0; i < anchorFreeInputs.size(); ++i) {
-        if (anchorFreeInputs[i] != anchorPreferredInput) {
-            orderedFreeInputs.push_back(anchorFreeInputs[i]);
-        }
-    }
-
-    if (anchorNonMaskInputCount <= 1) {
-        orderedFreeInputs.insert(orderedFreeInputs.end(), anchorFreeMaskInputs.begin(), anchorFreeMaskInputs.end());
-    }
-
-    const std::size_t count = std::min(orderedFreeInputs.size(), sourcesInOrder.size());
-    plan.reserve(count);
-    for (std::size_t i = 0; i < count; ++i) {
-        plan.push_back(ConnectPlanEntry(sourcesInOrder[i], anchorId, orderedFreeInputs[i]));
-    }
-
-    return plan;
+    return planFeedAnchorBySource(anchorId, anchorFreeInputs, anchorFreeMaskInputs, anchorNonMaskInputCount, preferred, sourcesInOrder);
 } // planFeedAnchor
 
 std::vector<ConnectPlanEntry>
@@ -162,7 +172,12 @@ planFeedAnchorForSelection(const NodesGuiList& selection,
         }
     }
 
-    std::vector<ConnectPlanEntry> plan = planFeedAnchor(anchorId, anchorFreeInputs, anchorFreeMaskInputs, anchorNonMaskInputCount, anchorNode->getPreferredInputForConnection(), sourcesInOrder);
+    const auto preferredInputFor = [&byId, &anchorNode](ConnectNodeId source, const std::vector<int>& taken) {
+        const NodePtr sourceNode = byId.at(source)->getNode();
+
+        return anchorNode->getPreferredInputForConnection(sourceNode ? sourceNode->getOutputDataKindIfKnown() : std::optional<DataKindEnum>(), taken);
+    };
+    std::vector<ConnectPlanEntry> plan = planFeedAnchorBySource(anchorId, anchorFreeInputs, anchorFreeMaskInputs, anchorNonMaskInputCount, preferredInputFor, sourcesInOrder);
 
     result.reserve(plan.size());
     for (std::size_t i = 0; i < plan.size(); ++i) {

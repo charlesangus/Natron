@@ -478,11 +478,11 @@ SceneDisplayBinding::apply(const ScenePayload& base,
     if (binding.primitiveGroup) {
         std::vector<std::shared_ptr<const GeoUsdConvert>> converts;
         std::vector<GeoDetailConstPtr> convertedDetails;
-        for (const std::string& identifier : GeoViewerLayer::findLayers(base)) {
-            std::shared_ptr<const GeoUsdConvert> convert = GeoViewerLayer::layerConvert(identifier);
-            if (convert && convert->detail()) {
-                converts.push_back(convert);
-                convertedDetails.push_back(geometryDetail ? geometryDetail : convert->detail());
+        if (base.getGeometry()) {
+            const GeoDetailConstPtr detail = geometryDetail ? geometryDetail : base.getGeometry()->getDetail();
+            if (detail) {
+                converts.push_back(std::make_shared<const GeoUsdConvert>(detail, GeoUsdConvertOptions()));
+                convertedDetails.push_back(detail);
             }
         }
         convertCount = converts.size();
@@ -677,7 +677,7 @@ SceneDisplayBinding::apply(const ScenePayload& base,
     if (!result.bound) {
         return eResultUnbound;
     }
-    *payload = SceneOps::appendEntry(base, result.entry);
+    *payload = SceneOps::appendEntry(base, result.entry).withGeometry(base.getGeometry());
     if (result.entry.liveTextures) {
         for (const LiveTextureSource& live : *result.entry.liveTextures) {
             const std::vector<std::string> warnings = SceneNodeAuthoring::getLiveTextureWarnings(live, time);

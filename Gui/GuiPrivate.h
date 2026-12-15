@@ -31,6 +31,7 @@
 #include <list>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -49,14 +50,17 @@ CLANG_DIAG_ON(uninitialized)
 #include "Global/Enums.h"
 
 #include "Gui/GuiDefines.h"
-#include "Gui/RegisteredTabs.h"
 #include "Gui/GuiFwd.h"
 #include "Gui/LogWindow.h"
-
+#include "Gui/RegisteredTabs.h"
 
 #define kPropertiesBinName "properties"
 
 NATRON_NAMESPACE_ENTER
+
+class LiveSessionStatus;
+class LiveSessionPresenceTracker;
+class LiveSessionUsersPanel;
 
 #define NATRON_CONNECT_INPUT_NB (2 * 10)
 
@@ -100,6 +104,11 @@ public:
     ActionWithShortcut *actionSaveAs_project;
     ActionWithShortcut *actionExportAsGroup;
     ActionWithShortcut *actionSaveAndIncrementVersion;
+    QAction* actionHostLiveSession;
+    QAction* actionJoinLiveSession;
+    QAction* actionLeaveLiveSession;
+    LiveSessionStatus* liveSessionStatus; //< created with the first session
+    bool leavingLiveSession; //< the user asked to leave: no need to say the session ended
     ActionWithShortcut *actionPreferences;
     ActionWithShortcut *actionExit;
     ActionWithShortcut *actionProject_settings;
@@ -188,7 +197,10 @@ public:
     ProgressPanel* _progressPanel;
     SceneGraphPanel* _sceneGraphPanel;
     GeoSpreadsheetPanel* _geoSpreadsheetPanel;
+    AssetGalleryPanel* _assetGalleryPanel;
     std::list<SceneGraphPanel*> _extraSceneGraphPanels;
+    LiveSessionPresenceTracker* _liveSessionPresence;
+    LiveSessionUsersPanel* _liveSessionUsersPanel;
 
     // The dope sheet
     DopeSheetEditor *_dopeSheetEditor;
@@ -201,6 +213,14 @@ public:
 
     // What the toolbox's buttons were built for; see nodesToolBoxContext().
     std::string _nodesToolBoxContext;
+
+    ToolbarModeEnum _toolbarMode;
+    // Stays at the top of the toolbox across rebuilds; its menu has one action per mode.
+    QToolButton* _toolbarModeButton;
+    std::vector<QAction*> _toolbarModeActions;
+    std::set<ToolbarModeEnum> _toolbarModeFallbackWarned;
+    // The saved mode shows the Universal buttons because its category has no submenus.
+    bool _toolbarModeFallback;
 
     ///holds the properties dock
     PropertiesBinWrapper *_propertiesBin;
@@ -272,6 +292,8 @@ public:
     std::map<ActionWithShortcut*, std::string> pythonCommands;
     RenderStatsDialog* statsDialog;
     PanelWidget* currentPanelFocus;
+    // The panel each held key's press went to, so the release reaches the same panel after the pointer moved. The widget guard tells a panel closed meanwhile.
+    std::map<int, std::pair<PanelWidget*, QPointer<QWidget>>> keyPressTargets;
 
     //To prevent recursion when we forward an uncaught event to the click focus widget
     int currentPanelFocusEventRecursion;
@@ -303,6 +325,15 @@ public:
 
     void rebuildNodesToolBox();
 
+    // One button per submenu of the mode's grouping, then one for the nodes directly in it.
+    // False, with nothing added, when the grouping is missing or has no submenu.
+    bool addToolbarModeToolButtons(QMenu* nodesMenu);
+
+    // Reads the saved mode and adds the mode button at the top of the toolbox.
+    void createToolbarModeButton();
+
+    void refreshToolbarModeButton();
+
     void refreshNodesToolBoxContext();
 
     ///Creates the properties bin and appends it as a tab to the propertiesPane TabWidget
@@ -323,7 +354,10 @@ public:
 
     void createSceneGraphPanelGui();
 
+    void createLiveSessionUsersPanelGui();
     void createGeoSpreadsheetPanelGui();
+
+    void createAssetGalleryPanelGui();
 
     ///If there's only 1 non-floating pane in the main window, return it, otherwise returns NULL
     TabWidget* getOnly1NonFloatingPane(int & count) const;

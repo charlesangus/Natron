@@ -644,7 +644,7 @@ namespace {
 std::size_t
 countViewerBoundMeshes(const ScenePayload& scene)
 {
-    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(scene);
+    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(SceneOps::withGeometryLayer(scene, true, NULL, NULL));
     if (!stage) {
         return 0;
     }
@@ -672,7 +672,7 @@ TEST_F(ViewerSceneTest, View3DOfAGeoTexturePaintBindsItsGroupOnTheGeometry)
     ScenePayload gridScene;
     std::string error;
     ASSERT_TRUE(_viewer->getLastEvaluatedScene(0, &gridScene, &error)) << error;
-    ASSERT_EQ(1u, GeoViewerLayer::findLayers(gridScene).size());
+    ASSERT_TRUE(gridScene.getGeometry() != nullptr);
     EXPECT_EQ(0u, countViewerBoundMeshes(gridScene));
 
     _viewerNode->disconnectInput(0);
@@ -691,7 +691,7 @@ TEST_F(ViewerSceneTest, View3DOfAGeoTexturePaintBindsItsGroupOnTheGeometry)
     ScenePayload scene;
     ASSERT_TRUE(_viewer->getLastEvaluatedScene(0, &scene, &error)) << error;
     EXPECT_EQ(gridScene.getNumLayers() + 1, scene.getNumLayers());
-    EXPECT_EQ(1u, GeoViewerLayer::findLayers(scene).size());
+    EXPECT_TRUE(scene.getGeometry() != nullptr);
     EXPECT_GT(countViewerBoundMeshes(scene), 0u);
     NodePtr shownSource;
     EXPECT_TRUE(_viewer->getLastEvaluatedSceneDisplay(0, NULL, &shownSource));
@@ -771,7 +771,7 @@ TEST_F(ViewerSceneTest, GeometryPaintPreviewBindsGeometryFeedingIt)
     ScenePayload previewed;
     ASSERT_TRUE(_viewer->getLastEvaluatedScene(0, &previewed, &error)) << error;
     EXPECT_EQ(plain.getNumLayers() + 1, previewed.getNumLayers());
-    EXPECT_EQ(1u, GeoViewerLayer::findLayers(previewed).size());
+    EXPECT_TRUE(previewed.getGeometry() != nullptr);
     EXPECT_GT(countViewerBoundMeshes(previewed), 0u);
     // The geometry shown is unchanged, so the 3D view learns of the preview from the stack alone.
     const int frame = getApp()->getTimeLine()->currentFrame();

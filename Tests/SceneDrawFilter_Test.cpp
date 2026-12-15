@@ -2932,6 +2932,43 @@ TEST_F(SceneDrawFilterTest, AManyInstancesInstancerUnmasksABatchOfInstancesACall
     EXPECT_FALSE(filter->isFilling());
 }
 
+TEST_F(SceneDrawFilterTest, AnInstancerResyncedWhileAdmittingKeepsEveryInstanceAdmitted)
+{
+    filter->setAdmitting(true);
+    filter->seedRules(SceneDrawFilter::Rules());
+    filter->admit(SceneDrawFilter::Order(), 100);
+    const std::size_t count = 1000;
+    std::vector<std::string> locations;
+    for (std::size_t i = 0; i < count; ++i) {
+        locations.push_back("/World/many/i" + std::to_string(i));
+    }
+    scene->AddPrims({ { SdfPath("/World/many"), TfToken("xform"), someData() } });
+    scene->AddPrims({ { SdfPath(kNativeInstancer), HdPrimTypeTokens->instancer, instancerData(locations) } });
+    for (std::size_t pass = 0; filter->isFilling() && (pass < count); ++pass) {
+        filter->admit(SceneDrawFilter::Order(), 1);
+    }
+    ASSERT_FALSE(filter->isFilling());
+    ASSERT_TRUE(maskOf(*filter, kNativeInstancer).empty());
+    filter->endRender();
+    recorder.reset();
+
+    scene->RemovePrims({ SdfPath(kNativeInstancer) });
+    scene->AddPrims({ { SdfPath(kNativeInstancer), HdPrimTypeTokens->instancer, instancerData(locations) } });
+
+    EXPECT_EQ(HdPrimTypeTokens->instancer, filter->GetPrim(SdfPath(kNativeInstancer)).primType);
+    EXPECT_TRUE(maskOf(*filter, kNativeInstancer).empty());
+    EXPECT_EQ(0u, filter->pendingCount());
+    EXPECT_FALSE(filter->isFilling());
+    filter->endRender();
+
+    // Taken away in one render and added in the next, its instances wait to be admitted again.
+    scene->RemovePrims({ SdfPath(kNativeInstancer) });
+    filter->endRender();
+    scene->AddPrims({ { SdfPath(kNativeInstancer), HdPrimTypeTokens->instancer, instancerData(locations) } });
+
+    EXPECT_TRUE(filter->isFilling());
+}
+
 TEST_F(SceneDrawFilterTest, AnInstanceTheRulesHideWaitsForNothingAndTurningAdmittingOffLetsEverythingIn)
 {
     filter->setAdmitting(true);

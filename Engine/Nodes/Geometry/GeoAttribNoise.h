@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <cstdint>
 #include <string>
 
 #include "Engine/EngineFwd.h"
@@ -57,6 +58,13 @@
 #define kGeoAttribNoiseParamPositionAttribute "positionAttribute"
 
 NATRON_NAMESPACE_ENTER
+
+// Streams of one attribute's components are spaced this far apart in the seed so that the
+// octaves of one component (which use seed + k) never meet those of another.
+constexpr std::uint32_t kGeoAttribNoiseStreamStride = 1013u;
+
+// The curl's finite-difference step, in noise space.
+constexpr double kGeoAttribNoiseCurlStep = 0.01;
 
 enum GeoAttribNoiseTypeEnum {
     eGeoAttribNoisePerlin = 0,
@@ -148,9 +156,10 @@ public:
         .description = "Set or combine attributes with procedural noise sampled at each element's "
                        "position: Perlin, Simplex, Worley or Curl, optionally as a fractal sum of "
                        "octaves and animated over time.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoAttribNoise.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

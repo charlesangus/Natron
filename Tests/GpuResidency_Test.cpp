@@ -400,6 +400,7 @@ protected:
         setGpuStripOverridesForTests(0, 0);
         setGpuStripPipeliningForTests(GpuStripPipelining::Auto);
         setGpuStripSubmittedHookForTests(std::function<void(std::size_t)>());
+        setGpuRegionForceRasterForTests(false);
         _scheduler->setRegionBody(_savedBody);
         appPTR->clearAllCaches();
         getApp()->getProject()->reset(false, true);
@@ -886,6 +887,61 @@ protected:
         return appPTR->getGpuContext()->runtime();
     }
 #endif
+
+    // A region records on the graphics queue only on a device that blends float attachments; elsewhere it is refused.
+    bool rasterRegionsOrSkip()
+    {
+#ifdef NATRON_HAVE_GPU
+        if (runtime()->device().info().rasterFloatBlend) {
+            return true;
+        }
+#endif
+        std::printf("[  SKIPPED ] the device cannot blend float attachments\n");
+
+        return false;
+    }
+
+    // Records every region on the graphics queue while it lives, so a failed assertion cannot leave it on.
+    struct ForceRasterRegions {
+        ForceRasterRegions()
+        {
+            setGpuRegionForceRasterForTests(true);
+        }
+
+        ~ForceRasterRegions()
+        {
+            setGpuRegionForceRasterForTests(false);
+        }
+
+        ForceRasterRegions(const ForceRasterRegions&) = delete;
+        ForceRasterRegions& operator=(const ForceRasterRegions&) = delete;
+    };
+
+    // Regions of one frame may run at once, so their reports are collected under a lock.
+    struct RegionReports {
+        std::mutex mutex;
+        std::vector<RenderScheduler::RegionReport> reports;
+    };
+
+    // Runs the regions on the GPU and keeps a copy of each one's report.
+    std::shared_ptr<RegionReports> collectRegionReports()
+    {
+        std::shared_ptr<RegionReports> collected = std::make_shared<RegionReports>();
+        _scheduler->setRegionBody([collected](const FrameRenderContextPtr& context,
+                                              const FrameGraph& graph,
+                                              int region,
+                                              const RenderScheduler::CpuFallbackLease& lease,
+                                              std::map<ImageLayerDesc, ImagePtr>* rootPlanes,
+                                              RenderScheduler::RegionReport* report) {
+            const EffectInstance::RenderRoIRetCode code = runGpuRegion(context, graph, region, lease, rootPlanes, report);
+            std::lock_guard<std::mutex> lock(collected->mutex);
+            collected->reports.push_back(*report);
+
+            return code;
+        });
+
+        return collected;
+    }
 
     // A device that writes timestamps on its transfer and compute queues times every copy a profiled region makes.
     static bool transfersTimed()
@@ -1408,6 +1464,140 @@ TEST_F(GpuResidencyTest, SplitCarriesOneDeviceImageBetweenRegions)
     EXPECT_EQ(1, run.stats->getUploadCount());
     EXPECT_EQ(1, run.stats->getDownloadCount());
     EXPECT_EQ(2, run.stats->getGpuRegionsRun());
+    EXPECT_EQ(0, run.context->getStore().downloadCount()) << "the device image was downloaded rather than read in place";
+    expectReleased(run);
+    expectMatchesCpu(sink, run);
+}
+
+// Without a member that records draws, a region keeps the compute queue.
+TEST_F(GpuResidencyTest, RegionsWithoutDrawsRecordOnTheComputeQueue)
+{
+    if (!gpuOrSkip()) {
+        return;
+    }
+    NodePtr source = makeNode(PLUGINID_NATRON_CHECKERBOARD, PLUGIN_MAJOR_NATRON_CHECKERBOARD);
+    NodePtr grade1 = makeGrade(1.5, 0.1);
+    NodePtr blur = makeBlur(7.);
+    NodePtr grade2 = makeGrade(0.8, 0.02);
+    NodePtr sink = makeNode(PLUGINID_NATRON_INVERT, PLUGIN_MAJOR_NATRON_INVERT);
+    ASSERT_TRUE(source && grade1 && blur && grade2 && sink);
+    connectNodes(source, grade1, 0, true);
+    connectNodes(grade1, blur, 0, true);
+    connectNodes(blur, grade2, 0, true);
+    connectNodes(grade2, sink, 0, true);
+
+    FrameRun run;
+    std::string error;
+    ASSERT_TRUE(prepareFrame(sink, &run, &error)) << error;
+    const int grade1Task = taskOf(run.graph, grade1);
+    const int blurTask = taskOf(run.graph, blur);
+    const int grade2Task = taskOf(run.graph, grade2);
+    ASSERT_TRUE(grade1Task >= 0 && blurTask >= 0 && grade2Task >= 0);
+    assignRegions(&run.graph, { { grade1Task, blurTask }, { grade2Task } });
+
+    const std::shared_ptr<RegionReports> collected = collectRegionReports();
+    ASSERT_TRUE(render(&run));
+    EXPECT_EQ(2, run.stats->getGpuRegionsRun());
+    EXPECT_EQ(0, fallbacksOf(run));
+    {
+        std::lock_guard<std::mutex> lock(collected->mutex);
+        ASSERT_EQ(2u, collected->reports.size());
+        for (const RenderScheduler::RegionReport& report : collected->reports) {
+            EXPECT_FALSE(report.graphicsQueue);
+            EXPECT_TRUE(report.cpuFallback.empty()) << report.cpuFallback;
+        }
+    }
+    expectMatchesCpu(sink, run);
+}
+
+TEST_F(GpuResidencyTest, ForcedRasterChainUploadsOnceAndDownloadsOnce)
+{
+    if (!gpuOrSkip() || !rasterRegionsOrSkip()) {
+        return;
+    }
+    const ForceRasterRegions forced;
+    NodePtr source = makeNode(PLUGINID_NATRON_CHECKERBOARD, PLUGIN_MAJOR_NATRON_CHECKERBOARD);
+    NodePtr grade1 = makeGrade(1.5, 0.1);
+    NodePtr blur = makeBlur(9.);
+    NodePtr grade2 = makeGrade(0.75, -0.05);
+    NodePtr sink = makeNode(PLUGINID_NATRON_INVERT, PLUGIN_MAJOR_NATRON_INVERT);
+    ASSERT_TRUE(source && grade1 && blur && grade2 && sink);
+    connectNodes(source, grade1, 0, true);
+    connectNodes(grade1, blur, 0, true);
+    connectNodes(blur, grade2, 0, true);
+    connectNodes(grade2, sink, 0, true);
+
+    FrameRun run;
+    std::string error;
+    ASSERT_TRUE(prepareFrame(sink, &run, &error)) << error;
+    placeOnGpu(&run, { grade1, blur, grade2 });
+    ASSERT_EQ(1u, run.graph.regions.size());
+    ASSERT_EQ(3u, run.graph.regions[0].members.size());
+    ASSERT_EQ(1u, run.graph.regions[0].externalInputs.size());
+
+    const std::shared_ptr<RegionReports> collected = collectRegionReports();
+    ASSERT_TRUE(render(&run));
+    {
+        std::lock_guard<std::mutex> lock(collected->mutex);
+        ASSERT_EQ(1u, collected->reports.size());
+        EXPECT_TRUE(collected->reports[0].graphicsQueue);
+        EXPECT_TRUE(collected->reports[0].cpuFallback.empty()) << collected->reports[0].cpuFallback;
+        EXPECT_EQ(0, collected->reports[0].strips);
+    }
+    EXPECT_EQ(1, run.stats->getUploadCount());
+    EXPECT_EQ(1, run.stats->getDownloadCount());
+    EXPECT_EQ(1, run.stats->getGpuRegionsRun());
+    EXPECT_EQ(0, fallbacksOf(run));
+    EXPECT_EQ(1, gpuRunsOf(run, grade1));
+    EXPECT_EQ(1, gpuRunsOf(run, blur));
+    EXPECT_EQ(1, gpuRunsOf(run, grade2));
+    EXPECT_EQ(0, renderRoICallsOf(run, blur)) << "the Blur rendered on the CPU";
+    EXPECT_EQ(0, run.context->getStore().downloadCount());
+    expectReleased(run);
+    expectMatchesCpu(sink, run);
+}
+
+TEST_F(GpuResidencyTest, ForcedRasterSplitCarriesOneDeviceImageBetweenRegions)
+{
+    if (!gpuOrSkip() || !rasterRegionsOrSkip()) {
+        return;
+    }
+    const ForceRasterRegions forced;
+    NodePtr source = makeNode(PLUGINID_NATRON_CHECKERBOARD, PLUGIN_MAJOR_NATRON_CHECKERBOARD);
+    NodePtr grade1 = makeGrade(1.5, 0.1);
+    NodePtr blur = makeBlur(7.);
+    NodePtr grade2 = makeGrade(0.8, 0.02);
+    NodePtr sink = makeNode(PLUGINID_NATRON_INVERT, PLUGIN_MAJOR_NATRON_INVERT);
+    ASSERT_TRUE(source && grade1 && blur && grade2 && sink);
+    connectNodes(source, grade1, 0, true);
+    connectNodes(grade1, blur, 0, true);
+    connectNodes(blur, grade2, 0, true);
+    connectNodes(grade2, sink, 0, true);
+
+    FrameRun run;
+    std::string error;
+    ASSERT_TRUE(prepareFrame(sink, &run, &error)) << error;
+    const int grade1Task = taskOf(run.graph, grade1);
+    const int blurTask = taskOf(run.graph, blur);
+    const int grade2Task = taskOf(run.graph, grade2);
+    ASSERT_TRUE(grade1Task >= 0 && blurTask >= 0 && grade2Task >= 0);
+    assignRegions(&run.graph, { { grade1Task, blurTask }, { grade2Task } });
+    ASSERT_EQ(1, run.graph.regions[0].outputs.back().externalConsumers);
+
+    const std::shared_ptr<RegionReports> collected = collectRegionReports();
+    ASSERT_TRUE(render(&run));
+    {
+        std::lock_guard<std::mutex> lock(collected->mutex);
+        ASSERT_EQ(2u, collected->reports.size());
+        for (const RenderScheduler::RegionReport& report : collected->reports) {
+            EXPECT_TRUE(report.graphicsQueue);
+            EXPECT_TRUE(report.cpuFallback.empty()) << report.cpuFallback;
+        }
+    }
+    EXPECT_EQ(1, run.stats->getUploadCount());
+    EXPECT_EQ(1, run.stats->getDownloadCount());
+    EXPECT_EQ(2, run.stats->getGpuRegionsRun());
+    EXPECT_EQ(0, fallbacksOf(run));
     EXPECT_EQ(0, run.context->getStore().downloadCount()) << "the device image was downloaded rather than read in place";
     expectReleased(run);
     expectMatchesCpu(sink, run);
@@ -1966,6 +2156,41 @@ TEST_F(GpuResidencyTest, StripsMatchTheWholeRegionExactly)
         worst = std::max(worst, std::fabs(wholePixels[i] - tiledPixels[i]));
     }
     EXPECT_EQ(0.f, worst);
+    expectReleased(tiled);
+    expectMatchesCpu(chain.sink, tiled, stripWindow());
+}
+
+// Pipelining is asked for, but a region on the graphics queue runs its strips one at a time.
+TEST_F(GpuResidencyTest, ForcedRasterStripsRunOneAtATimeAndMatchTheCpu)
+{
+    if (!gpuOrSkip() || !rasterRegionsOrSkip()) {
+        return;
+    }
+    const ForceRasterRegions forced;
+    StripChain chain;
+    ASSERT_TRUE(makeStripChain(&chain));
+    std::string error;
+
+    setGpuStripOverridesForTests(1u << 20, 0);
+    setGpuStripPipeliningForTests(GpuStripPipelining::On);
+    FrameRun tiled;
+    ASSERT_TRUE(prepareStripFrame(chain, &tiled, &error)) << error;
+    const std::shared_ptr<RegionReports> collected = collectRegionReports();
+    ASSERT_TRUE(render(&tiled));
+    {
+        std::lock_guard<std::mutex> lock(collected->mutex);
+        ASSERT_EQ(1u, collected->reports.size());
+        const RenderScheduler::RegionReport& report = collected->reports[0];
+        EXPECT_TRUE(report.graphicsQueue);
+        EXPECT_TRUE(report.cpuFallback.empty()) << report.cpuFallback;
+        EXPECT_GT(report.strips, 1);
+        EXPECT_EQ(1, report.stripsInFlight);
+    }
+    EXPECT_EQ(0, fallbacksOf(tiled));
+    EXPECT_EQ(1, tiled.stats->getGpuRegionsRun());
+    EXPECT_EQ(0, tiled.stats->getGpuPipelinedRegions());
+    EXPECT_EQ(0, renderRoICallsOf(tiled, chain.blur)) << "the Blur rendered on the CPU";
+    EXPECT_GT(tiled.stats->getUploadCount(), 2);
     expectReleased(tiled);
     expectMatchesCpu(chain.sink, tiled, stripWindow());
 }

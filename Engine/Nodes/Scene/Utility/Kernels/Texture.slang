@@ -20,25 +20,37 @@ int wrapTexel(int i, int size, int mode)
     return (i < 0 || i >= size) ? -1 : i;
 }
 
-float4 fetchTexel(Float4Table texels, uint offset, int width, int height, int x, int y, int wrapS, int wrapT)
+// Texel index of the level whose first unit is offset, as float.
+float4 readTexel(TexelTable texels, uint offset, uint index, bool floatTexels)
+{
+    if (floatTexels) {
+        const uint unit = offset + 2 * index;
+        return asfloat(uint4(texels[unit], texels[unit + 1]));
+    }
+    return unpackHalfTexel(texels[offset + index]);
+}
+
+float4 fetchTexel(TexelTable texels, uint offset, bool floatTexels, int width, int height, int x, int y, int wrapS, int wrapT)
 {
     const int wx = wrapTexel(x, width, wrapS);
     const int wy = wrapTexel(y, height, wrapT);
 
     if (wx < 0 || wy < 0)
         return float4(0.0, 0.0, 0.0, 0.0);
-    return texels[offset + uint(wy) * uint(width) + uint(wx)];
+    return readTexel(texels, offset, uint(wy) * uint(width) + uint(wx), floatTexels);
 }
 
-float4 sampleLevel(StructuredBuffer<uint4> images, Float4Table texels, uint image, uint level, float2 uv, int wrapS, int wrapT)
+float4 sampleLevel(StructuredBuffer<uint4> images, TexelTable texels, uint image, uint level, float2 uv, int wrapS, int wrapT)
 {
     const uint4 record = images[image];
+    const bool floatTexels = (record.z & kImageFloatTexels) != 0;
+    const uint unitsPerTexel = floatTexels ? 2u : 1u;
     uint offset = record.w;
     int width = int(record.x);
     int height = int(record.y);
 
     for (uint l = 0; l < level; ++l) {
-        offset += uint(width) * uint(height);
+        offset += uint(width) * uint(height) * unitsPerTexel;
         width = max(1, width / 2);
         height = max(1, height / 2);
     }
@@ -51,20 +63,20 @@ float4 sampleLevel(StructuredBuffer<uint4> images, Float4Table texels, uint imag
     const int y0 = int(fy);
     const float ax = x - fx;
     const float ay = y - fy;
-    const float4 t00 = fetchTexel(texels, offset, width, height, x0, y0, wrapS, wrapT);
-    const float4 t10 = fetchTexel(texels, offset, width, height, x0 + 1, y0, wrapS, wrapT);
-    const float4 t01 = fetchTexel(texels, offset, width, height, x0, y0 + 1, wrapS, wrapT);
-    const float4 t11 = fetchTexel(texels, offset, width, height, x0 + 1, y0 + 1, wrapS, wrapT);
+    const float4 t00 = fetchTexel(texels, offset, floatTexels, width, height, x0, y0, wrapS, wrapT);
+    const float4 t10 = fetchTexel(texels, offset, floatTexels, width, height, x0 + 1, y0, wrapS, wrapT);
+    const float4 t01 = fetchTexel(texels, offset, floatTexels, width, height, x0, y0 + 1, wrapS, wrapT);
+    const float4 t11 = fetchTexel(texels, offset, floatTexels, width, height, x0 + 1, y0 + 1, wrapS, wrapT);
 
     return lerp(lerp(t00, t10, ax), lerp(t01, t11, ax), ay);
 }
 
 // Bilinear within a level, linear between the two levels around the level of detail. footprint is
 // the base 2 log of the lookup's width in texture coordinates, kFinestLevel for the full-size level.
-public float4 sampleImage(StructuredBuffer<uint4> images, Float4Table texels, uint image, float2 uv, float footprint, int wrapS, int wrapT)
+public float4 sampleImage(StructuredBuffer<uint4> images, TexelTable texels, uint image, float2 uv, float footprint, int wrapS, int wrapT)
 {
     const uint4 record = images[image];
-    const uint levels = record.z;
+    const uint levels = record.z & kImageLevels;
 
     if (levels == 0)
         return float4(0.0, 0.0, 0.0, 0.0);
@@ -116,7 +128,7 @@ float4 bindingOutput(TextureBinding binding, float4 value)
 
 // A UsdUVTexture's output at texture coordinates already through its UsdTransform2d. UDIM tiles are
 // found from the integer part of the coordinates, each tile covering one unit square.
-public float4 sampleBinding(StructuredBuffer<TextureBinding> bindings, StructuredBuffer<uint4> images, Float4Table texels, int bindingIndex, float2 uv, float footprint)
+public float4 sampleBinding(StructuredBuffer<TextureBinding> bindings, StructuredBuffer<uint4> images, TexelTable texels, int bindingIndex, float2 uv, float footprint)
 {
     const TextureBinding binding = bindings[bindingIndex];
     int image = binding.image.x;

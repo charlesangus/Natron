@@ -125,9 +125,10 @@ public:
                        "sits at the origin as it is assembled; with Unpack off each prim becomes one packed "
                        "primitive carrying its path, transforms and bounds. Each primitive records the prim it "
                        "came from and the transforms baked into it.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_USD,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/USDToGeo.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

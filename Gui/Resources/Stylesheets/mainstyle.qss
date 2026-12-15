@@ -579,6 +579,16 @@ QMenu::item {
 QMenu::icon {
     padding-left: 8px;
 }
+QMenu[natronNodeMenu="true"] {
+    icon-size: 24px;
+}
+QMenu[natronNodeMenu="true"]::item {
+    padding: 3px 24px 3px 3px;
+}
+QMenu[natronNodeMenu="true"]::icon {
+    padding-left: 2px;
+    padding-right: 6px;
+}
 QMenu::indicator {
     width: 14px;
     left: 8px;

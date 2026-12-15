@@ -110,6 +110,7 @@ registerDataKindTestPlugins()
     registerTestBuiltInPlugin<DataKindTestGeometrySource>();
     registerTestBuiltInPlugin<DataKindTestGeometrySink>();
     registerTestBuiltInPlugin<DataKindTestSceneSink>();
+    registerTestBuiltInPlugin<DataKindTestAdapterChoice>();
 }
 
 void

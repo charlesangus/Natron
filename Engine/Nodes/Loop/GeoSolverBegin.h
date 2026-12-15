@@ -75,6 +75,7 @@ public:
         .grouping = PLUGIN_GROUP_LOOP,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoSolverBegin.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
@@ -88,12 +89,20 @@ public:
     explicit GeoSolverBegin(NodePtr node);
     virtual ~GeoSolverBegin();
 
+    /** @brief Whether node is a GeoSolverBegin or a ParticleSolverBegin, which open the same kind of solver. */
     static bool isGeoSolverBegin(const NodePtr& node) WARN_UNUSED_RETURN;
 
     GeoSolverBeginMethodEnum getMethod() const WARN_UNUSED_RETURN;
 
+protected:
+    // Without the Method knob the node always outputs the previous frame's result.
+    virtual bool offersMethod() const WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
 private:
-    virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual const NodeSpec* nodeSpec() const OVERRIDE WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual bool knobChanged(KnobI* k,
                              ValueChangedReasonEnum reason,

@@ -457,6 +457,8 @@ private:
         bool pending = false;
     };
 
+    using InstanceAdmission = std::unordered_map<PXR_NS::SdfPath, bool, PXR_NS::SdfPath::Hash>;
+
     explicit SceneDrawFilter(const PXR_NS::HdSceneIndexBaseRefPtr& input);
 
     void readInstancer(const PXR_NS::SdfPath& path, const PXR_NS::HdSceneIndexPrim& prim);
@@ -540,6 +542,9 @@ private:
     std::set<PXR_NS::SdfPath> _arrivalRoots;
     // Prims Hydra drew when the input took them away during this render.
     std::unordered_set<PXR_NS::SdfPath, PXR_NS::SdfPath::Hash> _removedHeld;
+    // Whether each instance, by location, still waited to be admitted, for the instancers the input
+    // took away during this render while admitting.
+    std::unordered_map<PXR_NS::SdfPath, InstanceAdmission, PXR_NS::SdfPath::Hash> _removedInstances;
 
     std::unordered_map<PXR_NS::SdfPath, Node, PXR_NS::SdfPath::Hash> _nodes;
     Node* _root = nullptr;

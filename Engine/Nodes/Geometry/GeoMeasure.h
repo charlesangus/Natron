@@ -139,9 +139,10 @@ public:
         .description = "Measure the perimeter, area, volume, curvature, gradient or Laplacian "
                        "of the geometry and store it as an attribute, per element, per piece "
                        "or for the whole geometry.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoMeasure.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

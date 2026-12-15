@@ -50,6 +50,8 @@ set(_natron_long_suite_timeouts
     StagedResampleTest 900
     # Debug: about 234 s on a quiet runner, 28 to 38 s per case under load.
     GraphScalingConnectTest 900
+    # Every seed starts its three clients as child Tests processes, each paying a process start-up.
+    Seeds/LiveSessionConvergenceTest 900
     # About 147 s alone; see the serial list above.
     RotoPaintDirectCompositeTest 600
     # 85 cases take about 133 s alone and go past 300 s beside other suites under `ctest -j` load.
@@ -61,6 +63,8 @@ set(_natron_long_suite_timeouts
     # The default 300 s for the other cases, plus the MoonRay stall case's own watchdog limit of
     # about 1100 s, the sum of its staged waits, so that a slow wait fails that case, not the suite.
     ProgressiveRenderTest 1500
+    # Thirty cases, twenty on llvmpipe: about 255 s on a quiet runner, past 300 s under load.
+    Backends/NatronUtilityReflect 900
 )
 
 # Suites whose every case sits inside #ifdef NATRON_HAVE_GPU, so they are registered only in a
@@ -170,7 +174,7 @@ set_tests_properties(USDRenderSingleSampleTest PROPERTIES ENVIRONMENT "HDX_MSAA_
 # These suites skip when the MoonRay plug-in is missing, which would hide a bundling or plug-in
 # discovery regression in a build that does carry MoonRay.
 if(NATRON_MOONRAY_BUNDLED)
-    foreach(_suite MoonRayDelegate MoonRayCamera VolumeRenderMoonRay USDVolumeMaterialMoonRay
+    foreach(_suite MoonRayDelegate MoonRayCamera MoonRayDeepFrame VolumeRenderMoonRay USDVolumeMaterialMoonRay
             USDRenderMoonRayPreviewRefractionTest
             USDRenderMoonRayEveryShader1Test USDRenderMoonRayEveryShader2Test USDRenderMoonRayEveryShader3Test
             USDRenderMoonRayEveryShader4Test USDRenderMoonRayShadersTest USDRenderMoonRayBindingsTest

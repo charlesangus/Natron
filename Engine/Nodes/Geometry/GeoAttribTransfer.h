@@ -118,14 +118,17 @@ public:
                        "proximity. Points take a blend of their nearest source points; primitives and "
                        "vertices take the values of the closest part of the Source's surface. A distance "
                        "threshold limits the reach, with an optional soft edge.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoAttribTransfer.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
         .geoGroupKnob = kGeoAttribTransferParamDestinationGroup,
         .geoGroupClasses = eGeoGroupClassPoints | eGeoGroupClassPrimitives,
+        // Source only lends its attributes; Destination is the geometry that gets them.
+        .mainInput = 0,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)

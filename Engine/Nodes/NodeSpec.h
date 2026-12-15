@@ -140,6 +140,15 @@ struct NodeSpec {
     // The KnobChoice choosing the class the group selects, for a node that has one; its options
     // with the ids "points", "primitives" and "edges" name those classes.
     std::string_view geoGroupTypeKnob = {};
+    // The input carrying the stream the node modifies, which it passes through while disabled
+    // (EffectInstance::getMainInput()), for a node whose input labels would pick another; -1
+    // leaves the choice to the labels. A disabledInput other than -1 takes precedence while
+    // the node is disabled.
+    int mainInput = -1;
+    // The input number a disabled node passes through, or -1 for its preferred input. A node
+    // whose preferred input carries a different kind than its output sets it, or disabling the
+    // node would drop what flows through it.
+    int disabledInput = -1;
 
     /**
      * @brief The InputSpec an input number falls in, and for a Variadic one the input's index
@@ -270,10 +279,31 @@ nodeSpecLayerPairsAreValid(const NodeSpec& spec)
     return true;
 }
 
+/**
+ * @brief Whether spec names no main input, or one of its inputs that is neither a mask nor in a
+ * Variadic run.
+ **/
+constexpr bool
+nodeSpecMainInputIsValid(const NodeSpec& spec)
+{
+    if (spec.mainInput == -1) {
+        return true;
+    }
+    const NodeSpec::ResolvedInput input = spec.resolveInput(spec.mainInput);
+
+    return input.spec && (input.spec->role != InputRole::Mask) && (input.spec->role != InputRole::Variadic);
+}
+
+constexpr bool
+nodeSpecDisabledInputIsValid(const NodeSpec& spec)
+{
+    return (spec.disabledInput == -1) || ((spec.disabledInput >= 0) && (spec.disabledInput < spec.inputCount()));
+}
+
 constexpr bool
 isValidNodeSpec(const NodeSpec& spec)
 {
-    return nodeSpecMasksAreImages(spec) && nodeSpecVariadicIsLast(spec) && nodeSpecCountsAreValid(spec) && nodeSpecLayerPairsAreValid(spec);
+    return nodeSpecMasksAreImages(spec) && nodeSpecVariadicIsLast(spec) && nodeSpecCountsAreValid(spec) && nodeSpecLayerPairsAreValid(spec) && nodeSpecMainInputIsValid(spec) && nodeSpecDisabledInputIsValid(spec);
 }
 
 /**
@@ -288,6 +318,8 @@ staticNodeSpec()
     static_assert(nodeSpecVariadicIsLast(SPEC), "a Variadic input must be the last InputSpec");
     static_assert(nodeSpecCountsAreValid(SPEC), "only a Variadic input has a count, and it is at least 1");
     static_assert(nodeSpecLayerPairsAreValid(SPEC), "InputLayer::pairWith() must name another input of the node, and its chain must end without repeating an input");
+    static_assert(nodeSpecMainInputIsValid(SPEC), "mainInput must be -1 or an input of the node that is neither a mask nor variadic");
+    static_assert(nodeSpecDisabledInputIsValid(SPEC), "disabledInput must be -1 or one of the node's input numbers");
 
     return &SPEC;
 }

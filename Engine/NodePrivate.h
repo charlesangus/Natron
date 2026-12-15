@@ -379,6 +379,9 @@ public:
     PrecompNodeWPtr precomp;
     AppInstanceWPtr app; // pointer to the app: needed to access the application's default-project's format
     bool isPartOfProject;
+    // Whether the reader's renders here may set or add the project format: false on a live
+    // session peer that only replays the edits that made the reader or set its file.
+    std::atomic<bool> setsProjectFormatFromReads { true };
     bool knobsInitialized;
     // Main thread only: set while fromSerialization() restores the knobs.
     bool restoringKnobs;

@@ -6,8 +6,9 @@ Opens Tests/fixtures/sceneKindPayloads/world.usda (its island assembly holds pay
 the bush of the custom kind natronTestTree that scene_graph_expand.pxrplugins registers, each holding
 a subcomponent payload) and a wide stage written at run time to $NATRON_GUI_TEST_OUT (100 groups of
 50 rows, each row holding a cube, and 5 unloaded payloads), and checks:
-  - the toolbar row, with Unfold and Fold after Reset to Graph, fits the docked panel; both are
-    disabled with no row selected;
+  - the toolbar, its groups wrapping onto further rows, holds the docked panel to at most
+    TOOLBAR_BUDGET px and shows Unfold and Fold after Reset to Graph, whole and in reading order;
+    both are disabled with no row selected;
   - Unfold To Component on the island, its components loaded, opens the island and the grove and
     leaves every component row shown and closed;
   - Unfold To natronTestTree shows the bush closed and leaves the grove, where nothing matches, as it
@@ -17,7 +18,7 @@ a subcomponent payload) and a wide stage written at run time to $NATRON_GUI_TEST
     closed and unloaded, and says so;
   - Fold All Below closes every row under the island;
   - * on the current row, Shift-click on its arrow, the toolbar buttons in Below and To Component
-    scope, and Scene Graph: Unfold All Below, Fold All Below and Unfold To Component bound to K,
+    scope, and Scene Graph: Unfold All Below, Fold All Below and Unfold To Component bound to H,
     J and L do the same and load nothing; Shift-click on an open row's arrow collapses all below it;
   - on the wide stage Unfold All Below opens all 5,101 rows with children and no payload, and a timer
     posted as it starts fires while it is still running;
@@ -37,6 +38,9 @@ import traceback
 
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
 
+# The most width the Scene Graph panel's toolbar may hold the panel to: its widest group, the Display
+# section, with room for font differences.
+TOOLBAR_BUDGET = 480
 POLL_TIMEOUT_S = 20.0
 STARTUP_TIMEOUT_S = 60.0
 WIDE_TIMEOUT_S = 240.0
@@ -359,30 +363,43 @@ try:
     def panel_rect(widget):
         return QRect(widget.mapTo(panel(), QPoint(0, 0)), widget.size())
 
-    def check_row(label, names):
-        """Checks that the row of the panel's children named names, in that order left to right,
-        shows each whole inside the panel, and shoots it."""
+    def check_toolbar(names):
+        """Checks that the toolbar, whose groups wrap onto further rows, holds the panel to at most
+        TOOLBAR_BUDGET px, and that its widgets named names show whole inside the panel in reading
+        order, left to right on a row and row after row; reports its extent and shoots it. Returns
+        its rectangle."""
+        bar = child(QWidget, "sceneGraphToolbar")
+        require(bar is not None, "the panel has the toolbar")
         widgets = [child(QWidget, n) for n in names]
         missing = [n for n, w in zip(names, widgets) if w is None]
-        require(not missing, "the %s row has %r (missing %r)" % (label, names, missing))
+        require(not missing, "the toolbar has %r (missing %r)" % (names, missing))
         width = panel().width()
+        need = bar.minimumSizeHint().width()
         rects = [panel_rect(w) for w in widgets]
         hidden = [n for n, w in zip(names, widgets) if not w.isVisible()]
         out = [n for n, r in zip(names, rects) if r.left() < 0 or r.right() >= width]
         squeezed = [n for n, w in zip(names, widgets) if w.width() < w.minimumSizeHint().width()]
-        ordered = all(rects[i].right() < rects[i + 1].left() for i in range(len(rects) - 1))
-        one_line = all(r.top() < rects[0].bottom() and r.bottom() > rects[0].top() for r in rects)
-        report("NOTE %s row: panel %d px wide, row from %d to %d" % (label, width, rects[0].left(), rects[-1].right()))
-        check(not hidden and not out and not squeezed and ordered and one_line,
-              "the %s row fits the panel on one line in order (hidden %r, past the edge %r, squeezed %r, ordered %r, one line %r)"
-              % (label, hidden, out, squeezed, ordered, one_line))
-        top = min(r.top() for r in rects)
-        bottom = max(r.bottom() for r in rects)
-        path = os.path.join(OUT, "scene-graph-expand-row-%s.png" % label)
-        if panel().grab(QRect(0, top, width, bottom - top + 1)).save(path):
+
+        def before(a, b):
+            if a.top() < b.bottom() and a.bottom() > b.top():
+                return a.right() < b.left()
+            return a.bottom() < b.top()
+
+        ordered = all(before(rects[i], rects[i + 1]) for i in range(len(rects) - 1))
+        area = panel_rect(bar)
+        report("NOTE toolbar: panel %d px wide, toolbar %dx%d, its minimumSizeHint %d px wide"
+               % (width, area.width(), area.height(), need))
+        check(need <= TOOLBAR_BUDGET,
+              "the toolbar holds the panel to at most %d px (its minimumSizeHint is %d px wide)" % (TOOLBAR_BUDGET, need))
+        check(not hidden and not out and not squeezed and ordered,
+              "the toolbar shows its widgets whole in the panel in reading order (hidden %r, past the edge %r, squeezed %r, ordered %r)"
+              % (hidden, out, squeezed, ordered))
+        path = os.path.join(OUT, "scene-graph-expand-row-toolbar.png")
+        if panel().grab(area).save(path):
             report("SHOT " + path)
         else:
             report("NOTE could not save screenshot " + path)
+        return area
 
     def ancestor_of_class(widget, name):
         w = widget
@@ -519,8 +536,8 @@ try:
         require(expand_button() is not None and collapse_button() is not None, "the toolbar has Unfold and Fold buttons")
         check(str(expand_button().text()) == "Unfold" and str(collapse_button().text()) == "Fold",
               "the buttons read Unfold and Fold (got %r, %r)" % (expand_button().text(), collapse_button().text()))
-        check_row("toolbar", ["sceneGraphBulkScope", "sceneGraphBulk_load", "sceneGraphBulk_clearBelow", "sceneGraphResetDrawStates",
-                              "sceneGraphUnfold", "sceneGraphFold"])
+        check_toolbar(["sceneGraphBulkScope", "sceneGraphBulk_load", "sceneGraphBulk_clearBelow", "sceneGraphResetDrawStates",
+                       "sceneGraphUnfoldSelectedButton", "sceneGraphUnfold", "sceneGraphFold"])
         tree().selectionModel().clearSelection()
         QApplication.processEvents()
         check(not expand_button().isEnabled() and not collapse_button().isEnabled(), "Unfold and Fold are disabled with no row selected")
@@ -632,7 +649,7 @@ try:
         yield from collapse_island("after Unfold in Selected scope")
 
         # Editable shortcuts: one per kind of command.
-        rebind([("Scene Graph: Unfold All Below", Qt.Key_K, "K"), ("Scene Graph: Fold All Below", Qt.Key_J, "J"),
+        rebind([("Scene Graph: Unfold All Below", Qt.Key_H, "H"), ("Scene Graph: Fold All Below", Qt.Key_J, "J"),
                 ("Scene Graph: Unfold To Component", Qt.Key_L, "L")])
         select_rows([ISLAND])
         focus_tree()
@@ -649,10 +666,10 @@ try:
               % opened(BELOW_ISLAND))
         select_rows([ISLAND])
         focus_tree()
-        QTest.keyClick(tree(), Qt.Key_K)
+        QTest.keyClick(tree(), Qt.Key_H)
         summary = yield from finished()
-        check_all_below("K, bound to Scene Graph: Unfold All Below,", summary)
-        yield from check_nothing_loaded("K")
+        check_all_below("H, bound to Scene Graph: Unfold All Below,", summary)
+        yield from check_nothing_loaded("H")
 
         # A plain click on an unloaded row's arrow opens and loads it, as without the unfolder.
         QTest.mouseClick(tree().viewport(), Qt.LeftButton, Qt.NoModifier, arrow_point(BERRIES))

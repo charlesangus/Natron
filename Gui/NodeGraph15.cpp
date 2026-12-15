@@ -28,9 +28,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iostream>
 #include <optional>
 #include <set>
 #include <stdexcept>
+#include <string>
 
 GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
 CLANG_DIAG_OFF(deprecated)
@@ -45,6 +47,7 @@ CLANG_DIAG_ON(uninitialized)
 GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 
 #include "Engine/AppInstance.h"
+#include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
@@ -194,7 +197,7 @@ NodeGraph::moveInputArrowDestinationToNode(Edge* arrow,
     if (!source || !oldDest || !target) {
         return false;
     }
-    int preferredInput = target->getNode()->getPreferredInputForConnection();
+    int preferredInput = target->getNode()->getPreferredInputForConnection(source->getNode()->getOutputDataKindIfKnown());
     if (preferredInput == -1) {
         return false;
     }
@@ -217,11 +220,18 @@ NodeGraph::connectOutputArrowToNode(Edge* arrow,
                                     const NodeGuiPtr& target)
 {
     assert(arrow && arrow->isOutputEdge());
-    NodeGuiPtr source = arrow->getSource();
+
+    return connectSourceToPreferredInput(arrow->getSource(), target);
+}
+
+bool
+NodeGraph::connectSourceToPreferredInput(const NodeGuiPtr& source,
+                                         const NodeGuiPtr& target)
+{
     if (!source || !target || (target == source)) {
         return false;
     }
-    int preferredInput = target->getNode()->getPreferredInputForConnection();
+    int preferredInput = target->getNode()->getPreferredInputForConnection(source->getNode()->getOutputDataKindIfKnown());
     if (preferredInput == -1) {
         return false;
     }
@@ -233,6 +243,80 @@ NodeGraph::connectOutputArrowToNode(Edge* arrow,
                     NodesGuiList { target, targetInput->getSource(), source });
 
     return true;
+}
+
+// The kind of data a pipe carries: its source's output, or for an input with no source, what that
+// input takes. Polymorphic when the source's kind is not resolved.
+static DataKindEnum
+arrowDataKind(Edge* arrow)
+{
+    NodeGuiPtr sourceGui = arrow->getSource();
+    NodePtr source = sourceGui ? sourceGui->getNode() : NodePtr();
+    if (source) {
+        return source->getOutputDataKindIfKnown().value_or(eDataKindPolymorphic);
+    }
+    NodeGuiPtr destGui = arrow->isOutputEdge() ? NodeGuiPtr() : arrow->getDest();
+    NodePtr dest = destGui ? destGui->getNode() : NodePtr();
+    EffectInstancePtr effect = dest ? dest->getEffectInstance() : EffectInstancePtr();
+
+    return effect ? effect->getInputDataKind(arrow->getInputNumber()) : eDataKindPolymorphic;
+}
+
+// The pipe is put back as it was before the drag before the menu opens, so a menu closed with no
+// choice leaves the graph as it was. The edge is looked up again once the node exists, since
+// creating a node can rebuild a node's input edges.
+bool
+NodeGraph::launchTabMenuForDroppedArrow(Edge* arrow,
+                                        const QPointF& dropScenePos)
+{
+    const bool isOutput = arrow->isOutputEdge();
+    NodeGuiPtr fixedNode = isOutput ? arrow->getSource() : arrow->getDest();
+    if (!fixedNode) {
+        return false;
+    }
+    const int inputNb = isOutput ? -1 : arrow->getInputNumber();
+
+    TabMenuBridge::LaunchContext context;
+    context.inputKind = arrowDataKind(arrow);
+    context.network = TabMenuBridge::networkFilterOf(this);
+    context.initialText = std::string();
+    context.decorateArgs = [dropScenePos](CreateNodeArgs& args) {
+        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, dropScenePos.x(), 0);
+        args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, dropScenePos.y(), 1);
+    };
+    const QPointer<NodeGraph> graph(this);
+    const NodeGuiWPtr fixedWeak = fixedNode;
+    context.created = [graph, fixedWeak, isOutput, inputNb](const NodePtr& created) {
+        NodeGuiPtr fixed = fixedWeak.lock();
+        NodeGuiPtr createdGui = created ? std::dynamic_pointer_cast<NodeGui>(created->getNodeGui()) : NodeGuiPtr();
+        if (!graph || !fixed || !createdGui || (createdGui == fixed)) {
+            return;
+        }
+        if (isOutput) {
+            graph->connectSourceToPreferredInput(fixed, createdGui);
+        } else {
+            Edge* input = fixed->getInputArrow(inputNb);
+            if (input && handleConnectionError(fixed, createdGui, inputNb)) {
+                NodeGuiPtr oldSource = input->getSource();
+                QUndoCommand* command;
+                if (oldSource) {
+                    command = new InsertNodeCommand(graph.data(), input, createdGui);
+                } else {
+                    command = new ConnectCommand(graph.data(), input, NodeGuiPtr(), createdGui);
+                }
+                graph->pushUndoCommand(command, NodesGuiList { fixed, oldSource, createdGui });
+            }
+        }
+        fixed->refreshEdges();
+        createdGui->refreshEdges();
+    };
+
+    arrow->initLine();
+    fixedNode->refreshEdges();
+    scene()->update();
+
+    return TabMenuBridge::launch(this, context);
 }
 
 void
@@ -1394,8 +1478,21 @@ NodeGraph::mouseReleaseEvent(QMouseEvent* e)
         NodeGui* nearbyNode;
         Edge* nearbyEdge;
         NearbyItemEnum nearbyItemCode = hasItemNearbyMouse(e->pos(), &nearbyNode, &nearbyEdge);
+        // The dragged pipe's free end sits under the cursor, so it is always found near the drop.
+        const bool dropOnEmptySpace = (nearbyItemCode == eNearbyItemNone) || (((nearbyItemCode == eNearbyItemNodeEdge) || (nearbyItemCode == eNearbyItemEdgeBendPoint)) && (nearbyEdge == _imp->_arrowSelected));
 
-        if (nearbyItemCode == eNearbyItemNode) {
+        if (dropOnEmptySpace && modCASIsShift(e)) {
+            if (launchTabMenuForDroppedArrow(_imp->_arrowSelected, mapToScene(e->pos()))) {
+                // The node chosen is wired by the menu's callback; nothing to disconnect here.
+                foundSrc = true;
+            } else {
+                static bool reported = false;
+                if (!reported) {
+                    reported = true;
+                    std::cerr << "Node graph: the Tab menu is unavailable, so a Shift-dropped pipe is released as without Shift." << std::endl;
+                }
+            }
+        } else if (nearbyItemCode == eNearbyItemNode) {
             NodeGuiPtr targetNode = nearbyNode->shared_from_this();
             if (targetNode != nodeHoldingEdge) {
                 if ( !_imp->_arrowSelected->isOutputEdge() ) {
@@ -1437,7 +1534,7 @@ NodeGraph::mouseReleaseEvent(QMouseEvent* e)
                 NearbyItemEnum nearbyItemCode = hasItemNearbyMouse(e->pos(), &nearbyNode, &nearbyEdge);
 
                 if (nearbyItemCode == eNearbyItemNode || nearbyItemCode == eNearbyItemBackdropFrame) {
-                    showNodePanel(false, modCASIsShift(e), nearbyNode);
+                    showNodePanel(false, modCASIsShift(e), nearbyNode, e->globalPos());
                 }
             }
         } else if (!_imp->_selection.empty()) {

@@ -24,6 +24,20 @@ _ADAPTER_PATH = os.path.join(
 
 _DEFAULT_SPACE_MODE_ORDER = ["anchored_fuzzy", "non_anchored_fuzzy", "consecutive"]
 
+_CORE_CREATE_ORDER_TESTS_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..",
+    "Gui", "Resources", "TabTabTab", "tests", "test_create_order.py",
+)
+
+
+def _load_core_create_order_tests():
+    spec = importlib.util.spec_from_file_location(
+        "tabtabtab_core_create_order_tests", _CORE_CREATE_ORDER_TESTS_PATH
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
 
 class _FakeQIcon(object):
     def __init__(self, path):
@@ -891,6 +905,18 @@ class NatronAdapterTests(unittest.TestCase):
 
         self.assertEqual(self._labels(items), ["Blur", "Dot", "Grade"])
 
+    def test_polymorphic_input_kind_lists_every_node_with_an_input_and_no_command(self):
+        h = self._load_adapter()
+        self._kind_menu(h)
+
+        h.module.launch(_FakeApp(), {"inputKind": "polymorphic", "needsPrimPathKnob": False})
+        items = h.module._plugin.get_items()
+
+        # USDPreviewSurface is a source: the pipe would have nowhere to connect.
+        self.assertEqual(self._labels(items), [
+            "Blur", "Dot", "Grade", "USDEditTransform", "USDMerge", "USDPrune", "USDXformPrim",
+        ])
+
     def test_plain_launch_after_a_filtered_one_lists_everything(self):
         h = self._load_adapter()
         self._kind_menu(h)
@@ -979,6 +1005,7 @@ class NatronAdapterTests(unittest.TestCase):
         def node(label, kinds):
             action = _plugin_action(label, label)
             action._properties["natronInputKinds"] = kinds
+            action._properties["natronInputKind"] = kinds.split(",")[0]
             return action
 
         self._set_nodes_menu(h, [
@@ -1011,7 +1038,7 @@ class NatronAdapterTests(unittest.TestCase):
         h.module.launch(_FakeApp(), {"selectedKind": "deep"})
         items = h.module._plugin.get_items()
 
-        self.assertEqual(self._labels(items), ["DeepHoldout", "DeepMerge", "DeepToImage", "Dot", "Preferences"])
+        self.assertEqual(self._labels(items), ["Constant", "DeepHoldout", "DeepMerge", "DeepToImage", "Dot", "Preferences", "USDCamera"])
 
     def test_selected_scene_node_lists_nodes_with_a_scene_input_only(self):
         h = self._load_adapter()
@@ -1020,7 +1047,7 @@ class NatronAdapterTests(unittest.TestCase):
         h.module.launch(_FakeApp(), {"selectedKind": "scene"})
         items = h.module._plugin.get_items()
 
-        self.assertEqual(self._labels(items), ["Dot", "Preferences", "Project3D", "USDMerge", "USDPrune"])
+        self.assertEqual(self._labels(items), ["Constant", "Dot", "Preferences", "Project3D", "USDCamera", "USDMerge", "USDPrune"])
 
     def test_selected_image_node_lists_nodes_with_an_image_input_only(self):
         h = self._load_adapter()
@@ -1029,7 +1056,42 @@ class NatronAdapterTests(unittest.TestCase):
         h.module.launch(_FakeApp(), {"selectedKind": "image"})
         items = h.module._plugin.get_items()
 
-        self.assertEqual(self._labels(items), ["Blur", "DeepFromImage", "DeepHoldout", "Dot", "Preferences", "Project3D"])
+        self.assertEqual(self._labels(items), ["Blur", "Constant", "DeepFromImage", "DeepHoldout", "Dot", "Preferences", "Project3D", "USDCamera"])
+
+    def test_selected_kind_lists_zero_input_nodes_for_every_kind(self):
+        for kind in ("image", "scene", "deep"):
+            h = self._load_adapter()
+            self._selected_kind_menu(h)
+
+            h.module.launch(_FakeApp(), {"selectedKind": kind})
+            labels = self._labels(h.module._plugin.get_items())
+
+            self.assertIn("Constant", labels, kind)
+            self.assertIn("USDCamera", labels, kind)
+
+    def test_selected_kind_still_drops_a_mask_only_node_of_another_kind(self):
+        h = self._load_adapter()
+        self._selected_kind_menu(h)
+        mask_only = _plugin_action("MaskOnly", "MaskOnly")
+        mask_only._properties["natronInputKinds"] = ""
+        mask_only._properties["natronInputKind"] = "scene"
+        self._set_nodes_menu(h, [_submenu("Other", [mask_only, _plugin_action("Constant", "Constant")])])
+
+        h.module.launch(_FakeApp(), {"selectedKind": "image"})
+        labels = self._labels(h.module._plugin.get_items())
+
+        self.assertNotIn("MaskOnly", labels)
+        self.assertIn("Constant", labels)
+
+    def test_input_kind_context_still_drops_zero_input_nodes_with_a_selected_kind(self):
+        h = self._load_adapter()
+        self._selected_kind_menu(h)
+
+        h.module.launch(_FakeApp(), {"inputKind": "image", "selectedKind": "image"})
+        labels = self._labels(h.module._plugin.get_items())
+
+        self.assertNotIn("Constant", labels)
+        self.assertNotIn("USDCamera", labels)
 
     def test_network_nodes_are_listed_only_for_a_network_kind(self):
         h = self._load_adapter()
@@ -1069,10 +1131,12 @@ class NatronAdapterTests(unittest.TestCase):
         self._selected_kind_menu(h)
         blur = _plugin_action("Blur", "Blur")
         blur._properties["natronInputKinds"] = "image"
+        blur._properties["natronInputKind"] = "image"
         constant = _plugin_action("Constant", "Constant")
         constant._properties["natronInputKinds"] = ""
         merge = _plugin_action("DeepMerge", "DeepMerge")
         merge._properties["natronInputKinds"] = "deep"
+        merge._properties["natronInputKind"] = "deep"
         self._set_nodes_menu(h, [
             _submenu("Merge", [merge, _FakeAction(text="Script Action")]),
             _submenu("Filter", [blur]),
@@ -1087,9 +1151,7 @@ class NatronAdapterTests(unittest.TestCase):
         h.module.launch(app, {"selectedKind": "image"})
         items = h.module._plugin.get_items()
 
-        # Constant has a plug-in and no inputs, so it stays out: only the action
-        # without a plug-in escapes the filter.
-        self.assertEqual(self._labels(items), ["Blur", "Preferences", "Script Action"])
+        self.assertEqual(self._labels(items), ["Blur", "Constant", "Preferences", "Script Action"])
         action = [i for i in items if i["menupath"] == "Merge/Script Action"][0]
         h.module._plugin.invoke(action)
         h.module._plugin.closed()
@@ -1329,6 +1391,37 @@ class NatronAdapterTests(unittest.TestCase):
         _args, kwargs = h.core.launch.call_args
         self.assertEqual(kwargs["space_mode_order"], _DEFAULT_SPACE_MODE_ORDER)
         self.assertTrue(kwargs["scroll_enabled"])
+
+    def test_launch_with_empty_initial_text_opens_an_empty_field(self):
+        h = self._load_adapter()
+        h.natron_ns.getSettings = lambda: _FakeSettings({})
+
+        h.module.launch(_FakeApp())
+        self.assertIsNone(h.core.launch.call_args[1]["initial_text"])
+        h.module.launch(_FakeApp(), {"inputKind": "image"}, initial_text="")
+
+        self.assertEqual(h.core.launch.call_args[1]["initial_text"], "")
+
+    def test_empty_initial_text_clears_the_last_search_in_the_real_core(self):
+        h = self._load_adapter()
+        h.natron_ns.getSettings = lambda: _FakeSettings({})
+        helpers = _load_core_create_order_tests()
+        core = helpers._load_core()
+        widget, _events = helpers._widget(core)
+        widget.things_model.set_scroll_enabled = lambda enabled: None
+        widget.parent = lambda: object()
+        widget.under_cursor = lambda: None
+        widget.raise_ = lambda: None
+        widget.show = widget._refresh_before_show
+        core._tabtabtab_instance = widget
+        h.core.launch = core.launch
+
+        widget.create()
+        h.module.launch(_FakeApp())
+        self.assertEqual(widget.input.text(), " Blur [Filter]")
+        h.module.launch(_FakeApp(), {"inputKind": "image"}, initial_text="")
+
+        self.assertEqual(widget.input.text(), "")
 
     def test_launch_reparents_cached_popup_to_launching_window(self):
         h = self._load_adapter()

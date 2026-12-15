@@ -111,6 +111,9 @@ bool renderGhostImage(const Settings& settings,
 // A hash of an image's size and pixels, for cache keys; 0 for an empty image.
 uint64_t hashImage(const Optics::ApertureImage& image);
 
+// What Cache keys an image on: every setting and the image layer's imageKey, or its hash without one.
+std::vector<uint64_t> cacheKey(const Settings& settings);
+
 // Fills the image layer of a ghost image about to be rendered, into storage the loader owns;
 // false once the render is aborted.
 typedef std::function<bool(Optics::ApertureImage*)> ImageLoader;

@@ -157,6 +157,16 @@ parallaxApplies(const Optics::ApertureParams& a)
     return scratches || dust;
 }
 
+double
+apertureOpening(const Optics::ApertureParams& aperture)
+{
+    const auto opening = [](double size) {
+        return std::clamp(std::isfinite(size) ? size : 0., 1e-8, 1.);
+    };
+
+    return std::sqrt(opening(aperture.sizeX) * opening(aperture.sizeY));
+}
+
 std::vector<uint64_t>
 cacheKey(const Settings& s)
 {
@@ -221,10 +231,7 @@ renderTexture(const Settings& settings,
     Texture texture;
     texture.size = n;
     texture.peak = *std::max_element(power.begin(), power.end());
-    const auto opening = [](double size) {
-        return std::clamp(std::isfinite(size) ? size : 0., 1e-8, 1.);
-    };
-    texture.opening = std::sqrt(opening(settings.aperture.sizeX) * opening(settings.aperture.sizeY));
+    texture.opening = apertureOpening(settings.aperture);
     const std::size_t row = (std::size_t)n + 1;
     texture.integral.assign(row * row, 0.);
     for (int y = 0; y < n; ++y) {

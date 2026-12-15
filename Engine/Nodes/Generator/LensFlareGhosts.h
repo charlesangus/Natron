@@ -94,6 +94,20 @@ static_assert(3 * DiscMesh::triangleCount(kMaxDivisions + 1) > INT_MAX);
 constexpr double kPreprocessWavelengthNm = 560.;
 // Ghosts whose mean triangle intensity is at most this are black.
 constexpr double kBlackGhostIntensity = 1e-9;
+// The preprocessing skips traced triangles smaller than this on the image plane, in mm².
+constexpr double kMinPreprocessTriangleArea = 1e-6;
+// How far past a clear aperture, as a fraction of its semi-diameter, a ray still counts as inside
+// it. The initial grid's outer ring lies exactly on the front surface's rim, where rounding alone
+// would put its rays either side of rrel = 1 (and differently on the CPU and the GPU); 1e-5 is
+// tens of float ulps and a fifth of a micron on a 20 mm rim. lensflare_mesh.slang mirrors it.
+constexpr double kClearApertureTolerance = 1e-5;
+
+// Whether a ray of this TraceResult::rrel passed inside every clear aperture.
+inline bool
+insideClearApertures(double rrel)
+{
+    return rrel <= 1. + kClearApertureTolerance;
+}
 
 // One ghost's ray grid on the front surface: a DiscMesh of divisions rings and radius, its x axis
 // turned to the light's azimuth and moved to centre.
@@ -129,7 +143,7 @@ std::vector<Optics::TraceResult> traceGrid(const Optics::TraceSystem& system,
                                            const Optics::Vec3& direction,
                                            int wavelengthIndex);
 
-// The rays a grid is fitted to: traced, inside every clear aperture (rrel <= 1), and through the
+// The rays a grid is fitted to: traced, inside every clear aperture (insideClearApertures), and through the
 // stop within 1 / fStop of its semi-diameter. The stop test is dropped when no ray passes it.
 std::vector<char> raysInsideGhost(const std::vector<Optics::TraceResult>& rays, double fStop);
 
@@ -142,6 +156,34 @@ struct PreprocessSettings {
     // Keeps only this ghost (an enumerateGhosts() index), however dim; -1 keeps by intensity.
     int isolateGhost = -1;
 };
+
+// A ghost's preprocessing trace of one grid at one wavelength.
+struct GhostStats {
+    // Whether any triangle with a ray inside the housing reached the image plane.
+    bool hasTriangles = false;
+    // Over those triangles: the mean of reflectance times grid area over traced area, and the mean
+    // and population variance of the traced areas.
+    double meanIntensity = 0.;
+    double meanArea = 0.;
+    double areaVariance = 0.;
+    // The circle around the grid vertices whose rays are inside the ghost (raysInsideGhost), in the
+    // grid's unrotated, uncentred frame and grown by one ring spacing.
+    bool hasBounds = false;
+    Vec2 boundsCentre;
+    double boundsRadius = 0.;
+};
+
+GhostStats measureGhost(const Optics::TraceSystem& system,
+                        const GhostGrid& grid,
+                        const Optics::Vec3& direction,
+                        int wavelengthIndex,
+                        double fStop);
+
+// The cull and division mapping of preprocessGhosts: grids[i] is ghost i's initial grid and
+// stats[i] its measurement.
+std::vector<GhostGrid> selectGhosts(const std::vector<GhostGrid>& grids,
+                                    const std::vector<GhostStats>& stats,
+                                    const PreprocessSettings& settings);
 
 // Traces every ghost's initial grid at the system's wavelengthIndex, drops black, dim and fully
 // vignetted ghosts, gives the rest divisions by how unevenly their triangles are stretched and fits

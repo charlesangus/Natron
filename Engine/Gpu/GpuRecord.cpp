@@ -178,12 +178,15 @@ GpuRecordContext::beginCommandBuffer(VkCommandBuffer& out)
 }
 
 GpuStatus
-GpuRecordContext::chargeWork(uint64_t work)
+GpuRecordContext::chargeWork(uint64_t work, bool measured)
 {
     if (GpuStatus s = recordable("GpuRecordContext::chargeWork"); !s) {
         return s;
     }
     work_ += work;
+    if (!measured) {
+        unmeasured_ = true;
+    }
     if (work_ < batchWork()) {
         return {};
     }
@@ -199,7 +202,7 @@ GpuRecordContext::chargeWork(uint64_t work)
         }
         return status;
     }
-    finished_.push_back({ cmd_, work_ });
+    finished_.push_back({ cmd_, work_, unmeasured_ });
     if (gBatchWorkForTests.load(std::memory_order_relaxed) != 0) {
         uint64_t largest = gLargestBatchWorkForTests.load(std::memory_order_relaxed);
         while ((work_ > largest) && !gLargestBatchWorkForTests.compare_exchange_weak(largest, work_, std::memory_order_relaxed)) {
@@ -207,6 +210,7 @@ GpuRecordContext::chargeWork(uint64_t work)
     }
     cmd_ = next;
     work_ = 0;
+    unmeasured_ = false;
     return {};
 }
 
@@ -669,7 +673,7 @@ GpuRecordContext::beginRaster(const GpuTexture& attachment, const std::array<flo
     for (size_t i = 0; i < 4; ++i) {
         value.float32[i] = clear[i];
     }
-    return openRaster(where, attachment, value, depth, depthClear);
+    return openRaster(where, attachment, &value, depth, depthClear);
 }
 
 GpuStatus
@@ -684,11 +688,21 @@ GpuRecordContext::beginRasterUint(const GpuTexture& attachment, const std::array
     for (size_t i = 0; i < 4; ++i) {
         value.uint32[i] = clear[i];
     }
-    return openRaster(where, attachment, value, depth, depthClear);
+    return openRaster(where, attachment, &value, depth, depthClear);
 }
 
 GpuStatus
-GpuRecordContext::openRaster(const char* where, const GpuTexture& attachment, const VkClearColorValue& clear,
+GpuRecordContext::beginRasterKeep(const GpuTexture& attachment)
+{
+    const char* where = "GpuRecordContext::beginRasterKeep";
+    if (rendered_ != &attachment) {
+        return { VK_ERROR_INITIALIZATION_FAILED, std::string(where) + ": the attachment is not the one the last raster pass ended" };
+    }
+    return openRaster(where, attachment, nullptr, nullptr, 1.0f);
+}
+
+GpuStatus
+GpuRecordContext::openRaster(const char* where, const GpuTexture& attachment, const VkClearColorValue* clear,
                              const GpuTexture* depth, float depthClear)
 {
     if (!isRaster()) {
@@ -706,11 +720,13 @@ GpuRecordContext::openRaster(const char* where, const GpuTexture& attachment, co
         return { VK_ERROR_INITIALIZATION_FAILED, std::string(where) + ": the depth texture is not a depth attachment of the colour attachment's extent" };
     }
 
-    // The draws read vertex, index and indirect data that earlier dispatches and copies wrote. The attachments'
-    // old texels are discarded, so an earlier pass's writes and copies need only finish first.
+    // The draws read vertex, index and indirect data that earlier dispatches and copies wrote. Cleared, the
+    // attachments' old texels are discarded, so an earlier pass's writes and copies need only finish first; kept,
+    // they come from the transfer layout endRaster() left them in, with the pass's writes made visible again.
     VkImageMemoryBarrier2 toAttachment[2] = {
         attachmentBarrier(attachment, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
-                          VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                          VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                          clear ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                           VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                           VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                           VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL),
@@ -735,9 +751,11 @@ GpuRecordContext::openRaster(const char* where, const GpuTexture& attachment, co
     VkRenderingAttachmentInfo colour { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
     colour.imageView = attachment.view();
     colour.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    colour.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    colour.loadOp = clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
     colour.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    colour.clearValue.color = clear;
+    if (clear) {
+        colour.clearValue.color = *clear;
+    }
     // Nothing reads the depth after the pass, so it need not be stored.
     VkRenderingAttachmentInfo depthInfo { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
     if (depth) {
@@ -1532,6 +1550,7 @@ GpuRecordContext::runBatchesBeforeLast(std::span<const VkSemaphoreSubmitInfo> wa
             return stopped();
         }
         const uint64_t work = finished_[i].work;
+        const bool unmeasured = finished_[i].unmeasured;
         const auto begin = std::chrono::steady_clock::now();
         GpuStatus status = submitFenced(finished_[i].cmd, (i == 0) ? waits : std::span<const VkSemaphoreSubmitInfo>(), timeoutNs, stop);
         if (!status) {
@@ -1539,7 +1558,7 @@ GpuRecordContext::runBatchesBeforeLast(std::span<const VkSemaphoreSubmitInfo> wa
         }
         const uint64_t ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - begin).count());
         // A batch behind others on the queue looks slow, which only makes later batches shorter than they need be.
-        if ((ns > 0) && (work > 0) && ((i > 0) || (externalWaits_.empty() && timelineWaits_.empty()))) {
+        if (!unmeasured && (ns > 0) && (work > 0) && ((i > 0) || (externalWaits_.empty() && timelineWaits_.empty()))) {
             const double sample = static_cast<double>(work) * static_cast<double>(kBatchTargetNs) / static_cast<double>(ns);
             const uint64_t measured = (sample >= static_cast<double>(kMaxBatchWork)) ? kMaxBatchWork : std::max(kMinBatchWork, static_cast<uint64_t>(sample));
             std::atomic<uint64_t>& learned = registry_.learnedBatchWork_;

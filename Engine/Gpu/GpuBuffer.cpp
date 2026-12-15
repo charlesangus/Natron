@@ -124,6 +124,16 @@ GpuBuffer::reset()
     exportInfo_.reset();
 }
 
+GpuStatus
+GpuBuffer::invalidate() const
+{
+    if (!device_ || !allocation_ || !mapped_) {
+        return {};
+    }
+    return device_->check(vmaInvalidateAllocation(device_->allocator(), allocation_, 0, VK_WHOLE_SIZE),
+                          "vmaInvalidateAllocation");
+}
+
 VkDeviceAddress
 GpuBuffer::deviceAddress(GpuDevice& dev) const
 {

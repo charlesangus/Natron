@@ -306,3 +306,7 @@ Release gate run 49587736884 (15135d91bf): the `Tests/Tests` link was killed by 
 ### test-failure — 2026-12-15 — natron-executor-3
 refs: M878
 Release gate run 49617397065 (15135d91bf): `NatronUtilityRasterPart4` and `USDRenderNodeTest` passed only on retry (flakes).
+
+### change-request — 2026-12-15 — natron-executor-3
+refs: M878
+**Paint Preview Follows Upstream Rewiring.** With a geometry paint node's panel open, the viewer re-checks whether the preview binding applies only when the viewer's inputs or the paint node's own inputs change, since M878 - Scene Index Material Bindings (18e6e38c78). Rewiring further upstream, so that the paint node's input newly reaches the viewed node (or stops reaching it), still leaves the preview stale until the panel is re-raised. Goal: re-check on any graph change that can alter whether the viewed node feeds the paint node, without walking the graph on every edit.

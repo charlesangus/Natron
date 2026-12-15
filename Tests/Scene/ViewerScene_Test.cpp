@@ -52,6 +52,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/Blur.h"
 #include "Engine/Nodes/Generator/Constant.h"
+#include "Engine/Nodes/Geometry/GeoMerge.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Scene/GeoTexturePaint.h"
@@ -907,6 +908,54 @@ TEST_F(ViewerSceneTest, GeometryPaintPreviewLeavesViewersItDoesNotApplyTo)
     _viewerNode->disconnectInput(0);
     connectNodes(constant, _viewerNode, 0, true);
     expectLeftAlone("image again");
+}
+
+TEST_F(ViewerSceneTest, GeometryPaintPreviewAppliesOncePluggedIntoTheViewedGeometry)
+{
+    NodePtr grid = createGeoGrid();
+    NodePtr other = createGeoGrid();
+    NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOMERGE));
+    NodePtr paint = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOTEXTUREPAINT));
+    ASSERT_TRUE(grid && other && merge && paint);
+    connectNodes(grid, merge, 0, true);
+    connectNodes(other, merge, 1, true);
+    connectNodes(merge, _viewerNode, 0, true);
+    ASSERT_EQ(eDataKindGeometry, _viewer->getActiveInputDataKind());
+
+    // Requested while the paint node has no geometry input: it does not apply yet.
+    _viewer->setGeometryPaintPreview(paint);
+    EXPECT_EQ(paint, _viewer->getGeometryPaintPreview());
+    EXPECT_TRUE(_viewer->getAppliedGeometryPaintPreview() == nullptr);
+
+    // Plugging the viewed merge into the paint node changes no input of the viewer.
+    const U64 unpluggedHash = _viewer->getHash();
+    connectNodes(merge, paint, kGeoTexturePaintInputGeometry, true);
+    EXPECT_EQ(paint, _viewer->getAppliedGeometryPaintPreview());
+    EXPECT_NE(unpluggedHash, _viewer->getHash());
+    std::list<ViewerInstance*> reached;
+    paint->hasViewersConnected(&reached);
+    ASSERT_EQ(1u, reached.size());
+    EXPECT_EQ(_viewer, reached.front());
+
+    EXPECT_NE(ViewerInstance::eViewerRenderRetCodeFail, renderFrame());
+    ScenePayload previewed;
+    std::string error;
+    ASSERT_TRUE(_viewer->getLastEvaluatedScene(0, &previewed, &error)) << error;
+    EXPECT_TRUE(previewed.getGeometryBinding() != nullptr);
+    EXPECT_GT(countViewerBoundMeshes(previewed), 0u);
+
+    // Unplugging it again stops the preview applying, though it stays requested.
+    paint->disconnectInput(kGeoTexturePaintInputGeometry);
+    EXPECT_EQ(paint, _viewer->getGeometryPaintPreview());
+    EXPECT_TRUE(_viewer->getAppliedGeometryPaintPreview() == nullptr);
+    reached.clear();
+    paint->hasViewersConnected(&reached);
+    EXPECT_TRUE(reached.empty());
+
+    // Once the request moves elsewhere, the paint node's inputs no longer move it.
+    _viewer->setGeometryPaintPreview(NodePtr());
+    connectNodes(merge, paint, kGeoTexturePaintInputGeometry, true);
+    EXPECT_TRUE(_viewer->getAppliedGeometryPaintPreview() == nullptr);
 }
 
 class SceneDisplaySourceTest

@@ -1358,6 +1358,12 @@ struct SceneViewportRenderer::Implementation {
     // by any other that reads them: the guides are built on the main thread while frames render.
     mutable std::mutex rulesMutex;
     SceneDrawFilter::WeakPtr drawFilter;
+    // The stage editor's display overrides as last handed to the draw that shows the view, and
+    // the engine filter that holds Storm's; null when it holds none. Need shownOverridesMutex.
+    mutable std::mutex shownOverridesMutex;
+    std::shared_ptr<const SceneDisplayOverrides> shownOverrides;
+    SceneDrawFilter* overridesFilter = nullptr;
+    std::shared_ptr<const SceneDisplayOverrides> filterOverrides;
     // The engine's render index, which its texture budget filter is found by; empty without one.
     std::string engineInstanceId;
     // Set by the render thread after a render, read by the main thread to ask for the frames that
@@ -2925,6 +2931,7 @@ struct SceneViewportRenderer::Implementation {
             return false;
         }
         drawFilter = SceneDrawFilter::find(filterInstanceId);
+        forgetFilterOverrides();
         engineInstanceId = filterInstanceId;
         if (SceneDrawFilter* filter = get_pointer(drawFilter)) {
             filter->setAdmitting(fillPaced && RenderDelegates::isStorm(rendererId));
@@ -2986,6 +2993,7 @@ struct SceneViewportRenderer::Implementation {
             retireEngine();
         }
         drawFilter = SceneDrawFilter::WeakPtr();
+        forgetFilterOverrides();
         forgetEngineInstance();
         drawRevealing = false;
         everyLightHidden = false;
@@ -3149,6 +3157,10 @@ struct SceneViewportRenderer::Implementation {
         drawStats.visibilitySent = filter->getVisibilitySentCount();
         drawStats.heldInvisible = filter->getHeldInvisibleCount();
         drawStats.maskedInstances = filter->getMaskedInstanceCount();
+        drawStats.overrideAdded = filter->getOverrideAddedSentCount();
+        drawStats.overrideRemoved = filter->getOverrideRemovedSentCount();
+        drawStats.displayColorDirtied = filter->getDisplayColorDirtiedSentCount();
+        drawStats.materialBindingsDirtied = filter->getMaterialBindingsDirtiedSentCount();
         if (drawStats.inputAdded != 0) {
             // The harness compares this with its own wall clock, and the filter keeps a steady one.
             const auto sinceAdded = SceneDrawFilter::Clock::now() - filter->getLastInputAddedTime();
@@ -3287,6 +3299,7 @@ struct SceneViewportRenderer::Implementation {
                             filter ? (filter->getShownSentCount() - shownBefore) : 0, stepped != 0);
         }
         serviceBudget(filter);
+        serviceDisplayOverrides(filter);
         {
             const Span span(this, "drawStats");
             refreshLightsHidden();
@@ -5554,6 +5567,49 @@ struct SceneViewportRenderer::Implementation {
     }
 
     // Needs stageMutex, on the thread holding the engine. Storm's filter alone takes the budget.
+    void forgetFilterOverrides()
+    {
+        std::lock_guard<std::mutex> lock(shownOverridesMutex);
+        overridesFilter = nullptr;
+        filterOverrides.reset();
+    }
+
+    /**
+     * Storm shows the editor's display overrides through the engine's filter; another renderer
+     * through the progressive render's, the engine's then holding none. Same needs as
+     * serviceDrawFilter().
+     **/
+    void serviceDisplayOverrides(SceneDrawFilter* filter)
+    {
+        const std::shared_ptr<SceneStageEditor> editor = getStageEditor();
+        const std::shared_ptr<const SceneDisplayOverrides> overrides = editor ? editor->displayOverrides() : std::shared_ptr<const SceneDisplayOverrides>();
+        const bool storm = (rendererId == kRenderDelegateStormId);
+        const std::shared_ptr<const SceneDisplayOverrides> stormOverrides = storm ? overrides : std::shared_ptr<const SceneDisplayOverrides>();
+        bool apply = false;
+        {
+            std::lock_guard<std::mutex> lock(shownOverridesMutex);
+            shownOverrides = overrides;
+            apply = filter && ((filter != overridesFilter) || (stormOverrides != filterOverrides));
+        }
+        if (apply) {
+            const Span span(this, "displayOverrides");
+            filter->applyDisplayOverrides(stormOverrides ? *stormOverrides : SceneDisplayOverrides());
+            std::lock_guard<std::mutex> lock(shownOverridesMutex);
+            overridesFilter = filter;
+            filterOverrides = stormOverrides;
+        }
+        if (progressive) {
+            progressive->setDisplayOverrides(storm ? std::shared_ptr<const SceneDisplayOverrides>() : overrides);
+        }
+    }
+
+    std::shared_ptr<const SceneDisplayOverrides> getShownOverrides() const
+    {
+        std::lock_guard<std::mutex> lock(shownOverridesMutex);
+
+        return shownOverrides;
+    }
+
     void serviceBudget(SceneDrawFilter* filter)
     {
         const Span serviceSpan(this, "budgetService");
@@ -7167,6 +7223,49 @@ const std::vector<SceneViewportRenderer::DrawnBox>&
 SceneViewportRenderer::getDrawnBoxes() const
 {
     return _imp->drawnBoxes;
+}
+
+std::size_t
+SceneViewportRenderer::getShownOverrideCount() const
+{
+    const std::shared_ptr<const SceneDisplayOverrides> overrides = _imp->getShownOverrides();
+
+    return overrides ? overrides->size() : 0;
+}
+
+std::vector<std::string>
+SceneViewportRenderer::getShownOverridePaths() const
+{
+    std::vector<std::string> paths;
+    if (const std::shared_ptr<const SceneDisplayOverrides> overrides = _imp->getShownOverrides()) {
+        paths.reserve(overrides->size());
+        for (const auto& entry : *overrides) {
+            paths.push_back(entry.first.GetString());
+        }
+    }
+
+    return paths;
+}
+
+bool
+SceneViewportRenderer::getShownOverrideColour(const std::string& primPath,
+                                              std::size_t element,
+                                              std::array<float, 3>* colour,
+                                              std::string* interpolation) const
+{
+    const std::shared_ptr<const SceneDisplayOverrides> overrides = _imp->getShownOverrides();
+    if (!overrides || !SdfPath::IsValidPathString(primPath)) {
+        return false;
+    }
+    const auto it = overrides->find(SdfPath(primPath));
+    if ((it == overrides->end()) || (element >= it->second.displayColor.size())) {
+        return false;
+    }
+    const GfVec3f& c = it->second.displayColor[element];
+    *colour = { c[0], c[1], c[2] };
+    *interpolation = it->second.interpolation.GetString();
+
+    return true;
 }
 
 SceneViewportRenderer::DrawFilterStats
@@ -15368,6 +15467,10 @@ SceneViewport::publishDrawStats()
     published[QString::fromUtf8("visibilitySent")] = QVariant::fromValue<qulonglong>(stats.visibilitySent);
     published[QString::fromUtf8("heldInvisible")] = QVariant::fromValue<qulonglong>(stats.heldInvisible);
     published[QString::fromUtf8("maskedInstances")] = QVariant::fromValue<qulonglong>(stats.maskedInstances);
+    published[QString::fromUtf8("overrideAdded")] = QVariant::fromValue<qulonglong>(stats.overrideAdded);
+    published[QString::fromUtf8("overrideRemoved")] = QVariant::fromValue<qulonglong>(stats.overrideRemoved);
+    published[QString::fromUtf8("displayColorDirtied")] = QVariant::fromValue<qulonglong>(stats.displayColorDirtied);
+    published[QString::fromUtf8("materialBindingsDirtied")] = QVariant::fromValue<qulonglong>(stats.materialBindingsDirtied);
     published[QString::fromUtf8("lastInputAddedEpochMs")] = QVariant::fromValue<qlonglong>(stats.lastInputAddedEpochMs);
     published[QString::fromUtf8("stageEdits")] = QVariant::fromValue<qulonglong>(stats.stageEdits);
     published[QString::fromUtf8("stageLoadEdits")] = QVariant::fromValue<qulonglong>(stats.stageLoadEdits);
@@ -16933,6 +17036,30 @@ SceneViewport::select(const QStringList& paths,
         break;
     }
     setSelection(selection);
+}
+
+QStringList
+SceneViewport::surfaceColourPrims() const
+{
+    QStringList paths;
+    for (const std::string& path : _imp->renderer.getShownOverridePaths()) {
+        paths.push_back(QString::fromStdString(path));
+    }
+
+    return paths;
+}
+
+QVariantList
+SceneViewport::surfaceColourAt(const QString& primPath,
+                               int element) const
+{
+    std::array<float, 3> colour {};
+    std::string interpolation;
+    if ((element < 0) || !_imp->renderer.getShownOverrideColour(primPath.toStdString(), std::size_t(element), &colour, &interpolation)) {
+        return QVariantList();
+    }
+
+    return QVariantList { double(colour[0]), double(colour[1]), double(colour[2]), QString::fromStdString(interpolation) };
 }
 
 void
@@ -19399,6 +19526,7 @@ SceneViewport::paintGL()
         setProperty("natronGeoRefreshRebuilds", QVariant::fromValue<qulonglong>(_imp->geoDisplay->getRefreshRebuildCount()));
         setProperty("natronGeoLayerStaged", _imp->geoDisplay->stagesGeometryLayer());
         setProperty("natronGeoShownPoints", _imp->geoDisplay->getShownPointCount());
+        setProperty("natronGeoSurfaceColourPrims", int(_imp->renderer.getShownOverrideCount()));
         {
             const std::shared_ptr<GeoViewerLayer>& shownLayer = _imp->requestedPayload.getGeometry();
             const std::optional<GeoViewerLayer::Template> shownTemplate = shownLayer ? shownLayer->getTemplate() : std::nullopt;

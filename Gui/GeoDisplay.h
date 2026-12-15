@@ -207,6 +207,14 @@ public:
     // The frame the viewed geometry last synced was evaluated at; false before any.
     bool getRefreshFrame(int* frame) const;
 
+    /**
+     * @brief The displayColor the first active Colour visualiser paints the shown mesh, curves and
+     * points prims with while visualisers are shown, as of the last sync; null when none paints,
+     * or its attribute is missing. Remade only when the geometry, the scene index serving it or
+     * that visualiser changes.
+     **/
+    std::shared_ptr<const SceneDisplayOverrides> displayOverrides() const override;
+
     // Whether any geometry has been synced since the view last showed none.
     bool hasGeometry() const;
 

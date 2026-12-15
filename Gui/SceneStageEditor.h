@@ -33,6 +33,7 @@
 #include <string>
 #include <vector>
 
+#include "Engine/Nodes/Scene/SceneDisplayOverrides.h"
 #include "Engine/ScenePayload.h"
 
 NATRON_NAMESPACE_ENTER
@@ -115,6 +116,16 @@ public:
     virtual std::shared_ptr<const std::vector<SceneGuides::ServedVolume>> servedVolumes() const
     {
         return std::shared_ptr<const std::vector<SceneGuides::ServedVolume>>();
+    }
+
+    /**
+     * @brief How the view's own draw shows the editor's gprims in colours of their own, by the
+     * paths Hydra knows them by after the last editStage(); null for none. The same pointer while
+     * they are unchanged. Any thread.
+     **/
+    virtual std::shared_ptr<const SceneDisplayOverrides> displayOverrides() const
+    {
+        return std::shared_ptr<const SceneDisplayOverrides>();
     }
 };
 

@@ -53,6 +53,7 @@
 #include <QPointF>
 #include <QString>
 
+#include "Engine/Geo/GeoAttribRamp.h"
 #include "Engine/Geo/GeoBezier.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPacked.h"
@@ -2855,6 +2856,12 @@ struct GeoDisplay::Implementation {
     // The points the selected point guide was last authored with, in its order.
     std::vector<GeoIndex> selectedPoints;
     GeoSceneIndex* sceneIndex = nullptr;
+    // What displayOverrides() returns, and what it was painted from: the convert, the scene index
+    // its paths were mapped through, null for the stage's, and the visualiser. Need mutex.
+    std::shared_ptr<const SceneDisplayOverrides> surfaceColours;
+    std::weak_ptr<const GeoUsdConvert> surfaceColoursConvert;
+    GeoSceneIndex* surfaceColoursIndex = nullptr;
+    std::optional<GeoVisualiser> surfaceColoursVisualiser;
     // The convert the served volumes were collected from, the volumes with the boxes read so far,
     // and the generation the reader's next boxes must carry to replace them. Need mutex.
     std::shared_ptr<const GeoUsdConvert> servedVolumesConvert;
@@ -2999,6 +3006,70 @@ struct GeoDisplay::Implementation {
         std::lock_guard<std::mutex> lock(mutex);
 
         return sceneIndex;
+    }
+
+    void updateSurfaceColours(const std::shared_ptr<const GeoUsdConvert>& convert,
+                              GeoSceneIndex* index,
+                              const GeoDisplayOptions& shown)
+    {
+        std::optional<GeoVisualiser> visualiser;
+        if (convert && shown.showVisualisers) {
+            visualiser = firstActiveColourVisualiser(shown.visualisers);
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if ((surfaceColoursConvert.lock() == convert) && (surfaceColoursIndex == index) && (surfaceColoursVisualiser == visualiser)) {
+                return;
+            }
+        }
+        std::shared_ptr<const SceneDisplayOverrides> painted;
+        if (visualiser) {
+            painted = paintSurfaceColours(*convert, index, *visualiser);
+        }
+        std::lock_guard<std::mutex> lock(mutex);
+        surfaceColours = painted;
+        surfaceColoursConvert = convert;
+        surfaceColoursIndex = index;
+        surfaceColoursVisualiser = visualiser;
+    }
+
+    // Needs mutex.
+    void clearSurfaceColours()
+    {
+        surfaceColours.reset();
+        surfaceColoursConvert.reset();
+        surfaceColoursIndex = nullptr;
+        surfaceColoursVisualiser.reset();
+    }
+
+    static std::shared_ptr<const SceneDisplayOverrides> paintSurfaceColours(const GeoUsdConvert& convert,
+                                                                            GeoSceneIndex* index,
+                                                                            const GeoVisualiser& visualiser)
+    {
+        const GeoDetailConstPtr detail = convert.detail();
+        if (!detail) {
+            return std::shared_ptr<const SceneDisplayOverrides>();
+        }
+        const GeoAttribRampResult ramp = geoAttribRamp(*detail, visualiser);
+        if (!ramp.ok()) {
+            return std::shared_ptr<const SceneDisplayOverrides>();
+        }
+        auto overrides = std::make_shared<SceneDisplayOverrides>();
+        for (std::size_t part = 0; part < convert.partitionCount(); ++part) {
+            GeoUsdConvert::ElementValues values = convert.partitionElementValues(part, ramp.elementClass, ramp.colours);
+            if (values.interpolation.IsEmpty()) {
+                continue;
+            }
+            const SdfPath& path = convert.partitionPath(part);
+            SceneDisplayOverride& entry = (*overrides)[index ? index->indexPath(path) : path];
+            entry.displayColor = std::move(values.values);
+            entry.interpolation = values.interpolation;
+        }
+        if (overrides->empty()) {
+            return std::shared_ptr<const SceneDisplayOverrides>();
+        }
+
+        return overrides;
     }
 
     // Whether the staged geometry is served from @p index, the scene index in force now.
@@ -3150,6 +3221,7 @@ GeoDisplay::stagedPayload(const ScenePayload& payload,
             _imp->guideLayer.Reset();
             std::lock_guard<std::mutex> lock(_imp->mutex);
             _imp->converts.clear();
+            _imp->clearSurfaceColours();
             _imp->selectedPoints.clear();
             _imp->labels = LabelSets();
             _imp->templateLabels = std::array<LabelSet, eLabelCount>();
@@ -3347,6 +3419,10 @@ GeoDisplay::editStage(SceneStage& stage,
         _imp->refreshServedVolumes(nullptr, nullptr);
     }
     if (!_imp->staged || (!guideOverlay && !layer)) {
+        {
+            std::lock_guard<std::mutex> lock(_imp->mutex);
+            _imp->clearSurfaceColours();
+        }
         if (renderChanged) {
             *renderChanged = edited;
         }
@@ -3429,6 +3505,7 @@ GeoDisplay::editStage(SceneStage& stage,
         convertsChanged = (converts != _imp->converts);
         previous = _imp->converts;
     }
+    _imp->updateSurfaceColours(convert, fromIndex ? index : nullptr, options);
 
     const ViewerMarkerOptions& markers = options.markers;
     const ViewerMarkerSettings& displayed = markers.resolved(eViewerMarkerCategoryDisplayed);
@@ -4186,6 +4263,14 @@ GeoDisplay::hasGeometry() const
     std::lock_guard<std::mutex> lock(_imp->mutex);
 
     return !_imp->converts.empty();
+}
+
+std::shared_ptr<const SceneDisplayOverrides>
+GeoDisplay::displayOverrides() const
+{
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+
+    return _imp->surfaceColours;
 }
 
 std::shared_ptr<const std::vector<SceneGuides::ServedVolume>>

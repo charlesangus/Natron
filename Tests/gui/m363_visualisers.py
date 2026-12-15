@@ -1,0 +1,468 @@
+"""Checks that a Colour visualiser repaints the viewed surfaces through the 3D view's own draw filter.
+
+Usage, from the repository root: Tests/gui/run-gui-test.sh Tests/gui/m363_visualisers.py
+
+Graph: a GeoPrimitive 10 x 10 point grid, a point GeoWrangle ramping f@ramp from 0 at point 0 to 1
+at the last point, and a primitive GeoWrangle binding a red UsdPreviewSurface Material referenced
+from a file written beside the shots, viewed in Viewer1. The visualiser is set through the
+viewer's visualisers JSON knob: a Colour visualiser of the point attribute ramp on the Grey ramp
+over the range 0 to 1.
+
+Asserts:
+  - with Show Visualisers off no prim is repainted (natronGeoSurfaceColourPrims is 0);
+  - turning it on repaints the one grid prim: the surfaceColourAt hook gives point 0 the ramp's
+    black end and the last point its white end, as vertex interpolation, and the screen pixel just
+    inside the last point's corner is white-ish;
+  - moving the range's max to 2 repaints the last point mid grey while the filter sends only
+    displayColor dirties: no override is added or removed, no material binding or input prim is
+    dirtied, and the geometry is neither refreshed nor dirtied in the index;
+  - turning Show Visualisers off again gives a view grab byte-identical to the one taken before it
+    was first turned on;
+  - with the grid at 1000 x 1000 points the main thread's worst gap stays within STALL_LIMIT_MS
+    while the visualiser repaints it, and the last point is white;
+  - under Cycles, when the build has it, the grid's centre reads grey with the visualiser on.
+
+Shots: m363-visualisers.png (the ramped grid on Storm), m363-visualisers-cycles.png.
+"""
+import json
+import os
+import sys
+import time
+import traceback
+
+sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
+
+STARTUP_TIMEOUT_S = 60.0
+POLL_TIMEOUT_S = 30.0
+HEAVY_TIMEOUT_S = 120.0
+REFINE_TIMEOUT_S = 120.0
+SETTLE_MS = 500
+WATCHDOG_S = 600
+NODE_GAP = 200
+GRID = 1
+GRID_SEGMENTS = 9
+GRID_POINTS = (GRID_SEGMENTS + 1) * (GRID_SEGMENTS + 1)
+HEAVY_SEGMENTS = 999
+HEAVY_POINTS = (HEAVY_SEGMENTS + 1) * (HEAVY_SEGMENTS + 1)
+RUN_OVER_POINTS, RUN_OVER_PRIMITIVES = 0, 1
+COLOUR_TOLERANCE = 0.02
+WHITE_MIN = 150
+GREY_SPREAD = 40
+CORNER_INSET = 0.08
+CYCLES_SAMPLES = 4
+HEARTBEAT_MS = 10
+STALL_LIMIT_MS = 100.0
+STALL_LOG = os.environ.get("NATRON_STALL_LOG", "")
+CYCLES_ID = "HdCyclesPlugin"
+
+try:
+    import NatronEngine
+    from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Q_ARG, Q_RETURN_ARG, Qt, QTimer
+    from PySide6.QtGui import QContextMenuEvent, QGuiApplication, QMouseEvent
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+
+    import guitest as gt
+    from guitest import check, report, require
+
+    import faulthandler
+    _watchdog_file = open(os.path.join(gt.OUT, "watchdog.txt"), "w")
+    faulthandler.dump_traceback_later(WATCHDOG_S, exit=True, file=_watchdog_file)
+
+    _held = []
+
+    material_file = os.path.join(gt.OUT, "m363_visualisers_material.usda")
+    with open(material_file, "w") as f:
+        f.write('#usda 1.0\n(\n    defaultPrim = "m"\n)\n\n'
+                'def Material "m"\n{\n'
+                '    token outputs:surface.connect = </m/s.outputs:surface>\n\n'
+                '    def Shader "s"\n    {\n'
+                '        uniform token info:id = "UsdPreviewSurface"\n'
+                '        color3f inputs:diffuseColor = (1, 0, 0)\n'
+                '        token outputs:surface\n'
+                '    }\n}\n')
+
+    def visualisers_json(range_max):
+        return json.dumps([{
+            "name": "ramp",
+            "active": True,
+            "type": "colour",
+            "attribute": "ramp",
+            "class": "point",
+            "colourMode": "ramped",
+            "rangeMode": "minMax",
+            "min": 0.0,
+            "max": range_max,
+            "outside": "clamp",
+            "ramp": "grey",
+        }])
+
+    def create(plugin_id, x, y):
+        props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(False)}
+        node = app.createNode(plugin_id, -1, None, props)
+        require(node is not None, "create " + plugin_id, gt.plugin_problem(plugin_id))
+        node.setPosition(x, y)
+        return node
+
+    def steps():
+        grid = create("GeoPrimitive", 0, 0)
+        grid.getParam("type").setValue(GRID)
+        grid.getParam("gridRows").setValue(GRID_SEGMENTS)
+        grid.getParam("gridColumns").setValue(GRID_SEGMENTS)
+        ramp = create("GeoWrangle", 0, NODE_GAP)
+        require(ramp.connectInput(0, grid), "connect the ramp GeoWrangle to the grid")
+        ramp.getParam("runOver").setValue(RUN_OVER_POINTS)
+        ramp.getParam("snippet").setValue("f@ramp = @ptnum / (@numpt - 1.0);")
+        bound = create("GeoWrangle", 0, 2 * NODE_GAP)
+        require(bound.connectInput(0, ramp), "connect the material GeoWrangle to the ramp")
+        bound.getParam("runOver").setValue(RUN_OVER_PRIMITIVES)
+        bound.getParam("snippet").setValue('s@usdmaterialreffile = "%s"; s@usdmaterialrefprim = "/m";' % material_file)
+
+        viewer = app.getNode("Viewer1")
+        if viewer is None:
+            viewer = app.createNode("Viewer")
+        require(viewer is not None, "a Viewer exists")
+        viewer.setPosition(0, 3 * NODE_GAP)
+
+        def set_knob(name, value):
+            param = viewer.getParam(name)
+            require(param is not None, "the Viewer has a %s knob" % name)
+            param.setValue(value)
+
+        set_knob("showVisualisers", False)
+        set_knob("visualisers", visualisers_json(1.0))
+        require(viewer.connectInput(0, bound), "connect the Viewer to the material GeoWrangle")
+
+        def scene_view():
+            views = [w for w in gt.widgets_of("SceneViewport") if w.isVisible()]
+            return views[0] if views else None
+
+        def prop(name, default=None):
+            v = scene_view()
+            value = v.property(name) if v is not None else None
+            return default if value is None else value
+
+        def num(name, default=-1):
+            value = prop(name)
+            return default if value is None else value
+
+        def scene_drawn():
+            return bool(prop("natronSceneSynced")) and bool(prop("natronSceneShown")) and not prop("natronSceneError")
+
+        def settle():
+            v = scene_view()
+            if v is not None:
+                v.update()
+            return ("sleep", SETTLE_MS)
+
+        def coloured_prims():
+            v = scene_view()
+            if v is None:
+                return []
+            paths = QMetaObject.invokeMethod(v, "surfaceColourPrims", Qt.DirectConnection, Q_RETURN_ARG("QStringList"))
+            return [str(p) for p in paths] if paths else []
+
+        def colour_at(path, element):
+            """[r, g, b, interpolation] of the element as last handed to the draw, or None."""
+            v = scene_view()
+            if v is None:
+                return None
+            value = QMetaObject.invokeMethod(v, "surfaceColourAt", Qt.DirectConnection, Q_RETURN_ARG("QVariantList"),
+                                             Q_ARG(str, path), Q_ARG(int, element))
+            return list(value) if value else None
+
+        def colour_is(entry, rgb):
+            return (entry is not None and len(entry) == 4
+                    and all(abs(float(entry[i]) - rgb[i]) <= COLOUR_TOLERANCE for i in range(3)))
+
+        def draw_stats():
+            stats = prop("natronSceneDrawStats", {})
+            return {k: int(stats.get(k, 0)) for k in ("displayColorDirtied", "materialBindingsDirtied", "overrideAdded",
+                                                      "overrideRemoved", "inputDirtied")}
+
+        def index_dirtied():
+            return [int(c) for c in prop("natronGeoIndexDirtied", [])]
+
+        def grab_view():
+            """The view's area grabbed from the screen: a widget grab of the GL view can come out blank under llvmpipe."""
+            v = scene_view()
+            origin = v.mapToGlobal(QPoint(0, 0))
+            return QGuiApplication.primaryScreen().grabWindow(0, origin.x(), origin.y(), v.width(), v.height()).toImage()
+
+        def pixel(image, pos):
+            c = image.pixelColor(int(round(pos.x())), int(round(pos.y())))
+            return (c.red(), c.green(), c.blue())
+
+        def greyish(rgb):
+            return max(rgb) - min(rgb) <= GREY_SPREAD
+
+        gt.section("the grid is viewed without visualisers")
+        ok = yield ("until", lambda: gt.viewer_up() or scene_view() is not None, STARTUP_TIMEOUT_S)
+        require(ok, "the viewer is up")
+        ok = yield ("until", lambda: scene_drawn() and num("natronGeoShownPoints") == GRID_POINTS, POLL_TIMEOUT_S)
+        require(ok, "the 3D view shows the %d-point grid (%r, %r)" % (GRID_POINTS, prop("natronGeoShownPoints"), prop("natronSceneError")))
+        check(coloured_prims() == [] and num("natronGeoSurfaceColourPrims", 0) == 0,
+              "with Show Visualisers off no prim is repainted (%r)" % (coloured_prims(),))
+
+        scene_view().setProperty("natronGeoPublishLabels", True)
+        set_knob("pointNumbers", True)
+
+        def numbers():
+            return {str(entry[1]): QPointF(float(entry[2]), float(entry[3]))
+                    for entry in prop("natronGeoLabelList", []) if entry[0] == "pointNumbers"}
+
+        last = str(GRID_POINTS - 1)
+        ok = yield ("until", lambda: (scene_view().update() or True) and "0" in numbers() and last in numbers(), POLL_TIMEOUT_S)
+        require(ok, "point numbers label the grid's first and last points (%r)" % (sorted(numbers().keys())[:8],))
+        first_pos = numbers()["0"]
+        last_pos = numbers()[last]
+        corner = last_pos + (first_pos - last_pos) * CORNER_INSET
+        middle = (first_pos + last_pos) * 0.5
+        set_knob("pointNumbers", False)
+        ok = yield ("until", lambda: (scene_view().update() or True) and not numbers(), POLL_TIMEOUT_S)
+        require(ok, "the point numbers are gone before the grabs")
+        yield settle()
+        yield settle()
+        before = grab_view()
+        report("NOTE unvisualised pixel at the last corner %r, centre %r" % (pixel(before, corner), pixel(before, middle)))
+
+        gt.section("a Grey Colour visualiser repaints the grid")
+        set_knob("showVisualisers", True)
+        ok = yield ("until", lambda: len(coloured_prims()) == 1, POLL_TIMEOUT_S)
+        require(ok, "Show Visualisers repaints the one grid prim (%r)" % (coloured_prims(),))
+        path = coloured_prims()[0]
+        check(num("natronGeoSurfaceColourPrims", 0) == 1, "natronGeoSurfaceColourPrims counts it (%r)" % (prop("natronGeoSurfaceColourPrims"),))
+        low = colour_at(path, 0)
+        high = colour_at(path, GRID_POINTS - 1)
+        check(colour_is(low, (0.0, 0.0, 0.0)), "point 0, the ramp's min, takes the Grey preset's black end (%r)" % (low,))
+        check(colour_is(high, (1.0, 1.0, 1.0)), "the last point, the ramp's max, takes the white end (%r)" % (high,))
+        check(high is not None and str(high[3]) == "vertex", "a point attribute repaints at vertex interpolation (%r)" % (high,))
+        check(colour_at(path, GRID_POINTS) is None, "the hook gives nothing past the prim's last element")
+        yield settle()
+        yield settle()
+        shown = grab_view()
+        at_corner = pixel(shown, corner)
+        check(min(at_corner) >= WHITE_MIN and greyish(at_corner),
+              "the screen just inside the last point's corner is white-ish (%r at %r)" % (at_corner, (corner.x(), corner.y())))
+        gt.shot("m363-visualisers.png")
+
+        gt.section("a range edit repaints colours only")
+        stats = draw_stats()
+        dirtied = index_dirtied()
+        refreshes = num("natronGeoRefreshes")
+        set_knob("visualisers", visualisers_json(2.0))
+        ok = yield ("until", lambda: colour_is(colour_at(path, GRID_POINTS - 1), (0.5, 0.5, 0.5)), POLL_TIMEOUT_S)
+        check(ok, "moving the range's max to 2 repaints the last point mid grey (%r)" % (colour_at(path, GRID_POINTS - 1),))
+        ok = yield ("until", lambda: draw_stats()["displayColorDirtied"] > stats["displayColorDirtied"], POLL_TIMEOUT_S)
+        check(ok, "the filter sends displayColor dirties for the edit (%r -> %r)" % (stats, draw_stats()))
+        yield settle()
+        after = draw_stats()
+        for key in ("materialBindingsDirtied", "overrideAdded", "overrideRemoved", "inputDirtied"):
+            check(after[key] == stats[key], "the range edit leaves %s alone (%d -> %d)" % (key, stats[key], after[key]))
+        check(index_dirtied() == dirtied, "the range edit dirties no geometry in the index (%r -> %r)" % (dirtied, index_dirtied()))
+        check(num("natronGeoRefreshes") == refreshes, "the range edit refreshes no detail (%r -> %r)" % (refreshes, prop("natronGeoRefreshes")))
+
+        gt.section("turning visualisers off restores the view exactly")
+        set_knob("showVisualisers", False)
+        ok = yield ("until", lambda: coloured_prims() == [] and num("natronGeoSurfaceColourPrims", 0) == 0, POLL_TIMEOUT_S)
+        check(ok, "Show Visualisers off drops every repaint (%r)" % (coloured_prims(),))
+        yield settle()
+        yield settle()
+        restored = grab_view()
+        same = restored.size() == before.size() and restored == before
+        if not same and restored.size() == before.size():
+            differing = sum(1 for y in range(0, before.height(), 4) for x in range(0, before.width(), 4)
+                            if before.pixel(x, y) != restored.pixel(x, y))
+            report("NOTE %d sampled pixels differ from the grab before visualising" % differing)
+        check(same, "the view grab is byte-identical to the one before visualising")
+
+        gt.section("a million-point grid stays interactive")
+
+        def main_thread_waited_ms():
+            """The calling thread's total time ready to run without a CPU."""
+            with open("/proc/thread-self/schedstat") as f:
+                return int(f.read().split()[1]) / 1000000.0
+
+        # The main thread's gaps over a window, from a heartbeat timer, and StallMonitor's log if set.
+        # A gap leaves out the time the thread waited for a CPU, which a host busy rendering adds.
+        class Window(object):
+            def __init__(self):
+                self.timer = QTimer()
+                self.timer.setInterval(HEARTBEAT_MS)
+                self.timer.timeout.connect(self.tick)
+                self.worst = 0.0
+                self.worst_wall = 0.0
+                self.begin = 0.0
+                self.last = 0.0
+                self.waited = 0.0
+
+            def tick(self):
+                now = time.monotonic()
+                waited = main_thread_waited_ms()
+                wall = (now - self.last) * 1000.0 - HEARTBEAT_MS
+                self.worst_wall = max(self.worst_wall, wall)
+                self.worst = max(self.worst, wall - (waited - self.waited))
+                self.last = now
+                self.waited = waited
+
+            def start(self):
+                self.worst = 0.0
+                self.worst_wall = 0.0
+                self.begin = self.last = time.monotonic()
+                self.waited = main_thread_waited_ms()
+                self.timer.start()
+
+            def stop(self):
+                self.tick()
+                self.timer.stop()
+                stalls = []
+                if STALL_LOG and os.path.isfile(STALL_LOG):
+                    with open(STALL_LOG) as f:
+                        for raw in f:
+                            try:
+                                s = json.loads(raw)
+                                if float(s["start_ms"]) >= self.begin * 1000.0 and float(s["duration_ms"]) > STALL_LIMIT_MS:
+                                    stalls.append((float(s["start_ms"]) - self.begin * 1000.0, float(s["duration_ms"])))
+                            except (KeyError, TypeError, ValueError):
+                                continue
+                return self.worst, stalls
+
+        window = Window()
+
+        def end_window(label):
+            worst, stalls = window.stop()
+            report("NOTE %s: worst main-thread gap %.1f ms, %.1f ms with waiting for a CPU (budget %.0f ms)%s" %
+                   (label, worst, window.worst_wall, STALL_LIMIT_MS, "" if STALL_LOG else "; NATRON_STALL_LOG not set, heartbeat only"))
+            check(worst <= STALL_LIMIT_MS, "%s: the main thread's worst gap %.1f ms stays within %.0f ms" % (label, worst, STALL_LIMIT_MS))
+            check(not stalls, "%s: StallMonitor logs no stall over %.0f ms (got %r)" % (label, STALL_LIMIT_MS, stalls[:5]))
+
+        set_knob("visualisers", visualisers_json(1.0))
+        set_knob("showVisualisers", True)
+        ok = yield ("until", lambda: len(coloured_prims()) == 1, POLL_TIMEOUT_S)
+        require(ok, "the visualiser repaints the small grid again (%r)" % (coloured_prims(),))
+        # The view is looked up once: wrapping every widget each poll would itself stall the thread.
+        heavy_view = scene_view()
+        _held.append(heavy_view)
+        centre = QPoint(heavy_view.width() // 2, heavy_view.height() // 2)
+        moves = [0]
+
+        def heavy_painted():
+            moves[0] += 1
+            QApplication.sendEvent(heavy_view, QMouseEvent(QEvent.MouseMove, QPointF(centre + QPoint(moves[0] % 40, 0)),
+                                                           QPointF(heavy_view.mapToGlobal(centre)), Qt.NoButton, Qt.NoButton,
+                                                           Qt.NoModifier))
+            if heavy_view.property("natronGeoShownPoints") != HEAVY_POINTS:
+                return False
+            paths = QMetaObject.invokeMethod(heavy_view, "surfaceColourPrims", Qt.DirectConnection, Q_RETURN_ARG("QStringList"))
+            if not paths:
+                return False
+            entry = QMetaObject.invokeMethod(heavy_view, "surfaceColourAt", Qt.DirectConnection, Q_RETURN_ARG("QVariantList"),
+                                             Q_ARG(str, str(paths[0])), Q_ARG(int, HEAVY_POINTS - 1))
+            return colour_is(list(entry) if entry else None, (1.0, 1.0, 1.0))
+
+        window.start()
+        grid.getParam("gridRows").setValue(HEAVY_SEGMENTS)
+        grid.getParam("gridColumns").setValue(HEAVY_SEGMENTS)
+        ok = yield ("until", heavy_painted, HEAVY_TIMEOUT_S)
+        end_window("repainting the million-point grid")
+        check(ok, "the million-point grid's last point is repainted white (%r points)" % (prop("natronGeoShownPoints"),))
+
+        grid.getParam("gridRows").setValue(GRID_SEGMENTS)
+        grid.getParam("gridColumns").setValue(GRID_SEGMENTS)
+        ok = yield ("until", lambda: num("natronGeoShownPoints") == GRID_POINTS and len(coloured_prims()) == 1, HEAVY_TIMEOUT_S)
+        require(ok, "the grid is back to %d points (%r)" % (GRID_POINTS, prop("natronGeoShownPoints")))
+
+        gt.section("Cycles shows the ramp")
+
+        def main_gui():
+            guis = [w for w in gt.widgets_of("Gui") if w.isVisible()]
+            if guis:
+                _held.append(guis[0])
+                return guis[0]
+            return None
+
+        def popup():
+            return QApplication.activePopupWidget()
+
+        def post_context_menu(v, state):
+            at = v.rect().center()
+
+            def post():
+                press = QMouseEvent(QEvent.MouseButtonPress, QPointF(at), QPointF(v.mapToGlobal(at)),
+                                    Qt.RightButton, Qt.RightButton, Qt.NoModifier)
+                QApplication.sendEvent(v, press)
+                QApplication.sendEvent(v, QContextMenuEvent(QContextMenuEvent.Mouse, at, v.mapToGlobal(at), Qt.NoModifier))
+                state["closed"] = True
+
+            QTimer.singleShot(0, post)
+
+        def close_menus():
+            for _ in range(4):
+                p = popup()
+                if p is None:
+                    break
+                QTest.keyClick(p, Qt.Key_Escape)
+                QApplication.processEvents()
+
+        def open_renderer_submenu(state):
+            """Steps that post the view's context menu and open its Renderer submenu; returns the submenu, or None."""
+            gui = main_gui()
+            if gui is not None:
+                gui.activateWindow()
+                gui.raise_()
+            QApplication.processEvents()
+            post_context_menu(scene_view(), state)
+            ok = yield ("until", lambda: popup() is not None, POLL_TIMEOUT_S)
+            if not ok:
+                return None
+            menu = popup()
+            _held.append(menu)
+            actions = [a for a in menu.actions() if a.text().replace("&", "") == "Renderer" and a.menu() is not None]
+            if not actions:
+                return None
+            # The submenu's wrapper lives only as long as the action's.
+            action = actions[0]
+            _held.append(action)
+            sub = action.menu()
+            _held.append(sub)
+            menu.setActiveAction(action)
+            QTest.keyClick(menu, Qt.Key_Right)
+            yield ("until", lambda: sub.isVisible(), 5.0)
+            return sub
+
+        def finish_menu(state):
+            close_menus()
+            yield ("until", lambda: state.get("closed", False), POLL_TIMEOUT_S)
+
+        state = {}
+        sub = yield from open_renderer_submenu(state)
+        cycles = [a for a in sub.actions() if a.text().replace("&", "").startswith("Cycles")] if sub is not None else []
+        if not cycles or not cycles[0].isEnabled() or "unavailable" in cycles[0].text():
+            yield from finish_menu(state)
+            report("SKIP Cycles is not available in this build")
+        else:
+            cycles[0].trigger()
+            yield from finish_menu(state)
+            ok = yield ("until", lambda: prop("natronSceneRenderer") == CYCLES_ID, POLL_TIMEOUT_S)
+            require(ok, "picking Cycles switches the view (%r)" % (prop("natronSceneRenderer"),))
+            ok = yield ("until", lambda: num("natronSceneSamples") >= CYCLES_SAMPLES and num("natronSceneDrawnSamples") >= CYCLES_SAMPLES,
+                        REFINE_TIMEOUT_S)
+            require(ok, "Cycles refines the visualised grid (%r samples)" % (prop("natronSceneSamples"),))
+            check(len(coloured_prims()) == 1, "Cycles is handed the grid's repaint (%r)" % (coloured_prims(),))
+            yield settle()
+            at_middle = pixel(grab_view(), middle)
+            report("NOTE Cycles pixel at the grid's centre %r" % (at_middle,))
+            check(greyish(at_middle) and max(at_middle) > 0,
+                  "under Cycles the grid's centre reads grey from the ramp, not the red material (%r)" % (at_middle,))
+            gt.shot("m363-visualisers-cycles.png")
+
+        faulthandler.cancel_dump_traceback_later()
+
+    gt.run(steps())
+except Exception:
+    try:
+        gt.report("FAIL script error: " + traceback.format_exc())
+        gt.finish()
+    except Exception:
+        traceback.print_exc()
+        os._exit(1)

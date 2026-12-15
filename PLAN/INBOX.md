@@ -277,3 +277,15 @@ refs: M845
 - from: natron-executor-2
 - body: New milestone candidate "Consistent No-Material Fallback": geometry with no bound material renders at different levels per renderer — Storm (≈0.5 grey, 2.7x a default PreviewSurface), Cycles (≈4x, hdCycles default surface from object colour) and Natron Utility (0.18 grey diffuse/π, matches a default USDPreviewSurface). Make Storm and Cycles fall back to the same 0.18 diffuse/π surface (Storm scene-index filter beside StormLightUnitsFilter; Cycles fork default or a Natron-side filter), plus a DelegateLightLevels unbound-card case.
 - Flake (natron-executor-4, likely for M835 - Gate Flakes And Weak Checks): `USDRenderMoonRayDeepTest.FogBehindAPresenceCardFlattensToTheColourOfTheSameRender` failed both attempts in M777 - Scalar Primvars And MoonRay Unwrap's PR CI (PR #664, run 49538740955, fda19b05fd, Test job): rmse 0.00142882 against 6e-4 (`Tests/Scene/USDRenderMoonRay_Test.cpp:3750`). Another case in the same nondeterministic MoonRay deep suite; M777's remote gate on the same pin passed this suite. Re-ran the failed job.
+
+### test-failure — 2026-12-15 — natron-executor-3
+refs: M878
+Gate run 49544606585 (milestone/m878-scene-index-material-bindings at 646e044847: F11 + main merged + M878):
+- `USDRenderMoonRayDeepTest` passed only on retry (flake).
+- `USDComponentThumbnailTest` failed twice.
+- `scene_live_texture_udim.py`: 2 checks failed (tile 1001 never green).
+- `m361_geo_pick.py`: 1 check failed (hover highlight).
+- `m878_scene_index_binding.py`: 2 checks failed (tilt, unbaked stroke).
+- `node_icons_present.py`: 1 check failed (missing Modify icons; fixed in 357e8a2b02).
+
+All except the flake are being fixed in M878 - Scene Index Material Bindings.

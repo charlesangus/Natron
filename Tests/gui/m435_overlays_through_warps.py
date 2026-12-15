@@ -685,6 +685,9 @@ try:
         sx = abs(mapping()[2])
         big = half + PANELS_WARP_MARGIN_PX / sx
         roto, shape, warp = build_splinewarp(ax, ay, half, t, big, PANELS_WARP_SHIFT_PX / sx)
+        # The curves reach the format's edges, which Boundary BBox holds still; the thin-plate solve then
+        # folds the square instead of moving it. Without it a translated curve pair is an exact translation.
+        param(warp, "boundaryBBox").set(False)
         show(warp)
         yield ("sleep", RENDER_MS)
         open_panel(warp)
@@ -698,11 +701,17 @@ try:
         w0 = to_widget(*corner)
         centre = to_widget(ax, ay)
         v = unit(w0[0] - centre[0], w0[1] - centre[1])
+        gt.shot("m435_%s_before.png" % label)
         toggle_overlays()
         yield ("sleep", SETTLE_MS)
         matte = grab()
+        matte_path = os.path.join(gt.OUT, "m435_%s_matte.png" % label)
+        if matte.save(matte_path):
+            report("SHOT " + matte_path)
         toggle_overlays()
         yield ("sleep", SETTLE_MS)
+        report("NOTE %s: viewer %dx%d, canonical to widget %r, square centre (%.0f, %.0f) half %.0f, warp curve half %.1f"
+               % (label, held["gl"].width(), held["gl"].height(), mapping(), ax, ay, half, big))
         drawn = render_corner(matte, w0, v)
         gt.require(drawn is not None, "%s: found the rendered corner near (%.0f, %.0f)" % (label, w0[0], w0[1]))
         dx, dy = w0[0] - drawn[0], w0[1] - drawn[1]

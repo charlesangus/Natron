@@ -254,3 +254,11 @@ USDRenderMoonRayDeepTest failed both attempts in M548 - Pyro Quick Setups And Ch
 ### 2026-12-14T23:30:00Z — change-request
 - refs: M783
 - Follow-up from M783 - Scene Ray Cast: its gate asked for a timing line on the full Island scene (build a caster plus 10k rays, cold and warm). The 15 GB dev host can't produce it: `Usd.Stage.Open` with every payload loaded was OOM-killed after about 2 minutes, before any ray-cast code ran. Run `tools/bench/scene_ray_caster_island.py` (set `BENCH_STAGE` to `island.usda`) under NatronRenderer on the GPU host, or on a high-RAM cloud VM, and add the line to PR #670 or the milestone's Decisions. That also tests the Assumption that per-prototype BVH sharing keeps memory proportional to unique prototypes. Partial results on the dev host, warm times 0.08-0.12 s: Lobby 5.17 s cold (270 BVHs), isDunesB 9.36 s cold (1392 BVHs), isCoastline 4.13 s cold (7 BVHs).
+
+### change-request — 2026-12-15 — natron-executor-3
+refs: M845
+**3D View Shows Only Current-Camera Frames** — while a render for a new camera or viewport size is pending, the 3D view keeps the previous frame, stretches it to the current viewport (`presentRenderTarget`) and draws current-camera overlays on top. That is a display-only transform of stale data, against "the viewer shows data exactly". It predates M845 - GPU Clone And Smear Brushes (same on `ship/f11-texture-painting`); found in PR #671 review. Goal: never show a frame placed for another camera or size as the scene. Candidates: show the old frame only at its own camera with a stale cue (overlays drawn at that camera), or show the background until the new frame lands, without flashing on every tumble/resize frame. Needs a design decision.
+
+### change-request — 2026-12-15 — natron-executor-3
+refs: M845
+**Sharpen Tool Button For Texture Paint** — no viewer toolbar action sets `eRotoToolSharpen` in 3D texture painting (also on `ship/f11-texture-painting`), so the user can't pick Sharpen there and the per-brush bench (`Tests/gui/m819_paint_perf.py`) can't cover it. Sharpen's GPU path landed in M845 - GPU Clone And Smear Brushes. Add the tool button (next to Blur, as the 2D roto toolbar does), then add Sharpen to the bench's brush map and its visibility and zero-fallback checks.

@@ -208,6 +208,7 @@ Fluid2D::Fluid2D(NodePtr node)
     , _stepCount(0)
     , _gpuStepCount(0)
     , _resetGeneration(0)
+    , _editGeneration(0)
     , _progressShown(false)
     , _warnedHash(0)
     , _baking(false)
@@ -456,11 +457,15 @@ Fluid2D::onKnobsLoaded()
 
 bool
 Fluid2D::knobChanged(KnobI* k,
-                     ValueChangedReasonEnum /*reason*/,
+                     ValueChangedReasonEnum reason,
                      ViewSpec /*view*/,
                      double /*time*/,
                      bool /*originatedFromMainThread*/)
 {
+    // A time change moves no value at any given time, and comes at every frame of a playback.
+    if (k && (reason != eValueChangedReasonTimeChanged) && k->isRenderHashed()) {
+        noteEdit();
+    }
     const KnobButtonPtr reset = _reset.lock();
     if (reset && (k == reset.get())) {
         onReset();
@@ -761,14 +766,16 @@ struct AreaTap {
     float weight;
 };
 
-// For each of targetCount equal cells over sourceCount pixels, the pixels it overlaps and the
-// fraction of the cell each covers, so a resample keeps the mean of what it covers.
+// For each of targetCount equal cells over the first extent of sourceCount pixels, the pixels it
+// overlaps and the fraction of the cell each covers, so a resample keeps the mean of what it
+// covers.
 std::vector<std::vector<AreaTap>>
 areaTaps(int sourceCount,
+         double extent,
          int targetCount)
 {
     std::vector<std::vector<AreaTap>> taps((std::size_t)targetCount);
-    const double size = (double)sourceCount / (double)targetCount;
+    const double size = extent / (double)targetCount;
 
     for (int t = 0; t < targetCount; ++t) {
         const double a = t * size;
@@ -786,18 +793,22 @@ areaTaps(int sourceCount,
     return taps;
 }
 
+// Resamples the extentX x extentY pixels at the origin of the sourceWidth x sourceHeight source,
+// which may end part way through its last column or row, into width x height cells.
 std::vector<float>
 resampleArea(const std::vector<float>& source,
              int sourceWidth,
              int sourceHeight,
+             double extentX,
+             double extentY,
              int width,
              int height)
 {
-    if ((sourceWidth == width) && (sourceHeight == height)) {
+    if ((sourceWidth == width) && (sourceHeight == height) && (extentX == (double)sourceWidth) && (extentY == (double)sourceHeight)) {
         return source;
     }
-    const std::vector<std::vector<AreaTap>> xTaps = areaTaps(sourceWidth, width);
-    const std::vector<std::vector<AreaTap>> yTaps = areaTaps(sourceHeight, height);
+    const std::vector<std::vector<AreaTap>> xTaps = areaTaps(sourceWidth, extentX, width);
+    const std::vector<std::vector<AreaTap>> yTaps = areaTaps(sourceHeight, extentY, height);
     std::vector<float> rows((std::size_t)width * (std::size_t)sourceHeight, 0.f);
 
     for (int y = 0; y < sourceHeight; ++y) {
@@ -996,6 +1007,34 @@ Fluid2D::onReset()
 }
 
 void
+Fluid2D::noteEdit()
+{
+    QMutexLocker l(&_editMutex);
+
+    ++_editGeneration;
+}
+
+void
+Fluid2D::onInputChanged(int /*inputNo*/)
+{
+    noteEdit();
+}
+
+void
+Fluid2D::abortCooksStaleAfterEdit()
+{
+    noteEdit();
+}
+
+int
+Fluid2D::simulationStart() const
+{
+    const KnobIntPtr startKnob = _startFrame.lock();
+
+    return startKnob ? (int)startKnob->getValueAtTime(0.) : 1;
+}
+
+void
 Fluid2D::refreshSolverWarning(U64 hash,
                               const std::string& message)
 {
@@ -1059,11 +1098,10 @@ Fluid2D::bakeSettings() const
 {
     const KnobOutputFilePtr cacheFile = _cacheFile.lock();
     const KnobIntPtr bakeEnd = _bakeEnd.lock();
-    const KnobIntPtr startFrame = _startFrame.lock();
     BakeSettings settings;
 
     settings.cacheFile = cacheFile ? cacheFile->getValue() : std::string();
-    settings.start = startFrame ? (int)startFrame->getValue() : 1;
+    settings.start = simulationStart();
     settings.end = bakeEnd ? (int)bakeEnd->getValue() : settings.start;
 
     return settings;
@@ -1413,8 +1451,13 @@ Fluid2D::pullInputs(int frame,
         if (window.isNull()) {
             continue;
         }
+        // The window rounds out to whole input pixels; the grid spans the domain's exact extent
+        // in them, from the window's origin, as the domain starts at 0.
+        const double exactWidth = domain.width() / inputPar;
+        const double extentX = (std::fabs(exactWidth - (double)window.width()) < 1e-6) ? (double)window.width() : exactWidth;
+        const double extentY = (double)window.height();
         auto inGrid = [&](const ImagePtr& src, int channel) {
-            return resampleArea(windowPlane(src, window, channel), window.width(), window.height(), width, height);
+            return resampleArea(windowPlane(src, window, channel), window.width(), window.height(), extentX, extentY, width, height);
         };
         ImagePtr src;
         {
@@ -1469,8 +1512,12 @@ Fluid2D::simulatedFrame(int frame,
                         Fluid2DGrid* grid)
 {
     *grid = Fluid2DGrid();
-    const KnobIntPtr startKnob = _startFrame.lock();
-    const int start = startKnob ? (int)startKnob->getValue() : 1;
+    U64 generation = 0;
+    {
+        QMutexLocker l(&_editMutex);
+        generation = _editGeneration;
+    }
+    const int start = simulationStart();
     int width = 0;
     int height = 0;
     // One size for the whole series: every frame steps the same grid.
@@ -1484,9 +1531,21 @@ Fluid2D::simulatedFrame(int frame,
     }
 
     // Taken once, and checked again before each frame is stored: an edit made while the frames
-    // step must not leave a frame of the new settings under the old generation.
+    // step must not leave a frame of the new settings under the old generation. The hash alone
+    // misses an edit undone before the check; the edit count does not.
     const LoopFrameSeries key = frameSeries(view);
-    const auto sameGeneration = [this, &key]() { return simulationHash() == key.hash; };
+    const auto storeIfCurrent = [this, &key, generation, start](int at, const ImagePtr& image) {
+        if (simulationHash() != key.hash) {
+            return false;
+        }
+        QMutexLocker l(&_editMutex);
+        if (_editGeneration != generation) {
+            return false;
+        }
+        _frameCache->insert(key, start, at, image);
+
+        return true;
+    };
     refreshSolverWarning(key.hash, std::string());
     _frameCache->purgeOtherGenerations(key.hash);
     ImagePtr stored = _frameCache->lookup(key, frame);
@@ -1497,7 +1556,9 @@ Fluid2D::simulatedFrame(int frame,
     std::shared_ptr<Series> series;
     {
         QMutexLocker k(&_seriesMutex);
-        _series.erase(std::remove_if(_series.begin(), _series.end(), [&key](const std::shared_ptr<Series>& s) { return (s->key.hash != key.hash) && (s.use_count() == 1); }), _series.end());
+        // Copies are only taken under _seriesMutex, so one only this list holds is stepped by no
+        // render and none can start stepping it while this runs.
+        _series.erase(std::remove_if(_series.begin(), _series.end(), [&key](const std::shared_ptr<Series>& s) { return !(s->key == key) && (s.use_count() == 1); }), _series.end());
         for (const std::shared_ptr<Series>& s : _series) {
             if (s->key == key) {
                 series = s;
@@ -1529,16 +1590,27 @@ Fluid2D::simulatedFrame(int frame,
         return fluid2DUnpack(*stored, grid) ? eRenderRoIRetCodeOk : eRenderRoIRetCodeFailed;
     }
     // A bake steps view 0 under no render context, so its files stand for that series alone.
-    const bool fromFiles = loadsBaked() && (key.contextKey == 0) && (view.value() == 0);
+    const bool loading = loadsBaked();
+    const bool fromFiles = loading && (key.contextKey == 0) && (view.value() == 0);
+    const std::string notLoaded = tr("Load From Cache reads the baked frames into renders of the first view outside any loop or "
+                                     "other render context only; this render is not one, so its frames are simulated.")
+                                      .toStdString();
+    if (fromFiles) {
+        QMutexLocker m(&_messageMutex);
+        if (_bakePosted == notLoaded) {
+            refreshLoopMessage(getNode(), eMessageTypeWarning, std::string(), &_bakePosted);
+        }
+    } else if (loading) {
+        refreshBakeMessage(notLoaded);
+    }
     if (fromFiles) {
         ImagePtr baked;
         if (loadBakedFrame(frame, width, height, &baked, grid)) {
-            if (!sameGeneration()) {
+            if (!storeIfCurrent(frame, baked)) {
                 *grid = Fluid2DGrid();
 
                 return aborted() ? eRenderRoIRetCodeAborted : eRenderRoIRetCodeFailed;
             }
-            _frameCache->insert(key, start, frame, baked);
 
             return eRenderRoIRetCodeOk;
         }
@@ -1559,10 +1631,9 @@ Fluid2D::simulatedFrame(int frame,
             ImagePtr baked;
             Fluid2DGrid bakedState;
             if (loadBakedFrame(j, width, height, &baked, &bakedState)) {
-                if (!sameGeneration()) {
+                if (!storeIfCurrent(j, baked)) {
                     return aborted() ? eRenderRoIRetCodeAborted : eRenderRoIRetCodeFailed;
                 }
-                _frameCache->insert(key, start, j, baked);
                 state = std::move(bakedState);
                 from = j + 1;
                 break;
@@ -1650,10 +1721,9 @@ Fluid2D::simulatedFrame(int frame,
                                      .arg((double)pressure.residual)
                                      .toStdString());
         }
-        if (!sameGeneration()) {
+        if (!storeIfCurrent(j, fluid2DPack(state))) {
             return aborted() ? eRenderRoIRetCodeAborted : eRenderRoIRetCodeFailed;
         }
-        _frameCache->insert(key, start, j, fluid2DPack(state));
         if (!progress.update((double)(j - from + 1) / (double)total)) {
             // Cancelled: the frames stepped so far are kept, this one is not output.
             return eRenderRoIRetCodeFailed;

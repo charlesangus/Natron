@@ -44,6 +44,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/VectorBlur.h"
 #include "Engine/Nodes/Fluid/Fluid2D.h"
+#include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Generator/Radial.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Loop/LoopFrameBake.h"
@@ -947,6 +948,51 @@ TEST_F(Fluid2DTest, ClearCacheEmptiesTheStoreAndLeavesTheFiles)
     EXPECT_EQ(0u, fluid->frameCache()->bytes());
     EXPECT_TRUE(fluid->frameCache()->frames(seriesOf(fluid->simulationHash())).empty());
     EXPECT_TRUE(QFileInfo(QString::fromUtf8(fluid->bakedFramePath(4).c_str())).isFile());
+}
+
+TEST_F(Fluid2DTest, AnAnamorphicVelocityInputCoversTheDomainInCanonicalPixels)
+{
+    // Half as many pixels at twice the width each, and half the value in those pixels: the
+    // same motion over the same extent as the square-pixel input.
+    struct VelocityInput {
+        double width;
+        double par;
+        double velocityX;
+    };
+    const VelocityInput inputs[2] = { { (double)kFormatWidth, 1., 0.5 }, { (double)kFormatWidth / 2., 2., 0.25 } };
+    Fluid2DGrid grids[2];
+
+    for (int i = 0; i < 2; ++i) {
+        NodePtr node = addFluid();
+        NodePtr velocity = add(PLUGINID_NATRON_CONSTANT);
+        ASSERT_TRUE(node != NULL);
+        ASSERT_TRUE(velocity != NULL);
+        ASSERT_TRUE(setKnobValue(velocity, kNativeGeneratorParamExtent, std::string(kNativeGeneratorExtentFormat)));
+        ASSERT_TRUE(setKnobValues(velocity, kNatronParamFormatSize, { inputs[i].width, (double)kFormatHeight }));
+        ASSERT_TRUE(setKnobValues(velocity, kNatronParamFormatPar, { inputs[i].par }));
+        ASSERT_TRUE(setKnobValues(velocity, kConstantParamColor, { inputs[i].velocityX, 0., 0., 1. }));
+        connectNodes(velocity, node, Fluid2D::kInputVelocity, true);
+        Fluid2D* fluid = fluidOf(node);
+        ASSERT_TRUE(fluid != NULL);
+
+        RenderedPlane density;
+        ASSERT_TRUE(renderDensity(node, 1, true, &density));
+        ASSERT_TRUE(storedGrid(fluid, 1, &grids[i])) << "input " << i;
+    }
+
+    ASSERT_EQ(grids[0].width, grids[1].width);
+    ASSERT_EQ(grids[0].height, grids[1].height);
+    const std::size_t columns = (std::size_t)grids[1].width + 1;
+    std::vector<float> rightHalf;
+    for (std::size_t index = 0; index < grids[1].u.size(); ++index) {
+        if ((index % columns) >= columns / 2) {
+            rightHalf.push_back(grids[1].u[index]);
+        }
+    }
+    EXPECT_GT(maxAbs(grids[0].u), 0.) << "the square-pixel input moved nothing, the comparison proves nothing";
+    EXPECT_GT(maxAbs(rightHalf), 0.) << "the anamorphic input does not reach the right of the domain";
+    expectNear(grids[0].u, grids[1].u, "velocity x");
+    expectNear(grids[0].v, grids[1].v, "velocity y");
 }
 
 TEST(Fluid2DMemory, GrowsWithTheDomainAndHasNoCap)

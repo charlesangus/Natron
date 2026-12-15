@@ -262,6 +262,8 @@ private:
                              ViewSpec view,
                              double time,
                              bool originatedFromMainThread) OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
+    virtual void abortCooksStaleAfterEdit() OVERRIDE FINAL;
     virtual StatusEnum getPreferredMetadataAt(double time,
                                               ViewIdx view,
                                               NodeMetadata& metadata) OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -276,6 +278,14 @@ private:
     void refreshInfo();
 
     void onReset();
+
+    void noteEdit();
+
+    /**
+     * @brief Start Frame, read at a fixed time so that an expression cannot move it between the
+     * frames of one series.
+     **/
+    int simulationStart() const WARN_UNUSED_RETURN;
 
     /**
      * @brief The simulated state at frame: read from the frame cache, or stepped there from the
@@ -371,6 +381,11 @@ private:
     std::atomic<int> _stepCount;
     std::atomic<int> _gpuStepCount;
     std::atomic<U64> _resetGeneration;
+    // Counts the edits that could change what is simulated. simulationHash() returns to its old
+    // value when an edit is undone; this count never does. A frame is stored under _editMutex only
+    // if the count is the one its steps began with.
+    QMutex _editMutex;
+    U64 _editGeneration;
     std::atomic<bool> _progressShown;
     QMutex _messageMutex;
     std::string _posted;

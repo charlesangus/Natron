@@ -126,3 +126,7 @@ Shared design: `PLAN/DECISIONS/2026-11-12-geometry-simulation-expansion.md`.
   - The GPU pressure state is cleared before the right-hand side's mean removal. Its kernels stop on a stale or uninitialised stop flag, which left a closed domain unsolvable. This was a real bug, which `SolveMatchesTheCpu` caught.
   - The bake-and-load parity test now runs at a reachable tolerance of 1e-6 with a relative bound of 1e-4, because a loaded frame restarts the warm start.
   - The RotoPaint reference project lists the new `density`, `temperature` and `vel` layers.
+- **Paused (user, 2026-12-16):** work on F20 - 2D Fluids is paused. At the pause:
+  - PR #673 is a draft against `feature/f20-2d-fluids`.
+  - The round-2 review fixes are pushed at 3afb9eb2fd. Gate 10 at that commit compiled and passed the GUI check; its ctest shards were cancelled at the pause.
+  - To resume: rerun `--tests`, reply on the round-2 threads, mark the PR ready and push an empty commit, then PR CI and merge.

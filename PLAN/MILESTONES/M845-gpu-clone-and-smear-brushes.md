@@ -183,3 +183,4 @@ Fourth member of the GPU dab rendering work in F11 - Texture Painting (inbox 202
   - **Pen-up:** ClonePaint is at 51 ms.
 
   That work goes in a new milestone. Its candidates are composing live frames just before vsync with frame replacement, warming RevealBase's base pages on hover, and a single submit for Smear. The verification gate's per-brush target line now records the latencies, not the targets.
+- 2026-12-15 — Milestone gate is green on adec3cfeb0. Release gate 49445544778: full ctest plus 21 paint and viewer GUI scripts, the AppImage packaged. Debug gate 49455059576: ctest 1379 of 1379. PR #671 is open as a draft into `ship/f11-texture-painting`, where earlier F11 members #625 and #647 landed; the stale `feature/f11-texture-painting` doesn't hold them. Review round 1 is running with Codex.

@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <random>
@@ -43,6 +44,7 @@
 #include "Engine/Nodes/Fluid/Fluid2DAdvect.h"
 #include "Engine/Nodes/Fluid/Fluid2DForces.h"
 #include "Engine/Nodes/Fluid/Fluid2DGrid.h"
+#include "Engine/Nodes/Fluid/Fluid2DPressure.h"
 
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuRecord.h"
@@ -553,6 +555,255 @@ TEST(Fluid2DKernelsGpu, Turbulence)
                 return [=](gpu::GpuRecordContext& ctx, const Fluid2DGpuGrid& grid, const DeviceInputs&) {
                     return recordFluid2DApplyTurbulence(ctx, grid, p);
                 }; });
+    }
+}
+
+namespace {
+
+// A block of solid cells, as Fluid2DPressure_Test.cpp's.
+std::vector<float>
+blockCollision(const Size& size)
+{
+    std::vector<float> collision((std::size_t)size.width * size.height, 0.f);
+    for (int j = size.height / 3; j < 2 * size.height / 3; ++j) {
+        for (int i = size.width / 4; i < size.width / 2; ++i) {
+            collision[(std::size_t)j * size.width + i] = 1.f;
+        }
+    }
+
+    return collision;
+}
+
+// A one-cell wall the coarse levels cannot see, and a ring that walls a pocket in: a component
+// with no Dirichlet edge whatever the boundary.
+std::vector<float>
+thinWallCollision(const Size& size)
+{
+    const int w = size.width;
+    const int h = size.height;
+    std::vector<float> collision((std::size_t)w * h, 0.f);
+    for (int j = 0; j < h; ++j) {
+        for (int i = 0; i < w; ++i) {
+            const bool wall = (i == w / 2) && (j > h / 8);
+            const bool ring = std::max(std::abs(i - w / 4), std::abs(j - h / 2)) == 6;
+            collision[(std::size_t)j * w + i] = (wall || ring) ? 1.f : 0.f;
+        }
+    }
+
+    return collision;
+}
+
+struct ProjectionRun {
+    Fluid2DGrid grid;
+    std::vector<float> pressure;
+    Fluid2DPressureResult result;
+};
+
+const float*
+collisionData(const std::vector<float>& collision)
+{
+    return collision.empty() ? nullptr : collision.data();
+}
+
+bool
+projectOnCpu(const Fluid2DGrid& start,
+             const std::vector<float>& collision,
+             const Fluid2DPressureParams& params,
+             ProjectionRun* out)
+{
+    Fluid2DPressureHierarchy hierarchy;
+    fluid2DBuildPressureHierarchy(start.width, start.height, params.boundary, collisionData(collision), &hierarchy);
+    out->grid = start;
+    const bool done = fluid2DProjectWithHierarchy(&out->grid, &hierarchy, params, neverCancel(), kThreads, &out->result);
+    EXPECT_TRUE(done);
+    out->pressure = hierarchy.pressure;
+
+    return done;
+}
+
+bool
+projectOnGpu(GpuParityRuntime& runtime,
+             const Fluid2DGrid& start,
+             const std::vector<float>& collision,
+             const Fluid2DPressureParams& params,
+             ProjectionRun* out)
+{
+    Fluid2DPressureHierarchy hierarchy;
+    fluid2DBuildPressureHierarchy(start.width, start.height, params.boundary, collisionData(collision), &hierarchy);
+    Fluid2DGpuPressurePack pack;
+    EXPECT_TRUE(fluid2DPackPressureHierarchy(hierarchy, &pack));
+
+    DeviceRun run(runtime);
+    Fluid2DGpuGrid grid;
+    if (!run.uploadGrid(start, &grid)) {
+        return false;
+    }
+    gpu::GpuBuffer* const pressure = run.upload(std::vector<float>(start.cellCount(), 0.f));
+    gpu::GpuBuffer* const state = run.upload(std::vector<float>(kFluid2DGpuPressureStateFloats, kUnwritten));
+    if (!pressure || !state) {
+        return false;
+    }
+    const bool recorded = run.record([&](gpu::GpuRecordContext& ctx) {
+        Fluid2DGpuPressureHierarchy device;
+        if (gpu::GpuStatus s = recordFluid2DUploadPressureHierarchy(ctx, pack, &device); !s) {
+            return s;
+        }
+        return recordFluid2DProject(ctx, grid, device, *pressure, *state, params);
+    });
+    std::vector<float> stateFloats;
+    if (!recorded || !run.downloadGrid(&out->grid) || !run.download(pressure, start.cellCount(), out->pressure)
+        || !run.download(state, kFluid2DGpuPressureStateFloats, stateFloats)) {
+        return false;
+    }
+    out->result = fluid2DGpuPressureResult(stateFloats.data());
+
+    return true;
+}
+
+// The GPU projection against the CPU's: pressure and velocity within kRelativeTolerance, the same
+// verdict, and the iteration counts at most one apart, since the device sums its dot products in
+// float and in another order.
+void
+checkProjection(GpuParityRuntime& runtime,
+                const std::string& what,
+                const Fluid2DGrid& start,
+                const std::vector<float>& collision,
+                const Fluid2DPressureParams& params)
+{
+    ProjectionRun onCpu;
+    ProjectionRun onGpu;
+    if (!projectOnCpu(start, collision, params, &onCpu) || !projectOnGpu(runtime, start, collision, params, &onGpu)) {
+        ADD_FAILURE() << what << ": a projection failed";
+
+        return;
+    }
+    expectField(onCpu.pressure, onGpu.pressure, what + " pressure");
+    expectField(onCpu.grid.u, onGpu.grid.u, what + " u");
+    expectField(onCpu.grid.v, onGpu.grid.v, what + " v");
+    EXPECT_TRUE(onGpu.grid.density == start.density) << what;
+    EXPECT_EQ(onCpu.result.converged, onGpu.result.converged) << what;
+    EXPECT_LE(std::abs(onCpu.result.vCycles - onGpu.result.vCycles), 1) << what << ": CPU " << onCpu.result.vCycles << ", GPU " << onGpu.result.vCycles;
+    if (onCpu.result.converged) {
+        EXPECT_LE(onGpu.result.residual, params.tolerance) << what;
+        EXPECT_LT(fluid2DMaxDivergence(onGpu.grid, params.boundary, collisionData(collision)), params.tolerance) << what;
+    }
+}
+
+Fluid2DPressureParams
+pressureParams(Fluid2DBoundaryEnum boundary)
+{
+    Fluid2DPressureParams params;
+    params.boundary = boundary;
+    params.tolerance = 1e-4f;
+    params.maxVCycles = 40;
+
+    return params;
+}
+} // anonymous namespace
+
+TEST(Fluid2DKernelsGpu, ProjectionMatchesTheCpu)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    // A single level, a level count that halves one axis only, and an even and an odd square-ish domain.
+    const Size sizes[] = { { 3, 2 }, { 37, 6 }, { 40, 33 }, { 48, 48 } };
+    unsigned seed = 900u;
+    for (const Size& size : sizes) {
+        for (Fluid2DBoundaryEnum boundary : kBoundaries) {
+            checkProjection(*runtime, caseName("projection", size, boundary), randomGrid(size, seed++), {}, pressureParams(boundary));
+        }
+    }
+}
+
+TEST(Fluid2DKernelsGpu, ProjectionAroundCollidersMatchesTheCpu)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    unsigned seed = 950u;
+    for (Fluid2DBoundaryEnum boundary : kBoundaries) {
+        const Size block = { 48, 40 };
+        checkProjection(*runtime, caseName("block collider", block, boundary), randomGrid(block, seed++), blockCollision(block), pressureParams(boundary));
+        const Size thin = { 64, 56 };
+        checkProjection(*runtime, caseName("thin wall", thin, boundary), randomGrid(thin, seed++), thinWallCollision(thin), pressureParams(boundary));
+    }
+}
+
+TEST(Fluid2DKernelsGpu, ProjectionCapReportsNotConverged)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const Size size = { 64, 64 };
+    const Fluid2DGrid start = randomGrid(size, 990u);
+    Fluid2DPressureParams params = pressureParams(eFluid2DBoundaryOpen);
+    params.maxVCycles = 1;
+    ProjectionRun onCpu;
+    ProjectionRun onGpu;
+    ASSERT_TRUE(projectOnCpu(start, {}, params, &onCpu));
+    ASSERT_TRUE(projectOnGpu(*runtime, start, {}, params, &onGpu));
+    EXPECT_FALSE(onCpu.result.converged);
+    EXPECT_FALSE(onGpu.result.converged);
+    EXPECT_EQ(1, onCpu.result.vCycles);
+    EXPECT_EQ(1, onGpu.result.vCycles);
+    EXPECT_NEAR(onCpu.result.residual, onGpu.result.residual, kRelativeTolerance * onCpu.result.residual);
+    expectField(onCpu.pressure, onGpu.pressure, "one cycle pressure");
+    expectField(onCpu.grid.u, onGpu.grid.u, "one cycle u");
+    expectField(onCpu.grid.v, onGpu.grid.v, "one cycle v");
+}
+
+TEST(Fluid2DKernelsGpu, SolveMatchesTheCpu)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const Size size = { 40, 33 };
+    for (Fluid2DBoundaryEnum boundary : kBoundaries) {
+        const std::string what = caseName("solve", size, boundary);
+        std::mt19937 rng(1000u + (unsigned)boundary);
+        const std::vector<float> rhs = randomField((std::size_t)size.width * size.height, -1.f, 1.f, rng);
+        const std::vector<float> collision = blockCollision(size);
+        const Fluid2DPressureParams params = pressureParams(boundary);
+
+        Fluid2DPressureHierarchy hierarchy;
+        fluid2DBuildPressureHierarchy(size.width, size.height, boundary, collision.data(), &hierarchy);
+        Fluid2DPressureResult want;
+        ASSERT_TRUE(fluid2DSolvePressure(&hierarchy, rhs.data(), params, neverCancel(), kThreads, &want));
+
+        Fluid2DPressureHierarchy fresh;
+        fluid2DBuildPressureHierarchy(size.width, size.height, boundary, collision.data(), &fresh);
+        Fluid2DGpuPressurePack pack;
+        ASSERT_TRUE(fluid2DPackPressureHierarchy(fresh, &pack));
+        DeviceRun run(*runtime);
+        gpu::GpuBuffer* const source = run.upload(rhs);
+        gpu::GpuBuffer* const pressure = run.upload(std::vector<float>(rhs.size(), 0.f));
+        gpu::GpuBuffer* const state = run.upload(std::vector<float>(kFluid2DGpuPressureStateFloats, kUnwritten));
+        if (!source || !pressure || !state) {
+            ADD_FAILURE() << what << ": an upload failed";
+            continue;
+        }
+        const bool recorded = run.record([&](gpu::GpuRecordContext& ctx) {
+            Fluid2DGpuPressureHierarchy device;
+            if (gpu::GpuStatus s = recordFluid2DUploadPressureHierarchy(ctx, pack, &device); !s) {
+                return s;
+            }
+            return recordFluid2DSolvePressure(ctx, device, *source, *pressure, *state, params);
+        });
+        std::vector<float> got;
+        std::vector<float> stateFloats;
+        if (!recorded || !run.download(pressure, rhs.size(), got) || !run.download(state, kFluid2DGpuPressureStateFloats, stateFloats)) {
+            ADD_FAILURE() << what << ": the GPU solve failed";
+            continue;
+        }
+        const Fluid2DPressureResult result = fluid2DGpuPressureResult(stateFloats.data());
+        expectField(hierarchy.pressure, got, what + " pressure");
+        EXPECT_EQ(want.converged, result.converged) << what;
+        EXPECT_LE(std::abs(want.vCycles - result.vCycles), 1) << what;
     }
 }
 

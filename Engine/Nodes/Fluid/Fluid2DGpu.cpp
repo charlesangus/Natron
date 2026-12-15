@@ -27,11 +27,13 @@
 
 #ifdef NATRON_HAVE_GPU
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <span>
+#include <string>
 #include <type_traits>
 #include <vector>
 
@@ -437,6 +439,561 @@ recordFluid2DApplyTurbulence(GpuRecordContext& ctx,
     b.turbulence = block;
 
     return run(ctx, GpuKernelId::fluid2d_turbulence, b, push, grid.width + 1, grid.height + 1, kTurbulenceWork);
+}
+
+namespace {
+// Mirrors PressurePush in Kernels/fluid2d_pressure.slang.
+struct PressurePush {
+    std::int32_t width = 0;
+    std::int32_t height = 0;
+    std::uint32_t cells = 0;
+    std::uint32_t faceX = 0;
+    std::uint32_t faceY = 0;
+    std::uint32_t invDiagonal = 0;
+    std::uint32_t prolongNorm = 0;
+    std::int32_t coarseWidth = 0;
+    std::int32_t coarseHeight = 0;
+    std::uint32_t coarseCells = 0;
+    std::uint32_t coarseInvDiagonal = 0;
+    std::uint32_t halved = 0;
+    float edgeX0 = 1.f;
+    float edgeX1 = 1.f;
+    float edgeY0 = 1.f;
+    float edgeY1 = 1.f;
+    std::uint32_t mode = 0;
+    std::uint32_t colour = 0;
+    std::uint32_t groupsX = 0;
+    std::uint32_t groups = 0;
+    std::uint32_t members = 0;
+    std::uint32_t chunks = 0;
+    std::uint32_t regions = 0;
+    std::uint32_t chunkCount = 0;
+    std::uint32_t regionCount = 0;
+    std::int32_t maxCycles = 0;
+    float tolerance = 0.f;
+};
+static_assert(sizeof(PressurePush) == 108, "PressurePush must match the kernel's push-constant block");
+static_assert(std::is_trivially_copyable_v<PressurePush>);
+
+constexpr std::uint32_t kNoRegion = 0xffffffffu;
+constexpr std::uint32_t kGroup = 256;
+constexpr std::uint32_t kRow = 65536;
+// The side of a finest-level reduction's workgroup.
+constexpr std::uint32_t kReduceSide = 16;
+constexpr std::uint32_t kHalvedX = 1u;
+constexpr std::uint32_t kHalvedY = 2u;
+
+constexpr std::uint32_t kPrepareRhs = 0;
+constexpr std::uint32_t kPrepareDivergence = 1;
+constexpr std::uint32_t kSmoothZero = 0;
+constexpr std::uint32_t kSmoothFromZero = 1;
+constexpr std::uint32_t kSmoothColour = 2;
+constexpr std::uint32_t kTargetRhs = 0;
+constexpr std::uint32_t kTargetCorrection = 1;
+constexpr std::uint32_t kResidualInitial = 0;
+constexpr std::uint32_t kResidualRecompute = 1;
+constexpr std::uint32_t kResidualFinal = 2;
+constexpr std::uint32_t kScalarsInit = 0;
+constexpr std::uint32_t kScalarsRz = 1;
+constexpr std::uint32_t kScalarsAlpha = 2;
+constexpr std::uint32_t kScalarsCheck = 3;
+constexpr std::uint32_t kScalarsRecompute = 4;
+constexpr std::uint32_t kScalarsFinal = 5;
+
+// The layout of the kernels' state buffer.
+constexpr int kStateResidual = 3;
+constexpr int kStateCycles = 5;
+constexpr int kStateNotConverged = 9;
+
+// The coarsest solve's sweeps over at most 4 x 4 cells, charged as one pass over them.
+constexpr std::uint64_t kCoarsestWork = 16u * 65u * 5u;
+constexpr std::uint64_t kPressureWork = 5u;
+
+std::uint32_t
+divUp(std::uint32_t n,
+      std::uint32_t d)
+{
+    return (n + d - 1) / d;
+}
+
+// The threads of a dispatch over n list items, as the kernels' listItem() and listGroup() index them.
+std::array<std::uint32_t, 3>
+listThreads(std::uint64_t n)
+{
+    return { (std::uint32_t)std::clamp<std::uint64_t>(n, 1, kRow), (std::uint32_t)std::max<std::uint64_t>((n + kRow - 1) / kRow, 1), 1 };
+}
+
+GpuStatus
+invalidPressure(const char* what)
+{
+    return { VK_ERROR_INITIALIZATION_FAILED, std::string("Fluid2D GPU: ") + what };
+}
+
+// A scratch buffer holding bytes, through updates of at most the 64 KiB vkCmdUpdateBuffer takes.
+GpuStatus
+uploadScratch(GpuRecordContext& ctx,
+              std::span<const std::byte> bytes,
+              GpuBuffer*& out)
+{
+    FLUID2D_GPU_TRY(ctx.scratch(std::max<VkDeviceSize>(bytes.size(), sizeof(float)), out));
+    const std::size_t chunk = 65536;
+    for (std::size_t offset = 0; offset < bytes.size(); offset += chunk) {
+        FLUID2D_GPU_TRY(ctx.updateBuffer(*out, offset, bytes.subspan(offset, std::min(chunk, bytes.size() - offset))));
+    }
+
+    return {};
+}
+
+void
+append(std::vector<float>& to,
+       const std::vector<float>& from,
+       std::size_t count)
+{
+    if (from.size() == count) {
+        to.insert(to.end(), from.begin(), from.end());
+    } else {
+        to.insert(to.end(), count, 0.f);
+    }
+}
+
+// Records one pressure solve, from source or, without one, from the grid's divergence, and
+// subtracts the gradient from the grid's velocity when there is a grid.
+class PressureRecorder {
+public:
+    PressureRecorder(GpuRecordContext& ctx,
+                     const Fluid2DGpuPressureHierarchy& hierarchy,
+                     const GpuBuffer& pressure,
+                     const GpuBuffer& state,
+                     const Fluid2DPressureParams& params)
+        : _ctx(ctx)
+        , _pack(*hierarchy.pack)
+        , _params(params)
+    {
+        _b.coefficients = hierarchy.coefficients;
+        _b.labels = hierarchy.labels;
+        _b.pressure = &pressure;
+        _b.state = &state;
+        _b.correction = hierarchy.coefficients;
+        _b.levelRhs = hierarchy.coefficients;
+        _b.levelResidual = hierarchy.coefficients;
+        _b.rhs = hierarchy.coefficients;
+        _b.direction = hierarchy.coefficients;
+        _b.product = hierarchy.coefficients;
+        _b.partials = hierarchy.coefficients;
+        _b.source = hierarchy.coefficients;
+        _b.u = hierarchy.coefficients;
+        _b.v = hierarchy.coefficients;
+    }
+
+    GpuStatus solve(const GpuBuffer* source,
+                    const Fluid2DGpuGrid* grid)
+    {
+        const Fluid2DGpuPressureLevel& fine = _pack.levels.front();
+        const std::uint32_t n = (std::uint32_t)fine.width * (std::uint32_t)fine.height;
+        _groupsX = divUp((std::uint32_t)fine.width, kReduceSide);
+        _groups = _groupsX * divUp((std::uint32_t)fine.height, kReduceSide);
+        GpuBuffer* buffers[7] = {};
+        FLUID2D_GPU_TRY(scratchFloats(_pack.totalCells, buffers[0]));
+        FLUID2D_GPU_TRY(scratchFloats(_pack.totalCells, buffers[1]));
+        FLUID2D_GPU_TRY(scratchFloats(_pack.totalCells, buffers[2]));
+        FLUID2D_GPU_TRY(scratchFloats(n, buffers[3]));
+        FLUID2D_GPU_TRY(scratchFloats(n, buffers[4]));
+        FLUID2D_GPU_TRY(scratchFloats(n, buffers[5]));
+        FLUID2D_GPU_TRY(scratchFloats(std::max<std::uint32_t>(_groups, _pack.chunkCount + _pack.regionCount), buffers[6]));
+        _b.correction = buffers[0];
+        _b.levelRhs = buffers[1];
+        _b.levelResidual = buffers[2];
+        _b.rhs = buffers[3];
+        _b.direction = buffers[4];
+        _b.product = buffers[5];
+        _b.partials = buffers[6];
+        if (source) {
+            _b.source = source;
+        }
+        if (grid) {
+            _b.u = grid->u;
+            _b.v = grid->v;
+        }
+        FLUID2D_GPU_TRY(_ctx.fillBuffer(*_b.direction, (VkDeviceSize)n * sizeof(float), 0u));
+
+        PressurePush p = levelPush(0);
+        p.mode = source ? kPrepareRhs : kPrepareDivergence;
+        FLUID2D_GPU_TRY(run(GpuKernelId::fluid2d_pressure_prepare, p, cellThreads(fine), n * kPressureWork));
+        FLUID2D_GPU_TRY(removeMeans(kTargetRhs));
+        FLUID2D_GPU_TRY(reduce(GpuKernelId::fluid2d_pressure_residual, kResidualInitial));
+        FLUID2D_GPU_TRY(scalars(kScalarsInit));
+        for (int cycle = 0; cycle < _params.maxVCycles; ++cycle) {
+            FLUID2D_GPU_TRY(vCycle(0));
+            FLUID2D_GPU_TRY(removeMeans(kTargetCorrection));
+            FLUID2D_GPU_TRY(reduce(GpuKernelId::fluid2d_pressure_dot, 0));
+            FLUID2D_GPU_TRY(scalars(kScalarsRz));
+            FLUID2D_GPU_TRY(run(GpuKernelId::fluid2d_pressure_direction, levelPush(0), cellThreads(fine), n * kPressureWork));
+            FLUID2D_GPU_TRY(reduce(GpuKernelId::fluid2d_pressure_apply, 0));
+            FLUID2D_GPU_TRY(scalars(kScalarsAlpha));
+            FLUID2D_GPU_TRY(reduce(GpuKernelId::fluid2d_pressure_step, 0));
+            FLUID2D_GPU_TRY(scalars(kScalarsCheck));
+            FLUID2D_GPU_TRY(reduce(GpuKernelId::fluid2d_pressure_residual, kResidualRecompute));
+            FLUID2D_GPU_TRY(scalars(kScalarsRecompute));
+        }
+        FLUID2D_GPU_TRY(reduce(GpuKernelId::fluid2d_pressure_residual, kResidualFinal));
+        FLUID2D_GPU_TRY(scalars(kScalarsFinal));
+        if (!grid) {
+            return {};
+        }
+
+        return run(GpuKernelId::fluid2d_pressure_project,
+                   levelPush(0),
+                   { (std::uint32_t)fine.width + 1, (std::uint32_t)fine.height + 1, 1 },
+                   (std::uint64_t)(fine.width + 1) * (std::uint64_t)(fine.height + 1) * kPressureWork);
+    }
+
+private:
+    struct PressureBindings {
+        const GpuBuffer* coefficients;
+        const GpuBuffer* labels;
+        const GpuBuffer* correction;
+        const GpuBuffer* levelRhs;
+        const GpuBuffer* levelResidual;
+        const GpuBuffer* pressure;
+        const GpuBuffer* rhs;
+        const GpuBuffer* direction;
+        const GpuBuffer* product;
+        const GpuBuffer* partials;
+        const GpuBuffer* state;
+        const GpuBuffer* source;
+        const GpuBuffer* u;
+        const GpuBuffer* v;
+    };
+
+    GpuStatus scratchFloats(std::uint64_t floats,
+                            GpuBuffer*& out)
+    {
+        return _ctx.scratch(std::max<std::uint64_t>(floats, 1) * sizeof(float), out);
+    }
+
+    static std::array<std::uint32_t, 3> cellThreads(const Fluid2DGpuPressureLevel& level)
+    {
+        return { (std::uint32_t)level.width, (std::uint32_t)level.height, 1 };
+    }
+
+    PressurePush levelPush(std::size_t l) const
+    {
+        const Fluid2DGpuPressureLevel& level = _pack.levels[l];
+        PressurePush p;
+        p.width = level.width;
+        p.height = level.height;
+        p.cells = level.cells;
+        p.faceX = level.faceX;
+        p.faceY = level.faceY;
+        p.invDiagonal = level.invDiagonal;
+        p.prolongNorm = level.prolongNorm;
+        if (l + 1 < _pack.levels.size()) {
+            const Fluid2DGpuPressureLevel& coarse = _pack.levels[l + 1];
+            p.coarseWidth = coarse.width;
+            p.coarseHeight = coarse.height;
+            p.coarseCells = coarse.cells;
+            p.coarseInvDiagonal = coarse.invDiagonal;
+            p.halved = (coarse.halvedX ? kHalvedX : 0u) | (coarse.halvedY ? kHalvedY : 0u);
+            p.edgeX0 = coarse.edgeTapX[0];
+            p.edgeX1 = coarse.edgeTapX[1];
+            p.edgeY0 = coarse.edgeTapY[0];
+            p.edgeY1 = coarse.edgeTapY[1];
+        }
+        p.groupsX = _groupsX;
+        p.groups = _groups;
+        p.members = _pack.members;
+        p.chunks = _pack.chunks;
+        p.regions = _pack.regions;
+        p.chunkCount = _pack.chunkCount;
+        p.regionCount = _pack.regionCount;
+        p.maxCycles = std::max(0, _params.maxVCycles);
+        p.tolerance = _params.tolerance;
+
+        return p;
+    }
+
+    GpuStatus run(GpuKernelId kernel,
+                  const PressurePush& push,
+                  std::array<std::uint32_t, 3> threads,
+                  std::uint64_t work)
+    {
+        FLUID2D_GPU_TRY(_ctx.dispatch(kernel,
+                                      { _b.coefficients, _b.labels, _b.correction, _b.levelRhs, _b.levelResidual, _b.pressure, _b.rhs,
+                                        _b.direction, _b.product, _b.partials, _b.state, _b.source, _b.u, _b.v },
+                                      push,
+                                      threads));
+        _ctx.computeBarrier();
+
+        return _ctx.chargeWork(std::max<std::uint64_t>(work, 1));
+    }
+
+    // A finest-level kernel that leaves one partial per 16 x 16 workgroup.
+    GpuStatus reduce(GpuKernelId kernel,
+                     std::uint32_t mode)
+    {
+        const Fluid2DGpuPressureLevel& fine = _pack.levels.front();
+        PressurePush p = levelPush(0);
+        p.mode = mode;
+
+        return run(kernel, p, cellThreads(fine), (std::uint64_t)fine.width * (std::uint64_t)fine.height * kPressureWork);
+    }
+
+    GpuStatus scalars(std::uint32_t mode)
+    {
+        PressurePush p = levelPush(0);
+        p.mode = mode;
+
+        return run(GpuKernelId::fluid2d_pressure_scalars, p, { kGroup, 1, 1 }, _groups);
+    }
+
+    GpuStatus removeMeans(std::uint32_t target)
+    {
+        if (_pack.regionCount == 0) {
+            return {};
+        }
+        const Fluid2DGpuPressureLevel& fine = _pack.levels.front();
+        PressurePush p = levelPush(0);
+        p.mode = target;
+        FLUID2D_GPU_TRY(run(GpuKernelId::fluid2d_pressure_region_sum, p, listThreads((std::uint64_t)_pack.chunkCount * kGroup), (std::uint64_t)_pack.chunkCount * kGroup));
+        FLUID2D_GPU_TRY(run(GpuKernelId::fluid2d_pressure_region_mean, p, listThreads((std::uint64_t)_pack.regionCount * kGroup), _pack.chunkCount));
+
+        return run(GpuKernelId::fluid2d_pressure_region_subtract, p, cellThreads(fine), (std::uint64_t)fine.width * (std::uint64_t)fine.height);
+    }
+
+    GpuStatus smooth(std::size_t l,
+                     std::uint32_t mode,
+                     std::uint32_t colour)
+    {
+        const Fluid2DGpuPressureLevel& level = _pack.levels[l];
+        PressurePush p = levelPush(l);
+        p.mode = mode;
+        p.colour = colour;
+
+        return run(GpuKernelId::fluid2d_pressure_smooth, p, cellThreads(level), (std::uint64_t)level.width * (std::uint64_t)level.height * kPressureWork);
+    }
+
+    // As the CPU's vCycle(): pre-smoothing pairs red then black, the first half-sweep starting from
+    // zero; the coarser level's correction; post-smoothing pairs black then red.
+    GpuStatus vCycle(std::size_t l)
+    {
+        const Fluid2DGpuPressureLevel& level = _pack.levels[l];
+        const std::uint64_t cells = (std::uint64_t)level.width * (std::uint64_t)level.height;
+        if (l + 1 == _pack.levels.size()) {
+            if (!level.active) {
+                return smooth(l, kSmoothZero, 0);
+            }
+
+            return run(GpuKernelId::fluid2d_pressure_coarsest, levelPush(l), { 1, 1, 1 }, kCoarsestWork);
+        }
+        const int pre = std::max(0, _params.preSmoothing);
+        FLUID2D_GPU_TRY(smooth(l, (pre > 0) ? kSmoothFromZero : kSmoothZero, 0));
+        for (int half = 1; half < 2 * pre; ++half) {
+            FLUID2D_GPU_TRY(smooth(l, kSmoothColour, (std::uint32_t)(half & 1)));
+        }
+        const Fluid2DGpuPressureLevel& coarse = _pack.levels[l + 1];
+        FLUID2D_GPU_TRY(run(GpuKernelId::fluid2d_pressure_level_residual, levelPush(l), cellThreads(level), cells * kPressureWork));
+        FLUID2D_GPU_TRY(run(GpuKernelId::fluid2d_pressure_restrict,
+                            levelPush(l),
+                            cellThreads(coarse),
+                            (std::uint64_t)coarse.width * (std::uint64_t)coarse.height * 16u));
+        FLUID2D_GPU_TRY(vCycle(l + 1));
+        FLUID2D_GPU_TRY(run(GpuKernelId::fluid2d_pressure_prolong, levelPush(l), cellThreads(level), cells * kPressureWork));
+        const int post = std::max(0, _params.postSmoothing);
+        for (int half = 0; half < 2 * post; ++half) {
+            FLUID2D_GPU_TRY(smooth(l, kSmoothColour, (std::uint32_t)(1 - (half & 1))));
+        }
+
+        return {};
+    }
+
+    GpuRecordContext& _ctx;
+    const Fluid2DGpuPressurePack& _pack;
+    const Fluid2DPressureParams& _params;
+    PressureBindings _b {};
+    std::uint32_t _groupsX = 0;
+    std::uint32_t _groups = 0;
+};
+
+GpuStatus
+checkHierarchy(const Fluid2DGpuPressureHierarchy& hierarchy)
+{
+    if (!hierarchy.pack) {
+        return invalidPressure("the pressure hierarchy is missing");
+    }
+    if (!hierarchy.pack->levels.empty() && (!hierarchy.coefficients || !hierarchy.labels)) {
+        return invalidPressure("the pressure hierarchy is not uploaded");
+    }
+
+    return {};
+}
+
+// The state of a solve with nothing to solve: all zeros reads as converged after no cycles.
+GpuStatus
+clearState(GpuRecordContext& ctx,
+           const GpuBuffer& state)
+{
+    return ctx.fillBuffer(state, kFluid2DGpuPressureStateFloats * sizeof(float), 0u);
+}
+} // anonymous namespace
+
+bool
+fluid2DPackPressureHierarchy(const Fluid2DPressureHierarchy& hierarchy,
+                             Fluid2DGpuPressurePack* pack)
+{
+    *pack = Fluid2DGpuPressurePack();
+    if (hierarchy.levels.empty()) {
+        return true;
+    }
+    std::uint64_t coefficients = 0;
+    std::uint64_t cells = 0;
+    for (const Fluid2DPressureLevel& level : hierarchy.levels) {
+        const std::uint64_t w = (std::uint64_t)level.width;
+        const std::uint64_t h = (std::uint64_t)level.height;
+        coefficients += (w + 1) * h + w * (h + 1) + 2 * w * h;
+        cells += w * h;
+    }
+    const std::uint64_t fineCells = (std::uint64_t)hierarchy.levels.front().width * (std::uint64_t)hierarchy.levels.front().height;
+    // Each cell is a member and a label at most, and each chunk and region holds at least one.
+    if ((coefficients > UINT32_MAX) || (cells > UINT32_MAX / 4) || (fineCells * 8 > UINT32_MAX)) {
+        return false;
+    }
+
+    pack->coefficients.reserve((std::size_t)coefficients);
+    for (const Fluid2DPressureLevel& level : hierarchy.levels) {
+        const std::size_t n = (std::size_t)level.width * (std::size_t)level.height;
+        Fluid2DGpuPressureLevel out;
+        out.width = level.width;
+        out.height = level.height;
+        out.halvedX = level.halvedX;
+        out.halvedY = level.halvedY;
+        out.edgeTapX[0] = level.edgeTapX[0];
+        out.edgeTapX[1] = level.edgeTapX[1];
+        out.edgeTapY[0] = level.edgeTapY[0];
+        out.edgeTapY[1] = level.edgeTapY[1];
+        out.cells = pack->totalCells;
+        out.faceX = (std::uint32_t)pack->coefficients.size();
+        append(pack->coefficients, level.faceX, (std::size_t)(level.width + 1) * (std::size_t)level.height);
+        out.faceY = (std::uint32_t)pack->coefficients.size();
+        append(pack->coefficients, level.faceY, (std::size_t)level.width * (std::size_t)(level.height + 1));
+        out.invDiagonal = (std::uint32_t)pack->coefficients.size();
+        append(pack->coefficients, level.invDiagonal, n);
+        out.prolongNorm = (std::uint32_t)pack->coefficients.size();
+        append(pack->coefficients, level.prolongNorm, n);
+        out.active = std::any_of(level.invDiagonal.begin(), level.invDiagonal.end(), [](float d) { return d > 0.f; });
+        pack->totalCells += (std::uint32_t)n;
+        pack->levels.push_back(out);
+    }
+
+    const std::size_t n = (std::size_t)fineCells;
+    const int regions = (hierarchy.component.size() == n) ? hierarchy.singularComponents : 0;
+    std::vector<std::uint32_t>& labels = pack->labels;
+    labels.assign(n, kNoRegion);
+    if (regions <= 0) {
+        return true;
+    }
+    std::vector<std::uint32_t> first((std::size_t)regions + 1, 0);
+    for (int c = 0; c < regions; ++c) {
+        first[(std::size_t)c + 1] = first[(std::size_t)c] + (std::uint32_t)hierarchy.componentCells[(std::size_t)c];
+    }
+    pack->members = (std::uint32_t)n;
+    labels.resize(n + first.back(), 0u);
+    std::vector<std::uint32_t> next(first.begin(), first.end() - 1);
+    for (std::size_t k = 0; k < n; ++k) {
+        const int c = hierarchy.component[k];
+        if (c >= 0) {
+            labels[k] = (std::uint32_t)c;
+            labels[pack->members + next[(std::size_t)c]++] = (std::uint32_t)k;
+        }
+    }
+    pack->chunks = (std::uint32_t)labels.size();
+    std::vector<std::uint32_t> regionWords;
+    for (int c = 0; c < regions; ++c) {
+        const std::uint32_t count = first[(std::size_t)c + 1] - first[(std::size_t)c];
+        const std::uint32_t chunks = divUp(count, kGroup);
+        regionWords.push_back(pack->chunkCount);
+        regionWords.push_back(chunks);
+        regionWords.push_back(count);
+        for (std::uint32_t chunk = 0; chunk < chunks; ++chunk) {
+            labels.push_back(first[(std::size_t)c] + chunk * kGroup);
+            labels.push_back(std::min(kGroup, count - chunk * kGroup));
+        }
+        pack->chunkCount += chunks;
+    }
+    pack->regions = (std::uint32_t)labels.size();
+    labels.insert(labels.end(), regionWords.begin(), regionWords.end());
+    pack->regionCount = (std::uint32_t)regions;
+
+    return true;
+}
+
+GpuStatus
+recordFluid2DUploadPressureHierarchy(GpuRecordContext& ctx,
+                                     const Fluid2DGpuPressurePack& pack,
+                                     Fluid2DGpuPressureHierarchy* out)
+{
+    *out = Fluid2DGpuPressureHierarchy();
+    out->pack = &pack;
+    if (pack.levels.empty()) {
+        return {};
+    }
+    GpuBuffer* coefficients = nullptr;
+    GpuBuffer* labels = nullptr;
+    FLUID2D_GPU_TRY(uploadScratch(ctx, std::as_bytes(std::span<const float>(pack.coefficients)), coefficients));
+    FLUID2D_GPU_TRY(uploadScratch(ctx, std::as_bytes(std::span<const std::uint32_t>(pack.labels)), labels));
+    out->coefficients = coefficients;
+    out->labels = labels;
+
+    return {};
+}
+
+GpuStatus
+recordFluid2DSolvePressure(GpuRecordContext& ctx,
+                           const Fluid2DGpuPressureHierarchy& hierarchy,
+                           const GpuBuffer& rhs,
+                           const GpuBuffer& pressure,
+                           const GpuBuffer& state,
+                           const Fluid2DPressureParams& params)
+{
+    FLUID2D_GPU_TRY(checkHierarchy(hierarchy));
+    if (hierarchy.pack->levels.empty()) {
+        return clearState(ctx, state);
+    }
+
+    return PressureRecorder(ctx, hierarchy, pressure, state, params).solve(&rhs, nullptr);
+}
+
+GpuStatus
+recordFluid2DProject(GpuRecordContext& ctx,
+                     const Fluid2DGpuGrid& grid,
+                     const Fluid2DGpuPressureHierarchy& hierarchy,
+                     const GpuBuffer& pressure,
+                     const GpuBuffer& state,
+                     const Fluid2DPressureParams& params)
+{
+    FLUID2D_GPU_TRY(checkHierarchy(hierarchy));
+    if (emptyGrid(grid) || hierarchy.pack->levels.empty()) {
+        return clearState(ctx, state);
+    }
+    if (!grid.u || !grid.v) {
+        return invalidPressure("a grid buffer is missing");
+    }
+    const Fluid2DGpuPressureLevel& fine = hierarchy.pack->levels.front();
+    if ((fine.width != grid.width) || (fine.height != grid.height)) {
+        return invalidPressure("the pressure hierarchy does not match the grid");
+    }
+
+    return PressureRecorder(ctx, hierarchy, pressure, state, params).solve(nullptr, &grid);
+}
+
+Fluid2DPressureResult
+fluid2DGpuPressureResult(const float* state)
+{
+    Fluid2DPressureResult result;
+    result.residual = state[kStateResidual];
+    result.vCycles = (int)state[kStateCycles];
+    result.converged = (state[kStateNotConverged] == 0.f);
+
+    return result;
 }
 
 NATRON_NAMESPACE_EXIT

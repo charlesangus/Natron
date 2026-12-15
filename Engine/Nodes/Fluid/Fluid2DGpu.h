@@ -33,6 +33,10 @@
 #include "Engine/Gpu/GpuRecord.h"
 #include "Engine/Nodes/Fluid/Fluid2DAdvect.h"
 #include "Engine/Nodes/Fluid/Fluid2DForces.h"
+#include "Engine/Nodes/Fluid/Fluid2DPressure.h"
+
+#include <cstdint>
+#include <vector>
 
 NATRON_NAMESPACE_ENTER
 
@@ -93,6 +97,94 @@ gpu::GpuStatus recordFluid2DApplyVorticityConfinement(gpu::GpuRecordContext& ctx
 gpu::GpuStatus recordFluid2DApplyTurbulence(gpu::GpuRecordContext& ctx,
                                             const Fluid2DGpuGrid& grid,
                                             const Fluid2DForceParams& params);
+
+/**
+ * @brief One level of a packed pressure hierarchy: its Fluid2DPressureLevel's shape and taps, the
+ * offsets of its arrays in Fluid2DGpuPressurePack::coefficients, and the offset of its cells in the
+ * solve's per-level scratch.
+ **/
+struct Fluid2DGpuPressureLevel {
+    int width = 0;
+    int height = 0;
+    bool halvedX = false;
+    bool halvedY = false;
+    float edgeTapX[2] = { 1.f, 1.f };
+    float edgeTapY[2] = { 1.f, 1.f };
+    std::uint32_t cells = 0;
+    std::uint32_t faceX = 0;
+    std::uint32_t faceY = 0;
+    std::uint32_t invDiagonal = 0;
+    std::uint32_t prolongNorm = 0;
+    bool active = false;
+};
+
+/**
+ * @brief A Fluid2DPressureHierarchy as the device reads it. It changes only with the grid's size,
+ * boundary and collision, so a solver packs and uploads it once for all the steps that share them.
+ *
+ * coefficients holds every level's faceX, faceY, invDiagonal and prolongNorm (zeros on the
+ * coarsest). labels holds each finest cell's singular component (~0u for none), from members the
+ * components' cells grouped by component, from chunks (first member, count) per run of at most 256
+ * of them, and from regions (first chunk, chunks, cells) per component.
+ **/
+struct Fluid2DGpuPressurePack {
+    std::vector<Fluid2DGpuPressureLevel> levels;
+    std::vector<float> coefficients;
+    std::vector<std::uint32_t> labels;
+    std::uint32_t totalCells = 0;
+    std::uint32_t members = 0;
+    std::uint32_t chunks = 0;
+    std::uint32_t regions = 0;
+    std::uint32_t chunkCount = 0;
+    std::uint32_t regionCount = 0;
+};
+
+/** @brief Packs hierarchy; returns false when it exceeds the kernels' 32-bit indexing. */
+bool fluid2DPackPressureHierarchy(const Fluid2DPressureHierarchy& hierarchy,
+                                  Fluid2DGpuPressurePack* pack);
+
+/** @brief A packed hierarchy and the device buffers holding its coefficients and labels. */
+struct Fluid2DGpuPressureHierarchy {
+    const Fluid2DGpuPressurePack* pack = nullptr;
+    const gpu::GpuBuffer* coefficients = nullptr;
+    const gpu::GpuBuffer* labels = nullptr;
+};
+
+/** @brief Records the upload of pack into scratch buffers of ctx, which out then points at. */
+gpu::GpuStatus recordFluid2DUploadPressureHierarchy(gpu::GpuRecordContext& ctx,
+                                                    const Fluid2DGpuPressurePack& pack,
+                                                    Fluid2DGpuPressureHierarchy* out);
+
+/** @brief The floats of a pressure solve's state buffer; fluid2DGpuPressureResult() reads them. */
+constexpr int kFluid2DGpuPressureStateFloats = 10;
+
+/**
+ * @brief fluid2DSolvePressure() on the device, rhs and pressure holding the finest level's width x
+ * height floats; pressure is the starting guess and receives the last iterate. All
+ * params.maxVCycles iterations are recorded and those after the solve stopped return at once, so
+ * nothing is read back until the context's work is done; state then holds the result.
+ **/
+gpu::GpuStatus recordFluid2DSolvePressure(gpu::GpuRecordContext& ctx,
+                                          const Fluid2DGpuPressureHierarchy& hierarchy,
+                                          const gpu::GpuBuffer& rhs,
+                                          const gpu::GpuBuffer& pressure,
+                                          const gpu::GpuBuffer& state,
+                                          const Fluid2DPressureParams& params);
+
+/**
+ * @brief fluid2DProjectWithHierarchy() on the device: the grid's u and v are made divergence-free
+ * in place, its density and temperature are not touched. pressure and state are as for
+ * recordFluid2DSolvePressure(); the hierarchy must match the grid's size.
+ **/
+gpu::GpuStatus recordFluid2DProject(gpu::GpuRecordContext& ctx,
+                                    const Fluid2DGpuGrid& grid,
+                                    const Fluid2DGpuPressureHierarchy& hierarchy,
+                                    const gpu::GpuBuffer& pressure,
+                                    const gpu::GpuBuffer& state,
+                                    const Fluid2DPressureParams& params);
+
+/** @brief The result a state buffer of kFluid2DGpuPressureStateFloats floats holds. */
+Fluid2DPressureResult fluid2DGpuPressureResult(const float* state);
 
 NATRON_NAMESPACE_EXIT
 

@@ -32,7 +32,7 @@ PROP_ID = "natronPluginID"
 PROP_GROUPING = "natronGrouping"
 
 KNOWN_MISSING = frozenset({
-    "AddLayers", "AppendClip", "GeoAttribPaint", "GeoTexturePaint", "GeoUVFlatten", "GeoUVLayout",
+    "AddLayers", "AppendClip",
     "LoopBegin", "LoopEnd", "MetadataCompare", "MetadataContribute", "MetadataCopy", "MetadataModify",
     "MetadataRemove", "MetadataTimeCode", "MetadataView", "OCIOCDLTransform", "OCIOColorSpace",
     "OCIODisplay", "OCIOFileTransform", "OCIOLookTransform", "Read", "RemoveLayers", "Shuffle",

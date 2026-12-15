@@ -1477,6 +1477,9 @@ public:
      **/
     void setTemplateDisplayValue(bool enabled);
 
+    // Renders the viewers of this node's group that show geometry, since the flag is hash-exempt and no edit reaches them.
+    void renderGeometryViewersOfGroup();
+
     /**
      * @brief Makes a small 8bits preview image of size width x height of format ARGB32.
      * Pre-condition:

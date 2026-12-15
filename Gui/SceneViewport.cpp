@@ -19395,6 +19395,12 @@ SceneViewport::paintGL()
         setProperty("natronGeoRefreshRebuilds", QVariant::fromValue<qulonglong>(_imp->geoDisplay->getRefreshRebuildCount()));
         setProperty("natronGeoLayerStaged", _imp->geoDisplay->stagesGeometryLayer());
         setProperty("natronGeoShownPoints", _imp->geoDisplay->getShownPointCount());
+        {
+            const std::shared_ptr<GeoViewerLayer>& shownLayer = _imp->requestedPayload.getGeometry();
+            const std::optional<GeoViewerLayer::Template> shownTemplate = shownLayer ? shownLayer->getTemplate() : std::nullopt;
+            const NodePtr templateNode = shownTemplate ? shownTemplate->node.lock() : NodePtr();
+            setProperty("natronGeoTemplateNode", templateNode ? QString::fromStdString(templateNode->getScriptName_mt_safe()) : QString());
+        }
         U64 indexRemoved = 0;
         U64 indexAdded = 0;
         _imp->renderer.getGeometryNoticeCounts(&indexRemoved, &indexAdded);

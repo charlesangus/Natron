@@ -8,7 +8,9 @@ Asserts:
   - the Template Display knob exists on the GeoPrimitive nodes and not on the Blur;
   - with A flagged and only B selected, the right-click menu's View > Template Display action is
     enabled, and triggering it leaves only B flagged and one ring drawn;
-  - one undo flags A again and clears B.
+  - one undo flags A again and clears B;
+  - with a third GeoPrimitive viewed and A flagged, the 3D view's natronGeoTemplateNode property is A's
+    name; flagging B switches it to B's name, and unflagging B empties it.
 
 Shots: m363-template-display.png (the node graph after the menu action).
 """
@@ -21,6 +23,7 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 STARTUP_TIMEOUT_S = 60.0
 SETTLE_MS = 500
 POPUP_DELAY_MS = 500
+POLL_TIMEOUT_S = 30.0
 WATCHDOG_S = 120
 NODE_GAP = 300
 KNOB_NAME = "templateDisplay"
@@ -170,6 +173,38 @@ try:
         yield ("sleep", SETTLE_MS)
         check(flagged(a) and not flagged(b), "one undo flags A again and clears B")
         check(ring_count(view, nodes) == 1 and ring_shown(view, a), "after the undo the ring is on A")
+
+        gt.section("the viewer serves the template")
+        viewed = create("GeoPrimitive", 300, 0)
+        viewer = app.getNode("Viewer1")
+        if viewer is None:
+            viewer = app.createNode("Viewer")
+        require(viewer is not None, "a Viewer exists")
+        viewer.setPosition(300, NODE_GAP)
+        require(viewer.connectInput(0, viewed), "connect the Viewer to the viewed GeoPrimitive")
+
+        def scene_view():
+            views = [w for w in gt.widgets_of("SceneViewport") if w.isVisible()]
+            return views[0] if views else None
+
+        def template_node():
+            v = scene_view()
+            value = v.property("natronGeoTemplateNode") if v is not None else None
+            return "" if value is None else str(value)
+
+        ok = yield ("until", lambda: gt.viewer_up() or scene_view() is not None, STARTUP_TIMEOUT_S)
+        require(ok, "the viewer is up")
+        ok = yield ("until", lambda: template_node() == a.getScriptName(), POLL_TIMEOUT_S)
+        check(ok, "the flagged A is the template served with the viewed geometry (%r)" % (template_node(),))
+
+        flag_of(b).setValue(True)
+        ok = yield ("until", lambda: template_node() == b.getScriptName(), POLL_TIMEOUT_S)
+        check(ok, "flagging B switches the template to B (%r)" % (template_node(),))
+        check(flagged(b) and not flagged(a), "flagging B cleared A")
+
+        flag_of(b).setValue(False)
+        ok = yield ("until", lambda: template_node() == "", POLL_TIMEOUT_S)
+        check(ok, "unflagging B leaves no template (%r)" % (template_node(),))
 
         faulthandler.cancel_dump_traceback_later()
 

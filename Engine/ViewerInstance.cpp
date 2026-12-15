@@ -80,6 +80,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/MemoryFile.h"
 #include "Engine/MemoryInfo.h" // printAsRAM
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/IO/OcioSpaceKnobs.h"
 #include "Engine/Nodes/Loop/LoopBlock.h"
@@ -4759,6 +4760,43 @@ ViewerInstance::evaluateGeometryInput(ViewerArgs& inArgs,
         return false;
     }
 
+    // A failing template is skipped: its error stays on its own node.
+    std::optional<GeoViewerLayer::Template> templateEntry;
+    const NodeCollectionPtr group = sourceNode ? sourceNode->getGroup() : NodeCollectionPtr();
+    if (group) {
+        for (const NodePtr& flagged : group->getTemplateNodes()) {
+            if (flagged == sourceNode) {
+                break;
+            }
+            const EffectInstancePtr templateEffect = flagged->getEffectInstance();
+            if (!templateEffect || !templateEffect->producesGeometryData()) {
+                break;
+            }
+            const U64 templateHash = flagged->getHashValue();
+            GeoDetailConstPtr templateDetail;
+            std::string templateError;
+            EffectInstance::RenderRoIRetCode templateCode;
+            try {
+                templateCode = templateEffect->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(inArgs.params->time, inArgs.params->view, false, RenderContextPtr()), &templateDetail, &templateError);
+            } catch (...) {
+                templateCode = EffectInstance::eRenderRoIRetCodeFailed;
+            }
+            if (templateCode == EffectInstance::eRenderRoIRetCodeAborted) {
+                *aborted = true;
+
+                return false;
+            }
+            if ((templateCode == EffectInstance::eRenderRoIRetCodeOk) && templateDetail) {
+                GeoViewerLayer::Template entry;
+                entry.node = flagged;
+                entry.detail = templateDetail;
+                entry.hash = templateHash;
+                templateEntry = entry;
+            }
+            break;
+        }
+    }
+
     std::shared_ptr<GeoViewerLayer> layer;
     {
         std::lock_guard<std::mutex> k(_imp->lastSceneMutex);
@@ -4773,7 +4811,7 @@ ViewerInstance::evaluateGeometryInput(ViewerArgs& inArgs,
         return false;
     }
 
-    layer->serveFrame(detail, inArgs.params->time, inArgs.params->isSequential, sourceNode, sourceHash);
+    layer->serveFrame(detail, inArgs.params->time, inArgs.params->isSequential, sourceNode, sourceHash, templateEntry);
     *scene = ScenePayload().withGeometry(layer);
 
     return true;

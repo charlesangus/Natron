@@ -7589,6 +7589,23 @@ Node::setTemplateDisplayValue(bool enabled)
     b->setValue(enabled);
     _imp->templateDisplayApplying = false;
     Q_EMIT templateDisplayChanged();
+    renderGeometryViewersOfGroup();
+}
+
+void
+Node::renderGeometryViewersOfGroup()
+{
+    const ProjectPtr project = getApp() ? getApp()->getProject() : ProjectPtr();
+    const NodeCollectionPtr group = getGroup();
+    if (!group || !project || project->isLoadingProject() || project->isProjectClosing()) {
+        return;
+    }
+    for (const NodePtr& node : group->getNodes()) {
+        ViewerInstance* viewer = dynamic_cast<ViewerInstance*>(node->getEffectInstance().get());
+        if (viewer && node->isActivated() && (viewer->getActiveInputDataKind() == eDataKindGeometry)) {
+            viewer->renderCurrentFrame(true);
+        }
+    }
 }
 
 bool
@@ -9399,6 +9416,7 @@ Node::onEffectKnobValueChanged(KnobI* what,
             }
         }
         Q_EMIT templateDisplayChanged();
+        renderGeometryViewersOfGroup();
     } else if (what == _imp->previewEnabledKnob.lock().get()) {
         if ( (reason == eValueChangedReasonUserEdited) || (reason == eValueChangedReasonSlaveRefresh) || (reason == eValueChangedReasonNatronInternalEdited) ) {
             Q_EMIT previewKnobToggled();

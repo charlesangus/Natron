@@ -301,27 +301,6 @@ GpuRecordContext::dispatch(GpuKernelId kernel, std::span<const GpuBuffer* const>
     return k->record(cmd_, handles, push, threads);
 }
 
-bool
-GpuRecordContext::outsideComputeFamily() const
-{
-    const GpuDeviceInfo& info = registry_.device().info();
-    return isRaster() && info.graphicsFamily != info.computeFamily;
-}
-
-GpuStatus
-GpuRecordContext::checkTextureBindings(const char* where, std::span<const GpuBinding> bindings) const
-{
-    if (!outsideComputeFamily()) {
-        return {};
-    }
-    for (const GpuBinding& b : bindings) {
-        if (b.kind == GpuBinding::Kind::Texture) {
-            return { VK_ERROR_INITIALIZATION_FAILED, std::string(where) + ": a raster context outside the compute family samples no textures; textures belong to the compute family" };
-        }
-    }
-    return {};
-}
-
 void
 GpuRecordContext::touchBindings(std::span<const GpuBinding> bindings)
 {
@@ -337,9 +316,6 @@ GpuRecordContext::dispatchBindings(GpuKernelId kernel, std::span<const GpuBindin
                                    std::span<const std::byte> push, std::array<uint32_t, 3> threads)
 {
     if (GpuStatus s = checkAbort("GpuRecordContext::dispatchBindings"); !s) {
-        return s;
-    }
-    if (GpuStatus s = checkTextureBindings("GpuRecordContext::dispatchBindings", bindings); !s) {
         return s;
     }
     for (const GpuBinding& b : bindings) {
@@ -379,9 +355,6 @@ GpuRecordContext::dispatchBindings(const std::shared_ptr<GpuKernel>& kernel, std
     if (!kernel) {
         return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::dispatchBindings: no kernel" };
     }
-    if (GpuStatus s = checkTextureBindings("GpuRecordContext::dispatchBindings", bindings); !s) {
-        return s;
-    }
     for (const GpuBinding& b : bindings) {
         if (b.kind != GpuBinding::Kind::StorageBuffer) {
             continue;
@@ -405,9 +378,6 @@ GpuRecordContext::texture(const GpuTextureDesc& desc, std::span<const float> tex
     if (!open_) {
         return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::texture: context already submitted" };
     }
-    if (outsideComputeFamily()) {
-        return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::texture: a raster context outside the compute family takes no textures; they are uploaded on the compute queue" };
-    }
     std::unique_ptr<GpuTexture> created;
     if (GpuStatus s = GpuTexture::create(registry_.device(), desc, texels, created); !s) {
         if (s.result == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
@@ -425,9 +395,6 @@ GpuRecordContext::cachedTexture(const std::string& key, const GpuTextureDesc& de
                                 const GpuTexture*& out)
 {
     out = nullptr;
-    if (outsideComputeFamily()) {
-        return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::cachedTexture: a raster context outside the compute family takes no textures; they are uploaded on the compute queue" };
-    }
     if (!textureCache_) {
         return texture(desc, texels, out);
     }
@@ -654,11 +621,8 @@ GpuRecordContext::acquireFromTransfer(const GpuTransfer& transfer, const GpuBuff
     if (GpuStatus s = recordable("GpuRecordContext::acquireFromTransfer"); !s) {
         return s;
     }
-    if (outsideComputeFamily()) {
-        return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::acquireFromTransfer: a raster context outside the compute family takes uploads through a compute context" };
-    }
     touched_.push_back(buffer.buffer());
-    transfer.recordComputeAcquire(cmd_, buffer, offset, bytes);
+    transfer.recordComputeAcquire(cmd_, buffer, offset, bytes, handoffFamily());
     return {};
 }
 
@@ -669,11 +633,8 @@ GpuRecordContext::releaseToTransfer(const GpuTransfer& transfer, const GpuBuffer
     if (GpuStatus s = recordable("GpuRecordContext::releaseToTransfer"); !s) {
         return s;
     }
-    if (outsideComputeFamily()) {
-        return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::releaseToTransfer: a raster context outside the compute family hands downloads to a compute context" };
-    }
     touched_.push_back(buffer.buffer());
-    transfer.recordComputeRelease(cmd_, buffer, offset, bytes);
+    transfer.recordComputeRelease(cmd_, buffer, offset, bytes, handoffFamily());
     return {};
 }
 

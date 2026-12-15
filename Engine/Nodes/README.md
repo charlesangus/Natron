@@ -1279,7 +1279,23 @@ node's settings and its source metadata), `renderOpGpu(args)` to record its disp
 `args.outputRect`, and `getOpGpuInputLayer()` to say the layer it reads each
 input in. A node reading more of an input than the window overrides
 `getOpGpuInputRoI()` too. The keyers do, with their own kernels, and so do the raw
-develop nodes.
+develop nodes. A render that draws triangles rather than dispatching kernels says so in
+`opGpuRecordsDraws(query)`, which puts its region on the graphics queue, and one that
+needs device work done before its region records (a read-back, a lookup table) does it in
+`prepareOpGpu(args)`, handing the result to `renderOpGpu()` through `args.prepared`.
+
+A Point op, a generator's included, can take the same way out on the GPU alone: its
+`gpu(params)` returns `GpuOpRef::custom(acceptedComponents)` in place of a kernel, and
+the node built on it, a subclass of `ImageNode<OP>` or `GeneratorNode<OP>`, returns true
+from `opRendersCustomGpu()` and overrides the Custom virtuals above. Its CPU render stays
+the op's `row()`, so the two must agree. The pipeline must have no stages: they run around
+the op's kernel, which a Custom render has none of, so a Point op with stages that returns
+`custom()` stays on the CPU. Only a render of a component count in `acceptedComponents`
+goes to `canRenderOpOnGpu()`. The op's `gpu()` may choose between `custom()` and `none()`
+from the knobs, but never returns a kernel: the host routes the input RoI, layer, draw
+and prepare calls on `opRendersCustomGpu()` alone rather than baking the op for each input
+and strip it asks about, and a render whose `gpu()` has turned to `none()` since placement
+falls back to the CPU.
 
 ### Raw nodes
 

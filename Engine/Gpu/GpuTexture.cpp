@@ -1,5 +1,6 @@
 #include "GpuTexture.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <utility>
@@ -25,6 +26,27 @@ namespace {
     uint32_t storedChannels(uint32_t channels)
     {
         return channels == 3 ? 4 : channels;
+    }
+
+    // The distinct families a sampled texture may be used on, when the graphics family is not the compute family.
+    struct SharedFamilies {
+        uint32_t indices[3] = {};
+        uint32_t count = 0;
+    };
+
+    SharedFamilies sharedFamilies(const GpuDevice& dev)
+    {
+        SharedFamilies out;
+        const GpuDeviceInfo& info = dev.info();
+        if (!info.graphicsQueue || info.graphicsFamily == info.computeFamily) {
+            return out;
+        }
+        for (const uint32_t family : { info.computeFamily, info.transferFamily, info.graphicsFamily }) {
+            if (std::find(out.indices, out.indices + out.count, family) == out.indices + out.count) {
+                out.indices[out.count++] = family;
+            }
+        }
+        return out;
     }
 
     struct StagingBuffer {
@@ -251,6 +273,14 @@ GpuTexture::create(GpuDevice& device, const GpuTextureDesc& desc, std::span<cons
     ici.tiling = VK_IMAGE_TILING_OPTIMAL;
     ici.usage = usage;
     ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    // Uploaded on the compute queue and sampled by compute and raster contexts alike, possibly at the same time,
+    // so an exclusive image could not belong to both families. Device buffers are shared the same way.
+    const SharedFamilies families = sharedFamilies(device);
+    if (families.count > 1) {
+        ici.sharingMode = VK_SHARING_MODE_CONCURRENT;
+        ici.queueFamilyIndexCount = families.count;
+        ici.pQueueFamilyIndices = families.indices;
+    }
     ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VmaAllocationCreateInfo aci {};
     aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
@@ -373,8 +403,8 @@ GpuTexture::upload(std::span<const float> texels)
     region.imageExtent = { desc_.width, desc_.height, desc_.depth };
     vkCmdCopyBufferToImage(cmd, staging.buffer, image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 
-    // Later dispatches on the compute queue are ordered after this barrier by submission order,
-    // so they need no barrier of their own.
+    // Later dispatches on the compute queue are ordered after this barrier by submission order, and those on the
+    // graphics queue are submitted after the host waited for the upload, so they need no barrier of their own.
     VkImageMemoryBarrier2 toRead = toDst;
     toRead.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
     toRead.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;

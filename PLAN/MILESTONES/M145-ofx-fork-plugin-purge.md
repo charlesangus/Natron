@@ -77,3 +77,9 @@ Context:
   - **Marker count:** there were 84 marker IDs; the 85th file was the README.
   - **Test rename:** `RetiredOfxIdsResolveToASingleNativeVersion` had been renamed to `EveryNativeIdHasASingleVersion` in M111 and does not use the markers. The old name now belongs to a new test that lists all 84 IDs and their native replacements, and checks that no old ID is registered. `Log2Lin` and `PLogLin` have no replacement.
   - **GUI test:** `Tests/gui/m95_knobs_keyer.py` used DirBlur as its overlay-knob plug-in and needs a shipped replacement.
+- **Gate (2026-12-16):**
+  - **Gate run:** remote gate 49657158811 at 167a1a5464 passed ctest 1405/1405. A `LiveSessionConvergence` failure passed on retry and is filed to the inbox. `m128_shapes` and `m132_lens_distortion` passed.
+  - **`m95_knobs_keyer`:** passed 134/134 in 49669233373 at 200f378943. It now uses CopyRectangle, because ReConverge sits entirely inside `#ifdef DEBUG` in the fork, so a release build never registers it.
+  - **`m127_ocio`:** its view-switch check fails, but the failure predates this milestone and is a test bug: index 0, "Project default", and index 1, the first view, resolve to the same view. It is filed to the inbox, and this milestone changes no OCIO code.
+  - **Smoke test:** `tools/ci/smoke_test.py` cannot run against the AppImage. It needs the `fetch-assets.sh` tree, including its `verify_plugin_loads` probe, and no CI job runs it. Against the extracted gate AppImage its bundle-set check passed: Arena, CImg, IO and Misc.
+  - **Plug-in ID check:** `NativePluginList_Test` and a string check of the built `Misc.ofx` cover it, with no retired IDs present.

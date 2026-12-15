@@ -608,7 +608,8 @@ LensFlareOp::row(const Params& /*params*/,
 GpuOpRef
 LensFlareOp::gpu(const Params& /*params*/) const
 {
-    return GpuOpRef::custom(GpuOpRef::componentsBit(4));
+    // The produced layers are RGB planes beside the RGBA colour plane, and one task renders them all.
+    return GpuOpRef::custom((unsigned char)(GpuOpRef::componentsBit(3) | GpuOpRef::componentsBit(4)));
 }
 
 bool

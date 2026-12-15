@@ -1848,12 +1848,16 @@ protected:
 
     // Puts a CheckerBoard smaller than the frame, and not square, on aperture input inputNb at Image Strength 1, renders
     // both in one region, where the flare must read the CheckerBoard's image on the device, and holds the result to
-    // the CPU's.
+    // the CPU's. The flare shows output, which must be one the input shapes well above the parity bar: the parity bar
+    // scales with the frame's peak, and the ghost image is normalised to its own maximum, so in the comp the bright
+    // core hides what a ghost aperture image does to the dim ghosts.
     void expectApertureReadOnTheGpu(int inputNb,
-                                    const std::string& imageStrength)
+                                    const std::string& imageStrength,
+                                    const char* output)
     {
         const NodePtr flare = makeFlare();
         ASSERT_TRUE(flare != nullptr);
+        ASSERT_TRUE(setKnobValue(flare, kLensFlareParamOutput, std::string(output)));
         const NodePtr checker = createNode(QString::fromUtf8(PLUGINID_NATRON_CHECKERBOARD), PLUGIN_MAJOR_NATRON_CHECKERBOARD);
         ASSERT_TRUE(checker != nullptr);
         ASSERT_TRUE(setKnobValue(checker, kNativeGeneratorParamExtent, kNativeGeneratorExtentSize));
@@ -2035,7 +2039,7 @@ TEST_F(LensFlareGpuRegionTest, GhostApertureInputIsReadOnTheGpu)
     if (!gpuOrSkip() || !rasterRegionsOrSkip()) {
         return;
     }
-    expectApertureReadOnTheGpu(kLensFlareInputGhostAperture, std::string(kLensFlareGhostAperturePrefix) + "ImageStrength");
+    expectApertureReadOnTheGpu(kLensFlareInputGhostAperture, std::string(kLensFlareGhostAperturePrefix) + "ImageStrength", kLensFlareOutputGhost);
 }
 
 TEST_F(LensFlareGpuRegionTest, StarburstApertureInputIsReadOnTheGpu)
@@ -2043,7 +2047,7 @@ TEST_F(LensFlareGpuRegionTest, StarburstApertureInputIsReadOnTheGpu)
     if (!gpuOrSkip() || !rasterRegionsOrSkip()) {
         return;
     }
-    expectApertureReadOnTheGpu(kLensFlareInputStarburstAperture, std::string(kLensFlareStarburstAperturePrefix) + "ImageStrength");
+    expectApertureReadOnTheGpu(kLensFlareInputStarburstAperture, std::string(kLensFlareStarburstAperturePrefix) + "ImageStrength", kLensFlareOutputComp);
 }
 
 TEST_F(LensFlareGpuRegionTest, DefaultLensMatchesTheCpuPerPixel)

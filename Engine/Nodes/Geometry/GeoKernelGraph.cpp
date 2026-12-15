@@ -142,11 +142,32 @@ GeoKernelContext::getStandardAttributes() const
 std::string
 GeoKernelContext::getInputLabel(int inputNb) const
 {
-    if (inputNb == 0) {
-        return "Source";
+    return (inputNb >= 0) && (inputNb < getInputCount()) ? "Input " + std::to_string(inputNb) : std::string();
+}
+
+std::string
+GeoKernelContext::readInputBuiltin(int inputNb,
+                                   const std::string& name) const
+{
+    if (inputNb <= 0) {
+        return "@" + name;
+    }
+    const std::string input = std::to_string(inputNb);
+    if (name == "numpt") {
+        return "npoints(" + input + ")";
+    }
+    if (name == "numprim") {
+        return "nprimitives(" + input + ")";
+    }
+    if (name == "numvtx") {
+        return "nvertices(" + input + ")";
+    }
+    if (name == "numelem") {
+        // The element numbers that do not apply to the run class are -1, which tells the class apart.
+        return "(@vtxnum >= 0 ? nvertices(" + input + ") : (@primnum >= 0 ? nprimitives(" + input + ") : (@ptnum >= 0 ? npoints(" + input + ") : 1)))";
     }
 
-    return inputNb == 1 ? "Second" : std::string();
+    return "@" + name;
 }
 
 GeoKernelGraph::GeoKernelGraph(const NodePtr& node)
@@ -169,8 +190,9 @@ GeoKernelGraph::getPluginDescription() const
 {
     return "Builds a geometry kernel from a network of nodes. Dive into the node to add nodes and "
            "connect their ports. The kernel runs once for each point, primitive or vertex of the "
-           "Source geometry, or once for the whole geometry, and Second supplies a second geometry "
-           "to read.";
+           "geometry of Input 0, or once for the whole geometry, and Input 1 supplies a second "
+           "geometry to read. The Input 0 and Input 1 nodes inside read the element the kernel runs "
+           "on, and the element with the same number of the second geometry.";
 }
 
 void
@@ -416,34 +438,71 @@ GeoKernelGraph::populateNewGraph()
         return;
     }
     const GeoKernelContext& context = GeoKernelContext::instance();
-    for (int i = 0; i < context.getInputCount(); ++i) {
-        CreateNodeArgs args(PLUGINID_NATRON_INPUT, graph);
-        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
-        args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
-        args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
-        args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
-        // A saved project lists a group's nodes sorted by script name and a load recreates the
-        // inputs in that order, so the script names must sort in input order; the label is what shows.
-        args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, "Input" + std::to_string(i + 1));
-        const NodePtr input = getApp()->createNode(args);
-        if (input) {
-            input->setLabel(context.getInputLabel(i));
-            // The viewer does not rerender the current frame after an edit while a required input
-            // upstream is unconnected, so the graph would not recook until the frame changed.
-            const KnobBoolPtr optional = std::dynamic_pointer_cast<KnobBool>(input->getEffectInstance()->getKnobByName(kNatronGroupInputIsOptionalParamName));
-            if (optional) {
-                (void)optional->setValue(true);
-            }
-        }
-    }
-    for (const char* pluginId : { PLUGINID_KERNEL_CONTEXT, PLUGINID_KERNEL_OUTPUT }) {
+    const auto create = [this, &graph](const char* pluginId, const std::string& name) {
         CreateNodeArgs args(pluginId, graph);
         args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
         args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
         args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
         args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
-        ignore_result(getApp()->createNode(args));
+        if (!name.empty()) {
+            args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, name);
+        }
+
+        return getApp()->createNode(args);
+    };
+    std::vector<NodePtr> inputs;
+    for (int i = 0; i < context.getInputCount(); ++i) {
+        const NodePtr input = create(PLUGINID_KERNEL_GRAPHINPUT, "Input" + std::to_string(i));
+        if (input) {
+            input->setLabel(context.getInputLabel(i));
+            inputs.push_back(input);
+        }
     }
+    const NodePtr output = create(PLUGINID_KERNEL_OUTPUT, std::string());
+
+    // Without a GUI the nodes have no size, so a typical one keeps them apart.
+    const double fallbackWidth = 120.;
+    const double fallbackHeight = 60.;
+    const double gap = 30.;
+    const auto sizeOf = [fallbackWidth, fallbackHeight](const NodePtr& node, double* width, double* height) {
+        node->getSize(width, height);
+        if ((*width <= 0.) || (*height <= 0.)) {
+            *width = fallbackWidth;
+            *height = fallbackHeight;
+        }
+    };
+    double x = 0.;
+    double rowHeight = 0.;
+    for (const NodePtr& input : inputs) {
+        double width = 0.;
+        double height = 0.;
+        sizeOf(input, &width, &height);
+        input->setPosition(x, 0.);
+        x += width + gap;
+        rowHeight = std::max(rowHeight, height);
+    }
+    if (output) {
+        double width = 0.;
+        double height = 0.;
+        sizeOf(output, &width, &height);
+        const double rowWidth = inputs.empty() ? width : x - gap;
+        output->setPosition((rowWidth - width) / 2., inputs.empty() ? 0. : rowHeight + gap);
+    }
+}
+
+int
+GeoKernelGraph::getGraphInputCount() const
+{
+    return GeoKernelContext::instance().getInputCount();
+}
+
+std::string
+GeoKernelGraph::getInputLabel(int inputNb) const
+{
+    const NodePtr input = getGroupInputNode(inputNb);
+    const std::string label = (input && input->isActivated()) ? input->getLabel_mt_safe() : std::string();
+
+    return label.empty() ? GeoKernelContext::instance().getInputLabel(inputNb) : label;
 }
 
 GeoAttribClassEnum
@@ -459,8 +518,9 @@ namespace {
 
 /**
  * Appends the nodes of group, and of the Groups nested in it, whose content the kernel depends on
- * though no result reads them: Write Attributes and Parameters, and the Group Inputs, whose type
- * the code converts to while the hashes of the nodes reading them skip them for what feeds the Group.
+ * though no result reads them: Write Attributes and Parameters, the Group Inputs, whose type the
+ * code converts to, and the graph's Input nodes, whose input number the code reads; the hashes of
+ * the nodes reading those inputs skip them for what feeds the group.
  **/
 void
 appendExtraHashNodes(const NodeGroup& group,
@@ -472,7 +532,7 @@ appendExtraHashNodes(const NodeGroup& group,
     for (const NodePtr& node : active) {
         const EffectInstance* effect = node ? node->getEffectInstance().get() : nullptr;
         if (dynamic_cast<const KernelWriteAttributeNode*>(effect) || dynamic_cast<const KernelParameterNode*>(effect)
-            || dynamic_cast<const KernelGroupInputNode*>(effect)) {
+            || dynamic_cast<const KernelGroupInputNode*>(effect) || dynamic_cast<const KernelGraphInputNode*>(effect)) {
             nodes->push_back(node);
         } else if (const KernelGroup* nested = dynamic_cast<const KernelGroup*>(effect)) {
             appendExtraHashNodes(*nested, nodes);

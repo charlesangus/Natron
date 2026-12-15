@@ -84,6 +84,15 @@ public:
     }
 
     /**
+     * @brief How many NetworkNodeLayout::graphInput nodes the graph holds, standing for the
+     * builder's inputs in place of Inputs; 0, the default, refuses them and takes Inputs.
+     **/
+    virtual int getGraphInputCount() const WARN_UNUSED_RETURN
+    {
+        return 0;
+    }
+
+    /**
      * @brief Whether node, a node of this builder's graph, is one the result is read from: by
      * default one of a NetworkNodeLayout::builderResult type. Any thread.
      **/
@@ -110,7 +119,8 @@ public:
     /**
      * @brief Whether a node of pluginId, which acceptsPlugin() accepts, is refused here now: a
      * result node when the graph holds one already; in a Group (see acceptsGroupConnectors()) an
-     * Input or a result node, elsewhere a Group connector; and, in a kernel-target builder, a
+     * Input or a result node, elsewhere a Group connector; a graph input beyond
+     * getGraphInputCount(), and an Input where there are graph inputs; and, in a kernel-target builder, a
      * builder not registered with inNetworkMenu (see registerBuilderPlugin()). Builders of other
      * targets, such as material builders, nest freely. *reason, if given, receives why.
      **/
@@ -171,6 +181,9 @@ protected:
                             int* inputNb) OVERRIDE WARN_UNUSED_RETURN;
 
 private:
+    // The active NetworkNodeLayout::graphInput nodes of the graph.
+    int countGraphInputs() const;
+
     const std::vector<std::string> _targets;
 };
 

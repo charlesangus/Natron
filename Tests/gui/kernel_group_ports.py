@@ -119,6 +119,9 @@ try:
         string_outputs[0].getParam("type").set("string")
 
         add = sg.create(app, ADD, 100, 100, builder)
+        # The graph's own Input and Output nodes sit near the origin, under the Add's rows.
+        for i, node in enumerate(n for n in builder.getChildren() if n.getPluginID() in ("kernel_GraphInput", "kernel_Output")):
+            node.setPosition(1200 + 400 * i, 0)
         for port in ("input1", "input2"):
             if port not in list(add.getPorts()):
                 require(add.showPort(port), "show Add's %s" % port)

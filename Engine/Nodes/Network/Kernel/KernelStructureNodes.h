@@ -34,6 +34,7 @@
 #include <string>
 #include <vector>
 
+#include "Engine/Nodes/Loop/LoopBlock.h"
 #include "Engine/Nodes/Network/Kernel/KernelNode.h"
 
 #define PLUGINID_KERNEL_CODE "kernel_Code"
@@ -63,6 +64,9 @@
 #define kKernelBlockOutput "block"
 // For Loop Begin: which run of the block this is, from 0.
 #define kKernelBlockIndexOutput "index"
+// For Loop End and While Loop End: the block's name, which colours its hull in the node graph.
+// The other loop ends' name knobs share the script name, so a created pair names any of them.
+#define kKernelBlockParamLoopName "loopName"
 
 NATRON_NAMESPACE_ENTER
 
@@ -195,7 +199,8 @@ enum class KernelBlockKind {
  * pass their inputs on unchanged, and the code generator reports them.
  **/
 class KernelBlockNode
-    : public KernelNode {
+    : public KernelNode,
+      public LoopBlockOutline {
 public:
     template <KernelBlockKind kind, bool begin>
     static EffectInstance* BuildEffect(NodePtr node)
@@ -239,6 +244,16 @@ public:
 
     virtual bool hasVaryingOutputs() const OVERRIDE;
 
+    // The loop block a For Loop or While Loop End ends, for the node graph's hull; an If has none.
+    virtual std::string getBlockLoopName() const OVERRIDE;
+
+    virtual std::vector<NodePtr> getBlockBegins() const OVERRIDE;
+
+    virtual KnobStringPtr getBlockNameKnob() const OVERRIDE;
+
+    // Every input: the values a run leaves, the condition and the Begin's block output.
+    virtual std::vector<int> getBlockBodyInputs() const OVERRIDE;
+
 protected:
     virtual void restoreExtraAttributes(const Serialization::NodeSerializationPtr& serialization) OVERRIDE;
 
@@ -248,7 +263,16 @@ protected:
                              double time,
                              bool originatedFromMainThread) OVERRIDE WARN_UNUSED_RETURN;
 
+    virtual bool endsOutlinedBlock() const OVERRIDE;
+
+    virtual bool beginsOutlinedBlock() const OVERRIDE;
+
 private:
+    bool isLoop() const
+    {
+        return _kind != KernelBlockKind::If;
+    }
+
     std::vector<KernelCodePort> readValues(const std::string& text,
                                            std::vector<std::string>* problems) const;
 

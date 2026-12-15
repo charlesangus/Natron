@@ -2965,6 +2965,23 @@ Node::inputAcceptsKindViaAdapter(int inputNb,
     return inputAcceptsViaAdapter(_imp->effect, inputNb, kind, _imp->effect->getInputDataKind(inputNb));
 }
 
+// The connector inside group standing for its input inputNb, when it hands on what feeds that
+// input; null when there is none, or when it delivers a kind of its own whatever feeds it, such as
+// a kernel graph's input turning geometry into kernel values, so the group's declared input kind
+// is all that input requires.
+static NodePtr
+passThroughGroupInput(const NodeGroup* group,
+                      int inputNb)
+{
+    NodePtr groupInput = group ? group->getGroupInputNode(inputNb) : NodePtr();
+
+    if (groupInput && (groupInput->getEffectInstance()->getOutputDataKind() != eDataKindPolymorphic)) {
+        return NodePtr();
+    }
+
+    return groupInput;
+}
+
 // The node whose consumers receive what node delivers. A GroupOutput has none inside its group:
 // what reaches it leaves through the group node, so the group node's consumers are the ones.
 static NodePtr
@@ -3203,11 +3220,14 @@ Node::collectDownstreamDataKindRequirement(DataKindConstraint* constraint) const
         // A group's input requires whatever the consumers of its GroupInput inside require.
         NodeGroup* consumerGroup = consumer->isEffectGroup();
         if (consumerGroup) {
-            NodePtr groupInput = consumerGroup->getGroupInputNode(slot);
-            if (groupInput) {
-                groupInput->collectDownstreamDataKindRequirement(constraint);
+            const NodePtr groupInput = consumerGroup->getGroupInputNode(slot);
+            if (!groupInput) {
+                continue;
             }
-            continue;
+            if (passThroughGroupInput(consumerGroup, slot)) {
+                groupInput->collectDownstreamDataKindRequirement(constraint);
+                continue;
+            }
         }
         DataKindEnum required = consumer->getEffectInstance()->getInputDataKind(slot);
         if (required != eDataKindPolymorphic) {
@@ -3263,7 +3283,8 @@ Node::findDataKindConflictDownstream(const DataKindConstraint& constraint,
         if (slot < 0) {
             continue;
         }
-        if (consumer->isEffectGroup()) {
+        NodeGroup* consumerGroup = consumer->isEffectGroup();
+        if (consumerGroup && (!consumerGroup->getGroupInputNode(slot) || passThroughGroupInput(consumerGroup, slot))) {
             if (consumer->findDataKindConflictInsideGroup(slot, constraint, conflictingNode)) {
                 return true;
             }
@@ -3311,8 +3332,7 @@ Node::findDataKindConflictInsideGroup(int inputNb,
                                       const DataKindConstraint& constraint,
                                       NodePtr* conflictingNode) const
 {
-    NodeGroup* isGroup = isEffectGroup();
-    NodePtr groupInput = isGroup ? isGroup->getGroupInputNode(inputNb) : NodePtr();
+    NodePtr groupInput = passThroughGroupInput(isEffectGroup(), inputNb);
 
     if (!groupInput) {
         return false;

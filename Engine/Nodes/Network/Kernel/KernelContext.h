@@ -73,10 +73,20 @@ public:
     // The attributes the Context node reads and the Output node writes, each when connected.
     virtual const std::vector<KernelContextAttribute>& getStandardAttributes() const = 0;
 
-    // How many geometry-like inputs the graph holds, in the order of its Input nodes.
+    // How many geometry-like inputs the graph holds, in the order of its graph Input nodes.
     virtual int getInputCount() const = 0;
 
     virtual std::string getInputLabel(int inputNb) const = 0;
+
+    /**
+     * @brief The expression reading the builtin name for input inputNb at the element the kernel
+     * runs on: "@name" by default, which suits input 0 and the builtins every input shares.
+     **/
+    virtual std::string readInputBuiltin(int /*inputNb*/,
+                                         const std::string& name) const
+    {
+        return "@" + name;
+    }
 };
 
 /**

@@ -307,7 +307,7 @@ protected:
     }
 
     /**
-     * @brief Builds P + noise(P) * amp inside graph, returning the Parameter node. Each node's
+     * @brief Builds P + Noise(P) * amp inside graph, returning the Parameter node. Each node's
      * signature is the one the snippet's overloads resolve to, so both run the same arithmetic.
      **/
     NodePtr buildNoiseNetwork(const NodePtr& graph,
@@ -346,7 +346,11 @@ protected:
                            const std::string& group,
                            double amp)
     {
-        NodePtr node = wrangle(input, "@P += noise(@P) * ch(\"amp\");", runOver, group);
+        // The Noise node's code at its default controls, spelled as the snippet.
+        NodePtr node = wrangle(input,
+                               "@P += fullnoise(vector4(@P * {1, 1, 1} + {0, 0, 0}) + set(0, 0, 0, 0), "
+                               "0, 0, 1, 4, 2, 0.5, 0, 0, 0, 1, 0.1, 0, 0.5, 1) * 1 * ch(\"amp\");",
+                               runOver, group);
         GeoWrangle* effect = node ? dynamic_cast<GeoWrangle*>(node->getEffectInstance().get()) : nullptr;
         EXPECT_TRUE(effect != nullptr);
         if (!effect) {
@@ -409,8 +413,13 @@ protected:
         NodeGroup* group = groupOf(graph);
         ASSERT_TRUE(group != nullptr);
         EXPECT_EQ(2, group->getNInputs());
-        EXPECT_EQ("Source", group->getInputLabel(0));
-        EXPECT_EQ("Second", group->getInputLabel(1));
+        EXPECT_EQ("Input 0", group->getInputLabel(0));
+        EXPECT_EQ("Input 1", group->getInputLabel(1));
+        for (int i = 0; i < 2; ++i) {
+            const NodePtr input = group->getGroupInputNode(i);
+            ASSERT_TRUE(input != NULL) << i;
+            EXPECT_EQ(PLUGINID_KERNEL_GRAPHINPUT, input->getPluginID());
+        }
         EXPECT_EQ(eDataKindGeometry, group->getOutputDataKind());
         EXPECT_EQ(eDataKindGeometry, group->getInputDataKind(0));
         EXPECT_EQ(eDataKindGeometry, group->getInputDataKind(1));
@@ -484,7 +493,7 @@ TEST_F(GeoKernelGraphTest, ShellSurvivesSaveLoad)
     NodeGroup* group = groupOf(graph);
     ASSERT_TRUE(group != nullptr);
     const std::size_t innerCount = group->getNodes().size();
-    EXPECT_EQ(4u, innerCount);
+    EXPECT_EQ(3u, innerCount);
     choiceKnob(graph, kGeoKernelGraphParamRunOver)->setValue(3);
 
     ProjectPtr project = getApp()->getProject();
@@ -501,7 +510,11 @@ TEST_F(GeoKernelGraphTest, ShellSurvivesSaveLoad)
     ASSERT_TRUE(bool(loaded));
     expectShell(loaded);
     EXPECT_EQ(innerCount, groupOf(loaded)->getNodes().size());
-    EXPECT_NE(nullptr, groupOf(loaded)->getGroupInputNode(0).get());
+    for (int i = 0; i < 2; ++i) {
+        const NodePtr input = groupOf(loaded)->getGroupInputNode(i);
+        ASSERT_TRUE(input != NULL) << i;
+        EXPECT_EQ("Input" + std::to_string(i), input->getScriptName());
+    }
     EXPECT_EQ(3, choiceKnob(loaded, kGeoKernelGraphParamRunOver)->getValue());
 }
 
@@ -615,6 +628,101 @@ TEST_F(GeoKernelGraphTest, ReadFromInputMatchesPointOfTheSecondInput)
     ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(second, 1., &doubled, &error)) << error;
     ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(graph, 1., &actual, &error)) << error;
     EXPECT_EQ(positions(*doubled), positions(*actual));
+}
+
+TEST_F(GeoKernelGraphTest, InputOneMatchesPointOfTheSecondInput)
+{
+    const NodePtr source = cube();
+    ASSERT_TRUE(source != NULL);
+    const NodePtr second = wrangle(source, "@P *= 2;");
+    ASSERT_TRUE(second != NULL);
+
+    const NodePtr graph = createGraph();
+    ASSERT_TRUE(graph != NULL);
+    const NodePtr input = groupOf(graph)->getGroupInputNode(1);
+    const NodePtr output = innerOf(graph, PLUGINID_KERNEL_OUTPUT);
+    ASSERT_TRUE(input != NULL);
+    ASSERT_TRUE(output != NULL);
+    ASSERT_TRUE(connect(output, "P", input, "P"));
+    // The inner nodes read kernel values from the Input node, which must not refuse the geometry feeding the graph.
+    EXPECT_EQ(Node::eCanConnectInput_ok, graph->canConnectInput(source, 0));
+    EXPECT_EQ(Node::eCanConnectInput_ok, graph->canConnectInput(second, 1));
+    connectNodes(source, graph, 0, true);
+    connectNodes(second, graph, 1, true);
+
+    const NodePtr reference = wrangle(source, "@P = point(1, \"P\", @ptnum);");
+    ASSERT_TRUE(reference != NULL);
+    connectNodes(second, reference, 1, true);
+    expectSameOutput(graph, reference, "Input 1");
+
+    GeoDetailConstPtr doubled;
+    GeoDetailConstPtr actual;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(second, 1., &doubled, &error)) << error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(graph, 1., &actual, &error)) << error;
+    EXPECT_EQ(positions(*doubled), positions(*actual));
+}
+
+TEST_F(GeoKernelGraphTest, InputOneCountsTheSecondInput)
+{
+    const NodePtr source = cube();
+    ASSERT_TRUE(source != NULL);
+    const NodePtr second = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOPRIMITIVE));
+    ASSERT_TRUE(second != NULL);
+    choiceKnob(second, kGeoPrimitiveParamType)->setValue((int)eGeoShapeSphere);
+
+    const NodePtr graph = createGraph();
+    ASSERT_TRUE(graph != NULL);
+    const NodePtr input = groupOf(graph)->getGroupInputNode(1);
+    const NodePtr output = innerOf(graph, PLUGINID_KERNEL_OUTPUT);
+    ASSERT_TRUE(input != NULL);
+    ASSERT_TRUE(output != NULL);
+    ASSERT_TRUE(connect(output, "id", input, "numelem"));
+    connectNodes(source, graph, 0, true);
+    connectNodes(second, graph, 1, true);
+
+    GeoDetailConstPtr sphere;
+    GeoDetailConstPtr actual;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(second, 1., &sphere, &error)) << error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(graph, 1., &actual, &error)) << error;
+    ASSERT_TRUE(sphere != NULL);
+    ASSERT_TRUE(actual != NULL);
+    const std::vector<float> ids = attributeValues(*actual, eGeoAttribClassPoint, "id");
+    ASSERT_FALSE(ids.empty());
+    for (const float id : ids) {
+        EXPECT_EQ((float)sphere->pointCount(), id);
+    }
+}
+
+TEST_F(GeoKernelGraphTest, InputZeroPassesTheSourceThrough)
+{
+    const NodePtr source = cube();
+    ASSERT_TRUE(source != NULL);
+    const NodePtr graph = createGraph();
+    ASSERT_TRUE(graph != NULL);
+    const NodePtr input = groupOf(graph)->getGroupInputNode(0);
+    const NodePtr output = innerOf(graph, PLUGINID_KERNEL_OUTPUT);
+    ASSERT_TRUE(input != NULL);
+    ASSERT_TRUE(output != NULL);
+    ASSERT_TRUE(connect(output, "P", input, "P"));
+    ASSERT_TRUE(connect(output, "id", input, "ptnum"));
+    EXPECT_EQ(Node::eCanConnectInput_ok, graph->canConnectInput(source, 0));
+    connectNodes(source, graph, 0, true);
+
+    GeoDetailConstPtr expected;
+    GeoDetailConstPtr actual;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(source, 1., &expected, &error)) << error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(graph, 1., &actual, &error)) << error;
+    ASSERT_TRUE(expected != NULL);
+    ASSERT_TRUE(actual != NULL);
+    EXPECT_EQ(positions(*expected), positions(*actual));
+    const std::vector<float> ids = attributeValues(*actual, eGeoAttribClassPoint, "id");
+    ASSERT_EQ((std::size_t)expected->pointCount(), ids.size());
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        EXPECT_EQ((float)i, ids[i]);
+    }
 }
 
 TEST_F(GeoKernelGraphTest, ATypeErrorLandsOnTheOffendingNode)

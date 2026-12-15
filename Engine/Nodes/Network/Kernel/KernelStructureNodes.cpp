@@ -41,6 +41,7 @@
 #include "Engine/Nodes/Network/Kernel/KernelContext.h"
 #include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
 #include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
+#include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 
 #include "Serialization/KnobSerialization.h"
@@ -354,6 +355,15 @@ blockLayout(KernelBlockKind kind,
                                      "last run.";
         break;
     }
+    if (!begin && (kind != KernelBlockKind::If)) {
+        NetworkAttribute name;
+        name.name = kKernelBlockParamLoopName;
+        name.label = shaderLabelFromScriptName(kKernelBlockParamLoopName);
+        name.hint = "The loop's name, which sets the colour the node graph draws the loop in.";
+        name.page = kControlsPage;
+        name.knob = NetworkKnobKind::String;
+        layout.attributes.push_back(name);
+    }
     layout.attributes.push_back(knobAttribute(kKernelBlockParamValues,
                                               begin ? "The values the block carries, one per line as a type then a name, such as \"vector position\". "
                                                       "Each is an input, its value before the block, and an output, its value inside it. The "
@@ -403,6 +413,7 @@ blockReservedNames()
         kKernelBlockBeginPort,
         kKernelBlockOutput,
         kKernelBlockIndexOutput,
+        kKernelBlockParamLoopName,
     };
 
     return names;
@@ -844,6 +855,63 @@ bool
 KernelBlockNode::hasVaryingOutputs() const
 {
     return true;
+}
+
+std::string
+KernelBlockNode::getBlockLoopName() const
+{
+    const KnobStringPtr name = getBlockNameKnob();
+
+    return name ? name->getValue() : std::string();
+}
+
+std::vector<NodePtr>
+KernelBlockNode::getBlockBegins() const
+{
+    const NodePtr node = getNode();
+    if (_begin || !isLoop() || !node) {
+        return std::vector<NodePtr>();
+    }
+    const std::vector<std::string> ports = getPorts();
+    const std::vector<std::string>::const_iterator port = std::find(ports.begin(), ports.end(), std::string(kKernelBlockBeginPort));
+    const NodePtr upstream = (port == ports.end()) ? NodePtr() : networkInputOf(*node, (int)(port - ports.begin()));
+    const KernelBlockNode* begin = upstream ? dynamic_cast<const KernelBlockNode*>(upstream->getEffectInstance().get()) : nullptr;
+    if (!begin || !begin->isBegin() || (begin->getKind() != _kind)) {
+        return std::vector<NodePtr>();
+    }
+
+    return std::vector<NodePtr>(1, upstream);
+}
+
+KnobStringPtr
+KernelBlockNode::getBlockNameKnob() const
+{
+    return (_begin || !isLoop()) ? KnobStringPtr() : std::dynamic_pointer_cast<KnobString>(getAttributeKnob(kKernelBlockParamLoopName));
+}
+
+std::vector<int>
+KernelBlockNode::getBlockBodyInputs() const
+{
+    const NodePtr node = getNode();
+    std::vector<int> inputs;
+
+    for (int i = 0; node && (i < node->getNInputs()); ++i) {
+        inputs.push_back(i);
+    }
+
+    return inputs;
+}
+
+bool
+KernelBlockNode::endsOutlinedBlock() const
+{
+    return !_begin && isLoop();
+}
+
+bool
+KernelBlockNode::beginsOutlinedBlock() const
+{
+    return _begin && isLoop();
 }
 
 void

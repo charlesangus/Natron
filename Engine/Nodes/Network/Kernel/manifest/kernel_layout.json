@@ -111,24 +111,11 @@
       "search_aliases": ["switch", "if", "choose", "ternary"]
     },
     "Noise": {
-      "search_aliases": ["perlin", "random"]
-    },
-    "PerlinNoise": {
-      "search_aliases": ["gradient noise"]
-    },
-    "SimplexNoise": {
-      "search_aliases": ["simplex"]
-    },
-    "WorleyNoise": {
-      "search_aliases": ["cellular", "voronoi", "cells"]
-    },
-    "FractalNoise": {
-      "search_aliases": ["fbm", "octaves"]
-    },
-    "TurbulenceNoise": {
-      "search_aliases": ["turbulence"]
+      "key_ports": ["position"],
+      "search_aliases": ["perlin", "simplex", "value noise", "cellular", "voronoi", "worley", "white noise", "fbm", "fractal", "turbulence", "ridged", "warp", "random"]
     },
     "CurlNoise": {
+      "key_ports": ["position"],
       "search_aliases": ["curl", "flow"]
     },
     "Constant": {

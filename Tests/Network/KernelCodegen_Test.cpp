@@ -42,6 +42,7 @@
 #include "Scene/ShaderManifestTestUtils.h"
 
 #include "Engine/AppInstance.h"
+#include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Geo/GeoKernelBinding.h"
 #include "Engine/GeoDetail.h"
@@ -50,6 +51,8 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Geometry/GeoKernelGraph.h"
+#include "Engine/Nodes/Loop/LoopBlock.h"
+#include "Engine/Nodes/Loop/LoopPair.h"
 #include "Engine/Nodes/Network/Kernel/KernelCodegen.h"
 #include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
 #include "Engine/Nodes/Network/Kernel/KernelNode.h"
@@ -57,6 +60,7 @@
 #include "Engine/Nodes/Network/Kernel/KernelParameter.h"
 #include "Engine/Nodes/Network/Kernel/KernelStructureNodes.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
+#include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/Project.h"
 
 NATRON_NAMESPACE_USING
@@ -297,6 +301,50 @@ protected:
         return node;
     }
 
+    // A loop pair of the kind named kindName, created together as the menus create it, with both
+    // nodes carrying values.
+    LoopPairNodes createPair(const std::string& kindName,
+                             const std::string& values)
+    {
+        const LoopPairKind* kind = findLoopPairKind(kindName);
+        const NodeCollectionPtr collection = group();
+        if (!kind || !collection) {
+            return LoopPairNodes();
+        }
+        const auto makeArgs = [&collection](CreateNodeArgs& args) {
+            args.setProperty<NodeCollectionPtr>(kCreateNodeArgsPropGroupContainer, collection);
+            args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+            args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+            args.setProperty<bool>(kCreateNodeArgsPropSilent, true);
+            args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+        };
+        LoopPairNodes nodes = createLoopPair(getApp(), *kind, makeArgs);
+        for (const NodePtr& node : { nodes.begin, nodes.end }) {
+            NetworkNode* effect = networkOf(node);
+            const KnobStringPtr knob = effect ? std::dynamic_pointer_cast<KnobString>(effect->getAttributeKnob(kKernelBlockParamValues)) : KnobStringPtr();
+            if (!knob) {
+                return LoopPairNodes();
+            }
+            knob->setValue(values);
+        }
+
+        return nodes;
+    }
+
+    // The node that port of node reads, null when unconnected or when node has no such port.
+    static NodePtr portInput(const NodePtr& node,
+                             const std::string& port)
+    {
+        NetworkNode* effect = networkOf(node);
+        if (!effect) {
+            return NodePtr();
+        }
+        const std::vector<std::string> ports = effect->getPorts();
+        const std::vector<std::string>::const_iterator it = std::find(ports.begin(), ports.end(), port);
+
+        return (it == ports.end()) ? NodePtr() : networkInputOf(*node, (int)(it - ports.begin()));
+    }
+
     // A Code node giving 1 when the x of its input p is above 0.
     NodePtr createPositiveXTest()
     {
@@ -349,8 +397,12 @@ TEST_F(KernelCodegenTest, NoisedPositionScaledByAParameterCompiles)
     for (const NodePtr& node : { read, noise, multiply, amplitude, write }) {
         EXPECT_EQ(1u, result.nodeLines.count(node)) << node->getScriptName_mt_safe();
     }
-    // Nothing reads the Context, so it binds no attribute.
-    EXPECT_EQ(0u, result.nodeLines.count(nodeOf(PLUGINID_KERNEL_CONTEXT)));
+    // Nothing reads the graph's Inputs, so they bind no attribute.
+    for (int i = 0; i < group()->getNInputs(); ++i) {
+        const NodePtr input = group()->getGroupInputNode(i);
+        ASSERT_TRUE(input != NULL) << i;
+        EXPECT_EQ(0u, result.nodeLines.count(input)) << i;
+    }
 
     const std::size_t lines = (std::size_t)std::count(result.source.begin(), result.source.end(), '\n');
     ASSERT_EQ(lines, result.lineToNode.size());
@@ -372,6 +424,62 @@ TEST_F(KernelCodegenTest, NoisedPositionScaledByAParameterCompiles)
     EXPECT_LT(result.nodeLines.at(read).back(), result.nodeLines.at(noise).front());
     EXPECT_LT(result.nodeLines.at(noise).back(), result.nodeLines.at(multiply).front());
     EXPECT_LT(result.nodeLines.at(multiply).back(), result.nodeLines.at(write).front());
+}
+
+TEST_F(KernelCodegenTest, NoiseNodeEmitsFullNoiseWithItsMenusAsIndices)
+{
+    const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
+    const NodePtr noise = create("kernel_Noise");
+    const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "P", "vector");
+    ASSERT_TRUE(read && noise && write);
+    NetworkNode* effect = networkOf(noise);
+    ASSERT_TRUE(effect != nullptr);
+
+    EXPECT_EQ(std::vector<std::string>({ "position" }), effect->getPorts());
+    std::vector<std::string> linkable;
+    for (const PortDescriptor& port : effect->getPortDescriptors()) {
+        linkable.push_back(port.attribute);
+    }
+    for (const char* control : { "position", "type", "frequency", "offset", "evolution", "seed", "fractal", "octaves",
+                                 "lacunarity", "gain", "weightedStrength", "metric", "output", "jitter", "smoothness",
+                                 "warpType", "warpAmount", "warpFrequency", "amplitude" }) {
+        EXPECT_TRUE(std::find(linkable.begin(), linkable.end(), control) != linkable.end()) << control << " cannot be promoted";
+    }
+
+    const KnobChoicePtr fractal = std::dynamic_pointer_cast<KnobChoice>(effect->getAttributeKnob("fractal"));
+    ASSERT_TRUE(bool(fractal));
+    const std::vector<ChoiceOption> fractals = fractal->getEntries_mt_safe();
+    const char* const fractalLabels[] = { "None", "fBm", "Turbulence", "Ridged", "Hybrid" };
+    ASSERT_EQ(5u, fractals.size());
+    for (std::size_t i = 0; i < fractals.size(); ++i) {
+        EXPECT_EQ(std::string(fractalLabels[i]), fractals[i].label);
+    }
+    EXPECT_EQ(1, fractal->getValue());
+    const KnobChoicePtr output = std::dynamic_pointer_cast<KnobChoice>(effect->getAttributeKnob("output"));
+    ASSERT_TRUE(bool(output));
+    EXPECT_EQ(6u, output->getEntries_mt_safe().size());
+
+    choose(noise, kKernelNodeParamSignature, "vector_to_vector");
+    choose(noise, "type", "cellular");
+    choose(noise, "fractal", "ridged");
+    choose(noise, "metric", "chebyshev");
+    choose(noise, "output", "smoothF1");
+    choose(noise, "warpType", "simplex");
+    const KnobIntBasePtr seed = std::dynamic_pointer_cast<KnobIntBase>(effect->getAttributeKnob("seed"));
+    const KnobIntBasePtr octaves = std::dynamic_pointer_cast<KnobIntBase>(effect->getAttributeKnob("octaves"));
+    ASSERT_TRUE(seed && octaves);
+    seed->setValue(9);
+    octaves->setValue(6);
+    ASSERT_TRUE(connect(noise, "position", read, kKernelValueOutput));
+    ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, noise, "value"));
+
+    const KernelGenResult result = generate();
+    EXPECT_TRUE(result.errors.empty()) << messagesOf(result.errors);
+    EXPECT_EQ(std::string(), compileError(result));
+    const std::size_t call = result.source.find("fullnoise(vector4(");
+    ASSERT_NE(std::string::npos, call) << result.source;
+    EXPECT_NE(std::string::npos, result.source.find(", 3, 9, 3, 6, ", call)) << result.source;
+    EXPECT_NE(std::string::npos, result.source.find(", 2, 5, ", call)) << result.source;
 }
 
 TEST_F(KernelCodegenTest, AnUnconnectedInputReadsItsValue)
@@ -504,9 +612,9 @@ TEST_F(KernelCodegenTest, ARampReadsItsCurveAsANodeParameter)
     EXPECT_EQ(std::string(), compileError(result));
 }
 
-TEST_F(KernelCodegenTest, AContextBindsOnlyTheOutputsRead)
+TEST_F(KernelCodegenTest, AnInputBindsOnlyTheOutputsRead)
 {
-    const NodePtr context = nodeOf(PLUGINID_KERNEL_CONTEXT);
+    const NodePtr context = group()->getGroupInputNode(0);
     const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "age", "float");
     ASSERT_TRUE(context && write);
     ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, context, "Frame"));
@@ -750,18 +858,19 @@ TEST_F(KernelCodegenTest, BlocksIfMatchesTheWrangleSnippet)
 TEST_F(KernelCodegenTest, BlocksForLoopMatchesTheWrangleSnippet)
 {
     const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
-    const NodePtr begin = createBlockNode(PLUGINID_KERNEL_FORLOOPBEGIN, "vector p");
+    const LoopPairNodes pair = createPair("ForLoop", "vector p");
+    const NodePtr begin = pair.begin;
     const NodePtr step = createLoopStep();
-    const NodePtr end = createBlockNode(PLUGINID_KERNEL_FORLOOPEND, "vector p");
+    const NodePtr end = pair.end;
     const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "P", "vector");
     ASSERT_TRUE(read && begin && step && end && write);
+    EXPECT_EQ(begin, portInput(end, kKernelBlockBeginPort));
     const KnobIntPtr count = std::dynamic_pointer_cast<KnobInt>(networkOf(begin)->getAttributeKnob(kKernelBlockParamCount));
     ASSERT_TRUE(bool(count));
     count->setValue(3);
     ASSERT_TRUE(connect(begin, "p", read, kKernelValueOutput));
     ASSERT_TRUE(connect(step, "p", begin, "p"));
     ASSERT_TRUE(connect(step, "i", begin, kKernelBlockIndexOutput));
-    ASSERT_TRUE(connect(end, kKernelBlockBeginPort, begin, kKernelBlockOutput));
     ASSERT_TRUE(connect(end, "p", step, "q"));
     ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, end, "p"));
 
@@ -783,17 +892,18 @@ TEST_F(KernelCodegenTest, BlocksForLoopMatchesTheWrangleSnippet)
 TEST_F(KernelCodegenTest, BlocksWhileLoopMatchesTheWrangleSnippet)
 {
     const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
-    const NodePtr begin = createBlockNode(PLUGINID_KERNEL_WHILELOOPBEGIN, "vector p\nint n");
+    const LoopPairNodes pair = createPair("WhileLoop", "vector p\nint n");
+    const NodePtr begin = pair.begin;
     const NodePtr step = createCodeNode("vector p\nint n", "vector q\nint m\nint again",
                                         "q = p + p * 0.25;\nm = n + 1;\nagain = 0;\nif (q.x * q.x < 100.0) {\n    again = 1;\n}");
-    const NodePtr end = createBlockNode(PLUGINID_KERNEL_WHILELOOPEND, "vector p\nint n");
+    const NodePtr end = pair.end;
     const NodePtr count = createCodeNode("vector p\nint n", "vector q", "q = p;\nq.y = q.y + float(n);");
     const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "P", "vector");
     ASSERT_TRUE(read && begin && step && end && count && write);
+    EXPECT_EQ(begin, portInput(end, kKernelBlockBeginPort));
     ASSERT_TRUE(connect(begin, "p", read, kKernelValueOutput));
     ASSERT_TRUE(connect(step, "p", begin, "p"));
     ASSERT_TRUE(connect(step, "n", begin, "n"));
-    ASSERT_TRUE(connect(end, kKernelBlockBeginPort, begin, kKernelBlockOutput));
     ASSERT_TRUE(connect(end, "p", step, "q"));
     ASSERT_TRUE(connect(end, "n", step, "m"));
     ASSERT_TRUE(connect(end, kKernelBlockParamCondition, step, "again"));
@@ -828,9 +938,10 @@ TEST_F(KernelCodegenTest, BlocksNestedForInsideIfMatchesTheWrangleSnippet)
     const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
     const NodePtr test = createPositiveXTest();
     const NodePtr ifBegin = createBlockNode(PLUGINID_KERNEL_IFBEGIN, "vector p");
-    const NodePtr forBegin = createBlockNode(PLUGINID_KERNEL_FORLOOPBEGIN, "vector p");
+    const LoopPairNodes forPair = createPair("ForLoop", "vector p");
+    const NodePtr forBegin = forPair.begin;
     const NodePtr step = createLoopStep();
-    const NodePtr forEnd = createBlockNode(PLUGINID_KERNEL_FORLOOPEND, "vector p");
+    const NodePtr forEnd = forPair.end;
     const NodePtr ifEnd = createBlockNode(PLUGINID_KERNEL_IFEND, "vector p");
     const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "P", "vector");
     ASSERT_TRUE(read && test && ifBegin && forBegin && step && forEnd && ifEnd && write);
@@ -843,7 +954,7 @@ TEST_F(KernelCodegenTest, BlocksNestedForInsideIfMatchesTheWrangleSnippet)
     ASSERT_TRUE(connect(forBegin, "p", ifBegin, "p"));
     ASSERT_TRUE(connect(step, "p", forBegin, "p"));
     ASSERT_TRUE(connect(step, "i", forBegin, kKernelBlockIndexOutput));
-    ASSERT_TRUE(connect(forEnd, kKernelBlockBeginPort, forBegin, kKernelBlockOutput));
+    EXPECT_EQ(forBegin, portInput(forEnd, kKernelBlockBeginPort));
     ASSERT_TRUE(connect(forEnd, "p", step, "q"));
     ASSERT_TRUE(connect(ifEnd, kKernelBlockBeginPort, ifBegin, kKernelBlockOutput));
     ASSERT_TRUE(connect(ifEnd, "p", forEnd, "p"));
@@ -870,6 +981,53 @@ TEST_F(KernelCodegenTest, BlocksNestedForInsideIfMatchesTheWrangleSnippet)
     EXPECT_FLOAT_EQ(2.25f, expected[0]);
     EXPECT_FLOAT_EQ(-1.f, expected[6]);
     EXPECT_EQ(expected, runOverPoints(result));
+}
+
+TEST_F(KernelCodegenTest, LoopPairsAreCreatedNamedWiredAndPlaced)
+{
+    for (const std::string base : { "ForLoop", "WhileLoop" }) {
+        for (int n = 1; n <= 2; ++n) {
+            const LoopPairNodes pair = createPair(base, "vector p");
+            ASSERT_TRUE(pair.begin != nullptr) << base;
+            ASSERT_TRUE(pair.end != nullptr) << base;
+            EXPECT_TRUE(pair.built.empty());
+            const std::string name = base + std::to_string(n);
+            EXPECT_EQ(name + "Begin", pair.begin->getScriptName_mt_safe());
+            EXPECT_EQ(name + "End", pair.end->getScriptName_mt_safe());
+            EXPECT_EQ(pair.begin, portInput(pair.end, kKernelBlockBeginPort));
+
+            const LoopBlockOutline* outline = LoopBlockOutline::endOf(pair.end);
+            ASSERT_TRUE(outline != nullptr) << name;
+            EXPECT_EQ(name, outline->getBlockLoopName());
+            EXPECT_EQ(std::vector<NodePtr>(1, pair.begin), outline->getBlockBegins());
+            EXPECT_TRUE(outline->getBlockNameKnob() != nullptr);
+            EXPECT_TRUE(LoopBlockOutline::isBegin(pair.begin));
+            EXPECT_TRUE(LoopBlockOutline::endOf(pair.begin) == nullptr);
+
+            double beginX, beginY, beginWidth, beginHeight, endX, endY;
+            pair.begin->getPosition(&beginX, &beginY);
+            pair.begin->getSize(&beginWidth, &beginHeight);
+            pair.end->getPosition(&endX, &endY);
+            EXPECT_GT(endY, beginY + beginHeight) << name;
+        }
+    }
+}
+
+TEST_F(KernelCodegenTest, LoopPairsAreOutlinedButNotRenderLoops)
+{
+    const LoopPairNodes pair = createPair("ForLoop", "vector p");
+    ASSERT_TRUE(pair.begin != nullptr);
+    ASSERT_TRUE(pair.end != nullptr);
+    EXPECT_FALSE(LoopBlocks::isBegin(pair.begin));
+    EXPECT_FALSE(LoopBlocks::isEnd(pair.end));
+    EXPECT_TRUE(LoopBlockEnd::of(pair.end) == nullptr);
+
+    const NodePtr ifBegin = createBlockNode(PLUGINID_KERNEL_IFBEGIN, "vector p");
+    const NodePtr ifEnd = createBlockNode(PLUGINID_KERNEL_IFEND, "vector p");
+    ASSERT_TRUE(ifBegin && ifEnd);
+    ASSERT_TRUE(connect(ifEnd, kKernelBlockBeginPort, ifBegin, kKernelBlockOutput));
+    EXPECT_TRUE(LoopBlockOutline::endOf(ifEnd) == nullptr);
+    EXPECT_FALSE(LoopBlockOutline::isBegin(ifBegin));
 }
 
 TEST_F(KernelCodegenTest, BlocksAnUnmatchedBeginReportsOnItself)

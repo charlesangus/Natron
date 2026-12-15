@@ -78,12 +78,16 @@ public:
     }
 
     virtual std::string getInputLabel(int inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    // Input 1's counts through npoints(1) and its relatives; the element numbers and time are input 0's.
+    virtual std::string readInputBuiltin(int inputNb,
+                                         const std::string& name) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 };
 
 /**
  * @brief A network builder for geometry kernels: the kernel nodes inside it make one program that
- * runs over the points, primitives, vertices or detail of its Source geometry, which Second
- * supplies a second geometry to read.
+ * runs over the points, primitives, vertices or detail of the geometry of its Input 0, and
+ * Input 1 supplies a second geometry to read. Its inputs are the Input nodes inside.
  **/
 class GeoKernelGraph
     : public NetworkBuilder,
@@ -139,8 +143,13 @@ public:
         return GeoKernelContext::instance();
     }
 
-    // A new graph holds its Source and Second inputs.
+    // A new graph holds its Input 0 and Input 1 side by side, with the Output below.
     virtual void populateNewGraph() OVERRIDE FINAL;
+
+    virtual int getGraphInputCount() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    // The label of the Input node, which the inherited label would strip of its "Input".
+    virtual std::string getInputLabel(int inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     // Also folds in the Write Attribute and Parameter nodes, which the kernel reads without the result node reading them, and those in Groups.
     virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;

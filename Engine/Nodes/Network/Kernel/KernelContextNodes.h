@@ -40,6 +40,7 @@
 #define PLUGINID_KERNEL_READATTRIBUTE "kernel_ReadAttribute"
 #define PLUGINID_KERNEL_WRITEATTRIBUTE "kernel_WriteAttribute"
 #define PLUGINID_KERNEL_READFROMINPUT "kernel_ReadFromInput"
+#define PLUGINID_KERNEL_GRAPHINPUT "kernel_GraphInput"
 
 // The attribute name, on Read Attribute, Write Attribute and Read From Input.
 #define kKernelContextNodeParamName "name"
@@ -110,10 +111,68 @@ public:
     /**
      * @brief "$out.<name> = @ptnum;" for a builtin, "$out.<name> = v@P;" for an attribute, one line
      * per output; an output output() names as empty is left out, since reading an attribute the
-     * geometry holds with another type fails the run.
+     * geometry holds with another type fails the run. An input other than 0 reads its attributes
+     * as v@opinputN_P and its counts through KernelContext::readInputBuiltin().
      **/
     virtual std::string expandCode(const std::function<std::string(const std::string&)>& input,
                                    const std::function<std::string(const std::string&)>& output) const OVERRIDE;
+
+protected:
+    // The input of the kernel the outputs read: the one the kernel runs over for a Context.
+    virtual int getReadInput() const
+    {
+        return 0;
+    }
+};
+
+/**
+ * @brief An input of a kernel graph (see NetworkBuilder::getGraphInputCount()): it stands for one
+ * of the graph's inputs, and its outputs are the Context's, read from the element of that input
+ * whose number is the number of the element the kernel runs on.
+ **/
+class KernelGraphInputNode
+    : public KernelContextNode {
+public:
+    static EffectInstance* BuildEffect(NodePtr node)
+    {
+        return new KernelGraphInputNode(node);
+    }
+
+    explicit KernelGraphInputNode(NodePtr node);
+
+    virtual bool isGroupInputConnector() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
+    // A required input left unconnected would stop the viewer rerendering after an edit.
+    virtual bool isGroupInputOptional() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
+    virtual int getGroupInputOrder() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void setGroupInputOrder(int order) OVERRIDE FINAL;
+
+    // The input of the enclosing graph the node stands for; 0 outside one.
+    int getInputIndex() const;
+
+protected:
+    virtual int getReadInput() const OVERRIDE FINAL
+    {
+        return getInputIndex();
+    }
+
+    virtual void initializeKnobs() OVERRIDE FINAL;
+
+    virtual bool knobChanged(KnobI* k,
+                             ValueChangedReasonEnum reason,
+                             ViewSpec view,
+                             double time,
+                             bool originatedFromMainThread) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+private:
+    KnobIntWPtr _order;
 };
 
 /**

@@ -34,9 +34,11 @@
 #include <QCoreApplication>
 #include <QThread>
 
+#include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
 #include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
@@ -225,6 +227,18 @@ baseLayout(const char* pluginId,
     return layout;
 }
 
+void
+addContextOutputs(const KernelContext& context,
+                  NetworkNodeLayout* layout)
+{
+    for (const KernelContextBuiltin& builtin : context.getBuiltins()) {
+        layout->outputs.push_back(outputOf(builtin.name, builtin.type));
+    }
+    for (const KernelContextAttribute& attribute : context.getStandardAttributes()) {
+        layout->outputs.push_back(outputOf(attribute.name, attribute.type));
+    }
+}
+
 NetworkNodeLayout
 contextLayout(const KernelContext& context)
 {
@@ -233,13 +247,25 @@ contextLayout(const KernelContext& context)
                                           "the geometry, the time, and the standard attributes.",
                                           &KernelContextNode::BuildEffect);
 
-    for (const KernelContextBuiltin& builtin : context.getBuiltins()) {
-        layout.outputs.push_back(outputOf(builtin.name, builtin.type));
-    }
-    for (const KernelContextAttribute& attribute : context.getStandardAttributes()) {
-        layout.outputs.push_back(outputOf(attribute.name, attribute.type));
-    }
+    addContextOutputs(context, &layout);
     layout.searchAliases = { "builtin", "time", "frame", "ptnum", "position" };
+
+    return layout;
+}
+
+NetworkNodeLayout
+graphInputLayout(const KernelContext& context)
+{
+    NetworkNodeLayout layout = baseLayout(PLUGINID_KERNEL_GRAPHINPUT, "Input",
+                                          "One of the graph's inputs. Its outputs read the element of that input whose number "
+                                          "is the number of the element the kernel runs on: its element numbers, the counts of "
+                                          "that input's geometry, the time, and the standard attributes. Input 0 is the "
+                                          "geometry the kernel runs over.",
+                                          &KernelGraphInputNode::BuildEffect);
+
+    addContextOutputs(context, &layout);
+    layout.graphInput = true;
+    layout.searchAliases = { "input", "source", "second", "opinput" };
 
     return layout;
 }
@@ -486,6 +512,7 @@ registerKernelContextPlugins(const KernelContext& context)
     std::call_once(once, [&context]() {
         const NetworkNodeLayout layouts[] = {
             contextLayout(context),
+            graphInputLayout(context),
             outputLayout(context),
             readAttributeLayout(),
             writeAttributeLayout(),
@@ -514,20 +541,102 @@ KernelContextNode::expandCode(const std::function<std::string(const std::string&
     if (!context) {
         return code;
     }
+    const int inputNb = std::max(0, getReadInput());
+    const std::string attributeLead = (inputNb == 0) ? std::string("@") : ("@opinput" + std::to_string(inputNb) + "_");
     for (const KernelContextBuiltin& builtin : context->getBuiltins()) {
         const std::string local = findOutput(builtin.name) ? output(builtin.name) : std::string();
         if (!local.empty()) {
-            code += local + " = @" + builtin.name + ";\n";
+            code += local + " = " + context->readInputBuiltin(inputNb, builtin.name) + ";\n";
         }
     }
     for (const KernelContextAttribute& attribute : context->getStandardAttributes()) {
         const std::string local = findOutput(attribute.name) ? output(attribute.name) : std::string();
         if (!local.empty()) {
-            code += local + " = " + kernelAttributePrefix(attribute.type) + "@" + attribute.name + ";\n";
+            code += local + " = " + kernelAttributePrefix(attribute.type) + attributeLead + attribute.name + ";\n";
         }
     }
 
     return code;
+}
+
+KernelGraphInputNode::KernelGraphInputNode(NodePtr node)
+    : KernelContextNode(node)
+    , _order()
+{
+}
+
+void
+KernelGraphInputNode::initializeKnobs()
+{
+    KernelContextNode::initializeKnobs();
+
+    KnobIntPtr knob = AppManager::createKnob<KnobInt>(this, tr("Input Order").toStdString());
+    knob->setName(kNatronGroupInputOrderParamName);
+    knob->setDefaultValue(-1);
+    knob->setAnimationEnabled(false);
+    knob->setEvaluateOnChange(false);
+    knob->setSecret(true);
+    if (KnobPagePtr page = std::dynamic_pointer_cast<KnobPage>(getKnobByName(std::string(kControlsPage) + "Page"))) {
+        page->addKnob(knob);
+    }
+    _order = knob;
+}
+
+int
+KernelGraphInputNode::getGroupInputOrder() const
+{
+    const KnobIntPtr knob = _order.lock();
+
+    return knob ? knob->getValue() : -1;
+}
+
+void
+KernelGraphInputNode::setGroupInputOrder(int order)
+{
+    const KnobIntPtr knob = _order.lock();
+
+    if (knob && (knob->getValue() != order)) {
+        knob->setValue(order);
+    }
+}
+
+int
+KernelGraphInputNode::getInputIndex() const
+{
+    const NodePtr node = getNode();
+    const NodeGroup* group = node ? dynamic_cast<const NodeGroup*>(node->getGroup().get()) : nullptr;
+
+    if (group) {
+        for (int i = 0; i < group->getNInputs(); ++i) {
+            if (group->getGroupInputNode(i) == node) {
+                return i;
+            }
+        }
+    }
+
+    return 0;
+}
+
+bool
+KernelGraphInputNode::knobChanged(KnobI* k,
+                                  ValueChangedReasonEnum reason,
+                                  ViewSpec view,
+                                  double time,
+                                  bool originatedFromMainThread)
+{
+    const KnobIntPtr order = _order.lock();
+
+    if (order && (k == order.get())) {
+        const NodePtr node = getNode();
+        const NodeCollectionPtr group = node ? node->getGroup() : NodeCollectionPtr();
+        if (group) {
+            group->notifyInputOrderChanged(node);
+        }
+
+        return true;
+    }
+
+    return KernelContextNode::knobChanged(k, reason, view, time, originatedFromMainThread);
 }
 
 KernelOutputNode::KernelOutputNode(NodePtr node)

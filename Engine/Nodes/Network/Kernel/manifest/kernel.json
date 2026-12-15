@@ -738,154 +738,62 @@
       "plugin_id": "kernel_Noise",
       "name": "noise",
       "kind": "noise",
-      "description": "Smooth noise of a position.",
-      "targets": ["kernel"],
-      "attributes": [
-        { "name": "position", "type": "vector", "default": [0.0, 0.0, 0.0], "linkable": true, "port_only": false, "hint": "Where the noise is sampled." }
-      ],
-      "outputs": [
-        { "name": "value", "type": "float" }
-      ],
-      "signatures": [
-        { "name": "vector_to_float", "inputs": {"position": "vector"}, "outputs": {"value": "float"} },
-        { "name": "vector_to_vector", "inputs": {"position": "vector"}, "outputs": {"value": "vector"} },
-        { "name": "float_to_float", "inputs": {"position": "float"}, "outputs": {"value": "float"} },
-        { "name": "float_to_vector", "inputs": {"position": "float"}, "outputs": {"value": "vector"} }
-      ],
-      "code": "$out.value = noise($in.position);"
-    },
-    {
-      "id": "PerlinNoise",
-      "plugin_id": "kernel_PerlinNoise",
-      "name": "perlinNoise",
-      "kind": "noise",
-      "description": "Gradient noise of a position.",
-      "targets": ["kernel"],
-      "attributes": [
-        { "name": "position", "type": "vector", "default": [0.0, 0.0, 0.0], "linkable": true, "port_only": false, "hint": "Where the noise is sampled." }
-      ],
-      "outputs": [
-        { "name": "value", "type": "float" }
-      ],
-      "signatures": [
-        { "name": "vector_to_float", "inputs": {"position": "vector"}, "outputs": {"value": "float"} },
-        { "name": "vector_to_vector", "inputs": {"position": "vector"}, "outputs": {"value": "vector"} },
-        { "name": "float_to_float", "inputs": {"position": "float"}, "outputs": {"value": "float"} },
-        { "name": "float_to_vector", "inputs": {"position": "float"}, "outputs": {"value": "vector"} }
-      ],
-      "code": "$out.value = pnoise($in.position);"
-    },
-    {
-      "id": "SimplexNoise",
-      "plugin_id": "kernel_SimplexNoise",
-      "name": "simplexNoise",
-      "kind": "noise",
-      "description": "Simplex noise of a position.",
-      "targets": ["kernel"],
-      "attributes": [
-        { "name": "position", "type": "vector", "default": [0.0, 0.0, 0.0], "linkable": true, "port_only": false, "hint": "Where the noise is sampled." }
-      ],
-      "outputs": [
-        { "name": "value", "type": "float" }
-      ],
-      "signatures": [
-        { "name": "vector_to_float", "inputs": {"position": "vector"}, "outputs": {"value": "float"} },
-        { "name": "vector_to_vector", "inputs": {"position": "vector"}, "outputs": {"value": "vector"} },
-        { "name": "float_to_float", "inputs": {"position": "float"}, "outputs": {"value": "float"} },
-        { "name": "float_to_vector", "inputs": {"position": "float"}, "outputs": {"value": "vector"} }
-      ],
-      "code": "$out.value = xnoise($in.position);"
-    },
-    {
-      "id": "WorleyNoise",
-      "plugin_id": "kernel_WorleyNoise",
-      "name": "worleyNoise",
-      "kind": "noise",
-      "description": "Cellular noise of a position: the distance to the nearest of a scattering of points.",
-      "targets": ["kernel"],
-      "attributes": [
-        { "name": "position", "type": "vector", "default": [0.0, 0.0, 0.0], "linkable": true, "port_only": false, "hint": "Where the noise is sampled." }
-      ],
-      "outputs": [
-        { "name": "value", "type": "float" }
-      ],
-      "signatures": [
-        { "name": "vector_to_float", "inputs": {"position": "vector"}, "outputs": {"value": "float"} },
-        { "name": "vector_to_vector", "inputs": {"position": "vector"}, "outputs": {"value": "vector"} },
-        { "name": "float_to_float", "inputs": {"position": "float"}, "outputs": {"value": "float"} },
-        { "name": "float_to_vector", "inputs": {"position": "float"}, "outputs": {"value": "vector"} }
-      ],
-      "code": "$out.value = wnoise($in.position);"
-    },
-    {
-      "id": "FractalNoise",
-      "plugin_id": "kernel_FractalNoise",
-      "name": "fractalNoise",
-      "kind": "noise",
-      "description": "Layers of noise at growing frequencies added together.",
+      "description": "Noise of a position, in [-1, 1] before Amplitude: a basis noise, optionally summed over octaves and domain-warped. A vector result is three independent noise fields.",
       "targets": ["kernel"],
       "attributes": [
         { "name": "position", "type": "vector", "default": [0.0, 0.0, 0.0], "linkable": true, "port_only": false, "hint": "Where the noise is sampled." },
-        { "name": "octaves", "type": "int", "default": 4, "linkable": true, "port_only": false, "hint": "How many layers of noise are added." },
-        { "name": "lacunarity", "type": "float", "default": 2.0, "linkable": true, "port_only": false, "hint": "How much the frequency grows from one layer to the next." },
-        { "name": "gain", "type": "float", "default": 0.5, "linkable": true, "port_only": false, "hint": "How much the amplitude shrinks from one layer to the next." }
+        { "name": "type", "type": "int", "enum": [{"id": "perlin", "label": "Perlin", "hint": "Gradient noise on a square lattice."}, {"id": "simplex", "label": "Simplex", "hint": "Gradient noise on a simplex lattice (OpenSimplex2S): fewer axis-aligned artefacts than Perlin, at about twice the cost."}, {"id": "value", "label": "Value", "hint": "Random values at the lattice points, smoothly interpolated."}, {"id": "cellular", "label": "Cellular", "hint": "Voronoi noise: distances to jittered feature points, or the value of the nearest one. See Metric and Output."}, {"id": "white", "label": "White", "hint": "A random value per cell, without interpolation."}], "default": "perlin", "linkable": true, "port_only": false, "hint": "The basis noise." },
+        { "name": "frequency", "type": "vector", "default": [1.0, 1.0, 1.0], "min": 0.0, "max": 10.0, "linkable": true, "port_only": false, "hint": "Multiplies the position before sampling, per axis: higher values give smaller features. One unit of the scaled position is one noise cell." },
+        { "name": "offset", "type": "vector", "default": [0.0, 0.0, 0.0], "min": -10.0, "max": 10.0, "linkable": true, "port_only": false, "hint": "Added to the scaled position, in noise cells: moves the pattern." },
+        { "name": "evolution", "type": "float", "default": 0.0, "min": 0.0, "max": 10.0, "linkable": true, "port_only": false, "hint": "Position along the fourth noise axis, in noise cells. Animate it to evolve the pattern continuously." },
+        { "name": "seed", "type": "int", "default": 0, "min": 0, "max": 1000, "linkable": true, "port_only": false, "hint": "Random seed: each value gives a different pattern." },
+        { "name": "fractal", "type": "int", "enum": [{"id": "none", "label": "None", "hint": "A single octave."}, {"id": "fbm", "label": "fBm", "hint": "Fractional Brownian motion: octaves of rising frequency and falling amplitude, summed."}, {"id": "turbulence", "label": "Turbulence", "hint": "fBm over the absolute value of each octave (billow)."}, {"id": "ridged", "label": "Ridged", "hint": "Ridged multifractal: sharp ridges where each octave crosses zero."}, {"id": "hybrid", "label": "Hybrid", "hint": "Hybrid multifractal: higher octaves add detail only where the lower ones are high."}], "default": "fbm", "linkable": true, "port_only": false, "hint": "How octaves of the basis noise are combined." },
+        { "name": "octaves", "type": "int", "default": 4, "min": 1, "max": 16, "linkable": true, "port_only": false, "hint": "Number of octaves the fractal sums, at most 16." },
+        { "name": "lacunarity", "type": "float", "default": 2.0, "min": 1.0, "max": 4.0, "linkable": true, "port_only": false, "hint": "Frequency ratio between one octave and the next." },
+        { "name": "gain", "type": "float", "default": 0.5, "min": 0.0, "max": 1.0, "linkable": true, "port_only": false, "hint": "Amplitude ratio between one octave and the next." },
+        { "name": "weightedStrength", "type": "float", "default": 0.0, "min": 0.0, "max": 1.0, "linkable": true, "port_only": false, "hint": "fBm, Turbulence and Ridged: how much a low value of one octave damps the next, from 0 to 1." },
+        { "name": "metric", "type": "int", "enum": [{"id": "euclidean", "label": "Euclidean", "hint": "Straight-line distance."}, {"id": "manhattan", "label": "Manhattan", "hint": "Sum of the distances along each axis."}, {"id": "chebyshev", "label": "Chebyshev", "hint": "Largest distance along any axis."}], "default": "euclidean", "linkable": true, "port_only": false, "hint": "Cellular only: the distance between a point and a feature point." },
+        { "name": "output", "type": "int", "enum": [{"id": "f1", "label": "F1", "hint": "Distance to the nearest feature point."}, {"id": "f2", "label": "F2", "hint": "Distance to the second nearest feature point."}, {"id": "f2MinusF1", "label": "F2 - F1", "hint": "Difference of the two: dark along the cell edges."}, {"id": "cellValue", "label": "Cell Value", "hint": "A random value per cell: flat Voronoi cells."}, {"id": "distanceToEdge", "label": "Distance to Edge", "hint": "Distance to the nearest cell edge: exact for Euclidean, (F2 - F1) / 2 for Manhattan and Chebyshev."}, {"id": "smoothF1", "label": "Smooth F1", "hint": "F1 with a smooth minimum over the feature points, of width Smoothness."}], "default": "f1", "linkable": true, "port_only": false, "hint": "Cellular only: what the noise value is made of." },
+        { "name": "jitter", "type": "float", "default": 1.0, "min": 0.0, "max": 1.0, "linkable": true, "port_only": false, "hint": "Cellular only: how far feature points stray from their cell centres, from 0 (a regular grid) to 1." },
+        { "name": "smoothness", "type": "float", "default": 0.1, "min": 0.0, "max": 1.0, "linkable": true, "port_only": false, "hint": "Cellular Smooth F1 only: width of the smooth minimum, in noise cells." },
+        { "name": "warpType", "type": "int", "enum": [{"id": "none", "label": "None", "hint": "No domain warp."}, {"id": "perlin", "label": "Perlin", "hint": "Displace the sample point by Perlin noise."}, {"id": "simplex", "label": "Simplex", "hint": "Displace the sample point by simplex noise."}], "default": "none", "linkable": true, "port_only": false, "hint": "Domain warp: displace each sample point by another noise field first." },
+        { "name": "warpAmount", "type": "float", "default": 0.5, "min": 0.0, "max": 2.0, "linkable": true, "port_only": false, "hint": "Largest displacement of the warp, in noise cells." },
+        { "name": "warpFrequency", "type": "float", "default": 1.0, "min": 0.0, "max": 4.0, "linkable": true, "port_only": false, "hint": "Frequency of the warp field relative to the noise." },
+        { "name": "amplitude", "type": "float", "default": 1.0, "min": 0.0, "max": 2.0, "linkable": true, "port_only": false, "hint": "Multiplies the noise, which is in [-1, 1]." }
       ],
       "outputs": [
         { "name": "value", "type": "float" }
       ],
       "signatures": [
         { "name": "vector_to_float", "inputs": {"position": "vector"}, "outputs": {"value": "float"} },
-        { "name": "vector_to_vector", "inputs": {"position": "vector"}, "outputs": {"value": "vector"} },
-        { "name": "float_to_float", "inputs": {"position": "float"}, "outputs": {"value": "float"} },
-        { "name": "float_to_vector", "inputs": {"position": "float"}, "outputs": {"value": "vector"} }
+        { "name": "vector_to_vector", "inputs": {"position": "vector"}, "outputs": {"value": "vector"} }
       ],
-      "code": "$out.value = onoise($in.position, $in.octaves, $in.lacunarity, $in.gain);"
-    },
-    {
-      "id": "TurbulenceNoise",
-      "plugin_id": "kernel_TurbulenceNoise",
-      "name": "turbulenceNoise",
-      "kind": "noise",
-      "description": "Layers of absolute-value noise at growing frequencies added together.",
-      "targets": ["kernel"],
-      "attributes": [
-        { "name": "position", "type": "vector", "default": [0.0, 0.0, 0.0], "linkable": true, "port_only": false, "hint": "Where the noise is sampled." },
-        { "name": "octaves", "type": "int", "default": 4, "linkable": true, "port_only": false, "hint": "How many layers of noise are added." },
-        { "name": "lacunarity", "type": "float", "default": 2.0, "linkable": true, "port_only": false, "hint": "How much the frequency grows from one layer to the next." },
-        { "name": "gain", "type": "float", "default": 0.5, "linkable": true, "port_only": false, "hint": "How much the amplitude shrinks from one layer to the next." }
-      ],
-      "outputs": [
-        { "name": "value", "type": "float" }
-      ],
-      "signatures": [
-        { "name": "vector_to_float", "inputs": {"position": "vector"}, "outputs": {"value": "float"} },
-        { "name": "vector_to_vector", "inputs": {"position": "vector"}, "outputs": {"value": "vector"} },
-        { "name": "float_to_float", "inputs": {"position": "float"}, "outputs": {"value": "float"} },
-        { "name": "float_to_vector", "inputs": {"position": "float"}, "outputs": {"value": "vector"} }
-      ],
-      "code": "$out.value = anoise($in.position, $in.octaves, $in.lacunarity, $in.gain);"
+      "code": "$out.value = fullnoise(vector4($in.position * $in.frequency + $in.offset) + set(0, 0, 0, $in.evolution), $in.type, $in.seed, $in.fractal, $in.octaves, $in.lacunarity, $in.gain, $in.weightedStrength, $in.metric, $in.output, $in.jitter, $in.smoothness, $in.warpType, $in.warpAmount, $in.warpFrequency) * $in.amplitude;"
     },
     {
       "id": "CurlNoise",
       "plugin_id": "kernel_CurlNoise",
       "name": "curlNoise",
       "kind": "noise",
-      "description": "A divergence-free vector field built from layers of noise.",
+      "description": "A divergence-free vector field: the curl of three fractal Perlin noise fields.",
       "targets": ["kernel"],
       "attributes": [
         { "name": "position", "type": "vector", "default": [0.0, 0.0, 0.0], "linkable": true, "port_only": false, "hint": "Where the noise is sampled." },
-        { "name": "octaves", "type": "int", "default": 4, "linkable": true, "port_only": false, "hint": "How many layers of noise are added." },
-        { "name": "lacunarity", "type": "float", "default": 2.0, "linkable": true, "port_only": false, "hint": "How much the frequency grows from one layer to the next." },
-        { "name": "gain", "type": "float", "default": 0.5, "linkable": true, "port_only": false, "hint": "How much the amplitude shrinks from one layer to the next." }
+        { "name": "frequency", "type": "vector", "default": [1.0, 1.0, 1.0], "min": 0.0, "max": 10.0, "linkable": true, "port_only": false, "hint": "Multiplies the position before sampling, per axis: higher values give smaller features. One unit of the scaled position is one noise cell." },
+        { "name": "offset", "type": "vector", "default": [0.0, 0.0, 0.0], "min": -10.0, "max": 10.0, "linkable": true, "port_only": false, "hint": "Added to the scaled position, in noise cells: moves the pattern." },
+        { "name": "evolution", "type": "float", "default": 0.0, "min": 0.0, "max": 10.0, "linkable": true, "port_only": false, "hint": "Position along the fourth noise axis, in noise cells. Animate it to evolve the pattern continuously." },
+        { "name": "octaves", "type": "int", "default": 4, "min": 1, "max": 16, "linkable": true, "port_only": false, "hint": "Number of octaves each field sums, at most 16." },
+        { "name": "lacunarity", "type": "float", "default": 2.0, "min": 1.0, "max": 4.0, "linkable": true, "port_only": false, "hint": "Frequency ratio between one octave and the next." },
+        { "name": "gain", "type": "float", "default": 0.5, "min": 0.0, "max": 1.0, "linkable": true, "port_only": false, "hint": "Amplitude ratio between one octave and the next." },
+        { "name": "amplitude", "type": "float", "default": 1.0, "min": 0.0, "max": 2.0, "linkable": true, "port_only": false, "hint": "Multiplies the field." }
       ],
       "outputs": [
         { "name": "value", "type": "vector" }
       ],
       "signatures": [
-        { "name": "vector_to_vector", "inputs": {"position": "vector"}, "outputs": {"value": "vector"} },
-        { "name": "float_to_vector", "inputs": {"position": "float"}, "outputs": {"value": "vector"} }
+        { "name": "vector_to_vector", "inputs": {"position": "vector"}, "outputs": {"value": "vector"} }
       ],
-      "code": "$out.value = curlnoise($in.position, $in.octaves, $in.lacunarity, $in.gain);"
+      "code": "$out.value = curlnoise(vector4($in.position * $in.frequency + $in.offset) + set(0, 0, 0, $in.evolution), $in.octaves, $in.lacunarity, $in.gain) * $in.amplitude;"
     },
     {
       "id": "Constant",

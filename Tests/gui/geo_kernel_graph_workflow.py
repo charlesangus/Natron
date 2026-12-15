@@ -1,5 +1,5 @@
 """A GUI test of the Geo Kernel Graph workflow: create it from the geometry toolbar, dive in, build
-Context P -> Noise x Parameter -> Output P, animate the Parameter, break a node's types and read the
+Input 0 P -> Noise x Parameter -> Output P, animate the Parameter, break a node's types and read the
 generated code in View Code. It is driven by Tests/gui/run-gui-test.sh (1920x1080), not ctest.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
@@ -8,17 +8,22 @@ Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
         Tests/gui/run-gui-test.sh Tests/gui/geo_kernel_graph_workflow.py <AppImage or build/fast/App/Natron>'
 
 Checks:
-  - the toolbar's Script submenu creates a Geo Kernel Graph, which has a Context and an Output inside;
-  - the kernel graph's Tab menu lists kernel nodes (and Backdrop, Dot, Input) only, and a
+  - the toolbar's Script submenu creates a Geo Kernel Graph, which holds Input 0 and Input 1 side
+    by side and an Output below them, none overlapping, and no Context;
+  - the kernel graph's Tab menu lists kernel nodes (and Backdrop, Dot) only, and a
     USDMaterialBuilder's Tab menu lists none;
   - the Parameter named amp is promoted to the graph's panel, and keyframed there the points the
     Geometry Spreadsheet shows differ from frame to frame;
   - View Code highlights the lines of the selected node within the code's line count;
   - a type mismatch posts an error on the mismatched node alone, and the graph reports it, with
     no line of the code failing to compile; a syntax error in a Code node puts the error line among
-    that node's highlighted lines.
+    that node's highlighted lines;
+  - the Tab menu lists For Loop and While Loop as pairs, with no separate Begin or End entry;
+    each pair is created together, named, the End reading the Begin and placed below it, and the
+    node graph draws the loop's outline round both.
 
-Shots: geo-kernel-graph-panel.png (the graph and its panel) and geo-kernel-graph-view-code.png.
+Shots: geo-kernel-graph-default.png (the new graph's nodes), geo-kernel-graph-panel.png (the graph and its panel), geo-kernel-graph-view-code.png and
+geo-kernel-graph-loops.png (the two loop pairs and their outlines).
 """
 import os
 import sys
@@ -38,11 +43,13 @@ AMPLITUDES = ((1, 0.0), (3, 1.0), (5, 2.0))
 SPREADSHEET = "geometrySpreadsheet"
 SHEET_ROWS = 16
 GRID = 9
+LOOP_PAIRS = (("ForLoop", "kernel_ForLoopBegin", "kernel_ForLoopEnd"),
+              ("WhileLoop", "kernel_WhileLoopBegin", "kernel_WhileLoopEnd"))
 
 try:
     import faulthandler
 
-    from PySide6.QtCore import QMetaObject
+    from PySide6.QtCore import QMetaObject, QPointF, QRectF
     from PySide6.QtWidgets import QApplication, QDialog, QLabel, QLineEdit, QPushButton, QTabWidget, QTableView, QToolButton, QWidget
 
     import NatronGui
@@ -70,6 +77,11 @@ try:
         found = children(group, plugin_id)
         require(len(found) == 1, "the graph holds one %s (got %d)" % (plugin_id, len(found)))
         return found[0]
+
+    def node_rect(node):
+        x, y = node.getPosition()[0:2]
+        w, h = node.getSize()[0:2]
+        return QRectF(x, y, w, h)
 
     def nodes_menu_action(plugin_id):
         def walk(menu):
@@ -204,6 +216,74 @@ try:
             w = w.parentWidget()
         return None
 
+    def tab_menu_entries(view):
+        """(plug-in ID, loop pair name) of every item the graph's Tab menu lists."""
+        popup, line_edit, list_view = yield from sg.open_tab_menu(view)
+        require(popup is not None, "Tab opens the menu")
+        entries = []
+        for item in tabtabtab_natron._plugin.get_items():
+            action = item["menuobj"]
+            plugin_id = action.property("natronPluginID")
+            pair = action.property("natronLoopPair")
+            entries.append((plugin_id if isinstance(plugin_id, str) else "", pair if isinstance(pair, str) else ""))
+        sg.close_tab_menu(popup)
+        yield ("sleep", SETTLE_MS)
+        return entries
+
+    def loop_block_rect(view):
+        # NodeGraph.scene() raises "already deleted" in this binary; the view lists its items itself.
+        try:
+            for item in view.items():
+                obj = item.toGraphicsObject()
+                if obj is not None and obj.objectName() == "LoopBlockItem":
+                    return hold(obj).sceneBoundingRect()
+        except RuntimeError:
+            return None
+        return None
+
+    def node_centre(node):
+        x, y = node.getPosition()[0:2]
+        w, h = node.getSize()[0:2]
+        return QPointF(x + w / 2.0, y + h / 2.0)
+
+    def outlines(view, nodes):
+        rect = loop_block_rect(view)
+        return rect is not None and not rect.isEmpty() and all(rect.contains(node_centre(n)) for n in nodes)
+
+    def loop_pairs(builder, graph):
+        gt.section("loop pairs")
+        ok = yield from sg.focus_graph(graph)
+        require(ok, "the graph's window is active")
+        entries = yield from tab_menu_entries(graph)
+        for kind, begin_id, end_id in LOOP_PAIRS:
+            listed = [e for e in entries if e[0] == begin_id]
+            check(listed == [(begin_id, kind)], "the Tab menu lists %s once, as the pair (got %r)" % (kind, listed))
+            check(not any(e[0] == end_id for e in entries), "the Tab menu has no separate %s entry" % end_id)
+
+        created = []
+        for kind, begin_id, end_id in LOOP_PAIRS:
+            pair = app.createLoopPair(kind, builder)
+            require(len(pair) == 2, "createLoopPair(%r) creates a Begin and an End (got %d nodes)" % (kind, len(pair)))
+            begin, end = pair
+            name = kind + "1"
+            check(begin.getPluginID() == begin_id and end.getPluginID() == end_id,
+                  "the %s pair is a %s and a %s" % (kind, begin_id, end_id))
+            check(begin.getScriptName() == name + "Begin" and end.getScriptName() == name + "End",
+                  "the %s pair is named %sBegin and %sEnd (got %s, %s)" % (kind, name, name, begin.getScriptName(), end.getScriptName()))
+            check(str(end.getParam("loopName").get()) == name, "the %s End's Loop Name is %s" % (kind, name))
+            check(sg.input_source(end, "begin") == begin.getScriptName(), "the %s End reads its Begin" % kind)
+            check(end.getPosition()[1] > begin.getPosition()[1] + begin.getSize()[1], "the %s End is placed below its Begin" % kind)
+            created.append((kind, begin, end))
+        yield ("sleep", SETTLE_MS)
+
+        for kind, begin, end in created:
+            pg.frame(graph, begin)
+            ok = yield ("until", lambda: outlines(graph, (begin, end)), POLL_TIMEOUT_S)
+            check(ok, "the node graph outlines the %s pair (outline %r)" % (kind, loop_block_rect(graph)))
+        pg.frame(graph, created[0][1])
+        yield ("sleep", SETTLE_MS)
+        gt.shot("geo-kernel-graph-loops.png")
+
     def steps():
         if app.getNode("Viewer1") is None:
             app.createNode("Viewer")
@@ -254,9 +334,26 @@ try:
 
         gt.section("dive in")
         graph = yield from pg.show_builder(app, builder)
-        context = only(builder, "kernel_Context")
         output = only(builder, "kernel_Output")
-        check(bool(children(builder, "Input")), "the graph has its Input nodes")
+        inputs = children(builder, "kernel_GraphInput")
+        require(len(inputs) == 2, "the graph holds two Input nodes (got %d)" % len(inputs))
+        labels = [n.getLabel() for n in inputs]
+        require(sorted(labels) == ["Input 0", "Input 1"], "the graph's Inputs are Input 0 and Input 1 (got %r)" % labels)
+        context = inputs[labels.index("Input 0")]
+        second = inputs[labels.index("Input 1")]
+        check(not children(builder, "kernel_Context"), "the graph holds no Context")
+        check(not children(builder, "Input"), "the graph holds no stock Input")
+        defaults = [context, second, output]
+        rects = [node_rect(n) for n in defaults]
+        check(all(r.width() > 0 and r.height() > 0 for r in rects), "the default nodes have a size (%r)" % rects)
+        for i in range(len(defaults)):
+            for j in range(i + 1, len(defaults)):
+                check(not rects[i].intersects(rects[j]), "%s and %s do not overlap (%r, %r)"
+                      % (defaults[i].getLabel(), defaults[j].getLabel(), rects[i], rects[j]))
+        check(rects[0].top() == rects[1].top() and rects[0].right() < rects[1].left(),
+              "Input 1 sits beside Input 0, to its right (%r, %r)" % (rects[0], rects[1]))
+        check(rects[2].top() > max(rects[0].bottom(), rects[1].bottom()), "the Output sits below the Inputs (%r)" % rects[2])
+        gt.shot("geo-kernel-graph-default.png")
 
         gt.section("tab menus")
         ids = yield from tab_menu_ids(graph)
@@ -274,10 +371,11 @@ try:
         graph = yield from pg.show_builder(app, builder)
 
         gt.section("build the network")
-        noise = sg.create(app, "kernel_Noise", 0, 0, builder)
-        multiply = sg.create(app, "kernel_Multiply", 0, 200, builder)
-        parameter = sg.create(app, "kernel_Parameter", -300, 200, builder)
-        output.setPosition(0, 400)
+        top = max(r.bottom() for r in rects) + 100
+        noise = sg.create(app, "kernel_Noise", 0, top, builder)
+        multiply = sg.create(app, "kernel_Multiply", 0, top + 200, builder)
+        parameter = sg.create(app, "kernel_Parameter", -300, top + 200, builder)
+        output.setPosition(0, top + 400)
         noise.getParam("signature").set("vector_to_vector")
         multiply.getParam("signature").set("vector_float")
         parameter.getParam("type").set("float")
@@ -289,7 +387,7 @@ try:
         sg.connect(parameter, "value", multiply, "input2")
         sg.connect(multiply, "product", output, "P")
         check(sg.input_source(output, "P") == multiply.getScriptName(), "Output P reads the Multiply")
-        check(sg.input_source(noise, "position") == context.getScriptName(), "the Noise reads the Context")
+        check(sg.input_source(noise, "position") == context.getScriptName(), "the Noise reads Input 0")
 
         gt.section("panel")
         amp = builder.getParam(PARAMETER)
@@ -390,6 +488,9 @@ try:
         check(1 <= error_line <= line_count, "the error line %d lies within the %d lines of code" % (error_line, line_count))
         check(error_line in lines, "the error line is one of the Code node's lines (%d in %r)" % (error_line, lines))
         check(int(builder.getParam("codeErrorLine").get()) == error_line, "the graph's codeErrorLine matches the dialog")
+
+        graph = yield from pg.show_builder(app, builder)
+        yield from loop_pairs(builder, graph)
 
         faulthandler.cancel_dump_traceback_later()
 

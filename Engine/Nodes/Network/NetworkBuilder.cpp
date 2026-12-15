@@ -145,6 +145,23 @@ NetworkBuilder::isResultNode(const NetworkNode& node) const
     return node.layout().builderResult;
 }
 
+int
+NetworkBuilder::countGraphInputs() const
+{
+    NodesList nodes;
+    int count = 0;
+
+    getActiveNodes(&nodes);
+    for (const NodePtr& node : nodes) {
+        const NetworkNode* network = dynamic_cast<const NetworkNode*>(node->getEffectInstance().get());
+        if (network && network->layout().graphInput) {
+            ++count;
+        }
+    }
+
+    return count;
+}
+
 std::vector<NodePtr>
 NetworkBuilder::getResultNodes() const
 {
@@ -257,9 +274,13 @@ NetworkBuilder::refusesNewNode(const std::string& pluginId,
         // A stock Input carries no port type, so a Group's typed inputs would lose theirs.
         if (group) {
             why = "A Group takes its inputs through Group Input nodes, not Input nodes.";
+        } else if (getGraphInputCount() > 0) {
+            why = "This graph takes its inputs through its Input nodes and has no room for another.";
         }
     } else if (const NetworkNodeLayout* layout = NetworkNode::findLayout(pluginId)) {
-        if (layout->groupConnector && !group) {
+        if (layout->graphInput && (countGraphInputs() >= getGraphInputCount())) {
+            why = "This graph holds " + std::to_string(getGraphInputCount()) + " " + layout->label + " nodes, one for each of its inputs.";
+        } else if (layout->groupConnector && !group) {
             why = layout->label + " nodes belong inside a Group only.";
         } else if (layout->builderResult && group) {
             // A Group's result is its Group Outputs; nothing would read this node.

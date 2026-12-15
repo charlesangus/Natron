@@ -136,15 +136,17 @@ protected:
     NodePtr _graph;
 };
 
-TEST_F(KernelContextNodesTest, ANewGraphHoldsContextAndOutput)
+TEST_F(KernelContextNodesTest, ANewGraphHoldsItsInputsAndOutput)
 {
     ASSERT_TRUE(bool(_graph));
-    EXPECT_EQ(1u, nodesOf(PLUGINID_KERNEL_CONTEXT).size());
+    EXPECT_EQ(0u, nodesOf(PLUGINID_KERNEL_CONTEXT).size());
+    EXPECT_EQ(2u, nodesOf(PLUGINID_KERNEL_GRAPHINPUT).size());
     EXPECT_EQ(1u, nodesOf(PLUGINID_KERNEL_OUTPUT).size());
 }
 
 TEST_F(KernelContextNodesTest, ContextListsTheBuiltinsAndStandardAttributes)
 {
+    ASSERT_TRUE(create(PLUGINID_KERNEL_CONTEXT) != NULL);
     const std::vector<NodePtr> contexts = nodesOf(PLUGINID_KERNEL_CONTEXT);
     ASSERT_EQ(1u, contexts.size());
     KernelContextNode* context = effectOf<KernelContextNode>(contexts[0]);
@@ -178,6 +180,79 @@ TEST_F(KernelContextNodesTest, ContextListsTheBuiltinsAndStandardAttributes)
     EXPECT_NE(std::string::npos, code.find("OUT_TimeInc = @TimeInc;\n"));
     EXPECT_NE(std::string::npos, code.find("OUT_P = v@P;\n"));
     EXPECT_NE(std::string::npos, code.find("OUT_id = i@id;\n"));
+}
+
+TEST_F(KernelContextNodesTest, GraphInputsCarryTheContextOutputs)
+{
+    const NodePtr contextNode = create(PLUGINID_KERNEL_CONTEXT);
+    KernelContextNode* context = effectOf<KernelContextNode>(contextNode);
+    ASSERT_TRUE(context != nullptr);
+    const NodeGroupPtr g = group();
+    ASSERT_TRUE(g != NULL);
+    ASSERT_EQ(2, g->getNInputs());
+
+    for (int i = 0; i < 2; ++i) {
+        const NodePtr node = g->getGroupInputNode(i);
+        ASSERT_TRUE(node != NULL) << i;
+        EXPECT_EQ(std::string(PLUGINID_KERNEL_GRAPHINPUT), node->getPluginID());
+        EXPECT_EQ("Input " + std::to_string(i), node->getLabel());
+        EXPECT_EQ("Input " + std::to_string(i), g->getInputLabel(i));
+        KernelGraphInputNode* input = effectOf<KernelGraphInputNode>(node);
+        ASSERT_TRUE(input != nullptr) << i;
+        EXPECT_EQ(i, input->getInputIndex());
+        EXPECT_TRUE(input->isGroupInputConnector());
+        EXPECT_FALSE(input->isUserDeletable());
+
+        const std::vector<OutputPortDescriptor>& expected = context->getOutputPorts();
+        const std::vector<OutputPortDescriptor>& outputs = input->getOutputPorts();
+        ASSERT_EQ(expected.size(), outputs.size()) << i;
+        for (std::size_t j = 0; j < expected.size(); ++j) {
+            EXPECT_EQ(expected[j].name, outputs[j].name) << i;
+            EXPECT_EQ(expected[j].type, outputs[j].type) << expected[j].name;
+        }
+    }
+}
+
+TEST_F(KernelContextNodesTest, InputZeroReadsTheCurrentElement)
+{
+    KernelGraphInputNode* input = effectOf<KernelGraphInputNode>(group()->getGroupInputNode(0));
+    ASSERT_TRUE(input != nullptr);
+    const std::string code = input->expandCode(inName, outName);
+    EXPECT_NE(std::string::npos, code.find("OUT_ptnum = @ptnum;\n")) << code;
+    EXPECT_NE(std::string::npos, code.find("OUT_numpt = @numpt;\n")) << code;
+    EXPECT_NE(std::string::npos, code.find("OUT_P = v@P;\n")) << code;
+    EXPECT_NE(std::string::npos, code.find("OUT_id = i@id;\n")) << code;
+    EXPECT_EQ(std::string::npos, code.find("opinput")) << code;
+}
+
+TEST_F(KernelContextNodesTest, InputOneReadsTheMatchingElementOfTheSecondInput)
+{
+    KernelGraphInputNode* input = effectOf<KernelGraphInputNode>(group()->getGroupInputNode(1));
+    ASSERT_TRUE(input != nullptr);
+    const std::string code = input->expandCode(inName, outName);
+    EXPECT_NE(std::string::npos, code.find("OUT_ptnum = @ptnum;\n")) << code;
+    EXPECT_NE(std::string::npos, code.find("OUT_numpt = npoints(1);\n")) << code;
+    EXPECT_NE(std::string::npos, code.find("OUT_numprim = nprimitives(1);\n")) << code;
+    EXPECT_NE(std::string::npos, code.find("OUT_numvtx = nvertices(1);\n")) << code;
+    EXPECT_NE(std::string::npos, code.find("OUT_numelem = (@vtxnum >= 0 ? nvertices(1) :")) << code;
+    EXPECT_NE(std::string::npos, code.find("OUT_P = v@opinput1_P;\n")) << code;
+    EXPECT_NE(std::string::npos, code.find("OUT_id = i@opinput1_id;\n")) << code;
+}
+
+TEST_F(KernelContextNodesTest, TheGraphRefusesAThirdInput)
+{
+    const NetworkBuilder* builder = effectOf<NetworkBuilder>(_graph);
+    ASSERT_TRUE(builder != nullptr);
+    std::string reason;
+    EXPECT_TRUE(builder->refusesNewNode(PLUGINID_KERNEL_GRAPHINPUT, &reason));
+    EXPECT_FALSE(reason.empty());
+    reason.clear();
+    EXPECT_TRUE(builder->refusesNewNode(PLUGINID_NATRON_INPUT, &reason));
+    EXPECT_FALSE(reason.empty());
+    EXPECT_FALSE(create(PLUGINID_KERNEL_GRAPHINPUT));
+    EXPECT_FALSE(create(PLUGINID_NATRON_INPUT));
+    EXPECT_EQ(2u, nodesOf(PLUGINID_KERNEL_GRAPHINPUT).size());
+    EXPECT_FALSE(builder->refusesNewNode(PLUGINID_KERNEL_CONTEXT, nullptr));
 }
 
 TEST_F(KernelContextNodesTest, OutputIsUndeletableAndUnique)
@@ -215,7 +290,8 @@ TEST_F(KernelContextNodesTest, OutputIsUndeletableAndUnique)
 TEST_F(KernelContextNodesTest, OutputWritesOnlyWhatIsConnected)
 {
     const NodePtr output = nodesOf(PLUGINID_KERNEL_OUTPUT).front();
-    const NodePtr context = nodesOf(PLUGINID_KERNEL_CONTEXT).front();
+    const NodePtr context = create(PLUGINID_KERNEL_CONTEXT);
+    ASSERT_TRUE(context != NULL);
     KernelOutputNode* outputEffect = effectOf<KernelOutputNode>(output);
     ASSERT_TRUE(outputEffect != nullptr);
     EXPECT_EQ("", outputEffect->expandCode(inName, outName));
@@ -284,7 +360,8 @@ TEST_F(KernelContextNodesTest, WriteAttributeInputFollowsItsType)
 TEST_F(KernelContextNodesTest, WriteAttributeExportsByItsChoice)
 {
     const NodePtr node = create(PLUGINID_KERNEL_WRITEATTRIBUTE);
-    const NodePtr context = nodesOf(PLUGINID_KERNEL_CONTEXT).front();
+    const NodePtr context = create(PLUGINID_KERNEL_CONTEXT);
+    ASSERT_TRUE(context != NULL);
     KernelWriteAttributeNode* write = effectOf<KernelWriteAttributeNode>(node);
     ASSERT_TRUE(write != nullptr);
     setName(node, "mass");

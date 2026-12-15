@@ -609,13 +609,33 @@ mapKernelAttribute(const QJsonObject& json,
 
         return false;
     }
+    // An option is an id, or an object with an id, a label and a hint; the hints are listed in the
+    // attribute's hint.
+    std::string optionHints;
     if (!choices.isEmpty()) {
         attribute->knob = NetworkKnobKind::Choice;
         const std::string defaultName = toStd(value);
         for (const QJsonValue& item : choices) {
             NetworkChoice choice;
-            choice.id = toStd(item);
-            choice.label = shaderChoiceLabel(choice.id);
+            if (item.isObject()) {
+                const QJsonObject option = item.toObject();
+                choice.id = toStd(option.value(QLatin1String("id")));
+                choice.label = toStd(option.value(QLatin1String("label")));
+                const std::string optionHint = toStd(option.value(QLatin1String("hint")));
+                if (!optionHint.empty()) {
+                    optionHints += "\n" + (choice.label.empty() ? choice.id : choice.label) + ": " + optionHint;
+                }
+            } else {
+                choice.id = toStd(item);
+            }
+            if (choice.id.empty()) {
+                *error = "attribute " + attribute->name + " has an option without an id";
+
+                return false;
+            }
+            if (choice.label.empty()) {
+                choice.label = shaderChoiceLabel(choice.id);
+            }
             choice.value = choice.id;
             if (choice.id == defaultName) {
                 attribute->defaultChoice = (int)attribute->choices.size();
@@ -640,9 +660,20 @@ mapKernelAttribute(const QJsonObject& json,
 
         return false;
     }
+    if (json.contains(QLatin1String("min"))) {
+        attribute->hasDisplayMinimum = true;
+        attribute->displayMinimum = json.value(QLatin1String("min")).toDouble();
+    }
+    if (json.contains(QLatin1String("max"))) {
+        attribute->hasDisplayMaximum = true;
+        attribute->displayMaximum = json.value(QLatin1String("max")).toDouble();
+    }
     attribute->port.type = type;
     attribute->port.typeClass = typeClassOf(kernelPortTypeTable(), type);
     attribute->hint = toStd(json.value(QLatin1String("hint")));
+    if (!optionHints.empty()) {
+        attribute->hint += (attribute->hint.empty() ? optionHints.substr(1) : optionHints);
+    }
 
     return true;
 }

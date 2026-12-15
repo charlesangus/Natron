@@ -105,6 +105,7 @@ const CpuOnlyCase kCpuOnly[] = {
     { "i@x = strlen(chs(\"label\"));", "chs" },
     { "float vals[] = {1, 2, 3}; float sum = 0; foreach (float v; vals) sum += v; @sum = sum;", "array" },
     { "vector p = point(0, \"P\", 0); f@y = p.y;", "point" },
+    { "f@n = fullnoise(@P, 3);", "fullnoise" },
 };
 
 } // namespace

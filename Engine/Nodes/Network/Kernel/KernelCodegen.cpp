@@ -726,6 +726,11 @@ KernelCodeGenerator::literal(const NodeInfo& info,
     case NetworkKnobKind::Choice: {
         const KnobIntBasePtr choice = std::dynamic_pointer_cast<KnobIntBase>(knob);
         const int index = choice ? choice->getValueAtTime(time, 0, view) : described->defaultChoice;
+        // An int menu is its option's index, so it folds into a builtin's int argument and has a
+        // GPU form, which a string comparison would not.
+        if (type == "int") {
+            return scalar(intText(((index >= 0) && (index < (int)described->choices.size())) ? index : described->defaultChoice));
+        }
         if ((index >= 0) && (index < (int)described->choices.size())) {
             return quoted(described->choices[index].id);
         }

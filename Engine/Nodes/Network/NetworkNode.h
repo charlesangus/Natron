@@ -183,6 +183,9 @@ struct NetworkNodeLayout {
     // A typed input or output of a Group (see NetworkBuilder::acceptsGroupConnectors()): only a
     // Group's graph holds one.
     bool groupConnector = false;
+    // An input of a kernel graph (see NetworkBuilder::getGraphInputCount()): the graph holds a
+    // fixed number, and users cannot delete them.
+    bool graphInput = false;
     // Builds the plug-in's nodes, for a plug-in whose nodes are a subclass; null builds a NetworkNode.
     EffectInstance* (*buildEffect)(NodePtr node) = nullptr;
 
@@ -253,7 +256,7 @@ public:
 
     bool isUserDeletable() const
     {
-        return !_layout->builderResult;
+        return !_layout->builderResult && !_layout->graphInput;
     }
 
     virtual NodePtr getPortsNode() const OVERRIDE FINAL;

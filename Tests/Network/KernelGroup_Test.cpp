@@ -501,16 +501,15 @@ TEST_F(KernelGroupTest, RelabellingAnUnnamedConnectorKeepsItsReadersWired)
     EXPECT_EQ(std::string("result"), groupOf(downstream)->getOutputForInput("in"));
 }
 
-TEST_F(KernelGroupTest, AStockInputCannotFeedAGroup)
+TEST_F(KernelGroupTest, NoStockInputCanReachAGroup)
 {
-    NodePtr node = createGroup();
-    KernelGroup* group = groupOf(node);
-    ASSERT_TRUE(group != nullptr);
-    NodePtr input = createIn(_graph, PLUGINID_NATRON_INPUT);
-    ASSERT_TRUE(input != nullptr);
-
-    EXPECT_EQ(NetworkPorts::eConnectionNotAnImage, NetworkPorts::checkInputConnection(input, *node, 0));
-    EXPECT_FALSE(group->connectPort(0, input, ""));
+    // The graph's only Input nodes are its typed ones, so no stock Input is there to feed a Group.
+    const NetworkBuilder* graph = dynamic_cast<const NetworkBuilder*>(_graph->getEffectInstance().get());
+    ASSERT_TRUE(graph != nullptr);
+    std::string reason;
+    EXPECT_TRUE(graph->refusesNewNode(PLUGINID_NATRON_INPUT, &reason));
+    EXPECT_FALSE(reason.empty());
+    EXPECT_FALSE(createIn(_graph, PLUGINID_NATRON_INPUT));
 }
 
 TEST(KernelPortRename, OneChangedNameInAnUnchangedCountIsARename)

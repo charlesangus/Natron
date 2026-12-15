@@ -26,7 +26,7 @@ Painted textures on native geometry are therefore wrong in Storm; other renderer
 
 ## Phase 878.1: Assignment and serving
 
-- [ ] M878.P1.T1 — Material assignment in the payload
+- [x] M878.P1.T1 — Material assignment in the payload
   - files: `Engine/ScenePayload.{h,cpp}`, `Engine/Nodes/Scene/SceneDisplayBinding.cpp`
   - approach:
     - Add `GeoMaterialAssignment`: material path, mesh paths, (path, faces) subsets, subset name, content hash, and the overs `SceneLayerEntry`.
@@ -35,7 +35,7 @@ Painted textures on native geometry are therefore wrong in Storm; other renderer
   - verify: `Tests/Scene/SceneDisplayBinding_Test.cpp` asserts the assignment for a two-face group on `/geo/grid`: subsets `{"/geo/grid",{0,1}}` and no whole meshes. The material, subset and `st` checks still pass on the stage the helper composes.
   - size: M
 
-- [ ] M878.P1.T2 — GeoSceneIndex serves bindings and subsets
+- [x] M878.P1.T2 — GeoSceneIndex serves bindings and subsets
   - files: `Engine/Nodes/Geometry/GeoSceneIndex.{h,cpp}`
   - approach:
     - Add `setMaterialBindings(std::shared_ptr<const GeoMaterialAssignment>)`, taking the same viewer lock as `update()`.
@@ -72,3 +72,4 @@ Painted textures on native geometry are therefore wrong in Storm; other renderer
 ## Decisions
 
 - 2026-12-15 (user): option B. The display binding becomes a USD-free assignment served by `GeoSceneIndex`, and the material stays a USD layer. Options A (reorder the merge so geometry comes first) and C (serve the whole material network from the scene index) were rejected. The merge of main into the Feature branch makes only the minimal call-site fix: the convert comes from `getGeometry()`, and the tests compose the non-Storm stack. F11 - Texture Painting ships after this milestone.
+- 2026-12-15: P1.T1 and P1.T2 implemented in e84e7c9b3d on milestone/m878-scene-index-material-bindings; not compiled yet (no Docker here), the gate comes after P2. Under Storm, `editStage` has to read the assignment from the original payload, because `withGeometryLayer` strips it. Unverified: whether a bare `UsdImagingSceneIndex` resolves bindings, so the parity check's material comparison may test nothing.

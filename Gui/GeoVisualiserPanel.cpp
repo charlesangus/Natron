@@ -39,6 +39,7 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 
+#include "Engine/AppManager.h"
 #include "Gui/GuiDensity.h"
 
 NATRON_NAMESPACE_ENTER

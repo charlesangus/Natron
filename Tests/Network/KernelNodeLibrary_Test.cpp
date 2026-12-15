@@ -326,15 +326,24 @@ TEST_F(KernelNodeLibraryTest, EveryTemplateCompiles)
                         if (attribute->knob == NetworkKnobKind::Parametric) {
                             return std::string("\"ramp\"");
                         }
+                        const std::map<std::string, std::string>::const_iterator typed = signature.inputs.find(in);
+                        const std::string& type = (typed == signature.inputs.end()) ? attribute->port.type : typed->second;
                         if (!attribute->choices.empty()) {
                             const std::map<std::string, std::string>::const_iterator it = chosen.find(in);
                             const std::string& value = (it == chosen.end()) ? attribute->choices[(std::size_t)attribute->defaultChoice].value : it->second;
+                            // The code generator writes an int menu as its option's index.
+                            if (type == "int") {
+                                for (std::size_t i = 0; i < attribute->choices.size(); ++i) {
+                                    if (attribute->choices[i].value == value) {
+                                        return "(" + std::to_string(i) + ")";
+                                    }
+                                }
+                            }
 
                             return "\"" + value + "\"";
                         }
-                        const std::map<std::string, std::string>::const_iterator typed = signature.inputs.find(in);
 
-                        return "(" + literalOf((typed == signature.inputs.end()) ? attribute->port.type : typed->second) + ")";
+                        return "(" + literalOf(type) + ")";
                     },
                     [](const std::string& out) { return "out_" + out; });
                 std::string snippet;

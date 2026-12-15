@@ -26,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <span>
 #include <string>
 #include <vector>
@@ -87,8 +88,31 @@ attributeValues(const GeoDetail& detail,
     if (!a) {
         return std::vector<float>();
     }
-    std::vector<float> out(a->size() * a->tupleSize());
-    a->copyDense<float>(0, a->size(), std::span<float>(out));
+    const std::size_t count = a->size() * a->tupleSize();
+    std::vector<float> out(count);
+    switch (a->storage()) {
+    case eGeoStorageInt32: {
+        std::vector<std::int32_t> values(count);
+        a->copyDense<std::int32_t>(0, a->size(), std::span<std::int32_t>(values));
+        std::transform(values.begin(), values.end(), out.begin(), [](std::int32_t v) { return (float)v; });
+        break;
+    }
+    case eGeoStorageInt64: {
+        std::vector<std::int64_t> values(count);
+        a->copyDense<std::int64_t>(0, a->size(), std::span<std::int64_t>(values));
+        std::transform(values.begin(), values.end(), out.begin(), [](std::int64_t v) { return (float)v; });
+        break;
+    }
+    case eGeoStorageFloat64: {
+        std::vector<double> values(count);
+        a->copyDense<double>(0, a->size(), std::span<double>(values));
+        std::transform(values.begin(), values.end(), out.begin(), [](double v) { return (float)v; });
+        break;
+    }
+    default:
+        a->copyDense<float>(0, a->size(), std::span<float>(out));
+        break;
+    }
 
     return out;
 }
@@ -574,7 +598,12 @@ TEST_F(GeoKernelGraphTest, MatchesTheWrangleSnippetWithAGroup)
     const NodePtr source = cube();
     ASSERT_TRUE(source != NULL);
     const NodePtr pointGroup = wrangle(source, "int r = setpointgroup(0, \"picked\", @ptnum, @ptnum % 2 == 0);", 0);
-    const NodePtr primitiveGroup = wrangle(source, "int r = setprimgroup(0, \"picked\", @primnum, @primnum == 1 || @primnum == 4);", 1);
+    // A primitive kernel's P starts at zero, where gradient noise is zero too, so the primitives get positions
+    // off the noise lattice for the grouped and ungrouped outputs to differ.
+    const NodePtr primitiveGroup = wrangle(source,
+                                           "int r = setprimgroup(0, \"picked\", @primnum, @primnum == 1 || @primnum == 4); "
+                                           "@P = set(@primnum * 0.37 + 0.11, @primnum * 0.23 + 0.29, 0.43);",
+                                           1);
     ASSERT_TRUE(pointGroup != NULL);
     ASSERT_TRUE(primitiveGroup != NULL);
     const NodePtr grouped[] = { pointGroup, primitiveGroup };

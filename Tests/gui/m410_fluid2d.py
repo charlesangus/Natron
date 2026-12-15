@@ -26,6 +26,9 @@ PROXY_LEVEL = 1
 # Luma on the 0..255 screen scale from which a pixel counts as showing smoke, and the step the
 # screen grab is read at.
 LIT_LEVEL = 24
+# Smoke is neutral grey; samples whose channel spread exceeds this fraction of their brightness are overlays (the
+# viewer's orange render-in-progress dot) and are not smoke.
+NEUTRAL_SPREAD_FRACTION = 0.25
 SAMPLE_STEP = 4
 PROXY_BLOCK = 16
 PROXY_TOLERANCE = 8.0
@@ -97,14 +100,19 @@ try:
         screen = QGuiApplication.primaryScreen().grabWindow(0)
         return screen.copy(QRect(origin.x(), origin.y(), w.width(), w.height())).toImage()
 
-    def luma_grid(img, step):
-        """Rows of luma (0..255) read every step pixels."""
+    def luma_grid(img, step, neutral_only=False):
+        """Rows of luma (0..255) read every step pixels; with neutral_only, coloured samples read 0."""
         rows = []
         for y in range(0, img.height(), step):
             row = []
             for x in range(0, img.width(), step):
                 c = img.pixelColor(x, y)
-                row.append((c.red() + c.green() + c.blue()) / 3.0)
+                luma = (c.red() + c.green() + c.blue()) / 3.0
+                if neutral_only:
+                    spread = max(c.red(), c.green(), c.blue()) - min(c.red(), c.green(), c.blue())
+                    if spread > NEUTRAL_SPREAD_FRACTION * max(c.red(), c.green(), c.blue()):
+                        luma = 0.0
+                row.append(luma)
             rows.append(row)
         return rows
 
@@ -139,7 +147,7 @@ try:
         """(lit sample count, luma-weighted centroid row, topmost lit row) of the smoke in screen
         pixels from the viewer's top edge, y down, read every MEASURE_STEP pixels with the long
         straight lit lines left out; None entries when nothing is lit."""
-        grid = luma_grid(img, MEASURE_STEP)
+        grid = luma_grid(img, MEASURE_STEP, True)
         if not grid or not grid[0]:
             return 0, None, None
         row_limit = ROW_LINE_FRACTION * len(grid[0])

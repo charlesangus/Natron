@@ -169,14 +169,16 @@ resolveHits(const Tracer& tracer,
     }
 }
 
-// A tile stop ends early never reaches the film. Returns the deepest bounce any of its rays took.
+// A tile stop ends early never reaches the film. Returns the deepest bounce any of its rays took, and adds the shadow
+// rays it traced to shadowRaysTraced.
 std::uint32_t
 renderTile(const WavefrontFrame& frame,
            const WavefrontRect& rect,
            const Tracer& tracer,
            const WavefrontShadeTables& tables,
            WavefrontFilm& film,
-           const std::atomic<bool>& stop)
+           const std::atomic<bool>& stop,
+           std::uint64_t& shadowRaysTraced)
 {
     const std::size_t count = static_cast<std::size_t>(rect.width) * rect.height;
     std::vector<float> rays(count * kKernelRayArrays);
@@ -206,7 +208,16 @@ renderTile(const WavefrontFrame& frame,
     const bool transmission = tables.hasTransmission();
     // Shadow rays then take closest hits, so that a hole or a transmissive surface lets them go on.
     const bool resolveShadows = holes || transmission;
-    const std::uint32_t limit = wavefrontBounceLimit(frame, transmission);
+    const WavefrontDeepBins* deepBins = film.deepBins();
+    const WavefrontAovs wanted = film.aovs();
+    const bool deep = wanted.has(UtilityAov::Deep) && deepBins && deepBins->data && deepBins->width > 0 && deepBins->height > 0 && deepBins->slotCount > 0
+        && deepBins->aovFloats == wavefrontDeepAovFloats(wanted);
+    // Opacity is all the camera rays find, so no light is sampled and no path bounces.
+    const bool opacityOnly = deep && deepBins->opacityOnly();
+    // The ids are not in aovOut's AOVs, so a deep frame that carries them has the shading write them after its planes.
+    const bool deepIds = deep && (wanted.has(UtilityAov::PrimId) || wanted.has(UtilityAov::InstanceId));
+    // A deep camera ray goes on through every surface that lets it, whatever the frame's transmission.
+    const std::uint32_t limit = wavefrontBounceLimit(frame, transmission || deep);
     KernelResolveParams resolveParams {};
 
     resolveParams.linkWords = tables.linkWords();
@@ -227,16 +238,16 @@ renderTile(const WavefrontFrame& frame,
     buffers.primIdOut = primId.data();
     buffers.instanceIdOut = instanceId.data();
 
-    const WavefrontAovs wanted = film.aovs();
     const std::uint32_t dataAovs = wavefrontDataAovs(wanted);
     const std::uint32_t lightGroups = wavefrontLightGroupCount(wanted);
     const bool splits = wavefrontSplitsLighting(wanted);
-    std::vector<float> aovOut(count * wavefrontAovFloats(wanted));
+    std::vector<float> aovOut(count * (wavefrontAovFloats(wanted) + (deepIds ? 2 : 0)));
     const std::array<float, kKernelCameraRows * 4> cameraRows = wavefrontCameraRows(frame);
     const std::vector<std::uint32_t> groupPlanes = lightGroups > 0 ? wavefrontLightGroupPlanes(tables, wanted) : std::vector<std::uint32_t>();
 
     params.aovs = dataAovs;
     params.aovLayout[1] = lightGroups;
+    params.deep[2] = deepIds ? 1u : 0u;
     params.aovLayout[2] = groupPlanes.empty() ? kKernelNoLightGroup : groupPlanes.back();
     buffers.aovOut = aovOut.empty() ? nullptr : aovOut.data();
     buffers.cameraRows = cameraRows.data();
@@ -246,7 +257,7 @@ renderTile(const WavefrontFrame& frame,
     // The rays the paths go on with, as many as the batch last shaded and in its layout.
     std::vector<float> nextRays(limit > 0 ? count * kKernelRayArrays : 0);
     std::vector<KernelPathState> nextPaths(limit > 0 ? count : 0);
-    const std::uint32_t lightCount = tables.lightCount();
+    const std::uint32_t lightCount = opacityOnly ? 0u : tables.lightCount();
     const std::uint32_t batch = std::min(lightCount, kLightBatch);
     const std::size_t shadowCapacity = count * batch;
     std::vector<float> shadowRays(shadowCapacity * kKernelRayArrays);
@@ -270,6 +281,35 @@ renderTile(const WavefrontFrame& frame,
     params.pixels[1] = static_cast<std::uint32_t>(rect.y);
     params.pixels[2] = static_cast<std::uint32_t>(rect.width);
     params.bounce[1] = limit;
+    params.deep[0] = deep ? 1u : 0u;
+    params.deep[1] = opacityOnly ? 1u : 0u;
+
+    // Records the fragments of the n rays just shaded, and marks which of the paths they queued ended in one.
+    const auto recordDeep = [&](std::uint32_t bounce, std::size_t n, const float* rayArrays, const float* surface, const std::uint32_t* ids, const float* colorOut, const KernelPathState* paths) {
+        KernelDeepBinsParams deepParams {};
+
+        deepParams.count = static_cast<std::uint32_t>(n);
+        deepParams.bounce = bounce;
+        deepParams.continues = limit > bounce ? 1u : 0u;
+        deepParams.tileX = static_cast<std::uint32_t>(rect.x);
+        deepParams.tileY = static_cast<std::uint32_t>(rect.y);
+        deepParams.tileWidth = static_cast<std::uint32_t>(rect.width);
+        deepParams.filmWidth = deepBins->width;
+        deepParams.filmHeight = deepBins->height;
+        deepParams.slotCount = deepBins->slotCount;
+        deepParams.sampleTag = static_cast<std::uint32_t>(std::max(0, frame.sampling.sampleIndex)) + 1u;
+        deepParams.mergeDistance = deepBins->mergeDistance;
+        deepParams.aovs = dataAovs;
+        deepParams.lightGroups = lightGroups;
+        deepParams.ids = deepIds ? 1u : 0u;
+        deepParams.aovRays = static_cast<std::uint32_t>(count);
+        deepParams.binAovs = wavefrontDeepAovs(wanted);
+        deepParams.closestAovs = wavefrontDeepClosestAovs(wanted);
+        deepParams.binAovFloats = deepBins->aovFloats;
+        deepParams.colorFloats = deepBins->colorFloats;
+        runDeepBinsKernel(deepParams, rayArrays, surface, ids, colorOut, reinterpret_cast<const std::uint32_t*>(paths), nextRays.data(),
+                          reinterpret_cast<std::uint32_t*>(nextPaths.data()), weights.data(), cameraRows.data(), deepBins->data, aovOut.data(), aovOut.size());
+    };
 
     // Shades n hits into colorOut, every light batch, and on the first queues each path's next ray.
     const auto shade = [&](KernelShadeParams shadeParams, std::size_t n, float* colorOut) -> bool {
@@ -289,6 +329,8 @@ renderTile(const WavefrontFrame& frame,
             }
 
             const Tracer::RayBatch shadows = rayBatchOf(shadowRays.data(), shadowCount);
+
+            shadowRaysTraced += shadowCount;
 
             if (resolveShadows) {
                 KernelResolveParams shadowParams = resolveParams;
@@ -332,6 +374,9 @@ renderTile(const WavefrontFrame& frame,
     buffers.nextPaths = nextPaths.data();
     if (!shade(params, count, color.data())) {
         return 0;
+    }
+    if (deep) {
+        recordDeep(0, count, rays.data(), hitSurface.data(), hitIds.data(), color.data(), nullptr);
     }
 
     std::uint32_t deepest = 0;
@@ -395,6 +440,9 @@ renderTile(const WavefrontFrame& frame,
         buffers.paths = bouncePaths.data();
         if (!shade(bounceParams, n, bounceColor.data())) {
             return 0;
+        }
+        if (deep) {
+            recordDeep(bounce, n, bounceRays.data(), bounceSurface.data(), bounceIds.data(), bounceColor.data(), bouncePaths.data());
         }
         for (std::size_t i = 0; i < n; ++i) {
             const std::size_t pixel = bouncePaths[i].counters[0];
@@ -462,10 +510,13 @@ WavefrontCpu::render(const UtilityScene::Snapshot& snapshot,
 
     const std::vector<WavefrontRect> tiles = splitIntoTiles(frame.window);
 
-    resetBouncesTraced();
+    resetTraceCounts();
     parallelForOnGlobalPool(static_cast<int>(tiles.size()), threads, [&](int index) {
         if (!stop.load(std::memory_order_relaxed)) {
-            noteBounceTraced(renderTile(frame, tiles[index], *_tracer, _shadeTables, film, stop));
+            std::uint64_t shadowRays = 0;
+
+            noteBounceTraced(renderTile(frame, tiles[index], *_tracer, _shadeTables, film, stop, shadowRays));
+            noteShadowRaysTraced(shadowRays);
         }
     });
 

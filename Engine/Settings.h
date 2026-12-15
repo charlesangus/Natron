@@ -375,10 +375,6 @@ public:
 
     ColorTrackballWheelWidthEnum getColorTrackballWheelWidth() const;
 
-    // "universal", "usd" or "geometry": what the left toolbar's buttons offer.
-    std::string getNodeToolbarMode() const;
-    void setNodeToolbarMode(const std::string& mode);
-
     /**
      * @brief The share of the adjust panel's width the colour wheel takes: 1/2, 1/3, 1/4 or 1/5.
      **/
@@ -551,6 +547,14 @@ public:
 
     void getPythonGroupsSearchPaths(std::list<std::string>* templates) const;
     void appendPythonGroupsPath(const std::string& path);
+
+    // The Asset Gallery's library folders, as entered.
+    void getAssetGalleryPaths(std::list<std::string>* paths) const;
+    // False when the folder, compared by canonical path, is already listed.
+    bool appendAssetGalleryPath(const std::string& path);
+    // Removes every entry naming the folder; false when none does.
+    bool removeAssetGalleryPath(const std::string& path);
+    KnobPathPtr getAssetGalleryPathsKnob() const;
 
     std::string getOnProjectCreatedCB();
     std::string getDefaultOnProjectLoadedCB();
@@ -750,7 +754,6 @@ private:
     KnobBoolPtr _useCursorPositionIncrements;
     KnobChoicePtr _colorTrackballFeedback;
     KnobChoicePtr _colorTrackballWheelWidth;
-    KnobStringPtr _nodeToolbarMode;
     KnobFilePtr _defaultLayoutFile;
 #ifdef Q_OS_WIN
     KnobBoolPtr _enableConsoleWindow;
@@ -860,6 +863,7 @@ private:
     KnobPathPtr _extraPluginPaths;
     KnobBoolPtr _useStdOFXPluginsLocation;
     KnobPathPtr _templatesPluginPaths;
+    KnobPathPtr _assetGalleryPaths;
     KnobBoolPtr _preferBundledPlugins;
     KnobBoolPtr _loadBundledPlugins;
 

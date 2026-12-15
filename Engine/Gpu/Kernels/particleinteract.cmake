@@ -1,0 +1,8 @@
+slang_add_kernel(particleinteract_classify Kernels/particleinteract.slang ENTRY particleinteract_classify FLAGS -fp-mode precise REGISTRY NatronGpu)
+slang_add_kernel(particleinteract_scan_flags Kernels/particleinteract.slang ENTRY particleinteract_scan_flags REGISTRY NatronGpu)
+slang_add_kernel(particleinteract_scan_slots Kernels/particleinteract.slang ENTRY particleinteract_scan_slots REGISTRY NatronGpu)
+slang_add_kernel(particleinteract_scan_sums Kernels/particleinteract.slang ENTRY particleinteract_scan_sums REGISTRY NatronGpu)
+slang_add_kernel(particleinteract_place Kernels/particleinteract.slang ENTRY particleinteract_place FLAGS -fp-mode precise REGISTRY NatronGpu)
+slang_add_kernel(particleinteract_bin Kernels/particleinteract.slang ENTRY particleinteract_bin REGISTRY NatronGpu)
+slang_add_kernel(particleinteract_sort Kernels/particleinteract.slang ENTRY particleinteract_sort REGISTRY NatronGpu)
+slang_add_kernel(particleinteract_gather Kernels/particleinteract.slang ENTRY particleinteract_gather FLAGS -fp-mode precise REGISTRY NatronGpu)

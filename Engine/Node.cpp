@@ -126,6 +126,7 @@
 
 #include "Engine/Nodes/IO/NativeWrite.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
+#include "Engine/Nodes/Loop/LoopBlock.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
@@ -391,6 +392,7 @@ Node::Node(const AppInstancePtr& app,
     if (plugin && plugin->getPluginID().startsWith(QLatin1String("com.FXHOME.HitFilm"))) {
         _imp->requiresGLFinishBeforeRender = true;
     }
+    _imp->setsProjectFormatFromReads = !GraphEditRecorder::isSuppressed();
 }
 
 bool
@@ -403,6 +405,12 @@ bool
 Node::isPartOfProject() const
 {
     return _imp->isPartOfProject;
+}
+
+bool
+Node::setsProjectFormatFromReads() const
+{
+    return _imp->isPartOfProject && _imp->setsProjectFormatFromReads;
 }
 
 void
@@ -5585,6 +5593,25 @@ collectViewer(std::list<ViewerInstance*>* viewers,
 
     return false;
 }
+
+void
+noteEndShownInItsBody(std::vector<const Node*>* ends,
+                      const Node* node)
+{
+    const LoopBlockEnd* block = dynamic_cast<const LoopBlockEnd*>(node->getEffectInstance().get());
+    if (block && block->viewersOfTheBodyShowItsOutput()) {
+        ends->push_back(node);
+    }
+}
+
+void
+appendViewersOfBodies(const std::vector<const Node*>& ends,
+                      std::list<ViewerInstance*>* viewers)
+{
+    for (const Node* end : ends) {
+        ViewerInstance::appendViewersShowingBodyOf(end, viewers);
+    }
+}
 } // anonymous namespace
 
 Node::RemovalBatch::RemovalBatch()
@@ -5898,10 +5925,14 @@ Node::hasViewersConnected(std::list<ViewerInstance* >* viewers) const
         return;
     }
     std::unordered_set<const Node*> visited;
+    std::vector<const Node*> ends;
 
-    walkDownstreamUntil(this, &visited, [viewers](const Node* node) {
+    walkDownstreamUntil(this, &visited, [viewers, &ends](const Node* node) {
+        noteEndShownInItsBody(&ends, node);
+
         return collectViewer(viewers, node);
     });
+    appendViewersOfBodies(ends, viewers);
 }
 
 bool
@@ -5987,15 +6018,19 @@ Node::getViewersDownstreamOf(const std::list<NodePtr>& nodes,
                              std::list<ViewerInstance*>* viewers)
 {
     std::unordered_set<const Node*> visited;
+    std::vector<const Node*> ends;
 
     for (const NodePtr& start : nodes) {
         if (!start->couldReachConnectedViewer()) {
             continue;
         }
-        walkDownstreamUntil(start.get(), &visited, [viewers](const Node* node) {
+        walkDownstreamUntil(start.get(), &visited, [viewers, &ends](const Node* node) {
+            noteEndShownInItsBody(&ends, node);
+
             return collectViewer(viewers, node);
         });
     }
+    appendViewersOfBodies(ends, viewers);
 }
 
 int
@@ -7306,6 +7341,11 @@ Node::domainCategoryFromGrouping(const std::list<std::string>& grouping,
         return true;
     }
     if (major == PLUGIN_GROUP_GEOMETRY_ROOT) {
+        *category = eNodeCategoryNative3D;
+
+        return true;
+    }
+    if (major == PLUGIN_GROUP_PARTICLES) {
         *category = eNodeCategoryNative3D;
 
         return true;
@@ -8752,6 +8792,14 @@ Node::isMaskChannelKnob(const KnobI* knob) const
     return -1;
 }
 
+KnobBoolPtr
+Node::getMaskEnabledKnob(int inputNb) const
+{
+    std::map<int, MaskSelector>::const_iterator it = _imp->maskSelectors.find(inputNb);
+
+    return (it != _imp->maskSelectors.end()) ? it->second.enabled.lock() : KnobBoolPtr();
+}
+
 bool
 Node::isMaskEnabled(int inputNb) const
 {
@@ -8903,15 +8951,20 @@ void
 Node::onFileNameParameterChanged(KnobI* fileKnob)
 {
     if (_imp->effect->isReader()) {
-        ///union the project frame range if not locked with the reader frame range
-        bool isLocked = getApp()->getProject()->isFrameRangeLocked();
-        if (!isLocked) {
+        // Every peer renders the reader, and formats added in a different order on each would
+        // number the project's formats differently: only where the file was set does a render
+        // add or set the project format, which is recorded for the others.
+        _imp->setsProjectFormatFromReads = !GraphEditRecorder::isSuppressed();
+        // Replaying an edit, as a live session does another peer's, must not set the range again:
+        // where the edit was made, setting it was recorded too. A reader out of the project, such
+        // as a file dialog's preview, is no Read of the project.
+        if (isPartOfProject() && !GraphEditRecorder::isSuppressed() && !getApp()->getProject()->isFrameRangeLocked()) {
             double leftBound = std::numeric_limits<int>::min(), rightBound = std::numeric_limits<int>::max();
             _imp->effect->getFrameRange_public(getHashValue(), &leftBound, &rightBound, true);
 
             if ( (leftBound != std::numeric_limits<int>::min()) && (rightBound != std::numeric_limits<int>::max()) ) {
                 if (getGroup()) {
-                    getApp()->getProject()->unionFrameRangeWith(leftBound, rightBound);
+                    getApp()->getProject()->setFrameRangeFromReader(leftBound, rightBound);
                 }
             }
         }
@@ -10749,6 +10802,9 @@ Node::refreshMaskEnabledNess(int inputNb)
         bool newValue = inp ? true : false;
         changed = curValue != newValue;
         if (changed) {
+            // Each copy of a shared project derives this from its own input change, which is
+            // shared already: shared too, it would land out of order with the inputs it follows.
+            GraphEditRecorder::Suppress derived;
             enabled->setValue(newValue);
         }
         enabled->unblockValueChanges();

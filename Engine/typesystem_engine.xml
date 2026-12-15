@@ -847,7 +847,7 @@
                 %PYARG_0 = %CONVERTTOPYTHON[%RETURN_TYPE](%0);
             </inject-code>
         </modify-function>
-        <modify-function signature="createLoopPair(QString,Group*)const">
+        <modify-function signature="createLoopPair(QString,Group*,Effect*)const">
             <inject-code class="target" position="beginning">
                 std::list&lt;Effect*&gt; effects = %CPPSELF.%FUNCTION_NAME(%ARGUMENT_NAMES);
                 <insert-template name="returnOnPythonError"/>

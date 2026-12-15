@@ -56,7 +56,7 @@ property Float4Table points { get { return Float4Table(tableAddresses[kTablePoin
 property Float4Table instanceTransforms { get { return Float4Table(tableAddresses[kTableInstanceTransforms]); } }
 property Float2Table sts { get { return Float2Table(tableAddresses[kTableSts]); } }
 property UintTable linkMasks { get { return UintTable(tableAddresses[kTableLinkMasks]); } }
-property Float4Table texels { get { return Float4Table(tableAddresses[kTableTexels]); } }
+property TexelTable texels { get { return TexelTable(tableAddresses[kTableTexels]); } }
 property UintTable instanceMotion { get { return UintTable(tableAddresses[kTableInstanceMotion]); } }
 property Float4Table motionRows { get { return Float4Table(tableAddresses[kTableMotionRows]); } }
 

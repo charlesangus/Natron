@@ -96,6 +96,14 @@ protected:
 
     QList<int> selectedRowIndices() const;
 
+    QWidget* tableContainer() const;
+
+private:
+    // editUserEntry() may run a modal dialog, during which a live-session op can rebuild the table:
+    // the edited row is looked up again and dropped unless it still has as many cells as values.
+    bool isRowShaped(int rowIndex, const QStringList& values) const;
+
+protected:
     virtual void createExtraButtons(QWidget* /*parent*/,
                                     QHBoxLayout* /*layout*/)
     {

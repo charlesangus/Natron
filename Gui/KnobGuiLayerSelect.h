@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <string>
 
@@ -42,12 +43,14 @@ NATRON_NAMESPACE_ENTER
 struct KnobGuiLayerSelectPrivate;
 
 /**
- * @brief Runs NewLayerDialog for knob's node and, unless the user cancels or the
- * registry refuses the layer, calls push with the new layer's id. Usable for
- * any knob on the node, not just a KnobLayerSelect.
+ * @brief Runs NewLayerDialog for knob's node and, unless the user cancels, the
+ * registry refuses the layer or one of owners is destroyed while the dialog is
+ * open (see runModalWhileOwnersAlive()), calls push with the new layer's id.
+ * Usable for any knob on the node, not just a KnobLayerSelect.
  **/
 void runNewLayerDialog(const KnobIPtr& knob,
                        QWidget* parent,
+                       std::initializer_list<QObject*> owners,
                        const std::function<void(const std::string& layerID)>& push);
 
 /**

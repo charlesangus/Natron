@@ -216,6 +216,25 @@ previewContextOf(const NodePtr& node,
     return context;
 }
 
+RenderContextPtr
+stateContextOf(const NodePtr& node,
+               double time,
+               ViewIdx view,
+               std::vector<std::shared_ptr<const void>>* held)
+{
+    const std::vector<NodePtr> ends = enclosingEnds(node);
+    RenderContextPtr context;
+
+    for (std::vector<NodePtr>::const_reverse_iterator it = ends.rbegin(); it != ends.rend(); ++it) {
+        const LoopBlockEnd* block = LoopBlockEnd::of(*it);
+        if (block) {
+            context = block->getBlockStatePreviewContext(context, time, view, held);
+        }
+    }
+
+    return context;
+}
+
 const std::vector<std::string>&
 allVariables()
 {

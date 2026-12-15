@@ -90,6 +90,8 @@ private:
         .majorVersion = PLUGIN_MAJOR_NATRON_METADATACOMPARE,
         .minorVersion = 0,
         .inputs = kMetadataCompareInputs,
+        // A is what passes through; B is only compared against, not the main stream it would be on a merge.
+        .mainInput = 0,
     };
 
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN

@@ -91,6 +91,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 
 #include "Gui/AboutWindow.h"
 #include "Gui/ActionShortcuts.h"
+#include "Gui/AssetGalleryPanel.h"
 #include "Gui/Button.h"
 #include "Gui/CurveEditor.h"
 #include "Gui/CurveWidget.h"
@@ -103,6 +104,8 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/GuiDensity.h"
 #include "Gui/Histogram.h"
+#include "Gui/LiveSessionPresenceTracker.h"
+#include "Gui/LiveSessionUsersPanel.h"
 #include "Gui/Menu.h"
 #include "Gui/MessageBox.h"
 #include "Gui/MultiInstancePanel.h"
@@ -157,6 +160,11 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , actionSaveAs_project(0)
     , actionExportAsGroup(0)
     , actionSaveAndIncrementVersion(0)
+    , actionHostLiveSession(0)
+    , actionJoinLiveSession(0)
+    , actionLeaveLiveSession(0)
+    , liveSessionStatus(0)
+    , leavingLiveSession(false)
     , actionPreferences(0)
     , actionExit(0)
     , actionProject_settings(0)
@@ -213,6 +221,9 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , _progressPanel(0)
     , _sceneGraphPanel(0)
     , _geoSpreadsheetPanel(0)
+    , _assetGalleryPanel(0)
+    , _liveSessionPresence(0)
+    , _liveSessionUsersPanel(0)
     , _dopeSheetEditor(0)
     , _toolBox(0)
     , _toolbarMode(eToolbarModeUniversal)
@@ -471,6 +482,17 @@ GuiPrivate::createSceneGraphPanelGui()
 }
 
 void
+GuiPrivate::createLiveSessionUsersPanelGui()
+{
+    _liveSessionPresence = new LiveSessionPresenceTracker(_gui);
+    _liveSessionUsersPanel = new LiveSessionUsersPanel(_gui, _liveSessionPresence);
+    _liveSessionUsersPanel->setScriptName("liveSessionUsersPanel");
+    _liveSessionUsersPanel->setLabel(tr("Session Users").toStdString());
+    _liveSessionUsersPanel->setVisible(false);
+    _gui->registerTab(_liveSessionUsersPanel, _liveSessionUsersPanel);
+}
+
+void
 GuiPrivate::createGeoSpreadsheetPanelGui()
 {
     _geoSpreadsheetPanel = new GeoSpreadsheetPanel(_gui);
@@ -478,6 +500,16 @@ GuiPrivate::createGeoSpreadsheetPanelGui()
     _geoSpreadsheetPanel->setLabel(tr("Geometry Spreadsheet").toStdString());
     _geoSpreadsheetPanel->setVisible(false);
     _gui->registerTab(_geoSpreadsheetPanel, _geoSpreadsheetPanel);
+}
+
+void
+GuiPrivate::createAssetGalleryPanelGui()
+{
+    _assetGalleryPanel = new AssetGalleryPanel(_gui);
+    _assetGalleryPanel->setScriptName("assetGallery");
+    _assetGalleryPanel->setLabel(tr("Asset Gallery").toStdString());
+    _assetGalleryPanel->setVisible(false);
+    _gui->registerTab(_assetGalleryPanel, _assetGalleryPanel);
 }
 
 TabWidget*
@@ -608,18 +640,17 @@ struct ToolbarModeDesc {
     const char* name;
     // The nodes menu grouping whose submenus get the buttons, null for the Universal buttons.
     const char* grouping;
+    // Further groupings the mode shows as one button each, after the grouping's own buttons.
+    const char* extraGroupings[2];
     const char* lucideIcon;
     const char* shortcutID;
     const char* shortcutDescription;
 };
 
 const ToolbarModeDesc toolbarModes[] = {
-    { eToolbarModeUniversal, "universal", nullptr, "layout-grid",
-      kShortcutIDActionGraphToolbarModeUniversal, kShortcutDescActionGraphToolbarModeUniversal },
-    { eToolbarModeUSD, "usd", PLUGIN_GROUP_USD, "box",
-      kShortcutIDActionGraphToolbarModeUSD, kShortcutDescActionGraphToolbarModeUSD },
-    { eToolbarModeGeometry, "geometry", PLUGIN_GROUP_GEOMETRY_ROOT, "shapes",
-      kShortcutIDActionGraphToolbarModeGeometry, kShortcutDescActionGraphToolbarModeGeometry },
+    { eToolbarModeUniversal, "universal", nullptr, { nullptr, nullptr }, "layout-grid", kShortcutIDActionGraphToolbarModeUniversal, kShortcutDescActionGraphToolbarModeUniversal },
+    { eToolbarModeUSD, "usd", PLUGIN_GROUP_USD, { nullptr, nullptr }, "box", kShortcutIDActionGraphToolbarModeUSD, kShortcutDescActionGraphToolbarModeUSD },
+    { eToolbarModeGeometry, "geometry", PLUGIN_GROUP_GEOMETRY_ROOT, { PLUGIN_GROUP_VDB, PLUGIN_GROUP_PARTICLES }, "shapes", kShortcutIDActionGraphToolbarModeGeometry, kShortcutDescActionGraphToolbarModeGeometry },
 };
 
 const ToolbarModeDesc&
@@ -678,9 +709,7 @@ Gui::toolbarModeFromName(const std::string& name,
 void
 GuiPrivate::createToolbarModeButton()
 {
-    if (!Gui::toolbarModeFromName(appPTR->getCurrentSettings()->getNodeToolbarMode(), &_toolbarMode)) {
-        _toolbarMode = eToolbarModeUniversal;
-    }
+    _toolbarMode = eToolbarModeUniversal;
 
     QToolButton* button = new AutoRaiseToolButton(_gui, _toolBox);
     button->setObjectName(QString::fromUtf8("toolbarModeButton"));
@@ -792,6 +821,18 @@ GuiPrivate::addToolbarModeToolButtons(QMenu* nodesMenu)
             menu->addAction(leaf);
         }
         button->setMenu(menu);
+    }
+    for (const char* extra : desc.extraGroupings) {
+        if (!extra) {
+            continue;
+        }
+        for (QAction* action : nodesMenu->actions()) {
+            if (action->menu() && action->property(kNodesMenuPropPluginOwned).toBool()
+                && action->property(kNodesMenuPropGrouping).toString() == QString::fromUtf8(extra)) {
+                addToolButton(action);
+                break;
+            }
+        }
     }
 
     return true;

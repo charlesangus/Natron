@@ -166,7 +166,6 @@ ProjectPrivate::restoreFromSerializedData(qint64 creationDate,
         Node::invalidateAllHashes("project formats changed");
 
         formatKnob->populateChoices(entries);
-        autoSetProjectFormat = false;
 
         // Layers must exist before any node knob (referencing a layer by ID) is restored.
         layers.reset(new LayerRegistry());
@@ -209,9 +208,9 @@ ProjectPrivate::restoreFromSerializedData(qint64 creationDate,
                 }
             }
             if (projectKnobs[i] == envVars) {
-                ///For eAppTypeBackgroundAutoRunLaunchedFromGui don't change the project path since it is controlled
-                ///by the main GUI process
-                if (appPTR->getAppType() != AppManager::eAppTypeBackgroundAutoRunLaunchedFromGui) {
+                // A render launched from the GUI has its project folder set by the GUI process, and a
+                // copy loaded without a file of its own keeps the folder it was saved in.
+                if ((appPTR->getAppType() != AppManager::eAppTypeBackgroundAutoRunLaunchedFromGui) && !path.isEmpty()) {
                     autoSetProjectDirectory(path);
                 }
             }
@@ -298,7 +297,6 @@ ProjectPrivate::restoreFromSerializedData(qint64 creationDate,
     _publicInterface->emitProjectLayersChangedSignal();
 
     QDateTime time = QDateTime::currentDateTime();
-    autoSetProjectFormat = false;
     hasProjectBeenSavedByUser = true;
     setProjectFilename(name.toStdString());
     setProjectPath(path.toStdString());

@@ -1783,12 +1783,19 @@ Node::getInputNames(std::map<std::string, std::string> & inputNames) const
         return;
     }
 
+    std::vector<NodePtr> inputs;
+    {
+        QMutexLocker l(&_imp->inputsMutex);
+        inputs.reserve(_imp->guiInputs.size());
+        for (const NodeWPtr& input : _imp->guiInputs) {
+            inputs.push_back(input.lock());
+        }
+    }
     QMutexLocker l(&_imp->inputsLabelsMutex);
-    assert( _imp->inputs.size() == _imp->inputLabels.size() );
-    for (std::size_t i = 0; i < _imp->inputs.size(); ++i) {
-        NodePtr input = _imp->inputs[i].lock();
-        if (input) {
-            inputNames.insert( std::make_pair( _imp->inputLabels[i], input->getScriptName_mt_safe() ) );
+    assert(inputs.size() == _imp->inputLabels.size());
+    for (std::size_t i = 0; (i < inputs.size()) && (i < _imp->inputLabels.size()); ++i) {
+        if (inputs[i]) {
+            inputNames.insert(std::make_pair(_imp->inputLabels[i], inputs[i]->getScriptName_mt_safe()));
         }
     }
 }
@@ -1809,6 +1816,17 @@ Node::getPreferredInputInternal(bool connected,
 
     if (nInputs == 0) {
         return -1;
+    }
+    const int mainInput = _imp->effect->getMainInput();
+    if ((mainInput >= 0) && (mainInput < nInputs)) {
+        const bool mainConnected = bool(getInput(mainInput));
+        // A disabled node without its main stream outputs nothing rather than a side input.
+        if (connected) {
+            return mainConnected ? mainInput : -1;
+        }
+        if (!mainConnected) {
+            return mainInput;
+        }
     }
     std::vector<NodePtr> inputs(nInputs);
     std::vector<std::string> inputLabels(nInputs);

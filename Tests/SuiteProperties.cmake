@@ -57,6 +57,8 @@ set(_natron_long_suite_timeouts
     StagedResampleTest 900
     # Debug: about 234 s on a quiet runner, 28 to 38 s per case under load.
     GraphScalingConnectTest 900
+    # Every seed starts its three clients as child Tests processes, each paying a process start-up.
+    Seeds/LiveSessionConvergenceTest 900
     # About 147 s alone; see the serial list above.
     RotoPaintDirectCompositeTest 600
     # Debug under load: every case renders the chain several times, and one pass of the suite
@@ -70,6 +72,8 @@ set(_natron_long_suite_timeouts
     NativeLensCorrectNoiseTilesTest 900
     NativeLensCorrectNoiseAspectTilesTest 900
     NativeLensCorrectNoiseProjectionTilesTest 900
+    # Thirty cases, twenty on llvmpipe: about 255 s on a quiet runner, past 300 s under load.
+    Backends/NatronUtilityReflect 900
 )
 
 set(_natron_long_suites "")
@@ -168,7 +172,7 @@ set_tests_properties(USDRenderSingleSampleTest PROPERTIES ENVIRONMENT "HDX_MSAA_
 # These suites skip when the MoonRay plug-in is missing, which would hide a bundling or plug-in
 # discovery regression in a build that does carry MoonRay.
 if(NATRON_MOONRAY_BUNDLED)
-    foreach(_suite MoonRayDelegate MoonRayCamera VolumeRenderMoonRay USDVolumeMaterialMoonRay
+    foreach(_suite MoonRayDelegate MoonRayCamera MoonRayDeepFrame VolumeRenderMoonRay USDVolumeMaterialMoonRay
             USDRenderMoonRayPreviewRefractionTest
             USDRenderMoonRayEveryShader1Test USDRenderMoonRayEveryShader2Test USDRenderMoonRayEveryShader3Test
             USDRenderMoonRayEveryShader4Test USDRenderMoonRayShadersTest USDRenderMoonRayBindingsTest

@@ -2833,8 +2833,15 @@ void
 SequenceFileDialog::onTogglePreviewButtonClicked(bool toggled)
 {
     ViewerTab* viewerUI = attachedPreviewViewer();
+    // A project reset while the dialog was open destroyed the shared preview viewer; only turning
+    // the preview on builds a new one.
+    if (!viewerUI && toggled && attachPreview()) {
+        viewerUI = attachedPreviewViewer();
+    }
     if (!viewerUI) {
-        qWarning("SequenceFileDialog: no preview viewer is available in this dialog");
+        if (toggled) {
+            qWarning("SequenceFileDialog: no preview viewer is available in this dialog");
+        }
         _togglePreviewButton->setChecked(false);
         _togglePreviewButton->setDown(false);
 
@@ -2900,10 +2907,16 @@ SequenceFileDialog::attachPreview()
     if (!_preview) {
         return false;
     }
-    if (!_preview->viewerUI && !createViewerPreviewNode()) {
-        return false;
+    if (!_preview->getLiveViewer()) {
+        releasePreviewViewer();
+        if (!createViewerPreviewNode()) {
+            return false;
+        }
     }
     ViewerTab* viewerUI = _preview->viewerUI;
+    if (!viewerUI) {
+        return false;
+    }
     if (viewerUI->parentWidget() == _centerArea) {
         return true;
     }
@@ -2920,11 +2933,31 @@ SequenceFileDialog::attachPreview()
 ViewerTab*
 SequenceFileDialog::attachedPreviewViewer() const
 {
-    if (!_preview || !_preview->viewerUI || (_preview->viewerUI->parentWidget() != _centerArea)) {
+    if (!_preview || !_preview->getLiveViewer() || (_preview->viewerUI->parentWidget() != _centerArea)) {
         return 0;
     }
 
     return _preview->viewerUI;
+}
+
+bool
+SequenceFileDialog::releasePreviewViewer()
+{
+    ViewerTab* viewerUI = _preview ? _preview->viewerUI.data() : 0;
+    if (!viewerUI || (viewerUI->parentWidget() != _centerArea)) {
+        return false;
+    }
+    // The viewer is shared by all file dialogs and is not deleted with this one; a tab whose node is
+    // gone is deleted later by its Gui, which a dialog deleting it first would leave dangling.
+    viewerUI->hide();
+    _centerAreaLayout->removeWidget(viewerUI);
+    viewerUI->setParent(NULL);
+    if (_togglePreviewButton) {
+        _togglePreviewButton->setChecked(false);
+        _togglePreviewButton->setDown(false);
+    }
+
+    return true;
 }
 
 void
@@ -2963,7 +2996,7 @@ void
 SequenceFileDialog::refreshPreviewAfterSelectionChange()
 {
     ViewerTab* viewerUI = attachedPreviewViewer();
-    if (!viewerUI || !viewerUI->isVisible() || !_preview->viewerNode) {
+    if (!viewerUI || !viewerUI->isVisible()) {
         return;
     }
 
@@ -2971,14 +3004,22 @@ SequenceFileDialog::refreshPreviewAfterSelectionChange()
     SequenceParsing::SequenceFromPattern sequence;
     FileSystemModel::filesListFromPattern(pattern, &sequence);
     const std::string firstFile = (sequence.empty() || sequence.begin()->second.empty()) ? pattern : sequence.begin()->second.begin()->second;
+    // The line edit can hold the current folder, which has no preview.
+    if (firstFile.empty() || QFileInfo(QString::fromStdString(firstFile)).isDir()) {
+        return;
+    }
     std::string pluginID = appPTR->getReaderPluginIDForFile(firstFile, _gui ? _gui->getApp()->getProject() : ProjectPtr());
     if (pluginID.empty()) {
         pluginID = PLUGINID_NATRON_READ;
     }
 
-    NodePtr currentInput = _preview->viewerNode->getNode()->getInput(0);
-    if (currentInput) {
-        _preview->viewerNode->getNode()->disconnectInput(0);
+    const NodePtr viewerNode = _preview->viewerNode ? _preview->viewerNode->getNode() : NodePtr();
+    ViewerInstance* viewer = viewerUI->getInternalNode();
+    if (!viewerNode || !viewer) {
+        return;
+    }
+    if (viewerNode->getInput(0)) {
+        viewerNode->disconnectInput(0);
     }
 
     _gui->getApp()->getProject()->setAutoSetProjectFormatEnabled(false);
@@ -2990,10 +3031,13 @@ SequenceFileDialog::refreshPreviewAfterSelectionChange()
         if (fileKnob) {
             fileKnob->setValue(pattern);
         }
-        _preview->viewerNode->getNode()->connectInput(reader, 0);
+        viewerNode->connectInput(reader, 0);
 
-        double firstFrame, lastFrame;
-        reader->getEffectInstance()->getFrameRange_public(reader->getHashValue(), &firstFrame, &lastFrame);
+        double firstFrame = std::numeric_limits<int>::min(), lastFrame = std::numeric_limits<int>::max();
+        EffectInstancePtr readerEffect = reader->getEffectInstance();
+        if (readerEffect) {
+            readerEffect->getFrameRange_public(reader->getHashValue(), &firstFrame, &lastFrame);
+        }
         // DeepRead reports no frame range of its own, so a deep sequence takes the files' frames.
         const bool unbounded = firstFrame <= std::numeric_limits<int>::min() || lastFrame >= std::numeric_limits<int>::max();
         if (unbounded && sequence.size() > 1) {
@@ -3005,25 +3049,19 @@ SequenceFileDialog::refreshPreviewAfterSelectionChange()
             viewerUI->centerOn(firstFrame, lastFrame);
         }
     }
-    viewerUI->getInternalNode()->renderCurrentFrame(true);
+    viewer->renderCurrentFrame(true);
 }
 
 ///Reset everything as it was prior to the dialog being opened, also avoid the nodes being deleted
 void
 SequenceFileDialog::teardownPreview()
 {
-    ViewerTab* viewerUI = attachedPreviewViewer();
-    if (!viewerUI) {
-        return;
+    ViewerTab* liveViewerUI = attachedPreviewViewer();
+    if (liveViewerUI) {
+        liveViewerUI->abortRendering();
     }
-    /// Don't delete the viewer with the dialog: it is shared by all file dialogs.
-    viewerUI->abortRendering();
-    viewerUI->hide();
-    _centerAreaLayout->removeWidget(viewerUI);
-    viewerUI->setParent(NULL);
-    if (_togglePreviewButton) {
-        _togglePreviewButton->setChecked(false);
-        _togglePreviewButton->setDown(false);
+    if (!releasePreviewViewer()) {
+        return;
     }
     assert(_gui);
     bool autoSetProjectFormatEnabled = _gui->getApp()->getProject()->isAutoSetProjectFormatEnabled();

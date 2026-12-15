@@ -191,6 +191,8 @@ frameThrough(const GfFrustum& camera,
     frame.window.height = height;
     frame.mapping = mapping;
     frame.sampling.samplesPerSide = 1;
+    frame.reflectionDepth = 1;
+    frame.refractionDepth = 2;
 
     return frame;
 }
@@ -1401,6 +1403,7 @@ renderThroughTheHost(const void* owner,
     request.renderer = kRenderDelegateUtilityId;
     request.frustum = overscanCamera();
     request.settings[kUtilitySettingDevice] = VtValue(TfToken(kUtilityDeviceCpu));
+    request.settings[kUtilitySettingRenderMode] = VtValue(TfToken(kUtilityRenderModeRay));
     request.settings[kUtilitySettingPixelSamples] = VtValue(1);
 
     return HydraRender::render(request, result, error);
@@ -1538,6 +1541,7 @@ bakeThroughTheHost(const void* owner,
     request.renderer = kRenderDelegateUtilityId;
     request.frustum = overscanCamera();
     request.settings[kUtilitySettingDevice] = VtValue(TfToken(kUtilityDeviceCpu));
+    request.settings[kUtilitySettingRenderMode] = VtValue(TfToken(kUtilityRenderModeRay));
     request.settings[kUtilitySettingPixelSamples] = VtValue(1);
     request.settings[kUtilitySettingProjection] = VtValue(TfToken(kUtilityProjectionUvUnwrap));
     request.settings[kUtilitySettingUvPrim] = VtValue(std::string("/Baked"));

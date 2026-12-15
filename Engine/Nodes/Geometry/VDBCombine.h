@@ -133,6 +133,8 @@ public:
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kVDBCombineInputs,
+        // The result replaces A's grid, so B is the operand, not the main stream it would be on a merge.
+        .mainInput = 0,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)

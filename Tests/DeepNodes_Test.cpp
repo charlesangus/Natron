@@ -62,6 +62,7 @@
 #include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Deep/DeepCompact.h"
 #include "Engine/Nodes/Deep/DeepCrop.h"
 #include "Engine/Nodes/Deep/DeepExpression.h"
 #include "Engine/Nodes/Deep/DeepFromImage.h"
@@ -2737,6 +2738,61 @@ TEST_F(DeepNodesTest, DeepExpressionOnALayerTheInputLacksAtAFrameFailsThereAndTh
             for (std::size_t s = 0; s < after.size(); ++s) {
                 EXPECT_FLOAT_EQ(before[s].value("diffuse.G") * 2.f, after[s].value("diffuse.G"));
             }
+        }
+    }
+}
+
+TEST_F(DeepNodesTest, DeepCompactCapsSamplesPerPixelAndKeepsTheFlattenedImage)
+{
+    const RectI frame(0, 0, 4, 2);
+    SynthPixels pixels;
+    for (int y = 0; y < 2; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            pixels.push_back(SynthPixel(x, y));
+            const int count = 1 + ((x + 3 * y) % 7);
+            for (int s = 0; s < count; ++s) {
+                const float a = 0.1f + 0.05f * (float)s;
+                pixels.back().samples.push_back(pointSample(1.f + 0.5f * (float)s + 0.1f * (float)x,
+                                                            a * (0.2f + 0.1f * (float)x),
+                                                            a * 0.5f,
+                                                            a * (0.1f + 0.1f * (float)y),
+                                                            a));
+            }
+        }
+    }
+    const DeepImagePtr source = makeDeepImage(frame, rgbaChannelNames(), pixels, true);
+
+    NodePtr sourceNode = createSyntheticSource(source);
+    NodePtr compact = createTrackedNode(PLUGINID_NATRON_DEEPCOMPACT);
+    NodePtr toImage = createTrackedNode(PLUGINID_NATRON_DEEPTOIMAGE);
+    ASSERT_TRUE(sourceNode && compact && toImage);
+    KnobDouble* mergeDistance = dynamic_cast<KnobDouble*>(compact->getKnobByName(kDeepCompactParamMergeDistance).get());
+    KnobInt* maxSamples = dynamic_cast<KnobInt*>(compact->getKnobByName(kDeepCompactParamMaxSamples).get());
+    ASSERT_TRUE(mergeDistance != NULL);
+    ASSERT_TRUE(maxSamples != NULL);
+    mergeDistance->setValue(0.);
+    maxSamples->setValue(4);
+    connectNodes(sourceNode, compact, 0, true);
+    connectNodes(compact, toImage, 0, true);
+
+    DeepImagePtr deep;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderDeepFrame(compact, 1., frame, &deep));
+    ASSERT_TRUE(deep != NULL);
+    for (std::size_t p = 0; p < pixels.size(); ++p) {
+        const U32 expected = std::min((U32)pixels[p].samples.size(), (U32)4);
+        EXPECT_EQ(expected, deep->getSampleTable().getCount(p)) << "pixel " << p;
+    }
+
+    ImagePtr flat;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderImageFrame(toImage, 1., frame, &flat));
+    ASSERT_TRUE(flat != NULL);
+    Image::ReadAccess access = flat->getReadRights();
+    for (std::size_t p = 0; p < pixels.size(); ++p) {
+        const std::vector<float> expected = flattenSerial(synthSamplesAt(pixels, pixels[p].x, pixels[p].y));
+        const float* actual = imagePixel(access, pixels[p].x, pixels[p].y);
+        ASSERT_TRUE(actual != NULL);
+        for (int c = 0; c < 4; ++c) {
+            EXPECT_NEAR(expected[c], actual[c], 1e-5f) << "at pixel " << p << " channel " << c;
         }
     }
 }

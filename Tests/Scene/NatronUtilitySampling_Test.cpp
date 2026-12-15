@@ -634,6 +634,8 @@ public:
         setting(kUtilitySettingDevice, VtValue(TfToken(kUtilityDeviceCpu)));
         setting(kUtilitySettingSubdivLevel, VtValue(0));
         setting(kUtilitySettingMaxRayDepth, VtValue(0));
+        // Ray draws the pixels these tests read; Raster is the delegate's default.
+        setting(kUtilitySettingRenderMode, VtValue(TfToken(kUtilityRenderModeRay)));
     }
 
     void setting(const char* key,

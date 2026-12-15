@@ -487,6 +487,9 @@ public:
         }
         displayAge[texIndex] = age;
         updateStaleLocked();
+        if (notifiedStale && progressNotifier) {
+            progressNotifier();
+        }
 
         return true;
     }
@@ -671,6 +674,7 @@ public:
         KnobChannelSelectWPtr alphaChannel;
         KnobIntWPtr inputs[2]; // input numbers, -1 for none
         KnobStringWPtr lockedInputs[10]; // script names in this viewer's collection, empty for none
+        KnobStringWPtr owner;
         KnobChoiceWPtr operation;
         KnobDoubleWPtr wipeCenter;
         KnobDoubleWPtr wipeAmount;
@@ -737,6 +741,9 @@ public:
     U64 displayAge[2];
     bool notifiedStale = false; // protected by renderAgeMutex
     std::function<void(bool)> staleNotifier; // set once at construction, before any request
+    // Called, under renderAgeMutex, when a newer render is let through to the display while newer
+    // requests keep the viewer stale. Set once at construction, before any request.
+    std::function<void()> progressNotifier;
 
     //A priority list recording the ongoing renders. This is used for abortable renders (i.e: when moving a slider or scrubbing the timeline)
     //The purpose of this is to always at least keep 1 active render (non abortable) and abort more recent renders that do no longer make sense

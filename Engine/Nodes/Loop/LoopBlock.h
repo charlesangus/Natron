@@ -28,11 +28,13 @@
 
 #include "Global/Macros.h"
 
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Loop/LoopEndCooks.h"
+#include "Engine/ViewIdx.h"
 
 #define kLoopBlockDefaultName "loop1"
 #define kLoopBlockParamDrivenKnobs "drivenKnobs"
@@ -70,6 +72,31 @@ public:
     virtual RenderContextPtr getBlockPreviewContext(const RenderContextPtr& base,
                                                     double time) const
         = 0;
+
+    /**
+     * @brief The context a viewer shows a node of the body under: the preview iteration with the
+     * state it starts from, for blocks that keep their states, so the body shows the data that
+     * iteration cooks. base unchanged by default, so the body shows as it would with no block
+     * around it. Reads what the block already holds under base, the context the viewer shows the
+     * block's end under, and never cooks anything. The context may name data only while it is
+     * alive: what it names is appended to held, for the caller to keep until its cook is done.
+     **/
+    virtual RenderContextPtr getBlockStatePreviewContext(const RenderContextPtr& base,
+                                                         double /*time*/,
+                                                         ViewIdx /*view*/,
+                                                         std::vector<std::shared_ptr<const void>>* /*held*/) const
+    {
+        return base;
+    }
+
+    /**
+     * @brief Whether a viewer of a body node shows data this block keeps, so it has to refresh
+     * when the block's own output changes, not only when the viewed node or what is above it does.
+     **/
+    virtual bool viewersOfTheBodyShowItsOutput() const
+    {
+        return false;
+    }
 };
 
 namespace LoopBlocks {
@@ -96,6 +123,16 @@ std::vector<NodePtr> bodyNodes(const NodePtr& end) WARN_UNUSED_RETURN;
  **/
 RenderContextPtr previewContextOf(const NodePtr& node,
                                   double time) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The context a viewer shows node's data under at time and view: what
+ * getBlockStatePreviewContext() adds for every block enclosing it, outermost first. Null outside
+ * any block. held keeps what the context names alive; keep it until the cook under it is done.
+ **/
+RenderContextPtr stateContextOf(const NodePtr& node,
+                                double time,
+                                ViewIdx view,
+                                std::vector<std::shared_ptr<const void>>* held) WARN_UNUSED_RETURN;
 
 /**
  * @brief The loop variables any kind of block sets: what loop, or loops.<name> used whole,

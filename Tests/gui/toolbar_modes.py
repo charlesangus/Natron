@@ -5,10 +5,14 @@ follow the mode, and its menu holds one checkable action per mode with only the 
 checked. In Universal mode the toolbar has one button per plug-in grouping of the nodes menu, in
 its order; in USD or Geometry mode it has one button per submenu of that grouping, popping up that
 submenu and titled with it, then an "Other" button for the nodes directly in the grouping, if any.
+Geometry mode then also has the VDB and Particles groupings' buttons, in that order; USD mode has
+neither.
+
+A fresh profile, as the GUI harness's throwaway HOME is, starts in Universal mode.
 
 The modes are switched through the mode button's menu and through GuiApp.setToolbarMode(), which
-raises ValueError on an unknown name and leaves the mode alone. A switch is saved in the settings
-(nodeToolbarMode, also in Natron.conf), and a window opened afterwards starts in the saved mode.
+raises ValueError on an unknown name and leaves the mode alone. The mode is not saved: a
+window opened after a switch to Geometry still starts in Universal, as every launch does.
 The script sets Universal again before it ends. Screenshots of each mode and of the mode menu go to
 $NATRON_GUI_TEST_OUT/toolbar-mode-*.png.
 
@@ -28,14 +32,14 @@ PROP_OWNED = "natronPluginOwned"
 PROP_GROUPING = "natronGrouping"
 MODE_BUTTON = "toolbarModeButton"
 ICON_SIZE = 24
+EXTRA_GROUPINGS = {"Geometry": ["VDB", "Particles"]}
 
 MODES = [("universal", "Universal", None), ("usd", "USD", "USD"), ("geometry", "Geometry", "Geometry")]
 
 try:
-    import NatronEngine
     import NatronGui
     import shiboken6
-    from PySide6.QtCore import QMetaObject, QSettings, Qt, QTimer
+    from PySide6.QtCore import QMetaObject, Qt, QTimer
     from PySide6.QtWidgets import QApplication, QMenu, QToolBar
 
     import guitest as gt
@@ -105,9 +109,6 @@ try:
     def icon_bytes(icon):
         return icon.pixmap(ICON_SIZE, ICON_SIZE).toImage().constBits().tobytes()
 
-    def saved_mode():
-        return NatronEngine.natron.getSettings().getParam("nodeToolbarMode").getValue()
-
     def check_mode(area, gui, gui_app, name, label, grouping):
         check(gui_app.getToolbarMode() == name, "%s: getToolbarMode() is %r (got %r)" % (area, name, gui_app.getToolbarMode()))
         widgets = toolbox_widgets(gui)
@@ -133,6 +134,23 @@ try:
                   "%s: one button per plug-in grouping, in the nodes menu's order (%d buttons, %d groupings)"
                   % (area, len(buttons), len(menus)))
             return
+        extras = EXTRA_GROUPINGS.get(grouping, [])
+        extra_menus = [top_level(g) for g in extras]
+        for g, m in zip(extras, extra_menus):
+            check(m is not None, "%s: the nodes menu has a %s grouping" % (area, g))
+        extra_menus = [m for m in extra_menus if m is not None]
+        if extra_menus:
+            tail = buttons[-len(extra_menus):]
+            check([ptr(gt.menu_of(b)) for b in tail] == [ptr(m) for m in extra_menus],
+                  "%s: the last buttons pop up the %s groupings, in that order" % (area, ", ".join(extras)))
+            for b, g in zip(tail, extras):
+                check(g in (b.toolTip() or ""), "%s: the %s button's tooltip names it (got %r)" % (area, g, b.toolTip()))
+                check(not b.icon().isNull(), "%s: the %s button draws an icon" % (area, g))
+            buttons = buttons[:-len(extra_menus)]
+        else:
+            all_extra = [ptr(top_level(g)) for g in ("VDB", "Particles") if top_level(g) is not None]
+            check(not set(ptr(gt.menu_of(b)) for b in buttons) & set(all_extra),
+                  "%s: no VDB or Particles button" % area)
         category = top_level(grouping)
         if not check(category is not None, "%s: the nodes menu has a %s grouping" % (area, grouping)):
             return
@@ -190,13 +208,13 @@ try:
         main_app = NatronGui.natron.getGuiInstance(0)
         require(main_app is not None, "natron.getGuiInstance(0) returns the main window's app")
         gt.close_all_panels()
-        report("NOTE startup mode %r" % main_app.getToolbarMode())
+        gt.section("startup")
+        check_mode("startup", main_gui, main_app, *MODES[0])
         main_app.setToolbarMode("universal")
         yield ("sleep", SETTLE_MS)
 
         gt.section("universal")
         check_mode("universal", main_gui, main_app, *MODES[0])
-        check(saved_mode() == "universal", "universal: nodeToolbarMode is universal (got %r)" % saved_mode())
         gt.shot("toolbar-mode-universal.png")
         shoot_mode_menu(mode_button(main_gui), "toolbar-mode-menu.png")
         yield ("sleep", SETTLE_MS)
@@ -210,7 +228,6 @@ try:
             action.trigger()
             yield ("sleep", SETTLE_MS)
             check_mode(name, main_gui, main_app, name, label, grouping)
-            check(saved_mode() == name, "%s: nodeToolbarMode is %s (got %r)" % (name, name, saved_mode()))
             icons[name] = icon_bytes(mode_button(main_gui).icon())
             gt.shot("toolbar-mode-%s.png" % name)
         check(len(set(icons.values())) == len(icons), "the mode button draws a different icon in each mode")
@@ -234,7 +251,6 @@ try:
         rebuild_toolbox(main_gui)
         yield ("sleep", SETTLE_MS)
         check_mode("rebuilt geometry", main_gui, main_app, *MODES[2])
-        check(saved_mode() == "geometry", "a rebuild keeps nodeToolbarMode at geometry (got %r)" % saved_mode())
         window_actions = [ptr(a) for a in main_gui.actions()]
         for a in mode_actions(main_gui):
             check(ptr(a) in window_actions, "%s is also an action of the window, so its shortcut works with the menu closed" % a.text())
@@ -256,8 +272,7 @@ try:
             rebuild_toolbox(main_gui)
             yield ("sleep", SETTLE_MS)
             check(main_app.getToolbarMode() == "geometry",
-                  "the fallback keeps the saved mode (got %r)" % main_app.getToolbarMode())
-            check(saved_mode() == "geometry", "the fallback keeps nodeToolbarMode at geometry (got %r)" % saved_mode())
+                  "the fallback keeps the chosen mode (got %r)" % main_app.getToolbarMode())
             groupings = [gt.menu_of(a) for a in NatronGui.natron.nodesMenu().actions()
                          if owned(a) and gt.menu_of(a) is not None]
             check([ptr(gt.menu_of(b)) for b in node_buttons(main_gui)] == [ptr(m) for m in groupings],
@@ -279,13 +294,6 @@ try:
         check("showing every category" not in (mode_button(main_gui).toolTip() or ""),
               "the tooltip drops the fallback note once the submenus are back")
 
-        gt.section("saved")
-        check(saved_mode() == "geometry", "nodeToolbarMode is geometry (got %r)" % saved_mode())
-        store = QSettings("INRIA", "Natron")
-        store.sync()
-        stored = str(store.value("nodeToolbarMode"))
-        check(stored == "geometry", "Natron.conf holds nodeToolbarMode=geometry (got %r in %s)" % (stored, store.fileName()))
-
         gt.section("new window")
         second = main_app.newProject()
         require(second is not None, "newProject() opened a second window")
@@ -296,12 +304,13 @@ try:
         second_gui = next(g for g in gui_widgets() if ptr(g) != ptr(main_gui))
         second_app = NatronGui.natron.getGuiInstance(second.getAppID())
         require(second_app is not None, "natron.getGuiInstance() returns the second window's app")
-        check_mode("window 2", second_gui, second_app, *MODES[2])
+        check_mode("window 2", second_gui, second_app, *MODES[0])
+        check(main_app.getToolbarMode() == "geometry",
+              "the first window stays in geometry (got %r)" % main_app.getToolbarMode())
 
         second_app.setToolbarMode("universal")
         main_app.setToolbarMode("universal")
         yield ("sleep", SETTLE_MS)
-        check(saved_mode() == "universal", "the script leaves nodeToolbarMode at universal (got %r)" % saved_mode())
         faulthandler.cancel_dump_traceback_later()
 
     gt.run(steps())

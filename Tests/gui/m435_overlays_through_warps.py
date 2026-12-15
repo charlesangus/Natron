@@ -64,6 +64,8 @@ T_CORNER = 2
 HALF_FRACTION = 0.22
 FORMAT_SIZE = (1920.0, 1080.0)
 OFFSET_FRACTION = 0.25
+PANELS_OFFSET_FRACTION = -0.1
+WARP_CURVE_SCALE = 1.15
 WARP_MIN_PX = 10.0
 EDGE_WINDOW = 70
 CORNER_RADIUS = 90
@@ -360,12 +362,12 @@ try:
 
     # ---- scene -----------------------------------------------------------------------------
 
-    def square():
+    def square(offset=OFFSET_FRACTION):
         """(ax, ay, half) in canonical units: a square of HALF_FRACTION of the viewer, centred towards the
         top right corner of the frame so the lens bends its top right corner clearly."""
         gl = held["gl"]
-        cx = FORMAT_SIZE[0] / 2.0 * (1.0 + OFFSET_FRACTION)
-        cy = FORMAT_SIZE[1] / 2.0 * (1.0 + OFFSET_FRACTION)
+        cx = FORMAT_SIZE[0] / 2.0 * (1.0 + offset)
+        cy = FORMAT_SIZE[1] / 2.0 * (1.0 + offset)
         ox, oy, sx, sy = mapping()
         half = HALF_FRACTION * min(gl.width(), gl.height()) / min(abs(sx), abs(sy))
         return float(round(cx)), float(round(cy)), float(round(half))
@@ -410,7 +412,7 @@ try:
         sw = warp.getSplineWarp()
         gt.require(ctx is not None and sw is not None, "the SplineWarp has curves and links")
         # The source curve hugs the matte so the warp's displacement is nearly whole at the matte's corners.
-        big = 1.1 * half
+        big = WARP_CURVE_SCALE * half
         src = make_square(ctx, corners(ax, ay, big), t)
         # The destination equals the source except at the tested top right corner, which it pushes inwards,
         # so that corner's displacement is not lost to the shear of a symmetric reshape.
@@ -666,7 +668,7 @@ try:
         label = "roto-splinewarp-panels"
         gt.section(label)
         t = app.timelineGetTime()
-        ax, ay, half = square()
+        ax, ay, half = square(PANELS_OFFSET_FRACTION)
         roto, shape, warp = build_splinewarp(ax, ay, half, t)
         show(warp)
         yield ("sleep", RENDER_MS)
@@ -714,7 +716,7 @@ try:
 
         # Presses the SplineWarp declines fall through to the Roto overlay drawn behind its slot. A
         # SplineWarp corner away from the tested one, where the warp leaves the Roto overlay apart.
-        warp_corner = to_widget(*corners(ax, ay, 1.1 * half)[0])
+        warp_corner = to_widget(*corners(ax, ay, WARP_CURVE_SCALE * half)[0])
         clear_curve_selection(warp)
         clear_curve_selection(roto)
         click_at(warp_corner)

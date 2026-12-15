@@ -34,7 +34,7 @@ Line numbers read 2026-11-08; re-check before starting.
 
 ## Phase 369.1: Order-independent slopes
 
-- [ ] M369.P1.T1 — Refresh two keys either side on every key edit and removal, and re-record what moves
+- [x] M369.P1.T1 — Refresh two keys either side on every key edit and removal, and re-record what moves
   - files: Engine/Curve.cpp, Engine/Curve.h, Tests/Curve_Test.cpp, Tests/BezierIncrementalCopy_Test.cpp, knob tests under Tests/ that assert Smooth in-between values, animated render goldens under Tests/
   - approach: In `evaluateCurveChanged` and `removeKeyFrame`, recompute derivatives for keys index-2..index+2 (clamped), in time order, instead of index-1..index+1. Widen `copyKeyFrameFrom` to copy the same span. Add `CurveTest.SameKeysSameCurveWhateverEditOrder`: build one set of 5+ Smooth keys by inserting/editing in several orders (including the 1, 11, 21, 31 replacement sequence) and by `fromSerialization`, and compare values at many in-between times (tight tolerance). Then run ctest and re-record the expected values that changed in Curve_Test, knob tests, BezierIncrementalCopy_Test and animated render goldens; list each re-recorded test in the commit message. Ulp-level golden diffs are re-recorded, not investigated.
   - verify: The new test passes; ctest is green with the re-recorded values; the commit lists every re-recorded test.
@@ -51,3 +51,4 @@ Line numbers read 2026-11-08; re-check before starting.
 ## Decisions
 
 - 2026-11-08 — Refresh two keys either side rather than store slopes or compare only at keys (user): storing slopes reverses the M16 format choice and keeps the order dependence; comparing at keys hides the bug.
+- **2026-12-16, refresh order:** an edit refreshes keys index-2..index+2 in two passes. The value-only keys (Smooth, CatmullRom, Horizontal, Constant) settle first, then the keys computed as linear, which read a neighbour's derivative. A full recompute (`setKeyframesInternal`, which `fromSerialization` and `smooth()` use) inserts every key first and then runs the same two passes. The old time-order insertion was not a fixed point. A Python model of all 720 insertion orders across six interpolation mixes matched the full recompute. Cubic keys read their neighbours' derivatives down a whole run of cubics, so no local span can fix them. The test leaves Cubic out, and it is filed as a follow-up. T1 is milestone/m369-curve-slopes-independent-of-edit-order 0a706e6996.

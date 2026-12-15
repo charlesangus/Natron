@@ -318,3 +318,7 @@ refs: M878
 ### 2026-12-16T01:30:00Z — info
 - refs: none
 - Flake (natron-executor-6), passed only on retry, in M410 - 2D Fluid Solver Core's remote gate 49631375167 (e68c7b3a0f, shard 2): `USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples`. This is the third MoonRay deep case to misbehave in three gates on a branch that touches no USD or MoonRay code (see the 2026-12-15 entries). Likely for M835 - Gate Flakes And Weak Checks.
+
+### 2026-12-16T03:00:00Z — change-request
+- refs: M369
+- New milestone, "Cubic Curve Slopes Independent Of Edit Order". M369 - Curve Slopes Independent Of Edit Order makes Smooth, CatmullRom and mixed curves order-independent by refreshing two keys either side of an edit. Cubic keys can't be fixed that way: each Cubic key's slope reads its neighbour's derivative down the whole run of cubic keys, so a local refresh still leaves edit-order dependence, and parametric-curve results with 3+ cubic points can differ between keys after a save and reload. Goal: Cubic slopes equal a full recompute after any edit sequence. That means either refreshing the whole contiguous run of Cubic keys around an edit, or solving the run as one system. Extend `CurveTest.SameKeysSameCurveWhateverEditOrder` to Cubic. Code: `Engine/Curve.cpp` (`refreshAutomaticDerivatives`, `appendAutomaticKeyTimesNear`) and `Engine/Interpolation.cpp`.

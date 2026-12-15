@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-15T22:40:00Z — info
+- refs: none
+- Flaky test: `ParticleSolverGpuGraphTest` failed in ctest shard 1 of F25 - Overlay Flow gate run 49625592939 (release) and passed on rerun. F25 does not touch the particle solver.
+
 ### 2026-12-15T22:30:00Z — info
 - refs: F25
 - Test failures (F25 - Overlay Flow, GUI re-gate run 49654269618 against build run 49625592939): `Tests/gui/m435_overlays_through_warps.py` `roto-splinewarp-panels` 4 fails — clicks and rubber bands on Roto's drawn (warped) corner select nothing, both via fall-through and with Roto owning the slot; `roto-splinewarp` "drawn top edge within 1 px" missed by 1.6 px (passed 28/28 on the previous run of the same code, so possibly a flake). Being diagnosed on the Feature branch.

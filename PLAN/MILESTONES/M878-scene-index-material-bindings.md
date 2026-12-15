@@ -52,7 +52,7 @@ Painted textures on native geometry are therefore wrong in Storm; other renderer
 
 ## Phase 878.2: Wiring and checks
 
-- [ ] M878.P2.T1 — GeoDisplay feeds the index, others get the overs
+- [x] M878.P2.T1 — GeoDisplay feeds the index, others get the overs
   - files: `Gui/GeoDisplay.cpp`, `Engine/SceneOps.{h,cpp}` (or `ScenePayload`) for the composing helper, `Tests/Scene/ViewerScene_Test.cpp`
   - approach:
     - Under Storm, `editStage` passes the assignment to the index next to `index->update`.
@@ -61,7 +61,7 @@ Painted textures on native geometry are therefore wrong in Storm; other renderer
   - verify: `ViewerScene_Test` and `SceneDisplayBinding_Test` pass.
   - size: M
 
-- [ ] M878.P2.T2 — Storm GUI check
+- [x] M878.P2.T2 — Storm GUI check
   - files: `Tests/gui/m878_scene_index_binding.py` (new)
   - approach: under Storm, paint a primitive group on a transformed native mesh and grab the view. The test checks the textured faces sit at the mesh's world transform and the other faces keep the base material. It then bakes and checks the mesh's added and removed notice counts are unchanged.
   - verify: the script passes in a remote `--gui` gate; screenshots go to the user.
@@ -73,3 +73,4 @@ Painted textures on native geometry are therefore wrong in Storm; other renderer
 
 - 2026-12-15 (user): option B. The display binding becomes a USD-free assignment served by `GeoSceneIndex`, and the material stays a USD layer. Options A (reorder the merge so geometry comes first) and C (serve the whole material network from the scene index) were rejected. The merge of main into the Feature branch makes only the minimal call-site fix: the convert comes from `getGeometry()`, and the tests compose the non-Storm stack. F11 - Texture Painting ships after this milestone.
 - 2026-12-15: P1.T1 and P1.T2 implemented in e84e7c9b3d on milestone/m878-scene-index-material-bindings; not compiled yet (no Docker here), the gate comes after P2. Under Storm, `editStage` has to read the assignment from the original payload, because `withGeometryLayer` strips it. Unverified: whether a bare `UsdImagingSceneIndex` resolves bindings, so the parity check's material comparison may test nothing.
+- 2026-12-15: P2 is in 6e2848c56d. Under Storm, GeoDisplay passes the assignment to the index on the sync thread, under the viewer lock, right after `update()`. `hasPendingEdits` compares assignment hashes, so a binding-only change is still synced. `Tests/gui/m878_scene_index_binding.py` uses the existing `natronGeoIndexAdded`/`natronGeoIndexRemoved` counters. Its tilt check depends on USDToGeo in local space being served with the world xform, which hasn't been confirmed.

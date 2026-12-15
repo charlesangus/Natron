@@ -940,9 +940,7 @@ struct GeoSceneIndex::Bindings {
     // only it, which a whole mesh's own data source is overlaid with.
     HdContainerDataSourceHandle bindings;
     HdContainerDataSourceHandle bound;
-    // Index paths of the mesh prims bound whole.
     std::set<SdfPath> meshes;
-    // By the subset prim's index path.
     std::map<SdfPath, Subset> subsets;
 
     const Subset* findSubset(const SdfPath& path) const
@@ -1002,8 +1000,17 @@ GeoSceneIndex::Bindings::diff(const Bindings* before,
         const auto was = subsetsBefore.find(entry.first);
         if ((was == subsetsBefore.end()) || rebuilt(entry.first.GetParentPath())) {
             added->emplace_back(entry.first, HdPrimTypeTokens->geomSubset);
-        } else if (!sameMaterial || (was->second.faces != entry.second.faces)) {
-            dirtied->emplace_back(entry.first, HdDataSourceLocatorSet { HdGeomSubsetSchema::GetDefaultLocator(), HdMaterialBindingsSchema::GetDefaultLocator() });
+        } else {
+            HdDataSourceLocatorSet locators;
+            if (was->second.faces != entry.second.faces) {
+                locators.insert(HdGeomSubsetSchema::GetDefaultLocator());
+            }
+            if (!sameMaterial) {
+                locators.insert(HdMaterialBindingsSchema::GetDefaultLocator());
+            }
+            if (!locators.IsEmpty()) {
+                dirtied->emplace_back(entry.first, locators);
+            }
         }
     }
 } // GeoSceneIndex::Bindings::diff

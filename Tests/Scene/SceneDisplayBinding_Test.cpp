@@ -486,12 +486,42 @@ TEST_F(SceneDisplayBindingTest, GeoAllSelectedBindsPrim)
               binding.apply(nextBase, *_tiles->getEffectInstance(), *_consumer->getEffectInstance(), makeGeoBinding("half"), loadingEverything(), 1., std::function<bool()>(), &nextPayload, &messages, next))
         << joined(messages);
     EXPECT_EQ(2u, binding.getAuthorCount());
+    EXPECT_EQ(2u, binding.getAssignmentAuthorCount());
     const PXR_NS::UsdStageRefPtr nextStage = SceneOps::compose(SceneOps::withGeometryLayer(nextPayload, true, NULL, &error));
     ASSERT_TRUE(bool(nextStage)) << error;
     EXPECT_EQ(1u, PXR_NS::UsdShadeMaterialBindingAPI(nextStage->GetPrimAtPath(PXR_NS::SdfPath("/geo/grid"))).GetMaterialBindSubsets().size());
     ASSERT_NE(nullptr, nextPayload.getGeometryBinding().get());
     EXPECT_NE(assignment->hash, nextPayload.getGeometryBinding()->hash);
     EXPECT_FALSE(nextPayload.isSameStack(payload));
+}
+
+TEST_F(SceneDisplayBindingTest, NewTextureContentKeepsTheGeoAssignment)
+{
+    ASSERT_TRUE(_tiles && _consumer);
+
+    const std::shared_ptr<GeoViewerLayer> layer = std::make_shared<GeoViewerLayer>("binding-test-bake");
+    layer->serve(makeGeoGrid(true));
+    const ScenePayload base = ScenePayload().withGeometry(layer);
+    SceneDisplayBinding binding;
+    ScenePayload first;
+    std::vector<std::string> messages;
+
+    ASSERT_EQ(SceneDisplayBinding::eResultBound, apply(binding, base, makeGeoBinding("half"), loadingEverything(), &first, &messages)) << joined(messages);
+    const std::shared_ptr<const GeoMaterialAssignment> assignment = first.getGeometryBinding();
+    ASSERT_NE(nullptr, assignment.get());
+    EXPECT_EQ(1u, binding.getAuthorCount());
+    EXPECT_EQ(1u, binding.getAssignmentAuthorCount());
+
+    LiveTextureStore& store = LiveTextureStore::instance();
+    store.freeze(_tiles.get(), 0x5eedf00dULL);
+    ScenePayload baked;
+    const SceneDisplayBinding::ResultEnum result = apply(binding, base, makeGeoBinding("half"), loadingEverything(), &baked, &messages);
+    (void)store.thaw(_tiles.get());
+    ASSERT_EQ(SceneDisplayBinding::eResultBound, result) << joined(messages);
+    EXPECT_EQ(2u, binding.getAuthorCount());
+    EXPECT_EQ(1u, binding.getAssignmentAuthorCount());
+    EXPECT_FALSE(baked.isSameStack(first));
+    EXPECT_TRUE(baked.getGeometryBinding() == assignment);
 }
 
 TEST_F(SceneDisplayBindingTest, GeoNoMatchMessage)

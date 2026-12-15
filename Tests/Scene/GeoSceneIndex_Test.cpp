@@ -2209,6 +2209,21 @@ TEST(GeoSceneIndex, ABindingChangeNeverRemovesOrAddsTheMesh)
     o.index->setMaterialBindings(subsetAssignment(mesh, { 1 }));
     EXPECT_TRUE(r.added.empty());
     EXPECT_TRUE(r.removed.empty());
+    ASSERT_EQ(r.dirtied.size(), 1u);
+    ASSERT_EQ(r.dirtied.count(subset), 1u);
+    EXPECT_EQ(r.dirtied.at(subset), locators({ HdGeomSubsetSchema::GetDefaultLocator() })) << describe(r.dirtied.at(subset));
+    r.clear();
+
+    o.index->setMaterialBindings(subsetAssignment(mesh, { 1 }, "/Looks/other"));
+    EXPECT_TRUE(r.added.empty());
+    EXPECT_TRUE(r.removed.empty());
+    ASSERT_EQ(r.dirtied.size(), 1u);
+    ASSERT_EQ(r.dirtied.count(subset), 1u);
+    EXPECT_EQ(r.dirtied.at(subset), locators({ HdMaterialBindingsSchema::GetDefaultLocator() })) << describe(r.dirtied.at(subset));
+    EXPECT_EQ(boundTo(o.index->GetPrim(SdfPath(subset)), HdTokens->preview), SdfPath("/Looks/other"));
+    r.clear();
+
+    o.index->setMaterialBindings(subsetAssignment(mesh, { 0 }));
     ASSERT_EQ(r.dirtied.count(subset), 1u);
     EXPECT_EQ(r.dirtied.at(subset), locators({ HdGeomSubsetSchema::GetDefaultLocator(), HdMaterialBindingsSchema::GetDefaultLocator() })) << describe(r.dirtied.at(subset));
     r.clear();

@@ -30,6 +30,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -63,6 +64,9 @@
 #include <pxr/imaging/hd/xformSchema.h>
 #include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usdShade/material.h>
+#include <pxr/usd/usdShade/materialBindingAPI.h>
+#include <pxr/usd/usdShade/tokens.h>
 #include <pxr/usdImaging/usdImaging/sceneIndex.h>
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -111,6 +115,11 @@ public:
     const HdSceneIndexBase& index() const
     {
         return *_index;
+    }
+
+    const UsdStageRefPtr& stage() const
+    {
+        return _stage;
     }
 
 private:
@@ -458,22 +467,23 @@ def Scope "Looks"
     EXPECT_TRUE(mismatches.empty()) << joined(mismatches);
 
     const SdfPath subset("/geo/mesh_0/NatronViewerPreview");
-    const HdSceneIndexPrim theirs = reference.index().GetPrim(subset);
-    ASSERT_EQ(theirs.primType, HdPrimTypeTokens->geomSubset);
-    const HdSceneIndexPrim mine = ours->GetPrim(subset.ReplacePrefix(SdfPath::AbsoluteRootPath(), prefix));
-    const HdMaterialBindingsSchema theirBindings = HdMaterialBindingsSchema::GetFromParent(theirs.dataSource);
-    const HdMaterialBindingsSchema myBindings = HdMaterialBindingsSchema::GetFromParent(mine.dataSource);
+    ASSERT_EQ(reference.index().GetPrim(subset).primType, HdPrimTypeTokens->geomSubset);
+    const HdMaterialBindingsSchema myBindings = HdMaterialBindingsSchema::GetFromParent(ours->GetPrim(subset.ReplacePrefix(SdfPath::AbsoluteRootPath(), prefix)).dataSource);
     ASSERT_TRUE(bool(myBindings));
-    // UsdImaging serves resolved bindings only behind its binding-resolving scene index, so a
-    // bare UsdImagingSceneIndex may carry none to compare with.
-    for (const TfToken& purpose : { HdMaterialBindingsSchemaTokens->allPurpose, HdTokens->preview }) {
-        const HdPathDataSourceHandle mySource = myBindings.GetMaterialBinding(purpose).GetPath();
-        ASSERT_NE(mySource, nullptr) << purpose;
-        EXPECT_EQ(mySource->GetTypedValue(0.f), SdfPath("/Looks/viewerPreview")) << purpose;
-        const HdPathDataSourceHandle theirSource = theirBindings ? theirBindings.GetMaterialBinding(purpose).GetPath() : HdPathDataSourceHandle();
-        if (theirSource) {
-            EXPECT_EQ(mySource->GetTypedValue(0.f), theirSource->GetTypedValue(0.f)) << purpose;
-        }
+    // A bare UsdImagingSceneIndex resolves no bindings, so the composed stage resolves them.
+    ASSERT_NE(reference.stage(), nullptr);
+    const UsdPrim theirs = reference.stage()->GetPrimAtPath(subset);
+    ASSERT_TRUE(bool(theirs));
+    const std::pair<TfToken, TfToken> purposes[] = {
+        { HdMaterialBindingsSchemaTokens->allPurpose, UsdShadeTokens->allPurpose },
+        { HdTokens->preview, UsdShadeTokens->preview },
+    };
+    for (const auto& purpose : purposes) {
+        const HdPathDataSourceHandle mySource = myBindings.GetMaterialBinding(purpose.first).GetPath();
+        ASSERT_NE(mySource, nullptr) << purpose.first;
+        const SdfPath theirMaterial = UsdShadeMaterialBindingAPI(theirs).ComputeBoundMaterial(purpose.second).GetPath();
+        EXPECT_EQ(theirMaterial, SdfPath("/Looks/viewerPreview")) << purpose.second;
+        EXPECT_EQ(mySource->GetTypedValue(0.f), theirMaterial) << purpose.first;
     }
 }
 

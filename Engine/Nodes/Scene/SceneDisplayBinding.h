@@ -112,6 +112,9 @@ public:
     // How many layers apply() has authored.
     U64 getAuthorCount() const;
 
+    // How many primitive group assignments, with their overs layers, apply() has authored.
+    U64 getAssignmentAuthorCount() const;
+
     // The material apply() defines for source.
     static std::string getMaterialPath(const EffectInstance& source);
 

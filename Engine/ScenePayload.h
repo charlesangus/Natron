@@ -139,16 +139,6 @@ struct GeoMaterialAssignment {
     struct Subset {
         std::string mesh;
         std::vector<int> faces;
-
-        bool operator==(const Subset& other) const
-        {
-            return (mesh == other.mesh) && (faces == other.faces);
-        }
-
-        bool operator!=(const Subset& other) const
-        {
-            return !(*this == other);
-        }
     };
 
     std::string material;

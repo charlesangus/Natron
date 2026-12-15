@@ -1,39 +1,9 @@
-"""Under Storm, a painted primitive group on a transformed native mesh, bound by the scene index.
+"""Under Storm, a texture painted on a primitive group of a transformed native mesh shows on exactly
+the group's faces, through bindings the geometry scene index serves, without the index adding or
+removing a prim on binding, baking or rebinding.
 
-Graph: USDRead (a 2 x 2 grid of 4 x 4 quads under an Xform that translates, turns 30 degrees about
-Y and scales by 1.5) -> USDToGeo (local space) -> GeoWrangle (point Cd: green where the grid's own
-x <= 0, yellow elsewhere) -> GeoGroup (primitive group "left": the quads with every point at
-x <= 0) -> GeoUVFlatten -> GeoTexturePaint (Group "left", a blue Constant on Base), with the Viewer
-on GeoUVFlatten, the 3D view in the top view (C) and framed (A), its ground grid hidden (Ctrl+G).
-With GeoTexturePaint's panel open the viewer previews it, binding its texture to the group through
-the display source. Navigation is the preset whose Ctrl+left drag tumbles, so a plain left drag
-paints.
-
-Checks:
-  - the view renders with Storm, which serves the mesh from the scene index (natronGeoIndexAdded
-    above 0, natronGeoLayerStaged false);
-  - before binding, the green and yellow halves meet along a straight line down the top view: in
-    local space the Xform's turn is recorded, not baked, and the viewer shows positions as they are;
-  - binding: the pixels that showed green turn blue, the yellow ones stay yellow, and nothing else
-    turns blue, so the texture sits where the transformed group's faces project and the other
-    faces keep the base look;
-  - a red stroke baked with B (Bake Paint) turns only pixels of the grouped half red;
-  - Group blank binds the whole mesh: the yellow half turns blue too; Group "left" again brings
-    the yellow half back;
-  - none of binding, baking or rebinding removes or adds a scene index prim (natronGeoIndexRemoved
-    and natronGeoIndexAdded stay put);
-  - transformed parent: a second USDToGeo reads /World/Xf packed, in world space, and a GeoMerge
-    puts that packed USD primitive beside the GeoUVFlatten output. The scene index then serves the
-    Xform's translate, turn and scale as the world transform of /World/Xf/Grid. With
-    GeoTexturePaint unplugged the view shows the merge's base look, its green-yellow boundary
-    tilted by the turn; with GeoTexturePaint fed by the merge, the green pixels turn blue, the
-    yellow ones stay yellow, the blue-yellow boundary keeps the tilt, and no scene index prim is
-    removed or added.
-
-Mouse events are sent to the SceneViewport (synthesized window-system events do not reach Natron's
-widgets under Xvfb). Run through Tests/gui/run-gui-test.sh at 1920x1080. Screenshots and results.txt
-go to $NATRON_GUI_TEST_OUT (default build/gui-test-out/), one PNG per screenshot. Exit status 0 only
-if every check passed.
+Mouse events go to the SceneViewport directly: synthesized window-system events do not reach
+Natron's widgets under Xvfb. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT.
 """
 import os
 import sys

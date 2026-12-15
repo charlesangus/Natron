@@ -51,18 +51,16 @@ SAMPLE_STEP = 4
 PROXY_BLOCK = 16
 PROXY_TOLERANCE = 8.0
 PROXY_LIT_RATIO = 0.25
-# How many format pixels higher the smoke's centroid and topmost lit row at frame 48 must be than
-# at frame 12.
-CENTROID_RISE_MIN_PX = 10
-TOP_RISE_MIN_PX = 40
-FORMAT_HEIGHT = 1080
-# Luma from which a pixel counts as part of the format border when the displayed rect is located,
-# the fraction of the longest bright line a row or column needs to be a border line, and the
-# number of screen pixels kept clear of the border when sampling inside it.
-BORDER_LEVEL = 100
-BORDER_LINE_FRACTION = 0.8
-BORDER_INSET = 3
-BORDER_ASPECT_TOLERANCE = 0.03
+# How many screen pixels higher the smoke's centroid and topmost lit row at frame 48 must be than
+# at frame 12 (the viewer is zoomed out, about 28%, so these are far fewer than format pixels).
+CENTROID_RISE_MIN_PX = 6
+TOP_RISE_MIN_PX = 15
+# A row or column whose longest lit run reaches this fraction of the viewer's width (rows) or
+# height (columns) is the format border or another overlay line, not smoke. The border is about
+# half the widget wide but nearly its full height, so the two fractions differ.
+ROW_LINE_FRACTION = 0.3
+COLUMN_LINE_FRACTION = 0.7
+MEASURE_STEP = 2
 # Two grabs of the same frame at different times must agree this closely (mean luma difference).
 REPEAT_TOLERANCE = 3.0
 
@@ -150,48 +148,42 @@ try:
             return 0, None, None
         return lit, moment / weight, top
 
-    def luma_at(img, x, y):
-        c = img.pixelColor(x, y)
-        return (c.red() + c.green() + c.blue()) / 3.0
+    def longest_run(flags):
+        best = 0
+        run = 0
+        for f in flags:
+            run = run + 1 if f else 0
+            best = max(best, run)
+        return best
 
-    def format_rect(img):
-        """(left, top, right, bottom) screen pixels of the format border drawn in the viewer, or None.
-        The border is the only long bright line in the grab; the smoke is far shorter."""
-        cols = [0] * img.width()
-        rows = [0] * img.height()
-        for y in range(0, img.height(), 2):
-            for x in range(0, img.width(), 2):
-                if luma_at(img, x, y) > BORDER_LEVEL:
-                    cols[x] += 1
-                    rows[y] += 1
-        if max(cols) == 0 or max(rows) == 0:
-            return None
-        xs = [x for x, n in enumerate(cols) if n >= BORDER_LINE_FRACTION * max(cols)]
-        ys = [y for y, n in enumerate(rows) if n >= BORDER_LINE_FRACTION * max(rows)]
-        return min(xs), min(ys), max(xs), max(ys)
-
-    def smoke_rows(img, rect):
-        """(lit pixel count, luma-weighted centroid row, topmost lit row) of the pixels inside rect
-        (clear of the border) in format pixels from the format's top edge; None entries when nothing
-        is lit."""
-        left, top, right, bottom = rect
-        scale = (right - left) / float(FORMAT_WIDTH)
+    def smoke_rows(img):
+        """(lit sample count, luma-weighted centroid row, topmost lit row) of the smoke in screen
+        pixels from the viewer's top edge, y down, read every MEASURE_STEP pixels with the long
+        straight lit lines left out; None entries when nothing is lit."""
+        grid = luma_grid(img, MEASURE_STEP)
+        if not grid or not grid[0]:
+            return 0, None, None
+        row_limit = ROW_LINE_FRACTION * len(grid[0])
+        column_limit = COLUMN_LINE_FRACTION * len(grid)
+        bad_rows = [longest_run(v > LIT_LEVEL for v in row) >= row_limit for row in grid]
+        bad_columns = [longest_run(row[i] > LIT_LEVEL for row in grid) >= column_limit for i in range(len(grid[0]))]
         lit = 0
         weight = 0.0
         moment = 0.0
         first = None
-        for y in range(top + BORDER_INSET, bottom - BORDER_INSET + 1):
-            for x in range(left + BORDER_INSET, right - BORDER_INSET + 1):
-                v = luma_at(img, x, y)
-                if v > LIT_LEVEL:
+        for j, row in enumerate(grid):
+            if bad_rows[j]:
+                continue
+            for i, v in enumerate(row):
+                if v > LIT_LEVEL and not bad_columns[i]:
                     lit += 1
                     weight += v
-                    moment += v * y
+                    moment += v * j
                     if first is None:
-                        first = y
-        if lit == 0:
+                        first = j
+        if lit == 0 or weight <= 0.0:
             return 0, None, None
-        return lit, (moment / weight - top) / scale, (first - top) / scale
+        return lit, moment / weight * MEASURE_STEP, first * MEASURE_STEP
 
     def mean_difference(a, b):
         if len(a) != len(b) or not a or len(a[0]) != len(b[0]):
@@ -313,29 +305,24 @@ try:
         shot("m410-fluid2d-frame48-full.png")
 
         section("density")
-        rect = format_rect(images[EARLY_FRAME])
-        require(rect is not None, "the format border is visible in the viewer")
-        width = rect[2] - rect[0]
-        height = rect[3] - rect[1]
-        report("NOTE format border on screen: %s" % (rect,))
-        check(abs(width / float(height) - FORMAT_WIDTH / float(FORMAT_HEIGHT)) <= BORDER_ASPECT_TOLERANCE * FORMAT_WIDTH / FORMAT_HEIGHT,
-              "the located border has the format's aspect (%dx%d screen px)" % (width, height))
-        lit_early, centroid_early, top_early = smoke_rows(images[EARLY_FRAME], rect)
-        lit_last, centroid_last, top_last = smoke_rows(images[LAST_FRAME], rect)
-        report("NOTE frame %d: %d lit pixels, centroid row %s, top row %s (format px from the top)"
+        lit_early, centroid_early, top_early = smoke_rows(images[EARLY_FRAME])
+        lit_last, centroid_last, top_last = smoke_rows(images[LAST_FRAME])
+        report("NOTE frame %d: %d lit samples, centroid row %s, top row %s (screen px from the viewer's top)"
                % (EARLY_FRAME, lit_early, centroid_early, top_early))
-        report("NOTE frame %d: %d lit pixels, centroid row %s, top row %s (format px from the top)"
+        report("NOTE frame %d: %d lit samples, centroid row %s, top row %s (screen px from the viewer's top)"
                % (LAST_FRAME, lit_last, centroid_last, top_last))
-        check(lit_early > 0, "frame %d shows density (%d lit pixels)" % (EARLY_FRAME, lit_early))
-        check(lit_last > 0, "frame %d shows density (%d lit pixels)" % (LAST_FRAME, lit_last))
+        check(lit_early > 0, "frame %d shows density (%d lit samples)" % (EARLY_FRAME, lit_early))
+        check(lit_last > 0, "frame %d shows density (%d lit samples)" % (LAST_FRAME, lit_last))
         if lit_early > 0 and lit_last > 0:
             centroid_rise = centroid_early - centroid_last
             top_rise = top_early - top_last
+            report("NOTE rise from frame %d to %d: centroid %.1f screen px, top %.1f screen px"
+                   % (EARLY_FRAME, LAST_FRAME, centroid_rise, top_rise))
             check(centroid_rise >= CENTROID_RISE_MIN_PX,
-                  "the density's centroid is at least %d px higher at frame %d than at frame %d (%.0f px)"
+                  "the density's centroid is at least %d screen px higher at frame %d than at frame %d (%.1f px)"
                   % (CENTROID_RISE_MIN_PX, LAST_FRAME, EARLY_FRAME, centroid_rise))
             check(top_rise >= TOP_RISE_MIN_PX,
-                  "the topmost lit row is at least %d px higher at frame %d than at frame %d (%.0f px)"
+                  "the topmost lit row is at least %d screen px higher at frame %d than at frame %d (%.1f px)"
                   % (TOP_RISE_MIN_PX, LAST_FRAME, EARLY_FRAME, top_rise))
 
         section("proxy")

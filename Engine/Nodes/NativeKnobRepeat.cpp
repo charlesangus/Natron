@@ -121,36 +121,45 @@ createRepeatedKnob(KnobHolder* holder,
                    int block)
 {
     const std::string label = numberedLabel(spec.label, spec.labelShowsIndex, block);
+    const std::string name = NativeKnobRepeat::knobName(spec.stem, block);
     const int dimension = std::max(1, spec.dimension);
     KnobIPtr knob;
 
+    // Named before any value is set: setting one runs instanceChanged, which hashes the node, and
+    // a holder telling its block knobs by name would take a knob still named by its label for
+    // one of its own.
     switch (spec.type) {
     case RepeatedKnobSpec::Type::Int: {
         KnobIntPtr k = AppManager::createKnob<KnobInt>(holder, label, dimension);
+        k->setName(name);
         applyNumeric<KnobInt, int>(*k, spec);
         knob = k;
         break;
     }
     case RepeatedKnobSpec::Type::Double: {
         KnobDoublePtr k = AppManager::createKnob<KnobDouble>(holder, label, dimension);
+        k->setName(name);
         applyNumeric<KnobDouble, double>(*k, spec);
         knob = k;
         break;
     }
     case RepeatedKnobSpec::Type::Color: {
         KnobColorPtr k = AppManager::createKnob<KnobColor>(holder, label, (dimension == 4) ? 4 : 3);
+        k->setName(name);
         applyNumeric<KnobColor, double>(*k, spec);
         knob = k;
         break;
     }
     case RepeatedKnobSpec::Type::Bool: {
         KnobBoolPtr k = AppManager::createKnob<KnobBool>(holder, label);
+        k->setName(name);
         k->setDefaultValue(defaultOf(spec, 0) != 0.);
         knob = k;
         break;
     }
     case RepeatedKnobSpec::Type::Choice: {
         KnobChoicePtr k = AppManager::createKnob<KnobChoice>(holder, label);
+        k->setName(name);
         k->populateChoices(spec.choices);
         k->setDefaultValue((int)std::lround(defaultOf(spec, 0)));
         knob = k;
@@ -158,13 +167,13 @@ createRepeatedKnob(KnobHolder* holder,
     }
     case RepeatedKnobSpec::Type::String: {
         KnobStringPtr k = AppManager::createKnob<KnobString>(holder, label);
+        k->setName(name);
         k->setDefaultValue(spec.defaultString);
         knob = k;
         break;
     }
     }
 
-    knob->setName(NativeKnobRepeat::knobName(spec.stem, block));
     if (!spec.hint.empty()) {
         knob->setHintToolTip(spec.hint);
     }

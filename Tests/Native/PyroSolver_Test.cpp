@@ -760,16 +760,29 @@ TEST_F(PyroSolverTest, ExportFieldsEditsKeepTheSolvedFrames)
     std::string error;
     ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 3., &detail, &error)) << error;
     ASSERT_EQ(3u, pyro->getSolvedFrameCount());
+    // solveHash() is private: the frames still kept after each edit tell an edit that dropped
+    // them from a render that looked them up under another hash.
+    const auto keptNow = [&]() {
+        int resident = 0;
+        const bool hasResident = pyro->getResidentFrame(&resident);
+
+        return std::to_string(pyro->getKeptFrames().size()) + " kept, " + std::to_string(pyro->getSimCache().ramFrameCount()) + " in RAM, resident frame " + (hasResident ? std::to_string(resident) : std::string("none"));
+    };
+    std::string kept = "after the first pull: " + keptNow();
 
     setInt(node, kPyroSolverParamFieldsToExport, 4);
+    kept += "; after Fields To Export: " + keptNow();
     setString(node, NativeKnobRepeat::knobName(kPyroSolverExportField, 4).c_str(), kPyroTemperatureField);
+    kept += "; after Field 4: " + keptNow();
     for (int block = 2; block <= 3; ++block) {
         setBool(node, NativeKnobRepeat::knobName(kPyroSolverExportEnabled, block).c_str(), false);
     }
+    kept += "; after Export 2 and 3: " + keptNow();
     setChoice(node, NativeKnobRepeat::knobName(kPyroSolverExportVisualization, 1).c_str(), (int)ePyroExportVisualizationInvisible);
+    kept += "; after Visualization 1: " + keptNow();
 
     ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 3., &detail, &error)) << error;
-    EXPECT_EQ(3u, pyro->getSolvedFrameCount()) << "an Export Fields edit solved the simulation again";
+    EXPECT_EQ(3u, pyro->getSolvedFrameCount()) << "an Export Fields edit solved the simulation again; " << kept;
     ASSERT_TRUE(detail != NULL);
     std::vector<std::string> names;
     detail->primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {

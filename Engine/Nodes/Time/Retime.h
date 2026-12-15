@@ -149,15 +149,6 @@ public:
     virtual Sample sample(double time, ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
-     * @brief The slope of sourceTime() at time: the difference of the source times half a frame
-     * either side. Where a Bounce turns, a Loop wraps, a Hold starts or Black begins inside one of
-     * those halves, the other half's one-sided difference; where a Bounce turns at time itself,
-     * the half in the output frame's own segment, the new range's when time is inside it. 0 where
-     * the output holds, 1 where it reads nothing.
-     **/
-    virtual double speed(double time, ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
-
-    /**
      * @brief The new range, its ends rounded outwards to whole frames.
      **/
     virtual void getFrameRange(double* first,

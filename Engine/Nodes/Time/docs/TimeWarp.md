@@ -39,12 +39,7 @@ what is made of them depends on its kind.
   frame with the largest weight is shown unchanged instead.
 - **VDB volumes** travel as geometry but are never averaged: a frame holding one makes Blend and
   Box take the frame with the largest weight.
-- **Velocity.** A point or vertex velocity `v` (three floats tagged as a vector) is multiplied by
-  the node's speed at the output frame, whether one frame is read or several are blended, so
-  motion blur downstream matches the retimed motion: double speed doubles `v`, a held frame
-  zeroes it and playing backwards flips it. The speed is the slope of `lookup` at the output
-  frame. A single frame without `v` is passed on sharing its input's storage, a blend shares
-  what no frame changes; at speed 1 a single frame is the input's geometry itself.
+- **Attributes.** Every attribute, including a velocity `v`, passes through unchanged, so rescale a velocity downstream if the new speed needs it. A single frame is passed on sharing its input's storage, a blend shares what no frame changes.
 - **USD scenes** are refused: the node cannot be connected to a scene, and an edge that comes to
   carry one puts the node in error.
 

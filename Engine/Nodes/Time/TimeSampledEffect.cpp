@@ -71,52 +71,6 @@ isWholeFrame(double time,
     return true;
 }
 
-void
-scaleTuples(GeoAttribute& attribute,
-            double factor)
-{
-    if (attribute.storage() == eGeoStorageFloat32) {
-        const float f = (float)factor;
-        attribute.visitPagesForWriting<float>([f](const GeoMutablePageView<float>& page) {
-            const std::size_t n = page.count * (std::size_t)page.tupleSize;
-            for (std::size_t i = 0; i < n; ++i) {
-                page.values[i] *= f;
-            }
-        });
-    } else {
-        attribute.visitPagesForWriting<double>([factor](const GeoMutablePageView<double>& page) {
-            const std::size_t n = page.count * (std::size_t)page.tupleSize;
-            for (std::size_t i = 0; i < n; ++i) {
-                page.values[i] *= factor;
-            }
-        });
-    }
-}
-
-// Multiplies the point and vertex velocities "v" by factor. Without one the builder, and so every
-// page of the detail, is left untouched.
-void
-scaleVelocity(GeoDetailBuilder& builder,
-              double factor)
-{
-    for (GeoAttribClassEnum cls : { eGeoAttribClassPoint, eGeoAttribClassVertex }) {
-        const GeoAttribute* v = builder.detail().findAttribute(cls, "v");
-        if (!v || v->isArray() || (v->tupleSize() != 3) || (v->typeInfo() != eGeoTypeInfoVector) || ((v->storage() != eGeoStorageFloat32) && (v->storage() != eGeoStorageFloat64))) {
-            continue;
-        }
-        GeoAttribute* writable = builder.attributeForWriting(cls, "v");
-        if (writable) {
-            scaleTuples(*writable, factor);
-        }
-    }
-}
-
-bool
-hasVelocity(const GeoDetail& detail)
-{
-    return detail.findAttribute(eGeoAttribClassPoint, "v") || detail.findAttribute(eGeoAttribClassVertex, "v");
-}
-
 // The earliest on a tie, as geoTimeBlend() picks its base.
 std::size_t
 heaviest(const TimeSample::Sample& s)
@@ -269,7 +223,7 @@ TimeSampledEffect::route(double time,
         return Route::none();
     }
     const Sample s = routedSample(source, time, view);
-    if (rendersGeometry(source, s, time, view)) {
+    if (rendersGeometry(source, s)) {
         return Route::none();
     }
     switch (s.kind) {
@@ -318,28 +272,17 @@ TimeSampledEffect::pullsInputInRender(int inputNb,
     return (s.kind == Sample::eBlend) && !s.times.empty();
 }
 
-double
-TimeSampledEffect::speed(double /*time*/,
-                         ViewIdx /*view*/) const
-{
-    return 1.;
-}
-
 bool
 TimeSampledEffect::rendersGeometry(const EffectInstancePtr& source,
-                                   const Sample& s,
-                                   double time,
-                                   ViewIdx view) const
+                                   const Sample& s) const
 {
     if (!source || !source->producesGeometryData() || s.times.empty()) {
         return false;
     }
     switch (s.kind) {
     case Sample::eBlack:
-        return false;
     case Sample::eInput:
-        // A route cannot rescale velocities, so only speed 1 stays one.
-        return std::abs(speed(time, view) - 1.) > kWholeFrameTolerance;
+        return false;
     case Sample::eBlend:
         return true;
     }
@@ -358,31 +301,19 @@ TimeSampledEffect::renderGeometry(const GeoRenderActionArgs& args,
 
         return eStatusOK;
     }
-    const double factor = speed(args.time, args.view);
-    const GeoBuildFunc rescale = [factor](GeoDetailBuilder& builder, std::string* /*error*/) {
-        scaleVelocity(builder, factor);
-
-        return eStatusOK;
-    };
+    const GeoBuildFunc passThrough = [](GeoDetailBuilder& /*builder*/, std::string* /*error*/) { return eStatusOK; };
     if (s.kind == Sample::eInput) {
         GeoRenderActionArgs atSample = args;
         atSample.time = s.times[0];
 
-        return renderGeometryFromInput(atSample, 0, rescale, outputDetail, errorMessage);
+        return renderGeometryFromInput(atSample, 0, passThrough, outputDetail, errorMessage);
     }
 
     const GeoDetailConstPtr blended = blendGeometry(args, s, errorMessage);
     if (!blended) {
         return eStatusFailed;
     }
-    if ((factor == 1.) || !hasVelocity(*blended)) {
-        *outputDetail = blended;
-
-        return eStatusOK;
-    }
-    GeoDetailBuilder builder(*blended);
-    scaleVelocity(builder, factor);
-    *outputDetail = std::make_shared<const GeoDetail>(builder.finish());
+    *outputDetail = blended;
 
     return eStatusOK;
 }
@@ -487,7 +418,7 @@ TimeSampledEffect::getFramesNeeded(double time,
 {
     const EffectInstancePtr source = getInput(0);
     const Sample s = routedSample(source, time, view);
-    if ((s.kind == Sample::eBlack) || ((s.kind == Sample::eInput) && !rendersGeometry(source, s, time, view))) {
+    if ((s.kind == Sample::eBlack) || ((s.kind == Sample::eInput) && !rendersGeometry(source, s))) {
         return StagedImageEffect::getFramesNeeded(time, view);
     }
     FramesNeededMap frames;

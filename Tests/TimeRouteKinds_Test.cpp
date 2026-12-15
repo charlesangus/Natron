@@ -234,38 +234,6 @@ protected:
         return s.times.empty() ? std::numeric_limits<double>::quiet_NaN() : s.times[0];
     }
 
-    void expectVelocityScaled(const NodePtr& node,
-                              double time,
-                              const NodePtr& source,
-                              double sourceTime,
-                              double factor)
-    {
-        const GeoDetailConstPtr out = geometryAt(node, time);
-        const GeoDetailConstPtr in = geometryAt(source, sourceTime);
-        ASSERT_NE(nullptr, out.get());
-        ASSERT_NE(nullptr, in.get());
-        ASSERT_EQ(in->pointCount(), out->pointCount());
-        for (GeoIndex i = 0; i < in->pointCount(); ++i) {
-            const std::array<double, 3> pIn = in->pointPosition(in->pointMap().offsetFromIndex(i));
-            const std::array<double, 3> pOut = out->pointPosition(out->pointMap().offsetFromIndex(i));
-            for (int c = 0; c < 3; ++c) {
-                EXPECT_NEAR(pIn[c], pOut[c], 1e-9) << "P of point " << i << " at " << time;
-            }
-        }
-        const std::vector<std::array<double, 3>> vIn = velocitiesOf(in);
-        const std::vector<std::array<double, 3>> vOut = velocitiesOf(out);
-        ASSERT_EQ((std::size_t)in->pointCount(), vIn.size());
-        ASSERT_EQ(vIn.size(), vOut.size());
-        bool moving = false;
-        for (std::size_t i = 0; i < vIn.size(); ++i) {
-            for (int c = 0; c < 3; ++c) {
-                EXPECT_NEAR(factor * vIn[i][c], vOut[i][c], 1e-4 * (1. + std::abs(vIn[i][c]))) << "v of point " << i << " at " << time;
-                moving = moving || (std::abs(vIn[i][c]) > 1e-3);
-            }
-        }
-        EXPECT_TRUE(moving) << "the source at " << sourceTime << " has no velocity to scale";
-    }
-
     // The geometry of node at time is that of source at sourceTime.
     void expectGeometryOf(const NodePtr& node,
                           double time,
@@ -583,7 +551,7 @@ TEST_F(TimeRouteKindsTest, RetimeBlendFallsBackWhenTopologyChanges)
     EXPECT_EQ(first->contentHash(), at3->contentHash());
 }
 
-TEST_F(TimeRouteKindsTest, RetimeScalesVelocityBySpeed)
+TEST_F(TimeRouteKindsTest, RetimePassesVelocityThroughUnchanged)
 {
     NodePtr source = createMovingCubeWithVelocity();
     ASSERT_TRUE(source != NULL);
@@ -594,30 +562,22 @@ TEST_F(TimeRouteKindsTest, RetimeScalesVelocityBySpeed)
 
     // Output frame 4 reads source frame 1 + 3 * 2.
     EXPECT_DOUBLE_EQ(7., sampledFrameOf(retime, 4.));
-    EXPECT_EQ(Route::Kind::None, routeAt(retime, 4.).kind);
-    expectVelocityScaled(retime, 4., source, 7., 2.);
-
-    // Reversed, the original range plays from Original Out (100) downwards.
-    setKnob<KnobBool>(retime, kRetimeParamReverse, true);
-    const double reversed = sampledFrameOf(retime, 45.);
-    EXPECT_DOUBLE_EQ(12., reversed);
-    expectVelocityScaled(retime, 45., source, reversed, -2.);
-}
-
-TEST_F(TimeRouteKindsTest, TimeWarpHoldZeroesVelocity)
-{
-    NodePtr source = createMovingCubeWithVelocity();
-    ASSERT_TRUE(source != NULL);
-    NodePtr warp = createOver(PLUGINID_NATRON_TIMEWARP, source);
-    ASSERT_TRUE(warp != NULL);
-    KnobDoublePtr lookup = std::dynamic_pointer_cast<KnobDouble>(warp->getKnobByName(kTimeWarpParamLookup));
-    ASSERT_TRUE(lookup != NULL);
-    lookup->removeAnimation(ViewSpec::all(), 0);
-    lookup->setValueAtTime(1, 10., ViewSpec::all(), 0);
-    lookup->setValueAtTime(20, 10., ViewSpec::all(), 0);
-
-    EXPECT_EQ(Route::Kind::None, routeAt(warp, 5.).kind);
-    expectVelocityScaled(warp, 5., source, 10., 0.);
+    const GeoDetailConstPtr out = geometryAt(retime, 4.);
+    const GeoDetailConstPtr in = geometryAt(source, 7.);
+    ASSERT_NE(nullptr, out.get());
+    ASSERT_NE(nullptr, in.get());
+    const std::vector<std::array<double, 3>> vIn = velocitiesOf(in);
+    const std::vector<std::array<double, 3>> vOut = velocitiesOf(out);
+    ASSERT_FALSE(vIn.empty());
+    ASSERT_EQ(vIn.size(), vOut.size());
+    bool moving = false;
+    for (std::size_t i = 0; i < vIn.size(); ++i) {
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_DOUBLE_EQ(vIn[i][c], vOut[i][c]) << "v of point " << i;
+            moving = moving || (std::abs(vIn[i][c]) > 1e-3);
+        }
+    }
+    EXPECT_TRUE(moving);
 }
 
 TEST_F(TimeRouteKindsTest, SpeedOneKeepsTheRoute)
@@ -700,32 +660,6 @@ TEST_F(TimeRouteKindsTest, ADeepBlendNeedsOnlyItsHeaviestFrame)
     EXPECT_DOUBLE_EQ(2., view->second[0].min);
     EXPECT_DOUBLE_EQ(2., view->second[0].max);
     EXPECT_DOUBLE_EQ(2., deepSourceTimeOf(retime, 4.));
-}
-
-TEST_F(TimeRouteKindsTest, TimeWarpSpeedIsTheLookupSlope)
-{
-    NodePtr cube = createMovingCube();
-    ASSERT_TRUE(cube != NULL);
-    NodePtr warp = createOver(PLUGINID_NATRON_TIMEWARP, cube);
-    ASSERT_TRUE(warp != NULL);
-    KnobDoublePtr lookup = std::dynamic_pointer_cast<KnobDouble>(warp->getKnobByName(kTimeWarpParamLookup));
-    ASSERT_TRUE(lookup != NULL);
-    lookup->removeAnimation(ViewSpec::all(), 0);
-    lookup->setValueAtTime(1, 1., ViewSpec::all(), 0);
-    lookup->setValueAtTime(5, 20., ViewSpec::all(), 0);
-    lookup->setValueAtTime(9, 22., ViewSpec::all(), 0);
-    for (double frame : { 1., 5., 9. }) {
-        KeyFrame key;
-        EXPECT_TRUE(lookup->setInterpolationAtTime(eCurveChangeReasonInternal, ViewSpec::all(), 0, frame, eKeyframeTypeCubic, &key));
-    }
-    TimeSampledEffect* effect = dynamic_cast<TimeSampledEffect*>(warp->getEffectInstance().get());
-    ASSERT_TRUE(effect != NULL);
-
-    // Across a curved key segment a one-frame secant differs from the slope.
-    const double slope = lookup->getDerivativeAtTime(3., ViewSpec(0), 0);
-    const double secant = lookup->getValueAtTime(3.5, 0, ViewIdx(0)) - lookup->getValueAtTime(2.5, 0, ViewIdx(0));
-    EXPECT_GT(std::abs(secant - slope), 1e-3);
-    EXPECT_NEAR(slope, effect->speed(3., ViewIdx(0)), 1e-9);
 }
 
 TEST_F(TimeRouteKindsTest, ARetimeRefusesAScene)

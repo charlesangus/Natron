@@ -81,10 +81,9 @@ Sample filter(Filter filter, double s, double low, double high, double keepLow, 
  * input at one time, black, or a weighted mean of whole input frames that renders on the CPU or
  * the GPU through TimeBlend. A node with a polymorphic Source routes deep and raw data too, a
  * blend of deep taking its Nearest frame, and refuses a USD scene as TimeRouteNode does.
- * Geometry is routed while the node plays at speed 1 and its sample is a single frame; otherwise
- * renderGeometry() reads the input at the sample's times, blends several through a
- * GeoTimeBlendAccumulator, pulling them one at a time, and scales a point or vertex velocity "v"
- * by speed(). Owns the Filter and Shutter knobs.
+ * Geometry is routed while its sample is a single frame; otherwise renderGeometry() reads the
+ * input at the sample's times and blends several through a GeoTimeBlendAccumulator, pulling them
+ * one at a time. Every attribute passes through unchanged. Owns the Filter and Shutter knobs.
  **/
 class TimeSampledEffect
     : public StagedImageEffect {
@@ -96,13 +95,6 @@ public:
     virtual ~TimeSampledEffect();
 
     virtual Sample sample(double time, ViewIdx view) const WARN_UNUSED_RETURN = 0;
-
-    /**
-     * @brief How many input frames the output advances per output frame at time: the slope of
-     * the node's input-time mapping, negative when the input plays backwards and 0 where it holds.
-     * Geometry velocities are multiplied by it. 1 by default.
-     **/
-    virtual double speed(double time, ViewIdx view) const WARN_UNUSED_RETURN;
 
     virtual Route route(double time,
                         ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -163,9 +155,7 @@ private:
                                     std::string* errorMessage) WARN_UNUSED_RETURN;
 
     bool rendersGeometry(const EffectInstancePtr& source,
-                         const Sample& s,
-                         double time,
-                         ViewIdx view) const WARN_UNUSED_RETURN;
+                         const Sample& s) const WARN_UNUSED_RETURN;
 
     virtual bool isOpIdentity(double time,
                               const RenderScale& scale,

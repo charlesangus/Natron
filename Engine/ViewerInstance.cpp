@@ -1463,6 +1463,12 @@ ViewerInstance::initializeKnobs()
                                                                    "it in its own space."));
     mapSiblingOverlays->setDefaultValue(true);
     createMarkerKnobs(this, page);
+    KnobBoolPtr showVisualisers = createViewerKnob<KnobBool>(this, page, tr("Show Visualisers"), kViewerParamShowVisualisers,
+                                                             tr("Draws the viewer's visualisers over the geometry in the 3D view."));
+    showVisualisers->setDefaultValue(true);
+    KnobStringPtr visualisers = createViewerKnob<KnobString>(this, page, tr("Visualisers"), kViewerParamVisualisers,
+                                                             tr("The viewer's visualisers, as JSON."));
+    visualisers->setSecretByDefault(true);
     KnobDoublePtr sdfAdaptivity = createViewerKnob<KnobDouble>(this, page, tr("SDF Adaptivity"), kViewerParamSdfAdaptivity,
                                                                tr("How far the isosurface an SDF is shown as in the 3D view merges "
                                                                   "polygons where the surface is flat, from 0, every voxel's polygons, "
@@ -7779,6 +7785,30 @@ ViewerInstance::getMarkerCategory() const
     readMarkerKnob(*this, kViewerParamMarkerCategory, &category);
 
     return ViewerMarkerCategoryEnum(std::clamp(category, int(eViewerMarkerCategoryDisplayed), int(eViewerMarkerCategoryCount) - 1));
+}
+
+std::vector<GeoVisualiser>
+ViewerInstance::getVisualisers() const
+{
+    std::string json;
+    readMarkerKnob(*this, kViewerParamVisualisers, &json);
+
+    return geoVisualisersFromJson(json);
+}
+
+bool
+ViewerInstance::getShowVisualisers() const
+{
+    bool show = true;
+    readMarkerKnob(*this, kViewerParamShowVisualisers, &show);
+
+    return show;
+}
+
+std::optional<GeoVisualiser>
+ViewerInstance::surfaceColourVisualiser() const
+{
+    return firstActiveColourVisualiser(getVisualisers());
 }
 
 void

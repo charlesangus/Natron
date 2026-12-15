@@ -293,6 +293,7 @@ set(Tests_SOURCES
     ViewerDisplayTransform_Test.cpp
     ViewerKnobs_Test.cpp
     ViewerMarkerCategories_Test.cpp
+    ViewerVisualisers_Test.cpp
     ViewerScheduler_Test.cpp
     ViewerStaleState_Test.cpp
     RefiningOutputCache_Test.cpp

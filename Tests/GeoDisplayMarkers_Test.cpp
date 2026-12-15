@@ -1115,3 +1115,28 @@ TEST_F(GeoDisplayMarkersTest, AFogVolumePackedTwiceIsDrawnThroughBothInstancers)
         EXPECT_EQ(SceneGuides::hitVolume(ray, *served, std::vector<int> { 0 }, &entering, &leaving), 0) << centre;
     }
 }
+
+TEST(GeoDisplayOptionsVisualisers, EqualityFollowsAVisualiserEdit)
+{
+    GeoDisplayOptions a;
+    GeoVisualiser v;
+    v.attribute = "Cd";
+    a.visualisers.push_back(v);
+    GeoDisplayOptions b = a;
+    EXPECT_TRUE(a == b);
+
+    b.visualisers[0].rangeMax = 2.;
+    EXPECT_FALSE(a == b);
+
+    b = a;
+    b.visualisers[0].active = false;
+    EXPECT_FALSE(a == b);
+
+    b = a;
+    b.showVisualisers = false;
+    EXPECT_FALSE(a == b);
+
+    b = a;
+    b.visualisers.clear();
+    EXPECT_FALSE(a == b);
+}

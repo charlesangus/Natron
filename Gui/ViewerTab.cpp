@@ -2045,7 +2045,7 @@ ViewerTab::refreshFromViewerKnob(const std::string& name)
         refreshFrameRangeFromKnobs();
         abortViewersAndRefresh();
     } else if ((name == kViewerParamMaxSamples) || (name == kViewerParamRefinementPaused) || (name == kViewerParamRenderEverything) || isMarkerKnob(name)
-               || (name == kViewerParamSdfAdaptivity)) {
+               || (name == kViewerParamSdfAdaptivity) || (name == kViewerParamVisualisers) || (name == kViewerParamShowVisualisers)) {
         refreshSceneRenderFromKnobs();
     } else if (name == kViewerParamApplyCameraExposure) {
         refreshCameraExposureControls();
@@ -2179,6 +2179,8 @@ ViewerTab::refreshSceneRenderFromKnobs()
     GeoDisplayOptions geoOptions;
     if (_imp->viewerNode) {
         geoOptions.markers = _imp->viewerNode->getMarkerOptions();
+        geoOptions.visualisers = _imp->viewerNode->getVisualisers();
+        geoOptions.showVisualisers = _imp->viewerNode->getShowVisualisers();
     }
     if (_imp->groupList) {
         geoOptions.highlightGroups = _imp->groupList->highlightGroups();

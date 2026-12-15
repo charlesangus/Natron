@@ -41,6 +41,7 @@
 #include "Engine/Geo/GeoVDBDisplayMesh.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/ViewerMarkers.h"
+#include "Engine/ViewerVisualisers.h"
 #include "Gui/SceneStageEditor.h"
 
 class QPainter;
@@ -61,6 +62,8 @@ struct GeoDisplayOptions {
     std::vector<GeoHighlightGroup> highlightGroups;
     // How far the isosurface an SDF is shown as merges polygons on flat parts, 0 to 1.
     double sdfAdaptivity = kGeoVDBDisplayAdaptivity;
+    std::vector<GeoVisualiser> visualisers;
+    bool showVisualisers = true;
 
     bool operator==(const GeoDisplayOptions&) const = default;
 };

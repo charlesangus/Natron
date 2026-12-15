@@ -87,6 +87,11 @@ public:
     GpuStatus beginRasterUint(const GpuTexture& attachment, const std::array<uint32_t, 4>& clear,
                               const GpuTexture* depth = nullptr, float depthClear = 1.0f);
 
+    // Starts rendering into `attachment` again, keeping the texels the pass ended by the last endRaster() left in
+    // it, so a long draw can be split into passes with chargeWork() between them. Only the attachment of that pass
+    // qualifies, and no raster pass may have begun since. Without depth, since a pass does not store its depth.
+    GpuStatus beginRasterKeep(const GpuTexture& attachment);
+
     // Draws vertexCount vertices of instanceCount instances of `raster` with `blend`. `buffers` holds one
     // entry per storage binding of the raster and `push` is exactly its push-constant block.
     GpuStatus draw(GpuRasterId raster, GpuRasterBlend blend, std::span<const GpuBuffer* const> buffers,
@@ -365,7 +370,8 @@ private:
     GpuStatus bindRaster(const char* where, GpuRasterId raster, GpuRasterBlend blend,
                          std::span<const GpuBuffer* const> buffers, std::span<const std::byte> push);
     GpuStatus rasterPipeline(GpuRasterId raster, GpuRasterBlend blend, std::shared_ptr<GpuRasterPipeline>& out);
-    GpuStatus openRaster(const char* where, const GpuTexture& attachment, const VkClearColorValue& clear,
+    // A null `clear` keeps the attachment's texels, which the last endRaster() left for a copy.
+    GpuStatus openRaster(const char* where, const GpuTexture& attachment, const VkClearColorValue* clear,
                          const GpuTexture* depth, float depthClear);
     GpuStatus rasterDescriptorSet(VkDescriptorSetLayout layout, uint32_t storageBuffers, VkDescriptorSet& out);
     void ownershipBarrier(const GpuBuffer& buffer, VkDeviceSize offset, VkDeviceSize bytes, bool release);

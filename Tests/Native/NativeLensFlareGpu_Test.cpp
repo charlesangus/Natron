@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -1245,6 +1246,8 @@ const int kRegionWidth = 96;
 const int kRegionHeight = 64;
 const double kRegionTime = 1.;
 const qint64 kRegionFrameTimeoutMs = 120000;
+// How long an aborted frame may take to end once a command buffer finished and the abort was set.
+const qint64 kAbortDeadlineMs = 1000;
 const char* const kGlassCatalogue = NATRON_TESTS_FIXTURES_DIR "/../../Gui/Resources/Optics/glass.json";
 const char* const kGrazingLens = "Classic Designs/sonnar50";
 
@@ -1360,6 +1363,24 @@ struct NoRasterFloatBlend {
 
     NoRasterFloatBlend(const NoRasterFloatBlend&) = delete;
     NoRasterFloatBlend& operator=(const NoRasterFloatBlend&) = delete;
+};
+
+// Splits a record context at every charge and runs hook after each command buffer finishes, while it lives.
+struct SplitEveryCharge {
+    explicit SplitEveryCharge(const std::function<void()>& hook)
+    {
+        gpu::GpuRecordContext::setBatchWorkForTests(1);
+        gpu::GpuRecordContext::setBatchFinishedHookForTests(hook);
+    }
+
+    ~SplitEveryCharge()
+    {
+        gpu::GpuRecordContext::setBatchFinishedHookForTests(std::function<void()>());
+        gpu::GpuRecordContext::setBatchWorkForTests(0);
+    }
+
+    SplitEveryCharge(const SplitEveryCharge&) = delete;
+    SplitEveryCharge& operator=(const SplitEveryCharge&) = delete;
 };
 
 } // namespace
@@ -1897,6 +1918,61 @@ TEST_F(LensFlareGpuRegionTest, GrazingLensMatchesTheCpuEnergy)
     ASSERT_TRUE(flare != nullptr);
     ASSERT_TRUE(setKnobValue(flare, "lens", std::string(kGrazingLens)));
     expectParity(flare, false);
+}
+
+TEST_F(LensFlareGpuRegionTest, AbortBetweenGhostPassesEndsTheFrameWithinASecond)
+{
+    if (!gpuOrSkip() || !rasterRegionsOrSkip()) {
+        return;
+    }
+    const NodePtr flare = makeFlare();
+    ASSERT_TRUE(flare != nullptr);
+
+    clearCaches();
+    FrameRun run;
+    std::string error;
+    ASSERT_TRUE(prepareFrame(flare, &run, &error)) << error;
+    placeOnGpu(&run, flare);
+    ASSERT_EQ(1u, run.graph.regions.size());
+
+    const std::uint64_t passesBefore = gpu::lensFlareRasterPassCount();
+    QElapsedTimer clock;
+    std::atomic<int> batchesRun { 0 };
+    std::atomic<qint64> abortedAtMs { -1 };
+    const AbortableRenderInfoPtr abortInfo = run.abortInfo;
+    {
+        const SplitEveryCharge split([&]() {
+            if (batchesRun.fetch_add(1) == 0) {
+                abortedAtMs = clock.elapsed();
+                abortInfo->setAborted();
+            }
+        });
+        clock.start();
+        run.future = _scheduler->submit(run.context, std::move(run.graph), RenderScheduler::Priority::Interactive);
+        while (!run.future->isFinished() && (clock.elapsed() < kRegionFrameTimeoutMs)) {
+            QThread::msleep(1);
+        }
+        if (!run.future->isFinished()) {
+            // A frame that never ends is leaked rather than waited on, so that it fails the test instead of wedging it.
+            new FrameFuturePtr(run.future);
+            FAIL() << "the frame did not end once aborted";
+        }
+    }
+    const qint64 endedMs = clock.elapsed();
+    const std::uint64_t passes = gpu::lensFlareRasterPassCount() - passesBefore;
+    ASSERT_GE(abortedAtMs.load(), 0) << "no command buffer finished before the frame ended";
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, run.future->wait());
+    EXPECT_LT(endedMs - abortedAtMs.load(), kAbortDeadlineMs);
+    ASSERT_GT(passes, 1u) << "the ghosts were drawn in one pass, so no stop could fall between them";
+    EXPECT_GE(batchesRun.load(), 1);
+    // Every pass ends a command buffer, and one more holds the work after the last.
+    EXPECT_LT((std::uint64_t)batchesRun.load(), passes) << "every recorded command buffer ran after the abort";
+    EXPECT_EQ(0, fallbacksOf(run));
+    EXPECT_EQ(0, renderRoICallsOf(run, flare)) << "the aborted region fell back to the CPU";
+    EXPECT_FALSE(appPTR->getGpuContext()->runtime()->isLost());
+
+    ASSERT_NO_FATAL_FAILURE(expectParity(flare, true));
+    EXPECT_FALSE(appPTR->getGpuContext()->runtime()->isLost());
 }
 
 #else // NATRON_HAVE_GPU

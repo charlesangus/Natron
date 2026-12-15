@@ -6,6 +6,7 @@
 #include "GpuRecord.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstring>
 #include <initializer_list>
@@ -25,10 +26,16 @@ namespace {
     constexpr VkDeviceSize kUpdateChunk = 65536;
     // Each compacted triangle's wireframe: three edges of two triangles each.
     constexpr uint32_t kWireVertices = 18;
+    // Ghosts per raster pass, the smallest piece of a flare a stop can fall between. Each pass loads and stores the
+    // whole attachment, about what one ghost covering it costs, so eight ghosts keep that traffic near a tenth of
+    // the pass while a pass stays a small share of the dozens of ghosts a lens keeps after culling.
+    constexpr uint32_t kGhostsPerPass = 8;
     constexpr uint32_t kDownsampleGroup = 16;
     constexpr uint32_t kOutputGroup = 16;
     constexpr uint32_t kGhostImageGroup = 16;
     constexpr uint32_t kStarburstGroup = 8;
+
+    std::atomic<uint64_t> gRasterPasses { 0 };
 
     GpuStatus refused(const char* function, const std::string& what)
     {
@@ -481,9 +488,17 @@ recordLensFlareRasterLights(GpuRecordContext& ctx,
     pass.imageWidth = image != nullptr ? imageWidth : 0;
     pass.imageHeight = image != nullptr ? imageHeight : 0;
 
-    if (GpuStatus s = ctx.beginRaster(*out.attachment, { 0.f, 0.f, 0.f, 0.f }); !s) {
-        return s;
-    }
+    // The first pass clears the attachment and every later one adds into what the passes before it left.
+    bool cleared = false;
+    const auto beginPass = [&]() -> GpuStatus {
+        gRasterPasses.fetch_add(1, std::memory_order_relaxed);
+        if (cleared) {
+            return ctx.beginRasterKeep(*out.attachment);
+        }
+        cleared = true;
+        return ctx.beginRaster(*out.attachment, { 0.f, 0.f, 0.f, 0.f });
+    };
+    const uint64_t targetPixels = (uint64_t)targetWidth * targetHeight;
     for (size_t l = 0; l < lights.size(); ++l) {
         const GpuLensFlareTrace& trace = *lights[l].trace;
         const GpuLensFlareTriangles& triangles = *lights[l].triangles;
@@ -503,35 +518,55 @@ recordLensFlareRasterLights(GpuRecordContext& ctx,
                                                                 &triangles.counts, &triangles.indices,
                                                                 &out.colours[l],
                                                                 image != nullptr ? image : &out.noImage };
-        if (ghostCount > 0 && !settings.wireframe) {
-            pass.slotBase = 0;
-            if (GpuStatus s = ctx.drawIndexedIndirect(GpuRasterId::lensflare_raster, GpuRasterBlend::Additive, buffers,
-                                                      std::as_bytes(std::span(&pass, 1)), triangles.indices,
-                                                      triangles.commands, ghostCount, firstGhost);
-                !s) {
+        for (uint32_t chunkFirst = firstGhost; chunkFirst < firstGhost + ghostCount;) {
+            const uint32_t chunkCount = std::min(kGhostsPerPass, firstGhost + ghostCount - chunkFirst);
+            if (GpuStatus s = beginPass(); !s) {
                 return s;
             }
-        } else if (ghostCount > 0) {
-            // Slots past a ghost's kept triangles draw nothing, so the draws cover every slot of the ghosts drawn.
-            const uint32_t firstSlot = trace.ghostRecords[firstGhost].triangleOffset;
-            const uint32_t endSlot = firstGhost + ghostCount < trace.ghostCount
-                ? trace.ghostRecords[firstGhost + ghostCount].triangleOffset
-                : trace.triangleTotal;
-            const uint32_t chunk = std::numeric_limits<uint32_t>::max() / kWireVertices;
-            for (uint32_t slot = firstSlot; slot < endSlot;) {
-                const uint32_t count = std::min(chunk, endSlot - slot);
-                pass.slotBase = slot;
-                if (GpuStatus s = ctx.draw(GpuRasterId::lensflare_wireframe, GpuRasterBlend::Additive, buffers,
-                                           std::as_bytes(std::span(&pass, 1)), count * kWireVertices, samples);
+            if (!settings.wireframe) {
+                pass.slotBase = 0;
+                if (GpuStatus s = ctx.drawIndexedIndirect(GpuRasterId::lensflare_raster, GpuRasterBlend::Additive,
+                                                          buffers, std::as_bytes(std::span(&pass, 1)),
+                                                          triangles.indices, triangles.commands, chunkCount,
+                                                          chunkFirst);
                     !s) {
                     return s;
                 }
-                slot += count;
+            } else {
+                // Slots past a ghost's kept triangles draw nothing, so the draws cover every slot of the ghosts drawn.
+                const uint32_t firstSlot = trace.ghostRecords[chunkFirst].triangleOffset;
+                const uint32_t endSlot = chunkFirst + chunkCount < trace.ghostCount
+                    ? trace.ghostRecords[chunkFirst + chunkCount].triangleOffset
+                    : trace.triangleTotal;
+                const uint32_t chunk = std::numeric_limits<uint32_t>::max() / kWireVertices;
+                for (uint32_t slot = firstSlot; slot < endSlot;) {
+                    const uint32_t count = std::min(chunk, endSlot - slot);
+                    pass.slotBase = slot;
+                    if (GpuStatus s = ctx.draw(GpuRasterId::lensflare_wireframe, GpuRasterBlend::Additive, buffers,
+                                               std::as_bytes(std::span(&pass, 1)), count * kWireVertices, samples);
+                        !s) {
+                        return s;
+                    }
+                    slot += count;
+                }
             }
+            if (GpuStatus s = ctx.endRaster(); !s) {
+                return s;
+            }
+            // Fragments are not known on the host, so each ghost is charged as covering the whole attachment.
+            if (GpuStatus s = ctx.chargeWork((uint64_t)chunkCount * samples * targetPixels); !s) {
+                return s;
+            }
+            chunkFirst += chunkCount;
         }
     }
-    if (GpuStatus s = ctx.endRaster(); !s) {
-        return s;
+    if (!cleared) {
+        if (GpuStatus s = beginPass(); !s) {
+            return s;
+        }
+        if (GpuStatus s = ctx.endRaster(); !s) {
+            return s;
+        }
     }
     if (factor == 1) {
         return ctx.copyToImage(out.image);
@@ -545,6 +580,12 @@ recordLensFlareRasterLights(GpuRecordContext& ctx,
     }
     return ctx.dispatch(GpuKernelId::lensflare_downsample, { &out.supersampled, &out.image }, downsample,
                         { out.width, out.height, 1 });
+}
+
+uint64_t
+lensFlareRasterPassCount()
+{
+    return gRasterPasses.load(std::memory_order_relaxed);
 }
 
 GpuStatus

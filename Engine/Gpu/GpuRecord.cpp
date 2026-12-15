@@ -669,7 +669,7 @@ GpuRecordContext::beginRaster(const GpuTexture& attachment, const std::array<flo
     for (size_t i = 0; i < 4; ++i) {
         value.float32[i] = clear[i];
     }
-    return openRaster(where, attachment, value, depth, depthClear);
+    return openRaster(where, attachment, &value, depth, depthClear);
 }
 
 GpuStatus
@@ -684,11 +684,21 @@ GpuRecordContext::beginRasterUint(const GpuTexture& attachment, const std::array
     for (size_t i = 0; i < 4; ++i) {
         value.uint32[i] = clear[i];
     }
-    return openRaster(where, attachment, value, depth, depthClear);
+    return openRaster(where, attachment, &value, depth, depthClear);
 }
 
 GpuStatus
-GpuRecordContext::openRaster(const char* where, const GpuTexture& attachment, const VkClearColorValue& clear,
+GpuRecordContext::beginRasterKeep(const GpuTexture& attachment)
+{
+    const char* where = "GpuRecordContext::beginRasterKeep";
+    if (rendered_ != &attachment) {
+        return { VK_ERROR_INITIALIZATION_FAILED, std::string(where) + ": the attachment is not the one the last raster pass ended" };
+    }
+    return openRaster(where, attachment, nullptr, nullptr, 1.0f);
+}
+
+GpuStatus
+GpuRecordContext::openRaster(const char* where, const GpuTexture& attachment, const VkClearColorValue* clear,
                              const GpuTexture* depth, float depthClear)
 {
     if (!isRaster()) {
@@ -706,11 +716,13 @@ GpuRecordContext::openRaster(const char* where, const GpuTexture& attachment, co
         return { VK_ERROR_INITIALIZATION_FAILED, std::string(where) + ": the depth texture is not a depth attachment of the colour attachment's extent" };
     }
 
-    // The draws read vertex, index and indirect data that earlier dispatches and copies wrote. The attachments'
-    // old texels are discarded, so an earlier pass's writes and copies need only finish first.
+    // The draws read vertex, index and indirect data that earlier dispatches and copies wrote. Cleared, the
+    // attachments' old texels are discarded, so an earlier pass's writes and copies need only finish first; kept,
+    // they come from the transfer layout endRaster() left them in, with the pass's writes made visible again.
     VkImageMemoryBarrier2 toAttachment[2] = {
         attachmentBarrier(attachment, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
-                          VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                          VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                          clear ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                           VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                           VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                           VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL),
@@ -735,9 +747,11 @@ GpuRecordContext::openRaster(const char* where, const GpuTexture& attachment, co
     VkRenderingAttachmentInfo colour { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
     colour.imageView = attachment.view();
     colour.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    colour.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    colour.loadOp = clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
     colour.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    colour.clearValue.color = clear;
+    if (clear) {
+        colour.clearValue.color = *clear;
+    }
     // Nothing reads the depth after the pass, so it need not be stored.
     VkRenderingAttachmentInfo depthInfo { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
     if (depth) {

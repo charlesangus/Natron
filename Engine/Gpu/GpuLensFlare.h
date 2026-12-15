@@ -413,7 +413,8 @@ struct GpuLensFlareRasterLight {
 
 // recordLensFlareRaster() of several lights into one attachment, in the order given, as LensFlare adds each light's
 // ghosts into the same image. A light with no ghosts draws nothing, and no lights leave the image black. Every light
-// must hold as many colours as its triangles have instances.
+// must hold as many colours as its triangles have instances. Each light's ghosts are drawn a few per raster pass,
+// with GpuRecordContext::chargeWork() after each pass, so that a stop can fall between command buffers of one image.
 GpuStatus recordLensFlareRasterLights(GpuRecordContext& ctx,
                                       std::span<const GpuLensFlareRasterLight> lights,
                                       const GpuBuffer* image,
@@ -421,6 +422,9 @@ GpuStatus recordLensFlareRasterLights(GpuRecordContext& ctx,
                                       uint32_t imageHeight,
                                       const GpuLensFlareRasterSettings& settings,
                                       GpuLensFlareRaster& out);
+
+// How many raster passes recordLensFlareRasterLights() has recorded in the process.
+uint64_t lensFlareRasterPassCount();
 
 // Mirrors OutputPass in Kernels/lensflare_output.slang.
 struct GpuLensFlareOutputPass {

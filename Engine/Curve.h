@@ -288,6 +288,9 @@ public:
 
     int getKeyFramesCount() const WARN_UNUSED_RETURN;
 
+    // Bumped by every change appendContentHash() can see. Any thread.
+    U64 getContentChanges() const WARN_UNUSED_RETURN;
+
     /**
      * @brief Whether the curve takes one value at every time: it has no keyframe, or its keyframes
      * all share one value with flat tangents, a single keyframe included.

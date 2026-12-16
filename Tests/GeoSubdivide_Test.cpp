@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 
@@ -85,9 +86,12 @@ edgeUses(const GeoDetail& d)
 }
 
 bool
-isHalfStep(float value)
+isMultipleOf(float value,
+             float step)
 {
-    return (std::abs(value) < 1e-5f) || (std::abs(value - 0.5f) < 1e-5f) || (std::abs(value - 1.f) < 1e-5f);
+    const float steps = value / step;
+
+    return std::abs(steps - std::round(steps)) < 1e-4f;
 }
 } // anonymous namespace
 
@@ -117,26 +121,47 @@ TEST(GeoSubdivide, CatmullClarkCubeLevelOneStaysClosed)
 
 TEST(GeoSubdivide, UVIsInterpolatedFaceVarying)
 {
-    // Each cube face carries the whole 0 to 1 square, so every child quad has one corner at the
-    // face centre (0.5, 0.5), and the seams keep the other values on the half steps.
+    // Each cube face owns one cell of a 3 x 2 atlas (cells 1/3 wide, 1/2 high). Face-varying
+    // interpolation keeps every child quad inside its face's cell with one corner at the cell
+    // centre, and the seams keep the other values on the cell's half steps.
+    const float cellW = 1.f / 3.f;
+    const float cellH = 0.5f;
     const GeoDetail out = subdivide(unitCube(), GeoSubdivideParams());
     const GeoAttribute* uv = out.findAttribute(eGeoAttribClassVertex, "uv");
     ASSERT_NE(nullptr, uv);
+    std::set<std::pair<int, int>> cellsWithCentres;
     out.primitiveMap().forEachLive([&](GeoIndex, GeoOffset primitive) {
         const GeoVertexRange range = out.primitiveVertices(primitive);
+        float uSum = 0.f;
+        float vSum = 0.f;
+        for (GeoOffset i = 0; i < range.count; ++i) {
+            const std::size_t vertex = (std::size_t)(range.start + i);
+            uSum += uv->get<float>(vertex, 0);
+            vSum += uv->get<float>(vertex, 1);
+        }
+        const int cellX = (int)std::floor(uSum / (float)range.count / cellW);
+        const int cellY = (int)std::floor(vSum / (float)range.count / cellH);
+        const float centreU = ((float)cellX + 0.5f) * cellW;
+        const float centreV = ((float)cellY + 0.5f) * cellH;
         int centres = 0;
         for (GeoOffset i = 0; i < range.count; ++i) {
             const std::size_t vertex = (std::size_t)(range.start + i);
             const float u = uv->get<float>(vertex, 0);
             const float v = uv->get<float>(vertex, 1);
-            EXPECT_TRUE(isHalfStep(u)) << u;
-            EXPECT_TRUE(isHalfStep(v)) << v;
-            if ((std::abs(u - 0.5f) < 1e-5f) && (std::abs(v - 0.5f) < 1e-5f)) {
+            EXPECT_TRUE(isMultipleOf(u, cellW * 0.5f)) << u;
+            EXPECT_TRUE(isMultipleOf(v, cellH * 0.5f)) << v;
+            EXPECT_GE(u, (float)cellX * cellW - 1e-5f) << u;
+            EXPECT_LE(u, (float)(cellX + 1) * cellW + 1e-5f) << u;
+            EXPECT_GE(v, (float)cellY * cellH - 1e-5f) << v;
+            EXPECT_LE(v, (float)(cellY + 1) * cellH + 1e-5f) << v;
+            if ((std::abs(u - centreU) < 1e-5f) && (std::abs(v - centreV) < 1e-5f)) {
                 ++centres;
             }
         }
         EXPECT_EQ(1, centres);
+        cellsWithCentres.insert(std::make_pair(cellX, cellY));
     });
+    EXPECT_EQ(6u, cellsWithCentres.size());
 }
 
 TEST(GeoSubdivide, PrimitiveGroupsFollowTheChildFaces)

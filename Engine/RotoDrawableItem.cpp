@@ -62,6 +62,7 @@
 #include "Engine/Project.h"
 #include "Engine/RenderStats.h"
 #include "Engine/RotoContext.h"
+#include "Engine/RotoCurveContext.h"
 #include "Engine/RotoLayer.h"
 #include "Engine/RotoStrokeItem.h"
 #include "Engine/Settings.h"
@@ -472,6 +473,15 @@ findPreviousOfItemInLayer(RotoLayer* layer,
         }
     }
 
+    {
+        RotoCurveContextPtr context = layer->getContext();
+        NodePtr host = context ? context->getNode() : NodePtr();
+        EffectInstancePtr hostEffect = host ? host->getEffectInstance() : EffectInstancePtr();
+        if (hostEffect && hostEffect->isPaintTreeRoot(*layer)) {
+            return 0;
+        }
+    }
+
     //Item was still not found, find in great parent layer
     RotoLayerPtr parentLayer = layer->getParentLayer();
     if (!parentLayer) {
@@ -575,6 +585,10 @@ RotoDrawableItem::rotoKnobChanged(const KnobIPtr& knob,
 #endif
     else if (knob == _imp->sourceColor) {
         refreshNodesConnections();
+        // A host may start the whole tree elsewhere when a stroke clones what lies under it.
+        if (const RotoCurveContextPtr context = getContext()) {
+            context->onStructureChanged();
+        }
     } else if (knob == _imp->effectStrength) {
         double strength = _imp->effectStrength->getValue();
         switch (type) {
@@ -837,6 +851,12 @@ RotoDrawableItem::isFrameInvariant() const
     if (!isGloballyActivated()) {
         return true;
     }
+    // Such a context draws every item at every frame (isActivated()), whatever its lifetime,
+    // which for a paint stroke defaults to a single frame.
+    const RotoCurveContextPtr context = getContext();
+    if (context && context->getIgnoreItemLifetimes()) {
+        return true;
+    }
     const KnobIPtr lifetimeKnobs[] = { _imp->lifeTime, _imp->lifeTimeFrame, _imp->activated };
     for (const KnobIPtr& knob : lifetimeKnobs) {
         bool hasExpression = false;
@@ -882,7 +902,8 @@ RotoDrawableItem::refreshNodesConnections()
         return;
     }
     RotoDrawableItem* previous = findPreviousInHierarchy();
-    NodePtr rotoPaintInput =  getContext()->getNode()->getInput(0);
+    EffectInstancePtr hostEffect = getContext()->getNode()->getEffectInstance();
+    NodePtr rotoPaintInput = hostEffect->getPaintTreeSourceFor(*this);
     NodePtr upstreamNode = previous ? previous->getMergeNode() : rotoPaintInput;
     RotoStrokeItem* isStroke = dynamic_cast<RotoStrokeItem*>(this);
     RotoStrokeType type;
@@ -942,7 +963,7 @@ RotoDrawableItem::refreshNodesConnections()
         if ( ( (type == eRotoStrokeTypeReveal) ||
                ( type == eRotoStrokeTypeClone) ) && ( reveal_i > 0) ) {
             shouldUseUpstreamForReveal = false;
-            revealInput = getContext()->getNode()->getInput(reveal_i - 1);
+            revealInput = hostEffect->getPaintTreeRevealSource(*this, reveal_i);
         }
         if (!revealInput && shouldUseUpstreamForReveal) {
             if (type != eRotoStrokeTypeSolid) {
@@ -1203,6 +1224,12 @@ RotoDrawableItem::isActivated(double time) const
 {
     if ( !isGloballyActivated() ) {
         return false;
+    }
+    {
+        const RotoCurveContextPtr context = getContext();
+        if (context && context->getIgnoreItemLifetimes()) {
+            return true;
+        }
     }
     try {
         RotoPaintItemLifeTimeTypeEnum lifetime = (RotoPaintItemLifeTimeTypeEnum)_imp->lifeTime->getValue();

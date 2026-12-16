@@ -1504,6 +1504,12 @@ std::pair<double, double> Curve::getXRange() const
     return std::make_pair(_imp->xMin, _imp->xMax);
 }
 
+U64
+Curve::getContentChanges() const
+{
+    return _imp->contentChanges.load();
+}
+
 int
 Curve::getKeyFramesCount() const
 {
@@ -2118,6 +2124,7 @@ Curve::onCurveChanged()
 void
 Curve::invalidateOwnerContentHash()
 {
+    ++_imp->contentChanges;
     if (_imp->owner) {
         _imp->owner->invalidateContentHash();
     }

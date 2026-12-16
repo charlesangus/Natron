@@ -122,6 +122,7 @@
 #include "Engine/Nodes/Scene/StormIdPass.h"
 #include "Engine/Nodes/Scene/StormPtexBindingFilter.h"
 #include "Engine/Nodes/Scene/StormPtexBudget.h"
+#include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #ifdef NATRON_HAVE_GPU
 #include "Engine/AppManager.h"
@@ -129,7 +130,6 @@
 #include "Engine/Gpu/GpuRecord.h"
 #include "Engine/GpuContext.h"
 #include "Engine/Nodes/Image/GpuRender.h"
-#include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
 #include "Engine/Nodes/Scene/Utility/WavefrontGpu.h"
 #include "Engine/RectI.h"
 #endif

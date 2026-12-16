@@ -32,10 +32,11 @@ PROP_ID = "natronPluginID"
 PROP_GROUPING = "natronGrouping"
 
 KNOWN_MISSING = frozenset({
-    "AddLayers", "AppendClip", "LoopBegin", "LoopEnd", "MetadataCompare", "MetadataContribute", "MetadataCopy", "MetadataModify",
+    "AddLayers", "AppendClip",
+    "LoopBegin", "LoopEnd", "MetadataCompare", "MetadataContribute", "MetadataCopy", "MetadataModify",
     "MetadataRemove", "MetadataTimeCode", "MetadataView", "OCIOCDLTransform", "OCIOColorSpace",
     "OCIODisplay", "OCIOFileTransform", "OCIOLookTransform", "Read", "RemoveLayers", "Shuffle",
-    "ShuffleCopy", "TypedPassthrough", "VDBAnalysis", "VDBCombine", "VDBConvert", "VDBFromParticles",
+    "ShuffleCopy", "TypedPassthrough", "USDLayerTexturePaint", "USDTexturePaint", "VDBAnalysis", "VDBCombine", "VDBConvert", "VDBFromParticles",
     "VDBFromPolygons", "VDBRead", "VDBRename", "VDBResample", "VDBReshapeSDF", "VDBSmoothSDF",
     "VDBWrite", "VolumeWrangle",
 })

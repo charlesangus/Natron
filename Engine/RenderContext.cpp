@@ -200,6 +200,12 @@ RenderContextName::choiceLabels(const std::string& name)
 }
 
 RenderContextName
+RenderContextName::udimTile()
+{
+    return RenderContextName("udim", "tile");
+}
+
+RenderContextName
 RenderContextName::oneUse(const std::string& owner,
                           const std::string& name)
 {

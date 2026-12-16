@@ -844,11 +844,13 @@ struct RotoLayerPrivate
     RotoItems items;
     RotoTransformKnobs transform;
     std::list<KnobIPtr> knobs;
+    std::list<KnobIPtr> hostKnobs;
 
     RotoLayerPrivate()
         : items()
         , transform()
         , knobs()
+        , hostKnobs()
     {
         transform.create(&knobs);
     }
@@ -1270,7 +1272,8 @@ public:
         effectStrength->populate();
         effectStrength->setDefaultValue(15);
         effectStrength->setMinimum(0);
-        effectStrength->setMaximum(100);
+        // A host painting in a finer space than the view's pixels stores the effect scaled past the toolbar's range.
+        effectStrength->setDisplayMaximum(100);
         knobs.push_back(effectStrength);
 
         pressureOpacity = std::make_shared<KnobBool>((KnobHolder*)NULL, tr(kRotoBrushPressureOpacityParamLabel), 1, true);
@@ -1535,6 +1538,46 @@ struct RotoStrokeItemPrivate
     mutable QMutex strokeDotPatternsMutex;
     std::vector<cairo_pattern_t*> strokeDotPatterns;
 
+    // A curve as it was at one change count, which it is again while the count stays.
+    struct CurveAt {
+        CurvePtr curve;
+        U64 changes = 0;
+
+        bool current() const
+        {
+            return curve && (curve->getContentChanges() == changes);
+        }
+    };
+
+    // What evaluateStroke() made of one sub-stroke, kept while its curves and the settings stay, so
+    // that a growing stroke evaluates only its last sub-stroke again.
+    struct EvaluatedStroke {
+        CurveAt x, y, pressure;
+        Transform::Matrix3x3 transform;
+        unsigned int mipmapLevel = 0;
+        double halfBrushSize = 0.;
+        bool pressureAffectsSize = false;
+        std::shared_ptr<const std::list<std::pair<Point, double>>> points;
+        RectD bbox;
+    };
+    // Each sub-stroke's curves' content hashes, kept the same way.
+    struct HashedStroke {
+        CurveAt curves[3];
+        U64 hashes[3] = { 0, 0, 0 };
+    };
+    // Each sub-stroke's bounding box, kept the same way, under the item's itemMutex.
+    struct BoxedStroke {
+        CurveAt x, y, pressure;
+        Transform::Matrix3x3 transform;
+        double halfBrushSize = 0.;
+        bool pressureAffectsSize = false;
+        RectD bbox;
+    };
+    std::vector<BoxedStroke> boxed;
+    mutable QMutex evaluatedMutex;
+    mutable std::vector<EvaluatedStroke> evaluated;
+    mutable std::vector<HashedStroke> hashed;
+
     RotoStrokeItemPrivate(RotoStrokeType type)
         : type(type)
         , finished(false)
@@ -1545,6 +1588,10 @@ struct RotoStrokeItemPrivate
         , wholeStrokeBboxWhilePainting()
         , strokeDotPatternsMutex()
         , strokeDotPatterns()
+        , boxed()
+        , evaluatedMutex()
+        , evaluated()
+        , hashed()
     {
         bbox.x1 = std::numeric_limits<double>::infinity();
         bbox.x2 = -std::numeric_limits<double>::infinity();
@@ -2115,7 +2162,7 @@ public:
             effectStrength->setHintToolTip( tr(kRotoBrushEffectParamHint) );
             effectStrength->setDefaultValue(15);
             effectStrength->setMinimum(0.);
-            effectStrength->setMaximum(100.);
+            effectStrength->setDisplayMaximum(100.);
             effectStrength->setDefaultAllDimensionsEnabled(false);
             effectStrength->setIsPersistent(false);
             strokePage->addKnob(effectStrength);

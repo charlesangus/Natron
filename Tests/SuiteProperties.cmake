@@ -22,7 +22,6 @@ set(_natron_serial_suites
 # several times over and starve their neighbours past the default timeout, so they run alone.
 set(_natron_core_hogging_suites
     NativeDenoiseProfiledReferenceTest
-    NativeDenoiseProfiledGpuTest
     NativeLoopFoldGpuTest
     NativeVectorGeneratorGpuTest
 )
@@ -38,8 +37,6 @@ set(_natron_long_suite_timeouts
     # Release: about 180 s per site (Bayer, X-Trans). Debug, alone: about 440 s and 500 s, as
     # the wavelet cases denoise the whole frame whatever the crop.
     NativeDenoiseProfiledReferenceTest 1800
-    # Debug llvmpipe: about 153 s alone.
-    NativeDenoiseProfiledGpuTest 900
     # Debug: about 440 s, almost all of it the 204,800 renders of the long feedback chain.
     NativeLoopFeedbackTest 1500
     # Whole optical-flow solves on llvmpipe, several in each case.
@@ -50,7 +47,6 @@ set(_natron_long_suite_timeouts
     # Debug llvmpipe on a loaded runner: 150 to 285 s with ten filters, most of it one frame per
     # filter and clamp, so it grows with the filter list and the wider kernels.
     NativeSplineWarpGpuTest 900
-    NativeFilterSpecGpuTest 900
     StagedResampleTest 900
     # Debug: about 234 s on a quiet runner, 28 to 38 s per case under load.
     GraphScalingConnectTest 900
@@ -58,6 +54,8 @@ set(_natron_long_suite_timeouts
     Seeds/LiveSessionConvergenceTest 900
     # About 147 s alone; see the serial list above.
     RotoPaintDirectCompositeTest 600
+    # 85 cases take about 133 s alone and go past 300 s beside other suites under `ctest -j` load.
+    USDTexturePaintTest 600
     # Debug under load: every case renders the chain several times, and one pass of the suite
     # takes minutes. The stall dump fires 75 s before the timeout and stops the process while it
     # attaches, which also trips the cases' wall-clock guards.
@@ -68,6 +66,17 @@ set(_natron_long_suite_timeouts
     # Thirty cases, twenty on llvmpipe: about 255 s on a quiet runner, past 300 s under load.
     Backends/NatronUtilityReflect 900
 )
+
+# Suites whose every case sits inside #ifdef NATRON_HAVE_GPU, so they are registered only in a
+# build with NATRON_GPU on. The other *Gpu* suites keep unguarded cases and register either way.
+if(NATRON_GPU)
+    list(APPEND _natron_core_hogging_suites NativeDenoiseProfiledGpuTest)
+    list(APPEND _natron_long_suite_timeouts
+        # Debug llvmpipe: about 153 s alone.
+        NativeDenoiseProfiledGpuTest 900
+        NativeFilterSpecGpuTest 900
+    )
+endif()
 
 set(_natron_long_suites "")
 set(_natron_long_timeouts "")

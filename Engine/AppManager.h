@@ -143,6 +143,12 @@ public:
     bool load( int argc, char **argv, const CLArgs& cl);
     bool loadW( int argc, wchar_t **argv, const CLArgs& cl);
 
+    /**
+     * @brief True once load() or loadW() has stopped on an error. In the GUI their result is the
+     * event loop's, so a failure cannot be told from it.
+     **/
+    bool hasLoadFailed() const;
+
 private:
 
     AppManager(const AppManager&) = delete;

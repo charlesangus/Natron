@@ -71,12 +71,17 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/SceneCaches.h"
+#include "Engine/Nodes/Scene/SceneDrawFilter.h"
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/Nodes/Scene/StormGLSection.h"
+#include "Engine/Nodes/Scene/StormPtexBudget.h"
+#include "Engine/Nodes/Scene/StormTextureBudget.h"
 #include "Engine/Nodes/Scene/USDProject3D.h"
 #include "Engine/ProjectColorManagement.h"
 #include "Engine/Settings.h"
@@ -94,6 +99,10 @@
 #include <pxr/imaging/hd/driver.h>
 #include <pxr/imaging/hdSt/renderDelegate.h>
 #include <pxr/imaging/hgi/tokens.h>
+#include <pxr/usd/sdf/assetPath.h>
+#include <pxr/usd/sdf/layer.h>
+#include <pxr/usd/usd/attribute.h>
+#include <pxr/usd/usd/stage.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 #include <pxr/usdImaging/usdImagingGL/renderParams.h>
 
@@ -2870,4 +2879,151 @@ TEST_F(SceneViewportStorm, TheSelectionPassDepthIsTheBeautysForATiltedPrim)
         EXPECT_LE(largestDepthDifference(engine, &covered), kDepthParity);
         EXPECT_GT(covered, 5000) << "the plane covers about 8000 pixels";
     });
+}
+
+namespace {
+// A card whose UsdPreviewSurface reads its diffuse colour from file through a UsdUVTexture, in the
+// raw colour space and with no fallback authored, as the texture paint display material is made.
+const char* const kLiveTextureCard = R"(#usda 1.0
+def Mesh "Card" (
+    prepend apiSchemas = ["MaterialBindingAPI"]
+)
+{
+    int[] faceVertexCounts = [4]
+    int[] faceVertexIndices = [0, 1, 2, 3]
+    point3f[] points = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)]
+    texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+        interpolation = "vertex"
+    )
+    rel material:binding = </Looks/Paint>
+}
+
+def Scope "Looks"
+{
+    def Material "Paint"
+    {
+        token outputs:surface.connect = </Looks/Paint/Surface.outputs:surface>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor.connect = </Looks/Paint/Texture.outputs:rgb>
+            token outputs:surface
+        }
+
+        def Shader "Texture"
+        {
+            uniform token info:id = "UsdUVTexture"
+            asset inputs:file
+            token inputs:sourceColorSpace = "raw"
+            float2 inputs:st.connect = </Looks/Paint/Reader.outputs:result>
+            float3 outputs:rgb
+        }
+
+        def Shader "Reader"
+        {
+            uniform token info:id = "UsdPrimvarReader_float2"
+            string inputs:varname = "st"
+            float2 outputs:result
+        }
+    }
+}
+)";
+
+const int kLiveTextureSide = 64;
+} // namespace
+
+// Live paint writes into the texture Storm samples by rebuilding its texture identifier from what
+// the material network recorded; once a render has loaded a material's live texture, the lookup
+// must find that very texture, during a stroke (stormLiveTextures) and for a rewrite of every
+// held one (stormHeldLiveTextures).
+TEST_F(SceneViewportStorm, LivePaintFindsTheTextureAStormMaterialHolds)
+{
+    if (_skip) {
+        return;
+    }
+    std::string error;
+    ASSERT_TRUE(SceneCaches::registerLiveTextures(&error)) << error;
+    const std::string uri = LiveTextureSource::makeUri("SceneViewportLivePaint", "rgba", 0x845ULL);
+    std::shared_ptr<LiveTextureBuffer> buffer = LiveTextureBuffer::create(kLiveTextureSide, kLiveTextureSide);
+    ASSERT_TRUE(bool(buffer));
+    for (int y = 0; y < kLiveTextureSide; ++y) {
+        float* row = buffer->getRow(y);
+        for (int x = 0; x < kLiveTextureSide; ++x) {
+            row[4 * x + 0] = 1.f;
+            row[4 * x + 1] = 0.f;
+            row[4 * x + 2] = 0.f;
+            row[4 * x + 3] = 1.f;
+        }
+    }
+    LiveTextureStore::instance().insert(uri, buffer);
+
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    ASSERT_TRUE(bool(layer));
+    ASSERT_TRUE(layer->ImportFromString(kLiveTextureCard));
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(layer);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdAttribute file = stage->GetAttributeAtPath(PXR_NS::SdfPath("/Looks/Paint/Texture.inputs:file"));
+    ASSERT_TRUE(bool(file));
+    ASSERT_TRUE(file.Set(PXR_NS::SdfAssetPath(uri)));
+
+    EngineLifecycle::registerAllSceneIndices();
+    PXR_NS::UsdImagingGLEngine::Parameters parameters;
+    parameters.rendererPluginId = PXR_NS::TfToken(kRenderDelegateStormId);
+    std::unique_ptr<PXR_NS::UsdImagingGLEngine, EngineLifecycle::Deleter<PXR_NS::UsdImagingGLEngine>> engine;
+    std::string instanceId;
+    {
+        const SceneDrawFilter::EngineScope scope;
+        {
+            const EngineLifecycle::Section section;
+
+            engine.reset(new PXR_NS::UsdImagingGLEngine(parameters));
+        }
+        instanceId = scope.getInstanceId();
+    }
+    ASSERT_TRUE(engine != nullptr);
+    ASSERT_TRUE(engine->GetHgi() != nullptr);
+    ASSERT_FALSE(instanceId.empty());
+
+    StormGLSection section;
+    section.collectWith(engine->GetHgi());
+    engine->SetRendererAov(PXR_NS::HdAovTokens->color);
+    engine->SetEnablePresentation(false);
+    engine->SetRenderBufferSize(PXR_NS::GfVec2i(kSize, kSize));
+    engine->SetFraming(PXR_NS::CameraUtilFraming(PXR_NS::GfRect2i(PXR_NS::GfVec2i(0, 0), kSize, kSize)));
+    PXR_NS::GfFrustum frustum;
+    frustum.SetPosition(PXR_NS::GfVec3d(0., 0., 5.));
+    frustum.SetPerspective(45., 1., 0.1, 100.);
+    engine->SetCameraState(frustum.ComputeViewMatrix(), frustum.ComputeProjectionMatrix());
+    PXR_NS::UsdImagingGLRenderParams params;
+    params.clearColor = PXR_NS::GfVec4f(0.f, 0.f, 0.f, 0.f);
+    params.drawMode = PXR_NS::UsdImagingGLDrawMode::DRAW_SHADED_SMOOTH;
+    params.enableLighting = false;
+    _watchdog.setPhase("render");
+    engine->Render(stage->GetPseudoRoot(), params);
+
+    EXPECT_FALSE(StormTextureBudget::getLiveTextureIdentifiers(instanceId, uri).empty()) << "no material recorded " << uri;
+
+    const StormLiveTextureLookups before = getStormLiveTextureLookups();
+    const std::vector<LiveGlTexture> stroke = stormLiveTextures(engine->GetHgi(), instanceId)(uri, -1, kLiveTextureSide, kLiveTextureSide);
+    const StormLiveTextureLookups after = getStormLiveTextureLookups();
+    EXPECT_EQ(1u, stroke.size());
+    EXPECT_EQ(before.found + 1, after.found);
+    EXPECT_EQ(before.unheld, after.unheld) << "a material recorded the texture but Storm holds none under its identifier";
+    EXPECT_EQ(before.mismatched, after.mismatched);
+    for (const LiveGlTexture& texture : stroke) {
+        EXPECT_NE(0u, texture.id);
+        EXPECT_EQ(kLiveTextureSide, texture.width);
+        EXPECT_EQ(kLiveTextureSide, texture.height);
+    }
+
+    const std::vector<LiveGlTexture> held = stormHeldLiveTextures(engine->GetHgi(), instanceId);
+    EXPECT_EQ(1u, held.size());
+    if (!stroke.empty() && !held.empty()) {
+        EXPECT_EQ(stroke.front().id, held.front().id);
+    }
+
+    section.collectWith(nullptr);
+    engine.reset();
+    LiveTextureStore::instance().clear();
 }

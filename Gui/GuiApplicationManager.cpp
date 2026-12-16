@@ -99,6 +99,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/NodeGui.h"
 #include "Gui/PreviewThread.h"
 #include "Gui/QtEnumConvert.h"
+#include "Gui/ScenePresentWindow.h"
 #include "Gui/SceneSelectionActions.h"
 #include "Gui/SceneViewport.h"
 #include "Gui/ShaderTweakPicker.h"
@@ -262,6 +263,9 @@ GuiApplicationManager::~GuiApplicationManager()
 {
     // A termination request delivered by an event loop pumped from here on must not reach a half-destroyed manager.
     markTeardownStarted("destroying the GUI application manager");
+    // main() ends the process with _exit right after this, which would cut a presenting thread off
+    // mid-swap.
+    ScenePresentWindow::stopAll();
     for (AppShortcuts::iterator it = _imp->_actionShortcuts.begin(); it != _imp->_actionShortcuts.end(); ++it) {
         for (GroupShortcuts::iterator it2 = it->second.begin(); it2 != it->second.end(); ++it2) {
             delete it2->second;

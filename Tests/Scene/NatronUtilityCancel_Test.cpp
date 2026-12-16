@@ -960,9 +960,11 @@ TEST_P(NatronUtilityCancelTile, AStopCutsATileShortBetweenItsLights)
     const Clock::time_point returned = Clock::now();
 
     stopper.join();
+#ifdef NATRON_HAVE_GPU
     if (finished && onGpu) {
         GPUTEST_SKIP() << "the device shaded " << lightCount << " lights over the frame before the stop came";
     }
+#endif
 
     const std::chrono::milliseconds took = std::chrono::duration_cast<std::chrono::milliseconds>(returned - stopped);
 

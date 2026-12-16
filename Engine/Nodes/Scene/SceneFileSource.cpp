@@ -27,10 +27,15 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <random>
+#include <thread>
 #include <tuple>
 
+#include <QDebug>
 #include <QFileInfo>
 #include <QString>
 
@@ -324,6 +329,10 @@ SceneFileSource::walk(const std::string& path)
     if (_walkHook) {
         _walkHook();
     }
+    const std::chrono::milliseconds delay = getWalkDelay();
+    if (delay.count() > 0) {
+        std::this_thread::sleep_for(delay);
+    }
     // Declared before the lock, so the layers let go of are destroyed after it is released.
     std::vector<PXR_NS::SdfLayerRefPtr> retired;
     std::lock_guard<std::mutex> lock(_mutex);
@@ -340,6 +349,52 @@ SceneFileSource::walk(const std::string& path)
 
     return (_digest.exchange(digest) != digest) ? eWalkDigestMoved : eWalkUnchanged;
 } // SceneFileSource::walk
+
+namespace {
+std::atomic<long long>&
+walkDelayMilliseconds()
+{
+    static std::atomic<long long> delay([]() {
+        const long long milliseconds = SceneFileSource::parseWalkDelay(std::getenv("NATRON_TEST_SCENE_WALK_DELAY_MS")).count();
+        if (milliseconds > 0) {
+            // A stray value outside a test slows every USD closure walk, so it must not go unseen.
+            qWarning("NATRON_TEST_SCENE_WALK_DELAY_MS is set: every USD file walk waits %lld ms.", milliseconds);
+        }
+
+        return milliseconds;
+    }());
+
+    return delay;
+}
+} // anonymous namespace
+
+std::chrono::milliseconds
+SceneFileSource::getWalkDelay()
+{
+    return std::chrono::milliseconds(walkDelayMilliseconds().load(std::memory_order_relaxed));
+}
+
+void
+SceneFileSource::setWalkDelayForTesting(std::chrono::milliseconds delay)
+{
+    walkDelayMilliseconds().store(delay.count(), std::memory_order_relaxed);
+}
+
+std::chrono::milliseconds
+SceneFileSource::parseWalkDelay(const char* value)
+{
+    if (!value) {
+        return std::chrono::milliseconds(0);
+    }
+    const char* const end = value + std::strlen(value);
+    long long milliseconds = 0;
+    const std::from_chars_result parsed = std::from_chars(value, end, milliseconds);
+    if ((parsed.ec != std::errc()) || (parsed.ptr != end) || (milliseconds <= 0)) {
+        return std::chrono::milliseconds(0);
+    }
+
+    return std::chrono::milliseconds(milliseconds);
+}
 
 void
 SceneFileSource::rekeyWhenTeardownIdle(const std::weak_ptr<const void>& owner,

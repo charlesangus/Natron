@@ -4998,10 +4998,20 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
     }
 
     ///Check that we were not aborted already
-    if (!isSequentialRender && ((activeInputNode->getHashValue() != inArgs.activeInputHash) || (inArgs.params->time != getTimeline()->currentFrame()))) {
-        renderEndedWithoutImage(inArgs.params->textureIndex, inArgs.params->abortInfo->getRenderAge());
+    if (!isSequentialRender) {
+        const bool timeMoved = inArgs.params->time != getTimeline()->currentFrame();
+        const bool hashMoved = !timeMoved && (activeInputNode->getHashValue() != inArgs.activeInputHash);
+        if (timeMoved || hashMoved) {
+            const U64 age = inArgs.params->abortInfo->getRenderAge();
+            renderEndedWithoutImage(inArgs.params->textureIndex, age);
+            // The timeline asks for the new time itself, but a hash a render moved without
+            // evaluate() asks for nothing.
+            if (hashMoved) {
+                _imp->requestAfterStaleHash(inArgs.params->textureIndex, age, inArgs.activeInputHash, inArgs.activeInputToRender);
+            }
 
-        return eViewerRenderRetCodeRedraw;
+            return eViewerRenderRetCodeRedraw;
+        }
     }
 
     ///Notify the gui we're rendering.
@@ -7173,6 +7183,73 @@ ViewerInstance::ViewerInstancePrivate::requestRefinement(const UpdateViewerParam
         }
         viewer->renderCurrentFrame(true);
     });
+}
+
+void
+ViewerInstance::ViewerInstancePrivate::requestAfterStaleHash(int textureIndex,
+                                                             U64 droppedAge,
+                                                             U64 droppedHash,
+                                                             const EffectInstancePtr& input)
+{
+    const EffectInstanceWPtr weakInput = input;
+    auto askAgain = [this, textureIndex, droppedAge, droppedHash, weakInput]() {
+        ViewerInstance* viewer = const_cast<ViewerInstance*>(instance);
+        if (viewer->isDoingSequentialRender()) {
+            return;
+        }
+        const U64 nextAge = (droppedAge == std::numeric_limits<U64>::max()) ? 0 : droppedAge + 1;
+        {
+            QMutexLocker k(&renderAgeMutex);
+            if (renderAge[textureIndex] != nextAge) {
+                return;
+            }
+        }
+        const EffectInstancePtr dropped = weakInput.lock();
+        if (!dropped) {
+            return;
+        }
+        const NodePtr node = dropped->getNode();
+        if (!node) {
+            return;
+        }
+        const U64 hash = node->getHashValue();
+        if (hash == droppedHash) {
+            return;
+        }
+        // A follow-up already on its way renders both textures.
+        StaleHashFollowUp& followUp = staleHashFollowUp;
+        if (followUp.asking) {
+            return;
+        }
+        // A request the last follow-up made dropping too means an input moves its hash on every
+        // render, on either texture: asking again would never end.
+        if (followUp.made && (droppedAge >= followUp.firstAge[textureIndex]) && (droppedAge < followUp.endAge[textureIndex])) {
+            return;
+        }
+        // renderCurrentFrame() only queues the request, which may coalesce with others queued
+        // before it is made: every request either texture makes until the queue has been drained
+        // counts as the follow-up's.
+        {
+            QMutexLocker k(&renderAgeMutex);
+            for (int i = 0; i < 2; ++i) {
+                followUp.firstAge[i] = renderAge[i];
+            }
+        }
+        followUp.asking = true;
+        followUp.made = true;
+        viewer->renderCurrentFrame(true);
+        // Posted after the queued drain renderCurrentFrame() posted, so it runs once the request
+        // has been made.
+        auto closeFollowUp = [this]() {
+            QMutexLocker k(&renderAgeMutex);
+            for (int i = 0; i < 2; ++i) {
+                staleHashFollowUp.endAge[i] = renderAge[i];
+            }
+            staleHashFollowUp.asking = false;
+        };
+        QMetaObject::invokeMethod(this, closeFollowUp, Qt::QueuedConnection);
+    };
+    QMetaObject::invokeMethod(this, askAgain, Qt::QueuedConnection);
 }
 
 EffectInstancePtr

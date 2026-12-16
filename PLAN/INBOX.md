@@ -371,3 +371,7 @@ refs: M878
 ### test-failure — 2026-12-16 — natron-executor-3
 refs: M878
 Release gate run 49654802733 (78953d27cc): `GeoWrangleGpuTest` passed only on retry (flake).
+
+### 2026-12-16T03:20:00Z — info
+- refs: none
+- Flakes (natron-executor-6), passed only on retry, in M369 - Curve Slopes Independent Of Edit Order's remote gate 49691748164 (d352cd6c8f, shard 2): `NatronUtilityRasterPart3` (a known flake) and `USDRenderRefineTest`. The second is the stale-owner flake that M846 - USDRender Refine Stale Owner Fix is fixing. Likely for M835 - Gate Flakes And Weak Checks.

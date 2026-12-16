@@ -69,7 +69,6 @@ NATRON_NAMESPACE_USING
 namespace {
 
 const char* const kCheckerBoardPluginID = "CheckerBoard";
-const char* const kOCIOColorSpacePluginID = "fr.inria.openfx.OCIOColorSpace";
 const char* const kMergePluginID = "Merge";
 
 const char* const kNoOpenGLMessage = "OpenGL did not load, so this test cannot exercise GL rendering. Run it under Xvfb with GLX and Mesa llvmpipe, as "

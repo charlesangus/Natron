@@ -594,19 +594,22 @@ Files a port adds, per node (`<Dir>` is the node's directory under
       `.slang` file (see `blur.cmake`).
 - [ ] `Gui/Resources/Images/NativeNodes/<icon>.png`: the icon, globbed by
       `Gui/CMakeLists.txt`; the `NodeSpec` icon path names it.
-- [ ] `Engine/OfxRetired/<ofx-id>`: one marker per OFX ID the port retires, see
-      `Engine/OfxRetired/README.md`. The native node registers under its own plain
-      ID (see "IDs and versions"), never under the retired one.
+- [ ] The OFX plug-in the port replaces: delete it from its fork
+      (`charlesangus/openfx-misc` or `charlesangus/openfx-io`), then bump the fork's
+      pin in `tools/ci/local/deps/pins-assets.json`, which
+      `tools/ci/local/fetch-assets.sh` reads. The native node registers under its own
+      plain ID (see "IDs and versions"), never under the retired one. Add the old ID
+      and its replacement to `RetiredOfxIdsResolveToASingleNativeVersion` in
+      `Tests/Native/NativePluginList_Test.cpp`.
 - [ ] Any test that used a retired ID as a fixture moves to the test-only bundle
       in `Tests/OfxTestPlugins/`.
 
-Two tests catch a mistake here. `NativePluginList_Test` fails when a `.reg.inc`
+`NativePluginList_Test` catches a mistake here. It fails when a `.reg.inc`
 fragment is not registered (or registers a different class), when a native
-plug-in has no fragment, when two fragments share an ID, when a marker names an
-ID a native node registers, or names a replacement that is not a registered
-native plug-in. `OfxRetired_Test` fails when a marker names an ID no loaded OFX
-bundle provides (a typo), or when a retired ID is still registered as an OFX
-plug-in. Neither checks the doc, icon or kernel fragments.
+plug-in has no fragment, when two fragments share an ID, when a replaced OFX ID
+is still registered (the fork still ships it), or when its replacement is not a
+native plug-in registered once. It does not check the doc, icon or kernel
+fragments.
 
 ## Data kinds
 
@@ -629,9 +632,9 @@ plug-in. Neither checks the doc, icon or kernel fragments.
   them only through `UsdIncludes.h`.
 - `eDataKindPolymorphic` -- on an input, "I accept any kind"; on an output,
   "I have no fixed kind of my own." For pass-through utility nodes (`Dot`, the
-  other `NoOps`, group boundaries, `TypedPassthrough`), for time nodes that only
-  route their input to another time (`FrameHold`, `TimeOffset`, see "Polymorphic
-  time nodes" below), and for a source whose
+  other `NoOps`, group boundaries, `TypedPassthrough`), for time nodes that
+  route their input to another time (`FrameHold`, `TimeOffset`, `Retime`,
+  `TimeWarp`, see "Polymorphic time nodes" below), and for a source whose
   kind follows one of its knobs (the native Read, see "Knob-driven source
   kinds" below), not for nodes that otherwise produce or transform data. Only
   nodes that override the kind
@@ -703,16 +706,31 @@ They render nothing: each render path asks `isIdentity()`, which answers from
 `route()`, and follows the answer to the Source at another time, so images,
 deep images and geometry (VDB volumes travel as geometry) all go through the
 same controls. `ImagePipelineSpec` allows a polymorphic output for a Route op
-only. A Source whose frame range is bounded (GeoFileCache's manual range, a
-Read's sequence) drives Reverse Input and Clip To Input Range; an unbounded one
-leaves them without effect, for every kind. A scene is refused, because the
-scene path stacks layers without evaluating them at a time, so routing one to
-another time would hand it on unchanged. The refusal goes through
-`EffectInstance::inputRefusesDataKind()`: a polymorphic input naming a kind it
-refuses is treated like a declared kind that does not match. The connection is
-refused at connection time, including through pass-throughs upstream. An edge
-that comes to carry the kind puts the node in error with the effect's own
-explanation. Evaluating the node as a scene fails.
+and for a Custom op that answers `route()` itself. A Source whose frame range
+is bounded (GeoFileCache's manual range, a Read's sequence) drives Reverse
+Input and Clip To Input Range; an unbounded one leaves them without effect, for
+every kind. A scene is refused, because the scene path stacks layers without
+evaluating them at a time, so routing one to another time would hand it on
+unchanged. The refusal goes through `EffectInstance::inputRefusesDataKind()`: a
+polymorphic input naming a kind it refuses is treated like a declared kind that
+does not match. The connection is refused at connection time, including through
+pass-throughs upstream. An edge that comes to carry the kind puts the node in
+error with the effect's own explanation. Evaluating the node as a scene fails.
+
+`Retime` and `TimeWarp` are Custom ops
+(`Engine/Nodes/Time/TimeSampledEffect.h`) with the same polymorphic Source and
+output and the same scene refusal. Their `route()` answers a single-frame
+sample of an image, deep image or raw data with the Source at that frame; a
+blend of images renders through `TimeBlend`, and a blend of deep images takes
+its heaviest frame, the only one it plans or reads. Geometry is routed on a single
+frame. A blend makes `route()` answer None and `renderGeometry()` read the
+Source at the sample's frames, pulled by
+the node itself (`pullsInputInRender()`), heaviest first and one at a time,
+into a `GeoTimeBlendAccumulator` (`Engine/Nodes/Time/GeoTimeBlend.h`), so a
+long Box holds the base frame and the running sums of the pages that change,
+never every frame it spans; the blend falls back to the heaviest frame when
+topology or attributes differ or a VDB volume is present. Every attribute, including a velocity
+`v`, passes through unchanged, so a velocity is rescaled downstream if needed; a blend shares the pages no frame changes.
 
 **Knob-driven source kinds.** A source node whose kind depends on what it
 reads declares `outputKind = eDataKindPolymorphic` and overrides

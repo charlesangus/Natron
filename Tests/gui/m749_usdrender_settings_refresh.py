@@ -6,6 +6,7 @@ on Scene Default, viewed in Viewer1. With no other edit the script:
   - waits until the viewer's info bar shows 320x180, polling the viewer rather than sleeping;
   - checks that the USDRender's and the Viewer's formats and the USDRender's region of definition
     are 320x180, not the project format;
+  - waits until the centre of the viewer is not black, so the cube rendered;
   - saves the project, closes it, opens it again and checks the same once more;
   - saves one screenshot of the viewer showing the format (m749-settings-format.png).
 
@@ -93,8 +94,15 @@ try:
         # CI renders on the CPU, so the viewer always carries warnings; only errors fail the check.
         errors = [m for m in gt.viewer_messages() if " warning:" not in m.split("\n")[0]]
         check(not errors, "%s: the viewer shows no error (%r)" % (label, errors))
+        # The info bar shows the settings' format once the viewer asks for the frame, which can be before
+        # the CPU render's pixels reach it; until then the viewer draws black inside the format.
+        def centre_lit():
+            colour = gt.viewer_centre_colour()
+            return colour is not None and max(colour) > 0
+
+        lit = yield ("until", centre_lit, RENDER_TIMEOUT_S)
         colour = gt.viewer_centre_colour()
-        check(colour is not None and max(colour) > 0, "%s: the frame is not black at its centre (%r)" % (label, colour))
+        check(lit, "%s: the frame is not black at its centre within %gs (%r)" % (label, RENDER_TIMEOUT_S, colour))
 
     def steps():
         section("fresh graph")

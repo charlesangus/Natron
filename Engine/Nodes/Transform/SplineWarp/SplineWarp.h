@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Nodes/Filter/MapInput.h"
 #include "Engine/Nodes/Image/FilterKnobs.h"
 #include "Engine/Nodes/Image/Resampler.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
@@ -82,6 +83,7 @@
 #define kSplineWarpInputSource 0
 #define kSplineWarpInputMask 1
 #define kSplineWarpInputVectors 2
+#define kSplineWarpInputMap 3
 
 NATRON_NAMESPACE_ENTER
 
@@ -89,6 +91,7 @@ inline constexpr InputSpec kSplineWarpInputs[] = {
     InputSpec { .label = "Source" },
     InputSpec { .label = "Mask", .role = InputRole::Mask, .optional = true },
     InputSpec { .label = kVectorFollowInputLabel, .role = InputRole::Aux, .optional = true },
+    kMapInputSpec,
 };
 
 inline constexpr NodeSpec kSplineWarpNodeSpec = {
@@ -298,7 +301,10 @@ private:
     /**
      * @brief The Source over the box holding the sources of the render window's pixels, grown by
      * the filter's support and clipped to the Source's region of definition. The mask keeps the
-     * render window.
+     * render window. With the Map connected, the Source is read over its whole region of
+     * definition, clipped to the crop format, since the Map's gradient widens the filter
+     * footprint without bound, and the Map over the render window grown by one pixel, for that
+     * gradient.
      **/
     virtual void getRegionsOfInterest(double time,
                                       const RenderScale& scale,
@@ -306,6 +312,11 @@ private:
                                       const RectD& renderWindow,
                                       ViewIdx view,
                                       RoIMap* ret) OVERRIDE FINAL;
+
+    virtual bool getInputLayersRead(int inputNb,
+                                    double time,
+                                    ViewIdx view,
+                                    std::list<ImageLayerDesc>* layers) OVERRIDE FINAL;
 
     /**
      * @brief The frames StagedImageEffect::getFramesNeeded() lists, without the Vectors input,
@@ -332,7 +343,8 @@ private:
 
     /**
      * @brief Accepts what the stages accept in float, unless the Source comes through a
-     * concatenated upstream transform, whose matrix the GPU path is not handed.
+     * concatenated upstream transform, whose matrix the GPU path is not handed, or the Map is
+     * connected, which the kernel does not read.
      **/
     virtual bool canRenderOpOnGpu(const GpuQuery& query) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
@@ -461,6 +473,7 @@ private:
     // The layer refreshOutputMaskLayer() last saw produced, empty for none. Main thread only.
     std::string _outputMaskLayer;
     KnobBoolWPtr _cropToFormat;
+    MapInput _map;
     // While syncAmountKnobs() sets the amount knobs, which must not write back.
     bool _syncingAmounts;
     // While syncTransformKnobs() or autoKeyTransformKnob() set the transform knobs.

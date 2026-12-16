@@ -362,6 +362,114 @@ def report(plan: Plan, dry_run: bool, out=sys.stdout) -> None:
         print(f"  {old} -> {new}", file=out)
 
 
+GUARD = re.compile(r"(?i)natron|fr\.inria")
+CHECK_HINT = (
+    "Run `python3 tools/rename/rename.py --changed-since origin/main` to rename them.\n"
+    "Hits the rename leaves alone (allowlist `hold` spans) need a hand edit, and a\n"
+    "mention that must stay needs a `line` or `skip` entry in tools/rename/allowlist.txt."
+)
+
+
+@dataclass
+class Hit:
+    path: str
+    line: int
+    text: str
+
+    def __str__(self) -> str:
+        if self.line == 0:
+            return f"{self.path}: file name"
+        return f"{self.path}:{self.line}: {self.text.strip()}"
+
+
+def _unshielded(line: str, shields: list[re.Pattern]) -> str:
+    return "".join(s for s, protected in _shielded_segments(line, shields) if not protected)
+
+
+def scan_text(path: str, data: bytes, allow: Allowlist) -> list[Hit]:
+    hits = []
+    if GUARD.search(path):
+        hits.append(Hit(path, 0, ""))
+    if _content_kind(data) != "text":
+        return hits
+    text = data.decode("utf-8", "surrogateescape")
+    if not GUARD.search(text):
+        return hits
+    shields = [s for s in allow.line if s.search(text)]
+    for number, raw in enumerate(text.split("\n"), 1):
+        line = raw.rstrip("\r")
+        if GUARD.search(line) and GUARD.search(_unshielded(line, shields)):
+            hits.append(Hit(path, number, line))
+    return hits
+
+
+def _read_index_blobs(root: Path, paths: list[str]) -> dict[str, bytes]:
+    stdin = b"".join(b":" + os.fsencode(p) + b"\n" for p in paths)
+    out = git(root, "cat-file", "--batch", stdin=stdin)
+    blobs = {}
+    pos = 0
+    for path in paths:
+        end = out.index(b"\n", pos)
+        header = out[pos:end]
+        pos = end + 1
+        if header.endswith((b" missing", b" ambiguous")):
+            continue
+        size = int(header.split(b" ")[2])
+        blobs[path] = out[pos : pos + size]
+        pos += size + 1
+    return blobs
+
+
+def _expand_check_args(root: Path, args: list[str]) -> list[str]:
+    tracked = tracked_files(root)
+    cwd = Path.cwd().resolve()
+    base = cwd if cwd == root or root in cwd.parents else root
+    found = set()
+    for arg in args:
+        candidate = Path(arg)
+        if not candidate.is_absolute():
+            candidate = base / candidate
+        rel = os.path.relpath(os.path.abspath(candidate), root).replace(os.sep, "/")
+        if rel.startswith("../"):
+            raise RenameError(f"{arg} is outside {root}")
+        if candidate.is_dir() and not candidate.is_symlink():
+            prefix = "" if rel == "." else rel + "/"
+            found.update(p for p in tracked if p.startswith(prefix))
+        elif os.path.lexists(candidate):
+            found.add(rel)
+    return sorted(found)
+
+
+def check(root: Path, allow: Allowlist, paths: list[str] | None, staged: bool) -> list[Hit]:
+    if staged:
+        out = git(root, "diff", "--cached", "--name-only", "--relative", "-z", "--diff-filter=ACMR")
+        staged_paths = {os.fsdecode(p) for p in out.split(b"\0") if p}
+        files = sorted(staged_paths.intersection(tracked_files(root)))
+    elif paths:
+        files = _expand_check_args(root, paths)
+    else:
+        files = tracked_files(root)
+    files = [p for p in files if not allow.skips(p)]
+    lfs = lfs_tracked(root, files)
+    files = [p for p in files if p not in lfs]
+    blobs = _read_index_blobs(root, files) if staged else {}
+    hits = []
+    for path in files:
+        full = root / path
+        if staged:
+            data = blobs.get(path, b"")
+        elif full.is_symlink():
+            data = os.fsencode(os.readlink(full))
+        elif full.is_file():
+            data = full.read_bytes()
+        else:
+            continue
+        if _content_kind(data) == "lfs":
+            continue
+        hits.extend(scan_text(path, data, allow))
+    return hits
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="tree to rename (default: cwd)")
@@ -371,11 +479,41 @@ def main(argv: list[str] | None = None) -> int:
         metavar="REF",
         help="only touch files in `git diff REF...HEAD`, plus files they name that get renamed",
     )
+    parser.add_argument(
+        "--check",
+        nargs="*",
+        metavar="PATH",
+        help="rename nothing; report natron or fr.inria mentions outside the allowlist in "
+        "PATHs (files or directories), or in every tracked file, and exit 1 if any",
+    )
+    parser.add_argument(
+        "--staged",
+        action="store_true",
+        help="with --check (implied), scan the staged content of the staged files only",
+    )
     parser.add_argument("--rules", type=Path, default=HERE / "rules.toml")
     parser.add_argument("--allowlist", type=Path, default=HERE / "allowlist.txt")
     args = parser.parse_args(argv)
 
     root = args.root.resolve()
+    if args.check is not None or args.staged:
+        if args.staged and args.check:
+            parser.error("--staged takes no paths")
+        if args.dry_run or args.changed_since:
+            parser.error("--check does not combine with --dry-run or --changed-since")
+        try:
+            allow = load_allowlist(args.allowlist)
+            hits = check(root, allow, args.check, args.staged)
+        except RenameError as err:
+            print(f"rename.py: {err}", file=sys.stderr)
+            return 1
+        for hit in hits:
+            print(hit)
+        if hits:
+            print(f"rename.py: {len(hits)} mention(s) of natron or fr.inria.\n{CHECK_HINT}", file=sys.stderr)
+            return 1
+        return 0
+
     try:
         content_rules, path_rules = load_rules(args.rules)
         allow = load_allowlist(args.allowlist)

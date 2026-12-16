@@ -297,3 +297,98 @@ def test_shipped_rules_and_allowlist_load():
     assert not allow.skips("libs/OpenFX_extensions/ofxNatron.h")
     assert not allow.skips("libs/CMakeLists.txt")
     assert allow.skips("tools/rename/fixtures/Global/Macros.h")
+
+
+def check(root, *args):
+    return run(root, "--check", *args)
+
+
+HELD = {
+    "README.md": "https://natron.readthedocs.io/en/rb-2.6/",
+    "Global/Macros.h": "https://discuss.pixls.us/c/software/natron",
+}
+
+
+def drop_held_lines(root):
+    for path, url in HELD.items():
+        lines = read(root, path).splitlines(keepends=True)
+        (root / path).write_text("".join(l for l in lines if url not in l))
+
+
+def test_check_fails_on_unrenamed_tree(repo):
+    result = check(repo)
+    assert result.returncode == 1
+    assert "Engine/NatronThing.h:1: #ifndef NATRON_ENGINE_NATRONTHING_H" in result.stdout
+    assert "Engine/NatronThing.h: file name" in result.stdout
+    assert "Gui/Resources/PyPlugs/ZMask.py:" in result.stdout
+    assert "fr.inria" in result.stdout
+    assert "rename.py --changed-since origin/main" in result.stderr
+    assert "docs/decisions" not in result.stdout
+    assert "libs/vendored" not in result.stdout
+    assert "natron-sample.dng" not in result.stdout
+
+
+def test_check_reports_held_lines_and_passes_once_they_are_fixed(repo):
+    assert run(repo).returncode == 0
+
+    result = check(repo)
+    assert result.returncode == 1
+    hits = result.stdout.splitlines()
+    assert len(hits) == len(HELD), result.stdout
+    for path, url in HELD.items():
+        assert any(h.startswith(f"{path}:") and url in h for h in hits), result.stdout
+
+    drop_held_lines(repo)
+    result = check(repo)
+    assert result.returncode == 0, result.stdout
+    assert result.stdout == ""
+
+
+def test_check_fails_again_on_a_new_natron_line(repo):
+    assert run(repo).returncode == 0
+    drop_held_lines(repo)
+    user = repo / "Engine/User.cpp"
+    user.write_text(user.read_text() + "// Natron leftover\n")
+
+    result = check(repo)
+    assert result.returncode == 1
+    assert result.stdout == "Engine/User.cpp:4: // Natron leftover\n"
+
+
+def test_check_given_paths_scans_only_those(repo):
+    assert run(repo).returncode == 0
+    (repo / "Engine/User.cpp").write_text("// natron\n")
+
+    assert check(repo, str(repo / "Engine/NucleonThing.h")).returncode == 0
+    result = check(repo, "Engine")
+    assert result.returncode == 1
+    assert result.stdout == "Engine/User.cpp:1: // natron\n"
+    assert check(repo, str(repo / "docs/decisions")).returncode == 0
+
+
+def test_check_staged_scans_staged_content_only(repo):
+    assert run(repo).returncode == 0
+    drop_held_lines(repo)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "renamed")
+
+    assert run(repo, "--staged").returncode == 0
+
+    (repo / "Engine/Fresh.cpp").write_text('#include "NatronFresh.h"\n')
+    (repo / "README.md").write_text("fr.inria.Unstaged\n")
+    git(repo, "add", "Engine/Fresh.cpp")
+    result = run(repo, "--staged")
+    assert result.returncode == 1
+    assert result.stdout == 'Engine/Fresh.cpp:1: #include "NatronFresh.h"\n'
+
+    (repo / "Engine/Fresh.cpp").write_text("// clean in the work tree only\n")
+    assert run(repo, "--staged").returncode == 1
+    git(repo, "add", "Engine/Fresh.cpp")
+    assert run(repo, "--staged").returncode == 0
+
+
+def test_check_writes_nothing(repo):
+    before = snapshot(repo)
+    assert check(repo).returncode == 1
+    assert snapshot(repo) == before
+    assert git(repo, "status", "--porcelain") == ""

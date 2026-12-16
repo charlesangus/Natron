@@ -20,7 +20,7 @@ A Crop-style tile with source pixel aspect 1 and output pixel aspect 2 reads bla
 
 ## Phase 366.1: Why convert at all
 
-- [ ] M366.P1.T1 — Audit pixel aspect in RoI and cache keys
+- [x] M366.P1.T1 — Audit pixel aspect in RoI and cache keys
   - files: `Engine/EffectInstance.cpp` (`toPixelEnclosing`/`toCanonical` at ~942, 1118, 1519, 1691, 1742, 1800, 1914, 2347, 2872-2899, 3213, 4211, 8221-8338), `Engine/EffectInstanceRenderRoI.cpp` (:642, :781), `Engine/EffectInstanceRenderDeep.cpp`, `docs/cache-invalidation/image-caches.md`, `docs/cache-invalidation/keys.md`, a new `docs/pixel-aspect.md`
   - approach: on the default branch after M300 - Unified Tiered Cache lands, list each conversion with the pixel aspect it uses (node's or input's), what space it maps between, and whether removing it changes any pixel. Find the documented GPU contract on pixel aspect and quote it. Note the `_pixelAspect` key fields stored as a constant 1 in `image-caches.md`.
   - verify: the table is in `docs/pixel-aspect.md`, every listed site has a row, and the GPU contract text is quoted with its path.
@@ -51,3 +51,12 @@ A Crop-style tile with source pixel aspect 1 and output pixel aspect 2 reads bla
 ## Decisions
 
 - 2026-11-07 — Its own milestone, design first (user): pixel aspect is display metadata and a pixel is still a pixel, so question the conversions before patching.
+- 2026-12-16 — P1.T1 audit done (35df727d74, docs/pixel-aspect.md, 73 rows).
+  - Root cause: Crop's source clip is forced to the output aspect (2), so getImage reports and clips at that aspect, but the source is rendered for the canonical RoI converted at its own aspect (1). The columns in between read black unless a larger cached entry fills them. The GPU, matrix Resample and deep paths split the same way.
+  - The P1.T2 proposal (Option A: carry pixel RoIs end to end, a large rewrite; Option B: scale input RoIs by inputPar/clipPar in getRegionsOfInterest_public, 3 code files; recommended: B) is with the user (Needs: response).
+  - Noted separately: transformInputRois uses the node's own aspect on both sides.
+
+# Open questions
+
+- Which pixel-aspect design for M366 - Mixed Pixel Aspect Tiles: Option A (pixel RoIs end to end) or Option B (scale input RoIs by inputPar/clipPar at one site, recommended)? Both give the same pixels. Details are in docs/pixel-aspect.md "Proposal" on milestone/m366-mixed-pixel-aspect-tiles.
+

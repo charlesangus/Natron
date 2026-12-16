@@ -70,7 +70,7 @@ Context:
   - verify: `capture.sh` against a current `fast` AppImage writes every scene PNG, each non-blank and under 300 KB. A second run produces the same set of files.
   - size: M
 
-- [ ] M388.P2.T2 — Write the Install, UI Tour and First Comp pages
+- [x] M388.P2.T2 — Write the Install, UI Tour and First Comp pages
   - files: `docs/user/content/getting-started/{index,install,ui-tour,first-comp}.md`, `docs/user/content/getting-started/.pages`, `docs/user/content/img/getting-started/*.png`
   - approach:
     - **Install:** the AppImage and the tarball, system requirements (Linux x86-64, glibc 2.34+, a GPU with Vulkan and OpenGL drivers), how to run each, where settings and caches live, and the `--help` of the binaries. Take the facts from `tools/release/` and `INSTALL_LINUX.md`.
@@ -80,7 +80,7 @@ Context:
   - verify: `tools/docs/build.sh --out build/docs/site` passes `--strict`. Each command on the pages was run against the current AppImage. The rendered pages, one PNG per page from a headless browser or the built HTML, are sent to the user one file each for approval (user, 2026-11-10: agents draft, user approves).
   - size: M
 
-- [ ] M388.P2.T3 — Add the landing-page screenshot scenes
+- [x] M388.P2.T3 — Add the landing-page screenshot scenes
   - files: `tools/docs/screenshots/scenes/landing-*.py`, `tools/docs/screenshots/README.md`
   - approach:
     - Add five hero and feature scenes for M393 - Landing Site, built from synthetic sources and in-app primitives only, with no external or LFS assets:
@@ -109,3 +109,4 @@ Context:
 - 2026-12-16: Material for MkDocs prints an end-of-life notice dated 2027-05-05. The build hides the banner (`NO_MKDOCS_2_WARNING=1`); the follow-up is filed.
 - 2026-12-16: P1.T2: dispatching `checks.yml` on a broken-link scratch branch made `Docs` fail ('Aborted with 1 warnings in strict mode', run 49810508238); the scratch branch is deleted. The P2.T1 harness is committed (0470b0a09b) and has not been run yet; it is waiting on the release AppImage (run 49810575382). Adding `Docs` to main's branch protection is the user's step, and the PR body asks for it.
 - 2026-12-16: P2.T1 was verified locally under Xvfb against release AppImage run 49810575382. Two runs captured all six scenes, each under 300 KB. After a framing fix (8c4b2fb9e6) the whole graph is in shot. P2.T2 pages are committed (see branch head). Every CLI command was run against the AppImage, including a NatronRenderer render of the First Comp project. The pages use `.ntpz`, the current project extension; the milestone's `.ntp` was stale. GUI click steps follow the code and the screenshots. Rendered page PNGs were sent to the user for approval. The glibc 2.35 libgcc finding is filed.
+- 2026-12-16: P2.T3: five landing scenes committed (a8736831c2), captured locally and sent to the user for an early look. landing-viewer looks washed out and bands under the 256-colour reduction. landing-gpu needs `NATRON_GPU=force NATRON_GPU_DEVICE=llvmpipe` on a host with no GPU; a GPU-host capture would be better for M393. PR #684 is a draft against main.

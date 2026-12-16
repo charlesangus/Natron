@@ -27,8 +27,12 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <functional>
+#include <iostream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -58,6 +62,7 @@
 #include "Engine/ViewerMarkers.h"
 #include "Gui/GeoDisplay.h"
 #include "Gui/SceneGuides.h"
+#include "Tests/Scene/GeoSceneIndexFixtures.h"
 
 #include <pxr/imaging/hd/instancedBySchema.h>
 #include <pxr/imaging/hd/mergingSceneIndex.h>
@@ -1139,4 +1144,125 @@ TEST(GeoDisplayOptionsVisualisers, EqualityFollowsAVisualiserEdit)
     b = a;
     b.visualisers.clear();
     EXPECT_FALSE(a == b);
+}
+
+namespace {
+
+// The scene index's phases in the order they ended, each with its time, and the bounds of the
+// edit between them.
+struct PhaseLog {
+    struct Entry {
+        std::string phase;
+        double ms = 0.;
+    };
+
+    void note(const std::string& phase,
+              double ms = 0.)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        phases.push_back(Entry { phase, ms });
+    }
+
+    std::vector<Entry> take()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        std::vector<Entry> taken;
+        taken.swap(phases);
+
+        return taken;
+    }
+
+    std::mutex mutex;
+    std::vector<Entry> phases;
+};
+
+double
+millisecondsOf(const std::function<void()>& step)
+{
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    step();
+
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
+
+struct MoveTiming {
+    std::vector<PhaseLog::Entry> phases;
+    double prepareMs = 0.;
+    double editMs = 0.;
+    // The geoCommit phases reported inside the edit: the scene index's share of it.
+    double commitMs = 0.;
+};
+
+} // namespace
+
+// A view's sync prepares the move before it takes the stage lock, so the edit made under the lock
+// only commits: the snapshot and the diff are worked out before it starts.
+TEST_F(GeoDisplayMarkersTest, APreparedMoveLeavesOnlyTheCommitToTheEdit)
+{
+    PhaseLog log;
+    const GeoSceneIndexRefPtr index = GeoSceneIndex::New();
+    index->setTimingCallback([&log](const char* phase, double ms) {
+        log.note(phase, ms);
+    });
+    _display.setGeometrySceneIndex(get_pointer(index));
+
+    const auto syncMove = [&](int side, MoveTiming* timing) {
+        serve(GeoSceneIndexFixtures::makeQuadGrid(side, 0.));
+        sync();
+        const GeoDetailConstPtr moved = GeoSceneIndexFixtures::makeQuadGrid(side, 1.);
+        serve(moved);
+        log.take();
+        std::string error;
+        _stage.sync(_display.stagedPayload(_payload, &error));
+        EXPECT_TRUE(error.empty()) << error;
+        timing->prepareMs = millisecondsOf([&]() { _display.prepareEdits(); });
+        log.note("editStage begin");
+        timing->editMs = millisecondsOf([&]() { _display.editStage(_stage, nullptr); });
+        log.note("editStage end");
+        const std::shared_ptr<const GeoUsdConvert> served = index->convert();
+        EXPECT_TRUE(served && (served->detail() == moved));
+        timing->phases = log.take();
+    };
+
+    // The phase names catch the preparation redone in the edit; the commit's time catches work in
+    // it that no phase reports.
+    const auto checkSplit = [&](MoveTiming* timing, const char* label) {
+        const std::vector<PhaseLog::Entry>& phases = timing->phases;
+        const auto at = [&phases](const std::string& phase) {
+            return std::find_if(phases.begin(), phases.end(), [&phase](const PhaseLog::Entry& e) { return e.phase == phase; }) - phases.begin();
+        };
+        const std::ptrdiff_t begin = at("editStage begin"), end = at("editStage end");
+        ASSERT_LT(end, std::ptrdiff_t(phases.size())) << label;
+        for (const char* phase : { "geoSnapshot", "geoCompare" }) {
+            EXPECT_LT(at(phase), begin) << label << ": " << phase << " was not reported before the edit";
+        }
+        bool committed = false;
+        for (std::ptrdiff_t i = begin + 1; i < end; ++i) {
+            const PhaseLog::Entry& entry = phases[std::size_t(i)];
+            EXPECT_TRUE((entry.phase == "geoSend") || (entry.phase == "geoCommit")) << label << ": " << entry.phase << " ran in the edit";
+            if (entry.phase == "geoCommit") {
+                committed = true;
+                timing->commitMs += entry.ms;
+            }
+        }
+        EXPECT_TRUE(committed) << label << ": the edit did not commit";
+        EXPECT_EQ(index->staleCommitCount(), 0u) << label;
+        EXPECT_LT(timing->commitMs, timing->prepareMs / 4.) << label << ": the commit took " << timing->commitMs << " ms against a preparation of " << timing->prepareMs << " ms";
+    };
+
+    MoveTiming fewer;
+    syncMove(448, &fewer);
+    checkSplit(&fewer, "200k points");
+
+#ifndef DEBUG
+    MoveTiming more;
+    syncMove(1000, &more);
+    checkSplit(&more, "1M points");
+    std::cout << "[ MEASURE  ] 1M points: prepareEdits " << more.prepareMs << " ms, editStage (the exclusive section) " << more.editMs
+              << " ms, of which the scene index commit " << more.commitMs << " ms and the rest of the edit (guides, labels, volumes) "
+              << (more.editMs - more.commitMs) << " ms" << std::endl;
+#endif
+
+    _display.setGeometrySceneIndex(nullptr);
+    index->setTimingCallback({});
 }

@@ -156,12 +156,12 @@ public:
     ScenePayload stagedPayload(const ScenePayload& payload,
                                std::string* error) override;
 
+    void prepareEdits() override;
+
     bool editStage(SceneStage& stage,
                    bool* renderChanged) override;
 
     bool hasPendingEdits() const override;
-
-    void prepareEdits() override;
 
     bool showsGuidePurpose() const override;
 

@@ -3203,10 +3203,9 @@ struct GeoDisplay::Implementation {
     GeoSceneIndex* surfaceColoursIndex = nullptr;
     std::optional<GeoVisualiser> surfaceColoursVisualiser;
     GeoVisualiserPaint surfaceColoursPaint;
-    // Built by prepareEdits() for the next editStage() to take: the conversion of the detail
-    // served, the template's wire with the hash of the template it is of, and the surface colours
-    // with what they were painted from. Thread syncing.
-    std::shared_ptr<GeoUsdConvert> preparedConvert;
+    // Built by prepareEdits() for the next editStage() to take: the template's wire with the hash
+    // of the template it is of, and the surface colours with what they were painted from. Thread
+    // syncing.
     std::optional<U64> preparedWireHash;
     TemplateWire preparedWire;
     std::weak_ptr<const GeoUsdConvert> preparedColoursConvert;
@@ -3261,6 +3260,13 @@ struct GeoDisplay::Implementation {
     std::shared_ptr<GeoViewerLayer> stagedGeometry;
     // The scene index stagedPayload() left the geometry to, null when it stacked its layer.
     GeoSceneIndex* stagedIndex = nullptr;
+    // The syncing thread's: what prepareEdits() worked out for serving preparedDetail from
+    // preparedIndex, which editStage() commits while it still applies and drops either way, and
+    // the convert it serves, whose field queries may begin once prepare() has adopted into it.
+    std::shared_ptr<const GeoSceneIndex::Prepared> prepared;
+    std::shared_ptr<const GeoUsdConvert> preparedConvert;
+    GeoDetailConstPtr preparedDetail;
+    GeoSceneIndex* preparedIndex = nullptr;
     bool authored = false;
     // The syncing thread's. converts holds the details authoredDetails names alive, so a pointer
     // equal to one of them is that detail.
@@ -3420,6 +3426,14 @@ struct GeoDisplay::Implementation {
         preparedColoursIndex = index;
         preparedColoursVisualiser = visualiser;
         hasPreparedColours = true;
+    }
+
+    void dropPreparedServe()
+    {
+        prepared.reset();
+        preparedConvert.reset();
+        preparedDetail.reset();
+        preparedIndex = nullptr;
     }
 
     void dropPreparedColours()
@@ -3616,6 +3630,7 @@ GeoDisplay::stagedPayload(const ScenePayload& payload,
     if (!geometry) {
         _imp->stagedGeometry.reset();
         _imp->stagedIndex = nullptr;
+        _imp->dropPreparedServe();
         _imp->layerStaged = false;
         if (_imp->staged.exchange(false)) {
             _imp->authored = false;
@@ -3627,7 +3642,6 @@ GeoDisplay::stagedPayload(const ScenePayload& payload,
             _imp->authoredTemplateKey.clear();
             _imp->authoredVisualisers.clear();
             _imp->guideLayer.Reset();
-            _imp->preparedConvert.reset();
             _imp->preparedWireHash.reset();
             _imp->preparedWire = TemplateWire();
             _imp->dropPreparedColours();
@@ -3792,7 +3806,7 @@ void
 GeoDisplay::prepareEdits()
 {
     if (!_imp->staged || !_imp->stagedGeometry) {
-        _imp->preparedConvert.reset();
+        _imp->dropPreparedServe();
         _imp->preparedWireHash.reset();
         _imp->preparedWire = TemplateWire();
         _imp->dropPreparedColours();
@@ -3803,19 +3817,27 @@ GeoDisplay::prepareEdits()
     const bool fromIndex = _imp->servesFromIndex(index);
     std::shared_ptr<const GeoUsdConvert> convert;
     if (fromIndex) {
+        // getDetail() rather than readDetail(): only the edit that serves it counts as a read.
         const GeoDetailConstPtr detail = _imp->stagedGeometry->getDetail();
         const std::shared_ptr<const GeoUsdConvert> served = index->convert();
         if (served && (served->detail() == detail)) {
-            _imp->preparedConvert.reset();
+            _imp->dropPreparedServe();
             convert = served;
         } else if (detail) {
-            if (!_imp->preparedConvert || (_imp->preparedConvert->detail() != detail)) {
-                _imp->preparedConvert = std::make_shared<GeoUsdConvert>(detail, GeoUsdConvertOptions());
+            if (!_imp->prepared || (detail != _imp->preparedDetail) || (index != _imp->preparedIndex)) {
+                _imp->dropPreparedServe();
+                const std::shared_ptr<GeoUsdConvert> next = std::make_shared<GeoUsdConvert>(detail, GeoUsdConvertOptions());
+                _imp->prepared = index->prepare(next);
+                _imp->preparedConvert = next;
+                _imp->preparedDetail = detail;
+                _imp->preparedIndex = index;
             }
             convert = _imp->preparedConvert;
+        } else {
+            _imp->dropPreparedServe();
         }
     } else {
-        _imp->preparedConvert.reset();
+        _imp->dropPreparedServe();
         if ((index == _imp->stagedIndex) && !layerRefreshOwed(*_imp->stagedGeometry)) {
             convert = _imp->stagedGeometry->layerConvert();
         }
@@ -3843,6 +3865,10 @@ GeoDisplay::editStage(SceneStage& stage,
     if (renderChanged) {
         *renderChanged = false;
     }
+    const std::shared_ptr<const GeoSceneIndex::Prepared> prepared = std::move(_imp->prepared);
+    const GeoDetailConstPtr preparedDetail = std::move(_imp->preparedDetail);
+    GeoSceneIndex* const preparedIndex = std::exchange(_imp->preparedIndex, nullptr);
+    _imp->preparedConvert.reset();
     GeoSceneIndex* const index = _imp->targetIndex();
     const bool fromIndex = _imp->servesFromIndex(index);
     bool edited = false;
@@ -3895,13 +3921,14 @@ GeoDisplay::editStage(SceneStage& stage,
         const GeoDetailConstPtr detail = _imp->stagedGeometry->readDetail();
         const std::shared_ptr<const GeoUsdConvert> served = index->convert();
         if (!served || (served->detail() != detail)) {
-            std::shared_ptr<GeoUsdConvert> next = std::move(_imp->preparedConvert);
-            if (!next || !detail || (next->detail() != detail)) {
-                next = std::make_shared<GeoUsdConvert>(detail, GeoUsdConvertOptions());
-            }
-            index->update(std::move(next), [&](const HdSceneIndexObserver::AddedPrimEntries& added) {
+            const auto beforeAdding = [&](const HdSceneIndexObserver::AddedPrimEntries& added) {
                 _imp->removeSurfacesUnder(*index, added);
-            });
+            };
+            if (prepared && (preparedIndex == index) && (preparedDetail == detail)) {
+                index->commit(*prepared, beforeAdding);
+            } else {
+                index->update(std::make_shared<GeoUsdConvert>(detail, GeoUsdConvertOptions()), beforeAdding);
+            }
             edited = true;
             // Showing the geometry at all is not an edit of it in place.
             if (served) {

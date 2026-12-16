@@ -940,6 +940,121 @@ TEST(GeoUsdConvert, NonCubicBezierCurvesBecomeLinearCurves)
     EXPECT_EQ(eGeoPrimitivePolyline, back.primitiveType(0));
 }
 
+TEST(GeoUsdConvert, PackedBezierCurvesExportAsBezierBasisCurves)
+{
+    const GeoDetailConstPtr contained = makeBezierCurves(4, { { "/geo/curve", false } }, 7);
+    GfMatrix4d moved(1.);
+    moved.SetTranslateOnly(GfVec3d(10., 0., 0.));
+    GeoDetailBuilder b;
+    const GeoOffset pivot = b.appendPoints(1);
+    b.setPointPosition(pivot, 10., 0., 0.);
+    geoAppendPackedGeometry(b, pivot, contained, geoMatrixFromUsd(moved));
+    const GeoDetailConstPtr packed = std::make_shared<const GeoDetail>(b.finish());
+
+    GeoUsdConvertOptions options;
+    options.packedMode = eGeoUsdPackedUnpack;
+    const GeoUsdConvert convert(packed, options);
+    EXPECT_TRUE(convert.warnings().empty());
+
+    const UsdStageRefPtr stage = UsdStage::Open(authored(convert));
+    const UsdGeomBasisCurves curves(stage->GetPrimAtPath(SdfPath("/geo/curve")));
+    ASSERT_TRUE(static_cast<bool>(curves));
+    TfToken type;
+    TfToken basis;
+    curves.GetTypeAttr().Get(&type);
+    curves.GetBasisAttr().Get(&basis);
+    EXPECT_EQ(UsdGeomTokens->cubic, type);
+    EXPECT_EQ(UsdGeomTokens->bezier, basis);
+
+    VtIntArray counts;
+    curves.GetCurveVertexCountsAttr().Get(&counts);
+    ASSERT_EQ(std::size_t(1), counts.size());
+    EXPECT_EQ(7, counts[0]);
+
+    VtVec3fArray points;
+    curves.GetPointsAttr().Get(&points);
+    ASSERT_EQ(std::size_t(7), points.size());
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        EXPECT_NEAR(10. + double(i), double(points[i][0]), 1e-5);
+        EXPECT_NEAR(double(i % 3), double(points[i][1]), 1e-5);
+        EXPECT_NEAR(0., double(points[i][2]), 1e-5);
+    }
+}
+
+TEST(GeoUsdConvert, UnsupportedPackedPrimitiveWarnsWithItsKind)
+{
+    GeoDetailBuilder inner;
+    addQuad(inner, 0.);
+    const GeoOffset usdPivot = inner.appendPoints(1);
+    geoAppendPackedUSD(inner, usdPivot, "/World/Chair", geoMatrixIdentity(), geoMatrixIdentity(), GeoBounds { { 0., 0., 0. }, { 1., 1., 1. } });
+    const GeoDetailConstPtr contained = std::make_shared<const GeoDetail>(inner.finish());
+    GeoDetailBuilder b;
+    const GeoOffset pivot = b.appendPoints(1);
+    geoAppendPackedGeometry(b, pivot, contained);
+    const GeoDetailConstPtr packed = std::make_shared<const GeoDetail>(b.finish());
+
+    GeoUsdConvertOptions options;
+    options.packedMode = eGeoUsdPackedUnpack;
+    const GeoUsdConvert convert(packed, options);
+    ASSERT_EQ(std::size_t(1), convert.warnings().size());
+    const std::string& warning = convert.warnings()[0];
+    EXPECT_NE(std::string::npos, warning.find("Packed USD references")) << warning;
+    EXPECT_EQ(std::string::npos, warning.find("Bezier")) << warning;
+    EXPECT_EQ(std::string::npos, warning.find("bezier")) << warning;
+}
+
+TEST(GeoUsdConvert, PackedClosedBezierExportsPeriodicAlongsideAPackedUSDReference)
+{
+    GeoDetailBuilder inner;
+    GeoAttributeDesc pathDesc;
+    pathDesc.name = "path";
+    pathDesc.storage = eGeoStorageString;
+    const GeoOffset first = inner.appendPoints(6);
+    std::vector<GeoOffset> corners;
+    for (int i = 0; i < 6; ++i) {
+        inner.setPointPosition(first + i, double(i), -double(i), 2.);
+        corners.push_back(first + i);
+    }
+    const std::int32_t ringCount[] = { 6 };
+    inner.appendBezierCurves(4, true, ringCount, corners);
+    addQuad(inner, 5.);
+    const GeoOffset usdPivot = inner.appendPoints(1);
+    geoAppendPackedUSD(inner, usdPivot, "/World/Chair", geoMatrixIdentity(), geoMatrixIdentity(), GeoBounds { { 0., 0., 0. }, { 1., 1., 1. } });
+    GeoAttribute& path = inner.addAttribute(eGeoAttribClassPrimitive, pathDesc);
+    path.setString(0, "/geo/ring");
+    const GeoDetailConstPtr contained = std::make_shared<const GeoDetail>(inner.finish());
+
+    GeoDetailBuilder b;
+    const GeoOffset pivot = b.appendPoints(1);
+    geoAppendPackedGeometry(b, pivot, contained);
+    const GeoDetailConstPtr packed = std::make_shared<const GeoDetail>(b.finish());
+
+    GeoUsdConvertOptions options;
+    options.packedMode = eGeoUsdPackedUnpack;
+    const GeoUsdConvert convert(packed, options);
+
+    // Only the USD reference is dropped, and the warning names that kind alone.
+    ASSERT_EQ(std::size_t(1), convert.warnings().size());
+    const std::string& warning = convert.warnings()[0];
+    EXPECT_NE(std::string::npos, warning.find("Packed USD references")) << warning;
+    EXPECT_EQ(std::string::npos, warning.find("Bezier")) << warning;
+    EXPECT_EQ(std::string::npos, warning.find("bezier")) << warning;
+
+    const UsdStageRefPtr stage = UsdStage::Open(authored(convert));
+    const UsdGeomBasisCurves ring(stage->GetPrimAtPath(SdfPath("/geo/ring")));
+    ASSERT_TRUE(static_cast<bool>(ring));
+    TfToken basis;
+    TfToken wrap;
+    ring.GetBasisAttr().Get(&basis);
+    ring.GetWrapAttr().Get(&wrap);
+    EXPECT_EQ(UsdGeomTokens->bezier, basis);
+    EXPECT_EQ(UsdGeomTokens->periodic, wrap);
+    VtIntArray counts;
+    ring.GetCurveVertexCountsAttr().Get(&counts);
+    ASSERT_EQ(std::size_t(1), counts.size());
+    EXPECT_EQ(6, counts[0]);
+}
+
 TEST(GeoUsdConvert, PointVBecomesVelocitiesAndReadsBack)
 {
     GeoDetailBuilder b;

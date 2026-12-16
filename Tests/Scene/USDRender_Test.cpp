@@ -1850,12 +1850,14 @@ TEST_F(USDRenderRendererTest, AUvUnwrapBakesWithoutACameraAndFailsWithItsReasonO
 }
 
 namespace {
-// A box seen by /World/Cam when withCamera, with renderScope after it; the stage's metadata makes
-// the prim at settingsPath active when it is not empty.
+// A box seen by /World/Cam when withCamera, and by /World/Other too when withOtherCamera, with
+// renderScope after it; the stage's metadata makes the prim at settingsPath active when it is not
+// empty.
 std::string
 cameraScene(bool withCamera,
             const std::string& settingsPath,
-            const std::string& renderScope)
+            const std::string& renderScope,
+            bool withOtherCamera = false)
 {
     std::string text = "#usda 1.0\n";
     if (!settingsPath.empty()) {
@@ -1865,6 +1867,10 @@ cameraScene(bool withCamera,
     if (withCamera) {
         text += "    def Camera \"Cam\"\n    {\n        double3 xformOp:translate = (0, 0, 10)\n"
                 "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n";
+    }
+
+    if (withOtherCamera) {
+        text += "    def Camera \"Other\"\n    {\n    }\n";
     }
 
     return text + "}\n\n" + renderScope;
@@ -1924,13 +1930,13 @@ TEST_F(USDRenderRendererTest, SettingsWithoutACameraIsAnErrorNamingThePath)
     const std::string cam = "        rel camera = </World/Cam>\n";
     const std::string other = "        rel camera = </World/Other>\n";
     const std::string none = "        rel camera = None\n";
-    const std::string otherCamera = "\nover \"World\"\n{\n    def Camera \"Other\"\n    {\n    }\n}\n";
 
     struct Case {
         const char* name;
         std::string scope;
         // Empty when the render succeeds.
         std::vector<std::string> named;
+        bool withOtherCamera = false;
     };
     const std::string noCamera = "names no camera to render through";
     const std::string primError = "The render settings prim at /Render/shot " + noCamera;
@@ -1941,11 +1947,11 @@ TEST_F(USDRenderRendererTest, SettingsWithoutACameraIsAnErrorNamingThePath)
         { "a product's camera when the prim names none", settingsScope(std::string(), { { cam, true } }), {} },
         { "an empty camera on a product with no vars", settingsScope(cam, { { none, false } }), {} },
         { "a prim and its product both with no camera", settingsScope(std::string(), { { none, true } }), { primError } },
-        { "only the second product empty, keeping the prim's camera", settingsScope(cam, { { other, true }, { none, true } }) + otherCamera, { "/Render/p0", "/Render/p1", "differ in camera or resolution" } },
+        { "only the second product empty, keeping the prim's camera", settingsScope(cam, { { other, true }, { none, true } }), { "/Render/p0", "/Render/p1", "differ in camera or resolution" }, true },
     };
     std::vector<std::string> paths;
     for (std::size_t i = 0; i < cases.size(); ++i) {
-        paths.push_back(writeScene("settings-" + std::to_string(i) + ".usda", cameraScene(true, "/Render/shot", cases[i].scope)));
+        paths.push_back(writeScene("settings-" + std::to_string(i) + ".usda", cameraScene(true, "/Render/shot", cases[i].scope, cases[i].withOtherCamera)));
         ASSERT_FALSE(paths.back().empty()) << cases[i].name;
     }
     const std::string noCameraScene = writeScene("no-camera-scene.usda", cameraScene(false, std::string(), std::string()));

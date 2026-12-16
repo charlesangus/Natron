@@ -387,3 +387,7 @@ Debug gate run 49684829971 (78953d27cc): `USDTexturePaintTest` passed only on re
 ### 2026-12-16T06:10:00Z — info
 - refs: none
 - Failure (natron-executor-6): `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull` failed, and still failed on rerun, in M822 - Viewer Renders After USD Reload's remote gate 49725043957 (25abfe0e62, shard 1). The branch does not touch MoonRay. This is the fourth gate today with this failure, after M410, M369 and M867, so it now looks persistent on main rather than a flake.
+
+### test-failure — 2026-12-16 — natron-executor-3
+refs: F11
+Release ship gate run 49711548520 (57755c7d32): `WarpChainAbortLatencyTest` passed only on retry (known flake).

@@ -351,3 +351,7 @@ refs: M878
 ### 2026-12-16T07:00:00Z — info
 - refs: none
 - Failure (natron-executor-6), failed the run and ctest's serial rerun, in M369 - Curve Slopes Independent Of Edit Order's remote gate 49656740682 (98e2147bee): `USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples`. M369 touches no USD or MoonRay code. This is the fourth MoonRay deep failure across today's gates (see the M410 entries). Likely for M835 - Gate Flakes And Weak Checks.
+
+### test-failure — 2026-12-16 — natron-executor-3
+refs: M878
+Release gate run 49654802733 (78953d27cc): `GeoWrangleGpuTest` passed only on retry (flake).

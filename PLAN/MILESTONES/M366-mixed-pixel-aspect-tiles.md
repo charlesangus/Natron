@@ -26,7 +26,7 @@ A Crop-style tile with source pixel aspect 1 and output pixel aspect 2 reads bla
   - verify: the table is in `docs/pixel-aspect.md`, every listed site has a row, and the GPU contract text is quoted with its path.
   - size: M
 
-- [ ] M366.P1.T2 — Write the design and get it approved
+- [x] M366.P1.T2 — Write the design and get it approved
   - files: `docs/pixel-aspect.md`, `## Decisions` here
   - approach: from the audit, propose either keeping RoI and cache keys in pixel space with no pixel aspect conversion (pixel aspect only scales canonical coordinates for display and transforms), or the narrowest fix that keeps today's model. Name the GPU contract change each implies. Send it to the user (`response`) and record the answer.
   - verify: the user's choice is recorded in `## Decisions`.
@@ -55,8 +55,5 @@ A Crop-style tile with source pixel aspect 1 and output pixel aspect 2 reads bla
   - Root cause: Crop's source clip is forced to the output aspect (2), so getImage reports and clips at that aspect, but the source is rendered for the canonical RoI converted at its own aspect (1). The columns in between read black unless a larger cached entry fills them. The GPU, matrix Resample and deep paths split the same way.
   - The P1.T2 proposal (Option A: carry pixel RoIs end to end, a large rewrite; Option B: scale input RoIs by inputPar/clipPar in getRegionsOfInterest_public, 3 code files; recommended: B) is with the user (Needs: response).
   - Noted separately: transformInputRois uses the node's own aspect on both sides.
-
-# Open questions
-
-- Which pixel-aspect design for M366 - Mixed Pixel Aspect Tiles: Option A (pixel RoIs end to end) or Option B (scale input RoIs by inputPar/clipPar at one site, recommended)? Both give the same pixels. Details are in docs/pixel-aspect.md "Proposal" on milestone/m366-mixed-pixel-aspect-tiles.
+- 2026-12-16 — Design (user): Option A, pixel RoIs end to end. Each input RoI is converted to pixels once, where the consumer's RoI action answers. From there pixel RoIs are carried through the request pass, scheduler, getImage, frame store, deep and GPU paths, and `_pixelAspect` is dropped from image cache keys. The GPU contract text (ResampleExecutor.h) changes to "at the source clip's pixel aspect ratio". P2.T2 is split per subsystem before dispatch. Option B (a one-site inputPar/clipPar scale) was declined.
 

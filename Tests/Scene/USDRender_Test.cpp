@@ -1959,6 +1959,8 @@ TEST_F(USDRenderRendererTest, SettingsWithoutACameraIsAnErrorNamingThePath)
     NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
     NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
     ASSERT_TRUE(reader && settings && node);
+    // The settings node's Default Renderer is Storm, which needs a GL context the test runners lack.
+    ASSERT_TRUE(selectRenderer(rendererKnob(node), kRenderDelegateUtilityId));
     ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, std::string(), kWidth, kHeight));
     connectNodes(reader, settings, 0, true);
     connectNodes(settings, node, 0, true);

@@ -1,0 +1,1 @@
+#define kNatronOfxParamStringSublabelName "NatronOfxParamStringSublabelName"

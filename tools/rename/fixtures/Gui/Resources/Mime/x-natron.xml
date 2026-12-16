@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+    <mime-type type="application/vnd.natron.project">
+        <comment>Natron Project File</comment>
+        <glob pattern="*.ntpz"/>
+    </mime-type>
+    <mime-type type="application/vnd.natron.layout">
+        <glob pattern="*.nl"/>
+    </mime-type>
+</mime-info>

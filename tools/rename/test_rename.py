@@ -1,0 +1,299 @@
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import rename  # noqa: E402
+
+FIXTURES = HERE / "fixtures"
+SCRIPT = HERE / "rename.py"
+
+
+def git(root, *args):
+    return subprocess.run(
+        ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", *args],
+        cwd=root,
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ).stdout
+
+
+def run(root, *args):
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), "--root", str(root), *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+
+def snapshot(root):
+    return {
+        p.relative_to(root).as_posix(): p.read_bytes()
+        for p in sorted(root.rglob("*"))
+        if p.is_file() and ".git" not in p.relative_to(root).parts
+    }
+
+
+@pytest.fixture
+def repo(tmp_path):
+    root = tmp_path / "repo"
+    shutil.copytree(FIXTURES, root)
+    (root / "gitattributes").rename(root / ".gitattributes")
+    raw = root / "Tests" / "fixtures" / "raw"
+    raw.mkdir(parents=True, exist_ok=True)
+    # Assembled at runtime so no file in the repo is a literal LFS pointer,
+    # which git-lfs's pre-push check would reject as a missing object.
+    (raw / "natron-sample.dng").write_text(
+        "version https://git-lfs.github.com/spec/v1\n"
+        "oid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\n"
+        "size 1234\n"
+    )
+    git(root, "init", "-q")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "base")
+    return root
+
+
+def read(root, path):
+    return (root / path).read_text()
+
+
+def test_first_run_output(repo):
+    result = run(repo)
+    assert result.returncode == 0, result.stderr
+
+    macros = read(repo, "Global/Macros.h")
+    assert " * This file is part of OpenNucleon <https://opennucleon.github.io/>,\n" \
+        " * (C) 2026 The OpenNucleon developers\n" \
+        " * (C) 2018-2023 The Natron developers\n" \
+        " * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat\n" in macros
+    assert "#ifndef NUCLEON_GLOBAL_MACROS_H\n#define NUCLEON_GLOBAL_MACROS_H\n" in macros
+    assert "namespace Nucleon {\n}\n#define NUCLEON_NAMESPACE Nucleon\n" in macros
+    assert "#define NUCLEON_NAMESPACE_ENTER namespace NUCLEON_NAMESPACE {\n" in macros
+    assert '#define NUCLEON_COPYRIGHT "(C) 2026 The OpenNucleon developers. ' \
+        '(C) 2018-2023 The Natron developers. (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat."' in macros
+    assert '#define NUCLEON_ORGANIZATION_NAME "OpenNucleon"' in macros
+    assert '#define NUCLEON_ORGANIZATION_DOMAIN_TOPLEVEL "io"' in macros
+    assert '#define NUCLEON_ORGANIZATION_DOMAIN_SUB "github.opennucleon"' in macros
+    assert '#define NUCLEON_ORGANIZATION_DOMAIN "opennucleon.github.io"' in macros
+    assert '#define NUCLEON_APPLICATION_NAME "Nucleon"' in macros
+    assert '#define NUCLEON_WEBSITE_URL "https://opennucleon.github.io"' in macros
+    assert '#define NUCLEON_ISSUE_TRACKER_URL "https://github.com/opennucleon/OpenNucleon/issues"' in macros
+    assert '#define NUCLEON_PROJECT_FILE_EXT "nucz"' in macros
+    assert '#define NUCLEON_PROJECT_FILE_MIME_TYPE "application/vnd.opennucleon.project"' in macros
+    assert '#define NUCLEON_CACHE_FILE_EXT "nucc"' in macros
+    assert '#define NUCLEON_LAYOUT_FILE_EXT "nucl"' in macros
+    assert '#define NUCLEON_PRESETS_FILE_EXT "nucp"' in macros
+
+    header = read(repo, "Engine/NucleonThing.h")
+    assert header.startswith("#ifndef NUCLEON_ENGINE_NUCLEONTHING_H\n")
+    assert "class NucleonThing {\n" in header
+    assert '"io.github.opennucleon.Nucleon"' in header
+
+    assert read(repo, "Engine/NucleonThing.cpp").startswith('#include "NucleonThing.h"\n')
+    assert read(repo, "Engine/User.cpp") == (
+        '#include "Engine/NucleonThing.h"\n\nusing Nucleon::NucleonThing;\n'
+    )
+
+    cmake = read(repo, "CMakeLists.txt")
+    assert "project(Nucleon CXX)" in cmake
+    assert "option(NUCLEON_BUILD_TESTS" in cmake
+    assert "add_library(NucleonEngine\n    Engine/NucleonThing.cpp\n" in cmake
+    assert cmake.startswith(
+        "# This file is part of OpenNucleon <https://opennucleon.github.io/>,\n"
+        "# (C) 2026 The OpenNucleon developers\n"
+        "# (C) 2018-2023 The Natron developers\n"
+    )
+
+    pyplug = read(repo, "Gui/Resources/PyPlugs/ZMask.py")
+    assert 'return "io.github.opennucleon.ZMask"' in pyplug
+    assert "import NucleonEngine\nfrom NucleonGui import *\n" in pyplug
+    assert 'nucleon.setStatus("ok")' in pyplug
+    assert "fr.inria" not in pyplug
+
+    mime = read(repo, "Gui/Resources/Mime/x-nucleon.xml")
+    assert '<mime-type type="application/vnd.opennucleon.project">' in mime
+    assert '<glob pattern="*.nucz"/>' in mime
+    assert '<glob pattern="*.nucl"/>' in mime
+
+    desktop = read(repo, "Gui/Resources/Applications/io.github.opennucleon.Nucleon.desktop")
+    assert "Icon=io.github.opennucleon.Nucleon\n" in desktop
+    assert "Exec=Nucleon %f\n" in desktop
+
+    assert read(repo, "Tests/Layout_Test.cpp") == (
+        'static const char* const kLayoutFixture = "Tests/fixtures/default.nucl";\n'
+        'static const char* const kProjectFixture = "Tests/fixtures/scene.nucz";\n'
+        'static const char* const kPresetsFixture = "presets.nucp";\n'
+        'static const char* const kCacheFixture = "tiles.nucc";\n'
+    )
+    assert read(repo, "Tests/fixtures/default.nucl") == '{"layout": "Nucleon"}\n'
+    assert read(repo, "libs/OpenFX_extensions/ofxNucleon.h") == (
+        '#define kNucleonOfxParamStringSublabelName "NucleonOfxParamStringSublabelName"\n'
+    )
+    assert "*.nucz binary\n" in read(repo, ".gitattributes")
+
+    readme = read(repo, "README.md")
+    assert readme.startswith("# Nucleon\n")
+    assert "Clone https://github.com/opennucleon/OpenNucleon and build with ghcr.io/opennucleon/nucleon-dev." in readme
+    assert "https://github.com/opennucleon/openfx-misc and https://github.com/opennucleon/openfx-nucleon." in readme
+    assert "Settings live in ~/.config/OpenNucleon/Nucleon.conf." in readme
+
+
+def test_second_run_is_noop(repo):
+    assert run(repo).returncode == 0
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "renamed")
+    before = snapshot(repo)
+
+    result = run(repo)
+    assert result.returncode == 0, result.stderr
+    assert snapshot(repo) == before
+    assert git(repo, "status", "--porcelain") == ""
+    assert "files whose content changed (0)" in result.stdout
+    assert "path renames (0)" in result.stdout
+
+
+def test_allowlist(repo):
+    decision = "docs/decisions/2026-01-01-keep-natron-name.md"
+    vendored = "libs/vendored/README.Natron"
+    kept = {p: (repo / p).read_bytes() for p in (decision, vendored)}
+
+    assert run(repo).returncode == 0
+
+    for path, data in kept.items():
+        assert (repo / path).read_bytes() == data
+
+    readme = read(repo, "README.md")
+    assert "OpenNucleon is a fork of Natron.\n" in readme
+    assert "See https://github.com/NatronGitHub/Natron/issues/202 for the history." in readme
+    assert "User guide: https://natron.readthedocs.io/en/rb-2.6/\n" in readme
+    assert f"Why the name stayed: {decision}\n" in readme
+    assert f"Vendored notes: {vendored}\n" in readme
+
+    macros = read(repo, "Global/Macros.h")
+    assert ' * (C) 2018-2023 The Natron developers\n' in macros
+    assert '#define NUCLEON_FORUM_URL "https://discuss.pixls.us/c/software/natron"' in macros
+
+
+def test_extension_rules_leave_bare_nl(repo):
+    assert run(repo).returncode == 0
+    text = read(repo, "Engine/Text.cpp")
+    assert "    int nl = 0;\n" in text
+    assert "            ++nl;\n" in text
+    assert "    return nl;\n" in text
+    assert 'kNewlineName = "nl";' in text
+    assert 'kLayoutName = "default.nucl";' in text
+    assert "nucl" not in text.replace('"default.nucl"', "")
+
+
+def test_binary_and_lfs_files(repo):
+    icon = (repo / "Gui/Resources/Icons/natron/natronIcon.png").read_bytes()
+    scene = (repo / "Tests/fixtures/scene.ntpz").read_bytes()
+    pointer = "Tests/fixtures/raw/natron-sample.dng"
+    pointer_data = (repo / pointer).read_bytes()
+
+    assert run(repo).returncode == 0
+
+    assert (repo / "Gui/Resources/Icons/nucleon/nucleonIcon.png").read_bytes() == icon
+    assert (repo / "Tests/fixtures/scene.nucz").read_bytes() == scene
+    assert (repo / pointer).read_bytes() == pointer_data
+    assert not (repo / "Tests/fixtures/raw/nucleon-sample.dng").exists()
+
+
+def test_renamed_directory_and_included_header(repo):
+    assert run(repo).returncode == 0
+
+    assert not (repo / "Gui/Resources/Icons/natron").exists()
+    assert (repo / "Gui/Resources/Icons/nucleon").is_dir()
+    assert not (repo / "Engine/NatronThing.h").exists()
+
+    status = git(repo, "status", "--porcelain")
+    assert "R  Gui/Resources/Icons/natron/natronIcon.png -> Gui/Resources/Icons/nucleon/nucleonIcon.png" in status
+    assert "Engine/NatronThing.h -> Engine/NucleonThing.h" in status
+
+    included = read(repo, "Engine/User.cpp").splitlines()[0]
+    assert included == '#include "Engine/NucleonThing.h"'
+    assert (repo / "Engine/NucleonThing.h").is_file()
+
+
+def test_path_collision_aborts_with_both_paths(repo):
+    (repo / "Engine/NucleonThing.h").write_text("#pragma once\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "clash")
+    before = snapshot(repo)
+
+    result = run(repo)
+
+    assert result.returncode == rename.EXIT_COLLISION
+    assert "Engine/NatronThing.h" in result.stderr
+    assert "Engine/NucleonThing.h" in result.stderr
+    assert snapshot(repo) == before
+    assert git(repo, "status", "--porcelain") == ""
+
+
+def test_changed_since_touches_only_diffed_files(repo):
+    base = git(repo, "rev-parse", "HEAD").strip()
+    (repo / "Engine/Feature.cpp").write_text(
+        '#include "Engine/NatronThing.h"\n\nNATRON_NAMESPACE_ENTER\nNATRON_NAMESPACE_EXIT\n'
+    )
+    readme = repo / "README.md"
+    readme.write_text(readme.read_text() + "Natron branch note.\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "branch work")
+    before = snapshot(repo)
+
+    result = run(repo, "--changed-since", base)
+    assert result.returncode == 0, result.stderr
+
+    assert read(repo, "Engine/Feature.cpp") == (
+        '#include "Engine/NucleonThing.h"\n\nNUCLEON_NAMESPACE_ENTER\nNUCLEON_NAMESPACE_EXIT\n'
+    )
+    assert read(repo, "README.md").endswith("Nucleon branch note.\n")
+    assert read(repo, "Engine/NucleonThing.h").startswith("#ifndef NUCLEON_ENGINE_NUCLEONTHING_H\n")
+
+    after = snapshot(repo)
+    touched = {"Engine/Feature.cpp", "README.md", "Engine/NatronThing.h", "Engine/NucleonThing.h"}
+    for path, data in before.items():
+        if path not in touched:
+            assert after.get(path) == data, path
+    assert set(after) - set(before) == {"Engine/NucleonThing.h"}
+
+
+def test_dry_run_writes_nothing(repo):
+    before = snapshot(repo)
+
+    result = run(repo, "--dry-run")
+
+    assert result.returncode == 0, result.stderr
+    assert snapshot(repo) == before
+    assert git(repo, "status", "--porcelain") == ""
+    assert "word-title" in result.stdout
+    assert "files whose content would change" in result.stdout
+    assert "  Global/Macros.h\n" in result.stdout
+    assert "  Engine/NatronThing.h -> Engine/NucleonThing.h\n" in result.stdout
+
+
+def test_rule_file_globs_limit_a_rule():
+    content, _ = rename.load_rules(HERE / "rules.toml")
+    rule = next(r for r in content if r.name == "organization-name")
+    assert rule.applies_to("Global/Macros.h")
+    assert not rule.applies_to("Engine/Other.h")
+
+
+def test_shipped_rules_and_allowlist_load():
+    content, paths = rename.load_rules(HERE / "rules.toml")
+    assert content and paths
+    allow = rename.load_allowlist(HERE / "allowlist.txt")
+    assert allow.skips("docs/decisions/x.md")
+    assert allow.skips("libs/glog/README.Natron")
+    assert not allow.skips("libs/OpenFX_extensions/ofxNatron.h")
+    assert not allow.skips("libs/CMakeLists.txt")
+    assert allow.skips("tools/rename/fixtures/Global/Macros.h")

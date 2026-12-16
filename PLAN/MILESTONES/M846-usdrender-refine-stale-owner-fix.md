@@ -17,13 +17,13 @@
 
 ## Phase 846.1: Fix and test
 
-- [ ] M846.P1.T1 — Forget an owner's refine key when its engine is released
+- [x] M846.P1.T1 — Forget an owner's refine key when its engine is released
   - files: `Engine/Nodes/Scene/HydraRenderImpl.cpp` (`_refining` ~2390, its use ~3386-3393, `RenderThread::releaseEngine`, `RenderThread::releaseAllEngines`, the free `release` ~5134 and `releaseAllCpuEngines` ~5328)
   - approach: in `RenderThread::releaseEngine(owner)` erase `_refining`'s entry for `owner`; in `releaseAllEngines()` clear `_refining`. Check that every other path dropping an owner's engine for good (eviction at ~1997/~2102 is not one: the owner still exists and a later request should still see a lost engine there) is covered, and that `_refining` is only read and written on the render thread. Keep the existing lost-engine report for a live owner whose engine was evicted or remade.
   - verify: syntax-check the TU; the existing `USDRenderRefineTest` and lost-engine cases (`CyclesLostEngineIsReportedOnce`) still pass in the batch build.
   - size: M
 
-- [ ] M846.P1.T2 — Test that a released owner's address starts clean
+- [x] M846.P1.T2 — Test that a released owner's address starts clean
   - files: `Tests/Scene/USDRenderRefine_Test.cpp`
   - approach: add a Cycles case (it skips like the others when Cycles is absent) that uses one fixed owner address explicitly: refine with key 1 until a partial result, call `HydraRender::release(owner)` and `HydraRender::releaseAllCpuEngines()` as `TearDown` does, then request again with the same owner and key 1 and expect `engineLost == false` and `trace.freshEngine == true`. This reproduces the stale-entry path every run instead of by allocator chance. Use the old gtest API only (no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`).
   - verify: the new case fails without P1.T1's change and passes with it (check by reverting locally in the batch build or by reasoning the stale path is hit, stated in the report); `USDRenderRefineTest` passes 20 repeats (`--gtest_repeat=20`), with the result read from FAILED lines, not PASSED.
@@ -39,3 +39,4 @@
   - Clearing in `releaseAllEngines` would silence Clear Caches.
 
   Instead, a new `HydraRender::forget(owner)` releases the engine and erases the owner's `_refining` entry on the render thread. It is called where an owner is destroyed (`~USDRender`) and from the test fixture's `TearDown`. `release`, eviction and Clear Caches keep reporting a lost engine. The new test calls `forget` on a fixed owner address.
+- **Gate (2026-12-16):** remote gate 49702536132 at 3388fe0a1c passed ctest 1405/1405. `USDRenderRefineTest` ran 20 repeats with 0 FAILED lines; the new case passed in all 20. Gate 1, 49696395763, died when the runner ran out of memory linking `Tests` (ld signal 9). `forget` is called in `~USDRender` and in the destructors of the refine, CyclesMotion, Handoff and Volume test helpers. `purgeCaches`, the component thumbnail and stack-local test owners keep `release`.

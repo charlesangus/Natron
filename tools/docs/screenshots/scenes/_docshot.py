@@ -86,7 +86,10 @@ def viewer(app, source):
     return node
 
 
-def fit_graph():
+def fit_graph(app):
+    """Frame every node: centerOnAllNodes frames only the selection when there is one, and a node
+    just created is selected."""
+    app.clearSelection()
     graph = root_graph()
     gt.require(graph is not None, "the node graph is visible")
     QMetaObject.invokeMethod(graph, "centerOnAllNodes")

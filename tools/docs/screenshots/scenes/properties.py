@@ -15,7 +15,7 @@ try:
         ds.set_values(grade, "multiply", 1.2, 1.0, 0.8, 1.0)
         viewer = ds.viewer(app, grade)
         viewer.setPosition(0, 300)
-        ds.fit_graph()
+        ds.fit_graph(app)
         ok = yield ("until", lambda: ds.panel_region() is not None and not ds.panel_region().isEmpty(), ds.POLL_TIMEOUT_S)
         gt.require(ok, "the Grade panel is open and on screen")
         yield from ds.wait_for_viewer()

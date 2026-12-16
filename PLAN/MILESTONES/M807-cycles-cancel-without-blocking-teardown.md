@@ -83,3 +83,4 @@ Cancelling a render on a fresh Cycles engine at a large frame takes about 1.2 s 
   - **`forgetOwner` reaps instead of waiting.** It hands a gone owner's Cycles or MoonRay engines to the reaper.
   - **Reaper cap raised from 2 to 8.** Every reaped engine was already alive, and no build runs while the reaper holds one, so the cap keeps bursts off the render thread without bounding memory. Past 8, the engine is still destroyed inline, which is the documented last resort.
   - **The stage still goes to the reaper with the engine (declined).** `UsdImagingDelegate` stays subscribed to the stage's notices until it is destroyed, and `UsdImagingGLEngine` has no detach. The cost is one USD composition of the payload after each reaped cancel, which is cheaper than the Hydra refill it already does.
+- **Shipped (2026-12-16):** PR #687 was squash-merged as f0f9b544e1.

@@ -255,7 +255,10 @@ export MALLOC_CHECK_=3
 # NATRON_GUI_GDB=1 runs Natron under gdb so a crash leaves an all-threads backtrace in natron.log.
 # Off by default: ptrace slows startup and changes timing. SIGTERM must reach Natron untouched so
 # the timeout still stops it; -return-child-result keeps Natron's exit status as ours.
+# AppRun and bin/Natron are shell scripts that end in exec, so gdb starts bash on the script and
+# follows each exec down to Natron.bin, keeping the environment the launchers set up.
 GDB_PREFIX=()
+GDB_LAUNCH=()
 if [ "${NATRON_GUI_GDB:-0}" = 1 ]; then
     if command -v gdb > /dev/null 2>&1; then
         GDB_PREFIX=(gdb -q -batch -return-child-result
@@ -265,11 +268,14 @@ if [ "${NATRON_GUI_GDB:-0}" = 1 ]; then
             -ex run
             -ex 'thread apply all bt 40'
             --args)
+        if [ "$(head -c 4 "$NATRON" 2> /dev/null | od -An -c | tr -d ' ')" != '177ELF' ]; then
+            GDB_LAUNCH=(/bin/bash)
+        fi
     else
         echo "NATRON_GUI_GDB=1 but gdb is not installed; running without it" >&2
     fi
 fi
-timeout -k 30 "$TIMEOUT" "${GDB_PREFIX[@]}" "$NATRON" "$SCRIPT" > "$OUT/natron.log" 2>&1 < /dev/null
+timeout -k 30 "$TIMEOUT" "${GDB_PREFIX[@]}" "${GDB_LAUNCH[@]}" "$NATRON" "$SCRIPT" > "$OUT/natron.log" 2>&1 < /dev/null
 rc=$?
 if [ -f "$OUT/results.txt" ]; then
     cat "$OUT/results.txt"

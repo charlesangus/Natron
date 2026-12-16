@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <functional>
@@ -622,14 +623,23 @@ private:
     std::unordered_map<PXR_NS::SdfPath, PXR_NS::VtIntArray, PXR_NS::SdfPath::Hash> _budgetForgottenFaces;
 
     // Hydra's sync threads read the overrides while the render thread replaces them: readers take
-    // one snapshot and keep to it, and the lock covers only the pointer.
+    // one snapshot and keep to it, and the lock covers only the pointer. With none set, which is
+    // nearly always, readers take neither the lock nor a shared count, so sync threads calling
+    // GetPrim for every prim do not contend on them.
     std::shared_ptr<const SceneDisplayOverrides> loadDisplayOverrides() const
     {
+        if (!_hasDisplayOverrides.load(std::memory_order_acquire)) {
+            static const SceneDisplayOverrides none;
+
+            return std::shared_ptr<const SceneDisplayOverrides>(std::shared_ptr<const SceneDisplayOverrides>(), &none);
+        }
         std::lock_guard<std::mutex> lock(_displayOverridesMutex);
         return _displayOverrides;
     }
     mutable std::mutex _displayOverridesMutex;
     std::shared_ptr<const SceneDisplayOverrides> _displayOverrides = std::make_shared<const SceneDisplayOverrides>();
+    // Written only by applyDisplayOverrides(), after the pointer it describes.
+    std::atomic<bool> _hasDisplayOverrides { false };
     unsigned long long _overrideAddedSent = 0;
     unsigned long long _overrideRemovedSent = 0;
     unsigned long long _displayColorDirtiedSent = 0;

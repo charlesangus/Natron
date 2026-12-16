@@ -743,13 +743,17 @@ void
 NodeCollection::setTemplateNode(const NodePtr& node)
 {
     const NodesList nodes = getNodes();
+    NodePtr changed;
     for (const NodePtr& other : nodes) {
-        if (other != node) {
-            other->setTemplateDisplayValue(false);
+        if ((other != node) && other->setTemplateDisplayValue(false, false)) {
+            changed = other;
         }
     }
-    if (node) {
-        node->setTemplateDisplayValue(true);
+    if (node && node->setTemplateDisplayValue(true, false)) {
+        changed = node;
+    }
+    if (changed) {
+        changed->renderGeometryViewersOfGroup();
     }
 }
 

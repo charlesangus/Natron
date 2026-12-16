@@ -2221,6 +2221,9 @@ Q_SIGNALS:
     // isOutOfDate() changed (main thread).
     void outOfDateChanged(bool outOfDate);
 
+    // visualiserPaint() changed, after the paint that found it (main thread).
+    void visualiserPaintChanged();
+
     // A sync landed, so the view has taken in newer scene content, possibly while still out of
     // date for later requests (main thread).
     void sceneProgressed();

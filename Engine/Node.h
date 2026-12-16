@@ -1481,13 +1481,19 @@ public:
     /**
      * @brief Writes the template flag on this node alone, without clearing the flag on the rest of its group.
      * Does nothing on a node without the knob. NodeCollection::setTemplateNode() is the call that keeps one
-     * flagged node per group.
+     * flagged node per group. With @p renderViewers false the caller renders the group's geometry viewers
+     * itself, once after all its writes. Returns whether the flag changed.
      **/
-    void setTemplateDisplayValue(bool enabled);
+    bool setTemplateDisplayValue(bool enabled, bool renderViewers = true);
 
     // Renders the viewers of this node's group that show geometry, since the flag is hash-exempt and no edit reaches them.
     void renderGeometryViewersOfGroup();
 
+private:
+    // Clears the template flag restored on this node when another node of its group already holds it.
+    void yieldRestoredTemplateFlag();
+
+public:
     /**
      * @brief Makes a small 8bits preview image of size width x height of format ARGB32.
      * Pre-condition:

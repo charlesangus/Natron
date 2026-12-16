@@ -79,6 +79,8 @@ struct GeoVisualiserPaint {
     double rangeMax = 1.;
     // Why it painted nothing, empty when it painted.
     std::string error;
+
+    bool operator==(const GeoVisualiserPaint&) const = default;
 };
 
 // What a paint of the labels drew, for scripts to check.

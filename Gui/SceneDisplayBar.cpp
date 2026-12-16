@@ -400,6 +400,13 @@ SceneDisplayBar::setViewport(SceneViewport* viewport)
     _viewport = viewport;
     if (_viewport) {
         QObject::connect(_viewport, &SceneViewport::displayStateChanged, this, [this]() { refreshDisplay(); });
+        // setOptions() refreshes the context before the edit's sync has painted, so the open panel
+        // catches up when the paint lands.
+        QObject::connect(_viewport, &SceneViewport::visualiserPaintChanged, this, [this]() {
+            if (_displayOptions->menu() && _displayOptions->menu()->isVisible()) {
+                refreshVisualiserContext();
+            }
+        });
     }
     refreshDisplay();
 }

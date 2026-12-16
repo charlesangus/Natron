@@ -2354,6 +2354,7 @@ SceneDrawFilter::applyDisplayOverrides(const SceneDisplayOverrides& overrides)
         std::shared_ptr<const SceneDisplayOverrides> published = std::make_shared<const SceneDisplayOverrides>(overrides);
         std::lock_guard<std::mutex> lock(_displayOverridesMutex);
         _displayOverrides.swap(published);
+        _hasDisplayOverrides.store(!removing, std::memory_order_release);
     }
 
     // The material comes in ahead of the bindings that name it, and leaves after the bindings that

@@ -107,7 +107,8 @@ public:
 
     /**
      * @brief The group's template node as evaluated for a frame: the geometry it draws behind the
-     * displayed detail, the node, and that node's hash before the evaluation.
+     * displayed detail, the node, and a hash of that node's hash before the evaluation with the
+     * frame and view evaluated, so it differs between frames of an animated template.
      **/
     struct Template {
         NodeWPtr node;

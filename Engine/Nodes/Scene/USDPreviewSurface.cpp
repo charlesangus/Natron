@@ -26,8 +26,10 @@
 #include "USDPreviewSurface.h"
 
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -410,9 +412,35 @@ getMtlxColorSpace(const PXR_NS::UsdShadeShader& texture)
     if (assetPath.empty() || (assetPath.compare(0, std::strlen(kLiveTextureScheme ":"), kLiveTextureScheme ":") == 0)) {
         return std::string();
     }
-    const PXR_NS::HioImageSharedPtr image = PXR_NS::HioImage::OpenForReading(assetPath, 0, 0, PXR_NS::HioImage::SourceColorSpace::Auto, true);
 
-    return (image && image->IsColorSpaceSRGB()) ? std::string("srgb_texture") : std::string();
+    // Every cook authors the network again, and opening the file each time is synchronous I/O on
+    // the evaluating thread; the modification time keeps a file overwritten since from being stale.
+    struct Probed {
+        std::filesystem::file_time_type modified;
+        bool srgb = false;
+    };
+    static std::mutex probedMutex;
+    static std::map<std::string, Probed> probed;
+    std::error_code ec;
+    std::filesystem::file_time_type modified = std::filesystem::last_write_time(assetPath, ec);
+    if (ec) {
+        modified = std::filesystem::file_time_type::min();
+    }
+    {
+        std::lock_guard<std::mutex> lock(probedMutex);
+        const auto found = probed.find(assetPath);
+        if ((found != probed.end()) && (found->second.modified == modified)) {
+            return found->second.srgb ? std::string("srgb_texture") : std::string();
+        }
+    }
+    const PXR_NS::HioImageSharedPtr image = PXR_NS::HioImage::OpenForReading(assetPath, 0, 0, PXR_NS::HioImage::SourceColorSpace::Auto, true);
+    const bool srgb = image && image->IsColorSpaceSRGB();
+    {
+        std::lock_guard<std::mutex> lock(probedMutex);
+        probed[assetPath] = Probed { modified, srgb };
+    }
+
+    return srgb ? std::string("srgb_texture") : std::string();
 }
 
 // Builds the MaterialX copy of a universal network, one MaterialX node per universal shader.

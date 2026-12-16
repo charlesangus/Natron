@@ -67,6 +67,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/GenericSchedulerThread.h"
 #include "Engine/GpuContext.h"
 #include "Engine/GpuPlacement.h"
+#include "Engine/Hash64.h"
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuRuntime.h"
 #endif
@@ -4778,7 +4779,14 @@ ViewerInstance::evaluateGeometryInput(ViewerArgs& inArgs,
             if (!templateEffect || !templateEffect->producesGeometryData()) {
                 break;
             }
-            const U64 templateHash = flagged->getHashValue();
+            // Keyed like the displayed detail's cache entry: the content hash alone is the same at
+            // every frame, so an animated template would never be redrawn.
+            Hash64 templateKey;
+            templateKey.append(flagged->getHashValue());
+            templateKey.append(inArgs.params->time);
+            templateKey.append(inArgs.params->view);
+            templateKey.computeHash();
+            const U64 templateHash = templateKey.value();
             GeoDetailConstPtr templateDetail;
             std::string templateError;
             EffectInstance::RenderRoIRetCode templateCode;

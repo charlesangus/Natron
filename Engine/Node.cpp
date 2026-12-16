@@ -3718,7 +3718,32 @@ Node::fromSerialization(const Serialization::NodeSerialization& serialization,
     computeHash();
 
     _imp->restoringKnobs = wasRestoringKnobs;
+    if (!wasRestoringKnobs) {
+        yieldRestoredTemplateFlag();
+    }
     _imp->effect->onKnobsLoaded();
+}
+
+void
+Node::yieldRestoredTemplateFlag()
+{
+    // A pasted, duplicated or preset-loaded copy of a flagged node brings the flag along; it yields
+    // to the group's flagged node rather than taking the flag outside any undoable step.
+    if (!isTemplateDisplayEnabled()) {
+        return;
+    }
+    const ProjectPtr project = getApp() ? getApp()->getProject() : ProjectPtr();
+    const NodeCollectionPtr group = getGroup();
+    if (!project || project->isLoadingProject() || !group) {
+        return;
+    }
+    for (const NodePtr& other : group->getTemplateNodes()) {
+        if (other.get() != this) {
+            setTemplateDisplayValue(false);
+
+            return;
+        }
+    }
 }
 
 bool
@@ -7552,18 +7577,22 @@ Node::isTemplateDisplayEnabled() const
     return b && b->getValue();
 }
 
-void
-Node::setTemplateDisplayValue(bool enabled)
+bool
+Node::setTemplateDisplayValue(bool enabled,
+                              bool renderViewers)
 {
     KnobBoolPtr b = _imp->templateDisplayKnob.lock();
     if (!b || (b->getValue() == enabled)) {
-        return;
+        return false;
     }
     _imp->templateDisplayApplying = true;
     b->setValue(enabled);
     _imp->templateDisplayApplying = false;
-    Q_EMIT templateDisplayChanged();
-    renderGeometryViewersOfGroup();
+    if (renderViewers) {
+        renderGeometryViewersOfGroup();
+    }
+
+    return true;
 }
 
 void
@@ -9380,7 +9409,7 @@ Node::onEffectKnobValueChanged(KnobI* what,
 
     bool ret = true;
     if (what == _imp->templateDisplayKnob.lock().get()) {
-        if (!_imp->templateDisplayApplying) {
+        if (!_imp->templateDisplayApplying && !_imp->restoringKnobs) {
             ProjectPtr project = getApp()->getProject();
             if (isTemplateDisplayEnabled() && project && !project->isLoadingProject() && !project->isProjectClosing()) {
                 NodeCollectionPtr group = getGroup();
@@ -9390,7 +9419,9 @@ Node::onEffectKnobValueChanged(KnobI* what,
             }
         }
         Q_EMIT templateDisplayChanged();
-        renderGeometryViewersOfGroup();
+        if (!_imp->templateDisplayApplying) {
+            renderGeometryViewersOfGroup();
+        }
     } else if (what == _imp->previewEnabledKnob.lock().get()) {
         if ( (reason == eValueChangedReasonUserEdited) || (reason == eValueChangedReasonSlaveRefresh) || (reason == eValueChangedReasonNatronInternalEdited) ) {
             Q_EMIT previewKnobToggled();

@@ -16,6 +16,8 @@ Asserts:
   - with Use Displayed Settings off for Template, Template point numbers on and the displayed ones
     off, the cube's 8 points are labelled under pointNumbersTemplate and no pointNumbers label is painted;
   - a click on the middle of each cube edge and a marquee around the cube select nothing;
+  - with the GeoTransform's translate keyed, seeking between the keys moves the Template point
+    positions and re-authors the TemplateWire guide;
   - unflagging the GeoTransform removes every Template guide prim and label;
   - flagging a 999 x 999 face grid authors its 1,998,000 edges while the main thread's worst gap
     stays within STALL_LIMIT_MS.
@@ -52,6 +54,8 @@ HEARTBEAT_MS = 10
 STALL_LIMIT_MS = 100.0
 STALL_LOG = os.environ.get("NATRON_STALL_LOG", "")
 PICK_MARGIN = 12
+ANIM_FIRST, ANIM_LAST = 1, 10
+ANIM_SHIFT_X = 1.5
 
 try:
     import NatronEngine
@@ -261,8 +265,17 @@ try:
             value = prop("natronSceneSelection")
             return sorted(str(p) for p in value) if value else []
 
-        def mouse(v, kind, pos, button, buttons):
-            QApplication.sendEvent(v, QMouseEvent(kind, QPointF(pos), QPointF(v.mapToGlobal(pos)), button, buttons, Qt.NoModifier))
+        def mouse(v, kind, pos, button, buttons, modifiers=Qt.NoModifier):
+            QApplication.sendEvent(v, QMouseEvent(kind, QPointF(pos), QPointF(v.mapToGlobal(pos)), button, buttons, modifiers))
+
+        def pan(start, end, steps=8):
+            """Drags with the default preset's Alt+left pan, so what was under start ends under end."""
+            v = scene_view()
+            mouse(v, QEvent.MouseButtonPress, start, Qt.LeftButton, Qt.LeftButton, Qt.AltModifier)
+            for i in range(1, steps + 1):
+                mouse(v, QEvent.MouseMove, start + (end - start) * (float(i) / steps), Qt.NoButton, Qt.LeftButton, Qt.AltModifier)
+            mouse(v, QEvent.MouseButtonRelease, end, Qt.LeftButton, Qt.NoButton, Qt.AltModifier)
+            QApplication.processEvents()
 
         def click(pos):
             v = scene_view()
@@ -328,13 +341,20 @@ try:
         ok = yield ("until", lambda: (scene_view().update() or True) and numbered(), POLL_TIMEOUT_S)
         check(ok, "Template point numbers label the cube's %d points and no displayed point number is painted (%r)"
               % (CUBE_POINTS, label_kinds()))
+        numbered_points = labels("pointNumbersTemplate")
+        cube_centre = QPointF(sum(float(e[2]) for e in numbered_points) / max(1, len(numbered_points)),
+                              sum(float(e[3]) for e in numbered_points) / max(1, len(numbered_points)))
         set_knob("pointNumbersTemplate", False)
         yield settle()
         gt.shot("m363-template-display.png")
+        # The dolly closes in on the view's centre, so the cube is brought there first.
+        view_centre = QPointF(scene_view().width() / 2.0, scene_view().height() / 2.0)
+        pan(cube_centre, view_centre)
         dolly(DOLLY_IN_STEPS, 1)
         yield settle()
         gt.shot("m363-template-wire.png")
         dolly(DOLLY_IN_STEPS)
+        pan(view_centre, cube_centre)
         yield settle()
 
         set_knob("pointPositionsTemplate", True)
@@ -358,6 +378,40 @@ try:
         drag(QPointF(min(xs) - PICK_MARGIN, min(ys) - PICK_MARGIN), QPointF(max(xs) + PICK_MARGIN, max(ys) + PICK_MARGIN))
         yield settle()
         check(selection() == [], "a marquee around the cube selects nothing (%r)" % (selection(),))
+
+        gt.section("an animated template redraws at every frame")
+        py_viewer = app.getViewer(viewer.getScriptName())
+        require(py_viewer is not None, "the Viewer has a Python viewer")
+        translate = moved.getParam("translate")
+        translate.setValueAtTime(CUBE_OFFSET_X, ANIM_FIRST, 0)
+        translate.setValueAtTime(CUBE_OFFSET_X + ANIM_SHIFT_X, ANIM_LAST, 0)
+        set_knob("pointPositionsTemplate", True)
+
+        def template_xs():
+            scene_view().update()
+            return sorted(round(float(str(text).split(",")[0]), 3) for _, text, _, _ in labels("pointPositionsTemplate"))
+
+        def shifted_by(base, dx):
+            xs = template_xs()
+            return len(xs) == CUBE_POINTS and all(abs(x - (b + dx)) < 1e-3 for x, b in zip(xs, base))
+
+        py_viewer.seek(ANIM_FIRST)
+        ok = yield ("until", lambda: len(template_xs()) == CUBE_POINTS, POLL_TIMEOUT_S)
+        require(ok, "at frame %d the template's points are labelled (%r)" % (ANIM_FIRST, template_xs()))
+        yield settle()
+        base = template_xs()
+        wire_before = guide("TemplateWire")
+        py_viewer.seek(ANIM_LAST)
+        ok = yield ("until", lambda: shifted_by(base, ANIM_SHIFT_X), POLL_TIMEOUT_S)
+        check(ok, "at frame %d the template's points follow the animated translate by %.1f (%r from %r)"
+              % (ANIM_LAST, ANIM_SHIFT_X, template_xs(), base))
+        wire_after = guide("TemplateWire")
+        check(wire_before is not None and wire_after is not None and wire_before[2] != wire_after[2],
+              "stepping the timeline re-authors the template wireframe (%r, %r)" % (wire_before, wire_after))
+        py_viewer.seek(ANIM_FIRST)
+        ok = yield ("until", lambda: shifted_by(base, 0.0), POLL_TIMEOUT_S)
+        check(ok, "stepping back to frame %d moves the template back (%r)" % (ANIM_FIRST, template_xs()))
+        set_knob("pointPositionsTemplate", False)
 
         flag_of(moved).setValue(False)
         ok = yield ("until", lambda: (scene_view().update() or True) and not template_guides()

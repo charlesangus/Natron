@@ -27,6 +27,9 @@
 #
 # Environment: NATRON_GUI_TEST_OUT (screenshots, results.txt and natron.log, default build/gui-test-out),
 # GUI_TEST_TIMEOUT (seconds, default 300), GUI_TEST_DISPLAY (default 79).
+#
+# Crash diagnosis, both off by default since they change timing: NATRON_GUI_GDB=1 runs Natron under
+# gdb and leaves an all-threads backtrace in natron.log; NATRON_GUI_MALLOC_CHECK=1 sets MALLOC_CHECK_=3.
 set -u
 
 if [ $# -lt 1 ]; then
@@ -249,9 +252,11 @@ fi
 # Natron's output goes to a file: a caller that stops draining our stdout would otherwise block
 # Natron on a write and turn any failure into a timeout.
 rm -f "$OUT/results.txt" "$OUT/bench_progress.oom"
-# Natron's SIGTERM handler only asks the main thread to quit, so a hung one needs the SIGKILL too.
-# glibc aborts at the first bad free instead of a later, unrelated allocation.
-export MALLOC_CHECK_=3
+# NATRON_GUI_MALLOC_CHECK=1 makes glibc abort at the first bad free instead of a later, unrelated
+# allocation. Off by default: the checking allocator changes the timing stall budgets and benches measure.
+if [ "${NATRON_GUI_MALLOC_CHECK:-0}" = 1 ]; then
+    export MALLOC_CHECK_=3
+fi
 # NATRON_GUI_GDB=1 runs Natron under gdb so a crash leaves an all-threads backtrace in natron.log.
 # Off by default: ptrace slows startup and changes timing. SIGTERM must reach Natron untouched so
 # the timeout still stops it; -return-child-result keeps Natron's exit status as ours.
@@ -275,6 +280,7 @@ if [ "${NATRON_GUI_GDB:-0}" = 1 ]; then
         echo "NATRON_GUI_GDB=1 but gdb is not installed; running without it" >&2
     fi
 fi
+# Natron's SIGTERM handler only asks the main thread to quit, so a hung one needs the SIGKILL too.
 timeout -k 30 "$TIMEOUT" "${GDB_PREFIX[@]}" "${GDB_LAUNCH[@]}" "$NATRON" "$SCRIPT" > "$OUT/natron.log" 2>&1 < /dev/null
 rc=$?
 if [ -f "$OUT/results.txt" ]; then

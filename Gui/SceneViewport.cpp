@@ -5566,7 +5566,6 @@ struct SceneViewportRenderer::Implementation {
         return set && !set->empty();
     }
 
-    // Needs stageMutex, on the thread holding the engine. Storm's filter alone takes the budget.
     void forgetFilterOverrides()
     {
         std::lock_guard<std::mutex> lock(shownOverridesMutex);
@@ -5610,6 +5609,7 @@ struct SceneViewportRenderer::Implementation {
         return shownOverrides;
     }
 
+    // Needs stageMutex, on the thread holding the engine. Storm's filter alone takes the budget.
     void serviceBudget(SceneDrawFilter* filter)
     {
         const Span serviceSpan(this, "budgetService");
@@ -13684,6 +13684,8 @@ struct SceneViewport::Implementation {
     QTimer* outOfDatePoll = nullptr;
     // The isOutOfDate() last announced by outOfDateChanged().
     bool outOfDatePublished = false;
+    // The visualiserPaint() last announced by visualiserPaintChanged().
+    GeoVisualiserPaint visualiserPaintPublished;
     // The conversion natronGeoBounds was last published for, while a script asks for them.
     std::weak_ptr<const GeoUsdConvert> boundsConvert;
 
@@ -19541,6 +19543,14 @@ SceneViewport::paintGL()
         setProperty("natronGeoLayerStaged", _imp->geoDisplay->stagesGeometryLayer());
         setProperty("natronGeoShownPoints", _imp->geoDisplay->getShownPointCount());
         setProperty("natronGeoSurfaceColourPrims", int(_imp->renderer.getShownOverrideCount()));
+        {
+            GeoVisualiserPaint paint = visualiserPaint();
+            if (!(paint == _imp->visualiserPaintPublished)) {
+                _imp->visualiserPaintPublished = std::move(paint);
+                // Queued: a slot that repaints other widgets must not run inside this paint.
+                QMetaObject::invokeMethod(this, [this]() { Q_EMIT visualiserPaintChanged(); }, Qt::QueuedConnection);
+            }
+        }
         {
             const std::shared_ptr<GeoViewerLayer>& shownLayer = _imp->requestedPayload.getGeometry();
             const std::optional<GeoViewerLayer::Template> shownTemplate = shownLayer ? shownLayer->getTemplate() : std::nullopt;

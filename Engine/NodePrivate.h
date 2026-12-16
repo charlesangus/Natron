@@ -515,7 +515,8 @@ public:
     KnobStringWPtr nodeLabelKnob;
     KnobBoolWPtr previewEnabledKnob;
     KnobBoolWPtr templateDisplayKnob;
-    // Set while the group writes the knob itself, so the knob-changed handler does not clear the group again.
+    // Set while the group writes the knob itself, so the knob-changed handler neither clears the group again nor
+    // renders the viewers the writer renders once.
     std::atomic<bool> templateDisplayApplying { false };
     KnobBoolWPtr disableNodeKnob;
     KnobChoiceWPtr openglRenderingEnabledKnob;

@@ -101,23 +101,28 @@ regex = '(?<![\w/])INRIA(?=/)'
 replace = 'OpenNucleon'
 
 [[content]]
+name = "settings-org-literal"
+regex = '''(?<=["'])INRIA(?=["'])'''
+replace = 'OpenNucleon'
+
+[[content]]
 name = "ext-ntpz-define"
-regex = '^(?P<d>\s*#\s*define\s+\w+\s+")ntpz"'
+regex = '^(?P<d>\s*#\s*define\s+\w*_EXT\s+")ntpz"'
 replace = '\g<d>nucz"'
 
 [[content]]
 name = "ext-ntc-define"
-regex = '^(?P<d>\s*#\s*define\s+\w+\s+")ntc"'
+regex = '^(?P<d>\s*#\s*define\s+\w*_EXT\s+")ntc"'
 replace = '\g<d>nucc"'
 
 [[content]]
 name = "ext-nl-define"
-regex = '^(?P<d>\s*#\s*define\s+\w+\s+")nl"'
+regex = '^(?P<d>\s*#\s*define\s+\w*_EXT\s+")nl"'
 replace = '\g<d>nucl"'
 
 [[content]]
 name = "ext-nps-define"
-regex = '^(?P<d>\s*#\s*define\s+\w+\s+")nps"'
+regex = '^(?P<d>\s*#\s*define\s+\w*_EXT\s+")nps"'
 replace = '\g<d>nucp"'
 
 [[content]]
@@ -141,24 +146,26 @@ regex = '\*\.nps\b'
 replace = '*.nucp'
 
 [[content]]
-name = "ext-ntpz-literal"
-regex = '''(?P<a>["'][^"'\s]*\.)ntpz(?P<b>["'])'''
-replace = '\g<a>nucz\g<b>'
+name = "ext-ntpz-name"
+regex = '''(?<=[\w*%})\]>"'\\])\.ntpz\b'''
+replace = '.nucz'
 
 [[content]]
-name = "ext-ntc-literal"
-regex = '''(?P<a>["'][^"'\s]*\.)ntc(?P<b>["'])'''
-replace = '\g<a>nucc\g<b>'
+name = "ext-ntc-name"
+regex = '''(?<=[\w*%})\]>"'\\])\.ntc\b'''
+replace = '.nucc'
 
+# Only the three distinctive extensions match wherever they follow a file name;
+# `.nl` keeps the string-literal form, since code also has members named `nl`.
 [[content]]
 name = "ext-nl-literal"
 regex = '''(?P<a>["'][^"'\s]*\.)nl(?P<b>["'])'''
 replace = '\g<a>nucl\g<b>'
 
 [[content]]
-name = "ext-nps-literal"
-regex = '''(?P<a>["'][^"'\s]*\.)nps(?P<b>["'])'''
-replace = '\g<a>nucp\g<b>'
+name = "ext-nps-name"
+regex = '''(?<=[\w*%})\]>"'\\])\.nps\b'''
+replace = '.nucp'
 
 [[content]]
 name = "word-upper"

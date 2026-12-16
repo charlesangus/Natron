@@ -204,8 +204,10 @@ def test_binary_and_lfs_files(repo):
 
     assert (repo / "Gui/Resources/Icons/nucleon/nucleonIcon.png").read_bytes() == icon
     assert (repo / "Tests/fixtures/scene.nucz").read_bytes() == scene
-    assert (repo / pointer).read_bytes() == pointer_data
-    assert not (repo / "Tests/fixtures/raw/nucleon-sample.dng").exists()
+    assert not (repo / pointer).exists()
+    assert (repo / "Tests/fixtures/raw/nucleon-sample.dng").read_bytes() == pointer_data
+    assert "R  Tests/fixtures/raw/natron-sample.dng -> Tests/fixtures/raw/nucleon-sample.dng" \
+        in git(repo, "status", "--porcelain")
 
 
 def test_renamed_directory_and_included_header(repo):
@@ -309,10 +311,18 @@ HELD = {
 }
 
 
-def drop_held_lines(root):
+BINARIES = ("Gui/Resources/Icons/nucleon/nucleonIcon.png", "Tests/fixtures/scene.nucz")
+
+
+def hand_fix(root):
     for path, url in HELD.items():
         lines = read(root, path).splitlines(keepends=True)
         (root / path).write_text("".join(l for l in lines if url not in l))
+    for path in BINARIES:
+        data = (root / path).read_bytes()
+        (root / path).write_bytes(
+            data.replace(b"natron", b"nucleon").replace(b"Natron", b"Nucleon").replace(b"fr.inria", b"io.github")
+        )
 
 
 def test_check_fails_on_unrenamed_tree(repo):
@@ -325,7 +335,8 @@ def test_check_fails_on_unrenamed_tree(repo):
     assert "rename.py --changed-since origin/main" in result.stderr
     assert "docs/decisions" not in result.stdout
     assert "libs/vendored" not in result.stdout
-    assert "natron-sample.dng" not in result.stdout
+    assert "Tests/fixtures/raw/natron-sample.dng: file name\n" in result.stdout
+    assert "Tests/fixtures/raw/natron-sample.dng:1" not in result.stdout
 
 
 def test_check_reports_held_lines_and_passes_once_they_are_fixed(repo):
@@ -334,11 +345,13 @@ def test_check_reports_held_lines_and_passes_once_they_are_fixed(repo):
     result = check(repo)
     assert result.returncode == 1
     hits = result.stdout.splitlines()
-    assert len(hits) == len(HELD), result.stdout
+    assert len(hits) == len(HELD) + len(BINARIES), result.stdout
     for path, url in HELD.items():
         assert any(h.startswith(f"{path}:") and url in h for h in hits), result.stdout
+    for path in BINARIES:
+        assert f"{path}: binary content" in hits, result.stdout
 
-    drop_held_lines(repo)
+    hand_fix(repo)
     result = check(repo)
     assert result.returncode == 0, result.stdout
     assert result.stdout == ""
@@ -346,7 +359,7 @@ def test_check_reports_held_lines_and_passes_once_they_are_fixed(repo):
 
 def test_check_fails_again_on_a_new_natron_line(repo):
     assert run(repo).returncode == 0
-    drop_held_lines(repo)
+    hand_fix(repo)
     user = repo / "Engine/User.cpp"
     user.write_text(user.read_text() + "// Natron leftover\n")
 
@@ -368,7 +381,7 @@ def test_check_given_paths_scans_only_those(repo):
 
 def test_check_staged_scans_staged_content_only(repo):
     assert run(repo).returncode == 0
-    drop_held_lines(repo)
+    hand_fix(repo)
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "renamed")
 
@@ -392,3 +405,196 @@ def test_check_writes_nothing(repo):
     assert check(repo).returncode == 1
     assert snapshot(repo) == before
     assert git(repo, "status", "--porcelain") == ""
+
+
+def rewrite(text, path="Engine/X.cpp"):
+    from collections import Counter
+
+    content, _ = rename.load_rules(HERE / "rules.toml")
+    allow = rename.load_allowlist(HERE / "allowlist.txt")
+    rules = [r for r in content if r.applies_to(path)]
+    return rename.rewrite_text(text, rules, allow.shields(), Counter())
+
+
+def test_quoted_inria_becomes_the_settings_organisation():
+    assert rewrite('store = QSettings("INRIA", "Natron")\n') == 'store = QSettings("OpenNucleon", "Nucleon")\n'
+    assert rewrite('os.path.join(home, ".config", \'INRIA\', "Natron.conf")\n') == (
+        'os.path.join(home, ".config", \'OpenNucleon\', "Nucleon.conf")\n'
+    )
+    kept = " * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat\n"
+    assert rewrite(kept) == kept
+
+
+def test_distinctive_extensions_follow_any_file_name():
+    assert rewrite('EXPECT_EQ(title, "title Live: live-session.ntpz @ 127.0.0.1");\n') == (
+        'EXPECT_EQ(title, "title Live: live-session.nucz @ 127.0.0.1");\n'
+    )
+    assert rewrite('dir.filePath("Shot.ntpz.autosave")\n') == 'dir.filePath("Shot.nucz.autosave")\n'
+    assert rewrite('"^RENDER_(\\\\d+)\\\\.ntpz$"\n') == '"^RENDER_(\\\\d+)\\\\.nucz$"\n'
+    assert rewrite("  %1 /Users/Me/MyProject.ntpz\\n\n") == "  %1 /Users/Me/MyProject.nucz\\n\n"
+    assert rewrite('const char kFileSuffix[] = ".ntc";\n') == 'const char kFileSuffix[] = ".nucc";\n'
+    assert rewrite('snprintf(name, n, "%016llx.ntc", i);\n') == 'snprintf(name, n, "%016llx.nucc", i);\n'
+    assert rewrite("export_preset(src, blur_default.nps)\n") == "export_preset(src, blur_default.nucp)\n"
+    for kept in ("NodeToConnect ntc;\n", "ntc.input = gui;\n", "return ctx.nl + 1;\n", "x = foo.nl\n"):
+        assert rewrite(kept) == kept
+
+
+def test_extension_defines_need_an_ext_macro():
+    assert rewrite('#define NATRON_LAYOUT_FILE_EXT "nl"\n', "Global/Macros.h") == (
+        '#define NUCLEON_LAYOUT_FILE_EXT "nucl"\n'
+    )
+    for kept in ('#define kLocaleDutch "nl"\n', '#define PRESET_KIND "nps"\n', '#define COUNTER "ntc"\n'):
+        assert rewrite(kept) == kept
+
+
+def test_unforked_repos_stay_without_a_url_prefix():
+    line = "# NatronGitHub/openfx with metadata suite additions, and NatronGitHub/openfx-gmic\n"
+    assert rewrite(line) == line
+    assert rewrite("see NatronGitHub/openfx-io\n") == "see opennucleon/openfx-io\n"
+
+
+def test_collision_exit_code_differs_from_usage_errors(repo):
+    assert rename.EXIT_COLLISION != 2
+    assert run(repo, "--no-such-flag").returncode == 2
+
+
+def write_zip(path, members, compression):
+    import zipfile
+
+    with zipfile.ZipFile(path, "w", compression) as archive:
+        for name, data in members.items():
+            archive.writestr(name, data)
+
+
+def test_check_reports_binary_files_and_zip_members(repo):
+    import zipfile
+
+    assert run(repo).returncode == 0
+    hand_fix(repo)
+    bundle = repo / "Tests/fixtures/shot.nucz"
+    write_zip(
+        bundle,
+        {
+            "shot/mimetype": "application/vnd.natron.project+zip",
+            "shot/manifest.yaml": "format: nucleon-bundle\n",
+            "shot/project.yaml": "knob: NatronParamFormatChoice\n" * 50,
+        },
+        zipfile.ZIP_DEFLATED,
+    )
+    assert b"NatronParamFormatChoice" not in bundle.read_bytes()
+    clean = repo / "Tests/fixtures/clean.nucz"
+    write_zip(clean, {"clean/mimetype": "application/vnd.opennucleon.project+zip"}, zipfile.ZIP_STORED)
+    (repo / "Gui/blob.bin").write_bytes(b"\0\1fr.inria.openfx.ReadOIIO\0")
+    git(repo, "add", "-A")
+
+    result = check(repo)
+
+    assert result.returncode == 1
+    assert result.stdout.splitlines() == [
+        "Gui/blob.bin: binary content",
+        "Tests/fixtures/shot.nucz: zip member shot/mimetype",
+        "Tests/fixtures/shot.nucz: zip member shot/project.yaml",
+    ]
+    assert "need regenerating" in result.stderr
+
+
+def add_tree(root, files):
+    for path, text in files.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text)
+
+
+def test_changed_since_moves_renamed_directories_whole(repo):
+    add_tree(repo, {
+        "Tests/natronTest/CMakeLists.txt": "add_library(natronTest PluginList.cpp)\n",
+        "Tests/natronTest/PluginList.cpp": '#include "NatronTestIDs.h"\n',
+        "Tests/natronTest/NatronTestIDs.h": "#define NATRON_TEST_ID 1\n",
+        "Tests/other/CMakeLists.txt": "add_library(other other.cpp)\n",
+        "Engine/NatronOther.h": "#define NATRON_OTHER 1\n",
+        "Engine/NatronThing2.h": '#include "NatronOther.h"\n',
+    })
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "more")
+    base = git(repo, "rev-parse", "HEAD").strip()
+    add_tree(repo, {
+        "Docs.md": "Every directory has a CMakeLists.txt.\n",
+        "Tests/CMakeLists.txt": "add_subdirectory(natronTest)\n",
+        "Engine/Uses.cpp": '#include "NatronThing2.h"\n',
+    })
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "branch work")
+
+    result = run(repo, "--changed-since", base)
+    assert result.returncode == 0, result.stderr
+
+    assert not (repo / "Tests/natronTest").exists()
+    assert sorted(p.name for p in (repo / "Tests/nucleonTest").iterdir()) == [
+        "CMakeLists.txt", "NucleonTestIDs.h", "PluginList.cpp",
+    ]
+    assert read(repo, "Tests/nucleonTest/PluginList.cpp") == '#include "NucleonTestIDs.h"\n'
+    assert read(repo, "Tests/CMakeLists.txt") == "add_subdirectory(nucleonTest)\n"
+    assert (repo / "Engine/NucleonThing2.h").is_file()
+    assert read(repo, "Engine/NucleonOther.h") == "#define NUCLEON_OTHER 1\n"
+    assert read(repo, "Tests/other/CMakeLists.txt") == "add_library(other other.cpp)\n"
+    assert (repo / "Engine/NatronThing.h").is_file()
+    assert (repo / "Gui/Resources/Icons/natron/natronIcon.png").is_file()
+
+
+def test_changed_since_moves_a_whole_directory_when_one_file_in_it_changed(repo):
+    add_tree(repo, {
+        "Tests/natronTest/a.cpp": "int a;\n",
+        "Tests/natronTest/b.cpp": "int b;\n",
+    })
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "more")
+    base = git(repo, "rev-parse", "HEAD").strip()
+    (repo / "Tests/natronTest/a.cpp").write_text("int a = 1;\n")
+    git(repo, "commit", "-q", "-am", "edit")
+
+    assert run(repo, "--changed-since", base).returncode == 0
+
+    assert sorted(p.name for p in (repo / "Tests/nucleonTest").iterdir()) == ["a.cpp", "b.cpp"]
+    assert not (repo / "Tests/natronTest").exists()
+
+
+def test_changed_since_includes_staged_and_unstaged_edits(repo):
+    base = git(repo, "rev-parse", "HEAD").strip()
+    (repo / "Engine/Staged.cpp").write_text("// Natron staged\n")
+    git(repo, "add", "Engine/Staged.cpp")
+    user = repo / "Engine/User.cpp"
+    user.write_text(user.read_text() + "// Natron unstaged\n")
+
+    result = run(repo, "--changed-since", base)
+    assert result.returncode == 0, result.stderr
+
+    assert read(repo, "Engine/Staged.cpp") == "// Nucleon staged\n"
+    assert read(repo, "Engine/User.cpp").endswith("// Nucleon unstaged\n")
+    assert (repo / "Engine/NucleonThing.h").is_file()
+    assert read(repo, "README.md").startswith("# Natron\n")
+
+
+def test_binary_allowlist_accepts_content_but_not_names(repo, tmp_path):
+    assert run(repo).returncode == 0
+    hand_fix(repo)
+    (repo / "Tests/fixtures/ai").mkdir(parents=True)
+    (repo / "Tests/fixtures/ai/model.onnx").write_bytes(b"\0producer Natron tools\0")
+    (repo / "Tests/fixtures/ai/natron.onnx").write_bytes(b"\0\1")
+    (repo / "Tests/fixtures/ai/notes.txt").write_text("Natron notes\n")
+    git(repo, "add", "-A")
+    allowlist = tmp_path / "allow.txt"
+    allowlist.write_text((HERE / "allowlist.txt").read_text() + "binary Tests/fixtures/ai/*\n")
+
+    result = check(repo, "--allowlist", str(allowlist))
+
+    assert result.returncode == 1
+    assert result.stdout.splitlines() == [
+        "Tests/fixtures/ai/natron.onnx: file name",
+        "Tests/fixtures/ai/notes.txt:1: Natron notes",
+    ]
+
+
+def test_shipped_allowlist_accepts_generated_model_metadata():
+    allow = rename.load_allowlist(HERE / "allowlist.txt")
+    data = b"\0\1Natron tools/ai/make-test-models.py\0"
+    assert rename.scan_text("Tests/fixtures/ai/identity.onnx", data, allow) == []
+    assert rename.scan_text("Tests/fixtures/read-time-offset.nucz", data, allow) != []

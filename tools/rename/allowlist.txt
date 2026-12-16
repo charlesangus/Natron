@@ -6,6 +6,8 @@
 #                   accepts them
 #   hold <regex>    spans the rename leaves as they are, but the guard still
 #                   reports, because they need a hand edit rather than a rule
+#   binary <glob>   binary files whose embedded name is inert metadata; the
+#                   guard accepts their content, though not their file name
 #
 # Globs: `**` crosses directories, `*` and `?` do not. Only the matched span of
 # a line is protected, so the rest of that line is still renamed.
@@ -21,10 +23,16 @@ line \bis a fork of Natron\b
 line \bupstream Natron\b
 line https?://github\.com/MrKepzie/Natron[^\s"'<>)\]]*
 line https?://github\.com/NatronGitHub/Natron/(?:issues|commit|pull|files|blob)/[^\s"'<>)\]]*
-line github\.com/NatronGitHub/(?:openfx-gmic|natron-plugins|openfx(?![\w-]))[^\s"'<>)\]]*
+line (?:\bgithub\.com/)?\bNatronGitHub/(?:openfx-gmic|natron-plugins|openfx(?![\w-]))[^\s"'<>)\]]*
 line docs/decisions/[^\s"'<>)\]]*
 line \blibs/(?!OpenFX_extensions/)[\w.+-]+/[^\s"'<>)\]]*
 
 hold (?<!<)https?://(?:[\w-]+\.)*natron\.(?:readthedocs\.(?:io|org)|fr)\b[^\s"'<>)\]]*
 hold https?://discuss\.pixls\.us/c/software/natron[^\s"'<>)\]]*
 hold (?i)https?://(?:repology\.org/(?:project|badge/[\w-]+)/natron|www\.openhub\.net/p/natron)\b[^\s"'<>)\]]*
+
+# Producer and camera strings written by tools/ai/make-test-*.py and
+# tools/raw/make-reference.py; no code reads them back.
+binary Tests/fixtures/ai/*.onnx
+binary Tests/fixtures/ai/*.dtmodel
+binary Tests/fixtures/raw/reference/*.dng

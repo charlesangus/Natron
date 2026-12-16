@@ -1,14 +1,14 @@
 # Rename dry run
 
-Run on 2026-12-16 against `milestone/m383-rename-script-and-guard` at 84280b3a61, which tracks `main` at 6dfffbf604 (10,469 tracked files). The copy was a detached `git worktree` checkout outside the repository with LFS smudging off, so the path renames ran as real `git mv`s. The rules and allowlist used are the ones committed next to this file.
+Run on 2026-12-16 against `milestone/m383-rename-script-and-guard` at 174a0d827a, which tracks `main` at 6dfffbf604 (10,470 tracked files), with the review fixes to the rules, allowlist and engine applied. The copy was a detached `git worktree` checkout outside the repository with LFS smudging off, so the path renames ran as real `git mv`s. The rules and allowlist used are the ones committed next to this file.
 
 ## Timing
 
 | Step | Time |
 |------|------|
-| `rename.py --root <copy>` (contents, then 233 `git mv`s) | 56.5 s |
-| `rename.py --root <copy> --dry-run` (planning only) | 46 s |
-| `rename.py --root <copy> --check` (whole tree) | 8.8 s |
+| `rename.py --root <copy>` (contents, then 233 `git mv`s) | 67 s |
+| `rename.py --root <copy> --dry-run` (planning only) | 62 s |
+| `rename.py --root <copy> --check` (whole tree, zip members included) | 15 s |
 
 One `git mv` per path costs about 10 s in total, so the moves are not batched.
 
@@ -28,13 +28,13 @@ content rules:
         1  ext-nl-literal
         1  ext-nps-define
         2  ext-nps-glob
-        4  ext-nps-literal
+        4  ext-nps-name
         1  ext-ntc-define
-        7  ext-ntc-literal
+        9  ext-ntc-name
         1  ext-ntpz-define
         6  ext-ntpz-glob
-      365  ext-ntpz-literal
-        6  github-org
+      412  ext-ntpz-name
+        5  github-org
      3466  licence-header
        18  mime-vnd
         1  organization-domain
@@ -46,6 +46,7 @@ content rules:
         1  repo-openfx-natron
       108  reverse-dns
        37  settings-dir-after-slash
+        5  settings-org-literal
         6  website
      6269  word-lower
     18063  word-title
@@ -94,18 +95,28 @@ Listed by directory, as `old -> new` for the names that change.
 
 ## Leftover --check hits
 
-`--check` on the renamed copy reports 20 lines. All 20 are on purpose: they match `hold` entries, which are left unchanged so that M385 - OpenNucleon Code Rename removes them by hand. The decision drops the forum and readthedocs links until replacements exist, and no rule can choose what replaces them.
+`--check` on the renamed copy reports 32 hits: 20 lines that match `hold` entries and 12 zip members in the four project bundles. All are on purpose. The `hold` spans are left unchanged so that M385 - OpenNucleon Code Rename removes them by hand. The decision drops the forum and readthedocs links until replacements exist, and no rule can choose what replaces them.
 
 | Category | Hits | Where | Action |
 |----------|-----:|-------|--------|
 | pixls.us forum | 6 | `.github/ISSUE_TEMPLATE/config.yml:11`, `CONTRIBUTING.md:43,80`, `Global/Macros.h:86` (`NUCLEON_FORUM_URL`), `README.md:12,29` | Hand fix (M385): drop the links. `NUCLEON_FORUM_URL` also needs its use in `Gui/Gui.cpp:894` removed. |
 | readthedocs | 13 | `Engine/AppManager.cpp:2784-2785`, `Engine/AppManagerPrivate.cpp:293`, `Engine/NodeGroup.cpp:3587` (written into exported PyPlugs), `Global/Macros.h:200,202,204` (`NUCLEON_DOCUMENTATION_ONLINE`), the six bundled PyPlugs' `# See …groups.html` header line | Hand fix (M385): drop the comment lines and the `WRITE_STATIC_LINE`. Point `NUCLEON_DOCUMENTATION_ONLINE` at the new docs, or remove it. Every user (`Engine/Settings.*`, `Gui/Gui.cpp`, `Gui/DockablePanel.cpp`, `Gui/PreferencesPanel.cpp`) is already behind `#ifdef`. |
+| Project bundles | 12 | `Tests/fixtures/read-time-offset.nucz` and `tools/bench/comps/{cg_multipass,defocus_retime,keying_grade}.nucz`: the `mimetype`, `manifest.yaml` and `project.yaml` members of each. They still say `application/vnd.natron.project+zip`, `format: natron-bundle`/`natron-project` and `NatronParamFormatChoice`, so the renamed loader rejects them. | Hand fix (M385): regenerate them after the code rename, with `tools/ci/regen_read_time_offset.py` and `tools/bench/comps/build_comps.py`. The tool path-renames binary files but never rewrites their content, so the smoke test (`tools/ci/smoke_test.py`) and the bench comps fail to load until this is done. |
 | repology / Open Hub badges | 1 | `README.md:3`: two repology badges and the Open Hub badge, which describe upstream Natron's package pages | Hand fix (M385): remove the badges. Without the new `hold` rule the bare-word rule would have turned them into links to nonexistent `nucleon` projects. |
 
 The dry run added these allowlist lines:
 - `line`: `NatronGitHub/Natron/blob/<sha>/…` links are historical upstream links, like the issue and commit links (`Gui/ViewerGLPrivate.cpp:871`).
 - `line`: `upstream Natron` names the upstream project (`Engine/Nodes/Filter/docs/EdgeDetect.md:12`).
 - `hold`: the repology and Open Hub badge URLs.
+- `line`: `NatronGitHub/openfx`, `openfx-gmic` and `natron-plugins` without a `github.com/` prefix (the `.gitmodules` comment), which have no fork.
+- `binary`: the generated ONNX models and `.dtmodel` zips in `Tests/fixtures/ai/` and the synthetic DNGs in `Tests/fixtures/raw/reference/`. They carry `Natron` only as a producer string (`tools/ai/make-test-*.py`) or a DNG Make and UniqueCameraModel tag (`tools/raw/make-reference.py`), which no code reads back. Without the entry these 24 files would be guard hits. Regenerating them after the rename removes the name, but nothing depends on it.
+
+### Left alone and not reported by the guard
+
+The guard looks only for `natron` and `fr.inria`, so these leftovers do not show in `--check`. None of them breaks a build or a test:
+- **Prose extension mentions.** 46 mentions of `.ntpz`, `.ntc` and `.nps` in 27 files remain where the extension follows a space, a backtick or an opening parenthesis: comments, docstrings, docs (`docs/project-format.md`, `tools/bench/BASELINE.md`), GUI test `check()` messages in `Tests/gui/m16_open_errors.py`, the Precomp node description in `Engine/PrecompNode.cpp` and the old-format error in `Gui/NodeSettingsPanel.cpp` (which names the legacy XML `.nps` on purpose). The Scope limits the extension rules to file names, globs, macros and literals. M385 can reword the rest by hand.
+- **macOS Info.plist.** `App/NucleonInfo.plist.in` keeps `<string>nps</string>`, `<string>nl</string>` and the legacy `<string>ntp</string>`. The fork is Linux-only, so the file is not used.
+- **CeCILL-C licence text.** `tools/license/components/LICENSE-CeCILL-C.txt` names INRIA as the licence author. It is a licence text and must stay.
 
 ### Renamed on purpose, needing action outside the tree
 

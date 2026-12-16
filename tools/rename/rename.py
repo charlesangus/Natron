@@ -13,14 +13,18 @@ import re
 import subprocess
 import sys
 import tomllib
+import zipfile
 from collections import Counter
+from io import BytesIO
 from dataclasses import dataclass, field
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 LFS_POINTER_PREFIX = b"version https://git-lfs.github.com/spec/"
 GITLINK_MODE = "160000"
-EXIT_COLLISION = 2
+# argparse already exits with 2 on a usage error.
+EXIT_COLLISION = 3
+BARE_WORD = "natron"
 
 
 class RenameError(Exception):
@@ -107,6 +111,7 @@ class Allowlist:
     unskip: list[re.Pattern] = field(default_factory=list)
     line: list[re.Pattern] = field(default_factory=list)
     hold: list[re.Pattern] = field(default_factory=list)
+    binary: list[re.Pattern] = field(default_factory=list)
 
     def skips(self, path: str) -> bool:
         return any(g.match(path) for g in self.skip) and not any(
@@ -128,7 +133,7 @@ def load_allowlist(path: Path) -> Allowlist:
             value = value.strip()
             if not value:
                 raise RenameError(f"{path}:{number}: missing value")
-            if keyword in ("skip", "unskip"):
+            if keyword in ("skip", "unskip", "binary"):
                 getattr(allow, keyword).append(glob_to_regex(value))
             elif keyword in ("line", "hold"):
                 try:
@@ -179,7 +184,10 @@ def lfs_tracked(root: Path, paths: list[str]) -> set[str]:
 
 
 def changed_since(root: Path, ref: str) -> set[str]:
-    out = git(root, "diff", "--name-only", "--relative", "-z", f"{ref}...HEAD")
+    base = git(root, "merge-base", ref, "HEAD").decode().strip()
+    # Diffing against the work tree, not HEAD, takes in staged and unstaged edits
+    # too, which is where the pre-commit guard finds its hits.
+    out = git(root, "diff", "--name-only", "--relative", "-z", base)
     return {os.fsdecode(p) for p in out.split(b"\0") if p}
 
 
@@ -254,27 +262,77 @@ class Plan:
     path_counts: Counter = field(default_factory=Counter)
 
 
+def _reference_finder(names: list[str]) -> re.Pattern | None:
+    if not names:
+        return None
+    alternatives = "|".join(re.escape(n) for n in sorted(set(names), key=len, reverse=True))
+    return re.compile(rf"(?<![\w.-])(?:{alternatives})(?![\w.-])")
+
+
 def _included_renamed_files(
     root: Path, diffed: set[str], universe: list[str], path_rules: list[Rule]
 ) -> set[str]:
-    by_name: dict[str, list[str]] = {}
+    """Files outside `diffed` that the scoped files name and that get renamed.
+
+    A file is named by its path, or by its file name when that name itself
+    changes. A renamed directory is named by any trailing part of its path, or by
+    its own name unless that is only the bare word. Whatever is pulled in brings
+    every file under its renamed directories, so a directory always moves whole,
+    and pulled-in files are scanned in turn until nothing new turns up.
+    """
+    members: dict[str, set[str]] = {}
+    renamed_dirs: dict[str, list[str]] = {}
     for path in universe:
-        if path not in diffed and rename_path(path, path_rules) != path:
-            by_name.setdefault(path.rsplit("/", 1)[-1], []).append(path)
-    if not by_name:
-        return set()
-    names = "|".join(re.escape(n) for n in sorted(by_name, key=len, reverse=True))
-    finder = re.compile(rf"(?<![\w.-])(?:{names})(?![\w.-])")
-    found = set()
+        parts = path.split("/")
+        dirs = []
+        for depth in range(1, len(parts)):
+            if rename_path(parts[depth - 1], path_rules) != parts[depth - 1]:
+                directory = "/".join(parts[:depth])
+                dirs.append(directory)
+                members.setdefault(directory, set()).add(path)
+        renamed_dirs[path] = dirs
+
+    def with_siblings(path: str) -> set[str]:
+        out = {path}
+        for directory in renamed_dirs[path]:
+            out |= members[directory]
+        return out
+
+    by_token: dict[str, set[str]] = {}
+    for path in universe:
+        name = path.rsplit("/", 1)[-1]
+        if rename_path(name, path_rules) != name:
+            by_token.setdefault(name, set()).update(with_siblings(path))
+        if renamed_dirs[path] or rename_path(name, path_rules) != name:
+            by_token.setdefault(path, set()).update(with_siblings(path))
+    for directory, files in members.items():
+        parts = directory.split("/")
+        for start in range(len(parts)):
+            token = "/".join(parts[start:])
+            if start == len(parts) - 1 and parts[-1].lower() == BARE_WORD:
+                continue
+            by_token.setdefault(token, set()).update(files)
+    finder = _reference_finder(list(by_token))
+    found: set[str] = set()
     for path in diffed:
-        full = root / path
-        if full.is_symlink() or not full.is_file():
-            continue
-        data = full.read_bytes()
-        if _content_kind(data) != "text":
-            continue
-        for match in finder.findall(data.decode("utf-8", "surrogateescape")):
-            found.update(by_name[match])
+        if path in renamed_dirs:
+            found |= with_siblings(path) - diffed
+    if finder is None:
+        return found
+    pending = sorted(diffed | found)
+    while pending:
+        new: set[str] = set()
+        for path in pending:
+            full = root / path
+            if full.is_symlink() or not full.is_file():
+                continue
+            data = full.read_bytes()
+            if _content_kind(data) != "text":
+                continue
+            for match in finder.findall(data.decode("utf-8", "surrogateescape")):
+                new.update(by_token[match] - found - diffed)
+        found |= new
+        pending = sorted(new)
     return found
 
 
@@ -295,15 +353,14 @@ def build_plan(
     shields = allow.shields()
     plan = Plan()
     for path in scope:
-        if path in lfs:
-            continue
         full = root / path
-        kind = "symlink" if full.is_symlink() else None
-        if kind is None:
+        if path in lfs:
+            kind = "lfs"
+        elif full.is_symlink():
+            kind = "symlink"
+        else:
             data = full.read_bytes()
             kind = _content_kind(data)
-            if kind == "lfs":
-                continue
         if kind == "text":
             text = data.decode("utf-8", "surrogateescape")
             rules = [r for r in content_rules if r.applies_to(path)]
@@ -363,10 +420,12 @@ def report(plan: Plan, dry_run: bool, out=sys.stdout) -> None:
 
 
 GUARD = re.compile(r"(?i)natron|fr\.inria")
+GUARD_BYTES = re.compile(rb"(?i)natron|fr\.inria")
 CHECK_HINT = (
     "Run `python3 tools/rename/rename.py --changed-since origin/main` to rename them.\n"
-    "Hits the rename leaves alone (allowlist `hold` spans) need a hand edit, and a\n"
-    "mention that must stay needs a `line` or `skip` entry in tools/rename/allowlist.txt."
+    "Hits the rename leaves alone (allowlist `hold` spans) need a hand edit, binary\n"
+    "files (`binary content`, `zip member`) need regenerating, and a mention that must\n"
+    "stay needs a `line` or `skip` entry in tools/rename/allowlist.txt."
 )
 
 
@@ -378,7 +437,7 @@ class Hit:
 
     def __str__(self) -> str:
         if self.line == 0:
-            return f"{self.path}: file name"
+            return f"{self.path}: {self.text}"
         return f"{self.path}:{self.line}: {self.text.strip()}"
 
 
@@ -386,11 +445,38 @@ def _unshielded(line: str, shields: list[re.Pattern]) -> str:
     return "".join(s for s, protected in _shielded_segments(line, shields) if not protected)
 
 
+def scan_name(path: str) -> list[Hit]:
+    return [Hit(path, 0, "file name")] if GUARD.search(path) else []
+
+
+def scan_binary(path: str, data: bytes) -> list[Hit]:
+    """Report binary files that carry the name, since no rule can rewrite them.
+
+    Zip members are read one by one, because a deflated member hides its text
+    from a plain byte search.
+    """
+    if data.startswith(b"PK\x03\x04"):
+        try:
+            with zipfile.ZipFile(BytesIO(data)) as archive:
+                members = [
+                    info.filename
+                    for info in archive.infolist()
+                    if GUARD.search(info.filename) or GUARD_BYTES.search(archive.read(info))
+                ]
+            return [Hit(path, 0, f"zip member {name}") for name in members]
+        except (zipfile.BadZipFile, NotImplementedError, OSError, EOFError):
+            pass
+    return [Hit(path, 0, "binary content")] if GUARD_BYTES.search(data) else []
+
+
 def scan_text(path: str, data: bytes, allow: Allowlist) -> list[Hit]:
-    hits = []
-    if GUARD.search(path):
-        hits.append(Hit(path, 0, ""))
-    if _content_kind(data) != "text":
+    hits = scan_name(path)
+    kind = _content_kind(data)
+    if kind == "binary":
+        if any(g.match(path) for g in allow.binary):
+            return hits
+        return hits + scan_binary(path, data)
+    if kind != "text":
         return hits
     text = data.decode("utf-8", "surrogateescape")
     if not GUARD.search(text):
@@ -451,10 +537,12 @@ def check(root: Path, allow: Allowlist, paths: list[str] | None, staged: bool) -
         files = tracked_files(root)
     files = [p for p in files if not allow.skips(p)]
     lfs = lfs_tracked(root, files)
-    files = [p for p in files if p not in lfs]
-    blobs = _read_index_blobs(root, files) if staged else {}
+    blobs = _read_index_blobs(root, [p for p in files if p not in lfs]) if staged else {}
     hits = []
     for path in files:
+        if path in lfs:
+            hits.extend(scan_name(path))
+            continue
         full = root / path
         if staged:
             data = blobs.get(path, b"")
@@ -463,8 +551,6 @@ def check(root: Path, allow: Allowlist, paths: list[str] | None, staged: bool) -
         elif full.is_file():
             data = full.read_bytes()
         else:
-            continue
-        if _content_kind(data) == "lfs":
             continue
         hits.extend(scan_text(path, data, allow))
     return hits
@@ -477,7 +563,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--changed-since",
         metavar="REF",
-        help="only touch files in `git diff REF...HEAD`, plus files they name that get renamed",
+        help="only touch files changed since the merge base of REF and HEAD, committed or "
+        "not, plus the renamed files they name and whole renamed directories they touch",
     )
     parser.add_argument(
         "--check",

@@ -52,13 +52,13 @@ Staleness: anything that changes `_snapshot` between `prepare()` and `commit()` 
 
 ## Phase 868.1: Prepare and commit in GeoSceneIndex
 
-- [ ] M868.P1.T1 — Split update() into prepare() and commit()
+- [x] M868.P1.T1 — Split update() into prepare() and commit()
   - files: `Engine/Nodes/Geometry/GeoSceneIndex.h` (`update()` doc ~250-283, private members ~355-372), `Engine/Nodes/Geometry/GeoSceneIndex.cpp` (`update()` ~1669-2026)
   - approach: add a public `struct Prepared` (opaque: the base snapshot pointer, the next snapshot, removed/added/dirtied entries, the dirty-kind tallies, an `empty` flag) and `std::shared_ptr<const Prepared> prepare(std::shared_ptr<GeoUsdConvert> next) const` holding everything in `update()` up to the end of the compare, with the diff always computed as if observed (drop the `if (!observed) continue;` short cut in `prepare()` only). `void commit(const Prepared&, beforeAdding)` takes `_mutex`, checks `_snapshot == prepared.base`; if not, it runs the full update for `prepared.next->convert` instead and bumps a new `staleCommitCount()`; otherwise it calls `beforeAdding`, swaps, bumps `_generation` and the notice counters, and sends notices only when `_IsObserved()`. `update(next, beforeAdding)` becomes `commit(*prepare(next), beforeAdding)`. Timing: `prepare()` reports geoAdopt, geoSnapshot, geoCompare, geoValues; `commit()` reports geoSend and a new geoCommit for the whole commit. Write the thread-safety argument above into the class comment (which members `prepare()` reads, that `commit()` needs the stage lock held exclusively, staleness), replacing the paragraph that says update() runs under the viewer lock.
   - verify: the whole existing `GeoSceneIndex*` suite (GeoSceneIndex, GeoSceneIndexStorm, GeoSceneIndexParity, GeoComponentRoundTrip) green unchanged on release and debug, zero FAILED lines.
   - size: L
 
-- [ ] M868.P1.T2 — Parity, staleness and concurrency tests
+- [x] M868.P1.T2 — Parity, staleness and concurrency tests
   - files: `Tests/Scene/GeoSceneIndex_Test.cpp` (the `Transition` helper and recorder, e.g. ~788-900), `Tests/Scene/GeoSceneIndexFixtures.h`
   - approach: (a) parity: for every `Transition` case the suite already has (move, pscale, topology, path change, instancer, volume), a second index driven by `prepare` then `commit` records the same removed/added/dirtied entries, counters and served prims as one driven by `update`; parametrise with `INSTANTIATE_TEST_CASE_P` (bundled gtest is old: no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`). (b) staleness: prepare A->B, then `update(C)`, then commit the preparation: the index serves B's content, notices are those of C->B, `staleCommitCount()` is 1. (c) concurrency: serve a 1M-point (debug: 200k) mesh plus a point instancer, observed by a recorder; on one thread run `prepare(next)` for a moved copy 20 times; on four reader threads loop `GetPrim` and `GetChildPrimPaths` over every served path and read points from the data sources until the preparer is done; then commit. Readers only ever see the base snapshot's values (P of the base), never a mix; no crash, no exception; after commit every reader sees the new values. Use `std::atomic` start and stop flags, no sleeps.
   - verify: `--repeat-test GeoSceneIndex:20` on release and on debug, zero FAILED lines.
@@ -68,13 +68,13 @@ Staleness: anything that changes `_snapshot` between `prepare()` and `commit()` 
 
 ## Phase 868.2: Prepare before the stage lock
 
-- [ ] M868.P2.T1 — prepareEdits() hook and GeoDisplay's preparation
+- [x] M868.P2.T1 — prepareEdits() hook and GeoDisplay's preparation
   - files: `Gui/SceneStageEditor.h` (~60-131), `Gui/GeoDisplay.h` (~143), `Gui/GeoDisplay.cpp` (`Implementation` members ~2680-2760, `stagedPayload` ~2989-3015, `hasPendingEdits` ~3068-3108, `editStage` ~3112-3180), `Gui/SceneViewport.cpp` (`syncScene` ~6571-6604, `refreshStageEdits` ~6695-6712)
   - approach: add `virtual void prepareEdits() {}` to `SceneStageEditor`, documented as running on the syncing thread after `stagedPayload()` with no stage lock held. Call it in `syncScene` right after `stagedPayload()` succeeds, and in `refreshStageEdits` before its shared check, both under `syncMutex`. GeoDisplay: when the index serves the staged geometry (`servesFromIndex`) and `index->convert()`'s detail is not `stagedGeometry->readDetail()`, build the convert and keep `index->prepare(convert)` with the detail it was made for, in a syncing-thread member. In `editStage`, where it now calls `update()` (~3166): if the kept preparation is for the same detail and index, `commit()` it with the same `removeSurfacesUnder` callback; otherwise `update()` as today; drop the preparation either way. `targetGeometry()` and the `update(nullptr)` at ~3118 stay plain updates.
   - verify: the GeoDisplay gtests (`Tests/GeoDisplayMarkers_Test.cpp`) and the `GeoSceneIndexStorm` suite green; `m626_geo_drag_coverage.py` and `m624_geo_delegate_switch.py` green (the delegate switch exercises the stale path).
   - size: M
 
-- [ ] M868.P2.T2 — Measure what left the lock
+- [x] M868.P2.T2 — Measure what left the lock
   - files: `Tests/Scene/GeoSceneIndexStorm_Test.cpp` (or a new case beside it that drives a `SceneViewportRenderer` sync, if that suite has the harness; else `Tests/SceneViewport_Test.cpp`), `Gui/SceneViewport.cpp` (span names only, if needed)
   - approach: a structural check, not a timing bound: with the draw-timing spans on, sync a 200k-point detail into a Storm-serving renderer, then a moved copy; assert the geoSnapshot and geoCompare spans were reported outside the "editStage" span (recorded before it starts) and only geoSend/geoCommit inside it, and that the renderer's main-thread wait counter is unchanged when the sync runs on a non-main thread while the test thread paints with `renderIfIdle` in a loop (each paint either draws or reports busy; count busy paints during prepare: zero expected, since prepare holds no stage lock). Print, without asserting, the exclusive-section time and the prepare time at 1M points on release for the PR body.
   - verify: the new case green on release and debug, zero FAILED lines; `--repeat-test GeoSceneIndexStorm:10` zero FAILED lines.
@@ -83,3 +83,11 @@ Staleness: anything that changes `_snapshot` between `prepare()` and `commit()` 
 **Phase 868.2 gate:** `tools/ci/remote/build.sh release --tests --gui "Tests/gui/m626_geo_drag_coverage.py Tests/gui/m624_geo_delegate_switch.py Tests/gui/m559_geo_drag_keeps_frame.py"` green, zero FAILED/FAIL lines.
 
 **Verification gate:** `tools/ci/remote/build.sh release --tests --repeat-test GeoSceneIndex:20 --gui "Tests/gui/m626_geo_drag_coverage.py Tests/gui/m624_geo_delegate_switch.py Tests/gui/m559_geo_drag_keeps_frame.py Tests/gui/m604_geo_handles.py"` and the same repeat on debug, with zero FAILED/FAIL lines counted (not PASSED); PR CI (debug, release) green; the PR body carries the T2 measure (exclusive-section and prepare times at 1M points, release) and `natronSceneMainWaitMaxMs` from one m626 pscale drag before and after.
+
+## Decisions
+- **Gate and measured split (2026-12-16, PM):**
+  - Gate 2 (49731466024, 65a935983b) passed full release ctest 1407/1407, `GeoSceneIndexStorm` ×10 with 0 FAILED, and m626, m624, m559 and m604 with all checks passing.
+  - Gate 3/4 at a7a6a5fc2c: the scene suites passed on release and on debug, and `^GeoSceneIndex$` ran ×20 on both with 0 FAILED (release 49744262401, debug 49743493297).
+  - The 1M-point measure gave: `prepareEdits` 657 ms; `editStage` 861 ms, of which the scene-index commit is 0.001 ms and the rest of the edit is 861 ms.
+  - The index work is out of the lock as planned. The premise that it dominated `editStage` does not hold, though: `collectLabels` runs on every new detail even when no label is shown, and it now takes up the exclusive section. Moving or skipping that work is Out of this milestone's scope, so it is filed as an inbox follow-up ("Geometry Labels Only When Shown").
+  - `prepareEditsRan`/`commit` ratio checks in `APreparedMoveLeavesOnlyTheCommitToTheEdit` guard the split.

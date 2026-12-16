@@ -18,7 +18,10 @@ the scene, USDWrite writes them out with it and other USD tools can read them.
   With no camera chosen, the prim names no camera, and a USDRender using it
   fails with an error saying the prim names no camera to render through until
   one is chosen. The menu picks the scene's first camera once it lists the
-  scene's cameras, so the error stays only while the scene has none.
+  scene's cameras. Until then, and while the scene has no camera or its
+  cameras sit inside payloads that are not loaded (the menu then shows only
+  the note about unsearched payloads), no camera is chosen and the error
+  stays. Loading those payloads or choosing a camera clears it.
 - Format (`NatronParamFormatChoice`, `NatronParamFormatSize`,
   `NatronParamFormatPar`): the resolution and pixel aspect ratio, authored as
   `resolution` and `pixelAspectRatio`. The project's format is the default.
@@ -44,13 +47,18 @@ the scene, USDWrite writes them out with it and other USD tools can read them.
   the render camera's shutter is replaced by these two values for every
   renderer. They are in frames relative to the frame rendered and are
   authored as an `over` of the camera's `shutter:open` and `shutter:close`
-  (doubles) in this node's layer. The render camera is the Camera knob's
-  camera. If that is empty, it is the first camera of the input scene at this
-  node. A camera added after this node that comes first in the scene is the
-  one USDRender renders through, and it has no override from this node. If
-  the input has no camera, nothing is authored. A Shutter Close that is not after Shutter Open renders without
-  motion blur, and the node shows a warning. A camera node placed after this
-  node authors its own shutter, which wins. A viewer looking through another
+  (doubles) in this node's layer. The render camera is the camera a
+  USDRender renders through: the Camera knob's camera when one is chosen.
+  With no camera chosen and Make Active off, it is the first camera of the
+  input scene at this node, the one a USDRender without an active render
+  settings prim falls back to. A camera added after this node that comes
+  first in the scene is the one USDRender renders through, and it has no
+  override from this node. With no camera chosen and Make Active on, no
+  shutter is authored: a USDRender using the prim fails because it names no
+  camera. Nor is one authored when the input has no camera. Disable Motion
+  Blur closes the same camera's shutter. A Shutter Close that is not after
+  Shutter Open renders without motion blur, and the node shows a warning. A
+  camera node placed after this node authors its own shutter, which wins. A viewer looking through another
   camera keeps that camera's shutter.
 - Disable Depth Of Field (`disableDepthOfField`): authored for renderers and
   tools that read it. USDRender always renders the whole format and does not

@@ -290,7 +290,6 @@ TEST_F(RenderSettingsPrimTest, StandardAttributes)
 
     const RenderSettingsPrim::StandardAttributes a = RenderSettingsPrim::standardAttributes(UsdRenderSettings(stage->GetPrimAtPath(SdfPath("/Render/A"))));
     EXPECT_EQ(SdfPath("/World/Cam"), a.camera);
-    EXPECT_EQ(SdfPath("/Render/A"), a.cameraSource);
     EXPECT_EQ(GfVec2i(320, 240), a.resolution);
     EXPECT_EQ(2.f, a.pixelAspectRatio);
     EXPECT_EQ(UsdRenderTokens->cropAperture, a.aspectRatioConformPolicy);
@@ -300,7 +299,6 @@ TEST_F(RenderSettingsPrimTest, StandardAttributes)
 
     const RenderSettingsPrim::StandardAttributes b = RenderSettingsPrim::standardAttributes(UsdRenderSettings(stage->GetPrimAtPath(SdfPath("/Render/B"))));
     EXPECT_TRUE(b.camera.IsEmpty());
-    EXPECT_EQ(SdfPath("/Render/B"), b.cameraSource);
     EXPECT_EQ(GfVec2i(2048, 1080), b.resolution);
     EXPECT_EQ(1.f, b.pixelAspectRatio);
     EXPECT_EQ(UsdRenderTokens->expandAperture, b.aspectRatioConformPolicy);
@@ -583,7 +581,6 @@ TEST_F(RenderSettingsPrimTest, ProductValuesOverrideTheSettingsPrim)
 
     RenderSettingsPrim::StandardAttributes before = RenderSettingsPrim::standardAttributes(prim);
     EXPECT_EQ(SdfPath("/World/Cam"), before.camera);
-    EXPECT_EQ(SdfPath("/Render/Settings"), before.cameraSource);
     EXPECT_EQ(GfVec2i(320, 240), before.resolution);
 
     for (const char* path : { "/Render/a", "/Render/b" }) {
@@ -593,7 +590,6 @@ TEST_F(RenderSettingsPrimTest, ProductValuesOverrideTheSettingsPrim)
     }
     const RenderSettingsPrim::StandardAttributes after = RenderSettingsPrim::standardAttributes(prim);
     EXPECT_EQ(SdfPath("/World/Other"), after.camera);
-    EXPECT_EQ(SdfPath("/Render/a"), after.cameraSource);
     EXPECT_EQ(GfVec2i(64, 32), after.resolution);
     EXPECT_EQ(2.f, after.pixelAspectRatio);
 
@@ -602,9 +598,9 @@ TEST_F(RenderSettingsPrimTest, ProductValuesOverrideTheSettingsPrim)
     EXPECT_TRUE(RenderSettingsPrim::aovRequests(prim, kRenderDelegateCyclesId, UsdTimeCode::Default(), &requests, &error)) << error;
 }
 
-// A product whose authored camera relationship has no target overrides the settings prim's camera
-// with none, and is the camera's source.
-TEST_F(RenderSettingsPrimTest, AProductsEmptyCameraOverridesTheSettingsPrims)
+// A product whose authored camera relationship has no target keeps the settings prim's camera, as
+// UsdRenderComputeSpec resolves it; one with a target replaces it.
+TEST_F(RenderSettingsPrimTest, AProductsEmptyCameraKeepsTheSettingsPrims)
 {
     UsdStageRefPtr stage = stageFrom(kProducts);
     ASSERT_TRUE(bool(stage));
@@ -613,9 +609,14 @@ TEST_F(RenderSettingsPrimTest, AProductsEmptyCameraOverridesTheSettingsPrims)
     ASSERT_TRUE(product.CreateCameraRel().SetTargets(SdfPathVector()));
     ASSERT_TRUE(product.GetCameraRel().HasAuthoredTargets());
 
-    const RenderSettingsPrim::StandardAttributes standard = RenderSettingsPrim::standardAttributes(prim);
-    EXPECT_TRUE(standard.camera.IsEmpty());
-    EXPECT_EQ(SdfPath("/Render/a"), standard.cameraSource);
+    EXPECT_EQ(SdfPath("/World/Cam"), RenderSettingsPrim::standardAttributes(prim).camera);
+    const UsdRenderSpec spec = UsdRenderComputeSpec(prim, TfTokenVector());
+    ASSERT_FALSE(spec.products.empty());
+    EXPECT_EQ(SdfPath("/Render/a"), spec.products[0].renderProductPath);
+    EXPECT_EQ(SdfPath("/World/Cam"), spec.products[0].cameraPath);
+
+    ASSERT_TRUE(product.GetCameraRel().SetTargets({ SdfPath("/World/Other") }));
+    EXPECT_EQ(SdfPath("/World/Other"), RenderSettingsPrim::standardAttributes(prim).camera);
 }
 
 TEST_F(RenderSettingsPrimTest, AovRequestsWithoutProductsAreEmpty)

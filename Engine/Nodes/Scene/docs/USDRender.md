@@ -196,9 +196,9 @@ The prim's `resolution` and `pixelAspectRatio` set the output format, and its
 - If the prim names no camera, the render fails and the node shows the error
   "The render settings prim at <path> names no camera to render through." No
   other camera is used in its place.
-- A RenderProduct's own `camera` relationship wins over the prim's. If the
-  first product with RenderVars authors one with no target, the node shows
-  "The render product <product> of <path> names no camera to render through."
+- A RenderProduct's own `camera` relationship wins over the prim's when it
+  has a target. A product that authors none, or one with no target, renders
+  through the prim's camera, so it fails only when the prim names none too.
 - A UV Unwrap bake of Natron Utility needs no camera and bakes without one.
 - If the prim names a camera the scene does not have, the node shows an error
   that names the camera.

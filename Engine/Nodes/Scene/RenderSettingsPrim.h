@@ -103,8 +103,6 @@ PXR_NS::UsdRenderSettings activePrim(const PXR_NS::UsdStageRefPtr& stage,
 struct StandardAttributes {
     // Empty when the camera relationship has no target.
     PXR_NS::SdfPath camera;
-    // The settings prim, or the product whose authored camera relationship overrides the prim's.
-    PXR_NS::SdfPath cameraSource;
     PXR_NS::GfVec2i resolution = PXR_NS::GfVec2i(2048, 1080);
     float pixelAspectRatio = 1.f;
     PXR_NS::TfToken aspectRatioConformPolicy;

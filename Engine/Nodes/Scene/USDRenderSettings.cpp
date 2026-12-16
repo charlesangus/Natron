@@ -158,8 +158,10 @@ USDRenderSettings::initializeKnobs()
     KnobBoolPtr overrideShutter = createKnob<KnobBool>(tr("Override Shutter"));
     overrideShutter->setName(kUSDRenderSettingsParamOverrideShutter);
     overrideShutter->setHintToolTip(tr("Replaces the render camera's shutter with Shutter Open and Shutter Close, for every "
-                                       "renderer. The render camera is the Camera knob's, else the input scene's first camera; "
-                                       "with neither, nothing is overridden. A camera node after this one has the last word."));
+                                       "renderer. The render camera is the Camera knob's; with none chosen and Make Active off, it is the "
+                                       "input scene's first camera, which a USDRender then renders through; with none chosen and "
+                                       "Make Active on, nothing is overridden, since a USDRender then fails on the prim's missing "
+                                       "camera. A camera node after this one has the last word."));
     overrideShutter->setDefaultValue(false);
     overrideShutter->setAnimationEnabled(false);
     page->addKnob(overrideShutter);
@@ -801,10 +803,11 @@ USDRenderSettings::renderScene(const SceneRenderActionArgs& args,
         return eStatusFailed;
     }
     const std::string primPath = path.GetString();
-    // The shutter goes onto the input's first camera when the Camera knob names none: USDRender's
-    // camera for such a prim.
+    // With no camera chosen and Make Active off, USDRender renders through the input's first
+    // camera, so the shutter goes there; with Make Active on it fails on the prim instead.
     std::string inputCamera;
-    const bool readsInputCamera = authorsShutter() && getChosenCameraPath().empty() && !upstream.isEmpty();
+    KnobBoolPtr makeActive = _makeActive.lock();
+    const bool readsInputCamera = authorsShutter() && getChosenCameraPath().empty() && makeActive && !makeActive->getValue() && !upstream.isEmpty();
     if (readsInputCamera) {
         const U64 contentHash = upstream.getContentHash();
         bool remembered = false;

@@ -479,7 +479,8 @@ EffectInstance::treeRecurseFunctor(const NodePtr& node,
                                 continue;
                             }
 
-                            if (roiIsInRequestPass && !frameArgs->request->getFrameViewCanonicalRoI(f, viewIt->first, &roi)) {
+                            const bool roiIsPlanned = roiIsInRequestPass && frameArgs->request->getFrameViewCanonicalRoI(f, viewIt->first, &roi);
+                            if (roiIsInRequestPass && !roiIsPlanned) {
                                 // The request planned this input under this context at other frames only, as for a Feedback
                                 // iteration a time offset in the body moves. Left to the render action, the input would be
                                 // pulled from inside it, and a chain it drives would render this same effect again.
@@ -498,7 +499,10 @@ EffectInstance::treeRecurseFunctor(const NodePtr& node,
 
                             const unsigned int upstreamMipmapLevel = useScaleOneInputs ? 0 : originalMipmapLevel;
                             const RenderScale upstreamScale = useScaleOneInputs ? RenderScale::identity : RenderScale::fromMipmapLevel(originalMipmapLevel);
-                            const RectI inputRoIPixelCoords = roi.toPixelEnclosing(upstreamMipmapLevel, inputPar);
+                            RectI inputRoIPixelCoords;
+                            if (!roiIsPlanned || !frameArgs->request->getFrameViewPixelRoI(f, viewIt->first, upstreamMipmapLevel, &inputRoIPixelCoords)) {
+                                inputRoIPixelCoords = roi.toPixelEnclosing(upstreamMipmapLevel, inputPar);
+                            }
 
                             std::map<ImageLayerDesc, ImagePtr> inputImgs;
                             {

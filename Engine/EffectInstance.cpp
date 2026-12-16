@@ -2083,6 +2083,7 @@ EffectInstance::getImage(int inputNb,
     //    in the kOfxActionInstanceChanged and kOfxActionEndInstanceChanged actions with a kOfxPropChangeReason of kOfxChangeUserEdited
     RectD roi;
     bool roiWasInRequestPass = false;
+    NodeFrameRequestPtr inputPlannedRequest;
     RectD inputRoDInRequestPass;
     bool isAnalysisPass = false;
     RectD thisRod;
@@ -2114,6 +2115,7 @@ EffectInstance::getImage(int inputNb,
             }
             if (request) {
                 roiWasInRequestPass = true;
+                inputPlannedRequest = inputFrameArgs->request;
                 roi = request->finalData.finalRoi;
                 inputRoDInRequestPass = request->globalData.rod;
             }
@@ -2388,8 +2390,11 @@ EffectInstance::getImage(int inputNb,
     // The request pass asked the input for this region in the input's own pixels. At this clip's ratio
     // instead, an admitted input would grow its cached entry past that, so what this node reads
     // would depend on whether the input's output is cached.
-    const RectI inputPixelRoI = roi.toPixelEnclosing(renderScaleOneUpstreamIfRenderScaleSupportDisabled ? 0 : mipmapLevel,
-                                                     inputEffect->getRenderMetadata(time, view)->getPixelAspectRatio(-1));
+    RectI inputPixelRoI;
+    if (optionalBoundsParam || !roiWasInRequestPass || !inputPlannedRequest->getFrameViewPixelRoI(time, view, renderMappedMipmapLevel, &inputPixelRoI)) {
+        inputPixelRoI = roi.toPixelEnclosing(renderScaleOneUpstreamIfRenderScaleSupportDisabled ? 0 : mipmapLevel,
+                                             inputEffect->getRenderMetadata(time, view)->getPixelAspectRatio(-1));
+    }
     const bool fromStore = lookupFrameStore(inputEffect, time, view, renderMappedMipmapLevel, requestedComps, inputPixelRoI, &storedImages, &inputContext);
     if (fromStore) {
         // The pre-render of this render already counted the store images it handed over.

@@ -42,7 +42,7 @@ explicitly). No Docker, FUSE or GPU is needed: GL is mesa's software renderer.
 | `first-comp-3` | A Merge putting the graded wheel over a CheckerBoard, its panel open. |
 | `first-comp-4` | A Write after the Merge, its panel open. |
 | `properties` | The Grade panel alone, cropped from the Properties pane. |
-| `landing-graph` | A 20-node keying comp (ChromaKeyer, despill, sky, defocus, title, Glow, Write) in an enlarged Node Graph, the keyer panel open. |
+| `landing-graph` | A 20-node keying comp (ChromaKeyer, despill, sky, background blur, title, Glow, Write) in an enlarged Node Graph, the keyer panel open. |
 | `landing-viewer` | Glowing highlights over a colour wheel, zoomed in to fill an enlarged Viewer under the ACES 2.0 SDR view. |
 | `landing-3d` | A USD floor, sphere, cube and cylinder with preview surfaces and key, fill and dome lights, drawn by Storm in the Viewer's 3D view. |
 | `landing-deep` | Three DeepConstant layers deep-merged, a DeepSample probe in the Viewer and its sample table in the panel. |
@@ -50,7 +50,8 @@ explicitly). No Docker, FUSE or GPU is needed: GL is mesa's software renderer.
 
 `landing-gpu` only shows regions when GPU compute starts. On a host without a hardware Vulkan
 device, run capture.sh with `NATRON_GPU=force NATRON_GPU_DEVICE=llvmpipe` to use lavapipe;
-otherwise the shot has no regions and `results.txt` notes why.
+otherwise the scene fails. Set `DOCS_SHOTS_ALLOW_NO_GPU=1` to keep the shot without regions
+instead, with `results.txt` noting why.
 
 The first-comp steps share `scenes/_firstcomp.py`; every scene uses `scenes/_docshot.py`.
 

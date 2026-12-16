@@ -22,8 +22,8 @@ theme:
     - search.highlight
     - content.code.copy
 
-# A mapping rather than a list, so tools/docs/build.sh can add plugins
-# through INHERIT without restating these.
+# A mapping rather than a list, so tools/docs/build.sh can disable search
+# for the in-app copy through INHERIT without restating the other plugins.
 plugins:
   search: {}
   awesome-pages: {}

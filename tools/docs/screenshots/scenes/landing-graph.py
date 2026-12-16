@@ -15,60 +15,26 @@ TEXT_PLUGIN = "net.fxarena.openfx.Text"
 WRITE_FILENAME = "renders/key_comp.####.exr"
 ROW = 80
 COLUMN = 170
-MERGE_INPUT_B = 0
-MERGE_INPUT_A = 1
 SCREEN_GREEN = (0.12, 0.62, 0.2, 1.0)
 GRAPH_SHARE = 0.55
 SCREEN_OP = "screen"
-PLUS_OP = "plus"
 
 try:
-    from PySide6.QtCore import Qt
-    from PySide6.QtWidgets import QSplitter
-
     import _docshot as ds
     import guitest as gt
-
-    _held = []
-
-    def enlarge_graph(share):
-        """Gives the Node Graph pane share of the height of the vertical splitter it sits in."""
-        child = ds.root_graph()
-        parent = child.parentWidget() if child is not None else None
-        while parent is not None:
-            if isinstance(parent, QSplitter) and parent.orientation() == Qt.Vertical:
-                _held.extend((parent, child))
-                index = parent.indexOf(child)
-                sizes = parent.sizes()
-                total = sum(sizes)
-                rest = len(sizes) - 1
-                new = [int(total * (1.0 - share) / rest)] * len(sizes)
-                new[index] = total - rest * new[0]
-                parent.setSizes(new)
-                return True
-            child, parent = parent, parent.parentWidget()
-        return False
-
-    def choose(node, name, label):
-        p = ds.param(node, name)
-        for i in range(p.getNumOptions()):
-            if p.getOption(i) == label:
-                p.setValue(i)
-                return
-        gt.require(False, "%s's %s has the option %r" % (node.getScriptName(), name, label))
 
     def merge(app, x, y, b, a, name=None, operation=None):
         node = ds.create(app, "Merge", x, y, name=name)
         if name:
             node.setLabel(name)
-        ds.connect(node, MERGE_INPUT_B, b)
-        ds.connect(node, MERGE_INPUT_A, a)
+        ds.connect(node, ds.MERGE_INPUT_B, b)
+        ds.connect(node, ds.MERGE_INPUT_A, a)
         if operation:
-            choose(node, "operation", operation)
+            ds.choose(node, "operation", operation)
         return node
 
     def build(app):
-        gt.require(enlarge_graph(GRAPH_SHARE), "the Node Graph pane sits in a vertical splitter")
+        gt.require(ds.enlarge(ds.root_graph(), GRAPH_SHARE), "the Node Graph pane sits in a vertical splitter")
 
         screen = ds.create(app, "Constant", 0, 0, name="GreenScreen")
         ds.param(screen, "color").set(*SCREEN_GREEN)
@@ -100,7 +66,7 @@ try:
         ds.param(clouds, "noiseSize").setValue(320.0)
         sky_mix = merge(app, 3 * COLUMN, ROW, sky, clouds, name="SkyMix", operation=SCREEN_OP)
         ds.param(sky_mix, "mix").setValue(0.35)
-        bg_blur = ds.create(app, "Blur", 3 * COLUMN, 2 * ROW, name="BG_Defocus")
+        bg_blur = ds.create(app, "Blur", 3 * COLUMN, 2 * ROW, name="BG_Blur")
         ds.connect(bg_blur, 0, sky_mix)
         ds.set_values(bg_blur, "size", 12.0, 12.0)
         bg_cc = ds.create(app, "ColorCorrect", 3 * COLUMN, 3 * ROW, name="BG_Look")

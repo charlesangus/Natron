@@ -8,8 +8,9 @@ and re-enters it.
 
 The overlay draws regions only when GPU compute came up. Under Auto that needs a hardware Vulkan
 device; on a host without one run capture.sh with NATRON_GPU=force NATRON_GPU_DEVICE=llvmpipe so
-that the software device (lavapipe) is used. Without any device the picture shows the graph with no regions, and the scene
-says so in results.txt.
+that the software device (lavapipe) is used. Without any device the scene fails, unless
+DOCS_SHOTS_ALLOW_NO_GPU=1 is set: then it keeps the graph with no regions and says so in
+results.txt.
 """
 import os
 import sys
@@ -21,10 +22,9 @@ GPU_READY = "GPU compute ready on "
 GPU_UNAVAILABLE = "GPU compute is unavailable: "
 GPU_STATE_TIMEOUT_S = 60.0
 REGION_TIMEOUT_S = 60.0
+ALLOW_NO_GPU = os.environ.get("DOCS_SHOTS_ALLOW_NO_GPU") == "1"
 ROW = 90
 COLUMN = 170
-MERGE_INPUT_B = 0
-MERGE_INPUT_A = 1
 
 try:
     import NatronEngine
@@ -93,8 +93,8 @@ try:
             ("Sharpen", {}),
         ), wheel)
         merge = ds.create(app, "Merge", COLUMN, 4 * ROW)
-        ds.connect(merge, MERGE_INPUT_B, left)
-        ds.connect(merge, MERGE_INPUT_A, right)
+        ds.connect(merge, ds.MERGE_INPUT_B, left)
+        ds.connect(merge, ds.MERGE_INPUT_A, right)
         last = chain(app, COLUMN, 5 * ROW, (
             ("TimeBlur", {}),
             ("Blur", {"size": (6.0, 6.0)}),
@@ -112,8 +112,10 @@ try:
             gt.require(ok, "the overlay outlines at least one GPU region (%s)" % state[1])
             gt.report("NOTE %d GPU region(s); %s" % (region_count(), state[1]))
         else:
-            gt.report("NOTE no GPU compute, so the overlay has no region to draw (%s)"
-                      % (state[1] if state else "natron.log has no GPU start-up line"))
+            reason = state[1] if state else "natron.log has no GPU start-up line"
+            gt.require(ALLOW_NO_GPU, "GPU compute is up, so the overlay has regions to draw",
+                       reason + "; set DOCS_SHOTS_ALLOW_NO_GPU=1 to capture without them")
+            gt.report("NOTE no GPU compute, so the overlay has no region to draw (%s)" % reason)
         ds.fit_graph(app)
 
     ds.run(app, build)

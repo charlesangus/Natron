@@ -13,7 +13,6 @@ STORM_ID = "HdStormRendererPlugin"
 ROW = 90
 COLUMN = 150
 DOLLY_STEPS = 2
-WHEEL_NOTCH = 120
 LIGHT_DISTANT, LIGHT_SPHERE, LIGHT_DOME = 0, 1, 3
 
 GEOMETRY = (
@@ -36,8 +35,7 @@ LIGHTS = (
 )
 
 try:
-    from PySide6.QtCore import QMetaObject, QPoint, QPointF, Qt
-    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtCore import QMetaObject
     from PySide6.QtWidgets import QApplication
 
     import _docshot as ds
@@ -55,14 +53,6 @@ try:
     def framed():
         v = scene_view()
         return v is not None and v.property("natronSceneFramedBounds") is not None
-
-    def dolly_in(v, steps):
-        centre = QPointF(v.rect().center())
-        for _ in range(steps):
-            event = QWheelEvent(centre, QPointF(v.mapToGlobal(centre.toPoint())), QPoint(0, 0), QPoint(0, WHEEL_NOTCH),
-                                Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
-            QApplication.sendEvent(v, event)
-            QApplication.processEvents()
 
     def build(app):
         geo_merge = ds.create(app, "USDMerge", 2 * COLUMN, 3 * ROW)
@@ -110,7 +100,7 @@ try:
         QApplication.processEvents()
         ok = yield ("until", framed, ds.POLL_TIMEOUT_S)
         gt.require(ok, "the 3D view frames the scene")
-        dolly_in(scene_view(), DOLLY_STEPS)
+        ds.wheel(scene_view(), DOLLY_STEPS)
         ok = yield ("until", scene_drawn, ds.POLL_TIMEOUT_S)
         gt.require(ok, "the 3D view redraws the framed scene")
         ds.fit_graph(app)

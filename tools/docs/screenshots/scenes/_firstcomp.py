@@ -13,8 +13,6 @@ WRITE_FILENAME = "renders/first_comp.####.exr"
 GRADE_MULTIPLY = (1.25, 1.0, 0.75, 1.0)
 GRADE_GAMMA = (1.1, 1.1, 1.1, 1.0)
 ROW = 110
-MERGE_INPUT_B = 0
-MERGE_INPUT_A = 1
 
 
 def build(step):
@@ -30,8 +28,8 @@ def build(step):
         if step >= 3:
             background = ds.create(app, "CheckerBoard", 300, 0, panel=False)
             merge = ds.create(app, "Merge", 0, 2 * ROW, panel=step == 3)
-            ds.connect(merge, MERGE_INPUT_B, background)
-            ds.connect(merge, MERGE_INPUT_A, grade)
+            ds.connect(merge, ds.MERGE_INPUT_B, background)
+            ds.connect(merge, ds.MERGE_INPUT_A, grade)
             shown = merge
         if step >= 4:
             write = ds.create(app, "Write", 0, 3 * ROW, panel=True)

@@ -4,7 +4,7 @@ Natron is released for Linux as two artifacts. Both hold the same applications, 
 
 | Artifact | File | Use it for |
 | --- | --- | --- |
-| AppImage | `Natron-<version>-x86_64.AppImage` | Workstations. One self-contained file with a menu entry, icon and file associations. |
+| AppImage | `Natron-<version>-x86_64.AppImage` | Workstations. One self-contained file. It carries a desktop entry, icon and AppStream metadata for desktop-integration tools, but running it adds no menu entry. |
 | Tarball | `Natron-<version>-linux-x86_64.tar.xz` | Render farms and shared network storage. Extract it and run the binaries in place; there is no installer. |
 
 ## System requirements
@@ -71,7 +71,7 @@ The tree can be moved or shared over the network as it is; it does not depend on
 
 On a render farm, use `NatronRenderer` rather than `Natron -b`. `NatronRenderer` exits with a non-zero status when a render fails, which schedulers rely on to detect failed jobs.
 
-`NatronRenderer` also runs on a machine with no display. It then renders on the CPU.
+`NatronRenderer` also runs on a machine with no display. OpenGL needs a display, so without one OpenGL rendering is disabled. GPU compute uses Vulkan, which needs no display: on a machine with a hardware Vulkan GPU, the GPU nodes still render on it. Without one, everything renders on the CPU.
 
 ## Command-line help
 

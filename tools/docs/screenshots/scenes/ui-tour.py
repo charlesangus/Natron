@@ -13,8 +13,6 @@ TITLE_SIZE = 96
 TITLE_POSITION = (40, 700)
 TITLE_COLOUR = (0.05, 0.05, 0.05, 1.0)
 ROW = 110
-MERGE_INPUT_B = 0
-MERGE_INPUT_A = 1
 
 try:
     import _docshot as ds
@@ -31,11 +29,11 @@ try:
         ds.connect(grade, 0, wheel)
         ds.set_values(grade, "multiply", 1.2, 1.0, 0.8, 1.0)
         comp = ds.create(app, "Merge", 0, 2 * ROW)
-        ds.connect(comp, MERGE_INPUT_B, background)
-        ds.connect(comp, MERGE_INPUT_A, grade)
+        ds.connect(comp, ds.MERGE_INPUT_B, background)
+        ds.connect(comp, ds.MERGE_INPUT_A, grade)
         top = ds.create(app, "Merge", 0, 3 * ROW)
-        ds.connect(top, MERGE_INPUT_B, comp)
-        ds.connect(top, MERGE_INPUT_A, title)
+        ds.connect(top, ds.MERGE_INPUT_B, comp)
+        ds.connect(top, ds.MERGE_INPUT_A, title)
         viewer = ds.viewer(app, top)
         viewer.setPosition(0, 4 * ROW)
         ds.fit_graph(app)

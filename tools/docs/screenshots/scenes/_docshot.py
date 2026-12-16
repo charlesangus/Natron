@@ -15,9 +15,9 @@ ROOT = os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd())
 sys.path.insert(0, os.path.join(ROOT, "Tests", "gui"))
 
 import NatronEngine
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMetaObject, QRect, Qt
-from PySide6.QtGui import QGuiApplication, QImage
-from PySide6.QtWidgets import QApplication, QMainWindow
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMetaObject, QPoint, QPointF, QRect, Qt
+from PySide6.QtGui import QGuiApplication, QImage, QWheelEvent
+from PySide6.QtWidgets import QApplication, QMainWindow, QSplitter
 
 import guitest as gt
 
@@ -35,6 +35,11 @@ PALETTE_BUCKET_SHIFT = 3
 PALETTE_SAMPLE_STEP = 3
 OUT_PATH = os.environ.get("DOCS_SHOT_PATH", os.path.join(gt.OUT, "shot.png"))
 MAX_BYTES = int(os.environ.get("DOCS_SHOT_MAX_BYTES", str(300 * 1024)))
+MERGE_INPUT_B = 0
+MERGE_INPUT_A = 1
+WHEEL_NOTCH = 120
+
+_held = []
 
 
 def main_window():
@@ -74,6 +79,16 @@ def set_values(node, name, *values):
         p.setValue(value, dim)
 
 
+def choose(node, name, label):
+    """Sets the choice parameter name of node to the option labelled label."""
+    p = param(node, name)
+    for i in range(p.getNumOptions()):
+        if p.getOption(i) == label:
+            p.setValue(i)
+            return
+    gt.require(False, "%s's %s has the option %r" % (node.getScriptName(), name, label))
+
+
 def connect(node, index, source):
     gt.require(node.connectInput(index, source),
                "connect %s to input %d of %s" % (source.getScriptName(), index, node.getScriptName()))
@@ -84,6 +99,35 @@ def viewer(app, source):
     gt.require(node is not None, "a Viewer exists")
     connect(node, 0, source)
     return node
+
+
+def enlarge(widget, share):
+    """Gives widget's branch share of the height of the vertical splitter it sits in."""
+    child = widget
+    parent = child.parentWidget() if child is not None else None
+    while parent is not None:
+        if isinstance(parent, QSplitter) and parent.orientation() == Qt.Vertical:
+            _held.extend((parent, child))
+            index = parent.indexOf(child)
+            sizes = parent.sizes()
+            total = sum(sizes)
+            rest = len(sizes) - 1
+            new = [int(total * (1.0 - share) / rest)] * len(sizes)
+            new[index] = total - rest * new[0]
+            parent.setSizes(new)
+            return True
+        child, parent = parent, parent.parentWidget()
+    return False
+
+
+def wheel(widget, notches):
+    """Scrolls the mouse wheel forward notches times over the centre of widget."""
+    centre = QPointF(widget.rect().center())
+    for _ in range(notches):
+        event = QWheelEvent(centre, QPointF(widget.mapToGlobal(centre.toPoint())), QPoint(0, 0), QPoint(0, WHEEL_NOTCH),
+                            Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
+        QApplication.sendEvent(widget, event)
+        QApplication.processEvents()
 
 
 def fit_graph(app):

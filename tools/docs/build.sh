@@ -3,8 +3,8 @@
 #
 # Usage: tools/docs/build.sh [--in-app] [--binary <NatronRenderer>] --out <dir>
 #
-#   --in-app    Build the offline copy shipped with the app: plain .html URLs
-#               and nothing loaded from the web.
+#   --in-app    Build the offline copy shipped with the app: plain .html URLs,
+#               no search and nothing loaded from the web.
 #   --binary    Renderer used to generate the node and Python references.
 #               Without it, each generated section gets a placeholder page.
 #   --out       Directory the built site is written to.
@@ -96,10 +96,14 @@ write_config() {
         printf 'docs_dir: content\n'
         printf 'site_dir: %s\n' "$out"
         if [ "$in_app" -eq 1 ]; then
-            # Material's offline plugin is left out: it injects a script from
-            # unpkg.com, and the in-app copy must load nothing from the web.
+            # Search is off because its worker cannot load from file://, and
+            # Material's offline plugin, which works around that, injects a
+            # script from unpkg.com. An empty site_url keeps canonical links
+            # and the sitemap from pointing at the web.
+            printf 'site_url: ""\n'
             printf 'use_directory_urls: false\n'
             printf 'theme:\n  font: false\n'
+            printf 'plugins:\n  search:\n    enabled: false\n'
         fi
     } > "$config"
 }

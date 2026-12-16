@@ -391,3 +391,11 @@ Debug gate run 49684829971 (78953d27cc): `USDTexturePaintTest` passed only on re
 ### test-failure — 2026-12-16 — natron-executor-3
 refs: F11
 Release ship gate run 49711548520 (57755c7d32): `WarpChainAbortLatencyTest` passed only on retry (known flake).
+
+### 2026-12-16T07:20:00Z — change-request
+- refs: M868
+- New milestone request (natron-executor-6), "Geometry Labels Only When Shown". M868 - Scene Sync Lock Narrowing moved the scene index's snapshot and diff out of the viewer's exclusive stage lock. On a 1M-point move, though, `GeoDisplay::editStage` still holds the lock for about 428 ms. Almost all of that is `collectLabels` (Gui/GeoDisplay.cpp, body ~1348-1409, called ~3461):
+  - `labelOwed[k] = detailsChanged || …` (~3340) is true on every new detail, whether or not any label marker is shown. Every marker defaults to hidden (Engine/ViewerMarkers.h:86).
+  - So every cook walks all points, every quad's `primitiveCentre`, and every vertex, about 9M `pointPosition` reads, only to throw the anchors away.
+
+  Goal: collect labels only for markers that are shown, and consider building them before the lock (in `prepareEdits`) when they are shown. Also drop the previous snapshot, convert and detail after the lock is released rather than inside `editStage`, which costs a few ms. Measure with M868's `GeoDisplayMarkersTest.APreparedMoveLeavesOnlyTheCommitToTheEdit`, which now reports the commit and the rest of the edit separately. No UAT is needed.

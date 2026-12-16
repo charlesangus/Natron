@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -51,9 +52,13 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/GpuWeight.h"
+#include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobChannelSelect.h"
+#include "Engine/KnobLayerSelect.h"
+#include "Engine/KnobShuffleMap.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Channel/Shuffle.h"
 #include "Engine/Nodes/Filter/MapInput.h"
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/GpuRender.h"
@@ -1108,7 +1113,7 @@ TEST_F(NativeSplineWarpGpuTest, MapIsReadAroundTheOutput)
     for (unsigned mipmapLevel = 0; mipmapLevel <= 1; ++mipmapLevel) {
         const RenderScale scale = RenderScale::fromMipmapLevel(mipmapLevel);
         const RectI mapRoI = effect->getGpuInputRoI(kSplineWarpInputMap, kTime, ViewIdx(0), rect, scale);
-        EXPECT_TRUE(mapRoI.contains(RectI(rect.x1 - 1, rect.y1 - 1, rect.x2 + 1, rect.y2 + 1))) << "mipmap " << mipmapLevel;
+        EXPECT_EQ(RectI(rect.x1 - 1, rect.y1 - 1, rect.x2 + 1, rect.y2 + 1), mapRoI) << "mipmap " << mipmapLevel;
     }
 
     KnobChannelSelectPtr channel = std::dynamic_pointer_cast<KnobChannelSelect>(warp->getKnobByName(kMapInputParamChannel));
@@ -1243,4 +1248,57 @@ TEST_F(NativeSplineWarpGpuTest, MaskedAndMixedMapFrameMatchesTheCpu)
     expectWarpRunsOnTheGpu(source, warp, "Map, mask, mix 0.4");
     ASSERT_TRUE(setKnobValues(warp, kOfxMixParamName, { 1. }));
     expectWarpRunsOnTheGpu(source, warp, "Map, mask");
+}
+
+// The cookie cutter's outputMask plane is warped by the Map-scaled field on either device. A
+// Shuffle copies that plane into every colour channel, since the frame compares colour.
+TEST_F(NativeSplineWarpGpuTest, OutputMaskWithAMapFrameMatchesTheCpu)
+{
+    for (bool mesh : { false, true }) {
+        resetProject();
+        NodePtr source = makeSource();
+        NodePtr warp = makeWarp(source, mesh);
+        ASSERT_TRUE(source && warp);
+        ASSERT_TRUE(connectMap(warp) != nullptr);
+        SplineWarpContextPtr ctx = contextOf(warp);
+        ASSERT_TRUE(bool(ctx));
+        BezierPtr cutter = makeQuad(ctx, 12., 8., 30.);
+        ASSERT_TRUE(bool(cutter));
+        ctx->setCookieCutter(cutter, true);
+
+        NodePtr shuffle = createNode(QString::fromUtf8(PLUGINID_NATRON_SHUFFLE));
+        ASSERT_TRUE(shuffle != nullptr);
+        connectNodes(warp, shuffle, Shuffle::eInputMain, true);
+        const std::pair<const char*, std::string> layers[] = {
+            { kShuffleParamIn1, kNatronColorViewRGBA },
+            { kShuffleParamIn2, kSplineWarpOutputMaskLayer },
+            { kShuffleParamOut1, kNatronColorViewRGBA },
+            { kShuffleParamOut2, std::string() },
+        };
+        for (const std::pair<const char*, std::string>& layer : layers) {
+            KnobLayerSelectPtr knob = std::dynamic_pointer_cast<KnobLayerSelect>(shuffle->getKnobByName(layer.first));
+            ASSERT_TRUE(bool(knob)) << layer.first;
+            knob->setLayer(layer.second);
+        }
+        KnobShuffleMapPtr mapping = std::dynamic_pointer_cast<KnobShuffleMap>(shuffle->getKnobByName(kShuffleParamMapping));
+        ASSERT_TRUE(bool(mapping));
+        for (int c = 0; c < 4; ++c) {
+            mapping->setSource(1, c, ShuffleSource::makeInput(2, 0));
+        }
+
+        const std::string what = mesh ? "outputMask with a Map, mesh" : "outputMask with a Map, TPS";
+        const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ warp, shuffle }), shuffle, paritySourceWindow(source, kTime, 0), kTime);
+        if (result.skipped) {
+            return;
+        }
+        ASSERT_TRUE(result.ok) << what << ": " << result.error;
+        EXPECT_TRUE(result.ranInRegion(warp)) << what;
+        EXPECT_EQ(1u, result.gpuTasksPerNode.count(warp->getScriptName_mt_safe())) << what << ": the warp fell back to the CPU";
+        float largest = 0.f;
+        for (float v : result.cpu) {
+            largest = std::max(largest, v);
+        }
+        EXPECT_GT(largest, 0.5f) << what << ": the mask is empty";
+        expectFramesMatch(result, what);
+    }
 }

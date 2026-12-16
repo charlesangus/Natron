@@ -53,6 +53,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/MapInput.h"
 #include "Engine/Nodes/Generator/Constant.h"
+#include "Engine/Nodes/Generator/Ramp.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Image/Resampler.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarp.h"
@@ -624,6 +625,74 @@ TEST_F(NativeSplineWarpMapTest, RenderScaleMatchesTheDownscaledFullRender)
     }
 }
 
+// The gradient of the Map is taken per render-scale pixel, so the (s - c) (grad m)^T term of the
+// Jacobian is the same at every scale. At mipmap 1, a Ramp Map rising across 16 pixels under a
+// translation by 16 pixels doubles the x row of the Jacobian, which widens the filter; each pixel
+// must be the Source resampled with that Jacobian, built from the half-resolution Map.
+TEST_F(NativeSplineWarpMapTest, RenderScaleKeepsTheMapGradientTerm)
+{
+    const unsigned mip = 1;
+    const double tx = -16.;
+    NodePtr source = makeSource();
+    ASSERT_TRUE(source != nullptr);
+    setParitySourceNoise(source, true);
+    NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP), PLUGIN_MAJOR_NATRON_RAMP);
+    ASSERT_TRUE(ramp != nullptr);
+    ASSERT_TRUE(setKnobValue(ramp, kNativeGeneratorParamExtent, std::string(kNativeGeneratorExtentSize)));
+    ASSERT_TRUE(setKnobValues(ramp, kNativeGeneratorParamBottomLeft, { (double)kWideExtent.x1, (double)kWideExtent.y1 }));
+    ASSERT_TRUE(setKnobValues(ramp, kNativeGeneratorParamSize, { (double)kWideExtent.width(), (double)kWideExtent.height() }));
+    ASSERT_TRUE(setKnobValues(ramp, kRampParamPoint0, { 16., 24. }));
+    ASSERT_TRUE(setKnobValues(ramp, kRampParamPoint1, { 32., 24. }));
+    ASSERT_TRUE(setKnobValue(ramp, kRampParamFalloff, std::string("linear")));
+    NodePtr node = makeTranslateWarp(source, ramp, "cubic", tx, 0.);
+    ASSERT_TRUE(node != nullptr);
+    ASSERT_TRUE(setKnobValues(node, kResamplerParamFilterClamp, { 0. }));
+
+    const RectI half = paritySourceWindow(source, kTime, mip);
+    const RectI mapWindow(half.x1 - 1, half.y1 - 1, half.x2 + 1, half.y2 + 1);
+    RenderedPlane original;
+    RenderedPlane mapPlane;
+    RenderedPlane after;
+    ASSERT_TRUE(renderRGBA(source, half, &original, mip));
+    ASSERT_TRUE(renderRGBA(ramp, mapWindow, &mapPlane, mip));
+    ASSERT_TRUE(renderRGBA(node, half, &after, mip));
+    const Resampler::SourceImage image(original.pixels.data(), original.window, 4);
+    const Resampler::FilterSpec filter(Resampler::eFilterCubic);
+    // Past this distance from the Source's edge the widened cubic reads only inside the Source.
+    const double margin = 6.;
+    std::size_t checked = 0;
+    std::size_t widened = 0;
+    const std::size_t wrong = countMismatches(after, half, [&](int x, int y, float* want) {
+        const double cx = (double)x + 0.5;
+        const double cy = (double)y + 0.5;
+        const double dx = (double)(float)(cx - 0.5 * tx) - cx;
+        const float m = pixelAt(mapPlane, x, y)[3];
+        const double gx = 0.5 * ((double)pixelAt(mapPlane, x + 1, y)[3] - (double)pixelAt(mapPlane, x - 1, y)[3]);
+        const double gy = 0.5 * ((double)pixelAt(mapPlane, x, y + 1)[3] - (double)pixelAt(mapPlane, x, y - 1)[3]);
+        const float fx = (float)(cx + (double)m * dx);
+        const float fy = (float)cy;
+        if ((fx - margin < half.x1) || (fx + margin > half.x2) || (fy - margin < half.y1) || (fy + margin > half.y2)) {
+            return false;
+        }
+        ++checked;
+        if (fx == (float)cx) {
+            std::memcpy(want, pixelAt(original, x, y), 4 * sizeof(float));
+
+            return true;
+        }
+        const float jxx = (float)(1. + dx * gx);
+        const float jxy = (float)(dx * gy);
+        if (jxx > 1.5f) {
+            ++widened;
+        }
+        Resampler::interpolateSuper(filter, false, fx, fy, jxx, jxy, 0., 1., image, EdgeMode::Black, want);
+
+        return true; }, ParityTolerance::resampling(), "Ramp Map at mipmap 1");
+    EXPECT_EQ(0u, wrong);
+    EXPECT_GT(checked, 0u);
+    EXPECT_GT(widened, 0u) << "the Map's gradient never widens the filter";
+}
+
 // The Map's gradient reaches one pixel past each tile: two half windows rendered apart are the
 // whole window, bit for bit, under a Map that varies everywhere.
 TEST_F(NativeSplineWarpMapTest, TilesMatchTheWholeWindow)
@@ -732,8 +801,8 @@ TEST_F(NativeSplineWarpMapMotionBlurTest, EverySubFrameReadsTheMap)
 }
 
 // The outputMask plane is warped by the scaled displacement too: a cutter on a rectangle linked
-// 28 pixels to the right stays put under a black Map, lands half-way under a Map of 0.5, and is
-// unchanged under a white Map.
+// 28 pixels to the right stays put under a black Map, bit for bit the mask of the same cutter with
+// no link, lands half-way under a Map of 0.5, and is unchanged under a white Map.
 TEST_F(NativeSplineWarpMapTest, OutputMaskFollowsTheScaledWarp)
 {
     NodePtr source = makeSource();
@@ -753,12 +822,21 @@ TEST_F(NativeSplineWarpMapTest, OutputMaskFollowsTheScaledWarp)
         ctx->setCookieCutter(from, true);
         ASSERT_TRUE(renderLayer(node, kTime, 0, kFrame, outputMaskLayer(), &masks[i])) << i;
     }
+    NodePtr unlinked = makeWarp(source, NodePtr(), "cubic");
+    ASSERT_TRUE(unlinked != nullptr);
+    SplineWarpContextPtr unlinkedCtx = contextOf(unlinked);
+    ASSERT_TRUE(unlinkedCtx != nullptr);
+    BezierPtr cutter = makeRectangle(unlinkedCtx, 8., 12., 24., 28.);
+    ASSERT_TRUE(cutter != nullptr);
+    unlinkedCtx->setCookieCutter(cutter, true);
+    RenderedPlane unwarped;
+    ASSERT_TRUE(renderLayer(unlinked, kTime, 0, kFrame, outputMaskLayer(), &unwarped));
 
     const double tolerance = 0.05;
     EXPECT_NEAR(1., maskAt(masks[0], 44, 20), tolerance) << "no Map";
     EXPECT_NEAR(0., maskAt(masks[0], 16, 20), tolerance) << "no Map";
-    EXPECT_NEAR(1., maskAt(masks[1], 16, 20), tolerance) << "black Map";
-    EXPECT_NEAR(0., maskAt(masks[1], 44, 20), tolerance) << "black Map";
+    EXPECT_NEAR(1., maskAt(unwarped, 16, 20), tolerance) << "no link";
+    expectSameFrame(unwarped, masks[1], "black Map, outputMask");
     EXPECT_NEAR(1., maskAt(masks[2], 30, 20), tolerance) << "Map 0.5";
     EXPECT_NEAR(0., maskAt(masks[2], 16, 20), tolerance) << "Map 0.5";
     EXPECT_NEAR(0., maskAt(masks[2], 44, 20), tolerance) << "Map 0.5";

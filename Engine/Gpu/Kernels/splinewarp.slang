@@ -210,7 +210,8 @@ struct SplineWarpMapSample
     bool scales;
 }
 
-// The differences are rounded once from their exact value, as the CPU's double expression is.
+// The half-differences are exact before their one rounding to float, so the zero-gradient skip
+// agrees with the CPU's; J' then differs from the CPU's double J' only by float rounding.
 // Without the Map, or at m = 1 with no gradient, scales is false and the field passes untouched.
 SplineWarpMapSample splineWarpMapSample(SplineWarpParams s, int2 p)
 {

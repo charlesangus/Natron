@@ -688,7 +688,6 @@ EffectInstance::renderDeepRoIFlattened(const RenderDeepRoIArgs& args,
                        true /*frameVaryingOrAnimated*/,
                        args.time,
                        args.view,
-                       1. /*pixelAspect*/,
                        false /*draftMode*/,
                        false /*fullScaleWithDownscaleInputs*/);
 

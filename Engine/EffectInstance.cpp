@@ -1013,7 +1013,7 @@ EffectInstance::outputCacheKey(U64 nodeHash,
                                bool draft,
                                unsigned int renderMappedMipmapLevel) const
 {
-    return ImageKey(getNode().get(), nodeHash, isFrameVaryingOrAnimated, time, view, 1., draft, renderMappedMipmapLevel == 0 && !pullsInputsAtScaleOne());
+    return ImageKey(getNode().get(), nodeHash, isFrameVaryingOrAnimated, time, view, draft, renderMappedMipmapLevel == 0 && !pullsInputsAtScaleOne());
 }
 
 namespace {

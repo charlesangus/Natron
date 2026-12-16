@@ -74,3 +74,4 @@ runtime error on the console. This came up while fixing a test in M285 - Utility
   - otherwise, only with Make Active off, the stage's first camera;
   - with Make Active on and no camera, nothing.
 - **Pre-existing USD behaviour, unchanged:** when the prim names no camera, the first product names one and a later product authors an empty camera, USD drops the later product and only logs to the console.
+- **Shipped (2026-12-16):** PR #685 was squash-merged as 965fcb2ffc.

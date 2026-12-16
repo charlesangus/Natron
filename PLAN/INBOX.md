@@ -431,3 +431,9 @@ The release AppImage's `lib/optional/libgcc/libgcc_s.so.1` needs `GLIBC_2.35` (`
   - `m381_deferred_matching_gui.py`, 1 check: "[menus after a load] the target building's row is listed as unloaded (state None)". The Scene Graph row never appears within 30 s.
 
   Likely for M835 - Gate Flakes And Weak Checks, or new fix milestones. `m748_usdrender_progressive.py` passed on main but failed once in the M750 gate ("the long render refines through the Merge ('')"); M750's gate 2 is rechecking it.
+
+### 2026-12-16 — flake: USDRenderMoonRayDeepTest passed only on retry
+- type: change-request
+- refs: M323
+- from: natron-executor-3
+- body: In the M323 - SplineWarp Map Input phase 1 fast gate (run 49827902844, commit 27934a874b, ctest shard 2), USDRenderMoonRayDeepTest failed once and then passed on retry. That branch does not touch MoonRay or deep. Track it with the other flakes.

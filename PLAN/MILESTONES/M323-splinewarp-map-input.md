@@ -35,12 +35,12 @@ Context: the inputs are Source, Mask and Vectors (`Engine/Nodes/Transform/Spline
 - The extra GPU binding fits the wrapAux layout `iwarp.slang` uses.
 
 ## Phase 323.1: Map input on the CPU
-- [ ] M323.P1.T1 — Add the Map input, knobs and RoIs
+- [x] M323.P1.T1 — Add the Map input, knobs and RoIs
   - files: SplineWarp.h, SplineWarp.cpp, Tests/Native/SplineWarpKnobs_Test.cpp
   - approach: Append `kMapInputSpec` as `kSplineWarpInputMap 3` and hold a `MapInput _map`. Create the Map knobs on the Warp page with `kMapWarpKnobHints`, then call `declareLayerKnob`, `getInputHint` and `getInputLayersRead`. The Map RoI is the window grown by one pixel. With the Map connected, the Source RoI is its whole RoD clipped to crop format, as in IDistort, because ∇m bounds no footprint. Until P2.T1, `canRenderOpOnGpu` returns false while the Map is connected.
   - verify: the knob test checks the names, labels, defaults and input labels, and that the RoIs with and without a Map are right
   - size: M
-- [ ] M323.P1.T2 — Scale the field by the Map in renderOp
+- [x] M323.P1.T2 — Scale the field by the Map in renderOp
   - files: SplineWarp.cpp, Tests/Native/NativeSplineWarpMap_Test.cpp (new), Tests/CMakeLists.txt
   - approach: Read a `MapPlane` before any image is locked. In `sampleField`, after `getRow` and before the crop and concatenation steps, apply the In formula to sx, sy and jac. Skip pixels where m == 1 with zero gradient, and skip everything when the Map is disconnected. This covers every sub-frame and the outputMask plane.
   - verify: these cases pass (old gtest, `INSTANTIATE_TEST_CASE_P` only):
@@ -49,7 +49,7 @@ Context: the inputs are Source, Mask and Vectors (`Engine/Nodes/Transform/Spline
     - a constant 0.5 Map with the impulse filter matches `Resampler::interpolate` at c + 0.5·(s − c)
     - Map outside its image under Black and under Stretch, Invert Map, and a channel that does not resolve
   - size: L
-- [ ] M323.P1.T3 — Test scale, tiling, motion blur, outputMask and mask/mix with a Map
+- [x] M323.P1.T3 — Test scale, tiling, motion blur, outputMask and mask/mix with a Map
   - files: Tests/Native/NativeSplineWarpMap_Test.cpp
   - approach: test-only. Cases:
     - mip 1 against the downscaled full-resolution render
@@ -89,3 +89,4 @@ Context: the inputs are Source, Mask and Vectors (`Engine/Nodes/Transform/Spline
 
 - 2026-12-16 (PM default, reversible): the Map value is clamped to [0,1], the shared `MapInput` convention, so the Map only weakens or limits the warp and never boosts or reverses it. This also keeps the RoD and the Source RoI bounded. Other defaults: the Map scales displacement rather than acting as a second mask (Mask and Mix remain the image blend); it is sampled in output space; and outside its image it follows the Map's own edge mode. If the user wants values below 0 or above 1, the Out item and P1.T1's RoI change.
 - 2026-12-16: Phase 323.1 is written (27934a874b) but not yet compiled; this session has no Docker. Test tolerances: the black Map under motion blur is compared at 1e-5 against the Source, because averaging the sub-frames can move the last bit. The half Map under motion blur is compared at 1e-4. The first fast gate checks the new API calls.
+- 2026-12-16: Phase 323.1 gate green on 27934a874b (run 49827902844): fast ctest 1413/1413. USDRenderMoonRayDeepTest passed only on retry; filed to the inbox.

@@ -92,3 +92,13 @@ Context:
   - **Run 49799696290:** scanned `strings` of each built bundle. The `fr.inria`/`natron` counts were IO 0, CImg 0, Arena 0, and Misc 4. Misc's 4 are the Shadertoy help text's links to `NatronGitHub/natron-plugins`, kept by the M383 allowlist because that repo has no fork.
   - The gate's `fr.inria` count is 0 for every bundle.
   - The scratch branch was deleted after the PR merged.
+- 2026-12-16: Review round 1 (Claude opus, because Codex had hit its cap) raised 8 findings, all fixed. The host↔plug-in shared strings and the gitlinks were confirmed consistent.
+  - **Shared tool (94e377e829, 32 pytest tests):**
+    - skips vendored `expat-*/`;
+    - keeps upstream issue, commit and PR links, `Natron-Tests` and `tinydir`;
+    - holds `natron.inria.fr`;
+    - reports `.gitmodules` URLs through `hold` lines instead of a whole-file skip.
+  - **Fork branches:** each got a new commit, with no force-push. openfx-io's Windows CI file is allowlisted and restored. `forks.toml` now records the host's `libs/SequenceParsing` pin.
+  - **Rebuild:** run 49805145815 at the new heads built all four bundles, with the same scan result.
+  - **Deviation:** the PR carries the rule and allowlist fixes as well as `forks.toml`, because M385 re-runs the tool.
+  - **Merge:** squash-merged as #683 into `feature/f17-opennucleon-flag-day` (6bf416fb27).

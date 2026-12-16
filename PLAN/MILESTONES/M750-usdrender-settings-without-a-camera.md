@@ -67,3 +67,10 @@ runtime error on the console. This came up while fixing a test in M285 - Utility
   - **Gate 1 (49742633151):** ran the full ctest and all 17 GUI scripts that build render settings. Of those, 13 passed. The new test's Storm case failed because CI has no EGL; it now picks Natron Utility (c756951156).
   - **Gate 2 (49833095358):** passed ctest 1411/1411. `NatronUtilityRasterPart4` and `USDRenderMoonRayDeepTest` passed only on retry. m748 and m253 passed.
   - **m286, m364 and m381 also fail on main:** control run 49833213186 used the main-based AppImage of 25abfe0e62 and showed the same failures. They are filed to the inbox and are not caused by M750.
+- **USD's empty product camera rule (2026-12-16, PM).** Disassembling the bundled USD 26.08 `libusd_usdRender.so` shows how `UsdRenderComputeSpec` treats a product camera relationship: when it has no targets, it skips the store, so the product keeps the settings prim's camera. M750 follows the same rule, so the only error is "The render settings prim at %1 names no camera to render through." `cameraSource` was removed.
+- **Unloaded payloads.** Cameras that sit inside unloaded payloads count as no camera, and the error stays until the payload is loaded or a camera is chosen. This is consistent with deferred matching: payloads are never loaded without user action.
+- **Shutter override.** The override goes onto the camera USDRender renders through:
+  - the chosen Camera knob camera;
+  - otherwise, only with Make Active off, the stage's first camera;
+  - with Make Active on and no camera, nothing.
+- **Pre-existing USD behaviour, unchanged:** when the prim names no camera, the first product names one and a later product authors an empty camera, USD drops the later product and only logs to the console.

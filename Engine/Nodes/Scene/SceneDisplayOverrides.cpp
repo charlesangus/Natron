@@ -25,12 +25,16 @@
 
 #include "Engine/Nodes/Scene/SceneDisplayOverrides.h"
 
+#include <algorithm>
+#include <mutex>
 #include <unordered_set>
 
 #ifdef emit
 #define NATRON_SCENEDISPLAYOVERRIDES_RESTORE_EMIT
 #undef emit
 #endif
+#include <pxr/imaging/hd/basisCurvesSchema.h>
+#include <pxr/imaging/hd/basisCurvesTopologySchema.h>
 #include <pxr/imaging/hd/containerDataSourceEditor.h>
 #include <pxr/imaging/hd/material.h>
 #include <pxr/imaging/hd/materialBindingSchema.h>
@@ -40,6 +44,8 @@
 #include <pxr/imaging/hd/materialNodeParameterSchema.h>
 #include <pxr/imaging/hd/materialNodeSchema.h>
 #include <pxr/imaging/hd/materialSchema.h>
+#include <pxr/imaging/hd/meshSchema.h>
+#include <pxr/imaging/hd/meshTopologySchema.h>
 #include <pxr/imaging/hd/primvarSchema.h>
 #include <pxr/imaging/hd/primvarsSchema.h>
 #include <pxr/imaging/hd/retainedDataSource.h>
@@ -117,20 +123,157 @@ privateBindings()
 
     return bindings;
 }
+
+std::size_t
+intSum(const HdIntArrayDataSourceHandle& source)
+{
+    std::size_t sum = 0;
+    if (source) {
+        const VtIntArray counts = source->GetTypedValue(0.f);
+        for (int count : counts) {
+            sum += std::size_t(std::max(count, 0));
+        }
+    }
+
+    return sum;
+}
+
+// How many values a primvar of this interpolation needs on the prim, or -1 when the prim does not
+// say. Counted the way the delegates size their buffers: a mesh's vertex count from the indices its
+// faces use, a curve's from its vertex counts.
+std::ptrdiff_t
+neededValueCount(const TfToken& primType,
+                 const HdContainerDataSourceHandle& primData,
+                 const TfToken& interpolation)
+{
+    if (interpolation == HdPrimvarSchemaTokens->constant) {
+        return 1;
+    }
+    const bool mesh = (primType == HdPrimTypeTokens->mesh);
+    const bool curves = (primType == HdPrimTypeTokens->basisCurves);
+    if (mesh) {
+        const HdMeshTopologySchema topology = HdMeshSchema::GetFromParent(primData).GetTopology();
+        if (interpolation == HdPrimvarSchemaTokens->uniform) {
+            const HdIntArrayDataSourceHandle counts = topology.GetFaceVertexCounts();
+
+            return counts ? std::ptrdiff_t(counts->GetTypedValue(0.f).size()) : -1;
+        }
+        if (interpolation == HdPrimvarSchemaTokens->faceVarying) {
+            return topology.GetFaceVertexCounts() ? std::ptrdiff_t(intSum(topology.GetFaceVertexCounts())) : -1;
+        }
+        if (interpolation == HdPrimvarSchemaTokens->vertex || interpolation == HdPrimvarSchemaTokens->varying) {
+            const HdIntArrayDataSourceHandle indices = topology.GetFaceVertexIndices();
+            if (!indices) {
+                return -1;
+            }
+            int last = -1;
+            const VtIntArray values = indices->GetTypedValue(0.f);
+            for (int index : values) {
+                last = std::max(last, index);
+            }
+
+            return std::ptrdiff_t(last) + 1;
+        }
+
+        return -1;
+    }
+    if (curves) {
+        const HdIntArrayDataSourceHandle counts = HdBasisCurvesSchema::GetFromParent(primData).GetTopology().GetCurveVertexCounts();
+        if (!counts) {
+            return -1;
+        }
+        if (interpolation == HdPrimvarSchemaTokens->uniform) {
+            return std::ptrdiff_t(counts->GetTypedValue(0.f).size());
+        }
+        if (interpolation == HdPrimvarSchemaTokens->vertex) {
+            return std::ptrdiff_t(intSum(counts));
+        }
+
+        return -1;
+    }
+    if ((primType == HdPrimTypeTokens->points) && (interpolation == HdPrimvarSchemaTokens->vertex)) {
+        const HdSampledDataSourceHandle points = HdPrimvarsSchema::GetFromParent(primData).GetPrimvar(HdTokens->points).GetPrimvarValue();
+
+        return points ? std::ptrdiff_t(points->GetValue(0.f).GetArraySize()) : -1;
+    }
+
+    return -1;
+}
+
+// The displayColor primvar of an overridden gprim. Cycles copies a primvar by the primvar's own
+// length into a buffer sized from the geometry, so an override painted for other topology than the
+// prim now has would overrun the heap there; such an override gives way to the prim's own primvar.
+// The check waits until a delegate reads the primvar, as the prim's data is rebuilt on every
+// GetPrim() and the topology can be costly to pull.
+class CheckedDisplayColorDataSource : public HdContainerDataSource {
+public:
+    HD_DECLARE_DATASOURCE(CheckedDisplayColorDataSource);
+
+    TfTokenVector GetNames() override
+    {
+        const HdContainerDataSourceHandle chosen = choose();
+
+        return chosen ? chosen->GetNames() : TfTokenVector();
+    }
+
+    HdDataSourceBaseHandle Get(const TfToken& name) override
+    {
+        const HdContainerDataSourceHandle chosen = choose();
+
+        return chosen ? chosen->Get(name) : HdDataSourceBaseHandle();
+    }
+
+private:
+    CheckedDisplayColorDataSource(const HdContainerDataSourceHandle& primvar,
+                                  std::size_t valueCount,
+                                  const TfToken& interpolation,
+                                  const TfToken& primType,
+                                  const HdContainerDataSourceHandle& primData)
+        : _primvar(primvar)
+        , _valueCount(valueCount)
+        , _interpolation(interpolation)
+        , _primType(primType)
+        , _primData(primData)
+    {
+    }
+
+    HdContainerDataSourceHandle choose()
+    {
+        std::call_once(_checked, [this] {
+            _fits = (neededValueCount(_primType, _primData, _interpolation) == std::ptrdiff_t(_valueCount));
+            if (!_fits) {
+                _fallback = HdContainerDataSource::Cast(HdContainerDataSource::Get(_primData, SceneDisplayOverride::getDisplayColorLocator()));
+            }
+            _primData.reset();
+        });
+
+        return _fits ? _primvar : _fallback;
+    }
+
+    const HdContainerDataSourceHandle _primvar;
+    const std::size_t _valueCount;
+    const TfToken _interpolation;
+    const TfToken _primType;
+    HdContainerDataSourceHandle _primData;
+    HdContainerDataSourceHandle _fallback;
+    bool _fits = false;
+    std::once_flag _checked;
+};
 } // anon namespace
 
 HdContainerDataSourceHandle
-SceneDisplayOverride::applyTo(const HdContainerDataSourceHandle& primData) const
+SceneDisplayOverride::applyTo(const TfToken& primType,
+                              const HdContainerDataSourceHandle& primData) const
 {
-    const HdDataSourceBaseHandle primvar = HdPrimvarSchema::Builder()
-                                               .SetPrimvarValue(HdRetainedTypedSampledDataSource<VtVec3fArray>::New(displayColor))
-                                               .SetInterpolation(HdPrimvarSchema::BuildInterpolationDataSource(interpolation))
-                                               .SetRole(HdPrimvarSchema::BuildRoleDataSource(HdPrimvarSchemaTokens->color))
-                                               .Build();
+    const HdContainerDataSourceHandle primvar = HdPrimvarSchema::Builder()
+                                                    .SetPrimvarValue(HdRetainedTypedSampledDataSource<VtVec3fArray>::New(displayColor))
+                                                    .SetInterpolation(HdPrimvarSchema::BuildInterpolationDataSource(interpolation))
+                                                    .SetRole(HdPrimvarSchema::BuildRoleDataSource(HdPrimvarSchemaTokens->color))
+                                                    .Build();
 
     // Set, not Overlay: an indexed value or indices the input authors must not show through.
     return HdContainerDataSourceEditor(primData)
-        .Set(getDisplayColorLocator(), primvar)
+        .Set(getDisplayColorLocator(), CheckedDisplayColorDataSource::New(primvar, displayColor.size(), interpolation, primType, primData))
         .Set(HdMaterialBindingsSchema::GetDefaultLocator(), privateBindings())
         .Finish();
 }

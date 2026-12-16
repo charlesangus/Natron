@@ -1198,7 +1198,7 @@ SceneDrawFilter::withDisplayOverride(const SdfPath& primPath,
     }
     const auto found = _displayOverrides.find(primPath);
     if (found != _displayOverrides.end()) {
-        prim.dataSource = found->second.applyTo(prim.dataSource);
+        prim.dataSource = found->second.applyTo(prim.primType, prim.dataSource);
     }
 
     return prim;

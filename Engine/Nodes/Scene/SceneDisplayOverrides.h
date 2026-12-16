@@ -62,7 +62,8 @@ struct SceneDisplayOverride {
     }
 
     // The gprim's data with its displayColor primvar and its whole materialBindings replaced.
-    PXR_NS::HdContainerDataSourceHandle applyTo(const PXR_NS::HdContainerDataSourceHandle& primData) const;
+    PXR_NS::HdContainerDataSourceHandle applyTo(const PXR_NS::TfToken& primType,
+                                                const PXR_NS::HdContainerDataSourceHandle& primData) const;
 
     // A geomSubset's data with its whole materialBindings replaced by the private material's.
     static PXR_NS::HdContainerDataSourceHandle bindSubset(const PXR_NS::HdContainerDataSourceHandle& subsetData);

@@ -26,22 +26,28 @@ Scouting shows the fix is small: `ProcessHandler`'s constructor builds the argum
 
 ## Phase 834.1: Fix and prove
 
-- [ ] M834.P1.T1 — Pass the fully qualified writer name to the render process
+- [x] M834.P1.T1 — Pass the fully qualified writer name to the render process
   - files: `Engine/ProcessHandler.cpp` (~104), `Engine/ProcessHandler.h` (the `_processArgs` doc), `Tests/RenderIsolation_Test.cpp` (the `BackgroundRestartReusesSubmittedProjectFile` pattern ~943-975, `buildGraph` ~103), `Tests/CLArgs_Test.cpp` (~91-117)
   - approach: replace `writer->getScriptName_mt_safe()` with the writer node's `getFullyQualifiedName()` in the `-w` argument; read `Node::getFullyQualifiedName` first and confirm it returns the dotted group path with no label or leading dot, and handle an `OutputEffectInstance` whose node has been released the way the surrounding code already does. Add tests: (1) in `CLArgs_Test.cpp`, `-w Group1.Write1` lands in `getWriterArgs()` with that name and an empty filename (and `-w Outer.Inner.Write1`); (2) in `RenderIsolation_Test.cpp`, with `ProcessHandler::setLaunchDisabledForTesting(true)`, build a graph with the Write inside a Group, restart a background render for it and assert `getProcessLog()` contains `-w Group1.Write1` (`getProcessLog` is `ProcessHandler.h` ~116); a root-level writer's log still contains its plain name.
   - verify: the new tests fail on main and pass after the fix; the rest of `RenderIsolation` and `CLArgs` pass (zero FAILED lines).
   - size: M
 
-- [ ] M834.P1.T2 — Resolve and render a grouped writer in the render process
+- [x] M834.P1.T2 — Resolve and render a grouped writer in the render process
   - files: `Tests/DeepReadWrite_Test.cpp` (`CLIWriterArgOverridesTheFileKnobAndRendersThroughGetWritersWorkForCL` ~865-895, the model), `Tests/RenderIsolation_Test.cpp` or a new `Tests/GroupedWriteRender_Test.cpp`, `Engine/AppInstance.cpp` only if the test finds a defect
   - approach: model on the CLI test: build Constant -> Group (containing an inner Write) with the Write nested one and two groups deep, drive `getWritersWorkForCL` with a `CLArgs` for `-w <qualified name> <file>` and render with `startWritersRendering(eRenderModeBlocking, ...)`, asserting the file is written (small synthetic frames, no fixtures). Include the filename override case, since `getWritersWorkForCL` sets the override on the resolved node. Include a name that resolves to a Group (not an output node) and one that does not exist, asserting the existing error messages. If the resolver mishandles a dotted name (`getNodeNameAndRemainder_LeftToRight`, `Engine/NodeGroup.cpp` ~1085-1099) fix it there.
   - verify: the new tests pass; the error cases print the existing "does not belong to the project file" and "is not an output node" messages.
   - size: M
 
-- [ ] M834.P1.T3 — GUI script: a grouped Write renders in the background
+- [x] M834.P1.T3 — GUI script: a grouped Write renders in the background
   - files: `Tests/gui/m834_group_write_background.py` (new), model: `Tests/gui/m177_background_frozen.py` (the Render dialog drive ~101-175)
   - approach: build a Constant, a Group holding a Write set to write 5 frames to a folder under the test output, with the Write as the only Write in the project; open the Write's panel from inside the group, press Render, drive the Render dialog with "Render in background" checked as m177 does (`drive_render_dialog`), wait for the Progress panel task to finish and check the five frames load as images with the Constant's colour, and that no error dialog or log line names the writer as missing (`natron.log`). Also place the Write at the project root in a second section as the control.
   - verify: `build.sh --gui Tests/gui/m834_group_write_background.py` passes with zero `FAIL` lines; on main (before T1) the grouped section fails with the process log naming the unresolved writer.
   - size: M
 
 **Verification gate:** the three tasks' verifies in one remote gate (`build.sh --tests` with the `RenderIsolation`, `CLArgs` and new grouped-write suites, plus `--gui Tests/gui/m834_group_write_background.py`), zero FAILED/FAIL lines; M689 - Photo Batch Export Presets' export with a grouped Write renders in the background (the script's second section covers the same path); PR CI green.
+
+## Decisions
+
+- Implemented in 843b720629 on milestone/m834-background-render-of-grouped-writes. All new tests live in existing suites (`CLArgs_Test.cpp`, `RenderIsolation_Test.cpp`), so no CMake change.
+- The `CLArgs` dotted-name tests pass on main too: the parser always accepted dots. The `RenderIsolation` process-log tests are the ones that fail without the fix.
+- The resolver handled dotted names correctly; `Engine/AppInstance.cpp` is unchanged. Error cases assert the thrown exception text.

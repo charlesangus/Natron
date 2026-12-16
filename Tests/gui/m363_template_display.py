@@ -20,8 +20,8 @@ Asserts:
   - flagging a 999 x 999 face grid authors its 1,998,000 edges while the main thread's worst gap
     stays within STALL_LIMIT_MS.
 
-Shots: m363-template-display.png (the node graph after the menu action), m363-template-wire.png
-(the sphere viewed beside the cube template's wireframe and point numbers).
+Shots: m363-template-display.png (the viewer framing the sphere and the flagged cube's wireframe, with
+the flag ring in the node graph), m363-template-wire.png (a close-up of the wireframe).
 """
 import json
 import time
@@ -42,6 +42,7 @@ ACTION_NAME = "templateDisplay"
 SPHERE, CUBE, GRID = 3, 2, 1
 CUBE_OFFSET_X = 2.5
 DOLLY_OUT_STEPS = 6
+DOLLY_IN_STEPS = 3
 CUBE_EDGES = 12
 CUBE_POINTS = 8
 GRID_SEGMENTS = 999
@@ -187,8 +188,6 @@ try:
         yield ("sleep", SETTLE_MS)
         check(flagged(b) and not flagged(a), "the menu action leaves only B flagged")
         check(ring_count(view, nodes) == 1 and ring_shown(view, b), "the hook reports one ring, on B")
-        gt.shot("m363-template-display.png")
-
         undo = edit_menu_action("undo")
         require(undo is not None, "an Edit menu undo action exists")
         undo.trigger()
@@ -290,11 +289,11 @@ try:
                 v.update()
             return ("sleep", SETTLE_MS)
 
-        def dolly_out(steps):
+        def dolly(steps, direction=-1):
             v = scene_view()
             pos = QPointF(v.width() / 2.0, v.height() / 2.0)
             for _ in range(steps):
-                QApplication.sendEvent(v, QWheelEvent(pos, QPointF(v.mapToGlobal(pos.toPoint())), QPoint(0, 0), QPoint(0, -120),
+                QApplication.sendEvent(v, QWheelEvent(pos, QPointF(v.mapToGlobal(pos.toPoint())), QPoint(0, 0), QPoint(0, 120 * direction),
                                                       Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False))
             QApplication.processEvents()
 
@@ -311,7 +310,7 @@ try:
         scene_view().setProperty("natronGeoPublishLabels", True)
         # The view was framed on the card viewed first, and framing leaves guides out, so the cube
         # beside the sphere starts outside it and none of its labels would be painted.
-        dolly_out(DOLLY_OUT_STEPS)
+        dolly(DOLLY_OUT_STEPS)
         set_knob("pointNumbers", False)
         set_knob("useDisplayedSettingsTemplate", False)
         set_knob("pointNumbersTemplate", True)
@@ -329,7 +328,14 @@ try:
         ok = yield ("until", lambda: (scene_view().update() or True) and numbered(), POLL_TIMEOUT_S)
         check(ok, "Template point numbers label the cube's %d points and no displayed point number is painted (%r)"
               % (CUBE_POINTS, label_kinds()))
+        set_knob("pointNumbersTemplate", False)
+        yield settle()
+        gt.shot("m363-template-display.png")
+        dolly(DOLLY_IN_STEPS, 1)
+        yield settle()
         gt.shot("m363-template-wire.png")
+        dolly(DOLLY_IN_STEPS)
+        yield settle()
 
         set_knob("pointPositionsTemplate", True)
         ok = yield ("until", lambda: (scene_view().update() or True) and len(labels("pointPositionsTemplate")) == CUBE_POINTS,

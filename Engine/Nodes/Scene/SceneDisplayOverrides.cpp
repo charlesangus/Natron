@@ -245,11 +245,36 @@ private:
             _fits = (needed < 0) || (needed == std::ptrdiff_t(_valueCount));
             if (!_fits) {
                 _fallback = HdContainerDataSource::Cast(HdContainerDataSource::Get(_primData, SceneDisplayOverride::getDisplayColorLocator()));
+                if (!fallbackFits()) {
+                    _fallback.reset();
+                }
             }
             _primData.reset();
         });
 
         return _fits ? _primvar : _fallback;
+    }
+
+    // The prim's own primvar is checked the same way, against its own interpolation: the private
+    // material reads displayColor whichever primvar is chosen, so a delegate copies it even where the
+    // input's material never asked for it.
+    bool fallbackFits() const
+    {
+        if (!_fallback) {
+            return true;
+        }
+        const HdPrimvarSchema schema(_fallback);
+        const HdSampledDataSourceHandle value = schema.GetPrimvarValue();
+        if (!value) {
+            return true;
+        }
+        const HdTokenDataSourceHandle interpolation = schema.GetInterpolation();
+        if (!interpolation) {
+            return true;
+        }
+        const std::ptrdiff_t needed = neededValueCount(_primType, _primData, interpolation->GetTypedValue(0.f));
+
+        return (needed < 0) || (needed == std::ptrdiff_t(value->GetValue(0.f).GetArraySize()));
     }
 
     const HdContainerDataSourceHandle _primvar;

@@ -247,7 +247,8 @@ public:
      * @brief The first half of update(): adopts the served convert's unchanged partitions into
      * @p next, builds the prims that would serve it and the notices that would turn the served
      * prims into them, dirties included even while nothing observes. Serves nothing and sends
-     * nothing. Any thread, with no lock held.
+     * nothing. Any thread, with no lock held. As for update(), call it before any field query on
+     * @p next, with @p next shared with no other thread: adoption mutates it.
      **/
     std::shared_ptr<const Prepared> prepare(std::shared_ptr<GeoUsdConvert> next) const;
 
@@ -300,7 +301,9 @@ public:
     /**
      * @brief Receives how long each phase of update() took, in milliseconds, by phase name:
      * geoAdopt, geoSnapshot, geoValues and geoCompare from prepare(), geoSend and geoCommit (the
-     * whole of a commit that serves something) from commit(). Unset, update() reads no clock.
+     * whole of serving something and sending its notices) from commit(). A stale commit reports
+     * the prepare phases it works out again before its geoCommit, never inside it. Unset, update()
+     * reads no clock.
      * Set it before the first update(); it is called on the thread of the call it times.
      **/
     using TimingCallback = std::function<void(const char* phase, double ms)>;

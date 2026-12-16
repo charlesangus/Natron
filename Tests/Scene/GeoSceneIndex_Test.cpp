@@ -35,6 +35,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -2113,34 +2114,60 @@ const ParityCase kParityCases[] = {
     { "volume rename", [] { return makeVolume({ { fogCube(), "density" } }); }, [] { return makeVolume({ { fogCube(), "smoke" } }); }, false, true },
 };
 
+// When the recorder observes the index: from the start, never, or from just before the second
+// convert is served, which for a split index is between prepare() and commit().
+enum class Watch {
+    always,
+    never,
+    fromServing,
+};
+
 // Serves @p first, pulls every prim, then serves @p second through update(), or through
 // prepare() and commit() when @p split, recording what it sends.
 struct DrivenIndex {
     DrivenIndex(const GeoDetailConstPtr& first,
                 const GeoDetailConstPtr& second,
                 const GeoUsdConvertOptions& options,
-                bool split)
+                bool split,
+                Watch watch)
         : index(GeoSceneIndex::New())
     {
-        index->AddObserver(HdSceneIndexObserverPtr(&recorder));
+        if (watch == Watch::always) {
+            observe();
+        }
         index->update(convertOf(first, options));
         pullAll(*index);
         recorder.clear();
         if (split) {
             const std::shared_ptr<const GeoSceneIndex::Prepared> prepared = index->prepare(convertOf(second, options));
+            if (watch == Watch::fromServing) {
+                observe();
+            }
             index->commit(*prepared);
         } else {
+            if (watch == Watch::fromServing) {
+                observe();
+            }
             index->update(convertOf(second, options));
         }
     }
 
     ~DrivenIndex()
     {
-        index->RemoveObserver(HdSceneIndexObserverPtr(&recorder));
+        if (observed) {
+            index->RemoveObserver(HdSceneIndexObserverPtr(&recorder));
+        }
+    }
+
+    void observe()
+    {
+        index->AddObserver(HdSceneIndexObserverPtr(&recorder));
+        observed = true;
     }
 
     Recorder recorder;
     GeoSceneIndexRefPtr index;
+    bool observed = false;
 };
 
 void
@@ -2180,25 +2207,37 @@ class GeoSceneIndexSplit
 TEST_P(GeoSceneIndexSplit, PrepareThenCommitSendsWhatUpdateSends)
 {
     const ParityCase& c = GetParam();
-    QTemporaryDir updateDir, splitDir;
-    ASSERT_TRUE(updateDir.isValid());
-    ASSERT_TRUE(splitDir.isValid());
-    GeoUsdConvertOptions updateOptions = c.native ? nativeOptions() : GeoUsdConvertOptions();
-    GeoUsdConvertOptions splitOptions = updateOptions;
-    if (c.volume) {
-        updateOptions.volumeDirectory = updateDir.path().toStdString();
-        splitOptions.volumeDirectory = splitDir.path().toStdString();
-    }
-    const GeoDetailConstPtr first = c.first();
-    const GeoDetailConstPtr second = c.second();
-    const DrivenIndex updated(first, second, updateOptions, false);
-    const DrivenIndex split(first, second, splitOptions, true);
+    const std::pair<Watch, const char*> watches[] = {
+        { Watch::always, "observed" },
+        { Watch::never, "unobserved" },
+        { Watch::fromServing, "observed from the commit" },
+    };
+    for (const std::pair<Watch, const char*>& watch : watches) {
+        SCOPED_TRACE(watch.second);
+        QTemporaryDir updateDir, splitDir;
+        ASSERT_TRUE(updateDir.isValid());
+        ASSERT_TRUE(splitDir.isValid());
+        GeoUsdConvertOptions updateOptions = c.native ? nativeOptions() : GeoUsdConvertOptions();
+        GeoUsdConvertOptions splitOptions = updateOptions;
+        if (c.volume) {
+            updateOptions.volumeDirectory = updateDir.path().toStdString();
+            splitOptions.volumeDirectory = splitDir.path().toStdString();
+        }
+        const GeoDetailConstPtr first = c.first();
+        const GeoDetailConstPtr second = c.second();
+        const DrivenIndex updated(first, second, updateOptions, false, watch.first);
+        const DrivenIndex split(first, second, splitOptions, true, watch.first);
 
-    expectSameNotices(updated.recorder, split.recorder);
-    expectSameCounts(*updated.index, *split.index);
-    EXPECT_EQ(pullAll(*updated.index), pullAll(*split.index));
-    EXPECT_EQ(split.index->staleCommitCount(), 0u);
-    EXPECT_EQ(updated.index->staleCommitCount(), 0u);
+        if (watch.first == Watch::never) {
+            EXPECT_TRUE(updated.recorder.silent());
+            EXPECT_TRUE(split.recorder.silent());
+        }
+        expectSameNotices(updated.recorder, split.recorder);
+        expectSameCounts(*updated.index, *split.index);
+        EXPECT_EQ(pullAll(*updated.index), pullAll(*split.index));
+        EXPECT_EQ(split.index->staleCommitCount(), 0u);
+        EXPECT_EQ(updated.index->staleCommitCount(), 0u);
+    }
 }
 
 INSTANTIATE_TEST_CASE_P(Transitions, GeoSceneIndexSplit, ::testing::ValuesIn(kParityCases));

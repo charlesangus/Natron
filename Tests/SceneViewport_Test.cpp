@@ -88,6 +88,7 @@
 #include "Gui/GeoDisplay.h"
 #include "Gui/GuiGLRequirements.h"
 #include "Tests/Scene/CyclesTestUtils.h"
+#include "Tests/Scene/GeoSceneIndexFixtures.h"
 
 #include <pxr/base/gf/frustum.h>
 #include <pxr/base/gf/rect2i.h>
@@ -2879,34 +2880,9 @@ TEST_F(SceneViewportStorm, TheSelectionPassDepthIsTheBeautysForATiltedPrim)
 
 namespace {
 
-// A grid of @p side by @p side points in the XZ plane at height @p y, joined into quads.
-GeoDetailConstPtr
-makeGeoGrid(int side,
-            double y)
-{
-    GeoDetailBuilder b;
-    const GeoOffset first = b.appendPoints(GeoIndex(side) * GeoIndex(side));
-    for (int row = 0; row < side; ++row) {
-        for (int column = 0; column < side; ++column) {
-            b.setPointPosition(first + GeoOffset(row) * side + column, double(column), y, double(row));
-        }
-    }
-    std::vector<std::int32_t> counts;
-    std::vector<GeoOffset> corners;
-    for (int row = 0; row + 1 < side; ++row) {
-        for (int column = 0; column + 1 < side; ++column) {
-            const GeoOffset at = first + GeoOffset(row) * side + column;
-            counts.push_back(4);
-            corners.insert(corners.end(), { at, at + side, at + side + 1, at + 1 });
-        }
-    }
-    b.appendPrimitives(eGeoPrimitivePolygon, counts, corners);
-
-    return std::make_shared<const GeoDetail>(b.finish());
-}
-
-// A GeoDisplay that logs, in order, the scene index's phases and where its own sync steps begin
-// and end, and says while it prepares.
+// An editor that forwards to a GeoDisplay and logs, in order, the scene index's phases and where
+// its own sync steps begin and end. It takes over the index's timing callback, so the renderer's
+// draw-timing spans miss the index phases while it is the editor.
 class LoggingGeoDisplay
     : public SceneStageEditor {
 public:
@@ -2919,9 +2895,9 @@ public:
     void prepareEdits() override
     {
         note("prepareEdits begin");
-        preparing = true;
+        _preparing = true;
         _display.prepareEdits();
-        preparing = false;
+        _preparing = false;
         note("prepareEdits end");
     }
 
@@ -2954,6 +2930,9 @@ public:
         if (_index) {
             _index->setTimingCallback([this](const char* phase, double /*ms*/) {
                 note(phase);
+                if (_preparing && (std::strcmp(phase, "geoSnapshot") == 0)) {
+                    holdAtGate();
+                }
             });
         }
         _display.setGeometrySceneIndex(sceneIndex);
@@ -2983,7 +2962,31 @@ public:
         return _index;
     }
 
-    std::atomic<bool> preparing { false };
+    // The next preparation stops once the index has built its snapshot, inside prepare(), until
+    // openGate(); bounded, so that a preparation holding the stage lock fails the test, not hangs it.
+    void armGate()
+    {
+        std::lock_guard<std::mutex> lock(_gateMutex);
+        _gateArmed = true;
+        _gateReached = false;
+        _gateOpen = false;
+    }
+
+    bool waitForGate(std::chrono::seconds limit)
+    {
+        std::unique_lock<std::mutex> lock(_gateMutex);
+
+        return _gateChanged.wait_for(lock, limit, [this] { return _gateReached; });
+    }
+
+    void openGate()
+    {
+        {
+            std::lock_guard<std::mutex> lock(_gateMutex);
+            _gateOpen = true;
+        }
+        _gateChanged.notify_all();
+    }
 
 private:
     void note(const std::string& entry)
@@ -2992,17 +2995,35 @@ private:
         _log.push_back(entry);
     }
 
+    void holdAtGate()
+    {
+        std::unique_lock<std::mutex> lock(_gateMutex);
+        if (!_gateArmed) {
+            return;
+        }
+        _gateArmed = false;
+        _gateReached = true;
+        _gateChanged.notify_all();
+        _gateChanged.wait_for(lock, std::chrono::seconds(30), [this] { return _gateOpen; });
+    }
+
     GeoDisplay _display;
     GeoSceneIndex* _index = nullptr;
+    std::atomic<bool> _preparing { false };
     std::mutex _mutex;
     std::vector<std::string> _log;
+    std::mutex _gateMutex;
+    std::condition_variable _gateChanged;
+    bool _gateArmed = false;
+    bool _gateReached = false;
+    bool _gateOpen = false;
 };
 
 } // namespace
 
 // A sync of moved geometry works out the new snapshot and its diff before it takes the stage lock:
-// the edit made under the lock only commits, and paints made meanwhile draw instead of finding
-// the viewer busy, without the main thread waiting.
+// the edit made under the lock only commits, and the main thread paints while the index prepares,
+// both when it would skip a busy viewer and when it would wait for the lock.
 TEST_F(SceneViewportStorm, AGeometrySyncPreparesOutsideTheStageLock)
 {
     if (_skip) {
@@ -3014,38 +3035,36 @@ TEST_F(SceneViewportStorm, AGeometrySyncPreparesOutsideTheStageLock)
     _renderer.setStageEditor(editor);
     ASSERT_TRUE(editor->index() != nullptr) << "Storm serves geometry from its scene index";
     const std::shared_ptr<GeoViewerLayer> layer = std::make_shared<GeoViewerLayer>("scene-viewport-sync-test");
-    layer->serve(makeGeoGrid(448, 0.));
+    layer->serve(GeoSceneIndexFixtures::makeQuadGrid(448, 0.));
     ASSERT_TRUE(syncScene(ScenePayload().withGeometry(layer), &error)) << error;
     (void)render();
-    const GeoDetailConstPtr moved = makeGeoGrid(448, 1.);
+    const GeoDetailConstPtr moved = GeoSceneIndexFixtures::makeQuadGrid(448, 1.);
     layer->serve(moved);
     (void)editor->take();
-    const double waitedMs = _renderer.getMainThreadWaitMs();
 
-    std::atomic<bool> synced { false };
+    editor->armGate();
     bool syncedOk = false;
     std::string syncError;
     _watchdog.setPhase("threaded geometry sync");
     std::thread syncing([&]() {
         syncedOk = _renderer.syncScene(ScenePayload().withGeometry(layer), &syncError);
-        synced = true;
     });
-    int paintsWhilePreparing = 0;
-    int busyWhilePreparing = 0;
-    while (!synced) {
-        const bool before = editor->preparing;
-        const SceneViewportRenderer::RenderStatusEnum status = _renderer.renderIfIdle(_fbo->handle(), kSize, kSize);
-        if (before && editor->preparing) {
-            ++paintsWhilePreparing;
-            if (status == SceneViewportRenderer::eRenderStatusBusy) {
-                ++busyWhilePreparing;
-            }
-        }
+    const bool reached = editor->waitForGate(std::chrono::seconds(60));
+    SceneViewportRenderer::RenderStatusEnum paint = SceneViewportRenderer::eRenderStatusBusy;
+    double waitedBeforeMs = 0., waitedAfterMs = 0.;
+    if (reached) {
+        paint = _renderer.renderIfIdle(_fbo->handle(), kSize, kSize);
+        waitedBeforeMs = _renderer.getMainThreadWaitMs();
+        // Takes the stage lock as the main thread does, recording any wait for it.
+        (void)_renderer.render(_fbo->handle(), kSize, kSize);
+        waitedAfterMs = _renderer.getMainThreadWaitMs();
     }
+    editor->openGate();
     syncing.join();
     EXPECT_TRUE(syncedOk) << syncError;
-    EXPECT_EQ(busyWhilePreparing, 0) << "of " << paintsWhilePreparing << " paints made while the sync prepared";
-    EXPECT_EQ(_renderer.getMainThreadWaitMs(), waitedMs);
+    EXPECT_TRUE(reached) << "the sync never reached the index's snapshot build while preparing";
+    EXPECT_NE(paint, SceneViewportRenderer::eRenderStatusBusy) << "a paint while the index prepared found the viewer busy";
+    EXPECT_EQ(waitedAfterMs, waitedBeforeMs) << "the main thread waited for the stage lock while the index prepared";
 
     const std::vector<std::string> log = editor->take();
     const auto at = [&log](const std::string& entry) {

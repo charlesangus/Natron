@@ -62,6 +62,7 @@
 #include "Engine/ViewerMarkers.h"
 #include "Gui/GeoDisplay.h"
 #include "Gui/SceneGuides.h"
+#include "Tests/Scene/GeoSceneIndexFixtures.h"
 
 #include <pxr/imaging/hd/instancedBySchema.h>
 #include <pxr/imaging/hd/mergingSceneIndex.h>
@@ -1122,32 +1123,6 @@ TEST_F(GeoDisplayMarkersTest, AFogVolumePackedTwiceIsDrawnThroughBothInstancers)
 
 namespace {
 
-// A grid of @p side by @p side points in the XZ plane at height @p y, joined into quads.
-GeoDetailConstPtr
-makeQuadGridAtHeight(int side,
-                     double y)
-{
-    GeoDetailBuilder b;
-    const GeoOffset first = b.appendPoints(GeoIndex(side) * GeoIndex(side));
-    for (int row = 0; row < side; ++row) {
-        for (int column = 0; column < side; ++column) {
-            b.setPointPosition(first + GeoOffset(row) * side + column, double(column), y, double(row));
-        }
-    }
-    std::vector<std::int32_t> counts;
-    std::vector<GeoOffset> corners;
-    for (int row = 0; row + 1 < side; ++row) {
-        for (int column = 0; column + 1 < side; ++column) {
-            const GeoOffset at = first + GeoOffset(row) * side + column;
-            counts.push_back(4);
-            corners.insert(corners.end(), { at, at + side, at + side + 1, at + 1 });
-        }
-    }
-    b.appendPrimitives(eGeoPrimitivePolygon, counts, corners);
-
-    return std::make_shared<const GeoDetail>(b.finish());
-}
-
 // The scene index's phases in the order they ended, each with its time, and the bounds of the
 // edit between them.
 struct PhaseLog {
@@ -1207,9 +1182,9 @@ TEST_F(GeoDisplayMarkersTest, APreparedMoveLeavesOnlyTheCommitToTheEdit)
     _display.setGeometrySceneIndex(get_pointer(index));
 
     const auto syncMove = [&](int side, MoveTiming* timing) {
-        serve(makeQuadGridAtHeight(side, 0.));
+        serve(GeoSceneIndexFixtures::makeQuadGrid(side, 0.));
         sync();
-        const GeoDetailConstPtr moved = makeQuadGridAtHeight(side, 1.);
+        const GeoDetailConstPtr moved = GeoSceneIndexFixtures::makeQuadGrid(side, 1.);
         serve(moved);
         log.take();
         std::string error;

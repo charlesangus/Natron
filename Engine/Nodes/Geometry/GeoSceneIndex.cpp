@@ -2033,21 +2033,18 @@ GeoSceneIndex::commit(const Prepared& prepared,
         std::lock_guard<std::mutex> lock(_mutex);
         stale = _snapshot != prepared.base;
     }
-    if (!stale && prepared.empty) {
+    std::shared_ptr<const Prepared> redone;
+    if (stale) {
+        ++_staleCommits;
+        // The convert has answered field queries since its adoption, so it cannot adopt again.
+        redone = prepareFrom(prepared.convert, false, _IsObserved());
+    }
+    const Prepared& serving = redone ? *redone : prepared;
+    if (serving.empty) {
         return;
     }
     const PhaseTimer commitTimer(_timing, "geoCommit");
-    if (!stale) {
-        publish(prepared, beforeAdding);
-
-        return;
-    }
-    ++_staleCommits;
-    // The convert has answered field queries since its adoption, so it cannot adopt again.
-    const std::shared_ptr<const Prepared> redone = prepareFrom(prepared.convert, false, _IsObserved());
-    if (!redone->empty) {
-        publish(*redone, beforeAdding);
-    }
+    publish(serving, beforeAdding);
 }
 
 void

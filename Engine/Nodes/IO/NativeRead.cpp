@@ -114,8 +114,7 @@ NativeRead::NativeRead(NodePtr node)
     , _inputSpace()
     , _availableViews()
     , _listingMutex()
-    , _listing()
-    , _proxyListing()
+    , _listings()
     , _listingInvalidations(0)
 {
 }
@@ -381,6 +380,9 @@ NativeRead::rejectUnsupportedFormat(const std::string& path)
 }
 
 namespace {
+// A few files per knob: one for each distinct value a Set node gives a variable the path spells.
+const std::size_t kMaxFrameListings = 16;
+
 std::mutex g_frameListingScannedHookMutex;
 std::function<void()> g_frameListingScannedHook;
 } // anonymous namespace
@@ -395,18 +397,26 @@ NativeRead::setFrameListingScannedHookForTests(const std::function<void()>& hook
 std::shared_ptr<const NativeRead::FrameListing>
 NativeRead::frameListing(bool proxy) const
 {
+    return frameListing(proxy, getCurrentTime());
+}
+
+std::shared_ptr<const NativeRead::FrameListing>
+NativeRead::frameListing(bool proxy,
+                         double time) const
+{
     KnobFilePtr filename = proxy ? _proxy.lock() : _filename.lock();
-    std::shared_ptr<const FrameListing>& cached = proxy ? _proxyListing : _listing;
     std::string pattern;
 
     if (filename) {
-        pattern = filename->getResolvedPath();
+        pattern = filename->getResolvedPathAt(time, ViewIdx(0));
     }
+    const std::pair<bool, std::string> key(proxy, pattern);
     std::uint64_t invalidations = 0;
     {
         std::lock_guard<std::mutex> lock(_listingMutex);
-        if (cached && cached->pattern == pattern) {
-            return cached;
+        std::map<std::pair<bool, std::string>, std::shared_ptr<const FrameListing>>::const_iterator found = _listings.find(key);
+        if (found != _listings.end()) {
+            return found->second;
         }
         invalidations = _listingInvalidations;
     }
@@ -416,7 +426,7 @@ NativeRead::frameListing(bool proxy) const
     if (!pattern.empty()) {
         // A name with a view variable differs between the first two views even in a project of
         // one view, where the second's expands to nothing or stays as written.
-        listing->namePerView = filename->getFileName(0, ViewIdx(0)) != filename->getFileName(0, ViewIdx(1));
+        listing->namePerView = filename->getFileName(time, ViewIdx(0)) != filename->getFileName(time, ViewIdx(1));
         std::map<int, std::map<int, std::string>> sequence;
         FileSystemModel::filesListFromPattern(pattern, &sequence);
         // SequenceParsing files the matches of a pattern without a frame number under frame -1, and
@@ -449,13 +459,17 @@ NativeRead::frameListing(bool proxy) const
     // An invalidation during the scan may have listed the files again since, so a scan begun
     // before it never replaces the listing kept.
     if (invalidations != _listingInvalidations) {
-        if (cached && cached->pattern == pattern) {
-            return cached;
+        std::map<std::pair<bool, std::string>, std::shared_ptr<const FrameListing>>::const_iterator found = _listings.find(key);
+        if (found != _listings.end()) {
+            return found->second;
         }
 
         return listing;
     }
-    cached = listing;
+    if (_listings.size() >= kMaxFrameListings) {
+        _listings.erase(_listings.begin());
+    }
+    _listings[key] = listing;
 
     return listing;
 }
@@ -464,8 +478,7 @@ void
 NativeRead::invalidateFrameListing()
 {
     std::lock_guard<std::mutex> lock(_listingMutex);
-    _listing.reset();
-    _proxyListing.reset();
+    _listings.clear();
     ++_listingInvalidations;
 }
 
@@ -481,8 +494,9 @@ NativeRead::purgeCaches()
     };
     {
         std::lock_guard<std::mutex> lock(_listingMutex);
-        addPaths(_listing);
-        addPaths(_proxyListing);
+        for (const auto& cached : _listings) {
+            addPaths(cached.second);
+        }
     }
     for (const KnobFilePtr& file : { _filename.lock(), _proxy.lock() }) {
         if (file) {
@@ -518,9 +532,9 @@ NativeRead::purgeCachesKeepingFileStamps()
     std::vector<std::string> paths;
     {
         std::lock_guard<std::mutex> lock(_listingMutex);
-        for (const std::shared_ptr<const FrameListing>& listing : { _listing, _proxyListing }) {
-            if (listing) {
-                paths.insert(paths.end(), listing->paths.begin(), listing->paths.end());
+        for (const auto& cached : _listings) {
+            if (cached.second) {
+                paths.insert(paths.end(), cached.second->paths.begin(), cached.second->paths.end());
             }
         }
     }
@@ -556,7 +570,7 @@ NativeRead::targetAtTime(double time,
         return target;
     }
 
-    const std::shared_ptr<const FrameListing> listing = frameListing(proxy);
+    const std::shared_ptr<const FrameListing> listing = frameListing(proxy, time);
     const ReadTimeDomain::Settings settings = _timeDomain.settingsAt(time);
     const ReadTimeDomain::Result result = listing->singleImage ? ReadTimeDomain::resolveStill(time, settings) : ReadTimeDomain::resolve(time, settings, listing->frames);
 

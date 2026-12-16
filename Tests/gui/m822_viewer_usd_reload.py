@@ -1,5 +1,5 @@
-"""M822 - Viewer Renders After USD Reload: after a USD file change whose closure walk ends after the
-viewer took its input's hash, the viewer shows the new stage without anything else asking it to render.
+"""After a USD file change whose closure walk ends after the viewer took its input's hash, the viewer
+shows the new stage without anything else asking it to render.
 
 Graph: USDRead into USDRenderSettings (Default Renderer Natron Utility, Render Mode Ray, Pixel Samples 1,
 a small format) into USDRender into Viewer1. The script writes two stages into $NATRON_GUI_TEST_OUT: a
@@ -15,7 +15,9 @@ Checks, with no forced re-render and no other knob touched after a change:
      stage just named within SWITCH_TIMEOUT_S and stays on it;
   3. RELOADS times, with B named, B is rewritten on disk in another colour (green, then blue, and so
      on) and Reload is pressed, and each time the viewer shows the new colour within
-     SWITCH_TIMEOUT_S and stays on it.
+     SWITCH_TIMEOUT_S and stays on it, no sooner than WALK_DELAY_MS after Reload was pressed. A
+     reload shown sooner means the walk did not wait, so the request this test is about was never
+     dropped and the run proves nothing.
 The colour is read from a screen grab of the first visible ViewerGL (guitest.viewer_centre_colour).
 
 Screenshots (full window, one file each): m822-a.png, and m822-switch-<n>.png or m822-reload-<n>.png
@@ -160,9 +162,11 @@ try:
                 return name
         return None
 
-    def expect(label, colour, shot_name):
-        """Steps that wait until the viewer shows colour, then hold it for STEADY_S; returns whether it did."""
-        started = time.time()
+    def expect(label, colour, shot_name, started=None, at_least_s=0.0):
+        """Steps that wait until the viewer shows colour, then hold it for STEADY_S; returns whether it did.
+        Also fails when colour shows less than at_least_s after started (default: now)."""
+        if started is None:
+            started = time.time()
         ok = yield ("until", lambda: shown_colour() == colour, SWITCH_TIMEOUT_S)
         elapsed = time.time() - started
         if ok:
@@ -180,6 +184,11 @@ try:
         else:
             check(False, "%s: the viewer shows %s within %g s (shows %r)"
                   % (label, colour, SWITCH_TIMEOUT_S, viewer_centre_colour()))
+        if ok and elapsed < at_least_s:
+            ok = False
+            check(False, "%s: %s shown after %.2f s, under the %d ms walk delay: "
+                  "NATRON_TEST_SCENE_WALK_DELAY_MS is not in effect, so no stale request was dropped"
+                  % (label, colour, elapsed, WALK_DELAY_MS))
         if ok:
             report("NOTE %s: %s shown after %.1f s" % (label, colour, elapsed))
         elif shot_name:
@@ -232,8 +241,10 @@ try:
         for n in range(1, RELOADS + 1):
             colour = "green" if (n % 2) == 1 else "blue"
             write_stage(stage_b, colour, n)
+            started = time.time()
             reload.trigger()
-            ok = yield from expect("reload %d to %s" % (n, colour), colour, None if failed else "m822-reload-%d.png" % n)
+            ok = yield from expect("reload %d to %s" % (n, colour), colour, None if failed else "m822-reload-%d.png" % n,
+                                   started, WALK_DELAY_MS / 1000.0)
             if not ok:
                 failed.append(n)
         check(not failed, "the viewer showed the rewritten stage after every one of %d reloads (missed %r)" % (RELOADS, failed))

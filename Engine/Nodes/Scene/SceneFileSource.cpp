@@ -35,6 +35,7 @@
 #include <thread>
 #include <tuple>
 
+#include <QDebug>
 #include <QFileInfo>
 #include <QString>
 
@@ -353,7 +354,15 @@ namespace {
 std::atomic<long long>&
 walkDelayMilliseconds()
 {
-    static std::atomic<long long> delay(SceneFileSource::parseWalkDelay(std::getenv("NATRON_TEST_SCENE_WALK_DELAY_MS")).count());
+    static std::atomic<long long> delay([]() {
+        const long long milliseconds = SceneFileSource::parseWalkDelay(std::getenv("NATRON_TEST_SCENE_WALK_DELAY_MS")).count();
+        if (milliseconds > 0) {
+            // A stray value outside a test slows every USD closure walk, so it must not go unseen.
+            qWarning("NATRON_TEST_SCENE_WALK_DELAY_MS is set: every USD file walk waits %lld ms.", milliseconds);
+        }
+
+        return milliseconds;
+    }());
 
     return delay;
 }

@@ -40,7 +40,7 @@ Cancelling a render on a fresh Cycles engine at a large frame takes about 1.2 s 
   - verify: a unit test pushes engines whose destructors sleep 500 ms, shows `discardEngine` returns in under 50 ms, that the queue never exceeds the cap, and that destruction ran on another thread; test names avoid `slots`, `signals`, `emit`.
   - size: L
 
-- [ ] M807.P2.T2 — Count reaped engines in the memory accounting
+- [x] M807.P2.T2 — (dropped, see Decisions) Count reaped engines in the memory accounting
   - files: `Engine/Nodes/Scene/HydraRenderImpl.cpp` (where engines are made and sized, the engine cache budget), the reaper from M807.P2.T1
   - approach: find how the cache decides to make or keep engines under RAM and VRAM pressure; report each queued engine's retained bytes (frame buffers at width x height x channels, plus what the existing accounting already uses) so a new engine's admission check includes them, without ever waiting on the reaper.
   - verify: a unit test with a fake budget shows a new engine is admitted immediately while a large engine sits in the reaper, and is refused or shrunk exactly as if the big engine were still cached.
@@ -55,3 +55,10 @@ Cancelling a render on a fresh Cycles engine at a large frame takes about 1.2 s 
   - size: M
 
 **Verification gate:** on a remote gate with `--tests`, the new 2048² cancel-latency tests pass on Cycles (and MoonRay where available), all existing `USDRenderCycles*`, `USDRenderMoonRay*` and `USDRender` tests stay green, and `--repeat-test USDRenderCycles:20` shows no FAILED lines.
+
+## Decisions
+- **Cancellable wait instead of "never waits" (user, 2026-12-16).**
+  - *What the code reading found (P1.T1):* engine destruction is thread-safe. But it runs under the process-wide `EngineLifecycle::Section`, which every engine build also takes, and holds it for about 1.2 s. So "a new engine never waits on the reaper" is impossible without a Cycles fork change.
+  - *Decision:* the user chose option B. An aborted render returns at once, and the reaper tears the engine down in the background. Before building a Cycles or MoonRay engine, `makeEngine` polls until the reaper is idle, checking `cancel->requested()` and `yieldToBarrier()`, so both renders cancel promptly.
+  - *Consequences:* only one big engine is ever alive, so RAM and VRAM never double. P2.T2 (counting reaped engines in the memory accounting) is dropped: there is no CPU-engine budget to hook into, and B makes it unnecessary.
+  - *Scope:* the "In" lines "never waits" and "reaped memory counts toward the budget" are superseded by this decision.

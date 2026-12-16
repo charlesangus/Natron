@@ -795,7 +795,7 @@ future core work has solid ground to build on.
 | M690 | Paste Develop Graph | done | M684, M685, M686 | natron-executor-7 | E29 | F45 | | [M690-paste-develop-graph.md](PLAN/MILESTONES/M690-paste-develop-graph.md) |
 | M712 | Scheduler Idle Abort Hand-Back | done | - | bosley-executor-2 | E14 |  | | [M712-scheduler-idle-abort-hand-back.md](PLAN/MILESTONES/M712-scheduler-idle-abort-hand-back.md) |
 | M713 | Kernel Dict Attributes | todo | M362 |  | E9 |  | | [M713-kernel-dict-attributes.md](PLAN/MILESTONES/M713-kernel-dict-attributes.md) |
-| M714 | Packed Bezier USD Export | todo | M413 |  | E9 |  | | [M714-packed-bezier-usd-export.md](PLAN/MILESTONES/M714-packed-bezier-usd-export.md) |
+| M714 | Packed Bezier USD Export | doing | M413 | natron-executor-6 | E9 |  | | [M714-packed-bezier-usd-export.md](PLAN/MILESTONES/M714-packed-bezier-usd-export.md) |
 | M715 | Utility Raster Motion Blur | done | M514 | natron-executor-1 | E19 |  |  | [M715-utility-raster-motion-blur.md](PLAN/MILESTONES/M715-utility-raster-motion-blur.md) |
 | M716 | Shader Parameter Node | done | M621, M352 | | E9 | F2 | | [M716-shader-parameter-node.md](PLAN/MILESTONES/M716-shader-parameter-node.md) |
 | M717 | Personal Viewer Placement Collision | todo | M561 |  | E11 |  | | [M717-personal-viewer-placement-collision.md](PLAN/MILESTONES/M717-personal-viewer-placement-collision.md) |
@@ -904,7 +904,7 @@ future core work has solid ground to build on.
 | M844 | Async Paint Undo And Sync | done | M843 | natron-executor-3 | E9 | F11 |  | [M844-async-paint-undo-and-sync.md](PLAN/MILESTONES/M844-async-paint-undo-and-sync.md) |
 | M845 | GPU Clone And Smear Brushes | done | M842 | natron-executor-3 | E9 | F11 |  | [M845-gpu-clone-and-smear-brushes.md](PLAN/MILESTONES/M845-gpu-clone-and-smear-brushes.md) |
 | M878 | Scene Index Material Bindings | doing | M845 | natron-executor-3 | E9 | F11 |  | [M878-scene-index-material-bindings.md](PLAN/MILESTONES/M878-scene-index-material-bindings.md) |
-| M846 | USDRender Refine Stale Owner Fix | todo | - |  | E14 |  |  | [M846-usdrender-refine-stale-owner-fix.md](PLAN/MILESTONES/M846-usdrender-refine-stale-owner-fix.md) |
+| M846 | USDRender Refine Stale Owner Fix | doing | - | natron-executor-6 | E14 |  |  | [M846-usdrender-refine-stale-owner-fix.md](PLAN/MILESTONES/M846-usdrender-refine-stale-owner-fix.md) |
 | M847 | Particles UAT Round 2 | done | M821 | natron-executor-2 | E22 | F19 |  | [M847-particles-uat-round-2.md](PLAN/MILESTONES/M847-particles-uat-round-2.md) |
 | M848 | Particle Volume Advection | todo | M821, M543 |  | E22 |  |  | [M848-particle-volume-advection.md](PLAN/MILESTONES/M848-particle-volume-advection.md) |
 | M849 | Photo Edition Build Split | blocked | - |  | E29 |  |  | [M849-photo-edition-build-split.md](PLAN/MILESTONES/M849-photo-edition-build-split.md) |

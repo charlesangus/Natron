@@ -73,6 +73,7 @@
 #include <pxr/usd/usdGeom/points.h>
 
 #include "BaseTest.h"
+#include "CancelLatencyTestUtils.h"
 #include "CyclesTestUtils.h"
 
 #include "Engine/AbortableRenderInfo.h"
@@ -1003,6 +1004,8 @@ TEST_F(USDRenderCyclesTest, AbortStopsTheRenderPromptly)
 
         HydraRender::release(&owner);
         EXPECT_EQ(0u, HydraRender::getCpuEngineCount());
+        // The aborted engine ends on the reaper, whose thread and the session's would count otherwise.
+        EXPECT_TRUE(HydraRender::waitForReapedEngines(30000)) << "run " << run;
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         int threads = threadCount();
         if (run < kWarmUpRuns - 1) {
@@ -1025,6 +1028,58 @@ TEST_F(USDRenderCyclesTest, AbortStopsTheRenderPromptly)
         previous = threads;
     }
     EXPECT_FALSE(roseEveryRun) << "the thread count rose at every measured run from " << reference;
+}
+
+// A fresh engine's large frame aborted 300 ms into its first pass returns within a second, refining
+// or not, although its session takes longer than that to end: the engine ends on the reaper. The
+// next render of the same request makes a working engine and finishes.
+TEST_F(USDRenderCyclesTest, AbortOfALargeFrameReturnsPromptly)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    const int kLargeSize = 2048;
+    NodePtr reader;
+    NodePtr node = createGraph(&reader);
+    ASSERT_TRUE(bool(node));
+    static const int owner = 0;
+    for (int refine = 0; refine < 2; ++refine) {
+        const char* const mode = refine ? "refining" : "not refining";
+        HydraRender::release(&owner);
+        EXPECT_EQ(0u, HydraRender::getCpuEngineCount());
+        EXPECT_TRUE(HydraRender::waitForReapedEngines(30000)) << mode;
+        HydraRender::setRendererSettings(kRenderDelegateCyclesId, fixedSampling(1000000));
+        HydraRender::Request request;
+        ASSERT_TRUE(cyclesRequest(reader, &owner, &request));
+        request.width = kLargeSize;
+        request.height = kLargeSize;
+        if (refine) {
+            request.interactive = true;
+            request.refine = true;
+            request.refineKey = 1;
+            request.sequence = 1;
+        }
+
+        const CancelLatencyTestUtils::Aborted aborted = CancelLatencyTestUtils::renderAbortedIntoFirstPass(request, 300);
+        EXPECT_FALSE(aborted.rendered) << mode;
+        ASSERT_TRUE(aborted.abortSeen) << mode << ": the render ended before it was aborted: " << aborted.error;
+        std::printf("[ ABORT    ] Cycles %dx%d, %s: render() returned %.3f s after the abort\n", kLargeSize, kLargeSize, mode, aborted.seconds);
+        EXPECT_LT(aborted.seconds, 1.) << mode << ": " << aborted.error;
+        EXPECT_NE(std::string::npos, aborted.error.find("cancelled")) << mode << ": " << aborted.error;
+
+        const std::uint64_t builds = HydraRender::getEngineBuildCount();
+        HydraRender::setRendererSettings(kRenderDelegateCyclesId, fixedSampling(2));
+        if (refine) {
+            request.sequence = 2;
+        }
+        HydraRender::Result result;
+        std::string error;
+        EXPECT_TRUE(HydraRender::render(request, &result, &error)) << mode << ": " << error;
+        EXPECT_GT(HydraRender::getEngineBuildCount(), builds) << mode;
+        EXPECT_FALSE(result.aovs.empty()) << mode;
+    }
+    HydraRender::release(&owner);
+    EXPECT_TRUE(HydraRender::waitForReapedEngines(30000));
 }
 
 // With the per-effect thread count at 2, Cycles renders on 2 threads: the process uses no more

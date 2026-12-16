@@ -72,6 +72,7 @@
 #include <pxr/usd/usdGeom/basisCurves.h>
 
 #include "BaseTest.h"
+#include "CancelLatencyTestUtils.h"
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
@@ -607,6 +608,48 @@ TEST_F(USDRenderMoonRayTest, AbortEndsTheRenderProcessPromptly)
     EXPECT_LT(seconds, std::chrono::duration<double>(kShutdownBound).count());
     EXPECT_TRUE(execCompChildren().empty());
     HydraRender::release(&owner);
+}
+
+// A fresh engine's large frame aborted 300 ms into its first pass returns within a second, although
+// the session takes longer than that to end its render process: the engine ends on the reaper,
+// which takes the process with it. The next render of the same request makes a working engine.
+TEST_F(USDRenderMoonRayTest, AbortOfALargeFrameReturnsPromptly)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const int kLargeSize = 2048;
+    HydraRender::setRendererSettings(kMoonRayRendererId, pixelSamples(4096));
+    NodePtr reader;
+    NodePtr node = createGraph(kFixture, &reader);
+    ASSERT_TRUE(bool(node));
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+    request.width = kLargeSize;
+    request.height = kLargeSize;
+
+    TestWatchdog::setPhase("render until abort");
+    const CancelLatencyTestUtils::Aborted aborted = CancelLatencyTestUtils::renderAbortedIntoFirstPass(request, 300);
+    EXPECT_FALSE(aborted.rendered);
+    ASSERT_TRUE(aborted.abortSeen) << "the render ended before it was aborted: " << aborted.error;
+    std::printf("[ ABORT    ] MoonRay %dx%d: render() returned %.3f s after the abort\n", kLargeSize, kLargeSize, aborted.seconds);
+    EXPECT_LT(aborted.seconds, 1.) << aborted.error;
+    EXPECT_NE(std::string::npos, aborted.error.find("cancelled")) << aborted.error;
+
+    TestWatchdog::setPhase("render after abort");
+    const std::uint64_t builds = HydraRender::getEngineBuildCount();
+    HydraRender::setRendererSettings(kMoonRayRendererId, pixelSamples(2));
+    HydraRender::Result result;
+    std::string error;
+    EXPECT_TRUE(HydraRender::render(request, &result, &error)) << error;
+    EXPECT_GT(HydraRender::getEngineBuildCount(), builds);
+    EXPECT_FALSE(result.aovs.empty());
+
+    TestWatchdog::setPhase("release");
+    HydraRender::release(&owner);
+    EXPECT_TRUE(HydraRender::waitForReapedEngines(30000));
+    EXPECT_TRUE(execCompChildren().empty());
 }
 
 // A MoonRay session whose render process stops answering mid-render cannot hold the render: once

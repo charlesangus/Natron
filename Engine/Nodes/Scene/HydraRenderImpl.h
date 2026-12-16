@@ -608,9 +608,16 @@ void releaseAllCpuEngines();
 
 /**
  * @brief Drops every owner's stage and engine of a delegate other than Storm, waiting up to
- * timeoutMs for their thread to have done so. False if it had not by then.
+ * timeoutMs for their thread to have done so and for the reaper to have destroyed those it holds
+ * (waitForReapedEngines()). False if they had not by then.
  **/
 bool releaseAllCpuEnginesAndWait(int timeoutMs);
+
+/**
+ * @brief Waits up to timeoutMs for the engines cancelled or failed renders handed to the reaper to be
+ * destroyed, and for its thread to end. False if one was still alive by then. Never from a render thread.
+ **/
+bool waitForReapedEngines(int timeoutMs) WARN_UNUSED_RETURN;
 
 /**
  * @brief The GPU memory, in bytes, the engines may hold together before the least recently used

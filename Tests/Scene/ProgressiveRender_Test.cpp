@@ -68,6 +68,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
+#include "Engine/Nodes/Scene/EngineReaper.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
@@ -78,6 +79,7 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
+#include "Tests/Scene/CancelLatencyTestUtils.h"
 #include "Tests/Scene/CyclesTestUtils.h"
 #include "Tests/Scene/MoonRayTestProcesses.h"
 #include "Tests/TestWatchdog.h"
@@ -1241,6 +1243,53 @@ TEST_F(ProgressiveRenderTest, ARenderEndedWhileItsWorkerAsksForThreadsEndsItsWor
     gate->changed.notify_all();
     ender.join();
     EXPECT_TRUE(ProgressiveRender::waitForDetachedWorkers(kEndMs));
+}
+
+// A render started while the reaper still destroys the engine of an aborted Cycles render, then
+// destroyed, ends its worker promptly: the worker waits for the reaper where quitting ends the wait,
+// not inside the engine lifecycle section the reaper holds for a second or more.
+TEST_F(ProgressiveRenderTest, ARenderEndedWhileAnAbortedEngineIsReapedEndsPromptly)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    ASSERT_TRUE(_stage->isValid());
+    const ScenePayload scene = fixtureScene(kFixture);
+    sync(scene);
+    PXR_NS::UsdGeomCamera camera(_stage->getStage()->GetPrimAtPath(PXR_NS::SdfPath(kCamera)));
+    ASSERT_TRUE(bool(camera)) << "the fixture has no " << kCamera;
+
+    const int kLargeSize = 2048;
+    static const int owner = 0;
+    HydraRender::setRendererSettings(kRenderDelegateCyclesId, fixedSampling(1000000));
+    HydraRender::Request request;
+    request.owner = &owner;
+    request.scene = scene;
+    request.time = PXR_NS::UsdTimeCode::Default();
+    request.frustum = camera.GetCamera(request.time).GetFrustum();
+    request.width = kLargeSize;
+    request.height = kLargeSize;
+    request.renderer = kRenderDelegateCyclesId;
+    const CancelLatencyTestUtils::Aborted aborted = CancelLatencyTestUtils::renderAbortedIntoFirstPass(request, 300);
+    EXPECT_FALSE(aborted.rendered);
+    ASSERT_TRUE(aborted.abortSeen) << "the render ended before it was aborted: " << aborted.error;
+
+    ASSERT_TRUE(start());
+    // Long enough for the worker to reach its engine's making, well short of the reaper's work.
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    const bool reaping = !EngineReaper::instance().isIdle();
+    const std::chrono::steady_clock::time_point ended = std::chrono::steady_clock::now();
+    _listened = nullptr;
+    _render.reset();
+    EXPECT_TRUE(ProgressiveRender::waitForDetachedWorkers(kEndMs));
+    const long long ms = millisecondsSince(ended);
+    std::printf("[ ABORT    ] the worker ended %lld ms after its render, the reaper %s\n", ms, reaping ? "busy" : "already idle");
+    if (reaping) {
+        EXPECT_LT(ms, 400) << "the worker waited out the reaped engine";
+    }
+
+    HydraRender::release(&owner);
+    EXPECT_TRUE(HydraRender::waitForReapedEngines(30000));
 }
 
 // Ten edits while the render refines restart it once, and no frame of the scene before them is

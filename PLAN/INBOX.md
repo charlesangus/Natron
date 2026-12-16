@@ -477,3 +477,15 @@ The release AppImage's `lib/optional/libgcc/libgcc_s.so.1` needs `GLIBC_2.35` (`
 - refs: M366
 - from: natron-executor-3
 - body: The audit for M366 - Mixed Pixel Aspect Tiles (docs/pixel-aspect.md, rows T1 and RR7) found two problems. First, `transformInputRois` (EffectInstance.cpp ~:3403) converts through the node's own pixel aspect on both sides of the concatenated matrix. That is correct for single-ratio nodes, but wrong for nodes with several clip ratios (Reformat, AutoStraighten) if they ever concatenate. Second, the identity-split RoD intersection (RR7) shares the same assumption. Option A, which M366 implements, does not fix either. This needs a small follow-up milestone: a test with a multi-ratio node in a concatenated chain, then a fix if it fails.
+
+### 2026-12-16T22:30:00Z — change-request
+- refs: M749
+- **Possible Natron Utility gap**, found by natron-executor-6 during M749 - USDRender Settings Freshness.
+- **Scene:** a `Cube` (size 2) with only `primvars:displayColor` and no material, a stage-root `DistantLight` (intensity 3), and a camera with no authored optics at z=10. The scene was rendered through USDRender on Scene Default, which resolves to Natron Utility on the CPU (llvmpipe CI).
+- **Result:** the frame is entirely black. This reproduces on a build from before M749 (control run 49918733291).
+- **What does render:** m822's Mesh card under a DomeLight with an authored camera.
+- **Suspects:**
+  - A bare Cube is not shaded from its displayColor.
+  - A DistantLight without a dome contributes nothing.
+  - An unauthored camera's optics or clipping are mishandled.
+- **Next step:** bisect the three, then fix the renderer, or document the case if it is expected.

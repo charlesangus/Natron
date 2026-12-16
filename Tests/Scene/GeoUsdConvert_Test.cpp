@@ -939,6 +939,71 @@ TEST(GeoUsdConvert, NonCubicBezierCurvesBecomeLinearCurves)
     EXPECT_EQ(eGeoPrimitivePolyline, back.primitiveType(0));
 }
 
+TEST(GeoUsdConvert, PackedBezierCurvesExportAsBezierBasisCurves)
+{
+    const GeoDetailConstPtr contained = makeBezierCurves(4, { { "/geo/curve", false } }, 7);
+    GfMatrix4d moved(1.);
+    moved.SetTranslateOnly(GfVec3d(10., 0., 0.));
+    GeoDetailBuilder b;
+    const GeoOffset pivot = b.appendPoints(1);
+    b.setPointPosition(pivot, 10., 0., 0.);
+    geoAppendPackedGeometry(b, pivot, contained, geoMatrixFromUsd(moved));
+    const GeoDetailConstPtr packed = std::make_shared<const GeoDetail>(b.finish());
+
+    GeoUsdConvertOptions options;
+    options.packedMode = eGeoUsdPackedUnpack;
+    const GeoUsdConvert convert(packed, options);
+    for (const std::string& warning : convert.warnings()) {
+        EXPECT_EQ(std::string::npos, warning.find("dropped")) << warning;
+    }
+
+    const UsdStageRefPtr stage = UsdStage::Open(authored(convert));
+    const UsdGeomBasisCurves curves(stage->GetPrimAtPath(SdfPath("/geo/curve")));
+    ASSERT_TRUE(static_cast<bool>(curves));
+    TfToken type;
+    TfToken basis;
+    curves.GetTypeAttr().Get(&type);
+    curves.GetBasisAttr().Get(&basis);
+    EXPECT_EQ(UsdGeomTokens->cubic, type);
+    EXPECT_EQ(UsdGeomTokens->bezier, basis);
+
+    VtIntArray counts;
+    curves.GetCurveVertexCountsAttr().Get(&counts);
+    ASSERT_EQ(std::size_t(1), counts.size());
+    EXPECT_EQ(7, counts[0]);
+
+    VtVec3fArray points;
+    curves.GetPointsAttr().Get(&points);
+    ASSERT_EQ(std::size_t(7), points.size());
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        EXPECT_NEAR(10. + double(i), double(points[i][0]), 1e-5);
+        EXPECT_NEAR(double(i % 3), double(points[i][1]), 1e-5);
+        EXPECT_NEAR(0., double(points[i][2]), 1e-5);
+    }
+}
+
+TEST(GeoUsdConvert, UnsupportedPackedPrimitiveWarnsWithItsKind)
+{
+    GeoDetailBuilder inner;
+    addQuad(inner, 0.);
+    const GeoOffset usdPivot = inner.appendPoints(1);
+    geoAppendPackedUSD(inner, usdPivot, "/World/Chair", geoMatrixIdentity(), geoMatrixIdentity(), GeoBounds { { 0., 0., 0. }, { 1., 1., 1. } });
+    const GeoDetailConstPtr contained = std::make_shared<const GeoDetail>(inner.finish());
+    GeoDetailBuilder b;
+    const GeoOffset pivot = b.appendPoints(1);
+    geoAppendPackedGeometry(b, pivot, contained);
+    const GeoDetailConstPtr packed = std::make_shared<const GeoDetail>(b.finish());
+
+    GeoUsdConvertOptions options;
+    options.packedMode = eGeoUsdPackedUnpack;
+    const GeoUsdConvert convert(packed, options);
+    bool named = false;
+    for (const std::string& warning : convert.warnings()) {
+        named = named || warning.find("Packed USD") != std::string::npos;
+    }
+    EXPECT_TRUE(named);
+}
+
 TEST(GeoUsdConvert, PointVBecomesVelocitiesAndReadsBack)
 {
     GeoDetailBuilder b;

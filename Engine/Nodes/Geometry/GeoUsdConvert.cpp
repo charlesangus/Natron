@@ -5928,7 +5928,7 @@ geoUnpackPackedGeometry(const GeoDetail& source,
 
                 return;
             }
-            if (type != eGeoPrimitivePolygon && type != eGeoPrimitivePolyline) {
+            if (type != eGeoPrimitivePolygon && type != eGeoPrimitivePolyline && type != eGeoPrimitiveBezierCurve) {
                 // flat is already unpacked, so only packed USD references are left here: they name a
                 // stage prim, not geometry this detail holds.
                 if (!warnedUSD && warnings) {
@@ -5943,7 +5943,14 @@ geoUnpackPackedGeometry(const GeoDetail& source,
             for (GeoOffset v = r.start; v < r.start + r.count; ++v) {
                 corners.push_back(pointMap[std::size_t(flat.vertexPoint(v))]);
             }
-            const GeoOffset created = b.appendPrimitive(type, corners);
+            GeoOffset created = 0;
+            if (type == eGeoPrimitiveBezierCurve) {
+                const GeoBezierCurve curve(flat, prim);
+                const std::int32_t vertexCount = std::int32_t(r.count);
+                created = b.appendBezierCurves(curve.order(), curve.closed(), std::span<const std::int32_t>(&vertexCount, 1), corners);
+            } else {
+                created = b.appendPrimitive(type, corners);
+            }
             srcPrims.push_back(std::size_t(prim));
             dstPrims.push_back(std::size_t(created));
             const GeoVertexRange nr = b.detail().primitiveVertices(created);
@@ -5993,6 +6000,10 @@ geoUnpackPackedGeometry(const GeoDetail& source,
             for (std::size_t prim : dstPrims) {
                 // A volume's name is its field's name, which the container's name must not replace.
                 if (name == kGeoNameAttr && b.detail().primitiveType(GeoOffset(prim)) == eGeoPrimitiveVDB) {
+                    continue;
+                }
+                // The container has no curve order of its own to overwrite the contained curve's.
+                if ((name == kGeoBezierOrderAttr || name == kGeoBezierClosedAttr) && b.detail().primitiveType(GeoOffset(prim)) == eGeoPrimitiveBezierCurve) {
                     continue;
                 }
                 a->copyElement(prim, std::size_t(outer));

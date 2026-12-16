@@ -880,7 +880,7 @@ future core work has solid ground to build on.
 | M820 | Particles UAT Round 1 | done | M817 | natron-executor-2 | E22 | F19 |  | [M820-particles-uat-round-1.md](PLAN/MILESTONES/M820-particles-uat-round-1.md) |
 | M821 | Particle GPU Transfer And Births | done | M820 | natron-executor-2 | E22 | F19 |  | [M821-particle-gpu-transfer-and-births.md](PLAN/MILESTONES/M821-particle-gpu-transfer-and-births.md) |
 | M818 | Warp Chain Abort Test Flake | done | M765 | natron-executor-4 | E14 |  |  | [M818-warp-chain-abort-test-flake.md](PLAN/MILESTONES/M818-warp-chain-abort-test-flake.md) |
-| M822 | Viewer Renders After USD Reload | doing | - | natron-executor-6 | E9 |  |  | [M822-viewer-renders-after-usd-reload.md](PLAN/MILESTONES/M822-viewer-renders-after-usd-reload.md) |
+| M822 | Viewer Renders After USD Reload | done | - | natron-executor-6 | E9 |  |  | [M822-viewer-renders-after-usd-reload.md](PLAN/MILESTONES/M822-viewer-renders-after-usd-reload.md) |
 | M823 | Viewer Presents Once Per Frame | todo | M626 |  | E9 |  |  | [M823-viewer-presents-once-per-frame.md](PLAN/MILESTONES/M823-viewer-presents-once-per-frame.md) |
 | M824 | Selection Halo Follows Placed Nodes | doing | - | natron-executor-1 | E10 |  |  | [M824-selection-halo-follows-placed-nodes.md](PLAN/MILESTONES/M824-selection-halo-follows-placed-nodes.md) |
 | M825 | Icons For Remaining Native Nodes | todo | M655 |  | E10 |  |  | [M825-icons-for-remaining-native-nodes.md](PLAN/MILESTONES/M825-icons-for-remaining-native-nodes.md) |

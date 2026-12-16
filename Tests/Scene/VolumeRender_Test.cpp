@@ -419,7 +419,7 @@ public:
 
     ~Session()
     {
-        HydraRender::release(this);
+        HydraRender::forget(this);
     }
 
     Session(const Session&) = delete;

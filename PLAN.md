@@ -339,7 +339,7 @@ future core work has solid ground to build on.
 | M142 | Atomic Project Save | done | - | bosley-native-nodes | E7 | | | [M142-atomic-project-save.md](PLAN/MILESTONES/M142-atomic-project-save.md) |
 | M143 | Bundled Plugin Bug Fixes | done | M100 | bosley-native-nodes | E3 | | | [M143-bundled-plugin-bug-fixes.md](PLAN/MILESTONES/M143-bundled-plugin-bug-fixes.md) |
 | M144 | ~~Render-Thread Metadata Refresh~~ | cancelled | M100 |  | E14 | | | [M144-render-thread-metadata-refresh.md](PLAN/MILESTONES/M144-render-thread-metadata-refresh.md) |
-| M145 | OFX Fork Plugin Purge | doing | M113, M121, M122, M123, M124, M125, M127, M128, M129, M130, M132, M140, M143 | natron-executor-6 | E3 | | | [M145-ofx-fork-plugin-purge.md](PLAN/MILESTONES/M145-ofx-fork-plugin-purge.md) |
+| M145 | OFX Fork Plugin Purge | done | M113, M121, M122, M123, M124, M125, M127, M128, M129, M130, M132, M140, M143 | natron-executor-6 | E3 | | | [M145-ofx-fork-plugin-purge.md](PLAN/MILESTONES/M145-ofx-fork-plugin-purge.md) |
 | M146 | Roto Hosting For Any Node | done | M137 | bosley-native-nodes | E14 | | | [M146-roto-hosting-for-any-node.md](PLAN/MILESTONES/M146-roto-hosting-for-any-node.md) |
 | M147 | SplineWarp Node Core | done | M146, M113, M120, M137 | bosley-native-nodes | E3 | | | [M147-splinewarp-node-core.md](PLAN/MILESTONES/M147-splinewarp-node-core.md) |
 | M148 | SplineWarp Viewer Tools | done | M147 | bosley-native-nodes | E3 | | | [M148-splinewarp-viewer-tools.md](PLAN/MILESTONES/M148-splinewarp-viewer-tools.md) |

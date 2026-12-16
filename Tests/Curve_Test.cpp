@@ -243,3 +243,292 @@ TEST(Curve, CopiesKeepWeights)
         EXPECT_EQ(hash, curveHash(*other));
     }
 }
+
+namespace {
+const double kOrderTimes[] = { 1., 11., 21., 31., 41., 51. };
+const double kOrderValues[] = { 0., 4., 9., 5., 12., 14. };
+const int kOrderKeyCount = (int)(sizeof(kOrderTimes) / sizeof(kOrderTimes[0]));
+
+KeyframeTypeEnum
+orderKeyInterpolation(int i,
+                      KeyframeTypeEnum interp,
+                      bool linearAt31)
+{
+    return (linearAt31 && kOrderTimes[i] == 31.) ? eKeyframeTypeLinear : interp;
+}
+
+KeyFrame
+orderKey(int i,
+         KeyframeTypeEnum interp,
+         bool linearAt31)
+{
+    return KeyFrame(kOrderTimes[i], kOrderValues[i], 0., 0., orderKeyInterpolation(i, interp, linearAt31));
+}
+
+void
+expectSameCurve(const Curve& expected,
+                const Curve& actual,
+                const char* what)
+{
+    SCOPED_TRACE(what);
+    ASSERT_EQ(expected.getKeyFramesCount(), actual.getKeyFramesCount());
+    for (int i = 0; i < expected.getKeyFramesCount(); ++i) {
+        KeyFrame e;
+        KeyFrame a;
+        ASSERT_TRUE(expected.getKeyFrameWithIndex(i, &e));
+        ASSERT_TRUE(actual.getKeyFrameWithIndex(i, &a));
+        EXPECT_EQ(e.getTime(), a.getTime());
+        EXPECT_EQ(e.getValue(), a.getValue());
+        EXPECT_EQ(e.getInterpolation(), a.getInterpolation());
+        EXPECT_NEAR(e.getLeftDerivative(), a.getLeftDerivative(), 1e-9) << "key at " << e.getTime();
+        EXPECT_NEAR(e.getRightDerivative(), a.getRightDerivative(), 1e-9) << "key at " << e.getTime();
+    }
+    for (double t = -4.; t <= 56.; t += 0.25) {
+        EXPECT_NEAR(expected.getValueAt(t, false), actual.getValueAt(t, false), 1e-9) << "at " << t;
+    }
+}
+} // anon namespace
+
+TEST(CurveTest, SameKeysSameCurveWhateverEditOrder)
+{
+    const KeyframeTypeEnum interps[] = { eKeyframeTypeSmooth, eKeyframeTypeCatmullRom, eKeyframeTypeSmooth };
+    const bool linearAt31[] = { false, false, true };
+
+    for (int variant = 0; variant < 3; ++variant) {
+        const KeyframeTypeEnum interp = interps[variant];
+        const bool linear = linearAt31[variant];
+        SCOPED_TRACE(variant);
+
+        // Stored derivatives are wrong on purpose: they must be recomputed.
+        Serialization::CurveSerialization serialization;
+        for (int i = kOrderKeyCount - 1; i >= 0; --i) {
+            Serialization::KeyFrameSerialization k;
+            k.time = kOrderTimes[i];
+            k.value = kOrderValues[i];
+            k.interpolation = (int)orderKeyInterpolation(i, interp, linear);
+            k.leftDerivative = 100.;
+            k.rightDerivative = -100.;
+            serialization.keyframes.push_back(k);
+        }
+        Curve reference;
+        reference.fromSerialization(serialization);
+
+        {
+            Serialization::CurveSerialization saved;
+            reference.toSerialization(&saved);
+            Curve reloaded;
+            reloaded.fromSerialization(saved);
+            expectSameCurve(reference, reloaded, "a second full recompute");
+        }
+
+        {
+            Curve c;
+            for (int i = 0; i < kOrderKeyCount; ++i) {
+                c.addKeyFrame(orderKey(i, interp, linear));
+            }
+            expectSameCurve(reference, c, "keys added in time order");
+        }
+
+        {
+            Curve c;
+            for (int i = kOrderKeyCount - 1; i >= 0; --i) {
+                c.addKeyFrame(orderKey(i, interp, linear));
+            }
+            expectSameCurve(reference, c, "keys added in reverse time order");
+        }
+
+        {
+            Curve c;
+            const int order[] = { 3, 0, 5, 2, 1, 4 };
+            for (int i = 0; i < kOrderKeyCount; ++i) {
+                c.addKeyFrame(orderKey(order[i], interp, linear));
+            }
+            expectSameCurve(reference, c, "keys added out of order");
+        }
+
+        {
+            Curve c;
+            for (int i = 0; i < kOrderKeyCount; ++i) {
+                KeyFrame k = orderKey(i, interp, linear);
+                if (kOrderTimes[i] < 40.) {
+                    k.setValue(kOrderValues[i] + 3. * (i + 1));
+                }
+                c.addKeyFrame(k);
+            }
+            for (int i = 0; i < 4; ++i) {
+                c.addKeyFrame(orderKey(i, interp, linear));
+            }
+            expectSameCurve(reference, c, "keys 1, 11, 21 and 31 replaced in turn");
+        }
+
+        {
+            Curve c;
+            for (int i = 0; i < kOrderKeyCount; ++i) {
+                c.addKeyFrame(orderKey(i, interp, linear));
+            }
+            c.addKeyFrame(KeyFrame(26., 30., 0., 0., interp));
+            c.removeKeyFrameWithTime(26.);
+            c.removeKeyFrameWithTime(21.);
+            c.addKeyFrame(orderKey(2, interp, linear));
+            c.removeKeyFrameWithTime(1.);
+            c.addKeyFrame(orderKey(0, interp, linear));
+            c.removeKeyFrameWithTime(51.);
+            c.addKeyFrame(orderKey(5, interp, linear));
+            expectSameCurve(reference, c, "keys removed and added again");
+        }
+
+        {
+            Curve c;
+            for (int i = 0; i < kOrderKeyCount; ++i) {
+                KeyFrame k = orderKey(i, interp, linear);
+                if (kOrderTimes[i] == 11.) {
+                    k.setTime(26.);
+                } else if (kOrderTimes[i] == 51.) {
+                    k.setTime(61.);
+                    k.setValue(-7.);
+                }
+                c.addKeyFrame(k);
+            }
+            ASSERT_TRUE(c.moveKeyFrameValueAndTime(61., -10., 21., NULL));
+            const int index = c.keyFrameIndex(26.);
+            ASSERT_EQ(2, index);
+            c.setKeyFrameValueAndTime(11., kOrderValues[1], index, NULL);
+            expectSameCurve(reference, c, "keys moved past others");
+        }
+
+        {
+            Curve c;
+            for (int i = 0; i < kOrderKeyCount; ++i) {
+                KeyFrame k = orderKey(i, interp, linear);
+                k.setInterpolation(eKeyframeTypeHorizontal);
+                c.addKeyFrame(k);
+            }
+            for (int i = kOrderKeyCount - 1; i >= 0; --i) {
+                c.setKeyFrameInterpolation(orderKeyInterpolation(i, interp, linear), i, NULL);
+            }
+            expectSameCurve(reference, c, "interpolations set after the keys");
+        }
+    }
+}
+
+namespace {
+Curve
+referenceCurve(const std::vector<KeyFrame>& keys,
+               bool periodic)
+{
+    Serialization::CurveSerialization serialization;
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        Serialization::KeyFrameSerialization k;
+        k.time = keys[i].getTime();
+        k.value = keys[i].getValue();
+        k.interpolation = (int)keys[i].getInterpolation();
+        k.leftDerivative = keys[i].getInterpolation() == eKeyframeTypeFree ? keys[i].getLeftDerivative() : 100.;
+        k.rightDerivative = keys[i].getInterpolation() == eKeyframeTypeFree ? keys[i].getRightDerivative() : -100.;
+        serialization.keyframes.push_back(k);
+    }
+    Curve c;
+    c.setXRange(0., 60.);
+    c.setPeriodic(periodic);
+    c.fromSerialization(serialization);
+
+    return c;
+}
+
+std::vector<KeyFrame>
+orderKeys(KeyframeTypeEnum interp,
+          int first,
+          int last)
+{
+    std::vector<KeyFrame> keys;
+    for (int i = first; i <= last; ++i) {
+        keys.push_back(orderKey(i, interp, false));
+    }
+
+    return keys;
+}
+} // anon namespace
+
+TEST(CurveTest, SameCurveWhateverEditPathBeyondKeyAdds)
+{
+    const KeyframeTypeEnum interps[] = { eKeyframeTypeSmooth, eKeyframeTypeCatmullRom };
+
+    for (int variant = 0; variant < 2; ++variant) {
+        const KeyframeTypeEnum interp = interps[variant];
+        SCOPED_TRACE(variant);
+
+        {
+            Curve c;
+            c.setXRange(0., 60.);
+            for (int i = 0; i < kOrderKeyCount; ++i) {
+                c.addKeyFrame(orderKey(i, interp, false));
+            }
+            std::list<int> removed;
+            c.removeKeyFramesBeforeTime(21., &removed);
+            expectSameCurve(referenceCurve(orderKeys(interp, 2, 5), false), c, "keys removed before a time");
+        }
+
+        {
+            Curve c;
+            c.setXRange(0., 60.);
+            for (int i = 0; i < kOrderKeyCount; ++i) {
+                c.addKeyFrame(orderKey(i, interp, false));
+            }
+            std::list<int> removed;
+            c.removeKeyFramesAfterTime(31., &removed);
+            expectSameCurve(referenceCurve(orderKeys(interp, 0, 3), false), c, "keys removed after a time");
+        }
+
+        {
+            std::vector<KeyFrame> keys = orderKeys(interp, 0, kOrderKeyCount - 1);
+            Curve c;
+            c.setXRange(0., 60.);
+            c.setPeriodic(true);
+            for (int i = kOrderKeyCount - 1; i >= 0; --i) {
+                c.addKeyFrame(keys[i]);
+            }
+            expectSameCurve(referenceCurve(keys, true), c, "periodic keys added in reverse time order");
+
+            keys[0].setValue(-6.);
+            keys[kOrderKeyCount - 1].setValue(20.);
+            c.addKeyFrame(keys[kOrderKeyCount - 1]);
+            c.addKeyFrame(keys[0]);
+            expectSameCurve(referenceCurve(keys, true), c, "periodic first and last keys replaced");
+        }
+
+        {
+            Curve c;
+            c.setXRange(0., 60.);
+            for (int i = 0; i < kOrderKeyCount; ++i) {
+                KeyFrame k = orderKey(i, interp, false);
+                if (kOrderTimes[i] == 21.) {
+                    k.setInterpolation(eKeyframeTypeFree);
+                }
+                c.addKeyFrame(k);
+            }
+            c.setKeyFrameLeftDerivative(2.5, 2, NULL);
+            c.setKeyFrameRightDerivative(-1.5, 2, NULL);
+
+            std::vector<KeyFrame> keys = orderKeys(interp, 0, kOrderKeyCount - 1);
+            KeyFrame freeKey;
+            ASSERT_TRUE(c.getKeyFrameWithIndex(2, &freeKey));
+            ASSERT_EQ(eKeyframeTypeFree, freeKey.getInterpolation());
+            keys[2] = freeKey;
+            expectSameCurve(referenceCurve(keys, false), c, "derivatives set on a free key");
+        }
+
+        for (int count = 2; count <= 3; ++count) {
+            const std::vector<KeyFrame> keys = orderKeys(interp, 0, count - 1);
+            Curve forward;
+            Curve backward;
+            forward.setXRange(0., 60.);
+            backward.setXRange(0., 60.);
+            for (int i = 0; i < count; ++i) {
+                forward.addKeyFrame(keys[i]);
+                backward.addKeyFrame(keys[count - 1 - i]);
+            }
+            const Curve reference = referenceCurve(keys, false);
+            expectSameCurve(reference, forward, "short curve built in time order");
+            expectSameCurve(reference, backward, "short curve built in reverse time order");
+        }
+    }
+}

@@ -422,3 +422,12 @@ Material for MkDocs announces end of life on 2027-05-05 (printed by mkdocs-mater
 ### change-request — 2026-12-16 — natron-executor-3
 refs: M388
 The release AppImage's `lib/optional/libgcc/libgcc_s.so.1` needs `GLIBC_2.35` (`_dl_find_object`), but the documented floor and the main binaries are glibc 2.34 (Rocky 9). EL9 back-ports the symbol, so the distros we list are fine, but a plain glibc 2.34 system such as Fedora 35 would probably fail whenever the optional libgcc is selected. Either build the optional libgcc against 2.34 or raise the documented floor to 2.35. Found while writing M388 - Docs Site Scaffold's Install page.
+
+### 2026-12-16T09:40:00Z — info
+- refs: none
+- GUI test failures on main (natron-executor-6). Control run 49833213186 used the GUI-gate AppImage of 25abfe0e62, which is main plus M822 - Viewer Renders After USD Reload, and has no M750 change. Three scripts fail there exactly as they did in M750 - USDRender Settings Without A Camera's gate 49742633151:
+  - `m286_utility_deep.py`, 3 checks: the deep cards render fully opaque, although the scene gives them `inputs:opacity = 0.5`. Examples: "red card over the cube shows red through it, less green than the cube alone (165, 55, 55) vs (222, 211, 88)"; "in the overlap the 2D card's green is weakest". Likely a deep/Utility opacity regression.
+  - `m364_cancel_responsiveness.py`, 3–4 checks: renderer-switch GUI stalls of 493–713 ms against 100 ms limits, first Storm frame 776–1009 ms against steady 665–786 ms, and a viewer disconnect stall of 136 ms.
+  - `m381_deferred_matching_gui.py`, 1 check: "[menus after a load] the target building's row is listed as unloaded (state None)". The Scene Graph row never appears within 30 s.
+
+  Likely for M835 - Gate Flakes And Weak Checks, or new fix milestones. `m748_usdrender_progressive.py` passed on main but failed once in the M750 gate ("the long render refines through the Merge ('')"); M750's gate 2 is rechecking it.

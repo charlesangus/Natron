@@ -6579,6 +6579,10 @@ SceneViewportRenderer::syncScene(const ScenePayload& payload,
 
         return false;
     }
+    if (editor) {
+        const Implementation::Span span(_imp.get(), "prepareEdits");
+        editor->prepareEdits();
+    }
     // Before the viewer lock, the order every reader takes them in.
     SceneWriteBarrier::ReadScope read;
     bool restart = false;
@@ -6695,6 +6699,10 @@ SceneViewportRenderer::refreshStageEdits()
     const std::shared_ptr<SceneStageEditor> editor = _imp->getStageEditor();
     if (!editor) {
         return false;
+    }
+    {
+        const Implementation::Span span(_imp.get(), "prepareEdits");
+        editor->prepareEdits();
     }
     // Before the viewer lock, the order every reader takes them in.
     SceneWriteBarrier::ReadScope read;

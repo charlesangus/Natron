@@ -904,7 +904,7 @@ future core work has solid ground to build on.
 | M844 | Async Paint Undo And Sync | done | M843 | natron-executor-3 | E9 | F11 |  | [M844-async-paint-undo-and-sync.md](PLAN/MILESTONES/M844-async-paint-undo-and-sync.md) |
 | M845 | GPU Clone And Smear Brushes | done | M842 | natron-executor-3 | E9 | F11 |  | [M845-gpu-clone-and-smear-brushes.md](PLAN/MILESTONES/M845-gpu-clone-and-smear-brushes.md) |
 | M878 | Scene Index Material Bindings | done | M845 | natron-executor-3 | E9 | F11 |  | [M878-scene-index-material-bindings.md](PLAN/MILESTONES/M878-scene-index-material-bindings.md) |
-| M846 | USDRender Refine Stale Owner Fix | doing | - | natron-executor-6 | E14 |  |  | [M846-usdrender-refine-stale-owner-fix.md](PLAN/MILESTONES/M846-usdrender-refine-stale-owner-fix.md) |
+| M846 | USDRender Refine Stale Owner Fix | done | - | natron-executor-6 | E14 |  |  | [M846-usdrender-refine-stale-owner-fix.md](PLAN/MILESTONES/M846-usdrender-refine-stale-owner-fix.md) |
 | M847 | Particles UAT Round 2 | done | M821 | natron-executor-2 | E22 | F19 |  | [M847-particles-uat-round-2.md](PLAN/MILESTONES/M847-particles-uat-round-2.md) |
 | M848 | Particle Volume Advection | todo | M821, M543 |  | E22 |  |  | [M848-particle-volume-advection.md](PLAN/MILESTONES/M848-particle-volume-advection.md) |
 | M849 | Photo Edition Build Split | blocked | - |  | E29 |  |  | [M849-photo-edition-build-split.md](PLAN/MILESTONES/M849-photo-edition-build-split.md) |

@@ -12,7 +12,7 @@ When `Engine/Nodes/Geometry/GeoUsdConvert.cpp` unpacks packed geometry for expor
 
 ## Phase 714.1: Export packed Beziers
 
-- [ ] M714.P1.T1 — Export packed Bezier primitives as bezier BasisCurves
+- [x] M714.P1.T1 — Export packed Bezier primitives as bezier BasisCurves
   - files: Engine/Nodes/Geometry/GeoUsdConvert.cpp, Tests for geometry-to-USD conversion
   - approach: Reuse the top-level Bezier-to-BasisCurves path in the packed-unpack branch instead of dropping the primitive; if some packed primitive kinds still cannot convert, make the warning name the actual kind.
   - verify: gtest: a packed detail holding a Bezier exports a bezier BasisCurves prim with the same points; a packed detail with an unsupported kind warns naming that kind.

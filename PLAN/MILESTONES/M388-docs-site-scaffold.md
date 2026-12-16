@@ -39,7 +39,7 @@ Context:
 
 ## Phase 388.1: Toolchain
 
-- [ ] M388.P1.T1 — Create the MkDocs project and the build script
+- [x] M388.P1.T1 — Create the MkDocs project and the build script
   - files: `docs/user/mkdocs.yml`, `docs/user/requirements.txt`, `docs/user/content/index.md`, `docs/user/content/.pages`, `tools/docs/build.sh`, `.gitignore`
   - approach:
     - Configure Material with `site_url: https://opennucleon.github.io/docs/`, light and dark palettes, search, `navigation.indexes`, code copy, and the awesome-pages plugin for nav from `.pages` files. Leave the logo unset for now, because the art lands with F17 - OpenNucleon Flag Day.
@@ -104,3 +104,6 @@ Context:
 - 2026-11-10 — A strict build of the hand pages is a required PR check; the generated reference is checked where a binary exists (user).
 - 2026-11-10 — Hand pages use the current names until F17 - OpenNucleon Flag Day: the rename script rewrites `docs/user/` with the rest of the tree, so the commands stay runnable before the flag day (planner).
 - 2026-11-10 — The screenshot harness lives in `tools/docs/screenshots/` and also serves M393 - Landing Site, so one script captures every public screenshot for each release (planner).
+- 2026-12-16: P1 is done (339c868f88). `requirements.txt` pins mkdocs-material 9.8.2, mike 2.2.0 and awesome-pages 2.10.1. `build.sh` runs a strict build without `--quiet`, because `--quiet` hid warnings and a broken link passed. actionlint 1.7.12 is clean.
+- 2026-12-16 (PM): **In-app search from `file://`.** Material's `offline` plugin injects an unpkg `iframe-worker` shim, which breaks the no-external-URL rule, so the in-app build leaves search out. Styles and navigation work from `file://`. Search works once M391 - In-App Docs Bundle serves the docs over a local server, or vendors a built shim under `extra.polyfills`. This has been filed for M391.
+- 2026-12-16: Material for MkDocs prints an end-of-life notice dated 2027-05-05. The build hides the banner (`NO_MKDOCS_2_WARNING=1`); the follow-up is filed.

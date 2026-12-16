@@ -399,3 +399,11 @@ Release ship gate run 49711548520 (57755c7d32): `WarpChainAbortLatencyTest` pass
   - So every cook walks all points, every quad's `primitiveCentre`, and every vertex, about 9M `pointPosition` reads, only to throw the anchors away.
 
   Goal: collect labels only for markers that are shown, and consider building them before the lock (in `prepareEdits`) when they are shown. Also drop the previous snapshot, convert and detail after the lock is released rather than inside `editStage`, which costs a few ms. Measure with M868's `GeoDisplayMarkersTest.APreparedMoveLeavesOnlyTheCommitToTheEdit`, which now reports the commit and the rest of the edit separately. No UAT is needed.
+
+### change-request — 2026-12-16 — natron-executor-3
+refs: M388
+For M391 - In-App Docs Bundle: in-app docs search. M388's in-app build omits Material's `offline` plugin because it pulls an unpkg `iframe-worker` shim, so search doesn't work from `file://`. M391 should either serve the bundled docs over a local server, where search works, or vendor a built `iframe-worker` shim under `extra.polyfills` (MIT). The sandbox could not fetch it from npm or unpkg.
+
+### change-request — 2026-12-16 — natron-executor-3
+refs: M388
+Material for MkDocs announces end of life on 2027-05-05 (printed by mkdocs-material 9.8.2). Plan a docs-toolchain decision before then: pin and freeze, move to its successor, or switch generator. `tools/docs/build.sh` sets `NO_MKDOCS_2_WARNING=1` to hide the banner.

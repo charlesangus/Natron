@@ -44,13 +44,13 @@ Context:
 
 ## Phase 384.2: Rename Branches
 
-- [ ] M384.P2.T1 — Rename the OFX Support library forks
+- [x] M384.P2.T1 — Rename the OFX Support library forks
   - files: `charlesangus/openfx-natron` and any further openfx or SupportExt fork P1.T1 found: the `opennucleon-rename` branch
   - approach: Branch `opennucleon-rename` off each fork's pinned SHA and run `rename.py --root <fork>`. Hand-check the host-name comparison so `isNucleon` matches only `io.github.opennucleon.Nucleon`. Build the Support library the way `fetch-assets.sh` builds the plug-ins against it. Push the branch, but open no PR into the default branch yet.
   - verify: `grep -rni 'natron\|fr\.inria'` on the branch shows only allowlisted lines, and the Support library compiles.
   - size: M
 
-- [ ] M384.P2.T2 — Rename openfx-io, openfx-misc and openfx-arena
+- [x] M384.P2.T2 — Rename openfx-io, openfx-misc and openfx-arena
   - files: `charlesangus/openfx-{io,misc,arena}`: the `opennucleon-rename` branch of each
   - approach: Branch off each pinned SHA, point the openfx and SupportExt submodules at P2.T1's branches, and run `rename.py --root <fork>`. Plug-in IDs `fr.inria.openfx.*` become `io.github.opennucleon.openfx.*`. Build each bundle with the `fetch-assets.sh` recipe, then push the branches.
   - verify: Each bundle builds. `strings <bundle>.ofx | grep -c 'fr\.inria'` prints 0, and the grep from P2.T1 is clean.
@@ -88,3 +88,7 @@ Context:
   - **Manifest:** `tools/rename/forks.toml` is committed as e9a881cd47, and every head resolves with `git ls-remote`.
 - 2026-12-16: Plug-in build check on throwaway branch `scratch/m384-plugin-build`, with pins at the rename heads and sha256 null so the assets fetch from git.
   - **Run 49790903455:** IO, CImg, Misc and Arena all compiled and linked. The only failure was `fetch-assets.sh`'s export check for `fr.inria.openfx.OIIOText`, the old ID. M385 must change that check and `Tests/BaseTest.cpp` to the new IDs.
+  - **Run 49792736481:** green with the scratch export check expecting `io.github.opennucleon.openfx.OIIOText`.
+  - **Run 49799696290:** scanned `strings` of each built bundle. The `fr.inria`/`natron` counts were IO 0, CImg 0, Arena 0, and Misc 4. Misc's 4 are the Shadertoy help text's links to `NatronGitHub/natron-plugins`, kept by the M383 allowlist because that repo has no fork.
+  - The gate's `fr.inria` count is 0 for every bundle.
+  - The scratch branch was deleted after the PR merged.

@@ -62,3 +62,10 @@ Cancelling a render on a fresh Cycles engine at a large frame takes about 1.2 s 
   - *Decision:* the user chose option B. An aborted render returns at once, and the reaper tears the engine down in the background. Before building a Cycles or MoonRay engine, `makeEngine` polls until the reaper is idle, checking `cancel->requested()` and `yieldToBarrier()`, so both renders cancel promptly.
   - *Consequences:* only one big engine is ever alive, so RAM and VRAM never double. P2.T2 (counting reaped engines in the memory accounting) is dropped: there is no CPU-engine budget to hook into, and B makes it unnecessary.
   - *Scope:* the "In" lines "never waits" and "reaped memory counts toward the budget" are superseded by this decision.
+- **Inline destroys that remain (2026-12-16, PM):** these still destroy inline, because each keeps the entry's stage, and reaping needs the stage handed over and emptied:
+  - the running owner's engine in `followCyclesThreads`;
+  - the `entry.engine.reset()` at the start of `makeEngine`;
+  - the mid-render `remakeEngine`;
+  - the progressive worker's own `dropEngine()`.
+
+  These block only the render or worker thread, never the GUI. Every other owner's Cycles engine in `dropCyclesEnginesUnlessMadeFor` is reaped. The progressive worker's engine build also waits on the reaper cancellably, stopping on `quit`, park, a GPU release or a generation change.

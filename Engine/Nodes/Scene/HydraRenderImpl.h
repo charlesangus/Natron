@@ -635,6 +635,9 @@ std::size_t getCpuEngineCount();
 // How many engines, of every delegate, have been made in this process.
 std::uint64_t getEngineBuildCount();
 
+// How many threads wait, before making an engine, for the reaper to destroy those it holds.
+int getReaperWaiterCount();
+
 /**
  * @brief Makes an engine of renderer with the CPU only, as the render threads make theirs, then
  * destroys it, both on the calling thread; a Cycles one under a session of its own, opened under

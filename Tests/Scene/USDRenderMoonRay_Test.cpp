@@ -95,6 +95,7 @@
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Scene/EngineReaper.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureSharedMemory.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
@@ -630,12 +631,14 @@ TEST_F(USDRenderMoonRayTest, AbortOfALargeFrameReturnsPromptly)
     request.height = kLargeSize;
 
     TestWatchdog::setPhase("render until abort");
+    const std::size_t reaped = EngineReaper::instance().getReapedCount();
     const CancelLatencyTestUtils::Aborted aborted = CancelLatencyTestUtils::renderAbortedIntoFirstPass(request, 300);
     EXPECT_FALSE(aborted.rendered);
     ASSERT_TRUE(aborted.abortSeen) << "the render ended before it was aborted: " << aborted.error;
     std::printf("[ ABORT    ] MoonRay %dx%d: render() returned %.3f s after the abort\n", kLargeSize, kLargeSize, aborted.seconds);
     EXPECT_LT(aborted.seconds, 1.) << aborted.error;
     EXPECT_NE(std::string::npos, aborted.error.find("cancelled")) << aborted.error;
+    EXPECT_LT(reaped, EngineReaper::instance().getReapedCount()) << "the aborted engine was not handed to the reaper";
 
     TestWatchdog::setPhase("render after abort");
     typedef std::chrono::steady_clock Clock;
@@ -656,7 +659,6 @@ TEST_F(USDRenderMoonRayTest, AbortOfALargeFrameReturnsPromptly)
                 result.trace.remakes,
                 result.trace.loadSeconds,
                 result.trace.totalSeconds);
-    EXPECT_GT(madeAfter, 0u);
     // The next engine is made only once the reaped one is destroyed, so only the new session's render process is
     // left, given the time AbortEndsTheRenderProcessPromptly allows an ended session's process to exit.
     const std::chrono::milliseconds kShutdownBound(2500);

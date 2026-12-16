@@ -124,6 +124,7 @@ TEST(EngineReaper, DestroysOffTheCallingThreadUpToItsCapacity)
         EXPECT_FALSE(reaper.holds(&ownerB));
         EXPECT_EQ(0u, reaper.getHeldCount());
         EXPECT_EQ(2u, reaper.getMaxHeldCount());
+        EXPECT_EQ(2u, reaper.getReapedCount());
     }
     EXPECT_EQ(0, record.alive.load());
     ASSERT_EQ(3u, record.destroyedOn.size());
@@ -157,6 +158,7 @@ TEST(EngineReaper, StartsAgainAfterIdleAndDrainsOnDestruction)
 
         std::unique_ptr<EngineReaper::Item> left = slowItem(&record, released);
         EXPECT_TRUE(reaper.reap(&left, &owner));
+        EXPECT_EQ(4u, reaper.getReapedCount());
     }
     EXPECT_EQ(0, record.alive.load());
     EXPECT_EQ(4u, record.destroyedOn.size());

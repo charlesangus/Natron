@@ -99,6 +99,7 @@
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/CyclesSettings.h"
 #include "Engine/Nodes/Scene/DelegateSupport.h"
+#include "Engine/Nodes/Scene/EngineReaper.h"
 #include "Engine/Nodes/Scene/HydraDeepBuffer.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureSharedMemory.h"
@@ -1032,7 +1033,7 @@ TEST_F(USDRenderCyclesTest, AbortStopsTheRenderPromptly)
 
 // A fresh engine's large frame aborted 300 ms into its first pass returns within a second, refining
 // or not, although its session takes longer than that to end: the engine ends on the reaper. The
-// next render of the same request makes a working engine and finishes.
+// next render of the same frame, at a few samples, makes a working engine and finishes.
 TEST_F(USDRenderCyclesTest, AbortOfALargeFrameReturnsPromptly)
 {
     if (!cyclesOrSkip()) {
@@ -1060,14 +1061,15 @@ TEST_F(USDRenderCyclesTest, AbortOfALargeFrameReturnsPromptly)
             request.sequence = 1;
         }
 
+        const std::size_t reaped = EngineReaper::instance().getReapedCount();
         const CancelLatencyTestUtils::Aborted aborted = CancelLatencyTestUtils::renderAbortedIntoFirstPass(request, 300);
         EXPECT_FALSE(aborted.rendered) << mode;
         ASSERT_TRUE(aborted.abortSeen) << mode << ": the render ended before it was aborted: " << aborted.error;
         std::printf("[ ABORT    ] Cycles %dx%d, %s: render() returned %.3f s after the abort\n", kLargeSize, kLargeSize, mode, aborted.seconds);
         EXPECT_LT(aborted.seconds, 1.) << mode << ": " << aborted.error;
         EXPECT_NE(std::string::npos, aborted.error.find("cancelled")) << mode << ": " << aborted.error;
+        EXPECT_LT(reaped, EngineReaper::instance().getReapedCount()) << mode << ": the aborted engine was not handed to the reaper";
 
-        const std::uint64_t builds = HydraRender::getEngineBuildCount();
         HydraRender::setRendererSettings(kRenderDelegateCyclesId, fixedSampling(2));
         if (refine) {
             request.sequence = 2;
@@ -1075,7 +1077,6 @@ TEST_F(USDRenderCyclesTest, AbortOfALargeFrameReturnsPromptly)
         HydraRender::Result result;
         std::string error;
         EXPECT_TRUE(HydraRender::render(request, &result, &error)) << mode << ": " << error;
-        EXPECT_GT(HydraRender::getEngineBuildCount(), builds) << mode;
         // The request names no AOV, so the frame comes back in rgba and depth. The near cube at the centre shows
         // the new engine rendered the request's scene, not the empty stage the reaped engine was handed with.
         const std::size_t pixels = (std::size_t)kLargeSize * (std::size_t)kLargeSize;

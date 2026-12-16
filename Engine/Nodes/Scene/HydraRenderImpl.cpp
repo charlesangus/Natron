@@ -922,6 +922,8 @@ HydraGLContextFactory gFactory;
 std::atomic<std::size_t> gMemoryBudget(kDefaultMemoryBudget);
 std::atomic<std::uint64_t> gEngineBuilds(0);
 std::atomic<std::uint64_t> gEngineRenders(0);
+// How many threads waitForReaperIdle() keeps waiting for a busy reaper.
+std::atomic<int> gReaperWaiters(0);
 
 // A cancel asked for on the waiting caller's thread while the render thread is inside
 // UsdImagingGLEngine::Render, which only the delegate's stop can cut short. The render thread takes
@@ -1661,26 +1663,29 @@ setHeadlight(UsdImagingGLEngine* engine,
 }
 
 /**
- * Waits until the reaper holds no engine, or none of owner's when owner is set, polling every
- * kConvergencePoll and calling yield between polls. False as soon as cancelled() is true. Returns
- * true at once inside an engine lifecycle section, which the reaper needs to destroy an engine.
+ * Waits until the reaper holds no engine, polling every kConvergencePoll and calling yield between
+ * polls. False as soon as cancelled() is true. Returns true at once inside an engine lifecycle
+ * section, which the reaper needs to destroy an engine.
  *
- * A Cycles or MoonRay engine is made after this: the reaped engine ends inside the engine lifecycle
- * section, which the new one would wait for, uncancellable, as it is made.
+ * Every engine is made after this: the reaped engine ends inside the engine lifecycle section,
+ * which the new one would wait for, uncancellable, as it is made.
  **/
 bool
-waitForReaperIdle(const void* owner,
-                  const std::function<bool()>& cancelled,
+waitForReaperIdle(const std::function<bool()>& cancelled,
                   const std::function<void()>& yield)
 {
     if (EngineLifecycle::isHeldOnThisThread()) {
         return true;
     }
     const EngineReaper& reaper = EngineReaper::instance();
+    if (reaper.isIdle()) {
+        return true;
+    }
+    struct Waiter {
+        Waiter() { ++gReaperWaiters; }
+        ~Waiter() { --gReaperWaiters; }
+    } const waiter;
     for (;;) {
-        if (owner ? !reaper.holds(owner) : reaper.isIdle()) {
-            return true;
-        }
         if (cancelled && cancelled()) {
             return false;
         }
@@ -1688,6 +1693,9 @@ waitForReaperIdle(const void* owner,
             yield();
         }
         std::this_thread::sleep_for(kConvergencePoll);
+        if (reaper.isIdle()) {
+            return true;
+        }
     }
 }
 
@@ -1917,11 +1925,11 @@ public:
     }
 
     /**
-     * Hands entry's engine to the reaper, with entry's stage, which the engine reads until it goes and which the
-     * next render makes again. The stage is first synced to no layers: an edit of a layer it composed would
-     * otherwise notify the engine on the editing thread while the reaper destroys it, outside the barrier that
-     * keeps writes off this thread's jobs. When the reaper is full both go here, as the reaper holds at most a
-     * few engines' frame buffers alive.
+     * Hands entry's engine to the reaper, with entry's stage, which the next render makes again. The engine's scene
+     * delegate listens to that UsdStage's notices for as long as it lives, and UsdImagingGLEngine has no call that
+     * detaches it short of destroying it, so the stage cannot stay with the entry. It is first synced to no layers:
+     * an edit of a layer it composed would otherwise notify the engine on the editing thread while the reaper
+     * destroys it, outside the barrier that keeps writes off this thread's jobs. When the reaper is full both go here.
      **/
     void reapEngine(EngineEntry& entry)
     {
@@ -1943,11 +1951,10 @@ public:
 
     // waitForReaperIdle(), letting barrier writes through; false, with *error set when error is, if cancel is requested first.
     bool waitForReaper(RenderCancel* cancel,
-                       const void* owner,
                        const std::string& rendererName,
                        std::string* error)
     {
-        const bool idle = waitForReaperIdle(owner, [cancel]() { return cancel && cancel->requested(); }, [this]() { (void)yieldToBarrier(); });
+        const bool idle = waitForReaperIdle([cancel]() { return cancel && cancel->requested(); }, [this]() { (void)yieldToBarrier(); });
         if (!idle && error) {
             *error = "The " + rendererName + " render was cancelled.";
         }
@@ -2105,12 +2112,14 @@ public:
     // owner at the same address must start clean.
     void forgetOwner(const void* owner)
     {
+        // Nothing waits for a gone owner's engine to end, so a Cycles or MoonRay one ends on the reaper rather than
+        // on this thread, ahead of every other owner's render. Process teardown drains the reaper.
+        const std::map<const void*, EngineEntry>::iterator found = _engines.find(owner);
+        if ((found != _engines.end()) && found->second.engine && reapsEngine(found->second.renderer)) {
+            reapEngine(found->second);
+        }
         releaseEngine(owner);
         _refining.erase(owner);
-        // Nothing of a node outlives its teardown, the engines it left on the reaper included.
-        if (!_gl) {
-            (void)waitForReaper(nullptr, owner, std::string(), nullptr);
-        }
     }
 
     void releaseAllEngines()
@@ -2949,10 +2958,11 @@ RenderThread::makeEngine(EngineEntry& entry,
         // touches GL.
         parameters.gpuEnabled = false;
     }
-    // A reaped engine ends inside the engine lifecycle section, which this one would wait for, uncancellable, as it
-    // is made: the wait is here instead, where a cancel ends it. Only one such engine's buffers then live at once, and
-    // the reaped engine's Cycles session is closed before this one opens.
-    if ((cycles || MoonRayAovs::isMoonRay(renderer)) && !waitForReaper(cancel, nullptr, entry.rendererName, error)) {
+    // A reaped engine ends inside the engine lifecycle section, which any engine would wait for, uncancellable, as it
+    // is made: the wait is here instead, where a cancel ends it. Only one path tracer's buffers then live at once, and
+    // the reaped engine's Cycles session is closed before this one opens. Storm's thread holds the section by now and
+    // has waited before entering it.
+    if (!waitForReaper(cancel, entry.rendererName, error)) {
         return false;
     }
     int threads = 0;
@@ -3140,7 +3150,11 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     const bool rateChanged = entry.engine && cyclesRateMoved(renderer, entry.timeCodesPerSecond, entry.stage->getStage());
     const bool engineChanges = !entry.engine || rendererChanged || (request.headlight != entry.headlight) || (settingsChanged && !settingsInPlace) || budgetChanged || aovsChanged || rateChanged;
     // A Storm engine is made and goes inside the StormGLSection, which comes after the lifecycle
-    // section: see EngineLifecycle.h.
+    // section: see EngineLifecycle.h. The reaper's teardowns hold that section too, so the wait for
+    // them comes first, where a cancel ends it.
+    if (_gl && engineChanges && !waitForReaper(cancel, entry.rendererName, error)) {
+        return nullptr;
+    }
     std::optional<EngineLifecycle::Section> lifecycle;
     if (_gl && engineChanges) {
         lifecycle.emplace();
@@ -5685,6 +5699,12 @@ getEngineBuildCount()
     return gEngineBuilds.load();
 }
 
+int
+getReaperWaiterCount()
+{
+    return gReaperWaiters.load();
+}
+
 bool
 buildCpuEngineForTests(const std::string& renderer,
                        std::string* error)
@@ -6682,17 +6702,16 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             const std::uint64_t buildGeneration = generation;
             lock.unlock();
             const bool cycles = CyclesAovs::isCycles(id);
-            // Before a Cycles session is opened, so a cut-short wait leaves none counted. An edit
-            // supersedes the build, and the next iteration parks, releases or remakes as it asks.
-            if (cycles || MoonRayAovs::isMoonRay(id)) {
-                const bool reaped = waitForReaperIdle(nullptr, [this, buildGeneration]() {
-                    std::lock_guard<std::mutex> l(mutex);
+            // Every engine waits here, as makeEngine() of the render threads does: a reaped engine ends inside the
+            // engine lifecycle section its making needs. Before a Cycles session is opened, so a cut-short wait leaves
+            // none counted. An edit supersedes the build, and the next iteration parks, releases or remakes as it asks.
+            const bool reaped = waitForReaperIdle([this, buildGeneration]() {
+                std::lock_guard<std::mutex> l(mutex);
 
-                    return quit || parkAsked || gpuReleaseAsked || lostGpuReleaseAsked || (generation != buildGeneration); }, std::function<void()>());
-                if (!reaped) {
-                    lock.lock();
-                    continue;
-                }
+                return quit || parkAsked || gpuReleaseAsked || lostGpuReleaseAsked || (generation != buildGeneration); }, std::function<void()>());
+            if (!reaped) {
+                lock.lock();
+                continue;
             }
             int threads = 0;
             if (MoonRayAovs::isMoonRay(id)) {

@@ -81,9 +81,10 @@ public:
     // Whether the reaper holds an item tagged with owner.
     bool holds(const void* owner) const WARN_UNUSED_RETURN;
 
-    // How many items it holds now, and the most it ever held at once.
+    // How many items it holds now, the most it ever held at once, and how many it has taken in all.
     std::size_t getHeldCount() const WARN_UNUSED_RETURN;
     std::size_t getMaxHeldCount() const WARN_UNUSED_RETURN;
+    std::size_t getReapedCount() const WARN_UNUSED_RETURN;
 
     std::size_t getCapacity() const WARN_UNUSED_RETURN
     {
@@ -110,6 +111,7 @@ private:
     const void* _destroyingOwner = nullptr;
     bool _destroying = false;
     std::size_t _maxHeld = 0;
+    std::size_t _reaped = 0;
     // Whether the thread runs, which it stops doing, under _mutex, once it holds no item. A thread
     // that stopped is joined by the next reap() or waitIdle().
     bool _running = false;

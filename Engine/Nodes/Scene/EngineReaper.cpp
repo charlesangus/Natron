@@ -32,9 +32,11 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
-// Two: a cancelled engine of one owner and another's may end at once, while a third waiting would
-// hold its frame buffers alive beside the next engine's.
-const std::size_t kProcessCapacity = 2;
+// Each engine taken was alive already, and renders make no engine while the reaper holds one, so the
+// reaper never raises what the engines hold together; the capacity only keeps a burst, such as a
+// thread-count change dropping every owner's Cycles engine or a project closing, off the render
+// thread, which destroys inline whatever does not fit.
+const std::size_t kProcessCapacity = 8;
 } // anon namespace
 
 EngineReaper::EngineReaper(std::size_t capacity)
@@ -89,6 +91,7 @@ EngineReaper::reap(std::unique_ptr<Item>* item,
             if (running) {
                 _queue.emplace_back(owner, std::move(*item));
                 _maxHeld = std::max(_maxHeld, held + 1);
+                ++_reaped;
                 taken = true;
             }
         }
@@ -139,6 +142,14 @@ EngineReaper::getMaxHeldCount() const
     std::lock_guard<std::mutex> l(_mutex);
 
     return _maxHeld;
+}
+
+std::size_t
+EngineReaper::getReapedCount() const
+{
+    std::lock_guard<std::mutex> l(_mutex);
+
+    return _reaped;
 }
 
 bool

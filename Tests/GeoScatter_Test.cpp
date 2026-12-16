@@ -529,7 +529,8 @@ protected:
     EffectInstance::RenderRoIRetCode pull(const NodePtr& node,
                                           double time,
                                           GeoDetailConstPtr* detail,
-                                          std::string* error)
+                                          std::string* error,
+                                          bool byPassCache = false)
     {
         AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
         ParallelRenderArgsSetter frameRenderArgs(time,
@@ -545,7 +546,7 @@ protected:
                                                  false /*draftMode*/,
                                                  RenderStatsPtr());
 
-        return node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, ViewIdx(0)), detail, error);
+        return node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, ViewIdx(0), byPassCache), detail, error);
     }
 
     NodePtr _grid;
@@ -591,7 +592,9 @@ TEST_F(GeoScatterNodeTest, APscaleChangeDoesNotResample)
     const GeoScatterSampleCache* freshCache = cacheOf(fresh);
     ASSERT_TRUE(freshCache != NULL);
     GeoDetailConstPtr freshDetail;
-    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(fresh, 1., &freshDetail, &error)) << error;
+    // The geometry cache is keyed by node hash, not by node, so without the bypass the fresh
+    // node would be served the first node's result and never reach its own sample cache.
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(fresh, 1., &freshDetail, &error, true /*byPassCache*/)) << error;
     ASSERT_TRUE(freshDetail != NULL);
     EXPECT_EQ(1u, freshCache->misses());
     EXPECT_EQ(0u, freshCache->hits());

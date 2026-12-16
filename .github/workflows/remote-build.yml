@@ -1045,6 +1045,7 @@ jobs:
           SCRIPTS: ${{ join(matrix.scripts, ' ') }}
           GUI_TEST_SCREEN_SIZE: 1920x1080
           GUI_TEST_TIMEOUT: 900
+          NATRON_GUI_GDB: 1
           SCRIPT_TIMEOUT: 1500
           ARTIFACT: ${{ needs.gui-matrix.outputs.artifact }}
         run: |

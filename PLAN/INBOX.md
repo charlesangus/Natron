@@ -1,5 +1,18 @@
 ## Pending
 
+### 2026-12-16T13:30:00Z — info
+- refs: M363
+- M363 - Geometry Display Extras gate 11, run 49832957050:
+  - `Tests/gui/m376_geo_playback.py` run 1: "about one refresh per played frame" failed with 51 refreshes over 58 frames. Refresh gaps were p90 89 ms, max 90 ms.
+    - It passed in gate 10 on nearly the same code. The dev image had just been rebuilt.
+    - Likely a timing flake.
+  - Root cause of the M363 heap-corruption crash: a stride bug in the Cycles fork's `ApplyPrimvars` (`src/hydra/util.cpp`).
+    - Since the fork's "Use packed_float3 for arrays" change, `Attribute::data_sizeof()` for float3 is 12 bytes. Hydra still converted to 16-byte `float3` and copied `n*16` bytes.
+    - So every non-normal float3 primvar that a Cycles material reads overran the heap in release builds; the size check was only an `assert`.
+    - This also affects main whenever a material reads a float3 primvar.
+    - Fixed on fork branch `natron/m363-primvar-size-check` (624bebc410). The image pin is bumped in M363 - Geometry Display Extras.
+    - Other open Cycles fork branches (F24/F26) need this commit when they next bump the pin.
+
 ### 2026-12-16T10:40:00Z — change-request
 - refs: M363
 - New milestone: **Asynchronous Viewer Hover Picks**. The user decided on 2026-12-16 to make this a separate milestone, not part of M363 - Geometry Display Extras.

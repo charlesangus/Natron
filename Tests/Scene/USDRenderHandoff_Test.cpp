@@ -173,7 +173,7 @@ public:
     ~Harness()
     {
         if (stage) {
-            HydraRender::release(this);
+            HydraRender::forget(this);
             drainRenderThread();
         }
     }

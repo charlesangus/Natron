@@ -379,3 +379,7 @@ Release gate run 49654802733 (78953d27cc): `GeoWrangleGpuTest` passed only on re
 ### test-failure — 2026-12-16 — natron-executor-3
 refs: M878
 Debug gate run 49684829971 (78953d27cc): `USDTexturePaintTest` passed only on retry (flake).
+
+### 2026-12-16T04:50:00Z — info
+- refs: none
+- Failure (natron-executor-6): `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull` failed, and still failed on rerun, in M867 - GeoScatter Pscale Cache's remote gate 49714906260 (a0b6ba398e, shard 2). That branch does not touch MoonRay. This is the same MoonRay deep failure seen in the earlier M410 and M369 gates. Likely for M857 - MoonRay Deep Abort Timing Flake or M835 - Gate Flakes And Weak Checks.

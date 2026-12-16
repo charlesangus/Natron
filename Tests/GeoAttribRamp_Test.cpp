@@ -302,10 +302,10 @@ TEST(GeoAttribRampTest, RampPresetsInterpolateBetweenKeys)
     EXPECT_FLOAT_EQ(0.f, geoVisualiserRampColour(eGeoVisualiserRampGrey, 0.)[0]);
     EXPECT_FLOAT_EQ(0.25f, geoVisualiserRampColour(eGeoVisualiserRampGrey, 0.25)[1]);
     EXPECT_FLOAT_EQ(1.f, geoVisualiserRampColour(eGeoVisualiserRampGrey, 2.)[2]);
-    const PXR_NS::GfVec3f blue = geoVisualiserRampColour(eGeoVisualiserRampBlueWhiteRed, 0.);
+    const GeoColour3 blue = geoVisualiserRampColour(eGeoVisualiserRampBlueWhiteRed, 0.);
     EXPECT_FLOAT_EQ(1.f, blue[2]);
     EXPECT_FLOAT_EQ(0.f, blue[0]);
-    const PXR_NS::GfVec3f red = geoVisualiserRampColour(eGeoVisualiserRampBlueWhiteRed, 1.);
+    const GeoColour3 red = geoVisualiserRampColour(eGeoVisualiserRampBlueWhiteRed, 1.);
     EXPECT_FLOAT_EQ(1.f, red[0]);
     EXPECT_FLOAT_EQ(0.f, red[2]);
     EXPECT_FLOAT_EQ(0.f, geoVisualiserRampColour(eGeoVisualiserRampInfraRed, 0.)[0]);

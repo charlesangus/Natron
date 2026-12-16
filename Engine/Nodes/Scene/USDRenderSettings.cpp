@@ -90,7 +90,9 @@ USDRenderSettings::initializeKnobs()
     KnobChoicePtr camera = createKnob<KnobChoice>(tr("Camera"));
     camera->setName(kUSDRenderSettingsParamCamera);
     camera->setHintToolTip(tr("The camera to render through, one of the input scene's cameras, authored as the prim's "
-                              "camera relationship. A chosen camera the scene no longer has stays chosen."));
+                              "camera relationship. A chosen camera the scene no longer has stays chosen. With no camera "
+                              "chosen, a USDRender using the prim fails, its error saying the prim names no camera to "
+                              "render through, until one is chosen."));
     camera->setAnimationEnabled(false);
     page->addKnob(camera);
     _camera = camera;

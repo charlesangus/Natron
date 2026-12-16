@@ -1845,6 +1845,176 @@ TEST_F(USDRenderRendererTest, AUvUnwrapBakesWithoutACameraAndFailsWithItsReasonO
     HydraRender::releaseAllCpuEngines();
 }
 
+namespace {
+// A box seen by /World/Cam when withCamera, with renderScope after it; the stage's metadata makes
+// the prim at settingsPath active when it is not empty.
+std::string
+cameraScene(bool withCamera,
+            const std::string& settingsPath,
+            const std::string& renderScope)
+{
+    std::string text = "#usda 1.0\n";
+    if (!settingsPath.empty()) {
+        text += "(\n    renderSettingsPrimPath = \"" + settingsPath + "\"\n)\n";
+    }
+    text += "\ndef Xform \"World\"\n{\n    def Cube \"Box\"\n    {\n        double size = 2\n    }\n";
+    if (withCamera) {
+        text += "    def Camera \"Cam\"\n    {\n        double3 xformOp:translate = (0, 0, 10)\n"
+                "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n";
+    }
+
+    return text + "}\n\n" + renderScope;
+}
+} // anon namespace
+
+// A settings prim, or the product it renders, that names no camera fails the render with an error
+// naming its path, even when the scene has a camera to fall back to. Without any settings prim the
+// first camera still renders, and a bake needs no camera.
+TEST_F(USDRenderRendererTest, SettingsWithoutACameraIsAnErrorNamingThePath)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const auto writeScene = [&tmp](const char* name,
+                                   const std::string& text) {
+        const QString filePath = tmp.path() + QLatin1Char('/') + QString::fromUtf8(name);
+        QFile file(filePath);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) || (file.write(text.c_str(), (qint64)text.size()) != (qint64)text.size())) {
+            ADD_FAILURE() << "cannot write " << filePath.toStdString();
+
+            return std::string();
+        }
+
+        return filePath.toStdString();
+    };
+    const std::string resolution = "        uniform int2 resolution = (" + std::to_string(kWidth) + ", " + std::to_string(kHeight) + ")\n";
+    const std::string primScope = "def Scope \"Render\"\n{\n    def RenderSettings \"shot\"\n    {\n" + resolution + "    }\n}\n";
+    const std::string productScope = "def Scope \"Render\"\n{\n    def RenderSettings \"shot\"\n    {\n"
+                                     "        rel camera = </World/Cam>\n        rel products = </Render/product>\n"
+        + resolution
+        + "    }\n\n    def RenderProduct \"product\"\n    {\n        rel camera = None\n"
+          "        rel orderedVars = </Render/product/depth>\n\n"
+          "        def RenderVar \"depth\"\n        {\n            uniform string sourceName = \"depth\"\n        }\n    }\n}\n";
+    const std::string noCameraPrim = writeScene("no-camera-prim.usda", cameraScene(true, "/Render/shot", primScope));
+    const std::string noCameraProduct = writeScene("no-camera-product.usda", cameraScene(true, "/Render/shot", productScope));
+    const std::string noCameraScene = writeScene("no-camera-scene.usda", cameraScene(false, std::string(), std::string()));
+    const std::string withCameraScene = writeScene("with-camera-scene.usda", cameraScene(true, std::string(), std::string()));
+    const std::string bake = writeScene("bake-no-camera.usda", bakeScene(std::string(), kBakeFaceVaryingSt, "/World/Quad"));
+    ASSERT_FALSE(noCameraPrim.empty() || noCameraProduct.empty() || noCameraScene.empty() || withCameraScene.empty() || bake.empty());
+    HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) } });
+
+    struct Outcome {
+        bool rendered = false;
+        std::size_t planes = 0;
+        std::string error;
+        std::string message;
+        int type = -1;
+    };
+    const auto renderOnce = [](const NodePtr& node,
+                               const RectI& roi) {
+        Outcome out;
+        std::vector<RenderedPlane> planes;
+        appPTR->clearAllCaches();
+        out.rendered = renderNodePlanesDirect(node, 1., ViewIdx(0), 0, roi, allPlanes(), &planes, &out.error, false);
+        out.planes = planes.size();
+        if (node->hasPersistentMessage()) {
+            QString message;
+            node->getPersistentMessage(&message, &out.type, false);
+            out.message = message.toStdString();
+        }
+
+        return out;
+    };
+    const RectI roi(0, 0, kWidth, kHeight);
+    const std::string noCamera = "names no camera to render through";
+
+    // The stage's metadata makes a prim active that names no camera.
+    {
+        NodePtr reader = createReader(noCameraPrim.c_str());
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+        ASSERT_TRUE(reader && node);
+        connectNodes(reader, node, 0, true);
+        ASSERT_EQ(std::string(kRenderDelegateSceneDefaultId), rendererKnob(node)->getActiveEntry().id);
+        const Outcome out = renderOnce(node, roi);
+        EXPECT_FALSE(out.rendered);
+        EXPECT_EQ(0u, out.planes);
+        EXPECT_EQ((int)eMessageTypeError, out.type) << out.message;
+        EXPECT_NE(std::string::npos, out.message.find("The render settings prim at /Render/shot " + noCamera)) << out.message;
+    }
+
+    // The prim names /World/Cam, but its product's empty camera relationship overrides it.
+    {
+        NodePtr reader = createReader(noCameraProduct.c_str());
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+        ASSERT_TRUE(reader && node);
+        connectNodes(reader, node, 0, true);
+        const Outcome out = renderOnce(node, roi);
+        EXPECT_FALSE(out.rendered);
+        EXPECT_EQ(0u, out.planes);
+        EXPECT_EQ((int)eMessageTypeError, out.type) << out.message;
+        EXPECT_NE(std::string::npos, out.message.find("The render product /Render/product of /Render/shot " + noCamera)) << out.message;
+    }
+
+    // A USDRenderSettings node over a scene with no camera chooses none.
+    NodePtr reader = createReader(noCameraScene.c_str());
+    NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE(reader && settings && node);
+    ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, std::string(), kWidth, kHeight));
+    connectNodes(reader, settings, 0, true);
+    connectNodes(settings, node, 0, true);
+    settleSceneJobs();
+    {
+        const Outcome out = renderOnce(node, roi);
+        EXPECT_FALSE(out.rendered);
+        EXPECT_EQ(0u, out.planes);
+        EXPECT_EQ((int)eMessageTypeError, out.type) << out.message;
+        EXPECT_NE(std::string::npos, out.message.find(std::string("The render settings prim at ") + kUSDRenderSettingsDefaultPrimPath + " " + noCamera)) << out.message;
+    }
+
+    // The same graph once the scene has a camera and the node chooses it: the error is gone.
+    {
+        KnobFile* file = dynamic_cast<KnobFile*>(reader->getKnobByName(kUSDReadParamFile).get());
+        ASSERT_TRUE(file);
+        file->setValue(withCameraScene);
+        ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", kWidth, kHeight));
+        settleSceneJobs();
+        const Outcome out = renderOnce(node, roi);
+        EXPECT_TRUE(out.rendered) << out.error;
+        EXPECT_EQ(3u, out.planes);
+        EXPECT_NE((int)eMessageTypeError, out.type) << out.message;
+        EXPECT_EQ(std::string::npos, out.message.find(noCamera)) << out.message;
+    }
+
+    // No settings prim at all: the scene's first camera renders, with a warning saying so.
+    {
+        NodePtr bareReader = createReader(withCameraScene.c_str());
+        NodePtr bare = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+        ASSERT_TRUE(bareReader && bare);
+        connectNodes(bareReader, bare, 0, true);
+        const Outcome out = renderOnce(bare, roi);
+        EXPECT_TRUE(out.rendered) << out.error;
+        EXPECT_EQ(3u, out.planes);
+        EXPECT_EQ((int)eMessageTypeWarning, out.type) << out.message;
+        EXPECT_NE(std::string::npos, out.message.find("no active render settings prim")) << out.message;
+        EXPECT_EQ(std::string::npos, out.message.find(noCamera)) << out.message;
+    }
+
+    // A UV Unwrap bake whose prim names no camera still bakes.
+    {
+        NodePtr bakeReader = createReader(bake.c_str());
+        NodePtr baker = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+        ASSERT_TRUE(bakeReader && baker);
+        connectNodes(bakeReader, baker, 0, true);
+        ASSERT_TRUE(selectRenderer(rendererKnob(baker), kRenderDelegateUtilityId));
+        const Outcome out = renderOnce(baker, RectI(0, 0, kBakeTexels, kBakeTexels));
+        EXPECT_TRUE(out.rendered) << out.error;
+        EXPECT_EQ(3u, out.planes);
+        EXPECT_EQ(std::string::npos, out.message.find(noCamera)) << out.message;
+    }
+    HydraRender::setRendererSettings(kRenderDelegateUtilityId, {});
+    HydraRender::releaseAllCpuEngines();
+}
+
 // The Settings Prim knob beats the stage's renderSettingsPrimPath metadata.
 TEST_F(USDRenderRendererTest, TheSettingsPrimKnobBeatsTheStageMetadata)
 {

@@ -286,7 +286,9 @@ USDRender::initializeKnobs()
                                     "renderSettingsPrimPath metadata names (a USDRenderSettings node with Make Active on "
                                     "sets it), or one of the RenderSettings prims under /Render. Without one, the scene's "
                                     "first camera renders the project's format with the renderer's own settings. A chosen "
-                                    "prim the scene no longer has is an error naming its path."));
+                                    "prim the scene no longer has is an error naming its path. A prim that names no camera, "
+                                    "or whose first RenderProduct with RenderVars names none, is an error naming that prim "
+                                    "or product: nothing renders until one is named. A UV Unwrap bake needs no camera."));
     settingsPrim->setAnimationEnabled(false);
     settingsPrim->populateChoices(std::vector<ChoiceOption>(1, ChoiceOption(kUSDRenderSettingsPrimStageDefault, tr("Stage Default").toStdString(), "")));
     page->addKnob(settingsPrim);
@@ -2797,6 +2799,17 @@ USDRender::readRenderSetup(double time,
     // lacks is left out rather than failing an asset that has none.
     const bool bake = utilityUvUnwrap(active.renderer, setup->request.settings);
     PXR_NS::SdfPath cameraPath = active.prim ? active.standard.camera : PXR_NS::SdfPath();
+    if (cameraPath.IsEmpty() && active.prim && !bake) {
+        const PXR_NS::SdfPath& source = active.standard.cameraSource;
+        if (!source.IsEmpty() && (source != active.prim.GetPath())) {
+            return failWith(tr("The render product %1 of %2 names no camera to render through.")
+                                .arg(QString::fromStdString(source.GetString()))
+                                .arg(primPath)
+                                .toStdString());
+        }
+
+        return failWith(tr("The render settings prim at %1 names no camera to render through.").arg(primPath).toStdString());
+    }
     if (cameraPath.IsEmpty()) {
         const std::vector<PXR_NS::SdfPath> cameras = HydraRender::cameraPaths(stage);
         if (!cameras.empty()) {

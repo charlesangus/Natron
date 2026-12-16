@@ -15,6 +15,10 @@ the scene, USDWrite writes them out with it and other USD tools can read them.
 - Camera (`camera`): one of the input scene's cameras, authored as the prim's
   `camera` relationship. If the scene loses a chosen camera, the camera stays
   chosen and a USDRender using the prim reports an error that names its path.
+  With no camera chosen, the prim names no camera, and a USDRender using it
+  fails with an error saying the prim names no camera to render through until
+  one is chosen. The menu picks the scene's first camera once it lists the
+  scene's cameras, so the error stays only while the scene has none.
 - Format (`NatronParamFormatChoice`, `NatronParamFormatSize`,
   `NatronParamFormatPar`): the resolution and pixel aspect ratio, authored as
   `resolution` and `pixelAspectRatio`. The project's format is the default.

@@ -621,14 +621,10 @@ try:
         # The view is looked up once: wrapping every widget each poll would itself stall the thread.
         heavy_view = scene_view()
         _held.append(heavy_view)
-        centre = QPoint(heavy_view.width() // 2, heavy_view.height() // 2)
-        moves = [0]
+        # The hover pick is synchronous and has its own budget handling, so this window repaints without hovering.
 
         def heavy_painted():
-            moves[0] += 1
-            QApplication.sendEvent(heavy_view, QMouseEvent(QEvent.MouseMove, QPointF(centre + QPoint(moves[0] % 40, 0)),
-                                                           QPointF(heavy_view.mapToGlobal(centre)), Qt.NoButton, Qt.NoButton,
-                                                           Qt.NoModifier))
+            heavy_view.update()
             if heavy_view.property("natronGeoShownPoints") != HEAVY_POINTS:
                 return False
             paths = QMetaObject.invokeMethod(heavy_view, "surfaceColourPrims", Qt.DirectConnection, Q_RETURN_ARG("QStringList"))
@@ -656,10 +652,7 @@ try:
         require(ok, "the vector guide is authored on the small grid (%r)" % (visualiser_guides(),))
 
         def heavy_vectors():
-            moves[0] += 1
-            QApplication.sendEvent(heavy_view, QMouseEvent(QEvent.MouseMove, QPointF(centre + QPoint(moves[0] % 40, 0)),
-                                                           QPointF(heavy_view.mapToGlobal(centre)), Qt.NoButton, Qt.NoButton,
-                                                           Qt.NoModifier))
+            heavy_view.update()
             entry = (heavy_view.property("natronGeoGuides") or {}).get("Visualiser0Vectors")
             return heavy_view.property("natronGeoShownPoints") == HEAVY_POINTS and bool(entry) and int(entry[0]) == HEAVY_POINTS
 

@@ -432,12 +432,10 @@ try:
         heavy_view = scene_view()
         require(heavy_view is not None, "the 3D view is still up")
         _held.append(heavy_view)
-        centre = QPoint(heavy_view.width() // 2, heavy_view.height() // 2)
-        moves = [0]
+        # The hover pick is synchronous and has its own budget handling, so this window repaints without hovering.
 
         def wired():
-            moves[0] += 1
-            mouse(heavy_view, QEvent.MouseMove, centre + QPoint(moves[0] % 40, 0), Qt.NoButton, Qt.NoButton)
+            heavy_view.update()
             entry = heavy_view.property("natronGeoGuides")
             wire = entry.get("TemplateWire") if entry else None
             return wire is not None and int(wire[0]) == GRID_EDGES

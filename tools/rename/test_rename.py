@@ -453,6 +453,49 @@ def test_unforked_repos_stay_without_a_url_prefix():
     assert rewrite("see NatronGitHub/openfx-io\n") == "see opennucleon/openfx-io\n"
 
 
+def shipped_hits(path, text):
+    allow = rename.load_allowlist(HERE / "allowlist.txt")
+    return rename.scan_text(path, text.encode(), allow)
+
+
+def test_upstream_issue_and_commit_links_stay():
+    for kept in (
+        "// https://github.com/NatronGitHub/openfx-io/issues/24\n",
+        "// fixes https://github.com/NatronGitHub/openfx-misc/issues/66\n",
+        "// removed in https://github.com/NatronGitHub/openfx-io/commit/79ac6546e0a1\n",
+        "// see https://github.com/NatronGitHub/openfx-arena/pull/12\n",
+    ):
+        assert rewrite(kept) == kept
+        assert shipped_hits("Engine/X.cpp", kept) == []
+    assert rewrite("[x](https://github.com/NatronGitHub/openfx-io/blob/master/LICENSE)\n") == (
+        "[x](https://github.com/opennucleon/openfx-io/blob/master/LICENSE)\n"
+    )
+
+
+def test_unforked_test_and_submodule_repos_stay():
+    for kept in (
+        " *   - https://github.com/NatronGitHub/Natron-Tests/raw/master/TestReadMPEG1/input.mpg\n",
+        "// https://raw.githubusercontent.com/NatronGitHub/Natron-Tests/master/TestImageBMP/input.bmp\n",
+        "// See also TestImageSVGPremult in Natron-Tests github repository.\n",
+        "\turl = https://github.com/NatronGitHub/tinydir\n",
+    ):
+        assert rewrite(kept) == kept
+        assert shipped_hits("Engine/X.cpp", kept) == []
+
+
+def test_old_inria_site_is_held_for_a_hand_edit():
+    line = "[Natron](http://natron.inria.fr), but may be used with other\n"
+    assert rewrite(line) == "[Nucleon](http://natron.inria.fr), but may be used with other\n"
+    assert len(shipped_hits("README.md", rewrite(line))) == 1
+
+
+def test_vendored_expat_is_skipped():
+    allow = rename.load_allowlist(HERE / "allowlist.txt")
+    assert allow.skips("HostSupport/expat-2.4.3/configure")
+    assert allow.skips("HostSupport/expat-2.4.3/lib/xmlparse.c")
+    assert not allow.skips("HostSupport/src/ofxhHost.cpp")
+
+
 def test_collision_exit_code_differs_from_usage_errors(repo):
     assert rename.EXIT_COLLISION != 2
     assert run(repo, "--no-such-flag").returncode == 2

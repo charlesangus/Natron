@@ -2019,6 +2019,15 @@ public:
         _engineCount = _engines.size();
     }
 
+    // Unlike releaseEngine, which also drops the engine of an owner that is still alive and must
+    // see its next refining request reported lost, this is for an owner that is gone: a later
+    // owner at the same address must start clean.
+    void forgetOwner(const void* owner)
+    {
+        releaseEngine(owner);
+        _refining.erase(owner);
+    }
+
     void releaseAllEngines()
     {
         while (!_engines.empty()) {
@@ -5275,9 +5284,10 @@ deviceFrameFellBack(const void* owner,
 }
 #endif
 
-void
-release(const void* owner)
-{
+namespace {
+    void
+    releaseDeviceState(const void* owner)
+    {
 #ifdef NATRON_HAVE_GPU
     {
         const std::lock_guard<std::mutex> lock(gDeviceFramesMutex);
@@ -5285,12 +5295,32 @@ release(const void* owner)
                             gDeviceFrames.upper_bound(DeviceFrameSlot(owner, std::numeric_limits<int>::max())));
     }
     forgetDeviceFallback(owner);
+#else
+        (void)owner;
 #endif
+    }
+} // anon namespace
+
+void
+release(const void* owner)
+{
+    releaseDeviceState(owner);
     RenderThread& storm = RenderThread::storm();
     RenderThread& cpu = RenderThread::cpu();
 
     (void)storm.post([&storm, owner]() { storm.releaseEngine(owner); }, false);
     (void)cpu.post([&cpu, owner]() { cpu.releaseEngine(owner); }, false);
+}
+
+void
+forget(const void* owner)
+{
+    releaseDeviceState(owner);
+    RenderThread& storm = RenderThread::storm();
+    RenderThread& cpu = RenderThread::cpu();
+
+    (void)storm.post([&storm, owner]() { storm.forgetOwner(owner); }, false);
+    (void)cpu.post([&cpu, owner]() { cpu.forgetOwner(owner); }, false);
 }
 
 void

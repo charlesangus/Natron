@@ -207,7 +207,7 @@ USDRender::~USDRender()
     _settingsWorker.stop();
     EffectInstance::retireSceneContextId(_settingsNothingContextId);
     EffectInstance::retireSceneContextId(_settingsPrimContextId);
-    HydraRender::release(this);
+    HydraRender::forget(this);
 }
 
 void

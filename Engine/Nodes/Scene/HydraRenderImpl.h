@@ -580,6 +580,12 @@ void setMoonRaySceneLoadingForTests(bool loading);
 void release(const void* owner);
 
 /**
+ * @brief release(owner) for an owner that is going away: also drops what its render threads remember
+ * of it, so that a later owner at the same address is not told its engine was lost. Does not wait.
+ **/
+void forget(const void* owner);
+
+/**
  * @brief Pauses the delegate of owner's Cycles or MoonRay frame left refining, as a request that holds it would,
  * without waiting: the frame keeps its samples and draws no further until a request renders it again. A pass in
  * flight returns first. Nothing for a frame that converged, a delegate that cannot pause, or Storm.

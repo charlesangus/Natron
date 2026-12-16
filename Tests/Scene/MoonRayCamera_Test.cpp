@@ -439,7 +439,7 @@ public:
 
     ~LiveCube()
     {
-        HydraRender::release(this);
+        HydraRender::forget(this);
     }
 
     LiveCube(const LiveCube&) = delete;

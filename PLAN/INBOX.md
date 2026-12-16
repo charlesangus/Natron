@@ -1,5 +1,16 @@
 ## Pending
 
+### 2026-12-16T10:40:00Z — change-request
+- refs: M363
+- New milestone: **Asynchronous Viewer Hover Picks**. The user decided on 2026-12-16 to make this a separate milestone, not part of M363 - Geometry Display Extras.
+  - The problem: `SceneViewport::pickHover` → `pickPrimAt` → `runWithEngineContext` → `callOnRenderThread` blocks the GUI thread while `UsdImagingGLEngine::TestIntersection` renders the whole scene. On million-element scenes the M363 gate measured 150–300 ms main-thread gaps, with about 176 ms blocked on the render thread. `SceneHoverThrottle` in `Gui/SceneHover.h` accepts long picks by design, which conflicts with the rule that the UI never stalls.
+  - Goal: post hover picks to the render thread (`postToRenderThread`) and deliver results through `postToView`, so the GUI never waits.
+  - What it needs:
+    - Snapshot the GUI-owned state `SceneViewportRenderer::pick` reads: frustum and camera, guides, volume and box picks, look-through.
+    - Define how a click that arrives while a hover pick is in flight is ordered against it.
+    - Drop stale results when the pointer has moved.
+  - Gate: the M363 million-element windows, run *with* hovering, stay within 100 ms.
+
 ### 2026-12-16T01:20:00Z — info
 - refs: M363
 - Test failures in M363 - Geometry Display Extras full gate runs:

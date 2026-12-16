@@ -1,5 +1,21 @@
 ## Pending
 
+### 2026-12-16T01:20:00Z — info
+- refs: M363
+- Test failures in M363 - Geometry Display Extras full gate runs:
+  - Run 49665198656: compile error, `TO_DPIX` undeclared in `Gui/GeoVisualiserPanel.cpp`.
+  - Run 49669794811: compile error, `<QImage>` missing in `Tests/Scene/USDPreviewSurfaceStorm_Test.cpp`.
+  - Run 49675738920: compile error, unqualified `GarchGLApiLoad`.
+  - Run 49678721001: runner OOM at the `Tests` link (`ld` signal 9). A retry built.
+  - Run 49681938388 ctest:
+    - `GeoDetailTest.GeometryHeadersIncludeNoPxr`: `GeoAttribRamp.h` used `GfVec3f`.
+    - `USDPreviewSurfaceStormTest` multiply-on: G and B 0.16, a specular highlight.
+  - Run 49681938388 GUI:
+    - `m363_visualisers` "Grey Colour visualiser repaints the grid": 0 surface-colour prims.
+    - `m363_visualisers` "sizes change widths...": vectors re-authored on a colour change.
+    - Million-point main-thread gaps over 100 ms: 194 ms in the template test, 153 ms in the visualiser test.
+    - `m376_geo_playback` run 1: 2 refreshes two frames behind, ([(0.804, 21, 19), (1.047, 27, 25)]). This is a new shape, unlike the earlier wrap flake.
+
 ### 2026-12-15T23:30:00Z — change-request
 - refs: none
 - Fix a wrap flake in `Tests/gui/m376_geo_playback.py` (seen in M363 - Geometry Display Extras gate run 49628426895, run 1: `[(2.479, 1, 60)]`). When the sampler misses the timeline sitting on the last frame, the window ends on the loop wrap. `at_end` keeps the sample after the wrap, and the off check (`shown < frame - 1`) doesn't treat the last frame as the one before the first. The refresh was correct. Fix: count `frame == FIRST and shown == LAST` as one behind, or drop samples after the wrap. No product change.

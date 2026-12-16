@@ -35,19 +35,19 @@ Code (origin/main, 2026-12-09): `Engine/Nodes/Geometry/GeoScatter.h` (`GeoScatte
 
 ## Phase 867.1: Split and cache
 
-- [ ] M867.P1.T1 — Split the scatter into sampled points and the pscale write
+- [x] M867.P1.T1 — Split the scatter into sampled points and the pscale write
   - files: `Engine/Nodes/Geometry/GeoScatter.h` (~77-93), `Engine/Nodes/Geometry/GeoScatter.cpp` (`scatterGeometry` ~338-479), `Tests/GeoScatter_Test.cpp`
   - approach: add `bool scatterSamples(const GeoDetail& input, const GeoScatterParams& params, GeoDetailBuilder& output, std::string* errorMessage)` doing everything `scatterGeometry` does except the pscale attribute (ignores `params.pscale`), and `void writeScatterPscale(GeoDetailBuilder& output, double pscale)` adding the float32 point `pscale` attribute with that value on every live point. `scatterGeometry` calls both, so its output is unchanged (attribute order aside, which `contentHash` ignores). Document both in the header next to `scatterGeometry`. Gtest: for a grid with N, uv and Cd transfers and source prim outputs on, `scatterGeometry` equals `scatterSamples` then `writeScatterPscale` by `contentHash()`.
   - verify: `GeoScatter.*` green on release, zero FAILED lines.
   - size: M
 
-- [ ] M867.P1.T2 — One-entry sample cache on the node
+- [x] M867.P1.T2 — One-entry sample cache on the node
   - files: `Engine/Nodes/Geometry/GeoScatter.h` (node class ~96-162), `Engine/Nodes/Geometry/GeoScatter.cpp` (`renderGeometry` ~705), `Tests/GeoScatter_Test.cpp`
   - approach: add a small class `GeoScatterSampleCache` in `GeoScatter.h` holding a mutex, the key (input `contentHash()` and a copy of `GeoScatterParams` with `pscale` set to 0, compared field by field with an `operator==` on the params minus pscale) and the sampled `GeoDetailConstPtr`, with `GeoDetailConstPtr find(U64 inputHash, const GeoScatterParams&) const`, `void store(U64, const GeoScatterParams&, GeoDetailConstPtr)`, `void clear()`, and `hits()`/`misses()` counters (atomics) for tests and logs. The node owns one. `renderGeometry`: read params; look up; on a miss run `scatterSamples` into a fresh builder, finish, store; then `GeoDetailBuilder builder(*samples)`, `writeScatterPscale`, `*outputDetail = std::make_shared<const GeoDetail>(builder.finish())`. Errors are returned as now and never stored. Keep the error text for a missing input. Gtest of the class alone: a pscale-only key hits, each other field (group, generateBy, count, density, seed, relaxPoints, relaxIterations, each transfer and output toggle) and another input hash miss.
   - verify: `GeoScatter.*` green on release and debug, zero FAILED lines.
   - size: M
 
-- [ ] M867.P1.T3 — Node-level test: a Pscale-only change does not re-sample
+- [x] M867.P1.T3 — Node-level test: a Pscale-only change does not re-sample
   - files: `Tests/GeoScatter_Test.cpp` (or a new fixture in the same file using `BaseTest`, as `Tests/GeoRender_Test.cpp` ~85-190 pulls a node with `evaluateGeometry`), `Engine/Nodes/Geometry/GeoScatter.h` (an accessor for the cache's counters, if T2 left none reachable from a node)
   - approach: build GeoPrimitive (grid) -> GeoScatter (count 20000, relax on, N and Cd transfer on); pull at frame 1; set Pscale; pull again: the cache's misses stay at 1 and hits rise by 1; the output's P values equal the first output's point for point, and its pscale is the new value on every point; a fresh GeoScatter with the new Pscale (cache empty) gives an equal `contentHash()`. Then change Seed: misses rise to 2 and P differs. Then change the GeoPrimitive's size: misses rise again. Bypass the node's own output cache where needed so the second pull really cooks (`EvaluateGeometryArgs` byPassCache, or a changed knob, as the GeoRender tests do).
   - verify: the new tests green on release and debug, zero FAILED lines; `--repeat-test GeoScatter:5` zero FAILED lines.
@@ -56,3 +56,10 @@ Code (origin/main, 2026-12-09): `Engine/Nodes/Geometry/GeoScatter.h` (`GeoScatte
 **Phase 867.1 gate:** `tools/ci/remote/build.sh release --tests` with `GeoScatter*`, `GeoRender*` and `GeoSceneIndex*` green, zero FAILED lines.
 
 **Verification gate:** `tools/ci/remote/build.sh release --tests --gui "Tests/gui/m626_geo_drag_coverage.py Tests/gui/m559_geo_point_select.py"` green with zero FAILED/FAIL lines counted (the m626 pscale drag still settles on the right frame); PR CI (debug, release) green. The PR body reports, from a release run, the cook time of a Pscale-only change on a 1M-point scatter before and after (a printed measure from the T3 fixture at a larger count, not a gate).
+
+## Decisions
+- **Gate (2026-12-16):**
+  - Gate 1 (49714906260, a0b6ba398e) passed ctest 1405 of 1407. `GeoScatterNodeTest.APscaleChangeDoesNotResample` failed because the fresh comparison node was served from the engine's geometry cache, which is keyed by node hash. Its pull now bypasses that cache (83081b2ba9).
+  - The other failure was the known MoonRay deep failure, filed to the inbox.
+  - Gate 2 (49721356935) passed `^Geo` 117/117, and `GeoScatterNodeTest` passed 5/5 repeats with 0 FAILED.
+  - The 1M-point timing for the PR body is not a gate and was not run.

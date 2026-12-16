@@ -718,6 +718,12 @@ GeoScatter::updateEnabled()
 }
 
 void
+GeoScatter::purgeCaches()
+{
+    _sampleCache.clear();
+}
+
+void
 GeoScatter::onKnobsLoaded()
 {
     updateEnabled();

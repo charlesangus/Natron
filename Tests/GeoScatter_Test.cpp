@@ -473,7 +473,6 @@ protected:
         BaseTest::TearDown();
     }
 
-    // A GeoScatter on the grid: 20000 relaxed points carrying N and Cd.
     NodePtr createScatter(double pscale)
     {
         NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOSCATTER));

@@ -56,7 +56,7 @@ Context:
   - verify: Each bundle builds. `strings <bundle>.ofx | grep -c 'fr\.inria'` prints 0, and the grep from P2.T1 is clean.
   - size: L
 
-- [ ] M384.P2.T3 — Record the branch manifest
+- [x] M384.P2.T3 — Record the branch manifest
   - files: `tools/rename/forks.toml` (new)
   - approach: One entry per fork: repository URL, rename branch, head SHA, the default-branch SHA it was cut from, and the variable or submodule in this repo that pins it (`OPENFX_IO_REF`, `libs/OpenFX`, …).
   - verify: Every SHA in the file resolves with `git ls-remote` against its fork.
@@ -77,3 +77,14 @@ Context:
   - **Upstream submodules:** the plug-ins' `openfx` submodules point at upstream NatronGitHub/openfx, at 2303ff81 (io, misc, arena's nested OpenFX-IO) and c7637189 (arena). Both are ancestors of the openfx-natron pin a454199a. SupportExt has three SHAs: bc361202, 32b4b59b and db19d2f1. Arena's nested OpenFX-IO is at 6d84b613, an ancestor of the io pin.
   - The full survey is in `.local/tmp/m384-forks/` (`/tmp/m384-survey.md`).
 - 2026-12-16 (PM): **No new GitHub forks.** Upstream openfx is the same code lineage as charlesangus/openfx-natron, so the plug-ins' `openfx` submodules are repointed there. Each distinct pinned SHA gets its own branch: `opennucleon-rename` for the main pin, `opennucleon-rename-<sha8>` for the others. This applies in openfx-natron, openfx-supportext and openfx-io (for arena's nested copy). Each plug-in therefore keeps the Support code it was built with, and only the names change.
+- 2026-12-16: P2 branches. There are 11 `opennucleon-rename*` branches: 3 in openfx-natron, 3 in openfx-supportext, 2 in openfx-io, and 1 each in openfx-misc, openfx-arena and SequenceParsing. They were pushed with no default branch touched; each repo's default-branch head is unchanged.
+  - **SequenceParsing** is renamed too. It has a `NATRON_DIALOG_MAX_SEQUENCES_HOLE` macro, not just credit lines.
+  - **Per-fork allowlists** (`tools/rename/allowlist.txt` on each plug-in branch) do three things:
+    - They skip `.gitmodules`, so submodule URLs keep resolving to existing repos.
+    - openfx-io keeps `INRIA.IO.manifest`.
+    - Arena keeps `NatronGitHub/clut`, the run-time LUT source.
+  - **openfx-misc** needed hand edits: `README-hosts.txt` has NUL bytes, and the `hold` readthedocs and forum links were dropped.
+  - **Support library:** on the `libs/OpenFX` branch it passes `g++ -std=c++20 -fsyntax-only` locally.
+  - **Manifest:** `tools/rename/forks.toml` is committed as e9a881cd47, and every head resolves with `git ls-remote`.
+- 2026-12-16: Plug-in build check on throwaway branch `scratch/m384-plugin-build`, with pins at the rename heads and sha256 null so the assets fetch from git.
+  - **Run 49790903455:** IO, CImg, Misc and Arena all compiled and linked. The only failure was `fetch-assets.sh`'s export check for `fr.inria.openfx.OIIOText`, the old ID. M385 must change that check and `Tests/BaseTest.cpp` to the new IDs.

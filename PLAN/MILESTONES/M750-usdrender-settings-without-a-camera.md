@@ -44,22 +44,26 @@ runtime error on the console. This came up while fixing a test in M285 - Utility
 
 ## Phase 750.1: Error on settings without a camera
 
-- [ ] M750.P1.T1 — Fail the render setup when the settings prim or product names no camera
+- [x] M750.P1.T1 — Fail the render setup when the settings prim or product names no camera
   - files: `Engine/Nodes/Scene/USDRender.cpp` (`readRenderSetup` ~2505-2656, `render` ~2659, `renderGpu`), `Engine/Nodes/Scene/RenderSettingsPrim.cpp` / `.h` (`StandardAttributes` ~100-110, `standardAttributes` ~243-290), `Tests/Scene/USDRender_Test.cpp`
   - approach: have `standardAttributes` also record which prim supplied the camera: the settings prim, or the product path whose authored camera rel overrides it (a new `SdfPath cameraSource` field). In `readRenderSetup`, when `active.prim` is set, the resolved camera is empty, and the render is not a UV Unwrap bake, fail with the message naming the product path when a product's empty rel overrode the prim's: "The render product %1 of %2 names no camera to render through." Otherwise use "The render settings prim at %1 names no camera to render through." Use `tr()` like the neighbouring messages. Remove the first-camera fallback for the prim case only; keep it when `active.prim` is empty. `render()` already turns a failed setup into `setPersistentMessage(eMessageTypeError, …)` (~2661-2665); check that `renderGpu` does the same and the message clears on the next successful render. Name no other application in messages or comments.
   - verify: new test `USDRenderRendererTest.SettingsWithoutACameraIsAnErrorNamingThePath`, cases: (a) a file prim made active by `renderSettingsPrimPath` metadata with no camera rel, Scene Default renderer → render fails, the node's persistent message contains the prim path, the output is empty; (b) the prim names `/World/Cam` but its product authors an empty `rel camera = None` (or an empty target list) → the message names the product path; (c) a USDRenderSettings node on a scene with no camera → the message names `/Render/rendersettings`; (d) the same scene with a camera added and chosen → renders, message cleared; (e) no settings prim at all → renders the first camera with the existing warning; (f) a Utility UV Unwrap bake with no camera still bakes. Run the whole `USDRender_Test` binary.
   - size: M
 
-- [ ] M750.P1.T2 — Update tests and fixtures that relied on the fallback camera
+- [x] M750.P1.T2 — Update tests and fixtures that relied on the fallback camera
   - files: `Tests/Scene/USDRender_Test.cpp` (e.g. `kUtilityAovWorld` ~3188 and the tests that patch it ~3391-3511), `Tests/Scene/USDRenderMoonRay_Test.cpp` (~1251), `Tests/Scene/USDRenderCycles_Test.cpp`, `Tests/Scene/RenderSettingsPrim_Test.cpp`, `Tests/fixtures/*.usda`, `Tests/gui/*.py` that build USDRenderSettings without a camera
   - approach: run `git grep -n "def RenderSettings" Tests` and `git grep -n "RenderSettingsTestUtils::configure" Tests`. For every settings prim that names no camera, decide from the test's intent: if it renders, add `rel camera = </World/Cam>` (or the fixture's camera); if it was testing the silent-drop behaviour, assert the new error instead. Do not weaken unrelated assertions. Check the GUI scripts that create a USDRenderSettings node on a camera-less scene the same way.
   - verify: the full ctest passes in the gate, and a grep of every `def RenderSettings` in `Tests/` shows each either has a `rel camera` or belongs to a test asserting the new error (list them in the PR description).
   - size: M
 
-- [ ] M750.P1.T3 — Document the rule
+- [x] M750.P1.T3 — Document the rule
   - files: `Engine/Nodes/Scene/USDRender.cpp` (Settings Prim tooltip ~245-250), `Engine/Nodes/Scene/docs/USDRender.md`, `Engine/Nodes/Scene/USDRenderSettings.cpp` (Camera tooltip ~91-92), `Engine/Nodes/Scene/docs/USDRenderSettings.md`
   - approach: in the Settings Prim tooltip and the USDRender doc, say that a settings prim, or the product it renders, that names no camera is an error naming its path, and that with no settings prim the scene's first camera renders the project's format. In the USDRenderSettings Camera tooltip and doc, say that with no camera chosen the render downstream fails until one is. Mention no other application.
   - verify: `git grep -n "names no camera" Engine/Nodes/Scene/docs/USDRender.md Engine/Nodes/Scene/docs/USDRenderSettings.md` finds both; tooltips read correctly in `USDRender_Test`'s existing knob-tooltip checks if any, else by review.
   - size: M
 
 **Verification gate:** PR CI green; a remote gate passes the full ctest including `USDRenderRendererTest.SettingsWithoutACameraIsAnErrorNamingThePath`, the MoonRay and Cycles USDRender suites, and every GUI script that builds render settings.
+- **Gate (2026-12-16):**
+  - **Gate 1 (49742633151):** ran the full ctest and all 17 GUI scripts that build render settings. Of those, 13 passed. The new test's Storm case failed because CI has no EGL; it now picks Natron Utility (c756951156).
+  - **Gate 2 (49833095358):** passed ctest 1411/1411. `NatronUtilityRasterPart4` and `USDRenderMoonRayDeepTest` passed only on retry. m748 and m253 passed.
+  - **m286, m364 and m381 also fail on main:** control run 49833213186 used the main-based AppImage of 25abfe0e62 and showed the same failures. They are filed to the inbox and are not caused by M750.

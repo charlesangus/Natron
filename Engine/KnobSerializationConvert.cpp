@@ -1425,7 +1425,7 @@ userKnobPagesToSerialization(const KnobHolder& holder,
 std::list<std::string>
 getKnobPagesOrder(const KnobHolder& holder)
 {
-    const KnobsVec& knobs = holder.getKnobs();
+    const KnobsVec knobs = holder.getKnobs_mt_safe();
     std::list<std::string> ret;
 
     for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {

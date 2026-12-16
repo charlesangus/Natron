@@ -115,6 +115,9 @@ public:
     // How many primitive group assignments, with their overs layers, apply() has authored.
     U64 getAssignmentAuthorCount() const;
 
+    // How many geometry details apply() has converted to select a primitive group's targets.
+    U64 getGeometryConvertCount() const;
+
     // The material apply() defines for source.
     static std::string getMaterialPath(const EffectInstance& source);
 

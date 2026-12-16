@@ -428,6 +428,7 @@ struct SceneDisplayBinding::Implementation {
     std::shared_ptr<const GeoMaterialAssignment> assignment;
     std::atomic<U64> authorCount { 0 };
     std::atomic<U64> assignmentAuthorCount { 0 };
+    std::atomic<U64> geometryConvertCount { 0 };
 
     bool find(U64 key,
               Memoized* found)
@@ -482,6 +483,12 @@ U64
 SceneDisplayBinding::getAssignmentAuthorCount() const
 {
     return _imp->assignmentAuthorCount.load();
+}
+
+U64
+SceneDisplayBinding::getGeometryConvertCount() const
+{
+    return _imp->geometryConvertCount.load();
 }
 
 std::string
@@ -557,29 +564,24 @@ SceneDisplayBinding::apply(const ScenePayload& base,
         edit.framesPerSecond = app->getProject()->getProjectFrameRate();
     }
 
-    // The viewer geometry layers keep their stack hash as their detail changes, and are refreshed
-    // in place: the key is what the group selects rather than the details, so that an edit
-    // selecting the same faces keeps the binding layer and the stack.
+    // The selection is keyed on the detail's content rather than on the geometry stack, so that an
+    // unchanged detail is neither converted nor selected again, and a new detail selecting the same
+    // faces keeps the binding layer.
     Implementation::Selection selection;
     std::size_t convertCount = 0;
     if (binding.primitiveGroup) {
-        std::vector<std::shared_ptr<const GeoUsdConvert>> converts;
-        std::vector<GeoDetailConstPtr> convertedDetails;
+        GeoDetailConstPtr detail;
         if (base.getGeometry()) {
-            const GeoDetailConstPtr detail = geometryDetail ? geometryDetail : base.getGeometry()->getDetail();
-            if (detail) {
-                converts.push_back(std::make_shared<const GeoUsdConvert>(detail, GeoUsdConvertOptions()));
-                convertedDetails.push_back(detail);
-            }
+            detail = geometryDetail ? geometryDetail : base.getGeometry()->getDetail();
         }
-        convertCount = converts.size();
+        const GeoUsdConvertOptions convertOptions;
+        convertCount = detail ? 1 : 0;
         ContentHasher sh;
         sh.appendString(*binding.primitiveGroup);
-        for (std::size_t i = 0; i < converts.size(); ++i) {
-            const GeoUsdInputSceneConstPtr& inputScene = converts[i]->options().inputScene;
-            sh.appendU64(convertedDetails[i]->contentHash());
-            sh.appendU64(inputScene ? inputScene->hash : 0);
-            sh.appendString(converts[i]->options().rootPath.GetString());
+        if (detail) {
+            sh.appendU64(detail->contentHash());
+            sh.appendU64(convertOptions.inputScene ? convertOptions.inputScene->hash : 0);
+            sh.appendString(convertOptions.rootPath.GetString());
         }
         selection.key = sh.finalize();
         {
@@ -589,14 +591,13 @@ SceneDisplayBinding::apply(const ScenePayload& base,
             }
         }
         if (!selection.valid) {
-            for (std::size_t i = 0; i < converts.size(); ++i) {
-                if (isAborted()) {
-                    return eResultAborted;
-                }
-                if (convertedDetails[i] != converts[i]->detail()) {
-                    // The layer is refreshed to this detail after the binding is published.
-                    converts[i] = std::make_shared<const GeoUsdConvert>(convertedDetails[i], converts[i]->options());
-                }
+            if (isAborted()) {
+                return eResultAborted;
+            }
+            std::vector<std::shared_ptr<const GeoUsdConvert>> converts;
+            if (detail) {
+                converts.push_back(std::make_shared<const GeoUsdConvert>(detail, convertOptions));
+                ++_imp->geometryConvertCount;
             }
             if (isAborted()) {
                 return eResultAborted;

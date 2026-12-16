@@ -28,7 +28,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <iostream>
 #include <limits>
 #include <stdexcept>
 
@@ -947,7 +946,6 @@ RotoPaintInteract::makeStroke(bool prepareForLater,
             strokeBeingPaint->deactivateNodes();
             strokeBeingPaint.reset();
             const std::string message = std::string("Cannot paint with this brush: ") + e.what();
-            std::cerr << message << std::endl;
             context->getNode()->setPersistentMessage(eMessageTypeError, message);
 
             return;

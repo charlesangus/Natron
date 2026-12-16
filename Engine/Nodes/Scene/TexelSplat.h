@@ -476,9 +476,10 @@ public:
      * The pages the stroke wrote, as they were before it; the stroke cannot be laid after this. A stroke
      * still held on a DeviceCache's device leaves its pages there for the next stroke laid with it, which
      * takes them as they are; otherwise they are read back into the pages when another stroke needs the
-     * device.
+     * device. incomplete, when given, is set to why the journal lacks pages it could not take, and
+     * cleared when it holds them all.
      **/
-    std::vector<TexelPages::Snapshot> takeJournal();
+    std::vector<TexelPages::Snapshot> takeJournal(std::string* incomplete = nullptr);
 
     /**
      * After a paint() held on the device: makes a PageSync of the pages it changed there since the

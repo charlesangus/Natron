@@ -321,6 +321,12 @@ public:
     std::size_t getByteBudget() const;
     std::size_t getByteSize() const;
 
+    // How many textures prepare() renders at once; 0, the default, for the hardware concurrency.
+    void setMaxConcurrentRenders(std::size_t renders);
+    std::size_t getMaxConcurrentRenders() const;
+    // The most textures one prepare() call has rendered at once since the limit was last set.
+    std::size_t getPeakConcurrentRenders() const;
+
     struct Stats {
         // Calls to prepare() since the process began.
         std::size_t prepareCount = 0;
@@ -594,6 +600,8 @@ private:
     std::atomic<std::size_t> _heldRewritesUntargeted { 0 };
     std::atomic<std::size_t> _heldTexturesWritten { 0 };
     std::size_t _byteBudget;
+    std::atomic<std::size_t> _maxConcurrentRenders { 0 };
+    std::atomic<std::size_t> _peakConcurrentRenders { 0 };
     struct Frozen {
         U64 contentHash = 0;
         bool varying = false;

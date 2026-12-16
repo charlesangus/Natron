@@ -1299,6 +1299,34 @@ TEST_F(LiveTextureUdimTest, UsdResolvesExactlyTheDeclaredTilesEachAtItsSize)
     }
 }
 
+TEST_F(LiveTextureUdimTest, ManyTilesRenderNoMoreThanTheLimitAtOnce)
+{
+    UdimTilesTestEffect* effect = NULL;
+    NodePtr node = createTiles(&effect);
+    ASSERT_TRUE(effect != NULL);
+    LiveTextureSource source = udimSource(node);
+    std::string error;
+    ASSERT_TRUE(parseUdimTiles(ImageMetadata::Value(std::string("1001-1020")), &source.tiles, &error)) << error;
+    ASSERT_EQ(20u, source.tiles.size());
+
+    LiveTextureStore& store = LiveTextureStore::instance();
+    store.setMaxConcurrentRenders(3);
+    const int numFailed = prepareOffMainThread(LiveTextureSourceList(1, source), 1.);
+    const std::size_t peak = store.getPeakConcurrentRenders();
+    store.setMaxConcurrentRenders(0);
+    ASSERT_EQ(0, numFailed) << store.getFailure(source.getUri(1.));
+    EXPECT_LE(peak, 3u);
+
+    for (int tile : source.tiles) {
+        EXPECT_EQ(1, effect->renders(tile)) << tile;
+        const LiveTextureBufferConstPtr buffer = store.find(source.getTileUri(1., tile));
+        ASSERT_TRUE(bool(buffer)) << tile;
+        const RectI format = UdimTilesTestEffect::tileFormat(tile);
+        EXPECT_EQ((std::size_t)format.width(), (std::size_t)buffer->getWidth()) << tile;
+        EXPECT_EQ((std::size_t)format.height(), (std::size_t)buffer->getHeight()) << tile;
+    }
+}
+
 // The edit of one tile gives the set a new URI, under which only that tile is rendered: the others
 // are the buffers already held, which count against the budget once.
 TEST_F(LiveTextureUdimTest, AnEditOfOneTileRendersOnlyThatTile)

@@ -31,7 +31,6 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
-#include <cstdio>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -4890,7 +4889,7 @@ LiveStroke::paint(const Context& context,
 } // LiveStroke::paint
 
 std::vector<TexelPages::Snapshot>
-LiveStroke::takeJournal()
+LiveStroke::takeJournal(std::string* incomplete)
 {
     Implementation& st = *_imp;
 #ifdef NATRON_HAVE_GPU
@@ -4899,8 +4898,9 @@ LiveStroke::takeJournal()
 #endif
     std::vector<TexelPages::Snapshot> journal;
     std::string resolveError;
-    if (!st.resolveJournals(nullptr, &resolveError)) {
-        std::fprintf(stderr, "A stroke's undo step lacks pages it could not journal: %s\n", resolveError.c_str());
+    const bool resolved = st.resolveJournals(nullptr, &resolveError);
+    if (incomplete) {
+        *incomplete = resolved ? std::string() : (resolveError.empty() ? std::string("unknown error") : resolveError);
     }
 
     for (std::pair<const PageKey, Written>& entry : st.written) {

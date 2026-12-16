@@ -927,6 +927,30 @@ LiveTextureStore::getByteBudget() const
     return _byteBudget;
 }
 
+void
+LiveTextureStore::setMaxConcurrentRenders(std::size_t renders)
+{
+    _maxConcurrentRenders = renders;
+    _peakConcurrentRenders = 0;
+}
+
+std::size_t
+LiveTextureStore::getMaxConcurrentRenders() const
+{
+    const std::size_t set = _maxConcurrentRenders.load();
+    if (set != 0) {
+        return set;
+    }
+
+    return std::max<std::size_t>(1, std::thread::hardware_concurrency());
+}
+
+std::size_t
+LiveTextureStore::getPeakConcurrentRenders() const
+{
+    return _peakConcurrentRenders.load();
+}
+
 LiveTextureStore::Stats
 LiveTextureStore::getStats() const
 {
@@ -1460,6 +1484,7 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
     for (const PrepareJob& job : jobs) {
         pending.push_back(&job);
     }
+    const std::size_t maxRenders = getMaxConcurrentRenders();
     while (!pending.empty() && !gaveUp) {
         if (isAborted()) {
             gaveUp = true;
@@ -1495,6 +1520,8 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
         };
         std::vector<std::unique_ptr<Render>> renders;
         std::vector<const PrepareJob*> busy;
+        // Started in a later round: every render holds its full-size buffer until the round ends.
+        std::vector<const PrepareJob*> deferred;
         {
             std::unique_lock<std::mutex> lock(_mutex);
             for (const PrepareJob* job : pending) {
@@ -1541,6 +1568,10 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
                     busy.push_back(job);
                     continue;
                 }
+                if (renders.size() >= maxRenders) {
+                    deferred.push_back(job);
+                    continue;
+                }
                 _rendering.insert(job->uri);
                 std::unique_ptr<Render> render(new Render);
                 render->job = job;
@@ -1564,8 +1595,11 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
         }
 
         // Each on a thread of its own: a render resets the render state of the thread it runs on, and
-        // the caller may be in the middle of a render of its own (USDRender). They run at once, each
-        // splitting its own work over the global pool, so the textures of a frame take the longest one's time.
+        // the caller may be in the middle of a render of its own (USDRender). Those of a round run at
+        // once, each splitting its own work over the global pool.
+        std::size_t peak = _peakConcurrentRenders.load();
+        while ((renders.size() > peak) && !_peakConcurrentRenders.compare_exchange_weak(peak, renders.size())) {
+        }
         std::vector<std::thread> renderers;
         for (const std::unique_ptr<Render>& render : renders) {
             render->abortInfo = AbortableRenderInfo::create(true, 0);
@@ -1681,6 +1715,7 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
         if (isAborted()) {
             gaveUp = true;
         }
+        busy.insert(busy.end(), deferred.begin(), deferred.end());
         pending.swap(busy);
     }
     // Storm sizes a whole set from its lowest tile, so a 1x1 stand-in there would shrink every

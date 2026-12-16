@@ -3298,6 +3298,26 @@ reportKeptOriginals(const std::weak_ptr<TexturePaintBase>& node,
             self->setPersistentMessage(eMessageTypeWarning, message.toStdString());
         } }, Qt::QueuedConnection);
 }
+
+// A stroke's undo would leave those pages painted, which the user must know before relying on it.
+void
+reportIncompleteJournal(const std::weak_ptr<TexturePaintBase>& node,
+                        const std::string& reason)
+{
+    const QString message = QCoreApplication::translate("USDTexturePaint", "Undoing the last stroke may not take all of it off: %1.").arg(QString::fromStdString(reason));
+    if (appPTR) {
+        appPTR->writeToErrorLog_mt_safe(QString::fromUtf8("USDTexturePaint"), QDateTime::currentDateTime(), message);
+    }
+    QCoreApplication* app = QCoreApplication::instance();
+    if (!app || node.expired()) {
+        return;
+    }
+    QMetaObject::invokeMethod(app, [node, message]() {
+        const std::shared_ptr<TexturePaintBase> self = node.lock();
+        if (self) {
+            self->setPersistentMessage(eMessageTypeWarning, message.toStdString());
+        } }, Qt::QueuedConnection);
+}
 } // namespace
 
 USDTexturePaintFileTicket
@@ -5706,11 +5726,15 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
 
         return !syncError.empty();
     };
-    const auto settle = [](USDTexturePaintDirect::Laid& entry) {
+    const auto settle = [this](USDTexturePaintDirect::Laid& entry) {
         if (!entry.live) {
             return;
         }
-        entry.journal = std::make_shared<DirectJournal>(entry.live->takeJournal());
+        std::string incomplete;
+        entry.journal = std::make_shared<DirectJournal>(entry.live->takeJournal(&incomplete));
+        if (!incomplete.empty()) {
+            reportIncompleteJournal(weakSelf(), incomplete);
+        }
         entry.live.reset();
         DirectJournal::account(entry.journal);
     };
@@ -5935,7 +5959,11 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
                 direct.replayOwed = true;
             }
             // It draws nothing now: what it laid before comes off.
-            std::vector<TexelPages::Snapshot> journal = entry.live->takeJournal();
+            std::string incomplete;
+            std::vector<TexelPages::Snapshot> journal = entry.live->takeJournal(&incomplete);
+            if (!incomplete.empty()) {
+                reportIncompleteJournal(weakSelf(), incomplete);
+            }
             if (!direct.pages->restore(journal, error)) {
                 return false;
             }

@@ -495,6 +495,30 @@ TEST_F(SceneDisplayBindingTest, GeoAllSelectedBindsPrim)
     EXPECT_FALSE(nextPayload.isSameStack(payload));
 }
 
+TEST_F(SceneDisplayBindingTest, AnUnchangedDetailIsConvertedOnce)
+{
+    ASSERT_TRUE(_tiles && _consumer);
+
+    const std::shared_ptr<GeoViewerLayer> layer = std::make_shared<GeoViewerLayer>("binding-test-convert-once");
+    layer->serve(makeGeoGrid(true));
+    const ScenePayload base = ScenePayload().withGeometry(layer);
+    SceneDisplayBinding binding;
+    ScenePayload first;
+    ScenePayload second;
+    std::vector<std::string> messages;
+
+    ASSERT_EQ(SceneDisplayBinding::eResultBound, apply(binding, base, makeGeoBinding("half"), loadingEverything(), &first, &messages)) << joined(messages);
+    EXPECT_EQ(1u, binding.getGeometryConvertCount());
+    ASSERT_EQ(SceneDisplayBinding::eResultBound, apply(binding, base, makeGeoBinding("half"), loadingEverything(), &second, &messages)) << joined(messages);
+    EXPECT_EQ(1u, binding.getGeometryConvertCount());
+    EXPECT_TRUE(second.isSameStack(first));
+
+    const GeoDetailConstPtr changed = makeGeoGrid(false);
+    ScenePayload third;
+    (void)binding.apply(base, *_tiles->getEffectInstance(), *_consumer->getEffectInstance(), makeGeoBinding("half"), loadingEverything(), 1., std::function<bool()>(), &third, &messages, changed);
+    EXPECT_EQ(2u, binding.getGeometryConvertCount());
+}
+
 TEST_F(SceneDisplayBindingTest, NewTextureContentKeepsTheGeoAssignment)
 {
     ASSERT_TRUE(_tiles && _consumer);

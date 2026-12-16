@@ -240,7 +240,9 @@ private:
     HdContainerDataSourceHandle choose()
     {
         std::call_once(_checked, [this] {
-            _fits = (neededValueCount(_primType, _primData, _interpolation) == std::ptrdiff_t(_valueCount));
+            // A prim that does not say how many values it needs cannot be overrun, so only a known mismatch rejects.
+            const std::ptrdiff_t needed = neededValueCount(_primType, _primData, _interpolation);
+            _fits = (needed < 0) || (needed == std::ptrdiff_t(_valueCount));
             if (!_fits) {
                 _fallback = HdContainerDataSource::Cast(HdContainerDataSource::Get(_primData, SceneDisplayOverride::getDisplayColorLocator()));
             }

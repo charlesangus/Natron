@@ -1,12 +1,12 @@
 """USDRender takes its format from the stage's render settings once they are read, with no edit to ask again.
 
-Fixture: Tests/fixtures/scene-settings-320x180.usda, a cube, a camera and a render settings prim of
+Fixture: Tests/fixtures/scene-settings-320x180.usda, a coloured card, a camera, a dome light and a render settings prim of
 320x180 that the stage names as its render settings. Graph: USDRead on the fixture into a USDRender
 on Scene Default, viewed in Viewer1. With no other edit the script:
   - waits until the viewer's info bar shows 320x180, polling the viewer rather than sleeping;
   - checks that the USDRender's and the Viewer's formats and the USDRender's region of definition
     are 320x180, not the project format;
-  - waits until the centre of the viewer is not black, so the cube rendered;
+  - waits until the centre of the viewer is not black, so the card rendered;
   - saves the project, closes it, opens it again and checks the same once more;
   - saves one screenshot of the viewer showing the format (m749-settings-format.png).
 

@@ -36,7 +36,7 @@ Context:
 
 ## Phase 384.1: Survey
 
-- [ ] M384.P1.T1 — Map where each fork defines the host check, the extensions and the plug-in IDs
+- [x] M384.P1.T1 — Map where each fork defines the host check, the extensions and the plug-in IDs
   - files: read-only: the five forks at their pinned SHAs, plus their submodules
   - approach: For each fork, record its submodule URLs and SHAs, the file and line where the Natron host-name comparison and `isNatron` are defined, which files use `kNatronOfx*`, the `fr.inria.*` plug-in IDs, and a count of other Natron mentions. Write the findings into this milestone's `## Decisions`.
   - verify: Every fork and submodule is covered. `isNatron` has exactly one defining site per Support-library copy.
@@ -67,3 +67,13 @@ Context:
 - `forks.toml` SHAs resolve.
 - No fork's default branch changed.
 - The PR into `feature/f17-opennucleon-flag-day` contains only `tools/rename/forks.toml`.
+
+## Decisions
+- 2026-12-16: The P1.T1 survey covered 4 repos (openfx-io, openfx-misc, openfx-arena, `libs/OpenFX`). SupportExt has no pin of its own and arrives only as a plug-in submodule. Pins come from `tools/ci/local/deps/pins-assets.json`.
+  - **`isNatron`:** each Support copy defines it in one place. It is declared at `Support/include/ofxsImageEffect.h:503` (504 in `libs/OpenFX`) and assigned at `Support/Library/ofxsImageEffect.cpp:3896` (3902), from `kNatronOfxHostIsNatron` (`include/ofxNatron.h:20`). No code compares host-name strings.
+  - **Counts:**
+    - `kNatronOfx*` uses: io 38, misc 238, arena 0, `libs/OpenFX` 385.
+    - `fr.inria` uses: io 389, misc 55, arena 157, `libs/OpenFX` 1.
+  - **Upstream submodules:** the plug-ins' `openfx` submodules point at upstream NatronGitHub/openfx, at 2303ff81 (io, misc, arena's nested OpenFX-IO) and c7637189 (arena). Both are ancestors of the openfx-natron pin a454199a. SupportExt has three SHAs: bc361202, 32b4b59b and db19d2f1. Arena's nested OpenFX-IO is at 6d84b613, an ancestor of the io pin.
+  - The full survey is in `.local/tmp/m384-forks/` (`/tmp/m384-survey.md`).
+- 2026-12-16 (PM): **No new GitHub forks.** Upstream openfx is the same code lineage as charlesangus/openfx-natron, so the plug-ins' `openfx` submodules are repointed there. Each distinct pinned SHA gets its own branch: `opennucleon-rename` for the main pin, `opennucleon-rename-<sha8>` for the others. This applies in openfx-natron, openfx-supportext and openfx-io (for arena's nested copy). Each plug-in therefore keeps the Support code it was built with, and only the names change.

@@ -34,18 +34,18 @@ A Crop-style tile with source pixel aspect 1 and output pixel aspect 2 reads bla
 
 ## Phase 366.2: Fix
 
-- [ ] M366.P2.T1 — Reproduce the cache-dependent tile
+- [x] M366.P2.T1 — Reproduce the cache-dependent tile
   - files: `Tests/` (a new `PixelAspectTile_Test.cpp`, registered in `Tests/CMakeLists.txt`)
   - approach: a graph with a pixel aspect 1 source feeding a Crop to a pixel aspect 2 output; render one tile with an empty cache and again after a larger entry is cached.
   - verify: the test fails on the default branch, the two renders differing outside `bounds ∩ RoI`.
   - size: M
 
-- [ ] M366.P2.T2 — Add a same-aspect bit-identical guard test
+- [x] M366.P2.T2 — Add a same-aspect bit-identical guard test
   - files: new `Tests/Native/PixelAspectSameRatio_Test.cpp` (picked up by the `Native/*_Test.cpp` glob), new goldens under `Tests/fixtures/native-golden/PixelAspectSameRatio/`
   - approach: graphs whose source and every node share one ratio, run at project ratio 1 and at 2: Crop (Format extent), Position, a concatenated Transform chain, Blur, LensDistortion, and a node without render scale at mipmap 1. Also a DeepConstant→DeepCrop flatten. Each is rendered through the cache (`renderNodePlanesDirect`, `byPassCache` false) cold, then warm, and compared with `NativeGolden`. Record the goldens on this tree, before any engine change. Keep them at 64x48 f32 (LFS). Old gtest: `INSTANTIATE_TEST_CASE_P` only, no `GTEST_SKIP`.
   - verify: `PixelAspectSameRatio*` replays its own recorded goldens, and cold equals warm in every case.
   - size: M
-- [ ] M366.P2.T3 — Drop `_pixelAspect` from image cache keys
+- [x] M366.P2.T3 — Drop `_pixelAspect` from image cache keys
   - files: `Engine/ImageKey.h`/`.cpp`, `Engine/Image.cpp` (:817 disk identity), `Engine/ImageSerialization.h`, `Engine/ViewIdxSerialization.h`, plus the ImageKey constructor callers: `EffectInstance.cpp` (:1016), `EffectInstanceRenderRoI.cpp`, `EffectInstanceRenderDeep.cpp` (:691), `GpuRegionTask.cpp` (:809-820), `RotoContext.cpp`, `DeepImageKey.*`, and the tests `RenderScheduler_Test`, `GpuResidency_Test`, `DeepNodes_Test`, `DeepRenderPipeline_Test`, `ViewerRootOnDevice_Test`
   - approach: a mechanical removal of the parameter, field, hash append, equality term and disk-identity bytes. The value is always 1, so no pixel changes (audit K1-K7). No legacy archive compatibility.
   - verify: `CacheDiskTier_Test`, `CacheHostTier_Test`, `DeepImageCache_Test`, `RenderScheduler_Test`, `GpuResidency_Test` and `PixelAspectSameRatio*` all pass.
@@ -93,3 +93,9 @@ A Crop-style tile with source pixel aspect 1 and output pixel aspect 2 reads bla
 - 2026-12-16 — Design (user): Option A, pixel RoIs end to end. Each input RoI is converted to pixels once, where the consumer's RoI action answers. From there pixel RoIs are carried through the request pass, scheduler, getImage, frame store, deep and GPU paths, and `_pixelAspect` is dropped from image cache keys. The GPU contract text (ResampleExecutor.h) changes to "at the source clip's pixel aspect ratio". P2.T2 is split per subsystem before dispatch. Option B (a one-site inputPar/clipPar scale) was declined.
 
 - 2026-12-16 — P2.T2 split for Option A into T2–T9 (opus consultant). Steps T2–T5 preserve behaviour, holding invariant I1 (the pixel RoI equals the old canonical RoI converted at the node's own ratio). T6 is the single ratio switch-over, applied together in the request pass, getImage, the prefetch and the GPU. T7 is deep. PM defaults (reversible): PixelAspectTile_Test stays red until T6, and the intermediate gates run targeted ctest regexes that exclude it. transformInputRois (T1) and the identity-split RoD intersection (RR7) stay out of scope and are filed to the inbox. The user approves the mixed-ratio golden changes at T6.
+- 2026-12-16 — T1–T3 verified. Gate run 49910583243 on the Image_Test fix: fast ctest 1412/1413. The only failure is PixelAspectTileTest, red as intended, with "2160 values differ between an empty cache and one holding a larger source entry", which confirms P2.T1. The 14 PixelAspectSameRatio goldens were recorded (660 KB) and committed as 2b2d3d0514. The recording also rewrote USDRender/NatronUtility goldens with ulp-level changes; those were discarded.
+- T4 (79c59722eb), T5 (3279f04bb2) and T7 (ff7a9a6dd0) are committed but not yet verified. Notes from the T5 implementer:
+  - Infinite RoI sides stay at INT_MIN/INT_MAX, where the old code produced, e.g., INT_MIN/2. Renders clip to the RoD either way.
+  - getFrameViewPixelRoI also accepts a view -1 entry.
+  - The scheduler reads metadata under the context args.
+- T7's deep repro uses a DeepMerge whose A input is ratio 2, because no other deep node changes the ratio.

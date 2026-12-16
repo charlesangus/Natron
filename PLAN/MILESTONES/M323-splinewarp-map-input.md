@@ -88,3 +88,4 @@ Context: the inputs are Source, Mask and Vectors (`Engine/Nodes/Transform/Spline
 ## Decisions
 
 - 2026-12-16 (PM default, reversible): the Map value is clamped to [0,1], the shared `MapInput` convention, so the Map only weakens or limits the warp and never boosts or reverses it. This also keeps the RoD and the Source RoI bounded. Other defaults: the Map scales displacement rather than acting as a second mask (Mask and Mix remain the image blend); it is sampled in output space; and outside its image it follows the Map's own edge mode. If the user wants values below 0 or above 1, the Out item and P1.T1's RoI change.
+- 2026-12-16: Phase 323.1 is written (27934a874b) but not yet compiled; this session has no Docker. Test tolerances: the black Map under motion blur is compared at 1e-5 against the Source, because averaging the sub-frames can move the last bit. The half Map under motion blur is compared at 1e-4. The first fast gate checks the new API calls.

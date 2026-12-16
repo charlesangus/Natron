@@ -337,10 +337,6 @@ public:
         computingPreview = v;
     }
 
-    void restoreUserKnobsRecursive(const std::list<Serialization::GroupKnobChildSerialization>& knobs,
-                                   const KnobGroupPtr& group,
-                                   const KnobPagePtr& page);
-
     void storeKnobLinksRecursive(const Serialization::GroupKnobSerialization& group,
                                  const std::map<std::string, std::string>& oldNewScriptNamesMapping);
 
@@ -473,6 +469,10 @@ public:
     mutable std::mutex contextReadsMutex; //< protects the two below; no other lock is taken under it
     mutable U64 contextReadsGeneration = 0; //< the read-sets generation contextReads was computed at
     mutable RenderContextReadSetConstPtr contextReads;
+
+    mutable std::mutex pathVariableFilesMutex; //< protects the two below; no other lock is taken under it
+    mutable U64 pathVariableFilesGeneration = 0;
+    mutable std::shared_ptr<const std::vector<KnobFileWPtr>> pathVariableFiles;
 
     // The knob part of the content hash, memoized against the effect's knobs content generation.
     // Knobs that read another knob or a file are kept as live entries and hashed on every use.

@@ -200,6 +200,12 @@ RenderContextName::choiceLabels(const std::string& name)
 }
 
 RenderContextName
+RenderContextName::fileStamps()
+{
+    return RenderContextName("fileStamps", std::string());
+}
+
+RenderContextName
 RenderContextName::oneUse(const std::string& owner,
                           const std::string& name)
 {

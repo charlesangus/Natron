@@ -79,6 +79,13 @@
         }
     </template>
 
+    <!--The same early return when the name cannot be a project parameter's: the check raises a ValueError-->
+    <template name="rejectInvalidNewParamName">
+        if (!%CPPSELF.checkNewParamName(%1)) {
+        return nullptr;
+        }
+    </template>
+
     <!--The same early return for a deleted node or parameter, whose check raises a RuntimeError-->
     <template name="rejectDeletedNode">
         if (!%CPPSELF.getLiveNode()) {
@@ -1039,7 +1046,7 @@
         </modify-function>
     	<modify-function signature="createIntParam(QString,QString)">
     	    <inject-code class="target" position="beginning">
-    	        <insert-template name="rejectNonEditableHolder"/>
+    	        <insert-template name="rejectInvalidNewParamName"/>
     	    </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1047,7 +1054,7 @@
         </modify-function>
         <modify-function signature="createInt2DParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1055,7 +1062,7 @@
         </modify-function>
         <modify-function signature="createInt3DParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1063,7 +1070,7 @@
         </modify-function>
         <modify-function signature="createDoubleParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1071,7 +1078,7 @@
         </modify-function>
         <modify-function signature="createDouble2DParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1079,7 +1086,7 @@
         </modify-function>
         <modify-function signature="createDouble3DParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1087,7 +1094,7 @@
         </modify-function>
         <modify-function signature="createBooleanParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1095,7 +1102,7 @@
         </modify-function>
         <modify-function signature="createChoiceParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1103,7 +1110,7 @@
         </modify-function>
         <modify-function signature="createColorParam(QString,QString,bool)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1111,7 +1118,7 @@
         </modify-function>
         <modify-function signature="createStringParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1119,7 +1126,7 @@
         </modify-function>
         <modify-function signature="createFileParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1127,7 +1134,7 @@
         </modify-function>
         <modify-function signature="createOutputFileParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1135,7 +1142,7 @@
         </modify-function>
         <modify-function signature="createPathParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1143,7 +1150,7 @@
         </modify-function>
         <modify-function signature="createChannelSetParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1151,7 +1158,7 @@
         </modify-function>
         <modify-function signature="createLayerSelectParam(QString,QString,bool)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1159,7 +1166,7 @@
         </modify-function>
         <modify-function signature="createChannelSelectParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1167,7 +1174,7 @@
         </modify-function>
         <modify-function signature="createButtonParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1175,7 +1182,7 @@
         </modify-function>
         <modify-function signature="createSeparatorParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1183,7 +1190,7 @@
         </modify-function>
         <modify-function signature="createGroupParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1191,7 +1198,7 @@
         </modify-function>
         <modify-function signature="createPageParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1199,7 +1206,7 @@
         </modify-function>
         <modify-function signature="createParametricParam(QString,QString,int)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>

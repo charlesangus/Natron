@@ -1,7 +1,7 @@
 """SplineWarp's Map input from the GUI.
 
-A CheckerBoard feeds a SplineWarp whose one link moves a rectangle right, which a thin-plate spline
-turns into the same move everywhere. A horizontal Ramp, black and transparent left of 35% of the
+A CheckerBoard feeds a SplineWarp whose one link moves a rectangle right. Boundary BBox is off, so
+no format edge is held still and the thin-plate spline turns the link into the same move everywhere. A horizontal Ramp, black and transparent left of 35% of the
 frame and white and opaque right of 65%, feeds the Map input; Map Channel stays on its default,
 alpha, which the Ramp fills.
 
@@ -220,6 +220,12 @@ try:
         require(warp is not None, "created a SplineWarp", gt.plugin_problem(SPLINEWARP_ID))
         warp.setPosition(0, 300)
         require(warp.connectInput(0, checker), "connected the CheckerBoard to the SplineWarp")
+        # With the format's edges held still the move eases out away from the link and barely reaches
+        # the bands.
+        boundary = warp.getParam("boundaryBBox")
+        require(boundary is not None, "the SplineWarp has a Boundary BBox parameter")
+        boundary.set(False)
+        require(not boundary.getValue(), "turned Boundary BBox off")
         ramp = app.createNode(RAMP_ID)
         require(ramp is not None, "created a Ramp", gt.plugin_problem(RAMP_ID))
         ramp.setPosition(300, 150)

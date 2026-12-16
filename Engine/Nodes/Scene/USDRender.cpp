@@ -915,7 +915,9 @@ USDRender::adoptSettingsGeneration(U64 generation) const
 {
     {
         std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
-        if (generation == _settingsSummariesGeneration) {
+        // The availability counter only moves forward, so a non-zero generation behind it was read
+        // before a toggle; adopting it could replace a newer generation another thread adopted.
+        if ((generation == _settingsSummariesGeneration) || (generation && (generation < RenderDelegates::availabilityGeneration()))) {
             return;
         }
         _settingsSummariesGeneration = generation;

@@ -36,7 +36,7 @@ try:
     FIXTURE = os.path.join(gt.FIXTURES, "scene-settings-320x180.usda")
     PROJECT_PATH = os.path.join(gt.OUT, "m749-settings-refresh.ntpz")
 
-    # PySide wrappers stay referenced here while the script uses them.
+    # Only script names are kept, so that no node wrapper outlives the project reset.
     state = {}
 
     def make(plugin_id, x, y):
@@ -67,7 +67,6 @@ try:
     def fit_viewer():
         for tab in gt.widgets_of("ViewerTab"):
             if tab.isVisible():
-                state["tab"] = tab
                 QMetaObject.invokeMethod(tab, "centerViewer")
                 break
         QApplication.processEvents()
@@ -128,8 +127,12 @@ try:
         section("reopened project")
         require(app.saveProjectAs(PROJECT_PATH), "save the project to " + PROJECT_PATH)
         require(app.resetProject(), "close the project, keeping the window")
-        ok = yield ("until", lambda: SIZE not in info_bar_sizes(), POLL_TIMEOUT_S)
-        report("NOTE after closing the project the info bars show %r (cleared: %s)" % (info_bar_sizes(), ok))
+        # The reopened project's nodes take the same script names, and its viewer check passes at once on
+        # an info bar still showing the closed project's format, so both must be gone before reopening.
+        ok = yield ("until", lambda: (all(app.getNode(state[k]) is None for k in ("read", "render", "viewer"))
+                                      and SIZE not in info_bar_sizes()), POLL_TIMEOUT_S)
+        report("NOTE after closing the project the info bars show %r" % (info_bar_sizes(),))
+        require(ok, "closing the project removes its nodes and clears %dx%d from the info bar" % SIZE)
         require(os.path.isfile(PROJECT_PATH), "the saved project exists: " + PROJECT_PATH)
         require(app.loadProject(PROJECT_PATH) is not None, "reopen " + PROJECT_PATH)
         ok = yield ("until", lambda: all(app.getNode(state[k]) is not None for k in ("read", "render", "viewer")), LOAD_TIMEOUT_S)

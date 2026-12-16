@@ -478,7 +478,8 @@ private:
     // only Scene Default resolves through the delegates' availability.
     U64 settingsAvailabilityGeneration() const;
     // Drops the summaries kept under the node's hash once generation (settingsAvailabilityGeneration())
-    // is not the one they were read under, and has the node's hash and metadata refreshed.
+    // is not the one they were read under, and has the node's hash and metadata refreshed. A non-zero
+    // generation older than RenderDelegates::availabilityGeneration() is ignored.
     void adoptSettingsGeneration(U64 generation) const;
     bool findScopedSettingsSummary(U64 key, SettingsSummary* summary) const;
 

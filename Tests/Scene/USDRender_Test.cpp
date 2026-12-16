@@ -1344,22 +1344,37 @@ TEST_F(USDRenderNodeTest, AProvisionalSettingsSummaryIsCorrectedWhenTheHashMoves
 
         return rod;
     };
+    // Asked on the main thread through the actions cache: a RoD cached under hash is served again
+    // until the output metadata is invalidated, so only an invalidation changes what this returns.
+    const auto cachedRod = [render](U64 hash) {
+        RectD rod;
+        EXPECT_EQ(eStatusOK, render->getRegionOfDefinition_public(hash, 1., RenderScale::identity, ViewIdx(0), &rod, nullptr));
+
+        return rod;
+    };
+    const auto isRodCached = [render](U64 hash) {
+        return render->isRegionOfDefinitionKnown(hash, 1., RenderScale::identity, ViewIdx(0));
+    };
     (void)rodOf(node);
     settle();
     ASSERT_EQ((double)kHeight, mainThreadRod().y2);
 
     // Without a move of the hash, the provisional summary (the last one read) is corrected.
     std::uint64_t corrections = USDRender::settingsSummaryCorrectionCount();
+    U64 givenHash = 0;
     {
         SceneWorker::InteractiveRender holdSettingsReads;
         ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", 64, 32));
-        EXPECT_EQ((double)kHeight, mainThreadRod().y2) << "the settings were read before the main thread asked";
+        givenHash = node->getHashValue();
+        EXPECT_EQ((double)kHeight, cachedRod(givenHash).y2) << "the settings were read before the main thread asked";
+        ASSERT_TRUE(isRodCached(givenHash)) << "the provisional RoD was not cached";
     }
     settle();
     const std::uint64_t withoutMove = USDRender::settingsSummaryCorrectionCount() - corrections;
     EXPECT_LE(1u, withoutMove);
-    EXPECT_EQ(64., mainThreadRod().x2);
-    EXPECT_EQ(32., mainThreadRod().y2);
+    const RectD correctedWithoutMove = cachedRod(givenHash);
+    EXPECT_EQ(64., correctedWithoutMove.x2) << "the cached provisional RoD was not dropped";
+    EXPECT_EQ(32., correctedWithoutMove.y2) << "the cached provisional RoD was not dropped";
 
     // The Headlight is outside the settings scope: it moves the hash while the worker reads frame 1.
     struct HookState {
@@ -1400,19 +1415,23 @@ TEST_F(USDRenderNodeTest, AProvisionalSettingsSummaryIsCorrectedWhenTheHashMoves
     {
         SceneWorker::InteractiveRender holdSettingsReads;
         ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", 96, 48));
-        EXPECT_EQ(32., mainThreadRod().y2) << "the settings were read before the main thread asked";
+        givenHash = node->getHashValue();
+        EXPECT_EQ(32., cachedRod(givenHash).y2) << "the settings were read before the main thread asked";
+        ASSERT_TRUE(isRodCached(givenHash)) << "the provisional RoD was not cached";
     }
     ASSERT_TRUE(entered.wait_for(std::chrono::seconds(30)) == std::future_status::ready) << "frame 1's summary was not read for the scope";
-    const U64 hashBefore = node->getHashValue();
     headlight->setValue(!headlight->getValue());
-    EXPECT_NE(hashBefore, node->getHashValue());
+    EXPECT_NE(givenHash, node->getHashValue());
     hookRelease.now();
     settle();
     const std::uint64_t withMove = USDRender::settingsSummaryCorrectionCount() - corrections;
     EXPECT_LE(1u, withMove) << "the readers given the provisional summary were not refreshed";
     EXPECT_GE(withoutMove + 1, withMove);
-    EXPECT_EQ(96., mainThreadRod().x2);
-    EXPECT_EQ(48., mainThreadRod().y2);
+    // A hash move leaves the results cached under the earlier hash in place, so the provisional RoD
+    // cached there is gone only if the output metadata was invalidated.
+    const RectD correctedWithMove = cachedRod(givenHash);
+    EXPECT_EQ(96., correctedWithMove.x2) << "the cached provisional RoD was not dropped";
+    EXPECT_EQ(48., correctedWithMove.y2) << "the cached provisional RoD was not dropped";
     EXPECT_EQ(48., rodOf(node).y2);
 
     // A setting the summary does not hold: the provisional summary is the one read.
@@ -1674,7 +1693,8 @@ protected:
         return false;
     }
 
-    // Settles the scene jobs, then waits for each node's settings reads to end.
+    // No settings read may straddle a toggle of the availability flag: a read that began before it
+    // would resolve Scene Default under the old availability.
     static void settleUntilSettingsRead(const std::vector<NodePtr>& nodes)
     {
         settleSceneJobs();

@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cassert>
+#include <cmath>
 #include <iterator>
 #include <list>
 #include <map>
@@ -582,7 +583,41 @@ struct RequestPassItem {
     // The context node is visited under, restricted to what its output can read, and its hash.
     RenderContextPtr context;
     U64 contextKey = 0;
+
+    // The pixel aspect ratio roi is read at on the visited node's grid; 0 reads it at the node's own ratio.
+    double readPar = 0.;
 };
+
+int
+saturatedPixelCoordinate(double v)
+{
+    if (v <= kOfxFlagInfiniteMin) {
+        return kOfxFlagInfiniteMin;
+    }
+    if (v >= kOfxFlagInfiniteMax) {
+        return kOfxFlagInfiniteMax;
+    }
+
+    return (int)v;
+}
+
+/**
+ * @brief The pixels roi covers at mipmap level 0 and pixel aspect par, as RectD::toPixelEnclosing() computes them,
+ * except that a side of roi at the infinite flag stays at it and a side past the int range saturates to the flag.
+ **/
+RectI
+levelZeroPixelRoI(const RectD& roi,
+                  double par)
+{
+    RectI ret;
+
+    ret.x1 = (roi.x1 <= kOfxFlagInfiniteMin) ? kOfxFlagInfiniteMin : saturatedPixelCoordinate(std::floor(roi.x1 / par));
+    ret.y1 = (roi.y1 <= kOfxFlagInfiniteMin) ? kOfxFlagInfiniteMin : saturatedPixelCoordinate(std::floor(roi.y1));
+    ret.x2 = (roi.x2 >= kOfxFlagInfiniteMax) ? kOfxFlagInfiniteMax : saturatedPixelCoordinate(std::ceil(roi.x2 / par));
+    ret.y2 = (roi.y2 >= kOfxFlagInfiniteMax) ? kOfxFlagInfiniteMax : saturatedPixelCoordinate(std::ceil(roi.y2));
+
+    return ret;
+}
 
 /**
  * @brief A visit of node under context, which it restricts to what node's output can read.
@@ -1196,10 +1231,19 @@ visitRequestPassItem(bool useTransforms,
         return eStatusOK;
     }
     const RectD previousFinalRoI = fvRequest->finalData.finalRoi;
+    const RectI pixelRenderWindow = levelZeroPixelRoI(canonicalRenderWindow, (item.readPar != 0.) ? item.readPar : par);
     if (finalRoIEmpty) {
         fvRequest->finalData.finalRoi = canonicalRenderWindow;
+        fvRequest->finalData.finalPixelRoI = pixelRenderWindow;
     } else {
         fvRequest->finalData.finalRoi.merge(canonicalRenderWindow);
+        // Side by side as RectD::merge() does: RectI::merge() replaces a null box outright,
+        // where the canonical merge still takes its sides.
+        RectI& pixelRoI = fvRequest->finalData.finalPixelRoI;
+        pixelRoI.x1 = std::min(pixelRoI.x1, pixelRenderWindow.x1);
+        pixelRoI.y1 = std::min(pixelRoI.y1, pixelRenderWindow.y1);
+        pixelRoI.x2 = std::max(pixelRoI.x2, pixelRenderWindow.x2);
+        pixelRoI.y2 = std::max(pixelRoI.y2, pixelRenderWindow.y2);
     }
     if (newWork) {
         RequestPassNewWork added;
@@ -2265,6 +2309,54 @@ NodeFrameRequest::getFrameViewCanonicalRoI(double time,
         return false;
     }
     *roi = fv->finalData.finalRoi;
+
+    return true;
+}
+
+bool
+NodeFrameRequest::getFrameViewPixelRoI(double time,
+                                       ViewIdx view,
+                                       unsigned int level,
+                                       RectI* roi) const
+{
+    const FrameViewRequest* fv = getFrameViewRequest(time, view);
+
+    if (!fv) {
+        return false;
+    }
+    const RectI& pixel = fv->finalData.finalPixelRoI;
+    // Rounding x2 and y2 up adds 2^level - 1 first, which would overflow a side that close to the flag.
+    const int upperLimit = kOfxFlagInfiniteMax - ((1 << level) - 1);
+    const bool x1Infinite = pixel.x1 <= kOfxFlagInfiniteMin;
+    const bool y1Infinite = pixel.y1 <= kOfxFlagInfiniteMin;
+    const bool x2Infinite = pixel.x2 >= upperLimit;
+    const bool y2Infinite = pixel.y2 >= upperLimit;
+    RectI finite = pixel;
+    if (x1Infinite) {
+        finite.x1 = 0;
+    }
+    if (y1Infinite) {
+        finite.y1 = 0;
+    }
+    if (x2Infinite) {
+        finite.x2 = 0;
+    }
+    if (y2Infinite) {
+        finite.y2 = 0;
+    }
+    *roi = finite.downscalePowerOfTwoSmallestEnclosing(level);
+    if (x1Infinite) {
+        roi->x1 = kOfxFlagInfiniteMin;
+    }
+    if (y1Infinite) {
+        roi->y1 = kOfxFlagInfiniteMin;
+    }
+    if (x2Infinite) {
+        roi->x2 = kOfxFlagInfiniteMax;
+    }
+    if (y2Infinite) {
+        roi->y2 = kOfxFlagInfiniteMax;
+    }
 
     return true;
 }

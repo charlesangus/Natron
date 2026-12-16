@@ -44,6 +44,7 @@
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/RectD.h"
+#include "Engine/RectI.h"
 #include "Engine/RenderScale.h"
 #include "Engine/ViewIdx.h"
 
@@ -326,6 +327,10 @@ struct FrameViewRequestGlobalData
 struct FrameViewRequestFinalData
 {
     RectD finalRoi;
+
+    /// The pixels finalRoi covers at mipmap level 0 on the node's own pixel grid. A side of finalRoi
+    /// at the infinite flag stays at it here.
+    RectI finalPixelRoI;
 };
 
 struct FrameViewPerRequestData
@@ -421,6 +426,12 @@ public:
     std::shared_ptr<void> actionsCacheReservation;
 
     bool getFrameViewCanonicalRoI(double time, ViewIdx view, RectD* roi) const;
+
+    /**
+     * @brief The planned pixel RoI of the frame/view at mipmap level, the smallest one enclosing its
+     * level-0 pixel RoI. Sides at the infinite flag stay at it. False when the frame/view is not planned.
+     **/
+    bool getFrameViewPixelRoI(double time, ViewIdx view, unsigned int level, RectI* roi) const;
 
     const FrameViewRequest* getFrameViewRequest(double time, ViewIdx view) const;
 

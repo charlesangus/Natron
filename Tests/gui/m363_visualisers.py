@@ -60,7 +60,9 @@ HEAVY_SEGMENTS = 999
 HEAVY_POINTS = (HEAVY_SEGMENTS + 1) * (HEAVY_SEGMENTS + 1)
 RUN_OVER_POINTS, RUN_OVER_PRIMITIVES = 0, 1
 COLOUR_TOLERANCE = 0.02
-WHITE_MIN = 150
+# The view is lit, so the white end shows as bright as the lighting allows, not as white: the
+# last corner must reflect at least this many times the light the unvisualised grey grid did.
+BRIGHTER_MIN = 1.5
 GREY_SPREAD = 40
 CORNER_INSET = 0.08
 CYCLES_SAMPLES = 4
@@ -231,6 +233,12 @@ try:
         def greyish(rgb):
             return max(rgb) - min(rgb) <= GREY_SPREAD
 
+        def linear(rgb):
+            def channel(v):
+                v = v / 255.0
+                return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+            return sum(channel(v) for v in rgb) / 3.0
+
         def guide(name):
             """The [count, width, version] of a guide prim, or None while it is not authored."""
             entry = prop("natronGeoGuides", {}).get(name)
@@ -294,7 +302,9 @@ try:
         ok = yield ("until", lambda: len(coloured_prims()) == 1, POLL_TIMEOUT_S)
         require(ok, "Show Visualisers repaints the one grid prim (%r)" % (coloured_prims(),))
         path = coloured_prims()[0]
-        check(num("natronGeoSurfaceColourPrims", 0) == 1, "natronGeoSurfaceColourPrims counts it (%r)" % (prop("natronGeoSurfaceColourPrims"),))
+        # The property is published as the view paints, which may come after the hook sees the prim.
+        ok = yield ("until", lambda: (scene_view().update() or True) and num("natronGeoSurfaceColourPrims", 0) == 1, POLL_TIMEOUT_S)
+        check(ok, "natronGeoSurfaceColourPrims counts it (%r)" % (prop("natronGeoSurfaceColourPrims"),))
         low = colour_at(path, 0)
         high = colour_at(path, GRID_POINTS - 1)
         check(colour_is(low, (0.0, 0.0, 0.0)), "point 0, the ramp's min, takes the Grey preset's black end (%r)" % (low,))
@@ -305,8 +315,10 @@ try:
         yield settle()
         shown = grab_view()
         at_corner = pixel(shown, corner)
-        check(min(at_corner) >= WHITE_MIN and greyish(at_corner),
-              "the screen just inside the last point's corner is white-ish (%r at %r)" % (at_corner, (corner.x(), corner.y())))
+        unvisualised = pixel(before, corner)
+        check(greyish(at_corner) and linear(at_corner) >= BRIGHTER_MIN * linear(unvisualised),
+              "the screen just inside the last point's corner is a grey brighter than the unvisualised grid's (%r, was %r, at %r)"
+              % (at_corner, unvisualised, (corner.x(), corner.y())))
         gt.shot("m363-visualisers.png")
 
         gt.section("a range edit repaints colours only")

@@ -6656,6 +6656,9 @@ SceneViewportRenderer::syncScene(const ScenePayload& payload,
             _imp->framesPerSecond = framesPerSecond;
         }
     } else {
+        if (editor) {
+            editor->prepareEdits();
+        }
         const std::unique_lock<std::shared_mutex> lock = _imp->lockExclusive();
         if (!_imp->sceneStage) {
             // The viewer shows what was asked for: nothing loads until a load is requested.
@@ -6760,6 +6763,7 @@ SceneViewportRenderer::refreshStageEdits()
             return false;
         }
     }
+    editor->prepareEdits();
     bool renderChanged = false;
     {
         const std::unique_lock<std::shared_mutex> lock = _imp->lockExclusive();

@@ -28,19 +28,20 @@
 
 #include "Global/Macros.h"
 
+#include <array>
 #include <string>
 #include <vector>
-
-#include <pxr/base/gf/vec3f.h>
 
 #include "Engine/GeoDetail.h"
 #include "Engine/ViewerVisualisers.h"
 
 NATRON_NAMESPACE_ENTER
 
+using GeoColour3 = std::array<float, 3>;
+
 struct GeoAttribRampResult {
     // One colour per live element of `elementClass`, in dense element order. Empty when `error` is set.
-    std::vector<PXR_NS::GfVec3f> colours;
+    std::vector<GeoColour3> colours;
     std::string error;
     GeoAttribClassEnum elementClass = eGeoAttribClassPoint;
     // The range the colours were mapped with; only meaningful when `hasRange`.
@@ -55,7 +56,7 @@ struct GeoAttribRampResult {
 };
 
 /** @brief The ramp's colour at @p t, linearly interpolated between its keys; @p t is clamped to [0, 1]. */
-PXR_NS::GfVec3f geoVisualiserRampColour(GeoVisualiserRampEnum ramp, double t);
+GeoColour3 geoVisualiserRampColour(GeoVisualiserRampEnum ramp, double t);
 
 /**
  * @brief One colour per element of the visualiser's attribute. Auto resolves to the first class that has

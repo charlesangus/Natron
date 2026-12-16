@@ -161,6 +161,8 @@ public:
 
     bool hasPendingEdits() const override;
 
+    void prepareEdits() override;
+
     bool showsGuidePurpose() const override;
 
     void setGeometrySceneIndex(GeoSceneIndex* sceneIndex) override;

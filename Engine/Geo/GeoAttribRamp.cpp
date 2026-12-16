@@ -29,8 +29,6 @@
 
 NATRON_NAMESPACE_ENTER
 
-using PXR_NS::GfVec3f;
-
 namespace {
 struct RampKey {
     float r, g, b;
@@ -55,7 +53,7 @@ constexpr RampKey kGrey[] = { { 0.f, 0.f, 0.f }, { 1.f, 1.f, 1.f } };
 constexpr RampKey kBlueWhiteRed[] = { { 0.f, 0.f, 1.f }, { 1.f, 1.f, 1.f }, { 1.f, 0.f, 0.f } };
 
 template <std::size_t N>
-GfVec3f
+GeoColour3
 evalKeys(const RampKey (&keys)[N], double t)
 {
     const double x = t * static_cast<double>(N - 1);
@@ -63,7 +61,7 @@ evalKeys(const RampKey (&keys)[N], double t)
     const float f = static_cast<float>(x - static_cast<double>(i));
     const RampKey& a = keys[i];
     const RampKey& b = keys[i + 1];
-    return GfVec3f(a.r + (b.r - a.r) * f, a.g + (b.g - a.g) * f, a.b + (b.b - a.b) * f);
+    return GeoColour3 { a.r + (b.r - a.r) * f, a.g + (b.g - a.g) * f, a.b + (b.b - a.b) * f };
 }
 
 const GeoAttribClassEnum kAutoOrder[] = {
@@ -193,7 +191,7 @@ forEachRun(const GeoIndexMap* map,
 }
 } // namespace
 
-GfVec3f
+GeoColour3
 geoVisualiserRampColour(GeoVisualiserRampEnum ramp,
                         double t)
 {
@@ -234,7 +232,7 @@ geoAttribRamp(const GeoDetail& detail,
     const std::size_t count = map ? static_cast<std::size_t>(map->size()) : 1;
     const int n = attr->tupleSize();
     result.colours.resize(count);
-    GfVec3f* out = result.colours.data();
+    GeoColour3* out = result.colours.data();
 
     if (visualiser.colourMode == eGeoVisualiserColourAsIs) {
         forEachRun(map, pageCount, [&](std::size_t, GeoIndex index, GeoOffset offset, GeoOffset runCount) {
@@ -242,8 +240,8 @@ geoAttribRamp(const GeoDetail& detail,
             for (GeoOffset k = 0; k < runCount; ++k) {
                 readElement(*attr, static_cast<std::size_t>(offset + k), v);
                 const float r = static_cast<float>(v[0]);
-                out[index + k] = n >= 3 ? GfVec3f(r, static_cast<float>(v[1]), static_cast<float>(v[2]))
-                                        : (n == 2 ? GfVec3f(r, static_cast<float>(v[1]), 0.f) : GfVec3f(r));
+                out[index + k] = n >= 3 ? GeoColour3 { r, static_cast<float>(v[1]), static_cast<float>(v[2]) }
+                                        : (n == 2 ? GeoColour3 { r, static_cast<float>(v[1]), 0.f } : GeoColour3 { r, r, r });
             }
         });
 
@@ -292,13 +290,13 @@ geoAttribRamp(const GeoDetail& detail,
     const double width = hi - lo;
     const GeoVisualiserOutsideEnum outside = visualiser.outside;
     const GeoVisualiserRampEnum ramp = visualiser.ramp;
-    const GfVec3f black(0.f);
+    const GeoColour3 black { 0.f, 0.f, 0.f };
     forEachRun(map, pageCount, [&](std::size_t, GeoIndex index, GeoOffset offset, GeoOffset runCount) {
         double v[GeoAttribute::kMaxTupleSize];
         for (GeoOffset k = 0; k < runCount; ++k) {
             readElement(*attr, static_cast<std::size_t>(offset + k), v);
             const double x = reduceElement(v, n, reduction);
-            GfVec3f c = black;
+            GeoColour3 c = black;
             if (width == 0.) {
                 c = geoVisualiserRampColour(ramp, 0.5);
             } else if (!std::isnan(x)) {

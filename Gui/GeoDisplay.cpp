@@ -552,6 +552,15 @@ struct ExtraGuides {
     VtVec3fArray selectedEdges;
 };
 
+std::span<const GfVec3f>
+asGfColours(const std::vector<GeoColour3>& colours)
+{
+    static_assert(sizeof(GeoColour3) == sizeof(GfVec3f) && alignof(GeoColour3) == alignof(GfVec3f),
+                  "ramp colours are passed to USD without a copy");
+
+    return std::span<const GfVec3f>(reinterpret_cast<const GfVec3f*>(colours.data()), colours.size());
+}
+
 GfVec3f
 toVec(const std::array<double, 3>& p)
 {
@@ -1705,8 +1714,8 @@ appendVisualiserVectors(const GeoDetail& detail,
             part.points.push_back(GfVec3f(p[0], p[1], p[2]));
             part.points.push_back(tip);
             if (ramped) {
-                part.colours.push_back(ramp.colours[i]);
-                part.colours.push_back(ramp.colours[i]);
+                part.colours.push_back(GfVec3f(ramp.colours[i][0], ramp.colours[i][1], ramp.colours[i][2]));
+                part.colours.push_back(GfVec3f(ramp.colours[i][0], ramp.colours[i][1], ramp.colours[i][2]));
             }
         } }, 1);
     for (const GuideBuffer& part : parts) {
@@ -3194,6 +3203,18 @@ struct GeoDisplay::Implementation {
     GeoSceneIndex* surfaceColoursIndex = nullptr;
     std::optional<GeoVisualiser> surfaceColoursVisualiser;
     GeoVisualiserPaint surfaceColoursPaint;
+    // Built by prepareEdits() for the next editStage() to take: the conversion of the detail
+    // served, the template's wire with the hash of the template it is of, and the surface colours
+    // with what they were painted from. Thread syncing.
+    std::shared_ptr<GeoUsdConvert> preparedConvert;
+    std::optional<U64> preparedWireHash;
+    TemplateWire preparedWire;
+    std::weak_ptr<const GeoUsdConvert> preparedColoursConvert;
+    GeoSceneIndex* preparedColoursIndex = nullptr;
+    std::optional<GeoVisualiser> preparedColoursVisualiser;
+    std::shared_ptr<const SceneDisplayOverrides> preparedColours;
+    GeoVisualiserPaint preparedColoursPaint;
+    bool hasPreparedColours = false;
     // The convert the served volumes were collected from, the volumes with the boxes read so far,
     // and the generation the reader's next boxes must carry to replace them. Need mutex.
     std::shared_ptr<const GeoUsdConvert> servedVolumesConvert;
@@ -3358,15 +3379,57 @@ struct GeoDisplay::Implementation {
         }
         std::shared_ptr<const SceneDisplayOverrides> painted;
         GeoVisualiserPaint paint;
-        if (visualiser) {
+        if (hasPreparedColours && (preparedColoursConvert.lock() == convert) && (preparedColoursIndex == index) && (preparedColoursVisualiser == visualiser)) {
+            painted = std::move(preparedColours);
+            paint = std::move(preparedColoursPaint);
+        } else if (visualiser) {
             painted = paintSurfaceColours(*convert, index, *visualiser, &paint);
         }
+        dropPreparedColours();
         std::lock_guard<std::mutex> lock(mutex);
         surfaceColoursPaint = std::move(paint);
         surfaceColours = painted;
         surfaceColoursConvert = convert;
         surfaceColoursIndex = index;
         surfaceColoursVisualiser = visualiser;
+    }
+
+    // Paints ahead the surface colours updateSurfaceColours() would, leaving those shown as they are.
+    void prepareSurfaceColours(const std::shared_ptr<const GeoUsdConvert>& convert,
+                               GeoSceneIndex* index,
+                               const GeoDisplayOptions& shown)
+    {
+        std::optional<GeoVisualiser> visualiser;
+        if (convert && shown.showVisualisers) {
+            visualiser = firstActiveColourVisualiser(shown.visualisers);
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if ((surfaceColoursConvert.lock() == convert) && (surfaceColoursIndex == index) && (surfaceColoursVisualiser == visualiser)) {
+                return;
+            }
+        }
+        if (hasPreparedColours && (preparedColoursConvert.lock() == convert) && (preparedColoursIndex == index) && (preparedColoursVisualiser == visualiser)) {
+            return;
+        }
+        dropPreparedColours();
+        if (visualiser) {
+            preparedColours = paintSurfaceColours(*convert, index, *visualiser, &preparedColoursPaint);
+        }
+        preparedColoursConvert = convert;
+        preparedColoursIndex = index;
+        preparedColoursVisualiser = visualiser;
+        hasPreparedColours = true;
+    }
+
+    void dropPreparedColours()
+    {
+        preparedColours.reset();
+        preparedColoursConvert.reset();
+        preparedColoursIndex = nullptr;
+        preparedColoursVisualiser.reset();
+        preparedColoursPaint = GeoVisualiserPaint();
+        hasPreparedColours = false;
     }
 
     // Needs mutex.
@@ -3398,8 +3461,9 @@ struct GeoDisplay::Implementation {
             return std::shared_ptr<const SceneDisplayOverrides>();
         }
         auto overrides = std::make_shared<SceneDisplayOverrides>();
+        const auto colours = asGfColours(ramp.colours);
         for (std::size_t part = 0; part < convert.partitionCount(); ++part) {
-            GeoUsdConvert::ElementValues values = convert.partitionElementValues(part, ramp.elementClass, ramp.colours);
+            GeoUsdConvert::ElementValues values = convert.partitionElementValues(part, ramp.elementClass, colours);
             if (values.interpolation.IsEmpty()) {
                 continue;
             }
@@ -3563,6 +3627,10 @@ GeoDisplay::stagedPayload(const ScenePayload& payload,
             _imp->authoredTemplateKey.clear();
             _imp->authoredVisualisers.clear();
             _imp->guideLayer.Reset();
+            _imp->preparedConvert.reset();
+            _imp->preparedWireHash.reset();
+            _imp->preparedWire = TemplateWire();
+            _imp->dropPreparedColours();
             std::lock_guard<std::mutex> lock(_imp->mutex);
             _imp->converts.clear();
             _imp->clearSurfaceColours();
@@ -3720,6 +3788,54 @@ GeoDisplay::hasPendingEdits() const
     return !_imp->authoredDetails.empty();
 }
 
+void
+GeoDisplay::prepareEdits()
+{
+    if (!_imp->staged || !_imp->stagedGeometry) {
+        _imp->preparedConvert.reset();
+        _imp->preparedWireHash.reset();
+        _imp->preparedWire = TemplateWire();
+        _imp->dropPreparedColours();
+
+        return;
+    }
+    GeoSceneIndex* const index = _imp->targetIndex();
+    const bool fromIndex = _imp->servesFromIndex(index);
+    std::shared_ptr<const GeoUsdConvert> convert;
+    if (fromIndex) {
+        const GeoDetailConstPtr detail = _imp->stagedGeometry->getDetail();
+        const std::shared_ptr<const GeoUsdConvert> served = index->convert();
+        if (served && (served->detail() == detail)) {
+            _imp->preparedConvert.reset();
+            convert = served;
+        } else if (detail) {
+            if (!_imp->preparedConvert || (_imp->preparedConvert->detail() != detail)) {
+                _imp->preparedConvert = std::make_shared<GeoUsdConvert>(detail, GeoUsdConvertOptions());
+            }
+            convert = _imp->preparedConvert;
+        }
+    } else {
+        _imp->preparedConvert.reset();
+        if ((index == _imp->stagedIndex) && !layerRefreshOwed(*_imp->stagedGeometry)) {
+            convert = _imp->stagedGeometry->layerConvert();
+        }
+    }
+    GeoDisplayOptions options;
+    {
+        std::lock_guard<std::mutex> lock(_imp->mutex);
+        options = _imp->options;
+    }
+    if (convert && convert->detail()) {
+        _imp->prepareSurfaceColours(convert, fromIndex ? index : nullptr, options);
+    }
+    const std::optional<GeoViewerLayer::Template> shownTemplate = drawnTemplate(*_imp->stagedGeometry);
+    if (shownTemplate && (!_imp->authored || (shownTemplate->hash != _imp->authoredTemplateHash)) && (shownTemplate->hash != _imp->preparedWireHash)) {
+        _imp->preparedWire = TemplateWire();
+        collectTemplateWire(*shownTemplate->detail, &_imp->preparedWire);
+        _imp->preparedWireHash = shownTemplate->hash;
+    }
+}
+
 bool
 GeoDisplay::editStage(SceneStage& stage,
                       bool* renderChanged)
@@ -3779,7 +3895,11 @@ GeoDisplay::editStage(SceneStage& stage,
         const GeoDetailConstPtr detail = _imp->stagedGeometry->readDetail();
         const std::shared_ptr<const GeoUsdConvert> served = index->convert();
         if (!served || (served->detail() != detail)) {
-            index->update(std::make_shared<GeoUsdConvert>(detail, GeoUsdConvertOptions()), [&](const HdSceneIndexObserver::AddedPrimEntries& added) {
+            std::shared_ptr<GeoUsdConvert> next = std::move(_imp->preparedConvert);
+            if (!next || !detail || (next->detail() != detail)) {
+                next = std::make_shared<GeoUsdConvert>(detail, GeoUsdConvertOptions());
+            }
+            index->update(std::move(next), [&](const HdSceneIndexObserver::AddedPrimEntries& added) {
                 _imp->removeSurfacesUnder(*index, added);
             });
             edited = true;
@@ -4133,7 +4253,13 @@ GeoDisplay::editStage(SceneStage& stage,
     if (shownTemplate) {
         const GeoDetail& detail = *shownTemplate->detail;
         if (templateWireOwed) {
-            collectTemplateWire(detail, &templateWire);
+            if (_imp->preparedWireHash == templateHash) {
+                templateWire = std::move(_imp->preparedWire);
+                _imp->preparedWire = TemplateWire();
+                _imp->preparedWireHash.reset();
+            } else {
+                collectTemplateWire(detail, &templateWire);
+            }
         }
         if (templateMarkersOwed) {
             MarkerContext templateCtx;
@@ -4401,9 +4527,10 @@ GeoDisplay::editStage(SceneStage& stage,
                     removed(name);
                     continue;
                 }
-                // A prim drawn in one colour and one drawn per point differ in their colour's interpolation.
+                // A prim drawn in one colour and one drawn per point differ in their colour's
+                // interpolation. Its summary entry stays, so that its version keeps counting up.
                 if ((i < _imp->authoredVisualisers.size()) && (_imp->authoredVisualisers[i].visualiser.vectorColour != state.visualiser.vectorColour)) {
-                    removed(name);
+                    writer->remove(name);
                 }
                 const std::array<float, 3>& c = state.visualiser.fixedColour;
                 writer->author(name, eGuideShapeSegments, buffer, visualiserLine, GfVec3f(c[0], c[1], c[2]));

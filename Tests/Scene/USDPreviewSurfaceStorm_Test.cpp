@@ -286,8 +286,8 @@ protected:
     }
 
     // The centre pixel of /Quad, which fills the view with red displayColor and st coordinates,
-    // bound to the white material the USDPreviewSurface node authors; texturePath, when not empty,
-    // is the diffuse texture.
+    // bound to the white, specular-free material the USDPreviewSurface node authors; texturePath,
+    // when not empty, is the diffuse texture.
     PXR_NS::GfVec4f drawQuad(bool multiplyByPrimvar,
                              const std::string& texturePath)
     {
@@ -308,6 +308,10 @@ protected:
         if (!texturePath.empty()) {
             setString(material, kUSDPreviewSurfaceParamDiffuseTexture, texturePath);
         }
+        // The MaterialX surface lights its specular lobe with the headlight's full colour, so the
+        // default 0.04 reflectance puts a grey highlight on the centre pixel; the black specular
+        // colour of the specular workflow leaves only the diffuse there.
+        setBool(material, kUSDPreviewSurfaceParamUseSpecularWorkflow, true);
         setBool(material, kUSDPreviewSurfaceParamDiffuseMultiplyByPrimvar, multiplyByPrimvar);
 
         ScenePayload payload;
@@ -350,16 +354,16 @@ protected:
 
     void expectRed(const PXR_NS::GfVec4f& colour)
     {
-        EXPECT_GT(colour[0], 0.3f) << colour;
+        EXPECT_GT(colour[0], 0.2f) << colour;
         EXPECT_LT(colour[1], 0.05f) << colour;
         EXPECT_LT(colour[2], 0.05f) << colour;
     }
 
     void expectWhite(const PXR_NS::GfVec4f& colour)
     {
-        EXPECT_GT(colour[0], 0.3f) << colour;
-        EXPECT_GT(colour[1], 0.3f) << colour;
-        EXPECT_GT(colour[2], 0.3f) << colour;
+        EXPECT_GT(colour[0], 0.2f) << colour;
+        EXPECT_GT(colour[1], 0.2f) << colour;
+        EXPECT_GT(colour[2], 0.2f) << colour;
     }
 
     // A small white image at dir/white.png, its path; empty when it cannot be written.

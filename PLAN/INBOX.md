@@ -437,3 +437,7 @@ The release AppImage's `lib/optional/libgcc/libgcc_s.so.1` needs `GLIBC_2.35` (`
 - refs: M323
 - from: natron-executor-3
 - body: In the M323 - SplineWarp Map Input phase 1 fast gate (run 49827902844, commit 27934a874b, ctest shard 2), USDRenderMoonRayDeepTest failed once and then passed on retry. That branch does not touch MoonRay or deep. Track it with the other flakes.
+
+### 2026-12-16T11:30:00Z — info
+- refs: M750
+- Pre-existing gap noted during M750 - USDRender Settings Without A Camera (natron-executor-6). Setup: USDRenderSettings has Make Active off and no camera chosen, so its Override Shutter goes onto the input's first camera. If something upstream already made another render settings prim active, USDRender renders through that prim's camera instead, and the override lands on a camera that is not rendered. HEAD had the same gap. A small follow-up could resolve the active prim's camera first.

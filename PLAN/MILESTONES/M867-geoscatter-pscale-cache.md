@@ -63,3 +63,4 @@ Code (origin/main, 2026-12-09): `Engine/Nodes/Geometry/GeoScatter.h` (`GeoScatte
   - The other failure was the known MoonRay deep failure, filed to the inbox.
   - Gate 2 (49721356935) passed `^Geo` 117/117, and `GeoScatterNodeTest` passed 5/5 repeats with 0 FAILED.
   - The 1M-point timing for the PR body is not a gate and was not run.
+- **Shipped (2026-12-16):** PR #680 squash-merged to main as a5483ab432. Review fixes: purgeCaches clears the sample cache; attribute order and the inactive-knob key were declined. Gate 3 49725054994 passed `^Geo` 117/117, and PR CI 49728719747 is green.

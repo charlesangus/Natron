@@ -476,6 +476,24 @@ Curve::cloneAndCheckIfChanged(const Curve& other)
     return hasChanged;
 }
 
+// Two keyframes before pos and two after it (last is one past the end), the radius a change
+// reaches through neighbours' derivatives.
+static void
+nearSpanBounds(const KeyFrameSet& keys,
+               KeyFrameSet::const_iterator pos,
+               KeyFrameSet::const_iterator* first,
+               KeyFrameSet::const_iterator* last)
+{
+    *first = pos;
+    for (int i = 0; i < 2 && *first != keys.begin(); ++i) {
+        --*first;
+    }
+    *last = pos;
+    for (int i = 0; i < 3 && *last != keys.end(); ++i) {
+        ++*last;
+    }
+}
+
 void
 Curve::copyKeyFrameFrom(const Curve& other,
                         double time)
@@ -499,14 +517,8 @@ Curve::copyKeyFrameFrom(const Curve& other,
         // The span appendAutomaticKeyTimesNear() refreshes around the keyframe at time, or around
         // the place a removed one left.
         const KeyFrameSet::const_iterator pos = keys.lower_bound(probe);
-        KeyFrameSet::const_iterator first = pos;
-        for (int i = 0; i < 2 && first != keys.begin(); ++i) {
-            --first;
-        }
-        KeyFrameSet::const_iterator last = pos;
-        for (int i = 0; i < 3 && last != keys.end(); ++i) {
-            ++last;
-        }
+        KeyFrameSet::const_iterator first, last;
+        nearSpanBounds(keys, pos, &first, &last);
         span.assign(first, last);
     }
 
@@ -1775,8 +1787,7 @@ Curve::setKeyframeInterpolation_internal(KeyFrameSet::iterator it,
 }
 
 KeyFrameSet::iterator
-Curve::refreshDerivatives(Curve::CurveChangedReasonEnum reason,
-                          KeyFrameSet::iterator key)
+Curve::refreshDerivatives(KeyFrameSet::iterator key)
 {
     KnobContentWrite write;
     // PRIVATE - should not lock
@@ -1883,10 +1894,6 @@ Curve::refreshDerivatives(Curve::CurveChangedReasonEnum reason,
     }
     key = newKeyIt.first;
 
-    if (reason != eCurveChangedReasonDerivativesChanged) {
-        key = evaluateCurveChanged(eCurveChangedReasonDerivativesChanged, key);
-    }
-
     return key;
 } // refreshDerivatives
 
@@ -1958,14 +1965,8 @@ Curve::appendAutomaticKeyTimesNear(KeyFrameSet::const_iterator pos,
             }
         }
     } else {
-        KeyFrameSet::const_iterator first = pos;
-        for (int i = 0; i < 2 && first != keys.begin(); ++i) {
-            --first;
-        }
-        KeyFrameSet::const_iterator last = pos;
-        for (int i = 0; i < 3 && last != keys.end(); ++i) {
-            ++last;
-        }
+        KeyFrameSet::const_iterator first, last;
+        nearSpanBounds(keys, pos, &first, &last);
         for (KeyFrameSet::const_iterator it = first; it != last; ++it) {
             span.push_back(it);
         }
@@ -1999,7 +2000,7 @@ Curve::refreshAutomaticDerivatives(const std::vector<double>& times)
             KeyFrameSet::iterator it = find(times[i]);
             assert(it != _imp->keyFrames.end());
             if (it != _imp->keyFrames.end()) {
-                refreshDerivatives(eCurveChangedReasonDerivativesChanged, it);
+                refreshDerivatives(it);
             }
         }
     }

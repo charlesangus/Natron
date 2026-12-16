@@ -464,7 +464,7 @@ private:
     void refreshAutomaticDerivatives(const std::vector<double>& times);
     void refreshAllAutomaticDerivatives();
 
-    KeyFrameSet::iterator refreshDerivatives(CurveChangedReasonEnum reason, KeyFrameSet::iterator key);
+    KeyFrameSet::iterator refreshDerivatives(KeyFrameSet::iterator key);
     KeyFrameSet::iterator setKeyFrameValueAndTimeNoUpdate(double value, double time, KeyFrameSet::iterator k) WARN_UNUSED_RETURN;
 
     bool mustClamp() const;

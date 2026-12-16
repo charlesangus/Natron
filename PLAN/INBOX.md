@@ -1,5 +1,12 @@
 ## Pending
 
+### 2026-12-16T17:40:00Z — change-request
+- refs: M363
+- Three findings from the review of M363 - Geometry Display Extras on PR #688 were deferred. Each is valid but too big for that PR.
+  1. **Template prims block picking:** a click on a template wireframe can't pick through to the displayed geometry behind it. The renderer's pick pass should skip template prims. Today a click on the template picks nothing, which meets the spec.
+  2. **Element order recomputed per sync:** `Gui/GeoDisplay.cpp` recomputes the per-partition element order on every sync. It could be cached per partition. This runs on the sync thread, so it costs time but doesn't stall the UI.
+  3. **Missing renderers pass the gate silently:** GUI tests that need a renderer the build lacks report SKIP, so the gate passes. Add a gate-wide switch, set in `remote-build.yml`, that turns those SKIPs into failures when the renderer should be present.
+
 ### 2026-12-16T15:50:00Z — info
 - refs: M363
 - Flake: `USDRenderMoonRayDeepTest` failed once and passed on retry in M363 - Geometry Display Extras gate run 49855347701, ctest shard 2. M363 does not touch MoonRay.

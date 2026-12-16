@@ -68,7 +68,11 @@
 #include <QSurfaceFormat>
 
 #include "Engine/AppManager.h"
+#include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoSceneIndex.h"
+#include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
+#include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
@@ -81,6 +85,7 @@
 #include "Engine/ProjectColorManagement.h"
 #include "Engine/Settings.h"
 #include "Engine/ViewerInstance.h"
+#include "Gui/GeoDisplay.h"
 #include "Gui/GuiGLRequirements.h"
 #include "Tests/Scene/CyclesTestUtils.h"
 
@@ -2870,4 +2875,201 @@ TEST_F(SceneViewportStorm, TheSelectionPassDepthIsTheBeautysForATiltedPrim)
         EXPECT_LE(largestDepthDifference(engine, &covered), kDepthParity);
         EXPECT_GT(covered, 5000) << "the plane covers about 8000 pixels";
     });
+}
+
+namespace {
+
+// A grid of @p side by @p side points in the XZ plane at height @p y, joined into quads.
+GeoDetailConstPtr
+makeGeoGrid(int side,
+            double y)
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints(GeoIndex(side) * GeoIndex(side));
+    for (int row = 0; row < side; ++row) {
+        for (int column = 0; column < side; ++column) {
+            b.setPointPosition(first + GeoOffset(row) * side + column, double(column), y, double(row));
+        }
+    }
+    std::vector<std::int32_t> counts;
+    std::vector<GeoOffset> corners;
+    for (int row = 0; row + 1 < side; ++row) {
+        for (int column = 0; column + 1 < side; ++column) {
+            const GeoOffset at = first + GeoOffset(row) * side + column;
+            counts.push_back(4);
+            corners.insert(corners.end(), { at, at + side, at + side + 1, at + 1 });
+        }
+    }
+    b.appendPrimitives(eGeoPrimitivePolygon, counts, corners);
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+
+// A GeoDisplay that logs, in order, the scene index's phases and where its own sync steps begin
+// and end, and says while it prepares.
+class LoggingGeoDisplay
+    : public SceneStageEditor {
+public:
+    ScenePayload stagedPayload(const ScenePayload& payload,
+                               std::string* error) override
+    {
+        return _display.stagedPayload(payload, error);
+    }
+
+    void prepareEdits() override
+    {
+        note("prepareEdits begin");
+        preparing = true;
+        _display.prepareEdits();
+        preparing = false;
+        note("prepareEdits end");
+    }
+
+    bool editStage(SceneStage& stage,
+                   bool* renderChanged) override
+    {
+        note("editStage begin");
+        const bool edited = _display.editStage(stage, renderChanged);
+        note("editStage end");
+
+        return edited;
+    }
+
+    bool hasPendingEdits() const override
+    {
+        return _display.hasPendingEdits();
+    }
+
+    bool showsGuidePurpose() const override
+    {
+        return _display.showsGuidePurpose();
+    }
+
+    void setGeometrySceneIndex(GeoSceneIndex* sceneIndex) override
+    {
+        if (_index) {
+            _index->setTimingCallback({});
+        }
+        _index = sceneIndex;
+        if (_index) {
+            _index->setTimingCallback([this](const char* phase, double /*ms*/) {
+                note(phase);
+            });
+        }
+        _display.setGeometrySceneIndex(sceneIndex);
+    }
+
+    std::shared_ptr<const SceneOverlayLines> overlayLines() const override
+    {
+        return _display.overlayLines();
+    }
+
+    std::shared_ptr<const std::vector<SceneGuides::ServedVolume>> servedVolumes() const override
+    {
+        return _display.servedVolumes();
+    }
+
+    std::vector<std::string> take()
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        std::vector<std::string> taken;
+        taken.swap(_log);
+
+        return taken;
+    }
+
+    GeoSceneIndex* index() const
+    {
+        return _index;
+    }
+
+    std::atomic<bool> preparing { false };
+
+private:
+    void note(const std::string& entry)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _log.push_back(entry);
+    }
+
+    GeoDisplay _display;
+    GeoSceneIndex* _index = nullptr;
+    std::mutex _mutex;
+    std::vector<std::string> _log;
+};
+
+} // namespace
+
+// A sync of moved geometry works out the new snapshot and its diff before it takes the stage lock:
+// the edit made under the lock only commits, and paints made meanwhile draw instead of finding
+// the viewer busy, without the main thread waiting.
+TEST_F(SceneViewportStorm, AGeometrySyncPreparesOutsideTheStageLock)
+{
+    if (_skip) {
+        return;
+    }
+    std::string error;
+    ASSERT_TRUE(GeoLayers::registerPlugin(&error)) << error;
+    const std::shared_ptr<LoggingGeoDisplay> editor = std::make_shared<LoggingGeoDisplay>();
+    _renderer.setStageEditor(editor);
+    ASSERT_TRUE(editor->index() != nullptr) << "Storm serves geometry from its scene index";
+    const std::shared_ptr<GeoViewerLayer> layer = std::make_shared<GeoViewerLayer>("scene-viewport-sync-test");
+    layer->serve(makeGeoGrid(448, 0.));
+    ASSERT_TRUE(syncScene(ScenePayload().withGeometry(layer), &error)) << error;
+    (void)render();
+    const GeoDetailConstPtr moved = makeGeoGrid(448, 1.);
+    layer->serve(moved);
+    (void)editor->take();
+    const double waitedMs = _renderer.getMainThreadWaitMs();
+
+    std::atomic<bool> synced { false };
+    bool syncedOk = false;
+    std::string syncError;
+    _watchdog.setPhase("threaded geometry sync");
+    std::thread syncing([&]() {
+        syncedOk = _renderer.syncScene(ScenePayload().withGeometry(layer), &syncError);
+        synced = true;
+    });
+    int paintsWhilePreparing = 0;
+    int busyWhilePreparing = 0;
+    while (!synced) {
+        const bool before = editor->preparing;
+        const SceneViewportRenderer::RenderStatusEnum status = _renderer.renderIfIdle(_fbo->handle(), kSize, kSize);
+        if (before && editor->preparing) {
+            ++paintsWhilePreparing;
+            if (status == SceneViewportRenderer::eRenderStatusBusy) {
+                ++busyWhilePreparing;
+            }
+        }
+    }
+    syncing.join();
+    EXPECT_TRUE(syncedOk) << syncError;
+    EXPECT_EQ(busyWhilePreparing, 0) << "of " << paintsWhilePreparing << " paints made while the sync prepared";
+    EXPECT_EQ(_renderer.getMainThreadWaitMs(), waitedMs);
+
+    const std::vector<std::string> log = editor->take();
+    const auto at = [&log](const std::string& entry) {
+        return std::find(log.begin(), log.end(), entry) - log.begin();
+    };
+    const std::ptrdiff_t prepareBegin = at("prepareEdits begin"), prepareEnd = at("prepareEdits end");
+    const std::ptrdiff_t editBegin = at("editStage begin"), editEnd = at("editStage end");
+    ASSERT_LT(editEnd, std::ptrdiff_t(log.size()));
+    ASSERT_LT(prepareEnd, editBegin);
+    for (const char* phase : { "geoSnapshot", "geoCompare" }) {
+        EXPECT_GT(at(phase), prepareBegin) << phase;
+        EXPECT_LT(at(phase), prepareEnd) << phase << " was not worked out before the stage lock";
+    }
+    for (const char* phase : { "geoSend", "geoCommit" }) {
+        EXPECT_GT(at(phase), editBegin) << phase;
+        EXPECT_LT(at(phase), editEnd) << phase;
+    }
+    for (std::ptrdiff_t i = editBegin + 1; i < editEnd; ++i) {
+        const std::string& entry = log[std::size_t(i)];
+        EXPECT_TRUE((entry == "geoSend") || (entry == "geoCommit")) << entry << " ran under the stage lock";
+    }
+    EXPECT_EQ(editor->index()->staleCommitCount(), 0u);
+    const std::shared_ptr<const GeoUsdConvert> served = editor->index()->convert();
+    EXPECT_TRUE(served && (served->detail() == moved));
+
+    _renderer.setStageEditor(nullptr);
 }

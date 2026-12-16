@@ -27,11 +27,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <initializer_list>
 #include <map>
 #include <memory>
+#include <ostream>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -2064,4 +2067,323 @@ TEST(GeoSceneIndex, AVolumeOnlyStandInBoxesTheGridBounds)
 
         EXPECT_EQ(pointsOf(index->GetPrim(standInOf(lodRoot(), "centroid"))), VtVec3fArray({ (GfVec3f(lo) + GfVec3f(hi)) * 0.5f })) << kind;
     }
+}
+
+namespace {
+
+using DetailMaker = GeoDetailConstPtr (*)();
+
+struct ParityCase {
+    const char* name;
+    DetailMaker first;
+    DetailMaker second;
+    bool native;
+    bool volume;
+};
+
+void
+PrintTo(const ParityCase& c,
+        std::ostream* os)
+{
+    *os << c.name;
+}
+
+GeoDetailConstPtr
+emptyDetail()
+{
+    GeoDetailBuilder b;
+
+    return finish(b);
+}
+
+const ParityCase kParityCases[] = {
+    { "move", [] { return makeQuads(0.); }, [] { return makeQuads(3.); }, false, false },
+    { "move inside the bounds", [] { return makeQuads(0.); }, [] { return makeQuads(0., false, 0.5); }, false, false },
+    { "pscale", [] { return makePoints(0.5f); }, [] { return makePoints(0.25f); }, false, false },
+    { "topology", [] { return makeQuads(0.); }, [] { return makeQuads(0., true); }, false, false },
+    { "path change", [] { return makeGrouped("b"); }, [] { return makeGrouped("c"); }, false, false },
+    { "retype", [] { return makeRetyped(false, true); }, [] { return makeRetyped(true, true); }, false, false },
+    { "identical", [] { return makeCube(); }, [] { return makeCube(); }, false, false },
+    { "emptied", [] { return makeGrouped(); }, [] { return emptyDetail(); }, false, false },
+    { "instance move", [] { return makeCopies(0.); }, [] { return makeCopies(1.); }, false, false },
+    { "proto indices", [] { return makeCopies(0., 0); }, [] { return makeCopies(0., 1); }, false, false },
+    { "native instance move", [] { return makeQuadCopies(0.); }, [] { return makeQuadCopies(1.); }, true, false },
+    { "volume density", [] { return makeVolume({ { fogCube(1.f), "density" } }); }, [] { return makeVolume({ { fogCube(0.5f), "density" } }); }, false, true },
+    { "volume move", [] { return makeVolume({ { fogCube(1.f, 0.), "density" } }); }, [] { return makeVolume({ { fogCube(1.f, 2.), "density" } }); }, false, true },
+    { "volume rename", [] { return makeVolume({ { fogCube(), "density" } }); }, [] { return makeVolume({ { fogCube(), "smoke" } }); }, false, true },
+};
+
+// Serves @p first, pulls every prim, then serves @p second through update(), or through
+// prepare() and commit() when @p split, recording what it sends.
+struct DrivenIndex {
+    DrivenIndex(const GeoDetailConstPtr& first,
+                const GeoDetailConstPtr& second,
+                const GeoUsdConvertOptions& options,
+                bool split)
+        : index(GeoSceneIndex::New())
+    {
+        index->AddObserver(HdSceneIndexObserverPtr(&recorder));
+        index->update(convertOf(first, options));
+        pullAll(*index);
+        recorder.clear();
+        if (split) {
+            const std::shared_ptr<const GeoSceneIndex::Prepared> prepared = index->prepare(convertOf(second, options));
+            index->commit(*prepared);
+        } else {
+            index->update(convertOf(second, options));
+        }
+    }
+
+    ~DrivenIndex()
+    {
+        index->RemoveObserver(HdSceneIndexObserverPtr(&recorder));
+    }
+
+    Recorder recorder;
+    GeoSceneIndexRefPtr index;
+};
+
+void
+expectSameCounts(const GeoSceneIndex& a,
+                 const GeoSceneIndex& b)
+{
+    EXPECT_EQ(a.removedNoticeCount(), b.removedNoticeCount());
+    EXPECT_EQ(a.addedNoticeCount(), b.addedNoticeCount());
+    EXPECT_EQ(a.generation(), b.generation());
+    const GeoSceneIndex::DirtyCounts da = a.dirtyCounts(), db = b.dirtyCounts();
+    EXPECT_EQ(da.pointsOnly, db.pointsOnly);
+    EXPECT_EQ(da.pointsAndExtent, db.pointsAndExtent);
+    EXPECT_EQ(da.xform, db.xform);
+    EXPECT_EQ(da.topology, db.topology);
+    EXPECT_EQ(da.other, db.other);
+}
+
+void
+expectSameNotices(const Recorder& a,
+                  const Recorder& b)
+{
+    EXPECT_EQ(a.removed, b.removed);
+    EXPECT_EQ(a.added, b.added);
+    ASSERT_EQ(a.dirtied.size(), b.dirtied.size());
+    for (const auto& entry : a.dirtied) {
+        ASSERT_EQ(b.dirtied.count(entry.first), 1u) << entry.first;
+        EXPECT_EQ(entry.second, b.dirtied.at(entry.first)) << entry.first << ": " << describe(entry.second) << "vs " << describe(b.dirtied.at(entry.first));
+    }
+}
+
+class GeoSceneIndexSplit
+    : public ::testing::TestWithParam<ParityCase> {
+};
+
+} // anonymous namespace
+
+TEST_P(GeoSceneIndexSplit, PrepareThenCommitSendsWhatUpdateSends)
+{
+    const ParityCase& c = GetParam();
+    QTemporaryDir updateDir, splitDir;
+    ASSERT_TRUE(updateDir.isValid());
+    ASSERT_TRUE(splitDir.isValid());
+    GeoUsdConvertOptions updateOptions = c.native ? nativeOptions() : GeoUsdConvertOptions();
+    GeoUsdConvertOptions splitOptions = updateOptions;
+    if (c.volume) {
+        updateOptions.volumeDirectory = updateDir.path().toStdString();
+        splitOptions.volumeDirectory = splitDir.path().toStdString();
+    }
+    const GeoDetailConstPtr first = c.first();
+    const GeoDetailConstPtr second = c.second();
+    const DrivenIndex updated(first, second, updateOptions, false);
+    const DrivenIndex split(first, second, splitOptions, true);
+
+    expectSameNotices(updated.recorder, split.recorder);
+    expectSameCounts(*updated.index, *split.index);
+    EXPECT_EQ(pullAll(*updated.index), pullAll(*split.index));
+    EXPECT_EQ(split.index->staleCommitCount(), 0u);
+    EXPECT_EQ(updated.index->staleCommitCount(), 0u);
+}
+
+INSTANTIATE_TEST_CASE_P(Transitions, GeoSceneIndexSplit, ::testing::ValuesIn(kParityCases));
+
+TEST(GeoSceneIndex, PreparingTheServedConvertCommitsNothing)
+{
+    const GeoSceneIndexRefPtr index = GeoSceneIndex::New();
+    const std::shared_ptr<GeoUsdConvert> convert = convertOf(makeQuads(0.));
+    index->update(convert);
+    const std::size_t generation = index->generation();
+    const std::shared_ptr<const GeoSceneIndex::Prepared> prepared = index->prepare(convert);
+    index->commit(*prepared);
+    EXPECT_EQ(index->generation(), generation);
+    EXPECT_EQ(index->staleCommitCount(), 0u);
+    EXPECT_EQ(index->convert(), convert);
+}
+
+TEST(GeoSceneIndex, AStalePreparationIsWorkedOutAgainAtCommit)
+{
+    const GeoDetailConstPtr a = makeQuads(0.), b = makeQuads(3.), c = makeQuads(1.);
+
+    Recorder recorder;
+    const GeoSceneIndexRefPtr index = GeoSceneIndex::New();
+    index->AddObserver(HdSceneIndexObserverPtr(&recorder));
+    index->update(convertOf(a));
+    pullAll(*index);
+    const std::shared_ptr<GeoUsdConvert> next = convertOf(b);
+    const std::shared_ptr<const GeoSceneIndex::Prepared> prepared = index->prepare(next);
+    index->update(convertOf(c));
+    pullAll(*index);
+    recorder.clear();
+    index->commit(*prepared);
+    index->RemoveObserver(HdSceneIndexObserverPtr(&recorder));
+
+    // What serving b straight after c sends.
+    Recorder expected;
+    const GeoSceneIndexRefPtr reference = GeoSceneIndex::New();
+    reference->AddObserver(HdSceneIndexObserverPtr(&expected));
+    reference->update(convertOf(c));
+    pullAll(*reference);
+    expected.clear();
+    reference->update(convertOf(b));
+    reference->RemoveObserver(HdSceneIndexObserverPtr(&expected));
+
+    EXPECT_EQ(index->staleCommitCount(), 1u);
+    EXPECT_EQ(index->convert(), next);
+    EXPECT_FALSE(recorder.silent());
+    expectSameNotices(expected, recorder);
+    const std::map<SdfPath, TfToken> served = pullAll(*index);
+    EXPECT_EQ(served, pullAll(*reference));
+    for (const auto& entry : served) {
+        EXPECT_EQ(pointsOf(index->GetPrim(entry.first)), pointsOf(reference->GetPrim(entry.first))) << entry.first;
+    }
+}
+
+namespace {
+
+#ifdef DEBUG
+constexpr int kConcurrentGridSide = 448;
+#else
+constexpr int kConcurrentGridSide = 1000;
+#endif
+
+// One pass over every path: the grid's points and the copies' translations must all sit at @p y.
+void
+readServed(const GeoSceneIndex& index,
+           const SdfPathVector& paths,
+           double y,
+           std::atomic<int>* mismatches)
+{
+    const std::size_t gridPoints = std::size_t(kConcurrentGridSide) * std::size_t(kConcurrentGridSide);
+    for (const SdfPath& path : paths) {
+        index.GetChildPrimPaths(path);
+        const HdSceneIndexPrim prim = index.GetPrim(path);
+        if (!prim.dataSource) {
+            continue;
+        }
+        if (prim.primType == HdPrimTypeTokens->mesh) {
+            const VtVec3fArray points = pointsOf(prim);
+            if (points.size() == gridPoints) {
+                for (const std::size_t i : { std::size_t(0), gridPoints / 2, gridPoints - 1 }) {
+                    if (double(points[i][1]) != y) {
+                        ++*mismatches;
+                    }
+                }
+            }
+        } else if (prim.primType == HdPrimTypeTokens->instancer) {
+            const VtValue translations = primvarValue(prim, HdInstancerTokens->instanceTranslations);
+            if (!translations.IsHolding<VtVec3fArray>() || translations.UncheckedGet<VtVec3fArray>().size() != 3u) {
+                ++*mismatches;
+                continue;
+            }
+            for (const GfVec3f& t : translations.UncheckedGet<VtVec3fArray>()) {
+                if (double(t[1]) != y) {
+                    ++*mismatches;
+                }
+            }
+        }
+    }
+}
+
+} // anonymous namespace
+
+TEST(GeoSceneIndex, ReadersSeeOnlyTheServedPrimsWhilePreparing)
+{
+    const GeoDetailConstPtr base = makeGridWithCopies(kConcurrentGridSide, 0.);
+    const GeoDetailConstPtr moved = makeGridWithCopies(kConcurrentGridSide, 1.);
+
+    Recorder recorder;
+    const GeoSceneIndexRefPtr index = GeoSceneIndex::New();
+    index->AddObserver(HdSceneIndexObserverPtr(&recorder));
+    index->update(convertOf(base));
+    SdfPathVector paths;
+    for (const auto& entry : pullAll(*index)) {
+        paths.push_back(entry.first);
+    }
+    ASSERT_FALSE(paths.empty());
+    recorder.clear();
+
+    std::atomic<bool> go { false };
+    std::atomic<bool> done { false };
+    std::atomic<int> mismatches { 0 };
+    std::atomic<int> failures { 0 };
+    std::atomic<int> passes { 0 };
+    std::shared_ptr<const GeoSceneIndex::Prepared> prepared;
+    std::thread preparer([&] {
+        while (!go) {
+            std::this_thread::yield();
+        }
+        try {
+            for (int i = 0; i < 20; ++i) {
+                prepared = index->prepare(convertOf(moved));
+            }
+        } catch (...) {
+            ++failures;
+        }
+        done = true;
+    });
+    std::vector<std::thread> readers;
+    for (int r = 0; r < 4; ++r) {
+        readers.emplace_back([&] {
+            while (!go) {
+                std::this_thread::yield();
+            }
+            try {
+                do {
+                    readServed(*index, paths, 0., &mismatches);
+                    ++passes;
+                } while (!done);
+            } catch (...) {
+                ++failures;
+            }
+        });
+    }
+    go = true;
+    preparer.join();
+    for (std::thread& reader : readers) {
+        reader.join();
+    }
+    EXPECT_EQ(failures.load(), 0);
+    EXPECT_EQ(mismatches.load(), 0);
+    EXPECT_GE(passes.load(), 4);
+    EXPECT_TRUE(recorder.silent());
+    ASSERT_TRUE(prepared != nullptr);
+
+    index->commit(*prepared);
+    index->RemoveObserver(HdSceneIndexObserverPtr(&recorder));
+    EXPECT_EQ(index->staleCommitCount(), 0u);
+    EXPECT_TRUE(recorder.added.empty());
+    EXPECT_TRUE(recorder.removed.empty());
+    EXPECT_FALSE(recorder.dirtied.empty());
+
+    std::vector<std::thread> after;
+    for (int r = 0; r < 4; ++r) {
+        after.emplace_back([&] {
+            try {
+                readServed(*index, paths, 1., &mismatches);
+            } catch (...) {
+                ++failures;
+            }
+        });
+    }
+    for (std::thread& reader : after) {
+        reader.join();
+    }
+    EXPECT_EQ(failures.load(), 0);
+    EXPECT_EQ(mismatches.load(), 0);
 }

@@ -133,6 +133,8 @@ public:
     ScenePayload stagedPayload(const ScenePayload& payload,
                                std::string* error) override;
 
+    void prepareEdits() override;
+
     bool editStage(SceneStage& stage,
                    bool* renderChanged) override;
 

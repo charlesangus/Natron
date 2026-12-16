@@ -27,8 +27,12 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <functional>
+#include <iostream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1114,4 +1118,122 @@ TEST_F(GeoDisplayMarkersTest, AFogVolumePackedTwiceIsDrawnThroughBothInstancers)
         const PXR_NS::GfRay ray(PXR_NS::GfVec3d(centre[0], centre[1], 10.), PXR_NS::GfVec3d(0., 0., -1.));
         EXPECT_EQ(SceneGuides::hitVolume(ray, *served, std::vector<int> { 0 }, &entering, &leaving), 0) << centre;
     }
+}
+
+namespace {
+
+// A grid of @p side by @p side points in the XZ plane at height @p y, joined into quads.
+GeoDetailConstPtr
+makeGrid(int side,
+         double y)
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints(GeoIndex(side) * GeoIndex(side));
+    for (int row = 0; row < side; ++row) {
+        for (int column = 0; column < side; ++column) {
+            b.setPointPosition(first + GeoOffset(row) * side + column, double(column), y, double(row));
+        }
+    }
+    std::vector<std::int32_t> counts;
+    std::vector<GeoOffset> corners;
+    for (int row = 0; row + 1 < side; ++row) {
+        for (int column = 0; column + 1 < side; ++column) {
+            const GeoOffset at = first + GeoOffset(row) * side + column;
+            counts.push_back(4);
+            corners.insert(corners.end(), { at, at + side, at + side + 1, at + 1 });
+        }
+    }
+    b.appendPrimitives(eGeoPrimitivePolygon, counts, corners);
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+
+// The scene index's phases in the order they ended, with the bounds of the edit between them.
+struct PhaseLog {
+    void note(const std::string& phase)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        phases.push_back(phase);
+    }
+
+    std::vector<std::string> take()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        std::vector<std::string> taken;
+        taken.swap(phases);
+
+        return taken;
+    }
+
+    std::mutex mutex;
+    std::vector<std::string> phases;
+};
+
+double
+millisecondsOf(const std::function<void()>& step)
+{
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    step();
+
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
+
+} // namespace
+
+// A view's sync prepares the move before it takes the stage lock, so the edit made under the lock
+// only commits: the snapshot and the diff are worked out before it starts.
+TEST_F(GeoDisplayMarkersTest, APreparedMoveLeavesOnlyTheCommitToTheEdit)
+{
+    PhaseLog log;
+    const GeoSceneIndexRefPtr index = GeoSceneIndex::New();
+    index->setTimingCallback([&log](const char* phase, double /*ms*/) {
+        log.note(phase);
+    });
+    _display.setGeometrySceneIndex(get_pointer(index));
+
+    const auto syncMove = [&](int side, double* prepareMs, double* editMs) {
+        serve(makeGrid(side, 0.));
+        sync();
+        const GeoDetailConstPtr moved = makeGrid(side, 1.);
+        serve(moved);
+        log.take();
+        std::string error;
+        _stage.sync(_display.stagedPayload(_payload, &error));
+        EXPECT_TRUE(error.empty()) << error;
+        *prepareMs = millisecondsOf([&]() { _display.prepareEdits(); });
+        log.note("editStage begin");
+        *editMs = millisecondsOf([&]() { _display.editStage(_stage, nullptr); });
+        log.note("editStage end");
+        const std::shared_ptr<const GeoUsdConvert> served = index->convert();
+        EXPECT_TRUE(served && (served->detail() == moved));
+
+        return log.take();
+    };
+
+    double prepareMs = 0., editMs = 0.;
+    const std::vector<std::string> phases = syncMove(448, &prepareMs, &editMs);
+    const auto at = [&phases](const std::string& phase) {
+        return std::find(phases.begin(), phases.end(), phase) - phases.begin();
+    };
+    const std::ptrdiff_t begin = at("editStage begin"), end = at("editStage end");
+    ASSERT_LT(end, std::ptrdiff_t(phases.size()));
+    for (const char* phase : { "geoSnapshot", "geoCompare" }) {
+        EXPECT_LT(at(phase), begin) << phase << " was not reported before the edit";
+    }
+    for (const char* phase : { "geoSend", "geoCommit" }) {
+        EXPECT_GT(at(phase), begin) << phase;
+        EXPECT_LT(at(phase), end) << phase;
+    }
+    for (std::ptrdiff_t i = begin + 1; i < end; ++i) {
+        EXPECT_TRUE((phases[std::size_t(i)] == "geoSend") || (phases[std::size_t(i)] == "geoCommit")) << phases[std::size_t(i)] << " ran in the edit";
+    }
+    EXPECT_EQ(index->staleCommitCount(), 0u);
+
+#ifndef DEBUG
+    syncMove(1000, &prepareMs, &editMs);
+    std::cout << "[ MEASURE  ] 1M points: prepareEdits " << prepareMs << " ms, editStage (the exclusive section) " << editMs << " ms" << std::endl;
+#endif
+
+    _display.setGeometrySceneIndex(nullptr);
+    index->setTimingCallback({});
 }

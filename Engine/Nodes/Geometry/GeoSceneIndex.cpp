@@ -925,6 +925,21 @@ struct GeoSceneIndex::Snapshot {
     void splitByViewportLod(const SdfPath& instancerPath, const ValuesReader& valuesOf);
 };
 
+struct GeoSceneIndex::Prepared {
+    // The snapshot served when this was prepared; the preparation is stale once another is.
+    std::shared_ptr<const Snapshot> base;
+    // Null when empty.
+    std::shared_ptr<const Snapshot> next;
+    // The convert asked for, null for none or a rejected one.
+    std::shared_ptr<GeoUsdConvert> convert;
+    HdSceneIndexObserver::RemovedPrimEntries removed;
+    HdSceneIndexObserver::AddedPrimEntries added;
+    HdSceneIndexObserver::DirtiedPrimEntries dirtied;
+    DirtyCounts dirtyKinds;
+    // The convert asked for was already served when this was prepared.
+    bool empty = true;
+};
+
 HdContainerDataSourceHandle
 GeoSceneIndex::Snapshot::buildInstancePrimvars(const Prim& prim,
                                                const GeoUsdValueMap* values) const
@@ -1665,21 +1680,32 @@ GeoSceneIndex::volumePaths() const
     return paths;
 }
 
-void
-GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next,
-                      const std::function<void(const HdSceneIndexObserver::AddedPrimEntries&)>& beforeAdding)
+std::shared_ptr<const GeoSceneIndex::Prepared>
+GeoSceneIndex::prepare(std::shared_ptr<GeoUsdConvert> next) const
 {
+    return prepareFrom(std::move(next), true, true);
+}
+
+std::shared_ptr<const GeoSceneIndex::Prepared>
+GeoSceneIndex::prepareFrom(std::shared_ptr<GeoUsdConvert> next,
+                           bool adopt,
+                           bool diffDirties) const
+{
+    auto prepared = std::make_shared<Prepared>();
     if (next && next->options().inputScene) {
         TF_CODING_ERROR("GeoSceneIndex cannot serve a convert authored over an input scene");
         next.reset();
     }
     const std::shared_ptr<const Snapshot> before = snapshot();
+    prepared->base = before;
+    prepared->convert = next;
     if (next == before->convert) {
-        return;
+        return prepared;
     }
+    prepared->empty = false;
     // Partition signatures hash the detail only, so they say nothing across differing options.
     const bool sameSource = next && before->convert && sameOptions(next->options(), before->convert->options());
-    if (sameSource) {
+    if (sameSource && adopt) {
         const PhaseTimer adoptTimer(_timing, "geoAdopt");
         next->adoptUnchangedPartitions(*before->convert);
     }
@@ -1824,12 +1850,11 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next,
 
     snapshotTimer.stop(valuesMs);
 
-    HdSceneIndexObserver::RemovedPrimEntries removed;
-    HdSceneIndexObserver::AddedPrimEntries added;
-    HdSceneIndexObserver::DirtiedPrimEntries dirtied;
+    HdSceneIndexObserver::RemovedPrimEntries& removed = prepared->removed;
+    HdSceneIndexObserver::AddedPrimEntries& added = prepared->added;
+    HdSceneIndexObserver::DirtiedPrimEntries& dirtied = prepared->dirtied;
     // Diffed even with no observer, so that the counts include the prims a later observer finds
     // by traversal; dirtied locators matter to observers only.
-    const bool observed = _IsObserved();
     {
         PhaseTimer compareTimer(_timing, "geoCompare");
         const double snapshotValuesMs = valuesMs;
@@ -1877,7 +1902,7 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next,
                 added.emplace_back(path, b.type);
                 continue;
             }
-            if (!observed) {
+            if (!diffDirties) {
                 continue;
             }
             HdDataSourceLocatorSet locators;
@@ -1966,62 +1991,105 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next,
         }
     }
 
+    prepared->next = std::move(after);
+    DirtyCounts& kinds = prepared->dirtyKinds;
+    const HdDataSourceLocator points = HdPrimvarsSchema::GetPointsLocator();
+    const HdDataSourceLocator extent = HdExtentSchema::GetDefaultLocator();
+    const HdDataSourceLocator xformLocator = HdXformSchema::GetDefaultLocator();
+    const HdDataSourceLocator meshTopology = HdMeshSchema::GetTopologyLocator();
+    const HdDataSourceLocator curvesTopology = HdBasisCurvesSchema::GetTopologyLocator();
+    for (const HdSceneIndexObserver::DirtiedPrimEntry& entry : dirtied) {
+        bool hasPoints = false, hasExtent = false, hasXform = false, hasTopology = false;
+        std::size_t count = 0;
+        for (const HdDataSourceLocator& l : entry.dirtyLocators) {
+            ++count;
+            hasPoints = hasPoints || l == points;
+            hasExtent = hasExtent || l == extent;
+            hasXform = hasXform || l == xformLocator;
+            hasTopology = hasTopology || l == meshTopology || l == curvesTopology;
+        }
+        if (hasTopology) {
+            ++kinds.topology;
+        } else if (hasPoints && count == 1) {
+            ++kinds.pointsOnly;
+        } else if (hasPoints && hasExtent && count == 2) {
+            ++kinds.pointsAndExtent;
+        } else if (hasXform && count == 1) {
+            ++kinds.xform;
+        } else {
+            ++kinds.other;
+        }
+    }
+
+    return prepared;
+}
+
+void
+GeoSceneIndex::commit(const Prepared& prepared,
+                      const std::function<void(const HdSceneIndexObserver::AddedPrimEntries&)>& beforeAdding)
+{
+    bool stale = false;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        stale = _snapshot != prepared.base;
+    }
+    if (!stale && prepared.empty) {
+        return;
+    }
+    const PhaseTimer commitTimer(_timing, "geoCommit");
+    if (!stale) {
+        publish(prepared, beforeAdding);
+
+        return;
+    }
+    ++_staleCommits;
+    // The convert has answered field queries since its adoption, so it cannot adopt again.
+    const std::shared_ptr<const Prepared> redone = prepareFrom(prepared.convert, false, _IsObserved());
+    if (!redone->empty) {
+        publish(*redone, beforeAdding);
+    }
+}
+
+void
+GeoSceneIndex::publish(const Prepared& prepared,
+                       const std::function<void(const HdSceneIndexObserver::AddedPrimEntries&)>& beforeAdding)
+{
     const PhaseTimer sendTimer(_timing, "geoSend");
-    if (beforeAdding && !added.empty()) {
-        beforeAdding(added);
+    if (beforeAdding && !prepared.added.empty()) {
+        beforeAdding(prepared.added);
     }
     {
         std::lock_guard<std::mutex> lock(_mutex);
-        _snapshot = after;
+        _snapshot = prepared.next;
     }
     ++_generation;
-    _removedNotices += removed.size();
-    _addedNotices += added.size();
-    if (!observed) {
+    _removedNotices += prepared.removed.size();
+    _addedNotices += prepared.added.size();
+    if (!_IsObserved()) {
         return;
     }
-    if (!removed.empty()) {
-        _SendPrimsRemoved(removed);
+    if (!prepared.removed.empty()) {
+        _SendPrimsRemoved(prepared.removed);
     }
-    if (!added.empty()) {
-        _SendPrimsAdded(added);
+    if (!prepared.added.empty()) {
+        _SendPrimsAdded(prepared.added);
     }
-    if (!dirtied.empty()) {
-        std::size_t pointsOnly = 0, pointsAndExtent = 0, xform = 0, topology = 0, other = 0;
-        const HdDataSourceLocator points = HdPrimvarsSchema::GetPointsLocator();
-        const HdDataSourceLocator extent = HdExtentSchema::GetDefaultLocator();
-        const HdDataSourceLocator xformLocator = HdXformSchema::GetDefaultLocator();
-        const HdDataSourceLocator meshTopology = HdMeshSchema::GetTopologyLocator();
-        const HdDataSourceLocator curvesTopology = HdBasisCurvesSchema::GetTopologyLocator();
-        for (const HdSceneIndexObserver::DirtiedPrimEntry& entry : dirtied) {
-            bool hasPoints = false, hasExtent = false, hasXform = false, hasTopology = false;
-            std::size_t count = 0;
-            for (const HdDataSourceLocator& l : entry.dirtyLocators) {
-                ++count;
-                hasPoints = hasPoints || l == points;
-                hasExtent = hasExtent || l == extent;
-                hasXform = hasXform || l == xformLocator;
-                hasTopology = hasTopology || l == meshTopology || l == curvesTopology;
-            }
-            if (hasTopology) {
-                ++topology;
-            } else if (hasPoints && count == 1) {
-                ++pointsOnly;
-            } else if (hasPoints && hasExtent && count == 2) {
-                ++pointsAndExtent;
-            } else if (hasXform && count == 1) {
-                ++xform;
-            } else {
-                ++other;
-            }
-        }
-        _dirtyPointsOnly += pointsOnly;
-        _dirtyPointsAndExtent += pointsAndExtent;
-        _dirtyXform += xform;
-        _dirtyTopology += topology;
-        _dirtyOther += other;
-        _SendPrimsDirtied(dirtied);
+    if (!prepared.dirtied.empty()) {
+        _dirtyPointsOnly += prepared.dirtyKinds.pointsOnly;
+        _dirtyPointsAndExtent += prepared.dirtyKinds.pointsAndExtent;
+        _dirtyXform += prepared.dirtyKinds.xform;
+        _dirtyTopology += prepared.dirtyKinds.topology;
+        _dirtyOther += prepared.dirtyKinds.other;
+        _SendPrimsDirtied(prepared.dirtied);
     }
+}
+
+void
+GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next,
+                      const std::function<void(const HdSceneIndexObserver::AddedPrimEntries&)>& beforeAdding)
+{
+    // Unobserved, dirties are dropped at commit, so the diff skips the value reads they need.
+    commit(*prepareFrom(std::move(next), true, _IsObserved()), beforeAdding);
 }
 
 std::size_t
@@ -2053,6 +2121,12 @@ std::size_t
 GeoSceneIndex::generation() const
 {
     return _generation;
+}
+
+std::size_t
+GeoSceneIndex::staleCommitCount() const
+{
+    return _staleCommits;
 }
 
 void

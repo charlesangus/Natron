@@ -1045,9 +1045,9 @@ TEST_F(USDRenderCyclesTest, AbortOfALargeFrameReturnsPromptly)
     static const int owner = 0;
     for (int refine = 0; refine < 2; ++refine) {
         const char* const mode = refine ? "refining" : "not refining";
-        HydraRender::release(&owner);
-        EXPECT_EQ(0u, HydraRender::getCpuEngineCount());
-        EXPECT_TRUE(HydraRender::waitForReapedEngines(30000)) << mode;
+        // release() only queues the release on the render thread; this waits for it and for the reaper.
+        EXPECT_TRUE(HydraRender::releaseAllCpuEnginesAndWait(30000)) << mode;
+        EXPECT_EQ(0u, HydraRender::getCpuEngineCount()) << mode;
         HydraRender::setRendererSettings(kRenderDelegateCyclesId, fixedSampling(1000000));
         HydraRender::Request request;
         ASSERT_TRUE(cyclesRequest(reader, &owner, &request));
@@ -1076,10 +1076,16 @@ TEST_F(USDRenderCyclesTest, AbortOfALargeFrameReturnsPromptly)
         std::string error;
         EXPECT_TRUE(HydraRender::render(request, &result, &error)) << mode << ": " << error;
         EXPECT_GT(HydraRender::getEngineBuildCount(), builds) << mode;
-        EXPECT_FALSE(result.aovs.empty()) << mode;
+        // The request names no AOV, so the frame comes back in rgba and depth. The near cube at the centre shows
+        // the new engine rendered the request's scene, not the empty stage the reaped engine was handed with.
+        const std::size_t pixels = (std::size_t)kLargeSize * (std::size_t)kLargeSize;
+        ASSERT_EQ(pixels * 4, result.rgba.size()) << mode;
+        ASSERT_EQ(pixels, result.depth.size()) << mode;
+        const std::size_t centre = (std::size_t)(kLargeSize / 2) * (std::size_t)kLargeSize + (std::size_t)(kLargeSize / 2);
+        EXPECT_NEAR(1.f, result.rgba[centre * 4 + 3], 1e-3f) << mode;
+        EXPECT_NEAR(kNearDistance, result.depth[centre], 1e-2f) << mode;
     }
-    HydraRender::release(&owner);
-    EXPECT_TRUE(HydraRender::waitForReapedEngines(30000));
+    EXPECT_TRUE(HydraRender::releaseAllCpuEnginesAndWait(30000));
 }
 
 // With the per-effect thread count at 2, Cycles renders on 2 threads: the process uses no more

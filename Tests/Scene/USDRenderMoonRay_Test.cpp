@@ -638,17 +638,52 @@ TEST_F(USDRenderMoonRayTest, AbortOfALargeFrameReturnsPromptly)
     EXPECT_NE(std::string::npos, aborted.error.find("cancelled")) << aborted.error;
 
     TestWatchdog::setPhase("render after abort");
+    typedef std::chrono::steady_clock Clock;
     const std::uint64_t builds = HydraRender::getEngineBuildCount();
     HydraRender::setRendererSettings(kMoonRayRendererId, pixelSamples(2));
     HydraRender::Result result;
     std::string error;
+    const Clock::time_point renderStart = Clock::now();
     EXPECT_TRUE(HydraRender::render(request, &result, &error)) << error;
-    EXPECT_GT(HydraRender::getEngineBuildCount(), builds);
-    EXPECT_FALSE(result.aovs.empty());
+    const double renderSeconds = std::chrono::duration<double>(Clock::now() - renderStart).count();
+    const std::uint64_t madeAfter = HydraRender::getEngineBuildCount() - builds;
+    std::printf("[ ABORT    ] MoonRay %dx%d: the next render took %.3f s, %d passes, %llu engines made (%d remade), load %.3f s, total %.3f s\n",
+                kLargeSize,
+                kLargeSize,
+                renderSeconds,
+                result.trace.passes,
+                (unsigned long long)madeAfter,
+                result.trace.remakes,
+                result.trace.loadSeconds,
+                result.trace.totalSeconds);
+    EXPECT_GT(madeAfter, 0u);
+    // The next engine is made only once the reaped one is destroyed, so only the new session's render process is
+    // left, given the time AbortEndsTheRenderProcessPromptly allows an ended session's process to exit.
+    const std::chrono::milliseconds kShutdownBound(2500);
+    const Clock::time_point renderedAt = Clock::now();
+    while ((execCompChildren().size() > 1) && (Clock::now() - renderedAt < kShutdownBound)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_LE(execCompChildren().size(), 1u);
+    // The request names no AOV, so the frame comes back in rgba and depth.
+    const std::size_t pixels = (std::size_t)kLargeSize * (std::size_t)kLargeSize;
+    ASSERT_EQ(pixels * 4, result.rgba.size());
+    ASSERT_EQ(pixels, result.depth.size());
+    const int scale = kLargeSize / kSize;
+    const std::size_t left = (std::size_t)(kRow * scale + scale / 2) * (std::size_t)kLargeSize + (std::size_t)(kLeftColumn * scale + scale / 2);
+    EXPECT_NEAR(1.f, result.rgba[left * 4 + 3], 1e-3f);
+    EXPECT_NEAR(kFaceDistance, result.depth[left], 0.01f);
 
     TestWatchdog::setPhase("release");
-    HydraRender::release(&owner);
-    EXPECT_TRUE(HydraRender::waitForReapedEngines(30000));
+    // release() only queues the release on the render thread; this waits for it and for the reaper.
+    EXPECT_TRUE(HydraRender::releaseAllCpuEnginesAndWait(30000));
+    // Arras reaps the render process on a thread of its own once the session has ended, so it may outlive the
+    // engine briefly; the bound is Arras's own wait for a process to stop, then for its SIGTERM.
+    const std::chrono::seconds kExitBound(10);
+    const Clock::time_point releasedAt = Clock::now();
+    while (!execCompChildren().empty() && (Clock::now() - releasedAt < kExitBound)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
     EXPECT_TRUE(execCompChildren().empty());
 }
 

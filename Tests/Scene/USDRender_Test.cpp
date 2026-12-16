@@ -1314,6 +1314,119 @@ TEST_F(USDRenderNodeTest, ASummaryReadWhileTheHashMovesIsReadAgainForTheScope)
     EXPECT_LT(reuses, USDRender::settingsSummaryReuseCount());
 }
 
+// The main thread is given a provisional summary while the settings worker reads the frame's. When
+// the node's hash moves during that read, the read is not kept; the frame is read again under the
+// hash the node is at, and the readers given the provisional summary see the summary of that read
+// with no other edit.
+// A provisional summary equal to the one read refreshes nothing.
+TEST_F(USDRenderNodeTest, AProvisionalSettingsSummaryIsCorrectedWhenTheHashMovesDuringTheRead)
+{
+    NodePtr settings;
+    NodePtr node = createRender(kFixture, &settings);
+    ASSERT_TRUE(node != nullptr);
+    USDRender* render = renderOf(node);
+    ASSERT_TRUE(render != nullptr);
+    KnobBool* headlight = dynamic_cast<KnobBool*>(node->getKnobByName(kUSDRenderParamHeadlight).get());
+    ASSERT_TRUE(headlight != nullptr);
+    USDRenderSettings* settingsEffect = dynamic_cast<USDRenderSettings*>(settings->getEffectInstance().get());
+    ASSERT_TRUE(settingsEffect != nullptr);
+    ASSERT_TRUE(settingsEffect->renderSettings() != nullptr);
+    KnobInt* udimTile = dynamic_cast<KnobInt*>(settingsEffect->renderSettings()->knob(kRenderDelegateUtilityId, kUtilitySettingUdimTile).get());
+    ASSERT_TRUE(udimTile != nullptr);
+    const auto settle = [render]() {
+        settleSceneJobs();
+        EXPECT_TRUE(render->waitForSettingsReads(30000)) << "the settings reads did not end";
+    };
+    // Asked on the main thread, which never reads the settings itself.
+    const auto mainThreadRod = [node, render]() {
+        RectD rod;
+        EXPECT_EQ(eStatusOK, render->getRegionOfDefinition(node->getHashValue(), 1., RenderScale::identity, ViewIdx(0), &rod));
+
+        return rod;
+    };
+    (void)rodOf(node);
+    settle();
+    ASSERT_EQ((double)kHeight, mainThreadRod().y2);
+
+    // Without a move of the hash, the provisional summary (the last one read) is corrected.
+    std::uint64_t corrections = USDRender::settingsSummaryCorrectionCount();
+    {
+        SceneWorker::InteractiveRender holdSettingsReads;
+        ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", 64, 32));
+        EXPECT_EQ((double)kHeight, mainThreadRod().y2) << "the settings were read before the main thread asked";
+    }
+    settle();
+    const std::uint64_t withoutMove = USDRender::settingsSummaryCorrectionCount() - corrections;
+    EXPECT_LE(1u, withoutMove);
+    EXPECT_EQ(64., mainThreadRod().x2);
+    EXPECT_EQ(32., mainThreadRod().y2);
+
+    // The Headlight is outside the settings scope: it moves the hash while the worker reads frame 1.
+    struct HookState {
+        std::promise<void> entered;
+        std::promise<void> release;
+        std::shared_future<void> released;
+        std::atomic<bool> armed { true };
+    };
+    const std::shared_ptr<HookState> state = std::make_shared<HookState>();
+    state->released = state->release.get_future().share();
+    std::future<void> entered = state->entered.get_future();
+    USDRender::setSettingsScopeStoreHookForTesting([state](double time) {
+        if ((std::abs(time - 1.) < 0.5) && state->armed.exchange(false)) {
+            state->entered.set_value();
+            state->released.wait();
+        } });
+    struct HookRelease {
+        std::shared_ptr<HookState> held;
+        bool done;
+
+        void now()
+        {
+            if (done) {
+                return;
+            }
+            done = true;
+            USDRender::setSettingsScopeStoreHookForTesting(std::function<void(double)>());
+            held->release.set_value();
+        }
+
+        ~HookRelease()
+        {
+            now();
+        }
+    } hookRelease { state, false };
+
+    corrections = USDRender::settingsSummaryCorrectionCount();
+    {
+        SceneWorker::InteractiveRender holdSettingsReads;
+        ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", 96, 48));
+        EXPECT_EQ(32., mainThreadRod().y2) << "the settings were read before the main thread asked";
+    }
+    ASSERT_TRUE(entered.wait_for(std::chrono::seconds(30)) == std::future_status::ready) << "frame 1's summary was not read for the scope";
+    const U64 hashBefore = node->getHashValue();
+    headlight->setValue(!headlight->getValue());
+    EXPECT_NE(hashBefore, node->getHashValue());
+    hookRelease.now();
+    settle();
+    const std::uint64_t withMove = USDRender::settingsSummaryCorrectionCount() - corrections;
+    EXPECT_LE(1u, withMove) << "the readers given the provisional summary were not refreshed";
+    EXPECT_GE(withoutMove + 1, withMove);
+    EXPECT_EQ(96., mainThreadRod().x2);
+    EXPECT_EQ(48., mainThreadRod().y2);
+    EXPECT_EQ(48., rodOf(node).y2);
+
+    // A setting the summary does not hold: the provisional summary is the one read.
+    corrections = USDRender::settingsSummaryCorrectionCount();
+    {
+        SceneWorker::InteractiveRender holdSettingsReads;
+        udimTile->setValue(udimTile->getValue() + 1);
+        EXPECT_EQ(48., mainThreadRod().y2);
+    }
+    settle();
+    EXPECT_EQ(corrections, USDRender::settingsSummaryCorrectionCount()) << "a provisional summary equal to the one read refreshed the readers";
+    EXPECT_EQ(48., mainThreadRod().y2);
+}
+
 TEST_F(USDRenderNodeTest, ASettingsKnobEditEvaluatesTheSettingsSummaryAgain)
 {
     NodePtr settings, transform;
@@ -1561,6 +1674,17 @@ protected:
         return false;
     }
 
+    // Settles the scene jobs, then waits for each node's settings reads to end.
+    static void settleUntilSettingsRead(const std::vector<NodePtr>& nodes)
+    {
+        settleSceneJobs();
+        for (const NodePtr& node : nodes) {
+            USDRender* render = renderOf(node);
+            ASSERT_TRUE(render != nullptr);
+            ASSERT_TRUE(render->waitForSettingsReads(30000)) << "the settings reads of " << node->getScriptName_mt_safe() << " did not end";
+        }
+    }
+
     // Renders node, which must fail, and returns the node's persistent error.
     static std::string renderError(const NodePtr& node)
     {
@@ -1655,8 +1779,10 @@ TEST_F(USDRenderRendererTest, SceneDefaultFallsBackToNatronUtilityThenStorm)
     EXPECT_EQ(std::string(kRenderDelegateStormId), activeRendererOf(bare, &error)) << error;
 
     // Fresh nodes, as a node keeps the renderer it resolved from its settings until they change.
-    // Set the flag before any node that could post a settings read; settle before reading.
+    // Set the flag before any node that could post a settings read; settle before reading, so that
+    // no settings read straddles a toggle.
     RenderDelegates::setUtilityUnavailableForFallback(true);
+    settleUntilSettingsRead({ bare });
     NodePtr forcedScene = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
     NodePtr forcedUtility = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
     NodePtr forcedReader = createReader(kFixture);
@@ -1664,13 +1790,40 @@ TEST_F(USDRenderRendererTest, SceneDefaultFallsBackToNatronUtilityThenStorm)
     connectNodes(forcedReader, forcedScene, 0, true);
     connectNodes(forcedReader, forcedUtility, 0, true);
     ASSERT_TRUE(selectRenderer(rendererKnob(forcedUtility), kRenderDelegateUtilityId));
-    settleSceneJobs();
+    settleUntilSettingsRead({ bare, forcedScene, forcedUtility });
     const std::string unavailable = activeRendererOf(forcedScene, &error);
     const std::string chosen = activeRendererOf(forcedUtility, &error);
-    settleSceneJobs();
+    settleUntilSettingsRead({ bare, forcedScene, forcedUtility });
     RenderDelegates::setUtilityUnavailableForFallback(false);
     EXPECT_EQ(std::string(kRenderDelegateStormId), unavailable) << error;
     EXPECT_EQ(std::string(kRenderDelegateUtilityId), chosen) << error;
+}
+
+// A node that resolved Scene Default while Natron Utility could load resolves it again once it
+// cannot: no summary read under the earlier availability is served under the new one.
+TEST_F(USDRenderRendererTest, AvailabilityChangeReResolvesSceneDefault)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    NodePtr reader = createReader(kFixture);
+    ASSERT_TRUE(node != nullptr);
+    ASSERT_TRUE(reader != nullptr);
+    connectNodes(reader, node, 0, true);
+    KnobChoice* renderer = rendererKnob(node);
+    ASSERT_TRUE(renderer != nullptr);
+    ASSERT_EQ(std::string(kRenderDelegateSceneDefaultId), renderer->getActiveEntry().id);
+    settleUntilSettingsRead({ node });
+    std::string error;
+    ASSERT_EQ(std::string(kRenderDelegateUtilityId), activeRendererOf(node, &error)) << error;
+    settleUntilSettingsRead({ node });
+
+    RenderDelegates::setUtilityUnavailableForFallback(true);
+    settleUntilSettingsRead({ node });
+    EXPECT_EQ(std::string(kRenderDelegateStormId), activeRendererOf(node, &error)) << error;
+    settleUntilSettingsRead({ node });
+
+    RenderDelegates::setUtilityUnavailableForFallback(false);
+    settleUntilSettingsRead({ node });
+    EXPECT_EQ(std::string(kRenderDelegateUtilityId), activeRendererOf(node, &error)) << error;
 }
 
 // Natron Utility's overscan widens the output by its pixels on every side, and only while Natron

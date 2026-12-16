@@ -55,7 +55,8 @@ STALL_LIMIT_MS = 100.0
 STALL_LOG = os.environ.get("NATRON_STALL_LOG", "")
 PICK_MARGIN = 12
 ANIM_FIRST, ANIM_LAST = 1, 10
-ANIM_SHIFT_X = 1.5
+# Towards the sphere: the cube sits at the view's right edge, and labels off screen are not painted.
+ANIM_SHIFT_X = -1.0
 
 try:
     import NatronEngine

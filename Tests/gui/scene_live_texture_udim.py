@@ -87,6 +87,8 @@ try:
         modify.getParam(name).set(value)
     modify.getParam("key1").set("natron/udimTiles")
     modify.getParam("stringValue1").set("1001,1002")
+    # Geometry: a new USDRead draws its top-level prims as boxes, which show no texture.
+    reader.getParam("initialDraw").setValue(3)
     reader.getParam("filename").set(quad_path)
     material.getParam("primPath").set("/Live")
     use_alpha = material.getParam("useAlpha")

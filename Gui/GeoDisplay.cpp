@@ -2736,6 +2736,9 @@ struct GeoDisplay::Implementation {
     std::shared_ptr<GeoViewerLayer> stagedGeometry;
     // The scene index stagedPayload() left the geometry to, null when it stacked its layer.
     GeoSceneIndex* stagedIndex = nullptr;
+    // The material assignment of the payload stagedPayload() was last given, which the stack it
+    // returns no longer carries.
+    std::shared_ptr<const GeoMaterialAssignment> stagedBinding;
     bool authored = false;
     // The syncing thread's. converts holds the details authoredDetails names alive, so a pointer
     // equal to one of them is that detail.
@@ -2836,6 +2839,28 @@ struct GeoDisplay::Implementation {
     bool servesFromIndex(GeoSceneIndex* index) const
     {
         return stagedGeometry && index && (index == stagedIndex);
+    }
+
+    // The assignment @p index should serve: the staged one while the geometry is served from it.
+    std::shared_ptr<const GeoMaterialAssignment> bindingFor(GeoSceneIndex* index) const
+    {
+        return servesFromIndex(index) ? stagedBinding : std::shared_ptr<const GeoMaterialAssignment>();
+    }
+
+    // Whether @p index serves another assignment than bindingFor() names. Each sync may carry a new
+    // assignment object for the same binding, so they are told apart by content.
+    bool bindingOwed(GeoSceneIndex* index) const
+    {
+        if (!index) {
+            return false;
+        }
+        const std::shared_ptr<const GeoMaterialAssignment> served = index->materialBindings();
+        const std::shared_ptr<const GeoMaterialAssignment> wanted = bindingFor(index);
+        if (!served || !wanted) {
+            return served != wanted;
+        }
+
+        return served->hash != wanted->hash;
     }
 
     // The meshes each volume shown as an isosurface was last authored with, empty while it waits
@@ -2968,6 +2993,7 @@ GeoDisplay::stagedPayload(const ScenePayload& payload,
     }
     if (!geometry) {
         _imp->stagedGeometry.reset();
+        _imp->stagedBinding.reset();
         _imp->stagedIndex = nullptr;
         _imp->layerStaged = false;
         if (_imp->staged.exchange(false)) {
@@ -2993,6 +3019,7 @@ GeoDisplay::stagedPayload(const ScenePayload& payload,
     bool layerStaged = false;
     const ScenePayload base = SceneOps::withGeometryLayer(payload, !index, &layerStaged, error);
     _imp->stagedGeometry = geometry;
+    _imp->stagedBinding = payload.getGeometryBinding();
     _imp->stagedIndex = index;
     _imp->layerStaged = layerStaged;
     _imp->staged = true;
@@ -3061,7 +3088,7 @@ GeoDisplay::hasPendingEdits() const
 {
     GeoSceneIndex* const index = _imp->targetIndex();
     const bool fromIndex = _imp->servesFromIndex(index);
-    if ((index && !fromIndex && index->convert()) || _imp->overlayStale(index)) {
+    if ((index && !fromIndex && index->convert()) || _imp->overlayStale(index) || _imp->bindingOwed(index)) {
         return true;
     }
     // A renderer switched since the staging restages the geometry at the sync it asks for.
@@ -3110,6 +3137,10 @@ GeoDisplay::editStage(SceneStage& stage,
     GeoSceneIndex* const index = _imp->targetIndex();
     const bool fromIndex = _imp->servesFromIndex(index);
     bool edited = false;
+    if (index && !fromIndex && index->materialBindings()) {
+        index->setMaterialBindings(nullptr);
+        edited = true;
+    }
     if (index && !fromIndex && index->convert()) {
         index->update(nullptr);
         edited = true;
@@ -3163,6 +3194,10 @@ GeoDisplay::editStage(SceneStage& stage,
             if (served) {
                 ++_imp->refreshes;
             }
+        }
+        if (_imp->bindingOwed(index)) {
+            index->setMaterialBindings(_imp->stagedBinding);
+            edited = true;
         }
         convert = index->convert();
         _imp->refreshServedVolumes(index, convert);

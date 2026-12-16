@@ -4901,11 +4901,35 @@ ViewerInstance::findGeometryPreviewFor(const NodePtr& preview,
 void
 ViewerInstance::setGeometryPaintPreview(const NodePtr& node)
 {
+    NodePtr previous;
     {
         std::lock_guard<std::mutex> k(_imp->geometryPaintPreviewMutex);
+        previous = _imp->geometryPaintPreview.lock();
         _imp->geometryPaintPreview = node;
     }
+    if (previous != node) {
+        if (previous) {
+            QObject::disconnect(previous.get(), SIGNAL(inputChanged(int)), this, SLOT(onGeometryPaintPreviewInputsChanged()));
+            QObject::disconnect(previous.get(), SIGNAL(connectionsCommitted()), this, SLOT(onGeometryPaintPreviewInputsChanged()));
+        }
+        // Plugging the node's geometry input can make it apply to what this viewer already shows,
+        // and no input of this viewer changes then.
+        if (node) {
+            QObject::connect(node.get(), SIGNAL(inputChanged(int)), this, SLOT(onGeometryPaintPreviewInputsChanged()), Qt::UniqueConnection);
+            QObject::connect(node.get(), SIGNAL(connectionsCommitted()), this, SLOT(onGeometryPaintPreviewInputsChanged()), Qt::UniqueConnection);
+        }
+    }
     refreshGeometryPaintPreview();
+}
+
+void
+ViewerInstance::onGeometryPaintPreviewInputsChanged()
+{
+    const NodePtr appliedBefore = getAppliedGeometryPaintPreview();
+    refreshGeometryPaintPreview();
+    if (getAppliedGeometryPaintPreview() != appliedBefore) {
+        renderCurrentFrame(true);
+    }
 }
 
 NodePtr

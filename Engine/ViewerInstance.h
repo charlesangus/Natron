@@ -1112,6 +1112,10 @@ private Q_SLOTS:
     // Applies the saved aInput/bInput knobs to the inspector once a load has restored every input.
     void onProjectLoaded();
 
+    // Re-applies the requested geometry paint preview once the node's inputs changed, rendering
+    // when whether it applies changed.
+    void onGeometryPaintPreviewInputsChanged();
+
 Q_SIGNALS:
 
     void renderStatsAvailable(int time, ViewIdx view, double wallTime, const RenderStatsMap& stats);

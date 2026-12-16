@@ -356,9 +356,11 @@ std::vector<SceneLayerEntry> getLayers(const ScenePayload& payload);
 
 /**
  * @brief The stack the delegates that draw the stage itself show for payload: payload's layers
- * with the geometry layer's own layers appended after them. Without @p openLayer the geometry
- * layer is closed and adds none. *layerStaged tells whether it added any; @p error and
- * @p layerStaged may be null.
+ * with the geometry layer's own layers appended after them, then the overs of the payload's
+ * material assignment (GeoMaterialAssignment::overs). Without @p openLayer the geometry layer is
+ * closed and adds none, nor do the overs, which the scene index serving the geometry serves as
+ * bindings instead. The result carries no geometry and no assignment. *layerStaged tells whether
+ * the geometry layer added any layer; @p error and @p layerStaged may be null.
  **/
 ScenePayload withGeometryLayer(const ScenePayload& payload,
                                bool openLayer,

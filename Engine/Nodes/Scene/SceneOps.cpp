@@ -701,7 +701,8 @@ withGeometryLayer(const ScenePayload& payload,
                   std::string* error)
 {
     const std::shared_ptr<GeoViewerLayer>& geometry = payload.getGeometry();
-    ScenePayload base = payload.withGeometry(std::shared_ptr<GeoViewerLayer>());
+    const std::shared_ptr<const GeoMaterialAssignment>& binding = payload.getGeometryBinding();
+    ScenePayload base = payload.withGeometry(std::shared_ptr<GeoViewerLayer>()).withGeometryBinding(std::shared_ptr<const GeoMaterialAssignment>());
     ScenePayload geometryLayer;
     if (geometry) {
         if (!openLayer) {
@@ -715,6 +716,9 @@ withGeometryLayer(const ScenePayload& payload,
     }
     for (const SceneLayerEntry& entry : getLayers(geometryLayer)) {
         base = appendEntry(base, entry);
+    }
+    if (openLayer && binding && binding->overs) {
+        base = appendEntry(base, *binding->overs);
     }
     if (layerStaged) {
         *layerStaged = !geometryLayer.isEmpty();

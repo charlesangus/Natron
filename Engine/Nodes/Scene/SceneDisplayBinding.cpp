@@ -115,26 +115,29 @@ getPurposes(std::size_t* count)
 // A mesh prim and the faces of it a binding takes.
 typedef std::pair<PXR_NS::SdfPath, PXR_NS::VtIntArray> FaceSubset;
 
-// targets holds the paths of subsets too, as kSubsetName children of their meshes.
-bool
-authorBindingLayer(const SceneLayerEdit& edit,
-                   const PXR_NS::SdfPath& materialPath,
-                   const std::string& uvPrimvar,
-                   const std::vector<BoundTexture>& textures,
-                   const std::vector<FaceSubset>& subsets,
-                   const std::vector<PXR_NS::SdfPath>& targets,
-                   std::string* error)
+PXR_NS::UsdStageRefPtr
+openBindingStage(const SceneLayerEdit& edit,
+                 std::string* error)
 {
     // Only the time codes are authored: the scene's up axis and units must stay those of base.
     edit.layer->SetTimeCodesPerSecond(SceneNodeAuthoring::getTimeCodesPerSecond(edit));
     const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(edit.layer, PXR_NS::SdfLayerHandle(), PXR_NS::UsdStage::LoadNone);
-    const QString pathString = qs(materialPath.GetString());
     if (!stage) {
         *error = EffectInstance::tr("USD could not open a stage on the viewer's binding layer.").toStdString();
-
-        return false;
     }
 
+    return stage;
+}
+
+bool
+authorMaterial(const PXR_NS::UsdStageRefPtr& stage,
+               const SceneLayerEdit& edit,
+               const PXR_NS::SdfPath& materialPath,
+               const std::string& uvPrimvar,
+               const std::vector<BoundTexture>& textures,
+               std::string* error)
+{
+    const QString pathString = qs(materialPath.GetString());
     const PXR_NS::UsdGeomScope root = PXR_NS::UsdGeomScope::Define(stage, PXR_NS::SdfPath(kSceneDisplayBindingRootPath));
     PXR_NS::UsdShadeMaterial material = root ? PXR_NS::UsdShadeMaterial::Define(stage, materialPath) : PXR_NS::UsdShadeMaterial();
     PXR_NS::UsdShadeShader surface = material ? PXR_NS::UsdShadeShader::Define(stage, materialPath.AppendChild(PXR_NS::TfToken(kSurfaceName))) : PXR_NS::UsdShadeShader();
@@ -182,6 +185,17 @@ authorBindingLayer(const SceneLayerEdit& edit,
         }
     }
 
+    return true;
+} // authorMaterial
+
+// targets holds the paths of subsets too, as kSubsetName children of their meshes.
+bool
+authorBindings(const PXR_NS::UsdStageRefPtr& stage,
+               const PXR_NS::SdfPath& materialPath,
+               const std::vector<FaceSubset>& subsets,
+               const std::vector<PXR_NS::SdfPath>& targets,
+               std::string* error)
+{
     for (const FaceSubset& subset : subsets) {
         const PXR_NS::UsdGeomSubset created = PXR_NS::UsdShadeMaterialBindingAPI(stage->OverridePrim(subset.first)).CreateMaterialBindSubset(PXR_NS::TfToken(kSubsetName), subset.second);
         if (!created) {
@@ -203,7 +217,7 @@ authorBindingLayer(const SceneLayerEdit& edit,
     }
 
     return true;
-} // authorBindingLayer
+} // authorBindings
 
 struct OverriddenTarget {
     PXR_NS::SdfPath target;
@@ -318,6 +332,67 @@ findGeometryTargets(const std::vector<std::shared_ptr<const GeoUsdConvert>>& con
 
     return true;
 } // findGeometryTargets
+
+// The assignment of materialPath to meshes and subsets, without its overs layer.
+std::shared_ptr<GeoMaterialAssignment>
+describeAssignment(const PXR_NS::SdfPath& materialPath,
+                   const std::vector<PXR_NS::SdfPath>& meshes,
+                   const std::vector<FaceSubset>& subsets)
+{
+    auto assignment = std::make_shared<GeoMaterialAssignment>();
+    assignment->material = materialPath.GetString();
+    assignment->subsetName = kSubsetName;
+    ContentHasher h;
+    h.appendString(assignment->material);
+    h.appendString(assignment->subsetName);
+    h.appendU64(meshes.size());
+    for (const PXR_NS::SdfPath& mesh : meshes) {
+        assignment->meshes.push_back(mesh.GetString());
+        h.appendString(assignment->meshes.back());
+    }
+    h.appendU64(subsets.size());
+    for (const FaceSubset& subset : subsets) {
+        GeoMaterialAssignment::Subset faces;
+        faces.mesh = subset.first.GetString();
+        faces.faces.assign(subset.second.begin(), subset.second.end());
+        h.appendString(faces.mesh);
+        h.appendU64(faces.faces.size());
+        for (int face : faces.faces) {
+            h.appendU64(U64(face));
+        }
+        assignment->subsets.push_back(std::move(faces));
+    }
+    assignment->hash = h.finalize();
+
+    return assignment;
+} // describeAssignment
+
+bool
+authorAssignmentOvers(const PXR_NS::SdfPath& materialPath,
+                      const std::vector<FaceSubset>& subsets,
+                      const std::vector<PXR_NS::SdfPath>& targets,
+                      GeoMaterialAssignment* assignment,
+                      std::string* error)
+{
+    const PXR_NS::SdfLayerRefPtr layer = SceneOps::createNodeLayer("ViewerPreviewBinding_" + materialPath.GetName());
+    const PXR_NS::UsdStageRefPtr stage = layer ? PXR_NS::UsdStage::Open(layer, PXR_NS::SdfLayerHandle(), PXR_NS::UsdStage::LoadNone) : PXR_NS::UsdStageRefPtr();
+    if (!stage) {
+        *error = EffectInstance::tr("Could not create the viewer's binding layer.").toStdString();
+
+        return false;
+    }
+    if (!authorBindings(stage, materialPath, subsets, targets, error)) {
+        return false;
+    }
+    layer->SetPermissionToEdit(false);
+    auto overs = std::make_shared<SceneLayerEntry>();
+    overs->layer = layer;
+    overs->hash = assignment->hash;
+    overs->links = std::make_shared<const SceneLinkIndex>(SceneOps::findLayerLinks(layer));
+    assignment->overs = overs;
+
+    return true;
+} // authorAssignmentOvers
 } // anonymous namespace
 
 struct SceneDisplayBinding::Implementation {
@@ -326,6 +401,8 @@ struct SceneDisplayBinding::Implementation {
         bool bound = false;
         // The layer's entry, its hash the key; no layer when nothing is bound.
         SceneLayerEntry entry;
+        // For a primitive group, the entry holds the material only, and this the faces it binds.
+        std::shared_ptr<const GeoMaterialAssignment> assignment;
         std::vector<std::string> messages;
         std::vector<std::string> loadReach;
     };
@@ -346,7 +423,11 @@ struct SceneDisplayBinding::Implementation {
     // Most recently used first.
     std::list<Memoized> memoized;
     Selection selection;
+    // The latest primitive group assignment, which a material layer re-authored for new texture
+    // content takes on unchanged, so the scene index is not told its bindings moved.
+    std::shared_ptr<const GeoMaterialAssignment> assignment;
     std::atomic<U64> authorCount { 0 };
+    std::atomic<U64> assignmentAuthorCount { 0 };
 
     bool find(U64 key,
               Memoized* found)
@@ -395,6 +476,12 @@ U64
 SceneDisplayBinding::getAuthorCount() const
 {
     return _imp->authorCount.load();
+}
+
+U64
+SceneDisplayBinding::getAssignmentAuthorCount() const
+{
+    return _imp->assignmentAuthorCount.load();
 }
 
 std::string
@@ -639,10 +726,33 @@ SceneDisplayBinding::apply(const ScenePayload& base,
 
                 return eResultFailed;
             }
-            if (!authorBindingLayer(edit, materialPath, uvPrimvar, textures, subsets, targets, &error)) {
+            const PXR_NS::UsdStageRefPtr stage = openBindingStage(edit, &error);
+            const bool authored = stage && authorMaterial(stage, edit, materialPath, uvPrimvar, textures, &error)
+                && (binding.primitiveGroup || authorBindings(stage, materialPath, subsets, targets, &error));
+            if (!authored) {
                 messages->push_back(error);
 
                 return eResultFailed;
+            }
+            if (binding.primitiveGroup) {
+                const std::shared_ptr<GeoMaterialAssignment> described = describeAssignment(materialPath, meshes, subsets);
+                {
+                    std::lock_guard<std::mutex> lock(_imp->mutex);
+                    if (_imp->assignment && (_imp->assignment->hash == described->hash)) {
+                        result.assignment = _imp->assignment;
+                    }
+                }
+                if (!result.assignment) {
+                    if (!authorAssignmentOvers(materialPath, subsets, targets, described.get(), &error)) {
+                        messages->push_back(error);
+
+                        return eResultFailed;
+                    }
+                    ++_imp->assignmentAuthorCount;
+                    result.assignment = described;
+                    std::lock_guard<std::mutex> lock(_imp->mutex);
+                    _imp->assignment = described;
+                }
             }
             ++_imp->authorCount;
             edit.layer->SetPermissionToEdit(false);
@@ -677,7 +787,7 @@ SceneDisplayBinding::apply(const ScenePayload& base,
     if (!result.bound) {
         return eResultUnbound;
     }
-    *payload = SceneOps::appendEntry(base, result.entry).withGeometry(base.getGeometry());
+    *payload = SceneOps::appendEntry(base, result.entry).withGeometry(base.getGeometry()).withGeometryBinding(result.assignment);
     if (result.entry.liveTextures) {
         for (const LiveTextureSource& live : *result.entry.liveTextures) {
             const std::vector<std::string> warnings = SceneNodeAuthoring::getLiveTextureWarnings(live, time);

@@ -30,3 +30,12 @@
   - size: M
 
 **Verification gate:** `USDRenderRefineTest` passes in one batch build with the new case and 20 repeats with no FAILED line; PR CI green.
+
+## Decisions
+
+- **Owner-gone API (2026-12-16, PM).** T1 as written, which erases in `releaseEngine` or `release(owner)`, would break three behaviours.
+  - LRU eviction and renderer switches both go through `releaseEngine` while the owner is still alive.
+  - `release(owner)` is also called on live owners (`USDRender::purgeCaches`, the component thumbnail), and `CyclesLostEngineIsReportedOnce` relies on that report.
+  - Clearing in `releaseAllEngines` would silence Clear Caches.
+
+  Instead, a new `HydraRender::forget(owner)` releases the engine and erases the owner's `_refining` entry on the render thread. It is called where an owner is destroyed (`~USDRender`) and from the test fixture's `TearDown`. `release`, eviction and Clear Caches keep reporting a lost engine. The new test calls `forget` on a fixed owner address.

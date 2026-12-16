@@ -104,7 +104,9 @@ inline constexpr NodeSpec kSplineWarpNodeSpec = {
                    "destination toward its source, so at 0 the link holds its source curve in place.\n"
                    "With boundary curves, nothing outside every boundary's feather moves, and the warp eases out "
                    "between a boundary's curve and its feather.\n"
-                   "Curves neither linked nor boundaries are ignored.",
+                   "Curves neither linked nor boundaries are ignored.\n"
+                   "The optional Map scales the warp per pixel: where it is 0 the Source is left in place, where it "
+                   "is 1 the warp applies whole.",
     .grouping = PLUGIN_GROUP_TRANSFORM,
     .majorVersion = PLUGIN_MAJOR_NATRON_SPLINEWARP,
     .minorVersion = 0,
@@ -343,20 +345,20 @@ private:
 
     /**
      * @brief Accepts what the stages accept in float, unless the Source comes through a
-     * concatenated upstream transform, whose matrix the GPU path is not handed, or the Map is
-     * connected, which the kernel does not read.
+     * concatenated upstream transform, whose matrix the GPU path is not handed, or the Map's
+     * channel resolves to a layer of more than four channels.
      **/
     virtual bool canRenderOpOnGpu(const GpuQuery& query) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
      * @brief Builds the field over args.outputRect on the CPU, uploads it and samples the Source
-     * through it with splinewarp.slang. Fails, so the region renders on the CPU, for a field larger
-     * than a dispatch can bind.
+     * through it with splinewarp.slang, the Map's view bound for the kernel to scale the field by.
+     * Fails, so the region renders on the CPU, for a field larger than a dispatch can bind.
      **/
     virtual StatusEnum renderOpGpu(const GpuRenderArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
-    // The outputMask plane is made from the cookie cutters alone, and only the follow tools read
-    // the Vectors input.
+    // The outputMask plane is made from the cookie cutters alone, only the follow tools read the
+    // Vectors input, and the Map is read only while its channel resolves.
     virtual bool readsGpuInput(int inputNb,
                                const ImageLayerDesc& plane,
                                double time,
@@ -369,7 +371,8 @@ private:
                                     ImageLayerDesc* layer) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
-     * @brief For the Source, the region getRegionsOfInterest() names, in the Source's pixels.
+     * @brief For the Source, the region getRegionsOfInterest() names, in the Source's pixels;
+     * for the Map, outputRect grown by one pixel, for its gradient.
      **/
     virtual RectI getOpGpuInputRoI(int inputNb,
                                    double time,

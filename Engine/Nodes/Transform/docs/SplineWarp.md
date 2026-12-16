@@ -10,7 +10,8 @@ The node shares the resampling Filter list and its Lobes, Bicubic B and Bicubic 
 The settings panel has three pages:
 
 - **Warp:** what applies to the whole warp: `amount`, `invert`, `layerAmount`, `linkAmount`, `boundaryBBox`, `cropToFormat`,
-  `outputMask`, `edgeMode`, and the mask and mix every staged node has.
+  `outputMask`, `edgeMode`, the Map's `mapChannel`, `mapInvert`, `mapResponse` and `mapGamma`, and the mask and
+  mix every staged node has.
 - **Transform:** what transforms the items selected in the curve list: the selected curve's or layer's `translate`, `rotate`, `scale` with `uniform`, `skewx`, `skewy`,
   `skewOrder`, `center` and `extraMatrix`. Whether dragging the transform handle updates the
   viewer while it moves is the "Refresh viewer only when editing is finished" preference.
@@ -115,6 +116,44 @@ curve's shape, or its destination curve's with Invert on.
 **Crop To Format:** `cropToFormat` (on by default) samples the Source only inside its format,
 counting what is outside as black, and keeps the output inside the format. Off, the warp can pull
 in the Source's pixels outside the format, and the whole region of definition is warped.
+
+**Map:** the optional Map input (input 3, after the Mask) scales the warp per pixel. With m the
+Map value and c the centre of output pixel (x, y), the pixel samples the Source at
+`c + m * (s - c)` instead of s, where the warp alone sends it. The filter footprint follows:
+the Jacobian becomes `I + m * (J - I) + (s - c) ⊗ ∇m`, ∇m being the Map's gradient from its
+neighbouring pixels. Map Channel picks one channel of any of the Map's layers (alpha by default)
+and Invert Map inverts it; the value is clamped to [0, 1] and remapped by Map Gamma and Map
+Response as in IBlur (`Engine/Nodes/Filter/docs/IBlur.md`). Where m is 0 the pixel is the Source
+pixel exactly; where m is 1 and the Map is flat the warp is the unmapped one. With no Map
+connected the whole warp applies and the output is bit for bit the node's without the input.
+A Map Channel that does not resolve, None or a layer the Map lacks, reads black everywhere: no
+warp, or the whole warp with Invert Map on.
+
+- The Map is sampled in output space, at the pixel being written, not where that pixel comes from
+  in the Source. Outside its image the Map follows its own edge mode: under Stretch it repeats its
+  nearest edge pixel, under Black it reads as a black pixel, inverted and remapped like any other
+  (no warp unless Invert Map is on).
+- The gradient makes the Map be read one pixel past the render window. A hard Map edge between
+  black and white tears the image along it where the warp is large; soften the Map to bend the
+  image instead.
+- The Map scales where the Source is sampled, before Crop To Format and before a transform above
+  the Source is folded in. The cookie cutter mask on `outputMask` is scaled the same way.
+- The host mask and mix apply after the Map, blending the Map-scaled warp with the Source: the Map
+  changes geometry, the mask changes pixels.
+- With motion blur the Map is read once, at the render time, and scales every sub-frame.
+- The Map never makes the node an identity, and it leaves the region of definition as it is: a
+  partly scaled warp lands between each point and its full destination.
+- The GPU reads the Map as an extra input and remaps it with `mapremap.slang`, the CPU's remap
+  operation for operation.
+
+Tolerance:
+
+| Node (ID) | Class | Test constant | Notes |
+|---|---|---|---|
+| SplineWarp (SplineWarp) | exact | `ParityTolerance::exact()` | Map: a black Map against the Source, a white Map and a disconnected Map against no Map, a Map of 0.5 (impulse) against `Resampler::interpolate()` halfway, the Map outside its image, Invert Map, an unresolved channel, two tiles against the whole window (`NativeSplineWarpMap_Test.cpp`) |
+| SplineWarp (SplineWarp) | resampling | `ParityTolerance::resampling()`, exact for impulse | Map: mip 1 against the downscaled full-resolution render, Mask and Mix after the Map, a black Map with motion blur against the Source (`NativeSplineWarpMap_Test.cpp`) |
+| SplineWarp (SplineWarp) | measured | `kWarpTolerance` (1e-4, CPU) | Map: a Map of 0.5 with motion blur against the warp moved halfway, whose coordinates round differently (`NativeSplineWarpMap_Test.cpp`) |
+| SplineWarp (SplineWarp) | resampling | `ParityTolerance::resampling()` | the GPU against the CPU with a Map under each filter and solver, disconnected again, outside its image under Black and Stretch, inverted, an unresolved channel, gamma with Smooth and from another channel, motion blur, Mask and Mix (`NativeSplineWarpGpu_Test.cpp`) |
 
 **Transform page:** every curve and layer has its own transform, applied before the warp: a
 transformed destination curve moves the warp with it. The page shows and edits the selected item's

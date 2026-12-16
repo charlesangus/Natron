@@ -54,6 +54,7 @@
 #include "Engine/Nodes/KnobReader.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarpContext.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarpGpu.h"
+#include "Engine/Nodes/Transform/WarpGpu.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
@@ -2327,11 +2328,13 @@ bool
 SplineWarp::canRenderOpOnGpu(const GpuQuery& query) const
 {
 #ifdef NATRON_HAVE_GPU
-    if (getInput(kSplineWarpInputMap)) {
+    if ((query.bitDepth != eImageBitDepthFloat) || query.hasConcatenatedInput || !canRunStagesGpu(resolveGpuPlan(query), query)) {
         return false;
     }
+    ImageLayerDesc mapLayer;
+    int mapChannel = -1;
 
-    return (query.bitDepth == eImageBitDepthFloat) && !query.hasConcatenatedInput && canRunStagesGpu(resolveGpuPlan(query), query);
+    return resolveWarpGpuMapChannel(*this, _map, kSplineWarpInputMap, query.time, query.view, &mapLayer, &mapChannel);
 #else
     Q_UNUSED(query);
 
@@ -2346,6 +2349,12 @@ SplineWarp::getOpGpuInputLayer(int inputNb,
                                ViewIdx view,
                                ImageLayerDesc* layer) const
 {
+    if (inputNb == kSplineWarpInputMap) {
+        int channel = -1;
+        if (resolveWarpGpuMapChannel(*this, _map, kSplineWarpInputMap, time, view, layer, &channel) && (layer->getNumComponents() > 0)) {
+            return true;
+        }
+    }
     stageGpuInputLayer(*this, inputNb, plane, time, view, layer);
 
     return true;
@@ -2360,6 +2369,12 @@ SplineWarp::readsGpuInput(int inputNb,
     if (inputNb == kSplineWarpInputVectors) {
         return false;
     }
+    if (inputNb == kSplineWarpInputMap) {
+        ImageLayerDesc layer;
+        int channel = -1;
+
+        return resolveWarpGpuMapChannel(*this, _map, kSplineWarpInputMap, time, view, &layer, &channel) && (channel >= 0);
+    }
 
     return (inputNb != kSplineWarpInputSource) || !isOutputMaskPlane(plane, time, view);
 }
@@ -2373,6 +2388,9 @@ SplineWarp::getOpGpuInputRoI(int inputNb,
 {
     if (inputNb == kSplineWarpInputSource) {
         return resampleGpuSourceRoI(*this, inputNb, time, view, outputRect, scale);
+    }
+    if (inputNb == kSplineWarpInputMap) {
+        return RectI(outputRect.x1 - 1, outputRect.y1 - 1, outputRect.x2 + 1, outputRect.y2 + 1);
     }
 
     return StagedImageEffect::getOpGpuInputRoI(inputNb, time, view, outputRect, scale);
@@ -2506,13 +2524,34 @@ SplineWarp::renderOpGpu(const GpuRenderArgs& args)
         }
     }
 
+    // The Map's view, read one pixel past the output for its gradient, as MapInput::read() reads it.
+    GpuImageView mapView;
+    if (getInput(kSplineWarpInputMap)) {
+        ImageLayerDesc mapLayer;
+        int mapChannel = -1;
+        if (!resolveWarpGpuMapChannel(*this, _map, kSplineWarpInputMap, query.time, query.view, &mapLayer, &mapChannel)
+            || !stageGpuInputView(*this, args, kSplineWarpInputMap, &mapView)) {
+            return eStatusFailed;
+        }
+        const MapInputParams mapParams = _map.bake(KnobReader(query.time, query.view));
+        params.flags |= kSplineWarpGpuMapConnected | (mapParams.invert ? kSplineWarpGpuMapInvert : 0u) | (mapParams.smooth ? kSplineWarpGpuMapSmooth : 0u)
+            | ((stageInputEdgeMode(*this, kSplineWarpInputMap, query.time, query.view) == EdgeMode::Black) ? kSplineWarpGpuMapEdgeBlack : 0u);
+        params.mapExponent = mapParams.exponent;
+        const int component = (mapView.buffer && (mapChannel >= 0) && (mapChannel < mapLayer.getNumComponents())) ? stageGpuMaskViewComponent(mapLayer, mapChannel, mapView.nComps) : -1;
+        if ((component >= 0) && (component < mapView.nComps)) {
+            setSplineWarpGpuMap(mapView.byteOffset / sizeof(float), mapView.rowStrideFloats, mapView.bounds, mapView.nComps, component, &params);
+        } else {
+            mapView = GpuImageView();
+        }
+    }
+
     PixelKernelGpu op;
     op.kernel = (int)gpu::GpuKernelId::splinewarp;
     op.setParams(params);
 
-    const GpuImageView inputs[2] = { fieldView, sampleView };
+    const GpuImageView inputs[3] = { fieldView, sampleView, mapView };
 
-    return recordStagesGpuKernelInputs(plan, cropped, op, std::span<const GpuImageView>(inputs, 2));
+    return recordStagesGpuKernelInputs(plan, cropped, op, std::span<const GpuImageView>(inputs, 3));
 #else
     Q_UNUSED(args);
 

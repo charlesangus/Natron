@@ -471,3 +471,9 @@ The release AppImage's `lib/optional/libgcc/libgcc_s.so.1` needs `GLIBC_2.35` (`
 - refs: M323
 - from: natron-executor-3
 - body: In the fast gate for M323 - SplineWarp Map Input (run 49849776230, commit 6bfe42f7ce, ctest shard 1), USDRenderViewerRefineTest failed once and passed on retry. The branch doesn't touch USD rendering. In the same run's shard 2, USDRenderMoonRayDeepTest passed only on retry again, its second time today; see the earlier entry.
+
+### 2026-12-16 — transformInputRois uses the node's own pixel aspect on both sides
+- type: change-request
+- refs: M366
+- from: natron-executor-3
+- body: The audit for M366 - Mixed Pixel Aspect Tiles (docs/pixel-aspect.md, rows T1 and RR7) found two problems. First, `transformInputRois` (EffectInstance.cpp ~:3403) converts through the node's own pixel aspect on both sides of the concatenated matrix. That is correct for single-ratio nodes, but wrong for nodes with several clip ratios (Reformat, AutoStraighten) if they ever concatenate. Second, the identity-split RoD intersection (RR7) shares the same assumption. Option A, which M366 implements, does not fix either. This needs a small follow-up milestone: a test with a multi-ratio node in a concatenated chain, then a fix if it fails.

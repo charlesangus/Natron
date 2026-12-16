@@ -40,13 +40,48 @@ A Crop-style tile with source pixel aspect 1 and output pixel aspect 2 reads bla
   - verify: the test fails on the default branch, the two renders differing outside `bounds ∩ RoI`.
   - size: M
 
-- [ ] M366.P2.T2 — Apply the approved design
-  - files: the sites P1.T1 lists that the design changes, `docs/pixel-aspect.md`, the GPU contract doc
-  - approach: implement the choice recorded in P1.T2 and update the GPU contract doc in the same change. If the design touches more than five files, split this task per subsystem (RoI, cache keys, deep) before dispatch.
-  - verify: `PixelAspectTile_Test` passes with both cache states giving identical pixels; the cache and RoI suites still pass.
+- [ ] M366.P2.T2 — Add a same-aspect bit-identical guard test
+  - files: new `Tests/Native/PixelAspectSameRatio_Test.cpp` (picked up by the `Native/*_Test.cpp` glob), new goldens under `Tests/fixtures/native-golden/PixelAspectSameRatio/`
+  - approach: graphs whose source and every node share one ratio, run at project ratio 1 and at 2: Crop (Format extent), Position, a concatenated Transform chain, Blur, LensDistortion, and a node without render scale at mipmap 1. Also a DeepConstant→DeepCrop flatten. Each is rendered through the cache (`renderNodePlanesDirect`, `byPassCache` false) cold, then warm, and compared with `NativeGolden`. Record the goldens on this tree, before any engine change. Keep them at 64x48 f32 (LFS). Old gtest: `INSTANTIATE_TEST_CASE_P` only, no `GTEST_SKIP`.
+  - verify: `PixelAspectSameRatio*` replays its own recorded goldens, and cold equals warm in every case.
+  - size: M
+- [ ] M366.P2.T3 — Drop `_pixelAspect` from image cache keys
+  - files: `Engine/ImageKey.h`/`.cpp`, `Engine/Image.cpp` (:817 disk identity), `Engine/ImageSerialization.h`, `Engine/ViewIdxSerialization.h`, plus the ImageKey constructor callers: `EffectInstance.cpp` (:1016), `EffectInstanceRenderRoI.cpp`, `EffectInstanceRenderDeep.cpp` (:691), `GpuRegionTask.cpp` (:809-820), `RotoContext.cpp`, `DeepImageKey.*`, and the tests `RenderScheduler_Test`, `GpuResidency_Test`, `DeepNodes_Test`, `DeepRenderPipeline_Test`, `ViewerRootOnDevice_Test`
+  - approach: a mechanical removal of the parameter, field, hash append, equality term and disk-identity bytes. The value is always 1, so no pixel changes (audit K1-K7). No legacy archive compatibility.
+  - verify: `CacheDiskTier_Test`, `CacheHostTier_Test`, `DeepImageCache_Test`, `RenderScheduler_Test`, `GpuResidency_Test` and `PixelAspectSameRatio*` all pass.
+  - size: M
+- [ ] M366.P2.T4 — Plan a level-0 pixel RoI alongside the canonical one in the request pass
+  - files: `Engine/ParallelRenderArgs.h`, `Engine/ParallelRenderArgs.cpp`, new `Tests/RequestPassPixelRoI_Test.cpp`
+  - approach: add `RectI finalPixelRoI` (level 0, the node's own grid) to `FrameViewRequestFinalData`. Add a `readPar` to `RequestPassItem` (0 means the visited node's own ratio) and `NodeFrameRequest::getFrameViewPixelRoI(time, view, level, RectI*)`, which uses `downscalePowerOfTwoSmallestEnclosing`. In `visitRequestPassItem` (~:1193), merge `canonicalRenderWindow.toPixelEnclosing(0, readPar ? readPar : par)` next to `finalRoi`. Every item producer (inputs :1325, identity :1225-1250, context requests, roots, `extendRequestPass`) still leaves `readPar` at 0. The early-out and `newWork` stay canonical. Keep infinite RoIs infinite, not overflowing ints. Invariant I1: `finalPixelRoI.downscale(l) == finalRoi.toPixelEnclosing(l, ownPar)` at every level. Nested floor/ceil by 2^l is exact, and `finalRoi` merges by bounding box.
+  - verify: the new test checks I1 over chains with a ratio-2 node, mipmap 1, an identity hop, a node that pulls inputs at scale one, and a continuation extension. `RenderContinuation_Test`, `RenderContextRequest_Test`, `NativeLoopFeedback_Test` and `IdentityHop_Test` pass.
+  - size: M
+- [ ] M366.P2.T5 — Read the planned pixel RoI in the scheduler, getImage and the prefetch
+  - files: `Engine/RenderScheduler.cpp` (S1 :772-774), `Engine/EffectInstance.cpp` (`getImage` G4 :2391; `lookupFrameStore` keeps its own-ratio RoD clip, C5), `Engine/ParallelRenderArgs.cpp` (P2 :474-500)
+  - approach: `task.roi` = `getFrameViewPixelRoI` at the task level. In a request-pass render, `inputPixelRoI` and the prefetch's `inputRoIPixelCoords` come from the input's planned pixel RoI at `renderMappedMipmapLevel` / `upstreamMipmapLevel`. Fallbacks (clipGetImage bounds, the TLS RoI, the RoD) keep today's conversions. `pixelRoI` (G2) stays at the clip ratio. Because of I1, this changes no pixel or region.
+  - verify: `RenderScheduler_Test`, `SchedulerEquivalence_Test`, `FrameStoreHandoff_Test`, `CacheEquivalence_Test`, `NativeCropGpu_Test` and `PixelAspectSameRatio*` pass unchanged.
+  - size: M
+- [ ] M366.P2.T6 — Switch over: convert each input RoI once, at the consumer's clip ratio
+  - files: `Engine/ParallelRenderArgs.cpp`, `Engine/EffectInstance.cpp` (getImage), `Engine/Nodes/Image/ResampleExecutor.cpp`/`.h`, `Tests/Native/NativeCropGpu_Test.cpp`, plus the changed goldens
+  - approach: input visit items set `readPar = metadata->getPixelAspectRatio(inputNb)` of the consumer. Edges of identity, context and continuation requests stay at 0. The visit merges and early-outs on `finalPixelRoI`. The node's own actions get the item's canonical window when `readPar` equals its own ratio, otherwise `pixel.toCanonical(0, ownPar, rod)`. That keeps same-ratio regions exact. In getImage's request-pass branch, `pixelRoI` equals `inputPixelRoI`, the planned region. Fallbacks convert once: consumer canonical at the clip ratio, the input RoD at the input's own ratio. The prefetch fallback (ParallelRenderArgs.cpp ~:485) does the same. `resampleGpuSourceRoI` (N5, :883-893) switches to `par(sourceInput)`. Rewrite the contract text at ResampleExecutor.h:238-243 and .cpp :888-891 and :931-933 to say "at the source clip's pixel aspect ratio". In `InputRegionIsTheNodesRegionOfInterest`, `sourcePar` becomes Crop's `par(0)`.
+  - verify: `PixelAspectTileTest.CropTileDoesNotDependOnTheCache` passes. `PixelAspectSameRatio*`, `native-parity/Position/par2*` and `CheckerBoard/par2*` stay bit-identical. Goldens may change only for mixed-ratio graphs, a black strip becoming real pixels (NativeCropGpu "format reformat soft anamorphic", any mixed NativePositionGpu / NativeLensDistortion* / LensModels* / NativeSwitch anamorphic case). The PR lists each changed golden with its source and clip ratios.
   - size: L
+- [ ] M366.P2.T7 — Deep path: input RoI at the clip ratio
+  - files: `Engine/EffectInstanceRenderDeep.cpp` (D3 :419), `Tests/Native/PixelAspectTile_Test.cpp`
+  - approach: `inputRoI` uses `getRenderMetadata(...)->getPixelAspectRatio(i)` (this node's clip) instead of the input's own ratio. Add `DeepTileDoesNotDependOnTheCache`: a DeepConstant at ratio 1 into a single-ratio deep node whose output ratio is 2 (DeepReformat or DeepCrop with a format), one tile flattened cold, then again after a larger source entry is cached.
+  - verify: the new case passes, and `DeepRenderPipeline_Test`, `DeepImageCache_Test`, `DeepTransform_Test`, `DeepFlatten_Test` and the deep `PixelAspectSameRatio*` case pass.
+  - size: M
+- [ ] M366.P2.T8 — Retire the canonical final RoI
+  - files: `Engine/ParallelRenderArgs.h`/`.cpp`, `Engine/EffectInstance.h`, `Tests/RenderContinuation_Test.cpp`, `Tests/Native/NativeLoopFeedback_Test.cpp`
+  - approach: remove `finalRoi` and `getFrameViewCanonicalRoI`. `RequestPassNewWork.roi` becomes a level-0 `RectI`. `getContextNodeRequests` and the passthrough check (:152) use `finalPixelRoI`, converted to own canonical where an action needs canonical.
+  - verify: `RenderContinuation_Test`, `NativeLoopFeedback_Test`, `RenderContextRequest_Test`, `PixelAspectTile_Test` and `PixelAspectSameRatio*` pass.
+  - size: M
+- [ ] M366.P2.T9 — Update the docs
+  - files: `docs/pixel-aspect.md` (an Outcome section; mark Option B declined), `docs/cache-invalidation/image-caches.md` (:32), `docs/cache-invalidation/gpu.md` (:77-78), `docs/cache-invalidation/keys.md`, `Engine/Nodes/README.md` (:1241-1243)
+  - approach: state the model. Pixel aspect is applied once, where a consumer's RoI action answers, at its clip ratio. It is not in image keys. Record that transformInputRois (T1) and the identity-split RoD intersection (RR7) are unchanged. Remove the "pixel aspect 1" probe wording.
+  - verify: `rg -n "_pixelAspect|pixel aspect 1" docs Engine` finds nothing stale, and each audit row Option A changed is marked done in the note.
+  - size: M
 
-**Verification gate:** full ctest passes, `PixelAspectTile_Test` included, with no golden image changes except ones the design note predicts and the user accepted.
+**Verification gate:** full ctest passes, including `PixelAspectTile_Test` (Crop and deep cases) and `PixelAspectSameRatio*` bit-exact against goldens recorded in P2.T2. The only golden changes are mixed-ratio cases listed in the P2.T6 PR, each a black strip becoming source pixels, accepted by the user. The GPU contract text in ResampleExecutor.h matches docs/pixel-aspect.md.
 
 ## Decisions
 
@@ -57,3 +92,4 @@ A Crop-style tile with source pixel aspect 1 and output pixel aspect 2 reads bla
   - Noted separately: transformInputRois uses the node's own aspect on both sides.
 - 2026-12-16 — Design (user): Option A, pixel RoIs end to end. Each input RoI is converted to pixels once, where the consumer's RoI action answers. From there pixel RoIs are carried through the request pass, scheduler, getImage, frame store, deep and GPU paths, and `_pixelAspect` is dropped from image cache keys. The GPU contract text (ResampleExecutor.h) changes to "at the source clip's pixel aspect ratio". P2.T2 is split per subsystem before dispatch. Option B (a one-site inputPar/clipPar scale) was declined.
 
+- 2026-12-16 — P2.T2 split for Option A into T2–T9 (opus consultant). Steps T2–T5 preserve behaviour, holding invariant I1 (the pixel RoI equals the old canonical RoI converted at the node's own ratio). T6 is the single ratio switch-over, applied together in the request pass, getImage, the prefetch and the GPU. T7 is deep. PM defaults (reversible): PixelAspectTile_Test stays red until T6, and the intermediate gates run targeted ctest regexes that exclude it. transformInputRois (T1) and the identity-split RoD intersection (RR7) stay out of scope and are filed to the inbox. The user approves the mixed-ratio golden changes at T6.

@@ -26,7 +26,7 @@ Cancelling a render on a fresh Cycles engine at a large frame takes about 1.2 s 
 
 ## Phase 807.1: Find where the time goes
 
-- [ ] M807.P1.T1 — Measure the teardown and confirm thread safety
+- [x] M807.P1.T1 — Measure the teardown and confirm thread safety
   - files: `Engine/Nodes/Scene/HydraRenderImpl.cpp` (`discardEngine` ~1459, the cancelled path ~2810-2830, `EngineEntry`), `Tests/Scene/USDRenderCycles_Test.cpp` (`AbortStopsTheRenderPromptly` ~955), the Cycles delegate sources in `libs/`
   - approach: time `entry.engine.reset()` on a fresh 2048² Cycles engine cancelled 300 ms in, and confirm from the Cycles/hdCycles sources that `~HdCyclesRenderPass`, `~Session` and their buffers have no thread affinity. Record the finding in a code-free note in the task's PR description; if the destructor is thread-affine, stop and report.
   - verify: a throwaway timing test prints the teardown time and it is within 30% of the 1.2 s seen in M748 - USDRender Progressive Viewer; it is deleted before the milestone ends.
@@ -34,7 +34,7 @@ Cancelling a render on a fresh Cycles engine at a large frame takes about 1.2 s 
 
 ## Phase 807.2: Reaper
 
-- [ ] M807.P2.T1 — Add an engine reaper
+- [x] M807.P2.T1 — Add an engine reaper
   - files: `Engine/Nodes/Scene/HydraRenderImpl.cpp` (a small class beside `RetiredEngine`/`discardEngine`), possibly a new `Engine/Nodes/Scene/EngineReaper.h/.cpp` and `Engine/CMakeLists.txt`
   - approach: one background thread with a bounded queue (cap a small fixed count, for example 2) taking `std::unique_ptr` engines moved out of the entry; `discardEngine` pushes cancelled Cycles/MoonRay engines to it and returns at once. Storm and GL-bound engines keep the existing path. At cap, destroy inline rather than grow. The thread joins at process exit and when the owning node's engine cache is cleared.
   - verify: a unit test pushes engines whose destructors sleep 500 ms, shows `discardEngine` returns in under 50 ms, that the queue never exceeds the cap, and that destruction ran on another thread; test names avoid `slots`, `signals`, `emit`.
@@ -48,7 +48,7 @@ Cancelling a render on a fresh Cycles engine at a large frame takes about 1.2 s 
 
 ## Phase 807.3: Tests
 
-- [ ] M807.P3.T1 — Cancel-latency test at 2048²
+- [x] M807.P3.T1 — Cancel-latency test at 2048²
   - files: `Tests/Scene/USDRenderCycles_Test.cpp`, `Tests/Scene/USDRenderMoonRay_Test.cpp`
   - approach: a Cycles case modelled on `AbortStopsTheRenderPromptly`: a fresh engine, 2048² frame, abort 300 ms into the first pass, require `render()` to return within 1 s, for both refining and non-refining requests; the same on MoonRay under the existing `moonRayOrSkip`-style guard (return early, no `GTEST_SKIP`). Also assert the next render of the same request makes a working engine and finishes.
   - verify: the new tests fail without the reaper (build with `discardEngine` inline) and pass with it; run under `ctest -R 'USDRenderCycles|USDRenderMoonRay'`.
@@ -69,3 +69,9 @@ Cancelling a render on a fresh Cycles engine at a large frame takes about 1.2 s 
   - the progressive worker's own `dropEngine()`.
 
   These block only the render or worker thread, never the GUI. Every other owner's Cycles engine in `dropCyclesEnginesUnlessMadeFor` is reaped. The progressive worker's engine build also waits on the reaper cancellably, stopping on `quit`, park, a GPU release or a generation change.
+- **Gate (2026-12-16):**
+  - Gate 1 (49835992430, ae5aeb1ac1) failed on two test bugs: it checked AOVs that were never requested, and it counted processes before the render thread had released them. Fixed in 1de2f06ce1.
+  - Gate 2 (49856527934) passed ctest 1412/1412, and `^USDRenderCyclesTest$` passed ×20 with 0 FAILED.
+  - Measured abort latency at 2048²: Cycles 0.002–0.004 s, against about 1.2 s before; MoonRay 0.54 s.
+  - The render after a MoonRay abort completes (22.6 s, 1972 passes, one engine), so it was slow, not stalled.
+  - GUI: m748 passed; m364 fails as it does on main (filed).

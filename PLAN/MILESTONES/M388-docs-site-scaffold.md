@@ -59,7 +59,7 @@ Context:
 
 ## Phase 388.2: Getting Started
 
-- [ ] M388.P2.T1 — Build the docs screenshot harness
+- [x] M388.P2.T1 — Build the docs screenshot harness
   - files: `tools/docs/screenshots/capture.sh`, `tools/docs/screenshots/scenes/*.py`, `tools/docs/screenshots/README.md`
   - approach:
     - `capture.sh <AppImage> <outdir>` runs each scene script under Xvfb at 1920x1080 using the `build/deeprepro/run-gui.sh` recipe, with a fresh HOME and `checkForUpdates=false` pre-seeded.
@@ -108,3 +108,4 @@ Context:
 - 2026-12-16 (PM): **In-app search from `file://`.** Material's `offline` plugin injects an unpkg `iframe-worker` shim, which breaks the no-external-URL rule, so the in-app build leaves search out. Styles and navigation work from `file://`. Search works once M391 - In-App Docs Bundle serves the docs over a local server, or vendors a built shim under `extra.polyfills`. This has been filed for M391.
 - 2026-12-16: Material for MkDocs prints an end-of-life notice dated 2027-05-05. The build hides the banner (`NO_MKDOCS_2_WARNING=1`); the follow-up is filed.
 - 2026-12-16: P1.T2: dispatching `checks.yml` on a broken-link scratch branch made `Docs` fail ('Aborted with 1 warnings in strict mode', run 49810508238); the scratch branch is deleted. The P2.T1 harness is committed (0470b0a09b) and has not been run yet; it is waiting on the release AppImage (run 49810575382). Adding `Docs` to main's branch protection is the user's step, and the PR body asks for it.
+- 2026-12-16: P2.T1 was verified locally under Xvfb against release AppImage run 49810575382. Two runs captured all six scenes, each under 300 KB. After a framing fix (8c4b2fb9e6) the whole graph is in shot. P2.T2 pages are committed (see branch head). Every CLI command was run against the AppImage, including a NatronRenderer render of the First Comp project. The pages use `.ntpz`, the current project extension; the milestone's `.ntp` was stale. GUI click steps follow the code and the screenshots. Rendered page PNGs were sent to the user for approval. The glibc 2.35 libgcc finding is filed.

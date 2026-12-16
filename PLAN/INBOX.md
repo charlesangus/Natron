@@ -407,3 +407,7 @@ For M391 - In-App Docs Bundle: in-app docs search. M388's in-app build omits Mat
 ### change-request — 2026-12-16 — natron-executor-3
 refs: M388
 Material for MkDocs announces end of life on 2027-05-05 (printed by mkdocs-material 9.8.2). Plan a docs-toolchain decision before then: pin and freeze, move to its successor, or switch generator. `tools/docs/build.sh` sets `NO_MKDOCS_2_WARNING=1` to hide the banner.
+
+### change-request — 2026-12-16 — natron-executor-3
+refs: M388
+The release AppImage's `lib/optional/libgcc/libgcc_s.so.1` needs `GLIBC_2.35` (`_dl_find_object`), but the documented floor and the main binaries are glibc 2.34 (Rocky 9). EL9 back-ports the symbol, so the distros we list are fine, but a plain glibc 2.34 system such as Fedora 35 would probably fail whenever the optional libgcc is selected. Either build the optional libgcc against 2.34 or raise the documented floor to 2.35. Found while writing M388 - Docs Site Scaffold's Install page.

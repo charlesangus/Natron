@@ -1,0 +1,228 @@
+# Rules apply in file order, each to the output of the ones before it, so the
+# specific forms (licence header, organisation macros, URLs, reverse-DNS IDs,
+# MIME types, extensions) must stay above the bare-word rules that end each set.
+# No rule's replacement may contain another rule's input, or a second run would
+# not be a no-op.
+#
+# Each rule has a name, exactly one of `literal` or `regex` (Python re syntax,
+# matched against one line without its terminator), a `replace` string
+# (`\g<name>` templates for regex rules) and optional `files` path globs that
+# limit it. Path rules apply to each component of a tracked file's path.
+
+[[content]]
+name = "licence-header"
+regex = '^(?P<p>.*?)This file is part of Natron <https?://(?:natrongithub\.github\.io|www\.natron\.fr)/?>(?P<s>,?)\s*$'
+replace = '\g<p>This file is part of OpenNucleon <https://opennucleon.github.io/>\g<s>\n\g<p>(C) 2026 The OpenNucleon developers'
+
+[[content]]
+name = "copyright-macro"
+regex = '^(?P<d>\s*#\s*define\s+NATRON_COPYRIGHT\s+")'
+replace = '\g<d>(C) 2026 The OpenNucleon developers. '
+
+[[content]]
+name = "organization-name"
+regex = '^(?P<d>\s*#\s*define\s+NATRON_ORGANIZATION_NAME\s+)"INRIA"'
+replace = '\g<d>"OpenNucleon"'
+files = ["Global/Macros.h"]
+
+[[content]]
+name = "organization-domain-toplevel"
+regex = '^(?P<d>\s*#\s*define\s+NATRON_ORGANIZATION_DOMAIN_TOPLEVEL\s+)"fr"'
+replace = '\g<d>"io"'
+files = ["Global/Macros.h"]
+
+[[content]]
+name = "organization-domain-sub"
+regex = '^(?P<d>\s*#\s*define\s+NATRON_ORGANIZATION_DOMAIN_SUB\s+)"inria"'
+replace = '\g<d>"github.opennucleon"'
+files = ["Global/Macros.h"]
+
+# The OFX host name is TOPLEVEL.SUB.APP, so SUB cannot also serve the forward
+# domain, which has to be spelled out.
+[[content]]
+name = "organization-domain"
+regex = '^(?P<d>\s*#\s*define\s+NATRON_ORGANIZATION_DOMAIN)\s+NATRON_ORGANIZATION_DOMAIN_SUB\s+"\."\s+NATRON_ORGANIZATION_DOMAIN_TOPLEVEL\s*$'
+replace = '\g<d> "opennucleon.github.io"'
+files = ["Global/Macros.h"]
+
+[[content]]
+name = "dev-image"
+regex = '\bcharlesangus/natron-dev\b'
+replace = 'opennucleon/nucleon-dev'
+
+[[content]]
+name = "repo-openfx-natron"
+regex = '\b(?:charlesangus|NatronGitHub)/openfx-natron(?![\w-])'
+replace = 'opennucleon/openfx-nucleon'
+
+[[content]]
+name = "repo-openfx-forks"
+regex = '\b(?:charlesangus|NatronGitHub)/openfx-(?P<r>io|misc|arena|supportext)(?![\w-])'
+replace = 'opennucleon/openfx-\g<r>'
+
+[[content]]
+name = "repo-main"
+regex = '\b(?:charlesangus|NatronGitHub)/Natron(?![\w-])'
+replace = 'opennucleon/OpenNucleon'
+
+[[content]]
+name = "website"
+regex = '(?i)https?://natrongithub\.github\.io\b'
+replace = 'https://opennucleon.github.io'
+
+[[content]]
+name = "github-org"
+regex = '(?i)\bnatrongithub\b'
+replace = 'opennucleon'
+
+[[content]]
+name = "mime-vnd"
+literal = "vnd.natron."
+replace = "vnd.opennucleon."
+
+[[content]]
+name = "desktop-id"
+regex = '(?<![\w.])fr\.natron\.Natron\b'
+replace = 'io.github.opennucleon.Nucleon'
+
+[[content]]
+name = "reverse-dns"
+regex = '(?<![\w.])fr\.(?:inria|natron)\b'
+replace = 'io.github.opennucleon'
+
+[[content]]
+name = "settings-dir-after-slash"
+regex = '(?<=/)INRIA\b'
+replace = 'OpenNucleon'
+
+[[content]]
+name = "settings-dir-before-slash"
+regex = '(?<![\w/])INRIA(?=/)'
+replace = 'OpenNucleon'
+
+[[content]]
+name = "settings-org-literal"
+regex = '''(?<=["'])INRIA(?=["'])'''
+replace = 'OpenNucleon'
+
+[[content]]
+name = "ext-ntpz-define"
+regex = '^(?P<d>\s*#\s*define\s+\w*_EXT\s+")ntpz"'
+replace = '\g<d>nucz"'
+
+[[content]]
+name = "ext-ntc-define"
+regex = '^(?P<d>\s*#\s*define\s+\w*_EXT\s+")ntc"'
+replace = '\g<d>nucc"'
+
+[[content]]
+name = "ext-nl-define"
+regex = '^(?P<d>\s*#\s*define\s+\w*_EXT\s+")nl"'
+replace = '\g<d>nucl"'
+
+[[content]]
+name = "ext-nps-define"
+regex = '^(?P<d>\s*#\s*define\s+\w*_EXT\s+")nps"'
+replace = '\g<d>nucp"'
+
+[[content]]
+name = "ext-ntpz-glob"
+regex = '\*\.ntpz\b'
+replace = '*.nucz'
+
+[[content]]
+name = "ext-ntc-glob"
+regex = '\*\.ntc\b'
+replace = '*.nucc'
+
+[[content]]
+name = "ext-nl-glob"
+regex = '\*\.nl\b'
+replace = '*.nucl'
+
+[[content]]
+name = "ext-nps-glob"
+regex = '\*\.nps\b'
+replace = '*.nucp'
+
+[[content]]
+name = "ext-ntpz-name"
+regex = '''(?<=[\w*%})\]>"'\\])\.ntpz\b'''
+replace = '.nucz'
+
+[[content]]
+name = "ext-ntc-name"
+regex = '''(?<=[\w*%})\]>"'\\])\.ntc\b'''
+replace = '.nucc'
+
+# Only the three distinctive extensions match wherever they follow a file name;
+# `.nl` keeps the string-literal form, since code also has members named `nl`.
+[[content]]
+name = "ext-nl-literal"
+regex = '''(?P<a>["'][^"'\s]*\.)nl(?P<b>["'])'''
+replace = '\g<a>nucl\g<b>'
+
+[[content]]
+name = "ext-nps-name"
+regex = '''(?<=[\w*%})\]>"'\\])\.nps\b'''
+replace = '.nucp'
+
+[[content]]
+name = "word-upper"
+literal = "NATRON"
+replace = "NUCLEON"
+
+[[content]]
+name = "word-title"
+literal = "Natron"
+replace = "Nucleon"
+
+[[content]]
+name = "word-lower"
+literal = "natron"
+replace = "nucleon"
+
+[[paths]]
+name = "path-desktop-id"
+regex = '^fr\.natron\.Natron\b'
+replace = 'io.github.opennucleon.Nucleon'
+
+[[paths]]
+name = "path-reverse-dns"
+regex = '^fr\.(?:inria|natron)\b'
+replace = 'io.github.opennucleon'
+
+[[paths]]
+name = "path-ext-ntpz"
+regex = '\.ntpz$'
+replace = '.nucz'
+
+[[paths]]
+name = "path-ext-ntc"
+regex = '\.ntc$'
+replace = '.nucc'
+
+[[paths]]
+name = "path-ext-nl"
+regex = '\.nl$'
+replace = '.nucl'
+
+[[paths]]
+name = "path-ext-nps"
+regex = '\.nps$'
+replace = '.nucp'
+
+[[paths]]
+name = "path-word-upper"
+literal = "NATRON"
+replace = "NUCLEON"
+
+[[paths]]
+name = "path-word-title"
+literal = "Natron"
+replace = "Nucleon"
+
+[[paths]]
+name = "path-word-lower"
+literal = "natron"
+replace = "nucleon"

@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Natron
+Exec=Natron %f
+Icon=fr.natron.Natron
+MimeType=application/vnd.natron.project;

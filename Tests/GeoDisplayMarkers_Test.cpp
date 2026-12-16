@@ -1124,8 +1124,8 @@ namespace {
 
 // A grid of @p side by @p side points in the XZ plane at height @p y, joined into quads.
 GeoDetailConstPtr
-makeGrid(int side,
-         double y)
+makeQuadGridAtHeight(int side,
+                     double y)
 {
     GeoDetailBuilder b;
     const GeoOffset first = b.appendPoints(GeoIndex(side) * GeoIndex(side));
@@ -1192,9 +1192,9 @@ TEST_F(GeoDisplayMarkersTest, APreparedMoveLeavesOnlyTheCommitToTheEdit)
     _display.setGeometrySceneIndex(get_pointer(index));
 
     const auto syncMove = [&](int side, double* prepareMs, double* editMs) {
-        serve(makeGrid(side, 0.));
+        serve(makeQuadGridAtHeight(side, 0.));
         sync();
-        const GeoDetailConstPtr moved = makeGrid(side, 1.);
+        const GeoDetailConstPtr moved = makeQuadGridAtHeight(side, 1.);
         serve(moved);
         log.take();
         std::string error;

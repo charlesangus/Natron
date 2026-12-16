@@ -374,7 +374,7 @@ public:
      */
     void applyDisplayOverrides(const SceneDisplayOverrides& overrides);
     void clearDisplayOverrides() { applyDisplayOverrides(SceneDisplayOverrides()); }
-    const SceneDisplayOverrides& getDisplayOverrides() const { return _displayOverrides; }
+    std::shared_ptr<const SceneDisplayOverrides> getDisplayOverrides() const { return loadDisplayOverrides(); }
 
     // Gprims held until a budget knows them, whatever the rules make of them.
     std::size_t getBudgetHeldCount() const { return _budgetHeld.size(); }
@@ -488,7 +488,7 @@ private:
     void forgetInstancer(const PXR_NS::SdfPath& path);
     PXR_NS::HdSceneIndexPrim withMask(const PXR_NS::SdfPath& primPath, PXR_NS::HdSceneIndexPrim prim) const;
     PXR_NS::HdSceneIndexPrim withBudget(const PXR_NS::SdfPath& primPath, PXR_NS::HdSceneIndexPrim prim) const;
-    PXR_NS::HdSceneIndexPrim withDisplayOverride(const PXR_NS::SdfPath& primPath, PXR_NS::HdSceneIndexPrim prim) const;
+    PXR_NS::HdSceneIndexPrim withDisplayOverride(const SceneDisplayOverrides& overrides, const PXR_NS::SdfPath& primPath, PXR_NS::HdSceneIndexPrim prim) const;
     // The node of a gprim an override can reach in Hydra, or null.
     const Node* overridableNode(const PXR_NS::SdfPath& path) const;
     // The native instance a path lies under, as its instancer and index, or null.
@@ -621,7 +621,15 @@ private:
     std::unordered_set<PXR_NS::SdfPath, PXR_NS::SdfPath::Hash> _budgetForgotten;
     std::unordered_map<PXR_NS::SdfPath, PXR_NS::VtIntArray, PXR_NS::SdfPath::Hash> _budgetForgottenFaces;
 
-    SceneDisplayOverrides _displayOverrides;
+    // Hydra's sync threads read the overrides while the render thread replaces them: readers take
+    // one snapshot and keep to it, and the lock covers only the pointer.
+    std::shared_ptr<const SceneDisplayOverrides> loadDisplayOverrides() const
+    {
+        std::lock_guard<std::mutex> lock(_displayOverridesMutex);
+        return _displayOverrides;
+    }
+    mutable std::mutex _displayOverridesMutex;
+    std::shared_ptr<const SceneDisplayOverrides> _displayOverrides = std::make_shared<const SceneDisplayOverrides>();
     unsigned long long _overrideAddedSent = 0;
     unsigned long long _overrideRemovedSent = 0;
     unsigned long long _displayColorDirtiedSent = 0;

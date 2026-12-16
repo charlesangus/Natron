@@ -1071,7 +1071,8 @@ SceneDrawFilter::hidesEveryLight(const LightPredicate& counts) const
 HdSceneIndexPrim
 SceneDrawFilter::GetPrim(const SdfPath& primPath) const
 {
-    if (!_displayOverrides.empty()) {
+    const std::shared_ptr<const SceneDisplayOverrides> overrides = loadDisplayOverrides();
+    if (!overrides->empty()) {
         if (primPath == SceneDisplayOverride::getMaterialPath()) {
             return { HdPrimTypeTokens->material, SceneDisplayOverride::getMaterialData() };
         }
@@ -1092,9 +1093,9 @@ SceneDrawFilter::GetPrim(const SdfPath& primPath) const
             return HdSceneIndexPrim();
         }
 
-        return withDisplayOverride(primPath, prim);
+        return withDisplayOverride(*overrides, primPath, prim);
     }
-    prim = withDisplayOverride(primPath, prim);
+    prim = withDisplayOverride(*overrides, primPath, prim);
     if (!isFiltering()) {
         return hasBudgetLayer() ? withBudget(primPath, withMask(primPath, prim)) : prim;
     }
@@ -1179,15 +1180,16 @@ SceneDrawFilter::withBudget(const SdfPath& primPath,
 }
 
 HdSceneIndexPrim
-SceneDrawFilter::withDisplayOverride(const SdfPath& primPath,
+SceneDrawFilter::withDisplayOverride(const SceneDisplayOverrides& overrides,
+                                     const SdfPath& primPath,
                                      HdSceneIndexPrim prim) const
 {
-    if (_displayOverrides.empty() || !prim.dataSource) {
+    if (overrides.empty() || !prim.dataSource) {
         return prim;
     }
     if (prim.primType == HdPrimTypeTokens->geomSubset) {
         // A subset that binds nothing draws with its mesh's binding, which is replaced already.
-        if ((_displayOverrides.count(primPath.GetParentPath()) != 0) && HdMaterialBindingsSchema::GetFromParent(prim.dataSource)) {
+        if ((overrides.count(primPath.GetParentPath()) != 0) && HdMaterialBindingsSchema::GetFromParent(prim.dataSource)) {
             prim.dataSource = SceneDisplayOverride::bindSubset(prim.dataSource);
         }
 
@@ -1196,8 +1198,8 @@ SceneDrawFilter::withDisplayOverride(const SdfPath& primPath,
     if (!SceneDisplayOverride::takesOverride(prim.primType)) {
         return prim;
     }
-    const auto found = _displayOverrides.find(primPath);
-    if (found != _displayOverrides.end()) {
+    const auto found = overrides.find(primPath);
+    if (found != overrides.end()) {
         prim.dataSource = found->second.applyTo(prim.primType, prim.dataSource);
     }
 
@@ -1207,7 +1209,8 @@ SceneDrawFilter::withDisplayOverride(const SdfPath& primPath,
 SdfPathVector
 SceneDrawFilter::GetChildPrimPaths(const SdfPath& primPath) const
 {
-    if (!_displayOverrides.empty()) {
+    const bool overridden = !loadDisplayOverrides()->empty();
+    if (overridden) {
         if (primPath == SceneDisplayOverride::getRootPath()) {
             return SdfPathVector { SceneDisplayOverride::getMaterialPath() };
         }
@@ -1219,7 +1222,7 @@ SceneDrawFilter::GetChildPrimPaths(const SdfPath& primPath) const
     if (!_budgetFaces.empty() && (_budgetFaces.count(primPath) != 0)) {
         children.push_back(primPath.AppendChild(budgetFacesChildName()));
     }
-    if (!_displayOverrides.empty() && primPath.IsAbsoluteRootPath()) {
+    if (overridden && primPath.IsAbsoluteRootPath()) {
         children.push_back(SceneDisplayOverride::getRootPath());
     }
 
@@ -1941,7 +1944,7 @@ SceneDrawFilter::_PrimsRemoved(const HdSceneIndexBase& /*sender*/,
     }
     finishRevealIfDone();
     _SendPrimsRemoved(entries);
-    if (!_displayOverrides.empty()) {
+    if (!loadDisplayOverrides()->empty()) {
         // A removal of the absolute root takes the private material from Hydra along with it.
         for (const HdSceneIndexObserver::RemovedPrimEntry& entry : entries) {
             if (entry.primPath.IsAbsoluteRootPath()) {
@@ -2306,7 +2309,8 @@ SceneDrawFilter::overridableNode(const SdfPath& path) const
 void
 SceneDrawFilter::applyDisplayOverrides(const SceneDisplayOverrides& overrides)
 {
-    if (overrides.empty() && _displayOverrides.empty()) {
+    const std::shared_ptr<const SceneDisplayOverrides> previous = loadDisplayOverrides();
+    if (overrides.empty() && previous->empty()) {
         return;
     }
     HdSceneIndexObserver::DirtiedPrimEntries dirtied;
@@ -2326,13 +2330,13 @@ SceneDrawFilter::applyDisplayOverrides(const SceneDisplayOverrides& overrides)
             }
         }
     };
-    auto was = _displayOverrides.begin();
+    auto was = previous->begin();
     auto now = overrides.begin();
-    while ((was != _displayOverrides.end()) || (now != overrides.end())) {
-        if ((now == overrides.end()) || ((was != _displayOverrides.end()) && (was->first < now->first))) {
+    while ((was != previous->end()) || (now != overrides.end())) {
+        if ((now == overrides.end()) || ((was != previous->end()) && (was->first < now->first))) {
             toggled(was->first);
             ++was;
-        } else if ((was == _displayOverrides.end()) || (now->first < was->first)) {
+        } else if ((was == previous->end()) || (now->first < was->first)) {
             toggled(now->first);
             ++now;
         } else {
@@ -2344,9 +2348,13 @@ SceneDrawFilter::applyDisplayOverrides(const SceneDisplayOverrides& overrides)
             ++now;
         }
     }
-    const bool adding = _displayOverrides.empty();
+    const bool adding = previous->empty();
     const bool removing = overrides.empty();
-    _displayOverrides = overrides;
+    {
+        std::shared_ptr<const SceneDisplayOverrides> published = std::make_shared<const SceneDisplayOverrides>(overrides);
+        std::lock_guard<std::mutex> lock(_displayOverridesMutex);
+        _displayOverrides.swap(published);
+    }
 
     // The material comes in ahead of the bindings that name it, and leaves after the bindings that
     // named it have gone back to the input's.

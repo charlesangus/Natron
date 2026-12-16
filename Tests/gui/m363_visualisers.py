@@ -569,6 +569,7 @@ try:
                 self.begin = 0.0
                 self.last = 0.0
                 self.waited = 0.0
+                self.view_wait_max = 0.0
 
             def tick(self):
                 now = time.monotonic()
@@ -584,6 +585,7 @@ try:
                 self.worst_wall = 0.0
                 self.begin = self.last = time.monotonic()
                 self.waited = main_thread_waited_ms()
+                self.view_wait_max = float(prop("natronSceneMainWaitMaxMs", 0.0) or 0.0)
                 self.timer.start()
 
             def stop(self):
@@ -607,6 +609,8 @@ try:
             worst, stalls = window.stop()
             report("NOTE %s: worst main-thread gap %.1f ms, %.1f ms with waiting for a CPU (budget %.0f ms)%s" %
                    (label, worst, window.worst_wall, STALL_LIMIT_MS, "" if STALL_LOG else "; NATRON_STALL_LOG not set, heartbeat only"))
+            report("NOTE %s: viewer main-thread blocking wait max %.1f ms (at window start %.1f ms; the property only ever rises, so a value above the start figure came from this window)" %
+                   (label, float(prop("natronSceneMainWaitMaxMs", 0.0) or 0.0), window.view_wait_max))
             check(worst <= STALL_LIMIT_MS, "%s: the main thread's worst gap %.1f ms stays within %.0f ms" % (label, worst, STALL_LIMIT_MS))
             check(not stalls, "%s: StallMonitor logs no stall over %.0f ms (got %r)" % (label, STALL_LIMIT_MS, stalls[:5]))
 

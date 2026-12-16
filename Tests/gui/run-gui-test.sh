@@ -250,7 +250,26 @@ fi
 # Natron on a write and turn any failure into a timeout.
 rm -f "$OUT/results.txt" "$OUT/bench_progress.oom"
 # Natron's SIGTERM handler only asks the main thread to quit, so a hung one needs the SIGKILL too.
-timeout -k 30 "$TIMEOUT" "$NATRON" "$SCRIPT" > "$OUT/natron.log" 2>&1 < /dev/null
+# glibc aborts at the first bad free instead of a later, unrelated allocation.
+export MALLOC_CHECK_=3
+# NATRON_GUI_GDB=1 runs Natron under gdb so a crash leaves an all-threads backtrace in natron.log.
+# Off by default: ptrace slows startup and changes timing. SIGTERM must reach Natron untouched so
+# the timeout still stops it; -return-child-result keeps Natron's exit status as ours.
+GDB_PREFIX=()
+if [ "${NATRON_GUI_GDB:-0}" = 1 ]; then
+    if command -v gdb > /dev/null 2>&1; then
+        GDB_PREFIX=(gdb -q -batch -return-child-result
+            -ex 'set pagination off'
+            -ex 'handle SIGPIPE nostop noprint pass'
+            -ex 'handle SIGTERM nostop noprint pass'
+            -ex run
+            -ex 'thread apply all bt 40'
+            --args)
+    else
+        echo "NATRON_GUI_GDB=1 but gdb is not installed; running without it" >&2
+    fi
+fi
+timeout -k 30 "$TIMEOUT" "${GDB_PREFIX[@]}" "$NATRON" "$SCRIPT" > "$OUT/natron.log" 2>&1 < /dev/null
 rc=$?
 if [ -f "$OUT/results.txt" ]; then
     cat "$OUT/results.txt"

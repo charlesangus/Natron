@@ -30,10 +30,13 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <random>
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <QString>
@@ -335,10 +338,10 @@ findTransferSource(const GeoDetail& input,
 } // anonymous namespace
 
 bool
-scatterGeometry(const GeoDetail& input,
-                const GeoScatterParams& params,
-                GeoDetailBuilder& output,
-                std::string* errorMessage)
+scatterSamples(const GeoDetail& input,
+               const GeoScatterParams& params,
+               GeoDetailBuilder& output,
+               std::string* errorMessage)
 {
     GeoElementMask selected;
     if (!geoSelectElements(input, eGeoAttribClassPrimitive, params.group, &selected, errorMessage)) {
@@ -407,10 +410,6 @@ scatterGeometry(const GeoDetail& input,
         desc.typeInfo = eGeoTypeInfoNormal;
         normals = &output.addAttribute(eGeoAttribClassPoint, desc);
     }
-    GeoAttributeDesc pscaleDesc;
-    pscaleDesc.name = "pscale";
-    pscaleDesc.storage = eGeoStorageFloat32;
-    GeoAttribute& pscale = output.addAttribute(eGeoAttribClassPoint, pscaleDesc);
     GeoAttribute* sourcePrim = nullptr;
     if (params.outputSourcePrim) {
         GeoAttributeDesc desc;
@@ -450,7 +449,6 @@ scatterGeometry(const GeoDetail& input,
             const float out[3] = { (float)(n[0] / l), (float)(n[1] / l), (float)(n[2] / l) };
             normals->setTuple<float>(point, std::span<const float>(out, 3));
         }
-        pscale.set<float>(point, (float)params.pscale);
         if (sourcePrim) {
             sourcePrim->set<std::int32_t>(point, (std::int32_t)t.primitiveIndex);
         }
@@ -476,7 +474,95 @@ scatterGeometry(const GeoDetail& input,
     }
 
     return true;
-} // scatterGeometry
+} // scatterSamples
+
+void
+writeScatterPscale(GeoDetailBuilder& output,
+                   double pscale)
+{
+    if (output.detail().pointCount() == 0) {
+        return;
+    }
+    GeoAttributeDesc desc;
+    desc.name = "pscale";
+    desc.storage = eGeoStorageFloat32;
+    GeoAttribute& attribute = output.addAttribute(eGeoAttribClassPoint, desc);
+    const float value = (float)pscale;
+    output.detail().pointMap().forEachLiveRun([&attribute, value](GeoIndex, GeoOffset first, GeoOffset count) {
+        for (GeoOffset point = first; point < first + count; ++point) {
+            attribute.set<float>((std::size_t)point, value);
+        }
+    });
+}
+
+bool
+scatterGeometry(const GeoDetail& input,
+                const GeoScatterParams& params,
+                GeoDetailBuilder& output,
+                std::string* errorMessage)
+{
+    if (!scatterSamples(input, params, output, errorMessage)) {
+        return false;
+    }
+    writeScatterPscale(output, params.pscale);
+
+    return true;
+}
+
+GeoScatterParams
+GeoScatterSampleCache::keyParams(const GeoScatterParams& params)
+{
+    GeoScatterParams key = params;
+    key.pscale = 0.;
+
+    return key;
+}
+
+GeoDetailConstPtr
+GeoScatterSampleCache::find(U64 inputHash,
+                            const GeoScatterParams& params) const
+{
+    const GeoScatterParams key = keyParams(params);
+    GeoDetailConstPtr found;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (_samples && (_inputHash == inputHash) && (_params == key)) {
+            found = _samples;
+        }
+    }
+    if (found) {
+        ++_hits;
+    } else {
+        ++_misses;
+    }
+
+    return found;
+}
+
+void
+GeoScatterSampleCache::store(U64 inputHash,
+                             const GeoScatterParams& params,
+                             GeoDetailConstPtr samples)
+{
+    const GeoScatterParams key = keyParams(params);
+    // Declared before the lock, so a large replaced detail is freed after the lock is released.
+    GeoDetailConstPtr previous;
+    std::lock_guard<std::mutex> lock(_mutex);
+    previous.swap(_samples);
+    _samples = std::move(samples);
+    _inputHash = inputHash;
+    _params = key;
+}
+
+void
+GeoScatterSampleCache::clear()
+{
+    GeoDetailConstPtr previous;
+    std::lock_guard<std::mutex> lock(_mutex);
+    previous.swap(_samples);
+    _inputHash = 0;
+    _params = GeoScatterParams();
+}
 
 GeoScatter::GeoScatter(NodePtr node)
     : NativeEffectBase(node)
@@ -715,11 +801,28 @@ GeoScatter::renderGeometry(const GeoRenderActionArgs& args,
         return eStatusFailed;
     }
     const GeoScatterParams params = readParams(args.time, args.view);
+    const U64 inputHash = input->contentHash();
 
-    return renderGeometryGenerator([&input, &params](GeoDetailBuilder& detail, std::string* error) {
-        return scatterGeometry(*input, params, detail, error) ? eStatusOK : eStatusFailed;
-    },
-                                   outputDetail, errorMessage);
+    GeoDetailConstPtr samples = _sampleCache.find(inputHash, params);
+    if (!samples) {
+        GeoDetailBuilder sampler;
+        std::string error;
+        if (!scatterSamples(*input, params, sampler, &error)) {
+            if (errorMessage) {
+                *errorMessage = error;
+            }
+
+            return eStatusFailed;
+        }
+        samples = std::make_shared<const GeoDetail>(sampler.finish());
+        _sampleCache.store(inputHash, params, samples);
+    }
+
+    GeoDetailBuilder builder(*samples);
+    writeScatterPscale(builder, params.pscale);
+    *outputDetail = std::make_shared<const GeoDetail>(builder.finish());
+
+    return eStatusOK;
 }
 
 NATRON_NAMESPACE_EXIT

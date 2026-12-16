@@ -1,0 +1,271 @@
+"""Shared steps for the docs screenshot scenes, which tools/docs/screenshots/capture.sh runs.
+
+A scene calls run(app, build, region): build(app) is a generator that makes the graph (it may
+yield guitest steps), region() returns the global rectangle to keep, or None for the whole
+1920x1080 window. The picture is written to $DOCS_SHOT_PATH once it has stopped changing, as a
+full-colour PNG when that fits under $DOCS_SHOT_MAX_BYTES, else reduced to a 256-colour palette.
+The process exits 0 only if the PNG was written, is not one flat colour and fits the limit.
+"""
+import collections
+import os
+import sys
+import time
+
+ROOT = os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd())
+sys.path.insert(0, os.path.join(ROOT, "Tests", "gui"))
+
+import NatronEngine
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMetaObject, QRect, Qt
+from PySide6.QtGui import QGuiApplication, QImage
+from PySide6.QtWidgets import QApplication, QMainWindow
+
+import guitest as gt
+
+SCREEN_W, SCREEN_H = 1920, 1080
+STARTUP_TIMEOUT_S = 90.0
+POLL_TIMEOUT_S = 60.0
+SETTLE_MS = 1000
+SETTLE_TIMEOUT_S = 90.0
+SETTLE_SAMPLE_STEP = 7
+SETTLE_TOLERANCE = 0.001
+VIEWER_GRID = 12
+VIEWER_MIN_COLOURS = 4
+PALETTE_SIZE = 256
+PALETTE_BUCKET_SHIFT = 3
+PALETTE_SAMPLE_STEP = 3
+OUT_PATH = os.environ.get("DOCS_SHOT_PATH", os.path.join(gt.OUT, "shot.png"))
+MAX_BYTES = int(os.environ.get("DOCS_SHOT_MAX_BYTES", str(300 * 1024)))
+
+
+def main_window():
+    for w in QApplication.topLevelWidgets():
+        if isinstance(w, QMainWindow) and w.isVisible():
+            return w
+    return None
+
+
+def root_graph():
+    graphs = [w for w in gt.widgets_of("NodeGraph") if not w.objectName() and w.isVisible()]
+    return graphs[0] if graphs else None
+
+
+def create(app, plugin_id, x, y, name=None, panel=False):
+    props = {
+        "CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(panel),
+        "CreateNodeArgsPropAutoConnect": NatronEngine.BoolNodeCreationProperty(False),
+    }
+    node = app.createNode(plugin_id, -1, None, props)
+    gt.require(node is not None, "create " + plugin_id, gt.plugin_problem(plugin_id))
+    if name:
+        node.setScriptName(name)
+    node.setPosition(x, y)
+    return node
+
+
+def param(node, name):
+    p = node.getParam(name)
+    gt.require(p is not None, "%s has a parameter %r" % (node.getScriptName(), name))
+    return p
+
+
+def set_values(node, name, *values):
+    p = param(node, name)
+    for dim, value in enumerate(values[:p.getNumDimensions()]):
+        p.setValue(value, dim)
+
+
+def connect(node, index, source):
+    gt.require(node.connectInput(index, source),
+               "connect %s to input %d of %s" % (source.getScriptName(), index, node.getScriptName()))
+
+
+def viewer(app, source):
+    node = app.getNode("Viewer1") or app.createNode("Viewer")
+    gt.require(node is not None, "a Viewer exists")
+    connect(node, 0, source)
+    return node
+
+
+def fit_graph():
+    graph = root_graph()
+    gt.require(graph is not None, "the node graph is visible")
+    QMetaObject.invokeMethod(graph, "centerOnAllNodes")
+    QApplication.processEvents()
+
+
+def open_panel():
+    for w in gt.widgets_of("NodeSettingsPanel"):
+        try:
+            if w.isVisible():
+                return w
+        except RuntimeError:
+            continue
+    return None
+
+
+def panel_region():
+    """The on-screen part of the one open node panel, in global coordinates."""
+    panel = open_panel()
+    if panel is None:
+        return None
+    visible = panel.visibleRegion().boundingRect()
+    return QRect(panel.mapToGlobal(visible.topLeft()), visible.size())
+
+
+def grab_screen(region=None):
+    """A grab of the root window rather than of a widget: a widget grab of the GL viewer can
+    come out blank under llvmpipe."""
+    QApplication.processEvents()
+    pixmap = QGuiApplication.primaryScreen().grabWindow(0)
+    image = pixmap.toImage().convertToFormat(QImage.Format_RGB32)
+    if region is not None:
+        image = image.copy(region)
+    return image
+
+
+def _pixels(image):
+    image = image.convertToFormat(QImage.Format_RGB32)
+    return bytes(image.constBits())[:image.sizeInBytes()]
+
+
+def distinct_colours(image, limit=2):
+    data = _pixels(image)
+    seen = set()
+    for i in range(0, len(data) - 3, 4):
+        seen.add(data[i:i + 3])
+        if len(seen) >= limit:
+            break
+    return len(seen)
+
+
+def viewer_has_image():
+    """Whether the viewer has drawn a picture: an unrendered viewer is one flat colour plus at most
+    the format frame."""
+    visible = [w for w in gt.widgets_of("ViewerGL") if w.isVisible()]
+    if not visible:
+        return False
+    w = visible[0]
+    origin = w.mapToGlobal(w.rect().topLeft())
+    image = grab_screen()
+    colours = set()
+    for j in range(VIEWER_GRID):
+        for i in range(VIEWER_GRID):
+            x = origin.x() + int(w.width() * (0.2 + 0.6 * i / (VIEWER_GRID - 1)))
+            y = origin.y() + int(w.height() * (0.2 + 0.6 * j / (VIEWER_GRID - 1)))
+            colours.add(image.pixel(x, y))
+    return len(colours) >= VIEWER_MIN_COLOURS
+
+
+def wait_for_viewer():
+    ok = yield ("until", viewer_has_image, POLL_TIMEOUT_S)
+    gt.require(ok, "the viewer shows a rendered image within %gs" % POLL_TIMEOUT_S)
+
+
+def _sample(image):
+    return _pixels(image)[::4 * SETTLE_SAMPLE_STEP]
+
+
+def settled_grab(region):
+    """The grab once two in a row SETTLE_MS apart agree, as renders, previews and the cache line
+    finish at their own pace."""
+    deadline = time.time() + SETTLE_TIMEOUT_S
+    previous = None
+    image = None
+    while time.time() < deadline:
+        yield ("sleep", SETTLE_MS)
+        rect = region() if region is not None else None
+        image = grab_screen(rect)
+        now = _sample(image)
+        if previous is not None and len(previous) == len(now):
+            differ = sum(1 for a, b in zip(previous, now) if a != b)
+            if differ <= SETTLE_TOLERANCE * len(now):
+                return image
+        previous = now
+    gt.report("NOTE the picture still changed after %gs; keeping the last grab" % SETTLE_TIMEOUT_S)
+    return image
+
+
+def _qrgb(r, g, b):
+    return 0xFF000000 | (r << 16) | (g << 8) | b
+
+
+def palette(image):
+    """The PALETTE_SIZE most-covered colour buckets of image, each as the mean of its colours, so
+    flat interface greys keep their exact values and gradients get colours by area."""
+    data = _pixels(image)
+    stride = 4 * PALETTE_SAMPLE_STEP
+    counts = collections.Counter(zip(data[2::stride], data[1::stride], data[0::stride]))
+    buckets = {}
+    for (r, g, b), n in counts.items():
+        key = (r >> PALETTE_BUCKET_SHIFT, g >> PALETTE_BUCKET_SHIFT, b >> PALETTE_BUCKET_SHIFT)
+        acc = buckets.setdefault(key, [0, 0, 0, 0])
+        acc[0] += n
+        acc[1] += r * n
+        acc[2] += g * n
+        acc[3] += b * n
+    chosen = sorted(buckets.values(), key=lambda acc: -acc[0])[:PALETTE_SIZE]
+    return [_qrgb(acc[1] // acc[0], acc[2] // acc[0], acc[3] // acc[0]) for acc in chosen]
+
+
+def encode_png(image):
+    data = QByteArray()
+    buffer = QBuffer(data)
+    buffer.open(QIODevice.WriteOnly)
+    ok = image.save(buffer, "PNG", 0)
+    buffer.close()
+    return bytes(data) if ok else None
+
+
+def write_png(image):
+    gt.require(not image.isNull() and image.width() > 0 and image.height() > 0, "the grab is not empty")
+    gt.require(distinct_colours(image) > 1, "the grab is not one flat colour")
+    png = encode_png(image)
+    gt.require(png is not None, "encode the grab as a PNG")
+    kind = "full colour"
+    if len(png) > MAX_BYTES:
+        indexed = image.convertToFormat(QImage.Format_Indexed8, palette(image), Qt.ThresholdDither)
+        png = encode_png(indexed)
+        gt.require(png is not None, "encode the %d-colour grab as a PNG" % PALETTE_SIZE)
+        kind = "%d colours" % PALETTE_SIZE
+    gt.require(len(png) <= MAX_BYTES, "the PNG fits in %d bytes" % MAX_BYTES, "%d bytes at %s" % (len(png), kind))
+    with open(OUT_PATH, "wb") as f:
+        f.write(png)
+    gt.check(True, "wrote %s (%dx%d, %s, %d bytes)" % (OUT_PATH, image.width(), image.height(), kind, len(png)))
+
+
+def fill_screen():
+    screen = QGuiApplication.primaryScreen().geometry()
+    gt.require(screen.width() == SCREEN_W and screen.height() == SCREEN_H,
+               "the screen is %dx%d" % (SCREEN_W, SCREEN_H), "%dx%d" % (screen.width(), screen.height()))
+    win = main_window()
+    if win.geometry() != screen:
+        win.setGeometry(screen)
+    ok = yield ("until", lambda: main_window().geometry() == screen, POLL_TIMEOUT_S)
+    gt.require(ok, "the main window fills the screen")
+
+
+def activate():
+    win = main_window()
+    win.activateWindow()
+    win.raise_()
+    ok = yield ("until", lambda: main_window() is not None and main_window().isActiveWindow(), POLL_TIMEOUT_S)
+    gt.require(ok, "the main window is active")
+
+
+def _steps(app, build, region):
+    ok = yield ("until", lambda: root_graph() is not None and main_window() is not None, STARTUP_TIMEOUT_S)
+    gt.require(ok, "the main window and node graph are up")
+    yield from fill_screen()
+    yield from activate()
+    gt.close_all_panels()
+    yield from build(app)
+    yield from activate()
+    image = yield from settled_grab(region)
+    gt.require(image is not None, "grabbed the screen")
+    write_png(image)
+
+
+def run(app, build, region=None):
+    if os.path.exists(OUT_PATH):
+        os.remove(OUT_PATH)
+    gt.run(_steps(app, build, region))

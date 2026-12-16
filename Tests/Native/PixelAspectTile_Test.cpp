@@ -38,19 +38,28 @@
 #include "NativeParity.h"
 #include "RenderBothWays.h"
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/DeepImage.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Deep/DeepConstant.h"
+#include "Engine/Nodes/Deep/DeepMerge.h"
+#include "Engine/Nodes/Deep/DeepToImage.h"
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/NativeGenerator.h"
 #include "Engine/Nodes/Transform/Crop.h"
+#include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
 #include "Engine/RectI.h"
+#include "Engine/RenderScale.h"
+#include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
 
 #include <ofxNatron.h>
@@ -96,6 +105,28 @@ renderCached(const NodePtr& node,
     return true;
 }
 
+void
+expectSamePlanes(const RenderedPlane& cold,
+                 const RenderedPlane& warm,
+                 const RectI& tile)
+{
+    ASSERT_EQ(cold.pixels.size(), warm.pixels.size());
+    const std::size_t nComps = cold.channels.size();
+    ASSERT_GT(nComps, 0u);
+    std::size_t differing = 0;
+    std::ostringstream first;
+    for (std::size_t i = 0; i < cold.pixels.size(); ++i) {
+        if (cold.pixels[i] != warm.pixels[i]) {
+            if (differing == 0) {
+                const std::size_t pixel = i / nComps;
+                first << "first at (" << (tile.x1 + (int)(pixel % tile.width())) << "," << (tile.y1 + (int)(pixel / tile.width())) << ") channel " << (i % nComps) << ": empty cache " << cold.pixels[i] << ", larger entry cached " << warm.pixels[i];
+            }
+            ++differing;
+        }
+    }
+    EXPECT_EQ(0u, differing) << "the tile's pixels depended on the cache contents: " << differing << " values differ between an empty cache and one holding a larger source entry; " << first.str();
+}
+
 } // namespace
 
 class PixelAspectTileTest
@@ -108,6 +139,38 @@ protected:
         project->reset(false, true);
         project->setAutoSetProjectFormatEnabled(true);
         project->setOrAddProjectFormat(Format(0, 0, kParitySourceWidth, kParitySourceHeight, "pixelAspectTilePar1", 1.));
+    }
+
+    // Under the frame render args the scheduler would install, so the deep entry lands in the
+    // cache exactly as an upstream pull would have left it.
+    bool renderDeepCached(const NodePtr& node,
+                          const RectI& window)
+    {
+        AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+        ParallelRenderArgsSetter frameRenderArgs(kTime,
+                                                 ViewIdx(0),
+                                                 true /*isRenderUserInteraction*/,
+                                                 false /*isSequential*/,
+                                                 abortInfo,
+                                                 node,
+                                                 0 /*textureIndex*/,
+                                                 getApp()->getTimeLine().get(),
+                                                 NodePtr(),
+                                                 false /*isAnalysis*/,
+                                                 false /*draftMode*/,
+                                                 RenderStatsPtr());
+        EffectInstance::RenderDeepRoIArgs args(kTime,
+                                               RenderScale::identity,
+                                               0 /*mipmapLevel*/,
+                                               ViewIdx(0),
+                                               false /*byPassCache*/,
+                                               window,
+                                               RectD(),
+                                               0 /*caller*/,
+                                               kTime);
+        DeepImagePtr image;
+
+        return (node->getEffectInstance()->renderDeepRoI(args, &image) == EffectInstance::eRenderRoIRetCodeOk) && (image != nullptr);
     }
 };
 
@@ -144,19 +207,57 @@ TEST_F(PixelAspectTileTest, CropTileDoesNotDependOnTheCache)
     ASSERT_TRUE(renderCached(crop, tile, &warm));
     appPTR->clearAllCaches();
 
-    ASSERT_EQ(cold.pixels.size(), warm.pixels.size());
-    const std::size_t nComps = cold.channels.size();
-    ASSERT_GT(nComps, 0u);
-    std::size_t differing = 0;
-    std::ostringstream first;
-    for (std::size_t i = 0; i < cold.pixels.size(); ++i) {
-        if (cold.pixels[i] != warm.pixels[i]) {
-            if (differing == 0) {
-                const std::size_t pixel = i / nComps;
-                first << "first at (" << (tile.x1 + (int)(pixel % tile.width())) << "," << (tile.y1 + (int)(pixel / tile.width())) << ") channel " << (i % nComps) << ": empty cache " << cold.pixels[i] << ", larger entry cached " << warm.pixels[i];
-            }
-            ++differing;
-        }
-    }
-    EXPECT_EQ(0u, differing) << "the tile's pixels depended on the cache contents: " << differing << " values differ between an empty cache and one holding a larger source entry; " << first.str();
+    expectSamePlanes(cold, warm, tile);
+}
+
+// No deep node changes the ratio itself, so DeepMerge's first input sets it: B, at ratio 1,
+// reaches the merge through a clip forced to A's ratio 2.
+TEST_F(PixelAspectTileTest, DeepTileDoesNotDependOnTheCache)
+{
+    resetProject();
+    NodePtr front = createNode(QString::fromUtf8(PLUGINID_NATRON_DEEPCONSTANT), -1);
+    NodePtr back = createNode(QString::fromUtf8(PLUGINID_NATRON_DEEPCONSTANT), -1);
+    NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_DEEPMERGE), -1);
+    NodePtr flatten = createNode(QString::fromUtf8(PLUGINID_NATRON_DEEPTOIMAGE), -1);
+    ASSERT_NE(nullptr, front.get());
+    ASSERT_NE(nullptr, back.get());
+    ASSERT_NE(nullptr, merge.get());
+    ASSERT_NE(nullptr, flatten.get());
+    ASSERT_TRUE(setKnobValues(front, kNatronParamFormatSize, { 32., 40. }));
+    ASSERT_TRUE(setKnobValues(front, kNatronParamFormatPar, { 1. }));
+    ASSERT_TRUE(setKnobValues(front, kDeepConstantParamSamples, { 1. }));
+    ASSERT_TRUE(setKnobValues(front, kDeepConstantParamColorFront, { 0.2, 0.1, 0.05, 0.3 }));
+    ASSERT_TRUE(setKnobValues(back, kNatronParamFormatSize, { 64., 40. }));
+    ASSERT_TRUE(setKnobValues(back, kNatronParamFormatPar, { 1. }));
+    ASSERT_TRUE(setKnobValues(back, kDeepConstantParamSamples, { 3. }));
+    ASSERT_TRUE(setKnobValues(back, kDeepConstantParamColorFront, { 0.6, 0.3, 0.1, 0.4 }));
+    // Connected at one ratio first: a single-ratio node refuses an input at a different one.
+    connectNodes(front, merge, 0, true);
+    connectNodes(back, merge, 1, true);
+    connectNodes(merge, flatten, 0, true);
+    ASSERT_TRUE(setKnobValues(front, kNatronParamFormatPar, { 2. }));
+    ASSERT_EQ(1., back->getEffectInstance()->getTimeInvariantMetadata()->getPixelAspectRatio(-1));
+    ASSERT_EQ(2., merge->getEffectInstance()->getTimeInvariantMetadata()->getPixelAspectRatio(-1));
+    ASSERT_EQ(2., merge->getEffectInstance()->getTimeInvariantMetadata()->getPixelAspectRatio(1));
+    ASSERT_EQ(2., flatten->getEffectInstance()->getTimeInvariantMetadata()->getPixelAspectRatio(-1));
+
+    const RectI tile(5, 5, 25, 35);
+    RectD backRoD;
+    bool isProjectFormat = false;
+    EffectInstancePtr backEffect = back->getEffectInstance();
+    ASSERT_NE(eStatusFailed, backEffect->getRegionOfDefinition_public(backEffect->getRenderHash(), kTime, RenderScale::identity, ViewIdx(0), &backRoD, &isProjectFormat));
+    const RectI backWindow = backRoD.toPixelEnclosing(0u, 1.);
+    ASSERT_GE(backWindow.x2, 2 * tile.x2);
+
+    appPTR->clearAllCaches();
+    RenderedPlane cold;
+    ASSERT_TRUE(renderCached(flatten, tile, &cold));
+
+    appPTR->clearAllCaches();
+    ASSERT_TRUE(renderDeepCached(back, backWindow));
+    RenderedPlane warm;
+    ASSERT_TRUE(renderCached(flatten, tile, &warm));
+    appPTR->clearAllCaches();
+
+    expectSamePlanes(cold, warm, tile);
 }

@@ -392,6 +392,7 @@ EffectInstance::renderDeepRoI(const RenderDeepRoIArgs& args,
     const FramesNeededMap framesNeeded = getFramesNeeded_public(nodeHash, args.time, args.view, args.mipmapLevel);
 
     DeepInputImagesMap inputDeepImages;
+    const NodeMetadataConstPtr ownMetadata = getRenderMetadata(frameArgs, args.time, args.view);
     const int nInputs = getNInputs();
     for (int i = 0; i < nInputs; ++i) {
         EffectInstancePtr input = getInput(i);
@@ -416,7 +417,9 @@ EffectInstance::renderDeepRoI(const RenderDeepRoIArgs& args,
         InputContextArgs inputContext(this, input, i, args.time, args.view);
         inputContext.install();
 
-        const RectI inputRoI = inputCanonicalRoI.toPixelEnclosing(args.mipmapLevel, input->getRenderMetadata(args.time, args.view)->getPixelAspectRatio(-1));
+        // This node's op indexes input samples by its own pixel grid, so the input region has to
+        // be converted at the ratio this node sees the clip at, not the input's own ratio.
+        const RectI inputRoI = inputCanonicalRoI.toPixelEnclosing(args.mipmapLevel, ownMetadata->getPixelAspectRatio(i));
         if (inputRoI.isNull()) {
             continue;
         }

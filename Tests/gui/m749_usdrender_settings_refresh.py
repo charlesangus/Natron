@@ -33,7 +33,7 @@ try:
     from guitest import check, report, require, section
 
     FIXTURE = os.path.join(gt.FIXTURES, "scene-settings-320x180.usda")
-    PROJECT_PATH = os.path.join(gt.OUT, "m749-settings-refresh.ntp")
+    PROJECT_PATH = os.path.join(gt.OUT, "m749-settings-refresh.ntpz")
 
     # PySide wrappers stay referenced here while the script uses them.
     state = {}
@@ -90,8 +90,11 @@ try:
         check((rod.x1, rod.y1, rod.x2, rod.y2) == (0, 0) + SIZE,
               "%s: the USDRender's region of definition is 0,0 to %d,%d (got %g,%g to %g,%g)"
               % ((label,) + SIZE + (rod.x1, rod.y1, rod.x2, rod.y2)))
-        messages = gt.viewer_messages()
-        check(not messages, "%s: the viewer shows no error (%r)" % (label, messages))
+        # CI renders on the CPU, so the viewer always carries warnings; only errors fail the check.
+        errors = [m for m in gt.viewer_messages() if " warning:" not in m.split("\n")[0]]
+        check(not errors, "%s: the viewer shows no error (%r)" % (label, errors))
+        colour = gt.viewer_centre_colour()
+        check(colour is not None and max(colour) > 0, "%s: the frame is not black at its centre (%r)" % (label, colour))
 
     def steps():
         section("fresh graph")
@@ -119,6 +122,7 @@ try:
         require(app.resetProject(), "close the project, keeping the window")
         ok = yield ("until", lambda: SIZE not in info_bar_sizes(), POLL_TIMEOUT_S)
         report("NOTE after closing the project the info bars show %r (cleared: %s)" % (info_bar_sizes(), ok))
+        require(os.path.isfile(PROJECT_PATH), "the saved project exists: " + PROJECT_PATH)
         require(app.loadProject(PROJECT_PATH) is not None, "reopen " + PROJECT_PATH)
         ok = yield ("until", lambda: all(app.getNode(state[k]) is not None for k in ("read", "render", "viewer")), LOAD_TIMEOUT_S)
         require(ok, "the USDRead, the USDRender and the Viewer are back after reopening")

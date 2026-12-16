@@ -40,7 +40,7 @@ Line numbers read 2026-11-08; re-check before starting.
   - verify: The new test passes; ctest is green with the re-recorded values; the commit lists every re-recorded test.
   - size: L
 
-- [ ] M369.P1.T2 — Restore M304's save test to compare between keys
+- [x] M369.P1.T2 — Restore M304's save test to compare between keys
   - files: Tests/ (the RotoKeyDuringRenderTest source added by M304 - Roto Points Snapping To Origin)
   - approach: Put back the in-between-keys comparison (frame 3.5 and the other in-between frames) in `RotoKeyDuringRenderTest.SaveDuringARenderKeepsAnInsertedPoint` that M304 relaxed to compare only at keys.
   - verify: The test passes, and fails if T1's widened span is reverted locally.
@@ -52,3 +52,8 @@ Line numbers read 2026-11-08; re-check before starting.
 
 - 2026-11-08 — Refresh two keys either side rather than store slopes or compare only at keys (user): storing slopes reverses the M16 format choice and keeps the order dependence; comparing at keys hides the bug.
 - **2026-12-16, refresh order:** an edit refreshes keys index-2..index+2 in two passes. The value-only keys (Smooth, CatmullRom, Horizontal, Constant) settle first, then the keys computed as linear, which read a neighbour's derivative. A full recompute (`setKeyframesInternal`, which `fromSerialization` and `smooth()` use) inserts every key first and then runs the same two passes. The old time-order insertion was not a fixed point. A Python model of all 720 insertion orders across six interpolation mixes matched the full recompute. Cubic keys read their neighbours' derivatives down a whole run of cubics, so no local span can fix them. The test leaves Cubic out, and it is filed as a follow-up. T1 is milestone/m369-curve-slopes-independent-of-edit-order 0a706e6996.
+- **Gate (2026-12-16):** remote gate 49682497709 at 80ea90d5b6 is green. Re-recorded:
+  - `BezierGuiCopyEquivalenceTest.EditScriptMatchesTheGolden`: the BezierEdit shape and mask.
+  - The ColorLookup parity references for standard-edited and filmlike. Their master curve's first-key slope moved from 1.7333 to 1.4235, and the new value matches a reload bit for bit.
+
+  To record the ColorLookup references through the workflow, those two cases are now named `RegressionStandardEditedCurves` and `RegressionFilmLike`; the workflow only records parity references for `Native*Test.Regression*`. `CurveTest.SameKeysSameCurveWhateverEditOrder` passed five repeats in gate 1. A 4-key Cubic run still isn't a fixed point after two passes, but edits and reload agree; that is the filed Cubic follow-up.

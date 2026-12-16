@@ -57,3 +57,4 @@ Line numbers read 2026-11-08; re-check before starting.
   - The ColorLookup parity references for standard-edited and filmlike. Their master curve's first-key slope moved from 1.7333 to 1.4235, and the new value matches a reload bit for bit.
 
   To record the ColorLookup references through the workflow, those two cases are now named `RegressionStandardEditedCurves` and `RegressionFilmLike`; the workflow only records parity references for `Native*Test.Regression*`. `CurveTest.SameKeysSameCurveWhateverEditOrder` passed five repeats in gate 1. A 4-key Cubic run still isn't a fixed point after two passes, but edits and reload agree; that is the filed Cubic follow-up.
+- **Shipped (2026-12-16):** PR #676 squash-merged to main as 361b36ef30. Gate 3 49691748164 passed ctest 1408/1408. PR CI 49701427620 is green.

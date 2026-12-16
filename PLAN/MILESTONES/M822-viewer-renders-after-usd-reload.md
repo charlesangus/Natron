@@ -63,3 +63,9 @@ Likely mechanism, not yet confirmed. `ViewerInstance::setupMinimalUpdateViewerPa
   - size: M
 
 **Verification gate:** `Tests/gui/m822_viewer_usd_reload.py` passes in a remote gate (`--gui`), and a repeat of it (×5) has zero FAILED lines; full release ctest stays green; Decisions record P1.T1's main result and the mechanism P1.T2 confirmed.
+
+## Decisions
+
+- **Repro and mechanism (2026-12-16, PM).** P1 was not run as written. Docker was down on the dev host, so there was no local AppImage. Instead:
+  - P2 implemented option (a): re-request the dropped frame per texture when the input's hash moved. Time changes are excluded, as are playback, a newer request, and a follow-up already made for the same hash. A `NATRON_TEST_SCENE_WALK_DELAY_MS` hook widens the window (P3).
+  - A control run on the throwaway branch `probe/m822-without-fix` (99930a7a32 with the `ViewerInstance` change reverted) ran `Tests/gui/m822_viewer_usd_reload.py`. Remote run 49715448383 failed 8 of 27 checks: every switch to stage B and the reload section stayed on stage A's colour. That shows the stale-hash drop and confirms the test catches it. It stands in for P1.T1 and the P3.T2 "fails on main" verify.

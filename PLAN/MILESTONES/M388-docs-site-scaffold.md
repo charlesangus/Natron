@@ -51,7 +51,7 @@ Context:
   - verify: `tools/docs/build.sh --out build/docs/site` and `tools/docs/build.sh --in-app --out build/docs/inapp` both exit 0. `build/docs/inapp/index.html` opens from `file://` with styles and search working, and loads no external URL (check with `grep -r 'https://fonts' build/docs/inapp` returning nothing).
   - size: M
 
-- [ ] M388.P1.T2 — Add the required Docs check
+- [x] M388.P1.T2 — Add the required Docs check
   - files: `.github/workflows/checks.yml`
   - approach: Add a job named `Docs` (matching the readable naming in `DECISIONS/2026-11-09-ci-check-names.md`), on `ubuntu-latest` with `actions/setup-python`, running `tools/docs/build.sh --out build/docs/site`. Cache pip on `docs/user/requirements.txt`. Use the same trigger as the other check jobs. Pin actions the same way the existing jobs do.
   - verify: `actionlint` passes (the Lint CI job). On the PR, the `Docs` job runs and passes. A scratch commit with a broken internal link makes it fail; drop that commit afterwards.
@@ -107,3 +107,4 @@ Context:
 - 2026-12-16: P1 is done (339c868f88). `requirements.txt` pins mkdocs-material 9.8.2, mike 2.2.0 and awesome-pages 2.10.1. `build.sh` runs a strict build without `--quiet`, because `--quiet` hid warnings and a broken link passed. actionlint 1.7.12 is clean.
 - 2026-12-16 (PM): **In-app search from `file://`.** Material's `offline` plugin injects an unpkg `iframe-worker` shim, which breaks the no-external-URL rule, so the in-app build leaves search out. Styles and navigation work from `file://`. Search works once M391 - In-App Docs Bundle serves the docs over a local server, or vendors a built shim under `extra.polyfills`. This has been filed for M391.
 - 2026-12-16: Material for MkDocs prints an end-of-life notice dated 2027-05-05. The build hides the banner (`NO_MKDOCS_2_WARNING=1`); the follow-up is filed.
+- 2026-12-16: P1.T2: dispatching `checks.yml` on a broken-link scratch branch made `Docs` fail ('Aborted with 1 warnings in strict mode', run 49810508238); the scratch branch is deleted. The P2.T1 harness is committed (0470b0a09b) and has not been run yet; it is waiting on the release AppImage (run 49810575382). Adding `Docs` to main's branch protection is the user's step, and the PR body asks for it.

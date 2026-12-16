@@ -795,7 +795,7 @@ future core work has solid ground to build on.
 | M690 | Paste Develop Graph | done | M684, M685, M686 | natron-executor-7 | E29 | F45 | | [M690-paste-develop-graph.md](PLAN/MILESTONES/M690-paste-develop-graph.md) |
 | M712 | Scheduler Idle Abort Hand-Back | done | - | bosley-executor-2 | E14 |  | | [M712-scheduler-idle-abort-hand-back.md](PLAN/MILESTONES/M712-scheduler-idle-abort-hand-back.md) |
 | M713 | Kernel Dict Attributes | todo | M362 |  | E9 |  | | [M713-kernel-dict-attributes.md](PLAN/MILESTONES/M713-kernel-dict-attributes.md) |
-| M714 | Packed Bezier USD Export | doing | M413 | natron-executor-6 | E9 |  | | [M714-packed-bezier-usd-export.md](PLAN/MILESTONES/M714-packed-bezier-usd-export.md) |
+| M714 | Packed Bezier USD Export | done | M413 | natron-executor-6 | E9 |  | | [M714-packed-bezier-usd-export.md](PLAN/MILESTONES/M714-packed-bezier-usd-export.md) |
 | M715 | Utility Raster Motion Blur | done | M514 | natron-executor-1 | E19 |  |  | [M715-utility-raster-motion-blur.md](PLAN/MILESTONES/M715-utility-raster-motion-blur.md) |
 | M716 | Shader Parameter Node | done | M621, M352 | | E9 | F2 | | [M716-shader-parameter-node.md](PLAN/MILESTONES/M716-shader-parameter-node.md) |
 | M717 | Personal Viewer Placement Collision | todo | M561 |  | E11 |  | | [M717-personal-viewer-placement-collision.md](PLAN/MILESTONES/M717-personal-viewer-placement-collision.md) |

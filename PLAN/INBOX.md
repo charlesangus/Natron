@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-16T21:10:00Z — change-request
+- refs: M749
+- Test failure, found in the gate of M749 - USDRender Settings Freshness (run 49922113033, branch without M807's teardown rework). `USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory` failed in all 4 repeat iterations that ran: the progressive Natron Utility render on lavapipe never converged in 60 s (`Tests/Scene/USDRender_Test.cpp` ~5923), one detached worker was still ending after 60 s (~5832), then a SIGSEGV inside `libvulkan_lvp.so` killed the run in that test or in `AConvergedProgressiveNatronUtilityRenderLetsALostGpuRecover`. Plain ctest passed the same test once. A consultant found no M749 code on this path. The branch is re-gated with main merged; if it still fails, run the same repeat on a main build and plan a fix (lavapipe GPU progressive convergence and worker teardown).
+
 ### 2026-12-16T17:40:00Z — change-request
 - refs: M363
 - Three findings from the review of M363 - Geometry Display Extras on PR #688 were deferred. Each is valid but too big for that PR.

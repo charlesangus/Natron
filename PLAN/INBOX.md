@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-16T15:50:00Z — info
+- refs: M363
+- Flake: `USDRenderMoonRayDeepTest` failed once and passed on retry in M363 - Geometry Display Extras gate run 49855347701, ctest shard 2. M363 does not touch MoonRay.
+
 ### 2026-12-16T13:30:00Z — info
 - refs: M363
 - M363 - Geometry Display Extras gate 11, run 49832957050:

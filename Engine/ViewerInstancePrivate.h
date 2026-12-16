@@ -275,6 +275,12 @@ public:
     // The input texture textureIndex shows now. Main thread only.
     EffectInstancePtr currentRefinementInput(int textureIndex) const;
 
+    // After the request of age droppedAge was dropped because the hash of input moved from
+    // droppedHash, asks for the current frame again on the main thread, unless a newer request
+    // exists, input is gone, the hash moved back, or the dropped request was itself the one asked
+    // for droppedHash.
+    void requestAfterStaleHash(int textureIndex, U64 droppedAge, U64 droppedHash, const EffectInstancePtr& input);
+
     // Writes the sample counter of params over its texture, none for a pass of what the texture no longer shows.
     void showRefinementOverlay(const UpdateViewerParams& params);
 
@@ -602,6 +608,13 @@ public:
     bool forceRender[2]; /*!< true when we want to by-pass the cache*/
     // Only accessed from MT
     RefinementFollowUp refinement;
+    // The request requestAfterStaleHash() last asked for, per texture. Main thread only.
+    struct StaleHashFollowUp {
+        bool made = false;
+        U64 age = 0;
+        U64 hash = 0;
+    };
+    StaleHashFollowUp staleHashFollowUp[2];
     // Main thread only: whether playback showed a partial pass since it last stopped.
     bool playbackShowedPartial = false;
     // Main thread only: whether each texture shows a sample counter, and the node it counts.

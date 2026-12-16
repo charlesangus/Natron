@@ -61,19 +61,19 @@ Context: the inputs are Source, Mask and Vectors (`Engine/Nodes/Transform/Spline
   - size: M
 
 ## Phase 323.2: GPU and docs
-- [ ] M323.P2.T1 — Read the Map in splinewarp.slang
+- [x] M323.P2.T1 — Read the Map in splinewarp.slang
   - files: Engine/Gpu/Kernels/splinewarp.slang, SplineWarpGpu.h, SplineWarp.cpp, Tests/Native/NativeSplineWarpGpu_Test.cpp
   - approach: Import `mapremap`, bind the Map as a third view, and add the map words to the params (update the static_assert), as `WarpGpu.h` and `warpMap` do. Use the CPU's lerp in the same order, the same m == 1 skip and the same left-in-place test. Make `readsGpuInput` and `getOpGpuInputRoI` handle the Map, and lift the P1.T1 GPU gate.
   - verify: the GPU matches the CPU within `ParityTolerance::resampling()` on lavapipe in these cases: Map connected, disconnected, outside its image, unresolved channel, invert with smooth response and gamma, motion blur, masked and mixed
   - size: L
-- [ ] M323.P2.T2 — Document the Map
+- [x] M323.P2.T2 — Document the Map
   - files: Engine/Nodes/Transform/docs/SplineWarp.md, SplineWarp.h (spec description), Engine/Nodes/docs/edge-policy.md (rows at :117/:146)
   - approach: Add a Map section written like IDistort.md's: the formula, output-space sampling, edge mode, Mask and Mix, and motion blur. Add the tolerance rows and a SplineWarp Map edge-policy row. Never name the reference product or Houdini.
   - verify: the docs agree with the tests. grep finds neither name.
   - size: M
 
 ## Phase 323.3: GUI check
-- [ ] M323.P3.T1 — Add the GUI script
+- [x] M323.P3.T1 — Add the GUI script
   - files: Tests/gui/m323_splinewarp_map.py
   - approach: Pattern it on m274_splinewarp_controls.py. A checker Source, one link, and a Ramp Map. Screenshots of the viewer with no Map, with the ramp Map and with Invert Map on, plus the Warp page at 1920x1080. Assert drawn pixels: the warp fades along the ramp, and the black end is unwarped.
   - verify: passes under Xvfb through a remote `--gui` gate
@@ -91,3 +91,4 @@ Context: the inputs are Source, Mask and Vectors (`Engine/Nodes/Transform/Spline
 - 2026-12-16: Phase 323.1 is written (27934a874b) but not yet compiled; this session has no Docker. Test tolerances: the black Map under motion blur is compared at 1e-5 against the Source, because averaging the sub-frames can move the last bit. The half Map under motion blur is compared at 1e-4. The first fast gate checks the new API calls.
 - 2026-12-16: Phase 323.1 gate green on 27934a874b (run 49827902844): fast ctest 1413/1413. USDRenderMoonRayDeepTest passed only on retry; filed to the inbox.
 - 2026-12-16: Phase 323.2 written (7d627b6fc4), not yet compiled. Known GPU/CPU difference: under Stretch, when the Map window (output plus one pixel) misses the Map image entirely, the GPU reads black while the CPU repeats the nearest edge pixel. IDistort's GPU Map path behaves the same way, and no test covers that case. The GUI script (P3.T1) is being written so one remote gate checks phases 2 and 3 together (--tests --gui).
+- 2026-12-16: Phases 323.2 and 323.3 gate green. Fast ctest 1413/1413 (run 49849776230, at 6bfe42f7ce), including NativeSplineWarpGpuTest on lavapipe; USDRenderViewerRefineTest and USDRenderMoonRayDeepTest passed only on retry, both filed. The first GUI run failed on the script's geometry: Boundary BBox was left on, which pins the frame edges. Fixed in 69e0abf05b; the --from-run re-check 49858065851 passed 47/47. Measured moved fractions: no Map about 0.47; ramp white 0.487, middle 0.273, black 0.000; invert swaps them.

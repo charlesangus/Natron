@@ -17,17 +17,25 @@ skip docs/decisions/**
 skip libs/*/**
 unskip libs/OpenFX_extensions/**
 
+# Vendored third-party sources. Their autoconf scripts name a temporary
+# conftest.nl, which is not a layout file.
+skip **/expat-*/**
+
 line \(C\)\s*[0-9]{4}(?:-[0-9]{4})?,?\s+The Natron [Dd]evelopers
 line INRIA and [0-9]{4}-[0-9]{4} The Natron [Dd]evelopers
 line \bis a fork of Natron\b
 line \bupstream Natron\b
 line https?://github\.com/MrKepzie/Natron[^\s"'<>)\]]*
 line https?://github\.com/NatronGitHub/Natron/(?:issues|commit|pull|files|blob)/[^\s"'<>)\]]*
-line (?:\bgithub\.com/)?\bNatronGitHub/(?:openfx-gmic|natron-plugins|openfx(?![\w-]))[^\s"'<>)\]]*
+# Upstream issue numbers and commits do not exist in the forks.
+line https?://github\.com/NatronGitHub/[\w.-]+/(?:issues|commit|pull)/[^\s"'<>)\]]*
+# Repositories with no fork, so no counterpart in the new organisation.
+line (?:\bgithub\.com/)?\bNatronGitHub/(?:openfx-gmic|natron-plugins|tinydir|openfx(?![\w-]))[^\s"'<>)\]]*
+line (?:\bNatronGitHub/)?\bNatron-Tests\b[^\s"'<>)\]]*
 line docs/decisions/[^\s"'<>)\]]*
 line \blibs/(?!OpenFX_extensions/)[\w.+-]+/[^\s"'<>)\]]*
 
-hold (?<!<)https?://(?:[\w-]+\.)*natron\.(?:readthedocs\.(?:io|org)|fr)\b[^\s"'<>)\]]*
+hold (?<!<)https?://(?:[\w-]+\.)*natron\.(?:readthedocs\.(?:io|org)|inria\.fr|fr)\b[^\s"'<>)\]]*
 hold https?://discuss\.pixls\.us/c/software/natron[^\s"'<>)\]]*
 hold (?i)https?://(?:repology\.org/(?:project|badge/[\w-]+)/natron|www\.openhub\.net/p/natron)\b[^\s"'<>)\]]*
 

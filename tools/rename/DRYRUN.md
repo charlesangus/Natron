@@ -1,14 +1,14 @@
 # Rename dry run
 
-Run on 2026-12-16 against `milestone/m383-rename-script-and-guard` at 174a0d827a, which tracks `main` at 6dfffbf604 (10,470 tracked files), with the review fixes to the rules, allowlist and engine applied. The copy was a detached `git worktree` checkout outside the repository with LFS smudging off, so the path renames ran as real `git mv`s. The rules and allowlist used are the ones committed next to this file.
+Run on 2026-12-16 against `milestone/m384-plugin-forks-rename` at e9a881cd47, which tracks `main` at 6dfffbf604 (10,471 tracked files), with the plug-in fork review fixes to the allowlist applied. The copy was a detached `git worktree` checkout outside the repository with LFS smudging off, so the path renames ran as real `git mv`s. The rules and allowlist used are the ones committed next to this file.
 
 ## Timing
 
 | Step | Time |
 |------|------|
-| `rename.py --root <copy>` (contents, then 233 `git mv`s) | 67 s |
-| `rename.py --root <copy> --dry-run` (planning only) | 62 s |
-| `rename.py --root <copy> --check` (whole tree, zip members included) | 15 s |
+| `rename.py --root <copy>` (contents, then 233 `git mv`s) | 50 s |
+| `rename.py --root <copy> --dry-run` (planning only) | 41 s |
+| `rename.py --root <copy> --check` (whole tree, zip members included) | 13 s |
 
 One `git mv` per path costs about 10 s in total, so the moves are not batched.
 
@@ -109,7 +109,13 @@ The dry run added these allowlist lines:
 - `line`: `upstream Natron` names the upstream project (`Engine/Nodes/Filter/docs/EdgeDetect.md:12`).
 - `hold`: the repology and Open Hub badge URLs.
 - `line`: `NatronGitHub/openfx`, `openfx-gmic` and `natron-plugins` without a `github.com/` prefix (the `.gitmodules` comment), which have no fork.
+- `skip`: vendored `expat-*/` sources, whose autoconf `configure` writes a temporary `conftest.nl` that the `ext-nl-literal` rule renamed in openfx-natron.
+- `line`: `NatronGitHub/<repo>/issues|commit|pull/…` links to any upstream repository, since the forks do not share upstream's issue numbers.
+- `line`: `NatronGitHub/Natron-Tests` (with or without the org) and `NatronGitHub/tinydir`, which have no fork.
+- `hold`: `natron.inria.fr`, the old project site, which the bare-word rule turned into a nonexistent `nucleon.inria.fr`.
 - `binary`: the generated ONNX models and `.dtmodel` zips in `Tests/fixtures/ai/` and the synthetic DNGs in `Tests/fixtures/raw/reference/`. They carry `Natron` only as a producer string (`tools/ai/make-test-*.py`) or a DNG Make and UniqueCameraModel tag (`tools/raw/make-reference.py`), which no code reads back. Without the entry these 24 files would be guard hits. Regenerating them after the rename removes the name, but nothing depends on it.
+
+The four entries added for the plug-in forks (expat, upstream links, Natron-Tests and tinydir, `natron.inria.fr`) match nothing in this tree, so the counts are unchanged.
 
 ### Left alone and not reported by the guard
 

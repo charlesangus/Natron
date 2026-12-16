@@ -1,0 +1,78 @@
+# Lists the opennucleon-rename branch of each plug-in fork and the commit it was cut from.
+
+[[fork]]
+repo = "https://github.com/charlesangus/SequenceParsing.git"
+branch = "opennucleon-rename"
+base = "3c93fcc488632b0bdfeee3181586809932357598"
+head = "085414b0fea7ab62c24f74bae062c3bb53cf584a"
+pinned_by = "Natron `libs/SequenceParsing` gitlink; openfx-io `opennucleon-rename` and `opennucleon-rename-6d84b613` (IOSupport/SequenceParsing)"
+
+[[fork]]
+repo = "https://github.com/charlesangus/openfx-natron.git"
+branch = "opennucleon-rename-2303ff81"
+base = "2303ff811bee3ffe085287602f684fe5fe5357e0"
+head = "a1b706c07411a404b9cfc76cb727f4c3dcf28b1c"
+pinned_by = "openfx-io `opennucleon-rename`, openfx-io `opennucleon-rename-6d84b613`, openfx-misc (openfx)"
+
+[[fork]]
+repo = "https://github.com/charlesangus/openfx-natron.git"
+branch = "opennucleon-rename-c7637189"
+base = "c763718935edb60746ec2261869f5a5a7d65df65"
+head = "17bb1a5d477b670dbeb95e0f3b6d3e772573b132"
+pinned_by = "openfx-arena (OpenFX)"
+
+[[fork]]
+repo = "https://github.com/charlesangus/openfx-natron.git"
+branch = "opennucleon-rename"
+base = "a454199a9230b18a388c1bdbe46375f8e769e585"
+head = "f358ec6e8b5f7bc6e1324f0e751c05a1621c4ddd"
+pinned_by = "Natron `libs/OpenFX` gitlink"
+
+[[fork]]
+repo = "https://github.com/charlesangus/openfx-supportext.git"
+branch = "opennucleon-rename"
+base = "bc361202b297834df62fe4cfcc6956bafcc8d37d"
+head = "266c6654a5ce15423cc88fb1cec217ec8c5df7f4"
+pinned_by = "openfx-io `opennucleon-rename` and `opennucleon-rename-6d84b613` (SupportExt)"
+
+[[fork]]
+repo = "https://github.com/charlesangus/openfx-supportext.git"
+branch = "opennucleon-rename-32b4b59b"
+base = "32b4b59b118ca0b80c6859552aed006cc8322ec3"
+head = "c2dc28a4247152b7131a9e0f738c91fbbf5ac56d"
+pinned_by = "openfx-misc (SupportExt)"
+
+[[fork]]
+repo = "https://github.com/charlesangus/openfx-supportext.git"
+branch = "opennucleon-rename-db19d2f1"
+base = "db19d2f1fe0a0dd77025b61c12273afe8a0a403b"
+head = "aeda513c3353cb7c30427943f7f2930afa529ce1"
+pinned_by = "openfx-arena (SupportExt)"
+
+[[fork]]
+repo = "https://github.com/charlesangus/openfx-io.git"
+branch = "opennucleon-rename-6d84b613"
+base = "6d84b613aef46c418832d6192d394349725c047e"
+head = "872a3b88e2243f30b2ea8edb603a1757399eb898"
+pinned_by = "openfx-arena (OpenFX-IO)"
+
+[[fork]]
+repo = "https://github.com/charlesangus/openfx-io.git"
+branch = "opennucleon-rename"
+base = "1e212293a6ec7bbcbbbf60720781db2f4c1b5b14"
+head = "ac2a2a4170c6410dd9b048ca2cfd463522b55f6e"
+pinned_by = "Natron `tools/ci/local/deps/pins-assets.json` openfx-io entry (commit and sha256)"
+
+[[fork]]
+repo = "https://github.com/charlesangus/openfx-misc.git"
+branch = "opennucleon-rename"
+base = "0f5f557771c00175a7b9348cfc9d4349b3916e5b"
+head = "c6f31a489bf2a49c1c8eb62212843b846a5015c1"
+pinned_by = "Natron `tools/ci/local/deps/pins-assets.json` openfx-misc entry (commit and sha256)"
+
+[[fork]]
+repo = "https://github.com/charlesangus/openfx-arena.git"
+branch = "opennucleon-rename"
+base = "0458da8b58d29e760dd4571bd1ce7a08c0e54f9c"
+head = "a2c587e69809f8ef536a76474d41996711078c3e"
+pinned_by = "Natron `tools/ci/local/deps/pins-assets.json` openfx-arena entry (commit and sha256)"

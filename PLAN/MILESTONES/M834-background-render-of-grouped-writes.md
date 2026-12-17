@@ -51,3 +51,5 @@ Scouting shows the fix is small: `ProcessHandler`'s constructor builds the argum
 - Implemented in 843b720629 on milestone/m834-background-render-of-grouped-writes. All new tests live in existing suites (`CLArgs_Test.cpp`, `RenderIsolation_Test.cpp`), so no CMake change.
 - The `CLArgs` dotted-name tests pass on main too: the parser always accepted dots. The `RenderIsolation` process-log tests are the ones that fail without the fix.
 - The resolver handled dotted names correctly; `Engine/AppInstance.cpp` is unchanged. Error cases assert the thrown exception text.
+- `ProcessHandler` reads the writer's node without a released-node guard, as the old `getScriptName_mt_safe()` call did: its only caller, `AppInstancePrivate::makeRenderProcess`, holds a live writer.
+- Review round 1 (PR #691): 6 findings fixed, 1 declined (merging the restart test into a shared helper would hide its saved-path and queued-state checks). The GUI script's natron.log check was dropped: release builds never write the process log there.

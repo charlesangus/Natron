@@ -451,8 +451,12 @@ EffectInstance::treeRecurseFunctor(const NodePtr& node,
             }
         }
 
-        // The input's metadata, read below for the depth and pixel aspect ratio to pull it at, is
-        // the one of the context it is pulled under.
+        // An unplanned region is the consumer's canonical one, read at the consumer's clip ratio as
+        // getImage() reads it.
+        const double clipPar = effect->getRenderMetadata(time, view)->getPixelAspectRatio(inputNb);
+
+        // The input's metadata, read below for the depth to pull it at, is the one of the context
+        // it is pulled under.
         inputContext.install();
 
         {
@@ -472,7 +476,6 @@ EffectInstance::treeRecurseFunctor(const NodePtr& node,
                              f += 1.) {
                             /// Render the input image with the bit depth of its preference, at the frame read
                             const NodeMetadataConstPtr inputMetadata = inputEffect->getRenderMetadata(f, viewIt->first);
-                            const double inputPar = inputMetadata->getPixelAspectRatio(-1);
                             ImageBitDepthEnum inputPrefDepth = inputMetadata->getBitDepth(-1);
 
                             if (!compsNeeded || compsNeeded->empty()) {
@@ -501,7 +504,7 @@ EffectInstance::treeRecurseFunctor(const NodePtr& node,
                             const RenderScale upstreamScale = useScaleOneInputs ? RenderScale::identity : RenderScale::fromMipmapLevel(originalMipmapLevel);
                             RectI inputRoIPixelCoords;
                             if (!roiIsPlanned || !frameArgs->request->getFrameViewPixelRoI(f, viewIt->first, upstreamMipmapLevel, &inputRoIPixelCoords)) {
-                                inputRoIPixelCoords = roi.toPixelEnclosing(upstreamMipmapLevel, inputPar);
+                                inputRoIPixelCoords = roi.toPixelEnclosing(upstreamMipmapLevel, clipPar);
                             }
 
                             std::map<ImageLayerDesc, ImagePtr> inputImgs;
@@ -619,6 +622,32 @@ levelZeroPixelRoI(const RectD& roi,
     ret.y1 = (roi.y1 <= kOfxFlagInfiniteMin) ? kOfxFlagInfiniteMin : saturatedPixelCoordinate(std::floor(roi.y1));
     ret.x2 = (roi.x2 >= kOfxFlagInfiniteMax) ? kOfxFlagInfiniteMax : saturatedPixelCoordinate(std::ceil(roi.x2 / par));
     ret.y2 = (roi.y2 >= kOfxFlagInfiniteMax) ? kOfxFlagInfiniteMax : saturatedPixelCoordinate(std::ceil(roi.y2));
+
+    return ret;
+}
+
+/**
+ * @brief The canonical rectangle pixel covers at mipmap level 0 and pixel aspect par, a side at the infinite
+ * flag kept at it.
+ **/
+RectD
+levelZeroCanonicalWindow(const RectI& pixel,
+                         double par)
+{
+    RectD ret = pixel.toCanonical_noClipping(0, par);
+
+    if (pixel.x1 <= kOfxFlagInfiniteMin) {
+        ret.x1 = kOfxFlagInfiniteMin;
+    }
+    if (pixel.y1 <= kOfxFlagInfiniteMin) {
+        ret.y1 = kOfxFlagInfiniteMin;
+    }
+    if (pixel.x2 >= kOfxFlagInfiniteMax) {
+        ret.x2 = kOfxFlagInfiniteMax;
+    }
+    if (pixel.y2 >= kOfxFlagInfiniteMax) {
+        ret.y2 = kOfxFlagInfiniteMax;
+    }
 
     return ret;
 }
@@ -1069,7 +1098,6 @@ visitRequestPassItem(bool useTransforms,
     const double time = item.time;
     const ViewIdx view = item.view;
     const unsigned int originalMipmapLevel = item.mipmapLevel;
-    const RectD& canonicalRenderWindow = item.roi;
     NodeFrameRequestPtr nodeRequest;
     EffectInstancePtr effect = node->getEffectInstance();
     const auto nodeName = [&node]() { return node->getScriptName_mt_safe(); };
@@ -1134,12 +1162,21 @@ visitRequestPassItem(bool useTransforms,
 
     FrameViewRequest* fvRequest = 0;
     NodeFrameViewRequestData::iterator foundFrameView = nodeRequest->frames.find(frameView);
-    double par;
+    NodeMetadataConstPtr renderMetadata;
     {
         const utilityProfile::Span timed("request_pass_metadata", nodeName);
-        par = effect->getRenderMetadata(time, view)->getPixelAspectRatio(-1);
+        renderMetadata = effect->getRenderMetadata(time, view);
     }
+    const double par = renderMetadata->getPixelAspectRatio(-1);
     EffectInstance::ViewInvarianceLevel viewInvariance = effect->isViewInvariant();
+
+    // A consumer reads this node's pixels at its clip's ratio. The node's own actions answer for
+    // those pixels in its own canonical coordinates; a window read at its own ratio is passed on
+    // unconverted, so that same-ratio regions stay exactly as the consumer asked.
+    const bool readAtOwnRatio = (item.readPar == 0.) || (item.readPar == par);
+    const RectI pixelRenderWindow = levelZeroPixelRoI(item.roi, readAtOwnRatio ? par : item.readPar);
+    const RectD unclippedRenderWindow = readAtOwnRatio ? item.roi : levelZeroCanonicalWindow(pixelRenderWindow, par);
+    RectD canonicalRenderWindow = unclippedRenderWindow;
 
     if ( foundFrameView != nodeRequest->frames.end() ) {
         fvRequest = &foundFrameView->second;
@@ -1179,8 +1216,7 @@ visitRequestPassItem(bool useTransforms,
         fvRequest->globalData.inputIdentityTime = 0.;
         fvRequest->globalData.identityView = view;
 
-
-        const RectI identityRegionPixel = canonicalRenderWindow.toPixelEnclosing(mappedLevel, par);
+        const RectI identityRegionPixel = unclippedRenderWindow.toPixelEnclosing(mappedLevel, par);
 
         if ((view != 0) && (viewInvariance == EffectInstance::eViewInvarianceAllViewsInvariant)) {
             fvRequest->globalData.isIdentity = true;
@@ -1228,19 +1264,22 @@ visitRequestPassItem(bool useTransforms,
 
     assert(fvRequest);
 
+    if (!readAtOwnRatio) {
+        canonicalRenderWindow.clipIfOverlaps(fvRequest->globalData.rod);
+    }
 
-    bool finalRoIEmpty = fvRequest->finalData.finalRoi.isNull();
-    if (!finalRoIEmpty && fvRequest->finalData.finalRoi.contains(canonicalRenderWindow)) {
+    bool finalRoIEmpty = fvRequest->finalData.finalPixelRoI.isNull();
+    if (!finalRoIEmpty && fvRequest->finalData.finalPixelRoI.contains(pixelRenderWindow)) {
         // Do not recurse if the roi did not add anything new to render
         return eStatusOK;
     }
     const RectD previousFinalRoI = fvRequest->finalData.finalRoi;
-    const RectI pixelRenderWindow = levelZeroPixelRoI(canonicalRenderWindow, (item.readPar != 0.) ? item.readPar : par);
     if (finalRoIEmpty) {
-        fvRequest->finalData.finalRoi = canonicalRenderWindow;
+        fvRequest->finalData.finalRoi = unclippedRenderWindow;
         fvRequest->finalData.finalPixelRoI = pixelRenderWindow;
     } else {
-        fvRequest->finalData.finalRoi.merge(canonicalRenderWindow);
+        // Unclipped, so that finalRoi still covers exactly the pixels finalPixelRoI holds.
+        fvRequest->finalData.finalRoi.merge(unclippedRenderWindow);
         // Side by side as RectD::merge() does: RectI::merge() replaces a null box outright,
         // where the canonical merge still takes its sides.
         RectI& pixelRoI = fvRequest->finalData.finalPixelRoI;
@@ -1255,7 +1294,7 @@ visitRequestPassItem(bool useTransforms,
         added.time = time;
         added.view = view;
         if (finalRoIEmpty) {
-            added.roi = canonicalRenderWindow;
+            added.roi = unclippedRenderWindow;
             newWork->push_back(added);
         } else {
             // The final RoI is one bounding rectangle, so what the entry renders anew is the merged rectangle less the
@@ -1366,6 +1405,8 @@ visitRequestPassItem(bool useTransforms,
             continue;
         }
         const RectD& roi = foundInputRoI->second;
+        // The rotopaint tree (input -1) is pulled by the render action, not read through a clip.
+        const double inputReadPar = (inputNb >= 0) ? renderMetadata->getPixelAspectRatio(inputNb) : 0.;
 
         std::shared_ptr<const std::list<ImageLayerDesc>> compsNeeded;
         EffectInstance::ComponentsNeededMap::const_iterator foundCompsNeeded = neededComps.find(inputNb);
@@ -1385,7 +1426,8 @@ visitRequestPassItem(bool useTransforms,
                         // render and their renderRoI uses this request data.
                         const bool preFetched = nbFramesPreFetched < NATRON_MAX_FRAMES_NEEDED_PRE_FETCHING;
                         for (const RenderContextPtr& inputContext : inputContexts) {
-                            const RequestPassItem visit = makeVisitItem(inputNode, inputContext, f, viewIt->first, upstreamMipmapLevel, roi);
+                            RequestPassItem visit = makeVisitItem(inputNode, inputContext, f, viewIt->first, upstreamMipmapLevel, roi);
+                            visit.readPar = inputReadPar;
                             const U64 inputContextKey = visit.contextKey;
                             inputItems.push_back(visit);
                             if (compsNeeded) {

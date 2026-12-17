@@ -2183,6 +2183,7 @@ EffectInstance::getImage(int inputNb,
 
     RectD inputRoD;
     bool inputRoDSet = false;
+    bool roiIsInputRoD = false;
     if (optionalBoundsParam) {
         //Set the RoI from the parameters given to clipGetImage
         roi = optionalBounds;
@@ -2232,6 +2233,7 @@ EffectInstance::getImage(int inputNb,
                 }
 
                 roi = inputRoD;
+                roiIsInputRoD = true;
             }
         }
     }
@@ -2280,8 +2282,14 @@ EffectInstance::getImage(int inputNb,
         components = clipPrefComps;
     }
 
-
-    RectI pixelRoI = roi.toPixelEnclosing(renderScaleOneUpstreamIfRenderScaleSupportDisabled ? 0 : mipmapLevel, par);
+    // The request pass planned the input's pixels at this clip's ratio: that region is both what the
+    // input is rendered for and what this node is told it may read. A region it did not plan is
+    // converted once, the RoD of the input at the input's own ratio, any other at this clip's.
+    RectI pixelRoI;
+    if (useRotoInput || optionalBoundsParam || !roiWasInRequestPass || !inputPlannedRequest->getFrameViewPixelRoI(time, view, renderMappedMipmapLevel, &pixelRoI)) {
+        const double roiPar = roiIsInputRoD ? inputEffect->getRenderMetadata(time, view)->getPixelAspectRatio(-1) : par;
+        pixelRoI = roi.toPixelEnclosing(renderMappedMipmapLevel, roiPar);
+    }
 
     ImagePtr inputImg;
 
@@ -2387,14 +2395,9 @@ EffectInstance::getImage(int inputNb,
     requestedComps.push_back(renderedComps);
     std::map<ImageLayerDesc, ImagePtr> inputImages;
     std::list<ImagePtr> storedImages;
-    // The request pass asked the input for this region in the input's own pixels. At this clip's ratio
-    // instead, an admitted input would grow its cached entry past that, so what this node reads
-    // would depend on whether the input's output is cached.
-    RectI inputPixelRoI;
-    if (optionalBoundsParam || !roiWasInRequestPass || !inputPlannedRequest->getFrameViewPixelRoI(time, view, renderMappedMipmapLevel, &inputPixelRoI)) {
-        inputPixelRoI = roi.toPixelEnclosing(renderScaleOneUpstreamIfRenderScaleSupportDisabled ? 0 : mipmapLevel,
-                                             inputEffect->getRenderMetadata(time, view)->getPixelAspectRatio(-1));
-    }
+    // Rendering the input for any other region than the one this node reads would leave what it
+    // reads to whatever the input's cached entry happens to cover.
+    const RectI inputPixelRoI = pixelRoI;
     const bool fromStore = lookupFrameStore(inputEffect, time, view, renderMappedMipmapLevel, requestedComps, inputPixelRoI, &storedImages, &inputContext);
     if (fromStore) {
         // The pre-render of this render already counted the store images it handed over.

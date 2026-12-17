@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <bit>
 #include <cctype>
+#include <climits>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -39,16 +40,22 @@
 
 #include <QString>
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/Image.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeColorSampler.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Image/PixelKernel.h"
 #include "Engine/Nodes/Image/StagePlan.h"
+#include "Engine/Project.h"
+#include "Engine/PythonUndoCommands.h"
 #include "Engine/RectD.h"
+#include "Engine/RectI.h"
+#include "Engine/UndoRecorder.h"
 
 #ifdef NATRON_HAVE_GPU
 #include <span>
@@ -237,6 +244,9 @@ Cryptomatte::Cryptomatte(NodePtr node)
     , _sets()
     , _messageMutex()
     , _postedMessage()
+    , _picker(new DeepReadWorker)
+    , _pickSerial(0)
+    , _shownPickSerial(0)
 {
     // IDs cannot be filtered: a downscaled rank would hold averages of IDs, which name nothing.
     setSupportsRenderScaleMaybe(eSupportsNo);
@@ -244,6 +254,7 @@ Cryptomatte::Cryptomatte(NodePtr node)
 
 Cryptomatte::~Cryptomatte()
 {
+    _picker->shutdown();
 }
 
 const NodeSpec*
@@ -322,10 +333,14 @@ Cryptomatte::initializeKnobs()
         return knob;
     };
     KnobDoublePtr pick = makePicker(kCryptomatteParamPick, tr("Pick"));
-    pick->setHintToolTip(tr("Click an object in the viewer to add its ID.").toStdString());
+    pick->setHintToolTip(tr("Turn on the picker button and Ctrl+click an object in a viewer to add it to the Matte List. The object is "
+                            "the one of highest coverage at that pixel in the selected layer set, whatever the viewer shows.")
+                             .toStdString());
     _pick = pick;
     KnobDoublePtr remove = makePicker(kCryptomatteParamRemove, tr("Remove"));
-    remove->setHintToolTip(tr("Click an object in the viewer to remove its ID.").toStdString());
+    remove->setHintToolTip(tr("Turn on the picker button and Ctrl+click an object in a viewer to take it out of the Matte List. The "
+                              "object is the one of highest coverage at that pixel in the selected layer set, whatever the viewer shows.")
+                               .toStdString());
     _remove = remove;
 
     KnobBoolPtr matteOnly = createKnob<KnobBool>(tr("Matte Only").toStdString());
@@ -707,21 +722,203 @@ Cryptomatte::applyPickedId(std::uint32_t id,
     const std::string list = listKnob->getValue();
     const std::string edited = editMatteList(list, resolved.set, id, remove, single);
     if (edited != list) {
+        recordKnobEdit(listKnob);
         (void)listKnob->setValue(edited);
     }
 }
 
+std::uint32_t
+Cryptomatte::pickedRankId(const float* channels,
+                          int nComps)
+{
+    std::uint32_t picked = 0;
+    float best = 0.f;
+
+    for (int c = 0; c + 1 < nComps; c += 2) {
+        const std::uint32_t id = std::bit_cast<std::uint32_t>(channels[c]);
+        const float coverage = channels[c + 1];
+        if ((id != 0) && (coverage > best)) {
+            picked = id;
+            best = coverage;
+        }
+    }
+
+    return picked;
+}
+
+bool
+Cryptomatte::isPickPending() const
+{
+    return _shownPickSerial < _pickSerial;
+}
+
+bool
+Cryptomatte::isPickChange(ValueChangedReasonEnum reason,
+                          bool originatedFromMainThread) const
+{
+    if (!originatedFromMainThread) {
+        return false;
+    }
+    if ((reason != eValueChangedReasonUserEdited) && (reason != eValueChangedReasonNatronGuiEdited) && (reason != eValueChangedReasonPluginEdited)) {
+        return false;
+    }
+    AppInstancePtr app = getApp();
+    if (!app) {
+        return true;
+    }
+    const bool loading = app->getProject() && app->getProject()->isLoadingProject();
+    UndoRecorderPtr recorder = app->getUndoRecorder();
+    // An undo or redo restores the Matte List from its own record, so it must not pick again.
+    const bool replaying = app->isReplayingUndo() || (recorder && recorder->isReplaying());
+
+    return !loading && !replaying;
+}
+
+void
+Cryptomatte::requestPick(double x,
+                         double y,
+                         double time,
+                         bool remove)
+{
+    PickRequest request;
+
+    request.serial = ++_pickSerial;
+    request.x = x;
+    request.y = y;
+    request.time = time;
+    request.view = ViewIdx(0);
+    request.remove = remove;
+
+    Resolved resolved;
+    resolve(time, request.view, &resolved);
+    if (!resolved.error.empty() || !resolved.set || resolved.rankLayers.empty()) {
+        _picker->cancel(false);
+        _shownPickSerial = request.serial;
+
+        return;
+    }
+    request.setName = resolved.set->name;
+    // The first rank layer holds ranks 0 and 1, the two of highest coverage.
+    request.rankLayer = resolved.rankLayers.front();
+
+    _picker->request(getNode(), [request](EffectInstance* effect, const AbortableRenderInfoPtr& abortInfo, DeepReadWorker::Delivery* deliver) {
+        Cryptomatte* self = dynamic_cast<Cryptomatte*>(effect);
+        if (!self) {
+            return false;
+        }
+        std::uint32_t id = 0;
+        const bool found = self->readPickedId(request, abortInfo, &id);
+        if (abortInfo && abortInfo->isAborted()) {
+            return false;
+        }
+        *deliver = [self, request, found, id]() {
+            self->onPickRead(request, found, id);
+        };
+
+        return true;
+    });
+}
+
+bool
+Cryptomatte::readPickedId(const PickRequest& request,
+                          const AbortableRenderInfoPtr& abortInfo,
+                          std::uint32_t* id)
+{
+    if (!std::isfinite(request.x) || !std::isfinite(request.y)) {
+        return false;
+    }
+    const EffectInstancePtr input = getInput(kCryptomatteInputSource);
+    const EffectInstancePtr effective = input ? input->getNearestNonDisabled(request.time) : EffectInstancePtr();
+    if (!effective) {
+        return false;
+    }
+    const NodeMetadataConstPtr metadata = effective->getRenderMetadata(request.time, request.view);
+    double par = metadata ? metadata->getPixelAspectRatio(-1) : 1.;
+    if (!(par > 0.)) {
+        par = 1.;
+    }
+    const double px = std::floor(request.x / par);
+    const double py = std::floor(request.y);
+    if ((px < INT_MIN + 1.) || (px > INT_MAX - 1.) || (py < INT_MIN + 1.) || (py > INT_MAX - 1.)) {
+        return false;
+    }
+    const RectI pixel((int)px, (int)py, (int)px + 1, (int)py + 1);
+    RectI rendered;
+    const ImagePtr image = renderNodeImage(effective->getNode(), request.time, request.view, 0, pixel, request.rankLayer, &rendered, abortInfo);
+    if (!image || (abortInfo && abortInfo->isAborted())) {
+        return false;
+    }
+    if ((image->getBitDepth() != eImageBitDepthFloat) || rendered.intersect(image->getBounds()).isNull()) {
+        return false;
+    }
+    const int nComps = std::min((int)image->getComponentsCount(), 4);
+    float channels[4] = { 0.f, 0.f, 0.f, 0.f };
+    {
+        Image::ReadAccess access(image.get());
+        const float* values = reinterpret_cast<const float*>(access.pixelAt(pixel.x1, pixel.y1));
+        if (!values) {
+            return false;
+        }
+        std::copy(values, values + nComps, channels);
+    }
+    *id = pickedRankId(channels, nComps);
+
+    return true;
+} // Cryptomatte::readPickedId
+
+void
+Cryptomatte::onPickRead(const PickRequest& request,
+                        bool found,
+                        std::uint32_t id)
+{
+    if (request.serial != _pickSerial) {
+        return;
+    }
+    _shownPickSerial = request.serial;
+    if (!found || (id == 0)) {
+        return;
+    }
+    // An ID names an object only within its own layer set.
+    Resolved resolved;
+    resolve(request.time, request.view, &resolved);
+    if (!resolved.set || (resolved.set->name != request.setName)) {
+        return;
+    }
+    UndoStepGuard step(getApp(), (request.remove ? tr("Remove") : tr("Pick")).toStdString());
+    applyPickedId(id, request.remove);
+}
+
+void
+Cryptomatte::quitBackgroundWork(bool blocking)
+{
+    StagedImageEffect::quitBackgroundWork(blocking);
+    _picker->cancel(blocking);
+    _shownPickSerial = _pickSerial;
+}
+
 bool
 Cryptomatte::knobChanged(KnobI* k,
-                         ValueChangedReasonEnum /*reason*/,
+                         ValueChangedReasonEnum reason,
                          ViewSpec /*view*/,
-                         double /*time*/,
-                         bool /*originatedFromMainThread*/)
+                         double time,
+                         bool originatedFromMainThread)
 {
     KnobChoicePtr layerKnob = _layer.lock();
 
     if (layerKnob && (k == layerKnob.get())) {
         refreshLayers();
+
+        return true;
+    }
+    KnobDoublePtr pick = _pick.lock();
+    KnobDoublePtr remove = _remove.lock();
+    const bool isPick = pick && (k == pick.get());
+    const bool isRemove = remove && (k == remove.get());
+    if (isPick || isRemove) {
+        if (isPickChange(reason, originatedFromMainThread)) {
+            const KnobDoublePtr& knob = isPick ? pick : remove;
+            requestPick(knob->getValueAtTime(time, 0), knob->getValueAtTime(time, 1), time, isRemove);
+        }
 
         return true;
     }

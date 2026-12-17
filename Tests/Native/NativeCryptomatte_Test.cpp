@@ -26,16 +26,20 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <functional>
 #include <list>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QString>
 
 #include "BaseTest.h"
@@ -117,6 +121,47 @@ matteListOf(const NodePtr& node)
     KnobString* knob = dynamic_cast<KnobString*>(node->getKnobByName(kCryptomatteParamMatteList).get());
 
     return knob ? knob->getValue() : std::string();
+}
+
+// Runs the event loop until the pick last asked for has been applied or dropped.
+bool
+waitForPick(Cryptomatte* effect)
+{
+    QElapsedTimer timer;
+
+    timer.start();
+    while (effect->isPickPending() && (timer.elapsed() < 20000)) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
+    return !effect->isPickPending();
+}
+
+// Sets the Pick or Remove knob as a click in a viewer does, without waiting for the pick.
+bool
+setPickPosition(const NodePtr& node,
+                const char* knobName,
+                double x,
+                double y)
+{
+    KnobDouble* knob = dynamic_cast<KnobDouble*>(node->getKnobByName(knobName).get());
+
+    if (!knob) {
+        return false;
+    }
+    knob->setValues(x, y, ViewSpec::all(), eValueChangedReasonNatronGuiEdited);
+
+    return true;
+}
+
+bool
+pickAndWait(const NodePtr& node,
+            const char* knobName,
+            double x,
+            double y)
+{
+    return setPickPosition(node, knobName, x, y) && waitForPick(cryptomatteOf(node));
 }
 
 CryptomatteSupport::LayerSet
@@ -428,4 +473,88 @@ TEST_F(NativeCryptomatteTest, PickEditsTheMatteList)
     ASSERT_TRUE(setKnobValues(node, kCryptomatteParamSingleSelection, { 1. }));
     effect->applyPickedId(alpha, false);
     EXPECT_EQ(std::string("chars/alpha"), matteListOf(node));
+}
+
+TEST_F(NativeCryptomatteTest, PickedRankIdTakesTheHighestCoverage)
+{
+    const float alpha = CryptomatteSupport::hashToFloat(idOf(kAlpha));
+    const float beta = CryptomatteSupport::hashToFloat(idOf(kBeta));
+    const float background = 0.f;
+
+    const float split[4] = { alpha, 0.3f, beta, 0.7f };
+    EXPECT_EQ(idOf(kBeta), Cryptomatte::pickedRankId(split, 4));
+    const float overBackground[4] = { background, 0.9f, alpha, 0.1f };
+    EXPECT_EQ(idOf(kAlpha), Cryptomatte::pickedRankId(overBackground, 4));
+    const float uncovered[4] = { alpha, 0.f, background, 0.f };
+    EXPECT_EQ(0u, Cryptomatte::pickedRankId(uncovered, 4));
+    const float twoChannels[2] = { beta, 1.f };
+    EXPECT_EQ(idOf(kBeta), Cryptomatte::pickedRankId(twoChannels, 2));
+}
+
+// A position set on Pick or Remove reads the Source's ID there on the worker and edits the list.
+TEST_F(NativeCryptomatteTest, PickPositionEditsTheMatteList)
+{
+    NodePtr node = makeKeyer(eScenarioObject, "");
+    Cryptomatte* effect = cryptomatteOf(node);
+    ASSERT_TRUE(effect != NULL);
+
+    ASSERT_TRUE(pickAndWait(node, kCryptomatteParamPick, 2.5, 4.5));
+    EXPECT_EQ(std::string("chars/alpha"), matteListOf(node));
+    expectAlphaMatte(node, { idOf(kAlpha) }, "after picking alpha");
+
+    // Column 7 is an edge where beta has the higher coverage, in rank 0.
+    ASSERT_TRUE(pickAndWait(node, kCryptomatteParamPick, 7.5, 2.5));
+    EXPECT_EQ(std::string("chars/alpha, chars/beta"), matteListOf(node));
+
+    ASSERT_TRUE(pickAndWait(node, kCryptomatteParamRemove, 1.5, 1.5));
+    EXPECT_EQ(std::string("chars/beta"), matteListOf(node));
+
+    // Outside the Source there is no ID: nothing changes.
+    ASSERT_TRUE(pickAndWait(node, kCryptomatteParamPick, 40.5, 4.5));
+    EXPECT_EQ(std::string("chars/beta"), matteListOf(node));
+
+    // Column 6 is an edge where alpha has the higher coverage.
+    ASSERT_TRUE(setKnobValues(node, kCryptomatteParamSingleSelection, { 1. }));
+    ASSERT_TRUE(pickAndWait(node, kCryptomatteParamPick, 6.5, 3.5));
+    EXPECT_EQ(std::string("chars/alpha"), matteListOf(node));
+}
+
+TEST_F(NativeCryptomatteTest, PickWithoutManifestAddsTheHash)
+{
+    NodePtr node = makeKeyer(eScenarioObjectNoManifest, "");
+    ASSERT_TRUE(cryptomatteOf(node) != NULL);
+
+    ASSERT_TRUE(pickAndWait(node, kCryptomatteParamPick, 12.5, 4.5));
+    EXPECT_EQ(CryptomatteSupport::formatHashEntry(idOf(kBeta)), matteListOf(node));
+    expectAlphaMatte(node, { idOf(kBeta) }, "after picking beta by hash");
+
+    ASSERT_TRUE(pickAndWait(node, kCryptomatteParamRemove, 13.5, 4.5));
+    EXPECT_EQ(std::string(), matteListOf(node));
+}
+
+// Only the last of picks made before any is applied changes the list.
+TEST_F(NativeCryptomatteTest, NewerPickSupersedesARunningOne)
+{
+    NodePtr node = makeKeyer(eScenarioObject, "");
+    Cryptomatte* effect = cryptomatteOf(node);
+    ASSERT_TRUE(effect != NULL);
+
+    ASSERT_TRUE(setPickPosition(node, kCryptomatteParamPick, 12.5, 4.5));
+    ASSERT_TRUE(setPickPosition(node, kCryptomatteParamPick, 2.5, 4.5));
+    ASSERT_TRUE(waitForPick(effect));
+    EXPECT_EQ(std::string("chars/alpha"), matteListOf(node));
+}
+
+// Values set by a script or restored are positions, not picks.
+TEST_F(NativeCryptomatteTest, InternalPositionChangeDoesNotPick)
+{
+    NodePtr node = makeKeyer(eScenarioObject, "");
+    Cryptomatte* effect = cryptomatteOf(node);
+    ASSERT_TRUE(effect != NULL);
+    KnobDouble* pick = dynamic_cast<KnobDouble*>(node->getKnobByName(kCryptomatteParamPick).get());
+    ASSERT_TRUE(pick != NULL);
+
+    pick->setValues(2.5, 4.5, ViewSpec::all(), eValueChangedReasonNatronInternalEdited);
+    EXPECT_FALSE(effect->isPickPending());
+    EXPECT_EQ(std::string(), matteListOf(node));
 }

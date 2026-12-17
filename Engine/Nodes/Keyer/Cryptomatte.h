@@ -37,6 +37,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/ImageLayerDesc.h"
+#include "Engine/Nodes/Deep/DeepReadWorker.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
 #include "Engine/Nodes/Keyer/CryptomatteSupport.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
@@ -111,6 +112,24 @@ public:
     void applyPickedId(std::uint32_t id, bool remove);
 
     /**
+     * @brief The ID a pick takes from one pixel of the first rank layer, whose nComps channels
+     * hold (ID, coverage) pairs: the ID of highest coverage, skipping the background, ID 0, and
+     * pairs of no coverage. 0 when no pair qualifies.
+     **/
+    static std::uint32_t pickedRankId(const float* channels, int nComps) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Whether the last pick a change of Pick or Remove started has not been applied or
+     * dropped yet. A pick reads the Source's first rank layer at the picked pixel on a worker
+     * thread, aborting the pick still running, and applies the ID it finds with applyPickedId()
+     * on the main thread, in one undo step. A pick superseded by a newer one, or finding its
+     * layer set changed, changes nothing.
+     **/
+    bool isPickPending() const WARN_UNUSED_RETURN;
+
+    virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
+
+    /**
      * @brief The Matte List text after applyPickedId(), for set (null when there is none).
      **/
     static std::string editMatteList(const std::string& list,
@@ -182,6 +201,31 @@ private:
     // one this node posted, leaving any other message alone.
     void postMessage(MessageTypeEnum type, const std::string& text);
 
+    struct PickRequest {
+        U64 serial = 0;
+        double x = 0.;
+        double y = 0.;
+        double time = 0.;
+        ViewIdx view;
+        bool remove = false;
+        std::string setName;
+        ImageLayerDesc rankLayer;
+    };
+
+    // Whether a change of Pick or Remove for reason is a pick, not a load, an undo or redo, or a
+    // value set by a script or a link.
+    bool isPickChange(ValueChangedReasonEnum reason, bool originatedFromMainThread) const WARN_UNUSED_RETURN;
+
+    void requestPick(double x, double y, double time, bool remove);
+
+    // The ID under request's position, read on the calling thread. False when there is none to
+    // read there or abortInfo was aborted.
+    bool readPickedId(const PickRequest& request,
+                      const AbortableRenderInfoPtr& abortInfo,
+                      std::uint32_t* id);
+
+    void onPickRead(const PickRequest& request, bool found, std::uint32_t id);
+
     KnobChoiceWPtr _layer;
     KnobStringWPtr _matteList;
     KnobDoubleWPtr _pick;
@@ -197,6 +241,10 @@ private:
 
     std::mutex _messageMutex;
     std::string _postedMessage;
+
+    std::unique_ptr<DeepReadWorker> _picker;
+    U64 _pickSerial;
+    U64 _shownPickSerial;
 };
 
 NATRON_NAMESPACE_EXIT

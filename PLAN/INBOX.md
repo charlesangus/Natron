@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-17T12:10:00Z — change-request
+- refs: M875
+- Flakes in the gate of M875 - Groups As Attributes (run 50035071323), unrelated to its change: `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` and `USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples` failed and passed on the ctest retry. Gate 3 (run 50022853394) had `NatronUtilityRasterPart3` pass only on retry. Add them to the MoonRay deep tolerance flake work already filed for M835.
+
 - New milestone (E9): UDIM Files In Cycles. A Read-based `<UDIM>` texture file on disk never reaches hdCycles' `ImageTextureNode::tiles`: the pinned fork has no UDIM handling under `src/hydra`, and `tiles` is only filled when a parameter of that name is authored. So Cycles renders UDIM files wrongly, and only live textures get the scene-index fix from M426 - UDIM Textures In Delegates. Fix it in the Cycles fork or a scene-index filter that sets `tiles` from the tiles found on disk.
   - refs: M426 · type: change-request · from: natron-executor-5 · 2026-12-17
 ### 2026-12-17T09:40:00Z — change-request

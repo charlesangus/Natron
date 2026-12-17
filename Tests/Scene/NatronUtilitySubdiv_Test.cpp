@@ -37,6 +37,7 @@
 #include <pxr/imaging/hd/aov.h>
 #include <pxr/imaging/hd/renderBuffer.h>
 #include <pxr/imaging/hd/tokens.h>
+#include <pxr/imaging/hd/types.h>
 #include <pxr/imaging/hdx/tokens.h>
 #include <pxr/imaging/hio/image.h>
 #include <pxr/imaging/pxOsd/meshTopology.h>
@@ -314,6 +315,30 @@ public:
         _engine->SetRendererSetting(TfToken(kUtilitySettingMaxSubdivisionLevel), VtValue(maxLevel));
     }
 
+    // Subdivides the meshes, dicing every edge into its length on the image over rate pixels.
+    void setPixelDicing(float rate)
+    {
+        _engine->SetRendererSetting(TfToken(kUtilitySettingSubdivisionSurfaces), VtValue(true));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingAdaptiveSpace), VtValue(TfToken(kUtilityAdaptiveSpacePixel)));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingDicingRate), VtValue(rate));
+    }
+
+    void setSubdivisionSurfaces(bool on)
+    {
+        _engine->SetRendererSetting(TfToken(kUtilitySettingSubdivisionSurfaces), VtValue(on));
+    }
+
+    // The viewer's complexity, which the engine turns into the refine level of every prim's repr.
+    void setComplexity(float complexity)
+    {
+        _complexity = complexity;
+    }
+
+    void addPrimIdAov()
+    {
+        EXPECT_TRUE(_engine->SetRendererAovs({ HdAovTokens->color, HdAovTokens->primId }));
+    }
+
     // Every edge diced into 2^level segments: a rate finer than any edge here, capped at level. Level 0
     // renders the cage.
     void setLevel(int level)
@@ -406,6 +431,26 @@ public:
         return color;
     }
 
+    int primIdAt(int x,
+                 int y) const
+    {
+        HdRenderBuffer* buffer = _engine->GetAovRenderBuffer(HdAovTokens->primId);
+
+        if (!buffer) {
+            ADD_FAILURE() << "no primId buffer";
+
+            return -1;
+        }
+        EXPECT_EQ(sizeof(std::int32_t), HdDataSizeOfFormat(buffer->GetFormat()));
+
+        const std::int32_t* ids = static_cast<const std::int32_t*>(buffer->Map());
+        const int id = ids[y * _size + x];
+
+        buffer->Unmap();
+
+        return id;
+    }
+
     float alphaAt(int x,
                   int y) const
     {
@@ -440,6 +485,7 @@ public:
         params.clearColor = GfVec4f(0.f);
         params.colorCorrectionMode = HdxColorCorrectionTokens->disabled;
         params.highlight = false;
+        params.complexity = _complexity;
         _engine->Render(stage->GetPseudoRoot(), params);
     }
 
@@ -447,6 +493,7 @@ public:
 
 private:
     int _size;
+    float _complexity = 1.f;
     SdfLayerRefPtr _layer;
     std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> _engine;
 };
@@ -1763,24 +1810,19 @@ TEST(NatronUtilitySubdivRender, GpuShadesAuthoredCornerNormalsAsTheCpuDoes)
 }
 #endif // NATRON_HAVE_GPU
 
-// The grid dices for a while: a stop well into it must end the render within the bound and leave the
-// mesh to dice in full once the delegate restarts, building its surfaces once whenever the stop came.
-TEST(NatronUtilitySubdivRender, AStopDuringDicingReturnsWithinTheBoundAndBuildsTheSurfacesOnce)
+namespace {
+const int kStopGrid = 96;
+// Each of the stop grid's edges diced into 16, which takes far longer than the stop tests wait.
+const std::size_t kStopGridTriangles = static_cast<std::size_t>(kStopGrid) * kStopGrid * 2 * 16 * 16;
+
+// Stops render well into dicing the stop grid: the render must end within the bound and leave the mesh
+// to dice in full once the delegate restarts, building its surfaces once whenever the stop came.
+void
+expectAStopDuringDicingReturnsWithinTheBound(SubdivRender& render)
 {
     typedef std::chrono::steady_clock Clock;
-    const int grid = 96;
-    const int level = 4;
     const std::chrono::milliseconds stopAfter(100);
     const std::chrono::milliseconds bound(500);
-    const CacheBudget roomy(kRoomyCacheBudget);
-
-    UtilitySubdivSurfaces::clearCache();
-
-    SubdivRender render("#usda 1.0\n");
-
-    defineGridCage(render.stage, grid);
-    render.setLevel(level);
-
     const std::size_t buildsBefore = UtilitySubdivSurfaces::stats().surfaceBuilds;
     std::atomic<bool> returned { false };
     Clock::time_point returnedAt;
@@ -1810,7 +1852,36 @@ TEST(NatronUtilitySubdivRender, AStopDuringDicingReturnsWithinTheBoundAndBuildsT
     render.render();
     EXPECT_EQ(1u, UtilitySubdivSurfaces::stats().cachedEntries);
     EXPECT_EQ(buildsBefore + 1, UtilitySubdivSurfaces::stats().surfaceBuilds);
-    EXPECT_EQ(static_cast<std::size_t>(grid) * grid * 2 * static_cast<std::size_t>(std::pow(4., level)), render.stat(kUtilityStatTriangleCount));
+    EXPECT_EQ(kStopGridTriangles, render.stat(kUtilityStatTriangleCount));
+}
+} // anon namespace
+
+TEST(NatronUtilitySubdivRender, AStopDuringDicingReturnsWithinTheBoundAndBuildsTheSurfacesOnce)
+{
+    const CacheBudget roomy(kRoomyCacheBudget);
+
+    UtilitySubdivSurfaces::clearCache();
+
+    SubdivRender render("#usda 1.0\n");
+
+    defineGridCage(render.stage, kStopGrid);
+    render.setLevel(4);
+    expectAStopDuringDicingReturnsWithinTheBound(render);
+}
+
+// The grid's edges are 0.134 pixels long on the 16 pixel image, so a rate of 0.0125 pixels dices each
+// into 16, as the Object space test does.
+TEST(NatronUtilitySubdivRender, AStopDuringPixelSpaceDicingOfAHugeCageReturnsWithinTheBound)
+{
+    const CacheBudget roomy(kRoomyCacheBudget);
+
+    UtilitySubdivSurfaces::clearCache();
+
+    SubdivRender render("#usda 1.0\n");
+
+    defineGridCage(render.stage, kStopGrid);
+    render.setPixelDicing(0.0125f);
+    expectAStopDuringDicingReturnsWithinTheBound(render);
 }
 
 // The texture reads the refined face-varying st. With every UV linear, u runs on across the seam at
@@ -1866,4 +1937,206 @@ TEST(NatronUtilitySubdivRender, ATexturedUvSeamStaysContinuousPerTheInterpolatio
         }
     }
     EXPECT_GT(rises[PxOsdOpenSubdivTokens->none], rises[PxOsdOpenSubdivTokens->all] + 0.02f);
+}
+
+namespace {
+const int kScreenSize = 128;
+
+std::string
+translatedTo(double z)
+{
+    const std::string order = "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n";
+
+    return "    double3 xformOp:translate = (0, 0, " + std::to_string(z) + ")\n" + order;
+}
+
+std::size_t
+pixelDicedTriangles(const std::string& usda,
+                    float rate)
+{
+    SubdivRender render(usda, kScreenSize);
+
+    render.setPixelDicing(rate);
+    render.render();
+    EXPECT_EQ(std::string(), render.warning());
+
+    return render.stat(kUtilityStatTriangleCount);
+}
+
+std::size_t
+pixelDicedGridTriangles(int n)
+{
+    SubdivRender render("#usda 1.0\n", kScreenSize);
+
+    defineGridCage(render.stage, n);
+    render.setPixelDicing(1.f);
+    render.render();
+    EXPECT_EQ(std::string(), render.warning());
+
+    return render.stat(kUtilityStatTriangleCount);
+}
+
+// A square well behind the sphere and wider than the view, never subdivided.
+const char* const kBackdrop = R"(
+def Mesh "Backdrop" {
+    int[] faceVertexCounts = [4]
+    int[] faceVertexIndices = [0, 1, 2, 3]
+    point3f[] points = [(-100, -100, -50), (100, -100, -50), (100, 100, -50), (-100, 100, -50)]
+    uniform token subdivisionScheme = "none"
+}
+)";
+
+// Diced at 2 pixels, the sphere's edges take rates from 2 at its back pole to 16 around its
+// silhouette, so faces of unequal rates meet all over it. Each row and column of the image crosses
+// its convex outline once, so between the first and last pixel the sphere covers there, any pixel
+// showing the backdrop sees it through a crack.
+void
+expectNoBackdropInsideADicedSphere(const char* device)
+{
+    SubdivRender render(std::string("#usda 1.0\n") + kBackdrop, kScreenSize);
+
+    defineSphereCage(render.stage, 8., 16, 12);
+    render.addPrimIdAov();
+    render.setSetting(kUtilitySettingPixelSamples, 1);
+    render.setPixelDicing(2.f);
+    render.setDevice(device);
+    render.render();
+    EXPECT_EQ(std::string(), render.warning());
+    EXPECT_GT(render.stat(kUtilityStatTriangleCount), static_cast<std::size_t>(16 * 12 * 2 * 4));
+
+    const int sphere = render.primIdAt(kScreenSize / 2, kScreenSize / 2);
+    const int backdrop = render.primIdAt(0, 0);
+
+    ASSERT_GE(sphere, 0);
+    ASSERT_GE(backdrop, 0);
+    ASSERT_NE(sphere, backdrop);
+
+    int lines = 0;
+    int leaks = 0;
+    std::string firstLeak;
+
+    for (int across = 0; across < 2; ++across) {
+        for (int line = 0; line < kScreenSize; ++line) {
+            const auto idAt = [&](int i) { return across ? render.primIdAt(line, i) : render.primIdAt(i, line); };
+            std::vector<int> ids(kScreenSize);
+            int first = -1;
+            int last = -1;
+
+            for (int i = 0; i < kScreenSize; ++i) {
+                ids[i] = idAt(i);
+                if (ids[i] == sphere) {
+                    first = first < 0 ? i : first;
+                    last = i;
+                }
+            }
+            if (first < 0) {
+                continue;
+            }
+            ++lines;
+            for (int i = first; i <= last; ++i) {
+                if (ids[i] != sphere) {
+                    if (leaks == 0) {
+                        firstLeak = "pixel " + std::to_string(across ? line : i) + ", " + std::to_string(across ? i : line) + " has primId " + std::to_string(ids[i]);
+                    }
+                    ++leaks;
+                }
+            }
+        }
+    }
+    // The sphere is about 85 pixels across.
+    EXPECT_GT(lines, 2 * 75);
+    EXPECT_EQ(0, leaks) << firstLeak;
+}
+} // anon namespace
+
+// The near cube's edges are about 30 pixels long and the far one's about 3, so the near one dices
+// each edge into at least 32 and the far one into at most 4.
+TEST(NatronUtilitySubdivRender, TheNearCopyOfACageDicesFinerThanTheFarOne)
+{
+    const std::string nearCube = cubeAt("Near", translatedTo(20.));
+    const std::string farCube = cubeAt("Far", translatedTo(-70.));
+    const std::size_t nearTriangles = pixelDicedTriangles("#usda 1.0\n" + nearCube, 1.f);
+    const std::size_t farTriangles = pixelDicedTriangles("#usda 1.0\n" + farCube, 1.f);
+
+    EXPECT_GE(nearTriangles, cubeTriangles(5));
+    EXPECT_GT(farTriangles, cubeTriangles(0));
+    EXPECT_LE(farTriangles, cubeTriangles(2));
+    EXPECT_EQ(nearTriangles + farTriangles, pixelDicedTriangles("#usda 1.0\n" + nearCube + farCube, 1.f));
+}
+
+// Both grids are 103 pixels wide. The sparse one's edges are 25.8 pixels long and the dense one's 3.2,
+// eight times shorter, so each dices to the same triangles per pixel: within a factor of 1.5.
+TEST(NatronUtilitySubdivRender, ADenseAndASparseCageOfOneScreenSizeDiceToSimilarCounts)
+{
+    const std::size_t sparse = pixelDicedGridTriangles(4);
+    const std::size_t dense = pixelDicedGridTriangles(32);
+
+    EXPECT_GT(sparse, static_cast<std::size_t>(4 * 4 * 2 * 16 * 16));
+    EXPECT_GT(dense, static_cast<std::size_t>(32 * 32 * 2));
+    EXPECT_LT(static_cast<double>(std::max(sparse, dense)), 1.5 * static_cast<double>(std::min(sparse, dense)));
+}
+
+TEST(NatronUtilitySubdivRender, ADicedSphereShowsNoCracksOnTheCpu)
+{
+    expectNoBackdropInsideADicedSphere(kUtilityDeviceCpu);
+}
+
+#ifdef NATRON_HAVE_GPU
+TEST(NatronUtilitySubdivRender, ADicedSphereShowsNoCracksOnTheGpu)
+{
+    SubdivGpuRuntime runtime;
+
+    GPUTEST_DEVICE_OR_SKIP(runtime.unavailable.empty(), runtime.unavailable);
+
+    const std::string missing = runtime.missingSupport();
+
+    if (!missing.empty()) {
+        GPUTEST_SKIP() << missing;
+    }
+    expectNoBackdropInsideADicedSphere(kUtilityDeviceGpu);
+}
+#endif // NATRON_HAVE_GPU
+
+// The sphere cage has a triangle fan at each pole and quads between.
+TEST(NatronUtilitySubdivRender, WithSubdivisionSurfacesOffTheCageRenders)
+{
+    const int segments = 16;
+    const int rings = 12;
+    const std::size_t cage = static_cast<std::size_t>(2 * segments + 2 * (rings - 2) * segments);
+    SubdivRender render("#usda 1.0\n", kScreenSize);
+
+    defineSphereCage(render.stage, 8., segments, rings);
+    render.render();
+    EXPECT_EQ(cage, render.stat(kUtilityStatTriangleCount));
+
+    render.setPixelDicing(1.f);
+    render.render();
+    EXPECT_GT(render.stat(kUtilityStatTriangleCount), 4 * cage);
+
+    render.setSubdivisionSurfaces(false);
+    render.render();
+    EXPECT_EQ(cage, render.stat(kUtilityStatTriangleCount));
+}
+
+// Complexity 2 asks the engine for refine level 8 and the refined repr, which the dicing ignores.
+TEST(NatronUtilitySubdivRender, TheRefineLevelLeavesTheDicingAlone)
+{
+    SubdivRender render(std::string("#usda 1.0\n") + cubeAt("Cube", ""));
+
+    render.setComplexity(2.f);
+    render.render();
+    EXPECT_EQ(cubeTriangles(0), render.stat(kUtilityStatTriangleCount));
+
+    render.setObjectDicing(0.5f);
+    render.setComplexity(1.f);
+    render.render();
+    EXPECT_EQ(cubeTriangles(2), render.stat(kUtilityStatTriangleCount));
+
+    render.setComplexity(2.f);
+    render.render();
+    EXPECT_EQ(cubeTriangles(2), render.stat(kUtilityStatTriangleCount));
+
+    render.setComplexity(1.5f);
+    render.render();
+    EXPECT_EQ(cubeTriangles(2), render.stat(kUtilityStatTriangleCount));
 }

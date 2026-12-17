@@ -278,6 +278,21 @@ public:
                                    const NodeGuiPtr& selected,
                                    bool autoConnect);
 
+    /**
+     * @brief Called before the plain Tab menu's choice runs. With exactly one node selected, a node
+     * the choice creates below that node, fed by it through moveNodesForIdealPosition(), records a
+     * cycle of its inputs the selected node can feed, starting on the one auto-connect chose. With
+     * any other selection nothing is recorded.
+     **/
+    void armTabCreationCycle();
+
+    /**
+     * @brief Called once the plain Tab menu's choice has run and its undo entry is closed: starts
+     * the cycle armTabCreationCycle() let the creation record, if any. Escape in it undoes and
+     * discards the whole creation, the reconnection of the selected node's former outputs included.
+     **/
+    void beginTabCreationCycle();
+
     void copyNodes(const NodesGuiList& nodes, NodeClipBoard& clipboard);
 
     void pasteCliboard(const NodeClipBoard& clipboard, std::list<std::pair<std::string, NodeGuiPtr> >* newNodes);
@@ -575,6 +590,13 @@ private:
      * input that is already connected and warnings as taking it; *reason receives why not.
      **/
     static bool canConnectClassic(const NodeGuiPtr& dst, int inputNb, const NodeGuiPtr& source, QString* reason);
+
+    /**
+     * @brief Connects selected to input inputNb of created, as auto-connect does below a selected
+     * node, and records the cycle armTabCreationCycle() allows when created has at least two inputs
+     * selected can feed. Returns whether the connection was made.
+     **/
+    bool connectCreatedToSelection(const NodeGuiPtr& created, const NodeGuiPtr& selected, int inputNb);
 
     void applyConnectPlan(const std::vector<ConnectPlanConnection>& plan, const QString& undoText);
 

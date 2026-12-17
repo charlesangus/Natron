@@ -97,6 +97,8 @@ QString dataKindKey(DataKindEnum kind);
  * with no position lands at the cursor position recorded then. The context is cleared once the action
  * returns. Without such a graph the action is triggered as is. A filtered launch's context applies to
  * this one call only; a null action, which the menu sends when it closes with no choice, drops it.
+ * With no such context, a node created fed by the one selected node starts the graph's cycle of the
+ * inputs that node can feed; see NodeGraph::armTabCreationCycle().
  **/
 void triggerAction(QAction* action);
 

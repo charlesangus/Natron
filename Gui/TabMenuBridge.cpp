@@ -573,7 +573,14 @@ triggerAction(QAction* action)
 
         return;
     }
-    triggerActionInGraph(action, g_target.data(), g_scenePos);
+    const QPointer<NodeGraph> graph = g_target;
+    if (graph) {
+        graph->armTabCreationCycle();
+    }
+    triggerActionInGraph(action, graph.data(), g_scenePos);
+    if (graph) {
+        graph->beginTabCreationCycle();
+    }
 }
 
 QWidget*

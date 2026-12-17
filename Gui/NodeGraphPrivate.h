@@ -412,6 +412,10 @@ public:
     // After a gesture created a node, the connection moves among that node's connectors that can
     // take it until the user confirms or cancels.
     ConnectorCycle _connectorCycle { _publicInterface };
+    // While the plain Tab menu's choice runs with one node selected; and the node it created that
+    // recorded a cycle, which starts once the choice's undo entry is closed.
+    bool _tabCreationCycleArmed = false;
+    NodeGuiWPtr _tabCreationCycleNode;
     // The edge a click at the cursor would pick up, highlighted while no button is down. Held by
     // node and input number (-1 for the output stub), like the picked-up arrow.
     NodeGuiWPtr _hoverEdgeNode;

@@ -337,7 +337,107 @@ classicInputsTaking(const NodeGuiPtr& created,
     return hits;
 }
 
+// Moves the selected node's connection among the inputs of the node a plain Tab creation made.
+// It reconnects with no command of its own, because the creation's undo deactivates the node,
+// which hands its outputs to its one connected input whichever it is. A command of its own would
+// undo before that and leave no input to hand the selected node's former outputs back to.
+class TabCreationRewire
+    : public ConnectorCycle::Rewire {
+public:
+    TabCreationRewire(const NodeGuiPtr& created,
+                      const NodeGuiPtr& source,
+                      int inputNb)
+        : _created(created)
+        , _source(source)
+        , _inputNb(inputNb)
+    {
+    }
+
+    virtual void connectTo(const ConnectorHit& candidate) OVERRIDE FINAL
+    {
+        NodeGuiPtr created = _created.lock();
+        NodeGuiPtr source = _source.lock();
+        if (!created || !source || (candidate.kind != eConnectorKindInput) || (candidate.inputNb == _inputNb)) {
+            return;
+        }
+        NodePtr node = created->getNode();
+        NodePtr src = source->getNode();
+        if (node->getInput(_inputNb) == src) {
+            node->disconnectInput(_inputNb);
+        }
+        if (node->connectInput(src, candidate.inputNb)) {
+            _inputNb = candidate.inputNb;
+        } else {
+            ignore_result(node->connectInput(src, _inputNb));
+        }
+        created->refreshEdges();
+        created->refreshEdgesVisility();
+        source->refreshEdgesVisility();
+    }
+
+    virtual void disconnectLifted(const NodeGuiPtr& /*lifted*/,
+                                  int /*inputNb*/) OVERRIDE FINAL
+    {
+    }
+
+private:
+    const NodeGuiWPtr _created;
+    const NodeGuiWPtr _source;
+    int _inputNb;
+};
+
 NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+void
+NodeGraph::armTabCreationCycle()
+{
+    _imp->_tabCreationCycleNode.reset();
+    _imp->_tabCreationCycleArmed = (_imp->_selection.size() == 1);
+}
+
+void
+NodeGraph::beginTabCreationCycle()
+{
+    const bool armed = _imp->_tabCreationCycleArmed;
+    NodeGuiPtr created = _imp->_tabCreationCycleNode.lock();
+
+    _imp->_tabCreationCycleArmed = false;
+    _imp->_tabCreationCycleNode.reset();
+    if (armed && created) {
+        _imp->_connectorCycle.begin(created);
+    }
+}
+
+bool
+NodeGraph::connectCreatedToSelection(const NodeGuiPtr& created,
+                                     const NodeGuiPtr& selected,
+                                     int inputNb)
+{
+    NodePtr node = created->getNode();
+    NodePtr src = selected->getNode();
+    // Judged before connecting, since an input that is connected takes no other source.
+    std::vector<ConnectorHit> candidates;
+    if (_imp->_tabCreationCycleArmed && !_imp->_tabCreationCycleNode.lock()) {
+        candidates = classicInputsTaking(created, selected);
+    }
+    if (!node->connectInput(src, inputNb)) {
+        return false;
+    }
+    std::size_t start = candidates.size();
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        if (candidates[i].inputNb == inputNb) {
+            start = i;
+            break;
+        }
+    }
+    if ((candidates.size() >= 2) && (start < candidates.size())) {
+        _imp->_connectorCycle.prepare(created, candidates, start,
+                                      std::unique_ptr<ConnectorCycle::Rewire>(new TabCreationRewire(created, selected, inputNb)));
+        _imp->_tabCreationCycleNode = created;
+    }
+
+    return true;
+}
 
 // The pipe is put back as it was before the gesture before the menu opens, so a menu closed with
 // no choice leaves the graph as it was. The edge is looked up again once the node exists, since

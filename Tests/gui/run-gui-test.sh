@@ -25,6 +25,11 @@
 # against an existing display with the host's own glvnd (the caller's XAUTHORITY applies). It
 # refuses a software renderer unless GUI_TEST_ALLOW_SOFTWARE_GL=1.
 #
+# A run still going DUMP_LEAD seconds before the timeout gets its Natron process's native stacks
+# (native-stacks.sh) in native-stacks.txt and a grab of the display in screen.png, while guitest.py
+# writes the active modal widget and the Python stacks to modal.txt a little earlier; a failed run
+# names those files and prints the top of the native stacks.
+#
 # Environment: NATRON_GUI_TEST_OUT (screenshots, results.txt and natron.log, default build/gui-test-out),
 # GUI_TEST_TIMEOUT (seconds, default 300), GUI_TEST_DISPLAY (default 79).
 set -u
@@ -63,7 +68,12 @@ mkdir -p "$OUT"
 GLDIR="$(mktemp -d)"
 XPID=""
 EXTRACT_DIR=""
+WATCH_PID=""
 cleanup() {
+    if [ -n "$WATCH_PID" ]; then
+        kill "$WATCH_PID" 2>/dev/null
+        wait "$WATCH_PID" 2>/dev/null
+    fi
     if [ -n "$XPID" ]; then
         kill "$XPID" 2>/dev/null
         wait "$XPID" 2>/dev/null
@@ -248,10 +258,104 @@ fi
 
 # Natron's output goes to a file: a caller that stops draining our stdout would otherwise block
 # Natron on a write and turn any failure into a timeout.
-rm -f "$OUT/results.txt" "$OUT/bench_progress.oom"
+rm -f "${OUT:?}/results.txt" "${OUT:?}/bench_progress.oom" "${OUT:?}/native-stacks.txt" "${OUT:?}/modal.txt" \
+    "${OUT:?}/screen.png" "${OUT:?}/watchdog.txt"
+
+# The dump's budget plus time for its output to land before the kill. A timeout too short for the
+# full budget gets a proportionally shorter one; below 40 s there is no room for a dump at all.
+DUMP_BUDGET=60
+DUMP_LEAD=75
+if [ "$TIMEOUT" -le $((DUMP_LEAD + 30)) ]; then
+    DUMP_LEAD=$((TIMEOUT / 2))
+    DUMP_BUDGET=$((DUMP_LEAD - 10))
+    if [ "$DUMP_BUDGET" -lt 10 ]; then
+        DUMP_LEAD=0
+    fi
+fi
+export GUI_TEST_TIMEOUT="$TIMEOUT" NATRON_GUI_TEST_DUMP_LEAD_S="$DUMP_LEAD"
+
+# The process to dump is the first descendant of timeout that is neither a shell nor a launcher:
+# an AppImage's AppRun and the bundle's shims are shell scripts that exec Natron.
+natron_process() {
+    local queue=("$1") pid child exe
+    while [ "${#queue[@]}" -gt 0 ]; do
+        pid="${queue[0]}"
+        queue=("${queue[@]:1}")
+        for child in $(cat /proc/"$pid"/task/*/children 2>/dev/null); do
+            exe="$(readlink /proc/"$child"/exe 2>/dev/null)"
+            case "${exe##*/}" in
+                ''|bash|sh|dash|timeout|AppRun) queue+=("$child") ;;
+                *) echo "$child"; return 0 ;;
+            esac
+        done
+    done
+    return 1
+}
+
+# Seconds left before the deadline in $1, at most 20 for one grab tool.
+grab_time() {
+    local left=$(($1 - SECONDS))
+    [ "$left" -gt 20 ] && left=20
+    echo "$left"
+}
+
+grab_screen() {
+    local deadline=$1 t
+    if command -v import > /dev/null 2>&1; then
+        t="$(grab_time "$deadline")"
+        [ "$t" -gt 0 ] || return 1
+        env -u LD_LIBRARY_PATH timeout "$t" import -display "$DISPLAY" -window root "$OUT/screen.png" > /dev/null 2>&1 \
+            && return 0
+    fi
+    if command -v xwd > /dev/null 2>&1 && command -v convert > /dev/null 2>&1; then
+        t="$(grab_time "$deadline")"
+        [ "$t" -gt 0 ] || return 1
+        env -u LD_LIBRARY_PATH timeout "$t" xwd -display "$DISPLAY" -root -silent 2>/dev/null \
+            | env -u LD_LIBRARY_PATH timeout "$t" convert xwd:- "$OUT/screen.png" > /dev/null 2>&1 && return 0
+    fi
+    return 1
+}
+
 # Natron's SIGTERM handler only asks the main thread to quit, so a hung one needs the SIGKILL too.
-timeout -k 30 "$TIMEOUT" "$NATRON" "$SCRIPT" > "$OUT/natron.log" 2>&1 < /dev/null
+timeout -k 30 "$TIMEOUT" "$NATRON" "$SCRIPT" > "$OUT/natron.log" 2>&1 < /dev/null &
+TIMEOUT_PID=$!
+if [ "$DUMP_LEAD" -gt 0 ]; then
+    (
+        # The trap goes in before the sleep starts so that no TERM can orphan the sleep; the sleep runs
+        # in the background so that a TERM ends it at once.
+        trap 'kill $(jobs -p) 2>/dev/null; exit 0' TERM
+        sleep "$((TIMEOUT - DUMP_LEAD))" &
+        wait "$!"
+        # Once dumping, the main shell waits for the dump to finish rather than orphan it.
+        trap '' TERM
+        # The grab comes first, while Natron is still on screen, and takes at most half the budget.
+        deadline=$((SECONDS + DUMP_BUDGET))
+        grabbed=1
+        grab_screen "$((SECONDS + DUMP_BUDGET / 2))" || grabbed=0
+        left=$((deadline - SECONDS))
+        [ "$left" -gt 0 ] || left=0
+        if target="$(natron_process "$TIMEOUT_PID")"; then
+            "$ROOT/Tests/gui/native-stacks.sh" "$target" "$OUT/native-stacks.txt" "$left"
+        else
+            echo "no Natron process found below timeout pid $TIMEOUT_PID" > "$OUT/native-stacks.txt"
+        fi
+        if [ "$grabbed" -eq 0 ]; then
+            echo "--- no screen grab: neither import nor xwd with convert worked on $DISPLAY in time" >> "$OUT/native-stacks.txt"
+        fi
+    ) &
+    WATCH_PID=$!
+fi
+wait "$TIMEOUT_PID"
 rc=$?
+if [ -n "$WATCH_PID" ]; then
+    kill "$WATCH_PID" 2>/dev/null
+    wait "$WATCH_PID" 2>/dev/null
+    WATCH_PID=""
+fi
+# A run that passed after the dump began keeps no hang report.
+if [ "$rc" -eq 0 ]; then
+    rm -f "${OUT:?}/native-stacks.txt" "${OUT:?}/modal.txt" "${OUT:?}/screen.png"
+fi
 if [ -f "$OUT/results.txt" ]; then
     cat "$OUT/results.txt"
 else
@@ -260,6 +364,29 @@ fi
 if [ "$rc" -ne 0 ]; then
     echo "--- last lines of $OUT/natron.log"
     tail -n 30 "$OUT/natron.log"
+    for f in modal.txt native-stacks.txt screen.png watchdog.txt; do
+        if [ -s "$OUT/$f" ]; then
+            echo "--- hang report: $OUT/$f"
+        fi
+    done
+    if [ -f "$OUT/native-stacks.txt" ]; then
+        stacks="$OUT/native-stacks.txt"
+        main_pid="$(sed -n 's/^native stacks of pid \([0-9]*\) .*/\1/p' "$stacks" | head -n 1)"
+        # The main thread's block: eu-stack's "TID <pid>:", gdb's "Thread 1 " (which gdb prints last)
+        # or the fallback's "TID <pid> (", up to the next thread or section.
+        main_thread="$(awk -v tid="TID ${main_pid:-none}" '
+            $0 == tid ":" || index($0, tid " (") == 1 || /^Thread 1 / { inside = 1; print; next }
+            inside && (/^TID [0-9]+/ || /^Thread [0-9]+ / || /^--- /) { inside = 0 }
+            inside { print }' "$stacks")"
+        if [ -n "$main_thread" ]; then
+            echo "--- header and main thread of $stacks"
+            awk '/^--- / { exit } { print }' "$stacks"
+            printf '%s\n' "$main_thread" | head -n 40
+        else
+            echo "--- first lines of $stacks"
+            head -n 40 "$stacks"
+        fi
+    fi
 fi
 if [ -f "$OUT/bench_progress.oom" ]; then
     echo "FAIL out of memory: killed by the memory watchdog or the kernel (see out_of_memory in the results, and bench_progress.rss)"

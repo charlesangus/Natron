@@ -635,15 +635,15 @@ std::size_t getCpuEngineCount();
 // How many engines, of every delegate, have been made in this process.
 std::uint64_t getEngineBuildCount();
 
-// Seconds the latest engine-making render spent in each startup step, -1 for a step that did not run, and
-// whether a cancel was already requested when the step ended.
+// Seconds the latest render spent in each startup step, -1 for a step that did not run, and whether a
+// cancel was already requested when the step ended.
 struct StartupTiming {
     double reaperSeconds;
     double engineSeconds;
     double firstPassSeconds;
-    bool cancelledAfterReaper;
-    bool cancelledAfterEngine;
-    bool cancelledAfterFirstPass;
+    bool cancelRequestedByReaperEnd;
+    bool cancelRequestedByEngineEnd;
+    bool cancelRequestedByFirstPassEnd;
 };
 
 StartupTiming getStartupTiming();

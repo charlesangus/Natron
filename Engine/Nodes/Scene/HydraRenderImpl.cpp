@@ -923,7 +923,8 @@ std::atomic<std::size_t> gMemoryBudget(kDefaultMemoryBudget);
 std::atomic<std::uint64_t> gEngineBuilds(0);
 std::atomic<std::uint64_t> gEngineRenders(0);
 
-// Startup phases of the latest engine-making render, in seconds; -1 for a phase that did not run.
+// Startup phases of the latest render, in seconds; all are reset when a render starts and -1 means the phase did not run
+// in it, as an engine already made skips the reaper wait and newEngine.
 std::atomic<double> gStartupReaperSeconds(-1.);
 std::atomic<double> gStartupEngineSeconds(-1.);
 std::atomic<double> gStartupFirstPassSeconds(-1.);
@@ -2974,9 +2975,6 @@ RenderThread::makeEngine(EngineEntry& entry,
     // is made: the wait is here instead, where a cancel ends it. Only one path tracer's buffers then live at once, and
     // the reaped engine's Cycles session is closed before this one opens. Storm's thread holds the section by now and
     // has waited before entering it.
-    gStartupReaperSeconds.store(-1., std::memory_order_relaxed);
-    gStartupEngineSeconds.store(-1., std::memory_order_relaxed);
-    gStartupCancelBits.store(0, std::memory_order_relaxed);
     const std::chrono::steady_clock::time_point reaperStart = std::chrono::steady_clock::now();
     const bool reaperWaited = waitForReaper(cancel, entry.rendererName, error);
     gStartupReaperSeconds.store(secondsSince(reaperStart), std::memory_order_relaxed);
@@ -3169,6 +3167,10 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     // change, so an engine is made again under new ones too, as a MoonRay engine is under a new
     // thread budget.
     const bool budgetChanged = MoonRayAovs::isMoonRay(renderer) && (request.threads != entry.threads);
+    gStartupReaperSeconds.store(-1., std::memory_order_relaxed);
+    gStartupEngineSeconds.store(-1., std::memory_order_relaxed);
+    gStartupFirstPassSeconds.store(-1., std::memory_order_relaxed);
+    gStartupCancelBits.store(0, std::memory_order_relaxed);
     bool freshEngine = false;
     const bool settingsChanged = settings != entry.settings;
     const bool settingsInPlace = settingsChanged && entry.engine && (renderer == kRenderDelegateUtilityId) && onlyUtilityFrameSettingsDiffer(settings, entry.settings);
@@ -3351,7 +3353,6 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     entry.errors.clear();
     entry.device.clear();
     entry.trace = HydraRender::RenderTrace();
-    gStartupFirstPassSeconds.store(-1., std::memory_order_relaxed);
     entry.samples = -1;
     entry.targetSamples = -1;
     entry.engineLost = false;
@@ -5743,9 +5744,9 @@ getStartupTiming()
     timing.engineSeconds = gStartupEngineSeconds.load(std::memory_order_relaxed);
     timing.firstPassSeconds = gStartupFirstPassSeconds.load(std::memory_order_relaxed);
     const int bits = gStartupCancelBits.load(std::memory_order_relaxed);
-    timing.cancelledAfterReaper = (bits & 1) != 0;
-    timing.cancelledAfterEngine = (bits & 2) != 0;
-    timing.cancelledAfterFirstPass = (bits & 4) != 0;
+    timing.cancelRequestedByReaperEnd = (bits & 1) != 0;
+    timing.cancelRequestedByEngineEnd = (bits & 2) != 0;
+    timing.cancelRequestedByFirstPassEnd = (bits & 4) != 0;
     return timing;
 }
 

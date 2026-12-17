@@ -632,14 +632,15 @@ TEST_F(USDRenderMoonRayTest, AbortOfALargeFrameReturnsPromptly)
 
     TestWatchdog::setPhase("render until abort");
     const std::size_t reaped = EngineReaper::instance().getReapedCount();
+    const std::uint64_t abortBuilds = HydraRender::getEngineBuildCount();
     const CancelLatencyTestUtils::Aborted aborted = CancelLatencyTestUtils::renderAbortedIntoFirstPass(request, 300);
     EXPECT_FALSE(aborted.rendered);
     ASSERT_TRUE(aborted.abortSeen) << "the render ended before it was aborted: " << aborted.error;
     const HydraRender::StartupTiming startup = HydraRender::getStartupTiming();
     std::printf("[ ABORT    ] MoonRay %dx%d: render() returned %.3f s after the abort, %llu engines made; reaper wait %.3f s (cancelled %d), newEngine %.3f s (cancelled %d), first pass %.3f s (cancelled %d)\n",
-                kLargeSize, kLargeSize, aborted.seconds, static_cast<unsigned long long>(HydraRender::getEngineBuildCount()),
-                startup.reaperSeconds, startup.cancelledAfterReaper, startup.engineSeconds, startup.cancelledAfterEngine,
-                startup.firstPassSeconds, startup.cancelledAfterFirstPass);
+                kLargeSize, kLargeSize, aborted.seconds, static_cast<unsigned long long>(HydraRender::getEngineBuildCount() - abortBuilds),
+                startup.reaperSeconds, startup.cancelRequestedByReaperEnd, startup.engineSeconds, startup.cancelRequestedByEngineEnd,
+                startup.firstPassSeconds, startup.cancelRequestedByFirstPassEnd);
     EXPECT_LT(aborted.seconds, 1.) << aborted.error;
     EXPECT_NE(std::string::npos, aborted.error.find("cancelled")) << aborted.error;
     EXPECT_LT(reaped, EngineReaper::instance().getReapedCount()) << "the aborted engine was not handed to the reaper";
@@ -705,8 +706,8 @@ TEST_F(USDRenderMoonRayTest, ARenderAbortedRightAfterAnotherOwnersReleaseReturns
     NodePtr reader;
     NodePtr node = createGraph(kFixture, &reader);
     ASSERT_TRUE(bool(node));
-    static const int releasedOwner = 0;
-    static const int abortedOwner = 0;
+    static int releasedOwner = 1;
+    static int abortedOwner = 2;
     HydraRender::Request released;
     ASSERT_TRUE(moonRayRequest(reader, &releasedOwner, &released));
     HydraRender::Request request;
@@ -755,6 +756,7 @@ TEST_F(USDRenderMoonRayTest, ARenderAbortedRightAfterAnotherOwnersReleaseReturns
                 (unsigned long long)(EngineReaper::instance().getReapedCount() - reaped));
     EXPECT_LT(seconds, 1.) << error;
     EXPECT_NE(std::string::npos, error.find("cancelled")) << error;
+    EXPECT_TRUE(reaperAwaited) << "the render did not wait for the released engine's teardown on the reaper";
     EXPECT_LT(reaped, EngineReaper::instance().getReapedCount()) << "the released engine was not handed to the reaper";
 
     TestWatchdog::setPhase("release");
@@ -3695,9 +3697,12 @@ TEST_F(USDRenderMoonRayDeepTest, AnAbortedDeepRenderReturnsWithinASecond)
     TestWatchdog::setPhase("test body");
     ASSERT_TRUE(abortSeen) << "the render ended before it was aborted: " << error;
     const double seconds = std::chrono::duration<double>(returnedAt - abortedAt).count();
-    std::printf("[ ABORT    ] MoonRay deep: render() returned %.3f s after the abort, %llu engines made\n",
+    const HydraRender::StartupTiming startup = HydraRender::getStartupTiming();
+    std::printf("[ ABORT    ] MoonRay deep: render() returned %.3f s after the abort, %llu engines made; reaper wait %.3f s (cancel requested %d), newEngine %.3f s (cancel requested %d), first pass %.3f s (cancel requested %d)\n",
                 seconds,
-                (unsigned long long)(HydraRender::getEngineBuildCount() - builds));
+                (unsigned long long)(HydraRender::getEngineBuildCount() - builds),
+                startup.reaperSeconds, startup.cancelRequestedByReaperEnd, startup.engineSeconds, startup.cancelRequestedByEngineEnd,
+                startup.firstPassSeconds, startup.cancelRequestedByFirstPassEnd);
     EXPECT_NE(std::string::npos, error.find("cancelled")) << error;
     EXPECT_LT(seconds, 1.);
     HydraRender::release(&owner);

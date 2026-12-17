@@ -561,7 +561,20 @@ private:
 
     bool connectSourceToPreferredInput(const NodeGuiPtr& source, const NodeGuiPtr& target);
 
-    bool launchTabMenuForDroppedArrow(Edge* arrow, const QPointF& dropScenePos);
+    /**
+     * @brief Opens the Tab menu for arrow, released or clicked with Shift on empty space at
+     * dropScenePos, and wires the node chosen there, which lands at dropScenePos, in one undo step.
+     * Where the arrow has a source, that source feeds the node's preferred input and the inputs it
+     * can feed cycle; a connected input arrow is fed by the node instead. An input arrow with no
+     * source is fed by the node's output. Returns false when the menu could not open.
+     **/
+    bool launchClassicShiftDropMenu(Edge* arrow, const QPointF& dropScenePos);
+
+    /**
+     * @brief Whether input inputNb of dst takes source, as canConnectInput() judges it, counting an
+     * input that is already connected and warnings as taking it; *reason receives why not.
+     **/
+    static bool canConnectClassic(const NodeGuiPtr& dst, int inputNb, const NodeGuiPtr& source, QString* reason);
 
     void applyConnectPlan(const std::vector<ConnectPlanConnection>& plan, const QString& undoText);
 

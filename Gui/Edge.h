@@ -44,6 +44,12 @@ CLANG_DIAG_ON(uninitialized)
 
 NATRON_NAMESPACE_ENTER
 
+enum EdgeConnectorHighlightEnum {
+    eEdgeConnectorHighlightNone,
+    eEdgeConnectorHighlightHalo,
+    eEdgeConnectorHighlightDimmed
+};
+
 struct EdgePrivate;
 class Edge
     : public QGraphicsLineItem
@@ -167,6 +173,19 @@ public:
     bool isHiddenByPreview() const;
 
     static const int kHiddenByPreviewDataKey = 1;
+
+    // Marks an input or output stub a gesture offers (halo) or passes over (dimmed), drawn until set
+    // back to none. Scripts find the edge by data(kConnectorDataKindKey) == "classicEdge", its
+    // owner's fully qualified name and its input number (-1 for an output stub), and read the state
+    // as "halo", "dimmed" or "".
+    void setConnectorHighlight(EdgeConnectorHighlightEnum highlight);
+
+    EdgeConnectorHighlightEnum getConnectorHighlight() const;
+
+    static const int kConnectorDataKindKey = 2;
+    static const int kConnectorHighlightDataKey = 3;
+    static const int kConnectorInputDataKey = 4;
+    static const int kConnectorNodeDataKey = 5;
 
     bool isOutputEdge() const;
 

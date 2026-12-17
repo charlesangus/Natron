@@ -25,6 +25,7 @@
 
 #include "RadialLayout.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 
@@ -287,6 +288,76 @@ RadialLayout::hitTest(const QPointF& scenePos,
     }
 
     return hit;
+}
+
+void
+RadialLayout::clearFedPipeHighlights()
+{
+    for (const std::pair<NodeGuiWPtr, int>& fed : _fedPipes) {
+        NodeGuiPtr owner = fed.first.lock();
+        Edge* edge = owner ? owner->getInputArrow(fed.second) : NULL;
+        if (edge) {
+            edge->setConnectorHighlight(eEdgeConnectorHighlightNone);
+        }
+    }
+    _fedPipes.clear();
+}
+
+void
+RadialLayout::highlightConnectors(const std::vector<ConnectorHit>& connectors)
+{
+    clearFedPipeHighlights();
+    const std::vector<Edge*>& inputEdges = _node->getInputsArrows();
+    for (std::size_t i = 0; i < inputEdges.size(); ++i) {
+        const bool offered = std::any_of(connectors.begin(), connectors.end(), [i](const ConnectorHit& hit) {
+            return (hit.kind == eConnectorKindInput) && (hit.inputNb == (int)i);
+        });
+        if (inputEdges[i]) {
+            inputEdges[i]->setConnectorHighlight(offered ? eEdgeConnectorHighlightHalo : eEdgeConnectorHighlightDimmed);
+        }
+    }
+    const bool outputOffered = std::any_of(connectors.begin(), connectors.end(), [](const ConnectorHit& hit) {
+        return hit.kind == eConnectorKindOutput;
+    });
+    Edge* stub = _node->getOutputArrow();
+    if (stub) {
+        stub->setConnectorHighlight(outputOffered ? eEdgeConnectorHighlightHalo : eEdgeConnectorHighlightDimmed);
+    }
+    NodePtr node = _node->getNode();
+    if (!outputOffered || !node) {
+        return;
+    }
+    const NodesWList outputs = node->getGuiOutputs();
+    for (const NodeWPtr& outputWeak : outputs) {
+        NodePtr output = outputWeak.lock();
+        NodeGuiPtr outputGui = output ? std::dynamic_pointer_cast<NodeGui>(output->getNodeGui()) : NodeGuiPtr();
+        if (!outputGui) {
+            continue;
+        }
+        const std::vector<Edge*>& fedEdges = outputGui->getInputsArrows();
+        for (std::size_t i = 0; i < fedEdges.size(); ++i) {
+            NodeGuiPtr source = fedEdges[i] ? fedEdges[i]->getSource() : NodeGuiPtr();
+            if (source.get() == _node) {
+                fedEdges[i]->setConnectorHighlight(eEdgeConnectorHighlightHalo);
+                _fedPipes.push_back(std::make_pair(NodeGuiWPtr(outputGui), (int)i));
+            }
+        }
+    }
+} // RadialLayout::highlightConnectors
+
+void
+RadialLayout::clearConnectorHighlights()
+{
+    clearFedPipeHighlights();
+    for (Edge* edge : _node->getInputsArrows()) {
+        if (edge) {
+            edge->setConnectorHighlight(eEdgeConnectorHighlightNone);
+        }
+    }
+    Edge* stub = _node->getOutputArrow();
+    if (stub) {
+        stub->setConnectorHighlight(eEdgeConnectorHighlightNone);
+    }
 }
 
 NATRON_NAMESPACE_EXIT

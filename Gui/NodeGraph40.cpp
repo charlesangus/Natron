@@ -738,6 +738,30 @@ briefConnectFailureReason(Node::CanConnectInputReturnValue ret)
     return QCoreApplication::translate("NodeGraph", "the connection was rejected");
 }
 
+bool
+NodeGraph::canConnectClassic(const NodeGuiPtr& dst,
+                             int inputNb,
+                             const NodeGuiPtr& source,
+                             QString* reason)
+{
+    const Node::CanConnectInputReturnValue ret = dst->getNode()->canConnectInput(source->getNode(), inputNb);
+    switch (ret) {
+    case Node::eCanConnectInput_ok:
+    case Node::eCanConnectInput_differentFPS:
+    case Node::eCanConnectInput_differentPars:
+    case Node::eCanConnectInput_inputAlreadyConnected:
+
+        return true;
+    default:
+        break;
+    }
+    if (reason) {
+        *reason = briefConnectFailureReason(ret);
+    }
+
+    return false;
+}
+
 void
 NodeGraph::applyConnectPlan(const std::vector<ConnectPlanConnection>& plan,
                             const QString& undoText)

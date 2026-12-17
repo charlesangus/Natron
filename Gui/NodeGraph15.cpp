@@ -264,22 +264,103 @@ arrowDataKind(Edge* arrow)
     return effect ? effect->getInputDataKind(arrow->getInputNumber()) : eDataKindPolymorphic;
 }
 
-// The pipe is put back as it was before the drag before the menu opens, so a menu closed with no
-// choice leaves the graph as it was. The edge is looked up again once the node exists, since
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+// Moves a shift-dropped classic pipe among the inputs of the node it created.
+class ClassicWireRewire
+    : public ConnectorCycle::Rewire {
+public:
+    ClassicWireRewire(NodeGraph* graph,
+                      ClassicWireCommand* wire)
+        : _graph(graph)
+        , _wire(wire)
+    {
+    }
+
+    virtual void connectTo(const ConnectorHit& candidate) OVERRIDE FINAL
+    {
+        if (_wire && (candidate.kind == eConnectorKindInput)) {
+            _wire->setInput(candidate.inputNb);
+        }
+    }
+
+    virtual void disconnectLifted(const NodeGuiPtr& lifted,
+                                  int inputNb) OVERRIDE FINAL
+    {
+        Edge* input = lifted->getInputArrow(inputNb);
+        NodeGuiPtr source = input ? input->getSource() : NodeGuiPtr();
+        if (source) {
+            _graph->pushUndoCommand(new ConnectCommand(_graph, lifted, inputNb, source, NodeGuiPtr()),
+                                    NodesGuiList { lifted, source });
+        }
+    }
+
+private:
+    NodeGraph* const _graph;
+    // Null when there is only one connection to keep.
+    ClassicWireCommand* const _wire;
+};
+
+bool
+acceptsConnection(Node::CanConnectInputReturnValue ret)
+{
+    return (ret == Node::eCanConnectInput_ok) || (ret == Node::eCanConnectInput_differentFPS) || (ret == Node::eCanConnectInput_differentPars);
+}
+
+// The inputs of created that source can feed, mask and side inputs and a whole unfolding run
+// included: the one auto-connect prefers first, then the others in order.
+std::vector<ConnectorHit>
+classicInputsTaking(const NodeGuiPtr& created,
+                    const NodeGuiPtr& source)
+{
+    std::vector<ConnectorHit> hits;
+    NodePtr node = created->getNode();
+    NodePtr src = source->getNode();
+    if (!node || !src) {
+        return hits;
+    }
+    const int count = node->getNInputs();
+    const int preferred = node->getPreferredInputForConnection(src->getOutputDataKindIfKnown());
+    ConnectorHit hit;
+    hit.kind = eConnectorKindInput;
+    if ((preferred >= 0) && (preferred < count) && acceptsConnection(node->canConnectInput(src, preferred))) {
+        hit.inputNb = preferred;
+        hits.push_back(hit);
+    }
+    for (int i = 0; i < count; ++i) {
+        if ((i != preferred) && acceptsConnection(node->canConnectInput(src, i))) {
+            hit.inputNb = i;
+            hits.push_back(hit);
+        }
+    }
+
+    return hits;
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+// The pipe is put back as it was before the gesture before the menu opens, so a menu closed with
+// no choice leaves the graph as it was. The edge is looked up again once the node exists, since
 // creating a node can rebuild a node's input edges.
 bool
-NodeGraph::launchTabMenuForDroppedArrow(Edge* arrow,
-                                        const QPointF& dropScenePos)
+NodeGraph::launchClassicShiftDropMenu(Edge* arrow,
+                                      const QPointF& dropScenePos)
 {
+    arrow->initLine();
     const bool isOutput = arrow->isOutputEdge();
-    NodeGuiPtr fixedNode = isOutput ? arrow->getSource() : arrow->getDest();
-    if (!fixedNode) {
+    NodeGuiPtr holder = isOutput ? arrow->getSource() : arrow->getDest();
+    if (!holder) {
         return false;
     }
     const int inputNb = isOutput ? -1 : arrow->getInputNumber();
 
     TabMenuBridge::LaunchContext context;
-    context.inputKind = arrowDataKind(arrow);
+    if (isOutput) {
+        context.inputKind = arrowDataKind(arrow);
+    } else {
+        EffectInstancePtr effect = holder->getNode()->getEffectInstance();
+        context.outputKind = effect ? effect->getInputDataKind(inputNb) : eDataKindPolymorphic;
+    }
     context.network = TabMenuBridge::networkFilterOf(this);
     context.initialText = std::string();
     context.decorateArgs = [dropScenePos](CreateNodeArgs& args) {
@@ -288,38 +369,93 @@ NodeGraph::launchTabMenuForDroppedArrow(Edge* arrow,
         args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, dropScenePos.y(), 1);
     };
     const QPointer<NodeGraph> graph(this);
-    const NodeGuiWPtr fixedWeak = fixedNode;
-    context.created = [graph, fixedWeak, isOutput, inputNb](const NodePtr& created) {
-        NodeGuiPtr fixed = fixedWeak.lock();
-        NodeGuiPtr createdGui = created ? std::dynamic_pointer_cast<NodeGui>(created->getNodeGui()) : NodeGuiPtr();
-        if (!graph || !fixed || !createdGui || (createdGui == fixed)) {
+    const NodeGuiWPtr holderWeak = holder;
+    context.created = [graph, holderWeak, isOutput, inputNb](const NodePtr& created) {
+        if (!graph) {
             return;
         }
-        if (isOutput) {
-            graph->connectSourceToPreferredInput(fixed, createdGui);
-        } else {
-            Edge* input = fixed->getInputArrow(inputNb);
-            if (input && handleConnectionError(fixed, createdGui, inputNb)) {
-                NodeGuiPtr oldSource = input->getSource();
-                QUndoCommand* command;
-                if (oldSource) {
-                    command = new InsertNodeCommand(graph.data(), input, createdGui);
+        graph->_imp->_connectorCycle.forget();
+        NodeGuiPtr fixed = holderWeak.lock();
+        NodeGuiPtr createdGui = created ? std::dynamic_pointer_cast<NodeGui>(created->getNodeGui()) : NodeGuiPtr();
+        if (!fixed || !createdGui || (createdGui == fixed)) {
+            return;
+        }
+        Edge* input = isOutput ? NULL : fixed->getInputArrow(inputNb);
+        if (!isOutput && !input) {
+            return;
+        }
+        NodeGuiPtr source = isOutput ? fixed : input->getSource();
+        const QString createdLabel = QString::fromUtf8(created->getLabel().c_str());
+        QString reason;
+        std::vector<ConnectorHit> candidates;
+        ClassicWireCommand* wire = NULL;
+        NodeGuiPtr lifted;
+        if (source) {
+            const QString sourceLabel = QString::fromUtf8(source->getNode()->getLabel().c_str());
+            candidates = classicInputsTaking(createdGui, source);
+            if (candidates.empty()) {
+                if (created->getNInputs() == 0) {
+                    reason = tr("%1 has no input").arg(createdLabel);
                 } else {
-                    command = new ConnectCommand(graph.data(), input, NodeGuiPtr(), createdGui);
+                    const int preferred = std::max(0, created->getPreferredInputForConnection(source->getNode()->getOutputDataKindIfKnown()));
+                    (void)canConnectClassic(createdGui, preferred, source, &reason);
                 }
-                graph->pushUndoCommand(command, NodesGuiList { fixed, oldSource, createdGui });
+                graph->getGui()->getApp()->showStatusMessage(tr("Cannot connect %1 to %2: %3.").arg(sourceLabel).arg(createdLabel).arg(reason));
+
+                return;
             }
+            if (!isOutput) {
+                if (!canConnectClassic(fixed, inputNb, createdGui, &reason)) {
+                    graph->getGui()->getApp()->showStatusMessage(tr("Cannot connect %1 to %2: %3.")
+                                                                     .arg(createdLabel)
+                                                                     .arg(QString::fromUtf8(fixed->getNode()->getLabel().c_str()))
+                                                                     .arg(reason));
+
+                    return;
+                }
+                graph->pushUndoCommand(new ConnectCommand(graph.data(), fixed, inputNb, source, createdGui),
+                                       NodesGuiList { fixed, source, createdGui });
+                lifted = fixed;
+            }
+            wire = new ClassicWireCommand(graph.data(), source, createdGui, candidates.front().inputNb);
+            graph->pushUndoCommand(wire, NodesGuiList { createdGui, source });
+            // A wire that failed is deleted by the history instead of joining the step.
+            if (created->getInput(candidates.front().inputNb) != source->getNode()) {
+                return;
+            }
+        } else {
+            if (!canConnectClassic(fixed, inputNb, createdGui, &reason)) {
+                graph->getGui()->getApp()->showStatusMessage(tr("Cannot connect %1 to %2: %3.")
+                                                                 .arg(createdLabel)
+                                                                 .arg(QString::fromUtf8(fixed->getNode()->getLabel().c_str()))
+                                                                 .arg(reason));
+
+                return;
+            }
+            graph->pushUndoCommand(new ClassicWireCommand(graph.data(), createdGui, fixed, inputNb), NodesGuiList { createdGui, fixed });
+            if (fixed->getNode()->getInput(inputNb) != created) {
+                return;
+            }
+            ConnectorHit output;
+            output.kind = eConnectorKindOutput;
+            candidates.push_back(output);
         }
         fixed->refreshEdges();
         createdGui->refreshEdges();
+        graph->_imp->_connectorCycle.prepare(createdGui, candidates, 0, std::unique_ptr<ConnectorCycle::Rewire>(new ClassicWireRewire(graph.data(), wire)),
+                                             lifted, lifted ? inputNb : -1);
+    };
+    context.stepClosed = [graph](const NodePtr& node) {
+        if (graph) {
+            graph->_imp->_connectorCycle.begin(std::dynamic_pointer_cast<NodeGui>(node->getNodeGui()));
+        }
     };
 
-    arrow->initLine();
-    fixedNode->refreshEdges();
+    holder->refreshEdges();
     scene()->update();
 
     return TabMenuBridge::launch(this, context);
-}
+} // NodeGraph::launchClassicShiftDropMenu
 
 void
 NodeGraph::setHoverEdge(Edge* edge)
@@ -470,17 +606,36 @@ NodeGraph::handlePickUpPress(QMouseEvent* e)
     NodeGui* nearbyNode = 0;
     Edge* nearbyEdge = 0;
     PickUpClickTargetEnum target = ePickUpClickTargetOther;
+    NearbyItemEnum nearbyCode = eNearbyItemNone;
     QPointF navigatorScenePos;
     if (isNearbyNavigator(e->pos(), navigatorScenePos)) {
         target = ePickUpClickTargetNavigator;
-    } else if ((hasItemNearbyMouse(e->pos(), &nearbyNode, &nearbyEdge) == eNearbyItemNode) && nearbyNode) {
-        // With the arrowhead carried, the pipe hangs from its source: clicking either node it
-        // already joins leaves the connection as it was.
-        const bool isHoldingNode = (nearbyNode == nodeHoldingEdge.get()) || (carriesDestination && (nearbyNode == arrowSource.get()));
-        target = isHoldingNode ? ePickUpClickTargetHoldingNode : ePickUpClickTargetNode;
+    } else {
+        nearbyCode = hasItemNearbyMouse(e->pos(), &nearbyNode, &nearbyEdge);
+        if ((nearbyCode == eNearbyItemNode) && nearbyNode) {
+            // With the arrowhead carried, the pipe hangs from its source: clicking either node it
+            // already joins leaves the connection as it was.
+            const bool isHoldingNode = (nearbyNode == nodeHoldingEdge.get()) || (carriesDestination && (nearbyNode == arrowSource.get()));
+            target = isHoldingNode ? ePickUpClickTargetHoldingNode : ePickUpClickTargetNode;
+        }
+    }
+    // The held pipe's free end follows the cursor, so it is always found near the click.
+    const bool onEmptySpace = (target == ePickUpClickTargetOther) && ((nearbyCode == eNearbyItemNone) || (((nearbyCode == eNearbyItemNodeEdge) || (nearbyCode == eNearbyItemEdgeBendPoint)) && (nearbyEdge == arrow)));
+
+    PickUpPressActionEnum action = decidePickUpPress(button, target, carriesOutputStub, onEmptySpace && modCASIsShift(e));
+    if (action == ePickUpPressCreate) {
+        forgetPickedUpArrow();
+        if (launchClassicShiftDropMenu(arrow, mapToScene(e->pos()))) {
+            update();
+
+            return true;
+        }
+        action = decidePickUpPress(button, target, carriesOutputStub);
     }
 
-    switch (decidePickUpPress(button, target, carriesOutputStub)) {
+    switch (action) {
+    case ePickUpPressCreate:
+        return true;
     case ePickUpPressPassThrough:
         return false;
     case ePickUpPressIgnore:
@@ -1368,7 +1523,7 @@ NodeGraph::mouseReleaseEvent(QMouseEvent* e)
         const bool dropOnEmptySpace = (nearbyItemCode == eNearbyItemNone) || (((nearbyItemCode == eNearbyItemNodeEdge) || (nearbyItemCode == eNearbyItemEdgeBendPoint)) && (nearbyEdge == _imp->_arrowSelected));
 
         if (dropOnEmptySpace && modCASIsShift(e)) {
-            if (launchTabMenuForDroppedArrow(_imp->_arrowSelected, mapToScene(e->pos()))) {
+            if (launchClassicShiftDropMenu(_imp->_arrowSelected, mapToScene(e->pos()))) {
                 // The node chosen is wired by the menu's callback; nothing to disconnect here.
                 foundSrc = true;
             } else {

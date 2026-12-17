@@ -694,11 +694,13 @@ TEST_F(USDRenderMoonRayTest, AbortOfALargeFrameReturnsPromptly)
     EXPECT_TRUE(execCompChildren().empty());
 }
 
-// Releasing one owner's engine does not hold another owner's render: the released engine ends its
-// session on the reaper, for a second or more, so a render asked for straight after it and aborted
-// early returns within a second. The abort comes once that render waits for the reaper, or 100 ms
-// after it was asked for, should the reaper have ended the released session before then.
-TEST_F(USDRenderMoonRayTest, ARenderAbortedRightAfterAnotherOwnersReleaseReturnsWithinASecond)
+// Releasing one owner's engine does not block the render thread: the released engine ends its
+// session on the reaper, for a second or more, rather than on the render thread ahead of every job
+// queued behind the release. A render asked for straight after it and aborted while it waits for
+// the reaper returns within a second. Should the reaper have ended the released session before that
+// render waits, the abort comes 100 ms after it was asked for and may land in MoonRay's first pass,
+// whose end it waits for, so its latency is only printed.
+TEST_F(USDRenderMoonRayTest, AReleasedEngineDoesNotBlockTheRenderThread)
 {
     if (!moonRayOrSkip()) {
         return;
@@ -729,10 +731,18 @@ TEST_F(USDRenderMoonRayTest, ARenderAbortedRightAfterAnotherOwnersReleaseReturns
     bool reaperAwaited = false;
     Clock::time_point abortedAt;
     TestWatchdog::setPhase("render until abort after a release");
+    // getCpuEngineCount() returns once the render thread has run every job queued before it, the
+    // release included, so this times the release on the render thread. Ending the MoonRay session
+    // there takes a second or more.
+    const double kReleaseBound = 0.25;
+    const Clock::time_point releaseStart = Clock::now();
     HydraRender::release(&releasedOwner);
     // Draining the render thread runs the release before the next render, so the reaped count it
     // leaves is the released engine's alone, whatever the aborted render's own engine does later.
     EXPECT_EQ(0u, HydraRender::getCpuEngineCount());
+    const double releaseSeconds = std::chrono::duration<double>(Clock::now() - releaseStart).count();
+    std::printf("[ RELEASE  ] MoonRay: the render thread ran the release in %.3f s\n", releaseSeconds);
+    EXPECT_LT(releaseSeconds, kReleaseBound) << "the release ended the engine on the render thread";
     const std::size_t reapedByRelease = EngineReaper::instance().getReapedCount();
     EXPECT_LT(reaped, reapedByRelease) << "the released engine was not handed to the reaper";
     const Clock::time_point start = Clock::now();
@@ -759,7 +769,9 @@ TEST_F(USDRenderMoonRayTest, ARenderAbortedRightAfterAnotherOwnersReleaseReturns
                 reaperAwaited ? "waiting for the reaper" : "at 100 ms",
                 (unsigned long long)(HydraRender::getEngineBuildCount() - builds),
                 (unsigned long long)(EngineReaper::instance().getReapedCount() - reaped));
-    EXPECT_LT(seconds, 1.) << error;
+    if (reaperAwaited) {
+        EXPECT_LT(seconds, 1.) << error;
+    }
     EXPECT_NE(std::string::npos, error.find("cancelled")) << error;
 
     TestWatchdog::setPhase("release");

@@ -42,6 +42,7 @@ USDRender's Storm path renders each frame once, through `HydraRender::render`/`w
 - 2026-11-22 — With both on, time and AA share one count, and each sub-frame is jittered (user, grilling): N passes, not N×M.
 - 2026-11-22 — id and depth AOVs take one sample's value and are never averaged (planner): averaged ids name no prim.
 - 2026-11-22 — The policy (schedule, shutter, frusta) lives in USDRender and the mechanism (render, jitter, accumulate) in HydraRender (planner): HydraRender stays camera-agnostic, and the schedule is unit-testable without GL.
+- 2026-12-17 — **Freshness check at claim (natron-executor-6).** Since elaboration, M853 added USDCamera Shutter Open/Close, Disable Motion Blur, and shutter/`cameraMotion` on `Request`. P3.T4 shrinks to Shutter, Shutter Position and `editShutter`. P3.T1 reuses the existing shutter data, and its closed-shutter warning stays silent under Disable Motion Blur. HydraRenderImpl line references are stale. M852's HydraRenderImpl edits (Utility-only) don't touch M515's regions.
 
 ## Phase 515.1: Sample schedule
 
@@ -106,4 +107,3 @@ USDRender's Storm path renders each frame once, through `HydraRender::render`/`w
   - size: M
 
 **Verification gate:** `ctest -R "StormSampling|USDRenderStorm|USDRenderHandoff|USDRender|USDCamera"` green; full debug PR CI green; `Tests/gui/m515_storm_oversample.py` passes under Xvfb and the user approves its screenshots; no GPU-host timing lines.
-- 2026-12-17 — **Freshness check at claim (natron-executor-6).** Since elaboration, M853 added USDCamera Shutter Open/Close, Disable Motion Blur, and shutter/`cameraMotion` on `Request`. P3.T4 shrinks to Shutter, Shutter Position and `editShutter`. P3.T1 reuses the existing shutter data, and its closed-shutter warning stays silent under Disable Motion Blur. HydraRenderImpl line references are stale. M852's HydraRenderImpl edits (Utility-only) don't touch M515's regions.

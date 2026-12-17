@@ -1559,6 +1559,24 @@ AppInstancePrivate::applyNodeCreationContext(const Plugin* plugin,
     creationContext.positionPending = false;
 }
 
+// A Group without its Output or Input is not a usable group, so its creation fails as a whole.
+static void
+abortGroupInitialNodes(const AppInstance& app,
+                       const NodePtr& group,
+                       const char* childPluginID,
+                       bool isSilentCreation)
+{
+    const QString text = AppInstance::tr("ERROR: The group %1 could not create its %2 node and was not created.")
+                             .arg(QString::fromUtf8(group->getScriptName_mt_safe().c_str()))
+                             .arg(QString::fromUtf8(childPluginID));
+    std::cerr << text.toStdString() << std::endl;
+    appPTR->writeToErrorLog_mt_safe(AppInstance::tr("Node creation"), QDateTime::currentDateTime(), text);
+    group->destroyNode(true, false);
+    if (!isSilentCreation) {
+        app.errorDialog(AppInstance::tr("Error while creating node").toStdString(), text.toStdString(), false);
+    }
+}
+
 NodePtr
 AppInstance::createNodeInternal(CreateNodeArgs& args,
                                 CreateNodeStatusEnum* status)
@@ -1854,12 +1872,15 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                 args.setProperty(kCreateNodeArgsPropAddUndoRedoCommand, false);
                 args.setProperty(kCreateNodeArgsPropSettingsOpened, false);
                 output = createNode(args);
+                if (!output) {
+                    abortGroupInitialNodes(*this, node, PLUGINID_NATRON_OUTPUT, isSilentCreation);
+
+                    return NodePtr();
+                }
                 try {
                     output->setLabel("Output");
                 } catch (...) {
                 }
-
-                assert(output);
             }
             {
                 CreateNodeArgs args(PLUGINID_NATRON_INPUT, isGrp);
@@ -1867,7 +1888,11 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                 args.setProperty(kCreateNodeArgsPropAddUndoRedoCommand, false);
                 args.setProperty(kCreateNodeArgsPropSettingsOpened, false);
                 input = createNode(args);
-                assert(input);
+                if (!input) {
+                    abortGroupInitialNodes(*this, node, PLUGINID_NATRON_INPUT, isSilentCreation);
+
+                    return NodePtr();
+                }
             }
             if ( input && output && !output->getInput(0) ) {
                 output->connectInput(input, 0);
@@ -2976,12 +3001,7 @@ AppInstance::execOnProjectCreatedCallback()
 
         return;
     }
-    std::string appID = getAppIDString();
-    std::string script;
-    if (appID != "app") {
-        script = script + "app = " + appID + "\nroot = " + appID;
-    }
-    script = script + "\n" + cb + "(" + appID + ")\n";
+    std::string script = moduleCallbackScript(cb + "(" + getAppIDString() + ")");
     std::string err;
     std::string output;
     if ( !NATRON_PYTHON_NAMESPACE::interpretPythonScript(script, &err, &output) ) {
@@ -2997,12 +3017,34 @@ std::string
 AppInstance::getAppIDString() const
 {
     if ( appPTR->isBackground() ) {
-        return "app";
+        // `app` is the first background app's alias; a later one has only its own variable.
+        if (getAppID() == 0) {
+            return "app";
+        }
+
+        return "app" + std::to_string(getAppID() + 1);
     } else {
         QString appID =  QString( QString::fromUtf8("app%1") ).arg(getAppID() + 1);
 
         return appID.toStdString();
     }
+}
+
+std::string
+AppInstance::moduleCallbackScript(const std::string& statement) const
+{
+    const std::string appID = getAppIDString();
+    if (appID == "app") {
+        return "\n" + statement + "\n";
+    }
+    std::string script = "app = " + appID + "\nroot = " + appID + "\n";
+    if (!appPTR->isBackground()) {
+        return script + statement + "\n";
+    }
+
+    // The first app's own node declarations run `app.<name>`, so the alias must come back even
+    // when the callback raises; the exception still propagates to the caller unchanged.
+    return script + "try:\n    " + statement + "\nfinally:\n    app = app1\n    root = app\n";
 }
 
 void

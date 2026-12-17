@@ -39,6 +39,7 @@
 #include "CountingTestEffect.h"
 #include "IdentityHopTestEffect.h"
 #include "NativeParity.h"
+#include "SubPixelRoITestEffect.h"
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
@@ -433,6 +434,51 @@ TEST_F(RequestPassPixelRoI, ContinuationExtension)
     EXPECT_FALSE(newWork.empty());
     EXPECT_EQ(RectI(1, 5, 39, 39), mergedColumns) << describe(mergedColumns);
     EXPECT_GE(checkPixelRoIs(request, { { crop, mergedColumns }, { source, mergedColumns } }), 2);
+}
+
+// Two consumers at one ratio hand a shared node windows that differ only below a pixel. Both enclose
+// the same pixels, yet the shared node's fractional pad needs a different column of its input for
+// each, so the input is planned over the merge of both canonical regions, as a canonical plan was.
+TEST_F(RequestPassPixelRoI, SubPixelWindowsFromTwoConsumers)
+{
+    NodePtr source = createNode(QString::fromUtf8(kTestPluginIDCounting));
+    NodePtr shared = createNode(QString::fromUtf8(kTestPluginIDRoIPadOneAndAHalf));
+    NodePtr nearShift = createNode(QString::fromUtf8(kTestPluginIDRoIShiftThreeTenths));
+    NodePtr farShift = createNode(QString::fromUtf8(kTestPluginIDRoIShiftSixTenths));
+    NodePtr merge = createNode(QString::fromUtf8(kTestPluginIDCountingMerge));
+    ASSERT_NE(nullptr, source.get());
+    ASSERT_NE(nullptr, shared.get());
+    ASSERT_NE(nullptr, nearShift.get());
+    ASSERT_NE(nullptr, farShift.get());
+    ASSERT_NE(nullptr, merge.get());
+    connectNodes(source, shared, 0, true);
+    connectNodes(shared, nearShift, 0, true);
+    connectNodes(shared, farShift, 0, true);
+    connectNodes(nearShift, merge, 0, true);
+    connectNodes(farShift, merge, 1, true);
+    for (const NodePtr& node : { source, shared, nearShift, farShift, merge }) {
+        ASSERT_EQ(1., ownPar(node)) << node->getScriptName_mt_safe();
+    }
+
+    const RectD window(10., 10., 20., 20.);
+    const RectD nearWindow(10.3, 10., 20.3, 20.);
+    const RectD farWindow(10.6, 10., 20.6, 20.);
+    ASSERT_EQ(pixelWindow(nearWindow, 1.), pixelWindow(farWindow, 1.));
+    RectD sharedWindows = nearWindow;
+    sharedWindows.merge(farWindow);
+    const RectD sourceRegion(sharedWindows.x1 - 1.5, sharedWindows.y1, sharedWindows.x2 + 1.5, sharedWindows.y2);
+    const RectI sourceColumns = pixelWindow(sourceRegion, 1.);
+    ASSERT_EQ(RectI(8, 10, 23, 20), sourceColumns) << describe(sourceColumns);
+
+    FrameRequestMap request;
+    ASSERT_TRUE(plan(merge, 0, window, &request));
+    EXPECT_GE(checkPixelRoIs(request, { { shared, pixelWindow(nearWindow, 1.) }, { source, sourceColumns } }), 5);
+
+    const NodeFrameRequest* sharedEntry = entryOf(request, shared);
+    ASSERT_NE(nullptr, sharedEntry);
+    const FrameViewRequest* sharedFrame = sharedEntry->getFrameViewRequest(kTime, ViewIdx(0));
+    ASSERT_NE(nullptr, sharedFrame);
+    EXPECT_EQ(sharedWindows, sharedFrame->finalData.actionWindow);
 }
 
 // An infinite request stays infinite in pixels at every level instead of wrapping around.

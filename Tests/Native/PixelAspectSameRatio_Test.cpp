@@ -40,8 +40,10 @@
 #include "NativeParity.h"
 #include "RenderBothWays.h"
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/DeepImage.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/ImageLayerDesc.h"
@@ -59,9 +61,13 @@
 #include "Engine/Nodes/Transform/LensDistortion.h"
 #include "Engine/Nodes/Transform/Position.h"
 #include "Engine/Nodes/Transform/Transform.h"
+#include "Engine/ParallelRenderArgs.h"
 #include "Engine/Plugin.h"
 #include "Engine/Project.h"
+#include "Engine/RectD.h"
 #include "Engine/RectI.h"
+#include "Engine/RenderScale.h"
+#include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
 
 #include <ofxNatron.h>
@@ -213,9 +219,64 @@ protected:
         return ok;
     }
 
-    // Renders through the cache from an empty one, then again from what that render left, and
-    // checks both bit for bit against each other and the cold render against its golden.
+    // The source's whole RoD at level 0, cached as an upstream pull would have left it. Deep
+    // sources go through renderDeepRoI() under the frame render args the scheduler would install.
+    void cacheWholeSource(const NodePtr& source,
+                          bool deepSource,
+                          const std::string& caseName)
+    {
+        const EffectInstancePtr effect = source->getEffectInstance();
+        RectD rod;
+        bool isProjectFormat = false;
+        ASSERT_NE(eStatusFailed, effect->getRegionOfDefinition_public(effect->getRenderHash(), kTime, RenderScale::identity, ViewIdx(0), &rod, &isProjectFormat)) << caseName;
+        const RectI window = rod.toPixelEnclosing(0u, effect->getTimeInvariantMetadata()->getPixelAspectRatio(-1));
+        ASSERT_FALSE(window.isNull()) << caseName;
+
+        if (deepSource) {
+            AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+            ParallelRenderArgsSetter frameRenderArgs(kTime,
+                                                     ViewIdx(0),
+                                                     true /*isRenderUserInteraction*/,
+                                                     false /*isSequential*/,
+                                                     abortInfo,
+                                                     source,
+                                                     0 /*textureIndex*/,
+                                                     getApp()->getTimeLine().get(),
+                                                     NodePtr(),
+                                                     false /*isAnalysis*/,
+                                                     false /*draftMode*/,
+                                                     RenderStatsPtr());
+            EffectInstance::RenderDeepRoIArgs args(kTime,
+                                                   RenderScale::identity,
+                                                   0 /*mipmapLevel*/,
+                                                   ViewIdx(0),
+                                                   false /*byPassCache*/,
+                                                   window,
+                                                   RectD(),
+                                                   0 /*caller*/,
+                                                   kTime);
+            DeepImagePtr image;
+            ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, effect->renderDeepRoI(args, &image)) << caseName;
+            ASSERT_NE(nullptr, image.get()) << caseName;
+
+            return;
+        }
+
+        std::list<ImageLayerDesc> layers;
+        effect->getPresentLayers(kTime, ViewIdx(0), -1, &layers);
+        ASSERT_FALSE(layers.empty()) << caseName;
+        std::vector<RenderedPlane> planes;
+        std::string error;
+        ASSERT_TRUE(renderNodePlanesDirect(source, kTime, ViewIdx(0), 0, window, layers, &planes, &error, false /*byPassCache*/)) << caseName << " source: " << error;
+    }
+
+    // Renders through the cache from an empty one, then again with only the source's whole RoD
+    // cached, and checks both bit for bit against each other and the cold render against its golden.
+    // The second render must take the source from the cache: a plan that depended on what the
+    // source's entry covers would show up as a difference.
     void checkCase(const NodePtr& node,
+                   const NodePtr& source,
+                   bool deepSource,
                    const std::string& caseName,
                    unsigned mipmapLevel)
     {
@@ -230,8 +291,16 @@ protected:
         std::vector<RenderedPlane> cold;
         std::string error;
         ASSERT_TRUE(renderNodePlanesDirect(node, kTime, ViewIdx(0), mipmapLevel, window, layers, &cold, &error, false /*byPassCache*/)) << caseName << " cold: " << error;
+
+        appPTR->clearAllCaches();
+        cacheWholeSource(source, deepSource, caseName);
+        if (HasFatalFailure()) {
+            return;
+        }
+        source->takeExecutionCount(Node::eExecutionDeviceCpu);
         std::vector<RenderedPlane> warm;
         ASSERT_TRUE(renderNodePlanesDirect(node, kTime, ViewIdx(0), mipmapLevel, window, layers, &warm, &error, false /*byPassCache*/)) << caseName << " warm: " << error;
+        EXPECT_EQ(0, source->takeExecutionCount(Node::eExecutionDeviceCpu)) << caseName << ": the warm render ran the source instead of reading its cached entry";
         appPTR->clearAllCaches();
 
         ASSERT_EQ(layers.size(), cold.size()) << caseName;
@@ -239,7 +308,7 @@ protected:
         for (std::size_t i = 0; i < cold.size(); ++i) {
             std::string first;
             EXPECT_TRUE(samePlaneBits(cold[i], warm[i], &first)) << caseName << " plane " << cold[i].layer.getLayerID()
-                                                                 << ": the cached render differs from the cold one; " << first;
+                                                                 << ": the render with the source cached differs from the cold one; " << first;
         }
         checkGoldenPlanes(cold, kGroup, caseName);
     }
@@ -259,7 +328,7 @@ TEST_F(PixelAspectSameRatioTest, GoldenCropFormatExtent)
         ASSERT_TRUE(setKnobValues(crop, kCropParamSoftness, { 0. }));
         ASSERT_TRUE(setKnobValue(crop, kEdgeModeParam, std::string("black")));
         ASSERT_TRUE(expectRatio({ source, crop }, ratio));
-        checkCase(crop, "Crop_format_" + ratioName(ratio), 0);
+        checkCase(crop, source, false, "Crop_format_" + ratioName(ratio), 0);
     }
 }
 
@@ -272,7 +341,7 @@ TEST_F(PixelAspectSameRatioTest, GoldenPosition)
         ASSERT_NE(nullptr, position.get());
         ASSERT_TRUE(setKnobValues(position, kPositionParamTranslate, { 7., -4. }));
         ASSERT_TRUE(expectRatio({ source, position }, ratio));
-        checkCase(position, "Position_" + ratioName(ratio), 0);
+        checkCase(position, source, false, "Position_" + ratioName(ratio), 0);
     }
 }
 
@@ -290,7 +359,7 @@ TEST_F(PixelAspectSameRatioTest, GoldenTransformChain)
         ASSERT_TRUE(setKnobValues(second, kTransformNodeParamScale, { 0.8 }));
         ASSERT_TRUE(setKnobValues(second, kTransformNodeParamTranslate, { -1.75, 4.5 }));
         ASSERT_TRUE(expectRatio({ source, first, second }, ratio));
-        checkCase(second, "TransformChain_" + ratioName(ratio), 0);
+        checkCase(second, source, false, "TransformChain_" + ratioName(ratio), 0);
     }
 }
 
@@ -303,7 +372,7 @@ TEST_F(PixelAspectSameRatioTest, GoldenBlur)
         ASSERT_NE(nullptr, blur.get());
         ASSERT_TRUE(setKnobValues(blur, kBlurParamSize, { 5. }));
         ASSERT_TRUE(expectRatio({ source, blur }, ratio));
-        checkCase(blur, "Blur_" + ratioName(ratio), 0);
+        checkCase(blur, source, false, "Blur_" + ratioName(ratio), 0);
     }
 }
 
@@ -318,7 +387,7 @@ TEST_F(PixelAspectSameRatioTest, GoldenLensDistortion)
         ASSERT_TRUE(setKnobValue(lens, kLensDistortionParamDirection, std::string(kLensDistortionDirectionDistort)));
         ASSERT_TRUE(setKnobValues(lens, kLensDistortionParamK1, { 0.12 }));
         ASSERT_TRUE(expectRatio({ source, lens }, ratio));
-        checkCase(lens, "LensDistortion_" + ratioName(ratio), 0);
+        checkCase(lens, source, false, "LensDistortion_" + ratioName(ratio), 0);
     }
 }
 
@@ -340,7 +409,7 @@ TEST_F(PixelAspectSameRatioTest, GoldenNoRenderScaleAtMipmap1)
         ASSERT_NE(nullptr, grade.get());
         ASSERT_TRUE(setKnobValues(grade, "multiply", { 1.25 }));
         ASSERT_TRUE(expectRatio({ source, fullScale, grade }, ratio));
-        checkCase(grade, "NoRenderScale_" + ratioName(ratio) + "_s05", 1);
+        checkCase(grade, source, false, "NoRenderScale_" + ratioName(ratio) + "_s05", 1);
     }
 }
 
@@ -361,6 +430,6 @@ TEST_F(PixelAspectSameRatioTest, GoldenDeepCropFlatten)
         ASSERT_TRUE(setKnobValues(crop, "bbox", { 9. * ratio, 7., 41. * ratio, 37. }));
         ASSERT_TRUE(setKnobValues(crop, "useBBox", { 1. }));
         ASSERT_TRUE(expectRatio({ constant, crop, flatten }, ratio));
-        checkCase(flatten, "DeepCropFlatten_" + ratioName(ratio), 0);
+        checkCase(flatten, constant, true, "DeepCropFlatten_" + ratioName(ratio), 0);
     }
 }

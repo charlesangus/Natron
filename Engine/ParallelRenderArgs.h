@@ -329,6 +329,12 @@ struct FrameViewRequestFinalData
     /// The bounding box of every region the frame/view's consumers read, in pixels at mipmap level 0
     /// on the node's own pixel grid. A side at the infinite flag stays at it.
     RectI finalPixelRoI;
+
+    /// The bounding box of every window the node's own actions were asked about, in its canonical
+    /// coordinates, before any clip to its RoD. Two windows that differ only below a pixel enclose the
+    /// same pixels yet can need different input regions, so a visit adds nothing only when both this
+    /// and finalPixelRoI already hold it.
+    RectD actionWindow;
 };
 
 /**
@@ -336,6 +342,12 @@ struct FrameViewRequestFinalData
  * flag kept at it.
  **/
 RectD levelZeroCanonicalWindow(const RectI& pixel, double par);
+
+/**
+ * @brief The smallest pixel RoI at mipmap level enclosing a level-0 planned pixel RoI, sides at the
+ * infinite flag kept at it.
+ **/
+RectI downscalePlannedPixelRoI(const RectI& pixel, unsigned int level);
 
 struct FrameViewPerRequestData
 {

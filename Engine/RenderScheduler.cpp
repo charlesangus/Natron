@@ -771,7 +771,7 @@ RenderScheduler::buildGraph(const FrameRenderContextPtr& context,
 
         const double par = metadata->getPixelAspectRatio(-1);
         if (!fvRequest->finalData.finalPixelRoI.isNull()) {
-            nodeRequest->second->getFrameViewPixelRoI(task.key.time, task.key.view, task.key.mipmapLevel, &task.roi);
+            task.roi = downscalePlannedPixelRoI(fvRequest->finalData.finalPixelRoI, task.key.mipmapLevel);
         }
 
         task.components = fvRequest->componentsRequested;

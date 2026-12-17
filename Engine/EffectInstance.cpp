@@ -2287,7 +2287,7 @@ EffectInstance::getImage(int inputNb,
     // input is rendered for and what this node is told it may read. A region it did not plan is
     // converted once, the RoD of the input at the input's own ratio, any other at this clip's.
     RectI pixelRoI;
-    if (useRotoInput || optionalBoundsParam || !roiWasInRequestPass || !inputPlannedRequest->getFrameViewPixelRoI(time, view, renderMappedMipmapLevel, &pixelRoI)) {
+    if (optionalBoundsParam || !roiWasInRequestPass || !inputPlannedRequest->getFrameViewPixelRoI(time, view, renderMappedMipmapLevel, &pixelRoI)) {
         const double roiPar = roiIsInputRoD ? inputEffect->getRenderMetadata(time, view)->getPixelAspectRatio(-1) : par;
         pixelRoI = roi.toPixelEnclosing(renderMappedMipmapLevel, roiPar);
     }
@@ -2398,8 +2398,7 @@ EffectInstance::getImage(int inputNb,
     std::list<ImagePtr> storedImages;
     // Rendering the input for any other region than the one this node reads would leave what it
     // reads to whatever the input's cached entry happens to cover.
-    const RectI inputPixelRoI = pixelRoI;
-    const bool fromStore = lookupFrameStore(inputEffect, time, view, renderMappedMipmapLevel, requestedComps, inputPixelRoI, &storedImages, &inputContext);
+    const bool fromStore = lookupFrameStore(inputEffect, time, view, renderMappedMipmapLevel, requestedComps, pixelRoI, &storedImages, &inputContext);
     if (fromStore) {
         // The pre-render of this render already counted the store images it handed over.
         bool handedOverByPreRender = false;
@@ -2434,7 +2433,7 @@ EffectInstance::getImage(int inputNb,
                                                                         renderMappedMipmapLevel,
                                                                         view,
                                                                         byPassCache,
-                                                                        inputPixelRoI,
+                                                                        pixelRoI,
                                                                         RectD(),
                                                                         requestedComps,
                                                                         depth,

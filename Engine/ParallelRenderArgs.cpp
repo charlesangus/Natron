@@ -1041,10 +1041,8 @@ planDeferredContextRequests(const DeferredContextRequest& request,
     if (request.contextKey != 0) {
         contextScope.install(effect, passContextArgs(effect, nodeKey, *found->second, passArgs));
     }
-    const double par = effect->getRenderMetadata(request.time, request.view)->getPixelAspectRatio(-1);
-    const RectD finalRoI = levelZeroCanonicalWindow(request.fvRequest->finalData.finalPixelRoI, par);
     std::vector<EffectInstance::ContextNodeRequest> contextRequests;
-    effect->getContextNodeRequests(request.time, request.view, request.context, finalRoI, &contextRequests);
+    effect->getContextNodeRequests(request.time, request.view, request.context, request.fvRequest->finalData.actionWindow, &contextRequests);
     std::vector<RequestPassItem> items;
     if (appendContextRequestItems(effect, request.node, request.fvRequest, request.contextKey, request.time, request.view, request.mipmapLevel, contextRequests, true, &items) == eStatusFailed) {
         return eStatusFailed;
@@ -1267,20 +1265,21 @@ visitRequestPassItem(bool useTransforms,
     }
 
     bool finalRoIEmpty = fvRequest->finalData.finalPixelRoI.isNull();
-    if (!finalRoIEmpty && fvRequest->finalData.finalPixelRoI.contains(pixelRenderWindow)) {
+    const bool actionWindowEmpty = fvRequest->finalData.actionWindow.isNull();
+    if (!finalRoIEmpty && fvRequest->finalData.finalPixelRoI.contains(pixelRenderWindow) && !actionWindowEmpty && fvRequest->finalData.actionWindow.contains(unclippedRenderWindow)) {
         // Do not recurse if the roi did not add anything new to render
         return eStatusOK;
+    }
+    if (actionWindowEmpty) {
+        fvRequest->finalData.actionWindow = unclippedRenderWindow;
+    } else {
+        fvRequest->finalData.actionWindow.merge(unclippedRenderWindow);
     }
     const RectI previousFinalRoI = fvRequest->finalData.finalPixelRoI;
     if (finalRoIEmpty) {
         fvRequest->finalData.finalPixelRoI = pixelRenderWindow;
     } else {
-        // Side by side: RectI::merge() replaces a null box outright, where this takes its sides.
-        RectI& pixelRoI = fvRequest->finalData.finalPixelRoI;
-        pixelRoI.x1 = std::min(pixelRoI.x1, pixelRenderWindow.x1);
-        pixelRoI.y1 = std::min(pixelRoI.y1, pixelRenderWindow.y1);
-        pixelRoI.x2 = std::max(pixelRoI.x2, pixelRenderWindow.x2);
-        pixelRoI.y2 = std::max(pixelRoI.y2, pixelRenderWindow.y2);
+        fvRequest->finalData.finalPixelRoI.merge(pixelRenderWindow);
     }
     if (newWork) {
         RequestPassNewWork added;
@@ -1310,7 +1309,9 @@ visitRequestPassItem(bool useTransforms,
         if ((fvRequest->globalData.inputIdentityTime != time) || (inputView != view)) {
             fvRequest->walking = true;
             stack->push_back(makeConsumerItem(RequestPassItem::eKindIdentityEdge, fvRequest, node, item.contextKey, fvRequest->globalData.inputIdentityTime, inputView, originalMipmapLevel, -2));
-            stack->push_back(makeVisitItem(node, item.context, fvRequest->globalData.inputIdentityTime, inputView, originalMipmapLevel, canonicalRenderWindow));
+            RequestPassItem selfVisit = makeVisitItem(node, item.context, fvRequest->globalData.inputIdentityTime, inputView, originalMipmapLevel, unclippedRenderWindow);
+            selfVisit.readPar = par;
+            stack->push_back(selfVisit);
 
             return eStatusOK;
         }
@@ -1329,7 +1330,10 @@ visitRequestPassItem(bool useTransforms,
                 noteContextFanOut(requests, node, item.contextKey == 0);
                 identityContext = identityContexts.front();
             }
-            const RequestPassItem visit = makeVisitItem(inputIdentityNode, identityContext, fvRequest->globalData.inputIdentityTime, fvRequest->globalData.identityView, originalMipmapLevel, canonicalRenderWindow);
+            // renderRoI hands the identity input the pixels it was asked for, unclipped, so the input
+            // is planned for those pixels: read on this node's grid.
+            RequestPassItem visit = makeVisitItem(inputIdentityNode, identityContext, fvRequest->globalData.inputIdentityTime, fvRequest->globalData.identityView, originalMipmapLevel, unclippedRenderWindow);
+            visit.readPar = par;
             fvRequest->walking = true;
             stack->push_back(makeConsumerItem(RequestPassItem::eKindIdentityEdge, fvRequest, inputIdentityNode, visit.contextKey, fvRequest->globalData.inputIdentityTime, fvRequest->globalData.identityView, originalMipmapLevel, fvRequest->globalData.identityInputNb));
             stack->push_back(visit);
@@ -2318,18 +2322,10 @@ InputContextArgs::install()
     }
 }
 
-bool
-NodeFrameRequest::getFrameViewPixelRoI(double time,
-                                       ViewIdx view,
-                                       unsigned int level,
-                                       RectI* roi) const
+RectI
+downscalePlannedPixelRoI(const RectI& pixel,
+                         unsigned int level)
 {
-    const FrameViewRequest* fv = getFrameViewRequest(time, view);
-
-    if (!fv) {
-        return false;
-    }
-    const RectI& pixel = fv->finalData.finalPixelRoI;
     // Rounding x2 and y2 up adds 2^level - 1 first, which would overflow a side that close to the flag.
     const int upperLimit = kOfxFlagInfiniteMax - ((1 << level) - 1);
     const bool x1Infinite = pixel.x1 <= kOfxFlagInfiniteMin;
@@ -2349,19 +2345,35 @@ NodeFrameRequest::getFrameViewPixelRoI(double time,
     if (y2Infinite) {
         finite.y2 = 0;
     }
-    *roi = finite.downscalePowerOfTwoSmallestEnclosing(level);
+    RectI ret = finite.downscalePowerOfTwoSmallestEnclosing(level);
     if (x1Infinite) {
-        roi->x1 = kOfxFlagInfiniteMin;
+        ret.x1 = kOfxFlagInfiniteMin;
     }
     if (y1Infinite) {
-        roi->y1 = kOfxFlagInfiniteMin;
+        ret.y1 = kOfxFlagInfiniteMin;
     }
     if (x2Infinite) {
-        roi->x2 = kOfxFlagInfiniteMax;
+        ret.x2 = kOfxFlagInfiniteMax;
     }
     if (y2Infinite) {
-        roi->y2 = kOfxFlagInfiniteMax;
+        ret.y2 = kOfxFlagInfiniteMax;
     }
+
+    return ret;
+}
+
+bool
+NodeFrameRequest::getFrameViewPixelRoI(double time,
+                                       ViewIdx view,
+                                       unsigned int level,
+                                       RectI* roi) const
+{
+    const FrameViewRequest* fv = getFrameViewRequest(time, view);
+
+    if (!fv) {
+        return false;
+    }
+    *roi = downscalePlannedPixelRoI(fv->finalData.finalPixelRoI, level);
 
     return true;
 }

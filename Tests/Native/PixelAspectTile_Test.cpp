@@ -127,6 +127,29 @@ expectSamePlanes(const RenderedPlane& cold,
     EXPECT_EQ(0u, differing) << "the tile's pixels depended on the cache contents: " << differing << " values differ between an empty cache and one holding a larger source entry; " << first.str();
 }
 
+// Every pixel of the tile holds what its first one holds: a tile inside constant inputs.
+void
+expectUniform(const RenderedPlane& plane,
+              const RectI& tile)
+{
+    const std::size_t nComps = plane.channels.size();
+    ASSERT_GT(nComps, 0u);
+    ASSERT_GE(plane.pixels.size(), nComps);
+    std::size_t differing = 0;
+    std::ostringstream first;
+    for (std::size_t i = nComps; i < plane.pixels.size(); ++i) {
+        if (plane.pixels[i] != plane.pixels[i % nComps]) {
+            if (differing == 0) {
+                const std::size_t pixel = i / nComps;
+                first << "first at (" << (tile.x1 + (int)(pixel % tile.width())) << "," << (tile.y1 + (int)(pixel / tile.width())) << ") channel " << (i % nComps) << ": " << plane.pixels[i]
+                      << ", at the tile's origin " << plane.pixels[i % nComps];
+            }
+            ++differing;
+        }
+    }
+    EXPECT_EQ(0u, differing) << "the tile over constant inputs is not uniform: " << differing << " values differ; " << first.str();
+}
+
 } // namespace
 
 class PixelAspectTileTest
@@ -252,6 +275,11 @@ TEST_F(PixelAspectTileTest, DeepTileDoesNotDependOnTheCache)
     appPTR->clearAllCaches();
     RenderedPlane cold;
     ASSERT_TRUE(renderCached(flatten, tile, &cold));
+
+    // Both constants cover the whole tile. The merge indexes back's samples by its own columns 5 to
+    // 25; converted at back's own ratio 1 instead, the request would be columns 10 to 50, leaving
+    // columns 5 to 9 without back's samples from an empty cache.
+    expectUniform(cold, tile);
 
     appPTR->clearAllCaches();
     ASSERT_TRUE(renderDeepCached(back, backWindow));

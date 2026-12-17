@@ -18,13 +18,20 @@ The user chose Option A (2026-12-16). Option B was declined. The model now in fo
   and the identity check keep it unclipped. A window read at the input's
   own ratio is passed on unconverted, so a graph whose nodes share one ratio plans exactly the
   regions it did before.
+- **Identity edges are read on the identity node's grid.** renderRoI hands an identity's input the
+  pixels it was asked for, unchanged, so the request pass forwards the identity node's unclipped
+  window to that input at the identity node's own ratio, and the input is planned for those pixels.
 - **The plan is in pixels.** Each frame/view keeps one level-0 pixel RoI on the node's own grid
   (`FrameViewRequestFinalData::finalPixelRoI`), merged as a bounding box and enclosed at a task's
-  mipmap level by `NodeFrameRequest::getFrameViewPixelRoI`. The scheduler, getImage, the render
+  mipmap level by `downscalePlannedPixelRoI` (behind `NodeFrameRequest::getFrameViewPixelRoI`). The scheduler, getImage, the render
   action's prefetch, the frame store, the deep path and the GPU source region all read it. An
   incremental pass reports its new work as level-0 pixel rectangles. There is no canonical final RoI.
-  Where an action still needs canonical coordinates (context node requests, a getImage roto input),
-  the plan is converted back at the node's own ratio.
+  Each frame/view also keeps the canonical bounding box of the windows its own actions were asked
+  about (`actionWindow`). A visit re-runs the node's RoI action unless both boxes already hold its
+  window: two windows that differ only below a pixel enclose the same pixels but can need different
+  input columns, and a same-ratio graph would otherwise plan an input narrower than before. Context
+  node requests are asked for that canonical box. A getImage roto or mask input reads the planned
+  pixel region like any other input.
 - **The region a node reads is the region its input is rendered for.** getImage's `*roiPixel` and
   the input render share one region, so a tile no longer depends on what the cache holds. Outside a
   plan, a region converts once: the input's RoD at the input's own ratio, any other region at the

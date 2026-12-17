@@ -48,7 +48,7 @@ picking in the viewer or by name from the manifest, following the Cryptomatte sp
   - verify: gtest sets a pick position and checks the list edit, including the hash-only case; the GUI script picks an object under Xvfb and its screenshot feeds the gate.
   - size: M
 
-- [ ] M290.P1.T4 — Cryptomatte metadata from every EXR part
+- [x] M290.P1.T4 — Cryptomatte metadata from every EXR part
   - files: `Engine/Nodes/IO/NativeRead.cpp`, `Tests/Native/CryptomatteSupport_Test.cpp`
   - approach: Native Read takes header attributes only from the colour subimage (`NativeRead::deriveOutputMetadata`), so a multi-part EXR whose Cryptomatte attributes sit only on its crypto parts shows no layers. Merge `cryptomatte/*` attributes from every subimage into the output metadata, colour part winning on a clash.
   - verify: gtest — a multi-part EXR written in-test with the attributes only on a non-colour part yields its layer set through Native Read's metadata.

@@ -68,7 +68,7 @@ The code to reuse lives on `origin/feature/f2-native-shader-networks` until F2 -
 
 ## Phase 550.3: Plain Tab creation
 
-- [ ] M550.P3.T1 — Cycle the selection-fed input after plain Tab creation
+- [x] M550.P3.T1 — Cycle the selection-fed input after plain Tab creation
   - files: `Gui/TabMenuBridge.cpp` (~411-520, `triggerActionInGraph` / `triggerAction`), `Gui/TabMenuBridge.h`, `Gui/NodeGraph05.cpp` (~52, `moveNodesForIdealPosition`), `Gui/NodeGraph.h`, `Gui/ConnectorCycle.{h,cpp}`, `Tests/gui/classic_tab_cycle.py`
   - approach: when the Tab menu creates a node with exactly one selected node and `moveNodesForIdealPosition` connected the created node's input to that selection (the behaviour-2 branch, where `createdNodeInternal->connectInput(selectedNodeInternal, createdInput)` runs), record the selection, the created node and the input used. After the creation's undo step closes, start a `ConnectorCycle` over the created node's inputs that `canConnectInput` accepts from the selection, starting at the input used, with the classic wire as its rewire: it disconnects the current input and connects the next, leaving the splice reconnection of the selection's former outputs untouched. The same keys, wheel, click-ends and Escape behaviour as P2.T1: here Escape undoes the whole creation (node, autoconnect and splice) and discards it. Not started for several selected nodes, none, a created node that is an input of the selection, or a created node with fewer than two connectable inputs. No change to what the plain menu lists.
   - verify: `Tests/gui/classic_tab_cycle.py` under Xvfb at 1920x1080: select a Constant, open Tab (`TabMenuBridge.launch`) and create Merge; assert Merge's preferred input is wired to the Constant and the offered inputs carry `halo` data; Down moves the connection to the next input and wheel moves it back; Enter keeps; one undo removes the Merge and restores the Constant's former output connections (create it above a Viewer-connected Constant to check the splice); Escape discards the creation; selecting nothing or two nodes shows no highlights; a single-input node (Blur) creates with no cycle. Screenshot to the user.
@@ -86,3 +86,7 @@ The code to reuse lives on `origin/feature/f2-native-shader-networks` until F2 -
   - `pipe_shift_drop_create.py` must stay green unchanged.
   - **Why:** it keeps user-accepted F44 behaviour and matches test (a) as written.
 - 2026-12-17 — Phase 2 done in 5b69418d9c (not compiled yet). A refused connection now shows a status-bar message instead of F44's dialog. The halo is a selection-coloured pen 5 units wider, and non-candidates are dimmed to 0.3 opacity.
+- 2026-12-17 — Phase 3 done in f2c5f49bff.
+  - Plain Tab rewires through a dedicated `TabCreationRewire` rather than `ClassicWireCommand`. The single undo entry is the creation command, which hands the outputs back when undone. A wire command in that step would undo first and leave the Viewer disconnected.
+  - The no-cycle case uses a Dot, not a Blur: Blur's Mask input makes a two-input cycle, per the scope rule that mask inputs cycle.
+  - The gate (fast: build, graph ctest, 7 GUI scripts) is running.

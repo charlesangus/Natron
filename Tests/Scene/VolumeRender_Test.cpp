@@ -29,11 +29,13 @@
 #include "Global/Macros.h"
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -43,6 +45,7 @@
 #include <gtest/gtest.h>
 
 #include <pxr/base/plug/registry.h>
+#include <pxr/base/vt/dictionary.h>
 
 #include "CyclesTestUtils.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
@@ -358,14 +361,6 @@ struct Render {
 };
 
 using CyclesTestUtils::CodingErrors;
-
-bool
-probing()
-{
-    const char* env = std::getenv("NATRON_TEST_PROBE");
-
-    return env && *env && (std::strcmp(env, "0") != 0);
-}
 
 // For a failure that may be a render the delegate cut short.
 std::string
@@ -777,9 +772,6 @@ expectVelocityBlursTheVolume(const std::string& renderer,
     ASSERT_TRUE(renderScene(renderer, 1., open, &blurred));
     const float stillTrail = meanOf(stillRender, kTrailX0, kTrailX1);
     const float blurredTrail = meanOf(blurred, kTrailX0, kTrailX1);
-    if (probing() || !(blurredTrail < 0.95f * stillTrail)) {
-        std::printf("[  PROBE   ] %s velocity blur: still %g, blurred %g, darkened %g; still%s errors \"%s\" coding \"%s\"; blurred%s errors \"%s\" coding \"%s\"\n", renderer.c_str(), stillTrail, blurredTrail, stillTrail - blurredTrail, traceOf(stillRender).c_str(), stillRender.errors.c_str(), stillRender.codingErrors.c_str(), traceOf(blurred).c_str(), blurred.errors.c_str(), blurred.codingErrors.c_str());
-    }
     EXPECT_LT(blurredTrail, 0.95f * stillTrail) << renderer << ": blurred " << blurredTrail << ", still " << stillTrail << traceOf(blurred) << blurred.errors << blurred.codingErrors;
 }
 
@@ -802,9 +794,6 @@ expectTheRateScalesTheVelocity(const std::string& renderer)
     const float darkened24 = stillTrail - meanOf(at24, kTrailX0, kTrailX1);
     const float darkened48Same = stillTrail - meanOf(at48SameSeconds, kTrailX0, kTrailX1);
     const float darkened48Half = stillTrail - meanOf(at48HalfSeconds, kTrailX0, kTrailX1);
-    if (probing() || !(darkened24 > 0.05f * stillTrail) || !(std::abs(darkened48Same - darkened24) <= 0.3f * darkened24) || !(darkened48Half < 0.8f * darkened24)) {
-        std::printf("[  PROBE   ] %s rate: still %g, darkened at 24 %g, 48 same seconds %g, 48 half seconds %g; still%s; at24%s errors \"%s\" coding \"%s\"; at48same%s errors \"%s\" coding \"%s\"; at48half%s errors \"%s\" coding \"%s\"\n", renderer.c_str(), stillTrail, darkened24, darkened48Same, darkened48Half, traceOf(still).c_str(), traceOf(at24).c_str(), at24.errors.c_str(), at24.codingErrors.c_str(), traceOf(at48SameSeconds).c_str(), at48SameSeconds.errors.c_str(), at48SameSeconds.codingErrors.c_str(), traceOf(at48HalfSeconds).c_str(), at48HalfSeconds.errors.c_str(), at48HalfSeconds.codingErrors.c_str());
-    }
     ASSERT_GT(darkened24, 0.05f * stillTrail) << renderer << ": the 24 a second shutter does not blur, still " << stillTrail << traceOf(at24) << at24.errors << at24.codingErrors;
     EXPECT_NEAR(darkened48Same, darkened24, 0.3f * darkened24) << renderer << ": the same seconds at 48 a second blur otherwise" << traceOf(at48SameSeconds) << at48SameSeconds.errors << at48SameSeconds.codingErrors << "; at 24" << traceOf(at24);
     EXPECT_LT(darkened48Half, 0.8f * darkened24) << renderer << ": half the seconds at 48 a second blur as far as at 24" << traceOf(at48HalfSeconds);
@@ -827,9 +816,6 @@ expectALiveStageRateEditChangesTheBlur(const std::string& renderer)
     const float stillTrail = meanOf(still, kTrailX0, kTrailX1);
     const float darkened24 = stillTrail - meanOf(at24, kTrailX0, kTrailX1);
     const float darkened48 = stillTrail - meanOf(at48, kTrailX0, kTrailX1);
-    if (probing() || !(darkened24 > 0.05f * stillTrail) || !(darkened48 < 0.8f * darkened24)) {
-        std::printf("[  PROBE   ] %s live rate edit: still %g, darkened at 24 %g, at 48 %g; at24%s errors \"%s\" coding \"%s\"; at48%s errors \"%s\" coding \"%s\"\n", renderer.c_str(), stillTrail, darkened24, darkened48, traceOf(at24).c_str(), at24.errors.c_str(), at24.codingErrors.c_str(), traceOf(at48).c_str(), at48.errors.c_str(), at48.codingErrors.c_str());
-    }
     ASSERT_GT(darkened24, 0.05f * stillTrail) << renderer << ": the 24 a second shutter does not blur, still " << stillTrail << traceOf(at24) << at24.errors;
     EXPECT_LT(darkened48, 0.8f * darkened24) << renderer << ": the edit to 48 a second blurs as far as 24 did" << traceOf(at48) << at48.errors;
 }
@@ -902,6 +888,51 @@ expectAVelocityFieldThatNeverLoadsFailsTheRender(const std::string& renderer)
     EXPECT_FALSE(rendered) << renderer << " returned a frame, trail " << meanOf(render, kTrailX0, kTrailX1) << traceOf(render) << render.errors;
     EXPECT_NE(std::string::npos, error.find(kVelocityField)) << renderer << ": " << error;
 }
+
+// The stats of a converged Cycles frame of reset 1, with motion blur as rendered and the volumes
+// Cycles counted with a velocity field and moving by it.
+PXR_NS::VtDictionary
+frameStats(bool motionBlur,
+           const PXR_NS::GfVec2f& shutter,
+           int withVelocity,
+           int withMotion)
+{
+    PXR_NS::VtDictionary stats;
+    stats["renderedReset"] = PXR_NS::VtValue(std::uint64_t(1));
+    stats["resetsConverged"] = PXR_NS::VtValue(std::uint64_t(1));
+    stats["resetsRequested"] = PXR_NS::VtValue(std::uint64_t(1));
+    stats["fieldLoadRetryPending"] = PXR_NS::VtValue(false);
+    stats["motionBlur"] = PXR_NS::VtValue(motionBlur);
+    stats["motionShutter"] = PXR_NS::VtValue(shutter);
+    stats["volumesWithVelocityField"] = PXR_NS::VtValue(withVelocity);
+    stats["volumesWithMotion"] = PXR_NS::VtValue(withMotion);
+    stats["timeCodesPerSecond"] = PXR_NS::VtValue(24.);
+
+    return stats;
+}
+
+// kScene under overrides, as a session layer.
+PXR_NS::UsdStageRefPtr
+checkedStage(const std::string& overrides)
+{
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(kScene);
+    if (stage && !overrides.empty() && !stage->GetSessionLayer()->ImportFromString("#usda 1.0\n" + overrides)) {
+        return PXR_NS::UsdStageRefPtr();
+    }
+
+    return stage;
+}
+
+HydraRender::CyclesFrameCheck
+checkFrame(const PXR_NS::VtDictionary& stats,
+           const PXR_NS::UsdStageRefPtr& stage,
+           bool remade = false,
+           const std::optional<bool>& motionBlurSent = std::nullopt)
+{
+    return HydraRender::checkCyclesFrame(stats, stage, PXR_NS::SdfPath(kCamera), PXR_NS::UsdTimeCode(1.), motionBlurSent, nullptr, remade);
+}
+
+const PXR_NS::GfVec2f kQuarterShutter(-0.25f, 0.25f);
 } // anon namespace
 
 // Each renderer has a suite of its own, so each runs in its own process: Storm's OpenVDB reader
@@ -1124,4 +1155,97 @@ TEST(VolumeRenderMoonRay, TheStageRateScalesTheVelocity)
         return;
     }
     expectTheRateScalesTheVelocity(kMoonRayRendererId);
+}
+
+// The check judges a frame's stats against the stage, without rendering: a frame that should blur but
+// went out still, as Cycles renders one whose camera shutter or velocity grid reached it late, is made
+// again, and fails once remade.
+TEST(CyclesFrameCheck, AStillFrameOfAnOpenShutterIsMadeAgain)
+{
+    const PXR_NS::UsdStageRefPtr stage = checkedStage(kDilatedVelocityOpenShutter);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::VtDictionary still = frameStats(false, PXR_NS::GfVec2f(0.f), 0, 0);
+
+    const HydraRender::CyclesFrameCheck first = checkFrame(still, stage);
+    EXPECT_EQ(HydraRender::CyclesFrameCheck::eRemake, first.verdict) << first.mismatch;
+    EXPECT_NE(std::string::npos, first.mismatch.find("motion blur off")) << first.mismatch;
+    const HydraRender::CyclesFrameCheck remade = checkFrame(still, stage, true);
+    EXPECT_EQ(HydraRender::CyclesFrameCheck::eFail, remade.verdict) << remade.mismatch;
+}
+
+TEST(CyclesFrameCheck, ABlurredFrameMissingTheStagesVelocityVolumeIsMadeAgain)
+{
+    const PXR_NS::UsdStageRefPtr stage = checkedStage(kDilatedVelocityOpenShutter);
+    ASSERT_TRUE(bool(stage));
+
+    const HydraRender::CyclesFrameCheck check = checkFrame(frameStats(true, kQuarterShutter, 0, 0), stage);
+    EXPECT_EQ(HydraRender::CyclesFrameCheck::eRemake, check.verdict) << check.mismatch;
+    EXPECT_NE(std::string::npos, check.mismatch.find("did not move")) << check.mismatch;
+}
+
+TEST(CyclesFrameCheck, ABlurredFrameOfTheStageIsAccepted)
+{
+    const PXR_NS::UsdStageRefPtr stage = checkedStage(kDilatedVelocityOpenShutter);
+    ASSERT_TRUE(bool(stage));
+
+    const HydraRender::CyclesFrameCheck check = checkFrame(frameStats(true, kQuarterShutter, 1, 1), stage);
+    EXPECT_EQ(HydraRender::CyclesFrameCheck::eAccept, check.verdict) << check.mismatch;
+}
+
+TEST(CyclesFrameCheck, AClosedShutterAsksForNoBlur)
+{
+    const PXR_NS::UsdStageRefPtr stage = checkedStage(kDilatedVelocity);
+    ASSERT_TRUE(bool(stage));
+
+    const HydraRender::CyclesFrameCheck check = checkFrame(frameStats(false, PXR_NS::GfVec2f(0.f), 1, 0), stage);
+    EXPECT_EQ(HydraRender::CyclesFrameCheck::eAccept, check.verdict) << check.mismatch;
+}
+
+TEST(CyclesFrameCheck, MotionBlurTurnedOffInTheSettingsAsksForNoBlur)
+{
+    const PXR_NS::UsdStageRefPtr stage = checkedStage(kDilatedVelocityOpenShutter);
+    ASSERT_TRUE(bool(stage));
+
+    const HydraRender::CyclesFrameCheck off = checkFrame(frameStats(false, PXR_NS::GfVec2f(0.f), 1, 0), stage, false, false);
+    EXPECT_EQ(HydraRender::CyclesFrameCheck::eAccept, off.verdict) << off.mismatch;
+    const HydraRender::CyclesFrameCheck blurred = checkFrame(frameStats(true, kQuarterShutter, 1, 1), stage, false, false);
+    EXPECT_EQ(HydraRender::CyclesFrameCheck::eRemake, blurred.verdict) << blurred.mismatch;
+}
+
+TEST(CyclesFrameCheck, AnInvisibleVelocityVolumeNeedNotMove)
+{
+    const PXR_NS::UsdStageRefPtr stage = checkedStage(kDilatedVelocityOpenShutter);
+    ASSERT_TRUE(bool(stage));
+    stage->SetEditTarget(PXR_NS::UsdEditTarget(stage->GetSessionLayer()));
+    ASSERT_TRUE(PXR_NS::UsdGeomImageable(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Smoke"))).CreateVisibilityAttr().Set(PXR_NS::UsdGeomTokens->invisible));
+
+    const HydraRender::CyclesFrameCheck check = checkFrame(frameStats(true, kQuarterShutter, 0, 0), stage);
+    EXPECT_EQ(HydraRender::CyclesFrameCheck::eAccept, check.verdict) << check.mismatch;
+}
+
+// Cycles counts its velocity volumes as it resets, before a field that failed is read again, so a
+// frame of a field read again counts it out: the field notes report it, and the frame is not made
+// again for it, as AVelocityFieldThatFailsOnceIsLoadedAgain relies on.
+TEST(CyclesFrameCheck, AVelocityFieldReadAgainIsLeftToTheFieldNotes)
+{
+    const PXR_NS::UsdStageRefPtr stage = checkedStage(kDilatedVelocityOpenShutter);
+    ASSERT_TRUE(bool(stage));
+    PXR_NS::VtDictionary stats = frameStats(true, kQuarterShutter, 0, 0);
+    stats["fieldLoadFailuresRecovered"] = PXR_NS::VtValue(PXR_NS::VtStringArray { std::string(kVelocityField) + ": test hook failure" });
+
+    const HydraRender::CyclesFrameCheck check = checkFrame(stats, stage);
+    EXPECT_EQ(HydraRender::CyclesFrameCheck::eAccept, check.verdict) << check.mismatch;
+}
+
+// A field that does not load fails the frame at once: a new engine would only read it again in vain.
+TEST(CyclesFrameCheck, AVelocityFieldThatDidNotLoadFailsTheFrame)
+{
+    const PXR_NS::UsdStageRefPtr stage = checkedStage(kDilatedVelocityOpenShutter);
+    ASSERT_TRUE(bool(stage));
+    PXR_NS::VtDictionary stats = frameStats(true, kQuarterShutter, 0, 0);
+    stats["fieldLoadFailures"] = PXR_NS::VtValue(PXR_NS::VtStringArray { std::string(kVelocityField) + ": test hook failure" });
+
+    const HydraRender::CyclesFrameCheck check = checkFrame(stats, stage);
+    EXPECT_EQ(HydraRender::CyclesFrameCheck::eFail, check.verdict) << check.mismatch;
+    EXPECT_NE(std::string::npos, check.mismatch.find(kVelocityField)) << check.mismatch;
 }

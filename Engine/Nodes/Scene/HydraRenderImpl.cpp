@@ -43,7 +43,6 @@
 #include <mutex>
 #include <optional>
 #include <set>
-#include <sstream>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -81,8 +80,10 @@
 #include <pxr/imaging/hd/aov.h>
 #include <pxr/imaging/hd/driver.h>
 #include <pxr/imaging/hd/renderBuffer.h>
+#include <pxr/imaging/hd/sceneIndex.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hd/types.h>
+#include <pxr/imaging/hd/visibilitySchema.h>
 #include <pxr/imaging/hdx/taskControllerSceneIndex.h>
 #include <pxr/imaging/hdx/tokens.h>
 #include <pxr/imaging/hgi/hgi.h>
@@ -94,6 +95,9 @@
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usd/tokens.h>
 #include <pxr/usd/usdGeom/camera.h>
+#include <pxr/usd/usdGeom/tokens.h>
+#include <pxr/usd/usdVol/openVDBAsset.h>
+#include <pxr/usd/usdVol/volume.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 #include <pxr/usdImaging/usdImagingGL/renderParams.h>
 #ifdef NATRON_HYDRARENDER_RESTORE_EMIT
@@ -584,33 +588,99 @@ stringsOf(const VtDictionary& stats,
     return strings ? std::vector<std::string>(strings->begin(), strings->end()) : std::vector<std::string>();
 }
 
-// What a frame Cycles says converged is worth, and what to do about it.
-struct CyclesFrameCheck {
-    enum Verdict {
-        eAccept,
-        // A reset or a field's retry came after the one that converged: the frame is not done.
-        eWait,
-        // A new engine syncs and resets the whole scene, as no edit to the old one would be sure to.
-        eRemake,
-        eFail,
-    };
-    Verdict verdict = eAccept;
-    // What the frame left out of what was asked of it.
-    std::string mismatch;
-};
+/**
+ * The integrator's motion blur sent to a Cycles engine in settings, if any: without one, Cycles turns
+ * motion blur on whenever the render camera's shutter is open.
+ **/
+std::optional<bool>
+cyclesMotionBlurSent(const std::map<std::string, VtValue>& settings)
+{
+    const std::map<std::string, VtValue>::const_iterator found = settings.find("cycles:integrator:motion_blur");
+    if ((found == settings.end()) || found->second.IsEmpty()) {
+        return std::nullopt;
+    }
+    const VtValue cast = VtValue::Cast<bool>(found->second);
+
+    return cast.IsHolding<bool>() ? std::optional<bool>(cast.UncheckedGet<bool>()) : std::nullopt;
+}
+
+// Whether filter hands the prim at path to the delegate, and visible.
+bool
+filterDraws(const SceneDrawFilter& filter,
+            const SdfPath& path)
+{
+    const HdSceneIndexPrim prim = filter.GetPrim(path);
+    if (prim.primType.IsEmpty()) {
+        return false;
+    }
+    const HdBoolDataSourceHandle visibility = HdVisibilitySchema::GetFromParent(prim.dataSource).GetVisibility();
+
+    return !visibility || visibility->GetTypedValue(0.f);
+}
 
 /**
- * Judges a converged Cycles frame by stats read once it converged. Its counts show the buffers belong
- * to the last reset, not that the scene then held what the stage gives it: a velocity grid that did not
- * load renders a still volume that converges like any other. A Cycles build that reports no reset
- * record is trusted. A field that failed to load was already read again by Cycles, so a new engine
- * would only read it again in vain.
+ * How many of the stage's volumes a Cycles frame under an open shutter must move by their velocity
+ * field: the visible ones of default purpose whose velocity binds an OpenVDB asset, as Cycles binds no
+ * other. A volume whose velocity field the stats name as failed, absent or read again is left out:
+ * the field notes report those, and Cycles counted them as it reset, before the read that recovered.
+ * An instance's volume is left out too. Leaving a volume out only lets a still frame of it by, where
+ * counting one Cycles does not draw would fail a frame that is right.
+ **/
+int
+stageVelocityVolumes(const VtDictionary& stats,
+                     const UsdStageRefPtr& stage,
+                     const UsdTimeCode& time,
+                     const SceneDrawFilter* filter)
+{
+    std::set<std::string> unread;
+    for (const char* key : { "fieldLoadFailures", "fieldsAbsent", "fieldLoadFailuresRecovered" }) {
+        for (const std::string& line : stringsOf(stats, key)) {
+            unread.insert(line.substr(0, line.find(": ")));
+        }
+    }
+    static const TfToken velocity("velocity");
+    int count = 0;
+    for (const SdfPath& path : DelegateSupport::volumePrims(stage)) {
+        const UsdPrim prim = stage->GetPrimAtPath(path);
+        if (!prim || prim.IsInstanceProxy()) {
+            continue;
+        }
+        const UsdVolVolume volume(prim);
+        const SdfPath field = volume.GetFieldPath(velocity);
+        if (field.IsEmpty() || unread.count(field.GetString()) || !stage->GetPrimAtPath(field).IsA<UsdVolOpenVDBAsset>()) {
+            continue;
+        }
+        if ((volume.ComputeVisibility(time) == UsdGeomTokens->invisible) || (volume.ComputePurpose() != UsdGeomTokens->default_)) {
+            continue;
+        }
+        if (filter && !filterDraws(*filter, path)) {
+            continue;
+        }
+        ++count;
+    }
+
+    return count;
+}
+
+} // anon namespace
+
+namespace HydraRender {
+/**
+ * Judges a converged Cycles frame by stats read once it converged, against what the stage and the
+ * settings sent asked of it. Its counts show the buffers belong to the last reset, not that the scene
+ * then held what the stage gives it: a camera shutter that reached the delegate late, or a velocity
+ * grid that did not load, renders a still volume that converges like any other, and Cycles then
+ * reports motion blur off, or no volume to move, as if none were asked for. A Cycles build that reports
+ * no reset record is trusted. A field that failed to load was already read again by Cycles, so a new
+ * engine would only read it again in vain. filter, if any, is the engine's draw filter.
  **/
 CyclesFrameCheck
-judgeCyclesFrame(const VtDictionary& stats,
+checkCyclesFrame(const VtDictionary& stats,
                  const UsdStageRefPtr& stage,
                  const SdfPath& cameraPath,
                  const UsdTimeCode& time,
+                 const std::optional<bool>& motionBlurSent,
+                 const SceneDrawFilter* filter,
                  bool remade)
 {
     CyclesFrameCheck check;
@@ -632,23 +702,31 @@ judgeCyclesFrame(const VtDictionary& stats,
         (void)camera.GetShutterOpenAttr().Get(&shutterOpen, time);
         (void)camera.GetShutterCloseAttr().Get(&shutterClose, time);
     }
-    const bool motionBlur = statOf<bool>(stats, "motionBlur").value_or(false);
-    const bool shutterOpens = motionBlur && (shutterOpen < shutterClose);
+    const bool shutterIsOpen = shutterOpen < shutterClose;
+    const bool motionBlur = motionBlurSent.value_or(shutterIsOpen);
+    const std::optional<bool> renderedBlur = statOf<bool>(stats, "motionBlur");
+    if (renderedBlur && (*renderedBlur != motionBlur)) {
+        mismatches.push_back(std::string("it rendered with motion blur ") + (*renderedBlur ? "on" : "off") + " where the " + (motionBlurSent ? "render settings turn" : "camera's shutter turns") + " it " + (motionBlur ? "on" : "off"));
+    }
+    const bool blurs = motionBlur && shutterIsOpen;
     // Cycles keeps the shutter as floats.
-    const GfVec2f wanted = shutterOpens ? GfVec2f((float)shutterOpen, (float)shutterClose) : GfVec2f(0.f);
+    const GfVec2f wanted = blurs ? GfVec2f((float)shutterOpen, (float)shutterClose) : GfVec2f(0.f);
     const GfVec2f shutter = statOf<GfVec2f>(stats, "motionShutter").value_or(wanted);
     const float kShutterTolerance = 1e-4f;
     if ((std::abs(shutter[0] - wanted[0]) > kShutterTolerance) || (std::abs(shutter[1] - wanted[1]) > kShutterTolerance)) {
         mismatches.push_back("it rendered the shutter " + std::to_string(shutter[0]) + " to " + std::to_string(shutter[1]) + " for the camera's " + std::to_string(wanted[0]) + " to " + std::to_string(wanted[1]));
     }
-    const int withVelocity = statOf<int>(stats, "volumesWithVelocityField").value_or(0);
-    const int withMotion = statOf<int>(stats, "volumesWithMotion").value_or(0);
-    if (shutterOpens && (withMotion < withVelocity)) {
-        mismatches.push_back(std::to_string(withVelocity - withMotion) + " of its " + std::to_string(withVelocity) + " volumes with a velocity field did not move");
+    const std::optional<int> withVelocity = statOf<int>(stats, "volumesWithVelocityField");
+    const std::optional<int> withMotion = statOf<int>(stats, "volumesWithMotion");
+    if (blurs && withVelocity && withMotion) {
+        const int toMove = std::max(*withVelocity, stageVelocityVolumes(stats, stage, time, filter));
+        if (*withMotion < toMove) {
+            mismatches.push_back(std::to_string(toMove - *withMotion) + " of its " + std::to_string(toMove) + " volumes with a velocity field did not move");
+        }
     }
     const double rate = statOf<double>(stats, "timeCodesPerSecond").value_or(0.);
     const double stageRate = stage->GetTimeCodesPerSecond();
-    if ((withMotion > 0) && (std::abs(rate - stageRate) > 1e-6 * stageRate)) {
+    if ((withMotion.value_or(0) > 0) && (std::abs(rate - stageRate) > 1e-6 * stageRate)) {
         mismatches.push_back("its volumes moved at " + std::to_string(rate) + " time codes a second for the stage's " + std::to_string(stageRate));
     }
     const std::vector<std::string> failures = stringsOf(stats, "fieldLoadFailures");
@@ -666,58 +744,18 @@ judgeCyclesFrame(const VtDictionary& stats,
     return check;
 }
 
+} // namespace HydraRender
+
+namespace {
+using HydraRender::checkCyclesFrame;
+using HydraRender::CyclesFrameCheck;
+
 bool
 testProbing()
 {
     const char* probe = std::getenv("NATRON_TEST_PROBE");
 
     return probe && *probe && (std::strcmp(probe, "0") != 0);
-}
-
-// With NATRON_TEST_PROBE set, prints every stat a converged Cycles frame was judged by, with the camera's
-// shutter and the verdict, so a still render can be told from a velocity read that failed or a shutter
-// that did not reach the delegate.
-CyclesFrameCheck
-checkCyclesFrame(const VtDictionary& stats,
-                 const UsdStageRefPtr& stage,
-                 const SdfPath& cameraPath,
-                 const UsdTimeCode& time,
-                 bool remade)
-{
-    const CyclesFrameCheck check = judgeCyclesFrame(stats, stage, cameraPath, time, remade);
-
-    if (!testProbing()) {
-        return check;
-    }
-
-    double shutterOpen = 0.;
-    double shutterClose = 0.;
-
-    if (!cameraPath.IsEmpty()) {
-        const UsdGeomCamera camera(stage->GetPrimAtPath(cameraPath));
-        (void)camera.GetShutterOpenAttr().Get(&shutterOpen, time);
-        (void)camera.GetShutterCloseAttr().Get(&shutterClose, time);
-    }
-
-    std::ostringstream out;
-
-    out << "[  PROBE   ] cycles frame at " << time.GetValue() << ", camera shutter " << shutterOpen << " to " << shutterClose << ", stage rate " << stage->GetTimeCodesPerSecond() << ", remade " << remade << ", verdict " << (int)check.verdict << " \"" << check.mismatch << "\"; stats:";
-    for (const auto& entry : stats) {
-        std::ostringstream value;
-
-        value << entry.second;
-
-        std::string text = value.str();
-
-        if (text.size() > 300) {
-            text = text.substr(0, 300) + "...";
-        }
-        out << " " << entry.first << "=" << text;
-    }
-    out << "\n";
-    std::fputs(out.str().c_str(), stderr);
-
-    return check;
 }
 
 std::string
@@ -3583,7 +3621,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 }
                 if (restartSeen && restartWatch.converged() && converged && !(cancel && cancel->requested())) {
                     // Read again: the stats above predate the convergence.
-                    const CyclesFrameCheck check = cycles ? checkCyclesFrame(engine->GetRenderStats(), stage, request.camera, request.time, !firstMismatch.empty()) : CyclesFrameCheck();
+                    const CyclesFrameCheck check = cycles ? checkCyclesFrame(engine->GetRenderStats(), stage, request.camera, request.time, cyclesMotionBlurSent(entry.settings), nullptr, !firstMismatch.empty()) : CyclesFrameCheck();
                     if (check.verdict == CyclesFrameCheck::eAccept) {
                         // Cycles says it converged before its progress counts the last batch of samples, so
                         // a count read now can fall short of what the buffers hold until it reads as done.
@@ -7242,7 +7280,11 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                 std::lock_guard<std::mutex> l(engineMutex);
                 if (engine && workerStage) {
                     // Read again: the pass's stats predate the convergence.
-                    check = checkCyclesFrame(engine->GetRenderStats(), workerStage->getStage(), v.camera, v.time, mismatchRemade);
+                    RendererSettings sent = engineSettings;
+                    for (const std::pair<const std::string, VtValue>& setting : rendererSettings(engineRenderer)) {
+                        sent[setting.first] = setting.second;
+                    }
+                    check = checkCyclesFrame(engine->GetRenderStats(), workerStage->getStage(), v.camera, v.time, cyclesMotionBlurSent(sent), get_pointer(drawFilter), mismatchRemade);
                 }
             }
             lock.lock();

@@ -29,12 +29,15 @@
 #include <pxr/base/gf/matrix4d.h>
 #include <pxr/base/gf/range1d.h>
 #include <pxr/base/gf/range2d.h>
+#include <pxr/base/gf/range3d.h>
+#include <pxr/base/gf/rotation.h>
 #include <pxr/base/gf/vec2i.h>
 #include <pxr/base/gf/vec3d.h>
 #include <pxr/base/gf/vec3f.h>
 
 #include "Global/Macros.h"
 
+#include <cmath>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -364,4 +367,100 @@ TEST(NatronUtilityDicing, TheTriangleEstimateFollowsTheRates)
     EXPECT_EQ(24u, UtilityDicing::estimateTriangles(triangle, { 4, 4, 4 }));
     triangle.loop = true;
     EXPECT_EQ(16u, UtilityDicing::estimateTriangles(triangle, { 4, 4, 4 }));
+}
+
+// Boxes beside the camera reaching behind it, as in a scatter around it: what of each is in view is
+// no nearer than w = 0.5 * tan(60 degrees), so a unit there covers 866 / 0.866 = 1000 pixels, and what
+// is out of view no nearer the eye than 0.5. Only a box holding the eye reaches the floor edgeRates
+// measures at.
+TEST(NatronUtilityDicing, BoxesReachingBehindTheEyeAreBoundedWhereTheyAreSeen)
+{
+    const UtilityDicingCamera camera = perspectiveCamera();
+    const UtilityDicingBound bound(camera, 4.f);
+    const GfRange3d beside(GfVec3d(0.5, -0.5, -2.), GfVec3d(1.5, 0.5, 1.));
+    const int maxLevel = UtilityDicingSettings().maxLevel;
+
+    for (int i = 0; i < 100; ++i) {
+        GfMatrix4d around;
+
+        around.SetRotate(GfRotation(GfVec3d(0., 0., 1.), 90. * (i % 4)));
+        around.SetTranslateOnly(GfVec3d(0., 0., -0.01 * i));
+
+        const double ppu = bound(beside, around);
+
+        EXPECT_TRUE(std::isfinite(ppu));
+        EXPECT_NEAR(1000., ppu, 1.);
+        EXPECT_LT(UtilityDicing::quantize(ppu, maxLevel), 1 << maxLevel);
+    }
+    EXPECT_NEAR(1000., UtilityDicing::pixelsPerUnitBound(beside, GfMatrix4d(1.), camera, 4.f), 1.);
+    EXPECT_TRUE(std::isfinite(bound(GfRange3d(GfVec3d(-1.), GfVec3d(1.)), GfMatrix4d(1.))));
+}
+
+// Every point of a box, as edgeRates would measure an edge there pointing the way the transform
+// stretches most, covers no more pixels a unit than the bound. The shear stretches most along neither
+// axis, and the rotated scales, the box beside the eye and the one offscreen cover the other cases.
+TEST(NatronUtilityDicing, TheInstanceBoundCoversEveryPointOfTheBox)
+{
+    const UtilityDicingCamera camera = perspectiveCamera();
+    const float offscreenScale = 4.f;
+    const UtilityDicingBound bound(camera, offscreenScale);
+    const GfMatrix4d& viewProjection = camera.viewProjections[0];
+    const double pixelsPerUnit = 0.5 * kImageSize * GfVec3d(viewProjection[0][0], viewProjection[1][0], viewProjection[2][0]).GetLength();
+    const GfMatrix4d shear(1., 0., 0., 0.,
+                           0.9, 0.43, 0., 0.,
+                           0., 0., 1.2, 0.,
+                           0., 0., -10., 1.);
+    GfMatrix4d scale;
+    GfMatrix4d rotate;
+    GfMatrix4d translate;
+
+    scale.SetScale(GfVec3d(0.3, 2., 1.));
+    rotate.SetRotate(GfRotation(GfVec3d(1., 1., 0.), 40.));
+    translate.SetTranslate(GfVec3d(0.5, -0.5, -6.));
+
+    struct Box {
+        GfRange3d bounds;
+        GfMatrix4d transform;
+    };
+    const GfRange3d unit(GfVec3d(-0.5), GfVec3d(0.5));
+    const std::vector<Box> boxes = {
+        { GfRange3d(GfVec3d(-0.01), GfVec3d(0.01)), shear },
+        { unit, shear },
+        { unit, scale * rotate * translate },
+        { unit, rotate * scale * translate },
+        { GfRange3d(GfVec3d(0.5, -0.5, -2.), GfVec3d(1.5, 0.5, 1.)), rotate },
+        { unit, GfMatrix4d(1.).SetTranslate(GfVec3d(30., 0., -5.)) },
+    };
+    const int steps = 6;
+    const int directions = 2000;
+
+    for (const Box& box : boxes) {
+        double stretch = 0.;
+
+        for (int k = 0; k < directions; ++k) {
+            const double z = 1. - 2. * (k + 0.5) / directions;
+            const double r = std::sqrt(1. - z * z);
+            const double phi = 2.39996322972865332 * k;
+
+            stretch = std::max(stretch, box.transform.TransformDir(GfVec3d(r * std::cos(phi), r * std::sin(phi), z)).GetLength());
+        }
+
+        const double most = bound(box.bounds, box.transform);
+
+        for (int i = 0; i <= steps; ++i) {
+            for (int j = 0; j <= steps; ++j) {
+                for (int k = 0; k <= steps; ++k) {
+                    const GfVec3d t(double(i) / steps, double(j) / steps, double(k) / steps);
+                    const GfVec3d local = box.bounds.GetMin() + GfCompMult(t, box.bounds.GetSize());
+                    const GfVec3d world = box.transform.Transform(local);
+                    const GfVec4d clip = GfVec4d(world[0], world[1], world[2], 1.) * viewProjection;
+                    const bool inView = clip[3] > 1e-6 && std::fabs(clip[0]) <= clip[3] && std::fabs(clip[1]) <= clip[3];
+                    const double measured = inView ? pixelsPerUnit * stretch / clip[3]
+                                                   : pixelsPerUnit * stretch / std::max(1e-6, world.GetLength()) / offscreenScale;
+
+                    EXPECT_GE(most * (1. + 1e-9), measured);
+                }
+            }
+        }
+    }
 }

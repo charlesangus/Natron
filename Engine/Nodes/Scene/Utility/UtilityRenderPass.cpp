@@ -990,9 +990,10 @@ UtilityRenderPass::diceMeshes(const HdRenderPassState& state,
 
     const UtilityDicingCamera* camera = key.camera.viewProjections.empty() ? nullptr : &key.camera;
     std::vector<std::vector<int>> rates(meshes.size());
+    const UtilitySubdivSurfaces::StopCheck stopRates = [this]() { return _renderParam->isStopped(); };
 
     tbb::parallel_for(std::size_t(0), meshes.size(), [&](std::size_t i) {
-        rates[i] = meshes[i].second->dicingRates(camera, settings.dicing);
+        rates[i] = meshes[i].second->dicingRates(camera, settings.dicing, stopRates);
     });
     if (_renderParam->isStopped()) {
         return false;

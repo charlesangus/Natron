@@ -82,14 +82,6 @@ distanceToSegment(const GfVec3d& point,
     return (a + t * ab - point).GetLength();
 }
 
-struct CameraSample {
-    GfMatrix4d viewProjection;
-    double pixelsPerUnit = 0.;
-    // A perspective camera's position, which every point clip space puts at x = y = w = 0 shares.
-    GfVec3d eye = GfVec3d(0.);
-    bool hasEye = false;
-};
-
 GfVec4d
 toClip(const GfVec3d& world,
        const GfMatrix4d& viewProjection)
@@ -131,12 +123,11 @@ faceVertices(const UtilityDicingTopology& topology,
 }
 
 // The nearest w of what is left of a polygon, in clip space, clipped to the view volume's sides and
-// to the front of the camera; infinite when nothing is.
+// to the front of the camera; infinite when nothing is. Both buffers are left holding anything.
 double
-nearestInView(std::vector<GfVec4d> polygon)
+nearestInView(std::vector<GfVec4d>& polygon,
+              std::vector<GfVec4d>& clipped)
 {
-    std::vector<GfVec4d> clipped;
-
     for (int plane = 0; plane < 5 && !polygon.empty(); ++plane) {
         const auto distance = [plane](const GfVec4d& c) {
             switch (plane) {
@@ -194,6 +185,7 @@ computeFaceDepths(const UtilityDicingTopology& topology,
     const std::size_t edgeCount = edgeVertices.size();
     std::vector<int> vertices;
     std::vector<GfVec4d> polygon;
+    std::vector<GfVec4d> clipped;
     std::size_t offset = 0;
 
     for (std::size_t face = 0; face < faceCount; ++face) {
@@ -215,7 +207,7 @@ computeFaceDepths(const UtilityDicingTopology& topology,
             continue;
         }
 
-        const double nearest = nearestInView(polygon);
+        const double nearest = nearestInView(polygon, clipped);
 
         if (!std::isfinite(nearest)) {
             continue;
@@ -232,54 +224,127 @@ computeFaceDepths(const UtilityDicingTopology& topology,
         }
     }
 }
+
+// The square of the most the 3x3 part of transform stretches a length, or a little more: the largest
+// eigenvalue of M M^T, row vectors being transformed, which M^T M shares. Neither matrix's largest
+// absolute row sum (Gershgorin) nor its trace can be less than it, and the row sums are exact for the
+// diagonal matrices a scale and a rotation make.
+double
+stretchSqBound(const GfMatrix4d& transform)
+{
+    double trace = 0.;
+    double rowSums = 0.;
+    double columnSums = 0.;
+
+    for (int i = 0; i < 3; ++i) {
+        const GfVec3d row(transform[i][0], transform[i][1], transform[i][2]);
+        const GfVec3d column(transform[0][i], transform[1][i], transform[2][i]);
+        double rowSum = 0.;
+        double columnSum = 0.;
+
+        for (int j = 0; j < 3; ++j) {
+            rowSum += std::fabs(GfDot(row, GfVec3d(transform[j][0], transform[j][1], transform[j][2])));
+            columnSum += std::fabs(GfDot(column, GfVec3d(transform[0][j], transform[1][j], transform[2][j])));
+        }
+        trace += row.GetLengthSq();
+        rowSums = std::max(rowSums, rowSum);
+        columnSums = std::max(columnSums, columnSum);
+    }
+
+    return std::min(trace, std::min(rowSums, columnSums));
+}
+
+// The nearest w of the part of a box left after clipping it to the view volume's sides and to the
+// front of the camera; infinite when nothing is. clip holds its corners in clip space, in
+// GfRange3d::GetCorner order, and toClip maps its own space to clip space. The least w over that convex
+// part is at one of its vertices. Those on the box's faces are found by clipping the faces; the rest
+// are corners of the view volume's front, at w = kMinDepth. Unless a face crosses that front, which
+// clipping the faces finds, the front is wholly in the box or wholly out of it, as its centre is.
+double
+nearestOfBoxInView(const GfRange3d& bounds,
+                   const GfVec4d (&clip)[8],
+                   const GfMatrix4d& toClip,
+                   std::vector<GfVec4d>& polygon,
+                   std::vector<GfVec4d>& clipped)
+{
+    double nearest = std::numeric_limits<double>::infinity();
+
+    for (int axis = 0; axis < 3; ++axis) {
+        const int u = 1 << ((axis + 1) % 3);
+        const int v = 1 << ((axis + 2) % 3);
+
+        for (int side = 0; side < 2; ++side) {
+            const int base = side << axis;
+
+            polygon.assign({ clip[base], clip[base | u], clip[base | u | v], clip[base | v] });
+            nearest = std::min(nearest, nearestInView(polygon, clipped));
+        }
+    }
+    if (nearest <= kMinDepth) {
+        return kMinDepth;
+    }
+
+    const GfMatrix3d columns(toClip[0][0], toClip[0][1], toClip[0][3],
+                             toClip[1][0], toClip[1][1], toClip[1][3],
+                             toClip[2][0], toClip[2][1], toClip[2][3]);
+    double determinant = 0.;
+    const GfMatrix3d inverse = columns.GetInverse(&determinant, 0.);
+
+    if (determinant == 0.) {
+        return std::isfinite(nearest) ? nearest : kMinDepth;
+    }
+
+    const GfVec3d onAxis = (GfVec3d(0., 0., kMinDepth) - GfVec3d(toClip[3][0], toClip[3][1], toClip[3][3])) * inverse;
+
+    return bounds.Contains(onAxis) ? kMinDepth : nearest;
+}
 } // anon namespace
 
-double
-UtilityDicing::pixelsPerUnitBound(const GfRange3d& bounds,
-                                  const GfMatrix4d& transform,
-                                  const UtilityDicingCamera& camera,
-                                  float offscreenScale)
+UtilityDicingView
+UtilityDicingView::make(const GfMatrix4d& viewProjection,
+                        const UtilityDicingCamera& camera)
 {
-    if (bounds.IsEmpty() || camera.width <= 0 || camera.height <= 0) {
+    UtilityDicingView view;
+    const double x = 0.5 * camera.width * GfVec3d(viewProjection[0][0], viewProjection[1][0], viewProjection[2][0]).GetLength();
+    const double y = 0.5 * camera.height * GfVec3d(viewProjection[0][1], viewProjection[1][1], viewProjection[2][1]).GetLength();
+
+    view.viewProjection = viewProjection;
+    view.pixelsPerUnit = std::max(x, y);
+    if (!camera.orthographic && std::fabs(viewProjection.GetDeterminant()) > 0.) {
+        const GfMatrix4d inverse = viewProjection.GetInverse();
+        const GfVec4d eye(inverse[2][0], inverse[2][1], inverse[2][2], inverse[2][3]);
+
+        if (std::fabs(eye[3]) > 0. && std::isfinite(eye[3])) {
+            view.eye = GfVec3d(eye[0], eye[1], eye[2]) / eye[3];
+            view.hasEye = true;
+        }
+    }
+
+    return view;
+}
+
+UtilityDicingBound::UtilityDicingBound(const UtilityDicingCamera& camera,
+                                       float offscreenScale)
+    : _orthographic(camera.orthographic)
+    , _offscreen(std::max(1., static_cast<double>(offscreenScale)))
+{
+    if (camera.width <= 0 || camera.height <= 0) {
+        return;
+    }
+    for (const GfMatrix4d& viewProjection : camera.viewProjections) {
+        _views.push_back(UtilityDicingView::make(viewProjection, camera));
+    }
+}
+
+double
+UtilityDicingBound::operator()(const GfRange3d& bounds,
+                               const GfMatrix4d& transform) const
+{
+    if (bounds.IsEmpty() || _views.empty()) {
         return 0.;
     }
 
-    // The most the transform stretches a length is the square root of the largest eigenvalue of
-    // M M^T, row vectors being transformed; power iteration from the longest row finds it.
-    GfMatrix3d m;
-
-    for (int i = 0; i < 3; ++i) {
-        for (int j = 0; j < 3; ++j) {
-            m[i][j] = transform[i][j];
-        }
-    }
-
-    const GfMatrix3d gram = m * m.GetTranspose();
-    GfVec3d v(1., 1., 1.);
-    double stretchSq = 0.;
-
-    for (int i = 0; i < 3; ++i) {
-        const GfVec3d row(m[i][0], m[i][1], m[i][2]);
-
-        if (row.GetLengthSq() > stretchSq) {
-            stretchSq = row.GetLengthSq();
-            v = GfVec3d(0.);
-            v[i] = 1.;
-        }
-    }
-    for (int iteration = 0; iteration < 32; ++iteration) {
-        const GfVec3d next = v * gram;
-        const double norm = next.GetLength();
-
-        if (!(norm > 0.) || !std::isfinite(norm)) {
-            break;
-        }
-        stretchSq = std::max(stretchSq, norm / v.GetLength());
-        v = next / norm;
-    }
-
-    const double stretch = std::sqrt(stretchSq);
-    const double offscreen = std::max(1., static_cast<double>(offscreenScale));
+    const double stretch = std::sqrt(stretchSqBound(transform));
     GfVec3d corners[8];
     GfRange3d world;
 
@@ -290,63 +355,66 @@ UtilityDicing::pixelsPerUnitBound(const GfRange3d& bounds,
 
     double most = 0.;
 
-    for (const GfMatrix4d& viewProjection : camera.viewProjections) {
-        const double ppuX = 0.5 * camera.width * GfVec3d(viewProjection[0][0], viewProjection[1][0], viewProjection[2][0]).GetLength();
-        const double ppuY = 0.5 * camera.height * GfVec3d(viewProjection[0][1], viewProjection[1][1], viewProjection[2][1]).GetLength();
-        const double pixelsPerUnit = std::max(ppuX, ppuY) * stretch;
+    for (const UtilityDicingView& view : _views) {
+        const double pixelsPerUnit = view.pixelsPerUnit * stretch;
+        GfVec4d clip[8];
         int outside[5] = { 0, 0, 0, 0, 0 };
         double nearestW = std::numeric_limits<double>::infinity();
 
-        for (const GfVec3d& corner : corners) {
-            const GfVec4d c = toClip(corner, viewProjection);
-
-            outside[0] += c[0] > c[3];
-            outside[1] += c[0] < -c[3];
-            outside[2] += c[1] > c[3];
-            outside[3] += c[1] < -c[3];
-            outside[4] += c[3] <= kMinDepth;
-            nearestW = std::min(nearestW, c[3]);
+        for (int c = 0; c < 8; ++c) {
+            clip[c] = toClip(corners[c], view.viewProjection);
+            outside[0] += clip[c][0] > clip[c][3];
+            outside[1] += clip[c][0] < -clip[c][3];
+            outside[2] += clip[c][1] > clip[c][3];
+            outside[3] += clip[c][1] < -clip[c][3];
+            outside[4] += clip[c][3] <= kMinDepth;
+            nearestW = std::min(nearestW, clip[c][3]);
         }
 
-        const bool inView = std::none_of(std::begin(outside), std::end(outside), [](int n) { return n == 8; });
+        bool inView = std::none_of(std::begin(outside), std::end(outside), [](int n) { return n == 8; });
 
-        if (camera.orthographic) {
-            most = std::max(most, inView ? pixelsPerUnit : pixelsPerUnit / offscreen);
+        if (_orthographic) {
+            most = std::max(most, inView ? pixelsPerUnit : pixelsPerUnit / _offscreen);
             continue;
+        }
+        // In front of the eye, w being linear, the least over the box is at a corner, and no point in
+        // view of the box is nearer than that; a box reaching behind it has to be clipped.
+        if (inView && outside[4] > 0) {
+            std::vector<GfVec4d> polygon;
+            std::vector<GfVec4d> clipped;
+
+            nearestW = nearestOfBoxInView(bounds, clip, transform * view.viewProjection, polygon, clipped);
+            inView = std::isfinite(nearestW);
         }
         if (inView) {
-            // w is linear, so its least over the box is at a corner, and no point in view of the box
-            // is nearer than that.
-            if (!(nearestW > kMinDepth)) {
-                return std::numeric_limits<double>::infinity();
-            }
-            most = std::max(most, pixelsPerUnit / nearestW);
-            continue;
+            most = std::max(most, pixelsPerUnit / std::max(kMinDepth, nearestW));
         }
 
-        // Offscreen edges are measured by their distance to the eye, which the box's bounds the least of.
+        // Offscreen edges are measured by their distance to the eye, which the box's bounds the least
+        // of. Those of a box partly in view count too: they can pass nearer the eye than what is seen.
         double distance = 0.;
 
-        if (std::fabs(viewProjection.GetDeterminant()) > 0.) {
-            const GfMatrix4d inverse = viewProjection.GetInverse();
+        if (view.hasEye) {
+            GfVec3d gap(0.);
 
-            if (std::fabs(inverse[2][3]) > 0.) {
-                const GfVec3d eye = GfVec3d(inverse[2][0], inverse[2][1], inverse[2][2]) / inverse[2][3];
-                GfVec3d gap(0.);
-
-                for (int i = 0; i < 3; ++i) {
-                    gap[i] = std::max(0., std::max(world.GetMin()[i] - eye[i], eye[i] - world.GetMax()[i]));
-                }
-                distance = gap.GetLength();
+            for (int i = 0; i < 3; ++i) {
+                gap[i] = std::max(0., std::max(world.GetMin()[i] - view.eye[i], view.eye[i] - world.GetMax()[i]));
             }
+            distance = gap.GetLength();
         }
-        if (!(distance > kMinDepth)) {
-            return std::numeric_limits<double>::infinity();
-        }
-        most = std::max(most, pixelsPerUnit / distance / offscreen);
+        most = std::max(most, pixelsPerUnit / std::max(kMinDepth, distance) / _offscreen);
     }
 
     return most;
+}
+
+double
+UtilityDicing::pixelsPerUnitBound(const GfRange3d& bounds,
+                                  const GfMatrix4d& transform,
+                                  const UtilityDicingCamera& camera,
+                                  float offscreenScale)
+{
+    return UtilityDicingBound(camera, offscreenScale)(bounds, transform);
 }
 
 int
@@ -385,26 +453,11 @@ UtilityDicing::edgeRates(const VtVec2iArray& edgeVertices,
     const double length = static_cast<double>(settings.rate) * static_cast<double>(settings.multiplier);
     const bool pixel = settings.space == UtilityDicingSpace::Pixel && camera && !camera->viewProjections.empty() && camera->width > 0 && camera->height > 0;
     const double offscreen = std::max(1., static_cast<double>(settings.offscreenScale));
-    std::vector<CameraSample> cameraSamples;
+    std::vector<UtilityDicingView> cameraSamples;
 
     if (pixel) {
         for (const GfMatrix4d& m : camera->viewProjections) {
-            CameraSample sample;
-            const double x = 0.5 * camera->width * GfVec3d(m[0][0], m[1][0], m[2][0]).GetLength();
-            const double y = 0.5 * camera->height * GfVec3d(m[0][1], m[1][1], m[2][1]).GetLength();
-
-            sample.viewProjection = m;
-            sample.pixelsPerUnit = std::max(x, y);
-            if (!camera->orthographic && std::fabs(m.GetDeterminant()) > 0.) {
-                const GfMatrix4d inverse = m.GetInverse();
-                const GfVec4d eye(inverse[2][0], inverse[2][1], inverse[2][2], inverse[2][3]);
-
-                if (std::fabs(eye[3]) > 0. && std::isfinite(eye[3])) {
-                    sample.eye = GfVec3d(eye[0], eye[1], eye[2]) / eye[3];
-                    sample.hasEye = true;
-                }
-            }
-            cameraSamples.push_back(sample);
+            cameraSamples.push_back(UtilityDicingView::make(m, *camera));
         }
     }
 
@@ -437,7 +490,7 @@ UtilityDicing::edgeRates(const VtVec2iArray& edgeVertices,
         for (std::size_t i = 0; i < pointCount; ++i) {
             world[i] = sample.transform.Transform(GfVec3d(p[i]));
         }
-        for (const CameraSample& view : cameraSamples) {
+        for (const UtilityDicingView& view : cameraSamples) {
             clip.resize(pointCount);
             for (std::size_t i = 0; i < pointCount; ++i) {
                 clip[i] = toClip(world[i], view.viewProjection);

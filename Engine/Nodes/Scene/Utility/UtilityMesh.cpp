@@ -945,7 +945,8 @@ UtilityMesh::diceChanges(const std::vector<int>& rates) const
 
 std::vector<int>
 UtilityMesh::dicingRates(const UtilityDicingCamera* camera,
-                         UtilityDicingSettings settings) const
+                         UtilityDicingSettings settings,
+                         const UtilitySubdivSurfaces::StopCheck& stopped) const
 {
     if (!_surfaces) {
         return std::vector<int>();
@@ -966,18 +967,15 @@ UtilityMesh::dicingRates(const UtilityDicingCamera* camera,
 
     if (pixel) {
         const std::size_t instanceCount = _instanceTransforms.size();
-        const auto placements = [this](std::size_t i) {
-            std::vector<GfMatrix4d> at(1, _instanceTransforms[i]);
-
+        const auto eachPlacement = [this](std::size_t i, const auto& visit) {
+            visit(_instanceTransforms[i]);
             if (_transformMotion) {
                 for (const std::vector<GfMatrix4d>& sample : _transformMotion->transforms) {
                     if (i < sample.size()) {
-                        at.push_back(sample[i]);
+                        visit(sample[i]);
                     }
                 }
             }
-
-            return at;
         };
         std::vector<std::size_t> measured;
 
@@ -994,15 +992,18 @@ UtilityMesh::dicingRates(const UtilityDicingCamera* camera,
                 }
             }
 
+            const UtilityDicingBound bound(*camera, settings.offscreenScale);
             std::vector<std::pair<double, std::size_t>> sizes;
 
             sizes.reserve(instanceCount);
             for (std::size_t i = 0; i < instanceCount; ++i) {
+                if (haltedAt(i, stopped)) {
+                    return std::vector<int>();
+                }
+
                 double size = 0.;
 
-                for (const GfMatrix4d& transform : placements(i)) {
-                    size = std::max(size, UtilityDicing::pixelsPerUnitBound(bounds, transform, *camera, settings.offscreenScale));
-                }
+                eachPlacement(i, [&](const GfMatrix4d& transform) { size = std::max(size, bound(bounds, transform)); });
                 sizes.emplace_back(size, i);
             }
             std::partial_sort(sizes.begin(), sizes.begin() + static_cast<std::ptrdiff_t>(kDicingInstances), sizes.end(),
@@ -1015,9 +1016,7 @@ UtilityMesh::dicingRates(const UtilityDicingCamera* camera,
             }
         }
         for (const std::size_t i : measured) {
-            const std::vector<GfMatrix4d> at = placements(i);
-
-            transforms.insert(transforms.end(), at.begin(), at.end());
+            eachPlacement(i, [&](const GfMatrix4d& transform) { transforms.push_back(transform); });
         }
         if (transforms.empty()) {
             transforms.push_back(_transform);

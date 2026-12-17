@@ -71,9 +71,10 @@ public:
     // Whether a sync changed what dice() makes or what the rates it is given depend on.
     bool dicePending() const;
     // Per cage edge, the segments the mesh is diced into, the finest over its shutter samples and
-    // instances; empty when it does not subdivide. camera may be null, for Object space.
+    // instances; empty when it does not subdivide or when stopped. camera may be null, for Object space.
     std::vector<int> dicingRates(const UtilityDicingCamera* camera,
-                                 UtilityDicingSettings settings) const;
+                                 UtilityDicingSettings settings,
+                                 const UtilitySubdivSurfaces::StopCheck& stopped = UtilitySubdivSurfaces::StopCheck()) const;
     std::size_t estimateTriangles(const std::vector<int>& rates) const;
     // Whether dice() at rates would change what the scene holds.
     bool diceChanges(const std::vector<int>& rates) const;

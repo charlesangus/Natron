@@ -34,6 +34,7 @@
 #include <pxr/base/gf/matrix4d.h>
 #include <pxr/base/gf/range3d.h>
 #include <pxr/base/gf/vec2i.h>
+#include <pxr/base/gf/vec3d.h>
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/vt/array.h>
 #include <pxr/base/vt/types.h>
@@ -68,6 +69,19 @@ struct UtilityDicingCamera {
     int width = 0;
     int height = 0;
     bool orthographic = false;
+};
+
+// One of a camera's shutter samples, with what measuring pixels on it needs.
+struct UtilityDicingView {
+    PXR_NS::GfMatrix4d viewProjection = PXR_NS::GfMatrix4d(1.);
+    // The pixels a unit across the view covers at a depth of 1.
+    double pixelsPerUnit = 0.;
+    // A perspective camera's position, which every point clip space puts at x = y = w = 0 shares.
+    PXR_NS::GfVec3d eye = PXR_NS::GfVec3d(0.);
+    bool hasEye = false;
+
+    static UtilityDicingView make(const PXR_NS::GfMatrix4d& viewProjection,
+                                  const UtilityDicingCamera& camera);
 };
 
 // One shutter sample of a mesh: its cage points, and its object to world transform.
@@ -110,7 +124,8 @@ public:
     /**
      * @brief No less than the pixels a unit of the mesh's own length covers, as edgeRates measures it,
      * anywhere within bounds placed by transform, the most over the camera's samples. A box wholly out
-     * of view counts offscreenScale times less. Infinite when the box reaches behind the eye while in view.
+     * of view counts offscreenScale times less. A box reaching behind the eye is measured at the
+     * nearest of it left in view, floored at the depth edgeRates floors an edge at.
      **/
     static double pixelsPerUnitBound(const PXR_NS::GfRange3d& bounds,
                                      const PXR_NS::GfMatrix4d& transform,
@@ -124,6 +139,21 @@ public:
     // About the triangles dicing topology at edgeRates gives, without dicing it.
     static std::size_t estimateTriangles(const UtilityDicingTopology& topology,
                                          const std::vector<int>& edgeRates);
+};
+
+// UtilityDicing::pixelsPerUnitBound for many boxes seen by one camera, its share of the work done once.
+class UtilityDicingBound {
+public:
+    UtilityDicingBound(const UtilityDicingCamera& camera,
+                       float offscreenScale);
+
+    double operator()(const PXR_NS::GfRange3d& bounds,
+                      const PXR_NS::GfMatrix4d& transform) const;
+
+private:
+    std::vector<UtilityDicingView> _views;
+    bool _orthographic = false;
+    double _offscreen = 1.;
 };
 
 NATRON_NAMESPACE_EXIT

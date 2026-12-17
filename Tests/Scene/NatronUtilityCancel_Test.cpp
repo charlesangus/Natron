@@ -59,6 +59,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -549,6 +550,7 @@ checkCancelLatency(const UsdStageRefPtr& stage,
 
     HeavyRender render(stage, backend);
     int stopsOfARunningFrame = 0;
+    double maxStopMs = -1.;
     std::vector<int> delays = { 0, 20, 100, 300 };
 
     if (probing() && backend == Backend::Cpu) {
@@ -565,6 +567,7 @@ checkCancelLatency(const UsdStageRefPtr& stage,
         const HeavyRender::StopTimes took = render.timedStop();
         const std::string phases = phasesAroundTheStop();
 
+        maxStopMs = std::max(maxStopMs, took.rendererMs);
         std::cout << "[   NOTE   ] " << name << ": a stop " << delayMs << " ms into the frame took " << took.rendererMs << " ms, " << took.wall.count() << " ms waited" << std::endl;
         if (probing() || took.rendererMs >= static_cast<double>(kCancelBound.count())) {
             std::cout << "[  PROBE   ] " << name << ": " << delayMs << " ms, took " << took.rendererMs << " ms; " << phases << std::endl;
@@ -578,6 +581,7 @@ checkCancelLatency(const UsdStageRefPtr& stage,
         }
     }
     EXPECT_GT(stopsOfARunningFrame, 0) << "the scene is too light to test this";
+    std::cout << "[   NOTE   ] " << name << ": max stop latency " << maxStopMs << " ms of " << kCancelBound.count() << " ms" << std::endl;
 
     ASSERT_TRUE(render.renderToTheEnd(0., kViewWindow));
     EXPECT_FLOAT_EQ(1.f, render.centreColor()[0]);

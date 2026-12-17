@@ -508,6 +508,16 @@ namespace {
 void
 markPhase(const char* name)
 {
+    static const bool on = [] {
+        const char* env = std::getenv("NATRON_TEST_PROBE");
+
+        return env && *env && std::string(env) != "0";
+    }();
+
+    if (!on) {
+        return;
+    }
+
     const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
     const std::lock_guard<std::mutex> l(phaseMarksMutex());
     std::vector<PhaseMark>& marks = phaseMarks();

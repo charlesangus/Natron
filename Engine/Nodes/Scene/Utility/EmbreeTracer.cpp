@@ -190,7 +190,8 @@ continueBuild(void* stop,
 
 // A commit that stop can cut short. The scene then holds nothing usable: its caller rebuilds it.
 void
-commitCancellable(RTCScene scene,
+commitCancellable(RTCDevice device,
+                  RTCScene scene,
                   const std::atomic<bool>* stop)
 {
     if (stop) {
@@ -199,6 +200,8 @@ commitCancellable(RTCScene scene,
     rtcCommitScene(scene);
     if (stop) {
         rtcSetSceneProgressMonitorFunction(scene, nullptr, nullptr);
+        // Embree keeps the last error per thread; a cancelled commit would otherwise leave it for the next caller.
+        (void)rtcGetDeviceError(device);
     }
 }
 
@@ -623,7 +626,7 @@ EmbreeTracer::update(const UtilityScene::Snapshot& snapshot,
     arena.execute([&]() {
         tbb::parallel_for(std::size_t(0), toCommit.size(), [&](std::size_t i) {
             if (!wasStopped(stop)) {
-                commitCancellable(toCommit[i]->scene(), stop);
+                commitCancellable(imp.device, toCommit[i]->scene(), stop);
             }
         });
     });
@@ -644,7 +647,7 @@ EmbreeTracer::update(const UtilityScene::Snapshot& snapshot,
         imp.placements.swap(placements);
         utilityProfile::markPhase("embree: commit instance scene");
         arena.execute([&]() {
-            commitCancellable(imp.instanceScene, stop);
+            commitCancellable(imp.device, imp.instanceScene, stop);
         });
         utilityProfile::markPhase("embree: instance scene committed");
         ++imp.counters.instanceSceneBuilds;
@@ -672,7 +675,7 @@ EmbreeTracer::update(const UtilityScene::Snapshot& snapshot,
         imp.placements.swap(placements);
         if (instancesChanged) {
             arena.execute([&]() {
-                commitCancellable(imp.instanceScene, stop);
+                commitCancellable(imp.device, imp.instanceScene, stop);
             });
             ++imp.counters.instanceSceneUpdates;
         }

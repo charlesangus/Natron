@@ -36,22 +36,22 @@ Screen-space adaptive dicing for Natron Utility's subdivision surfaces. Each pat
 
 ## Phase 289.1: Bfr dicer core
 
-- [ ] M289.P1.T1 — Replace UtilitySubdivRefinement with a topology-keyed Bfr surface cache
+- [x] M289.P1.T1 — Replace UtilitySubdivRefinement with a topology-keyed Bfr surface cache
   - files: `Engine/Nodes/Scene/Utility/UtilitySubdiv.{h,cpp}`
   - approach: Build `Bfr::SurfaceFactory` output (vertex, varying and face-varying surfaces per cage face) once per topology plus face-varying channel set. Cache it with the existing budget, stats, stop check and job sharing. Remove the levels, `fitLevel`, `estimateTriangles`, `kMaxLevel` and the uniform stencils.
   - verify: gtests cover a cache hit on point edits, a cancel returning Stopped within one poll, and byte accounting.
   - size: L
-- [ ] M289.P1.T2 — Tessellate with per-edge rates and weld shared edges
+- [x] M289.P1.T2 — Tessellate with per-edge rates and weld shared edges
   - files: `Engine/Nodes/Scene/Utility/UtilitySubdiv.{h,cpp}`
   - approach: Run `Bfr::Tessellation` per face from the given edge rates and an interior rate. Evaluate cage vertices and edge points once and index them globally, so shared edges get identical vertices. Outputs are the limit points and normals, triangles, the coarse face per triangle, face-varying triangles, and varying and face-varying interpolation (the same API shape as today's). Loop uses the triangle parameterisation. Faces run in parallel, with a stop check per batch.
   - verify: P1.T4's tests.
   - size: L
-- [ ] M289.P1.T3 — Write the edge-rate function
+- [x] M289.P1.T3 — Write the edge-rate function
   - files: `Engine/Nodes/Scene/Utility/UtilityDicing.{h,cpp}` (new)
   - approach: A pure function from cage edge endpoints, mesh transforms per motion sample, a dicing-camera snapshot (view-projection per shutter sample, resolution, ortho flag), the rate, space, max level, off-screen scale and per-mesh multiplier, to integer edge rates quantised to powers of two. It also gives a cheap triangle estimate.
   - verify: gtests check that rates are monotonic in distance, Object vs Pixel space, the off-screen scale, the max-level cap, and the maximum over motion samples.
   - size: M
-- [ ] M289.P1.T4 — Write the core gtests
+- [x] M289.P1.T4 — Write the core gtests
   - files: `Tests/Scene/NatronUtilitySubdiv_Test.cpp`
   - approach: A closed Catmull-Clark mesh with mixed edge rates is watertight (every edge used twice). Loop is diced. Face-varying seams stay split. Creases are kept.
   - verify: the suite passes at the gate.
@@ -120,3 +120,4 @@ Screen-space adaptive dicing for Natron Utility's subdivision surfaces. Each pat
 - 2026-12-17: Dicing uses OpenSubdiv's Bfr per-face surfaces with per-edge-rate tessellation (opus consultant, natron-executor-5). Far::PatchTable feature-adaptive patches and a dicer over M284's uniform stencils were rejected. Bfr gives crack-free shared edges, native Loop, memory that follows screen coverage, and cancellation per batch of faces. PatchTable patches meet at unequal sizes around extraordinary vertices, which leaves cracks to stitch by hand. Uniform stencils grow 4^level before any culling. Bfr is in the image's OpenSubdiv 3.7.0. GPU tessellation stays out.
 - 2026-12-17: Dicing runs at render-pass `_Execute`, which has the real camera. `UtilityMesh::Sync` has none.
 - 2026-12-17 (user): the per-mesh override is `primvars:natron:dicingRate`, a multiplier on the scene Dicing Rate (2 = twice as coarse).
+- 2026-12-17: Phase 1 (025b27c675) built at gate 1 (run 50085967287) and all its new tests passed. `NatronUtilityGoldenTest.TexturedSubdivision{Cpu,Gpu}` moved because Bfr evaluates exact limit points where the old code used refined-cage points (7% of pixels at silhouettes, depth up to 0.4%). That is expected drift, re-recorded with `--record-goldens` at the milestone gate.

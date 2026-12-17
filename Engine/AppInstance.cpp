@@ -1561,8 +1561,10 @@ AppInstancePrivate::applyNodeCreationContext(const Plugin* plugin,
 
 // A Group without its Output or Input is not a usable group, so its creation fails as a whole.
 static void
-abortGroupInitialNodes(const NodePtr& group,
-                       const char* childPluginID)
+abortGroupInitialNodes(const AppInstance& app,
+                       const NodePtr& group,
+                       const char* childPluginID,
+                       bool isSilentCreation)
 {
     const QString text = AppInstance::tr("ERROR: The group %1 could not create its %2 node and was not created.")
                              .arg(QString::fromUtf8(group->getScriptName_mt_safe().c_str()))
@@ -1570,6 +1572,9 @@ abortGroupInitialNodes(const NodePtr& group,
     std::cerr << text.toStdString() << std::endl;
     appPTR->writeToErrorLog_mt_safe(AppInstance::tr("Node creation"), QDateTime::currentDateTime(), text);
     group->destroyNode(true, false);
+    if (!isSilentCreation) {
+        app.errorDialog(AppInstance::tr("Error while creating node").toStdString(), text.toStdString(), false);
+    }
 }
 
 NodePtr
@@ -1868,7 +1873,7 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                 args.setProperty(kCreateNodeArgsPropSettingsOpened, false);
                 output = createNode(args);
                 if (!output) {
-                    abortGroupInitialNodes(node, PLUGINID_NATRON_OUTPUT);
+                    abortGroupInitialNodes(*this, node, PLUGINID_NATRON_OUTPUT, isSilentCreation);
 
                     return NodePtr();
                 }
@@ -1884,7 +1889,7 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                 args.setProperty(kCreateNodeArgsPropSettingsOpened, false);
                 input = createNode(args);
                 if (!input) {
-                    abortGroupInitialNodes(node, PLUGINID_NATRON_INPUT);
+                    abortGroupInitialNodes(*this, node, PLUGINID_NATRON_INPUT, isSilentCreation);
 
                     return NodePtr();
                 }
@@ -2996,12 +3001,7 @@ AppInstance::execOnProjectCreatedCallback()
 
         return;
     }
-    std::string appID = getAppIDString();
-    std::string script;
-    if (appID != "app") {
-        script = script + "app = " + appID + "\nroot = " + appID;
-    }
-    script = script + "\n" + cb + "(" + appID + ")\n" + appAliasRestoreScript();
+    std::string script = moduleCallbackScript(cb + "(" + getAppIDString() + ")");
     std::string err;
     std::string output;
     if ( !NATRON_PYTHON_NAMESPACE::interpretPythonScript(script, &err, &output) ) {
@@ -3031,13 +3031,20 @@ AppInstance::getAppIDString() const
 }
 
 std::string
-AppInstance::appAliasRestoreScript() const
+AppInstance::moduleCallbackScript(const std::string& statement) const
 {
-    if (appPTR->isBackground() && (getAppIDString() != "app")) {
-        return "app = app1\n";
+    const std::string appID = getAppIDString();
+    if (appID == "app") {
+        return "\n" + statement + "\n";
+    }
+    std::string script = "app = " + appID + "\nroot = " + appID + "\n";
+    if (!appPTR->isBackground()) {
+        return script + statement + "\n";
     }
 
-    return std::string();
+    // The first app's own node declarations run `app.<name>`, so the alias must come back even
+    // when the callback raises; the exception still propagates to the caller unchanged.
+    return script + "try:\n    " + statement + "\nfinally:\n    app = app1\n    root = app\n";
 }
 
 void

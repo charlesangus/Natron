@@ -922,6 +922,19 @@ HydraGLContextFactory gFactory;
 std::atomic<std::size_t> gMemoryBudget(kDefaultMemoryBudget);
 std::atomic<std::uint64_t> gEngineBuilds(0);
 std::atomic<std::uint64_t> gEngineRenders(0);
+
+// Startup phases of the latest engine-making render, in seconds; -1 for a phase that did not run.
+std::atomic<double> gStartupReaperSeconds(-1.);
+std::atomic<double> gStartupEngineSeconds(-1.);
+std::atomic<double> gStartupFirstPassSeconds(-1.);
+// Bit 0: cancel seen before the reaper wait ended; bit 1: after newEngine; bit 2: after the first pass.
+std::atomic<int> gStartupCancelBits(0);
+
+double
+secondsSince(const std::chrono::steady_clock::time_point& start)
+{
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+}
 // How many threads waitForReaperIdle() keeps waiting for a busy reaper.
 std::atomic<int> gReaperWaiters(0);
 
@@ -2961,7 +2974,16 @@ RenderThread::makeEngine(EngineEntry& entry,
     // is made: the wait is here instead, where a cancel ends it. Only one path tracer's buffers then live at once, and
     // the reaped engine's Cycles session is closed before this one opens. Storm's thread holds the section by now and
     // has waited before entering it.
-    if (!waitForReaper(cancel, entry.rendererName, error)) {
+    gStartupReaperSeconds.store(-1., std::memory_order_relaxed);
+    gStartupEngineSeconds.store(-1., std::memory_order_relaxed);
+    gStartupCancelBits.store(0, std::memory_order_relaxed);
+    const std::chrono::steady_clock::time_point reaperStart = std::chrono::steady_clock::now();
+    const bool reaperWaited = waitForReaper(cancel, entry.rendererName, error);
+    gStartupReaperSeconds.store(secondsSince(reaperStart), std::memory_order_relaxed);
+    if (cancel && cancel->requested()) {
+        gStartupCancelBits.fetch_or(1, std::memory_order_relaxed);
+    }
+    if (!reaperWaited) {
         return false;
     }
     int threads = 0;
@@ -2971,7 +2993,12 @@ RenderThread::makeEngine(EngineEntry& entry,
     std::string startError;
     {
         TfErrorMark mark;
+        const std::chrono::steady_clock::time_point engineStart = std::chrono::steady_clock::now();
         entry.engine = newEngine(parameters, cycles, threads, cycles && CyclesAovs::subdivides(settings), _gl && RenderDelegates::isStorm(renderer), false);
+        gStartupEngineSeconds.store(secondsSince(engineStart), std::memory_order_relaxed);
+        if (cancel && cancel->requested()) {
+            gStartupCancelBits.fetch_or(2, std::memory_order_relaxed);
+        }
         ++gEngineBuilds;
         // The engine reports a delegate it could not start as coding errors and renders nothing.
         if (entry.engine->GetCurrentRendererId() != TfToken(renderer)) {
@@ -3324,6 +3351,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     entry.errors.clear();
     entry.device.clear();
     entry.trace = HydraRender::RenderTrace();
+    gStartupFirstPassSeconds.store(-1., std::memory_order_relaxed);
     entry.samples = -1;
     entry.targetSamples = -1;
     entry.engineLost = false;
@@ -3458,7 +3486,16 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 const std::uint64_t convergedBefore = waitsForConverged ? UtilityRenderBuffer::convergedCount() : 0;
                 passRan = true;
                 ++entry.trace.passes;
-                if (!renderGuarded(engine, stage->GetPseudoRoot(), params, &renderFailure)) {
+                const bool firstPass = entry.trace.passes == 1;
+                const std::chrono::steady_clock::time_point passStart = std::chrono::steady_clock::now();
+                const bool passOk = renderGuarded(engine, stage->GetPseudoRoot(), params, &renderFailure);
+                if (firstPass) {
+                    gStartupFirstPassSeconds.store(secondsSince(passStart), std::memory_order_relaxed);
+                    if (cancel && cancel->requested()) {
+                        gStartupCancelBits.fetch_or(4, std::memory_order_relaxed);
+                    }
+                }
+                if (!passOk) {
                     break;
                 }
                 // The progress is read before the convergence: once it shows the new render, the
@@ -5696,6 +5733,20 @@ std::uint64_t
 getEngineBuildCount()
 {
     return gEngineBuilds.load();
+}
+
+StartupTiming
+getStartupTiming()
+{
+    StartupTiming timing;
+    timing.reaperSeconds = gStartupReaperSeconds.load(std::memory_order_relaxed);
+    timing.engineSeconds = gStartupEngineSeconds.load(std::memory_order_relaxed);
+    timing.firstPassSeconds = gStartupFirstPassSeconds.load(std::memory_order_relaxed);
+    const int bits = gStartupCancelBits.load(std::memory_order_relaxed);
+    timing.cancelledAfterReaper = (bits & 1) != 0;
+    timing.cancelledAfterEngine = (bits & 2) != 0;
+    timing.cancelledAfterFirstPass = (bits & 4) != 0;
+    return timing;
 }
 
 int

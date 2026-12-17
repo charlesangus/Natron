@@ -635,7 +635,11 @@ TEST_F(USDRenderMoonRayTest, AbortOfALargeFrameReturnsPromptly)
     const CancelLatencyTestUtils::Aborted aborted = CancelLatencyTestUtils::renderAbortedIntoFirstPass(request, 300);
     EXPECT_FALSE(aborted.rendered);
     ASSERT_TRUE(aborted.abortSeen) << "the render ended before it was aborted: " << aborted.error;
-    std::printf("[ ABORT    ] MoonRay %dx%d: render() returned %.3f s after the abort\n", kLargeSize, kLargeSize, aborted.seconds);
+    const HydraRender::StartupTiming startup = HydraRender::getStartupTiming();
+    std::printf("[ ABORT    ] MoonRay %dx%d: render() returned %.3f s after the abort, %llu engines made; reaper wait %.3f s (cancelled %d), newEngine %.3f s (cancelled %d), first pass %.3f s (cancelled %d)\n",
+                kLargeSize, kLargeSize, aborted.seconds, static_cast<unsigned long long>(HydraRender::getEngineBuildCount()),
+                startup.reaperSeconds, startup.cancelledAfterReaper, startup.engineSeconds, startup.cancelledAfterEngine,
+                startup.firstPassSeconds, startup.cancelledAfterFirstPass);
     EXPECT_LT(aborted.seconds, 1.) << aborted.error;
     EXPECT_NE(std::string::npos, aborted.error.find("cancelled")) << aborted.error;
     EXPECT_LT(reaped, EngineReaper::instance().getReapedCount()) << "the aborted engine was not handed to the reaper";

@@ -30,7 +30,7 @@ Make every input of a node reachable without moving other arrows. Today `NodeGui
   - verify: an Xvfb script at 1920x1080 builds Read → RotoPaint, Ctrl+drops a second Read's output on RotoPaint's body, picks Vectors, and asserts the input connected while Source and Bg are unchanged; one undo restores the previous state; a plain drop still connects the preferred input. A screenshot of the open picker goes to the user.
   - size: M
 
-- [ ] M491.P1.T2 — Add Connect Input to the node context menu
+- [x] M491.P1.T2 — Add Connect Input to the node context menu
   - files: `Gui/NodeGraph35.cpp`, `Gui/NodeInputPicker.cpp`, `Tests/gui/extra_input_picker.py`, the node graph docs page under `Documentation/`
   - approach: when the right-click lands on a node and exactly one other node is selected, add a "Connect Input" submenu filled by `NodeInputPicker`'s list builder, connecting the selected node. Add the tooltip and doc text for both gestures.
   - verify: the same Xvfb script right-clicks RotoPaint with the Read selected, picks Vectors and asserts the connection and single-step undo; a screenshot of the menu goes to the user.
@@ -42,3 +42,4 @@ Make every input of a node reachable without moving other arrows. Today `NodeGui
 
 - 2026-11-17 — **Picker only, opened by Ctrl+drop and right-click (user):** chosen over side stubs and a layout change, and over opening the list on every drop, so the common drop is unchanged.
 - 2026-12-17 (user): wants to try the picker hands-on before sign-off. UAT AppImage plus steps .md after P1.T2 (context menu) lands.
+- 2026-12-17: P1.T2 is done (7eca41ab20). Gate 2 (run 50172702164) passed ctest 1429/1429 and GUI 39/0. The UAT AppImage `Natron-m491-extra-input-picker` and its steps .md are staged in build/appimages. Docs are in `docs/node-graph-input-picker.md`, because the repo has no `Documentation/` node graph page.

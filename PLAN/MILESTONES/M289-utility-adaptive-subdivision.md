@@ -59,27 +59,27 @@ Screen-space adaptive dicing for Natron Utility's subdivision surfaces. Each pat
 
 ## Phase 289.2: Hydra integration and settings
 
-- [ ] M289.P2.T1 — Replace the level settings with the dicing settings
+- [x] M289.P2.T1 — Replace the level settings with the dicing settings
   - files: `Engine/Nodes/Scene/Utility/UtilitySubdiv.h`, `Engine/Nodes/Scene/Utility/UtilityRenderDelegate.cpp`, `Engine/Nodes/Scene/UtilitySettings.cpp`
   - approach: Add the keys and knobs from Scope, with Cycles' defaults, ranges and tooltips adapted to Utility. Grey out the dicing knobs while the toggle is off, as `CyclesSettings.cpp` does. Labels are readable script names.
   - verify: a settings gtest checks knob names and defaults, and that `subdivLevel` is gone.
   - size: M
-- [ ] M289.P2.T2 — Strip the level logic from UtilityMesh; sync only builds surfaces
+- [x] M289.P2.T2 — Strip the level logic from UtilityMesh; sync only builds surfaces
   - files: `Engine/Nodes/Scene/Utility/UtilityMesh.{h,cpp}`
   - approach: Delete `subdivLevel()` and the primvar and refineLevel precedence. Reshape `syncSubdivTopology` to get the Bfr surfaces when the toggle is on and the scheme is not none, then mark the mesh as needing a dice. Primvars ride the next dice.
   - verify: the Subdiv tests compile and pass with the toggle on and off.
   - size: L
-- [ ] M289.P2.T3 — Dice at render-pass execute with the camera
+- [x] M289.P2.T3 — Dice at render-pass execute with the camera
   - files: `Engine/Nodes/Scene/Utility/UtilityRenderPass.cpp`, `UtilityRenderParam`, `UtilityMesh.cpp`, `UtilityScene`
   - approach: Snapshot the dicing camera (the `dicingCamera` sprim, or the pass camera) for each shutter sample. Re-dice, in parallel, the meshes whose quantised rates changed, and push points, normals and primvars into UtilityScene before the BVH and raster upload. A setting change marks only subdivided meshes. A cancel leaves the previous tessellation in place.
   - verify: P3.T2's tests.
   - size: L
-- [ ] M289.P2.T4 — Add the scene-wide triangle budget
+- [x] M289.P2.T4 — Add the scene-wide triangle budget
   - files: `Engine/Nodes/Scene/Utility/UtilityRenderPass.cpp`, `UtilityDicing.cpp`
   - approach: Sum the per-mesh estimates. Over `maxSubdivTriangles`, scale the rate up uniformly, dice once and warn once. This also bounds GPU VRAM.
   - verify: a gtest with a huge cage under a small budget stays under it and warns.
   - size: M
-- [ ] M289.P2.T5 — Dice motion and instances from one tessellation
+- [x] M289.P2.T5 — Dice motion and instances from one tessellation
   - files: `Engine/Nodes/Scene/Utility/UtilityMesh.cpp`, `UtilityInstancer.cpp`
   - approach: Evaluate each coarse motion sample on the shared tessellation. Instanced prototypes take the finest rate over their instances.
   - verify: NatronUtilityMotion_Test is extended to diced motion blur.
@@ -102,12 +102,12 @@ Screen-space adaptive dicing for Natron Utility's subdivision surfaces. Each pat
   - approach: Two Catmull-Clark spheres, one near and one far, against a contrasting backdrop in ray mode. The near silhouette is smooth and the far one faceted, with no cracks. A ≤256 px half-float crop per device, recorded with the gate's `--record-goldens`. It replaces the level goldens.
   - verify: the golden compares at the gate.
   - size: M
-- [ ] M289.P3.T4 — Update docs and tooltips
+- [x] M289.P3.T4 — Update docs and tooltips
   - files: `Engine/Nodes/Scene/docs/USDRender.md`
   - approach: Utility joins the shared subdivision section. Describe dicing, the off-screen scale and the budget, and note that Loop is native here.
   - verify: a text review.
   - size: M
-- [ ] M289.P3.T5 — Add a GUI check for the viewer
+- [x] M289.P3.T5 — Add a GUI check for the viewer
   - files: `Tests/gui/m289_utility_dicing.py`
   - approach: Under Xvfb at 1920x1080: turn the toggle on in the viewer, change the refine level (nothing changes), orbit the camera (it re-dices with no stall), and take screenshots for sign-off.
   - verify: a remote `--gui` run, with the screenshots sent to the user.

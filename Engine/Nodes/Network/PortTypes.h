@@ -155,8 +155,8 @@ std::string portNoSharedTargetReason();
 
 /**
  * @brief Whether output, of a node built for outputTargets, may feed input, of a node built for
- * inputTargets: the nodes must share a target, and on at least one shared target output must
- * convert to input. When it may not, *reason, if given, says why: "no shared target", or
+ * inputTargets: the nodes must share a target, among output's own targets when it lists any,
+ * and on at least one shared target output must convert to input. When it may not, *reason, if given, says why: "no shared target", or
  * "<output type> cannot feed <input type>".
  **/
 bool canConnectPorts(const std::vector<std::string>& outputTargets,

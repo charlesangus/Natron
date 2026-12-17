@@ -627,9 +627,9 @@ layoutTakesPipe(const NetworkNodeLayout& layout,
         if (!output) {
             return false;
         }
+        // An untyped node takes what any of its variants takes on a port of the same name.
         for (const NetworkAttribute* attribute : initialPortsOf(layout)) {
-            const std::vector<std::string>& inputTargets = attribute->targets.empty() ? layout.targets : attribute->targets;
-            if (canConnectPorts(fixedTargets, *output, inputTargets, attribute->port)) {
+            if (!NetworkNode::layoutsTakingOutput(layout, attribute->name, fixedTargets, *output).empty()) {
                 return true;
             }
         }

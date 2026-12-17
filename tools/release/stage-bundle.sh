@@ -567,6 +567,17 @@ if [[ -n "$MOONRAY_PREFIX" && -f "$MOONRAY_PREFIX/plugin/pxr/plugInfo.json" ]]; 
         chmod u+w "$staged_moonray_file"
         patchelf --set-rpath "\$ORIGIN/${moonray_up}lib:\$ORIGIN/${moonray_up}moonray/lib64" "$staged_moonray_file"
     done < <(find "$MOONRAY_DEST" -type f 2>/dev/null)
+    moonray_mtlx_prefix="$(find "$MOONRAY_PREFIX/rdl2dso" -maxdepth 1 -name 'ND_*.so' | wc -l)"
+    moonray_mtlx_staged="$(find "$MOONRAY_DEST/rdl2dso" -maxdepth 1 -name 'ND_*.so' | wc -l)"
+    if [[ "$moonray_mtlx_staged" -ne "$moonray_mtlx_prefix" ]]; then
+        echo "error: staged $moonray_mtlx_staged of MoonRay's $moonray_mtlx_prefix MaterialX shader DSOs" >&2
+        exit 1
+    fi
+    if [[ "$moonray_mtlx_prefix" -gt 0 && ! -f "$MOONRAY_DEST/lib64/libmoonray_mtlx_map.so" ]]; then
+        echo "error: MoonRay's MaterialX shaders are staged without lib64/libmoonray_mtlx_map.so" >&2
+        exit 1
+    fi
+    echo "Staged $moonray_mtlx_staged MoonRay MaterialX shader DSOs"
 
     stage_oidn_cpu_modules "$MOONRAY_PREFIX/lib64/libdenoiser.so"
 elif [[ "${NATRON_RELEASE_WITHOUT_MOONRAY:-0}" == "1" ]]; then

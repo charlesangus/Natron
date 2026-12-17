@@ -337,6 +337,9 @@ canConnectPorts(const std::vector<std::string>& outputTargets,
         if (std::find(inputTargets.begin(), inputTargets.end(), target) == inputTargets.end()) {
             continue;
         }
+        if (!output.targets.empty() && (std::find(output.targets.begin(), output.targets.end(), target) == output.targets.end())) {
+            continue;
+        }
         shared = true;
         if (portConvertsOn(target, output, input)) {
             return true;

@@ -42,6 +42,8 @@
 #include <QJsonValue>
 
 #include "Engine/Nodes/Network/PortTypes.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxLibrary.h"
+#include "Engine/Nodes/Scene/Shaders/MtlxManifest.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -1060,6 +1062,14 @@ registerShaderPortTypeTables()
     preview.b = 96;
     registerNetworkTargetColor(kRendererPreview, preview);
     registerNetworkTargetLabel(kRendererPreview, rendererLabel(kRendererPreview));
+    // No conversions for MaterialX: its nodes connect equal types only.
+    registerPortTypeTable(kShaderTargetMaterialX, mtlxPortTypeTable());
+    PortColor materialX;
+    materialX.r = 168;
+    materialX.g = 104;
+    materialX.b = 216;
+    registerNetworkTargetColor(kShaderTargetMaterialX, materialX);
+    registerNetworkTargetLabel(kShaderTargetMaterialX, "MaterialX");
 
     PortConversions conversions;
     conversions.classes = numericPortConversions();
@@ -1115,6 +1125,7 @@ registerBuiltinShaderPlugins()
             }
         }
     }
+    registered += registerMtlxShaderPlugins(MtlxLibrary::standard());
 
     return registered;
 }

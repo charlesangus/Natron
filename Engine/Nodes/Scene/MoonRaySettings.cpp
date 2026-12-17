@@ -167,7 +167,7 @@ make()
     add("depth", sceneVariable("max_depth", "maxDepth", "The most diffuse, glossy and mirror bounces in total, and a ceiling for those three limits; volumes have their own. Lower is faster but darker; 5 is a good start.", VtValue(5), 0, 32));
     add("depth", sceneVariable("max_diffuse_depth", "maxDiffuseDepth", "The most bounces off matte surfaces. Higher brightens interiors and corners and takes longer; 2 is a good start, 3 or 4 for interiors.", VtValue(2), 0, 32));
     add("depth", sceneVariable("max_glossy_depth", "maxGlossyDepth", "The most bounces off shiny surfaces. Higher shows reflections within reflections and takes longer; 2 is a good start.", VtValue(2), 0, 32));
-    add("depth", sceneVariable("max_mirror_depth", "maxMirrorDepth", "The most bounces off mirror-like surfaces. Higher shows more mirrors within mirrors and takes longer; 3 is a good start.", VtValue(3), 0, 32));
+    add("depth", sceneVariable("max_mirror_depth", "maxMirrorDepth", "The most bounces off mirror-like surfaces. Higher shows more mirrors within mirrors and takes longer; 8 is a good start.", VtValue(8), 0, 32));
     add("depth", sceneVariable("max_volume_depth", "maxVolumeDepth", "How many bounces a ray may have taken and still see volumes; after that they are ignored. Higher shows volumes in reflections and bounced light and takes longer; 1 is a good start.", VtValue(1), 0, 32));
 
     {

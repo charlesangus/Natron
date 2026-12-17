@@ -70,6 +70,8 @@ class QWheelEvent;
 
 NATRON_NAMESPACE_ENTER
 
+class MtlxColour;
+
 namespace EngineLifecycle {
 class TryWaiter;
 }
@@ -1338,6 +1340,12 @@ public:
     // The background colour as it shows: through the display transform, without the viewer's gain
     // and gamma, which act on rendered pixels only.
     void getBackgroundColor(float rgb[3]) const;
+
+    /**
+     * @brief The colour the progressive render converts MaterialX constants into; null leaves them
+     * as authored. A change of its cacheKey() retranslates the materials and restarts the render.
+     **/
+    void setMtlxColour(const std::shared_ptr<const MtlxColour>& colour);
 
     /**
      * @brief The cap on the samples per pixel of a progressive render; <= 0 for the delegate's

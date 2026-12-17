@@ -190,8 +190,9 @@ private:
     virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
     virtual void onCurrentFrameMetadataChanged(const NodeMetadata& metadata) OVERRIDE FINAL;
 
-    // The Source's layer sets, parsed once per distinct metadata and kept while their sidecar
-    // manifests are unchanged on disk.
+    // The Source's layer sets, parsed once per distinct metadata. Sidecar manifests are statted
+    // only when the metadata comes in storage not seen before, as a reloaded Read's does: the
+    // lookups of a render stay off the file system, which may be network storage.
     std::shared_ptr<const std::vector<CryptomatteSupport::LayerSet>> layerSetsAt(double time, ViewIdx view) const WARN_UNUSED_RETURN;
 
     // The layer set, rank layers, IDs and messages a render at time and view keys with.
@@ -229,7 +230,8 @@ private:
 
     void onPickRead(const PickRequest& request, bool found, std::uint32_t id);
 
-    // applyPickedId() naming id through set.
+    // Takes the set rather than resolving one, so that a pick is named through the manifest of
+    // the frame it was read at, not the current frame's.
     void applyPickedIdIn(const CryptomatteSupport::LayerSet* set, std::uint32_t id, bool remove);
 
     KnobChoiceWPtr _layer;
@@ -242,8 +244,10 @@ private:
     KnobBoolWPtr _previewMode;
 
     struct SetsMemo {
-        // Kept so that metadata sharing its storage is found without hashing.
-        ImageMetadata metadata;
+        // Every storage seen with these contents, most recent first, so that each one is found
+        // without hashing: the views and frames of a Source often carry equal metadata in
+        // separate storage, and replacing one with the other would make them hash in turn.
+        std::vector<ImageMetadata> storages;
         U64 hash = 0;
         std::shared_ptr<const std::vector<CryptomatteSupport::LayerSet>> sets;
     };

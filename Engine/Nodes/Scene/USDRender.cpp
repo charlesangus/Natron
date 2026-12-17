@@ -3492,29 +3492,6 @@ USDRender::engineLossWarning(U64 hash)
     return _engineLossWarning;
 }
 
-void
-USDRender::refreshDownstreamPanels()
-{
-    NodePtr node = getNode();
-
-    if (!node) {
-        return;
-    }
-    std::set<const Node*> visited;
-    std::vector<NodePtr> toVisit;
-    visited.insert(node.get());
-    node->appendOutputsWithGroupRedirection(&toVisit);
-    while (!toVisit.empty()) {
-        NodePtr output = std::move(toVisit.back());
-        toVisit.pop_back();
-        if (!output || !visited.insert(output.get()).second) {
-            continue;
-        }
-        output->refreshPanelInputRelatedData();
-        output->appendOutputsWithGroupRedirection(&toVisit);
-    }
-}
-
 std::string
 USDRender::followRenderedAovs(U64 hash,
                               double time,
@@ -3618,14 +3595,21 @@ USDRender::followRenderedAovs(U64 hash,
     }
     // The layers and metadata change under the same hash, and the readers are refreshed on the main thread.
     if (layersChanged || metadataChanged) {
-        QMetaObject::invokeMethod(this, [this, layersChanged]() {
-            invalidateOutputMetadata();
-            if (layersChanged) {
-                // The layers moved under an unchanged hash, so nothing else re-lists the layer menus downstream, the viewers' among them.
-                refreshMetadataSideEffects();
-            } else {
-                refreshDownstreamPanels();
-            } }, Qt::QueuedConnection);
+        const int changes = (layersChanged ? eAovRefreshLayers : 0) | (metadataChanged ? eAovRefreshMetadata : 0);
+        // A burst of frames (playback, prefetch) queues one refresh, not one per frame.
+        if (_aovRefreshPending.fetch_or(changes) == 0) {
+            QMetaObject::invokeMethod(this, [this]() {
+                // Taken before the invalidation: a frame stored after it queues another refresh.
+                const int pending = _aovRefreshPending.exchange(0);
+                invalidateOutputMetadata();
+                if (pending & eAovRefreshLayers) {
+                    // The layers moved under an unchanged hash, so nothing else re-lists the layer menus downstream, the viewers' among them.
+                    refreshMetadataSideEffects();
+                } else {
+                    // The metadata revision invalidateOutputMetadata() moved refreshes a hidden panel when it is shown.
+                    Node::refreshShownSettingsPanels();
+                } }, Qt::QueuedConnection);
+        }
     }
     if (!rejected.isEmpty()) {
         formatWarnings.push_back(tr("No layer renders for the RenderVars %1.").arg(rejected.join(QString::fromUtf8(", "))));

@@ -127,7 +127,8 @@ const uint32_t kCryptomatteGpuPreview = 1;
 const uint32_t kCryptomatteGpuMatteOnly = 2;
 const uint32_t kCryptomatteGpuPassThrough = 4;
 const std::size_t kCryptomatteGpuMaxParamBytes = 65536;
-// Layer sets kept for this many distinct Source metadata.
+// Covers the frames and views render threads key at once; each entry holds its metadata alive,
+// manifests included, so the memo stays small.
 const std::size_t kSetsMemoSize = 8;
 
 bool
@@ -541,42 +542,57 @@ Cryptomatte::layerSetsAt(double time,
                          ViewIdx view) const
 {
     const ImageMetadata metadata = getSourceMetadata(time, view);
-    // Holding the lock only to search and insert: hashing, statting sidecars and parsing would
-    // otherwise serialise every render thread.
-    const auto find = [this, &metadata](const auto& matches) {
+    {
         std::lock_guard<std::mutex> lock(_setsMutex);
         for (std::size_t i = 0; i < _setsMemo.size(); ++i) {
-            if (matches(_setsMemo[i])) {
+            const std::vector<ImageMetadata>& storages = _setsMemo[i].storages;
+            if (std::any_of(storages.begin(), storages.end(), [&metadata](const ImageMetadata& seen) { return seen.sharesStorageWith(metadata); })) {
                 std::rotate(_setsMemo.begin(), _setsMemo.begin() + i, _setsMemo.begin() + i + 1);
-                // Equal contents in new storage: the next lookup of this storage needs no hash.
-                _setsMemo.front().metadata = metadata;
 
                 return _setsMemo.front().sets;
             }
         }
-
-        return std::shared_ptr<const std::vector<LayerSet>>();
-    };
-    std::shared_ptr<const std::vector<LayerSet>> sets = find([&metadata](const SetsMemo& memo) { return memo.metadata.sharesStorageWith(metadata); });
-    if (sets && CryptomatteSupport::sidecarsCurrent(*sets)) {
-        return sets;
     }
+
+    // Outside the lock: hashing, statting sidecars and parsing would otherwise serialise every
+    // render thread.
     const U64 hash = metadata.hash();
-    if (!sets) {
-        sets = find([hash](const SetsMemo& memo) { return memo.hash == hash; });
-        if (sets && CryptomatteSupport::sidecarsCurrent(*sets)) {
-            return sets;
+    std::shared_ptr<const std::vector<LayerSet>> sets;
+    {
+        std::lock_guard<std::mutex> lock(_setsMutex);
+        for (const SetsMemo& memo : _setsMemo) {
+            if (memo.hash == hash) {
+                sets = memo.sets;
+                break;
+            }
         }
     }
+    if (!sets || !CryptomatteSupport::sidecarsCurrent(*sets)) {
+        sets = std::make_shared<const std::vector<LayerSet>>(CryptomatteSupport::layerSetsOf(metadata));
+    }
 
-    sets = std::make_shared<const std::vector<LayerSet>>(CryptomatteSupport::layerSetsOf(metadata));
     std::lock_guard<std::mutex> lock(_setsMutex);
-    _setsMemo.erase(std::remove_if(_setsMemo.begin(), _setsMemo.end(), [hash](const SetsMemo& memo) { return memo.hash == hash; }), _setsMemo.end());
-    SetsMemo memo;
-    memo.metadata = metadata;
-    memo.hash = hash;
-    memo.sets = sets;
-    _setsMemo.insert(_setsMemo.begin(), std::move(memo));
+    std::vector<SetsMemo>::iterator found = std::find_if(_setsMemo.begin(), _setsMemo.end(), [hash](const SetsMemo& memo) { return memo.hash == hash; });
+    if (found == _setsMemo.end()) {
+        SetsMemo memo;
+        memo.hash = hash;
+        found = _setsMemo.insert(_setsMemo.begin(), std::move(memo));
+    } else {
+        std::rotate(_setsMemo.begin(), found, found + 1);
+        found = _setsMemo.begin();
+    }
+    if (found->sets != sets) {
+        // Parsed afresh: the storages seen with the stale sets would serve them unchecked.
+        found->sets = sets;
+        found->storages.clear();
+    }
+    std::vector<ImageMetadata>& storages = found->storages;
+    if (std::none_of(storages.begin(), storages.end(), [&metadata](const ImageMetadata& seen) { return seen.sharesStorageWith(metadata); })) {
+        storages.insert(storages.begin(), metadata);
+    }
+    if (storages.size() > kSetsMemoSize) {
+        storages.resize(kSetsMemoSize);
+    }
     if (_setsMemo.size() > kSetsMemoSize) {
         _setsMemo.resize(kSetsMemoSize);
     }

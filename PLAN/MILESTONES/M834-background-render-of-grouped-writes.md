@@ -53,3 +53,5 @@ Scouting shows the fix is small: `ProcessHandler`'s constructor builds the argum
 - The resolver handled dotted names correctly; `Engine/AppInstance.cpp` is unchanged. Error cases assert the thrown exception text.
 - `ProcessHandler` reads the writer's node without a released-node guard, as the old `getScriptName_mt_safe()` call did: its only caller, `AppInstancePrivate::makeRenderProcess`, holds a live writer.
 - Review round 1 (PR #691): 6 findings fixed, 1 declined (merging the restart test into a shared helper would hide its saved-path and queued-state checks). The GUI script's natron.log check was dropped: release builds never write the process log there.
+
+Shipped: PR #691 squash-merged as 992137e4b2 on 2026-12-17.

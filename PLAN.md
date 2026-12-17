@@ -891,7 +891,7 @@ future core work has solid ground to build on.
 | M830 | CardProject25D Follow-ups | done | M437 | natron-executor-5 | E23 | F25 |  | [M830-cardproject25d-follow-ups.md](PLAN/MILESTONES/M830-cardproject25d-follow-ups.md) |
 | M831 | GPU Pipeline Warm-up | todo | - |  | E5 |  |  | [M831-gpu-pipeline-warm-up.md](PLAN/MILESTONES/M831-gpu-pipeline-warm-up.md) |
 | M833 | Scene Layer Key Stale Hashes | todo | - |  | E14 |  |  | [M833-scene-layer-key-stale-hashes.md](PLAN/MILESTONES/M833-scene-layer-key-stale-hashes.md) |
-| M834 | Background Render Of Grouped Writes | doing | - | natron-executor-6 | E14 |  |  | [M834-background-render-of-grouped-writes.md](PLAN/MILESTONES/M834-background-render-of-grouped-writes.md) |
+| M834 | Background Render Of Grouped Writes | done | - | natron-executor-6 | E14 |  |  | [M834-background-render-of-grouped-writes.md](PLAN/MILESTONES/M834-background-render-of-grouped-writes.md) |
 | M835 | Gate Flakes And Weak Checks | todo | - |  | E14 |  |  | [M835-gate-flakes-and-weak-checks.md](PLAN/MILESTONES/M835-gate-flakes-and-weak-checks.md) |
 | M836 | GUI Watchdog Native Stacks | done | - | natron-executor-6 | E2 |  |  | [M836-gui-watchdog-native-stacks.md](PLAN/MILESTONES/M836-gui-watchdog-native-stacks.md) |
 | M837 | 3D View Live Texture Alpha | todo | M819 |  | E9 |  |  | [M837-3d-view-live-texture-alpha.md](PLAN/MILESTONES/M837-3d-view-live-texture-alpha.md) |

@@ -1,5 +1,10 @@
 ## Pending
 
+- Test failures in the M289 - Utility Adaptive Subdivision gate 1 (run 50085967287), not from that branch:
+  - `USDRenderMoonRayDeepTest` failed `OpacityOnlyGivesFogTheCoverageOfFull` and `VolumeCompressionResMergesFogSamples`, then passed on retry.
+  - `NatronUtilityRasterPart4` failed, then passed on retry.
+  - These are the known MoonRay deep tolerance flakes and raster stall, for M835 - Gate Flakes And Weak Checks.
+  - refs: M289, M835 · type: change-request · from: natron-executor-5 · 2026-12-17
 ### 2026-12-17T16:30:00Z — change-request
 - refs: M875
 - Flakes in PR CI of M875 - Groups As Attributes (run 50059964060, debug), which touches no render code: `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore`, `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull`, `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (45.8 s; the branch predates M857 - MoonRay Deep Abort Timing Flake) and `USDRenderViewerRefineTest.AnEngineLostTwiceRendersTheFinalSamplesWithAWarning`. Add to the MoonRay deep tolerance work filed for M835 and the viewer refine flake already filed.

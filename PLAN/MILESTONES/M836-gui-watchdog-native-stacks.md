@@ -71,3 +71,5 @@ How it works today: `Tests/gui/run-gui-test.sh` runs Natron under `timeout -k 30
 - No `app.resetProject()`-style second self-test case; the QMessageBox case stands for it.
 - The dev host has no Docker, eu-stack or gdb; native-stacks.sh was checked only through its /proc fallback there. The remote runner's ptrace result is recorded after the gate.
 - Remote runner (gate run 49935450862, AppImage of run 49922113033): the dumper runs as uid 0 with ptrace_scope 1, eu-stack 0.194 and gdb 16.3 present; the self-test's `native-stacks.txt` shows the main thread in `QDialog::exec`, and `modal.txt` names the QMessageBox, its text and buttons. `m177_background_frozen` passed; `m114_rebuild_undo` failed identically with main's harness (control run 49938478749), so it is pre-existing and filed to the inbox. That gate's self-test run stands for the "deliberately blocked script" check, so no temporary commit was needed.
+
+Shipped: PR #690 squash-merged as 1b0cc889ed on 2026-12-17.

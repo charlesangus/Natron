@@ -893,7 +893,7 @@ future core work has solid ground to build on.
 | M833 | Scene Layer Key Stale Hashes | todo | - |  | E14 |  |  | [M833-scene-layer-key-stale-hashes.md](PLAN/MILESTONES/M833-scene-layer-key-stale-hashes.md) |
 | M834 | Background Render Of Grouped Writes | doing | - | natron-executor-6 | E14 |  |  | [M834-background-render-of-grouped-writes.md](PLAN/MILESTONES/M834-background-render-of-grouped-writes.md) |
 | M835 | Gate Flakes And Weak Checks | todo | - |  | E14 |  |  | [M835-gate-flakes-and-weak-checks.md](PLAN/MILESTONES/M835-gate-flakes-and-weak-checks.md) |
-| M836 | GUI Watchdog Native Stacks | doing | - | natron-executor-6 | E2 |  |  | [M836-gui-watchdog-native-stacks.md](PLAN/MILESTONES/M836-gui-watchdog-native-stacks.md) |
+| M836 | GUI Watchdog Native Stacks | done | - | natron-executor-6 | E2 |  |  | [M836-gui-watchdog-native-stacks.md](PLAN/MILESTONES/M836-gui-watchdog-native-stacks.md) |
 | M837 | 3D View Live Texture Alpha | todo | M819 |  | E9 |  |  | [M837-3d-view-live-texture-alpha.md](PLAN/MILESTONES/M837-3d-view-live-texture-alpha.md) |
 | M838 | Scene Index Option Compare | todo | M626 |  | E9 |  |  | [M838-scene-index-option-compare.md](PLAN/MILESTONES/M838-scene-index-option-compare.md) |
 | M839 | View-Only Layer Entries | todo | M586 |  | E27 |  |  | [M839-view-only-layer-entries.md](PLAN/MILESTONES/M839-view-only-layer-entries.md) |

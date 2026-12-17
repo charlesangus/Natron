@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-17T09:40:00Z — change-request
+- refs: M875
+- Flake: `Tests/gui/m337_spreadsheet_geo.py` failed one check, "[scene graph] the Scene Graph lists the grid's scene", in the gate of M875 - Groups As Attributes (run 50004385817). M875 changes no Gui files and nothing on that path; the step waits for the lazily filled Scene Graph tree to list rows, so it looks like a timing race. Make the wait poll for the rows instead of a fixed settle.
+
 - Test failures in the release gate of M290 - Native Cryptomatte Keyer (run 49972854380), none from that branch's code:
   - `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed, and failed again on its ctest retry.
     - The abort took 1.051 s against 1 s, the known uncancellable first pass.

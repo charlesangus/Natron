@@ -620,6 +620,13 @@ USDRender::onNodeHashChanged(U64 hash)
     // to hold, and a camera edit, which moves the hash only, must find the spec under that scope.
     NativeEffectBase::onNodeHashChanged(hash);
     scheduleSettingsPrimMenuRefresh();
+    _cooks.onHashChanged(hash);
+}
+
+void
+USDRender::abortCooksStaleAfterEdit()
+{
+    _cooks.abortStaleAfterEdit();
 }
 
 void
@@ -3084,6 +3091,10 @@ USDRender::render(const RenderActionArgs& args)
 
         return eStatusFailed;
     };
+    const LoopEndCooks::Scope running(&_cooks);
+    if (running.editedSinceStart()) {
+        return eStatusFailed;
+    }
 
     RenderSetup setup;
     std::string error;
@@ -3117,7 +3128,7 @@ USDRender::render(const RenderActionArgs& args)
 
         return std::string();
     };
-    request.aborted = [this, noRoom]() { return aborted() || !noRoom().empty(); };
+    request.aborted = [this, noRoom, &running]() { return running.editedSinceStart() || aborted() || !noRoom().empty(); };
     request.interactive = rendersForViewer();
     const AbortableRenderInfoPtr refinement = getRefinementInfo();
     const U64 renderHash = getRenderHash();
@@ -3375,6 +3386,10 @@ USDRender::renderDeep(const DeepRenderActionArgs& args)
 
         return eStatusFailed;
     };
+    const LoopEndCooks::Scope running(&_cooks);
+    if (running.editedSinceStart()) {
+        return eStatusFailed;
+    }
 
     RenderSetup setup;
     std::string error;
@@ -3406,7 +3421,7 @@ USDRender::renderDeep(const DeepRenderActionArgs& args)
 
         return std::string();
     };
-    request.aborted = [this, noRoom]() { return aborted() || !noRoom().empty(); };
+    request.aborted = [this, noRoom, &running]() { return running.editedSinceStart() || aborted() || !noRoom().empty(); };
     request.interactive = rendersForViewer();
     request.threads = appPTR->getStableNCPUsForEffect();
 
@@ -3866,12 +3881,17 @@ USDRender::renderGpu(const GpuRenderArgs& args)
 {
 #ifdef NATRON_HAVE_GPU
     const utilityProfile::Span timed("usdrender_region");
+    const LoopEndCooks::Scope running(&_cooks);
+    if (running.editedSinceStart()) {
+        return eStatusFailed;
+    }
     // A failure here leaves no message: the frame renders again on the CPU, which reports it.
     RenderSetup setup;
     std::string error;
     if (!prepareRender(args.query.time, args.query.view, args.query.mappedScale.toMipmapLevel(), args.query.plane.getLayerID() == "primId", &setup, &error)) {
         return eStatusFailed;
     }
+    setup.request.aborted = [this, &running]() { return running.editedSinceStart() || aborted(); };
     const ImageLayerDesc& plane = args.query.plane;
     HydraRender::PlaneWindow window;
     window.plane = plane.isColorLayer() ? HydraRender::ePlaneColor : (plane.getLayerID() == "depth") ? HydraRender::ePlaneDepth
@@ -3882,7 +3902,6 @@ USDRender::renderGpu(const GpuRenderArgs& args)
     window.x2 = args.outputRect.x2 - setup.pixels.x1;
     window.y2 = args.outputRect.y2 - setup.pixels.y1;
     if (setup.request.renderer == kRenderDelegateUtilityId) {
-        setup.request.aborted = [this]() { return aborted(); };
         setup.request.threads = appPTR->getNCPUsAvailableForEffect();
         setup.request.interactive = rendersForViewer();
         if (refines(args.refinement)) {

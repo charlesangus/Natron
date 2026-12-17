@@ -14,8 +14,10 @@ Storm), into USDRender (Headlight on), viewed in Viewer1 at frame 6 and written 
   - turns on the settings' Disable Motion Blur: no closed-shutter warning; turns it off, closes the
     camera's shutter (Shutter 0): USDRender warns that the shutter is closed;
   - with Motion Blur on in the viewer, sets Samples 64 and, once the viewer shows that render under
-    way, moves the camera so the card leaves the centre: once the viewer settles it shows, as the frame
-    written through the moved camera does, no card at the centre, and no error.
+    way, moves the camera so the card leaves the centre: the Samples 64 render through the unmoved
+    camera stops, so the viewer goes from the sharp Samples 1 frame straight to the moved camera's,
+    never showing the motion-blurred card that render would have finished; once the viewer settles it
+    shows, as the frame written through the moved camera does, no card at the centre, and no error.
 
 Screenshots: m515-render-panel.png, m515-camera-shutter.png, m515-samples-1-edge.png and
 m515-samples-16-edge.png (edge crops of the written frames, enlarged), m515-samples-1.png,
@@ -53,6 +55,7 @@ RAMP_SHARE = 0.5
 STILL_RAMP_MAX = 3
 STEADY_GRABS = 3
 STEADY_POLL_MS = 300
+FRAME_POLL_MS = 100
 
 try:
     from PySide6.QtCore import QMetaObject, Qt
@@ -452,12 +455,45 @@ try:
         settled = yield from settle()
         check(settled, "the viewer settles on the Samples 1 frame")
         gt.shot("m515-viewer-before-restart.png")
+        before = viewer_crop()
+        sharp = edge_ramps(before, before.height() // 2) if before is not None else None
+        written = edge_ramps(single, SIZE[1] // 2) if single is not None else None
+        require(sharp is not None and written is not None and written[2] > 0,
+                "the card's edges are measured on the viewer and on the written Samples 1 frame (%r, %r)"
+                % (sharp, written))
+        # Viewer pixels per written pixel, from the width the card covers on the middle row of each.
+        zoom = float(sharp[2]) / written[2]
+        low, _ = blurred_ramp_bounds(shutter.get(), 64)
+        # Half way between the sharp edges and the narrowest the blurred ones can be.
+        stale_ramp = max(sharp[:2]) + low * zoom / 2.0
+        report("NOTE viewer zoom %.2f, sharp ramps %r, a ramp over %.1f is the old camera's blurred frame"
+               % (zoom, sharp[:2], stale_ramp))
 
         samples.set(64)
         in_flight = yield ("until", viewer_rendering, POLL_TIMEOUT_S)
         require(in_flight, "the viewer shows the Samples 64 render under way")
         param(camera, "translate").set(0.0, 3.0 * CAMERA_Z, CAMERA_Z)
         check(viewer_rendering(), "the camera moved while the Samples 64 render was under way")
+
+        # An edit keeps the oldest viewer render running unless the node aborts it. Finished, the
+        # 64 passes through the old camera would reach the viewer, showing the card blurred until
+        # the next frame replaced it.
+        stale = []
+        reached_moved = False
+        for _ in range(int(RENDER_TIMEOUT_S * 1000 / FRAME_POLL_MS)):
+            yield ("sleep", FRAME_POLL_MS)
+            crop = viewer_crop()
+            if crop is None:
+                continue
+            if brightness(crop, crop.width() // 2, crop.height() // 2) < DARK:
+                reached_moved = True
+                break
+            row = edge_ramps(crop, crop.height() // 2)
+            if row is not None and max(row[:2]) > stale_ramp:
+                stale.append(row[:2])
+        check(reached_moved, "the viewer reaches the frame through the moved camera")
+        check(not stale, "the Samples 64 render through the unmoved camera stopped: the viewer never showed "
+                         "its blurred card (%d grabs, ramps %r)" % (len(stale), stale[:3]))
 
         settled = yield from settle()
         check(settled, "the viewer settles after the camera moved")

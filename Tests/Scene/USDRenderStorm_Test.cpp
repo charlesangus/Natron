@@ -35,6 +35,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -43,6 +44,7 @@
 #include <iostream>
 #include <limits>
 #include <list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -64,6 +66,7 @@
 #include <QTemporaryDir>
 
 #include "BaseTest.h"
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
@@ -106,7 +109,9 @@
 #include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/Nodes/Transform/Crop.h"
 #include "Engine/Nodes/Transform/Transform.h"
+#include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
+#include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
 #include "RenderBothWays.h"
 #include "RenderSettingsTestUtils.h"
@@ -3869,4 +3874,156 @@ TEST_F(USDRenderStormSamplesTest, SamplesAndMotionBlurAreForStormOnly)
     ASSERT_TRUE(selectRenderer(renderer, [](const std::string& id) { return id == kRenderDelegateStormId; }));
     EXPECT_TRUE(samples->isEnabled(0));
     EXPECT_TRUE(motionBlur->isEnabled(0));
+}
+
+namespace {
+// Renders render's RGBA at frame as the viewer does: abortably, as a response to user interaction.
+EffectInstance::RenderRoIRetCode
+renderAsTheViewer(const NodePtr& render,
+                  double frame,
+                  const AbortableRenderInfoPtr& abortInfo)
+{
+    ParallelRenderArgsSetter frameArgs(frame,
+                                       ViewIdx(0),
+                                       true /*isRenderUserInteraction*/,
+                                       false /*isSequential*/,
+                                       abortInfo,
+                                       render,
+                                       0 /*textureIndex*/,
+                                       render->getApp()->getTimeLine().get(),
+                                       NodePtr(),
+                                       false /*isAnalysis*/,
+                                       false /*draftMode*/,
+                                       RenderStatsPtr());
+    EffectInstancePtr effect = render->getEffectInstance();
+    const RectI window(0, 0, kWidth, kHeight);
+    const RectD canonicalWindow = window.toCanonical_noClipping(0, effect->getTimeInvariantMetadata()->getPixelAspectRatio(-1));
+    FrameRequestMap request;
+    if (EffectInstance::computeRequestPass(frame, ViewIdx(0), 0, canonicalWindow, render, request) == eStatusFailed) {
+        return EffectInstance::eRenderRoIRetCodeFailed;
+    }
+    frameArgs.updateNodesRequest(request);
+    EffectInstance::RenderRoIArgs args(frame,
+                                       RenderScale::identity,
+                                       0,
+                                       ViewIdx(0),
+                                       false /*byPassCache*/,
+                                       window,
+                                       RectD(),
+                                       std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()),
+                                       eImageBitDepthFloat,
+                                       false /*calledFromGetImage*/,
+                                       0 /*caller*/,
+                                       eStorageModeRAM,
+                                       frame);
+    std::map<ImageLayerDesc, ImagePtr> planes;
+    try {
+        return effect->renderRoI(args, &planes);
+    } catch (...) {
+        return EffectInstance::eRenderRoIRetCodeFailed;
+    }
+}
+} // anonymous namespace
+
+// An edit queues while the node renders and keeps the oldest viewer render running, so only the
+// node itself can stop a frame of many sub-samples taken through the settings it no longer has.
+TEST_F(USDRenderStormSamplesTest, AnEditDuringAViewerRenderOfManySamplesAbortsIt)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    struct QueueWritesScope {
+        QueueWritesScope() { EffectInstance::setQueuesWritesDuringBackgroundRendersForTesting(true); }
+        ~QueueWritesScope() { EffectInstance::setQueuesWritesDuringBackgroundRendersForTesting(false); }
+    };
+    const int kSamples = 16;
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    std::string path;
+    ASSERT_TRUE(writeCrossingCard(dir, -0.25, 0.25, &path));
+    NodePtr settings;
+    NodePtr render = createCrossingCardGraph(path, &settings);
+    ASSERT_TRUE(render != nullptr);
+    ASSERT_TRUE(setSampling(render, kSamples, true));
+    KnobIntPtr samples = std::dynamic_pointer_cast<KnobInt>(render->getKnobByName(kUSDRenderParamSamples));
+    ASSERT_TRUE(samples != nullptr);
+
+    // Unedited, the viewer's render takes every sub-sample: it does not abort itself.
+    std::atomic<int> passes(0);
+    HydraRender::setStormSubSampleHook([&](std::size_t) {
+        ++passes;
+    });
+    appPTR->clearAllCaches();
+    AbortableRenderInfoPtr unedited = AbortableRenderInfo::create(true, 0);
+    EffectInstance::RenderRoIRetCode code = EffectInstance::eRenderRoIRetCodeFailed;
+    std::thread first([&]() {
+        code = renderAsTheViewer(render, kFrame, unedited);
+    });
+    first.join();
+    HydraRender::setStormSubSampleHook(std::function<void(std::size_t)>());
+    appPTR->clearAllCaches();
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, code);
+    EXPECT_FALSE(unedited->isAborted());
+    EXPECT_GE(passes.load(), kSamples);
+
+    struct Pause {
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool reached = false;
+        bool released = false;
+    };
+    Pause pause;
+    // Bounds every wait, so a render that never pauses fails the test rather than hanging it.
+    const std::chrono::seconds giveUp(60);
+    const QueueWritesScope queueWrites;
+    AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+    passes = 0;
+    // Another frame, so that nothing of the first render can stand in for this one. The render
+    // thread waits after the first sub-sample until the edit is made, then for the
+    // calling thread, which polls the abort every 20 ms, to hand it over: what follows is counted
+    // in passes, not in time.
+    HydraRender::setStormSubSampleHook([&](std::size_t s) {
+        ++passes;
+        if (s != 0) {
+            return;
+        }
+        {
+            std::unique_lock<std::mutex> l(pause.mutex);
+            pause.reached = true;
+            pause.changed.notify_all();
+            pause.changed.wait_for(l, giveUp, [&pause]() { return pause.released; });
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    });
+    code = EffectInstance::eRenderRoIRetCodeFailed;
+    std::thread second([&]() {
+        code = renderAsTheViewer(render, kFrame - 1., abortInfo);
+    });
+    bool reached = false;
+    {
+        std::unique_lock<std::mutex> l(pause.mutex);
+        reached = pause.changed.wait_for(l, giveUp, [&pause]() { return pause.reached; });
+    }
+    std::unique_ptr<RenderingFlagSetter> rendering;
+    bool heldBack = false;
+    if (reached) {
+        rendering.reset(new RenderingFlagSetter(render));
+        samples->setValue(kSamples / 2, ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
+        heldBack = (samples->getRawValue(0) == kSamples);
+    }
+    {
+        std::lock_guard<std::mutex> l(pause.mutex);
+        pause.released = true;
+    }
+    pause.changed.notify_all();
+    second.join();
+    rendering.reset();
+    HydraRender::setStormSubSampleHook(std::function<void(std::size_t)>());
+    appPTR->clearAllCaches();
+
+    ASSERT_TRUE(reached) << "the render never finished its first sub-sample";
+    EXPECT_TRUE(heldBack) << "the edit applied while the node rendered";
+    EXPECT_TRUE(abortInfo->isAborted());
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, code);
+    EXPECT_LT(passes.load(), kSamples / 2) << "the render went on through the sub-samples after the edit";
 }

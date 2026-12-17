@@ -44,6 +44,7 @@
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Nodes/Loop/LoopEndCooks.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
@@ -284,6 +285,7 @@ private:
                              bool originatedFromMainThread) OVERRIDE FINAL;
     virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
     virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
+    virtual void abortCooksStaleAfterEdit() OVERRIDE FINAL;
     // Of the render settings knobs upstream (HashNamespaces), the active prim's in the active
     // renderer's namespaces.
     virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
@@ -722,6 +724,9 @@ private:
     int _engineLosses = 0;
     U64 _engineLossHash = 0;
     std::string _engineLossWarning;
+    // A frame of many sub-samples outlasts the edits made while the viewer waits for it, and an
+    // edit keeps the oldest viewer render running.
+    LoopEndCooks _cooks { this };
 };
 
 NATRON_NAMESPACE_EXIT

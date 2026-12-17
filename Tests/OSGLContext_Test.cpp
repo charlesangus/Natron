@@ -25,106 +25,94 @@
 
 #include "Global/Macros.h"
 
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <optional>
+
 #include <gtest/gtest.h>
 
 #include "Engine/AppManager.h"
 #include "Engine/GPUContextPool.h"
 #include "Engine/OSGLContext.h"
-#include "Engine/Settings.h"
 
 NATRON_NAMESPACE_USING
 
-#if defined(__NATRON_WIN32__) && !defined(__NATRON_MINGW__)
 namespace {
 
-// Define nullptr_t operator since MSVC dosn't appear to have one by default.
-std::ostream& operator<<(std::ostream& os, const std::nullptr_t p) {
-    return os << "<nullptr>";
+// Without OpenGL the test prints a skip line and passes, so that ctest runs without a display stay green;
+// NATRON_TEST_REQUIRE_GL=1 turns that into a failure, so a run meant to exercise GL cannot pass vacuously.
+bool
+skipWithoutOpenGL(const char* testName,
+                  bool available,
+                  const char* why)
+{
+    if (available) {
+        return false;
+    }
+    const char* require = std::getenv("NATRON_TEST_REQUIRE_GL");
+    if (require && (std::strcmp(require, "1") == 0)) {
+        ADD_FAILURE() << why;
+
+        return true;
+    }
+    std::cout << "[  SKIPPED ] OSGLContext." << testName << ": " << why
+              << "; run under Tests/gui/run-gl-tests.sh with NATRON_TEST_REQUIRE_GL=1" << std::endl;
+
+    return true;
 }
 
-}  // namespace
-#endif
-
-// Disabled: under xvfb-run on aswf/ci-vfxall:2027-clang21.1, Xvfb yields no
-// GLX visual (measured: "Error while loading OpenGL: GLX: No GLXFBConfigs
-// returned" / "OpenGL rendering is disabled" with +extension GLX, +iglx, and
-// LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe all tried), so the
-// isOpenGLLoaded() guard below always takes the bare-return branch, which
-// gtest scores as a pass -- reporting coverage that never ran. To run this
-// for real: `--gtest_also_run_disabled_tests` inside devshell.sh on a host
-// with /dev/dri (devshell.sh passes it through when present).
-TEST(OSGLContext, DISABLED_Basic)
-{
-    if (!appPTR->isOpenGLLoaded()) {
-        // TODO: Convert to GTEST_SKIP() when gtest updated.
-        std::cerr << "Skipping test because OpenGL loading failed." << std::endl;
-        return;
+// Under Mesa llvmpipe the pool reports GL rendering disabled and hands out no context, so the test overrides it.
+class RenderingEnabledGuard {
+public:
+    RenderingEnabledGuard()
+    {
+        appPTR->getGPUContextPool()->setRenderingEnabledForTests(true);
     }
 
-    GLRendererID rendererID = appPTR->getGPUContextPool()->getRendererID();
-
-    // Verify that we start without a context being set.
-    EXPECT_FALSE(OSGLContext::threadHasACurrentContext());
-
-    auto newContext = std::make_shared<OSGLContext>( FramebufferConfig(), nullptr, GLVersion.major, GLVersion.minor, rendererID);
-
-    // Verify that creating a context does not set the current context.
-    EXPECT_FALSE(OSGLContext::threadHasACurrentContext());
-
-    newContext->setContextCurrentNoRender();
-
-    // Verify that the current context was actually set.
-    EXPECT_TRUE(OSGLContext::threadHasACurrentContext());
-
-    OSGLContext::unsetCurrentContextNoRender();
-
-    // Verify that it is no longer set.
-    EXPECT_FALSE(OSGLContext::threadHasACurrentContext());
-}
-
-// Disabled: same measured cause as OSGLContext.DISABLED_Basic above -- no
-// GLX visual under xvfb-run on this image, so isOpenGLLoaded() is always
-// false here and the bare return below was being scored as a pass. Run for
-// real with `--gtest_also_run_disabled_tests` inside devshell.sh on a host
-// with /dev/dri.
-TEST(GPUContextPool, DISABLED_Basic)
-{
-    if (!appPTR->isOpenGLLoaded()) {
-        /// TODO: Convert to GTEST_SKIP() when gtest updated.
-        std::cerr << "Skipping test because OpenGL loading failed." << std::endl;
-        return;
+    ~RenderingEnabledGuard()
+    {
+        appPTR->getGPUContextPool()->setRenderingEnabledForTests(std::nullopt);
     }
 
-    // Verify that we start without a context being set.
-    EXPECT_FALSE(OSGLContext::threadHasACurrentContext());
+    RenderingEnabledGuard(const RenderingEnabledGuard&) = delete;
+    RenderingEnabledGuard& operator=(const RenderingEnabledGuard&) = delete;
+};
 
-    GPUContextPool pool;
+} // namespace
 
-    // Verify that creating the pool does not set the current context.
-    EXPECT_FALSE(OSGLContext::threadHasACurrentContext());
-    OSGLContextPtr context = pool.attachGLContextToRender(/* checkIfGLLoaded */ false);
+TEST(OSGLContext, ThreadContextBindsAndUnbinds)
+{
+    if (skipWithoutOpenGL("ThreadContextBindsAndUnbinds", appPTR->isOpenGLLoaded(), "OpenGL did not load")) {
+        return;
+    }
+    RenderingEnabledGuard guard;
+    GPUContextPool* pool = appPTR->getGPUContextPool();
+    if (skipWithoutOpenGL("ThreadContextBindsAndUnbinds", pool->isRenderingEnabled(),
+                          "OpenGL rendering stayed disabled in the GPU context pool")) {
+        return;
+    }
+    // Contexts left by earlier tests count against the limit.
+    pool->clear();
 
-    // Verify that the attach returns a valid pointer to a context, but
-    // this context has not been made current on this thread yet.
-    EXPECT_NE(context.get(), nullptr);
-    EXPECT_FALSE(OSGLContext::threadHasACurrentContext());
+    ASSERT_FALSE(OSGLContext::threadHasACurrentContext());
+
+    const std::size_t createdBefore = pool->getNumContextsCreated();
+    const OSGLContextPtr context = pool->getOrCreateContextForCurrentThread();
+    ASSERT_TRUE(bool(context));
+    EXPECT_TRUE(context->isThreadExclusive());
+    EXPECT_EQ(createdBefore + 1, pool->getNumContextsCreated());
+    EXPECT_EQ(context.get(), pool->getContextForCurrentThread().get());
+    EXPECT_FALSE(OSGLContext::threadHasACurrentContext()) << "handing out the context left it bound";
+
+    EXPECT_EQ(context.get(), pool->getOrCreateContextForCurrentThread().get());
+    EXPECT_EQ(createdBefore + 1, pool->getNumContextsCreated()) << "asking again created another context";
 
     context->setContextCurrentNoRender();
-
-    // Verify that the current context is now set.
     EXPECT_TRUE(OSGLContext::threadHasACurrentContext());
+    EXPECT_TRUE(glGetString(GL_RENDERER) != nullptr);
+    EXPECT_GT(pool->getCurrentOpenGLRendererMaxTextureSize(), 0);
 
     OSGLContext::unsetCurrentContextNoRender();
-
-    // Verify that the current context is no longer set.
-    EXPECT_FALSE(OSGLContext::threadHasACurrentContext());
-
-    pool.releaseGLContextFromRender(context);
-
-    // Verify that returing the context does not make it current.
-    EXPECT_FALSE(OSGLContext::threadHasACurrentContext());
-
-    context.reset();
-
     EXPECT_FALSE(OSGLContext::threadHasACurrentContext());
 }

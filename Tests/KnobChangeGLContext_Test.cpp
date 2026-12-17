@@ -127,15 +127,15 @@ protected:
     }
 };
 
-// Knob and input changes install frame args with setUpstreamArgs false on the main thread; they must not take a
-// render context from the pool, whose first creation stalls the UI. A rendering setter still gets one.
-TEST_F(KnobChangeGLContext, NonRenderingSetterAttachesNoContext)
+// Installing frame args, as knob and input changes do on the main thread, must never create a render context: the
+// first creation stalls the UI. Contexts come only from a GL-suite render on its own thread.
+TEST_F(KnobChangeGLContext, SettersCreateNoContext)
 {
-    if (skipWithoutOpenGL("NonRenderingSetterAttachesNoContext", appPTR->isOpenGLLoaded(), "OpenGL did not load")) {
+    if (skipWithoutOpenGL("SettersCreateNoContext", appPTR->isOpenGLLoaded(), "OpenGL did not load")) {
         return;
     }
     RenderingEnabledGuard guard;
-    if (skipWithoutOpenGL("NonRenderingSetterAttachesNoContext", appPTR->getGPUContextPool()->isRenderingEnabled(),
+    if (skipWithoutOpenGL("SettersCreateNoContext", appPTR->getGPUContextPool()->isRenderingEnabled(),
                           "OpenGL rendering stayed disabled in the GPU context pool")) {
         return;
     }
@@ -145,19 +145,11 @@ TEST_F(KnobChangeGLContext, NonRenderingSetterAttachesNoContext)
     EffectInstancePtr effect = node->getEffectInstance();
     ASSERT_TRUE(bool(effect));
 
-    {
-        std::shared_ptr<ParallelRenderArgsSetter> setter = makeSetter(node, false);
-        ParallelRenderArgsPtr args = effect->getFrameArgs();
-        ASSERT_TRUE(bool(args));
-        EXPECT_FALSE(bool(args->openGLContext.lock()));
-        EXPECT_FALSE(bool(effect->getThreadLocalOpenGLContext()));
+    const std::size_t createdBefore = appPTR->getGPUContextPool()->getNumContextsCreated();
+    for (int setUpstreamArgs = 0; setUpstreamArgs < 2; ++setUpstreamArgs) {
+        std::shared_ptr<ParallelRenderArgsSetter> setter = makeSetter(node, setUpstreamArgs != 0);
+        EXPECT_TRUE(bool(effect->getFrameArgs())) << "setUpstreamArgs " << setUpstreamArgs;
+        effect->getThreadLocalOpenGLContext();
     }
-
-    {
-        std::shared_ptr<ParallelRenderArgsSetter> setter = makeSetter(node, true);
-        ParallelRenderArgsPtr args = effect->getFrameArgs();
-        ASSERT_TRUE(bool(args));
-        EXPECT_TRUE(bool(args->openGLContext.lock()));
-        EXPECT_TRUE(bool(effect->getThreadLocalOpenGLContext()));
-    }
+    EXPECT_EQ(createdBefore, appPTR->getGPUContextPool()->getNumContextsCreated());
 }

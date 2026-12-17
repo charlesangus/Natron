@@ -999,7 +999,7 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
     // A task creates its thread's context on first use, so only the renders that will use one may ask for it. Without
     // info to identify the render, the context cannot be managed properly, so such a render never uses OpenGL.
     if (abortInfo && (wantsOpenGLRender || (args.returnStorage == eStorageModeGLTex))) {
-        glContext = getRenderGLContext(frameArgs);
+        glContext = getRenderGLContext();
     }
 
     // The limit is only known once a context exists.

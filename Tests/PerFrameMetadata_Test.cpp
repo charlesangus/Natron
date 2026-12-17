@@ -493,7 +493,7 @@ TEST_F(PerFrameMetadataTest, FrameSnapshotHashesMatchTheArgs)
     std::map<NodePtr, ParallelRenderArgsPtr> args;
     ParallelRenderArgsSetter::buildArgsMap(2, ViewIdx(0), false, false, AbortableRenderInfo::create(false, 0), blur, 0,
                                            getApp()->getTimeLine().get(), NodePtr(), false, false, RenderStatsPtr(),
-                                           true, OSGLContextPtr(), &args);
+                                           true, &args);
     ParallelRenderArgsSetter::setMetadataSnapshotHookForTests(ParallelRenderArgsSetter::MetadataSnapshotHook());
     EXPECT_EQ(1, edits);
 
@@ -594,7 +594,7 @@ TEST_F(PerFrameMetadataTest, SnapshotThatNeverSettlesAbortsTheFrame)
         std::map<NodePtr, ParallelRenderArgsPtr> args;
         ParallelRenderArgsSetter::buildArgsMap(2, ViewIdx(0), false, false, abortInfo, blur, 0,
                                                getApp()->getTimeLine().get(), NodePtr(), false, false, RenderStatsPtr(),
-                                               true, OSGLContextPtr(), &args);
+                                               true, &args);
         EXPECT_EQ(abortable != 0, abortInfo->isAborted());
         ASSERT_TRUE(args.find(blur) != args.end());
         EXPECT_FALSE(bool(args[blur]->metadata));
@@ -622,7 +622,7 @@ TEST_F(PerFrameMetadataTest, OtherTimesReadTheFramesHashes)
     std::map<NodePtr, ParallelRenderArgsPtr> args;
     ParallelRenderArgsSetter::buildArgsMap(2, ViewIdx(0), false, false, abortInfo, blur, 0,
                                            getApp()->getTimeLine().get(), NodePtr(), false, false, RenderStatsPtr(),
-                                           true, OSGLContextPtr(), &args);
+                                           true, &args);
     ASSERT_TRUE(args.find(source) != args.end());
     const ParallelRenderArgsPtr frameArgs = args[source];
     ASSERT_TRUE(bool(frameArgs->metadata));

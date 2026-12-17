@@ -227,7 +227,6 @@ struct OSGLContextPrivate
     std::unique_ptr<OSGLContext_xdg> _platformContext;
 #endif
 
-#ifdef NATRON_RENDER_SHARED_CONTEXT
     // When we use a single GL context, renders are all sharing the same context and lock it when trying to render
     QMutex renderOwningContextMutex;
     QWaitCondition renderOwningContextCond;
@@ -235,7 +234,6 @@ struct OSGLContextPrivate
     int renderOwningContextCount;
 #ifdef DEBUG
     double renderOwningContextFrameTime;
-#endif
 #endif
 
     // This pbo is used to call glTexSubImage2D and glReadPixels asynchronously
@@ -248,14 +246,12 @@ struct OSGLContextPrivate
 
     OSGLContextPrivate()
         : _platformContext()
-#ifdef NATRON_RENDER_SHARED_CONTEXT
         , renderOwningContextMutex()
         , renderOwningContextCond()
         , renderOwningContext()
         , renderOwningContextCount(0)
 #ifdef DEBUG
         , renderOwningContextFrameTime(0)
-#endif
 #endif
         , pboID(0)
         , fboID(0)
@@ -363,7 +359,6 @@ OSGLContext::setContextCurrent(const AbortableRenderInfoPtr& abortInfo
 {
     assert(_imp && _imp->_platformContext);
 
-#ifdef NATRON_RENDER_SHARED_CONTEXT
     QMutexLocker k(&_imp->renderOwningContextMutex);
     if (!_imp->threadExclusive) {
         while (_imp->renderOwningContext && _imp->renderOwningContext != abortInfo) {
@@ -378,7 +373,6 @@ OSGLContext::setContextCurrent(const AbortableRenderInfoPtr& abortInfo
     }
 #endif
     ++_imp->renderOwningContextCount;
-#endif
 
     setContextCurrentNoRender();
 
@@ -415,7 +409,6 @@ bool OSGLContext::threadHasACurrentContext() {
 void
 OSGLContext::unsetCurrentContext(const AbortableRenderInfoPtr& abortInfo)
 {
-#ifdef NATRON_RENDER_SHARED_CONTEXT
     QMutexLocker k(&_imp->renderOwningContextMutex);
     if (_imp->threadExclusive) {
         if (_imp->renderOwningContextCount <= 0) {
@@ -441,9 +434,6 @@ OSGLContext::unsetCurrentContext(const AbortableRenderInfoPtr& abortInfo)
         //Wake-up only one thread waiting, since each thread that is waiting in setContextCurrent() will actually call this function.
         _imp->renderOwningContextCond.wakeOne();
     }
-#else
-    unsetCurrentContextNoRender();
-#endif
 }
 
 bool
@@ -455,14 +445,9 @@ OSGLContext::isThreadExclusive() const
 int
 OSGLContext::getRenderBindCount() const
 {
-#ifdef NATRON_RENDER_SHARED_CONTEXT
     QMutexLocker k(&_imp->renderOwningContextMutex);
 
     return _imp->renderOwningContextCount;
-#else
-
-    return 0;
-#endif
 }
 
 void

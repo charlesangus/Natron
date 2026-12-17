@@ -22,13 +22,13 @@ Diagnosis (consultant, 2026-12-17): the window runs from the abort to `render()`
 
 ## Phase 857.1: Reap released engines
 
-- [ ] M857.P1.T1 — Released Cycles/MoonRay engines end on the reaper
+- [x] M857.P1.T1 — Released Cycles/MoonRay engines end on the reaper
   - files: `Engine/Nodes/Scene/HydraRenderImpl.cpp` (`releaseEngine` ~2081-2108, `forgetOwner` ~2113-2121)
   - approach: in `releaseEngine` (non-GL path, before the erase at ~2106), call `reapEngine(found->second)` when `reapsEngine(renderer)`, as `forgetOwner` does; drop `forgetOwner`'s now-duplicate reap. This covers `releaseAllEngines`, eviction (~2242) and the cross-thread release (~4813). Keep `mustRetireEngines` first. The next build already waits cancellably for the reaper (~2965).
   - verify: review that `releaseAllCpuEnginesAndWait` still drains the reaper; the remote gate below.
   - size: M
 
-- [ ] M857.P1.T2 — Regression test and abort timing output
+- [x] M857.P1.T2 — Regression test and abort timing output
   - files: `Tests/Scene/USDRenderMoonRay_Test.cpp`, `Tests/Scene/CancelLatencyTestUtils.h` (read)
   - approach: new `USDRenderMoonRayTest` test: render owner A at 2 samples, `HydraRender::release(&A)`, then straight away render owner B aborted early (`CancelLatencyTestUtils::renderAbortedIntoFirstPass`, or abort at 100 ms); expect under 1 s and the reaped count (`EngineReaper::getReapedCount`) to rise. In `AnAbortedDeepRenderReturnsWithinASecond`, print an `[ ABORT    ]` line (seconds, engine build count delta) like the existing one near ~638. Keep the 1 s bound. Old gtest only (no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`).
   - verify: the remote gate below.
@@ -39,3 +39,4 @@ Diagnosis (consultant, 2026-12-17): the window runs from the abort to `render()`
 ## Decisions
 
 - Overlap with M852 - Utility Renderer Points (natron-executor-2) on `HydraRenderImpl.cpp` judged non-conflicting: one small hunk in the engine-cache release path (~2081-2121), away from the Utility code M852 changes. Rebase onto whichever lands first.
+- Implemented in f3653b0c14 on milestone/m857-moonray-deep-abort-timing-flake. `build.sh` takes one `--repeat-test`, so the gate repeats `USDRenderMoonRayDeepTest` and the full ctest covers the other suites once.

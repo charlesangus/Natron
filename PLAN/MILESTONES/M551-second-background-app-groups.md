@@ -66,3 +66,4 @@ This milestone gives every background app after the first its own Python variabl
   - Known gaps, all following the spec: `root` is not restored after a second app's callback, the restore line doesn't run if the callback raises, and the Input-null branch is untested.
   - The release --tests gate is running.
 - 2026-12-17 — Gate green on 180bd73c9b (release run 50017856445): ctest 1417/1417 with no retries. SecondBackgroundApp, PythonUndo, PyPlugExport, HashInvariants and TabMenuBridge all passed.
+- 2026-12-17 — Review round 1 (Claude opus): 1 major, 4 minor and 4 nit, all fixed. On the major one, the PM overrode the recorded gap: callbacks now run inside a try/finally that restores both app and root, so a raising callback no longer leaves the first app broken. Targeted release ctest passed 6/6 (run 50039531356), and the replies are posted. The fixes were contained, so there was no second round. Main is merged in, and the PR is ready with PR CI running.

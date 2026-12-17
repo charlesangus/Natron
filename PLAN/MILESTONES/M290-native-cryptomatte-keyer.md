@@ -30,16 +30,26 @@ picking in the viewer or by name from the manifest, following the Cryptomatte sp
 
 ## Phase 290.1: Keyer
 
-- [ ] M290.P1.T1 — Cryptomatte metadata and manifest parsing
-  - files: `Engine/Cryptomatte.{h,cpp}` (new), `Engine/CMakeLists.txt`, `Tests/Cryptomatte_Test.cpp`
-  - approach: parse the spec's metadata keys (name, hash, conversion, manifest / manif_file) into layer sets; MurmurHash3 name → float ID matching the spec and the fork's `primPathHash`; wildcard name matching.
-  - verify: gtest on the spec's sample metadata — names map to the published hash values; a sidecar manifest loads; wildcard `*/cube*` matches the expected names.
+- [ ] M290.P1.T1 — Shared Cryptomatte support and manifest parsing
+  - files: `Engine/Nodes/Keyer/CryptomatteSupport.{h,cpp}` (new), `Engine/Nodes/Scene/HydraRenderImpl.cpp`, `Engine/Nodes/Scene/Utility/UtilityCryptomatte.cpp`, `Tests/Native/CryptomatteSupport_Test.cpp`
+  - approach: move MurmurHash3_x86_32 and the Cryptomatte exponent fix-up out of `HydraRenderImpl.cpp` into a pxr-free helper that `HydraRender::primPathHash` and `utilityCryptomatteManifest` call, so one implementation remains. Parse `exr/cryptomatte/<key>/{name,hash,conversion,manifest,manif_file}` from `ImageMetadata` (Native Read prefixes un-prefixed EXR attributes with `exr/`; USDRender publishes the same form) into layer sets; resolve a relative `manif_file` against `natron/filepath`; name ↔ hash lookup; wildcard matching. No `Engine/CMakeLists.txt` or test-list edits: `Nodes/**` and `Tests/Native/` are globbed.
+  - verify: gtest — the spec's sample names give the published hashes; the existing Utility cryptomatte tests pass unchanged; a sidecar manifest loads; `*/cube*` matches the expected names; metadata from a Read of a single-part and a multi-part fixture EXR yields the layer set.
   - size: M
 
 - [ ] M290.P1.T2 — Cryptomatte node and matte extraction
-  - files: `Engine/Nodes/Keyer/Cryptomatte.{h,cpp,reg.inc}`, `Engine/AppManager.cpp`, `Engine/Nodes/Keyer/docs/Cryptomatte.md`, `Tests/Native/NativeCryptomatte_Test.cpp`
-  - approach: native node per the native-node framework; knobs as listed in Scope with labels matching script names; render sums the ranked coverages for listed IDs (CPU and Slang GPU kernel), preview mode colours IDs; picker knobs read the ID under the cursor from the rank-0 channel and add or remove its name.
-  - verify: gtest — a two-object fixture keyed by name gives each object's coverage (edges partial); pick and remove edit the list; an input without metadata gives the node error.
-  - size: L
+  - files: `Engine/Nodes/Keyer/Cryptomatte.{h,cpp,reg.inc}`, `Engine/Gpu/Kernels/cryptomatte_keyer.{slang,cmake}`, `Engine/Nodes/Keyer/docs/Cryptomatte.md`, `Tests/Native/NativeCryptomatte_Test.cpp`, `Tests/Native/NativeCryptomatteGpu_Test.cpp`
+  - approach: Keyer-style native node (`Engine/Nodes/Keyer/Keyer.*` and `Engine/Gpu/Kernels/keyer.*` are the model; registration through `.reg.inc`, not `AppManager.cpp`) with every Scope knob, labels matching script names. `layer` is refreshed from input metadata in `onCurrentFrameMetadataChanged` (the `DenoiseProfiled::refreshProfiles` pattern) and keeps the list text on switching. Render sums the ranked coverages of the listed IDs on CPU and GPU; preview mode colours the IDs; no Cryptomatte metadata gives the node error.
+  - verify: gtest — a two-object fixture keyed by name gives each object's coverage with partial edges; CPU/GPU parity; no metadata gives the error; the Layer knob lists both sets of a two-set fixture.
+  - size: M
+
+- [ ] M290.P1.T3 — Picking IDs in the viewer
+  - files: `Engine/Nodes/Keyer/Cryptomatte.{h,cpp}`, Gui pick plumbing per the user's picker decision, `Tests/Native/NativeCryptomatte_Test.cpp`, `Tests/gui/m290_cryptomatte_pick.py`
+  - approach: the Pick / Remove knob delivers the picked position; a `DeepReadWorker`-style read (see `Engine/Nodes/Deep/DeepSample.cpp`) fetches the selected layer's rank-0 ID at that pixel off the main thread; its name, or `<0x…>` when it is missing from the manifest, is added to or removed from `matteList`.
+  - verify: gtest sets a pick position and checks the list edit, including the hash-only case; the GUI script picks an object under Xvfb and its screenshot feeds the gate.
+  - size: M
 
 **Verification gate:** full build and ctest green; a GUI script picks an object in the viewer on a Natron Utility render under Xvfb and the screenshot is shared with the user.
+
+## Decisions
+
+- 2026-12-17: freshness check (opus consultant). The metadata Assumption holds: Native Read carries EXR attributes as `exr/cryptomatte/<key>/…`, the form USDRender already publishes. The shared code lives under `Engine/Nodes/Keyer/` because `Engine/` core stays free of node code, and the hash is deduplicated with HydraRender's. The colour-knob eyedropper delivers only the displayed RGBA, not a position or the ID channel, so picking became its own task, waiting on the user's choice of picker.

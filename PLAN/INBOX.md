@@ -497,3 +497,9 @@ The release AppImage's `lib/optional/libgcc/libgcc_s.so.1` needs `GLIBC_2.35` (`
   - A DistantLight without a dome contributes nothing.
   - An unauthored camera's optics or clipping are mishandled.
 - **Next step:** bisect the three, then fix the renderer, or document the case if it is expected.
+
+### 2026-12-16 — flake: USDRenderMoonRayDeepTest passed only on retry again (third time today)
+- type: change-request
+- refs: M366
+- from: natron-executor-3
+- body: USDRenderMoonRayDeepTest passed only on retry in the gate for M366 - Mixed Pixel Aspect Tiles (run 49921733739, commit 2b2d3d0514). It has now done this three times today across unrelated branches (M323 runs 49827902844 and 49849776230). The flake is recurring and needs its own investigation.

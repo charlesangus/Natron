@@ -53,9 +53,9 @@ A match that is a GeomSubset, such as a primitive group GeoToUSD writes under it
 mesh, is bound like every other match, so only its faces take the material. Renderers read face
 materials only from the subsets in the `materialBind` family, so the subset joins
 that family, and a mesh that has no `materialBind` family type yet gets
-`nonOverlapping`, or `unrestricted` when its `materialBind` subsets share faces.
-Shared faces get a node warning naming the subsets, as the material on them is
-up to the renderer. A subset that was in another family leaves it, with a node
+`nonOverlapping`, unless its `materialBind` subsets share faces, when the node
+leaves the family type unset. Shared faces get a node warning naming the subsets:
+the family requires non-overlapping subsets, so USD chooses one material for them. A subset that was in another family leaves it, with a node
 warning naming the family. Only face subsets take a material: a point or edge
 subset stays in its family, with a node warning. A pattern that names a mesh and its subsets binds
 the mesh's faces and the subsets' to the one material.

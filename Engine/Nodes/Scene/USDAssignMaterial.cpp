@@ -994,8 +994,7 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
                 }
                 subsets.push_back(bound);
             }
-            // Faces in two subsets of a nonOverlapping family leave the material on them to the renderer, so an overlap makes
-            // the family unrestricted when the node authors its type.
+            // USD rejects an unrestricted materialBind family, so a mesh whose subsets share faces gets no family type from the node.
             std::map<PXR_NS::SdfPath, std::vector<std::size_t>> byMesh;
             for (std::size_t i = 0; i < subsets.size(); ++i) {
                 byMesh[subsets[i].path.GetParentPath()].push_back(i);
@@ -1031,14 +1030,13 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
                 if (!clashes.empty()) {
                     overlapping.insert(overlapping.end(), clashes.begin(), clashes.end());
                     for (std::size_t i : mesh.second) {
-                        if (!subsets[i].familyType.IsEmpty()) {
-                            subsets[i].familyType = PXR_NS::UsdGeomTokens->unrestricted;
-                        }
+                        subsets[i].familyType = PXR_NS::TfToken();
                     }
                 }
             }
             if (!overlapping.empty()) {
-                warnings += tr("These materialBind subsets share faces, so the material on the shared faces depends on the renderer: %1")
+                warnings += tr("These materialBind subsets share faces. Materials bind through a family that requires non-overlapping "
+                               "subsets, so the faces they share resolve to one material, chosen by USD: %1")
                                 .arg(nameSome(overlapping));
             }
             if (!notFaces.empty()) {

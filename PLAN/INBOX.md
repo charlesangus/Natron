@@ -1,5 +1,7 @@
 ## Pending
 
+- New milestone (E9): UDIM Files In Cycles. A Read-based `<UDIM>` texture file on disk never reaches hdCycles' `ImageTextureNode::tiles`: the pinned fork has no UDIM handling under `src/hydra`, and `tiles` is only filled when a parameter of that name is authored. So Cycles renders UDIM files wrongly, and only live textures get the scene-index fix from M426 - UDIM Textures In Delegates. Fix it in the Cycles fork or a scene-index filter that sets `tiles` from the tiles found on disk.
+  - refs: M426 · type: change-request · from: natron-executor-5 · 2026-12-17
 ### 2026-12-17T09:40:00Z — change-request
 - refs: M875
 - Flake: `Tests/gui/m337_spreadsheet_geo.py` failed one check, "[scene graph] the Scene Graph lists the grid's scene", in the gate of M875 - Groups As Attributes (run 50004385817). M875 changes no Gui files and nothing on that path; the step waits for the lazily filled Scene Graph tree to list rows, It also fails on a pre-M875 build (AppImage of run 49922113033 with main's scripts at 75f2add95b, control run 50033067255) and in M875's gate 3, so it is a consistent pre-existing failure, not a flake: find what stopped the Scene Graph listing the grid's scene and fix it.

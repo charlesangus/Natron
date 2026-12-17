@@ -5,6 +5,8 @@ Storm. Split out of M311's Phase 311.4 (user, 2026-11-13) so F11 - Texture Paint
 wait on F9 - Delegate Projection; this milestone waits for F9 to land instead (its `Deps` name
 M343 - Live Textures In Delegates, an F9 member).
 
+Blocked on: F11 - Texture Painting landing on main. M311's UDIM code is only on `ship/f11-texture-painting` (checked 2026-12-17).
+
 ## Scope
 
 **In:**
@@ -17,15 +19,24 @@ M343 - Live Textures In Delegates, an F9 member).
 
 ## Phase 426.1: Delegates
 
-- [ ] M426.P1.T1 — UDIM live textures in Cycles
-  - files: `Engine/Nodes/Scene/LiveTextureSceneIndex.cpp`, `Engine/Nodes/Scene/LiveTextureSharedMemory.cpp`, `Tests/Scene/LiveTexture_Test.cpp`, a Cycles golden under `Tests/fixtures/native-golden/USDRender/`
-  - approach: the shared-memory path contains `<UDIM>`, one file per tile. hdCycles never fills `ImageTextureNode::tiles`, so the scene-index filter sets a `tiles` int array from the declared tiles; `ImageManager::add_image` then substitutes `%04d`. Keep the Storm path unchanged.
-  - verify: a two-tile Cycles golden shows both tiles; removing one tile renders it magenta and logs the warning; the existing Storm UDIM golden still matches.
-  - size: L
-- [ ] M426.P1.T2 — UDIM live textures in MoonRay
-  - files: `Engine/Nodes/Scene/LiveTextureSceneIndex.cpp`, `Engine/Nodes/Scene/LiveTextureSharedMemory.cpp`, `Tests/Scene/LiveTexture_Test.cpp`, a MoonRay golden under `Tests/fixtures/native-golden/USDRender/`
-  - approach: MoonRay globs `prefix*` to find tiles, so each live texture's shared-memory prefix must be unique to its tile set (no other texture's files may match the glob). Make the prefix unique in `LiveTextureSharedMemory` without changing what Storm and Cycles resolve.
-  - verify: a two-tile MoonRay golden shows both tiles; two UDIM live textures in one scene don't pick up each other's tiles; the Cycles and Storm UDIM goldens still match.
+- [ ] M426.P1.T1 — Tile-patterned shared-memory names
+  - files: `Engine/Nodes/Scene/LiveTextureSharedMemory.{h,cpp}`, `Engine/Nodes/Scene/LiveTextureSceneIndex.cpp`, `Tests/Scene/LiveTexture_Test.cpp`
+  - approach: name tile files `natron-<session>-<hash(set URI)>.<tile>.natron`. For a `<UDIM>` URI the filter holds every declared tile (stand-ins included) and rewrites `file` to the same name with `<UDIM>` in the tile's place; unchanged tiles can be hard-linked into a new set version's name instead of copied. Single textures keep their current name; Storm's path is unchanged. Today `filterNetwork` looks up the whole set URI, finds no single buffer and shows the set magenta.
+  - verify: gtest — substituting each declared tile for `<UDIM>` opens a file holding that tile's pixels; two sets share no file prefix; Storm's UDIM golden still matches.
+  - size: M
+- [ ] M426.P1.T2 — UDIM live textures in Cycles
+  - files: `Engine/Nodes/Scene/LiveTextureSceneIndex.cpp`, `Tests/Scene/USDRenderCycles_Test.cpp`, golden `CyclesUdimTiles.f32`
+  - approach: in the Cycles branch of the filter, set a `tiles` `VtIntArray` parameter of the declared tiles next to the `alpha_type` override. hdCycles maps parameters onto sockets by name (`src/hydra/material.cpp`), converts int arrays (`node_util.cpp`), and `ImageTextureNode`'s `tiles` socket makes `add_image` substitute `%04d` (`src/scene/image.cpp`). There is no fork change.
+  - verify: a two-tile CPU golden shows both tiles; a failed tile renders magenta with the store's warning; Storm's UDIM golden still matches.
+  - size: M
+- [ ] M426.P1.T3 — UDIM live textures in MoonRay
+  - files: `Tests/Scene/USDRenderMoonRay_Test.cpp`, golden `MoonRayUdimTiles.f32`; `Engine/Nodes/Scene/LiveTextureSceneIndex.cpp` only if needed
+  - approach: first read UdimTexture at the pinned `moonray/moonray` submodule commit (`tools/ci/local/deps/pins-image.json`). hdMoonray passes a `<UDIM>` path straight to `ImageMap.texture`. T1's per-set names should be enough; patch only if MoonRay needs more.
+  - verify: a two-tile CPU golden shows both tiles; two UDIM sets in one scene don't pick up each other's tiles.
   - size: M
 
-**Verification gate:** the LiveTexture gtests and the Storm, Cycles and MoonRay UDIM goldens pass in a remote `build.sh release --tests --gui "Tests/gui/scene_live_texture_udim.py"`; screenshots of both delegates' two-tile renders go to the user for sign-off.
+**Verification gate:** the LiveTexture gtests and the Storm, Cycles and MoonRay UDIM goldens pass in a remote `build.sh release --tests --record-goldens --gui "Tests/gui/scene_live_texture_udim.py"` (new goldens are ≤256 px `.f32`); images of both delegates' two-tile goldens go to the user for sign-off.
+
+## Decisions
+
+- 2026-12-17: freshness check (opus consultant, natron-executor-5). Cycles needs no fork patch, because hdCycles already maps a `tiles` int-array parameter onto `ImageTextureNode`. Shared-memory names become per set and per tile, so `<UDIM>` substitution works in both delegates. The claim was handed back because M311's code is not on main until F11 - Texture Painting lands. UDIM files on disk (Read-based) never reach Cycles' `tiles` either, which is separate scope for the inbox.

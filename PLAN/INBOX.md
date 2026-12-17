@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-17T16:30:00Z — change-request
+- refs: M875
+- Flakes in PR CI of M875 - Groups As Attributes (run 50059964060, debug), which touches no render code: `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore`, `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull`, `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (45.8 s; the branch predates M857 - MoonRay Deep Abort Timing Flake) and `USDRenderViewerRefineTest.AnEngineLostTwiceRendersTheFinalSamplesWithAWarning`. Add to the MoonRay deep tolerance work filed for M835 and the viewer refine flake already filed.
+
 - Test failures in two release gates on 2026-12-17. None come from those branches' code: neither branch touches the MoonRay deep path.
   - M363 - Geometry Display Extras gate 15 (run 50038311954): `USDRenderMoonRayDeepTest` failed `FogBehindAPresenceCardHeldOutByACardMatchesTheFlatRenderOfTheCutFog` (3.3 s). Its ctest retry then failed a different subtest, `FogBehindAPresenceCardFlattensToTheColourOfTheSameRender`.
   - M491 - Extra Input Picker gate 1 (run 50039434306): the same test failed and passed on retry.

@@ -46,13 +46,13 @@ The code to reuse lives on `origin/feature/f2-native-shader-networks` until F2 -
 
 ## Phase 550.1: Share the cycle
 
-- [ ] M550.P1.T1 — Extract the port cycle into a shared ConnectorCycle
+- [x] M550.P1.T1 — Extract the port cycle into a shared ConnectorCycle
   - files: new `Gui/ConnectorCycle.{h,cpp}`, `Gui/CMakeLists.txt`, `Gui/NodeGraph15.cpp` (~1132-1360), `Gui/NodeGraphPrivate.h` (~410), `Gui/NodeGraph25.cpp` (~219, ~462), `Gui/NodeGraph30.cpp` (~390), `Gui/NodeGraph10.cpp` (~798), `Gui/NodeGraphUndoRedo.{h,cpp}` (~839)
   - approach: move `NodeGraphPrivate::PortCycle` and `NodeGraph::beginPortCycle` / `isPortCycleLive` / `stepPortCycle` / `endPortCycle` / `handlePortCycleKey` into a `ConnectorCycle` class owned by `NodeGraphPrivate`. It holds the created node, the candidate `ConnectorHit` list, the current index, the history entry it must stay newest in, the lifted node and input, and a rewire interface (set the connection to candidate i, re-pointing one undo command in place; undo and discard). Port graphs supply `PortWireCommand` as the rewire; the classic client (later tasks) supplies its own. Key, wheel and mouse-press hooks call the shared object. No behaviour change: names, key set (Up, Down, Enter, Escape, wheel, any other key ends and keeps) and one-undo-step semantics stay exactly as in `launchShiftDropMenu`. Branch from the F2 feature branch. Do not name any identifier `slots`, `signals` or `emit`.
   - verify: build; `Tests/gui/shader_graph_shift_drop.py`, `Tests/gui/shader_graph_drag.py` and `Tests/gui/graph_connector_goldens.py` pass unchanged under Xvfb at 1920x1080 (run them through `Tests/gui/run-gui-test.sh`); `grep -n "PortCycle" Gui/NodeGraph*.cpp` shows only the shared object's call sites.
   - size: L
 
-- [ ] M550.P1.T2 — Output-kind filter for the Tab menu
+- [x] M550.P1.T2 — Output-kind filter for the Tab menu
   - files: `Gui/TabMenuBridge.{h,cpp}` (`LaunchContext` ~68, `MenuFilter` ~190, launch ~545), `Gui/GuiApplicationManager.cpp` (menu action properties ~2174, ~2214, beside `kNodesMenuPropInputKinds`), `Gui/Resources/TabTabTab/tabtabtab_natron.py` (`_accepts` ~150-171, launch ~576, docstring ~824), a Python unit test beside the adapter's existing tests (grep `Tests/` for `tabtabtab_natron`)
   - approach: give each nodes-menu action an output-kind property (`kNodesMenuPropOutputKind`) holding the plugin's declared output data kind (the structural default `Node::resolveStructuralOutputDataKind` / `EffectInstance::getOutputDataKind` resolves for a fresh instance; polymorphic stays `polymorphic`). Add `std::optional<DataKindEnum> outputKind` to `LaunchContext`, carried to the adapter as an `outputKind` key; `_accepts` keeps an entry when its output kind equals the key or either side is polymorphic. With no `outputKind` key the menu lists exactly what it lists today. A held input that accepts several kinds (polymorphic input) sets no filter.
   - verify: the adapter test: with `outputKind` "image" the list holds Blur and Grade and no scene-only or geometry-only node (e.g. USDRead, GeoCurve), polymorphic-output nodes (Dot, Switch) stay listed; with no key the list is unchanged from a fixture captured before the change; build passes.
@@ -75,3 +75,7 @@ The code to reuse lives on `origin/feature/f2-native-shader-networks` until F2 -
   - size: L
 
 **Verification gate:** build; `Tests/gui/classic_graph_shift_drop.py`, `Tests/gui/classic_tab_cycle.py`, `Tests/gui/shader_graph_shift_drop.py`, `Tests/gui/shader_graph_drag.py`, `Tests/gui/graph_connector_goldens.py`, `Tests/gui/m118_click_after_reset.py` pass under Xvfb at 1920x1080 on one gate (`build.sh --gui "<those scripts>"`, taskgraph only, single run; no `--appimage` unless the user wants a UAT); the graph ctest cases pass; the user OKs each screenshot (highlight mid-cycle for the shift-drop and Tab cases).
+- 2026-12-17 — Phase 1 done in 096e96c1f4 (not compiled yet; the gate comes after P3).
+  - The output kind is stored on the plugin (`Engine/Plugin.h` `set/getOutputDataKind`, set in `Engine/AppManager.cpp`), two files outside the plan. Built-in nodes record a fresh instance's `getOutputDataKind()`, groups record polymorphic, and OFX nodes default to image.
+  - When `LaunchContext::outputKind` is set it replaces the `inputKind` filter, and commands and script actions are dropped.
+  - A held polymorphic input sets `outputKind = polymorphic`, which lists every node type with an output (PM call: "polymorphic on either side passes").

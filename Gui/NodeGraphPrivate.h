@@ -412,6 +412,8 @@ public:
     // After a gesture created a node, the connection moves among that node's connectors that can
     // take it until the user confirms or cancels.
     ConnectorCycle _connectorCycle { _publicInterface };
+    // Ends the cycle as soon as the undo history changes under it.
+    QMetaObject::Connection _connectorCycleHistoryConnection;
     // While the plain Tab menu's choice runs with one node selected; and the node it created that
     // recorded a cycle, which starts once the choice's undo entry is closed.
     bool _tabCreationCycleArmed = false;

@@ -277,11 +277,9 @@ public:
     {
     }
 
-    virtual void connectTo(const ConnectorHit& candidate) OVERRIDE FINAL
+    virtual bool connectTo(const ConnectorHit& candidate) OVERRIDE FINAL
     {
-        if (_wire && (candidate.kind == eConnectorKindInput)) {
-            _wire->setInput(candidate.inputNb);
-        }
+        return _wire && (candidate.kind == eConnectorKindInput) && _wire->setInput(candidate.inputNb);
     }
 
     virtual void disconnectLifted(const NodeGuiPtr& lifted,
@@ -353,19 +351,23 @@ public:
     {
     }
 
-    virtual void connectTo(const ConnectorHit& candidate) OVERRIDE FINAL
+    virtual bool connectTo(const ConnectorHit& candidate) OVERRIDE FINAL
     {
         NodeGuiPtr created = _created.lock();
         NodeGuiPtr source = _source.lock();
-        if (!created || !source || (candidate.kind != eConnectorKindInput) || (candidate.inputNb == _inputNb)) {
-            return;
+        if (!created || !source || (candidate.kind != eConnectorKindInput)) {
+            return false;
+        }
+        if (candidate.inputNb == _inputNb) {
+            return true;
         }
         NodePtr node = created->getNode();
         NodePtr src = source->getNode();
         if (node->getInput(_inputNb) == src) {
             node->disconnectInput(_inputNb);
         }
-        if (node->connectInput(src, candidate.inputNb)) {
+        const bool connected = node->connectInput(src, candidate.inputNb);
+        if (connected) {
             _inputNb = candidate.inputNb;
         } else {
             ignore_result(node->connectInput(src, _inputNb));
@@ -373,6 +375,8 @@ public:
         created->refreshEdges();
         created->refreshEdgesVisility();
         source->refreshEdgesVisility();
+
+        return connected;
     }
 
     virtual void disconnectLifted(const NodeGuiPtr& /*lifted*/,
@@ -460,6 +464,10 @@ NodeGraph::launchClassicShiftDropMenu(Edge* arrow,
     } else {
         EffectInstancePtr effect = holder->getNode()->getEffectInstance();
         context.outputKind = effect ? effect->getInputDataKind(inputNb) : eDataKindPolymorphic;
+        // A connected pipe's old source is wired to the new node as well.
+        if (arrow->getSource()) {
+            context.sourceKind = arrowDataKind(arrow);
+        }
     }
     context.network = TabMenuBridge::networkFilterOf(this);
     context.initialText = std::string();
@@ -997,9 +1005,11 @@ public:
     {
     }
 
-    virtual void connectTo(const ConnectorHit& candidate) OVERRIDE FINAL
+    virtual bool connectTo(const ConnectorHit& candidate) OVERRIDE FINAL
     {
         _wire->setPort(candidate);
+
+        return true;
     }
 
     virtual void disconnectLifted(const NodeGuiPtr& lifted,

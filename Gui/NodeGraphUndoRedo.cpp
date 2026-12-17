@@ -1010,19 +1010,30 @@ ClassicWireCommand::redo()
     _done = true;
 }
 
-void
+bool
 ClassicWireCommand::setInput(int inputNb)
 {
     if (!_done) {
         _inputNb = inputNb;
         _connect.reset();
 
-        return;
+        return true;
     }
+    const int previous = _inputNb;
     undo();
     _inputNb = inputNb;
     _connect.reset();
     redo();
+    if (_done) {
+        return true;
+    }
+    // Back on the input it held, the command is live again rather than obsolete.
+    setObsolete(false);
+    _inputNb = previous;
+    _connect.reset();
+    redo();
+
+    return false;
 }
 
 KissConnectCommand::KissConnectCommand(NodeGraph* graph,

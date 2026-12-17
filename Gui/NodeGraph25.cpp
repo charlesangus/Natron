@@ -352,6 +352,8 @@ NodeGraph::viewportEvent(QEvent* e)
 void
 NodeGraph::popCreateNodeDialog()
 {
+    // The create-node key never reaches keyPressEvent, where any other key ends the cycle.
+    _imp->_connectorCycle.end(true);
     TabMenuBridge::launch(this);
 }
 

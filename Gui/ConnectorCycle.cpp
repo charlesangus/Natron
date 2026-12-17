@@ -62,7 +62,7 @@ ConnectorCycle::prepare(const NodeGuiPtr& created,
                         const NodeGuiPtr& lifted,
                         int liftedInput)
 {
-    _state.reset();
+    clear();
     if (!created || !rewire || (start >= candidates.size())) {
         return;
     }
@@ -79,7 +79,30 @@ ConnectorCycle::prepare(const NodeGuiPtr& created,
 void
 ConnectorCycle::forget()
 {
+    clear();
+}
+
+void
+ConnectorCycle::clear()
+{
+    if (!_state) {
+        return;
+    }
+    NodeGuiPtr created = _state->created.lock();
     _state.reset();
+    ConnectorLayout* layout = created ? created->getConnectorLayout() : NULL;
+    if (layout) {
+        layout->clearConnectorHighlights();
+    }
+    _graph->update();
+}
+
+void
+ConnectorCycle::refresh()
+{
+    if (_state && _state->entry) {
+        ignore_result(isLive());
+    }
 }
 
 void
@@ -101,7 +124,7 @@ ConnectorCycle::begin(const NodeGuiPtr& created)
     UndoHistory* history = _graph->getGui() ? _graph->getGui()->getUndoHistory() : NULL;
     const QUndoCommand* entry = history ? history->getLastCommand() : NULL;
     if (!created || (_state->created.lock() != created) || !entry) {
-        _state.reset();
+        clear();
 
         return;
     }
@@ -122,12 +145,7 @@ ConnectorCycle::isLive()
     if (history && created && _state->rewire && _state->entry && !history->isReplaying() && (history->getLastCommand() == _state->entry)) {
         return true;
     }
-    ConnectorLayout* layout = created ? created->getConnectorLayout() : NULL;
-    if (layout) {
-        layout->clearConnectorHighlights();
-    }
-    _state.reset();
-    _graph->update();
+    clear();
 
     return false;
 }
@@ -142,12 +160,17 @@ ConnectorCycle::step(int step)
     if (count < 2) {
         return;
     }
-    int next = ((int)_state->current + step) % count;
-    if (next < 0) {
-        next += count;
+    // A refused candidate is skipped, so that current always names the connection made.
+    for (int tried = 1; tried < count; ++tried) {
+        int next = ((int)_state->current + step * tried) % count;
+        if (next < 0) {
+            next += count;
+        }
+        if (_state->rewire->connectTo(_state->candidates[(std::size_t)next])) {
+            _state->current = (std::size_t)next;
+            break;
+        }
     }
-    _state->current = (std::size_t)next;
-    _state->rewire->connectTo(_state->candidates[_state->current]);
     highlight(_state->created.lock());
     _graph->update();
 }
@@ -244,26 +267,6 @@ ConnectorCycle::handleWheel(QWheelEvent* e)
     e->accept();
 
     return true;
-}
-
-NodeGuiPtr
-ConnectorCycle::getCreated() const
-{
-    return _state ? _state->created.lock() : NodeGuiPtr();
-}
-
-const std::vector<ConnectorHit>&
-ConnectorCycle::getCandidates() const
-{
-    static const std::vector<ConnectorHit> none;
-
-    return _state ? _state->candidates : none;
-}
-
-std::size_t
-ConnectorCycle::getCurrent() const
-{
-    return _state ? _state->current : 0;
 }
 
 NATRON_NAMESPACE_EXIT

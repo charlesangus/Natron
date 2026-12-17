@@ -211,8 +211,9 @@ struct MenuFilter {
     // "selectedKind" or "inputKind"; null for no such filter.
     const char* kindKey = nullptr;
     DataKindEnum kind = eDataKindImage;
-    // Sent as "outputKind" when set.
+    // Sent as "outputKind" and "sourceKind" when set.
     std::optional<DataKindEnum> outputKind;
+    std::optional<DataKindEnum> sourceKind;
     // Whether the filter says needsPrimPathKnob, true or false.
     bool withPrimPathKnob = false;
     bool needsPrimPathKnob = false;
@@ -322,6 +323,11 @@ openMenu(NodeGraph* graph,
         if (filter.outputKind) {
             PyObject* kind = PyUnicode_FromString(TabMenuBridge::dataKindKey(*filter.outputKind).toStdString().c_str());
             PyDict_SetItemString(context, "outputKind", kind);
+            Py_DECREF(kind);
+        }
+        if (filter.sourceKind) {
+            PyObject* kind = PyUnicode_FromString(TabMenuBridge::dataKindKey(*filter.sourceKind).toStdString().c_str());
+            PyDict_SetItemString(context, "sourceKind", kind);
             Py_DECREF(kind);
         }
         if (filter.withPrimPathKnob) {
@@ -636,6 +642,7 @@ launch(NodeGraph* graph,
     } else {
         if (context.outputKind) {
             filter.outputKind = context.outputKind;
+            filter.sourceKind = context.sourceKind;
         } else {
             filter.kindKey = "inputKind";
             filter.kind = context.inputKind;

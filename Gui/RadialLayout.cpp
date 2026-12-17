@@ -61,6 +61,8 @@ RadialLayout::RadialLayout(NodeGui* node)
 
 RadialLayout::~RadialLayout()
 {
+    // The fed pipes belong to other nodes, which outlive this one's edges.
+    clearFedPipeHighlights();
 }
 
 bool

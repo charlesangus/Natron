@@ -1162,11 +1162,31 @@ class NatronAdapterTests(unittest.TestCase):
         h.module.launch(_FakeApp(), {"outputKind": "scene", "needsPrimPathKnob": True})
         self.assertEqual(self._labels(h.module._plugin.get_items()), ["USDPrune"])
 
+    def test_source_kind_drops_node_types_whose_inputs_cannot_take_the_held_source(self):
+        h = self._load_adapter()
+        self._output_kind_menu(h)
+
+        h.module.launch(_FakeApp(), {"outputKind": "image", "sourceKind": "image"})
+        labels = self._labels(h.module._plugin.get_items())
+
+        self.assertEqual(labels, ["Blur", "Dot", "Grade", "Group", "Switch"])
+        self.assertNotIn("DeepToImage", labels)
+        self.assertNotIn("Constant", labels)
+
+    def test_polymorphic_source_kind_keeps_every_node_type_with_an_input(self):
+        h = self._load_adapter()
+        self._output_kind_menu(h)
+
+        h.module.launch(_FakeApp(), {"outputKind": "image", "sourceKind": "polymorphic"})
+        self.assertEqual(self._labels(h.module._plugin.get_items()), [
+            "Blur", "DeepToImage", "Dot", "Grade", "Group", "Switch",
+        ])
+
     def test_launch_without_output_kind_lists_what_it_did_before_the_filter(self):
         h = self._load_adapter()
         self._output_kind_menu(h)
 
-        # Each list was captured from the adapter before it knew output kinds.
+        # Without outputKind, each filter lists what it lists for these entries alone.
         h.module.launch(_FakeApp(), {"outputKind": "image"})
         h.module.launch(_FakeApp())
         self.assertEqual(self._labels(h.module._plugin.get_items()), [

@@ -180,8 +180,6 @@ public:
     // as "halo", "dimmed" or "".
     void setConnectorHighlight(EdgeConnectorHighlightEnum highlight);
 
-    EdgeConnectorHighlightEnum getConnectorHighlight() const;
-
     static const int kConnectorDataKindKey = 2;
     static const int kConnectorHighlightDataKey = 3;
     static const int kConnectorInputDataKey = 4;

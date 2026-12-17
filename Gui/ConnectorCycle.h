@@ -62,9 +62,9 @@ public:
 
         /**
          * @brief Moves the connection to candidate by re-pointing, in place, the one undo command
-         * that made it.
+         * that made it. Returns false, leaving the connection where it was, when candidate is refused.
          **/
-        virtual void connectTo(const ConnectorHit& candidate) = 0;
+        virtual bool connectTo(const ConnectorHit& candidate) = 0;
 
         /**
          * @brief Disconnects inputNb of lifted, the input the gesture's pipe was picked up from,
@@ -80,7 +80,8 @@ public:
     /**
      * @brief Called while the creation's undo step is still open, once candidates[start] of created
      * is connected: records the cycle, which begin() starts after that step closes. Replaces any
-     * cycle recorded or running. lifted is null when the gesture lifted no connection.
+     * cycle recorded or running, keeping its connection and clearing its highlights. lifted is null
+     * when the gesture lifted no connection.
      **/
     void prepare(const NodeGuiPtr& created,
                  const std::vector<ConnectorHit>& candidates,
@@ -90,9 +91,17 @@ public:
                  int liftedInput = -1);
 
     /**
-     * @brief Drops the recorded or running cycle without touching the graph or its highlights.
+     * @brief Drops the recorded or running cycle, keeping its connection and clearing its
+     * highlights.
      **/
     void forget();
+
+    /**
+     * @brief Ends a running cycle that is no longer live, as isLive() does; called when the undo
+     * history changes, so that an undo, a redo or a new entry clears the highlights at once. A cycle
+     * recorded but not yet begun is left alone.
+     **/
+    void refresh();
 
     /**
      * @brief Starts the cycle prepare() recorded for created, highlighting its candidates and
@@ -108,7 +117,8 @@ public:
     bool isLive();
 
     /**
-     * @brief Moves the connection step candidates on, wrapping; nothing with fewer than two.
+     * @brief Moves the connection step candidates on, wrapping and skipping candidates refused;
+     * nothing with fewer than two.
      **/
     void step(int step);
 
@@ -134,13 +144,6 @@ public:
      **/
     bool handleWheel(QWheelEvent* e);
 
-    // Null, empty and 0 with no cycle recorded.
-    NodeGuiPtr getCreated() const;
-
-    const std::vector<ConnectorHit>& getCandidates() const;
-
-    std::size_t getCurrent() const;
-
 private:
     struct State {
         NodeGuiWPtr created;
@@ -153,6 +156,9 @@ private:
     };
 
     void highlight(const NodeGuiPtr& created) const;
+
+    // Drops the state, clearing the highlights of the node it was recorded for.
+    void clear();
 
     NodeGraph* const _graph;
     std::optional<State> _state;

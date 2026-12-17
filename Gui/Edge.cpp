@@ -578,12 +578,6 @@ Edge::setConnectorHighlight(EdgeConnectorHighlightEnum highlight)
     appearanceChanged();
 }
 
-EdgeConnectorHighlightEnum
-Edge::getConnectorHighlight() const
-{
-    return _imp->connectorHighlight;
-}
-
 void
 Edge::setHiddenByPreview(bool hidden)
 {
@@ -1006,7 +1000,6 @@ static const double kConnectorHaloExtraWidth = 5.;
 // The line's rect grown by the pen width, which holds the line stroked with any cap or join. Item
 // lookups and painting ask for this on every edge, so it cannot afford the path stroking that
 // QGraphicsLineItem::boundingRect() does on each call.
-
 static QRectF
 strokedLineBounds(const QLineF& line,
                   qreal penWidth)

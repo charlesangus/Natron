@@ -308,8 +308,8 @@ private:
 /*
  * @brief Connects the output of source to input inputNb of dst, an input that has no source,
  * through ConnectCommand. setInput() moves the connection to another input of dst in place, so that
- * the command still undoes to the state from before it first connected. A connection dst refuses
- * makes the command obsolete.
+ * the command still undoes to the state from before it first connected. A first connection dst
+ * refuses makes the command obsolete.
  */
 class ClassicWireCommand
     : public QUndoCommand {
@@ -327,12 +327,8 @@ public:
     virtual void undo() OVERRIDE;
     virtual void redo() OVERRIDE;
 
-    void setInput(int inputNb);
-
-    int getInput() const
-    {
-        return _inputNb;
-    }
+    // Returns false, back on the input it held, when dst refuses inputNb.
+    bool setInput(int inputNb);
 
 private:
     NodeGraph* _graph;

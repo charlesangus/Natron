@@ -515,3 +515,9 @@ The release AppImage's `lib/optional/libgcc/libgcc_s.so.1` needs `GLIBC_2.35` (`
 - refs: M366
 - from: natron-executor-3
 - body: USDRenderMoonRayDeepTest passed only on retry in the gate for M366 - Mixed Pixel Aspect Tiles (run 49921733739, commit 2b2d3d0514). It has now done this three times today across unrelated branches (M323 runs 49827902844 and 49849776230). The flake is recurring and needs its own investigation.
+
+### 2026-12-16 — USDRenderMoonRayDeepTest flakes in two cases
+- type: change-request
+- refs: M366
+- from: natron-executor-3
+- body: Building on the earlier USDRenderMoonRayDeepTest entries: on the branch for M366 - Mixed Pixel Aspect Tiles, OpacityOnlyGivesFogTheCoverageOfFull failed and then failed its rerun (run 49940532277). A ×12 repeat (run 49958915223) passed that case 12/12, but AnAbortedDeepRenderReturnsWithinASecond failed once in 12 (2159 ms against a 1 s budget, 4 runs in parallel). That makes four flaky gates today across three branches. Needs investigation: MoonRay start-up or socket timing ("Message Dispatcher exiting: socket was disconnected" appears in the failing output).

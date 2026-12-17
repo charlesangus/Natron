@@ -642,3 +642,59 @@ TEST(GeoSpreadsheetTest, VDBPrimitivesNameTheirKind)
 
     EXPECT_EQ(cell(src, eGeoAttribClassPrimitive, 1, "intrinsic:kind"), "vdb");
 }
+
+namespace {
+
+// makeGrid() with a third triangle, primitive groups "top" (primitive 1) and "sides" (primitives 0 and 2) and the
+// point group "pin" (point 2).
+GeoDetail
+makeGroupedGrid()
+{
+    GeoDetailBuilder b(makeGrid());
+    const GeoOffset tri2[] = { 0, 2, 4 };
+    b.appendPrimitive(eGeoPrimitivePolygon, tri2);
+    b.addGroup(eGeoAttribClassPrimitive, "top").add(1);
+    GeoElementGroup& sides = b.addGroup(eGeoAttribClassPrimitive, "sides");
+    sides.add(0);
+    sides.add(2);
+    b.addGroup(eGeoAttribClassPoint, "pin").add(2);
+
+    return b.finish();
+}
+
+} // namespace
+
+TEST(GeoSpreadsheetTest, GroupColumnsFollowTheShownClass)
+{
+    const GeoDetailSpreadsheetSource src(std::make_shared<const GeoDetail>(makeGroupedGrid()));
+    const GeoAttribClassEnum prim = eGeoAttribClassPrimitive;
+    EXPECT_EQ(columnNames(src, prim), (std::vector<std::string> { "group:sides", "group:top" }));
+    EXPECT_EQ(cell(src, prim, 0, "group:top"), "0");
+    EXPECT_EQ(cell(src, prim, 1, "group:top"), "1");
+    EXPECT_EQ(cell(src, prim, 2, "group:top"), "0");
+    EXPECT_EQ(cell(src, prim, 0, "group:sides"), "1");
+    EXPECT_EQ(cell(src, prim, 1, "group:sides"), "0");
+    EXPECT_EQ(cell(src, prim, 2, "group:sides"), "1");
+    const int top = columnIndex(src, prim, "group:top");
+    EXPECT_FALSE(src.columns(prim)[std::size_t(top)].hasFullValue);
+    EXPECT_EQ(src.fullValue(prim, top, 1), "1");
+    EXPECT_EQ(std::get<double>(src.sortKey(prim, top, 1)), 1.);
+    EXPECT_EQ(std::get<double>(src.sortKey(prim, top, 2)), 0.);
+
+    const std::atomic<bool> cancelled(false);
+    const auto desc = geoSpreadsheetBuildOrder(src, prim, nullptr, top, true, cancelled);
+    ASSERT_TRUE(desc != nullptr);
+    EXPECT_EQ(*desc, (std::vector<GeoIndex> { 1, 0, 2 }));
+    const int sidesColumn = columnIndex(src, prim, "group:sides");
+    const auto asc = geoSpreadsheetBuildOrder(src, prim, nullptr, sidesColumn, false, cancelled);
+    ASSERT_TRUE(asc != nullptr);
+    EXPECT_EQ(*asc, (std::vector<GeoIndex> { 1, 0, 2 }));
+
+    const std::vector<std::string> points = columnNames(src, eGeoAttribClassPoint);
+    EXPECT_EQ(points.back(), "group:pin");
+    EXPECT_EQ(std::count_if(points.begin(), points.end(), [](const std::string& n) { return n.rfind("group:", 0) == 0; }), 1);
+    EXPECT_EQ(cell(src, eGeoAttribClassPoint, 2, "group:pin"), "1");
+    EXPECT_EQ(cell(src, eGeoAttribClassPoint, 3, "group:pin"), "0");
+    EXPECT_EQ(columnIndex(src, eGeoAttribClassVertex, "group:pin"), -1);
+    EXPECT_EQ(columnIndex(src, eGeoAttribClassDetail, "group:top"), -1);
+}

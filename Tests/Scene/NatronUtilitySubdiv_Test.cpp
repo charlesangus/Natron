@@ -1957,6 +1957,7 @@ pixelDicedTriangles(const std::string& usda,
     SubdivRender render(usda, kScreenSize);
 
     render.setPixelDicing(rate);
+    render.setDevice(kUtilityDeviceCpu);
     render.render();
     EXPECT_EQ(std::string(), render.warning());
 
@@ -1970,6 +1971,7 @@ pixelDicedGridTriangles(int n)
 
     defineGridCage(render.stage, n);
     render.setPixelDicing(1.f);
+    render.setDevice(kUtilityDeviceCpu);
     render.render();
     EXPECT_EQ(std::string(), render.warning());
 

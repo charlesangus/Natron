@@ -89,8 +89,9 @@ const double kFar = 1e6;
 // one of its ulps, many Z ulps near the far end of the range. So depth alone is accepted within
 // that many window ulps at the stored Z; colour and primId stay bit for bit.
 bool
-sameDepth(float reference,
-          float rendered)
+depthWithin(float reference,
+            float rendered,
+            double windowUlps)
 {
     if (!std::isfinite(reference) || !std::isfinite(rendered)) {
         return (reference == rendered) || (std::isnan(reference) && std::isnan(rendered));
@@ -102,13 +103,29 @@ sameDepth(float reference,
     }
     const double windowUlp = std::ldexp(1., std::ilogb(window) - 23);
     const double zPerWindow = z * z * (kFar - kNear) / (kFar * kNear);
-    const double tolerance = 1.5 * windowUlp * zPerWindow;
+    const double tolerance = windowUlps * windowUlp * zPerWindow;
 
     return std::fabs(z - (double)rendered) <= tolerance;
 }
 
-// Texture filtering on a subdivided mesh is not bit reproducible from run to run; colour values in
-// [0, 4] move by a few ulps, so the textured subdivision colour is accepted within 1e-5.
+bool
+sameDepth(float reference,
+          float rendered)
+{
+    return depthWithin(reference, rendered, 1.5);
+}
+
+// Smooth subdivided shading near a silhouette also shifts the edge pixels' hit distance by up to
+// two window ulps between runner ISAs, which sameDepth's 1.5 does not cover.
+bool
+sameSubdividedDepth(float reference,
+                    float rendered)
+{
+    return depthWithin(reference, rendered, 2.5);
+}
+
+// Texture filtering and smooth shading on a subdivided mesh are not bit reproducible across runner
+// ISAs; colour values in [0, 4] move by a few ulps, so subdivision colour is accepted within 1e-5.
 bool
 sameColour(float reference,
            float rendered)
@@ -453,7 +470,8 @@ protected:
         ASSERT_TRUE(render != nullptr);
         GoldenPlaneAcceptance acceptance;
 
-        acceptance["depth"] = sameDepth;
+        acceptance["depth"] = sameSubdividedDepth;
+        acceptance["rgba"] = sameColour;
         EXPECT_TRUE(checkGolden(render, kGroup, caseName, 0, 1., acceptance));
         HydraRender::releaseAll();
     }

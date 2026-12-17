@@ -2,8 +2,8 @@
 
 Scene (a stage the script writes with pxr): one Catmull-Clark cube, 4 units across, at the origin,
 seen straight on by a near and a far camera and by cameras orbiting it. Graph: USDRead into
-USDRenderSettings (Default Renderer Natron Utility) into a USDRender with Renderer Natron Utility,
-into Viewer1. In a 1920x1080 window the script checks that:
+USDRenderSettings (Default Renderer Natron Utility) into a USDRender with Renderer Natron Utility
+and its Headlight on, into Viewer1. In a 1920x1080 window the script checks that:
   - with Subdivision Surfaces off the cube fills its cage: a probe near a cage corner is lit;
   - with it on the corner is cut away by the limit surface, the lit area shrinks, and the middle of
     the cube stays lit;
@@ -248,6 +248,10 @@ try:
         require(render.connectInput(0, settings), "connect the USDRenderSettings to the USDRender")
         require(choose(settings.getParam("defaultRenderer"), UTILITY_ID), "the settings' Default Renderer lists Natron Utility")
         require(choose(render.getParam("renderer"), UTILITY_ID), "USDRender's Renderer lists Natron Utility")
+        # The stage has no light of its own, and unlit the cube is as black as the background.
+        headlight = render.getParam("headlight")
+        require(headlight is not None, "USDRender has a Headlight parameter")
+        headlight.setValue(True)
         ok = yield ("until", lambda: settings.getParam("camera") is not None
                     and camera_path("CamNear") in options(settings.getParam("camera")), POLL_TIMEOUT_S)
         require(ok, "the settings' Camera menu lists the cameras")

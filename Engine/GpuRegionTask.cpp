@@ -815,7 +815,6 @@ private:
                               frameArgs ? frameArgs->isFrameVaryingOrAnimated : true,
                               task.key.time,
                               task.key.view,
-                              1.,
                               frameArgs && frameArgs->draftMode,
                               (mipmapLevel == 0) && !(effect && effect->pullsInputsAtScaleOne()));
 

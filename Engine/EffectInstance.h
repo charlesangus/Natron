@@ -1335,9 +1335,9 @@ public:
 
     /**
      * @brief Runs the request pass from each of roots in turn against request, which may already hold a pass's
-     * entries: an entry reached again has its final RoI grown to the union of the regions requested from it, as the
-     * planned pass does, and only what a root adds is walked upstream. When newWork is set, appends to it each region
-     * the pass added to an entry, in the order the pass added them. Not MT-safe on request: run it on a map no
+     * entries: an entry reached again has its final pixel RoI grown to the bounding box of the regions requested from
+     * it, as the planned pass does, and only what a root adds is walked upstream. When newWork is set, appends to it
+     * each level-0 pixel region the pass added to an entry, in the order the pass added them. Not MT-safe on request: run it on a map no
      * other thread reads. Implem is in ParallelRenderArgs.cpp
      **/
     static StatusEnum extendRequestPass(const std::vector<RequestPassRoot>& roots,

@@ -1013,7 +1013,7 @@ EffectInstance::outputCacheKey(U64 nodeHash,
                                bool draft,
                                unsigned int renderMappedMipmapLevel) const
 {
-    return ImageKey(getNode().get(), nodeHash, isFrameVaryingOrAnimated, time, view, 1., draft, renderMappedMipmapLevel == 0 && !pullsInputsAtScaleOne());
+    return ImageKey(getNode().get(), nodeHash, isFrameVaryingOrAnimated, time, view, draft, renderMappedMipmapLevel == 0 && !pullsInputsAtScaleOne());
 }
 
 namespace {
@@ -2083,6 +2083,7 @@ EffectInstance::getImage(int inputNb,
     //    in the kOfxActionInstanceChanged and kOfxActionEndInstanceChanged actions with a kOfxPropChangeReason of kOfxChangeUserEdited
     RectD roi;
     bool roiWasInRequestPass = false;
+    NodeFrameRequestPtr inputPlannedRequest;
     RectD inputRoDInRequestPass;
     bool isAnalysisPass = false;
     RectD thisRod;
@@ -2114,7 +2115,9 @@ EffectInstance::getImage(int inputNb,
             }
             if (request) {
                 roiWasInRequestPass = true;
-                roi = request->finalData.finalRoi;
+                inputPlannedRequest = inputFrameArgs->request;
+                // In the input's own canonical coordinates, as a region read outside the plan is.
+                roi = levelZeroCanonicalWindow(request->finalData.finalPixelRoI, inputEffect->getRenderMetadata(time, view)->getPixelAspectRatio(-1));
                 inputRoDInRequestPass = request->globalData.rod;
             }
         }
@@ -2181,6 +2184,7 @@ EffectInstance::getImage(int inputNb,
 
     RectD inputRoD;
     bool inputRoDSet = false;
+    bool roiIsInputRoD = false;
     if (optionalBoundsParam) {
         //Set the RoI from the parameters given to clipGetImage
         roi = optionalBounds;
@@ -2230,6 +2234,7 @@ EffectInstance::getImage(int inputNb,
                 }
 
                 roi = inputRoD;
+                roiIsInputRoD = true;
             }
         }
     }
@@ -2278,8 +2283,14 @@ EffectInstance::getImage(int inputNb,
         components = clipPrefComps;
     }
 
-
-    RectI pixelRoI = roi.toPixelEnclosing(renderScaleOneUpstreamIfRenderScaleSupportDisabled ? 0 : mipmapLevel, par);
+    // The request pass planned the input's pixels at this clip's ratio: that region is both what the
+    // input is rendered for and what this node is told it may read. A region it did not plan is
+    // converted once, the RoD of the input at the input's own ratio, any other at this clip's.
+    RectI pixelRoI;
+    if (optionalBoundsParam || !roiWasInRequestPass || !inputPlannedRequest->getFrameViewPixelRoI(time, view, renderMappedMipmapLevel, &pixelRoI)) {
+        const double roiPar = roiIsInputRoD ? inputEffect->getRenderMetadata(time, view)->getPixelAspectRatio(-1) : par;
+        pixelRoI = roi.toPixelEnclosing(renderMappedMipmapLevel, roiPar);
+    }
 
     ImagePtr inputImg;
 
@@ -2385,12 +2396,9 @@ EffectInstance::getImage(int inputNb,
     requestedComps.push_back(renderedComps);
     std::map<ImageLayerDesc, ImagePtr> inputImages;
     std::list<ImagePtr> storedImages;
-    // The request pass asked the input for this region in the input's own pixels. At this clip's ratio
-    // instead, an admitted input would grow its cached entry past that, so what this node reads
-    // would depend on whether the input's output is cached.
-    const RectI inputPixelRoI = roi.toPixelEnclosing(renderScaleOneUpstreamIfRenderScaleSupportDisabled ? 0 : mipmapLevel,
-                                                     inputEffect->getRenderMetadata(time, view)->getPixelAspectRatio(-1));
-    const bool fromStore = lookupFrameStore(inputEffect, time, view, renderMappedMipmapLevel, requestedComps, inputPixelRoI, &storedImages, &inputContext);
+    // Rendering the input for any other region than the one this node reads would leave what it
+    // reads to whatever the input's cached entry happens to cover.
+    const bool fromStore = lookupFrameStore(inputEffect, time, view, renderMappedMipmapLevel, requestedComps, pixelRoI, &storedImages, &inputContext);
     if (fromStore) {
         // The pre-render of this render already counted the store images it handed over.
         bool handedOverByPreRender = false;
@@ -2425,7 +2433,7 @@ EffectInstance::getImage(int inputNb,
                                                                         renderMappedMipmapLevel,
                                                                         view,
                                                                         byPassCache,
-                                                                        inputPixelRoI,
+                                                                        pixelRoI,
                                                                         RectD(),
                                                                         requestedComps,
                                                                         depth,

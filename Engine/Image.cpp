@@ -814,7 +814,6 @@ Image::diskIdentityOfKey(const ImageKey& key)
     CacheDiskByteWriter base;
     base.put<std::uint64_t>(key._nodeHashKey);
     base.put<double>(key._frameVaryingOrAnimated ? key._time : 0.);
-    base.put<double>(key._pixelAspect);
     base.put<std::int32_t>(key._view);
     base.put<std::uint8_t>(key._draftMode ? 1 : 0);
     base.put<std::uint8_t>(key._fullScaleWithDownscaleInputs ? 1 : 0);
@@ -1046,7 +1045,7 @@ Image::makeKey(const CacheEntryHolder* holder,
                bool draftMode,
                bool fullScaleWithDownscaleInputs)
 {
-    return ImageKey(holder, nodeHashKey, frameVaryingOrAnimated, time, view, 1., draftMode, fullScaleWithDownscaleInputs);
+    return ImageKey(holder, nodeHashKey, frameVaryingOrAnimated, time, view, draftMode, fullScaleWithDownscaleInputs);
 }
 
 ImageParamsPtr

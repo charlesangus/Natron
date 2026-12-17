@@ -72,3 +72,5 @@ inbox: the flaky test (natron-executor-5, 23:30) and "USDRender Provisional Sett
     - Gate 1 (49893260458, 937968a252; one link OOM rerun): ctest 1412/1412, `^USDRenderRendererTest$` ×30 with 0 FAILED, m253 and m748 pass.
     - The GUI script needed three fixes: warnings were counted as errors, it reopened `.ntp` instead of `.ntpz`, and the test scene rendered black. A control run on a pre-M749 build (49918733291) was black too, so it was not a regression.
     - With a mesh-card fixture modelled on m822, GUI run 4 passed 27/27 at d2af633b57. The screenshot was sent to the user.
+
+Shipped: PR #689 squash-merged as 844907e210 on 2026-12-17.

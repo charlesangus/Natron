@@ -43,6 +43,7 @@ USDRender's Storm path renders each frame once, through `HydraRender::render`/`w
 - 2026-11-22 — id and depth AOVs take one sample's value and are never averaged (planner): averaged ids name no prim.
 - 2026-11-22 — The policy (schedule, shutter, frusta) lives in USDRender and the mechanism (render, jitter, accumulate) in HydraRender (planner): HydraRender stays camera-agnostic, and the schedule is unit-testable without GL.
 - 2026-12-17 — **Freshness check at claim (natron-executor-6).** Since elaboration, M853 added USDCamera Shutter Open/Close, Disable Motion Blur, and shutter/`cameraMotion` on `Request`. P3.T4 shrinks to Shutter, Shutter Position and `editShutter`. P3.T1 reuses the existing shutter data, and its closed-shutter warning stays silent under Disable Motion Blur. HydraRenderImpl line references are stale. M852's HydraRenderImpl edits (Utility-only) don't touch M515's regions.
+- 2026-12-17 — **An edit aborts the running USDRender viewer render (PM, from a consultant diagnosis).** A knob edit keeps the oldest in-flight viewer render (`abortRenderingAutoRestart`, keep-oldest) unless the effect overrides `abortCooksStaleAfterEdit()`; USDRender did not. Already so on main, but multi-pass renders made a camera move wait for every old-camera pass. USDRender now overrides it through `LoopEndCooks`, as GeoForEachEnd does. Other review-round calls: the accumulation shader missing fails the render (no CPU fallback); depth and primId come from one pass; a free camera gets no sub-samples.
 
 ## Phase 515.1: Sample schedule
 

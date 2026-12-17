@@ -226,6 +226,7 @@ struct Cache {
     std::list<std::shared_ptr<Job>> building;
     std::atomic<std::size_t> buildsStarted { 0 };
     std::atomic<std::size_t> surfaceBuilds { 0 };
+    std::atomic<std::size_t> tessellationsStarted { 0 };
     std::atomic<std::size_t> tessellations { 0 };
     std::atomic<std::size_t> evaluations { 0 };
 
@@ -803,6 +804,7 @@ UtilitySubdivSurfaces::stats()
 
     stats.buildsStarted = c.buildsStarted.load();
     stats.surfaceBuilds = c.surfaceBuilds.load();
+    stats.tessellationsStarted = c.tessellationsStarted.load();
     stats.tessellations = c.tessellations.load();
     stats.evaluations = c.evaluations.load();
 
@@ -932,6 +934,8 @@ UtilitySubdivTessellation::make(const UtilitySubdivSurfacesPtr& surfaces,
 
         return nullptr;
     }
+
+    ++cache().tessellationsStarted;
 
     const StopCheck halt = stopped ? stopped : StopCheck(never);
     const auto stoppedNow = [&]() -> UtilitySubdivTessellationPtr {
@@ -1280,26 +1284,28 @@ bool
 UtilitySubdivTessellation::interpolateVertex(const float* src,
                                              std::size_t count,
                                              int width,
-                                             float* dst) const
+                                             float* dst,
+                                             const StopCheck& stopped) const
 {
     if (count < coarsePointCount() || width <= 0) {
         return false;
     }
 
-    return evaluateAt(*_imp, Data::Vertex, 0, src, width, dst, nullptr, StopCheck(never));
+    return evaluateAt(*_imp, Data::Vertex, 0, src, width, dst, nullptr, stopped ? stopped : StopCheck(never));
 }
 
 bool
 UtilitySubdivTessellation::interpolateVarying(const float* src,
                                               std::size_t count,
                                               int width,
-                                              float* dst) const
+                                              float* dst,
+                                              const StopCheck& stopped) const
 {
     if (count < coarsePointCount() || width <= 0) {
         return false;
     }
 
-    return evaluateAt(*_imp, Data::Varying, 0, src, width, dst, nullptr, StopCheck(never));
+    return evaluateAt(*_imp, Data::Varying, 0, src, width, dst, nullptr, stopped ? stopped : StopCheck(never));
 }
 
 bool
@@ -1307,13 +1313,14 @@ UtilitySubdivTessellation::interpolateFaceVarying(int channel,
                                                   const float* src,
                                                   std::size_t count,
                                                   int width,
-                                                  float* dst) const
+                                                  float* dst,
+                                                  const StopCheck& stopped) const
 {
     if (channel < 0 || channel >= faceVaryingChannelCount() || count < _imp->surfaceData->coarseFaceVaryingCounts[channel] || width <= 0) {
         return false;
     }
 
-    return evaluateAt(*_imp, Data::FaceVarying, channel, src, width, dst, nullptr, StopCheck(never));
+    return evaluateAt(*_imp, Data::FaceVarying, channel, src, width, dst, nullptr, stopped ? stopped : StopCheck(never));
 }
 
 NATRON_NAMESPACE_EXIT

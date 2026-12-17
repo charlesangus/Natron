@@ -294,6 +294,11 @@ public:
                       UtilityMesh* mesh);
     void removeDicedMesh(const PXR_NS::SdfPath& id);
     std::vector<std::pair<PXR_NS::SdfPath, UtilityMesh*>> dicedMeshes() const;
+    // The meshes whose scheme is not none, as each last synced its topology, which turning
+    // Subdivision Surfaces on or off re-syncs. MT-safe.
+    void setSubdivisionScheme(const PXR_NS::SdfPath& id,
+                              bool subdivides);
+    std::vector<PXR_NS::SdfPath> subdivisionMeshes() const;
 
     /**
      * @brief The primvar the bound primvars:<name> AOV shows, which meshes pull as they sync: empty when
@@ -357,6 +362,7 @@ private:
     std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::HdDirtyBits>> _syncAgain;
     mutable std::mutex _dicedMeshesMutex;
     std::map<PXR_NS::SdfPath, UtilityMesh*> _dicedMeshes;
+    std::set<PXR_NS::SdfPath> _subdivisionMeshes;
     mutable std::mutex _aovPrimvarMutex;
     PXR_NS::TfToken _aovPrimvar;
     PXR_NS::TfTokenVector _cryptomatteAovs;

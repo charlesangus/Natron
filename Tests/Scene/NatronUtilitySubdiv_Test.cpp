@@ -61,6 +61,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -1527,7 +1528,7 @@ TEST(NatronUtilitySubdivRender, TopologyOpenSubdivRejectsRendersTheCageAndWarns)
 
 // Every pixel whose centre the render calls covered, or not, against the analytic sphere the cage
 // samples must sit within half a pixel of that sphere's outline.
-TEST(NatronUtilitySubdivRender, ACatmullClarkSphereCageMatchesTheSphereSilhouetteAtLevelThree)
+TEST(NatronUtilitySubdivRender, ACatmullClarkSphereCageDicedIntoEightMatchesTheSphereSilhouette)
 {
     const int size = 128;
     const double radius = 8.;
@@ -1589,7 +1590,7 @@ TEST(NatronUtilitySubdivRender, ASubdividedSphereShadesSmoothlyAndTheFlatCageDoe
 
 // Authored corner normals shade the cage itself: the face toward the camera is brightest at its
 // centre and falls off smoothly toward its corners, with or without a subdivision scheme.
-TEST(NatronUtilitySubdivRender, AuthoredCornerNormalsShadeTheCageSmoothlyAtLevelZero)
+TEST(NatronUtilitySubdivRender, AuthoredCornerNormalsShadeTheUnsubdividedCageSmoothly)
 {
     for (const char* scheme : { "catmullClark", "none" }) {
         SubdivRender render(cornerNormalCube(scheme), kShadedSize);
@@ -1812,18 +1813,34 @@ TEST(NatronUtilitySubdivRender, GpuShadesAuthoredCornerNormalsAsTheCpuDoes)
 
 namespace {
 const int kStopGrid = 96;
-// Each of the stop grid's edges diced into 16, which takes far longer than the stop tests wait.
+// Each of the stop grid's edges diced into 16, which takes far longer than a stop takes to land.
 const std::size_t kStopGridTriangles = static_cast<std::size_t>(kStopGrid) * kStopGrid * 2 * 16 * 16;
 
-// Stops render well into dicing the stop grid: the render must end within the bound and leave the mesh
-// to dice in full once the delegate restarts, building its surfaces once whenever the stop came.
+// Renders the stop grid coarsely to build and cache its surfaces, then has dice() switch it to the fine
+// dicing and stops the render once that dicing has begun, so the stop can only land in dicing. The
+// render must end within the bound, keep the coarse dicing in the scene, and dice in full once the
+// delegate restarts, never building the surfaces again. The bound is loose for loaded runners: a stop
+// is polled per batch of faces, which takes a few milliseconds.
 void
-expectAStopDuringDicingReturnsWithinTheBound(SubdivRender& render)
+expectAStopDuringDicingReturnsWithinTheBound(SubdivRender& render,
+                                             const std::function<void()>& coarse,
+                                             const std::function<void()>& fine)
 {
     typedef std::chrono::steady_clock Clock;
-    const std::chrono::milliseconds stopAfter(100);
-    const std::chrono::milliseconds bound(500);
-    const std::size_t buildsBefore = UtilitySubdivSurfaces::stats().surfaceBuilds;
+    const std::chrono::milliseconds bound(2000);
+
+    coarse();
+    render.render();
+
+    const std::size_t coarseTriangles = render.stat(kUtilityStatTriangleCount);
+    const std::size_t topologyBuilds = render.stat(kUtilityStatTopologyBuilds);
+    const UtilitySubdivSurfaces::Stats before = UtilitySubdivSurfaces::stats();
+
+    ASSERT_LT(coarseTriangles, kStopGridTriangles);
+    ASSERT_EQ(1u, before.cachedEntries);
+
+    fine();
+
     std::atomic<bool> returned { false };
     Clock::time_point returnedAt;
     std::thread thread([&]() {
@@ -1831,32 +1848,42 @@ expectAStopDuringDicingReturnsWithinTheBound(SubdivRender& render)
         returnedAt = Clock::now();
         returned.store(true);
     });
+    const Clock::time_point giveUp = Clock::now() + std::chrono::seconds(60);
 
-    std::this_thread::sleep_for(stopAfter);
+    while (UtilitySubdivSurfaces::stats().tessellationsStarted == before.tessellationsStarted && !returned.load() && Clock::now() < giveUp) {
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
 
-    const bool dicing = !returned.load();
+    const bool dicing = UtilitySubdivSurfaces::stats().tessellationsStarted > before.tessellationsStarted && !returned.load();
     const Clock::time_point stoppedAt = Clock::now();
     const bool stopped = render.stop();
 
     thread.join();
-    ASSERT_TRUE(dicing) << "the grid dices too fast to test this";
+    ASSERT_TRUE(dicing) << "the render ended without starting to dice";
     EXPECT_TRUE(stopped);
+
+    const UtilitySubdivSurfaces::Stats after = UtilitySubdivSurfaces::stats();
+
+    ASSERT_EQ(before.tessellations, after.tessellations) << "the fine dicing finished before the stop landed";
+    EXPECT_EQ(before.buildsStarted, after.buildsStarted);
 
     const long took = static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(returnedAt - stoppedAt).count());
 
     std::cout << "[   NOTE   ] the render returned " << took << " ms after the stop" << std::endl;
     EXPECT_LT(took, static_cast<long>(bound.count()));
     EXPECT_FALSE(render.isConverged());
+    EXPECT_EQ(coarseTriangles, render.stat(kUtilityStatTriangleCount));
+    EXPECT_EQ(topologyBuilds, render.stat(kUtilityStatTopologyBuilds));
 
     render.restart();
     render.render();
     EXPECT_EQ(1u, UtilitySubdivSurfaces::stats().cachedEntries);
-    EXPECT_EQ(buildsBefore + 1, UtilitySubdivSurfaces::stats().surfaceBuilds);
+    EXPECT_EQ(before.surfaceBuilds, UtilitySubdivSurfaces::stats().surfaceBuilds);
     EXPECT_EQ(kStopGridTriangles, render.stat(kUtilityStatTriangleCount));
 }
 } // anon namespace
 
-TEST(NatronUtilitySubdivRender, AStopDuringDicingReturnsWithinTheBoundAndBuildsTheSurfacesOnce)
+TEST(NatronUtilitySubdivRender, AStopDuringDicingReturnsWithinTheBoundAndKeepsThePreviousDicing)
 {
     const CacheBudget roomy(kRoomyCacheBudget);
 
@@ -1865,12 +1892,11 @@ TEST(NatronUtilitySubdivRender, AStopDuringDicingReturnsWithinTheBoundAndBuildsT
     SubdivRender render("#usda 1.0\n");
 
     defineGridCage(render.stage, kStopGrid);
-    render.setLevel(4);
-    expectAStopDuringDicingReturnsWithinTheBound(render);
+    expectAStopDuringDicingReturnsWithinTheBound(render, [&]() { render.setLevel(1); }, [&]() { render.setLevel(4); });
 }
 
 // The grid's edges are 0.134 pixels long on the 16 pixel image, so a rate of 0.0125 pixels dices each
-// into 16, as the Object space test does.
+// into 16, as the Object space test does, and a rate of 1 leaves them whole.
 TEST(NatronUtilitySubdivRender, AStopDuringPixelSpaceDicingOfAHugeCageReturnsWithinTheBound)
 {
     const CacheBudget roomy(kRoomyCacheBudget);
@@ -1880,8 +1906,7 @@ TEST(NatronUtilitySubdivRender, AStopDuringPixelSpaceDicingOfAHugeCageReturnsWit
     SubdivRender render("#usda 1.0\n");
 
     defineGridCage(render.stage, kStopGrid);
-    render.setPixelDicing(0.0125f);
-    expectAStopDuringDicingReturnsWithinTheBound(render);
+    expectAStopDuringDicingReturnsWithinTheBound(render, [&]() { render.setPixelDicing(1.f); }, [&]() { render.setPixelDicing(0.0125f); });
 }
 
 // The texture reads the refined face-varying st. With every UV linear, u runs on across the seam at

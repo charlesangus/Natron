@@ -35,6 +35,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -875,7 +876,11 @@ UtilityRenderPass::_Sync()
     const bool subdivision = utilitySubdivisionSettings(*delegate).enabled;
 
     if (_subdivisionSeen && subdivision != _subdivisionEnabled) {
-        index->GetChangeTracker().MarkAllRprimsDirty(HdChangeTracker::DirtyTopology);
+        for (const SdfPath& id : _renderParam->subdivisionMeshes()) {
+            if (index->HasRprim(id)) {
+                index->GetChangeTracker().MarkRprimDirty(id, HdChangeTracker::DirtyTopology);
+            }
+        }
     }
     _subdivisionSeen = true;
     _subdivisionEnabled = subdivision;
@@ -908,7 +913,8 @@ UtilityRenderPass::DicingKey::operator==(const DicingKey& other) const
 }
 
 bool
-UtilityRenderPass::diceMeshes(const WavefrontFrame& frame,
+UtilityRenderPass::diceMeshes(const HdRenderPassState& state,
+                              const WavefrontFrame& frame,
                               const WavefrontMotion& motion,
                               bool hasCamera,
                               const HdRenderPassAovBindingVector& bindings)
@@ -948,8 +954,14 @@ UtilityRenderPass::diceMeshes(const WavefrontFrame& frame,
         }
         if (dicing) {
             // Hydra holds only the camera's frame, so it dices as if it held still through the shutter.
-            const double aspect = static_cast<double>(frame.window.width) / static_cast<double>(frame.window.height);
-            const GfMatrix4d projection = CameraUtilConformedWindow(dicing->ComputeProjectionMatrix(), CameraUtilFit, aspect);
+            // It is framed as the pass frames the render camera, so that its pixels are the image's.
+            const std::optional<CameraUtilConformWindowPolicy>& overridePolicy = state.GetOverrideWindowPolicy();
+            const CameraUtilConformWindowPolicy policy = overridePolicy ? *overridePolicy : dicing->GetWindowPolicy();
+            const CameraUtilFraming& framing = state.GetFraming();
+            const GfVec4f& viewport = state.GetViewport();
+            const double aspect = viewport[3] != 0.f ? static_cast<double>(viewport[2]) / static_cast<double>(viewport[3]) : 1.;
+            const GfMatrix4d projection = framing.IsValid() ? framing.ApplyToProjectionMatrix(dicing->ComputeProjectionMatrix(), policy)
+                                                            : CameraUtilConformedWindow(dicing->ComputeProjectionMatrix(), policy, aspect);
 
             camera.viewProjections.push_back(dicing->GetTransform().GetInverse() * projection);
             camera.orthographic = dicing->GetProjection() == HdCamera::Orthographic;
@@ -986,7 +998,6 @@ UtilityRenderPass::diceMeshes(const WavefrontFrame& frame,
         return false;
     }
 
-    // Halving every rate halves every edge's segments, as doubling the Dicing Rate does.
     const auto coarsened = [](const std::vector<int>& from, int halvings) {
         std::vector<int> to(from);
 
@@ -1177,7 +1188,7 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
         frame.projection = renderPassState->GetProjectionMatrix();
         scene->setViewToWorld(frame.worldToView.GetInverse());
     }
-    if (!diceMeshes(frame, motion, hasCamera, bindings)) {
+    if (!diceMeshes(*renderPassState, frame, motion, hasCamera, bindings)) {
         const std::lock_guard<std::mutex> l(_landingMutex);
 
         _converged.store(false);

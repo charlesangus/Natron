@@ -613,6 +613,27 @@ UtilityRenderParam::dicedMeshes() const
     return std::vector<std::pair<SdfPath, UtilityMesh*>>(_dicedMeshes.begin(), _dicedMeshes.end());
 }
 
+void
+UtilityRenderParam::setSubdivisionScheme(const SdfPath& id,
+                                         bool subdivides)
+{
+    const std::lock_guard<std::mutex> l(_dicedMeshesMutex);
+
+    if (subdivides) {
+        _subdivisionMeshes.insert(id);
+    } else {
+        _subdivisionMeshes.erase(id);
+    }
+}
+
+std::vector<SdfPath>
+UtilityRenderParam::subdivisionMeshes() const
+{
+    const std::lock_guard<std::mutex> l(_dicedMeshesMutex);
+
+    return std::vector<SdfPath>(_subdivisionMeshes.begin(), _subdivisionMeshes.end());
+}
+
 bool
 UtilityRenderParam::startFrame(const std::function<void()>& body)
 {

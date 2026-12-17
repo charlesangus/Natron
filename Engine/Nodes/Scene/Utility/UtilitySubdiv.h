@@ -43,13 +43,9 @@
 
 #include "Engine/Nodes/Scene/Utility/UtilityDicing.h"
 
-// Subdivision Surfaces, a bool, off by default: whether meshes whose scheme is not none render as
-// subdivision surfaces, diced at render time. Dicing Rate, a float, is the length a diced edge aims for,
-// in pixels or scene units as Adaptive Space, a TfToken of the two values below, says. Max Subdivision
-// Level, an int, caps an edge at 2^level segments. Dicing Camera, a std::string path, names the camera
-// prim Pixel space measures from, the render camera when empty. Offscreen Dicing Scale, a float, coarsens
-// what lies outside the dicing camera's view. Max Subdiv Triangles, an int, caps the scene's diced
-// triangles. A mesh's constant float primvar natron:dicingRate multiplies the Dicing Rate for it.
+// Render setting keys and their value types: subdivisionSurfaces bool, dicingRate float,
+// maxSubdivisionLevel int, adaptiveSpace TfToken (pixel or object), dicingCamera std::string,
+// offscreenDicingScale float, maxSubdivTriangles int. natron:dicingRate is a constant float primvar.
 #define kUtilitySettingSubdivisionSurfaces "subdivisionSurfaces"
 #define kUtilitySettingDicingRate "dicingRate"
 #define kUtilitySettingMaxSubdivisionLevel "maxSubdivisionLevel"
@@ -83,6 +79,8 @@ public:
         // Surface builds begun, whether finished, failed or stopped; a caller joining one does not count.
         std::size_t buildsStarted = 0;
         std::size_t surfaceBuilds = 0;
+        // Dicings begun, whether finished, failed or stopped; tessellations counts those finished.
+        std::size_t tessellationsStarted = 0;
         std::size_t tessellations = 0;
         std::size_t evaluations = 0;
         std::size_t cachedEntries = 0;
@@ -212,43 +210,49 @@ public:
     /**
      * @brief Carries count coarse values of width floats each to the refined ones in dst, which must hold
      * as many as the tessellation gives. Vertex values follow the surface's rules, varying ones
-     * interpolate linearly. Returns false, leaving dst alone, when count is below the coarse count.
+     * interpolate linearly. Returns false when count is below the coarse count, leaving dst alone, or
+     * when stopped returns true first, leaving dst partly written.
      **/
     bool interpolateVertex(const float* src,
                            std::size_t count,
                            int width,
-                           float* dst) const;
+                           float* dst,
+                           const StopCheck& stopped = StopCheck()) const;
     bool interpolateVarying(const float* src,
                             std::size_t count,
                             int width,
-                            float* dst) const;
+                            float* dst,
+                            const StopCheck& stopped = StopCheck()) const;
     bool interpolateFaceVarying(int channel,
                                 const float* src,
                                 std::size_t count,
                                 int width,
-                                float* dst) const;
+                                float* dst,
+                                const StopCheck& stopped = StopCheck()) const;
 
-    // Empty when coarse holds fewer values than the cage has points.
+    // Empty when coarse holds fewer values than the cage has points, or when stopped.
     template <class T>
     PXR_NS::VtArray<T> interpolate(const PXR_NS::VtArray<T>& coarse,
-                                   bool varying) const
+                                   bool varying,
+                                   const StopCheck& stopped = StopCheck()) const
     {
         PXR_NS::VtArray<T> refined(refinedPointCount());
         const float* src = reinterpret_cast<const float*>(coarse.cdata());
         float* dst = reinterpret_cast<float*>(refined.data());
         const int width = static_cast<int>(sizeof(T) / sizeof(float));
-        const bool done = varying ? interpolateVarying(src, coarse.size(), width, dst) : interpolateVertex(src, coarse.size(), width, dst);
+        const bool done = varying ? interpolateVarying(src, coarse.size(), width, dst, stopped) : interpolateVertex(src, coarse.size(), width, dst, stopped);
 
         return done ? refined : PXR_NS::VtArray<T>();
     }
 
-    // Empty when coarse holds fewer values than the channel indexes.
+    // Empty when coarse holds fewer values than the channel indexes, or when stopped.
     template <class T>
     PXR_NS::VtArray<T> interpolateFaceVarying(int channel,
-                                              const PXR_NS::VtArray<T>& coarse) const
+                                              const PXR_NS::VtArray<T>& coarse,
+                                              const StopCheck& stopped = StopCheck()) const
     {
         PXR_NS::VtArray<T> refined(refinedFaceVaryingCount(channel));
-        const bool done = interpolateFaceVarying(channel, reinterpret_cast<const float*>(coarse.cdata()), coarse.size(), static_cast<int>(sizeof(T) / sizeof(float)), reinterpret_cast<float*>(refined.data()));
+        const bool done = interpolateFaceVarying(channel, reinterpret_cast<const float*>(coarse.cdata()), coarse.size(), static_cast<int>(sizeof(T) / sizeof(float)), reinterpret_cast<float*>(refined.data()), stopped);
 
         return done ? refined : PXR_NS::VtArray<T>();
     }

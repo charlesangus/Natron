@@ -28,6 +28,7 @@
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -78,8 +79,8 @@ public:
     bool diceChanges(const std::vector<int>& rates) const;
     /**
      * @brief Hands the scene the mesh diced at rates, dicing again only when they or the surfaces changed.
-     * False when stopped, the scene then possibly holding part of the new dicing, which the next call
-     * completes; a stop before the dicing is done keeps the previous one.
+     * False when stopped, leaving the mesh and the scene with the previous dicing whole. Rates the
+     * surfaces cannot be diced at leave the cage in the scene, with a warning, until the rates change.
      **/
     bool dice(PXR_NS::HdSceneDelegate* sceneDelegate,
               PXR_NS::HdRenderParam* renderParam,
@@ -91,6 +92,9 @@ protected:
                            PXR_NS::HdDirtyBits* dirtyBits) OVERRIDE;
 
 private:
+    // Scene changes held back until the work making them can no longer be stopped.
+    typedef std::vector<std::function<void(UtilityScene*)>> SceneEdits;
+
     bool pullPoints(PXR_NS::HdSceneDelegate* sceneDelegate,
                     PXR_NS::HdDirtyBits dirtyBits);
     std::shared_ptr<UtilityScene::PointMotion> samplePointMotion(PXR_NS::HdSceneDelegate* sceneDelegate);
@@ -114,12 +118,13 @@ private:
                         const UtilitySubdivSurfaces::StopCheck& stopped,
                         std::shared_ptr<const UtilityScene::PointMotion>* motion) const;
     const PXR_NS::VtVec3fArray& scenePoints() const;
-    // These three return false when stopped, having changed nothing in the scene.
+    // These, like syncMaterial and syncAovPrimvar, add their scene changes to edits, and return false
+    // when stopped.
     bool syncColors(PXR_NS::HdSceneDelegate* sceneDelegate,
-                    UtilityScene* scene,
+                    SceneEdits* edits,
                     const UtilitySubdivSurfaces::StopCheck& stopped);
     bool syncNormals(PXR_NS::HdSceneDelegate* sceneDelegate,
-                     UtilityScene* scene,
+                     SceneEdits* edits,
                      const UtilitySubdivSurfaces::StopCheck& stopped);
     void syncInstances(PXR_NS::HdSceneDelegate* sceneDelegate,
                        UtilityScene* scene);
@@ -139,12 +144,12 @@ private:
                          Coordinates* out) const;
     // The texture coordinates of that primvar, and of the unwrap's.
     bool syncMaterial(PXR_NS::HdSceneDelegate* sceneDelegate,
-                      UtilityScene* scene,
+                      SceneEdits* edits,
                       const UtilitySubdivSurfaces::StopCheck& stopped);
     // The values of the named primvar for the primvars:<name> AOV, none when the prim lacks it; false when stopped.
     // A scalar fills the first of the AOV's three channels and a vector of two to four its first three, the rest zero.
     bool syncAovPrimvar(PXR_NS::HdSceneDelegate* sceneDelegate,
-                        UtilityScene* scene,
+                        SceneEdits* edits,
                         const PXR_NS::TfToken& name,
                         const UtilitySubdivSurfaces::StopCheck& stopped);
 
@@ -176,6 +181,8 @@ private:
     // The dicing in use, null for the cage, the rates it was made at and what it made of _points.
     UtilitySubdivTessellationPtr _subdiv;
     std::vector<int> _edgeRates;
+    // Whether the surfaces could not be diced at _edgeRates, the cage standing in for them.
+    bool _cageFallback = false;
     std::shared_ptr<const UtilityScene::PointMotion> _refinedMotion;
     // Each instance's transform at the frame, which Pixel space dicing measures through.
     std::vector<PXR_NS::GfMatrix4d> _instanceTransforms;

@@ -174,8 +174,9 @@ TEST(NatronUtilityDicing, TheMaxLevelCapsTheRate)
     EXPECT_EQ(1, rateOf({ edgeAt(-5.) }, &camera, settings));
 }
 
-// Far to the side or behind the camera, the edge dices offscreenScale times coarser than in view at
-// the same distance: 173 / 4 pixels is about 43, so 64 segments.
+// Out of view, the edge dices offscreenScale times coarser than in view at the same distance from
+// the eye: 5 units behind, 173 / 4 pixels is about 43, so 64 segments; about 99.6 units to the side,
+// 8.7 pixels, so 16 segments in view and 4 out of it.
 TEST(NatronUtilityDicing, OffscreenEdgesAreDicedCoarser)
 {
     const UtilityDicingCamera camera = perspectiveCamera();
@@ -183,10 +184,88 @@ TEST(NatronUtilityDicing, OffscreenEdgesAreDicedCoarser)
 
     settings.offscreenScale = 4.f;
     EXPECT_EQ(256, rateOf({ edgeAt(-5.) }, &camera, settings));
-    EXPECT_EQ(64, rateOf({ edgeAt(-5., 100.) }, &camera, settings));
+    EXPECT_EQ(4, rateOf({ edgeAt(-5., 100.) }, &camera, settings));
     EXPECT_EQ(64, rateOf({ edgeAt(5.) }, &camera, settings));
     settings.offscreenScale = 1.f;
-    EXPECT_EQ(256, rateOf({ edgeAt(-5., 100.) }, &camera, settings));
+    EXPECT_EQ(16, rateOf({ edgeAt(-5., 100.) }, &camera, settings));
+    EXPECT_EQ(256, rateOf({ edgeAt(5.) }, &camera, settings));
+}
+
+// An edge running from behind the camera to in front of it is as near as its nearest point in view,
+// not as near as the middle of its ends, which here is the eye. On the ground a unit below the eye,
+// the 60 degree view first sees it at depth 1 / tan(30 degrees), about 1.73: 20 units there are about
+// 10000 pixels, so 16384 segments.
+TEST(NatronUtilityDicing, AnEdgeCrossingTheEyePlaneIsMeasuredWhereItIsSeen)
+{
+    const UtilityDicingCamera camera = perspectiveCamera();
+    UtilityDicingMeshSample ground;
+    UtilityDicingSettings settings;
+
+    ground.points = VtVec3fArray { GfVec3f(0.f, -1.f, 10.f), GfVec3f(0.f, -1.f, -10.f) };
+    settings.maxLevel = 20;
+    EXPECT_EQ(16384, rateOf({ ground }, &camera, settings));
+}
+
+// A receding edge is measured at its near end: from depth 1 to 101, 100 units at 866 pixels each,
+// 131072 segments; the middle of its ends, at 51, would give 2048.
+TEST(NatronUtilityDicing, ARecedingEdgeIsMeasuredAtItsNearEnd)
+{
+    const UtilityDicingCamera camera = perspectiveCamera();
+    UtilityDicingMeshSample receding;
+    UtilityDicingSettings settings;
+
+    receding.points = VtVec3fArray { GfVec3f(0.f, 0.f, -1.f), GfVec3f(0.f, 0.f, -101.f) };
+    settings.maxLevel = 20;
+    EXPECT_EQ(131072, rateOf({ receding }, &camera, settings));
+}
+
+// A wall a unit in front of the camera, 200 units square, fills the view while its four edges are
+// all outside it. Given the face, its edges are measured at the wall's depth in view, 1: 200 units at
+// 866 pixels each, 262144 segments. Edge by edge, each is offscreen about 100 units away: 200 * 8.66
+// / 4 pixels, 512 segments.
+TEST(NatronUtilityDicing, AFaceInViewKeepsItsEdgesOnscreen)
+{
+    const UtilityDicingCamera camera = perspectiveCamera();
+    UtilityDicingMeshSample wall;
+    UtilityDicingSettings settings;
+    UtilityDicingTopology topology;
+    const VtVec2iArray edges = { GfVec2i(0, 1), GfVec2i(1, 2), GfVec2i(3, 2), GfVec2i(0, 3) };
+
+    wall.points = VtVec3fArray { GfVec3f(-100.f, -100.f, -1.f), GfVec3f(100.f, -100.f, -1.f), GfVec3f(100.f, 100.f, -1.f), GfVec3f(-100.f, 100.f, -1.f) };
+    topology.faceSizes = VtIntArray { 4 };
+    topology.faceEdges = VtIntArray { 0, 1, 2, 3 };
+    topology.diced = { 1 };
+    topology.edgeVertices = edges;
+    settings.maxLevel = 30;
+    settings.offscreenScale = 4.f;
+
+    const std::vector<int> byFace = UtilityDicing::edgeRates(edges, { wall }, &camera, settings, &topology);
+    const std::vector<int> byEdge = UtilityDicing::edgeRates(edges, { wall }, &camera, settings);
+
+    ASSERT_EQ(4u, byFace.size());
+    ASSERT_EQ(4u, byEdge.size());
+    for (std::size_t e = 0; e < 4; ++e) {
+        EXPECT_EQ(262144, byFace[e]) << "edge " << e;
+        EXPECT_EQ(512, byEdge[e]) << "edge " << e;
+    }
+
+    // A hole is not diced, so it does not keep its edges onscreen.
+    topology.diced = { 0 };
+
+    const std::vector<int> hole = UtilityDicing::edgeRates(edges, { wall }, &camera, settings, &topology);
+
+    ASSERT_EQ(4u, hole.size());
+    EXPECT_EQ(512, hole[0]);
+
+    // Turned away to face down +z, behind the camera, it is out of view however large.
+    for (GfVec3f& p : wall.points) {
+        p[2] = 1.f;
+    }
+
+    const std::vector<int> behind = UtilityDicing::edgeRates(edges, { wall }, &camera, settings, &topology);
+
+    ASSERT_EQ(4u, behind.size());
+    EXPECT_EQ(512, behind[0]);
 }
 
 // An edge that crosses the view is in view, though both its ends are outside it.

@@ -212,16 +212,18 @@ private:
 
     virtual void _Execute(const PXR_NS::HdRenderPassStateSharedPtr& renderPassState,
                           const PXR_NS::TfTokenVector& renderTags) OVERRIDE;
-    // Hydra syncs tasks before rprims, so a subdivision or UV unwrap setting changed here re-syncs every mesh
-    // this frame, as it does the prims a stop cut short.
+    // Hydra syncs tasks before rprims, so a subdivision or UV unwrap setting changed here re-syncs the
+    // meshes it concerns this frame, as it does the prims a stop cut short.
     virtual void _Sync() OVERRIDE;
     /**
      * @brief Dices the subdivided meshes for the frame about to start, at the rates its dicing camera
      * gives them, coarsened uniformly to fit the scene's triangle budget. Only meshes whose rates or
-     * content changed are diced again. False when stopped first, the meshes then keeping what they
-     * had not finished to be resumed by the next call.
+     * content changed are diced again. False when stopped first, each mesh not yet diced keeping its
+     * previous dicing whole for the next call to redo. The dicing camera is framed as state frames
+     * the render camera.
      **/
-    bool diceMeshes(const WavefrontFrame& frame,
+    bool diceMeshes(const PXR_NS::HdRenderPassState& state,
+                    const WavefrontFrame& frame,
                     const WavefrontMotion& motion,
                     bool hasCamera,
                     const PXR_NS::HdRenderPassAovBindingVector& bindings);

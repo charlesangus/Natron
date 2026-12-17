@@ -32,6 +32,7 @@
 #include <vector>
 
 #include <pxr/base/gf/matrix4d.h>
+#include <pxr/base/gf/range3d.h>
 #include <pxr/base/gf/vec2i.h>
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/vt/array.h>
@@ -95,12 +96,26 @@ public:
      * @brief Per edge of edgeVertices, the number of segments it is diced into: a power of two from 1
      * to 2^maxLevel, the largest over every pairing of a mesh sample with a camera sample so that
      * every shutter sample shares one tessellation. Without a camera, or one with no samples or no
-     * image size, the rate is measured in Object space whatever the settings ask.
+     * image size, the rate is measured in Object space whatever the settings ask. In Pixel space an
+     * edge is measured at its nearest point in view; given the topology, an edge is offscreen only
+     * when neither it nor any diced face beside it is in view, and is measured no farther than the
+     * nearest of those faces.
      **/
     static std::vector<int> edgeRates(const PXR_NS::VtVec2iArray& edgeVertices,
                                       const std::vector<UtilityDicingMeshSample>& samples,
                                       const UtilityDicingCamera* camera,
-                                      const UtilityDicingSettings& settings);
+                                      const UtilityDicingSettings& settings,
+                                      const UtilityDicingTopology* topology = nullptr);
+
+    /**
+     * @brief No less than the pixels a unit of the mesh's own length covers, as edgeRates measures it,
+     * anywhere within bounds placed by transform, the most over the camera's samples. A box wholly out
+     * of view counts offscreenScale times less. Infinite when the box reaches behind the eye while in view.
+     **/
+    static double pixelsPerUnitBound(const PXR_NS::GfRange3d& bounds,
+                                     const PXR_NS::GfMatrix4d& transform,
+                                     const UtilityDicingCamera& camera,
+                                     float offscreenScale);
 
     // Rounds segments up to a power of two within 1 and 2^maxLevel.
     static int quantize(double segments,

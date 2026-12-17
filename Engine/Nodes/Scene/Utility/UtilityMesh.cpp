@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <iterator>
 #include <memory>
 #include <string>
@@ -82,6 +83,16 @@ haltedAt(std::size_t i,
          const UtilitySubdivSurfaces::StopCheck& stopped)
 {
     return i > 0 && i % kStopChunk == 0 && stopped && stopped();
+}
+
+void
+applyEdits(UtilityScene* scene,
+           std::vector<std::function<void(UtilityScene*)>>* edits)
+{
+    for (const std::function<void(UtilityScene*)>& edit : *edits) {
+        edit(scene);
+    }
+    edits->clear();
 }
 
 // Finer rates sort later: combining two channels takes the finer one's.
@@ -296,8 +307,13 @@ pullChannel(HdSceneDelegate* sceneDelegate,
         case HdInterpolationVertex:
         case HdInterpolationVarying:
             if (values.size() == pointCount) {
-                const VtArray<T> refined = subdiv ? subdiv->interpolate(values, interpolation == HdInterpolationVarying) : values;
+                const VtArray<T> refined = subdiv ? subdiv->interpolate(values, interpolation == HdInterpolationVarying, stopped) : values;
 
+                if (refined.empty() && stopped && stopped()) {
+                    *halted = true;
+
+                    return channel;
+                }
                 if (!refined.empty()) {
                     channel.rate = eChannelRateVertex;
                     channel.values = refined;
@@ -310,8 +326,14 @@ pullChannel(HdSceneDelegate* sceneDelegate,
                 VtIntArray indices;
 
                 if (faceVaryingChannel >= 0 && convert(sceneDelegate->GetIndexedPrimvar(id, name, &indices), &values)) {
-                    const VtArray<T> refined = subdiv->interpolateFaceVarying(faceVaryingChannel, values);
+                    const VtArray<T> refined = subdiv->interpolateFaceVarying(faceVaryingChannel, values, stopped);
                     const VtVec3iArray& corners = subdiv->faceVaryingTriangles(faceVaryingChannel);
+
+                    if (refined.empty() && stopped && stopped()) {
+                        *halted = true;
+
+                        return channel;
+                    }
 
                     if (!refined.empty() && corners.size() == triangleCount) {
                         channel.rate = eChannelRateCorner;
@@ -421,95 +443,23 @@ subdivisionEnabled(HdSceneDelegate* sceneDelegate)
 }
 
 // What a subdivided mesh's next dice() has to do, each set by the sync that made it necessary and
-// cleared once done, so that a stopped dicing resumes where it stopped.
+// cleared once the dicing is handed to the scene.
 enum DicePending : unsigned {
     kDiceRates = 1u << 0,
-    kDiceTessellation = 1u << 1,
-    kDiceEvaluation = 1u << 2,
-    kDiceGeometry = 1u << 3,
-    kDiceTopology = 1u << 4,
-    kDiceNormals = 1u << 5,
-    kDiceColors = 1u << 6,
-    kDiceMaterial = 1u << 7,
-    kDiceAov = 1u << 8,
-    kDiceAll = (1u << 9) - 1,
+    kDiceEvaluation = 1u << 1,
+    kDiceGeometry = 1u << 2,
+    kDiceTopology = 1u << 3,
+    kDiceNormals = 1u << 4,
+    kDiceColors = 1u << 5,
+    kDiceMaterial = 1u << 6,
+    kDiceAov = 1u << 7,
+    kDiceAll = (1u << 8) - 1,
 };
 
 // Every instance shares one dicing, and measuring each edge through thousands of instances would cost
-// more than the dicing, so only the instances that look largest are measured.
+// more than the dicing, so only the instances that can look largest are measured edge by edge; the
+// rest bound the rates from their placement alone.
 const std::size_t kDicingInstances = 4;
-
-// Whether some of a box, given by its corners, can be in view: false only when every corner lies past
-// one side of the view, or behind the eye.
-bool
-boxInView(const GfVec3d (&corners)[8],
-          const GfMatrix4d& viewProjection)
-{
-    int outside[5] = { 0, 0, 0, 0, 0 };
-
-    for (const GfVec3d& corner : corners) {
-        const GfVec4d clip = GfVec4d(corner[0], corner[1], corner[2], 1.) * viewProjection;
-
-        outside[0] += clip[0] > clip[3];
-        outside[1] += clip[0] < -clip[3];
-        outside[2] += clip[1] > clip[3];
-        outside[3] += clip[1] < -clip[3];
-        outside[4] += clip[3] <= 0.;
-    }
-
-    return std::none_of(std::begin(outside), std::end(outside), [](int n) { return n == 8; });
-}
-
-// The kDicingInstances instances whose bounds look largest from camera, one out of view counting as
-// offscreenScale times smaller, as its edges are diced.
-std::vector<std::size_t>
-largestInstances(const std::vector<GfMatrix4d>& transforms,
-                 const GfRange3d& bounds,
-                 const UtilityDicingCamera& camera,
-                 float offscreenScale)
-{
-    std::vector<std::pair<double, std::size_t>> sizes;
-
-    sizes.reserve(transforms.size());
-    for (std::size_t i = 0; i < transforms.size(); ++i) {
-        GfVec3d corners[8];
-        GfRange3d world;
-        double size = 0.;
-
-        for (std::size_t c = 0; c < 8; ++c) {
-            corners[c] = transforms[i].Transform(bounds.GetCorner(c));
-            world.UnionWith(corners[c]);
-        }
-
-        const double radius = 0.5 * world.GetSize().GetLength();
-        const GfVec3d center = world.GetMidpoint();
-
-        for (const GfMatrix4d& viewProjection : camera.viewProjections) {
-            const GfVec4d clip = GfVec4d(center[0], center[1], center[2], 1.) * viewProjection;
-            const double depth = camera.orthographic ? 1. : std::max(1e-6, std::fabs(clip[3]));
-            double seen = radius / depth;
-
-            if (!boxInView(corners, viewProjection)) {
-                seen /= std::max(1., static_cast<double>(offscreenScale));
-            }
-            size = std::max(size, seen);
-        }
-        sizes.emplace_back(size, i);
-    }
-
-    const std::size_t count = std::min(kDicingInstances, sizes.size());
-
-    std::partial_sort(sizes.begin(), sizes.begin() + static_cast<std::ptrdiff_t>(count), sizes.end(),
-                      [](const std::pair<double, std::size_t>& a, const std::pair<double, std::size_t>& b) { return a.first > b.first; });
-
-    std::vector<std::size_t> largest;
-
-    for (std::size_t k = 0; k < count; ++k) {
-        largest.push_back(sizes[k].second);
-    }
-
-    return largest;
-}
 
 TfTokenVector
 faceVaryingChannelNames(HdSceneDelegate* sceneDelegate,
@@ -809,9 +759,17 @@ UtilityMesh::Sync(HdSceneDelegate* sceneDelegate,
         scene->setInstances(_geometry, std::vector<GfMatrix4d>());
         // A hidden mesh is not diced; showing it again builds its surfaces anew from the cache.
         param->removeDicedMesh(id);
+        if (_subdivides || _surfaces) {
+            // The scene holds the mesh diced, or the surfaces' cage, which Subdivision Surfaces being
+            // turned off meanwhile would leave in place: being shown again rebuilds it all.
+            _contentSynced = false;
+            *dirtyBits |= HdChangeTracker::DirtyTopology | HdChangeTracker::DirtyPoints;
+        }
         _subdivides = false;
         _surfaces.reset();
         _subdiv.reset();
+        _edgeRates.clear();
+        _cageFallback = false;
         _dicePending = 0;
         // Hydra skips an invisible prim until its visibility is dirtied again, then hands back
         // what is left here, so a hidden mesh costs nothing while it stays hidden.
@@ -839,6 +797,7 @@ UtilityMesh::Sync(HdSceneDelegate* sceneDelegate,
         topology.SetSubdivTags(sceneDelegate->GetSubdivTags(id));
         topologyDirty = !_contentSynced || wasMidShutter || !(topology == _topology);
         _topology = topology;
+        param->setSubdivisionScheme(id, _topology.GetScheme() != PxOsdOpenSubdivTokens->none);
     }
     if (bits & HdChangeTracker::DirtyMaterialId) {
         SetMaterialId(sceneDelegate->GetMaterialId(id));
@@ -910,27 +869,17 @@ UtilityMesh::Sync(HdSceneDelegate* sceneDelegate,
         }
         // Authored normals only follow the triangles they are bound to.
         const bool normalsDirty = topologyDirty || pointCountChanged || HdChangeTracker::IsPrimvarDirty(bits, id, HdTokens->normals);
+        SceneEdits edits;
 
-        if (normalsDirty && !syncNormals(sceneDelegate, scene, stopped)) {
+        if ((normalsDirty && !syncNormals(sceneDelegate, &edits, stopped))
+            || (colorsDirty && !syncColors(sceneDelegate, &edits, stopped))
+            || (materialDirty && !syncMaterial(sceneDelegate, &edits, stopped))
+            || (aovDirty && !syncAovPrimvar(sceneDelegate, &edits, _aovPrimvar, stopped))) {
             syncAgain();
 
             return;
         }
-        if (colorsDirty && !syncColors(sceneDelegate, scene, stopped)) {
-            syncAgain();
-
-            return;
-        }
-        if (materialDirty && !syncMaterial(sceneDelegate, scene, stopped)) {
-            syncAgain();
-
-            return;
-        }
-        if (aovDirty && !syncAovPrimvar(sceneDelegate, scene, _aovPrimvar, stopped)) {
-            syncAgain();
-
-            return;
-        }
+        applyEdits(scene, &edits);
     }
     if (HdChangeTracker::IsTransformDirty(bits, id)) {
         _transform = sceneDelegate->GetTransform(id);
@@ -971,6 +920,7 @@ UtilityMesh::Finalize(HdRenderParam* renderParam)
     UtilityRenderParam* param = static_cast<UtilityRenderParam*>(renderParam);
 
     param->removeDicedMesh(GetId());
+    param->setSubdivisionScheme(GetId(), false);
     if (_geometry) {
         param->scene()->removeGeometry(_geometry);
         _geometry = 0;
@@ -990,7 +940,7 @@ UtilityMesh::diceChanges(const std::vector<int>& rates) const
         return false;
     }
 
-    return (_dicePending & ~static_cast<unsigned>(kDiceRates)) != 0 || (_surfaces && (!_subdiv || rates != _edgeRates));
+    return (_dicePending & ~static_cast<unsigned>(kDiceRates)) != 0 || (_surfaces && (rates != _edgeRates || (!_subdiv && !_cageFallback)));
 }
 
 std::vector<int>
@@ -1008,39 +958,71 @@ UtilityMesh::dicingRates(const UtilityDicingCamera* camera,
         shapes.insert(shapes.end(), _coarseMotion->points.begin(), _coarseMotion->points.end());
     }
 
+    const UtilityDicingTopology& topology = _surfaces->dicingTopology();
     const bool pixel = settings.space == UtilityDicingSpace::Pixel && camera && !camera->viewProjections.empty() && camera->width > 0 && camera->height > 0;
     std::vector<GfMatrix4d> transforms;
+    // The most pixels a unit of the cage covers in any instance not measured edge by edge.
+    double unmeasured = 0.;
 
     if (pixel) {
-        std::vector<std::size_t> instances;
+        const std::size_t instanceCount = _instanceTransforms.size();
+        const auto placements = [this](std::size_t i) {
+            std::vector<GfMatrix4d> at(1, _instanceTransforms[i]);
 
-        if (_instanceTransforms.size() <= kDicingInstances) {
-            for (std::size_t i = 0; i < _instanceTransforms.size(); ++i) {
-                instances.push_back(i);
+            if (_transformMotion) {
+                for (const std::vector<GfMatrix4d>& sample : _transformMotion->transforms) {
+                    if (i < sample.size()) {
+                        at.push_back(sample[i]);
+                    }
+                }
+            }
+
+            return at;
+        };
+        std::vector<std::size_t> measured;
+
+        if (instanceCount <= kDicingInstances) {
+            for (std::size_t i = 0; i < instanceCount; ++i) {
+                measured.push_back(i);
             }
         } else {
             GfRange3d bounds;
 
-            for (const GfVec3f& p : _points) {
-                bounds.UnionWith(GfVec3d(p));
-            }
-            instances = largestInstances(_instanceTransforms, bounds, *camera, settings.offscreenScale);
-        }
-        for (const std::size_t i : instances) {
-            transforms.push_back(_instanceTransforms[i]);
-            if (_transformMotion) {
-                for (const std::vector<GfMatrix4d>& at : _transformMotion->transforms) {
-                    if (i < at.size()) {
-                        transforms.push_back(at[i]);
-                    }
+            for (const VtVec3fArray& shape : shapes) {
+                for (const GfVec3f& p : shape) {
+                    bounds.UnionWith(GfVec3d(p));
                 }
             }
+
+            std::vector<std::pair<double, std::size_t>> sizes;
+
+            sizes.reserve(instanceCount);
+            for (std::size_t i = 0; i < instanceCount; ++i) {
+                double size = 0.;
+
+                for (const GfMatrix4d& transform : placements(i)) {
+                    size = std::max(size, UtilityDicing::pixelsPerUnitBound(bounds, transform, *camera, settings.offscreenScale));
+                }
+                sizes.emplace_back(size, i);
+            }
+            std::partial_sort(sizes.begin(), sizes.begin() + static_cast<std::ptrdiff_t>(kDicingInstances), sizes.end(),
+                              [](const std::pair<double, std::size_t>& x, const std::pair<double, std::size_t>& y) { return x.first > y.first; });
+            for (std::size_t k = 0; k < kDicingInstances; ++k) {
+                measured.push_back(sizes[k].second);
+            }
+            for (std::size_t k = kDicingInstances; k < sizes.size(); ++k) {
+                unmeasured = std::max(unmeasured, sizes[k].first);
+            }
+        }
+        for (const std::size_t i : measured) {
+            const std::vector<GfMatrix4d> at = placements(i);
+
+            transforms.insert(transforms.end(), at.begin(), at.end());
         }
         if (transforms.empty()) {
             transforms.push_back(_transform);
         }
     } else {
-        // Object space measures the cage in its own units.
         transforms.push_back(GfMatrix4d(1.));
     }
 
@@ -1057,7 +1039,25 @@ UtilityMesh::dicingRates(const UtilityDicingCamera* camera,
         }
     }
 
-    return UtilityDicing::edgeRates(_surfaces->dicingTopology().edgeVertices, samples, camera, settings);
+    std::vector<int> rates = UtilityDicing::edgeRates(topology.edgeVertices, samples, camera, settings, &topology);
+
+    if (unmeasured > 0.) {
+        const double length = static_cast<double>(settings.rate) * static_cast<double>(settings.multiplier);
+
+        for (std::size_t e = 0; e < rates.size(); ++e) {
+            const GfVec2i& ends = topology.edgeVertices.cdata()[e];
+            double longest = 0.;
+
+            for (const VtVec3fArray& shape : shapes) {
+                if (ends[0] >= 0 && ends[1] >= 0 && static_cast<std::size_t>(ends[0]) < shape.size() && static_cast<std::size_t>(ends[1]) < shape.size()) {
+                    longest = std::max(longest, static_cast<double>((shape.cdata()[ends[1]] - shape.cdata()[ends[0]]).GetLength()));
+                }
+            }
+            rates[e] = std::max(rates[e], UtilityDicing::quantize(longest * unmeasured / length, settings.maxLevel));
+        }
+    }
+
+    return rates;
 }
 
 std::size_t
@@ -1100,20 +1100,49 @@ UtilityMesh::dice(HdSceneDelegate* sceneDelegate,
                   const std::vector<int>& rates)
 {
     UtilityRenderParam* param = static_cast<UtilityRenderParam*>(renderParam);
-    UtilityScene* scene = param->scene();
-    UtilitySubdivSurfaces::StopCheck stopped = [param]() { return param->isStopped(); };
+    const UtilitySubdivSurfaces::StopCheck stopped = [param]() { return param->isStopped(); };
+    const unsigned pendingBefore = _dicePending;
 
     _dicePending &= ~kDiceRates;
     if (!_geometry || (!_surfaces && !_dicePending)) {
         return true;
     }
-    if (_surfaces && (!_subdiv || rates != _edgeRates || (_dicePending & kDiceTessellation))) {
+
+    const UtilitySubdivTessellationPtr subdivBefore = _subdiv;
+    const std::vector<int> edgeRatesBefore = _edgeRates;
+    const bool cageFallbackBefore = _cageFallback;
+    const VtVec3fArray refinedPointsBefore = _refinedPoints;
+    const VtVec3fArray normalsBefore = _normals;
+    const std::shared_ptr<const UtilityScene::PointMotion> refinedMotionBefore = _refinedMotion;
+    const VtVec3iArray allTrianglesBefore = _allTriangles;
+    const VtIntArray allParamsBefore = _allParams;
+    const VtVec3iArray trianglesBefore = _triangles;
+    const std::vector<int> keptBefore = _kept;
+    const auto halt = [&]() {
+        _dicePending = pendingBefore;
+        _subdiv = subdivBefore;
+        _edgeRates = edgeRatesBefore;
+        _cageFallback = cageFallbackBefore;
+        _refinedPoints = refinedPointsBefore;
+        _normals = normalsBefore;
+        _refinedMotion = refinedMotionBefore;
+        _allTriangles = allTrianglesBefore;
+        _allParams = allParamsBefore;
+        _triangles = trianglesBefore;
+        _kept = keptBefore;
+
+        return false;
+    };
+    const UtilityScene::GeometryId geometry = _geometry;
+    SceneEdits edits;
+
+    if (_surfaces && (rates != _edgeRates || (!_subdiv && !_cageFallback))) {
         std::string error;
         UtilitySubdivSurfaces::Outcome outcome = UtilitySubdivSurfaces::Outcome::Failed;
         const UtilitySubdivTessellationPtr tessellation = UtilitySubdivTessellation::make(_surfaces, rates, std::vector<int>(), stopped, &outcome, &error);
 
         if (outcome == UtilitySubdivSurfaces::Outcome::Stopped) {
-            return false;
+            return halt();
         }
         if (tessellation) {
             VtVec3fArray points;
@@ -1121,7 +1150,7 @@ UtilityMesh::dice(HdSceneDelegate* sceneDelegate,
             std::shared_ptr<const UtilityScene::PointMotion> motion;
 
             if (!tessellation->evaluate(_points, &points, &normals, stopped) || !evaluateMotion(*tessellation, stopped, &motion)) {
-                return false;
+                return halt();
             }
 
             const VtIntArray& coarseFaces = tessellation->coarseFaces();
@@ -1130,90 +1159,85 @@ UtilityMesh::dice(HdSceneDelegate* sceneDelegate,
 
             for (std::size_t t = 0; t < coarseFaces.size(); ++t) {
                 if (haltedAt(t, stopped)) {
-                    return false;
+                    return halt();
                 }
                 out[t] = HdMeshUtil::EncodeCoarseFaceParam(coarseFaces.cdata()[t], false);
             }
+            if (_cageFallback) {
+                edits.push_back([geometry](UtilityScene* scene) { scene->setWarning(geometry, std::string()); });
+            }
             _subdiv = tessellation;
-            _edgeRates = rates;
+            _cageFallback = false;
             _refinedPoints = points;
             _normals = normals;
             _refinedMotion = motion;
             _allTriangles = tessellation->triangles();
             _allParams = params;
         } else {
-            // The cage is all there is to show, so it goes to the scene whole, with no stop to leave it half made.
-            scene->setWarning(_geometry, GetId().GetString() + ": rendered unrefined, " + error);
-            param->removeDicedMesh(GetId());
-            _surfaces.reset();
+            // What fails is the dicing at these rates, as when it would make more points than a mesh
+            // can index, so the surfaces are kept for other rates to try, the cage standing in.
+            const std::string warning = GetId().GetString() + ": rendered unrefined, " + error;
+
+            edits.push_back([geometry, warning](UtilityScene* scene) { scene->setWarning(geometry, warning); });
             _subdiv.reset();
-            _edgeRates.clear();
+            _cageFallback = true;
             _refinedPoints = VtVec3fArray();
             _normals = VtVec3fArray();
             _refinedMotion.reset();
-            _channelNames.clear();
 
             const HdMeshUtil util(&_topology, GetId());
 
             util.ComputeTriangleIndices(&_allTriangles, &_allParams);
-            stopped = []() { return false; };
         }
+        _edgeRates = rates;
         // The kept list indexes the triangulation, so the same list can name other triangles.
         _kept.clear();
-        _dicePending = (_dicePending & ~(kDiceTessellation | kDiceEvaluation)) | kDiceGeometry | kDiceTopology | kDiceNormals | kDiceColors | kDiceMaterial | kDiceAov;
-    } else if (_subdiv && (_dicePending & kDiceEvaluation)) {
-        VtVec3fArray points;
-        VtVec3fArray normals;
-        std::shared_ptr<const UtilityScene::PointMotion> motion;
+        _dicePending = (_dicePending & ~kDiceEvaluation) | kDiceGeometry | kDiceTopology | kDiceNormals | kDiceColors | kDiceMaterial | kDiceAov;
+    } else if (_dicePending & kDiceEvaluation) {
+        if (_subdiv) {
+            VtVec3fArray points;
+            VtVec3fArray normals;
+            std::shared_ptr<const UtilityScene::PointMotion> motion;
 
-        if (!_subdiv->evaluate(_points, &points, &normals, stopped) || !evaluateMotion(*_subdiv, stopped, &motion)) {
-            return false;
+            if (!_subdiv->evaluate(_points, &points, &normals, stopped) || !evaluateMotion(*_subdiv, stopped, &motion)) {
+                return halt();
+            }
+            _refinedPoints = points;
+            _normals = normals;
+            _refinedMotion = motion;
         }
-        _refinedPoints = points;
-        _normals = normals;
-        _refinedMotion = motion;
         _dicePending = (_dicePending & ~kDiceEvaluation) | kDiceGeometry | kDiceNormals;
     }
-    _dicePending &= ~kDiceEvaluation;
     if (_dicePending & kDiceGeometry) {
         bool filterChanged = false;
 
         if (!filterTriangles(stopped, &filterChanged)) {
-            return false;
+            return halt();
         }
+
+        const VtVec3fArray points = scenePoints();
+        const bool varies = _midShutter;
+        const std::shared_ptr<const UtilityScene::PointMotion> motion = _subdiv ? _refinedMotion : _coarseMotion;
+
         if ((_dicePending & kDiceTopology) || filterChanged) {
-            scene->setTopology(_geometry, scenePoints(), _triangles);
+            const VtVec3iArray triangles = _triangles;
+
+            edits.push_back([geometry, points, triangles](UtilityScene* scene) { scene->setTopology(geometry, points, triangles); });
         } else {
-            scene->setPoints(_geometry, scenePoints());
+            edits.push_back([geometry, points](UtilityScene* scene) { scene->setPoints(geometry, points); });
         }
-        scene->setTopologyVaries(_geometry, _midShutter);
-        scene->setPointMotion(_geometry, _subdiv ? _refinedMotion : _coarseMotion);
-        _dicePending &= ~(kDiceGeometry | kDiceTopology);
+        edits.push_back([geometry, varies, motion](UtilityScene* scene) {
+            scene->setTopologyVaries(geometry, varies);
+            scene->setPointMotion(geometry, motion);
+        });
     }
-    if (_dicePending & kDiceNormals) {
-        if (!syncNormals(sceneDelegate, scene, stopped)) {
-            return false;
-        }
-        _dicePending &= ~kDiceNormals;
+    if (((_dicePending & kDiceNormals) && !syncNormals(sceneDelegate, &edits, stopped))
+        || ((_dicePending & kDiceColors) && !syncColors(sceneDelegate, &edits, stopped))
+        || ((_dicePending & kDiceMaterial) && !syncMaterial(sceneDelegate, &edits, stopped))
+        || ((_dicePending & kDiceAov) && !syncAovPrimvar(sceneDelegate, &edits, _aovPrimvar, stopped))) {
+        return halt();
     }
-    if (_dicePending & kDiceColors) {
-        if (!syncColors(sceneDelegate, scene, stopped)) {
-            return false;
-        }
-        _dicePending &= ~kDiceColors;
-    }
-    if (_dicePending & kDiceMaterial) {
-        if (!syncMaterial(sceneDelegate, scene, stopped)) {
-            return false;
-        }
-        _dicePending &= ~kDiceMaterial;
-    }
-    if (_dicePending & kDiceAov) {
-        if (!syncAovPrimvar(sceneDelegate, scene, _aovPrimvar, stopped)) {
-            return false;
-        }
-        _dicePending &= ~kDiceAov;
-    }
+    applyEdits(param->scene(), &edits);
     _dicePending = 0;
 
     return true;
@@ -1290,6 +1314,7 @@ UtilityMesh::syncSurfaces(HdSceneDelegate* sceneDelegate,
     _surfaces = surfaces;
     _subdiv.reset();
     _edgeRates.clear();
+    _cageFallback = false;
     _refinedPoints = VtVec3fArray();
     _normals = VtVec3fArray();
     _refinedMotion.reset();
@@ -1466,7 +1491,7 @@ UtilityMesh::filterTriangles(const UtilitySubdivSurfaces::StopCheck& stopped,
 
 bool
 UtilityMesh::syncColors(HdSceneDelegate* sceneDelegate,
-                        UtilityScene* scene,
+                        SceneEdits* edits,
                         const UtilitySubdivSurfaces::StopCheck& stopped)
 {
     const SdfPath& id = GetId();
@@ -1529,7 +1554,11 @@ UtilityMesh::syncColors(HdSceneDelegate* sceneDelegate,
             }
         }
     }
-    scene->setColors(_geometry, binding, colors, color.found, opacity.found);
+    const UtilityScene::GeometryId geometry = _geometry;
+    const bool hasColor = color.found;
+    const bool hasOpacity = opacity.found;
+
+    edits->push_back([geometry, binding, colors, hasColor, hasOpacity](UtilityScene* scene) { scene->setColors(geometry, binding, colors, hasColor, hasOpacity); });
 
     return true;
 }
@@ -1538,11 +1567,16 @@ UtilityMesh::syncColors(HdSceneDelegate* sceneDelegate,
 // the refinement is not smooth or the mesh has no usable normals.
 bool
 UtilityMesh::syncNormals(HdSceneDelegate* sceneDelegate,
-                         UtilityScene* scene,
+                         SceneEdits* edits,
                          const UtilitySubdivSurfaces::StopCheck& stopped)
 {
+    const UtilityScene::GeometryId geometry = _geometry;
+    const auto setNormals = [geometry, edits](UtilityScene::ColorBinding binding, const VtVec3fArray& normals) {
+        edits->push_back([geometry, binding, normals](UtilityScene* scene) { scene->setNormals(geometry, binding, normals); });
+    };
+
     if (_subdiv) {
-        scene->setNormals(_geometry, UtilityScene::eColorBindingVertex, _normals);
+        setNormals(UtilityScene::eColorBindingVertex, _normals);
 
         return true;
     }
@@ -1555,7 +1589,7 @@ UtilityMesh::syncNormals(HdSceneDelegate* sceneDelegate,
         return false;
     }
     if (!authored.found) {
-        scene->setNormals(_geometry, UtilityScene::eColorBindingVertex, VtVec3fArray());
+        setNormals(UtilityScene::eColorBindingVertex, VtVec3fArray());
 
         return true;
     }
@@ -1605,7 +1639,7 @@ UtilityMesh::syncNormals(HdSceneDelegate* sceneDelegate,
         }
         break;
     }
-    scene->setNormals(_geometry, binding, normals);
+    setNormals(binding, normals);
 
     return true;
 }
@@ -1730,14 +1764,18 @@ UtilityMesh::pullCoordinates(HdSceneDelegate* sceneDelegate,
 
 bool
 UtilityMesh::syncAovPrimvar(HdSceneDelegate* sceneDelegate,
-                            UtilityScene* scene,
+                            SceneEdits* edits,
                             const TfToken& name,
                             const UtilitySubdivSurfaces::StopCheck& stopped)
 {
     const SdfPath& id = GetId();
+    const UtilityScene::GeometryId geometry = _geometry;
+    const auto setAovPrimvar = [geometry, edits](bool found, UtilityScene::ColorBinding binding, const VtVec3fArray& values) {
+        edits->push_back([geometry, found, binding, values](UtilityScene* scene) { scene->setAovPrimvar(geometry, found, binding, values); });
+    };
 
     if (name.IsEmpty() || !hasPrimvar(sceneDelegate, id, name)) {
-        scene->setAovPrimvar(_geometry, false, UtilityScene::eColorBindingConstant, VtVec3fArray());
+        setAovPrimvar(false, UtilityScene::eColorBindingConstant, VtVec3fArray());
 
         return true;
     }
@@ -1749,7 +1787,7 @@ UtilityMesh::syncAovPrimvar(HdSceneDelegate* sceneDelegate,
         return false;
     }
     if (!channel.found) {
-        scene->setAovPrimvar(_geometry, false, UtilityScene::eColorBindingConstant, VtVec3fArray());
+        setAovPrimvar(false, UtilityScene::eColorBindingConstant, VtVec3fArray());
 
         return true;
     }
@@ -1760,14 +1798,14 @@ UtilityMesh::syncAovPrimvar(HdSceneDelegate* sceneDelegate,
     if (!bindChannel(channel, _kept, _allParams, stopped, &binding, &values)) {
         return false;
     }
-    scene->setAovPrimvar(_geometry, true, binding, values);
+    setAovPrimvar(true, binding, values);
 
     return true;
 }
 
 bool
 UtilityMesh::syncMaterial(HdSceneDelegate* sceneDelegate,
-                          UtilityScene* scene,
+                          SceneEdits* edits,
                           const UtilitySubdivSurfaces::StopCheck& stopped)
 {
     Coordinates st;
@@ -1782,8 +1820,12 @@ UtilityMesh::syncMaterial(HdSceneDelegate* sceneDelegate,
     if (!unwrapName.IsEmpty() && !pullCoordinates(sceneDelegate, unwrapName, stopped, &unwrap)) {
         return false;
     }
-    scene->setSt(_geometry, st.found, st.binding, st.values);
-    scene->setUnwrapSt(_geometry, unwrap.found, unwrap.binding, unwrap.values);
+    const UtilityScene::GeometryId geometry = _geometry;
+
+    edits->push_back([geometry, st, unwrap](UtilityScene* scene) {
+        scene->setSt(geometry, st.found, st.binding, st.values);
+        scene->setUnwrapSt(geometry, unwrap.found, unwrap.binding, unwrap.values);
+    });
 
     return true;
 }

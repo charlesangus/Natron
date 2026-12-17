@@ -47,7 +47,7 @@ Seven gate failures and weak checks that surfaced on remote gates and in reviews
   - verify: the Decisions entry names the phase and the unchecked span, with the measured latencies; no code kept from the temporary marker unless it is a useful permanent probe.
   - size: L
 
-- [ ] M835.P2.T2 — Add the missing cancel check
+- [x] M835.P2.T2 — Add the missing cancel check
   - files: the file T1 names, `Tests/Scene/NatronUtilityCancel_Test.cpp`
   - approach: poll the stop flag per chunk of work (per row block or per few thousand elements, never per element) in the span T1 found, and have the step return early with the frame marked stopped. If T1 shows the span is a single indivisible library call (for example one Embree commit), split it into chunks the product controls, or bound the work before the call; if it cannot be made interruptible, stop and put the trade-off to the user rather than raising the bound. Keep the 500 ms bound, and the other backends' cases unchanged.
   - verify: `--repeat-test NatronUtilityCancelLatency:30` (filter `Backends/NatronUtilityCancelLatency.*Huge*`) on the release preset with the box loaded ends with zero `FAILED` lines and the maximum stop latency printed by the test is under half the bound.

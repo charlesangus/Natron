@@ -3584,10 +3584,19 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 if (restartSeen && restartWatch.converged() && converged && !(cancel && cancel->requested())) {
                     // Read again: the stats above predate the convergence.
                     const CyclesFrameCheck check = cycles ? checkCyclesFrame(engine->GetRenderStats(), stage, request.camera, request.time, !firstMismatch.empty()) : CyclesFrameCheck();
-                    if (testProbing() && tracerCounts) {
-                        std::fprintf(stderr, "[  PROBE   ] refine converged: samples counted %d before the convergence, %d read after it, target %d, verdict %d, sequence %llu\n", samples, samplesOf(engine->GetRenderStats(), targetSamples), targetSamples, (int)check.verdict, (unsigned long long)request.sequence);
-                    }
                     if (check.verdict == CyclesFrameCheck::eAccept) {
+                        // Cycles says it converged before its progress counts the last batch of samples, so
+                        // a count read now can fall short of what the buffers hold until it reads as done.
+                        if (cycles && tracerCounts) {
+                            const std::chrono::steady_clock::time_point convergedAt = std::chrono::steady_clock::now();
+                            VtDictionary settled = engine->GetRenderStats();
+                            while (!RestartWatch::idle(settled) && !(cancel && cancel->requested()) && (std::chrono::steady_clock::now() - convergedAt < kIdleSettle)) {
+                                yieldToBarrier();
+                                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                                settled = engine->GetRenderStats();
+                            }
+                            samples = std::max(samples, samplesOf(settled, targetSamples));
+                        }
                         tracerFinished = tracerCounts;
                         break;
                     }

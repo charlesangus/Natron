@@ -208,9 +208,11 @@ callAdapter(const char* function,
 
 // The menu's filter, as the adapter's launch() takes it; see tabtabtab_natron.launch().
 struct MenuFilter {
-    // "selectedKind" or "inputKind"; null for no filter.
+    // "selectedKind" or "inputKind"; null for no such filter.
     const char* kindKey = nullptr;
     DataKindEnum kind = eDataKindImage;
+    // Sent as "outputKind" when set.
+    std::optional<DataKindEnum> outputKind;
     // Whether the filter says needsPrimPathKnob, true or false.
     bool withPrimPathKnob = false;
     bool needsPrimPathKnob = false;
@@ -310,11 +312,18 @@ openMenu(NodeGraph* graph,
         PyObject* context = networkContext(*filter.network);
         args = PyTuple_Pack(2, appObject, context);
         Py_DECREF(context);
-    } else if (filter.kindKey) {
+    } else if (filter.kindKey || filter.outputKind) {
         PyObject* context = PyDict_New();
-        PyObject* kind = PyUnicode_FromString(TabMenuBridge::dataKindKey(filter.kind).toStdString().c_str());
-        PyDict_SetItemString(context, filter.kindKey, kind);
-        Py_DECREF(kind);
+        if (filter.kindKey) {
+            PyObject* kind = PyUnicode_FromString(TabMenuBridge::dataKindKey(filter.kind).toStdString().c_str());
+            PyDict_SetItemString(context, filter.kindKey, kind);
+            Py_DECREF(kind);
+        }
+        if (filter.outputKind) {
+            PyObject* kind = PyUnicode_FromString(TabMenuBridge::dataKindKey(*filter.outputKind).toStdString().c_str());
+            PyDict_SetItemString(context, "outputKind", kind);
+            Py_DECREF(kind);
+        }
         if (filter.withPrimPathKnob) {
             PyDict_SetItemString(context, "needsPrimPathKnob", filter.needsPrimPathKnob ? Py_True : Py_False);
         }
@@ -618,8 +627,12 @@ launch(NodeGraph* graph,
     if (g_context->network) {
         filter.network = &*g_context->network;
     } else {
-        filter.kindKey = "inputKind";
-        filter.kind = context.inputKind;
+        if (context.outputKind) {
+            filter.outputKind = context.outputKind;
+        } else {
+            filter.kindKey = "inputKind";
+            filter.kind = context.inputKind;
+        }
         filter.withPrimPathKnob = true;
         filter.needsPrimPathKnob = context.needsPrimPathKnob;
     }

@@ -1093,6 +1093,96 @@ class NatronAdapterTests(unittest.TestCase):
         self.assertNotIn("Constant", labels)
         self.assertNotIn("USDCamera", labels)
 
+    def _output_kind_menu(self, h):
+        def node(label, input_kind, output_kind, prim_knob=""):
+            action = _plugin_action(label, label)
+            action._properties["natronInputKind"] = input_kind
+            action._properties["natronInputKinds"] = input_kind
+            action._properties["natronOutputKind"] = output_kind
+            action._properties["natronPrimPathKnob"] = prim_knob
+            return action
+
+        script = _FakeAction(text="My Script", properties={"natronPluginOwned": False})
+        self._set_nodes_menu(h, [
+            _submenu("Image", [node("Constant", "", "image"), node("Read", "", "image")]),
+            _submenu("Filter", [node("Blur", "image", "image")]),
+            _submenu("Color", [node("Grade", "image", "image")]),
+            _submenu("Deep", [node("DeepMerge", "deep", "deep"), node("DeepToImage", "deep", "image")]),
+            _submenu("3D", [
+                node("USDRead", "", "scene"),
+                node("USDPrune", "scene", "scene", "primPattern"),
+                node("GeoCurve", "", "geometry"),
+                node("Project3D", "image", "scene"),
+            ]),
+            _submenu("Other", [
+                node("Dot", "polymorphic", "polymorphic"),
+                node("Switch", "polymorphic", "polymorphic"),
+                node("Group", "polymorphic", "polymorphic"),
+            ]),
+            script,
+        ])
+        h.module.find_qt_menu_items = lambda menubar: [
+            {"menuobj": _FakeAction(), "menupath": "Edit/Preferences"}
+        ]
+        window = _FakeWidget(classname="Natron::Gui", menubar=object())
+        h.app_holder["instance"] = _make_qapp(active=window)
+
+    def test_output_kind_lists_node_types_feeding_that_kind_and_no_command(self):
+        h = self._load_adapter()
+        self._output_kind_menu(h)
+
+        h.module.launch(_FakeApp(), {"outputKind": "image"})
+        labels = self._labels(h.module._plugin.get_items())
+
+        self.assertEqual(labels, ["Blur", "Constant", "DeepToImage", "Dot", "Grade", "Group", "Read", "Switch"])
+        self.assertNotIn("USDRead", labels)
+        self.assertNotIn("GeoCurve", labels)
+        self.assertNotIn("Preferences", labels)
+
+    def test_polymorphic_output_kind_lists_every_node_type_with_an_output(self):
+        h = self._load_adapter()
+        self._output_kind_menu(h)
+
+        h.module.launch(_FakeApp(), {"outputKind": "polymorphic"})
+        labels = self._labels(h.module._plugin.get_items())
+
+        self.assertEqual(labels, [
+            "Blur", "Constant", "DeepMerge", "DeepToImage", "Dot", "GeoCurve", "Grade", "Group",
+            "Project3D", "Read", "Switch", "USDPrune", "USDRead",
+        ])
+
+    def test_output_kind_combines_with_needs_prim_path_knob(self):
+        h = self._load_adapter()
+        self._output_kind_menu(h)
+
+        h.module.launch(_FakeApp(), {"outputKind": "scene", "needsPrimPathKnob": False})
+        self.assertEqual(self._labels(h.module._plugin.get_items()), [
+            "Dot", "Group", "Project3D", "Switch", "USDPrune", "USDRead",
+        ])
+        h.module.launch(_FakeApp(), {"outputKind": "scene", "needsPrimPathKnob": True})
+        self.assertEqual(self._labels(h.module._plugin.get_items()), ["USDPrune"])
+
+    def test_launch_without_output_kind_lists_what_it_did_before_the_filter(self):
+        h = self._load_adapter()
+        self._output_kind_menu(h)
+
+        # Each list was captured from the adapter before it knew output kinds.
+        h.module.launch(_FakeApp(), {"outputKind": "image"})
+        h.module.launch(_FakeApp())
+        self.assertEqual(self._labels(h.module._plugin.get_items()), [
+            "Blur", "Constant", "DeepMerge", "DeepToImage", "Dot", "GeoCurve", "Grade", "Group",
+            "My Script", "Preferences", "Project3D", "Read", "Switch", "USDPrune", "USDRead",
+        ])
+        h.module.launch(_FakeApp(), {"inputKind": "image"})
+        self.assertEqual(self._labels(h.module._plugin.get_items()), [
+            "Blur", "Dot", "Grade", "Group", "Project3D", "Switch",
+        ])
+        h.module.launch(_FakeApp(), {"selectedKind": "image"})
+        self.assertEqual(self._labels(h.module._plugin.get_items()), [
+            "Blur", "Constant", "Dot", "GeoCurve", "Grade", "Group", "My Script", "Preferences",
+            "Project3D", "Read", "Switch", "USDRead",
+        ])
+
     def test_network_nodes_are_listed_only_for_a_network_kind(self):
         h = self._load_adapter()
         self._selected_kind_menu(h)

@@ -1,0 +1,163 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef NATRON_GUI_CONNECTORCYCLE_H
+#define NATRON_GUI_CONNECTORCYCLE_H
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <cstddef>
+#include <memory>
+#include <optional>
+#include <vector>
+
+#include "Gui/ConnectorLayout.h"
+#include "Gui/GuiFwd.h"
+
+class QKeyEvent;
+class QUndoCommand;
+class QWheelEvent;
+
+NATRON_NAMESPACE_ENTER
+
+/**
+ * @brief After a gesture created a node and connected it, moves that connection among the node's
+ * candidate connectors (wheel, Up and Down) until the user keeps it (Enter, a mouse press, any other
+ * key, a new undo entry) or cancels (Escape). The creation and the connection are one undo entry,
+ * which must stay the history's newest while the cycle lasts: each step re-points one command of
+ * that entry in place, so that one undo still restores the state from before the creation.
+ **/
+class ConnectorCycle {
+public:
+    /**
+     * @brief How one client moves the connection, and what it does after a cancel.
+     **/
+    class Rewire {
+    public:
+        virtual ~Rewire()
+        {
+        }
+
+        /**
+         * @brief Moves the connection to candidate by re-pointing, in place, the one undo command
+         * that made it.
+         **/
+        virtual void connectTo(const ConnectorHit& candidate) = 0;
+
+        /**
+         * @brief Disconnects inputNb of lifted, the input the gesture's pipe was picked up from,
+         * once a cancel undid and discarded the creation and that input is still connected.
+         **/
+        virtual void disconnectLifted(const NodeGuiPtr& lifted, int inputNb) = 0;
+    };
+
+    explicit ConnectorCycle(NodeGraph* graph);
+
+    ~ConnectorCycle();
+
+    /**
+     * @brief Called while the creation's undo step is still open, once candidates[start] of created
+     * is connected: records the cycle, which begin() starts after that step closes. Replaces any
+     * cycle recorded or running. lifted is null when the gesture lifted no connection.
+     **/
+    void prepare(const NodeGuiPtr& created,
+                 const std::vector<ConnectorHit>& candidates,
+                 std::size_t start,
+                 std::unique_ptr<Rewire> rewire,
+                 const NodeGuiPtr& lifted = NodeGuiPtr(),
+                 int liftedInput = -1);
+
+    /**
+     * @brief Drops the recorded or running cycle without touching the graph or its highlights.
+     **/
+    void forget();
+
+    /**
+     * @brief Starts the cycle prepare() recorded for created, highlighting its candidates and
+     * taking the keyboard focus, with the history's newest entry as the one it must stay. Forgets
+     * it instead when created is another node or the history is empty.
+     **/
+    void begin(const NodeGuiPtr& created);
+
+    /**
+     * @brief Whether a cycle runs: its entry is still the history's newest, none is being undone or
+     * redone, and its node is alive. Ends a cycle that no longer is, keeping what it connected.
+     **/
+    bool isLive();
+
+    /**
+     * @brief Moves the connection step candidates on, wrapping; nothing with fewer than two.
+     **/
+    void step(int step);
+
+    /**
+     * @brief Clears the highlights and ends the cycle, keeping the node and its connection, or
+     * undoing and discarding the whole entry and then disconnecting the lifted input.
+     **/
+    void end(bool keep);
+
+    /**
+     * @brief Whether a ShortcutOverride for e must reach the graph's key press instead of an action.
+     **/
+    bool takesShortcut(const QKeyEvent* e);
+
+    /**
+     * @brief Whether e was the cycle's to take. Any other key than a modifier ends the cycle,
+     * keeping it, and is left for the graph.
+     **/
+    bool handleKey(const QKeyEvent* e);
+
+    /**
+     * @brief Whether e was the cycle's to take; the wheel steps while the cycle runs.
+     **/
+    bool handleWheel(QWheelEvent* e);
+
+    // Null, empty and 0 with no cycle recorded.
+    NodeGuiPtr getCreated() const;
+
+    const std::vector<ConnectorHit>& getCandidates() const;
+
+    std::size_t getCurrent() const;
+
+private:
+    struct State {
+        NodeGuiWPtr created;
+        std::vector<ConnectorHit> candidates;
+        std::size_t current = 0;
+        std::unique_ptr<Rewire> rewire;
+        const QUndoCommand* entry = nullptr;
+        NodeGuiWPtr liftedNode;
+        int liftedInput = -1;
+    };
+
+    void highlight(const NodeGuiPtr& created) const;
+
+    NodeGraph* const _graph;
+    std::optional<State> _state;
+};
+
+NATRON_NAMESPACE_EXIT
+
+#endif // NATRON_GUI_CONNECTORCYCLE_H

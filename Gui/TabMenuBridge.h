@@ -68,6 +68,9 @@ struct NetworkFilter {
 struct LaunchContext {
     // Only node types whose first input takes this kind are listed, and no commands.
     DataKindEnum inputKind = eDataKindScene;
+    // When set, replaces inputKind: only node types whose output gives this kind are listed, and no
+    // commands. A polymorphic output, or a polymorphic kind here, matches any kind.
+    std::optional<DataKindEnum> outputKind;
     // Only node types that declare a prim path or pattern knob are listed.
     bool needsPrimPathKnob = false;
     // Adds to the creation arguments of the node the chosen action creates, such as initial knob
@@ -78,7 +81,7 @@ struct LaunchContext {
     // Called with the node created once that undo step is closed, when it is the history's newest
     // entry.
     std::function<void(const NodePtr& created)> stepClosed;
-    // When set, inputKind and needsPrimPathKnob are ignored.
+    // When set, inputKind, outputKind and needsPrimPathKnob are ignored.
     std::optional<NetworkFilter> network;
     // When engaged, the search field opens holding this text in place of the one the last choice
     // left, which an empty string clears. Disengaged, the field opens as after any other launch.

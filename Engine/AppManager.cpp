@@ -2268,7 +2268,9 @@ AppManager::registerBuiltInEffect(const EffectInstancePtr& node,
         // A group's inputs are its Input nodes, and it has none until it is created.
         p->setFirstInputDataKind(true, eDataKindPolymorphic);
         p->setInputDataKinds({ eDataKindPolymorphic });
+        p->setOutputDataKind(eDataKindPolymorphic);
     } else {
+        p->setOutputDataKind(node->getOutputDataKind());
         p->setFirstInputDataKind(node->getNInputs() > 0, (node->getNInputs() > 0) ? node->getInputDataKind(0) : eDataKindImage);
         std::vector<DataKindEnum> kinds;
         for (int i = 0; i < node->getNInputs(); ++i) {
@@ -2810,6 +2812,7 @@ AppManager::loadPythonGroups()
             // Its inputs are only known once its script has built it.
             p->setFirstInputDataKind(true, eDataKindPolymorphic);
             p->setInputDataKinds({ eDataKindPolymorphic });
+            p->setOutputDataKind(eDataKindPolymorphic);
         }
     }
 } // AppManager::loadPythonGroups

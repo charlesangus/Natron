@@ -1,0 +1,269 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "ConnectorCycle.h"
+
+#include <utility>
+
+CLANG_DIAG_OFF(deprecated)
+CLANG_DIAG_OFF(uninitialized)
+#include <QKeyEvent>
+#include <QUndoCommand>
+#include <QWheelEvent>
+CLANG_DIAG_ON(deprecated)
+CLANG_DIAG_ON(uninitialized)
+
+#include "Engine/Node.h"
+
+#include "Gui/Gui.h"
+#include "Gui/NodeGraph.h"
+#include "Gui/NodeGui.h"
+#include "Gui/UndoHistory.h"
+
+NATRON_NAMESPACE_ENTER
+
+ConnectorCycle::ConnectorCycle(NodeGraph* graph)
+    : _graph(graph)
+    , _state()
+{
+}
+
+ConnectorCycle::~ConnectorCycle()
+{
+}
+
+void
+ConnectorCycle::prepare(const NodeGuiPtr& created,
+                        const std::vector<ConnectorHit>& candidates,
+                        std::size_t start,
+                        std::unique_ptr<Rewire> rewire,
+                        const NodeGuiPtr& lifted,
+                        int liftedInput)
+{
+    _state.reset();
+    if (!created || !rewire || (start >= candidates.size())) {
+        return;
+    }
+    State state;
+    state.created = created;
+    state.candidates = candidates;
+    state.current = start;
+    state.rewire = std::move(rewire);
+    state.liftedNode = lifted;
+    state.liftedInput = liftedInput;
+    _state = std::move(state);
+}
+
+void
+ConnectorCycle::forget()
+{
+    _state.reset();
+}
+
+void
+ConnectorCycle::highlight(const NodeGuiPtr& created) const
+{
+    ConnectorLayout* layout = created ? created->getConnectorLayout() : NULL;
+
+    if (layout && _state) {
+        layout->highlightConnectors(_state->candidates);
+    }
+}
+
+void
+ConnectorCycle::begin(const NodeGuiPtr& created)
+{
+    if (!_state) {
+        return;
+    }
+    UndoHistory* history = _graph->getGui() ? _graph->getGui()->getUndoHistory() : NULL;
+    const QUndoCommand* entry = history ? history->getLastCommand() : NULL;
+    if (!created || (_state->created.lock() != created) || !entry) {
+        _state.reset();
+
+        return;
+    }
+    _state->entry = entry;
+    highlight(created);
+    _graph->setFocus(Qt::OtherFocusReason);
+    _graph->update();
+}
+
+bool
+ConnectorCycle::isLive()
+{
+    if (!_state) {
+        return false;
+    }
+    UndoHistory* history = _graph->getGui() ? _graph->getGui()->getUndoHistory() : NULL;
+    NodeGuiPtr created = _state->created.lock();
+    if (history && created && _state->rewire && _state->entry && !history->isReplaying() && (history->getLastCommand() == _state->entry)) {
+        return true;
+    }
+    ConnectorLayout* layout = created ? created->getConnectorLayout() : NULL;
+    if (layout) {
+        layout->clearConnectorHighlights();
+    }
+    _state.reset();
+    _graph->update();
+
+    return false;
+}
+
+void
+ConnectorCycle::step(int step)
+{
+    if (!isLive()) {
+        return;
+    }
+    const int count = (int)_state->candidates.size();
+    if (count < 2) {
+        return;
+    }
+    int next = ((int)_state->current + step) % count;
+    if (next < 0) {
+        next += count;
+    }
+    _state->current = (std::size_t)next;
+    _state->rewire->connectTo(_state->candidates[_state->current]);
+    highlight(_state->created.lock());
+    _graph->update();
+}
+
+void
+ConnectorCycle::end(bool keep)
+{
+    if (!isLive()) {
+        return;
+    }
+    State state = std::move(*_state);
+    _state.reset();
+    NodeGuiPtr created = state.created.lock();
+    ConnectorLayout* layout = created ? created->getConnectorLayout() : NULL;
+    if (layout) {
+        layout->clearConnectorHighlights();
+    }
+    // Held here, the node would outlive the undo below that destroys it.
+    created.reset();
+    if (keep) {
+        _graph->update();
+
+        return;
+    }
+    // Undone and then discarded, the node is destroyed, and no redo brings it back.
+    UndoHistory* history = _graph->getGui()->getUndoHistory();
+    history->undo();
+    history->discardUndone();
+    NodeGuiPtr lifted = state.liftedNode.lock();
+    if (lifted && lifted->getNode()->getInput(state.liftedInput)) {
+        state.rewire->disconnectLifted(lifted, state.liftedInput);
+    }
+    _graph->update();
+} // ConnectorCycle::end
+
+bool
+ConnectorCycle::takesShortcut(const QKeyEvent* e)
+{
+    if (!isLive()) {
+        return false;
+    }
+    const int key = e->key();
+
+    return (key == Qt::Key_Up) || (key == Qt::Key_Down) || (key == Qt::Key_Return) || (key == Qt::Key_Enter) || (key == Qt::Key_Escape);
+}
+
+bool
+ConnectorCycle::handleKey(const QKeyEvent* e)
+{
+    if (!isLive()) {
+        return false;
+    }
+    switch (e->key()) {
+    case Qt::Key_Down:
+        step(1);
+
+        return true;
+    case Qt::Key_Up:
+        step(-1);
+
+        return true;
+    case Qt::Key_Return:
+    case Qt::Key_Enter:
+        end(true);
+
+        return true;
+    case Qt::Key_Escape:
+        end(false);
+
+        return true;
+    case Qt::Key_Shift:
+    case Qt::Key_Control:
+    case Qt::Key_Alt:
+    case Qt::Key_Meta:
+
+        return false;
+    default:
+        end(true);
+
+        return false;
+    }
+} // ConnectorCycle::handleKey
+
+bool
+ConnectorCycle::handleWheel(QWheelEvent* e)
+{
+    if (!isLive()) {
+        return false;
+    }
+    const int delta = e->angleDelta().y();
+    if (delta != 0) {
+        step((delta < 0) ? 1 : -1);
+    }
+    e->accept();
+
+    return true;
+}
+
+NodeGuiPtr
+ConnectorCycle::getCreated() const
+{
+    return _state ? _state->created.lock() : NodeGuiPtr();
+}
+
+const std::vector<ConnectorHit>&
+ConnectorCycle::getCandidates() const
+{
+    static const std::vector<ConnectorHit> none;
+
+    return _state ? _state->candidates : none;
+}
+
+std::size_t
+ConnectorCycle::getCurrent() const
+{
+    return _state ? _state->current : 0;
+}
+
+NATRON_NAMESPACE_EXIT

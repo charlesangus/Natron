@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -58,6 +59,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/TimeLine.h"
 
 #include "Gui/BackdropGui.h"
+#include "Gui/ConnectorCycle.h"
 #include "Gui/Edge.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
@@ -729,6 +731,34 @@ outputPortScenePos(const NodeGuiPtr& gui,
     return layout ? gui->mapToScene(layout->outputPortPosition(std::max(0, layout->outputIndexOf(outputName)))) : QPointF();
 }
 
+// Moves a shift-dropped pipe among the ports of the node it created.
+class PortWireRewire
+    : public ConnectorCycle::Rewire {
+public:
+    PortWireRewire(NodeGraph* graph,
+                   PortWireCommand* wire)
+        : _graph(graph)
+        , _wire(wire)
+    {
+    }
+
+    virtual void connectTo(const ConnectorHit& candidate) OVERRIDE FINAL
+    {
+        _wire->setPort(candidate);
+    }
+
+    virtual void disconnectLifted(const NodeGuiPtr& lifted,
+                                  int inputNb) OVERRIDE FINAL
+    {
+        _graph->pushUndoCommand(new PortConnectCommand(_graph, lifted, inputNb, NodeGuiPtr(), outputNamedForInput(lifted, inputNb)),
+                                NodesGuiList { lifted });
+    }
+
+private:
+    NodeGraph* const _graph;
+    PortWireCommand* const _wire;
+};
+
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 bool
@@ -1265,7 +1295,7 @@ NodeGraph::launchShiftDropMenu()
         NodeGuiPtr gui = std::dynamic_pointer_cast<NodeGui>(node->getNodeGui());
         NodeGuiPtr fixedGui = pipe.anchorNode.lock();
         NodeGuiPtr lifted = pipe.liftedNode.lock();
-        _imp->_portCycle.reset();
+        _imp->_connectorCycle.forget();
         if (!gui || !fixedGui) {
             return;
         }
@@ -1297,159 +1327,15 @@ NodeGraph::launchShiftDropMenu()
         if (!isWired(gui, fixedGui, pipe.anchorIsOutput, pipe.anchorInput, ports.front())) {
             return;
         }
-        NodeGraphPrivate::PortCycle cycle;
-        cycle.created = gui;
-        cycle.ports = ports;
-        cycle.wire = wire;
-        cycle.liftedNode = lifted;
-        cycle.liftedInput = pipe.liftedInput;
-        _imp->_portCycle = cycle;
+        _imp->_connectorCycle.prepare(gui, ports, 0, std::unique_ptr<ConnectorCycle::Rewire>(new PortWireRewire(this, wire)), lifted, pipe.liftedInput);
     };
     context.stepClosed = [this](const NodePtr& node) {
-        beginPortCycle(std::dynamic_pointer_cast<NodeGui>(node->getNodeGui()));
+        _imp->_connectorCycle.begin(std::dynamic_pointer_cast<NodeGui>(node->getNodeGui()));
     };
     TabMenuBridge::launch(this, context);
 
     return true;
 } // NodeGraph::launchShiftDropMenu
-
-void
-NodeGraph::beginPortCycle(const NodeGuiPtr& created)
-{
-    if (!_imp->_portCycle) {
-        return;
-    }
-    UndoHistory* history = getGui() ? getGui()->getUndoHistory() : NULL;
-    const QUndoCommand* entry = history ? history->getLastCommand() : NULL;
-    if (!created || (_imp->_portCycle->created.lock() != created) || !entry) {
-        _imp->_portCycle.reset();
-
-        return;
-    }
-    _imp->_portCycle->entry = entry;
-    ConnectorLayout* layout = created->getConnectorLayout();
-    if (layout) {
-        layout->highlightConnectors(_imp->_portCycle->ports);
-    }
-    setFocus(Qt::OtherFocusReason);
-    update();
-}
-
-bool
-NodeGraph::isPortCycleLive()
-{
-    if (!_imp->_portCycle) {
-        return false;
-    }
-    const NodeGraphPrivate::PortCycle& cycle = *_imp->_portCycle;
-    UndoHistory* history = getGui() ? getGui()->getUndoHistory() : NULL;
-    NodeGuiPtr created = cycle.created.lock();
-    if (history && created && cycle.wire && cycle.entry && !history->isReplaying() && (history->getLastCommand() == cycle.entry)) {
-        return true;
-    }
-    ConnectorLayout* layout = created ? created->getConnectorLayout() : NULL;
-    if (layout) {
-        layout->clearConnectorHighlights();
-    }
-    _imp->_portCycle.reset();
-    update();
-
-    return false;
-}
-
-void
-NodeGraph::stepPortCycle(int step)
-{
-    if (!isPortCycleLive()) {
-        return;
-    }
-    NodeGraphPrivate::PortCycle& cycle = *_imp->_portCycle;
-    const int count = (int)cycle.ports.size();
-    if (count < 2) {
-        return;
-    }
-    int next = ((int)cycle.current + step) % count;
-    if (next < 0) {
-        next += count;
-    }
-    cycle.current = (std::size_t)next;
-    cycle.wire->setPort(cycle.ports[cycle.current]);
-    NodeGuiPtr created = cycle.created.lock();
-    ConnectorLayout* layout = created ? created->getConnectorLayout() : NULL;
-    if (layout) {
-        layout->highlightConnectors(cycle.ports);
-    }
-    update();
-}
-
-void
-NodeGraph::endPortCycle(bool keep)
-{
-    if (!_imp->_portCycle) {
-        return;
-    }
-    const NodeGraphPrivate::PortCycle cycle = *_imp->_portCycle;
-    const bool live = isPortCycleLive();
-    NodeGuiPtr created = cycle.created.lock();
-    ConnectorLayout* layout = created ? created->getConnectorLayout() : NULL;
-    if (layout) {
-        layout->clearConnectorHighlights();
-    }
-    created.reset();
-    _imp->_portCycle.reset();
-    if (keep || !live) {
-        update();
-
-        return;
-    }
-    // Undone and then discarded, the node is destroyed, and no redo brings it back.
-    UndoHistory* history = getGui()->getUndoHistory();
-    history->undo();
-    history->discardUndone();
-    NodeGuiPtr lifted = cycle.liftedNode.lock();
-    if (lifted && lifted->getNode()->getInput(cycle.liftedInput)) {
-        pushUndoCommand(new PortConnectCommand(this, lifted, cycle.liftedInput, NodeGuiPtr(), outputNamedForInput(lifted, cycle.liftedInput)),
-                        NodesGuiList { lifted });
-    }
-    update();
-} // NodeGraph::endPortCycle
-
-bool
-NodeGraph::handlePortCycleKey(QKeyEvent* e)
-{
-    if (!isPortCycleLive()) {
-        return false;
-    }
-    switch (e->key()) {
-    case Qt::Key_Down:
-        stepPortCycle(1);
-
-        return true;
-    case Qt::Key_Up:
-        stepPortCycle(-1);
-
-        return true;
-    case Qt::Key_Return:
-    case Qt::Key_Enter:
-        endPortCycle(true);
-
-        return true;
-    case Qt::Key_Escape:
-        endPortCycle(false);
-
-        return true;
-    case Qt::Key_Shift:
-    case Qt::Key_Control:
-    case Qt::Key_Alt:
-    case Qt::Key_Meta:
-
-        return false;
-    default:
-        endPortCycle(true);
-
-        return false;
-    }
-} // NodeGraph::handlePortCycleKey
 
 void
 NodeGraph::mouseReleaseEvent(QMouseEvent* e)

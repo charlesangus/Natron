@@ -1314,6 +1314,138 @@ TEST_F(USDRenderNodeTest, ASummaryReadWhileTheHashMovesIsReadAgainForTheScope)
     EXPECT_LT(reuses, USDRender::settingsSummaryReuseCount());
 }
 
+// The main thread is given a provisional summary while the settings worker reads the frame's. When
+// the node's hash moves during that read, the read is not kept; the frame is read again under the
+// hash the node is at, and the readers given the provisional summary see the summary of that read
+// with no other edit.
+// A provisional summary equal to the one read refreshes nothing.
+TEST_F(USDRenderNodeTest, AProvisionalSettingsSummaryIsCorrectedWhenTheHashMovesDuringTheRead)
+{
+    NodePtr settings;
+    NodePtr node = createRender(kFixture, &settings);
+    ASSERT_TRUE(node != nullptr);
+    USDRender* render = renderOf(node);
+    ASSERT_TRUE(render != nullptr);
+    KnobBool* headlight = dynamic_cast<KnobBool*>(node->getKnobByName(kUSDRenderParamHeadlight).get());
+    ASSERT_TRUE(headlight != nullptr);
+    USDRenderSettings* settingsEffect = dynamic_cast<USDRenderSettings*>(settings->getEffectInstance().get());
+    ASSERT_TRUE(settingsEffect != nullptr);
+    ASSERT_TRUE(settingsEffect->renderSettings() != nullptr);
+    KnobInt* udimTile = dynamic_cast<KnobInt*>(settingsEffect->renderSettings()->knob(kRenderDelegateUtilityId, kUtilitySettingUdimTile).get());
+    ASSERT_TRUE(udimTile != nullptr);
+    const auto settle = [render]() {
+        settleSceneJobs();
+        EXPECT_TRUE(render->waitForSettingsReads(30000)) << "the settings reads did not end";
+    };
+    // Asked on the main thread, which never reads the settings itself.
+    const auto mainThreadRod = [node, render]() {
+        RectD rod;
+        EXPECT_EQ(eStatusOK, render->getRegionOfDefinition(node->getHashValue(), 1., RenderScale::identity, ViewIdx(0), &rod));
+
+        return rod;
+    };
+    // Asked on the main thread through the actions cache: a RoD cached under hash is served again
+    // until the output metadata is invalidated, so only an invalidation changes what this returns.
+    const auto cachedRod = [render](U64 hash) {
+        RectD rod;
+        EXPECT_EQ(eStatusOK, render->getRegionOfDefinition_public(hash, 1., RenderScale::identity, ViewIdx(0), &rod, nullptr));
+
+        return rod;
+    };
+    const auto isRodCached = [render](U64 hash) {
+        return render->isRegionOfDefinitionKnown(hash, 1., RenderScale::identity, ViewIdx(0));
+    };
+    (void)rodOf(node);
+    settle();
+    ASSERT_EQ((double)kHeight, mainThreadRod().y2);
+
+    // Without a move of the hash, the provisional summary (the last one read) is corrected.
+    std::uint64_t corrections = USDRender::settingsSummaryCorrectionCount();
+    U64 givenHash = 0;
+    {
+        SceneWorker::InteractiveRender holdSettingsReads;
+        ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", 64, 32));
+        givenHash = node->getHashValue();
+        EXPECT_EQ((double)kHeight, cachedRod(givenHash).y2) << "the settings were read before the main thread asked";
+        ASSERT_TRUE(isRodCached(givenHash)) << "the provisional RoD was not cached";
+    }
+    settle();
+    const std::uint64_t withoutMove = USDRender::settingsSummaryCorrectionCount() - corrections;
+    EXPECT_LE(1u, withoutMove);
+    const RectD correctedWithoutMove = cachedRod(givenHash);
+    EXPECT_EQ(64., correctedWithoutMove.x2) << "the cached provisional RoD was not dropped";
+    EXPECT_EQ(32., correctedWithoutMove.y2) << "the cached provisional RoD was not dropped";
+
+    // The Headlight is outside the settings scope: it moves the hash while the worker reads frame 1.
+    struct HookState {
+        std::promise<void> entered;
+        std::promise<void> release;
+        std::shared_future<void> released;
+        std::atomic<bool> armed { true };
+    };
+    const std::shared_ptr<HookState> state = std::make_shared<HookState>();
+    state->released = state->release.get_future().share();
+    std::future<void> entered = state->entered.get_future();
+    USDRender::setSettingsScopeStoreHookForTesting([state](double time) {
+        if ((std::abs(time - 1.) < 0.5) && state->armed.exchange(false)) {
+            state->entered.set_value();
+            state->released.wait();
+        } });
+    struct HookRelease {
+        std::shared_ptr<HookState> held;
+        bool done;
+
+        void now()
+        {
+            if (done) {
+                return;
+            }
+            done = true;
+            USDRender::setSettingsScopeStoreHookForTesting(std::function<void(double)>());
+            held->release.set_value();
+        }
+
+        ~HookRelease()
+        {
+            now();
+        }
+    } hookRelease { state, false };
+
+    corrections = USDRender::settingsSummaryCorrectionCount();
+    {
+        SceneWorker::InteractiveRender holdSettingsReads;
+        ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", 96, 48));
+        givenHash = node->getHashValue();
+        EXPECT_EQ(32., cachedRod(givenHash).y2) << "the settings were read before the main thread asked";
+        ASSERT_TRUE(isRodCached(givenHash)) << "the provisional RoD was not cached";
+    }
+    ASSERT_TRUE(entered.wait_for(std::chrono::seconds(30)) == std::future_status::ready) << "frame 1's summary was not read for the scope";
+    headlight->setValue(!headlight->getValue());
+    EXPECT_NE(givenHash, node->getHashValue());
+    hookRelease.now();
+    settle();
+    const std::uint64_t withMove = USDRender::settingsSummaryCorrectionCount() - corrections;
+    EXPECT_LE(1u, withMove) << "the readers given the provisional summary were not refreshed";
+    EXPECT_GE(withoutMove + 1, withMove);
+    // A hash move leaves the results cached under the earlier hash in place, so the provisional RoD
+    // cached there is gone only if the output metadata was invalidated.
+    const RectD correctedWithMove = cachedRod(givenHash);
+    EXPECT_EQ(96., correctedWithMove.x2) << "the cached provisional RoD was not dropped";
+    EXPECT_EQ(48., correctedWithMove.y2) << "the cached provisional RoD was not dropped";
+    EXPECT_EQ(48., rodOf(node).y2);
+
+    // A setting the summary does not hold: the provisional summary is the one read.
+    corrections = USDRender::settingsSummaryCorrectionCount();
+    {
+        SceneWorker::InteractiveRender holdSettingsReads;
+        udimTile->setValue(udimTile->getValue() + 1);
+        EXPECT_EQ(48., mainThreadRod().y2);
+    }
+    settle();
+    EXPECT_EQ(corrections, USDRender::settingsSummaryCorrectionCount()) << "a provisional summary equal to the one read refreshed the readers";
+    EXPECT_EQ(48., mainThreadRod().y2);
+}
+
 TEST_F(USDRenderNodeTest, ASettingsKnobEditEvaluatesTheSettingsSummaryAgain)
 {
     NodePtr settings, transform;
@@ -1561,6 +1693,18 @@ protected:
         return false;
     }
 
+    // No settings read may straddle a toggle of the availability flag: a read that began before it
+    // would resolve Scene Default under the old availability.
+    static void settleUntilSettingsRead(const std::vector<NodePtr>& nodes)
+    {
+        settleSceneJobs();
+        for (const NodePtr& node : nodes) {
+            USDRender* render = renderOf(node);
+            ASSERT_TRUE(render != nullptr);
+            ASSERT_TRUE(render->waitForSettingsReads(30000)) << "the settings reads of " << node->getScriptName_mt_safe() << " did not end";
+        }
+    }
+
     // Renders node, which must fail, and returns the node's persistent error.
     static std::string renderError(const NodePtr& node)
     {
@@ -1655,8 +1799,10 @@ TEST_F(USDRenderRendererTest, SceneDefaultFallsBackToNatronUtilityThenStorm)
     EXPECT_EQ(std::string(kRenderDelegateStormId), activeRendererOf(bare, &error)) << error;
 
     // Fresh nodes, as a node keeps the renderer it resolved from its settings until they change.
-    // Set the flag before any node that could post a settings read; settle before reading.
+    // Set the flag before any node that could post a settings read; settle before reading, so that
+    // no settings read straddles a toggle.
     RenderDelegates::setUtilityUnavailableForFallback(true);
+    settleUntilSettingsRead({ bare });
     NodePtr forcedScene = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
     NodePtr forcedUtility = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
     NodePtr forcedReader = createReader(kFixture);
@@ -1664,13 +1810,40 @@ TEST_F(USDRenderRendererTest, SceneDefaultFallsBackToNatronUtilityThenStorm)
     connectNodes(forcedReader, forcedScene, 0, true);
     connectNodes(forcedReader, forcedUtility, 0, true);
     ASSERT_TRUE(selectRenderer(rendererKnob(forcedUtility), kRenderDelegateUtilityId));
-    settleSceneJobs();
+    settleUntilSettingsRead({ bare, forcedScene, forcedUtility });
     const std::string unavailable = activeRendererOf(forcedScene, &error);
     const std::string chosen = activeRendererOf(forcedUtility, &error);
-    settleSceneJobs();
+    settleUntilSettingsRead({ bare, forcedScene, forcedUtility });
     RenderDelegates::setUtilityUnavailableForFallback(false);
     EXPECT_EQ(std::string(kRenderDelegateStormId), unavailable) << error;
     EXPECT_EQ(std::string(kRenderDelegateUtilityId), chosen) << error;
+}
+
+// A node that resolved Scene Default while Natron Utility could load resolves it again once it
+// cannot: no summary read under the earlier availability is served under the new one.
+TEST_F(USDRenderRendererTest, AvailabilityChangeReResolvesSceneDefault)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    NodePtr reader = createReader(kFixture);
+    ASSERT_TRUE(node != nullptr);
+    ASSERT_TRUE(reader != nullptr);
+    connectNodes(reader, node, 0, true);
+    KnobChoice* renderer = rendererKnob(node);
+    ASSERT_TRUE(renderer != nullptr);
+    ASSERT_EQ(std::string(kRenderDelegateSceneDefaultId), renderer->getActiveEntry().id);
+    settleUntilSettingsRead({ node });
+    std::string error;
+    ASSERT_EQ(std::string(kRenderDelegateUtilityId), activeRendererOf(node, &error)) << error;
+    settleUntilSettingsRead({ node });
+
+    RenderDelegates::setUtilityUnavailableForFallback(true);
+    settleUntilSettingsRead({ node });
+    EXPECT_EQ(std::string(kRenderDelegateStormId), activeRendererOf(node, &error)) << error;
+    settleUntilSettingsRead({ node });
+
+    RenderDelegates::setUtilityUnavailableForFallback(false);
+    settleUntilSettingsRead({ node });
+    EXPECT_EQ(std::string(kRenderDelegateUtilityId), activeRendererOf(node, &error)) << error;
 }
 
 // Natron Utility's overscan widens the output by its pixels on every side, and only while Natron
@@ -1830,6 +2003,10 @@ TEST_F(USDRenderRendererTest, AUvUnwrapBakesWithoutACameraAndFailsWithItsReasonO
             ASSERT_EQ((std::size_t)kBakeTexels * kBakeTexels, planes[2].pixels.size()) << c.name;
             const std::ptrdiff_t empty = std::count(planes[2].pixels.begin(), planes[2].pixels.end(), 0.f);
             EXPECT_EQ(0, empty) << c.name << ": the quad's UVs cover the whole tile";
+            QString message;
+            int type = -1;
+            node->getPersistentMessage(&message, &type, false);
+            EXPECT_FALSE(message.contains(QString::fromUtf8("names no camera"))) << c.name << ": " << message.toStdString();
             continue;
         }
         EXPECT_FALSE(rendered) << c.name;
@@ -1842,6 +2019,240 @@ TEST_F(USDRenderRendererTest, AUvUnwrapBakesWithoutACameraAndFailsWithItsReasonO
             EXPECT_TRUE(message.contains(QString::fromStdString(part))) << c.name << ": " << message.toStdString();
         }
     }
+    HydraRender::releaseAllCpuEngines();
+}
+
+namespace {
+// A box seen by /World/Cam when withCamera, and by /World/Other too when withOtherCamera, with
+// renderScope after it; the stage's metadata makes the prim at settingsPath active when it is not
+// empty.
+std::string
+cameraScene(bool withCamera,
+            const std::string& settingsPath,
+            const std::string& renderScope,
+            bool withOtherCamera = false)
+{
+    std::string text = "#usda 1.0\n";
+    if (!settingsPath.empty()) {
+        text += "(\n    renderSettingsPrimPath = \"" + settingsPath + "\"\n)\n";
+    }
+    text += "\ndef Xform \"World\"\n{\n    def Cube \"Box\"\n    {\n        double size = 2\n    }\n";
+    if (withCamera) {
+        text += "    def Camera \"Cam\"\n    {\n        double3 xformOp:translate = (0, 0, 10)\n"
+                "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n";
+    }
+
+    if (withOtherCamera) {
+        text += "    def Camera \"Other\"\n    {\n    }\n";
+    }
+
+    return text + "}\n\n" + renderScope;
+}
+} // anon namespace
+
+// A settings prim that names no camera fails the render with an error naming its path, even when the
+// scene has a camera to fall back to. A product's camera replaces the prim's only when it has a
+// target, as UsdRenderComputeSpec resolves it. Without any settings prim the first camera still
+// renders.
+TEST_F(USDRenderRendererTest, SettingsWithoutACameraIsAnErrorNamingThePath)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const auto writeScene = [&tmp](const std::string& name,
+                                   const std::string& text) {
+        const QString filePath = tmp.path() + QLatin1Char('/') + QString::fromStdString(name);
+        QFile file(filePath);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) || (file.write(text.c_str(), (qint64)text.size()) != (qint64)text.size())) {
+            ADD_FAILURE() << "cannot write " << filePath.toStdString();
+
+            return std::string();
+        }
+
+        return filePath.toStdString();
+    };
+    const std::string resolution = "        uniform int2 resolution = (" + std::to_string(kWidth) + ", " + std::to_string(kHeight) + ")\n";
+    struct Product {
+        std::string camera;
+        bool vars;
+    };
+    // /Render/shot authoring primCamera, over products /Render/p0, /Render/p1... in order, each with
+    // its camera line and, when vars, a depth RenderVar.
+    const auto settingsScope = [&resolution](const std::string& primCamera,
+                                             const std::vector<Product>& products) {
+        std::string text = "def Scope \"Render\"\n{\n    def RenderSettings \"shot\"\n    {\n" + primCamera + resolution;
+        if (!products.empty()) {
+            text += "        rel products = [";
+            for (std::size_t i = 0; i < products.size(); ++i) {
+                text += std::string(i ? ", " : "") + "</Render/p" + std::to_string(i) + ">";
+            }
+            text += "]\n";
+        }
+        text += "    }\n";
+        for (std::size_t i = 0; i < products.size(); ++i) {
+            const std::string name = "p" + std::to_string(i);
+            text += "\n    def RenderProduct \"" + name + "\"\n    {\n" + products[i].camera;
+            if (products[i].vars) {
+                text += "        rel orderedVars = </Render/" + name + "/depth>\n\n";
+                text += "        def RenderVar \"depth\"\n        {\n            uniform string sourceName = \"depth\"\n        }\n";
+            }
+            text += "    }\n";
+        }
+
+        return text + "}\n";
+    };
+    const std::string cam = "        rel camera = </World/Cam>\n";
+    const std::string other = "        rel camera = </World/Other>\n";
+    const std::string none = "        rel camera = None\n";
+
+    struct Case {
+        const char* name;
+        std::string scope;
+        // Empty when the render succeeds.
+        std::vector<std::string> named;
+        bool withOtherCamera = false;
+    };
+    const std::string noCamera = "names no camera to render through";
+    const std::string primError = "The render settings prim at /Render/shot " + noCamera;
+    const std::vector<Case> cases = {
+        { "a prim with no camera relationship", settingsScope(std::string(), {}), { primError } },
+        { "a prim whose camera relationship is authored empty", settingsScope(none, {}), { primError } },
+        { "a product's empty camera keeps the prim's", settingsScope(cam, { { none, true } }), {} },
+        { "a product's camera when the prim names none", settingsScope(std::string(), { { cam, true } }), {} },
+        { "an empty camera on a product with no vars", settingsScope(cam, { { none, false } }), {} },
+        { "a prim and its product both with no camera", settingsScope(std::string(), { { none, true } }), { primError } },
+        { "only the second product empty, keeping the prim's camera", settingsScope(cam, { { other, true }, { none, true } }), { "/Render/p0", "/Render/p1", "differ in camera or resolution" }, true },
+    };
+    std::vector<std::string> paths;
+    for (std::size_t i = 0; i < cases.size(); ++i) {
+        paths.push_back(writeScene("settings-" + std::to_string(i) + ".usda", cameraScene(true, "/Render/shot", cases[i].scope, cases[i].withOtherCamera)));
+        ASSERT_FALSE(paths.back().empty()) << cases[i].name;
+    }
+    const std::string noCameraScene = writeScene("no-camera-scene.usda", cameraScene(false, std::string(), std::string()));
+    const std::string withCameraScene = writeScene("with-camera-scene.usda", cameraScene(true, std::string(), std::string()));
+    ASSERT_FALSE(noCameraScene.empty() || withCameraScene.empty());
+    HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) } });
+
+    struct Outcome {
+        bool rendered = false;
+        std::size_t planes = 0;
+        std::string error;
+        std::string message;
+        int type = -1;
+    };
+    const auto renderOnce = [](const NodePtr& node,
+                               const RectI& roi) {
+        Outcome out;
+        std::vector<RenderedPlane> planes;
+        appPTR->clearAllCaches();
+        out.rendered = renderNodePlanesDirect(node, 1., ViewIdx(0), 0, roi, allPlanes(), &planes, &out.error, false);
+        out.planes = planes.size();
+        if (node->hasPersistentMessage()) {
+            QString message;
+            node->getPersistentMessage(&message, &out.type, false);
+            out.message = message.toStdString();
+        }
+
+        return out;
+    };
+    const RectI roi(0, 0, kWidth, kHeight);
+
+    // Prims made active by the stage's metadata, rendered with Scene Default, which picks Natron
+    // Utility for a prim that names no renderer.
+    for (std::size_t i = 0; i < cases.size(); ++i) {
+        const Case& c = cases[i];
+        NodePtr reader = createReader(paths[i].c_str());
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+        ASSERT_TRUE(reader && node) << c.name;
+        connectNodes(reader, node, 0, true);
+        ASSERT_EQ(std::string(kRenderDelegateSceneDefaultId), rendererKnob(node)->getActiveEntry().id) << c.name;
+        const Outcome out = renderOnce(node, roi);
+        if (c.named.empty()) {
+            EXPECT_TRUE(out.rendered) << c.name << ": " << out.error;
+            EXPECT_NE((int)eMessageTypeError, out.type) << c.name << ": " << out.message;
+            EXPECT_EQ(std::string::npos, out.message.find(noCamera)) << c.name << ": " << out.message;
+            continue;
+        }
+        EXPECT_FALSE(out.rendered) << c.name;
+        EXPECT_EQ(0u, out.planes) << c.name;
+        EXPECT_EQ((int)eMessageTypeError, out.type) << c.name << ": " << out.message;
+        for (const std::string& part : c.named) {
+            EXPECT_NE(std::string::npos, out.message.find(part)) << c.name << ": " << out.message;
+        }
+    }
+
+    // The deep render of a prim that names no camera fails with the same error.
+    {
+        NodePtr reader = createReader(paths[0].c_str());
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+        ASSERT_TRUE(reader && node);
+        connectNodes(reader, node, 0, true);
+        ASSERT_TRUE(selectRenderer(rendererKnob(node), kRenderDelegateUtilityId));
+        KnobChoice* outputKind = dynamic_cast<KnobChoice*>(node->getKnobByName(kUSDRenderParamOutputKind).get());
+        ASSERT_TRUE(outputKind != nullptr);
+        outputKind->setValueFromID("deep", 0);
+        ASSERT_EQ(eDataKindDeep, node->getEffectiveOutputDataKind());
+        appPTR->clearAllCaches();
+        node->clearPersistentMessage(false);
+        AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+        ParallelRenderArgsSetter frameRenderArgs(1., ViewIdx(0), true, false, abortInfo, node, 0, getApp()->getTimeLine().get(), NodePtr(), false, false, RenderStatsPtr());
+        EffectInstance::RenderDeepRoIArgs args(1., RenderScale::identity, 0, ViewIdx(0), false, roi, RectD(), 0, 1.);
+        DeepImagePtr image;
+        EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, node->getEffectInstance()->renderDeepRoI(args, &image));
+        ASSERT_TRUE(node->hasPersistentMessage());
+        QString message;
+        int type = -1;
+        node->getPersistentMessage(&message, &type, false);
+        EXPECT_EQ((int)eMessageTypeError, type) << message.toStdString();
+        EXPECT_TRUE(message.contains(QString::fromStdString(primError))) << message.toStdString();
+    }
+
+    // A USDRenderSettings node over a scene with no camera chooses none.
+    NodePtr reader = createReader(noCameraScene.c_str());
+    NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE(reader && settings && node);
+    // The settings node's Default Renderer is Storm, which needs a GL context the test runners lack.
+    ASSERT_TRUE(selectRenderer(rendererKnob(node), kRenderDelegateUtilityId));
+    ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, std::string(), kWidth, kHeight));
+    connectNodes(reader, settings, 0, true);
+    connectNodes(settings, node, 0, true);
+    settleSceneJobs();
+    {
+        const Outcome out = renderOnce(node, roi);
+        EXPECT_FALSE(out.rendered);
+        EXPECT_EQ(0u, out.planes);
+        EXPECT_EQ((int)eMessageTypeError, out.type) << out.message;
+        EXPECT_NE(std::string::npos, out.message.find(std::string("The render settings prim at ") + kUSDRenderSettingsDefaultPrimPath + " " + noCamera)) << out.message;
+    }
+
+    // The same graph once the scene has a camera and the node chooses it: the error is gone.
+    {
+        KnobFile* file = dynamic_cast<KnobFile*>(reader->getKnobByName(kUSDReadParamFile).get());
+        ASSERT_TRUE(file);
+        file->setValue(withCameraScene);
+        ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", kWidth, kHeight));
+        settleSceneJobs();
+        const Outcome out = renderOnce(node, roi);
+        EXPECT_TRUE(out.rendered) << out.error;
+        EXPECT_EQ(3u, out.planes);
+        EXPECT_NE((int)eMessageTypeError, out.type) << out.message;
+        EXPECT_EQ(std::string::npos, out.message.find(noCamera)) << out.message;
+    }
+
+    // No settings prim at all: the scene's first camera renders, with a warning saying so.
+    {
+        NodePtr bareReader = createReader(withCameraScene.c_str());
+        NodePtr bare = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+        ASSERT_TRUE(bareReader && bare);
+        connectNodes(bareReader, bare, 0, true);
+        const Outcome out = renderOnce(bare, roi);
+        EXPECT_TRUE(out.rendered) << out.error;
+        EXPECT_EQ(3u, out.planes);
+        EXPECT_EQ((int)eMessageTypeWarning, out.type) << out.message;
+        EXPECT_NE(std::string::npos, out.message.find("no active render settings prim")) << out.message;
+        EXPECT_EQ(std::string::npos, out.message.find(noCamera)) << out.message;
+    }
+    HydraRender::setRendererSettings(kRenderDelegateUtilityId, {});
     HydraRender::releaseAllCpuEngines();
 }
 

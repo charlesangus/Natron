@@ -72,6 +72,7 @@
 #include <pxr/usd/usdGeom/basisCurves.h>
 
 #include "BaseTest.h"
+#include "CancelLatencyTestUtils.h"
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
@@ -94,6 +95,7 @@
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Scene/EngineReaper.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureSharedMemory.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
@@ -607,6 +609,84 @@ TEST_F(USDRenderMoonRayTest, AbortEndsTheRenderProcessPromptly)
     EXPECT_LT(seconds, std::chrono::duration<double>(kShutdownBound).count());
     EXPECT_TRUE(execCompChildren().empty());
     HydraRender::release(&owner);
+}
+
+// A fresh engine's large frame aborted 300 ms into its first pass returns within a second, although
+// the session takes longer than that to end its render process: the engine ends on the reaper,
+// which takes the process with it. The next render of the same request makes a working engine.
+TEST_F(USDRenderMoonRayTest, AbortOfALargeFrameReturnsPromptly)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const int kLargeSize = 2048;
+    HydraRender::setRendererSettings(kMoonRayRendererId, pixelSamples(4096));
+    NodePtr reader;
+    NodePtr node = createGraph(kFixture, &reader);
+    ASSERT_TRUE(bool(node));
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+    request.width = kLargeSize;
+    request.height = kLargeSize;
+
+    TestWatchdog::setPhase("render until abort");
+    const std::size_t reaped = EngineReaper::instance().getReapedCount();
+    const CancelLatencyTestUtils::Aborted aborted = CancelLatencyTestUtils::renderAbortedIntoFirstPass(request, 300);
+    EXPECT_FALSE(aborted.rendered);
+    ASSERT_TRUE(aborted.abortSeen) << "the render ended before it was aborted: " << aborted.error;
+    std::printf("[ ABORT    ] MoonRay %dx%d: render() returned %.3f s after the abort\n", kLargeSize, kLargeSize, aborted.seconds);
+    EXPECT_LT(aborted.seconds, 1.) << aborted.error;
+    EXPECT_NE(std::string::npos, aborted.error.find("cancelled")) << aborted.error;
+    EXPECT_LT(reaped, EngineReaper::instance().getReapedCount()) << "the aborted engine was not handed to the reaper";
+
+    TestWatchdog::setPhase("render after abort");
+    typedef std::chrono::steady_clock Clock;
+    const std::uint64_t builds = HydraRender::getEngineBuildCount();
+    HydraRender::setRendererSettings(kMoonRayRendererId, pixelSamples(2));
+    HydraRender::Result result;
+    std::string error;
+    const Clock::time_point renderStart = Clock::now();
+    EXPECT_TRUE(HydraRender::render(request, &result, &error)) << error;
+    const double renderSeconds = std::chrono::duration<double>(Clock::now() - renderStart).count();
+    const std::uint64_t madeAfter = HydraRender::getEngineBuildCount() - builds;
+    std::printf("[ ABORT    ] MoonRay %dx%d: the next render took %.3f s, %d passes, %llu engines made (%d remade), load %.3f s, total %.3f s\n",
+                kLargeSize,
+                kLargeSize,
+                renderSeconds,
+                result.trace.passes,
+                (unsigned long long)madeAfter,
+                result.trace.remakes,
+                result.trace.loadSeconds,
+                result.trace.totalSeconds);
+    // The next engine is made only once the reaped one is destroyed, so only the new session's render process is
+    // left, given the time AbortEndsTheRenderProcessPromptly allows an ended session's process to exit.
+    const std::chrono::milliseconds kShutdownBound(2500);
+    const Clock::time_point renderedAt = Clock::now();
+    while ((execCompChildren().size() > 1) && (Clock::now() - renderedAt < kShutdownBound)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_LE(execCompChildren().size(), 1u);
+    // The request names no AOV, so the frame comes back in rgba and depth.
+    const std::size_t pixels = (std::size_t)kLargeSize * (std::size_t)kLargeSize;
+    ASSERT_EQ(pixels * 4, result.rgba.size());
+    ASSERT_EQ(pixels, result.depth.size());
+    const int scale = kLargeSize / kSize;
+    const std::size_t left = (std::size_t)(kRow * scale + scale / 2) * (std::size_t)kLargeSize + (std::size_t)(kLeftColumn * scale + scale / 2);
+    EXPECT_NEAR(1.f, result.rgba[left * 4 + 3], 1e-3f);
+    EXPECT_NEAR(kFaceDistance, result.depth[left], 0.01f);
+
+    TestWatchdog::setPhase("release");
+    // release() only queues the release on the render thread; this waits for it and for the reaper.
+    EXPECT_TRUE(HydraRender::releaseAllCpuEnginesAndWait(30000));
+    // Arras reaps the render process on a thread of its own once the session has ended, so it may outlive the
+    // engine briefly; the bound is Arras's own wait for a process to stop, then for its SIGTERM.
+    const std::chrono::seconds kExitBound(10);
+    const Clock::time_point releasedAt = Clock::now();
+    while (!execCompChildren().empty() && (Clock::now() - releasedAt < kExitBound)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_TRUE(execCompChildren().empty());
 }
 
 // A MoonRay session whose render process stops answering mid-render cannot hold the render: once

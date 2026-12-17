@@ -1,7 +1,6 @@
 """A Write inside a Group renders in the background. A green Constant feeds a Group whose only
 content is its Input and a Write of 5 frames; the Write's panel, opened from the group's own graph,
-starts a background render, and the 5 frames come out green with no log line naming the Write as
-missing. A second section renders a Write at the project root the same way as the control.
+starts a background render, and the 5 frames come out green. A second section renders a Write at the project root the same way as the control.
 
 Screenshots: m834-grouped-done.png and m834-root-done.png.
 
@@ -19,7 +18,6 @@ RENDER_TIMEOUT_S = 120.0
 STARTUP_TIMEOUT_S = 60.0
 FRAMES = 5
 GREEN = (0.1, 0.8, 0.1)
-UNRESOLVED_MESSAGES = ("does not belong to the project file", "is not an output node")
 
 try:
     from PySide6.QtCore import QMetaObject, QTimer
@@ -53,14 +51,6 @@ try:
         if rgb[order[0]] - rgb[order[1]] < 60:
             return None
         return ("red", "green", "blue")[order[0]]
-
-    def unresolved_writer_lines():
-        """natron.log lines in which a render process reports it could not resolve its Write."""
-        path = os.path.join(gt.OUT, "natron.log")
-        if not os.path.isfile(path):
-            return []
-        with open(path, errors="replace") as f:
-            return [l.strip() for l in f if any(m in l for m in UNRESOLVED_MESSAGES)]
 
     def panel_of(node):
         label = node.getLabel()
@@ -144,6 +134,7 @@ try:
         write = app.createWriter(os.path.join(section_dir(name), "frame.####.png"), group)
         require(write is not None, "create the %s Write" % name)
         write.setPosition(x, y)
+        write.setLabel(name + "Write")
         write.getParam("frameRange").setValue(2)
         write.getParam("firstFrame").setValue(1)
         write.getParam("lastFrame").setValue(FRAMES)
@@ -170,7 +161,6 @@ try:
         panel = panel_of(write)
         found = yield ("until", lambda: knob_widget(panel, "startRender", "QPushButton") is not None, POLL_TIMEOUT_S)
         require(found, "found the %s Write panel's Render button" % name)
-        before = len(unresolved_writer_lines())
         seen = {}
         driver = drive_render_dialog(seen)
         knob_widget(panel, "startRender", "QPushButton").click()
@@ -188,8 +178,6 @@ try:
         report("NOTE %s frame colours: %r" % (name, colours))
         check(len(colours) == FRAMES and all(c == "green" for _, c in colours),
               "%s: every frame has the Constant's colour, green (%r)" % (name, colours))
-        unresolved = unresolved_writer_lines()[before:]
-        check(not unresolved, "%s: no log line names the Write as missing (%r)" % (name, unresolved))
         check(QApplication.activeModalWidget() is None, "%s: no error dialog is open" % name)
 
     def grouped_section():

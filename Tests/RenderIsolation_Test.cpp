@@ -170,7 +170,6 @@ protected:
         setPattern(dir);
     }
 
-    // The name the render process is given for the Write: every enclosing group's script name, outermost first.
     std::string expectedQualifiedWriterName() const
     {
         std::string name;
@@ -179,6 +178,21 @@ protected:
         }
 
         return name + _writer->getScriptName_mt_safe();
+    }
+
+    void expectBackgroundRenderNamesGroupedWriter(int depth)
+    {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        buildGroupedGraph(tmp, depth);
+        ASSERT_TRUE(bool(_writer));
+        ASSERT_EQ((std::size_t)depth, _groups.size());
+
+        const std::string qualified = expectedQualifiedWriterName();
+        EXPECT_EQ(qualified, _writer->getFullyQualifiedName());
+        const QString log = backgroundRenderLog();
+        const QString expected = QString::fromUtf8(" -w %1 ").arg(QString::fromStdString(qualified));
+        EXPECT_TRUE(log.contains(expected)) << "expected \"" << expected.toStdString() << "\" in: " << log.toStdString();
     }
 
     // Resolves `-w <name> [<file>] <project> <first>-<last>` the way the render process does and renders the result.
@@ -1124,32 +1138,12 @@ TEST_F(RenderIsolation, BackgroundRestartWithoutProjectFileFails)
 // named by its group-qualified name.
 TEST_F(RenderIsolation, BackgroundRenderNamesAGroupedWriterByItsQualifiedName)
 {
-    QTemporaryDir tmp;
-    ASSERT_TRUE(tmp.isValid());
-    buildGroupedGraph(tmp, 1);
-    ASSERT_TRUE(bool(_writer));
-    ASSERT_EQ(1u, _groups.size());
-
-    const std::string qualified = expectedQualifiedWriterName();
-    EXPECT_EQ(qualified, _writer->getFullyQualifiedName());
-    const QString log = backgroundRenderLog();
-    const QString expected = QString::fromUtf8(" -w %1 ").arg(QString::fromStdString(qualified));
-    EXPECT_TRUE(log.contains(expected)) << "expected \"" << expected.toStdString() << "\" in: " << log.toStdString();
+    expectBackgroundRenderNamesGroupedWriter(1);
 }
 
 TEST_F(RenderIsolation, BackgroundRenderNamesAWriterTwoGroupsDownByItsQualifiedName)
 {
-    QTemporaryDir tmp;
-    ASSERT_TRUE(tmp.isValid());
-    buildGroupedGraph(tmp, 2);
-    ASSERT_TRUE(bool(_writer));
-    ASSERT_EQ(2u, _groups.size());
-
-    const std::string qualified = expectedQualifiedWriterName();
-    EXPECT_EQ(qualified, _writer->getFullyQualifiedName());
-    const QString log = backgroundRenderLog();
-    const QString expected = QString::fromUtf8(" -w %1 ").arg(QString::fromStdString(qualified));
-    EXPECT_TRUE(log.contains(expected)) << "expected \"" << expected.toStdString() << "\" in: " << log.toStdString();
+    expectBackgroundRenderNamesGroupedWriter(2);
 }
 
 TEST_F(RenderIsolation, BackgroundRenderNamesARootWriterByItsScriptName)
@@ -1177,7 +1171,7 @@ TEST_F(RenderIsolation, CommandLineRendersAGroupedWriterWithItsOwnFile)
     }
 }
 
-// The file override lands on the resolved Write, not on a node of the same script name elsewhere.
+// The file override lands on the resolved Write, not on a root Write that has the same script name.
 TEST_F(RenderIsolation, CommandLineRendersAWriterTwoGroupsDownWithAFileOverride)
 {
     QTemporaryDir tmp;
@@ -1185,6 +1179,18 @@ TEST_F(RenderIsolation, CommandLineRendersAWriterTwoGroupsDownWithAFileOverride)
     buildGroupedGraph(tmp, 2);
     ASSERT_TRUE(bool(_writer));
     const std::string ownPattern = _pattern;
+
+    CreateNodeArgs decoyArgs(PLUGINID_NATRON_WRITE, getApp()->getProject());
+    decoyArgs.setProperty<int>(kCreateNodeArgsPropPluginVersion, PLUGIN_MAJOR_NATRON_WRITE, 0);
+    decoyArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    NodePtr decoy = getApp()->createNode(decoyArgs);
+    ASSERT_TRUE(decoy != nullptr);
+    if (decoy->getScriptName_mt_safe() != _writer->getScriptName_mt_safe()) {
+        decoy->setScriptName(_writer->getScriptName_mt_safe());
+    }
+    ASSERT_EQ(_writer->getScriptName_mt_safe(), decoy->getScriptName_mt_safe());
+    const std::string decoyPattern = (tmp.path() + QString::fromUtf8("/decoy.####.exr")).toStdString();
+    decoy->setOutputFilesForWriter(decoyPattern);
 
     const QString overridePattern = tmp.path() + QString::fromUtf8("/override.####.exr");
     renderThroughCommandLine(expectedQualifiedWriterName(), overridePattern, 1, 3);
@@ -1200,6 +1206,10 @@ TEST_F(RenderIsolation, CommandLineRendersAWriterTwoGroupsDownWithAFileOverride)
         EXPECT_TRUE(QFile::exists(frameFile(frame))) << "frame " << frame << " was not written to the override";
     }
     _pattern = ownPattern;
+
+    KnobOutputFile* decoyKnob = dynamic_cast<KnobOutputFile*>(decoy->getKnobByName("filename").get());
+    ASSERT_TRUE(decoyKnob != NULL);
+    EXPECT_EQ(decoyPattern, decoyKnob->getValue()) << "the override reached the root Write of the same script name";
 }
 
 TEST_F(RenderIsolation, CommandLineRejectsAGroupAndAMissingWriterName)

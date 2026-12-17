@@ -35,7 +35,6 @@
 #include <QCoreApplication>
 #include <QString>
 
-#include "Engine/AppInstance.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/KnobTypes.h"
@@ -45,7 +44,6 @@
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/SchemaKnobMapper.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
-#include "Engine/Project.h"
 #include "Engine/SceneLoadSet.h"
 #include "Serialization/KnobSerialization.h"
 #include "Serialization/NodeSerialization.h"
@@ -153,8 +151,8 @@ resolveRelationships(const std::vector<PendingRelationship>& pending,
                     continue;
                 }
                 authored.targets.push_back(path);
-                if (std::find(found.paths.begin(), found.paths.end(), path) == found.paths.end()) {
-                    warnings->push_back(EffectInstance::tr("%1 does not exist in the input scene; %2 targets it anyway.")
+                if ((relationship.mode != eRelationshipModeRemove) && (std::find(found.paths.begin(), found.paths.end(), path) == found.paths.end())) {
+                    warnings->push_back(EffectInstance::tr("%1 is not a defined, active prim in the input scene; %2 targets it anyway.")
                                             .arg(QString::fromStdString(literal))
                                             .arg(QString::fromStdString(relationship.name))
                                             .toStdString());
@@ -304,7 +302,7 @@ struct USDEditPrim::Implementation {
     AuthoredKnobSet authored;
     std::atomic<bool> guiRefreshPending { false };
 
-    // What the attribute knobs were built from; written on the main thread, read by renders.
+    // What the schema knobs were built from; written on the main thread, read by renders.
     mutable std::mutex lock;
     std::string builtSchema;
     SchemaKnobMapper::SchemaEntry builtEntry;
@@ -398,7 +396,8 @@ USDEditPrim::initializeKnobs()
 
     KnobStringPtr unsupported = createKnob<KnobString>(tr("Unsupported Attributes"));
     unsupported->setName(kUSDEditPrimParamUnsupported);
-    unsupported->setHintToolTip(tr("The schema's attributes no knob can set: arrays, matrices and the like."));
+    unsupported->setHintToolTip(tr("The schema's attributes no knob can set (arrays, matrices and the like), and any attribute or "
+                                   "relationship whose knob name another knob already has."));
     unsupported->setAnimationEnabled(false);
     unsupported->setAsLabel();
     unsupported->setEvaluateOnChange(false);
@@ -517,7 +516,7 @@ USDEditPrim::rebuildSchemaKnobs()
             purpose += QLatin1Char(' ') + QString::fromStdString(relationship.documentation);
         }
         KnobStringPtr patternKnob = entry.pattern->createDetached(this, scriptName, QString::fromStdString(SchemaKnobMapper::getKnobLabel(scriptName)), purpose);
-        _imp->authored.add(this, page, patternKnob);
+        _imp->authored.add(this, page, patternKnob, AuthoredKnobSet::eSubjectRelationship);
 
         KnobChoicePtr modeKnob = createKnob<KnobChoice>(QString::fromStdString(SchemaKnobMapper::getKnobLabel(modeName)));
         modeKnob->setName(modeName);
@@ -544,6 +543,7 @@ USDEditPrim::rebuildSchemaKnobs()
         modeKnob->setDefaultValue((int)eRelationshipModeSet);
         modeKnob->setAnimationEnabled(false);
         page->addKnob(modeKnob);
+        _imp->authored.addTrigger(patternKnob, modeKnob);
         entry.mode = modeKnob;
         relationships.push_back(entry);
     }
@@ -602,28 +602,6 @@ USDEditPrim::knobChanged(KnobI* k,
 
         return true;
     }
-    std::vector<SchemaRelationship> relationships;
-    {
-        std::lock_guard<std::mutex> l(_imp->lock);
-        relationships = _imp->relationships;
-    }
-    for (const SchemaRelationship& relationship : relationships) {
-        KnobChoicePtr modeKnob = relationship.mode.lock();
-        if (!modeKnob || (k != modeKnob.get())) {
-            continue;
-        }
-        const bool edited = (reason == eValueChangedReasonUserEdited) || (reason == eValueChangedReasonNatronGuiEdited) || (reason == eValueChangedReasonNatronInternalEdited);
-        AppInstancePtr app = getApp();
-        ProjectPtr project = app ? app->getProject() : ProjectPtr();
-        const bool restoring = getNode()->isRestoringKnobs() || (project && project->isLoadingProject());
-        KnobBoolPtr companion = _imp->authored.getCompanion(relationship.pattern->getKnob().get());
-        if (edited && !restoring && companion && !companion->getValue()) {
-            companion->setValue(true);
-        }
-
-        return true;
-    }
-
     return _imp->authored.onKnobChanged(k, reason);
 }
 
@@ -704,19 +682,23 @@ USDEditPrim::renderScene(const SceneRenderActionArgs& args,
                 held.push_back(knob);
             }
         }
+        std::map<const SchemaRelationship*, KnobChoicePtr> modeByRelationship;
         for (const SchemaRelationship& relationship : builtRelationships) {
             KnobIPtr knob = relationship.pattern->getKnob();
-            if (knob) {
+            KnobChoicePtr modeKnob = relationship.mode.lock();
+            if (knob && modeKnob) {
                 relationshipByKnob[knob.get()] = &relationship;
+                modeByRelationship[&relationship] = modeKnob;
                 held.push_back(knob);
+                held.push_back(modeKnob);
             }
         }
-        _imp->authored.forEachAuthored([&byKnob, &relationshipByKnob, &attributes, &pending, &instanceName](const KnobIPtr& knob) {
+        _imp->authored.forEachAuthored([&byKnob, &relationshipByKnob, &modeByRelationship, &attributes, &pending, &instanceName](const KnobIPtr& knob) {
             std::map<KnobI*, const SchemaRelationship*>::const_iterator relationship = relationshipByKnob.find(knob.get());
             if (relationship != relationshipByKnob.end()) {
                 PendingRelationship entry;
                 entry.name = SchemaKnobMapper::getRelationshipName(relationship->second->description, instanceName);
-                entry.mode = getRelationshipMode(relationship->second->mode.lock());
+                entry.mode = getRelationshipMode(modeByRelationship[relationship->second]);
                 entry.pattern = relationship->second->pattern->getExpression();
                 entry.matches = relationship->second->matches;
                 pending.push_back(entry);
@@ -748,9 +730,16 @@ USDEditPrim::renderScene(const SceneRenderActionArgs& args,
 
             return eStatusFailed;
         }
+        // Resolved before the gate, so relationships with nothing to author do not make the node an edit.
+        if (!upstream.isEmpty() && !PrimSelector::isBlank(pattern)
+            && !resolveRelationships(pending, upstream, args.context, &relationships, &warnings, errorMessage)) {
+            setPersistentMessage(eMessageTypeError, *errorMessage);
+
+            return eStatusFailed;
+        }
         std::vector<PXR_NS::SdfPath> matches;
         SceneNodeAuthoring::PatternMatches found;
-        if (!upstream.isEmpty() && !PrimSelector::isBlank(pattern) && (applies || !attributes.empty() || !pending.empty())) {
+        if (!upstream.isEmpty() && !PrimSelector::isBlank(pattern) && (applies || !attributes.empty() || !relationships.empty())) {
             SceneQueryPool::Lease lease;
             if (!SceneNodeAuthoring::matchPattern(&_imp->matches, upstream, pattern, args.context, 0, SceneNodeAuthoring::PatternFilter(), &lease, &found, errorMessage)) {
                 setPersistentMessage(eMessageTypeError, *errorMessage);
@@ -775,11 +764,6 @@ USDEditPrim::renderScene(const SceneRenderActionArgs& args,
         facts.appendU64(matches.size());
         for (const PXR_NS::SdfPath& path : matches) {
             facts.appendString(path.GetString());
-        }
-        if (!resolveRelationships(pending, upstream, args.context, &relationships, &warnings, errorMessage)) {
-            setPersistentMessage(eMessageTypeError, *errorMessage);
-
-            return eStatusFailed;
         }
         appendRelationshipFacts(relationships, &facts);
         author = [matches, schema, applies, instanceName, attributes, relationships](const SceneLayerEdit& edit,

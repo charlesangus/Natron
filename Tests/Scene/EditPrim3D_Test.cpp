@@ -676,6 +676,111 @@ TEST_F(EditPrim3DTest, RelationshipModesComposeOverTheInput)
     }
 }
 
+TEST_F(EditPrim3DTest, SeveralTargetsKeepThePatternOrder)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const char* const scene = "#usda 1.0\n"
+                              "def Xform \"World\"\n{\n"
+                              "    def SphereLight \"light\"\n    {\n"
+                              "        rel collection:lightLink:includes = </World/geoA>\n"
+                              "    }\n"
+                              "    def Cube \"geoA\"\n    {\n    }\n"
+                              "    def Cube \"otherB\"\n    {\n    }\n"
+                              "    def Cube \"otherC\"\n    {\n    }\n"
+                              "}\n";
+    NodePtr reader = createSceneReader(dir, "order.usda", scene);
+    ASSERT_TRUE(bool(reader));
+    std::vector<std::string> prepended;
+    prepended.push_back("/World/otherB");
+    prepended.push_back("/World/otherC");
+    prepended.push_back("/World/geoA");
+    std::vector<std::string> appended;
+    appended.push_back("/World/geoA");
+    appended.push_back("/World/otherB");
+    appended.push_back("/World/otherC");
+
+    struct Case {
+        const char* mode;
+        const char* pattern;
+        std::vector<std::string> expected;
+    };
+    const Case cases[] = {
+        { "prepend", "/World/otherB /World/otherC", prepended },
+        { "prepend", "/World/other*", prepended },
+        { "append", "/World/otherB /World/otherC", appended },
+        { "append", "/World/other*", appended },
+    };
+    for (const Case& c : cases) {
+        SCOPED_TRACE(std::string(c.mode) + " " + c.pattern);
+        NodePtr node = createCollectionEdit(reader, "/World/light", "lightLink");
+        ASSERT_TRUE(bool(node));
+        setRelationship(node, "collection_includes", c.pattern, c.mode);
+
+        ScenePayload payload;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+        EXPECT_EQ(c.expected, composedTargets(payload, "/World/light", "collection:lightLink:includes"));
+    }
+}
+
+TEST_F(EditPrim3DTest, RestoringThePatternKeepsTheToggleUnderAnotherMode)
+{
+    NodePtr node = createEditPrim(NodePtr(), "edit", "CollectionAPI");
+    ASSERT_TRUE(bool(node));
+    KnobStringPtr pattern = getKnob<KnobString>(node, "collection_includes");
+    KnobChoicePtr mode = getKnob<KnobChoice>(node, "collection_includesMode");
+    ASSERT_TRUE(bool(pattern));
+    ASSERT_TRUE(bool(mode));
+
+    pattern->setValue(std::string("/World/geoA"), ViewSpec::all(), 0, eValueChangedReasonUserEdited, 0);
+    mode->setValue((int)4, ViewSpec::all(), 0, eValueChangedReasonUserEdited, 0);
+    ASSERT_TRUE(companionOn(node, "collection_includes"));
+
+    pattern->resetToDefaultValue(0);
+    EXPECT_TRUE(companionOn(node, "collection_includes"));
+
+    mode->resetToDefaultValue(0);
+    EXPECT_FALSE(companionOn(node, "collection_includes"));
+
+    // An expression on the mode records the relationship too.
+    ASSERT_NO_THROW(mode->setExpression(0, "2", false, true));
+    EXPECT_TRUE(companionOn(node, "collection_includes"));
+}
+
+TEST_F(EditPrim3DTest, RemovingAMissingPlainPathDoesNotWarn)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr reader = createSceneReader(dir, "links.usda", kLinkScene);
+    ASSERT_TRUE(bool(reader));
+    NodePtr node = createCollectionEdit(reader, "/World/lightB", "lightLink");
+    ASSERT_TRUE(bool(node));
+    setRelationship(node, "collection_includes", "/World/geoA /World/notYet", "remove");
+
+    ScenePayload payload;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+    EXPECT_EQ(paths("/World/geoB"), composedTargets(payload, "/World/lightB", "collection:lightLink:includes"));
+    EXPECT_EQ(std::string(), getMessage(node));
+}
+
+TEST_F(EditPrim3DTest, RelationshipsWithNothingToAuthorPassTheInputThrough)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr reader = createSceneReader(dir, "links.usda", kLinkScene);
+    ASSERT_TRUE(bool(reader));
+    ScenePayload input;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(reader, &input));
+    NodePtr node = createEditPrim(reader, "edit", "Imageable");
+    ASSERT_TRUE(bool(node));
+    getKnob<KnobString>(node, kUSDEditPrimParamPrimPattern)->setValue(std::string("/World/geoA"));
+    setRelationship(node, "proxyPrim", "/World/nothing*", "append");
+
+    ScenePayload payload;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+    EXPECT_TRUE(payload.isSameStack(input));
+}
+
 TEST_F(EditPrim3DTest, ARelationshipWithItsToggleOffAuthorsNothing)
 {
     QTemporaryDir dir;

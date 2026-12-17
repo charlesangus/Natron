@@ -55,16 +55,16 @@ Each relationship of the schema (`proxyPrim`, `light:filters`, CollectionAPI's
 
 The pattern knob has the same toggle as an attribute knob. Editing the pattern or
 changing the mode turns it on; with the toggle off the relationship is left as
-the input has it. A blank pattern is the default, so restoring the pattern to
-blank turns the toggle off: to author an empty list with a blank Set, turn the
-toggle on again by hand.
+the input has it. Restore Default on the pattern or the mode turns the toggle
+off once both hold their defaults (a blank pattern, Set); clearing the pattern
+by hand leaves the toggle on, which is how a blank Set authors an empty list.
 
 The relationship is authored on every prim the node edits or defines, under the
 instance's name for a multiple-apply schema (`collection:lightLink:includes`).
 Targets are absolute paths. A pattern that is a union of plain paths
 (`/World/geoA /World/rig/key`) is authored whole: a path naming a prim the input
-scene does not have is still targeted, and the node warns that it does not exist
-in the input scene. A pattern with wildcards or predicates that matches nothing
+scene does not have as a defined, active prim is still targeted, and the node
+warns about it, except under Remove. A pattern with wildcards or predicates that matches nothing
 authors nothing, except under Set, which sets an empty list and warns. Prims
 inside unloaded payloads are not searched. In Define, the prim being defined is
 not in the input scene, so a wildcard pattern cannot select it; a plain path can.
@@ -88,5 +88,6 @@ shadow from those lights.
 ## Unsupported Attributes
 
 The label under Instance Name lists the selected schema's attributes no knob can
-hold: arrays, matrices, quaternions and the like. Relationships are never listed;
-each has its pattern and mode knobs.
+hold: arrays, matrices, quaternions and the like. Each relationship has its
+pattern and mode knobs instead; an attribute or relationship is listed only when
+another knob of the node already has its knob's name.

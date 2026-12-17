@@ -4,12 +4,13 @@ Graph: USDLight1 (a SphereLight) and USDCube1 -> USDMerge1 -> USDEditPrim1 -> Vi
  1. Choosing CollectionAPI with Instance Name lightLink builds collection_includes and
     collection_excludes, each with its toggle and a mode knob defaulting to Set; the Unsupported
     Attributes label lists neither.
- 2. Setting the includes pattern and mode Append from Python renders without an error.
+ 2. Setting the includes pattern and mode Append from Python renders without an error, and the
+    3D view shows the cube lit by the light, not black, at its centre.
  3. The knobs, their values and the toggle survive saving and reopening the project.
 
 The composed light link (membership of the collection) is checked by EditPrim3D_Test in ctest.
 
-Screenshots: m562-relationship-knobs.png (the Attributes page of the node's panel).
+Screenshots: m562-relationship-knobs.png (the Attributes page of the node's panel and the lit cube).
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/usd_editprim_relationships.py
 """
@@ -23,10 +24,15 @@ POLL_TIMEOUT_S = 40.0
 SETTLE_MS = 800
 STARTUP_TIMEOUT_S = 60.0
 PROJECT_NAME = "usd-editprim-relationships.ntpz"
+# Up, in front of and left of the cube: with the default view (from +X, +Y, +Z) it lights the top
+# and front faces, and the light stays clear of the view's centre, which shows the front face.
+LIGHT_TRANSLATE = (-1.5, 2.0, 2.0)
+MIN_LIT_LEVEL = 30
 RELATIONSHIPS = ("collection_includes", "collection_excludes")
 
 try:
     import NatronEngine
+    from PySide6.QtGui import QGuiApplication
     from PySide6.QtWidgets import QApplication, QLineEdit, QTabWidget
 
     import guitest as gt
@@ -70,6 +76,38 @@ try:
     def relationship_knobs_built(node):
         return all(node.getParam(n) is not None and node.getParam(n + "Mode") is not None for n in RELATIONSHIPS)
 
+    def scene_view():
+        views = [w for w in gt.widgets_of("SceneViewport") if w.isVisible()]
+        return views[0] if views else None
+
+    def scene_drawn():
+        v = scene_view()
+        return (v is not None and bool(v.property("natronSceneSynced")) and bool(v.property("natronSceneShown"))
+                and not v.property("natronSceneError"))
+
+    def scene_colours():
+        """The on-screen colours at the centre of the 3D view and at a background point left of it.
+        Read from a screen grab: a widget grab of the GL view can come out blank under llvmpipe."""
+        v = scene_view()
+        if v is None:
+            return None, None
+        QApplication.processEvents()
+        image = QGuiApplication.primaryScreen().grabWindow(0).toImage()
+        centre = v.mapToGlobal(v.rect().center())
+        side = v.mapToGlobal(v.rect().topLeft())
+        side.setX(side.x() + v.width() // 10)
+        side.setY(centre.y())
+
+        def rgb(point):
+            c = image.pixelColor(point.x(), point.y())
+            return (c.red(), c.green(), c.blue())
+
+        return rgb(centre), rgb(side)
+
+    def cube_lit():
+        centre, side = scene_colours()
+        return centre is not None and max(centre) >= MIN_LIT_LEVEL and centre != side
+
     def panel_of(node):
         label = node.getLabel()
         for p in gt.widgets_of("NodeSettingsPanel"):
@@ -102,6 +140,7 @@ try:
 
         light = make("USDLight", 0, 0)
         require(set_choice(param(light, "lightType"), "sphere"), "make the light a SphereLight")
+        param(light, "translate").set(*LIGHT_TRANSLATE)
         cube = make("USDCube", 200, 0)
         merge = make("USDMerge", 100, 150)
         require(connect_free(merge, light) and connect_free(merge, cube), "merge the light and the cube")
@@ -131,6 +170,10 @@ try:
         param(edit, "collection_includesAuthored").setValue(True)
         yield ("sleep", 2 * SETTLE_MS)
         check(message(edit) == "", "the edit renders without a message (%r)" % (message(edit),))
+        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        check(ok, "the 3D view shows the scene")
+        ok = yield ("until", cube_lit, POLL_TIMEOUT_S)
+        check(ok, "the cube's front face is lit at the centre of the 3D view (centre, background: %r)" % (scene_colours(),))
 
         ok = yield ("until", lambda: show_page(edit, "Attributes"), POLL_TIMEOUT_S)
         check(ok, "the panel shows the Attributes page")

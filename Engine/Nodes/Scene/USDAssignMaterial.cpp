@@ -75,8 +75,8 @@ struct InstanceBinding {
     bool alreadyBound = false;
 };
 
-// A matched GeomSubset, bound directly: renderers read the materials of a mesh's faces only from its subsets in the
-// materialBind family.
+// A matched GeomSubset, bound through the root's collection like any match. Renderers read the materials of a mesh's
+// faces only from its subsets in the materialBind family, so the subset joins it.
 struct SubsetBinding {
     PXR_NS::SdfPath path;
     // The family the subset leaves for materialBind, when it is in another one.
@@ -896,7 +896,6 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
                 }
                 if (matched.IsA<PXR_NS::UsdGeomSubset>()) {
                     subsetPaths.push_back(path);
-                    continue;
                 }
                 unproxied.push_back(path);
             }
@@ -965,7 +964,7 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
             _walkMemo->skipped = skipped;
         }
         // A remembered walk leaves the stage unborrowed, and the checks below read the matches' volumes and the material on it.
-        if ((!roots.empty() || !instances.empty() || !subsetPaths.empty()) && !isBlank(materialPath) && !acquireStage()) {
+        if ((!roots.empty() || !instances.empty()) && !isBlank(materialPath) && !acquireStage()) {
             return eStatusFailed;
         }
         // Families are attribute values, which the remembered walk does not follow, so they are read each time.
@@ -1002,7 +1001,7 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
                             .arg(QString::fromStdString(scope))
                             .arg(skipped.join(QLatin1String(", ")));
         }
-        if (roots.empty() && instances.empty() && subsetPaths.empty()) {
+        if (roots.empty() && instances.empty()) {
             warnings += QString::fromStdString(SceneNodeAuthoring::describeNoMatch(pattern, matched,
                                                                                    tr("the scene is passed through unchanged")
                                                                                        .toStdString()));
@@ -1185,7 +1184,7 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
                         .arg(nameSome(alreadyBound));
     }
 
-    if (roots.empty() && instanceRoots.empty() && subsets.empty()) {
+    if (roots.empty() && instanceRoots.empty()) {
         *outputScene = upstream;
         if (warnings.isEmpty()) {
             clearPersistentMessage(false);
@@ -1241,9 +1240,6 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
 
                     return false;
                 }
-            }
-            if (!SceneNodeAuthoring::authorMaterialBinding(subset.GetPrim(), binding.materialPath, error, binding.purpose, binding.strength)) {
-                return false;
             }
         }
         for (const PlacedPrim& placed : placement->prims) {

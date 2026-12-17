@@ -32,10 +32,11 @@ PRIMITIVES = 6
 
 try:
     from PySide6.QtCore import Qt
+    from PySide6.QtGui import QGuiApplication
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QTableView, QToolButton, QWidget
 
-    from guitest import OUT, check, finish, plugin_problem, report, require, run, section, shot, viewer_centre_colour, viewer_up, widgets_of
+    from guitest import OUT, check, finish, plugin_problem, report, require, run, section, shot, viewer_up, widgets_of
 
     faulthandler.dump_traceback_later(WATCHDOG_S, exit=True, file=open(os.path.join(OUT, "watchdog.txt"), "w"))
 
@@ -149,6 +150,17 @@ try:
         QTest.keyClick(v, k)
         QApplication.processEvents()
 
+    # The scene view is not a ViewerGL, so the shared viewer sampler finds nothing in 3D; a screen grab
+    # reads the scene view's centre, since a widget grab of GL can come out blank under llvmpipe.
+    def view_centre_colour():
+        v = view()
+        if v is None:
+            return None
+        QApplication.processEvents()
+        centre = v.mapToGlobal(v.rect().center())
+        c = QGuiApplication.primaryScreen().grabWindow(0).toImage().pixelColor(centre.x(), centre.y())
+        return (c.red(), c.green(), c.blue())
+
     def is_red(c):
         return c is not None and c[0] > 40 and c[0] > 2 * c[1] and c[0] > 2 * c[2]
 
@@ -159,10 +171,18 @@ try:
         require(sheet is not None, "the panel has its sheet")
         button = child(QToolButton, "geometrySpreadsheetPrimitives")
         require(button is not None, "the panel has its Primitives class button")
-        button.click()
-        ok = yield ("until", lambda: settled() and sheet.property("natronGeoSpreadsheetClass") == "Primitives"
-                    and int(sheet.property("natronGeoSpreadsheetRows") or 0) == PRIMITIVES
-                    and "group:top" in headers(), POLL_TIMEOUT_S)
+        ok = yield ("until", settled, POLL_TIMEOUT_S)
+        require(ok, "the panel settles on the grouped cube")
+
+        # Syncing with the viewer can switch the class back after a click, so the click repeats until it holds.
+        def primitives_shown():
+            if sheet.property("natronGeoSpreadsheetClass") != "Primitives":
+                button.click()
+                return False
+            return (settled() and int(sheet.property("natronGeoSpreadsheetRows") or 0) == PRIMITIVES
+                    and "group:top" in headers())
+
+        ok = yield ("until", primitives_shown, POLL_TIMEOUT_S)
         names = headers()
         report("NOTE primitive columns: %r" % (names,))
         check(ok, "the Primitives class lists the cube's %d faces with group columns (got %r)" % (PRIMITIVES, names))
@@ -187,15 +207,15 @@ try:
         ok = yield ("until", lambda: prop("natronSceneViewMode") == "top", POLL_TIMEOUT_S)
         require(ok, "the view switches to the top view")
         key(Qt.Key_A)
-        ok = yield ("until", lambda: is_red(viewer_centre_colour()), POLL_TIMEOUT_S)
-        check(ok, "the top face is red-dominant under the material on the top subset (got %r)" % (viewer_centre_colour(),))
+        ok = yield ("until", lambda: is_red(view_centre_colour()), POLL_TIMEOUT_S)
+        check(ok, "the top face is red-dominant under the material on the top subset (got %r)" % (view_centre_colour(),))
 
         key(Qt.Key_Z)
         ok = yield ("until", lambda: prop("natronSceneViewMode") == "front", POLL_TIMEOUT_S)
         require(ok, "the view switches to the front view")
         key(Qt.Key_A)
-        ok = yield ("until", lambda: not is_red(viewer_centre_colour()), POLL_TIMEOUT_S)
-        check(ok, "a side face is not red-dominant (got %r)" % (viewer_centre_colour(),))
+        ok = yield ("until", lambda: not is_red(view_centre_colour()), POLL_TIMEOUT_S)
+        check(ok, "a side face is not red-dominant (got %r)" % (view_centre_colour(),))
 
     def steps():
         view_node(sides_group)

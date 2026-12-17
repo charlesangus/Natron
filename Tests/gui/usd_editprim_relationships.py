@@ -1,0 +1,172 @@
+"""USDEditPrim shows a pattern knob and a mode knob for each relationship of the chosen schema.
+
+Graph: USDLight1 (a SphereLight) and USDCube1 -> USDMerge1 -> USDEditPrim1 -> Viewer1.
+ 1. Choosing CollectionAPI with Instance Name lightLink builds collection_includes and
+    collection_excludes, each with its toggle and a mode knob defaulting to Set; the Unsupported
+    Attributes label lists neither.
+ 2. Setting the includes pattern and mode Append from Python renders without an error.
+ 3. The knobs, their values and the toggle survive saving and reopening the project.
+
+The composed light link (membership of the collection) is checked by EditPrim3D_Test in ctest.
+
+Screenshots: m562-relationship-knobs.png (the Attributes page of the node's panel).
+
+Usage: Tests/gui/run-gui-test.sh Tests/gui/usd_editprim_relationships.py
+"""
+import os
+import sys
+import traceback
+
+sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
+
+POLL_TIMEOUT_S = 40.0
+SETTLE_MS = 800
+STARTUP_TIMEOUT_S = 60.0
+PROJECT_NAME = "usd-editprim-relationships.ntpz"
+RELATIONSHIPS = ("collection_includes", "collection_excludes")
+
+try:
+    import NatronEngine
+    from PySide6.QtWidgets import QApplication, QLineEdit, QTabWidget
+
+    import guitest as gt
+    from guitest import check, plugin_problem, require, run
+
+    def make(plugin_id, x, y, props=None):
+        node = app.createNode(plugin_id, -1, None, props) if props else app.createNode(plugin_id)
+        require(node is not None, "create " + plugin_id, plugin_problem(plugin_id))
+        node.setPosition(x, y)
+        return node
+
+    def param(node, name):
+        p = node.getParam(name)
+        require(p is not None, "%s has a %s parameter" % (node.getLabel(), name))
+        return p
+
+    def option_id(node, name):
+        p = node.getParam(name)
+        return p.getOption(p.get()) if p is not None else None
+
+    def set_choice(p, entry_id):
+        for i in range(p.getNumOptions()):
+            if p.getOption(i) == entry_id:
+                p.setValue(i)
+                return True
+        return False
+
+    def connect_free(node, source):
+        for i in range(node.getMaxInputCount()):
+            if node.getInput(i) is None:
+                return node.connectInput(i, source)
+        return False
+
+    def message(node):
+        return node.getPersistentMessage() or ""
+
+    def unsupported_text(node):
+        p = node.getParam("unsupportedAttributes")
+        return p.getValue() if p is not None else ""
+
+    def relationship_knobs_built(node):
+        return all(node.getParam(n) is not None and node.getParam(n + "Mode") is not None for n in RELATIONSHIPS)
+
+    def panel_of(node):
+        label = node.getLabel()
+        for p in gt.widgets_of("NodeSettingsPanel"):
+            for le in p.findChildren(QLineEdit):
+                if gt.class_name(le) == "LineEdit" and le.text() == label:
+                    return p
+        return None
+
+    def show_page(node, page_label):
+        """Looked up afresh each time: a schema change rebuilds the page widgets."""
+        p = panel_of(node)
+        if p is None:
+            return False
+        for tabs in p.findChildren(QTabWidget):
+            for i in range(tabs.count()):
+                if tabs.tabText(i).replace("&", "") == page_label:
+                    tabs.setCurrentIndex(i)
+                    QApplication.processEvents()
+                    return True
+        return False
+
+    def steps():
+        viewer = app.getNode("Viewer1")
+        if viewer is None:
+            viewer = app.createNode("Viewer")
+        require(viewer is not None, "create the Viewer")
+        ok = yield ("until", gt.viewer_up, STARTUP_TIMEOUT_S)
+        require(ok, "the viewer is up")
+        gt.close_all_panels()
+
+        light = make("USDLight", 0, 0)
+        require(set_choice(param(light, "lightType"), "sphere"), "make the light a SphereLight")
+        cube = make("USDCube", 200, 0)
+        merge = make("USDMerge", 100, 150)
+        require(connect_free(merge, light) and connect_free(merge, cube), "merge the light and the cube")
+        props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(True)}
+        edit = make("USDEditPrim", 100, 300, props)
+        require(edit.connectInput(0, merge), "connect the merge to USDEditPrim")
+        require(viewer.connectInput(0, edit), "view USDEditPrim")
+
+        gt.section("relationship knobs")
+        param(edit, "primPattern").setValue("//{isa:SphereLight}")
+        require(set_choice(param(edit, "schema"), "CollectionAPI"), "choose CollectionAPI")
+        param(edit, "instanceName").setValue("lightLink")
+        ok = yield ("until", lambda: relationship_knobs_built(edit), POLL_TIMEOUT_S)
+        require(ok, "CollectionAPI builds the includes and excludes knobs and their modes")
+        for name in RELATIONSHIPS:
+            check(edit.getParam(name + "Authored") is not None, "%s has its toggle" % name)
+            check(option_id(edit, name + "Mode") == "set", "%s defaults to Set (got %r)" % (name, option_id(edit, name + "Mode")))
+            check(edit.getParam(name).getValue() == "", "%s starts blank" % name)
+        text = unsupported_text(edit)
+        check("includes" not in text and "excludes" not in text, "the Unsupported label lists no relationship (%r)" % (text,))
+
+        gt.section("authoring")
+        param(edit, "collection_includeRoot").setValue(False)
+        param(edit, "collection_includeRootAuthored").setValue(True)
+        param(edit, "collection_includes").setValue("//{isa:Cube}")
+        require(set_choice(param(edit, "collection_includesMode"), "append"), "choose Append")
+        param(edit, "collection_includesAuthored").setValue(True)
+        yield ("sleep", 2 * SETTLE_MS)
+        check(message(edit) == "", "the edit renders without a message (%r)" % (message(edit),))
+
+        ok = yield ("until", lambda: show_page(edit, "Attributes"), POLL_TIMEOUT_S)
+        check(ok, "the panel shows the Attributes page")
+        yield ("sleep", SETTLE_MS)
+        gt.shot("m562-relationship-knobs.png")
+
+        gt.section("save and reopen")
+        edit_name = edit.getScriptName()
+        path = os.path.join(gt.OUT, PROJECT_NAME)
+        require(app.saveProjectAs(path), "save the project to " + path)
+        require(app.resetProject(), "reset the project")
+        yield ("sleep", SETTLE_MS)
+        reloaded = app.loadProject(path)
+        require(reloaded is not None, "reopen " + path)
+        ok = yield ("until", lambda: reloaded.getNode(edit_name) is not None, POLL_TIMEOUT_S)
+        require(ok, "the node is back after reopening")
+        yield ("sleep", 2 * SETTLE_MS)
+        back = reloaded.getNode(edit_name)
+        check(relationship_knobs_built(back), "the relationship knobs are rebuilt on load")
+        includes = back.getParam("collection_includes")
+        check(includes is not None and includes.getValue() == "//{isa:Cube}", "the includes pattern survives the load")
+        check(option_id(back, "collection_includesMode") == "append",
+              "the includes mode survives the load (got %r)" % (option_id(back, "collection_includesMode"),))
+        authored = back.getParam("collection_includesAuthored")
+        check(authored is not None and authored.getValue(), "the includes toggle survives the load")
+        excluded = back.getParam("collection_excludesAuthored")
+        check(excluded is not None and not excluded.getValue(), "the untouched excludes toggle stays off")
+        text = unsupported_text(back)
+        check("includes" not in text and "excludes" not in text, "the reopened Unsupported label lists no relationship (%r)" % (text,))
+        gt.finish()
+
+    run(steps())
+except Exception:
+    try:
+        check(False, "setup error: " + traceback.format_exc())
+        gt.finish()
+    except NameError:
+        traceback.print_exc()
+        os._exit(1)

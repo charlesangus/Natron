@@ -39,6 +39,15 @@ PrimSelector::create(KnobHolder* holder,
                      const QString& label,
                      const QString& purpose)
 {
+    page->addKnob(createDetached(holder, scriptName, label, purpose));
+}
+
+KnobStringPtr
+PrimSelector::createDetached(KnobHolder* holder,
+                             const std::string& scriptName,
+                             const QString& label,
+                             const QString& purpose)
+{
     KnobStringPtr knob = AppManager::createKnob<KnobString>(holder, label);
 
     knob->setName(scriptName);
@@ -50,8 +59,9 @@ PrimSelector::create(KnobHolder* holder,
                                               "~ complements, with parentheses for grouping."));
     knob->setAnimationEnabled(false);
     knob->setPrimPathHint(KnobString::ePrimPathHintPattern);
-    page->addKnob(knob);
     _knob = knob;
+
+    return knob;
 }
 
 KnobStringPtr

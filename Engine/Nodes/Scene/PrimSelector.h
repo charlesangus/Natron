@@ -60,6 +60,15 @@ public:
                 const QString& label,
                 const QString& purpose);
 
+    /**
+     * @brief The knob create() makes, set up the same way but not added to a page, for a caller
+     * that places it itself (AuthoredKnobSet::add()).
+     **/
+    KnobStringPtr createDetached(KnobHolder* holder,
+                                 const std::string& scriptName,
+                                 const QString& label,
+                                 const QString& purpose);
+
     KnobStringPtr getKnob() const;
 
     // The knob's value, or empty before create().

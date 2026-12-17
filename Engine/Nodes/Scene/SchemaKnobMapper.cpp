@@ -325,7 +325,15 @@ describeSchema(const std::string& identifier,
         AttributeKnob knob;
         knob.name = name.GetString();
         if (!attribute) {
-            description->unsupported.push_back(knob.name);
+            const PXR_NS::UsdPrimDefinition::Relationship relationship(property);
+            if (relationship) {
+                RelationshipKnob entry;
+                entry.name = knob.name;
+                entry.documentation = property.GetDocumentation();
+                description->relationships.push_back(entry);
+            } else {
+                description->unsupported.push_back(knob.name);
+            }
             continue;
         }
         PXR_NS::VtTokenArray allowed;
@@ -351,37 +359,64 @@ describeSchema(const std::string& identifier,
     return true;
 } // describeSchema
 
+namespace {
+    std::string
+    makeInstanceName(const std::string& name,
+                     const std::string& instanceName)
+    {
+        if (name.find(kInstancePlaceholder) == std::string::npos) {
+            return name;
+        }
+
+        return PXR_NS::UsdSchemaRegistry::MakeMultipleApplyNameInstance(name, instanceName).GetString();
+    }
+
+    std::string
+    makeScriptName(std::string name)
+    {
+        const std::string placeholder(kInstancePlaceholder);
+        const std::size_t found = name.find(placeholder);
+
+        if (found != std::string::npos) {
+            std::size_t begin = found;
+            std::size_t end = found + placeholder.size();
+            if ((end < name.size()) && (name[end] == ':')) {
+                ++end;
+            } else if ((begin > 0) && (name[begin - 1] == ':')) {
+                --begin;
+            }
+            name.erase(begin, end - begin);
+        }
+        std::replace(name.begin(), name.end(), ':', '_');
+
+        return NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly(name);
+    }
+} // anonymous namespace
+
 std::string
 getAttributeName(const AttributeKnob& knob,
                  const std::string& instanceName)
 {
-    if (knob.name.find(kInstancePlaceholder) == std::string::npos) {
-        return knob.name;
-    }
+    return makeInstanceName(knob.name, instanceName);
+}
 
-    return PXR_NS::UsdSchemaRegistry::MakeMultipleApplyNameInstance(knob.name, instanceName).GetString();
+std::string
+getRelationshipName(const RelationshipKnob& relationship,
+                    const std::string& instanceName)
+{
+    return makeInstanceName(relationship.name, instanceName);
+}
+
+std::string
+getRelationshipScriptName(const RelationshipKnob& relationship)
+{
+    return makeScriptName(relationship.name);
 }
 
 std::string
 getKnobScriptName(const AttributeKnob& knob)
 {
-    std::string name = knob.name;
-    const std::string placeholder(kInstancePlaceholder);
-    const std::size_t found = name.find(placeholder);
-
-    if (found != std::string::npos) {
-        std::size_t begin = found;
-        std::size_t end = found + placeholder.size();
-        if ((end < name.size()) && (name[end] == ':')) {
-            ++end;
-        } else if ((begin > 0) && (name[begin - 1] == ':')) {
-            --begin;
-        }
-        name.erase(begin, end - begin);
-    }
-    std::replace(name.begin(), name.end(), ':', '_');
-
-    return NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly(name);
+    return makeScriptName(knob.name);
 }
 
 std::string

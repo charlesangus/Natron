@@ -30,6 +30,7 @@
 #include <climits>
 #include <map>
 #include <stdexcept>
+#include <vector>
 
 #include <QMutex>
 #include <QThread>
@@ -51,6 +52,10 @@ struct GPUContextPoolPrivate
     // protected by contextPoolMutex. A thread that exits leaves its context here unbound; a later thread created at
     // the same address takes it over, which is safe because an unbound context may be made current on any thread.
     std::map<QThread*, OSGLContextPtr> threadContexts;
+
+    // protected by contextPoolMutex. Contexts handed back by releaseContextForCurrentThread(), unbound, for any thread
+    // to take before a new one is created. They count against the limit with threadContexts.
+    std::vector<OSGLContextPtr> idleContexts;
 
     // protected by contextPoolMutex
     int currentOpenGLRendererMaxTexSize;
@@ -74,6 +79,7 @@ struct GPUContextPoolPrivate
     GPUContextPoolPrivate()
         : contextPoolMutex()
         , threadContexts()
+        , idleContexts()
         , currentOpenGLRendererMaxTexSize(0)
         , numContextsCreated(0)
         , stateMutex()
@@ -160,6 +166,7 @@ GPUContextPool::clear()
     QMutexLocker k(&_imp->contextPoolMutex);
 
     _imp->threadContexts.clear();
+    _imp->idleContexts.clear();
 }
 
 
@@ -184,6 +191,10 @@ GPUContextPool::getOrCreateContextForCurrentThread()
     std::map<QThread*, OSGLContextPtr>::const_iterator found = _imp->threadContexts.find(thread);
     if (found != _imp->threadContexts.end()) {
         context = found->second;
+    } else if (!_imp->idleContexts.empty()) {
+        context = _imp->idleContexts.back();
+        _imp->idleContexts.pop_back();
+        _imp->threadContexts.insert(std::make_pair(thread, context));
     } else {
         const int maxContexts = getMaxContexts(*_imp);
         if ((int)_imp->threadContexts.size() >= maxContexts) {
@@ -200,12 +211,11 @@ GPUContextPool::getOrCreateContextForCurrentThread()
         _imp->threadContexts.insert(std::make_pair(thread, context));
     }
 
-    // Binding the context to read the limit would unbind whatever context the thread is rendering with, so a thread
-    // with a bound context leaves the read to a later call.
-    if (!_imp->currentOpenGLRendererMaxTexSize && !OSGLContext::threadHasACurrentContext()) {
+    // The thread may have another context bound, such as a viewer's on the GUI thread, which the read must not drop.
+    if (!_imp->currentOpenGLRendererMaxTexSize) {
+        const OSGLContextBindingRestore restoreOnExit;
         context->setContextCurrentNoRender();
         glGetIntegerv(GL_MAX_TEXTURE_SIZE, &_imp->currentOpenGLRendererMaxTexSize);
-        context->unsetCurrentContextNoRender();
     }
 
     return context;
@@ -225,15 +235,41 @@ GPUContextPool::getContextForCurrentThread() const
     return found == _imp->threadContexts.end() ? OSGLContextPtr() : found->second;
 }
 
+void
+GPUContextPool::releaseContextForCurrentThread()
+{
+    if (!tThreadAskedForContext) {
+        return;
+    }
+    QThread* const thread = QThread::currentThread();
+    QMutexLocker k(&_imp->contextPoolMutex);
+
+    std::map<QThread*, OSGLContextPtr>::iterator found = _imp->threadContexts.find(thread);
+    if (found != _imp->threadContexts.end()) {
+        // Another thread could take a context still bound here and make it current on two threads at once.
+        if (found->second->getRenderBindCount() != 0) {
+            return;
+        }
+        _imp->idleContexts.push_back(found->second);
+        _imp->threadContexts.erase(found);
+    }
+    tThreadAskedForContext = false;
+}
+
 std::size_t
 GPUContextPool::getNumThreadContextsUsedForRender() const
 {
     QMutexLocker k(&_imp->contextPoolMutex);
     std::size_t n = 0;
 
+    // The PBO is created the first time a render binds the context.
     for (std::map<QThread*, OSGLContextPtr>::const_iterator it = _imp->threadContexts.begin(); it != _imp->threadContexts.end(); ++it) {
-        // The PBO is created the first time a render binds the context.
         if (it->second->getPBOId() != 0) {
+            ++n;
+        }
+    }
+    for (std::vector<OSGLContextPtr>::const_iterator it = _imp->idleContexts.begin(); it != _imp->idleContexts.end(); ++it) {
+        if ((*it)->getPBOId() != 0) {
             ++n;
         }
     }

@@ -46,7 +46,8 @@ public:
 
     ~GPUContextPool();
 
-    // The number of contexts handed out when no test override is set.
+    // The number of contexts that exist at once, leased or idle, when no test override is set. It bounds how many
+    // threads render through the GL suite at the same time.
     static constexpr int kMaxRenderGLContexts = 2;
 
     /**
@@ -74,14 +75,22 @@ public:
     //////////////////////////////// OpenGL related /////////////////////////////////
 
     /**
-     * @brief Returns the thread-exclusive OpenGL context of the calling thread, creating it on first use, or null when
-     * OpenGL rendering is unavailable or disabled, or when the maximum number of contexts already have one. These are
-     * the only render contexts. They share nothing with any other context, so a texture made on one is only valid on
-     * it.
+     * @brief Returns the thread-exclusive OpenGL context leased to the calling thread. A thread without one takes an
+     * idle context, or a new one while fewer than the maximum exist, and keeps it until
+     * releaseContextForCurrentThread(). Returns null when OpenGL rendering is unavailable or disabled, or when every
+     * context is leased to another thread. These are the only render contexts. They share nothing with any other
+     * context, so a texture made on one is only valid on it.
      * The caller must leave the context unbound when it is done rendering, so that the context is never current on a
-     * thread other than the one it belongs to.
+     * thread other than the one it is leased to.
      **/
     OSGLContextPtr getOrCreateContextForCurrentThread();
+
+    /**
+     * @brief Hands the calling thread's context back for any thread to take, unless a render still has it bound.
+     * renderRoI() calls it when its outermost call on a thread returns, so that neither scheduler workers nor the
+     * threads that pull directly (previews, samplers, trackers) keep a context between renders.
+     **/
+    void releaseContextForCurrentThread();
 
     /**
      * @brief The context getOrCreateContextForCurrentThread() returned on the calling thread, or null if it never ran
@@ -90,8 +99,7 @@ public:
     OSGLContextPtr getContextForCurrentThread() const;
 
     /**
-     * @brief Number of live contexts created by getOrCreateContextForCurrentThread() that were bound for a render at
-     * least once.
+     * @brief Number of live contexts, leased or idle, that were bound for a render at least once.
      **/
     std::size_t getNumThreadContextsUsedForRender() const;
 
@@ -103,7 +111,7 @@ public:
 
     /**
      * @brief Returns the max texture size, i.e: the value returned by glGetIntegerv(GL_MAX_TEXTURE_SIZE,&v)
-     * read the first time a thread context is handed out on a thread with no current context, 0 before that.
+     * read when the first thread context is handed out, 0 before that.
      * This does not call glGetIntegerv and does not require a context to be bound.
      **/
     int getCurrentOpenGLRendererMaxTextureSize() const;

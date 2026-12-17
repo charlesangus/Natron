@@ -56,7 +56,6 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
-#include "Engine/OSGLContext.h"
 #include "Engine/Project.h"
 #include "Engine/RenderContext.h"
 #include "Engine/RotoContext.h"

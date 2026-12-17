@@ -31,7 +31,6 @@
 
 #include <QDebug>
 #include <QMutex>
-#include <QWaitCondition>
 
 #include "Engine/AppManager.h"
 
@@ -227,10 +226,9 @@ struct OSGLContextPrivate
     std::unique_ptr<OSGLContext_xdg> _platformContext;
 #endif
 
-    // When we use a single GL context, renders are all sharing the same context and lock it when trying to render
+    // How many OSGLContextAttacher hold the context bound: the nested renders of one thread bind it once each, and only
+    // the last to let go unbinds it.
     QMutex renderOwningContextMutex;
-    QWaitCondition renderOwningContextCond;
-    AbortableRenderInfoPtr renderOwningContext;
     int renderOwningContextCount;
 #ifdef DEBUG
     double renderOwningContextFrameTime;
@@ -247,8 +245,6 @@ struct OSGLContextPrivate
     OSGLContextPrivate()
         : _platformContext()
         , renderOwningContextMutex()
-        , renderOwningContextCond()
-        , renderOwningContext()
         , renderOwningContextCount(0)
 #ifdef DEBUG
         , renderOwningContextFrameTime(0)
@@ -359,13 +355,12 @@ OSGLContext::setContextCurrent(const AbortableRenderInfoPtr& abortInfo
 {
     assert(_imp && _imp->_platformContext);
 
-    QMutexLocker k(&_imp->renderOwningContextMutex);
+    (void)abortInfo;
+    // Nothing hands a context over between renders, so one shared by threads would be made current on two at once.
     if (!_imp->threadExclusive) {
-        while (_imp->renderOwningContext && _imp->renderOwningContext != abortInfo) {
-            _imp->renderOwningContextCond.wait(k.mutex());
-        }
-        _imp->renderOwningContext = abortInfo;
+        throw std::logic_error("OSGLContext::setContextCurrent: only a thread-exclusive context may be bound for a render");
     }
+    QMutexLocker k(&_imp->renderOwningContextMutex);
 #ifdef DEBUG
     if (!_imp->renderOwningContextCount) {
         _imp->renderOwningContextFrameTime = frameTime;
@@ -409,30 +404,14 @@ bool OSGLContext::threadHasACurrentContext() {
 void
 OSGLContext::unsetCurrentContext(const AbortableRenderInfoPtr& abortInfo)
 {
+    (void)abortInfo;
     QMutexLocker k(&_imp->renderOwningContextMutex);
-    if (_imp->threadExclusive) {
-        if (_imp->renderOwningContextCount <= 0) {
-            return;
-        }
-        --_imp->renderOwningContextCount;
-        if (!_imp->renderOwningContextCount) {
-            unsetCurrentContextNoRender();
-        }
-
-        return;
-    }
-    if (abortInfo != _imp->renderOwningContext) {
+    if (_imp->renderOwningContextCount <= 0) {
         return;
     }
     --_imp->renderOwningContextCount;
     if (!_imp->renderOwningContextCount) {
-#ifdef DEBUG
-        //qDebug() << "Detaching" << this << "from frame" << _imp->renderOwningContextFrameTime;
-#endif
-        _imp->renderOwningContext.reset();
         unsetCurrentContextNoRender();
-        //Wake-up only one thread waiting, since each thread that is waiting in setContextCurrent() will actually call this function.
-        _imp->renderOwningContextCond.wakeOne();
     }
 }
 

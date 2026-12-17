@@ -36,48 +36,19 @@
 #include "Engine/GPUContextPool.h"
 #include "Engine/OSGLContext.h"
 
+#include "GLTestSupport.h"
+
 NATRON_NAMESPACE_USING
 
 namespace {
 
-// Without OpenGL the test prints a skip line and passes, so that ctest runs without a display stay green;
-// NATRON_TEST_REQUIRE_GL=1 turns that into a failure, so a run meant to exercise GL cannot pass vacuously.
 bool
 skipWithoutOpenGL(const char* testName,
                   bool available,
                   const char* why)
 {
-    if (available) {
-        return false;
-    }
-    const char* require = std::getenv("NATRON_TEST_REQUIRE_GL");
-    if (require && (std::strcmp(require, "1") == 0)) {
-        ADD_FAILURE() << why;
-
-        return true;
-    }
-    std::cout << "[  SKIPPED ] OSGLContext." << testName << ": " << why
-              << "; run under Tests/gui/run-gl-tests.sh with NATRON_TEST_REQUIRE_GL=1" << std::endl;
-
-    return true;
+    return skipTestWithoutOpenGL("OSGLContext", testName, available, why);
 }
-
-// Under Mesa llvmpipe the pool reports GL rendering disabled and hands out no context, so the test overrides it.
-class RenderingEnabledGuard {
-public:
-    RenderingEnabledGuard()
-    {
-        appPTR->getGPUContextPool()->setRenderingEnabledForTests(true);
-    }
-
-    ~RenderingEnabledGuard()
-    {
-        appPTR->getGPUContextPool()->setRenderingEnabledForTests(std::nullopt);
-    }
-
-    RenderingEnabledGuard(const RenderingEnabledGuard&) = delete;
-    RenderingEnabledGuard& operator=(const RenderingEnabledGuard&) = delete;
-};
 
 } // namespace
 
@@ -86,7 +57,7 @@ TEST(OSGLContext, ThreadContextBindsAndUnbinds)
     if (skipWithoutOpenGL("ThreadContextBindsAndUnbinds", appPTR->isOpenGLLoaded(), "OpenGL did not load")) {
         return;
     }
-    RenderingEnabledGuard guard;
+    GLRenderingEnabledGuard guard;
     GPUContextPool* pool = appPTR->getGPUContextPool();
     if (skipWithoutOpenGL("ThreadContextBindsAndUnbinds", pool->isRenderingEnabled(),
                           "OpenGL rendering stayed disabled in the GPU context pool")) {
@@ -115,4 +86,22 @@ TEST(OSGLContext, ThreadContextBindsAndUnbinds)
 
     OSGLContext::unsetCurrentContextNoRender();
     EXPECT_FALSE(OSGLContext::threadHasACurrentContext());
+
+    {
+#ifdef DEBUG
+        OSGLContextAttacher attacher(context, AbortableRenderInfoPtr(), 0.);
+#else
+        OSGLContextAttacher attacher(context, AbortableRenderInfoPtr());
+#endif
+        attacher.attach();
+        pool->releaseContextForCurrentThread();
+        EXPECT_EQ(context.get(), pool->getContextForCurrentThread().get()) << "a context bound for a render was released";
+    }
+    EXPECT_FALSE(OSGLContext::threadHasACurrentContext());
+
+    pool->releaseContextForCurrentThread();
+    EXPECT_FALSE(bool(pool->getContextForCurrentThread())) << "releasing left the context leased to this thread";
+    EXPECT_EQ(context.get(), pool->getOrCreateContextForCurrentThread().get()) << "the idle context was not handed out again";
+    EXPECT_EQ(createdBefore + 1, pool->getNumContextsCreated()) << "taking the idle context created another one";
+    pool->releaseContextForCurrentThread();
 }

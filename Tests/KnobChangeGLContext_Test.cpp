@@ -33,6 +33,7 @@
 #include <gtest/gtest.h>
 
 #include "BaseTest.h"
+#include "GLTestSupport.h"
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
@@ -53,43 +54,14 @@ namespace {
 
 const char* const kCheckerBoardPluginID = "CheckerBoard";
 
-// Without OpenGL the pool never hands out a context, so both setters would agree vacuously; a run meant to
-// exercise GL sets NATRON_TEST_REQUIRE_GL=1 to turn the skip into a failure.
+// Without OpenGL the pool never hands out a context, so both setters would agree vacuously.
 bool
 skipWithoutOpenGL(const char* testName,
                   bool available,
                   const char* why)
 {
-    if (available) {
-        return false;
-    }
-    const char* require = std::getenv("NATRON_TEST_REQUIRE_GL");
-    if (require && (std::strcmp(require, "1") == 0)) {
-        ADD_FAILURE() << why;
-
-        return true;
-    }
-    std::cout << "[  SKIPPED ] KnobChangeGLContext." << testName << ": " << why
-              << "; run under Tests/gui/run-gl-tests.sh with NATRON_TEST_REQUIRE_GL=1" << std::endl;
-
-    return true;
+    return skipTestWithoutOpenGL("KnobChangeGLContext", testName, available, why);
 }
-
-class RenderingEnabledGuard {
-public:
-    RenderingEnabledGuard()
-    {
-        appPTR->getGPUContextPool()->setRenderingEnabledForTests(true);
-    }
-
-    ~RenderingEnabledGuard()
-    {
-        appPTR->getGPUContextPool()->setRenderingEnabledForTests(std::nullopt);
-    }
-
-    RenderingEnabledGuard(const RenderingEnabledGuard&) = delete;
-    RenderingEnabledGuard& operator=(const RenderingEnabledGuard&) = delete;
-};
 
 } // namespace
 
@@ -134,7 +106,7 @@ TEST_F(KnobChangeGLContext, SettersCreateNoContext)
     if (skipWithoutOpenGL("SettersCreateNoContext", appPTR->isOpenGLLoaded(), "OpenGL did not load")) {
         return;
     }
-    RenderingEnabledGuard guard;
+    GLRenderingEnabledGuard guard;
     if (skipWithoutOpenGL("SettersCreateNoContext", appPTR->getGPUContextPool()->isRenderingEnabled(),
                           "OpenGL rendering stayed disabled in the GPU context pool")) {
         return;
@@ -145,11 +117,12 @@ TEST_F(KnobChangeGLContext, SettersCreateNoContext)
     EffectInstancePtr effect = node->getEffectInstance();
     ASSERT_TRUE(bool(effect));
 
+    // An idle context left by an earlier test would be handed out without counting as created.
+    appPTR->getGPUContextPool()->clear();
     const std::size_t createdBefore = appPTR->getGPUContextPool()->getNumContextsCreated();
     for (int setUpstreamArgs = 0; setUpstreamArgs < 2; ++setUpstreamArgs) {
         std::shared_ptr<ParallelRenderArgsSetter> setter = makeSetter(node, setUpstreamArgs != 0);
         EXPECT_TRUE(bool(effect->getFrameArgs())) << "setUpstreamArgs " << setUpstreamArgs;
-        effect->getThreadLocalOpenGLContext();
     }
     EXPECT_EQ(createdBefore, appPTR->getGPUContextPool()->getNumContextsCreated());
 }

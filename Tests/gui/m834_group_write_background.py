@@ -212,9 +212,8 @@ try:
         write = make_write("root", None, 200, 400)
         require(write.connectInput(0, state["constant"]), "connect the Constant to the root Write")
         yield ("sleep", 300)
-        graphs = [v for v in gt.widgets_of("NodeGraph") if v.isVisible()]
-        require(bool(graphs), "found the root node graph")
-        yield from open_panel(write, graphs[:1])
+        # The group's graph can still be the visible one, so every graph is asked, as for the grouped Write.
+        yield from open_panel(write, gt.widgets_of("NodeGraph"))
         yield from render_in_background("root", write)
         gt.shot("m834-root-done.png")
 

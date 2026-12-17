@@ -90,3 +90,4 @@ The code to reuse lives on `origin/feature/f2-native-shader-networks` until F2 -
   - Plain Tab rewires through a dedicated `TabCreationRewire` rather than `ClassicWireCommand`. The single undo entry is the creation command, which hands the outputs back when undone. A wire command in that step would undo first and leave the Viewer disconnected.
   - The no-cycle case uses a Dot, not a Blur: Blur's Mask input makes a two-input cycle, per the scope rule that mask inputs cycle.
   - The gate (fast: build, graph ctest, 7 GUI scripts) is running.
+- 2026-12-17 — Gate green: fast build, run 50091019021, ctest 11/11, 6/7 GUI scripts. The 7 graph_connector goldens were stale since F43/F44's icons and were re-recorded in 2c09145f80; the recheck (run 50115465204) passed 129/129. PR #697 is a draft. The mid-cycle screenshots were sent to the user.

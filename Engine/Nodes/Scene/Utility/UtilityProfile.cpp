@@ -505,8 +505,8 @@ namespace {
     }
 } // namespace
 
-void
-markPhase(const char* name)
+bool
+probeEnabled()
 {
     static const bool on = [] {
         const char* env = std::getenv("NATRON_TEST_PROBE");
@@ -514,7 +514,13 @@ markPhase(const char* name)
         return env && *env && std::string(env) != "0";
     }();
 
-    if (!on) {
+    return on;
+}
+
+void
+markPhase(const char* name)
+{
+    if (!probeEnabled()) {
         return;
     }
 

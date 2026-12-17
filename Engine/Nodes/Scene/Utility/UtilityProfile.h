@@ -232,6 +232,9 @@ struct PhaseMark {
 
 constexpr std::size_t kMaxPhaseMarks = 4096;
 
+// Whether NATRON_TEST_PROBE is set and not "0", read once: tests and the renderers print their probes only then.
+bool probeEnabled();
+
 // name must be a string literal.
 void markPhase(const char* name);
 std::vector<PhaseMark> takePhaseMarks();

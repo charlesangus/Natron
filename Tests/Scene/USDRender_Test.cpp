@@ -109,6 +109,7 @@
 #include "Engine/Nodes/Scene/USDSphere.h"
 #include "Engine/Nodes/Scene/Utility/UtilityCryptomatte.h"
 #include "Engine/Nodes/Scene/Utility/UtilityDeepBuffer.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderPass.h"
 #include "Engine/Nodes/Scene/Utility/UtilitySubdiv.h"
@@ -5030,9 +5031,7 @@ protected:
                             const std::string& passes,
                             bool failed)
     {
-        const char* probe = std::getenv("NATRON_TEST_PROBE");
-
-        if (failed || (probe && *probe && (std::strcmp(probe, "0") != 0))) {
+        if (failed || utilityProfile::probeEnabled()) {
             std::printf("[  PROBE   ] %s read:%s\n", test, passes.c_str());
             std::fflush(stdout);
         }

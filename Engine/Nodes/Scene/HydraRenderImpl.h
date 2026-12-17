@@ -356,8 +356,8 @@ struct CyclesFrameCheck {
 };
 
 /**
- * @brief Judges a converged Cycles frame by its stats, read once it converged, against what stage, the
- * camera at cameraPath at time and the motion blur setting sent to the engine, if any, ask of it.
+ * @brief Judges a converged Cycles frame by its stats, read once it converged, against what stage and
+ * the camera at cameraPath at time ask of it.
  * filter, if any, is the engine's draw filter. A frame that left out what was asked is made again,
  * then fails once remade.
  **/
@@ -365,7 +365,6 @@ CyclesFrameCheck checkCyclesFrame(const PXR_NS::VtDictionary& stats,
                                   const PXR_NS::UsdStageRefPtr& stage,
                                   const PXR_NS::SdfPath& cameraPath,
                                   const PXR_NS::UsdTimeCode& time,
-                                  const std::optional<bool>& motionBlurSent,
                                   const SceneDrawFilter* filter,
                                   bool remade) WARN_UNUSED_RETURN;
 

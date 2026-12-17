@@ -58,7 +58,7 @@ on:
         type: string
         default: ''
       repeat_env:
-        description: 'With repeat_test: space-separated NAME=VALUE pairs set for every iteration'
+        description: 'With repeat_test: space-separated NAME=VALUE pairs set for every iteration, NAME starting NATRON_ or GTEST_'
         required: false
         type: string
         default: ''
@@ -758,9 +758,10 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p ctest-logs
-          for pair in $REPEAT_ENV; do
-            if [[ ! "$pair" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
-              echo "::error::repeat_env entry '$pair' is not NAME=VALUE"
+          read -ra pairs <<<"$REPEAT_ENV"
+          for pair in "${pairs[@]}"; do
+            if [[ ! "$pair" =~ ^(NATRON_|GTEST_)[A-Z0-9_]*= ]]; then
+              echo "::error::repeat_env entry '$pair' is not NATRON_*=VALUE or GTEST_*=VALUE"
               exit 1
             fi
             export "$pair"

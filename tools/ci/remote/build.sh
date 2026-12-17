@@ -70,7 +70,8 @@
 #   --repeat-env <NAME=VALUE> -> with --repeat-test: set NAME in the repeat step's
 #                        environment, which every iteration and the background load
 #                        inherit (a test's own ENVIRONMENT property still wins).
-#                        Repeatable; VALUE may not contain whitespace.
+#                        Repeatable; NAME starts NATRON_ or GTEST_, VALUE may not
+#                        contain whitespace.
 #   --appimage        -> also package the AppImage and download it into build/remote/<preset>/.
 #                        Without it (or --gui or --debug-symbols, which imply it) the
 #                        run builds no AppImage. Use it for UAT builds and for a run
@@ -307,8 +308,8 @@ while [[ $# -gt 0 ]]; do
             BUILD_OPTION=true
             ;;
         --repeat-env)
-            if [[ $# -eq 0 || ! "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*$ ]]; then
-                echo "build.sh: --repeat-env needs NAME=VALUE (no whitespace), got '${1:-}'" >&2
+            if [[ $# -eq 0 || ! "$1" =~ ^(NATRON_|GTEST_)[A-Z0-9_]*=[^[:space:]]*$ ]]; then
+                echo "build.sh: --repeat-env needs NAME=VALUE with NAME starting NATRON_ or GTEST_ (no whitespace), got '${1:-}'" >&2
                 usage
                 exit 1
             fi

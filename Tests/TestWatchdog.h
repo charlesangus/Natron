@@ -262,15 +262,19 @@ public:
         writeRunLog(line.c_str(), line.length());
     }
 
-    // Removes the file unless it holds a stall dump.
+    // Removes the file unless it holds a stall dump. Waits for a stall dump being taken, which
+    // writes through the descriptor; one taken later opens the file again.
     static void closeRunLog()
     {
+        ProcessWatch& w = processWatch();
+        std::unique_lock<std::mutex> lock(w.mutex);
+        w.cv.wait(lock, [&w]() { return !w.stallDumping; });
         const int fd = runLogFd().exchange(-1);
         if (fd < 0) {
             return;
         }
         close(fd);
-        if (!stallDumpTaken()) {
+        if (!w.stallDumped) {
             unlink(runLogPath().path);
         }
     }
@@ -386,6 +390,7 @@ private:
         bool started = false;
         bool stallArmed = false;
         bool stallDumped = false;
+        bool stallDumping = false;
         int stallSeconds = 0;
         std::chrono::steady_clock::time_point stallAt;
         bool exitArmed = false;
@@ -509,10 +514,12 @@ private:
             const auto now = std::chrono::steady_clock::now();
             if (w.stallArmed && now >= w.stallAt) {
                 w.stallArmed = false;
+                w.stallDumping = true;
                 const int seconds = w.stallSeconds;
                 lock.unlock();
                 reportStall(seconds);
                 lock.lock();
+                w.stallDumping = false;
                 w.stallDumped = true;
                 w.cv.notify_all();
                 continue;
@@ -539,6 +546,7 @@ private:
 
     static void reportStall(int seconds)
     {
+        openRunLog();
         char line[512];
         const int n = std::snprintf(line, sizeof(line), "watchdog: %s still running %d s after the process started, phase '%s'; stack dump follows, then the process goes on\n", currentTestName().c_str(), seconds, phase().load());
         writeStderr(line, n);

@@ -927,9 +927,9 @@ HydraRender::CyclesFrameCheck
 checkFrame(const PXR_NS::VtDictionary& stats,
            const PXR_NS::UsdStageRefPtr& stage,
            bool remade = false,
-           const std::optional<bool>& motionBlurSent = std::nullopt)
+           const PXR_NS::SdfPath& cameraPath = PXR_NS::SdfPath(kCamera))
 {
-    return HydraRender::checkCyclesFrame(stats, stage, PXR_NS::SdfPath(kCamera), PXR_NS::UsdTimeCode(1.), motionBlurSent, nullptr, remade);
+    return HydraRender::checkCyclesFrame(stats, stage, cameraPath, PXR_NS::UsdTimeCode(1.), nullptr, remade);
 }
 
 const PXR_NS::GfVec2f kQuarterShutter(-0.25f, 0.25f);
@@ -1201,15 +1201,90 @@ TEST(CyclesFrameCheck, AClosedShutterAsksForNoBlur)
     EXPECT_EQ(HydraRender::CyclesFrameCheck::eAccept, check.verdict) << check.mismatch;
 }
 
-TEST(CyclesFrameCheck, MotionBlurTurnedOffInTheSettingsAsksForNoBlur)
+// Motion blur on under a closed shutter renders the same still frame as off.
+TEST(CyclesFrameCheck, MotionBlurOnUnderAClosedShutterIsAccepted)
+{
+    const PXR_NS::UsdStageRefPtr stage = checkedStage(kDilatedVelocity);
+    ASSERT_TRUE(bool(stage));
+
+    const HydraRender::CyclesFrameCheck check = checkFrame(frameStats(true, PXR_NS::GfVec2f(0.f), 1, 0), stage);
+    EXPECT_EQ(HydraRender::CyclesFrameCheck::eAccept, check.verdict) << check.mismatch;
+}
+
+TEST(CyclesFrameCheck, AClosedShutterFrameRenderedUnderAnOpenOneIsMadeAgain)
+{
+    const PXR_NS::UsdStageRefPtr stage = checkedStage(kDilatedVelocity);
+    ASSERT_TRUE(bool(stage));
+
+    const HydraRender::CyclesFrameCheck check = checkFrame(frameStats(true, kQuarterShutter, 1, 1), stage);
+    EXPECT_EQ(HydraRender::CyclesFrameCheck::eRemake, check.verdict) << check.mismatch;
+}
+
+// Without a render camera there is no shutter to open, so a still frame is what was asked for.
+TEST(CyclesFrameCheck, AStillFrameWithoutACameraIsAccepted)
 {
     const PXR_NS::UsdStageRefPtr stage = checkedStage(kDilatedVelocityOpenShutter);
     ASSERT_TRUE(bool(stage));
 
-    const HydraRender::CyclesFrameCheck off = checkFrame(frameStats(false, PXR_NS::GfVec2f(0.f), 1, 0), stage, false, false);
-    EXPECT_EQ(HydraRender::CyclesFrameCheck::eAccept, off.verdict) << off.mismatch;
-    const HydraRender::CyclesFrameCheck blurred = checkFrame(frameStats(true, kQuarterShutter, 1, 1), stage, false, false);
-    EXPECT_EQ(HydraRender::CyclesFrameCheck::eRemake, blurred.verdict) << blurred.mismatch;
+    const HydraRender::CyclesFrameCheck check = checkFrame(frameStats(false, PXR_NS::GfVec2f(0.f), 1, 0), stage, false, PXR_NS::SdfPath());
+    EXPECT_EQ(HydraRender::CyclesFrameCheck::eAccept, check.verdict) << check.mismatch;
+}
+
+// Cycles draws only volumes of default purpose, so a render-purpose volume that did not move is not
+// one it skipped.
+TEST(CyclesFrameCheck, ARenderPurposeVelocityVolumeNeedNotMove)
+{
+    const PXR_NS::UsdStageRefPtr stage = checkedStage(kDilatedVelocityOpenShutter);
+    ASSERT_TRUE(bool(stage));
+    stage->SetEditTarget(PXR_NS::UsdEditTarget(stage->GetSessionLayer()));
+    const PXR_NS::UsdGeomImageable smoke(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Smoke")));
+    ASSERT_TRUE(smoke.CreatePurposeAttr().Set(PXR_NS::UsdGeomTokens->render));
+    ASSERT_EQ(PXR_NS::UsdGeomTokens->render, smoke.ComputePurpose());
+
+    const HydraRender::CyclesFrameCheck check = checkFrame(frameStats(true, kQuarterShutter, 0, 0), stage);
+    EXPECT_EQ(HydraRender::CyclesFrameCheck::eAccept, check.verdict) << check.mismatch;
+}
+
+// The stage count leaves an instance's volume out, so one Cycles did not move is not held against the
+// frame.
+TEST(CyclesFrameCheck, AnInstancedVelocityVolumeNeedNotMove)
+{
+    const PXR_NS::UsdStageRefPtr stage = checkedStage("over \"World\"\n"
+                                                      "{\n"
+                                                      "    over \"Cam\"\n"
+                                                      "    {\n"
+                                                      "        double shutter:close = 0.25\n"
+                                                      "        double shutter:open = -0.25\n"
+                                                      "    }\n"
+                                                      "    over \"Smoke\" (\n"
+                                                      "        active = false\n"
+                                                      "    )\n"
+                                                      "    {\n"
+                                                      "    }\n"
+                                                      "    class Xform \"Rig\"\n"
+                                                      "    {\n"
+                                                      "        def Volume \"Smoke\"\n"
+                                                      "        {\n"
+                                                      "            rel field:velocity = </World/Rig/Smoke/velocity>\n"
+                                                      "            def OpenVDBAsset \"velocity\"\n"
+                                                      "            {\n"
+                                                      "                asset filePath = @" NATRON_TESTS_FIXTURES_DIR "/volume-sphere-dilated.0001.vdb@\n"
+                                                      "                token fieldName = \"velocity\"\n"
+                                                      "            }\n"
+                                                      "        }\n"
+                                                      "    }\n"
+                                                      "    def Xform \"Held\" (\n"
+                                                      "        instanceable = true\n"
+                                                      "        prepend references = </World/Rig>\n"
+                                                      "    )\n"
+                                                      "    {\n"
+                                                      "    }\n"
+                                                      "}\n");
+    ASSERT_TRUE(bool(stage));
+    ASSERT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Held/Smoke")).IsInstanceProxy());
+
+    const HydraRender::CyclesFrameCheck check = checkFrame(frameStats(true, kQuarterShutter, 0, 0), stage);
+    EXPECT_EQ(HydraRender::CyclesFrameCheck::eAccept, check.verdict) << check.mismatch;
 }
 
 TEST(CyclesFrameCheck, AnInvisibleVelocityVolumeNeedNotMove)

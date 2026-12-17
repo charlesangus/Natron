@@ -489,14 +489,6 @@ private:
     int _size = kLatencyWindow;
 };
 
-bool
-probing()
-{
-    const char* env = std::getenv("NATRON_TEST_PROBE");
-
-    return env && *env && std::string(env) != "0";
-}
-
 // The CPU frame's steps around its last stop, each as ms from the stop request, and the step the stop
 // landed in.
 std::string
@@ -553,7 +545,7 @@ checkCancelLatency(const UsdStageRefPtr& stage,
     double maxStopMs = -1.;
     std::vector<int> delays = { 0, 20, 100, 300 };
 
-    if (probing() && backend == Backend::Cpu) {
+    if (utilityProfile::probeEnabled() && backend == Backend::Cpu) {
         delays.insert(delays.begin() + 2, 49, 100);
     }
     for (const int delayMs : delays) {
@@ -569,7 +561,7 @@ checkCancelLatency(const UsdStageRefPtr& stage,
 
         maxStopMs = std::max(maxStopMs, took.rendererMs);
         std::cout << "[   NOTE   ] " << name << ": a stop " << delayMs << " ms into the frame took " << took.rendererMs << " ms, " << took.wall.count() << " ms waited" << std::endl;
-        if (probing() || took.rendererMs >= static_cast<double>(kCancelBound.count())) {
+        if (utilityProfile::probeEnabled() || took.rendererMs >= static_cast<double>(kCancelBound.count())) {
             std::cout << "[  PROBE   ] " << name << ": " << delayMs << " ms, took " << took.rendererMs << " ms; " << phases << std::endl;
         }
         EXPECT_LT(took.rendererMs, static_cast<double>(kCancelBound.count())) << delayMs << " ms into the frame; " << phases;

@@ -392,6 +392,8 @@ private:
 // How long a render waits, before restarting a converged Cycles session, for it to say it is idle:
 // it marks its buffers converged a moment before, and its progress holds still only after.
 const std::chrono::milliseconds kIdleSettle(250);
+// How often that wait reads the stats again.
+const std::chrono::milliseconds kSettlePoll(5);
 
 // The samples per pixel the delegate reports rendered, -1 if it reports none: Cycles' annotation
 // carries "Sample N/M", "Sample N" when uncapped.
@@ -588,22 +590,6 @@ stringsOf(const VtDictionary& stats,
     return strings ? std::vector<std::string>(strings->begin(), strings->end()) : std::vector<std::string>();
 }
 
-/**
- * The integrator's motion blur sent to a Cycles engine in settings, if any: without one, Cycles turns
- * motion blur on whenever the render camera's shutter is open.
- **/
-std::optional<bool>
-cyclesMotionBlurSent(const std::map<std::string, VtValue>& settings)
-{
-    const std::map<std::string, VtValue>::const_iterator found = settings.find("cycles:integrator:motion_blur");
-    if ((found == settings.end()) || found->second.IsEmpty()) {
-        return std::nullopt;
-    }
-    const VtValue cast = VtValue::Cast<bool>(found->second);
-
-    return cast.IsHolding<bool>() ? std::optional<bool>(cast.UncheckedGet<bool>()) : std::nullopt;
-}
-
 // Whether filter hands the prim at path to the delegate, and visible.
 bool
 filterDraws(const SceneDrawFilter& filter,
@@ -666,8 +652,8 @@ stageVelocityVolumes(const VtDictionary& stats,
 
 namespace HydraRender {
 /**
- * Judges a converged Cycles frame by stats read once it converged, against what the stage and the
- * settings sent asked of it. Its counts show the buffers belong to the last reset, not that the scene
+ * Judges a converged Cycles frame by stats read once it converged, against what the stage asked of
+ * it: Cycles turns motion blur on whenever the render camera's shutter is open, and on nothing else. Its counts show the buffers belong to the last reset, not that the scene
  * then held what the stage gives it: a camera shutter that reached the delegate late, or a velocity
  * grid that did not load, renders a still volume that converges like any other, and Cycles then
  * reports motion blur off, or no volume to move, as if none were asked for. A Cycles build that reports
@@ -679,7 +665,6 @@ checkCyclesFrame(const VtDictionary& stats,
                  const UsdStageRefPtr& stage,
                  const SdfPath& cameraPath,
                  const UsdTimeCode& time,
-                 const std::optional<bool>& motionBlurSent,
                  const SceneDrawFilter* filter,
                  bool remade)
 {
@@ -702,13 +687,13 @@ checkCyclesFrame(const VtDictionary& stats,
         (void)camera.GetShutterOpenAttr().Get(&shutterOpen, time);
         (void)camera.GetShutterCloseAttr().Get(&shutterClose, time);
     }
-    const bool shutterIsOpen = shutterOpen < shutterClose;
-    const bool motionBlur = motionBlurSent.value_or(shutterIsOpen);
+    const bool blurs = shutterOpen < shutterClose;
+    // Under a closed shutter, motion blur on renders the same still frame as off, and the shutter
+    // Cycles reports is checked below either way.
     const std::optional<bool> renderedBlur = statOf<bool>(stats, "motionBlur");
-    if (renderedBlur && (*renderedBlur != motionBlur)) {
-        mismatches.push_back(std::string("it rendered with motion blur ") + (*renderedBlur ? "on" : "off") + " where the " + (motionBlurSent ? "render settings turn" : "camera's shutter turns") + " it " + (motionBlur ? "on" : "off"));
+    if (blurs && renderedBlur && !*renderedBlur) {
+        mismatches.push_back("it rendered with motion blur off where the camera's shutter turns it on");
     }
-    const bool blurs = motionBlur && shutterIsOpen;
     // Cycles keeps the shutter as floats.
     const GfVec2f wanted = blurs ? GfVec2f((float)shutterOpen, (float)shutterClose) : GfVec2f(0.f);
     const GfVec2f shutter = statOf<GfVec2f>(stats, "motionShutter").value_or(wanted);
@@ -749,14 +734,6 @@ checkCyclesFrame(const VtDictionary& stats,
 namespace {
 using HydraRender::checkCyclesFrame;
 using HydraRender::CyclesFrameCheck;
-
-bool
-testProbing()
-{
-    const char* probe = std::getenv("NATRON_TEST_PROBE");
-
-    return probe && *probe && (std::strcmp(probe, "0") != 0);
-}
 
 std::string
 cyclesMismatchError(const std::string& rendererName,
@@ -3621,16 +3598,19 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 }
                 if (restartSeen && restartWatch.converged() && converged && !(cancel && cancel->requested())) {
                     // Read again: the stats above predate the convergence.
-                    const CyclesFrameCheck check = cycles ? checkCyclesFrame(engine->GetRenderStats(), stage, request.camera, request.time, cyclesMotionBlurSent(entry.settings), nullptr, !firstMismatch.empty()) : CyclesFrameCheck();
+                    const CyclesFrameCheck check = cycles ? checkCyclesFrame(engine->GetRenderStats(), stage, request.camera, request.time, nullptr, !firstMismatch.empty()) : CyclesFrameCheck();
                     if (check.verdict == CyclesFrameCheck::eAccept) {
                         // Cycles says it converged before its progress counts the last batch of samples, so
                         // a count read now can fall short of what the buffers hold until it reads as done.
                         if (cycles && tracerCounts) {
                             const std::chrono::steady_clock::time_point convergedAt = std::chrono::steady_clock::now();
                             VtDictionary settled = engine->GetRenderStats();
-                            while (!RestartWatch::idle(settled) && !(cancel && cancel->requested()) && (std::chrono::steady_clock::now() - convergedAt < kIdleSettle)) {
+                            const auto countedAll = [&]() {
+                                return (targetSamples > 0) && (samplesOf(settled, targetSamples) >= targetSamples);
+                            };
+                            while (!RestartWatch::idle(settled) && !countedAll() && !(cancel && cancel->requested()) && (std::chrono::steady_clock::now() - convergedAt < kIdleSettle)) {
                                 yieldToBarrier();
-                                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                                std::this_thread::sleep_for(kSettlePoll);
                                 settled = engine->GetRenderStats();
                             }
                             samples = std::max(samples, samplesOf(settled, targetSamples));
@@ -3825,7 +3805,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             entry.samples = (int)shown.passes;
             entry.targetSamples = (int)shown.wanted;
         }
-        if (testProbing() && tracerCounts) {
+        if (utilityProfile::probeEnabled() && tracerCounts) {
             std::fprintf(stderr, "[  PROBE   ] refine pass %lld ms: owner %p key %llu sequence %llu, partial %d, finished %d, samples %d of %d, published before %d, fresh engine %d, remade %d, trace passes %d samples %d converged %d\n", (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(), request.owner, (unsigned long long)request.refineKey, (unsigned long long)request.sequence, (int)partial, (int)tracerFinished, entry.samples, entry.targetSamples, publishedSamples, (int)freshEngine, (int)remade, entry.trace.passes, entry.trace.samples, (int)entry.trace.converged);
         }
         // Only Cycles is probed: making a delegate to ask it its types may start a render.
@@ -7280,11 +7260,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                 std::lock_guard<std::mutex> l(engineMutex);
                 if (engine && workerStage) {
                     // Read again: the pass's stats predate the convergence.
-                    RendererSettings sent = engineSettings;
-                    for (const std::pair<const std::string, VtValue>& setting : rendererSettings(engineRenderer)) {
-                        sent[setting.first] = setting.second;
-                    }
-                    check = checkCyclesFrame(engine->GetRenderStats(), workerStage->getStage(), v.camera, v.time, cyclesMotionBlurSent(sent), get_pointer(drawFilter), mismatchRemade);
+                    check = checkCyclesFrame(engine->GetRenderStats(), workerStage->getStage(), v.camera, v.time, get_pointer(drawFilter), mismatchRemade);
                 }
             }
             lock.lock();

@@ -24,7 +24,7 @@ Make every input of a node reachable without moving other arrows. Today `NodeGui
 
 ## Phase 491.1: Picker
 
-- [ ] M491.P1.T1 — Add the input picker popup and Ctrl+drop
+- [x] M491.P1.T1 — Add the input picker popup and Ctrl+drop
   - files: `Gui/NodeInputPicker.{h,cpp}` (new), `Gui/NodeGraph15.cpp`, `Gui/CMakeLists.txt` or the Gui sources list, `Tests/gui/extra_input_picker.py`
   - approach: a small `QMenu`-based popup built from the node's inputs (`getInputLabel`, `isInputMask`, `isInputRotoBrush`, current sources). In `mouseReleaseEvent`'s output-edge branch, when Ctrl is held on a node body and the node has more than one eligible input, open the popup at the cursor instead of using the preferred input. Connect the picked one through `handleConnectionError` and `ConnectCommand`, as the existing branch does.
   - verify: an Xvfb script at 1920x1080 builds Read → RotoPaint, Ctrl+drops a second Read's output on RotoPaint's body, picks Vectors, and asserts the input connected while Source and Bg are unchanged; one undo restores the previous state; a plain drop still connects the preferred input. A screenshot of the open picker goes to the user.

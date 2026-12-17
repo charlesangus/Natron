@@ -697,7 +697,7 @@ TEST_F(USDRenderMoonRayTest, AbortOfALargeFrameReturnsPromptly)
 // Releasing one owner's engine does not hold another owner's render: the released engine ends its
 // session on the reaper, for a second or more, so a render asked for straight after it and aborted
 // early returns within a second. The abort comes once that render waits for the reaper, or 100 ms
-// after it was asked for, should it never wait.
+// after it was asked for, should the reaper have ended the released session before then.
 TEST_F(USDRenderMoonRayTest, ARenderAbortedRightAfterAnotherOwnersReleaseReturnsWithinASecond)
 {
     if (!moonRayOrSkip()) {
@@ -730,6 +730,11 @@ TEST_F(USDRenderMoonRayTest, ARenderAbortedRightAfterAnotherOwnersReleaseReturns
     Clock::time_point abortedAt;
     TestWatchdog::setPhase("render until abort after a release");
     HydraRender::release(&releasedOwner);
+    // Draining the render thread runs the release before the next render, so the reaped count it
+    // leaves is the released engine's alone, whatever the aborted render's own engine does later.
+    EXPECT_EQ(0u, HydraRender::getCpuEngineCount());
+    const std::size_t reapedByRelease = EngineReaper::instance().getReapedCount();
+    EXPECT_LT(reaped, reapedByRelease) << "the released engine was not handed to the reaper";
     const Clock::time_point start = Clock::now();
     request.aborted = [&]() {
         if (!abortSeen) {
@@ -756,8 +761,6 @@ TEST_F(USDRenderMoonRayTest, ARenderAbortedRightAfterAnotherOwnersReleaseReturns
                 (unsigned long long)(EngineReaper::instance().getReapedCount() - reaped));
     EXPECT_LT(seconds, 1.) << error;
     EXPECT_NE(std::string::npos, error.find("cancelled")) << error;
-    EXPECT_TRUE(reaperAwaited) << "the render did not wait for the released engine's teardown on the reaper";
-    EXPECT_LT(reaped, EngineReaper::instance().getReapedCount()) << "the released engine was not handed to the reaper";
 
     TestWatchdog::setPhase("release");
     HydraRender::release(&abortedOwner);

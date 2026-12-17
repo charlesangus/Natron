@@ -917,6 +917,13 @@ public:
     void applyDrawDeltas(const std::vector<SceneDrawDelta>& deltas);
 
     /**
+     * @brief The viewer's display overrides, which the engine's filter shows from the next restart
+     * and an engine made later starts from; null for none. Another pointer restarts, the same one
+     * changes nothing.
+     **/
+    void setDisplayOverrides(const std::shared_ptr<const SceneDisplayOverrides>& overrides);
+
+    /**
      * @brief Draws everything regardless of the draw rules while on, keeping them for when it is
      * off again. Neither way makes the engine again.
      **/

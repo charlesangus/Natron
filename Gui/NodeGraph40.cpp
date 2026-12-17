@@ -85,6 +85,33 @@ NodeGraph::togglePreviewsForSelectedNodes()
 }
 
 void
+NodeGraph::toggleTemplateDisplayForSelection()
+{
+    if (_imp->_selection.size() != 1) {
+        return;
+    }
+    const NodeGuiPtr gui = _imp->_selection.front();
+    const NodePtr node = gui->getNode();
+    if (!node || !node->hasTemplateDisplayKnob()) {
+        return;
+    }
+    const NodeCollectionPtr group = node->getGroup();
+    if (!group) {
+        return;
+    }
+    const NodesList previous = group->getTemplateNodes();
+    NodesGuiList touched(1, gui);
+    for (const NodePtr& flagged : previous) {
+        NodeGuiPtr flaggedGui = std::dynamic_pointer_cast<NodeGui>(flagged->getNodeGui());
+        if (flaggedGui && (flaggedGui != gui)) {
+            touched.push_back(flaggedGui);
+        }
+    }
+    const NodePtr newTemplate = node->isTemplateDisplayEnabled() ? NodePtr() : node;
+    pushUndoCommand(new TemplateDisplayUndoRedoCommand(group, newTemplate, previous), touched);
+}
+
+void
 NodeGraph::showSelectedNodeSettingsPanel()
 {
     if (_imp->_selection.size() == 1) {

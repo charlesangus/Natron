@@ -42,7 +42,7 @@ picking in the viewer or by name from the manifest, following the Cryptomatte sp
   - verify: gtest — a two-object fixture keyed by name gives each object's coverage with partial edges; CPU/GPU parity; no metadata gives the error; the Layer knob lists both sets of a two-set fixture.
   - size: M
 
-- [ ] M290.P1.T3 — Picking IDs in the viewer
+- [x] M290.P1.T3 — Picking IDs in the viewer
   - files: `Engine/Nodes/Keyer/Cryptomatte.{h,cpp}`, `Tests/Native/NativeCryptomatte_Test.cpp`, `Tests/gui/m290_cryptomatte_pick.py`
   - approach: the Pick / Remove knob delivers the picked position; a `DeepReadWorker`-style read (see `Engine/Nodes/Deep/DeepSample.cpp`) fetches the selected layer's rank-0 ID at that pixel off the main thread; its name, or `<0x…>` when it is missing from the manifest, is added to or removed from `matteList`.
   - verify: gtest sets a pick position and checks the list edit, including the hash-only case; the GUI script picks an object under Xvfb and its screenshot feeds the gate.
@@ -61,3 +61,4 @@ picking in the viewer or by name from the manifest, following the Cryptomatte sp
 - 2026-12-17: freshness check (opus consultant). The metadata Assumption holds: Native Read carries EXR attributes as `exr/cryptomatte/<key>/…`, the form USDRender already publishes. The shared code lives under `Engine/Nodes/Keyer/` because `Engine/` core stays free of node code, and the hash is deduplicated with HydraRender's. The colour-knob eyedropper delivers only the displayed RGBA, not a position or the ID channel, so picking became its own task, waiting on the user's choice of picker.
 - 2026-12-17 (user): Pick and Remove are position knobs using the viewer's existing position-picker handle, as DeepSample does. The node reads the ID at the picked pixel from the selected layer, whatever the viewer shows. There are no Gui changes, and this overrides the colour-eyedropper default for this node because an ID is not a colour.
 - 2026-12-17: added T4. Third-party multi-part EXRs can keep Cryptomatte headers only on their crypto parts, and Native Read reads only the colour part's header. EXRs from other renderers are in Scope. Natron's own Write puts the attributes on every part, so it was never affected.
+- 2026-12-17: Pick and Remove use the position knob's picker button and a Ctrl+click, with no draggable viewer handle. Each drag step would be a pick, so a drag would add several objects. A pick starts only on a user, GUI or plugin edit. Python `.set()` and undo or redo never start one.

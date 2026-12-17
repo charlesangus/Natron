@@ -1,5 +1,10 @@
 ## Pending
 
+- Test failures in two release gates on 2026-12-17. None come from those branches' code: neither branch touches the MoonRay deep path.
+  - M363 - Geometry Display Extras gate 15 (run 50038311954): `USDRenderMoonRayDeepTest` failed `FogBehindAPresenceCardHeldOutByACardMatchesTheFlatRenderOfTheCutFog` (3.3 s). Its ctest retry then failed a different subtest, `FogBehindAPresenceCardFlattensToTheColourOfTheSameRender`.
+  - M491 - Extra Input Picker gate 1 (run 50039434306): the same test failed and passed on retry.
+  - These belong with the MoonRay deep tolerance flakes in M835 - Gate Flakes And Weak Checks.
+  - refs: M363, M491, M835 · type: change-request · from: natron-executor-5 · 2026-12-17
 ### 2026-12-17T12:10:00Z — change-request
 - refs: M875
 - Flakes in the gate of M875 - Groups As Attributes (run 50035071323), unrelated to its change: `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` and `USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples` failed and passed on the ctest retry. Gate 3 (run 50022853394) had `NatronUtilityRasterPart3` pass only on retry. Add them to the MoonRay deep tolerance flake work already filed for M835.

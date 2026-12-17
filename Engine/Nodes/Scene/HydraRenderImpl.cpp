@@ -2091,6 +2091,11 @@ public:
 
             return;
         }
+        // A Cycles or MoonRay engine ends its session on the reaper, for a second or more, rather than here ahead of
+        // every other owner's render or cancel. Process teardown drains the reaper.
+        if (found->second.engine && reapsEngine(found->second.renderer)) {
+            reapEngine(found->second);
+        }
         std::optional<EngineLifecycle::Section> lifecycle;
         std::optional<StormGLSection> section;
         if (_gl) {
@@ -2112,12 +2117,6 @@ public:
     // owner at the same address must start clean.
     void forgetOwner(const void* owner)
     {
-        // Nothing waits for a gone owner's engine to end, so a Cycles or MoonRay one ends on the reaper rather than
-        // on this thread, ahead of every other owner's render. Process teardown drains the reaper.
-        const std::map<const void*, EngineEntry>::iterator found = _engines.find(owner);
-        if ((found != _engines.end()) && found->second.engine && reapsEngine(found->second.renderer)) {
-            reapEngine(found->second);
-        }
         releaseEngine(owner);
         _refining.erase(owner);
     }
@@ -5650,8 +5649,8 @@ releaseAllCpuEnginesAndWait(int timeoutMs)
     if (thread.post(job, false) && (done.wait_until(deadline) != std::future_status::ready)) {
         return false;
     }
-    // The engines cancelled renders left on the reaper end their sessions there, MoonRay's render processes
-    // included, and must be gone before the teardown goes on.
+    // The engines released or left by cancelled renders end their sessions on the reaper, MoonRay's render
+    // processes included, and must be gone before the teardown goes on.
     const long long left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
 
     return waitForReapedEngines((int)std::max(0LL, left));

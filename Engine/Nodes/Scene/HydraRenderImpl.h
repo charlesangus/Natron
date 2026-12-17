@@ -614,8 +614,8 @@ void releaseAllCpuEngines();
 bool releaseAllCpuEnginesAndWait(int timeoutMs);
 
 /**
- * @brief Waits up to timeoutMs for the engines cancelled or failed renders handed to the reaper to be
- * destroyed, and for its thread to end. False if one was still alive by then. Never from a render thread.
+ * @brief Waits up to timeoutMs for the engines released, or left by cancelled or failed renders, on the
+ * reaper to be destroyed, and for its thread to end. False if one was still alive by then. Never from a render thread.
  **/
 bool waitForReapedEngines(int timeoutMs) WARN_UNUSED_RETURN;
 

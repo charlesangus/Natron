@@ -1,5 +1,7 @@
 ## Pending
 
+- Flake in the M289 - Utility Adaptive Subdivision gate 3 (run 50117267996): `USDRenderMoonRayDeepTest.FogBehindAPresenceCardFlattensToTheColourOfTheSameRender` failed, then passed on retry. This is the known MoonRay deep fog flake, for M835 - Gate Flakes And Weak Checks.
+  - refs: M289, M835 · type: change-request · from: natron-executor-5 · 2026-12-17
 - Test failures in the M289 - Utility Adaptive Subdivision gate 1 (run 50085967287), not from that branch:
   - `USDRenderMoonRayDeepTest` failed `OpacityOnlyGivesFogTheCoverageOfFull` and `VolumeCompressionResMergesFogSamples`, then passed on retry.
   - `NatronUtilityRasterPart4` failed, then passed on retry.

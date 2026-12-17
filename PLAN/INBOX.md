@@ -532,3 +532,9 @@ The release AppImage's `lib/optional/libgcc/libgcc_s.so.1` needs `GLIBC_2.35` (`
 - refs: M366
 - from: natron-executor-3
 - body: Building on the earlier USDRenderMoonRayDeepTest entries: on the branch for M366 - Mixed Pixel Aspect Tiles, OpacityOnlyGivesFogTheCoverageOfFull failed and then failed its rerun (run 49940532277). A ×12 repeat (run 49958915223) passed that case 12/12, but AnAbortedDeepRenderReturnsWithinASecond failed once in 12 (2159 ms against a 1 s budget, 4 runs in parallel). That makes four flaky gates today across three branches. Needs investigation: MoonRay start-up or socket timing ("Message Dispatcher exiting: socket was disconnected" appears in the failing output).
+
+### 2026-12-17 — A no-render-scale node at mipmap ≥1 never reuses a finer cached input
+- type: change-request
+- refs: M366
+- from: natron-executor-3
+- body: Found during M366 - Mixed Pixel Aspect Tiles; this behaviour is already on main. A node without render-scale support, rendered at mipmap ≥1 with highDefUpstream off, pulls its inputs at that level. Their keys carry `fullScaleWithDownscaleInputs=false`. An input entry cached by a level-0 render carries `true`, and `ImageKey::forEachServingKey` keeps the requesting key's flag (ImageKey.cpp:91, :183, :198), so the finer entry is never reused and the input renders again. Fix: stop the flag from blocking finer-level serving, or drop it from the key for nodes that don't pull at scale one. The repro is PixelAspectSameRatioTest.GoldenNoRenderScaleAtMipmap1; tighten its warm check to zero source runs once this is fixed.

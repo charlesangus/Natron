@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-17T03:10:00Z — change-request
+- refs: M835
+- Flake, seen again in the gate of M857 - MoonRay Deep Abort Timing Flake (run 49952618548, repeat iteration): `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull` worst 0.117872 against 0.01 (`Tests/Scene/USDRenderMoonRay_Test.cpp` ~3540). Earlier inbox entries record 0.046 to 0.117 at changing pixels on branches that don't touch the engine; it is not in M835 - Gate Flakes And Weak Checks yet. Add it there: check the sample count and tolerance against the noise of two renders on one owner.
+
 ### 2026-12-17T01:20:00Z — change-request
 - refs: M836
 - Flake: `Tests/gui/m177_background_frozen.py` failed one check in M836 - GUI Watchdog Native Stacks' gate 2 (run 49940112049): "[background render] the pause stopped the render before the end (10 of 10)". The background render finished all 10 frames before the pause took effect. A re-run alone passed. The check races the render speed; make the render long enough, or the pause wait-for-start explicit, so a fast runner cannot finish first.

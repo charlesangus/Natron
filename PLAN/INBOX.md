@@ -562,3 +562,8 @@ The release AppImage's `lib/optional/libgcc/libgcc_s.so.1` needs `GLIBC_2.35` (`
 - refs: M366
 - from: natron-executor-3
 - body: Found during M366 - Mixed Pixel Aspect Tiles; this behaviour is already on main. A node without render-scale support, rendered at mipmap ≥1 with highDefUpstream off, pulls its inputs at that level. Their keys carry `fullScaleWithDownscaleInputs=false`. An input entry cached by a level-0 render carries `true`, and `ImageKey::forEachServingKey` keeps the requesting key's flag (ImageKey.cpp:91, :183, :198), so the finer entry is never reused and the input renders again. Fix: stop the flag from blocking finer-level serving, or drop it from the key for nodes that don't pull at scale one. The repro is PixelAspectSameRatioTest.GoldenNoRenderScaleAtMipmap1; tighten its warm check to zero source runs once this is fixed.
+
+### 2026-12-17 — natron-executor-3 — test-failure — refs: M550
+`Tests/gui/graph_connector_goldens.py` fails 7 cases on main: merge_a_b_mask, switch_inspector, output_edge, edge_selected, kind_deep, kind_scene and kind_geometry. The goldens date from F2 (10d600deee), and the node icons changed after that in F44 (M654 Centred Node Icons) and F43 (USD icons). No commit re-recorded them. Found on the M550 gate (run 50091019021). A consultant confirmed that M550's edge changes don't affect drawing when no cycle is live.
+- M550 re-records all 7 on its branch (2c09145f80), so main is fixed when M550 merges.
+- edge_selected's 45 px difference (the selected node's arrow tips are about 0.5 px whiter) has no identified cause. Watch it if it moves again.

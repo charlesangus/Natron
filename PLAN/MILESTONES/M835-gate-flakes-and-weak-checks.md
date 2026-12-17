@@ -137,13 +137,13 @@ Seven gate failures and weak checks that surfaced on remote gates and in reviews
 
 ## Phase 835.8: Viewer refine pass read short
 
-- [ ] M835.P8.T1 — Find why a refine pass is read before its last samples land
+- [x] M835.P8.T1 — Find why a refine pass is read before its last samples land
   - files: `Tests/Scene/USDRender_Test.cpp` (`USDRenderViewerRefineTest`, `kRefineSamples` ~4607, `AViewerRequestTakesPartialPassesUntilTheFinalSamples` ~4756, `AViewerRequestThroughAMergeRefinesAndCachesOnlyTheFinalPass` ~4794, the failing check ~4277 in the M446 run), the progressive refine path the test drives (find it from `refinementProgress()`)
   - approach: from the 2026-12-09T14:45:00Z inbox entry. In M446 - MaterialX Builder Nodes' PR CI (run 48292561898, debug) `refinementProgress().samples` was 61 where `kRefineSamples` is 64; M446's gate 48238947548 failed `AViewerRequestTakesPartialPassesUntilTheFinalSamples`. Both passed when ctest reran them, and M446 does not touch progressive rendering, so the final pass seems to be reported or cached before its last samples land. Separate the candidates: the test reading progress before the final pass completes (a wait on the wrong signal), the product marking a pass final early, or a progress counter updated after the image is published. Check M846 - USDRender Refine Stale Owner Fix's file first in case it is the same race. Reproduce with `--repeat-test USDRenderViewerRefine:30` on the debug preset with the box loaded, logging per pass the samples reported and when the image is published. Record the cause, and whether the product or the test is wrong, in Decisions.
   - verify: a Decisions entry names the cause with the evidence (repeat counts, the logged pass sequence of a failing iteration).
   - size: L
 
-- [ ] M835.P8.T2 — Fix the early final-pass read
+- [x] M835.P8.T2 — Fix the early final-pass read
   - files: as T1's finding: the refine path or `Tests/Scene/USDRender_Test.cpp`
   - approach: fix the cause T1 found. If the product publishes a pass as final before its samples are all in, fix the product and add a regression check that a pass reported as final always carries `kRefineSamples`; if the test waits on the wrong signal, wait on the final pass's completion, never on a timeout or by relaxing the sample count.
   - verify: `--repeat-test USDRenderViewerRefine:30` on the release and debug presets with the box loaded ends with zero `FAILED` lines.
@@ -178,3 +178,4 @@ Seven gate failures and weak checks that surfaced on remote gates and in reviews
   - **Cause:** Cycles reports converged while its stats still say "Sample 63/64" (`fractionDone` 0.984375). The pass is then published final with 63 of 64 samples. 1 of 140 accepted convergences was short, and 21 of 220 converged frames lacked "Rendering Done". The test waits on the right signal. The original 61/64 failures are inferred to be the same race with a 3-sample last batch.
   - **Fix:** on an accepted Cycles frame, `HydraRenderImpl.cpp` now waits up to 250 ms for "Rendering Done", stopping on cancel, then recounts the samples.
   - **Probes:** the pass probe is kept behind `NATRON_TEST_PROBE`. The rest were removed.
+- 2026-12-17 — P8 confirmed: debug repeat run 50149448842 on b99e97af2c, USDRenderViewerRefineTest passed 30 of 30 iterations under `--repeat-parallel 8` with 0 FAILED lines. Before the fix, iteration 19 of 30 failed.

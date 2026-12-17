@@ -106,3 +106,4 @@ USDRender's Storm path renders each frame once, through `HydraRender::render`/`w
   - size: M
 
 **Verification gate:** `ctest -R "StormSampling|USDRenderStorm|USDRenderHandoff|USDRender|USDCamera"` green; full debug PR CI green; `Tests/gui/m515_storm_oversample.py` passes under Xvfb and the user approves its screenshots; no GPU-host timing lines.
+- 2026-12-17 — **Freshness check at claim (natron-executor-6).** Since elaboration, M853 added USDCamera Shutter Open/Close, Disable Motion Blur, and shutter/`cameraMotion` on `Request`. P3.T4 shrinks to Shutter, Shutter Position and `editShutter`. P3.T1 reuses the existing shutter data, and its closed-shutter warning stays silent under Disable Motion Blur. HydraRenderImpl line references are stale. M852's HydraRenderImpl edits (Utility-only) don't touch M515's regions.

@@ -88,6 +88,7 @@ set(Tests_SOURCES
     GeneratorLayer_Test.cpp
     GeoAttribCreate_Test.cpp
     GeoAttribPromote_Test.cpp
+    GeoAttribRamp_Test.cpp
     GeoAttribOps_Test.cpp
     GeoAttribTransfer_Test.cpp
     GeoAttribute_Test.cpp
@@ -139,6 +140,7 @@ set(Tests_SOURCES
     GeoSmooth_Test.cpp
     GeoSpreadsheet_Test.cpp
     GeoSubdivide_Test.cpp
+    GeoDisplayFlags_Test.cpp
     GeoTrail_Test.cpp
     GeoTrailGraph_Test.cpp
     GeoTimeBlend_Test.cpp
@@ -292,6 +294,7 @@ set(Tests_SOURCES
     ViewerDisplayTransform_Test.cpp
     ViewerKnobs_Test.cpp
     ViewerMarkerCategories_Test.cpp
+    ViewerVisualisers_Test.cpp
     ViewerScheduler_Test.cpp
     ViewerStaleState_Test.cpp
     RefiningOutputCache_Test.cpp

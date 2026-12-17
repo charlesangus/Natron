@@ -195,6 +195,19 @@ makeChainLinkIcon(double diameter)
     return rotation.map(icon);
 }
 
+/**
+ * @brief A circle centred on (0,0), sized for a badge of the given diameter and meant to be stroked.
+ **/
+static QPainterPath
+makeRingIcon(double diameter)
+{
+    const double rad = 0.55 * diameter / 2.;
+    QPainterPath ring;
+    ring.addEllipse(QPointF(0., 0.), rad, rad);
+
+    return ring;
+}
+
 static QColor
 missingPluginColor()
 {
@@ -451,6 +464,7 @@ NodeGui::NodeGui(QGraphicsItem* parent)
     , _linkLinesRefreshPending(false)
     , _expressionIndicator()
     , _linkedNodeIndicator()
+    , _templateIndicator()
     , _magnecEnabled()
     , _magnecDistance()
     , _updateDistanceSinceLastMagnec()
@@ -507,6 +521,7 @@ NodeGui::initialize(NodeGraph* dag,
     QObject::connect(internalNode.get(), SIGNAL(linksChanged()), this, SLOT(onKnobsLinksChanged()));
     QObject::connect( internalNode.get(), SIGNAL(outputsChanged()), this, SLOT(refreshOutputEdgeVisibility()) );
     QObject::connect( internalNode.get(), SIGNAL(previewKnobToggled()), this, SLOT(onPreviewKnobToggled()) );
+    QObject::connect(internalNode.get(), SIGNAL(templateDisplayChanged()), this, SLOT(refreshTemplateIndicator()));
     QObject::connect( internalNode.get(), SIGNAL(disabledKnobToggled(bool)), this, SLOT(onDisabledKnobToggled(bool)) );
     // Whatever can key the Disable knob or give it an expression makes the node follow the timeline.
     KnobBoolPtr disabledKnob = internalNode->getDisabledKnob();
@@ -802,6 +817,7 @@ NodeGui::restoreStateAfterCreation()
     internalNode->refreshIdentityState();
     onPersistentMessageChanged();
     onKnobsLinksChanged();
+    refreshTemplateIndicator();
 
     // A partner whose GUI was created first could not draw its line to this node yet, and this node can
     // be nearer to a partner than the one that partner's lines join.
@@ -1301,6 +1317,16 @@ NodeGui::createGui()
                                                                             NATRON_NAMESPACE::WhiteSpaceNormal));
     _linkedNodeIndicator->setActive(false);
 
+    if (node->hasTemplateDisplayKnob()) {
+        const double ringDiam = TO_DPIX(NATRON_LINK_BADGE_DIAMETER);
+        _templateIndicator.reset(new NodeGuiIndicator(_indicatorLayer, makeRingIcon(ringDiam), bbox.bottomLeft(), ringDiam,
+                                                      QColor(214, 112, 20), QColor(255, 255, 255)));
+        _templateIndicator->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("This node is the template display: its geometry is drawn as a wireframe "
+                                                                                 "behind the geometry being viewed."),
+                                                                              NATRON_NAMESPACE::WhiteSpaceNormal));
+        _templateIndicator->setActive(false);
+    }
+
     onAvailableViewsChanged();
 
     GroupInput* isGroupInput = dynamic_cast<GroupInput*>( node->getEffectInstance().get() );
@@ -1409,6 +1435,25 @@ void
 NodeGui::onPreviewKnobToggled()
 {
     togglePreview_internal();
+}
+
+void
+NodeGui::refreshTemplateIndicator()
+{
+    if (!_templateIndicator) {
+        return;
+    }
+    NodePtr node = getNode();
+    const bool shown = node && node->isTemplateDisplayEnabled();
+    if (_templateIndicator->isActive() != shown) {
+        _templateIndicator->setActive(shown);
+    }
+}
+
+bool
+NodeGui::isTemplateRingShown() const
+{
+    return _templateIndicator && _templateIndicator->isActive();
 }
 
 void
@@ -1697,6 +1742,9 @@ NodeGui::resize(int width,
     }
     if (_passThroughIndicator) {
         _passThroughIndicator->refreshPosition(bottomRight);
+    }
+    if (_templateIndicator) {
+        _templateIndicator->refreshPosition(QPointF(midNodeX, bottomLeft.y()));
     }
 
     refreshUserColorBorderGeometry();

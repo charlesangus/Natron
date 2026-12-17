@@ -41,7 +41,7 @@ Seven gate failures and weak checks that surfaced on remote gates and in reviews
 
 ## Phase 835.2: CPU cancel check that misses the bound
 
-- [ ] M835.P2.T1 — Find which stop of the huge mesh's CPU frame took 505.8 ms
+- [x] M835.P2.T1 — Find which stop of the huge mesh's CPU frame took 505.8 ms
   - files: `Tests/Scene/NatronUtilityCancel_Test.cpp` (`checkCancelLatency` ~491-550, `hugeMeshStage`, `kHugeGrid = 1500` ~114), `Engine/Nodes/Scene/Utility/UtilityRenderDelegate.cpp` (`UtilityRenderParam::stop` ~504, `stopLatencyMs` ~516), `Engine/Nodes/Scene/Utility/EmbreeTracer.cpp` (~134, ~186), `Engine/Nodes/Scene/Utility/UtilityScene.cpp` (~701), `Engine/Nodes/Scene/Utility/UtilityMesh.cpp` (~679), `Engine/Nodes/Scene/Utility/Wavefront.cpp` (~830)
   - approach: the failing line was a stop 100 ms into the frame taking 505.8 ms (run 47568656749); the stops at 0, 20 and 300 ms took under 4 ms. 100 ms into a 2.25-million-cell grid lands in scene preparation or the acceleration-structure build rather than in tracing, so look for a step between two stop checks that scales with the mesh: an Embree commit, a normals or topology pass over the whole mesh, a buffer copy. Reproduce on the CPU backend by looping the 100 ms stop 50 times under CPU contention, logging for each stop the phase the frame was in (add a temporary phase marker the delegate sets, as `TestWatchdog::setPhase` does for the watchdogs) and the latency; the slow stops name the missing check. Report the phase and the span of unchecked work in Decisions.
   - verify: the Decisions entry names the phase and the unchecked span, with the measured latencies; no code kept from the temporary marker unless it is a useful permanent probe.
@@ -179,3 +179,8 @@ Seven gate failures and weak checks that surfaced on remote gates and in reviews
   - **Fix:** on an accepted Cycles frame, `HydraRenderImpl.cpp` now waits up to 250 ms for "Rendering Done", stopping on cancel, then recounts the samples.
   - **Probes:** the pass probe is kept behind `NATRON_TEST_PROBE`. The rest were removed.
 - 2026-12-17 — P8 confirmed: debug repeat run 50149448842 on b99e97af2c, USDRenderViewerRefineTest passed 30 of 30 iterations under `--repeat-parallel 8` with 0 FAILED lines. Before the fix, iteration 19 of 30 failed.
+- 2026-12-17 — P2.T1 found the phase: Embree's scene commit (`embree: commit geometries`) has no stop check inside it.
+  - **Evidence:** release repeat run 50153793314, 20 of 20 passed at `--repeat-parallel 3`. Higher parallelism with the 2.25-million-cell mesh killed the runner twice (exit 137). Across 1380 stops, every slow one landed in the commit: worst 42.6, 42.2, 32.0 and 31.2 ms at the 100 ms stop, and 25.8 ms at the 300 ms stop. Stops in other phases took under about 5 ms. Logs are in `.local/tmp/m835-p2-evidence/`.
+  - The 505.8 ms failure is that span stretched on a loaded runner.
+  - **P2.T2:** make the commit cancellable through Embree's progress monitor. The bound is unchanged.
+- 2026-12-17 — P7.T2, debug half: debug repeat run 50153598802, RotoPaintDirectCompositeTest passed 30 of 30 at `--repeat-parallel 8` with 0 FAILED lines and no stall logs. This is consistent with P7.T1's finding that run 48071037856 hit only the job step limit. The release repeat is running.

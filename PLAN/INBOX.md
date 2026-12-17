@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-17T01:20:00Z — change-request
+- refs: M836
+- Flake: `Tests/gui/m177_background_frozen.py` failed one check in M836 - GUI Watchdog Native Stacks' gate 2 (run 49940112049): "[background render] the pause stopped the render before the end (10 of 10)". The background render finished all 10 frames before the pause took effect. A re-run alone passed. The check races the render speed; make the render long enough, or the pause wait-for-start explicit, so a fast runner cannot finish first.
+
 ### 2026-12-17T00:40:00Z — change-request
 - refs: M836
 - Test failure: `Tests/gui/m114_rebuild_undo.py` fails 9 of 40 checks on the AppImage of run 49922113033 (M749 branch, base 965fcb2ffc), with both main's harness (control run 49938478749) and M836's. After the rebuild the first of four edits is missing (state `(False, True, True, True)`), and the undo/redo checks after it fail in turn. It is not on the list of known main failures (m286, m364, m381); find which change broke it and plan a fix.

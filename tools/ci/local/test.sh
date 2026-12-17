@@ -318,6 +318,14 @@ case "${SUBCOMMAND}" in
             fi
             CTEST_FILTER+=(-I "${BASH_REMATCH[1]},,${BASH_REMATCH[2]}")
         fi
+        # Every test process writes its running case and any stall dump here as it happens (see
+        # Tests/TestWatchdog.h); only the files of processes that did not finish cleanly remain.
+        if [[ -z "${NATRON_TEST_STALL_LOG_DIR:-}" ]]; then
+            NATRON_TEST_STALL_LOG_DIR="${BUILD_DIR}/Testing/stall-logs"
+            rm -f "${BUILD_DIR}/Testing/stall-logs/"*.log
+        fi
+        mkdir -p "${NATRON_TEST_STALL_LOG_DIR}"
+        export NATRON_TEST_STALL_LOG_DIR
         cd "${BUILD_DIR}"
         echo "+ cd ${BUILD_DIR}"
         RETRIED_LIST="${BUILD_DIR}/Testing/Temporary/ctest-retried.log"
@@ -413,6 +421,11 @@ case "${SUBCOMMAND}" in
                     done
                 fi
             fi
+        fi
+        stall_logs=$(find "${NATRON_TEST_STALL_LOG_DIR}" -maxdepth 1 -name '*.log' -print | sort)
+        if [[ -n "${stall_logs}" ]]; then
+            echo "test.sh: watchdog logs of test processes that did not finish cleanly:"
+            echo "${stall_logs}"
         fi
         exit "${rc}"
         ;;

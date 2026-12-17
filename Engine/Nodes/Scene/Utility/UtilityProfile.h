@@ -223,6 +223,19 @@ private:
     double _childMs = 0.;
 };
 
+// The steps a CPU frame passed through, each with when it began, and the stops requested meanwhile, so a test can
+// tell which step a slow stop waited on. Appended from any thread; at most kMaxPhaseMarks are kept until taken.
+struct PhaseMark {
+    const char* name;
+    std::chrono::steady_clock::time_point at;
+};
+
+constexpr std::size_t kMaxPhaseMarks = 4096;
+
+// name must be a string literal.
+void markPhase(const char* name);
+std::vector<PhaseMark> takePhaseMarks();
+
 class Pass {
 public:
     Pass();

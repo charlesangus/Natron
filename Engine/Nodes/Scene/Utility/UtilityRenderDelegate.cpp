@@ -53,6 +53,7 @@
 #include "Engine/Nodes/Scene/Utility/UtilityLight.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMesh.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderPass.h"
 #include "Engine/Nodes/Scene/Utility/WavefrontCpu.h"
@@ -506,6 +507,7 @@ void
 UtilityRenderParam::stop(bool blocking)
 {
     _stopRequestedAt.store(std::chrono::steady_clock::now().time_since_epoch().count());
+    utilityProfile::markPhase("stop requested");
     _stop.store(true);
     _cancel.store(true);
     if (blocking) {
@@ -575,7 +577,9 @@ UtilityRenderParam::startFrame(const std::function<void()>& body)
             _worker = std::thread([this]() { workerLoop(); });
         }
         _work = [this, body]() {
+            utilityProfile::markPhase("frame start");
             body();
+            utilityProfile::markPhase("frame end");
             if (_stop.load()) {
                 _stoppedFrameEndedAt.store(std::chrono::steady_clock::now().time_since_epoch().count());
             }

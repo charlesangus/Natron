@@ -57,6 +57,11 @@ on:
         required: false
         type: string
         default: ''
+      repeat_env:
+        description: 'With repeat_test: space-separated NAME=VALUE pairs set for every iteration'
+        required: false
+        type: string
+        default: ''
       cmake_args:
         description: 'Extra CMake arguments, space-separated'
         required: false
@@ -702,6 +707,8 @@ jobs:
       - name: Run ctest suite
         timeout-minutes: ${{ inputs.shuffle_seeds != '' && 120 || inputs.preset == 'debug' && 75 || 60 }}
         env:
+          # Must match timeout-minutes: the test processes dump their stacks shortly before it.
+          STEP_TIMEOUT_MINUTES: ${{ inputs.shuffle_seeds != '' && 120 || inputs.preset == 'debug' && 75 || 60 }}
           VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
           GALLIUM_OVERRIDE_CPU_CAPS: avx
           SHUFFLE_SEEDS: ${{ inputs.shuffle_seeds }}
@@ -722,7 +729,11 @@ jobs:
             export NATRON_CTEST_SHARD="$SHARD/2"
           fi
           grep -m1 'model name' /proc/cpuinfo; nproc; grep -o -w 'avx512f' /proc/cpuinfo | head -1 || true
-          mkdir -p ctest-logs
+          export NATRON_TEST_STEP_DEADLINE=$(( $(date +%s) + STEP_TIMEOUT_MINUTES * 60 ))
+          # Kept under ctest-logs, so the always-run upload takes the running case and stall dump
+          # of a suite the step bound kills, which ctest itself never prints.
+          export NATRON_TEST_STALL_LOG_DIR="$PWD/ctest-logs/stall-shard${SHARD}"
+          mkdir -p ctest-logs "$NATRON_TEST_STALL_LOG_DIR"
           rc=0
           tools/ci/local/test.sh ctest "$PRESET" 2>&1 | tee "ctest-logs/ctest-shard${SHARD}.log" || rc=$?
           # Every seed runs even after a failure, so one dispatch reports all of them; the leg
@@ -743,9 +754,17 @@ jobs:
           REPEAT_TEST: ${{ inputs.repeat_test }}
           REPEAT_PARALLEL: ${{ inputs.repeat_parallel }}
           REPEAT_TIMEOUT: ${{ inputs.repeat_timeout }}
+          REPEAT_ENV: ${{ inputs.repeat_env }}
         run: |
           set -o pipefail
           mkdir -p ctest-logs
+          for pair in $REPEAT_ENV; do
+            if [[ ! "$pair" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+              echo "::error::repeat_env entry '$pair' is not NAME=VALUE"
+              exit 1
+            fi
+            export "$pair"
+          done
           extra=()
           if [[ -n "$REPEAT_PARALLEL" ]]; then
             extra+=(--parallel "$REPEAT_PARALLEL")

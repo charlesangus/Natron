@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <limits>
@@ -3087,6 +3088,11 @@ USDRender::render(const RenderActionArgs& args)
         return fail(error);
     }
     noteRefinement((request.refineKey != 0) ? result : HydraRender::Result());
+    const char* probe = std::getenv("NATRON_TEST_PROBE");
+    const bool probing = probe && *probe && (std::strcmp(probe, "0") != 0) && (request.refineKey != 0);
+    if (probing) {
+        std::fprintf(stderr, "[  PROBE   ] usdrender noted %lld ms: key %llu sequence %llu refine %d, samples %d of %d partial %d, trace passes %d samples %d converged %d\n", (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(), (unsigned long long)request.refineKey, (unsigned long long)request.sequence, (int)request.refine, result.samples, result.targetSamples, (int)result.partial, result.trace.passes, result.trace.samples, (int)result.trace.converged);
+    }
     if ((request.refineKey != 0) && result.partial && request.refine) {
         refinement->markRefining(getNode().get(), result.samples, result.targetSamples);
     }
@@ -3198,6 +3204,9 @@ USDRender::render(const RenderActionArgs& args)
         warning = warning.empty() ? lossWarning : warning + "\n" + lossWarning;
     }
     showRenderMessages(warning, result.warning, result.errors, result.device);
+    if (probing) {
+        std::fprintf(stderr, "[  PROBE   ] usdrender published %lld ms: key %llu samples %d partial %d\n", (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(), (unsigned long long)request.refineKey, result.samples, (int)result.partial);
+    }
 
     return eStatusOK;
 } // USDRender::render

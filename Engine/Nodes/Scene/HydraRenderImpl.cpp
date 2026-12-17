@@ -43,6 +43,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -606,7 +607,7 @@ struct CyclesFrameCheck {
  * would only read it again in vain.
  **/
 CyclesFrameCheck
-checkCyclesFrame(const VtDictionary& stats,
+judgeCyclesFrame(const VtDictionary& stats,
                  const UsdStageRefPtr& stage,
                  const SdfPath& cameraPath,
                  const UsdTimeCode& time,
@@ -661,6 +662,60 @@ checkCyclesFrame(const VtDictionary& stats,
     for (const std::string& mismatch : mismatches) {
         check.mismatch += (check.mismatch.empty() ? std::string() : std::string("; ")) + mismatch;
     }
+
+    return check;
+}
+
+bool
+testProbing()
+{
+    const char* probe = std::getenv("NATRON_TEST_PROBE");
+
+    return probe && *probe && (std::strcmp(probe, "0") != 0);
+}
+
+// With NATRON_TEST_PROBE set, prints every stat a converged Cycles frame was judged by, with the camera's
+// shutter and the verdict, so a still render can be told from a velocity read that failed or a shutter
+// that did not reach the delegate.
+CyclesFrameCheck
+checkCyclesFrame(const VtDictionary& stats,
+                 const UsdStageRefPtr& stage,
+                 const SdfPath& cameraPath,
+                 const UsdTimeCode& time,
+                 bool remade)
+{
+    const CyclesFrameCheck check = judgeCyclesFrame(stats, stage, cameraPath, time, remade);
+
+    if (!testProbing()) {
+        return check;
+    }
+
+    double shutterOpen = 0.;
+    double shutterClose = 0.;
+
+    if (!cameraPath.IsEmpty()) {
+        const UsdGeomCamera camera(stage->GetPrimAtPath(cameraPath));
+        (void)camera.GetShutterOpenAttr().Get(&shutterOpen, time);
+        (void)camera.GetShutterCloseAttr().Get(&shutterClose, time);
+    }
+
+    std::ostringstream out;
+
+    out << "[  PROBE   ] cycles frame at " << time.GetValue() << ", camera shutter " << shutterOpen << " to " << shutterClose << ", stage rate " << stage->GetTimeCodesPerSecond() << ", remade " << remade << ", verdict " << (int)check.verdict << " \"" << check.mismatch << "\"; stats:";
+    for (const auto& entry : stats) {
+        std::ostringstream value;
+
+        value << entry.second;
+
+        std::string text = value.str();
+
+        if (text.size() > 300) {
+            text = text.substr(0, 300) + "...";
+        }
+        out << " " << entry.first << "=" << text;
+    }
+    out << "\n";
+    std::fputs(out.str().c_str(), stderr);
 
     return check;
 }
@@ -3529,6 +3584,9 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 if (restartSeen && restartWatch.converged() && converged && !(cancel && cancel->requested())) {
                     // Read again: the stats above predate the convergence.
                     const CyclesFrameCheck check = cycles ? checkCyclesFrame(engine->GetRenderStats(), stage, request.camera, request.time, !firstMismatch.empty()) : CyclesFrameCheck();
+                    if (testProbing() && tracerCounts) {
+                        std::fprintf(stderr, "[  PROBE   ] refine converged: samples counted %d before the convergence, %d read after it, target %d, verdict %d, sequence %llu\n", samples, samplesOf(engine->GetRenderStats(), targetSamples), targetSamples, (int)check.verdict, (unsigned long long)request.sequence);
+                    }
                     if (check.verdict == CyclesFrameCheck::eAccept) {
                         tracerFinished = tracerCounts;
                         break;
@@ -3719,6 +3777,9 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         } else if (partial) {
             entry.samples = (int)shown.passes;
             entry.targetSamples = (int)shown.wanted;
+        }
+        if (testProbing() && tracerCounts) {
+            std::fprintf(stderr, "[  PROBE   ] refine pass %lld ms: owner %p key %llu sequence %llu, partial %d, finished %d, samples %d of %d, published before %d, fresh engine %d, remade %d, trace passes %d samples %d converged %d\n", (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(), request.owner, (unsigned long long)request.refineKey, (unsigned long long)request.sequence, (int)partial, (int)tracerFinished, entry.samples, entry.targetSamples, publishedSamples, (int)freshEngine, (int)remade, entry.trace.passes, entry.trace.samples, (int)entry.trace.converged);
         }
         // Only Cycles is probed: making a delegate to ask it its types may start a render.
         if (!entry.supportChecked) {

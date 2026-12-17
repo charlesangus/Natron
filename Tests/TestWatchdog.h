@@ -34,6 +34,7 @@
 #include <vector>
 
 #include <dirent.h>
+#include <errno.h>
 #include <execinfo.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -52,7 +53,12 @@
 //   signal, so the exit status ctest sees is unchanged;
 // - one stack dump, the process left running, when it is still going shortly before ctest's
 //   timeout (NATRON_TEST_CTEST_TIMEOUT_S, which every registered suite gets from its TIMEOUT;
-//   0 disables), since ctest kills a stuck suite without a word;
+//   0 disables), since ctest kills a stuck suite without a word, or shortly before the CI step's
+//   own time bound (NATRON_TEST_STEP_DEADLINE, Unix seconds), whichever comes first;
+// - with NATRON_TEST_STALL_LOG_DIR set, a file there, <binary>-<pid>.log, that names each test as
+//   it starts and ends and receives every watchdog report and stack dump as it is written. ctest
+//   holds a running suite's output until it ends, so a job killed by its step bound loses it; the
+//   file survives. It is removed once the tests finish without a stall dump;
 // - one stack dump, the process left running, when it has not finished exiting some time after
 //   the last test, for a hang in process teardown (NATRON_TEST_EXIT_WATCHDOG_S, default 60,
 //   0 disables);
@@ -191,6 +197,84 @@ public:
         return timeout - lead > 0 ? timeout - lead : 1;
     }
 
+    // Seconds after the process started at which a dump still lands kStallDumpLeadSeconds before
+    // the step deadline, a Unix time; 0 when there is none or the process started too close to it
+    // to be the one that hangs.
+    static int stepDeadlineDumpSeconds(long deadline)
+    {
+        if (deadline <= 0) {
+            return 0;
+        }
+        const long elapsed = static_cast<long>(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - processStart()).count());
+        const long at = elapsed + (deadline - static_cast<long>(std::time(nullptr))) - kStallDumpLeadSeconds;
+
+        return at > elapsed ? static_cast<int>(at) : 0;
+    }
+
+    // The earlier of the two dumps that are set.
+    static int processStallDumpSeconds()
+    {
+        const char* env = std::getenv("NATRON_TEST_STEP_DEADLINE");
+        const int ctest = stallDumpSeconds();
+        const int step = stepDeadlineDumpSeconds(env && *env ? std::atol(env) : 0);
+        if (ctest <= 0 || (step > 0 && step < ctest)) {
+            return step;
+        }
+
+        return ctest;
+    }
+
+    // Opens, or reopens after closeRunLog(), the file NATRON_TEST_STALL_LOG_DIR names. Only calls
+    // open and write once the path is known, so the exit reports can reopen it.
+    static void openRunLog()
+    {
+        if (runLogFd().load() >= 0 || ::testing::internal::InDeathTestChild()) {
+            return;
+        }
+        RunLogPath& p = runLogPath();
+        if (!p.known) {
+            p.known = true;
+            const char* dir = std::getenv("NATRON_TEST_STALL_LOG_DIR");
+            if (!dir || !*dir) {
+                return;
+            }
+            const int n = std::snprintf(p.path, sizeof(p.path), "%s/%s-%ld.log", dir, program_invocation_short_name, static_cast<long>(getpid()));
+            if (n <= 0 || n >= static_cast<int>(sizeof(p.path))) {
+                p.path[0] = '\0';
+            }
+        }
+        if (!p.path[0]) {
+            return;
+        }
+        const int fd = open(p.path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+        if (fd < 0) {
+            return;
+        }
+        runLogFd().store(fd);
+        Line line;
+        line.addText("watchdog log of pid ");
+        line.addNumber(static_cast<long>(getpid()));
+        line.addText(", ctest timeout ");
+        line.addNumber(envSeconds("NATRON_TEST_CTEST_TIMEOUT_S", kDefaultCtestTimeoutSeconds));
+        line.addText(" s, opened at Unix time ");
+        line.addNumber(static_cast<long>(std::time(nullptr)));
+        line.addText("\n");
+        writeRunLog(line.c_str(), line.length());
+    }
+
+    // Removes the file unless it holds a stall dump.
+    static void closeRunLog()
+    {
+        const int fd = runLogFd().exchange(-1);
+        if (fd < 0) {
+            return;
+        }
+        close(fd);
+        if (!stallDumpTaken()) {
+            unlink(runLogPath().path);
+        }
+    }
+
     // Takes one dump of every stack, without stopping the process, once it has run secondsAfterStart.
     // A later call moves the deadline until the dump has been taken; after that it does nothing.
     static void armStallDump(int secondsAfterStart)
@@ -262,11 +346,28 @@ public:
         virtual void OnTestStart(const ::testing::TestInfo& info) override
         {
             currentTest().store(&info);
+            logTestEvent("start", info);
         }
 
-        virtual void OnTestEnd(const ::testing::TestInfo&) override
+        virtual void OnTestEnd(const ::testing::TestInfo& info) override
         {
             currentTest().store(nullptr);
+            const ::testing::TestResult* result = info.result();
+            logTestEvent(result && result->Failed() ? "end, FAILED" : "end, passed", info);
+        }
+
+    private:
+        static void logTestEvent(const char* what,
+                                 const ::testing::TestInfo& info)
+        {
+            if (runLogFd().load() < 0) {
+                return;
+            }
+            char line[1024];
+            const int n = std::snprintf(line, sizeof(line), "%ld s %s %s.%s\n", static_cast<long>(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - processStart()).count()), what, info.test_case_name(), info.name());
+            if (n > 0) {
+                writeRunLog(line, n < static_cast<int>(sizeof(line)) ? n : static_cast<int>(sizeof(line)) - 1);
+            }
         }
     };
 
@@ -296,6 +397,48 @@ private:
         char euStack[4096];
         char gdb[4096];
     };
+
+    struct RunLogPath {
+        bool known = false;
+        char path[4096] = {};
+    };
+
+    static RunLogPath& runLogPath()
+    {
+        static RunLogPath p;
+
+        return p;
+    }
+
+    static std::atomic<int>& runLogFd()
+    {
+        static std::atomic<int> fd { -1 };
+
+        return fd;
+    }
+
+    static void writeAll(int fd,
+                         const char* text,
+                         int length)
+    {
+        while (length > 0) {
+            const ssize_t written = write(fd, text, static_cast<size_t>(length));
+            if (written <= 0) {
+                return;
+            }
+            text += written;
+            length -= static_cast<int>(written);
+        }
+    }
+
+    static void writeRunLog(const char* text,
+                            int length)
+    {
+        const int fd = runLogFd().load();
+        if (fd >= 0) {
+            writeAll(fd, text, length);
+        }
+    }
 
     // Text built in a fixed buffer, with no stdio and no allocation, for the fatal-signal handler.
     class Line {
@@ -407,6 +550,7 @@ private:
 
     static void reportSlowExit(int seconds)
     {
+        openRunLog();
         char line[512];
         const int n = std::snprintf(line, sizeof(line), "watchdog: process exit still running %d s after the last test, phase '%s'; stack dump follows, then the process goes on\n", seconds, phase().load());
         writeStderr(line, n);
@@ -434,6 +578,7 @@ private:
         if (status == 1 && ::testing::UnitTest::GetInstance()->Failed()) {
             return;
         }
+        openRunLog();
         const pid_t thread = static_cast<pid_t>(syscall(SYS_gettid));
         Line line;
         line.addText("watchdog: the process is exiting with status ");
@@ -521,14 +666,8 @@ private:
         if (length < 0) {
             length = static_cast<int>(std::strlen(text));
         }
-        while (length > 0) {
-            const ssize_t written = write(STDERR_FILENO, text, static_cast<size_t>(length));
-            if (written <= 0) {
-                return;
-            }
-            text += written;
-            length -= static_cast<int>(written);
-        }
+        writeRunLog(text, length);
+        writeAll(STDERR_FILENO, text, length);
     }
 
     static void findTool(const char* name,
@@ -817,7 +956,9 @@ private:
     // Claims the dump first, so the abort that follows does not dump a second time.
     [[noreturn]] static void expire(const char* what, int limit)
     {
-        std::fprintf(stderr, "watchdog: %s stalled for %d s in phase '%s'; stack dump follows\n", what, limit, phase().load());
+        char line[512];
+        const int n = std::snprintf(line, sizeof(line), "watchdog: %s stalled for %d s in phase '%s'; stack dump follows\n", what, limit, phase().load());
+        writeStderr(line, n < static_cast<int>(sizeof(line)) ? n : static_cast<int>(sizeof(line)) - 1);
         if (claimDump()) {
             const long deadline = monotonicMilliseconds() + kDumpBudgetSeconds * 1000L;
             dumpStacks(deadline);
@@ -836,30 +977,63 @@ private:
         if (!path[0]) {
             return false;
         }
+        // The tool writes into the run log, so its output is on disk even if the job dies before
+        // ctest prints the suite's, and stderr gets a copy afterwards.
+        const int logFd = runLogFd().load();
+        const off_t logStart = logFd >= 0 ? lseek(logFd, 0, SEEK_END) : -1;
         const pid_t child = fork();
         if (child < 0) {
             return false;
         }
         if (child == 0) {
-            dup2(STDERR_FILENO, STDOUT_FILENO);
+            if (logStart >= 0) {
+                dup2(logFd, STDOUT_FILENO);
+                dup2(logFd, STDERR_FILENO);
+            } else {
+                dup2(STDERR_FILENO, STDOUT_FILENO);
+            }
             execve(path, const_cast<char* const*>(argv), environ);
             _exit(127);
         }
+        bool ok = false;
+        bool finished = false;
         while (monotonicMilliseconds() < deadline) {
             int status = 0;
             const pid_t done = waitpid(child, &status, WNOHANG);
             if (done == child) {
-                return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+                ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+                finished = true;
+                break;
             }
             if (done < 0) {
-                return false;
+                finished = true;
+                break;
             }
             sleepMilliseconds(50);
         }
-        kill(child, SIGKILL);
-        waitpid(child, nullptr, 0);
+        if (!finished) {
+            kill(child, SIGKILL);
+            waitpid(child, nullptr, 0);
+        }
+        if (logStart >= 0) {
+            copyToStderr(logFd, logStart);
+        }
 
-        return false;
+        return ok;
+    }
+
+    static void copyToStderr(int fd,
+                             off_t from)
+    {
+        char buffer[4096];
+        for (;;) {
+            const ssize_t got = pread(fd, buffer, sizeof(buffer), from);
+            if (got <= 0) {
+                return;
+            }
+            writeAll(STDERR_FILENO, buffer, static_cast<int>(got));
+            from += got;
+        }
     }
 
     std::thread _thread;
@@ -877,13 +1051,15 @@ public:
         TestWatchdog::disarmExitWatchdog();
         TestWatchdog::allowStackDumpers();
         TestWatchdog::installCrashHandler();
+        TestWatchdog::openRunLog();
         TestWatchdog::listenForCurrentTest();
-        TestWatchdog::armStallDump(TestWatchdog::stallDumpSeconds());
+        TestWatchdog::armStallDump(TestWatchdog::processStallDumpSeconds());
         TestWatchdog::reportNonZeroExits();
     }
 
     virtual void TearDown() override
     {
+        TestWatchdog::closeRunLog();
         TestWatchdog::armExitWatchdog(TestWatchdog::envSeconds("NATRON_TEST_EXIT_WATCHDOG_S", TestWatchdog::kDefaultExitLimitSeconds));
     }
 };

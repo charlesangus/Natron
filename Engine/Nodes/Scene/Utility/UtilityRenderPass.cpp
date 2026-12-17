@@ -1249,7 +1249,9 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
             if (onCpu) {
                 // The device warning already names why the frame is on the CPU.
                 drawInRay("the frame was rendered on the CPU");
+                utilityProfile::markPhase("cpu: draw samples");
                 finished = drawSamples(*_renderParam->executor());
+                utilityProfile::markPhase("cpu: samples drawn");
             }
             if (onCpu || renderedOn != "CPU") {
                 const std::string why = (device == Device::Cpu) ? std::string("Device is CPU") : !unavailable.empty() ? unavailable

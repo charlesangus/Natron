@@ -1452,8 +1452,8 @@ public:
     /**
      * @brief Refreshes what the GUI shows of this node's metadata at time, the timeline's current
      * frame: the bit-depth, pixel aspect ratio and frame rate warnings, then
-     * onCurrentFrameMetadataChanged() when that frame's answer differs from the last one shown,
-     * or always with force, which a change of the node's hash or inputs sets. No render reads
+     * onCurrentFrameMetadataChanged() when that frame's answer or the node's metadata revision
+     * (see Node::onMetadataChangedUnderSameHash()) differs from the last one shown, or always with force, which a change of the node's hash or inputs sets. No render reads
      * what this sets. Main thread only.
      **/
     void refreshCurrentFrameMetadata(double time, bool force);

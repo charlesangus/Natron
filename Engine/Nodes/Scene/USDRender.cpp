@@ -3484,10 +3484,12 @@ USDRender::followRenderedAovs(U64 hash,
     }
     // The layers and metadata change under the same hash, and the readers are refreshed on the main thread.
     if (layersChanged || metadataChanged) {
-        QMetaObject::invokeMethod(this, [this, layersChanged]() {
+        QMetaObject::invokeMethod(this, [this, layersChanged, metadataChanged, time]() {
             invalidateOutputMetadata();
-            if (layersChanged) {
-                // The layers moved under an unchanged hash, so nothing else re-lists the layer menus downstream, the viewers' among them.
+            // The layers, or the metadata the panels downstream list (a Cryptomatte's layer sets), moved under an
+            // unchanged hash, so nothing else refreshes the menus downstream, the viewers' among them. Another
+            // frame's metadata reaches them when the timeline moves there.
+            if (layersChanged || (metadataChanged && (getCurrentTime() == time))) {
                 refreshMetadataSideEffects();
             } }, Qt::QueuedConnection);
     }

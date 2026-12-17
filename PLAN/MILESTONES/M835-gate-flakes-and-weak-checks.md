@@ -173,3 +173,8 @@ Seven gate failures and weak checks that surfaced on remote gates and in reviews
   - **Fix:** the font tag is now added only when the formatting is edited (`KnobGuiString::valueWithFontTag()`).
   - **Gate:** m114_rebuild_undo passes 40/40 (run 50139444302), as do m114_presets, m101, m338, m397, m56, m585 and shader_graph_nodes.
   - **Pre-existing:** m114_global_undo (1 failure) and m114_python_undo (2 failures) fail identically on the build from before the fix (run 50125642858). Filed to the inbox.
+- 2026-12-17 — P8.T1 and P8.T2 are in b99e97af2c. Confirmation by repeat gate is still to come.
+  - **Evidence:** in debug repeat run 50139376799 (30 iterations, `--repeat-parallel 8`, probes on), iteration 19 failed `AnEngineLostTwiceRendersTheFinalSamplesWithAWarning`. Logs are kept in `.local/tmp/m835-p8-evidence/`.
+  - **Cause:** Cycles reports converged while its stats still say "Sample 63/64" (`fractionDone` 0.984375). The pass is then published final with 63 of 64 samples. 1 of 140 accepted convergences was short, and 21 of 220 converged frames lacked "Rendering Done". The test waits on the right signal. The original 61/64 failures are inferred to be the same race with a 3-sample last batch.
+  - **Fix:** on an accepted Cycles frame, `HydraRenderImpl.cpp` now waits up to 250 ms for "Rendering Done", stopping on cancel, then recounts the samples.
+  - **Probes:** the pass probe is kept behind `NATRON_TEST_PROBE`. The rest were removed.

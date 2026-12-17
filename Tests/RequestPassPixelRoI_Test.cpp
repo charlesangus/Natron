@@ -25,6 +25,8 @@
 
 #include "Global/Macros.h"
 
+#include <cmath>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -108,46 +110,43 @@ describe(const RectI& r)
     return ss.str();
 }
 
-// What the canonical RoI covers at level and par, a side at the infinite flag kept at it. RectD::toPixelEnclosing()
-// converts each side on its own, so the finite sides are converted with the infinite ones zeroed.
+// The level-0 pixels a canonical window covers at par, a side at the infinite flag kept at it.
 RectI
-expectedPixelRoI(const RectD& canonical,
-                 unsigned int level,
-                 double par)
+pixelWindow(const RectD& canonical,
+            double par)
 {
     const bool x1Infinite = canonical.x1 <= kOfxFlagInfiniteMin;
     const bool y1Infinite = canonical.y1 <= kOfxFlagInfiniteMin;
     const bool x2Infinite = canonical.x2 >= kOfxFlagInfiniteMax;
     const bool y2Infinite = canonical.y2 >= kOfxFlagInfiniteMax;
-    RectD finite = canonical;
-    if (x1Infinite) {
-        finite.x1 = 0.;
-    }
-    if (y1Infinite) {
-        finite.y1 = 0.;
-    }
-    if (x2Infinite) {
-        finite.x2 = 0.;
-    }
-    if (y2Infinite) {
-        finite.y2 = 0.;
-    }
-    RectI ret = finite.toPixelEnclosing(level, par);
-    if (x1Infinite) {
-        ret.x1 = kOfxFlagInfiniteMin;
-    }
-    if (y1Infinite) {
-        ret.y1 = kOfxFlagInfiniteMin;
-    }
-    if (x2Infinite) {
-        ret.x2 = kOfxFlagInfiniteMax;
-    }
-    if (y2Infinite) {
-        ret.y2 = kOfxFlagInfiniteMax;
-    }
 
-    return ret;
+    return RectI(x1Infinite ? kOfxFlagInfiniteMin : (int)std::floor(canonical.x1 / par),
+                 y1Infinite ? kOfxFlagInfiniteMin : (int)std::floor(canonical.y1),
+                 x2Infinite ? kOfxFlagInfiniteMax : (int)std::ceil(canonical.x2 / par),
+                 y2Infinite ? kOfxFlagInfiniteMax : (int)std::ceil(canonical.y2));
 }
+
+int
+floorDivide(int v,
+            int d)
+{
+    return (v >= 0) ? (v / d) : -((-v + d - 1) / d);
+}
+
+// The smallest window at level enclosing a level-0 one, a side at the infinite flag kept at it.
+RectI
+windowAtLevel(const RectI& levelZero,
+              unsigned int level)
+{
+    const int d = 1 << level;
+
+    return RectI((levelZero.x1 <= kOfxFlagInfiniteMin) ? kOfxFlagInfiniteMin : floorDivide(levelZero.x1, d),
+                 (levelZero.y1 <= kOfxFlagInfiniteMin) ? kOfxFlagInfiniteMin : floorDivide(levelZero.y1, d),
+                 (levelZero.x2 >= kOfxFlagInfiniteMax) ? kOfxFlagInfiniteMax : -floorDivide(-levelZero.x2, d),
+                 (levelZero.y2 >= kOfxFlagInfiniteMax) ? kOfxFlagInfiniteMax : -floorDivide(-levelZero.y2, d));
+}
+
+typedef std::map<NodePtr, RectI> ExpectedWindows;
 
 const NodeFrameRequest*
 entryOf(const FrameRequestMap& request,
@@ -233,11 +232,14 @@ protected:
         return metadata->getPixelAspectRatio(-1);
     }
 
-    // Checks the planned pixel RoI of every frame/view of request against its canonical RoI at the
-    // node's own ratio, at each level, and returns how many frame/views it checked.
-    int checkPixelRoIs(const FrameRequestMap& request)
+    // Checks that every frame/view of a node in expected plans the level-0 pixel window it maps the node to,
+    // that every frame/view's planned window at each level is the smallest enclosing its level-0 one,
+    // and that each node in expected was planned. Returns how many frame/views it checked.
+    int checkPixelRoIs(const FrameRequestMap& request,
+                       const ExpectedWindows& expected)
     {
         int checked = 0;
+        std::map<NodePtr, bool> seen;
 
         for (FrameRequestMap::const_iterator entry = request.begin(); entry != request.end(); ++entry) {
             if (!entry->first.node || !entry->second) {
@@ -245,25 +247,31 @@ protected:
                 continue;
             }
             const std::string name = entry->first.node->getScriptName_mt_safe();
-            const double par = ownPar(entry->first.node);
+            const ExpectedWindows::const_iterator window = expected.find(entry->first.node);
             for (NodeFrameViewRequestData::const_iterator fv = entry->second->frames.begin(); fv != entry->second->frames.end(); ++fv) {
-                const RectD& canonical = fv->second.finalData.finalRoi;
-                EXPECT_EQ(expectedPixelRoI(canonical, 0, par), fv->second.finalData.finalPixelRoI)
-                    << name << " at " << fv->first.time << ": " << describe(fv->second.finalData.finalPixelRoI);
+                const RectI& levelZero = fv->second.finalData.finalPixelRoI;
+                if (window != expected.end()) {
+                    seen[entry->first.node] = true;
+                    EXPECT_EQ(window->second, levelZero) << name << " at " << fv->first.time << ": planned " << describe(levelZero) << ", expected "
+                                                         << describe(window->second);
+                }
                 for (unsigned int level = 0; level <= kMaxCheckedLevel; ++level) {
                     RectI planned;
                     if (!entry->second->getFrameViewPixelRoI(fv->first.time, fv->first.view, level, &planned)) {
                         ADD_FAILURE() << name << " at " << fv->first.time << " has no pixel RoI";
                         break;
                     }
-                    const RectI expected = expectedPixelRoI(canonical, level, par);
-                    if (!(planned == expected)) {
+                    const RectI atLevel = windowAtLevel(levelZero, level);
+                    if (!(planned == atLevel)) {
                         ADD_FAILURE() << name << " at " << fv->first.time << " level " << level << ": planned " << describe(planned) << ", expected "
-                                      << describe(expected);
+                                      << describe(atLevel);
                     }
                 }
                 ++checked;
             }
+        }
+        for (ExpectedWindows::const_iterator window = expected.begin(); window != expected.end(); ++window) {
+            EXPECT_TRUE(seen[window->first]) << window->first->getScriptName_mt_safe() << " was not planned";
         }
 
         return checked;
@@ -292,8 +300,9 @@ protected:
     }
 };
 
-// A ratio-2 node's pixel RoI is its canonical RoI halved horizontally, its input's at ratio 1, at
-// every level; the odd window edges make each rounding step count.
+// A ratio-2 node's pixel RoI is its canonical RoI halved horizontally. Its ratio-1 input is read
+// through a clip at ratio 2, so it is planned over the same columns. The odd window edges make each
+// rounding step count.
 TEST_F(RequestPassPixelRoI, RatioTwoNodeAtMipmapZero)
 {
     NodePtr source = makeSource();
@@ -301,9 +310,11 @@ TEST_F(RequestPassPixelRoI, RatioTwoNodeAtMipmapZero)
     ASSERT_NE(nullptr, crop.get());
     ASSERT_EQ(1., ownPar(source));
 
+    const RectD window(3., 5., 71., 33.);
+    const RectI columns = pixelWindow(window, 2.);
     FrameRequestMap request;
-    ASSERT_TRUE(plan(crop, 0, RectD(3., 5., 71., 33.), &request));
-    EXPECT_GE(checkPixelRoIs(request), 2);
+    ASSERT_TRUE(plan(crop, 0, window, &request));
+    EXPECT_GE(checkPixelRoIs(request, { { crop, columns }, { source, columns } }), 2);
 
     const NodeFrameRequest* cropEntry = entryOf(request, crop);
     ASSERT_NE(nullptr, cropEntry);
@@ -318,13 +329,15 @@ TEST_F(RequestPassPixelRoI, RatioTwoNodeAtMipmapOne)
     NodePtr crop = makeRatioTwoCrop(source);
     ASSERT_NE(nullptr, crop.get());
 
+    const RectD window(3., 5., 71., 33.);
+    const RectI columns = pixelWindow(window, 2.);
     FrameRequestMap request;
-    ASSERT_TRUE(plan(crop, 1, RectD(3., 5., 71., 33.), &request));
-    EXPECT_GE(checkPixelRoIs(request), 2);
+    ASSERT_TRUE(plan(crop, 1, window, &request));
+    EXPECT_GE(checkPixelRoIs(request, { { crop, columns }, { source, columns } }), 2);
 }
 
-// Identities forwarding to their input a frame earlier add entries at other times, each planned
-// at its own node's ratio.
+// Identities forwarding to their input a frame earlier add entries at other times. The identity Crop
+// reads at ratio 2 forwards those columns, at its own ratio 1, to the nodes it passes through.
 TEST_F(RequestPassPixelRoI, IdentityHopChain)
 {
     NodePtr frameValue = createNode(QString::fromUtf8(kTestPluginIDFrameValue));
@@ -338,9 +351,15 @@ TEST_F(RequestPassPixelRoI, IdentityHopChain)
     NodePtr crop = makeRatioTwoCrop(second);
     ASSERT_NE(nullptr, crop.get());
 
+    ASSERT_EQ(1., ownPar(frameValue));
+    ASSERT_EQ(1., ownPar(first));
+    ASSERT_EQ(1., ownPar(second));
+
+    const RectD window(1., 3., 29., 31.);
+    const RectI columns = pixelWindow(window, 2.);
     FrameRequestMap request;
-    ASSERT_TRUE(plan(crop, 1, RectD(1., 3., 29., 31.), &request));
-    EXPECT_GE(checkPixelRoIs(request), 4);
+    ASSERT_TRUE(plan(crop, 1, window, &request));
+    EXPECT_GE(checkPixelRoIs(request, { { crop, columns }, { second, columns }, { first, columns }, { frameValue, columns } }), 4);
 
     const NodeFrameRequest* sourceEntry = entryOf(request, frameValue);
     ASSERT_NE(nullptr, sourceEntry);
@@ -366,13 +385,14 @@ TEST_F(RequestPassPixelRoI, NodePullingInputsAtScaleOne)
     NodePtr crop = makeRatioTwoCrop(fullScale);
     ASSERT_NE(nullptr, crop.get());
 
+    const RectD window(3., 5., 71., 33.);
+    const RectI columns = pixelWindow(window, 2.);
     FrameRequestMap request;
-    ASSERT_TRUE(plan(crop, 1, RectD(3., 5., 71., 33.), &request));
-    EXPECT_GE(checkPixelRoIs(request), 3);
+    ASSERT_TRUE(plan(crop, 1, window, &request));
+    EXPECT_GE(checkPixelRoIs(request, { { crop, columns }, { fullScale, columns } }), 3);
 }
 
-// Extending a planned frame merges each entry's pixel RoI as its canonical one, so the invariant
-// still holds after the extension.
+// Extending a planned frame grows each entry's pixel RoI to the bounding box of both windows.
 TEST_F(RequestPassPixelRoI, ContinuationExtension)
 {
     NodePtr source = makeSource();
@@ -392,27 +412,27 @@ TEST_F(RequestPassPixelRoI, ContinuationExtension)
                                        false /*isAnalysis*/,
                                        false /*draftMode*/,
                                        RenderStatsPtr());
+    const RectD planned(3., 5., 41., 33.);
+    const RectD extended(41., 7., 77., 39.);
+    const RectI plannedColumns = pixelWindow(planned, 2.);
+    RectI mergedColumns = plannedColumns;
+    mergedColumns.merge(pixelWindow(extended, 2.));
     FrameRequestMap request;
-    ASSERT_NE(eStatusFailed, EffectInstance::computeRequestPass(kTime, ViewIdx(0), 0 /*mipmapLevel*/, RectD(3., 5., 41., 33.), crop, request));
+    ASSERT_NE(eStatusFailed, EffectInstance::computeRequestPass(kTime, ViewIdx(0), 0 /*mipmapLevel*/, planned, crop, request));
     frameArgs.updateNodesRequest(request);
-    EXPECT_GE(checkPixelRoIs(request), 2);
+    EXPECT_GE(checkPixelRoIs(request, { { crop, plannedColumns }, { source, plannedColumns } }), 2);
 
     RequestPassRoot extension;
     extension.node = crop;
     extension.time = kTime;
     extension.view = ViewIdx(0);
     extension.mipmapLevel = 0;
-    extension.roi = RectD(41., 7., 77., 39.);
+    extension.roi = extended;
     std::vector<RequestPassNewWork> newWork;
     ASSERT_NE(eStatusFailed, EffectInstance::extendRequestPass(std::vector<RequestPassRoot>(1, extension), request, &newWork));
     EXPECT_FALSE(newWork.empty());
-    EXPECT_GE(checkPixelRoIs(request), 2);
-
-    const NodeFrameRequest* cropEntry = entryOf(request, crop);
-    ASSERT_NE(nullptr, cropEntry);
-    RectI planned;
-    ASSERT_TRUE(cropEntry->getFrameViewPixelRoI(kTime, ViewIdx(0), 0, &planned));
-    EXPECT_EQ(RectI(1, 5, 39, 39), planned) << describe(planned);
+    EXPECT_EQ(RectI(1, 5, 39, 39), mergedColumns) << describe(mergedColumns);
+    EXPECT_GE(checkPixelRoIs(request, { { crop, mergedColumns }, { source, mergedColumns } }), 2);
 }
 
 // An infinite request stays infinite in pixels at every level instead of wrapping around.
@@ -422,9 +442,11 @@ TEST_F(RequestPassPixelRoI, InfiniteRoIStaysInfinite)
     NodePtr crop = makeRatioTwoCrop(source);
     ASSERT_NE(nullptr, crop.get());
 
+    // The Crop reads its source over its 50 x 40 format only.
+    const RectI infinite(kOfxFlagInfiniteMin, kOfxFlagInfiniteMin, kOfxFlagInfiniteMax, kOfxFlagInfiniteMax);
     FrameRequestMap request;
     ASSERT_TRUE(plan(crop, 0, RectD(kOfxFlagInfiniteMin, kOfxFlagInfiniteMin, kOfxFlagInfiniteMax, kOfxFlagInfiniteMax), &request));
-    EXPECT_GE(checkPixelRoIs(request), 1);
+    EXPECT_GE(checkPixelRoIs(request, { { crop, infinite }, { source, RectI(0, 0, 50, 40) } }), 1);
 
     const NodeFrameRequest* cropEntry = entryOf(request, crop);
     ASSERT_NE(nullptr, cropEntry);

@@ -326,12 +326,16 @@ struct FrameViewRequestGlobalData
 
 struct FrameViewRequestFinalData
 {
-    RectD finalRoi;
-
-    /// The pixels finalRoi covers at mipmap level 0 on the node's own pixel grid. A side of finalRoi
-    /// at the infinite flag stays at it here.
+    /// The bounding box of every region the frame/view's consumers read, in pixels at mipmap level 0
+    /// on the node's own pixel grid. A side at the infinite flag stays at it.
     RectI finalPixelRoI;
 };
+
+/**
+ * @brief The canonical rectangle a level-0 pixel RoI covers at pixel aspect par, a side at the infinite
+ * flag kept at it.
+ **/
+RectD levelZeroCanonicalWindow(const RectI& pixel, double par);
 
 struct FrameViewPerRequestData
 {
@@ -425,8 +429,6 @@ public:
     /// Under a nonzero context key, the extra action-cache state the node keeps for this entry.
     std::shared_ptr<void> actionsCacheReservation;
 
-    bool getFrameViewCanonicalRoI(double time, ViewIdx view, RectD* roi) const;
-
     /**
      * @brief The planned pixel RoI of the frame/view at mipmap level, the smallest one enclosing its
      * level-0 pixel RoI. Sides at the infinite flag stay at it. False when the frame/view is not planned.
@@ -490,15 +492,16 @@ struct RequestPassRoot {
 };
 
 /**
- * @brief A region an incremental request pass added to an entry's final RoI: the whole request when
- * the entry is new, otherwise one of the disjoint rectangles the merged final RoI covers and the
- * previous one did not. A region already inside it is not reported.
+ * @brief A region an incremental request pass added to an entry's final pixel RoI, at mipmap level 0 on
+ * the node's own pixel grid: the whole request when the entry is new, otherwise one of the disjoint
+ * rectangles the merged final RoI covers and the previous one did not. A region already inside it is
+ * not reported.
  **/
 struct RequestPassNewWork {
     NodeCtxKey key;
     double time = 0.;
     ViewIdx view;
-    RectD roi;
+    RectI roi;
 };
 
 /**

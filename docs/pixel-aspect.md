@@ -7,6 +7,38 @@ numbers predate M300; every site below was found again with `git grep`.
 The user's framing (2026-11-07): pixel aspect is display metadata and a pixel is still a pixel, so
 question the conversions before patching.
 
+## Outcome
+
+The user chose Option A (2026-12-16). Option B was declined. The model now in force:
+
+- **Pixel aspect is applied once, where a consumer's RoI action answers, at its clip ratio.** The
+  request pass converts each input's canonical RoI to level-0 pixels at the consumer's clip ratio
+  `par(inputNb)` and plans the input for those pixels. The input's RoI action gets that window
+  back in its own canonical coordinates, at its own ratio and clipped to its RoD; the plan itself
+  and the identity check keep it unclipped. A window read at the input's
+  own ratio is passed on unconverted, so a graph whose nodes share one ratio plans exactly the
+  regions it did before.
+- **The plan is in pixels.** Each frame/view keeps one level-0 pixel RoI on the node's own grid
+  (`FrameViewRequestFinalData::finalPixelRoI`), merged as a bounding box and enclosed at a task's
+  mipmap level by `NodeFrameRequest::getFrameViewPixelRoI`. The scheduler, getImage, the render
+  action's prefetch, the frame store, the deep path and the GPU source region all read it. An
+  incremental pass reports its new work as level-0 pixel rectangles. There is no canonical final RoI.
+  Where an action still needs canonical coordinates (context node requests, a getImage roto input),
+  the plan is converted back at the node's own ratio.
+- **The region a node reads is the region its input is rendered for.** getImage's `*roiPixel` and
+  the input render share one region, so a tile no longer depends on what the cache holds. Outside a
+  plan, a region converts once: the input's RoD at the input's own ratio, any other region at the
+  consumer's clip ratio.
+- **Pixel aspect is not in image keys.** ImageKey has no pixel aspect field (K1-K7). A ratio change
+  reaches the node hash through its source, as before.
+- **The GPU contract** (Engine/Nodes/Image/ResampleExecutor.h, `resampleGpuSourceRoI` and
+  `recordResampleGpu`) reads the source at the source clip's pixel aspect ratio, for both the matrix
+  form and the offset form with `kClipsSourceToRoI`.
+
+Unchanged and filed as a follow-up: `transformInputRois` (T1), which still uses the node's own ratio
+on both sides of a concatenated matrix, and the identity-split RoD intersection (RR7). Rows the fix
+changed are marked **Done** in the audit below; every other row describes code the fix left alone.
+
 ## Spaces
 
 - **Canonical**: `x_c = x_p * par / scale`, `y_c = y_p / scale`. Region-of-definition and
@@ -39,20 +71,20 @@ later rows read.
 
 | # | Site | Pixel aspect | Maps | Purpose | Removing it changes pixels? |
 | --- | --- | --- | --- | --- | --- |
-| K1 | Engine/EffectInstance.cpp:1016 `outputCacheKey` | constant `1.` | key field | the one place renderRoI, probe and scheduler build an ImageKey | No. Every caller passes this; the field is always 1 |
-| K2 | Engine/ImageKey.cpp:60, :76-82, :185, :202; ImageKey.h:50 | stored `_pixelAspect` | key field | hashed and compared | No. Constant 1 everywhere (K1, K5, K6); dropping it only changes the hash layout |
-| K3 | Engine/Image.cpp:817 | `key._pixelAspect` | disk-tier entry bytes | serialises the key into a disk-tier entry | No. Dropping it changes the entry layout, which the build identity already re-keys |
-| K4 | Engine/ImageSerialization.h:67; Engine/ViewIdxSerialization.h:61 | `_pixelAspect` | boost archive | legacy serialisation | No |
-| K5 | Engine/EffectInstanceRenderDeep.cpp:691 | constant `1.` | key field | flattened deep layers' ImageKey | No |
-| K6 | Engine/GpuRegionTask.cpp:809-820 | constant `1.` in `layout.key` | key field | device image's key, so OfxClipInstance tells fetched images apart | No |
-| K7 | Engine/RenderScheduler.cpp:1647 | constant `1.` via K1 | key field | placement and store key for a task | No |
+| K1 | Engine/EffectInstance.cpp:1016 `outputCacheKey` | constant `1.` | key field | the one place renderRoI, probe and scheduler build an ImageKey | No. Every caller passes this; the field is always 1. **Done**: the key has no pixel aspect field; `outputCacheKey` passes none |
+| K2 | Engine/ImageKey.cpp:60, :76-82, :185, :202; ImageKey.h:50 | stored `_pixelAspect` | key field | hashed and compared | No. Constant 1 everywhere (K1, K5, K6); dropping it only changes the hash layout. **Done**: the field, its hash append and its equality term are removed |
+| K3 | Engine/Image.cpp:817 | `key._pixelAspect` | disk-tier entry bytes | serialises the key into a disk-tier entry | No. Dropping it changes the entry layout, which the build identity already re-keys. **Done**: the disk-tier entry no longer stores it |
+| K4 | Engine/ImageSerialization.h:67; Engine/ViewIdxSerialization.h:61 | `_pixelAspect` | boost archive | legacy serialisation | No. **Done**: removed from both archives |
+| K5 | Engine/EffectInstanceRenderDeep.cpp:691 | constant `1.` | key field | flattened deep layers' ImageKey | No. **Done**: no longer passed |
+| K6 | Engine/GpuRegionTask.cpp:809-820 | constant `1.` in `layout.key` | key field | device image's key, so OfxClipInstance tells fetched images apart | No. **Done**: no longer passed |
+| K7 | Engine/RenderScheduler.cpp:1647 | constant `1.` via K1 | key field | placement and store key for a task | No. **Done**: no longer passed |
 | K8 | Engine/DeepImageKey.h:46-49 | none | — | DeepImageKey has no pixel aspect field | — |
 
-docs/cache-invalidation/image-caches.md:32 records `_pixelAspect` as "always `1.`" and lists "the
-real pixel aspect" under Omits; docs/cache-invalidation/gpu.md:77-78 says the placement probe "tries
-both `fullScale` flags with pixel aspect 1". Both are still true. The key never needed the pixel
-aspect: a pixel aspect change reaches the node hash through its source (a Read's knob through input
-hashes, the project format through the project digest, keys.md:20 and :113).
+At the audit, docs/cache-invalidation/image-caches.md recorded the key field as always `1.`, and
+docs/cache-invalidation/gpu.md had the placement probe use that constant; both now say the key has no
+pixel aspect. The key never needed the pixel aspect: a pixel aspect change reaches the node hash
+through its source (a Read's knob through input hashes, the project format through the project
+digest, keys.md:20 and :113).
 
 ### Cache fit and probe (M300)
 
@@ -70,9 +102,9 @@ hashes, the project format through the project digest, keys.md:20 and :113).
 | # | Site | Pixel aspect | Maps | Purpose | Removing it changes pixels? |
 | --- | --- | --- | --- | --- | --- |
 | G1 | :2269 | this node's clip, `par(inputNb)` (forced to output for a single-ratio node) | — | the `par` the rest of getImage uses | — |
-| G2 | :2282 | clip | consumer canonical RoI → pixels | `pixelRoI`, returned as `*roiPixel`: the region the caller is told it may read | Yes. **Disagrees with G4** when clip ≠ input's own |
+| G2 | :2282 | clip | consumer canonical RoI → pixels | `pixelRoI`, returned as `*roiPixel`: the region the caller is told it may read | Yes. **Disagrees with G4** when clip ≠ input's own. **Done**: in a planned render `pixelRoI` is the planned pixel RoI of the input, made at this clip's ratio; outside a plan the input's RoD converts at the input's own ratio and any other region at the clip's |
 | G3 | :2292 | clip | — | roto stroke image during painting | Yes (roto) |
-| G4 | :2391-2392 | input's own `par(-1)` | consumer canonical RoI → input pixels | `inputPixelRoI`: the region the input is rendered for and the frame store is asked for (added by M300) | Yes. **Disagrees with G2** |
+| G4 | :2391-2392 | input's own `par(-1)` | consumer canonical RoI → input pixels | `inputPixelRoI`: the region the input is rendered for and the frame store is asked for (added by M300) | Yes. **Disagrees with G2**. **Done**: `inputPixelRoI` is `pixelRoI`, so G2 and G4 agree |
 | G5 | :2459, :2465 | clip | input canonical RoD → pixels, image labelled clip | zero plane for a colourless input, bounds `pixelRoI ∩ RoD` | Yes; mixes the input's RoD with the clip's grid |
 | G6 | :2510-2512 | clip | input RoD → level-0 pixels, image labelled clip | upscale for a node without render scale | Yes; labels input pixels with the clip ratio |
 | G7 | :2521 | clip | `pixelRoI` level → 0 | rescales the reported region | Round trip |
@@ -91,7 +123,7 @@ hashes, the project format through the project digest, keys.md:20 and :113).
 
 | # | Site | Pixel aspect | Maps | Purpose | Removing it changes pixels? |
 | --- | --- | --- | --- | --- | --- |
-| T1 | Engine/EffectInstance.cpp:3403-3405 `transformInputRois` | node's own, both sides | canonical ↔ pixel around a pixel-space matrix | moves an input RoI through a concatenated transform | Yes. For a node with several clip ratios the input side should be the input's; suspect, not the reported bug |
+| T1 | Engine/EffectInstance.cpp:3403-3405 `transformInputRois` | node's own, both sides | canonical ↔ pixel around a pixel-space matrix | moves an input RoI through a concatenated transform | Yes. For a node with several clip ratios the input side should be the input's; suspect, not the reported bug. Unchanged by the fix; filed as a follow-up |
 | T2 | Engine/ParallelRenderArgs.cpp:1101, :1276 | node's own | — | passes T1's `par` from the request pass | as T1 |
 
 ### Request pass and scheduler
@@ -99,8 +131,8 @@ hashes, the project format through the project digest, keys.md:20 and :113).
 | # | Site | Pixel aspect | Maps | Purpose | Removing it changes pixels? |
 | --- | --- | --- | --- | --- | --- |
 | P1 | Engine/ParallelRenderArgs.cpp:1144 | node's own | render window → pixels | identity region | Yes |
-| P2 | Engine/ParallelRenderArgs.cpp:474, :500 | input's own | planned canonical RoI → input pixels | input pre-render region in the render action's prefetch | Yes; same choice as G4 |
-| S1 | Engine/RenderScheduler.cpp:772-774 | node's own | merged canonical `finalRoi` → pixels | the pixel region a task renders: every consumer's canonical request, merged, then converted once at the producer's ratio | Yes. This is where a single-ratio consumer's request lands in the wrong columns |
+| P2 | Engine/ParallelRenderArgs.cpp:474, :500 | input's own | planned canonical RoI → input pixels | input pre-render region in the render action's prefetch | Yes; same choice as G4. **Done**: the planned pixel RoI; outside a plan the region converts at the consumer's clip ratio |
+| S1 | Engine/RenderScheduler.cpp:772-774 | node's own | merged canonical `finalRoi` → pixels | the pixel region a task renders: every consumer's canonical request, merged, then converted once at the producer's ratio | Yes. This is where a single-ratio consumer's request lands in the wrong columns. **Done**: the task renders the planned level-0 pixel RoI (`finalPixelRoI`), enclosed at its level; there is no canonical final RoI any more |
 | S2 | Engine/RenderScheduler.cpp:790-792 | node's own | RoD → pixels | task RoD and size estimate | Yes |
 | S3 | Engine/RenderScheduler.cpp:1548 | finer device image's | RoD → pixels | reuses a finer device image | Yes |
 | S4 | Engine/GpuRegionTask.cpp:809 | node's own | — | `layout.par`, label of a device image | Label |
@@ -117,7 +149,7 @@ hashes, the project format through the project digest, keys.md:20 and :113).
 | RR4 | :934, :966 | own | level ↔ 0 | full-scale RoI | Round trip |
 | RR5 | :976 | own | pixel RoI → canonical | canonical RoI of the render | Yes |
 | RR6 | :1310 | own | paint stroke bbox → pixels | stroke clearing | Yes |
-| RR7 | :1483 | own | intersection of the inputs' canonical RoDs → pixels | identity-split optimisation | Yes; inputs' RoDs at this node's ratio |
+| RR7 | :1483 | own | intersection of the inputs' canonical RoDs → pixels | identity-split optimisation | Yes; inputs' RoDs at this node's ratio. Unchanged by the fix; filed as a follow-up |
 | RR8 | :1581 | own | rect → canonical | render window handed to `renderInputImagesForRoI` and the RoI action | Yes |
 | RR9 | :1658 (→ EffectInstance.cpp:3311-3347) | own | — | `allocateImageLayer` label; bounds are passed in | Label |
 | RR10 | :1679-1684 | own; cached image's | RoD → pixels | downscale of a cached full-scale image | Yes |
@@ -143,7 +175,7 @@ hashes, the project format through the project digest, keys.md:20 and :113).
 | --- | --- | --- | --- | --- | --- |
 | D1 | :244, :263 | own | RoD → pixels | clips the deep RoI | Yes |
 | D2 | :388 | own | bounds to render → canonical | window for the RoI action | Yes |
-| D3 | :419 | input's own | input canonical RoI → input pixels | deep input render region | Yes. Same choice as G4, and the same bug for a single-ratio deep node: its op reads input samples at its own indices, the lookup (:136-160) serves a larger cached entry when one exists, and a fresh render covers only the input-ratio region |
+| D3 | :419 | input's own | input canonical RoI → input pixels | deep input render region | Yes. Same choice as G4, and the same bug for a single-ratio deep node: its op reads input samples at its own indices, the lookup (:136-160) serves a larger cached entry when one exists, and a fresh render covers only the input-ratio region. **Done**: at this node's clip ratio `par(i)` |
 | D4 | :639, :747 | own | RoD → pixels | flattened bounds | Yes |
 | D5 | :778 | own | — | flattened image label | Label |
 
@@ -167,7 +199,7 @@ hashes, the project format through the project digest, keys.md:20 and :113).
 | N2 | :480, :535 | via G2 | — | CPU offset form: `readable = srcBounds ∩ srcRoI`, `srcRoI` = G2 | the clip that makes the bug visible |
 | N3 | :927 | input's own | source RoD → pixels | GPU: valid part of the source buffer | Yes |
 | N4 | :936 | clip | source canonical RoI → pixels | GPU offset form `clipSourceToRoI`, mirroring N2 | Yes; this is the GPU contract below |
-| N5 | :883-893 `resampleGpuSourceRoI` | input's own | source canonical RoI → pixels | GPU source region (matrix form, and `getGpuInputRoI`) | Yes; mirrors G4 |
+| N5 | :883-893 `resampleGpuSourceRoI` | input's own | source canonical RoI → pixels | GPU source region (matrix form, and `getGpuInputRoI`) | Yes; mirrors G4. **Done**: at the source clip's ratio `par(sourceInput)`, the region the source is planned for |
 
 Adjacent and outside the RoI/RoD/key scope, not counted: Engine/OfxClipInstance.cpp:1614 and :1630
 give an OpenFX plug-in the image's own ratio for its RoD in pixels while the clip reports M4's;
@@ -202,8 +234,10 @@ contract: Tests/Native/NativeCropGpu_Test.cpp:240-266 (`InputRegionIsTheNodesReg
 ratios 1 and 2) and the case "format reformat soft anamorphic" (:124), rendered through
 `renderNodePlanesDirect`, which bypasses the caches (:285-287).
 
-So the contract writes the empty-cache CPU result into the GPU path: the GPU source is the input
-task's buffer (rendered for S1's region, input ratio), clipped at the clip ratio.
+So the contract wrote the empty-cache CPU result into the GPU path: the GPU source was the input
+task's buffer (rendered for S1's region, input ratio), clipped at the clip ratio. The quotes above are
+the text at the audit; the contract now reads the source at the source clip's pixel aspect ratio (see
+Outcome).
 
 ## Why the tile depends on the cache
 
@@ -243,13 +277,13 @@ Both options give the same pixels: a single-ratio consumer's request becomes sou
 consumer's clip ratio, exactly once, which is what "a pixel is a pixel" means for regions. They
 differ in where that happens.
 
-### Option A: pixel-space RoI, no pixel aspect past the action boundary
+### Option A: pixel-space RoI, no pixel aspect past the action boundary (chosen)
 
 Convert each input's canonical RoI to pixels once, where the consumer's RoI action answers, at the
 consumer's clip ratio, and carry pixel RoIs (with their mipmap level) through the request pass, the
 scheduler, getImage, the frame store, deep and the GPU. Pixel aspect then only appears where a node's
 own action converts its own canonical values (R1, R2, RR5, D2) and in display and transforms. Drop
-`_pixelAspect` from ImageKey.
+the pixel aspect field from ImageKey.
 
 - Files: Engine/ParallelRenderArgs.cpp and FrameViewRequest (merge in pixels; `finalRoi` becomes a
   pixel rect per level), Engine/RenderScheduler.cpp, Engine/EffectInstance.cpp (getImage,
@@ -267,14 +301,14 @@ own action converts its own canonical values (R1, R2, RR5, D2) and in display an
   made trivial; transform concatenation (T1) and identity splits (RR7) expect canonical; a regression
   in RoI planning shows up as missing tiles everywhere, not only at ratio 2.
 
-### Option B: rescale at the one boundary, keep today's model
+### Option B: rescale at the one boundary, keep today's model (declined)
 
 In `getRegionsOfInterest_public` (Engine/EffectInstance.cpp:5991-6009), for a node without
 `supportsMultipleClipPARs()`, scale each input's canonical RoI in x by `inputPar / clipPar`, so the
 canonical RoI is in the input's own canonical space. Then every later conversion at the input's own
 ratio (S1, G4, P2, C5, D3, N5) lands on the columns the consumer reads. getImage's G2 switches to the
 input's own ratio, so `*roiPixel` equals the rendered region, and N4 does the same. Optionally drop
-`_pixelAspect` from ImageKey (K1-K7), which changes no pixel.
+the pixel aspect field from ImageKey (K1-K7), which changes no pixel.
 
 - Files: Engine/EffectInstance.cpp, Engine/Nodes/Image/ResampleExecutor.cpp and .h, docs
   (this note, docs/cache-invalidation/image-caches.md, gpu.md). With the key cleanup add
@@ -293,7 +327,7 @@ input's own ratio, so `*roiPixel` equals the rendered region, and N4 does the sa
 
 ### Recommendation
 
-Option B. It applies the user's model to regions (the consumer's view of pixels decides what an input
+Declined: the user chose Option A (see Outcome). The recommendation as made was Option B. It applies the user's model to regions (the consumer's view of pixels decides what an input
 renders), changes three code files plus docs, leaves every ratio-1 graph bit-identical, and fixes the
 CPU, GPU and deep paths together because they all draw their RoIs from `getRegionsOfInterest_public`.
 Option A reaches the same pixels with a rewrite of the request pass and a much larger regression

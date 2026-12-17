@@ -122,6 +122,14 @@ render-hashed or not. The overrides of `EffectInstance::dependsOnProjectFrameRan
 (EffectInstance.h:1886, default false) that return true: OfxEffectInstance.h:198,
 DiskCacheNode.cpp:206, NativeWrite.cpp:1698, USDWrite.cpp:554.
 
+### Pixel aspect
+
+No image key carries a pixel aspect: ImageKey and DeepImageKey have no such field. A ratio edit
+moves the node hash through its source instead, a Read's knob through the input hashes and the
+project format through the project digest above. The regions a render plans are level-0 pixel
+rectangles on each node's own grid; pixel aspect is applied once, where a consumer's RoI action
+answers, at the consumer's clip ratio ([../pixel-aspect.md](../pixel-aspect.md)).
+
 ### Stability across sessions and AppImage mounts
 
 - Native plug-ins stamp "native", `NATRON_VERSION_STRING`, `GIT_COMMIT` and the running

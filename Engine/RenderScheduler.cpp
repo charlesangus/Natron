@@ -770,7 +770,7 @@ RenderScheduler::buildGraph(const FrameRenderContextPtr& context,
         task.bitdepth = metadata->getBitDepth(-1);
 
         const double par = metadata->getPixelAspectRatio(-1);
-        if (!fvRequest->finalData.finalRoi.isNull()) {
+        if (!fvRequest->finalData.finalPixelRoI.isNull()) {
             nodeRequest->second->getFrameViewPixelRoI(task.key.time, task.key.view, task.key.mipmapLevel, &task.roi);
         }
 

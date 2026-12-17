@@ -150,7 +150,7 @@ queuePassThroughPlanes(FrameRequestMap& requests,
     }
     if (!walked) {
         FrameViewRequest* inputRequest = requests.findFrameViewRequest(NodeCtxKey(passed.node, passed.contextKey), passed.time, passed.view);
-        if (!inputRequest || inputRequest->finalData.finalRoi.isNull() || !inputRequest->finalData.finalRoi.contains(target->finalData.finalRoi)) {
+        if (!inputRequest || inputRequest->finalData.finalPixelRoI.isNull() || !inputRequest->finalData.finalPixelRoI.contains(target->finalData.finalPixelRoI)) {
             return;
         }
         // Every dependency must stay numbered before its consumer.
@@ -482,7 +482,7 @@ EffectInstance::treeRecurseFunctor(const NodePtr& node,
                                 continue;
                             }
 
-                            const bool roiIsPlanned = roiIsInRequestPass && frameArgs->request->getFrameViewCanonicalRoI(f, viewIt->first, &roi);
+                            const bool roiIsPlanned = roiIsInRequestPass && frameArgs->request->getFrameViewRequest(f, viewIt->first);
                             if (roiIsInRequestPass && !roiIsPlanned) {
                                 // The request planned this input under this context at other frames only, as for a Feedback
                                 // iteration a time offset in the body moves. Left to the render action, the input would be
@@ -557,6 +557,28 @@ EffectInstance::treeRecurseFunctor(const NodePtr& node,
     return EffectInstance::eRenderRoIRetCodeOk;
 } // EffectInstance::treeRecurseFunctor
 
+RectD
+levelZeroCanonicalWindow(const RectI& pixel,
+                         double par)
+{
+    RectD ret = pixel.toCanonical_noClipping(0, par);
+
+    if (pixel.x1 <= kOfxFlagInfiniteMin) {
+        ret.x1 = kOfxFlagInfiniteMin;
+    }
+    if (pixel.y1 <= kOfxFlagInfiniteMin) {
+        ret.y1 = kOfxFlagInfiniteMin;
+    }
+    if (pixel.x2 >= kOfxFlagInfiniteMax) {
+        ret.x2 = kOfxFlagInfiniteMax;
+    }
+    if (pixel.y2 >= kOfxFlagInfiniteMax) {
+        ret.y2 = kOfxFlagInfiniteMax;
+    }
+
+    return ret;
+}
+
 namespace {
 
 /**
@@ -622,32 +644,6 @@ levelZeroPixelRoI(const RectD& roi,
     ret.y1 = (roi.y1 <= kOfxFlagInfiniteMin) ? kOfxFlagInfiniteMin : saturatedPixelCoordinate(std::floor(roi.y1));
     ret.x2 = (roi.x2 >= kOfxFlagInfiniteMax) ? kOfxFlagInfiniteMax : saturatedPixelCoordinate(std::ceil(roi.x2 / par));
     ret.y2 = (roi.y2 >= kOfxFlagInfiniteMax) ? kOfxFlagInfiniteMax : saturatedPixelCoordinate(std::ceil(roi.y2));
-
-    return ret;
-}
-
-/**
- * @brief The canonical rectangle pixel covers at mipmap level 0 and pixel aspect par, a side at the infinite
- * flag kept at it.
- **/
-RectD
-levelZeroCanonicalWindow(const RectI& pixel,
-                         double par)
-{
-    RectD ret = pixel.toCanonical_noClipping(0, par);
-
-    if (pixel.x1 <= kOfxFlagInfiniteMin) {
-        ret.x1 = kOfxFlagInfiniteMin;
-    }
-    if (pixel.y1 <= kOfxFlagInfiniteMin) {
-        ret.y1 = kOfxFlagInfiniteMin;
-    }
-    if (pixel.x2 >= kOfxFlagInfiniteMax) {
-        ret.x2 = kOfxFlagInfiniteMax;
-    }
-    if (pixel.y2 >= kOfxFlagInfiniteMax) {
-        ret.y2 = kOfxFlagInfiniteMax;
-    }
 
     return ret;
 }
@@ -1045,8 +1041,10 @@ planDeferredContextRequests(const DeferredContextRequest& request,
     if (request.contextKey != 0) {
         contextScope.install(effect, passContextArgs(effect, nodeKey, *found->second, passArgs));
     }
+    const double par = effect->getRenderMetadata(request.time, request.view)->getPixelAspectRatio(-1);
+    const RectD finalRoI = levelZeroCanonicalWindow(request.fvRequest->finalData.finalPixelRoI, par);
     std::vector<EffectInstance::ContextNodeRequest> contextRequests;
-    effect->getContextNodeRequests(request.time, request.view, request.context, request.fvRequest->finalData.finalRoi, &contextRequests);
+    effect->getContextNodeRequests(request.time, request.view, request.context, finalRoI, &contextRequests);
     std::vector<RequestPassItem> items;
     if (appendContextRequestItems(effect, request.node, request.fvRequest, request.contextKey, request.time, request.view, request.mipmapLevel, contextRequests, true, &items) == eStatusFailed) {
         return eStatusFailed;
@@ -1058,26 +1056,26 @@ planDeferredContextRequests(const DeferredContextRequest& request,
 
 // Appends to pieces up to four disjoint rectangles covering a less b.
 void
-appendRectDifference(const RectD& a,
-                     const RectD& b,
-                     std::vector<RectD>* pieces)
+appendRectDifference(const RectI& a,
+                     const RectI& b,
+                     std::vector<RectI>* pieces)
 {
     if (a.isNull()) {
         return;
     }
-    const RectD cut = a.intersect(b);
+    const RectI cut = a.intersect(b);
     if (cut.isNull()) {
         pieces->push_back(a);
 
         return;
     }
-    const RectD candidates[] = {
-        RectD(a.x1, a.y1, a.x2, cut.y1),
-        RectD(a.x1, cut.y2, a.x2, a.y2),
-        RectD(a.x1, cut.y1, cut.x1, cut.y2),
-        RectD(cut.x2, cut.y1, a.x2, cut.y2),
+    const RectI candidates[] = {
+        RectI(a.x1, a.y1, a.x2, cut.y1),
+        RectI(a.x1, cut.y2, a.x2, a.y2),
+        RectI(a.x1, cut.y1, cut.x1, cut.y2),
+        RectI(cut.x2, cut.y1, a.x2, cut.y2),
     };
-    for (const RectD& piece : candidates) {
+    for (const RectI& piece : candidates) {
         if (!piece.isNull()) {
             pieces->push_back(piece);
         }
@@ -1273,15 +1271,11 @@ visitRequestPassItem(bool useTransforms,
         // Do not recurse if the roi did not add anything new to render
         return eStatusOK;
     }
-    const RectD previousFinalRoI = fvRequest->finalData.finalRoi;
+    const RectI previousFinalRoI = fvRequest->finalData.finalPixelRoI;
     if (finalRoIEmpty) {
-        fvRequest->finalData.finalRoi = unclippedRenderWindow;
         fvRequest->finalData.finalPixelRoI = pixelRenderWindow;
     } else {
-        // Unclipped, so that finalRoi still covers exactly the pixels finalPixelRoI holds.
-        fvRequest->finalData.finalRoi.merge(unclippedRenderWindow);
-        // Side by side as RectD::merge() does: RectI::merge() replaces a null box outright,
-        // where the canonical merge still takes its sides.
+        // Side by side: RectI::merge() replaces a null box outright, where this takes its sides.
         RectI& pixelRoI = fvRequest->finalData.finalPixelRoI;
         pixelRoI.x1 = std::min(pixelRoI.x1, pixelRenderWindow.x1);
         pixelRoI.y1 = std::min(pixelRoI.y1, pixelRenderWindow.y1);
@@ -1294,14 +1288,14 @@ visitRequestPassItem(bool useTransforms,
         added.time = time;
         added.view = view;
         if (finalRoIEmpty) {
-            added.roi = unclippedRenderWindow;
+            added.roi = pixelRenderWindow;
             newWork->push_back(added);
         } else {
             // The final RoI is one bounding rectangle, so what the entry renders anew is the merged rectangle less the
             // previous one, the corner fill of a merge included.
-            std::vector<RectD> pieces;
-            appendRectDifference(fvRequest->finalData.finalRoi, previousFinalRoI, &pieces);
-            for (const RectD& piece : pieces) {
+            std::vector<RectI> pieces;
+            appendRectDifference(fvRequest->finalData.finalPixelRoI, previousFinalRoI, &pieces);
+            for (const RectI& piece : pieces) {
                 added.roi = piece;
                 newWork->push_back(added);
             }
@@ -1785,26 +1779,6 @@ EffectInstance::computeRequestPass(double time,
         const utilityProfile::Span timed("request_pass_context_count");
         reportContextCount(treeRoot, request);
     }
-
-    //For all frame/view pair and for each node, compute the final roi as being the bounding box of all successive requests
-    /*for (FrameRequestMap::iterator it = request.begin(); it != request.end(); ++it) {
-        for (NodeFrameViewRequestData::iterator it2 = it->second->frames.begin(); it2 != it->second->frames.end(); ++it2) {
-            const std::list<std::pair<RectD, FrameViewPerRequestData> >& rois = it2->second.requests;
-            bool finalRoISet = false;
-            for (std::list<std::pair<RectD, FrameViewPerRequestData> >::const_iterator it3 = rois.begin(); it3 != rois.end(); ++it3) {
-                if (finalRoISet) {
-                    if ( !it3->first.isNull() ) {
-                        it2->second.finalData.finalRoi.merge(it3->first);
-                    }
-                } else {
-                    finalRoISet = true;
-                    if ( !it3->first.isNull() ) {
-                        it2->second.finalData.finalRoi = it3->first;
-                    }
-                }
-            }
-        }
-    }*/
 
     return eStatusOK;
 }
@@ -2342,21 +2316,6 @@ InputContextArgs::install()
     if (_input && ActionContextScope::current(&acting) && acting) {
         _emptyActions.open(RenderContextPtr());
     }
-}
-
-bool
-NodeFrameRequest::getFrameViewCanonicalRoI(double time,
-                                           ViewIdx view,
-                                           RectD* roi) const
-{
-    const FrameViewRequest* fv = getFrameViewRequest(time, view);
-
-    if (!fv) {
-        return false;
-    }
-    *roi = fv->finalData.finalRoi;
-
-    return true;
 }
 
 bool

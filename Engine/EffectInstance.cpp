@@ -2116,7 +2116,8 @@ EffectInstance::getImage(int inputNb,
             if (request) {
                 roiWasInRequestPass = true;
                 inputPlannedRequest = inputFrameArgs->request;
-                roi = request->finalData.finalRoi;
+                // In the input's own canonical coordinates, as a region read outside the plan is.
+                roi = levelZeroCanonicalWindow(request->finalData.finalPixelRoI, inputEffect->getRenderMetadata(time, view)->getPixelAspectRatio(-1));
                 inputRoDInRequestPass = request->globalData.rod;
             }
         }

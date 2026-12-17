@@ -1241,6 +1241,10 @@ that time, and GPU placement keeps the region going through it.
   may add
   `static constexpr bool kClipsSourceToRoI = true`, to read the source as zero
   outside the region of interest it was fetched for, as an OpenFX host shows it.
+  That region is enclosed at the source clip's pixel aspect ratio, and it is the
+  region the source is rendered for: pixel aspect is applied once, where the
+  node's region of interest answers, so a single-ratio node over a source of
+  another ratio reads the source's own pixels, never a cache-dependent strip.
   Position is the plain form; both run on the GPU. Crop is the full one: its offset is the
   translation `reformat` needs, its matte is the black border and the
   softness fade, and it clips the source to its region of interest.

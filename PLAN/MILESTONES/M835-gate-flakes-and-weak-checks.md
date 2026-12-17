@@ -156,3 +156,10 @@ Seven gate failures and weak checks that surfaced on remote gates and in reviews
 ## Decisions
 
 - 2026-12-07 — If the NatronUtilityCancelLatency miss is one indivisible library call, stop and ask the user; never raise the 500 ms bound on your own (user OK, 2026-12-07).
+- 2026-12-17 — Wave 1 committed in cfa02efa75, 2da7c0a5d8 and 7985d131c1, three implementers working in parallel. Nothing is compiled yet.
+  - **P1.T1:** a Roto abort that lands before `RotoFeatherRows` is retried with a delay of 1.5 times the previous one, capped at 0.5 of the unaborted time, over 5 attempts. The bound is unchanged.
+  - **P4.T1:** the centre pixel was a miss, so it showed the dome. The test now hits a radius-3 ball and checks depth and prim.
+  - **P5.T1:** the failing labels name the parameters that differ.
+  - **P6:** `Effect::getPersistentMessageType()`, and m362 and m414 ignore info messages.
+  - **P7.T1:** run 48071037856's job hit the 45-minute step limit 9 s after `RotoPaintDirectCompositeTest` started. No hang was observed, so only the step limit killed it. Stall logs and a stack dump 75 s before the step deadline are kept in `ctest-logs/stall-shard<N>/`. `build.sh --repeat-env` was added.
+  - **Probes for P2, P3 and P8** print when `NATRON_TEST_PROBE=1`.

@@ -742,7 +742,9 @@ TEST_F(EditPrim3DTest, RestoringThePatternKeepsTheToggleUnderAnotherMode)
     mode->resetToDefaultValue(0);
     EXPECT_FALSE(companionOn(node, "collection_includes"));
 
-    // An expression on the mode records the relationship too.
+    // An expression on the mode records the relationship too. The schema's knobs become Python
+    // attributes, which an expression needs, only when a settings panel rebuilds; there is none here.
+    node->declarePythonFields();
     ASSERT_NO_THROW(mode->setExpression(0, "2", false, true));
     EXPECT_TRUE(companionOn(node, "collection_includes"));
 }

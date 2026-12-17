@@ -5,7 +5,7 @@ Graph: USDLight1 (a SphereLight) and USDCube1 -> USDMerge1 -> USDEditPrim1 -> Vi
     collection_excludes, each with its toggle and a mode knob defaulting to Set; the Unsupported
     Attributes label lists neither.
  2. Setting the includes pattern and mode Append from Python renders without an error, and the
-    3D view shows the cube lit by the light, not black, at its centre.
+    3D view shows a solid patch of the cube clearly brighter than the background.
  3. The knobs, their values and the toggle survive saving and reopening the project.
 
 The composed light link (membership of the collection) is checked by EditPrim3D_Test in ctest.
@@ -25,9 +25,18 @@ SETTLE_MS = 800
 STARTUP_TIMEOUT_S = 60.0
 PROJECT_NAME = "usd-editprim-relationships.ntpz"
 # Up, in front of and left of the cube: with the default view (from +X, +Y, +Z) it lights the top
-# and front faces, and the light stays clear of the view's centre, which shows the front face.
+# and front faces.
 LIGHT_TRANSLATE = (-1.5, 2.0, 2.0)
-MIN_LIT_LEVEL = 30
+# Storm treats the sphere light as a point light with inverse-square falloff: at intensity 1 and
+# about 3 units away it leaves the cube black, so 2^5 brings the lit faces to mid-grey or above.
+LIGHT_EXPOSURE = 5.0
+# The grid lines peak near 81 and the background sits near 34; a lit face is well above both.
+MIN_LIT_LEVEL = 110
+LIT_MARGIN = 60
+# A lit face fills a solid block of this many sample cells across; the HUD text, the grid and the
+# light's wire gizmo never do.
+PATCH_CELLS = 5
+PATCH_STEP = 4
 RELATIONSHIPS = ("collection_includes", "collection_excludes")
 
 try:
@@ -85,28 +94,41 @@ try:
         return (v is not None and bool(v.property("natronSceneSynced")) and bool(v.property("natronSceneShown"))
                 and not v.property("natronSceneError"))
 
-    def scene_colours():
-        """The on-screen colours at the centre of the 3D view and at a background point left of it.
-        Read from a screen grab: a widget grab of the GL view can come out blank under llvmpipe."""
+    def grab_view():
+        """A screen grab cropped to the 3D view: a widget grab of the GL view can come out blank under llvmpipe."""
         v = scene_view()
         if v is None:
-            return None, None
+            return None
         QApplication.processEvents()
+        origin = v.mapToGlobal(v.rect().topLeft())
         image = QGuiApplication.primaryScreen().grabWindow(0).toImage()
-        centre = v.mapToGlobal(v.rect().center())
-        side = v.mapToGlobal(v.rect().topLeft())
-        side.setX(side.x() + v.width() // 10)
-        side.setY(centre.y())
+        return image.copy(origin.x(), origin.y(), v.width(), v.height())
 
-        def rgb(point):
-            c = image.pixelColor(point.x(), point.y())
-            return (c.red(), c.green(), c.blue())
-
-        return rgb(centre), rgb(side)
+    def lit_patch():
+        """((x, y), level) of the first solid block of bright grey cells in the 3D view, where level is
+        the block's dimmest channel, or (None, 0); and the view's median brightness, its background."""
+        image = grab_view()
+        if image is None:
+            return (None, 0), 0
+        levels = []
+        bright = {}
+        for y in range(0, image.height(), PATCH_STEP):
+            for x in range(0, image.width(), PATCH_STEP):
+                c = image.pixelColor(x, y)
+                levels.append(max(c.red(), c.green(), c.blue()))
+                low = min(c.red(), c.green(), c.blue())
+                if low >= MIN_LIT_LEVEL:
+                    bright[(x, y)] = low
+        background = sorted(levels)[len(levels) // 2] if levels else 0
+        for (x, y) in sorted(bright, key=lambda p: (p[1], p[0])):
+            cells = [(x + i * PATCH_STEP, y + j * PATCH_STEP) for j in range(PATCH_CELLS) for i in range(PATCH_CELLS)]
+            if all(p in bright for p in cells):
+                return ((x, y), min(bright[p] for p in cells)), background
+        return (None, 0), background
 
     def cube_lit():
-        centre, side = scene_colours()
-        return centre is not None and max(centre) >= MIN_LIT_LEVEL and centre != side
+        (where, level), background = lit_patch()
+        return where is not None and level >= background + LIT_MARGIN
 
     def panel_of(node):
         label = node.getLabel()
@@ -141,6 +163,7 @@ try:
         light = make("USDLight", 0, 0)
         require(set_choice(param(light, "lightType"), "sphere"), "make the light a SphereLight")
         param(light, "translate").set(*LIGHT_TRANSLATE)
+        param(light, "exposure").setValue(LIGHT_EXPOSURE)
         cube = make("USDCube", 200, 0)
         merge = make("USDMerge", 100, 150)
         require(connect_free(merge, light) and connect_free(merge, cube), "merge the light and the cube")
@@ -173,7 +196,7 @@ try:
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         check(ok, "the 3D view shows the scene")
         ok = yield ("until", cube_lit, POLL_TIMEOUT_S)
-        check(ok, "the cube's front face is lit at the centre of the 3D view (centre, background: %r)" % (scene_colours(),))
+        check(ok, "the cube shows a solid lit patch well above the background ((patch, level), background: %r)" % (lit_patch(),))
 
         ok = yield ("until", lambda: show_page(edit, "Attributes"), POLL_TIMEOUT_S)
         check(ok, "the panel shows the Attributes page")

@@ -165,8 +165,8 @@ expectSamePixels(const RenderedPlane& expected,
     }
 }
 
-// The bounding box of every region the request pass rooted at root asks of node over roi.
-RectD
+// The bounding box of every level-0 pixel region the request pass rooted at root asks of node over roi.
+RectI
 requestedRegion(const NodePtr& root,
                 const NodePtr& node,
                 const RectI& roi)
@@ -187,7 +187,7 @@ requestedRegion(const NodePtr& root,
     EffectInstancePtr effect = root->getEffectInstance();
     const RectD canonical = roi.toCanonical_noClipping(0, effect->getTimeInvariantMetadata()->getPixelAspectRatio(-1));
     FrameRequestMap request;
-    RectD region;
+    RectI region;
     bool any = false;
 
     EXPECT_NE(eStatusFailed, EffectInstance::computeRequestPass(kTime, ViewIdx(0), 0, canonical, root, request));
@@ -196,12 +196,12 @@ requestedRegion(const NodePtr& root,
             continue;
         }
         for (NodeFrameViewRequestData::const_iterator fv = it->second->frames.begin(); fv != it->second->frames.end(); ++fv) {
-            const RectD& finalRoi = fv->second.finalData.finalRoi;
+            const RectI& finalPixelRoI = fv->second.finalData.finalPixelRoI;
             if (!any) {
-                region = finalRoi;
+                region = finalPixelRoI;
                 any = true;
             } else {
-                region.merge(finalRoi);
+                region.merge(finalPixelRoI);
             }
         }
     }
@@ -581,13 +581,13 @@ TEST_F(NativeLoopFeedbackTest, TheRegionAskedOfTheInputGrowsByEveryIteration)
     const int margin = iterations * radius + 4;
     const RectI roi(window.x1 + margin, window.y1 + margin, window.x2 - margin, window.y2 - margin);
     ASSERT_FALSE(roi.isNull());
-    const RectD looped = requestedRegion(end, source, roi);
-    const RectD direct = requestedRegion(reference, source, roi);
+    const RectI looped = requestedRegion(end, source, roi);
+    const RectI direct = requestedRegion(reference, source, roi);
     EXPECT_EQ(direct.x1, looped.x1);
     EXPECT_EQ(direct.y1, looped.y1);
     EXPECT_EQ(direct.x2, looped.x2);
     EXPECT_EQ(direct.y2, looped.y2);
-    EXPECT_GE(looped.width(), (double)(roi.width() + 2 * iterations * radius));
+    EXPECT_GE(looped.width(), roi.width() + 2 * iterations * radius);
 }
 
 // Single Pass at iteration 2 of 5 is the output of a 3-iteration loop.

@@ -614,8 +614,8 @@ void releaseAllCpuEngines();
 bool releaseAllCpuEnginesAndWait(int timeoutMs);
 
 /**
- * @brief Waits up to timeoutMs for the engines cancelled or failed renders handed to the reaper to be
- * destroyed, and for its thread to end. False if one was still alive by then. Never from a render thread.
+ * @brief Waits up to timeoutMs for the engines released, or left by cancelled or failed renders, on the
+ * reaper to be destroyed, and for its thread to end. False if one was still alive by then. Never from a render thread.
  **/
 bool waitForReapedEngines(int timeoutMs) WARN_UNUSED_RETURN;
 
@@ -634,6 +634,19 @@ std::size_t getCpuEngineCount();
 
 // How many engines, of every delegate, have been made in this process.
 std::uint64_t getEngineBuildCount();
+
+// Seconds the latest render spent in each startup step, -1 for a step that did not run, and whether a
+// cancel was already requested when the step ended.
+struct StartupTiming {
+    double reaperSeconds;
+    double engineSeconds;
+    double firstPassSeconds;
+    bool cancelRequestedByReaperEnd;
+    bool cancelRequestedByEngineEnd;
+    bool cancelRequestedByFirstPassEnd;
+};
+
+StartupTiming getStartupTiming();
 
 // How many threads wait, before making an engine, for the reaper to destroy those it holds.
 int getReaperWaiterCount();

@@ -11481,6 +11481,42 @@ Node::refreshShownDownstreamInputRelatedData()
 }
 
 void
+Node::appendSettingsPanelCandidates(std::vector<std::pair<NodePtr, bool>>* candidates)
+{
+    QMutexLocker k(&panelVisibilityRegistryMutex);
+
+    for (std::map<const Node*, NodeWPtr>::const_iterator it = nodesWithVisibleSettingsPanel.begin(); it != nodesWithVisibleSettingsPanel.end(); ++it) {
+        NodePtr node = it->second.lock();
+        if (node) {
+            candidates->push_back(std::make_pair(std::move(node), true));
+        }
+    }
+    for (std::map<const Node*, NodeWPtr>::const_iterator it = nodesWithDerivedPanelVisibility.begin(); it != nodesWithDerivedPanelVisibility.end(); ++it) {
+        NodePtr node = it->second.lock();
+        if (node) {
+            candidates->push_back(std::make_pair(std::move(node), false));
+        }
+    }
+}
+
+void
+Node::refreshShownSettingsPanels()
+{
+    assert(QThread::currentThread() == qApp->thread());
+
+    std::vector<std::pair<NodePtr, bool>> candidates;
+    appendSettingsPanelCandidates(&candidates);
+    std::unordered_set<const Node*> handled;
+    for (const std::pair<NodePtr, bool>& candidate : candidates) {
+        const NodePtr& node = candidate.first;
+        if (!(candidate.second || node->isSettingsPanelVisible()) || !handled.insert(node.get()).second) {
+            continue;
+        }
+        node->refreshPanelInputRelatedData();
+    }
+}
+
+void
 Node::refreshShownDownstreamInputRelatedData(const std::vector<NodePtr>& edited)
 {
     assert(QThread::currentThread() == qApp->thread());
@@ -11516,21 +11552,7 @@ Node::refreshShownDownstreamInputRelatedData(const std::vector<NodePtr>& edited)
         handled.insert(node.get());
     }
     std::vector<std::pair<NodePtr, bool>> candidates;
-    {
-        QMutexLocker k(&panelVisibilityRegistryMutex);
-        for (std::map<const Node*, NodeWPtr>::const_iterator it = nodesWithVisibleSettingsPanel.begin(); it != nodesWithVisibleSettingsPanel.end(); ++it) {
-            NodePtr node = it->second.lock();
-            if (node) {
-                candidates.push_back(std::make_pair(std::move(node), true));
-            }
-        }
-        for (std::map<const Node*, NodeWPtr>::const_iterator it = nodesWithDerivedPanelVisibility.begin(); it != nodesWithDerivedPanelVisibility.end(); ++it) {
-            NodePtr node = it->second.lock();
-            if (node) {
-                candidates.push_back(std::make_pair(std::move(node), false));
-            }
-        }
-    }
+    appendSettingsPanelCandidates(&candidates);
     {
         NodesList owners;
         getNodesOwningChannelSelectorMessage(&owners);

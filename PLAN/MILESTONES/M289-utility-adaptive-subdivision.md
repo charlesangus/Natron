@@ -119,3 +119,4 @@ Screen-space adaptive dicing for Natron Utility's subdivision surfaces. Each pat
 
 - 2026-12-17: Dicing uses OpenSubdiv's Bfr per-face surfaces with per-edge-rate tessellation (opus consultant, natron-executor-5). Far::PatchTable feature-adaptive patches and a dicer over M284's uniform stencils were rejected. Bfr gives crack-free shared edges, native Loop, memory that follows screen coverage, and cancellation per batch of faces. PatchTable patches meet at unequal sizes around extraordinary vertices, which leaves cracks to stitch by hand. Uniform stencils grow 4^level before any culling. Bfr is in the image's OpenSubdiv 3.7.0. GPU tessellation stays out.
 - 2026-12-17: Dicing runs at render-pass `_Execute`, which has the real camera. `UtilityMesh::Sync` has none.
+- 2026-12-17 (user): the per-mesh override is `primvars:natron:dicingRate`, a multiplier on the scene Dicing Rate (2 = twice as coarse).

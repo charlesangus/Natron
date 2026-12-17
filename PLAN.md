@@ -1027,7 +1027,7 @@ future core work has solid ground to build on.
 | F49 | ncnn Inference Switch | shipping | natron-executor-3 | uat | feature/f49-ncnn-inference-switch | Replace ONNX Runtime with ncnn (CPU and Vulkan), optionally OpenVINO on CPU, in one accepted switch. |
 | F50 | Set Dressing Tools | open |  |  | feature/f50-set-dressing-tools | Dress an environment by hand in the viewer: pick, paint, snap, drop, align and edit point instances, accepted in one UAT. |
 | F51 | UI Polish Batch IV | open |  |  | feature/f51-ui-polish-batch-iv | Ship user-feedback UI fixes on one build: crosshair hover and one-click selection in the node graph, viewer keys on a multi-selection, a clearer point normals icon, panels that shrink to their pane, and sliders and folding on user knobs. |
-| F52 | Geometry Groups And Cleanup | open |  |  | feature/f52-geometry-groups-and-cleanup | Re-solve the geometry solver when a body node is removed, add an attribute delete node, and make groups usable like attributes in the spreadsheet, wrangles, patterns and material assignment. |
+| F52 | Geometry Groups And Cleanup | open | natron-executor-6 |  | feature/f52-geometry-groups-and-cleanup | Re-solve the geometry solver when a body node is removed, add an attribute delete node, and make groups usable like attributes in the spreadsheet, wrangles, patterns and material assignment. |
 
 # Open questions
 

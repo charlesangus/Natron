@@ -598,6 +598,10 @@ public:
     virtual void showStatusMessage(const QString& /*message*/) { }
 
     std::string getAppIDString() const;
+    // Script that runs a single-line callback statement with the module-level `app` and `root`
+    // naming this app. In a background session they name the first app again afterwards, even
+    // if the statement raises.
+    std::string moduleCallbackScript(const std::string& statement) const;
     const std::list<NodePtr>& getNodesBeingCreated() const;
     virtual bool isDraftRenderEnabled() const { return false; }
 

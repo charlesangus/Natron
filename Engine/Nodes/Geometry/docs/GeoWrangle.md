@@ -52,6 +52,12 @@ A snippet is a list of statements in a C-like syntax, run once per element.
 - **Where a read looks:** a point or primitive run reads that class first, then the detail. A vertex run also looks at the vertex's point and its primitive before the detail.
 - **Writes** only go to the Run Over class.
 - **Second input:** `@opinput1_name` reads the attribute from the Second input, at the same element number. These reads can't be written.
+- **Groups as attributes:** `@group_name` is 1 when the element is in the group `name` and 0 when it isn't, unless an attribute called `group_name` exists, which wins. Use it with an int or float type, as in `i@group_top`.
+  - A read looks for the group the same way as an attribute read: a vertex run tries a vertex group, then its point's group, then its primitive's group. In a detail run, `@group_name` is an ordinary attribute.
+  - Writing `@group_name = 1` adds the element to the Run Over class's group, and writing 0 removes it. Any nonzero value counts as 1. The group is created when the snippet assigns it, even if no element joins.
+  - Elements the snippet leaves alone, or that **Group** keeps out of the run, keep their membership.
+  - `@opinput1_group_name` reads a group of the Second input.
+  - Group membership always runs on the CPU, even when the rest of the snippet could run on the GPU. The node message says why.
 
 ## Builtin variables
 

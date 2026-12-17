@@ -9,6 +9,7 @@ GeoGroup creates or edits a named group of points, primitives, vertices or edges
 - **Group Name** and **Group Type** choose the group and the kind of element it holds.
 - **Initial Merge** combines the selection with the members a group of that name already has: replace them, union, intersect or subtract.
 - **Use Pattern** selects with a pattern of element numbers and ranges, group names or globs, attribute comparisons and the `!` and `^` prefixes. An empty pattern selects everything.
+  - Group membership compares like an attribute: `@group_top=1` selects the members of the group `top`, and `@group_top=0` the rest. A real attribute named `group_top` wins over the group. On vertices, a point group is read through each vertex's point.
 - **Use Bounding** keeps what lies inside a box or an ellipsoid. With both tests on, an element must pass both. With neither on, the selection is empty.
 
 ## Expand

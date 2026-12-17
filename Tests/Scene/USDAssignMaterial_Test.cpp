@@ -28,8 +28,15 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <list>
+#include <memory>
 #include <string>
 #include <vector>
+
+#include <unistd.h>
 
 #include <gtest/gtest.h>
 
@@ -38,14 +45,21 @@
 #include <QTemporaryDir>
 
 #include "BaseTest.h"
+#include "RenderBothWays.h"
+#include "RenderSettingsTestUtils.h"
 
 #include "Engine/AppInstance.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/GeoDetail.h"
+#include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Geometry/GeoUsdConvert.h"
+#include "Engine/Nodes/Scene/HydraRenderImpl.h"
+#include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -57,6 +71,8 @@
 #include "Engine/Nodes/Scene/USDPreviewSurface.h"
 #include "Engine/Nodes/Scene/USDPrune.h"
 #include "Engine/Nodes/Scene/USDRead.h"
+#include "Engine/Nodes/Scene/USDRender.h"
+#include "Engine/Nodes/Scene/USDRenderSettings.h"
 #include "Engine/Nodes/Scene/USDScopePrim.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/Project.h"
@@ -173,6 +189,148 @@ getMessage(const NodePtr& node,
     node->getPersistentMessage(&message, type, false);
 
     return message;
+}
+
+const char* const kGroupedCamera = "/World/Cam";
+const int kGroupedSize = 32;
+
+// Two quads side by side facing the camera, as GeoToUSD writes them to /geo/mesh: the left one in
+// the primitive group sides and the right one in top, each a face subset. The mesh is bound to
+// /World/Looks/Green, and /World/Looks/Red waits to be assigned; both only emit, so no light is needed.
+std::string
+groupedMeshScene()
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints(6);
+    const double xs[3] = { -2., 0., 2. };
+    for (int i = 0; i < 3; ++i) {
+        b.setPointPosition(first + i, xs[i], -1., 0.);
+        b.setPointPosition(first + 3 + i, xs[i], 1., 0.);
+    }
+    const GeoOffset left[4] = { first, first + 1, first + 4, first + 3 };
+    const GeoOffset right[4] = { first + 1, first + 2, first + 5, first + 4 };
+    const GeoOffset leftPrim = b.appendPrimitive(eGeoPrimitivePolygon, left);
+    const GeoOffset rightPrim = b.appendPrimitive(eGeoPrimitivePolygon, right);
+    GeoAttributeDesc pathDesc;
+    pathDesc.name = "path";
+    pathDesc.storage = eGeoStorageString;
+    GeoAttribute& path = b.addAttribute(eGeoAttribClassPrimitive, pathDesc);
+    path.setString(std::size_t(leftPrim), "/geo/mesh");
+    path.setString(std::size_t(rightPrim), "/geo/mesh");
+    b.addGroup(eGeoAttribClassPrimitive, "sides").add(leftPrim);
+    b.addGroup(eGeoAttribClassPrimitive, "top").add(rightPrim);
+
+    GeoUsdConvertOptions options;
+    options.mode = eGeoUsdModeCreatePrims;
+    const GeoUsdConvert convert(std::make_shared<const GeoDetail>(b.finish()), options);
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous("grouped.usda");
+    std::string error;
+    EXPECT_TRUE(convert.author(layer, PXR_NS::UsdTimeCode::Default(), &error)) << error;
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(layer);
+    const PXR_NS::UsdPrim mesh = stage ? stage->GetPrimAtPath(PXR_NS::SdfPath("/geo/mesh")) : PXR_NS::UsdPrim();
+    EXPECT_TRUE(mesh.IsA<PXR_NS::UsdGeomMesh>());
+    if (mesh) {
+        PXR_NS::UsdGeomMesh(mesh).CreateDoubleSidedAttr().Set(true);
+        std::string bindError;
+        EXPECT_TRUE(SceneNodeAuthoring::authorMaterialBinding(mesh, "/World/Looks/Green", &bindError)) << bindError;
+    }
+    std::string text;
+    layer->ExportToString(&text);
+    text += "def Xform \"World\"\n{\n"
+            "    def Scope \"Looks\"\n    {\n";
+    for (const char* look : { "Red", "Green" }) {
+        const std::string name(look);
+        const std::string colour = (name == "Red") ? "(1, 0, 0)" : "(0, 1, 0)";
+        text += "        def Material \"" + name + "\"\n        {\n";
+        text += "            token outputs:surface.connect = </World/Looks/" + name + "/Surface.outputs:surface>\n";
+        text += "            def Shader \"Surface\"\n            {\n"
+                "                uniform token info:id = \"UsdPreviewSurface\"\n"
+                "                color3f inputs:diffuseColor = (0, 0, 0)\n";
+        text += "                color3f inputs:emissiveColor = " + colour + "\n";
+        text += "                token outputs:surface\n"
+                "            }\n        }\n";
+    }
+    text += "    }\n"
+            "    def Camera \"Cam\"\n    {\n"
+            "        float focalLength = 35\n"
+            "        float horizontalAperture = 20.955\n"
+            "        float verticalAperture = 20.955\n"
+            "        double3 xformOp:translate = (0, 0, 5)\n"
+            "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+            "    }\n}\n";
+
+    return text;
+}
+
+// A mesh whose one face subset is in the family shapes, a partition of its faces.
+const char* const kPartitioned = "#usda 1.0\n"
+                                 "def Xform \"geo\"\n{\n"
+                                 "    def Mesh \"mesh\"\n    {\n"
+                                 "        int[] faceVertexCounts = [3]\n"
+                                 "        int[] faceVertexIndices = [0, 1, 2]\n"
+                                 "        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]\n"
+                                 "        uniform token subsetFamily:shapes:familyType = \"partition\"\n"
+                                 "        def GeomSubset \"tri\"\n        {\n"
+                                 "            uniform token elementType = \"face\"\n"
+                                 "            uniform token familyName = \"shapes\"\n"
+                                 "            int[] indices = [0]\n"
+                                 "        }\n    }\n}\n"
+                                 "def Scope \"materials\"\n{\n"
+                                 "    def Material \"M\"\n    {\n    }\n}\n";
+
+PXR_NS::TfToken
+familyName(const PXR_NS::UsdStageRefPtr& stage,
+           const char* path)
+{
+    PXR_NS::TfToken family;
+    PXR_NS::UsdGeomSubset(stage->GetPrimAtPath(PXR_NS::SdfPath(path))).GetFamilyNameAttr().Get(&family);
+
+    return family;
+}
+
+// The dev image's /usr/local glvnd lists only NVIDIA; the system directory holds Mesa. Set before
+// the first EGL use, as the render thread's context is made once.
+void
+pointEGLAtMesa()
+{
+    if (!std::getenv("__EGL_VENDOR_LIBRARY_FILENAMES") && !std::getenv("__EGL_VENDOR_LIBRARY_DIRS") && (::access("/usr/share/glvnd/egl_vendor.d", F_OK) == 0) && (::access("/usr/local/share/glvnd/egl_vendor.d", F_OK) == 0)) {
+        ::setenv("__EGL_VENDOR_LIBRARY_DIRS", "/usr/share/glvnd/egl_vendor.d", 1);
+    }
+}
+
+// The bundled gtest has no GTEST_SKIP, so the test returns early on false; NATRON_TEST_REQUIRE_GL=1
+// turns that skip into a failure.
+bool
+glOrSkip()
+{
+    pointEGLAtMesa();
+    std::string error;
+    if (!HydraRender::contextDescription(&error).empty()) {
+        return true;
+    }
+    const char* require = std::getenv("NATRON_TEST_REQUIRE_GL");
+    if (require && (std::strcmp(require, "1") == 0)) {
+        ADD_FAILURE() << error << " (NATRON_TEST_REQUIRE_GL=1)";
+    } else {
+        std::printf("[  SKIPPED ] %s\n", error.c_str());
+    }
+
+    return false;
+}
+
+::testing::AssertionResult
+isColour(const std::vector<float>& rgba,
+         int column,
+         int channel)
+{
+    const std::size_t i = ((std::size_t)(kGroupedSize / 2) * (std::size_t)kGroupedSize + (std::size_t)column) * 4;
+    const float c[3] = { rgba[i], rgba[i + 1], rgba[i + 2] };
+    const float other = std::max(c[(channel + 1) % 3], c[(channel + 2) % 3]);
+    if ((c[channel] > 0.2f) && (c[channel] > 3.f * other)) {
+        return ::testing::AssertionSuccess();
+    }
+
+    return ::testing::AssertionFailure() << "column " << column << " is (" << c[0] << ", " << c[1] << ", " << c[2] << ")";
 }
 } // anonymous namespace
 
@@ -922,4 +1080,113 @@ TEST_F(USDAssignMaterialTest, AnotherMaterialOnTheMaterialInputIsSearchedAgain)
     const AssignWork after = getWork(node);
     EXPECT_GT(after.searches, before.searches);
     EXPECT_EQ("/materials/Material2", boundMaterial(stage, "/Asset/geo/a"));
+}
+
+TEST_F(USDAssignMaterialTest, ItBindsAGroupSubsetAndPutsItInTheMaterialBindFamily)
+{
+    const std::string scene = groupedMeshScene();
+    NodePtr reader = asset(scene.c_str());
+    ASSERT_TRUE(bool(reader));
+    NodePtr node = assign(reader, "/geo/mesh/top", "/World/Looks/Red");
+    ASSERT_TRUE(bool(node));
+
+    PXR_NS::UsdStageRefPtr stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ("/World/Looks/Red", boundMaterial(stage, "/geo/mesh/top"));
+    EXPECT_EQ("/World/Looks/Green", boundMaterial(stage, "/geo/mesh/sides"));
+    EXPECT_EQ("/World/Looks/Green", boundMaterial(stage, "/geo/mesh"));
+    EXPECT_EQ(PXR_NS::TfToken("materialBind"), familyName(stage, "/geo/mesh/top"));
+    EXPECT_TRUE(familyName(stage, "/geo/mesh/sides").IsEmpty());
+    PXR_NS::UsdShadeMaterialBindingAPI mesh(stage->GetPrimAtPath(PXR_NS::SdfPath("/geo/mesh")));
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->nonOverlapping, mesh.GetMaterialBindSubsetsFamilyType());
+    const std::vector<PXR_NS::UsdGeomSubset> bound = mesh.GetMaterialBindSubsets();
+    ASSERT_EQ(1u, bound.size());
+    EXPECT_EQ(PXR_NS::SdfPath("/geo/mesh/top"), bound[0].GetPath());
+    EXPECT_FALSE(node->hasPersistentMessage());
+}
+
+TEST_F(USDAssignMaterialTest, AMeshAndItsSubsetMatchedTogetherAreBothBound)
+{
+    const std::string scene = groupedMeshScene();
+    NodePtr reader = asset(scene.c_str());
+    ASSERT_TRUE(bool(reader));
+    NodePtr node = assign(reader, "/geo/mesh /geo/mesh/top", "/World/Looks/Red");
+    ASSERT_TRUE(bool(node));
+
+    PXR_NS::UsdStageRefPtr stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ("/World/Looks/Red", boundMaterial(stage, "/geo/mesh"));
+    EXPECT_EQ("/World/Looks/Red", boundMaterial(stage, "/geo/mesh/top"));
+    EXPECT_EQ(PXR_NS::TfToken("materialBind"), familyName(stage, "/geo/mesh/top"));
+}
+
+TEST_F(USDAssignMaterialTest, ASubsetInAnotherFamilyMovesToMaterialBindWithAWarning)
+{
+    NodePtr reader = asset(kPartitioned);
+    ASSERT_TRUE(bool(reader));
+    NodePtr node = assign(reader, "/geo/mesh/tri", "/materials/M");
+    ASSERT_TRUE(bool(node));
+
+    PXR_NS::UsdStageRefPtr stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ("/materials/M", boundMaterial(stage, "/geo/mesh/tri"));
+    EXPECT_EQ(PXR_NS::TfToken("materialBind"), familyName(stage, "/geo/mesh/tri"));
+    ASSERT_TRUE(node->hasPersistentMessage());
+    int type = 0;
+    const QString message = getMessage(node, &type);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("shapes"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("/geo/mesh/tri"))) << message.toStdString();
+}
+
+// Each renderer has a suite of its own, so that each runs in its own process.
+class USDAssignMaterialStormTest
+    : public USDAssignMaterialTest {
+protected:
+    virtual void TearDown() OVERRIDE
+    {
+        HydraRender::releaseAllCpuEngines();
+        USDAssignMaterialTest::TearDown();
+    }
+};
+
+TEST_F(USDAssignMaterialStormTest, StormDrawsTheSubsetsMaterialOnItsFaces)
+{
+    if (!glOrSkip()) {
+        return;
+    }
+    const std::string scene = groupedMeshScene();
+    NodePtr reader = asset(scene.c_str());
+    ASSERT_TRUE(bool(reader));
+    NodePtr node = assign(reader, "/geo/mesh/top", "/World/Looks/Red");
+    ASSERT_TRUE(bool(node));
+    NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
+    NodePtr render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE(bool(settings));
+    ASSERT_TRUE(bool(render));
+    KnobChoice* renderer = dynamic_cast<KnobChoice*>(render->getKnobByName(kUSDRenderParamRenderer).get());
+    ASSERT_TRUE(renderer != NULL);
+    const std::vector<ChoiceOption> entries = renderer->getEntries_mt_safe();
+    bool selected = false;
+    for (std::size_t i = 0; i < entries.size() && !selected; ++i) {
+        if (entries[i].id == kRenderDelegateStormId) {
+            renderer->setValue((int)i);
+            selected = true;
+        }
+    }
+    ASSERT_TRUE(selected) << "the Renderer menu has no " << kRenderDelegateStormId;
+    connectNodes(node, settings, 0, true);
+    connectNodes(settings, render, 0, true);
+    ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, kGroupedCamera, kGroupedSize, kGroupedSize));
+
+    std::list<ImageLayerDesc> layers;
+    layers.push_back(ImageLayerDesc::getRGBAComponents());
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    ASSERT_TRUE(renderNodePlanesDirect(render, 1., ViewIdx(0), 0, RectI(0, 0, kGroupedSize, kGroupedSize), layers, &planes, &error)) << error;
+    ASSERT_EQ(1u, planes.size());
+    ASSERT_EQ((std::size_t)kGroupedSize * (std::size_t)kGroupedSize * 4, planes[0].pixels.size());
+    // The camera sees x from -1.5 to 1.5 at the quads: the left half of the frame is sides, the right half top.
+    EXPECT_TRUE(isColour(planes[0].pixels, kGroupedSize / 4, 1));
+    EXPECT_TRUE(isColour(planes[0].pixels, (3 * kGroupedSize) / 4, 0));
 }

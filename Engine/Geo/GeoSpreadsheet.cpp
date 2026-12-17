@@ -460,6 +460,11 @@ GeoDetailSpreadsheetSource::GeoDetailSpreadsheetSource(GeoDetailConstPtr detail)
                 add(componentName(a, k), a.storage() == eGeoStorageDict, Column { Column::eAttribute, i, k });
             }
         }
+        for (std::string& name : _detail->groupNames(cls)) {
+            const GeoElementGroup* members = _detail->findGroup(cls, name);
+            std::string title = "group:" + name;
+            add(std::move(title), false, Column { Column::eGroup, 0, 0, std::move(name), members });
+        }
     }
 }
 
@@ -598,6 +603,9 @@ GeoDetailSpreadsheetSource::offsetCells(GeoAttribClassEnum cls,
             case Column::eVertexPoint:
                 appendNumber(cell, _detail->pointMap().indexFromOffset(_detail->vertexPoint(o)));
                 break;
+            case Column::eGroup:
+                cell = col.members->contains(o) ? "1" : "0";
+                break;
             default:
                 cell = intrinsicText(o, col.kind, false);
                 break;
@@ -666,6 +674,8 @@ GeoDetailSpreadsheetSource::sortKey(GeoAttribClassEnum cls,
         return geoPrimitiveIsPacked(_detail->primitiveType(o)) ? geoPackedTransform(*_detail, o)[3] : 0.;
     case Column::ePrimitiveBounds:
         return geoPrimitiveIsPacked(_detail->primitiveType(o)) ? geoPackedLocalBounds(*_detail, o).min[0] : 0.;
+    case Column::eGroup:
+        return col.members->contains(o) ? 1. : 0.;
     }
 
     return 0.;
@@ -693,6 +703,9 @@ GeoDetailSpreadsheetSource::fullValue(GeoAttribClassEnum cls,
     }
     if (col.kind == Column::eVertexPoint) {
         return std::to_string(_detail->pointMap().indexFromOffset(_detail->vertexPoint(o)));
+    }
+    if (col.kind == Column::eGroup) {
+        return col.members->contains(o) ? "1" : "0";
     }
 
     return intrinsicText(o, col.kind, true);

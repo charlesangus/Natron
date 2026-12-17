@@ -479,3 +479,43 @@ TEST(GeoWrangleGpuTest, ReferenceSnippetsMatchTheCpu)
 }
 
 #endif // NATRON_HAVE_GPU
+
+TEST(GeoWrangleGpuTest, GroupMembershipRunsOnTheCpuAndSaysWhy)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const GeoKernelParameters parameters = testParameters();
+    GeoDetailBuilder builder(makePoints(kPointCount));
+    builder.addGroup(eGeoAttribClassPoint, "low").addRange(0, 1000);
+    const GeoDetail input = builder.finish();
+    const GeoDetail* inputs[] = { &input };
+    const GeoKernelRunOptions options = runOptions(parameters);
+    KernelProgram program;
+    ASSERT_TRUE(compileSnippet("i@wasLow = @group_low; @group_high = @P.y > 0;", parameters, program));
+    const KernelGpuPlan plan = kernelGpuPlan(program, geoKernelGpuTarget());
+    EXPECT_FALSE(plan.runsOnGpu());
+
+    const GeoKernelGpuRunResult gpu = geoKernelRunGpu(program, plan, eGeoAttribClassPoint, std::span<const GeoDetail* const>(inputs),
+                                                      options, &runtime->runtime());
+    ASSERT_EQ(KernelRunStatus::eDone, gpu.result.status) << gpu.result.error;
+    EXPECT_FALSE(gpu.ranOnGpu);
+    EXPECT_NE(std::string::npos, gpu.fallback.find("group membership")) << gpu.fallback;
+
+    const GeoKernelRunResult cpu = geoKernelRun(program, eGeoAttribClassPoint, std::span<const GeoDetail* const>(inputs), options);
+    ASSERT_EQ(KernelRunStatus::eDone, cpu.status) << cpu.error;
+    const GeoElementGroup* gpuHigh = gpu.result.detail.findGroup(eGeoAttribClassPoint, "high");
+    const GeoElementGroup* cpuHigh = cpu.detail.findGroup(eGeoAttribClassPoint, "high");
+    ASSERT_TRUE(gpuHigh != nullptr);
+    ASSERT_TRUE(cpuHigh != nullptr);
+    const GeoAttribute* gpuLow = gpu.result.detail.findAttribute(eGeoAttribClassPoint, "wasLow");
+    const GeoAttribute* cpuLow = cpu.detail.findAttribute(eGeoAttribClassPoint, "wasLow");
+    ASSERT_TRUE(gpuLow != nullptr);
+    ASSERT_TRUE(cpuLow != nullptr);
+    for (GeoOffset o = 0; o < GeoOffset(kPointCount); ++o) {
+        ASSERT_EQ(cpuHigh->contains(o), gpuHigh->contains(o)) << o;
+        ASSERT_EQ(o < 1000 ? 1 : 0, gpuLow->get<std::int32_t>(std::size_t(o))) << o;
+        ASSERT_EQ(cpuLow->get<std::int32_t>(std::size_t(o)), gpuLow->get<std::int32_t>(std::size_t(o))) << o;
+    }
+}

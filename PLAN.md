@@ -145,7 +145,7 @@ future core work has solid ground to build on.
 | M85 | Native GPU Kernels | done | M84 | gpu | E5 | | | [M85-native-gpu-kernels.md](PLAN/MILESTONES/M85-native-gpu-kernels.md) |
 | M107 | GPU Viewer Hand-off | done | M85 | gpu | E5 | | | [M107-gpu-viewer-hand-off.md](PLAN/MILESTONES/M107-gpu-viewer-hand-off.md) |
 | M108 | Retire Engine GL Host Path | done | M85 | gpu | E5 | | | [M108-retire-engine-gl-host-path.md](PLAN/MILESTONES/M108-retire-engine-gl-host-path.md) |
-| M86 | OFX 1.5 GPU Suites | todo | M85, M108 |  | E5 | | | [M86-ofx-gpu-suites.md](PLAN/MILESTONES/M86-ofx-gpu-suites.md) |
+| M86 | OFX 1.5 GPU Suites | doing | M85, M108 | natron-executor-6 | E5 | | | [M86-ofx-gpu-suites.md](PLAN/MILESTONES/M86-ofx-gpu-suites.md) |
 | M87 | ~~Point-Op Kernel Fusion~~ | cancelled | M85, M126 | gpu | E5 | | | [M87-point-op-kernel-fusion.md](PLAN/MILESTONES/M87-point-op-kernel-fusion.md) |
 | M109 | GPU Region Engine Hardening | done | M85 | gpu | E5 | | | [M109-gpu-region-engine-hardening.md](PLAN/MILESTONES/M109-gpu-region-engine-hardening.md) |
 | M110 | Remaining Native GPU Ports | done | M85, M109, M126, M137 | gpu | E5 | | | [M110-remaining-native-gpu-ports.md](PLAN/MILESTONES/M110-remaining-native-gpu-ports.md) |
@@ -611,7 +611,7 @@ future core work has solid ground to build on.
 | M500 | USDProject3D Lens Maps | todo | M497 |  | E9 | F34 | | [M500-usdproject3d-lens-maps.md](PLAN/MILESTONES/M500-usdproject3d-lens-maps.md) |
 | M501 | Lens Maps In The Scene | todo | M497, M499, M500, M433 |  | E9 | F34 | | [M501-lens-maps-in-the-scene.md](PLAN/MILESTONES/M501-lens-maps-in-the-scene.md) |
 | M514 | Utility Raster Mode | done | M283, M472 |  | E19 |  | | [M514-utility-raster-mode.md](PLAN/MILESTONES/M514-utility-raster-mode.md) |
-| M515 | Storm Oversample And Motion Blur | todo | - |  | E9 |  | | [M515-storm-oversample-and-motion-blur.md](PLAN/MILESTONES/M515-storm-oversample-and-motion-blur.md) |
+| M515 | Storm Oversample And Motion Blur | doing | - | natron-executor-6 | E9 |  | | [M515-storm-oversample-and-motion-blur.md](PLAN/MILESTONES/M515-storm-oversample-and-motion-blur.md) |
 | M516 | Port Groups And Folding | done | M351 |  | E9 | F2 | | [M516-port-groups-and-folding.md](PLAN/MILESTONES/M516-port-groups-and-folding.md) |
 | M517 | Storm Translucent Prim Ids | done | - | | E9 |  |  | [M517-storm-translucent-prim-ids.md](PLAN/MILESTONES/M517-storm-translucent-prim-ids.md) |
 | M518 | Save Prompt Key Shortcuts | done | - | | E10 | F36 | | [M518-save-prompt-key-shortcuts.md](PLAN/MILESTONES/M518-save-prompt-key-shortcuts.md) |
@@ -638,7 +638,7 @@ future core work has solid ground to build on.
 | M559 | Native Geometry UAT Round 1 | done | - | | E9 | F15 | | [M559-native-geometry-uat-round-1.md](PLAN/MILESTONES/M559-native-geometry-uat-round-1.md) |
 | M560 | USDMerge Opinion Order | done | - | bosley-executor | E9 | |  | [M560-usdmerge-opinion-order.md](PLAN/MILESTONES/M560-usdmerge-opinion-order.md) |
 | M561 | Live Session Personal Viewers | done | M106 | natron-executor-3 | E11 | F5 | | [M561-live-session-personal-viewers.md](PLAN/MILESTONES/M561-live-session-personal-viewers.md) |
-| M562 | USDEditPrim Relationship Knobs | todo | - |  | E27 | F38 | | [M562-usdeditprim-relationship-knobs.md](PLAN/MILESTONES/M562-usdeditprim-relationship-knobs.md) |
+| M562 | USDEditPrim Relationship Knobs | doing | - | natron-executor-6 | E27 | F38 | | [M562-usdeditprim-relationship-knobs.md](PLAN/MILESTONES/M562-usdeditprim-relationship-knobs.md) |
 | M563 | USDSetAttribute Tweak Modes | todo | M777 |  | E27 | F38 | | [M563-usdsetattribute-tweak-modes.md](PLAN/MILESTONES/M563-usdsetattribute-tweak-modes.md) |
 | M564 | USDConfigurePrim Node | todo | M449 |  | E27 | F38 | | [M564-usdconfigureprim-node.md](PLAN/MILESTONES/M564-usdconfigureprim-node.md) |
 | M565 | USDConfigureLayer Node | todo | M449 |  | E27 | F38 | | [M565-usdconfigurelayer-node.md](PLAN/MILESTONES/M565-usdconfigurelayer-node.md) |
@@ -1013,7 +1013,7 @@ future core work has solid ground to build on.
 | F36 | UI Polish Batch II | landed | | | feature/f36-ui-polish-batch-ii | Ship four small UI fixes — one-key answers in the save prompt, Raw and Loop toolbar icons, a USD toolbar category with functional submenus and easier-to-grab pipes — on one build and one merge. |
 | F35 | Pyro | shipping | natron-executor-7 | uat | feature/f35-pyro | A sparse-tile smoke and fire solver on native VDB volumes, with sourcing, shaping, collisions, look baking and quick setups, on GPU and CPU. Waits for F18 - Geometry Loops And Solver and F22 - Native VDB to land. |
 | F37 | Scene Graph Bulk Ops | landed | |  | feature/f37-scene-graph-bulk-ops | Load, draw and expand whole Scene Graph branches in one action, by row or down to a kind, with a Purpose column. |
-| F38 | Scene Authoring And Lighting | open |  |  | feature/f38-scene-authoring-and-lighting | The survey-driven scene authoring and lighting set (M562–M581): relationship, tweak, metadata and layer editing, collections, light linking and mixing, full UsdLux light authoring (every light type and input, shaping, IES and shadows), light filters, light groups, geometry lights and their renderer parity, render attributes and regions, catalogue, restructure, instances, constraints, queries, inspection and load masks. |
+| F38 | Scene Authoring And Lighting | open | natron-executor-6 |  | feature/f38-scene-authoring-and-lighting | The survey-driven scene authoring and lighting set (M562–M581): relationship, tweak, metadata and layer editing, collections, light linking and mixing, full UsdLux light authoring (every light type and input, shaping, IES and shadows), light filters, light groups, geometry lights and their renderer parity, render attributes and regions, catalogue, restructure, instances, constraints, queries, inspection and load masks. |
 | F39 | Edge Extend Family | shipping | natron-executor-6 | uat | feature/f39-edge-extend-family | Native edge-extend nodes (EdgePush, EdgeClamp, EdgeSmear, EdgePushVector, EdgeDistort) on a shared fill kit, plus EdgeDetail for restoring detail. |
 | F40 | 3D Viewer Tools | landed |  |  | feature/f40-3d-viewer-tools | Three-bar 3D viewer toolbars, a combined transform handle, geometry handles and component transforms, snapping, marker controls and group pickers, accepted in one UAT. |
 | F41 | Native Geometry Scene Index | landed | natron-executor-4 |  | feature/f41-native-geometry-scene-index | Storm draws native geometry from a Hydra scene index built from GeoUsdConvert, with no USD staging in the viewer, no flash frames and faster drags on heavy geometry. Waits for F15 - Native Geometry to land. |

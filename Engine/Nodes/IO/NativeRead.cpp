@@ -97,6 +97,8 @@ colourSubimageOf(const OiioReadSupport::Header& header,
     return colourPartOf(header, view, &colour) ? colour.subimage : 0;
 }
 
+const char kCryptomattePrefix[] = "exr/cryptomatte/";
+
 const char* const kKnobProxyThreshold = "proxyThreshold";
 const char* const kKnobOriginalProxyScale = "originalProxyScale";
 const char* const kKnobCustomProxyScale = "customProxyScale";
@@ -937,7 +939,24 @@ NativeRead::deriveOutputMetadata(double time,
     if (header && !header->subimages.empty()) {
         const OIIO::ImageSpec& spec = header->subimages[(std::size_t)colourSubimageOf(*header, projectViewName(view))];
         metadata.setDouble(kNatronMetadataKeyPixelAspect, pixelAspectOf(spec));
+        const int colourSubimage = colourSubimageOf(*header, projectViewName(view));
         metadata.merge(OiioReadSupport::attributeMetadata(target.path, spec), ImageMetadata::eMergePreferThis);
+
+        // Renderers differ in which part of a multi-part EXR carries the Cryptomatte header, and
+        // many keep it on the ID parts alone.
+        for (std::size_t i = 0; i < header->subimages.size(); ++i) {
+            if ((int)i == colourSubimage) {
+                continue;
+            }
+            const ImageMetadata part = OiioReadSupport::attributeMetadata(target.path, header->subimages[i]);
+            ImageMetadata cryptomatte;
+            for (ImageMetadata::const_iterator it = part.begin(); it != part.end(); ++it) {
+                if (it->first.compare(0, sizeof(kCryptomattePrefix) - 1, kCryptomattePrefix) == 0) {
+                    cryptomatte.set(it->first, it->second);
+                }
+            }
+            metadata.merge(cryptomatte, ImageMetadata::eMergePreferThis);
+        }
     }
 
     return metadata;

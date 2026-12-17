@@ -37,10 +37,20 @@
 #include <QString>
 #include <QTemporaryDir>
 
+#include <ofxImageEffect.h>
+
+#include "BaseTest.h"
+
+#include "Engine/EffectInstance.h"
+#include "Engine/KnobFile.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/IO/NativeRead.h"
 #include "Engine/Nodes/IO/OiioReadSupport.h"
 #include "Engine/Nodes/Keyer/CryptomatteSupport.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
+#include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
+#include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_USING
 
@@ -300,4 +310,74 @@ TEST(CryptomatteSupport, ReadsAttributesOfAnExr)
     EXPECT_EQ("CryptoObject", sets[0].name);
     EXPECT_EQ(4u, sets[0].manifest.size());
     EXPECT_TRUE(CryptomatteSupport::layerSetsOf(metadataOfPart(multi, 1)).empty());
+}
+
+class CryptomatteNativeReadTest
+    : public BaseTest {
+protected:
+    ImageMetadata readMetadata(const std::string& path)
+    {
+        NodePtr read = createNode(QString::fromUtf8(PLUGINID_NATRON_READ), PLUGIN_MAJOR_NATRON_READ);
+        EXPECT_TRUE(bool(read));
+        if (!read) {
+            return ImageMetadata();
+        }
+        KnobFile* knob = dynamic_cast<KnobFile*>(read->getKnobByName(kOfxImageEffectFileParamName).get());
+        EXPECT_TRUE(knob != NULL);
+        if (!knob) {
+            return ImageMetadata();
+        }
+        knob->setValue(path);
+        read->getEffectInstance()->dropCachedMetadata();
+        NativeEffectBase* effect = dynamic_cast<NativeEffectBase*>(read->getEffectInstance().get());
+        EXPECT_TRUE(effect != NULL);
+
+        return effect ? effect->getOutputMetadata(1., ViewIdx(0)) : ImageMetadata();
+    }
+};
+
+TEST_F(CryptomatteNativeReadTest, LayerSetsOnlyOnAnIdPartAreSeen)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+
+    const std::string path = dir.filePath(QString::fromUtf8("idpart.exr")).toStdString();
+    OIIO::ImageSpec beauty(4, 4, 3, OIIO::TypeDesc::FLOAT);
+    beauty.attribute("name", "beauty");
+    OIIO::ImageSpec ids(4, 4, 3, OIIO::TypeDesc::FLOAT);
+    ids.attribute("name", "CryptoObject00");
+    setSpecLayerSet(&ids, "abcdef1", "CryptoObject", kManifest);
+    std::vector<OIIO::ImageSpec> specs(1, beauty);
+    specs.push_back(ids);
+    ASSERT_TRUE(writeParts(path, specs));
+
+    const std::vector<CryptomatteSupport::LayerSet> sets = CryptomatteSupport::layerSetsOf(readMetadata(path));
+    ASSERT_EQ(1u, sets.size());
+    EXPECT_EQ("abcdef1", sets[0].key);
+    EXPECT_EQ("CryptoObject", sets[0].name);
+    EXPECT_EQ(4u, sets[0].manifest.size());
+}
+
+TEST_F(CryptomatteNativeReadTest, TheColourPartWinsAClash)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+
+    const std::string path = dir.filePath(QString::fromUtf8("clash.exr")).toStdString();
+    OIIO::ImageSpec beauty(4, 4, 3, OIIO::TypeDesc::FLOAT);
+    beauty.attribute("name", "beauty");
+    setSpecLayerSet(&beauty, "abcdef1", "FromColour", kManifest);
+    OIIO::ImageSpec ids(4, 4, 3, OIIO::TypeDesc::FLOAT);
+    ids.attribute("name", "CryptoObject00");
+    setSpecLayerSet(&ids, "abcdef1", "FromIds", kManifest);
+    setSpecLayerSet(&ids, "1234567", "CryptoMaterial", "{\"mat\":\"01000000\"}");
+    std::vector<OIIO::ImageSpec> specs(1, beauty);
+    specs.push_back(ids);
+    ASSERT_TRUE(writeParts(path, specs));
+
+    const std::vector<CryptomatteSupport::LayerSet> sets = CryptomatteSupport::layerSetsOf(readMetadata(path));
+    ASSERT_EQ(2u, sets.size());
+    EXPECT_EQ("1234567", sets[0].key);
+    EXPECT_EQ("abcdef1", sets[1].key);
+    EXPECT_EQ("FromColour", sets[1].name);
 }

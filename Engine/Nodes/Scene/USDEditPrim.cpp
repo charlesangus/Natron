@@ -232,7 +232,7 @@ authorRelationship(const PXR_NS::UsdPrim& prim,
 
         return true;
     case eRelationshipModeBlock:
-        return usdRelationship.BlockTargets();
+        return usdRelationship.SetTargets(PXR_NS::SdfPathVector());
     }
 
     return false;

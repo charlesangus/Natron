@@ -101,6 +101,7 @@
 #endif
 
 #include "Engine/DeepCompaction.h"
+#include "Engine/Nodes/Keyer/CryptomatteSupport.h"
 #include "Engine/Nodes/Scene/AovLayers.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/DelegateSupport.h"
@@ -4485,63 +4486,6 @@ private:
     RenderThread& _thread;
     EngineEntry& _entry;
 };
-
-std::uint32_t
-rotateLeft(std::uint32_t x,
-           int r)
-{
-    return (x << r) | (x >> (32 - r));
-}
-
-// MurmurHash3_x86_32, Austin Appleby's public-domain reference, as Cryptomatte uses it.
-std::uint32_t
-murmurHash3(const std::string& text,
-            std::uint32_t seed)
-{
-    const unsigned char* data = reinterpret_cast<const unsigned char*>(text.data());
-    const std::size_t length = text.size();
-    const std::size_t blocks = length / 4;
-    const std::uint32_t c1 = 0xcc9e2d51;
-    const std::uint32_t c2 = 0x1b873593;
-    std::uint32_t h1 = seed;
-
-    for (std::size_t i = 0; i < blocks; ++i) {
-        std::uint32_t k1 = (std::uint32_t)data[i * 4] | ((std::uint32_t)data[i * 4 + 1] << 8) | ((std::uint32_t)data[i * 4 + 2] << 16) | ((std::uint32_t)data[i * 4 + 3] << 24);
-        k1 *= c1;
-        k1 = rotateLeft(k1, 15);
-        k1 *= c2;
-        h1 ^= k1;
-        h1 = rotateLeft(h1, 13);
-        h1 = h1 * 5 + 0xe6546b64;
-    }
-    const unsigned char* tail = data + blocks * 4;
-    std::uint32_t k1 = 0;
-    switch (length & 3) {
-    case 3:
-        k1 ^= (std::uint32_t)tail[2] << 16;
-        // fall through
-    case 2:
-        k1 ^= (std::uint32_t)tail[1] << 8;
-        // fall through
-    case 1:
-        k1 ^= tail[0];
-        k1 *= c1;
-        k1 = rotateLeft(k1, 15);
-        k1 *= c2;
-        h1 ^= k1;
-        break;
-    default:
-        break;
-    }
-    h1 ^= (std::uint32_t)length;
-    h1 ^= h1 >> 16;
-    h1 *= 0x85ebca6b;
-    h1 ^= h1 >> 13;
-    h1 *= 0xc2b2ae35;
-    h1 ^= h1 >> 16;
-
-    return h1;
-} // murmurHash3
 } // anon namespace
 
 void
@@ -4768,25 +4712,13 @@ renderableCamera(const UsdStageRefPtr& stage,
 std::uint32_t
 primPathHash(const std::string& path)
 {
-    std::uint32_t hash = murmurHash3(path, 0);
-    // As Cryptomatte: no infinity, NaN or denormal once the bits are read as a float.
-    const std::uint32_t exponent = (hash >> 23) & 255;
-
-    if ((exponent == 0) || (exponent == 255)) {
-        hash ^= 1u << 23;
-    }
-
-    return hash;
+    return CryptomatteSupport::hashName(path);
 }
 
 float
 hashToFloat(std::uint32_t hash)
 {
-    float value;
-
-    std::memcpy(&value, &hash, sizeof(value));
-
-    return value;
+    return CryptomatteSupport::hashToFloat(hash);
 }
 
 namespace {

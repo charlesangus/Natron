@@ -197,3 +197,16 @@ Seven gate failures and weak checks that surfaced on remote gates and in reviews
   - **Final fast gate** run 50171085650: ctest 1422/1422 with no retries, and all 8 changed GUI scripts pass.
   - **P3 confirmation** debug run 50171227035: VolumeRenderCycles 30/30 at parallel 6, and CyclesFrameCheck plus VolumeRenderCycles pass in ctest.
   - **Earlier repeats:** P1 30/30, P8 30/30, P7 30/30 on each preset, P2 20/20 (worst stop 42.6 ms).
+- 2026-12-17 — Review round 1 (Claude opus): 1 major, 7 minor and 3 nit.
+  - **Fixed in a5393d4d4b:**
+    - The WarpChain retry now applies only when no feather unit ran. An attempt that reached the loop after the abort fails, as before, and retried attempts are still checked.
+    - The unreachable settings-driven motion-blur branch is removed.
+  - **Corrections to the earlier entries:**
+    - P3's cause is inferred from the code path and the probe data. The no-blur failure itself was not reproduced, in debug 30/30, and the release repeat is pending.
+    - The "no stall logs" claim for the repeat runs is withdrawn. Repeat iterations don't use the stall-log directory, so it says nothing.
+  - **Evidence gates running on a5393d4d4b:**
+    - fast full ctest plus GUI;
+    - WarpChain ×30 on release and debug at parallel 8;
+    - VolumeRenderCycles ×30 on release at parallel 6;
+    - USDRenderViewerRefineTest ×30 on release at parallel 8;
+    - NatronUtilityCancelLatency ×30 on release at parallel 3. At parallel 5 and 8 the runner was lost.

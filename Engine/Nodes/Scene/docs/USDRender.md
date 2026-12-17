@@ -177,8 +177,30 @@ The other delegates (Cycles, MoonRay) render on the CPU on their own threads.
   Final Samples waits for every frame's final samples.
 
 None of these three changes the rendered image, so editing them does not
-restart a render. They are greyed out when the renderer is Storm, which renders
-in one pass.
+restart a render. They are greyed out when the renderer is Storm, which shows
+each frame only once it is finished.
+
+- Samples (`samples`): 1 by default. How many passes Storm renders and
+  averages into each frame, each sampling its pixels at another place within
+  them, which smooths the edges of what it draws. At 1 the frame is one pass
+  through pixel centres. The last pass samples the
+  pixel centres, and the depth, primId and other AOVs are that pass's alone:
+  only the colour is averaged.
+- Motion Blur (`motionBlur`): off by default. Spreads Storm's passes over the
+  render camera's shutter, its `shutter:open` to `shutter:close` around the
+  frame, which USDCamera sets with Shutter and Shutter Position. Samples is the
+  one count for both: each pass is at its own time within the shutter and
+  samples its pixels at its own place, so Samples 8 is 8 passes, not 8 per
+  time. The pass nearest the frame gives the depth, primId and other AOVs.
+  Motion Blur needs Samples above 1. A closed shutter (Shutter Close not after
+  Shutter Open) blurs nothing and the node warns of it. When the render
+  settings disable motion blur (`disableMotionBlur`, USDRenderSettings' Disable
+  Motion Blur), the passes stay at the frame, only smoothing edges, and there
+  is no warning.
+
+Samples and Motion Blur apply to Storm only and are greyed out for the other
+renderers, which take their samples and motion blur from their own settings.
+Changing either renders the frame again.
 
 The renderer is chosen in this order:
 

@@ -81,6 +81,7 @@
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
+#include "Engine/Nodes/Scene/StormSampling.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
 #include "Engine/Nodes/Scene/Utility/UtilityCryptomatte.h"
@@ -370,6 +371,36 @@ USDRender::initializeKnobs()
     page->addKnob(playbackSamples);
     _playbackSamples = playbackSamples;
 
+    KnobIntPtr samples = createKnob<KnobInt>(tr("Samples"));
+    samples->setName(kUSDRenderParamSamples);
+    samples->setHintToolTip(tr("How many passes Storm renders and averages into each frame, each sampling its pixels at "
+                               "another place within them, which smooths the edges of what it draws. At 1, the frame "
+                               "is one pass through pixel centres. The last pass samples the centres, and the depth, "
+                               "primId and other AOVs are that pass's alone. Applies to Storm only; the other "
+                               "renderers take their samples from their own settings."));
+    samples->setAnimationEnabled(false);
+    samples->setMinimum(1);
+    samples->setDisplayMinimum(1);
+    samples->setDisplayMaximum(64);
+    samples->setDefaultValue(1);
+    page->addKnob(samples);
+    _samples = samples;
+
+    KnobBoolPtr motionBlur = createKnob<KnobBool>(tr("Motion Blur"));
+    motionBlur->setName(kUSDRenderParamMotionBlur);
+    motionBlur->setHintToolTip(tr("Spreads Storm's passes over the render camera's shutter, from its shutter:open to its "
+                                  "shutter:close around the frame (USDCamera's Shutter and Shutter Position), so that what "
+                                  "moves within it blurs. Each pass is at its own time and place in its pixels, so "
+                                  "Samples counts both. Needs Samples "
+                                  "above 1: the more passes, the smoother the blur. The pass nearest the frame "
+                                  "gives the depth, primId and other AOVs. A shutter that is closed blurs nothing, "
+                                  "and the node warns of it unless the render settings disable motion blur. "
+                                  "Applies to Storm only; the other renderers blur from their own settings."));
+    motionBlur->setDefaultValue(false);
+    motionBlur->setAnimationEnabled(false);
+    page->addKnob(motionBlur);
+    _motionBlur = motionBlur;
+
     KnobBoolPtr headlight = createKnob<KnobBool>(tr("Headlight"));
     headlight->setName(kUSDRenderParamHeadlight);
     headlight->setHintToolTip(tr("Adds a light at the camera to the scene's own lights. Off, only the scene's lights light "
@@ -527,11 +558,12 @@ USDRender::mayRefine() const
 void
 USDRender::updateRefinementKnobs()
 {
-    const bool enabled = !currentRendererIsStorm();
-    const KnobIPtr knobs[] = { _progressive.lock(), _pauseRefinement.lock(), _playbackSamples.lock() };
-    for (const KnobIPtr& knob : knobs) {
-        if (knob && (knob->isEnabled(0) != enabled)) {
-            knob->setAllDimensionsEnabled(enabled);
+    const bool storm = currentRendererIsStorm();
+    const KnobIPtr knobs[] = { _progressive.lock(), _pauseRefinement.lock(), _playbackSamples.lock(), _samples.lock(), _motionBlur.lock() };
+    const bool enabled[] = { !storm, !storm, !storm, storm, storm };
+    for (std::size_t i = 0; i < sizeof(knobs) / sizeof(knobs[0]); ++i) {
+        if (knobs[i] && (knobs[i]->isEnabled(0) != enabled[i])) {
+            knobs[i]->setAllDimensionsEnabled(enabled[i]);
         }
     }
 }
@@ -2421,6 +2453,19 @@ struct USDRender::RenderSetup {
     PXR_NS::SdfPathVector domes;
     PXR_NS::SdfPath settingsPrimPath;
     std::shared_ptr<const SpecAovs> spec;
+    // The settings prim's disableMotionBlur, which closes the camera's shutter on purpose.
+    bool disableMotionBlur = false;
+    // Kept apart from warning because a camera-only change reads it again on a kept setup.
+    std::string shutterWarning;
+
+    std::string warnings() const
+    {
+        if (shutterWarning.empty()) {
+            return warning;
+        }
+
+        return warning.empty() ? shutterWarning : warning + "\n" + shutterWarning;
+    }
 };
 
 namespace {
@@ -2784,6 +2829,8 @@ USDRender::readSetupCamera(ActiveSettings* active,
     setup->request.shutterOpen = 0.;
     setup->request.shutterClose = 0.;
     setup->request.cameraMotion.clear();
+    setup->request.subSamples.clear();
+    setup->shutterWarning.clear();
     if (cameraPath.IsEmpty()) {
         return true;
     }
@@ -2820,6 +2867,46 @@ USDRender::readSetupCamera(ActiveSettings* active,
         if (std::all_of(motion.begin(), motion.end(), [&motion](const std::pair<double, PXR_NS::GfFrustum>& s) { return s.second == motion.front().second; })) {
             motion.clear();
         }
+    }
+
+    return readSetupSubSamples(*active, setup, error);
+}
+
+bool
+USDRender::readSetupSubSamples(const ActiveSettings& active,
+                               RenderSetup* setup,
+                               std::string* error) const
+{
+    const KnobIntPtr samplesKnob = _samples.lock();
+    const KnobBoolPtr motionBlurKnob = _motionBlur.lock();
+    const int samples = samplesKnob ? samplesKnob->getValue() : 1;
+    if ((samples <= 1) || active.time.IsDefault() || !RenderDelegates::isStorm(setup->request.renderer)) {
+        return true;
+    }
+    const double shutterOpen = setup->request.shutterOpen;
+    const double shutterClose = setup->request.shutterClose;
+    const bool motionBlur = motionBlurKnob && motionBlurKnob->getValue() && !setup->disableMotionBlur;
+    if (motionBlur && StormSampling::closedShutter(shutterOpen, shutterClose)) {
+        setup->shutterWarning = tr("Motion Blur is on, but the shutter of the camera at %1 is closed (shutter:close %2 is not after "
+                                   "shutter:open %3): Storm's samples smooth edges and blur nothing.")
+                                    .arg(QString::fromStdString(setup->cameraPath.GetString()))
+                                    .arg(shutterClose)
+                                    .arg(shutterOpen)
+                                    .toStdString();
+    }
+    const std::vector<StormSampling::SubSample> schedule = StormSampling::schedule(samples, motionBlur, shutterOpen, shutterClose);
+    std::vector<HydraRender::SubSample>& subSamples = setup->request.subSamples;
+    subSamples.reserve(schedule.size());
+    for (const StormSampling::SubSample& entry : schedule) {
+        HydraRender::SubSample sub;
+        sub.time = PXR_NS::UsdTimeCode(active.time.GetValue() + entry.timeOffset);
+        sub.jitter = PXR_NS::GfVec2d(entry.jitterX, entry.jitterY);
+        if (entry.timeOffset == 0.) {
+            sub.frustum = setup->request.frustum;
+        } else if (!HydraRender::cameraFrustum(active.stage, setup->cameraPath, sub.time, setup->cameraAspect, setup->fit, &sub.frustum, error)) {
+            return false;
+        }
+        subSamples.push_back(sub);
     }
 
     return true;
@@ -2954,6 +3041,7 @@ USDRender::readRenderSetup(double time,
     setup->cameraAspect = (format.width() * par) / format.height();
     setup->fit = fit;
     setup->settingsPrimPath = active.prim ? active.prim.GetPath() : PXR_NS::SdfPath();
+    setup->disableMotionBlur = active.prim && active.standard.disableMotionBlur;
     if (cameraPath.IsEmpty()) {
         setup->request.frustum = PXR_NS::GfFrustum();
 
@@ -3188,7 +3276,7 @@ USDRender::render(const RenderActionArgs& args)
             }
         });
     }
-    std::string warning = setup.warning;
+    std::string warning = setup.warnings();
     const std::string aovWarning = followRenderedAovs(getRenderHash(), args.time, args.view, setup, result);
     if (!aovWarning.empty()) {
         warning = warning.empty() ? aovWarning : warning + "\n" + aovWarning;
@@ -3804,14 +3892,14 @@ USDRender::renderGpu(const GpuRenderArgs& args)
         if (info.partial && args.refinement) {
             args.refinement->markRefining(getNode().get(), info.samples, info.targetSamples);
         }
-        showRenderMessages(setup.warning, info.warning, info.errors, info.device);
+        showRenderMessages(setup.warnings(), info.warning, info.errors, info.device);
 
         return eStatusOK;
     }
     if (!HydraHandoff::instance().record(setup.request, window, args.context, args.output, args.outputRect, &error)) {
         return eStatusFailed;
     }
-    showWarning(setup.warning);
+    showWarning(setup.warnings());
 
     return eStatusOK;
 #else

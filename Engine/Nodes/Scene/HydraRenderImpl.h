@@ -203,6 +203,23 @@ struct AovPlane {
     std::vector<float> pixels;
 };
 
+// One of the passes a Storm frame is averaged from.
+struct SubSample {
+    PXR_NS::UsdTimeCode time;
+    // The camera at time, as cameraFrustum() gives a scene camera's. A free camera renders
+    // through it; a scene camera is read at time by Storm itself. The last pass's converts its
+    // depth back to distances.
+    PXR_NS::GfFrustum frustum;
+    // Where in its pixel the pass samples, in pixels of the request's width and height from the
+    // pixel's centre, x to the right and y down the image.
+    PXR_NS::GfVec2d jitter;
+
+    bool operator==(const SubSample& other) const
+    {
+        return (time == other.time) && (frustum == other.frustum) && (jitter == other.jitter);
+    }
+};
+
 struct Request {
     // Whose stage and engine render it. A request of the owner's last render with the same stack,
     // time, camera, size, headlight and purposes, and no barrier write since, reuses that render, so the
@@ -272,6 +289,11 @@ struct Request {
     // The camera's frustum at times within shutterInterval(*this), relative to time and increasing.
     // Empty for a camera that does not blur: its frustum is frustum throughout.
     std::vector<std::pair<double, PXR_NS::GfFrustum>> cameraMotion;
+    // Storm only, ignored by the other delegates: the passes whose colours are averaged into the
+    // frame, rendered in order. Depth, primId and the other AOVs are the last pass's, never
+    // averaged, so the last should have no jitter. Empty renders the frame once, at time through
+    // frustum.
+    std::vector<SubSample> subSamples;
     // Pixels of width and height beyond the frustum's frame on each side. The frustum frames the
     // image within them and the delegate carries its projection on into them, as a framing whose
     // data window is larger than its display window asks.
@@ -663,6 +685,13 @@ bool buildCpuEngineForTests(const std::string& renderer,
 // How many frames engines of every delegate have rendered in this process, not counting a request
 // served by the owner's last render.
 std::uint64_t getEngineRenderCount();
+
+/**
+ * @brief For tests: hook is called on the Storm render thread after each of a request's subSamples
+ * is rendered and added to the frame, with its index; an empty hook removes it. The render waits
+ * for the hook, so a test can hold it between two passes.
+ **/
+void setStormSubSampleHook(const std::function<void(std::size_t)>& hook);
 
 // How many times, in this process, the stall check of a MoonRay render, USDRender's or a
 // progressive one, read its session's progress once it had shown a frame: the session is connected,

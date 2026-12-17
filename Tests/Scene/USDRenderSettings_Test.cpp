@@ -1427,6 +1427,7 @@ TEST_F(USDRenderSettingsTest, TheShutterOverrideIsAuthoredOntoTheChosenCameraOnl
     EXPECT_FALSE(shutterClose->isAnimationEnabled());
     EXPECT_FALSE(shutterOpen->isEnabled(0));
     EXPECT_FALSE(shutterClose->isEnabled(0));
+    knob<KnobChoice>(cam, kUSDCameraParamShutterPosition)->setValue((int)eUSDCameraShutterPositionCustom);
     knob<KnobDouble>(cam, kUSDCameraParamShutterOpen)->setValue(0.1);
     knob<KnobDouble>(cam, kUSDCameraParamShutterClose)->setValue(0.2);
 

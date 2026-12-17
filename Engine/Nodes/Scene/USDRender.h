@@ -64,6 +64,8 @@
 #define kUSDRenderParamProgressive "progressive"
 #define kUSDRenderParamPauseRefinement "pauseRefinement"
 #define kUSDRenderParamPlaybackSamples "playbackSamples"
+#define kUSDRenderParamSamples "samples"
+#define kUSDRenderParamMotionBlur "motionBlur"
 #define kUSDRenderPlaybackFirstPassId "firstPass"
 #define kUSDRenderPlaybackFinalSamplesId "finalSamples"
 
@@ -552,6 +554,9 @@ private:
     // setup's camera read again from active's stage, for a setup kept from a scene whose only
     // change is to the camera's own opinions.
     bool readSetupCamera(ActiveSettings* active, RenderSetup* setup, std::string* error) const;
+    // Storm's sub-samples of setup's request from Samples, Motion Blur and the camera's shutter as
+    // readSetupCamera() read them, and the closed-shutter warning.
+    bool readSetupSubSamples(const ActiveSettings& active, RenderSetup* setup, std::string* error) const;
 
     // A stage of active's evaluated scene with everything loaded, and the frame's time code on it:
     // what readSetupCamera() reads, without the settings prim a kept setup already holds.
@@ -578,7 +583,7 @@ private:
     bool refines(const AbortableRenderInfoPtr& refinement) const;
 
     // Greys out the three refinement knobs while the renderer that resolves for the current frame
-    // is Storm. Main thread only.
+    // is Storm, and Samples and Motion Blur while it is not. Main thread only.
     void updateRefinementKnobs();
 
     // Whether the renderer that resolves for the current frame is Storm; false while it is not yet known.
@@ -633,6 +638,8 @@ private:
     KnobBoolWPtr _progressive;
     KnobBoolWPtr _pauseRefinement;
     KnobChoiceWPtr _playbackSamples;
+    KnobIntWPtr _samples;
+    KnobBoolWPtr _motionBlur;
     // Pause Refinement as last set on the main thread, 1 or 0, or -1 before any edit.
     std::atomic<int> _pauseRefinementEdit { -1 };
     std::atomic<bool> _settingsPrimMenuRefreshPending;

@@ -50,6 +50,7 @@ PIXELS_PER_UNIT_AT_NEAR = FORMAT_W / 12.0
 # banner overlays the top of the image and is itself bright.
 CORNER_FRACTION = 0.9
 LIT_MIN = 40
+NEUTRAL_MAX_SPREAD = 24
 ROUNDED_AREA_MAX_RATIO = 0.9
 
 try:
@@ -155,12 +156,17 @@ try:
         c = image.pixelColor(int(pos.x()), int(pos.y()))
         return max(c.red(), c.green(), c.blue()) >= LIT_MIN
 
-    def lit_area(image):
+    def lit_area(image, top_left, bottom_right):
+        # Only neutral grey inside the cage counts: the warning banner is saturated yellow and the
+        # format frame line lies outside the cage.
         n = 0
-        for y in range(0, image.height(), 2):
-            for x in range(0, image.width(), 2):
+        for y in range(int(top_left.y()), int(bottom_right.y()), 2):
+            for x in range(int(top_left.x()), int(bottom_right.x()), 2):
+                if not (0 <= x < image.width() and 0 <= y < image.height()):
+                    continue
                 c = image.pixelColor(x, y)
-                if max(c.red(), c.green(), c.blue()) >= LIT_MIN:
+                hi = max(c.red(), c.green(), c.blue())
+                if hi >= LIT_MIN and hi - min(c.red(), c.green(), c.blue()) <= NEUTRAL_MAX_SPREAD:
                     n += 1
         return n
 
@@ -312,7 +318,10 @@ try:
             image = grab(gl)
             corner = to_widget(gl, corner_probe(z))
             require(corner is not None and gl.rect().contains(corner.toPoint()), "the cage corner probe is inside the viewer")
-            return lit(image, corner), lit_area(image)
+            half_px = CUBE_HALF * PIXELS_PER_UNIT_AT_NEAR * NEAR_Z / z
+            top_left = to_widget(gl, (centre[0] - half_px, centre[1] + half_px))
+            bottom_right = to_widget(gl, (centre[0] + half_px, centre[1] - half_px))
+            return lit(image, corner), lit_area(image, top_left, bottom_right)
 
         section("off")
         ok = yield from settle()

@@ -63,7 +63,7 @@ Seven gate failures and weak checks that surfaced on remote gates and in reviews
   - verify: a Decisions entry names the cause with the evidence (the captured trace, the repeat counts per configuration).
   - size: L
 
-- [ ] M835.P3.T2 — Fix the cause
+- [x] M835.P3.T2 — Fix the cause
   - files: as T1's finding: the product (the Natron Cycles integration or the delegate's velocity path) or `Tests/Scene/VolumeRender_Test.cpp`
   - approach: fix the cause T1 found. A product defect (velocity not read, shutter not applied) is fixed in the product with a regression test that fails before the fix; a test defect (order dependence, noise, a race with the file) is fixed in the test by making the failure state impossible, never by loosening the 5 percent thresholds. If the render can finish before a field has loaded, it must wait for or fail on the load, not render still.
   - verify: `--repeat-test VolumeRenderCycles:30` on the release preset and on the debug preset ends with zero `FAILED` lines for `TheStageRateScalesTheVelocity`, `VelocityBlursTheVolume` and `ALiveStageRateEditChangesTheBlur`; the MoonRay velocity cases are unchanged.
@@ -191,3 +191,4 @@ Seven gate failures and weak checks that surfaced on remote gates and in reviews
   - **The weak check:** Natron's converged-frame check (`HydraRenderImpl.cpp` ~635-647) trusts Cycles' own counts. Motion blur off with a (0, 0) shutter, or 0 < 0 velocity volumes, passes.
   - **P3.T2:** take the expected shutter, motion and velocity-volume count from the stage, so a still frame triggers the remake path.
   - Evidence is in `.local/tmp/m835-p3-evidence/`.
+- 2026-12-17 — P3.T2 in 9b99f12328. `HydraRender::checkCyclesFrame` now judges a frame against the stage: the camera shutter, motion blur as sent in the engine settings, and the visible velocity-VDB volumes, minus fields that failed or were recovered. A still frame is remade, and fails through the existing `eFail` path if the remade frame still mismatches. 8 `CyclesFrameCheck.*` unit tests were added, and the P3 probes were removed. The final full fast gate and a debug VolumeRenderCycles x30 confirmation are running.

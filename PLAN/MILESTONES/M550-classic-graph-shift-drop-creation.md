@@ -79,3 +79,9 @@ The code to reuse lives on `origin/feature/f2-native-shader-networks` until F2 -
   - The output kind is stored on the plugin (`Engine/Plugin.h` `set/getOutputDataKind`, set in `Engine/AppManager.cpp`), two files outside the plan. Built-in nodes record a fresh instance's `getOutputDataKind()`, groups record polymorphic, and OFX nodes default to image.
   - When `LaunchContext::outputKind` is set it replaces the `inputKind` filter, and commands and script actions are dropped.
   - A held polymorphic input sets `outputKind = polymorphic`, which lists every node type with an output (PM call: "polymorphic on either side passes").
+- 2026-12-17 — PM call: classic Shift-drop builds on F44's existing insert (`launchTabMenuForDroppedArrow`, #618), which landed after this milestone was drafted. This supersedes the 2026-12-04 "held input-edge source: output only, no cycle" decision, which was the planner's own, not the user's.
+  - **Connected pipe:** the F44 insert is kept, and the cycle steps through which input of the new node the old source feeds, starting on the preferred input.
+  - **Unconnected arrow:** holding the input end wires only the output, with a highlight and no cycle. Holding a source end cycles the new node's inputs.
+  - **Escape** undoes and discards the creation, then restores what a plain empty drop does.
+  - `pipe_shift_drop_create.py` must stay green unchanged.
+  - **Why:** it keeps user-accepted F44 behaviour and matches test (a) as written.

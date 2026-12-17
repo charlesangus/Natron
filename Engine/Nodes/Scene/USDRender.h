@@ -636,6 +636,12 @@ private:
     // Pause Refinement as last set on the main thread, 1 or 0, or -1 before any edit.
     std::atomic<int> _pauseRefinementEdit { -1 };
     std::atomic<bool> _settingsPrimMenuRefreshPending;
+    enum AovRefreshEnum {
+        eAovRefreshMetadata = 1,
+        eAovRefreshLayers = 2
+    };
+    // The AovRefreshEnum changes the queued main-thread refresh is yet to take, 0 when none is queued.
+    std::atomic<int> _aovRefreshPending { 0 };
     mutable std::mutex _specMutex;
     // Under _specMutex: the specs by specKey(), the last one stored, the frames the main
     // thread was given a provisional one for, and the value of _specGeneration the specs were

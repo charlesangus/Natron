@@ -126,17 +126,35 @@ metadataOfPart(const std::string& path,
 
 TEST(CryptomatteSupport, HashesMatchTheRenderers)
 {
-    EXPECT_EQ(0x248bfa47u, CryptomatteSupport::hashName("hello"));
-    EXPECT_EQ(0x00800000u, CryptomatteSupport::hashName(""));
+    struct Expected {
+        const char* name;
+        std::uint32_t hash;
+    };
+    // The spec's sample manifest ("bunny", "default"), MurmurHash3_x86_32 reference values, and
+    // names whose raw hash has an exponent of 0 ("", "obj45": 00734d5c) or 255 ("obj520":
+    // 7fbb01ed), so bit 23 is flipped.
+    const Expected expected[] = {
+        { "bunny", 0x13851a76u },
+        { "default", 0x42c9679fu },
+        { "hello", 0x248bfa47u },
+        { "abc", 0xb3dd93fau },
+        { "/World/Box", 0xcdfab1f1u },
+        { "", 0x00800000u },
+        { "obj45", 0x00f34d5cu },
+        { "obj520", 0x7f3b01edu },
+    };
     EXPECT_EQ(0u, CryptomatteSupport::murmurHash3("", 0));
-    for (const char* name : { "", "hello", "/World/Box", "/World/Ball", "a", "ab", "abc", "abcd", "abcde" }) {
-        EXPECT_EQ(HydraRender::primPathHash(name), CryptomatteSupport::hashName(name)) << name;
-        const std::uint32_t hash = CryptomatteSupport::hashName(name);
-        const std::uint32_t exponent = (hash >> 23) & 255;
-        EXPECT_NE(0u, exponent) << name;
-        EXPECT_NE(255u, exponent) << name;
-        EXPECT_EQ(hash, CryptomatteSupport::floatToHash(CryptomatteSupport::hashToFloat(hash))) << name;
-        EXPECT_EQ(HydraRender::hashToFloat(hash), CryptomatteSupport::hashToFloat(hash)) << name;
+    EXPECT_EQ(0xb3dd93fau, CryptomatteSupport::murmurHash3("abc", 0));
+    EXPECT_EQ(0x00734d5cu, CryptomatteSupport::murmurHash3("obj45", 0));
+    EXPECT_EQ(0x7fbb01edu, CryptomatteSupport::murmurHash3("obj520", 0));
+    for (const Expected& entry : expected) {
+        EXPECT_EQ(entry.hash, CryptomatteSupport::hashName(entry.name)) << entry.name;
+        EXPECT_EQ(entry.hash, HydraRender::primPathHash(entry.name)) << entry.name;
+        const std::uint32_t exponent = (entry.hash >> 23) & 255;
+        EXPECT_NE(0u, exponent) << entry.name;
+        EXPECT_NE(255u, exponent) << entry.name;
+        EXPECT_EQ(entry.hash, CryptomatteSupport::floatToHash(CryptomatteSupport::hashToFloat(entry.hash))) << entry.name;
+        EXPECT_EQ(entry.hash, CryptomatteSupport::floatToHash(HydraRender::hashToFloat(entry.hash))) << entry.name;
     }
 }
 
@@ -273,6 +291,39 @@ TEST(CryptomatteSupport, SidecarManifestResolvesAgainstTheImageDirectory)
     sets = CryptomatteSupport::layerSetsOf(metadata);
     ASSERT_EQ(1u, sets.size());
     EXPECT_EQ(1u, sets[0].manifest.size());
+}
+
+TEST(CryptomatteSupport, SidecarEditsAreNoticed)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString path = dir.filePath(QString::fromUtf8("sidecar.json"));
+
+    ImageMetadata metadata;
+    setLayerSet(&metadata, "abcdef1", "CryptoObject", std::string());
+    metadata.setString("exr/cryptomatte/abcdef1/manif_file", "sidecar.json");
+    metadata.setString("natron/filepath", dir.filePath(QString::fromUtf8("plate.exr")).toStdString());
+
+    std::vector<CryptomatteSupport::LayerSet> sets = CryptomatteSupport::layerSetsOf(metadata);
+    ASSERT_EQ(1u, sets.size());
+    EXPECT_FALSE(sets[0].manifestError.empty());
+    EXPECT_TRUE(CryptomatteSupport::sidecarsCurrent(sets));
+
+    QFile file(path);
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    file.write(kManifest);
+    file.close();
+    EXPECT_FALSE(CryptomatteSupport::sidecarsCurrent(sets));
+
+    sets = CryptomatteSupport::layerSetsOf(metadata);
+    ASSERT_EQ(1u, sets.size());
+    EXPECT_EQ(4u, sets[0].manifest.size());
+    EXPECT_TRUE(CryptomatteSupport::sidecarsCurrent(sets));
+
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    file.write("{\"inline\":\"01000000\"}");
+    file.close();
+    EXPECT_FALSE(CryptomatteSupport::sidecarsCurrent(sets));
 }
 
 TEST(CryptomatteSupport, ReadsAttributesOfAnExr)

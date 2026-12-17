@@ -169,6 +169,8 @@ private:
     // A float plane whose stages the GPU runs, the colour plane in RGBA, with at most
     // kCryptomatteGpuMaxRankLayers rank layers and an ID list that fits the parameter block.
     virtual bool canRenderOpOnGpu(const GpuQuery& query) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    // canRenderOpOnGpu(), with what a colour plane resolves to left in resolved for the render.
+    bool resolveForGpu(const GpuQuery& query, Resolved* resolved) const WARN_UNUSED_RETURN;
     virtual bool getOpGpuInputLayer(int inputNb,
                                     const ImageLayerDesc& plane,
                                     double time,
@@ -188,7 +190,8 @@ private:
     virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
     virtual void onCurrentFrameMetadataChanged(const NodeMetadata& metadata) OVERRIDE FINAL;
 
-    // The Source's layer sets, parsed once per distinct metadata.
+    // The Source's layer sets, parsed once per distinct metadata and kept while their sidecar
+    // manifests are unchanged on disk.
     std::shared_ptr<const std::vector<CryptomatteSupport::LayerSet>> layerSetsAt(double time, ViewIdx view) const WARN_UNUSED_RETURN;
 
     // The layer set, rank layers, IDs and messages a render at time and view keys with.
@@ -226,6 +229,9 @@ private:
 
     void onPickRead(const PickRequest& request, bool found, std::uint32_t id);
 
+    // applyPickedId() naming id through set.
+    void applyPickedIdIn(const CryptomatteSupport::LayerSet* set, std::uint32_t id, bool remove);
+
     KnobChoiceWPtr _layer;
     KnobStringWPtr _matteList;
     KnobDoubleWPtr _pick;
@@ -235,9 +241,16 @@ private:
     KnobChoiceWPtr _outputChannel;
     KnobBoolWPtr _previewMode;
 
+    struct SetsMemo {
+        // Kept so that metadata sharing its storage is found without hashing.
+        ImageMetadata metadata;
+        U64 hash = 0;
+        std::shared_ptr<const std::vector<CryptomatteSupport::LayerSet>> sets;
+    };
+
+    // Most recently used first. Several entries, as render threads work on frames whose metadata differ.
     mutable std::mutex _setsMutex;
-    mutable ImageMetadata _setsMetadata;
-    mutable std::shared_ptr<const std::vector<CryptomatteSupport::LayerSet>> _sets;
+    mutable std::vector<SetsMemo> _setsMemo;
 
     std::mutex _messageMutex;
     std::string _postedMessage;

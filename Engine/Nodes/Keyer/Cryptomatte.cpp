@@ -127,6 +127,8 @@ const uint32_t kCryptomatteGpuPreview = 1;
 const uint32_t kCryptomatteGpuMatteOnly = 2;
 const uint32_t kCryptomatteGpuPassThrough = 4;
 const std::size_t kCryptomatteGpuMaxParamBytes = 65536;
+// Layer sets kept for this many distinct Source metadata.
+const std::size_t kSetsMemoSize = 8;
 
 bool
 isPattern(const std::string& entry)
@@ -240,8 +242,7 @@ Cryptomatte::Cryptomatte(NodePtr node)
     , _outputChannel()
     , _previewMode()
     , _setsMutex()
-    , _setsMetadata()
-    , _sets()
+    , _setsMemo()
     , _messageMutex()
     , _postedMessage()
     , _picker(new DeepReadWorker)
@@ -540,14 +541,47 @@ Cryptomatte::layerSetsAt(double time,
                          ViewIdx view) const
 {
     const ImageMetadata metadata = getSourceMetadata(time, view);
-    std::lock_guard<std::mutex> lock(_setsMutex);
+    // Holding the lock only to search and insert: hashing, statting sidecars and parsing would
+    // otherwise serialise every render thread.
+    const auto find = [this, &metadata](const auto& matches) {
+        std::lock_guard<std::mutex> lock(_setsMutex);
+        for (std::size_t i = 0; i < _setsMemo.size(); ++i) {
+            if (matches(_setsMemo[i])) {
+                std::rotate(_setsMemo.begin(), _setsMemo.begin() + i, _setsMemo.begin() + i + 1);
+                // Equal contents in new storage: the next lookup of this storage needs no hash.
+                _setsMemo.front().metadata = metadata;
 
-    if (!_sets || (metadata != _setsMetadata)) {
-        _sets = std::make_shared<const std::vector<LayerSet>>(CryptomatteSupport::layerSetsOf(metadata));
-        _setsMetadata = metadata;
+                return _setsMemo.front().sets;
+            }
+        }
+
+        return std::shared_ptr<const std::vector<LayerSet>>();
+    };
+    std::shared_ptr<const std::vector<LayerSet>> sets = find([&metadata](const SetsMemo& memo) { return memo.metadata.sharesStorageWith(metadata); });
+    if (sets && CryptomatteSupport::sidecarsCurrent(*sets)) {
+        return sets;
+    }
+    const U64 hash = metadata.hash();
+    if (!sets) {
+        sets = find([hash](const SetsMemo& memo) { return memo.hash == hash; });
+        if (sets && CryptomatteSupport::sidecarsCurrent(*sets)) {
+            return sets;
+        }
     }
 
-    return _sets;
+    sets = std::make_shared<const std::vector<LayerSet>>(CryptomatteSupport::layerSetsOf(metadata));
+    std::lock_guard<std::mutex> lock(_setsMutex);
+    _setsMemo.erase(std::remove_if(_setsMemo.begin(), _setsMemo.end(), [hash](const SetsMemo& memo) { return memo.hash == hash; }), _setsMemo.end());
+    SetsMemo memo;
+    memo.metadata = metadata;
+    memo.hash = hash;
+    memo.sets = sets;
+    _setsMemo.insert(_setsMemo.begin(), std::move(memo));
+    if (_setsMemo.size() > kSetsMemoSize) {
+        _setsMemo.resize(kSetsMemoSize);
+    }
+
+    return sets;
 }
 
 void
@@ -710,17 +744,26 @@ void
 Cryptomatte::applyPickedId(std::uint32_t id,
                            bool remove)
 {
+    Resolved resolved;
+
+    resolve(getCurrentTime(), ViewIdx(0), &resolved);
+    applyPickedIdIn(resolved.set, id, remove);
+}
+
+void
+Cryptomatte::applyPickedIdIn(const LayerSet* set,
+                             std::uint32_t id,
+                             bool remove)
+{
     KnobStringPtr listKnob = _matteList.lock();
 
     if (!listKnob) {
         return;
     }
-    Resolved resolved;
-    resolve(getCurrentTime(), ViewIdx(0), &resolved);
     KnobBoolPtr singleKnob = _singleSelection.lock();
     const bool single = singleKnob && singleKnob->getValue();
     const std::string list = listKnob->getValue();
-    const std::string edited = editMatteList(list, resolved.set, id, remove, single);
+    const std::string edited = editMatteList(list, set, id, remove, single);
     if (edited != list) {
         recordKnobEdit(listKnob);
         (void)listKnob->setValue(edited);
@@ -885,7 +928,9 @@ Cryptomatte::onPickRead(const PickRequest& request,
         return;
     }
     UndoStepGuard step(getApp(), (request.remove ? tr("Remove") : tr("Pick")).toStdString());
-    applyPickedId(id, request.remove);
+    // Named through the manifest of the picked frame, which per-frame manifests can make differ
+    // from the current frame's.
+    applyPickedIdIn(resolved.set, id, request.remove);
 }
 
 void
@@ -1089,6 +1134,15 @@ Cryptomatte::renderOp(const RenderActionArgs& args,
 bool
 Cryptomatte::canRenderOpOnGpu(const GpuQuery& query) const
 {
+    Resolved resolved;
+
+    return resolveForGpu(query, &resolved);
+}
+
+bool
+Cryptomatte::resolveForGpu(const GpuQuery& query,
+                           Resolved* resolved) const
+{
 #ifdef NATRON_HAVE_GPU
     if ((query.bitDepth != eImageBitDepthFloat) || !canRunStagesGpu(resolveGpuPlan(query), query)) {
         return false;
@@ -1099,15 +1153,15 @@ Cryptomatte::canRenderOpOnGpu(const GpuQuery& query) const
     if (query.nComps != 4) {
         return false;
     }
-    Resolved resolved;
-    resolve(query.time, query.view, &resolved);
-    if (!resolved.error.empty() || (resolved.rankLayers.size() > kCryptomatteGpuMaxRankLayers)) {
+    resolve(query.time, query.view, resolved);
+    if (!resolved->error.empty() || (resolved->rankLayers.size() > kCryptomatteGpuMaxRankLayers)) {
         return false;
     }
 
-    return sizeof(CryptomatteGpuParams) + resolved.ids.size() * sizeof(uint32_t) <= kCryptomatteGpuMaxParamBytes;
+    return sizeof(CryptomatteGpuParams) + resolved->ids.size() * sizeof(uint32_t) <= kCryptomatteGpuMaxParamBytes;
 #else
     Q_UNUSED(query);
+    Q_UNUSED(resolved);
 
     return false;
 #endif
@@ -1154,7 +1208,8 @@ Cryptomatte::renderOpGpu(const GpuRenderArgs& args)
 {
 #ifdef NATRON_HAVE_GPU
     const GpuQuery& query = args.query;
-    if (!canRenderOpOnGpu(query)) {
+    Resolved resolved;
+    if (!resolveForGpu(query, &resolved)) {
         return eStatusFailed;
     }
 
@@ -1171,8 +1226,6 @@ Cryptomatte::renderOpGpu(const GpuRenderArgs& args)
     GpuImageView views[kCryptomatteGpuMaxRankLayers];
     std::vector<std::uint32_t> ids;
     if (query.plane.isColorLayer()) {
-        Resolved resolved;
-        resolve(query.time, query.view, &resolved);
         ids = resolved.ids;
         params.flags = (resolved.previewMode ? kCryptomatteGpuPreview : 0u) | (resolved.matteOnly ? kCryptomatteGpuMatteOnly : 0u);
         params.outputChannel = (uint32_t)resolved.outputChannel;

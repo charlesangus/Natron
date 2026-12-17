@@ -415,6 +415,12 @@ private:
     // provisional ones for under hash, unless one is posted and not yet started.
     void postSettingsRead(U64 hash) const;
 
+    // Runs the panel refresh of every node downstream, after the metadata moved under an unchanged
+    // hash at any frame: the metadata revision invalidateOutputMetadata() moved makes each one that
+    // reads its metadata at the current frame refresh once, and the next render storing the same
+    // metadata queues no further refresh.
+    void refreshDownstreamPanels();
+
     // Keeps the layers and metadata to what the render gave, and returns the warning naming the RenderVars that render nothing.
     std::string followRenderedAovs(U64 hash,
                                    double time,

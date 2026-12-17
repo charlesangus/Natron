@@ -9198,6 +9198,9 @@ EffectInstance::refreshCurrentFrameMetadata(double time,
     if (!getNode()) {
         return;
     }
+    // Read before the metadata: a change landing between the two then costs one extra refresh
+    // later instead of being recorded as already shown.
+    const U64 revision = getNode()->getMetadataRevision();
     NodeMetadataConstPtr metadata = getMetadata(time, ViewIdx(0));
     if (!metadata) {
         return;
@@ -9206,7 +9209,6 @@ EffectInstance::refreshCurrentFrameMetadata(double time,
     // The hook's work (menus, panel state) runs only when what it reads moved. The node metadata
     // holds no image metadata (an upstream render's Cryptomatte manifest, a file's headers), which
     // can move under an unchanged hash: only the metadata revision tells of that.
-    const U64 revision = getNode()->getMetadataRevision();
     const bool changed = force || !_imp->currentFrameMetadata || (*_imp->currentFrameMetadata != *metadata) || (_imp->currentFrameMetadataRevision != revision);
     _imp->currentFrameMetadata = metadata;
     _imp->currentFrameMetadataRevision = revision;

@@ -30,7 +30,9 @@
 #include <cstring>
 #include <fstream>
 #include <sstream>
+#include <string>
 
+#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -314,6 +316,30 @@ LayerSet::match(const std::string& pattern) const
     return names;
 }
 
+std::string
+fileStamp(const std::string& path)
+{
+    const QFileInfo info(QString::fromStdString(path));
+
+    if (!info.exists()) {
+        return std::string();
+    }
+
+    return std::to_string(info.size()) + ":" + std::to_string(info.lastModified().toMSecsSinceEpoch());
+}
+
+bool
+sidecarsCurrent(const std::vector<LayerSet>& sets)
+{
+    for (const LayerSet& set : sets) {
+        if (!set.manifPath.empty() && (fileStamp(set.manifPath) != set.manifStamp)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 std::vector<LayerSet>
 layerSetsOf(const ImageMetadata& metadata)
 {
@@ -354,7 +380,9 @@ layerSetsOf(const ImageMetadata& metadata)
                 const QString directory = image.empty() ? QString() : QFileInfo(QString::fromStdString(image)).absolutePath();
                 path = directory.isEmpty() ? path : QDir(directory).filePath(path);
             }
-            if (readFile(path.toStdString(), &json)) {
+            set.manifPath = path.toStdString();
+            set.manifStamp = fileStamp(set.manifPath);
+            if (readFile(set.manifPath, &json)) {
                 haveJson = true;
             } else {
                 set.manifestError = "cannot read " + path.toStdString();

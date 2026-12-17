@@ -100,6 +100,8 @@ struct LayerSet {
     std::string hash; // "hash", e.g. "MurmurHash3_32"
     std::string conversion; // "conversion", e.g. "uint32_to_float32"
     std::string manifFile; // "manif_file" as written, empty when the manifest is inline
+    std::string manifPath; // The sidecar file read for manifFile, resolved; empty when the manifest is inline
+    std::string manifStamp; // fileStamp() of manifPath before it was read
     std::map<std::string, std::uint32_t> manifest; // Name to hash
     std::string manifestError; // Why the manifest could not be read; empty when it was
 
@@ -122,6 +124,18 @@ struct LayerSet {
      **/
     std::vector<std::string> match(const std::string& pattern) const WARN_UNUSED_RETURN;
 };
+
+/**
+ * @brief The size and modification time of the file at path, as text that differs when either
+ * does; empty when there is no such file.
+ **/
+std::string fileStamp(const std::string& path) WARN_UNUSED_RETURN;
+
+/**
+ * @brief Whether every sidecar manifest that sets were read from still has the fileStamp() it had
+ * then, so a memo of sets stays valid; a sidecar edited, removed or newly made makes it false.
+ **/
+bool sidecarsCurrent(const std::vector<LayerSet>& sets) WARN_UNUSED_RETURN;
 
 /**
  * @brief The layer sets that metadata describes, in key order. A relative "manif_file" is read

@@ -193,3 +193,7 @@ Seven gate failures and weak checks that surfaced on remote gates and in reviews
   - Evidence is in `.local/tmp/m835-p3-evidence/`.
 - 2026-12-17 — P3.T2 in 9b99f12328. `HydraRender::checkCyclesFrame` now judges a frame against the stage: the camera shutter, motion blur as sent in the engine settings, and the visible velocity-VDB volumes, minus fields that failed or were recovered. A still frame is remade, and fails through the existing `eFail` path if the remade frame still mismatches. 8 `CyclesFrameCheck.*` unit tests were added, and the P3 probes were removed. The final full fast gate and a debug VolumeRenderCycles x30 confirmation are running.
 - 2026-12-17 — P7.T2 and P7.T3: no hang reproduced in either preset. Release repeat run 50167149629 passed 30 of 30 and debug run 50153598802 passed 30 of 30, both at `--repeat-parallel 8` with 0 FAILED lines and no stall logs. The original incident (run 48071037856) was the job's 45-minute step limit expiring 9 s after the suite started, not a hang in roto. P7.T3 therefore needs no roto fix. P7.T1's stall capture (a stack dump 75 s before the step deadline, plus per-process logs) is the lasting change.
+- 2026-12-17 — Gate green on 9b99f12328.
+  - **Final fast gate** run 50171085650: ctest 1422/1422 with no retries, and all 8 changed GUI scripts pass.
+  - **P3 confirmation** debug run 50171227035: VolumeRenderCycles 30/30 at parallel 6, and CyclesFrameCheck plus VolumeRenderCycles pass in ctest.
+  - **Earlier repeats:** P1 30/30, P8 30/30, P7 30/30 on each preset, P2 20/20 (worst stop 42.6 ms).

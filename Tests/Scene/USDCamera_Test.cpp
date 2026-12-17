@@ -920,6 +920,58 @@ TEST_F(USDCameraTest, AShutterCloseNotAfterOpenWarns)
     EXPECT_FALSE(camera->hasPersistentMessage());
 }
 
+TEST_F(USDCameraTest, AnimatedShutterKnobsThatAreNotAuthoredWarn)
+{
+    NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    ASSERT_TRUE(bool(camera));
+    KnobChoice* position = dynamic_cast<KnobChoice*>(camera->getKnobByName(kUSDCameraParamShutterPosition).get());
+    KnobDouble* shutterOpen = getDoubleKnob(camera, kUSDCameraParamShutterOpen);
+    ASSERT_TRUE(position && shutterOpen);
+    position->setValue((int)eUSDCameraShutterPositionCustom);
+    shutterOpen->setValueAtTime(1., -0.5, ViewSpec::all(), 0);
+    shutterOpen->setValueAtTime(11., -0.1, ViewSpec::all(), 0);
+    ASSERT_TRUE(bool(composeNode(camera)));
+    EXPECT_FALSE(camera->hasPersistentMessage());
+
+    position->setValue((int)eUSDCameraShutterPositionCentred);
+    PXR_NS::UsdStageRefPtr stage = composeNode(camera);
+    ASSERT_TRUE(bool(stage));
+    PXR_NS::UsdGeomCamera usdCamera(stage->GetPrimAtPath(getNodePath(camera)));
+    ASSERT_TRUE(bool(usdCamera));
+    double open = 0.;
+    ASSERT_TRUE(usdCamera.GetShutterOpenAttr().Get(&open, PXR_NS::UsdTimeCode(1.)));
+    EXPECT_DOUBLE_EQ(-0.25, open);
+    EXPECT_TRUE(shutterOpen->isAnimated(0)) << "the keys are kept";
+    ASSERT_TRUE(camera->hasPersistentMessage());
+    QString message;
+    int type = 0;
+    camera->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("Shutter Open or Close is animated"))) << message.toStdString();
+}
+
+TEST_F(USDCameraTest, EditingTheShutterKeepsAnAnimatedShutterPosition)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string path = dir.filePath(QString::fromUtf8("tracked.usda")).toStdString();
+    const std::string original = readFile(kTrackedCamera);
+    ASSERT_FALSE(original.empty());
+    writeFile(path, original);
+    NodePtr camera = createFileCamera(path);
+    ASSERT_TRUE(bool(camera));
+    KnobChoice* position = dynamic_cast<KnobChoice*>(camera->getKnobByName(kUSDCameraParamShutterPosition).get());
+    ASSERT_TRUE(position != NULL);
+    position->setValueAtTime(1., (int)eUSDCameraShutterPositionStart, ViewSpec::all(), 0);
+    position->setValueAtTime(11., (int)eUSDCameraShutterPositionEnd, ViewSpec::all(), 0);
+    ASSERT_EQ(2, position->getKeyFramesCount(ViewIdx(0), 0));
+
+    setToggle(camera, kUSDCameraParamEditShutter, true);
+    EXPECT_EQ(2, position->getKeyFramesCount(ViewIdx(0), 0));
+    EXPECT_EQ((int)eUSDCameraShutterPositionStart, position->getValueAtTime(1., 0));
+    EXPECT_EQ((int)eUSDCameraShutterPositionEnd, position->getValueAtTime(11., 0));
+}
+
 TEST_F(USDCameraTest, AFileCamerasShutterIsKeptUntilTheShutterIsEdited)
 {
     QTemporaryDir dir;

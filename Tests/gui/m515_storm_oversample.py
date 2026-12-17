@@ -9,21 +9,24 @@ Storm), into USDRender (Headlight on), viewed in Viewer1 at frame 6 and written 
     and that both are enabled on Storm;
   - sets the camera's Shutter to 1 at Shutter Position Centred: Shutter Open and Close show -0.5 and 0.5;
   - writes Samples 1, Samples 16 and Samples 16 with Motion Blur, and checks that Samples 16 has more
-    partly covered pixels than Samples 1 and that Motion Blur smears the moving card over more still;
+    partly covered pixels than Samples 1, and that on the middle row Motion Blur spreads each edge of
+    the moving card over the distance it travels while the shutter is open;
   - turns on the settings' Disable Motion Blur: no closed-shutter warning; turns it off, closes the
     camera's shutter (Shutter 0): USDRender warns that the shutter is closed;
-  - with Samples 64 and Motion Blur on in the viewer, moves the camera so the card leaves the centre:
-    the viewer repaints without the card, the render having restarted on the new camera, with no error.
+  - with Motion Blur on in the viewer, sets Samples 64 and, once the viewer shows that render under
+    way, moves the camera so the card leaves the centre: the viewer repaints without the card, never
+    having shown the blurred frame through the old camera, with no error.
 
 Screenshots: m515-render-panel.png, m515-camera-shutter.png, m515-samples-1-edge.png and
 m515-samples-16-edge.png (edge crops of the written frames, enlarged), m515-samples-1.png,
-m515-samples-16.png, m515-motion-blur.png (written frames), m515-viewer-motion-blur.png and
+m515-samples-16.png, m515-motion-blur.png (written frames), m515-viewer-before-restart.png and
 m515-viewer-restarted.png (full window).
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
 (default build/gui-test-out/). Exit status 0 only if every check passed.
 """
 import os
+import re
 import sys
 import traceback
 
@@ -46,11 +49,17 @@ PARTIAL_LOW = 0.15
 PARTIAL_HIGH = 0.85
 LIT = 24
 DARK = 12
+RAMP_SHARE = 0.5
+STILL_RAMP_MAX = 3
+STEADY_GRABS = 3
+STEADY_POLL_MS = 300
 
 try:
     from PySide6.QtCore import QMetaObject, Qt
-    from PySide6.QtGui import QImage
-    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit
+    from PySide6.QtGui import QGuiApplication, QImage
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPushButton
+
+    import NatronEngine
 
     import guitest as gt
     from guitest import check, report, require, section
@@ -225,6 +234,84 @@ try:
         else:
             report("NOTE could not save " + path)
 
+    def edge_ramps(image, y):
+        """Walking out from the centre of row y, which the card covers, to either side: how many pixels
+        lie between the background and the centre's brightness before the background, and how many
+        are brighter than half the centre. None when the centre is not lit."""
+        full = brightness(image, image.width() // 2, y)
+        if full < LIT:
+            return None
+        ramps = []
+        covered = 0
+        for step in (-1, 1):
+            ramp = 0
+            x = image.width() // 2
+            while 0 <= x < image.width():
+                b = brightness(image, x, y)
+                if b <= PARTIAL_LOW * full:
+                    break
+                if b < PARTIAL_HIGH * full:
+                    ramp += 1
+                if b > full / 2:
+                    covered += 1
+                x += step
+            ramps.append(ramp)
+        return ramps[0], ramps[1], covered
+
+    def pixels_per_unit():
+        """Image pixels per scene unit at the card, the camera's aperture expanded to the frame as
+        the settings' default conform policy does."""
+        focal = param(camera, "focalLength").get()
+        across = param(camera, "horizontalAperture").get() / focal * CAMERA_Z
+        up = param(camera, "verticalAperture").get() / focal * CAMERA_Z
+        return min(SIZE[0] / across, SIZE[1] / up)
+
+    def blurred_ramp_bounds(shutter_frames, samples_count):
+        """The fewest and most partly covered pixels each blurred edge of the card gives on a row.
+        The card's edges at the first and last sub-frame lie (n - 1) / n of its travel over the shutter
+        apart. Whatever the curve from scene-linear to the screen or file, the brightness band holds
+        a large share of that ramp, never more than all of it, and a pixel either side for jitter."""
+        translate = param(card, "translate")
+        speed = (translate.getValueAtTime(FRAME + 1, 0) - translate.getValueAtTime(FRAME - 1, 0)) / 2.0
+        travel = abs(speed) * shutter_frames * pixels_per_unit()
+        spread = travel * (samples_count - 1) / samples_count
+        return RAMP_SHARE * spread - 1, travel + 1
+
+    def viewer_crop():
+        visible = [w for w in gt.widgets_of("ViewerGL") if w.isVisible()]
+        if not visible:
+            return None
+        w = visible[0]
+        QApplication.processEvents()
+        top_left = w.mapToGlobal(w.rect().topLeft())
+        return QGuiApplication.primaryScreen().grabWindow(0).toImage().copy(
+            top_left.x(), top_left.y(), w.width(), w.height())
+
+    def refresh_icon_key():
+        """The cache key of the icon on the viewer's refresh button, or None. Read while the child
+        list is alive: PySide drops the wrapper of a widget found through it once the list goes."""
+        for tab in gt.widgets_of("ViewerTab"):
+            if not tab.isVisible():
+                continue
+            for b in tab.findChildren(QPushButton):
+                try:
+                    tip = " ".join(re.sub(r"<[^>]*>|&nbsp;|\xa0", " ", b.toolTip() or "").split())
+                    if "new render" in tip:
+                        return b.icon().cacheKey()
+                except RuntimeError:
+                    continue
+        return None
+
+    idle_icon = {}
+
+    def viewer_rendering():
+        """The viewer swaps its refresh button's icon while any render for it is under way."""
+        key = refresh_icon_key()
+        if key is None:
+            return False
+        idle_icon.setdefault("key", key)
+        return key != idle_icon["key"]
+
     def centre_lit():
         colour = gt.viewer_centre_colour()
         return colour is not None and max(colour) > LIT
@@ -235,9 +322,19 @@ try:
 
     def steps():
         section("setup")
+        ok = yield ("until", gt.viewer_up, POLL_TIMEOUT_S)
+        require(ok, "the viewer is up")
+        QApplication.processEvents()
+        # Nothing feeds the viewer yet: the refresh button shows its idle icon.
+        viewer_rendering()
+        require("key" in idle_icon, "the viewer's refresh button is found")
         translate = param(card, "translate")
         translate.setValueAtTime(-CARD_TRAVEL, FIRST_FRAME, 0)
         translate.setValueAtTime(CARD_TRAVEL, LAST_FRAME, 0)
+        # Linear, so that the knob's speed at the frame is the one USD interpolates between samples.
+        linear = NatronEngine.Natron.KeyframeTypeEnum.eKeyframeTypeLinear
+        for frame in (FIRST_FRAME, LAST_FRAME):
+            translate.setInterpolationAtTime(frame, linear, 0)
         param(card, "rotate").set(0.0, 0.0, CARD_TURN)
         param(camera, "translate").set(0.0, 0.0, CAMERA_Z)
         require(connect_free(merge, card), "connect USDCard1 to USDMerge1")
@@ -306,9 +403,18 @@ try:
             save_edge_crop(smoothed, "m515-samples-16-edge.png")
             a, b = partly_covered(single), partly_covered(smoothed)
             check(a >= 0 and b > a, "Samples 16 has more partly covered pixels than Samples 1 (%d, %d)" % (a, b))
+            still_row = edge_ramps(smoothed, SIZE[1] // 2)
+            check(still_row is not None and max(still_row[:2]) <= STILL_RAMP_MAX,
+                  "Samples 16 without Motion Blur leaves each edge of the card within %d pixels on the middle row (%r)"
+                  % (STILL_RAMP_MAX, still_row))
+            if still_row is not None:
+                _py["png_covered"] = still_row[2]
             if blurred is not None:
-                c = partly_covered(blurred)
-                check(c > b + SIZE[1], "Motion Blur smears the moving card over more pixels (%d, still %d)" % (c, b))
+                low, high = blurred_ramp_bounds(shutter.get(), samples.get())
+                row = edge_ramps(blurred, SIZE[1] // 2)
+                check(row is not None and all(low <= r <= high for r in row[:2]),
+                      "Motion Blur spreads each edge of the card over %.1f to %.1f pixels on the middle row (%r)"
+                      % (low, high, row))
         check("closed" not in messages(), "an open shutter gives no closed-shutter warning")
 
         section("disable motion blur")
@@ -326,17 +432,49 @@ try:
         shutter.set(1.0)
 
         section("restart")
-        samples.set(64)
+        # Motion Blur stays on; one sample has no time to spread over, so the viewer shows the card sharp.
+        samples.set(1)
         fit_viewer()
         ok = yield ("until", centre_lit, RENDER_TIMEOUT_S)
-        check(ok, "the viewer shows the card at Samples 64 with Motion Blur (%r)" % (gt.viewer_centre_colour(),))
-        gt.shot("m515-viewer-motion-blur.png")
-        samples.set(63)
-        yield ("sleep", 100)
+        check(ok, "the viewer shows the card at Samples 1 (%r)" % (gt.viewer_centre_colour(),))
+        steady = 0
+        last = viewer_crop()
+        for _ in range(int(RENDER_TIMEOUT_S * 1000 / STEADY_POLL_MS)):
+            if steady >= STEADY_GRABS:
+                break
+            yield ("sleep", STEADY_POLL_MS)
+            now = viewer_crop()
+            steady = steady + 1 if (not viewer_rendering() and now is not None and now == last) else 0
+            last = now
+        check(steady >= STEADY_GRABS, "the viewer settles on the Samples 1 frame")
+        sharp = edge_ramps(last, last.height() // 2) if last is not None else None
+        require(sharp is not None and "png_covered" in _py and _py["png_covered"] > 0,
+                "the card's middle row is measured in the viewer (%r) and in the written frame" % (sharp,))
+        zoom = float(sharp[2]) / _py["png_covered"]
+        low, _ = blurred_ramp_bounds(shutter.get(), 64)
+        blurred_on_screen = low * zoom
+        gt.shot("m515-viewer-before-restart.png")
+
+        samples.set(64)
+        in_flight = yield ("until", viewer_rendering, POLL_TIMEOUT_S)
+        require(in_flight, "the viewer shows the Samples 64 render under way")
         param(camera, "translate").set(0.0, 3.0 * CAMERA_Z, CAMERA_Z)
-        ok = yield ("until", centre_dark, RENDER_TIMEOUT_S)
+        check(viewer_rendering(), "the camera moved while the Samples 64 render was under way")
+        stale = []
+
+        def restarted():
+            grab = viewer_crop()
+            if grab is None:
+                return False
+            ramps = edge_ramps(grab, grab.height() // 2)
+            if ramps is not None and min(ramps[:2]) >= blurred_on_screen:
+                stale.append(ramps)
+            return centre_dark()
+
+        ok = yield ("until", restarted, RENDER_TIMEOUT_S)
         check(ok, "moving the camera mid-render repaints the viewer without the card (%r)" % (gt.viewer_centre_colour(),))
-        check(samples.get() == 63, "Samples keeps the value set during the render (%r)" % samples.get())
+        check(not stale, "the viewer never showed the blurred frame through the old camera (edges %r, blurred from %.1f)"
+              % (stale[:1], blurred_on_screen))
         check(not errors(), "the viewer shows no error (%r)" % (errors(),))
         gt.shot("m515-viewer-restarted.png")
 

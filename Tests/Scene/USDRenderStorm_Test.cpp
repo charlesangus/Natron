@@ -3399,6 +3399,109 @@ TEST_F(USDRenderStormTest, JitteredSubSamplesSmoothTheEdgesAndKeepTheCentresDept
     EXPECT_EQ(0u, strangers);
 }
 
+TEST_F(USDRenderStormTest, WindowsOfASubSampledRenderAreCutFromItsFrame)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(turnedCardRequest(makeTurnedCardLayer(), &owner, &request));
+    std::string error;
+    HydraRender::Result single;
+    ASSERT_TRUE(HydraRender::render(request, &single, &error)) << error;
+    request.subSamples = stillSubSamples(request, 8);
+    HydraRender::Result sampled;
+    ASSERT_TRUE(HydraRender::render(request, &sampled, &error)) << error;
+    ASSERT_FALSE(sameBits(single.rgba, sampled.rgba)) << "the samples change the colour";
+
+    // Away from the frame's origin, so that a window read from the wrong place or the wrong way up
+    // shows.
+    const int x1 = 20;
+    const int y1 = 10;
+    const int x2 = 150;
+    const int y2 = 80;
+    const auto crop = [&](const std::vector<float>& plane, int nComps) {
+        std::vector<float> out;
+        for (int y = y1; y < y2; ++y) {
+            const std::size_t from = ((std::size_t)y * (std::size_t)kWidth + (std::size_t)x1) * (std::size_t)nComps;
+            out.insert(out.end(), plane.begin() + from, plane.begin() + from + (std::size_t)(x2 - x1) * (std::size_t)nComps);
+        }
+
+        return out;
+    };
+    const struct {
+        HydraRender::PlaneEnum plane;
+        int nComps;
+        const std::vector<float>* frame;
+        const char* name;
+    } planes[] = {
+        { HydraRender::ePlaneColor, 4, &sampled.rgba, "colour" },
+        { HydraRender::ePlaneDepth, 1, &single.depth, "depth" },
+        { HydraRender::ePlanePrimId, 1, &single.primId, "primId" },
+    };
+    for (const auto& p : planes) {
+        ASSERT_EQ((std::size_t)kWidth * (std::size_t)kHeight * (std::size_t)p.nComps, p.frame->size()) << p.name;
+        HydraRender::PlaneWindow window;
+        window.plane = p.plane;
+        window.nComps = p.nComps;
+        window.x1 = x1;
+        window.y1 = y1;
+        window.x2 = x2;
+        window.y2 = y2;
+        std::vector<float> pixels;
+        EXPECT_TRUE(HydraRender::renderWindow(request, window, &pixels, nullptr, &error)) << p.name << ": " << error;
+        EXPECT_TRUE(sameBits(crop(*p.frame, p.nComps), pixels)) << p.name;
+    }
+    HydraRender::release(&owner);
+}
+
+TEST_F(USDRenderStormTest, FreeCameraSubSamplesRenderThroughTheirOwnFrusta)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(turnedCardRequest(makeTurnedCardLayer(), &owner, &request));
+    request.camera = PXR_NS::SdfPath();
+    const PXR_NS::GfFrustum first = request.frustum;
+    // A fifth of a unit at the card, some seven pixels: the two passes see its edges apart.
+    PXR_NS::GfFrustum second = first;
+    second.SetPosition(first.GetPosition() + PXR_NS::GfVec3d(0.2, 0., 0.));
+    std::string error;
+    HydraRender::Result throughFirst;
+    ASSERT_TRUE(HydraRender::render(request, &throughFirst, &error)) << error;
+    request.frustum = second;
+    HydraRender::Result throughSecond;
+    ASSERT_TRUE(HydraRender::render(request, &throughSecond, &error)) << error;
+    ASSERT_FALSE(sameBits(throughFirst.rgba, throughSecond.rgba)) << "the frusta see the card apart";
+
+    request.frustum = first;
+    HydraRender::SubSample sub;
+    sub.time = request.time;
+    sub.jitter = PXR_NS::GfVec2d(0., 0.);
+    sub.frustum = first;
+    request.subSamples.push_back(sub);
+    sub.frustum = second;
+    request.subSamples.push_back(sub);
+    HydraRender::Result sampled;
+    ASSERT_TRUE(HydraRender::render(request, &sampled, &error)) << error;
+    HydraRender::release(&owner);
+
+    ASSERT_EQ(throughFirst.rgba.size(), sampled.rgba.size());
+    double largest = 0.;
+    for (std::size_t i = 0; i < sampled.rgba.size(); ++i) {
+        const double mean = 0.5 * ((double)throughFirst.rgba[i] + (double)throughSecond.rgba[i]);
+        largest = std::max(largest, std::fabs(mean - (double)sampled.rgba[i]));
+    }
+    // An average of two single-precision values, rounded once more.
+    EXPECT_LT(largest, 1e-5);
+    // The last pass's frustum is the one depth and ids come from.
+    EXPECT_TRUE(sameBits(throughSecond.depth, sampled.depth));
+    EXPECT_TRUE(sameBits(throughSecond.primId, sampled.primId));
+}
+
 TEST_F(USDRenderStormTest, AnAbortBetweenSubSamplesCancelsTheRender)
 {
     if (skipWithoutGL()) {
@@ -3453,6 +3556,28 @@ class USDRenderStormSamplesTest
     : public USDRenderStormTest {
 protected:
     static constexpr double kFrame = 6.;
+    static constexpr double kSpeed = 0.6;
+    static constexpr double kShutter = 0.5;
+    // The camera's horizontal aperture over its focal length, times its distance to the card, spans
+    // kWidth; the apertures' aspect is the frame's, so no fit widens it.
+    static constexpr double kPixelsPerUnit = kWidth / (20.955 / 35. * 10.);
+
+    // How many partly covered pixels the centre row of rgba has left of the frame's centre and
+    // right of it, the card covering the centre.
+    static void centreRowRamps(const std::vector<float>& rgba,
+                               int* left,
+                               int* right)
+    {
+        *left = 0;
+        *right = 0;
+        const std::size_t row = (std::size_t)(kHeight / 2) * (std::size_t)kWidth;
+        for (int x = 0; x < kWidth; ++x) {
+            const std::size_t i = (row + (std::size_t)x) * 4 + 3;
+            if ((i < rgba.size()) && partlyCovered(rgba[i])) {
+                ++*((x < kWidth / 2) ? left : right);
+            }
+        }
+    }
 
     // Writes the scene with the shutter open to close into dir, false after a gtest failure.
     static bool writeCrossingCard(const QTemporaryDir& dir,
@@ -3616,9 +3741,12 @@ TEST_F(USDRenderStormSamplesTest, TheDefaultsRenderOnePassWithoutMotionBlur)
     double centre[4];
     centreOf(defaults, centre);
     EXPECT_GT(centre[3], 0.98) << "the card is at the centre at frame 6";
-    // One sample has no time to spread over.
+    // One sample has no time to spread over, so the request keeps the reuse key and is served by
+    // the last render.
+    const std::uint64_t renders = HydraRender::getEngineRenderCount();
     ASSERT_TRUE(setSampling(render, 1, true));
     EXPECT_EQ(0., largestDifference(defaults, renderColour(render, kFrame)));
+    EXPECT_EQ(renders, HydraRender::getEngineRenderCount());
     EXPECT_EQ(std::string(), warningOf(render));
 }
 
@@ -3640,11 +3768,22 @@ TEST_F(USDRenderStormSamplesTest, MotionBlurSmearsTheMovingCard)
     ASSERT_TRUE(setSampling(render, 8, true));
     const std::vector<float> blurred = renderColour(render, kFrame);
 
-    // Half a frame of shutter moves the card 0.3 units, about ten pixels: each of its two
-    // vertical edges spreads over its 33 or so rows.
-    const std::size_t smoothedEdges = partlyCoveredCount(smoothed);
-    const std::size_t blurredEdges = partlyCoveredCount(blurred);
-    EXPECT_GT(blurredEdges, smoothedEdges + (std::size_t)(2 * kHeight)) << smoothedEdges << " partly covered pixels without motion blur";
+    // The edges of the 8 sub-frames lie (8 - 1) / 8 of the shutter's travel apart, give or take a
+    // pixel of jitter and pixel coverage at either end.
+    const double travel = kSpeed * kShutter * kPixelsPerUnit;
+    const double spread = travel * 7. / 8.;
+    int smoothedLeft = 0;
+    int smoothedRight = 0;
+    centreRowRamps(smoothed, &smoothedLeft, &smoothedRight);
+    int blurredLeft = 0;
+    int blurredRight = 0;
+    centreRowRamps(blurred, &blurredLeft, &blurredRight);
+    EXPECT_LE(smoothedLeft, 2);
+    EXPECT_LE(smoothedRight, 2);
+    EXPECT_GE(blurredLeft, spread - 1.) << travel << " pixels of travel";
+    EXPECT_LE(blurredLeft, travel + 1.) << travel << " pixels of travel";
+    EXPECT_GE(blurredRight, spread - 1.) << travel << " pixels of travel";
+    EXPECT_LE(blurredRight, travel + 1.) << travel << " pixels of travel";
     double centre[4];
     centreOf(blurred, centre);
     EXPECT_GT(centre[3], 0.98);

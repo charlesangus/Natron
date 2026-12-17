@@ -684,7 +684,6 @@ USDCamera::refreshKnobStates()
     };
     drive(getTransformKnobs(), fromFile && !editTransform->getValue());
     drive(getLensKnobs(), fromFile && !editLens->getValue());
-    // Under Custom, Shutter follows Shutter Open and Close; otherwise they follow it.
     const bool fileShutter = fromFile && !editShutter->getValue();
     const bool custom = (shutterPosition->getValue() == (int)eUSDCameraShutterPositionCustom);
     drive({ shutterPosition }, fileShutter);
@@ -1064,7 +1063,8 @@ USDCamera::knobChanged(KnobI* k,
         // The file's shutter need not be one Shutter Position places, so editing starts from it
         // under Custom.
         showFileValues(time, false, false, true, false);
-        if (editShutter->getValue() && readFromFile->getValue()) {
+        // A keyed or expression-driven Shutter Position is the user's: setting it would key it.
+        if (editShutter->getValue() && readFromFile->getValue() && !SceneNodeAuthoring::isAnimated(shutterPosition)) {
             shutterPosition->setValue((int)eUSDCameraShutterPositionCustom);
         }
         refreshKnobStates();
@@ -1399,6 +1399,25 @@ USDCamera::renderScene(const SceneRenderActionArgs& args,
             if (!unitsWarning.empty()) {
                 warning = warning.empty() ? unitsWarning : (unitsWarning + "\n" + warning);
             }
+        }
+    }
+    if (!file.enabled || file.editShutter) {
+        // The knobs Shutter Position does not author show the authored shutter only while they
+        // hold no keys: an animated one keeps showing its own curve.
+        const KnobChoicePtr shutterPosition = _shutterPosition.lock();
+        const bool custom = shutterPosition && (shutterPosition->getValueAtTime(args.time, 0) == (int)eUSDCameraShutterPositionCustom);
+        std::string unauthored;
+        if (custom && SceneNodeAuthoring::isAnimated(_shutter.lock())) {
+            unauthored = tr("Shutter is animated, but under Custom Shutter Open and Close are authored: Shutter's keys are "
+                            "not, and it does not show the authored shutter.")
+                             .toStdString();
+        } else if (!custom && (SceneNodeAuthoring::isAnimated(_shutterOpen.lock()) || SceneNodeAuthoring::isAnimated(_shutterClose.lock()))) {
+            unauthored = tr("Shutter Open or Close is animated, but only under Custom are they authored: Shutter and Shutter "
+                            "Position place the shutter, and the animated knobs do not show it.")
+                             .toStdString();
+        }
+        if (!unauthored.empty()) {
+            warning = warning.empty() ? unauthored : (warning + "\n" + unauthored);
         }
     }
     if (shutterNotAfter) {

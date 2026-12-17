@@ -1773,11 +1773,9 @@ takeGlError()
 // pixels down and to the right, from its centre.
 CameraUtilFraming
 jitteredFraming(const CameraUtilFraming& framing,
-                int width,
-                int height,
                 const GfVec2d& jitter)
 {
-    CameraUtilFraming moved = framing.IsValid() ? framing : CameraUtilFraming(GfRect2i(GfVec2i(0, 0), width, height));
+    CameraUtilFraming moved = framing;
     const GfVec2f shift((float)-jitter[0], (float)-jitter[1]);
     moved.displayWindow = GfRange2f(moved.displayWindow.GetMin() + shift, moved.displayWindow.GetMax() + shift);
 
@@ -3538,7 +3536,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 if (request.camera.IsEmpty()) {
                     passCamera.frustum = sub.frustum;
                 }
-                passCamera.framing = jitteredFraming(framing, width, height, sub.jitter);
+                passCamera.framing = jitteredFraming(framing, sub.jitter);
                 HydraRender::setEngineCamera(engine, passCamera, &entry.throughCamera);
                 params.frame = sub.time;
             }

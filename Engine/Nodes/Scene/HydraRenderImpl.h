@@ -207,8 +207,8 @@ struct AovPlane {
 struct SubSample {
     PXR_NS::UsdTimeCode time;
     // The camera at time, as cameraFrustum() gives a scene camera's. A free camera renders
-    // through it; a scene camera is read at time by Storm itself. The last pass's converts its
-    // depth back to distances.
+    // through it; a scene camera is read at time by Storm itself, so for one only the last pass's
+    // is read, converting its depth back to distances.
     PXR_NS::GfFrustum frustum;
     // Where in its pixel the pass samples, in pixels of the request's width and height from the
     // pixel's centre, x to the right and y down the image.

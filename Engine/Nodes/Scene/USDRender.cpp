@@ -2880,7 +2880,7 @@ USDRender::readSetupSubSamples(const ActiveSettings& active,
     const KnobIntPtr samplesKnob = _samples.lock();
     const KnobBoolPtr motionBlurKnob = _motionBlur.lock();
     const int samples = samplesKnob ? samplesKnob->getValue() : 1;
-    if ((samples <= 1) || active.time.IsDefault() || !RenderDelegates::isStorm(setup->request.renderer)) {
+    if (active.time.IsDefault() || !RenderDelegates::isStorm(setup->request.renderer)) {
         return true;
     }
     const double shutterOpen = setup->request.shutterOpen;
@@ -2894,14 +2894,20 @@ USDRender::readSetupSubSamples(const ActiveSettings& active,
                                     .arg(shutterOpen)
                                     .toStdString();
     }
+    if (samples <= 1) {
+        return true;
+    }
     const std::vector<StormSampling::SubSample> schedule = StormSampling::schedule(samples, motionBlur, shutterOpen, shutterClose);
     std::vector<HydraRender::SubSample>& subSamples = setup->request.subSamples;
     subSamples.reserve(schedule.size());
-    for (const StormSampling::SubSample& entry : schedule) {
+    for (std::size_t i = 0; i < schedule.size(); ++i) {
+        const StormSampling::SubSample& entry = schedule[i];
         HydraRender::SubSample sub;
         sub.time = PXR_NS::UsdTimeCode(active.time.GetValue() + entry.timeOffset);
         sub.jitter = PXR_NS::GfVec2d(entry.jitterX, entry.jitterY);
-        if (entry.timeOffset == 0.) {
+        // Storm reads the scene camera at each pass's time itself: only the last pass's frustum is
+        // used, to turn its depth back into distances.
+        if ((entry.timeOffset == 0.) || (i + 1 < schedule.size())) {
             sub.frustum = setup->request.frustum;
         } else if (!HydraRender::cameraFrustum(active.stage, setup->cameraPath, sub.time, setup->cameraAspect, setup->fit, &sub.frustum, error)) {
             return false;

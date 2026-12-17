@@ -1,0 +1,288 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Engine/Nodes/Scene/UsdIncludes.h"
+
+#include <pxr/base/gf/frustum.h>
+#include <pxr/base/gf/matrix4d.h>
+#include <pxr/base/gf/range1d.h>
+#include <pxr/base/gf/range2d.h>
+#include <pxr/base/gf/vec2i.h>
+#include <pxr/base/gf/vec3d.h>
+#include <pxr/base/gf/vec3f.h>
+
+#include "Global/Macros.h"
+
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "Engine/Nodes/Scene/Utility/UtilityDicing.h"
+
+PXR_NAMESPACE_USING_DIRECTIVE
+
+NATRON_NAMESPACE_USING
+
+namespace {
+const int kImageSize = 1000;
+
+// A camera at the origin looking down -z with a 60 degree field of view, so that one unit across at
+// distance d covers 0.5 * 1000 / tan(30 degrees) / d, about 866 / d, pixels.
+UtilityDicingCamera
+perspectiveCamera()
+{
+    GfFrustum frustum;
+
+    frustum.SetPerspective(60., 1., 0.1, 1000.);
+
+    UtilityDicingCamera camera;
+
+    camera.viewProjections.push_back(frustum.ComputeViewMatrix() * frustum.ComputeProjectionMatrix());
+    camera.width = kImageSize;
+    camera.height = kImageSize;
+
+    return camera;
+}
+
+// Twenty units across the image whatever the distance: 50 pixels a unit.
+UtilityDicingCamera
+orthographicCamera()
+{
+    GfFrustum frustum;
+
+    frustum.SetProjectionType(GfFrustum::Orthographic);
+    frustum.SetWindow(GfRange2d(GfVec2d(-10., -10.), GfVec2d(10., 10.)));
+    frustum.SetNearFar(GfRange1d(0.1, 1000.));
+
+    UtilityDicingCamera camera;
+
+    camera.viewProjections.push_back(frustum.ComputeViewMatrix() * frustum.ComputeProjectionMatrix());
+    camera.width = kImageSize;
+    camera.height = kImageSize;
+    camera.orthographic = true;
+
+    return camera;
+}
+
+// One unit long, across the view at depth z and x to the side.
+UtilityDicingMeshSample
+edgeAt(double z,
+       double x = 0.)
+{
+    UtilityDicingMeshSample sample;
+
+    sample.points = VtVec3fArray { GfVec3f(static_cast<float>(x - 0.5), 0.f, static_cast<float>(z)), GfVec3f(static_cast<float>(x + 0.5), 0.f, static_cast<float>(z)) };
+
+    return sample;
+}
+
+const VtVec2iArray kOneEdge = { GfVec2i(0, 1) };
+
+int
+rateOf(const std::vector<UtilityDicingMeshSample>& samples,
+       const UtilityDicingCamera* camera,
+       const UtilityDicingSettings& settings = UtilityDicingSettings())
+{
+    const std::vector<int> rates = UtilityDicing::edgeRates(kOneEdge, samples, camera, settings);
+
+    EXPECT_EQ(1u, rates.size());
+
+    return rates.empty() ? -1 : rates[0];
+}
+
+bool
+powerOfTwo(int rate)
+{
+    return rate > 0 && (rate & (rate - 1)) == 0;
+}
+} // anon namespace
+
+TEST(NatronUtilityDicing, RatesRoundUpToPowersOfTwoWithinTheMaxLevel)
+{
+    EXPECT_EQ(1, UtilityDicing::quantize(0.3, 12));
+    EXPECT_EQ(1, UtilityDicing::quantize(1., 12));
+    EXPECT_EQ(2, UtilityDicing::quantize(1.01, 12));
+    EXPECT_EQ(8, UtilityDicing::quantize(5., 12));
+    EXPECT_EQ(8, UtilityDicing::quantize(8., 12));
+    EXPECT_EQ(16, UtilityDicing::quantize(1e9, 4));
+    EXPECT_EQ(1, UtilityDicing::quantize(100., 0));
+    EXPECT_EQ(1, UtilityDicing::quantize(100., -3));
+}
+
+// 866 / 5 is about 173 pixels, so 256 segments; 866 / 50 is about 17, so 32.
+TEST(NatronUtilityDicing, PixelRatesFallWithDistance)
+{
+    const UtilityDicingCamera camera = perspectiveCamera();
+
+    EXPECT_EQ(256, rateOf({ edgeAt(-5.) }, &camera));
+    EXPECT_EQ(32, rateOf({ edgeAt(-50.) }, &camera));
+
+    int previous = 1 << 30;
+
+    for (double z = -2.; z > -500.; z *= 1.5) {
+        const int rate = rateOf({ edgeAt(z) }, &camera);
+
+        EXPECT_TRUE(powerOfTwo(rate)) << rate;
+        EXPECT_LE(rate, previous) << "at depth " << z;
+        previous = rate;
+    }
+    EXPECT_LT(previous, 256);
+}
+
+TEST(NatronUtilityDicing, TheRateAndTheMeshMultiplierScaleTheSegmentLength)
+{
+    const UtilityDicingCamera camera = perspectiveCamera();
+    UtilityDicingSettings settings;
+
+    settings.multiplier = 2.f;
+    EXPECT_EQ(128, rateOf({ edgeAt(-5.) }, &camera, settings));
+    settings.multiplier = 1.f;
+    settings.rate = 4.f;
+    EXPECT_EQ(64, rateOf({ edgeAt(-5.) }, &camera, settings));
+}
+
+TEST(NatronUtilityDicing, TheMaxLevelCapsTheRate)
+{
+    const UtilityDicingCamera camera = perspectiveCamera();
+    UtilityDicingSettings settings;
+
+    settings.maxLevel = 3;
+    EXPECT_EQ(8, rateOf({ edgeAt(-5.) }, &camera, settings));
+    settings.maxLevel = 0;
+    EXPECT_EQ(1, rateOf({ edgeAt(-5.) }, &camera, settings));
+}
+
+// Far to the side or behind the camera, the edge dices offscreenScale times coarser than in view at
+// the same distance: 173 / 4 pixels is about 43, so 64 segments.
+TEST(NatronUtilityDicing, OffscreenEdgesAreDicedCoarser)
+{
+    const UtilityDicingCamera camera = perspectiveCamera();
+    UtilityDicingSettings settings;
+
+    settings.offscreenScale = 4.f;
+    EXPECT_EQ(256, rateOf({ edgeAt(-5.) }, &camera, settings));
+    EXPECT_EQ(64, rateOf({ edgeAt(-5., 100.) }, &camera, settings));
+    EXPECT_EQ(64, rateOf({ edgeAt(5.) }, &camera, settings));
+    settings.offscreenScale = 1.f;
+    EXPECT_EQ(256, rateOf({ edgeAt(-5., 100.) }, &camera, settings));
+}
+
+// An edge that crosses the view is in view, though both its ends are outside it.
+TEST(NatronUtilityDicing, AnEdgeSpanningTheViewIsOnscreen)
+{
+    const UtilityDicingCamera camera = perspectiveCamera();
+    UtilityDicingMeshSample wide;
+    UtilityDicingSettings settings;
+
+    wide.points = VtVec3fArray { GfVec3f(-100.f, 0.f, -5.f), GfVec3f(100.f, 0.f, -5.f) };
+    settings.maxLevel = 30;
+    settings.offscreenScale = 1024.f;
+
+    // 200 units at 173 pixels each is about 34641 segments, so 65536; offscreen it would be 64.
+    EXPECT_EQ(65536, rateOf({ wide }, &camera, settings));
+}
+
+TEST(NatronUtilityDicing, OrthographicRatesIgnoreDistance)
+{
+    const UtilityDicingCamera camera = orthographicCamera();
+
+    EXPECT_EQ(64, rateOf({ edgeAt(-5.) }, &camera));
+    EXPECT_EQ(64, rateOf({ edgeAt(-500.) }, &camera));
+}
+
+TEST(NatronUtilityDicing, ObjectSpaceAndNoCameraMeasureTheMeshItself)
+{
+    const UtilityDicingCamera camera = perspectiveCamera();
+    UtilityDicingMeshSample sample;
+    UtilityDicingSettings settings;
+
+    // Three units long, scaled up tenfold by its transform, which object space does not see.
+    sample.points = VtVec3fArray { GfVec3f(0.f, 0.f, -5.f), GfVec3f(3.f, 0.f, -5.f) };
+    sample.transform.SetScale(10.);
+    settings.rate = 0.5f;
+    settings.space = UtilityDicingSpace::Object;
+    EXPECT_EQ(8, rateOf({ sample }, &camera, settings));
+
+    settings.space = UtilityDicingSpace::Pixel;
+    EXPECT_EQ(8, rateOf({ sample }, nullptr, settings));
+
+    UtilityDicingCamera unsized = camera;
+
+    unsized.width = 0;
+    EXPECT_EQ(8, rateOf({ sample }, &unsized, settings));
+}
+
+TEST(NatronUtilityDicing, MotionTakesTheFinestRateOverTheShutter)
+{
+    const UtilityDicingCamera camera = perspectiveCamera();
+
+    EXPECT_EQ(256, rateOf({ edgeAt(-50.), edgeAt(-5.) }, &camera));
+    EXPECT_EQ(256, rateOf({ edgeAt(-5.), edgeAt(-50.) }, &camera));
+
+    // The camera moving in from 50 units away to 5 over the shutter.
+    GfFrustum frustum;
+
+    frustum.SetPerspective(60., 1., 0.1, 1000.);
+    frustum.SetPosition(GfVec3d(0., 0., 45.));
+
+    UtilityDicingCamera moving = camera;
+
+    moving.viewProjections.insert(moving.viewProjections.begin(), frustum.ComputeViewMatrix() * frustum.ComputeProjectionMatrix());
+    EXPECT_EQ(256, rateOf({ edgeAt(-5.) }, &moving));
+    moving.viewProjections.erase(moving.viewProjections.begin() + 1);
+    EXPECT_EQ(32, rateOf({ edgeAt(-5.) }, &moving));
+}
+
+TEST(NatronUtilityDicing, EdgesOutsideThePointsAreLeftAtOne)
+{
+    const UtilityDicingCamera camera = perspectiveCamera();
+    const VtVec2iArray edges = { GfVec2i(0, 1), GfVec2i(0, 7) };
+    const std::vector<int> rates = UtilityDicing::edgeRates(edges, { edgeAt(-5.) }, &camera, UtilityDicingSettings());
+
+    ASSERT_EQ(2u, rates.size());
+    EXPECT_EQ(256, rates[0]);
+    EXPECT_EQ(1, rates[1]);
+}
+
+// A quad diced 2 by 4 is 16 triangles; a Loop triangle at rate 4 is 16; a Catmull-Clark triangle at
+// rate 4 is three 2 by 2 quads, 24 triangles; a hole adds none.
+TEST(NatronUtilityDicing, TheTriangleEstimateFollowsTheRates)
+{
+    UtilityDicingTopology quad;
+
+    quad.faceSizes = VtIntArray { 4, 4 };
+    quad.faceEdges = VtIntArray { 0, 1, 2, 3, 0, 1, 2, 3 };
+    quad.diced = { 1, 0 };
+    EXPECT_EQ(16u, UtilityDicing::estimateTriangles(quad, { 2, 4, 2, 4 }));
+
+    UtilityDicingTopology triangle;
+
+    triangle.faceSizes = VtIntArray { 3 };
+    triangle.faceEdges = VtIntArray { 0, 1, 2 };
+    triangle.diced = { 1 };
+    EXPECT_EQ(24u, UtilityDicing::estimateTriangles(triangle, { 4, 4, 4 }));
+    triangle.loop = true;
+    EXPECT_EQ(16u, UtilityDicing::estimateTriangles(triangle, { 4, 4, 4 }));
+}

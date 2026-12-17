@@ -72,7 +72,7 @@ private:
                     PXR_NS::HdDirtyBits dirtyBits);
     std::shared_ptr<UtilityScene::PointMotion> samplePointMotion(PXR_NS::HdSceneDelegate* sceneDelegate);
     // False when stopped; *changed tells whether the surviving list differs from the last one.
-    bool filterTriangles(const UtilitySubdivRefinement::StopCheck& stopped,
+    bool filterTriangles(const UtilitySubdivSurfaces::StopCheck& stopped,
                          bool* changed);
     int subdivLevel(PXR_NS::HdSceneDelegate* sceneDelegate) const;
     // Stopped leaves the mesh without a refinement, for its sync to be run again.
@@ -85,15 +85,15 @@ private:
     SubdivSync syncSubdivTopology(PXR_NS::HdSceneDelegate* sceneDelegate,
                                   UtilityScene* scene,
                                   bool topologyChanged,
-                                  const UtilitySubdivRefinement::StopCheck& stopped);
+                                  const UtilitySubdivSurfaces::StopCheck& stopped);
     const PXR_NS::VtVec3fArray& scenePoints() const;
     // These three return false when stopped, having changed nothing in the scene.
     bool syncColors(PXR_NS::HdSceneDelegate* sceneDelegate,
                     UtilityScene* scene,
-                    const UtilitySubdivRefinement::StopCheck& stopped);
+                    const UtilitySubdivSurfaces::StopCheck& stopped);
     bool syncNormals(PXR_NS::HdSceneDelegate* sceneDelegate,
                      UtilityScene* scene,
-                     const UtilitySubdivRefinement::StopCheck& stopped);
+                     const UtilitySubdivSurfaces::StopCheck& stopped);
     void syncInstances(PXR_NS::HdSceneDelegate* sceneDelegate,
                        UtilityScene* scene);
     // The primvar the bound material reads its texture coordinates from.
@@ -108,18 +108,18 @@ private:
     // A primvar's coordinates, bound like the colours; false when stopped.
     bool pullCoordinates(PXR_NS::HdSceneDelegate* sceneDelegate,
                          const PXR_NS::TfToken& name,
-                         const UtilitySubdivRefinement::StopCheck& stopped,
+                         const UtilitySubdivSurfaces::StopCheck& stopped,
                          Coordinates* out) const;
     // The texture coordinates of that primvar, and of the unwrap's.
     bool syncMaterial(PXR_NS::HdSceneDelegate* sceneDelegate,
                       UtilityScene* scene,
-                      const UtilitySubdivRefinement::StopCheck& stopped);
+                      const UtilitySubdivSurfaces::StopCheck& stopped);
     // The values of the named primvar for the primvars:<name> AOV, none when the prim lacks it; false when stopped.
     // A scalar fills the first of the AOV's three channels and a vector of two to four its first three, the rest zero.
     bool syncAovPrimvar(PXR_NS::HdSceneDelegate* sceneDelegate,
                         UtilityScene* scene,
                         const PXR_NS::TfToken& name,
-                        const UtilitySubdivRefinement::StopCheck& stopped);
+                        const UtilitySubdivSurfaces::StopCheck& stopped);
 
     UtilityScene::GeometryId _geometry = 0;
     PXR_NS::GfMatrix4d _transform = PXR_NS::GfMatrix4d(1.);
@@ -139,7 +139,7 @@ private:
     PXR_NS::VtVec3iArray _triangles;
     std::vector<int> _kept;
     // The refinement in use, null for the cage, and what it made of _points.
-    UtilitySubdivRefinementPtr _subdiv;
+    UtilitySubdivTessellationPtr _subdiv;
     int _subdivLevel = -1;
     PXR_NS::TfTokenVector _faceVaryingNames;
     std::vector<PXR_NS::VtIntArray> _faceVaryingIndices;

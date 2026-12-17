@@ -119,34 +119,115 @@ cube(const TfToken& scheme,
     return PxOsdMeshTopology(scheme, PxOsdOpenSubdivTokens->rightHanded, kCubeCounts, kCubeIndices, holes, tags);
 }
 
-UtilitySubdivRefinementPtr
-refine(const PxOsdMeshTopology& topology,
-       int level,
-       const std::vector<VtIntArray>& faceVarying = std::vector<VtIntArray>())
+UtilitySubdivSurfacesPtr
+surfacesOf(const PxOsdMeshTopology& topology,
+           const std::vector<VtIntArray>& faceVarying = std::vector<VtIntArray>())
 {
     std::string error;
-    UtilitySubdivRefinementPtr refinement = UtilitySubdivRefinement::get(topology, level, faceVarying, &error);
+    UtilitySubdivSurfacesPtr surfaces = UtilitySubdivSurfaces::get(topology, faceVarying, &error);
 
-    EXPECT_TRUE(refinement != nullptr) << error;
+    EXPECT_TRUE(surfaces != nullptr) << error;
 
-    return refinement;
+    return surfaces;
 }
 
+UtilitySubdivTessellationPtr
+diceAt(const UtilitySubdivSurfacesPtr& surfaces,
+       const std::vector<int>& edgeRates)
+{
+    std::string error;
+    UtilitySubdivSurfaces::Outcome outcome = UtilitySubdivSurfaces::Outcome::Failed;
+    UtilitySubdivTessellationPtr tessellation = UtilitySubdivTessellation::make(surfaces, edgeRates, std::vector<int>(), UtilitySubdivSurfaces::StopCheck(), &outcome, &error);
+
+    EXPECT_TRUE(tessellation != nullptr) << error;
+
+    return tessellation;
+}
+
+// Every edge of the topology diced into 2^level segments.
+UtilitySubdivTessellationPtr
+dice(const PxOsdMeshTopology& topology,
+     int level,
+     const std::vector<VtIntArray>& faceVarying = std::vector<VtIntArray>())
+{
+    std::string error;
+    UtilitySubdivTessellationPtr tessellation = UtilitySubdivUniform::tessellate(topology, level, faceVarying, UtilitySubdivSurfaces::StopCheck(), nullptr, &error);
+
+    EXPECT_TRUE(tessellation != nullptr) << error;
+
+    return tessellation;
+}
+
+// Whether the triangles close a surface: no triangle repeats a point and every edge between two
+// points is used by exactly two triangles, so no crack or T-junction opens anywhere.
+bool
+watertight(const VtVec3iArray& triangles)
+{
+    std::map<std::pair<int, int>, int> uses;
+
+    for (const GfVec3i& t : triangles) {
+        if (t[0] == t[1] || t[1] == t[2] || t[2] == t[0]) {
+            return false;
+        }
+        for (int corner = 0; corner < 3; ++corner) {
+            const int a = t[corner];
+            const int b = t[(corner + 1) % 3];
+
+            ++uses[std::make_pair(std::min(a, b), std::max(a, b))];
+        }
+    }
+
+    return !uses.empty() && std::all_of(uses.begin(), uses.end(), [](const std::pair<const std::pair<int, int>, int>& use) { return use.second == 2; });
+}
+
+// For a closed cage around the origin: unit limit normals pointing out, and triangles wound to face them.
+void
+expectOutward(const UtilitySubdivTessellation& tessellation,
+              const VtVec3fArray& coarse)
+{
+    VtVec3fArray points;
+    VtVec3fArray normals;
+
+    tessellation.evaluate(coarse, &points, &normals);
+    ASSERT_EQ(tessellation.refinedPointCount(), points.size());
+    ASSERT_EQ(points.size(), normals.size());
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        EXPECT_NEAR(1.f, normals[i].GetLength(), 1e-4f);
+        EXPECT_GT(GfDot(points[i], normals[i]), 0.f) << "point " << i;
+    }
+    for (const GfVec3i& t : tessellation.triangles()) {
+        const GfVec3f facing = GfCross(points[t[1]] - points[t[0]], points[t[2]] - points[t[0]]);
+
+        EXPECT_GT(GfDot(facing, normals[t[0]]), 0.f);
+    }
+}
+
+const VtVec3fArray kTetrahedronPoints = { GfVec3f(1, 1, 1), GfVec3f(-1, -1, 1), GfVec3f(-1, 1, -1), GfVec3f(1, -1, -1) };
+
+PxOsdMeshTopology
+tetrahedron()
+{
+    return PxOsdMeshTopology(PxOsdOpenSubdivTokens->loop, PxOsdOpenSubdivTokens->rightHanded, VtIntArray { 3, 3, 3, 3 }, VtIntArray { 0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3 });
+}
+
+// A grid whose surfaces take longer to build than the stop tests wait before stopping.
+const int kSlowGrid = 1024;
+
 const std::size_t kDefaultCacheBudget = std::size_t(1) << 30;
-// Room for the large grids below, whose refiners alone run to about a gigabyte.
+// Room for the slow grid's surfaces.
 const std::size_t kRoomyCacheBudget = std::size_t(16) << 30;
 
-// Holds the refinement cache to a budget while it lives.
+// Holds the surface cache to a budget while it lives.
 class CacheBudget {
 public:
     explicit CacheBudget(std::size_t bytes)
     {
-        UtilitySubdivRefinement::setCacheBudget(bytes);
+        UtilitySubdivSurfaces::setCacheBudget(bytes);
     }
 
     ~CacheBudget()
     {
-        UtilitySubdivRefinement::setCacheBudget(kDefaultCacheBudget);
+        UtilitySubdivSurfaces::setCacheBudget(kDefaultCacheBudget);
     }
 };
 
@@ -737,72 +818,119 @@ public:
 #endif // NATRON_HAVE_GPU
 } // anon namespace
 
-// The cube's level-1 points by the Catmull-Clark rules: each corner moves to 5/9 of itself, an edge
-// point is the mean of its ends and the two face centres, and a face point is the face's centre.
-TEST(NatronUtilitySubdiv, ACubeAtLevelOneIsTwentyFourQuadsOnTheCatmullClarkPoints)
+// The cube diced at rate 2 has a point per corner, per edge and per face, all on the limit surface,
+// which by the cube's symmetry puts every corner's point on a diagonal and every face's on an axis.
+TEST(NatronUtilitySubdiv, ACubeAtRateTwoIsTwentyFourQuadsOnTheLimitSurface)
 {
-    const UtilitySubdivRefinementPtr refinement = refine(cube(PxOsdOpenSubdivTokens->catmullClark), 1);
+    const UtilitySubdivTessellationPtr tessellation = dice(cube(PxOsdOpenSubdivTokens->catmullClark), 1);
 
-    ASSERT_TRUE(refinement != nullptr);
-    EXPECT_EQ(48u, refinement->triangles().size());
-    EXPECT_EQ(26u, refinement->refinedPointCount());
+    ASSERT_TRUE(tessellation != nullptr);
+    EXPECT_EQ(48u, tessellation->triangles().size());
+    EXPECT_EQ(26u, tessellation->refinedPointCount());
 
-    VtVec3fArray refined;
+    VtVec3fArray points;
+    VtVec3fArray normals;
 
-    refinement->refine(kCubePoints, &refined);
-    ASSERT_EQ(26u, refined.size());
+    tessellation->evaluate(kCubePoints, &points, &normals);
+    ASSERT_EQ(26u, points.size());
 
     int corners = 0;
-    int edges = 0;
     int faces = 0;
 
-    for (const GfVec3f& p : refined) {
-        int ones = 0;
-        int threeQuarters = 0;
-        int fiveNinths = 0;
-        int zeros = 0;
+    for (const GfVec3f& p : points) {
+        const float x = std::fabs(p[0]);
+        const float y = std::fabs(p[1]);
+        const float z = std::fabs(p[2]);
 
-        for (int axis = 0; axis < 3; ++axis) {
-            const float a = std::fabs(p[axis]);
-
-            ones += std::fabs(a - 1.f) < 1e-5f;
-            threeQuarters += std::fabs(a - 0.75f) < 1e-5f;
-            fiveNinths += std::fabs(a - 5.f / 9.f) < 1e-5f;
-            zeros += a < 1e-5f;
-        }
-        corners += fiveNinths == 3;
-        edges += threeQuarters == 2 && zeros == 1;
-        faces += ones == 1 && zeros == 2;
+        corners += x > 0.1f && std::fabs(x - y) < 1e-5f && std::fabs(x - z) < 1e-5f;
+        faces += (x < 1e-5f) + (y < 1e-5f) + (z < 1e-5f) == 2;
+        EXPECT_LT(std::max({ x, y, z }), 1.f);
     }
     EXPECT_EQ(8, corners);
-    EXPECT_EQ(12, edges);
     EXPECT_EQ(6, faces);
+    EXPECT_TRUE(watertight(tessellation->triangles()));
 }
 
 TEST(NatronUtilitySubdiv, LimitNormalsPointOutOfTheCubeAndAgreeWithTheWinding)
 {
-    const UtilitySubdivRefinementPtr refinement = refine(cube(PxOsdOpenSubdivTokens->catmullClark), 2);
+    const UtilitySubdivTessellationPtr tessellation = dice(cube(PxOsdOpenSubdivTokens->catmullClark), 2);
 
-    ASSERT_TRUE(refinement != nullptr);
+    ASSERT_TRUE(tessellation != nullptr);
+    expectOutward(*tessellation, kCubePoints);
+}
+
+// Each edge diced at its own rate, from 1 to 8 segments, still closes the cube: every point along an
+// edge is shared by both faces beside it, so every triangle edge is used exactly twice.
+TEST(NatronUtilitySubdiv, MixedEdgeRatesLeaveTheCubeWatertight)
+{
+    const UtilitySubdivSurfacesPtr surfaces = surfacesOf(cube(PxOsdOpenSubdivTokens->catmullClark));
+
+    ASSERT_TRUE(surfaces != nullptr);
+    ASSERT_EQ(12u, surfaces->edgeCount());
+
+    std::vector<int> rates(surfaces->edgeCount());
+
+    for (std::size_t e = 0; e < rates.size(); ++e) {
+        rates[e] = 1 << (e % 4);
+    }
+
+    const UtilitySubdivTessellationPtr tessellation = diceAt(surfaces, rates);
+
+    ASSERT_TRUE(tessellation != nullptr);
+    EXPECT_TRUE(watertight(tessellation->triangles()));
+    // Eight corners, then the points inside each edge.
+    EXPECT_GE(tessellation->refinedPointCount(), 8u + (0 + 1 + 3 + 7) * 3u);
+    expectOutward(*tessellation, kCubePoints);
+
+    // A uniform rate of 1 is the cage's own faces, two triangles each.
+    const UtilitySubdivTessellationPtr cage = diceAt(surfaces, std::vector<int>(surfaces->edgeCount(), 1));
+
+    ASSERT_TRUE(cage != nullptr);
+    EXPECT_EQ(12u, cage->triangles().size());
+    EXPECT_EQ(8u, cage->refinedPointCount());
+}
+
+TEST(NatronUtilitySubdiv, LoopDicesTrianglesAsTriangles)
+{
+    const PxOsdMeshTopology topology = tetrahedron();
+    const UtilitySubdivTessellationPtr uniform = dice(topology, 2);
+
+    ASSERT_TRUE(uniform != nullptr);
+    // Sixteen per face; Catmull-Clark would split each triangle into three quads and make 24.
+    EXPECT_EQ(64u, uniform->triangles().size());
+    EXPECT_EQ(UtilitySubdivUniform::estimateTriangles(topology, 2), uniform->triangles().size());
+    EXPECT_TRUE(watertight(uniform->triangles()));
+    expectOutward(*uniform, kTetrahedronPoints);
+
     VtVec3fArray points;
     VtVec3fArray normals;
 
-    refinement->evaluate(kCubePoints, &points, &normals);
-    ASSERT_EQ(refinement->refinedPointCount(), points.size());
-    ASSERT_EQ(points.size(), normals.size());
-    for (std::size_t i = 0; i < points.size(); ++i) {
-        EXPECT_NEAR(1.f, normals[i].GetLength(), 1e-4f);
-        EXPECT_GT(GfDot(points[i], normals[i]), 0.f) << "point " << i;
-    }
-    for (const GfVec3i& t : refinement->triangles()) {
-        const GfVec3f facing = GfCross(points[t[1]] - points[t[0]], points[t[2]] - points[t[0]]);
+    uniform->evaluate(kTetrahedronPoints, &points, &normals);
 
-        EXPECT_GT(GfDot(facing, normals[t[0]]), 0.f);
+    // The limit pulls the corners in, so no point reaches the cage's corners.
+    for (const GfVec3f& p : points) {
+        EXPECT_LT(p.GetLength(), std::sqrt(3.f) - 0.1f);
     }
+
+    const UtilitySubdivSurfacesPtr surfaces = surfacesOf(topology);
+
+    ASSERT_TRUE(surfaces != nullptr);
+
+    std::vector<int> rates(surfaces->edgeCount());
+
+    for (std::size_t e = 0; e < rates.size(); ++e) {
+        rates[e] = 1 + static_cast<int>(e % 3) * 2;
+    }
+
+    const UtilitySubdivTessellationPtr mixed = diceAt(surfaces, rates);
+
+    ASSERT_TRUE(mixed != nullptr);
+    EXPECT_TRUE(watertight(mixed->triangles()));
 }
 
-// The four top edges creased at 10 stay sharp through every level, so each top corner's limit is
-// the crease curve's, (p- + 4 p + p+) / 6 along the loop, and nothing rises above the top face.
+// The four top edges creased at 10 stay sharp at the limit, so the top face's border stays in its
+// plane; each top corner sits on the crease curve's limit, (p- + 4 p + p+) / 6 along the loop. With
+// the top corners made sharp as well, the crease runs straight between them, along the cage's edges.
 TEST(NatronUtilitySubdiv, ACreaseOfSharpnessTenKeepsItsEdgeOnTheLimit)
 {
     PxOsdSubdivTags tags;
@@ -811,13 +939,13 @@ TEST(NatronUtilitySubdiv, ACreaseOfSharpnessTenKeepsItsEdgeOnTheLimit)
     tags.SetCreaseLengths(VtIntArray { 5 });
     tags.SetCreaseWeights(VtFloatArray { 10.f });
 
-    const UtilitySubdivRefinementPtr refinement = refine(cube(PxOsdOpenSubdivTokens->catmullClark, tags), 2);
+    const UtilitySubdivTessellationPtr creased = dice(cube(PxOsdOpenSubdivTokens->catmullClark, tags), 2);
 
-    ASSERT_TRUE(refinement != nullptr);
+    ASSERT_TRUE(creased != nullptr);
     VtVec3fArray points;
     VtVec3fArray normals;
 
-    refinement->evaluate(kCubePoints, &points, &normals);
+    creased->evaluate(kCubePoints, &points, &normals);
 
     bool cornerOnCrease = false;
     float top = -1.f;
@@ -829,8 +957,29 @@ TEST(NatronUtilitySubdiv, ACreaseOfSharpnessTenKeepsItsEdgeOnTheLimit)
     EXPECT_TRUE(cornerOnCrease);
     EXPECT_NEAR(1.f, top, 1e-5f);
 
+    tags.SetCornerIndices(VtIntArray { 2, 3, 4, 5 });
+    tags.SetCornerWeights(VtFloatArray { 10.f, 10.f, 10.f, 10.f });
+
+    const UtilitySubdivTessellationPtr cornered = dice(cube(PxOsdOpenSubdivTokens->catmullClark, tags), 2);
+
+    ASSERT_TRUE(cornered != nullptr);
+    cornered->evaluate(kCubePoints, &points, &normals);
+
+    // The edge from (-1, 1, 1) to (1, 1, 1), diced into four.
+    std::vector<float> alongEdge;
+
+    for (const GfVec3f& p : points) {
+        if (std::fabs(p[1] - 1.f) < 1e-5f && std::fabs(p[2] - 1.f) < 1e-5f) {
+            alongEdge.push_back(p[0]);
+        }
+    }
+    std::sort(alongEdge.begin(), alongEdge.end());
+    ASSERT_EQ(5u, alongEdge.size());
+    EXPECT_NEAR(-1.f, alongEdge.front(), 1e-5f);
+    EXPECT_NEAR(1.f, alongEdge.back(), 1e-5f);
+
     // Uncreased, the same corner is pulled well inside.
-    const UtilitySubdivRefinementPtr smooth = refine(cube(PxOsdOpenSubdivTokens->catmullClark), 2);
+    const UtilitySubdivTessellationPtr smooth = dice(cube(PxOsdOpenSubdivTokens->catmullClark), 2);
 
     ASSERT_TRUE(smooth != nullptr);
     smooth->evaluate(kCubePoints, &points, &normals);
@@ -841,135 +990,167 @@ TEST(NatronUtilitySubdiv, ACreaseOfSharpnessTenKeepsItsEdgeOnTheLimit)
 
 TEST(NatronUtilitySubdiv, AHoleFaceProducesNoTriangles)
 {
-    const UtilitySubdivRefinementPtr refinement = refine(cube(PxOsdOpenSubdivTokens->catmullClark, PxOsdSubdivTags(), VtIntArray { 0 }), 1);
+    const UtilitySubdivTessellationPtr tessellation = dice(cube(PxOsdOpenSubdivTokens->catmullClark, PxOsdSubdivTags(), VtIntArray { 0 }), 1);
 
-    ASSERT_TRUE(refinement != nullptr);
-    EXPECT_EQ(40u, refinement->triangles().size());
-    ASSERT_EQ(refinement->triangles().size(), refinement->coarseFaces().size());
-    for (const int face : refinement->coarseFaces()) {
+    ASSERT_TRUE(tessellation != nullptr);
+    EXPECT_EQ(40u, tessellation->triangles().size());
+    ASSERT_EQ(tessellation->triangles().size(), tessellation->coarseFaces().size());
+    for (const int face : tessellation->coarseFaces()) {
         EXPECT_NE(0, face);
     }
 }
 
-TEST(NatronUtilitySubdiv, TheSameTopologyAndLevelComeFromTheCache)
+TEST(NatronUtilitySubdiv, TheSameTopologyComesFromTheCache)
 {
-    const UtilitySubdivRefinementPtr first = refine(cube(PxOsdOpenSubdivTokens->catmullClark), 3);
-    const std::size_t builds = UtilitySubdivRefinement::stats().refinerBuilds;
-    const UtilitySubdivRefinementPtr again = refine(cube(PxOsdOpenSubdivTokens->catmullClark), 3);
+    const UtilitySubdivSurfacesPtr first = surfacesOf(cube(PxOsdOpenSubdivTokens->catmullClark));
+    const std::size_t builds = UtilitySubdivSurfaces::stats().surfaceBuilds;
+    const UtilitySubdivSurfacesPtr again = surfacesOf(cube(PxOsdOpenSubdivTokens->catmullClark));
 
     EXPECT_EQ(first.get(), again.get());
-    EXPECT_EQ(builds, UtilitySubdivRefinement::stats().refinerBuilds);
+    EXPECT_EQ(builds, UtilitySubdivSurfaces::stats().surfaceBuilds);
 
-    const UtilitySubdivRefinementPtr otherLevel = refine(cube(PxOsdOpenSubdivTokens->catmullClark), 2);
+    const UtilitySubdivSurfacesPtr withChannel = surfacesOf(cube(PxOsdOpenSubdivTokens->catmullClark), { kCubeIndices });
 
-    EXPECT_NE(first.get(), otherLevel.get());
-    EXPECT_EQ(3, first->level());
-    EXPECT_EQ(2, otherLevel->level());
+    EXPECT_NE(first.get(), withChannel.get());
+    EXPECT_EQ(builds + 1, UtilitySubdivSurfaces::stats().surfaceBuilds);
+
+    // Dicing at another rate reuses the surfaces.
+    const UtilitySubdivTessellationPtr coarse = dice(cube(PxOsdOpenSubdivTokens->catmullClark), 1);
+    const UtilitySubdivTessellationPtr fine = dice(cube(PxOsdOpenSubdivTokens->catmullClark), 3);
+
+    ASSERT_TRUE(coarse != nullptr);
+    ASSERT_TRUE(fine != nullptr);
+    EXPECT_EQ(first.get(), coarse->surfaces().get());
+    EXPECT_EQ(first.get(), fine->surfaces().get());
+    EXPECT_EQ(builds + 1, UtilitySubdivSurfaces::stats().surfaceBuilds);
 }
 
-TEST(NatronUtilitySubdiv, AnEvictedRefinementLivesOnWhileHeld)
+TEST(NatronUtilitySubdiv, EvictedSurfacesLiveOnWhileHeld)
 {
-    const UtilitySubdivRefinementPtr held = refine(cube(PxOsdOpenSubdivTokens->catmullClark), 4);
+    const UtilitySubdivTessellationPtr held = dice(cube(PxOsdOpenSubdivTokens->catmullClark), 4);
 
     ASSERT_TRUE(held != nullptr);
     {
         const CacheBudget none(0);
 
-        EXPECT_EQ(0u, UtilitySubdivRefinement::stats().cachedEntries);
-        EXPECT_EQ(0u, UtilitySubdivRefinement::stats().cachedBytes);
+        EXPECT_EQ(0u, UtilitySubdivSurfaces::stats().cachedEntries);
+        EXPECT_EQ(0u, UtilitySubdivSurfaces::stats().cachedBytes);
 
-        const std::size_t builds = UtilitySubdivRefinement::stats().refinerBuilds;
-        const UtilitySubdivRefinementPtr other = refine(cube(PxOsdOpenSubdivTokens->catmullClark), 1);
+        const std::size_t builds = UtilitySubdivSurfaces::stats().surfaceBuilds;
+        const UtilitySubdivSurfacesPtr other = surfacesOf(cube(PxOsdOpenSubdivTokens->bilinear));
 
         EXPECT_TRUE(other != nullptr);
-        EXPECT_EQ(builds + 1, UtilitySubdivRefinement::stats().refinerBuilds);
-        EXPECT_EQ(0u, UtilitySubdivRefinement::stats().cachedEntries);
+        EXPECT_EQ(builds + 1, UtilitySubdivSurfaces::stats().surfaceBuilds);
+        EXPECT_EQ(0u, UtilitySubdivSurfaces::stats().cachedEntries);
     }
 
-    VtVec3fArray refined;
+    VtVec3fArray points;
+    VtVec3fArray normals;
 
-    held->refine(kCubePoints, &refined);
-    EXPECT_EQ(held->refinedPointCount(), refined.size());
+    held->evaluate(kCubePoints, &points, &normals);
+    EXPECT_EQ(held->refinedPointCount(), points.size());
 }
 
-TEST(NatronUtilitySubdiv, ARefinementOverTheBudgetIsReturnedButNotCached)
+TEST(NatronUtilitySubdiv, SurfacesOverTheBudgetAreReturnedButNotCached)
 {
-    UtilitySubdivRefinement::clearCache();
+    UtilitySubdivSurfaces::clearCache();
 
-    const UtilitySubdivRefinementPtr first = refine(cube(PxOsdOpenSubdivTokens->catmullClark), 2);
+    const UtilitySubdivSurfacesPtr first = surfacesOf(cube(PxOsdOpenSubdivTokens->catmullClark));
 
     ASSERT_TRUE(first != nullptr);
-    EXPECT_EQ(1u, UtilitySubdivRefinement::stats().cachedEntries);
+    EXPECT_EQ(1u, UtilitySubdivSurfaces::stats().cachedEntries);
 
     const CacheBudget tooSmall(first->memoryBytes() - 1);
 
-    EXPECT_EQ(0u, UtilitySubdivRefinement::stats().cachedEntries);
+    EXPECT_EQ(0u, UtilitySubdivSurfaces::stats().cachedEntries);
 
-    const std::size_t builds = UtilitySubdivRefinement::stats().refinerBuilds;
-    const UtilitySubdivRefinementPtr second = refine(cube(PxOsdOpenSubdivTokens->catmullClark), 2);
+    const std::size_t builds = UtilitySubdivSurfaces::stats().surfaceBuilds;
+    const UtilitySubdivSurfacesPtr second = surfacesOf(cube(PxOsdOpenSubdivTokens->catmullClark));
 
     ASSERT_TRUE(second != nullptr);
-    EXPECT_EQ(first->triangles(), second->triangles());
-    EXPECT_EQ(0u, UtilitySubdivRefinement::stats().cachedEntries);
-    EXPECT_EQ(0u, UtilitySubdivRefinement::stats().cachedBytes);
+    EXPECT_NE(first.get(), second.get());
+    EXPECT_EQ(first->faceCount(), second->faceCount());
+    EXPECT_EQ(0u, UtilitySubdivSurfaces::stats().cachedEntries);
+    EXPECT_EQ(0u, UtilitySubdivSurfaces::stats().cachedBytes);
 
-    const UtilitySubdivRefinementPtr third = refine(cube(PxOsdOpenSubdivTokens->catmullClark), 2);
+    const UtilitySubdivSurfacesPtr third = surfacesOf(cube(PxOsdOpenSubdivTokens->catmullClark));
 
-    EXPECT_EQ(builds + 2, UtilitySubdivRefinement::stats().refinerBuilds);
+    EXPECT_EQ(builds + 2, UtilitySubdivSurfaces::stats().surfaceBuilds);
 }
 
-// What a refinement counts covers what it keeps: its triangles and coarse topology, and more for a
-// face-varying channel, whose indices, stencils and corners it also keeps.
-TEST(NatronUtilitySubdiv, TheCountedBytesCoverWhatTheRefinementKeeps)
+// The surfaces count at least their coarse topology, and more with a face-varying channel, whose
+// indices and surfaces they also keep; a tessellation counts at least its triangles.
+TEST(NatronUtilitySubdiv, TheCountedBytesCoverWhatIsKept)
 {
     const PxOsdMeshTopology topology = cube(PxOsdOpenSubdivTokens->catmullClark);
-    const UtilitySubdivRefinementPtr plain = refine(topology, 3);
-    const UtilitySubdivRefinementPtr channel = refine(topology, 3, { kCubeIndices });
+    const UtilitySubdivSurfacesPtr plain = surfacesOf(topology);
+    const UtilitySubdivSurfacesPtr channel = surfacesOf(topology, { kCubeIndices });
 
     ASSERT_TRUE(plain != nullptr);
     ASSERT_TRUE(channel != nullptr);
 
-    const std::size_t kept = plain->triangles().size() * (sizeof(GfVec3i) + sizeof(int))
-        + (kCubeCounts.size() + kCubeIndices.size()) * sizeof(int);
+    const std::size_t coarse = (kCubeCounts.size() + kCubeIndices.size()) * sizeof(int);
 
-    EXPECT_GT(plain->memoryBytes(), kept);
-    EXPECT_GT(channel->memoryBytes(), plain->memoryBytes() + plain->triangles().size() * sizeof(GfVec3i));
+    EXPECT_GT(plain->memoryBytes(), coarse);
+    EXPECT_GT(channel->memoryBytes(), plain->memoryBytes() + kCubeIndices.size() * sizeof(int));
+
+    const UtilitySubdivTessellationPtr tessellation = diceAt(plain, std::vector<int>(plain->edgeCount(), 8));
+
+    ASSERT_TRUE(tessellation != nullptr);
+    EXPECT_GT(tessellation->memoryBytes(), tessellation->triangles().size() * (2 * sizeof(GfVec3i) + sizeof(int)));
 }
 
-TEST(NatronUtilitySubdiv, TheEstimateMatchesTheRefinementAndTheBudgetLowersTheLevel)
+TEST(NatronUtilitySubdiv, TheEstimateMatchesTheDicingAndTheBudgetLowersTheLevel)
 {
     const PxOsdMeshTopology topology = cube(PxOsdOpenSubdivTokens->catmullClark);
 
     for (int level = 0; level <= 3; ++level) {
-        EXPECT_EQ(cubeTriangles(level), UtilitySubdivRefinement::estimateTriangles(topology, level));
+        EXPECT_EQ(cubeTriangles(level), UtilitySubdivUniform::estimateTriangles(topology, level));
     }
-    const UtilitySubdivRefinementPtr refinement = refine(topology, 2);
+    const UtilitySubdivTessellationPtr tessellation = dice(topology, 2);
 
-    ASSERT_TRUE(refinement != nullptr);
-    EXPECT_EQ(cubeTriangles(2), refinement->triangles().size());
-    EXPECT_EQ(1, UtilitySubdivRefinement::fitLevel(topology, 3, 100));
-    EXPECT_EQ(3, UtilitySubdivRefinement::fitLevel(topology, 3, cubeTriangles(3)));
-    EXPECT_EQ(0, UtilitySubdivRefinement::fitLevel(topology, 3, 10));
+    ASSERT_TRUE(tessellation != nullptr);
+    EXPECT_EQ(cubeTriangles(2), tessellation->triangles().size());
+    EXPECT_EQ(1, UtilitySubdivUniform::fitLevel(topology, 3, 100));
+    EXPECT_EQ(3, UtilitySubdivUniform::fitLevel(topology, 3, cubeTriangles(3)));
+    EXPECT_EQ(0, UtilitySubdivUniform::fitLevel(topology, 3, 10));
 }
 
-TEST(NatronUtilitySubdiv, NoneAndLoopOnQuadsAreNotRefined)
+TEST(NatronUtilitySubdiv, NoneAndLoopOnQuadsAreNotDiced)
 {
-    std::string error;
+    std::string none;
+    std::string loop;
 
-    EXPECT_TRUE(UtilitySubdivRefinement::get(cube(PxOsdOpenSubdivTokens->none), 2, std::vector<VtIntArray>(), &error) == nullptr);
-    EXPECT_TRUE(UtilitySubdivRefinement::get(cube(PxOsdOpenSubdivTokens->loop), 2, std::vector<VtIntArray>(), &error) == nullptr);
+    EXPECT_TRUE(UtilitySubdivSurfaces::get(cube(PxOsdOpenSubdivTokens->none), std::vector<VtIntArray>(), &none) == nullptr);
+    EXPECT_TRUE(UtilitySubdivSurfaces::get(cube(PxOsdOpenSubdivTokens->loop), std::vector<VtIntArray>(), &loop) == nullptr);
+    EXPECT_FALSE(none.empty());
+    EXPECT_FALSE(loop.empty());
+}
+
+TEST(NatronUtilitySubdiv, RatesThatDoNotFitTheCageAreRefused)
+{
+    const UtilitySubdivSurfacesPtr surfaces = surfacesOf(cube(PxOsdOpenSubdivTokens->catmullClark));
+
+    ASSERT_TRUE(surfaces != nullptr);
+
+    std::string error;
+    UtilitySubdivSurfaces::Outcome outcome = UtilitySubdivSurfaces::Outcome::Done;
+
+    EXPECT_TRUE(UtilitySubdivTessellation::make(surfaces, std::vector<int>(3, 2), std::vector<int>(), UtilitySubdivSurfaces::StopCheck(), &outcome, &error) == nullptr);
+    EXPECT_EQ(UtilitySubdivSurfaces::Outcome::Failed, outcome);
     EXPECT_FALSE(error.empty());
 }
 
 TEST(NatronUtilitySubdiv, BilinearKeepsTheCubeFlatWithoutNormals)
 {
-    const UtilitySubdivRefinementPtr refinement = refine(cube(PxOsdOpenSubdivTokens->bilinear), 2);
+    const UtilitySubdivTessellationPtr tessellation = dice(cube(PxOsdOpenSubdivTokens->bilinear), 2);
 
-    ASSERT_TRUE(refinement != nullptr);
+    ASSERT_TRUE(tessellation != nullptr);
     VtVec3fArray points;
     VtVec3fArray normals;
 
-    refinement->evaluate(kCubePoints, &points, &normals);
+    tessellation->evaluate(kCubePoints, &points, &normals);
+    EXPECT_EQ(tessellation->refinedPointCount(), points.size());
     EXPECT_TRUE(normals.empty());
     for (const GfVec3f& p : points) {
         EXPECT_NEAR(1.f, std::max({ std::fabs(p[0]), std::fabs(p[1]), std::fabs(p[2]) }), 1e-5f);
@@ -977,8 +1158,9 @@ TEST(NatronUtilitySubdiv, BilinearKeepsTheCubeFlatWithoutNormals)
 }
 
 // Two quads side by side, x from 0 to 2, whose UV islands meet along x = 1: the left one's u runs
-// 0 to 1 and the right one's 5 to 6, with v from 0 to 1 on both.
-TEST(NatronUtilitySubdiv, AUvSeamStaysContinuousPerTheInterpolationRule)
+// 0 to 1 and the right one's 5 to 6, with v from 0 to 1 on both. The seam's points are shared, but
+// each side keeps its own UVs there.
+TEST(NatronUtilitySubdiv, AUvSeamStaysSplitPerTheInterpolationRule)
 {
     const VtIntArray counts = { 4, 4 };
     const VtIntArray indices = { 0, 1, 4, 3, 1, 2, 5, 4 };
@@ -993,18 +1175,20 @@ TEST(NatronUtilitySubdiv, AUvSeamStaysContinuousPerTheInterpolationRule)
         tags.SetFaceVaryingInterpolationRule(rule);
 
         const PxOsdMeshTopology topology(PxOsdOpenSubdivTokens->catmullClark, PxOsdOpenSubdivTokens->rightHanded, counts, indices, VtIntArray(), tags);
-        const UtilitySubdivRefinementPtr refinement = refine(topology, 2, { uvIndices });
+        const UtilitySubdivTessellationPtr tessellation = dice(topology, 2, { uvIndices });
 
-        ASSERT_TRUE(refinement != nullptr);
-        ASSERT_EQ(1, refinement->faceVaryingChannelCount());
+        ASSERT_TRUE(tessellation != nullptr);
+        ASSERT_EQ(1, tessellation->faceVaryingChannelCount());
 
         VtVec3fArray refined;
-        const VtVec2fArray refinedUvs = refinement->interpolateFaceVarying(0, uvs);
-        const VtVec3iArray& corners = refinement->faceVaryingTriangles(0);
+        VtVec3fArray normals;
+        const VtVec2fArray refinedUvs = tessellation->interpolateFaceVarying(0, uvs);
+        const VtVec3iArray& corners = tessellation->faceVaryingTriangles(0);
 
-        refinement->refine(points, &refined);
-        ASSERT_EQ(refinement->refinedFaceVaryingCount(0), refinedUvs.size());
-        ASSERT_EQ(refinement->triangles().size(), corners.size());
+        tessellation->evaluate(points, &refined, &normals);
+        ASSERT_EQ(tessellation->refinedPointCount(), refined.size());
+        ASSERT_EQ(tessellation->refinedFaceVaryingCount(0), refinedUvs.size());
+        ASSERT_EQ(tessellation->triangles().size(), corners.size());
 
         // Per seam point, the UV each side gives it.
         std::map<int, GfVec2f> left;
@@ -1012,10 +1196,10 @@ TEST(NatronUtilitySubdiv, AUvSeamStaysContinuousPerTheInterpolationRule)
 
         for (std::size_t t = 0; t < corners.size(); ++t) {
             for (int corner = 0; corner < 3; ++corner) {
-                const int point = refinement->triangles()[t][corner];
+                const int point = tessellation->triangles()[t][corner];
 
-                if (std::fabs(refined[point][0] - 1.f) < 1e-6f) {
-                    (refinement->coarseFaces()[t] == 0 ? left : right)[point] = refinedUvs[corners[t][corner]];
+                if (std::fabs(refined[point][0] - 1.f) < 1e-5f) {
+                    (tessellation->coarseFaces()[t] == 0 ? left : right)[point] = refinedUvs[corners[t][corner]];
                 }
             }
         }
@@ -1028,13 +1212,14 @@ TEST(NatronUtilitySubdiv, AUvSeamStaysContinuousPerTheInterpolationRule)
             const GfVec2f& a = entry.second;
             const GfVec2f& b = right[entry.first];
 
-            EXPECT_NEAR(a[1], b[1], 1e-6f);
-            EXPECT_NEAR(a[0] - 1.f, 5.f - b[0], 1e-6f);
+            EXPECT_GT(b[0] - a[0], 3.f) << "the two sides of the seam share a UV";
+            EXPECT_NEAR(a[1], b[1], 1e-5f);
+            EXPECT_NEAR(a[0] - 1.f, 5.f - b[0], 1e-5f);
             if (rule == PxOsdOpenSubdivTokens->none) {
                 cornersMoved = cornersMoved || a[0] < 1.f - 1e-3f;
             } else {
-                EXPECT_NEAR(1.f, a[0], 1e-6f);
-                EXPECT_NEAR(5.f, b[0], 1e-6f);
+                EXPECT_NEAR(1.f, a[0], 1e-5f);
+                EXPECT_NEAR(5.f, b[0], 1e-5f);
             }
         }
         if (rule == PxOsdOpenSubdivTokens->none) {
@@ -1043,30 +1228,28 @@ TEST(NatronUtilitySubdiv, AUvSeamStaysContinuousPerTheInterpolationRule)
     }
 }
 
-// The grid refines for seconds. A caller that stops must let go within the bound while the
-// refinement goes on, unrepeated, for the caller still waiting on it.
-TEST(NatronUtilitySubdiv, AStoppedCallerLeavesASharedRefinementToTheOthers)
+// The grid's surfaces take a while to build. A caller that stops must let go within the bound while
+// the build goes on, unrepeated, for the caller still waiting on it.
+TEST(NatronUtilitySubdiv, AStoppedCallerLeavesASharedBuildToTheOthers)
 {
     typedef std::chrono::steady_clock Clock;
-    typedef UtilitySubdivRefinement::Outcome Outcome;
-    const int grid = 96;
-    const int level = 4;
-    const PxOsdMeshTopology topology = gridTopology(grid);
+    typedef UtilitySubdivSurfaces::Outcome Outcome;
+    const PxOsdMeshTopology topology = gridTopology(kSlowGrid);
     const std::chrono::milliseconds bound(500);
     const CacheBudget roomy(kRoomyCacheBudget);
 
-    UtilitySubdivRefinement::clearCache();
+    UtilitySubdivSurfaces::clearCache();
 
-    const UtilitySubdivRefinement::Stats before = UtilitySubdivRefinement::stats();
+    const UtilitySubdivSurfaces::Stats before = UtilitySubdivSurfaces::stats();
     std::atomic<bool> stop { false };
     std::atomic<bool> stoppingReturned { false };
     Outcome stoppingOutcome = Outcome::Done;
-    UtilitySubdivRefinementPtr stoppingGot;
+    UtilitySubdivSurfacesPtr stoppingGot;
     Clock::time_point stoppingReturnedAt;
     std::thread stopping([&]() {
         std::string error;
 
-        stoppingGot = UtilitySubdivRefinement::get(topology, level, std::vector<VtIntArray>(), [&]() { return stop.load(); }, &stoppingOutcome, &error);
+        stoppingGot = UtilitySubdivSurfaces::get(topology, std::vector<VtIntArray>(), [&]() { return stop.load(); }, &stoppingOutcome, &error);
         stoppingReturnedAt = Clock::now();
         stoppingReturned.store(true);
     });
@@ -1074,52 +1257,52 @@ TEST(NatronUtilitySubdiv, AStoppedCallerLeavesASharedRefinementToTheOthers)
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
 
     Outcome waitingOutcome = Outcome::Failed;
-    UtilitySubdivRefinementPtr waited;
+    UtilitySubdivSurfacesPtr waited;
     std::thread waiting([&]() {
         std::string error;
 
-        waited = UtilitySubdivRefinement::get(topology, level, std::vector<VtIntArray>(), UtilitySubdivRefinement::StopCheck(), &waitingOutcome, &error);
+        waited = UtilitySubdivSurfaces::get(topology, std::vector<VtIntArray>(), UtilitySubdivSurfaces::StopCheck(), &waitingOutcome, &error);
     });
 
     std::this_thread::sleep_for(std::chrono::milliseconds(80));
 
-    const bool refining = !stoppingReturned.load();
+    const bool building = !stoppingReturned.load();
     const Clock::time_point stoppedAt = Clock::now();
 
     stop.store(true);
     stopping.join();
     waiting.join();
-    ASSERT_TRUE(refining) << "the grid refines too fast to test this";
+    ASSERT_TRUE(building) << "the grid builds too fast to test this";
     EXPECT_EQ(Outcome::Stopped, stoppingOutcome);
     EXPECT_TRUE(stoppingGot == nullptr);
     EXPECT_LT(std::chrono::duration_cast<std::chrono::milliseconds>(stoppingReturnedAt - stoppedAt).count(), bound.count());
 
-    const UtilitySubdivRefinement::Stats after = UtilitySubdivRefinement::stats();
+    const UtilitySubdivSurfaces::Stats after = UtilitySubdivSurfaces::stats();
 
     EXPECT_EQ(Outcome::Done, waitingOutcome);
     ASSERT_TRUE(waited != nullptr);
-    EXPECT_EQ(static_cast<std::size_t>(grid) * grid * 2 * static_cast<std::size_t>(std::pow(4., level)), waited->triangles().size());
-    EXPECT_EQ(before.refinementsStarted + 1, after.refinementsStarted);
-    EXPECT_EQ(before.refinerBuilds + 1, after.refinerBuilds);
+    EXPECT_EQ(static_cast<std::size_t>(kSlowGrid) * kSlowGrid, waited->faceCount());
+    EXPECT_EQ(before.buildsStarted + 1, after.buildsStarted);
+    EXPECT_EQ(before.surfaceBuilds + 1, after.surfaceBuilds);
     EXPECT_EQ(1u, after.cachedEntries);
 }
 
-// With no one else waiting, the refinement a stopped caller leaves behind is dropped once it ends,
-// not kept for a join that cannot come.
+// With no one else waiting, the build a stopped caller leaves behind is dropped once it ends, not
+// kept for a join that cannot come.
 TEST(NatronUtilitySubdiv, ALoneStoppedCallerLeavesNoBuildingJob)
 {
-    typedef UtilitySubdivRefinement::Outcome Outcome;
-    const PxOsdMeshTopology topology = gridTopology(96);
+    typedef UtilitySubdivSurfaces::Outcome Outcome;
+    const PxOsdMeshTopology topology = gridTopology(kSlowGrid);
     const CacheBudget roomy(kRoomyCacheBudget);
 
-    UtilitySubdivRefinement::clearCache();
+    UtilitySubdivSurfaces::clearCache();
 
     std::atomic<bool> stop { false };
     Outcome outcome = Outcome::Done;
     std::thread caller([&]() {
         std::string error;
 
-        UtilitySubdivRefinement::get(topology, 4, std::vector<VtIntArray>(), [&]() { return stop.load(); }, &outcome, &error);
+        UtilitySubdivSurfaces::get(topology, std::vector<VtIntArray>(), [&]() { return stop.load(); }, &outcome, &error);
     });
 
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -1129,10 +1312,45 @@ TEST(NatronUtilitySubdiv, ALoneStoppedCallerLeavesNoBuildingJob)
 
     const std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now() + std::chrono::seconds(120);
 
-    while (UtilitySubdivRefinement::stats().buildingJobs != 0 && std::chrono::steady_clock::now() < end) {
+    while (UtilitySubdivSurfaces::stats().buildingJobs != 0 && std::chrono::steady_clock::now() < end) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    EXPECT_EQ(0u, UtilitySubdivRefinement::stats().buildingJobs);
+    EXPECT_EQ(0u, UtilitySubdivSurfaces::stats().buildingJobs);
+}
+
+// A stop seen partway through dicing ends it with nothing made, and one seen before evaluating
+// leaves the caller's arrays alone.
+TEST(NatronUtilitySubdiv, AStopEndsDicingAndEvaluation)
+{
+    typedef UtilitySubdivSurfaces::Outcome Outcome;
+    const int grid = 64;
+    const VtVec3fArray points(static_cast<std::size_t>(grid + 1) * (grid + 1), GfVec3f(0.f));
+    const UtilitySubdivSurfacesPtr surfaces = surfacesOf(gridTopology(grid));
+
+    ASSERT_TRUE(surfaces != nullptr);
+
+    std::atomic<int> checks { 0 };
+    Outcome outcome = Outcome::Done;
+    std::string error;
+    const UtilitySubdivTessellationPtr stopped
+        = UtilitySubdivTessellation::make(surfaces, std::vector<int>(surfaces->edgeCount(), 4), std::vector<int>(), [&]() { return ++checks > 2; }, &outcome, &error);
+
+    EXPECT_EQ(Outcome::Stopped, outcome);
+    EXPECT_TRUE(stopped == nullptr);
+    EXPECT_GT(checks.load(), 2);
+
+    const UtilitySubdivTessellationPtr tessellation = diceAt(surfaces, std::vector<int>(surfaces->edgeCount(), 4));
+
+    ASSERT_TRUE(tessellation != nullptr);
+
+    VtVec3fArray refined(1, GfVec3f(7.f));
+    VtVec3fArray normals;
+
+    EXPECT_FALSE(tessellation->evaluate(points, &refined, &normals, []() { return true; }));
+    ASSERT_EQ(1u, refined.size());
+    EXPECT_EQ(GfVec3f(7.f), refined[0]);
+    EXPECT_TRUE(tessellation->evaluate(points, &refined, &normals, []() { return false; }));
+    EXPECT_EQ(tessellation->refinedPointCount(), refined.size());
 }
 
 TEST(NatronUtilitySubdivRender, MeshesRefineToTheSettingsLevel)
@@ -1152,22 +1370,23 @@ TEST(NatronUtilitySubdivRender, MeshesRefineToTheSettingsLevel)
     EXPECT_EQ(cubeTriangles(3), render.stat(kUtilityStatTriangleCount));
 }
 
-TEST(NatronUtilitySubdivRender, EditingACagePointReRunsTheStencilsWithoutANewRefiner)
+TEST(NatronUtilitySubdivRender, EditingACagePointEvaluatesAgainWithoutNewSurfacesOrDicing)
 {
     SubdivRender render(std::string("#usda 1.0\n") + cubeAt("Cube", ""));
 
     render.setSetting(kUtilitySettingSubdivLevel, 2);
     render.render();
-    const UtilitySubdivRefinement::Stats before = UtilitySubdivRefinement::stats();
+    const UtilitySubdivSurfaces::Stats before = UtilitySubdivSurfaces::stats();
     const std::size_t topologyBuilds = render.stat(kUtilityStatTopologyBuilds);
     const std::size_t pointUpdates = render.stat(kUtilityStatPointUpdates);
 
     render.movePoint("/Cube", 0, GfVec3f(-1.5f, -1.f, 1.f));
     render.render();
 
-    const UtilitySubdivRefinement::Stats after = UtilitySubdivRefinement::stats();
+    const UtilitySubdivSurfaces::Stats after = UtilitySubdivSurfaces::stats();
 
-    EXPECT_EQ(before.refinerBuilds, after.refinerBuilds);
+    EXPECT_EQ(before.surfaceBuilds, after.surfaceBuilds);
+    EXPECT_EQ(before.tessellations, after.tessellations);
     EXPECT_GT(after.evaluations, before.evaluations);
     EXPECT_EQ(topologyBuilds, render.stat(kUtilityStatTopologyBuilds));
     EXPECT_EQ(pointUpdates + 1, render.stat(kUtilityStatPointUpdates));
@@ -1504,9 +1723,9 @@ TEST(NatronUtilitySubdivRender, GpuShadesAuthoredCornerNormalsAsTheCpuDoes)
 }
 #endif // NATRON_HAVE_GPU
 
-// The grid refines for seconds: a stop well into it must end the render within the bound, cache
-// nothing, and leave the mesh to refine in full once the delegate restarts.
-TEST(NatronUtilitySubdivRender, AStopDuringARefinementReturnsWithinTheBoundAndCachesNothing)
+// The grid dices for a while: a stop well into it must end the render within the bound and leave the
+// mesh to dice in full once the delegate restarts, building its surfaces once whenever the stop came.
+TEST(NatronUtilitySubdivRender, AStopDuringDicingReturnsWithinTheBoundAndBuildsTheSurfacesOnce)
 {
     typedef std::chrono::steady_clock Clock;
     const int grid = 96;
@@ -1515,14 +1734,14 @@ TEST(NatronUtilitySubdivRender, AStopDuringARefinementReturnsWithinTheBoundAndCa
     const std::chrono::milliseconds bound(500);
     const CacheBudget roomy(kRoomyCacheBudget);
 
-    UtilitySubdivRefinement::clearCache();
+    UtilitySubdivSurfaces::clearCache();
 
     SubdivRender render("#usda 1.0\n");
 
     defineGridCage(render.stage, grid);
     render.setSetting(kUtilitySettingSubdivLevel, level);
 
-    const std::size_t buildsBefore = UtilitySubdivRefinement::stats().refinerBuilds;
+    const std::size_t buildsBefore = UtilitySubdivSurfaces::stats().surfaceBuilds;
     std::atomic<bool> returned { false };
     Clock::time_point returnedAt;
     std::thread thread([&]() {
@@ -1533,12 +1752,12 @@ TEST(NatronUtilitySubdivRender, AStopDuringARefinementReturnsWithinTheBoundAndCa
 
     std::this_thread::sleep_for(stopAfter);
 
-    const bool refining = !returned.load();
+    const bool dicing = !returned.load();
     const Clock::time_point stoppedAt = Clock::now();
     const bool stopped = render.stop();
 
     thread.join();
-    ASSERT_TRUE(refining) << "the grid refines too fast to test this";
+    ASSERT_TRUE(dicing) << "the grid dices too fast to test this";
     EXPECT_TRUE(stopped);
 
     const long took = static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(returnedAt - stoppedAt).count());
@@ -1547,14 +1766,10 @@ TEST(NatronUtilitySubdivRender, AStopDuringARefinementReturnsWithinTheBoundAndCa
     EXPECT_LT(took, static_cast<long>(bound.count()));
     EXPECT_FALSE(render.isConverged());
 
-    const UtilitySubdivRefinement::Stats afterStop = UtilitySubdivRefinement::stats();
-
-    EXPECT_EQ(0u, afterStop.cachedEntries);
-    EXPECT_EQ(buildsBefore, afterStop.refinerBuilds);
-
     render.restart();
     render.render();
-    EXPECT_EQ(1u, UtilitySubdivRefinement::stats().cachedEntries);
+    EXPECT_EQ(1u, UtilitySubdivSurfaces::stats().cachedEntries);
+    EXPECT_EQ(buildsBefore + 1, UtilitySubdivSurfaces::stats().surfaceBuilds);
     EXPECT_EQ(static_cast<std::size_t>(grid) * grid * 2 * static_cast<std::size_t>(std::pow(4., level)), render.stat(kUtilityStatTriangleCount));
 }
 

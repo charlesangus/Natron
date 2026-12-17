@@ -174,11 +174,11 @@ make()
     subdivLevel.key = kUtilitySettingSubdivLevel;
     subdivLevel.name = "subdivLevel";
     subdivLevel.tooltip = "How many times subdivision-surface meshes are refined before they render. 0, the default, renders each mesh's cage as authored. Each level splits every face into four and shades with the limit surface's smooth normals. A mesh's natron:subdivLevel primvar overrides this, and so does the viewer's refine level when it is above 0. Meshes with the subdivision scheme none are never refined.";
-    subdivLevel.defaultValue = VtValue(int(UtilitySubdivRefinement::kDefaultLevel));
+    subdivLevel.defaultValue = VtValue(int(UtilitySubdivUniform::kDefaultLevel));
     subdivLevel.hasRange = true;
     subdivLevel.minimum = 0;
-    subdivLevel.displayMaximum = UtilitySubdivRefinement::kMaxLevel;
-    subdivLevel.maximum = UtilitySubdivRefinement::kMaxLevel;
+    subdivLevel.displayMaximum = UtilitySubdivUniform::kMaxLevel;
+    subdivLevel.maximum = UtilitySubdivUniform::kMaxLevel;
     subdivLevel.hasMaximum = true;
     c.settings.push_back(subdivLevel);
 
@@ -187,7 +187,7 @@ make()
     maxSubdivTriangles.key = kUtilitySettingMaxSubdivTriangles;
     maxSubdivTriangles.name = "maxSubdivTriangles";
     maxSubdivTriangles.tooltip = "The most triangles one mesh may refine to. A mesh whose level would exceed this renders at the highest level within it, or as its cage, and the render warns naming it.";
-    maxSubdivTriangles.defaultValue = VtValue(static_cast<int>(UtilitySubdivRefinement::kDefaultMaxTriangles));
+    maxSubdivTriangles.defaultValue = VtValue(static_cast<int>(UtilitySubdivSurfaces::kDefaultMaxTriangles));
     maxSubdivTriangles.hasRange = true;
     maxSubdivTriangles.minimum = 0;
     maxSubdivTriangles.displayMaximum = 200000000;

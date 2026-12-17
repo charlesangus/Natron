@@ -73,7 +73,7 @@ const std::size_t kStopChunk = 1 << 14;
 // Polled once a chunk, so a mesh smaller than one is never interrupted.
 bool
 haltedAt(std::size_t i,
-         const UtilitySubdivRefinement::StopCheck& stopped)
+         const UtilitySubdivSurfaces::StopCheck& stopped)
 {
     return i > 0 && i % kStopChunk == 0 && stopped && stopped();
 }
@@ -244,9 +244,9 @@ pullChannel(HdSceneDelegate* sceneDelegate,
             std::size_t pointCount,
             std::size_t triangleCount,
             const T& fallback,
-            const UtilitySubdivRefinement* subdiv,
+            const UtilitySubdivTessellation* subdiv,
             int faceVaryingChannel,
-            const UtilitySubdivRefinement::StopCheck& stopped,
+            const UtilitySubdivSurfaces::StopCheck& stopped,
             bool* halted,
             bool (*convert)(const VtValue&, VtArray<T>*))
 {
@@ -359,9 +359,9 @@ pullChannel(HdSceneDelegate* sceneDelegate,
             std::size_t pointCount,
             std::size_t triangleCount,
             const T& fallback,
-            const UtilitySubdivRefinement* subdiv,
+            const UtilitySubdivTessellation* subdiv,
             int faceVaryingChannel,
-            const UtilitySubdivRefinement::StopCheck& stopped,
+            const UtilitySubdivSurfaces::StopCheck& stopped,
             bool* halted)
 {
     bool (*convert)(const VtValue&, VtArray<T>*) = &convertChannel;
@@ -440,7 +440,7 @@ bool
 bindChannel(const Channel<T>& channel,
             const std::vector<int>& kept,
             const VtIntArray& allParams,
-            const UtilitySubdivRefinement::StopCheck& stopped,
+            const UtilitySubdivSurfaces::StopCheck& stopped,
             UtilityScene::ColorBinding* binding,
             VtArray<T>* values)
 {
@@ -676,7 +676,7 @@ UtilityMesh::Sync(HdSceneDelegate* sceneDelegate,
     const HdDirtyBits bits = *dirtyBits;
     UtilityRenderParam* param = static_cast<UtilityRenderParam*>(renderParam);
     UtilityScene* scene = param->scene();
-    const UtilitySubdivRefinement::StopCheck stopped = [param]() { return param->isStopped(); };
+    const UtilitySubdivSurfaces::StopCheck stopped = [param]() { return param->isStopped(); };
 
     _aovPrimvar = param->aovPrimvar();
     // A stopped refinement leaves nothing half made: the whole sync runs again once restarted.
@@ -889,7 +889,7 @@ UtilityMesh::subdivLevel(HdSceneDelegate* sceneDelegate) const
             const int level = intValue(sceneDelegate->Get(id, primvar), -1);
 
             if (level >= 0) {
-                return std::min(level, UtilitySubdivRefinement::kMaxLevel);
+                return std::min(level, UtilitySubdivUniform::kMaxLevel);
             }
         }
     }
@@ -897,19 +897,19 @@ UtilityMesh::subdivLevel(HdSceneDelegate* sceneDelegate) const
     const int display = sceneDelegate->GetDisplayStyle(id).refineLevel;
 
     if (display > 0) {
-        return std::min(display, UtilitySubdivRefinement::kMaxLevel);
+        return std::min(display, UtilitySubdivUniform::kMaxLevel);
     }
 
     const VtValue setting = sceneDelegate->GetRenderIndex().GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingSubdivLevel));
 
-    return std::max(0, std::min(intValue(setting, UtilitySubdivRefinement::kDefaultLevel), UtilitySubdivRefinement::kMaxLevel));
+    return std::max(0, std::min(intValue(setting, UtilitySubdivUniform::kDefaultLevel), UtilitySubdivUniform::kMaxLevel));
 }
 
 UtilityMesh::SubdivSync
 UtilityMesh::syncSubdivTopology(HdSceneDelegate* sceneDelegate,
                                 UtilityScene* scene,
                                 bool topologyChanged,
-                                const UtilitySubdivRefinement::StopCheck& stopped)
+                                const UtilitySubdivSurfaces::StopCheck& stopped)
 {
     const SdfPath& id = GetId();
     const bool subdivides = _topology.GetScheme() != PxOsdOpenSubdivTokens->none;
@@ -919,7 +919,7 @@ UtilityMesh::syncSubdivTopology(HdSceneDelegate* sceneDelegate,
 
     // A malformed primvar loses its own channel only; the others are still refined.
     for (std::size_t i = faceVaryingNames.size(); i-- > 0;) {
-        if (!UtilitySubdivRefinement::faceVaryingChannelFits(_topology.GetPxOsdMeshTopology(), faceVaryingIndices[i])) {
+        if (!UtilitySubdivSurfaces::faceVaryingChannelFits(_topology.GetPxOsdMeshTopology(), faceVaryingIndices[i])) {
             faceVaryingNames.erase(faceVaryingNames.begin() + static_cast<std::ptrdiff_t>(i));
             faceVaryingIndices.erase(faceVaryingIndices.begin() + static_cast<std::ptrdiff_t>(i));
         }
@@ -941,9 +941,9 @@ UtilityMesh::syncSubdivTopology(HdSceneDelegate* sceneDelegate,
 
     if (level > 0) {
         const VtValue budgetSetting = sceneDelegate->GetRenderIndex().GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingMaxSubdivTriangles));
-        const int budget = intValue(budgetSetting, static_cast<int>(UtilitySubdivRefinement::kDefaultMaxTriangles));
+        const int budget = intValue(budgetSetting, static_cast<int>(UtilitySubdivSurfaces::kDefaultMaxTriangles));
 
-        level = UtilitySubdivRefinement::fitLevel(_topology.GetPxOsdMeshTopology(), level, static_cast<std::size_t>(std::max(0, budget)));
+        level = UtilitySubdivUniform::fitLevel(_topology.GetPxOsdMeshTopology(), level, static_cast<std::size_t>(std::max(0, budget)));
         if (level < requested) {
             warning = id.GetString() + ": subdivision level lowered from " + std::to_string(requested) + " to " + std::to_string(level)
                 + " to stay within " + std::to_string(budget) + " subdivided triangles";
@@ -951,16 +951,16 @@ UtilityMesh::syncSubdivTopology(HdSceneDelegate* sceneDelegate,
     }
     if (level > 0) {
         std::string error;
-        UtilitySubdivRefinement::Outcome outcome = UtilitySubdivRefinement::Outcome::Failed;
+        UtilitySubdivSurfaces::Outcome outcome = UtilitySubdivSurfaces::Outcome::Failed;
 
-        _subdiv = UtilitySubdivRefinement::get(_topology.GetPxOsdMeshTopology(), level, faceVaryingIndices, stopped, &outcome, &error);
-        if (outcome == UtilitySubdivRefinement::Outcome::Failed && !faceVaryingIndices.empty()) {
+        _subdiv = UtilitySubdivUniform::tessellate(_topology.GetPxOsdMeshTopology(), level, faceVaryingIndices, stopped, &outcome, &error);
+        if (outcome == UtilitySubdivSurfaces::Outcome::Failed && !faceVaryingIndices.empty()) {
             // Face-varying data OpenSubdiv still rejects should cost the channels, not the refinement;
             // _faceVaryingNames stays so that an unchanged mesh is not refined again.
             _channelNames.clear();
-            _subdiv = UtilitySubdivRefinement::get(_topology.GetPxOsdMeshTopology(), level, std::vector<VtIntArray>(), stopped, &outcome, &error);
+            _subdiv = UtilitySubdivUniform::tessellate(_topology.GetPxOsdMeshTopology(), level, std::vector<VtIntArray>(), stopped, &outcome, &error);
         }
-        if (outcome == UtilitySubdivRefinement::Outcome::Stopped) {
+        if (outcome == UtilitySubdivSurfaces::Outcome::Stopped) {
             return SubdivSync::Stopped;
         }
         if (!_subdiv) {
@@ -1093,7 +1093,7 @@ UtilityMesh::samplePointMotion(HdSceneDelegate* sceneDelegate)
 // acceleration structure is built over it, so neither reaches the scene. An unchanged list lets a
 // points edit stay a refit.
 bool
-UtilityMesh::filterTriangles(const UtilitySubdivRefinement::StopCheck& stopped,
+UtilityMesh::filterTriangles(const UtilitySubdivSurfaces::StopCheck& stopped,
                              bool* changed)
 {
     const VtVec3fArray& scene = scenePoints();
@@ -1147,7 +1147,7 @@ UtilityMesh::filterTriangles(const UtilitySubdivRefinement::StopCheck& stopped,
 bool
 UtilityMesh::syncColors(HdSceneDelegate* sceneDelegate,
                         UtilityScene* scene,
-                        const UtilitySubdivRefinement::StopCheck& stopped)
+                        const UtilitySubdivSurfaces::StopCheck& stopped)
 {
     const SdfPath& id = GetId();
     bool halted = false;
@@ -1219,7 +1219,7 @@ UtilityMesh::syncColors(HdSceneDelegate* sceneDelegate,
 bool
 UtilityMesh::syncNormals(HdSceneDelegate* sceneDelegate,
                          UtilityScene* scene,
-                         const UtilitySubdivRefinement::StopCheck& stopped)
+                         const UtilitySubdivSurfaces::StopCheck& stopped)
 {
     if (_subdiv) {
         scene->setNormals(_geometry, UtilityScene::eColorBindingVertex, _normals);
@@ -1380,7 +1380,7 @@ UtilityMesh::stPrimvarName(HdSceneDelegate* sceneDelegate) const
 bool
 UtilityMesh::pullCoordinates(HdSceneDelegate* sceneDelegate,
                              const TfToken& name,
-                             const UtilitySubdivRefinement::StopCheck& stopped,
+                             const UtilitySubdivSurfaces::StopCheck& stopped,
                              Coordinates* out) const
 {
     const SdfPath& id = GetId();
@@ -1411,7 +1411,7 @@ bool
 UtilityMesh::syncAovPrimvar(HdSceneDelegate* sceneDelegate,
                             UtilityScene* scene,
                             const TfToken& name,
-                            const UtilitySubdivRefinement::StopCheck& stopped)
+                            const UtilitySubdivSurfaces::StopCheck& stopped)
 {
     const SdfPath& id = GetId();
 
@@ -1447,7 +1447,7 @@ UtilityMesh::syncAovPrimvar(HdSceneDelegate* sceneDelegate,
 bool
 UtilityMesh::syncMaterial(HdSceneDelegate* sceneDelegate,
                           UtilityScene* scene,
-                          const UtilitySubdivRefinement::StopCheck& stopped)
+                          const UtilitySubdivSurfaces::StopCheck& stopped)
 {
     Coordinates st;
 

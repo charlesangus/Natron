@@ -27,9 +27,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <memory>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include <pxr/base/gf/half.h>
+#include <pxr/base/gf/matrix4d.h>
+#include <pxr/base/gf/range3d.h>
 #include <pxr/base/gf/vec2d.h>
 #include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec2h.h>
@@ -389,21 +395,120 @@ sampleCorner(const Channel<T>& channel,
     }
 }
 
-int
-intValue(const VtValue& value,
-         int fallback)
+float
+floatValue(const VtValue& value,
+           float fallback)
 {
-    if (value.IsHolding<int>()) {
-        return value.UncheckedGet<int>();
+    if (value.IsHolding<float>()) {
+        return value.UncheckedGet<float>();
     }
-    if (value.IsHolding<VtIntArray>() && !value.UncheckedGet<VtIntArray>().empty()) {
-        return value.UncheckedGet<VtIntArray>()[0];
+    if (value.IsHolding<VtFloatArray>() && !value.UncheckedGet<VtFloatArray>().empty()) {
+        return value.UncheckedGet<VtFloatArray>()[0];
     }
-    if (value.CanCast<int>()) {
-        return VtValue::Cast<int>(value).UncheckedGet<int>();
+    if (value.CanCast<float>()) {
+        return VtValue::Cast<float>(value).UncheckedGet<float>();
     }
 
     return fallback;
+}
+
+bool
+subdivisionEnabled(HdSceneDelegate* sceneDelegate)
+{
+    const VtValue enabled = VtValue::Cast<bool>(sceneDelegate->GetRenderIndex().GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingSubdivisionSurfaces)));
+
+    return !enabled.IsEmpty() && enabled.UncheckedGet<bool>();
+}
+
+// What a subdivided mesh's next dice() has to do, each set by the sync that made it necessary and
+// cleared once done, so that a stopped dicing resumes where it stopped.
+enum DicePending : unsigned {
+    kDiceRates = 1u << 0,
+    kDiceTessellation = 1u << 1,
+    kDiceEvaluation = 1u << 2,
+    kDiceGeometry = 1u << 3,
+    kDiceTopology = 1u << 4,
+    kDiceNormals = 1u << 5,
+    kDiceColors = 1u << 6,
+    kDiceMaterial = 1u << 7,
+    kDiceAov = 1u << 8,
+    kDiceAll = (1u << 9) - 1,
+};
+
+// Every instance shares one dicing, and measuring each edge through thousands of instances would cost
+// more than the dicing, so only the instances that look largest are measured.
+const std::size_t kDicingInstances = 4;
+
+// Whether some of a box, given by its corners, can be in view: false only when every corner lies past
+// one side of the view, or behind the eye.
+bool
+boxInView(const GfVec3d (&corners)[8],
+          const GfMatrix4d& viewProjection)
+{
+    int outside[5] = { 0, 0, 0, 0, 0 };
+
+    for (const GfVec3d& corner : corners) {
+        const GfVec4d clip = GfVec4d(corner[0], corner[1], corner[2], 1.) * viewProjection;
+
+        outside[0] += clip[0] > clip[3];
+        outside[1] += clip[0] < -clip[3];
+        outside[2] += clip[1] > clip[3];
+        outside[3] += clip[1] < -clip[3];
+        outside[4] += clip[3] <= 0.;
+    }
+
+    return std::none_of(std::begin(outside), std::end(outside), [](int n) { return n == 8; });
+}
+
+// The kDicingInstances instances whose bounds look largest from camera, one out of view counting as
+// offscreenScale times smaller, as its edges are diced.
+std::vector<std::size_t>
+largestInstances(const std::vector<GfMatrix4d>& transforms,
+                 const GfRange3d& bounds,
+                 const UtilityDicingCamera& camera,
+                 float offscreenScale)
+{
+    std::vector<std::pair<double, std::size_t>> sizes;
+
+    sizes.reserve(transforms.size());
+    for (std::size_t i = 0; i < transforms.size(); ++i) {
+        GfVec3d corners[8];
+        GfRange3d world;
+        double size = 0.;
+
+        for (std::size_t c = 0; c < 8; ++c) {
+            corners[c] = transforms[i].Transform(bounds.GetCorner(c));
+            world.UnionWith(corners[c]);
+        }
+
+        const double radius = 0.5 * world.GetSize().GetLength();
+        const GfVec3d center = world.GetMidpoint();
+
+        for (const GfMatrix4d& viewProjection : camera.viewProjections) {
+            const GfVec4d clip = GfVec4d(center[0], center[1], center[2], 1.) * viewProjection;
+            const double depth = camera.orthographic ? 1. : std::max(1e-6, std::fabs(clip[3]));
+            double seen = radius / depth;
+
+            if (!boxInView(corners, viewProjection)) {
+                seen /= std::max(1., static_cast<double>(offscreenScale));
+            }
+            size = std::max(size, seen);
+        }
+        sizes.emplace_back(size, i);
+    }
+
+    const std::size_t count = std::min(kDicingInstances, sizes.size());
+
+    std::partial_sort(sizes.begin(), sizes.begin() + static_cast<std::ptrdiff_t>(count), sizes.end(),
+                      [](const std::pair<double, std::size_t>& a, const std::pair<double, std::size_t>& b) { return a.first > b.first; });
+
+    std::vector<std::size_t> largest;
+
+    for (std::size_t k = 0; k < count; ++k) {
+        largest.push_back(sizes[k].second);
+    }
+
+    return largest;
 }
 
 TfTokenVector
@@ -679,12 +784,8 @@ UtilityMesh::Sync(HdSceneDelegate* sceneDelegate,
     const UtilitySubdivSurfaces::StopCheck stopped = [param]() { return param->isStopped(); };
 
     _aovPrimvar = param->aovPrimvar();
-    // A stopped refinement leaves nothing half made: the whole sync runs again once restarted.
+    // A stopped sync leaves nothing half made: the whole sync runs again once restarted.
     const auto syncAgain = [&]() {
-        _subdivLevel = -1;
-        _subdiv.reset();
-        _refinedPoints = VtVec3fArray();
-        _normals = VtVec3fArray();
         _contentSynced = false;
         param->syncAgain(id, (bits & HdChangeTracker::AllSceneDirtyBits) | HdChangeTracker::DirtyTopology | HdChangeTracker::DirtyPoints);
         *dirtyBits &= ~HdChangeTracker::AllSceneDirtyBits;
@@ -706,6 +807,12 @@ UtilityMesh::Sync(HdSceneDelegate* sceneDelegate,
     _UpdateVisibility(sceneDelegate, dirtyBits);
     if (!IsVisible()) {
         scene->setInstances(_geometry, std::vector<GfMatrix4d>());
+        // A hidden mesh is not diced; showing it again builds its surfaces anew from the cache.
+        param->removeDicedMesh(id);
+        _subdivides = false;
+        _surfaces.reset();
+        _subdiv.reset();
+        _dicePending = 0;
         // Hydra skips an invisible prim until its visibility is dirtied again, then hands back
         // what is left here, so a hidden mesh costs nothing while it stays hidden.
         *dirtyBits &= ~(HdChangeTracker::DirtyVisibility | HdChangeTracker::NewRepr);
@@ -723,7 +830,7 @@ UtilityMesh::Sync(HdSceneDelegate* sceneDelegate,
     bool topologyDirty = false;
 
     // A replaced sublayer dirties every property it authors even when the new layer gives them the
-    // old values: what comes back as the scene already holds it is not triangulated, refined or
+    // old values: what comes back as the scene already holds it is not triangulated, diced or
     // handed to the scene again.
     if (HdChangeTracker::IsTopologyDirty(pulled, id)) {
         HdMeshTopology topology(GetMeshTopology(sceneDelegate), 0);
@@ -740,7 +847,7 @@ UtilityMesh::Sync(HdSceneDelegate* sceneDelegate,
     bool pointsDirty = false;
 
     // A topology that changes within the shutter is replaced by the shutter's middle one, and that
-    // is the one to refine.
+    // is the one to subdivide.
     if (pointsPulled || topologyDirty) {
         const std::shared_ptr<const UtilityScene::PointMotion> motion = samplePointMotion(sceneDelegate);
 
@@ -748,95 +855,82 @@ UtilityMesh::Sync(HdSceneDelegate* sceneDelegate,
         pointsDirty = topologyDirty || !_contentSynced || wasMidShutter || _points != previousPoints || !samePointMotion(motion, _coarseMotion);
         _coarseMotion = motion;
     }
-    // The level primvar and the face-varying channels are primvars, and the material names the
+
+    const bool subdivides = subdivisionEnabled(sceneDelegate) && _topology.GetScheme() != PxOsdOpenSubdivTokens->none;
+
+    // The dicing rate and the face-varying channels are primvars, and the material names the
     // texture coordinates' one.
-    if (topologyDirty || HdChangeTracker::IsDisplayStyleDirty(bits, id) || (bits & (HdChangeTracker::DirtyPrimvar | HdChangeTracker::DirtyMaterialId))) {
-        const SubdivSync subdiv = syncSubdivTopology(sceneDelegate, scene, topologyDirty, stopped);
+    if (topologyDirty || subdivides != _subdivides || HdChangeTracker::IsDisplayStyleDirty(bits, id)
+        || (bits & (HdChangeTracker::DirtyPrimvar | HdChangeTracker::DirtyMaterialId))) {
+        const SubdivSync surfaces = syncSurfaces(sceneDelegate, param, subdivides, topologyDirty, stopped);
 
-        if (subdiv == SubdivSync::Stopped) {
+        if (surfaces == SubdivSync::Stopped) {
             syncAgain();
 
             return;
         }
-        topologyDirty = subdiv == SubdivSync::Changed || topologyDirty;
-    }
-    if (pointsDirty || topologyDirty) {
-        if (_subdiv && !_subdiv->evaluate(_points, &_refinedPoints, &_normals, stopped)) {
-            syncAgain();
-
-            return;
-        }
-
-        std::shared_ptr<const UtilityScene::PointMotion> motion = _coarseMotion;
-
-        if (_subdiv && _coarseMotion) {
-            const std::shared_ptr<UtilityScene::PointMotion> refined = std::make_shared<UtilityScene::PointMotion>();
-
-            refined->times = _coarseMotion->times;
-            for (const VtVec3fArray& coarse : _coarseMotion->points) {
-                VtVec3fArray limit;
-                VtVec3fArray normals;
-
-                if (!_subdiv->evaluate(coarse, &limit, &normals, stopped)) {
-                    syncAgain();
-
-                    return;
-                }
-                refined->points.push_back(limit);
-                refined->normals.push_back(normals);
-            }
-            motion = refined;
-        }
-        if (topologyDirty) {
-            // The kept list indexes the triangulation, so the same list can name other triangles.
-            _kept.clear();
-        }
-        bool filterChanged = false;
-
-        if (!filterTriangles(stopped, &filterChanged)) {
-            syncAgain();
-
-            return;
-        }
-        if (topologyDirty || filterChanged) {
-            scene->setTopology(_geometry, scenePoints(), _triangles);
-            topologyDirty = true;
-        } else {
-            scene->setPoints(_geometry, scenePoints());
-        }
-        scene->setTopologyVaries(_geometry, _midShutter);
-        scene->setPointMotion(_geometry, motion);
+        topologyDirty = surfaces == SubdivSync::Changed || topologyDirty;
     }
 
     const bool pointCountChanged = _points.size() != previousPointCount;
-    // Limit normals move with the points; authored ones only follow the triangles they are bound to.
-    const bool normalsDirty = _subdiv ? (pointsDirty || topologyDirty)
-                                      : (topologyDirty || pointCountChanged || HdChangeTracker::IsPrimvarDirty(bits, id, HdTokens->normals));
+    const bool colorsDirty = topologyDirty || pointCountChanged
+        || HdChangeTracker::IsPrimvarDirty(bits, id, HdTokens->displayColor)
+        || HdChangeTracker::IsPrimvarDirty(bits, id, HdTokens->displayOpacity);
+    const bool materialDirty = topologyDirty || pointCountChanged || (bits & (HdChangeTracker::DirtyMaterialId | HdChangeTracker::DirtyPrimvar));
+    const bool aovDirty = topologyDirty || pointCountChanged || (bits & HdChangeTracker::DirtyPrimvar);
 
-    if (normalsDirty && !syncNormals(sceneDelegate, scene, stopped)) {
-        syncAgain();
+    if (_surfaces) {
+        // The render pass dices the surfaces for its camera, and the scene gets the triangles and
+        // their primvars from that.
+        if (pointsDirty || topologyDirty) {
+            _dicePending |= kDiceRates | kDiceEvaluation;
+        }
+        _dicePending |= (colorsDirty ? kDiceColors : 0u) | (materialDirty ? kDiceMaterial : 0u) | (aovDirty ? kDiceAov : 0u);
+    } else {
+        if (pointsDirty || topologyDirty) {
+            if (topologyDirty) {
+                // The kept list indexes the triangulation, so the same list can name other triangles.
+                _kept.clear();
+            }
+            bool filterChanged = false;
 
-        return;
-    }
-    if ((topologyDirty || pointCountChanged
-         || HdChangeTracker::IsPrimvarDirty(bits, id, HdTokens->displayColor)
-         || HdChangeTracker::IsPrimvarDirty(bits, id, HdTokens->displayOpacity))
-        && !syncColors(sceneDelegate, scene, stopped)) {
-        syncAgain();
+            if (!filterTriangles(stopped, &filterChanged)) {
+                syncAgain();
 
-        return;
-    }
-    if ((topologyDirty || pointCountChanged || (bits & (HdChangeTracker::DirtyMaterialId | HdChangeTracker::DirtyPrimvar)))
-        && !syncMaterial(sceneDelegate, scene, stopped)) {
-        syncAgain();
+                return;
+            }
+            if (topologyDirty || filterChanged) {
+                scene->setTopology(_geometry, scenePoints(), _triangles);
+                topologyDirty = true;
+            } else {
+                scene->setPoints(_geometry, scenePoints());
+            }
+            scene->setTopologyVaries(_geometry, _midShutter);
+            scene->setPointMotion(_geometry, _coarseMotion);
+        }
+        // Authored normals only follow the triangles they are bound to.
+        const bool normalsDirty = topologyDirty || pointCountChanged || HdChangeTracker::IsPrimvarDirty(bits, id, HdTokens->normals);
 
-        return;
-    }
-    if ((topologyDirty || pointCountChanged || (bits & HdChangeTracker::DirtyPrimvar))
-        && !syncAovPrimvar(sceneDelegate, scene, _aovPrimvar, stopped)) {
-        syncAgain();
+        if (normalsDirty && !syncNormals(sceneDelegate, scene, stopped)) {
+            syncAgain();
 
-        return;
+            return;
+        }
+        if (colorsDirty && !syncColors(sceneDelegate, scene, stopped)) {
+            syncAgain();
+
+            return;
+        }
+        if (materialDirty && !syncMaterial(sceneDelegate, scene, stopped)) {
+            syncAgain();
+
+            return;
+        }
+        if (aovDirty && !syncAovPrimvar(sceneDelegate, scene, _aovPrimvar, stopped)) {
+            syncAgain();
+
+            return;
+        }
     }
     if (HdChangeTracker::IsTransformDirty(bits, id)) {
         _transform = sceneDelegate->GetTransform(id);
@@ -846,6 +940,9 @@ UtilityMesh::Sync(HdSceneDelegate* sceneDelegate,
         || (bits & HdChangeTracker::DirtyCategories)) {
         _UpdateInstancer(sceneDelegate, dirtyBits);
         syncInstances(sceneDelegate, scene);
+        if (_surfaces) {
+            _dicePending |= kDiceRates;
+        }
     }
     if ((bits & HdChangeTracker::DirtyCategories) || HdChangeTracker::IsInstancerDirty(bits, id)) {
         // The light-linking scene index puts a prim's collections on it and an instance's on its
@@ -871,53 +968,288 @@ UtilityMesh::Sync(HdSceneDelegate* sceneDelegate,
 void
 UtilityMesh::Finalize(HdRenderParam* renderParam)
 {
+    UtilityRenderParam* param = static_cast<UtilityRenderParam*>(renderParam);
+
+    param->removeDicedMesh(GetId());
     if (_geometry) {
-        static_cast<UtilityRenderParam*>(renderParam)->scene()->removeGeometry(_geometry);
+        param->scene()->removeGeometry(_geometry);
         _geometry = 0;
     }
 }
 
-// The level asked for: the prim's primvar, then a display complexity the viewer set, then the setting.
-int
-UtilityMesh::subdivLevel(HdSceneDelegate* sceneDelegate) const
+bool
+UtilityMesh::dicePending() const
 {
-    const SdfPath& id = GetId();
-    const TfToken primvar(kUtilityPrimvarSubdivLevel);
+    return _dicePending != 0;
+}
 
-    for (const HdPrimvarDescriptor& pv : sceneDelegate->GetPrimvarDescriptors(id, HdInterpolationConstant)) {
-        if (pv.name == primvar) {
-            const int level = intValue(sceneDelegate->Get(id, primvar), -1);
+bool
+UtilityMesh::diceChanges(const std::vector<int>& rates) const
+{
+    if (!_geometry) {
+        return false;
+    }
 
-            if (level >= 0) {
-                return std::min(level, UtilitySubdivUniform::kMaxLevel);
+    return (_dicePending & ~static_cast<unsigned>(kDiceRates)) != 0 || (_surfaces && (!_subdiv || rates != _edgeRates));
+}
+
+std::vector<int>
+UtilityMesh::dicingRates(const UtilityDicingCamera* camera,
+                         UtilityDicingSettings settings) const
+{
+    if (!_surfaces) {
+        return std::vector<int>();
+    }
+    settings.multiplier = _dicingMultiplier;
+
+    std::vector<VtVec3fArray> shapes(1, _points);
+
+    if (_coarseMotion) {
+        shapes.insert(shapes.end(), _coarseMotion->points.begin(), _coarseMotion->points.end());
+    }
+
+    const bool pixel = settings.space == UtilityDicingSpace::Pixel && camera && !camera->viewProjections.empty() && camera->width > 0 && camera->height > 0;
+    std::vector<GfMatrix4d> transforms;
+
+    if (pixel) {
+        std::vector<std::size_t> instances;
+
+        if (_instanceTransforms.size() <= kDicingInstances) {
+            for (std::size_t i = 0; i < _instanceTransforms.size(); ++i) {
+                instances.push_back(i);
             }
+        } else {
+            GfRange3d bounds;
+
+            for (const GfVec3f& p : _points) {
+                bounds.UnionWith(GfVec3d(p));
+            }
+            instances = largestInstances(_instanceTransforms, bounds, *camera, settings.offscreenScale);
+        }
+        for (const std::size_t i : instances) {
+            transforms.push_back(_instanceTransforms[i]);
+            if (_transformMotion) {
+                for (const std::vector<GfMatrix4d>& at : _transformMotion->transforms) {
+                    if (i < at.size()) {
+                        transforms.push_back(at[i]);
+                    }
+                }
+            }
+        }
+        if (transforms.empty()) {
+            transforms.push_back(_transform);
+        }
+    } else {
+        // Object space measures the cage in its own units.
+        transforms.push_back(GfMatrix4d(1.));
+    }
+
+    std::vector<UtilityDicingMeshSample> samples;
+
+    samples.reserve(shapes.size() * transforms.size());
+    for (const VtVec3fArray& shape : shapes) {
+        for (const GfMatrix4d& transform : transforms) {
+            UtilityDicingMeshSample sample;
+
+            sample.points = shape;
+            sample.transform = transform;
+            samples.push_back(sample);
         }
     }
 
-    const int display = sceneDelegate->GetDisplayStyle(id).refineLevel;
+    return UtilityDicing::edgeRates(_surfaces->dicingTopology().edgeVertices, samples, camera, settings);
+}
 
-    if (display > 0) {
-        return std::min(display, UtilitySubdivUniform::kMaxLevel);
+std::size_t
+UtilityMesh::estimateTriangles(const std::vector<int>& rates) const
+{
+    return _surfaces ? UtilityDicing::estimateTriangles(_surfaces->dicingTopology(), rates) : 0;
+}
+
+bool
+UtilityMesh::evaluateMotion(const UtilitySubdivTessellation& tessellation,
+                            const UtilitySubdivSurfaces::StopCheck& stopped,
+                            std::shared_ptr<const UtilityScene::PointMotion>* motion) const
+{
+    motion->reset();
+    if (!_coarseMotion) {
+        return true;
     }
 
-    const VtValue setting = sceneDelegate->GetRenderIndex().GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingSubdivLevel));
+    const std::shared_ptr<UtilityScene::PointMotion> refined = std::make_shared<UtilityScene::PointMotion>();
 
-    return std::max(0, std::min(intValue(setting, UtilitySubdivUniform::kDefaultLevel), UtilitySubdivUniform::kMaxLevel));
+    refined->times = _coarseMotion->times;
+    for (const VtVec3fArray& coarse : _coarseMotion->points) {
+        VtVec3fArray limit;
+        VtVec3fArray normals;
+
+        if (!tessellation.evaluate(coarse, &limit, &normals, stopped)) {
+            return false;
+        }
+        refined->points.push_back(limit);
+        refined->normals.push_back(normals);
+    }
+    *motion = refined;
+
+    return true;
+}
+
+bool
+UtilityMesh::dice(HdSceneDelegate* sceneDelegate,
+                  HdRenderParam* renderParam,
+                  const std::vector<int>& rates)
+{
+    UtilityRenderParam* param = static_cast<UtilityRenderParam*>(renderParam);
+    UtilityScene* scene = param->scene();
+    UtilitySubdivSurfaces::StopCheck stopped = [param]() { return param->isStopped(); };
+
+    _dicePending &= ~kDiceRates;
+    if (!_geometry || (!_surfaces && !_dicePending)) {
+        return true;
+    }
+    if (_surfaces && (!_subdiv || rates != _edgeRates || (_dicePending & kDiceTessellation))) {
+        std::string error;
+        UtilitySubdivSurfaces::Outcome outcome = UtilitySubdivSurfaces::Outcome::Failed;
+        const UtilitySubdivTessellationPtr tessellation = UtilitySubdivTessellation::make(_surfaces, rates, std::vector<int>(), stopped, &outcome, &error);
+
+        if (outcome == UtilitySubdivSurfaces::Outcome::Stopped) {
+            return false;
+        }
+        if (tessellation) {
+            VtVec3fArray points;
+            VtVec3fArray normals;
+            std::shared_ptr<const UtilityScene::PointMotion> motion;
+
+            if (!tessellation->evaluate(_points, &points, &normals, stopped) || !evaluateMotion(*tessellation, stopped, &motion)) {
+                return false;
+            }
+
+            const VtIntArray& coarseFaces = tessellation->coarseFaces();
+            VtIntArray params(coarseFaces.size());
+            int* out = params.data();
+
+            for (std::size_t t = 0; t < coarseFaces.size(); ++t) {
+                if (haltedAt(t, stopped)) {
+                    return false;
+                }
+                out[t] = HdMeshUtil::EncodeCoarseFaceParam(coarseFaces.cdata()[t], false);
+            }
+            _subdiv = tessellation;
+            _edgeRates = rates;
+            _refinedPoints = points;
+            _normals = normals;
+            _refinedMotion = motion;
+            _allTriangles = tessellation->triangles();
+            _allParams = params;
+        } else {
+            // The cage is all there is to show, so it goes to the scene whole, with no stop to leave it half made.
+            scene->setWarning(_geometry, GetId().GetString() + ": rendered unrefined, " + error);
+            param->removeDicedMesh(GetId());
+            _surfaces.reset();
+            _subdiv.reset();
+            _edgeRates.clear();
+            _refinedPoints = VtVec3fArray();
+            _normals = VtVec3fArray();
+            _refinedMotion.reset();
+            _channelNames.clear();
+
+            const HdMeshUtil util(&_topology, GetId());
+
+            util.ComputeTriangleIndices(&_allTriangles, &_allParams);
+            stopped = []() { return false; };
+        }
+        // The kept list indexes the triangulation, so the same list can name other triangles.
+        _kept.clear();
+        _dicePending = (_dicePending & ~(kDiceTessellation | kDiceEvaluation)) | kDiceGeometry | kDiceTopology | kDiceNormals | kDiceColors | kDiceMaterial | kDiceAov;
+    } else if (_subdiv && (_dicePending & kDiceEvaluation)) {
+        VtVec3fArray points;
+        VtVec3fArray normals;
+        std::shared_ptr<const UtilityScene::PointMotion> motion;
+
+        if (!_subdiv->evaluate(_points, &points, &normals, stopped) || !evaluateMotion(*_subdiv, stopped, &motion)) {
+            return false;
+        }
+        _refinedPoints = points;
+        _normals = normals;
+        _refinedMotion = motion;
+        _dicePending = (_dicePending & ~kDiceEvaluation) | kDiceGeometry | kDiceNormals;
+    }
+    _dicePending &= ~kDiceEvaluation;
+    if (_dicePending & kDiceGeometry) {
+        bool filterChanged = false;
+
+        if (!filterTriangles(stopped, &filterChanged)) {
+            return false;
+        }
+        if ((_dicePending & kDiceTopology) || filterChanged) {
+            scene->setTopology(_geometry, scenePoints(), _triangles);
+        } else {
+            scene->setPoints(_geometry, scenePoints());
+        }
+        scene->setTopologyVaries(_geometry, _midShutter);
+        scene->setPointMotion(_geometry, _subdiv ? _refinedMotion : _coarseMotion);
+        _dicePending &= ~(kDiceGeometry | kDiceTopology);
+    }
+    if (_dicePending & kDiceNormals) {
+        if (!syncNormals(sceneDelegate, scene, stopped)) {
+            return false;
+        }
+        _dicePending &= ~kDiceNormals;
+    }
+    if (_dicePending & kDiceColors) {
+        if (!syncColors(sceneDelegate, scene, stopped)) {
+            return false;
+        }
+        _dicePending &= ~kDiceColors;
+    }
+    if (_dicePending & kDiceMaterial) {
+        if (!syncMaterial(sceneDelegate, scene, stopped)) {
+            return false;
+        }
+        _dicePending &= ~kDiceMaterial;
+    }
+    if (_dicePending & kDiceAov) {
+        if (!syncAovPrimvar(sceneDelegate, scene, _aovPrimvar, stopped)) {
+            return false;
+        }
+        _dicePending &= ~kDiceAov;
+    }
+    _dicePending = 0;
+
+    return true;
 }
 
 UtilityMesh::SubdivSync
-UtilityMesh::syncSubdivTopology(HdSceneDelegate* sceneDelegate,
-                                UtilityScene* scene,
-                                bool topologyChanged,
-                                const UtilitySubdivSurfaces::StopCheck& stopped)
+UtilityMesh::syncSurfaces(HdSceneDelegate* sceneDelegate,
+                          UtilityRenderParam* param,
+                          bool subdivides,
+                          bool topologyChanged,
+                          const UtilitySubdivSurfaces::StopCheck& stopped)
 {
     const SdfPath& id = GetId();
-    const bool subdivides = _topology.GetScheme() != PxOsdOpenSubdivTokens->none;
-    const int requested = subdivides ? subdivLevel(sceneDelegate) : 0;
-    TfTokenVector faceVaryingNames = requested > 0 ? faceVaryingChannelNames(sceneDelegate, id, stPrimvarName(sceneDelegate), unwrapPrimvarName(sceneDelegate), _aovPrimvar) : TfTokenVector();
+    float multiplier = 1.f;
+
+    if (subdivides) {
+        const TfToken primvar(kUtilityPrimvarDicingRate);
+
+        for (const HdPrimvarDescriptor& pv : sceneDelegate->GetPrimvarDescriptors(id, HdInterpolationConstant)) {
+            if (pv.name == primvar) {
+                multiplier = floatValue(sceneDelegate->Get(id, primvar), 1.f);
+            }
+        }
+        if (!(multiplier > 0.f) || !std::isfinite(multiplier)) {
+            multiplier = 1.f;
+        }
+    }
+    if (multiplier != _dicingMultiplier) {
+        _dicingMultiplier = multiplier;
+        _dicePending |= kDiceRates;
+    }
+
+    TfTokenVector faceVaryingNames = subdivides ? faceVaryingChannelNames(sceneDelegate, id, stPrimvarName(sceneDelegate), unwrapPrimvarName(sceneDelegate), _aovPrimvar) : TfTokenVector();
     std::vector<VtIntArray> faceVaryingIndices = faceVaryingChannelIndices(sceneDelegate, id, faceVaryingNames);
 
-    // A malformed primvar loses its own channel only; the others are still refined.
+    // A malformed primvar loses its own channel only; the others are still diced.
     for (std::size_t i = faceVaryingNames.size(); i-- > 0;) {
         if (!UtilitySubdivSurfaces::faceVaryingChannelFits(_topology.GetPxOsdMeshTopology(), faceVaryingIndices[i])) {
             faceVaryingNames.erase(faceVaryingNames.begin() + static_cast<std::ptrdiff_t>(i));
@@ -925,66 +1257,54 @@ UtilityMesh::syncSubdivTopology(HdSceneDelegate* sceneDelegate,
         }
     }
 
-    if (!topologyChanged && requested == _subdivLevel && faceVaryingNames == _faceVaryingNames && faceVaryingIndices == _faceVaryingIndices) {
+    if (!topologyChanged && subdivides == _subdivides && faceVaryingNames == _faceVaryingNames && faceVaryingIndices == _faceVaryingIndices) {
         return SubdivSync::Unchanged;
     }
-    _subdivLevel = requested;
-    _faceVaryingNames = faceVaryingNames;
-    _faceVaryingIndices = faceVaryingIndices;
-    _channelNames = faceVaryingNames;
-    _subdiv.reset();
-    _refinedPoints = VtVec3fArray();
-    _normals = VtVec3fArray();
 
     std::string warning;
-    int level = requested;
+    UtilitySubdivSurfacesPtr surfaces;
+    TfTokenVector channelNames = faceVaryingNames;
 
-    if (level > 0) {
-        const VtValue budgetSetting = sceneDelegate->GetRenderIndex().GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingMaxSubdivTriangles));
-        const int budget = intValue(budgetSetting, static_cast<int>(UtilitySubdivSurfaces::kDefaultMaxTriangles));
-
-        level = UtilitySubdivUniform::fitLevel(_topology.GetPxOsdMeshTopology(), level, static_cast<std::size_t>(std::max(0, budget)));
-        if (level < requested) {
-            warning = id.GetString() + ": subdivision level lowered from " + std::to_string(requested) + " to " + std::to_string(level)
-                + " to stay within " + std::to_string(budget) + " subdivided triangles";
-        }
-    }
-    if (level > 0) {
+    if (subdivides) {
         std::string error;
         UtilitySubdivSurfaces::Outcome outcome = UtilitySubdivSurfaces::Outcome::Failed;
 
-        _subdiv = UtilitySubdivUniform::tessellate(_topology.GetPxOsdMeshTopology(), level, faceVaryingIndices, stopped, &outcome, &error);
+        surfaces = UtilitySubdivSurfaces::get(_topology.GetPxOsdMeshTopology(), faceVaryingIndices, stopped, &outcome, &error);
         if (outcome == UtilitySubdivSurfaces::Outcome::Failed && !faceVaryingIndices.empty()) {
-            // Face-varying data OpenSubdiv still rejects should cost the channels, not the refinement;
-            // _faceVaryingNames stays so that an unchanged mesh is not refined again.
-            _channelNames.clear();
-            _subdiv = UtilitySubdivUniform::tessellate(_topology.GetPxOsdMeshTopology(), level, std::vector<VtIntArray>(), stopped, &outcome, &error);
+            // Face-varying data OpenSubdiv still rejects should cost the channels, not the surfaces;
+            // _faceVaryingNames keeps them so that an unchanged mesh is not built again.
+            channelNames.clear();
+            surfaces = UtilitySubdivSurfaces::get(_topology.GetPxOsdMeshTopology(), std::vector<VtIntArray>(), stopped, &outcome, &error);
         }
         if (outcome == UtilitySubdivSurfaces::Outcome::Stopped) {
             return SubdivSync::Stopped;
         }
-        if (!_subdiv) {
+        if (!surfaces) {
             warning = id.GetString() + ": rendered unrefined, " + error;
         }
     }
-    if (_subdiv) {
-        const VtIntArray& coarseFaces = _subdiv->coarseFaces();
-
-        _allTriangles = _subdiv->triangles();
-        _allParams.resize(coarseFaces.size());
-        int* params = _allParams.data();
-        for (std::size_t t = 0; t < coarseFaces.size(); ++t) {
-            if (haltedAt(t, stopped)) {
-                return SubdivSync::Stopped;
-            }
-            params[t] = HdMeshUtil::EncodeCoarseFaceParam(coarseFaces.cdata()[t], false);
-        }
+    _subdivides = subdivides;
+    _faceVaryingNames = faceVaryingNames;
+    _faceVaryingIndices = faceVaryingIndices;
+    _channelNames = surfaces ? channelNames : TfTokenVector();
+    _surfaces = surfaces;
+    _subdiv.reset();
+    _edgeRates.clear();
+    _refinedPoints = VtVec3fArray();
+    _normals = VtVec3fArray();
+    _refinedMotion.reset();
+    if (_surfaces) {
+        _dicePending = kDiceAll;
+        param->addDicedMesh(id, this);
     } else {
+        _dicePending = 0;
+        param->removeDicedMesh(id);
+
         const HdMeshUtil util(&_topology, id);
 
         util.ComputeTriangleIndices(&_allTriangles, &_allParams);
     }
-    scene->setWarning(_geometry, warning);
+    param->scene()->setWarning(_geometry, warning);
 
     return SubdivSync::Changed;
 }
@@ -1318,6 +1638,7 @@ UtilityMesh::syncInstances(HdSceneDelegate* sceneDelegate,
         }
     }
     scene->setInstances(_geometry, transforms, categories);
+    _instanceTransforms = transforms;
 
     const GfVec2d shutter = utilityMotionShutter(*renderIndex.GetRenderDelegate(), kUtilitySettingTransformMotionBlur);
     std::shared_ptr<UtilityScene::TransformMotion> motion;

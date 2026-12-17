@@ -43,9 +43,26 @@
 
 #include "Engine/Nodes/Scene/Utility/UtilityDicing.h"
 
-#define kUtilitySettingSubdivLevel "subdivLevel"
+// Subdivision Surfaces, a bool, off by default: whether meshes whose scheme is not none render as
+// subdivision surfaces, diced at render time. Dicing Rate, a float, is the length a diced edge aims for,
+// in pixels or scene units as Adaptive Space, a TfToken of the two values below, says. Max Subdivision
+// Level, an int, caps an edge at 2^level segments. Dicing Camera, a std::string path, names the camera
+// prim Pixel space measures from, the render camera when empty. Offscreen Dicing Scale, a float, coarsens
+// what lies outside the dicing camera's view. Max Subdiv Triangles, an int, caps the scene's diced
+// triangles. A mesh's constant float primvar natron:dicingRate multiplies the Dicing Rate for it.
+#define kUtilitySettingSubdivisionSurfaces "subdivisionSurfaces"
+#define kUtilitySettingDicingRate "dicingRate"
+#define kUtilitySettingMaxSubdivisionLevel "maxSubdivisionLevel"
+#define kUtilitySettingAdaptiveSpace "adaptiveSpace"
+#define kUtilitySettingDicingCamera "dicingCamera"
+#define kUtilitySettingOffscreenDicingScale "offscreenDicingScale"
 #define kUtilitySettingMaxSubdivTriangles "maxSubdivTriangles"
-#define kUtilityPrimvarSubdivLevel "natron:subdivLevel"
+#define kUtilityAdaptiveSpacePixel "pixel"
+#define kUtilityAdaptiveSpaceObject "object"
+#define kUtilityPrimvarDicingRate "natron:dicingRate"
+#define kUtilityDefaultDicingRate 1.f
+#define kUtilityDefaultMaxSubdivisionLevel 12
+#define kUtilityDefaultOffscreenDicingScale 4.f
 
 NATRON_NAMESPACE_ENTER
 
@@ -241,31 +258,6 @@ private:
 };
 
 typedef std::shared_ptr<const UtilitySubdivTessellation> UtilitySubdivTessellationPtr;
-
-/**
- * @brief Dicing every edge of a cage at 2^level segments, the uniform refinement the level setting
- * and the subdivLevel primvar ask for.
- **/
-class UtilitySubdivUniform {
-public:
-    static constexpr int kDefaultLevel = 0;
-    static constexpr int kMaxLevel = 6;
-
-    // The triangles dicing topology at level gives, without dicing it.
-    static std::size_t estimateTriangles(const PXR_NS::PxOsdMeshTopology& topology,
-                                         int level);
-    // The highest level up to level, and no higher than kMaxLevel, within maxTriangles; 0 when none is.
-    static int fitLevel(const PXR_NS::PxOsdMeshTopology& topology,
-                        int level,
-                        std::size_t maxTriangles);
-    // Null, with error set, below level 1; otherwise as the surfaces' get() and the tessellation's make().
-    static UtilitySubdivTessellationPtr tessellate(const PXR_NS::PxOsdMeshTopology& topology,
-                                                   int level,
-                                                   const std::vector<PXR_NS::VtIntArray>& faceVaryingIndices,
-                                                   const UtilitySubdivSurfaces::StopCheck& stopped,
-                                                   UtilitySubdivSurfaces::Outcome* outcome,
-                                                   std::string* error);
-};
 
 NATRON_NAMESPACE_EXIT
 

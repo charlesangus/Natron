@@ -38,15 +38,20 @@
 
 #include "Global/Macros.h"
 
+#include "Engine/Nodes/Scene/Utility/UtilityDicing.h"
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
 #include "Engine/Nodes/Scene/Utility/UtilitySubdiv.h"
 
 NATRON_NAMESPACE_ENTER
 
+class UtilityRenderParam;
+
 /**
  * @brief A mesh prim's contribution to the UtilityScene: triangulated with holes and orientation
- * applied, with triangles that cannot be hit removed. A mesh whose scheme is not none is first refined
- * to its subdivision level, its points carried to the limit surface.
+ * applied, with triangles that cannot be hit removed. While subdivision surfaces are on, a mesh whose
+ * scheme is not none syncs only its limit surfaces: the render pass dices them for its camera before
+ * each frame, and only then does the scene get the mesh's triangles, its points carried to the limit
+ * surface.
  **/
 class UtilityMesh : public PXR_NS::HdMesh {
 public:
@@ -62,6 +67,24 @@ public:
     virtual void UpdateRenderTag(PXR_NS::HdSceneDelegate* delegate,
                                  PXR_NS::HdRenderParam* renderParam) OVERRIDE;
 
+    // Whether a sync changed what dice() makes or what the rates it is given depend on.
+    bool dicePending() const;
+    // Per cage edge, the segments the mesh is diced into, the finest over its shutter samples and
+    // instances; empty when it does not subdivide. camera may be null, for Object space.
+    std::vector<int> dicingRates(const UtilityDicingCamera* camera,
+                                 UtilityDicingSettings settings) const;
+    std::size_t estimateTriangles(const std::vector<int>& rates) const;
+    // Whether dice() at rates would change what the scene holds.
+    bool diceChanges(const std::vector<int>& rates) const;
+    /**
+     * @brief Hands the scene the mesh diced at rates, dicing again only when they or the surfaces changed.
+     * False when stopped, the scene then possibly holding part of the new dicing, which the next call
+     * completes; a stop before the dicing is done keeps the previous one.
+     **/
+    bool dice(PXR_NS::HdSceneDelegate* sceneDelegate,
+              PXR_NS::HdRenderParam* renderParam,
+              const std::vector<int>& rates);
+
 protected:
     virtual PXR_NS::HdDirtyBits _PropagateDirtyBits(PXR_NS::HdDirtyBits bits) const OVERRIDE;
     virtual void _InitRepr(const PXR_NS::TfToken& reprToken,
@@ -74,18 +97,22 @@ private:
     // False when stopped; *changed tells whether the surviving list differs from the last one.
     bool filterTriangles(const UtilitySubdivSurfaces::StopCheck& stopped,
                          bool* changed);
-    int subdivLevel(PXR_NS::HdSceneDelegate* sceneDelegate) const;
-    // Stopped leaves the mesh without a refinement, for its sync to be run again.
+    // Stopped leaves the mesh as it was, for its sync to be run again.
     enum class SubdivSync {
         Unchanged,
         Changed,
         Stopped,
     };
 
-    SubdivSync syncSubdivTopology(PXR_NS::HdSceneDelegate* sceneDelegate,
-                                  UtilityScene* scene,
-                                  bool topologyChanged,
-                                  const UtilitySubdivSurfaces::StopCheck& stopped);
+    SubdivSync syncSurfaces(PXR_NS::HdSceneDelegate* sceneDelegate,
+                            UtilityRenderParam* param,
+                            bool subdivides,
+                            bool topologyChanged,
+                            const UtilitySubdivSurfaces::StopCheck& stopped);
+    // The refined motion of _coarseMotion on tessellation; false when stopped.
+    bool evaluateMotion(const UtilitySubdivTessellation& tessellation,
+                        const UtilitySubdivSurfaces::StopCheck& stopped,
+                        std::shared_ptr<const UtilityScene::PointMotion>* motion) const;
     const PXR_NS::VtVec3fArray& scenePoints() const;
     // These three return false when stopped, having changed nothing in the scene.
     bool syncColors(PXR_NS::HdSceneDelegate* sceneDelegate,
@@ -138,12 +165,23 @@ private:
     PXR_NS::VtIntArray _allParams;
     PXR_NS::VtVec3iArray _triangles;
     std::vector<int> _kept;
-    // The refinement in use, null for the cage, and what it made of _points.
+    // Whether subdivision surfaces were asked for when the surfaces were last synced.
+    bool _subdivides = false;
+    // The limit surfaces the render pass dices, null for a mesh rendered as its cage.
+    UtilitySubdivSurfacesPtr _surfaces;
+    // The mesh's own scale on the Dicing Rate.
+    float _dicingMultiplier = 1.f;
+    // DicePending bits.
+    unsigned _dicePending = 0;
+    // The dicing in use, null for the cage, the rates it was made at and what it made of _points.
     UtilitySubdivTessellationPtr _subdiv;
-    int _subdivLevel = -1;
+    std::vector<int> _edgeRates;
+    std::shared_ptr<const UtilityScene::PointMotion> _refinedMotion;
+    // Each instance's transform at the frame, which Pixel space dicing measures through.
+    std::vector<PXR_NS::GfMatrix4d> _instanceTransforms;
     PXR_NS::TfTokenVector _faceVaryingNames;
     std::vector<PXR_NS::VtIntArray> _faceVaryingIndices;
-    // The primvars _subdiv carries a channel for: _faceVaryingNames, or none when it was refined without them.
+    // The primvars _surfaces carry a channel for: _faceVaryingNames, or none when they were built without them.
     PXR_NS::TfTokenVector _channelNames;
     // The primvar the render's primvars:<name> AOV shows, as the render param named it when the prim last synced.
     PXR_NS::TfToken _aovPrimvar;

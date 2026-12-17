@@ -265,12 +265,12 @@ private:
 class NatronUtilityGoldenTest
     : public BaseTest {
 protected:
-    // The goldens hold one ray through each pixel's centre, and are the cage, which a level above 0
-    // would refine. They are of direct lighting, with no reflections.
+    // The goldens hold one ray through each pixel's centre, and are the cage, which subdivision would
+    // refine. They are of direct lighting, with no reflections.
     virtual void SetUp() OVERRIDE
     {
         BaseTest::SetUp();
-        HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingSubdivLevel, PXR_NS::VtValue(0) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) }, { kUtilitySettingRenderMode, PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay)) } });
+        HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingSubdivisionSurfaces, PXR_NS::VtValue(false) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) }, { kUtilitySettingRenderMode, PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay)) } });
     }
 
     virtual void TearDown() OVERRIDE
@@ -281,15 +281,16 @@ protected:
         BaseTest::TearDown();
     }
 
-    // On device, one ray through each pixel's centre, meshes refined to level, direct lighting only.
+    // On device, one ray through each pixel's centre, direct lighting only. Subdivided meshes dice every
+    // edge into four, finer than the level cap allows, so the image does not hang on the camera.
     static void setUtilitySettings(const char* device,
-                                   int level)
+                                   bool subdivided)
     {
-        HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingSubdivLevel, PXR_NS::VtValue(level) }, { kUtilitySettingDevice, PXR_NS::VtValue(PXR_NS::TfToken(device)) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) }, { kUtilitySettingRenderMode, PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay)) } });
+        HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingSubdivisionSurfaces, PXR_NS::VtValue(subdivided) }, { kUtilitySettingAdaptiveSpace, PXR_NS::VtValue(PXR_NS::TfToken(kUtilityAdaptiveSpaceObject)) }, { kUtilitySettingDicingRate, PXR_NS::VtValue(0.1f) }, { kUtilitySettingMaxSubdivisionLevel, PXR_NS::VtValue(2) }, { kUtilitySettingDevice, PXR_NS::VtValue(PXR_NS::TfToken(device)) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) }, { kUtilitySettingRenderMode, PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay)) } });
         HydraRender::releaseAll();
     }
 
-    // The textured cube, refined to level two, on device.
+    // The textured cube, subdivided, on device.
     void checkTexturedSubdivision(const char* device,
                                   const std::string& caseName)
     {
@@ -301,7 +302,7 @@ protected:
 
         ASSERT_TRUE(writeCheckerTexture(texture));
         ASSERT_TRUE(writeTexturedCubeScene(scene, texture));
-        setUtilitySettings(device, 2);
+        setUtilitySettings(device, true);
 
         NodePtr render = createRender(scene);
 

@@ -151,11 +151,30 @@ dice(const PxOsdMeshTopology& topology,
      const std::vector<VtIntArray>& faceVarying = std::vector<VtIntArray>())
 {
     std::string error;
-    UtilitySubdivTessellationPtr tessellation = UtilitySubdivUniform::tessellate(topology, level, faceVarying, UtilitySubdivSurfaces::StopCheck(), nullptr, &error);
+    const UtilitySubdivSurfacesPtr surfaces = UtilitySubdivSurfaces::get(topology, faceVarying, &error);
 
-    EXPECT_TRUE(tessellation != nullptr) << error;
+    EXPECT_TRUE(surfaces != nullptr) << error;
+    if (!surfaces) {
+        return UtilitySubdivTessellationPtr();
+    }
 
-    return tessellation;
+    return diceAt(surfaces, std::vector<int>(surfaces->edgeCount(), 1 << level));
+}
+
+// The dicing's estimate of every edge of the topology diced into 2^level segments.
+std::size_t
+estimateAt(const PxOsdMeshTopology& topology,
+           int level)
+{
+    std::string error;
+    const UtilitySubdivSurfacesPtr surfaces = UtilitySubdivSurfaces::get(topology, std::vector<VtIntArray>(), &error);
+
+    EXPECT_TRUE(surfaces != nullptr) << error;
+    if (!surfaces) {
+        return 0;
+    }
+
+    return UtilityDicing::estimateTriangles(surfaces->dicingTopology(), std::vector<int>(surfaces->edgeCount(), 1 << level));
 }
 
 // Whether the triangles close a surface: no triangle repeats a point and every edge between two
@@ -282,6 +301,28 @@ public:
                     int value)
     {
         _engine->SetRendererSetting(TfToken(key), VtValue(value));
+    }
+
+    // Subdivides the meshes, dicing every edge into its length over rate segments, measured in the mesh's
+    // own units, up to 2^maxLevel.
+    void setObjectDicing(float rate,
+                         int maxLevel = kUtilityDefaultMaxSubdivisionLevel)
+    {
+        _engine->SetRendererSetting(TfToken(kUtilitySettingSubdivisionSurfaces), VtValue(true));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingAdaptiveSpace), VtValue(TfToken(kUtilityAdaptiveSpaceObject)));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingDicingRate), VtValue(rate));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingMaxSubdivisionLevel), VtValue(maxLevel));
+    }
+
+    // Every edge diced into 2^level segments: a rate finer than any edge here, capped at level. Level 0
+    // renders the cage.
+    void setLevel(int level)
+    {
+        if (level == 0) {
+            _engine->SetRendererSetting(TfToken(kUtilitySettingSubdivisionSurfaces), VtValue(false));
+        } else {
+            setObjectDicing(1e-4f, level);
+        }
     }
 
     void setDevice(const char* device)
@@ -898,7 +939,7 @@ TEST(NatronUtilitySubdiv, LoopDicesTrianglesAsTriangles)
     ASSERT_TRUE(uniform != nullptr);
     // Sixteen per face; Catmull-Clark would split each triangle into three quads and make 24.
     EXPECT_EQ(64u, uniform->triangles().size());
-    EXPECT_EQ(UtilitySubdivUniform::estimateTriangles(topology, 2), uniform->triangles().size());
+    EXPECT_EQ(estimateAt(topology, 2), uniform->triangles().size());
     EXPECT_TRUE(watertight(uniform->triangles()));
     expectOutward(*uniform, kTetrahedronPoints);
 
@@ -1100,20 +1141,17 @@ TEST(NatronUtilitySubdiv, TheCountedBytesCoverWhatIsKept)
     EXPECT_GT(tessellation->memoryBytes(), tessellation->triangles().size() * (2 * sizeof(GfVec3i) + sizeof(int)));
 }
 
-TEST(NatronUtilitySubdiv, TheEstimateMatchesTheDicingAndTheBudgetLowersTheLevel)
+TEST(NatronUtilitySubdiv, TheEstimateMatchesTheDicing)
 {
     const PxOsdMeshTopology topology = cube(PxOsdOpenSubdivTokens->catmullClark);
 
     for (int level = 0; level <= 3; ++level) {
-        EXPECT_EQ(cubeTriangles(level), UtilitySubdivUniform::estimateTriangles(topology, level));
+        EXPECT_EQ(cubeTriangles(level), estimateAt(topology, level));
     }
     const UtilitySubdivTessellationPtr tessellation = dice(topology, 2);
 
     ASSERT_TRUE(tessellation != nullptr);
     EXPECT_EQ(cubeTriangles(2), tessellation->triangles().size());
-    EXPECT_EQ(1, UtilitySubdivUniform::fitLevel(topology, 3, 100));
-    EXPECT_EQ(3, UtilitySubdivUniform::fitLevel(topology, 3, cubeTriangles(3)));
-    EXPECT_EQ(0, UtilitySubdivUniform::fitLevel(topology, 3, 10));
 }
 
 TEST(NatronUtilitySubdiv, NoneAndLoopOnQuadsAreNotDiced)
@@ -1353,19 +1391,19 @@ TEST(NatronUtilitySubdiv, AStopEndsDicingAndEvaluation)
     EXPECT_EQ(tessellation->refinedPointCount(), refined.size());
 }
 
-TEST(NatronUtilitySubdivRender, MeshesRefineToTheSettingsLevel)
+TEST(NatronUtilitySubdivRender, MeshesDiceAtTheSettingsRate)
 {
     SubdivRender render(std::string("#usda 1.0\n") + cubeAt("Cube", ""));
 
     render.render();
     EXPECT_EQ(cubeTriangles(0), render.stat(kUtilityStatTriangleCount));
-    render.setSetting(kUtilitySettingSubdivLevel, 2);
+    render.setLevel(2);
     render.render();
     EXPECT_EQ(cubeTriangles(2), render.stat(kUtilityStatTriangleCount));
-    render.setSetting(kUtilitySettingSubdivLevel, 0);
+    render.setLevel(0);
     render.render();
     EXPECT_EQ(cubeTriangles(0), render.stat(kUtilityStatTriangleCount));
-    render.setSetting(kUtilitySettingSubdivLevel, 3);
+    render.setLevel(3);
     render.render();
     EXPECT_EQ(cubeTriangles(3), render.stat(kUtilityStatTriangleCount));
 }
@@ -1374,7 +1412,7 @@ TEST(NatronUtilitySubdivRender, EditingACagePointEvaluatesAgainWithoutNewSurface
 {
     SubdivRender render(std::string("#usda 1.0\n") + cubeAt("Cube", ""));
 
-    render.setSetting(kUtilitySettingSubdivLevel, 2);
+    render.setLevel(2);
     render.render();
     const UtilitySubdivSurfaces::Stats before = UtilitySubdivSurfaces::stats();
     const std::size_t topologyBuilds = render.stat(kUtilityStatTopologyBuilds);
@@ -1392,47 +1430,49 @@ TEST(NatronUtilitySubdivRender, EditingACagePointEvaluatesAgainWithoutNewSurface
     EXPECT_EQ(pointUpdates + 1, render.stat(kUtilityStatPointUpdates));
 }
 
-TEST(NatronUtilitySubdivRender, ThePrimvarOverrideBeatsTheSetting)
+// The cube's edges are 2 long: at a rate of 0.25 each dices into 8, and the primvar's 4 makes that 2.
+TEST(NatronUtilitySubdivRender, ThePrimvarMultipliesTheDicingRate)
 {
     SubdivRender render(std::string("#usda 1.0\n")
-                        + cubeAt("Override", "    int primvars:natron:subdivLevel = 1 (interpolation = \"constant\")\n")
+                        + cubeAt("Coarser", "    float primvars:natron:dicingRate = 4 (interpolation = \"constant\")\n")
                         + cubeAt("Setting", ""));
 
-    render.setSetting(kUtilitySettingSubdivLevel, 3);
+    render.setObjectDicing(0.25f);
     render.render();
     EXPECT_EQ(cubeTriangles(1) + cubeTriangles(3), render.stat(kUtilityStatTriangleCount));
 }
 
-TEST(NatronUtilitySubdivRender, SchemeNoneIgnoresALevelOverride)
+TEST(NatronUtilitySubdivRender, SchemeNoneIgnoresADicingRate)
 {
     SubdivRender render(std::string("#usda 1.0\n")
                         + cubeAt("Cube", "    uniform token subdivisionScheme = \"none\"\n"
-                                         "    int primvars:natron:subdivLevel = 3 (interpolation = \"constant\")\n"));
+                                         "    float primvars:natron:dicingRate = 0.5 (interpolation = \"constant\")\n"));
 
+    render.setObjectDicing(0.25f);
     render.render();
     EXPECT_EQ(cubeTriangles(0), render.stat(kUtilityStatTriangleCount));
 }
 
-TEST(NatronUtilitySubdivRender, TheTriangleBudgetLowersTheLevelAndWarns)
+TEST(NatronUtilitySubdivRender, TheTriangleBudgetCoarsensTheDicingAndWarns)
 {
     SubdivRender render(std::string("#usda 1.0\n") + cubeAt("Cube", ""));
 
-    render.setSetting(kUtilitySettingSubdivLevel, 3);
+    render.setLevel(3);
     render.setSetting(kUtilitySettingMaxSubdivTriangles, 100);
     render.render();
     EXPECT_EQ(cubeTriangles(1), render.stat(kUtilityStatTriangleCount));
 
     const std::string warning = render.warning();
 
-    EXPECT_NE(std::string::npos, warning.find("/Cube")) << warning;
-    EXPECT_NE(std::string::npos, warning.find("lowered")) << warning;
+    EXPECT_NE(std::string::npos, warning.find("Max Subdiv Triangles")) << warning;
+    EXPECT_NE(std::string::npos, warning.find("4 times coarser")) << warning;
 }
 
 TEST(NatronUtilitySubdivRender, TopologyOpenSubdivRejectsRendersTheCageAndWarns)
 {
     SubdivRender render(std::string("#usda 1.0\n") + cubeAt("Cube", "    uniform token subdivisionScheme = \"loop\"\n"));
 
-    render.setSetting(kUtilitySettingSubdivLevel, 2);
+    render.setLevel(2);
     render.render();
     EXPECT_EQ(cubeTriangles(0), render.stat(kUtilityStatTriangleCount));
     EXPECT_NE(std::string::npos, render.warning().find("/Cube")) << render.warning();
@@ -1447,7 +1487,7 @@ TEST(NatronUtilitySubdivRender, ACatmullClarkSphereCageMatchesTheSphereSilhouett
     SubdivRender render("#usda 1.0\n", size);
 
     defineSphereCage(render.stage, radius, 64, 48);
-    render.setSetting(kUtilitySettingSubdivLevel, 3);
+    render.setLevel(3);
     render.render();
     ASSERT_GT(render.stat(kUtilityStatTriangleCount), 100000u);
 
@@ -1483,7 +1523,7 @@ TEST(NatronUtilitySubdivRender, ASubdividedSphereShadesSmoothlyAndTheFlatCageDoe
     defineSphereCage(render.stage, 8., 8, 6);
     bindWhite(render.stage, "/Sphere");
     render.setSetting(kUtilitySettingPixelSamples, 1);
-    render.setSetting(kUtilitySettingSubdivLevel, 1);
+    render.setLevel(1);
     render.render();
 
     const float smooth = largestStep(render.pixels(), 0.5);
@@ -1538,7 +1578,7 @@ TEST(NatronUtilitySubdivRender, GpuShadesTheSubdividedSphereAsTheCpuDoes)
     defineSphereCage(render.stage, 8., 8, 6);
     bindWhite(render.stage, "/Sphere");
     render.setSetting(kUtilitySettingPixelSamples, 1);
-    render.setSetting(kUtilitySettingSubdivLevel, 1);
+    render.setLevel(1);
     render.setDevice(kUtilityDeviceCpu);
     render.render();
     EXPECT_EQ("CPU", render.device());
@@ -1582,7 +1622,7 @@ TEST(NatronUtilitySubdivRender, GpuShadesAMeshWhoseTablesRunPastTheStorageBuffer
         defineSphereCage(render.stage, 8., 48, 36);
         bindWhite(render.stage, "/Sphere");
         render.setSetting(kUtilitySettingPixelSamples, 1);
-        render.setSetting(kUtilitySettingSubdivLevel, 4);
+        render.setLevel(4);
         render.setDevice(kUtilityDeviceGpu);
         render.render();
         triangles = render.stat(kUtilityStatTriangleCount);
@@ -1739,7 +1779,7 @@ TEST(NatronUtilitySubdivRender, AStopDuringDicingReturnsWithinTheBoundAndBuildsT
     SubdivRender render("#usda 1.0\n");
 
     defineGridCage(render.stage, grid);
-    render.setSetting(kUtilitySettingSubdivLevel, level);
+    render.setLevel(level);
 
     const std::size_t buildsBefore = UtilitySubdivSurfaces::stats().surfaceBuilds;
     std::atomic<bool> returned { false };
@@ -1795,7 +1835,7 @@ TEST(NatronUtilitySubdivRender, ATexturedUvSeamStaysContinuousPerTheInterpolatio
         SubdivRender render(rampSeamCage(path, rule), size);
 
         render.setDevice(kUtilityDeviceCpu);
-        render.setSetting(kUtilitySettingSubdivLevel, 3);
+        render.setLevel(3);
         render.render();
         EXPECT_EQ(std::string(), render.warning());
 

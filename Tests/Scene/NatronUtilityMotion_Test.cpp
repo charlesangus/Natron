@@ -400,7 +400,7 @@ public:
                  const GfVec2d& shutterInterval,
                  int pixelSamples,
                  int segments,
-                 int subdivLevel = 0,
+                 bool subdivided = false,
                  const char* device = kUtilityDeviceCpu)
     {
         RenderDelegates::list();
@@ -421,7 +421,11 @@ public:
         EXPECT_TRUE(_engine->SetRendererAovs({ HdAovTokens->color }));
         _engine->SetRendererSetting(TfToken(kUtilitySettingDevice), VtValue(TfToken(device)));
         _engine->SetRendererSetting(TfToken(kUtilitySettingPixelSamples), VtValue(pixelSamples));
-        _engine->SetRendererSetting(TfToken(kUtilitySettingSubdivLevel), VtValue(subdivLevel));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingSubdivisionSurfaces), VtValue(subdivided));
+        // Every edge finer than the level cap allows, so a subdivided mesh dices uniformly at level 1.
+        _engine->SetRendererSetting(TfToken(kUtilitySettingAdaptiveSpace), VtValue(TfToken(kUtilityAdaptiveSpaceObject)));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingDicingRate), VtValue(0.1f));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingMaxSubdivisionLevel), VtValue(1));
         _engine->SetRendererSetting(TfToken(kUtilitySettingMaxRayDepth), VtValue(0));
         // Ray draws the pixels these tests read; Raster is the delegate's default.
         _engine->SetRendererSetting(TfToken(kUtilitySettingRenderMode), VtValue(TfToken(kUtilityRenderModeRay)));
@@ -1070,8 +1074,8 @@ TEST_P(NatronUtilityMotionSubdiv, ADeformingCubeAtLevelOneBlurs)
         return;
     }
     const std::string usda = cubeStage(cubeMesh("Cube", "    point3f[] points.timeSamples = { 1: " + cubePoints(0., 2.) + ", 2: " + cubePoints(4., 2.) + " }\n"));
-    MotionRender still(usda, GfVec2d(0., 0.), 4, 8, 1, device());
-    MotionRender moving(usda, GfVec2d(0., 1.), 4, 8, 1, device());
+    MotionRender still(usda, GfVec2d(0., 0.), 4, 8, true, device());
+    MotionRender moving(usda, GfVec2d(0., 1.), 4, 8, true, device());
 
     still.render(1.);
     moving.render(1.);
@@ -1103,8 +1107,8 @@ TEST_P(NatronUtilityMotionSubdiv, AnInstancedSubdividedCubeBlursWithItsInstancer
                                        + cubeMesh("Cube", "    point3f[] points = " + cubePoints(0., 1.) + "\n")
                                        + "    }\n"
                                          "}\n");
-    MotionRender still(usda, GfVec2d(0., 0.), 4, 8, 1, device());
-    MotionRender moving(usda, GfVec2d(0., 1.), 4, 8, 1, device());
+    MotionRender still(usda, GfVec2d(0., 0.), 4, 8, true, device());
+    MotionRender moving(usda, GfVec2d(0., 1.), 4, 8, true, device());
 
     still.render(1.);
     moving.render(1.);

@@ -922,6 +922,20 @@ HydraGLContextFactory gFactory;
 std::atomic<std::size_t> gMemoryBudget(kDefaultMemoryBudget);
 std::atomic<std::uint64_t> gEngineBuilds(0);
 std::atomic<std::uint64_t> gEngineRenders(0);
+
+// Startup phases of the latest render, in seconds; all are reset when a render starts and -1 means the phase did not run
+// in it, as an engine already made skips the reaper wait and newEngine.
+std::atomic<double> gStartupReaperSeconds(-1.);
+std::atomic<double> gStartupEngineSeconds(-1.);
+std::atomic<double> gStartupFirstPassSeconds(-1.);
+// Bit 0: cancel seen before the reaper wait ended; bit 1: after newEngine; bit 2: after the first pass.
+std::atomic<int> gStartupCancelBits(0);
+
+double
+secondsSince(const std::chrono::steady_clock::time_point& start)
+{
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+}
 // How many threads waitForReaperIdle() keeps waiting for a busy reaper.
 std::atomic<int> gReaperWaiters(0);
 
@@ -2091,6 +2105,11 @@ public:
 
             return;
         }
+        // A Cycles or MoonRay engine ends its session on the reaper, for a second or more, rather than here ahead of
+        // every other owner's render or cancel. Process teardown drains the reaper.
+        if (found->second.engine && reapsEngine(found->second.renderer)) {
+            reapEngine(found->second);
+        }
         std::optional<EngineLifecycle::Section> lifecycle;
         std::optional<StormGLSection> section;
         if (_gl) {
@@ -2112,12 +2131,6 @@ public:
     // owner at the same address must start clean.
     void forgetOwner(const void* owner)
     {
-        // Nothing waits for a gone owner's engine to end, so a Cycles or MoonRay one ends on the reaper rather than
-        // on this thread, ahead of every other owner's render. Process teardown drains the reaper.
-        const std::map<const void*, EngineEntry>::iterator found = _engines.find(owner);
-        if ((found != _engines.end()) && found->second.engine && reapsEngine(found->second.renderer)) {
-            reapEngine(found->second);
-        }
         releaseEngine(owner);
         _refining.erase(owner);
     }
@@ -2962,7 +2975,13 @@ RenderThread::makeEngine(EngineEntry& entry,
     // is made: the wait is here instead, where a cancel ends it. Only one path tracer's buffers then live at once, and
     // the reaped engine's Cycles session is closed before this one opens. Storm's thread holds the section by now and
     // has waited before entering it.
-    if (!waitForReaper(cancel, entry.rendererName, error)) {
+    const std::chrono::steady_clock::time_point reaperStart = std::chrono::steady_clock::now();
+    const bool reaperWaited = waitForReaper(cancel, entry.rendererName, error);
+    gStartupReaperSeconds.store(secondsSince(reaperStart), std::memory_order_relaxed);
+    if (cancel && cancel->requested()) {
+        gStartupCancelBits.fetch_or(1, std::memory_order_relaxed);
+    }
+    if (!reaperWaited) {
         return false;
     }
     int threads = 0;
@@ -2972,7 +2991,12 @@ RenderThread::makeEngine(EngineEntry& entry,
     std::string startError;
     {
         TfErrorMark mark;
+        const std::chrono::steady_clock::time_point engineStart = std::chrono::steady_clock::now();
         entry.engine = newEngine(parameters, cycles, threads, cycles && CyclesAovs::subdivides(settings), _gl && RenderDelegates::isStorm(renderer), false);
+        gStartupEngineSeconds.store(secondsSince(engineStart), std::memory_order_relaxed);
+        if (cancel && cancel->requested()) {
+            gStartupCancelBits.fetch_or(2, std::memory_order_relaxed);
+        }
         ++gEngineBuilds;
         // The engine reports a delegate it could not start as coding errors and renders nothing.
         if (entry.engine->GetCurrentRendererId() != TfToken(renderer)) {
@@ -3143,6 +3167,10 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     // change, so an engine is made again under new ones too, as a MoonRay engine is under a new
     // thread budget.
     const bool budgetChanged = MoonRayAovs::isMoonRay(renderer) && (request.threads != entry.threads);
+    gStartupReaperSeconds.store(-1., std::memory_order_relaxed);
+    gStartupEngineSeconds.store(-1., std::memory_order_relaxed);
+    gStartupFirstPassSeconds.store(-1., std::memory_order_relaxed);
+    gStartupCancelBits.store(0, std::memory_order_relaxed);
     bool freshEngine = false;
     const bool settingsChanged = settings != entry.settings;
     const bool settingsInPlace = settingsChanged && entry.engine && (renderer == kRenderDelegateUtilityId) && onlyUtilityFrameSettingsDiffer(settings, entry.settings);
@@ -3459,7 +3487,16 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 const std::uint64_t convergedBefore = waitsForConverged ? UtilityRenderBuffer::convergedCount() : 0;
                 passRan = true;
                 ++entry.trace.passes;
-                if (!renderGuarded(engine, stage->GetPseudoRoot(), params, &renderFailure)) {
+                const bool firstPass = entry.trace.passes == 1;
+                const std::chrono::steady_clock::time_point passStart = std::chrono::steady_clock::now();
+                const bool passOk = renderGuarded(engine, stage->GetPseudoRoot(), params, &renderFailure);
+                if (firstPass) {
+                    gStartupFirstPassSeconds.store(secondsSince(passStart), std::memory_order_relaxed);
+                    if (cancel && cancel->requested()) {
+                        gStartupCancelBits.fetch_or(4, std::memory_order_relaxed);
+                    }
+                }
+                if (!passOk) {
                     break;
                 }
                 // The progress is read before the convergence: once it shows the new render, the
@@ -5650,8 +5687,8 @@ releaseAllCpuEnginesAndWait(int timeoutMs)
     if (thread.post(job, false) && (done.wait_until(deadline) != std::future_status::ready)) {
         return false;
     }
-    // The engines cancelled renders left on the reaper end their sessions there, MoonRay's render processes
-    // included, and must be gone before the teardown goes on.
+    // The engines released or left by cancelled renders end their sessions on the reaper, MoonRay's render
+    // processes included, and must be gone before the teardown goes on.
     const long long left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
 
     return waitForReapedEngines((int)std::max(0LL, left));
@@ -5697,6 +5734,20 @@ std::uint64_t
 getEngineBuildCount()
 {
     return gEngineBuilds.load();
+}
+
+StartupTiming
+getStartupTiming()
+{
+    StartupTiming timing;
+    timing.reaperSeconds = gStartupReaperSeconds.load(std::memory_order_relaxed);
+    timing.engineSeconds = gStartupEngineSeconds.load(std::memory_order_relaxed);
+    timing.firstPassSeconds = gStartupFirstPassSeconds.load(std::memory_order_relaxed);
+    const int bits = gStartupCancelBits.load(std::memory_order_relaxed);
+    timing.cancelRequestedByReaperEnd = (bits & 1) != 0;
+    timing.cancelRequestedByEngineEnd = (bits & 2) != 0;
+    timing.cancelRequestedByFirstPassEnd = (bits & 4) != 0;
+    return timing;
 }
 
 int

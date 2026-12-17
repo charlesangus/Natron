@@ -632,10 +632,15 @@ TEST_F(USDRenderMoonRayTest, AbortOfALargeFrameReturnsPromptly)
 
     TestWatchdog::setPhase("render until abort");
     const std::size_t reaped = EngineReaper::instance().getReapedCount();
+    const std::uint64_t abortBuilds = HydraRender::getEngineBuildCount();
     const CancelLatencyTestUtils::Aborted aborted = CancelLatencyTestUtils::renderAbortedIntoFirstPass(request, 300);
     EXPECT_FALSE(aborted.rendered);
     ASSERT_TRUE(aborted.abortSeen) << "the render ended before it was aborted: " << aborted.error;
-    std::printf("[ ABORT    ] MoonRay %dx%d: render() returned %.3f s after the abort\n", kLargeSize, kLargeSize, aborted.seconds);
+    const HydraRender::StartupTiming startup = HydraRender::getStartupTiming();
+    std::printf("[ ABORT    ] MoonRay %dx%d: render() returned %.3f s after the abort, %llu engines made; reaper wait %.3f s (cancelled %d), newEngine %.3f s (cancelled %d), first pass %.3f s (cancelled %d)\n",
+                kLargeSize, kLargeSize, aborted.seconds, static_cast<unsigned long long>(HydraRender::getEngineBuildCount() - abortBuilds),
+                startup.reaperSeconds, startup.cancelRequestedByReaperEnd, startup.engineSeconds, startup.cancelRequestedByEngineEnd,
+                startup.firstPassSeconds, startup.cancelRequestedByFirstPassEnd);
     EXPECT_LT(aborted.seconds, 1.) << aborted.error;
     EXPECT_NE(std::string::npos, aborted.error.find("cancelled")) << aborted.error;
     EXPECT_LT(reaped, EngineReaper::instance().getReapedCount()) << "the aborted engine was not handed to the reaper";
@@ -687,6 +692,91 @@ TEST_F(USDRenderMoonRayTest, AbortOfALargeFrameReturnsPromptly)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     EXPECT_TRUE(execCompChildren().empty());
+}
+
+// Releasing one owner's engine does not block the render thread: the released engine ends its
+// session on the reaper, for a second or more, rather than on the render thread ahead of every job
+// queued behind the release. A render asked for straight after it and aborted while it waits for
+// the reaper returns within a second. Should the reaper have ended the released session before that
+// render waits, the abort comes 100 ms after it was asked for and may land in MoonRay's first pass,
+// whose end it waits for, so its latency is only printed.
+TEST_F(USDRenderMoonRayTest, AReleasedEngineDoesNotBlockTheRenderThread)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    NodePtr reader;
+    NodePtr node = createGraph(kFixture, &reader);
+    ASSERT_TRUE(bool(node));
+    static int releasedOwner = 1;
+    static int abortedOwner = 2;
+    HydraRender::Request released;
+    ASSERT_TRUE(moonRayRequest(reader, &releasedOwner, &released));
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &abortedOwner, &request));
+
+    TestWatchdog::setPhase("render the released owner");
+    {
+        HydraRender::Result result;
+        std::string error;
+        ASSERT_TRUE(HydraRender::render(released, &result, &error)) << error;
+    }
+    ASSERT_TRUE(HydraRender::waitForReapedEngines(30000));
+
+    HydraRender::setRendererSettings(kMoonRayRendererId, pixelSamples(4096));
+    typedef std::chrono::steady_clock Clock;
+    const std::size_t reaped = EngineReaper::instance().getReapedCount();
+    const std::uint64_t builds = HydraRender::getEngineBuildCount();
+    bool abortSeen = false;
+    bool reaperAwaited = false;
+    Clock::time_point abortedAt;
+    TestWatchdog::setPhase("render until abort after a release");
+    // getCpuEngineCount() returns once the render thread has run every job queued before it, the
+    // release included, so this times the release on the render thread. Ending the MoonRay session
+    // there takes a second or more.
+    const double kReleaseBound = 0.25;
+    const Clock::time_point releaseStart = Clock::now();
+    HydraRender::release(&releasedOwner);
+    // Draining the render thread runs the release before the next render, so the reaped count it
+    // leaves is the released engine's alone, whatever the aborted render's own engine does later.
+    EXPECT_EQ(0u, HydraRender::getCpuEngineCount());
+    const double releaseSeconds = std::chrono::duration<double>(Clock::now() - releaseStart).count();
+    std::printf("[ RELEASE  ] MoonRay: the render thread ran the release in %.3f s\n", releaseSeconds);
+    EXPECT_LT(releaseSeconds, kReleaseBound) << "the release ended the engine on the render thread";
+    const std::size_t reapedByRelease = EngineReaper::instance().getReapedCount();
+    EXPECT_LT(reaped, reapedByRelease) << "the released engine was not handed to the reaper";
+    const Clock::time_point start = Clock::now();
+    request.aborted = [&]() {
+        if (!abortSeen) {
+            reaperAwaited = HydraRender::getReaperWaiterCount() > 0;
+            if (reaperAwaited || (Clock::now() - start > std::chrono::milliseconds(100))) {
+                abortSeen = true;
+                abortedAt = Clock::now();
+            }
+        }
+
+        return abortSeen;
+    };
+    HydraRender::Result result;
+    std::string error;
+    EXPECT_FALSE(HydraRender::render(request, &result, &error));
+    const Clock::time_point returnedAt = Clock::now();
+    TestWatchdog::setPhase("test body");
+    ASSERT_TRUE(abortSeen) << "the render ended before it was aborted: " << error;
+    const double seconds = std::chrono::duration<double>(returnedAt - abortedAt).count();
+    std::printf("[ ABORT    ] MoonRay after a release: render() returned %.3f s after the abort (%s), %llu engines made, %llu reaped\n",
+                seconds,
+                reaperAwaited ? "waiting for the reaper" : "at 100 ms",
+                (unsigned long long)(HydraRender::getEngineBuildCount() - builds),
+                (unsigned long long)(EngineReaper::instance().getReapedCount() - reaped));
+    if (reaperAwaited) {
+        EXPECT_LT(seconds, 1.) << error;
+    }
+    EXPECT_NE(std::string::npos, error.find("cancelled")) << error;
+
+    TestWatchdog::setPhase("release");
+    HydraRender::release(&abortedOwner);
+    EXPECT_TRUE(HydraRender::releaseAllCpuEnginesAndWait(30000));
 }
 
 // A MoonRay session whose render process stops answering mid-render cannot hold the render: once
@@ -3602,6 +3692,7 @@ TEST_F(USDRenderMoonRayDeepTest, AnAbortedDeepRenderReturnsWithinASecond)
     request.aovs.push_back(deep);
 
     typedef std::chrono::steady_clock Clock;
+    const std::uint64_t builds = HydraRender::getEngineBuildCount();
     const Clock::time_point start = Clock::now();
     Clock::time_point abortedAt;
     bool abortSeen = false;
@@ -3620,8 +3711,15 @@ TEST_F(USDRenderMoonRayDeepTest, AnAbortedDeepRenderReturnsWithinASecond)
     const Clock::time_point returnedAt = Clock::now();
     TestWatchdog::setPhase("test body");
     ASSERT_TRUE(abortSeen) << "the render ended before it was aborted: " << error;
+    const double seconds = std::chrono::duration<double>(returnedAt - abortedAt).count();
+    const HydraRender::StartupTiming startup = HydraRender::getStartupTiming();
+    std::printf("[ ABORT    ] MoonRay deep: render() returned %.3f s after the abort, %llu engines made; reaper wait %.3f s (cancel requested %d), newEngine %.3f s (cancel requested %d), first pass %.3f s (cancel requested %d)\n",
+                seconds,
+                (unsigned long long)(HydraRender::getEngineBuildCount() - builds),
+                startup.reaperSeconds, startup.cancelRequestedByReaperEnd, startup.engineSeconds, startup.cancelRequestedByEngineEnd,
+                startup.firstPassSeconds, startup.cancelRequestedByFirstPassEnd);
     EXPECT_NE(std::string::npos, error.find("cancelled")) << error;
-    EXPECT_LT(std::chrono::duration<double>(returnedAt - abortedAt).count(), 1.);
+    EXPECT_LT(seconds, 1.);
     HydraRender::release(&owner);
 }
 

@@ -1,5 +1,9 @@
 ## Pending
 
+- Dicing Camera motion samples for Natron Utility. Follow-up from M289 - Utility Adaptive Subdivision, review finding #10.
+  - A named Dicing Camera dices from its current-frame transform only, because Hydra's `HdCamera` keeps no transform samples. The render camera already takes the maximum rate over the shutter.
+  - Give the Utility delegate its own camera sprim that records transform samples (as `UtilityMesh` does for points), so a moving dicing camera also dices at the maximum over the shutter.
+  - refs: M289 · type: change-request · from: natron-executor-5 · 2026-12-17
 - Flake in the M289 - Utility Adaptive Subdivision gate 4 (run 50136106357): `USDRenderMoonRayDeepTest.FogBehindAPresenceCardFlattensToTheColourOfTheSameRender` failed again, then passed on retry. It also failed in gate 3, so this subtest is now a repeat offender, for M835 - Gate Flakes And Weak Checks.
   - refs: M289, M835 · type: change-request · from: natron-executor-5 · 2026-12-17
 - Flake in the M289 - Utility Adaptive Subdivision gate 3 (run 50117267996): `USDRenderMoonRayDeepTest.FogBehindAPresenceCardFlattensToTheColourOfTheSameRender` failed, then passed on retry. This is the known MoonRay deep fog flake, for M835 - Gate Flakes And Weak Checks.

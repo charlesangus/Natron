@@ -471,15 +471,6 @@ TEST(GeoWrangleGpuTest, APlanThatStoresNothingReturnsTheInput)
     expectSame(input, gpu.result.detail, Snippet { "", { "P" } });
 }
 
-#else
-
-TEST(GeoWrangleGpuTest, ReferenceSnippetsMatchTheCpu)
-{
-    reportNoGpu("built without GPU support");
-}
-
-#endif // NATRON_HAVE_GPU
-
 TEST(GeoWrangleGpuTest, GroupMembershipRunsOnTheCpuAndSaysWhy)
 {
     std::unique_ptr<GpuParityRuntime> runtime;
@@ -519,3 +510,12 @@ TEST(GeoWrangleGpuTest, GroupMembershipRunsOnTheCpuAndSaysWhy)
         ASSERT_EQ(cpuLow->get<std::int32_t>(std::size_t(o)), gpuLow->get<std::int32_t>(std::size_t(o))) << o;
     }
 }
+
+#else
+
+TEST(GeoWrangleGpuTest, ReferenceSnippetsMatchTheCpu)
+{
+    reportNoGpu("built without GPU support");
+}
+
+#endif // NATRON_HAVE_GPU

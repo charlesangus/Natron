@@ -79,10 +79,8 @@ struct InstanceBinding {
 // faces only from its subsets in the materialBind family, so the subset joins it.
 struct SubsetBinding {
     PXR_NS::SdfPath path;
-    // The family the subset leaves for materialBind, when it is in another one.
-    PXR_NS::TfToken otherFamily;
-    // The mesh has no materialBind family type of its own.
-    bool authorFamilyType = false;
+    // Authored on the mesh only when it has no materialBind family type of its own; empty leaves it as it is.
+    PXR_NS::TfToken familyType;
 };
 
 // The outermost instance: a nested instance is itself an instance proxy, which USD cannot author on.
@@ -972,21 +970,80 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
             const PXR_NS::TfToken materialBind("materialBind");
             const PXR_NS::TfToken familyTypeName("subsetFamily:materialBind:familyType");
             std::vector<PXR_NS::SdfPath> moved;
+            std::vector<PXR_NS::SdfPath> notFaces;
             QStringList movedFrom;
             for (const PXR_NS::SdfPath& path : subsetPaths) {
                 const PXR_NS::UsdGeomSubset subset(stage->GetPrimAtPath(path));
+                PXR_NS::TfToken elementType;
+                subset.GetElementTypeAttr().Get(&elementType);
+                if (elementType != PXR_NS::UsdGeomTokens->face) {
+                    notFaces.push_back(path);
+                    continue;
+                }
                 SubsetBinding bound;
                 bound.path = path;
                 PXR_NS::TfToken family;
                 subset.GetFamilyNameAttr().Get(&family);
                 if (!family.IsEmpty() && (family != materialBind)) {
-                    bound.otherFamily = family;
                     moved.push_back(path);
                     movedFrom += QString::fromStdString(family.GetString());
                 }
                 const PXR_NS::UsdAttribute familyType = stage->GetPrimAtPath(path.GetParentPath()).GetAttribute(familyTypeName);
-                bound.authorFamilyType = !(familyType && familyType.HasAuthoredValue());
+                if (!(familyType && familyType.HasAuthoredValue())) {
+                    bound.familyType = PXR_NS::UsdGeomTokens->nonOverlapping;
+                }
                 subsets.push_back(bound);
+            }
+            // Faces in two subsets of a nonOverlapping family leave the material on them to the renderer, so an overlap makes
+            // the family unrestricted when the node authors its type.
+            std::map<PXR_NS::SdfPath, std::vector<std::size_t>> byMesh;
+            for (std::size_t i = 0; i < subsets.size(); ++i) {
+                byMesh[subsets[i].path.GetParentPath()].push_back(i);
+            }
+            std::vector<PXR_NS::SdfPath> overlapping;
+            for (const std::pair<const PXR_NS::SdfPath, std::vector<std::size_t>>& mesh : byMesh) {
+                std::vector<PXR_NS::SdfPath> members;
+                for (std::size_t i : mesh.second) {
+                    members.push_back(subsets[i].path);
+                }
+                PXR_NS::UsdShadeMaterialBindingAPI meshBinding(stage->GetPrimAtPath(mesh.first));
+                for (const PXR_NS::UsdGeomSubset& existing : meshBinding.GetMaterialBindSubsets()) {
+                    if (std::find(members.begin(), members.end(), existing.GetPath()) == members.end()) {
+                        members.push_back(existing.GetPath());
+                    }
+                }
+                std::unordered_map<int, PXR_NS::SdfPath> owner;
+                std::vector<PXR_NS::SdfPath> clashes;
+                for (const PXR_NS::SdfPath& member : members) {
+                    PXR_NS::VtIntArray indices;
+                    PXR_NS::UsdGeomSubset(stage->GetPrimAtPath(member)).GetIndicesAttr().Get(&indices, PXR_NS::UsdTimeCode::EarliestTime());
+                    for (int index : indices) {
+                        const std::pair<std::unordered_map<int, PXR_NS::SdfPath>::iterator, bool> inserted = owner.emplace(index, member);
+                        if (!inserted.second && (inserted.first->second != member)) {
+                            for (const PXR_NS::SdfPath& clash : { inserted.first->second, member }) {
+                                if (std::find(clashes.begin(), clashes.end(), clash) == clashes.end()) {
+                                    clashes.push_back(clash);
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!clashes.empty()) {
+                    overlapping.insert(overlapping.end(), clashes.begin(), clashes.end());
+                    for (std::size_t i : mesh.second) {
+                        if (!subsets[i].familyType.IsEmpty()) {
+                            subsets[i].familyType = PXR_NS::UsdGeomTokens->unrestricted;
+                        }
+                    }
+                }
+            }
+            if (!overlapping.empty()) {
+                warnings += tr("These materialBind subsets share faces, so the material on the shared faces depends on the renderer: %1")
+                                .arg(nameSome(overlapping));
+            }
+            if (!notFaces.empty()) {
+                warnings += tr("These subsets are not face subsets and cannot take a material, so they stay in their family: %1")
+                                .arg(nameSome(notFaces));
             }
             if (!moved.empty()) {
                 movedFrom.removeDuplicates();
@@ -1233,9 +1290,9 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
 
                 return false;
             }
-            if (bound.authorFamilyType) {
+            if (!bound.familyType.IsEmpty()) {
                 PXR_NS::UsdShadeMaterialBindingAPI mesh(stage->OverridePrim(bound.path.GetParentPath()));
-                if (!mesh.SetMaterialBindSubsetsFamilyType(PXR_NS::UsdGeomTokens->nonOverlapping)) {
+                if (!mesh.SetMaterialBindSubsetsFamilyType(bound.familyType)) {
                     *error = tr("USD could not author the materialBind family type of %1.").arg(QString::fromStdString(bound.path.GetParentPath().GetString())).toStdString();
 
                     return false;
@@ -1292,7 +1349,7 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
     facts.appendU64(subsets.size());
     for (const SubsetBinding& bound : subsets) {
         facts.appendString(bound.path.GetString());
-        facts.appendBool(bound.authorFamilyType);
+        facts.appendString(bound.familyType.GetString());
     }
     facts.appendString(binding.purpose.GetString());
     facts.appendString(binding.strength.GetString());

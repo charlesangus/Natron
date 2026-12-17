@@ -148,7 +148,6 @@ public:
         KindEnum kind = eAttribute;
         std::size_t attribute = 0;
         int component = 0;
-        std::string group;
         const GeoElementGroup* members = nullptr;
     };
 

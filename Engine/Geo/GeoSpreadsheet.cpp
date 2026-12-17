@@ -460,10 +460,9 @@ GeoDetailSpreadsheetSource::GeoDetailSpreadsheetSource(GeoDetailConstPtr detail)
                 add(componentName(a, k), a.storage() == eGeoStorageDict, Column { Column::eAttribute, i, k });
             }
         }
-        for (std::string& name : _detail->groupNames(cls)) {
+        for (const std::string& name : _detail->groupNames(cls)) {
             const GeoElementGroup* members = _detail->findGroup(cls, name);
-            std::string title = "group:" + name;
-            add(std::move(title), false, Column { Column::eGroup, 0, 0, std::move(name), members });
+            add("group:" + name, false, Column { Column::eGroup, 0, 0, members });
         }
     }
 }

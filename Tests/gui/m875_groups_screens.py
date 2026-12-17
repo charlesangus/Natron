@@ -31,7 +31,7 @@ SIDE_PRIM = 0
 PRIMITIVES = 6
 
 try:
-    from PySide6.QtCore import Qt
+    from PySide6.QtCore import QPoint, Qt
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QTableView, QToolButton, QWidget
@@ -152,14 +152,30 @@ try:
 
     # The scene view is not a ViewerGL, so the shared viewer sampler finds nothing in 3D; a screen grab
     # reads the scene view's centre, since a widget grab of GL can come out blank under llvmpipe.
-    def view_centre_colour():
+    def view_colour_at(point):
         v = view()
         if v is None:
             return None
         QApplication.processEvents()
-        centre = v.mapToGlobal(v.rect().center())
-        c = QGuiApplication.primaryScreen().grabWindow(0).toImage().pixelColor(centre.x(), centre.y())
+        at = v.mapToGlobal(point)
+        c = QGuiApplication.primaryScreen().grabWindow(0).toImage().pixelColor(at.x(), at.y())
         return (c.red(), c.green(), c.blue())
+
+    def view_centre_colour():
+        v = view()
+        return None if v is None else view_colour_at(v.rect().center())
+
+    def view_background_colour():
+        v = view()
+        return None if v is None else view_colour_at(v.rect().topLeft() + QPoint(8, 8))
+
+    # An undrawn view or a blank grab is also not red, so a side face must differ from the background too.
+    def is_drawn_and_not_red():
+        c = view_centre_colour()
+        bg = view_background_colour()
+        if c is None or bg is None or is_red(c):
+            return False
+        return sum(abs(a - b) for a, b in zip(c, bg)) > 30
 
     def is_red(c):
         return c is not None and c[0] > 40 and c[0] > 2 * c[1] and c[0] > 2 * c[2]
@@ -214,8 +230,9 @@ try:
         ok = yield ("until", lambda: prop("natronSceneViewMode") == "front", POLL_TIMEOUT_S)
         require(ok, "the view switches to the front view")
         key(Qt.Key_A)
-        ok = yield ("until", lambda: not is_red(view_centre_colour()), POLL_TIMEOUT_S)
-        check(ok, "a side face is not red-dominant (got %r)" % (view_centre_colour(),))
+        ok = yield ("until", is_drawn_and_not_red, POLL_TIMEOUT_S)
+        check(ok, "a side face is drawn and not red-dominant (got %r, background %r)"
+              % (view_centre_colour(), view_background_colour()))
 
     def steps():
         view_node(sides_group)

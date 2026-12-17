@@ -278,6 +278,41 @@ const char* const kPartitioned = "#usda 1.0\n"
                                  "def Scope \"materials\"\n{\n"
                                  "    def Material \"M\"\n    {\n    }\n}\n";
 
+const char* const kOverlapping = "#usda 1.0\n"
+                                 "def Xform \"geo\"\n{\n"
+                                 "    def Mesh \"mesh\"\n    {\n"
+                                 "        int[] faceVertexCounts = [3, 3]\n"
+                                 "        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]\n"
+                                 "        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]\n"
+                                 "        def GeomSubset \"all\"\n        {\n"
+                                 "            uniform token elementType = \"face\"\n"
+                                 "            int[] indices = [0, 1]\n"
+                                 "        }\n"
+                                 "        def GeomSubset \"first\"\n        {\n"
+                                 "            uniform token elementType = \"face\"\n"
+                                 "            int[] indices = [0]\n"
+                                 "        }\n"
+                                 "        def GeomSubset \"corner\"\n        {\n"
+                                 "            uniform token elementType = \"point\"\n"
+                                 "            int[] indices = [0]\n"
+                                 "        }\n    }\n}\n"
+                                 "def Scope \"materials\"\n{\n"
+                                 "    def Material \"M\"\n    {\n    }\n}\n";
+
+const char* const kUnrestricted = "#usda 1.0\n"
+                                  "def Xform \"geo\"\n{\n"
+                                  "    def Mesh \"mesh\"\n    {\n"
+                                  "        int[] faceVertexCounts = [3]\n"
+                                  "        int[] faceVertexIndices = [0, 1, 2]\n"
+                                  "        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]\n"
+                                  "        uniform token subsetFamily:materialBind:familyType = \"unrestricted\"\n"
+                                  "        def GeomSubset \"tri\"\n        {\n"
+                                  "            uniform token elementType = \"face\"\n"
+                                  "            int[] indices = [0]\n"
+                                  "        }\n    }\n}\n"
+                                  "def Scope \"materials\"\n{\n"
+                                  "    def Material \"M\"\n    {\n    }\n}\n";
+
 PXR_NS::TfToken
 familyName(const PXR_NS::UsdStageRefPtr& stage,
            const char* path)
@@ -1139,7 +1174,43 @@ TEST_F(USDAssignMaterialTest, ASubsetInAnotherFamilyMovesToMaterialBindWithAWarn
     EXPECT_TRUE(message.contains(QString::fromUtf8("/geo/mesh/tri"))) << message.toStdString();
 }
 
-// Each renderer has a suite of its own, so that each runs in its own process.
+TEST_F(USDAssignMaterialTest, OverlappingSubsetsMakeTheFamilyUnrestrictedAndWarn)
+{
+    NodePtr reader = asset(kOverlapping);
+    ASSERT_TRUE(bool(reader));
+    NodePtr node = assign(reader, "/geo/mesh/*", "/materials/M");
+    ASSERT_TRUE(bool(node));
+
+    PXR_NS::UsdStageRefPtr stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(PXR_NS::TfToken("materialBind"), familyName(stage, "/geo/mesh/all"));
+    EXPECT_EQ(PXR_NS::TfToken("materialBind"), familyName(stage, "/geo/mesh/first"));
+    EXPECT_TRUE(familyName(stage, "/geo/mesh/corner").IsEmpty());
+    PXR_NS::UsdShadeMaterialBindingAPI mesh(stage->GetPrimAtPath(PXR_NS::SdfPath("/geo/mesh")));
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->unrestricted, mesh.GetMaterialBindSubsetsFamilyType());
+    ASSERT_TRUE(node->hasPersistentMessage());
+    int type = 0;
+    const QString message = getMessage(node, &type);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("/geo/mesh/all"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("/geo/mesh/first"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("/geo/mesh/corner"))) << message.toStdString();
+}
+
+TEST_F(USDAssignMaterialTest, AnAuthoredFamilyTypeIsKept)
+{
+    NodePtr reader = asset(kUnrestricted);
+    ASSERT_TRUE(bool(reader));
+    NodePtr node = assign(reader, "/geo/mesh/tri", "/materials/M");
+    ASSERT_TRUE(bool(node));
+
+    PXR_NS::UsdStageRefPtr stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(PXR_NS::TfToken("materialBind"), familyName(stage, "/geo/mesh/tri"));
+    PXR_NS::UsdShadeMaterialBindingAPI mesh(stage->GetPrimAtPath(PXR_NS::SdfPath("/geo/mesh")));
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->unrestricted, mesh.GetMaterialBindSubsetsFamilyType());
+}
+
 class USDAssignMaterialStormTest
     : public USDAssignMaterialTest {
 protected:

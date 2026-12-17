@@ -2323,6 +2323,14 @@ public:
     void refreshPanelInputRelatedData();
 
     /**
+     * @brief Runs refreshPanelInputRelatedData() on every node whose settings panel is shown, for
+     * metadata that moved under an unchanged hash: the metadata revision makes the nodes that read
+     * it rerun their current-frame hook, the others only compare. A hidden panel catches up when it
+     * is shown. Main thread only.
+     **/
+    static void refreshShownSettingsPanels();
+
+    /**
      * @brief Whether a main-thread refresh of this node's metadata side effects (and an OpenFX
      * node's time-invariant derivation, which runs plug-in actions and may set parameters) may run
      * here: on the main thread, outside a hash recompute and an InputRelatedDataRefreshDeferral,
@@ -2804,6 +2812,7 @@ private:
     bool refreshShownInputRelatedData(std::set<Node*>& visited);
     static void refreshInputRelatedDataAfterInputChanges(const std::vector<NodePtr>& edited);
     static void refreshShownDownstreamInputRelatedData(const std::vector<NodePtr>& edited);
+    static void appendSettingsPanelCandidates(std::vector<std::pair<NodePtr, bool>>* candidates);
 
     // Drops the cached kinds of every node reached from starts both ways, without walking past a
     // node of concrete declared kind, then refreshes their diagnostics and emits their

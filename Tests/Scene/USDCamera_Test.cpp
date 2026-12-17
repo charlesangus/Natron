@@ -934,6 +934,10 @@ TEST_F(USDCameraTest, AnimatedShutterKnobsThatAreNotAuthoredWarn)
     EXPECT_FALSE(camera->hasPersistentMessage());
 
     position->setValue((int)eUSDCameraShutterPositionCentred);
+    // Under Custom, Shutter showed close - open at the last edited key, so it is set again here.
+    KnobDouble* shutter = getDoubleKnob(camera, kUSDCameraParamShutter);
+    ASSERT_TRUE(shutter != NULL);
+    shutter->setValue(0.5);
     PXR_NS::UsdStageRefPtr stage = composeNode(camera);
     ASSERT_TRUE(bool(stage));
     PXR_NS::UsdGeomCamera usdCamera(stage->GetPrimAtPath(getNodePath(camera)));
@@ -942,6 +946,7 @@ TEST_F(USDCameraTest, AnimatedShutterKnobsThatAreNotAuthoredWarn)
     ASSERT_TRUE(usdCamera.GetShutterOpenAttr().Get(&open, PXR_NS::UsdTimeCode(1.)));
     EXPECT_DOUBLE_EQ(-0.25, open);
     EXPECT_TRUE(shutterOpen->isAnimated(0)) << "the keys are kept";
+    EXPECT_DOUBLE_EQ(-0.5, shutterOpen->getValueAtTime(1., 0)) << "the keys are kept";
     ASSERT_TRUE(camera->hasPersistentMessage());
     QString message;
     int type = 0;

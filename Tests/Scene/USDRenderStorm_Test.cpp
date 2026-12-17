@@ -3741,12 +3741,17 @@ TEST_F(USDRenderStormSamplesTest, TheDefaultsRenderOnePassWithoutMotionBlur)
     double centre[4];
     centreOf(defaults, centre);
     EXPECT_GT(centre[3], 0.98) << "the card is at the centre at frame 6";
-    // One sample has no time to spread over, so the request keeps the reuse key and is served by
-    // the last render.
-    const std::uint64_t renders = HydraRender::getEngineRenderCount();
+    // One sample has no time to spread over, so the request has no sub-samples. The knob change
+    // may still render the frame again, so passes are counted rather than engine renders.
     ASSERT_TRUE(setSampling(render, 1, true));
-    EXPECT_EQ(0., largestDifference(defaults, renderColour(render, kFrame)));
-    EXPECT_EQ(renders, HydraRender::getEngineRenderCount());
+    std::atomic<int> passes(0);
+    HydraRender::setStormSubSampleHook([&](std::size_t) {
+        ++passes;
+    });
+    const std::vector<float> blurred = renderColour(render, kFrame);
+    HydraRender::setStormSubSampleHook(std::function<void(std::size_t)>());
+    EXPECT_EQ(0., largestDifference(defaults, blurred));
+    EXPECT_EQ(0, passes.load()) << "the render took the single-pass path";
     EXPECT_EQ(std::string(), warningOf(render));
 }
 

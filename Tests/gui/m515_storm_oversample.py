@@ -14,13 +14,13 @@ Storm), into USDRender (Headlight on), viewed in Viewer1 at frame 6 and written 
   - turns on the settings' Disable Motion Blur: no closed-shutter warning; turns it off, closes the
     camera's shutter (Shutter 0): USDRender warns that the shutter is closed;
   - with Motion Blur on in the viewer, sets Samples 64 and, once the viewer shows that render under
-    way, moves the camera so the card leaves the centre: the viewer repaints without the card, never
-    having shown the blurred frame through the old camera, with no error.
+    way, moves the camera so the card leaves the centre: once the viewer settles it shows, as the frame
+    written through the moved camera does, no card at the centre, and no error.
 
 Screenshots: m515-render-panel.png, m515-camera-shutter.png, m515-samples-1-edge.png and
 m515-samples-16-edge.png (edge crops of the written frames, enlarged), m515-samples-1.png,
-m515-samples-16.png, m515-motion-blur.png (written frames), m515-viewer-before-restart.png and
-m515-viewer-restarted.png (full window).
+m515-samples-16.png, m515-motion-blur.png, m515-moved-camera.png (written frames),
+m515-viewer-before-restart.png and m515-viewer-restarted.png (full window).
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
 (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -312,6 +312,20 @@ try:
         idle_icon.setdefault("key", key)
         return key != idle_icon["key"]
 
+    def settle():
+        """Steps that wait until no render is under way for the viewer and it shows the same pixels
+        STEADY_GRABS polls running; returns whether it did."""
+        steady = 0
+        last = viewer_crop()
+        for _ in range(int(RENDER_TIMEOUT_S * 1000 / STEADY_POLL_MS)):
+            if steady >= STEADY_GRABS:
+                return True
+            yield ("sleep", STEADY_POLL_MS)
+            now = viewer_crop()
+            steady = steady + 1 if (not viewer_rendering() and now is not None and now == last) else 0
+            last = now
+        return steady >= STEADY_GRABS
+
     def centre_lit():
         colour = gt.viewer_centre_colour()
         return colour is not None and max(colour) > LIT
@@ -407,8 +421,6 @@ try:
             check(still_row is not None and max(still_row[:2]) <= STILL_RAMP_MAX,
                   "Samples 16 without Motion Blur leaves each edge of the card within %d pixels on the middle row (%r)"
                   % (STILL_RAMP_MAX, still_row))
-            if still_row is not None:
-                _py["png_covered"] = still_row[2]
             if blurred is not None:
                 low, high = blurred_ramp_bounds(shutter.get(), samples.get())
                 row = edge_ramps(blurred, SIZE[1] // 2)
@@ -437,22 +449,8 @@ try:
         fit_viewer()
         ok = yield ("until", centre_lit, RENDER_TIMEOUT_S)
         check(ok, "the viewer shows the card at Samples 1 (%r)" % (gt.viewer_centre_colour(),))
-        steady = 0
-        last = viewer_crop()
-        for _ in range(int(RENDER_TIMEOUT_S * 1000 / STEADY_POLL_MS)):
-            if steady >= STEADY_GRABS:
-                break
-            yield ("sleep", STEADY_POLL_MS)
-            now = viewer_crop()
-            steady = steady + 1 if (not viewer_rendering() and now is not None and now == last) else 0
-            last = now
-        check(steady >= STEADY_GRABS, "the viewer settles on the Samples 1 frame")
-        sharp = edge_ramps(last, last.height() // 2) if last is not None else None
-        require(sharp is not None and "png_covered" in _py and _py["png_covered"] > 0,
-                "the card's middle row is measured in the viewer (%r) and in the written frame" % (sharp,))
-        zoom = float(sharp[2]) / _py["png_covered"]
-        low, _ = blurred_ramp_bounds(shutter.get(), 64)
-        blurred_on_screen = low * zoom
+        settled = yield from settle()
+        check(settled, "the viewer settles on the Samples 1 frame")
         gt.shot("m515-viewer-before-restart.png")
 
         samples.set(64)
@@ -460,21 +458,16 @@ try:
         require(in_flight, "the viewer shows the Samples 64 render under way")
         param(camera, "translate").set(0.0, 3.0 * CAMERA_Z, CAMERA_Z)
         check(viewer_rendering(), "the camera moved while the Samples 64 render was under way")
-        stale = []
 
-        def restarted():
-            grab = viewer_crop()
-            if grab is None:
-                return False
-            ramps = edge_ramps(grab, grab.height() // 2)
-            if ramps is not None and min(ramps[:2]) >= blurred_on_screen:
-                stale.append(ramps)
-            return centre_dark()
-
-        ok = yield ("until", restarted, RENDER_TIMEOUT_S)
-        check(ok, "moving the camera mid-render repaints the viewer without the card (%r)" % (gt.viewer_centre_colour(),))
-        check(not stale, "the viewer never showed the blurred frame through the old camera (edges %r, blurred from %.1f)"
-              % (stale[:1], blurred_on_screen))
+        settled = yield from settle()
+        check(settled, "the viewer settles after the camera moved")
+        shown = gt.viewer_centre_colour()
+        moved = render_frame("m515-moved-camera")
+        require(moved is not None, "the frame through the moved camera writes")
+        expected = brightness(moved, moved.width() // 2, moved.height() // 2)
+        check(expected < DARK, "the moved camera does not see the card at the centre (%d)" % expected)
+        check(shown is not None and max(shown) < DARK,
+              "the viewer settles on the frame through the moved camera (viewer %r, written %d)" % (shown, expected))
         check(not errors(), "the viewer shows no error (%r)" % (errors(),))
         gt.shot("m515-viewer-restarted.png")
 

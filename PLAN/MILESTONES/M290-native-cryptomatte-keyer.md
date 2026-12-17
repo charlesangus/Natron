@@ -36,7 +36,7 @@ picking in the viewer or by name from the manifest, following the Cryptomatte sp
   - verify: gtest — the spec's sample names give the published hashes; the existing Utility cryptomatte tests pass unchanged; a sidecar manifest loads; `*/cube*` matches the expected names; metadata from a Read of a single-part and a multi-part fixture EXR yields the layer set.
   - size: M
 
-- [ ] M290.P1.T2 — Cryptomatte node and matte extraction
+- [x] M290.P1.T2 — Cryptomatte node and matte extraction
   - files: `Engine/Nodes/Keyer/Cryptomatte.{h,cpp,reg.inc}`, `Engine/Gpu/Kernels/cryptomatte_keyer.{slang,cmake}`, `Engine/Nodes/Keyer/docs/Cryptomatte.md`, `Tests/Native/NativeCryptomatte_Test.cpp`, `Tests/Native/NativeCryptomatteGpu_Test.cpp`
   - approach: Keyer-style native node (`Engine/Nodes/Keyer/Keyer.*` and `Engine/Gpu/Kernels/keyer.*` are the model; registration through `.reg.inc`, not `AppManager.cpp`) with every Scope knob, labels matching script names. `layer` is refreshed from input metadata in `onCurrentFrameMetadataChanged` (the `DenoiseProfiled::refreshProfiles` pattern) and keeps the list text on switching. Render sums the ranked coverages of the listed IDs on CPU and GPU; preview mode colours the IDs; no Cryptomatte metadata gives the node error.
   - verify: gtest — a two-object fixture keyed by name gives each object's coverage with partial edges; CPU/GPU parity; no metadata gives the error; the Layer knob lists both sets of a two-set fixture.
@@ -48,9 +48,16 @@ picking in the viewer or by name from the manifest, following the Cryptomatte sp
   - verify: gtest sets a pick position and checks the list edit, including the hash-only case; the GUI script picks an object under Xvfb and its screenshot feeds the gate.
   - size: M
 
+- [ ] M290.P1.T4 — Cryptomatte metadata from every EXR part
+  - files: `Engine/Nodes/IO/NativeRead.cpp`, `Tests/Native/CryptomatteSupport_Test.cpp`
+  - approach: Native Read takes header attributes only from the colour subimage (`NativeRead::deriveOutputMetadata`), so a multi-part EXR whose Cryptomatte attributes sit only on its crypto parts shows no layers. Merge `cryptomatte/*` attributes from every subimage into the output metadata, colour part winning on a clash.
+  - verify: gtest — a multi-part EXR written in-test with the attributes only on a non-colour part yields its layer set through Native Read's metadata.
+  - size: M
+
 **Verification gate:** full build and ctest green; a GUI script picks an object in the viewer on a Natron Utility render under Xvfb and the screenshot is shared with the user.
 
 ## Decisions
 
 - 2026-12-17: freshness check (opus consultant). The metadata Assumption holds: Native Read carries EXR attributes as `exr/cryptomatte/<key>/…`, the form USDRender already publishes. The shared code lives under `Engine/Nodes/Keyer/` because `Engine/` core stays free of node code, and the hash is deduplicated with HydraRender's. The colour-knob eyedropper delivers only the displayed RGBA, not a position or the ID channel, so picking became its own task, waiting on the user's choice of picker.
 - 2026-12-17 (user): Pick and Remove are position knobs using the viewer's existing position-picker handle, as DeepSample does. The node reads the ID at the picked pixel from the selected layer, whatever the viewer shows. There are no Gui changes, and this overrides the colour-eyedropper default for this node because an ID is not a colour.
+- 2026-12-17: added T4. Third-party multi-part EXRs can keep Cryptomatte headers only on their crypto parts, and Native Read reads only the colour part's header. EXRs from other renderers are in Scope. Natron's own Write puts the attributes on every part, so it was never affected.

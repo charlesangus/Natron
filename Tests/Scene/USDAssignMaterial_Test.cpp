@@ -1186,11 +1186,10 @@ TEST_F(USDAssignMaterialTest, OverlappingSubsetsWarnAndLeaveTheFamilyTypeUnset)
     EXPECT_EQ(PXR_NS::TfToken("materialBind"), familyName(stage, "/geo/mesh/all"));
     EXPECT_EQ(PXR_NS::TfToken("materialBind"), familyName(stage, "/geo/mesh/first"));
     EXPECT_TRUE(familyName(stage, "/geo/mesh/corner").IsEmpty());
-    PXR_NS::UsdShadeMaterialBindingAPI mesh(stage->GetPrimAtPath(PXR_NS::SdfPath("/geo/mesh")));
-    EXPECT_FALSE(mesh.GetMaterialBindSubsetsFamilyType() == PXR_NS::UsdGeomTokens->unrestricted);
-    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/geo/mesh")).GetAttribute(PXR_NS::TfToken("subsetFamily:materialBind:familyType")).HasAuthoredValue());
-    EXPECT_TRUE(bool(PXR_NS::UsdShadeMaterialBindingAPI(stage->GetPrimAtPath(PXR_NS::SdfPath("/geo/mesh/all"))).GetDirectBinding().GetMaterial()));
-    EXPECT_TRUE(bool(PXR_NS::UsdShadeMaterialBindingAPI(stage->GetPrimAtPath(PXR_NS::SdfPath("/geo/mesh/first"))).GetDirectBinding().GetMaterial()));
+    const PXR_NS::UsdAttribute familyType = stage->GetPrimAtPath(PXR_NS::SdfPath("/geo/mesh")).GetAttribute(PXR_NS::TfToken("subsetFamily:materialBind:familyType"));
+    EXPECT_FALSE(familyType && familyType.HasAuthoredValue());
+    EXPECT_EQ("/materials/M", boundMaterial(stage, "/geo/mesh/all"));
+    EXPECT_EQ("/materials/M", boundMaterial(stage, "/geo/mesh/first"));
     ASSERT_TRUE(node->hasPersistentMessage());
     int type = 0;
     const QString message = getMessage(node, &type);

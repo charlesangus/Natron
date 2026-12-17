@@ -167,15 +167,17 @@ try:
         send_mouse(widget, QEvent.MouseButtonRelease, pos, Qt.LeftButton, Qt.NoButton, Qt.ControlModifier)
 
     def picker_buttons():
-        """The visible position-picker buttons, in the order their knobs were made."""
+        """The visible position-picker buttons, top to bottom in the panel: Pick's row is above Remove's."""
         found = []
         for b in QApplication.allWidgets():
             try:
                 if isinstance(b, QPushButton) and b.isCheckable() and b.isVisible() and PICKER_TOOLTIP in (b.toolTip() or ""):
-                    found.append(hold(b))
+                    found.append((b.mapToGlobal(QPoint(0, 0)).y(), hold(b)))
             except RuntimeError:
                 continue
-        return found
+        # allWidgets() comes from a hash set, so its order says nothing about which knob a button belongs to.
+        found.sort(key=lambda entry: entry[0])
+        return [b for _, b in found]
 
     def position(node, name):
         p = node.getParam(name)
@@ -255,7 +257,7 @@ try:
         ctrl_click(gl, to_widget(gl, LEFT))
         tol = TOL_PX * units_per_pixel(gl)
         picked = position(crypto, "pick")
-        report("NOTE Pick %r after the click, wanted %r" % (picked, LEFT))
+        report("NOTE Pick %r and Remove %r after the click, wanted Pick at %r" % (picked, position(crypto, "remove"), LEFT))
         require(near(picked, LEFT, tol), "Ctrl+click puts Pick under the pointer (%r, wanted %r)" % (picked, LEFT))
         ok = yield ("until", lambda: crypto.getParam("matteList").getValue() != "", POLL_TIMEOUT_S)
         matte_list = crypto.getParam("matteList").getValue()

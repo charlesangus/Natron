@@ -89,7 +89,7 @@ Seven gate failures and weak checks that surfaced on remote gates and in reviews
   - verify: the failing labels in `results.txt` name the differing parameters (the inbox's hypothesis is `nodeInfos`, `Gui/KnobGuiContainerHelperPrivate`'s Info refresh at `Gui/KnobGuiContainerHelper.cpp` ~1218-1235 writing `Engine/Node.cpp` ~9274); record the keys in Decisions.
   - size: M
 
-- [ ] M835.P5.T2 — Fix the cause
+- [x] M835.P5.T2 — Fix the cause
   - files: `Tests/gui/m114_rebuild_undo.py`, or `Gui/KnobGuiContainerHelper.cpp`, `Engine/Node.cpp`
   - approach: if the differing keys are only non-persistent, non-undoable Info knobs (`nodeInfos`), the script compares a value the product never promised to keep: exclude the Info knobs from `plugin_values` by script name, with a one-line reason. If any other key differs, or deleting the current User tab makes Qt move to the Info page whose refresh also dirties the project or pushes an undo entry, fix the product (do not refresh Info when the deleted tab was the current one, or make the refresh a silent update) and keep the script strict. Decide from T1's keys, and record which in Decisions.
   - verify: `build.sh --gui Tests/gui/m114_rebuild_undo.py` reports 40 of 40 checks passed (zero `FAIL` lines in `results.txt`); `m114_global_undo.py` and `m114_python_undo.py` stay green.
@@ -168,3 +168,8 @@ Seven gate failures and weak checks that surfaced on remote gates and in reviews
   - **P6:** m362, m414 and m402 pass.
   - **P5.T1 keys:** all 9 m114 failures differ only in `userTextArea[0]: '' -> '<font size="6" face="Droid Sans"></font>'`. The panel rebuild writes an empty label back as a font-wrapped empty string. That is the `userTextArea` label knob, not `nodeInfos` as the inbox guessed.
   - **P4.T1:** NatronUtilityLights passes in the fast ctest. The release and debug runs come at the final gate.
+- 2026-12-17 — P5.T2 done in ac99e90c37.
+  - **Cause:** `Gui/KnobGuiString.cpp` `restoreTextInfoFromString()` wrapped an empty `userTextArea` in a font tag and wrote it back with `setValue` on every panel build. Nobody made that edit.
+  - **Fix:** the font tag is now added only when the formatting is edited (`KnobGuiString::valueWithFontTag()`).
+  - **Gate:** m114_rebuild_undo passes 40/40 (run 50139444302), as do m114_presets, m101, m338, m397, m56, m585 and shader_graph_nodes.
+  - **Pre-existing:** m114_global_undo (1 failure) and m114_python_undo (2 failures) fail identically on the build from before the fix (run 50125642858). Filed to the inbox.

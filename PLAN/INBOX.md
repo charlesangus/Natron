@@ -569,3 +569,10 @@ The release AppImage's `lib/optional/libgcc/libgcc_s.so.1` needs `GLIBC_2.35` (`
 `Tests/gui/graph_connector_goldens.py` fails 7 cases on main: merge_a_b_mask, switch_inspector, output_edge, edge_selected, kind_deep, kind_scene and kind_geometry. The goldens date from F2 (10d600deee), and the node icons changed after that in F44 (M654 Centred Node Icons) and F43 (USD icons). No commit re-recorded them. Found on the M550 gate (run 50091019021). A consultant confirmed that M550's edge changes don't affect drawing when no cycle is live.
 - M550 re-records all 7 on its branch (2c09145f80), so main is fixed when M550 merges.
 - edge_selected's 45 px difference (the selected node's arrow tips are about 0.5 px whiter) has no identified cause. Watch it if it moves again.
+
+### 2026-12-17 — natron-executor-3 — test-failure — refs: M835
+Two m114 GUI scripts fail on a build that only adds M835's test and probe changes to main (run 50125642858, 7985d131c1). The label fix in ac99e90c37 doesn't change them.
+- `Tests/gui/m114_global_undo.py`: "[edits] 5: the 1 key connected the viewer to Blur2 (viewer input is None)".
+- `Tests/gui/m114_python_undo.py`: "[callback-merge] the settings panel of Blur1 has a visible, enabled spin box" and "typing into Blur1's panel changed a parameter".
+
+These look like a viewer-key and panel-layout drift on main since the scripts were written. Neither is in M835's scope.

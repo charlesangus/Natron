@@ -598,6 +598,9 @@ public:
     virtual void showStatusMessage(const QString& /*message*/) { }
 
     std::string getAppIDString() const;
+    // Script that points the module-level `app` back at the first app after a callback of this
+    // app rebound it; empty when nothing needs restoring.
+    std::string appAliasRestoreScript() const;
     const std::list<NodePtr>& getNodesBeingCreated() const;
     virtual bool isDraftRenderEnabled() const { return false; }
 

@@ -576,6 +576,7 @@ ProjectPrivate::runOnProjectSaveCallback(const std::string& filename,
             } else {
                 ss << "False)\n";
             }
+            ss << _publicInterface->getApp()->appAliasRestoreScript();
 
             onProjectSave = ss.str();
             std::string err;
@@ -652,7 +653,7 @@ ProjectPrivate::runOnProjectCloseCallback()
         if (appID != "app") {
             script = script + "app = " + appID + "\nroot = " + appID;
         }
-        script = script + "\n" + onProjectClose + "(" + appID + ")\n";
+        script = script + "\n" + onProjectClose + "(" + appID + ")\n" + _publicInterface->getApp()->appAliasRestoreScript();
         std::string err;
         std::string output;
         if ( !NATRON_PYTHON_NAMESPACE::interpretPythonScript(script, &err, &output) ) {
@@ -703,7 +704,7 @@ ProjectPrivate::runOnProjectLoadCallback()
         if (appID != "app") {
             script = script + "app = " + appID + "\nroot = " + appID;
         }
-        script =  script + "\n" + cb + "(" + appID + ")\n";
+        script = script + "\n" + cb + "(" + appID + ")\n" + _publicInterface->getApp()->appAliasRestoreScript();
         std::string err;
         std::string output;
         if ( !NATRON_PYTHON_NAMESPACE::interpretPythonScript(script, &err, &output) ) {

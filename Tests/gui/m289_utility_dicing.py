@@ -46,7 +46,8 @@ ORBIT_AZIMUTH_DEG = 25.0
 # and 40 at 16 units.
 PIXELS_PER_UNIT_AT_NEAR = FORMAT_W / 12.0
 # A cage corner lies outside the cube's limit surface; probing 90% of the way out to it is lit
-# only when the cage is rendered as it is.
+# only when the cage is rendered as it is. The lower corner is probed because the viewer's warning
+# banner overlays the top of the image and is itself bright.
 CORNER_FRACTION = 0.9
 LIT_MIN = 40
 ROUNDED_AREA_MAX_RATIO = 0.9
@@ -293,7 +294,7 @@ try:
 
         def corner_probe(z):
             half_px = CUBE_HALF * PIXELS_PER_UNIT_AT_NEAR * NEAR_Z / z * CORNER_FRACTION
-            return (centre[0] + half_px, centre[1] + half_px)
+            return (centre[0] + half_px, centre[1] - half_px)
 
         def centre_lit():
             if bool(gl.property("natronViewerStale")):

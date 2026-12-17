@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-17T03:30:00Z — change-request
+- refs: M857
+- Test failures in PR CI (debug) of M836 - GUI Watchdog Native Stacks (run 49943820036), a branch that changes only GUI test scripts: `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` took 1.97 s against 1 s (`Tests/Scene/USDRenderMoonRay_Test.cpp` ~639) and failed its ctest retry too; `USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples` worst 0.125 against 0.01 (~3532), passed on retry. The abort one is the uncancellable MoonRay startup M857 - MoonRay Deep Abort Timing Flake is measuring; the volume one belongs with the OpacityOnly flake in M835 - Gate Flakes And Weak Checks.
+
 ### 2026-12-17T03:10:00Z — change-request
 - refs: M835
 - Flake, seen again in the gate of M857 - MoonRay Deep Abort Timing Flake (run 49952618548, repeat iteration): `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull` worst 0.117872 against 0.01 (`Tests/Scene/USDRenderMoonRay_Test.cpp` ~3540). Earlier inbox entries record 0.046 to 0.117 at changing pixels on branches that don't touch the engine; it is not in M835 - Gate Flakes And Weak Checks yet. Add it there: check the sample count and tolerance against the noise of two renders on one owner.

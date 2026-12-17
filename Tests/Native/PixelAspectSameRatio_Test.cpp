@@ -272,13 +272,14 @@ protected:
 
     // Renders through the cache from an empty one, then again with only the source's whole RoD
     // cached, and checks both bit for bit against each other and the cold render against its golden.
-    // The second render must take the source from the cache: a plan that depended on what the
-    // source's entry covers would show up as a difference.
+    // The second render must take the source from the cache when the cached entry can serve it: a
+    // plan that depended on what the source's entry covers would show up as a difference.
     void checkCase(const NodePtr& node,
                    const NodePtr& source,
                    bool deepSource,
                    const std::string& caseName,
-                   unsigned mipmapLevel)
+                   unsigned mipmapLevel,
+                   bool warmReadsCachedSource = true)
     {
         GpuPlacementOffGuard cpuOnly;
         std::list<ImageLayerDesc> layers;
@@ -300,7 +301,10 @@ protected:
         source->takeExecutionCount(Node::eExecutionDeviceCpu);
         std::vector<RenderedPlane> warm;
         ASSERT_TRUE(renderNodePlanesDirect(node, kTime, ViewIdx(0), mipmapLevel, window, layers, &warm, &error, false /*byPassCache*/)) << caseName << " warm: " << error;
-        EXPECT_EQ(0, source->takeExecutionCount(Node::eExecutionDeviceCpu)) << caseName << ": the warm render ran the source instead of reading its cached entry";
+        const int sourceRuns = source->takeExecutionCount(Node::eExecutionDeviceCpu);
+        if (warmReadsCachedSource) {
+            EXPECT_EQ(0, sourceRuns) << caseName << ": the warm render ran the source instead of reading its cached entry";
+        }
         appPTR->clearAllCaches();
 
         ASSERT_EQ(layers.size(), cold.size()) << caseName;
@@ -409,7 +413,8 @@ TEST_F(PixelAspectSameRatioTest, GoldenNoRenderScaleAtMipmap1)
         ASSERT_NE(nullptr, grade.get());
         ASSERT_TRUE(setKnobValues(grade, "multiply", { 1.25 }));
         ASSERT_TRUE(expectRatio({ source, fullScale, grade }, ratio));
-        checkCase(grade, source, false, "NoRenderScale_" + ratioName(ratio) + "_s05", 1);
+        // The Blur pulls its input at level 1, whose key lacks the full-scale flag of the source's level 0 entry.
+        checkCase(grade, source, false, "NoRenderScale_" + ratioName(ratio) + "_s05", 1, false /*warmReadsCachedSource*/);
     }
 }
 

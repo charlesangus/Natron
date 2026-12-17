@@ -87,17 +87,17 @@ Screen-space adaptive dicing for Natron Utility's subdivision surfaces. Each pat
 
 ## Phase 289.3: Tests, golden, docs, GUI
 
-- [ ] M289.P3.T1 — Port the old level tests
+- [x] M289.P3.T1 — Port the old level tests
   - files: `Tests/Scene/NatronUtility{Subdiv,Golden,Motion,Purpose,Raster}_Test.cpp`, `Tests/Scene/USDRenderPreviewRefraction_Test.cpp`
   - approach: Switch the `kUtilitySettingSubdivLevel` uses to the toggle and rate. Delete the primvar and refineLevel tests.
   - verify: the suite passes.
   - size: M
-- [ ] M289.P3.T2 — Write the integration gtests
+- [x] M289.P3.T2 — Write the integration gtests
   - files: `Tests/Scene/NatronUtilitySubdiv_Test.cpp`
   - approach: Near and far copies of one cage, where the near one has more triangles (from stats). A dense and a sparse cage at equal screen size give similar counts. A crack check finds no background pixels inside a closed mesh's primId mask, on CPU and GPU devices. Cancelling a huge cage returns quickly. With the toggle off the cage renders. A refineLevel change has no effect.
   - verify: the suite passes.
   - size: M
-- [ ] M289.P3.T3 — Record the Utility golden
+- [x] M289.P3.T3 — Record the Utility golden
   - files: `Tests/Scene/NatronUtilityGolden_Test.cpp`, `Tests/fixtures`
   - approach: Two Catmull-Clark spheres, one near and one far, against a contrasting backdrop in ray mode. The near silhouette is smooth and the far one faceted, with no cracks. A ≤256 px half-float crop per device, recorded with the gate's `--record-goldens`. It replaces the level goldens.
   - verify: the golden compares at the gate.
@@ -121,3 +121,4 @@ Screen-space adaptive dicing for Natron Utility's subdivision surfaces. Each pat
 - 2026-12-17: Dicing runs at render-pass `_Execute`, which has the real camera. `UtilityMesh::Sync` has none.
 - 2026-12-17 (user): the per-mesh override is `primvars:natron:dicingRate`, a multiplier on the scene Dicing Rate (2 = twice as coarse).
 - 2026-12-17: Phase 1 (025b27c675) built at gate 1 (run 50085967287) and all its new tests passed. `NatronUtilityGoldenTest.TexturedSubdivision{Cpu,Gpu}` moved because Bfr evaluates exact limit points where the old code used refined-cage points (7% of pixels at silhouettes, depth up to 0.4%). That is expected drift, re-recorded with `--record-goldens` at the milestone gate.
+- 2026-12-17: gate 4 (run 50136106357) passed ctest 1421/1421, and the GUI rerun (run 50148279054) passed 46/0. The near/far CPU golden accepts colour within 1e-5 and depth within 2.5 ulps, because goldens are recorded on one runner and compared on another, and Embree picks its instruction set at runtime. PR #698 is open; screenshots were sent to the user for sign-off.

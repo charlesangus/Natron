@@ -41,3 +41,4 @@ Make every input of a node reachable without moving other arrows. Today `NodeGui
 ## Decisions
 
 - 2026-11-17 — **Picker only, opened by Ctrl+drop and right-click (user):** chosen over side stubs and a layout change, and over opening the list on every drop, so the common drop is unchanged.
+- 2026-12-17 (user): wants to try the picker hands-on before sign-off. UAT AppImage plus steps .md after P1.T2 (context menu) lands.

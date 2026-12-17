@@ -111,12 +111,19 @@ def _process_age_s():
     return uptime - int(after_comm[19]) / float(os.sysconf("SC_CLK_TCK"))
 
 
+def _harness_dump_lead_s():
+    try:
+        return float(os.environ.get("NATRON_GUI_TEST_DUMP_LEAD_S", "0"))
+    except ValueError:
+        return 0.0
+
+
 def _modal_report_delay_s(timeout):
     """The script's own deadline, unless run-gui-test.sh dumps native stacks before it: then a little
     before that dump, so both describe the same moment of a hang."""
     try:
         harness = float(os.environ.get("GUI_TEST_TIMEOUT", "0"))
-        lead = float(os.environ.get("NATRON_GUI_TEST_DUMP_LEAD_S", "0"))
+        lead = _harness_dump_lead_s()
         if harness > 0 and lead > 0:
             return min(float(timeout), max(1.0, harness - lead - _MODAL_REPORT_GAP_S - _process_age_s()))
     except (ValueError, OSError, IndexError):
@@ -145,7 +152,12 @@ def _widget_text(w):
 
 
 def _write_modal_report():
-    with open(os.path.join(OUT, "modal.txt"), "w") as f:
+    try:
+        f = open(os.path.join(OUT, "modal.txt"), "w")
+    except OSError as e:
+        sys.stderr.write("modal report not written: %s\n" % e)
+        return
+    with f:
         try:
             f.write("modal report %.1fs after Natron started\n" % _process_age_s())
             modal = QApplication.activeModalWidget()
@@ -167,15 +179,18 @@ def _write_modal_report():
 
 
 def _dump_traceback_later(timeout, repeat=False, file=None, exit=False):
-    """faulthandler.dump_traceback_later, except that exit=True only dumps: the process is left for
-    run-gui-test.sh to dump its native stacks and end, and a Qt timer, which still fires inside a modal
-    dialog's event loop, writes modal.txt."""
+    """faulthandler.dump_traceback_later, except that under run-gui-test.sh's native dump exit=True
+    only dumps: the process is left for the harness to dump its native stacks and end, and a Qt timer,
+    which still fires inside a modal dialog's event loop, writes modal.txt. Without that dump coming,
+    exit=True keeps its meaning."""
     if file is None:
         file = sys.stderr
-    _real_dump_traceback_later(timeout, repeat=repeat, file=file, exit=False)
-    if exit:
-        for timer in _modal_timers:
-            timer.stop()
+    harness_dumps = _harness_dump_lead_s() > 0
+    _real_dump_traceback_later(timeout, repeat=repeat, file=file, exit=exit and not harness_dumps)
+    for timer in _modal_timers:
+        timer.stop()
+    del _modal_timers[:]
+    if exit and harness_dumps:
         timer = QTimer()
         timer.setSingleShot(True)
         timer.timeout.connect(_write_modal_report)

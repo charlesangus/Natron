@@ -64,6 +64,7 @@ if [ ! -d "$PROC" ]; then
     exit 0
 fi
 
+KILL_GRACE=5
 remaining() {
     echo $((DEADLINE - SECONDS))
 }
@@ -73,14 +74,15 @@ remaining() {
 dump_with() {
     local pattern="$1" left start rc
     shift
-    left="$(remaining)"
+    # The kill grace below comes out of the budget, so the budget is a hard deadline.
+    left=$(($(remaining) - KILL_GRACE))
     if [ "$left" -le 0 ]; then
         echo "--- $1 skipped: the ${BUDGET}s budget is spent" >&3
         return 1
     fi
     echo "--- $* (up to ${left}s)" >&3
     start="$(wc -c < "$OUT_FILE")"
-    timeout -k 5 "$left" "$@" >&3 2>&1 < /dev/null
+    timeout -k "$KILL_GRACE" "$left" "$@" >&3 2>&1 < /dev/null
     rc=$?
     if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
         echo "--- $1 ran out of time" >&3

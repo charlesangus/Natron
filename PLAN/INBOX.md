@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-17T00:40:00Z — change-request
+- refs: M836
+- Test failure: `Tests/gui/m114_rebuild_undo.py` fails 9 of 40 checks on the AppImage of run 49922113033 (M749 branch, base 965fcb2ffc), with both main's harness (control run 49938478749) and M836's. After the rebuild the first of four edits is missing (state `(False, True, True, True)`), and the undo/redo checks after it fail in turn. It is not on the list of known main failures (m286, m364, m381); find which change broke it and plan a fix.
+
 ### 2026-12-16T21:10:00Z — change-request
 - refs: M749
 - Test failure, found in the gate of M749 - USDRender Settings Freshness (run 49922113033, branch without M807's teardown rework). `USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory` failed in all 4 repeat iterations that ran: the progressive Natron Utility render on lavapipe never converged in 60 s (`Tests/Scene/USDRender_Test.cpp` ~5923), one detached worker was still ending after 60 s (~5832), then a SIGSEGV inside `libvulkan_lvp.so` killed the run in that test or in `AConvergedProgressiveNatronUtilityRenderLetsALostGpuRecover`. Plain ctest passed the same test once. A consultant found no M749 code on this path. The branch is re-gated with main merged; if it still fails, run the same repeat on a main build and plan a fix (lavapipe GPU progressive convergence and worker teardown).

@@ -81,6 +81,17 @@ struct Exemption {
     bool used;
 };
 
+// True when name[i] is the 'D' of a dimension suffix such as the one in "viewer3DSnap".
+bool
+isDimensionD(const std::string& name, std::size_t i)
+{
+    if (name[i] != 'D' || i == 0 || !std::isdigit((unsigned char)name[i - 1])) {
+        return false;
+    }
+
+    return (i + 1 == name.size()) || std::isupper((unsigned char)name[i + 1]);
+}
+
 std::string
 readableName(const std::string& name)
 {
@@ -93,7 +104,15 @@ readableName(const std::string& name)
         if (i > 0) {
             const unsigned char prev = (unsigned char)name[i - 1];
             bool split = false;
-            if (std::isupper(c)) {
+            if (std::isdigit(c) && std::isalpha(prev)) {
+                std::size_t j = i;
+                while (j < n && std::isdigit((unsigned char)name[j])) {
+                    ++j;
+                }
+                split = (j < n) && isDimensionD(name, j);
+            } else if (isDimensionD(name, i)) {
+                split = false;
+            } else if (std::isupper(c)) {
                 if (std::islower(prev) || std::isdigit(prev)) {
                     split = true;
                 } else if (std::isupper(prev) && (i + 1 < n) && std::islower((unsigned char)name[i + 1])) {
@@ -261,6 +280,13 @@ TEST(KnobLabelsReadableName, FollowsTheRule)
     EXPECT_EQ("Custom AOVs", readableName("customAOVs"));
     EXPECT_EQ("Num AOVs Max", readableName("numAOVsMax"));
     EXPECT_EQ("Num AOVs2", readableName("numAOVs2"));
+    EXPECT_EQ("Viewer 3D Snap", readableName("viewer3DSnap"));
+    EXPECT_EQ("Native 3D Nodes Color", readableName("native3DNodesColor"));
+    EXPECT_EQ("Usd 3D Nodes Color", readableName("usd3DNodesColor"));
+    EXPECT_EQ("USD 3D Nodes Color", readableName("USD3DNodesColor"));
+    EXPECT_EQ("Show 3D", readableName("show3D"));
+    EXPECT_EQ("Show 3D View", readableName("show3DView"));
+    EXPECT_EQ("Size2", readableName("size2"));
 }
 
 TEST(KnobLabelsGroupPrefix, MatchesAncestorPrefix)
@@ -294,6 +320,9 @@ TEST_F(KnobLabelsTest, LabelsMatchScriptNames)
     }
 #include "NativeRegistryAll.inc"
 #undef NATRON_NATIVE_NODE
+
+    ids.push_back(PLUGINID_NATRON_ROTO);
+    ids.push_back(PLUGINID_NATRON_ROTOPAINT);
 
     std::vector<Mismatch> mismatches;
 

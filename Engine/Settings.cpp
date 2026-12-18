@@ -141,7 +141,7 @@ ocioConfigPreferenceToolTip()
 {
     return Settings::tr("The OpenColorIO config new projects start with. Each project then keeps its own config, "
                         "set on the Color page of the project settings. "
-                        "When \"%1\" is selected, the \"Custom OpenColorIO config file for new projects\" parameter is used. "
+                        "When \"%1\" is selected, the \"Default OCIO Custom Config File\" parameter is used. "
                         "The %2 environment variable, when set, overrides the config of every project.")
         .arg(QString::fromUtf8(NATRON_CUSTOM_OCIO_CONFIG_NAME))
         .arg(QString::fromUtf8(NATRON_OCIO_ENV_VAR_NAME));
@@ -1119,14 +1119,14 @@ Settings::initializeKnobsNodeGraphColors()
     _defaultDeepGroupColor->setHintToolTip( tr("The color used for newly created Deep nodes.") );
     _nodegraphColorsTab->addKnob(_defaultDeepGroupColor);
 
-    _defaultNative3DGroupColor = AppManager::createKnob<KnobColor>(this, tr("Native 3D group"), 3);
+    _defaultNative3DGroupColor = AppManager::createKnob<KnobColor>(this, tr("Native 3D Nodes Color"), 3);
     _defaultNative3DGroupColor->setName("native3DNodesColor");
     _defaultNative3DGroupColor->setSimplified(true);
     _defaultNative3DGroupColor->setHintToolTip(tr("The color used for newly created Native 3D nodes."));
     _nodegraphColorsTab->addKnob(_defaultNative3DGroupColor);
 
-    _defaultUsd3DGroupColor = AppManager::createKnob<KnobColor>(this, tr("USD 3D group"), 3);
-    _defaultUsd3DGroupColor->setName("usd3DNodesColor");
+    _defaultUsd3DGroupColor = AppManager::createKnob<KnobColor>(this, tr("USD 3D Nodes Color"), 3);
+    _defaultUsd3DGroupColor->setName("USD3DNodesColor");
     _defaultUsd3DGroupColor->setSimplified(true);
     _defaultUsd3DGroupColor->setHintToolTip(tr("The color used for newly created USD 3D nodes."));
     _nodegraphColorsTab->addKnob(_defaultUsd3DGroupColor);
@@ -1867,14 +1867,13 @@ Settings::initializeKnobsCaching()
     _unreachableRAMPercent->setMinimum(0);
     _unreachableRAMPercent->setMaximum(90);
     _unreachableRAMPercent->setHintToolTip(tr("This determines how much RAM should be kept free for other applications "
-                                              "running on the same system. "
+                                              "running on the same system, as a percentage of the total RAM. "
                                               "When this limit is reached, the caches start recycling memory instead of growing. "
                                               //"A reasonable value should be set for it allowing the caches to stay in physical RAM " // users don't understand what swap is
                                               //"and avoid being swapped-out on disk. "
                                               "This value should reflect the amount of memory "
                                               "you want to keep available on your computer for other usage. "
-                                              "A low value may result in a massive slowdown and high disk usage.")
-                                           );
+                                              "A low value may result in a massive slowdown and high disk usage."));
     _unreachableRAMPercent->setAddNewLine(false);
     _cachingTab->addKnob(_unreachableRAMPercent);
     _unreachableRAMLabel = AppManager::createKnob<KnobString>( this, std::string() );
@@ -1982,8 +1981,9 @@ Settings::initializeKnobsPlugins()
 
     _preferBundledPlugins = AppManager::createKnob<KnobBool>(this, tr("Prefer Bundled Plugins"));
     _preferBundledPlugins->setName("preferBundledPlugins");
-    _preferBundledPlugins->setHintToolTip( tr("When checked, and if \"Use bundled plug-ins\" is also checked, plug-ins bundled with the %1 binary distribution will take precedence over system-wide plug-ins "
-                                              "if they have the same internal ID.").arg( QString::fromUtf8(NATRON_APPLICATION_NAME) ) );
+    _preferBundledPlugins->setHintToolTip(tr("When checked, and if \"Use Bundled Plugins\" is also checked, plug-ins bundled with the %1 binary distribution will take precedence over system-wide plug-ins "
+                                             "if they have the same internal ID.")
+                                              .arg(QString::fromUtf8(NATRON_APPLICATION_NAME)));
     _pluginsTab->addKnob(_preferBundledPlugins);
 
     _useStdOFXPluginsLocation = AppManager::createKnob<KnobBool>(this, tr("Use Standard OFX Plugins Location"));
@@ -1993,16 +1993,18 @@ Settings::initializeKnobsPlugins()
 
     _extraPluginPaths = AppManager::createKnob<KnobPath>(this, tr("Extra Plugins Search Paths"));
     _extraPluginPaths->setName("extraPluginsSearchPaths");
-    _extraPluginPaths->setHintToolTip( tr("Extra search paths where %1 should scan for OpenFX plug-ins. "
-                                          "Extra plug-ins search paths can also be specified using the OFX_PLUGIN_PATH environment variable.\n"
-                                          "The priority order for system-wide plug-ins, from high to low, is:\n"
-                                          "- plugins bundled with the binary distribution of %1 (if \"Prefer bundled plug-ins over "
-                                          "system-wide plug-ins\" is checked)\n"
-                                          "- plug-ins found in OFX_PLUGIN_PATH\n"
-                                          "- plug-ins found in %2 (if \"Enable default OpenFX plug-ins location\" is checked)\n"
-                                          "- plugins bundled with the binary distribution of %1 (if \"Prefer bundled plug-ins over "
-                                          "system-wide plug-ins\" is not checked)\n"
-                                          "Any change will take effect on the next launch of %1.").arg( QString::fromUtf8(NATRON_APPLICATION_NAME) ).arg( QString::fromUtf8( searchPath.c_str() ) ) );
+    _extraPluginPaths->setHintToolTip(tr("Extra search paths where %1 should scan for OpenFX plug-ins. "
+                                         "Extra plug-ins search paths can also be specified using the OFX_PLUGIN_PATH environment variable.\n"
+                                         "The priority order for system-wide plug-ins, from high to low, is:\n"
+                                         "- plugins bundled with the binary distribution of %1 (if \"Prefer Bundled Plugins\" "
+                                         "is checked)\n"
+                                         "- plug-ins found in OFX_PLUGIN_PATH\n"
+                                         "- plug-ins found in %2 (if \"Use Standard OFX Plugins Location\" is checked)\n"
+                                         "- plugins bundled with the binary distribution of %1 (if \"Prefer Bundled Plugins\" "
+                                         "is not checked)\n"
+                                         "Any change will take effect on the next launch of %1.")
+                                          .arg(QString::fromUtf8(NATRON_APPLICATION_NAME))
+                                          .arg(QString::fromUtf8(searchPath.c_str())));
     _extraPluginPaths->setMultiPath(true);
     _pluginsTab->addKnob(_extraPluginPaths);
 

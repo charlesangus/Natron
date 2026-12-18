@@ -92,9 +92,7 @@ ColorMatrix hostUnPremultBy reason: the label names the operation per node (Prem
 ColorMatrix userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 ColorWarp enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
 ColorWarp hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-ColorWarp show3DView baseline
 ColorWarp userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ColorWarp view3D baseline
 ColorWheel NatronParamFormatChoice baseline
 ColorWheel NatronParamFormatPar baseline
 ColorWheel NatronParamFormatSize baseline
@@ -1415,24 +1413,3 @@ Write userTextArea reason: the name is a stable identifier stored in saved proje
 Write zipCompressionLevel baseline
 ZDefocus enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
 ZDefocus userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-preferences native3DNodesColor reason: "3D" after a digit splits into separate words under the readable-name rule, so no script name spells these labels
-preferences usd3DNodesColor reason: "3D" after a digit splits into separate words under the readable-name rule, so no script name spells these labels
-preferences viewer3DBudgetBoxes reason: "3D" after a digit splits into separate words under the readable-name rule, so no script name spells these labels
-preferences viewer3DCountWholeScene reason: "3D" after a digit splits into separate words under the readable-name rule, so no script name spells these labels
-preferences viewer3DCullDistance reason: "3D" after a digit splits into separate words under the readable-name rule, so no script name spells these labels
-preferences viewer3DFractionDistance reason: "3D" after a digit splits into separate words under the readable-name rule, so no script name spells these labels
-preferences viewer3DFractionPercent reason: "3D" after a digit splits into separate words under the readable-name rule, so no script name spells these labels
-preferences viewer3DGuideSize reason: "3D" after a digit splits into separate words under the readable-name rule, so no script name spells these labels
-preferences viewer3DHandleSize reason: "3D" after a digit splits into separate words under the readable-name rule, so no script name spells these labels
-preferences viewer3DLighting reason: "3D" after a digit splits into separate words under the readable-name rule, so no script name spells these labels
-preferences viewer3DLoadBudget reason: "3D" after a digit splits into separate words under the readable-name rule, so no script name spells these labels
-preferences viewer3DLoadLimit reason: "3D" after a digit splits into separate words under the readable-name rule, so no script name spells these labels
-preferences viewer3DNavigation reason: "3D" after a digit splits into separate words under the readable-name rule, so no script name spells these labels
-preferences viewer3DPolygonBudget reason: "3D" after a digit splits into separate words under the readable-name rule, so no script name spells these labels
-preferences viewer3DPolygonLimit reason: "3D" after a digit splits into separate words under the readable-name rule, so no script name spells these labels
-preferences viewer3DSnap reason: "3D" after a digit splits into separate words under the readable-name rule, so no script name spells these labels
-preferences viewer3DSnapMode reason: "3D" after a digit splits into separate words under the readable-name rule, so no script name spells these labels
-preferences viewer3DSnapRotateStep reason: "3D" after a digit splits into separate words under the readable-name rule, so no script name spells these labels
-preferences viewer3DSnapScaleStep reason: "3D" after a digit splits into separate words under the readable-name rule, so no script name spells these labels
-preferences viewer3DSnapTranslateStep reason: "3D" after a digit splits into separate words under the readable-name rule, so no script name spells these labels
-preferences viewer3DTransformTarget reason: "3D" after a digit splits into separate words under the readable-name rule, so no script name spells these labels

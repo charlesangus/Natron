@@ -4392,7 +4392,7 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
     lifeTimeKnob->setIsMetadataSlave(true);
     lifeTimeKnob->setName(kLifeTimeNodeKnobName);
     lifeTimeKnob->setAddNewLine(false);
-    lifeTimeKnob->setHintToolTip( tr("This is the frame range during which the node will be active if Enable Lifetime is checked") );
+    lifeTimeKnob->setHintToolTip(tr("This is the frame range during which the node will be active if Enable Node Life Time is checked"));
     settingsPage->addKnob(lifeTimeKnob);
     _imp->lifeTimeKnob = lifeTimeKnob;
 
@@ -4402,8 +4402,8 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
     enableLifetimeNodeKnob->setDefaultValue(false);
     enableLifetimeNodeKnob->setIsMetadataSlave(true);
     enableLifetimeNodeKnob->setName(kEnableLifeTimeNodeKnobName);
-    enableLifetimeNodeKnob->setHintToolTip( tr("When checked, the node is only active during the specified frame range by the Lifetime Range parameter. "
-                                               "Outside of this frame range, it behaves as if the Disable parameter is checked") );
+    enableLifetimeNodeKnob->setHintToolTip(tr("When checked, the node is only active during the specified frame range by the Node Life Time parameter. "
+                                              "Outside of this frame range, it behaves as if the Disable parameter is checked"));
     settingsPage->addKnob(enableLifetimeNodeKnob);
     _imp->enableLifeTimeKnob = enableLifetimeNodeKnob;
 

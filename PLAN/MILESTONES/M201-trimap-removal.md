@@ -38,3 +38,31 @@ Carried from M31.P6.T2 — Mark only this render's own regions rendered when it 
 ## Decisions
 
 - 2026-10-25 — **Removal over repair, after M199:** the user chose to evaluate deleting the trimap once only the task graph remains, not to fix ownership.
+
+## Finding (opus consultant, 2026-12-17)
+
+**Verdict:** the trimap can go only with a replacement. It is not dead code.
+- **The CPU path writes into the shared cache entry.** The task graph's CPU tasks still go through `renderRoI` (`RenderScheduler.cpp:1817`), and the CPU cache is create-or-get: an empty entry is visible to other renders before it is filled (`EffectInstance.cpp:2894-2898`). Each render writes straight into it (`EffectInstanceRenderRoI.cpp:2144`).
+- **What the trimap is the only guard for:**
+  - It is the only CPU code that marks regions rendered (`unmarkImageAsBeingRendered`, `EffectInstancePrivate.cpp:981`). With it off, no CPU result is ever reused from the cache.
+  - It is the only thing stopping two renders writing one buffer at once.
+- **FrameStore** shares results only within one request (`FrameRenderContext.h:59`). Nothing merges identical tasks across requests.
+- **The GPU path is already safe:** it renders privately, then publishes (`GpuRegionTask.cpp:2950-2962`).
+- **Without a replacement**, these share one buffer concurrently:
+  - viewer + writer, two viewers, or viewer + preview on the same key;
+  - frames of one playback or write that are in flight at the same time;
+  - the very common case of an image that doesn't change over time, where the key leaves time out (`ImageKey.cpp:178-194`).
+  - The result is a data race: torn or stale pixels for effects that use their output as scratch space, or on an abort partway through.
+- **Replacement:** publish like the GPU path. Render into a private image, then on success paste it into the cache entry under its write lock and mark it rendered (`ensureBoundsByCopy`, `Cache::swapOrInsert`). Duplicate work stays harmless and nothing waits. The cost is one extra copy per tile when the entry already exists.
+
+**Proposed tasks if approved:**
+1. Private render buffer, publish on success (L).
+2. Delete the trimap: the flag, guarded code, `PIXEL_UNAVAILABLE`, `markForRendering` and `ImageBeingRendered` (M).
+3. Concurrency test: overlapping renders, plus one aborted partway (M).
+4. Viewer + writer on an image that doesn't change over time (M).
+5. Gate (S).
+
+**Existing tests touched:**
+- `RenderScheduler_Test.cpp:1659-1683` (delete).
+- `Image_Test.cpp:125-139`.
+- `CacheGrowth_Test.cpp:288-298`.

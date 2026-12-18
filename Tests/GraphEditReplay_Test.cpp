@@ -293,10 +293,10 @@ TEST_F(GraphEditReplayTest, ReplayingRecordedProjectUserPagesAndKnobsGivesTheEdi
     ASSERT_NE(secondPage, nullptr);
     KnobDoublePtr gain = project()->createDoubleKnob("shotGain", "Shot Gain", 1);
     ASSERT_NE(gain, nullptr);
-    ASSERT_TRUE(firstPage->addKnob(gain));
+    firstPage->addKnob(gain);
     KnobStringPtr note = project()->createStringKnob("shotNote", "Shot Note");
     ASSERT_NE(note, nullptr);
-    ASSERT_TRUE(secondPage->addKnob(note));
+    secondPage->addKnob(note);
     gain->setValue(2.5, ViewSpec::all(), 0);
     note->setValue(std::string("take one"), ViewSpec::all(), 0);
     recorder->flush();

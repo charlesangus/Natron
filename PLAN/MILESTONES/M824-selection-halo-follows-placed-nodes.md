@@ -45,3 +45,4 @@ Cause, from a code diagnosis (not yet reproduced). M722 - Edges Draw Over Select
 ## Decisions
 
 - **Reproduction (2026-12-09):** the script (286bd0abe9) run against main 64e5cb41a2's AppImage (run 48316292378) confirms the diagnosis. The reloaded Grade, the Viewer and both reloaded Group children leave the halo at their creation spot; the scripted-then-moved control passes. The pasted node passes on main as well (the paste path already moves the node after the flag is set); the case stays as a guard. The "right side 5 units outside" check was dropped: the real halo reaches about 15.5 units past the body's right edge (measured on the control), so it failed the control too.
+- 2026-12-18 — UAT approved by the user; main merged into the branch (27ed5bff7d, import conflict in Tests/gui/guitest.py), merging on green PR CI (PM).

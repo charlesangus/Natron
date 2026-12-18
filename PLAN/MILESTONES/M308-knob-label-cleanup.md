@@ -98,3 +98,4 @@ Each task in this phase: run the audit with `NATRON_KNOB_LABEL_AUDIT`, take the 
   - size: M
 
 **Verification gate:** release build; `ctest -R "KnobLabels|NativePluginList"` plus the per-directory node tests named above; the GUI scripts whose knob or preference names changed (`git grep` for the renamed names in `Tests/gui`, expected: `pipe_grab.py`, `m101_merge_panel.py`, `m101_merge_presets.py` run unchanged or updated) pass under Xvfb; PR CI green; the audit file attached to Decisions showing zero unexplained entries.
+- 2026-12-18 (user): a knob inside a group (or page) may drop a leading prefix equal to that group's name: `ShadowsGamma` in group "Shadows" is labelled "Gamma". The audit encodes this. The first audit (run 50212574584) found 4,713 mismatches: 3,307 come from 14 node-wide knobs on 283 nodes, 449 are group-prefix cases now allowed, and about 960 are other per-node mismatches. It also found a rule gap: plural acronyms (`AOVs`) must stay one word.

@@ -95,3 +95,4 @@ The new modes read the attribute's composed value on the input stage (borrowed t
 - 2026-12-18 — combine on uint accepts an int operand so Add can subtract; int saturates at its range without a flag (avoids overflow UB) (PM, from T1).
 - 2026-12-18 — the layer keys on the values the node reads (mode, Ignore Missing, per-prim type, animation, every input value read at each frame), the USDShaderTweak pattern; USDEditTransform no longer keys on the full upstream stack, so the T3 assumption about it was stale (PM, from T2).
 - 2026-12-18 — a blocked schema attribute counts as existing (Get returns its fallback); a blocked or valueless custom attribute counts as missing; Remove on an already-blocked custom attribute blocks it again rather than erroring (PM, from T2).
+- 2026-12-18 — the GUI script defines the sphere with USDEditPrim (Define, Sphere schema) rather than USDSphere, which authors a Mesh with no `radius` (PM, from P2.T2).

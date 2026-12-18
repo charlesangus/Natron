@@ -172,7 +172,6 @@ protected:
         return std::dynamic_pointer_cast<KnobDouble>(project()->getKnobByName(name));
     }
 
-    // The project operation that gives the project the user pages it has now.
     SetUserKnobsOp projectUserKnobsOp() const
     {
         const ProjectSerialization saved = snapshot();

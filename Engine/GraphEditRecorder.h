@@ -115,11 +115,19 @@ public:
     static void onNodeLayoutChanged(Node* node);
     static void onInputChanged(Node* node, int inputNb);
     static void onKnobContentChanged(KnobI* knob);
-    static void onKnobListChanged(KnobHolder* holder);
+    /**
+     * @brief knob is the user knob added, removed or moved, if known. A removed knob's parent is
+     * reset before the call, so formerParent gives the one it had.
+     **/
+    static void onKnobListChanged(KnobHolder* holder, const KnobI* knob = nullptr, const KnobIPtr& formerParent = KnobIPtr());
     static void onRotoChanged(const NodePtr& node);
     static void onTrackerChanged(const NodePtr& node);
     static void onProjectDataChanged(Project* project);
-    static void onProjectUserKnobsChanged(Project* project);
+    /**
+     * @brief unplacedKnob is a user knob on no page yet: the change records only if the knob is on
+     * a page other than the Variables group's when the change is delivered.
+     **/
+    static void onProjectUserKnobsChanged(Project* project, const KnobI* unplacedKnob = nullptr);
 
 private:
     struct Implementation;

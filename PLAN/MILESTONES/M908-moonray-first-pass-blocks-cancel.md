@@ -180,7 +180,7 @@ Failures of `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (Large) and
     - For (iii), keep the watchdog part as required work.
     - Rewrite `## Options` with a recommendation, its pros and cons, and the abort bound it should reach, idle and loaded.
   - verify: `## Options` names a recommended combination. Each option states the measured or derived latency it leaves, and the fork files it touches, which are checked to exist at the pinned commits.
-  - size: S
+  - size: M
 
 - [ ] M908.P1.T3 — Checkpoint: findings report to the user and their pick
   - files: this milestone file (`## Decisions`; and Phases 908.2-908.4, which are trimmed to the pick)
@@ -341,7 +341,7 @@ Failures of `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (Large) and
     - Add to the `[ ABORT    ]` lines how the wait ended: the delegate stopped (fork route), the job was abandoned (Phase 908.4), or the pass ended on its own. Also add the first-pass seconds. Expose these through `HydraRender::getStartupTiming()`.
     - Keep both 1 s bounds. Old gtest only.
   - verify: `ctest -R USDRenderMoonRay` passes and prints the new fields.
-  - size: S
+  - size: M
 
 - [ ] M908.P5.T2 — Diagnose the 40.8 s next render after a reaped session's teardown
   - files: `Tests/Scene/USDRenderMoonRay_Test.cpp` (`AbortOfALargeFrameReturnsPromptly`, the "render after abort" phase ~645-665), `Engine/Nodes/Scene/HydraRenderImpl.cpp` (`targetSamplesOf`, MoonRay settings handling in `makeEngine` ~2484 and ~3249-3260, ~3368-3390)

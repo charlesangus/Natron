@@ -605,3 +605,11 @@ These failures passed only on the ctest retry in remote gates on 2026-12-18. Non
 
 ### 2026-12-18 — natron-executor-6 — test-failure — refs: M566
 `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` failed both its run and its ctest retry in M566 - USDCollection Node's gate 5 on a8161cfa8c. M566 changes no render or MoonRay code, so this is the known MoonRay deep OpacityOnly family. Every other ctest and both GUI scripts passed.
+
+### 2026-12-18 — natron-executor-3 — test-failure — refs: M835
+PR CI (debug) of M835 - Gate Flakes And Weak Checks, run 50219104172 on bbc8741421:
+- `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond` failed (1882 ms), and failed again on retry.
+- `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed and passed on retry.
+- `USDRenderMoonRayLooksTest` hit its 300 s ctest timeout and passed on retry.
+
+The branch changes no MoonRay code. It is the same family as the "MoonRay First Pass Blocks Cancel" entry, which has hit branches that change only GUI scripts.

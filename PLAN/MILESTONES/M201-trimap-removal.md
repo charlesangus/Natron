@@ -24,7 +24,7 @@ Carried from M31.P6.T2 — Mark only this render's own regions rendered when it 
 
 ## Phase 201.1: Measure first
 
-- [ ] M201.P1.T1 — Add a CPU render-path cost bench
+- [x] M201.P1.T1 — Add a CPU render-path cost bench
   - files: `Tests/Native/TrimapPublishBench_Test.cpp` (new; a normal ctest that runs in ≤60 s, asserts nothing about timing, and prints one `BENCH {json}` line per case so the gate log carries the numbers)
   - approach: Time CPU renders through the task graph. Cases:
     - a cold single render of a heavy chain (Constant → Blur → Grade at 2K and 4K, tiled);
@@ -106,3 +106,10 @@ Carried from M31.P6.T2 — Mark only this render's own regions rendered when it 
 - `Image_Test.cpp:125-139`.
 - `CacheGrowth_Test.cpp:288-298`.
 - 2026-12-17 (user): replace the trimap by publishing on success, but first confirm there are no performance implications, or quantify them, so the decision is informed. Benches run before and after on the same runner, and the user sees the delta before merge.
+- 2026-12-17: baseline bench with the trimap in place (0c12bd281f, run 50199418820, CI ubuntu runner, 4 threads), median of 5 runs:
+  - cold_chain_2k: 141 ms
+  - cold_chain_4k: 533 ms
+  - warm_rerender_2k: 5.9 ms
+  - concurrent_same_key_2k: 219 ms
+  - playback_24_frames_2k: 370 ms
+  - Peak RSS is 841 MB (process-wide high-water mark). The cache holds 108 MB at 2K and 430 MB at 4K.

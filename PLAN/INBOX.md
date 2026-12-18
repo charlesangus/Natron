@@ -737,3 +737,7 @@ Gate run 50358568942 (M550 - Classic Graph Shift-Drop Creation, release --appima
 ### test-failure — 2026-12-18 — natron-executor-3
 - refs: M323
 PR CI run 50372836037 (PR #686, M323 - SplineWarp Map Input): debug "Test" job failed at checkout cloning submodules (`Connection refused` from github.com). Same GitHub outage as the M317/M550 checkout failures; failed jobs re-run.
+
+### change-request — 2026-12-18 — natron-executor-3
+- refs: M317
+New milestone: **Keyer Node Icons** (Epic E3). ScreenKeyer, ScreenPlate and ColorDifferenceKeyer ship with byte-identical copies of the deleted ChromaKeyer icon. Design three icons (SVG sources in `tools/icons/src`, rendered with `tools/icons/render_node_icons.py`), share them as screenshots for the user's sign-off. Raised by the M317 - Traditional Keyer review (PR #712).

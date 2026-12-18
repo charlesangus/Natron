@@ -98,7 +98,7 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
   - verify: tests against a double reference on a synthetic grid of fg and screen colours, Blue, Green and Pick. Autolevels changes only saturated secondaries, and each keep-toggle exempts its secondary. No NaN at zero difference.
   - size: L
 
-- [ ] M317.P1.T3 — ColorDifferenceKeyer node, knobs and CPU render
+- [x] M317.P1.T3 — ColorDifferenceKeyer node, knobs and CPU render
   - files: `Engine/Nodes/Keyer/ColorDifferenceKeyer.{h,cpp,reg.inc}`, `Engine/Nodes/Keyer/docs/ColorDifferenceKeyer.md`, `Gui/Resources/Images/NativeNodes/ColorDifferenceKeyer.png`, `Tests/Native/NativeColorDifferenceKeyer_Test.cpp`
   - approach:
     - A Custom node shaped like `ChromaKeyer.cpp:62-90`: inputs Source, Screen, Inside Mask and Outside Mask (Aux, optional), and the host Mask; `.stages = { MaskMix, PassThroughUnprocessed }`.
@@ -319,3 +319,8 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
 - 2026-12-18 — P1.T2 is complete. Its standalone maths test passes 18/18 with the bundled gtest.
   - Luminance match: `gain = Ys / (screenRange · max(Yf, Ys))`, `alpha' = max(1 - (1 - alpha)·gain, min(alpha, 0))`. At the default range of 1 it leaves pixels no brighter than the screen alone. Lower ranges key screen noise harder.
   - Luminance level: `alpha' = 1 - (1 - alpha) / (1 + level·max(0, (Yf - Ys)/Ys))`. It is independent of luminance match and has its own enable, as the Scope lists it. A level of 0 is identity.
+- 2026-12-18 — P1.T3 at 854af804bf. It is not compiled yet; the build check comes at the phase 317.1 gate.
+  - With Pick and a connected Screen input, the screen channel (green or blue) is picked per pixel from the Screen input's colour.
+  - The matte premultiplication (subtraction, or fg × alpha) happens before the inside and outside masks, so Inside Replace and the outside rescale work on colour already scaled by the matte. Upstream premultiplied last when subtraction was off. The two orders differ only when subtraction is off and a mask is connected.
+  - Inside Replace is enabled only when Inside Component is not None, and Inside Replace Color only for Hard Color or Soft Color.
+  - The icon is a placeholder copied from ChromaKeyer's. A real icon is still needed before ChromaKeyer's icon is deleted in P6.T2.

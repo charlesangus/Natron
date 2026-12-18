@@ -52,6 +52,9 @@ NATRON_NAMESPACE_ENTER
  * its default, turns it off. The node's own setValueFromPlugin() edits, time changes and link
  * refreshes leave it alone. Setting an expression on a value knob, which does not go through
  * knobChanged(), turns its companion on too; clearing the expression leaves the companion as is.
+ * A value knob may have trigger knobs (addTrigger()), such as a mode beside it, that drive its
+ * companion the same way: the companion goes off only once the value knob and its triggers all
+ * hold their defaults.
  * While a project or a saved node restores the knobs (Node::isRestoringKnobs()) the companions
  * keep their saved state.
  *
@@ -65,17 +68,31 @@ public:
     AuthoredKnobSet(const AuthoredKnobSet&) = delete;
     AuthoredKnobSet& operator=(const AuthoredKnobSet&) = delete;
 
+    // What a value knob sets, for its companion's tooltip.
+    enum SubjectEnum {
+        eSubjectAttribute = 0,
+        eSubjectRelationship
+    };
+
     /**
      * @brief Adds knob, created, named and set up by the caller but not yet on a page, to page
      * after a companion named <knob's script name>Authored, and to the set. Returns the companion.
      **/
     KnobBoolPtr add(KnobHolder* holder,
                     const KnobPagePtr& page,
-                    const KnobIPtr& knob);
+                    const KnobIPtr& knob,
+                    SubjectEnum subject = eSubjectAttribute);
+
+    /**
+     * @brief Makes trigger, a knob the caller owns, drive valueKnob's companion as valueKnob does.
+     * The set never deletes trigger. Returns false when valueKnob is not in the set.
+     **/
+    bool addTrigger(const KnobIPtr& valueKnob,
+                    const KnobIPtr& trigger);
 
     /**
      * @brief For the node's knobChanged(): updates k's companion when k is one of the set's value
-     * knobs, and returns whether it is.
+     * or trigger knobs, and returns whether it is.
      **/
     bool onKnobChanged(KnobI* k,
                        ValueChangedReasonEnum reason);
@@ -98,7 +115,11 @@ private:
     struct Pair {
         KnobIWPtr value;
         KnobBoolWPtr authored;
+        std::vector<KnobIWPtr> triggers;
     };
+
+    bool findPair(const KnobI* knob,
+                  Pair* found) const;
 
     mutable std::mutex _lock;
     std::vector<Pair> _pairs;

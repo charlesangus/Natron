@@ -25,6 +25,7 @@
 
 #include "USDEditPrim.h"
 
+#include <algorithm>
 #include <atomic>
 #include <map>
 #include <mutex>
@@ -62,18 +63,192 @@ struct AuthoredAttribute {
     bool animated = false;
 };
 
+// The order of the options of a relationship's mode knob.
+enum RelationshipModeEnum {
+    eRelationshipModeSet = 0,
+    eRelationshipModeAppend,
+    eRelationshipModePrepend,
+    eRelationshipModeRemove,
+    eRelationshipModeBlock
+};
+
+struct SchemaRelationship {
+    SchemaKnobMapper::RelationshipKnob description;
+    std::shared_ptr<PrimSelector> pattern;
+    KnobChoiceWPtr mode;
+    // Not shared with the prim pattern's: each relationship's pattern is matched on its own.
+    std::shared_ptr<PrimPatternCache> matches;
+};
+
+// A relationship the node authors, its targets resolved against the input scene.
+struct AuthoredRelationship {
+    std::string name;
+    RelationshipModeEnum mode = eRelationshipModeSet;
+    std::vector<PXR_NS::SdfPath> targets;
+};
+
+// A relationship whose toggle is on, before its pattern is resolved.
+struct PendingRelationship {
+    std::string name;
+    RelationshipModeEnum mode = eRelationshipModeSet;
+    std::string pattern;
+    std::shared_ptr<PrimPatternCache> matches;
+};
+
+RelationshipModeEnum
+getRelationshipMode(const KnobChoicePtr& knob)
+{
+    const int value = knob ? knob->getValue() : 0;
+
+    return ((value >= (int)eRelationshipModeSet) && (value <= (int)eRelationshipModeBlock)) ? (RelationshipModeEnum)value : eRelationshipModeSet;
+}
+
+/**
+ * @brief Resolves each pending relationship's pattern against upstream into the targets the node
+ * authors. A Set whose pattern selects nothing still authors (no targets); the other modes then
+ * author nothing. A union of plain paths is authored whole, a path missing from upstream with a
+ * warning, since a relationship may target a prim that does not exist yet.
+ **/
+bool
+resolveRelationships(const std::vector<PendingRelationship>& pending,
+                     const ScenePayload& upstream,
+                     const SceneEvaluationContext& context,
+                     std::vector<AuthoredRelationship>* resolved,
+                     std::vector<std::string>* warnings,
+                     std::string* errorMessage)
+{
+    SceneQueryPool::Lease lease;
+
+    for (const PendingRelationship& relationship : pending) {
+        AuthoredRelationship authored;
+        authored.name = relationship.name;
+        authored.mode = relationship.mode;
+        if (relationship.mode == eRelationshipModeBlock) {
+            resolved->push_back(authored);
+            continue;
+        }
+        if (PrimSelector::isBlank(relationship.pattern)) {
+            if (relationship.mode == eRelationshipModeSet) {
+                resolved->push_back(authored);
+            }
+            continue;
+        }
+        PrimSelector::Reach reach;
+        if (!PrimSelector::getReach(relationship.pattern, &reach, errorMessage)) {
+            *errorMessage = EffectInstance::tr("%1: %2").arg(QString::fromStdString(relationship.name)).arg(QString::fromStdString(*errorMessage)).toStdString();
+
+            return false;
+        }
+        SceneNodeAuthoring::PatternMatches found;
+        if (!upstream.isEmpty()
+            && !SceneNodeAuthoring::matchPattern(relationship.matches.get(), upstream, relationship.pattern, context, 0, SceneNodeAuthoring::PatternFilter(), &lease, &found, errorMessage)) {
+            return false;
+        }
+        if (reach.literalOnly) {
+            for (const std::string& literal : reach.literals) {
+                const PXR_NS::SdfPath path(literal);
+                if (std::find(authored.targets.begin(), authored.targets.end(), path) != authored.targets.end()) {
+                    continue;
+                }
+                authored.targets.push_back(path);
+                if ((relationship.mode != eRelationshipModeRemove) && (std::find(found.paths.begin(), found.paths.end(), path) == found.paths.end())) {
+                    warnings->push_back(EffectInstance::tr("%1 is not a defined, active prim in the input scene; %2 targets it anyway.")
+                                            .arg(QString::fromStdString(literal))
+                                            .arg(QString::fromStdString(relationship.name))
+                                            .toStdString());
+                }
+            }
+            resolved->push_back(authored);
+            continue;
+        }
+        authored.targets = found.paths;
+        if (authored.targets.empty()) {
+            if (relationship.mode != eRelationshipModeSet) {
+                continue;
+            }
+            warnings->push_back(SceneNodeAuthoring::describeNoMatch(relationship.pattern, found,
+                                                                    EffectInstance::tr("%1 is set to no targets")
+                                                                        .arg(QString::fromStdString(relationship.name))
+                                                                        .toStdString()));
+        }
+        resolved->push_back(authored);
+    }
+
+    return true;
+} // resolveRelationships
+
+void
+appendRelationshipFacts(const std::vector<AuthoredRelationship>& relationships,
+                        ContentHasher* facts)
+{
+    facts->appendU64(relationships.size());
+    for (const AuthoredRelationship& relationship : relationships) {
+        facts->appendString(relationship.name);
+        facts->appendU64((U64)relationship.mode);
+        facts->appendU64(relationship.targets.size());
+        for (const PXR_NS::SdfPath& target : relationship.targets) {
+            facts->appendString(target.GetString());
+        }
+    }
+}
+
+bool
+authorRelationship(const PXR_NS::UsdPrim& prim,
+                   const AuthoredRelationship& relationship)
+{
+    const PXR_NS::UsdRelationship usdRelationship = prim.CreateRelationship(PXR_NS::TfToken(relationship.name), false);
+
+    if (!usdRelationship) {
+        return false;
+    }
+    switch (relationship.mode) {
+    case eRelationshipModeSet:
+        return usdRelationship.SetTargets(relationship.targets);
+    case eRelationshipModeAppend:
+        for (const PXR_NS::SdfPath& target : relationship.targets) {
+            if (!usdRelationship.AddTarget(target, PXR_NS::UsdListPositionBackOfAppendList)) {
+                return false;
+            }
+        }
+
+        return true;
+    case eRelationshipModePrepend:
+        // Each target goes to the front, so the last goes first to keep the pattern's order.
+        for (std::vector<PXR_NS::SdfPath>::const_reverse_iterator it = relationship.targets.rbegin(); it != relationship.targets.rend(); ++it) {
+            if (!usdRelationship.AddTarget(*it, PXR_NS::UsdListPositionFrontOfPrependList)) {
+                return false;
+            }
+        }
+
+        return true;
+    case eRelationshipModeRemove:
+        for (const PXR_NS::SdfPath& target : relationship.targets) {
+            if (!usdRelationship.RemoveTarget(target)) {
+                return false;
+            }
+        }
+
+        return true;
+    case eRelationshipModeBlock:
+        return usdRelationship.SetTargets(PXR_NS::SdfPathVector());
+    }
+
+    return false;
+}
+
 bool
 isApiSchema(const SchemaKnobMapper::SchemaEntry& entry)
 {
     return (entry.kind == SchemaKnobMapper::eSchemaKindSingleApplyAPI) || (entry.kind == SchemaKnobMapper::eSchemaKindMultipleApplyAPI);
 }
 
-// Applies the schema to prim when it is an API schema, then authors attributes on it.
+// Applies the schema to prim when it is an API schema, then authors attributes and relationships on it.
 bool
 authorPrim(const PXR_NS::UsdPrim& prim,
            const SchemaKnobMapper::SchemaEntry& schema,
            const std::string& instanceName,
            const std::vector<AuthoredAttribute>& attributes,
+           const std::vector<AuthoredRelationship>& relationships,
            const SceneLayerEdit& edit,
            std::string* errorMessage)
 {
@@ -103,6 +278,13 @@ authorPrim(const PXR_NS::UsdPrim& prim,
             return false;
         }
     }
+    for (const AuthoredRelationship& relationship : relationships) {
+        if (!authorRelationship(prim, relationship)) {
+            *errorMessage = EffectInstance::tr("USD could not author %1 on %2.").arg(QString::fromStdString(relationship.name)).arg(primPath).toStdString();
+
+            return false;
+        }
+    }
 
     return true;
 }
@@ -120,11 +302,12 @@ struct USDEditPrim::Implementation {
     AuthoredKnobSet authored;
     std::atomic<bool> guiRefreshPending { false };
 
-    // What the attribute knobs were built from; written on the main thread, read by renders.
+    // What the schema knobs were built from; written on the main thread, read by renders.
     mutable std::mutex lock;
     std::string builtSchema;
     SchemaKnobMapper::SchemaEntry builtEntry;
     std::vector<SchemaAttribute> attributes;
+    std::vector<SchemaRelationship> relationships;
 };
 
 USDEditPrim::USDEditPrim(NodePtr node)
@@ -213,7 +396,8 @@ USDEditPrim::initializeKnobs()
 
     KnobStringPtr unsupported = createKnob<KnobString>(tr("Unsupported Attributes"));
     unsupported->setName(kUSDEditPrimParamUnsupported);
-    unsupported->setHintToolTip(tr("The schema's attributes and relationships no knob can set: arrays, matrices and the like."));
+    unsupported->setHintToolTip(tr("The schema's attributes no knob can set (arrays, matrices and the like), and any attribute or "
+                                   "relationship whose knob name another knob already has."));
     unsupported->setAnimationEnabled(false);
     unsupported->setAsLabel();
     unsupported->setEvaluateOnChange(false);
@@ -281,6 +465,17 @@ USDEditPrim::rebuildSchemaKnobs()
         description = SchemaKnobMapper::SchemaDescription();
     }
 
+    std::vector<SchemaRelationship> oldRelationships;
+    {
+        std::lock_guard<std::mutex> l(_imp->lock);
+        oldRelationships.swap(_imp->relationships);
+    }
+    for (const SchemaRelationship& relationship : oldRelationships) {
+        KnobChoicePtr modeKnob = relationship.mode.lock();
+        if (modeKnob) {
+            deleteKnob(modeKnob.get(), false);
+        }
+    }
     _imp->authored.deleteAll(this);
     KnobPagePtr page = _imp->attributesPage.lock();
     std::vector<SchemaAttribute> attributes;
@@ -301,11 +496,63 @@ USDEditPrim::rebuildSchemaKnobs()
         entry.knob = knob;
         attributes.push_back(entry);
     }
+    std::vector<SchemaRelationship> relationships;
+    for (const SchemaKnobMapper::RelationshipKnob& relationship : description.relationships) {
+        std::string scriptName = SchemaKnobMapper::getRelationshipScriptName(relationship);
+        if (getKnobByName(scriptName) || getKnobByName(scriptName + kUSDEditPrimRelationshipModeSuffix)) {
+            scriptName = "usd_" + scriptName;
+        }
+        const std::string modeName = scriptName + kUSDEditPrimRelationshipModeSuffix;
+        if (!page || getKnobByName(scriptName) || getKnobByName(modeName)) {
+            skipped.push_back(relationship.name);
+            continue;
+        }
+        SchemaRelationship entry;
+        entry.description = relationship;
+        entry.pattern = std::make_shared<PrimSelector>();
+        entry.matches = std::make_shared<PrimPatternCache>();
+        QString purpose = tr("The prims the relationship %1 targets, which the mode beside it sets, adds or removes.").arg(QString::fromStdString(relationship.name));
+        if (!relationship.documentation.empty()) {
+            purpose += QLatin1Char(' ') + QString::fromStdString(relationship.documentation);
+        }
+        KnobStringPtr patternKnob = entry.pattern->createDetached(this, scriptName, QString::fromStdString(SchemaKnobMapper::getKnobLabel(scriptName)), purpose);
+        _imp->authored.add(this, page, patternKnob, AuthoredKnobSet::eSubjectRelationship);
+
+        KnobChoicePtr modeKnob = createKnob<KnobChoice>(QString::fromStdString(SchemaKnobMapper::getKnobLabel(modeName)));
+        modeKnob->setName(modeName);
+        modeKnob->setHintToolTip(tr("How the node writes the targets of %1. Changing the mode turns the relationship's toggle on.")
+                                     .arg(QString::fromStdString(relationship.name)));
+        {
+            std::vector<ChoiceOption> options;
+            options.push_back(ChoiceOption("set", tr("Set").toStdString(),
+                                           tr("The prims the pattern selects become the targets, replacing the input's. A blank "
+                                              "pattern, or one that selects nothing, sets no targets.")
+                                               .toStdString()));
+            options.push_back(ChoiceOption("append", tr("Append").toStdString(),
+                                           tr("Adds the prims the pattern selects after the input's targets.").toStdString()));
+            options.push_back(ChoiceOption("prepend", tr("Prepend").toStdString(),
+                                           tr("Adds the prims the pattern selects before the input's targets.").toStdString()));
+            options.push_back(ChoiceOption("remove", tr("Remove").toStdString(),
+                                           tr("Takes the prims the pattern selects out of the input's targets.").toStdString()));
+            options.push_back(ChoiceOption("block", tr("Block").toStdString(),
+                                           tr("The relationship targets nothing, whatever the input says; the pattern is not "
+                                              "used.")
+                                               .toStdString()));
+            modeKnob->populateChoices(options);
+        }
+        modeKnob->setDefaultValue((int)eRelationshipModeSet);
+        modeKnob->setAnimationEnabled(false);
+        page->addKnob(modeKnob);
+        _imp->authored.addTrigger(patternKnob, modeKnob);
+        entry.mode = modeKnob;
+        relationships.push_back(entry);
+    }
     {
         std::lock_guard<std::mutex> l(_imp->lock);
         _imp->builtSchema = selected;
         _imp->builtEntry = description.schema;
         _imp->attributes = attributes;
+        _imp->relationships = relationships;
     }
 
     KnobStringPtr unsupported = _imp->unsupported.lock();
@@ -355,7 +602,6 @@ USDEditPrim::knobChanged(KnobI* k,
 
         return true;
     }
-
     return _imp->authored.onKnobChanged(k, reason);
 }
 
@@ -400,12 +646,14 @@ USDEditPrim::renderScene(const SceneRenderActionArgs& args,
     const ModeEnum mode = getMode();
     SchemaKnobMapper::SchemaEntry schema;
     std::vector<SchemaAttribute> built;
+    std::vector<SchemaRelationship> builtRelationships;
     bool hasSchema = false;
     {
         std::lock_guard<std::mutex> l(_imp->lock);
         hasSchema = !_imp->builtSchema.empty();
         schema = _imp->builtEntry;
         built = _imp->attributes;
+        builtRelationships = _imp->relationships;
     }
     const bool applies = hasSchema && isApiSchema(schema);
     KnobStringPtr instanceKnob = _imp->instanceName.lock();
@@ -422,8 +670,10 @@ USDEditPrim::renderScene(const SceneRenderActionArgs& args,
     }
 
     std::vector<AuthoredAttribute> attributes;
+    std::vector<PendingRelationship> pending;
     {
         std::map<KnobI*, const SchemaAttribute*> byKnob;
+        std::map<KnobI*, const SchemaRelationship*> relationshipByKnob;
         std::vector<KnobIPtr> held;
         for (const SchemaAttribute& attribute : built) {
             KnobIPtr knob = attribute.knob.lock();
@@ -432,7 +682,29 @@ USDEditPrim::renderScene(const SceneRenderActionArgs& args,
                 held.push_back(knob);
             }
         }
-        _imp->authored.forEachAuthored([&byKnob, &attributes](const KnobIPtr& knob) {
+        std::map<const SchemaRelationship*, KnobChoicePtr> modeByRelationship;
+        for (const SchemaRelationship& relationship : builtRelationships) {
+            KnobIPtr knob = relationship.pattern->getKnob();
+            KnobChoicePtr modeKnob = relationship.mode.lock();
+            if (knob && modeKnob) {
+                relationshipByKnob[knob.get()] = &relationship;
+                modeByRelationship[&relationship] = modeKnob;
+                held.push_back(knob);
+                held.push_back(modeKnob);
+            }
+        }
+        _imp->authored.forEachAuthored([&byKnob, &relationshipByKnob, &modeByRelationship, &attributes, &pending, &instanceName](const KnobIPtr& knob) {
+            std::map<KnobI*, const SchemaRelationship*>::const_iterator relationship = relationshipByKnob.find(knob.get());
+            if (relationship != relationshipByKnob.end()) {
+                PendingRelationship entry;
+                entry.name = SchemaKnobMapper::getRelationshipName(relationship->second->description, instanceName);
+                entry.mode = getRelationshipMode(modeByRelationship[relationship->second]);
+                entry.pattern = relationship->second->pattern->getExpression();
+                entry.matches = relationship->second->matches;
+                pending.push_back(entry);
+
+                return;
+            }
             std::map<KnobI*, const SchemaAttribute*>::const_iterator found = byKnob.find(knob.get());
             if (found == byKnob.end()) {
                 return;
@@ -448,6 +720,8 @@ USDEditPrim::renderScene(const SceneRenderActionArgs& args,
     ContentHasher facts;
     SceneNodeAuthoring::appendUpstreamMetadata(upstream, &facts);
     SceneLayerMemo::AuthorFunc author;
+    std::vector<AuthoredRelationship> relationships;
+    std::vector<std::string> warnings;
 
     if (mode == eModeEdit) {
         const std::string pattern = _imp->primPattern.getExpression();
@@ -456,9 +730,16 @@ USDEditPrim::renderScene(const SceneRenderActionArgs& args,
 
             return eStatusFailed;
         }
+        // Resolved before the gate, so relationships with nothing to author do not make the node an edit.
+        if (!upstream.isEmpty() && !PrimSelector::isBlank(pattern)
+            && !resolveRelationships(pending, upstream, args.context, &relationships, &warnings, errorMessage)) {
+            setPersistentMessage(eMessageTypeError, *errorMessage);
+
+            return eStatusFailed;
+        }
         std::vector<PXR_NS::SdfPath> matches;
         SceneNodeAuthoring::PatternMatches found;
-        if (!upstream.isEmpty() && !PrimSelector::isBlank(pattern) && (applies || !attributes.empty())) {
+        if (!upstream.isEmpty() && !PrimSelector::isBlank(pattern) && (applies || !attributes.empty() || !relationships.empty())) {
             SceneQueryPool::Lease lease;
             if (!SceneNodeAuthoring::matchPattern(&_imp->matches, upstream, pattern, args.context, 0, SceneNodeAuthoring::PatternFilter(), &lease, &found, errorMessage)) {
                 setPersistentMessage(eMessageTypeError, *errorMessage);
@@ -484,8 +765,9 @@ USDEditPrim::renderScene(const SceneRenderActionArgs& args,
         for (const PXR_NS::SdfPath& path : matches) {
             facts.appendString(path.GetString());
         }
-        author = [matches, schema, applies, instanceName, attributes](const SceneLayerEdit& edit,
-                                                                      std::string* error) {
+        appendRelationshipFacts(relationships, &facts);
+        author = [matches, schema, applies, instanceName, attributes, relationships](const SceneLayerEdit& edit,
+                                                                                     std::string* error) {
             PXR_NS::UsdStageRefPtr stage = SceneNodeAuthoring::openLayerStage(edit, error);
             if (!stage) {
                 if (error->empty()) {
@@ -501,7 +783,7 @@ USDEditPrim::renderScene(const SceneRenderActionArgs& args,
 
                     return false;
                 }
-                if (!authorPrim(prim, applies ? schema : SchemaKnobMapper::SchemaEntry(), instanceName, attributes, edit, error)) {
+                if (!authorPrim(prim, applies ? schema : SchemaKnobMapper::SchemaEntry(), instanceName, attributes, relationships, edit, error)) {
                     return false;
                 }
             }
@@ -564,9 +846,15 @@ USDEditPrim::renderScene(const SceneRenderActionArgs& args,
             facts.appendString(missing[i].GetString());
             facts.appendBool(missingTyped[i]);
         }
+        if (!resolveRelationships(pending, upstream, args.context, &relationships, &warnings, errorMessage)) {
+            setPersistentMessage(eMessageTypeError, *errorMessage);
+
+            return eStatusFailed;
+        }
+        appendRelationshipFacts(relationships, &facts);
         const bool typed = hasSchema && (schema.kind == SchemaKnobMapper::eSchemaKindConcreteTyped);
-        author = [path, missing, missingTyped, schema, typed, applies, instanceName, attributes](const SceneLayerEdit& edit,
-                                                                                                 std::string* error) {
+        author = [path, missing, missingTyped, schema, typed, applies, instanceName, attributes, relationships](const SceneLayerEdit& edit,
+                                                                                                                std::string* error) {
             PXR_NS::UsdStageRefPtr stage = SceneNodeAuthoring::openLayerStage(edit, error);
             if (!stage) {
                 if (error->empty()) {
@@ -603,7 +891,7 @@ USDEditPrim::renderScene(const SceneRenderActionArgs& args,
                 return false;
             }
 
-            return authorPrim(prim, applies ? schema : SchemaKnobMapper::SchemaEntry(), instanceName, attributes, edit, error);
+            return authorPrim(prim, applies ? schema : SchemaKnobMapper::SchemaEntry(), instanceName, attributes, relationships, edit, error);
         };
     }
 
@@ -617,7 +905,15 @@ USDEditPrim::renderScene(const SceneRenderActionArgs& args,
 
         return eStatusFailed;
     }
-    clearPersistentMessage(false);
+    if (warnings.empty()) {
+        clearPersistentMessage(false);
+    } else {
+        std::string text;
+        for (const std::string& warning : warnings) {
+            text += (text.empty() ? std::string() : std::string("\n")) + warning;
+        }
+        setPersistentMessage(eMessageTypeWarning, text);
+    }
 
     return eStatusOK;
 } // USDEditPrim::renderScene

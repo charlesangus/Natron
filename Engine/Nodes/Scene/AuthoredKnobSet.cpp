@@ -56,21 +56,49 @@ isRestoring(KnobHolder* holder)
 
     return project && project->isLoadingProject();
 }
+
+// Setting an expression bypasses knobChanged().
+void
+connectExpressionHook(const KnobIPtr& knob,
+                      const KnobBoolPtr& authored)
+{
+    KnobSignalSlotHandlerPtr handler = knob->getSignalSlotHandler();
+
+    if (!handler) {
+        return;
+    }
+    const KnobIWPtr weakKnob = knob;
+    const KnobBoolWPtr weakAuthored = authored;
+    QObject::connect(handler.get(), &KnobSignalSlotHandler::expressionChanged, handler.get(), [weakKnob, weakAuthored](int dimension) {
+        KnobIPtr value = weakKnob.lock();
+        KnobBoolPtr companion = weakAuthored.lock();
+        if ( !value || !companion || value->getExpression(dimension).empty() || companion->getValue() ) {
+            return;
+        }
+        if ( isRestoring( value->getHolder() ) ) {
+            return;
+        }
+        companion->setValue(true); }, Qt::DirectConnection);
+}
 } // anonymous namespace
 
 KnobBoolPtr
 AuthoredKnobSet::add(KnobHolder* holder,
                      const KnobPagePtr& page,
-                     const KnobIPtr& knob)
+                     const KnobIPtr& knob,
+                     SubjectEnum subject)
 {
     KnobBoolPtr authored = AppManager::createKnob<KnobBool>(holder, std::string());
     const QString label = QString::fromStdString(knob->getLabel());
+    const QString tooltip = (subject == eSubjectRelationship)
+        ? EffectInstance::tr("Whether %1 writes an opinion. Off, the node leaves the relationship as its "
+                             "input scene has it. Editing %1 or its mode turns this on; restoring both to "
+                             "their defaults turns it off.")
+        : EffectInstance::tr("Whether %1 writes an opinion. Off, the node leaves the attribute as its input "
+                             "scene has it. Editing %1 turns this on; restoring %1 to its default turns it off.");
 
     authored->setName(knob->getName() + "Authored");
-    authored->setHintToolTip(EffectInstance::tr("Whether %1 writes an opinion. Off, the node leaves the attribute as its input "
-                                                "scene has it. Editing %1 turns this on; restoring %1 to its default turns it off.")
-                                 .arg(label)
-                                 .toStdString());
+    authored->setHintToolTip(tooltip.arg(label).toStdString());
     authored->setAnimationEnabled(false);
     authored->setDefaultValue(false);
     authored->setAddNewLine(false);
@@ -84,35 +112,70 @@ AuthoredKnobSet::add(KnobHolder* holder,
         pair.authored = authored;
         _pairs.push_back(pair);
     }
-
-    // Setting an expression bypasses knobChanged().
-    KnobSignalSlotHandlerPtr handler = knob->getSignalSlotHandler();
-    if (handler) {
-        const KnobIWPtr weakValue = knob;
-        const KnobBoolWPtr weakAuthored = authored;
-        QObject::connect(handler.get(), &KnobSignalSlotHandler::expressionChanged, handler.get(), [weakValue, weakAuthored](int dimension) {
-            KnobIPtr value = weakValue.lock();
-            KnobBoolPtr companion = weakAuthored.lock();
-            if ( !value || !companion || value->getExpression(dimension).empty() || companion->getValue() ) {
-                return;
-            }
-            if ( isRestoring( value->getHolder() ) ) {
-                return;
-            }
-            companion->setValue(true); }, Qt::DirectConnection);
-    }
+    connectExpressionHook(knob, authored);
 
     return authored;
+}
+
+bool
+AuthoredKnobSet::addTrigger(const KnobIPtr& valueKnob,
+                            const KnobIPtr& trigger)
+{
+    KnobBoolPtr authored;
+    {
+        std::lock_guard<std::mutex> l(_lock);
+        for (Pair& pair : _pairs) {
+            KnobIPtr value = pair.value.lock();
+            if (value && (value == valueKnob)) {
+                pair.triggers.push_back(trigger);
+                authored = pair.authored.lock();
+                break;
+            }
+        }
+    }
+    if (!authored) {
+        return false;
+    }
+    connectExpressionHook(trigger, authored);
+
+    return true;
+}
+
+bool
+AuthoredKnobSet::findPair(const KnobI* knob,
+                          Pair* found) const
+{
+    std::lock_guard<std::mutex> l(_lock);
+
+    for (const Pair& pair : _pairs) {
+        KnobIPtr value = pair.value.lock();
+        bool match = value && (value.get() == knob);
+        for (std::size_t i = 0; !match && (i < pair.triggers.size()); ++i) {
+            KnobIPtr trigger = pair.triggers[i].lock();
+            match = trigger && (trigger.get() == knob);
+        }
+        if (match) {
+            *found = pair;
+
+            return true;
+        }
+    }
+
+    return false;
 }
 
 bool
 AuthoredKnobSet::onKnobChanged(KnobI* k,
                                ValueChangedReasonEnum reason)
 {
-    KnobBoolPtr authored = getCompanion(k);
+    Pair pair;
 
-    if (!authored) {
+    if (!findPair(k, &pair)) {
         return false;
+    }
+    KnobBoolPtr authored = pair.authored.lock();
+    if (!authored) {
+        return true;
     }
     if (isRestoring(k->getHolder())) {
         return true;
@@ -125,13 +188,24 @@ AuthoredKnobSet::onKnobChanged(KnobI* k,
             authored->setValue(true);
         }
         break;
-    case eValueChangedReasonRestoreDefault:
-        // A reset of one dimension of several leaves the others' edits authored.
-        k->computeHasModifications();
-        if (!k->hasModifications() && authored->getValue()) {
+    case eValueChangedReasonRestoreDefault: {
+        // A reset of one dimension of several, or of one knob of the pair and its triggers, leaves
+        // the others' edits authored.
+        std::vector<KnobIWPtr> knobs = pair.triggers;
+        knobs.push_back(pair.value);
+        bool modified = false;
+        for (const KnobIWPtr& weak : knobs) {
+            KnobIPtr knob = weak.lock();
+            if (knob) {
+                knob->computeHasModifications();
+                modified = modified || knob->hasModifications();
+            }
+        }
+        if (!modified && authored->getValue()) {
             authored->setValue(false);
         }
         break;
+    }
     case eValueChangedReasonPluginEdited:
     case eValueChangedReasonTimeChanged:
     case eValueChangedReasonSlaveRefresh:

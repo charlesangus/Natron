@@ -89,7 +89,7 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
   - verify: `KeyerFinish_Test` checks each function against a double reference over values including -0.5, 0, 0.5, 1 and 4. HDR passes through every replace method, and outside wins.
   - size: M
 
-- [ ] M317.P1.T2 — Colour-difference maths header
+- [x] M317.P1.T2 — Colour-difference maths header
   - files: `Engine/Nodes/Keyer/ColorDifferenceMath.h` (new), `Tests/Native/ColorDifferenceMath_Test.cpp` (new)
   - approach:
     - Port PIK's colour-difference alpha (`PIK.cpp`): the screen channel minus `redWeight` times red plus `blueGreenWeight` times the complementary channel, over the same for the screen; Pick deriving the screen type from the colour; luminance match with screen range; luminance level with its enable; screen subtraction (fg minus (1 - alpha) times the screen).
@@ -316,3 +316,6 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
   - The screen subtraction is not clamped. Upstream clamped negative results to 0.
   - Autolevels rule: with S the screen channel and P and L the larger and smaller of the others, a pixel changes only when it is nearer the secondary colour than the screen primary and more than half saturated, through continuous ramps. The corrected colour feeds both the key and the screen subtraction.
   - Luminance match, screen range and luminance level also have no upstream code (`PIK.cpp:120` DISABLE_LM). They are being designed here, like autolevels.
+- 2026-12-18 — P1.T2 is complete. Its standalone maths test passes 18/18 with the bundled gtest.
+  - Luminance match: `gain = Ys / (screenRange · max(Yf, Ys))`, `alpha' = max(1 - (1 - alpha)·gain, min(alpha, 0))`. At the default range of 1 it leaves pixels no brighter than the screen alone. Lower ranges key screen noise harder.
+  - Luminance level: `alpha' = 1 - (1 - alpha) / (1 + level·max(0, (Yf - Ys)/Ys))`. It is independent of luminance match and has its own enable, as the Scope lists it. A level of 0 is identity.

@@ -71,6 +71,7 @@ const RectI kSmall(0, 0, 4, 4);
 const char* const kComponentIds[] = { "none", "luminance", "invertedLuminance", "alpha", "invertedAlpha" };
 const char* const kReplaceIds[] = { "none", "source", "hardColor", "softColor" };
 const char* const kSourceAlphaIds[] = { "ignore", "addToInsideMask", "normal" };
+const char* const kViewIds[] = { "source", "sourceAlpha", "screenMatte", "insideMask", "outsideMask", "combinedMatte", "status", "intermediateResult", "finalResult" };
 
 enum {
     eComponentNone = 0,
@@ -91,6 +92,19 @@ enum {
     eSourceAlphaIgnore = 0,
     eSourceAlphaAddToInside,
     eSourceAlphaNormal
+};
+
+enum {
+    eViewSource = 0,
+    eViewSourceAlpha,
+    eViewScreenMatte,
+    eViewInsideMask,
+    eViewOutsideMask,
+    eViewCombinedMatte,
+    eViewStatus,
+    eViewIntermediateResult,
+    eViewFinalResult,
+    eViewCount
 };
 
 // The node keys in float and the expectations are computed in double, on inputs chosen so that
@@ -271,6 +285,20 @@ replaceAdd(int mode,
     }
 }
 
+double
+clipMatte(const KeySettings& s,
+          double matte)
+{
+    if (matte <= s.clipBlack) {
+        return 0.;
+    }
+    if (matte >= s.clipWhite) {
+        return 1.;
+    }
+
+    return (matte - s.clipBlack) / (s.clipWhite - s.clipBlack);
+}
+
 // The key as the node's documentation states it, in double. fg is the Source's RGBA; screen is
 // null for Screen Color; inside and outside are the mask inputs' RGBA, null when unconnected.
 // spatialMatte, when given, is the matte after the spatial steps, which stands for the clip.
@@ -294,16 +322,7 @@ referenceKey(const KeySettings& s,
         color[c] = fg[c] - despill * screen[c];
     }
 
-    double clipped;
-    if (spatialMatte) {
-        clipped = *spatialMatte;
-    } else if (matte <= s.clipBlack) {
-        clipped = 0.;
-    } else if (matte >= s.clipWhite) {
-        clipped = 1.;
-    } else {
-        clipped = (matte - s.clipBlack) / (s.clipWhite - s.clipBlack);
-    }
+    const double clipped = spatialMatte ? *spatialMatte : clipMatte(s, matte);
     const double held = unit(matte);
     for (int c = 0; c < 3; ++c) {
         if (clipped > held) {
@@ -341,6 +360,75 @@ referenceKey(const KeySettings& s,
         }
     }
     out[3] = alpha;
+}
+
+// The screen matte after the clip, before the masks.
+double
+referenceScreenMatte(const KeySettings& s,
+                     const double w[3],
+                     const double fg[4],
+                     const double* screenIn)
+{
+    const double* screen = screenIn ? screenIn : s.screenColor;
+    const double amount = screenAmount(fg, screen, s.alphaBias, s.screenBalance);
+
+    return clipMatte(s, 1. - s.screenGain * tonalGain(s, luma(w, fg)) * amount);
+}
+
+// The view's output as the node's documentation states it, for a Source with alpha. The arguments
+// are referenceKey()'s.
+void
+referenceView(int view,
+              const KeySettings& s,
+              const double w[3],
+              const double fg[4],
+              const double* screen,
+              const double* inside,
+              const double* outside,
+              double out[4])
+{
+    double value = 0.;
+    double key[4];
+
+    switch (view) {
+    case eViewSource:
+        std::copy(fg, fg + 4, out);
+
+        return;
+    case eViewIntermediateResult:
+        std::copy(fg, fg + 3, out);
+        out[3] = referenceScreenMatte(s, w, fg, screen);
+
+        return;
+    case eViewSourceAlpha:
+        value = unit(fg[3]);
+        break;
+    case eViewScreenMatte:
+        value = referenceScreenMatte(s, w, fg, screen);
+        break;
+    case eViewInsideMask:
+        value = inside ? maskValue(s.insideComponent, w, inside) : 0.;
+        if (s.sourceAlpha == eSourceAlphaAddToInside) {
+            value = (std::max)(value, unit(fg[3]));
+        }
+        break;
+    case eViewOutsideMask:
+        value = outside ? maskValue(s.outsideComponent, w, outside) : 0.;
+        break;
+    case eViewCombinedMatte:
+        referenceKey(s, w, fg, screen, inside, outside, key);
+        value = key[3];
+        break;
+    case eViewStatus:
+        referenceKey(s, w, fg, screen, inside, outside, key);
+        value = (key[3] <= 0.) ? 0. : ((key[3] >= 1.) ? 1. : 0.5);
+        break;
+    default:
+        referenceKey(s, w, fg, screen, inside, outside, out);
+
+        return;
+    }
+    std::fill(out, out + 4, value);
 }
 
 std::vector<double>
@@ -422,6 +510,38 @@ distanceToEdge(const RectI& box,
     }
 
     return (std::min)((std::min)(x - box.x1, box.x2 - 1 - x), (std::min)(y - box.y1, box.y2 - 1 - y)) + 1;
+}
+
+const RectI kPlateWindow(0, 0, 16, 8);
+const double kPlateScreen[3] = { 0.05, 0.7, 0.1 };
+const double kPlateFg[3] = { 0.6, 0.4, 0.3 };
+
+// The synthetic greenscreen plate keyed by a keyer, with the pixels the keyer reads.
+struct PlateKeyer {
+    NodePtr plate;
+    NodePtr keyer;
+    // The plate's region of definition, the only pixels the keyer has an image for.
+    RectI region;
+    RenderedPlane pixels;
+    bool masks;
+    RenderedPlane insidePixels;
+    RenderedPlane outsidePixels;
+
+    PlateKeyer()
+        : masks(false)
+    {
+    }
+};
+
+// Plate keyed with the plate's own screen colour.
+KeySettings
+plateSettings()
+{
+    KeySettings s;
+
+    std::copy(kPlateScreen, kPlateScreen + 3, s.screenColor);
+
+    return s;
 }
 
 } // namespace
@@ -552,6 +672,101 @@ protected:
         ASSERT_TRUE(bool(*plate));
         *keyer = makeKeyer(*plate);
         ASSERT_TRUE(bool(*keyer));
+    }
+
+    // A rectangle of kPlateFg over a border of kPlateScreen with a linear falloff, as in
+    // GreenscreenPlate, with the given alphas, keyed by a fresh keyer. With masks, a horizontal
+    // grey ramp feeds the Inside Mask and a vertical alpha ramp the Outside Mask, both running
+    // past [0, 1].
+    void makePlateKeyer(double fgAlpha,
+                        double screenAlpha,
+                        bool masks,
+                        PlateKeyer* p)
+    {
+        NativeShapeTest::resetProject(getApp(), kPlateWindow.width(), kPlateWindow.height());
+        p->plate = createNode(QString::fromUtf8(PLUGINID_NATRON_RECTANGLE), PLUGIN_MAJOR_NATRON_RECTANGLE);
+        ASSERT_TRUE(bool(p->plate));
+        ASSERT_TRUE(setKnobValues(p->plate, kNativeGeneratorParamBottomLeft, { 4.25, 2. }));
+        ASSERT_TRUE(setKnobValues(p->plate, kNativeGeneratorParamSize, { 8., 4. }));
+        ASSERT_TRUE(setKnobValue(p->plate, kShapeParamFalloff, "linear"));
+        ASSERT_TRUE(setKnobValues(p->plate, kShapeParamColor0, rgba(kPlateScreen, screenAlpha)));
+        ASSERT_TRUE(setKnobValues(p->plate, kShapeParamColor1, rgba(kPlateFg, fgAlpha)));
+        p->keyer = makeKeyer(p->plate);
+        ASSERT_TRUE(bool(p->keyer));
+        ASSERT_TRUE(NativeShapeTest::renderRgba(p->plate, kPlateWindow, &p->pixels));
+
+        const EffectInstancePtr effect = p->plate->getEffectInstance();
+        RectD rod;
+        bool isProjectFormat = false;
+        ASSERT_EQ(eStatusOK, effect->getRegionOfDefinition_public(effect->getRenderHash(), kTime, RenderScale::identity, ViewIdx(0), &rod, &isProjectFormat));
+        p->region = rod.toPixelEnclosing(0, 1.).intersect(kPlateWindow);
+        ASSERT_FALSE(p->region.isNull());
+
+        p->masks = masks;
+        if (!masks) {
+            return;
+        }
+        NodePtr inside = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP), PLUGIN_MAJOR_NATRON_RAMP);
+        NodePtr outside = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP), PLUGIN_MAJOR_NATRON_RAMP);
+        ASSERT_TRUE(bool(inside) && bool(outside));
+        ASSERT_TRUE(setKnobValues(inside, kRampParamPoint0, { 0., 4. }));
+        ASSERT_TRUE(setKnobValues(inside, kRampParamPoint1, { 16., 4. }));
+        ASSERT_TRUE(setKnobValues(inside, kRampParamColor0, { -0.5, -0.5, -0.5, 1. }));
+        ASSERT_TRUE(setKnobValues(inside, kRampParamColor1, { 1.5, 1.5, 1.5, 1. }));
+        ASSERT_TRUE(setKnobValues(outside, kRampParamPoint0, { 8., 0. }));
+        ASSERT_TRUE(setKnobValues(outside, kRampParamPoint1, { 8., 8. }));
+        ASSERT_TRUE(setKnobValues(outside, kRampParamColor0, { 0., 0., 0., -0.3 }));
+        ASSERT_TRUE(setKnobValues(outside, kRampParamColor1, { 0., 0., 0., 1.2 }));
+        connectNodes(inside, p->keyer, kScreenKeyerInputInsideMask, true);
+        connectNodes(outside, p->keyer, kScreenKeyerInputOutsideMask, true);
+        ASSERT_TRUE(NativeShapeTest::renderRgba(inside, kPlateWindow, &p->insidePixels));
+        ASSERT_TRUE(NativeShapeTest::renderRgba(outside, kPlateWindow, &p->outsidePixels));
+    }
+
+    // Renders the plate keyer in view with s and checks every pixel of the plate's region against
+    // referenceView(), except where skip(final alpha) holds. Returns the pixels checked.
+    int expectViewOnPlate(const PlateKeyer& p,
+                          int view,
+                          const KeySettings& s,
+                          const std::function<bool(double)>& skip,
+                          const std::string& what)
+    {
+        apply(p.keyer, s);
+        EXPECT_TRUE(setKnobValue(p.keyer, kScreenKeyerParamView, kViewIds[view]));
+        double w[3];
+        workingLuma(w);
+        RenderedPlane out;
+        if (!NativeShapeTest::renderRgba(p.keyer, kPlateWindow, &out)) {
+            ADD_FAILURE() << what << ": render failed";
+
+            return 0;
+        }
+        int checked = 0;
+        for (int y = p.region.y1; y < p.region.y2; ++y) {
+            for (int x = p.region.x1; x < p.region.x2; ++x) {
+                double fg[4];
+                double inside[4];
+                double outside[4];
+                for (int c = 0; c < 4; ++c) {
+                    fg[c] = NativeShapeTest::at(p.pixels, x, y, c);
+                    inside[c] = p.masks ? NativeShapeTest::at(p.insidePixels, x, y, c) : 0.;
+                    outside[c] = p.masks ? NativeShapeTest::at(p.outsidePixels, x, y, c) : 0.;
+                }
+                const double* insideIn = p.masks ? inside : NULL;
+                const double* outsideIn = p.masks ? outside : NULL;
+                double key[4];
+                referenceKey(s, w, fg, NULL, insideIn, outsideIn, key);
+                if (skip && skip(key[3])) {
+                    continue;
+                }
+                double expected[4];
+                referenceView(view, s, w, fg, NULL, insideIn, outsideIn, expected);
+                expectPixel(out, x, y, expected, what);
+                ++checked;
+            }
+        }
+
+        return checked;
     }
 
     void setSpatial(const NodePtr& keyer,
@@ -1626,4 +1841,273 @@ TEST_F(NativeScreenKeyerTest, SpatialDirectAndScheduledAgreeWithNoUnplannedPull)
             EXPECT_EQ(0, unplannedPulls[i]) << "mipmap " << mipmapLevel << ", pool " << poolSizes[i];
         }
     }
+}
+
+// Unpremultiply Result is enabled in Final Result only, and changes no other view's output.
+TEST_F(NativeScreenKeyerTest, UnpremultiplyResultIsForFinalResultOnly)
+{
+    const double fg[4] = { 0.3, 0.6, 0.25, 1. };
+    NodePtr source = makeConstant(std::vector<double>(fg, fg + 4));
+    NodePtr keyer = makeKeyer(source);
+    ASSERT_TRUE(bool(source) && bool(keyer));
+    KnobIPtr unpremultiply = keyer->getKnobByName(kScreenKeyerParamUnpremultiplyResult);
+    ASSERT_TRUE(bool(unpremultiply));
+    KeySettings s;
+    s.screenColor[1] = 0.8;
+    s.screenColor[2] = 0.1;
+    for (int view = 0; view < eViewCount; ++view) {
+        ASSERT_TRUE(setKnobValue(keyer, kScreenKeyerParamView, kViewIds[view]));
+        EXPECT_EQ(view == eViewFinalResult, unpremultiply->isEnabled(0)) << kViewIds[view];
+        if (view == eViewFinalResult) {
+            continue;
+        }
+        RenderedPlane on;
+        RenderedPlane off;
+        s.unpremultiplyResult = true;
+        apply(keyer, s);
+        ASSERT_TRUE(NativeShapeTest::renderRgba(keyer, kSmall, &on));
+        s.unpremultiplyResult = false;
+        apply(keyer, s);
+        ASSERT_TRUE(NativeShapeTest::renderRgba(keyer, kSmall, &off));
+        EXPECT_TRUE(NativeShapeTest::sameAsWhole(off, on)) << kViewIds[view];
+    }
+}
+
+// Source outputs the plate as it is, whatever the masks and the spatial steps.
+TEST_F(NativeScreenKeyerTest, ViewSource)
+{
+    PlateKeyer p;
+    makePlateKeyer(1., 0.4, true, &p);
+    ASSERT_FALSE(HasFatalFailure());
+    KeySettings s = plateSettings();
+    s.insideComponent = eComponentLuminance;
+    s.outsideComponent = eComponentAlpha;
+    EXPECT_GT(expectViewOnPlate(p, eViewSource, s, std::function<bool(double)>(), "source"), 0);
+    setSpatial(p.keyer, kScreenKeyerParamScreenSoftness, 3.);
+    EXPECT_GT(expectViewOnPlate(p, eViewSource, s, std::function<bool(double)>(), "source, softness"), 0);
+}
+
+// Source Alpha is the plate's alpha held to [0, 1] in all four channels.
+TEST_F(NativeScreenKeyerTest, ViewSourceAlpha)
+{
+    PlateKeyer p;
+    makePlateKeyer(1.4, 0.3, false, &p);
+    ASSERT_FALSE(HasFatalFailure());
+    ASSERT_GT(NativeShapeTest::at(p.pixels, 8, 4, 3), 1.f);
+    EXPECT_GT(expectViewOnPlate(p, eViewSourceAlpha, plateSettings(), std::function<bool(double)>(), "source alpha"), 0);
+}
+
+// Screen Matte is the clipped matte before the masks; with a spatial step on, it is the matte
+// after the step, which with no mask is Final Result's alpha.
+TEST_F(NativeScreenKeyerTest, ViewScreenMatte)
+{
+    PlateKeyer p;
+    makePlateKeyer(1., 1., true, &p);
+    ASSERT_FALSE(HasFatalFailure());
+    KeySettings s = plateSettings();
+    s.clipBlack = 0.1;
+    s.clipWhite = 0.8;
+    s.insideComponent = eComponentLuminance;
+    s.outsideComponent = eComponentAlpha;
+    s.sourceAlpha = eSourceAlphaNormal;
+    EXPECT_GT(expectViewOnPlate(p, eViewScreenMatte, s, std::function<bool(double)>(), "screen matte"), 0);
+
+    s.insideComponent = eComponentNone;
+    s.outsideComponent = eComponentNone;
+    s.sourceAlpha = eSourceAlphaIgnore;
+    apply(p.keyer, s);
+    setSpatial(p.keyer, kScreenKeyerParamScreenSoftness, 2.);
+    RenderedPlane matte;
+    RenderedPlane result;
+    ASSERT_TRUE(setKnobValue(p.keyer, kScreenKeyerParamView, "screenMatte"));
+    ASSERT_TRUE(NativeShapeTest::renderRgba(p.keyer, kPlateWindow, &matte));
+    ASSERT_TRUE(setKnobValue(p.keyer, kScreenKeyerParamView, "finalResult"));
+    ASSERT_TRUE(NativeShapeTest::renderRgba(p.keyer, kPlateWindow, &result));
+    double w[3];
+    workingLuma(w);
+    int softened = 0;
+    for (int y = p.region.y1; y < p.region.y2; ++y) {
+        for (int x = p.region.x1; x < p.region.x2; ++x) {
+            const float alpha = NativeShapeTest::at(result, x, y, 3);
+            for (int c = 0; c < 4; ++c) {
+                EXPECT_NEAR(alpha, NativeShapeTest::at(matte, x, y, c), 1e-6) << "(" << x << ", " << y << "), channel " << c;
+            }
+            double fg[4];
+            for (int c = 0; c < 4; ++c) {
+                fg[c] = NativeShapeTest::at(p.pixels, x, y, c);
+            }
+            if (std::abs(alpha - referenceScreenMatte(s, w, fg, NULL)) > 0.01) {
+                ++softened;
+            }
+        }
+    }
+    EXPECT_GT(softened, 0);
+}
+
+// Inside Mask is the inside ramp read through its component and held to [0, 1], raised to the
+// plate's alpha by Add To Inside Mask.
+TEST_F(NativeScreenKeyerTest, ViewInsideMask)
+{
+    PlateKeyer p;
+    makePlateKeyer(0.6, 0.3, true, &p);
+    ASSERT_FALSE(HasFatalFailure());
+    KeySettings s = plateSettings();
+    s.insideComponent = eComponentLuminance;
+    s.outsideComponent = eComponentAlpha;
+    EXPECT_GT(expectViewOnPlate(p, eViewInsideMask, s, std::function<bool(double)>(), "inside mask"), 0);
+    s.sourceAlpha = eSourceAlphaAddToInside;
+    EXPECT_GT(expectViewOnPlate(p, eViewInsideMask, s, std::function<bool(double)>(), "inside mask, add to inside"), 0);
+    s.insideComponent = eComponentNone;
+    s.sourceAlpha = eSourceAlphaIgnore;
+    EXPECT_GT(expectViewOnPlate(p, eViewInsideMask, s, std::function<bool(double)>(), "inside mask, none"), 0);
+}
+
+// Outside Mask is the outside ramp's alpha held to [0, 1].
+TEST_F(NativeScreenKeyerTest, ViewOutsideMask)
+{
+    PlateKeyer p;
+    makePlateKeyer(1., 1., true, &p);
+    ASSERT_FALSE(HasFatalFailure());
+    KeySettings s = plateSettings();
+    s.insideComponent = eComponentLuminance;
+    s.outsideComponent = eComponentAlpha;
+    EXPECT_GT(expectViewOnPlate(p, eViewOutsideMask, s, std::function<bool(double)>(), "outside mask"), 0);
+    s.outsideComponent = eComponentInvertedAlpha;
+    EXPECT_GT(expectViewOnPlate(p, eViewOutsideMask, s, std::function<bool(double)>(), "outside mask, inverted"), 0);
+}
+
+// Combined Matte is Final Result's alpha in all four channels, through both masks and each
+// Source Alpha mode.
+TEST_F(NativeScreenKeyerTest, ViewCombinedMatte)
+{
+    PlateKeyer p;
+    makePlateKeyer(0.8, 0.5, true, &p);
+    ASSERT_FALSE(HasFatalFailure());
+    for (int mode = eSourceAlphaIgnore; mode <= eSourceAlphaNormal; ++mode) {
+        KeySettings s = plateSettings();
+        s.clipBlack = 0.1;
+        s.clipWhite = 0.9;
+        s.insideComponent = eComponentLuminance;
+        s.outsideComponent = eComponentAlpha;
+        s.sourceAlpha = mode;
+        EXPECT_GT(expectViewOnPlate(p, eViewCombinedMatte, s, std::function<bool(double)>(), std::string("combined matte, ") + kSourceAlphaIds[mode]), 0);
+    }
+}
+
+// Status is black, white or mid grey by the combined matte: the plate's screen, foreground and
+// antialiased edge show all three. Pixels whose matte lies within rounding of 0 or 1 without being
+// on it could fall either side, so they are not compared.
+TEST_F(NativeScreenKeyerTest, ViewStatus)
+{
+    const auto nearEdge = [](double alpha) {
+        return ((alpha > 0.) && (alpha < 1e-4)) || ((alpha < 1.) && (alpha > 1. - 1e-4));
+    };
+    // A little more gain keys the screen past 0, so that it is black whatever the rounding.
+    KeySettings s = plateSettings();
+    s.screenGain = 1.05;
+    PlateKeyer p;
+    makePlateKeyer(1., 1., false, &p);
+    ASSERT_FALSE(HasFatalFailure());
+    EXPECT_GT(expectViewOnPlate(p, eViewStatus, s, nearEdge, "status"), 0);
+    RenderedPlane out;
+    ASSERT_TRUE(NativeShapeTest::renderRgba(p.keyer, kPlateWindow, &out));
+    bool seen[3] = { false, false, false };
+    for (int y = p.region.y1; y < p.region.y2; ++y) {
+        for (int x = p.region.x1; x < p.region.x2; ++x) {
+            const float v = NativeShapeTest::at(out, x, y, 0);
+            seen[0] = seen[0] || (v == 0.f);
+            seen[1] = seen[1] || (v == 0.5f);
+            seen[2] = seen[2] || (v == 1.f);
+        }
+    }
+    EXPECT_TRUE(seen[0]) << "black";
+    EXPECT_TRUE(seen[1]) << "grey";
+    EXPECT_TRUE(seen[2]) << "white";
+
+    PlateKeyer masked;
+    makePlateKeyer(1., 1., true, &masked);
+    ASSERT_FALSE(HasFatalFailure());
+    s.insideComponent = eComponentLuminance;
+    s.outsideComponent = eComponentAlpha;
+    EXPECT_GT(expectViewOnPlate(masked, eViewStatus, s, nearEdge, "status, masks"), 0);
+}
+
+// Intermediate Result is the plate's colour, not despilled, with the screen matte as alpha: the
+// masks do not shape it.
+TEST_F(NativeScreenKeyerTest, ViewIntermediateResult)
+{
+    PlateKeyer p;
+    makePlateKeyer(1., 1., true, &p);
+    ASSERT_FALSE(HasFatalFailure());
+    KeySettings s = plateSettings();
+    s.clipBlack = 0.05;
+    s.insideComponent = eComponentLuminance;
+    s.outsideComponent = eComponentAlpha;
+    EXPECT_GT(expectViewOnPlate(p, eViewIntermediateResult, s, std::function<bool(double)>(), "intermediate result"), 0);
+}
+
+// Final Result through both masks, premultiplied and unpremultiplied. The unpremultiplied colour
+// is not compared where a small alpha magnifies float rounding.
+TEST_F(NativeScreenKeyerTest, ViewFinalResult)
+{
+    PlateKeyer p;
+    makePlateKeyer(1., 1., true, &p);
+    ASSERT_FALSE(HasFatalFailure());
+    KeySettings s = plateSettings();
+    s.insideComponent = eComponentLuminance;
+    s.outsideComponent = eComponentAlpha;
+    s.unpremultiplyResult = false;
+    EXPECT_GT(expectViewOnPlate(p, eViewFinalResult, s, std::function<bool(double)>(), "final result, premultiplied"), 0);
+    s.unpremultiplyResult = true;
+    const auto smallAlpha = [](double alpha) {
+        return alpha < 0.05;
+    };
+    EXPECT_GT(expectViewOnPlate(p, eViewFinalResult, s, smallAlpha, "final result, unpremultiplied"), 0);
+}
+
+// Intermediate Result keyed again with Source Alpha on Add To Inside Mask keeps the first key: a
+// second key with more gain eats the plate's edge on its own, but not with the first key's
+// matte raising its inside mask.
+TEST_F(NativeScreenKeyerTest, IntermediateResultKeyedAgainKeepsTheFirstKey)
+{
+    PlateKeyer p;
+    makePlateKeyer(1., 1., false, &p);
+    ASSERT_FALSE(HasFatalFailure());
+    apply(p.keyer, plateSettings());
+    ASSERT_TRUE(setKnobValue(p.keyer, kScreenKeyerParamView, "intermediateResult"));
+    RenderedPlane intermediate;
+    ASSERT_TRUE(NativeShapeTest::renderRgba(p.keyer, kPlateWindow, &intermediate));
+
+    NodePtr second = makeKeyer(p.keyer);
+    ASSERT_TRUE(bool(second));
+    KeySettings s = plateSettings();
+    s.screenGain = 1.6;
+    s.unpremultiplyResult = false;
+    apply(second, s);
+    RenderedPlane alone;
+    ASSERT_TRUE(NativeShapeTest::renderRgba(second, kPlateWindow, &alone));
+    s.sourceAlpha = eSourceAlphaAddToInside;
+    apply(second, s);
+    RenderedPlane kept;
+    ASSERT_TRUE(NativeShapeTest::renderRgba(second, kPlateWindow, &kept));
+
+    double w[3];
+    workingLuma(w);
+    int eaten = 0;
+    for (int y = p.region.y1; y < p.region.y2; ++y) {
+        for (int x = p.region.x1; x < p.region.x2; ++x) {
+            double pixel[4];
+            for (int c = 0; c < 4; ++c) {
+                pixel[c] = NativeShapeTest::at(intermediate, x, y, c);
+            }
+            double expected[4];
+            referenceKey(s, w, pixel, NULL, NULL, NULL, expected);
+            expectPixel(kept, x, y, expected, "keyed again");
+            EXPECT_GE(NativeShapeTest::at(kept, x, y, 3), pixel[3] - 1e-6) << "(" << x << ", " << y << ")";
+            if (NativeShapeTest::at(alone, x, y, 3) < pixel[3] - 0.01) {
+                ++eaten;
+            }
+        }
+    }
+    EXPECT_GT(eaten, 0);
 }

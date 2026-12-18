@@ -91,10 +91,11 @@ struct ScreenKeyerSettings;
  * (KeyerFinish.h). The screen colour is the Screen input per pixel when it is connected, else
  * Screen Color.
  *
- * The output is always RGBA with the combined matte as alpha. Its colour is unpremultiplied by the
- * matte while Unpremultiply Result is on and premultiplied otherwise. Nothing is clamped except
- * the matte by the clip points and the mask inputs and the Source's alpha, which are read in
- * [0, 1]. The host's mask and mix stage limits the result.
+ * The output is always RGBA. Final Result has the combined matte as alpha, and its colour is
+ * unpremultiplied by the matte while Unpremultiply Result is on and premultiplied otherwise. The
+ * other views output the Source, the Source with the screen matte as alpha, or one matte in all
+ * four channels. Nothing is clamped except the matte by the clip points and the mask inputs and
+ * the Source's alpha, which are read in [0, 1]. The host's mask and mix stage limits every view.
  **/
 class ScreenKeyer
     : public StagedImageEffect {
@@ -111,7 +112,8 @@ public:
     /**
      * @brief How far, in pixels at scale, an output pixel reads the Source and the Screen input:
      * the sum of the spatial steps' reaches. 0 when every spatial step is an identity at scale,
-     * in which case the node keys each pixel on its own.
+     * or when the view does not read the screen matte, in which case the node works on each pixel
+     * on its own.
      **/
     static int reach(const ScreenKeyerSettings& settings, double scale) WARN_UNUSED_RETURN;
 

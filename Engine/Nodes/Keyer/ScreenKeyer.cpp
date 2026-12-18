@@ -105,6 +105,7 @@ enum ViewEnum {
 } // anonymous namespace
 
 struct ScreenKeyerSettings {
+    ViewEnum view;
     bool unpremultiplyResult;
     float screenColor[3];
     float screenGain;
@@ -140,7 +141,8 @@ struct ScreenKeyerSettings {
     double screenDespotWhite;
 
     ScreenKeyerSettings()
-        : unpremultiplyResult(true)
+        : view(eViewFinalResult)
+        , unpremultiplyResult(true)
         , screenGain(1.f)
         , screenBalance(0.5f)
         , despillUsesAlphaBias(true)
@@ -180,6 +182,72 @@ float
 clampUnit(float v)
 {
     return (v > 0.f) ? ((v < 1.f) ? v : 1.f) : 0.f;
+}
+
+// The Source's alpha acts as a mask, so it is read in [0, 1] as the mask inputs are, and a Source
+// without alpha reads 0.
+float
+sourceAlphaOf(const ScreenKeyerSettings& s,
+              const float fg[4])
+{
+    return s.sourceHasAlpha ? clampUnit(fg[3]) : 0.f;
+}
+
+float
+insideWithSourceAlpha(const ScreenKeyerSettings& s,
+                      const float fg[4],
+                      float insideMask)
+{
+    return keyerInsideWithSourceAlpha(s.sourceAlpha, insideMask, sourceAlphaOf(s, fg));
+}
+
+// The clipped screen matte combined with the masks and the Source's alpha. Normal reads a Source
+// without alpha as 1.
+KeyerCombined
+combineMasks(const ScreenKeyerSettings& s,
+             const float fg[4],
+             float clipped,
+             float insideMask,
+             float outsideMask)
+{
+    const float sourceAlpha = sourceAlphaOf(s, fg);
+    const float normalAlpha = s.sourceHasAlpha ? sourceAlpha : 1.f;
+    const float inside = keyerInsideWithSourceAlpha(s.sourceAlpha, insideMask, sourceAlpha);
+
+    return keyerCombineMasks(clipped, inside, outsideMask, s.sourceAlpha, normalAlpha);
+}
+
+// The screen matte after the clip: spatialMatte when the spatial steps ran, else this pixel's own
+// matte, clipped. The same arithmetic as keyPixel's, so the views agree with Final Result.
+float
+clippedScreenMatte(const ScreenKeyerSettings& s,
+                   const float fg[4],
+                   const float screen[3],
+                   const float* spatialMatte)
+{
+    if (spatialMatte) {
+        return *spatialMatte;
+    }
+    const float amount = screenKeyerScreenAmountFloat(fg, screen, s.alphaScale, s.screenBalance);
+    const float tonal = screenKeyerTonalGainFloat(fg, s.luma, s.midtonesAt, s.shadowGain, s.midtonesGain, s.highlightsGain);
+    const float gain = s.screenGain * tonal;
+
+    return keyerClipMatte(screenKeyerMatteFloat(amount, gain), s.clipBlack, s.clipWhite);
+}
+
+// Whether the view reads the screen matte, and so needs the spatial steps and their reach.
+bool
+viewUsesScreenMatte(ViewEnum view)
+{
+    switch (view) {
+    case eViewSource:
+    case eViewSourceAlpha:
+    case eViewInsideMask:
+    case eViewOutsideMask:
+        return false;
+    default:
+        return true;
+    }
 }
 
 // fg is the Source's RGBA and screen RGB; out receives RGBA. The masks are already in [0, 1].
@@ -225,11 +293,7 @@ keyPixel(const ScreenKeyerSettings& s,
         }
     }
 
-    // The Source's alpha acts as a mask, so it is read in [0, 1] as the mask inputs are.
-    const float sourceAlpha = s.sourceHasAlpha ? clampUnit(fg[3]) : 0.f;
-    const float normalAlpha = s.sourceHasAlpha ? sourceAlpha : 1.f;
-    const float inside = keyerInsideWithSourceAlpha(s.sourceAlpha, insideMask, sourceAlpha);
-    const KeyerCombined combined = keyerCombineMasks(clipped, inside, outsideMask, s.sourceAlpha, normalAlpha);
+    const KeyerCombined combined = combineMasks(s, fg, clipped, insideMask, outsideMask);
     for (int c = 0; c < 3; ++c) {
         const float replaced = color[c] + keyerReplaceAdd(s.insideReplace, fg[c], s.insideReplaceColor[c], fgLuma, combined.insideDiff);
         out[c] = replaced * combined.colorScale;
@@ -241,6 +305,66 @@ keyPixel(const ScreenKeyerSettings& s,
             out[c] = Image::unPremultiplyValue(out[c], combined.alpha);
         }
     }
+}
+
+// keyPixel() for Final Result, else the view: the Source, the Source RGB with the screen matte as
+// alpha, or a matte written to all four channels.
+void
+viewPixel(const ScreenKeyerSettings& s,
+          const float fg[4],
+          const float screen[3],
+          const float* spatialMatte,
+          float insideMask,
+          float outsideMask,
+          float out[4])
+{
+    float value = 0.f;
+
+    switch (s.view) {
+    case eViewSource: {
+        std::copy(fg, fg + 3, out);
+        out[3] = s.sourceHasAlpha ? fg[3] : 1.f;
+
+        return;
+    }
+    case eViewIntermediateResult: {
+        std::copy(fg, fg + 3, out);
+        out[3] = clippedScreenMatte(s, fg, screen, spatialMatte);
+
+        return;
+    }
+    case eViewSourceAlpha: {
+        value = sourceAlphaOf(s, fg);
+        break;
+    }
+    case eViewScreenMatte: {
+        value = clippedScreenMatte(s, fg, screen, spatialMatte);
+        break;
+    }
+    case eViewInsideMask: {
+        value = insideWithSourceAlpha(s, fg, insideMask);
+        break;
+    }
+    case eViewOutsideMask: {
+        value = outsideMask;
+        break;
+    }
+    case eViewCombinedMatte: {
+        value = combineMasks(s, fg, clippedScreenMatte(s, fg, screen, spatialMatte), insideMask, outsideMask).alpha;
+        break;
+    }
+    case eViewStatus: {
+        value = keyerStatusGrey(combineMasks(s, fg, clippedScreenMatte(s, fg, screen, spatialMatte), insideMask, outsideMask).alpha);
+        break;
+    }
+    case eViewFinalResult:
+    default: {
+        keyPixel(s, fg, screen, spatialMatte, insideMask, outsideMask, out);
+
+        return;
+    }
+    }
+    std::fill(out, out + 4, value);
 }
 
 // An image locked for reading by the render's calling thread. Image::getBounds() takes the
@@ -812,7 +936,7 @@ int
 ScreenKeyer::reach(const ScreenKeyerSettings& settings,
                    double scale)
 {
-    return reachOf(stepSizes(settings, scale));
+    return viewUsesScreenMatte(settings.view) ? reachOf(stepSizes(settings, scale)) : 0;
 }
 
 const NodeSpec*
@@ -869,20 +993,20 @@ ScreenKeyer::initializeKnobs()
     const KnobGroupPtr top;
 
     std::vector<ChoiceOption> views;
-    views.push_back(ChoiceOption("source", "Source", tr("The Source as it is.").toStdString()));
-    views.push_back(ChoiceOption("sourceAlpha", "Source Alpha", tr("The Source's alpha.").toStdString()));
-    views.push_back(ChoiceOption("screenMatte", "Screen Matte", tr("The matte from the screen colour, before the masks.").toStdString()));
-    views.push_back(ChoiceOption("insideMask", "Inside Mask", tr("The inside mask as it is read.").toStdString()));
+    views.push_back(ChoiceOption("source", "Source", tr("The Source as it is, opaque when it has no alpha.").toStdString()));
+    views.push_back(ChoiceOption("sourceAlpha", "Source Alpha", tr("The Source's alpha as the key reads it, in [0, 1], and 0 for a Source without alpha.").toStdString()));
+    views.push_back(ChoiceOption("screenMatte", "Screen Matte", tr("The matte from the screen colour after the clip points and the spatial steps, before the masks.").toStdString()));
+    views.push_back(ChoiceOption("insideMask", "Inside Mask", tr("The inside mask as it is read, raised by the Source's alpha when Source Alpha is Add To Inside Mask.").toStdString()));
     views.push_back(ChoiceOption("outsideMask", "Outside Mask", tr("The outside mask as it is read.").toStdString()));
     views.push_back(ChoiceOption("combinedMatte", "Combined Matte", tr("The screen matte combined with the masks and the Source's alpha.").toStdString()));
-    views.push_back(ChoiceOption("status", "Status", tr("Black where the matte is 0, white where it is 1, grey between, so that small flaws show.").toStdString()));
-    views.push_back(ChoiceOption("intermediateResult", "Intermediate Result", tr("The Source with the screen matte as alpha and no despill, for keying in several passes.").toStdString()));
+    views.push_back(ChoiceOption("status", "Status", tr("Black where the combined matte is 0, white where it is 1, grey between, so that small flaws show.").toStdString()));
+    views.push_back(ChoiceOption("intermediateResult", "Intermediate Result", tr("The Source's colour, not despilled or premultiplied, with the screen matte as alpha. Key it again with Source Alpha set to Add To Inside Mask to keep this key.").toStdString()));
     views.push_back(ChoiceOption("finalResult", "Final Result", tr("The despilled foreground with the combined matte as alpha.").toStdString()));
     _view = makeChoiceKnob(this, page, top, kScreenKeyerParamView, tr("View").toStdString(),
-                           tr("What the node outputs.").toStdString(), views, (int)eViewFinalResult);
+                           tr("What the node outputs. The matte views write the matte to all four channels, so it reads as luminance. The host mask and mix apply to every view.").toStdString(), views, (int)eViewFinalResult);
 
     _unpremultiplyResult = makeBoolKnob(this, page, top, kScreenKeyerParamUnpremultiplyResult, tr("Unpremultiply Result").toStdString(),
-                                        tr("On, the Final Result's colour is divided by its alpha, giving an unpremultiplied foreground. Off, the colour stays premultiplied by the matte.").toStdString(), true);
+                                        tr("On, the Final Result's colour is divided by its alpha, giving an unpremultiplied foreground. Off, the colour stays premultiplied by the matte. The other views are not premultiplied, so it applies to Final Result only.").toStdString(), true);
 
     const double black[3] = { 0., 0., 0. };
     _screenColor = makeColorKnob(this, page, top, kScreenKeyerParamScreenColor, tr("Screen Color").toStdString(),
@@ -957,12 +1081,15 @@ ScreenKeyer::initializeKnobs()
 void
 ScreenKeyer::updateEnabledKnobs()
 {
+    KnobChoicePtr view = _view.lock();
     KnobBoolPtr useAlphaBias = _useAlphaBiasForDespill.lock();
     KnobChoicePtr screenReplace = _screenReplace.lock();
     KnobChoicePtr insideComponent = _insideComponent.lock();
     KnobChoicePtr sourceAlpha = _sourceAlpha.lock();
     KnobChoicePtr insideReplace = _insideReplace.lock();
 
+    // Only Final Result's colour is premultiplied by a matte; the other views have nothing to divide.
+    setKnobEnabled(_unpremultiplyResult.lock(), !view || (view->getValue() == (int)eViewFinalResult));
     setKnobEnabled(_despillBias.lock(), !(useAlphaBias && useAlphaBias->getValue()));
     setKnobEnabled(_screenReplaceColor.lock(), usesReplaceColor(screenReplace ? screenReplace->getValue() : (int)eKeyerReplaceSoftColor));
     const bool inside = (insideComponent && (insideComponent->getValue() != (int)eKeyerMaskNone)) || (sourceAlpha && (sourceAlpha->getValue() == (int)eKeyerSourceAlphaAddToInside));
@@ -980,7 +1107,7 @@ ScreenKeyer::knobChanged(KnobI* k,
     if (!k) {
         return false;
     }
-    const KnobIPtr controlling[] = { _useAlphaBiasForDespill.lock(), _screenReplace.lock(), _insideComponent.lock(), _sourceAlpha.lock(), _insideReplace.lock() };
+    const KnobIPtr controlling[] = { _view.lock(), _useAlphaBiasForDespill.lock(), _screenReplace.lock(), _insideComponent.lock(), _sourceAlpha.lock(), _insideReplace.lock() };
     for (const KnobIPtr& knob : controlling) {
         if (knob && (k == knob.get())) {
             updateEnabledKnobs();
@@ -1104,6 +1231,7 @@ ScreenKeyer::readSettings(double time,
                           ViewIdx view,
                           ScreenKeyerSettings* s) const
 {
+    s->view = (ViewEnum)readChoice(_view, time, view, (int)eViewFinalResult, (int)eViewFinalResult);
     s->unpremultiplyResult = readBool(_unpremultiplyResult, time, view, true);
     readColor(_screenColor, time, view, s->screenColor);
     s->screenGain = readFloat(_screenGain, time, view, 1.);
@@ -1449,7 +1577,7 @@ ScreenKeyer::renderOp(const RenderActionArgs& args,
             }
             const int x = io.x0 + i;
             const float* spatialMatte = (spatialRow && (x >= buffer.x1) && (x < buffer.x2)) ? &spatial[(std::size_t)j * buffer.width() + (x - buffer.x1)] : NULL;
-            keyPixel(settings, fg, screenPix, spatialMatte, insideMask, outsideMask, io.dst + p);
+            viewPixel(settings, fg, screenPix, spatialMatte, insideMask, outsideMask, io.dst + p);
         }
     };
 

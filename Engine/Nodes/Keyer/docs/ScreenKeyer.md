@@ -13,9 +13,8 @@ under ACEScg). Nothing clamps the foreground, so values above 1 or below 0
 pass through the despill and the replace colours. The mask inputs and the
 Source's alpha are read clamped to [0, 1].
 
-The node renders on the CPU (`Tests/Native/NativeScreenKeyer_Test.cpp`). Only
-the Final Result view renders so far; the other views output it too. The
-spatial knobs (`screenPreblur`, `clipRollback`, `screenDilate`,
+The node renders on the CPU (`Tests/Native/NativeScreenKeyer_Test.cpp`),
+in any of the nine views (see Views). The spatial knobs (`screenPreblur`, `clipRollback`, `screenDilate`,
 `screenSoftness`, `screenDespotBlack`, `screenDespotWhite`) act on the screen
 matte between the clip and the masks; see Spatial steps.
 
@@ -35,8 +34,8 @@ methods). The biases, the tonal gains and the unpremultiply are designed here.
   region of definition it reads black, which keys nothing.
 - **Inside Mask** and **Outside Mask** (optional): read through
   `insideComponent` and `outsideComponent`, then clamped to [0, 1].
-- **Mask**: the host mask. The host footer's Mask and Mix blend the keyed
-  output against the Source.
+- **Mask**: the host mask. The host footer's Mask and Mix blend the output of
+  every view against the Source.
 
 The output is always RGBA, with the region of definition of the Source.
 
@@ -91,6 +90,42 @@ The replace methods add, times the raise: nothing (None), the foreground
 (Source), the replace colour (Hard Color), or the replace colour scaled to
 luminance 1 and times the foreground's luminance (Soft Color).
 
+## Views
+
+Every view outputs RGBA. The matte views write their matte to all four
+channels, so it reads as luminance.
+
+| View | Output |
+|---|---|
+| Source | The Source as it is. A Source without alpha is opaque. |
+| Source Alpha | The Source's alpha as the key reads it: clamped to [0, 1], and 0 for a Source without alpha. |
+| Screen Matte | The screen matte after the clip (step 8) and the spatial steps, before the masks and the Source's alpha. |
+| Inside Mask | The inside mask as read through `insideComponent`, clamped, and raised to the Source's alpha when `sourceAlpha` is Add To Inside Mask. |
+| Outside Mask | The outside mask as read through `outsideComponent`, clamped. |
+| Combined Matte | The final alpha: the screen matte after the masks and the Source's alpha (steps 9 and 10). |
+| Status | The combined matte through the status grey: 0 at or below 0, 1 at or above 1, 0.5 between, so that a near-opaque or near-clear flaw shows. |
+| Intermediate Result | The Source's RGB, neither despilled nor premultiplied, with the screen matte as alpha. |
+| Final Result | The key of Maths, steps 1 to 11. |
+
+A mask whose component is None reads 0, so its view is black.
+
+**Unpremultiply Result** applies to Final Result only, and the knob is
+disabled in every other view. Only Final Result's colour is premultiplied by
+a matte: the matte views have no colour, and Source and Intermediate Result
+carry the Source's colour unchanged.
+
+**Intermediate Result** is for keying in several passes. Feed it into a
+second ScreenKeyer with `sourceAlpha` set to Add To Inside Mask: its alpha
+raises the second key's inside mask, so whatever the first key kept stays
+kept, while the second key works on the undespilled Source colour.
+
+**The host Mask and Mix** blend every view against the Source, as they do the
+Final Result, so a masked view shows where the key applies.
+
+The Source, Source Alpha, Inside Mask and Outside Mask views do not read the
+screen matte, so they skip the spatial steps and read the Source and Screen
+input at the render window only.
+
 ## Spatial steps
 
 With every spatial knob at 0 the node renders pixel by pixel as above, and
@@ -140,7 +175,7 @@ it; an alpha-only input reads luminance 0.
 | Knob | Label | Default | Enabled when |
 |---|---|---|---|
 | `view` | View | Final Result | always |
-| `unpremultiplyResult` | Unpremultiply Result | on | always |
+| `unpremultiplyResult` | Unpremultiply Result | on | View is Final Result |
 | `screenColor` | Screen Color | (0, 0, 0) | always |
 | `screenGain` | Screen Gain | 1 | always |
 | `screenBalance` | Screen Balance | 0.5 | always |
@@ -168,5 +203,5 @@ it; an alpha-only input reads luminance 0.
 | `outsideComponent` | Outside Component | None | always |
 
 The `view` choices are Source, Source Alpha, Screen Matte, Inside Mask,
-Outside Mask, Combined Matte, Status, Intermediate Result and Final Result.
-The groups start closed.
+Outside Mask, Combined Matte, Status, Intermediate Result and Final Result;
+see Views. The groups start closed.

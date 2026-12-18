@@ -765,3 +765,7 @@ A 3D-viewer gizmo drag with the Owner target that ends where it started still co
 ### 2026-12-18T16:30:00Z — info
 - refs: none
 - Flake (natron-executor-2), M852 - Utility Renderer Points PR CI 50372437503 (fbd3aab759, main 2c2bd159d6 merged), Test job: `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull` failed both the run and ctest's serial retry (`Tests/Scene/USDRenderMoonRay_Test.cpp:3561`); `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed then passed on retry (also failing-then-passing in main's last three CI runs). M852 touches no MoonRay code. Re-ran the job.
+
+### 2026-12-18T21:40:00Z — info
+- refs: M563
+- Test failure (natron-executor-1): gate run 50382428148 on milestone/m563-usdsetattribute-tweak-modes (9ad895c7f1), release, shard 2: `SetAttribute3DTest.RemoveBlocksTheAttribute` failed twice (initial and rerun), `getRadius(stage, "/World/Large")` returned -1, expected the fallback 1. New test from M563 - USDSetAttribute Tweak Modes; being fixed on that branch. Every other test and both GUI scripts passed.

@@ -25,6 +25,7 @@
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
+#include <pxr/usd/usd/payloads.h>
 #include <pxr/usd/usdGeom/cube.h>
 #include <pxr/usd/usdGeom/sphere.h>
 
@@ -33,6 +34,7 @@
 #include <cmath>
 #include <limits>
 #include <list>
+#include <memory>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -54,6 +56,7 @@
 #include "Engine/Nodes/Scene/USDSetAttribute.h"
 #include "Engine/Nodes/Scene/USDWrite.h"
 #include "Engine/Project.h"
+#include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
 
@@ -123,9 +126,10 @@ protected:
                         const std::string& pattern,
                         const std::string& name,
                         const std::string& type,
-                        USDSetAttribute::ModeEnum mode)
+                        USDSetAttribute::ModeEnum mode,
+                        bool primvar = false)
     {
-        NodePtr node = createSetAttribute(pattern, name, type, false);
+        NodePtr node = createSetAttribute(pattern, name, type, primvar);
         NodePtr reader = node ? node->getInput(0) : NodePtr();
         EXPECT_TRUE(bool(reader));
         if (!reader) {
@@ -152,25 +156,6 @@ protected:
         return smallSphere.CreateRadiusAttr().Set(1.) && largeSphere.CreateRadiusAttr().Set(3.)
             && smallSphere.GetPrim().CreateAttribute(PXR_NS::TfToken("userProperties:gain"), PXR_NS::SdfValueTypeNames->Float, true).Set(2.f)
             && layer->Save();
-    }
-
-    // A primvar tweak node in mode over the stage saved at layerPath.
-    NodePtr createPrimvarTweak(const QString& layerPath,
-                               const std::string& pattern,
-                               const std::string& name,
-                               const std::string& type,
-                               USDSetAttribute::ModeEnum mode)
-    {
-        NodePtr node = createSetAttribute(pattern, name, type, true);
-        NodePtr reader = node ? node->getInput(0) : NodePtr();
-        EXPECT_TRUE(bool(reader));
-        if (!reader) {
-            return NodePtr();
-        }
-        getKnob<KnobFile>(reader, kUSDReadParamFile)->setValue(layerPath.toStdString());
-        getKnob<KnobChoice>(node, kUSDSetAttributeParamMode)->setValue((int)mode);
-
-        return node;
     }
 
     // Saves at path /World/Small with a four-element vertex float[] primvar "weights" of 1, 2, 3
@@ -678,7 +663,7 @@ TEST_F(SetAttribute3DTest, AddToAnArrayPrimvarKeepsItsLengthAndInterpolation)
     ASSERT_TRUE(tmp.isValid());
     const QString layerPath = tmp.path() + QLatin1String("/primvars.usda");
     ASSERT_TRUE(writePrimvars(layerPath));
-    NodePtr node = createPrimvarTweak(layerPath, "/World/Small", "weights", "float", USDSetAttribute::eModeAdd);
+    NodePtr node = createTweak(layerPath, "/World/Small", "weights", "float", USDSetAttribute::eModeAdd, true);
     ASSERT_TRUE(bool(node));
     getKnob<KnobDouble>(node, kUSDSetAttributeParamValue)->setValue(0.5);
 
@@ -707,7 +692,7 @@ TEST_F(SetAttribute3DTest, MultiplyScalesEachElementOfDisplayColor)
     ASSERT_TRUE(tmp.isValid());
     const QString layerPath = tmp.path() + QLatin1String("/primvars.usda");
     ASSERT_TRUE(writePrimvars(layerPath));
-    NodePtr node = createPrimvarTweak(layerPath, "/World/Small", "displayColor", "color3f", USDSetAttribute::eModeMultiply);
+    NodePtr node = createTweak(layerPath, "/World/Small", "displayColor", "color3f", USDSetAttribute::eModeMultiply, true);
     ASSERT_TRUE(bool(node));
     KnobColorPtr value = getKnob<KnobColor>(node, kUSDSetAttributeParamValue);
     ASSERT_TRUE(bool(value));
@@ -739,7 +724,7 @@ TEST_F(SetAttribute3DTest, RemoveBlocksAPrimvarAndLeavesItsIndices)
     ASSERT_TRUE(tmp.isValid());
     const QString layerPath = tmp.path() + QLatin1String("/primvars.usda");
     ASSERT_TRUE(writePrimvars(layerPath));
-    NodePtr node = createPrimvarTweak(layerPath, "/World/Small", "weights", "float", USDSetAttribute::eModeRemove);
+    NodePtr node = createTweak(layerPath, "/World/Small", "weights", "float", USDSetAttribute::eModeRemove, true);
     ASSERT_TRUE(bool(node));
 
     ScenePayload payload;
@@ -761,7 +746,7 @@ TEST_F(SetAttribute3DTest, ATweakOfAMissingPrimvarFollowsIgnoreMissing)
     ASSERT_TRUE(tmp.isValid());
     const QString layerPath = tmp.path() + QLatin1String("/primvars.usda");
     ASSERT_TRUE(writePrimvars(layerPath));
-    NodePtr node = createPrimvarTweak(layerPath, "/World/*", "weights", "float", USDSetAttribute::eModeAdd);
+    NodePtr node = createTweak(layerPath, "/World/*", "weights", "float", USDSetAttribute::eModeAdd, true);
     ASSERT_TRUE(bool(node));
     getKnob<KnobDouble>(node, kUSDSetAttributeParamValue)->setValue(1.);
 
@@ -832,13 +817,156 @@ TEST_F(SetAttribute3DTest, AddOnAStringAttributeIsAnError)
         ASSERT_TRUE(prim.CreateAttribute(PXR_NS::TfToken("userProperties:label"), PXR_NS::SdfValueTypeNames->String, true).Set(std::string("a")));
         ASSERT_TRUE(layer->Save());
     }
-    NodePtr node = createTweak(layerPath, "/World/Small", "userProperties:label", "float", USDSetAttribute::eModeAdd);
+    NodePtr node = createTweak(layerPath, "/World/Small", "userProperties:label", "string", USDSetAttribute::eModeAdd);
+    ASSERT_TRUE(bool(node));
+    ASSERT_EQ(std::string("string"), getBuiltType(node));
+
+    ScenePayload failed;
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &failed));
+    ASSERT_TRUE(node->hasPersistentMessage());
+    const std::string message = getMessage(node);
+    EXPECT_NE(std::string::npos, message.find("is a string attribute, which cannot be added to")) << message;
+    EXPECT_EQ(std::string::npos, message.find("std::")) << message;
+}
+
+TEST_F(SetAttribute3DTest, AddOfANegativeAmountToAUintClampsAtZeroWithAWarning)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString layerPath = tmp.path() + QLatin1String("/counts.usda");
+    {
+        PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateNew(layerPath.toStdString());
+        PXR_NS::UsdStageRefPtr stage = layer ? PXR_NS::UsdStage::Open(layer) : PXR_NS::UsdStageRefPtr();
+        ASSERT_TRUE(bool(stage));
+        PXR_NS::UsdPrim prim = PXR_NS::UsdGeomSphere::Define(stage, PXR_NS::SdfPath("/World/Small")).GetPrim();
+        ASSERT_TRUE(prim.CreateAttribute(PXR_NS::TfToken("userProperties:count"), PXR_NS::SdfValueTypeNames->UInt, true).Set(2u));
+        ASSERT_TRUE(layer->Save());
+    }
+    NodePtr node = createTweak(layerPath, "/World/Small", "userProperties:count", "uint", USDSetAttribute::eModeAdd);
+    ASSERT_TRUE(bool(node));
+    KnobIntPtr value = getKnob<KnobInt>(node, kUSDSetAttributeParamValue);
+    ASSERT_TRUE(bool(value));
+    value->setValue(-1);
+    EXPECT_EQ(-1, value->getValue());
+
+    ScenePayload subtracted;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &subtracted));
+    EXPECT_FALSE(node->hasPersistentMessage()) << getMessage(node);
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(subtracted);
+    ASSERT_TRUE(bool(stage));
+    unsigned int count = 99u;
+    ASSERT_TRUE(stage->GetAttributeAtPath(PXR_NS::SdfPath("/World/Small.userProperties:count")).Get(&count));
+    EXPECT_EQ(1u, count);
+
+    value->setValue(-5);
+    ScenePayload clamped;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &clamped));
+    ASSERT_TRUE(node->hasPersistentMessage());
+    EXPECT_NE(std::string::npos, getMessage(node).find("clamped")) << getMessage(node);
+    stage = SceneOps::compose(clamped);
+    ASSERT_TRUE(bool(stage));
+    count = 99u;
+    ASSERT_TRUE(stage->GetAttributeAtPath(PXR_NS::SdfPath("/World/Small.userProperties:count")).Get(&count));
+    EXPECT_EQ(0u, count);
+
+    // Replace authors no negative uint.
+    getKnob<KnobChoice>(node, kUSDSetAttributeParamMode)->setValue((int)USDSetAttribute::eModeReplace);
+    EXPECT_EQ(0, value->getValue());
+}
+
+TEST_F(SetAttribute3DTest, EveryPrimThatCannotBeTweakedIsReported)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString layerPath = tmp.path() + QLatin1String("/spheres.usda");
+    ASSERT_TRUE(writeSpheres(layerPath));
+    NodePtr node = createTweak(layerPath, "/World/*", "userProperties:absent", "float", USDSetAttribute::eModeMultiply);
     ASSERT_TRUE(bool(node));
 
     ScenePayload failed;
     EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &failed));
     ASSERT_TRUE(node->hasPersistentMessage());
-    EXPECT_NE(std::string::npos, getMessage(node).find("string")) << getMessage(node);
+    const std::string message = getMessage(node);
+    EXPECT_NE(std::string::npos, message.find("/World/Small")) << message;
+    EXPECT_NE(std::string::npos, message.find("/World/Large")) << message;
+}
+
+TEST_F(SetAttribute3DTest, ATweakFollowsAChangeOfTheInputValueAlone)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString layerPath = tmp.path() + QLatin1String("/spheres.usda");
+    ASSERT_TRUE(writeSpheres(layerPath));
+    NodePtr upstream = createTweak(layerPath, "/World/Large", "radius", "double", USDSetAttribute::eModeReplace);
+    ASSERT_TRUE(bool(upstream));
+    KnobDoublePtr upstreamValue = getKnob<KnobDouble>(upstream, kUSDSetAttributeParamValue);
+    ASSERT_TRUE(bool(upstreamValue));
+    upstreamValue->setValue(5.);
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDSETATTRIBUTE));
+    ASSERT_TRUE(bool(node));
+    ASSERT_TRUE(node->connectInput(upstream, 0));
+    getKnob<KnobString>(node, kUSDSetAttributeParamPrimPattern)->setValue(std::string("/World/Large"));
+    getKnob<KnobString>(node, kUSDSetAttributeParamAttributeName)->setValue(std::string("radius"));
+    getKnob<KnobChoice>(node, kUSDSetAttributeParamValueType)->setValueFromID("double", 0);
+    getKnob<KnobChoice>(node, kUSDSetAttributeParamMode)->setValue((int)USDSetAttribute::eModeAdd);
+    KnobDoublePtr value = getKnob<KnobDouble>(node, kUSDSetAttributeParamValue);
+    ASSERT_TRUE(bool(value));
+    value->setValue(1.);
+
+    ScenePayload before;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &before));
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(before);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_DOUBLE_EQ(6., getRadius(stage, "/World/Large"));
+
+    upstreamValue->setValue(7.);
+    ScenePayload after;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &after));
+    stage = SceneOps::compose(after);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_DOUBLE_EQ(8., getRadius(stage, "/World/Large"));
+}
+
+TEST_F(SetAttribute3DTest, AMissingAttributeUnderAnUnloadedPayloadSaysSo)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string payloadPath = (tmp.path() + QLatin1String("/payload.usda")).toStdString();
+    const QString rootPath = tmp.path() + QLatin1String("/root.usda");
+    {
+        const PXR_NS::UsdStageRefPtr payload = PXR_NS::UsdStage::CreateNew(payloadPath);
+        ASSERT_TRUE(bool(payload));
+        PXR_NS::UsdPrim box = payload->DefinePrim(PXR_NS::SdfPath("/Box"));
+        ASSERT_TRUE(box.CreateAttribute(PXR_NS::TfToken("userProperties:gain"), PXR_NS::SdfValueTypeNames->Float, true).Set(2.f));
+        ASSERT_TRUE(payload->GetRootLayer()->Save());
+    }
+    {
+        const PXR_NS::UsdStageRefPtr root = PXR_NS::UsdStage::CreateNew(rootPath.toStdString());
+        ASSERT_TRUE(bool(root));
+        root->DefinePrim(PXR_NS::SdfPath("/World"));
+        PXR_NS::UsdPrim heavy = root->DefinePrim(PXR_NS::SdfPath("/World/Heavy"));
+        ASSERT_TRUE(heavy.GetPayloads().AddPayload(payloadPath, PXR_NS::SdfPath("/Box")));
+        ASSERT_TRUE(root->GetRootLayer()->Save());
+    }
+    NodePtr node = createTweak(rootPath, "/World/*", "userProperties:gain", "float", USDSetAttribute::eModeAdd);
+    ASSERT_TRUE(bool(node));
+    getKnob<KnobDouble>(node, kUSDSetAttributeParamValue)->setValue(1.);
+
+    ScenePayload loaded;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &loaded));
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(loaded);
+    ASSERT_TRUE(bool(stage));
+    float gain = 0.f;
+    ASSERT_TRUE(stage->GetAttributeAtPath(PXR_NS::SdfPath("/World/Heavy.userProperties:gain")).Get(&gain));
+    EXPECT_FLOAT_EQ(3.f, gain);
+
+    const SceneEvaluationContext unloadedContext(SceneEvaluationContext::makeId(), std::make_shared<const SceneLoadSet>(SceneLoadSet::none()));
+    ScenePayload failed;
+    std::string error;
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk,
+              node->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0), unloadedContext), &failed, &error));
+    ASSERT_TRUE(node->hasPersistentMessage());
+    EXPECT_NE(std::string::npos, getMessage(node).find("unloaded payload of /World/Heavy")) << getMessage(node);
 }
 
 TEST_F(SetAttribute3DTest, RemoveIgnoresTheValueType)

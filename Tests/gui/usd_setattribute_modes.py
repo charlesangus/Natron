@@ -23,7 +23,7 @@ SETTLE_MS = 800
 STARTUP_TIMEOUT_S = 60.0
 PROJECT_NAME = "usd-setattribute-modes.ntpz"
 SPHERE_PRIM = "/ball"
-MISSING_ATTRIBUTE = "m563:missing"
+MISSING_ATTRIBUTE = "userProperties:missing"
 FALLBACK_RADIUS = 1.0
 
 try:

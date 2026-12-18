@@ -4,8 +4,7 @@ Sets one attribute, of any name and of a value type picked from a menu, on the
 prims a pattern matches, as overs in the node's own layer. It suits custom
 attributes (`userProperties:shotName`) and schema attributes USDEditPrim has no
 knob for, and it can tweak an attribute from its own value: add to it, multiply
-it, or block it. With Primvar on, it edits the constant primvar of that name
-instead.
+it, or block it. With Primvar on, it edits `primvars:<name>` instead.
 
 With no Scene input, a blank Prim Pattern or a blank Attribute Name the scene
 passes through unchanged.
@@ -63,8 +62,10 @@ The attribute's type on the prim must be the Value Type, or the node fails and
 names the prim, the attribute and the two types.
 
 - int results that leave the 32-bit range are clamped to it.
-- uint results below 0 are clamped to 0 (and above the uint range to its top),
-  and the node warns, naming the prims.
+- On a uint, Value takes negative numbers in Add and Multiply, so Add can
+  subtract. Results below 0 are clamped to 0 (and above the uint range to its
+  top), and the node warns, naming the prims. Replace never authors a negative
+  uint: Value's minimum is 0 there.
 - Where the prim's value or Value is animated, the node authors a time sample
   per frame of the layer's range, each combined from the prim's value at that
   frame. A uniform attribute is authored as a single value. Otherwise the

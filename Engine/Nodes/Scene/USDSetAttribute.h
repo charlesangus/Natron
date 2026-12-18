@@ -121,8 +121,7 @@ private:
 
     ModeEnum getMode() const;
 
-    // Hides the Value knob in Remove mode, which authors no value.
-    void refreshValueVisibility();
+    void refreshValueKnobForMode();
 
     // Replaces the Value knob with one for the selected type, when it is not the one built.
     void rebuildValueKnob();

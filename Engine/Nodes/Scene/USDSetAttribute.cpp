@@ -26,6 +26,7 @@
 #include "USDSetAttribute.h"
 
 #include <algorithm>
+#include <climits>
 #include <string>
 #include <vector>
 
@@ -125,6 +126,35 @@ describeMissing(const PXR_NS::UsdStageRefPtr& stage,
 
     return message;
 }
+
+// A uint is added to or multiplied by the knob's signed value, so a negative amount subtracts and
+// clamps at zero; Replace authors the value clamped at zero.
+void
+applyModeToValueKnob(const KnobIPtr& value,
+                     const std::string& builtType,
+                     USDSetAttribute::ModeEnum mode)
+{
+    if (!value) {
+        return;
+    }
+    value->setSecret(mode == USDSetAttribute::eModeRemove);
+    KnobInt* isInt = dynamic_cast<KnobInt*>(value.get());
+    if (isInt && (builtType == "uint")) {
+        const bool combining = (mode == USDSetAttribute::eModeAdd) || (mode == USDSetAttribute::eModeMultiply);
+        isInt->setMinimum(combining ? INT_MIN : 0);
+    }
+}
+
+// The amount Add and Multiply combine with: for a uint, the knob's signed value.
+PXR_NS::VtValue
+getCombineAmount(const SchemaKnobMapper::AttributeKnob& description,
+                 const KnobIPtr& value,
+                 double frame)
+{
+    KnobInt* isInt = (description.typeName == "uint") ? dynamic_cast<KnobInt*>(value.get()) : NULL;
+
+    return isInt ? PXR_NS::VtValue((int)isInt->getValueAtTime(frame)) : SchemaKnobMapper::getValue(description, value, frame);
+}
 } // anonymous namespace
 
 USDSetAttribute::USDSetAttribute(NodePtr node)
@@ -208,7 +238,7 @@ USDSetAttribute::initializeKnobs()
                                        tr("Sets the attribute to the Value, creating it on a prim that lacks it.").toStdString()));
         options.push_back(ChoiceOption("add", tr("Add").toStdString(),
                                        tr("Adds the Value to the prim's value, component by component. A negative "
-                                          "Value subtracts.")
+                                          "Value subtracts; a uint result below zero clamps at zero.")
                                            .toStdString()));
         options.push_back(ChoiceOption("multiply", tr("Multiply").toStdString(),
                                        tr("Multiplies the prim's value by the Value, component by component.").toStdString()));
@@ -254,16 +284,16 @@ USDSetAttribute::getMode() const
 }
 
 void
-USDSetAttribute::refreshValueVisibility()
+USDSetAttribute::refreshValueKnobForMode()
 {
     KnobIPtr value;
+    std::string builtType;
     {
         std::lock_guard<std::mutex> l(_lock);
         value = _value;
+        builtType = _builtType;
     }
-    if (value) {
-        value->setSecret(getMode() == eModeRemove);
-    }
+    applyModeToValueKnob(value, builtType, getMode());
 }
 
 void
@@ -291,7 +321,7 @@ USDSetAttribute::rebuildValueKnob()
         return;
     }
     value->setHintToolTip(tr("The value to set, add or multiply by, of the Value Type.").toStdString());
-    value->setSecret(getMode() == eModeRemove);
+    applyModeToValueKnob(value, description.typeName, getMode());
     page->addKnob(value);
     {
         std::lock_guard<std::mutex> l(_lock);
@@ -330,7 +360,7 @@ USDSetAttribute::knobChanged(KnobI* k,
         return true;
     }
     if (k == _mode.lock().get()) {
-        refreshValueVisibility();
+        refreshValueKnobForMode();
 
         return true;
     }
@@ -371,7 +401,7 @@ void
 USDSetAttribute::onKnobsLoaded()
 {
     rebuildValueKnob();
-    refreshValueVisibility();
+    refreshValueKnobForMode();
 }
 
 void
@@ -514,6 +544,8 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
     std::vector<Target> targets;
     QStringList failures;
     QStringList clampedPrims;
+    // A uniform attribute still reads a varying value, at the first frame.
+    bool readsVaryingValue = false;
     // Every input value the layer combines, so that the layer follows them and nothing else upstream.
     ContentHasher existingValues;
     USDSetAttributeLookup::Result existing;
@@ -593,7 +625,9 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
                                     .arg(QString::fromStdString(scalarType.GetAsToken().GetString()));
                     continue;
                 }
-                target.animated = (valueAnimated || present.ValueMightBeTimeVarying()) && !target.uniform;
+                const bool varying = valueAnimated || present.ValueMightBeTimeVarying();
+                readsVaryingValue = readsVaryingValue || varying;
+                target.animated = varying && !target.uniform;
                 target.frames = target.animated ? sampleFrames : std::vector<double>(1, layerKey.firstFrame);
                 bool missing = false;
                 bool failed = false;
@@ -608,12 +642,17 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
                     PXR_NS::VtValue combined;
                     std::string error;
                     bool clampedAtFrame = false;
-                    const PXR_NS::VtValue amount = SchemaKnobMapper::getValue(description, value, frame);
+                    const PXR_NS::VtValue amount = getCombineAmount(description, value, frame);
                     const bool combinedOk = (primvar && target.type.IsArray())
                         ? USDSetAttributeTweak::combineArray(op, current, amount, &combined, &error, &clampedAtFrame)
                         : USDSetAttributeTweak::combine(op, current, amount, &combined, &error, &clampedAtFrame);
                     if (!combinedOk) {
-                        failures += tr("%1 on %2: %3").arg(attributeText).arg(primText).arg(QString::fromStdString(error));
+                        // combine's error names C++ types; the attribute's USD type reads better.
+                        failures += ((op == USDSetAttributeTweak::Op::Add) ? tr("%1 on %2 is a %3 attribute, which cannot be added to.")
+                                                                           : tr("%1 on %2 is a %3 attribute, which cannot be multiplied."))
+                                        .arg(attributeText)
+                                        .arg(primText)
+                                        .arg(QString::fromStdString(target.type.GetAsToken().GetString()));
                         failed = true;
                         break;
                     }
@@ -650,7 +689,7 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
     if (!referenceWarnings.empty()) {
         warnings += QString::fromStdString(referenceWarnings);
     }
-    if (existing.found && (mode == eModeReplace)) {
+    if (existing.found) {
         const QString chosenText = QString::fromStdString(scalarType.GetAsToken().GetString());
         const QString existingType = QString::fromStdString(existing.typeName);
         const QString primText = QString::fromStdString(existing.primPath);
@@ -685,7 +724,7 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
         return eStatusOK;
     }
 
-    bool anyAnimated = (mode == eModeReplace) && valueAnimated;
+    bool anyAnimated = ((mode == eModeReplace) && valueAnimated) || readsVaryingValue;
     ContentHasher facts;
     SceneNodeAuthoring::appendUpstreamMetadata(upstream, &facts);
     facts.appendU64((U64)mode);

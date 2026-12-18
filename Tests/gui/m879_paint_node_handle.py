@@ -7,7 +7,9 @@ transform target.
 Checks:
   - opening USDTexturePaint's settings panel turns the view's tool (natronSceneTransformTool) to nodeHandle;
   - with Translate picked and the quad selected, the translate gizmo is drawn (natronSceneTransformHandles) and a
-    drag from its centre adds no stroke to the paint and bakes nothing;
+    drag from its centre is taken by the gizmo (natronSceneTransformDrags), adds no stroke to the paint and bakes
+    nothing. The view records that drag only (natronSceneTransformRecordOnly): a committed one would insert a
+    USDEditTransform and open its panel, making it the Node Handle tool's node in place of the paint;
   - with Node Handle picked again, no gizmo is drawn and a drag across the quad paints a stroke.
 
 Mouse events are sent to the SceneViewport. Run through Tests/gui/run-gui-test.sh at 1920x1080. Screenshots and
@@ -241,10 +243,15 @@ try:
         drawn = handles()
         start = drawn.get(CENTRE_BOX, list(drawn.values())[0])
         before = (strokes(), bake_generation())
+        drags_before = int(prop("natronSceneTransformDrags") or 0)
+        v.setProperty("natronSceneTransformRecordOnly", True)
         yield from drag(v, start, QPointF(width * 0.1, 0.), back=True)
         yield ("sleep", QUIET_MS)
         ok = yield ("until", settled, SETTLE_TIMEOUT_S)
+        v.setProperty("natronSceneTransformRecordOnly", False)
         require(ok, "the view settles after the gizmo drag")
+        drags = int(prop("natronSceneTransformDrags") or 0)
+        check(drags > drags_before, "the gizmo takes the Translate drag (%d -> %d drags)" % (drags_before, drags))
         after = (strokes(), bake_generation())
         check(after == before, "a Translate gizmo drag adds no stroke and bakes nothing (%r -> %r)" % (before, after))
         check(tool() == "translate", "the gizmo drag leaves Translate picked (%s)" % (tool(),))

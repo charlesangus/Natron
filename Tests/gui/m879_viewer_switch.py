@@ -216,6 +216,8 @@ try:
     def view_node(node):
         """Connects the Viewer to node and waits for the scene to be drawn; the seconds it took."""
         started = time.time()
+        # connectInput refuses an input that is already connected.
+        viewer.disconnectInput(0)
         require(viewer.connectInput(0, node), "connect the Viewer to " + node.getLabel())
         QApplication.processEvents()
         # The previous node's scene is still drawn right after the switch, so the new sync is waited for.

@@ -50,8 +50,9 @@ MIN_RED_TEXELS = 200
 MIN_GREEN_TEXELS = 100
 # The last strokes lie below the clones, so only their soft edges may touch a red texel.
 KEPT_SHARE = 0.95
-# A texel the clone changed is red over what was there: green and blue stay together.
-MAX_MIX_SPREAD = 40
+# A texel the clone changed is red over what was there, which the Solid strokes' own edges already show at every
+# coverage. The Write's output transform from the ACES working space moves those mixes off the grey axis, so they
+# are taken from the Solid tile rather than from a formula.
 MAX_FOREIGN_TEXELS = 20
 CHANGED_LEVELS = 4
 MIN_VIEW_CHANGE = 50
@@ -351,7 +352,15 @@ try:
               "the clone strokes copied the Solid red (%d red texels added, %d in the source)" % (
                   cloned_red - solid_red, solid_red))
         changed = [b for a, b in zip(solid, cloned) if a != b]
-        foreign = sum(1 for t in changed if abs(t[1] - t[2]) > MAX_MIX_SPREAD or t[0] + CHANGED_LEVELS < max(t[1], t[2]))
+        mixes = set(solid)
+        known = {}
+
+        def is_mix(t):
+            if t not in known:
+                known[t] = any(all(abs(x - y) <= CHANGED_LEVELS for x, y in zip(t, m)) for m in mixes)
+            return known[t]
+
+        foreign = sum(1 for t in changed if not is_mix(t))
         check(foreign <= MAX_FOREIGN_TEXELS,
               "every texel the clone changed is red over what lay there (%d of %d are not)" % (foreign, len(changed)))
         check_syncs("after the clone strokes")

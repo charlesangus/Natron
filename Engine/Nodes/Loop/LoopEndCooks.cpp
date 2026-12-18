@@ -26,11 +26,7 @@
 #include "LoopEndCooks.h"
 
 #include <algorithm>
-#include <cstdlib>
-#include <string>
 #include <utility>
-
-#include <QDebug>
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
@@ -44,18 +40,6 @@ NATRON_NAMESPACE_ENTER
 namespace {
 
 typedef std::pair<Node*, int> WalkStep;
-
-bool
-traceStaleEdits()
-{
-    static const bool on = [] {
-        const char* value = std::getenv("NATRON_DEBUG_STALE_EDIT");
-
-        return value && (std::string(value) == "1");
-    }();
-
-    return on;
-}
 
 } // anonymous namespace
 
@@ -230,7 +214,6 @@ LoopEndCooks::Scope::Scope(LoopEndCooks* cooks)
     }
     _cook.abortInfo = abortInfo;
     QMutexLocker k(&cooks->_mutex);
-    _cook.startEdits = cooks->_edits.load();
     _entry = cooks->_running.insert(cooks->_running.end(), _cook);
     _registered = true;
 }
@@ -257,13 +240,7 @@ LoopEndCooks::abortIfEditedSince(const RunningCook& cook) const
         return false;
     }
     if (_staleWhen == eStaleWhenEdited) {
-        const U64 edits = _edits.load();
-        const bool stale = cook.startEdits < edits;
-        if (traceStaleEdits()) {
-            qDebug() << "stale edit:" << _end->getScriptName_mt_safe().c_str() << "render" << cook.abortInfo->getRenderSequence()
-                     << "edits at start" << cook.startEdits << "edits" << edits << (stale ? "aborted" : "kept");
-        }
-        if (!stale) {
+        if (!startedBeforeEdit(cook)) {
             return false;
         }
     } else {
@@ -279,6 +256,12 @@ LoopEndCooks::abortIfEditedSince(const RunningCook& cook) const
     return true;
 }
 
+bool
+LoopEndCooks::startedBeforeEdit(const RunningCook& cook) const
+{
+    return cook.abortInfo->getRenderSequence() <= _editedAtStartedSequence.load();
+}
+
 void
 LoopEndCooks::onHashChanged(U64 hash)
 {
@@ -292,8 +275,10 @@ void
 LoopEndCooks::abortStaleAfterEdit()
 {
     if (_staleWhen == eStaleWhenEdited) {
-        QMutexLocker k(&_mutex);
-        ++_edits;
+        const U64 latest = AbortableRenderInfo::getLatestStartedRenderSequence();
+        U64 seen = _editedAtStartedSequence.load();
+        while ((seen < latest) && !_editedAtStartedSequence.compare_exchange_weak(seen, latest)) {
+        }
     } else {
         noteEditAtLatestRenderSequence(&_editedAtRenderSequence);
     }
@@ -310,10 +295,8 @@ LoopEndCooks::abortRunning(const U64* keepHash)
     std::vector<AbortableRenderInfoPtr> stale;
     {
         QMutexLocker k(&_mutex);
-        const U64 edits = _edits.load();
         for (const RunningCook& cook : _running) {
-            // A cook registered between the edit and this walk already reads the edited values.
-            if ((_staleWhen == eStaleWhenEdited) && (cook.startEdits >= edits)) {
+            if ((_staleWhen == eStaleWhenEdited) && !startedBeforeEdit(cook)) {
                 continue;
             }
             if (!keepHash || (cook.startHash != *keepHash)) {

@@ -3281,6 +3281,8 @@ bool
 Knob<T>::dequeueValuesSet(bool disableEvaluation)
 {
     std::map<int, ValueChangedReasonEnum> dimensionChanged;
+    // The dimensions only written with value changes blocked: evaluated blocked, as setValues() does.
+    std::set<int> blockedDimensions;
     bool ret = false;
     bool valueWritten = false;
     bool keyWritten = false;
@@ -3294,16 +3296,23 @@ Knob<T>::dequeueValuesSet(bool disableEvaluation)
             write.emplace();
         }
         QMutexLocker k(&_valueMutex);
-        // setValues() blocks the value changes of every dimension but the last, whose write then
-        // reports them all even when its own value is unchanged. A blocked change waits here for
-        // the unblocked write that reports it, or no evaluation would follow the dequeue.
-        bool blockedChangePending = false;
-        auto noteChange = [&dimensionChanged, &blockedChangePending](const QueuedSetValue& queued, bool changed) {
-            if (queued.valueChangesBlocked()) {
-                blockedChangePending |= changed;
-            } else if (changed || blockedChangePending) {
-                insertDequeuedValueChange(dimensionChanged, queued.dimension(), queued.reason());
-                blockedChangePending = false;
+        // Mirrors the immediate setValues(): once a dimension changes, it and every later dimension of
+        // the call are evaluated, those written with value changes blocked staying blocked, so each
+        // dimension's links and listeners hear their own dimension and knobChanged runs once.
+        bool changeSinceUnblockedWrite = false;
+        auto noteChange = [&dimensionChanged, &blockedDimensions, &changeSinceUnblockedWrite](const QueuedSetValue& queued, bool changed) {
+            changeSinceUnblockedWrite |= changed;
+            if (!changeSinceUnblockedWrite) {
+                return;
+            }
+            const int dimension = queued.dimension();
+            const bool known = dimensionChanged.count(dimension) != 0;
+            insertDequeuedValueChange(dimensionChanged, dimension, queued.reason());
+            if (!queued.valueChangesBlocked()) {
+                blockedDimensions.erase(dimension);
+                changeSinceUnblockedWrite = false;
+            } else if (!known) {
+                blockedDimensions.insert(dimension);
             }
         };
         for (typename std::list<QueuedSetValuePtr>::const_iterator it = _setValuesQueue.begin(); it != _setValuesQueue.end(); ++it) {
@@ -3359,7 +3368,14 @@ Knob<T>::dequeueValuesSet(bool disableEvaluation)
         beginChanges();
         double time = getCurrentTime();
         for (std::map<int, ValueChangedReasonEnum>::iterator it = dimensionChanged.begin(); it != dimensionChanged.end(); ++it) {
+            const bool blocked = blockedDimensions.count(it->first) != 0;
+            if (blocked) {
+                blockValueChanges();
+            }
             evaluateValueChange(it->first, time, ViewIdx(0), it->second);
+            if (blocked) {
+                unblockValueChanges();
+            }
         }
         endChanges();
     }

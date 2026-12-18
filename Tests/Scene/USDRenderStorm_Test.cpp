@@ -4020,7 +4020,7 @@ TEST_F(USDRenderStormSamplesTest, AnEditDuringAViewerRenderOfManySamplesAbortsIt
     std::unique_ptr<RenderingFlagSetter> rendering;
     bool heldBack = false;
     if (reached) {
-        rendering.reset(new RenderingFlagSetter(render));
+        rendering.reset(new RenderingFlagSetter(render, abortInfo));
         samples->setValue(kSamples / 2, ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
         heldBack = (samples->getRawValue(0) == kSamples);
     }
@@ -4133,7 +4133,7 @@ TEST_F(USDRenderStormSamplesTest, AnUpstreamCameraEditDuringAViewerRenderReaches
     std::unique_ptr<RenderingFlagSetter> rendering;
     bool heldBack = false;
     if (reached) {
-        rendering.reset(new RenderingFlagSetter(render));
+        rendering.reset(new RenderingFlagSetter(render, firstInfo));
         translate->setValue(kMovedY, ViewSpec::all(), 1, eValueChangedReasonUserEdited, NULL);
         heldBack = (translate->getRawValue(1) == 0.);
     }
@@ -4176,4 +4176,74 @@ TEST_F(USDRenderStormSamplesTest, AnUpstreamCameraEditDuringAViewerRenderReaches
     EXPECT_FALSE(nextInfo->isAborted()) << "the edit aborted the render that reads it";
     EXPECT_GE(movedAlpha, 0.f);
     EXPECT_LT(movedAlpha, 0.5f) << "the next render does not frame through the moved camera";
+}
+
+// A viewer render holds the nodes it reads from its start, then evaluates the scene upstream before
+// it reaches USDRender. An edit made in between finds no cook to abort, yet the render reads none
+// of it, so it is aborted once it gets there. A render started after the edit is kept.
+TEST_F(USDRenderStormSamplesTest, AnEditBeforeAStartedViewerRenderReachesUSDRenderAbortsIt)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    struct QueueWritesScope {
+        QueueWritesScope() { EffectInstance::setQueuesWritesDuringBackgroundRendersForTesting(true); }
+        ~QueueWritesScope() { EffectInstance::setQueuesWritesDuringBackgroundRendersForTesting(false); }
+    };
+    const int kSamples = 16;
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    std::string path;
+    ASSERT_TRUE(writeCrossingCard(dir, -0.25, 0.25, &path));
+    NodePtr settings;
+    NodePtr render = createCrossingCardGraph(path, &settings);
+    ASSERT_TRUE(render != nullptr);
+    ASSERT_TRUE(setSampling(settings, kSamples, true));
+    const KnobIntPtr samples = stormKnob<KnobInt>(settings, kStormSettingSamples);
+    ASSERT_TRUE(samples != nullptr);
+
+    const QueueWritesScope queueWrites;
+    std::atomic<int> passes(0);
+    HydraRender::setStormSubSampleHook([&](std::size_t) {
+        ++passes;
+    });
+
+    AbortableRenderInfoPtr staleInfo = AbortableRenderInfo::create(true, 0);
+    std::unique_ptr<RenderingFlagSetter> rendering(new RenderingFlagSetter(render, staleInfo));
+    samples->setValue(kSamples / 2, ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
+    const bool heldBack = (samples->getRawValue(0) == kSamples);
+    const bool abortedByTheEdit = staleInfo->isAborted();
+
+    appPTR->clearAllCaches();
+    EffectInstance::RenderRoIRetCode staleCode = EffectInstance::eRenderRoIRetCodeOk;
+    std::thread stale([&]() {
+        staleCode = renderAsTheViewer(render, kFrame - 1., staleInfo);
+    });
+    stale.join();
+    const int stalePasses = passes.load();
+    rendering.reset();
+    QCoreApplication::processEvents();
+    const int applied = samples->getRawValue(0);
+
+    passes = 0;
+    appPTR->clearAllCaches();
+    AbortableRenderInfoPtr freshInfo = AbortableRenderInfo::create(true, 0);
+    EffectInstance::RenderRoIRetCode freshCode = EffectInstance::eRenderRoIRetCodeFailed;
+    std::thread fresh([&]() {
+        std::unique_ptr<RenderingFlagSetter> freshRendering(new RenderingFlagSetter(render, freshInfo));
+        freshCode = renderAsTheViewer(render, kFrame, freshInfo);
+    });
+    fresh.join();
+    HydraRender::setStormSubSampleHook(std::function<void(std::size_t)>());
+    appPTR->clearAllCaches();
+
+    EXPECT_TRUE(heldBack) << "the edit applied while the node rendered";
+    EXPECT_FALSE(abortedByTheEdit) << "the render had no cook to abort when the edit was made";
+    EXPECT_TRUE(staleInfo->isAborted()) << "the render reached USDRender as if it read the edit";
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, staleCode);
+    EXPECT_EQ(0, stalePasses) << "the render took sub-samples through the settings it no longer has";
+    EXPECT_EQ(kSamples / 2, applied) << "the edit never left the queue";
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, freshCode);
+    EXPECT_FALSE(freshInfo->isAborted()) << "the edit aborted a render started after it";
+    EXPECT_GE(passes.load(), kSamples / 2);
 }

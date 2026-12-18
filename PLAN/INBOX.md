@@ -1,5 +1,8 @@
 ## Pending
 
+- **Info for M550 - Classic Graph Shift-Drop Creation's owner (user, 2026-12-18, from M491 - Extra Input Picker UAT):** once M550 merges, M491 turns its `ConnectorCycle` into a general post-connect cycle: after any pipe connect, shift-scroll (and Up/Down) cycles the connection through the inputs (or a port node's outputs, by the end connected), and the created-node case moves from plain scroll to shift-scroll. Nothing changes in M550 itself; M491 is blocked until it lands.
+  - refs: M550, M491 · type: info · from: natron-executor-5 · 2026-12-18
+
 - **Test failure in M201 - Trimap Removal gate 5 (run 50360887784), green on retry:** `RenderSchedulerConcurrentTest.AnAbortedRenderPublishesNothing` waited 120 s at `RenderSchedulerConcurrent_Test.cpp:887` with render() never entered and the scheduler idle. This is M201's own new test, failing again after gate 4's fix, and is being fixed on the branch.
   - refs: M201 · type: change-request · from: natron-executor-5 · 2026-12-18
 

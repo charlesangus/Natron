@@ -40,6 +40,9 @@ Make every input of a node reachable without moving other arrows. Today `NodeGui
 
 ## Decisions
 
+- 2026-12-18 — **UAT redesign (user):** replace the picker with one mechanism: after any pipe connect, and until any other click, selection, pipe or node move, shift-scroll (and Up/Down) cycles the connection through the node's inputs; on a port node it cycles inputs or outputs, whichever end of the pipe was connected. Remove the Ctrl+drop popup and the right-click "Connect Input" menu; there must not be two systems.
+- 2026-12-18 — **Fold in M550's cycle (user):** M550 - Classic Graph Shift-Drop Creation's `ConnectorCycle` (scroll or Up/Down after a shift-drop creation) becomes this same post-connect cycle, and its gesture becomes shift-scroll everywhere, so plain scroll goes back to navigating. M550 is further along, so M491 waits for it to merge and then is re-elaborated on top of its code (status `blocked`).
+
 - 2026-11-17 — **Picker only, opened by Ctrl+drop and right-click (user):** chosen over side stubs and a layout change, and over opening the list on every drop, so the common drop is unchanged.
 - 2026-12-17 (user): wants to try the picker hands-on before sign-off. UAT AppImage plus steps .md after P1.T2 (context menu) lands.
 - 2026-12-17: P1.T2 is done (7eca41ab20). Gate 2 (run 50172702164) passed ctest 1429/1429 and GUI 39/0. The UAT AppImage `Natron-m491-extra-input-picker` and its steps .md are staged in build/appimages. Docs are in `docs/node-graph-input-picker.md`, because the repo has no `Documentation/` node graph page.

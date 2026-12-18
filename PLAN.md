@@ -583,7 +583,7 @@ future core work has solid ground to build on.
 | M488 | Channel Operators And Channel VOP | todo | M486, M482 |  | E26 | F32 | | [M488-channel-operators-and-channel-vop.md](PLAN/MILESTONES/M488-channel-operators-and-channel-vop.md) |
 | M489 | Channel Sources From Shapes, Tracks And Cameras | todo | M486, M487 |  | E26 | F32 | | [M489-channel-sources-shapes-tracks-cameras.md](PLAN/MILESTONES/M489-channel-sources-shapes-tracks-cameras.md) |
 | M490 | Channel Sources From Images And Audio | todo | M486 |  | E26 | F32 | | [M490-channel-sources-images-and-audio.md](PLAN/MILESTONES/M490-channel-sources-images-and-audio.md) |
-| M491 | Extra Input Picker | doing | - | natron-executor-5 | E10 | | uat | [M491-extra-input-picker.md](PLAN/MILESTONES/M491-extra-input-picker.md) |
+| M491 | Extra Input Picker | blocked | - | natron-executor-5 | E10 | | | [M491-extra-input-picker.md](PLAN/MILESTONES/M491-extra-input-picker.md) |
 | M492 | Image-Driven Warp Providers | todo | M153, M179 |  | E14 | | | [M492-image-driven-warp-providers.md](PLAN/MILESTONES/M492-image-driven-warp-providers.md) |
 | M493 | Shared Ccache Remote Storage | done | - | | E2 | | | [M493-shared-ccache-remote-storage.md](PLAN/MILESTONES/M493-shared-ccache-remote-storage.md) |
 | M549 | Faster Gate Packaging | done | - | | E2 | | | [M549-faster-gate-packaging.md](PLAN/MILESTONES/M549-faster-gate-packaging.md) |
@@ -1032,6 +1032,8 @@ future core work has solid ground to build on.
 | F52 | Geometry Groups And Cleanup | open | natron-executor-6 |  | feature/f52-geometry-groups-and-cleanup | Re-solve the geometry solver when a body node is removed, add an attribute delete node, and make groups usable like attributes in the spreadsheet, wrangles, patterns and material assignment. |
 
 # Open questions
+
+- **M491 - Extra Input Picker is blocked on M550 - Classic Graph Shift-Drop Creation landing (user, 2026-12-18, UAT):** M491 is being redesigned as one post-connect shift-scroll cycle that replaces its picker and folds in M550's `ConnectorCycle`, so it waits for M550 to merge, then is re-elaborated. The decisions are in M491's file.
 
 
 - **F33 - Graph Diff And Merge UAT round 3 (user, 2026-12-07):** asked for 15 changes, being fixed on the Feature branch in batches; Needs stays uat.

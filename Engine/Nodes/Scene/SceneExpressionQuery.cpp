@@ -1280,7 +1280,12 @@ namespace {
         // knob's expression keeps the query running until it ends.
         std::vector<const KnobHolder*> readers;
         bool unknownReader = false;
+        // How many times it ran again because its node's hash moved while it ran.
+        unsigned reruns = 0;
     };
+
+    // Bounds the reruns of a node whose hash moves on every evaluation.
+    const unsigned kMaxReruns = 2;
 
     struct FinishedQuery {
         const Node* node = nullptr;
@@ -1403,27 +1408,66 @@ namespace {
         }
     }
 
+    void startWorker(const Request& request,
+                     const std::string& key,
+                     U64 id,
+                     const AbortableRenderInfoPtr& abortInfo);
+
+    // Main thread.
     void
-    reportFinished(const std::string& key,
+    reportFinished(const Request& request,
+                   const std::string& key,
                    U64 id,
-                   const Outcome& outcome,
-                   const NodeWPtr& weakNode)
+                   const Outcome& outcome)
     {
         AsyncState& state = asyncState();
+        {
+            // A released or replaced query reports nothing, so a closing project's node is not hashed.
+            std::lock_guard<std::mutex> lock(state.mutex);
+            std::map<std::string, PendingQuery>::iterator found = state.pending.find(key);
+            if ((found == state.pending.end()) || (found->second.id != id)) {
+                return;
+            }
+        }
+        const NodePtr node = request.node.lock();
+        // The evaluation can move the node's hash itself, as the first walk of a file's layers
+        // does. An outcome filed under the hash the query started with is then never found again,
+        // and with nothing pending a waiter would take the placeholder for the answer.
+        const U64 nodeHash = node ? node->getHashValue() : 0;
+        AbortableRenderInfoPtr rerunAbortInfo;
+        U64 rerunId = 0;
         {
             std::lock_guard<std::mutex> lock(state.mutex);
             std::map<std::string, PendingQuery>::iterator found = state.pending.find(key);
             if ((found == state.pending.end()) || (found->second.id != id)) {
                 return;
             }
-            FinishedQuery finished;
-            finished.node = found->second.node;
-            finished.nodeHash = found->second.nodeHash;
-            finished.outcome = outcome;
-            state.pending.erase(found);
-            storeFinished(state, key, std::move(finished));
+            PendingQuery& query = found->second;
+            if (node && (query.nodeHash != nodeHash) && (query.reruns < kMaxReruns)) {
+                std::lock_guard<std::mutex> postLock(state.postMutex);
+                if (!state.shutDown) {
+                    query.id = ++state.nextId;
+                    query.nodeHash = nodeHash;
+                    query.abortInfo = AbortableRenderInfo::create(true, 0);
+                    ++query.reruns;
+                    rerunId = query.id;
+                    rerunAbortInfo = query.abortInfo;
+                }
+            }
+            if (!rerunAbortInfo) {
+                FinishedQuery finished;
+                finished.node = query.node;
+                finished.nodeHash = query.nodeHash;
+                finished.outcome = outcome;
+                state.pending.erase(found);
+                storeFinished(state, key, std::move(finished));
+            }
         }
-        const NodePtr node = weakNode.lock();
+        if (rerunAbortInfo) {
+            startWorker(request, key, rerunId, rerunAbortInfo);
+
+            return;
+        }
         if (node) {
             node->onMetadataMayHaveChanged();
         }
@@ -1450,6 +1494,52 @@ namespace {
         return workerPool()->waitForDone(timeoutMs);
     }
 
+    // Main thread.
+    void
+    startWorker(const Request& request,
+                const std::string& key,
+                U64 id,
+                const AbortableRenderInfoPtr& abortInfo)
+    {
+        QObject* receiver = mainThreadReceiver();
+        const NodeWPtr weakNode = request.node;
+        ++gNumRunning;
+        workerPool()->start([request, key, id, abortInfo, weakNode, receiver]() {
+            NodePtr held = weakNode.lock();
+            Outcome result;
+            if (held && !abortInfo->isAborted()) {
+                result = run(request, abortInfo);
+            }
+            const bool report = held && !abortInfo->isAborted();
+            bool posted = false;
+            if (held) {
+                AsyncState& state = asyncState();
+                std::lock_guard<std::mutex> postLock(state.postMutex);
+                if (!state.shutDown && QCoreApplication::instance()) {
+                    // The node of a reset project or a deleted node may be held only here: its last
+                    // owner must let go of it on the main thread, which its destruction expects.
+                    QMetaObject::invokeMethod(receiver, [request, key, id, result, report, owner = std::move(held)]() mutable {
+                        if (report) {
+                            reportFinished(request, key, id, result);
+                        } else {
+                            forgetPending(key, id);
+                        }
+                        owner.reset(); }, Qt::QueuedConnection);
+                    posted = true;
+                }
+            }
+            if (!posted) {
+                forgetPending(key, id);
+                if (held) {
+                    // Past shutDown() nothing runs the main thread's events any more, and a node must
+                    // not be destroyed on a worker while the process tears down: it is left to the exit.
+                    new NodePtr(std::move(held));
+                }
+            }
+            --gNumRunning;
+        });
+    }
+
 } // anonymous namespace
 
 bool
@@ -1463,7 +1553,6 @@ findOrStart(const Request& request,
 
         return true;
     }
-    QObject* receiver = mainThreadReceiver();
     const U64 nodeHash = node->getHashValue();
     const std::string key = asyncKey(request, node);
     AsyncState& state = asyncState();
@@ -1504,44 +1593,7 @@ findOrStart(const Request& request,
     }
     tPending = true;
 
-    const U64 id = started.id;
-    const AbortableRenderInfoPtr abortInfo = started.abortInfo;
-    const NodeWPtr weakNode = request.node;
-    ++gNumRunning;
-    workerPool()->start([request, key, id, abortInfo, weakNode, receiver]() {
-        NodePtr held = weakNode.lock();
-        Outcome result;
-        if (held && !abortInfo->isAborted()) {
-            result = run(request, abortInfo);
-        }
-        const bool report = held && !abortInfo->isAborted();
-        bool posted = false;
-        if (held) {
-            AsyncState& state = asyncState();
-            std::lock_guard<std::mutex> postLock(state.postMutex);
-            if (!state.shutDown && QCoreApplication::instance()) {
-                // The node of a reset project or a deleted node may be held only here: its last
-                // owner must let go of it on the main thread, which its destruction expects.
-                QMetaObject::invokeMethod(receiver, [key, id, result, weakNode, report, owner = std::move(held)]() mutable {
-                    if (report) {
-                        reportFinished(key, id, result, weakNode);
-                    } else {
-                        forgetPending(key, id);
-                    }
-                    owner.reset(); }, Qt::QueuedConnection);
-                posted = true;
-            }
-        }
-        if (!posted) {
-            forgetPending(key, id);
-            if (held) {
-                // Past shutDown() nothing runs the main thread's events any more, and a node must
-                // not be destroyed on a worker while the process tears down: it is left to the exit.
-                new NodePtr(std::move(held));
-            }
-        }
-        --gNumRunning;
-    });
+    startWorker(request, key, started.id, started.abortInfo);
 
     return false;
 } // findOrStart

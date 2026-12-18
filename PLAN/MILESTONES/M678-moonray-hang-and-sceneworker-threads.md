@@ -25,7 +25,7 @@ Code: `RenderThread` (`Engine/Nodes/Scene/HydraRenderImpl.cpp` ~1065, `runAndWai
 
 ## Phase 678.1: Never hang
 
-- [ ] M678.P1.T1 — No-progress watchdog in RenderThread::runAndWait
+- [x] M678.P1.T1 — No-progress watchdog in RenderThread::runAndWait
   - files: Engine/Nodes/Scene/HydraRenderImpl.cpp, Tests/Scene/HydraRenderWatchdog_Test.cpp (new)
   - approach: Replace the unbounded wait with a loop over a timed condition wait that also checks abort. Track progress as any change in the delegate's reported convergence/sample count or render-buffer update; if none for the no-progress limit (default 120 s, an Engine setting tests can lower), stop the render, fail it with an error naming the delegate and the stall time, and log the delegate's own log paths (for MoonRay, the mcrt/arras logs) so CI captures them.
   - verify: gtest with a test render task that never completes and reports no progress: render fails within limit + 2 s with the named error; a task that keeps reporting progress for longer than the limit is not failed; abort during the wait returns within 1 s.
@@ -38,12 +38,12 @@ Code: `RenderThread` (`Engine/Nodes/Scene/HydraRenderImpl.cpp` ~1065, `runAndWai
 
 ## Phase 678.2: Worker threads
 
-- [ ] M678.P2.T1 — Guard SceneWorker thread creation
+- [x] M678.P2.T1 — Guard SceneWorker thread creation
   - files: Engine/Nodes/Scene/SceneNodeAuthoring.cpp, Engine/Nodes/Scene/SceneNodeKnobs.h, Tests/Scene/SceneWorker_Test.cpp (new)
   - approach: Catch `std::system_error` from the thread creation (~637); on failure run the posted job inline on the caller and log once. Make the thread factory injectable for tests.
   - verify: gtest with a factory that throws: `post` runs the job inline, the result matches, no crash.
   - size: M
-- [ ] M678.P2.T2 — A shared bounded pool for scene workers
+- [x] M678.P2.T2 — A shared bounded pool for scene workers
   - files: Engine/Nodes/Scene/SceneNodeAuthoring.cpp, Engine/Nodes/Scene/SceneNodeKnobs.h, Engine/Nodes/Scene/USDRender.cpp, Tests/Scene/SceneWorker_Test.cpp
   - approach: Replace the thread per SceneWorker with one process-wide pool (size from the hardware thread count, capped), keeping each worker's jobs serial and in order (a strand per worker) and the existing coalescing. Coalesce repeated `USDRender::postSettingsRead` calls while one is pending.
   - verify: gtest: 500 SceneWorkers posting jobs create no more threads than the pool size; each worker's jobs run in post order; `/proc/self/task` thread count after the MoonRay subdivision suite equals the count before it (±the pool, created once).

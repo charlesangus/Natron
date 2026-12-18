@@ -46,6 +46,8 @@
 #define kUSDSetAttributeParamValueType "valueType"
 #define kUSDSetAttributeParamPrimvar "primvar"
 #define kUSDSetAttributeParamValue "value"
+#define kUSDSetAttributeParamMode "mode"
+#define kUSDSetAttributeParamIgnoreMissing "ignoreMissing"
 
 NATRON_NAMESPACE_ENTER
 
@@ -55,6 +57,11 @@ NATRON_NAMESPACE_ENTER
  * Value knob is rebuilt for the type. As a primvar, the attribute is primvars:<name> with constant
  * interpolation: a scalar when new, and in the form of the prim's existing or schema-defined
  * primvar otherwise (a one-element array for displayColor). An animated value is authored as time samples.
+ *
+ * Mode Replace sets the attribute, creating it where missing. Add and Multiply combine the Value
+ * with each prim's own composed value of the attribute, and Remove blocks the attribute. A prim
+ * lacking the attribute fails Add, Multiply and Remove, unless Ignore Missing is on, which skips it
+ * in every mode, Replace included.
  **/
 class USDSetAttribute
     : public NativeEffectBase {
@@ -81,6 +88,13 @@ public:
         return new USDSetAttribute(node);
     }
 
+    enum ModeEnum {
+        eModeReplace = 0,
+        eModeAdd,
+        eModeMultiply,
+        eModeRemove
+    };
+
     explicit USDSetAttribute(NodePtr node);
 
     virtual ~USDSetAttribute();
@@ -105,6 +119,11 @@ private:
 
     std::string getSelectedType() const;
 
+    ModeEnum getMode() const;
+
+    // Hides the Value knob in Remove mode, which authors no value.
+    void refreshValueVisibility();
+
     // Replaces the Value knob with one for the selected type, when it is not the one built.
     void rebuildValueKnob();
 
@@ -115,6 +134,8 @@ private:
     KnobStringWPtr _attributeName;
     KnobChoiceWPtr _valueType;
     KnobBoolWPtr _primvar;
+    KnobChoiceWPtr _mode;
+    KnobBoolWPtr _ignoreMissing;
     KnobPageWPtr _page;
     PrimPatternCache _matches;
     mutable std::mutex _lock;

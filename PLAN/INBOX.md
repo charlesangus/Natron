@@ -6,12 +6,6 @@
 - **Test failures in M308 - Knob Label Cleanup gate 5 (run 50366898993, 3e8828033e):** `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` failed both attempts (the known MoonRay deep flake, for M835 - Gate Flakes And Weak Checks). `Tests/gui/m80_raw.py` timed out at 900 s with the main thread blocked in a modal `QDialog::exec()`, and `Tests/gui/m76_write.py` failed "the Tab menu opens". The two GUI failures are being diagnosed on the M308 branch.
   - refs: M308 · type: change-request · from: natron-executor-5 · 2026-12-18
 
-- **Info for M550 - Classic Graph Shift-Drop Creation's owner (user, 2026-12-18, from M491 - Extra Input Picker UAT):** once M550 merges, M491 turns its `ConnectorCycle` into a general post-connect cycle: after any pipe connect, shift-scroll (and Up/Down) cycles the connection through the inputs (or a port node's outputs, by the end connected), and the created-node case moves from plain scroll to shift-scroll. Nothing changes in M550 itself; M491 is blocked until it lands.
-  - refs: M550, M491 · type: info · from: natron-executor-5 · 2026-12-18
-
-- **Test failure in M201 - Trimap Removal gate 5 (run 50360887784), green on retry:** `RenderSchedulerConcurrentTest.AnAbortedRenderPublishesNothing` waited 120 s at `RenderSchedulerConcurrent_Test.cpp:887` with render() never entered and the scheduler idle. This is M201's own new test, failing again after gate 4's fix, and is being fixed on the branch.
-  - refs: M201 · type: change-request · from: natron-executor-5 · 2026-12-18
-
 - **Test failures in M201 - Trimap Removal gate 4 (run 50320804814), all green on retry:**
   - `RenderSchedulerConcurrentTest.AnAbortedRenderPublishesNothing` (`started` false at :841). This is M201's own new test and is being fixed on the branch.
   - `WarpChainAbortLatencyTest.RotoReturnsPromptlyAfterAnAbort`, a known flake.
@@ -81,10 +75,6 @@
 - refs: M836
 - Flake: `Tests/gui/m177_background_frozen.py` failed one check in M836 - GUI Watchdog Native Stacks' gate 2 (run 49940112049): "[background render] the pause stopped the render before the end (10 of 10)". The background render finished all 10 frames before the pause took effect. A re-run alone passed. The check races the render speed; make the render long enough, or the pause wait-for-start explicit, so a fast runner cannot finish first.
 
-### 2026-12-17T00:40:00Z — change-request
-- refs: M836
-- Test failure: `Tests/gui/m114_rebuild_undo.py` fails 9 of 40 checks on the AppImage of run 49922113033 (M749 branch, base 965fcb2ffc), with both main's harness (control run 49938478749) and M836's. After the rebuild the first of four edits is missing (state `(False, True, True, True)`), and the undo/redo checks after it fail in turn. It is not on the list of known main failures (m286, m364, m381); find which change broke it and plan a fix.
-
 ### 2026-12-16T21:10:00Z — change-request
 - refs: M749
 - Test failure, found in the gate of M749 - USDRender Settings Freshness (run 49922113033, branch without M807's teardown rework). `USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory` failed in all 4 repeat iterations that ran: the progressive Natron Utility render on lavapipe never converged in 60 s (`Tests/Scene/USDRender_Test.cpp` ~5923), one detached worker was still ending after 60 s (~5832), then a SIGSEGV inside `libvulkan_lvp.so` killed the run in that test or in `AConvergedProgressiveNatronUtilityRenderLetsALostGpuRecover`. Plain ctest passed the same test once. A consultant found no M749 code on this path. Confirmed pre-existing: main f0f9b544e1 fails the same way (control run on a throwaway branch, 2 of 4 iterations, repeat stopped by the crash); M749 with main merged too (run 49934366451). Plan a fix (lavapipe GPU progressive convergence and worker teardown). Also seen in that M749 gate: `USDRenderViewerRefineTest` passed only on retry.
@@ -124,41 +114,13 @@
     - Drop stale results when the pointer has moved.
   - Gate: the M363 million-element windows, run *with* hovering, stay within 100 ms.
 
-### 2026-12-16T01:20:00Z — info
-- refs: M363
-- Test failures in M363 - Geometry Display Extras full gate runs:
-  - Run 49665198656: compile error, `TO_DPIX` undeclared in `Gui/GeoVisualiserPanel.cpp`.
-  - Run 49669794811: compile error, `<QImage>` missing in `Tests/Scene/USDPreviewSurfaceStorm_Test.cpp`.
-  - Run 49675738920: compile error, unqualified `GarchGLApiLoad`.
-  - Run 49678721001: runner OOM at the `Tests` link (`ld` signal 9). A retry built.
-  - Run 49681938388 ctest:
-    - `GeoDetailTest.GeometryHeadersIncludeNoPxr`: `GeoAttribRamp.h` used `GfVec3f`.
-    - `USDPreviewSurfaceStormTest` multiply-on: G and B 0.16, a specular highlight.
-  - Run 49681938388 GUI:
-    - `m363_visualisers` "Grey Colour visualiser repaints the grid": 0 surface-colour prims.
-    - `m363_visualisers` "sizes change widths...": vectors re-authored on a colour change.
-    - Million-point main-thread gaps over 100 ms: 194 ms in the template test, 153 ms in the visualiser test.
-    - `m376_geo_playback` run 1: 2 refreshes two frames behind, ([(0.804, 21, 19), (1.047, 27, 25)]). This is a new shape, unlike the earlier wrap flake.
-
 ### 2026-12-15T23:30:00Z — change-request
 - refs: none
 - Fix a wrap flake in `Tests/gui/m376_geo_playback.py` (seen in M363 - Geometry Display Extras gate run 49628426895, run 1: `[(2.479, 1, 60)]`). When the sampler misses the timeline sitting on the last frame, the window ends on the loop wrap. `at_end` keeps the sample after the wrap, and the off check (`shown < frame - 1`) doesn't treat the last frame as the one before the first. The refresh was correct. Fix: count `frame == FIRST and shown == LAST` as one behind, or drop samples after the wrap. No product change.
 
-### 2026-12-15T23:10:00Z — info
-- refs: M363, F25
-- Test failures: (1) M363 - Geometry Display Extras Phase 1 gate run 49628426895: `Tests/gui/m363_template_display.py` "the template draws as a wireframe" 2 fails (label kinds empty); `Tests/gui/m376_geo_playback.py` run 1 one refresh off the timeline frame ([(2.479, 1, 60)]) — being checked against the template per-frame hold. (2) F25 - Overlay Flow m435 GUI re-gate run 49657982490: `roto-splinewarp-panels` "found the rendered corner" fails with the redesigned test geometry (test-only).
-
 ### 2026-12-15T22:40:00Z — info
 - refs: none
 - Flaky test: `ParticleSolverGpuGraphTest` failed in ctest shard 1 of F25 - Overlay Flow gate run 49625592939 (release) and passed on rerun. F25 does not touch the particle solver.
-
-### 2026-12-15T22:30:00Z — info
-- refs: F25
-- Test failures (F25 - Overlay Flow, GUI re-gate run 49654269618 against build run 49625592939): `Tests/gui/m435_overlays_through_warps.py` `roto-splinewarp-panels` 4 fails — clicks and rubber bands on Roto's drawn (warped) corner select nothing, both via fall-through and with Roto owning the slot; `roto-splinewarp` "drawn top edge within 1 px" missed by 1.6 px (passed 28/28 on the previous run of the same code, so possibly a flake). Being diagnosed on the Feature branch.
-
-### 2026-12-15T21:45:00Z — info
-- refs: F25
-- Test failure (F25 - Overlay Flow, UAT round 1 gate run 49625592939, GUI group 4): `Tests/gui/m435_overlays_through_warps.py` section `roto-splinewarp-panels` failed "the rubber band start (751, -40) is in the viewer". It is a test-geometry bug in the newly added section: the band starts ~80 px above a corner sitting 42 px below the viewer's top edge. Every other section passed. A test-only fix is in progress on the Feature branch; no product code is implicated.
 
 ### 2026-12-15 — change-request — Backends/NatronUtilityCancelLatency passed only on retry
 - **refs:** M835
@@ -259,13 +221,8 @@ M783 - Scene Ray Cast's final PR CI (run 49462813286, 6b64c7eba6) passed `Backen
 - refs: M835
 - `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull` failed both attempts in M859 - MaterialX Translation Cost's debug gate 49236407784 (worst alpha difference 0.0587 at (10,19), then 0.0580 at (11,26), limit 0.01; ctest-shard1.log 2376 and 330391), and failed once (passed on retry) in M547 - Pyro Look And Post-Process's release gate 49229751942. The scene (`deepScene`, Tests/Scene/USDRenderMoonRay_Test.cpp ~2833-2875) uses `dwaLook` surfaces and a native MoonRay `BaseVolume` fog, nothing through the MaterialX translator, so neither branch causes it. Looks like a stochastic bias in the opacity-only deep render, worse in debug; check its sample count or tolerance against main. `NatronUtilityRasterPart4` also timed out at 300 s again in the same debug gate (passed on retry).
 
-
 ### 2026-12-14T09:40 — change-request — refs: M835
 WarpChainAbortLatencyTest failed once and passed on ctest retry in M547 - Pyro Look And Post-Process gate g10 (release, shard 2, branch milestone/m547-pyro-look-and-post-process at 3b7915cd75). Same Roto abort-latency flake already filed from M862 - Stills Crop Node; add this occurrence to M835 - Gate Flakes And Weak Checks.
-
-### 2026-12-14T12:00:00Z — info
-- refs: M845
-- Test failures in remote run 49257444584 (fast, lavapipe, milestone/m845-gpu-clone-and-smear-brushes 9dd570bbb7), all regressions from that branch's own changes and being fixed in M845 - GPU Clone And Smear Brushes: USDTexturePaintTest.DirectPenStrokeLaidBetweenPointsNeverRestarts (node stays baking while the pen is held; ctest timeout), USDTexturePaintTest.AMoveAfterTheLastPaintFinishedIsPaintedWithoutTheMainThread and .AnAbortEndsAnInStrokePaintWaitingForThePen (new tests of the in-stroke baker wait, c3e389136a); GUI m710_stale_cue_hud (3D view 132 px in a 200 px pane, cue not shown), m709_unthreaded_viewer_close (context loss sets no engines aside), scene_viewer_budget ("[out of view] Polygon Limit 5600, framed": a demoted unit nearer than a kept one; cause under investigation, may predate the branch).
 
 ### 2026-12-14T12:30:00Z — change-request
 - refs: none
@@ -319,10 +276,6 @@ USDRenderMoonRayDeepTest failed both attempts in M548 - Pyro Quick Setups And Ch
 - refs: none
 - Node docs still name another application: `Engine/Nodes/Time/docs/TimeWarp.md` (~57-70) and `Engine/Nodes/Time/docs/Retime.md` (~94-113) carry "Port audit (every OFX and Nuke control)" tables and "Differences" paragraphs comparing with Nuke. Node docs must not mention it; port audits belong in reports. Found while M753 - Time Nodes On Geometry edited those pages. Remove the tables and comparison paragraphs (keep any default or behaviour fact as a plain statement), and grep `Engine/Nodes/**/docs/*.md` and tooltips for other such mentions in the same sweep.
 
-### 2026-12-14T21:00:00Z — change-request
-- refs: M845
-- Test failure: `USDTexturePaintTest.PenStrokesTheGpuLaidCountAsFallbacksWhenTheStrokeFallsBack` failed twice in a row (once on its retry) in remote run 49360837743 on milestone/m845-gpu-clone-and-smear-brushes 86c5e202ff, at `Tests/Scene/USDTexturePaint_Test.cpp:2632`: gpuDabStrokes was 26, expected 25. One pen stroke was counted twice. M845 - GPU Clone And Smear Brushes is fixing it in-lane.
-
 - 2026-12-14 — **Flake (natron-executor-7):** `USDRenderMoonRayDeepTest` failed and then passed on retry in M548 - Pyro Quick Setups And Checkpoints' gate 49359201667 (bf25803577). It also failed both attempts in that milestone's g6 earlier today. M548 touches no MoonRay code. For M835 - Gate Flakes And Weak Checks.
 
 ### 2026-12-14T23:30:00Z — change-request
@@ -358,11 +311,6 @@ USDRenderMoonRayDeepTest failed both attempts in M548 - Pyro Quick Setups And Ch
 - refs: M482
 - from: natron-executor-2
 - body: Nodes built from a network of other nodes (NetworkBuilder, e.g. USDMaterialBuilder) open their properties panel on the Node tab, because their own knobs are created after the Node page. M482 - Geometry VOP Node fixed it for GeoKernelGraph only by moving its Controls page to index 0; apply the same to USDMaterialBuilder (or fix it once in Node::initializeKnobs).
-
-### 2026-12-14T23:30:00Z — change-request
-- refs: M482
-- from: natron-executor-2
-- body: Test failures in the M482 - Geometry VOP Node gate on 86ae4a08e4 (fixed on the branch): KernelContextNodesTest and KernelGroupTest (test expectations), GUI geo_kernel_graph_workflow.py, kernel_group_ports.py, geometry_toolbar_menu.py. Recorded per the file-every-failure rule; no main-side action.
 
 ### 2026-12-14T22:30:00Z — change-request
 - refs: M845
@@ -432,18 +380,6 @@ refs: M845
 - from: natron-executor-2
 - body: New milestone candidate "Consistent No-Material Fallback": geometry with no bound material renders at different levels per renderer — Storm (≈0.5 grey, 2.7x a default PreviewSurface), Cycles (≈4x, hdCycles default surface from object colour) and Natron Utility (0.18 grey diffuse/π, matches a default USDPreviewSurface). Make Storm and Cycles fall back to the same 0.18 diffuse/π surface (Storm scene-index filter beside StormLightUnitsFilter; Cycles fork default or a Natron-side filter), plus a DelegateLightLevels unbound-card case.
 - Flake (natron-executor-4, likely for M835 - Gate Flakes And Weak Checks): `USDRenderMoonRayDeepTest.FogBehindAPresenceCardFlattensToTheColourOfTheSameRender` failed both attempts in M777 - Scalar Primvars And MoonRay Unwrap's PR CI (PR #664, run 49538740955, fda19b05fd, Test job): rmse 0.00142882 against 6e-4 (`Tests/Scene/USDRenderMoonRay_Test.cpp:3750`). Another case in the same nondeterministic MoonRay deep suite; M777's remote gate on the same pin passed this suite. Re-ran the failed job.
-
-### test-failure — 2026-12-15 — natron-executor-3
-refs: M878
-Gate run 49544606585 (milestone/m878-scene-index-material-bindings at 646e044847: F11 + main merged + M878):
-- `USDRenderMoonRayDeepTest` passed only on retry (flake).
-- `USDComponentThumbnailTest` failed twice.
-- `scene_live_texture_udim.py`: 2 checks failed (tile 1001 never green).
-- `m361_geo_pick.py`: 1 check failed (hover highlight).
-- `m878_scene_index_binding.py`: 2 checks failed (tilt, unbaked stroke).
-- `node_icons_present.py`: 1 check failed (missing Modify icons; fixed in 357e8a2b02).
-
-All except the flake are being fixed in M878 - Scene Index Material Bindings.
 
 ### 2026-12-15T19:30:00Z — info
 - refs: none
@@ -591,11 +527,6 @@ The release AppImage's `lib/optional/libgcc/libgcc_s.so.1` needs `GLIBC_2.35` (`
 - from: natron-executor-3
 - body: Found during M366 - Mixed Pixel Aspect Tiles; this behaviour is already on main. A node without render-scale support, rendered at mipmap ≥1 with highDefUpstream off, pulls its inputs at that level. Their keys carry `fullScaleWithDownscaleInputs=false`. An input entry cached by a level-0 render carries `true`, and `ImageKey::forEachServingKey` keeps the requesting key's flag (ImageKey.cpp:91, :183, :198), so the finer entry is never reused and the input renders again. Fix: stop the flag from blocking finer-level serving, or drop it from the key for nodes that don't pull at scale one. The repro is PixelAspectSameRatioTest.GoldenNoRenderScaleAtMipmap1; tighten its warm check to zero source runs once this is fixed.
 
-### 2026-12-17 — natron-executor-3 — test-failure — refs: M550
-`Tests/gui/graph_connector_goldens.py` fails 7 cases on main: merge_a_b_mask, switch_inspector, output_edge, edge_selected, kind_deep, kind_scene and kind_geometry. The goldens date from F2 (10d600deee), and the node icons changed after that in F44 (M654 Centred Node Icons) and F43 (USD icons). No commit re-recorded them. Found on the M550 gate (run 50091019021). A consultant confirmed that M550's edge changes don't affect drawing when no cycle is live.
-- M550 re-records all 7 on its branch (2c09145f80), so main is fixed when M550 merges.
-- edge_selected's 45 px difference (the selected node's arrow tips are about 0.5 px whiter) has no identified cause. Watch it if it moves again.
-
 ### 2026-12-17 — natron-executor-3 — test-failure — refs: M835
 Two m114 GUI scripts fail on a build that only adds M835's test and probe changes to main (run 50125642858, 7985d131c1). The label fix in ac99e90c37 doesn't change them.
 - `Tests/gui/m114_global_undo.py`: "[edits] 5: the 1 key connected the viewer to Blur2 (viewer input is None)".
@@ -706,19 +637,6 @@ Before this it was occasional. The Tests binary may now be close to the runner's
   - NatronUtilityPointsGpu.SurfacesHideAndBackThePointsAsOnTheCpu and NatronUtilityPointsRaster.OverlappingAdditivePointsKeepAlphaAtMostOneInRasterMode failed in the same run. These are M852's own changes (the additive alpha clamp); being fixed in the lane.
   - Tests/gui/m602_viewer_toolbars.py: 2 node-handle checks failed in "M734 - Viewer Camera Controls" gate run 50347532498. Main-side: GeoToUSD's path prefix now follows the node name, so the script's /geo/mesh_0 pattern matches nothing. Owned by "M864 - USDEditTransform Handles After Rename".
 
-### 2026-12-18T15:00:00Z — change-request
-- refs: M664
-- from: natron-executor-2
-- body: Test failures in the M664 - Delegate Light Unit Parity gate run 50361439961 (4cca640bef, release, shard 2), both still failing on rerun: `USDRenderCyclesTest.KnobsAreLaidOutInGroups` and `USDRenderMoonRayTest.TableKeepsEveryScriptName` (+ MoonRay `KnobsAreLaidOutInGroups`). Stale test expectations for the new Light Unit Parity knob; being fixed in the lane. No main-side action.
-
-### test-failure — 2026-12-18 — natron-executor-3
-- refs: M317
-Remote GUI-only run 50375537087 (`--from-run 50354755000`, M317 - Traditional Keyer) failed in "Setup · pick GUI scripts" before any test ran: checkout fetch got `curl 56 GnuTLS recv error`, then `Failed to connect to github.com port 443` on both retries. Runner network flake; relaunched unchanged.
-
-### test-failure — 2026-12-18 — natron-executor-3
-- refs: M550
-Gate run 50358568942 (M550 - Classic Graph Shift-Drop Creation, release --appimage --gui at cd2f5a29c7): build passed, "Package · release AppImage" failed at checkout with `Connection refused` then HTTP 503 from github.com. GitHub-side outage, same hour as the M317 checkout flake; failed jobs re-run.
-
 ### 2026-12-18T21:30:00Z — change-request
 - refs: F26
 - from: natron-executor-7
@@ -728,26 +646,9 @@ Gate run 50358568942 (M550 - Classic Graph Shift-Drop Creation, release --appima
 - refs: M678
 - USDRenderMoonRayDeepTest failed once and passed on ctest's rerun in two release gates today: M678 - MoonRay Hang And SceneWorker Threads gate run 50362571387 (shard 2) and M717 - Personal Viewer Placement Collision gate run 50369896305 (shard 2). Same render-never-completes class M678.P1.T2 is chasing; a remote 50x repeat of the suite is running on the M678 branch.
 
-### 2026-12-18 — infra: runner git checkout connection refused (natron-executor-6)
-- refs: M717
-- M717 gate run 50369896305, job "Test · 1 of 2": actions/checkout failed with "Failed to connect to github.com port 443: Connection refused" three times, then every step failed on a missing build dir. Local pushes failed the same way at the same time; a GitHub-side outage, not code. Rerun with --failed.
-
-### test-failure — 2026-12-18 — natron-executor-3
-- refs: M323
-PR CI run 50372836037 (PR #686, M323 - SplineWarp Map Input): debug "Test" job failed at checkout cloning submodules (`Connection refused` from github.com). Same GitHub outage as the M317/M550 checkout failures; failed jobs re-run.
-
 ### change-request — 2026-12-18 — natron-executor-3
 - refs: M317
 New milestone: **Keyer Node Icons** (Epic E3). ScreenKeyer, ScreenPlate and ColorDifferenceKeyer ship with byte-identical copies of the deleted ChromaKeyer icon. Design three icons (SVG sources in `tools/icons/src`, rendered with `tools/icons/render_node_icons.py`), share them as screenshots for the user's sign-off. Raised by the M317 - Traditional Keyer review (PR #712).
-
-### 2026-12-18T22:10:00Z — info
-- refs: F26
-- from: natron-executor-7
-- The user added the ASWF Standard Shader Ball to the main checkout's `.local/StandardShaderBall/` (2026-12-18). Bind a material to `/standard_shader_ball_scene/shader_ball/material_surface` and render through `/standard_shader_ball_scene/camera`. Use it for the F26 - MaterialX Rendering renderer-material-settings member's screenshots and previews, and for MaterialX-vs-native shader comparisons. It is local only: never commit it or its EXRs. Details are in the agent memory `aswf-standard-shader-ball`.
-
-### 2026-12-18 — test-failure: MoonRay abort tests under MoonRay-only load (natron-executor-6)
-- refs: M678
-- M678 repeat run 50379153183 (release, ctest -R USDRenderMoonRay, then 50x repeat of USDRenderMoonRayDeepTest, 4 parallel): USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly and USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore failed and failed again on rerun; the repeat stopped at iteration 1 on USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond. Being diagnosed as M678.P1.T2.
 
 ### test-failure — 2026-12-18 — natron-executor-3
 - refs: M879
@@ -760,10 +661,6 @@ A 3D-viewer gizmo drag with the Owner target that ends where it started still co
 ### 2026-12-18T16:30:00Z — info
 - refs: none
 - Flake (natron-executor-2), M852 - Utility Renderer Points PR CI 50372437503 (fbd3aab759, main 2c2bd159d6 merged), Test job: `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull` failed both the run and ctest's serial retry (`Tests/Scene/USDRenderMoonRay_Test.cpp:3561`); `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed then passed on retry (also failing-then-passing in main's last three CI runs). M852 touches no MoonRay code. Re-ran the job.
-
-### 2026-12-18T21:40:00Z — info
-- refs: M563
-- Test failure (natron-executor-1): gate run 50382428148 on milestone/m563-usdsetattribute-tweak-modes (9ad895c7f1), release, shard 2: `SetAttribute3DTest.RemoveBlocksTheAttribute` failed twice (initial and rerun), `getRadius(stage, "/World/Large")` returned -1, expected the fallback 1. New test from M563 - USDSetAttribute Tweak Modes; being fixed on that branch. Every other test and both GUI scripts passed.
 
 ### 2026-12-18T23:00:00Z — change-request
 - refs: M835

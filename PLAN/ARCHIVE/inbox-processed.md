@@ -1804,3 +1804,125 @@ User decision in M806 - ncnn Flow Model Re-export: ship SEA-RAFT as ONNX only (O
 ### 2026-12-14T06:20:00Z — change-request
 - refs: F45
 - Must fix before F45 - Photo Library merges (user, 2026-12-14: UAT round 2 now, fix in parallel). `Tests/gui/photo_library_culling.py` hangs in `app.resetProject()` after New Take → Version Up: seen in M863's gate 48411170647 and the F45 ship gate 49199029942 (b575faf00a); re-runs passed (48426876788, 49221598866). The main thread is hard-blocked in C++ with no event loop (the script's 60 s Qt-timer reset timeout never fires; only the 240 s faulthandler watchdog does), no modal or popup, `.ntpz.lock` left behind, so the block is before `Project::doResetEnd`. Unproven hypothesis (opus read): `GuiAppInstance::aboutToDestroyProjectNodes` → `PhotoLibraryPanel::closeLoupe` → `PhotoLoupe::release` (`Gui/PhotoLoupe.cpp` ~502-515, ~714) restarts a viewer render, which races `Project::closeProject_blocking` → `quitAnyProcessing_blocking` → `waitForEngineToQuit_enforce_blocking` (`Engine/Node.cpp` ~4013). Since ab2acadc13 the script dumps `gdb thread apply all bt` to `native-stacks.txt` on a hang (GUI job has SYS_PTRACE); the gate AppImage is stripped, so disassemble Natron.bin frames or use --debug-symbols. Next: re-run the culling script until it hangs, read the stacks, fix.
+
+### 2026-12-17T00:40:00Z — change-request
+- refs: M836
+- Test failure: `Tests/gui/m114_rebuild_undo.py` fails 9 of 40 checks on the AppImage of run 49922113033 (M749 branch, base 965fcb2ffc), with both main's harness (control run 49938478749) and M836's. After the rebuild the first of four edits is missing (state `(False, True, True, True)`), and the undo/redo checks after it fail in turn. It is not on the list of known main failures (m286, m364, m381); find which change broke it and plan a fix.
+  - applied 2026-12-18 by cat-plan drain: context or a branch's own failure being fixed there; no plan change needed
+
+### 2026-12-16T01:20:00Z — info
+- refs: M363
+- Test failures in M363 - Geometry Display Extras full gate runs:
+  - Run 49665198656: compile error, `TO_DPIX` undeclared in `Gui/GeoVisualiserPanel.cpp`.
+  - Run 49669794811: compile error, `<QImage>` missing in `Tests/Scene/USDPreviewSurfaceStorm_Test.cpp`.
+  - Run 49675738920: compile error, unqualified `GarchGLApiLoad`.
+  - Run 49678721001: runner OOM at the `Tests` link (`ld` signal 9). A retry built.
+  - Run 49681938388 ctest:
+    - `GeoDetailTest.GeometryHeadersIncludeNoPxr`: `GeoAttribRamp.h` used `GfVec3f`.
+    - `USDPreviewSurfaceStormTest` multiply-on: G and B 0.16, a specular highlight.
+  - Run 49681938388 GUI:
+    - `m363_visualisers` "Grey Colour visualiser repaints the grid": 0 surface-colour prims.
+    - `m363_visualisers` "sizes change widths...": vectors re-authored on a colour change.
+    - Million-point main-thread gaps over 100 ms: 194 ms in the template test, 153 ms in the visualiser test.
+    - `m376_geo_playback` run 1: 2 refreshes two frames behind, ([(0.804, 21, 19), (1.047, 27, 25)]). This is a new shape, unlike the earlier wrap flake.
+  - applied 2026-12-18 by cat-plan drain: context or a branch's own failure being fixed there; no plan change needed
+
+### 2026-12-14T12:00:00Z — info
+- refs: M845
+- Test failures in remote run 49257444584 (fast, lavapipe, milestone/m845-gpu-clone-and-smear-brushes 9dd570bbb7), all regressions from that branch's own changes and being fixed in M845 - GPU Clone And Smear Brushes: USDTexturePaintTest.DirectPenStrokeLaidBetweenPointsNeverRestarts (node stays baking while the pen is held; ctest timeout), USDTexturePaintTest.AMoveAfterTheLastPaintFinishedIsPaintedWithoutTheMainThread and .AnAbortEndsAnInStrokePaintWaitingForThePen (new tests of the in-stroke baker wait, c3e389136a); GUI m710_stale_cue_hud (3D view 132 px in a 200 px pane, cue not shown), m709_unthreaded_viewer_close (context loss sets no engines aside), scene_viewer_budget ("[out of view] Polygon Limit 5600, framed": a demoted unit nearer than a kept one; cause under investigation, may predate the branch).
+  - applied 2026-12-18 by cat-plan drain: context or a branch's own failure being fixed there; no plan change needed
+
+### 2026-12-14T21:00:00Z — change-request
+- refs: M845
+- Test failure: `USDTexturePaintTest.PenStrokesTheGpuLaidCountAsFallbacksWhenTheStrokeFallsBack` failed twice in a row (once on its retry) in remote run 49360837743 on milestone/m845-gpu-clone-and-smear-brushes 86c5e202ff, at `Tests/Scene/USDTexturePaint_Test.cpp:2632`: gpuDabStrokes was 26, expected 25. One pen stroke was counted twice. M845 - GPU Clone And Smear Brushes is fixing it in-lane.
+  - applied 2026-12-18 by cat-plan drain: context or a branch's own failure being fixed there; no plan change needed
+
+### test-failure — 2026-12-15 — natron-executor-3
+refs: M878
+Gate run 49544606585 (milestone/m878-scene-index-material-bindings at 646e044847: F11 + main merged + M878):
+- `USDRenderMoonRayDeepTest` passed only on retry (flake).
+- `USDComponentThumbnailTest` failed twice.
+- `scene_live_texture_udim.py`: 2 checks failed (tile 1001 never green).
+- `m361_geo_pick.py`: 1 check failed (hover highlight).
+- `m878_scene_index_binding.py`: 2 checks failed (tilt, unbaked stroke).
+- `node_icons_present.py`: 1 check failed (missing Modify icons; fixed in 357e8a2b02).
+
+All except the flake are being fixed in M878 - Scene Index Material Bindings.
+  - applied 2026-12-18 by cat-plan drain: context or a branch's own failure being fixed there; no plan change needed
+
+### test-failure — 2026-12-18 — natron-executor-3
+- refs: M323
+PR CI run 50372836037 (PR #686, M323 - SplineWarp Map Input): debug "Test" job failed at checkout cloning submodules (`Connection refused` from github.com). Same GitHub outage as the M317/M550 checkout failures; failed jobs re-run.
+  - applied 2026-12-18 by cat-plan drain: context or a branch's own failure being fixed there; no plan change needed
+
+- **Info for M550 - Classic Graph Shift-Drop Creation's owner (user, 2026-12-18, from M491 - Extra Input Picker UAT):** once M550 merges, M491 turns its `ConnectorCycle` into a general post-connect cycle: after any pipe connect, shift-scroll (and Up/Down) cycles the connection through the inputs (or a port node's outputs, by the end connected), and the created-node case moves from plain scroll to shift-scroll. Nothing changes in M550 itself; M491 is blocked until it lands.
+  - refs: M550, M491 · type: info · from: natron-executor-5 · 2026-12-18
+  - applied 2026-12-18 by cat-plan drain: context or a branch's own failure being fixed there; no plan change needed
+
+- **Test failure in M201 - Trimap Removal gate 5 (run 50360887784), green on retry:** `RenderSchedulerConcurrentTest.AnAbortedRenderPublishesNothing` waited 120 s at `RenderSchedulerConcurrent_Test.cpp:887` with render() never entered and the scheduler idle. This is M201's own new test, failing again after gate 4's fix, and is being fixed on the branch.
+  - refs: M201 · type: change-request · from: natron-executor-5 · 2026-12-18
+  - applied 2026-12-18 by cat-plan drain: context or a branch's own failure being fixed there; no plan change needed
+
+### 2026-12-15T23:10:00Z — info
+- refs: M363, F25
+- Test failures: (1) M363 - Geometry Display Extras Phase 1 gate run 49628426895: `Tests/gui/m363_template_display.py` "the template draws as a wireframe" 2 fails (label kinds empty); `Tests/gui/m376_geo_playback.py` run 1 one refresh off the timeline frame ([(2.479, 1, 60)]) — being checked against the template per-frame hold. (2) F25 - Overlay Flow m435 GUI re-gate run 49657982490: `roto-splinewarp-panels` "found the rendered corner" fails with the redesigned test geometry (test-only).
+  - applied 2026-12-18 by cat-plan drain: context or a branch's own failure being fixed there; no plan change needed
+
+### 2026-12-15T22:30:00Z — info
+- refs: F25
+- Test failures (F25 - Overlay Flow, GUI re-gate run 49654269618 against build run 49625592939): `Tests/gui/m435_overlays_through_warps.py` `roto-splinewarp-panels` 4 fails — clicks and rubber bands on Roto's drawn (warped) corner select nothing, both via fall-through and with Roto owning the slot; `roto-splinewarp` "drawn top edge within 1 px" missed by 1.6 px (passed 28/28 on the previous run of the same code, so possibly a flake). Being diagnosed on the Feature branch.
+  - applied 2026-12-18 by cat-plan drain: context or a branch's own failure being fixed there; no plan change needed
+
+### 2026-12-15T21:45:00Z — info
+- refs: F25
+- Test failure (F25 - Overlay Flow, UAT round 1 gate run 49625592939, GUI group 4): `Tests/gui/m435_overlays_through_warps.py` section `roto-splinewarp-panels` failed "the rubber band start (751, -40) is in the viewer". It is a test-geometry bug in the newly added section: the band starts ~80 px above a corner sitting 42 px below the viewer's top edge. Every other section passed. A test-only fix is in progress on the Feature branch; no product code is implicated.
+  - applied 2026-12-18 by cat-plan drain: context or a branch's own failure being fixed there; no plan change needed
+
+### 2026-12-14T23:30:00Z — change-request
+- refs: M482
+- from: natron-executor-2
+- body: Test failures in the M482 - Geometry VOP Node gate on 86ae4a08e4 (fixed on the branch): KernelContextNodesTest and KernelGroupTest (test expectations), GUI geo_kernel_graph_workflow.py, kernel_group_ports.py, geometry_toolbar_menu.py. Recorded per the file-every-failure rule; no main-side action.
+  - applied 2026-12-18 by cat-plan drain: context or a branch's own failure being fixed there; no plan change needed
+
+### 2026-12-17 — natron-executor-3 — test-failure — refs: M550
+`Tests/gui/graph_connector_goldens.py` fails 7 cases on main: merge_a_b_mask, switch_inspector, output_edge, edge_selected, kind_deep, kind_scene and kind_geometry. The goldens date from F2 (10d600deee), and the node icons changed after that in F44 (M654 Centred Node Icons) and F43 (USD icons). No commit re-recorded them. Found on the M550 gate (run 50091019021). A consultant confirmed that M550's edge changes don't affect drawing when no cycle is live.
+- M550 re-records all 7 on its branch (2c09145f80), so main is fixed when M550 merges.
+- edge_selected's 45 px difference (the selected node's arrow tips are about 0.5 px whiter) has no identified cause. Watch it if it moves again.
+  - applied 2026-12-18 by cat-plan drain: context or a branch's own failure being fixed there; no plan change needed
+
+### 2026-12-18T15:00:00Z — change-request
+- refs: M664
+- from: natron-executor-2
+- body: Test failures in the M664 - Delegate Light Unit Parity gate run 50361439961 (4cca640bef, release, shard 2), both still failing on rerun: `USDRenderCyclesTest.KnobsAreLaidOutInGroups` and `USDRenderMoonRayTest.TableKeepsEveryScriptName` (+ MoonRay `KnobsAreLaidOutInGroups`). Stale test expectations for the new Light Unit Parity knob; being fixed in the lane. No main-side action.
+  - applied 2026-12-18 by cat-plan drain: context or a branch's own failure being fixed there; no plan change needed
+
+### test-failure — 2026-12-18 — natron-executor-3
+- refs: M317
+Remote GUI-only run 50375537087 (`--from-run 50354755000`, M317 - Traditional Keyer) failed in "Setup · pick GUI scripts" before any test ran: checkout fetch got `curl 56 GnuTLS recv error`, then `Failed to connect to github.com port 443` on both retries. Runner network flake; relaunched unchanged.
+  - applied 2026-12-18 by cat-plan drain: context or a branch's own failure being fixed there; no plan change needed
+
+### test-failure — 2026-12-18 — natron-executor-3
+- refs: M550
+Gate run 50358568942 (M550 - Classic Graph Shift-Drop Creation, release --appimage --gui at cd2f5a29c7): build passed, "Package · release AppImage" failed at checkout with `Connection refused` then HTTP 503 from github.com. GitHub-side outage, same hour as the M317 checkout flake; failed jobs re-run.
+  - applied 2026-12-18 by cat-plan drain: context or a branch's own failure being fixed there; no plan change needed
+
+### 2026-12-18 — infra: runner git checkout connection refused (natron-executor-6)
+- refs: M717
+- M717 gate run 50369896305, job "Test · 1 of 2": actions/checkout failed with "Failed to connect to github.com port 443: Connection refused" three times, then every step failed on a missing build dir. Local pushes failed the same way at the same time; a GitHub-side outage, not code. Rerun with --failed.
+  - applied 2026-12-18 by cat-plan drain: context or a branch's own failure being fixed there; no plan change needed
+
+### 2026-12-18T22:10:00Z — info
+- refs: F26
+- from: natron-executor-7
+- The user added the ASWF Standard Shader Ball to the main checkout's `.local/StandardShaderBall/` (2026-12-18). Bind a material to `/standard_shader_ball_scene/shader_ball/material_surface` and render through `/standard_shader_ball_scene/camera`. Use it for the F26 - MaterialX Rendering renderer-material-settings member's screenshots and previews, and for MaterialX-vs-native shader comparisons. It is local only: never commit it or its EXRs. Details are in the agent memory `aswf-standard-shader-ball`.
+  - applied 2026-12-18 by cat-plan drain: context or a branch's own failure being fixed there; no plan change needed
+
+### 2026-12-18 — test-failure: MoonRay abort tests under MoonRay-only load (natron-executor-6)
+- refs: M678
+- M678 repeat run 50379153183 (release, ctest -R USDRenderMoonRay, then 50x repeat of USDRenderMoonRayDeepTest, 4 parallel): USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly and USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore failed and failed again on rerun; the repeat stopped at iteration 1 on USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond. Being diagnosed as M678.P1.T2.
+  - applied 2026-12-18 by cat-plan drain: context or a branch's own failure being fixed there; no plan change needed
+
+### 2026-12-18T21:40:00Z — info
+- refs: M563
+- Test failure (natron-executor-1): gate run 50382428148 on milestone/m563-usdsetattribute-tweak-modes (9ad895c7f1), release, shard 2: `SetAttribute3DTest.RemoveBlocksTheAttribute` failed twice (initial and rerun), `getRadius(stage, "/World/Large")` returned -1, expected the fallback 1. New test from M563 - USDSetAttribute Tweak Modes; being fixed on that branch. Every other test and both GUI scripts passed.
+  - applied 2026-12-18 by cat-plan drain: context or a branch's own failure being fixed there; no plan change needed

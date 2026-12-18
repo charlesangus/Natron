@@ -566,7 +566,7 @@ outputs of an identical scene run before it.
 | `BENCH_ROTO_RES` | `2k uhd` | 2K_DCP (2048x1080) and UHD_4K (3840x2160) |
 | `BENCH_ROTO_STROKES` | `50 300` | stroke projects to render; empty for none |
 | `BENCH_FRAMES` | `12` | frames per scenario |
-| `BENCH_THREADS` | unset | `--setting noRenderThreads=N`, recorded as `settings` |
+| `BENCH_THREADS` | unset | `--setting renderThreads=N`, recorded as `settings` |
 | `BENCH_LABEL` | empty | free text in every record |
 | `BENCH_ROTO_PROFILE` | `0` | `1` writes `NATRON_ROTO_RENDER_PROFILE` per scenario to `<out>/profile/` |
 | `BENCH_PLATES_DIR`, `BENCH_ROTO_STROKES_DIR` | `build/bench/fixtures` | plates and stroke projects |

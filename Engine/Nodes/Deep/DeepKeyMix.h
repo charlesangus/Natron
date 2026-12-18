@@ -57,7 +57,7 @@ inline constexpr InputSpec kDeepKeyMixInputs[] = {
 /**
  * @brief KeyMix on deep data: puts A's samples over B's where the flat mask is.
  *
- * Each pixel's mixing value m is the mask channel clamped to [0, 1], inverted when Invert Mask
+ * Each pixel's mixing value m is the mask channel clamped to [0, 1], inverted when Mask Invert
  * is on, times Mix; an unconnected or disabled mask leaves B untouched. At m <= 0 the pixel is B's
  * samples, at m >= 1 A's. In between it holds B's samples with the selected channels scaled by
  * 1 - m followed by A's samples with them scaled by m; depths are never scaled, so flattening

@@ -677,8 +677,8 @@ try:
         require(ok, "the node graph is up")
         gt.close_all_panels()
 
-        develop = NatronEngine.natron.getSettings().getParam("developRawOnRead")
-        require(develop is not None, "the preferences have developRawOnRead")
+        develop = NatronEngine.natron.getSettings().getParam("developRAWOnRead")
+        require(develop is not None, "the preferences have developRAWOnRead")
         check(develop.getValue(), "Develop RAW files on read is on by default")
         fixtures = all(is_real_fixture(p) for p in (CR2, RAF, DNG))
         if fixtures:

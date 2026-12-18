@@ -830,7 +830,7 @@ TEST_F(ColorViewsRenderTest, InfoTextsNameTheStorageView)
     KnobChannelSetPtr channels;
     NodePtr grade = createEffectOnReader(kGradePluginID, "flat-rgb-only.exr", &channels);
     ASSERT_TRUE(bool(grade));
-    KnobButtonPtr refreshInfo = std::dynamic_pointer_cast<KnobButton>(grade->getKnobByName("refreshButton"));
+    KnobButtonPtr refreshInfo = std::dynamic_pointer_cast<KnobButton>(grade->getKnobByName("refreshInfo"));
     KnobStringPtr nodeInfos = std::dynamic_pointer_cast<KnobString>(grade->getKnobByName("nodeInfos"));
     ASSERT_TRUE(bool(refreshInfo));
     ASSERT_TRUE(bool(nodeInfos));

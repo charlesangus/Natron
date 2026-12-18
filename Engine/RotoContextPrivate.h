@@ -319,7 +319,7 @@ enum RotoPaintItemLifeTimeTypeEnum
 #define kRotoDrawableItemLifeTimeFrameParamHint "Use this to specify the frame when in mode Single/From start/To end"
 
 #define kRotoResetCloneTransformParam "resetCloneTransform"
-#define kRotoResetCloneTransformParamLabel "Reset Transform"
+#define kRotoResetCloneTransformParamLabel "Reset Clone Transform"
 #define kRotoResetCloneTransformParamHint "Reset the clone transform to an identity"
 
 #define kRotoResetTransformParam "resetTransform"

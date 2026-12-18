@@ -179,7 +179,7 @@ DeepKeyMix::initializeKnobs()
     page->addKnob(channels);
     _channels = channels;
 
-    KnobBoolPtr maskInvert = createKnob<KnobBool>(tr("Invert Mask"));
+    KnobBoolPtr maskInvert = createKnob<KnobBool>(tr("Mask Invert"));
     maskInvert->setName(kDeepKeyMixParamMaskInvert);
     maskInvert->setHintToolTip(tr("When checked, A is used where the mask is 0 and B where it is 1."));
     maskInvert->setDefaultValue(false);

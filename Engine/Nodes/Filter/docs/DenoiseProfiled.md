@@ -21,7 +21,7 @@ mask and (un)premultiplication come from the stages.
   profiles. **Profile Used** shows what applies.
 - The node expects camera RGB, after RawDemosaic and before RawInputColor. It warns on a mosaic,
   on a source that is not from a raw file, and after a chromatic adaptation.
-- With the **Develop RAW Denoise** preference (`developRawDenoise`, Project Setup, off by default)
+- With the **Develop RAW Denoise** preference (`developRAWDenoise`, Project Setup, off by default)
   the Develop RAW chain puts the node there, between RawDemosaic and RawInputColor.
 - The defaults of Patch Size, Scattering, Preserve Shadows and Bias Correction follow the
   camera's profile, as darktable's `reload_defaults()` makes them, unless they have been edited.

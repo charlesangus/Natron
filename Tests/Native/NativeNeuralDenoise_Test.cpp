@@ -163,9 +163,9 @@ protected:
                                fixtureEntry(kLinearModel, "Identity Linear", "denoise-linear") });
 
         SettingsPtr settings = appPTR->getCurrentSettings();
-        settings->getKnobByNameAndType<KnobPath>("aiOrtLibraryPath")->setValue(std::string(NATRON_TESTS_ONNXRUNTIME_DIR));
-        settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValueFromID("cpu", 0);
-        settings->getKnobByNameAndType<KnobBool>("aiEnabled")->setValue(true);
+        settings->getKnobByNameAndType<KnobPath>("AIOrtLibraryPath")->setValue(std::string(NATRON_TESTS_ONNXRUNTIME_DIR));
+        settings->getKnobByNameAndType<KnobChoice>("AIDevice")->setValueFromID("cpu", 0);
+        settings->getKnobByNameAndType<KnobBool>("AIEnabled")->setValue(true);
     }
 
     virtual void TearDown() OVERRIDE
@@ -175,9 +175,9 @@ protected:
         NeuralDenoise::downloaderForTesting() = nullptr;
         _downloader.reset();
         SettingsPtr settings = appPTR->getCurrentSettings();
-        settings->getKnobByNameAndType<KnobBool>("aiEnabled")->setValue(false);
-        settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValueFromID("auto", 0);
-        settings->getKnobByNameAndType<KnobPath>("aiOrtLibraryPath")->setValue(std::string());
+        settings->getKnobByNameAndType<KnobBool>("AIEnabled")->setValue(false);
+        settings->getKnobByNameAndType<KnobChoice>("AIDevice")->setValueFromID("auto", 0);
+        settings->getKnobByNameAndType<KnobPath>("AIOrtLibraryPath")->setValue(std::string());
         BaseTest::TearDown();
     }
 
@@ -791,7 +791,7 @@ TEST_F(NativeNeuralDenoiseTest, DisabledAiFailsWithAnError)
     }
     ParityPair pair = makePair();
     ASSERT_TRUE(bool(pair.native));
-    appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("aiEnabled")->setValue(false);
+    appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("AIEnabled")->setValue(false);
 
     EXPECT_TRUE(renderFails(pair.native, paritySourceWindow(pair.source, kTime, 0)));
     EXPECT_NE(errorOf(pair.native).find("AI is disabled"), std::string::npos) << errorOf(pair.native);

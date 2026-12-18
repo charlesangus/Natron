@@ -87,7 +87,7 @@ auditRows()
         { kResamplerParamLobes, "Lobes", kRender, { 4. } },
         { kResamplerParamBicubicB, "Bicubic B", kRender, { 1. / 3. } },
         { kResamplerParamBicubicC, "Bicubic C", kRender, { 1. / 3. } },
-        { kOfxMaskInvertParamName, "Invert Mask", kWarp, { 0. } },
+        { kOfxMaskInvertParamName, "Mask Invert", kWarp, { 0. } },
         { kOfxMixParamName, "Mix", kWarp, { 1. } },
 
         { kSplineWarpParamInvert, "Invert", kWarp, { 0. } },

@@ -122,6 +122,18 @@ NodeGraph::portPipeEnd(const QString& scriptName,
     return QVariantList();
 }
 
+bool
+NodeGraph::isNodeTemplateRingShown(const QString& scriptName) const
+{
+    for (const NodeGuiPtr& gui : _imp->_nodes) {
+        if (gui->getNode() && (QString::fromStdString(gui->getNode()->getScriptName()) == scriptName)) {
+            return gui->isTemplateRingShown();
+        }
+    }
+
+    return false;
+}
+
 NodesGuiList
 NodeGraph::getAllActiveNodes_mt_safe() const
 {
@@ -743,6 +755,17 @@ NodeGraph::showMenu(const QPoint & pos)
             viewMenu->addAction(openNodePanelAction);
         }
     }
+
+    QAction* templateDisplay = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphTemplateDisplay,
+                                                      kShortcutDescActionGraphTemplateDisplay, viewMenu);
+    templateDisplay->setObjectName(QString::fromUtf8("templateDisplay"));
+    templateDisplay->setCheckable(true);
+    const bool templateEligible = (selectedNodes.size() == 1) && selectedNodes.front()->getNode()
+        && selectedNodes.front()->getNode()->hasTemplateDisplayKnob();
+    templateDisplay->setEnabled(templateEligible);
+    templateDisplay->setChecked(templateEligible && selectedNodes.front()->getNode()->isTemplateDisplayEnabled());
+    QObject::connect(templateDisplay, SIGNAL(triggered()), this, SLOT(toggleTemplateDisplayForSelection()));
+    viewMenu->addAction(templateDisplay);
 
     QAction* hideInputs = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphHideInputs,
                                                  kShortcutDescActionGraphHideInputs, viewMenu);

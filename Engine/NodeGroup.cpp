@@ -66,6 +66,7 @@
 #include "Engine/PrecompNode.h"
 #include "Engine/Project.h"
 #include "Engine/PyParameter.h"
+#include "Engine/RFV.h"
 #include "Engine/RotoContext.h"
 #include "Engine/RotoLayer.h"
 #include "Engine/Settings.h"
@@ -761,6 +762,37 @@ NodeCollection::clearNodesInternal(bool blocking)
 }
 
 void
+NodeCollection::setTemplateNode(const NodePtr& node)
+{
+    const NodesList nodes = getNodes();
+    NodePtr changed;
+    for (const NodePtr& other : nodes) {
+        if ((other != node) && other->setTemplateDisplayValue(false, false)) {
+            changed = other;
+        }
+    }
+    if (node && node->setTemplateDisplayValue(true, false)) {
+        changed = node;
+    }
+    if (changed) {
+        changed->renderGeometryViewersOfGroup();
+    }
+}
+
+NodesList
+NodeCollection::getTemplateNodes() const
+{
+    NodesList flagged;
+    for (const NodePtr& node : getNodes()) {
+        if (node->isTemplateDisplayEnabled()) {
+            flagged.push_back(node);
+        }
+    }
+
+    return flagged;
+}
+
+void
 NodeCollection::clearNodesBlocking()
 {
     quitAnyProcessingForAllNodes_blocking();
@@ -772,6 +804,30 @@ NodeCollection::clearNodesNonBlocking()
 {
     clearNodesInternal(false);
 }
+
+namespace {
+
+// A top-level node is app.<name>, as is every project parameter declared on the app, so one would
+// overwrite the other: those names are not free for the project's nodes.
+std::set<std::string>
+appDeclaredProjectParamNames(const NodeCollection* collection)
+{
+    std::set<std::string> names;
+    const Project* isProject = dynamic_cast<const Project*>(collection);
+    if (!isProject) {
+        return names;
+    }
+    const KnobsVec knobs = isProject->getKnobs_mt_safe();
+    for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
+        if (RFV::isDeclaredOnApp(**it)) {
+            names.insert((*it)->getName());
+        }
+    }
+
+    return names;
+}
+
+} // anon namespace
 
 void
 NodeCollection::checkNodeName(const Node* node,
@@ -806,17 +862,26 @@ NodeCollection::checkNodeName(const Node* node,
             }
         }
     }
+    const std::set<std::string> projectParamNames = appDeclaredProjectParamNames(this);
+
     QMutexLocker l(&_imp->nodesMutex);
     *nodeName = appendDigit ? makeNumberedName(cpy, eNodeNamePatternAppended, 1) : cpy;
     if (!_imp->isNameTaken(eNodeNameKindScriptName, *nodeName, node)) {
-        return;
-    }
-    if (errorIfExists || !appendDigit) {
+        if (!projectParamNames.count(*nodeName)) {
+            return;
+        }
+        if (errorIfExists || !appendDigit) {
+            throw std::runtime_error(tr("A top-level node cannot have the same script-name (%1) as a project parameter for scripting purposes.").arg(QString::fromUtf8(nodeName->c_str())).toStdString());
+        }
+    } else if (errorIfExists || !appendDigit) {
         throw std::runtime_error(tr("A node with the script-name %1 already exists.").arg(QString::fromUtf8(nodeName->c_str())).toStdString());
 
         return;
     }
     *nodeName = _imp->findNumberedName(eNodeNameKindScriptName, eNodeNamePatternAppended, cpy, node);
+    for (int no = 2; projectParamNames.count(*nodeName) || _imp->isNameTaken(eNodeNameKindScriptName, *nodeName, node); ++no) {
+        *nodeName = makeNumberedName(cpy, eNodeNamePatternAppended, no);
+    }
 } // NodeCollection::checkNodeName
 
 void
@@ -1215,15 +1280,21 @@ NodeCollection::findAvailableNodeName(const std::string& n,
                                       const Node* caller) const
 {
     const NodeNameKindEnum kind = label ? eNodeNameKindLabel : eNodeNameKindScriptName;
+    const std::set<std::string> reserved = label ? std::set<std::string>() : appDeclaredProjectParamNames(this);
     QMutexLocker k(&_imp->nodesMutex);
 
-    if (!_imp->isNameTaken(kind, n, caller)) {
+    if (!_imp->isNameTaken(kind, n, caller) && !reserved.count(n)) {
         return n;
     }
     std::string baseName = n;
     trimNumber(baseName);
 
-    return _imp->findNumberedName(kind, eNodeNamePatternUnderscore, baseName, caller);
+    std::string name = _imp->findNumberedName(kind, eNodeNamePatternUnderscore, baseName, caller);
+    for (int no = 2; reserved.count(name) || _imp->isNameTaken(kind, name, caller); ++no) {
+        name = makeNumberedName(baseName, eNodeNamePatternUnderscore, no);
+    }
+
+    return name;
 }
 
 NodeCollection::NamingBatch::NamingBatch(const NodeCollectionPtr& collection)

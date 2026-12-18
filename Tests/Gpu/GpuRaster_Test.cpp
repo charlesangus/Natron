@@ -868,16 +868,15 @@ GPU_TEST_F(GpuRasterTest, AbortedSubmitStillSignals)
     vkDestroySemaphore(dev_->device(), sem, nullptr);
 }
 
-GPU_TEST_F(GpuRasterTest, RasterContextOutsideTheComputeFamilyTakesNoTextures)
+GPU_TEST_F(GpuRasterTest, RasterContextTakesTextures)
 {
     if (!dev_->info().rasterFloatBlend) {
         GPUTEST_SKIP_TEST() << "the device cannot blend float colour attachments";
     }
-    const GpuDeviceInfo& info = dev_->info();
-    const bool crossFamily = info.graphicsFamily != info.computeFamily;
     GpuKernelRegistry registry(*dev_);
+    GpuTextureCache textures(*dev_);
     std::unique_ptr<GpuRecordContext> ctx;
-    GpuStatus s = GpuRecordContext::createRaster(registry, ctx);
+    GpuStatus s = GpuRecordContext::createRaster(registry, ctx, nullptr, nullptr, &textures);
     ASSERT_TRUE(s.ok()) << s.message;
     GpuTextureDesc desc;
     desc.width = 2;
@@ -887,23 +886,197 @@ GPU_TEST_F(GpuRasterTest, RasterContextOutsideTheComputeFamilyTakesNoTextures)
     const std::vector<float> texels(4, 0.5f);
     const GpuTexture* texture = nullptr;
     s = ctx->texture(desc, texels, texture);
-    EXPECT_EQ(s.ok(), !crossFamily) << s.message;
+    EXPECT_TRUE(s.ok()) << s.message;
+    EXPECT_NE(texture, nullptr);
     const GpuTexture* cached = nullptr;
     s = ctx->cachedTexture("raster-family-test", desc, texels, cached);
-    EXPECT_EQ(s.ok(), !crossFamily) << s.message;
-    if (crossFamily) {
-        EXPECT_EQ(texture, nullptr);
-        EXPECT_EQ(cached, nullptr);
-        GpuBinding binding;
-        binding.kind = GpuBinding::Kind::Texture;
-        EXPECT_FALSE(ctx->dispatchBindings(GpuKernelId::raster_test_indirect, std::span<const GpuBinding>(&binding, 1),
-                                           {}, { 1, 1, 1 })
-                         .ok());
-    } else {
-        std::printf("raster: the graphics family is the compute family, so the texture refusals are not exercised\n");
-    }
+    EXPECT_TRUE(s.ok()) << s.message;
+    EXPECT_NE(cached, nullptr);
+    EXPECT_EQ(textures.created(), 1u);
     s = ctx->submitAndWait();
     EXPECT_TRUE(s.ok()) << s.message;
+}
+
+GPU_TEST_F(GpuRasterTest, RasterContextTakesTransferHandoffsAndSamplesACachedTexture)
+{
+    if (!dev_->info().rasterFloatBlend) {
+        GPUTEST_SKIP_TEST() << "the device cannot blend float colour attachments";
+    }
+    const GpuDeviceInfo& info = dev_->info();
+    const bool crossFamily = info.graphicsFamily != info.computeFamily;
+    RecordProperty("cross_family", crossFamily ? "1" : "0");
+    if (!crossFamily) {
+        std::printf("raster: the graphics family is the compute family, so the transfer handoffs are compute ones and "
+                    "the textures are exclusive\n");
+    }
+    // The upload holds two rectangles at the origin, the cached texture one offset per vertex. The dispatch adds
+    // them into the positions the draws pull, so the drawn pixels depend on the upload, the texture and the
+    // dispatch alike. Edges lie on pixel boundaries, so every pixel centre is strictly inside or outside.
+    constexpr uint32_t kW = 9;
+    constexpr uint32_t kH = 7;
+    constexpr uint32_t kVertices = 12;
+    struct Rect {
+        float x0, y0, x1, y1;
+    };
+    const Rect rects[2] = { { 1.0f, 1.0f, 5.0f, 5.0f }, { 4.0f, 2.0f, 8.0f, 6.0f } };
+    std::vector<float> base;
+    for (const Rect& r : rects) {
+        for (float v : rect(0.0f, 0.0f, r.x1 - r.x0, r.y1 - r.y0)) {
+            base.push_back(v);
+        }
+    }
+    std::vector<float> offsets;
+    for (const Rect& r : rects) {
+        for (uint32_t v = 0; v < kVertices / 2; ++v) {
+            offsets.push_back(r.x0);
+            offsets.push_back(r.y0);
+        }
+    }
+    ASSERT_EQ(base.size(), size_t(kVertices) * 2);
+    ASSERT_EQ(offsets.size(), size_t(kVertices) * 2);
+    const std::string source = "#version 460\n"
+                               "layout(local_size_x = 64) in;\n"
+                               "layout(std430, set = 0, binding = 0) readonly buffer Base { vec2 p[]; } base;\n"
+                               "layout(std430, set = 0, binding = 1) writeonly buffer Positions { vec2 p[]; } positions;\n"
+                               "layout(set = 0, binding = 2) uniform sampler2D offsets;\n"
+                               "layout(push_constant) uniform Push { uint count; } pc;\n"
+                               "void main() {\n"
+                               "    uint i = gl_GlobalInvocationID.x;\n"
+                               "    if (i < pc.count) {\n"
+                               "        positions.p[i] = base.p[i] + texelFetch(offsets, ivec2(int(i), 0), 0).rg;\n"
+                               "    }\n"
+                               "}\n";
+
+    const fs::path dir = fs::temp_directory_path() / ("natron-gpu-raster-handoff-test-" + std::to_string(::getpid()));
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    VkSemaphore timeline = VK_NULL_HANDLE;
+    makeTimeline(0, timeline);
+    if (HasFatalFailure()) {
+        return;
+    }
+    uint64_t timelineValue = 0;
+    for (ComputeHandoff handoff : { ComputeHandoff::Record, ComputeHandoff::Submit }) {
+        SCOPED_TRACE(handoff == ComputeHandoff::Record ? "record" : "submit");
+        GpuKernelRegistry registry(*dev_);
+        GpuPipelineCacheOptions po;
+        po.directory = dir.string();
+        GpuPipelineCache pipelines(*dev_, po);
+        GpuTextureCache textures(*dev_);
+        std::unique_ptr<GpuTransfer> transfer;
+        GpuStatus s = GpuTransfer::create(*dev_, GpuTransferOptions {}, transfer);
+        ASSERT_TRUE(s.ok()) << s.message;
+        ASSERT_NE(transfer, nullptr);
+        std::unique_ptr<GpuTexture> attachment;
+        s = GpuTexture::createAttachment(*dev_, kW, kH, 4, attachment);
+        ASSERT_TRUE(s.ok()) << s.message;
+        const VkDeviceSize baseBytes = base.size() * sizeof(float);
+        GpuBuffer baseBuffer;
+        s = GpuBuffer::createDeviceLocal(*dev_, baseBytes, kGpuBufferDefaultUsage, baseBuffer);
+        ASSERT_TRUE(s.ok()) << s.message;
+        GpuBuffer positions;
+        s = GpuBuffer::createDeviceLocal(*dev_, baseBytes, kGpuBufferDefaultUsage, positions);
+        ASSERT_TRUE(s.ok()) << s.message;
+        GpuBuffer result;
+        s = GpuBuffer::createDeviceLocal(*dev_, attachment->packedBytes(), kGpuBufferDefaultUsage, result);
+        ASSERT_TRUE(s.ok()) << s.message;
+
+        std::unique_ptr<GpuRecordContext> ctx;
+        s = GpuRecordContext::createRaster(registry, ctx, nullptr, &pipelines, &textures);
+        ASSERT_TRUE(s.ok()) << s.message;
+        EXPECT_EQ(ctx->handoffFamily(), HandoffFamily::Graphics);
+
+        StreamOptions up;
+        up.handoff = handoff;
+        up.family = ctx->handoffFamily();
+        TimelineValue uploaded;
+        s = transfer->upload({ base.data(), baseBytes }, baseBuffer, 0, uploaded, up);
+        ASSERT_TRUE(s.ok()) << s.message;
+
+        if (handoff == ComputeHandoff::Record) {
+            s = ctx->acquireFromTransfer(*transfer, baseBuffer, 0, baseBytes);
+            ASSERT_TRUE(s.ok()) << s.message;
+        }
+        GpuTextureDesc desc;
+        desc.width = kVertices;
+        desc.height = 1;
+        desc.channels = 2;
+        desc.filter = GpuTextureFilter::Nearest;
+        const GpuTexture* offsetTexture = nullptr;
+        s = ctx->cachedTexture("raster-handoff-test-offsets", desc, offsets, offsetTexture);
+        ASSERT_TRUE(s.ok()) << s.message;
+        ASSERT_NE(offsetTexture, nullptr);
+        std::shared_ptr<GpuKernel> kernel;
+        s = ctx->runtimeKernel(source, ShaderStage::Compute, "main", kernel);
+        ASSERT_TRUE(s.ok()) << s.message;
+        const GpuKernelBinding* sampler = kernel->findBinding("offsets");
+        ASSERT_NE(sampler, nullptr);
+        EXPECT_EQ(sampler->type, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
+        const GpuBinding bindings[] = {
+            GpuBinding::storage(0, baseBuffer),
+            GpuBinding::storage(1, positions),
+            GpuBinding::texture(sampler->binding, *offsetTexture),
+        };
+        const uint32_t count = kVertices;
+        s = ctx->dispatchBindings(kernel, bindings, std::as_bytes(std::span(&count, 1)), { kVertices, 1, 1 });
+        ASSERT_TRUE(s.ok()) << s.message;
+
+        const RasterParams params = rasterParams(kW, kH, 1.0f);
+        s = ctx->beginRaster(*attachment, { 0.0f, 0.0f, 0.0f, 0.0f });
+        ASSERT_TRUE(s.ok()) << s.message;
+        s = ctx->draw(GpuRasterId::raster_test, GpuRasterBlend::Additive, { &positions }, bytesOf(params), kVertices);
+        ASSERT_TRUE(s.ok()) << s.message;
+        s = ctx->endRaster();
+        ASSERT_TRUE(s.ok()) << s.message;
+        s = ctx->copyToImage(result);
+        ASSERT_TRUE(s.ok()) << s.message;
+        if (handoff == ComputeHandoff::Record) {
+            s = ctx->releaseToTransfer(*transfer, result, 0, attachment->packedBytes());
+            ASSERT_TRUE(s.ok()) << s.message;
+        }
+        const TimelineValue drawn { timeline, ++timelineValue };
+        s = ctx->submit(std::span<const TimelineValue>(&uploaded, 1), drawn);
+        ASSERT_TRUE(s.ok()) << s.message;
+
+        std::vector<float> texels(size_t(kW) * kH * 4, -1.0f);
+        StreamOptions down;
+        down.handoff = handoff;
+        down.family = ctx->handoffFamily();
+        down.waits = { &drawn, 1 };
+        TimelineValue downloaded;
+        s = transfer->download(result, 0, { texels.data(), texels.size() * sizeof(float) }, downloaded, down);
+        ASSERT_TRUE(s.ok()) << s.message;
+        s = transfer->wait(downloaded);
+        ASSERT_TRUE(s.ok()) << s.message;
+        EXPECT_EQ(waitFor(timeline, timelineValue), VK_SUCCESS);
+
+        size_t mismatches = 0;
+        for (uint32_t y = 0; y < kH; ++y) {
+            for (uint32_t x = 0; x < kW; ++x) {
+                const float cx = x + 0.5f;
+                const float cy = y + 0.5f;
+                float expected = 0.0f;
+                for (const Rect& r : rects) {
+                    if (cx > r.x0 && cx < r.x1 && cy > r.y0 && cy < r.y1) {
+                        expected += 1.0f;
+                    }
+                }
+                for (uint32_t c = 0; c < 4; ++c) {
+                    const float got = texels[(size_t(y) * kW + x) * 4 + c];
+                    if (got != expected) {
+                        ADD_FAILURE() << "pixel (" << x << ", " << y << ") channel " << c << ": " << got << ", expected "
+                                      << expected;
+                        ++mismatches;
+                    }
+                }
+            }
+        }
+        EXPECT_EQ(mismatches, 0u);
+        EXPECT_EQ(texels[(size_t(3) * kW + 4) * 4], 2.0f);
+        EXPECT_EQ(textures.created(), 1u);
+    }
+    vkDestroySemaphore(dev_->device(), timeline, nullptr);
+    fs::remove_all(dir, ec);
 }
 
 GPU_TEST_F(GpuRasterTest, ComputeResultsCrossIntoARasterContext)

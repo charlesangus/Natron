@@ -247,7 +247,7 @@ graphOpKeys(const Serialization::GraphOp& op)
         } else if constexpr (std::is_same_v<T, SetNodeUiOp>) {
             return { "ui:" + edit.nodeId };
         } else if constexpr (std::is_same_v<T, SetUserKnobsOp>) {
-            return { "userKnobs:" + edit.nodeId };
+            return { std::string("userKnobs:") + knobOwner(edit.nodeId) };
         } else if constexpr (std::is_same_v<T, SetRotoDataOp>) {
             return { "roto:" + edit.nodeId };
         } else if constexpr (std::is_same_v<T, SetTrackerDataOp>) {

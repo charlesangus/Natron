@@ -25,8 +25,10 @@
 
 #include "FileStampRegistry.h"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <random>
 #include <vector>
 
 #include <fcntl.h>
@@ -162,6 +164,23 @@ FileStampRegistry::instance()
     static FileStampRegistry registry;
 
     return registry;
+}
+
+U64
+FileStampRegistry::sessionStamp()
+{
+    static const U64 stamp = [] {
+        std::random_device device;
+        ContentHasher h;
+        h.appendU64(((U64)device() << 32) ^ (U64)device());
+        h.appendU64((U64)std::chrono::steady_clock::now().time_since_epoch().count());
+        h.appendU64((U64)std::chrono::system_clock::now().time_since_epoch().count());
+        const U64 value = h.finalize();
+
+        return value ? value : 1;
+    }();
+
+    return stamp;
 }
 
 FileStampRegistry::Entry

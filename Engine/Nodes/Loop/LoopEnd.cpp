@@ -2124,17 +2124,18 @@ LoopEnd::feedbackImage(const EffectInstance* consumer,
                     par = metadata->getPixelAspectRatio(-1);
                 }
             }
-            RectD region;
+            RectI roi;
             const ParallelRenderArgsPtr& planned = tailContext.args();
-            if (wholeRegion || !planned || !planned->request || !planned->request->getFrameViewCanonicalRoI(time, view, &region)) {
+            if (wholeRegion || !planned || !planned->request || !planned->request->getFrameViewPixelRoI(time, view, mipmapLevel, &roi)) {
                 // Not planned: the whole of the iteration.
                 ActionContextScope actions(true, context);
+                RectD region;
                 bool isProjectFormat = false;
                 if (tail->getRegionOfDefinition_public(tail->getRenderHash(), time, scale, view, &region, &isProjectFormat) == eStatusFailed) {
                     return eRenderRoIRetCodeFailed;
                 }
+                roi = region.toPixelEnclosing(mipmapLevel, par);
             }
-            const RectI roi = region.toPixelEnclosing(mipmapLevel, par);
             if ((layer.getNumComponents() > 0) && !roi.isNull()) {
                 RenderRoIArgs tailArgs(time,
                                        scale,

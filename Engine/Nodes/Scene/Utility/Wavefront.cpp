@@ -2125,6 +2125,7 @@ wavefrontDrawSamples(WavefrontExecutor& executor,
     const UtilityScene::Snapshot* shuttered = nullptr;
 
     if (blurred) {
+        utilityProfile::markPhase("shutter snapshot");
         const utilityProfile::Scope timed(utilityProfile::Stage::ShutterSnapshot);
 
         shuttered = executor.shutterSnapshot(snapshot, motion.open, motion.close, std::max(1, motion.segments), stop);

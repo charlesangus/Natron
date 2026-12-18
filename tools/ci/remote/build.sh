@@ -6,7 +6,7 @@
 #
 # Usage:
 #   tools/ci/remote/build.sh <fast|release|debug> [--tests] [--ctest-regex <re>] [--record-goldens]
-#                            [--shuffle-seeds <n,n,...>] [--repeat-test <name>:<N> [--repeat-parallel <P>] [--repeat-timeout <S>]] [--appimage] [--no-remote-ccache] [--debug-symbols] [--cmake-arg <arg>]... [--gui "<script> ..."]
+#                            [--shuffle-seeds <n,n,...>] [--repeat-test <name>:<N> [--repeat-parallel <P>] [--repeat-timeout <S>] [--repeat-env <NAME=VALUE>]...] [--appimage] [--no-remote-ccache] [--debug-symbols] [--cmake-arg <arg>]... [--gui "<script> ..."]
 #                            [--measure-link-memory [--measure-split-dwarf]] [--deps-mirror-only]
 #   tools/ci/remote/build.sh <fast|release> --from-run <run-id> --gui "<script> ..."
 #   tools/ci/remote/build.sh <fast|release|debug> --attach <run-id>
@@ -67,6 +67,11 @@
 #   --repeat-timeout <S> -> with --repeat-test: seconds each copy may run before its
 #                        stacks are dumped and it is killed (test.sh repeat --timeout;
 #                        default 900). The repeat step itself stops after 90 minutes.
+#   --repeat-env <NAME=VALUE> -> with --repeat-test: set NAME in the repeat step's
+#                        environment, which every iteration and the background load
+#                        inherit (a test's own ENVIRONMENT property still wins).
+#                        Repeatable; NAME starts NATRON_ or GTEST_, VALUE may not
+#                        contain whitespace.
 #   --appimage        -> also package the AppImage and download it into build/remote/<preset>/.
 #                        Without it (or --gui or --debug-symbols, which imply it) the
 #                        run builds no AppImage. Use it for UAT builds and for a run
@@ -163,7 +168,7 @@ for interval_var in FIND_INTERVAL_SECS WATCH_INTERVAL_SECS; do
 done
 
 usage() {
-    echo "usage: build.sh <fast|release|debug> [--tests] [--ctest-regex <re>] [--record-goldens] [--shuffle-seeds <n,n,...>] [--repeat-test <name>:<N> [--repeat-parallel <P>] [--repeat-timeout <S>]] [--appimage] [--no-remote-ccache] [--debug-symbols] [--cmake-arg <arg>]... [--gui \"<script> ...\"] [--measure-link-memory [--measure-split-dwarf]] [--deps-mirror-only]" >&2
+    echo "usage: build.sh <fast|release|debug> [--tests] [--ctest-regex <re>] [--record-goldens] [--shuffle-seeds <n,n,...>] [--repeat-test <name>:<N> [--repeat-parallel <P>] [--repeat-timeout <S>] [--repeat-env <NAME=VALUE>]...] [--appimage] [--no-remote-ccache] [--debug-symbols] [--cmake-arg <arg>]... [--gui \"<script> ...\"] [--measure-link-memory [--measure-split-dwarf]] [--deps-mirror-only]" >&2
     echo "       build.sh <fast|release|debug> --attach <run-id>" >&2
     echo "       build.sh <fast|release> --from-run <run-id> [--gui-ref <ref>] --gui \"<script> ...\"" >&2
     echo "       build.sh --mode" >&2
@@ -209,6 +214,7 @@ SHUFFLE_SEEDS=""
 REPEAT_TEST=""
 REPEAT_PARALLEL=""
 REPEAT_TIMEOUT=""
+REPEAT_ENV=""
 CTEST_REGEX=""
 # The remote Test job's matrix; a ctest_regex run uses shard 1 alone.
 CTEST_SHARDS=2
@@ -298,6 +304,16 @@ while [[ $# -gt 0 ]]; do
             else
                 REPEAT_TIMEOUT="$1"
             fi
+            shift
+            BUILD_OPTION=true
+            ;;
+        --repeat-env)
+            if [[ $# -eq 0 || ! "$1" =~ ^(NATRON_|GTEST_)[A-Z0-9_]*=[^[:space:]]*$ ]]; then
+                echo "build.sh: --repeat-env needs NAME=VALUE with NAME starting NATRON_ or GTEST_ (no whitespace), got '${1:-}'" >&2
+                usage
+                exit 1
+            fi
+            REPEAT_ENV="${REPEAT_ENV:+${REPEAT_ENV} }$1"
             shift
             BUILD_OPTION=true
             ;;
@@ -406,8 +422,8 @@ if [[ -z "${PRESET}" ]]; then
     exit 1
 fi
 
-if [[ ( -n "${REPEAT_PARALLEL}" || -n "${REPEAT_TIMEOUT}" ) && -z "${REPEAT_TEST}" ]]; then
-    echo "build.sh: --repeat-parallel and --repeat-timeout need --repeat-test" >&2
+if [[ ( -n "${REPEAT_PARALLEL}" || -n "${REPEAT_TIMEOUT}" || -n "${REPEAT_ENV}" ) && -z "${REPEAT_TEST}" ]]; then
+    echo "build.sh: --repeat-parallel, --repeat-timeout and --repeat-env need --repeat-test" >&2
     usage
     exit 1
 fi
@@ -606,6 +622,9 @@ else
     fi
     if [[ -n "${REPEAT_TIMEOUT}" ]]; then
         REPEAT_ARGS+=(-f "repeat_timeout=${REPEAT_TIMEOUT}")
+    fi
+    if [[ -n "${REPEAT_ENV}" ]]; then
+        REPEAT_ARGS+=(-f "repeat_env=${REPEAT_ENV}")
     fi
     if [[ "${DEBUG_SYMBOLS}" == "true" ]]; then
         REPEAT_ARGS+=(-f "debug_symbols=true")
@@ -951,6 +970,9 @@ if [[ "${RUN_TESTS}" == "true" ]]; then
     if download_artifact "ctest-logs-${PRESET}-${HEAD_SHA}"; then
         CTEST_LOG_DIR="${OUT_DIR}"
         merge_ctest_shards "${CTEST_LOG_DIR}"
+        while IFS= read -r stall_log; do
+            echo "Watchdog log of a test process that did not finish cleanly: ${stall_log}"
+        done < <(find "${CTEST_LOG_DIR}" -mindepth 2 -maxdepth 2 -path '*/stall-shard*/*.log' -print | sort)
     fi
 fi
 

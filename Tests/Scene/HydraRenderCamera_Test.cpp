@@ -145,7 +145,7 @@ protected:
 
     void TearDown() override
     {
-        HydraRender::release(this);
+        HydraRender::forget(this);
     }
 
     // The request for width x height pixels pixelAspect wide through kCamera per fit, through its

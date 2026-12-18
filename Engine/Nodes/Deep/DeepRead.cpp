@@ -115,10 +115,10 @@ DeepRead::knobChanged(KnobI* k,
 }
 
 std::shared_ptr<const DeepRead::FrameListing>
-DeepRead::frameListing() const
+DeepRead::frameListing(double time) const
 {
     KnobFilePtr filename = _filename.lock();
-    const std::string pattern = filename ? filename->getResolvedPath() : std::string();
+    const std::string pattern = filename ? filename->getResolvedPathAt(time, ViewIdx(0)) : std::string();
     {
         std::lock_guard<std::mutex> lock(_listingMutex);
         if (_listing && (_listing->pattern == pattern)) {
@@ -165,7 +165,7 @@ DeepRead::sourceAt(double time,
         return source;
     }
 
-    const std::shared_ptr<const FrameListing> listing = frameListing();
+    const std::shared_ptr<const FrameListing> listing = frameListing(time);
     const ReadTimeDomain::Settings settings = _timeDomain.settingsAt(time);
     const ReadTimeDomain::Result result = listing->singleImage ? ReadTimeDomain::resolveStill(time, settings) : ReadTimeDomain::resolve(time, settings, listing->frames);
 

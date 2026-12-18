@@ -619,3 +619,12 @@ The branch changes no MoonRay code. It is the same family as the "MoonRay First 
 
 ### 2026-12-18 — natron-executor-3 — test-failure — refs: M866
 `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed in the fast gate of M866 - Project User Pages In Graph Ops (run 50268557063 on 9d223f8a98) and failed again on its retry. That branch touches only graph ops and project user knobs. This is the same MoonRay first-pass cancel family as the earlier entries.
+
+### 2026-12-18 — natron-executor-3 — change-request — refs: M866
+Proposed milestone: Knob YAML Rejects Unknown Keys.
+
+The knob YAML decoder (`Serialization/Yaml/KnobYaml.cpp`, `readKnob`/`isKnobLevelMap`) silently drops keys it doesn't recognise. Once a knob map has a `user` key, per-dimension data must go under `value:`. A shorthand such as `{expr: ..., user: {...}}` therefore loses the expression without any error. `decodeKnobsYaml`'s warnings never reach callers such as the test helpers.
+
+This came up in a new test in M866 - Project User Pages In Graph Ops. That test passed its equality check on input that had already been emptied, and failed only on an explicit field check.
+
+Goal: an unknown knob key is an error, or at least a warning that callers and tests can see.

@@ -3294,9 +3294,20 @@ Knob<T>::dequeueValuesSet(bool disableEvaluation)
             write.emplace();
         }
         QMutexLocker k(&_valueMutex);
+        // setValues() blocks the value changes of every dimension but the last, whose write then
+        // reports them all even when its own value is unchanged. A blocked change waits here for
+        // the unblocked write that reports it, or no evaluation would follow the dequeue.
+        bool blockedChangePending = false;
+        auto noteChange = [&dimensionChanged, &blockedChangePending](const QueuedSetValue& queued, bool changed) {
+            if (queued.valueChangesBlocked()) {
+                blockedChangePending |= changed;
+            } else if (changed || blockedChangePending) {
+                insertDequeuedValueChange(dimensionChanged, queued.dimension(), queued.reason());
+                blockedChangePending = false;
+            }
+        };
         for (typename std::list<QueuedSetValuePtr>::const_iterator it = _setValuesQueue.begin(); it != _setValuesQueue.end(); ++it) {
-            QueuedSetValueAtTime* isAtTime = dynamic_cast<QueuedSetValueAtTime*>( it->get() );
-            bool blockValueChanges = (*it)->valueChangesBlocked();
+            QueuedSetValueAtTime* isAtTime = dynamic_cast<QueuedSetValueAtTime*>(it->get());
 
             if (!isAtTime) {
                 if ( (*it)->useKey() ) {
@@ -3305,14 +3316,13 @@ Knob<T>::dequeueValuesSet(bool disableEvaluation)
                         keyWritten |= curve->addKeyFrame((*it)->key());
                     }
                 } else {
-                    if ( _values[(*it)->dimension()] != (*it)->value() ) {
+                    const bool changed = _values[(*it)->dimension()] != (*it)->value();
+                    if (changed) {
                         _values[(*it)->dimension()] = (*it)->value();
                         _guiValues[(*it)->dimension()] = (*it)->value();
                         valueWritten = true;
-                        if (!blockValueChanges) {
-                            insertDequeuedValueChange(dimensionChanged, (*it)->dimension(), (*it)->reason());
-                        }
                     }
+                    noteChange(**it, changed);
                 }
             } else {
                 CurvePtr curve = getCurve( (*it)->view(), (*it)->dimension() );
@@ -3320,10 +3330,9 @@ Knob<T>::dequeueValuesSet(bool disableEvaluation)
                     KeyFrame existingKey;
                     const KeyFrame& key = (*it)->key();
                     bool hasKey = curve->getKeyFrameWithTime( key.getTime(), &existingKey );
-                    if (!hasKey || (existingKey.getTime() != key.getTime()) || (existingKey.getValue() != key.getValue()) || (existingKey.getLeftDerivative() != key.getLeftDerivative()) || (existingKey.getRightDerivative() != key.getRightDerivative()) || (existingKey.getLeftWeight() != key.getLeftWeight()) || (existingKey.getRightWeight() != key.getRightWeight())) {
-                        if (!blockValueChanges) {
-                            insertDequeuedValueChange(dimensionChanged, (*it)->dimension(), (*it)->reason());
-                        }
+                    const bool changed = !hasKey || (existingKey.getTime() != key.getTime()) || (existingKey.getValue() != key.getValue()) || (existingKey.getLeftDerivative() != key.getLeftDerivative()) || (existingKey.getRightDerivative() != key.getRightDerivative()) || (existingKey.getLeftWeight() != key.getLeftWeight()) || (existingKey.getRightWeight() != key.getRightWeight());
+                    noteChange(**it, changed);
+                    if (changed) {
                         keyWritten |= curve->addKeyFrame(key);
                     }
                 }

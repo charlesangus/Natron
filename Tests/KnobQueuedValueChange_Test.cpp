@@ -144,3 +144,39 @@ TEST_F(KnobQueuedValueChangeTest, QueuedKeyOnAnAnimatedDimensionIsAChange)
     EXPECT_DOUBLE_EQ(100., position->getValueAtTime(time, 0));
     EXPECT_FALSE(position->isAnimated(1));
 }
+
+TEST_F(KnobQueuedValueChangeTest, QueuedChangeToABlockedDimensionOfSetValuesIsAChange)
+{
+    holder->rendering = true;
+    position->setValues(101., 50., ViewSpec::all(), eValueChangedReasonNatronInternalEdited);
+    ASSERT_DOUBLE_EQ(100., position->getRawValue(0));
+
+    holder->rendering = false;
+    EXPECT_TRUE(holder->dequeueValuesSet());
+    EXPECT_DOUBLE_EQ(101., position->getValue(0));
+    EXPECT_DOUBLE_EQ(50., position->getValue(1));
+}
+
+TEST_F(KnobQueuedValueChangeTest, QueuedChangeToTheMiddleDimensionOfAThreeValueSetIsAChange)
+{
+    KnobDoublePtr translate = AppManager::createKnob<KnobDouble>(holder.get(), std::string("translate"), 3, false);
+    ASSERT_NE(nullptr, translate);
+    translate->setValues(0., 0., 5., ViewSpec::all(), eValueChangedReasonNatronInternalEdited);
+
+    holder->rendering = true;
+    translate->setValues(0., 15., 5., ViewSpec::all(), eValueChangedReasonNatronInternalEdited);
+    ASSERT_DOUBLE_EQ(0., translate->getRawValue(1));
+
+    holder->rendering = false;
+    EXPECT_TRUE(holder->dequeueValuesSet());
+    EXPECT_DOUBLE_EQ(15., translate->getValue(1));
+}
+
+TEST_F(KnobQueuedValueChangeTest, AQueuedSetValuesThatChangesNothingIsNoChange)
+{
+    holder->rendering = true;
+    position->setValues(100., 50., ViewSpec::all(), eValueChangedReasonNatronInternalEdited);
+
+    holder->rendering = false;
+    EXPECT_FALSE(holder->dequeueValuesSet());
+}

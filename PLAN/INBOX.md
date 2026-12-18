@@ -769,3 +769,7 @@ A 3D-viewer gizmo drag with the Owner target that ends where it started still co
 - refs: M835
 - from: natron-executor-7
 - Flake: `USDRenderViewerRefineTest.AViewerRequestTakesPartialPassesUntilTheFinalSamples` failed both attempts (ctest retry too) in F45 - Photo Library's hang-fix gate 50373389041 (fast, abb11c3d8c, shard 1). It is the same refine-timing flake as in M879 - Texture Painting UAT Round 2's gate 50381729662 today. The F45 change touches the scheduler quit wait and the loupe close path, not viewer refinement, and its other 1426 tests passed. For M835 - Gate Flakes And Weak Checks.
+
+### 2026-12-18 — info — MoonRay First Pass Blocks Cancel also covers the watchdog's stuck case (natron-executor-6)
+- refs: M678
+- PR #714 review (M678 - MoonRay Hang And SceneWorker Threads) finding 0: when the no-progress watchdog fires, it cancels the render, but a MoonRay pass that ignores cancel still keeps `RenderThread::runAndWait` waiting. The user chose (2026-12-18) to ship M678 as is and handle it in the pending "MoonRay First Pass Blocks Cancel" milestone (option 1, abandon the job with heap-held state, fixes both). When that milestone is drafted, include this case and a test with a task that ignores cancel.

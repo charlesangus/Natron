@@ -65,12 +65,16 @@ constexpr LoopPairKind kLoopPairKinds[] = {
     LoopPairKind { "GeoSolver", PLUGINID_NATRON_GEOSOLVERBEGIN, PLUGINID_NATRON_GEOSOLVEREND },
     LoopPairKind { "Loop", PLUGINID_NATRON_LOOPBEGIN, PLUGINID_NATRON_LOOPEND },
     LoopPairKind { "ParticleSolver", PLUGINID_NATRON_PARTICLESOLVERBEGIN, PLUGINID_NATRON_PARTICLESOLVEREND, PLUGIN_GROUP_PARTICLES, "ParticleSolver", &buildParticleSolver },
-    LoopPairKind { "ForLoop", PLUGINID_KERNEL_FORLOOPBEGIN, PLUGINID_KERNEL_FORLOOPEND, nullptr, "ForLoop", nullptr, kKernelBlockBeginPort },
-    LoopPairKind { "WhileLoop", PLUGINID_KERNEL_WHILELOOPBEGIN, PLUGINID_KERNEL_WHILELOOPEND, nullptr, "WhileLoop", nullptr, kKernelBlockBeginPort },
+    LoopPairKind { "ForLoop", PLUGINID_KERNEL_FORLOOPBEGIN, PLUGINID_KERNEL_FORLOOPEND, nullptr, "ForLoop", nullptr, kKernelBlockBeginPort, true },
+    LoopPairKind { "WhileLoop", PLUGINID_KERNEL_WHILELOOPBEGIN, PLUGINID_KERNEL_WHILELOOPEND, nullptr, "WhileLoop", nullptr, kKernelBlockBeginPort, true },
 };
 
 // The node graph's gap between a node and the one stacked under it.
 constexpr double kStackedNodesGap = 30.;
+// How many begin widths lie between a begin and the end placed to its right, room for a body.
+constexpr double kBodyWidths = 3.;
+// Without a GUI the nodes have no size, so a typical one keeps them apart.
+constexpr double kFallbackNodeWidth = 120.;
 
 // A placed node is positioned after its creation, so makeArgs' position and name are dropped and
 // name, possibly empty, replaces the latter. Only a connected node may auto-connect to the selection.
@@ -131,6 +135,21 @@ placeBelow(const NodePtr& node,
     node->getSize(&width, &height);
     PythonNodeLayoutUndoGuard undo(node);
     node->setPosition(x + (aboveWidth - width) / 2., y + aboveHeight + kStackedNodesGap);
+}
+
+void
+placeRightOf(const NodePtr& node,
+             const NodePtr& left)
+{
+    double x, y, leftWidth, leftHeight;
+
+    left->getPosition(&x, &y);
+    left->getSize(&leftWidth, &leftHeight);
+    if (leftWidth <= 0.) {
+        leftWidth = kFallbackNodeWidth;
+    }
+    PythonNodeLayoutUndoGuard undo(node);
+    node->setPosition(x + leftWidth * (1. + kBodyWidths), y);
 }
 
 void
@@ -294,7 +313,11 @@ createLoopPair(const AppInstancePtr& app,
         if (beginInput >= 0) {
             wireInput(begin, end, beginInput);
         }
-        placeBelow(end, begin);
+        if (kind.flowsRight) {
+            placeRightOf(end, begin);
+        } else {
+            placeBelow(end, begin);
+        }
     }
     if (!block.empty()) {
         if (KnobStringPtr loopName = std::dynamic_pointer_cast<KnobString>(end->getKnobByName(kGeoSolverEndParamLoopName))) {

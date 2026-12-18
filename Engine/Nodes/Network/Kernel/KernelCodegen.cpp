@@ -1152,6 +1152,23 @@ KernelCodeGenerator::placeBlocks(std::vector<Block> candidates)
                     break;
                 }
             }
+            // The End's bounds are read in the loop's header, before any of the block runs.
+            if (problem.empty() && (block.beginNode->getKind() == KernelBlockKind::ForLoop)) {
+                const std::map<std::string, Edge>& endInputs = _nodes[block.end].inputs;
+                for (const char* bound : { kKernelBlockParamIterations, kKernelBlockParamStart, kKernelBlockParamStep }) {
+                    const std::map<std::string, Edge>::const_iterator input = endInputs.find(bound);
+                    if (input == endInputs.end()) {
+                        continue;
+                    }
+                    const NodePtr& read = input->second.upstream;
+                    if ((read == block.begin) || block.members.count(read)) {
+                        problem = "The " + std::string(bound) + " input of " + nameOf(block.end) + " reads " + nameOf(read)
+                            + ", which runs inside this block: the loop's bounds are set before its first run, so connect it to "
+                              "a value from outside the block.";
+                        break;
+                    }
+                }
+            }
             for (const Block& other : blocks) {
                 if (!problem.empty() || (&other == &block)) {
                     continue;
@@ -1374,10 +1391,10 @@ KernelCodeGenerator::emitBlock(const Block& block)
     const std::string iteration = localOf(beginInfo, kKernelBlockIterationOutput);
     switch (block.beginNode->getKind()) {
     case KernelBlockKind::ForLoop:
-        code += "for (int " + control + " = 0; " + control + " < " + inputText(beginInfo, begin, kKernelBlockParamIterations) + "; " + control + " += 1) {\n";
+        code += "for (int " + control + " = 0; " + control + " < " + inputText(endInfo, end, kKernelBlockParamIterations) + "; " + control + " += 1) {\n";
         if (!iteration.empty()) {
-            code += "int " + iteration + " = (" + inputText(beginInfo, begin, kKernelBlockParamStart) + ") + " + control + " * ("
-                + inputText(beginInfo, begin, kKernelBlockParamStep) + ");\n";
+            code += "int " + iteration + " = (" + inputText(endInfo, end, kKernelBlockParamStart) + ") + " + control + " * ("
+                + inputText(endInfo, end, kKernelBlockParamStep) + ");\n";
         }
         break;
     case KernelBlockKind::WhileLoop:

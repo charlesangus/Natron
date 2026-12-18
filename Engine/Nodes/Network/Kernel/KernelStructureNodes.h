@@ -55,8 +55,8 @@
 #define kKernelBlockParamValues "values"
 // While Loop Begin: whether the block runs. While Loop End: whether it runs again.
 #define kKernelBlockParamCondition "condition"
-// For Loop Begin: how many times the block runs, the iteration output's value on the first run
-// and what it goes up by from one run to the next.
+// For Loop End: how many times the block runs, the Begin's iteration output on the first run and
+// what it goes up by from one run to the next.
 #define kKernelBlockParamIterations "iterations"
 #define kKernelBlockParamStart "start"
 #define kKernelBlockParamStep "step"
@@ -193,7 +193,7 @@ enum class KernelBlockKind {
 /**
  * @brief The Begin or the End of a For Loop or While Loop block. The End's begin input reads the
  * Begin's block output, which pairs them. The nodes downstream of the Begin and upstream of the
- * End run inside the block: Iterations times for a For Loop, or until the End's stop condition
+ * End run inside the block: the End's Iterations times for a For Loop, or until the End's stop condition
  * holds after a run, and, for a While Loop, while the Begin's condition holds at the start and the
  * End's condition after each run. The values the Begin carries are its inputs before the block and its outputs
  * inside it; the End's inputs give the values a run leaves (an unconnected one leaves the value as

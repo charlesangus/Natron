@@ -334,7 +334,12 @@ try:
                   "the %s pair is named %sBegin and %sEnd (got %s, %s)" % (kind, name, name, begin.getScriptName(), end.getScriptName()))
             check(str(end.getParam("loopName").get()) == name, "the %s End's Loop Name is %s" % (kind, name))
             check(sg.input_source(end, "begin") == begin.getScriptName(), "the %s End reads its Begin" % kind)
-            check(end.getPosition()[1] > begin.getPosition()[1] + begin.getSize()[1], "the %s End is placed below its Begin" % kind)
+            bx, by = begin.getPosition()[0:2]
+            ex, ey = end.getPosition()[0:2]
+            check(ex > bx + begin.getSize()[0], "the %s End is placed right of its Begin (begin x %r width %r, end x %r)"
+                  % (kind, bx, begin.getSize()[0], ex))
+            check(abs(ey - by) <= begin.getSize()[1] / 2.0, "the %s End is on its Begin's row (begin y %r, end y %r)"
+                  % (kind, by, ey))
             created.append((kind, begin, end))
         yield ("sleep", SETTLE_MS)
 
@@ -352,11 +357,10 @@ try:
             end_name = pg.full_name(builder, end)
             if kind == "ForLoop":
                 for knob, default in FOR_BOUNDS:
-                    param = begin.getParam(knob)
+                    param = end.getParam(knob)
                     check(param is not None and param.get() == default,
-                          "the For Loop Begin has %s, %d by default (got %r)" % (knob, default, param and param.get()))
-                check("iterations" in pg.names(graph, "input", name), "the For Loop Begin shows its iterations port (got %r)"
-                      % pg.names(graph, "input", name))
+                          "the For Loop End has %s, %d by default (got %r)" % (knob, default, param and param.get()))
+                    check(begin.getParam(knob) is None, "the For Loop Begin has no %s" % knob)
                 check("stopCondition" in pg.names(graph, "input", end_name), "the For Loop End shows its stopCondition port (got %r)"
                       % pg.names(graph, "input", end_name))
             else:

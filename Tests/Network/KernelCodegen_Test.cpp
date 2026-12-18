@@ -1138,7 +1138,7 @@ TEST_F(KernelCodegenTest, BlocksForLoopMatchesTheWrangleSnippet)
     const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "P", "vector");
     ASSERT_TRUE(read && begin && step && end && write);
     EXPECT_EQ(begin, portInput(end, kKernelBlockBeginPort));
-    const KnobIntPtr count = std::dynamic_pointer_cast<KnobInt>(networkOf(begin)->getAttributeKnob(kKernelBlockParamIterations));
+    const KnobIntPtr count = std::dynamic_pointer_cast<KnobInt>(networkOf(end)->getAttributeKnob(kKernelBlockParamIterations));
     ASSERT_TRUE(bool(count));
     count->setValue(3);
     ASSERT_TRUE(connect(begin, "p", read, kKernelValueOutput));
@@ -1219,7 +1219,7 @@ TEST_F(KernelCodegenTest, BlocksForLoopBoundsAndStopConditionMatchTheWrangleSnip
     for (const std::pair<const char*, int>& bound : { std::make_pair(kKernelBlockParamIterations, 5),
                                                       std::make_pair(kKernelBlockParamStart, 2),
                                                       std::make_pair(kKernelBlockParamStep, 3) }) {
-        const KnobIntPtr knob = std::dynamic_pointer_cast<KnobInt>(networkOf(begin)->getAttributeKnob(bound.first));
+        const KnobIntPtr knob = std::dynamic_pointer_cast<KnobInt>(networkOf(end)->getAttributeKnob(bound.first));
         ASSERT_TRUE(bool(knob)) << bound.first;
         knob->setValue(bound.second);
     }
@@ -1252,6 +1252,84 @@ TEST_F(KernelCodegenTest, BlocksForLoopBoundsAndStopConditionMatchTheWrangleSnip
     ASSERT_EQ(9u, expected.size());
     EXPECT_NE(unbroken, expected);
     EXPECT_EQ(expected, runOverPoints(result));
+}
+
+TEST_F(KernelCodegenTest, BlocksForLoopBoundsLiveOnTheEnd)
+{
+    const LoopPairNodes pair = createPair("ForLoop", "vector p");
+    ASSERT_TRUE(pair.begin && pair.end);
+    for (const char* bound : { kKernelBlockParamIterations, kKernelBlockParamStart, kKernelBlockParamStep }) {
+        EXPECT_FALSE(bool(networkOf(pair.begin)->getAttributeKnob(bound))) << bound;
+        EXPECT_TRUE(bool(networkOf(pair.end)->getAttributeKnob(bound))) << bound;
+    }
+    for (const std::pair<const char*, int>& bound : { std::make_pair(kKernelBlockParamIterations, 4),
+                                                      std::make_pair(kKernelBlockParamStart, 0),
+                                                      std::make_pair(kKernelBlockParamStep, 1) }) {
+        const KnobIntPtr knob = std::dynamic_pointer_cast<KnobInt>(networkOf(pair.end)->getAttributeKnob(bound.first));
+        ASSERT_TRUE(bool(knob)) << bound.first;
+        EXPECT_EQ(bound.second, knob->getValue()) << bound.first;
+    }
+}
+
+TEST_F(KernelCodegenTest, BlocksForLoopBoundsFromPortsMatchTheWrangleSnippet)
+{
+    const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
+    const NodePtr bounds = createCodeNode("vector p", "int n\nint first\nint by", "n = 3;\nfirst = -4;\nby = 5;");
+    const LoopPairNodes pair = createPair("ForLoop", "vector p");
+    const NodePtr begin = pair.begin;
+    const NodePtr step = createLoopStep();
+    const NodePtr end = pair.end;
+    const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "P", "vector");
+    ASSERT_TRUE(read && bounds && begin && step && end && write);
+    ASSERT_TRUE(connect(bounds, "p", read, kKernelValueOutput));
+    ASSERT_TRUE(connect(begin, "p", read, kKernelValueOutput));
+    ASSERT_TRUE(connect(step, "p", begin, "p"));
+    ASSERT_TRUE(connect(step, "i", begin, kKernelBlockIterationOutput));
+    ASSERT_TRUE(connect(end, "p", step, "q"));
+    ASSERT_TRUE(link(end, kKernelBlockParamIterations, bounds, "n"));
+    ASSERT_TRUE(link(end, kKernelBlockParamStart, bounds, "first"));
+    ASSERT_TRUE(link(end, kKernelBlockParamStep, bounds, "by"));
+    ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, end, "p"));
+
+    const KernelGenResult result = generate();
+    EXPECT_TRUE(result.errors.empty()) << messagesOf(result.errors);
+    EXPECT_EQ(std::string(), compileError(result));
+    expectEveryLineMapped(result);
+
+    const std::vector<float> expected = runSnippetOverPoints("for (int k = 0; k < 3; k++) {\n"
+                                                             "    int i = -4 + k * 5;\n"
+                                                             "    @P = @P * 1.5;\n"
+                                                             "    @P.y = @P.y + float(i);\n"
+                                                             "}\n");
+    const std::vector<float> fromZero = runSnippetOverPoints("for (int i = 0; i < 3; i++) {\n"
+                                                             "    @P = @P * 1.5;\n"
+                                                             "    @P.y = @P.y + float(i);\n"
+                                                             "}\n");
+    ASSERT_EQ(9u, expected.size());
+    EXPECT_NE(fromZero, expected);
+    EXPECT_EQ(expected, runOverPoints(result));
+}
+
+TEST_F(KernelCodegenTest, BlocksForLoopBoundsFromInsideTheBlockAreReported)
+{
+    const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
+    const LoopPairNodes pair = createPair("ForLoop", "vector p");
+    const NodePtr begin = pair.begin;
+    const NodePtr step = createCodeNode("vector p\nint i", "vector q\nint n", "q = p;\nn = i + 2;");
+    const NodePtr end = pair.end;
+    const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "P", "vector");
+    ASSERT_TRUE(read && begin && step && end && write);
+    ASSERT_TRUE(connect(begin, "p", read, kKernelValueOutput));
+    ASSERT_TRUE(connect(step, "p", begin, "p"));
+    ASSERT_TRUE(connect(step, "i", begin, kKernelBlockIterationOutput));
+    ASSERT_TRUE(connect(end, "p", step, "q"));
+    ASSERT_TRUE(link(end, kKernelBlockParamIterations, step, "n"));
+    ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, end, "p"));
+
+    const KernelGenResult result = generate();
+    ASSERT_FALSE(result.errors.empty());
+    EXPECT_EQ(begin, result.errors.front().node) << messagesOf(result.errors);
+    EXPECT_NE(std::string::npos, messagesOf(result.errors).find(kKernelBlockParamIterations)) << messagesOf(result.errors);
 }
 
 TEST_F(KernelCodegenTest, BlocksWhileLoopIterationCountsTheRuns)
@@ -1300,7 +1378,7 @@ TEST_F(KernelCodegenTest, BlocksForLoopUnderAConditionalWriteMatchesTheWrangleSn
     const NodePtr forEnd = forPair.end;
     const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "P", "vector");
     ASSERT_TRUE(read && test && forBegin && step && forEnd && write);
-    const KnobIntPtr count = std::dynamic_pointer_cast<KnobInt>(networkOf(forBegin)->getAttributeKnob(kKernelBlockParamIterations));
+    const KnobIntPtr count = std::dynamic_pointer_cast<KnobInt>(networkOf(forEnd)->getAttributeKnob(kKernelBlockParamIterations));
     ASSERT_TRUE(bool(count));
     count->setValue(2);
     ASSERT_TRUE(connect(test, "p", read, kKernelValueOutput));

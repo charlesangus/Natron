@@ -66,7 +66,8 @@ typedef void (*LoopPairBuildHook)(const AppInstancePtr& app,
  * Name blockBase<N>. With build set, the pair is created unconnected to the selection and build
  * fills it from the source node. With endPort set, the pair is of network nodes, listed with the
  * network node types rather than in the nodes menu: the begin's first output feeds the end's port
- * of that name, and the pair is created unconnected to the selection.
+ * of that name, and the pair is created unconnected to the selection. With flowsRight set, the
+ * end is placed to the right of the begin, on its row, for a graph read left to right.
  **/
 struct LoopPairKind {
     const char* name;
@@ -76,6 +77,7 @@ struct LoopPairKind {
     const char* blockBase = nullptr;
     LoopPairBuildHook build = nullptr;
     const char* endPort = nullptr;
+    bool flowsRight = false;
 };
 
 /**
@@ -94,7 +96,7 @@ const LoopPairKind* findLoopPairKind(const std::string& name);
  * each node, as for a single node; the plug-in ID is then set to the node's own. Created with
  * auto-connection, no build hook and no end port, the begin connects to the selection as any
  * created node does and the end goes between the begin and the begin's outputs. Otherwise the end
- * is placed below the begin. Every created node ends up selected in its node graph. When the end cannot be created
+ * is placed below the begin, or to its right for a kind that flows right. Every created node ends up selected in its node graph. When the end cannot be created
  * the begin is removed and both are returned null.
  **/
 LoopPairNodes createLoopPair(const AppInstancePtr& app,

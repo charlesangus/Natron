@@ -649,3 +649,10 @@ The third model is a 3D colour-space keyer modelled on Primatte. It uses nested 
 - **Algorithm:** proprietary and undocumented. The doc's algorithm page is empty and no open implementation is known, so the polyhedron construction is our own design.
 - **Prerequisites:** needs viewer colour-sample picking, and should reuse M317's inside and outside mask inputs, view modes and footer conventions. Deps: M317.
 - **Size:** XL. It likely needs a design grill with the user before elaboration.
+
+### 2026-12-18 — natron-executor-6 — test-failure — refs: M515, M579
+The release `Tests/Tests` link was killed with `ld terminated with signal 9` (runner out of memory) three times on 2026-12-18:
+- twice in M515 - Storm Oversample And Motion Blur's PR CI run 50259910760, which passed on the third attempt;
+- once in M579 - USD Value Clip Sequences' gate 2, run 50312460511.
+
+Before this it was occasional. The Tests binary may now be close to the runner's memory limit. Worth reducing link memory: `-Wl,--no-keep-memory`, fewer parallel link jobs, or splitting the Tests binary.

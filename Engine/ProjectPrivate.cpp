@@ -566,18 +566,14 @@ ProjectPrivate::runOnProjectSaveCallback(const std::string& filename,
             }
             std::string appID = _publicInterface->getApp()->getAppIDString();
             std::stringstream ss;
-            if (appID != "app") {
-                ss << "app = " << appID << "\n";
-                ss << "root = " << appID << "\n";
-            }
             ss << "ret = " << onProjectSave << "(\"" << filename << "\"," << appID << ",";
             if (autoSave) {
-                ss << "True)\n";
+                ss << "True)";
             } else {
-                ss << "False)\n";
+                ss << "False)";
             }
 
-            onProjectSave = ss.str();
+            onProjectSave = _publicInterface->getApp()->moduleCallbackScript(ss.str());
             std::string err;
             std::string output;
             if ( !NATRON_PYTHON_NAMESPACE::interpretPythonScript(onProjectSave, &err, &output) ) {
@@ -647,12 +643,7 @@ ProjectPrivate::runOnProjectCloseCallback()
 
             return;
         }
-        std::string appID = _publicInterface->getApp()->getAppIDString();
-        std::string script;
-        if (appID != "app") {
-            script = script + "app = " + appID + "\nroot = " + appID;
-        }
-        script = script + "\n" + onProjectClose + "(" + appID + ")\n";
+        std::string script = _publicInterface->getApp()->moduleCallbackScript(onProjectClose + "(" + _publicInterface->getApp()->getAppIDString() + ")");
         std::string err;
         std::string output;
         if ( !NATRON_PYTHON_NAMESPACE::interpretPythonScript(script, &err, &output) ) {
@@ -698,12 +689,7 @@ ProjectPrivate::runOnProjectLoadCallback()
             return;
         }
 
-        std::string appID = _publicInterface->getApp()->getAppIDString();
-        std::string script;
-        if (appID != "app") {
-            script = script + "app = " + appID + "\nroot = " + appID;
-        }
-        script =  script + "\n" + cb + "(" + appID + ")\n";
+        std::string script = _publicInterface->getApp()->moduleCallbackScript(cb + "(" + _publicInterface->getApp()->getAppIDString() + ")");
         std::string err;
         std::string output;
         if ( !NATRON_PYTHON_NAMESPACE::interpretPythonScript(script, &err, &output) ) {

@@ -222,6 +222,8 @@ public:
     // Replaces the geometry's warning; empty clears it.
     void setWarning(GeometryId id,
                     const std::string& warning);
+    // Replaces the warning about the scene's subdivision surfaces as a whole; empty clears it.
+    void setDicingWarning(const std::string& warning);
     void setColors(GeometryId id,
                    ColorBinding binding,
                    const PXR_NS::VtVec4fArray& colors,
@@ -348,6 +350,7 @@ private:
     bool isIncluded(const Record& record) const;
 
     mutable std::mutex _mutex;
+    std::string _dicingWarning;
     GeometryId _nextId = 1;
     std::map<GeometryId, Record> _records;
     PXR_NS::TfTokenVector _renderTags;

@@ -78,6 +78,7 @@ CLANG_DIAG_ON(deprecated)
 #define kUnPremultByChannelPluginKnobName "unPremultByChannel"
 #define kInputChannelKnobName "inputChannel"
 #define kEnablePreviewKnobName "enablePreview"
+#define kTemplateDisplayKnobName "templateDisplay"
 #define kNodeParamChannelSet "channels"
 #define kNodeParamChannelSetLabel "Channels"
 #define kNodeParamLayerSelect "layer"
@@ -1470,6 +1471,30 @@ public:
     bool isPreviewEnabled() const;
 
     /**
+     * @brief Whether this node's geometry is drawn as the template wireframe behind the viewed geometry.
+     * False for a node without the knob, which only geometry nodes have. MT-safe.
+     **/
+    bool isTemplateDisplayEnabled() const;
+
+    bool hasTemplateDisplayKnob() const;
+
+    /**
+     * @brief Writes the template flag on this node alone, without clearing the flag on the rest of its group.
+     * Does nothing on a node without the knob. NodeCollection::setTemplateNode() is the call that keeps one
+     * flagged node per group. With @p renderViewers false the caller renders the group's geometry viewers
+     * itself, once after all its writes. Returns whether the flag changed.
+     **/
+    bool setTemplateDisplayValue(bool enabled, bool renderViewers = true);
+
+    // Renders the viewers of this node's group that show geometry, since the flag is hash-exempt and no edit reaches them.
+    void renderGeometryViewersOfGroup();
+
+private:
+    // Clears the template flag restored on this node when another node of its group already holds it.
+    void yieldRestoredTemplateFlag();
+
+public:
+    /**
      * @brief Makes a small 8bits preview image of size width x height of format ARGB32.
      * Pre-condition:
      *  - buf has been allocated for the correct amount of memory needed to fill the buffer.
@@ -2323,6 +2348,14 @@ public:
     void refreshPanelInputRelatedData();
 
     /**
+     * @brief Runs refreshPanelInputRelatedData() on every node whose settings panel is shown, for
+     * metadata that moved under an unchanged hash: the metadata revision makes the nodes that read
+     * it rerun their current-frame hook, the others only compare. A hidden panel catches up when it
+     * is shown. Main thread only.
+     **/
+    static void refreshShownSettingsPanels();
+
+    /**
      * @brief Whether a main-thread refresh of this node's metadata side effects (and an OpenFX
      * node's time-invariant derivation, which runs plug-in actions and may set parameters) may run
      * here: on the main thread, outside a hash recompute and an InputRelatedDataRefreshDeferral,
@@ -2804,6 +2837,7 @@ private:
     bool refreshShownInputRelatedData(std::set<Node*>& visited);
     static void refreshInputRelatedDataAfterInputChanges(const std::vector<NodePtr>& edited);
     static void refreshShownDownstreamInputRelatedData(const std::vector<NodePtr>& edited);
+    static void appendSettingsPanelCandidates(std::vector<std::pair<NodePtr, bool>>* candidates);
 
     // Drops the cached kinds of every node reached from starts both ways, without walking past a
     // node of concrete declared kind, then refreshes their diagnostics and emits their
@@ -2986,6 +3020,8 @@ Q_SIGNALS:
     void knobSlaved();
 
     void previewKnobToggled();
+
+    void templateDisplayChanged();
 
     void disabledKnobToggled(bool disabled);
 

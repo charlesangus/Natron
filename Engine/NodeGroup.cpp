@@ -740,6 +740,37 @@ NodeCollection::clearNodesInternal(bool blocking)
 }
 
 void
+NodeCollection::setTemplateNode(const NodePtr& node)
+{
+    const NodesList nodes = getNodes();
+    NodePtr changed;
+    for (const NodePtr& other : nodes) {
+        if ((other != node) && other->setTemplateDisplayValue(false, false)) {
+            changed = other;
+        }
+    }
+    if (node && node->setTemplateDisplayValue(true, false)) {
+        changed = node;
+    }
+    if (changed) {
+        changed->renderGeometryViewersOfGroup();
+    }
+}
+
+NodesList
+NodeCollection::getTemplateNodes() const
+{
+    NodesList flagged;
+    for (const NodePtr& node : getNodes()) {
+        if (node->isTemplateDisplayEnabled()) {
+            flagged.push_back(node);
+        }
+    }
+
+    return flagged;
+}
+
+void
 NodeCollection::clearNodesBlocking()
 {
     quitAnyProcessingForAllNodes_blocking();

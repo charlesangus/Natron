@@ -43,7 +43,9 @@ try:
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QLabel, QTableView, QToolButton, QWidget
 
-    from guitest import check, finish, plugin_problem, report, require, run, section, shot, viewer_up, widgets_of
+    import NatronEngine
+
+    from guitest import check, finish, node_error, plugin_problem, report, require, run, section, shot, viewer_up, widgets_of
 
     def make(plugin):
         node = app.createNode(plugin)
@@ -200,9 +202,6 @@ try:
             viewer.disconnectInput(0)
         require(viewer.connectInput(0, node), "view " + node.getScriptName())
 
-    def problem(node):
-        return node.getPersistentMessage() or ""
-
     def cooked(node, plugin, shot_name):
         """Views node, waits for the spreadsheet to list its geometry, and checks it cooked cleanly."""
         section(plugin)
@@ -211,7 +210,7 @@ try:
         name = node.getScriptName()
         ok = yield ("until", lambda: shown_node() == name and settled() and class_count("Points") is not None, POLL_TIMEOUT_S)
         check(ok, "the %s output is listed (message %r)" % (plugin, message().text() if message() else None))
-        check(problem(node) == "", "the %s cooks without an error (got %r)" % (plugin, problem(node)))
+        check(node_error(node) == "", "the %s cooks without an error (got %r)" % (plugin, node_error(node)))
         shot(shot_name)
 
     def steps():
@@ -303,7 +302,11 @@ try:
         view_node(to_usd)
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         check(ok, "the viewer draws the GeoToUSD output")
-        check(problem(to_usd) == "", "the GeoToUSD cooks without an error (got %r)" % (problem(to_usd),))
+        check(node_error(to_usd) == "", "the GeoToUSD cooks without an error (got %r)" % (node_error(to_usd),))
+        info = to_usd.getPersistentMessage() or ""
+        info_type = to_usd.getPersistentMessageType()
+        check(info.startswith("Prims written") and info_type == NatronEngine.Natron.MessageTypeEnum.eMessageTypeInfo,
+              "the GeoToUSD reports what it wrote as an info message (%r, %r)" % (info, info_type))
         shot("m362-GeoToUSD.png")
 
     run(steps())

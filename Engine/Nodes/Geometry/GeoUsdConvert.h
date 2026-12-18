@@ -34,6 +34,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -643,6 +644,20 @@ public:
      * whoever holds them.
      **/
     std::shared_ptr<const GeoUsdValueMap> partitionValues(std::size_t partition) const;
+
+    /**
+     * @brief Per-element values of @p cls, one per live element in dense order, laid out in the
+     * partition prim's element order with the interpolation its primvars of that class take: point
+     * as vertex, primitive as uniform, vertex as faceVarying on a mesh and vertex on curves, detail
+     * as constant. Empty interpolation when the class has no primvar on the partition's kind (vertex
+     * and primitive on points) or the kind takes none (volumes, instancers, packed prims). An
+     * element past the end of @p values reads black. Any thread.
+     **/
+    struct ElementValues {
+        PXR_NS::VtVec3fArray values;
+        PXR_NS::TfToken interpolation;
+    };
+    ElementValues partitionElementValues(std::size_t partition, GeoAttribClassEnum cls, std::span<const PXR_NS::GfVec3f> values) const;
 
     /** @brief Whether the partition's attribute values have been built or adopted. */
     bool isPartitionBuilt(std::size_t partition) const;

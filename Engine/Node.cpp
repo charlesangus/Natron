@@ -3718,7 +3718,32 @@ Node::fromSerialization(const Serialization::NodeSerialization& serialization,
     computeHash();
 
     _imp->restoringKnobs = wasRestoringKnobs;
+    if (!wasRestoringKnobs) {
+        yieldRestoredTemplateFlag();
+    }
     _imp->effect->onKnobsLoaded();
+}
+
+void
+Node::yieldRestoredTemplateFlag()
+{
+    // A pasted, duplicated or preset-loaded copy of a flagged node brings the flag along; it yields
+    // to the group's flagged node rather than taking the flag outside any undoable step.
+    if (!isTemplateDisplayEnabled()) {
+        return;
+    }
+    const ProjectPtr project = getApp() ? getApp()->getProject() : ProjectPtr();
+    const NodeCollectionPtr group = getGroup();
+    if (!project || project->isLoadingProject() || !group) {
+        return;
+    }
+    for (const NodePtr& other : group->getTemplateNodes()) {
+        if (other.get() != this) {
+            setTemplateDisplayValue(false);
+
+            return;
+        }
+    }
 }
 
 bool
@@ -4319,6 +4344,22 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
     previewEnabled->setHintToolTip( tr("Whether to show a preview on the node box in the node-graph.") );
     settingsPage->addKnob(previewEnabled);
     _imp->previewEnabledKnob = previewEnabled;
+
+    if (_imp->effect->getOutputDataKind() == eDataKindGeometry) {
+        KnobBoolPtr templateDisplay = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Template Display"), 1, false);
+        assert(templateDisplay);
+        templateDisplay->setDefaultValue(false);
+        templateDisplay->setName(kTemplateDisplayKnobName);
+        templateDisplay->setHashExempt(true);
+        templateDisplay->setAnimationEnabled(false);
+        templateDisplay->setIsPersistent(true);
+        templateDisplay->setEvaluateOnChange(false);
+        templateDisplay->setSecret(true);
+        templateDisplay->setHintToolTip(tr("Draws this node's geometry as a wireframe behind the geometry being viewed. "
+                                           "Only one node per group is the template: turning it on here turns it off on the others."));
+        settingsPage->addKnob(templateDisplay);
+        _imp->templateDisplayKnob = templateDisplay;
+    }
 
     KnobBoolPtr disableNodeKnob = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Disable"), 1, false);
     assert(disableNodeKnob);
@@ -7523,6 +7564,54 @@ Node::isPreviewEnabled() const
 }
 
 bool
+Node::hasTemplateDisplayKnob() const
+{
+    return _imp->templateDisplayKnob.lock() != nullptr;
+}
+
+bool
+Node::isTemplateDisplayEnabled() const
+{
+    KnobBoolPtr b = _imp->templateDisplayKnob.lock();
+
+    return b && b->getValue();
+}
+
+bool
+Node::setTemplateDisplayValue(bool enabled,
+                              bool renderViewers)
+{
+    KnobBoolPtr b = _imp->templateDisplayKnob.lock();
+    if (!b || (b->getValue() == enabled)) {
+        return false;
+    }
+    _imp->templateDisplayApplying = true;
+    b->setValue(enabled);
+    _imp->templateDisplayApplying = false;
+    if (renderViewers) {
+        renderGeometryViewersOfGroup();
+    }
+
+    return true;
+}
+
+void
+Node::renderGeometryViewersOfGroup()
+{
+    const ProjectPtr project = getApp() ? getApp()->getProject() : ProjectPtr();
+    const NodeCollectionPtr group = getGroup();
+    if (!group || !project || project->isLoadingProject() || project->isProjectClosing()) {
+        return;
+    }
+    for (const NodePtr& node : group->getNodes()) {
+        ViewerInstance* viewer = dynamic_cast<ViewerInstance*>(node->getEffectInstance().get());
+        if (viewer && node->isActivated() && (viewer->getActiveInputDataKind() == eDataKindGeometry)) {
+            viewer->renderCurrentFrame(true);
+        }
+    }
+}
+
+bool
 Node::aborted() const
 {
     ///MT-safe from EffectInstance
@@ -9319,11 +9408,25 @@ Node::onEffectKnobValueChanged(KnobI* what,
     }
 
     bool ret = true;
-    if ( what == _imp->previewEnabledKnob.lock().get() ) {
+    if (what == _imp->templateDisplayKnob.lock().get()) {
+        if (!_imp->templateDisplayApplying && !_imp->restoringKnobs) {
+            ProjectPtr project = getApp()->getProject();
+            if (isTemplateDisplayEnabled() && project && !project->isLoadingProject() && !project->isProjectClosing()) {
+                NodeCollectionPtr group = getGroup();
+                if (group) {
+                    group->setTemplateNode(shared_from_this());
+                }
+            }
+        }
+        Q_EMIT templateDisplayChanged();
+        if (!_imp->templateDisplayApplying) {
+            renderGeometryViewersOfGroup();
+        }
+    } else if (what == _imp->previewEnabledKnob.lock().get()) {
         if ( (reason == eValueChangedReasonUserEdited) || (reason == eValueChangedReasonSlaveRefresh) || (reason == eValueChangedReasonNatronInternalEdited) ) {
             Q_EMIT previewKnobToggled();
         }
-    } else if ( what == _imp->renderButton.lock().get() ) {
+    } else if (what == _imp->renderButton.lock().get()) {
         if (getEffectInstance()->isWriter() && !_imp->renderButton.lock()->isTriggeringCallbacksOnly()) {
             /*if this is a button and it is a render button,we're safe to assume the plug-ins wants to start rendering.*/
             AppInstance::RenderWork w;
@@ -9336,12 +9439,12 @@ Node::onEffectKnobValueChanged(KnobI* what,
             works.push_back(w);
             getApp()->renderForeground(works);
         }
-    } else if ( ( what == _imp->disableNodeKnob.lock().get() ) && !_imp->isMultiInstance && !_imp->multiInstanceParent.lock() ) {
+    } else if ((what == _imp->disableNodeKnob.lock().get()) && !_imp->isMultiInstance && !_imp->multiInstanceParent.lock()) {
         Q_EMIT disabledKnobToggled( _imp->disableNodeKnob.lock()->getValue() );
         if ( QThread::currentThread() == qApp->thread() ) {
             getApp()->redrawAllViewers();
         }
-    } else if ( what == _imp->nodeLabelKnob.lock().get() ) {
+    } else if (what == _imp->nodeLabelKnob.lock().get()) {
         Q_EMIT nodeExtraLabelChanged( QString::fromUtf8( _imp->nodeLabelKnob.lock()->getValue().c_str() ) );
     } else if (what->getName() == kNatronOfxParamStringSublabelName) {
         KnobString* strKnob = dynamic_cast<KnobString*>(what);
@@ -11378,6 +11481,42 @@ Node::refreshShownDownstreamInputRelatedData()
 }
 
 void
+Node::appendSettingsPanelCandidates(std::vector<std::pair<NodePtr, bool>>* candidates)
+{
+    QMutexLocker k(&panelVisibilityRegistryMutex);
+
+    for (std::map<const Node*, NodeWPtr>::const_iterator it = nodesWithVisibleSettingsPanel.begin(); it != nodesWithVisibleSettingsPanel.end(); ++it) {
+        NodePtr node = it->second.lock();
+        if (node) {
+            candidates->push_back(std::make_pair(std::move(node), true));
+        }
+    }
+    for (std::map<const Node*, NodeWPtr>::const_iterator it = nodesWithDerivedPanelVisibility.begin(); it != nodesWithDerivedPanelVisibility.end(); ++it) {
+        NodePtr node = it->second.lock();
+        if (node) {
+            candidates->push_back(std::make_pair(std::move(node), false));
+        }
+    }
+}
+
+void
+Node::refreshShownSettingsPanels()
+{
+    assert(QThread::currentThread() == qApp->thread());
+
+    std::vector<std::pair<NodePtr, bool>> candidates;
+    appendSettingsPanelCandidates(&candidates);
+    std::unordered_set<const Node*> handled;
+    for (const std::pair<NodePtr, bool>& candidate : candidates) {
+        const NodePtr& node = candidate.first;
+        if (!(candidate.second || node->isSettingsPanelVisible()) || !handled.insert(node.get()).second) {
+            continue;
+        }
+        node->refreshPanelInputRelatedData();
+    }
+}
+
+void
 Node::refreshShownDownstreamInputRelatedData(const std::vector<NodePtr>& edited)
 {
     assert(QThread::currentThread() == qApp->thread());
@@ -11413,21 +11552,7 @@ Node::refreshShownDownstreamInputRelatedData(const std::vector<NodePtr>& edited)
         handled.insert(node.get());
     }
     std::vector<std::pair<NodePtr, bool>> candidates;
-    {
-        QMutexLocker k(&panelVisibilityRegistryMutex);
-        for (std::map<const Node*, NodeWPtr>::const_iterator it = nodesWithVisibleSettingsPanel.begin(); it != nodesWithVisibleSettingsPanel.end(); ++it) {
-            NodePtr node = it->second.lock();
-            if (node) {
-                candidates.push_back(std::make_pair(std::move(node), true));
-            }
-        }
-        for (std::map<const Node*, NodeWPtr>::const_iterator it = nodesWithDerivedPanelVisibility.begin(); it != nodesWithDerivedPanelVisibility.end(); ++it) {
-            NodePtr node = it->second.lock();
-            if (node) {
-                candidates.push_back(std::make_pair(std::move(node), false));
-            }
-        }
-    }
+    appendSettingsPanelCandidates(&candidates);
     {
         NodesList owners;
         getNodesOwningChannelSelectorMessage(&owners);

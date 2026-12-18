@@ -73,6 +73,7 @@
 #include <pxr/usd/usdGeom/points.h>
 
 #include "BaseTest.h"
+#include "CancelLatencyTestUtils.h"
 #include "CyclesTestUtils.h"
 
 #include "Engine/AbortableRenderInfo.h"
@@ -98,6 +99,7 @@
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/CyclesSettings.h"
 #include "Engine/Nodes/Scene/DelegateSupport.h"
+#include "Engine/Nodes/Scene/EngineReaper.h"
 #include "Engine/Nodes/Scene/HydraDeepBuffer.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureSharedMemory.h"
@@ -1003,6 +1005,8 @@ TEST_F(USDRenderCyclesTest, AbortStopsTheRenderPromptly)
 
         HydraRender::release(&owner);
         EXPECT_EQ(0u, HydraRender::getCpuEngineCount());
+        // The aborted engine ends on the reaper, whose thread and the session's would count otherwise.
+        EXPECT_TRUE(HydraRender::waitForReapedEngines(30000)) << "run " << run;
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         int threads = threadCount();
         if (run < kWarmUpRuns - 1) {
@@ -1025,6 +1029,64 @@ TEST_F(USDRenderCyclesTest, AbortStopsTheRenderPromptly)
         previous = threads;
     }
     EXPECT_FALSE(roseEveryRun) << "the thread count rose at every measured run from " << reference;
+}
+
+// A fresh engine's large frame aborted 300 ms into its first pass returns within a second, refining
+// or not, although its session takes longer than that to end: the engine ends on the reaper. The
+// next render of the same frame, at a few samples, makes a working engine and finishes.
+TEST_F(USDRenderCyclesTest, AbortOfALargeFrameReturnsPromptly)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    const int kLargeSize = 2048;
+    NodePtr reader;
+    NodePtr node = createGraph(&reader);
+    ASSERT_TRUE(bool(node));
+    static const int owner = 0;
+    for (int refine = 0; refine < 2; ++refine) {
+        const char* const mode = refine ? "refining" : "not refining";
+        // release() only queues the release on the render thread; this waits for it and for the reaper.
+        EXPECT_TRUE(HydraRender::releaseAllCpuEnginesAndWait(30000)) << mode;
+        EXPECT_EQ(0u, HydraRender::getCpuEngineCount()) << mode;
+        HydraRender::setRendererSettings(kRenderDelegateCyclesId, fixedSampling(1000000));
+        HydraRender::Request request;
+        ASSERT_TRUE(cyclesRequest(reader, &owner, &request));
+        request.width = kLargeSize;
+        request.height = kLargeSize;
+        if (refine) {
+            request.interactive = true;
+            request.refine = true;
+            request.refineKey = 1;
+            request.sequence = 1;
+        }
+
+        const std::size_t reaped = EngineReaper::instance().getReapedCount();
+        const CancelLatencyTestUtils::Aborted aborted = CancelLatencyTestUtils::renderAbortedIntoFirstPass(request, 300);
+        EXPECT_FALSE(aborted.rendered) << mode;
+        ASSERT_TRUE(aborted.abortSeen) << mode << ": the render ended before it was aborted: " << aborted.error;
+        std::printf("[ ABORT    ] Cycles %dx%d, %s: render() returned %.3f s after the abort\n", kLargeSize, kLargeSize, mode, aborted.seconds);
+        EXPECT_LT(aborted.seconds, 1.) << mode << ": " << aborted.error;
+        EXPECT_NE(std::string::npos, aborted.error.find("cancelled")) << mode << ": " << aborted.error;
+        EXPECT_LT(reaped, EngineReaper::instance().getReapedCount()) << mode << ": the aborted engine was not handed to the reaper";
+
+        HydraRender::setRendererSettings(kRenderDelegateCyclesId, fixedSampling(2));
+        if (refine) {
+            request.sequence = 2;
+        }
+        HydraRender::Result result;
+        std::string error;
+        EXPECT_TRUE(HydraRender::render(request, &result, &error)) << mode << ": " << error;
+        // The request names no AOV, so the frame comes back in rgba and depth. The near cube at the centre shows
+        // the new engine rendered the request's scene, not the empty stage the reaped engine was handed with.
+        const std::size_t pixels = (std::size_t)kLargeSize * (std::size_t)kLargeSize;
+        ASSERT_EQ(pixels * 4, result.rgba.size()) << mode;
+        ASSERT_EQ(pixels, result.depth.size()) << mode;
+        const std::size_t centre = (std::size_t)(kLargeSize / 2) * (std::size_t)kLargeSize + (std::size_t)(kLargeSize / 2);
+        EXPECT_NEAR(1.f, result.rgba[centre * 4 + 3], 1e-3f) << mode;
+        EXPECT_NEAR(kNearDistance, result.depth[centre], 1e-2f) << mode;
+    }
+    EXPECT_TRUE(HydraRender::releaseAllCpuEnginesAndWait(30000));
 }
 
 // With the per-effect thread count at 2, Cycles renders on 2 threads: the process uses no more

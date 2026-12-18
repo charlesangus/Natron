@@ -42,6 +42,7 @@
 #include "PerProcessUserDirs.h"
 #include "SceneTestEffect.h"
 #include "SplineWarpHostTestEffect.h"
+#include "SubPixelRoITestEffect.h"
 #include "TestBuiltInPlugins.h"
 #include "TestOfxPluginPath.h"
 #include "TestPlaneChoiceTakeOvers.h"
@@ -213,6 +214,16 @@ registerIdentityHopTestPlugins()
 }
 
 void
+registerSubPixelRoITestPlugins()
+{
+    // Registered so RequestPassPixelRoI_Test.cpp can hand one input windows that differ only below a
+    // pixel, which no shipped node asks for exactly.
+    registerTestBuiltInPlugin<RoIShiftThreeTenthsTestEffect>();
+    registerTestBuiltInPlugin<RoIShiftSixTenthsTestEffect>();
+    registerTestBuiltInPlugin<RoIPadOneAndAHalfTestEffect>();
+}
+
+void
 registerFrameGraphBuildTestPlugins()
 {
     // Registered so FrameGraphBuild_Test.cpp can build a chain thousands of nodes deep whose RoD queries recurse
@@ -354,6 +365,7 @@ GTEST_API_ int main(int argc, char **argv)
     registerGraphScalingTestPlugins();
     registerRenderSchedulerTestPlugins();
     registerIdentityHopTestPlugins();
+    registerSubPixelRoITestPlugins();
     registerFrameGraphBuildTestPlugins();
     registerNativeParityTestPlugins();
     registerOverlayTestPlugins();

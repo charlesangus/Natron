@@ -757,3 +757,7 @@ New milestone: **Keyer Node Icons** (Epic E3). ScreenKeyer, ScreenPlate and Colo
 ### test-failure — 2026-12-18 — natron-executor-3
 - refs: M879
 Gate run 50381729662 (M879 - Texture Painting UAT Round 2, fast, 1c1bfc5b71), ctest shard 1: `USDRenderViewerRefineTest.AViewerRequestTakesPartialPassesUntilTheFinalSamples` failed, and on ctest's retry `USDRenderViewerRefineTest.FirstPassPlaybackShowsOneUncachedPassPerFrameAndTheStoppedFrameRefines` failed instead. Same suite as the 2026-12-16 flake entry (M323 run 49849776230). M879 doesn't touch USD render refinement; the suite looks timing-sensitive on CI.
+
+### change-request — 2026-12-18 — natron-executor-3
+- refs: M879
+A 3D-viewer gizmo drag with the Owner target that ends where it started still counts as a change: on release it inserts a USDEditTransform (`createEditNode` → `openSettingsPanel`, `Gui/SceneTransformTarget.cpp`) and opens its panel. A zero-net drag should probably insert nothing. Found while diagnosing M879 - Texture Painting UAT Round 2's GUI scripts; outside that milestone's scope.

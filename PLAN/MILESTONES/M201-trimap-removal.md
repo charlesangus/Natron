@@ -128,3 +128,4 @@ Carried from M31.P6.T2 — Mark only this render's own regions rendered when it 
   | warm | 3.74 | 1.84 | -51% |
 
   Peak RSS 386/820 MB against 385/819 MB; cache 107.6/430.3 MB in both. Raw lines: `.local/tmp/m201-bench-{baseline,branch}-alone.jsonl`.
+- 2026-12-18: gate 5 (run 50360887784, c5e9a73125) ran on an Intel Xeon 6973P-C and baseline 3 (run 50360703089) on an AMD EPYC 9V74. Raw medians match within 1-5% (cold 2k 111.94 vs 111.98 ms, 4k 447.71 vs 446.75, playback 274.98 vs 287.81), but the calibration case (a single-thread scalar blur) differs 434.88 vs 777.83 ms because of the CPU, so calibrated numbers are not used. The user's comparison needs both sides on one CPU model: re-run the baseline's test jobs until `BENCH_HOST` matches the branch gate. A paired same-job bench option in `remote-build.yml` would be infra work outside M201.

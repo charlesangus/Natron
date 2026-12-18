@@ -97,7 +97,8 @@ readableName(const std::string& name)
                 if (std::islower(prev) || std::isdigit(prev)) {
                     split = true;
                 } else if (std::isupper(prev) && (i + 1 < n) && std::islower((unsigned char)name[i + 1])) {
-                    split = true;
+                    const bool pluralAcronym = (name[i + 1] == 's') && ((i + 2 == n) || std::isupper((unsigned char)name[i + 2]) || std::isdigit((unsigned char)name[i + 2]));
+                    split = !pluralAcronym;
                 }
             }
             if (split) {
@@ -110,6 +111,56 @@ readableName(const std::string& name)
     }
 
     return out;
+}
+
+std::string
+squashed(const std::string& s)
+{
+    std::string out;
+    for (const char c : s) {
+        if (c != ' ') {
+            out += (char)std::tolower((unsigned char)c);
+        }
+    }
+
+    return out;
+}
+
+// A knob in a group or page may drop a leading prefix that repeats the group's or page's name.
+bool
+labelMatchesName(const std::string& label, const std::string& name, const std::vector<std::pair<std::string, std::string>>& ancestors)
+{
+    if (label == readableName(name)) {
+        return true;
+    }
+    const std::string lowerName = squashed(name);
+    for (const std::pair<std::string, std::string>& a : ancestors) {
+        const std::string candidates[2] = { a.first, a.second };
+        for (const std::string& c : candidates) {
+            const std::string prefix = squashed(c);
+            if (prefix.empty() || prefix.size() >= lowerName.size() || lowerName.compare(0, prefix.size(), prefix) != 0) {
+                continue;
+            }
+            // Strip the same number of name characters the prefix spans, ignoring spaces in the prefix.
+            std::size_t cut = 0;
+            std::size_t matched = 0;
+            while (cut < name.size() && matched < prefix.size()) {
+                if (name[cut] != ' ') {
+                    ++matched;
+                }
+                ++cut;
+            }
+            const std::string rest = name.substr(cut);
+            if (rest.empty() || !(std::isupper((unsigned char)rest[0]) || std::isdigit((unsigned char)rest[0]))) {
+                continue;
+            }
+            if (label == readableName(rest)) {
+                return true;
+            }
+        }
+    }
+
+    return false;
 }
 
 void
@@ -125,7 +176,13 @@ collectMismatches(const std::string& owner, const std::vector<KnobIPtr>& knobs, 
             continue;
         }
         const std::string expected = readableName(name);
-        if (label != expected) {
+        std::vector<std::pair<std::string, std::string>> ancestors;
+        KnobIPtr parent = knob->getParentKnob();
+        for (int depth = 0; parent && depth < 32; ++depth) {
+            ancestors.push_back(std::make_pair(parent->getName(), parent->getLabel()));
+            parent = parent->getParentKnob();
+        }
+        if (!labelMatchesName(label, name, ancestors)) {
             Mismatch m;
             m.owner = owner;
             m.name = name;
@@ -200,6 +257,27 @@ TEST(KnobLabelsReadableName, FollowsTheRule)
     EXPECT_EQ("UV Scale", readableName("UVScale"));
     EXPECT_EQ("Mix", readableName("mix"));
     EXPECT_EQ("Size2 Value", readableName("size2Value"));
+    EXPECT_EQ("AOVs", readableName("AOVs"));
+    EXPECT_EQ("Custom AOVs", readableName("customAOVs"));
+    EXPECT_EQ("Num AOVs Max", readableName("numAOVsMax"));
+    EXPECT_EQ("Num AOVs2", readableName("numAOVs2"));
+}
+
+TEST(KnobLabelsGroupPrefix, MatchesAncestorPrefix)
+{
+    std::vector<std::pair<std::string, std::string>> groups;
+    groups.push_back(std::make_pair(std::string("shadows"), std::string("Shadows")));
+
+    EXPECT_TRUE(labelMatchesName("Gamma", "shadowsGamma", groups));
+    EXPECT_TRUE(labelMatchesName("Shadows Gamma", "shadowsGamma", groups));
+    EXPECT_FALSE(labelMatchesName("Gamma", "midtonesGamma", groups));
+    EXPECT_FALSE(labelMatchesName("Gamma", "shadowsGamma", std::vector<std::pair<std::string, std::string>>()));
+    EXPECT_FALSE(labelMatchesName("", "shadows", groups));
+
+    std::vector<std::pair<std::string, std::string>> spaced;
+    spaced.push_back(std::make_pair(std::string("tone"), std::string("Tone Mapping")));
+    EXPECT_TRUE(labelMatchesName("Curve", "toneMappingCurve", spaced));
+    EXPECT_TRUE(labelMatchesName("Curve", "toneCurve", spaced));
 }
 
 TEST_F(KnobLabelsTest, LabelsMatchScriptNames)

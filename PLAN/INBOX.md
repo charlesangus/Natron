@@ -637,3 +637,12 @@ Serialization has no full list of reserved project names, because `Project::init
 - a registry in Serialization that the Engine fills at startup.
 
 `checkVariables` for `SetProjectDataOp` likely has the same gap.
+
+### 2026-12-18 — natron-executor-3 — change-request — refs: M317
+New milestone: Polyhedral Keyer. The user chose to build all three researched keyer models in M317 - Traditional Keyer (2026-12-18). M317 builds the screen-colour keyer, the colour-difference keyer and the shared clean-plate node.
+
+The third model is a 3D colour-space keyer modelled on Primatte. It uses nested polyhedra (small, medium and large shells) around sampled background colours and is edited by clicking in the viewer.
+- **Reference controls:** `.local/docs/nuke/html/content/reference_guide/keyer_nodes/primatte.html`. They cover the algorithm choice, auto-compute, degrain type and tolerance, operation modes, adjust lighting (threshold, grid), hybrid erode and blur, spill/matte/detail poly edits, spill replace, defocus and output mode.
+- **Algorithm:** proprietary and undocumented. The doc's algorithm page is empty and no open implementation is known, so the polyhedron construction is our own design.
+- **Prerequisites:** needs viewer colour-sample picking, and should reuse M317's inside and outside mask inputs, view modes and footer conventions. Deps: M317.
+- **Size:** XL. It likely needs a design grill with the user before elaboration.

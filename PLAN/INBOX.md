@@ -1,5 +1,11 @@
 ## Pending
 
+- **Test failures in M201 - Trimap Removal gate 4 (run 50320804814), all green on retry:**
+  - `RenderSchedulerConcurrentTest.AnAbortedRenderPublishesNothing` (`started` false at :841). This is M201's own new test and is being fixed on the branch.
+  - `WarpChainAbortLatencyTest.RotoReturnsPromptlyAfterAnAbort`, a known flake.
+  - `USDRenderViewerRefineTest.AViewerRequestTakesPartialPassesUntilTheFinalSamples`, a refine-timing flake.
+  - refs: M201 · type: change-request · from: natron-executor-5 · 2026-12-18
+
 - **GUI flake: `Tests/gui/m211_retouch.py` heal-drag** (seen in M308 - Knob Label Cleanup gate run 50329899614). Two checks failed: "the source offset follows the pen during the drag" and "the healed pixels change while the pen is down". The cause is a timing race. The check measured the source outline before the second Retouch's viewer toolbar was added, which happens one frame after the panel opens (`Gui/NodeGui.cpp:990-1002`). Adding it re-fits the viewer zoom, so the press missed the handle. Fixed on the M308 branch: the check now waits for the "Reset Clone Offset" button. Any other GUI script that measures right after opening a node panel with a viewer toolbar can hit the same race.
   - refs: M308 · type: change-request · from: natron-executor-5 · 2026-12-18
 

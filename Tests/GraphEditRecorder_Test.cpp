@@ -664,6 +664,68 @@ TEST_F(GraphEditRecorderTest, VariablesOnTheProjectGiveSetProjectDataInTheirOrde
     EXPECT_EQ(data.back()->variables->front().name, "rfvOffset");
 }
 
+TEST_F(GraphEditRecorderTest, ProjectUserPageAndKnobGiveOneProjectSetUserKnobs)
+{
+    startRecording();
+
+    KnobDoublePtr added = project()->createDoubleKnob("extra", "Extra", 1);
+    ASSERT_NE(added, nullptr);
+    KnobPagePtr userPage = project()->getOrCreateUserPageKnob();
+    ASSERT_NE(userPage, nullptr);
+    userPage->addKnob(added);
+    added->setValue(2.5, ViewSpec::all(), 0);
+
+    std::vector<GraphOp> ops = take();
+    std::vector<const SetUserKnobsOp*> user = opsOf<SetUserKnobsOp>(ops);
+    ASSERT_EQ(user.size(), 1u);
+    EXPECT_FALSE(user.front()->nodeId.has_value());
+    EXPECT_FALSE(user.front()->userPages.empty());
+    for (const GroupKnobSerialization& page : user.front()->userPages) {
+        EXPECT_NE(page.name, std::string(kProjectParamRFVPage));
+    }
+
+    added->setValue(4., ViewSpec::all(), 0);
+    ops = take();
+    user = opsOf<SetUserKnobsOp>(ops);
+    ASSERT_EQ(user.size(), 1u);
+    EXPECT_FALSE(user.front()->nodeId.has_value());
+}
+
+TEST_F(GraphEditRecorderTest, ProjectVariableEditGivesOnlySetProjectData)
+{
+    KnobGroupPtr variables = project()->getRFVGroup();
+    ASSERT_NE(variables, nullptr);
+    KnobDoublePtr gain = project()->createDoubleKnob("rfvGain", "Gain", 1);
+    ASSERT_TRUE(variables->addKnob(gain));
+    startRecording();
+    take();
+
+    gain->setValue(3., ViewSpec::all(), 0);
+    const std::vector<GraphOp> ops = take();
+    EXPECT_FALSE(opsOf<SetProjectDataOp>(ops).empty());
+    EXPECT_TRUE(opsOf<SetUserKnobsOp>(ops).empty());
+}
+
+TEST_F(GraphEditRecorderTest, NodeUserKnobEditStillGivesNodeSetUserKnobs)
+{
+    NodePtr blur = createIn(PLUGINID_NATRON_BLUR, project());
+    ASSERT_NE(blur, nullptr);
+    EffectInstancePtr effect = blur->getEffectInstance();
+    KnobDoublePtr added = effect->createDoubleKnob("extra", "Extra", 1);
+    ASSERT_NE(added, nullptr);
+    KnobPagePtr userPage = effect->getOrCreateUserPageKnob();
+    ASSERT_NE(userPage, nullptr);
+    userPage->addKnob(added);
+    startRecording();
+    take();
+
+    added->setValue(2.5, ViewSpec::all(), 0);
+    const std::vector<GraphOp> ops = take();
+    const std::vector<const SetUserKnobsOp*> user = opsOf<SetUserKnobsOp>(ops);
+    ASSERT_EQ(user.size(), 1u);
+    EXPECT_EQ(user.front()->nodeId, blur->getNodeId());
+}
+
 TEST_F(GraphEditRecorderTest, UnlinkingGivesSetKnob)
 {
     NodePtr first = createIn(PLUGINID_NATRON_BLUR, project());

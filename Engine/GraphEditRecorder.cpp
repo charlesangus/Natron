@@ -50,6 +50,7 @@
 #include "Engine/RotoCurveContext.h"
 #include "Engine/TrackMarker.h"
 #include "Engine/TrackerContext.h"
+#include "Serialization/ProjectSerialization.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -65,7 +66,8 @@ enum EntryKindEnum {
     eEntryKindUserKnobs,
     eEntryKindRoto,
     eEntryKindTracker,
-    eEntryKindProjectData
+    eEntryKindProjectData,
+    eEntryKindProjectUserKnobs
 };
 
 struct Entry {
@@ -350,6 +352,21 @@ struct GraphEditRecorder::Implementation {
         }
         if (entry.kind == eEntryKindProjectData) {
             return Serialization::GraphOp(projectDataOp(*project));
+        }
+        if (entry.kind == eEntryKindProjectUserKnobs) {
+            // The Variables page travels in SetProjectDataOp, so the op leaves it out as
+            // diffSnapshots does.
+            Serialization::ProjectSerialization serialization;
+            project->toSerialization(&serialization);
+            Serialization::SetUserKnobsOp op;
+            for (const Serialization::GroupKnobSerialization& page : serialization.userPages) {
+                if (page.name != kProjectParamRFVPage) {
+                    op.userPages.push_back(page);
+                }
+            }
+            op.pagesOrder = serialization.pagesOrder;
+
+            return Serialization::GraphOp(op);
         }
         if (entry.kind == eEntryKindProjectKnob) {
             KnobIPtr knob = entry.knob.lock();
@@ -808,11 +825,22 @@ GraphEditRecorder::onKnobContentChanged(KnobI* knob)
 
         return;
     }
+    Project* project = dynamic_cast<Project*>(holder);
+    if (project && knob->isUserKnob() && dynamic_cast<KnobPage*>(knob) && knob->getName() != kProjectParamRFVPage) {
+        onProjectUserKnobsChanged(project);
+
+        return;
+    }
     if (!knob->getIsPersistent() || dynamic_cast<KnobPage*>(knob) || dynamic_cast<KnobButton*>(knob)) {
         return;
     }
-    if (Project* project = dynamic_cast<Project*>(holder)) {
-        if (dynamic_cast<KnobGroup*>(knob) || isSavedEachTime(*knob) || (knob->isUserKnob() && !isProjectVariable(*knob))) {
+    if (project) {
+        if (dynamic_cast<KnobGroup*>(knob) || isSavedEachTime(*knob)) {
+            return;
+        }
+        if (knob->isUserKnob() && !isProjectVariable(*knob)) {
+            onProjectUserKnobsChanged(project);
+
             return;
         }
         if (isProjectVariable(*knob)) {
@@ -862,6 +890,7 @@ GraphEditRecorder::onKnobListChanged(KnobHolder* holder)
 {
     if (Project* project = dynamic_cast<Project*>(holder)) {
         onProjectDataChanged(project);
+        onProjectUserKnobsChanged(project);
 
         return;
     }
@@ -923,6 +952,16 @@ GraphEditRecorder::onProjectDataChanged(Project* project)
         return;
     }
     recorder->_imp->addCoalesced(recorder, eEntryKindProjectData, project, Entry());
+}
+
+void
+GraphEditRecorder::onProjectUserKnobsChanged(Project* project)
+{
+    GraphEditRecorder* recorder = recorderFor(project->getApp().get());
+    if (!recorder) {
+        return;
+    }
+    recorder->_imp->addCoalesced(recorder, eEntryKindProjectUserKnobs, project, Entry());
 }
 
 NATRON_NAMESPACE_EXIT

@@ -119,6 +119,7 @@ public:
     static void onRotoChanged(const NodePtr& node);
     static void onTrackerChanged(const NodePtr& node);
     static void onProjectDataChanged(Project* project);
+    static void onProjectUserKnobsChanged(Project* project);
 
 private:
     struct Implementation;

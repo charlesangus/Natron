@@ -252,6 +252,7 @@
     <enum-type name="StatusEnum"/>
     <enum-type name="MergingFunctionEnum"/>
     <enum-type name="StandardButtonEnum" flags="StandardButtons"/>
+    <enum-type name="MessageTypeEnum"/>
     <enum-type name="KeyframeTypeEnum"/>
     <enum-type name="PixmapEnum"/>
     <enum-type name="ValueChangedReasonEnum"/>
@@ -1941,7 +1942,12 @@
         </modify-function>
         <modify-function signature="getPersistentMessage()const">
             <inject-documentation format="target">
-                Returns the error or warning message the node currently shows, or an empty string if it shows none.
+                Returns the message the node currently shows, or an empty string if it shows none. The message may be an error, a warning or an info report; getPersistentMessageType() tells which.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="getPersistentMessageType()const">
+            <inject-documentation format="target">
+                Returns the type of the message getPersistentMessage() returns, as a NatronEngine.Natron.MessageTypeEnum: eMessageTypeError, eMessageTypeWarning or eMessageTypeInfo. Returns eMessageTypeInfo when the node shows no message.
             </inject-documentation>
         </modify-function>
         <modify-function signature="setScriptName(QString)">

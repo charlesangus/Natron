@@ -1,5 +1,8 @@
 ## Pending
 
+- **GUI flake: `Tests/gui/m211_retouch.py` heal-drag** (seen in M308 - Knob Label Cleanup gate run 50329899614). Two checks failed: "the source offset follows the pen during the drag" and "the healed pixels change while the pen is down". The cause is a timing race. The check measured the source outline before the second Retouch's viewer toolbar was added, which happens one frame after the panel opens (`Gui/NodeGui.cpp:990-1002`). Adding it re-fits the viewer zoom, so the press missed the handle. Fixed on the M308 branch: the check now waits for the "Reset Clone Offset" button. Any other GUI script that measures right after opening a node panel with a viewer toolbar can hit the same race.
+  - refs: M308 · type: change-request · from: natron-executor-5 · 2026-12-18
+
 - **Unpublished on-the-fly planes** (from M201 - Trimap Removal review, finding 8): planes a multi-plane effect allocates on the fly (`EffectInstance::allocateImageLayerAndSetInThreadLocalStorage` → `allocateImageLayer`, `Engine/EffectInstance.cpp` ~4410) still go through `getImageOrCreate` and are written straight into a published cache entry. Two renders of one key write the same buffer, and an aborted render leaves partial pixels cached. This predates M201, since the trimap never covered these planes. Route them through the private render + publish on success path that M201 added for the main output plane.
   - refs: M201 · type: change-request · from: natron-executor-5 · 2026-12-18
 

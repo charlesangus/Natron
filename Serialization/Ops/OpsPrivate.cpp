@@ -187,6 +187,18 @@ namespace OpsDetail {
         return variables;
     }
 
+    std::list<GroupKnobSerialization> projectUserPagesWithoutVariables(const ProjectSerialization& project)
+    {
+        std::list<GroupKnobSerialization> pages;
+        for (const GroupKnobSerialization& page : project.userPages) {
+            if (page.name != "rfvPage") {
+                pages.push_back(page);
+            }
+        }
+
+        return pages;
+    }
+
 } // namespace OpsDetail
 } // namespace Serialization
 NATRON_NAMESPACE_EXIT

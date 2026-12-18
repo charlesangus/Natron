@@ -97,6 +97,12 @@ namespace OpsDetail {
      **/
     std::list<KnobSerialization> projectVariables(const ProjectSerialization& project);
 
+    /**
+     * @brief The project's user pages without the Variables page, which SetProjectDataOp owns and
+     * a project SetUserKnobsOp neither replaces nor reads.
+     **/
+    std::list<GroupKnobSerialization> projectUserPagesWithoutVariables(const ProjectSerialization& project);
+
 } // namespace OpsDetail
 } // namespace Serialization
 NATRON_NAMESPACE_EXIT

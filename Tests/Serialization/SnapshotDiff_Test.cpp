@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <iterator>
 #include <string>
 #include <variant>
 #include <vector>
@@ -546,6 +547,77 @@ TEST(SnapshotDiff, AddedVariablesPageTakesItsPlaceInThePageOrder)
     ASSERT_EQ(movedWithGain.userPages.back().name, "rfvPage");
     checkedDiff(moved, movedWithGain);
     checkedDiff(movedWithGain, moved);
+}
+
+namespace {
+
+GroupKnobSerialization
+projectPage(const std::string& name,
+            const std::string& knobName)
+{
+    GroupKnobSerialization page;
+    page.name = name;
+    page.label = name;
+    GroupKnobChildSerialization child;
+    child.knob = variable(knobName, knobName);
+    page.children.push_back(child);
+
+    return page;
+}
+
+} // namespace
+
+TEST(SnapshotDiff, ProjectUserPageAddedAndDeleted)
+{
+    const ProjectSerialization plain = projectFromYaml(kGraph);
+    ProjectSerialization added = plain;
+    added.userPages.push_back(projectPage("mine", "mineKnob"));
+    added.pagesOrder.push_back("mine");
+
+    const std::vector<GraphOp> ops = checkedDiff(plain, added);
+    ASSERT_EQ(names(ops), (std::vector<std::string> { "setUserKnobs" }));
+    EXPECT_FALSE(std::get<SetUserKnobsOp>(ops[0]).nodeId.has_value());
+
+    const std::vector<GraphOp> removed = checkedDiff(added, plain);
+    ASSERT_EQ(names(removed), (std::vector<std::string> { "setUserKnobs" }));
+    EXPECT_FALSE(std::get<SetUserKnobsOp>(removed[0]).nodeId.has_value());
+}
+
+TEST(SnapshotDiff, ProjectUserPagesReordered)
+{
+    ProjectSerialization before = projectFromYaml(kGraph);
+    before.userPages.push_back(projectPage("first", "firstKnob"));
+    before.userPages.push_back(projectPage("second", "secondKnob"));
+    before.pagesOrder.push_back("first");
+    before.pagesOrder.push_back("second");
+
+    ProjectSerialization after = before;
+    after.userPages.splice(after.userPages.begin(), after.userPages, std::prev(after.userPages.end()));
+    after.pagesOrder.splice(after.pagesOrder.begin(), after.pagesOrder, std::prev(after.pagesOrder.end()));
+
+    const std::vector<GraphOp> ops = checkedDiff(before, after);
+    ASSERT_EQ(names(ops), (std::vector<std::string> { "setUserKnobs" }));
+}
+
+TEST(SnapshotDiff, ProjectUserPagesComeBetweenKnobsAndData)
+{
+    ProjectSerialization before = withVariables(projectFromYaml(kGraph), { variable("gain", "Gain") });
+    ProjectSerialization after = withVariables(projectFromYaml(edited({ { "  frameRate: 25\n", "  frameRate: 30\n" } })), { variable("gain", "Gain amount") });
+    after.userPages.push_back(projectPage("mine", "mineKnob"));
+    after.pagesOrder.push_back("mine");
+
+    const std::vector<GraphOp> ops = checkedDiff(before, after);
+    EXPECT_EQ(names(ops), (std::vector<std::string> { "setKnob", "setUserKnobs", "setProjectData" }));
+}
+
+TEST(SnapshotDiff, VariablesOnlyEditEmitsNoProjectUserKnobs)
+{
+    const ProjectSerialization plain = projectFromYaml(kGraph);
+    const ProjectSerialization withGain = withVariables(plain, { variable("gain", "Gain") });
+
+    EXPECT_EQ(names(checkedDiff(plain, withGain)), (std::vector<std::string> { "setProjectData" }));
+    EXPECT_EQ(names(checkedDiff(withGain, withVariables(plain, { variable("gain", "Gain amount") }))), (std::vector<std::string> { "setProjectData" }));
+    EXPECT_EQ(names(checkedDiff(withGain, plain)), (std::vector<std::string> { "setProjectData" }));
 }
 
 TEST(SnapshotDiff, SessionStateIsNotAnEdit)

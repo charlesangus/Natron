@@ -977,7 +977,7 @@ embeddedPreviewScaled(const std::string& imagePath,
                       int scaleLongEdge)
 {
     try {
-        initializeXmp();
+        PhotoMetadata::initializeXmp();
         std::shared_lock<std::shared_mutex> gate(xmpGate());
         Exiv2::Image::UniquePtr image = Exiv2::ImageFactory::open(imagePath);
         if (!image) {

@@ -46,7 +46,7 @@ The new modes read the attribute's composed value on the input stage (borrowed t
 
 ## Phase 563.1: Modes
 
-- [ ] M563.P1.T1 — Combine functions for Add, Multiply
+- [x] M563.P1.T1 — Combine functions for Add, Multiply
   - files: `Engine/Nodes/Scene/USDSetAttributeTweak.{h,cpp}` (new), `Tests/Scene/USDSetAttributeTweak_Test.cpp` (new), `Tests/CMakeLists.txt`
   - approach: pure functions free of knobs: `bool combine(Op op, const VtValue& existing, const VtValue& value, VtValue* result, std::string* error)` dispatching on the held type over the types in `USDSetAttributeLookup::getValueTypes()` that support arithmetic (int, uint, half, float, double, GfVec2/3/4 f and d, colours as GfVec3f/4f/d), plus `bool combineArray(Op, const VtValue& existingArray, const VtValue& value, VtValue* result, error)` that broadcasts the scalar over a `VtArray<T>` of the same element type. Unsupported or mismatched types set `error` ("<type> cannot be added to"). uint underflow clamps at 0 and reports a flag.
   - verify: gtest `INSTANTIATE_TEST_CASE_P` over every arithmetic type: Add and Multiply results, an array broadcast, a half narrowed from float, a uint clamp with the flag set, a string/bool/token reports unsupported, mismatched held types report an error.

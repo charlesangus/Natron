@@ -117,3 +117,14 @@ Carried from M31.P6.T2 — Mark only this render's own regions rendered when it 
   - **Finding correction:** the scheduler already merges identical work across requests. `RenderScheduler::popLocked` (`RenderScheduler.cpp:1445-1456`, since M63) holds back a task whose `sharesCachedOutput` key is already rendering, so a second request finds the image cached. That hold-back stays: it is what saves duplicate work for viewer + writer and playback. The concurrency tests clear `sharesCachedOutput` to exercise `renderRoI`'s own publishing, which non-scheduler callers still rely on.
   - **NativeDirectOutput:** a failed render now publishes nothing, so the next render gets a fresh image. The test expected the failed image to be reused, and now expects it not to be.
   - **Bench:** gate 2 measured cold renders 60-72% slower, but the bench ran in parallel with other suites (including a 56 s GPU particle suite), and memory and cache sizes matched the baseline. The bench now runs alone. The baseline is being re-run with that same setting on `bench/m201-baseline` (0c12bd281f + the run-alone change) to give a fair comparison.
+- 2026-12-18: fair bench comparison, with the bench running alone and medians of 5. The baseline is run 50305255269 (0c12bd281f plus the run-alone change); the branch is gate 3, run 50305426460 on 94afc76559, with ctest 1431/0. The branch is faster in every case and memory is unchanged:
+
+  | Case | Baseline (ms) | Branch (ms) | Change |
+  |---|---|---|---|
+  | cold 2k | 103.5 | 89.4 | -14% |
+  | cold 4k | 415.1 | 352.0 | -15% |
+  | concurrent same key | 132.3 | 109.1 | -18% |
+  | playback, 24 frames | 266.4 | 219.2 | -18% |
+  | warm | 3.74 | 1.84 | -51% |
+
+  Peak RSS 386/820 MB against 385/819 MB; cache 107.6/430.3 MB in both. Raw lines: `.local/tmp/m201-bench-{baseline,branch}-alone.jsonl`.

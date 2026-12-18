@@ -1,7 +1,5 @@
 # M201 - Trimap Removal
 
-> Stub — elaborate into phases/tasks before starting (PLAN-FORMAT.md §5).
-
 The trimap (`NATRON_ENABLE_TRIMAP`, on at `Global/Macros.h:287`) records in-flight regions with no owner. A thread can wait on its own marks, two renders can wait on each other until aborted, and a finishing render marks regions it never produced as rendered. Instead of adding ownership, find out whether the task graph's `FrameStore` and cache make the trimap redundant once Legacy is gone, and delete it. Moved from M31 - Architectural Cleanup (cancelled 2026-10-25).
 
 Blocked on: M199 - Remove Legacy Scheduler, so removal is evaluated with only the task graph left, then the user's go-ahead on the finding.
@@ -23,6 +21,47 @@ Carried from M31.P6.T2 — Mark only this render's own regions rendered when it 
   - approach: on success the RAII destructor marks every layer image rendered over the whole rects-to-render list, which can flag as done a region another thread is still rendering. Mark only the regions this render actually produced, building on the ownership tracking from M31.P6.T1.
   - verify: a test where one render finishes while an overlapping render is still in flight, and a reader of the second region waits instead of reading stale pixels; ctest green.
   - size: L
+
+## Phase 201.1: Measure first
+
+- [ ] M201.P1.T1 — Add a CPU render-path cost bench
+  - files: `Tests/Native/TrimapPublishBench_Test.cpp` (new; disabled unless `NATRON_BENCH=1`, so ctest only compiles it)
+  - approach: Time CPU renders through the task graph. Cases:
+    - a cold single render of a heavy chain (Constant → Blur → Grade at 2K and 4K, tiled);
+    - a warm re-render served from the cache;
+    - two concurrent requests on the same key (viewer + writer pattern);
+    - one playback-like run of 24 frames with several frames in flight on a branch that doesn't change over time.
+    - Report the median of N runs as wall time, peak RSS and cache bytes, as one JSON line per case.
+  - verify: it runs remotely on main's code and prints every case. The baseline is recorded in Decisions.
+  - size: M
+
+## Phase 201.2: Publish on success
+
+- [ ] M201.P2.T1 — Render CPU tasks into a private buffer and publish on success
+  - files: `Engine/EffectInstanceRenderRoI.cpp` (render-mapped image setup near :2144, result paths :1856-1915), `Engine/EffectInstance.cpp` (:2885-2905, :4174), `Engine/Image.{h,cpp}`
+  - approach: Render into a private image. On success, paste into the cache entry under its write lock and mark the region rendered, or insert it when there is no entry (`ensureBoundsByCopy`, `Cache::swapOrInsert`). A failure or abort publishes nothing. Move the `holdsAnotherRequestsPass` / `refiningPassOf` check to just before publishing. Avoid the extra copy where the private image can be inserted directly (no entry yet).
+  - verify: `PerFrameMetadata_Test` (retraction), `CacheGrowth_Test` and `RenderScheduler_Test` pass.
+  - size: L
+- [ ] M201.P2.T2 — Delete the trimap
+  - files: `Global/Macros.h:314`, `Engine/EffectInstanceRenderRoI.cpp` (:394-533 and uses), `Engine/EffectInstancePrivate.{h,cpp}`, `Engine/EffectInstance.cpp` (:1035, :4174), `Engine/Image.{h,cpp}`, `Engine/CacheEntry.h` (:117-136, :187-245)
+  - approach: Remove `NATRON_ENABLE_TRIMAP` and every guarded block, `PIXEL_UNAVAILABLE` and its branches, the trimap scans, `markForRendering`/`clearMarksForRendering`, and `ImageBeingRendered` with its pending lock.
+  - verify: `rg -n "TRIMAP|PIXEL_UNAVAILABLE|markForRendering|_trimap|ImageBeingRendered"` finds nothing.
+  - size: M
+
+## Phase 201.3: Tests and the cost report
+
+- [ ] M201.P3.T1 — Concurrency tests
+  - files: `Tests/RenderSchedulerConcurrent_Test.cpp` (new), `Tests/RenderScheduler_Test.cpp` (delete `ARegionBeingRenderedElsewhereKeepsItsDependencies`), `Tests/Image_Test.cpp:125-139`, `Tests/Native/CacheGrowth_Test.cpp:288-298`
+  - approach: Two requests render overlapping regions of one multi-layer node at once: both return Ok, the pixels match a single-render reference, and the bitmap is fully rendered. In a variant, one render aborts partway and the other still gets correct pixels. Another case puts a viewer at t1 and a writer at t2 in flight together on Constant → Grade (an image that doesn't change over time): pixels are identical and there is one cache entry.
+  - verify: the suite passes; PR CI (debug asserts) is green.
+  - size: M
+- [ ] M201.P3.T2 — Re-run the bench and report the cost
+  - files: none (bench from P1.T1)
+  - approach: Run the same bench on the branch, on the same runner type as the baseline. Report the per-case delta (wall, RSS, cache bytes) to the user before merge. A material regression goes back to the user with options.
+  - verify: the numbers are recorded in Decisions and the user decides.
+  - size: S
+
+**Verification gate:** remote `build.sh release --tests` green, then PR CI (debug asserts) green. The P1/P3 bench delta goes to the user, who accepts the cost before merge.
 
 ## Scope
 
@@ -66,3 +105,4 @@ Carried from M31.P6.T2 — Mark only this render's own regions rendered when it 
 - `RenderScheduler_Test.cpp:1659-1683` (delete).
 - `Image_Test.cpp:125-139`.
 - `CacheGrowth_Test.cpp:288-298`.
+- 2026-12-17 (user): replace the trimap by publishing on success, but first confirm there are no performance implications, or quantify them, so the decision is informed. Benches run before and after on the same runner, and the user sees the delta before merge.

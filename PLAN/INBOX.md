@@ -691,3 +691,11 @@ Before this it was occasional. The Tests binary may now be close to the runner's
 - type: change-request
 - refs: M571
 - Found during the M571 - Prim Inspector Value Sources Island measurement on the N100 (`.local/tmp/m571-island/`). In the Scene Graph, Load Below on `isDunesB` in `.local/usd/island.usda` was still showing "Composing scene" after 900 s, with memory flat. Plain pxr loads the same payloads in 13.5 s. This is not M571 code; it looks like a stall in the payload-load or compose path. Needs a repro and a stall diagnosis, probably a milestone in the scene-loading epic.
+
+### 2026-12-18 — test failures from natron-executor-2 gates
+- type: change-request
+- refs: M852, M734
+- body:
+  - USDRenderMoonRayDeepTest.FogBehindAPresenceCardFlattensToTheColourOfTheSameRender failed again (still failing after the rerun) in "M852 - Utility Renderer Points" gate run 50354766156 (a768647251, main 699d5ad04f merged). Main-side, already filed earlier.
+  - NatronUtilityPointsGpu.SurfacesHideAndBackThePointsAsOnTheCpu and NatronUtilityPointsRaster.OverlappingAdditivePointsKeepAlphaAtMostOneInRasterMode failed in the same run. These are M852's own changes (the additive alpha clamp); being fixed in the lane.
+  - Tests/gui/m602_viewer_toolbars.py: 2 node-handle checks failed in "M734 - Viewer Camera Controls" gate run 50347532498. Main-side: GeoToUSD's path prefix now follows the node name, so the script's /geo/mesh_0 pattern matches nothing. Owned by "M864 - USDEditTransform Handles After Rename".

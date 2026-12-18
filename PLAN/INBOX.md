@@ -1,5 +1,8 @@
 ## Pending
 
+- **Unpublished on-the-fly planes** (from M201 - Trimap Removal review, finding 8): planes a multi-plane effect allocates on the fly (`EffectInstance::allocateImageLayerAndSetInThreadLocalStorage` → `allocateImageLayer`, `Engine/EffectInstance.cpp` ~4410) still go through `getImageOrCreate` and are written straight into a published cache entry. Two renders of one key write the same buffer, and an aborted render leaves partial pixels cached. This predates M201, since the trimap never covered these planes. Route them through the private render + publish on success path that M201 added for the main output plane.
+  - refs: M201 · type: change-request · from: natron-executor-5 · 2026-12-18
+
 - Flake in the M491 - Extra Input Picker gate 3 (run 50186214249): `WarpChainAbortLatencyTest.RotoReturnsPromptlyAfterAnAbort` failed at `WarpChainAbortLatency_Test.cpp:641` (`probe->units > 0`, actual 0), then passed on retry. The branch does not touch rendering. This is the known WarpChainAbortLatency flake, for M835 - Gate Flakes And Weak Checks.
   - refs: M491, M835 · type: change-request · from: natron-executor-5 · 2026-12-17
 - Dicing Camera motion samples for Natron Utility. Follow-up from M289 - Utility Adaptive Subdivision, review finding #10.

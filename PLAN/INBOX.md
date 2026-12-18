@@ -596,3 +596,9 @@ Negative-control runs that M835 - Gate Flakes And Weak Checks' review asked for 
 - the step-deadline stall dump, with a temporary 20-minute sleep in `RotoPaintDirectCompositeTest`, to show the stacks land in `ctest-logs/stall-shard<N>/`.
 
 Low priority. The checks fail by construction, and `TestWatchdogTest` covers the dump's timing.
+
+### 2026-12-18 — natron-executor-6 — test-failure — refs: M515, M570
+These failures passed only on the ctest retry in remote gates on 2026-12-18. None of them is in code the lanes touch.
+- `USDComponentThumbnailTest.AKnobChangeCancelsTheWriteThumbnailInFlight`: M515 - Storm Oversample And Motion Blur, gate run 50208632689's successor, on 1a4f27ad0e. Gate 6 also lists `NatronUtilityRasterPart4` and `GeoSpreadsheetOrderTest` as passing only on retry.
+- `RenderIsolation.LoweringParallelRendersMidRenderFinishes` and `WarpChainAbortLatencyTest.RotoReturnsPromptlyAfterAnAbort`: M570 - Scene Query Expression API, gate 4 on 9dd3a575a1.
+- `USDRenderMoonRayDeepTest`: M515 - Storm Oversample And Motion Blur, gate 7 on 26cfdfdba2. This is the known MoonRay deep family.

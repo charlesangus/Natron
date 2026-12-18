@@ -143,3 +143,4 @@ Carried from M31.P6.T2 — Mark only this render's own regions rendered when it 
 
   Peak RSS and cache sizes match. No regression; the warm path gains most. Raw lines: `.local/tmp/m201-bench-paired.txt`.
 - 2026-12-18 (user): paired bench results approved; merge after PR CI.
+- 2026-12-18: review round 1 closing. Findings 5, 6 and 9 had been left open and are now fixed (a239798a45). An entry evicted mid-render is re-cached through the accounted path, a purge still caches nothing, refining and stale passes copy only the needed bounds, and a new test evicts the entry while a partial-hit render is held. Finding 8 (on-the-fly planes) is deferred to the inbox. `origin/main` is merged in. Gate 7 runs ctest and `Tests/gui/m201_smear_stroke.py`, which no earlier gate ran.

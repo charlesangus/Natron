@@ -378,11 +378,11 @@ TEST_F(NativeNeuralDenoiseTest, KnobsListBothTasksAndLabelsMatchScriptNames)
         { kNeuralDenoiseParamPreserveWideGamut, "Preserve Wide Gamut" },
         { kNeuralDenoiseParamShadowBoost, "Shadow Boost" },
         { kNeuralDenoiseParamDetailRecovery, "Detail Recovery" },
-        { kNeuralDenoiseParamDetailBand "1", "Detail Band 1" },
-        { kNeuralDenoiseParamDetailBand "2", "Detail Band 2" },
-        { kNeuralDenoiseParamDetailBand "3", "Detail Band 3" },
-        { kNeuralDenoiseParamDetailBand "4", "Detail Band 4" },
-        { kNeuralDenoiseParamDetailBand "5", "Detail Band 5" },
+        { kNeuralDenoiseParamDetailBand "1", "Detail Band1" },
+        { kNeuralDenoiseParamDetailBand "2", "Detail Band2" },
+        { kNeuralDenoiseParamDetailBand "3", "Detail Band3" },
+        { kNeuralDenoiseParamDetailBand "4", "Detail Band4" },
+        { kNeuralDenoiseParamDetailBand "5", "Detail Band5" },
         { kNeuralDenoiseParamTileSize, "Tile Size" },
     };
     for (const std::pair<const char*, const char*>& expected : labels) {

@@ -78,11 +78,11 @@ try:
     reader = make("USDRead", 0, 0)
     reader.getParam("initialDraw").setValue(3)
     reader.getParam("filename").setValue(box_path)
-    match_up_axis = reader.getParam("matchUpAxis")
-    match_units = reader.getParam("matchUnits")
-    use_file_metrics = reader.getParam("useFileMetrics")
+    match_up_axis = reader.getParam("matchProjectUpAxis")
+    match_units = reader.getParam("matchProjectUnits")
+    use_file_metrics = reader.getParam("useFileMetricsForProject")
     require(match_up_axis is not None and match_units is not None and use_file_metrics is not None,
-            "USDRead has matchUpAxis, matchUnits and useFileMetrics")
+            "USDRead has matchProjectUpAxis, matchProjectUnits and useFileMetricsForProject")
 
     viewer = app.getNode("Viewer1")
     if viewer is None:

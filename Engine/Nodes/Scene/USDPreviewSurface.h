@@ -55,7 +55,7 @@
 #define kUSDPreviewSurfaceParamOpacity "opacity"
 #define kUSDPreviewSurfaceParamOpacityMode "opacityMode"
 #define kUSDPreviewSurfaceParamOpacityThreshold "opacityThreshold"
-#define kUSDPreviewSurfaceParamIor "IOR"
+#define kUSDPreviewSurfaceParamIor "ior"
 #define kUSDPreviewSurfaceParamOcclusion "occlusion"
 #define kUSDPreviewSurfaceParamDisplacement "displacement"
 #define kUSDPreviewSurfaceParamUseAlpha "useAlpha"

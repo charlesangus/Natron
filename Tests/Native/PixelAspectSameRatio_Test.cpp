@@ -433,7 +433,7 @@ TEST_F(PixelAspectSameRatioTest, GoldenDeepCropFlatten)
         ASSERT_TRUE(setKnobValues(constant, kDeepConstantParamSamples, { 3. }));
         ASSERT_TRUE(setKnobValues(constant, kDeepConstantParamColorFront, { 0.6, 0.3, 0.1, 0.4 }));
         ASSERT_TRUE(setKnobValues(crop, "bbox", { 9. * ratio, 7., 41. * ratio, 37. }));
-        ASSERT_TRUE(setKnobValues(crop, "useBBox", { 1. }));
+        ASSERT_TRUE(setKnobValues(crop, "useBbox", { 1. }));
         ASSERT_TRUE(expectRatio({ constant, crop, flatten }, ratio));
         checkCase(flatten, constant, true, "DeepCropFlatten_" + ratioName(ratio), 0);
     }

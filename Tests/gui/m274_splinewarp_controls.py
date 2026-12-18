@@ -30,7 +30,7 @@ MIN_INK = 40  # pixels on a 2-pixel sampling grid
 PAGES = ("Warp", "Transform", "Render")
 # Where each visible knob lives: the whole warp, what the curve list has selected, how it renders.
 PAGE_KNOBS = {
-    "Warp": ("amount", "invert", "layerAmount", "linkAmount", "boundaryBBox", "cropToFormat", "outputMask", "edgeMode", "maskInvert", "mix"),
+    "Warp": ("amount", "invert", "layerAmount", "linkAmount", "boundaryBbox", "cropToFormat", "outputMask", "edgeMode", "maskInvert", "mix"),
     "Transform": ("translate", "rotate", "scale", "uniform", "skewX", "skewY",
                   "skewOrder", "center", "resetTransformCenter", "extraMatrix", "resetTransform"),
     "Render": ("solver", "smoothness", "curveResolution", "boundaryCurveResolution", "fieldResolution",
@@ -493,7 +493,7 @@ try:
         yield ("sleep", RENDER_MS)
 
         gt.section("crop-to-format")
-        require(set_param(warp, "boundaryBBox", False), "turned Boundary BBox off")
+        require(set_param(warp, "boundaryBbox", False), "turned Boundary BBox off")
         require(set_param(shift, "translate", CROP_SHIFT, 0.0), "moved the checkerboard left of the format")
         value = shift.getParam("translate").getValue(0)
         check(abs(value - CROP_SHIFT) < 1e-6, "the Transform's translate is %.1f (%.1f)" % (CROP_SHIFT, value))

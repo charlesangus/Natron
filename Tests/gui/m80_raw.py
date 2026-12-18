@@ -65,7 +65,7 @@ HIGHLIGHT_MODES = ["clip", "unclipped", "opposed", "lch", "inpaint", "segments",
 RECOVERY_MODES = ["off", "generic", "flatGeneric", "small", "large", "flatSmall", "flatLarge"]
 TUNED_CR2_PRESETS = ["Daylight", "Shade", "Cloudy", "Tungsten", "White Fluorescent", "Flash"]
 ADAPTATIONS = ["linearBradford", "cat16", "nonLinearBradford", "xyz", "none"]
-ILLUMINANT_KNOBS = ["illuminant", "approxCct", "temperature", "illumFluo", "illumLed", "illumHue", "illumChroma"]
+ILLUMINANT_KNOBS = ["illuminant", "approxCct", "temperature", "fSource", "LEDSource", "hue", "chroma"]
 CHECKER_CORNERS = [("checkerTopLeft", 0.3, 0.7), ("checkerTopRight", 0.7, 0.7),
                    ("checkerBottomRight", 0.7, 0.3), ("checkerBottomLeft", 0.3, 0.3)]
 
@@ -600,8 +600,8 @@ try:
                 expect_visible(cal, "RawColorCalibration adaptation %s (now %s), illuminant %s" % (adaptation, actual, illuminant), {
                     "illuminant": cat, "approxCct": cat,
                     "temperature": cat and illuminant in ("d", "blackBody"),
-                    "illumFluo": cat and illuminant == "f", "illumLed": cat and illuminant == "led",
-                    "illumHue": cat and illuminant == "custom", "illumChroma": cat and illuminant == "custom"})
+                    "fSource": cat and illuminant == "f", "LEDSource": cat and illuminant == "led",
+                    "hue": cat and illuminant == "custom", "chroma": cat and illuminant == "custom"})
                 adaptation_enabled = cal.getParam("adaptation").getIsEnabled(0)
                 if illuminant == "camera":
                     check(not adaptation_enabled, "RawColorCalibration: the camera illuminant disables the adaptation (with %s)" % adaptation)
@@ -612,7 +612,7 @@ try:
         check(not enabled_wrong, "RawColorCalibration: the adaptation stays enabled for every other illuminant (disabled for %r)" % enabled_wrong)
 
         try_choice(cal, "adaptation", "linearBradford")
-        for illuminant, knob in (("f", "illumFluo"), ("led", "illumLed")):
+        for illuminant, knob in (("f", "fSource"), ("led", "LEDSource")):
             try_choice(cal, "illuminant", illuminant)
             sources = options_of(cal, knob)
             stayed = []

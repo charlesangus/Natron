@@ -489,6 +489,7 @@ USDLayerBreak userTextArea reason: the name is a stable identifier stored in sav
 USDLayerEnd userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 USDLight userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 USDMerge userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
+USDPreviewSurface ior reason: the name is the UsdPreviewSurface input token the knob is authored to; the label is the usual acronym IOR
 USDPreviewSurface userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 USDProject3D userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 USDProjectUV NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
@@ -504,7 +505,6 @@ USDRenderSettings NatronParamFormatChoice reason: the name is what Node::findPlu
 USDRenderSettings NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
 USDRenderSettings NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
 USDRenderSettings moonray reason: the name is the lowercase renderer id every MoonRay setting is prefixed with; the label is the product spelling MoonRay
-USDRenderSettings moonrayAOVs reason: the name keeps the lowercase renderer id prefix; the label is the delegate display name MoonRay
 USDRenderSettings moonrayRendererDebug reason: the name is the lowercase renderer id of the debug delegate, and the label is the display name that delegate publishes
 USDRenderSettings userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 USDScopePrim userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for

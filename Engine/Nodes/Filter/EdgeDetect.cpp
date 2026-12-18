@@ -1176,7 +1176,7 @@ EdgeDetectOp::createKnobs(KnobHolder* holder,
     page->addKnob(erodeSizeKnob);
     erodeSize = erodeSizeKnob;
 
-    KnobBoolPtr nmsKnob = AppManager::createKnob<KnobBool>(holder, EffectInstance::tr("Non-Maxima Suppression"));
+    KnobBoolPtr nmsKnob = AppManager::createKnob<KnobBool>(holder, EffectInstance::tr("Non Maxima Suppression"));
     nmsKnob->setName(kEdgeDetectParamNMS);
     nmsKnob->setHintToolTip(EffectInstance::tr("Perform non-maxima suppression (after edge detection and erosion): only values that are maximal in the direction orthogonal to the contour are kept. For multi-channel images, the contour direction estimation depends on the multi-channel operation."));
     nmsKnob->setDefaultValue(false);

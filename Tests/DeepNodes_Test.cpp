@@ -2195,7 +2195,7 @@ TEST_F(DeepNodesTest, DeepExpressionIsRegisteredAndInstantiable)
     EXPECT_EQ("Color", grouping.back());
 
     static const char* const knobNames[] = { "expression0", "expression1", "expression2", "expression3", "expressionZ", "expressionZBack" };
-    static const char* const knobLabels[] = { "R", "G", "B", "A", "Z", "ZBack" };
+    static const char* const knobLabels[] = { "R", "G", "B", "A", "Expression Z", "Expression Z Back" };
     for (std::size_t c = 0; c < 6; ++c) {
         KnobString* knob = dynamic_cast<KnobString*>(expression->getKnobByName(knobNames[c]).get());
         ASSERT_TRUE(knob != NULL) << knobNames[c];

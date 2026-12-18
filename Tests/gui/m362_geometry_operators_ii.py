@@ -303,7 +303,10 @@ try:
         view_node(to_usd)
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         check(ok, "the viewer draws the GeoToUSD output")
-        check(problem(to_usd) == "", "the GeoToUSD cooks without an error (got %r)" % (problem(to_usd),))
+        # GeoToUSD's info message lists the prims it wrote; any other section is a warning.
+        lines = problem(to_usd).split("\n")
+        written_only = lines == [""] or (lines[0] == "Prims written:" and all(l.startswith("  ") for l in lines[1:]))
+        check(written_only, "the GeoToUSD cooks without an error (got %r)" % (problem(to_usd),))
         shot("m362-GeoToUSD.png")
 
     run(steps())

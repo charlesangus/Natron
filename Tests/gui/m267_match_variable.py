@@ -137,7 +137,7 @@ try:
         return count, [node.getParam("input%d" % i).getValue() for i in range(count)]
 
     def shown_row_labels(panel):
-        return [w.text() for w in panel.findChildren(QLabel) if w.isVisible() and w.text().startswith("Input ")]
+        return [w.text() for w in panel.findChildren(QLabel) if w.isVisible() and w.text().startswith("Input") and w.text()[5:6].isdigit()]
 
     def steps():
         ok = yield ("until", lambda: graph_view() is not None, STARTUP_TIMEOUT_S)

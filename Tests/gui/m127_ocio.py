@@ -320,8 +320,14 @@ try:
 
         # A different view must change the picture.
         view = param(display, "view")
-        if view.getNumOptions() > 1:
-            view.set((view.get() + 1) % view.getNumOptions())
+        current = str(view.getOption(view.get()))
+        same = {current}
+        if current.startswith("Project default (") and current.endswith(")"):
+            same.add(current[len("Project default ("):-1])
+        others = [i for i in range(view.getNumOptions())
+                  if str(view.getOption(i)) not in same and not str(view.getOption(i)).startswith("Project default")]
+        if others:
+            view.set(others[0])
             yield ("sleep", SETTLE_MS * 3)
             other = viewer_crop()
             diff = changed_pixels(shown, other)

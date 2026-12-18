@@ -296,7 +296,7 @@ try:
         require(combo is not None, "the Colorspace menu is on screen")
         items = combo_items(combo)
         report("NOTE Colorspace: %d entries, current %r, first entries %r" % (len(items), combo_current(combo), items[:12]))
-        check(combo_current(combo) == "Project default", "a new Read follows the project default (%r)" % combo_current(combo))
+        check(combo_current(combo).startswith("Project default"), "a new Read follows the project default (%r)" % combo_current(combo))
 
         menu = {}
 

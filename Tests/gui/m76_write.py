@@ -438,7 +438,7 @@ try:
             return str(space.getOption(space.getValue()))
 
         report("NOTE Colorspace: %d entries, current %r, first entries %r" % (len(items), default_text, items[:12]))
-        check(default_text == "Project default", "a new Write follows the project default (%r)" % default_text)
+        check(default_text.startswith("Project default"), "a new Write follows the project default (%r)" % default_text)
         check(chosen_id() == "projectDefault", "the stored entry is Project default (%r)" % chosen_id())
 
         menu = {}

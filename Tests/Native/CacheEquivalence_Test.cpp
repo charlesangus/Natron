@@ -1440,7 +1440,7 @@ TEST_F(CacheEquivalenceTest, DeepSamples)
             NodePtr crop = create(PLUGINID_NATRON_DEEPCROP);
             KnobDoublePtr depth = knobOf<KnobDouble>(fromImage, "depth");
             KnobDoublePtr bbox = knobOf<KnobDouble>(crop, "bbox");
-            KnobBoolPtr useBBox = knobOf<KnobBool>(crop, "useBBox");
+            KnobBoolPtr useBBox = knobOf<KnobBool>(crop, "useBbox");
             if (!checker || !fromImage || !crop || !depth || !bbox || !useBBox
                 || !fromImage->connectInput(checker, 0) || !crop->connectInput(fromImage, 0)) {
                 return false;

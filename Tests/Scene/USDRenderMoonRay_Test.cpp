@@ -1382,7 +1382,7 @@ TEST_F(USDRenderMoonRayTest, TableKeepsEveryScriptName)
     EXPECT_TRUE(RenderSettingsKnobs::validateGroups(curated, &error)) << error;
     std::map<std::string, std::string> names;
     for (const RenderSettingsKnobs::CuratedSetting& c : curated.settings) {
-        names[c.key] = "moonray" + std::string(1, (char)std::toupper((unsigned char)c.name[0])) + c.name.substr(1);
+        names[c.key] = "moonray" + RenderSettingsKnobs::scriptWord(c.name);
         EXPECT_FALSE(c.group.empty()) << c.key;
     }
     EXPECT_EQ(curated.settings.size(), names.size());

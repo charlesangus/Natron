@@ -1,5 +1,8 @@
 ## Pending
 
+- **Test failure in M201 - Trimap Removal gate 5 (run 50360887784), green on retry:** `RenderSchedulerConcurrentTest.AnAbortedRenderPublishesNothing` waited 120 s at `RenderSchedulerConcurrent_Test.cpp:887` with render() never entered and the scheduler idle. This is M201's own new test, failing again after gate 4's fix, and is being fixed on the branch.
+  - refs: M201 · type: change-request · from: natron-executor-5 · 2026-12-18
+
 - **Test failures in M201 - Trimap Removal gate 4 (run 50320804814), all green on retry:**
   - `RenderSchedulerConcurrentTest.AnAbortedRenderPublishesNothing` (`started` false at :841). This is M201's own new test and is being fixed on the branch.
   - `WarpChainAbortLatencyTest.RotoReturnsPromptlyAfterAnAbort`, a known flake.

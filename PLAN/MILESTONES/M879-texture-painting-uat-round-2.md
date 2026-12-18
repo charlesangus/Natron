@@ -85,3 +85,4 @@ Fixes the F11 - Texture Painting UAT feedback from 2026-12-18, given by the user
 - 2026-12-18 — User decisions:
   - Opening a paint panel switches the viewer to Node Handle (Auto-switch).
   - Clone from other frames covers Base too: base pages are built per source frame.
+- 2026-12-18 — Gate 50365870366 (2e4c3d70a0) failed to compile: `SceneGizmo_Test.cpp:888` called the private `SceneViewport::offersTransformTool`. Made public at 1c1bfc5b71 on milestone/m879-texture-painting-uat-round-2; gate re-run with the same 12 paint GUI scripts.

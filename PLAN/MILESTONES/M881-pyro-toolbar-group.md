@@ -24,12 +24,12 @@ Adds a top-level Pyro toolbar entry with its own icon, replacing the VDB/Pyro su
 - The node-creation tab menu lists "Pyro/…" paths.
 
 ## Phase 881.1: Group and menu removal
-- [ ] M881.P1.T1 — Pyro group, icon and toolbar root
+- [x] M881.P1.T1 — Pyro group, icon and toolbar root
   - files: `Global/Macros.h`, `Gui/GuiApplicationManager.cpp` (~1389, 1421, 1467, 1974), `Gui/GuiPrivate.cpp:653`, `Gui/DocumentationManager.cpp:91,425`, `Gui/Resources/Images/natron/pyro.svg` (new), resource qrc, the five node headers' `.grouping`, `Tests/gui/m881_pyro_toolbar.py` (new)
   - approach: Mirror the Particles top-level wiring and grow the extra-roots array to three. Keep `PLUGIN_GROUP_VDB` for the general volume nodes.
   - verify: under Xvfb, `m881_pyro_toolbar.py` finds the Pyro button with its icon in geometry and universal modes, listing the five nodes, and finds no VDB/Pyro submenu. Screenshots go to the user.
   - size: M
-- [ ] M881.P1.T2 — Delete in-node setup menus; PyroSource smoke default
+- [x] M881.P1.T2 — Delete in-node setup menus; PyroSource smoke default
   - files: `Engine/Nodes/Pyro/PyroQuickSetups.{h,cpp}` (delete), `PyroSolver.cpp:366-378` and `runQuickSetup` (`:3355`), `PyroSourceNode.cpp` (Initialize menu, `pyroSourcePresetAttributes` `:750`), `PyroBakeVolume.cpp:1157-1177`, `Tests/Native/PyroQuickSetups_Test.cpp` (delete), `Tests/gui/m548_pyro_explosion.py` (delete), CMake lists, `Tests/Native/PyroSourceNode_Test.cpp`
   - approach:
     - Remove the menus, their builders and the `USDLight` include.
@@ -39,3 +39,4 @@ Adds a top-level Pyro toolbar entry with its own icon, replacing the VDB/Pyro su
   - size: M
 
 **Verification gate:** full ctest green; `Tests/gui/m881_pyro_toolbar.py` passes under Xvfb; screenshots approved by the user.
+- 2026-12-18: T1 7308d48949, T2 cd117ff79d, test fix 350c055890 on milestone/m881-pyro-toolbar-group. Gate: fast build + full ctest + AppImage + m881/toolbar_modes/m546/m547 GUI scripts green (runs 50386863715 and GUI re-run 50410536132). Screenshots sent to the user for approval.

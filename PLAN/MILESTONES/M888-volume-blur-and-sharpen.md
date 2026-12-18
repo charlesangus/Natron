@@ -40,3 +40,7 @@ Adds general `VolumeBlur` and `VolumeSharpen` geometry nodes for any VDB, built 
   - size: M
 
 **Verification gate:** full ctest green including `SparseTileFilter_Test` and `VolumeFilterNodes_Test`.
+
+## Decisions
+- 2026-12-18 (PM): implementer's open points settled. Sharpen also refuses SDF grids (sharpening breaks a distance field as blur does). Blur grows the active region by radius × iterations; sharpen keeps the input's active tiles. A Filter Type knob (Box/Gaussian, default Gaussian) is added beyond the scope list. Amount may go negative (blurs instead), as documented. The nodes run on the CPU for now; the GPU kernels are exercised by the parity test and by M889 - Pyro Sharpen And Speed Limit Microsolvers inside the solver. The filter's sparse field also allocates velocity storage (unmeasured memory cost): a follow-up is filed to the inbox.
+- 2026-12-18: P1 (T1+T2) committed as 6c369c2f3a on milestone/m888-volume-blur-and-sharpen; gate pending.

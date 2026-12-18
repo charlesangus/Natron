@@ -206,7 +206,11 @@ struct LiveTextureSource {
     // For a varying UDIM source, the warning naming the frames that declare no tiles, or whose
     // declaration does not parse, where the set shows nothing; empty when every frame has tiles.
     std::string missingTilesWarning;
-
+    // For a varying source whose frames differ only by what each draws, a version per frame from
+    // firstFrame, indexed as windows are, equal wherever two frames show the same image: those
+    // frames share a URI, so stepping between them renders and reloads nothing. Null otherwise,
+    // and the version folds in contentHash and the frame.
+    std::shared_ptr<const std::vector<U64>> frameVersions;
     // The last tile USD and Storm look for: tiles above it are rendered but never read.
     static constexpr int kLastUsdUdimTile = 1100;
 
@@ -236,6 +240,9 @@ struct LiveTextureSource {
 
     // The window recorded for frame, null when none was.
     LiveTextureWindow getWindow(double frame) const;
+
+    // What a texture of the source at frame is stored as rendered from (LiveTextureOrigin::contentHash).
+    U64 getOriginHash(double frame) const;
 
     static std::string makeUri(const std::string& nodeName,
                                const std::string& layer,
@@ -347,6 +354,8 @@ public:
         std::size_t pinWaitAborts = 0;
         std::uint64_t lastPinWaitNs = 0;
         std::size_t pinnedNodes = 0;
+        // Textures, each tile counted, that prepare() rendered in full since the process began.
+        std::size_t rendered = 0;
     };
 
     Stats getStats() const;
@@ -459,6 +468,15 @@ public:
     void freeze(const Node* node,
                 U64 contentHash,
                 bool varying = false);
+
+    /**
+     * @brief As freeze() for a source with frameVersions, whose textures are stored by their frame's
+     * version: only the textures of version contentHash are painted, and only by a paint at frame,
+     * floored, the one frame the stroke's paint is known to show.
+     **/
+    void freezeAtFrame(const Node* node,
+                       U64 contentHash,
+                       double frame);
 
     // False when node is not frozen.
     bool getFrozen(const Node* node,
@@ -603,6 +621,7 @@ private:
     std::map<U64, std::weak_ptr<const LiveTextureBuffer>> _tiles;
     std::size_t _byteSize = 0;
     std::atomic<std::size_t> _prepareCount { 0 };
+    std::atomic<std::size_t> _renderedTiles { 0 };
     std::atomic<std::size_t> _heldRewrites { 0 };
     std::atomic<std::size_t> _heldRewritesUntargeted { 0 };
     std::atomic<std::size_t> _heldTexturesWritten { 0 };
@@ -616,6 +635,9 @@ private:
     struct Frozen {
         U64 contentHash = 0;
         bool varying = false;
+        // Set by freezeAtFrame(): the floored frame whose paint alone may be written.
+        bool atFrame = false;
+        double frame = 0.;
         // What rewriteFrozen() rewrote, owned by this URI alone.
         std::set<LiveTextureBufferConstPtr> patched;
         // A texture the patched rectangle reaches was left as it was.

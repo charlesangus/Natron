@@ -9134,3 +9134,107 @@ TEST_F(USDTexturePaintTest, DirectPenDownLaysThePressDabOnTheFirstPaint)
     EXPECT_EQ(restarts, effect->getDirectLiveRestartCount()) << "the press dab is the start of the pen stroke's dabs";
     EXPECT_GT(countDifferences(before, tileTexels(renderTile(paint)), 0.f), 0u) << "the press dab changed the texels under it";
 }
+
+TEST_F(USDTexturePaintTest, AnimatedFramesDrawingTheSameStrokesShareATextureVersion)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    setTextureMode(paint, "animated");
+    setProjectFrameRange(paint, 1, 9);
+    USDTexturePaint::setSessionPaintModel(session, USDTexturePaint::ePaintModelDirect);
+    RotoStrokeItemPtr stroke = addBrushStroke(paint, session, eRotoStrokeTypeSolid, "short", kRedU, 0.5);
+    setColor(stroke, 0., 1., 0.);
+    limitLifetime(stroke, 5, 7);
+
+    NodePtr material = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLAYERTEXTUREPAINT));
+    ASSERT_TRUE(bool(material));
+    ASSERT_TRUE(material->connectInput(paint, kUSDLayerTexturePaintInputPaint));
+    const auto readSource = [&](LiveTextureSource* source) {
+        std::string error;
+
+        return SceneNodeAuthoring::getLiveTextureSource(*material->getEffectInstance(), kUSDLayerTexturePaintInputPaint, "rgba", source, &error);
+    };
+    const auto urisOf = [](const LiveTextureSource& source) {
+        std::vector<std::string> uris;
+        for (int frame = 1; frame <= 9; ++frame) {
+            uris.push_back(source.getUri(frame));
+        }
+
+        return uris;
+    };
+    const auto prepareAt = [](const LiveTextureSource& source,
+                              int frame) {
+        std::atomic<bool> prepared(false);
+        std::atomic<int> failed(-1);
+        std::thread preparer([&]() {
+            failed = LiveTextureStore::instance().prepare(LiveTextureSourceList(1, source), frame);
+            prepared = true;
+        });
+        EXPECT_TRUE(pumpUntil([&]() { return prepared.load(); }, 60000)) << "frame " << frame;
+        preparer.join();
+        EXPECT_EQ(0, failed.load()) << "frame " << frame;
+    };
+
+    LiveTextureSource source;
+    ASSERT_TRUE(readSource(&source));
+    ASSERT_TRUE(bool(source.frameVersions)) << "an Animated texture with frame-invariant strokes is keyed per frame";
+    const std::vector<std::string> uris = urisOf(source);
+    for (int frame = 1; frame <= 9; ++frame) {
+        const bool drawn = (frame >= 5) && (frame <= 7);
+        EXPECT_EQ(uris[drawn ? 4 : 0], uris[frame - 1]) << "frame " << frame << " shares the version of the frames drawing what it draws";
+    }
+    EXPECT_NE(uris[0], uris[4]) << "frames drawing the stroke never share the version of frames without it";
+
+    prepareAt(source, 1);
+    prepareAt(source, 5);
+    const std::size_t rendersBefore = totalRenders();
+    const LiveTextureStore::Stats statsBefore = LiveTextureStore::instance().getStats();
+    for (int frame : { 2, 3, 4, 6, 7, 8, 9, 5, 1 }) {
+        prepareAt(source, frame);
+    }
+    EXPECT_EQ(rendersBefore, totalRenders()) << "stepping across frames that draw the same strokes renders nothing";
+    const LiveTextureStore::Stats statsAfter = LiveTextureStore::instance().getStats();
+    EXPECT_EQ(statsBefore.rendered, statsAfter.rendered);
+    EXPECT_EQ(statsBefore.versions, statsAfter.versions) << "and stores no new version";
+
+    // An edit of the stroke changes the frames it is drawn at, and only those.
+    setColor(stroke, 0., 0., 1.);
+    LiveTextureSource edited;
+    ASSERT_TRUE(readSource(&edited));
+    const std::vector<std::string> editedUris = urisOf(edited);
+    for (int frame = 1; frame <= 9; ++frame) {
+        const bool drawn = (frame >= 5) && (frame <= 7);
+        if (drawn) {
+            EXPECT_NE(uris[frame - 1], editedUris[frame - 1]) << "frame " << frame;
+        } else {
+            EXPECT_EQ(uris[frame - 1], editedUris[frame - 1]) << "frame " << frame;
+        }
+    }
+
+    // A second stroke on frame 6 alone parts frame 6 from frames 5 and 7.
+    RotoStrokeItemPtr second = addBrushStroke(paint, session, eRotoStrokeTypeSolid, "single", kBlueU, 0.5);
+    limitLifetime(second, 6, 6);
+    LiveTextureSource split;
+    ASSERT_TRUE(readSource(&split));
+    const std::vector<std::string> splitUris = urisOf(split);
+    EXPECT_EQ(splitUris[4], splitUris[6]);
+    EXPECT_NE(splitUris[4], splitUris[5]);
+    EXPECT_EQ(editedUris[4], splitUris[4]) << "frames the new stroke is not drawn at keep their version";
+    EXPECT_EQ(editedUris[0], splitUris[0]);
+
+    // Taking the stroke and the edit back gives every frame its first version again.
+    paint->getRotoContext()->removeItem(second);
+    second.reset();
+    setColor(stroke, 0., 1., 0.);
+    LiveTextureSource restored;
+    ASSERT_TRUE(readSource(&restored));
+    EXPECT_EQ(uris, urisOf(restored));
+    const std::size_t rendersRestored = totalRenders();
+    prepareAt(restored, 6);
+    prepareAt(restored, 3);
+    EXPECT_EQ(rendersRestored, totalRenders()) << "the restored frames find their versions stored";
+}

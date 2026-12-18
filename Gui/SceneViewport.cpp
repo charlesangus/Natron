@@ -16097,6 +16097,7 @@ SceneViewport::publishPaintCounters()
     setProperty("natronLiveTextureVersions", QVariant::fromValue<qulonglong>(stats.versions));
     setProperty("natronLiveTextureMaxVersionsPerKey", QVariant::fromValue<qulonglong>(stats.maxVersionsPerKey));
     setProperty("natronLivePrepareCount", QVariant::fromValue<qulonglong>(stats.prepareCount));
+    setProperty("natronLiveTexturesRendered", QVariant::fromValue<qulonglong>(stats.rendered));
     setProperty("natronPaintPagesBytes", QVariant::fromValue<qulonglong>(TexelPages::sharedResidentBytes()));
     setProperty("natronLivePaintRung", _imp->renderer.getLivePaintRung());
     setProperty("natronLivePatchReadbacks", QVariant::fromValue<qulonglong>(_imp->renderer.getLivePatchReadbacks()));
@@ -16234,6 +16235,8 @@ SceneViewport::publishPaintAttribution()
     publish("natronLiveAdoptRefusedVaryingNow", adopt.refusedVaryingNow);
     publish("natronLiveAdoptRefusedNonPaintChanged", adopt.refusedNonPaintChanged);
     publish("natronLiveAdoptRefusedIncompletePatch", adopt.refusedIncompletePatch);
+    publish("natronLiveAdoptRefusedNotFrameKeyed", adopt.refusedNotFrameKeyed);
+    publish("natronLiveFrameVersionsRetired", adopt.frameVersionsRetired);
     publish("natronLiveAdoptGuardBrokenNonPaint", adopt.guardBrokenNonPaint);
     publish("natronLiveAdoptGuardBrokenStrokes", adopt.guardBrokenStrokes);
     setProperty("natronLiveAdoptLastChange", QString::fromStdString(TexturePaintBase::getLiveAdoptLastChange()));

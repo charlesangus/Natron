@@ -2777,6 +2777,22 @@ forgetDeletedTextureSourceIfConnected(const EffectInstance& consumer,
     }
 }
 
+namespace {
+    // What a source with frame versions holds to in its consumer's hash, as contentHash.
+    U64
+    hashFrameVersions(const std::vector<U64>& versions)
+    {
+        ContentHasher h;
+        h.appendString("frame versions");
+        h.appendU64(versions.size());
+        for (U64 version : versions) {
+            h.appendU64(version);
+        }
+
+        return h.finalize();
+    }
+} // anonymous namespace
+
 bool
 getOwnLiveTextureSource(const EffectInstance& sourceEffect,
                         const EffectInstance& consumer,
@@ -2801,7 +2817,23 @@ getOwnLiveTextureSource(const EffectInstance& sourceEffect,
     source->consumer = consumer.getNode();
     source->nodeName = node->getFullyQualifiedName();
     source->layer = layer;
+    const AppInstancePtr app = consumer.getApp();
+    if (app && app->getProject()) {
+        app->getProject()->getFrameRange(&source->firstFrame, &source->lastFrame);
+    }
     const auto readAddress = [&node, &input, source]() {
+        source->frameVersions.reset();
+        // A painted texture's frames that draw the same strokes share a URI, whatever its hash.
+        if (const TexturePaintBase* const paint = dynamic_cast<const TexturePaintBase*>(input.get())) {
+            std::shared_ptr<const std::vector<U64>> versions;
+            if (paint->getLiveTextureFrameVersions(source->firstFrame, source->lastFrame, &versions) && versions) {
+                source->contentHash = hashFrameVersions(*versions);
+                source->varying = true;
+                source->frameVersions = versions;
+
+                return;
+            }
+        }
         source->contentHash = input->getHash();
         source->varying = input->isFrameVaryingOrAnimated_Recursive();
         // A texture being painted keeps its URI until the stroke ends: the store patches it in place.
@@ -2821,10 +2853,6 @@ getOwnLiveTextureSource(const EffectInstance& sourceEffect,
         }
     };
     readAddress();
-    const AppInstancePtr app = consumer.getApp();
-    if (app && app->getProject()) {
-        app->getProject()->getFrameRange(&source->firstFrame, &source->lastFrame);
-    }
     if (udimError) {
         if (source->varying) {
             const DeclaredTiles declared = readDeclaredTilesOverFrames(input, source->nodeName, source->contentHash, source->firstFrame, source->lastFrame);
@@ -2982,6 +3010,17 @@ recordLiveTexture(const SceneLayerEdit& edit,
     recorded.lastFrame = edit.lastFrame;
     recorded.windows.reset();
     const NodePtr node = source.node.lock();
+    // frameVersions are laid out from the source's first frame, as frameTiles are.
+    if (source.frameVersions && ((edit.firstFrame != source.firstFrame) || (edit.lastFrame != source.lastFrame))) {
+        const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+        const TexturePaintBase* const paint = dynamic_cast<const TexturePaintBase*>(effect.get());
+        std::shared_ptr<const std::vector<U64>> versions;
+        if (paint && paint->getLiveTextureFrameVersions(edit.firstFrame, edit.lastFrame, &versions) && versions) {
+            recorded.frameVersions = versions;
+        } else {
+            recorded.frameVersions.reset();
+        }
+    }
     if (recorded.isUdim()) {
         const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
         // frameTiles is laid out from the source's first frame, which is the project's, as edit's

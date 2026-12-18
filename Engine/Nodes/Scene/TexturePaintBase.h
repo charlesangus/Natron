@@ -349,6 +349,20 @@ public:
      **/
     bool getLiveTextureAddress(U64* contentHash) const WARN_UNUSED_RETURN;
 
+    /**
+     * @brief In Animated mode, the version of the live texture at each frame from firstFrame to
+     * lastFrame, as LiveTextureSource::frameVersions holds them: frames that draw the same strokes
+     * share one, and a stroke changes only the versions of the frames it is drawn at. A stroke
+     * committed in place leaves its frame's version, and that of every frame it covers that showed
+     * the same image, on the texture it was written into. False when the frames differ by more
+     * than which strokes they draw (an animated knob, stroke or layer, a frame-varying input, a
+     * baked file per frame), or outside Animated mode. While a stroke is frozen, the versions it
+     * was frozen with. MT-safe.
+     **/
+    bool getLiveTextureFrameVersions(double firstFrame,
+                                     double lastFrame,
+                                     std::shared_ptr<const std::vector<U64>>* versions) const WARN_UNUSED_RETURN;
+
     // Drops the page journal of every Direct session, so that what an undo takes off is replayed.
     void clearDirectJournalsForTesting();
 
@@ -455,6 +469,11 @@ public:
         quint64 refusedVaryingNow = 0;
         quint64 refusedNonPaintChanged = 0;
         quint64 refusedIncompletePatch = 0;
+        // Frozen by frame version, but its frames now differ by more than their strokes.
+        quint64 refusedNotFrameKeyed = 0;
+        // Frame versions given up because their texture was painted: the frozen frame's at each
+        // commit that changed its image, and an adopted one whose pen-up sync was lost or incomplete.
+        quint64 frameVersionsRetired = 0;
         quint64 guardBrokenNonPaint = 0;
         quint64 guardBrokenStrokes = 0;
         // Adopted, then given up by the pen-up sync: a sync that failed, or a rewrite it left incomplete.
@@ -1753,6 +1772,25 @@ private:
     // nonPaint with the strokes, which getLiveTextureAddress() holds to.
     U64 getLiveTextureGuard(U64 nonPaint) const WARN_UNUSED_RETURN;
     void forgetLiveTextureAddress();
+    /**
+     * @brief What each frame from firstFrame to lastFrame draws, given nonPaint, as frames are
+     * floored and clamped into the range: equal keys render the same image. Null when the frames
+     * differ by more than which strokes they draw. MT-safe.
+     **/
+    std::shared_ptr<const std::vector<U64>> getFrameKeys(double firstFrame, double lastFrame, U64 nonPaint) const WARN_UNUSED_RETURN;
+    std::shared_ptr<const std::vector<U64>> computeFrameKeys(double firstFrame, double lastFrame, U64 nonPaint) const WARN_UNUSED_RETURN;
+    // Freezes the node by the version of the current frame. False when it has no frame versions.
+    bool freezeFrameVersion(const Node* node);
+    /**
+     * @brief Ends a freezeFrameVersion(). With newKeys, the keys after a stroke written in full,
+     * the frozen frame's new key takes the texture; else the old key gives it up. False when no
+     * freeze was by frame version. *version is the texture's.
+     **/
+    bool settleFrameFreeze(const std::shared_ptr<const std::vector<U64>>& newKeys, U64* version);
+    // Gives up version for every frame key showing it: its texture lacks what they draw.
+    void retireFrameVersionLocked(U64 version);
+    // Gives up every version a stroke committed in place left to new frame keys.
+    void forgetFrameAdoptions();
     // Drops the paint-through inputs and samplers of every texel set of session. The baker.
     void dropDirectPaintThrough(const RotoLayerPtr& session);
     // Lands the paint now when final, else once 100 ms passed since the last landing. Main thread.
@@ -1975,6 +2013,36 @@ private:
     // What the guard was made of, to tell which half of it a drop of the address follows.
     mutable U64 _liveAddressNonPaint = 0;
     mutable NonPaintParts _liveAddressParts;
+    // The frame keys of the last getFrameKeys() and what they were computed for.
+    struct FrameKeyMemo {
+        U64 nonPaint = 0;
+        U64 strokes = 0;
+        double firstFrame = 0.;
+        double lastFrame = 0.;
+        std::shared_ptr<const std::vector<U64>> keys;
+        bool valid = false;
+    };
+    struct FrameFreeze {
+        bool active = false;
+        double firstFrame = 0.;
+        double lastFrame = 0.;
+        std::size_t index = 0;
+        double frame = 0.;
+        U64 key = 0;
+        U64 version = 0;
+        std::shared_ptr<const std::vector<U64>> versions;
+    };
+    mutable std::mutex _frameKeysMutex;
+    mutable FrameKeyMemo _frameKeyMemo;
+    // Under _frameKeysMutex. A key not in _frameAliases is its own version. A key's texture that a
+    // frozen stroke painted moves to the frame's new key, and the old key takes a version never
+    // stored, so that a texture is always the image of at most one key.
+    std::map<U64, U64> _frameAliases;
+    std::set<U64> _adoptedFrameVersions;
+    FrameFreeze _frameFreeze;
+    // The versions resolved from _frameAliases for memoKeys; dropped when an alias changes.
+    mutable std::shared_ptr<const std::vector<U64>> _frameVersionsMemoKeys;
+    mutable std::shared_ptr<const std::vector<U64>> _frameVersionsMemo;
 };
 
 NATRON_NAMESPACE_EXIT

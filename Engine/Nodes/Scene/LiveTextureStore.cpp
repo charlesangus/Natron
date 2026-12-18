@@ -441,10 +441,11 @@ makeOrigin(const PrepareJob& job,
     LiveTextureOrigin origin;
 
     origin.node = source.node.lock().get();
-    origin.contentHash = source.contentHash;
+    origin.contentHash = source.getOriginHash(frame);
     origin.layer = source.layer;
     origin.premultiplied = source.premultiplied;
-    origin.varying = source.varying;
+    // A frame's version names its image whatever frame rendered it.
+    origin.varying = source.varying && !source.frameVersions;
     origin.frame = source.getSourceFrame(frame);
     origin.tile = job.tile;
     origin.window = window;
@@ -617,15 +618,35 @@ LiveTextureSource::getSourceFrame(double frame) const
 }
 
 U64
+LiveTextureSource::getOriginHash(double frame) const
+{
+    const double index = getRecordedIndex(frame);
+
+    if (!frameVersions || (index < 0.) || (index >= (double)frameVersions->size())) {
+        return contentHash;
+    }
+
+    return (*frameVersions)[(std::size_t)index];
+}
+
+U64
 LiveTextureSource::getVersion(double frame) const
 {
     if (!varying && tiles.empty()) {
         return contentHash;
     }
+    const double index = getRecordedIndex(frame);
+    const bool keyed = frameVersions && (index >= 0.) && (index < (double)frameVersions->size());
     ContentHasher h;
-    h.appendU64(contentHash);
-    if (varying) {
-        h.appendDouble(getSourceFrame(frame));
+    if (keyed) {
+        // Apart from contentHash's, so that no frame's version is ever a per-frame one's.
+        h.appendString("frame version");
+        h.appendU64((*frameVersions)[(std::size_t)index]);
+    } else {
+        h.appendU64(contentHash);
+        if (varying) {
+            h.appendDouble(getSourceFrame(frame));
+        }
     }
     // Storm keeps a set it has loaded under its URI, so a set of other tiles needs another.
     const std::vector<int>& tilesAtFrame = getTiles(frame);
@@ -956,6 +977,7 @@ LiveTextureStore::getStats() const
 {
     Stats stats;
     stats.prepareCount = _prepareCount.load(std::memory_order_relaxed);
+    stats.rendered = _renderedTiles.load(std::memory_order_relaxed);
     stats.heldRewrites = _heldRewrites.load(std::memory_order_relaxed);
     stats.heldRewritesUntargeted = _heldRewritesUntargeted.load(std::memory_order_relaxed);
     stats.heldTexturesWritten = _heldTexturesWritten.load(std::memory_order_relaxed);
@@ -1431,11 +1453,11 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
     {
         std::unique_lock<std::mutex> lock(_mutex);
         // A pinned texture still lacks the paint its node already renders.
-        const auto pinned = [this, &sources]() {
+        const auto pinned = [this, &sources, frame]() {
             for (const LiveTextureSource& source : sources) {
                 const NodePtr node = source.node.lock();
                 const std::map<const Node*, Frozen>::const_iterator pin = node ? _pins.find(node.get()) : _pins.end();
-                if ((pin != _pins.end()) && (pin->second.contentHash == source.contentHash)) {
+                if ((pin != _pins.end()) && (pin->second.contentHash == source.getOriginHash(frame))) {
                     return true;
                 }
             }
@@ -1684,6 +1706,7 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
                 _rendering.erase(job.uri);
                 if (!stopped) {
                     ++_renderCounts[job.tile];
+                    _renderedTiles.fetch_add(1, std::memory_order_relaxed);
                 }
                 if (buffer) {
                     insertLocked(job.uri, buffer, false, makeOrigin(job, frame, render->held));
@@ -1834,6 +1857,23 @@ LiveTextureStore::freeze(const Node* node,
     }
 }
 
+void
+LiveTextureStore::freezeAtFrame(const Node* node,
+                                U64 contentHash,
+                                double frame)
+{
+    if (!node) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(_mutex);
+    if (_frozen.find(node) == _frozen.end()) {
+        Frozen& frozen = _frozen[node];
+        frozen.contentHash = contentHash;
+        frozen.atFrame = true;
+        frozen.frame = std::floor(frame);
+    }
+}
+
 bool
 LiveTextureStore::getFrozen(const Node* node,
                             U64* contentHash,
@@ -1966,6 +2006,10 @@ LiveTextureStore::getFrozenTargets(const Node* node,
         if ((origin.varying && (origin.frame != frame)) || !entry->second.buffer->getFilePath().empty()) {
             continue;
         }
+        // A paint at another frame lays that frame's strokes, which the version's image need not have.
+        if (frozen->second.atFrame && (std::floor(frame) != frozen->second.frame)) {
+            continue;
+        }
         const LiveTextureTarget target = targetOf(entry->first, origin, *entry->second.buffer);
         if (origin.tile && (target.layer < 0)) {
             continue;
@@ -2075,6 +2119,9 @@ LiveTextureStore::rewriteLocked(std::map<const Node*, Frozen>* held,
                 continue;
             }
             if (origin.varying && (origin.frame != frame)) {
+                continue;
+            }
+            if (frozen->second.atFrame && (std::floor(frame) != frozen->second.frame)) {
                 continue;
             }
             // A texture in shared memory is mapped read-only.

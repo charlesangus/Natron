@@ -92,6 +92,7 @@
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
 #include "Engine/Nodes/Scene/StormSampling.h"
+#include "Engine/Nodes/Scene/StormSettings.h"
 #include "Engine/Nodes/Scene/USDAssignMaterial.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDCard.h"
@@ -3664,13 +3665,28 @@ protected:
         return render;
     }
 
-    // Sets render's Samples and Motion Blur, false after a gtest failure.
-    static bool setSampling(const NodePtr& render,
+    // The knob of settings' Storm page that authors key, null after a gtest failure.
+    template <typename KNOB>
+    static std::shared_ptr<KNOB> stormKnob(const NodePtr& settings,
+                                           const std::string& key)
+    {
+        USDRenderSettings* effect = settings ? dynamic_cast<USDRenderSettings*>(settings->getEffectInstance().get()) : nullptr;
+        const RenderSettingsKnobs* knobs = effect ? effect->renderSettings() : nullptr;
+        std::shared_ptr<KNOB> k = knobs ? std::dynamic_pointer_cast<KNOB>(knobs->knob(kRenderDelegateStormId, key)) : std::shared_ptr<KNOB>();
+        if (!k) {
+            ADD_FAILURE() << "USDRenderSettings has no Storm knob for " << key;
+        }
+
+        return k;
+    }
+
+    // Sets the Samples and Motion Blur settings authors, false after a gtest failure.
+    static bool setSampling(const NodePtr& settings,
                             int samples,
                             bool motionBlur)
     {
-        KnobInt* samplesKnob = knob<KnobInt>(render, kUSDRenderParamSamples);
-        KnobBool* motionBlurKnob = knob<KnobBool>(render, kUSDRenderParamMotionBlur);
+        const KnobIntPtr samplesKnob = stormKnob<KnobInt>(settings, kStormSettingSamples);
+        const KnobBoolPtr motionBlurKnob = stormKnob<KnobBool>(settings, kStormSettingMotionBlur);
         if (!samplesKnob || !motionBlurKnob) {
             return false;
         }
@@ -3705,22 +3721,6 @@ protected:
 
         return largest;
     }
-
-    // Selects the first renderer whose menu id wanted accepts, false when there is none.
-    static bool selectRenderer(KnobChoice* renderer,
-                               const std::function<bool(const std::string&)>& wanted)
-    {
-        const std::vector<ChoiceOption> entries = renderer->getEntries_mt_safe();
-        for (std::size_t i = 0; i < entries.size(); ++i) {
-            if (wanted(entries[i].id)) {
-                renderer->setValue((int)i);
-
-                return true;
-            }
-        }
-
-        return false;
-    }
 };
 } // anonymous namespace
 
@@ -3736,10 +3736,11 @@ TEST_F(USDRenderStormSamplesTest, TheDefaultsRenderOnePassWithoutMotionBlur)
     NodePtr settings;
     NodePtr render = createCrossingCardGraph(path, &settings);
     ASSERT_TRUE(render != nullptr);
-    KnobInt* samples = knob<KnobInt>(render, kUSDRenderParamSamples);
-    KnobBool* motionBlur = knob<KnobBool>(render, kUSDRenderParamMotionBlur);
+    const KnobIntPtr samples = stormKnob<KnobInt>(settings, kStormSettingSamples);
+    const KnobBoolPtr motionBlur = stormKnob<KnobBool>(settings, kStormSettingMotionBlur);
     ASSERT_TRUE(samples && motionBlur);
     EXPECT_EQ(1, samples->getValue());
+    EXPECT_EQ(1, samples->getMinimum());
     EXPECT_FALSE(motionBlur->getValue());
 
     const std::vector<float> defaults = renderColour(render, kFrame);
@@ -3748,7 +3749,7 @@ TEST_F(USDRenderStormSamplesTest, TheDefaultsRenderOnePassWithoutMotionBlur)
     EXPECT_GT(centre[3], 0.98) << "the card is at the centre at frame 6";
     // One sample has no time to spread over, so the request has no sub-samples. The knob change
     // may still render the frame again, so passes are counted rather than engine renders.
-    ASSERT_TRUE(setSampling(render, 1, true));
+    ASSERT_TRUE(setSampling(settings, 1, true));
     std::atomic<int> passes(0);
     HydraRender::setStormSubSampleHook([&](std::size_t) {
         ++passes;
@@ -3773,9 +3774,9 @@ TEST_F(USDRenderStormSamplesTest, MotionBlurSmearsTheMovingCard)
     NodePtr render = createCrossingCardGraph(path, &settings);
     ASSERT_TRUE(render != nullptr);
 
-    ASSERT_TRUE(setSampling(render, 8, false));
+    ASSERT_TRUE(setSampling(settings, 8, false));
     const std::vector<float> smoothed = renderColour(render, kFrame);
-    ASSERT_TRUE(setSampling(render, 8, true));
+    ASSERT_TRUE(setSampling(settings, 8, true));
     const std::vector<float> blurred = renderColour(render, kFrame);
 
     // The edges of the 8 sub-frames lie (8 - 1) / 8 of the shutter's travel apart, give or take a
@@ -3815,11 +3816,11 @@ TEST_F(USDRenderStormSamplesTest, DisableMotionBlurGivesTheSmoothedRenderWithout
     KnobBool* disableMotionBlur = knob<KnobBool>(settings, kUSDRenderSettingsParamDisableMotionBlur);
     ASSERT_TRUE(disableMotionBlur != NULL);
 
-    ASSERT_TRUE(setSampling(render, 8, false));
+    ASSERT_TRUE(setSampling(settings, 8, false));
     const std::vector<float> smoothed = renderColour(render, kFrame);
     // The render settings also close the camera's shutter: that is not the closed shutter warned of.
     disableMotionBlur->setValue(true);
-    ASSERT_TRUE(setSampling(render, 8, true));
+    ASSERT_TRUE(setSampling(settings, 8, true));
     const std::vector<float> disabled = renderColour(render, kFrame);
 
     EXPECT_LT(largestDifference(smoothed, disabled), 1e-5);
@@ -3839,10 +3840,10 @@ TEST_F(USDRenderStormSamplesTest, AClosedShutterGivesTheSmoothedRenderAndWarns)
     NodePtr render = createCrossingCardGraph(path, &settings);
     ASSERT_TRUE(render != nullptr);
 
-    ASSERT_TRUE(setSampling(render, 8, false));
+    ASSERT_TRUE(setSampling(settings, 8, false));
     const std::vector<float> smoothed = renderColour(render, kFrame);
     EXPECT_EQ(std::string(), warningOf(render));
-    ASSERT_TRUE(setSampling(render, 8, true));
+    ASSERT_TRUE(setSampling(settings, 8, true));
     const std::vector<float> closed = renderColour(render, kFrame);
 
     EXPECT_LT(largestDifference(smoothed, closed), 1e-5);
@@ -3850,30 +3851,23 @@ TEST_F(USDRenderStormSamplesTest, AClosedShutterGivesTheSmoothedRenderAndWarns)
     EXPECT_NE(std::string::npos, warning.find("closed")) << warning;
 }
 
-TEST_F(USDRenderStormSamplesTest, SamplesAndMotionBlurAreForStormOnly)
+// Natron's Storm settings are the settings prim's: USDRender has no knob of its own for them.
+TEST_F(USDRenderStormSamplesTest, SamplesAndMotionBlurAreStormSettings)
 {
+    NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
     NodePtr render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE(settings != nullptr);
     ASSERT_TRUE(render != nullptr);
-    KnobChoice* renderer = knob<KnobChoice>(render, kUSDRenderParamRenderer);
-    KnobInt* samples = knob<KnobInt>(render, kUSDRenderParamSamples);
-    KnobBool* motionBlur = knob<KnobBool>(render, kUSDRenderParamMotionBlur);
-    ASSERT_TRUE(renderer && samples && motionBlur);
-    EXPECT_EQ(1, samples->getMinimum());
-
-    ASSERT_TRUE(selectRenderer(renderer, [](const std::string& id) { return id == kRenderDelegateStormId; })) << "the Renderer menu has no Storm";
-    EXPECT_TRUE(samples->isEnabled(0));
-    EXPECT_TRUE(motionBlur->isEnabled(0));
-
-    // Cycles when it is in the menu, otherwise any other renderer.
-    const bool other = selectRenderer(renderer, [](const std::string& id) { return id == kRenderDelegateCyclesId; })
-        || selectRenderer(renderer, [](const std::string& id) { return !id.empty() && (id != kRenderDelegateSceneDefaultId) && !RenderDelegates::isStorm(id); });
-    ASSERT_TRUE(other) << "the Renderer menu has only Storm";
-    EXPECT_FALSE(samples->isEnabled(0));
-    EXPECT_FALSE(motionBlur->isEnabled(0));
-
-    ASSERT_TRUE(selectRenderer(renderer, [](const std::string& id) { return id == kRenderDelegateStormId; }));
-    EXPECT_TRUE(samples->isEnabled(0));
-    EXPECT_TRUE(motionBlur->isEnabled(0));
+    EXPECT_FALSE(bool(render->getKnobByName("samples")));
+    EXPECT_FALSE(bool(render->getKnobByName("motionBlur")));
+    const KnobIntPtr samples = stormKnob<KnobInt>(settings, kStormSettingSamples);
+    const KnobBoolPtr motionBlur = stormKnob<KnobBool>(settings, kStormSettingMotionBlur);
+    ASSERT_TRUE(samples && motionBlur);
+    EXPECT_EQ(std::string("stormSamples"), samples->getName());
+    EXPECT_EQ(std::string("Samples"), samples->getLabel());
+    EXPECT_EQ(std::string("stormMotionBlur"), motionBlur->getName());
+    EXPECT_EQ(std::string("Motion Blur"), motionBlur->getLabel());
+    EXPECT_EQ(std::string("stormSettings"), samples->getParentKnob() ? samples->getParentKnob()->getName() : std::string());
 }
 
 namespace {
@@ -3944,8 +3938,8 @@ TEST_F(USDRenderStormSamplesTest, AnEditDuringAViewerRenderOfManySamplesAbortsIt
     NodePtr settings;
     NodePtr render = createCrossingCardGraph(path, &settings);
     ASSERT_TRUE(render != nullptr);
-    ASSERT_TRUE(setSampling(render, kSamples, true));
-    KnobIntPtr samples = std::dynamic_pointer_cast<KnobInt>(render->getKnobByName(kUSDRenderParamSamples));
+    ASSERT_TRUE(setSampling(settings, kSamples, true));
+    const KnobIntPtr samples = stormKnob<KnobInt>(settings, kStormSettingSamples);
     ASSERT_TRUE(samples != nullptr);
 
     // Unedited, the viewer's render takes every sub-sample: it does not abort itself.

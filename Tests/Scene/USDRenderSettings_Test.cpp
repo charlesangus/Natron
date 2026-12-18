@@ -72,6 +72,7 @@
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/StormSettings.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDMerge.h"
 #include "Engine/Nodes/Scene/USDPrune.h"
@@ -450,7 +451,8 @@ TEST_F(USDRenderSettingsTest, NatronUtilityRenderModeChangesTheHashAndShowsRaste
     EXPECT_NE(hash, render->getHashValue()) << "Raster Samples left the hash";
 }
 
-// Storm declares few settings, each placed by its name: volumes, lights and performance, all open.
+// Storm's page starts with Natron's own Storm settings; Storm declares few settings, each placed by
+// its name: volumes, lights and performance, all open.
 TEST_F(USDRenderSettingsTest, StormSettingsAreGroupedByTheirNames)
 {
     NodePtr node = settings(NodePtr());
@@ -487,6 +489,24 @@ TEST_F(USDRenderSettingsTest, StormSettingsAreGroupedByTheirNames)
     }
     for (const std::string& name : { "Sampling", "Denoise", "Bounces", "PathGuiding", "OtherSettings" }) {
         EXPECT_FALSE(bool(node->getKnobByName(prefix + name))) << name;
+    }
+    const std::map<std::string, std::string> natron = {
+        { kStormSettingSamples, "Samples" },
+        { kStormSettingMotionBlur, "Motion Blur" },
+    };
+    for (const std::pair<const std::string, std::string>& e : natron) {
+        KnobIPtr k = knobs->knob(id, e.first);
+        ASSERT_TRUE(bool(k)) << e.first;
+        EXPECT_EQ(e.second, k->getLabel()) << e.first;
+        KnobIPtr group = k->getParentKnob();
+        ASSERT_TRUE(bool(group)) << e.first;
+        EXPECT_EQ(prefix + "Settings", group->getName()) << e.first;
+        EXPECT_EQ(e.first, RenderSettingsPrim::attributeName(id, e.first));
+    }
+    for (const RenderSettingsKnobs::CuratedSetting& s : StormSettings::curated().settings) {
+        EXPECT_FALSE(s.tooltip.empty()) << s.key;
+        EXPECT_EQ(std::string::npos, s.tooltip.find("\xE2\x80\x94")) << s.key;
+        EXPECT_EQ('.', s.tooltip.empty() ? '\0' : s.tooltip.back()) << s.key;
     }
 }
 

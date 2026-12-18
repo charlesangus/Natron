@@ -23,8 +23,8 @@ author -0.25 and 0.25. Under Custom, Shutter Open and Shutter Close are edited
 directly and Shutter shows Shutter Close minus Shutter Open; switching to Custom
 keeps the last placed values. All four knobs can be animated.
 
-USDRender's Motion Blur for Storm, Cycles, MoonRay and NatronUtility blur over that
-interval. A Shutter Close not after Shutter Open renders without motion blur, and the
+Storm's Motion Blur (on USDRenderSettings' Storm tab), Cycles, MoonRay and
+NatronUtility blur over that interval. A Shutter Close not after Shutter Open renders without motion blur, and the
 node warns "Shutter Close is not after Shutter Open". A USDRenderSettings with
 Override Shutter on replaces the render camera's shutter, unless a camera node after
 it in the graph authors the camera again: the later node's opinion is the stronger

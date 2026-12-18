@@ -1,12 +1,13 @@
-"""USDRender's Samples and Motion Blur on Storm, with the shutter set through USDCamera's Shutter and
-Shutter Position.
+"""Storm's Samples and Motion Blur on USDRenderSettings' Storm tab, with the shutter set through
+USDCamera's Shutter and Shutter Position.
 
 Graph: USDCard (turned 17 degrees, translate x animated from -1.5 at frame 1 to 1.5 at frame 11) and
 USDCamera (at z 5) into USDMerge, into USDRenderSettings (the USDCamera, 480x270, Default Renderer
 Storm), into USDRender (Headlight on), viewed in Viewer1 at frame 6 and written by a Write. In a
 1920x1080 window the script:
-  - checks USDRender's Samples (default 1, minimum 1) and Motion Blur (default off) knobs, their labels,
-    and that both are enabled on Storm;
+  - checks the settings' Samples (stormSamples, default 1, minimum 1) and Motion Blur (stormMotionBlur,
+    default off) knobs, their labels, that both are in the Storm tab's Settings group and that USDRender
+    has no Samples or Motion Blur of its own;
   - sets the camera's Shutter to 1 at Shutter Position Centred: Shutter Open and Close show -0.5 and 0.5;
   - writes Samples 1, Samples 16 and Samples 16 with Motion Blur, and checks that Samples 16 has more
     partly covered pixels than Samples 1, and that on the middle row Motion Blur spreads each edge of
@@ -19,7 +20,7 @@ Storm), into USDRender (Headlight on), viewed in Viewer1 at frame 6 and written 
     never showing the motion-blurred card that render would have finished; once the viewer settles it
     shows, as the frame written through the moved camera does, no card at the centre, and no error.
 
-Screenshots: m515-render-panel.png, m515-camera-shutter.png, m515-samples-1-edge.png and
+Screenshots: m515-render-panel.png (the USDRenderSettings panel's Storm tab), m515-camera-shutter.png, m515-samples-1-edge.png and
 m515-samples-16-edge.png (edge crops of the written frames, enlarged), m515-samples-1.png,
 m515-samples-16.png, m515-motion-blur.png, m515-moved-camera.png (written frames),
 m515-viewer-before-restart.png and m515-viewer-restarted.png (full window).
@@ -60,7 +61,7 @@ FRAME_POLL_MS = 100
 try:
     from PySide6.QtCore import QMetaObject, Qt
     from PySide6.QtGui import QGuiApplication, QImage
-    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPushButton
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPushButton, QTabWidget
 
     import NatronEngine
 
@@ -160,6 +161,32 @@ try:
                 return True
             report("NOTE %s's settings panel did not open (attempt %d)" % (node.getScriptName(), attempt + 1))
         return False
+
+    def panel_tabs(node):
+        panel = node_panel(node)
+        if panel is None:
+            return None
+        tabs = [t for t in panel.findChildren(QTabWidget) if t.count() > 0]
+        return hold(tabs[0]) if tabs else None
+
+    def tab_texts(node):
+        tabs = panel_tabs(node)
+        return [tabs.tabText(i).replace("&", "") for i in range(tabs.count())] if tabs is not None else []
+
+    def show_tab(node, names):
+        """Shows the first tab of node's panel whose label is one of names (case-insensitive);
+        returns its label, or None."""
+        tabs = panel_tabs(node)
+        if tabs is None:
+            return None
+        wanted = [n.lower() for n in names]
+        for i in range(tabs.count()):
+            text = tabs.tabText(i).replace("&", "")
+            if text.lower() in wanted:
+                tabs.setCurrentIndex(i)
+                QApplication.processEvents()
+                return text
+        return None
 
     def fit_viewer():
         for tab in gt.widgets_of("ViewerTab"):
@@ -374,8 +401,15 @@ try:
         fit_viewer()
 
         section("knobs")
-        samples = param(render, "samples")
-        motion_blur = param(render, "motionBlur")
+        samples = param(settings, "stormSamples")
+        motion_blur = param(settings, "stormMotionBlur")
+        check(render.getParam("samples") is None and render.getParam("motionBlur") is None,
+              "USDRender has no Samples or Motion Blur of its own")
+        for p in (samples, motion_blur):
+            parent = p.getParent()
+            check(parent is not None and parent.getScriptName() == "stormSettings",
+                  "%s is in the Storm tab's Settings group (%r)"
+                  % (p.getScriptName(), parent.getScriptName() if parent is not None else None))
         check(str(samples.getLabel()) == "Samples", "Samples is labelled Samples (%r)" % samples.getLabel())
         check(str(motion_blur.getLabel()) == "Motion Blur", "Motion Blur is labelled Motion Blur (%r)" % motion_blur.getLabel())
         check(samples.getDefaultValue() == 1 and samples.get() == 1, "Samples defaults to 1 (%r)" % samples.get())
@@ -383,10 +417,12 @@ try:
         check(not motion_blur.getDefaultValue() and not motion_blur.get(), "Motion Blur defaults to off")
         yield ("sleep", SETTLE_MS)
         check(samples.getIsEnabled() and motion_blur.getIsEnabled(),
-              "Samples and Motion Blur are enabled on Storm (%r, %r)" % (samples.getIsEnabled(), motion_blur.getIsEnabled()))
-        opened = yield from open_panel(render)
-        check(opened, "the USDRender1 panel opens")
+              "Samples and Motion Blur are enabled (%r, %r)" % (samples.getIsEnabled(), motion_blur.getIsEnabled()))
+        opened = yield from open_panel(settings)
+        check(opened, "the USDRenderSettings1 panel opens")
         if opened:
+            shown_as = show_tab(settings, ("Storm", "GL"))
+            check(shown_as is not None, "the USDRenderSettings1 panel has a Storm tab (%r)" % (tab_texts(settings),))
             yield ("sleep", SETTLE_MS)
             gt.shot("m515-render-panel.png")
 

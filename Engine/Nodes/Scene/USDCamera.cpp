@@ -501,8 +501,8 @@ USDCamera::initializeKnobs()
                                      "at the file's shutter at the current frame, under Custom. Off shows the file's "
                                      "shutter again."));
     _shutter = createLengthKnob(this, page, tr("Shutter"), kUSDCameraParamShutter,
-                                tr("How long the shutter is open, in frames. USDRender's Motion Blur for Storm and the "
-                                   "other render delegates blur over it. Under Custom it shows Shutter Close minus Shutter "
+                                tr("How long the shutter is open, in frames. Storm's Motion Blur, on USDRenderSettings' Storm "
+                                   "tab, and the other render delegates blur over it. Under Custom it shows Shutter Close minus Shutter "
                                    "Open."),
                                 0.5, 0.);
     _shutter.lock()->setDisplayMaximum(1.);

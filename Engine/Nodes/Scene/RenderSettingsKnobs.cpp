@@ -48,6 +48,7 @@
 #include "Engine/Nodes/Scene/MoonRaySettings.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
+#include "Engine/Nodes/Scene/StormSettings.h"
 #include "Engine/Nodes/Scene/UtilitySettings.h"
 
 #include <pxr/base/gf/vec2d.h>
@@ -598,6 +599,8 @@ RenderSettingsKnobs::curatedFor(const std::string& rendererId)
         return &MoonRaySettings::curated();
     } else if (rendererId == kRenderDelegateUtilityId) {
         return &UtilitySettings::curated();
+    } else if (RenderDelegates::isStorm(rendererId)) {
+        return &StormSettings::curated();
     }
 
     return nullptr;
@@ -1477,10 +1480,11 @@ RenderSettingsKnobs::addRenderer(const std::string& rendererId,
         }
     }
 
-    // A renderer with a table has laid itself out; the others are sorted by what their keys say.
+    // A renderer with a table has laid itself out unless it asks otherwise; the others are sorted
+    // by what their keys say.
     const bool allOpen = leftover.size() <= 20;
     std::map<std::string, std::vector<const Descriptor*>> classified;
-    if (!curated) {
+    if (!curated || curated->classifyLeftover) {
         std::set<std::string> natural;
         for (const Descriptor* d : leftover) {
             natural.insert(prefix + capitalized(camelCaseFromKey(d->key, false)));

@@ -82,6 +82,7 @@
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/Nodes/Scene/StormSampling.h"
+#include "Engine/Nodes/Scene/StormSettings.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
 #include "Engine/Nodes/Scene/Utility/UtilityCryptomatte.h"
@@ -162,6 +163,31 @@ utilityOverscan(const std::string& renderer,
     const PXR_NS::VtValue pixels = PXR_NS::VtValue::Cast<int>(found->second);
 
     return pixels.IsHolding<int>() ? std::max(0, pixels.UncheckedGet<int>()) : 0;
+}
+
+// Natron's Storm settings are taken out of values, as Storm does not know them; a setting the prim
+// leaves out keeps its default.
+void
+readStormSettings(RenderSettingsPrim::Values* values,
+                  int* samples,
+                  bool* motionBlur)
+{
+    const RenderSettingsPrim::Values::iterator foundSamples = values->find(kStormSettingSamples);
+    if (foundSamples != values->end()) {
+        const PXR_NS::VtValue cast = PXR_NS::VtValue::Cast<int>(foundSamples->second);
+        if (cast.IsHolding<int>()) {
+            *samples = std::max(1, cast.UncheckedGet<int>());
+        }
+        values->erase(foundSamples);
+    }
+    const RenderSettingsPrim::Values::iterator foundMotionBlur = values->find(kStormSettingMotionBlur);
+    if (foundMotionBlur != values->end()) {
+        const PXR_NS::VtValue cast = PXR_NS::VtValue::Cast<bool>(foundMotionBlur->second);
+        if (cast.IsHolding<bool>()) {
+            *motionBlur = cast.UncheckedGet<bool>();
+        }
+        values->erase(foundMotionBlur);
+    }
 }
 
 // The overscan's pixels added to the canonical format; x is in pixels of the pixel aspect ratio.
@@ -371,36 +397,6 @@ USDRender::initializeKnobs()
     page->addKnob(playbackSamples);
     _playbackSamples = playbackSamples;
 
-    KnobIntPtr samples = createKnob<KnobInt>(tr("Samples"));
-    samples->setName(kUSDRenderParamSamples);
-    samples->setHintToolTip(tr("How many passes Storm renders and averages into each frame, each sampling its pixels at "
-                               "another place within them, which smooths the edges of what it draws. At 1, the frame "
-                               "is one pass through pixel centres. The last pass samples the centres, and the depth, "
-                               "primId and other AOVs are that pass's alone. Applies to Storm only; the other "
-                               "renderers take their samples from their own settings."));
-    samples->setAnimationEnabled(false);
-    samples->setMinimum(1);
-    samples->setDisplayMinimum(1);
-    samples->setDisplayMaximum(64);
-    samples->setDefaultValue(1);
-    page->addKnob(samples);
-    _samples = samples;
-
-    KnobBoolPtr motionBlur = createKnob<KnobBool>(tr("Motion Blur"));
-    motionBlur->setName(kUSDRenderParamMotionBlur);
-    motionBlur->setHintToolTip(tr("Spreads Storm's passes over the render camera's shutter, from its shutter:open to its "
-                                  "shutter:close around the frame (USDCamera's Shutter and Shutter Position), so that what "
-                                  "moves within it blurs. Each pass is at its own time and place in its pixels, so "
-                                  "Samples counts both. Needs Samples "
-                                  "above 1: the more passes, the smoother the blur. The pass nearest the frame "
-                                  "gives the depth, primId and other AOVs. A shutter that is closed blurs nothing, "
-                                  "and the node warns of it unless the render settings disable motion blur. "
-                                  "Applies to Storm only; the other renderers blur from their own settings."));
-    motionBlur->setDefaultValue(false);
-    motionBlur->setAnimationEnabled(false);
-    page->addKnob(motionBlur);
-    _motionBlur = motionBlur;
-
     KnobBoolPtr headlight = createKnob<KnobBool>(tr("Headlight"));
     headlight->setName(kUSDRenderParamHeadlight);
     headlight->setHintToolTip(tr("Adds a light at the camera to the scene's own lights. Off, only the scene's lights light "
@@ -558,12 +554,11 @@ USDRender::mayRefine() const
 void
 USDRender::updateRefinementKnobs()
 {
-    const bool storm = currentRendererIsStorm();
-    const KnobIPtr knobs[] = { _progressive.lock(), _pauseRefinement.lock(), _playbackSamples.lock(), _samples.lock(), _motionBlur.lock() };
-    const bool enabled[] = { !storm, !storm, !storm, storm, storm };
-    for (std::size_t i = 0; i < sizeof(knobs) / sizeof(knobs[0]); ++i) {
-        if (knobs[i] && (knobs[i]->isEnabled(0) != enabled[i])) {
-            knobs[i]->setAllDimensionsEnabled(enabled[i]);
+    const bool enabled = !currentRendererIsStorm();
+    const KnobIPtr knobs[] = { _progressive.lock(), _pauseRefinement.lock(), _playbackSamples.lock() };
+    for (const KnobIPtr& knob : knobs) {
+        if (knob && (knob->isEnabled(0) != enabled)) {
+            knob->setAllDimensionsEnabled(enabled);
         }
     }
 }
@@ -2461,6 +2456,9 @@ struct USDRender::RenderSetup {
     std::shared_ptr<const SpecAovs> spec;
     // The settings prim's disableMotionBlur, which closes the camera's shutter on purpose.
     bool disableMotionBlur = false;
+    // The settings prim's storm:samples and storm:motionBlur.
+    int stormSamples = 1;
+    bool stormMotionBlur = false;
     // Kept apart from warning because a camera-only change reads it again on a kept setup.
     std::string shutterWarning;
 
@@ -2883,15 +2881,13 @@ USDRender::readSetupSubSamples(const ActiveSettings& active,
                                RenderSetup* setup,
                                std::string* error) const
 {
-    const KnobIntPtr samplesKnob = _samples.lock();
-    const KnobBoolPtr motionBlurKnob = _motionBlur.lock();
-    const int samples = samplesKnob ? samplesKnob->getValue() : 1;
+    const int samples = setup->stormSamples;
     if (active.time.IsDefault() || !RenderDelegates::isStorm(setup->request.renderer)) {
         return true;
     }
     const double shutterOpen = setup->request.shutterOpen;
     const double shutterClose = setup->request.shutterClose;
-    const bool motionBlur = motionBlurKnob && motionBlurKnob->getValue() && !setup->disableMotionBlur;
+    const bool motionBlur = setup->stormMotionBlur && !setup->disableMotionBlur;
     if (motionBlur && StormSampling::closedShutter(shutterOpen, shutterClose)) {
         setup->shutterWarning = tr("Motion Blur is on, but the shutter of the camera at %1 is closed (shutter:close %2 is not after "
                                    "shutter:open %3): Storm's samples smooth edges and blur nothing.")
@@ -2995,6 +2991,9 @@ USDRender::readRenderSetup(double time,
     }
     if (active.prim) {
         setup->request.settings = RenderSettingsPrim::settings(active.prim.GetPrim(), active.renderer, active.time);
+    }
+    if (RenderDelegates::isStorm(active.renderer)) {
+        readStormSettings(&setup->request.settings, &setup->stormSamples, &setup->stormMotionBlur);
     }
     const RectD canonical = Format(format, par).toCanonicalFormat();
     const RectI shown = canonical.toPixelEnclosing(level, par);

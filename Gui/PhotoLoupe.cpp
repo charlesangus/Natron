@@ -681,7 +681,7 @@ PhotoLoupe::show(const std::vector<Source>& sources)
 }
 
 void
-PhotoLoupe::close()
+PhotoLoupe::close(bool rerender)
 {
     if (!_open) {
         return;
@@ -711,7 +711,7 @@ PhotoLoupe::close()
         tab->setWipeControls(QPointF(_previousWipeX, _previousWipeY), _previousWipeAmount, _previousWipeAngle);
     }
     tab->setCompositingOperator(static_cast<ViewerCompositingOperatorEnum>(_previousOperator));
-    if (tab->getInternalNode()) {
+    if (rerender && tab->getInternalNode()) {
         tab->getInternalNode()->renderCurrentFrame(true);
     }
 }

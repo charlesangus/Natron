@@ -97,7 +97,8 @@ public:
 
     /// Puts the Viewer back as the loupe found it. Runs before the project is reset or another is
     /// loaded, so the loupe's hidden nodes and loaned Viewer state never outlive the project.
-    void closeLoupe();
+    /// rerender is false there: a render started then would race the viewers' shutdown.
+    void closeLoupe(bool rerender = true);
 
 public Q_SLOTS:
 

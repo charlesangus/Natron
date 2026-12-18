@@ -73,8 +73,9 @@ public:
     /// stay.
     std::string show(const std::vector<Source>& sources);
 
-    /// Restores the Viewer. Does nothing when closed.
-    void close();
+    /// Restores the Viewer and, when rerender is true, renders it again. Does nothing when closed.
+    /// Pass false when the project is being torn down: its viewers are aborted and about to quit.
+    void close(bool rerender = true);
 
     bool isOpen() const;
 

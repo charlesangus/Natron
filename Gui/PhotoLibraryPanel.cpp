@@ -568,7 +568,7 @@ struct PhotoLibraryPanel::Implementation {
     void toggleStack(const QModelIndex& index);
     void showContextMenu(const QPoint& pos);
     void refreshLoupe();
-    void closeLoupe();
+    void closeLoupe(bool rerender = true);
     void publishLoupe(const QString& error);
 };
 
@@ -1967,10 +1967,10 @@ PhotoLibraryPanel::Implementation::publishLoupe(const QString& error)
 }
 
 void
-PhotoLibraryPanel::Implementation::closeLoupe()
+PhotoLibraryPanel::Implementation::closeLoupe(bool rerender)
 {
     loupeTimer->stop();
-    loupe->close();
+    loupe->close(rerender);
     publishLoupe(QString());
 }
 
@@ -2680,23 +2680,23 @@ PhotoLibraryPanel::PhotoLibraryPanel(Gui* gui)
 }
 
 void
-PhotoLibraryPanel::closeLoupe()
+PhotoLibraryPanel::closeLoupe(bool rerender)
 {
     if (_imp->loupe->isOpen()) {
-        _imp->closeLoupe();
+        _imp->closeLoupe(rerender);
     }
 }
 
 void
 PhotoLibraryPanel::notifyGuiClosing()
 {
-    closeLoupe();
+    closeLoupe(false);
     _imp->dropCopiedDevelop();
 }
 
 PhotoLibraryPanel::~PhotoLibraryPanel()
 {
-    _imp->loupe->close();
+    _imp->loupe->close(false);
     _imp->exportQueue->cancelAll();
     if (_imp->shared) {
         _imp->shared->cancel.store(true);

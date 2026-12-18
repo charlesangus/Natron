@@ -1083,7 +1083,7 @@ GuiAppInstance::aboutToDestroyProjectNodes()
             geoPanel->releaseNodes();
         }
         if (PhotoLibraryPanel* library = _imp->_gui->getPhotoLibraryPanel()) {
-            library->closeLoupe();
+            library->closeLoupe(false);
         }
     }
     SceneNodeStageSource::stopAll();

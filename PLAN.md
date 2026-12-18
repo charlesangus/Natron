@@ -642,11 +642,11 @@ future core work has solid ground to build on.
 | M563 | USDSetAttribute Tweak Modes | todo | M777 |  | E27 | F38 | | [M563-usdsetattribute-tweak-modes.md](PLAN/MILESTONES/M563-usdsetattribute-tweak-modes.md) |
 | M564 | USDConfigurePrim Node | todo | M449 |  | E27 | F38 | | [M564-usdconfigureprim-node.md](PLAN/MILESTONES/M564-usdconfigureprim-node.md) |
 | M565 | USDConfigureLayer Node | todo | M449 |  | E27 | F38 | | [M565-usdconfigurelayer-node.md](PLAN/MILESTONES/M565-usdconfigurelayer-node.md) |
-| M566 | USDCollection Node | doing | M562 | natron-executor-6 | E27 | F38 | | [M566-usdcollection-node.md](PLAN/MILESTONES/M566-usdcollection-node.md) |
+| M566 | USDCollection Node | done | M562 | natron-executor-6 | E27 | F38 | | [M566-usdcollection-node.md](PLAN/MILESTONES/M566-usdcollection-node.md) |
 | M567 | USD Light Linking | todo | M562, M566 |  | E27 | F38 | | [M567-usd-light-linking.md](PLAN/MILESTONES/M567-usd-light-linking.md) |
 | M568 | USD Render Geometry Settings | todo | M494 |  | E27 | F38 | | [M568-usd-render-geometry-settings.md](PLAN/MILESTONES/M568-usd-render-geometry-settings.md) |
 | M569 | USDInline Node | todo | - |  | E27 | F38 | | [M569-usdinline-node.md](PLAN/MILESTONES/M569-usdinline-node.md) |
-| M570 | Scene Query Expression API | doing | - | natron-executor-6 | E27 | F38 | | [M570-scene-query-expression-api.md](PLAN/MILESTONES/M570-scene-query-expression-api.md) |
+| M570 | Scene Query Expression API | done | - | natron-executor-6 | E27 | F38 | | [M570-scene-query-expression-api.md](PLAN/MILESTONES/M570-scene-query-expression-api.md) |
 | M571 | Prim Inspector Value Sources | todo | - |  | E27 | F38 | | [M571-prim-inspector-value-sources.md](PLAN/MILESTONES/M571-prim-inspector-value-sources.md) |
 | M572 | Render Region | todo | - |  | E27 | F38 | | [M572-render-region.md](PLAN/MILESTONES/M572-render-region.md) |
 | M573 | USDLightMixer Node | todo | M520 |  | E27 | F38 | | [M573-usdlightmixer-node.md](PLAN/MILESTONES/M573-usdlightmixer-node.md) |

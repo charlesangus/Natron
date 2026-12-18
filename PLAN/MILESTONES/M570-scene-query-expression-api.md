@@ -153,3 +153,5 @@ prim.relationship("material:binding").targets()                       # list of 
 - 2026-11-24 — **Object-style API (user):** expressions get a scene node, then its prims, whose attributes are Python attributes or getters ("get a scene node and then its attributes are Python attributes or getters"), not flat functions such as `scene.transform(node, path)`. The planner chose the exact shape above.
 - 2026-11-24 — **Payloads load only through an explicit load action (user):** naming a prim loads nothing; queries see only what is loaded unless the expression calls the load action, in the viewer and in renders alike. The planner designed it as `Scene.load(*paths, descendants=True)` returning a new `Scene`.
 - 2026-11-24 — **Main thread not ready (user, accepting the recommendation):** a miss returns an uncached default and the knob refreshes when the worker finishes; scripts call `App.waitForSceneQueries()` first.
+
+Shipped: PR #705 squash-merged into feature/f38-scene-authoring-and-lighting as 7d4a66b4ad on 2026-12-18 (no UAT; gate 6 and PR CI green); main merged into the Feature branch.

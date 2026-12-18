@@ -117,3 +117,5 @@ A scene node that authors one named `UsdCollectionAPI` collection on a chosen pr
 
 - 2026-11-24 — Collection node is its own milestone ahead of light linking: M567 - USD Light Linking depends on it for the authoring helper and on M562 for the pattern knobs. (planner)
 - 2026-11-24 — **Collection references fold in (user):** other nodes' prim patterns resolve `%name` and `<path>.collection:<name>` through a stage evaluator in the selector path (`parsePrimExpression` and `selectPrims`); Phase 566.3 does it.
+
+Shipped: PR #704 squash-merged into feature/f38-scene-authoring-and-lighting as 6084aec39b on 2026-12-18 (user OK on the screenshots); main merged into the Feature branch.

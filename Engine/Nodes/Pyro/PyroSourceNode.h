@@ -165,8 +165,8 @@ public:
         .description = "Create points for sourcing pyro and smoke from the input geometry: scattered over its surface "
                        "or through its inside at a particle separation, or the input's own points. The points carry "
                        "pscale and the attributes of the Attributes list (density, temperature, flame, colour, ...), "
-                       "which VolumeRasterizeAttributes turns into volumes. A rest geometry on the second input places the points on it "
-                       "and carries them with the deforming source.",
+                       "which VolumeRasterizeAttributes turns into volumes. A rest geometry on the second input "
+                       "places the points on it and carries them with the deforming source.",
         .grouping = PLUGIN_GROUP_PYRO,
         .majorVersion = 1,
         .minorVersion = 0,

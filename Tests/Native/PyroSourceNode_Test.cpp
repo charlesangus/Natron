@@ -205,7 +205,7 @@ TEST(PyroSourceNode, SurfaceScatterCountFollowsAreaOverSeparationSquared)
     EXPECT_NEAR(4. / (0.1 * 0.1), (double)big.pointCount(), 0.1 * 4. / (0.1 * 0.1));
 }
 
-TEST(PyroSourceNode, DefaultParamsRasterizeDensityAndTemperature)
+TEST(PyroSourceNode, DefaultParamsExportDensityAndTemperature)
 {
     const GeoDetail result = run(plane(2, 1.), nullptr, PyroSourceParams());
     ASSERT_GT(result.pointCount(), 0);

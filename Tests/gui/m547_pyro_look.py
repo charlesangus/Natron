@@ -110,9 +110,9 @@ try:
 
     bake = make("PyroBakeVolume", 0, 300)
     require(bake.connectInput(0, solver), "connect the PyroSolver into the PyroBakeVolume")
-    param(bake, "enableSmoke").setValue(True)
-    param(bake, "enableScatter").setValue(True)
-    param(bake, "enableFire").setValue(True)
+    for enable in ("enableSmoke", "enableScatter", "enableFire"):
+        param(bake, enable).setValue(True)
+        require(bool(param(bake, enable).getValue()), "%s is on after setting it" % enable)
     param(bake, "bakeEmissionVolume").setValue(True)
     param(bake, "assignMaterial").setValue(True)
     param(bake, "materialPath").setValue(material_path)

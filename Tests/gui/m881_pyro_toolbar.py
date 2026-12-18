@@ -105,9 +105,8 @@ try:
         check(pyro_menu is not None and ptr(gt.menu_of(button)) == ptr(pyro_menu),
               "%s: the Pyro button pops up the top-level Pyro menu" % area)
         names = [plain_label(b) for b in buttons]
-        for other in ("VDB", "Particles"):
-            if other in names and "Pyro" in names:
-                check(names.index("Pyro") != names.index(other), "%s: Pyro is its own button, not %s" % (area, other))
+        if "VDB" in names:
+            check(names.index("Pyro") == names.index("VDB") + 1, "%s: Pyro sits right after VDB" % area)
         if "Particles" in names:
             check(names.index("Pyro") < names.index("Particles"), "%s: Pyro sits before Particles" % area)
         return button

@@ -913,7 +913,9 @@ PyroSource::entrySpec()
     attribute.animates = false;
     attribute.configure = [](const KnobIPtr& knob, int block) {
         if (const KnobChoicePtr k = std::dynamic_pointer_cast<KnobChoice>(knob)) {
-            k->setDefaultValue(block == 1 ? commonAttributeMenuIndex("density") : (block == 2 ? commonAttributeMenuIndex("temperature") : 0));
+            const std::vector<PyroSourceAttribute> defaults = PyroSourceParams().attributes;
+            const std::size_t index = block >= 1 ? static_cast<std::size_t>(block - 1) : defaults.size();
+            k->setDefaultValue(index < defaults.size() ? commonAttributeMenuIndex(defaults[index].name) : 0);
         }
     };
     spec.knobs.push_back(attribute);

@@ -1,6 +1,6 @@
 """Checks that the Raw, Loop and Particles node-toolbar category buttons carry their own icons rather
 than the default puzzle icon, that the Particles icon also differs from the 3D grouping and Loop icons, that
-Raw sits right after Image and Particles right after VDB, and saves a screenshot of the toolbar.
+Raw sits right after Image and Pyro right after VDB, Particles right after Pyro, and saves a screenshot of the toolbar.
 Usage:
 Tests/gui/run-gui-test.sh Tests/gui/toolbar_group_icons.py <natron>
 """
@@ -69,8 +69,10 @@ try:
         require(loop is not None, "a toolbox button for the Loop category")
         particles = find_button(buttons, "Particles")
         vdb = find_button(buttons, "VDB")
+        pyro = find_button(buttons, "Pyro")
         require(particles is not None, "a toolbox button for the Particles category")
         require(vdb is not None, "a toolbox button for the VDB category")
+        require(pyro is not None, "a toolbox button for the Pyro category")
         puzzle = QIcon(":/Resources/Icons/lucide/puzzle.svg")
         # No plugin is in the 3D group, so it has no button to read the icon from.
         three_d_icon = QIcon(":/Resources/Icons/lucide/box.svg")
@@ -92,8 +94,10 @@ try:
         image_pos = [i for i, n in enumerate(names) if n.strip().lower() == "image"]
         if image_pos:
             check(raw_pos == image_pos[0] + 1, "Raw sits right after Image in the toolbox")
-        check(buttons.index(particles) == buttons.index(vdb) + 1,
-              "Particles sits right after VDB in the toolbox (got %r)" % names)
+        check(buttons.index(pyro) == buttons.index(vdb) + 1,
+              "Pyro sits right after VDB in the toolbox (got %r)" % names)
+        check(buttons.index(particles) == buttons.index(pyro) + 1,
+              "Particles sits right after Pyro in the toolbox (got %r)" % names)
         gt.shot("toolbar-group-icons.png")
         faulthandler.cancel_dump_traceback_later()
 

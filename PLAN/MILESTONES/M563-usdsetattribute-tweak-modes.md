@@ -58,7 +58,7 @@ The new modes read the attribute's composed value on the input stage (borrowed t
   - verify: gtest on in-memory stages: Add and Multiply on `radius` of two spheres with different radii; Add on a missing custom attribute errors, and passes with Ignore Missing on while a sibling prim that has it is still tweaked; Remove blocks `radius` (composed `Get` falls back to the schema default) and on a missing attribute follows Ignore Missing; a type mismatch errors; a time-sampled existing attribute gives matching samples; Replace on a missing attribute creates it, and with Ignore Missing on skips that prim and creates nothing, while a sibling prim that has it is still set; Replace with Ignore Missing off behaves exactly as before (existing `SetAttribute3D_Test` cases pass unchanged).
   - size: L
 
-- [ ] M563.P1.T3 — Primvar tweaks
+- [x] M563.P1.T3 — Primvar tweaks
   - files: `Engine/Nodes/Scene/USDSetAttribute.cpp`, `Tests/Scene/SetAttribute3D_Test.cpp`
   - approach: with Primvar on, Add/Multiply read `primvars:<name>` as an array (the existing authored type's array form), call `combineArray`, and author the array back with the same interpolation and length; Remove blocks the primvar attribute. Replace is unchanged (one-element array).
   - verify: gtest on a prim with a 4-element `float[]` primvar: Add 0.5 gives each element +0.5 and the interpolation metadata is preserved; Multiply on `displayColor` (`color3f[]`) scales each element; Remove blocks it; a missing primvar follows Ignore Missing.

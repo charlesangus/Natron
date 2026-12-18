@@ -53,6 +53,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/GraphEditRecorder.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/LiveSession/SessionClient.h"
 #include "Engine/LiveSession/SessionHost.h"
@@ -82,6 +83,10 @@ const char* const kNameEnv = "NATRON_TEST_LIVE_SESSION_PERSONAL_VIEWER_NAME";
 const char* const kPeerSuite = "LiveSessionPersonalViewerPeerProcess";
 const int kTimeoutMs = 120000;
 const int kStepTimeoutMs = 30000;
+// The size a node without a GUI is given in the node graph, which only the GUI and the placement
+// code know.
+const double kNodeWidth = 80.;
+const double kNodeHeight = 30.;
 
 bool
 runUntil(const std::function<bool()>& done,
@@ -237,6 +242,60 @@ joinAs(const AppInstancePtr& app,
     return "joined " + app->getLiveSessionPersonalViewer()->getScriptName();
 }
 
+// Replaces this user's personal viewer with one called name, made at "<x> <y>" as one recorded
+// creation and sent on its own. A following "move <x> <y>", or "colour", is sent as a second edit,
+// so the host has not acknowledged the creation when it is made.
+std::string
+remakePersonalViewer(const AppInstancePtr& app,
+                     const QString& displayName,
+                     const std::string& name,
+                     std::istream& in)
+{
+    double x = 0., y = 0.;
+    in >> x >> y;
+    SessionClient* client = app->getLiveSessionClient();
+    if (in.fail() || !client) {
+        return "bad";
+    }
+    std::string then;
+    double thenX = 0., thenY = 0.;
+    in >> then;
+    if (then == "move") {
+        in >> thenX >> thenY;
+        if (in.fail()) {
+            return "bad";
+        }
+    } else if (!then.empty() && (then != "colour")) {
+        return "bad";
+    }
+    LiveSession::removePersonalViewer(app, displayName);
+    NodePtr viewer;
+    {
+        GraphEditRecorder::CreationScope creation(app.get());
+        CreateNodeArgs args(PLUGINID_NATRON_VIEWER, app->getProject());
+        args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, name);
+        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+        viewer = app->createNode(args);
+        if (viewer) {
+            viewer->setPosition(x, y);
+            setOwner(viewer, displayName.toStdString());
+        }
+    }
+    if (!viewer) {
+        return "failed";
+    }
+    client->flushLocalEdits();
+    if (then == "move") {
+        viewer->setPosition(thenX, thenY);
+    } else if (then == "colour") {
+        viewer->setColor(0.2, 0.6, 0.3);
+    }
+    client->flushLocalEdits();
+
+    return "made " + viewer->getScriptName();
+}
+
 std::string
 peerCommand(const AppInstancePtr& app,
             quint16 port,
@@ -301,6 +360,9 @@ peerCommand(const AppInstancePtr& app,
     }
     if (verb == "waitgone") {
         return runUntil([&app, &name]() { return isGone(app, name); }, kStepTimeoutMs) ? "gone" : "timeout";
+    }
+    if (verb == "remake") {
+        return remakePersonalViewer(app, displayName, name, in);
     }
 
     return "unknown";
@@ -557,9 +619,6 @@ private:
     bool _disconnected = false;
 };
 
-} // namespace
-
-// The node graph rect of node, with the graph's default node size when it has none.
 RectD
 graphRect(const NodePtr& node)
 {
@@ -567,7 +626,7 @@ graphRect(const NodePtr& node)
     node->getPosition(&x, &y);
     node->getSize(&w, &h);
 
-    return RectD(x, y, x + ((w > 0.) ? w : 80.), y + ((h > 0.) ? h : 30.));
+    return RectD(x, y, x + ((w > 0.) ? w : kNodeWidth), y + ((h > 0.) ? h : kNodeHeight));
 }
 
 std::string
@@ -580,6 +639,8 @@ positionOf(const NodePtr& node)
 
     return out.str();
 }
+
+} // namespace
 
 // Runs only in a child started by the tests below, as one joining user of their host.
 class LiveSessionPersonalViewerPeerProcess
@@ -1060,4 +1121,108 @@ TEST_F(LiveSessionPersonalViewerTest, NearSimultaneousJoinsGetSeparateViewers)
     EXPECT_EQ(bob.createdAt(aliceId, false), positionOf(aliceViewer));
     EXPECT_EQ(bob.createdAt(bobId, true), positionOf(bobViewer));
     EXPECT_EQ(alice.createdAt(bobId, false), positionOf(bobViewer));
+}
+
+TEST_F(LiveSessionPersonalViewerTest, TheCreatorAdoptsWhereTheHostPlacedItsViewer)
+{
+    buildComp();
+    const quint16 port = host();
+    ASSERT_NE(port, 0);
+    ASSERT_EQ(join(port, "alice"), "joined Viewer_alice") << _peers.back()->output();
+    Peer& alice = *_peers.back();
+    ASSERT_TRUE(quiesce()) << "the session did not settle";
+
+    double viewerX = 0., viewerY = 0.;
+    _viewer->getPosition(&viewerX, &viewerY);
+    std::ostringstream onViewer1;
+    onViewer1 << "remake Mine " << viewerX << ' ' << viewerY;
+    ASSERT_EQ(alice.command(onViewer1.str()), "made Mine") << alice.output();
+    ASSERT_TRUE(hostHasViewer("Mine", "alice"));
+    ASSERT_TRUE(quiesce()) << "the session did not settle";
+
+    NodePtr mine = hostNode("Mine");
+    ASSERT_NE(mine.get(), nullptr);
+    const QPointF placed = LiveSession::personalViewerPosition({ graphRect(_viewer) }, RectD());
+    double x = 0., y = 0.;
+    mine->getPosition(&x, &y);
+    EXPECT_DOUBLE_EQ(x, placed.x()) << "the host left the viewer on Viewer1";
+    EXPECT_DOUBLE_EQ(y, placed.y());
+    EXPECT_EQ(alice.command("viewer Mine"), describeViewer(_app, "Mine")) << "the creator did not adopt the host's placement";
+    EXPECT_EQ(peerYaml(alice), LiveSession::canonicalProjectYaml(_app->getProject()));
+}
+
+TEST_F(LiveSessionPersonalViewerTest, AViewerOnAFreeSpotStaysWhereItWasMade)
+{
+    buildComp();
+    const quint16 port = host();
+    ASSERT_NE(port, 0);
+    ASSERT_EQ(join(port, "alice"), "joined Viewer_alice") << _peers.back()->output();
+    Peer& alice = *_peers.back();
+    ASSERT_TRUE(quiesce()) << "the session did not settle";
+
+    double viewerX = 0., viewerY = 0.;
+    _viewer->getPosition(&viewerX, &viewerY);
+    const double freeY = viewerY + 10. * kNodeHeight;
+    std::ostringstream freeSpot;
+    freeSpot << "remake Mine " << viewerX << ' ' << freeY;
+    ASSERT_EQ(alice.command(freeSpot.str()), "made Mine") << alice.output();
+    ASSERT_TRUE(hostHasViewer("Mine", "alice"));
+    ASSERT_TRUE(quiesce()) << "the session did not settle";
+
+    NodePtr mine = hostNode("Mine");
+    ASSERT_NE(mine.get(), nullptr);
+    double x = 0., y = 0.;
+    mine->getPosition(&x, &y);
+    EXPECT_DOUBLE_EQ(x, viewerX) << "the host moved a viewer that overlapped none";
+    EXPECT_DOUBLE_EQ(y, freeY);
+    EXPECT_EQ(alice.command("viewer Mine"), describeViewer(_app, "Mine"));
+}
+
+TEST_F(LiveSessionPersonalViewerTest, AMoveBeforeTheAcknowledgementStands)
+{
+    buildComp();
+    const quint16 port = host();
+    ASSERT_NE(port, 0);
+    ASSERT_EQ(join(port, "alice"), "joined Viewer_alice") << _peers.back()->output();
+    Peer& alice = *_peers.back();
+    ASSERT_TRUE(quiesce()) << "the session did not settle";
+
+    double viewerX = 0., viewerY = 0.;
+    _viewer->getPosition(&viewerX, &viewerY);
+    const double movedX = viewerX - 10. * kNodeWidth;
+    const double movedY = viewerY + 10. * kNodeHeight;
+    std::ostringstream onViewer1;
+    onViewer1 << "remake Mine " << viewerX << ' ' << viewerY << " move " << movedX << ' ' << movedY;
+    ASSERT_EQ(alice.command(onViewer1.str()), "made Mine") << alice.output();
+    ASSERT_TRUE(hostHasViewer("Mine", "alice"));
+    ASSERT_TRUE(quiesce()) << "the session did not settle";
+
+    NodePtr mine = hostNode("Mine");
+    ASSERT_NE(mine.get(), nullptr);
+    double x = 0., y = 0.;
+    mine->getPosition(&x, &y);
+    EXPECT_DOUBLE_EQ(x, movedX) << "the user's move was lost";
+    EXPECT_DOUBLE_EQ(y, movedY);
+    EXPECT_EQ(alice.command("viewer Mine"), describeViewer(_app, "Mine"));
+}
+
+TEST_F(LiveSessionPersonalViewerTest, AColourEditBeforeTheAcknowledgementEndsInSync)
+{
+    buildComp();
+    const quint16 port = host();
+    ASSERT_NE(port, 0);
+    ASSERT_EQ(join(port, "alice"), "joined Viewer_alice") << _peers.back()->output();
+    Peer& alice = *_peers.back();
+    ASSERT_TRUE(quiesce()) << "the session did not settle";
+
+    double viewerX = 0., viewerY = 0.;
+    _viewer->getPosition(&viewerX, &viewerY);
+    std::ostringstream onViewer1;
+    onViewer1 << "remake Mine " << viewerX << ' ' << viewerY << " colour";
+    ASSERT_EQ(alice.command(onViewer1.str()), "made Mine") << alice.output();
+    ASSERT_TRUE(hostHasViewer("Mine", "alice"));
+    ASSERT_TRUE(quiesce()) << "the session did not settle";
+
+    EXPECT_EQ(alice.command("viewer Mine"), describeViewer(_app, "Mine")) << "the creator and the host disagree on where the viewer is";
+    EXPECT_EQ(peerYaml(alice), LiveSession::canonicalProjectYaml(_app->getProject()));
 }

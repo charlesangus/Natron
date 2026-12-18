@@ -89,6 +89,14 @@ namespace {
         return RectD(x, y, x + w, y + h);
     }
 
+    // RectD::intersects counts rects that only share an edge.
+    bool
+    overlaps(const RectD& a,
+             const RectD& b)
+    {
+        return (a.x1 < b.x2) && (b.x1 < a.x2) && (a.y1 < b.y2) && (b.y1 < a.y2);
+    }
+
     std::string
     ownerOf(const NodePtr& viewer)
     {
@@ -286,7 +294,16 @@ placePersonalViewer(const NodePtr& viewer,
     if (owner.isEmpty() || !project || !isTopLevelViewer(viewer, project) || (findPersonalViewer(project, owner) != viewer)) {
         return false;
     }
-    const QPointF placed = placementAmong(project, topLevelViewers(project), viewer);
+    const NodesList viewers = topLevelViewers(project);
+    const RectD rect = nodeRect(*viewer);
+    bool collides = false;
+    for (NodesList::const_iterator it = viewers.begin(); !collides && it != viewers.end(); ++it) {
+        collides = (*it != viewer) && overlaps(rect, nodeRect(**it));
+    }
+    if (!collides) {
+        return false;
+    }
+    const QPointF placed = placementAmong(project, viewers, viewer);
     viewer->setPosition(placed.x(), placed.y());
     if (position) {
         *position = placed;

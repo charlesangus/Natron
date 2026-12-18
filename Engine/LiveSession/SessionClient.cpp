@@ -464,6 +464,25 @@ struct SessionClient::Implementation {
         }
     }
 
+    // The "ui:" key also covers a SetNodeUiOp that sets no position, which leaves the host's
+    // placement standing.
+    bool isPendingMove(const std::string& nodeId) const
+    {
+        if (!isPendingKey("ui:" + nodeId)) {
+            return false;
+        }
+        for (const PendingEdit& edit : pending) {
+            for (const Serialization::GraphOp& op : edit.ops) {
+                const Serialization::SetNodeUiOp* ui = std::get_if<Serialization::SetNodeUiOp>(&op);
+                if (ui && (ui->nodeId == nodeId) && ui->position && *ui->position) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
     // The host may have placed this user's creations elsewhere than asked for: it places a
     // personal viewer again among the viewers it holds, which can include one this user's copy
     // did not have yet. A later move in the same edit is this user's own placement and stands.
@@ -484,7 +503,7 @@ struct SessionClient::Implementation {
                 continue;
             }
             const std::string& nodeId = create->node->id;
-            if (movedLater.count(nodeId) || isPendingKey("ui:" + nodeId) || isPendingKey(LiveSession::nodeExistenceKey(nodeId))) {
+            if (movedLater.count(nodeId) || isPendingMove(nodeId) || isPendingKey(LiveSession::nodeExistenceKey(nodeId))) {
                 continue;
             }
             NodePtr node = p->findNodeById(nodeId);

@@ -441,8 +441,8 @@ struct SessionHost::Implementation {
 
     // A client places its new personal viewer from its own copy of the graph, which may still lack
     // the viewer another user's creation just added there, so two near-simultaneous joins would
-    // stack theirs. The host places each again among the viewers it holds once it is applied, and
-    // the broadcast carries that position.
+    // stack theirs. The host places one that lands on a viewer it holds again, and the broadcast
+    // carries that position. One that lands on none, an undone deletion or a paste, stays put.
     void placePersonalViewers(const ProjectPtr& p,
                               const Peer* peer,
                               std::vector<Serialization::GraphOp>* ops,

@@ -1121,6 +1121,31 @@ TEST_F(GeoDisplayMarkersTest, AFogVolumePackedTwiceIsDrawnThroughBothInstancers)
     }
 }
 
+TEST(GeoDisplayOptionsVisualisers, EqualityFollowsAVisualiserEdit)
+{
+    GeoDisplayOptions a;
+    GeoVisualiser v;
+    v.attribute = "Cd";
+    a.visualisers.push_back(v);
+    GeoDisplayOptions b = a;
+    EXPECT_TRUE(a == b);
+
+    b.visualisers[0].rangeMax = 2.;
+    EXPECT_FALSE(a == b);
+
+    b = a;
+    b.visualisers[0].active = false;
+    EXPECT_FALSE(a == b);
+
+    b = a;
+    b.showVisualisers = false;
+    EXPECT_FALSE(a == b);
+
+    b = a;
+    b.visualisers.clear();
+    EXPECT_FALSE(a == b);
+}
+
 namespace {
 
 // The scene index's phases in the order they ended, each with its time, and the bounds of the

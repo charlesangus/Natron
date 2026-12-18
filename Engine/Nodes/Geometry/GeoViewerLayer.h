@@ -30,6 +30,7 @@
 
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -105,17 +106,31 @@ public:
     void serve(const GeoDetailConstPtr& detail);
 
     /**
+     * @brief The group's template node as evaluated for a frame: the geometry it draws behind the
+     * displayed detail, the node, and a hash of that node's hash before the evaluation with the
+     * frame and view evaluated, so it differs between frames of an animated template.
+     **/
+    struct Template {
+        NodeWPtr node;
+        GeoDetailConstPtr detail;
+        U64 hash = 0;
+    };
+
+    /**
      * @brief Holds @p detail, evaluated at @p frame, until showFrame() picks it. Playback evaluates
      * frames ahead of the one shown, so a frame waits here until the timeline reaches it. An
      * evaluation outside playback (@p sequential false) drops the frames held before it, which an
      * edit may have outdated. The first detail ever held is served at once, so the first sync
-     * shows it. Any thread.
+     * shows it. @p templateEntry, when set, is held and shown with the detail, so the template
+     * never lags the detail a frame during playback; none means the frame shows no template.
+     * Any thread.
      **/
     void serveFrame(const GeoDetailConstPtr& detail,
                     int frame,
                     bool sequential,
                     const NodeWPtr& sourceNode = NodeWPtr(),
-                    U64 sourceHash = 0);
+                    U64 sourceHash = 0,
+                    const std::optional<Template>& templateEntry = std::nullopt);
 
     /**
      * @brief Serves the detail held for @p frame from now on, letting go of it. True when that
@@ -130,6 +145,9 @@ public:
      **/
     GeoDetailConstPtr getDetail(NodeWPtr* sourceNode = nullptr,
                                 U64* sourceHash = nullptr) const;
+
+    // The template served with the detail, none when the frame shown has none. Any thread.
+    std::optional<Template> getTemplate() const;
 
     /**
      * @brief The detail served, read for drawing: getServedFrame() reports its frame from now on,

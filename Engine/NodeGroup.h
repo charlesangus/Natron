@@ -96,6 +96,18 @@ public:
     NodePtr getLastNode(const std::string& pluginID) const;
 
     /**
+     * @brief Makes @p node the one template display node of this collection and clears the flag on every
+     * other node of it. A null @p node, or one without the template flag, leaves no template node.
+     * Nodes of sub-groups are not touched.
+     **/
+    void setTemplateNode(const NodePtr& node);
+
+    /**
+     * @brief The nodes of this collection that currently have the template flag on.
+     **/
+    NodesList getTemplateNodes() const;
+
+    /**
      * @brief Removes all nodes within the collection. MT-safe.
      **/
     void clearNodesBlocking();

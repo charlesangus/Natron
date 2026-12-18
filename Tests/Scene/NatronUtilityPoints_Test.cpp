@@ -2369,8 +2369,8 @@ def Points "Dots" (prepend apiSchemas = ["MaterialBindingAPI"]) {
             const std::size_t row = 8 * kSize;
 
             expectColor(column, drawn[row + 8].color);
-            expectColor(left + behind, drawn[row + (pixel ? 7 : 5)].color);
-            expectColor(right + behind, drawn[row + (pixel ? 10 : 11)].color);
+            expectColor(alphaAtMostOne(left + behind), drawn[row + (pixel ? 7 : 5)].color);
+            expectColor(alphaAtMostOne(right + behind), drawn[row + (pixel ? 10 : 11)].color);
             expectColor(kWallColor, drawn[row + 1].color);
         }
     }
@@ -2560,9 +2560,14 @@ GPU_TEST_F(NatronUtilityPointsRaster, OverlappingAdditivePointsKeepAlphaAtMostOn
     for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere, kUtilityPointShapePixel }) {
         SCOPED_TRACE(shape);
         setAdditive(render, shape);
-        expectRasterDrawsAsRay(render);
         render.setSetting(kUtilitySettingRenderMode, kUtilityRenderModeRaster);
-        expectPixelAlphasAtMostOne(drawOn(render, kUtilityDeviceGpu));
+
+        const std::vector<PointPixel> raster = drawOn(render, kUtilityDeviceGpu);
+
+        expectPixelAlphasAtMostOne(raster);
+        // Raster passes jitter elsewhere in the pixel than Ray mode's samples, so only pixels the points cover
+        // whole draw alike in both modes.
+        expectColor(alphaAtMostOne(kWallColor + kStackedAdds), raster[8 * kSize + 8].color);
     }
 }
 

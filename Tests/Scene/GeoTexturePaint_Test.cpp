@@ -76,7 +76,9 @@
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NodeSpec.h"
 #include "Engine/Nodes/Scene/GeoTexturePaint.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MaterialBake.h"
+#include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/SceneRasterCamera.h"
 #include "Engine/Nodes/Scene/TexturePaintBase.h"
@@ -1535,4 +1537,80 @@ TEST_F(GeoTexturePaintTest, BufferStrokeLaysOverTheBaseByItsCoverage)
     EXPECT_GT(soft, 0u) << "a soft brush leaves partial coverage";
     EXPECT_EQ(0u, changedOutside) << "texels the stroke does not cover keep their values";
     EXPECT_EQ(0u, offOver) << "covered texels are the paint over the base, not its view resampled";
+}
+
+namespace {
+// Stores source as a viewer's prepare() would, and counts its texels of partial alpha, and of
+// those the ones whose colour exceeds the alpha, which a premultiplied colour never does.
+void
+countStoredTexels(const LiveTextureSource& source,
+                  double time,
+                  std::size_t* soft,
+                  std::size_t* exceeding)
+{
+    std::atomic<int> failed(-1);
+    std::thread preparer([&]() { failed = LiveTextureStore::instance().prepare(LiveTextureSourceList(1, source), time); });
+    EXPECT_TRUE(pumpUntil([&]() { return failed.load() != -1; }, 60000));
+    preparer.join();
+    ASSERT_EQ(0, failed.load());
+    std::vector<std::string> uris;
+    if (source.isUdim()) {
+        for (int tile : source.getTiles(time)) {
+            uris.push_back(source.getTileUri(time, tile));
+        }
+    } else {
+        uris.push_back(source.getUri(time));
+    }
+    ASSERT_FALSE(uris.empty());
+    *soft = 0;
+    *exceeding = 0;
+    for (const std::string& uri : uris) {
+        const LiveTextureBufferConstPtr buffer = LiveTextureStore::instance().find(uri);
+        ASSERT_TRUE(bool(buffer)) << uri;
+        for (int y = 0; y < buffer->getHeight(); ++y) {
+            const float* row = buffer->getRow(y);
+            for (int x = 0; x < buffer->getWidth(); ++x) {
+                const float* t = row + std::size_t(x) * 4;
+                if ((t[3] > 0.05f) && (t[3] < 0.95f)) {
+                    ++*soft;
+                    for (int c = 0; c < 3; ++c) {
+                        if (t[c] > t[3] + 1e-3f) {
+                            ++*exceeding;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+} // anonymous namespace
+
+TEST_F(GeoTexturePaintTest, OverBaseWithNoBaseIsServedPremultiplied)
+{
+    NodePtr quads;
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(GeoTexturePaintTestQuadsLayout(), &quads, &session);
+    ASSERT_TRUE(bool(paint));
+    getKnob<KnobChoice>(paint, kTexturePaintParamOutputMode)->setValueFromID("overBase", 0);
+    ASSERT_EQ(TexturePaintBase::eOutputModeOverBase, getPaint(paint)->getOutputMode());
+    RotoStrokeItemPtr green = addBrushStroke(paint, session, eRotoStrokeTypeSolid, "green", 1. / 3., 0.5);
+    setColor(green, 0., 1., 0.);
+    green->getBrushHardnessKnob()->setValue(0.);
+    const KnobBoolPtr idle = getKnob<KnobBool>(paint, kTexturePaintParamPaintIdle);
+    ASSERT_TRUE(bool(idle));
+    EXPECT_TRUE(pumpUntil([&]() { return idle->getValue(); }, 30000));
+
+    const double time = paint->getRotoContext()->getTimelineCurrentTime();
+    LiveTextureSource source;
+    std::string error;
+    ASSERT_TRUE(SceneNodeAuthoring::getOwnLiveTextureSource(*paint->getEffectInstance(), *paint->getEffectInstance(), "rgba", &source, &error));
+    ASSERT_TRUE(SceneNodeAuthoring::isPremultipliedPaintSource(source));
+    source.premultiplied = SceneNodeAuthoring::isPremultipliedPaintSource(source);
+
+    std::size_t soft = 0;
+    std::size_t exceeding = 0;
+    countStoredTexels(source, time, &soft, &exceeding);
+    EXPECT_GT(soft, 0u) << "a soft brush leaves partial coverage";
+    EXPECT_EQ(0u, exceeding) << "with no base the colour is the paint scaled by its coverage";
 }

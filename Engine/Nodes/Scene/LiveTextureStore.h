@@ -340,6 +340,13 @@ public:
         std::size_t heldRewrites = 0;
         std::size_t heldRewritesUntargeted = 0;
         std::size_t heldTexturesWritten = 0;
+        // Since the process began: the prepare() calls that waited for a pin, the nanoseconds they
+        // waited in all, and those an abort ended first. Then the last such wait, and the nodes pinned now.
+        std::size_t pinWaits = 0;
+        std::uint64_t pinWaitNs = 0;
+        std::size_t pinWaitAborts = 0;
+        std::uint64_t lastPinWaitNs = 0;
+        std::size_t pinnedNodes = 0;
     };
 
     Stats getStats() const;
@@ -599,6 +606,10 @@ private:
     std::atomic<std::size_t> _heldRewrites { 0 };
     std::atomic<std::size_t> _heldRewritesUntargeted { 0 };
     std::atomic<std::size_t> _heldTexturesWritten { 0 };
+    std::atomic<std::size_t> _pinWaits { 0 };
+    std::atomic<std::uint64_t> _pinWaitNs { 0 };
+    std::atomic<std::size_t> _pinWaitAborts { 0 };
+    std::atomic<std::uint64_t> _lastPinWaitNs { 0 };
     std::size_t _byteBudget;
     std::atomic<std::size_t> _maxConcurrentRenders { 0 };
     std::atomic<std::size_t> _peakConcurrentRenders { 0 };

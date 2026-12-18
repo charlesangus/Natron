@@ -206,6 +206,13 @@ protected:
                              const std::function<bool()>& cancelled,
                              std::string* warning,
                              std::string* error) OVERRIDE FINAL;
+    virtual bool prepareFrameBase(int tile,
+                                  double frame,
+                                  ViewIdx view,
+                                  const std::function<bool()>& cancelled,
+                                  std::string* warning,
+                                  std::string* error) OVERRIDE FINAL;
+    virtual std::string getFrameBasePath(const std::string& purpose, int tile, double frame) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual std::vector<std::string> getBaseFiles() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual std::vector<KnobStringPtr> getBaseRecordKnobs() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual std::vector<KnobOutputFilePtr> getBasePathKnobs() const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -240,8 +247,15 @@ private:
     U64 getLookBaseKey(double textureTime) const WARN_UNUSED_RETURN;
     // The look base file of key at tile, which may be "<UDIM>".
     static std::string lookBaseFileName(const std::string& directory, U64 key, const std::string& tile) WARN_UNUSED_RETURN;
-    // The look base file of tile at time, empty when there is none.
-    std::string getLookBasePath(int tile, double time) const WARN_UNUSED_RETURN;
+    // The look base file of tile at textureTime, empty when there is none.
+    std::string getLookBasePath(int tile, double textureTime) const WARN_UNUSED_RETURN;
+    // Bakes the look base of tile at textureTime unless it is there already, as prepareBase().
+    bool prepareLookBase(int tile,
+                         double textureTime,
+                         ViewIdx view,
+                         const std::function<bool()>& cancelled,
+                         std::string* warning,
+                         std::string* error);
 
     PrimSelector _primPattern;
     KnobStringWPtr _uvPrimvar;

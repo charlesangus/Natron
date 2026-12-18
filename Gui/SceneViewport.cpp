@@ -114,6 +114,7 @@
 #include "Engine/LargeBuffer.h"
 #include "Engine/Node.h"
 #include "Engine/NodeCreationStageLog.h"
+#include "Engine/Nodes/Geometry/GeoAttribPaint.h"
 #include "Engine/Nodes/Geometry/GeoEdit.h"
 #include "Engine/Nodes/Geometry/GeoNodeHandles.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
@@ -148,6 +149,7 @@
 #include "Engine/Nodes/Scene/TexturePaintBase.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
+#include "Engine/Nodes/Scene/USDTexturePaint.h"
 #include "Engine/Nodes/Scene/USDTexturePaintBaker.h"
 #include "Engine/Nodes/Scene/USDTexturePaintCache.h"
 #include "Engine/Nodes/Scene/USDTexturePaintInteract.h"
@@ -1465,6 +1467,8 @@ struct SceneViewportRenderer::Implementation {
     std::deque<SceneViewportRenderer::FrameTimes> frameTimes;
     SceneViewportRenderer::FrameTimes frameNow;
     std::atomic<quint64> livePatchUploads { 0 };
+    // The live-texture identifiers the engine's materials recorded, as of the last frame.
+    std::atomic<quint64> liveIdentifiers { 0 };
     // The live paint deliveries written, composed on the device and in host memory.
     std::atomic<quint64> liveDeviceDeliveries { 0 };
     std::atomic<quint64> liveHostDeliveries { 0 };
@@ -2938,6 +2942,7 @@ struct SceneViewportRenderer::Implementation {
     {
         frameNow.endNs = steadyNs();
         frameNow.passes = passes;
+        liveIdentifiers.store(engineInstanceId.empty() ? 0 : StormTextureBudget::getLiveTextureIdentifierCount(engineInstanceId), std::memory_order_relaxed);
         std::lock_guard<std::mutex> lock(frameTimesMutex);
         frameTimes.push_back(frameNow);
         while (frameTimes.size() > kFrameTimesKept) {
@@ -7103,6 +7108,12 @@ quint64
 SceneViewportRenderer::getLivePatchReadbacks() const
 {
     return _imp->livePaint ? _imp->livePaint->readbacks() : 0;
+}
+
+quint64
+SceneViewportRenderer::getLiveIdentifierCount() const
+{
+    return _imp->liveIdentifiers.load(std::memory_order_relaxed);
 }
 
 quint64
@@ -13810,7 +13821,8 @@ struct SceneViewport::Implementation {
         return dynamic_cast<USDEditTransform*>((*node)->getEffectInstance().get());
     }
 
-    TexturePaintBase* getPaintNode(NodePtr* node) const
+    // The texture paint node whose panel is open, whatever the tool: what it has painted shows.
+    TexturePaintBase* getPanelPaintNode(NodePtr* node) const
     {
         *node = paintNodeProvider ? paintNodeProvider() : NodePtr();
         if (!*node) {
@@ -13818,6 +13830,32 @@ struct SceneViewport::Implementation {
         }
 
         return dynamic_cast<TexturePaintBase*>((*node)->getEffectInstance().get());
+    }
+
+    // Whether the Node Handle tool shows node's own controls, which a paint node's painting is.
+    bool isNodeHandleOf(const NodePtr& node) const
+    {
+        return node && (renderer.getTransformTool() == SceneTransform::eToolNodeHandle) && transformNodeProvider && (transformNodeProvider() == node);
+    }
+
+    // The panel's texture paint node while it is the Node Handle tool's node; under any other tool
+    // nothing paints, so that no press is taken by both the paint and a gizmo.
+    TexturePaintBase* getPaintNode(NodePtr* node) const
+    {
+        TexturePaintBase* effect = getPanelPaintNode(node);
+        if (!effect || !isNodeHandleOf(*node)) {
+            node->reset();
+
+            return nullptr;
+        }
+
+        return effect;
+    }
+
+    // The GeoAttribPaint the view paints with, under the same rule as getPaintNode().
+    bool attribPaintActive() const
+    {
+        return attribPaint && isNodeHandleOf(attribPaint->target());
     }
 
     /**
@@ -15810,8 +15848,24 @@ SceneViewport::SceneViewport(QWidget* parent)
                 if (liveTextures.empty()) {
                     ok = imp->renderer.syncScene(payload, &error, serial);
                 } else {
-                    LiveTextureStore::instance().prepare(liveTextures, frame);
+                    // A prepare waiting for a pinned node would otherwise hold back every newer
+                    // request and quit, which make this one stale.
+                    bool superseded = false;
+                    LiveTextureStore::instance().prepare(liveTextures, frame, [&newerRequest, &superseded]() {
+                        superseded = superseded || newerRequest();
+
+                        return superseded;
+                    });
                     liveTextures.clear();
+                    if (superseded) {
+                        std::lock_guard<std::mutex> lock(imp->queueMutex);
+                        if ((framingId != 0) && (imp->pendingFramingId == 0)) {
+                            imp->pendingFramingId = framingId;
+                            imp->pendingFramingSelection.swap(framingSelection);
+                        }
+                        imp->pendingPivot = imp->pendingPivot || pivot;
+                        continue;
+                    }
                     ok = imp->renderer.syncScene(payload, frame, framesPerSecond, &error, serial);
                 }
                 const QString qerror = QString::fromStdString(error);
@@ -16030,6 +16084,18 @@ SceneViewport::publishPaintCounters()
     setProperty("natronLiveLookupsUnrecorded", QVariant::fromValue<qulonglong>(lookups.unrecorded));
     setProperty("natronLiveLookupsUnheld", QVariant::fromValue<qulonglong>(lookups.unheld));
     setProperty("natronLiveLookupsMismatched", QVariant::fromValue<qulonglong>(lookups.mismatched));
+    setProperty("natronStormLookupAllocations", QVariant::fromValue<qulonglong>(lookups.allocated));
+    setProperty("natronLiveIdentifiers", QVariant::fromValue<qulonglong>(_imp->renderer.getLiveIdentifierCount()));
+    setProperty("natronLiveIdentifiersAllViewers", QVariant::fromValue<qulonglong>(StormTextureBudget::getLiveTextureIdentifierCount(std::string())));
+    setProperty("natronLivePinWaits", QVariant::fromValue<qulonglong>(stats.pinWaits));
+    setProperty("natronLivePinWaitMs", (double)stats.pinWaitNs / 1e6);
+    setProperty("natronLiveLastPinWaitMs", (double)stats.lastPinWaitNs / 1e6);
+    setProperty("natronLivePinWaitAborts", QVariant::fromValue<qulonglong>(stats.pinWaitAborts));
+    setProperty("natronLivePinnedNodes", QVariant::fromValue<qulonglong>(stats.pinnedNodes));
+    const TexturePaintBase::LiveAdoptStats adopt = TexturePaintBase::getLiveAdoptStats();
+    setProperty("natronLiveSyncLost", QVariant::fromValue<qulonglong>(adopt.syncLost));
+    setProperty("natronLiveSyncIncomplete", QVariant::fromValue<qulonglong>(adopt.syncIncomplete));
+    setProperty("natronPenUpSyncsRunning", QVariant::fromValue<qulonglong>(adopt.penUpSyncsRunning));
     setProperty("natronCountersPublishedMs", QVariant::fromValue<qlonglong>(QDateTime::currentMSecsSinceEpoch()));
 }
 
@@ -19806,6 +19872,13 @@ SceneViewport::getHandleNode() const
     return _imp->transformNodeProvider ? _imp->transformNodeProvider() : NodePtr();
 }
 
+// Whether node paints in the view, which is its Node Handle.
+static bool
+paintsAsNodeHandle(const NodePtr& node)
+{
+    return node && (dynamic_cast<const TexturePaintBase*>(node->getEffectInstance().get()) || (node->getPluginID() == PLUGINID_NATRON_GEOATTRIBPAINT));
+}
+
 bool
 SceneViewport::drawsHandleOf(const NodePtr& node) const
 {
@@ -19816,6 +19889,17 @@ SceneViewport::drawsHandleOf(const NodePtr& node) const
         return !_imp->geometryContext;
     }
     const std::string id = node->getPluginID();
+    if (id == PLUGINID_NATRON_USDTEXTUREPAINT) {
+        return !_imp->geometryContext;
+    }
+    // A GeoTexturePaint's output is its texture, so the view of it shows the geometry it binds to
+    // as a scene, outside the geometry context.
+    if (dynamic_cast<const TexturePaintBase*>(node->getEffectInstance().get())) {
+        return true;
+    }
+    if (id == PLUGINID_NATRON_GEOATTRIBPAINT) {
+        return _imp->geometryContext;
+    }
     if (!_imp->geometryContext || ((id != PLUGINID_NATRON_GEOTRANSFORM) && (id != PLUGINID_NATRON_GEOUVPROJECT) && (id != PLUGINID_NATRON_GEOPRIMITIVE))) {
         return false;
     }
@@ -19861,12 +19945,22 @@ SceneViewport::setTransformTool(int tool)
     if (_imp->handle != SceneGizmo::kNoHandle) {
         return;
     }
+    followOpenedPaintNode();
+    // A stroke under way ends as the paint it began as.
+    if (_imp->painting || (_imp->throughHandle != PaintThroughHandles::eHandleNone) || (_imp->attribPaint && _imp->attribPaint->isBusy())) {
+        return;
+    }
     if ((tool == SceneTransform::eToolNodeHandle) && !getHandleNode()) {
         return;
     }
     _imp->renderer.setTransformTool(tool);
     _imp->renderer.setHighlightedTransformHandle(SceneGizmo::kNoHandle);
     _imp->editedPivotDirty = true;
+    // Painting turns on and off with the tool.
+    if (_imp->paintHostNode.lock()) {
+        maybePreparePaint();
+        schedulePaintRefresh();
+    }
     publishState();
     update();
 }
@@ -19882,6 +19976,15 @@ SceneViewport::leaveNodeHandleToolWithoutNode()
 {
     if ((_imp->renderer.getTransformTool() == SceneTransform::eToolNodeHandle) && !getHandleNode()) {
         setTransformTool(SceneTransform::eToolSelect);
+    }
+}
+
+void
+SceneViewport::followOpenedPaintNode()
+{
+    const NodePtr node = getHandleNode();
+    if (paintsAsNodeHandle(node) && (node.get() != _imp->shownHandleNode)) {
+        refreshTransformHandles();
     }
 }
 
@@ -20832,6 +20935,12 @@ SceneViewport::refreshComponentHandles()
     if (_imp->renderer.isComponentTransformDrag()) {
         return;
     }
+    // A press under a paint node's Node Handle paints, so no component handle may take it.
+    if ((_imp->renderer.getTransformTool() == SceneTransform::eToolNodeHandle) && paintsAsNodeHandle(getHandleNode())) {
+        _imp->renderer.clearComponentHandles();
+
+        return;
+    }
     NodePtr node;
     KnobStringPtr knob;
     GeoEditData data;
@@ -21080,9 +21189,23 @@ SceneViewport::refreshTransformHandles()
     USDEditTransform* effect = _imp->getTransformNode(&node);
     if (node.get() != _imp->shownHandleNode) {
         _imp->shownHandleNode = node.get();
-        // A panel opening or closing changes the node; this runs from paints, so the tool and the
-        // bars hear of it after.
-        const auto onHandleNodeChanged = [this]() {
+        // A paint node's panel opening is a wish to paint, which only its Node Handle does. The
+        // tool turns at once, so that a tool picked before the next paint is not overridden by it.
+        const bool paintOpened = paintsAsNodeHandle(node) && (_imp->handle == SceneGizmo::kNoHandle) && !_imp->painting
+            && (_imp->throughHandle == PaintThroughHandles::eHandleNone) && !(_imp->attribPaint && _imp->attribPaint->isBusy());
+        if (paintOpened) {
+            _imp->renderer.setTransformTool(SceneTransform::eToolNodeHandle);
+            _imp->renderer.setHighlightedTransformHandle(SceneGizmo::kNoHandle);
+            _imp->editedPivotDirty = true;
+        }
+        // A panel opening or closing changes the node; this runs from paints, so the bars hear of
+        // it after.
+        const NodeWPtr opened = node;
+        const auto onHandleNodeChanged = [this, opened, paintOpened]() {
+            const NodePtr paintNode = opened.lock();
+            if (paintOpened && paintNode && (paintNode == getHandleNode()) && (getTransformTool() == SceneTransform::eToolNodeHandle)) {
+                setTransformTool(SceneTransform::eToolNodeHandle);
+            }
             leaveNodeHandleToolWithoutNode();
             syncDisplayActions();
         };
@@ -22380,7 +22503,7 @@ SceneViewport::paintOverlay(QPainter& painter)
     }
     SceneViewportRenderer::CameraPose pose;
     drawPaintOverlays(painter, _imp->renderer.getViewPose(w, h, &pose), pose);
-    if (_imp->attribPaint) {
+    if (_imp->attribPaintActive()) {
         _imp->attribPaint->drawOverlay(painter, _imp->attribPaintView(this), _imp->cursorPos, _imp->cursorInside, _imp->attribPaintDisplayed());
     }
     if (!_imp->transformMessage.isEmpty()) {
@@ -22574,7 +22697,7 @@ void
 SceneViewport::followPaintNode()
 {
     NodePtr node;
-    TexturePaintBase* effect = _imp->getPaintNode(&node);
+    TexturePaintBase* effect = _imp->getPanelPaintNode(&node);
     if (node == _imp->paintHostNode.lock()) {
         return;
     }
@@ -22656,7 +22779,7 @@ SceneViewport::refreshPaintOverlays()
 {
     _imp->paintRefreshTimer->stop();
     NodePtr node;
-    TexturePaintBase* effect = _imp->getPaintNode(&node);
+    TexturePaintBase* effect = _imp->getPanelPaintNode(&node);
     if (!effect) {
         ++_imp->paintEpoch;
         _imp->abortPaintJob();
@@ -22718,7 +22841,13 @@ SceneViewport::refreshPaintOverlays()
         anyRender |= entry.render;
         job.sessions.push_back(std::move(entry));
     }
-    {
+    // The paint-through preview is one of the controls painting shows.
+    if (!_imp->isNodeHandleOf(node)) {
+        if (_imp->throughPreview.request.input >= 0) {
+            _imp->throughPreview = Implementation::ThroughPreview();
+            update();
+        }
+    } else {
         const qreal dpr = devicePixelRatio();
         SceneViewportRenderer::CameraPose pose;
         if (_imp->renderer.getViewPose(std::max(1, int(width() * dpr)), std::max(1, int(height() * dpr)), &pose)) {
@@ -22810,7 +22939,7 @@ SceneViewport::drawPaintOverlays(QPainter& painter,
 {
     drawPaintThroughPreview(painter, poseKnown, pose);
     NodePtr node;
-    TexturePaintBase* effect = _imp->getPaintNode(&node);
+    TexturePaintBase* effect = _imp->getPanelPaintNode(&node);
     int quads = 0;
     // The buffers were painted through a camera; once the view moved away they are not drawn, and the bake landing shows the paint.
     if (effect && poseKnown) {
@@ -22828,7 +22957,8 @@ SceneViewport::drawPaintOverlays(QPainter& painter,
     setProperty("natronScenePaintOverlayCount", quads);
 
     QVariantList ring;
-    const RotoPaintInteractPtr paint = effect ? effect->getPaintInteract() : RotoPaintInteractPtr();
+    // The brush and the clone source are drawn only where a press would paint.
+    const RotoPaintInteractPtr paint = (effect && _imp->isNodeHandleOf(node)) ? effect->getPaintInteract() : RotoPaintInteractPtr();
     if (paint && _imp->cursorInside && isPaintBrushTool(paint->selectedTool)) {
         const double radius = std::max(1., paint->sizeSpinbox.lock()->getValue() / 2. / devicePixelRatio());
         painter.save();
@@ -23111,6 +23241,7 @@ SceneViewport::mousePressEvent(QMouseEvent* e)
         return;
     }
     clearHover(true);
+    followOpenedPaintNode();
     // A handle drag is still to be written, and this press would start over it.
     if (_imp->handleEndOwed) {
         e->accept();
@@ -23124,7 +23255,7 @@ SceneViewport::mousePressEvent(QMouseEvent* e)
 
             return;
         }
-        if (_imp->attribPaint->target()) {
+        if (_imp->attribPaintActive()) {
             const Qt::KeyboardModifiers modifiers = mouseBindingModifiers(e->modifiers(), _imp->spaceHeld);
             const bool navigationBinding = viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DTumble, modifiers, e->button())
                 || viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DPan, modifiers, e->button()) || viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DDolly, modifiers, e->button());
@@ -23237,6 +23368,9 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
 {
     _imp->cursorPos = e->position();
     _imp->cursorInside = true;
+    if (e->buttons() == Qt::NoButton) {
+        followOpenedPaintNode();
+    }
     if (_imp->paintHostNode.lock()) {
         updateOverlay();
     }
@@ -23692,7 +23826,7 @@ SceneViewport::closePaintSession()
 {
     endPaint();
     NodePtr node;
-    if (TexturePaintBase* effect = _imp->getPaintNode(&node)) {
+    if (TexturePaintBase* effect = _imp->getPanelPaintNode(&node)) {
         const bool hadSession = (bool)effect->getViewInteract()->getCurrentSession();
         (void)effect->getViewInteract()->closeSession(_imp->frame);
         if (hadSession) {
@@ -24346,7 +24480,7 @@ SceneViewport::wheelEvent(QWheelEvent* e)
     const QPoint angle = e->angleDelta();
     const double steps = ((angle.y() != 0) ? angle.y() : angle.x()) / 120.;
 
-    if (_imp->attribPaint && _imp->attribPaint->wheel(steps, e->modifiers(), _imp->undoHistory.data(), _imp->frame)) {
+    if (_imp->attribPaintActive() && _imp->attribPaint->wheel(steps, e->modifiers(), _imp->undoHistory.data(), _imp->frame)) {
         e->accept();
 
         return;
@@ -24432,7 +24566,7 @@ SceneViewport::event(QEvent* e)
             return true;
         }
         NodePtr paintNode;
-        if (matchesKeyBinding(kShortcutIDActionViewer3DBakePaint, k->modifiers(), k->key()) && _imp->getPaintNode(&paintNode)) {
+        if (matchesKeyBinding(kShortcutIDActionViewer3DBakePaint, k->modifiers(), k->key()) && _imp->getPanelPaintNode(&paintNode)) {
             e->accept();
 
             return true;
@@ -24458,6 +24592,9 @@ SceneViewport::event(QEvent* e)
             }
         }
         if (e->type() == QEvent::TabletPress) {
+            if (!_imp->painting && (_imp->throughHandle == PaintThroughHandles::eHandleNone)) {
+                followOpenedPaintNode();
+            }
             // Accepted here, the press does not come back as a mouse press that would tumble.
             if (!_imp->painting && (_imp->throughHandle == PaintThroughHandles::eHandleNone) && !_imp->handleEndOwed && pressSetsCloneSource(t->position(), t->button(), t->modifiers())) {
                 t->accept();
@@ -24469,7 +24606,7 @@ SceneViewport::event(QEvent* e)
                 || viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DDolly, modifiers, Qt::LeftButton);
             if (_imp->attribPaint && !_imp->painting && (t->button() == Qt::LeftButton) && !navigationBinding && (_imp->handle == SceneGizmo::kNoHandle)) {
                 _imp->attribPaint->followTarget();
-                if (_imp->attribPaint->target()
+                if (_imp->attribPaintActive()
                     && _imp->attribPaint->press(_imp->attribPaintView(this), t->position(), t->pressure(), paintTimestamp(t), _imp->frame, Qt::LeftButton, t->modifiers(), true, _imp->attribPaintDisplayed())) {
                     clearGesture();
                     t->accept();
@@ -24526,7 +24663,7 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
         }
     }
     NodePtr paintNode;
-    if (matchesKeyBinding(kShortcutIDActionViewer3DBakePaint, e->modifiers(), e->key()) && _imp->getPaintNode(&paintNode)) {
+    if (matchesKeyBinding(kShortcutIDActionViewer3DBakePaint, e->modifiers(), e->key()) && _imp->getPanelPaintNode(&paintNode)) {
         closePaintSession();
         e->accept();
 

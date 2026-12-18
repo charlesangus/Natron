@@ -103,6 +103,7 @@ struct TexturePaintDirectStrokeCounts;
 struct TexturePaintPrepare;
 struct TexturePaintPrepareRequest;
 class PaintMeshSource;
+class TexelPages;
 
 namespace SceneRaster {
 struct ExplicitCamera;
@@ -459,6 +460,8 @@ public:
         // Adopted, then given up by the pen-up sync: a sync that failed, or a rewrite it left incomplete.
         quint64 syncLost = 0;
         quint64 syncIncomplete = 0;
+        // Pen-up syncs running now in every node, a pen-up's paint counting as one until its sync starts.
+        quint64 penUpSyncsRunning = 0;
     };
 
     static LiveAdoptStats getLiveAdoptStats() WARN_UNUSED_RETURN;
@@ -1308,6 +1311,27 @@ protected:
         return true;
     }
 
+    /**
+     * @brief As prepareBase() and getBasePath(), but for the base as it is at frame whatever the
+     * texture mode, which a Clone from the base reads at its Time Offset's frame.
+     **/
+    virtual bool prepareFrameBase(int tile,
+                                  double frame,
+                                  ViewIdx view,
+                                  const std::function<bool()>& cancelled,
+                                  std::string* warning,
+                                  std::string* error)
+    {
+        return prepareBase(tile, frame, view, cancelled, warning, error);
+    }
+
+    virtual std::string getFrameBasePath(const std::string& purpose,
+                                         int tile,
+                                         double frame) const WARN_UNUSED_RETURN
+    {
+        return getBasePath(purpose, tile, frame);
+    }
+
     // Whether a tile with no base file starts from the meshes' constant colour, else from transparent black.
     virtual bool hasConstantBase() const WARN_UNUSED_RETURN
     {
@@ -1626,6 +1650,17 @@ private:
                                TexelSplat::Stroke* stroke,
                                std::string* warning,
                                std::string* error);
+
+    /**
+     * @brief The base a Clone stroke whose Source is the base reads when its Time Offset gives
+     * frame: direct's own base at direct's time, else pages over the base built at frame, made on
+     * first use and kept on direct under the shared texel budget. Under direct's mutex. Null with
+     * *error set when the base cannot be made, null with *error empty once cancelled.
+     **/
+    TexelPages* getDirectFrameBase(USDTexturePaintDirect& direct,
+                                   double frame,
+                                   const std::function<bool()>& cancelled,
+                                   std::string* error);
 
     // Has catchUpDirectPaint() run on the main thread, once for any number of calls before it. Any thread.
     void scheduleDirectCatchUp();

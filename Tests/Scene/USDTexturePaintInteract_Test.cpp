@@ -56,6 +56,7 @@
 #include "Engine/RotoLayer.h"
 #include "Engine/RotoPaintInteract.h"
 #include "Engine/RotoStrokeItem.h"
+#include "Engine/TimeLine.h"
 
 NATRON_NAMESPACE_USING
 
@@ -208,6 +209,17 @@ protected:
         KnobChoicePtr mode = std::dynamic_pointer_cast<KnobChoice>(_node->getKnobByName(kUSDTexturePaintParamTextureMode));
         ASSERT_TRUE(bool(mode));
         mode->setValue(textureMode);
+    }
+
+    // The current frame at frame and the toolbar's Time Offset at offset, relative.
+    void offsetFrom(int frame,
+                    int offset)
+    {
+        getApp()->getTimeLine()->seekFrame(frame, false, NULL, eTimelineChangeReasonOtherSeek);
+        ASSERT_EQ((double)frame, time());
+        const RotoPaintInteractPtr paint = _effect->getPaintInteract();
+        paint->timeOffsetModeChoice.lock()->setValue(0);
+        paint->timeOffsetSpinBox.lock()->setValue(offset);
     }
 
     RotoStrokeItemPtr lastStroke() const
@@ -463,6 +475,50 @@ TEST_F(USDTexturePaintInteractTest, StaticModeRevealsTheFramePaintedAt)
     ASSERT_TRUE(bool(painted));
     EXPECT_EQ(1, painted->getTimeOffsetModeKnob()->getValue()) << "absolute";
     EXPECT_EQ((int)std::floor(time() + 0.5), painted->getTimeOffsetKnob()->getValue());
+}
+
+TEST_F(USDTexturePaintInteractTest, StaticModeClonesFromTheOffsetFrame)
+{
+    ASSERT_TRUE(_effect != nullptr);
+    revealFromBg2(USDTexturePaint::eTextureModeStatic);
+    pickTool(_effect->getPaintInteract()->cloneAction.lock());
+    offsetFrom(5, 3);
+
+    stroke(cameraAt(5.), 0.25, 0.5);
+    const RotoStrokeItemPtr painted = lastStroke();
+    ASSERT_TRUE(bool(painted));
+    EXPECT_EQ(1, painted->getTimeOffsetModeKnob()->getValue()) << "absolute";
+    EXPECT_EQ(2, painted->getTimeOffsetKnob()->getValue()) << "three frames before the one painted at";
+}
+
+TEST_F(USDTexturePaintInteractTest, StaticModeClonesTheBaseFromTheOffsetFrame)
+{
+    ASSERT_TRUE(_effect != nullptr);
+    revealFromBg2(USDTexturePaint::eTextureModeStatic);
+    const RotoPaintInteractPtr paint = _effect->getPaintInteract();
+    pickTool(paint->cloneAction.lock());
+    paint->sourceTypeChoice.lock()->setValue(1);
+    offsetFrom(5, 3);
+
+    stroke(cameraAt(5.), 0.25, 0.5);
+    const RotoStrokeItemPtr painted = lastStroke();
+    ASSERT_TRUE(bool(painted));
+    EXPECT_EQ(1, painted->getTimeOffsetModeKnob()->getValue()) << "absolute";
+    EXPECT_EQ(2, painted->getTimeOffsetKnob()->getValue());
+}
+
+TEST_F(USDTexturePaintInteractTest, AnimatedModeKeepsTheCloneOffset)
+{
+    ASSERT_TRUE(_effect != nullptr);
+    revealFromBg2(USDTexturePaint::eTextureModeAnimated);
+    pickTool(_effect->getPaintInteract()->cloneAction.lock());
+    offsetFrom(5, 3);
+
+    stroke(cameraAt(5.), 0.25, 0.5);
+    const RotoStrokeItemPtr painted = lastStroke();
+    ASSERT_TRUE(bool(painted));
+    EXPECT_EQ(0, painted->getTimeOffsetModeKnob()->getValue()) << "relative";
+    EXPECT_EQ(3, painted->getTimeOffsetKnob()->getValue());
 }
 
 TEST_F(USDTexturePaintInteractTest, AnimatedModeFollowsTheCameraPerFrame)

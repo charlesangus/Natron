@@ -959,7 +959,12 @@ LiveTextureStore::getStats() const
     stats.heldRewrites = _heldRewrites.load(std::memory_order_relaxed);
     stats.heldRewritesUntargeted = _heldRewritesUntargeted.load(std::memory_order_relaxed);
     stats.heldTexturesWritten = _heldTexturesWritten.load(std::memory_order_relaxed);
+    stats.pinWaits = _pinWaits.load(std::memory_order_relaxed);
+    stats.pinWaitNs = _pinWaitNs.load(std::memory_order_relaxed);
+    stats.pinWaitAborts = _pinWaitAborts.load(std::memory_order_relaxed);
+    stats.lastPinWaitNs = _lastPinWaitNs.load(std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(_mutex);
+    stats.pinnedNodes = _pinCounts.size();
     stats.bytes = _byteSize;
     stats.versions = _entries.size();
     std::map<std::string, std::size_t> perKey;
@@ -1437,11 +1442,24 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
 
             return false;
         };
-        while (pinned()) {
-            if (aborted && aborted()) {
-                return 0;
+        if (pinned()) {
+            const std::chrono::steady_clock::time_point waitFrom = std::chrono::steady_clock::now();
+            const auto noteWait = [this, waitFrom]() {
+                const std::uint64_t ns = (std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - waitFrom).count();
+                _pinWaits.fetch_add(1, std::memory_order_relaxed);
+                _pinWaitNs.fetch_add(ns, std::memory_order_relaxed);
+                _lastPinWaitNs.store(ns, std::memory_order_relaxed);
+            };
+            while (pinned()) {
+                if (aborted && aborted()) {
+                    noteWait();
+                    _pinWaitAborts.fetch_add(1, std::memory_order_relaxed);
+
+                    return 0;
+                }
+                _unpinned.wait_for(lock, std::chrono::milliseconds(10));
             }
-            _unpinned.wait_for(lock, std::chrono::milliseconds(10));
+            noteWait();
         }
         for (const std::string& uri : uris) {
             ++_pinned[uri];

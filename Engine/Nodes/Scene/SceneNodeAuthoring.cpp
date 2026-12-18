@@ -2968,9 +2968,8 @@ isPremultipliedPaintSource(const LiveTextureSource& source)
 {
     const NodePtr node = source.node.lock();
     const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
-    const TexturePaintBase* const paint = dynamic_cast<const TexturePaintBase*>(effect.get());
 
-    return paint && (paint->getOutputMode() == TexturePaintBase::eOutputModePaintOnly);
+    return dynamic_cast<const TexturePaintBase*>(effect.get()) != 0;
 }
 
 LiveTextureSource

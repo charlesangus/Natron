@@ -111,6 +111,9 @@ struct StormLiveTextureLookups {
     uint64_t unrecorded = 0;
     uint64_t unheld = 0;
     uint64_t mismatched = 0;
+    // Lookups, of stormLiveTextures() and stormHeldLiveTextures(), that left Storm a texture object
+    // no material held and none had loaded.
+    uint64_t allocated = 0;
 };
 StormLiveTextureLookups getStormLiveTextureLookups();
 

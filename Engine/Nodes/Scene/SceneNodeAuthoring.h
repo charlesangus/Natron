@@ -208,10 +208,11 @@ void appendLiveTextureSource(const LiveTextureSource& source,
                              ContentHasher* h);
 
 /**
- * @brief Whether the image source reads is a texture paint's Paint Only output, whose colour is
- * already multiplied by its coverage. A consumer whose shader does not multiply the colour by the
- * alpha itself sets LiveTextureSource::premultiplied from it, so that the store serves the colour
- * as rendered.
+ * @brief Whether the image source reads is a texture paint's output, in either output mode, whose
+ * colour is already multiplied by its alpha: Paint Only by the stroke coverage, Over Base by the
+ * composite's alpha, which with no base is the stroke coverage too. A consumer whose shader does
+ * not multiply the colour by the alpha itself sets LiveTextureSource::premultiplied from it, so
+ * that the store serves the colour as rendered.
  **/
 bool isPremultipliedPaintSource(const LiveTextureSource& source);
 

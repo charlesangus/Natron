@@ -123,6 +123,7 @@
 #include "Engine/RotoStrokeItem.h"
 #include "Engine/RotoUndoCommand.h"
 #include "Engine/SceneDisplaySource.h"
+#include "Engine/TimeLine.h"
 #include "Engine/UndoCommand.h"
 #include "Engine/ViewIdx.h"
 
@@ -6481,6 +6482,102 @@ TEST_F(USDTexturePaintTest, StaticRevealThroughCameraKeepsTheFramePaintedAt)
     EXPECT_NEAR(reference.rgba[0], ten.rgba[0], 0.02);
 }
 
+// kTwoQuads whose red quad's colour is keyed: blue at frame 1, red at 2 and green at 5.
+const char* const kTwoQuadsAnimatedRed = R"usda(#usda 1.0
+(
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    def Mesh "Red" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-2, -2, 0), (0, -2, 0), (0, 2, 0), (-2, 2, 0)]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+            interpolation = "vertex"
+        )
+        rel material:binding = </World/Looks/Red>
+    }
+
+    def Mesh "Blue" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(0, -2, 0), (2, -2, 0), (2, 2, 0), (0, 2, 0)]
+        texCoord2f[] primvars:st = [(1, 0), (2, 0), (2, 1), (1, 1)] (
+            interpolation = "vertex"
+        )
+        rel material:binding = </World/Looks/Blue>
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Red"
+        {
+            token outputs:surface.connect = </World/Looks/Red/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor.timeSamples = {
+                    1: (0, 0, 1),
+                    2: (1, 0, 0),
+                    5: (0, 1, 0),
+                }
+                token outputs:surface
+            }
+        }
+
+        def Material "Blue"
+        {
+            token outputs:surface.connect = </World/Looks/Blue/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0, 0, 1)
+                token outputs:surface
+            }
+        }
+    }
+}
+)usda";
+
+TEST_F(USDTexturePaintTest, StaticCloneFromTheBaseReadsTheBaseAtItsFrame)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedScene(dir, kTwoQuadsAnimatedRed, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    getKnob<KnobChoice>(paint, kUSDTexturePaintParamTextureMode)->setValueFromID("static", 0);
+    getKnob<KnobChoice>(paint, kUSDTexturePaintParamOutputMode)->setValueFromID("overBase", 0);
+    USDTexturePaint::setSessionPaintModel(session, USDTexturePaint::ePaintModelDirect);
+    getApp()->getTimeLine()->seekFrame(5, false, NULL, eTimelineChangeReasonOtherSeek);
+
+    // As penDown stores it at frame 5 with a relative Time Offset of 3.
+    RotoStrokeItemPtr clone = addBrushStroke(paint, session, eRotoStrokeTypeClone, "clone", kRedU, 0.5);
+    clone->getBrushSourceTypeKnob()->setValue(1);
+    clone->getTimeOffsetModeKnob()->setValue(1);
+    clone->getTimeOffsetKnob()->setValue(2);
+    endStroke(paint);
+    awaitDirectCatchUp(paint, session);
+
+    RectI rendered;
+    const ImagePtr tile = renderNodeImage(paint, 5., ViewIdx(0), 0, RectI(0, 0, kSmallTile, kSmallTile), ImageLayerDesc::getRGBAComponents(), &rendered);
+    ASSERT_TRUE(bool(tile));
+    // The stroke at view u = 1/3 lies at x = -1 on the red quad, which is s = 0.5 on tile 1001.
+    expectColor(texelAt(tile, 0.5, 0.5), 1.f, 0.f, 0.f, 1.f, "the base at frame 2");
+    expectColor(texelAt(tile, 0.1, 0.5), 0.f, 0.f, 1.f, 1.f, "the texture's own base, at its frame 1");
+}
+
 TEST_F(USDTexturePaintTest, AnimatedRevealThroughCameraFollowsTheCameraPerFrame)
 {
     PAINT_THROUGH_PROJECTOR_SETUP("animated");
@@ -8861,7 +8958,7 @@ TEST_F(USDTexturePaintTest, PaintOnlyLiveTextureIsServedPremultipliedWhereTheCon
     setPaintOnly(paint, false);
     LiveTextureSource overBase;
     ASSERT_TRUE(SceneNodeAuthoring::getOwnLiveTextureSource(*paint->getEffectInstance(), *consumer->getEffectInstance(), "rgba", &overBase, &error));
-    EXPECT_FALSE(SceneNodeAuthoring::isPremultipliedPaintSource(overBase));
+    EXPECT_TRUE(SceneNodeAuthoring::isPremultipliedPaintSource(overBase));
 }
 
 namespace {

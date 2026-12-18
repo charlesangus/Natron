@@ -40,6 +40,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <list>
 #include <map>
 #include <memory>
@@ -675,8 +676,20 @@ struct TexturePaintPenUpSyncs {
     std::condition_variable landed;
     // The pen-up sync jobs running.
     int running = 0;
-    // The nodes commitStroke() pinned while a job ran, unpinned once none runs.
-    std::vector<const Node*> pinned;
+    // The ticket of each running sync. A pen-up's paint hands its own to the sync it starts.
+    std::multiset<quint64> tickets;
+    quint64 lastTicket = 0;
+    struct Pin {
+        const Node* node = nullptr;
+        // The newest ticket running when the pin was taken.
+        quint64 through = 0;
+    };
+    /*
+     * The nodes commitStroke() pinned while syncs ran. Each is unpinned once the syncs running then
+     * have ended: a later stroke's sync rewrites what its own commit pins, and waiting for it too
+     * would keep the pin while painting goes on.
+     */
+    std::vector<Pin> pinned;
     // Bumped, under jobsMutex, by quitBackgroundWork() and the destructor, which stop the running jobs.
     std::atomic<quint64> stops { 0 };
     // The threads in awaitPaintSync(): a sync holding for its frame to be shown runs at once for them.
@@ -687,6 +700,7 @@ struct TexturePaintPenUpSyncs {
         const Node* node = nullptr;
         int untiledTile = 1001;
         int delayMs = 0;
+        quint64 ticket = 0;
         // The LivePaintFeed finalSequence of the stroke's last hand-off, zero for none, and the
         // USDTexturePaintDirect::paintFromNs of its paint.
         uint64_t finalSequence = 0;
@@ -718,20 +732,49 @@ const int kPenUpSyncShownHoldMs = 50;
 std::atomic<int> gPenUpSyncShownHoldMs { kPenUpSyncShownHoldMs };
 // Pen-up sync threads started and not yet joined, in every node.
 std::atomic<int> gPenUpSyncJobs { 0 };
+// Pen-up syncs running, in every node.
+std::atomic<int> gPenUpSyncsRunning { 0 };
 // The thread painting a pen-up, which counts as a running sync until its job starts.
 thread_local bool gPaintingPenUp = false;
+// The ticket of the pen-up the thread paints, 0 for none.
+thread_local quint64 gPenUpTicket = 0;
 
-// Ends one running sync; the last unpins what commits pinned meanwhile. Whether their rewrites were whole.
+// Under syncs.mutex: counts one more running sync, under ticket or a new one for 0. Returns its ticket.
+quint64
+beginPenUpSyncLocked(TexturePaintPenUpSyncs& syncs,
+                     quint64 ticket)
+{
+    if (ticket == 0) {
+        ticket = ++syncs.lastTicket;
+    }
+    syncs.tickets.insert(ticket);
+    ++syncs.running;
+    ++gPenUpSyncsRunning;
+
+    return ticket;
+}
+
+// Ends one running sync, and unpins what no running sync still rewrites. Whether their rewrites were whole.
 bool
-endPenUpSync(TexturePaintPenUpSyncs& syncs)
+endPenUpSync(TexturePaintPenUpSyncs& syncs,
+             quint64 ticket)
 {
     bool whole = true;
     std::lock_guard<std::mutex> lock(syncs.mutex);
-    if (--syncs.running == 0) {
-        for (const Node* pinned : syncs.pinned) {
-            whole = LiveTextureStore::instance().unpin(pinned) && whole;
+    --syncs.running;
+    --gPenUpSyncsRunning;
+    const std::multiset<quint64>::iterator found = syncs.tickets.find(ticket);
+    if (found != syncs.tickets.end()) {
+        syncs.tickets.erase(found);
+    }
+    const quint64 oldest = syncs.tickets.empty() ? std::numeric_limits<quint64>::max() : *syncs.tickets.begin();
+    for (std::vector<TexturePaintPenUpSyncs::Pin>::iterator pin = syncs.pinned.begin(); pin != syncs.pinned.end();) {
+        if (pin->through < oldest) {
+            whole = LiveTextureStore::instance().unpin(pin->node) && whole;
+            pin = syncs.pinned.erase(pin);
+        } else {
+            ++pin;
         }
-        syncs.pinned.clear();
     }
     syncs.landed.notify_all();
 
@@ -773,14 +816,16 @@ stopPenUpSyncJobs(TexturePaintPenUpSyncs& syncs)
 // before their sync starts.
 struct PenUpPainting {
     std::shared_ptr<TexturePaintPenUpSyncs> syncs;
+    quint64 ticket = 0;
 
     explicit PenUpPainting(const std::shared_ptr<TexturePaintPenUpSyncs>& counted)
         : syncs(counted)
     {
         if (syncs) {
             std::lock_guard<std::mutex> lock(syncs->mutex);
-            ++syncs->running;
+            ticket = beginPenUpSyncLocked(*syncs, 0);
             gPaintingPenUp = true;
+            gPenUpTicket = ticket;
         }
     }
 
@@ -788,7 +833,8 @@ struct PenUpPainting {
     {
         if (syncs) {
             gPaintingPenUp = false;
-            (void)endPenUpSync(*syncs);
+            gPenUpTicket = 0;
+            (void)endPenUpSync(*syncs, ticket);
         }
     }
 
@@ -4615,6 +4661,12 @@ struct USDTexturePaintDirect {
     // What Eraser restores, and Reveal and Clone from the background read: the base the tiles are
     // composed over, under the paint of every session laid.
     std::unique_ptr<TexelPages> base;
+    // What base's tiles without a file start from, which the bases at other frames start from too.
+    TexelPages::BaseFill baseColours;
+    // The meshes baseColours colours, in coverage's order, when it colours any.
+    std::vector<PXR_NS::SdfPath> baseMeshes;
+    // The bases at the other frames Clone strokes from the base read, by frame: only those read.
+    std::map<double, std::unique_ptr<TexelPages>> frameBases;
     // The tiles whose base holds bit for bit what their file holds while no session is under this one.
     std::set<int> exactBaseTiles;
     // The tiles of the sessions under this one, as is every page's start.
@@ -5244,6 +5296,83 @@ emptyThroughSampler()
 }
 } // namespace
 
+namespace {
+// Fills base pages from the tiles' base files, else from colours, else with transparent black.
+TexelPages::BaseFill
+directBaseFill(const std::map<int, std::string>& basePaths,
+               const TexelPages::BaseFill& colours,
+               int size)
+{
+    return [basePaths, colours, size](int tile, int plane, const RectI& texels, float* rgba, std::string* fillError) -> bool {
+        const std::map<int, std::string>::const_iterator it = basePaths.find(tile);
+        if (it != basePaths.end()) {
+            return TexelPages::readFileRegion(it->second, size, texels, rgba, fillError);
+        }
+        if (colours) {
+            return colours(tile, plane, texels, rgba, fillError);
+        }
+        std::fill_n(rgba, (std::size_t)texels.width() * (std::size_t)texels.height() * 4, 0.f);
+
+        return true;
+    };
+}
+} // namespace
+
+TexelPages*
+TexturePaintBase::getDirectFrameBase(USDTexturePaintDirect& direct,
+                                     double frame,
+                                     const std::function<bool()>& cancelled,
+                                     std::string* error)
+{
+    error->clear();
+    if ((frame == direct.time) || !direct.coverage) {
+        return direct.base.get();
+    }
+    const std::map<double, std::unique_ptr<TexelPages>>::const_iterator known = direct.frameBases.find(frame);
+    if (known != direct.frameBases.end()) {
+        return known->second.get();
+    }
+    const bool paintOnly = getOutputMode() == eOutputModePaintOnly;
+    const std::string purpose = planePurpose(direct.plane);
+    std::map<int, std::string> basePaths;
+    for (int tile : direct.coverage->tiles()) {
+        if (cancelled && cancelled()) {
+            return nullptr;
+        }
+        const std::string output = getBakedOutputPath(purpose, tile, frame);
+        std::string baseWarning;
+        if (output.empty() && !paintOnly && !prepareFrameBase(tile, frame, direct.view, cancelled, &baseWarning, error)) {
+            return nullptr;
+        }
+        const std::string path = (output.empty() && !paintOnly) ? getFrameBasePath(purpose, tile, frame) : output;
+        if (!path.empty()) {
+            basePaths[tile] = path;
+        }
+    }
+    // The meshes' own colours may be animated too.
+    TexelPages::BaseFill colours = direct.baseColours;
+    if (colours) {
+        const AppInstancePtr app = getApp();
+        const double fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
+        const std::string primvar = getUvPrimvar();
+        std::shared_ptr<const PaintMeshSource> source;
+        if (!openMeshSource(getInput(meshInput()), frame, direct.view, fps, getPrimPatternExpression(), primvar.empty() ? std::string("st") : primvar, &source, error)) {
+            return nullptr;
+        }
+        if (source && (source->targets() == direct.baseMeshes)) {
+            std::vector<PXR_NS::GfVec3f> meshColours;
+            for (std::size_t i = 0; i < direct.baseMeshes.size(); ++i) {
+                meshColours.push_back(source->constantBase(i));
+            }
+            colours = TexelSplat::meshColourBase(direct.coverage, meshColours);
+        }
+    }
+    std::unique_ptr<TexelPages>& pages = direct.frameBases[frame];
+    pages.reset(new TexelPages(direct.size, directBaseFill(basePaths, colours, direct.size)));
+
+    return pages.get();
+}
+
 bool
 TexturePaintBase::setDirectPaintThrough(USDTexturePaintDirect& direct,
                                         const RotoDrawableItem& item,
@@ -5470,18 +5599,10 @@ TexturePaintBase::prepareDirectPaint(USDTexturePaintDirect& direct,
             direct.exactBaseTiles.insert(tile);
         }
     }
-    const TexelPages::BaseFill baseFill = [basePaths, colours, size](int tile, int plane, const RectI& texels, float* rgba, std::string* fillError) -> bool {
-        const std::map<int, std::string>::const_iterator it = basePaths.find(tile);
-        if (it != basePaths.end()) {
-            return TexelPages::readFileRegion(it->second, size, texels, rgba, fillError);
-        }
-        if (colours) {
-            return colours(tile, plane, texels, rgba, fillError);
-        }
-        std::fill_n(rgba, (std::size_t)texels.width() * (std::size_t)texels.height() * 4, 0.f);
-
-        return true;
-    };
+    const TexelPages::BaseFill baseFill = directBaseFill(basePaths, colours, size);
+    direct.baseColours = colours;
+    direct.baseMeshes = colours ? key.meshes : std::vector<PXR_NS::SdfPath>();
+    direct.frameBases.clear();
     // A tile not built yet is noted for the painting thread to build, outside the splat's workers.
     USDTexturePaintDirect* const owner = &direct;
     const TexelPages::BaseFill belowFill = [owner, size](int tile, int /*plane*/, const RectI& texels, float* rgba, std::string* fillError) -> bool {
@@ -5900,6 +6021,13 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
         if (drawn) {
             if (!setDirectPaintThrough(direct, *items[i], cancelled, &stroke, &entry.throughWarning, error)) {
                 return false;
+            }
+            if ((stroke.type == eRotoStrokeTypeClone) && stroke.cloneFromBase) {
+                TexelPages* frameBase = getDirectFrameBase(direct, strokeSourceFrame(*items[i], direct.time), cancelled, error);
+                if (!frameBase && (!error->empty() || (cancelled && cancelled()))) {
+                    return false;
+                }
+                stroke.cloneBase = (frameBase != direct.base.get()) ? frameBase : nullptr;
             }
             context.base = direct.base.get();
             // The resident tiles are uploaded from belowPaths, the tiles of the sessions under this
@@ -6983,6 +7111,7 @@ TexturePaintBase::getLiveAdoptStats()
     stats.guardBrokenStrokes = counters.guardBrokenStrokes.load();
     stats.syncLost = counters.syncLost.load();
     stats.syncIncomplete = counters.syncIncomplete.load();
+    stats.penUpSyncsRunning = (quint64)std::max(0, gPenUpSyncsRunning.load());
 
     return stats;
 }
@@ -7051,7 +7180,10 @@ TexturePaintBase::commitStroke(bool land,
         std::lock_guard<std::mutex> lock(_penUpSyncs->mutex);
         if (frozen && (_penUpSyncs->running > 0)) {
             whole = LiveTextureStore::instance().thawPinned(frozen);
-            _penUpSyncs->pinned.push_back(frozen);
+            TexturePaintPenUpSyncs::Pin pin;
+            pin.node = frozen;
+            pin.through = _penUpSyncs->tickets.empty() ? _penUpSyncs->lastTicket : *_penUpSyncs->tickets.rbegin();
+            _penUpSyncs->pinned.push_back(pin);
         } else {
             whole = LiveTextureStore::instance().thaw(frozen);
         }
@@ -7423,6 +7555,9 @@ TexturePaintBase::getPaintMemoryStats()
             if (!lock.owns_lock()) {
                 ++stats.directBusy;
                 continue;
+            }
+            for (const std::pair<const double, std::unique_ptr<TexelPages>>& frameBase : direct->frameBases) {
+                stats.baseResidentBytes += frameBase.second->residentPageCount() * TexelPages::kPageBytes;
             }
             if (direct->base) {
                 stats.baseResidentBytes += direct->base->residentPageCount() * TexelPages::kPageBytes;
@@ -8463,10 +8598,11 @@ runPenUpSyncs(const std::shared_ptr<TexturePaintPenUpSyncs>& syncs,
         }
         bool lost = false;
         const bool landed = !stopped() && landPenUpSyncs(*work->direct, work->node, work->untiledTile, stopped, &lost);
+        const quint64 ticket = work->ticket;
         // Released before the sync counts as ended, so that nothing waiting on it sees the paint
         // still held.
         work.reset();
-        const bool whole = endPenUpSync(*syncs);
+        const bool whole = endPenUpSync(*syncs, ticket);
         if (buffers.texels.capacity() > 2 * buffers.texels.size()) {
             std::vector<float>().swap(buffers.texels);
             std::vector<std::uint8_t>().swap(buffers.laid);
@@ -8481,8 +8617,9 @@ runPenUpSyncs(const std::shared_ptr<TexturePaintPenUpSyncs>& syncs,
     refused.swap(job->queue);
     lock.unlock();
     for (std::unique_ptr<TexturePaintPenUpSyncs::Work>& work : refused) {
+        const quint64 ticket = work->ticket;
         work.reset();
-        (void)endPenUpSync(*syncs);
+        (void)endPenUpSync(*syncs, ticket);
     }
     lock.lock();
     job->done.store(true);
@@ -8534,7 +8671,7 @@ TexturePaintBase::startPenUpSync(const std::shared_ptr<USDTexturePaintDirect>& d
     }
     {
         std::lock_guard<std::mutex> counting(syncs.mutex);
-        ++syncs.running;
+        work->ticket = beginPenUpSyncLocked(syncs, gPenUpTicket);
     }
     if (syncs.jobs.empty() || (syncs.jobs.back().stops != stops) || syncs.jobs.back().done.load()) {
         syncs.jobs.emplace_back();
@@ -8544,7 +8681,7 @@ TexturePaintBase::startPenUpSync(const std::shared_ptr<USDTexturePaintDirect>& d
             job->thread = std::thread([shared, job, onMain]() { runPenUpSyncs(shared, job, onMain); });
         } catch (const std::system_error&) {
             syncs.jobs.pop_back();
-            (void)endPenUpSync(syncs);
+            (void)endPenUpSync(syncs, work->ticket);
 
             return;
         }

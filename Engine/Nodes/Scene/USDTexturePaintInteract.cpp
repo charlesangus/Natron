@@ -85,7 +85,9 @@ strokeTransformBetween(const PaintThrough::Matrix3& identityPlaced,
 }
 
 // How a Reveal or Clone stroke whose Source is a paint-through input reads it: the placement and,
-// in Static texture mode, the frame it is painted at, so that later edits do not move it.
+// in Static texture mode, the frame its Time Offset gives from the frame it is painted at, made
+// absolute so that later edits and frame changes do not move it. A Clone from the Base takes that
+// frame too.
 RotoPaintInteract::SourceOverride
 paintThroughSourceFor(const TexturePaintBase& node,
                       const RotoPaintInteractPtr& paint,
@@ -98,7 +100,17 @@ paintThroughSourceFor(const TexturePaintBase& node,
         return over;
     }
     const KnobChoicePtr source = paint->sourceTypeChoice.lock();
-    const int input = source ? node.sourceEntryToInput(source->getValue()) : -1;
+    const int entry = source ? source->getValue() : 0;
+    const int input = source ? node.sourceEntryToInput(entry) : -1;
+    const bool readsBase = (paint->selectedTool == eRotoToolClone) && (entry == 1);
+    if ((node.getTextureMode() == TexturePaintBase::eTextureModeStatic) && ((input >= 0) || readsBase)) {
+        const KnobIntPtr offsetKnob = paint->timeOffsetSpinBox.lock();
+        const KnobChoicePtr modeKnob = paint->timeOffsetModeChoice.lock();
+        const int offset = offsetKnob ? offsetKnob->getValue() : 0;
+        over.timed = true;
+        over.timeOffsetMode = 1;
+        over.timeOffset = (modeKnob && (modeKnob->getValue() == 1)) ? offset : (int)std::floor(time + 0.5) - offset;
+    }
     if (input < 0) {
         return over;
     }
@@ -126,11 +138,6 @@ paintThroughSourceFor(const TexturePaintBase& node,
         const RectD bounds = USDTexturePaintView::paintSpaceBounds(sessionAspect);
         over.center[0] = (bounds.x1 + bounds.x2) / 2.;
         over.center[1] = (bounds.y1 + bounds.y2) / 2.;
-    }
-    over.timed = true;
-    if (node.getTextureMode() == TexturePaintBase::eTextureModeStatic) {
-        over.timeOffsetMode = 1;
-        over.timeOffset = (int)std::floor(time + 0.5);
     }
 
     return over;

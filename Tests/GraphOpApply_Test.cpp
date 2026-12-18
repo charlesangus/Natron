@@ -64,6 +64,7 @@
 #include "Serialization/ProjectSerialization.h"
 
 NATRON_NAMESPACE_USING
+NATRON_PYTHON_NAMESPACE_USING
 using namespace Serialization;
 using GraphOpTest::nid;
 
@@ -196,7 +197,7 @@ protected:
         std::string error;
         std::string output;
 
-        return NATRON_PYTHON_NAMESPACE::interpretPythonScript("assert hasattr(" + getApp()->getAppIDString() + ", '" + name + "')\n", &error, &output);
+        return interpretPythonScript("assert hasattr(" + getApp()->getAppIDString() + ", '" + name + "')\n", &error, &output);
     }
 };
 

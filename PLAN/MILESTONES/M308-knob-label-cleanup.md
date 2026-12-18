@@ -113,3 +113,4 @@ Each task in this phase: run the audit with `NATRON_KNOB_LABEL_AUDIT`, take the 
   - Grade `black` and `white` (labelled Lift and Gain).
   - USDRenderSettings renderer-id prefixes.
   The radial lens model, formerly named after an application, is labelled "Radial".
+- 2026-12-18: gate 5 (run 50366898993, 3e8828033e) failed on three things the branch did not cause. `m80_raw.py` reloaded `m80-develop.ntp` while `saveProjectAs` had written `m80-develop.ntp.ntpz`, so a modal "no such file" error hung it. `m76_write.py` (and `m75_read.py` in gate 4) pressed Tab without graph focus, which the Tab shortcut needs since M399. The MoonRay deep opacity tolerance checks are the known flake; the knobs they read keep their script names. The scripts are fixed on the branch (612ae28d1a), and gate 6 re-runs those three GUI scripts against gate 5's AppImage.

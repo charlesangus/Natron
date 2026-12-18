@@ -1,6 +1,6 @@
 # LensDistortion
 
-Adds or removes lens distortion with one of eight models: Nuke, PFBarrel, 3DE Classic, 3DE4
+Adds or removes lens distortion with one of eight models: Radial, PFBarrel, 3DE Classic, 3DE4
 Anamorphic Degree 6, 3DE4 Radial Fisheye Degree 8, 3DE4 Radial Standard Degree 4, 3DE4 Anamorphic
 Standard Degree 4 and PanoTools. Only the selected model's parameters are shown. `direction`
 Distort applies the distortion and Undistort removes it. For each output pixel the node solves the
@@ -24,7 +24,7 @@ Source land, sampled at 11 points per edge as openfx-misc does. With `cropToForm
 where the Source stayed inside its format are cropped to the output format.
 
 A pixel where the model has no solution (outside its domain, or where the solve does not converge)
-is black, never NaN. **Strong Nuke distortion on an anamorphic format leaves black corners**: the
+is black, never NaN. **Strong Radial-model distortion on an anamorphic format leaves black corners**: the
 distort direction has no solution there. 3DE4 Radial Fisheye reports rays at or past 90 degrees from
 the axis as having no solution, unlike ldpk, which clamps them.
 

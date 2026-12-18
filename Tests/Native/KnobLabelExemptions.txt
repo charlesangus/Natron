@@ -1,6 +1,5 @@
 # Knobs whose label is not the readable form of their script name.
-# One entry per line: <pluginId|preferences> <knobName> <baseline|reason: text>
-# baseline: a mismatch awaiting a fix; the entry is deleted together with the fix.
+# One entry per line: <pluginId|preferences> <knobName> reason: <text>
 # reason: a permanent exemption; the reason follows the colon and is required.
 Add enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
 Add hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
@@ -15,10 +14,9 @@ Bloom enableMask_Mask reason: the name is generated from the input label and pre
 Bloom userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 Blur enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
 Blur userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-CheckerBoard NatronParamFormatChoice baseline
-CheckerBoard NatronParamFormatPar baseline
-CheckerBoard NatronParamFormatSize baseline
-CheckerBoard recenter baseline
+CheckerBoard NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
+CheckerBoard NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
+CheckerBoard NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
 CheckerBoard userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 ChromaKeyer enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
 ChromaKeyer userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
@@ -43,28 +41,24 @@ ColorMatrix userTextArea reason: the name is a stable identifier stored in saved
 ColorWarp enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
 ColorWarp hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
 ColorWarp userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ColorWheel NatronParamFormatChoice baseline
-ColorWheel NatronParamFormatPar baseline
-ColorWheel NatronParamFormatSize baseline
-ColorWheel recenter baseline
+ColorWheel NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
+ColorWheel NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
+ColorWheel NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
 ColorWheel userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 Colorspace enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
 Colorspace hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
 Colorspace userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Constant NatronParamFormatChoice baseline
-Constant NatronParamFormatPar baseline
-Constant NatronParamFormatSize baseline
-Constant recenter baseline
+Constant NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
+Constant NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
+Constant NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
 Constant userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 ContrastTexture enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
 ContrastTexture userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 CornerPin enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-CornerPin shutterCustomOffset baseline
 CornerPin userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Crop NatronParamFormatChoice baseline
-Crop NatronParamFormatPar baseline
-Crop NatronParamFormatSize baseline
-Crop recenter baseline
+Crop NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
+Crop NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
+Crop NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
 Crop userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 Cryptomatte enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
 Cryptomatte userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
@@ -128,10 +122,6 @@ DeepRemoveLayers userTextArea reason: the name is a stable identifier stored in 
 DeepSample userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 DeepSaturation enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
 DeepSaturation userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepShuffle in1 baseline
-DeepShuffle in2 baseline
-DeepShuffle out1 baseline
-DeepShuffle out2 baseline
 DeepShuffle userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 DeepSlice userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 DeepThinner userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
@@ -139,7 +129,7 @@ DeepToImage userTextArea reason: the name is a stable identifier stored in saved
 DeepTransform userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 DeepWorldPosition userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 DeepWrite filename reason: the name is the host's file-parameter identifier, which readers and writers are found by
-DeepWrite startRender baseline
+DeepWrite startRender reason: the name is the render button every writer carries, which scripts and pipeline tools press by name; the label is the button text
 DeepWrite userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 Defocus enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
 Defocus userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
@@ -191,7 +181,7 @@ GeoDisplace userTextArea reason: the name is a stable identifier stored in saved
 GeoDivide userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 GeoEdit userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 GeoFile userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoFileCache startRender baseline
+GeoFileCache startRender reason: the name is the render button every writer carries, which scripts and pipeline tools press by name; the label is the button text
 GeoFileCache userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 GeoForEachBegin userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 GeoForEachEnd userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
@@ -248,24 +238,16 @@ HueCorrect enableMask_Mask reason: the name is generated from the input label an
 HueCorrect hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
 HueCorrect userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 IBlur enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-IBlur mapInvert baseline
 IBlur userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 ICornerPin enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-ICornerPin mapInvert baseline
-ICornerPin shutterCustomOffset baseline
 ICornerPin userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 IDefocus enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-IDefocus mapInvert baseline
 IDefocus userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 IDistort enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-IDistort mapInvert baseline
 IDistort userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 IErodeDilate enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-IErodeDilate mapInvert baseline
 IErodeDilate userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 ITransform enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-ITransform mapInvert baseline
-ITransform shutterCustomOffset baseline
 ITransform userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 Invert enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
 Invert hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
@@ -276,9 +258,9 @@ Keyer enableMask_Mask reason: the name is generated from the input label and pre
 Keyer userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 LensCorrect enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
 LensCorrect userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-LensDistortion NatronParamFormatChoice baseline
-LensDistortion NatronParamFormatPar baseline
-LensDistortion NatronParamFormatSize baseline
+LensDistortion NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
+LensDistortion NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
+LensDistortion NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
 LensDistortion enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
 LensDistortion pfC3 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
 LensDistortion pfC5 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
@@ -292,7 +274,6 @@ LensDistortion pt_d reason: the name is the parameter name of the third-party le
 LensDistortion pt_e reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
 LensDistortion pt_g reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
 LensDistortion pt_t reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion recenter baseline
 LensDistortion tde4_Anamorphic_Squeeze reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
 LensDistortion tde4_B_Cylindric_Bending reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
 LensDistortion tde4_Curvature_X reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
@@ -342,7 +323,6 @@ LensDistortion tde4_lens_center_offset_y_cm reason: the name is the parameter na
 LensDistortion tde4_pixel_aspect reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
 LensDistortion userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 LoopBegin userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-LoopEnd mapInvert baseline
 LoopEnd userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 Median enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
 Median userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
@@ -363,10 +343,9 @@ NeuralDenoise enableMask_Mask reason: the name is generated from the input label
 NeuralDenoise userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 NeuralUpscale userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 NoTimeBlur userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Noise NatronParamFormatChoice baseline
-Noise NatronParamFormatPar baseline
-Noise NatronParamFormatSize baseline
-Noise recenter baseline
+Noise NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
+Noise NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
+Noise NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
 Noise userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 OCIOCDLTransform enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
 OCIOCDLTransform hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
@@ -392,12 +371,10 @@ ParticleEmitImage userTextArea reason: the name is a stable identifier stored in
 ParticleForce userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 ParticleInteract userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 ParticleKill userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ParticleNoise rank0 baseline
-ParticleNoise rank1 baseline
 ParticleNoise userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ParticleRender NatronParamFormatChoice baseline
-ParticleRender NatronParamFormatPar baseline
-ParticleRender NatronParamFormatSize baseline
+ParticleRender NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
+ParticleRender NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
+ParticleRender NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
 ParticleRender userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 ParticleSolverBegin userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 ParticleSolverEnd userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
@@ -418,15 +395,13 @@ RFVSet rfvPage reason: the rfv prefix names the project variable family (the pro
 RFVSet rfvVariables reason: the rfv prefix names the project variable family (the project's rfvPage and rfvVariables, saved projects, the serialisation ops and the m70 scripts address these by name), which this node mirrors
 RFVSet userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 RFVSwitch userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Radial NatronParamFormatChoice baseline
-Radial NatronParamFormatPar baseline
-Radial NatronParamFormatSize baseline
-Radial recenter baseline
+Radial NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
+Radial NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
+Radial NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
 Radial userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Ramp NatronParamFormatChoice baseline
-Ramp NatronParamFormatPar baseline
-Ramp NatronParamFormatSize baseline
-Ramp recenter baseline
+Ramp NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
+Ramp NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
+Ramp NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
 Ramp userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 RawCACorrect userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 RawColorCalibration userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
@@ -440,14 +415,13 @@ RawPrepare userTextArea reason: the name is a stable identifier stored in saved 
 RawTemperature userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 RawToImage userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 Read userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Rectangle NatronParamFormatChoice baseline
-Rectangle NatronParamFormatPar baseline
-Rectangle NatronParamFormatSize baseline
-Rectangle recenter baseline
+Rectangle NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
+Rectangle NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
+Rectangle NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
 Rectangle userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Reformat NatronParamFormatChoice baseline
-Reformat NatronParamFormatPar baseline
-Reformat NatronParamFormatSize baseline
+Reformat NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
+Reformat NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
+Reformat NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
 Reformat userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 RemoveLayers userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 Retime userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
@@ -460,7 +434,6 @@ RotoPaint enableMask_Mask reason: the name is generated from the input label and
 RotoPaint hostMix reason: the host-provided mix is named apart from a plugin's own mix knob so the two never collide; the label "Mix" is what artists look for
 RotoPaint userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 STMap enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-STMap mapInvert baseline
 STMap userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 Saturation enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
 Saturation hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
@@ -475,7 +448,6 @@ SplineWarp duplicateAndLinkMenuAction reason: the label is the entry shown in th
 SplineWarp enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
 SplineWarp linkMenuAction reason: the label is the entry shown in the viewer's right-click menu, and the name is the <action id>MenuAction convention the curve menu and its tests address by name
 SplineWarp linkTransformMenuAction reason: the label is the entry shown in the viewer's right-click menu, and the name is the <action id>MenuAction convention the curve menu and its tests address by name
-SplineWarp shutterCustomOffset baseline
 SplineWarp swapMenuAction reason: the label is the entry shown in the viewer's right-click menu, and the name is the <action id>MenuAction convention the curve menu and its tests address by name
 SplineWarp toggleBoundaryMenuAction reason: the label is the entry shown in the viewer's right-click menu, and the name is the <action id>MenuAction convention the curve menu and its tests address by name
 SplineWarp toggleCookieCutterMenuAction reason: the label is the entry shown in the viewer's right-click menu, and the name is the <action id>MenuAction convention the curve menu and its tests address by name
@@ -493,9 +465,7 @@ ToneEqualizer enableMask_Mask reason: the name is generated from the input label
 ToneEqualizer hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
 ToneEqualizer userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 Transform enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Transform shutterCustomOffset baseline
 Transform userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-TypedPassthrough Info2 baseline
 TypedPassthrough userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 USDApplyLook userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 USDAssignMaterial userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
@@ -505,7 +475,7 @@ USDCard userTextArea reason: the name is a stable identifier stored in saved pro
 USDComponentGeometry userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 USDComponentGeometryVariants userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 USDComponentMaterial userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDComponentOutput startRender baseline
+USDComponentOutput startRender reason: the name is the render button every writer carries, which scripts and pipeline tools press by name; the label is the button text
 USDComponentOutput userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 USDConfigureLayer userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 USDCube userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
@@ -546,7 +516,7 @@ USDVariant userTextArea reason: the name is a stable identifier stored in saved 
 USDVolume userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 USDVolumeMaterial userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 USDWrite filename reason: the name is the host's file-parameter identifier, which readers and writers are found by
-USDWrite startRender baseline
+USDWrite startRender reason: the name is the render button every writer carries, which scripts and pipeline tools press by name; the label is the button text
 USDWrite userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 USDXformPrim userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 Unpremult enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
@@ -562,7 +532,7 @@ VDBRename userTextArea reason: the name is a stable identifier stored in saved p
 VDBResample userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 VDBReshapeSDF userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 VDBSmoothSDF userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-VDBWrite startRender baseline
+VDBWrite startRender reason: the name is the render button every writer carries, which scripts and pipeline tools press by name; the label is the button text
 VDBWrite userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 VectorBlur enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
 VectorBlur userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for

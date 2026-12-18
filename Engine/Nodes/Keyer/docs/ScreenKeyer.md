@@ -1,8 +1,23 @@
 # ScreenKeyer
 
-Tolerance: none recorded. The node renders on the CPU only, so there is no
-GPU parity class yet; the CPU tests compare with a double-precision statement
-of the maths below within 1e-5 relative.
+Tolerance:
+
+| Node (ID) | Class | Test constant | Notes |
+|---|---|---|---|
+| ScreenKeyer, GPU | Arithmetic | `ParityTolerance::arithmetic()` | every view, the Source alpha modes and the unpremultiplied result, spatial steps off, the Screen and both masks connected |
+| ScreenKeyer, GPU | IIR | `ParityTolerance::iir()` | each spatial step alone and all together, over the frame and an inner window; host mask and mix |
+
+The CPU tests compare with a double-precision statement of the maths below
+within 1e-5 relative.
+
+The GPU path keys with the point steps of `screenkeyer.slang`, ported statement
+for statement from `ScreenKeyerMath.h`. With a spatial step on, it pulls the
+matte over the render window grown by the reach, at the Source pixel nearest
+each buffer pixel as the CPU does, and runs the CPU's steps over that buffer:
+the preblur and softness as the shared FIR blur, the rollback and dilate
+extremes as the shared morphology, the despots as the Median node's kernels.
+Each step is charged on its own. Steps wider than those kernels allow render on
+the CPU.
 
 ScreenKeyer is a screen-colour keyer in the scene-linear working space. It
 measures how much of the screen colour each pixel holds, from its saturation

@@ -59,6 +59,16 @@
 #include "Engine/RectD.h"
 #include "Engine/RenderScale.h"
 
+#ifdef NATRON_HAVE_GPU
+#include <array>
+#include <cstdint>
+#include <span>
+
+#include "Engine/Gpu/GpuBlur.h"
+#include "Engine/Gpu/GpuMorphology.h"
+#include "Engine/Gpu/GpuRecord.h"
+#endif
+
 NATRON_NAMESPACE_ENTER
 
 namespace {
@@ -1584,10 +1594,664 @@ ScreenKeyer::renderOp(const RenderActionArgs& args,
     return runStagesCpu(*this, plan, args, StageRowFn(row));
 } // ScreenKeyer::renderOp
 
+#ifdef NATRON_HAVE_GPU
+namespace {
+// Mirrors ScreenKeyerParams in Engine/Gpu/Kernels/screenkeyer.slang.
+struct ScreenKeyerGpuParams {
+    int32_t originX;
+    int32_t originY;
+    uint32_t width;
+    uint32_t height;
+    int32_t bufX1;
+    int32_t bufY1;
+    uint32_t bufWidth;
+    uint32_t flags;
+    uint32_t sourceOffset;
+    uint32_t sourceStride;
+    int32_t sourceX1;
+    int32_t sourceY1;
+    int32_t sourceX2;
+    int32_t sourceY2;
+    uint32_t screenOffset;
+    uint32_t screenStride;
+    int32_t screenX1;
+    int32_t screenY1;
+    int32_t screenX2;
+    int32_t screenY2;
+    uint32_t insideOffset;
+    uint32_t insideStride;
+    int32_t insideX1;
+    int32_t insideY1;
+    int32_t insideX2;
+    int32_t insideY2;
+    uint32_t outsideOffset;
+    uint32_t outsideStride;
+    int32_t outsideX1;
+    int32_t outsideY1;
+    int32_t outsideX2;
+    int32_t outsideY2;
+};
+static_assert(sizeof(ScreenKeyerGpuParams) == 128, "ScreenKeyerGpuParams must match ScreenKeyerParams");
+static_assert(offsetof(ScreenKeyerGpuParams, flags) == 28, "ScreenKeyerGpuParams must match ScreenKeyerParams");
+static_assert(offsetof(ScreenKeyerGpuParams, sourceOffset) == 32, "ScreenKeyerGpuParams must match ScreenKeyerParams");
+static_assert(offsetof(ScreenKeyerGpuParams, screenOffset) == 56, "ScreenKeyerGpuParams must match ScreenKeyerParams");
+static_assert(offsetof(ScreenKeyerGpuParams, insideOffset) == 80, "ScreenKeyerGpuParams must match ScreenKeyerParams");
+static_assert(offsetof(ScreenKeyerGpuParams, outsideOffset) == 104, "ScreenKeyerGpuParams must match ScreenKeyerParams");
+
+// Mirrors SkSettings in Engine/Gpu/Kernels/screenkeyer.slang, which the kernel reads from a
+// storage buffer: the settings do not fit in the push constants beside the views.
+struct ScreenKeyerGpuSettings {
+    float screenColor[3];
+    float screenGain;
+    float screenBalance;
+    float alphaScale[3];
+    float despillScale[3];
+    float clipBlack;
+    float clipWhite;
+    float screenReplaceColor[3];
+    float midtonesAt;
+    float shadowGain;
+    float midtonesGain;
+    float highlightsGain;
+    float insideReplaceColor[3];
+    float luma[3];
+    float rollbackFraction;
+    float dilateFraction;
+    uint32_t view;
+    uint32_t screenReplace;
+    uint32_t insideComponent;
+    uint32_t sourceAlpha;
+    uint32_t insideReplace;
+    uint32_t outsideComponent;
+    int32_t regionX1;
+    int32_t regionY1;
+    int32_t regionX2;
+    int32_t regionY2;
+};
+static_assert(sizeof(ScreenKeyerGpuSettings) == 152, "ScreenKeyerGpuSettings must match SkSettings");
+static_assert(offsetof(ScreenKeyerGpuSettings, clipBlack) == 44, "ScreenKeyerGpuSettings must match SkSettings");
+static_assert(offsetof(ScreenKeyerGpuSettings, luma) == 92, "ScreenKeyerGpuSettings must match SkSettings");
+static_assert(offsetof(ScreenKeyerGpuSettings, view) == 112, "ScreenKeyerGpuSettings must match SkSettings");
+static_assert(offsetof(ScreenKeyerGpuSettings, regionX1) == 136, "ScreenKeyerGpuSettings must match SkSettings");
+
+// Mirrors MedianParams in Engine/Gpu/Kernels/median.slang.
+struct ScreenKeyerMedianGpuParams {
+    int32_t srcX1;
+    int32_t srcY1;
+    int32_t srcX2;
+    int32_t srcY2;
+    uint32_t srcOffset;
+    uint32_t srcStride;
+    int32_t domX1;
+    int32_t domY1;
+    int32_t domX2;
+    int32_t domY2;
+    int32_t outX1;
+    int32_t outY1;
+    int32_t outX2;
+    int32_t outY2;
+    uint32_t dstOffset;
+    uint32_t dstStride;
+    uint32_t channels;
+    int32_t radius;
+    float threshold;
+    uint32_t padding0;
+};
+static_assert(sizeof(ScreenKeyerMedianGpuParams) == 80, "ScreenKeyerMedianGpuParams must match MedianParams");
+static_assert(offsetof(ScreenKeyerMedianGpuParams, domX1) == 24, "ScreenKeyerMedianGpuParams must match MedianParams");
+static_assert(offsetof(ScreenKeyerMedianGpuParams, outX1) == 40, "ScreenKeyerMedianGpuParams must match MedianParams");
+static_assert(offsetof(ScreenKeyerMedianGpuParams, channels) == 64, "ScreenKeyerMedianGpuParams must match MedianParams");
+
+// The largest radius median_direct takes; median_tiled takes the rest.
+constexpr int kMedianGpuDirectMaxRadius = 2;
+
+constexpr uint32_t kGpuFlagPreblurs = 1u;
+constexpr uint32_t kGpuFlagRollsBack = 2u;
+constexpr uint32_t kGpuFlagSpatial = 4u;
+constexpr uint32_t kGpuFlagRaises = 8u;
+constexpr uint32_t kGpuFlagFraction = 16u;
+constexpr uint32_t kGpuFlagHasScreen = 32u;
+constexpr uint32_t kGpuFlagHasInside = 64u;
+constexpr uint32_t kGpuFlagHasOutside = 128u;
+constexpr uint32_t kGpuFlagUnpremultiply = 256u;
+constexpr uint32_t kGpuFlagDespillUsesAlphaBias = 512u;
+constexpr uint32_t kGpuFlagSourceHasAlpha = 1024u;
+constexpr uint32_t kGpuSourceCompsShift = 16u;
+constexpr uint32_t kGpuScreenCompsShift = 20u;
+constexpr uint32_t kGpuInsideCompsShift = 24u;
+constexpr uint32_t kGpuOutsideCompsShift = 28u;
+
+// The bindings of every screenkeyer entry, in the kernel's declaration order.
+enum ScreenKeyerGpuBinding {
+    eBindingSettings = 0,
+    eBindingSource,
+    eBindingScreen,
+    eBindingInside,
+    eBindingOutside,
+    eBindingKey,
+    eBindingMatteIn,
+    eBindingMatteOut,
+    eBindingHeld,
+    eBindingPlaneA,
+    eBindingPlaneB,
+    eBindingPlaneC,
+    eBindingPlaneD,
+    eBindingResult,
+    eBindingCount
+};
+
 bool
-ScreenKeyer::canRenderOpOnGpu(const GpuQuery& /*query*/) const
+hasGpuPixels(const GpuImageView& v)
 {
-    return false;
+    return v.buffer && !PassExec::isEmptyRect(v.bounds);
 }
+
+// A view as the kernel reads it: its first pixel's float index, row stride, rect and component
+// count. A view without pixels packs as empty, which the kernel reads as zero. False when the view
+// does not fit the kernel's 32-bit indices.
+bool
+packGpuView(const GpuImageView& v,
+            uint32_t* offset,
+            uint32_t* stride,
+            int32_t* x1,
+            int32_t* y1,
+            int32_t* x2,
+            int32_t* y2,
+            uint32_t* comps)
+{
+    *offset = 0;
+    *stride = 0;
+    *x1 = *y1 = *x2 = *y2 = 0;
+    *comps = 0;
+    if (!hasGpuPixels(v)) {
+        return true;
+    }
+    const uint64_t base = v.byteOffset / sizeof(float);
+    if ((v.nComps < 1) || (v.nComps > 4) || (base + (uint64_t)v.bounds.height() * (uint64_t)v.rowStrideFloats > UINT32_MAX)) {
+        return false;
+    }
+    *offset = (uint32_t)base;
+    *stride = (uint32_t)v.rowStrideFloats;
+    *x1 = v.bounds.x1;
+    *y1 = v.bounds.y1;
+    *x2 = v.bounds.x2;
+    *y2 = v.bounds.y2;
+    *comps = (uint32_t)v.nComps;
+
+    return true;
+}
+
+// Whether the GPU primitives take every spatial step at sizes.
+bool
+gpuTakesSteps(const StepSizes& sizes)
+{
+    return (BlurKernels::LineFilter::firGaussianRadius(sizes.preblurSigma) <= (int)gpu::kGpuBlurMaxRadius)
+        && (BlurKernels::LineFilter::firGaussianRadius(sizes.softnessSigma) <= (int)gpu::kGpuBlurMaxRadius)
+        && (sizes.rollbackWhole <= (int)gpu::kGpuMorphMaxRadius)
+        && (sizes.dilateWhole <= (int)gpu::kGpuMorphMaxRadius)
+        && (sizes.despotBlackRadius <= Median::kMedianGpuMaxRadius)
+        && (sizes.despotWhiteRadius <= Median::kMedianGpuMaxRadius);
+}
+} // anonymous namespace
+#endif // NATRON_HAVE_GPU
+
+bool
+ScreenKeyer::canRenderOpOnGpu(const GpuQuery& query) const
+{
+#ifdef NATRON_HAVE_GPU
+    if ((query.bitDepth != eImageBitDepthFloat) || (query.nComps != 4) || !canRunStagesGpu(resolveGpuPlan(query), query)) {
+        return false;
+    }
+    const int further[] = { kScreenKeyerInputScreen, kScreenKeyerInputInsideMask, kScreenKeyerInputOutsideMask };
+    for (int inputNb : further) {
+        ImageLayerDesc layer;
+        if (resolveInputLayer(inputNb, query.time, query.view, &layer) && ((layer.getNumComponents() < 1) || (layer.getNumComponents() > 4))) {
+            return false;
+        }
+    }
+    ScreenKeyerSettings settings;
+    readSettings(query.time, query.view, &settings);
+    const double scale = query.mappedScale.toOfxPointD().x;
+
+    // The blur, morphology and median kernels have bounded windows; wider steps render on the CPU.
+    return (reach(settings, scale) <= 0) || gpuTakesSteps(stepSizes(settings, scale));
+#else
+    Q_UNUSED(query);
+
+    return false;
+#endif
+}
+
+bool
+ScreenKeyer::getOpGpuInputLayer(int inputNb,
+                                const ImageLayerDesc& plane,
+                                double time,
+                                ViewIdx view,
+                                ImageLayerDesc* layer) const
+{
+    if ((inputNb != kScreenKeyerInputScreen) && (inputNb != kScreenKeyerInputInsideMask) && (inputNb != kScreenKeyerInputOutsideMask)) {
+        stageGpuInputLayer(*this, inputNb, plane, time, view, layer);
+
+        return true;
+    }
+    // renderOp() reads these in the layer they resolve to, whatever plane it renders.
+    *layer = plane;
+    ImageLayerDesc resolved;
+    if (resolveInputLayer(inputNb, time, view, &resolved) && (resolved.getNumComponents() > 0)) {
+        *layer = resolved;
+    }
+
+    return true;
+}
+
+RectI
+ScreenKeyer::getOpGpuInputRoI(int inputNb,
+                              double time,
+                              ViewIdx view,
+                              const RectI& outputRect,
+                              const RenderScale& scale) const
+{
+    if ((inputNb != kScreenKeyerInputSource) && (inputNb != kScreenKeyerInputScreen)) {
+        return outputRect;
+    }
+    ScreenKeyerSettings settings;
+    readSettings(time, view, &settings);
+    const int r = reach(settings, scale.toOfxPointD().x);
+
+    return RectI(outputRect.x1 - r, outputRect.y1 - r, outputRect.x2 + r, outputRect.y2 + r);
+}
+
+StatusEnum
+ScreenKeyer::renderOpGpu(const GpuRenderArgs& args)
+{
+#ifdef NATRON_HAVE_GPU
+    using namespace PassExec;
+
+    const GpuQuery& query = args.query;
+    const RectI& rect = args.outputRect;
+    if (!canRenderOpOnGpu(query) || isEmptyRect(rect) || !isUsableGpuView(args.output, 4) || !args.output.bounds.contains(rect)) {
+        return eStatusFailed;
+    }
+    const StagePlan plan = resolveGpuPlan(query);
+
+    ScreenKeyerSettings settings;
+    readSettings(query.time, query.view, &settings);
+    const double scale = query.mappedScale.toOfxPointD().x;
+    const StepSizes sizes = stepSizes(settings, scale);
+    const int r = reach(settings, scale);
+    const RectI buffer(rect.x1 - r, rect.y1 - r, rect.x2 + r, rect.y2 + r);
+
+    GpuRenderArgs cropped = args;
+    const int sourceInput = plan.sourceInput;
+    if ((sourceInput >= 0) && (sourceInput < (int)cropped.inputs.size())) {
+        // Cropped to the Source's region of definition, outside which renderOp() reads zero.
+        if (!stageGpuInputView(*this, args, sourceInput, &cropped.inputs[sourceInput])) {
+            return eStatusFailed;
+        }
+    }
+
+    // As renderOp() fetches them: the Source, the Screen whenever it resolves, a mask only when its
+    // component reads it. A connected Screen without pixels is a black screen, while a mask without
+    // an image reads 0 whatever its component.
+    const auto stage = [&](int inputNb, GpuImageView* view) -> bool {
+        ImageLayerDesc layer;
+
+        return !resolveInputLayer(inputNb, query.time, query.view, &layer) || stageGpuInputView(*this, args, inputNb, view);
+    };
+    GpuImageView source;
+    GpuImageView screen;
+    GpuImageView inside;
+    GpuImageView outside;
+    if (!stage(kScreenKeyerInputSource, &source) || !stage(kScreenKeyerInputScreen, &screen)) {
+        return eStatusFailed;
+    }
+    if ((settings.insideComponent != eKeyerMaskNone) && !stage(kScreenKeyerInputInsideMask, &inside)) {
+        return eStatusFailed;
+    }
+    if ((settings.outsideComponent != eKeyerMaskNone) && !stage(kScreenKeyerInputOutsideMask, &outside)) {
+        return eStatusFailed;
+    }
+
+    ScreenKeyerGpuParams params = ScreenKeyerGpuParams();
+    uint32_t sourceComps = 0;
+    uint32_t screenComps = 0;
+    uint32_t insideComps = 0;
+    uint32_t outsideComps = 0;
+    if (!packGpuView(source, &params.sourceOffset, &params.sourceStride, &params.sourceX1, &params.sourceY1, &params.sourceX2, &params.sourceY2, &sourceComps)
+        || !packGpuView(screen, &params.screenOffset, &params.screenStride, &params.screenX1, &params.screenY1, &params.screenX2, &params.screenY2, &screenComps)
+        || !packGpuView(inside, &params.insideOffset, &params.insideStride, &params.insideX1, &params.insideY1, &params.insideX2, &params.insideY2, &insideComps)
+        || !packGpuView(outside, &params.outsideOffset, &params.outsideStride, &params.outsideX1, &params.outsideY1, &params.outsideX2, &params.outsideY2, &outsideComps)) {
+        return eStatusFailed;
+    }
+    params.bufX1 = buffer.x1;
+    params.bufY1 = buffer.y1;
+    params.bufWidth = (uint32_t)buffer.width();
+    params.flags = (getInput(kScreenKeyerInputScreen) ? kGpuFlagHasScreen : 0u) | (hasGpuPixels(inside) ? kGpuFlagHasInside : 0u) | (hasGpuPixels(outside) ? kGpuFlagHasOutside : 0u)
+        | (settings.unpremultiplyResult ? kGpuFlagUnpremultiply : 0u) | (settings.despillUsesAlphaBias ? kGpuFlagDespillUsesAlphaBias : 0u)
+        | (settings.sourceHasAlpha ? kGpuFlagSourceHasAlpha : 0u) | ((r > 0) ? kGpuFlagSpatial : 0u) | (sourceComps << kGpuSourceCompsShift)
+        | (screenComps << kGpuScreenCompsShift) | (insideComps << kGpuInsideCompsShift) | (outsideComps << kGpuOutsideCompsShift);
+
+    // The matte is pulled at the Source pixel nearest each buffer pixel, within the region
+    // computeSpatialMatte() clamps to.
+    RectI region;
+    RectD rod;
+    if (hasGpuPixels(source) && (getRegionOfDefinition(getRenderHash(), query.time, query.mappedScale, query.view, &rod) == eStatusOK)) {
+        const NodeMetadataConstPtr metadata = getRenderMetadata(query.time, query.view);
+        const double par = metadata ? metadata->getPixelAspectRatio(-1) : 1.;
+        region = toPixelEnclosing(rod, query.mappedScale, par).intersect(source.bounds);
+    }
+
+    ScreenKeyerGpuSettings gpuSettings = ScreenKeyerGpuSettings();
+    for (int c = 0; c < 3; ++c) {
+        gpuSettings.screenColor[c] = settings.screenColor[c];
+        gpuSettings.alphaScale[c] = settings.alphaScale[c];
+        gpuSettings.despillScale[c] = settings.despillScale[c];
+        gpuSettings.screenReplaceColor[c] = settings.screenReplaceColor[c];
+        gpuSettings.insideReplaceColor[c] = settings.insideReplaceColor[c];
+        gpuSettings.luma[c] = settings.luma[c];
+    }
+    gpuSettings.screenGain = settings.screenGain;
+    gpuSettings.screenBalance = settings.screenBalance;
+    gpuSettings.clipBlack = settings.clipBlack;
+    gpuSettings.clipWhite = settings.clipWhite;
+    gpuSettings.midtonesAt = settings.midtonesAt;
+    gpuSettings.shadowGain = settings.shadowGain;
+    gpuSettings.midtonesGain = settings.midtonesGain;
+    gpuSettings.highlightsGain = settings.highlightsGain;
+    gpuSettings.rollbackFraction = sizes.rollbackFraction;
+    gpuSettings.dilateFraction = sizes.dilateFraction;
+    gpuSettings.view = (uint32_t)settings.view;
+    gpuSettings.screenReplace = (uint32_t)settings.screenReplace;
+    gpuSettings.insideComponent = (uint32_t)settings.insideComponent;
+    gpuSettings.sourceAlpha = (uint32_t)settings.sourceAlpha;
+    gpuSettings.insideReplace = (uint32_t)settings.insideReplace;
+    gpuSettings.outsideComponent = (uint32_t)settings.outsideComponent;
+    if (!region.isNull()) {
+        gpuSettings.regionX1 = region.x1;
+        gpuSettings.regionY1 = region.y1;
+        gpuSettings.regionX2 = region.x2;
+        gpuSettings.regionY2 = region.y2;
+    }
+
+    gpu::GpuRecordContext& ctx = args.context;
+    const uint64_t maxFloats = std::min<uint64_t>(UINT32_MAX, ctx.maxScratchBytes() / sizeof(float));
+    const uint64_t count = (r > 0) ? (uint64_t)buffer.width() * (uint64_t)buffer.height() : 0;
+    const uint64_t resultFloats = (uint64_t)rect.width() * (uint64_t)rect.height() * 4;
+    const bool preblurs = (r > 0) && (BlurKernels::LineFilter::firGaussianRadius(sizes.preblurSigma) > 0);
+    if ((count * (preblurs ? 3 : 1) > maxFloats) || (resultFloats > maxFloats)) {
+        return eStatusFailed;
+    }
+    const auto scratch = [&](uint64_t floats, gpu::GpuBuffer** out) -> bool {
+        return ctx.scratch(std::max<uint64_t>(floats, 1) * sizeof(float), *out) && *out;
+    };
+    gpu::GpuBuffer* settingsBuffer = nullptr;
+    gpu::GpuBuffer* result = nullptr;
+    gpu::GpuBuffer* standIn = nullptr;
+    if (!ctx.scratch(sizeof(ScreenKeyerGpuSettings), settingsBuffer) || !settingsBuffer
+        || !ctx.updateBuffer(*settingsBuffer, 0, std::as_bytes(std::span<const ScreenKeyerGpuSettings>(&gpuSettings, 1))) || !scratch(resultFloats, &result)
+        || !scratch(4, &standIn)) {
+        return eStatusFailed;
+    }
+
+    // Each pass ends in a barrier and is charged on its own, so a stop falls between passes.
+    const auto charge = [&](uint64_t work) -> bool {
+        ctx.computeBarrier();
+
+        return (bool)ctx.chargeWork(work);
+    };
+    const auto runPoint = [&](gpu::GpuKernelId kernel, const RectI& over, uint32_t flags, const std::array<const gpu::GpuBuffer*, eBindingCount>& bound, uint64_t workPerPixel) -> bool {
+        ScreenKeyerGpuParams p = params;
+        p.originX = over.x1;
+        p.originY = over.y1;
+        p.width = (uint32_t)over.width();
+        p.height = (uint32_t)over.height();
+        p.flags |= flags;
+        std::array<const gpu::GpuBuffer*, eBindingCount> buffers = bound;
+        buffers[eBindingSettings] = settingsBuffer;
+        buffers[eBindingSource] = source.buffer;
+        buffers[eBindingScreen] = screen.buffer;
+        buffers[eBindingInside] = inside.buffer;
+        buffers[eBindingOutside] = outside.buffer;
+        for (const gpu::GpuBuffer*& b : buffers) {
+            if (!b) {
+                b = standIn;
+            }
+        }
+        if (!ctx.dispatch(kernel, std::span<const gpu::GpuBuffer* const>(buffers.data(), buffers.size()), std::as_bytes(std::span<const ScreenKeyerGpuParams>(&p, 1)), { p.width, p.height, 1u })) {
+            return false;
+        }
+
+        return charge((uint64_t)over.width() * (uint64_t)over.height() * workPerPixel);
+    };
+
+    std::array<const gpu::GpuBuffer*, eBindingCount> bound = {};
+    gpu::GpuBuffer* matteAt = nullptr;
+    if (r > 0) {
+        const gpu::GpuBlurRect bufferRect = toGpuBlurRect(buffer);
+        const auto plane = [&](const gpu::GpuBuffer* b, int comps) -> gpu::GpuBlurImage {
+            gpu::GpuBlurImage image;
+            image.buffer = b;
+            image.offsetFloats = 0;
+            image.bounds = bufferRect;
+            image.strideFloats = (uint32_t)(buffer.width() * comps);
+
+            return image;
+        };
+        // blurPlanes() with LineFilter::firGaussian(sigma, 0, EdgeMode::Black): every row, then
+        // every column of the buffer, black past its edges.
+        const auto blur = [&](double sigma, const gpu::GpuBuffer* from, const gpu::GpuBuffer* to, int comps) -> bool {
+            const std::vector<float> weights = BlurKernels::LineFilter::firGaussianWeights(sigma);
+            gpu::GpuSeparableBlur b;
+            b.src = plane(from, comps);
+            b.srcValid = bufferRect;
+            b.edgeMode = EdgeMode::Black;
+            b.dst = plane(to, comps);
+            b.output = bufferRect;
+            b.domain = bufferRect;
+            b.channels = (uint32_t)comps;
+            b.weightsX = weights;
+            b.weightsY = weights;
+            if (!gpu::recordSeparableBlur(ctx, b)) {
+                return false;
+            }
+
+            return charge(count * (uint64_t)comps * 2 * (uint64_t)(weights.size() * 2 - 1));
+        };
+        // extremumPlane(): the maximum or minimum over a square of 2 half + 1 pixels, rows then
+        // columns, each line's window cut at the buffer's edges.
+        const auto extremum = [&](const gpu::GpuBuffer* from, const gpu::GpuBuffer* to, int half, bool takeMax) -> bool {
+            gpu::GpuMorphPass passes[2];
+            passes[0].half = (uint32_t)half;
+            passes[0].vertical = false;
+            passes[0].takeMax = takeMax;
+            passes[1] = passes[0];
+            passes[1].vertical = true;
+            gpu::GpuMorphology morph;
+            morph.src = plane(from, 1);
+            morph.edgeMode = EdgeMode::Black;
+            morph.dst = plane(to, 1);
+            morph.output = bufferRect;
+            morph.rod = bufferRect;
+            morph.passes = std::span<const gpu::GpuMorphPass>(passes, 2);
+            morph.channels = 1;
+
+            return gpu::recordMorphology(ctx, morph) && charge(count * 2 * ((uint64_t)half * 2 + 1));
+        };
+        // medianPlane(): the window clamped to the buffer, with Median's sample rule.
+        const auto median = [&](const gpu::GpuBuffer* from, const gpu::GpuBuffer* to, int radius) -> bool {
+            ScreenKeyerMedianGpuParams p = ScreenKeyerMedianGpuParams();
+            p.srcX1 = p.domX1 = p.outX1 = buffer.x1;
+            p.srcY1 = p.domY1 = p.outY1 = buffer.y1;
+            p.srcX2 = p.domX2 = p.outX2 = buffer.x2;
+            p.srcY2 = p.domY2 = p.outY2 = buffer.y2;
+            p.srcStride = p.dstStride = (uint32_t)buffer.width();
+            p.channels = 1;
+            p.radius = radius;
+            const gpu::GpuKernelId kernel = (radius <= kMedianGpuDirectMaxRadius) ? gpu::GpuKernelId::median_direct : gpu::GpuKernelId::median_tiled;
+            const std::array<const gpu::GpuBuffer*, 2> buffers = { from, to };
+            if (!ctx.dispatch(kernel, std::span<const gpu::GpuBuffer* const>(buffers.data(), buffers.size()), std::as_bytes(std::span<const ScreenKeyerMedianGpuParams>(&p, 1)),
+                              { (uint32_t)buffer.width(), (uint32_t)buffer.height(), 1u })) {
+                return false;
+            }
+            const uint64_t side = (uint64_t)radius * 2 + 1;
+
+            return charge(count * side * side);
+        };
+
+        const bool rollsBack = (splitReach(sizes.rollbackWhole, sizes.rollbackFraction) > 0);
+        const bool despots = (sizes.despotBlackRadius > 0) || (sizes.despotWhiteRadius > 0);
+        const bool dilates = (splitReach(sizes.dilateWhole, sizes.dilateFraction) > 0);
+        // Two matte planes the passes alternate between, the held matte and four planes for the
+        // rollback's extremes, the medians and the dilate, allocated as the steps need them.
+        gpu::GpuBuffer* matte[2] = { nullptr, nullptr };
+        gpu::GpuBuffer* held = nullptr;
+        gpu::GpuBuffer* planes[4] = { nullptr, nullptr, nullptr, nullptr };
+        if (!scratch(count, &matte[0]) || !scratch(count, &matte[1])) {
+            return eStatusFailed;
+        }
+        if ((rollsBack || despots || dilates) && !scratch(count, &planes[0])) {
+            return eStatusFailed;
+        }
+        if (rollsBack && (!scratch(count, &held) || !scratch(count, &planes[1]) || !scratch(count, &planes[2]) || !scratch(count, &planes[3]))) {
+            return eStatusFailed;
+        }
+        const auto other = [&](const gpu::GpuBuffer* b) -> gpu::GpuBuffer* {
+            return (b == matte[0]) ? matte[1] : matte[0];
+        };
+
+        // Only the matte is pulled from the blurred colour; the finish reads the unblurred Source.
+        gpu::GpuBuffer* key = nullptr;
+        if (preblurs) {
+            gpu::GpuBuffer* keyBlurred = nullptr;
+            if (!scratch(count * 3, &key) || !scratch(count * 3, &keyBlurred)) {
+                return eStatusFailed;
+            }
+            bound = {};
+            bound[eBindingKey] = key;
+            if (!runPoint(gpu::GpuKernelId::screenkeyer_key, buffer, 0u, bound, 4) || !blur(sizes.preblurSigma, key, keyBlurred, 3)) {
+                return eStatusFailed;
+            }
+            key = keyBlurred;
+        }
+
+        bound = {};
+        bound[eBindingKey] = key;
+        bound[eBindingMatteOut] = matte[0];
+        bound[eBindingHeld] = held;
+        bound[eBindingPlaneA] = rollsBack ? planes[0] : nullptr;
+        if (!runPoint(gpu::GpuKernelId::screenkeyer_matte, buffer, (preblurs ? kGpuFlagPreblurs : 0u) | (rollsBack ? kGpuFlagRollsBack : 0u), bound, 16)) {
+            return eStatusFailed;
+        }
+        matteAt = matte[0];
+
+        if (rollsBack) {
+            // The side plane is planes[0]; its extremes over the whole radius go to planes[1] and
+            // planes[2], and over one pixel more to whichever two planes are free.
+            gpu::GpuBuffer* side = planes[0];
+            gpu::GpuBuffer* highest = side;
+            gpu::GpuBuffer* lowest = side;
+            if (sizes.rollbackWhole > 0) {
+                highest = planes[1];
+                lowest = planes[2];
+                if (!extremum(side, highest, sizes.rollbackWhole, true) || !extremum(side, lowest, sizes.rollbackWhole, false)) {
+                    return eStatusFailed;
+                }
+            }
+            const bool fraction = (sizes.rollbackFraction > 0.f);
+            gpu::GpuBuffer* wideHighest = nullptr;
+            gpu::GpuBuffer* wideLowest = nullptr;
+            if (fraction) {
+                wideHighest = planes[3];
+                wideLowest = (sizes.rollbackWhole > 0) ? side : planes[1];
+                if (!extremum(highest, wideHighest, 1, true) || !extremum(lowest, wideLowest, 1, false)) {
+                    return eStatusFailed;
+                }
+            }
+            bound = {};
+            bound[eBindingMatteIn] = matteAt;
+            bound[eBindingMatteOut] = other(matteAt);
+            bound[eBindingHeld] = held;
+            bound[eBindingPlaneA] = highest;
+            bound[eBindingPlaneB] = lowest;
+            bound[eBindingPlaneC] = wideHighest;
+            bound[eBindingPlaneD] = wideLowest;
+            if (!runPoint(gpu::GpuKernelId::screenkeyer_rollback, buffer, fraction ? kGpuFlagFraction : 0u, bound, 8)) {
+                return eStatusFailed;
+            }
+            matteAt = other(matteAt);
+        }
+
+        // Black specks first, as computeSpatialMatte() takes them.
+        const int despotRadius[2] = { sizes.despotBlackRadius, sizes.despotWhiteRadius };
+        for (int pass = 0; pass < 2; ++pass) {
+            if (despotRadius[pass] <= 0) {
+                continue;
+            }
+            if (!median(matteAt, planes[0], despotRadius[pass])) {
+                return eStatusFailed;
+            }
+            bound = {};
+            bound[eBindingMatteIn] = matteAt;
+            bound[eBindingMatteOut] = other(matteAt);
+            bound[eBindingPlaneA] = planes[0];
+            if (!runPoint(gpu::GpuKernelId::screenkeyer_despot, buffer, (pass == 0) ? kGpuFlagRaises : 0u, bound, 4)) {
+                return eStatusFailed;
+            }
+            matteAt = other(matteAt);
+        }
+
+        if (dilates) {
+            gpu::GpuBuffer* whole = matteAt;
+            if (sizes.dilateWhole > 0) {
+                whole = other(matteAt);
+                if (!extremum(matteAt, whole, sizes.dilateWhole, sizes.dilateGrows)) {
+                    return eStatusFailed;
+                }
+            }
+            matteAt = whole;
+            if (sizes.dilateFraction > 0.f) {
+                if (!extremum(whole, planes[0], 1, sizes.dilateGrows)) {
+                    return eStatusFailed;
+                }
+                bound = {};
+                bound[eBindingMatteOut] = other(whole);
+                bound[eBindingPlaneA] = whole;
+                bound[eBindingPlaneB] = planes[0];
+                if (!runPoint(gpu::GpuKernelId::screenkeyer_dilate, buffer, 0u, bound, 4)) {
+                    return eStatusFailed;
+                }
+                matteAt = other(whole);
+            }
+        }
+
+        if (BlurKernels::LineFilter::firGaussianRadius(sizes.softnessSigma) > 0) {
+            if (!blur(sizes.softnessSigma, matteAt, other(matteAt), 1)) {
+                return eStatusFailed;
+            }
+            matteAt = other(matteAt);
+        }
+    }
+
+    bound = {};
+    bound[eBindingMatteIn] = matteAt;
+    bound[eBindingResult] = result;
+    if (!runPoint(gpu::GpuKernelId::screenkeyer_finish, rect, 0u, bound, 32)) {
+        return eStatusFailed;
+    }
+
+    GpuImageView filtered;
+    filtered.buffer = result;
+    filtered.byteOffset = 0;
+    filtered.bounds = rect;
+    filtered.rowStrideFloats = rect.width() * 4;
+    filtered.nComps = 4;
+
+    return recordStagesGpuFinish(plan, cropped, filtered);
+#else
+    Q_UNUSED(args);
+
+    return eStatusFailed;
+#endif
+} // ScreenKeyer::renderOpGpu
 
 NATRON_NAMESPACE_EXIT

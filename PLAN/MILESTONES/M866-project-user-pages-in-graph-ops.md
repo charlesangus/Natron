@@ -33,7 +33,7 @@ Epic: E14 - Architecture. Deps: M247 - Project User Knobs And Root (`doing`; its
 
 ## Phase 866.1: Op, YAML and the serialization-level apply and diff
 
-- [ ] M866.P1.T1 — Make `SetUserKnobsOp::nodeId` optional and apply it to a project snapshot
+- [x] M866.P1.T1 — Make `SetUserKnobsOp::nodeId` optional and apply it to a project snapshot
   - files: `Serialization/Ops/GraphOp.h` (~113), `Serialization/Ops/GraphOp.cpp` (~59), `Serialization/Ops/ApplyOps.cpp` (`applyOne(const SetUserKnobsOp&)` ~398), `Serialization/Ops/OpsPrivate.cpp`/`.h` (`findProjectVariablesGroup` ~117, `getOrCreateProjectVariablesGroup` ~130), every other reader of `op.nodeId` for this op (`git grep -n "SetUserKnobsOp" -- Serialization Engine Tests`)
   - approach: change `nodeId` to `std::optional<std::string>`; update the doc comment to say unset means the project. In `ApplyOps`, an unset id replaces `_project->userPages` and `pagesOrder` with the op's, except that the existing Variables group (and a page holding only it) is kept in place: pull the current group out with `findProjectVariablesGroup`, replace, then re-insert it as `getOrCreateProjectVariablesGroup` does, and `dropEmptyProjectVariablesPage` afterwards. A page or knob named like a project parameter or variable returns `OpResult::invalid`. Fix `GraphOp.cpp`'s describe/ID code and all constructors of the op (`SnapshotDiff.cpp` ~311, `GraphEditRecorder.cpp` ~383, `GraphOpApply.cpp` ~422 read `*op.nodeId` for now).
   - verify: `ApplyOps_Test` gains a case that applies a project `SetUserKnobsOp` with a new page and knob to a `ProjectSerialization` holding a Variables group, and checks the page is added, the Variables group untouched and `pagesOrder` as given; the node cases of the same test still pass; a name clash returns `eInvalid` with the project unchanged.
@@ -76,3 +76,10 @@ Epic: E14 - Architecture. Deps: M247 - Project User Knobs And Root (`doing`; its
 **Phase 866.2 gate:** `GraphEditRecorder*`, `GraphOpApply*` and `GraphEditReplay*` suites plus the phase 866.1 suites pass on one remote `--tests` gate, zero `FAILED` lines counted, `M247`'s own project suites (`ProjectSerialization*`, `ProjectUserParamsPython*`, `UserKnobEdit*`) unchanged.
 
 **Verification gate:** both phase gates green in one final remote gate (`build.sh --tests`), the replay test proving a recorded project user page and knob replays, and PR CI (debug, release) green.
+
+## Decisions
+
+- 2026-12-18 — Freshness check at claim: M247 - Project User Knobs And Root is on main, and the cited line numbers still hold. `Engine/LiveSession/SessionShared.cpp` also reads `SetUserKnobsOp::nodeId` and was added to T1.
+- 2026-12-18 — P1.T1 at bec9813fa3 on milestone/m866-project-user-pages-in-graph-ops. Build verification is batched into the phase 866.1 gate.
+  - Apply skips the whole `rfvPage` page an op carries, not only its Variables group.
+  - A project with no Variables group gets none created.

@@ -25,6 +25,8 @@
 
 #include "StormSettings.h"
 
+#include <string>
+
 #include "Engine/Nodes/Scene/StormLightUnitsFilter.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -36,11 +38,40 @@ RenderSettingsKnobs::Curated
 make()
 {
     RenderSettingsKnobs::Curated c;
+
+    c.tooltip = "How many passes Storm renders each frame in, and whether they spread over the camera's shutter.";
+    c.classifyLeftover = true;
+    c.groups = { { "lights", std::string(), true, "How lights and shadows are sampled, and how bright they are." } };
+
+    RenderSettingsKnobs::CuratedSetting samples;
+
+    samples.key = kStormSettingSamples;
+    samples.name = "samples";
+    samples.tooltip = "How many passes Storm renders and averages into each frame, each sampling its pixels at another "
+                      "place within them, which smooths the edges of what it draws. At 1, the frame is one pass through "
+                      "pixel centres. The last pass samples the centres, and the depth, primId and other AOVs are that "
+                      "pass's alone.";
+    samples.defaultValue = VtValue(int(1));
+    samples.hasRange = true;
+    samples.minimum = 1;
+    samples.displayMaximum = 64;
+    c.settings.push_back(samples);
+
+    RenderSettingsKnobs::CuratedSetting motionBlur;
+
+    motionBlur.key = kStormSettingMotionBlur;
+    motionBlur.name = "motionBlur";
+    motionBlur.tooltip = "Spreads Storm's passes over the render camera's shutter, from its shutter:open to its shutter:close "
+                         "around the frame (USDCamera's Shutter and Shutter Position), so that what moves within it blurs. "
+                         "Each pass is at its own time and place in its pixels, so Samples counts both. Needs Samples above "
+                         "1: the more passes, the smoother the blur. The pass nearest the frame gives the depth, primId and "
+                         "other AOVs. A shutter that is closed blurs nothing, and USDRender warns of it unless Disable "
+                         "Motion Blur is on.";
+    motionBlur.defaultValue = VtValue(false);
+    c.settings.push_back(motionBlur);
+
     RenderSettingsKnobs::CuratedSetting parity;
 
-    c.tooltip = "Settings Natron applies to Storm's lights.";
-    c.classifyLeftovers = true;
-    c.groups = { { "lights", std::string(), true, "How lights and shadows are sampled, and how bright they are." } };
     parity.key = StormLightUnitsFilter::matchLightLevelsKey().GetString();
     parity.name = "lightUnitParity";
     parity.tooltip = "Lights normalized sphere lights at the levels their USD intensity, exposure and normalization describe. Turn it off to pass light values to the renderer unchanged, at the levels it gives on its own: normalized sphere lights 4 times brighter.";

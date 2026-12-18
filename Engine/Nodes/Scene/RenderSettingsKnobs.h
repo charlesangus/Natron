@@ -141,10 +141,10 @@ public:
         std::vector<std::string> excludedKeys;
         // Declared keys of the "Other Settings" group whose knob is shown disabled, with the reason.
         std::vector<std::pair<std::string, std::string>> disabledKeys;
-        // The declared keys no setting names are grouped by classifyKey(), as for a renderer
-        // without a table, rather than all put in "Other Settings"; one whose group is also in
-        // groups goes in that group.
-        bool classifyLeftovers = false;
+        // The declared settings the table leaves out are grouped by what their keys say, as for a
+        // renderer without a table, rather than all put in "Other Settings"; one whose group is
+        // also in groups goes in that group.
+        bool classifyLeftover = false;
     };
 
     /**

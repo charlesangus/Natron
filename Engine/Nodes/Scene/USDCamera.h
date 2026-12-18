@@ -51,6 +51,8 @@
 #define kUSDCameraParamFar "far"
 #define kUSDCameraParamFStop "fStop"
 #define kUSDCameraParamFocusDistance "focusDistance"
+#define kUSDCameraParamShutter "shutter"
+#define kUSDCameraParamShutterPosition "shutterPosition"
 #define kUSDCameraParamShutterOpen "shutterOpen"
 #define kUSDCameraParamShutterClose "shutterClose"
 #define kUSDCameraParamReadFromFile "readFromFile"
@@ -60,9 +62,18 @@
 #define kUSDCameraParamFrameOffset "frameOffset"
 #define kUSDCameraParamEditTransform "editTransform"
 #define kUSDCameraParamEditLens "editLens"
+#define kUSDCameraParamEditShutter "editShutter"
 #define kUSDCameraParamEditClipping "editClipping"
 
 NATRON_NAMESPACE_ENTER
+
+// The Shutter Position entries, in menu order.
+enum USDCameraShutterPositionEnum {
+    eUSDCameraShutterPositionCentred = 0,
+    eUSDCameraShutterPositionStart,
+    eUSDCameraShutterPositionEnd,
+    eUSDCameraShutterPositionCustom
+};
 
 struct SceneLayerEdit;
 
@@ -170,7 +181,19 @@ private:
 
     std::vector<KnobIPtr> getTransformKnobs() const;
     std::vector<KnobIPtr> getLensKnobs() const;
+    std::vector<KnobIPtr> getShutterKnobs() const;
     std::vector<KnobIPtr> getClippingKnobs() const;
+
+    // The shutter:open and shutter:close the shutter knobs give at time, in frames: Shutter placed
+    // by Shutter Position, or Shutter Open and Close under Custom.
+    void getShutterAtTime(double time, double* open, double* close) const;
+
+    // Whether any shutter knob is animated or has an expression.
+    bool isShutterAnimated() const;
+
+    // Shows what the edited shutter knobs give at time in the ones that follow them: Shutter Open
+    // and Close, or Shutter under Custom.
+    void showComputedShutter(double time);
 
     // Shows the file knobs with Read From File, and disables and stops hashing the knobs the file drives.
     void refreshKnobStates();
@@ -183,6 +206,7 @@ private:
     void showFileValues(double time,
                         bool transform,
                         bool lens,
+                        bool shutter,
                         bool clipping);
 
     // showFileValues() of every group not being edited.
@@ -200,6 +224,8 @@ private:
     KnobDoubleWPtr _far;
     KnobDoubleWPtr _fStop;
     KnobDoubleWPtr _focusDistance;
+    KnobDoubleWPtr _shutter;
+    KnobChoiceWPtr _shutterPosition;
     KnobDoubleWPtr _shutterOpen;
     KnobDoubleWPtr _shutterClose;
     KnobBoolWPtr _readFromFile;
@@ -209,6 +235,7 @@ private:
     KnobDoubleWPtr _frameOffset;
     KnobBoolWPtr _editTransform;
     KnobBoolWPtr _editLens;
+    KnobBoolWPtr _editShutter;
     KnobBoolWPtr _editClipping;
     std::unique_ptr<FileCamera> _fileCamera;
 };

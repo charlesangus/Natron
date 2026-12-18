@@ -30,12 +30,16 @@
 
 #include "Engine/Nodes/Scene/RenderSettingsKnobs.h"
 
+#define kStormSettingSamples "storm:samples"
+#define kStormSettingMotionBlur "storm:motionBlur"
+
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief The layout of USDRenderSettings' Storm page: Light Unit Parity, which Natron's light
- * units filter reads rather than the delegate, and the delegate's own settings grouped by their
- * names.
+ * @brief The settings Natron adds to USDRenderSettings' Storm page. Storm does not declare them:
+ * USDRender reads Samples and Motion Blur from the render settings prim and renders Storm's passes
+ * by them, and Natron's light units filter reads Light Unit Parity. The delegate's own settings
+ * are grouped by their names.
  **/
 namespace StormSettings {
 const RenderSettingsKnobs::Curated& curated();

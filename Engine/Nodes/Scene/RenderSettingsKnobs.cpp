@@ -1480,11 +1480,11 @@ RenderSettingsKnobs::addRenderer(const std::string& rendererId,
         }
     }
 
-    // A renderer with a table has laid itself out, unless it asks for the rest to be sorted by
-    // what their keys say, as the others are.
+    // A renderer with a table has laid itself out unless it asks otherwise; the others are sorted
+    // by what their keys say.
     const bool allOpen = leftover.size() <= 20;
     std::map<std::string, std::vector<const Descriptor*>> classified;
-    if (!curated || curated->classifyLeftovers) {
+    if (!curated || curated->classifyLeftover) {
         std::set<std::string> natural;
         for (const Descriptor* d : leftover) {
             natural.insert(prefix + capitalized(camelCaseFromKey(d->key, false)));

@@ -440,8 +440,13 @@ try:
         if tree is not None:
             names = [i["name"] for i in tree if is_group(i)]
             report("NOTE Storm tab groups: %r" % (group_names(tree),))
-            for wanted in ("stormVolumes", "stormLights", "stormPerformance"):
+            for wanted in ("stormSettings", "stormVolumes", "stormLights", "stormPerformance"):
                 check(wanted in names, "Storm has a %s group (%r)" % (wanted, names))
+            members = {i["name"]: [c if isinstance(c, str) else c["name"] for c in i["children"]]
+                       for i, _ in walk(tree) if is_group(i)}
+            for group, knob in (("stormSettings", "stormSamples"), ("stormSettings", "stormMotionBlur"),
+                                ("stormLights", "stormLightUnitParity")):
+                check(knob in members.get(group, []), "Storm's %s holds %s (%r)" % (group, knob, members.get(group)))
             check("stormOtherSettings" not in names or names[-1] == "stormOtherSettings",
                   "Storm's Other Settings comes last (%r)" % (names,))
 

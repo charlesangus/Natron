@@ -239,16 +239,42 @@ with no settings says only that.
 - Logging: log levels and writing the scene to an RDLA file.
 - Other Settings: every other setting MoonRay declares.
 
-### Storm and other renderers
+### Storm
+
+The Storm tab starts with a Settings group of Natron's own Storm settings,
+which USDRender reads from the prim:
+
+- Samples (`stormSamples`, authored as `storm:samples`): 1 by default. How many
+  passes Storm renders and averages into each frame, each sampling its pixels
+  at another place within them, which smooths the edges of what it draws. At 1
+  the frame is one pass through pixel centres. The last pass samples the pixel
+  centres, and the depth, primId and other AOVs are that pass's alone: only
+  the colour is averaged.
+- Motion Blur (`stormMotionBlur`, authored as `storm:motionBlur`): off by
+  default. Spreads Storm's passes over the render camera's shutter, its
+  `shutter:open` to `shutter:close` around the frame, which USDCamera sets with
+  Shutter and Shutter Position. Samples is the one count for both: each pass is
+  at its own time within the shutter and samples its pixels at its own place,
+  so Samples 8 is 8 passes, not 8 per time. The pass nearest the frame gives
+  the depth, primId and other AOVs. Motion Blur needs Samples above 1. A closed
+  shutter (Shutter Close not after Shutter Open) blurs nothing and USDRender
+  warns of it. With Disable Motion Blur on, the passes stay at the frame, only
+  smoothing edges, and there is no warning.
+
+The settings Storm declares follow in groups chosen from their names, as for
+the other renderers below: Volumes, Lights and Performance.
+
+Storm's Lights group also holds Light Unit Parity (`stormLightUnitParity`), on
+by default, which lights normalized sphere lights at the levels their USD
+intensity describes. Off, light values pass to Storm unchanged, and it lights a
+normalized sphere light 4 times brighter.
+
+### Other renderers
 
 These tabs have no hand-picked groups. Each setting goes in a group chosen from
 its name, and only groups with a setting appear: Denoise, Path Guiding, Volumes,
 Bounces, Clamping, Lights, Sampling, Filtering, Motion, Performance and Logging.
-A setting whose name matches none of them goes in Other Settings. Storm, for
-example, has Volumes, Lights and Performance. Storm's Lights group also holds
-Light Unit Parity, on by default, which lights normalized sphere lights at the
-levels their USD intensity describes. Off, light values pass to Storm
-unchanged, and it lights a normalized sphere light 4 times brighter.
+A setting whose name matches none of them goes in Other Settings.
 
 ### Script names and attributes
 

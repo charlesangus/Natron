@@ -40,6 +40,7 @@
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QObject>
 #include <QThread>
 #include <QThreadPool>
 
@@ -112,6 +113,16 @@ SceneExpressionValue::fromInt(long long value)
 }
 
 SceneExpressionValue
+SceneExpressionValue::fromUnsignedInt(unsigned long long value)
+{
+    SceneExpressionValue v;
+    v.type = eTypeUnsignedInt;
+    v.uintValue = value;
+
+    return v;
+}
+
+SceneExpressionValue
 SceneExpressionValue::fromDouble(double value)
 {
     SceneExpressionValue v;
@@ -171,6 +182,8 @@ SceneExpressionValue::operator==(const SceneExpressionValue& other) const
         return boolValue == other.boolValue;
     case eTypeInt:
         return intValue == other.intValue;
+    case eTypeUnsignedInt:
+        return uintValue == other.uintValue;
     case eTypeDouble:
         return doubleValue == other.doubleValue;
     case eTypeString:
@@ -274,6 +287,7 @@ namespace {
 
     thread_local int tNonBlockingDepth = 0;
     thread_local bool tPending = false;
+    thread_local const KnobHolder* tReader = nullptr;
 
     SceneExpressionValue
     identityMatrix()
@@ -324,7 +338,7 @@ namespace {
     SceneExpressionValue convert(int v) { return SceneExpressionValue::fromInt(v); }
     SceneExpressionValue convert(unsigned int v) { return SceneExpressionValue::fromInt(v); }
     SceneExpressionValue convert(int64_t v) { return SceneExpressionValue::fromInt((long long)v); }
-    SceneExpressionValue convert(uint64_t v) { return SceneExpressionValue::fromInt((long long)v); }
+    SceneExpressionValue convert(uint64_t v) { return SceneExpressionValue::fromUnsignedInt(v); }
     SceneExpressionValue convert(Pxr::GfHalf v) { return SceneExpressionValue::fromDouble((double)(float)v); }
     SceneExpressionValue convert(float v) { return SceneExpressionValue::fromDouble(v); }
     SceneExpressionValue convert(double v) { return SceneExpressionValue::fromDouble(v); }
@@ -1138,6 +1152,31 @@ defaultValue(KindEnum kind)
     return SceneExpressionValue::missing();
 }
 
+namespace {
+
+    // Whether the answer of kind depends on the time it is read at, the scene being the same.
+    bool
+    readsAtTime(KindEnum kind)
+    {
+        switch (kind) {
+        case eKindTypeName:
+        case eKindKind:
+        case eKindIsActive:
+        case eKindPurpose:
+        case eKindMaterial:
+        case eKindMetadata:
+        case eKindAttributeTypeName:
+        case eKindAttributeIsAuthored:
+        case eKindAttributeTimeSamples:
+        case eKindRelationshipTargets:
+            return false;
+        default:
+            return true;
+        }
+    }
+
+} // anonymous namespace
+
 Outcome
 run(const Request& request,
     const AbortableRenderInfoPtr& abortInfo)
@@ -1184,7 +1223,8 @@ run(const Request& request,
 
     const AppInstancePtr app = node->getApp();
     const double framesPerSecond = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
-    const double timeCode = SceneOps::frameToTimeCode(payload, request.frame, framesPerSecond);
+    // An answer that reads no value at a time is shared by every frame of the same payload.
+    const double timeCode = readsAtTime(request.kind) ? SceneOps::frameToTimeCode(payload, request.frame, framesPerSecond) : 0.;
 
     std::ostringstream key;
     key << payload.getStackHash() << '|' << (loadSet ? loadSet->getHash() : 0) << '|';
@@ -1236,27 +1276,39 @@ namespace {
         const Node* node = nullptr;
         U64 nodeHash = 0;
         AbortableRenderInfoPtr abortInfo;
+        // The holders of the knobs whose expressions wait for it. A wait from outside of any
+        // knob's expression keeps the query running until it ends.
+        std::vector<const KnobHolder*> readers;
+        bool unknownReader = false;
     };
 
     struct FinishedQuery {
         const Node* node = nullptr;
         U64 nodeHash = 0;
         Outcome outcome;
+        std::list<std::string>::iterator recency;
     };
 
     struct AsyncState {
         std::mutex mutex;
         std::map<std::string, PendingQuery> pending;
         std::unordered_map<std::string, FinishedQuery> finished;
+        // The keys of finished, most recently used first.
+        std::list<std::string> recency;
         U64 nextId = 0;
+        // Taken by a worker while it posts to the main thread, so that shutDown() is never
+        // passed by a post.
+        std::mutex postMutex;
+        bool shutDown = false;
     };
 
     AsyncState&
     asyncState()
     {
-        static AsyncState state;
+        // Never destroyed: a worker shutDown() gave up on may still reach it while the process exits.
+        static AsyncState* state = new AsyncState;
 
-        return state;
+        return *state;
     }
 
     const std::size_t kMaxFinished = 4096;
@@ -1277,6 +1329,24 @@ namespace {
         return pool;
     }
 
+    // The main thread's object the workers post their ends to, apart from the application so that
+    // only those can be delivered while a project closes. Made by the first findOrStart(), on the
+    // main thread, and never destroyed.
+    QObject*
+    mainThreadReceiver()
+    {
+        static QObject* receiver = new QObject();
+
+        return receiver;
+    }
+
+    // Runs the ends the workers posted, so that the nodes they held are let go of now. Main thread only.
+    void
+    deliverWorkerEnds()
+    {
+        QCoreApplication::sendPostedEvents(mainThreadReceiver(), QEvent::MetaCall);
+    }
+
     std::string
     asyncKey(const Request& request,
              const NodePtr& node)
@@ -1291,6 +1361,46 @@ namespace {
         appendQuery(key, request);
 
         return key.str();
+    }
+
+    // Under the state's mutex.
+    void
+    eraseFinished(AsyncState& state,
+                  std::unordered_map<std::string, FinishedQuery>::iterator it)
+    {
+        state.recency.erase(it->second.recency);
+        state.finished.erase(it);
+    }
+
+    // Under the state's mutex. The least recently used outcomes make room.
+    void
+    storeFinished(AsyncState& state,
+                  const std::string& key,
+                  FinishedQuery finished)
+    {
+        std::unordered_map<std::string, FinishedQuery>::iterator existing = state.finished.find(key);
+        if (existing != state.finished.end()) {
+            eraseFinished(state, existing);
+        }
+        while (!state.finished.empty() && (state.finished.size() >= kMaxFinished)) {
+            eraseFinished(state, state.finished.find(state.recency.back()));
+        }
+        state.recency.push_front(key);
+        finished.recency = state.recency.begin();
+        state.finished.emplace(key, std::move(finished));
+    }
+
+    // Forgets the pending query id of key, if it was not replaced or forgotten already.
+    void
+    forgetPending(const std::string& key,
+                  U64 id)
+    {
+        AsyncState& state = asyncState();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        std::map<std::string, PendingQuery>::iterator found = state.pending.find(key);
+        if ((found != state.pending.end()) && (found->second.id == id)) {
+            state.pending.erase(found);
+        }
     }
 
     void
@@ -1311,15 +1421,33 @@ namespace {
             finished.nodeHash = found->second.nodeHash;
             finished.outcome = outcome;
             state.pending.erase(found);
-            if (state.finished.size() >= kMaxFinished) {
-                state.finished.clear();
-            }
-            state.finished[key] = finished;
+            storeFinished(state, key, std::move(finished));
         }
         const NodePtr node = weakNode.lock();
         if (node) {
             node->onMetadataMayHaveChanged();
         }
+    }
+
+    void
+    addReader(PendingQuery* query,
+              const KnobHolder* reader)
+    {
+        if (!reader) {
+            query->unknownReader = true;
+        } else if (std::find(query->readers.begin(), query->readers.end(), reader) == query->readers.end()) {
+            query->readers.push_back(reader);
+        }
+    }
+
+    // Main thread, the receiver made.
+    bool
+    waitForWorkers(int timeoutMs)
+    {
+        // A worker's evaluation can run upstream expressions, which need the Python lock.
+        PythonUnlockedWhileWaiting unlocked;
+
+        return workerPool()->waitForDone(timeoutMs);
     }
 
 } // anonymous namespace
@@ -1335,23 +1463,34 @@ findOrStart(const Request& request,
 
         return true;
     }
+    QObject* receiver = mainThreadReceiver();
     const U64 nodeHash = node->getHashValue();
     const std::string key = asyncKey(request, node);
     AsyncState& state = asyncState();
     PendingQuery started;
     {
         std::lock_guard<std::mutex> lock(state.mutex);
-        std::unordered_map<std::string, FinishedQuery>::const_iterator finished = state.finished.find(key);
+        std::unordered_map<std::string, FinishedQuery>::iterator finished = state.finished.find(key);
         if ((finished != state.finished.end()) && (finished->second.nodeHash == nodeHash)) {
+            state.recency.splice(state.recency.begin(), state.recency, finished->second.recency);
             *outcome = finished->second.outcome;
 
             return true;
         }
         std::map<std::string, PendingQuery>::iterator pending = state.pending.find(key);
         if ((pending != state.pending.end()) && (pending->second.nodeHash == nodeHash)) {
+            addReader(&pending->second, tReader);
             tPending = true;
 
             return false;
+        }
+        {
+            std::lock_guard<std::mutex> postLock(state.postMutex);
+            if (state.shutDown) {
+                *outcome = errorOutcome(eErrorRuntime, kAbortedMessage);
+
+                return true;
+            }
         }
         if (pending != state.pending.end()) {
             pending->second.abortInfo->setAborted();
@@ -1360,6 +1499,7 @@ findOrStart(const Request& request,
         started.node = node.get();
         started.nodeHash = nodeHash;
         started.abortInfo = AbortableRenderInfo::create(true, 0);
+        addReader(&started, tReader);
         state.pending[key] = started;
     }
     tPending = true;
@@ -1368,22 +1508,37 @@ findOrStart(const Request& request,
     const AbortableRenderInfoPtr abortInfo = started.abortInfo;
     const NodeWPtr weakNode = request.node;
     ++gNumRunning;
-    workerPool()->start([request, key, id, abortInfo, weakNode]() {
+    workerPool()->start([request, key, id, abortInfo, weakNode, receiver]() {
         NodePtr held = weakNode.lock();
         Outcome result;
         if (held && !abortInfo->isAborted()) {
             result = run(request, abortInfo);
         }
         const bool report = held && !abortInfo->isAborted();
-        QCoreApplication* application = QCoreApplication::instance();
-        if (application && held) {
-            // The node of a reset project or a deleted node may be held only here: its last owner
-            // must let go of it on the main thread, which its destruction expects.
-            QMetaObject::invokeMethod(application, [key, id, result, weakNode, report, owner = std::move(held)]() mutable {
-                if (report) {
-                    reportFinished(key, id, result, weakNode);
-                }
-                owner.reset(); }, Qt::QueuedConnection);
+        bool posted = false;
+        if (held) {
+            AsyncState& state = asyncState();
+            std::lock_guard<std::mutex> postLock(state.postMutex);
+            if (!state.shutDown && QCoreApplication::instance()) {
+                // The node of a reset project or a deleted node may be held only here: its last
+                // owner must let go of it on the main thread, which its destruction expects.
+                QMetaObject::invokeMethod(receiver, [key, id, result, weakNode, report, owner = std::move(held)]() mutable {
+                    if (report) {
+                        reportFinished(key, id, result, weakNode);
+                    } else {
+                        forgetPending(key, id);
+                    }
+                    owner.reset(); }, Qt::QueuedConnection);
+                posted = true;
+            }
+        }
+        if (!posted) {
+            forgetPending(key, id);
+            if (held) {
+                // Past shutDown() nothing runs the main thread's events any more, and a node must
+                // not be destroyed on a worker while the process tears down: it is left to the exit.
+                new NodePtr(std::move(held));
+            }
         }
         --gNumRunning;
     });
@@ -1441,8 +1596,34 @@ releaseAll()
         }
         state.pending.clear();
         state.finished.clear();
+        state.recency.clear();
     }
     ResultCache::instance().clear();
+}
+
+bool
+releaseAllAndWait(int timeoutMs)
+{
+    releaseAll();
+    const bool ended = waitForWorkers(timeoutMs);
+    deliverWorkerEnds();
+
+    return ended;
+}
+
+bool
+shutDown(int timeoutMs)
+{
+    releaseAll();
+    const bool ended = waitForWorkers(timeoutMs);
+    AsyncState& state = asyncState();
+    {
+        std::lock_guard<std::mutex> postLock(state.postMutex);
+        state.shutDown = true;
+    }
+    deliverWorkerEnds();
+
+    return ended;
 }
 
 void
@@ -1451,11 +1632,22 @@ abortReading(const Node* node)
     if (!node) {
         return;
     }
+    const EffectInstancePtr effect = node->getEffectInstance();
+    const KnobHolder* holder = effect.get();
     AsyncState& state = asyncState();
     std::lock_guard<std::mutex> lock(state.mutex);
     for (std::map<std::string, PendingQuery>::iterator it = state.pending.begin(); it != state.pending.end();) {
-        if (it->second.node == node) {
-            it->second.abortInfo->setAborted();
+        PendingQuery& query = it->second;
+        bool abort = (query.node == node);
+        if (!abort && holder) {
+            const std::vector<const KnobHolder*>::iterator reader = std::find(query.readers.begin(), query.readers.end(), holder);
+            if (reader != query.readers.end()) {
+                query.readers.erase(reader);
+                abort = query.readers.empty() && !query.unknownReader;
+            }
+        }
+        if (abort) {
+            query.abortInfo->setAborted();
             it = state.pending.erase(it);
         } else {
             ++it;
@@ -1463,6 +1655,7 @@ abortReading(const Node* node)
     }
     for (std::unordered_map<std::string, FinishedQuery>::iterator it = state.finished.begin(); it != state.finished.end();) {
         if (it->second.node == node) {
+            state.recency.erase(it->second.recency);
             it = state.finished.erase(it);
         } else {
             ++it;
@@ -1486,15 +1679,20 @@ NonBlockingScope::~NonBlockingScope()
     --tNonBlockingDepth;
 }
 
-PendingScope::PendingScope()
+PendingScope::PendingScope(const KnobHolder* reader)
     : _outer(tPending)
+    , _outerReader(tReader)
 {
     tPending = false;
+    if (reader) {
+        tReader = reader;
+    }
 }
 
 PendingScope::~PendingScope()
 {
     tPending = _outer || tPending;
+    tReader = _outerReader;
 }
 
 bool
@@ -1522,6 +1720,18 @@ void
 releaseExpressionQueries()
 {
     SceneExpressionQuery::releaseAll();
+}
+
+bool
+releaseExpressionQueriesAndWait(int timeoutMs)
+{
+    return SceneExpressionQuery::releaseAllAndWait(timeoutMs);
+}
+
+bool
+shutDownExpressionQueries(int timeoutMs)
+{
+    return SceneExpressionQuery::shutDown(timeoutMs);
 }
 
 void

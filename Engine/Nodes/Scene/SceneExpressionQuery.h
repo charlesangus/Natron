@@ -20,12 +20,6 @@
 #ifndef Engine_Nodes_Scene_SceneExpressionQuery_h
 #define Engine_Nodes_Scene_SceneExpressionQuery_h
 
-// ***** BEGIN PYTHON BLOCK *****
-// from <https://docs.python.org/3/c-api/intro.html#include-files>:
-// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
-#include <Python.h>
-// ***** END PYTHON BLOCK *****
-
 #include "Global/Macros.h"
 
 #include <cstddef>
@@ -48,6 +42,8 @@ struct SceneExpressionValue {
         eTypeNone,
         eTypeBool,
         eTypeInt,
+        // An unsigned 64-bit integer, in uintValue: past the range of intValue.
+        eTypeUnsignedInt,
         eTypeDouble,
         eTypeString,
         eTypeTuple,
@@ -57,6 +53,7 @@ struct SceneExpressionValue {
     TypeEnum type = eTypeMissing;
     bool boolValue = false;
     long long intValue = 0;
+    unsigned long long uintValue = 0;
     double doubleValue = 0.;
     std::string stringValue;
     std::vector<SceneExpressionValue> items;
@@ -65,6 +62,7 @@ struct SceneExpressionValue {
     static SceneExpressionValue none();
     static SceneExpressionValue fromBool(bool value);
     static SceneExpressionValue fromInt(long long value);
+    static SceneExpressionValue fromUnsignedInt(unsigned long long value);
     static SceneExpressionValue fromDouble(double value);
     static SceneExpressionValue fromString(const std::string& value);
     static SceneExpressionValue tupleOf(const std::vector<double>& values);
@@ -230,14 +228,28 @@ bool waitForPending(int timeoutMs);
 
 /**
  * @brief Aborts the queries running on workers and forgets their outcomes, and empties the cache.
- * Called when a project closes and on a cache purge (SceneCaches).
+ * Called on a cache purge (SceneCaches). Does not wait.
  **/
 void releaseAll();
 
 /**
- * @brief Aborts the queries findOrStart() started on node and forgets them and their outcomes, so
- * that they no longer count as pending. Called when the node is deactivated or stops processing.
- * Does not wait. MT-safe.
+ * @brief releaseAll(), then waits up to timeoutMs for the workers to end, the Python lock
+ * released, and lets go on this thread of the nodes they held. False if a worker still runs.
+ * Called when a project closes. Main thread only.
+ **/
+bool releaseAllAndWait(int timeoutMs);
+
+/**
+ * @brief releaseAllAndWait(), after which findOrStart() starts no query and a worker still running
+ * never reaches the application or lets go of its node. Called once, at exit. Main thread only.
+ **/
+bool shutDown(int timeoutMs);
+
+/**
+ * @brief Forgets node's part in the queries findOrStart() started: a query reading node's scene is
+ * aborted, and so is one whose every reader was node, an expression of one of node's knobs.
+ * Forgets the outcomes of node's scene too. Called when the node is deactivated or stops
+ * processing. Does not wait. MT-safe.
  **/
 void abortReading(const Node* node);
 
@@ -264,7 +276,9 @@ public:
  **/
 class PendingScope {
 public:
-    PendingScope();
+    // reader, when set, is the holder of the knob whose expression runs in the scope, so that its
+    // deletion aborts the queries only it waits for; an unset reader keeps the enclosing one.
+    explicit PendingScope(const KnobHolder* reader = nullptr);
     ~PendingScope();
 
     bool isPending() const;
@@ -274,6 +288,7 @@ public:
 
 private:
     const bool _outer;
+    const KnobHolder* const _outerReader;
 };
 
 // How many stages queries have borrowed since the process started. For tests.

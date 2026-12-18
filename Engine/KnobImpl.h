@@ -656,7 +656,7 @@ Knob<T>::getValueFromExpression(double time,
     bool scenePending;
     {
         const ExprEvaluation_RAII evaluation(this, dimension, view);
-        const SceneExpressionQuery::PendingScope pending;
+        const SceneExpressionQuery::PendingScope pending(getHolder());
         std::string error;
         bool exprOk = evaluateExpression(time, view,  dimension, ret, &error);
         scenePending = pending.isPending();
@@ -759,7 +759,7 @@ Knob<T>::getValueFromExpression_pod(double time,
     bool scenePending;
     {
         const ExprEvaluation_RAII evaluation(this, dimension, view);
-        const SceneExpressionQuery::PendingScope pending;
+        const SceneExpressionQuery::PendingScope pending(getHolder());
         std::string error;
         bool exprOk = evaluateExpression_pod(time, view, dimension, ret, &error);
         scenePending = pending.isPending();

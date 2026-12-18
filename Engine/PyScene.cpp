@@ -68,6 +68,8 @@ toPython(const SceneExpressionValue& value,
         return PyBool_FromLong(value.boolValue ? 1 : 0);
     case SceneExpressionValue::eTypeInt:
         return PyLong_FromLongLong(value.intValue);
+    case SceneExpressionValue::eTypeUnsignedInt:
+        return PyLong_FromUnsignedLongLong(value.uintValue);
     case SceneExpressionValue::eTypeDouble:
         return PyFloat_FromDouble(value.doubleValue);
     case SceneExpressionValue::eTypeString:
@@ -286,6 +288,9 @@ public:
     }
 
     Request& request() { return _request; }
+
+    // Whether the node is there; if not, a RuntimeError is set, which no argument parsing may run under.
+    bool isLive() const { return bool(_node); }
 
     // Whether the query can go on: false with a Python error set when the node is gone or frame
     // is not a number.
@@ -584,7 +589,7 @@ ScenePrim::relativeTransform(PyObject* other,
 {
     Query query(_source, _path, SceneExpressionQuery::eKindRelativeTransform);
     query.request().invert = invert;
-    if (!primPathArgument(other, "other", &query.request().relativeTo)) {
+    if (!query.isLive() || !primPathArgument(other, "other", &query.request().relativeTo)) {
         return NULL;
     }
     if (query.request().relativeTo.empty()) {
@@ -608,6 +613,9 @@ spaceQuery(const std::shared_ptr<const SceneSource>& source,
            const QString* order)
 {
     Query query(source, path, kind);
+    if (!query.isLive()) {
+        return NULL;
+    }
     query.request().space = space.toStdString();
     if (order) {
         query.request().order = order->toStdString();
@@ -721,7 +729,7 @@ ScenePrim::projectPoint(PyObject* point,
                         PyObject* frame) const
 {
     Query query(_source, _path, SceneExpressionQuery::eKindProjectPoint);
-    if (!pointArgument(point, &query.request().point)) {
+    if (!query.isLive() || !pointArgument(point, &query.request().point)) {
         return NULL;
     }
 

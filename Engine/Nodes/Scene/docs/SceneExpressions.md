@@ -67,8 +67,22 @@ expression needs.
 ## ScenePrim
 
 A getter on a prim that does not exist, or that sits in a payload the scene did not
-load, returns its default: `False`, `""`, `0.0`, an identity matrix, zeros or an empty
-list. `exists()` tells the two apart.
+load, returns its default. `exists()` tells the two apart. The defaults, which the
+attribute and relationship getters below share:
+
+| Default | Getters |
+| --- | --- |
+| `False` | `exists()`, `isActive()`, `isVisible()`; attribute `exists()`, `isAuthored()` |
+| `""` | `typeName()`, `kind()`, `purpose()`, `material()`; attribute `typeName()` |
+| `None` | `closestAncestor()`, `metadata()`; attribute `get()` without a `default` |
+| `[]` | `children()`, `invisibleAncestors()`; attribute `timeSamples()`; relationship `targets()` |
+| an identity matrix | `worldTransform()`, `localTransform()`, `relativeTransform()` |
+| `(0.0, 0.0, 0.0)` | `translate()`, `rotate()`, `boundCenter()`, `boundSize()`, `projectPoint()` |
+| `(1.0, 1.0, 1.0)` | `scale()` |
+| an empty bound | `bound()` |
+| `0.0` | `fieldOfView()`, `apertureAspectRatio()` |
+| `(0.0, 0.0, 0.0, 0.0)` | `frustum()` |
+| `"none"` | attribute `source()` |
 
 - `path()` returns the prim path.
 - `name()` returns the last element of the path.
@@ -171,7 +185,10 @@ expression asks for is read once until the scene changes.
 Reading a scene can take a long time, for example the bound of a large loaded scene, and
 the interface must not stall on it. An expression evaluated on the main thread therefore
 never waits for a read whose answer is not cached. It starts the read on a worker
-thread, the getter returns its default, and that result is not cached. When the read is
+thread, the getter returns its default, and that result is not cached. A `ScenePrim`
+getter returns the default in the table above; the `Scene` getters return `"Y"` for
+`upAxis()`, `0.01` for `metersPerUnit()`, `24.0` for `timeCodesPerSecond()`, `""` for
+`defaultPrim()` and `None` for `renderSettings()` and `renderCamera()`. When the read is
 done, the knob is refreshed and shows the real value. Evaluations off the main thread,
 such as renders, wait for the read.
 

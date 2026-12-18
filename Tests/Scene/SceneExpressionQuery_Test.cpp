@@ -600,12 +600,13 @@ TEST_F(SceneExpressionQueryTest, ConcurrentRequestsComputeOnce)
 
 namespace {
 
-// Starts r on a worker the way the main thread's expression evaluation does.
+// Starts r on a worker the way the main thread's evaluation of a knob of reader does.
 bool
-startOnWorker(const Request& r)
+startOnWorker(const Request& r,
+              const KnobHolder* reader = nullptr)
 {
     const SceneExpressionQuery::NonBlockingScope nonBlocking;
-    const SceneExpressionQuery::PendingScope pending;
+    const SceneExpressionQuery::PendingScope pending(reader);
     Outcome outcome;
 
     return !SceneExpressionQuery::findOrStart(r, &outcome) && pending.isPending();
@@ -671,8 +672,37 @@ TEST_F(SceneExpressionQueryTest, AProjectResetWithAQueryInFlightReturnsPromptly)
     timer.start();
     getApp()->getProject()->reset(false, true);
     EXPECT_LT(timer.elapsed(), (qint64)kPromptMs);
+    // The reset waited for the worker, without the events of a later wait.
+    EXPECT_EQ((std::size_t)0, SceneExpressionQuery::getNumRunning());
     EXPECT_EQ((std::size_t)0, SceneExpressionQuery::getNumPending());
     EXPECT_TRUE(SceneExpressionQuery::waitForPending(kPromptMs));
     EXPECT_TRUE(waitForWorkers(kPromptMs));
     EXPECT_TRUE(r.node.expired());
+}
+
+TEST_F(SceneExpressionQueryTest, DeletingTheReadingNodesAbortsTheQueriesOnlyTheyWaitFor)
+{
+    NodePtr first = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
+    NodePtr second = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
+    ASSERT_TRUE(first != nullptr);
+    ASSERT_TRUE(second != nullptr);
+    const Request r = request("/World/Moved/Ball", SceneExpressionQuery::eKindBound, 6.);
+    ASSERT_TRUE(startOnWorker(r, first->getEffectInstance().get()));
+    ASSERT_TRUE(startOnWorker(r, second->getEffectInstance().get()));
+    ASSERT_EQ((std::size_t)1, SceneExpressionQuery::getNumPending());
+
+    first->deactivate();
+    EXPECT_EQ((std::size_t)1, SceneExpressionQuery::getNumPending());
+    second->deactivate();
+    EXPECT_EQ((std::size_t)0, SceneExpressionQuery::getNumPending());
+    EXPECT_TRUE(waitForWorkers(kPromptMs));
+}
+
+TEST_F(SceneExpressionQueryTest, AnswersThatReadNoTimeComposeOnceAcrossFrames)
+{
+    const std::size_t before = SceneExpressionQuery::getNumBorrows();
+    const SceneExpressionValue atThree = valueOf(request("/World/Grp/Child", SceneExpressionQuery::eKindTypeName, 3.));
+    EXPECT_EQ(before + 1, SceneExpressionQuery::getNumBorrows());
+    EXPECT_EQ(atThree, valueOf(request("/World/Grp/Child", SceneExpressionQuery::eKindTypeName, 4.)));
+    EXPECT_EQ(before + 1, SceneExpressionQuery::getNumBorrows());
 }

@@ -63,6 +63,10 @@ NATRON_NAMESPACE_USING
 
 namespace {
 
+// A render-driving string knob: the text the Text generator draws.
+const char* const kTextPluginID = "net.fxarena.openfx.Text";
+const char* const kTextParamText = "text";
+
 void
 writeFile(const std::string& path,
           const std::string& content)
@@ -442,6 +446,14 @@ TEST_F(ScenePythonQueryTest, APrimOutlivesItsNodeAndThenRaises)
               "    raise AssertionError('a dead node answered')\n"
               "except RuntimeError as e:\n"
               "    assert 'no longer exists' in str(e), str(e)\n"
+              "for call in (lambda: __main__.keptPrim.relativeTransform(42),\n"
+              "             lambda: __main__.keptPrim.translate(None, 'relative', 42),\n"
+              "             lambda: __main__.keptPrim.projectPoint(None)):\n"
+              "    try:\n"
+              "        call()\n"
+              "        raise AssertionError('a dead node answered')\n"
+              "    except RuntimeError as e:\n"
+              "        assert 'no longer exists' in str(e), str(e)\n"
               "assert __main__.keptPrim.path() == '/World'\n"
               "del __main__.keptPrim\n");
 }
@@ -496,12 +508,12 @@ TEST_F(ScenePythonQueryTest, ReadingADownstreamSceneIsRefusedAsACycle)
 TEST_F(ScenePythonQueryTest, ExpressionsSurviveASaveAndLoad)
 {
     NodePtr camera = createCamera(4., 5., 6.);
-    NodePtr holder = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
+    NodePtr holder = createNode(QString::fromUtf8(kTextPluginID));
     NodePtr transform = createNode(QString::fromUtf8(PLUGINID_NATRON_TRANSFORM), PLUGIN_MAJOR_NATRON_TRANSFORM);
     ASSERT_TRUE(camera != nullptr);
     ASSERT_TRUE(holder != nullptr);
     ASSERT_TRUE(transform != nullptr);
-    KnobString* label = dynamic_cast<KnobString*>(holder->getKnobByName(kUserLabelKnobName).get());
+    KnobString* label = dynamic_cast<KnobString*>(holder->getKnobByName(kTextParamText).get());
     KnobDouble* translate = dynamic_cast<KnobDouble*>(transform->getKnobByName(kTransformNodeParamTranslate).get());
     ASSERT_TRUE(label != NULL);
     ASSERT_TRUE(translate != NULL);
@@ -534,7 +546,7 @@ TEST_F(ScenePythonQueryTest, ExpressionsSurviveASaveAndLoad)
     NodePtr transform2 = project->getNodeByName(transformName);
     ASSERT_TRUE(holder2 != nullptr);
     ASSERT_TRUE(transform2 != nullptr);
-    KnobString* label2 = dynamic_cast<KnobString*>(holder2->getKnobByName(kUserLabelKnobName).get());
+    KnobString* label2 = dynamic_cast<KnobString*>(holder2->getKnobByName(kTextParamText).get());
     KnobDouble* translate2 = dynamic_cast<KnobDouble*>(transform2->getKnobByName(kTransformNodeParamTranslate).get());
     ASSERT_TRUE(label2 != NULL);
     ASSERT_TRUE(translate2 != NULL);

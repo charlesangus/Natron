@@ -53,8 +53,22 @@ void releaseIdleQueryStages();
 void releaseExpressionQueries();
 
 /**
- * @brief Aborts the scene queries of expressions that read node and forgets their outcomes, so
- * that nothing waits for them (SceneExpressionQuery::abortReading()). Does not wait. MT-safe.
+ * @brief releaseExpressionQueries(), then waits up to timeoutMs for the workers to end, the Python
+ * lock released, and lets go of the nodes they held (SceneExpressionQuery::releaseAllAndWait()).
+ * False if one still runs. Main thread only.
+ **/
+bool releaseExpressionQueriesAndWait(int timeoutMs);
+
+/**
+ * @brief As releaseExpressionQueriesAndWait(), after which no query starts and a worker past the
+ * wait never reaches the application (SceneExpressionQuery::shutDown()). At exit, main thread only.
+ **/
+bool shutDownExpressionQueries(int timeoutMs);
+
+/**
+ * @brief Aborts the scene queries of expressions that read node, and those only the expressions of
+ * node's knobs wait for, and forgets their outcomes, so that nothing waits for them
+ * (SceneExpressionQuery::abortReading()). Does not wait. MT-safe.
  **/
 void abortExpressionQueriesReading(const Node* node);
 

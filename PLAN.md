@@ -574,7 +574,7 @@ future core work has solid ground to build on.
 | M457 | ColorWarp Space Spike | done | - | | E3 | F28 | | [M457-colorwarp-space-spike.md](PLAN/MILESTONES/M457-colorwarp-space-spike.md) |
 | M458 | ColorWarp Node | done | M457 | | E3 | F28 | | [M458-colorwarp-node.md](PLAN/MILESTONES/M458-colorwarp-node.md) |
 | M459 | ColorWarp 3D View | done | M458 | bosley-executor | E3 | F28 | | [M459-colorwarp-3d-view.md](PLAN/MILESTONES/M459-colorwarp-3d-view.md) |
-| M482 | Geometry VOP Node | doing | M351, M360 | natron-executor-2 | E25 | | uat | [M482-geometry-vop-node.md](PLAN/MILESTONES/M482-geometry-vop-node.md) |
+| M482 | Geometry VOP Node | doing | M351, M360 | natron-executor-2 | E25 | | | [M482-geometry-vop-node.md](PLAN/MILESTONES/M482-geometry-vop-node.md) |
 | M483 | Particle VOP Node | todo | M482, M406 |  | E25 | | | [M483-particle-vop-node.md](PLAN/MILESTONES/M483-particle-vop-node.md) |
 | M484 | Image Kernel Binding And Wrangle | todo | M360, M408 |  | E25 | | | [M484-image-kernel-binding-and-wrangle.md](PLAN/MILESTONES/M484-image-kernel-binding-and-wrangle.md) |
 | M485 | Image VOP Node | todo | M482, M484 |  | E25 | | | [M485-image-vop-node.md](PLAN/MILESTONES/M485-image-vop-node.md) |
@@ -755,7 +755,7 @@ future core work has solid ground to build on.
 | M661 | Forced Geometry Draw States | done | M481 | | E9 | F44 | | [M661-forced-geometry-draw-states.md](PLAN/MILESTONES/M661-forced-geometry-draw-states.md) |
 | M662 | Type-Aware Input Wiring | done | - | | E10 | F44 | | [M662-type-aware-input-wiring.md](PLAN/MILESTONES/M662-type-aware-input-wiring.md) |
 | M663 | Roto Still Frame And Edit Speed | todo | M299 |  | E6 |  | | [M663-roto-still-frame-and-edit-speed.md](PLAN/MILESTONES/M663-roto-still-frame-and-edit-speed.md) |
-| M664 | Delegate Light Unit Parity | doing | M365 | natron-executor-2 | E9 |  | uat | [M664-delegate-light-unit-parity.md](PLAN/MILESTONES/M664-delegate-light-unit-parity.md) |
+| M664 | Delegate Light Unit Parity | doing | M365 | natron-executor-2 | E9 |  | | [M664-delegate-light-unit-parity.md](PLAN/MILESTONES/M664-delegate-light-unit-parity.md) |
 | M778 | USDLight Full Schema | todo | - |  | E27 | F38 | | [M778-usdlight-full-schema.md](PLAN/MILESTONES/M778-usdlight-full-schema.md) |
 | M779 | USD Light Filters | todo | M778 |  | E27 | F38 | | [M779-usd-light-filters.md](PLAN/MILESTONES/M779-usd-light-filters.md) |
 | M780 | Delegate Light Feature Parity | todo | M664, M778 |  | E9 | F38 | | [M780-delegate-light-feature-parity.md](PLAN/MILESTONES/M780-delegate-light-feature-parity.md) |
@@ -809,7 +809,7 @@ future core work has solid ground to build on.
 | M724 | USDRender Settings Summary Race | done | - | - | E14 |  | | [M724-usdrender-settings-summary-race.md](PLAN/MILESTONES/M724-usdrender-settings-summary-race.md) |
 | M732 | Tab Menu Shows Generators | done | - | bosley-executor-2 | E10 | F44 | | [M732-tab-menu-shows-generators.md](PLAN/MILESTONES/M732-tab-menu-shows-generators.md) |
 | M733 | Pointer-Routed Shortcuts | done | - | bosley-executor-2 | E10 | F44 | | [M733-pointer-routed-shortcuts.md](PLAN/MILESTONES/M733-pointer-routed-shortcuts.md) |
-| M734 | Viewer Camera Controls | doing | M602 | natron-executor-2 | E28 |  | uat | [M734-viewer-camera-controls.md](PLAN/MILESTONES/M734-viewer-camera-controls.md) |
+| M734 | Viewer Camera Controls | doing | M602 | natron-executor-2 | E28 |  | | [M734-viewer-camera-controls.md](PLAN/MILESTONES/M734-viewer-camera-controls.md) |
 | M735 | UV View Display | todo | M734, M428, M430 |  | E28 | F46 | | [M735-uv-view-display.md](PLAN/MILESTONES/M735-uv-view-display.md) |
 | M736 | GeoUVEdit Select And Transform | todo | M735, M605 |  | E28 | F46 | | [M736-geouvedit-select-and-transform.md](PLAN/MILESTONES/M736-geouvedit-select-and-transform.md) |
 | M737 | UV Pins And Interactive Flatten | todo | M736 |  | E28 | F46 | | [M737-uv-pins-and-interactive-flatten.md](PLAN/MILESTONES/M737-uv-pins-and-interactive-flatten.md) |
@@ -910,7 +910,7 @@ future core work has solid ground to build on.
 | M849 | Photo Edition Build Split | blocked | - |  | E29 |  |  | [M849-photo-edition-build-split.md](PLAN/MILESTONES/M849-photo-edition-build-split.md) |
 | M850 | Look Targets And Name Matching | done | M586 | natron-executor-2 | E27 | F43 |  | [M850-look-targets-and-name-matching.md](PLAN/MILESTONES/M850-look-targets-and-name-matching.md) |
 | M851 | Gate Ctest Sharding | done | - | natron-executor-2 | E2 |  |  | [M851-gate-ctest-sharding.md](PLAN/MILESTONES/M851-gate-ctest-sharding.md) |
-| M852 | Utility Renderer Points | doing | - | natron-executor-2 | E19 |  | uat | [M852-utility-renderer-points.md](PLAN/MILESTONES/M852-utility-renderer-points.md) |
+| M852 | Utility Renderer Points | doing | - | natron-executor-2 | E19 |  | | [M852-utility-renderer-points.md](PLAN/MILESTONES/M852-utility-renderer-points.md) |
 | M853 | Camera Shutter And Render Settings Override | done | - | natron-executor-2 | E9 |  |  | [M853-camera-shutter-and-render-settings-override.md](PLAN/MILESTONES/M853-camera-shutter-and-render-settings-override.md) |
 | M854 | Component Material Across Geo Variants | done | M850 | natron-executor-2 | E27 | F43 |  | [M854-component-material-across-geo-variants.md](PLAN/MILESTONES/M854-component-material-across-geo-variants.md) |
 | M855 | Velocity Motion Blur In Cycles | done | - | natron-executor-2 | E9 |  |  | [M855-velocity-motion-blur-in-cycles.md](PLAN/MILESTONES/M855-velocity-motion-blur-in-cycles.md) |

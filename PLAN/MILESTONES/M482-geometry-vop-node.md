@@ -204,3 +204,9 @@ Code facts found at elaboration (main 72675b236c):
 - 2026-12-15 — P6.T2 done (55cb39422d), P6.T4 (ba0d890306), GPU fullnoise (9daf850f97). Animated 2- and 4-component vector knobs stay literals (a number parameter holds at most 3 components). Code nodes and Write Attributes are never moved into a Select branch, since they may write attributes.
 - 2026-12-15 — UAT round 1 rework gated: m482-g15 (55cb39422d, full: build, 5 GUI scripts green, AppImage) plus test-only fixes gated by m482-g16/g17 (e5ab9ca385, kernel/network/shader/loop/noise suites green). Round 2 AppImage from 55cb39422d sent with steps.
 - 2026-12-15 — Review round 2 (Codex, rework diff): 3 minor, all fixed (509607939d); m482-g18 kernel/network/loop/noise suites green (51/51).
+- UAT round 2 (user, 2026-12-18):
+  - Default layout: Input 1 directly below Input 0; Output to the right, ~5 node widths away, top-aligned with Input 0.
+  - The toolbar mode dropdown must show the kernel graph mode when inside a GeoKernelGraph, not "Universal".
+  - Kernel nodes go at the toolbar top level by category (Arithmetic, Constant, ...) with icons, not all behind one entry.
+  - For/While loop chevrons: on the right side of the begin node and the left side of the end node, matching the graph's left-to-right flow.
+  - For loop must be built like the main graph's loop structures, for familiarity, with a visible iteration/stop control.

@@ -956,6 +956,13 @@ future core work has solid ground to build on.
 | M879 | Texture Painting UAT Round 2 | doing | - | natron-executor-3 | E9 | F11 | | [M879-texture-painting-uat-round-2.md](PLAN/MILESTONES/M879-texture-painting-uat-round-2.md) |
 | M880 | ncnn Inference Switch UAT Round 1 | doing | - | natron-executor-3 | E16 | F49 | | [M880-ncnn-inference-switch-uat-round-1.md](PLAN/MILESTONES/M880-ncnn-inference-switch-uat-round-1.md) |
 | M905 | Object Select Viewer Source | todo | - |  | E16 |  |  | [M905-object-select-viewer-source.md](PLAN/MILESTONES/M905-object-select-viewer-source.md) |
+| M898 | USDRead Metrics Warning Modes | todo | - |  | E9 |  |  | [M898-usdread-metrics-warning-modes.md](PLAN/MILESTONES/M898-usdread-metrics-warning-modes.md) |
+| M899 | Collapsible Viewer Warning Banner | todo | - |  | E10 |  |  | [M899-collapsible-viewer-warning-banner.md](PLAN/MILESTONES/M899-collapsible-viewer-warning-banner.md) |
+| M900 | Anchor And Link Nodes | todo | - |  | E31 | F53 |  | [M900-anchor-and-link-nodes.md](PLAN/MILESTONES/M900-anchor-and-link-nodes.md) |
+| M901 | Anchor-Aware Copy And Paste | todo | M900 |  | E31 | F53 |  | [M901-anchor-aware-copy-and-paste.md](PLAN/MILESTONES/M901-anchor-aware-copy-and-paste.md) |
+| M902 | Anchor Navigation And History | todo | M900 |  | E31 | F53 |  | [M902-anchor-navigation-and-history.md](PLAN/MILESTONES/M902-anchor-navigation-and-history.md) |
+| M903 | Anchors Panel | todo | M902 |  | E31 |  |  | [M903-anchors-panel.md](PLAN/MILESTONES/M903-anchors-panel.md) |
+| M904 | Inputs From Anchors | todo | M900 |  | E31 |  |  | [M904-inputs-from-anchors.md](PLAN/MILESTONES/M904-inputs-from-anchors.md) |
 
 # Epics
 
@@ -991,6 +998,7 @@ future core work has solid ground to build on.
 | E28 | 3D Viewer Tools | Edit scenes and native geometry directly in the 3D viewer: tool, display and top toolbars, transform handles, snapping, marker controls and group pickers. |
 | E29 | Photo Library | Use the app as a photo library and raw developer: a catalog with culling, keywords and collections, XMP sidecars, versioned per-image edit projects and batch export. |
 | E30 | Environment Set Dressing | Close the Clarisse set-dressing gaps: hands-on instance painting, picking and surface placement, one-node scattering, instance editing and retiming, overlap removal and image-driven attributes. |
+| E31 | Anchors And Links | Organise and navigate big graphs with native named anchors, hidden-edge links and local links, a picker and back/forward history. |
 
 # Features
 
@@ -1048,6 +1056,7 @@ future core work has solid ground to build on.
 | F50 | Set Dressing Tools | open |  |  | feature/f50-set-dressing-tools | Dress an environment by hand in the viewer: pick, paint, snap, drop, align and edit point instances, accepted in one UAT. |
 | F51 | UI Polish Batch IV | open |  |  | feature/f51-ui-polish-batch-iv | Ship user-feedback UI fixes on one build: crosshair hover and one-click selection in the node graph, viewer keys on a multi-selection, a clearer point normals icon, panels that shrink to their pane, and sliders and folding on user knobs. |
 | F52 | Geometry Groups And Cleanup | open | natron-executor-6 |  | feature/f52-geometry-groups-and-cleanup | Re-solve the geometry solver when a body node is removed, add an attribute delete node, and make groups usable like attributes in the spreadsheet, wrangles, patterns and material assignment. |
+| F53 | Anchors And Links | open |  |  | feature/f53-anchors-and-links | Native anchor, link and local link nodes with live hidden edges, anchor-aware copy and paste, and anchor navigation with back/forward history. |
 
 # Open questions
 

@@ -837,6 +837,12 @@ private:
     void projectEnvVar_getProxy(std::string& str) const;
 
     /**
+     * @brief projectEnvVar_getProxy() as the knob's node reads str at time and view, a variable the
+     * context of a render of it sets taking its value there.
+     **/
+    void projectEnvVar_getProxy(std::string& str, double time, ViewIdx view) const;
+
+    /**
      * @brief Find any project path contained in str and replace it by the associated name
      **/
     void projectEnvVar_setProxy(std::string& str) const;

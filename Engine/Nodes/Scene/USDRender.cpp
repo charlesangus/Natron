@@ -190,6 +190,7 @@ USDRender::USDRender(NodePtr node)
     , _settingsNothingContextId(SceneEvaluationContext::makeId())
     , _settingsPrimContextId(SceneEvaluationContext::makeId())
     , _settingsSummariesHash(0)
+    , _settingsSummariesGeneration(RenderDelegates::availabilityGeneration())
     , _hasLastSettingsSummary(false)
     , _settingsSummariesPosted(false)
     , _primIdTablesMutex()
@@ -207,7 +208,7 @@ USDRender::~USDRender()
     _settingsWorker.stop();
     EffectInstance::retireSceneContextId(_settingsNothingContextId);
     EffectInstance::retireSceneContextId(_settingsPrimContextId);
-    HydraRender::release(this);
+    HydraRender::forget(this);
 }
 
 void
@@ -286,7 +287,11 @@ USDRender::initializeKnobs()
                                     "renderSettingsPrimPath metadata names (a USDRenderSettings node with Make Active on "
                                     "sets it), or one of the RenderSettings prims under /Render. Without one, the scene's "
                                     "first camera renders the project's format with the renderer's own settings. A chosen "
-                                    "prim the scene no longer has is an error naming its path."));
+                                    "prim the scene no longer has is an error naming its path. A prim that names no camera is "
+                                    "an error naming that prim: nothing renders until one is named. The first RenderProduct with "
+                                    "RenderVars replaces the prim's camera only with one it names; a product that authors no "
+                                    "camera relationship, or an empty one, renders through the prim's. A UV Unwrap bake needs "
+                                    "no camera."));
     settingsPrim->setAnimationEnabled(false);
     settingsPrim->populateChoices(std::vector<ChoiceOption>(1, ChoiceOption(kUSDRenderSettingsPrimStageDefault, tr("Stage Default").toStdString(), "")));
     page->addKnob(settingsPrim);
@@ -697,6 +702,7 @@ std::atomic<std::uint64_t> gSettingsPrimReads { 0 };
 std::atomic<std::uint64_t> gSettingsSummaryEvaluations { 0 };
 std::atomic<std::uint64_t> gSettingsSummaryReuses { 0 };
 std::atomic<std::uint64_t> gSettingsSummaryJoins { 0 };
+std::atomic<std::uint64_t> gSettingsSummaryCorrections { 0 };
 std::atomic<bool> gSettingsScopeStoreHookSet { false };
 std::mutex gSettingsScopeStoreHookMutex;
 std::function<void(double)> gSettingsScopeStoreHook;
@@ -854,6 +860,7 @@ USDRender::settingsScopeKey(double time,
     h.appendI64(view.value());
     h.appendString(settingsPrimOverride());
     h.appendString(rendererOverride());
+    h.appendU64(settingsAvailabilityGeneration());
     AppInstancePtr app = getApp();
     const ProjectPtr project = app ? app->getProject() : ProjectPtr();
     h.appendDouble(project ? project->getProjectFrameRate() : 24.);
@@ -889,6 +896,50 @@ std::uint64_t
 USDRender::settingsSummaryJoinCount()
 {
     return gSettingsSummaryJoins.load();
+}
+
+std::uint64_t
+USDRender::settingsSummaryCorrectionCount()
+{
+    return gSettingsSummaryCorrections.load();
+}
+
+U64
+USDRender::settingsAvailabilityGeneration() const
+{
+    return (rendererOverride() == kRenderDelegateSceneDefaultId) ? RenderDelegates::availabilityGeneration() : 0;
+}
+
+void
+USDRender::adoptSettingsGeneration(U64 generation) const
+{
+    {
+        std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
+        // The availability counter only moves forward, so a non-zero generation behind it was read
+        // before a toggle; adopting it could replace a newer generation another thread adopted.
+        if ((generation == _settingsSummariesGeneration) || (generation && (generation < RenderDelegates::availabilityGeneration()))) {
+            return;
+        }
+        _settingsSummariesGeneration = generation;
+        _settingsSummaries.clear();
+        _settingsSummariesGiven.clear();
+    }
+    // The node's hash folds the generation in, but nothing recomputes it when only the
+    // availability moved. A move to 0 comes from a Renderer knob edit, which moved the hash itself.
+    if (!generation || !QCoreApplication::instance()) {
+        return;
+    }
+    const std::weak_ptr<const EffectInstance> weakThis = weak_from_this();
+    QMetaObject::invokeMethod(QCoreApplication::instance(), [weakThis]() {
+        const std::shared_ptr<const EffectInstance> self = weakThis.lock();
+        const USDRender* render = dynamic_cast<const USDRender*>(self.get());
+        const NodePtr node = render ? render->getNode() : NodePtr();
+        if (!isSettingsNodeLive(node)) {
+            return;
+        }
+        if (!node->refreshHashNow()) {
+            const_cast<USDRender*>(render)->invalidateOutputMetadata();
+        } }, Qt::QueuedConnection);
 }
 
 void
@@ -954,6 +1005,7 @@ USDRender::settingsPrimDigest(const ActiveSettings& active) const
     h.appendString(active.settingsPrimPath.GetString());
     h.appendString(settingsPrimOverride());
     h.appendString(rendererOverride());
+    h.appendU64(settingsAvailabilityGeneration());
     AppInstancePtr app = getApp();
     h.appendDouble((app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.);
 
@@ -1101,6 +1153,8 @@ USDRender::summarizeSettings(double time,
     U64 scopeKey = 0;
     bool scoped = false;
     U64 hash = 0;
+    // Taken before anything reads the availability: a summary read across a move of it is not kept.
+    const U64 generation = settingsAvailabilityGeneration();
     if (load == eSettingsLoadSettingsPrim) {
         const NodePtr node = getNode();
         hash = node ? node->getHashValue() : 0;
@@ -1148,7 +1202,7 @@ USDRender::summarizeSettings(double time,
     }
     // A failed read is tried again: what failed it, such as a layer that does not compose, may lie
     // outside the settings prim.
-    if (digest && summary.read) {
+    if (digest && summary.read && (settingsAvailabilityGeneration() == generation)) {
         std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
         if (_settingsSummariesByContent.size() >= kMaxSettingsSummaries) {
             _settingsSummariesByContent.clear();
@@ -1183,6 +1237,8 @@ USDRender::getSettingsSummary(double time,
                               ViewIdx view) const
 {
     const std::pair<double, int> key(time, view.value());
+    const U64 generation = settingsAvailabilityGeneration();
+    adoptSettingsGeneration(generation);
     const NodePtr node = getNode();
     const U64 hash = node ? node->getHashValue() : 0;
     const bool mainThread = onMainThread();
@@ -1198,20 +1254,20 @@ USDRender::getSettingsSummary(double time,
             _settingsSummariesGiven.clear();
         }
         std::map<std::pair<double, int>, SettingsSummary>::const_iterator found = _settingsSummaries.find(key);
-        if (found != _settingsSummaries.end()) {
+        if ((found != _settingsSummaries.end()) && (generation == _settingsSummariesGeneration)) {
             return found->second;
         }
     }
     // Known without evaluating the scene, so the main thread needs no provisional summary.
     SettingsSummary scopedSummary;
     if (scoped && findScopedSettingsSummary(scopeKey, &scopedSummary)) {
-        storeSettingsSummary(hash, time, view, scopedSummary);
+        storeSettingsSummary(hash, generation, time, view, scopedSummary);
 
         return scopedSummary;
     }
     {
         std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
-        if (hash == _settingsSummariesHash) {
+        if ((hash == _settingsSummariesHash) && (generation == _settingsSummariesGeneration)) {
             std::map<std::pair<double, int>, SettingsSummary>::const_iterator found = _settingsSummaries.find(key);
             if (found != _settingsSummaries.end()) {
                 return found->second;
@@ -1316,11 +1372,16 @@ USDRender::readGivenSettingsSummaries() const
         }
         bool found = false;
         std::pair<double, int> key;
+        std::vector<std::pair<double, int>> left;
         {
             std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
             for (std::map<std::pair<double, int>, GivenSettingsSummary>::iterator it = _settingsSummariesGiven.begin(); it != _settingsSummariesGiven.end();) {
-                // Given under a hash the node left: its readers ask again under the new one.
+                // Given under a hash the node left. A hash moved by the read's own evaluation of the
+                // input, as a reader's first walk of its file moves it, has no edit behind it that
+                // would make the readers ask again: they are corrected by a later read.
                 if (it->second.hash != hash) {
+                    holdGivenSettingsSummary(it->first, it->second.summary);
+                    left.push_back(it->first);
                     it = _settingsSummariesGiven.erase(it);
                     continue;
                 }
@@ -1330,6 +1391,9 @@ USDRender::readGivenSettingsSummaries() const
                 }
                 ++it;
             }
+        }
+        for (const std::pair<double, int>& frame : left) {
+            rereadSettingsSummary(frame.first, ViewIdx(frame.second));
         }
         if (!found && !rereads.empty()) {
             key = *rereads.begin();
@@ -1375,6 +1439,8 @@ USDRender::readSettingsSummary(U64 hash,
     const std::chrono::milliseconds kJoinLimit(5000);
     const std::tuple<U64, double, int> reading(hash, time, view.value());
     const std::pair<double, int> key(time, view.value());
+    const U64 generation = settingsAvailabilityGeneration();
+    adoptSettingsGeneration(generation);
     // The other read may wait on a layer reload, which waits for the read scope this thread holds.
     const bool mayWait = !SceneWriteBarrier::isReadingOnThisThread();
     const std::chrono::steady_clock::time_point giveUp = std::chrono::steady_clock::now() + kJoinLimit;
@@ -1386,7 +1452,7 @@ USDRender::readSettingsSummary(U64 hash,
             waited = true;
             _settingsSummaryReadDone.wait_until(locker, giveUp);
         }
-        if (waited && (hash == _settingsSummariesHash)) {
+        if (waited && (hash == _settingsSummariesHash) && (generation == _settingsSummariesGeneration)) {
             std::map<std::pair<double, int>, SettingsSummary>::const_iterator found = _settingsSummaries.find(key);
             if (found != _settingsSummaries.end()) {
                 ++gSettingsSummaryJoins;
@@ -1419,49 +1485,97 @@ USDRender::readSettingsSummary(U64 hash,
     // A read the request cancelled says nothing of the settings, and stored it would give every later
     // reader of this frame the project's format.
     if (summary.read || !aborted()) {
-        storeSettingsSummary(hash, time, view, summary);
+        storeSettingsSummary(hash, generation, time, view, summary);
     }
 
     return summary;
 }
 
 void
+USDRender::holdGivenSettingsSummary(const std::pair<double, int>& key,
+                                    const SettingsSummary& summary) const
+{
+    if ((_settingsSummariesHeld.size() >= kMaxSettingsSummaries) && !_settingsSummariesHeld.count(key)) {
+        _settingsSummariesHeld.clear();
+    }
+    _settingsSummariesHeld[key] = summary;
+}
+
+void
 USDRender::storeSettingsSummary(U64 hash,
+                                U64 generation,
                                 double time,
                                 ViewIdx view,
                                 const SettingsSummary& summary) const
 {
     const std::pair<double, int> key(time, view.value());
     bool differs = false;
+    bool reread = false;
     const NodePtr node = getNode();
     const bool nodeAtHash = node && (node->getHashValue() == hash);
+    const U64 currentGeneration = settingsAvailabilityGeneration();
+    adoptSettingsGeneration(currentGeneration);
+    std::vector<std::pair<double, int>> left;
     {
         std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
+        // A worker's read under a hash the main thread has not asked under yet, as when the hash moved
+        // during an earlier read: the summaries kept are of the hash the node left.
+        if (nodeAtHash && (hash != _settingsSummariesHash) && (generation == currentGeneration) && (generation == _settingsSummariesGeneration)) {
+            _settingsSummariesHash = hash;
+            _settingsSummaries.clear();
+            for (std::map<std::pair<double, int>, GivenSettingsSummary>::iterator it = _settingsSummariesGiven.begin(); it != _settingsSummariesGiven.end();) {
+                if (it->second.hash == hash) {
+                    ++it;
+                    continue;
+                }
+                holdGivenSettingsSummary(it->first, it->second.summary);
+                // This frame's readers are corrected by this store.
+                if (it->first != key) {
+                    left.push_back(it->first);
+                }
+                it = _settingsSummariesGiven.erase(it);
+            }
+        }
         std::map<std::pair<double, int>, GivenSettingsSummary>::iterator given = _settingsSummariesGiven.find(key);
         const bool givenForHash = (given != _settingsSummariesGiven.end()) && (given->second.hash == hash);
         // A summary of a scene that moved while it was read must not be served under the newer hash.
-        if (!nodeAtHash || (hash != _settingsSummariesHash)) {
+        if (!nodeAtHash || (hash != _settingsSummariesHash) || (generation != currentGeneration) || (generation != _settingsSummariesGeneration)) {
             if (givenForHash) {
+                holdGivenSettingsSummary(key, given->second.summary);
                 _settingsSummariesGiven.erase(given);
             }
-
-            return;
-        }
-        if (_settingsSummaries.size() >= kMaxSettingsSummaries) {
-            _settingsSummaries.clear();
-        }
-        _settingsSummaries[key] = summary;
-        // The stand-in for frames not read yet: a failed read of one frame says nothing of the others.
-        if (summary.read) {
-            _lastSettingsSummary = summary;
-            _hasLastSettingsSummary = true;
-        }
-        if (givenForHash) {
-            differs = !(given->second.summary == summary);
-            _settingsSummariesGiven.erase(given);
+            reread = _settingsSummariesHeld.count(key) > 0;
+        } else {
+            if (_settingsSummaries.size() >= kMaxSettingsSummaries) {
+                _settingsSummaries.clear();
+            }
+            _settingsSummaries[key] = summary;
+            // The stand-in for frames not read yet: a failed read of one frame says nothing of the others.
+            if (summary.read) {
+                _lastSettingsSummary = summary;
+                _hasLastSettingsSummary = true;
+            }
+            if (givenForHash) {
+                differs = !(given->second.summary == summary);
+                _settingsSummariesGiven.erase(given);
+            }
+            std::map<std::pair<double, int>, SettingsSummary>::iterator held = _settingsSummariesHeld.find(key);
+            if (held != _settingsSummariesHeld.end()) {
+                differs = differs || !(held->second == summary);
+                _settingsSummariesHeld.erase(held);
+            }
         }
     }
+    for (const std::pair<double, int>& frame : left) {
+        rereadSettingsSummary(frame.first, ViewIdx(frame.second));
+    }
+    if (reread) {
+        rereadSettingsSummary(time, view);
+
+        return;
+    }
     if (differs && QCoreApplication::instance()) {
+        ++gSettingsSummaryCorrections;
         const std::weak_ptr<const EffectInstance> weakThis = weak_from_this();
         QMetaObject::invokeMethod(QCoreApplication::instance(), [weakThis]() {
             const std::shared_ptr<const EffectInstance> self = weakThis.lock();
@@ -1946,6 +2060,7 @@ USDRender::appendNodeContentHash(ContentHasher& h) const
     const HashNamespacesConstPtr table = input ? input->getHashNamespaces() : HashNamespacesConstPtr();
 
     h.appendString("renderSettings");
+    h.appendU64(settingsAvailabilityGeneration());
     if (!table) {
         h.appendBool(false);
 
@@ -2797,6 +2912,9 @@ USDRender::readRenderSetup(double time,
     // lacks is left out rather than failing an asset that has none.
     const bool bake = utilityUvUnwrap(active.renderer, setup->request.settings);
     PXR_NS::SdfPath cameraPath = active.prim ? active.standard.camera : PXR_NS::SdfPath();
+    if (cameraPath.IsEmpty() && active.prim && !bake) {
+        return failWith(tr("The render settings prim at %1 names no camera to render through.").arg(primPath).toStdString());
+    }
     if (cameraPath.IsEmpty()) {
         const std::vector<PXR_NS::SdfPath> cameras = HydraRender::cameraPaths(stage);
         if (!cameras.empty()) {
@@ -3477,12 +3595,21 @@ USDRender::followRenderedAovs(U64 hash,
     }
     // The layers and metadata change under the same hash, and the readers are refreshed on the main thread.
     if (layersChanged || metadataChanged) {
-        QMetaObject::invokeMethod(this, [this, layersChanged]() {
-            invalidateOutputMetadata();
-            if (layersChanged) {
-                // The layers moved under an unchanged hash, so nothing else re-lists the layer menus downstream, the viewers' among them.
-                refreshMetadataSideEffects();
-            } }, Qt::QueuedConnection);
+        const int changes = (layersChanged ? eAovRefreshLayers : 0) | (metadataChanged ? eAovRefreshMetadata : 0);
+        // A burst of frames (playback, prefetch) queues one refresh, not one per frame.
+        if (_aovRefreshPending.fetch_or(changes) == 0) {
+            QMetaObject::invokeMethod(this, [this]() {
+                // Taken before the invalidation: a frame stored after it queues another refresh.
+                const int pending = _aovRefreshPending.exchange(0);
+                invalidateOutputMetadata();
+                if (pending & eAovRefreshLayers) {
+                    // The layers moved under an unchanged hash, so nothing else re-lists the layer menus downstream, the viewers' among them.
+                    refreshMetadataSideEffects();
+                } else {
+                    // The metadata revision invalidateOutputMetadata() moved refreshes a hidden panel when it is shown.
+                    Node::refreshShownSettingsPanels();
+                } }, Qt::QueuedConnection);
+        }
     }
     if (!rejected.isEmpty()) {
         formatWarnings.push_back(tr("No layer renders for the RenderVars %1.").arg(rejected.join(QString::fromUtf8(", "))));

@@ -27,6 +27,7 @@
 #include <string>
 
 #include "Serialization/NodeSerialization.h"
+#include "Serialization/ProjectSerialization.h"
 
 NATRON_NAMESPACE_ENTER
 namespace Serialization {
@@ -74,6 +75,35 @@ namespace OpsDetail {
      * inputs, which name the parent's siblings.
      **/
     void resolveInputs(const std::list<NodeSerializationPtr>& topLevel, InputRefs* refs);
+
+    /**
+     * @brief The project's RFV group among its saved user pages, or null when none was saved.
+     **/
+    GroupKnobSerialization* findProjectVariablesGroup(ProjectSerialization* project);
+
+    /**
+     * @brief The project's RFV group among its saved user pages, added first on the saved Variables
+     * page, or on a new one, when none was saved.
+     **/
+    GroupKnobSerialization* getOrCreateProjectVariablesGroup(ProjectSerialization* project);
+
+    /**
+     * @brief Removes the Variables page while it holds only its empty RFV group, as a save does.
+     **/
+    void dropEmptyProjectVariablesPage(ProjectSerialization* project);
+
+    /**
+     * @brief The project's variables, in their group's order.
+     **/
+    std::list<KnobSerialization> projectVariables(const ProjectSerialization& project);
+
+    /**
+     * @brief userPages without the RFV group and its variables, which SetProjectDataOp owns and a
+     * project SetUserKnobsOp neither replaces nor reads. The Variables page stays while it holds
+     * other knobs, and is left out otherwise, so a project holding only variables has the pages
+     * of one holding none.
+     **/
+    std::list<GroupKnobSerialization> projectUserPagesWithoutVariablesGroup(const std::list<GroupKnobSerialization>& userPages);
 
 } // namespace OpsDetail
 } // namespace Serialization

@@ -88,6 +88,32 @@ PathVariableCommand::applyValues(bool newValues) const
     }
 }
 
+bool
+PathVariableCommand::addRenameValueEdits(const std::string& oldName,
+                                         const std::string& newName)
+{
+    ProjectPtr project = _project.lock();
+    if (!project) {
+        return false;
+    }
+    bool added = false;
+    const KnobsVec knobs = project->getKnobsSpellingPathVariable(oldName);
+    for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
+        KnobStringBase* isString = dynamic_cast<KnobStringBase*>(it->get());
+        if (!isString) {
+            continue;
+        }
+        const std::string oldValue = isString->getValue();
+        std::string newValue = oldValue;
+        if (Project::renamePathVariableInValue(oldName, newName, &newValue)) {
+            addValueEdit(*it, oldValue, newValue);
+            added = true;
+        }
+    }
+
+    return added;
+}
+
 AddPathVariableCommand::AddPathVariableCommand(const ProjectPtr& project,
                                                const std::string& name,
                                                const std::string& value)
@@ -143,22 +169,7 @@ RenamePathVariableCommand::RenamePathVariableCommand(const ProjectPtr& project,
     , _newLabel(newLabel)
     , _hasEdits(false)
 {
-    if (!project) {
-        return;
-    }
-    const KnobsVec knobs = project->getKnobsSpellingPathVariable(oldName);
-    for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
-        KnobStringBase* isString = dynamic_cast<KnobStringBase*>(it->get());
-        if (!isString) {
-            continue;
-        }
-        const std::string oldValue = isString->getValue();
-        std::string newValue = oldValue;
-        if (Project::renamePathVariableInValue(oldName, newName, &newValue)) {
-            addValueEdit(*it, oldValue, newValue);
-            _hasEdits = true;
-        }
-    }
+    _hasEdits = addRenameValueEdits(oldName, newName);
 }
 
 RenamePathVariableCommand::~RenamePathVariableCommand()
@@ -197,6 +208,37 @@ RenamePathVariableCommand::undo()
         return;
     }
     project->renamePathVariable(_newName, _oldName, _oldLabel);
+    applyValues(false);
+}
+
+RewritePathVariableValuesCommand::RewritePathVariableValuesCommand(const ProjectPtr& project,
+                                                                   const std::string& oldName,
+                                                                   const std::string& newName)
+    : PathVariableCommand(project, "Rename Path Variable " + oldName + " to " + newName)
+    , _hasEdits(false)
+{
+    _hasEdits = addRenameValueEdits(oldName, newName);
+}
+
+RewritePathVariableValuesCommand::~RewritePathVariableValuesCommand()
+{
+}
+
+bool
+RewritePathVariableValuesCommand::hasValueEdits() const
+{
+    return _hasEdits;
+}
+
+void
+RewritePathVariableValuesCommand::redo()
+{
+    applyValues(true);
+}
+
+void
+RewritePathVariableValuesCommand::undo()
+{
     applyValues(false);
 }
 

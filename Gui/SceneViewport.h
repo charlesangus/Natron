@@ -43,6 +43,7 @@
 #include <QtCore/QRect>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
+#include <QtCore/QVariant>
 
 #include <OpenColorIO/OpenColorIO.h>
 
@@ -82,6 +83,7 @@ class SceneDrawStates;
 class SceneDrawTiming;
 class SceneStageEditor;
 struct GeoDisplayOptions;
+struct GeoVisualiserPaint;
 struct GeoLabelPaint;
 class UndoHistory;
 class SceneTransformTarget;
@@ -430,6 +432,12 @@ public:
         unsigned long long heldInvisible = 0;
         // Native instances turned off in their instancer's mask.
         unsigned long long maskedInstances = 0;
+        // The display override notices the filter sent: prims gaining and losing one, and those
+        // dirtied at displayColor and at materialBindings.
+        unsigned long long overrideAdded = 0;
+        unsigned long long overrideRemoved = 0;
+        unsigned long long displayColorDirtied = 0;
+        unsigned long long materialBindingsDirtied = 0;
         long long lastInputAddedEpochMs = 0;
         unsigned long long stageEdits = 0;
         unsigned long long stageLoadEdits = 0;
@@ -439,6 +447,19 @@ public:
         unsigned long long infoOnlyPaths = 0;
     };
     DrawFilterStats getDrawFilterStats() const;
+
+    // The gprims the stage editor's display overrides colour in the draw that shows the view, by path.
+    std::vector<std::string> getShownOverridePaths() const;
+    std::size_t getShownOverrideCount() const;
+
+    /**
+     * @brief The displayColor that draw is given at @p element of the gprim at @p primPath, and
+     * its interpolation; false when the gprim has no override or the element is past its end.
+     **/
+    bool getShownOverrideColour(const std::string& primPath,
+                                std::size_t element,
+                                std::array<float, 3>* colour,
+                                std::string* interpolation) const;
 
     // The boxes and the markers of boxed rows the last frame drew.
     int getDrawnBoxCount() const;
@@ -1771,6 +1792,9 @@ public:
     // The geometry the component selection is picked on, null when none is shown.
     GeoDetailConstPtr shownDetail() const;
 
+    // What the last surface paint of the geometry's colour visualiser found.
+    GeoVisualiserPaint visualiserPaint() const;
+
     /**
      * @brief Whether the view is reselecting, as beginReselect() starts it. While it is, Enter
      * hands the selection to the commitReselect selection action and Escape to cancelReselect.
@@ -2077,6 +2101,14 @@ public:
     QString unloadRows(const QStringList& paths, const QString& scope, bool* queued);
 
 public Q_SLOTS:
+    /**
+     * @brief For scripts: the gprims the geometry's display overrides colour in this view, and the
+     * colour one is given at an element, as red, green, blue and interpolation; empty when it has
+     * none there.
+     **/
+    QStringList surfaceColourPrims() const;
+    QVariantList surfaceColourAt(const QString& primPath, int element) const;
+
     // Replaces the selection. A slot, so that scripts reach it through the meta object.
     void selectPaths(const QStringList& paths);
 
@@ -2207,6 +2239,9 @@ Q_SIGNALS:
 
     // isOutOfDate() changed (main thread).
     void outOfDateChanged(bool outOfDate);
+
+    // visualiserPaint() changed, after the paint that found it (main thread).
+    void visualiserPaintChanged();
 
     // A sync landed, so the view has taken in newer scene content, possibly while still out of
     // date for later requests (main thread).

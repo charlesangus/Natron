@@ -50,10 +50,12 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/CyclesSettings.h"
+#include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/RenderSettingsKnobs.h"
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDRenderSettings.h"
+#include "Engine/Nodes/Scene/Utility/UtilitySubdiv.h"
 #include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
@@ -911,4 +913,81 @@ TEST_F(RenderSettingsKnobsTest, CyclesMotionBlurHasNoKnob)
         EXPECT_EQ(0u, settings->values(kRenderer).count(key)) << declaredDefault;
         getApp()->getProject()->reset(false, true);
     }
+}
+
+// Natron Utility's subdivision knobs carry the dicing settings' script names, labels and defaults,
+// the dicing ones greyed until Subdivision Surfaces is on, and the old level setting has no knob.
+TEST_F(RenderSettingsKnobsTest, UtilitySubdivisionKnobs)
+{
+    const std::string prefix = RenderSettingsKnobs::scriptPrefix(kRenderDelegateUtilityId);
+    NodePtr node = createSettings();
+    ASSERT_TRUE(bool(node));
+    const RenderSettingsKnobs* settings = settingsOf(node);
+    ASSERT_TRUE(settings != nullptr);
+    ASSERT_EQ(std::string("natronUtility"), prefix);
+
+    const struct {
+        const char* key;
+        const char* scriptName;
+        const char* label;
+        bool dicing;
+    } expected[] = {
+        { kUtilitySettingSubdivisionSurfaces, "natronUtilitySubdivisionSurfaces", "Subdivision Surfaces", false },
+        { kUtilitySettingDicingRate, "natronUtilityDicingRate", "Dicing Rate", true },
+        { kUtilitySettingMaxSubdivisionLevel, "natronUtilityMaxSubdivisionLevel", "Max Subdivision Level", true },
+        { kUtilitySettingAdaptiveSpace, "natronUtilityAdaptiveSpace", "Adaptive Space", true },
+        { kUtilitySettingDicingCamera, "natronUtilityDicingCamera", "Dicing Camera", true },
+        { kUtilitySettingOffscreenDicingScale, "natronUtilityOffscreenDicingScale", "Offscreen Dicing Scale", true },
+        { kUtilitySettingMaxSubdivTriangles, "natronUtilityMaxSubdivTriangles", "Max Subdiv Triangles", true },
+    };
+
+    for (const auto& e : expected) {
+        KnobIPtr k = settings->knob(kRenderDelegateUtilityId, e.key);
+        ASSERT_TRUE(bool(k)) << e.key;
+        EXPECT_EQ(std::string(e.scriptName), k->getName());
+        EXPECT_EQ(k.get(), node->getKnobByName(e.scriptName).get()) << e.key;
+        EXPECT_EQ(std::string(e.label), k->getLabel());
+        EXPECT_EQ(!e.dicing, k->isEnabled(0)) << e.key;
+    }
+
+    KnobBool* surfaces = dynamic_cast<KnobBool*>(settings->knob(kRenderDelegateUtilityId, kUtilitySettingSubdivisionSurfaces).get());
+    KnobDouble* rate = dynamic_cast<KnobDouble*>(settings->knob(kRenderDelegateUtilityId, kUtilitySettingDicingRate).get());
+    KnobInt* maxLevel = dynamic_cast<KnobInt*>(settings->knob(kRenderDelegateUtilityId, kUtilitySettingMaxSubdivisionLevel).get());
+    KnobChoice* space = dynamic_cast<KnobChoice*>(settings->knob(kRenderDelegateUtilityId, kUtilitySettingAdaptiveSpace).get());
+    KnobString* camera = dynamic_cast<KnobString*>(settings->knob(kRenderDelegateUtilityId, kUtilitySettingDicingCamera).get());
+    KnobDouble* offscreen = dynamic_cast<KnobDouble*>(settings->knob(kRenderDelegateUtilityId, kUtilitySettingOffscreenDicingScale).get());
+    KnobInt* maxTriangles = dynamic_cast<KnobInt*>(settings->knob(kRenderDelegateUtilityId, kUtilitySettingMaxSubdivTriangles).get());
+
+    ASSERT_TRUE(surfaces != nullptr);
+    ASSERT_TRUE(rate != nullptr);
+    ASSERT_TRUE(maxLevel != nullptr);
+    ASSERT_TRUE(space != nullptr);
+    ASSERT_TRUE(camera != nullptr);
+    ASSERT_TRUE(offscreen != nullptr);
+    ASSERT_TRUE(maxTriangles != nullptr);
+    EXPECT_FALSE(surfaces->getDefaultValue(0));
+    EXPECT_EQ(1., rate->getDefaultValue(0));
+    EXPECT_EQ(12, maxLevel->getDefaultValue(0));
+    EXPECT_EQ(0, space->getDefaultValue(0));
+    ASSERT_EQ(2, space->getNumEntries());
+    EXPECT_EQ(std::string("pixel"), space->getEntries_mt_safe()[0].id);
+    EXPECT_EQ(std::string("object"), space->getEntries_mt_safe()[1].id);
+    EXPECT_EQ(std::string(), camera->getDefaultValue(0));
+    EXPECT_EQ(4., offscreen->getDefaultValue(0));
+    EXPECT_EQ(50000000, maxTriangles->getDefaultValue(0));
+
+    EXPECT_FALSE(bool(settings->knob(kRenderDelegateUtilityId, "subdivLevel")));
+    EXPECT_FALSE(bool(node->getKnobByName(prefix + "SubdivLevel")));
+    for (const std::pair<std::string, std::string>& reach : settings->audit(kRenderDelegateUtilityId)) {
+        EXPECT_EQ(std::string::npos, reach.first.find("subdivLevel")) << reach.first;
+    }
+
+    setKnob(node, "natronUtilitySubdivisionSurfaces", VtValue(true));
+    for (const auto& e : expected) {
+        EXPECT_TRUE(settings->knob(kRenderDelegateUtilityId, e.key)->isEnabled(0)) << e.key;
+    }
+    space->setValue(1);
+    EXPECT_TRUE(rate->isEnabled(0));
+    EXPECT_FALSE(camera->isEnabled(0));
+    EXPECT_FALSE(offscreen->isEnabled(0));
 }

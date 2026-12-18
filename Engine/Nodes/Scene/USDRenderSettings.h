@@ -77,8 +77,10 @@ struct SceneLayerEdit;
  * page per installed renderer that renderer's settings, as attributes in its namespace. Make
  * Active makes it the stage's renderSettingsPrimPath, the prim a USDRender uses unless told
  * otherwise. Every attribute of the schema is uniform, so each is authored as a default value.
- * Override Shutter, and Disable Motion Blur, author the shutter onto the render camera itself: the
- * Camera knob's, else the input's first camera.
+ * Override Shutter, and Disable Motion Blur, author the shutter onto the camera a USDRender renders
+ * through: the Camera knob's; with none chosen and Make Active off, the input's first camera, the
+ * one USDRender falls back to; with none chosen and Make Active on, no camera, since USDRender then
+ * fails on the prim's missing camera.
  * The AOVs page lists each renderer's AOVs and a table of custom ones; the picks are authored as
  * RenderVars of a RenderProduct under the prim.
  **/

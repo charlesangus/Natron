@@ -3936,6 +3936,21 @@ OfxStringInstance::projectEnvVar_getProxy(std::string& str) const
 }
 
 void
+OfxStringInstance::projectEnvVar_getProxy(std::string& str,
+                                          double time,
+                                          ViewIdx view) const
+{
+    KnobIPtr knob = getKnob();
+    KnobHolder* holder = knob ? knob->getHolder() : NULL;
+    AppInstancePtr app = holder ? holder->getApp() : AppInstancePtr();
+    ProjectPtr proj = app ? app->getProject() : ProjectPtr();
+    if (!proj) {
+        return;
+    }
+    proj->canonicalizePath(knob.get(), str, time, view);
+}
+
+void
 OfxStringInstance::projectEnvVar_setProxy(std::string& str) const
 {
     getKnob()->getHolder()->getApp()->getProject()->simplifyPath(str);
@@ -3951,7 +3966,7 @@ OfxStringInstance::get(std::string &str)
 
     if (fileKnob) {
         str = fileKnob->getFileName( fileKnob->getCurrentTime(), fileKnob->getCurrentView() );
-        projectEnvVar_getProxy(str);
+        projectEnvVar_getProxy(str, fileKnob->getCurrentTime(), fileKnob->getCurrentView());
     } else if (outputFileKnob) {
         str = outputFileKnob->generateFileNameAtTime( outputFileKnob->getCurrentTime(), outputFileKnob->getCurrentView() ).toStdString();
         projectEnvVar_getProxy(str);
@@ -3959,7 +3974,7 @@ OfxStringInstance::get(std::string &str)
         str = strknob->getValue();
     } else if (pathKnob) {
         str = pathKnob->getValue();
-        projectEnvVar_getProxy(str);
+        projectEnvVar_getProxy(str, pathKnob->getCurrentTime(), pathKnob->getCurrentView());
     }
 
     return kOfxStatOK;
@@ -3976,7 +3991,7 @@ OfxStringInstance::get(OfxTime time,
 
     if (fileKnob) {
         str = fileKnob->getFileName( std::floor(time + 0.5), fileKnob->getCurrentView() );
-        projectEnvVar_getProxy(str);
+        projectEnvVar_getProxy(str, time, fileKnob->getCurrentView());
     } else if (outputFileKnob) {
         str = outputFileKnob->generateFileNameAtTime( std::floor(time + 0.5), outputFileKnob->getCurrentView() ).toStdString();
         projectEnvVar_getProxy(str);
@@ -3984,7 +3999,7 @@ OfxStringInstance::get(OfxTime time,
         str = strknob->getValueAtTime( std::floor(time + 0.5) );
     } else if (pathKnob) {
         str = pathKnob->getValueAtTime( std::floor(time + 0.5) );
-        projectEnvVar_getProxy(str);
+        projectEnvVar_getProxy(str, time, pathKnob->getCurrentView());
     }
 
 

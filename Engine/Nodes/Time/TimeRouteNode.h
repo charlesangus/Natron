@@ -46,6 +46,26 @@ inline constexpr InputSpec kTimeRouteInputs[] = {
 };
 
 /**
+ * @brief The reason a time node called label gives for refusing a USD scene.
+ **/
+inline std::string
+sceneRefusalMessage(const std::string& label)
+{
+    return EffectInstance::tr("%1 cannot change the time of a USD scene: it takes images, deep images, raw data and geometry.")
+        .arg(QString::fromUtf8(label.c_str()))
+        .toStdString();
+}
+
+/**
+ * @brief Whether a time node whose Source is source routes nothing because that Source is a USD scene.
+ **/
+inline bool
+routeRefusesScene(const EffectInstancePtr& source)
+{
+    return source && source->producesSceneData();
+}
+
+/**
  * @brief A time node made of a Route op whose Source and output are polymorphic: the render
  * paths of images, deep images, raw data and geometry each follow route()'s answer, reading the Source at
  * the time it names. A USD scene is refused: the scene path stacks layers without evaluating
@@ -70,7 +90,7 @@ public:
         if (!source) {
             return Route::black();
         }
-        if (source->producesSceneData()) {
+        if (routeRefusesScene(source)) {
             return Route::none();
         }
 
@@ -110,9 +130,7 @@ public:
 private:
     std::string sceneRefusal() const
     {
-        return EffectInstance::tr("%1 cannot change the time of a USD scene: it takes images, deep images, raw data and geometry.")
-            .arg(QString::fromUtf8(this->getPluginLabel().c_str()))
-            .toStdString();
+        return sceneRefusalMessage(this->getPluginLabel());
     }
 };
 

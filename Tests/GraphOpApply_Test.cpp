@@ -25,7 +25,9 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <list>
 #include <map>
 #include <memory>
 #include <string>
@@ -39,6 +41,7 @@
 #include "BaseTest.h"
 
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/GraphEditRecorder.h"
@@ -52,6 +55,7 @@
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Project.h"
+#include "Engine/UserKnobEdit.h"
 #include "Engine/ViewerInstance.h"
 
 #include "Serialization/GraphOpTestHelpers.h"
@@ -60,6 +64,7 @@
 #include "Serialization/ProjectSerialization.h"
 
 NATRON_NAMESPACE_USING
+NATRON_PYTHON_NAMESPACE_USING
 using namespace Serialization;
 using GraphOpTest::nid;
 
@@ -143,6 +148,55 @@ protected:
         project()->toSerialization(&serialization);
 
         return serialization;
+    }
+
+    KnobIPtr addUserKnob(KnobHolder* holder,
+                         const std::string& typeName,
+                         const std::string& name,
+                         const std::string& parentName = std::string())
+    {
+        UserKnobSpec spec;
+        spec.typeName = typeName;
+        spec.name = name;
+        spec.label = name;
+        spec.parentName = parentName;
+        std::string error;
+        KnobIPtr knob = createUserKnob(holder, spec, &error);
+        EXPECT_NE(knob, nullptr) << name << ": " << error;
+
+        return knob;
+    }
+
+    KnobDoublePtr projectDouble(const std::string& name) const
+    {
+        return std::dynamic_pointer_cast<KnobDouble>(project()->getKnobByName(name));
+    }
+
+    SetUserKnobsOp projectUserKnobsOp() const
+    {
+        const ProjectSerialization saved = snapshot();
+
+        return SetUserKnobsOp { std::nullopt, saved.userPages, saved.pagesOrder };
+    }
+
+    static GroupKnobSerialization* userPage(SetUserKnobsOp* op,
+                                            const std::string& name)
+    {
+        for (GroupKnobSerialization& page : op->userPages) {
+            if (page.name == name) {
+                return &page;
+            }
+        }
+
+        return nullptr;
+    }
+
+    bool appHas(const std::string& name) const
+    {
+        std::string error;
+        std::string output;
+
+        return interpretPythonScript("assert hasattr(" + getApp()->getAppIDString() + ", '" + name + "')\n", &error, &output);
     }
 };
 
@@ -459,9 +513,13 @@ TEST_F(GraphOpApplyTest, ProjectDataSetsTheVariablesInOrder)
     ASSERT_TRUE(variables->addKnob(offset));
     gain->setValue(2., ViewSpec::all(), 0);
     std::list<KnobSerialization> saved;
-    for (const KnobSerialization& knob : snapshot().projectKnobs) {
-        if (knob.isUserKnob) {
-            saved.push_back(knob);
+    for (const GroupKnobSerialization& page : snapshot().userPages) {
+        for (const GroupKnobChildSerialization& child : page.children) {
+            if (child.isGroup && child.group.isRFVGroup) {
+                for (const GroupKnobChildSerialization& variable : child.group.children) {
+                    saved.push_back(variable.knob);
+                }
+            }
         }
     }
     ASSERT_EQ(saved.size(), 2u);
@@ -533,4 +591,216 @@ TEST_F(GraphOpApplyTest, SetKnobRendersAndDerivesLikeALocalEdit)
     EXPECT_EQ(extent->getValue(), (int)ExtentKnobs::eExtentSize);
     EXPECT_FALSE(size->getIsSecret());
     EXPECT_TRUE(size->isEnabled(0));
+}
+
+TEST_F(GraphOpApplyTest, ProjectUserKnobsAddAPageAndAKnobWithoutRecording)
+{
+    ASSERT_NE(addUserKnob(project().get(), KnobPage::typeNameStatic(), "shotPage"), nullptr);
+    KnobDoublePtr gain = std::dynamic_pointer_cast<KnobDouble>(addUserKnob(project().get(), KnobDouble::typeNameStatic(), "shotGain", "shotPage"));
+    ASSERT_NE(gain, nullptr);
+    gain->setValue(3.5, ViewSpec::all(), 0);
+    const SetUserKnobsOp op = projectUserKnobsOp();
+    const std::list<std::string> order = getKnobPagesOrder(*project());
+    project()->reset(false, true);
+    ASSERT_EQ(project()->getKnobByName("shotGain"), nullptr);
+    EXPECT_FALSE(appHas("shotGain"));
+
+    GraphEditRecorder* recorder = project()->getGraphEditRecorder();
+    std::vector<GraphOp> recorded;
+    const int subscription = recorder->subscribe([&recorded](const std::vector<GraphOp>& ops) {
+        recorded.insert(recorded.end(), ops.begin(), ops.end());
+    });
+    expectAllApplied(apply({ op }));
+    recorder->flush();
+    recorder->unsubscribe(subscription);
+    EXPECT_TRUE(recorded.empty());
+
+    KnobIPtr page = project()->getKnobByName("shotPage");
+    ASSERT_NE(page, nullptr);
+    EXPECT_NE(dynamic_cast<KnobPage*>(page.get()), nullptr);
+    EXPECT_TRUE(page->isUserKnob());
+    KnobDoublePtr made = projectDouble("shotGain");
+    ASSERT_NE(made, nullptr);
+    EXPECT_TRUE(made->isUserKnob());
+    EXPECT_EQ(made->getParentKnob(), page);
+    EXPECT_DOUBLE_EQ(made->getValue(0), 3.5);
+    EXPECT_EQ(getKnobPagesOrder(*project()), order);
+    EXPECT_TRUE(appHas("shotGain"));
+}
+
+TEST_F(GraphOpApplyTest, ProjectUserKnobsLeftOutAreRemovedWithTheirAppAttribute)
+{
+    ASSERT_NE(addUserKnob(project().get(), KnobPage::typeNameStatic(), "shotPage"), nullptr);
+    ASSERT_NE(addUserKnob(project().get(), KnobDouble::typeNameStatic(), "shotGain", "shotPage"), nullptr);
+    SetUserKnobsOp op = projectUserKnobsOp();
+    expectAllApplied(apply({ op }));
+    ASSERT_NE(projectDouble("shotGain"), nullptr);
+    EXPECT_TRUE(appHas("shotGain"));
+
+    GroupKnobSerialization* page = userPage(&op, "shotPage");
+    ASSERT_NE(page, nullptr);
+    page->children.clear();
+    expectAllApplied(apply({ op }));
+    EXPECT_EQ(project()->getKnobByName("shotGain"), nullptr);
+    EXPECT_NE(project()->getKnobByName("shotPage"), nullptr);
+    EXPECT_FALSE(appHas("shotGain"));
+}
+
+TEST_F(GraphOpApplyTest, ProjectUserKnobsWithAClashingNameChangeNothing)
+{
+    KnobGroupPtr variables = project()->getRFVGroup();
+    ASSERT_NE(variables, nullptr);
+    KnobDoublePtr variable = project()->createDoubleKnob("rfvGain", "Gain", 1);
+    ASSERT_TRUE(variables->addKnob(variable));
+    ASSERT_NE(addUserKnob(project().get(), KnobPage::typeNameStatic(), "keepPage"), nullptr);
+    KnobDoublePtr keep = std::dynamic_pointer_cast<KnobDouble>(addUserKnob(project().get(), KnobDouble::typeNameStatic(), "keepGain", "keepPage"));
+    ASSERT_NE(keep, nullptr);
+    keep->setValue(2., ViewSpec::all(), 0);
+    const SetUserKnobsOp base = projectUserKnobsOp();
+    const std::list<std::string> order = getKnobPagesOrder(*project());
+    std::string builtIn;
+    for (const KnobIPtr& knob : project()->getKnobs()) {
+        if (!knob->isUserKnob() && builtIn.empty()) {
+            builtIn = knob->getName();
+        }
+    }
+    ASSERT_FALSE(builtIn.empty());
+
+    for (const std::string& name : { builtIn, std::string("rfvGain"), std::string("class"), std::string("getNode") }) {
+        SetUserKnobsOp op = base;
+        GroupKnobSerialization* keepPage = userPage(&op, "keepPage");
+        ASSERT_NE(keepPage, nullptr);
+        ASSERT_FALSE(keepPage->children.empty());
+        GroupKnobSerialization clashPage;
+        clashPage.name = "clashPage";
+        clashPage.label = "clashPage";
+        GroupKnobChildSerialization clashing = keepPage->children.front();
+        clashing.knob.name = name;
+        clashPage.children.push_back(clashing);
+        keepPage->children.clear();
+        op.userPages.push_back(clashPage);
+        op.pagesOrder.push_back("clashPage");
+
+        const std::vector<OpResult> refused = apply({ op });
+        ASSERT_EQ(refused.size(), 1u);
+        EXPECT_EQ(refused[0].status, OpStatus::eInvalid) << name;
+        EXPECT_EQ(projectDouble("keepGain"), keep) << name;
+        EXPECT_DOUBLE_EQ(keep->getValue(0), 2.) << name;
+        EXPECT_EQ(project()->getKnobByName("clashPage"), nullptr) << name;
+        EXPECT_EQ(projectDouble("rfvGain"), variable) << name;
+        EXPECT_EQ(getKnobPagesOrder(*project()), order) << name;
+    }
+}
+
+TEST_F(GraphOpApplyTest, ProjectAndNodeUserKnobsLeaveEachOtherAlone)
+{
+    NodePtr blur = createIn(PLUGINID_NATRON_BLUR, project());
+    ASSERT_NE(blur, nullptr);
+    KnobDoublePtr nodeGain = std::dynamic_pointer_cast<KnobDouble>(addUserKnob(blur->getEffectInstance().get(), KnobDouble::typeNameStatic(), "nodeGain"));
+    ASSERT_NE(nodeGain, nullptr);
+    nodeGain->setValue(4., ViewSpec::all(), 0);
+    NodeSerialization saved;
+    blur->toSerialization(&saved);
+    ASSERT_NE(addUserKnob(project().get(), KnobPage::typeNameStatic(), "shotPage"), nullptr);
+    ASSERT_NE(addUserKnob(project().get(), KnobDouble::typeNameStatic(), "shotGain", "shotPage"), nullptr);
+    const SetUserKnobsOp projectOp = projectUserKnobsOp();
+
+    expectAllApplied(apply({ SetUserKnobsOp { blur->getNodeId(), saved.userPages, saved.pagesOrder }, projectOp }));
+    KnobDoublePtr nodeAfter = std::dynamic_pointer_cast<KnobDouble>(blur->getKnobByName("nodeGain"));
+    ASSERT_NE(nodeAfter, nullptr);
+    EXPECT_TRUE(nodeAfter->isUserKnob());
+    EXPECT_DOUBLE_EQ(nodeAfter->getValue(0), 4.);
+    EXPECT_EQ(blur->getKnobByName("shotGain"), nullptr);
+    EXPECT_NE(projectDouble("shotGain"), nullptr);
+    EXPECT_EQ(project()->getKnobByName("nodeGain"), nullptr);
+
+    expectAllApplied(apply({ SetUserKnobsOp { std::nullopt, {}, {} } }));
+    EXPECT_EQ(project()->getKnobByName("shotGain"), nullptr);
+    EXPECT_EQ(blur->getKnobByName("nodeGain"), nodeAfter);
+}
+
+TEST_F(GraphOpApplyTest, ProjectUserKnobsKeepTheLiveVariables)
+{
+    KnobGroupPtr variables = project()->getRFVGroup();
+    ASSERT_NE(variables, nullptr);
+    KnobIPtr variablesPage = variables->getParentKnob();
+    ASSERT_NE(variablesPage, nullptr);
+    KnobDoublePtr variable = project()->createDoubleKnob("rfvGain", "Gain", 1);
+    ASSERT_TRUE(variables->addKnob(variable));
+    variable->setValue(2., ViewSpec::all(), 0);
+    ASSERT_NE(addUserKnob(project().get(), KnobPage::typeNameStatic(), "shotPage"), nullptr);
+    ASSERT_NE(addUserKnob(project().get(), KnobDouble::typeNameStatic(), "shotGain", "shotPage"), nullptr);
+    SetUserKnobsOp op = projectUserKnobsOp();
+    ASSERT_NE(userPage(&op, kProjectParamRFVPage), nullptr);
+    variable->setValue(5., ViewSpec::all(), 0);
+
+    expectAllApplied(apply({ op }));
+    EXPECT_EQ(project()->getRFVGroup(), variables);
+    EXPECT_EQ(variables->getParentKnob(), variablesPage);
+    EXPECT_EQ(project()->getKnobByName(kProjectParamRFVPage), variablesPage);
+    EXPECT_EQ(projectDouble("rfvGain"), variable);
+    EXPECT_EQ(variable->getParentKnob(), variables);
+    EXPECT_DOUBLE_EQ(variable->getValue(0), 5.);
+    EXPECT_NE(projectDouble("shotGain"), nullptr);
+    const std::list<std::string> order = getKnobPagesOrder(*project());
+    EXPECT_NE(std::find(order.begin(), order.end(), std::string(kProjectParamRFVPage)), order.end());
+
+    expectAllApplied(apply({ SetUserKnobsOp { std::nullopt, {}, {} } }));
+    EXPECT_EQ(project()->getKnobByName("shotPage"), nullptr);
+    EXPECT_EQ(project()->getKnobByName(kProjectParamRFVPage), variablesPage);
+    EXPECT_EQ(projectDouble("rfvGain"), variable);
+    EXPECT_DOUBLE_EQ(variable->getValue(0), 5.);
+}
+
+TEST_F(GraphOpApplyTest, ProjectUserKnobsOnTheVariablesPageLandBesideTheVariables)
+{
+    KnobGroupPtr variables = project()->getRFVGroup();
+    ASSERT_NE(variables, nullptr);
+    KnobIPtr variablesPage = variables->getParentKnob();
+    ASSERT_NE(variablesPage, nullptr);
+    KnobDoublePtr variable = project()->createDoubleKnob("rfvGain", "Gain", 1);
+    ASSERT_TRUE(variables->addKnob(variable));
+    variable->setValue(2., ViewSpec::all(), 0);
+    ASSERT_NE(addUserKnob(project().get(), KnobPage::typeNameStatic(), "shotPage"), nullptr);
+    ASSERT_NE(addUserKnob(project().get(), KnobDouble::typeNameStatic(), "besideVariables", "shotPage"), nullptr);
+    SetUserKnobsOp op = projectUserKnobsOp();
+    GroupKnobSerialization* shotPage = userPage(&op, "shotPage");
+    GroupKnobSerialization* onVariablesPage = userPage(&op, kProjectParamRFVPage);
+    ASSERT_NE(shotPage, nullptr);
+    ASSERT_NE(onVariablesPage, nullptr);
+    ASSERT_EQ(shotPage->children.size(), 1u);
+    const GroupKnobChildSerialization beside = shotPage->children.front();
+    onVariablesPage->children.push_back(beside);
+    op.userPages.remove_if([](const GroupKnobSerialization& page) {
+        return page.name == "shotPage";
+    });
+    op.pagesOrder.remove("shotPage");
+    variable->setValue(5., ViewSpec::all(), 0);
+
+    expectAllApplied(apply({ op }));
+    EXPECT_EQ(project()->getKnobByName("shotPage"), nullptr);
+    KnobDoublePtr made = projectDouble("besideVariables");
+    ASSERT_NE(made, nullptr);
+    EXPECT_TRUE(made->isUserKnob());
+    EXPECT_EQ(made->getParentKnob(), variablesPage);
+    EXPECT_EQ(project()->getKnobByName(kProjectParamRFVPage), variablesPage);
+    EXPECT_EQ(project()->getRFVGroup(), variables);
+    EXPECT_EQ(variables->getParentKnob(), variablesPage);
+    EXPECT_EQ(projectDouble("rfvGain"), variable);
+    EXPECT_EQ(variable->getParentKnob(), variables);
+    EXPECT_DOUBLE_EQ(variable->getValue(0), 5.);
+    EXPECT_TRUE(appHas("besideVariables"));
+
+    onVariablesPage = userPage(&op, kProjectParamRFVPage);
+    ASSERT_NE(onVariablesPage, nullptr);
+    onVariablesPage->children.remove_if([](const GroupKnobChildSerialization& child) {
+        return !child.isGroup && (child.knob.name == "besideVariables");
+    });
+    expectAllApplied(apply({ op }));
+    EXPECT_EQ(project()->getKnobByName("besideVariables"), nullptr);
+    EXPECT_FALSE(appHas("besideVariables"));
+    EXPECT_EQ(project()->getKnobByName(kProjectParamRFVPage), variablesPage);
+    EXPECT_EQ(project()->getRFVGroup(), variables);
+    EXPECT_EQ(projectDouble("rfvGain"), variable);
+    EXPECT_DOUBLE_EQ(variable->getValue(0), 5.);
 }

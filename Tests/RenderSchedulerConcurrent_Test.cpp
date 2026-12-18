@@ -86,7 +86,9 @@ const int kSize = 256;
 // Every value the effect writes is >= 0, so this marks a pixel a render left before writing it.
 const float kUnwritten = -1.f;
 
-const qint64 kLatchTimeoutMs = 10000;
+// How long a latch or hold waits before giving up, and so how long a test waits for one: far beyond any render here,
+// so it only ends a test that would otherwise hang.
+const qint64 kLatchTimeoutMs = 60000;
 
 const int kPoolSize = 4;
 
@@ -144,6 +146,7 @@ struct RenderControl {
     // Render calls wait in render() until this many are in it at once; 0 lets them run straight away.
     std::atomic<int> latchTarget { 0 };
     std::atomic<int> inFlight { 0 };
+    std::atomic<int> entered { 0 };
     std::atomic<bool> released { false };
     std::atomic<bool> latchTimedOut { false };
     std::atomic<int> rowDelayUs { 0 };
@@ -157,6 +160,7 @@ struct RenderControl {
     void reset()
     {
         latchTarget = 0;
+        entered = 0;
         released = false;
         latchTimedOut = false;
         rowDelayUs = 0;
@@ -353,7 +357,11 @@ private:
     virtual StatusEnum render(const RenderActionArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         struct InFlight {
-            InFlight() { ++control().inFlight; }
+            InFlight()
+            {
+                ++control().inFlight;
+                ++control().entered;
+            }
 
             ~InFlight() { --control().inFlight; }
         } inFlight;
@@ -762,6 +770,38 @@ protected:
         }
     }
 
+    std::string renderState() const
+    {
+        int running = 0;
+        int ready = 0;
+
+        _scheduler->getLoad(&running, &ready);
+        std::ostringstream s;
+        s << "render() entered " << control().entered.load() << " times, " << control().inFlight.load() << " in it now, "
+          << control().rowsWritten.load() << " rows written, latch " << (control().latchTimedOut.load() ? "timed out" : "did not time out")
+          << "; scheduler: " << running << " running, " << ready << " ready, " << _scheduler->getOutstandingRunnables()
+          << " runnables; pool: " << QThreadPool::globalInstance()->activeThreadCount() << " of "
+          << QThreadPool::globalInstance()->maxThreadCount() << " threads active";
+
+        return s.str();
+    }
+
+    // A task or runnable the scheduler still counts from an earlier render would take a thread or an admission slot
+    // from the next pair, and let one of them start only once the other finished.
+    void expectSchedulerIdle()
+    {
+        const std::function<bool()> isIdle = [this]() {
+            int running = 0;
+            int ready = 0;
+            _scheduler->getLoad(&running, &ready);
+
+            return (running == 0) && (ready == 0) && (_scheduler->getOutstandingRunnables() == 0);
+        };
+        const bool idle = waitUntil(isIdle, kLatchTimeoutMs);
+
+        ASSERT_TRUE(idle) << "the scheduler never went idle: " << renderState();
+    }
+
     RenderScheduler* _scheduler;
 };
 
@@ -779,6 +819,7 @@ TEST_F(RenderSchedulerConcurrentTest, OverlappingRendersBothSucceedAndFillTheEnt
 
     for (int iteration = 0; iteration < 6; ++iteration) {
         SCOPED_TRACE("iteration " + std::to_string(iteration));
+        ASSERT_NO_FATAL_FAILURE(expectSchedulerIdle());
         appPTR->clearAllCaches();
         control().reset();
         control().latchTarget = 2;
@@ -795,7 +836,7 @@ TEST_F(RenderSchedulerConcurrentTest, OverlappingRendersBothSucceedAndFillTheEnt
         const EffectInstance::RenderRoIRetCode codeB = b.future->wait();
         ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, codeA);
         ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, codeB);
-        EXPECT_FALSE(control().latchTimedOut.load()) << "the two requests never rendered at once";
+        EXPECT_FALSE(control().latchTimedOut.load()) << "the two requests never rendered at once: " << renderState();
 
         expectRootPlanes(a, "request A");
         expectRootPlanes(b, "request B");
@@ -820,6 +861,7 @@ TEST_F(RenderSchedulerConcurrentTest, AnAbortedRenderPublishesNothing)
 
     for (int iteration = 0; iteration < 4; ++iteration) {
         SCOPED_TRACE("iteration " + std::to_string(iteration));
+        ASSERT_NO_FATAL_FAILURE(expectSchedulerIdle());
         appPTR->clearAllCaches();
         control().reset();
         control().latchTarget = 2;
@@ -833,13 +875,17 @@ TEST_F(RenderSchedulerConcurrentTest, AnAbortedRenderPublishesNothing)
         submit(&a);
         submit(&b);
 
-        const bool started = waitUntil([]() { return control().released.load() && (control().rowsWritten.load() >= 16); }, kLatchTimeoutMs);
+        // The latch opens once both renders are in render(), or when it gives up; only then do rows get written.
+        const bool latchOpened = waitUntil([]() { return control().released.load(); }, 2 * kLatchTimeoutMs);
+        const bool together = latchOpened && !control().latchTimedOut.load();
+        const bool writing = together && waitUntil([]() { return control().rowsWritten.load() >= 16; }, kLatchTimeoutMs);
+        const std::string state = renderState();
         b.abortInfo->setAborted();
         _scheduler->abort(b.context);
         const EffectInstance::RenderRoIRetCode codeA = a.future->wait();
         const EffectInstance::RenderRoIRetCode codeB = b.future->wait();
-        ASSERT_TRUE(started) << "the renders never got going together";
-        EXPECT_FALSE(control().latchTimedOut.load()) << "the two requests never rendered at once";
+        ASSERT_TRUE(together) << "the two requests never rendered at once: " << state;
+        ASSERT_TRUE(writing) << "the renders never got going: " << state;
         ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, codeA);
         EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, codeB);
         EXPECT_LT(control().rowsWritten.load(), rowsBoth) << "the aborted render finished its tile";
@@ -922,6 +968,7 @@ TEST_F(RenderSchedulerConcurrentTest, ViewerAndWriterAtDifferentFramesShareOneEn
 
     for (int iteration = 0; iteration < 8; ++iteration) {
         SCOPED_TRACE("iteration " + std::to_string(iteration));
+        ASSERT_NO_FATAL_FAILURE(expectSchedulerIdle());
         appPTR->clearAllCaches();
 
         FrameRun viewer;
@@ -968,6 +1015,7 @@ TEST_F(RenderSchedulerConcurrentTest, TwoRendersCompletingAPartialHitAtOnce)
 
     for (int iteration = 0; iteration < 4; ++iteration) {
         SCOPED_TRACE("iteration " + std::to_string(iteration));
+        ASSERT_NO_FATAL_FAILURE(expectSchedulerIdle());
         appPTR->clearAllCaches();
         control().reset();
         FrameRun first;
@@ -985,7 +1033,7 @@ TEST_F(RenderSchedulerConcurrentTest, TwoRendersCompletingAPartialHitAtOnce)
         const EffectInstance::RenderRoIRetCode codeB = b.future->wait();
         ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, codeA);
         ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, codeB);
-        EXPECT_FALSE(control().latchTimedOut.load()) << "the two requests never rendered at once";
+        EXPECT_FALSE(control().latchTimedOut.load()) << "the two requests never rendered at once: " << renderState();
 
         expectRootPlanes(a, "request A");
         expectRootPlanes(b, "request B");
@@ -1010,6 +1058,7 @@ TEST_F(RenderSchedulerConcurrentTest, ARenderOutlivingTheGrowthOfItsEntryStillPu
 
     for (int iteration = 0; iteration < 3; ++iteration) {
         SCOPED_TRACE("iteration " + std::to_string(iteration));
+        ASSERT_NO_FATAL_FAILURE(expectSchedulerIdle());
         appPTR->clearAllCaches();
         control().reset();
         FrameRun first;
@@ -1056,6 +1105,7 @@ TEST_F(RenderSchedulerConcurrentTest, ARenderWhoseEntryLeftTheCacheCompletesTheN
 
     for (int iteration = 0; iteration < 3; ++iteration) {
         SCOPED_TRACE("iteration " + std::to_string(iteration));
+        ASSERT_NO_FATAL_FAILURE(expectSchedulerIdle());
         appPTR->clearAllCaches();
         control().reset();
         FrameRun first;
@@ -1124,6 +1174,7 @@ TEST_F(RenderSchedulerConcurrentTest, ARenderBegunBeforeAPurgeCachesNothing)
     for (int partialHit = 0; partialHit < 2; ++partialHit) {
         for (int iteration = 0; iteration < 2; ++iteration) {
             SCOPED_TRACE(std::string(partialHit ? "partial hit" : "miss") + ", iteration " + std::to_string(iteration));
+            ASSERT_NO_FATAL_FAILURE(expectSchedulerIdle());
             appPTR->clearAllCaches();
             control().reset();
             if (partialHit) {
@@ -1191,6 +1242,7 @@ TEST_F(RenderSchedulerConcurrentTest, ViewerAndWriterAtDifferentFramesRenderOneE
 
     for (int iteration = 0; iteration < 4; ++iteration) {
         SCOPED_TRACE("iteration " + std::to_string(iteration));
+        ASSERT_NO_FATAL_FAILURE(expectSchedulerIdle());
         appPTR->clearAllCaches();
         control().reset();
         control().latchTarget = 2;
@@ -1208,7 +1260,7 @@ TEST_F(RenderSchedulerConcurrentTest, ViewerAndWriterAtDifferentFramesRenderOneE
         const EffectInstance::RenderRoIRetCode writerCode = writer.future->wait();
         ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, viewerCode);
         ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, writerCode);
-        EXPECT_FALSE(control().latchTimedOut.load()) << "the two requests never rendered at once";
+        EXPECT_FALSE(control().latchTimedOut.load()) << "the two requests never rendered at once: " << renderState();
 
         expectRootPlanes(viewer, "viewer");
         expectRootPlanes(writer, "writer");

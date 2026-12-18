@@ -161,6 +161,93 @@ renderFrame(const NodePtr& node,
     return !future->getRootPlanes().empty();
 }
 
+std::string
+jsonEscaped(const std::string& text)
+{
+    std::string out;
+
+    for (char c : text) {
+        if ((c == '"') || (c == '\\')) {
+            out += '\\';
+        }
+        out += c;
+    }
+
+    return out;
+}
+
+void
+printHost()
+{
+    std::ifstream cpuinfo("/proc/cpuinfo");
+    std::string line;
+    std::string model = "unknown";
+
+    while (std::getline(cpuinfo, line)) {
+        if (line.compare(0, 10, "model name") == 0) {
+            const std::size_t colon = line.find(':');
+            if (colon != std::string::npos) {
+                const std::size_t first = line.find_first_not_of(" \t", colon + 1);
+                model = (first == std::string::npos) ? std::string() : line.substr(first);
+            }
+            break;
+        }
+    }
+    std::cout << "BENCH_HOST {\"cpu\": \"" << jsonEscaped(model) << "\", \"cores\": " << std::thread::hardware_concurrency() << "}"
+              << std::endl;
+}
+
+// A box blur of a fixed 2K four-channel image in plain C++ on this thread, which no engine or cache change touches:
+// the cache cases are compared across runners relative to it.
+bool
+calibrationWorkload()
+{
+    constexpr int kRadius = 12;
+    const int width = k2K.width;
+    const int height = k2K.height;
+    const int channels = 4;
+    std::vector<float> source((std::size_t)width * height * channels);
+    std::vector<float> horizontal(source.size());
+    std::vector<float> result(source.size());
+
+    for (std::size_t i = 0; i < source.size(); ++i) {
+        source[i] = (float)((i * 2654435761u) % 1024u) / 1024.f;
+    }
+    const float norm = 1.f / (float)(2 * kRadius + 1);
+    for (int y = 0; y < height; ++y) {
+        const float* row = &source[(std::size_t)y * width * channels];
+        float* out = &horizontal[(std::size_t)y * width * channels];
+        for (int x = 0; x < width; ++x) {
+            for (int c = 0; c < channels; ++c) {
+                float sum = 0.f;
+                for (int k = -kRadius; k <= kRadius; ++k) {
+                    const int sx = std::min(std::max(x + k, 0), width - 1);
+                    sum += row[sx * channels + c];
+                }
+                out[x * channels + c] = sum * norm;
+            }
+        }
+    }
+    for (int y = 0; y < height; ++y) {
+        float* out = &result[(std::size_t)y * width * channels];
+        for (int x = 0; x < width * channels; ++x) {
+            float sum = 0.f;
+            for (int k = -kRadius; k <= kRadius; ++k) {
+                const int sy = std::min(std::max(y + k, 0), height - 1);
+                sum += horizontal[(std::size_t)sy * width * channels + x];
+            }
+            out[x] = sum * norm;
+        }
+    }
+    double checksum = 0.;
+    for (float v : result) {
+        checksum += v;
+    }
+
+    // The result depends on every pixel, so the compiler cannot drop the loops.
+    return checksum > 0.;
+}
+
 double
 median(std::vector<double> values)
 {
@@ -263,6 +350,8 @@ TEST_F(TrimapPublishBenchTest, CpuRenderPathCost)
     GpuPlacementOffGuard cpuOnly;
     DisableUnreachableRAMPurging noPurge;
 
+    printHost();
+    runCase("calibration", []() {}, []() { return calibrationWorkload(); });
     coldCase("cold_chain_2k", k2K);
     coldCase("cold_chain_4k", k4K);
     appPTR->clearAllCaches();

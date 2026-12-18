@@ -3027,3 +3027,97 @@ TEST_F(SceneViewportStorm, LivePaintFindsTheTextureAStormMaterialHolds)
     engine.reset();
     LiveTextureStore::instance().clear();
 }
+
+namespace {
+const char* const kBoundCube = R"(#usda 1.0
+def Mesh "Cube" (
+    prepend apiSchemas = ["MaterialBindingAPI"]
+)
+{
+    int[] faceVertexCounts = [4]
+    int[] faceVertexIndices = [0, 1, 2, 3]
+    point3f[] points = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)]
+    rel material:binding = </Looks/Plain>
+}
+
+def Scope "Looks"
+{
+    def Material "Plain"
+    {
+        token outputs:surface.connect = </Looks/Plain/Surface.outputs:surface>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor = (0.5, 0.5, 0.5)
+            token outputs:surface
+        }
+    }
+}
+)";
+} // namespace
+
+// The texture streaming reads the bindings of the rows' prims before the frame's Render(). Read
+// between a stage edit that removed a prim and Render(), the scene still holds the prim as the last
+// composition made it, and its bindings read an expired UsdPrim; once applyStageEdits() has sent
+// the edit, the prim is gone from the scene and reading the row throws nothing.
+TEST_F(SceneViewportStorm, TheStageEditsReachHydraBeforeTheTextureStreamingReadsTheRows)
+{
+    if (_skip) {
+        return;
+    }
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    ASSERT_TRUE(bool(layer));
+    ASSERT_TRUE(layer->ImportFromString(kBoundCube));
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(layer);
+    ASSERT_TRUE(bool(stage));
+
+    EngineLifecycle::registerAllSceneIndices();
+    PXR_NS::UsdImagingGLEngine::Parameters parameters;
+    parameters.rendererPluginId = PXR_NS::TfToken(kRenderDelegateStormId);
+    std::unique_ptr<SelectionEngine, EngineLifecycle::Deleter<SelectionEngine>> engine;
+    std::string instanceId;
+    {
+        const SceneDrawFilter::EngineScope scope;
+        {
+            const EngineLifecycle::Section section;
+
+            engine.reset(new SelectionEngine(parameters));
+        }
+        instanceId = scope.getInstanceId();
+    }
+    ASSERT_TRUE(engine != nullptr);
+    ASSERT_TRUE(engine->GetHgi() != nullptr);
+    ASSERT_FALSE(instanceId.empty());
+
+    StormGLSection section;
+    section.collectWith(engine->GetHgi());
+    engine->SetRendererAov(PXR_NS::HdAovTokens->color);
+    engine->SetEnablePresentation(false);
+    engine->SetRenderBufferSize(PXR_NS::GfVec2i(kSize, kSize));
+    engine->SetFraming(PXR_NS::CameraUtilFraming(PXR_NS::GfRect2i(PXR_NS::GfVec2i(0, 0), kSize, kSize)));
+    PXR_NS::GfFrustum frustum;
+    frustum.SetPosition(PXR_NS::GfVec3d(0., 0., 5.));
+    frustum.SetPerspective(45., 1., 0.1, 100.);
+    engine->SetCameraState(frustum.ComputeViewMatrix(), frustum.ComputeProjectionMatrix());
+    PXR_NS::UsdImagingGLRenderParams params;
+    params.clearColor = PXR_NS::GfVec4f(0.f, 0.f, 0.f, 0.f);
+    params.drawMode = PXR_NS::UsdImagingGLDrawMode::DRAW_SHADED_SMOOTH;
+    params.enableLighting = false;
+    _watchdog.setPhase("render");
+    engine->Render(stage->GetPseudoRoot(), params);
+
+    ASSERT_TRUE(stage->RemovePrim(PXR_NS::SdfPath("/Cube")));
+    StormTextureBudget::StreamPace pace;
+    pace.rows = std::make_shared<const std::vector<std::string>>(1, std::string("/Cube"));
+    pace.reached = 1;
+    EXPECT_THROW(StormTextureBudget::streamTextures(instanceId, pace), std::exception);
+
+    engine->applyStageEdits(params);
+    EXPECT_NO_THROW(StormTextureBudget::streamTextures(instanceId, pace));
+    _watchdog.setPhase("render after the edit");
+    EXPECT_NO_THROW(engine->Render(stage->GetPseudoRoot(), params));
+
+    section.collectWith(nullptr);
+    engine.reset();
+}

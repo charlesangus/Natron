@@ -2902,6 +2902,32 @@ struct SceneViewportRenderer::Implementation {
         setRenderErrorCopy("The " + rendererId + " render failed: " + what);
     }
 
+    // Needs what the engine's Render() needs. Render() sends the stage's edits itself, but only
+    // after the draw filter's rules and the texture streaming have read the scene, which until then
+    // still holds the prims of the last composition: a prim the edit removed reads an expired
+    // UsdPrim. False if it threw, the engine then discarded.
+    bool applyStageEdits(StormGLSection& section,
+                         const UsdImagingGLRenderParams& params)
+    {
+        std::string what;
+        bool failed = false;
+        try {
+            engine->applyStageEdits(params);
+        } catch (const std::exception& e) {
+            failed = true;
+            what = e.what();
+        } catch (...) {
+            failed = true;
+        }
+        if (failed) {
+            // The engine's Hgi goes with it, collecting as it does.
+            section.collectWith(nullptr);
+            discardFailedEngine(what.empty() ? std::string("unknown exception") : what);
+        }
+
+        return !failed;
+    }
+
     void forgetEngineInstance()
     {
         engineInstanceId.clear();
@@ -7813,6 +7839,9 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
         return true;
     }
     _imp->noteFillView(frame.camera.frustum, frame.width, frame.height);
+    if (!_imp->applyStageEdits(section, frame.params)) {
+        return false;
+    }
     _imp->serviceDrawFilter(true);
     // A batch of the fill is shown by its first pass, so the next batch follows that image.
     const bool fillStep = _imp->drawFillStep;
@@ -9856,6 +9885,9 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
         return eRenderStatusDone;
     }
     section.collectWith(_imp->engine->GetHgi());
+    if (!_imp->stageHeld && !_imp->applyStageEdits(section, _imp->renderParams())) {
+        return eRenderStatusDone;
+    }
     _imp->serviceDrawFilter(!_imp->backgroundFramesUsed);
     {
         std::string what;

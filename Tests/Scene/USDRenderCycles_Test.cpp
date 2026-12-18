@@ -1764,7 +1764,7 @@ cyclesLayout()
         { "cyclesClamping", "cyclesLightPaths", false, { "cyclesSampleClampDirect", "cyclesSampleClampIndirect" } },
         { "cyclesCaustics", "cyclesLightPaths", false, { "cyclesCausticsReflective", "cyclesCausticsRefractive", "cyclesFilterGlossy" } },
         { "cyclesFastGi", "cyclesLightPaths", false, { "cyclesAoBounces", "cyclesAoFactor", "cyclesAoDistance", "cyclesAoAdditiveFactor" } },
-        { "cyclesLights", "cycles", false, { "cyclesMatchLightLevels", "cyclesUseLightTree", "cyclesLightSamplingThreshold" } },
+        { "cyclesLights", "cycles", false, { "cyclesLightUnitParity", "cyclesUseLightTree", "cyclesLightSamplingThreshold" } },
         { "cyclesVolumes", "cycles", false, { "cyclesVolumeRayMarching", "cyclesVolumeMaxSteps", "cyclesVolumeStepRate" } },
         { "cyclesSubdivision", "cycles", false, { "cyclesSubdivisionSurfaces", "cyclesDicingRate", "cyclesMaxSubdivisionLevel", "cyclesAdaptiveSpace", "cyclesDicingCamera" } },
         { "cyclesPathGuiding", "cycles", false, { "cyclesUseGuiding", "cyclesDeterministicGuiding", "cyclesUseSurfaceGuiding", "cyclesSurfaceGuidingProbability", "cyclesUseVolumeGuiding", "cyclesVolumeGuidingProbability", "cyclesGuidingTrainingSamples", "cyclesUseGuidingDirectLight", "cyclesUseGuidingMisWeights", "cyclesGuidingDistributionType", "cyclesGuidingDirectionalSamplingType", "cyclesGuidingRoughnessThreshold" } },

@@ -33,7 +33,13 @@ jobs:
           python-version: '3.12'
 
       - name: Install clang-format
-        run: pip install --disable-pip-version-check "clang-format==21.1.8"
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          wheel="${tmp}/clang_format-21.1.8-py2.py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
+          python3 -I tools/ci/local/deps/fetch.py clang-format "${wheel}"
+          pip install --disable-pip-version-check --no-index "${wheel}"
 
       - name: Check clang-format on changed lines
         shell: bash
@@ -132,17 +138,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          version="0.10.0"
-          archive="shellcheck-v${version}.linux.x86_64.tar.xz"
-          sha256="6c881ab0698e4e6ea235245f22832860544f17ba386442fe7e9d629f8cbedf87"
-
           tmp="$(mktemp -d)"
-          curl -sSL -o "${tmp}/${archive}" \
-            "https://github.com/koalaman/shellcheck/releases/download/v${version}/${archive}"
-          echo "${sha256}  ${tmp}/${archive}" | sha256sum -c -
-
-          tar xf "${tmp}/${archive}" -C "${tmp}"
-          sudo install -m 0755 "${tmp}/shellcheck-v${version}/shellcheck" /usr/local/bin/shellcheck
+          python3 -I tools/ci/local/deps/fetch.py shellcheck "${tmp}/shellcheck" --extract
+          sudo install -m 0755 "${tmp}/shellcheck/shellcheck" /usr/local/bin/shellcheck
           rm -rf "${tmp}"
 
           shellcheck --version
@@ -152,17 +150,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          version="1.7.12"
-          archive="actionlint_${version}_linux_amd64.tar.gz"
-          sha256="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
-
           tmp="$(mktemp -d)"
-          curl -sSL -o "${tmp}/${archive}" \
-            "https://github.com/rhysd/actionlint/releases/download/v${version}/${archive}"
-          echo "${sha256}  ${tmp}/${archive}" | sha256sum -c -
-
-          tar xf "${tmp}/${archive}" -C "${tmp}" actionlint
-          sudo install -m 0755 "${tmp}/actionlint" /usr/local/bin/actionlint
+          python3 -I tools/ci/local/deps/fetch.py actionlint "${tmp}/actionlint" --extract
+          sudo install -m 0755 "${tmp}/actionlint/actionlint" /usr/local/bin/actionlint
           rm -rf "${tmp}"
 
           actionlint -version

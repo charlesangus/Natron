@@ -60,17 +60,20 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <ostream>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -84,6 +87,7 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/Utility/UtilityLight.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
@@ -471,6 +475,37 @@ private:
     int _size = kLatencyWindow;
 };
 
+// The CPU frame's steps around its last stop, each as ms from the stop request, and the step the stop
+// landed in.
+std::string
+phasesAroundTheStop()
+{
+    const std::vector<utilityProfile::PhaseMark> marks = utilityProfile::takePhaseMarks();
+    std::size_t stopAt = marks.size();
+
+    for (std::size_t i = 0; i < marks.size(); ++i) {
+        if (std::string(marks[i].name) == "stop requested") {
+            stopAt = i;
+        }
+    }
+    if (stopAt == marks.size()) {
+        return "no stop marked";
+    }
+
+    std::ostringstream out;
+    const char* landedIn = "(before the frame)";
+
+    for (std::size_t i = 0; i < stopAt; ++i) {
+        landedIn = marks[i].name;
+    }
+    out << "stop landed in '" << landedIn << "'; steps:";
+    for (const utilityProfile::PhaseMark& mark : marks) {
+        out << " [" << mark.name << " " << std::chrono::duration<double, std::milli>(mark.at - marks[stopAt].at).count() << " ms]";
+    }
+
+    return out.str();
+}
+
 // Stops a frame at several points of its preparation and drawing: a stop takes less than the bound and
 // leaves it unfinished, and the render after it finishes correctly.
 void
@@ -511,8 +546,14 @@ checkCancelLatency(const UsdStageRefPtr& stage,
 
     HeavyRender render(stage, backend, look);
     int stopsOfARunningFrame = 0;
+    double maxStopMs = -1.;
+    std::vector<int> delays = { 0, 20, 100, 300 };
 
-    for (const int delayMs : { 0, 20, 100, 300 }) {
+    if (utilityProfile::probeEnabled() && backend == Backend::Cpu) {
+        delays.insert(delays.begin() + 2, 49, 100);
+    }
+    for (const int delayMs : delays) {
+        (void)utilityProfile::takePhaseMarks();
         render.render();
         if (render.isConverged()) {
             break;
@@ -520,9 +561,14 @@ checkCancelLatency(const UsdStageRefPtr& stage,
         std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
 
         const HeavyRender::StopTimes took = render.timedStop();
+        const std::string phases = phasesAroundTheStop();
 
+        maxStopMs = std::max(maxStopMs, took.rendererMs);
         std::cout << "[   NOTE   ] " << name << ": a stop " << delayMs << " ms into the frame took " << took.rendererMs << " ms, " << took.wall.count() << " ms waited" << std::endl;
-        EXPECT_LT(took.rendererMs, static_cast<double>(kCancelBound.count())) << delayMs << " ms into the frame";
+        if (utilityProfile::probeEnabled() || took.rendererMs >= static_cast<double>(kCancelBound.count())) {
+            std::cout << "[  PROBE   ] " << name << ": " << delayMs << " ms, took " << took.rendererMs << " ms; " << phases << std::endl;
+        }
+        EXPECT_LT(took.rendererMs, static_cast<double>(kCancelBound.count())) << delayMs << " ms into the frame; " << phases;
         render.render();
         EXPECT_FALSE(render.isConverged()) << "a stopped frame finished, " << delayMs << " ms into the frame";
         render.restart();
@@ -531,6 +577,7 @@ checkCancelLatency(const UsdStageRefPtr& stage,
         }
     }
     EXPECT_GT(stopsOfARunningFrame, 0) << "the scene is too light to test this";
+    std::cout << "[   NOTE   ] " << name << ": max stop latency " << maxStopMs << " ms of " << kCancelBound.count() << " ms" << std::endl;
 
     ASSERT_TRUE(render.renderToTheEnd(0., kViewWindow));
     showsItsColour(render);

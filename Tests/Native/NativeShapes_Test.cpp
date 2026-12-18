@@ -27,7 +27,6 @@
 
 #include <cstdlib>
 #include <list>
-#include <map>
 #include <string>
 #include <vector>
 
@@ -50,7 +49,6 @@
 #include "Engine/Nodes/Generator/Ramp.h"
 #include "Engine/Nodes/Generator/Rectangle.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
-#include "Engine/OfxRetired.h"
 #include "Engine/Project.h"
 #include "Engine/RectI.h"
 
@@ -159,10 +157,6 @@ TEST_F(NativeShapesTest, OfxShapeGeneratorsAreRetiredForTheNativeOnes)
     };
 
     for (const Retired& r : retired) {
-        const std::map<std::string, std::string>::const_iterator marker = retiredOfxPlugins().find(r.ofxId);
-        ASSERT_TRUE(marker != retiredOfxPlugins().end()) << r.ofxId;
-        EXPECT_EQ(std::string(r.nativeId), marker->second) << r.ofxId;
-
         CreateNodeArgs args(r.ofxId, getApp()->getProject());
         args.setProperty<bool>(kCreateNodeArgsPropSilent, true);
         EXPECT_FALSE(bool(getApp()->createNode(args))) << r.ofxId;
@@ -172,7 +166,6 @@ TEST_F(NativeShapesTest, OfxShapeGeneratorsAreRetiredForTheNativeOnes)
         EXPECT_TRUE(isNative(native)) << r.nativeId;
     }
 
-    EXPECT_FALSE(isRetiredOfxPluginId("net.sf.openfx.ColorBars"));
     NodePtr colorBars = createNode(QString::fromUtf8("net.sf.openfx.ColorBars"));
     EXPECT_TRUE(bool(colorBars));
 }

@@ -261,7 +261,7 @@ utilityPrimCategories(HdSceneDelegate* sceneDelegate,
     return categories;
 }
 
-void
+std::vector<GfMatrix4d>
 utilitySyncInstances(HdSceneDelegate* sceneDelegate,
                      const SdfPath& id,
                      const SdfPath& instancerId,
@@ -342,6 +342,8 @@ utilitySyncInstances(HdSceneDelegate* sceneDelegate,
         scene->setTransformMotion(geometry, motion);
     }
     *held = motion;
+
+    return transforms;
 }
 
 NATRON_NAMESPACE_EXIT

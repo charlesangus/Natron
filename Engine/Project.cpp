@@ -85,6 +85,7 @@
 
 #include "Serialization/Bundle/ProjectBundle.h"
 #include "Serialization/Bundle/ZipStore.h"
+#include "Serialization/Ops/OpsPrivate.h"
 #include "Serialization/ProjectSerialization.h"
 #include "Serialization/Yaml/YamlScalars.h"
 
@@ -109,6 +110,7 @@
 #include "Engine/RFV.h"
 #include "Engine/RectDSerialization.h"
 #include "Engine/RectISerialization.h"
+#include "Engine/RenderContext.h"
 #include "Engine/RotoLayer.h"
 #include "Engine/Settings.h"
 #include "Engine/StandardPaths.h"
@@ -2436,22 +2438,10 @@ Project::initializeKnobs()
     _imp->onNodeDeleted->setDefaultValue(onNodeDelete);
     pythonPage->addKnob(_imp->onNodeDeleted);
 
-    // Both are user knobs, because a group that is not refuses the variables, which are user knobs.
+    // The page and groups are user knobs, because a group that is not refuses user knobs.
     KnobPagePtr rfvPage = AppManager::createKnob<KnobPage>(this, tr(kProjectParamRFVPageLabel));
     rfvPage->setName(kProjectParamRFVPage);
     rfvPage->setAsUserKnob(true);
-
-    _imp->rfvEditKnob = AppManager::createKnob<KnobButton>(this, tr(kProjectParamRFVEditLabel));
-    _imp->rfvEditKnob->setName(kProjectParamRFVEdit);
-    _imp->rfvEditKnob->setHintToolTip(tr("Add, edit, reorder or delete the project's variables."));
-    rfvPage->addKnob(_imp->rfvEditKnob);
-
-    _imp->addPathVariableKnob = AppManager::createKnob<KnobButton>(this, tr(kProjectParamAddPathVariableLabel));
-    _imp->addPathVariableKnob->setName(kProjectParamAddPathVariable);
-    _imp->addPathVariableKnob->setHintToolTip(tr("Add a string variable naming a folder, used in file paths as [name]. "
-                                                 "Its value may use other project paths, such as [%1]/shots.")
-                                                  .arg(QString::fromUtf8(NATRON_PROJECT_ENV_VAR_NAME)));
-    rfvPage->addKnob(_imp->addPathVariableKnob);
 
     _imp->rfvGroup = AppManager::createKnob<KnobGroup>(this, tr(kProjectParamRFVVariablesLabel));
     _imp->rfvGroup->setName(kProjectParamRFVVariables);
@@ -2463,6 +2453,8 @@ Project::initializeKnobs()
     comments->setAsMultiLine();
     comments->setAnimationEnabled(false);
     infoPage->addKnob(comments);
+
+    _imp->builtInPagesOrder = getKnobPagesOrder(*this);
 
     Q_EMIT knobsInitialized();
 } // initializeKnobs
@@ -3448,10 +3440,6 @@ Project::onKnobValueChanged(KnobI* knob,
         }
     } else if ( knob == _imp->addFormatKnob.get() ) {
         Q_EMIT mustCreateFormat();
-    } else if ((knob == _imp->rfvEditKnob.get()) && (reason == eValueChangedReasonUserEdited)) {
-        Q_EMIT mustEditVariables();
-    } else if ((knob == _imp->addPathVariableKnob.get()) && (reason == eValueChangedReasonUserEdited)) {
-        Q_EMIT mustAddPathVariable();
     } else if (knob == _imp->previewMode.get()) {
         Q_EMIT autoPreviewChanged( _imp->previewMode->getValue() );
         shouldAutoSave = true;
@@ -3508,7 +3496,7 @@ Project::onKnobValueChanged(KnobI* knob,
             refreshFilePathKnobsUsingBuiltinPaths();
         }
         ret = false;
-    } else if (_imp->rfvGroup && (knob->getParentKnob() == _imp->rfvGroup) && dynamic_cast<KnobString*>(knob)) {
+    } else if (isPathVariable(knob)) {
         // A file path names its project paths as text, so it is no listener of the variable.
         if ((reason != eValueChangedReasonTimeChanged) && !isLoadingProject() && !isProjectClosing()) {
             refreshFilePathKnobsUsingPathVariable(knob->getName());
@@ -3894,7 +3882,7 @@ Project::doResetEnd(bool aboutToQuit)
         getApp()->removeAllKeyframesIndicators();
 
         emitProjectNameChanged(QString::fromUtf8(NATRON_PROJECT_UNTITLED), false);
-        _imp->clearRFVVariables();
+        _imp->clearUserKnobs();
         const KnobsVec & knobs = getKnobs();
 
         beginChanges();
@@ -4287,30 +4275,63 @@ Project::unescapeXML(const std::string &istr)
 }
 
 namespace {
-std::map<std::string, KnobIPtr>
-stringVariablesOf(const RFVDeclarationsConstPtr& declarations)
-{
-    std::map<std::string, KnobIPtr> ret;
+typedef std::shared_ptr<const std::map<std::string, KnobIPtr>> PathVariablesConstPtr;
 
-    if (declarations) {
-        for (const RFV::VariableDeclaration& declaration : *declarations) {
-            if (dynamic_cast<KnobString*>(declaration.knob.get()) && !Project::isBuiltinPathVariableName(declaration.name)) {
-                ret[declaration.name] = declaration.knob;
-            }
-        }
+// A single string or path, which can stand for a folder.
+bool
+isPathValuedKnob(const KnobI& knob)
+{
+    if (dynamic_cast<const KnobString*>(&knob) || dynamic_cast<const KnobFile*>(&knob) || dynamic_cast<const KnobOutputFile*>(&knob)) {
+        return true;
+    }
+    const KnobPath* isPath = dynamic_cast<const KnobPath*>(&knob);
+
+    return isPath && !isPath->isMultiPath();
+}
+
+// A float or a checkbox has no one spelling a path could rely on, so neither expands.
+bool
+isExpandableKnob(const KnobI& knob)
+{
+    if (isPathValuedKnob(knob) || dynamic_cast<const KnobChoice*>(&knob)) {
+        return true;
     }
 
-    return ret;
+    return dynamic_cast<const KnobInt*>(&knob) && (knob.getDimension() == 1);
+}
+
+// What [name] expands to: the text of a string or path, an integer in decimal, the label of a
+// menu's selected option.
+std::string
+pathVariableValue(const KnobIPtr& knob)
+{
+    if (KnobStringBase* isString = dynamic_cast<KnobStringBase*>(knob.get())) {
+        return isString->getValue();
+    }
+    if (KnobChoice* isChoice = dynamic_cast<KnobChoice*>(knob.get())) {
+        const ChoiceOption option = isChoice->getActiveEntry();
+
+        return option.label.empty() ? option.id : option.label;
+    }
+    if (KnobInt* isInt = dynamic_cast<KnobInt*>(knob.get())) {
+        return std::to_string(isInt->getValue());
+    }
+
+    return std::string();
 }
 
 void
-addStringVariables(const RFVDeclarationsConstPtr& declarations,
-                   std::map<std::string, std::string>& env)
+addPathVariables(const PathVariablesConstPtr& variables,
+                 bool pathValuedOnly,
+                 std::map<std::string, std::string>& env)
 {
-    const std::map<std::string, KnobIPtr> variables = stringVariablesOf(declarations);
-
-    for (std::map<std::string, KnobIPtr>::const_iterator it = variables.begin(); it != variables.end(); ++it) {
-        env[it->first] = dynamic_cast<KnobString*>(it->second.get())->getValue();
+    if (!variables) {
+        return;
+    }
+    for (std::map<std::string, KnobIPtr>::const_iterator it = variables->begin(); it != variables->end(); ++it) {
+        if (!pathValuedOnly || isPathValuedKnob(*it->second)) {
+            env[it->first] = pathVariableValue(it->second);
+        }
     }
 }
 
@@ -4334,7 +4355,19 @@ builtinPathsOf(KnobPath& envVars)
 void
 Project::getEnvironmentVariables(std::map<std::string, std::string>& env) const
 {
-    addStringVariables(RFV::getDeclarationSnapshot(this), env);
+    getPathVariableValues(false, env);
+}
+
+void
+Project::getPathVariableValues(bool pathValuedOnly,
+                               std::map<std::string, std::string>& env) const
+{
+    PathVariablesConstPtr variables;
+    {
+        QMutexLocker l(&_imp->pathVariablesMutex);
+        variables = _imp->pathVariables;
+    }
+    addPathVariables(variables, pathValuedOnly, env);
 
     const std::map<std::string, std::string> builtins = builtinPathsOf(*_imp->envVars);
     for (std::map<std::string, std::string>::const_iterator it = builtins.begin(); it != builtins.end(); ++it) {
@@ -4342,13 +4375,26 @@ Project::getEnvironmentVariables(std::map<std::string, std::string>& env) const
     }
 }
 
+bool
+Project::isPathVariable(const KnobI* knob) const
+{
+    if (!knob || (knob->getHolder() != this) || !isExpandableKnob(*knob)) {
+        return false;
+    }
+    const KnobIPtr parent = knob->getParentKnob();
+
+    return parent && (parent == _imp->rfvGroup);
+}
+
 void
 Project::getPathVariableTargets(std::map<std::string, std::string>& targets) const
 {
     std::map<std::string, std::string> env;
+    std::map<std::string, std::string> folders;
 
     getEnvironmentVariables(env);
-    for (std::map<std::string, std::string>::const_iterator it = env.begin(); it != env.end(); ++it) {
+    getPathVariableValues(true, folders);
+    for (std::map<std::string, std::string>::const_iterator it = folders.begin(); it != folders.end(); ++it) {
         std::string str = it->second;
         expandVariable(env, str);
         if (!str.empty() && QDir::isAbsolutePath(QString::fromUtf8(str.c_str()))) {
@@ -4391,9 +4437,9 @@ Project::findPathVariableWithTarget(const std::string& value,
     if (target.empty()) {
         return std::string();
     }
-    std::map<std::string, std::string> env;
-    getEnvironmentVariables(env);
-    for (std::map<std::string, std::string>::const_iterator it = env.begin(); it != env.end(); ++it) {
+    std::map<std::string, std::string> folders;
+    getPathVariableValues(true, folders);
+    for (std::map<std::string, std::string>::const_iterator it = folders.begin(); it != folders.end(); ++it) {
         if ((it->first != except) && !it->second.empty() && (expandPathPreview(it->second) == target)) {
             return it->first;
         }
@@ -4454,10 +4500,10 @@ Project::addPathVariable(const std::string& name,
 
 namespace {
 bool
-startsWithPathVariable(const std::string& value,
-                       const std::string& name)
+spellsPathVariable(const std::string& value,
+                   const std::string& name)
 {
-    return !name.empty() && (value.size() >= (name.size() + 2)) && (value[0] == '[') && (value.compare(1, name.size(), name) == 0) && (value[name.size() + 1] == ']');
+    return !name.empty() && (value.find('[' + name + ']') != std::string::npos);
 }
 
 bool
@@ -4487,7 +4533,7 @@ Project::removePathVariable(const std::string& name)
         return false;
     }
     KnobIPtr knob = getKnobByName(name);
-    if (!knob || !dynamic_cast<KnobString*>(knob.get()) || (knob->getParentKnob() != _imp->rfvGroup)) {
+    if (!isPathVariable(knob.get())) {
         return false;
     }
     deleteKnob(knob.get(), true);
@@ -4509,7 +4555,7 @@ Project::renamePathVariable(const std::string& oldName,
         return false;
     }
     KnobIPtr knob = getKnobByName(oldName);
-    if (!knob || !dynamic_cast<KnobString*>(knob.get()) || (knob->getParentKnob() != _imp->rfvGroup)) {
+    if (!isPathVariable(knob.get())) {
         return false;
     }
     knob->setName(newName);
@@ -4533,10 +4579,14 @@ Project::renamePathVariableInValue(const std::string& oldName,
                                    const std::string& newName,
                                    std::string* value)
 {
-    if (!value || (oldName == newName) || !startsWithPathVariable(*value, oldName)) {
+    if (!value || (oldName == newName) || !spellsPathVariable(*value, oldName)) {
         return false;
     }
-    value->replace(1, oldName.size(), newName);
+    const std::string from = '[' + oldName + ']';
+    const std::string to = '[' + newName + ']';
+    for (std::size_t pos = value->find(from); pos != std::string::npos; pos = value->find(from, pos + to.size())) {
+        value->replace(pos, from.size(), to);
+    }
 
     return true;
 }
@@ -4549,15 +4599,16 @@ pathVariablesUsedBy(const std::map<std::string, std::string>& env,
     std::set<std::string> used;
     std::string str = value;
     for (int i = 0; i < NATRON_PROJECT_ENV_VAR_MAX_RECURSION; ++i) {
-        std::map<std::string, std::string>::const_iterator it = env.begin();
-        while ((it != env.end()) && !startsWithPathVariable(str, it->first)) {
-            ++it;
+        bool expanded = false;
+        for (std::map<std::string, std::string>::const_iterator it = env.begin(); it != env.end(); ++it) {
+            if (Project::expandVariable(it->first, it->second, str)) {
+                used.insert(it->first);
+                expanded = true;
+            }
         }
-        if (it == env.end()) {
+        if (!expanded) {
             break;
         }
-        used.insert(it->first);
-        Project::expandVariable(it->first, it->second, str);
     }
     if (!str.empty() && Project::isRelative(str)) {
         used.insert(NATRON_PROJECT_ENV_VAR_NAME);
@@ -4654,15 +4705,15 @@ Project::getKnobsSpellingPathVariable(const std::string& name) const
         }
         const KnobsVec& knobs = effect->getKnobs();
         for (KnobsVec::const_iterator k = knobs.begin(); k != knobs.end(); ++k) {
-            if (isFilePathKnob(*k) && startsWithPathVariable(pathKnobValue(*k), name)) {
+            if (isFilePathKnob(*k) && spellsPathVariable(pathKnobValue(*k), name)) {
                 ret.push_back(*k);
             }
         }
     }
-    if (_imp->rfvGroup) {
-        const KnobsVec variables = _imp->rfvGroup->getChildren();
+    if (const KnobGroupPtr& group = _imp->rfvGroup) {
+        const KnobsVec variables = group->getChildren();
         for (KnobsVec::const_iterator k = variables.begin(); k != variables.end(); ++k) {
-            if (dynamic_cast<KnobString*>(k->get()) && startsWithPathVariable(pathKnobValue(*k), name)) {
+            if (isPathValuedKnob(**k) && spellsPathVariable(pathKnobValue(*k), name)) {
                 ret.push_back(*k);
             }
         }
@@ -4678,22 +4729,38 @@ Project::refreshFilePathKnobsUsingPathVariable(const std::string& name)
 }
 
 void
-Project::onPathVariableDeclarationsChanged(const RFVDeclarationsConstPtr& previous)
+Project::onPathVariableDeclarationsChanged()
 {
+    std::shared_ptr<std::map<std::string, KnobIPtr>> after = std::make_shared<std::map<std::string, KnobIPtr>>();
+    if (const KnobGroupPtr& group = _imp->rfvGroup) {
+        const KnobsVec children = group->getChildren();
+        for (KnobsVec::const_iterator it = children.begin(); it != children.end(); ++it) {
+            const std::string& name = (*it)->getName();
+            if (!RFV::isPluginControl(*it) && isExpandableKnob(**it) && RFV::isValidVariableName(name) && !isBuiltinPathVariableName(name)) {
+                after->insert(std::make_pair(name, *it));
+            }
+        }
+    }
+    PathVariablesConstPtr before;
+    {
+        QMutexLocker l(&_imp->pathVariablesMutex);
+        before = _imp->pathVariables;
+        _imp->pathVariables = after;
+    }
     if (isLoadingProject() || isProjectClosing()) {
         return;
     }
-    const std::map<std::string, KnobIPtr> before = stringVariablesOf(previous);
-    const std::map<std::string, KnobIPtr> after = stringVariablesOf(RFV::getDeclarationSnapshot(this));
     std::set<std::string> changed;
-    for (std::map<std::string, KnobIPtr>::const_iterator it = before.begin(); it != before.end(); ++it) {
-        std::map<std::string, KnobIPtr>::const_iterator found = after.find(it->first);
-        if ((found == after.end()) || (found->second != it->second)) {
-            changed.insert(it->first);
+    if (before) {
+        for (std::map<std::string, KnobIPtr>::const_iterator it = before->begin(); it != before->end(); ++it) {
+            std::map<std::string, KnobIPtr>::const_iterator found = after->find(it->first);
+            if ((found == after->end()) || (found->second != it->second)) {
+                changed.insert(it->first);
+            }
         }
     }
-    for (std::map<std::string, KnobIPtr>::const_iterator it = after.begin(); it != after.end(); ++it) {
-        if (!before.count(it->first)) {
+    for (std::map<std::string, KnobIPtr>::const_iterator it = after->begin(); it != after->end(); ++it) {
+        if (!before || !before->count(it->first)) {
             changed.insert(it->first);
         }
     }
@@ -4705,7 +4772,7 @@ Project::onPathVariableDeclarationsChanged(const RFVDeclarationsConstPtr& previo
     getEnvironmentVariables(env);
     // A removed variable no longer leads anywhere, so its users are found through the old values.
     std::map<std::string, std::string> previousEnv = builtinPathsOf(*_imp->envVars);
-    addStringVariables(previous, previousEnv);
+    addPathVariables(before, false, previousEnv);
     evaluateFilePathKnobs(getFilePathKnobsUsing(env, changed, previousEnv));
 }
 
@@ -4740,18 +4807,17 @@ void
 Project::fixRelativePathVariables(const std::string& projectPathName,
                                   const std::string& newProjectPath)
 {
-    if (!_imp->rfvGroup) {
-        return;
-    }
-    const KnobsVec variables = _imp->rfvGroup->getChildren();
-    for (KnobsVec::const_iterator it = variables.begin(); it != variables.end(); ++it) {
-        KnobString* isString = dynamic_cast<KnobString*>(it->get());
-        if (!isString) {
-            continue;
-        }
-        std::string value = isString->getValue();
-        if (fixFilePath(projectPathName, newProjectPath, value)) {
-            isString->setValue(value);
+    if (const KnobGroupPtr& group = _imp->rfvGroup) {
+        const KnobsVec variables = group->getChildren();
+        for (KnobsVec::const_iterator it = variables.begin(); it != variables.end(); ++it) {
+            KnobStringBase* isString = dynamic_cast<KnobStringBase*>(it->get());
+            if (!isString || !isPathValuedKnob(**it)) {
+                continue;
+            }
+            std::string value = isString->getValue();
+            if (fixFilePath(projectPathName, newProjectPath, value)) {
+                isString->setValue(value);
+            }
         }
     }
 }
@@ -4760,12 +4826,14 @@ void
 Project::expandVariable(const std::map<std::string, std::string>& env,
                         std::string& str)
 {
-    ///Loop while we can still expand variables, up to NATRON_PROJECT_ENV_VAR_MAX_RECURSION recursions
+    // A value may itself spell variables; the bound stops one that spells itself.
     for (int i = 0; i < NATRON_PROJECT_ENV_VAR_MAX_RECURSION; ++i) {
+        bool expanded = false;
         for (std::map<std::string, std::string>::const_iterator it = env.begin(); it != env.end(); ++it) {
-            if ( expandVariable(it->first, it->second, str) ) {
-                break;
-            }
+            expanded = expandVariable(it->first, it->second, str) || expanded;
+        }
+        if (!expanded) {
+            return;
         }
     }
 }
@@ -4775,18 +4843,19 @@ Project::expandVariable(const std::string& varName,
                         const std::string& varValue,
                         std::string& str)
 {
-    if ((str.size() >= (varName.size() + 2)) && /// can contain the environment variable name
-        (str[0] == '[') && /// env var name is bracketed
-        (str.substr(1, varName.size()) == varName) && /// starts with the environment variable name
-        (str[varName.size() + 1] == ']')) { /// env var name is bracketed
-        str.erase(str.begin() + varName.size() + 1);
-        str.erase( str.begin() );
-        str.replace(0, varName.size(), varValue);
-
-        return true;
+    if (varName.empty()) {
+        return false;
+    }
+    const std::string spelled = '[' + varName + ']';
+    bool expanded = false;
+    // The search resumes after the inserted value, so a value spelling its own name is not
+    // expanded again within this call.
+    for (std::size_t pos = str.find(spelled); pos != std::string::npos; pos = str.find(spelled, pos + varValue.size())) {
+        str.replace(pos, spelled.size(), varValue);
+        expanded = true;
     }
 
-    return false;
+    return expanded;
 }
 
 void
@@ -4907,21 +4976,19 @@ Project::hasUriScheme(const std::string& str)
     return true;
 }
 
+namespace {
 void
-Project::canonicalizePath(std::string& str)
+canonicalizeWithEnv(const std::map<std::string, std::string>& envvar,
+                    std::string& str)
 {
-    std::map<std::string, std::string> envvar;
-
-    getEnvironmentVariables(envvar);
-
-    expandVariable(envvar, str);
+    Project::expandVariable(envvar, str);
 
     if ( !str.empty() ) {
         ///Now check if the string is relative
 
-        if ( isRelative(str) ) {
+        if (Project::isRelative(str)) {
             ///If it doesn't start with an env var but is relative, prepend the project env var
-            std::map<std::string, std::string>::iterator foundProject = envvar.find(NATRON_PROJECT_ENV_VAR_NAME);
+            std::map<std::string, std::string>::const_iterator foundProject = envvar.find(NATRON_PROJECT_ENV_VAR_NAME);
             if ( foundProject != envvar.end() ) {
                 if ( foundProject->second.empty() ) {
                     return;
@@ -4946,6 +5013,152 @@ Project::canonicalizePath(std::string& str)
             str = canonical.toStdString();
         }
     }
+}
+
+// What a variable context holds gives a path, for setContextPathVariables().
+enum ContextPathText {
+    eContextPathTextSet,
+    eContextPathTextUnset,
+    eContextPathTextUnknown
+};
+
+// Sets in env what context gives each project variable the expansion of str goes through,
+// following the values context sets as well as the project's: a value set downstream may spell a
+// variable the project's value does not. A variable left unset, as for rfv's None, keeps [name] in
+// the path. False, env then partly set, as soon as textOf cannot tell one.
+bool
+setContextPathVariables(const std::map<std::string, KnobIPtr>& variables,
+                        const RenderContext& context,
+                        const std::string& str,
+                        std::map<std::string, std::string>* env,
+                        const std::function<ContextPathText(const std::string&, std::string*)>& textOf)
+{
+    std::vector<std::string> names;
+    for (std::map<std::string, std::string>::const_iterator it = env->begin(); it != env->end(); ++it) {
+        names.push_back(it->first);
+    }
+    for (std::map<std::string, KnobIPtr>::const_iterator it = variables.begin(); it != variables.end(); ++it) {
+        if (env->find(it->first) == env->end()) {
+            names.push_back(it->first);
+        }
+    }
+    std::set<std::string> visited;
+    std::vector<std::string> texts(1, str);
+    for (std::size_t i = 0; i < texts.size(); ++i) {
+        for (const std::string& name : names) {
+            if ((visited.find(name) != visited.end()) || (texts[i].find('[' + name + ']') == std::string::npos)) {
+                continue;
+            }
+            visited.insert(name);
+            if ((variables.find(name) != variables.end()) && context.find(RenderContextName::plain(name))) {
+                std::string text;
+                switch (textOf(name, &text)) {
+                case eContextPathTextSet:
+                    (*env)[name] = text;
+                    break;
+                case eContextPathTextUnset:
+                    env->erase(name);
+                    break;
+                case eContextPathTextUnknown:
+                    return false;
+                }
+            }
+            std::map<std::string, std::string>::const_iterator found = env->find(name);
+            if (found != env->end()) {
+                texts.push_back(found->second);
+            }
+        }
+    }
+
+    return true;
+}
+} // anon namespace
+
+void
+Project::canonicalizePath(std::string& str)
+{
+    std::map<std::string, std::string> envvar;
+
+    getEnvironmentVariables(envvar);
+    canonicalizeWithEnv(envvar, str);
+}
+
+void
+Project::getEnvironmentVariablesFor(const KnobI* reader,
+                                    const std::string& str,
+                                    double time,
+                                    ViewIdx view,
+                                    std::map<std::string, std::string>& env) const
+{
+    getEnvironmentVariables(env);
+    const RenderContextPtr context = RFV::readerContext(reader);
+    if (!context || context->isEmpty()) {
+        return;
+    }
+    PathVariablesConstPtr variables;
+    {
+        QMutexLocker l(&_imp->pathVariablesMutex);
+        variables = _imp->pathVariables;
+    }
+    if (!variables) {
+        return;
+    }
+    (void)setContextPathVariables(*variables, *context, str, &env, [&context, time, view](const std::string& name, std::string* text) {
+        return RFV::pathVariableText(context, name, time, view, text) ? eContextPathTextSet : eContextPathTextUnset;
+    });
+}
+
+void
+Project::expandPathFor(const KnobI* reader,
+                       std::string& str,
+                       double time,
+                       ViewIdx view) const
+{
+    std::map<std::string, std::string> envvar;
+
+    getEnvironmentVariablesFor(reader, str, time, view, envvar);
+    expandVariable(envvar, str);
+}
+
+void
+Project::canonicalizePath(const KnobI* reader,
+                          std::string& str,
+                          double time,
+                          ViewIdx view) const
+{
+    std::map<std::string, std::string> envvar;
+
+    getEnvironmentVariablesFor(reader, str, time, view, envvar);
+    canonicalizeWithEnv(envvar, str);
+}
+
+bool
+Project::canonicalizePathUnder(const RenderContextPtr& context,
+                               std::string& str) const
+{
+    std::map<std::string, std::string> envvar;
+
+    getEnvironmentVariables(envvar);
+    if (context && !context->isEmpty()) {
+        PathVariablesConstPtr variables;
+        {
+            QMutexLocker l(&_imp->pathVariablesMutex);
+            variables = _imp->pathVariables;
+        }
+        const bool told = !variables || setContextPathVariables(*variables, *context, str, &envvar, [&context](const std::string& name, std::string* text) {
+            if (RFV::isContextBinding(context, name)) {
+                return eContextPathTextUnknown;
+            }
+
+            return RFV::contextVariableText(context, name, text) ? eContextPathTextSet : eContextPathTextUnset;
+        });
+        if (!told) {
+            return false;
+        }
+    }
+    canonicalizeWithEnv(envvar, str);
+
+    return true;
 }
 
 void
@@ -5085,23 +5298,84 @@ Project::getRFVGroup() const
     return _imp->rfvGroup;
 }
 
+bool
+Project::isOnVariablesPage(const KnobIPtr& knob)
+{
+    if (!knob || !dynamic_cast<Project*>(knob->getHolder())) {
+        return false;
+    }
+    for (KnobIPtr k = knob; k; k = k->getParentKnob()) {
+        if (dynamic_cast<KnobPage*>(k.get()) && (k->getName() == kProjectParamRFVPage)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool
+Project::isVariablesPageOrGroup(const KnobIPtr& knob) const
+{
+    if (!knob || (knob->getHolder() != this)) {
+        return false;
+    }
+    if (knob == _imp->rfvGroup) {
+        return true;
+    }
+
+    return _imp->rfvGroup && (knob == _imp->rfvGroup->getParentKnob());
+}
+
+std::list<Serialization::GroupKnobSerialization>
+Project::replaceUserPages(const std::list<Serialization::GroupKnobSerialization>& userPages,
+                          const std::list<std::string>& pagesOrder)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    const KnobsVec knobs = getKnobs();
+    std::vector<KnobIPtr> pages;
+    for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
+        if (!(*it)->isUserKnob() || isVariablesPageOrGroup(*it)) {
+            continue;
+        }
+        bool isVariable = false;
+        for (KnobIPtr parent = (*it)->getParentKnob(); parent && !isVariable; parent = parent->getParentKnob()) {
+            isVariable = (parent == _imp->rfvGroup);
+        }
+        if (isVariable) {
+            continue;
+        }
+        // A page goes after its knobs, which would otherwise be left without one.
+        if (dynamic_cast<KnobPage*>(it->get())) {
+            pages.push_back(*it);
+            continue;
+        }
+        deleteKnob(it->get(), true);
+    }
+    for (std::vector<KnobIPtr>::const_iterator it = pages.begin(); it != pages.end(); ++it) {
+        deleteKnob(it->get(), true);
+    }
+
+    // The live Variables page is reused, so its other knobs land beside the kept variables.
+    return _imp->restoreUserPages(Serialization::OpsDetail::projectUserPagesWithoutVariablesGroup(userPages), pagesOrder);
+}
+
 void
 Project::refreshVariablesAfterTimeChange(bool isPlayback,
                                          double time)
 {
     assert(QThread::currentThread() == qApp->thread());
-    if (!_imp->rfvGroup) {
-        return;
-    }
-    const KnobsVec children = _imp->rfvGroup->getChildren();
-    for (KnobsVec::const_iterator it = children.begin(); it != children.end(); ++it) {
-        (*it)->onTimeChanged(isPlayback, time);
+    if (const KnobGroupPtr& group = _imp->rfvGroup) {
+        const KnobsVec children = group->getChildren();
+        for (KnobsVec::const_iterator it = children.begin(); it != children.end(); ++it) {
+            (*it)->onTimeChanged(isPlayback, time);
+        }
     }
 }
 
 void
 Project::onUserKnobsChanged()
 {
+    onPathVariableDeclarationsChanged();
     RFV::refreshNodeVariableGroups(*this);
     // An expression reading rfv may name a variable the project declares only from here on.
     RFV::refreshExpressionListeners(*this);

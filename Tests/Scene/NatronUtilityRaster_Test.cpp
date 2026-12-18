@@ -3939,7 +3939,7 @@ public:
         _engine->SetRendererSetting(TfToken(kUtilitySettingRasterSamples), VtValue(4));
         _engine->SetRendererSetting(TfToken(kUtilitySettingProjection), VtValue(TfToken(projection)));
         _engine->SetRendererSetting(TfToken(kUtilitySettingPixelSamples), VtValue(1));
-        _engine->SetRendererSetting(TfToken(kUtilitySettingSubdivLevel), VtValue(0));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingSubdivisionSurfaces), VtValue(false));
         _engine->SetRendererSetting(TfToken(kUtilitySettingMaxRayDepth), VtValue(0));
     }
 

@@ -55,6 +55,7 @@ NATRON_NAMESPACE_ENTER
 
 class GeoDetailBuilder;
 struct GeoNodeHandle;
+struct GpuPrepareArgs;
 struct GpuQuery;
 struct GpuRenderArgs;
 
@@ -321,6 +322,31 @@ public:
     virtual bool canRenderOnGpu(const GpuQuery& /*query*/) const WARN_UNUSED_RETURN
     {
         return false;
+    }
+
+    /**
+     * @brief Whether renderGpu() records draws for this query, which a region can only record on the
+     * graphics queue. A region with any such member records wholly on the graphics queue, so this
+     * must answer as canRenderOnGpu() does, from the query and the node's settings only.
+     **/
+    virtual bool gpuRecordsDraws(const GpuQuery& /*query*/) const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    /**
+     * @brief Runs once per region run, before the region uploads or records anything, for work whose results
+     * renderGpu() needs on the host: on the host, or on a context of args.newComputeContext() that it submits and
+     * waits for itself. What it puts in *prepared reaches every renderGpu() call of the run as
+     * GpuRenderArgs::prepared and is held until the run ends. The engine keeps nothing across runs, so a node that
+     * wants to reuse a result caches it in its own state and hands the cached value back. A failure refuses the region,
+     * which then renders on the CPU, where this is not called; one after args.aborted() turned true ends the frame
+     * aborted instead. OK with nothing by default.
+     **/
+    virtual StatusEnum prepareGpu(const GpuPrepareArgs& /*args*/,
+                                  std::shared_ptr<const void>* /*prepared*/) WARN_UNUSED_RETURN
+    {
+        return eStatusOK;
     }
 
     /**

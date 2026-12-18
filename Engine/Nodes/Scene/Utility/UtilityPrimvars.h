@@ -95,14 +95,15 @@ PXR_NS::TfTokenVector utilityPrimCategories(PXR_NS::HdSceneDelegate* sceneDelega
  * @brief Gives the scene the geometry's placements: the prim's transform alone, or under each of its
  * instancer's instances, with their categories, and their motion within the transform shutter when they
  * move. *held is the motion the last call gave the scene, kept so an unchanged one is not given again.
+ * Returns the placements given.
  **/
-void utilitySyncInstances(PXR_NS::HdSceneDelegate* sceneDelegate,
-                          const PXR_NS::SdfPath& id,
-                          const PXR_NS::SdfPath& instancerId,
-                          const PXR_NS::GfMatrix4d& transform,
-                          UtilityScene* scene,
-                          UtilityScene::GeometryId geometry,
-                          std::shared_ptr<const UtilityScene::TransformMotion>* held);
+std::vector<PXR_NS::GfMatrix4d> utilitySyncInstances(PXR_NS::HdSceneDelegate* sceneDelegate,
+                                                     const PXR_NS::SdfPath& id,
+                                                     const PXR_NS::SdfPath& instancerId,
+                                                     const PXR_NS::GfMatrix4d& transform,
+                                                     UtilityScene* scene,
+                                                     UtilityScene::GeometryId geometry,
+                                                     std::shared_ptr<const UtilityScene::TransformMotion>* held);
 
 NATRON_NAMESPACE_EXIT
 

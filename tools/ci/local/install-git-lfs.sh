@@ -4,19 +4,24 @@
 # dev image bakes it in with this script, and the jobs that run on the bare
 # ASWF image call it before pulling the LFS-tracked test fixtures.
 #
+# The release is the git-lfs pin, fetched with deps/fetch.py. NATRON_DEPS_FETCH overrides the path of
+# fetch.py (default: deps/fetch.py next to this script); NATRON_DEPS_PINS and NATRON_DEPS_MIRROR_ONLY
+# are passed through to it.
+#
 # Usage: install-git-lfs.sh
 
 set -euo pipefail
 
-version=3.8.1
-sha256=e72cf723a4a660438862282e8aecf3885fc8123e88bfcad534cf6b941a354b75
-url="https://github.com/git-lfs/git-lfs/releases/download/v${version}/git-lfs-linux-amd64-v${version}.tar.gz"
+fetch="${NATRON_DEPS_FETCH:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/deps/fetch.py}"
+version="$(python3 -I "$fetch" --list | awk -F'\t' '$1 == "git-lfs" { print $2 }')"
+if [ -z "$version" ]; then
+    echo "install-git-lfs.sh: no git-lfs pin" >&2
+    exit 1
+fi
 
 work="$(mktemp -d)"
 trap 'rm -rf "${work:?}"' EXIT
 
-wget -q -O "${work}/git-lfs.tar.gz" "$url"
-echo "${sha256}  ${work}/git-lfs.tar.gz" | sha256sum -c -
-tar -xzf "${work}/git-lfs.tar.gz" -C "$work"
-install -m 0755 "${work}/git-lfs-${version}/git-lfs" /usr/local/bin/git-lfs
+python3 -I "$fetch" git-lfs "${work}/git-lfs" --extract
+install -m 0755 "${work}/git-lfs/git-lfs-${version}/git-lfs" /usr/local/bin/git-lfs
 git lfs version

@@ -1317,7 +1317,6 @@ RotoDrawableItem::renderMaskFromStroke(const ImageLayerDesc& components,
                                                !frameInvariant,
                                                time,
                                                view,
-                                               /*pixelAspect=*/1.,
                                                /*draftMode=*/false,
                                                /*fullScaleWithDownscaleInputs=*/false));
 

@@ -74,9 +74,10 @@ inherit E1 ([expressions-and-links.md](expressions-and-links.md)).
   output key (RenderScheduler.cpp:1476-1481) is (node, node hash, view, cache mipmap level,
   `cacheKeyHasTime`, time), with `cacheKeyHasTime` from `isFrameVaryingOrAnimated`
   (RenderScheduler.cpp:609).
-- **Placement probe.** `GpuPlacement.cpp:891-912` `isCached` tries both `fullScale` flags with pixel
-  aspect 1 and non-draft. The CPU key carries draft (EffectInstanceRenderRoI.cpp:817-832). It only
-  looks up, and a false result only keeps a task on the CPU (:891).
+- **Placement probe.** `isCached` (GpuPlacement.cpp:1108-1110) reads what the scheduler's cache
+  probe recorded on the task (`reusesStore`, `servedFromCache`, `deviceMissingRoI`). It only looks
+  up, and a false result only keeps a task on the CPU. Image keys carry no pixel aspect
+  ([image-caches.md](image-caches.md)); a device image's region is the task's planned pixel RoI.
 - **Viewer cache:** device tiles are stored under the CPU `FrameKey` (ViewerInstance.cpp:2081-2100);
   see [viewer-and-timeline.md](viewer-and-timeline.md). M202 gates that store.
 

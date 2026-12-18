@@ -159,6 +159,13 @@ public:
     static bool coversSameFiles(const std::string& a, const std::string& b);
 
     /**
+     * @brief A stamp that differs between launches, for a file whose stamp cannot be taken where a
+     * key needs it: results keyed with it are never found in the disk cache by a later launch,
+     * which may see that file changed. Never 0.
+     **/
+    static U64 sessionStamp();
+
+    /**
      * @brief Number of stat calls and directory scans made so far to stamp files, for tests
      * counting disk accesses.
      **/

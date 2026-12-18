@@ -639,7 +639,7 @@ TEST_F(GraphEditRecorderTest, AddingALayerGivesOneSetProjectData)
     EXPECT_TRUE(data->layers.has_value());
 }
 
-TEST_F(GraphEditRecorderTest, ProjectVariablesGiveSetProjectDataInTheirOrder)
+TEST_F(GraphEditRecorderTest, VariablesOnTheProjectGiveSetProjectDataInTheirOrder)
 {
     KnobGroupPtr variables = project()->getRFVGroup();
     ASSERT_NE(variables, nullptr);
@@ -662,6 +662,182 @@ TEST_F(GraphEditRecorderTest, ProjectVariablesGiveSetProjectDataInTheirOrder)
     ASSERT_TRUE(data.back()->variables.has_value());
     ASSERT_EQ(data.back()->variables->size(), 2u);
     EXPECT_EQ(data.back()->variables->front().name, "rfvOffset");
+}
+
+TEST_F(GraphEditRecorderTest, ProjectUserPageAndKnobGiveOneProjectSetUserKnobs)
+{
+    startRecording();
+
+    KnobDoublePtr added = project()->createDoubleKnob("extra", "Extra", 1);
+    ASSERT_NE(added, nullptr);
+    KnobPagePtr userPage = project()->getOrCreateUserPageKnob();
+    ASSERT_NE(userPage, nullptr);
+    userPage->addKnob(added);
+    added->setValue(2.5, ViewSpec::all(), 0);
+
+    std::vector<GraphOp> ops = take();
+    std::vector<const SetUserKnobsOp*> user = opsOf<SetUserKnobsOp>(ops);
+    ASSERT_EQ(user.size(), 1u);
+    EXPECT_FALSE(user.front()->nodeId.has_value());
+    EXPECT_FALSE(user.front()->userPages.empty());
+    for (const GroupKnobSerialization& page : user.front()->userPages) {
+        EXPECT_NE(page.name, std::string(kProjectParamRFVPage));
+    }
+
+    added->setValue(4., ViewSpec::all(), 0);
+    ops = take();
+    user = opsOf<SetUserKnobsOp>(ops);
+    ASSERT_EQ(user.size(), 1u);
+    EXPECT_FALSE(user.front()->nodeId.has_value());
+}
+
+TEST_F(GraphEditRecorderTest, OrdinaryKnobOnTheVariablesPageGivesProjectSetUserKnobs)
+{
+    KnobGroupPtr variables = project()->getRFVGroup();
+    ASSERT_NE(variables, nullptr);
+    KnobDoublePtr gain = project()->createDoubleKnob("rfvGain", "Gain", 1);
+    ASSERT_TRUE(variables->addKnob(gain));
+    KnobPagePtr variablesPage = std::dynamic_pointer_cast<KnobPage>(project()->getKnobByName(kProjectParamRFVPage));
+    ASSERT_NE(variablesPage, nullptr);
+    startRecording();
+    take();
+
+    KnobDoublePtr added = project()->createDoubleKnob("besideVariables", "Beside Variables", 1);
+    ASSERT_NE(added, nullptr);
+    variablesPage->addKnob(added);
+    added->setValue(2.5, ViewSpec::all(), 0);
+
+    const std::vector<GraphOp> ops = take();
+    const std::vector<const SetUserKnobsOp*> user = opsOf<SetUserKnobsOp>(ops);
+    ASSERT_EQ(user.size(), 1u);
+    EXPECT_FALSE(user.front()->nodeId.has_value());
+    const GroupKnobSerialization* page = nullptr;
+    for (const GroupKnobSerialization& candidate : user.front()->userPages) {
+        if (candidate.name == kProjectParamRFVPage) {
+            page = &candidate;
+        }
+    }
+    ASSERT_NE(page, nullptr);
+    ASSERT_EQ(page->children.size(), 1u);
+    EXPECT_FALSE(page->children.front().isGroup);
+    EXPECT_EQ(page->children.front().knob.name, "besideVariables");
+}
+
+TEST_F(GraphEditRecorderTest, ProjectVariableEditGivesOnlySetProjectData)
+{
+    KnobGroupPtr variables = project()->getRFVGroup();
+    ASSERT_NE(variables, nullptr);
+    KnobDoublePtr gain = project()->createDoubleKnob("rfvGain", "Gain", 1);
+    ASSERT_TRUE(variables->addKnob(gain));
+    startRecording();
+    take();
+
+    gain->setValue(3., ViewSpec::all(), 0);
+    const std::vector<GraphOp> ops = take();
+    EXPECT_FALSE(opsOf<SetProjectDataOp>(ops).empty());
+    EXPECT_TRUE(opsOf<SetUserKnobsOp>(ops).empty());
+}
+
+TEST_F(GraphEditRecorderTest, AddingAndRemovingAVariableGivesOnlySetProjectData)
+{
+    KnobGroupPtr variables = project()->getRFVGroup();
+    ASSERT_NE(variables, nullptr);
+    startRecording();
+    take();
+
+    KnobDoublePtr gain = project()->createDoubleKnob("rfvGain", "Gain", 1);
+    ASSERT_TRUE(variables->addKnob(gain));
+    std::vector<GraphOp> ops = take();
+    ASSERT_EQ(ops.size(), 1u);
+    EXPECT_TRUE(std::holds_alternative<SetProjectDataOp>(ops.front()));
+
+    project()->deleteKnob(gain.get(), true);
+    ops = take();
+    ASSERT_EQ(ops.size(), 1u);
+    EXPECT_TRUE(std::holds_alternative<SetProjectDataOp>(ops.front()));
+}
+
+TEST_F(GraphEditRecorderTest, AddingAndRemovingAProjectUserPageGivesOnlyProjectSetUserKnobs)
+{
+    startRecording();
+    take();
+
+    KnobPagePtr page = project()->createPageKnob("extraPage", "Extra Page");
+    ASSERT_NE(page, nullptr);
+    KnobDoublePtr added = project()->createDoubleKnob("extra", "Extra", 1);
+    ASSERT_NE(added, nullptr);
+    page->addKnob(added);
+    std::vector<GraphOp> ops = take();
+    ASSERT_EQ(ops.size(), 1u);
+    const SetUserKnobsOp* user = std::get_if<SetUserKnobsOp>(&ops.front());
+    ASSERT_NE(user, nullptr);
+    EXPECT_FALSE(user->nodeId.has_value());
+    bool hasPage = false;
+    for (const GroupKnobSerialization& candidate : user->userPages) {
+        hasPage = hasPage || (candidate.name == "extraPage");
+    }
+    EXPECT_TRUE(hasPage);
+
+    project()->deleteKnob(page.get(), true);
+    ops = take();
+    ASSERT_EQ(ops.size(), 1u);
+    user = std::get_if<SetUserKnobsOp>(&ops.front());
+    ASSERT_NE(user, nullptr);
+    EXPECT_FALSE(user->nodeId.has_value());
+    for (const GroupKnobSerialization& candidate : user->userPages) {
+        EXPECT_NE(candidate.name, "extraPage");
+    }
+}
+
+TEST_F(GraphEditRecorderTest, ProjectUserGroupOpenStateGivesProjectSetUserKnobs)
+{
+    KnobPagePtr page = project()->createPageKnob("boxPage", "Box Page");
+    ASSERT_NE(page, nullptr);
+    KnobGroupPtr box = project()->createGroupKnob("box", "Box");
+    ASSERT_NE(box, nullptr);
+    page->addKnob(box);
+    box->setValue(false);
+    startRecording();
+    take();
+
+    box->setValue(true);
+    const std::vector<GraphOp> ops = take();
+    const std::vector<const SetUserKnobsOp*> user = opsOf<SetUserKnobsOp>(ops);
+    ASSERT_EQ(user.size(), 1u);
+    EXPECT_FALSE(user.front()->nodeId.has_value());
+    const GroupKnobSerialization* saved = nullptr;
+    for (const GroupKnobSerialization& candidate : user.front()->userPages) {
+        if (candidate.name != "boxPage") {
+            continue;
+        }
+        for (const GroupKnobChildSerialization& child : candidate.children) {
+            if (child.isGroup && (child.group.name == "box")) {
+                saved = &child.group;
+            }
+        }
+    }
+    ASSERT_NE(saved, nullptr);
+    EXPECT_TRUE(saved->isOpened);
+}
+
+TEST_F(GraphEditRecorderTest, NodeUserKnobEditStillGivesNodeSetUserKnobs)
+{
+    NodePtr blur = createIn(PLUGINID_NATRON_BLUR, project());
+    ASSERT_NE(blur, nullptr);
+    EffectInstancePtr effect = blur->getEffectInstance();
+    KnobDoublePtr added = effect->createDoubleKnob("extra", "Extra", 1);
+    ASSERT_NE(added, nullptr);
+    KnobPagePtr userPage = effect->getOrCreateUserPageKnob();
+    ASSERT_NE(userPage, nullptr);
+    userPage->addKnob(added);
+    startRecording();
+    take();
+
+    added->setValue(2.5, ViewSpec::all(), 0);
+    const std::vector<GraphOp> ops = take();
+    const std::vector<const SetUserKnobsOp*> user = opsOf<SetUserKnobsOp>(ops);
+    ASSERT_EQ(user.size(), 1u);
+    EXPECT_EQ(user.front()->nodeId, blur->getNodeId());
 }
 
 TEST_F(GraphEditRecorderTest, UnlinkingGivesSetKnob)

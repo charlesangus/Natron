@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "Engine/Nodes/Scene/Utility/EmbreeTracer.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/PoolParallelFor.h"
 
 NATRON_NAMESPACE_ENTER
@@ -630,9 +631,19 @@ WavefrontCpu::render(const UtilityScene::Snapshot& snapshot,
 {
     wavefrontRequireUnwrap(frame);
     _tracer->setPointMode(wavefrontTracerPointShape(frame.pointShape), frame.pointBlend == WavefrontPointBlend::Additive);
-    if (!_tracer->update(snapshot, threads, &stop) || !_shadeTables.update(snapshot, &stop) || !film.prepareTiles(stop, threads)) {
+    utilityProfile::markPhase("cpu: tracer update");
+    if (!_tracer->update(snapshot, threads, &stop)) {
         return false;
     }
+    utilityProfile::markPhase("cpu: shade tables");
+    if (!_shadeTables.update(snapshot, &stop)) {
+        return false;
+    }
+    utilityProfile::markPhase("cpu: film tiles");
+    if (!film.prepareTiles(stop, threads)) {
+        return false;
+    }
+    utilityProfile::markPhase("cpu: trace tiles");
 
     const std::vector<WavefrontRect> tiles = splitIntoTiles(frame.window);
     const bool drawsPoints = UtilityScene::hasPoints(snapshot);
@@ -646,6 +657,7 @@ WavefrontCpu::render(const UtilityScene::Snapshot& snapshot,
             noteShadowRaysTraced(shadowRays);
         }
     });
+    utilityProfile::markPhase("cpu: tiles traced");
 
     return !stop.load();
 }

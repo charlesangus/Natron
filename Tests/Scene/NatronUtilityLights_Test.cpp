@@ -38,6 +38,7 @@
 #include <pxr/imaging/hd/types.h>
 #include <pxr/imaging/hdx/tokens.h>
 #include <pxr/usd/sdf/layer.h>
+#include <pxr/usd/sdf/path.h>
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 #include <pxr/usdImaging/usdImagingGL/renderParams.h>
@@ -185,7 +186,7 @@ public:
         _engine->SetRendererSetting(TfToken(kUtilitySettingPixelSamples), VtValue(int(1)));
         // Direct lighting only, which the expected values are worked out for.
         _engine->SetRendererSetting(TfToken(kUtilitySettingMaxRayDepth), VtValue(int(0)));
-        _engine->SetRendererSetting(TfToken(kUtilitySettingSubdivLevel), VtValue(0));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingSubdivisionSurfaces), VtValue(false));
         // Ray draws the pixels these tests read; Raster is the delegate's default.
         _engine->SetRendererSetting(TfToken(kUtilitySettingRenderMode), VtValue(TfToken(kUtilityRenderModeRay)));
     }
@@ -249,6 +250,28 @@ public:
         return value;
     }
 
+    // The window depth, 1 at the far plane and where a ray missed.
+    float windowDepthAt(int x,
+                        int y) const
+    {
+        return pixelAt<float>(HdAovTokens->depth, x, y, 1.f);
+    }
+
+    // The path of the prim drawn at the pixel, empty where a ray missed.
+    SdfPath primPathAt(int x,
+                       int y) const
+    {
+        const std::int32_t prim = pixelAt<std::int32_t>(HdAovTokens->primId, x, y, -1);
+        const std::int32_t instance = pixelAt<std::int32_t>(HdAovTokens->instanceId, x, y, -1);
+        SdfPath path;
+
+        if ((prim >= 0) && !_engine->DecodeIntersection(prim, instance, &path)) {
+            ADD_FAILURE() << "primId " << prim << " decodes to no prim";
+        }
+
+        return path;
+    }
+
     std::vector<GfVec4f> colors() const
     {
         std::vector<GfVec4f> all;
@@ -268,6 +291,28 @@ public:
     }
 
 private:
+    template <typename T>
+    T pixelAt(const TfToken& aov,
+              int x,
+              int y,
+              T fallback) const
+    {
+        HdRenderBuffer* buffer = _engine->GetAovRenderBuffer(aov);
+
+        if (!buffer) {
+            ADD_FAILURE() << "no " << aov << " buffer";
+
+            return fallback;
+        }
+        EXPECT_EQ(sizeof(T), HdDataSizeOfFormat(buffer->GetFormat())) << aov;
+
+        T value;
+        std::memcpy(&value, static_cast<const unsigned char*>(buffer->Map()) + (y * kRenderSize + x) * sizeof(T), sizeof(T));
+        buffer->Unmap();
+
+        return value;
+    }
+
     void renderOnce()
     {
         GfFrustum camera;
@@ -992,9 +1037,12 @@ TEST(NatronUtilityLights, ADomeAloneFillsTheFrameWithItsColour)
     }
 }
 
+// A ball the rays through the frame's middle four pixels by four hit, and no others: a unit ball covers no pixel centre.
+const double kCentreBallRadius = 3.;
+
 TEST(NatronUtilityLights, RaysThatMissShowTheDomeBesideGeometry)
 {
-    LitRender render(whiteSphere("Ball", 0., 0., 0.) + kBlueDome);
+    LitRender render(whiteSphere("Ball", 0., 0., 0., kCentreBallRadius) + kBlueDome);
 
     render.render();
 
@@ -1004,15 +1052,21 @@ TEST(NatronUtilityLights, RaysThatMissShowTheDomeBesideGeometry)
     EXPECT_NEAR(0.4f, corner[1], 1e-5f);
     EXPECT_NEAR(0.6f, corner[2], 1e-5f);
     EXPECT_FLOAT_EQ(1.f, corner[3]);
+    EXPECT_TRUE(render.primPathAt(0, 0).IsEmpty()) << "the corner's ray missed";
+
+    // A uniform dome lights a white diffuse ball the colour a miss shows, so only the depth and
+    // the prim tell a hit from a miss.
+    const float depth = render.windowDepthAt(8, 8);
+
+    EXPECT_TRUE(std::isfinite(depth));
+    EXPECT_LT(depth, 1.f) << "the centre's ray stopped short of the far plane";
+    EXPECT_EQ(SdfPath("/Ball"), render.primPathAt(8, 8));
 
     const GfVec4f ball = render.colorAt(8, 8);
 
     EXPECT_GT(ball[2], 0.f) << "the dome lights the ball";
     EXPECT_FLOAT_EQ(1.f, ball[3]);
 }
-
-// A ball the rays through the frame's middle four pixels by four hit, and no others: a unit ball covers no pixel centre.
-const double kCentreBallRadius = 3.;
 
 TEST(NatronUtilityLights, ADomeHiddenFromTheCameraLeavesMissesTransparentAndStillLightsTheBall)
 {

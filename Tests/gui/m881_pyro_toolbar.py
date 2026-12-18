@@ -6,6 +6,7 @@ $NATRON_GUI_TEST_OUT/m881-*.png.
 Usage: Tests/gui/run-gui-test.sh Tests/gui/m881_pyro_toolbar.py [natron-binary]
 """
 import os
+import re
 import sys
 import traceback
 
@@ -89,18 +90,21 @@ try:
         button.showMenu()
         QApplication.processEvents()
 
+    def plain_label(b):
+        return re.sub(r"<[^>]*>", "", b.toolTip() or "").strip()
+
     def check_mode(area, gui):
         buttons = node_buttons(gui)
-        pyro = [b for b in buttons if (b.toolTip() or "").strip() == "Pyro"]
+        pyro = [b for b in buttons if plain_label(b) == "Pyro"]
         if not check(len(pyro) == 1, "%s: the toolbar has exactly one Pyro button (got %r)"
-                     % (area, [b.toolTip() for b in buttons])):
+                     % (area, [plain_label(b) for b in buttons])):
             return None
         button = pyro[0]
         check(not button.icon().isNull(), "%s: the Pyro button draws an icon" % area)
         _, pyro_menu = top_level("Pyro")
         check(pyro_menu is not None and ptr(gt.menu_of(button)) == ptr(pyro_menu),
               "%s: the Pyro button pops up the top-level Pyro menu" % area)
-        names = [(b.toolTip() or "").strip() for b in buttons]
+        names = [plain_label(b) for b in buttons]
         for other in ("VDB", "Particles"):
             if other in names and "Pyro" in names:
                 check(names.index("Pyro") != names.index(other), "%s: Pyro is its own button, not %s" % (area, other))

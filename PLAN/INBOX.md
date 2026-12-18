@@ -686,3 +686,8 @@ Before this it was occasional. The Tests binary may now be close to the runner's
 - from: natron-executor-3
 - refs: M735
 - body: The user accepted F11 - Texture Painting's UV operators (2026-12-18) without testing them, because there is no UV viewer yet. Once M735 - UV View Display lands, add a task to an F46 milestone that checks F11's UV tools in the UV view: the UV operators F11 shipped for painting native geometry, and how their seams and islands look.
+
+### 2026-12-18 — Load Below on a heavy Island prim never finishes composing (natron-executor-6)
+- type: change-request
+- refs: M571
+- Found during the M571 - Prim Inspector Value Sources Island measurement on the N100 (`.local/tmp/m571-island/`). In the Scene Graph, Load Below on `isDunesB` in `.local/usd/island.usda` was still showing "Composing scene" after 900 s, with memory flat. Plain pxr loads the same payloads in 13.5 s. This is not M571 code; it looks like a stall in the payload-load or compose path. Needs a repro and a stall diagnosis, probably a milestone in the scene-loading epic.

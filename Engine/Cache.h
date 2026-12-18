@@ -1159,7 +1159,8 @@ private:
     void createInternal(const typename PayloadType::key_type& key,
                         const std::shared_ptr<typename PayloadType::param_t>& params,
                         ImageLockerHelper<PayloadType>* entryLocker,
-                        std::shared_ptr<PayloadType>* returnValue) const
+                        std::shared_ptr<PayloadType>* returnValue,
+                        bool seal = true) const
     {
         //_lock must not be taken here
 
@@ -1281,12 +1282,44 @@ private:
                 if (entryLocker) {
                     entryLocker->lock(*returnValue);
                 }
-                sealEntry(*returnValue, _isTiled ? false : true);
+                if (seal) {
+                    sealEntry(*returnValue, _isTiled ? false : true);
+                }
             }
         }
     } // createInternal
 
 public:
+    /**
+     * @brief Makes an entry for key and params as getOrCreate() does on a miss, room in the cache included, but leaves
+     * it out of the cache: no other thread can reach it until publishOrGetExisting() caches it.
+     **/
+    template <typename PayloadType>
+    void createUnpublished(const typename PayloadType::key_type& key,
+                           const std::shared_ptr<typename PayloadType::param_t>& params,
+                           std::shared_ptr<PayloadType>* returnValue) const
+    {
+        createInternal<PayloadType>(key, params, NULL, returnValue, false);
+    }
+
+    /**
+     * @brief Caches entry, made by createUnpublished(), unless an entry with its key and params is already in memory:
+     * that entry is returned instead and entry stays out of the cache. Null when entry was cached.
+     **/
+    template <typename PayloadType>
+    std::shared_ptr<PayloadType> publishOrGetExisting(const std::shared_ptr<PayloadType>& entry) const
+    {
+        QMutexLocker getlocker(&_getLock);
+        QMutexLocker locker(&_lock);
+        const std::shared_ptr<PayloadType> existing = findInMemory<PayloadType>(entry->getKey(), entry->getParams().get());
+        if (existing) {
+            return existing;
+        }
+        sealEntry(entry, _isTiled ? false : true);
+
+        return std::shared_ptr<PayloadType>();
+    }
+
     /**
      * @brief Puts newEntry, a grown copy of entryToBeEvicted, in its place. When entryToBeEvicted is gone and another
      * entry with its key and params took its place, that entry stays and newEntry is not cached: two copies would cost

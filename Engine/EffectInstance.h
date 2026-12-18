@@ -3150,6 +3150,13 @@ public:
          **/
         bool isAllocatedOnTheFly;
 
+        // The cached image a render completes. The render writes into a private fullscaleImage instead, so the
+        // entry only ever shows finished pixels: they are pasted into it once the render has succeeded.
+        ImagePtr cacheEntry;
+
+        // fullscaleImage was made for the cache but is not in it yet: it goes in once the render has succeeded.
+        bool publishOnSuccess;
+
         LayerToRender()
             : fullscaleImage()
             , downscaleImage()
@@ -3157,6 +3164,8 @@ public:
             , tmpImage()
             , originalCachedImage(0)
             , isAllocatedOnTheFly(false)
+            , cacheEntry()
+            , publishOnSuccess(false)
         {
         }
     };
@@ -4450,6 +4459,7 @@ private:
                                          RoIMap* inputRois_p, //!< output, only set if optionalBoundsParam != NULL
                                          RectD* optionalBounds_p); //!< output, only set if optionalBoundsParam != NULL
 
+    // With unpublished, an image made for the cache stays out of it, for renderRoI() to publish once rendered.
     bool allocateImageLayer(const ImageKey& key,
                             const RectD& rod,
                             const RectI& downscaleImageBounds,
@@ -4464,7 +4474,8 @@ private:
                             StorageModeEnum storage,
                             bool createInCache,
                             ImagePtr* fullScaleImage,
-                            ImagePtr* downscaleImage);
+                            ImagePtr* downscaleImage,
+                            bool unpublished = false);
 
     virtual void onSignificantEvaluateAboutToBeCalled(KnobI* knob) OVERRIDE FINAL;
 

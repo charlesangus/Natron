@@ -1018,30 +1018,20 @@ EffectInstance::outputCacheKey(U64 nodeHash,
 
 namespace {
 
-// False while another render is working on any of atLevel, in pixels at level: renderRoI would wait for that render's
-// marker, and renders the region itself if that render aborts, so the task's inputs are still needed.
-bool
-settledRestAt(const ImagePtr& entry,
-              unsigned int level,
-              const RectI& atLevel,
-              const RectD& rod,
-              double par,
-              std::list<RectI>* rest)
+// What entry lacks of atLevel, in pixels at level.
+void
+restAt(const ImagePtr& entry,
+       unsigned int level,
+       const RectI& atLevel,
+       const RectD& rod,
+       double par,
+       std::list<RectI>* rest)
 {
     RectI at = atLevel;
     if (entry->getMipmapLevel() < level) {
         at = at.upscalePowerOfTwo(level - entry->getMipmapLevel()).intersect(rod.toPixelEnclosing(entry->getMipmapLevel(), par));
     }
-#if NATRON_ENABLE_TRIMAP
-    bool beingRendered = false;
-    entry->getRestToRender_trimap(at, *rest, &beingRendered);
-
-    return !beingRendered;
-#else
     entry->getRestToRender(at, *rest);
-
-    return true;
-#endif
 }
 
 } // anonymous namespace
@@ -1058,12 +1048,10 @@ EffectInstance::mostCompleteCacheEntry(const std::list<ImagePtr>& entries,
     int bestRank = 0;
     for (const ImagePtr& entry : entries) {
         std::list<RectI> rest;
-        double missingPixels = std::numeric_limits<double>::infinity();
-        if (settledRestAt(entry, level, atLevel, rod, par, &rest)) {
-            missingPixels = 0.;
-            for (const RectI& rect : rest) {
-                missingPixels += (double)rect.area();
-            }
+        restAt(entry, level, atLevel, rod, par, &rest);
+        double missingPixels = 0.;
+        for (const RectI& rect : rest) {
+            missingPixels += (double)rect.area();
         }
         const int rank = (entry->getStorageMode() == eStorageModeGLTex) ? 0 : (entry->isAllocated() ? 1 : 2);
         if (!best || (missingPixels < bestMissing) || ((missingPixels == bestMissing) && (rank < bestRank))) {
@@ -1131,7 +1119,9 @@ EffectInstance::probeOutputInCache(U64 nodeHash,
     const auto coversInFull = [&](const ImagePtr& entry, unsigned int level, const RectI& atLevel) -> bool {
         std::list<RectI> rest;
 
-        return settledRestAt(entry, level, atLevel, rod, par, &rest) && rest.empty();
+        restAt(entry, level, atLevel, rod, par, &rest);
+
+        return rest.empty();
     };
 
     const auto peekEntry = [&](const ImageKey& key, unsigned int level, const ImageLayerDesc& layer, const RectI& atLevel) -> ImagePtr {
@@ -1207,9 +1197,7 @@ EffectInstance::probeOutputInCache(U64 nodeHash,
         }
         noteTier(entry);
         std::list<RectI> rest;
-        if (!settledRestAt(entry, renderLevel, renderRegion, rod, par, &rest)) {
-            return OutputCacheCoverage::None;
-        }
+        restAt(entry, renderLevel, renderRegion, rod, par, &rest);
         if (!rest.empty() && !acceptsPartial) {
             return OutputCacheCoverage::None;
         }
@@ -2865,7 +2853,8 @@ getOrCreateFromCacheInternal(const ImageKey& key,
                              const ImageParamsPtr& params,
                              bool useCache,
                              bool pinned,
-                             ImagePtr* image)
+                             ImagePtr* image,
+                             bool unpublished = false)
 {
     if (!useCache) {
         *image = std::make_shared<Image>(key, params);
@@ -2873,7 +2862,9 @@ getOrCreateFromCacheInternal(const ImageKey& key,
         assert(params->getStorageInfo().mode != eStorageModeGLTex);
 
         if (params->getStorageInfo().mode == eStorageModeRAM) {
-            if (pinned) {
+            if (unpublished) {
+                appPTR->createUnpublishedImage(key, params, image);
+            } else if (pinned) {
                 appPTR->getPinnedImageOrCreate(key, params, image);
             } else {
                 appPTR->getImageOrCreate(key, params, image);
@@ -2902,7 +2893,9 @@ getOrCreateFromCacheInternal(const ImageKey& key,
          * Another thread might have allocated the same image in the cache but with another RoI, make sure
          * it is big enough for us, or resize it to our needs.
          */
-        Image::ensureBoundsByCopy(image, params->getBounds());
+        if (!unpublished) {
+            Image::ensureBoundsByCopy(image, params->getBounds());
+        }
     }
 }
 
@@ -3322,7 +3315,8 @@ EffectInstance::allocateImageLayer(const ImageKey& key,
                                    StorageModeEnum storage,
                                    bool createInCache,
                                    ImagePtr* fullScaleImage,
-                                   ImagePtr* downscaleImage)
+                                   ImagePtr* downscaleImage,
+                                   bool unpublished)
 {
     const bool pinned = dynamic_cast<DiskCacheNode*>(this) != nullptr;
 
@@ -3343,7 +3337,7 @@ EffectInstance::allocateImageLayer(const ImageKey& key,
         //The upscaled image will be rendered with input images at full def, it is then the best possibly rendered image so cache it!
 
         fullScaleImage->reset();
-        getOrCreateFromCacheInternal(key, upscaledImageParams, createInCache, pinned, fullScaleImage);
+        getOrCreateFromCacheInternal(key, upscaledImageParams, createInCache, pinned, fullScaleImage, unpublished);
 
         if (!*fullScaleImage) {
             return false;
@@ -3366,7 +3360,7 @@ EffectInstance::allocateImageLayer(const ImageKey& key,
         ///When calling allocateMemory() on the image, the cache already has the lock since it added it
         ///so taking this lock now ensures the image will be allocated completely
 
-        getOrCreateFromCacheInternal(key, cachedImgParams, createInCache, pinned, downscaleImage);
+        getOrCreateFromCacheInternal(key, cachedImgParams, createInCache, pinned, downscaleImage, unpublished);
         if (!*downscaleImage) {
             return false;
         }
@@ -4170,18 +4164,7 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
             assert(!outputLayers.empty());
         }
 
-        if ( (st != eStatusOK) || renderAborted ) {
-#if NATRON_ENABLE_TRIMAP
-            //if ( frameArgs->isCurrentFrameRenderNotAbortable() ) {
-                /*
-                   At this point, another thread might have already gotten this image from the cache and could end-up
-                   using it while it has still pixels marked to PIXEL_UNAVAILABLE, hence clear the bitmap
-                 */
-            for (std::map<ImageLayerDesc, EffectInstance::LayerToRender>::const_iterator it = outputLayers.begin(); it != outputLayers.end(); ++it) {
-                it->second.renderMappedImage->clearBitmap(renderMappedRectToRender);
-            }
-            //}
-#endif
+        if ((st != eStatusOK) || renderAborted) {
             switch (st) {
             case eStatusFailed:
 

@@ -498,8 +498,6 @@ private:
                                                 bool copyBitmap);
 
 public:
-
-
     /**
      * @brief Returns a list of portions of image that are not yet rendered within the
      * region of interest given. This internally uses the bitmap to know what portion
@@ -510,19 +508,6 @@ public:
      * Note that if the RoI is larger than the bounds of the image, the out of bounds portions
      * will be added to the resulting list of rectangles.
      **/
-#if NATRON_ENABLE_TRIMAP
-    void getRestToRender_trimap(const RectI & regionOfInterest,
-                                std::list<RectI>& ret,
-                                bool* isBeingRenderedElsewhere) const
-    {
-        if (!_useBitmap) {
-            return;
-        }
-        QReadLocker locker(&_entryLock);
-        _header->bitmap.minimalNonMarkedRects_trimap(regionOfInterest, ret, isBeingRenderedElsewhere);
-    }
-
-#endif
     void getRestToRender(const RectI & regionOfInterest,
                          std::list<RectI>& ret) const
     {
@@ -533,19 +518,6 @@ public:
         _header->bitmap.minimalNonMarkedRects(regionOfInterest, ret);
     }
 
-#if NATRON_ENABLE_TRIMAP
-    RectI getMinimalRect_trimap(const RectI & regionOfInterest,
-                                bool* isBeingRenderedElsewhere) const
-    {
-        if (!_useBitmap) {
-            return regionOfInterest;
-        }
-        QReadLocker locker(&_entryLock);
-
-        return _header->bitmap.minimalNonMarkedBbox_trimap(regionOfInterest, isBeingRenderedElsewhere);
-    }
-
-#endif
     RectI getMinimalRect(const RectI & regionOfInterest) const
     {
         if (!_useBitmap) {
@@ -556,25 +528,6 @@ public:
         return _header->bitmap.minimalNonMarkedBbox(regionOfInterest);
     }
 
-#if NATRON_ENABLE_TRIMAP
-    RectI getMinimalRectAndMarkForRendering_trimap(const RectI & regionOfInterest,
-                                                   bool* isBeingRenderedElsewhere)
-    {
-        if (!_useBitmap) {
-            return regionOfInterest;
-        }
-        RectI ret;
-        {
-            QReadLocker locker(&_entryLock);
-            ret = _header->bitmap.minimalNonMarkedBbox_trimap(regionOfInterest, isBeingRenderedElsewhere);
-        }
-        markForRendering(ret);
-
-        return ret;
-    }
-
-#endif
-
     void markForRendered(const RectI & roi)
     {
         if (!_useBitmap) {
@@ -584,20 +537,6 @@ public:
         const RectI intersection = _bounds.intersect(roi);
         _header->bitmap.markForRendered(intersection);
     }
-
-#if NATRON_ENABLE_TRIMAP
-    ///Fill with 2 the roi
-    void markForRendering(const RectI & roi)
-    {
-        if (!_useBitmap) {
-            return;
-        }
-        QWriteLocker locker(&_entryLock);
-        const RectI intersection = _bounds.intersect(roi);
-        _header->bitmap.markForRendering(intersection);
-    }
-
-#endif
 
     void clearBitmap(const RectI& roi)
     {

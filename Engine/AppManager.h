@@ -258,6 +258,17 @@ public:
                                 ImagePtr* returnValue) const;
 
     /**
+     * @brief Makes a node cache image for key and params that no other thread can reach until publishImage() caches it.
+     **/
+    void createUnpublishedImage(const ImageKey& key, const ImageParamsPtr& params, ImagePtr* returnValue) const;
+
+    /**
+     * @brief Caches an image made by createUnpublishedImage(), unless the cache already holds one with its key and
+     * params: that one is returned and image stays out of the cache. Null when image was cached.
+     **/
+    ImagePtr publishImage(const ImagePtr& image) const;
+
+    /**
      * @brief Writes a rendered image to the holder's pins on this thread. If it cannot be pinned it stays an ordinary
      * cache entry.
      **/

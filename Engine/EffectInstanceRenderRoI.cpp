@@ -165,11 +165,13 @@ recordRecomputeCost(const LayersToRender& layersToRender,
     if ((first == layersToRender.layers.end()) || !first->second.renderMappedImage) {
         return;
     }
-    const double wholePixels = (double)first->second.renderMappedImage->getBounds().area();
+    // A private image covers only what was left to render: the cost is that of the whole entry it completes.
+    const ImagePtr& whole = first->second.cacheEntry ? first->second.cacheEntry : first->second.renderMappedImage;
+    const double wholePixels = (double)whole->getBounds().area();
 
     std::set<ImagePtr> rendered;
     for (const auto& layer : layersToRender.layers) {
-        rendered.insert(layer.second.fullscaleImage);
+        rendered.insert(layer.second.cacheEntry ? layer.second.cacheEntry : layer.second.fullscaleImage);
         rendered.insert(layer.second.downscaleImage);
     }
     for (const ImagePtr& image : rendered) {
@@ -391,146 +393,40 @@ EffectInstance::convertLayersFormatsIfNeeded(const ImagePtr& inputImage,
     }
 }
 
-#if NATRON_ENABLE_TRIMAP
-class ImageBitMapMarker_RAII
+// An image for the render alone, like entry over bounds: other renders keep reading entry while this one writes.
+static ImagePtr
+makeImageLike(const ImagePtr& entry,
+              const RectI& bounds)
 {
+    const ImagePtr image = std::make_shared<Image>(entry->getComponents(),
+                                                   entry->getRoD(),
+                                                   bounds,
+                                                   entry->getMipmapLevel(),
+                                                   entry->getPixelAspectRatio(),
+                                                   entry->getBitDepth(),
+                                                   entry->getFieldingOrder(),
+                                                   true);
+    image->setKey(entry->getKey());
 
-    std::map<ImageLayerDesc, EffectInstance::LayerToRender> _image;
-    RectI _roi;
-    EffectInstance* _effect;
-    std::list<RectI> _rectsToRender;
-    bool _isBeingRenderedElseWhere;
-    bool _isValid;
-    bool _committed;
-    bool _retracted;
-    bool _withdrawn;
-    bool _pendingRegionsRetracted;
-    bool _renderFullScale;
+    return image;
+}
 
-public:
-    ImageBitMapMarker_RAII(const std::map<ImageLayerDesc, EffectInstance::LayerToRender>& image,
-                           bool renderFullScale,
-                           const RectI& roi,
-                           EffectInstance* effect)
-        : _image(image)
-        , _roi(roi)
-        , _effect(effect)
-        , _rectsToRender()
-        , _isBeingRenderedElseWhere(false)
-        , _isValid(true)
-        , _committed(false)
-        , _retracted(false)
-        , _withdrawn(false)
-        , _pendingRegionsRetracted(false)
-        , _renderFullScale(renderFullScale)
-    {
-        std::vector<ImagePtr> cacheImages;
-        for (std::map<ImageLayerDesc, EffectInstance::LayerToRender>::const_iterator it = _image.begin(); it != _image.end(); ++it) {
-            ImagePtr cacheImage;
-            if (!renderFullScale) {
-                cacheImage = it->second.downscaleImage;
-            } else {
-                cacheImage = it->second.fullscaleImage;
-            }
-            if (cacheImage && cacheImage->usesBitMap()) {
-                cacheImages.push_back(cacheImage);
-            }
-        }
-        _effect->_imp->markImagesAsBeingRendered(cacheImages, roi, &_rectsToRender, &_isBeingRenderedElseWhere);
+// Each rectangle's pixels and bitmap are copied under one write lock of the entry, so a reader of the entry sees the
+// rectangle either unrendered or finished. Returns the entry, or the grown copy that replaced it in the cache.
+static ImagePtr
+pasteRenderedInto(ImagePtr entry,
+                  const Image& rendered,
+                  const std::list<RectI>& rects)
+{
+    if (entry->getStorageMode() != eStorageModeGLTex) {
+        Image::ensureBoundsByCopy(&entry, rendered.getBounds());
+    }
+    for (const RectI& rect : rects) {
+        entry->pasteFrom(rendered, rect, true);
     }
 
-    const std::list<RectI>& getRectsToRender() const
-    {
-        return _rectsToRender;
-    }
-
-    void invalidate()
-    {
-        _isValid = false;
-    }
-
-    // Effects may render straight into the cached image, so whatever an unsuccessful render left
-    // there must not be published: the rectangles are marked rendered only once the render has
-    // succeeded, and a failure, an abort or an exception unwinding through renderRoI() clears them.
-    void commit()
-    {
-        _committed = true;
-    }
-
-    // The rendered pixels may belong to another state: the rectangles are cleared as for a failed
-    // render, and whoever waits on them learns the image left the cache and renders again.
-    void retract()
-    {
-        _retracted = true;
-    }
-
-    // The rendered pixels are right for this render but are no node's output for its hash: whoever
-    // waits on them renders again, as after retract(), while the holders of this render's image
-    // still read the rectangles as rendered.
-    void withdraw()
-    {
-        _retracted = true;
-        _withdrawn = true;
-    }
-
-    // Whether a rectangle this render waited on was retracted by its renderer.
-    bool pendingRegionsRetracted() const
-    {
-        return _pendingRegionsRetracted;
-    }
-
-    // Read once the rectangles are reserved: the refining pass of another request marks its images before it publishes
-    // their rectangles, so a reservation that found them rendered sees the mark too.
-    bool holdsAnotherRequestsPass(std::uint64_t sequence) const
-    {
-        for (std::map<ImageLayerDesc, EffectInstance::LayerToRender>::const_iterator it = _image.begin(); it != _image.end(); ++it) {
-            const ImagePtr cacheImage = _renderFullScale ? it->second.fullscaleImage : it->second.downscaleImage;
-            if (cacheImage && cacheImage->getEntryHeader() && !cacheImage->getEntryHeader()->servesRequest(sequence)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    void waitForPendingRegions()
-    {
-        if (!_isBeingRenderedElseWhere || !_isValid) {
-            return;
-        }
-        for (std::map<ImageLayerDesc, EffectInstance::LayerToRender>::const_iterator it = _image.begin(); it != _image.end(); ++it) {
-            ImagePtr cacheImage;
-            if (!_renderFullScale) {
-                cacheImage = it->second.downscaleImage;
-            } else {
-                cacheImage = it->second.fullscaleImage;
-            }
-            if (cacheImage && cacheImage->usesBitMap()) {
-                bool retracted = false;
-                if (!_effect->_imp->waitForImageBeingRenderedElsewhere(_roi, cacheImage, &retracted)) {
-                    _isValid = false;
-                    _pendingRegionsRetracted = _pendingRegionsRetracted || retracted;
-                }
-            }
-        }
-    }
-
-    ~ImageBitMapMarker_RAII()
-    {
-        for (std::map<ImageLayerDesc, EffectInstance::LayerToRender>::const_iterator it = _image.begin(); it != _image.end(); ++it) {
-            ImagePtr cacheImage;
-            if (!_renderFullScale) {
-                cacheImage = it->second.downscaleImage;
-            } else {
-                cacheImage = it->second.fullscaleImage;
-            }
-            if (cacheImage && cacheImage->usesBitMap()) {
-                _effect->_imp->unmarkImageAsBeingRendered(cacheImage, _rectsToRender, !_isValid || !_committed || _retracted, _retracted, _isValid && _withdrawn);
-            }
-        }
-    }
-};
-#endif // #if NATRON_ENABLE_TRIMAP
+    return entry;
+}
 
 EffectInstance::RenderRoIRetCode
 EffectInstance::renderRoI(const RenderRoIArgs& args,
@@ -1311,10 +1207,6 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
         }
     }
 
-#if NATRON_ENABLE_TRIMAP
-    std::unique_ptr<ImageBitMapMarker_RAII> guard;
-#endif
-
     if (!isLayerCached) {
         if (frameArgs->tilesSupported) {
             rectsLeftToRender.push_back(roi);
@@ -1330,8 +1222,7 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
          * Growing in place would swap the buffer of an image other renders hold and read; a grown copy takes
          * its place in the cache instead. That also takes no write lock on it, which a caller of getImage()
          * holding it for read would deadlock on.
-         * This must happen before the bitmap marker below is built: it reserves and later publishes the
-         * rectangles on the images it is given, and the render writes into the grown copy.
+         * The rendered rectangles are later pasted into the grown copy.
          */
         const RectI& cachedBoundsNeeded = renderFullScaleThenDownscale ? upscaledImageBounds : downscaledImageBounds;
         for (std::map<ImageLayerDesc, EffectInstance::LayerToRender>::iterator it2 = layersToRender->layers.begin();
@@ -1368,22 +1259,18 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
             }
         }
 
-        ///We check what is left to render.
-#if NATRON_ENABLE_TRIMAP
-        // scoped_ptr
-        guard.reset(new ImageBitMapMarker_RAII(layersToRender->layers, renderFullScaleThenDownscale, roi, this));
-        if (guard->holdsAnotherRequestsPass(renderSequence)) {
-            guard->retract();
-            guard.reset();
-
-            return renderRoI(args, outputLayers);
+        // Every layer is rendered over the same rectangles, so they must cover what any layer lacks.
+        {
+            std::list<RectI> allRests;
+            for (std::map<ImageLayerDesc, EffectInstance::LayerToRender>::const_iterator it2 = layersToRender->layers.begin();
+                 it2 != layersToRender->layers.end(); ++it2) {
+                std::list<RectI> layerRest;
+                it2->second.fullscaleImage->getRestToRender(roi, layerRest);
+                allRests.splice(allRests.end(), layerRest);
+            }
+            // The union splits rectangles into bands, which would only add render calls for a single layer.
+            rectsLeftToRender = (layersToRender->layers.size() > 1) ? RectI::disjointUnion(allRests) : allRests;
         }
-        rectsLeftToRender = guard->getRectsToRender();
-#else // !NATRON_ENABLE_TRIMAP
-        isLayerCached->getRestToRender(roi, rectsLeftToRender);
-#endif // NATRON_ENABLE_TRIMAP
-
-
 
         if ( isDuringPaintStroke && !rectsLeftToRender.empty() && !lastStrokePixelRoD.isNull() ) {
             rectsLeftToRender.clear();
@@ -1661,7 +1548,9 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
                                    storage,
                                    createInCache,
                                    &it->second.fullscaleImage,
-                                   &it->second.downscaleImage);
+                                   &it->second.downscaleImage,
+                                   true);
+                it->second.publishOnSuccess = createInCache;
             } else {
                 /*
                  * There might be a situation  where the RoD of the cached image
@@ -1688,6 +1577,22 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
 
                     it->second.fullscaleImage->downscaleMipmap( rod, it->second.fullscaleImage->getBounds(), 0, args.mipmapLevel, true, it->second.downscaleImage.get() );
                 }
+
+                if (it->second.fullscaleImage->getStorageMode() == eStorageModeRAM) {
+                    RectI renderedBounds;
+                    for (std::list<RectToRender>::const_iterator itRect = layersToRender->rectsToRender.begin(); itRect != layersToRender->rectsToRender.end(); ++itRect) {
+                        renderedBounds.merge(itRect->rect);
+                    }
+                    it->second.cacheEntry = it->second.fullscaleImage;
+                    it->second.fullscaleImage = makeImageLike(it->second.cacheEntry, renderedBounds);
+                    // A paint stroke is drawn over the strokes already in the image.
+                    if (isDuringPaintStroke) {
+                        it->second.fullscaleImage->pasteFrom(*it->second.cacheEntry, renderedBounds, false);
+                    }
+                    if (!renderFullScaleThenDownscale) {
+                        it->second.downscaleImage = it->second.fullscaleImage;
+                    }
+                }
             }
 
             ///The image and downscaled image are pointing to the same image in 2 cases:
@@ -1699,18 +1604,6 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
                     ( ( it->second.fullscaleImage != it->second.downscaleImage || it->second.fullscaleImage->getMipmapLevel() == it->second.downscaleImage->getMipmapLevel() ) && renderFullScaleThenDownscale ) );
         } // for each layer
 
-#if NATRON_ENABLE_TRIMAP
-        if (!guard) {
-            // scoped_ptr
-            guard.reset(new ImageBitMapMarker_RAII(layersToRender->layers, renderFullScaleThenDownscale, roi, this));
-            if (guard->holdsAnotherRequestsPass(renderSequence)) {
-                guard->retract();
-                guard.reset();
-
-                return renderRoI(args, outputLayers);
-            }
-        }
-#endif // NATRON_ENABLE_TRIMAP
     } // hasSomethingToRender
       ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
       ////////////////////////////// End allocation of layers ///////////////////////////////////////////////////////////////
@@ -1724,12 +1617,6 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
     bool renderAborted;
 
     renderAborted = aborted();
-#if NATRON_ENABLE_TRIMAP
-    if (renderAborted) {
-        assert(guard);
-        guard->invalidate();
-    }
-#endif // NATRON_ENABLE_TRIMAP
     if (!renderAborted && hasSomethingToRender) {
 
         // eRenderSafetyInstanceSafe means that there is at most one render per instance
@@ -1853,62 +1740,110 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
     } // if (!hasSomethingToRender) {
 
     const bool renderSucceeded = (renderRetCode == EffectInstance::eRenderRoIStatusImageRendered) || (renderRetCode == EffectInstance::eRenderRoIStatusImageAlreadyRendered);
-#if NATRON_ENABLE_TRIMAP
-    assert(guard);
-    if (renderSucceeded) {
-        guard->waitForPendingRegions();
+
+    std::list<RectI> renderedRects;
+    if (renderSucceeded && hasSomethingToRender) {
+        for (std::list<RectToRender>::const_iterator it = layersToRender->rectsToRender.begin(); it != layersToRender->rectsToRender.end(); ++it) {
+            renderedRects.push_back(it->rect);
+        }
     }
-#endif // NATRON_ENABLE_TRIMAP
+    if (!renderAborted) {
+        for (std::map<ImageLayerDesc, EffectInstance::LayerToRender>::const_iterator it = layersToRender->layers.begin(); it != layersToRender->layers.end(); ++it) {
+            const ImagePtr& rendered = renderFullScaleThenDownscale ? it->second.fullscaleImage : it->second.downscaleImage;
+            for (const RectI& rect : renderedRects) {
+                if (rendered) {
+                    rendered->markForRendered(rect);
+                }
+            }
+        }
+    }
 
     // An edit or a mark during the render means these images may hold another state's pixels, and
-    // a refining pass is not the node's output for its hash. They leave the cache before their
-    // rectangles are published, so no waiter reads them.
+    // a refining pass is not the node's output for its hash: they do not go in the cache.
     const bool refiningOutput = renderSucceeded && hasSomethingToRender && abortInfo && abortInfo->isRefiningOutputOf(this);
     const bool staleOutput = !clean.allowsStoreUnder(nodeHash);
     const bool keepRenderedInCache = !renderSucceeded || !hasSomethingToRender || isDuringPaintStroke || (!staleOutput && !refiningOutput);
     if (!keepRenderedInCache) {
-        std::set<ImagePtr> rendered;
-        for (std::map<ImageLayerDesc, EffectInstance::LayerToRender>::const_iterator it = layersToRender->layers.begin(); it != layersToRender->layers.end(); ++it) {
-            rendered.insert(it->second.fullscaleImage);
-            rendered.insert(it->second.downscaleImage);
+        std::set<ImagePtr> outOfCache;
+        std::set<ImagePtr> cached;
+        for (std::map<ImageLayerDesc, EffectInstance::LayerToRender>::iterator it = layersToRender->layers.begin(); it != layersToRender->layers.end(); ++it) {
+            EffectInstance::LayerToRender& layer = it->second;
+            if (layer.cacheEntry) {
+                // The caller still needs the pixels the entry already had.
+                RectI bounds = layer.cacheEntry->getBounds();
+                bounds.merge(layer.fullscaleImage->getBounds());
+                const ImagePtr completed = makeImageLike(layer.cacheEntry, bounds);
+                completed->pasteFrom(*layer.cacheEntry, layer.cacheEntry->getBounds(), true);
+                for (const RectI& rect : renderedRects) {
+                    completed->pasteFrom(*layer.fullscaleImage, rect, true);
+                }
+                if (staleOutput) {
+                    cached.insert(layer.cacheEntry);
+                }
+                layer.fullscaleImage = completed;
+                if (!renderFullScaleThenDownscale) {
+                    layer.downscaleImage = completed;
+                }
+                layer.cacheEntry.reset();
+                outOfCache.insert(layer.fullscaleImage);
+            } else if (layer.publishOnSuccess) {
+                outOfCache.insert(layer.fullscaleImage);
+            } else {
+                cached.insert(layer.fullscaleImage);
+            }
+            layer.publishOnSuccess = false;
+            if (layer.downscaleImage != layer.fullscaleImage) {
+                outOfCache.insert(layer.downscaleImage);
+            }
         }
         {
             std::lock_guard<std::mutex> l(layersToRender->onTheFlyPlanes->lock);
-            rendered.insert(layersToRender->onTheFlyPlanes->images.begin(), layersToRender->onTheFlyPlanes->images.end());
+            cached.insert(layersToRender->onTheFlyPlanes->images.begin(), layersToRender->onTheFlyPlanes->images.end());
         }
-        for (std::set<ImagePtr>::const_iterator it = rendered.begin(); it != rendered.end(); ++it) {
-            if (!*it) {
-                continue;
+        for (const ImagePtr& image : cached) {
+            if (image) {
+                appPTR->removeFromNodeCache(image);
             }
-            appPTR->removeFromNodeCache(*it);
+        }
+        if (!staleOutput) {
             // Marked only once out of the cache, so the render again of a request that finds the mark misses it.
-            if (!staleOutput && (*it)->getEntryHeader()) {
-                (*it)->getEntryHeader()->refiningPassOf.store(renderSequence);
+            outOfCache.insert(cached.begin(), cached.end());
+            for (const ImagePtr& image : outOfCache) {
+                if (image && image->getEntryHeader()) {
+                    image->getEntryHeader()->refiningPassOf.store(renderSequence);
+                }
             }
         }
     }
 
-#if NATRON_ENABLE_TRIMAP
-    if (renderSucceeded) {
-        if (keepRenderedInCache) {
-            guard->commit();
-        } else if (staleOutput) {
-            guard->retract();
-        } else {
-            // Consumers later in this request hold the image in their input lists and must reuse
-            // it: cleared rectangles would make each of them render the refining node again.
-            guard->withdraw();
+    if (renderSucceeded && keepRenderedInCache && !renderAborted) {
+        // The refining pass of another request leaves the cache before it is marked, so a lookup may still have
+        // found it, and its pixels are not this request's output.
+        for (std::map<ImageLayerDesc, EffectInstance::LayerToRender>::const_iterator it = layersToRender->layers.begin(); it != layersToRender->layers.end(); ++it) {
+            const ImagePtr& entry = it->second.cacheEntry ? it->second.cacheEntry : it->second.fullscaleImage;
+            if (entry && entry->getEntryHeader() && !entry->getEntryHeader()->servesRequest(renderSequence)) {
+                return renderRoI(args, outputLayers);
+            }
+        }
+
+        for (std::map<ImageLayerDesc, EffectInstance::LayerToRender>::iterator it = layersToRender->layers.begin(); it != layersToRender->layers.end(); ++it) {
+            EffectInstance::LayerToRender& layer = it->second;
+            if (layer.cacheEntry) {
+                layer.fullscaleImage = pasteRenderedInto(layer.cacheEntry, *layer.fullscaleImage, renderedRects);
+                if (!renderFullScaleThenDownscale) {
+                    layer.downscaleImage = layer.fullscaleImage;
+                }
+                layer.cacheEntry.reset();
+            } else if (layer.publishOnSuccess) {
+                // Another render of the same image may have published first: what this one rendered completes its entry.
+                const ImagePtr existing = appPTR->publishImage(layer.fullscaleImage);
+                if (existing && existing->getEntryHeader()->servesRequest(renderSequence)) {
+                    pasteRenderedInto(existing, *layer.fullscaleImage, renderedRects);
+                }
+                layer.publishOnSuccess = false;
+            }
         }
     }
-    const bool pendingRegionsRetracted = guard->pendingRegionsRetracted();
-    guard.reset();
-
-    // The render this one waited on was retracted, so the image this one returns has holes where
-    // that render's rectangles were.
-    if (pendingRegionsRetracted && !aborted()) {
-        return renderRoI(args, outputLayers);
-    }
-#endif
 
     if (renderSucceeded && keepRenderedInCache && !renderAborted && !isDuringPaintStroke && dynamic_cast<DiskCacheNode*>(this)) {
         const std::string holderID = getNode()->getCacheID();
@@ -1974,23 +1909,9 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
             } else {
                 it->second.downscaleImage->getRestToRender(roi, restToRender);
             }
-            /*
-               We cannot assert that the bitmap is empty because another thread might have started rendering the same image again but
-               needed a different portion of the image. The trimap system does not work for abortable renders
-             */
-
-            //if ( frameArgs->isCurrentFrameRenderNotAbortable() ) {
-                if ( !restToRender.empty() ) {
-                    it->second.downscaleImage->printUnrenderedPixels(roi);
-                }
-                /*
-                   If crashing on this assert this is likely due to a bug of the Trimap system.
-                   Most likely another thread started rendering the portion that is in restToRender but did not fill the bitmap with 1
-                   yet. Do not remove this assert, there should never be 2 threads running concurrently renderHandler for the same roi
-                   on the same image.
-                 */
-                //assert( restToRender.empty() );
-            //}
+            if (!restToRender.empty()) {
+                it->second.downscaleImage->printUnrenderedPixels(roi);
+            }
         }
     }
 #endif

@@ -210,3 +210,4 @@ Code facts found at elaboration (main 72675b236c):
   - Kernel nodes go at the toolbar top level by category (Arithmetic, Constant, ...) with icons, not all behind one entry.
   - For/While loop chevrons: on the right side of the begin node and the left side of the end node, matching the graph's left-to-right flow.
   - For loop must be built like the main graph's loop structures, for familiarity, with a visible iteration/stop control.
+- 2026-12-18 — UAT round 2 fixes gated: m482-g19 (169ca6fb2e) — 1443/1443 ctest, 5 GUI scripts green, AppImage; only the "Collect logs" job failed (github.com unreachable from the runner). Round 3 AppImage + steps staged as build/appimages/Natron-m482-geometry-vop-node.{AppImage,md}.

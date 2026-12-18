@@ -219,3 +219,4 @@ Seven gate failures and weak checks that surfaced on remote gates and in reviews
     - 0 FAILED lines throughout.
   - **Fast full gate 50184461824:** 1421/1422. The one failure was MoonRay `AbortOfALargeFrameReturnsPromptly`, which is out of scope and filed.
   - Next: merge main into the branch, `gh pr ready`, and PR CI.
+- 2026-12-18 — Shipped. PR CI 50239597434 was green (Lint, release and debug builds, tests). Squash-merged as 0332904be6 (PR #702).

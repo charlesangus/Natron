@@ -177,8 +177,20 @@ The other delegates (Cycles, MoonRay) render on the CPU on their own threads.
   Final Samples waits for every frame's final samples.
 
 None of these three changes the rendered image, so editing them does not
-restart a render. They are greyed out when the renderer is Storm, which renders
-in one pass.
+restart a render. They are greyed out when the renderer is Storm, which shows
+each frame only once it is finished.
+
+Storm renders each frame in the passes its render settings ask for: the
+prim's `storm:samples` and `storm:motionBlur`, which USDRenderSettings authors
+from Samples and Motion Blur on its Storm tab. Samples is the one count for
+anti-aliasing and motion blur: each pass samples its pixels at its own place
+and, with Motion Blur, at its own time within the render camera's shutter. The
+last pass, or with Motion Blur the pass nearest the frame, gives the depth,
+primId and other AOVs. A prim without them renders one pass with no motion
+blur. With Motion Blur on and the camera's shutter closed (Shutter Close not
+after Shutter Open), the passes only smooth edges and the node warns of it,
+unless the render settings disable motion blur (`disableMotionBlur`). Changing
+either setting renders the frame again.
 
 The renderer is chosen in this order:
 

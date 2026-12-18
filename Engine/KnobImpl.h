@@ -3296,6 +3296,12 @@ bool
 Knob<T>::dequeueValuesSet(bool disableEvaluation)
 {
     std::map<int, ValueChangedReasonEnum> dimensionChanged;
+    // The dimensions only written with value changes blocked: evaluated blocked, as setValues() does.
+    std::set<int> blockedDimensions;
+    // A key queued at a time is reported by whether it changed the curve, as setValueAtTime() does;
+    // a key queued by setValue() is reported through the curve clone.
+    std::set<int> atTimeKeyDimensions;
+    std::set<int> valueKeyDimensions;
     bool ret = false;
     bool valueWritten = false;
     bool keyWritten = false;
@@ -3309,36 +3315,54 @@ Knob<T>::dequeueValuesSet(bool disableEvaluation)
             write.emplace();
         }
         QMutexLocker k(&_valueMutex);
+        // Mirrors the immediate setValues(): once a dimension changes, it and every later dimension of
+        // the call are evaluated, those written with value changes blocked staying blocked, so each
+        // dimension's links and listeners hear their own dimension and knobChanged runs once.
+        bool changeSinceUnblockedWrite = false;
+        auto noteChange = [&dimensionChanged, &blockedDimensions, &changeSinceUnblockedWrite](const QueuedSetValue& queued, bool changed) {
+            changeSinceUnblockedWrite |= changed;
+            if (!changeSinceUnblockedWrite) {
+                return;
+            }
+            const int dimension = queued.dimension();
+            const bool known = dimensionChanged.count(dimension) != 0;
+            insertDequeuedValueChange(dimensionChanged, dimension, queued.reason());
+            if (!queued.valueChangesBlocked()) {
+                blockedDimensions.erase(dimension);
+                changeSinceUnblockedWrite = false;
+            } else if (!known) {
+                blockedDimensions.insert(dimension);
+            }
+        };
         for (typename std::list<QueuedSetValuePtr>::const_iterator it = _setValuesQueue.begin(); it != _setValuesQueue.end(); ++it) {
-            QueuedSetValueAtTime* isAtTime = dynamic_cast<QueuedSetValueAtTime*>( it->get() );
-            bool blockValueChanges = (*it)->valueChangesBlocked();
+            QueuedSetValueAtTime* isAtTime = dynamic_cast<QueuedSetValueAtTime*>(it->get());
 
             if (!isAtTime) {
                 if ( (*it)->useKey() ) {
+                    valueKeyDimensions.insert((*it)->dimension());
                     CurvePtr curve = getCurve( (*it)->view(), (*it)->dimension() );
                     if (curve) {
                         keyWritten |= curve->addKeyFrame((*it)->key());
                     }
                 } else {
-                    if ( _values[(*it)->dimension()] != (*it)->value() ) {
+                    const bool changed = _values[(*it)->dimension()] != (*it)->value();
+                    if (changed) {
                         _values[(*it)->dimension()] = (*it)->value();
                         _guiValues[(*it)->dimension()] = (*it)->value();
                         valueWritten = true;
-                        if (!blockValueChanges) {
-                            insertDequeuedValueChange(dimensionChanged, (*it)->dimension(), (*it)->reason());
-                        }
                     }
+                    noteChange(**it, changed);
                 }
             } else {
+                atTimeKeyDimensions.insert((*it)->dimension());
                 CurvePtr curve = getCurve( (*it)->view(), (*it)->dimension() );
                 if (curve) {
                     KeyFrame existingKey;
                     const KeyFrame& key = (*it)->key();
                     bool hasKey = curve->getKeyFrameWithTime( key.getTime(), &existingKey );
-                    if (!hasKey || (existingKey.getTime() != key.getTime()) || (existingKey.getValue() != key.getValue()) || (existingKey.getLeftDerivative() != key.getLeftDerivative()) || (existingKey.getRightDerivative() != key.getRightDerivative()) || (existingKey.getLeftWeight() != key.getLeftWeight()) || (existingKey.getRightWeight() != key.getRightWeight())) {
-                        if (!blockValueChanges) {
-                            insertDequeuedValueChange(dimensionChanged, (*it)->dimension(), (*it)->reason());
-                        }
+                    const bool changed = !hasKey || (existingKey.getTime() != key.getTime()) || (existingKey.getValue() != key.getValue()) || (existingKey.getLeftDerivative() != key.getLeftDerivative()) || (existingKey.getRightDerivative() != key.getRightDerivative()) || (existingKey.getLeftWeight() != key.getLeftWeight()) || (existingKey.getRightWeight() != key.getRightWeight());
+                    noteChange(**it, changed);
+                    if (changed) {
                         keyWritten |= curve->addKeyFrame(key);
                     }
                 }
@@ -3355,7 +3379,16 @@ Knob<T>::dequeueValuesSet(bool disableEvaluation)
     if (write) {
         write->finish();
     }
-    cloneInternalCurvesIfNeeded(dimensionChanged);
+    {
+        std::map<int, ValueChangedReasonEnum> clonedDimensions;
+        cloneInternalCurvesIfNeeded(clonedDimensions);
+        for (std::map<int, ValueChangedReasonEnum>::const_iterator it = clonedDimensions.begin(); it != clonedDimensions.end(); ++it) {
+            if (atTimeKeyDimensions.count(it->first) && !valueKeyDimensions.count(it->first)) {
+                continue;
+            }
+            dimensionChanged.insert(*it);
+        }
+    }
 
     clearExpressionsResultsIfNeeded(dimensionChanged);
 
@@ -3365,7 +3398,14 @@ Knob<T>::dequeueValuesSet(bool disableEvaluation)
         beginChanges();
         double time = getCurrentTime();
         for (std::map<int, ValueChangedReasonEnum>::iterator it = dimensionChanged.begin(); it != dimensionChanged.end(); ++it) {
+            const bool blocked = blockedDimensions.count(it->first) != 0;
+            if (blocked) {
+                blockValueChanges();
+            }
             evaluateValueChange(it->first, time, ViewIdx(0), it->second);
+            if (blocked) {
+                unblockValueChanges();
+            }
         }
         endChanges();
     }

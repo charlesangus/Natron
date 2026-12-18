@@ -109,3 +109,5 @@ USDRender's Storm path renders each frame once, through `HydraRender::render`/`w
   - size: M
 
 **Verification gate:** `ctest -R "StormSampling|USDRenderStorm|USDRenderHandoff|USDRender|USDCamera"` green; full debug PR CI green; `Tests/gui/m515_storm_oversample.py` passes under Xvfb and the user approves its screenshots; no GPU-host timing lines.
+
+Shipped: PR #700 squash-merged into main as 5d70624d20 on 2026-12-18 (user OK on the reworked settings panel and restart shots; two review rounds; gate 9 full, targeted gate 10 on main with M866, PR CI green). Also fixed a pre-existing engine bug: a queued multi-dimension knob set whose change was in a blocked dimension never evaluated.

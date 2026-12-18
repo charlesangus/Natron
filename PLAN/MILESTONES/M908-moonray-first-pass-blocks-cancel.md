@@ -1,81 +1,141 @@
 # M908 - MoonRay First Pass Blocks Cancel
 
-Open question: When a MoonRay render is aborted during its first pass, should Natron (1) abandon the pass, so `render()` returns at once while the pass runs to its end on the render thread and its result is dropped, (2) make the first pass much shorter (one sample, small buckets), or (3) do both? This milestone is written around (1), the recommended option. On 2026-12-18 the user deferred M678's review finding 0 to this milestone. The executor recorded that choice as option 1 (inbox, natron-executor-6), but M678's own file records only the deferral, so the choice needs confirming.
-
 A MoonRay render aborted during its first render pass returns only when that pass ends. M857 - MoonRay Deep Abort Timing Flake measured where the time goes (gate run 49961979438, `HydraRender::getStartupTiming()`):
 - the reaper wait was 0 s;
 - `newEngine` took at most 0.015 s;
 - the first pass took 0.65-2.23 s on CI, and up to 3.7 s under repeat load.
 
-The first pass is the first `renderGuarded()` call, which wraps `UsdImagingGLEngine::Render()`, in the path-tracer loop of `RenderThread::renderEngine`'s render (`Engine/Nodes/Scene/HydraRenderImpl.cpp` ~3763-3775 on main 963373c198, where `gStartupFirstPassSeconds` is recorded). MoonRay cannot stop a pass part-way. `RenderCancel::request()` stops the engine, but `render()` still waits in `RenderThread::runAndWait` (~1997-2030) until the job returns.
+The first pass is the first `renderGuarded()` call, which wraps `UsdImagingGLEngine::Render()`, in the path-tracer loop of `RenderThread::renderEngine`'s render (`Engine/Nodes/Scene/HydraRenderImpl.cpp` ~3763-3775 on main 963373c198, where `gStartupFirstPassSeconds` is recorded). `RenderCancel::request()` (~1018) can only call `StopRenderer()`, and hdMoonray does not support it, so a cancel does nothing to a MoonRay pass already running. `render()` still waits in `RenderThread::runAndWait` (~1997-2030) until the job returns.
 
 Two other things depend on the same wait. M678 - MoonRay Hang And SceneWorker Threads added a no-progress watchdog to `runAndWait`: `ProgressWatch::fireIfStalled` cancels the render, then the wait goes on until the job returns. A pass that ignores cancel therefore still blocks the caller (PR #714 review, finding 0). The two abort tests `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` and `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond` fail on this whenever runners are loaded, on branches that touch no render code (see Evidence). Project rule: every renderer cancels quickly on abort.
 
+The user asked for the immediate-abort options at their source to be investigated before anyone chooses to abandon the pass or shorten it (2026-12-18). Phase 908.1 does that investigation and ends with the user's pick. Phases 908.2-908.3 are written for the expected pick, a patch to our MoonRay forks. Phase 908.4 contains the Natron-side abandon. Part of it is needed whatever the pick, because the watchdog's stuck case is a pass that ignores every stop. The rest of it applies only if the user picks it.
+
+## Where the first pass blocks
+
+This section was scouted from the pinned sources on 2026-12-18. The pin is `tools/ci/local/deps/pins-image.json` on main, entry `openmoonray` a0327b80ce35, with hdMoonray at 81e0333027 and arras4_core at 9d549db579. The hdMoonray source was read in the local fork clones (`.local/forks/hdMoonray-*`). The arras4_core source was read from `charlesangus/arras4_core` at the pinned commit through the GitHub API, because no local clone exists.
+
+- **hdMoonray's `hd_moonray` plugin renders out of process.** `ArrasRenderer` runs an Arras session in local mode (`"arras:local"`, `plugin/hd_moonray/ArrasSettings.cc` ~175). The session spawns MoonRay's `execComp` process, which runs `mcrt_computation`. The scene build, the BVH, shader setup and the bucket loops all run in that process, after it receives the scene. The fine-grained cancel checks in MoonRay's render driver (`RenderContext::stopFrame`, the bucket and tile loops) therefore cannot block Natron's wait. After an abort, MoonRay's own work ends when the reaper destroys the engine and Arras stops `execComp`.
+- **What the client-side `Render()` does is the blocking part.** It runs in Natron's process, on the render thread:
+  1. UsdImaging populates the stage, and Hydra syncs every prim. hdMoonray's `Mesh`, `BasisCurves`, `Points`, `Volume`, `Material` and the other prims convert USD data into rdl2 scene objects. This grows with scene size.
+  2. `RenderPass::_Execute` (`lib/hydramoonray/RenderPass.cc` ~56-197) calls `ArrasRenderer::endUpdate` (`plugin/hd_moonray/ArrasRenderer.cc` ~607). On the first pass, `connect()` (~98) calls `SDK::createSession`. That reaches `LocalSession::start` (`arras4_client/lib/client/local/LocalSession.cc` ~518-567), which spawns `execComp`. It then blocks on `mConnectCondition` until the child process has loaded MoonRay's libraries and connected back, with a timeout of 20 s (`CONNECT_TIMEOUT_MS`). All of this runs under `ArrasRenderer::mMutex`. The spawn and the library loading are CPU-bound and disk-bound, so they slow down under runner load, which fits the load-dependent failures listed under Evidence.
+  3. If the engine is not ready yet, `endUpdate` returns with "Waiting for engine". The full scene is serialised (`scene_rdl2::rdl2::BinaryWriter::toBytes`) and sent in the first later pass that finds the engine ready. That call also grows with scene size, and it blocks its own pass in the same way.
+- **Nothing can interrupt any of these steps today.**
+  - hdMoonray's `RenderDelegate` implements `Pause`/`Resume` only. It has no `IsStopSupported`/`Stop`/`Restart`. Natron's comment at ~3979 already records "nor has MoonRay" a stop.
+  - `ArrasRenderer::pause()` only sends a pause to the computation. The connect wait does not check it.
+  - The Arras SDK has no way to cancel a `createSession` call in flight.
+  - Our arras4_core fork already polls an `mConnectCancelled` flag every 100 ms (`CONNECT_POLL_MS`) in `LocalSession::connectProc`, added for the failed-start cleanup in 3b3e189d9 and 9d549db57. Only `start()`'s own failure path sets it. It is the natural hook for an external cancel.
+- **Not yet measured:** how the first pass divides between sync (1), session start (2) and the send (3). The reading above suggests session start dominates on the small test scenes, and sync and the send dominate on heavy ones. Phase 908.1 measures the split.
+
 ## Options
 
-**(1) Abandon the pass on cancel (recommended).**
+These are ranked as the user directed. Phase 908.1 adds measured numbers to each before the user picks.
+
+**(i) Patch our MoonRay forks so a stop is honoured inside the pass (expected route).** There are three parts, which can be taken separately.
+- (i-a) **Asynchronous session start in hdMoonray.**
+  - How it works: `ArrasRenderer::endUpdate` starts `connect()` on its own thread and returns at once with a "Connecting" status, just as it already returns while "Waiting for engine". The first later pass that finds the session connected and its engine ready sends the scene.
+  - Pros:
+    - The biggest block leaves `Render()` altogether, so a first pass costs about a sync.
+    - Every render starts sooner, not just aborted ones.
+    - No cancel path is needed for that step.
+  - Cons and implications:
+    - It adds a thread to `ArrasRenderer`. The destructor must cancel or join that thread, so the reaper's teardown has to wait for it, or cancel it with (i-b).
+    - Natron's `ProgressStall` (~325-350) must treat "Connecting" as a startup status. It is bounded by `kDelegateStartupStall`.
+    - `restartRenderer`, the reconnect paths and `mFailedConnects` must work with a connect still in flight.
+- (i-b) **Cancellable session creation in arras4_core, plus `Stop` in hdMoonray.**
+  - How it works:
+    - arras4_core: add an SDK/`Client` call that sets `LocalSession::mConnectCancelled` and wakes `start()`. `start()` then throws `SessionError` and stops the spawned process through its existing failure path.
+    - hdMoonray: `RenderDelegate` implements `IsStopSupported`/`Stop`/`IsStopped`/`Restart`. `Stop` cancels a connect in flight, and `endUpdate` skips the send while the delegate is stopped. `Restart` clears the flag and reconnects if needed.
+  - Pros:
+    - Natron's existing `RenderCancel::stopEngine` path starts working for MoonRay, with no Natron threading change.
+    - A stopped engine can be kept and restarted (~3669) instead of being discarded. That may avoid respawning `execComp` after every abort, which bears on the 40.8 s slow next render.
+  - Cons and implications:
+    - It changes two forks (arras4_core first, then hdMoonray).
+    - It does not shorten sync or the full-scene send.
+    - Natron's keep-or-discard choice for a stopped MoonRay engine must be revisited, because a session cancelled mid-connect has nothing to restart.
+- (i-c) **Interruptible sync and send.**
+  - How it works:
+    - While the delegate is stopped, the prims' `Sync` returns early with its dirty bits left set, so the render index keeps those prims dirty.
+    - `BinaryWriter` gets a per-object abort check (a scene_rdl2 patch, which means a new fork, since scene_rdl2 is fetched unpatched from upstream today).
+  - Pros: it bounds the abort on heavy scenes too.
+  - Cons and implications:
+    - It touches every prim type, and possibly a new fork.
+    - Hydra's dirty-bit handling must be proven correct for a sync that was cut short. The engine is usually discarded after a cancel anyway, which limits the risk.
+    - Worth doing only if 908.1 shows sync or the send is a large share.
+
+**(ii) An existing in-process API.**
+- Findings from the scout:
+  - `HdRenderDelegate::Stop` is unimplemented in hdMoonray.
+  - `Pause` does not cut the connect wait.
+  - `UsdImagingGLEngine` cannot interrupt its sync.
+  - The Arras SDK cannot cancel `createSession`.
+- The one in-process path is the `hd_moonray_debug` plugin. Its `RndrRenderer` runs MoonRay's `RenderContext` inside Natron and stops it with `stopFrame()` (`plugin/hd_moonray_debug/RndrRenderer.cc` ~307).
+- Pros: no fork change for the render's own stop.
+- Cons and implications:
+  - A MoonRay crash would take Natron down.
+  - Our Arras-only work does not apply to it: DeepFrame bands, forwarded computation errors, "Loading scene".
+  - Its sync blocks in the same way.
+  - Phase 908.1 confirms there is no other in-process API. The expected finding is "none usable".
+
+**(iii) Abandon the pass in Natron (fallback).**
 - How it works:
   - The job's state moves off the caller's stack onto the heap: the request copy, the `RenderCancel`, the progress watch and the outputs.
-  - Once a cancel or a watchdog stall is seen, `runAndWait` stops waiting and returns "cancelled".
-  - The job keeps running on the render thread until the delegate's `Render()` returns. It then takes the existing cancelled-pass path, where `discardEngine` hands the engine to the reaper, and its results are dropped.
-  - The next job on that thread queues behind it, as every job already does. Its caller waits cancellably, and a job that is cancelled while still queued is skipped when its turn comes.
+  - Once a cancel or a watchdog stall is seen, `runAndWait` stops waiting and returns.
+  - The job runs on until `Render()` returns, then takes the cancelled-pass path (`discardEngine`, the reaper), and its results are dropped.
+  - The next job queues behind it, as every job already does. A job cancelled while still queued is skipped.
 - Pros:
-  - `render()` returns within the poll interval (20 ms) of the abort for every delegate, whatever the delegate does.
-  - It also fixes the watchdog's stuck case.
-  - It needs nothing from hdMoonray.
+  - `render()` returns within one poll (20 ms) for every delegate, whatever the delegate does.
+  - It is the only fix for a pass that ignores every stop: the watchdog's stuck case, PR #714 finding 0.
 - Cons and implications:
-  - The abandoned pass keeps using CPU and memory until it ends (seconds), so the next render on that thread starts that much later. That wait is cancellable, but it is real.
-  - Every render job that captures caller-stack state by reference has to be rewritten to copy in and copy out: `render`, `renderWindow`, `recordDeviceWindow`.
-  - A scene write waiting on the render thread's quiesce still waits for the pass, as it does today.
+  - The abandoned pass keeps using CPU and memory until it ends, which delays the next render on that thread.
+  - `render`, `renderWindow` and `recordDeviceWindow` must copy their state in and out.
+  - A scene write waiting on the render thread's quiesce still waits for the pass.
+- **Needed whatever the pick:** the watchdog's stuck case needs it, so Phase 908.4 builds the abandonable jobs and triggers them on a watchdog stall. Triggering them on a user cancel as well is conditional on the user's pick.
 
-**(2) A much shorter first pass.**
-- How it works: MoonRay's first `Render()` renders one sample with small buckets, and later passes go on to the requested samples.
-- Pros:
-  - The abort waits less, and the render uses less CPU after the abort.
-  - No threading change.
-- Cons and implications:
-  - It depends on hdMoonray honouring per-pass settings during progressive rendering. That is unverified.
-  - The measured first pass includes scene sync and Arras session start, which a smaller sample count does not shorten. The gain may be small, and that needs measuring before anyone builds on it.
-  - The bound becomes "however long a one-sample pass takes", which grows with scene size. On a heavy scene or a loaded machine it still exceeds a second.
-  - It does not fix the watchdog's stuck case (finding 0), nor a delegate that hangs.
-
-**(3) Both.**
-- Pros: a prompt return, and less wasted CPU after an abort.
-- Cons and implications:
-  - It is the work of (1) plus the measurement and settings work of (2), and (2) carries the hdMoonray risk above.
-  - (2) can follow later as its own milestone if (1)'s abandoned passes turn out to cost too much.
+A shorter first pass (one sample, small buckets) is not on the list. The scout shows the samples are rendered in `execComp`, not in the blocking call, so a lower sample count would not shorten the wait.
 
 ## Scope
 
 **In:**
-- `RenderThread` jobs can be abandoned. The state a job touches is heap-held and shared between the caller and the render thread. The caller returns within one poll of a cancel or a watchdog stall, without waiting for the job.
-- `HydraRender::render`, `renderWindow` and `recordDeviceWindow` (the CPU-thread render paths) run on it for delegates other than Storm.
-- M678's no-progress watchdog returns its stall failure at once, even when the job ignores the cancel.
-- Tests:
-  - a test-only task that ignores cancel, on its own and under the watchdog;
-  - a render queued behind an abandoned pass that is cancelled while queued;
-  - the two MoonRay abort tests passing under repeat load with their 1 s bounds unchanged.
-- A diagnosis of the 40.8 s / "3451 passes" next-render form seen after a reaped session's teardown.
+- Phase 908.1:
+  - a measured split of the blocking `Render()` calls (sync, session start, send), idle and under load, on the two abort tests' scenes and one heavy scene;
+  - the ranked options updated with the numbers;
+  - the user's pick.
+- On the expected pick (i):
+  - an arras4_core fork change, so a session creation in flight can be cancelled;
+  - an hdMoonray fork change: asynchronous connect, plus `Stop`/`Restart`;
+  - interruptible sync and send, if 908.1 shows they matter;
+  - the pin bump (fork branches, openmoonray gitlinks, `pins-image.json`, mirror snapshot, dev image);
+  - the Natron side: `ProgressStall`'s statuses, and keep or discard for a stopped engine.
+- Always: abandonable `RenderThread` jobs triggered by M678's no-progress watchdog, so a stall returns at once even when the task ignores cancel. This is tested with a test-only task that ignores cancel, alone and under the watchdog.
+- On a user cancel, abandon only if the user picks (iii), or if (i) misses the 1 s bound under repeat load.
+- The two MoonRay abort tests pass under repeat load with their 1 s bounds unchanged.
+- A diagnosis of the 40.8 s / "3451 passes" next render seen after a reaped session's teardown.
 
 **Out:**
-- A shorter first pass (option 2), unless the user picks (2) or (3).
+- A shorter first pass: the samples render out of process, so it cannot shorten the wait (see Options).
+- MoonRay's in-process render driver cancel checks (bucket and tile loops, `RenderContext::stopFrame`). They run in `execComp` and do not block Natron.
+- Switching Natron to the `hd_moonray_debug` in-process plugin.
 - Widening either 1 s bound, or calibrating it against runner load (suggested in the inbox for M571/M579's gates). Rejected because renders must cancel fast.
 - The Storm thread and `withRender`/`withContext`: Storm stops between its passes, and its jobs hold the GL context.
 - `ProgressiveRender`'s own worker thread, which already detaches on reset.
 - The MoonRay deep tolerance flakes (`OpacityOnly*`, `VolumeCompressionResMergesFogSamples`, `FogBehindAPresenceCard*`) and `NatronUtilityRasterPart4` (M835 - Gate Flakes And Weak Checks).
 
 **Edge cases:**
-- **A cancel arrives while the job is still queued:** the job is marked abandoned, never runs, and the caller returns at once.
-- **Several renders are abandoned back to back:** each queued job runs in turn, or is skipped if it was cancelled before it started. The thread is never re-entered and never runs two jobs at once, so the engine cache keeps a single user.
-- **An abandoned job ends with a result:** the result is dropped. The engine follows the cancelled-pass path (`discardEngine` ~2123, onto the reaper for Cycles/MoonRay).
-- **An abandoned job throws:** the exception is caught on the thread and dropped, as today.
-- **Process exit and `releaseAllCpuEnginesAndWait`:** these drain the queue, so they wait for an abandoned pass. That is acceptable at exit.
+- **A stop arrives while `execComp` is starting:** the connect is cancelled, the spawned process is stopped, and the engine is discarded. Nothing is left that could restart.
+- **A stop arrives after the scene was sent:** the computation is paused or the session ends as the engine goes. Today that already ends `execComp`'s work.
+- **The asynchronous connect fails or times out (20 s):** `mFailedConnects` and the reconnect retries behave as they do today, and the status reports "Disconnected".
+- **The engine is destroyed while a connect is in flight:** the destructor cancels and joins the connect thread. The reaper absorbs that wait; when its capacity is full (8), the engine is destroyed inline, as in M857.
+- **A cancel arrives while an abandonable job is still queued:** the job never runs, and the caller returns at once.
+- **Several jobs are abandoned back to back:** each runs in turn, or is skipped if it was cancelled before it started. The thread never runs two jobs at once.
+- **An abandoned job ends with a result, or throws:** the result or exception is dropped. The engine follows the cancelled-pass path (`discardEngine` ~2123).
 - **The request's `aborted` callback:** it is polled only on the calling thread, so the heap copy of the request carries no callback.
 - **The watchdog fires on a pass that later ends normally:** the result is dropped, and the stall failure stands.
-- **The reaper's capacity is full (8):** the engine is destroyed inline, as in M857. Unchanged.
+- **Process exit and `releaseAllCpuEnginesAndWait`:** these drain the queue and wait for an abandoned pass. That is acceptable at exit.
 
 **Assumptions:**
-- Nothing the render-thread side of a job touches after an abandon lives on the caller's stack, other than what this milestone moves to the heap. The `Request` payload (`ScenePayload`) owns its layers when copied.
+- Natron uses the `hd_moonray` (Arras) plugin in local mode, so every render runs in an `execComp` child process (`kMoonRayRendererId` "HdMoonrayRendererPlugin", `Engine/Nodes/Scene/MoonRayAovs.h`).
+- The first pass's `endUpdate` usually finds the engine not ready, so the full-scene send lands in a later pass. 908.1.T1 confirms this.
 - The 3451 "passes" of the slow next render are `entry.trace.passes`, which counts the poll loop's `Render()` calls (~3764), not samples.
 
 ## Evidence
@@ -96,9 +156,120 @@ Failures of `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (Large) and
 - **50372437503:** M852 PR CI. Large failed, then passed on retry. It also fails then passes in main's last three CI runs.
 - **50379153183:** M678 repeat run. Large failed on rerun, and the Deep repeat stopped at iteration 1. First pass 1.68-1.92 s under load, and the abort took 0.12 s on an idle runner.
 
-## Phase 908.1: Abandonable render jobs
+## Phase 908.1: Investigate immediate-abort options
 
-- [ ] M908.P1.T1 — Heap-held jobs that a caller can abandon on `RenderThread`
+- [ ] M908.P1.T1 — Measure where the blocking `Render()` calls spend their time
+  - files: `Tests/Scene/USDRenderMoonRay_Test.cpp` (`AbortOfALargeFrameReturnsPromptly` ~617), `Tests/Scene/CancelLatencyTestUtils.h` (`renderAbortedIntoFirstPass` ~48), `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond` (same file), `Engine/Nodes/Scene/HydraRenderImpl.cpp` (first-pass timing ~3763-3775); read-only in the forks: `plugin/hd_moonray/ArrasRenderer.cc` (`connect` ~98, `endUpdate` ~607), `arras4_client/lib/client/local/LocalSession.cc` (`start` ~518)
+  - approach:
+    - Run both abort tests, plus one unaborted render of a heavy scene (`.local/Kitchen_set` or the Lobby scene) at 2 samples. Do this idle, then with 4 test processes in parallel. Each run happens in the dev image, one at a time, because natron-dev is single-tenant.
+    - Time the three steps inside the blocking calls without a fork rebuild:
+      - `strace -f -tt -e trace=execve,accept4,accept,connect,clone3` on the test process, if the image has strace, gives `execComp`'s spawn time and when the child connects back;
+      - `HDM_LOG_FILE=stderr` gives the `Arras connect`/`endConnect`/`sendUpdate`/`endSendUpdate` order;
+      - Natron's own `gStartupFirstPassSeconds`, and a per-pass duration added to the trace, give the totals.
+      - If strace is missing, push an unpinned probe branch of hdMoonray that adds steady-clock stamps to `hdmLogArras`/`hdmLogSyncStart`, and build it only in a throwaway image.
+    - Record for each run: sync seconds, session-start seconds, the pass that sends the scene and its serialise-and-send seconds.
+    - Confirm the scout's reading that no MoonRay render work runs in Natron's process.
+  - verify: A table in `## Findings` (added below `## Evidence`) gives the three numbers for each scene and load level, with the commands used, so anyone can re-run them. Every number comes from a run, not an estimate.
+  - size: M
+
+- [ ] M908.P1.T2 — Rank the options with the measurements and confirm no in-process API exists
+  - files: this milestone file (`## Options`, `## Findings`); read-only: hdMoonray `lib/hydramoonray/RenderDelegate.{h,cc}`, `plugin/hd_moonray_debug/RndrRenderer.cc`; arras4_core `arras4_client/lib/sdk/sdk.{h,cc}`, `arras4_client/lib/client/api/Client.{h,cc}`, `arras4_client/lib/client/local/LocalSessions.{h,cc}`; USD `pxr/usdImaging/usdImagingGL/engine.h`
+  - approach:
+    - Confirm or refute each (ii) finding against the pinned headers: `Stop`, `Pause`, any cancel or timeout on `createSession`/`waitForEngineReady`, any interrupt on `UsdImagingGLEngine`.
+    - For (i-a), (i-b) and (i-c), estimate the abort latency each would leave from T1's numbers. List the files each one touches in each fork, and any new fork it needs (scene_rdl2 for (i-c)).
+    - For (iii), keep the watchdog part as required work.
+    - Rewrite `## Options` with a recommendation, its pros and cons, and the abort bound it should reach, idle and loaded.
+  - verify: `## Options` names a recommended combination. Each option states the measured or derived latency it leaves, and the fork files it touches, which are checked to exist at the pinned commits.
+  - size: S
+
+- [ ] M908.P1.T3 — Checkpoint: findings report to the user and their pick
+  - files: this milestone file (`## Decisions`; and Phases 908.2-908.4, which are trimmed to the pick)
+  - approach:
+    - PM step: send the user the T1 table and the T2 ranking, with the trade-offs of each option, and ask which to build. The choices are: (i-a), (i-b) and/or (i-c); (iii) on a user cancel too; or a combination.
+    - Record the answer as a dated user decision.
+    - Drop the conditional tasks the pick excludes, and drop the "if picked" wording from the rest.
+    - No implementation starts before this task is done.
+  - verify: `## Decisions` has the user's dated pick. Every task left in Phases 908.2-908.4 is either required by that pick or unconditional (the watchdog work).
+  - size: S
+
+## Phase 908.2: Fork patch (expected route; trimmed at the checkpoint)
+
+- [ ] M908.P2.T1 — arras4_core: cancel a session creation in flight
+  - files: fork `charlesangus/arras4_core`, new branch from 9d549db57 (e.g. `natron/m908-cancel-connect`): `arras4_client/lib/client/local/LocalSession.{h,cc}` (`start` ~518, `connectProc`, `mConnectCancelled`), `arras4_client/lib/client/local/LocalSessions.{h,cc}`, `arras4_client/lib/client/api/Client.{h,cc}`, `arras4_client/lib/sdk/sdk.{h,cc}`, `arras4_client/lib/sdk/sdk_impl.h`
+  - approach:
+    - Add `SDK::cancelCreateSession()`, which goes through `Client` to the `LocalSession` being started. It sets `mConnectCancelled` and wakes `start()`, whose wait loop also checks the flag.
+    - `start()` throws `SessionError("session creation cancelled")` through its existing catch, which abandons the session and stops the spawned process.
+    - `connectProc` already exits within `CONNECT_POLL_MS` (100 ms).
+    - `createSession` returns an empty id, or rethrows, as it does on a failed connect.
+    - Keep the change additive. Without a cancel, behaviour is unchanged.
+  - verify:
+    - The fork builds in the image (the 908.2.T4 pin build).
+    - A Natron-side gtest in T3's test file, which calls the SDK through hdMoonray's `Stop`, shows a stop during `execComp`'s start returns within 0.2 s, and that no `execComp` is left running afterwards (check `/proc` for the child pid).
+    - Use the bundled old gtest: `INSTANTIATE_TEST_CASE_P` only, no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`.
+  - size: M
+
+- [ ] M908.P2.T2 — hdMoonray: asynchronous connect, `Stop` and `Restart`
+  - files: fork `charlesangus/hdMoonray`, new branch from 81e0333027: `plugin/hd_moonray/ArrasRenderer.{h,cc}` (`connect` ~98, `endUpdate` ~607, `restartRenderer`, destructor), `lib/hydramoonray/Renderer.h` (stop/restart interface), `lib/hydramoonray/RenderDelegate.{h,cc}` (`IsStopSupported`, `Stop`, `IsStopped`, `Restart` beside `Pause` ~242), `lib/hydramoonray/NullRenderer.h`, `plugin/hd_moonray_debug/RndrRenderer.{h,cc}` (implements the new interface with `stopFrame`)
+  - approach:
+    - The asynchronous connect is (i-a), if picked.
+      - When `endUpdate` finds no session, it starts `connect()` on a member `std::thread`, sets the status to "Connecting", and returns.
+      - Later `endUpdate` calls see the connect finish, then follow today's "Waiting for engine" and send path.
+      - `mMutex` is held only around state changes, never across the connect wait.
+    - `Stop` and `Restart` are (i-b), if picked.
+      - `Stop(blocking)` sets a stopped flag, calls T1's `cancelCreateSession()` if a connect is in flight, and pauses a running computation. It returns true.
+      - While stopped, `endUpdate` sends nothing.
+      - `Restart` clears the flag and resumes the computation. If the connect was cancelled, it reconnects on the next `endUpdate`.
+    - The destructor cancels and joins the connect thread before `mFbReceiver` is reset.
+  - verify:
+    - The image builds at T4's pin.
+    - `HDM_LOG_FILE=stderr` on `AbortOfALargeFrameReturnsPromptly` shows `Arras connect` after the first `Render()` returned.
+    - The first-pass time printed by the test falls to the sync time measured in 908.1.T1.
+    - `ctest -R 'MoonRay'` passes.
+  - size: L
+
+- [ ] M908.P2.T3 — (only if picked at the checkpoint) Interruptible sync and full-scene send
+  - files: hdMoonray `lib/hydramoonray/GeometryMixin.cc`, `Mesh.cc`, `BasisCurves.cc`, `Points.cc`, `Volume.cc`, `Material.cc`, `Instancer.cc`, `RenderDelegate.{h,cc}`; `plugin/hd_moonray/ArrasRenderer.cc` (the `BinaryWriter::toBytes` call in `endUpdate`); scene_rdl2 `lib/scene/rdl2/BinaryWriter.{h,cc}`, which needs a new `charlesangus/scene_rdl2` fork with `.gitmodules` repointed
+  - approach:
+    - Each prim's `Sync` checks the delegate's stopped flag on entry and between its expensive steps. When stopped, it returns with `*dirtyBits` left as they are, so the render index keeps the prim dirty.
+    - `BinaryWriter` takes an abort callback that it checks between objects. A cut-short serialise sends nothing and leaves `mFirstMessageSent` false.
+  - verify: In the heavy-scene run from 908.1.T1, with an abort 200 ms into the sync and another 200 ms into the send, the blocking call returns within 0.3 s in both cases. An unaborted render afterwards gives the same image as before the change (existing MoonRay goldens pass).
+  - size: L
+
+- [ ] M908.P2.T4 — Pin bump: fork branches, super-repo gitlinks, mirror snapshot, dev image
+  - files: forks `charlesangus/arras4_core`, `charlesangus/hdMoonray` (and `charlesangus/scene_rdl2` if T3 is picked), `charlesangus/openmoonray` (`natron/v2026.29.1` line: gitlinks and `.gitmodules`), `tools/ci/local/deps/pins-image.json` (`openmoonray`: `commit`, `submodule_commits`, `version`, `asset`, `sha256`), `tools/ci/local/README.md` ("MoonRay layer" fork list)
+  - approach:
+    - PM step, following "To move the pin" in `tools/ci/local/README.md`:
+      1. Push the submodule forks first.
+      2. Bump openmoonray's gitlinks and push. Check the PLAN.md note on the diverged `natron/v2026.29.1` and `-m496` branches, and merge with no force-push.
+      3. Update `pins-image.json`. Run `python3 -I tools/ci/local/deps/mirror.py --snapshot-only openmoonray <empty dir>` for the sha256, then `mirror.py upload openmoonray`.
+      4. Dispatch `dev-image.yml` and recreate natron-dev from the new ghcr tag.
+    - Update the README's fork list with what the forks now carry.
+  - verify:
+    - `dev-image.yml` succeeds.
+    - The image's `/opt/moonray/SOURCE` lists the new commits.
+    - The pinned commits are on published fork branches: `git ls-remote` shows each one on a `natron/` branch.
+  - size: S
+
+## Phase 908.3: Natron consumes the fork's stop
+
+- [ ] M908.P3.T1 — Natron's MoonRay engine handling with a delegate that can stop
+  - files: `Engine/Nodes/Scene/HydraRenderImpl.cpp` (`RenderCancel::stopEngine` ~1097, `entry.stopped` and `discardEngine` after a cancelled pass ~3950-3990, `RestartRenderer` ~3669, `ProgressStall::stalled` ~333-350, the `kMoonRayWaitingForEngine` and `kMoonRayLoadingScene` constants ~213-220), new `Tests/Scene/USDRenderMoonRayCancel_Test.cpp` or a case in `Tests/Scene/USDRenderMoonRay_Test.cpp`, `Tests/CMakeLists.txt`
+  - approach:
+    - Add a "Connecting" annotation, which `ProgressStall` bounds with `kDelegateStartupStall`.
+    - Keep or discard after a stopped MoonRay pass:
+      - If the session was connected and the scene sent, keep the stopped engine and restart it at the next render. Remove the "nor has MoonRay" wording at ~3979.
+      - If the connect was cancelled, discard the engine.
+      - If 908.1 or this task shows that keeping the engine gives a wrong first frame (old pixels), discard it always, and record why in `## Decisions`.
+    - Update the comment at ~3975-3981 that says MoonRay has no stop.
+  - verify: New old-gtest cases (no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`):
+    - an abort 50 ms into the first `Render()` returns within 0.3 s, and `HydraRender::getStartupTiming()` shows the cancel bit for "after newEngine" set;
+    - an abort after the first frame returns within 0.3 s, and the next render at `pixelSamples(2)` succeeds without a new `execComp` when the engine was kept;
+    - `ctest -R 'USDRender|HydraRender|MoonRay'` passes.
+  - size: M
+
+## Phase 908.4: Abandonable render jobs (watchdog always; user cancel only if picked)
+
+- [ ] M908.P4.T1 — Heap-held jobs that a caller can abandon on `RenderThread`
   - files: `Engine/Nodes/Scene/HydraRenderImpl.cpp` (`class RenderThread` ~1923, `post` ~1960, `runAndWait` ~1997, `run`; `class RenderCancel` ~1018), `Engine/Nodes/Scene/HydraRenderImpl.h` (test hook declaration), new `Tests/Scene/HydraRenderAbandon_Test.cpp`, `Tests/CMakeLists.txt`
   - approach:
     - Add a shared job state, held by a `std::shared_ptr`. It holds:
@@ -106,19 +277,23 @@ Failures of `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (Large) and
       - an `abandoned` atomic;
       - the done promise and the failure string;
       - a `std::shared_ptr<RenderCancel>`.
-    - Add a `runAbandonable(state, error, whileWaiting)` alongside `runAndWait`. The posted lambda captures only the `shared_ptr`, and skips `run` if `abandoned` is already set when the job starts.
-    - The caller polls every 20 ms. Once `cancel->requested()` is true, it sets `abandoned` and returns false with "The render was cancelled." in `*error`, without waiting for the job. A job that finished in the same poll is still taken as finished.
+    - Add a `runAbandonable(state, error, whileWaiting, abandonOnCancel)` alongside `runAndWait`. The posted lambda captures only the `shared_ptr`, and skips `run` if `abandoned` is already set when the job starts.
+    - The caller polls every 20 ms.
+      - On a watchdog stall it always sets `abandoned` and returns.
+      - On `cancel->requested()` it does so only when `abandonOnCancel` is set. That is false unless the checkpoint picked (iii).
+      - A job that finished in the same poll is still taken as finished.
     - Keep `runAndWait` for the Storm and context jobs.
     - `RenderCancel` must outlive both sides, so callers make it with `std::make_shared`. `Attachment` keeps its raw-pointer contract within the job.
-    - Add a test-only hook, e.g. `HydraRender::runOnCpuThreadForTests(std::function<void(const std::function<bool()>& cancelled)> task, const std::function<bool()>& aborted, std::string* error)`. It runs `task` as an abandonable job on the CPU render thread, and returns how long the caller waited after the abort.
+    - Add a test-only hook, e.g. `HydraRender::runOnCpuThreadForTests(std::function<void(const std::function<bool()>& cancelled)> task, const std::function<bool()>& aborted, bool abandonOnCancel, std::string* error)`. It runs `task` as an abandonable job on the CPU render thread, and returns how long the caller waited.
   - verify: New gtests in `HydraRenderAbandon_Test.cpp`. Use the bundled old gtest: `INSTANTIATE_TEST_CASE_P` only, no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`.
-    - A task that sleeps 3 s and ignores cancel, aborted at 100 ms: the hook returns within 0.2 s of the abort with "cancelled".
+    - With `abandonOnCancel`, a task that sleeps 3 s and ignores cancel, aborted at 100 ms: the hook returns within 0.2 s of the abort with "cancelled".
+    - Without it, the same task returns only once the task has ended. This keeps today's behaviour when (iii) is not picked.
     - A second task posted straight after starts only once the first has ended, and an abort while it is queued returns within 0.2 s.
     - A task cancelled while queued never runs (a flag it would set stays unset).
     - A task that finishes before any abort returns its result as before.
   - size: L
 
-- [ ] M908.P1.T2 — CPU-thread render paths copy in and out of the job state
+- [ ] M908.P4.T2 — CPU-thread render paths copy in and out of the job state
   - files: `Engine/Nodes/Scene/HydraRenderImpl.cpp` (`render` ~5240-5275, `renderWindow` ~5351-5400, `recordDeviceWindow` ~5521-5700, `pollAborted` ~5202)
   - approach:
     - For requests routed to a non-GL `RenderThread`, build the job state with copies of everything the job reads:
@@ -129,18 +304,17 @@ Failures of `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (Large) and
     - `pollAborted` drives the shared `RenderCancel`.
     - The job's `ExportAbortScope` and `renderEngine(..., cancel.get(), ...)` take the heap cancel.
     - Requests routed to the Storm thread keep `runAndWait` unchanged.
-    - Leave the cancelled-pass handling (`discardEngine`, reaper) as it is. An abandoned MoonRay job still discards its engine when its `Render()` returns.
+    - Leave the cancelled-pass handling (`discardEngine`, reaper) as it is.
   - verify:
     - `ctest -R 'USDRender|HydraRender|NatronUtility|Cycles|MoonRay'` passes.
-    - `AbortOfALargeFrameReturnsPromptly` and `AnAbortedDeepRenderReturnsWithinASecond` print an abort latency under 0.1 s on an idle run.
     - Review confirms that no job lambda on these paths captures a caller-stack variable by reference.
   - size: L
 
-- [ ] M908.P1.T3 — The no-progress watchdog returns at once on a job that ignores cancel
+- [ ] M908.P4.T3 — The no-progress watchdog returns at once on a job that ignores cancel
   - files: `Engine/Nodes/Scene/HydraRenderImpl.cpp` (`ProgressWatch`, `fireIfStalled` ~1265-1305 on M678's branch, its use in `runAndWait` ~2215-2260), `Tests/Scene/HydraRenderWatchdog_Test.cpp` (from M678)
   - approach:
     - Move the `ProgressWatch` into the abandonable job state, so the render thread's `_watch` pointer refers to heap memory that outlives the caller.
-    - When `fireIfStalled` returns a failure, `runAbandonable` marks the job abandoned and returns the stall failure at once. It does not wait for the job, as it does today.
+    - When `fireIfStalled` returns a failure, `runAbandonable` marks the job abandoned and returns the stall failure at once, whatever `abandonOnCancel` is set to.
     - Keep the "made no progress for N s and was stopped" text and the log paths.
   - verify: A new case in `HydraRenderWatchdog_Test.cpp`, using old gtest only:
     - `setNoProgressLimit(200 ms)`, then a task under `watchedForTests` (or T1's hook armed as a MoonRay render) that sleeps 5 s, ignores cancel and reports no progress.
@@ -149,26 +323,35 @@ Failures of `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (Large) and
     - M678's existing watchdog cases still pass.
   - size: M
 
-## Phase 908.2: Abort tests and the slow next render
-
-- [ ] M908.P2.T1 — MoonRay render queued behind an abandoned pass
-  - files: `Tests/Scene/USDRenderMoonRay_Test.cpp` (near `AbortOfALargeFrameReturnsPromptly` ~617 and `AReleasedEngineDoesNotBlockTheRenderThread` ~703), `Tests/Scene/CancelLatencyTestUtils.h` (`renderAbortedIntoFirstPass` ~48)
+- [ ] M908.P4.T4 — (only if (iii) is picked, or (i) misses the bound under load) Abandon on a user cancel
+  - files: `Engine/Nodes/Scene/HydraRenderImpl.cpp` (the `render`, `renderWindow` and `recordDeviceWindow` call sites of `runAbandonable`), `Tests/Scene/USDRenderMoonRay_Test.cpp` (near `AReleasedEngineDoesNotBlockTheRenderThread` ~703)
   - approach:
+    - Pass `abandonOnCancel = true` for non-Storm delegates.
     - Add a `USDRenderMoonRayTest` test. Abort a large-frame render of owner A into its first pass. Straight away, render owner B and abort it at 100 ms while it waits behind A's abandoned pass. Expect both aborts to return within 1 s.
     - A third, unaborted render at `pixelSamples(2)` then succeeds.
-    - In both existing abort tests, add to the `[ ABORT    ]` lines whether the pass was abandoned, i.e. the job was still running when `render()` returned. Expose this through `HydraRender::getStartupTiming()` or a counter.
-    - Keep both 1 s bounds. Old gtest only.
+    - Old gtest only.
   - verify: `ctest -R USDRenderMoonRay` passes. The new test prints both abort latencies.
   - size: M
 
-- [ ] M908.P2.T2 — Diagnose the 40.8 s next render after a reaped session's teardown
-  - files: `Tests/Scene/USDRenderMoonRay_Test.cpp` (`AbortOfALargeFrameReturnsPromptly`, the "render after abort" phase ~645-665), `Engine/Nodes/Scene/HydraRenderImpl.cpp` (`targetSamplesOf`, MoonRay settings handling in `makeEngine` ~3249-3260 and ~3368-3390)
+## Phase 908.5: Abort tests and the slow next render
+
+- [ ] M908.P5.T1 — The abort tests report what ended the wait
+  - files: `Tests/Scene/USDRenderMoonRay_Test.cpp` (`AbortOfALargeFrameReturnsPromptly` ~617), the Deep abort test in the same file, `Tests/Scene/CancelLatencyTestUtils.h`, `Engine/Nodes/Scene/HydraRenderImpl.cpp` (`getStartupTiming` ~6088)
+  - approach:
+    - Add to the `[ ABORT    ]` lines how the wait ended: the delegate stopped (fork route), the job was abandoned (Phase 908.4), or the pass ended on its own. Also add the first-pass seconds. Expose these through `HydraRender::getStartupTiming()`.
+    - Keep both 1 s bounds. Old gtest only.
+  - verify: `ctest -R USDRenderMoonRay` passes and prints the new fields.
+  - size: S
+
+- [ ] M908.P5.T2 — Diagnose the 40.8 s next render after a reaped session's teardown
+  - files: `Tests/Scene/USDRenderMoonRay_Test.cpp` (`AbortOfALargeFrameReturnsPromptly`, the "render after abort" phase ~645-665), `Engine/Nodes/Scene/HydraRenderImpl.cpp` (`targetSamplesOf`, MoonRay settings handling in `makeEngine` ~2484 and ~3249-3260, ~3368-3390)
   - approach:
     - Extend the "next render" `[ ABORT    ]` line:
       - `result.trace.samples`;
       - the new engine's target samples;
       - the time to the first pass;
-      - whether the reaper was still destroying the old session (`EngineReaper::isIdle()`) when the render began.
+      - whether the reaper was still destroying the old session (`EngineReaper::isIdle()`) when the render began;
+      - whether the engine was kept and restarted (Phase 908.3).
     - Rename "passes" to "polls" in that line. `trace.passes` counts `Render()` calls.
     - If the new engine is shown keeping the aborted render's 4096 samples, fix how MoonRay settings reach a new engine. If the time is CPU contention with the old session's teardown, record that in `## Decisions`. Then add a bound: the next render at 2 samples finishes within 10 s.
   - verify:
@@ -177,15 +360,17 @@ Failures of `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (Large) and
   - size: M
 
 **Verification gate:**
+- The dev image built from the new `pins-image.json` entry is the one the gates use (fork route).
 - A remote gate passes: `tools/ci/remote/build.sh release --tests --repeat-test '^USDRenderMoonRayTest$:20'`.
 - A follow-up run passes `--repeat-test '^USDRenderMoonRayDeepTest$:20'`. `build.sh` takes one `--repeat-test`.
 - No iteration has a FAILED line (grep FAILED; don't count PASSED).
-- Every printed abort latency is under 1 s.
+- Every printed abort latency is under 1 s, and the printed reason is the one the pick predicts.
 - PR CI (debug) is green.
-- `HydraRenderAbandon_Test` and `HydraRenderWatchdog_Test` pass in the full ctest.
+- `HydraRenderAbandon_Test`, `HydraRenderWatchdog_Test` and the Phase 908.3 cancel tests pass in the full ctest.
 
 ## Decisions
 
 - 2026-12-17 — Release fix only in M857 (user). The first-pass wait goes to this follow-up. The options put to the user were: abandon the pass, a shorter first pass, both, or M857's fix alone. The two abort tests stay known flakes until this lands.
-- 2026-12-18 — M678's review finding 0 is deferred here (user): a render that ignores cancel still blocks `runAndWait` after the watchdog fires. This milestone covers that case, with a test using a task that ignores cancel. The executor's note records option 1 (abandon with heap-held state) as the user's choice. That choice is unconfirmed; see Open question.
-- 2026-12-18 — Planned around option 1 (planner). It is the only option that bounds the abort independently of the delegate and of scene size, and it also fixes the watchdog case. Option 2 can follow as its own milestone if abandoned passes cost too much.
+- 2026-12-18 — M678's review finding 0 is deferred here (user): a render that ignores cancel still blocks `runAndWait` after the watchdog fires. This milestone covers that case, with a test using a task that ignores cancel (908.4.T1, 908.4.T3).
+- 2026-12-18 — (user) Investigate other solutions before choosing abandon/shorten, e.g. patching our fork to allow immediate aborts.
+- 2026-12-18 — Replanned (planner) after scouting the pinned forks. The blocking call is hdMoonray's client side: Hydra sync, the Arras session start (`LocalSession::start` waiting for `execComp` to connect back) and the full-scene send. MoonRay's own render loops run in `execComp`, so a shorter first pass is dropped from the options. The fork patch is the expected route. Natron-side abandon stays as the fallback, and is built regardless for the watchdog's stuck case. The checkpoint at 908.1.T3 gets the user's pick before any implementation.

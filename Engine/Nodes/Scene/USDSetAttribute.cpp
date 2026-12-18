@@ -200,7 +200,8 @@ USDSetAttribute::initializeKnobs()
     mode->setHintToolTip(tr("What the node does with the attribute on each matched prim. Add and Multiply take the "
                             "numeric types only (int, uint, half, float, double and their vectors and colours), and "
                             "combine with each prim's own value: the value it has in the input, its schema's "
-                            "fallback when nothing is authored."));
+                            "fallback when nothing is authored. Bool, string, token and asset path "
+                            "attributes take only Replace and Remove."));
     {
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption("replace", tr("Replace").toStdString(),
@@ -479,7 +480,7 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
 
         return eStatusFailed;
     }
-    if (upstream.isEmpty() || PrimSelector::isBlank(pattern) || name.empty() || !value) {
+    if (upstream.isEmpty() || PrimSelector::isBlank(pattern) || name.empty() || (!value && (mode != eModeRemove))) {
         *outputScene = upstream;
         clearPersistentMessage(false);
 
@@ -498,9 +499,9 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
 
         return eStatusFailed;
     }
-    const PXR_NS::SdfValueTypeName scalarType = SchemaKnobMapper::getValueTypeName(description);
+    const PXR_NS::SdfValueTypeName scalarType = value ? SchemaKnobMapper::getValueTypeName(description) : PXR_NS::SdfValueTypeName();
     const QString attributeText = QString::fromStdString(attributeName);
-    const bool valueAnimated = SceneNodeAuthoring::isAnimated(value);
+    const bool valueAnimated = value && SceneNodeAuthoring::isAnimated(value);
     std::vector<double> sampleFrames;
     {
         SceneLayerEdit range;
@@ -557,7 +558,7 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
             if (primvar && !defined) {
                 target.array = present && present.GetTypeName().IsArray();
             }
-            if (defined) {
+            if (defined && (mode == eModeReplace)) {
                 target.array = primvar && defined.GetTypeName().IsArray();
                 const PXR_NS::SdfValueTypeName authoredType = target.array ? scalarType.GetArrayType() : scalarType;
                 // An opinion of another type than the schema's would not compose as the schema's attribute.
@@ -582,6 +583,16 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
                 }
             }
             if (combining) {
+                const PXR_NS::SdfValueTypeName presentType = present.GetTypeName();
+                const PXR_NS::SdfValueTypeName presentElementType = (primvar && presentType.IsArray()) ? presentType.GetScalarType() : presentType;
+                if (presentElementType != scalarType) {
+                    failures += tr("%1 on %2 is a %3 attribute, but the Value Type is %4.")
+                                    .arg(attributeText)
+                                    .arg(primText)
+                                    .arg(QString::fromStdString(presentElementType.GetAsToken().GetString()))
+                                    .arg(QString::fromStdString(scalarType.GetAsToken().GetString()));
+                    continue;
+                }
                 target.animated = (valueAnimated || present.ValueMightBeTimeVarying()) && !target.uniform;
                 target.frames = target.animated ? sampleFrames : std::vector<double>(1, layerKey.firstFrame);
                 bool missing = false;
@@ -624,7 +635,9 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
             }
             targets.push_back(target);
         }
-        existing = USDSetAttributeLookup::lookup(stage, matches, name, primvar);
+        if (mode == eModeReplace) {
+            existing = USDSetAttributeLookup::lookup(stage, matches, name, primvar);
+        }
     }
     if (!failures.isEmpty()) {
         *errorMessage = failures.join(QLatin1Char('\n')).toStdString();
@@ -637,7 +650,7 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
     if (!referenceWarnings.empty()) {
         warnings += QString::fromStdString(referenceWarnings);
     }
-    if (existing.found) {
+    if (existing.found && (mode == eModeReplace)) {
         const QString chosenText = QString::fromStdString(scalarType.GetAsToken().GetString());
         const QString existingType = QString::fromStdString(existing.typeName);
         const QString primText = QString::fromStdString(existing.primPath);

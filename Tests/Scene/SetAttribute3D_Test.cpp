@@ -777,3 +777,81 @@ TEST_F(SetAttribute3DTest, ATweakOfAMissingPrimvarFollowsIgnoreMissing)
     EXPECT_FLOAT_EQ(2.f, values[0]);
     EXPECT_FALSE(bool(PXR_NS::UsdGeomPrimvarsAPI(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Large"))).GetPrimvar(PXR_NS::TfToken("weights"))));
 }
+
+TEST_F(SetAttribute3DTest, ReplaceWithAMismatchedTypeWarnsAndAuthors)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString layerPath = tmp.path() + QLatin1String("/spheres.usda");
+    ASSERT_TRUE(writeSpheres(layerPath));
+    NodePtr node = createTweak(layerPath, "/World/Small", "userProperties:gain", "double", USDSetAttribute::eModeReplace);
+    ASSERT_TRUE(bool(node));
+    getKnob<KnobDouble>(node, kUSDSetAttributeParamValue)->setValue(5.);
+
+    ScenePayload payload;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+    ASSERT_TRUE(node->hasPersistentMessage());
+    EXPECT_NE(std::string::npos, getMessage(node).find("float")) << getMessage(node);
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(bool(stage));
+    double gain = 0.;
+    ASSERT_TRUE(stage->GetAttributeAtPath(PXR_NS::SdfPath("/World/Small.userProperties:gain")).Get(&gain));
+    EXPECT_DOUBLE_EQ(5., gain);
+}
+
+TEST_F(SetAttribute3DTest, AddWithAMismatchedTypeNamesBothTypes)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString layerPath = tmp.path() + QLatin1String("/spheres.usda");
+    ASSERT_TRUE(writeSpheres(layerPath));
+    NodePtr node = createTweak(layerPath, "/World/Small", "radius", "float", USDSetAttribute::eModeAdd);
+    ASSERT_TRUE(bool(node));
+
+    ScenePayload failed;
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &failed));
+    ASSERT_TRUE(node->hasPersistentMessage());
+    EXPECT_NE(std::string::npos, getMessage(node).find("double")) << getMessage(node);
+    EXPECT_NE(std::string::npos, getMessage(node).find("float")) << getMessage(node);
+}
+
+TEST_F(SetAttribute3DTest, AddOnAStringAttributeIsAnError)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString layerPath = tmp.path() + QLatin1String("/strings.usda");
+    {
+        PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateNew(layerPath.toStdString());
+        PXR_NS::UsdStageRefPtr stage = layer ? PXR_NS::UsdStage::Open(layer) : PXR_NS::UsdStageRefPtr();
+        ASSERT_TRUE(bool(stage));
+        PXR_NS::UsdPrim prim = PXR_NS::UsdGeomSphere::Define(stage, PXR_NS::SdfPath("/World/Small")).GetPrim();
+        ASSERT_TRUE(prim.CreateAttribute(PXR_NS::TfToken("userProperties:label"), PXR_NS::SdfValueTypeNames->String, true).Set(std::string("a")));
+        ASSERT_TRUE(layer->Save());
+    }
+    NodePtr node = createTweak(layerPath, "/World/Small", "userProperties:label", "float", USDSetAttribute::eModeAdd);
+    ASSERT_TRUE(bool(node));
+
+    ScenePayload failed;
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &failed));
+    ASSERT_TRUE(node->hasPersistentMessage());
+    EXPECT_NE(std::string::npos, getMessage(node).find("string")) << getMessage(node);
+}
+
+TEST_F(SetAttribute3DTest, RemoveIgnoresTheValueType)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString layerPath = tmp.path() + QLatin1String("/spheres.usda");
+    ASSERT_TRUE(writeSpheres(layerPath));
+    NodePtr node = createTweak(layerPath, "/World/Large", "radius", "float", USDSetAttribute::eModeRemove);
+    ASSERT_TRUE(bool(node));
+
+    ScenePayload payload;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+    EXPECT_FALSE(node->hasPersistentMessage()) << getMessage(node);
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdAttribute radius = PXR_NS::UsdGeomSphere(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Large"))).GetRadiusAttr();
+    ASSERT_TRUE(bool(radius));
+    EXPECT_FALSE(radius.HasAuthoredValue());
+}

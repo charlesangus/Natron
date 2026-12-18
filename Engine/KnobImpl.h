@@ -3283,6 +3283,10 @@ Knob<T>::dequeueValuesSet(bool disableEvaluation)
     std::map<int, ValueChangedReasonEnum> dimensionChanged;
     // The dimensions only written with value changes blocked: evaluated blocked, as setValues() does.
     std::set<int> blockedDimensions;
+    // A key queued at a time is reported by whether it changed the curve, as setValueAtTime() does;
+    // a key queued by setValue() is reported through the curve clone.
+    std::set<int> atTimeKeyDimensions;
+    std::set<int> valueKeyDimensions;
     bool ret = false;
     bool valueWritten = false;
     bool keyWritten = false;
@@ -3320,6 +3324,7 @@ Knob<T>::dequeueValuesSet(bool disableEvaluation)
 
             if (!isAtTime) {
                 if ( (*it)->useKey() ) {
+                    valueKeyDimensions.insert((*it)->dimension());
                     CurvePtr curve = getCurve( (*it)->view(), (*it)->dimension() );
                     if (curve) {
                         keyWritten |= curve->addKeyFrame((*it)->key());
@@ -3334,6 +3339,7 @@ Knob<T>::dequeueValuesSet(bool disableEvaluation)
                     noteChange(**it, changed);
                 }
             } else {
+                atTimeKeyDimensions.insert((*it)->dimension());
                 CurvePtr curve = getCurve( (*it)->view(), (*it)->dimension() );
                 if (curve) {
                     KeyFrame existingKey;
@@ -3358,7 +3364,16 @@ Knob<T>::dequeueValuesSet(bool disableEvaluation)
     if (write) {
         write->finish();
     }
-    cloneInternalCurvesIfNeeded(dimensionChanged);
+    {
+        std::map<int, ValueChangedReasonEnum> clonedDimensions;
+        cloneInternalCurvesIfNeeded(clonedDimensions);
+        for (std::map<int, ValueChangedReasonEnum>::const_iterator it = clonedDimensions.begin(); it != clonedDimensions.end(); ++it) {
+            if (atTimeKeyDimensions.count(it->first) && !valueKeyDimensions.count(it->first)) {
+                continue;
+            }
+            dimensionChanged.insert(*it);
+        }
+    }
 
     clearExpressionsResultsIfNeeded(dimensionChanged);
 

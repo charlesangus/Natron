@@ -73,7 +73,7 @@ Seven gate failures and weak checks that surfaced on remote gates and in reviews
 
 ## Phase 835.4: Lights test passes off a miss
 
-- [ ] M835.P4.T1 — Make the dome-beside-geometry test sample a real hit
+- [x] M835.P4.T1 — Make the dome-beside-geometry test sample a real hit
   - files: `Tests/Scene/NatronUtilityLights_Test.cpp` (`whiteSphere` ~136, `LitRender` ~162-260, the test ~1023-1040, `kRenderSize` ~85, `kCameraZ`)
   - approach: the 16-pixel render looks from z = 30 with a 45 degree field of view, so a pixel is about 1.55 units wide and the centre pixels' rays pass about 1.1 units from the axis, outside the unit ball: `colorAt(8, 8)` is a miss, and a miss shows the dome colour, so `ball[2] > 0` passes. Give `whiteSphere` a radius parameter (default 1, so the other callers are unchanged) and use a radius of 3 here, as M586 - USD Component Builder's new tests did with `kCentreBallRadius = 3`. A uniform dome on a white diffuse ball gives the same colour as a miss, so the colour cannot tell the two apart: add a depth accessor to `LitRender` next to `colorAt` (the render already requests `HdAovTokens->depth` and `primId`) and assert the centre pixel's depth is finite and nearer than the far plane, and its primId names the ball, while the corner pixel (0, 0) is a miss (no primId) showing the dome colour. Keep the corner assertions as they are.
   - verify: the test passes, and fails when the ball is removed from the stage or made radius 1 (temporarily check both once, and record it in the task's commit message); the rest of `NatronUtilityLights` is unchanged.
@@ -210,3 +210,12 @@ Seven gate failures and weak checks that surfaced on remote gates and in reviews
     - VolumeRenderCycles ×30 on release at parallel 6;
     - USDRenderViewerRefineTest ×30 on release at parallel 8;
     - NatronUtilityCancelLatency ×30 on release at parallel 3. At parallel 5 and 8 the runner was lost.
+- 2026-12-18 — Review round closed: 10 fixed, 1 deferred (negative-control mutation runs, filed).
+  - **Evidence on a5393d4d4b:**
+    - WarpChain 30/30 on release (50184317621) and debug (50184603736), both at parallel 8;
+    - VolumeRenderCycles 30/30 on release at parallel 6 (50193496168);
+    - USDRenderViewerRefineTest 30/30 on release at parallel 8 (50201305858);
+    - NatronUtilityCancelLatency 30/30 on release at parallel 3, worst stop 37.1 ms (50205934429);
+    - 0 FAILED lines throughout.
+  - **Fast full gate 50184461824:** 1421/1422. The one failure was MoonRay `AbortOfALargeFrameReturnsPromptly`, which is out of scope and filed.
+  - Next: merge main into the branch, `gh pr ready`, and PR CI.

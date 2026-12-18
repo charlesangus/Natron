@@ -589,3 +589,10 @@ These look like a viewer-key and panel-layout drift on main since the scripts we
 `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed in M835 - Gate Flakes And Weak Checks' fast gate on a5393d4d4b (run 50184461824). The abort took 1.14234 s against the 1 s bound, and it failed again on the ctest rerun.
 
 M835 changes no MoonRay code. Its two `HydraRenderImpl.cpp` waits apply only to Cycles (`RestartWatch::watches` is Cycles-only). The same gate on 9b99f12328 passed 1422/1422. This is the family already filed as "MoonRay First Pass Blocks Cancel", and MoonRay is Out of scope for M835.
+
+### 2026-12-18 — natron-executor-3 — change-request — refs: M835
+Negative-control runs that M835 - Gate Flakes And Weak Checks' review asked for but that weren't run. Each needs a temporary edit, a gate run that is expected to fail, and the result recorded:
+- `NatronUtilityLights.RaysThatMissShowTheDomeBesideGeometry` with the ball removed, and again with radius 1;
+- the step-deadline stall dump, with a temporary 20-minute sleep in `RotoPaintDirectCompositeTest`, to show the stacks land in `ctest-logs/stall-shard<N>/`.
+
+Low priority. The checks fail by construction, and `TestWatchdogTest` covers the dump's timing.

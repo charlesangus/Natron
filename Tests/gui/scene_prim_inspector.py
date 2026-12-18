@@ -1,9 +1,11 @@
 """The Scene Graph panel's prim inspector: its tabs, who authored each row, and that reading a prim
 leaves the main thread free.
 
-Graph: USDCamera into USDEditTransform into Viewer1, and a USDRead of a scene the script writes to
-$NATRON_GUI_TEST_OUT: a small prim with authored values, relationships and metadata, a flat Scope
-with FLAT_PRIMS children, a prim with HEAVY_ATTRIBUTES large arrays, and an instance.
+Graph: USDCamera into USDEditTransform into Viewer1; USDSphere into a USDSetAttribute setting its
+radius into one setting an animated displayColor primvar; a second USDCamera into a USDXformPrim;
+and a USDRead of a scene the script writes to $NATRON_GUI_TEST_OUT: a small prim with authored
+values, samples keyed at frames 1, 10 and 20, relationships and metadata, a flat Scope with
+FLAT_PRIMS children, a prim with HEAVY_ATTRIBUTES large arrays, and an instance.
 
 Checks:
   - on the camera, focalLength names the USDCamera, and the transform op and op order name the
@@ -17,6 +19,18 @@ Checks:
   - the Composition tab lists the camera's root arc;
   - the Opinions tab lists the specs behind the camera prim and the selected focal length, strongest
     first, and double-clicking a row naming the USDEditTransform opens that node's settings panel;
+  - the Layer Stack tab lists the USDEditTransform's layer above the USDCamera's, marks the layers
+    holding the camera prim, and double-clicking the USDEditTransform opens its settings panel;
+  - on the sphere, the radius value reads blue, the animated displayColor green, the unauthored
+    purpose orange, the computed rows indigo and a relationship's targets red, with the legend
+    under the table, and a slow read greys them all;
+  - the Metadata tab lists the selected radius's typeName and variability under a header naming
+    it, and the prim's specifier once no attribute is selected;
+  - a camera under a USDXformPrim lists its World Transform with the parent's translate folded in,
+    and Decompose Transforms shows it as translate, rotate and scale rows;
+  - the Time Samples tab is disabled for a static attribute, lists a keyed attribute's three
+    samples with the current frame's highlighted, and Copy CSV puts frame,timeCode,value lines on
+    the clipboard;
   - the Layer tab shows the viewed USDEditTransform's layer as USDA with its authored over, also with
     no prim selected, and switching it to the composed mode shows the selected prim's definition,
     which follows the selection;
@@ -73,6 +87,19 @@ LAYER_TEXT = "sceneGraphLayerText"
 COMPOSITION_TAB = 3
 OPINIONS_TAB = 4
 LAYER_TAB = 5
+TIME_SAMPLES_TAB = 6
+LAYER_STACK_TAB = 7
+TIME_SAMPLES = "sceneGraphTimeSamples"
+LAYER_STACK = "sceneGraphLayerStack"
+XFORM_TRANSLATE = (7.0, 8.0, 9.0)
+KEYED = {1: 10.0, 10: 100.0, 20: 200.0}
+
+# The inspector's value colours, as QColor.name() gives them.
+BLUE = "#6cb4f0"
+GREEN = "#78d278"
+ORANGE = "#e8a050"
+INDIGO = "#8c8cff"
+RED = "#f07070"
 
 LONG_VALUE = "".join(chr(ord("a") + n % 26) for n in range(LONG_VALUE_LENGTH))
 
@@ -86,6 +113,7 @@ def write_scene(path):
                 '        customData = {\n            string note = "hello"\n        }\n    )\n    {\n')
         f.write('        custom double size = 3\n')
         f.write('        custom double animated.timeSamples = {\n            1: 10,\n            20: 200,\n        }\n')
+        f.write('        custom double keyed.timeSamples = {\n%s        }\n' % "".join("            %d: %g,\n" % k for k in sorted(KEYED.items())))
         f.write('        custom string longValue = "%s"\n' % LONG_VALUE)
         f.write('        custom rel links = [</Inspect/Other>, </Inspect/Flat>]\n')
         f.write('    }\n\n')
@@ -105,7 +133,8 @@ def write_scene(path):
 try:
     import NatronEngine
     from PySide6.QtCore import QItemSelectionModel, QModelIndex, Qt, QTimer
-    from PySide6.QtWidgets import QComboBox, QDialog, QLineEdit, QPlainTextEdit, QTabWidget, QToolButton, QTreeView, QWidget
+    from PySide6.QtGui import QColor
+    from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QDialog, QLabel, QLineEdit, QPlainTextEdit, QTabWidget, QToolButton, QTreeView, QWidget
 
     from guitest import OUT, check, close_all_panels, finish, plugin_problem, report, require, run, shot, viewer_up, widgets_of
 
@@ -137,6 +166,42 @@ try:
     edit.getParam("primPattern").setValue(camera_prim)
     edit.getParam("translate").set(1.0, 2.0, 3.0)
     transform_attribute = "xformOp:transform:" + edit.getScriptName()
+
+    def set_choice(p, entry_id):
+        for i in range(p.getNumOptions()):
+            if p.getOption(i) == entry_id:
+                p.setValue(i)
+                return True
+        return False
+
+    sphere = app.createNode("USDSphere")
+    require(sphere is not None, "create USDSphere", plugin_problem("USDSphere"))
+    set_radius = app.createNode("USDSetAttribute")
+    require(set_radius is not None, "create USDSetAttribute", plugin_problem("USDSetAttribute"))
+    set_color = app.createNode("USDSetAttribute")
+    require(set_color is not None, "create a second USDSetAttribute")
+    sphere.setPosition(800, 0)
+    set_radius.setPosition(800, 100)
+    set_color.setPosition(800, 200)
+    require(set_radius.connectInput(0, sphere), "connect the radius USDSetAttribute to the USDSphere")
+    require(set_color.connectInput(0, set_radius), "connect the displayColor USDSetAttribute to the radius one")
+    sphere_prim = str(sphere.getParam("primPath").getValue())
+    set_radius.getParam("primPattern").setValue(sphere_prim)
+    set_radius.getParam("attributeName").setValue("radius")
+    require(set_choice(set_radius.getParam("valueType"), "double"), "the Value Type menu offers double")
+    set_color.getParam("primPattern").setValue(sphere_prim)
+    set_color.getParam("attributeName").setValue("displayColor")
+    require(set_choice(set_color.getParam("valueType"), "color3f"), "the Value Type menu offers color3f")
+    set_color.getParam("primvar").setValue(True)
+
+    xform_camera = app.createNode("USDCamera")
+    require(xform_camera is not None, "create a second USDCamera")
+    xform = app.createNode("USDXformPrim")
+    require(xform is not None, "create USDXformPrim", plugin_problem("USDXformPrim"))
+    xform_camera.setPosition(1200, 0)
+    xform.setPosition(1200, 100)
+    require(xform.connectInput(0, xform_camera), "connect the USDXformPrim to the second USDCamera")
+    xform.getParam("translate").set(*XFORM_TRANSLATE)
 
     _held = []
 
@@ -337,6 +402,219 @@ try:
         def stop(self):
             self.timer.stop()
             return self.worst_ms
+
+    def color_of(name, key, column):
+        """The foreground colour of the row whose first column is key, as QColor.name(), or None."""
+        v = child(QTreeView, name)
+        m = v.model()
+        for r in range(m.rowCount()):
+            if str(m.index(r, 0).data()) == key:
+                value = m.index(r, column).data(Qt.ForegroundRole)
+                return QColor(value).name() if value is not None else None
+        return None
+
+    def select_row(name, key):
+        """Selects the row whose first column is key, or clears the selection when key is None."""
+        v = child(QTreeView, name)
+        m = v.model()
+        if key is None:
+            v.selectionModel().clearSelection()
+            return True
+        found = [r for r in range(m.rowCount()) if str(m.index(r, 0).data()) == key]
+        if not found:
+            return False
+        v.selectionModel().select(m.index(found[0], 0), QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
+        return True
+
+    def tab_enabled(index):
+        return child(QTabWidget, "sceneGraphInspectorTabs").isTabEnabled(index)
+
+    def numbers(text):
+        import re
+        return [float(n) for n in re.findall(r"-?\d+(?:\.\d+)?(?:e-?\d+)?", text)]
+
+    def layer_stack_section():
+        show_tab(LAYER_STACK_TAB)
+
+        def owners():
+            return [r[2] for r in table_rows(LAYER_STACK) if r[2]]
+
+        ok = yield ("until", lambda: edit.getScriptName() in owners() and camera.getScriptName() in owners() and settled_on(camera_prim), POLL_TIMEOUT_S)
+        stack = table_rows(LAYER_STACK)
+        check(ok, "the layer stack names the USDEditTransform and the USDCamera (got %r)" % (stack,))
+        report("NOTE layer stack rows: %r" % (stack,))
+        names = owners()
+        if edit.getScriptName() in names and camera.getScriptName() in names:
+            check(names.index(edit.getScriptName()) < names.index(camera.getScriptName()),
+                  "the USDEditTransform's layer is above the USDCamera's (got %r)" % (names,))
+        holding = [r[2] for r in stack if r[1].strip()]
+        check(edit.getScriptName() in holding and camera.getScriptName() in holding,
+              "both node layers are marked as holding the camera prim (got %r)" % (holding,))
+        yield ("sleep", SETTLE_MS)
+        shot("scene-prim-inspector-layer-stack.png")
+
+        close_all_panels()
+        yield ("sleep", SETTLE_MS)
+        edit_label = edit.getLabel()
+        check(edit_label not in open_panel_labels(), "no panel for the USDEditTransform is open before the double-click")
+        stack_view = child(QTreeView, LAYER_STACK)
+        stack_model = stack_view.model()
+        edit_row = [r for r in range(stack_model.rowCount()) if str(stack_model.index(r, 2).data()) == edit.getScriptName()]
+        require(bool(edit_row), "the layer stack has a row naming the USDEditTransform")
+        stack_view.doubleClicked.emit(stack_model.index(edit_row[0], 2))
+        ok = yield ("until", lambda: edit_label in open_panel_labels(), POLL_TIMEOUT_S)
+        check(ok, "double-clicking the layer's node opens the USDEditTransform's settings panel (open: %r)" % (open_panel_labels(),))
+        close_all_panels()
+        show_tab(0)
+
+    def colours_section():
+        show_tab(0)
+        set_radius.getParam("value").setValue(2.0)
+        color = set_color.getParam("value")
+        for frame, rgb in ((1, (1.0, 0.0, 0.0)), (10, (0.0, 1.0, 0.0)), (20, (0.0, 0.0, 1.0))):
+            for d in range(3):
+                color.setValueAtTime(rgb[d], frame, d)
+        require(view_input(set_color), "switch the Viewer to the sphere")
+        sphere_root = "/" + sphere_prim.strip("/").split("/")[0]
+        ok = yield ("until", lambda: sphere_root in top_paths(), LOAD_TIMEOUT_S)
+        require(ok, "the tree shows the sphere (got %r)" % (top_paths(),))
+        index = find(sphere_prim)
+        require(index.isValid(), "the tree lists the sphere %s (got %r)" % (sphere_prim, top_paths()))
+        select(index)
+        display_color = "primvars:displayColor"
+        ok = yield ("until", lambda: "radius" in table(ATTRIBUTES) and display_color in table(ATTRIBUTES) and settled_on(sphere_prim), POLL_TIMEOUT_S)
+        attributes = table(ATTRIBUTES)
+        check(ok, "the attributes tab lists the radius and displayColor (got %r)" % (sorted(attributes.keys())[:24],))
+        report("NOTE sphere attributes: %r" % (table_rows(ATTRIBUTES)[:16],))
+        check(color_of(ATTRIBUTES, "radius", 2) == BLUE, "an authored default reads blue (got %r)" % (color_of(ATTRIBUTES, "radius", 2),))
+        check(color_of(ATTRIBUTES, display_color, 2) == GREEN, "time samples read green (got %r)" % (color_of(ATTRIBUTES, display_color, 2),))
+        check(color_of(ATTRIBUTES, "purpose", 2) == ORANGE, "an unauthored purpose reads orange (got %r)" % (color_of(ATTRIBUTES, "purpose", 2),))
+        check(color_of(ATTRIBUTES, "World Transform", 2) == INDIGO, "a computed row reads indigo (got %r)" % (color_of(ATTRIBUTES, "World Transform", 2),))
+        first = table_rows(ATTRIBUTES)[0][0] if table_rows(ATTRIBUTES) else ""
+        check(first == "World Transform", "the computed rows come first (got %r)" % (first,))
+        check(foreground(ATTRIBUTES) is None, "attribute names keep the text colour")
+        legend = child(QLabel, "sceneGraphInspectorLegend")
+        check(legend is not None and legend.isVisible() and "Time sampled" in legend.text(),
+              "the legend under the table names the colours (got %r)" % (legend.text() if legend is not None else None,))
+        screen = QApplication.primaryScreen().geometry()
+        report("NOTE screen %dx%d" % (screen.width(), screen.height()))
+        yield ("sleep", SETTLE_MS)
+        shot("scene-prim-inspector-colours.png")
+
+        show_tab(1)
+        ok = yield ("until", lambda: "proxyPrim" in table(RELATIONSHIPS) and settled_on(sphere_prim), POLL_TIMEOUT_S)
+        check(ok, "the relationships tab lists proxyPrim (got %r)" % (sorted(table(RELATIONSHIPS).keys()),))
+        check(color_of(RELATIONSHIPS, "proxyPrim", 1) == RED, "a relationship's targets read red (got %r)" % (color_of(RELATIONSHIPS, "proxyPrim", 1),))
+        show_tab(0)
+
+        # The sphere may be the stage's only prim, so a new frame starts the slow read.
+        sphere_viewer = hold(app.getViewer(viewer.getScriptName()))
+        hold_reads(True)
+        sphere_viewer.seek(5)
+        ok = yield ("until", lambda: bool(state("Stale")), POLL_TIMEOUT_S)
+        check(ok, "a slow read greys the sphere's rows")
+        stale_colours = set(color_of(ATTRIBUTES, key, 2) for key in ("radius", display_color, "purpose", "World Transform"))
+        check(len(stale_colours) == 1 and not stale_colours & set((BLUE, GREEN, ORANGE, INDIGO)),
+              "a stale read greys every value alike (got %r)" % (stale_colours,))
+        hold_reads(False)
+        ok = yield ("until", lambda: settled_on(sphere_prim) and not state("Stale") and "radius" in table(ATTRIBUTES), POLL_TIMEOUT_S)
+        require(ok, "the sphere is read again")
+
+    def property_metadata_section():
+        show_tab(0)
+        require(select_row(ATTRIBUTES, "radius"), "the attributes tab lists radius")
+        show_tab(2)
+        header = child(QLabel, "sceneGraphMetadataHeader")
+        ok = yield ("until", lambda: "typeName" in table(METADATA) and settled_on(sphere_prim), POLL_TIMEOUT_S)
+        metadata = table(METADATA)
+        check(ok, "the metadata tab lists the radius's typeName (got %r)" % (sorted(metadata.keys()),))
+        check("variability" in metadata, "the radius's variability is listed (got %r)" % (sorted(metadata.keys()),))
+        check(header is not None and "radius" in header.text(), "the header names radius (got %r)" % (header.text() if header is not None else None,))
+        yield ("sleep", SETTLE_MS)
+        shot("scene-prim-inspector-property-metadata.png")
+        show_tab(0)
+        select_row(ATTRIBUTES, None)
+        show_tab(2)
+        ok = yield ("until", lambda: "specifier" in table(METADATA) and "typeName" not in table(METADATA) and settled_on(sphere_prim), POLL_TIMEOUT_S)
+        check(ok, "with no attribute selected the prim's specifier is listed (got %r)" % (sorted(table(METADATA).keys()),))
+        check(header is not None and "radius" not in header.text(), "the header no longer names radius (got %r)" % (header.text() if header is not None else None,))
+        show_tab(0)
+
+    def computed_section():
+        show_tab(0)
+        require(view_input(xform), "switch the Viewer to the USDXformPrim")
+        xform_prim = str(xform.getParam("primPath").getValue())
+        ok = yield ("until", lambda: find(xform_prim).isValid(), LOAD_TIMEOUT_S)
+        require(ok, "the tree shows the USDXformPrim's prim %s (got %r)" % (xform_prim, top_paths()))
+        children = rows(find(xform_prim))
+        require(bool(children), "the USDXformPrim's prim has the camera below it")
+        camera_path = path_of(children[0])
+        select(children[0])
+        ok = yield ("until", lambda: "World Transform" in table(ATTRIBUTES) and settled_on(camera_path), POLL_TIMEOUT_S)
+        check(ok, "the camera under the USDXformPrim lists its World Transform (got %r)" % (sorted(table(ATTRIBUTES).keys())[:12],))
+        world = numbers(table(ATTRIBUTES).get("World Transform", ["", "", ""])[2])
+        local = numbers(table(ATTRIBUTES).get("Local Transform", ["", "", ""])[2])
+        report("NOTE world %r local %r" % (world, local))
+        folded = len(world) == 16 and len(local) == 16 and all(abs(world[12 + i] - local[12 + i] - XFORM_TRANSLATE[i]) < 1e-6 for i in range(3))
+        check(folded, "the World Transform folds in the parent's translate %r (world %r, local %r)" % (XFORM_TRANSLATE, world, local))
+
+        decompose = child(QCheckBox, "sceneGraphInspectorDecompose")
+        require(decompose is not None, "the Attributes tab has Decompose Transforms")
+        decompose.setChecked(True)
+        parts = ["World Transform Translate", "World Transform Rotate", "World Transform Scale"]
+        ok = yield ("until", lambda: all(p in table(ATTRIBUTES) for p in parts) and settled_on(camera_path), POLL_TIMEOUT_S)
+        attributes = table(ATTRIBUTES)
+        check(ok, "Decompose Transforms shows translate, rotate and scale rows (got %r)" % (sorted(attributes.keys())[:16],))
+        check("World Transform" not in attributes, "the decomposed transform has no matrix row")
+        translate = numbers(attributes.get("World Transform Translate", ["", "", ""])[2])
+        local_translate = numbers(attributes.get("Local Transform Translate", ["", "", ""])[2])
+        check(len(translate) == 3 and len(local_translate) == 3 and all(abs(translate[i] - local_translate[i] - XFORM_TRANSLATE[i]) < 1e-6 for i in range(3)),
+              "the decomposed world translate holds the parent's (got %r, local %r)" % (translate, local_translate))
+        yield ("sleep", SETTLE_MS)
+        shot("scene-prim-inspector-decompose.png")
+        decompose.setChecked(False)
+        ok = yield ("until", lambda: "World Transform" in table(ATTRIBUTES) and settled_on(camera_path), POLL_TIMEOUT_S)
+        check(ok, "clearing Decompose Transforms shows the matrix again")
+
+    def time_samples_section(py_viewer):
+        select(find(SMALL))
+        show_tab(0)
+        ok = yield ("until", lambda: "keyed" in table(ATTRIBUTES) and settled_on(SMALL), POLL_TIMEOUT_S)
+        require(ok, "the small prim lists keyed")
+        require(select_row(ATTRIBUTES, "size"), "the attributes tab lists size")
+        check(not tab_enabled(TIME_SAMPLES_TAB), "a static attribute disables the Time Samples tab")
+        require(select_row(ATTRIBUTES, "keyed"), "the attributes tab lists keyed")
+        check(tab_enabled(TIME_SAMPLES_TAB), "a keyed attribute enables the Time Samples tab")
+        py_viewer.seek(10)
+        show_tab(TIME_SAMPLES_TAB)
+
+        def samples():
+            return table_rows(TIME_SAMPLES)
+
+        ok = yield ("until", lambda: len(samples()) == len(KEYED) and settled_on(SMALL), POLL_TIMEOUT_S)
+        rows_read = samples()
+        check(ok, "the Time Samples tab lists three samples (got %r)" % (rows_read,))
+        check([(float(r[0]), float(r[2])) for r in rows_read] == [(float(k), v) for k, v in sorted(KEYED.items())],
+              "each sample lists its frame and value (got %r)" % (rows_read,))
+        v = child(QTreeView, TIME_SAMPLES)
+        m = v.model()
+        highlighted = [str(m.index(r, 0).data()) for r in range(m.rowCount()) if m.index(r, 0).data(Qt.BackgroundRole) is not None]
+        check(len(highlighted) == 1 and float(highlighted[0]) == 10.0, "the current frame's sample is highlighted (got %r)" % (highlighted,))
+        yield ("sleep", SETTLE_MS)
+        shot("scene-prim-inspector-time-samples.png")
+
+        v.selectAll()
+        copy = [a for a in v.actions() if a.objectName() == "sceneGraphTimeSamplesCopyCsv"]
+        require(bool(copy), "the Time Samples tab has Copy CSV")
+        QApplication.clipboard().clear()
+        copy[0].trigger()
+        lines = QApplication.clipboard().text().strip().split("\n")
+        check(lines[0] == "frame,timeCode,value", "the CSV starts with its header (got %r)" % (lines[:1],))
+        values = [[float(x) for x in line.split(",")] for line in lines[1:]]
+        check([(r[0], r[2]) for r in values] == [(float(k), v) for k, v in sorted(KEYED.items())],
+              "Copy CSV lists frame,timeCode,value for every sample (got %r)" % (lines,))
+        show_tab(0)
+        select_row(ATTRIBUTES, None)
 
     def camera_section():
         index = find(camera_prim)
@@ -795,13 +1073,18 @@ try:
         yield from camera_section()
         yield from composition_section()
         yield from opinions_section()
+        yield from layer_stack_section()
         yield from layer_section()
+        yield from colours_section()
+        yield from property_metadata_section()
+        yield from computed_section()
 
         py_viewer = hold(app.getViewer(viewer.getScriptName()))
         require(view_input(usd), "switch the Viewer to the USDRead")
         ok = yield ("until", lambda: ROOT in top_paths(), LOAD_TIMEOUT_S)
         require(ok, "the tree shows the file's scene (got %r)" % (top_paths(),))
         yield from file_section(py_viewer)
+        yield from time_samples_section(py_viewer)
         yield from layer_prim_switch_section()
         yield from selection_section()
         yield from frame_reads_section(py_viewer)

@@ -35,7 +35,10 @@
 
 #include <gtest/gtest.h>
 
+#include <QByteArray>
+#include <QFile>
 #include <QString>
+#include <QTemporaryDir>
 
 #include "BaseTest.h"
 
@@ -50,6 +53,7 @@
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
 #include "Engine/Nodes/Scene/USDRead.h"
+#include "Engine/Nodes/Scene/USDReference.h"
 #include "Engine/Nodes/Scene/USDSetAttribute.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/ScenePayload.h"
@@ -518,4 +522,291 @@ TEST_F(SceneProvenanceTest, ReadsThePrimRowsByPath)
 
     EXPECT_EQ("/some/where/shot.usda", SceneOps::layerFileOf("/some/where/shot.usda"));
     EXPECT_TRUE(SceneOps::layerFileOf(PXR_NS::SdfLayer::CreateAnonymous("x.usda")->GetIdentifier()).empty());
+}
+
+namespace {
+bool
+writeText(const QString& path,
+          const char* text)
+{
+    QFile file(path);
+
+    return file.open(QIODevice::WriteOnly) && (file.write(QByteArray(text)) >= 0);
+}
+
+void
+expectVec3(const PXR_NS::GfVec3d& expected,
+           const PXR_NS::GfVec3d& actual)
+{
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_NEAR(expected[i], actual[i], 1e-9) << i;
+    }
+}
+} // anonymous namespace
+
+TEST_F(SceneProvenanceTest, ComputedRowsReadTransformsBoundsVisibilityAndMaterials)
+{
+    PXR_NS::SdfLayerRefPtr layer = SceneOps::createNodeLayer("SceneProvenanceTest");
+    ASSERT_TRUE(layer->ImportFromString("#usda 1.0\n"
+                                        "def Xform \"Parent\" (\n"
+                                        "    prepend apiSchemas = [\"MaterialBindingAPI\"]\n"
+                                        ") {\n"
+                                        "    double3 xformOp:translate = (1, 2, 3)\n"
+                                        "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                                        "    rel material:binding = </Looks/Red>\n"
+                                        "    def Sphere \"Ball\" {\n"
+                                        "        double radius = 2\n"
+                                        "        float3[] extent = [(-2, -2, -2), (2, 2, 2)]\n"
+                                        "    }\n"
+                                        "}\n"
+                                        "def Xform \"Hidden\" {\n"
+                                        "    token visibility = \"invisible\"\n"
+                                        "    def Xform \"Child\" { }\n"
+                                        "}\n"
+                                        "def Scope \"Looks\" {\n"
+                                        "    def Material \"Red\" { }\n"
+                                        "}\n"
+                                        "def Xform \"Blocked\" {\n"
+                                        "    custom double size = None\n"
+                                        "}\n"));
+    SceneStage stage;
+    stage.sync(SceneOps::appendLayer(ScenePayload(), layer, 0x5ce0b6ULL));
+
+    SceneOps::ScenePrimAttribute row;
+    ASSERT_TRUE(SceneOps::readComputed(stage, "/Parent/Ball", 1., 24., SceneOps::eSceneComputedWorldTransform, &row));
+    EXPECT_EQ(SceneOps::eSceneValueSourceComputed, row.source);
+    ASSERT_TRUE(row.value.IsHolding<PXR_NS::GfMatrix4d>());
+    expectVec3(PXR_NS::GfVec3d(1., 2., 3.), row.value.UncheckedGet<PXR_NS::GfMatrix4d>().ExtractTranslation());
+    ASSERT_TRUE(SceneOps::readComputed(stage, "/Parent/Ball", 1., 24., SceneOps::eSceneComputedLocalTransform, &row));
+    ASSERT_TRUE(row.value.IsHolding<PXR_NS::GfMatrix4d>());
+    expectVec3(PXR_NS::GfVec3d(0., 0., 0.), row.value.UncheckedGet<PXR_NS::GfMatrix4d>().ExtractTranslation());
+
+    ASSERT_TRUE(SceneOps::readComputed(stage, "/Parent/Ball", 1., 24., SceneOps::eSceneComputedWorldBound, &row));
+    ASSERT_TRUE(row.value.IsHolding<PXR_NS::GfRange3d>());
+    expectVec3(PXR_NS::GfVec3d(-1., 0., 1.), row.value.UncheckedGet<PXR_NS::GfRange3d>().GetMin());
+    expectVec3(PXR_NS::GfVec3d(3., 4., 5.), row.value.UncheckedGet<PXR_NS::GfRange3d>().GetMax());
+    EXPECT_FALSE(row.loadedPrimsOnly);
+    ASSERT_TRUE(SceneOps::readComputed(stage, "/Parent/Ball", 1., 24., SceneOps::eSceneComputedLocalBound, &row));
+    ASSERT_TRUE(row.value.IsHolding<PXR_NS::GfRange3d>());
+    expectVec3(PXR_NS::GfVec3d(-2., -2., -2.), row.value.UncheckedGet<PXR_NS::GfRange3d>().GetMin());
+
+    PXR_NS::VtValue translate, rotate, scale;
+    ASSERT_TRUE(SceneOps::readComputed(stage, "/Parent/Ball", 1., 24., SceneOps::eSceneComputedWorldTransform, &row));
+    ASSERT_TRUE(SceneOps::decomposeTransform(row.value, &translate, &rotate, &scale));
+    ASSERT_TRUE(translate.IsHolding<PXR_NS::GfVec3d>());
+    expectVec3(PXR_NS::GfVec3d(1., 2., 3.), translate.UncheckedGet<PXR_NS::GfVec3d>());
+    ASSERT_TRUE(scale.IsHolding<PXR_NS::GfVec3d>());
+    expectVec3(PXR_NS::GfVec3d(1., 1., 1.), scale.UncheckedGet<PXR_NS::GfVec3d>());
+    EXPECT_FALSE(SceneOps::decomposeTransform(PXR_NS::VtValue(1.), &translate, &rotate, &scale));
+
+    EXPECT_FALSE(SceneOps::readComputed(stage, "/Looks", 1., 24., SceneOps::eSceneComputedWorldTransform, &row));
+    EXPECT_FALSE(SceneOps::readComputed(stage, "/Looks", 1., 24., SceneOps::eSceneComputedWorldBound, &row));
+    EXPECT_TRUE(SceneOps::readComputed(stage, "/Looks", 1., 24., SceneOps::eSceneComputedVisibility, &row));
+    EXPECT_FALSE(SceneOps::readComputed(stage, "/Looks/Red", 1., 24., SceneOps::eSceneComputedVisibility, &row));
+    EXPECT_FALSE(SceneOps::readComputed(stage, "/Missing", 1., 24., SceneOps::eSceneComputedVisibility, &row));
+
+    ASSERT_TRUE(SceneOps::readComputed(stage, "/Hidden/Child", 1., 24., SceneOps::eSceneComputedVisibility, &row));
+    ASSERT_TRUE(row.value.IsHolding<PXR_NS::TfToken>());
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->invisible, row.value.UncheckedGet<PXR_NS::TfToken>());
+    ASSERT_TRUE(SceneOps::readComputed(stage, "/Parent/Ball", 1., 24., SceneOps::eSceneComputedVisibility, &row));
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->inherited, row.value.UncheckedGet<PXR_NS::TfToken>());
+    ASSERT_TRUE(SceneOps::readComputed(stage, "/Parent/Ball", 1., 24., SceneOps::eSceneComputedPurpose, &row));
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->default_, row.value.UncheckedGet<PXR_NS::TfToken>());
+
+    ASSERT_TRUE(SceneOps::readComputed(stage, "/Parent/Ball", 1., 24., SceneOps::eSceneComputedMaterialAllPurposes, &row));
+    ASSERT_TRUE(row.value.IsHolding<std::string>());
+    EXPECT_EQ("/Looks/Red", row.value.UncheckedGet<std::string>());
+    EXPECT_EQ(layer->GetIdentifier(), row.author.layerIdentifier);
+    ASSERT_TRUE(SceneOps::readComputed(stage, "/Parent/Ball", 1., 24., SceneOps::eSceneComputedMaterialPreview, &row));
+    EXPECT_EQ("/Looks/Red", row.value.UncheckedGet<std::string>());
+    ASSERT_TRUE(SceneOps::readComputed(stage, "/Hidden", 1., 24., SceneOps::eSceneComputedMaterialAllPurposes, &row));
+    EXPECT_TRUE(row.value.UncheckedGet<std::string>().empty());
+
+    SceneOps::ScenePrimAttribute attribute;
+    ASSERT_TRUE(SceneOps::readAttribute(stage, "/Blocked", "size", 1., 24., &attribute));
+    EXPECT_TRUE(attribute.blocked);
+    EXPECT_TRUE(attribute.value.IsEmpty());
+    ASSERT_TRUE(SceneOps::readAttribute(stage, "/Parent/Ball", "radius", 1., 24., &attribute));
+    EXPECT_FALSE(attribute.blocked);
+    EXPECT_EQ(0u, attribute.numTimeSamples);
+}
+
+TEST_F(SceneProvenanceTest, ValueClipsReportTheirSourceAndSamples)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString first = dir.filePath(QString::fromUtf8("clip1.usda"));
+    const QString second = dir.filePath(QString::fromUtf8("clip2.usda"));
+    const QString manifest = dir.filePath(QString::fromUtf8("manifest.usda"));
+    ASSERT_TRUE(writeText(first, "#usda 1.0\nover \"Prim\" {\n    double size.timeSamples = { 1: 10, 2: 20 }\n}\n"));
+    ASSERT_TRUE(writeText(second, "#usda 1.0\nover \"Prim\" {\n    double size.timeSamples = { 3: 30, 4: 40 }\n}\n"));
+    ASSERT_TRUE(writeText(manifest, "#usda 1.0\nover \"Prim\" {\n    double size\n}\n"));
+
+    const std::string text = "#usda 1.0\n"
+                             "def Xform \"Prim\" (\n"
+                             "    clips = {\n"
+                             "        dictionary default = {\n"
+                             "            asset[] assetPaths = [@"
+        + first.toStdString() + "@, @" + second.toStdString() + "@]\n"
+                                                                "            asset manifestAssetPath = @"
+        + manifest.toStdString() + "@\n"
+                                   "            string primPath = \"/Prim\"\n"
+                                   "            double2[] active = [(1, 0), (3, 1)]\n"
+                                   "            double2[] times = [(1, 1), (4, 4)]\n"
+                                   "        }\n"
+                                   "    }\n"
+                                   ") {\n"
+                                   "    double size = 7\n"
+                                   "}\n";
+    PXR_NS::SdfLayerRefPtr layer = SceneOps::createNodeLayer("SceneProvenanceTest");
+    ASSERT_TRUE(layer->ImportFromString(text));
+    SceneStage stage;
+    stage.sync(SceneOps::appendLayer(ScenePayload(), layer, 0x5ce0b7ULL));
+
+    SceneOps::ScenePrimAttribute attribute;
+    ASSERT_TRUE(SceneOps::readAttribute(stage, "/Prim", "size", 1., 24., &attribute));
+    EXPECT_EQ(SceneOps::eSceneValueSourceValueClips, attribute.source);
+    ASSERT_TRUE(attribute.value.IsHolding<double>());
+    EXPECT_DOUBLE_EQ(10., attribute.value.UncheckedGet<double>());
+    EXPECT_GT(attribute.numTimeSamples, 0u);
+
+    // Whatever USD resolves outside the clips' range, the row reports that same source and value.
+    ASSERT_TRUE(SceneOps::readAttribute(stage, "/Prim", "size", 100., 24., &attribute));
+    const PXR_NS::UsdAttribute usdAttribute = attributeAt(stage.getStage(), "/Prim", "size");
+    ASSERT_TRUE(bool(usdAttribute));
+    const PXR_NS::UsdResolveInfoSource outside = usdAttribute.GetResolveInfo(PXR_NS::UsdTimeCode(100.)).GetSource();
+    EXPECT_EQ((outside == PXR_NS::UsdResolveInfoSourceValueClips) ? SceneOps::eSceneValueSourceValueClips : SceneOps::eSceneValueSourceDefault,
+              attribute.source);
+    PXR_NS::VtValue expected;
+    usdAttribute.Get(&expected, PXR_NS::UsdTimeCode(100.));
+    EXPECT_EQ(expected, attribute.value);
+
+    const std::vector<double> timeCodes = SceneOps::getTimeSampleCodes(stage, "/Prim", "size");
+    EXPECT_NE(timeCodes.end(), std::find(timeCodes.begin(), timeCodes.end(), 1.));
+    EXPECT_NE(timeCodes.end(), std::find(timeCodes.begin(), timeCodes.end(), 4.));
+    std::vector<SceneOps::SceneTimeSample> samples;
+    ASSERT_TRUE(SceneOps::readTimeSamples(stage, "/Prim", "size", { 1., 4. }, 24., &samples));
+    ASSERT_EQ(2u, samples.size());
+    EXPECT_EQ(SceneOps::eSceneValueSourceValueClips, samples[0].source);
+    EXPECT_EQ(SceneOps::eSceneValueSourceValueClips, samples[1].source);
+    ASSERT_TRUE(samples[1].value.IsHolding<double>());
+    EXPECT_DOUBLE_EQ(40., samples[1].value.UncheckedGet<double>());
+}
+
+TEST_F(SceneProvenanceTest, TimeSamplesAndPropertyMetadataReadByPath)
+{
+    PXR_NS::SdfLayerRefPtr layer = SceneOps::createNodeLayer("SceneProvenanceTest");
+    ASSERT_TRUE(layer->ImportFromString("#usda 1.0\n"
+                                        "def Xform \"Prim\" {\n"
+                                        "    custom double animated = 4\n"
+                                        "    custom double animated.timeSamples = { 1: 5, 10: 6, 20: 7 }\n"
+                                        "    custom rel links = </Prim>\n"
+                                        "}\n"));
+    SceneStage stage;
+    stage.sync(SceneOps::appendLayer(ScenePayload(), layer, 0x5ce0b8ULL));
+
+    EXPECT_EQ((std::vector<double> { 1., 10., 20. }), SceneOps::getTimeSampleCodes(stage, "/Prim", "animated"));
+    EXPECT_TRUE(SceneOps::getTimeSampleCodes(stage, "/Prim", "visibility").empty());
+    EXPECT_TRUE(SceneOps::getTimeSampleCodes(stage, "/Missing", "animated").empty());
+
+    std::vector<SceneOps::SceneTimeSample> samples;
+    ASSERT_TRUE(SceneOps::readTimeSamples(stage, "/Prim", "animated", { 10., 20. }, 12., &samples));
+    ASSERT_EQ(2u, samples.size());
+    EXPECT_DOUBLE_EQ(10., samples[0].timeCode);
+    EXPECT_DOUBLE_EQ(5., samples[0].frame);
+    EXPECT_EQ(SceneOps::eSceneValueSourceTimeSamples, samples[0].source);
+    ASSERT_TRUE(samples[1].value.IsHolding<double>());
+    EXPECT_DOUBLE_EQ(7., samples[1].value.UncheckedGet<double>());
+    EXPECT_FALSE(SceneOps::readTimeSamples(stage, "/Prim", "noSuchAttribute", { 1. }, 24., &samples));
+
+    SceneOps::ScenePrimAttribute attribute;
+    ASSERT_TRUE(SceneOps::readAttribute(stage, "/Prim", "animated", 1., 24., &attribute));
+    EXPECT_EQ(SceneOps::eSceneValueSourceTimeSamples, attribute.source);
+    EXPECT_EQ(3u, attribute.numTimeSamples);
+
+    SceneOps::ScenePrimMetadata metadata;
+    ASSERT_TRUE(SceneOps::readPropertyMetadata(stage, "/Prim", "animated", &metadata));
+    const auto typeName = std::find_if(metadata.fields.begin(), metadata.fields.end(),
+                                       [](const SceneOps::ScenePrimMetadata::Field& field) { return field.key == "typeName"; });
+    ASSERT_NE(metadata.fields.end(), typeName);
+    EXPECT_EQ(layer->GetIdentifier(), typeName->author.layerIdentifier);
+    metadata = SceneOps::ScenePrimMetadata();
+    EXPECT_TRUE(SceneOps::readPropertyMetadata(stage, "/Prim", "links", &metadata));
+    EXPECT_FALSE(metadata.fields.empty());
+    EXPECT_FALSE(SceneOps::readPropertyMetadata(stage, "/Prim", "noSuchProperty", &metadata));
+}
+
+namespace {
+bool
+endsWith(const std::string& text,
+         const std::string& suffix)
+{
+    return (text.size() >= suffix.size()) && (text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0);
+}
+} // anonymous namespace
+
+TEST_F(SceneProvenanceTest, LayerStackListsNodeLayersAndArcs)
+{
+    const std::string fixture = NATRON_TESTS_FIXTURES_DIR "/scene-reference.usda";
+    NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+    NodePtr transform = createNode(QString::fromUtf8(PLUGINID_NATRON_USDEDITTRANSFORM));
+    NodePtr reference = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREFERENCE));
+    ASSERT_TRUE(reader && transform && reference);
+    KnobFile* readFile = dynamic_cast<KnobFile*>(reader->getKnobByName(kUSDReadParamFile).get());
+    ASSERT_TRUE(readFile != NULL);
+    readFile->setValue(fixture);
+    setString(transform, kUSDEditTransformParamPrimPattern, "/World/Box");
+    KnobDouble* translate = dynamic_cast<KnobDouble*>(transform->getKnobByName(kSceneParamTranslate).get());
+    ASSERT_TRUE(translate != NULL);
+    translate->setValue(5., ViewSpec::all(), 0);
+    ASSERT_TRUE(transform->connectInput(reader, 0));
+    setString(reference, kSceneParamPrimPath, "/World/Box");
+    KnobFile* referenceFile = dynamic_cast<KnobFile*>(reference->getKnobByName(kUSDReferenceParamFile).get());
+    ASSERT_TRUE(referenceFile != NULL);
+    referenceFile->setValue(fixture);
+    setString(reference, kUSDReferenceParamSourcePrim, "/World/Ball");
+    ASSERT_TRUE(reference->connectInput(transform, 0));
+
+    PXR_NS::UsdStageRefPtr stage = compose(reference);
+    ASSERT_TRUE(bool(stage));
+
+    std::vector<SceneOps::SceneLayerStackRow> rows;
+    ASSERT_TRUE(SceneOps::getLayerStackRows(stage, "/World/Box", 0, &rows));
+    std::size_t editRow = rows.size();
+    std::size_t fileRow = rows.size();
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        EXPECT_FALSE(rows[i].isArc);
+        if (rows[i].owner == transform) {
+            editRow = i;
+        } else if (!rows[i].owner && endsWith(SceneOps::layerFileOf(rows[i].layerIdentifier), "scene-reference.usda")) {
+            fileRow = i;
+        }
+    }
+    ASSERT_LT(editRow, rows.size());
+    ASSERT_LT(fileRow, rows.size());
+    EXPECT_LT(editRow, fileRow);
+    EXPECT_TRUE(rows[editRow].holdsSpec);
+    EXPECT_TRUE(rows[fileRow].holdsSpec);
+    EXPECT_GT(rows[fileRow].depth, 0);
+
+    rows.clear();
+    ASSERT_TRUE(SceneOps::getLayerStackRows(stage, "/World/Box", 1, &rows));
+    ASSERT_GE(rows.size(), 2u);
+    EXPECT_TRUE(rows[0].isArc);
+    EXPECT_EQ(ScenePrimArc::eReference, rows[0].arcType);
+    EXPECT_EQ("/World/Ball", rows[0].arcTarget);
+    const auto referenced = std::find_if(rows.begin() + 1, rows.end(),
+                                         [](const SceneOps::SceneLayerStackRow& row) { return endsWith(SceneOps::layerFileOf(row.layerIdentifier), "scene-reference.usda"); });
+    ASSERT_NE(rows.end(), referenced);
+    EXPECT_TRUE(referenced->holdsSpec);
+    EXPECT_GT(referenced->depth, 0);
+    EXPECT_FALSE(SceneOps::getLayerStackRows(stage, "/World/Box", 2, &rows));
+
+    rows.clear();
+    ASSERT_TRUE(SceneOps::getLayerStackRows(stage, std::string(), 0, &rows));
+    EXPECT_FALSE(rows.empty());
+    for (const SceneOps::SceneLayerStackRow& row : rows) {
+        EXPECT_FALSE(row.holdsSpec);
+    }
+    EXPECT_FALSE(SceneOps::getLayerStackRows(stage, std::string(), 1, &rows));
 }

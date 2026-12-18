@@ -27,7 +27,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -36,12 +38,17 @@
 #include <vector>
 
 #include <QAbstractTableModel>
+#include <QAction>
 #include <QApplication>
+#include <QCheckBox>
+#include <QClipboard>
 #include <QColor>
 #include <QComboBox>
 #include <QDialog>
 #include <QDynamicPropertyChangeEvent>
 #include <QElapsedTimer>
+#include <QFileInfo>
+#include <QFont>
 #include <QFontDatabase>
 #include <QHeaderView>
 #include <QItemSelectionModel>
@@ -102,6 +109,13 @@ struct InspectorCell {
     PXR_NS::VtValue value;
     bool cut = false;
     NodeWPtr node;
+    // Invalid for the view's own text colour.
+    QColor color;
+    bool bold = false;
+    bool highlight = false;
+    // A row USD derives, which names no property of the prim.
+    bool computed = false;
+    std::size_t timeSamples = 0;
 };
 
 typedef std::vector<InspectorCell> InspectorRow;
@@ -198,11 +212,87 @@ sourceLabel(SceneOps::SceneValueSource source)
         return ScenePrimInspector::tr("Value Clips");
     case SceneOps::eSceneValueSourceSpline:
         return ScenePrimInspector::tr("Spline");
+    case SceneOps::eSceneValueSourceComputed:
+        return ScenePrimInspector::tr("Computed");
     case SceneOps::eSceneValueSourceNone:
         break;
     }
 
     return ScenePrimInspector::tr("No Value");
+}
+
+enum InspectorColor {
+    eInspectorColorNotSet,
+    eInspectorColorFallback,
+    eInspectorColorSet,
+    eInspectorColorTimeSampled,
+    eInspectorColorValueClip,
+    eInspectorColorComputed,
+    eInspectorColorRelationship,
+    eInspectorColorSpline,
+    eInspectorColorCount
+};
+
+struct InspectorColorEntry {
+    const char* label;
+    QRgb rgb;
+};
+
+// Light enough to read on the dark palette's base, and apart enough in hue to tell at a glance.
+const InspectorColorEntry kInspectorColors[eInspectorColorCount] = {
+    { QT_TRANSLATE_NOOP("ScenePrimInspector", "Not set"), qRgb(140, 140, 140) },
+    { QT_TRANSLATE_NOOP("ScenePrimInspector", "Fallback"), qRgb(232, 160, 80) },
+    { QT_TRANSLATE_NOOP("ScenePrimInspector", "Set"), qRgb(108, 180, 240) },
+    { QT_TRANSLATE_NOOP("ScenePrimInspector", "Time sampled"), qRgb(120, 210, 120) },
+    { QT_TRANSLATE_NOOP("ScenePrimInspector", "Value clip"), qRgb(200, 144, 240) },
+    { QT_TRANSLATE_NOOP("ScenePrimInspector", "Computed"), qRgb(140, 140, 255) },
+    { QT_TRANSLATE_NOOP("ScenePrimInspector", "Relationship"), qRgb(240, 112, 112) },
+    { QT_TRANSLATE_NOOP("ScenePrimInspector", "Spline"), qRgb(80, 208, 192) },
+};
+
+QColor
+inspectorColor(InspectorColor which)
+{
+    return QColor(kInspectorColors[which].rgb);
+}
+
+QColor
+sourceColor(SceneOps::SceneValueSource source,
+            bool blocked)
+{
+    if (blocked) {
+        return inspectorColor(eInspectorColorNotSet);
+    }
+    switch (source) {
+    case SceneOps::eSceneValueSourceFallback:
+        return inspectorColor(eInspectorColorFallback);
+    case SceneOps::eSceneValueSourceDefault:
+        return inspectorColor(eInspectorColorSet);
+    case SceneOps::eSceneValueSourceTimeSamples:
+        return inspectorColor(eInspectorColorTimeSampled);
+    case SceneOps::eSceneValueSourceValueClips:
+        return inspectorColor(eInspectorColorValueClip);
+    case SceneOps::eSceneValueSourceSpline:
+        return inspectorColor(eInspectorColorSpline);
+    case SceneOps::eSceneValueSourceComputed:
+        return inspectorColor(eInspectorColorComputed);
+    case SceneOps::eSceneValueSourceNone:
+        break;
+    }
+
+    return inspectorColor(eInspectorColorNotSet);
+}
+
+QString
+legendText()
+{
+    QStringList entries;
+
+    for (const InspectorColorEntry& entry : kInspectorColors) {
+        entries << QString::fromUtf8("<span style=\"color:%1\">%2</span>").arg(QColor(entry.rgb).name(), ScenePrimInspector::tr(entry.label).toHtmlEscaped());
+    }
+
+    return entries.join(QString::fromUtf8(" &middot; "));
 }
 
 InspectorCell
@@ -231,11 +321,73 @@ authorCell(const SceneOps::SceneAuthor& author)
     return authorCell(author.node, author.layerIdentifier, author.schemaFallback);
 }
 
+InspectorRow
+attributeRow(const QString& name,
+             const SceneOps::ScenePrimAttribute& attribute)
+{
+    InspectorCell nameCell = cellOf(name);
+    InspectorCell value = valueCell(attribute.value);
+    QString source = sourceLabel(attribute.source);
+
+    nameCell.timeSamples = attribute.numTimeSamples;
+    value.color = sourceColor(attribute.source, attribute.blocked);
+    if (attribute.blocked) {
+        source = ScenePrimInspector::tr("No Value (blocked)");
+    } else if (attribute.loadedPrimsOnly) {
+        source = ScenePrimInspector::tr("Computed (loaded prims only)");
+    }
+
+    return { nameCell, cellOf(QString::fromStdString(attribute.typeName)), value, cellOf(source), authorCell(attribute.author) };
+}
+
+struct ComputedRowSpec {
+    SceneOps::SceneComputedValue which;
+    const char* label;
+};
+
+const ComputedRowSpec kComputedRows[] = {
+    { SceneOps::eSceneComputedWorldTransform, QT_TRANSLATE_NOOP("ScenePrimInspector", "World Transform") },
+    { SceneOps::eSceneComputedLocalTransform, QT_TRANSLATE_NOOP("ScenePrimInspector", "Local Transform") },
+    { SceneOps::eSceneComputedWorldBound, QT_TRANSLATE_NOOP("ScenePrimInspector", "World Bound") },
+    { SceneOps::eSceneComputedLocalBound, QT_TRANSLATE_NOOP("ScenePrimInspector", "Local Bound") },
+    { SceneOps::eSceneComputedVisibility, QT_TRANSLATE_NOOP("ScenePrimInspector", "Computed Visibility") },
+    { SceneOps::eSceneComputedPurpose, QT_TRANSLATE_NOOP("ScenePrimInspector", "Computed Purpose") },
+    { SceneOps::eSceneComputedMaterialAllPurposes, QT_TRANSLATE_NOOP("ScenePrimInspector", "Bound Material (all purposes)") },
+    { SceneOps::eSceneComputedMaterialPreview, QT_TRANSLATE_NOOP("ScenePrimInspector", "Bound Material (preview)") },
+};
+
+void
+appendComputedRows(const QString& label,
+                   const SceneOps::ScenePrimAttribute& attribute,
+                   bool decompose,
+                   std::vector<InspectorRow>* rows)
+{
+    PXR_NS::VtValue parts[3];
+
+    if (decompose && SceneOps::decomposeTransform(attribute.value, &parts[0], &parts[1], &parts[2])) {
+        const QString names[3] = { ScenePrimInspector::tr("Translate"), ScenePrimInspector::tr("Rotate"), ScenePrimInspector::tr("Scale") };
+        for (int i = 0; i < 3; ++i) {
+            SceneOps::ScenePrimAttribute part = attribute;
+            part.typeName = "double3";
+            part.value = parts[i];
+            rows->push_back(attributeRow(label + QLatin1Char(' ') + names[i], part));
+            rows->back()[0].computed = true;
+        }
+
+        return;
+    }
+    rows->push_back(attributeRow(label, attribute));
+    rows->back()[0].computed = true;
+}
+
 // The lock is taken per row, and a value is turned into text outside it: an attribute can hold
 // millions of points, and the main thread may be waiting for the lock. A VtValue shares its data
 // by reference counts and needs no lock. A sync between two rows starts a new read anyway.
+// Computed rows are read after the authored ones, each in its own call, though shown above them: a
+// bound walks every prim below, so a new selection should be able to cancel it between rows.
 bool
 readAttributes(const ScenePrimInspectorRead& read,
+               bool decompose,
                std::vector<InspectorRow>* rows)
 {
     const std::string path = read.getPath().toStdString();
@@ -248,7 +400,8 @@ readAttributes(const ScenePrimInspectorRead& read,
         })) {
         return false;
     }
-    rows->reserve(names.size());
+    std::vector<InspectorRow> authored;
+    authored.reserve(names.size());
     for (const std::string& name : names) {
         bool defined = false;
         SceneOps::ScenePrimAttribute attribute;
@@ -258,13 +411,23 @@ readAttributes(const ScenePrimInspectorRead& read,
             return false;
         }
         if (defined) {
-            rows->push_back({ cellOf(QString::fromStdString(name)),
-                              cellOf(QString::fromStdString(attribute.typeName)),
-                              valueCell(attribute.value),
-                              cellOf(sourceLabel(attribute.source)),
-                              authorCell(attribute.author) });
+            authored.push_back(attributeRow(QString::fromStdString(name), attribute));
         }
     }
+    for (const ComputedRowSpec& spec : kComputedRows) {
+        bool has = false;
+        SceneOps::ScenePrimAttribute attribute;
+        if (!read.readStage([&](const SceneStage* stage) {
+                has = stage && SceneOps::readComputed(*stage, path, read.getFrame(), read.getFramesPerSecond(), spec.which, &attribute);
+            })) {
+            return false;
+        }
+        if (has) {
+            appendComputedRows(ScenePrimInspector::tr(spec.label), attribute, decompose, rows);
+        }
+    }
+    rows->reserve(rows->size() + authored.size());
+    std::move(authored.begin(), authored.end(), std::back_inserter(*rows));
 
     return true;
 }
@@ -297,27 +460,37 @@ readRelationships(const ScenePrimInspectorRead& read,
             for (const std::string& target : relationship.targets) {
                 targets << QString::fromStdString(target);
             }
-            rows->push_back({ cellOf(QString::fromStdString(name)), cellOf(targets.join(QString::fromUtf8(", "))), authorCell(relationship.author) });
+            InspectorCell targetsCell = cellOf(targets.join(QString::fromUtf8(", ")));
+            targetsCell.color = inspectorColor(eInspectorColorRelationship);
+            rows->push_back({ cellOf(QString::fromStdString(name)), targetsCell, authorCell(relationship.author) });
         }
     }
 
     return true;
 }
 
+// The metadata of the attribute or relationship last selected, else of the prim. header names which.
 bool
 readMetadata(const ScenePrimInspectorRead& read,
-             std::vector<InspectorRow>* rows)
+             std::vector<InspectorRow>* rows,
+             QString* header)
 {
     const std::string path = read.getPath().toStdString();
+    const std::string property = read.getProperty().toStdString();
     SceneOps::ScenePrimMetadata metadata;
+    bool ofProperty = false;
 
     if (!read.readStage([&](const SceneStage* stage) {
             if (stage) {
-                SceneOps::readMetadata(*stage, path, &metadata);
+                ofProperty = !property.empty() && SceneOps::readPropertyMetadata(*stage, path, property, &metadata);
+                if (!ofProperty) {
+                    SceneOps::readMetadata(*stage, path, &metadata);
+                }
             }
         })) {
         return false;
     }
+    *header = ofProperty ? ScenePrimInspector::tr("Metadata of %1").arg(read.getProperty()) : ScenePrimInspector::tr("Metadata of the prim");
     rows->reserve(metadata.fields.size() + 1);
     if (metadata.isPrototype) {
         rows->push_back({ cellOf(ScenePrimInspector::tr("Prototype")), cellOf(ScenePrimInspector::tr("This prim is a prototype")), InspectorCell() });
@@ -685,11 +858,146 @@ readComposition(const ScenePrimInspectorRead& read,
                           authorCell(arc.targetOwner, arc.targetLayer, false),
                           authorCell(arc.introducingOwner, arc.introducingLayer, false),
                           cellOf(notes.join(QString::fromUtf8(", "))) });
+        if (!arc.loaded) {
+            for (InspectorCell& cell : rows->back()) {
+                cell.color = inspectorColor(eInspectorColorNotSet);
+            }
+        }
     }
     cache->key.set(read, editCount, previewGeneration);
     cache->rows = *rows;
 
     return true;
+}
+
+QString
+numberText(double value)
+{
+    return QString::number(value, 'g', 12);
+}
+
+// Enough samples per lock call to list thousands quickly, few enough that a long array value
+// per sample still lets the main thread in between.
+const std::size_t kTimeSampleSlice = 256;
+
+struct TimeSamplesCache {
+    InspectorReadKey key;
+    QString property;
+    double framesPerSecond = 0.;
+    std::vector<InspectorRow> rows;
+    std::vector<double> frames;
+};
+
+// The samples do not vary with the frame, which moves only the highlight, so playback lists them once.
+bool
+readTimeSamples(const ScenePrimInspectorRead& read,
+                std::vector<InspectorRow>* rows,
+                TimeSamplesCache* cache)
+{
+    const U64 editCount = read.getEditCount();
+    const U64 previewGeneration = previewGenerationOf(read);
+
+    if (!cache->key.matches(read, editCount, previewGeneration) || (cache->property != read.getProperty()) || (cache->framesPerSecond != read.getFramesPerSecond())) {
+        const std::string path = read.getPath().toStdString();
+        const std::string name = read.getProperty().toStdString();
+        std::vector<double> timeCodes;
+        std::vector<InspectorRow> listed;
+        std::vector<double> frames;
+
+        if (!name.empty() && !read.readStage([&](const SceneStage* stage) {
+                if (stage) {
+                    timeCodes = SceneOps::getTimeSampleCodes(*stage, path, name);
+                }
+            })) {
+            return false;
+        }
+        listed.reserve(timeCodes.size());
+        frames.reserve(timeCodes.size());
+        for (std::size_t begin = 0; begin < timeCodes.size(); begin += kTimeSampleSlice) {
+            const std::vector<double> slice(timeCodes.begin() + begin, timeCodes.begin() + std::min(timeCodes.size(), begin + kTimeSampleSlice));
+            std::vector<SceneOps::SceneTimeSample> samples;
+            if (!read.readStage([&](const SceneStage* stage) {
+                    if (stage) {
+                        SceneOps::readTimeSamples(*stage, path, name, slice, read.getFramesPerSecond(), &samples);
+                    }
+                })) {
+                return false;
+            }
+            for (const SceneOps::SceneTimeSample& sample : samples) {
+                InspectorCell value = valueCell(sample.value);
+                value.color = sourceColor(sample.source, false);
+                listed.push_back({ cellOf(numberText(sample.frame)), cellOf(numberText(sample.timeCode)), value });
+                frames.push_back(sample.frame);
+            }
+        }
+        cache->key.set(read, editCount, previewGeneration);
+        cache->property = read.getProperty();
+        cache->framesPerSecond = read.getFramesPerSecond();
+        cache->rows = std::move(listed);
+        cache->frames = std::move(frames);
+    }
+    *rows = cache->rows;
+    for (std::size_t i = 0; i < rows->size(); ++i) {
+        if (std::abs(cache->frames[i] - read.getFrame()) < 1e-6) {
+            for (InspectorCell& cell : (*rows)[i]) {
+                cell.highlight = true;
+            }
+        }
+    }
+
+    return true;
+}
+
+InspectorRow
+layerStackRow(const SceneOps::SceneLayerStackRow& row)
+{
+    const QString indent(row.depth * 2, QLatin1Char(' '));
+    InspectorCell offset = (row.offset != 0.) || row.isArc ? cellOf(numberText(row.offset)) : InspectorCell();
+    InspectorCell scale = (row.scale != 1.) || row.isArc ? cellOf(numberText(row.scale)) : InspectorCell();
+
+    if (row.isArc) {
+        return { cellOf(indent + arcLabel(row.arcType) + QLatin1Char(' ') + QString::fromStdString(row.arcTarget)), InspectorCell(), InspectorCell(), offset, scale };
+    }
+    const QString file = QString::fromStdString(SceneOps::layerFileOf(row.layerIdentifier));
+    InspectorCell layer = cellOf(indent + (file.isEmpty() ? ScenePrimInspector::tr("anonymous") : QFileInfo(file).fileName()));
+    layer.tip = QString::fromStdString(row.layerIdentifier);
+    InspectorCell node;
+    if (row.owner) {
+        node.text = QString::fromStdString(row.owner->getFullyQualifiedName());
+        node.node = row.owner;
+    }
+    InspectorRow cells = { layer, cellOf(row.holdsSpec ? QString(QChar(0x25CF)) : QString()), node, offset, scale };
+    if (row.holdsSpec) {
+        for (InspectorCell& cell : cells) {
+            cell.bold = true;
+        }
+    }
+
+    return cells;
+}
+
+// One lock call per branch: the stage's layer stack, then each arc's.
+bool
+readLayerStack(const ScenePrimInspectorRead& read,
+               std::vector<InspectorRow>* rows)
+{
+    const std::string path = read.getPath().toStdString();
+
+    for (std::size_t branch = 0;; ++branch) {
+        std::vector<SceneOps::SceneLayerStackRow> stackRows;
+        bool listed = false;
+        if (!read.readStage([&](const SceneStage* stage) {
+                listed = stage && SceneOps::getLayerStackRows(*stage, path, branch, &stackRows);
+            })) {
+            return false;
+        }
+        if (!listed) {
+            return true;
+        }
+        for (const SceneOps::SceneLayerStackRow& row : stackRows) {
+            rows->push_back(layerStackRow(row));
+        }
+    }
 }
 
 // Adds a text of any size to a read-only text edit a slice per event loop pass, so the main thread
@@ -839,8 +1147,21 @@ public:
 
             return tip.isEmpty() ? QVariant() : QVariant(tip);
         }
-        if ((role == Qt::ForegroundRole) && _stale) {
-            return _staleColor;
+        if (role == Qt::ForegroundRole) {
+            if (_stale) {
+                return _staleColor;
+            }
+
+            return cell.color.isValid() ? QVariant(cell.color) : QVariant();
+        }
+        if ((role == Qt::FontRole) && (cell.bold || cell.highlight)) {
+            QFont font;
+            font.setBold(true);
+
+            return font;
+        }
+        if ((role == Qt::BackgroundRole) && cell.highlight) {
+            return QColor(255, 255, 255, 40);
         }
 
         return QVariant();
@@ -911,18 +1232,42 @@ class InspectorTableTab
     : public ScenePrimInspectorTab {
 public:
     typedef std::function<bool(const ScenePrimInspectorRead& read, std::vector<InspectorRow>* rows)> ReadRowsFunc;
+    typedef std::function<bool(const ScenePrimInspectorRead& read, std::vector<InspectorRow>* rows, QString* header)> ReadTableFunc;
 
     InspectorTableTab(const QString& title,
                       const QString& objectName,
                       const QStringList& headers,
                       const ReadRowsFunc& readRows,
                       bool readsAtFrame)
+        : InspectorTableTab(title, objectName, headers, [readRows](const ScenePrimInspectorRead& read, std::vector<InspectorRow>* rows, QString*) { return readRows(read, rows); }, readsAtFrame, nullptr)
+    {
+    }
+
+    // headerName, when set, names a line above the table that each read sets.
+    InspectorTableTab(const QString& title,
+                      const QString& objectName,
+                      const QStringList& headers,
+                      const ReadTableFunc& readTable,
+                      bool readsAtFrame,
+                      const char* headerName)
         : _title(title)
-        , _readRows(readRows)
+        , _readTable(readTable)
         , _readsAtFrame(readsAtFrame)
-        , _view(new QTreeView)
+        , _widget(new QWidget)
+        , _layout(new QVBoxLayout(_widget))
+        , _view(new QTreeView(_widget))
         , _model(new InspectorTableModel(headers, _view))
     {
+        _layout->setContentsMargins(0, 0, 0, 0);
+        _layout->setSpacing(2);
+        if (headerName) {
+            _header = new QLabel(_widget);
+            _header->setObjectName(QString::fromUtf8(headerName));
+            _header->setContentsMargins(4, 0, 4, 0);
+            _header->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+            _layout->addWidget(_header);
+        }
+        _layout->addWidget(_view, 1);
         _view->setObjectName(objectName);
         _view->setModel(_model);
         _view->setRootIsDecorated(false);
@@ -951,7 +1296,7 @@ public:
                 return;
             }
             const QModelIndexList selected = _view->selectionModel()->selectedRows();
-            _rowSelected(selected.isEmpty() ? QString() : _model->data(selected.front(), Qt::DisplayRole).toString());
+            _rowSelected(selected.isEmpty() ? nullptr : _model->cellAt(selected.front()));
         });
     }
 
@@ -960,9 +1305,52 @@ public:
         _openNode = openNode;
     }
 
-    void setRowSelected(const std::function<void(const QString&)>& rowSelected)
+    // Called with the first cell of the selected row, or null once none is selected.
+    void setRowSelected(const std::function<void(const InspectorCell*)>& rowSelected)
     {
         _rowSelected = rowSelected;
+    }
+
+    void addAbove(QWidget* widget)
+    {
+        _layout->insertWidget(0, widget);
+    }
+
+    void addBelow(QWidget* widget)
+    {
+        _layout->addWidget(widget);
+    }
+
+    QTreeView* getView() const
+    {
+        return _view;
+    }
+
+    const InspectorTableModel* getModel() const
+    {
+        return _model;
+    }
+
+    void requestRead() const
+    {
+        if (_requestRead) {
+            _requestRead();
+        }
+    }
+
+    void setReadRequester(const std::function<void()>& requestRead) override
+    {
+        _requestRead = requestRead;
+    }
+
+    void setReadsWithoutPrim(bool readsWithoutPrim)
+    {
+        _readsWithoutPrim = readsWithoutPrim;
+    }
+
+    bool readsWithoutPrim(const NodePtr& /*node*/) const override
+    {
+        return _readsWithoutPrim;
     }
 
     bool readsAtFrame() const override
@@ -977,18 +1365,24 @@ public:
 
     QWidget* getWidget() const override
     {
-        return _view;
+        return _widget;
     }
 
     std::function<void()> read(const ScenePrimInspectorRead& read) override
     {
         std::shared_ptr<std::vector<InspectorRow>> rows = std::make_shared<std::vector<InspectorRow>>();
+        std::shared_ptr<QString> header = std::make_shared<QString>();
 
-        if (!_readRows(read, rows.get())) {
+        if (!_readTable(read, rows.get(), header.get())) {
             return std::function<void()>();
         }
 
-        return [this, rows]() { _model->setRows(std::move(*rows)); };
+        return [this, rows, header]() {
+            _model->setRows(std::move(*rows));
+            if (_header) {
+                _header->setText(*header);
+            }
+        };
     }
 
     void setStale(bool stale) override
@@ -997,11 +1391,17 @@ public:
 
         color.setAlphaF(0.4);
         _model->setStale(stale, color);
+        if (_header) {
+            _header->setEnabled(!stale);
+        }
     }
 
     void clear() override
     {
         _model->setRows(std::vector<InspectorRow>());
+        if (_header) {
+            _header->clear();
+        }
     }
 
     void clearSelection() override
@@ -1011,12 +1411,17 @@ public:
 
 private:
     QString _title;
-    ReadRowsFunc _readRows;
+    ReadTableFunc _readTable;
     bool _readsAtFrame;
+    bool _readsWithoutPrim = false;
+    QWidget* _widget;
+    QVBoxLayout* _layout;
+    QLabel* _header = nullptr;
     QTreeView* _view;
     InspectorTableModel* _model;
     std::function<void(const NodePtr&)> _openNode;
-    std::function<void(const QString&)> _rowSelected;
+    std::function<void(const InspectorCell*)> _rowSelected;
+    std::function<void()> _requestRead;
 };
 
 enum LayerMode {
@@ -1416,6 +1821,7 @@ struct ScenePrimInspector::Implementation {
     qulonglong readsCancelled = 0;
     std::atomic<qulonglong> compositionQueries { 0 };
     std::atomic<qulonglong> definitionReads { 0 };
+    QWidget* timeSamplesPage = nullptr;
 
     std::atomic<U64> generation { 0 };
     bool holdReads = false;
@@ -1451,6 +1857,16 @@ struct ScenePrimInspector::Implementation {
             tab->setStale(newStale);
         }
         publishState();
+    }
+
+    void setTimeSamplesEnabled(bool enabled)
+    {
+        const int index = tabWidget->indexOf(timeSamplesPage);
+
+        if (index >= 0) {
+            tabWidget->setTabEnabled(index, enabled);
+            tabWidget->setTabToolTip(index, enabled ? QString() : ScenePrimInspector::tr("Select an attribute with time samples in Attributes."));
+        }
     }
 
     void setShownPath(const QString& newPath)
@@ -1635,37 +2051,95 @@ ScenePrimInspector::ScenePrimInspector(QWidget* parent)
     });
     QObject::connect(_imp->tabWidget, &QTabWidget::currentChanged, this, [this]() { _imp->startRead(); });
 
-    const auto addTableTab = [this](const QString& title,
-                                    const char* objectName,
-                                    const QStringList& headers,
-                                    const InspectorTableTab::ReadRowsFunc& readRows,
-                                    bool selectsProperty,
-                                    bool readsAtFrame) {
-        InspectorTableTab* tab = new InspectorTableTab(title, QString::fromUtf8(objectName), headers, readRows, readsAtFrame);
+    const auto addTableTab = [this](InspectorTableTab* tab) {
         tab->setOpenNode([this](const NodePtr& node) {
             if (_imp->openNode) {
                 _imp->openNode(node);
             }
         });
-        if (selectsProperty) {
-            tab->setRowSelected([this](const QString& name) { _imp->property = name; });
-        }
         addTab(std::unique_ptr<ScenePrimInspectorTab>(tab));
+
+        return tab;
     };
-    addTableTab(tr("Attributes"), "sceneGraphAttributes",
-                QStringList() << tr("Attribute") << tr("Type") << tr("Value") << tr("Source") << tr("Authored By"), readAttributes, true, true);
-    addTableTab(tr("Relationships"), "sceneGraphRelationships",
-                QStringList() << tr("Relationship") << tr("Targets") << tr("Authored By"), readRelationships, true, false);
-    addTableTab(tr("Metadata"), "sceneGraphMetadata",
-                QStringList() << tr("Field") << tr("Value") << tr("Authored By"), readMetadata, false, false);
+    const std::shared_ptr<std::atomic<bool>> decompose = std::make_shared<std::atomic<bool>>(false);
+    InspectorTableTab* attributes = addTableTab(new InspectorTableTab(tr("Attributes"), QString::fromUtf8("sceneGraphAttributes"), QStringList() << tr("Attribute") << tr("Type") << tr("Value") << tr("Source") << tr("Authored By"), [decompose](const ScenePrimInspectorRead& read, std::vector<InspectorRow>* rows) { return readAttributes(read, *decompose, rows); }, true));
+    QCheckBox* decomposeBox = new QCheckBox(tr("Decompose Transforms"));
+    decomposeBox->setObjectName(QString::fromUtf8("sceneGraphInspectorDecompose"));
+    decomposeBox->setToolTip(tr("Shows each computed transform as its translate, rotate (XYZ, in degrees) and scale."));
+    attributes->addAbove(decomposeBox);
+    QObject::connect(decomposeBox, &QCheckBox::toggled, decomposeBox, [attributes, decompose](bool on) {
+        *decompose = on;
+        attributes->requestRead();
+    });
+    QLabel* legend = new QLabel(legendText());
+    legend->setObjectName(QString::fromUtf8("sceneGraphInspectorLegend"));
+    legend->setTextFormat(Qt::RichText);
+    legend->setWordWrap(true);
+    legend->setContentsMargins(4, 0, 4, 0);
+    legend->setToolTip(tr("What each value colour says the value comes from."));
+    attributes->addBelow(legend);
+
+    InspectorTableTab* relationships = addTableTab(new InspectorTableTab(tr("Relationships"), QString::fromUtf8("sceneGraphRelationships"),
+                                                                         QStringList() << tr("Relationship") << tr("Targets") << tr("Authored By"), readRelationships, false));
+    addTableTab(new InspectorTableTab(tr("Metadata"), QString::fromUtf8("sceneGraphMetadata"), QStringList() << tr("Field") << tr("Value") << tr("Authored By"),
+                                      readMetadata, false, "sceneGraphMetadataHeader"));
     const std::shared_ptr<CompositionCache> compositionCache = std::make_shared<CompositionCache>();
-    addTableTab(tr("Composition"), "sceneGraphComposition", QStringList() << tr("Arc") << tr("Target Prim") << tr("Target Layer") << tr("Introduced By") << tr("Notes"), [this, compositionCache](const ScenePrimInspectorRead& read, std::vector<InspectorRow>* rows) { return readComposition(read, rows, compositionCache.get(), &_imp->compositionQueries); }, false, false);
-    addTableTab(tr("Opinions"), "sceneGraphOpinions",
-                QStringList() << tr("Opinion") << tr("Authored By") << tr("Layer") << tr("Value") << tr("Layer Offset"), readOpinions, false, true);
+    addTableTab(new InspectorTableTab(tr("Composition"), QString::fromUtf8("sceneGraphComposition"), QStringList() << tr("Arc") << tr("Target Prim") << tr("Target Layer") << tr("Introduced By") << tr("Notes"), [this, compositionCache](const ScenePrimInspectorRead& read, std::vector<InspectorRow>* rows) { return readComposition(read, rows, compositionCache.get(), &_imp->compositionQueries); }, false));
+    addTableTab(new InspectorTableTab(tr("Opinions"), QString::fromUtf8("sceneGraphOpinions"),
+                                      QStringList() << tr("Opinion") << tr("Authored By") << tr("Layer") << tr("Value") << tr("Layer Offset"), readOpinions, true));
     addTab(std::make_unique<LayerTextTab>(&_imp->definitionReads));
+
+    const std::shared_ptr<TimeSamplesCache> timeSamplesCache = std::make_shared<TimeSamplesCache>();
+    InspectorTableTab* timeSamples = addTableTab(new InspectorTableTab(tr("Time Samples"), QString::fromUtf8("sceneGraphTimeSamples"), QStringList() << tr("Frame") << tr("Time Code") << tr("Value"), [timeSamplesCache](const ScenePrimInspectorRead& read, std::vector<InspectorRow>* rows) { return readTimeSamples(read, rows, timeSamplesCache.get()); }, true));
+    QTreeView* samplesView = timeSamples->getView();
+    samplesView->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    samplesView->setContextMenuPolicy(Qt::ActionsContextMenu);
+    QAction* copyCsv = new QAction(tr("Copy CSV"), samplesView);
+    copyCsv->setObjectName(QString::fromUtf8("sceneGraphTimeSamplesCopyCsv"));
+    copyCsv->setToolTip(tr("Copies the selected samples as frame,timeCode,value lines, after a header line."));
+    samplesView->addAction(copyCsv);
+    QObject::connect(copyCsv, &QAction::triggered, samplesView, [timeSamples]() {
+        const InspectorTableModel* model = timeSamples->getModel();
+        QModelIndexList selected = timeSamples->getView()->selectionModel()->selectedRows();
+        std::sort(selected.begin(), selected.end(), [](const QModelIndex& a, const QModelIndex& b) { return a.row() < b.row(); });
+        QStringList lines;
+        lines << QString::fromUtf8("frame,timeCode,value");
+        for (const QModelIndex& index : selected) {
+            QStringList fields;
+            for (int column = 0; column < 3; ++column) {
+                const InspectorCell* cell = model->cellAt(model->index(index.row(), column));
+                QString field = !cell ? QString() : (cell->value.IsEmpty() ? cell->text : QString::fromStdString(SceneOps::valueText(cell->value)));
+                if (field.contains(QLatin1Char(',')) || field.contains(QLatin1Char('"')) || field.contains(QLatin1Char('\n'))) {
+                    field.replace(QLatin1Char('"'), QString::fromUtf8("\"\""));
+                    field = QString::fromUtf8("\"") + field + QString::fromUtf8("\"");
+                }
+                fields << field;
+            }
+            lines << fields.join(QLatin1Char(','));
+        }
+        QApplication::clipboard()->setText(lines.join(QLatin1Char('\n')) + QString::fromUtf8("\n"));
+    });
+    _imp->timeSamplesPage = timeSamples->getWidget();
+
+    InspectorTableTab* layerStack = addTableTab(new InspectorTableTab(tr("Layer Stack"), QString::fromUtf8("sceneGraphLayerStack"),
+                                                                      QStringList() << tr("Layer") << tr("Spec") << tr("Node") << tr("Offset") << tr("Scale"), readLayerStack, false));
+    layerStack->setReadsWithoutPrim(true);
+    layerStack->getView()->setToolTip(tr("The stage's layers, strongest first, then the layers each arc of the prim brings in. "
+                                         "A marked, bold layer holds a spec for the prim. Double-click a node to open its panel."));
+
+    attributes->setRowSelected([this](const InspectorCell* cell) {
+        _imp->property = (cell && !cell->computed) ? cell->text : QString();
+        _imp->setTimeSamplesEnabled(cell && !cell->computed && (cell->timeSamples > 0));
+    });
+    relationships->setRowSelected([this](const InspectorCell* cell) {
+        _imp->property = cell ? cell->text : QString();
+        _imp->setTimeSamplesEnabled(false);
+    });
+    _imp->setTimeSamplesEnabled(false);
+
     addTab(createScenePrimSpreadsheetTab());
-    addTableTab(tr("Volume"), "sceneGraphVolume",
-                QStringList() << tr("Field") << tr("Grid") << tr("Type") << tr("Voxel Size") << tr("Active Voxels") << tr("Memory") << tr("File") << tr("Notes"), readVolume, false, true);
+    addTableTab(new InspectorTableTab(tr("Volume"), QString::fromUtf8("sceneGraphVolume"),
+                                      QStringList() << tr("Field") << tr("Grid") << tr("Type") << tr("Voxel Size") << tr("Active Voxels") << tr("Memory") << tr("File") << tr("Notes"), readVolume, true));
     _imp->publishState();
     _imp->worker = std::thread([this]() { _imp->run(); });
 }
@@ -1726,6 +2200,7 @@ ScenePrimInspector::setPrim(const SceneGraphStageSourcePtr& source,
     _imp->source = source;
     if (path != _imp->path) {
         _imp->property.clear();
+        _imp->setTimeSamplesEnabled(false);
         for (const std::unique_ptr<ScenePrimInspectorTab>& tab : _imp->tabs) {
             tab->clearSelection();
         }

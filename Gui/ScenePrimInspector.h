@@ -139,10 +139,22 @@ void openScenePrimFullValue(QWidget* parent,
                             const std::function<QString(const std::atomic<bool>* cancelled)>& full);
 
 /**
- * @brief The selected prim's tabs: Attributes, Relationships, Metadata, Composition, Opinions, Layer, Spreadsheet and Volume at the given frame, each
- * row naming the node or file that authored it. The Opinions tab lists the specs behind the prim
- * and behind the attribute or relationship last selected on it, strongest first. The Layer tab shows
- * the shown node's own layers as USDA, or the selected prim's composed definition. The Spreadsheet
+ * @brief The selected prim's tabs: Attributes, Relationships, Metadata, Composition, Opinions, Layer, Time Samples, Layer Stack, Spreadsheet and Volume at the given frame, each
+ * row naming the node or file that authored it. Attribute values are coloured by where they come
+ * from (not set or blocked, schema fallback, authored default, time samples, value clips, spline),
+ * with a legend under the table; relationship targets have their own colour. Above the authored
+ * attributes, read after them, computed rows show what USD derives for the prim: its world and
+ * local transform and bound, its computed visibility and purpose, and its bound material for all
+ * purposes and for preview. A bound counts only loaded prims and never loads a payload. Decompose
+ * Transforms shows each transform as translate, rotate and scale. The Opinions tab lists the specs
+ * behind the prim and behind the attribute or relationship last selected on it, strongest first,
+ * and the Metadata tab lists that property's metadata, or the prim's when none is selected. The
+ * Layer tab shows the shown node's own layers as USDA, or the selected prim's composed definition.
+ * The Time Samples tab lists the samples of the attribute last selected, value clips included,
+ * with the current frame's row highlighted; it is disabled for an attribute with none. The Layer
+ * Stack tab lists the stage's layers, strongest first and nested by sublayer, then the layers each
+ * arc of the prim brings in, with the node owning each layer and a bold mark on those holding a spec
+ * for the prim. The Spreadsheet
  * tab lists the prim's points, vertices, primitives and detail, one column per component; native geometry
  * is the Geometry Spreadsheet panel's (GeoSpreadsheetPanel). The Volume tab lists the grids behind a
  * Volume's fields, or behind a selected field prim, from the OpenVDB files' metadata alone; a
@@ -156,8 +168,10 @@ void openScenePrimFullValue(QWidget* parent,
  * tab's does.
  *
  * Scripts find its widgets by object name: sceneGraphInspector, sceneGraphInspectorTabs,
- * sceneGraphInspectorPrim, sceneGraphAttributes, sceneGraphRelationships, sceneGraphMetadata, sceneGraphComposition, sceneGraphOpinions, sceneGraphLayerMode, sceneGraphLayerText,
- * sceneGraphSpreadsheet (see GeoSpreadsheetWidget), sceneGraphVolume,
+ * sceneGraphInspectorPrim, sceneGraphAttributes, sceneGraphInspectorDecompose, sceneGraphInspectorLegend,
+ * sceneGraphRelationships, sceneGraphMetadata, sceneGraphMetadataHeader, sceneGraphComposition, sceneGraphOpinions,
+ * sceneGraphLayerMode, sceneGraphLayerText, sceneGraphTimeSamples (its Copy CSV action is
+ * sceneGraphTimeSamplesCopyCsv), sceneGraphLayerStack, sceneGraphSpreadsheet (see GeoSpreadsheetWidget), sceneGraphVolume,
  * sceneGraphFullValue and sceneGraphFullValueText. Those last two text edits say whether their text
  * is still arriving in a natronSceneGraphTextLoading property.
  * It mirrors its state into the natronSceneGraphInspectorPath (the prim of the rows shown),

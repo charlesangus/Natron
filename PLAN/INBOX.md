@@ -20,3 +20,8 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - from: natron-executor-8
 - refs: none
 - Follow-up from M888 - Volume Blur And Sharpen (F35 - Pyro / E22 - Simulation And Solvers): `volumeFilterApply` (`Engine/Nodes/Geometry/VolumeFilterOps.cpp`) builds a sparse tile field that also allocates velocity storage it never uses, so filtering a large grid costs extra memory. Let the field be created scalar- or vector-only for filtering, and wire the nodes to the GPU path of `SparseTileFilter` (they run CPU only today). Small task; measure memory on a large grid before/after.
+
+### 2026-12-19T00:30:00Z — change-request
+- refs: M835
+- from: natron-executor-7
+- Flake: `NatronUtilityRasterPart4` failed once and passed on ctest's retry in M471 - Lens Browser Previews' fast gate 50379684734 (c8aff985bb, shard 1). M471 touches the lens browser, LensFlare and packaging, not the Utility renderer. Same suite as earlier timeouts filed for M835 - Gate Flakes And Weak Checks.

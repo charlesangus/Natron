@@ -660,6 +660,8 @@ NodeGraph::keyPressEvent(QKeyEvent* e)
         toggleKnobLinksVisible();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphShowGpuRegions, modifiers, key)) {
         toggleGpuRegionOverlay();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphTemplateDisplay, modifiers, key)) {
+        toggleTemplateDisplayForSelection();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphToggleAutoPreview, modifiers, key)) {
         toggleAutoPreview();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphToggleAutoTurbo, modifiers, key)) {

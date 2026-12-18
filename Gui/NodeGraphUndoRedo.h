@@ -592,6 +592,33 @@ private:
     QString _oldName, _newName;
 };
 
+/**
+ * @brief Moves the template display flag of one node collection to a node, or clears it, so the set and
+ * the clears on the other nodes undo together.
+ **/
+class TemplateDisplayUndoRedoCommand
+    : public QUndoCommand {
+    Q_DECLARE_TR_FUNCTIONS(TemplateDisplayUndoRedoCommand)
+
+public:
+    /**
+     * @param newTemplate The node to flag, or null to leave the collection without a template node.
+     * @param previous The nodes of the collection flagged before the command.
+     **/
+    TemplateDisplayUndoRedoCommand(const NodeCollectionPtr& group,
+                                   const NodePtr& newTemplate,
+                                   const NodesList& previous);
+
+    virtual ~TemplateDisplayUndoRedoCommand();
+    virtual void undo();
+    virtual void redo();
+
+private:
+    NodeCollectionWPtr _group;
+    NodeWPtr _newTemplate;
+    std::list<NodeWPtr> _previous;
+};
+
 struct ExtractedOutput
 {
     NodeGuiWPtr node;

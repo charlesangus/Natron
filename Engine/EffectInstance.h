@@ -1223,7 +1223,6 @@ public:
                                                    const NodePtr& treeRoot,
                                                    int visitsCount,
                                                    const NodeFrameRequestPtr& nodeRequest,
-                                                   const OSGLContextPtr& glContext,
                                                    int textureIndex,
                                                    const TimeLine* timeline,
                                                    bool isAnalysis,
@@ -1742,14 +1741,16 @@ public:
 
     bool getThreadLocalRegionsOfInterests(RoIMap & roiMap) const;
 
+    /**
+     * @brief The calling thread's render context if a render already created it, else null. Never creates one.
+     **/
     OSGLContextPtr getThreadLocalOpenGLContext() const;
 
     /**
-     * @brief The OpenGL context a render of this effect uses on the calling thread: the thread's own context inside a
-     * RenderScheduler task, since a frame's tasks run concurrently on several threads, and the context attached to
-     * the frame otherwise.
+     * @brief The OpenGL context a render uses on the calling thread: the thread's own context, created on first use,
+     * or null when there is none to give.
      **/
-    static OSGLContextPtr getRenderGLContext(const ParallelRenderArgsPtr& frameArgs);
+    static OSGLContextPtr getRenderGLContext();
 
     void getThreadLocalInputImages(InputImagesMap* images) const;
 

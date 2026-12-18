@@ -218,6 +218,14 @@ def plugin_problem(plugin_id):
         os.environ.get("OFX_PLUGIN_PATH"))
 
 
+def node_error(node):
+    """The error or warning node shows, or "" when it shows none or only an info report."""
+    message = node.getPersistentMessage() or ""
+    if message and node.getPersistentMessageType() == NatronEngine.Natron.MessageTypeEnum.eMessageTypeInfo:
+        return ""
+    return message
+
+
 def class_name(w):
     return w.metaObject().className().split("::")[-1]
 

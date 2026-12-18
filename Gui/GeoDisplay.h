@@ -32,6 +32,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -41,6 +42,7 @@
 #include "Engine/Geo/GeoVDBDisplayMesh.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/ViewerMarkers.h"
+#include "Engine/ViewerVisualisers.h"
 #include "Gui/SceneStageEditor.h"
 
 class QPainter;
@@ -61,8 +63,24 @@ struct GeoDisplayOptions {
     std::vector<GeoHighlightGroup> highlightGroups;
     // How far the isosurface an SDF is shown as merges polygons on flat parts, 0 to 1.
     double sdfAdaptivity = kGeoVDBDisplayAdaptivity;
+    std::vector<GeoVisualiser> visualisers;
+    bool showVisualisers = true;
 
     bool operator==(const GeoDisplayOptions&) const = default;
+};
+
+// What painting the surfaces with the first active Colour visualiser found, for the panel that edits it.
+struct GeoVisualiserPaint {
+    // The visualiser painted, empty when none paints.
+    std::optional<GeoVisualiser> visualiser;
+    // The range its colours were mapped with, when it is ramped.
+    bool hasRange = false;
+    double rangeMin = 0.;
+    double rangeMax = 1.;
+    // Why it painted nothing, empty when it painted.
+    std::string error;
+
+    bool operator==(const GeoVisualiserPaint&) const = default;
 };
 
 // What a paint of the labels drew, for scripts to check.
@@ -102,6 +120,13 @@ struct GeoGuideSummary {
  * Each element takes the marker settings of its category: Selected for the selected components,
  * Displayed for the rest. When the two differ, a guide is split into a prim for each, so that each
  * is drawn at its own size.
+ *
+ * While visualisers are shown, each active Marker visualiser draws the displayed detail's attribute
+ * on its elements, at a point's position, a vertex's point or a primitive's centre. A Vector one is
+ * a guide prim of a segment per element, as long as the value times the Displayed category's
+ * vector scale and named Visualiser<n>Vectors; a Text one paints labels of the kind "visualiser",
+ * kept to the elements its visibility mode allows. A missing or non-numeric attribute draws
+ * nothing.
  *
  * In the same layer, a volume whose grids include a level set and no fog volume is shown as the
  * zero isosurface of its level sets: an over of the volume's prim retypes it as a mesh, so it is
@@ -206,6 +231,17 @@ public:
     // The frame the viewed geometry last synced was evaluated at; false before any.
     bool getRefreshFrame(int* frame) const;
 
+    /**
+     * @brief The displayColor the first active Colour visualiser paints the shown mesh, curves and
+     * points prims with while visualisers are shown, as of the last sync; null when none paints,
+     * or its attribute is missing. Remade only when the geometry, the scene index serving it or
+     * that visualiser changes.
+     **/
+    std::shared_ptr<const SceneDisplayOverrides> displayOverrides() const override;
+
+    // What the last surface paint found; its visualiser is empty when none paints.
+    GeoVisualiserPaint surfacePaint() const;
+
     // Whether any geometry has been synced since the view last showed none.
     bool hasGeometry() const;
 
@@ -235,6 +271,9 @@ public:
      * authors. Clearing it waits for a call in progress.
      **/
     void setMeshListener(const std::function<void()>& listener);
+
+    // Whether @p primPath is a prim drawn from the template, which nothing picks.
+    static bool isTemplatePath(const std::string& primPath);
 
     // The primitives the prim at @p primPath of the geometry last synced was made from.
     bool pickPrimitives(const std::string& primPath,

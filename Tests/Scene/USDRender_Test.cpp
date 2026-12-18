@@ -109,6 +109,7 @@
 #include "Engine/Nodes/Scene/USDSphere.h"
 #include "Engine/Nodes/Scene/Utility/UtilityCryptomatte.h"
 #include "Engine/Nodes/Scene/Utility/UtilityDeepBuffer.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderPass.h"
 #include "Engine/Nodes/Scene/Utility/UtilitySubdiv.h"
@@ -2665,7 +2666,7 @@ protected:
         USDRenderRendererTest::SetUp();
         // Natron Utility too traces one ray through each pixel's centre, and Storm renders the cage,
         // which a level above 0 would refine on the Utility side. Storm has no reflections.
-        HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingSubdivLevel, PXR_NS::VtValue(0) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) }, { kUtilitySettingRenderMode, PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay)) } });
+        HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingSubdivisionSurfaces, PXR_NS::VtValue(false) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) }, { kUtilitySettingRenderMode, PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay)) } });
         const char* samples = std::getenv("HDX_MSAA_SAMPLE_COUNT");
         ASSERT_TRUE(samples && (std::strcmp(samples, "1") == 0)) << "run this suite alone with HDX_MSAA_SAMPLE_COUNT=1, as ctest does";
     }
@@ -3450,7 +3451,7 @@ TEST(USDRenderRenderers, ANewSeedKeepsNatronUtilitysEngine)
     EXPECT_LT(renders, HydraRender::getEngineRenderCount()) << "the new seed was not rendered";
     EXPECT_EQ(first.primId.size(), reseeded.primId.size());
 
-    request.settings[kUtilitySettingSubdivLevel] = PXR_NS::VtValue(1);
+    request.settings[kUtilitySettingSubdivisionSurfaces] = PXR_NS::VtValue(true);
     HydraRender::Result subdivided;
     ASSERT_TRUE(HydraRender::render(request, &subdivided, &error)) << error;
     EXPECT_EQ(builds + 1, HydraRender::getEngineBuildCount());
@@ -5014,6 +5015,28 @@ class USDRenderViewerRefineTest
 protected:
     static constexpr int kRefineSamples = 64;
 
+    // Appends to passes what the test read after a viewer request: the pass, the time, the progress and
+    // whether the request still refines. Printed with NATRON_TEST_PROBE set, or with a failed final check.
+    static void probePass(std::string* passes,
+                          int pass,
+                          const USDRender::RefinementProgress& progress,
+                          bool refining)
+    {
+        const long long ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+
+        *passes += " [pass " + std::to_string(pass) + " " + std::to_string(ms) + " ms: " + std::to_string(progress.samples) + " of " + std::to_string(progress.targetSamples) + (progress.partial ? " partial" : " final") + (refining ? ", refining]" : ", done]");
+    }
+
+    static void printPasses(const char* test,
+                            const std::string& passes,
+                            bool failed)
+    {
+        if (failed || utilityProfile::probeEnabled()) {
+            std::printf("[  PROBE   ] %s read:%s\n", test, passes.c_str());
+            std::fflush(stdout);
+        }
+    }
+
     // A Cycles USDRender of the box at samples samples, stopping after timeLimit seconds where that is not 0; null
     // after a gtest failure.
     NodePtr createCyclesRender(const QTemporaryDir& tmp,
@@ -5186,13 +5209,17 @@ TEST_F(USDRenderViewerRefineTest, AViewerRequestTakesPartialPassesUntilTheFinalS
     EXPECT_LT(progress.samples, kRefineSamples);
 
     int lastSamples = progress.samples;
+    std::string passes;
+    probePass(&passes, -1, progress, info->isRefining());
     for (int pass = 0; info->isRefining() && (pass < 4 * kRefineSamples); ++pass) {
         info = renderForViewer(node);
         ASSERT_TRUE(bool(info));
         progress = render->refinementProgress();
+        probePass(&passes, pass, progress, info->isRefining());
         EXPECT_GE(progress.samples, lastSamples);
         lastSamples = progress.samples;
     }
+    printPasses("partial passes", passes, info->isRefining() || progress.partial || (progress.samples != kRefineSamples));
     EXPECT_FALSE(info->isRefining());
     EXPECT_FALSE(progress.partial);
     EXPECT_EQ(kRefineSamples, progress.samples);
@@ -5226,15 +5253,19 @@ TEST_F(USDRenderViewerRefineTest, AViewerRequestThroughAMergeRefinesAndCachesOnl
     EXPECT_GT(lastSamples, 0);
     EXPECT_LT(lastSamples, kRefineSamples);
 
+    std::string passes;
+    probePass(&passes, -1, render->refinementProgress(), info->isRefining());
     // Each request renders the next pass: no partial output of the Merge or the render was cached.
     for (int pass = 0; info->isRefining() && (pass < 4 * kRefineSamples); ++pass) {
         const std::uint64_t renders = HydraRender::getEngineRenderCount();
         info = renderForViewer(merge);
         ASSERT_TRUE(bool(info));
+        probePass(&passes, pass, render->refinementProgress(), info->isRefining());
         EXPECT_LT(renders, HydraRender::getEngineRenderCount()) << "pass " << pass;
         EXPECT_GE(render->refinementProgress().samples, lastSamples);
         lastSamples = render->refinementProgress().samples;
     }
+    printPasses("through a merge", passes, info->isRefining() || (render->refinementProgress().samples != kRefineSamples));
     EXPECT_FALSE(info->isRefining());
     EXPECT_FALSE(ViewerInstance::wantsRefinementFollowUp(viewed, info));
     EXPECT_EQ(kRefineSamples, render->refinementProgress().samples);

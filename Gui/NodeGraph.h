@@ -150,6 +150,10 @@ public:
     // Returns false when no active node has that script name.
     Q_INVOKABLE bool setNodeRenderingIndicatorForced(const QString& scriptName, bool forced);
 
+    // Test hook for GUI scripts: whether the named node currently shows the template display ring.
+    // False when no active node has that script name.
+    Q_INVOKABLE bool isNodeTemplateRingShown(const QString& scriptName) const;
+
     // Test hook for GUI scripts: [x, y], in scene coordinates, of where the visible pipe into the named
     // node's port attribute ends; empty when no such pipe is drawn.
     Q_INVOKABLE QVariantList portPipeEnd(const QString& scriptName, const QString& attribute) const;
@@ -428,6 +432,10 @@ public Q_SLOTS:
     void toggleCacheInfo();
 
     void togglePreviewsForSelectedNodes();
+
+    // Flags the single selected geometry node as the template display node, or clears it when it already is,
+    // as one undo step. Does nothing with no or several nodes selected.
+    void toggleTemplateDisplayForSelection();
 
     void showSelectedNodeSettingsPanel();
 

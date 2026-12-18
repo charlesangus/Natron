@@ -1967,6 +1967,53 @@ RenameNodeUndoRedoCommand::redo()
     node->setName(_newName);
 }
 
+TemplateDisplayUndoRedoCommand::TemplateDisplayUndoRedoCommand(const NodeCollectionPtr& group,
+                                                               const NodePtr& newTemplate,
+                                                               const NodesList& previous)
+    : QUndoCommand()
+    , _group(group)
+    , _newTemplate(newTemplate)
+    , _previous(previous.begin(), previous.end())
+{
+    setText(tr("Template display"));
+}
+
+TemplateDisplayUndoRedoCommand::~TemplateDisplayUndoRedoCommand()
+{
+}
+
+void
+TemplateDisplayUndoRedoCommand::undo()
+{
+    NodeCollectionPtr group = _group.lock();
+
+    if (!group) {
+        setObsolete(true);
+
+        return;
+    }
+    group->setTemplateNode(NodePtr());
+    for (const NodeWPtr& weak : _previous) {
+        NodePtr node = weak.lock();
+        if (node) {
+            node->setTemplateDisplayValue(true);
+        }
+    }
+}
+
+void
+TemplateDisplayUndoRedoCommand::redo()
+{
+    NodeCollectionPtr group = _group.lock();
+
+    if (!group) {
+        setObsolete(true);
+
+        return;
+    }
+    group->setTemplateNode(_newTemplate.lock());
+}
+
 static void
 addTreeInputs(const std::list<NodeGuiPtr> & nodes,
               const NodeGuiPtr& node,

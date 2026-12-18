@@ -340,6 +340,34 @@ PXR_NS::GfVec2d shutterInterval(const Request& request) WARN_UNUSED_RETURN;
 // Whether request's delegate blurs the camera's motion within shutterInterval(request).
 bool cameraMotionBlur(const Request& request) WARN_UNUSED_RETURN;
 
+// What a frame Cycles says converged is worth, and what to do about it.
+struct CyclesFrameCheck {
+    enum Verdict {
+        eAccept,
+        // A reset or a field's retry came after the one that converged: the frame is not done.
+        eWait,
+        // A new engine syncs and resets the whole scene, as no edit to the old one would be sure to.
+        eRemake,
+        eFail,
+    };
+    Verdict verdict = eAccept;
+    // What the frame left out of what was asked of it.
+    std::string mismatch;
+};
+
+/**
+ * @brief Judges a converged Cycles frame by its stats, read once it converged, against what stage and
+ * the camera at cameraPath at time ask of it.
+ * filter, if any, is the engine's draw filter. A frame that left out what was asked is made again,
+ * then fails once remade.
+ **/
+CyclesFrameCheck checkCyclesFrame(const PXR_NS::VtDictionary& stats,
+                                  const PXR_NS::UsdStageRefPtr& stage,
+                                  const PXR_NS::SdfPath& cameraPath,
+                                  const PXR_NS::UsdTimeCode& time,
+                                  const SceneDrawFilter* filter,
+                                  bool remade) WARN_UNUSED_RETURN;
+
 // The framing request's engine renders under: its width by height pixels, the frustum framing the
 // part within its overscan.
 PXR_NS::CameraUtilFraming framing(const Request& request) WARN_UNUSED_RETURN;
@@ -915,6 +943,13 @@ public:
     void setDrawRules(const SceneDrawFilter::Rules& rules);
 
     void applyDrawDeltas(const std::vector<SceneDrawDelta>& deltas);
+
+    /**
+     * @brief The viewer's display overrides, which the engine's filter shows from the next restart
+     * and an engine made later starts from; null for none. Another pointer restarts, the same one
+     * changes nothing.
+     **/
+    void setDisplayOverrides(const std::shared_ptr<const SceneDisplayOverrides>& overrides);
 
     /**
      * @brief Draws everything regardless of the draw rules while on, keeping them for when it is

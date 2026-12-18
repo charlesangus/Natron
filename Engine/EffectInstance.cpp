@@ -444,7 +444,6 @@ EffectInstance::createParallelRenderArgs(double time,
                                          const NodePtr& treeRoot,
                                          int visitsCount,
                                          const NodeFrameRequestPtr& nodeRequest,
-                                         const OSGLContextPtr& glContext,
                                          int textureIndex,
                                          const TimeLine* timeline,
                                          bool isAnalysis,
@@ -481,7 +480,6 @@ EffectInstance::createParallelRenderArgs(double time,
     args->draftMode = draftMode;
     args->tilesSupported = getNode()->getCurrentSupportTiles();
     args->stats = stats;
-    args->openGLContext = glContext;
 
     return args;
 }
@@ -1413,22 +1411,15 @@ EffectInstance::getThreadLocalRegionsOfInterests(RoIMap & roiMap) const
 }
 
 OSGLContextPtr
-EffectInstance::getRenderGLContext(const ParallelRenderArgsPtr& frameArgs)
+EffectInstance::getRenderGLContext()
 {
-    if (AppTLS::isRunningScheduledTask()) {
-        return appPTR->getGPUContextPool()->getOrCreateContextForCurrentThread();
-    }
-    if (!frameArgs) {
-        return OSGLContextPtr();
-    }
-
-    return frameArgs->openGLContext.lock();
+    return appPTR->getGPUContextPool()->getOrCreateContextForCurrentThread();
 }
 
 OSGLContextPtr
 EffectInstance::getThreadLocalOpenGLContext() const
 {
-    return getRenderGLContext(getFrameArgs());
+    return appPTR->getGPUContextPool()->getContextForCurrentThread();
 }
 
 static bool
@@ -2127,7 +2118,7 @@ EffectInstance::getImage(int inputNb,
             duringPaintStroke = frameRenderArgs->isDuringPaintStrokeCreation;
             isAnalysisPass = frameRenderArgs->isAnalysis;
             if (returnStorage == eStorageModeGLTex) {
-                glContext = getRenderGLContext(frameRenderArgs);
+                glContext = getRenderGLContext();
             }
             renderInfo = frameRenderArgs->abortInfo.lock();
         } else {
@@ -3866,7 +3857,7 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
     std::unique_ptr<OSGLContextAttacher> glContextAttacher;
     if (layers.useOpenGL) {
         // Setup the viewport and the framebuffer
-        glContext = getRenderGLContext(frameArgs);
+        glContext = getRenderGLContext();
         AbortableRenderInfoPtr abortInfo = frameArgs->abortInfo.lock();
         assert(abortInfo);
         assert(glContext);

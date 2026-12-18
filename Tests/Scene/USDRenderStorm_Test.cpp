@@ -71,6 +71,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
+#include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobChannelSet.h"
 #include "Engine/KnobFile.h"
@@ -3875,7 +3876,8 @@ namespace {
 EffectInstance::RenderRoIRetCode
 renderAsTheViewer(const NodePtr& render,
                   double frame,
-                  const AbortableRenderInfoPtr& abortInfo)
+                  const AbortableRenderInfoPtr& abortInfo,
+                  std::map<ImageLayerDesc, ImagePtr>* rendered = nullptr)
 {
     ParallelRenderArgsSetter frameArgs(frame,
                                        ViewIdx(0),
@@ -3912,10 +3914,27 @@ renderAsTheViewer(const NodePtr& render,
                                        frame);
     std::map<ImageLayerDesc, ImagePtr> planes;
     try {
-        return effect->renderRoI(args, &planes);
+        return effect->renderRoI(args, rendered ? rendered : &planes);
     } catch (...) {
         return EffectInstance::eRenderRoIRetCodeFailed;
     }
+}
+
+// The alpha at the centre of the first plane, -1 when there is none.
+float
+centreAlphaOf(const std::map<ImageLayerDesc, ImagePtr>& planes)
+{
+    if (planes.empty() || !planes.begin()->second || (planes.begin()->second->getBitDepth() != eImageBitDepthFloat)) {
+        return -1.f;
+    }
+    const ImagePtr& image = planes.begin()->second;
+    if (image->getComponentsCount() != 4) {
+        return -1.f;
+    }
+    Image::ReadAccess access = image->getReadRights();
+    const float* pixel = (const float*)access.pixelAt(kWidth / 2, kHeight / 2);
+
+    return pixel ? pixel[3] : -1.f;
 }
 } // anonymous namespace
 
@@ -4020,4 +4039,141 @@ TEST_F(USDRenderStormSamplesTest, AnEditDuringAViewerRenderOfManySamplesAbortsIt
     EXPECT_TRUE(abortInfo->isAborted());
     EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, code);
     EXPECT_LT(passes.load(), kSamples / 2) << "the render went on through the sub-samples after the edit";
+}
+
+// The viewer's next render takes its sequence before it waits for the queue of an edit made during
+// the render before it to drain, and then reads the edited values: the edit, heard of again while
+// another render held the edited node, must not abort it.
+TEST_F(USDRenderStormSamplesTest, AnUpstreamCameraEditDuringAViewerRenderReachesTheNextRender)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    struct QueueWritesScope {
+        QueueWritesScope() { EffectInstance::setQueuesWritesDuringBackgroundRendersForTesting(true); }
+        ~QueueWritesScope() { EffectInstance::setQueuesWritesDuringBackgroundRendersForTesting(false); }
+    };
+    const int kSamples = 16;
+    const double kMovedY = 30.;
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    std::string path;
+    ASSERT_TRUE(writeCrossingCard(dir, -0.25, 0.25, &path));
+
+    NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+    NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+    NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
+    NodePtr render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE((reader != nullptr) && (camera != nullptr) && (merge != nullptr) && (settings != nullptr) && (render != nullptr));
+    KnobFile* file = knob<KnobFile>(reader, kUSDReadParamFile);
+    KnobBool* headlight = knob<KnobBool>(render, kUSDRenderParamHeadlight);
+    KnobDouble* translate = knob<KnobDouble>(camera, kSceneParamTranslate);
+    ASSERT_TRUE(file != nullptr);
+    ASSERT_TRUE(headlight != nullptr);
+    ASSERT_TRUE(translate != nullptr);
+    file->setValue(path);
+    headlight->setValue(true);
+    ASSERT_TRUE(setString(camera, kSceneParamPrimPath, "/ViewCam"));
+    ASSERT_TRUE(setTriple(camera, kSceneParamTranslate, 0., 0., 10.));
+    connectNodes(reader, merge, 0, true);
+    connectNodes(camera, merge, 1, true);
+    connectNodes(merge, settings, 0, true);
+    connectNodes(settings, render, 0, true);
+    ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/ViewCam", kWidth, kHeight));
+    ASSERT_TRUE(setSampling(settings, kSamples, true));
+
+    // The unmoved camera sees the card at the centre of the frame, the moved one does not.
+    appPTR->clearAllCaches();
+    std::map<ImageLayerDesc, ImagePtr> unmovedPlanes;
+    EffectInstance::RenderRoIRetCode code = EffectInstance::eRenderRoIRetCodeFailed;
+    {
+        AbortableRenderInfoPtr unedited = AbortableRenderInfo::create(true, 0);
+        std::thread worker([&]() {
+            code = renderAsTheViewer(render, kFrame, unedited, &unmovedPlanes);
+        });
+        worker.join();
+    }
+    appPTR->clearAllCaches();
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, code);
+    const float unmovedAlpha = centreAlphaOf(unmovedPlanes);
+    unmovedPlanes.clear();
+    ASSERT_GT(unmovedAlpha, 0.5f) << "the unmoved camera does not see the card at the centre";
+
+    struct Pause {
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool reached = false;
+        bool released = false;
+    };
+    Pause pause;
+    // Bounds every wait, so a render that never pauses fails the test rather than hanging it.
+    const std::chrono::seconds giveUp(60);
+    const QueueWritesScope queueWrites;
+    HydraRender::setStormSubSampleHook([&](std::size_t s) {
+        if (s != 0) {
+            return;
+        }
+        std::unique_lock<std::mutex> l(pause.mutex);
+        pause.reached = true;
+        pause.changed.notify_all();
+        pause.changed.wait_for(l, giveUp, [&pause]() { return pause.released; });
+    });
+    AbortableRenderInfoPtr firstInfo = AbortableRenderInfo::create(true, 0);
+    code = EffectInstance::eRenderRoIRetCodeFailed;
+    std::thread first([&]() {
+        code = renderAsTheViewer(render, kFrame - 1., firstInfo);
+    });
+    bool reached = false;
+    {
+        std::unique_lock<std::mutex> l(pause.mutex);
+        reached = pause.changed.wait_for(l, giveUp, [&pause]() { return pause.reached; });
+    }
+    // Stands for the flag the viewer's render sets on every node it reads.
+    std::unique_ptr<RenderingFlagSetter> rendering;
+    bool heldBack = false;
+    if (reached) {
+        rendering.reset(new RenderingFlagSetter(render));
+        translate->setValue(kMovedY, ViewSpec::all(), 1, eValueChangedReasonUserEdited, NULL);
+        heldBack = (translate->getRawValue(1) == 0.);
+    }
+    {
+        std::lock_guard<std::mutex> l(pause.mutex);
+        pause.released = true;
+    }
+    pause.changed.notify_all();
+    first.join();
+    HydraRender::setStormSubSampleHook(std::function<void(std::size_t)>());
+
+    // The viewer's next render is requested before the queue drains, and a render that started
+    // in between holds the camera when its dequeue first runs.
+    AbortableRenderInfoPtr nextInfo = AbortableRenderInfo::create(true, 0);
+    std::unique_ptr<RenderingFlagSetter> holder(new RenderingFlagSetter(render));
+    rendering.reset();
+    camera->dequeueActions();
+    const bool stillQueued = (translate->getRawValue(1) == 0.);
+    holder.reset();
+    QCoreApplication::processEvents();
+    const double applied = translate->getRawValue(1);
+
+    appPTR->clearAllCaches();
+    std::map<ImageLayerDesc, ImagePtr> movedPlanes;
+    EffectInstance::RenderRoIRetCode nextCode = EffectInstance::eRenderRoIRetCodeFailed;
+    std::thread next([&]() {
+        nextCode = renderAsTheViewer(render, kFrame, nextInfo, &movedPlanes);
+    });
+    next.join();
+    const float movedAlpha = centreAlphaOf(movedPlanes);
+    movedPlanes.clear();
+    appPTR->clearAllCaches();
+
+    ASSERT_TRUE(reached) << "the render never finished its first sub-sample";
+    EXPECT_TRUE(heldBack) << "the camera edit applied while the camera rendered";
+    EXPECT_TRUE(firstInfo->isAborted()) << "the render through the unmoved camera went on after the edit";
+    EXPECT_TRUE(stillQueued) << "the camera edit applied while another render held the camera";
+    EXPECT_EQ(kMovedY, applied) << "the camera edit never left the queue";
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, nextCode);
+    EXPECT_FALSE(nextInfo->isAborted()) << "the edit aborted the render that reads it";
+    EXPECT_GE(movedAlpha, 0.f);
+    EXPECT_LT(movedAlpha, 0.5f) << "the next render does not frame through the moved camera";
 }

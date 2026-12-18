@@ -10510,10 +10510,27 @@ Node::notifyActionQueued()
     _imp->actionsQueued = true;
 }
 
+namespace {
+bool
+traceStaleEdits()
+{
+    static const bool on = [] {
+        const char* value = std::getenv("NATRON_DEBUG_STALE_EDIT");
+
+        return value && (std::string(value) == "1");
+    }();
+
+    return on;
+}
+} // anonymous namespace
+
 void
 Node::dequeueActions()
 {
     assert( QThread::currentThread() == qApp->thread() );
+    if (traceStaleEdits()) {
+        qDebug() << "stale edit: dequeueActions" << getScriptName_mt_safe().c_str() << "rendering" << isNodeRendering();
+    }
 
     // A render that started after mustDequeueActions was emitted still holds the node: its hash
     // names the inputs it started with, so the queue waits. Its unsetNodeIsRendering emits again.

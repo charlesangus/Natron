@@ -95,7 +95,9 @@ public:
         // A cook is stale once the hash moves or an edit is held back by its render.
         eStaleWhenHashMovesOrEdited,
         // Only a held-back edit made after the cook started makes it stale. For a node whose hash
-        // also moves without an edit, as when its upstream scene settles mid-render.
+        // also moves without an edit, as when its upstream scene settles mid-render. A cook's start
+        // is when it registers, not when its render was requested: a viewer render takes its
+        // sequence before it waits out the dequeue of an edit, and then reads the edited values.
         eStaleWhenEdited,
     };
 
@@ -108,6 +110,8 @@ public:
 private:
     struct RunningCook {
         U64 startHash = 0;
+        // The count of edits heard of when the cook registered, for eStaleWhenEdited.
+        U64 startEdits = 0;
         AbortableRenderInfoPtr abortInfo;
     };
 
@@ -150,6 +154,8 @@ private:
     std::list<RunningCook> _running;
     // See noteEditAtLatestRenderSequence().
     std::atomic<U64> _editedAtRenderSequence { 0 };
+    // The edits heard of by abortStaleAfterEdit(); only moves under _mutex.
+    std::atomic<U64> _edits { 0 };
 };
 
 NATRON_NAMESPACE_EXIT

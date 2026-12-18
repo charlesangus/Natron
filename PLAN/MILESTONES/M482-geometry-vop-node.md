@@ -182,6 +182,21 @@ Code facts found at elaboration (main 72675b236c):
 
 **Verification gate:** same as phase 5, plus the new suites, `NoiseCore*`/kernel noise suites, the loop suites, and GUI screenshots of the default graph, a For loop and the Noise panel sent to the user. GUI bench A/B if `Gui/NodeGraph*`/`Gui/NodeGui*`/`Engine/Knob*` changed.
 
+## Phase 482.7: UAT round 3 fixes
+
+- [ ] M482.P7.T1 — Loop pairs laid out left to right, iteration controls on the End node
+  - files: Engine/Nodes/Network/Kernel/KernelStructureNodes.cpp/.h, Engine/Nodes/Network/Kernel/KernelCodegen.cpp, Gui (loop-pair creation placement), Tests/Network/KernelCodegen_Test.cpp, Tests/gui/geo_kernel_graph_workflow.py
+  - approach: Tab-created For/While Loop pairs place End to the right of Begin (same row), not below. Move the For loop's iteration controls (iterations/start/step) onto the End node, matching the main graph's loop nodes' layout and naming; Begin keeps the iteration output. Update codegen and tests.
+  - verify: kernel loop/codegen suites and geo_kernel_graph_workflow.py green in the phase gate
+  - size: L
+- [ ] M482.P7.T2 — Redraw the constant, context, logic and noise kernel icons
+  - files: Gui/Resources/Icons/natron/kernel-*.svg, Gui/GuiResources.qrc, Gui/Resources/Icons/SOURCES.txt
+  - approach: three candidate designs per icon rendered as PNGs for the user; land the picked ones.
+  - verify: user picks from screenshots; toolbar draws the new icons (toolbar_modes / geo_kernel_graph_workflow icon checks)
+  - size: M
+
+**Verification gate:** same as phase 6; no further UAT (user, 2026-12-18), icon choices approved from screenshots.
+
 ## Decisions
 - 2026-12-14 — Elaborated after claim (opus consultant): GeoKernelGraph cannot subclass GeoWrangle, so the cook is extracted first (P2.T1); inputs are inner Input nodes because `NodeGroup::getNInputs` is final; polymorphic operators need an input-type hook in the network core (P1.T2).
 - 2026-12-14 — vector↔vector4 conversion left out of P1.T1: conversions are per type class and vector4 is Custom, so either direction would over-allow (vector→matrix) or break the matrix→vector refusal. P1.T2 adds per-type-name conversions to the network core.
@@ -211,3 +226,4 @@ Code facts found at elaboration (main 72675b236c):
   - For/While loop chevrons: on the right side of the begin node and the left side of the end node, matching the graph's left-to-right flow.
   - For loop must be built like the main graph's loop structures, for familiarity, with a visible iteration/stop control.
 - 2026-12-18 — UAT round 2 fixes gated: m482-g19 (169ca6fb2e) — 1443/1443 ctest, 5 GUI scripts green, AppImage; only the "Collect logs" job failed (github.com unreachable from the runner). Round 3 AppImage + steps staged as build/appimages/Natron-m482-geometry-vop-node.{AppImage,md}.
+- UAT round 3 (user, 2026-12-18): loop Begin/End created side by side (left/right), not stacked; iterations/start/step controls go on the End node like the other loop nodes; the constant, context, logic and noise icons need redrawing — three options each shown as screenshots, user approves. No further UAT after these.

@@ -36,8 +36,8 @@
 
 #define kGradeParamBlackPoint "blackPoint"
 #define kGradeParamWhitePoint "whitePoint"
-#define kGradeParamBlack "lift"
-#define kGradeParamWhite "gain"
+#define kGradeParamLift "lift"
+#define kGradeParamGain "gain"
 #define kGradeParamMultiply "multiply"
 #define kGradeParamOffset "offset"
 #define kGradeParamGamma "gamma"

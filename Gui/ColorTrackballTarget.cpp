@@ -103,7 +103,7 @@ pickTargetIndex(const std::string& pluginID,
     }
 
     if (pluginID == PLUGINID_NATRON_GRADE) {
-        int idx = findKnobIndex(knobs, kGradeParamWhite);
+        int idx = findKnobIndex(knobs, kGradeParamGain);
 
         if ((idx >= 0) && knobs[idx].visible && knobs[idx].enabled) {
             return idx;

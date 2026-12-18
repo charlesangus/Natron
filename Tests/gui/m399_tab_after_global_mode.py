@@ -11,7 +11,7 @@ sees the same events a user makes: pointer grabs, enter and leave crossings, key
 the shortcut-override step all happen for real. Only the probe key is sent with sendEvent, since
 an app-wide event filter sees those too.
 
-For each target (Blur size, a lone value knob; Grade white, the colour trackball; Transform
+For each target (Blur size, a lone value knob; Grade gain, the colour trackball; Transform
 rotate, a transform group) and each exit (Esc, Enter, a right-click, the application losing
 focus), the case hovers the knob in its settings panel, engages with Ctrl+E, strokes over the
 node graph, exits, and then brings the pointer to the graph either by leaving it for the panel

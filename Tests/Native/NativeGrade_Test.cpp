@@ -279,8 +279,8 @@ TEST_F(NativeGradeTest, ColorKnobRoles)
     const RoleCheck kGradeRoles[] = {
         { kGradeParamBlackPoint, eColorKnobRoleOffset },
         { kGradeParamWhitePoint, eColorKnobRoleGain },
-        { kGradeParamBlack, eColorKnobRoleOffset },
-        { kGradeParamWhite, eColorKnobRoleGain },
+        { kGradeParamLift, eColorKnobRoleOffset },
+        { kGradeParamGain, eColorKnobRoleGain },
         { kGradeParamMultiply, eColorKnobRoleGain },
         { kGradeParamOffset, eColorKnobRoleOffset },
         { kGradeParamGamma, eColorKnobRolePower },

@@ -172,7 +172,7 @@ TEST_F(GraphEditReplayTest, ReplayingRecordedEditsOnTheSavedProjectGivesTheEdite
     doubleKnob(grade, kGradeParamMultiply)->setValue(1.5, ViewSpec::all(), 0);
     doubleKnob(grade, kGradeParamGamma)->setValueAtTime(1., 0.8, ViewSpec::all(), 0);
     doubleKnob(grade, kGradeParamGamma)->setValueAtTime(20., 1.2, ViewSpec::all(), 0);
-    doubleKnob(grade, kGradeParamWhite)->setExpression(0, "1 + 0.5", false, true);
+    doubleKnob(grade, kGradeParamGain)->setExpression(0, "1 + 0.5", false, true);
     doubleKnob(constant, kConstantParamColor)->setValue(0.25, ViewSpec::all(), 1);
     doubleKnob(constant, kConstantParamColor)->setValue(0.75, ViewSpec::all(), 2);
     doubleKnob(constant, kConstantParamColor)->resetToDefaultValue(1);

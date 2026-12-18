@@ -1986,9 +1986,10 @@ namespace {
         PXR_NS::SdfPathExpression resolve(const PXR_NS::SdfPathExpression& expression,
                                           const PXR_NS::UsdPrim& owner)
         {
-            return expression.ResolveReferences([this, &owner](const PXR_NS::SdfPathExpression::ExpressionReference& ref) {
+            auto resolveOne = [this, &owner](const PXR_NS::SdfPathExpression::ExpressionReference& ref) {
                 return resolveReference(ref, owner);
-            });
+            };
+            return expression.ResolveReferences(resolveOne);
         }
 
     private:

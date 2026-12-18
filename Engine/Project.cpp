@@ -3838,7 +3838,8 @@ Project::doResetEnd(bool aboutToQuit)
         }
     }
 
-
+    // Aborted before the nodes go: a query running on a worker holds the node it reads.
+    SceneCaches::releaseExpressionQueries();
     if (aboutToQuit) {
         clearNodesBlocking();
     } else {
@@ -3848,6 +3849,7 @@ Project::doResetEnd(bool aboutToQuit)
     // Idle query stages compose the closed project's layers and keep the files they read open, so
     // a file changed on disk since is read again by the next project.
     SceneCaches::releaseIdleQueryStages();
+    SceneCaches::releaseExpressionQueries();
 
     if (!aboutToQuit) {
         {

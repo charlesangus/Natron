@@ -75,6 +75,7 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Loop/LoopBlock.h"
+#include "Engine/Nodes/Scene/SceneExpressionQuery.h"
 #include "Engine/Project.h"
 #include "Engine/PyRFV.h"
 #include "Engine/RFV.h"
@@ -2726,6 +2727,9 @@ callReceiver(const std::string& str,
     return str.substr(i, tokenStart - 1 - i);
 }
 
+static std::vector<bool> pythonCodeMask(const std::string& str);
+static std::string methodCallReceiver(const std::string& str, const std::vector<bool>& code, std::size_t nameStart);
+
 static bool
 parseTokenFrom(int fromDim,
                int dimensionParamPos,
@@ -2823,7 +2827,9 @@ parseTokenFrom(int fromDim,
         throw std::invalid_argument("Invalid expr");
     }
 
-    output->append(callReceiver(str, *tokenStart) + toInsert);
+    // String-aware first: a receiver such as scene().prim("/World/Cam") holds operators in its strings.
+    const std::string receiver = methodCallReceiver(str, pythonCodeMask(str), *tokenStart);
+    output->append((receiver.empty() ? callReceiver(str, *tokenStart) : receiver) + toInsert);
 
     return true;
 } // parseTokenFrom
@@ -3514,7 +3520,7 @@ KnobHelperPrivate::parseListenersFromExpression(int dimension)
     //  - getIntegrateFromTimeToTime
     //  - get
     //  And replace them by addAsDependencyOf(thisParam) which will register the parameters as a dependency of this parameter
-    //  Calls to metadata and metadataKeys likewise become addMetadataAsDependencyOf(thisParam) on the node they are made on.
+    //  Calls to metadata, metadataKeys and scene likewise become addMetadataAsDependencyOf(thisParam) on the node they are made on.
 
     std::string expressionCopy;
 
@@ -3574,6 +3580,7 @@ KnobHelperPrivate::parseListenersFromExpression(int dimension,
     const std::vector<bool> code = pythonCodeMask(expressionCopy);
     extractMetadataReads(expressionCopy, code, "metadata", dimension, &script);
     extractMetadataReads(expressionCopy, code, "metadataKeys", dimension, &script);
+    extractMetadataReads(expressionCopy, code, "scene", dimension, &script);
 
     std::string declarations;
     try {
@@ -3610,14 +3617,26 @@ KnobHelperPrivate::parseListenersFromExpression(int dimension,
     ///This will register the listeners
     std::string error;
     bool ok;
+    bool scenePending;
     {
         PyRFV::ExpressionScope rfvScope(publicInterface, 0., ViewIdx(0));
+        // The parse runs the expression body: a scene read must not compose a stage on the main thread here.
+        const SceneExpressionQuery::NonBlockingScope nonBlocking;
+        const SceneExpressionQuery::PendingScope pending;
         ok = NATRON_PYTHON_NAMESPACE::interpretPythonScript(script, &error, NULL);
+        scenePending = pending.isPending();
     }
     if ( !error.empty() ) {
         qDebug() << error.c_str();
     }
     if (readOnly) {
+        return;
+    }
+    if (!ok && scenePending) {
+        // The body may have failed on a pending scene read's placeholder value (None()[0]), so it
+        // is judged when the read completes; the reads it makes are still registered.
+        parseListenersFromExpression(dimension, expressionCopy, true);
+
         return;
     }
     assert(ok);
@@ -3961,9 +3980,19 @@ KnobHelper::validateExpressionInternal(const std::string& expression,
             script.append(callSs.str());
         }
         bool evaluated;
+        bool scenePending;
         {
             PyRFV::ExpressionScope rfvScope(this, getCurrentTime(), getCurrentView());
+            // Validating runs on the editing thread: a scene read must not compose a stage there.
+            const SceneExpressionQuery::NonBlockingScope nonBlocking;
+            const SceneExpressionQuery::PendingScope pending;
             evaluated = NATRON_PYTHON_NAMESPACE::interpretPythonScript(script, &error, 0);
+            scenePending = pending.isPending();
+        }
+        if (scenePending) {
+            // A pending read's placeholder can fail where the real value would not, so the
+            // expression is judged by its first evaluation once the read completes.
+            return funcExecScript;
         }
         if (!evaluated) {
             throw std::runtime_error(error);

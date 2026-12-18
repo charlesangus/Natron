@@ -45,6 +45,12 @@ namespace SceneCaches {
 void releaseIdleQueryStages();
 
 /**
+ * @brief Aborts the scene queries of expressions running on workers, forgets their outcomes and
+ * empties the query result cache (SceneExpressionQuery::releaseAll()). MT-safe.
+ **/
+void releaseExpressionQueries();
+
+/**
  * @brief Drops every USDRender node's stage and Storm engine, and the GPU frames the Natron Utility
  * engines handed over, and has every Natron Utility engine give back the GPU memory it keeps between
  * frames while keeping its stage. Engines of other delegates stay. The next render of a node makes

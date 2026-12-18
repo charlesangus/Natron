@@ -1998,6 +1998,24 @@ Effect::addMetadataAsDependencyOf(int fromExprDimension,
     expressionKnob->addMetadataDependency(fromExprDimension, node);
 }
 
+Scene
+Effect::scene(int view) const
+{
+    NodePtr node = getLiveNode();
+
+    if (!node) {
+        return Scene();
+    }
+    const EffectInstancePtr effect = node->getEffectInstance();
+    if (!effect || !effect->producesSceneData()) {
+        PyErr_Format(PyExc_ValueError, "%s puts out no scene.", node->getScriptName_mt_safe().c_str());
+
+        return Scene();
+    }
+
+    return Scene::ofNode(node, view);
+}
+
 double
 Effect::getPixelAspectRatio(double time,
                             int view) const

@@ -285,6 +285,39 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
 
 **Phase gate:** the audit shows no unexplained gaps, and `m317_keyers.py` passes on a GUI run of the phase 317.6 gate AppImage (`--from-run <id> --gui Tests/gui/m317_keyers.py --gui-ref <full sha>`).
 
+## Phase 317.8: Test gaps left by ChromaKeyer's removal
+
+Added 2026-12-18 (user authorised the edit to this claimed milestone). Deleting ChromaKeyer in M317.P6.T2 left three of its test cases with no counterpart in ScreenKeyer or ColorDifferenceKeyer. The map from old cases to new ones is in commit 031d37749f on `milestone/m317-traditional-keyer`.
+
+- [ ] M317.P8.T1 — Render tests under the ACES/AP1 working space
+  - files: `Tests/Native/NativeScreenKeyer_Test.cpp`, `Tests/Native/NativeColorDifferenceKeyer_Test.cpp`
+  - approach:
+    - Both new keyers read the project's luma weights, but no test changes the working space. Add a case to each that sets the project's working space to ACES/AP1, renders a small known-colour input and compares against a hand-computed result using the AP1 luma weights.
+    - Reuse the working-space switch pattern from the ChromaKeyer cases mapped in commit 031d37749f.
+    - Bundled gtest is old: `INSTANTIATE_TEST_CASE_P` only, no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`.
+  - verify: the new cases pass and differ from the Rec. 709 result on a saturated input, so the test would fail if the keyers ignored the working space.
+  - size: M
+
+- [ ] M317.P8.T2 — Unversioned create test
+  - files: `Tests/Native/NativeScreenKeyer_Test.cpp`, `Tests/Native/NativeColorDifferenceKeyer_Test.cpp`
+  - approach: create each node without a version (the way ChromaKeyer's old case did) and check it comes up at the latest version with default knobs and renders without error. Same gtest constraints as P8.T1.
+  - verify: the cases pass.
+  - size: M
+
+- [ ] M317.P8.T3 — Rendered inf and float-max sweep
+  - files: `Tests/Native/NativeScreenKeyer_Test.cpp`, `Tests/Native/NativeColorDifferenceKeyer_Test.cpp`, `Tests/Native/NativeScreenKeyerGpu_Test.cpp`, `Tests/Native/NativeColorDifferenceKeyerGpu_Test.cpp`
+  - approach: today only the maths-level tests (`ScreenKeyerMath_Test.cpp`, `ColorDifferenceMath_Test.cpp`) cover problem pixels. Render a sweep of pixels holding inf, -inf, float max and NaN through each node and check the output has no NaN or inf in alpha and RGB where the maths-level contract says so. Run the GPU variants on lavapipe against the CPU result.
+  - verify: the sweep passes on CPU and GPU suites.
+  - size: M
+
+- [ ] M317.P8.T4 — Remove or use `fromRec709`/`toRec709`
+  - files: `Engine/Nodes/Image/ColorMath.h` (`fromRec709` ~187, `toRec709` ~216)
+  - approach: both lost their last caller when ChromaKeyer was deleted. Check `git grep -n 'fromRec709\|toRec709' -- Engine Gui Tests` (the `toRec709` local in `Tests/Native/RawReferenceSupport.h` is unrelated). Delete both functions, or keep them only if a keyer task above finds a use.
+  - verify: the tree builds and `NativePluginList*` and the keyer suites pass.
+  - size: S
+
+**Phase gate:** the four new test groups pass in `tools/ci/remote/build.sh fast --tests` with zero `FAILED`.
+
 **Verification gate:** all of these must pass or be done:
 - `tools/ci/remote/build.sh fast --tests` passes the full suite with zero `FAILED` lines.
 - A release-preset GPU parity check: `tools/ci/remote/build.sh release --tests`, with `NativeColorDifferenceKeyerGpu*`, `NativeScreenPlateGpu*` and `NativeScreenKeyerGpu*` green.
@@ -382,3 +415,5 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
 - 2026-12-18 — P7.T1: m317_keyers.py passes 323/0 (run 50377686873, from-run 50354755000) at d8db6ff104. The failures before that were the script's: colour knob set() takes four values; the Inside Mask ramp needs alpha that follows it; Green with no Screen input keys against pure green (alpha 0.4 on the backing, by design). The forced-Final-Result negative check was not run. Verification gate: release --tests --gui on a144df3adb (main merged); fast --tests was 1439/1439 at 5394c945d5, and later commits are goldens and the GUI script only.
 - 2026-12-18 — Review round 1 (Codex): 1 major, 3 minor. Fixed at e620005f9d: ScreenPlate's Darks/Lights grade no longer floors at 0 (CPU and kernel, matching the scene-linear decision), and ScreenKeyer's matte is exactly 1 at zero screen amount under infinite gain. Both have tests, and the ScreenPlate goldens are re-recorded. Still open: `keying_grade.ntpz` regeneration, to be done with the gate AppImage's NatronRenderer. Deferred to the inbox: real icons for the three nodes.
 - 2026-12-18 — Record gate 50382254046 on e620005f9d: ctest 1442/1442, m317_keyers 323/0. ScreenPlate goldens re-recorded at 6d10f9e152, main merged at 8db7d2c2c1. The 40 panel and view screenshots were sent to the user for sign-off. Still to do: regenerate keying_grade.ntpz, then the release --tests --gui gate.
+- 2026-12-18 — Phase 317.8 added from the inbox: the ACES/AP1, unversioned-create and inf/float-max test gaps left by ChromaKeyer's removal, plus the unused `fromRec709`/`toRec709` (user authorised editing this claimed milestone).
+- 2026-12-18 — The user approved the screenshots and asked for a UAT AppImage. It will be staged from the release gate. P8.T2 re-sized from S to M because it writes tests.

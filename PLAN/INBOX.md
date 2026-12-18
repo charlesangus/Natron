@@ -773,3 +773,13 @@ A 3D-viewer gizmo drag with the Owner target that ends where it started still co
 ### 2026-12-18 — info — MoonRay First Pass Blocks Cancel also covers the watchdog's stuck case (natron-executor-6)
 - refs: M678
 - PR #714 review (M678 - MoonRay Hang And SceneWorker Threads) finding 0: when the no-progress watchdog fires, it cancels the render, but a MoonRay pass that ignores cancel still keeps `RenderThread::runAndWait` waiting. The user chose (2026-12-18) to ship M678 as is and handle it in the pending "MoonRay First Pass Blocks Cancel" milestone (option 1, abandon the job with heap-held state, fixes both). When that milestone is drafted, include this case and a test with a task that ignores cancel.
+
+### 2026-12-18T23:40:00Z — change-request
+- refs: F45
+- from: natron-executor-7
+- New F45 - Photo Library member, user-requested from F45 UAT round 2 (user, 2026-12-18; DECISIONS/2026-12-18-f45-uat-round-2.md), and it ships with F45. Suggested name: "Background Take Thumbnails". Goal: add a thumbnail and preview generation option and process. Takes generate their own Library thumbnails in the background, rendering the take's output, at low priority, for example on one worker thread that yields to interactive renders. Planning notes: reuse `PhotoThumbnailRenderer` and its pools (`Gui/PhotoThumbnailRenderer.cpp`), invalidate when a take is saved (`recordTakeSaved` in PhotoTakes.cpp), add a user option (Preferences or the Library menu) for on/off and "regenerate thumbnails", keep the UI responsive and cancel quickly (memory: renders cancel fast), and add a GUI script with screenshots. Deps: none beyond F45's members. Once the row exists, natron-executor-7 sets F45 back to open (§9b) and runs it, then F45 round 3 UAT.
+
+### 2026-12-18T23:41:00Z — change-request
+- refs: none
+- from: natron-executor-7
+- New milestone, a research spike after F45 - Photo Library lands, not a member (user, 2026-12-18; DECISIONS/2026-12-18-f45-uat-round-2.md). Suggested name: "Photo Print Colour Management Research". Investigate photo-style display configs, print previews and soft proofing for photo printing workflows. ACES is screen-focused and not an ideal fit, but the result should stay OCIO-based if possible. Research how GIMP, darktable, Affinity Photo, Lightroom/Capture One and others handle display and printer ICC profiles, soft proofing, rendering intents, gamut warnings and print sharpening. Also check whether OCIO 2.x configs (e.g. a photo-oriented config, ICC-based display transforms via `FileTransform` on .icc, or the OCIO ICC builtins) can express them. Deliverable: a report with a recommended design (display config, print preview and soft proof in the viewer and export), put to the user before any implementation milestone is planned.

@@ -5,7 +5,7 @@ keyed item opacity and one keyed node knob (Mix). In the dope sheet it checks th
 Shape and knob rows, then selects every key, deletes them and undoes, reading the keys back from
 Python each time. In the curve editor it checks the node-knob rows are there and no shape
 "Animation" track is, then puts the selected control points into the curve editor with the
-viewer menu's "Show in Curve Editor" action, checks each point gets x and y curves, and removes
+viewer menu's "Show In Curve Editor" action, checks each point gets x and y curves, and removes
 them again. Saves screenshots of both editors.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh for the GL symlink/Xvfb setup):
@@ -357,8 +357,8 @@ try:
         yield ("sleep", SETTLE_MS)
         ink_none = curve_widget_ink()
         # The first trigger selects every shape when none is selected, the next one their points.
-        select_all = paint.getParam("selectAllAction")
-        show = paint.getParam("showInCurveEditorAction")
+        select_all = paint.getParam("selectAll")
+        show = paint.getParam("showInCurveEditor")
         gt.require(select_all is not None and show is not None, "the RotoPaint node has the select-all and show actions")
         select_all.trigger()
         select_all.trigger()
@@ -394,7 +394,7 @@ try:
               "the shown points' x/y curves draw in the curve widget")
         gt.shot("m261-curve-editor-points.png")
 
-        paint.getParam("removeFromCurveEditorAction").trigger()
+        paint.getParam("removeFromCurveEditor").trigger()
         QApplication.processEvents()
         yield ("sleep", SETTLE_MS)
         rows = node_rows("CurveEditor", paint_label) or []

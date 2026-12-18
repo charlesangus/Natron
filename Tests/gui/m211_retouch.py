@@ -584,7 +584,7 @@ try:
         gt.shot("retouch_screen_brush.png")
 
         gt.section("source-offset")
-        reset = node.getParam("resetCloneOffsetButton")
+        reset = node.getParam("resetCloneOffset")
         require(reset is not None, "the Retouch viewer toolbar has Reset Clone Offset")
         reset.trigger()
         ellipse_tool = node.getParam("DrawEllipseTool")

@@ -252,7 +252,7 @@ RotoPaint::initializeKnobs()
 
     KnobBoolPtr multiStroke = AppManager::createKnob<KnobBool>( this, tr(kRotoUIParamMultiStrokeEnabledLabel) );
     multiStroke->setName(kRotoUIParamMultiStrokeEnabled);
-    multiStroke->setInViewerContextLabel( tr(kRotoUIParamMultiStrokeEnabledLabel) );
+    multiStroke->setInViewerContextLabel(tr(kRotoUIParamMultiStrokeEnabledViewerLabel));
     multiStroke->setHintToolTip( tr(kRotoUIParamMultiStrokeEnabledHint) );
     multiStroke->setEvaluateOnChange(false);
     multiStroke->setDefaultValue(true);
@@ -288,7 +288,7 @@ RotoPaint::initializeKnobs()
 
     KnobDoublePtr opacityKnob = AppManager::createKnob<KnobDouble>( this, tr(kRotoUIParamOpacityLabel) );
     opacityKnob->setName(kRotoUIParamOpacity);
-    opacityKnob->setInViewerContextLabel( tr(kRotoUIParamOpacityLabel) );
+    opacityKnob->setInViewerContextLabel(tr(kRotoUIParamOpacityViewerLabel));
     opacityKnob->setHintToolTip( tr(kRotoUIParamOpacityHint) );
     opacityKnob->setEvaluateOnChange(false);
     opacityKnob->setSecretByDefault(true);
@@ -313,7 +313,7 @@ RotoPaint::initializeKnobs()
 
     KnobDoublePtr sizeKnob = AppManager::createKnob<KnobDouble>( this, tr(kRotoUIParamSizeLabel) );
     sizeKnob->setName(kRotoUIParamSize);
-    sizeKnob->setInViewerContextLabel( tr(kRotoUIParamSizeLabel) );
+    sizeKnob->setInViewerContextLabel(tr(kRotoUIParamSizeViewerLabel));
     sizeKnob->setHintToolTip( tr(kRotoUIParamSizeHint) );
     sizeKnob->setEvaluateOnChange(false);
     sizeKnob->setSecretByDefault(true);
@@ -338,7 +338,7 @@ RotoPaint::initializeKnobs()
 
     KnobDoublePtr hardnessKnob = AppManager::createKnob<KnobDouble>( this, tr(kRotoUIParamHardnessLabel) );
     hardnessKnob->setName(kRotoUIParamHardness);
-    hardnessKnob->setInViewerContextLabel( tr(kRotoUIParamHardnessLabel) );
+    hardnessKnob->setInViewerContextLabel(tr(kRotoUIParamHardnessViewerLabel));
     hardnessKnob->setHintToolTip( tr(kRotoUIParamHardnessHint) );
     hardnessKnob->setEvaluateOnChange(false);
     hardnessKnob->setSecretByDefault(true);
@@ -363,7 +363,7 @@ RotoPaint::initializeKnobs()
 
     KnobButtonPtr buildUp = AppManager::createKnob<KnobButton>( this, tr(kRotoUIParamBuildUpLabel) );
     buildUp->setName(kRotoUIParamBuildUp);
-    buildUp->setInViewerContextLabel( tr(kRotoUIParamBuildUpLabel) );
+    buildUp->setInViewerContextLabel(tr(kRotoUIParamBuildUpViewerLabel));
     buildUp->setHintToolTip( tr(kRotoUIParamBuildUpHint) );
     buildUp->setEvaluateOnChange(false);
     buildUp->setCheckable(true);
@@ -402,7 +402,7 @@ RotoPaint::initializeKnobs()
 
     KnobIntPtr timeOffsetSb = AppManager::createKnob<KnobInt>( this, tr(kRotoUIParamTimeOffsetLabel) );
     timeOffsetSb->setName(kRotoUIParamTimeOffset);
-    timeOffsetSb->setInViewerContextLabel( tr(kRotoUIParamTimeOffsetLabel) );
+    timeOffsetSb->setInViewerContextLabel(tr(kRotoUIParamTimeOffsetViewerLabel));
     timeOffsetSb->setHintToolTip( tr(kRotoUIParamTimeOffsetHint) );
     timeOffsetSb->setEvaluateOnChange(false);
     timeOffsetSb->setSecretByDefault(true);
@@ -411,9 +411,9 @@ RotoPaint::initializeKnobs()
     generalPage->addKnob(timeOffsetSb);
     _imp->ui->timeOffsetSpinBox = timeOffsetSb;
 
-    KnobChoicePtr timeOffsetMode = AppManager::createKnob<KnobChoice>( this, tr(kRotoUIParamTimeOffsetLabel) );
-    timeOffsetMode->setName(kRotoUIParamTimeOffset);
-    timeOffsetMode->setHintToolTip( tr(kRotoUIParamTimeOffsetHint) );
+    KnobChoicePtr timeOffsetMode = AppManager::createKnob<KnobChoice>(this, tr(kRotoUIParamTimeOffsetModeLabel));
+    timeOffsetMode->setName(kRotoUIParamTimeOffsetMode);
+    timeOffsetMode->setHintToolTip(tr(kRotoUIParamTimeOffsetModeHint));
     timeOffsetMode->setEvaluateOnChange(false);
     timeOffsetMode->setSecretByDefault(true);
     {
@@ -581,7 +581,7 @@ RotoPaint::initializeKnobs()
             _imp->ui->cloneAction = tool;
         }
         {
-            KnobButtonPtr tool = AppManager::createKnob<KnobButton>( this, tr(kRotoUIParamRevealToolButtonAction) );
+            KnobButtonPtr tool = AppManager::createKnob<KnobButton>(this, tr(kRotoUIParamRevealToolButtonActionLabel));
             tool->setName(kRotoUIParamRevealToolButtonAction);
             tool->setHintToolTip( tr(kRotoUIParamRevealToolButtonActionHint) );
             tool->setCheckable(true);

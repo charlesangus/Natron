@@ -96,7 +96,7 @@ CLANG_DIAG_ON(uninitialized)
     "Controls the distance of feather (in pixels) to add around the selected shape(s)"
 
 #define kRotoFeatherFallOffParam "featherFallOff"
-#define kRotoFeatherFallOffParamLabel "Feather fall-off"
+#define kRotoFeatherFallOffParamLabel "Feather Fall Off"
 #define kRotoFeatherFallOffHint \
     "Controls the rate at which the feather is applied on the selected shape(s)."
 
@@ -133,7 +133,7 @@ CLANG_DIAG_ON(uninitialized)
     "See http://cairographics.org/operators/ for a full description of available operators."
 
 #define kRotoBrushSourceColor "sourceType"
-#define kRotoBrushSourceColorLabel "Source"
+#define kRotoBrushSourceColorLabel "Source Type"
 #define kRotoBrushSourceColorHint "Source color used for painting the stroke when the Reveal/Clone tools are used."
 #define kRotoBrushSourceColorOptionForegroundHint "The painted result at this point in the hierarchy."
 #define kRotoBrushSourceColorOptionBackgroundHint "The original image unpainted connected to bg."
@@ -152,11 +152,11 @@ CLANG_DIAG_ON(uninitialized)
 #define kRotoBrushHardnessParamHint "Fall off of the brush effect from the center to the edge"
 
 #define kRotoBrushEffectParam "brushEffect"
-#define kRotoBrushEffectParamLabel "Brush effect"
+#define kRotoBrushEffectParamLabel "Brush Effect"
 #define kRotoBrushEffectParamHint "The strength of the effect"
 
 #define kRotoBrushVisiblePortionParam "strokeVisiblePortion"
-#define kRotoBrushVisiblePortionParamLabel "Visible portion"
+#define kRotoBrushVisiblePortionParamLabel "Visible Portion"
 #define kRotoBrushVisiblePortionParamHint "Defines the range of the stroke that should be visible: 0 is the start of the stroke and 1 the end."
 
 #define kRotoBrushPressureLabelParam "pressureAlters"
@@ -164,28 +164,28 @@ CLANG_DIAG_ON(uninitialized)
 #define kRotoBrushPressureLabelParamHint ""
 
 #define kRotoBrushPressureOpacityParam "pressureOpacity"
-#define kRotoBrushPressureOpacityParamLabel "Opacity"
+#define kRotoBrushPressureOpacityParamLabel "Pressure Opacity"
 #define kRotoBrushPressureOpacityParamHint "Alters the opacity of the paint brush proportionate to changes in pen pressure"
 
 #define kRotoBrushPressureSizeParam "pressureSize"
-#define kRotoBrushPressureSizeParamLabel "Size"
+#define kRotoBrushPressureSizeParamLabel "Pressure Size"
 #define kRotoBrushPressureSizeParamHint "Alters the size of the paint brush proportionate to changes in pen pressure"
 
 #define kRotoBrushPressureHardnessParam "pressureHardness"
-#define kRotoBrushPressureHardnessParamLabel "Hardness"
+#define kRotoBrushPressureHardnessParamLabel "Pressure Hardness"
 #define kRotoBrushPressureHardnessParamHint "Alters the hardness of the paint brush proportionate to changes in pen pressure"
 
 #define kRotoBrushBuildupParam "buildUp"
-#define kRotoBrushBuildupParamLabel "Build-up"
+#define kRotoBrushBuildupParamLabel "Build Up"
 #define kRotoBrushBuildupParamHint "When checked, the paint stroke builds up when painted over itself"
 
 #define kRotoBrushTimeOffsetParam "timeOffset"
-#define kRotoBrushTimeOffsetParamLabel "Clone time offset"
+#define kRotoBrushTimeOffsetParamLabel "Time Offset"
 #define kRotoBrushTimeOffsetParamHint "When the Clone tool is used, this determines depending on the time offset mode the source frame to " \
     "clone. When in absolute mode, this is the frame number of the source, when in relative mode, this is an offset relative to the current frame."
 
 #define kRotoBrushTimeOffsetModeParam "timeOffsetMode"
-#define kRotoBrushTimeOffsetModeParamLabel "Mode"
+#define kRotoBrushTimeOffsetModeParamLabel "Time Offset Mode"
 #define kRotoBrushTimeOffsetModeParamHint "Time offset mode: when in absolute mode, this is the frame number of the source, when in relative mode, this is an offset relative to the current frame."
 
 #define kRotoBrushTranslateParam "cloneTranslate"
@@ -204,11 +204,11 @@ CLANG_DIAG_ON(uninitialized)
 #define kRotoBrushScaleUniformParamLabel "Uniform"
 #define kRotoBrushScaleUniformParamHint ""
 
-#define kRotoBrushSkewXParam "cloneSkewx"
+#define kRotoBrushSkewXParam "cloneSkewX"
 #define kRotoBrushSkewXParamLabel "Skew X"
 #define kRotoBrushSkewXParamHint ""
 
-#define kRotoBrushSkewYParam "cloneSkewy"
+#define kRotoBrushSkewYParam "cloneSkewY"
 #define kRotoBrushSkewYParamLabel "Skew Y"
 #define kRotoBrushSkewYParamHint ""
 
@@ -266,11 +266,11 @@ CLANG_DIAG_ON(uninitialized)
 #define kRotoDrawableItemScaleUniformParamLabel "Uniform"
 #define kRotoDrawableItemScaleUniformParamHint ""
 
-#define kRotoDrawableItemSkewXParam "skewx"
+#define kRotoDrawableItemSkewXParam "skewX"
 #define kRotoDrawableItemSkewXParamLabel "Skew X"
 #define kRotoDrawableItemSkewXParamHint ""
 
-#define kRotoDrawableItemSkewYParam "skewy"
+#define kRotoDrawableItemSkewYParam "skewY"
 #define kRotoDrawableItemSkewYParamLabel "Skew Y"
 #define kRotoDrawableItemSkewYParamHint ""
 
@@ -315,7 +315,7 @@ enum RotoPaintItemLifeTimeTypeEnum
 };
 
 #define kRotoDrawableItemLifeTimeFrameParam "lifeTimeFrame"
-#define kRotoDrawableItemLifeTimeFrameParamLabel "Frame"
+#define kRotoDrawableItemLifeTimeFrameParamLabel "Life Time Frame"
 #define kRotoDrawableItemLifeTimeFrameParamHint "Use this to specify the frame when in mode Single/From start/To end"
 
 #define kRotoResetCloneTransformParam "resetCloneTransform"
@@ -327,11 +327,11 @@ enum RotoPaintItemLifeTimeTypeEnum
 #define kRotoResetTransformParamHint "Reset the transform to an identity"
 
 #define kRotoResetCloneCenterParam "resetCloneCenter"
-#define kRotoResetCloneCenterParamLabel "Reset Center"
+#define kRotoResetCloneCenterParamLabel "Reset Clone Center"
 #define kRotoResetCloneCenterParamHint "Reset the clone transform center"
 
 #define kRotoResetCenterParam "resetTransformCenter"
-#define kRotoResetCenterParamLabel "Reset Center"
+#define kRotoResetCenterParamLabel "Reset Transform Center"
 #define kRotoResetCenterParamHint "Reset the transform center"
 
 #define kRotoMotionBlurModeParam "motionBlurMode"

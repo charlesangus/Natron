@@ -9,37 +9,6 @@ AddLayers userTextArea reason: the name is a stable identifier stored in saved p
 AdjustBBox numpixels baseline
 AdjustBBox userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 AppendClip userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-AutoStraighten EditPointsToolButton baseline
-AutoStraighten NatronOfxParamRightClickMenu baseline
-AutoStraighten OpenCloseShapeTool baseline
-AutoStraighten RemoveFeatherPointTool baseline
-AutoStraighten SelectFeatherTool baseline
-AutoStraighten SelectionToolButton baseline
-AutoStraighten SmoothItemsAction baseline
-AutoStraighten addKeyframeButton baseline
-AutoStraighten autoKeyingEnabledButton baseline
-AutoStraighten cuspItemsAction baseline
-AutoStraighten displayFeatherButton baseline
-AutoStraighten featherFallOff baseline
-AutoStraighten featherLinkEnabledButton baseline
-AutoStraighten lifeTimeFrame baseline
-AutoStraighten linkToTrack baseline
-AutoStraighten lockShapesAction baseline
-AutoStraighten nudgeBottomAction baseline
-AutoStraighten nudgeLeftAction baseline
-AutoStraighten nudgeRightAction baseline
-AutoStraighten nudgeTopAction baseline
-AutoStraighten openCloseAction baseline
-AutoStraighten removeFromCurveEditorAction baseline
-AutoStraighten removeItemsAction baseline
-AutoStraighten removeItemsFeatherAction baseline
-AutoStraighten removeKeyframeButton baseline
-AutoStraighten rippleEditButton baseline
-AutoStraighten selectAllAction baseline
-AutoStraighten showInCurveEditorAction baseline
-AutoStraighten showTransformButton baseline
-AutoStraighten stickyBboxButton baseline
-AutoStraighten stickySelectionEnabledButton baseline
 AutoStraighten userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 Bilateral enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
 Bilateral userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
@@ -1005,44 +974,14 @@ RemoveLayers channels baseline
 RemoveLayers userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 Retime userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 Retouch BrushToolButton baseline
-Retouch DrawBezierTool baseline
-Retouch DrawEllipseTool baseline
-Retouch DrawRectangleTool baseline
-Retouch EditBezierToolButton baseline
-Retouch EditPointsToolButton baseline
-Retouch NatronOfxParamRightClickMenu baseline
-Retouch OpenCloseShapeTool baseline
-Retouch RemoveFeatherPointTool baseline
-Retouch SelectFeatherTool baseline
-Retouch SelectionToolButton baseline
-Retouch SmoothItemsAction baseline
-Retouch addKeyframeButton baseline
-Retouch autoKeyingEnabledButton baseline
-Retouch cuspItemsAction baseline
-Retouch displayFeatherButton baseline
 Retouch enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Retouch featherFallOff baseline
-Retouch featherLinkEnabledButton baseline
-Retouch lifeTimeFrame baseline
-Retouch linkToTrack baseline
-Retouch lockShapesAction baseline
-Retouch nudgeBottomAction baseline
-Retouch nudgeLeftAction baseline
-Retouch nudgeRightAction baseline
-Retouch nudgeTopAction baseline
-Retouch openCloseAction baseline
-Retouch removeFromCurveEditorAction baseline
-Retouch removeItemsAction baseline
-Retouch removeItemsFeatherAction baseline
-Retouch removeKeyframeButton baseline
-Retouch resetCloneOffsetButton baseline
-Retouch rippleEditButton baseline
-Retouch selectAllAction baseline
-Retouch showInCurveEditorAction baseline
-Retouch showTransformButton baseline
-Retouch stickyBboxButton baseline
-Retouch stickySelectionEnabledButton baseline
 Retouch userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
+Roto enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
+Roto hostMix reason: the host-provided mix is named apart from a plugin's own mix knob so the two never collide; the label "Mix" is what artists look for
+Roto userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
+RotoPaint enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
+RotoPaint hostMix reason: the host-provided mix is named apart from a plugin's own mix knob so the two never collide; the label "Mix" is what artists look for
+RotoPaint userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 STMap channelU baseline
 STMap channelV baseline
 STMap enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
@@ -1071,51 +1010,13 @@ ShuffleCopy out1 baseline
 ShuffleCopy out2 baseline
 ShuffleCopy userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
 SlitScan userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-SplineWarp DrawBezierTool baseline
-SplineWarp DrawEllipseTool baseline
-SplineWarp DrawRectangleTool baseline
-SplineWarp EditBezierToolButton baseline
-SplineWarp EditPointsToolButton baseline
-SplineWarp NatronOfxParamRightClickMenu baseline
-SplineWarp OpenCloseShapeTool baseline
-SplineWarp RemoveFeatherPointTool baseline
-SplineWarp SelectFeatherTool baseline
-SplineWarp SelectionToolButton baseline
-SplineWarp SmoothItemsAction baseline
-SplineWarp addKeyframeButton baseline
-SplineWarp autoKeyingEnabledButton baseline
 SplineWarp bbox baseline
 SplineWarp boundaryBBox baseline
-SplineWarp cuspItemsAction baseline
-SplineWarp displayFeatherButton baseline
 SplineWarp duplicateAndLinkMenuAction baseline
 SplineWarp enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-SplineWarp featherFallOff baseline
-SplineWarp featherLinkEnabledButton baseline
-SplineWarp lifeTimeFrame baseline
 SplineWarp linkMenuAction baseline
-SplineWarp linkToTrack baseline
 SplineWarp linkTransformMenuAction baseline
-SplineWarp lockShapesAction baseline
-SplineWarp nudgeBottomAction baseline
-SplineWarp nudgeLeftAction baseline
-SplineWarp nudgeRightAction baseline
-SplineWarp nudgeTopAction baseline
-SplineWarp openCloseAction baseline
-SplineWarp removeFromCurveEditorAction baseline
-SplineWarp removeItemsAction baseline
-SplineWarp removeItemsFeatherAction baseline
-SplineWarp removeKeyframeButton baseline
-SplineWarp resetTransformCenter baseline
-SplineWarp rippleEditButton baseline
-SplineWarp selectAllAction baseline
-SplineWarp showInCurveEditorAction baseline
-SplineWarp showTransformButton baseline
 SplineWarp shutterCustomOffset baseline
-SplineWarp skewx baseline
-SplineWarp skewy baseline
-SplineWarp stickyBboxButton baseline
-SplineWarp stickySelectionEnabledButton baseline
 SplineWarp swapMenuAction baseline
 SplineWarp toggleBoundaryMenuAction baseline
 SplineWarp toggleCookieCutterMenuAction baseline

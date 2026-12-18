@@ -1367,7 +1367,7 @@ TEST_F(SplineWarpToolsTest, TheViewerMenuOnACurveRunsTheWarpActions)
         const std::vector<RotoCurvePanelHook::MenuAction> actions = ui->getCurveMenuActions(items);
         ASSERT_EQ(std::size_t(8), actions.size());
         ASSERT_GE(names.size(), actions.size());
-        EXPECT_NE(names.end(), std::find(names.begin(), names.end(), std::string("SmoothItemsAction")));
+        EXPECT_NE(names.end(), std::find(names.begin(), names.end(), std::string("smoothSelectedItems")));
         const std::size_t first = names.size() - actions.size();
         for (std::size_t i = 0; i < actions.size(); ++i) {
             EXPECT_EQ(actions[i].id + "MenuAction", names[first + i]);
@@ -1450,7 +1450,7 @@ TEST_F(SplineWarpToolsTest, TheViewerMenuOnAControlPointListsTheWarpActions)
         const std::vector<RotoCurvePanelHook::MenuAction> actions = ui->getCurveMenuActions(items);
         ASSERT_EQ(std::size_t(8), actions.size());
         ASSERT_GE(names.size(), actions.size());
-        EXPECT_NE(names.end(), std::find(names.begin(), names.end(), std::string("SmoothItemsAction")));
+        EXPECT_NE(names.end(), std::find(names.begin(), names.end(), std::string("smoothSelectedItems")));
         const std::size_t first = names.size() - actions.size();
         for (std::size_t i = 0; i < actions.size(); ++i) {
             EXPECT_EQ(actions[i].id + "MenuAction", names[first + i]);

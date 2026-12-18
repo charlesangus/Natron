@@ -591,7 +591,7 @@ try:
         check(ok, "Z smoothed the linked destination and Natron came back")
         if not ok:
             report("NOTE Z did not reach the curve; running Smooth through its parameter")
-            warp.getParam("SmoothItemsAction").trigger()
+            warp.getParam("smoothSelectedItems").trigger()
             ok = yield ("until", lambda: tangents(dest) != before_smooth, POLL_TIMEOUT_S)
             check(ok, "Smooth on the linked destination came back and smoothed it")
         report("NOTE destination points before/after smoothing: %r -> %r" % (before_smooth[:1], tangents(dest)[:1]))

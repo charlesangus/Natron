@@ -73,8 +73,8 @@ auditRows()
         { "rotate", "Rotate", kTransform, { 0. } },
         { "scale", "Scale", kTransform, { 1., 1. } },
         { "uniform", "Uniform", kTransform, { 1. } },
-        { "skewx", "Skew X", kTransform, { 0. } },
-        { "skewy", "Skew Y", kTransform, { 0. } },
+        { "skewX", "Skew X", kTransform, { 0. } },
+        { "skewY", "Skew Y", kTransform, { 0. } },
         { "skewOrder", "Skew Order", kTransform, { 0. } },
         // Normalized: a new curve's centre is set to the Source format's centre.
         { "center", "Center", kTransform, { 0.5, 0.5 } },

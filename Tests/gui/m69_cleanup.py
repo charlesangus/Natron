@@ -2526,7 +2526,7 @@ try:
               "a plain drag of a broken tangent leaves the left tangent alone")
         gt.shot("roto-04b-broken-after-plain-drag.png")
 
-        smooth_button = roto2.getParam("SmoothItemsAction")
+        smooth_button = roto2.getParam("smoothSelectedItems")
         if check(smooth_button is not None, "the Roto node has its Smooth action"):
             smooth_button.trigger()
             yield ("sleep", SETTLE_MS)

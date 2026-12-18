@@ -44,6 +44,7 @@
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Nodes/Loop/LoopEndCooks.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
@@ -282,6 +283,7 @@ private:
                              bool originatedFromMainThread) OVERRIDE FINAL;
     virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
     virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
+    virtual void abortCooksStaleAfterEdit() OVERRIDE FINAL;
     // Of the render settings knobs upstream (HashNamespaces), the active prim's in the active
     // renderer's namespaces.
     virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
@@ -552,6 +554,9 @@ private:
     // setup's camera read again from active's stage, for a setup kept from a scene whose only
     // change is to the camera's own opinions.
     bool readSetupCamera(ActiveSettings* active, RenderSetup* setup, std::string* error) const;
+    // Storm's sub-samples of setup's request from the settings prim's Samples and Motion Blur and
+    // the camera's shutter as readSetupCamera() read them, and the closed-shutter warning.
+    bool readSetupSubSamples(const ActiveSettings& active, RenderSetup* setup, std::string* error) const;
 
     // A stage of active's evaluated scene with everything loaded, and the frame's time code on it:
     // what readSetupCamera() reads, without the settings prim a kept setup already holds.
@@ -715,6 +720,10 @@ private:
     int _engineLosses = 0;
     U64 _engineLossHash = 0;
     std::string _engineLossWarning;
+    // A frame of many sub-samples outlasts the edits made while the viewer waits for it, and an
+    // edit keeps the oldest viewer render running. The hash also moves mid-render as the upstream
+    // scene settles, which is no edit.
+    LoopEndCooks _cooks { this, LoopEndCooks::eStaleWhenEdited };
 };
 
 NATRON_NAMESPACE_EXIT

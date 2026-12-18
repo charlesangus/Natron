@@ -1549,10 +1549,15 @@ struct SceneViewportRenderer::Implementation {
     // Whether the stage's lights lit the last frame rendered; written by the render thread.
     std::atomic<bool> sceneLit { false };
     FreeCamera freeCamera;
+    // The perspective angles an axis view was entered from, which leaving it restores.
+    double perspectiveAzimuth = 0.;
+    double perspectiveElevation = 0.;
     ClipPlanes clipPlanes;
     // Read by the threads that work out the first framing.
     std::atomic<bool> framedOnce { false };
     std::string lookThrough;
+    // The camera looked through has been in the stage's camera list.
+    bool lookThroughSeen = false;
     // The transform the camera at lookThroughOverridePath is drawn with instead of its prim's.
     std::string lookThroughOverridePath;
     GfMatrix4d lookThroughOverride = GfMatrix4d(1.);
@@ -8218,10 +8223,20 @@ void
 SceneViewportRenderer::setViewMode(ViewModeEnum mode)
 {
     _imp->lookThrough.clear();
+    const ViewModeEnum previous = _imp->freeCamera.viewMode;
+    const bool wasAxisView = (previous != eViewModePerspective) && (previous != eViewModeOrthographic);
+    if (!wasAxisView && (mode != eViewModePerspective) && (mode != eViewModeOrthographic)) {
+        _imp->perspectiveAzimuth = _imp->freeCamera.azimuth;
+        _imp->perspectiveElevation = _imp->freeCamera.elevation;
+    }
     _imp->freeCamera.viewMode = mode;
-    // Perspective (V) after an orthographic view starts from its angle.
     switch (mode) {
     case eViewModePerspective:
+        if (wasAxisView) {
+            _imp->freeCamera.azimuth = _imp->perspectiveAzimuth;
+            _imp->freeCamera.elevation = _imp->perspectiveElevation;
+        }
+        break;
     case eViewModeOrthographic:
         break;
     case eViewModeFront:
@@ -8658,6 +8673,8 @@ void
 SceneViewportRenderer::setLookThroughCamera(const std::string& path)
 {
     _imp->lookThrough = path;
+    const std::vector<std::string> paths = getStageCameraPaths();
+    _imp->lookThroughSeen = std::find(paths.begin(), paths.end(), path) != paths.end();
     _imp->guideBatchesValid = false;
     _imp->lookThroughOverridePath.clear();
 }
@@ -8666,6 +8683,22 @@ const std::string&
 SceneViewportRenderer::getLookThroughCamera() const
 {
     return _imp->lookThrough;
+}
+
+bool
+SceneViewportRenderer::dropMissingLookThroughCamera()
+{
+    if (_imp->lookThrough.empty()) {
+        return false;
+    }
+    const std::vector<std::string> paths = getStageCameraPaths();
+    if (std::find(paths.begin(), paths.end(), _imp->lookThrough) != paths.end()) {
+        _imp->lookThroughSeen = true;
+
+        return false;
+    }
+
+    return _imp->lookThroughSeen;
 }
 
 void
@@ -11090,16 +11123,17 @@ struct ViewModeEntry {
     SceneViewportRenderer::ViewModeEnum mode;
     const char* actionID;
     const char* label;
+    const char* shortName;
 };
 
 const ViewModeEntry kViewModes[] = {
-    { SceneViewportRenderer::eViewModePerspective, kShortcutIDActionViewer3DPerspective, kShortcutDescActionViewer3DPerspective },
-    { SceneViewportRenderer::eViewModeFront, kShortcutIDActionViewer3DFront, kShortcutDescActionViewer3DFront },
-    { SceneViewportRenderer::eViewModeBack, kShortcutIDActionViewer3DBack, kShortcutDescActionViewer3DBack },
-    { SceneViewportRenderer::eViewModeRight, kShortcutIDActionViewer3DRight, kShortcutDescActionViewer3DRight },
-    { SceneViewportRenderer::eViewModeLeft, kShortcutIDActionViewer3DLeft, kShortcutDescActionViewer3DLeft },
-    { SceneViewportRenderer::eViewModeTop, kShortcutIDActionViewer3DTop, kShortcutDescActionViewer3DTop },
-    { SceneViewportRenderer::eViewModeBottom, kShortcutIDActionViewer3DBottom, kShortcutDescActionViewer3DBottom },
+    { SceneViewportRenderer::eViewModePerspective, kShortcutIDActionViewer3DPerspective, kShortcutDescActionViewer3DPerspective, QT_TRANSLATE_NOOP("SceneViewport", "Perspective") },
+    { SceneViewportRenderer::eViewModeFront, kShortcutIDActionViewer3DFront, kShortcutDescActionViewer3DFront, QT_TRANSLATE_NOOP("SceneViewport", "Front") },
+    { SceneViewportRenderer::eViewModeBack, kShortcutIDActionViewer3DBack, kShortcutDescActionViewer3DBack, QT_TRANSLATE_NOOP("SceneViewport", "Back") },
+    { SceneViewportRenderer::eViewModeRight, kShortcutIDActionViewer3DRight, kShortcutDescActionViewer3DRight, QT_TRANSLATE_NOOP("SceneViewport", "Right") },
+    { SceneViewportRenderer::eViewModeLeft, kShortcutIDActionViewer3DLeft, kShortcutDescActionViewer3DLeft, QT_TRANSLATE_NOOP("SceneViewport", "Left") },
+    { SceneViewportRenderer::eViewModeTop, kShortcutIDActionViewer3DTop, kShortcutDescActionViewer3DTop, QT_TRANSLATE_NOOP("SceneViewport", "Top") },
+    { SceneViewportRenderer::eViewModeBottom, kShortcutIDActionViewer3DBottom, kShortcutDescActionViewer3DBottom, QT_TRANSLATE_NOOP("SceneViewport", "Bottom") },
 };
 
 // The view mode a key press asks for, or -1.
@@ -14394,7 +14428,12 @@ SceneViewport::SceneViewport(QWidget* parent)
                 }
             }
             if (stageEdit && !sync && imp->renderer.refreshStageEdits()) {
-                imp->postToView([this]() { update(); });
+                imp->postToView([this]() {
+                    if (_imp->renderer.dropMissingLookThroughCamera()) {
+                        fallBackToFreeView();
+                    }
+                    update();
+                });
             }
             if (framingId != 0) {
                 const SceneViewportRenderer::FrameBounds bounds = imp->renderer.computeFrameBounds(framingSelection, imp->renderer.getTimeCode());
@@ -14605,8 +14644,11 @@ SceneViewport::onSynced(U64 serial,
         _imp->lockedMoveAwaitsSync = false;
         _imp->renderer.clearLookThroughTransform();
     }
+    if (_imp->renderer.dropMissingLookThroughCamera()) {
+        fallBackToFreeView();
+    }
     if (ok && _imp->renderer.hasScene() && !_imp->renderer.isFramed()) {
-        _imp->renderer.applyFrameBounds(bounds);
+        applyFrameBounds(bounds);
         endLockOutsideLookThrough();
     }
     // With natronSceneLastPaintMs, lets a benchmark time an edit to the frame that shows it.
@@ -15070,8 +15112,11 @@ SceneViewport::onStageLoadsServiced(const SceneViewportRenderer::FrameBounds& bo
     if (!_imp->renderer.hasPendingStageLoads()) {
         forgetRestoredLoads();
     }
+    if (_imp->renderer.dropMissingLookThroughCamera()) {
+        fallBackToFreeView();
+    }
     if (!bounds.empty && !_imp->renderer.isFramed()) {
-        _imp->renderer.applyFrameBounds(bounds);
+        applyFrameBounds(bounds);
         endLockOutsideLookThrough();
     }
     onFrameHoldCleared();
@@ -16814,7 +16859,7 @@ SceneViewport::onFramingComputed(U64 id,
     _imp->framingDone = id;
     // For scripts: the world bounds of what the stage draws, as the framing found them.
     setProperty("natronSceneFramedBounds", bounds.empty ? QVariant() : QVariant(QVariantList { bounds.min[0], bounds.min[1], bounds.min[2], bounds.max[0], bounds.max[1], bounds.max[2] }));
-    _imp->renderer.applyFrameBounds(bounds);
+    applyFrameBounds(bounds);
     endLockOutsideLookThrough();
     publishState();
     update();
@@ -18404,6 +18449,29 @@ void
 SceneViewport::setUndoHistory(UndoHistory* history)
 {
     _imp->undoHistory = history;
+}
+
+void
+SceneViewport::fallBackToFreeView()
+{
+    setLookThroughCamera(QString());
+    setViewMode(SceneViewportRenderer::eViewModePerspective);
+}
+
+void
+SceneViewport::applyFrameBounds(const SceneViewportRenderer::FrameBounds& bounds)
+{
+    const std::string through = _imp->renderer.getLookThroughCamera();
+
+    _imp->renderer.applyFrameBounds(bounds);
+    if (through.empty() || !_imp->renderer.getLookThroughCamera().empty()) {
+        return;
+    }
+    // Framing ends a look-through without a view change, which a camera that is gone must not keep.
+    const std::vector<std::string> paths = _imp->renderer.getStageCameraPaths();
+    if (std::find(paths.begin(), paths.end(), through) == paths.end()) {
+        fallBackToFreeView();
+    }
 }
 
 void
@@ -21543,6 +21611,71 @@ SceneViewport::populateViewMenu(QMenu* views)
             setViewMode(mode);
         });
     }
+}
+
+void
+SceneViewport::populateViewControlMenu(QMenu* menu)
+{
+    resetMenu(menu);
+    QActionGroup* views = new QActionGroup(menu);
+    const std::string current = _imp->renderer.getLookThroughCamera();
+    const SceneViewportRenderer::ViewModeEnum mode = _imp->renderer.getViewMode();
+    QAction* free = menu->addAction(tr("Free Camera"));
+    free->setCheckable(true);
+    free->setChecked(current.empty() && ((mode == SceneViewportRenderer::eViewModePerspective) || (mode == SceneViewportRenderer::eViewModeOrthographic)));
+    free->setActionGroup(views);
+    free->setShortcut(keySequenceOf(kShortcutIDActionViewer3DPerspective));
+    QObject::connect(free, &QAction::triggered, this, [this]() {
+        setViewMode(SceneViewportRenderer::eViewModePerspective);
+    });
+    const std::vector<std::string> paths = _imp->renderer.getStageCameraPaths();
+    if (!paths.empty()) {
+        menu->addSeparator();
+    }
+    for (const std::string& path : paths) {
+        const QString qpath = QString::fromStdString(path);
+        QAction* action = menu->addAction(qpath);
+        action->setCheckable(true);
+        action->setChecked(current == path);
+        action->setActionGroup(views);
+        QObject::connect(action, &QAction::triggered, this, [this, qpath]() {
+            setLookThroughCamera(qpath);
+        });
+    }
+    menu->addSeparator();
+    for (const ViewModeEntry& entry : kViewModes) {
+        if (entry.mode == SceneViewportRenderer::eViewModePerspective) {
+            continue;
+        }
+        QAction* action = menu->addAction(shortcutText(entry.label));
+        action->setCheckable(true);
+        action->setChecked(current.empty() && (mode == entry.mode));
+        action->setActionGroup(views);
+        action->setShortcut(keySequenceOf(entry.actionID));
+        const SceneViewportRenderer::ViewModeEnum target = entry.mode;
+        QObject::connect(action, &QAction::triggered, this, [this, target]() {
+            setViewMode(target);
+        });
+    }
+} // populateViewControlMenu
+
+QString
+SceneViewport::getViewDescription() const
+{
+    const std::string& camera = _imp->renderer.getLookThroughCamera();
+    if (!camera.empty()) {
+        return QString::fromStdString(camera);
+    }
+    const SceneViewportRenderer::ViewModeEnum mode = _imp->renderer.getViewMode();
+    if (mode != SceneViewportRenderer::eViewModePerspective) {
+        for (const ViewModeEntry& entry : kViewModes) {
+            if (entry.mode == mode) {
+                return QCoreApplication::translate("SceneViewport", entry.shortName);
+            }
+        }
+    }
+
+    return tr("Free");
 }
 
 void

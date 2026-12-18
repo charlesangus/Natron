@@ -81,6 +81,8 @@
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
+#include "Engine/Nodes/Scene/StormSampling.h"
+#include "Engine/Nodes/Scene/StormSettings.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
 #include "Engine/Nodes/Scene/Utility/UtilityCryptomatte.h"
@@ -161,6 +163,31 @@ utilityOverscan(const std::string& renderer,
     const PXR_NS::VtValue pixels = PXR_NS::VtValue::Cast<int>(found->second);
 
     return pixels.IsHolding<int>() ? std::max(0, pixels.UncheckedGet<int>()) : 0;
+}
+
+// Natron's Storm settings are taken out of values, as Storm does not know them; a setting the prim
+// leaves out keeps its default.
+void
+readStormSettings(RenderSettingsPrim::Values* values,
+                  int* samples,
+                  bool* motionBlur)
+{
+    const RenderSettingsPrim::Values::iterator foundSamples = values->find(kStormSettingSamples);
+    if (foundSamples != values->end()) {
+        const PXR_NS::VtValue cast = PXR_NS::VtValue::Cast<int>(foundSamples->second);
+        if (cast.IsHolding<int>()) {
+            *samples = std::max(1, cast.UncheckedGet<int>());
+        }
+        values->erase(foundSamples);
+    }
+    const RenderSettingsPrim::Values::iterator foundMotionBlur = values->find(kStormSettingMotionBlur);
+    if (foundMotionBlur != values->end()) {
+        const PXR_NS::VtValue cast = PXR_NS::VtValue::Cast<bool>(foundMotionBlur->second);
+        if (cast.IsHolding<bool>()) {
+            *motionBlur = cast.UncheckedGet<bool>();
+        }
+        values->erase(foundMotionBlur);
+    }
 }
 
 // The overscan's pixels added to the canonical format; x is in pixels of the pixel aspect ratio.
@@ -588,6 +615,12 @@ USDRender::onNodeHashChanged(U64 hash)
     // to hold, and a camera edit, which moves the hash only, must find the spec under that scope.
     NativeEffectBase::onNodeHashChanged(hash);
     scheduleSettingsPrimMenuRefresh();
+}
+
+void
+USDRender::abortCooksStaleAfterEdit()
+{
+    _cooks.abortStaleAfterEdit();
 }
 
 void
@@ -2421,6 +2454,22 @@ struct USDRender::RenderSetup {
     PXR_NS::SdfPathVector domes;
     PXR_NS::SdfPath settingsPrimPath;
     std::shared_ptr<const SpecAovs> spec;
+    // The settings prim's disableMotionBlur, which closes the camera's shutter on purpose.
+    bool disableMotionBlur = false;
+    // The settings prim's storm:samples and storm:motionBlur.
+    int stormSamples = 1;
+    bool stormMotionBlur = false;
+    // Kept apart from warning because a camera-only change reads it again on a kept setup.
+    std::string shutterWarning;
+
+    std::string warnings() const
+    {
+        if (shutterWarning.empty()) {
+            return warning;
+        }
+
+        return warning.empty() ? shutterWarning : warning + "\n" + shutterWarning;
+    }
 };
 
 namespace {
@@ -2784,6 +2833,8 @@ USDRender::readSetupCamera(ActiveSettings* active,
     setup->request.shutterOpen = 0.;
     setup->request.shutterClose = 0.;
     setup->request.cameraMotion.clear();
+    setup->request.subSamples.clear();
+    setup->shutterWarning.clear();
     if (cameraPath.IsEmpty()) {
         return true;
     }
@@ -2820,6 +2871,50 @@ USDRender::readSetupCamera(ActiveSettings* active,
         if (std::all_of(motion.begin(), motion.end(), [&motion](const std::pair<double, PXR_NS::GfFrustum>& s) { return s.second == motion.front().second; })) {
             motion.clear();
         }
+    }
+
+    return readSetupSubSamples(*active, setup, error);
+}
+
+bool
+USDRender::readSetupSubSamples(const ActiveSettings& active,
+                               RenderSetup* setup,
+                               std::string* error) const
+{
+    const int samples = setup->stormSamples;
+    if (active.time.IsDefault() || !RenderDelegates::isStorm(setup->request.renderer)) {
+        return true;
+    }
+    const double shutterOpen = setup->request.shutterOpen;
+    const double shutterClose = setup->request.shutterClose;
+    const bool motionBlur = setup->stormMotionBlur && !setup->disableMotionBlur;
+    if (motionBlur && StormSampling::closedShutter(shutterOpen, shutterClose)) {
+        setup->shutterWarning = tr("Motion Blur is on, but the shutter of the camera at %1 is closed (shutter:close %2 is not after "
+                                   "shutter:open %3): Storm's samples smooth edges and blur nothing.")
+                                    .arg(QString::fromStdString(setup->cameraPath.GetString()))
+                                    .arg(shutterClose)
+                                    .arg(shutterOpen)
+                                    .toStdString();
+    }
+    if (samples <= 1) {
+        return true;
+    }
+    const std::vector<StormSampling::SubSample> schedule = StormSampling::schedule(samples, motionBlur, shutterOpen, shutterClose);
+    std::vector<HydraRender::SubSample>& subSamples = setup->request.subSamples;
+    subSamples.reserve(schedule.size());
+    for (std::size_t i = 0; i < schedule.size(); ++i) {
+        const StormSampling::SubSample& entry = schedule[i];
+        HydraRender::SubSample sub;
+        sub.time = PXR_NS::UsdTimeCode(active.time.GetValue() + entry.timeOffset);
+        sub.jitter = PXR_NS::GfVec2d(entry.jitterX, entry.jitterY);
+        // Storm reads the scene camera at each pass's time itself: only the last pass's frustum is
+        // used, to turn its depth back into distances.
+        if ((entry.timeOffset == 0.) || (i + 1 < schedule.size())) {
+            sub.frustum = setup->request.frustum;
+        } else if (!HydraRender::cameraFrustum(active.stage, setup->cameraPath, sub.time, setup->cameraAspect, setup->fit, &sub.frustum, error)) {
+            return false;
+        }
+        subSamples.push_back(sub);
     }
 
     return true;
@@ -2897,6 +2992,9 @@ USDRender::readRenderSetup(double time,
     if (active.prim) {
         setup->request.settings = RenderSettingsPrim::settings(active.prim.GetPrim(), active.renderer, active.time);
     }
+    if (RenderDelegates::isStorm(active.renderer)) {
+        readStormSettings(&setup->request.settings, &setup->stormSamples, &setup->stormMotionBlur);
+    }
     const RectD canonical = Format(format, par).toCanonicalFormat();
     const RectI shown = canonical.toPixelEnclosing(level, par);
     setup->pixels = withOverscan(canonical, utilityOverscan(active.renderer, setup->request.settings), par).toPixelEnclosing(level, par);
@@ -2954,6 +3052,7 @@ USDRender::readRenderSetup(double time,
     setup->cameraAspect = (format.width() * par) / format.height();
     setup->fit = fit;
     setup->settingsPrimPath = active.prim ? active.prim.GetPath() : PXR_NS::SdfPath();
+    setup->disableMotionBlur = active.prim && active.standard.disableMotionBlur;
     if (cameraPath.IsEmpty()) {
         setup->request.frustum = PXR_NS::GfFrustum();
 
@@ -2990,6 +3089,10 @@ USDRender::render(const RenderActionArgs& args)
 
         return eStatusFailed;
     };
+    const LoopEndCooks::Scope running(&_cooks);
+    if (running.editedSinceStart()) {
+        return eStatusFailed;
+    }
 
     RenderSetup setup;
     std::string error;
@@ -3023,7 +3126,7 @@ USDRender::render(const RenderActionArgs& args)
 
         return std::string();
     };
-    request.aborted = [this, noRoom]() { return aborted() || !noRoom().empty(); };
+    request.aborted = [this, noRoom, &running]() { return running.editedSinceStart() || aborted() || !noRoom().empty(); };
     request.interactive = rendersForViewer();
     const AbortableRenderInfoPtr refinement = getRefinementInfo();
     const U64 renderHash = getRenderHash();
@@ -3188,7 +3291,7 @@ USDRender::render(const RenderActionArgs& args)
             }
         });
     }
-    std::string warning = setup.warning;
+    std::string warning = setup.warnings();
     const std::string aovWarning = followRenderedAovs(getRenderHash(), args.time, args.view, setup, result);
     if (!aovWarning.empty()) {
         warning = warning.empty() ? aovWarning : warning + "\n" + aovWarning;
@@ -3281,6 +3384,10 @@ USDRender::renderDeep(const DeepRenderActionArgs& args)
 
         return eStatusFailed;
     };
+    const LoopEndCooks::Scope running(&_cooks);
+    if (running.editedSinceStart()) {
+        return eStatusFailed;
+    }
 
     RenderSetup setup;
     std::string error;
@@ -3312,7 +3419,7 @@ USDRender::renderDeep(const DeepRenderActionArgs& args)
 
         return std::string();
     };
-    request.aborted = [this, noRoom]() { return aborted() || !noRoom().empty(); };
+    request.aborted = [this, noRoom, &running]() { return running.editedSinceStart() || aborted() || !noRoom().empty(); };
     request.interactive = rendersForViewer();
     request.threads = appPTR->getStableNCPUsForEffect();
 
@@ -3772,12 +3879,17 @@ USDRender::renderGpu(const GpuRenderArgs& args)
 {
 #ifdef NATRON_HAVE_GPU
     const utilityProfile::Span timed("usdrender_region");
+    const LoopEndCooks::Scope running(&_cooks);
+    if (running.editedSinceStart()) {
+        return eStatusFailed;
+    }
     // A failure here leaves no message: the frame renders again on the CPU, which reports it.
     RenderSetup setup;
     std::string error;
     if (!prepareRender(args.query.time, args.query.view, args.query.mappedScale.toMipmapLevel(), args.query.plane.getLayerID() == "primId", &setup, &error)) {
         return eStatusFailed;
     }
+    setup.request.aborted = [this, &running]() { return running.editedSinceStart() || aborted(); };
     const ImageLayerDesc& plane = args.query.plane;
     HydraRender::PlaneWindow window;
     window.plane = plane.isColorLayer() ? HydraRender::ePlaneColor : (plane.getLayerID() == "depth") ? HydraRender::ePlaneDepth
@@ -3788,7 +3900,6 @@ USDRender::renderGpu(const GpuRenderArgs& args)
     window.x2 = args.outputRect.x2 - setup.pixels.x1;
     window.y2 = args.outputRect.y2 - setup.pixels.y1;
     if (setup.request.renderer == kRenderDelegateUtilityId) {
-        setup.request.aborted = [this]() { return aborted(); };
         setup.request.threads = appPTR->getNCPUsAvailableForEffect();
         setup.request.interactive = rendersForViewer();
         if (refines(args.refinement)) {
@@ -3804,14 +3915,14 @@ USDRender::renderGpu(const GpuRenderArgs& args)
         if (info.partial && args.refinement) {
             args.refinement->markRefining(getNode().get(), info.samples, info.targetSamples);
         }
-        showRenderMessages(setup.warning, info.warning, info.errors, info.device);
+        showRenderMessages(setup.warnings(), info.warning, info.errors, info.device);
 
         return eStatusOK;
     }
     if (!HydraHandoff::instance().record(setup.request, window, args.context, args.output, args.outputRect, &error)) {
         return eStatusFailed;
     }
-    showWarning(setup.warning);
+    showWarning(setup.warnings());
 
     return eStatusOK;
 #else

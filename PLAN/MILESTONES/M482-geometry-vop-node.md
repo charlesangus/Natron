@@ -189,9 +189,9 @@ Code facts found at elaboration (main 72675b236c):
   - approach: Tab-created For/While Loop pairs place End to the right of Begin (same row), not below. Move the For loop's iteration controls (iterations/start/step) onto the End node, matching the main graph's loop nodes' layout and naming; Begin keeps the iteration output. Update codegen and tests.
   - verify: kernel loop/codegen suites and geo_kernel_graph_workflow.py green in the phase gate
   - size: L
-- [ ] M482.P7.T2 — Redraw the constant, context, logic and noise kernel icons
+- [x] M482.P7.T2 — Redraw the constant, context, logic and noise kernel icons
   - files: Gui/Resources/Icons/natron/kernel-*.svg, Gui/GuiResources.qrc, Gui/Resources/Icons/SOURCES.txt
-  - approach: three candidate designs per icon rendered as PNGs for the user; land the picked ones.
+  - approach: picks landed — Logic B (fork), Noise A (speckle), Context plug A, Constant square A.
   - verify: user picks from screenshots; toolbar draws the new icons (toolbar_modes / geo_kernel_graph_workflow icon checks)
   - size: M
 
@@ -228,3 +228,4 @@ Code facts found at elaboration (main 72675b236c):
 - 2026-12-18 — UAT round 2 fixes gated: m482-g19 (169ca6fb2e) — 1443/1443 ctest, 5 GUI scripts green, AppImage; only the "Collect logs" job failed (github.com unreachable from the runner). Round 3 AppImage + steps staged as build/appimages/Natron-m482-geometry-vop-node.{AppImage,md}.
 - UAT round 3 (user, 2026-12-18): loop Begin/End created side by side (left/right), not stacked; iterations/start/step controls go on the End node like the other loop nodes; the constant, context, logic and noise icons need redrawing — three options each shown as screenshots, user approves. No further UAT after these.
 - Icon picks (user, 2026-12-18): Logic = B (branching fork), Noise = A (speckle). Context: new candidates as a plug (plugs the context in) or a microscope (inspects it). Constant: new candidates as a square.
+- Icon picks final (user, 2026-12-18): Context = plug A, Constant = outline square A.

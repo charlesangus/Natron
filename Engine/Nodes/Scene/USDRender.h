@@ -725,8 +725,9 @@ private:
     U64 _engineLossHash = 0;
     std::string _engineLossWarning;
     // A frame of many sub-samples outlasts the edits made while the viewer waits for it, and an
-    // edit keeps the oldest viewer render running.
-    LoopEndCooks _cooks { this };
+    // edit keeps the oldest viewer render running. The hash also moves mid-render as the upstream
+    // scene settles, which is no edit.
+    LoopEndCooks _cooks { this, LoopEndCooks::eStaleWhenEdited };
 };
 
 NATRON_NAMESPACE_EXIT

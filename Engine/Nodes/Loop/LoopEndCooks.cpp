@@ -193,8 +193,10 @@ LoopEndPairing::getBegins(const NodePtr& end) const
     return begins;
 }
 
-LoopEndCooks::LoopEndCooks(EffectInstance* end)
+LoopEndCooks::LoopEndCooks(EffectInstance* end,
+                           StaleWhenEnum staleWhen)
     : _end(end)
+    , _staleWhen(staleWhen)
 {
 }
 
@@ -207,7 +209,9 @@ LoopEndCooks::Scope::Scope(LoopEndCooks* cooks)
     if (!cooks->_end->getAbortState(&userInteraction, &abortInfo, &treeRoot) || !userInteraction || !abortInfo || !abortInfo->canAbort()) {
         return;
     }
-    _cook.startHash = cooks->_end->getContextFreeRenderHash();
+    if (cooks->_staleWhen == eStaleWhenHashMovesOrEdited) {
+        _cook.startHash = cooks->_end->getContextFreeRenderHash();
+    }
     _cook.abortInfo = abortInfo;
     QMutexLocker k(&cooks->_mutex);
     _entry = cooks->_running.insert(cooks->_running.end(), _cook);
@@ -235,11 +239,17 @@ LoopEndCooks::abortIfEditedSince(const RunningCook& cook) const
     if (app && app->isDraftRenderEnabled()) {
         return false;
     }
-    const NodePtr node = _end->getNode();
-    U64 current = 0;
     const bool madeBeforeEdit = cook.abortInfo->getRenderSequence() <= _editedAtRenderSequence.load();
-    if (!node || (!madeBeforeEdit && node->getHashValueIfUpToDate(&current) && (current == cook.startHash))) {
-        return false;
+    if (_staleWhen == eStaleWhenEdited) {
+        if (!madeBeforeEdit) {
+            return false;
+        }
+    } else {
+        const NodePtr node = _end->getNode();
+        U64 current = 0;
+        if (!node || (!madeBeforeEdit && node->getHashValueIfUpToDate(&current) && (current == cook.startHash))) {
+            return false;
+        }
     }
     cook.abortInfo->setAborted();
 
@@ -249,6 +259,9 @@ LoopEndCooks::abortIfEditedSince(const RunningCook& cook) const
 void
 LoopEndCooks::onHashChanged(U64 hash)
 {
+    if (_staleWhen == eStaleWhenEdited) {
+        return;
+    }
     abortRunning(&hash);
 }
 
@@ -266,10 +279,15 @@ LoopEndCooks::abortRunning(const U64* keepHash)
     if (app && app->isDraftRenderEnabled()) {
         return;
     }
+    const U64 editedAt = _editedAtRenderSequence.load();
     std::vector<AbortableRenderInfoPtr> stale;
     {
         QMutexLocker k(&_mutex);
         for (const RunningCook& cook : _running) {
+            // A cook registered between the edit and this walk already reads the edited values.
+            if ((_staleWhen == eStaleWhenEdited) && (cook.abortInfo->getRenderSequence() > editedAt)) {
+                continue;
+            }
             if (!keepHash || (cook.startHash != *keepHash)) {
                 stale.push_back(cook.abortInfo);
             }

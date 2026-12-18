@@ -620,7 +620,6 @@ USDRender::onNodeHashChanged(U64 hash)
     // to hold, and a camera edit, which moves the hash only, must find the spec under that scope.
     NativeEffectBase::onNodeHashChanged(hash);
     scheduleSettingsPrimMenuRefresh();
-    _cooks.onHashChanged(hash);
 }
 
 void

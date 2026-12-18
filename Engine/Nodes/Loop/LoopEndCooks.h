@@ -91,7 +91,16 @@ private:
  **/
 class LoopEndCooks {
 public:
-    explicit LoopEndCooks(EffectInstance* end);
+    enum StaleWhenEnum {
+        // A cook is stale once the hash moves or an edit is held back by its render.
+        eStaleWhenHashMovesOrEdited,
+        // Only a held-back edit made after the cook started makes it stale. For a node whose hash
+        // also moves without an edit, as when its upstream scene settles mid-render.
+        eStaleWhenEdited,
+    };
+
+    explicit LoopEndCooks(EffectInstance* end,
+                          StaleWhenEnum staleWhen = eStaleWhenHashMovesOrEdited);
 
     LoopEndCooks(const LoopEndCooks&) = delete;
     LoopEndCooks& operator=(const LoopEndCooks&) = delete;
@@ -125,10 +134,10 @@ public:
         bool _registered = false;
     };
 
-    /** @brief Aborts the cooks started under another hash. */
+    /** @brief Aborts the cooks started under another hash, unless only edits make cooks stale. */
     void onHashChanged(U64 hash);
 
-    /** @brief For an edit held back by the renders reading the end: aborts every cook. */
+    /** @brief For an edit held back by the renders reading the end: aborts every cook started before it. */
     void abortStaleAfterEdit();
 
 private:
@@ -136,6 +145,7 @@ private:
     void abortRunning(const U64* keepHash);
 
     EffectInstance* const _end;
+    const StaleWhenEnum _staleWhen;
     QMutex _mutex;
     std::list<RunningCook> _running;
     // See noteEditAtLatestRenderSequence().

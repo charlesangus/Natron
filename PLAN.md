@@ -798,7 +798,7 @@ future core work has solid ground to build on.
 | M714 | Packed Bezier USD Export | done | M413 | natron-executor-6 | E9 |  | | [M714-packed-bezier-usd-export.md](PLAN/MILESTONES/M714-packed-bezier-usd-export.md) |
 | M715 | Utility Raster Motion Blur | done | M514 | natron-executor-1 | E19 |  |  | [M715-utility-raster-motion-blur.md](PLAN/MILESTONES/M715-utility-raster-motion-blur.md) |
 | M716 | Shader Parameter Node | done | M621, M352 | | E9 | F2 | | [M716-shader-parameter-node.md](PLAN/MILESTONES/M716-shader-parameter-node.md) |
-| M717 | Personal Viewer Placement Collision | todo | M561 |  | E11 |  | | [M717-personal-viewer-placement-collision.md](PLAN/MILESTONES/M717-personal-viewer-placement-collision.md) |
+| M717 | Personal Viewer Placement Collision | doing | M561 | natron-executor-6 | E11 |  | | [M717-personal-viewer-placement-collision.md](PLAN/MILESTONES/M717-personal-viewer-placement-collision.md) |
 | M718 | Paint Catch-Up Reliability | done | M314 | - | E9 | F11 | | [M718-paint-catch-up-reliability.md](PLAN/MILESTONES/M718-paint-catch-up-reliability.md) |
 | M719 | GeoModify Handle GUI Script | cancelled | M604, M612 | natron-executor-6 | E9 |  | | [M719-geomodify-handle-gui-script.md](PLAN/MILESTONES/M719-geomodify-handle-gui-script.md) |
 | M720 | Level-Set Isosurface Display | todo | M417, M634 |  | E9 |  | | [M720-level-set-isosurface-display.md](PLAN/MILESTONES/M720-level-set-isosurface-display.md) |

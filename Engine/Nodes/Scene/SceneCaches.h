@@ -30,6 +30,8 @@
 
 #include <string>
 
+#include "Engine/EngineFwd.h"
+
 NATRON_NAMESPACE_ENTER
 
 /**
@@ -43,6 +45,32 @@ namespace SceneCaches {
  * kept open. Borrowed stages are dropped when they come back past the pool's capacity. MT-safe.
  **/
 void releaseIdleQueryStages();
+
+/**
+ * @brief Aborts the scene queries of expressions running on workers, forgets their outcomes and
+ * empties the query result cache (SceneExpressionQuery::releaseAll()). MT-safe.
+ **/
+void releaseExpressionQueries();
+
+/**
+ * @brief releaseExpressionQueries(), then waits up to timeoutMs for the workers to end, the Python
+ * lock released, and lets go of the nodes they held (SceneExpressionQuery::releaseAllAndWait()).
+ * False if one still runs. Main thread only.
+ **/
+bool releaseExpressionQueriesAndWait(int timeoutMs);
+
+/**
+ * @brief As releaseExpressionQueriesAndWait(), after which no query starts and a worker past the
+ * wait never reaches the application (SceneExpressionQuery::shutDown()). At exit, main thread only.
+ **/
+bool shutDownExpressionQueries(int timeoutMs);
+
+/**
+ * @brief Aborts the scene queries of expressions that read node, and those only the expressions of
+ * node's knobs wait for, and forgets their outcomes, so that nothing waits for them
+ * (SceneExpressionQuery::abortReading()). Does not wait. MT-safe.
+ **/
+void abortExpressionQueriesReading(const Node* node);
 
 /**
  * @brief Drops every USDRender node's stage and Storm engine, and the GPU frames the Natron Utility

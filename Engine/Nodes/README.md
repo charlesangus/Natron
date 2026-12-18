@@ -265,6 +265,15 @@ expression; a frame argument reads another frame, as in
 - Results are cached per evaluation time, so each frame an expression asks for
   is derived once per hash.
 
+### Reading scenes from Python and expressions
+
+`Effect.scene([view])` returns the USD scene a node puts out, read through
+`Scene`, `ScenePrim`, `SceneAttribute` and `SceneRelationship` objects. It
+shares the dependency edge, cycle refusal and renaming rules of `metadata()`
+above. Only `Scene.load()` loads payloads, and on the main thread a read that
+is not ready gives its default until it is. The methods, their defaults and
+return shapes are in `Engine/Nodes/Scene/docs/SceneExpressions.md`.
+
 ## Metadata
 
 Keys are strings whose prefix names the namespace: `natron/` (standard keys the

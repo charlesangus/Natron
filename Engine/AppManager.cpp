@@ -898,6 +898,10 @@ AppManager::~AppManager()
     // QApplication torn down below. Bounded: a job stuck past it is left to the process exit.
     setTeardownStage("waiting for the scene workers");
     SceneWorker::joinAll(5000);
+    // The projects' resets waited for the scene queries of expressions already; this keeps one
+    // started since from reaching the QApplication or Python torn down below.
+    setTeardownStage("waiting for the scene queries of expressions");
+    SceneCaches::shutDownExpressionQueries(5000);
 
     // What the closed projects let go of still uses OpenUSD, the caches and the plug-ins' libraries.
     setTeardownStage("closing the released scenes");
@@ -1989,6 +1993,7 @@ AppManager::clearCaches(bool inRamOnly)
         _imp->_geoDetailCache->clear();
     }
     SceneCaches::releaseIdleQueryStages();
+    SceneCaches::releaseExpressionQueries();
     // Not freeGpuMemory(): the GPU pool's free buffers are what the next renders reuse.
     SceneCaches::releaseRenderEngines();
     SceneCaches::releaseLiveTextures();
@@ -3939,6 +3944,18 @@ AppManager::initPython()
     assert(ok);
     if (!ok) {
         throw std::runtime_error( tr("Error while loading python module %1: %2").arg( QString::fromUtf8( modulename.c_str() ) ).arg( QString::fromUtf8( err.c_str() ) ).toStdString() );
+    }
+
+    // The bindings cannot declare *paths, so Scene.load() is the Python wrapper of the list form.
+    ok = NATRON_PYTHON_NAMESPACE::interpretPythonScript("def _natronSceneLoad(self, *paths, descendants=True):\n"
+                                                        "    return self._load(list(paths), descendants)\n"
+                                                        "_natronSceneLoad.__doc__ = "
+                                                            + modulename + ".Scene._load.__doc__\n"
+                                                            + modulename + ".Scene.load = _natronSceneLoad\n"
+                                                                           "del _natronSceneLoad\n",
+                                                        &err, 0);
+    if (!ok) {
+        qDebug() << "Scene.load() is unavailable:" << err.c_str();
     }
 
     if ( !isBackground() ) {

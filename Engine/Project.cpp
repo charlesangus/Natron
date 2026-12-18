@@ -3812,6 +3812,10 @@ Project::closeProject_blocking(bool aboutToQuit)
     doResetEnd(aboutToQuit);
 }
 
+namespace {
+const int kExpressionQueriesWaitMs = 5000;
+} // anonymous namespace
+
 void
 Project::doResetEnd(bool aboutToQuit)
 {
@@ -3838,13 +3842,16 @@ Project::doResetEnd(bool aboutToQuit)
         }
     }
 
-
     if (aboutToQuit) {
         clearNodesBlocking();
     } else {
         clearNodesNonBlocking();
     }
     invalidateLayerUsers();
+    // Stopping the nodes aborted the queries reading them, but a worker still holds the node it
+    // reads: it ends, and lets go of the node, before the next project starts. Bounded, as a stage
+    // being composed is not interrupted; a worker past it reports nowhere.
+    SceneCaches::releaseExpressionQueriesAndWait(kExpressionQueriesWaitMs);
     // Idle query stages compose the closed project's layers and keep the files they read open, so
     // a file changed on disk since is read again by the next project.
     SceneCaches::releaseIdleQueryStages();

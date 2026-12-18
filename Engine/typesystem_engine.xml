@@ -281,6 +281,553 @@
 
    <object-type name="SceneRayCaster" copyable="false"/>
 
+   <!--A scene query getter returns null with its Python error set-->
+   <template name="sceneQueryValue">
+       %PYARG_0 = %CPPSELF.%FUNCTION_NAME(%ARGUMENT_NAMES);
+       if (!%PYARG_0 &amp;&amp; !PyErr_Occurred()) {
+       PyErr_SetString(PyExc_RuntimeError, "the scene query failed.");
+       }
+       return %PYARG_0;
+   </template>
+
+   <!--A scene query getter answering prim paths: a str or a list of str becomes ScenePrims of the same scene-->
+   <template name="sceneQueryPrims">
+       PyObject* primPaths = %CPPSELF.%FUNCTION_NAME(%ARGUMENT_NAMES);
+       if (!primPaths) {
+       if (!PyErr_Occurred()) {
+       PyErr_SetString(PyExc_RuntimeError, "the scene query failed.");
+       }
+       return nullptr;
+       }
+       if (PyUnicode_Check(primPaths)) {
+       PyObject* pathBytes = PyUnicode_AsUTF8String(primPaths);
+       if (!pathBytes) {
+       Py_DECREF(primPaths);
+       return nullptr;
+       }
+       ScenePrim queriedPrim = %CPPSELF.primAt(std::string(PyBytes_AsString(pathBytes)));
+       Py_DECREF(pathBytes);
+       %PYARG_0 = %CONVERTTOPYTHON[ScenePrim](queriedPrim);
+       Py_DECREF(primPaths);
+       } else if (PyList_Check(primPaths)) {
+       const Py_ssize_t primCount = PyList_Size(primPaths);
+       %PYARG_0 = PyList_New(primCount);
+       for (Py_ssize_t primIndex = 0; %PYARG_0 &amp;&amp; primIndex &lt; primCount; ++primIndex) {
+       PyObject* pathBytes = PyUnicode_AsUTF8String(PyList_GetItem(primPaths, primIndex));
+       if (!pathBytes) {
+       Py_DECREF(%PYARG_0);
+       Py_DECREF(primPaths);
+       return nullptr;
+       }
+       ScenePrim queriedPrim = %CPPSELF.primAt(std::string(PyBytes_AsString(pathBytes)));
+       Py_DECREF(pathBytes);
+       PyList_SetItem(%PYARG_0, primIndex, %CONVERTTOPYTHON[ScenePrim](queriedPrim));
+       }
+       Py_DECREF(primPaths);
+       } else {
+       %PYARG_0 = primPaths;
+       }
+       return %PYARG_0;
+   </template>
+
+   <value-type name="Scene">
+       <inject-documentation format="target">
+           The scene a node puts out, as Effect.scene() returns it. Holding one reads nothing: its getters, and those of the ScenePrim, SceneAttribute and SceneRelationship objects taken from it, read the node's scene with the payloads named by load() loaded, and no other payload. Inside an expression evaluated on the main thread, a getter whose answer is not ready returns its default and the expression is evaluated again when the answer is in; call App.waitForSceneQueries() in a script before getting such a knob.
+       </inject-documentation>
+       <modify-function signature="primAt(std::string)const" remove="all"/>
+        <modify-function signature="_load(QStringList,bool)const">
+            <inject-documentation format="target">
+                Use load(*paths, descendants=True): returns a new Scene that also loads the payloads at paths and on the way to them, and with descendants all the payloads below them. The Scene it is called on is unchanged.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="loadedPaths()const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the paths the load() calls of this Scene named, sorted, as a list of (path, descendants) tuples.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="upAxis()const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the scene's up axis, "Y" or "Z".
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="metersPerUnit()const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the scene's meters per unit.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="timeCodesPerSecond()const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the scene's time codes per second.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="defaultPrim()const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the scene's default prim name, or an empty string.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="renderSettings()const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryPrims"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the ScenePrim of the active render settings prim, or None.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="renderCamera(PyObject*)const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryPrims"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the ScenePrim of the camera the active render settings prim targets, or None. frame defaults to the frame the calling expression is evaluated at, or outside an expression to the node's current frame.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="prim(QString)const">
+            <inject-documentation format="target">
+                Returns the ScenePrim at path. Reads nothing.
+            </inject-documentation>
+        </modify-function>
+   </value-type>
+
+   <value-type name="ScenePrim">
+       <inject-documentation format="target">
+           A prim path of a Scene. Holding one reads nothing. A getter on a prim that does not exist, or that sits in a payload the Scene did not load, returns its default; exists() tells them apart.
+       </inject-documentation>
+       <modify-function signature="primAt(std::string)const" remove="all"/>
+        <modify-function signature="path()const">
+            <inject-documentation format="target">
+                Returns the prim path.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="name()const">
+            <inject-documentation format="target">
+                Returns the last element of the prim path.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="parent()const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryPrims"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the ScenePrim of the parent path, or None for the root. Reads nothing.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="closestAncestor(PyObject*)const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryPrims"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the ScenePrim of this prim if it exists, else of its closest existing ancestor. frame defaults to the frame the calling expression is evaluated at, or outside an expression to the node's current frame.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="children(PyObject*)const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryPrims"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the ScenePrims of the children, instance proxies included. frame defaults to the frame the calling expression is evaluated at, or outside an expression to the node's current frame.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="exists(PyObject*)const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns whether a defined prim is at the path. frame defaults to the frame the calling expression is evaluated at, or outside an expression to the node's current frame.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="typeName()const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the prim's type name, or an empty string.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="kind()const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the prim's model kind, or an empty string.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="isActive()const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns whether the prim is active.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="purpose()const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the prim's computed purpose: "default", "render", "proxy" or "guide".
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="isVisible(PyObject*)const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns whether the prim's computed visibility is not invisible. frame defaults to the frame the calling expression is evaluated at, or outside an expression to the node's current frame.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="invisibleAncestors(PyObject*)const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the paths of the ancestors whose authored visibility is invisible, root first. frame defaults to the frame the calling expression is evaluated at, or outside an expression to the node's current frame.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="worldTransform(PyObject*,bool)const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the local-to-world matrix as 16 floats, row-major, or its inverse with invert. frame defaults to the frame the calling expression is evaluated at, or outside an expression to the node's current frame.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="localTransform(PyObject*,bool)const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the prim's own transform as 16 floats, row-major, or its inverse with invert. frame defaults to the frame the calling expression is evaluated at, or outside an expression to the node's current frame.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="relativeTransform(PyObject*,PyObject*,bool)const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the transform from this prim to other, a ScenePrim or a path, as 16 floats, row-major, or its inverse with invert. frame defaults to the frame the calling expression is evaluated at, or outside an expression to the node's current frame.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="translate(PyObject*,QString,PyObject*)const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the translation (x, y, z) of the transform in space. space is "world", "local" or "relative"; relativeTo, a ScenePrim or a path, is the prim the "relative" space is relative to. frame defaults to the frame the calling expression is evaluated at, or outside an expression to the node's current frame.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="rotate(PyObject*,QString,PyObject*,QString)const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the rotation (x, y, z) in degrees of the transform in space, decomposed in order, a permutation of "XYZ", with any shear dropped. space is "world", "local" or "relative"; relativeTo, a ScenePrim or a path, is the prim the "relative" space is relative to. frame defaults to the frame the calling expression is evaluated at, or outside an expression to the node's current frame.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="scale(PyObject*,QString,PyObject*)const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the scale (x, y, z) of the transform in space, with any shear dropped. space is "world", "local" or "relative"; relativeTo, a ScenePrim or a path, is the prim the "relative" space is relative to. frame defaults to the frame the calling expression is evaluated at, or outside an expression to the node's current frame.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="bound(PyObject*,QString,PyObject*,PyObject*)const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the axis-aligned bound ((xmin, ymin, zmin), (xmax, ymax, zmax)) of the prim in space. purposes is a str or a sequence of "default", "render", "proxy" and "guide", ("default",) when None. Only the loaded prims count. space is "world", "local" or "relative"; relativeTo, a ScenePrim or a path, is the prim the "relative" space is relative to. frame defaults to the frame the calling expression is evaluated at, or outside an expression to the node's current frame.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="boundCenter(PyObject*,QString,PyObject*,PyObject*)const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the center (x, y, z) of bound(), (0, 0, 0) when empty. Same arguments as bound().
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="boundSize(PyObject*,QString,PyObject*,PyObject*)const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the size (x, y, z) of bound(), (0, 0, 0) when empty. Same arguments as bound().
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="material(QString)const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the path of the material bound for purpose ("" for all purposes), or an empty string.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="metadata(QString)const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the value of the prim metadata key, or None.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="fieldOfView(PyObject*,QString)const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the camera's field of view in degrees along axis, "horizontal" or "vertical". frame defaults to the frame the calling expression is evaluated at, or outside an expression to the node's current frame.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="apertureAspectRatio(PyObject*)const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the camera's aperture width over height. frame defaults to the frame the calling expression is evaluated at, or outside an expression to the node's current frame.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="frustum(PyObject*)const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the camera's screen window (left, right, bottom, top) at distance 1. frame defaults to the frame the calling expression is evaluated at, or outside an expression to the node's current frame.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="projectPoint(PyObject*,PyObject*)const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns where the world point (x, y, z) lands through the camera: (x, y, depth), x and y from 0 to 1 across the screen window, depth along the view axis. frame defaults to the frame the calling expression is evaluated at, or outside an expression to the node's current frame.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="attribute(QString)const">
+            <inject-documentation format="target">
+                Returns the SceneAttribute named name. Reads nothing.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="primvar(QString,bool)const">
+            <inject-documentation format="target">
+                Returns the SceneAttribute of the primvar named name, without its primvars: namespace, found on an ancestor too with inherit, read with its indices applied. Reads nothing.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="relationship(QString)const">
+            <inject-documentation format="target">
+                Returns the SceneRelationship named name. Reads nothing.
+            </inject-documentation>
+        </modify-function>
+   </value-type>
+
+   <value-type name="SceneAttribute">
+       <inject-documentation format="target">
+           An attribute or primvar of a ScenePrim. Holding one reads nothing. Values convert to bool, int, float or str, vectors, quaternions (real, i, j, k) and row-major matrices to tuples, and arrays to lists; another type raises a TypeError naming it.
+       </inject-documentation>
+        <modify-function signature="exists(PyObject*)const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns whether the attribute exists. frame defaults to the frame the calling expression is evaluated at, or outside an expression to the node's current frame.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="get(PyObject*,PyObject*)const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <modify-argument index="2">
+                <rename to="default"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the value at frame, or default when the attribute does not exist or has no value. frame defaults to the frame the calling expression is evaluated at, or outside an expression to the node's current frame.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="typeName()const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the attribute's value type name, or an empty string.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="isAuthored()const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns whether a value is authored.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="timeSamples()const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the frames of the attribute's time samples.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="source(PyObject*)const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns where the value comes from: "fallback", "default", "timeSamples", "valueClips", "spline" or "none". frame defaults to the frame the calling expression is evaluated at, or outside an expression to the node's current frame.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="addAsDependencyOf(int,Param*,int)">
+            <inject-documentation format="target">
+                Records that the expression at fromExprDimension of param reads this attribute's scene. Called by the expression dependency scan.
+            </inject-documentation>
+        </modify-function>
+   </value-type>
+
+   <value-type name="SceneRelationship">
+       <inject-documentation format="target">
+           A relationship of a ScenePrim. Holding one reads nothing.
+       </inject-documentation>
+        <modify-function signature="targets()const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                <insert-template name="sceneQueryValue"/>
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the target paths, or an empty list.
+            </inject-documentation>
+        </modify-function>
+   </value-type>
+
    <object-type name="ExprUtils">
        <modify-function signature="noise(Double2DTuple)">
            <modify-argument index="1">
@@ -848,6 +1395,11 @@
         <inject-code class="native" position="beginning">
         #include &lt;limits&gt;
         </inject-code>
+        <modify-function signature="waitForSceneQueries(int)">
+            <inject-documentation format="target">
+                Processes events until the scene reads that expressions started on the main thread are done and their knobs refreshed, or until timeoutMs milliseconds have passed (no limit when negative). Returns whether none is still running. Call it before getting a knob whose expression reads a scene.
+            </inject-documentation>
+        </modify-function>
         <modify-function signature="createNode(QString,int,Group*, std::map&lt; QString, NodeCreationProperty* &gt;)const">
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1336,6 +1888,16 @@
             <inject-code class="target" position="beginning">
                 %CPPSELF.%FUNCTION_NAME(%1);
             </inject-code>
+        </modify-function>
+        <modify-function signature="scene(int)const">
+            <inject-code class="target" position="beginning">
+                %RETURN_TYPE %0 = %CPPSELF.%FUNCTION_NAME(%ARGUMENT_NAMES);
+                <insert-template name="returnOnPythonError"/>
+                %PYARG_0 = %CONVERTTOPYTHON[%RETURN_TYPE](%0);
+            </inject-code>
+            <inject-documentation format="target">
+                Returns the Scene this node puts out at view, which reads nothing by itself. Raises a ValueError if the node puts out no scene. An expression reading it is evaluated again when the node changes.
+            </inject-documentation>
         </modify-function>
         <modify-function signature="metadata(QString)const">
             <modify-argument index="return">

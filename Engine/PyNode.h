@@ -39,6 +39,7 @@
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/Knob.h" // KnobI
 #include "Engine/PyNodeGroup.h" // Group
+#include "Engine/PyScene.h"
 #include "Engine/RectD.h"
 
 NATRON_NAMESPACE_ENTER;
@@ -559,6 +560,12 @@ public:
      * so that it is refreshed when the metadata changes. Called by the expression dependency scan.
      **/
     void addMetadataAsDependencyOf(int fromExprDimension, Param* param);
+
+    /**
+     * @brief The scene this node puts out at the given view, read through its prims. Raises a
+     * ValueError if the node puts out no scene. Reads nothing by itself.
+     **/
+    Scene scene(int view = 0) const;
 
     double getPixelAspectRatio(double time, int /* Python API: do not use ViewIdx */ view) const;
 

@@ -39,6 +39,7 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Loop/LoopPair.h"
+#include "Engine/Nodes/Scene/SceneExpressionQuery.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/Project.h"
 #include "Engine/PyParameter.h"
@@ -301,6 +302,12 @@ bool
 App::waitForReloads(int timeoutMs)
 {
     return SceneWriteBarrier::waitForAsyncWrites(timeoutMs);
+}
+
+bool
+App::waitForSceneQueries(int timeoutMs)
+{
+    return SceneExpressionQuery::waitForPending(timeoutMs);
 }
 
 int

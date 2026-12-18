@@ -391,6 +391,15 @@ public:
      **/
     bool waitForReloads(int timeoutMs = 60000);
 
+    /**
+     * @brief Processes events until the scene reads that expressions started on the main thread
+     * have finished and their knobs have refreshed, or until timeoutMs milliseconds have passed
+     * (no limit when negative). Returns whether none is still running. An expression evaluated
+     * on the main thread does not wait for a scene read: it uses the read's default until the read
+     * is done, so a script calls this before getting a knob whose expression reads a scene.
+     **/
+    bool waitForSceneQueries(int timeoutMs = 60000);
+
     void render(Effect* writeNode, int firstFrame, int lastFrame, int frameStep = 1);
     void render(const std::list<Effect*>& effects, const std::list<int>& firstFrames, const std::list<int>& lastFrames, const std::list<int>& frameSteps);
 

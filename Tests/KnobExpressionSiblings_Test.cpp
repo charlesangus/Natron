@@ -289,3 +289,32 @@ TEST_F(KnobExpressionSiblingsTest, GroupRenameRedefinesChildrenRecursively)
     EXPECT_TRUE(readerOffset->isExpressionValid(0, &error)) << error;
     EXPECT_TRUE(deepOffset->isExpressionValid(0, &error)) << error;
 }
+
+TEST_F(KnobExpressionSiblingsTest, ParsedReadsRegisterEveryReceiverShape)
+{
+    NodePtr a = createWithMix(getApp(), "A", 0.25);
+    NodePtr b = createWithMix(getApp(), "B", 0.5);
+    NodePtr reader = createNamedNode(getApp(), kGradePluginID, "Reader");
+    ASSERT_TRUE(a != nullptr);
+    ASSERT_TRUE(b != nullptr);
+    ASSERT_TRUE(reader != nullptr);
+    KnobDoubleBasePtr offset = doubleKnob(reader, "offset");
+    ASSERT_TRUE(offset != nullptr);
+    const KnobIPtr aMix = a->getKnobByName("mix");
+    const KnobIPtr bMix = b->getKnobByName("mix");
+
+    // Each read sits in a branch the evaluation never takes, so only the parse of its receiver
+    // can register it.
+    const char* const expressions[] = {
+        "0 if True else thisGroup.A.mix.getValue()",
+        "0 if True else [A.mix][0].getValue()",
+        "0 if True else thisGroup.getNode(\"A\").getParam(\"mix\").getValue()",
+        "0 if True else max(A.mix.getValueAtTime(frame, 0), B.mix.get())",
+    };
+    for (const char* expression : expressions) {
+        ASSERT_NO_THROW(offset->setExpression(0, expression, false, true)) << expression;
+        EXPECT_TRUE(offset->isExpressionValid(0, 0)) << expression;
+        EXPECT_TRUE(dependsOn(offset, aMix)) << expression;
+    }
+    EXPECT_TRUE(dependsOn(offset, bMix));
+}

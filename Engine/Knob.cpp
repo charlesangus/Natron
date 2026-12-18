@@ -75,6 +75,7 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Loop/LoopBlock.h"
+#include "Engine/Nodes/Scene/SceneExpressionQuery.h"
 #include "Engine/Project.h"
 #include "Engine/PyRFV.h"
 #include "Engine/RFV.h"
@@ -2726,14 +2727,18 @@ callReceiver(const std::string& str,
     return str.substr(i, tokenStart - 1 - i);
 }
 
+static std::vector<bool> pythonCodeMask(const std::string& str);
+static std::string methodCallReceiver(const std::string& str, const std::vector<bool>& code, std::size_t nameStart);
+
 static bool
 parseTokenFrom(int fromDim,
                int dimensionParamPos,
                bool returnsTuple,
                const std::string& str,
                const std::string& token,
+               const std::vector<bool>& code,
                std::size_t inputPos,
-               std::size_t *tokenStart,
+               std::size_t* tokenStart,
                std::string* output)
 {
     std::size_t pos;
@@ -2823,7 +2828,9 @@ parseTokenFrom(int fromDim,
         throw std::invalid_argument("Invalid expr");
     }
 
-    output->append(callReceiver(str, *tokenStart) + toInsert);
+    // String-aware first: a receiver such as scene().prim("/World/Cam") holds operators in its strings.
+    const std::string receiver = methodCallReceiver(str, code, *tokenStart);
+    output->append((receiver.empty() ? callReceiver(str, *tokenStart) : receiver) + toInsert);
 
     return true;
 } // parseTokenFrom
@@ -3114,24 +3121,25 @@ extractMetadataReads(const std::string& str,
 
 static bool
 extractAllOcurrences(const std::string& str,
+                     const std::vector<bool>& code,
                      const std::string& token,
                      bool returnsTuple,
                      int dimensionParamPos,
                      int fromDim,
-                     std::string *outputScript)
+                     std::string* outputScript)
 {
     std::size_t tokenStart;
     bool couldFindToken;
 
     try {
-        couldFindToken = parseTokenFrom(fromDim, dimensionParamPos, returnsTuple, str, token, 0, &tokenStart, outputScript);
+        couldFindToken = parseTokenFrom(fromDim, dimensionParamPos, returnsTuple, str, token, code, 0, &tokenStart, outputScript);
     } catch (...) {
         return false;
     }
 
     while (couldFindToken) {
         try {
-            couldFindToken = parseTokenFrom(fromDim, dimensionParamPos, returnsTuple, str, token, tokenStart + 1, &tokenStart, outputScript);
+            couldFindToken = parseTokenFrom(fromDim, dimensionParamPos, returnsTuple, str, token, code, tokenStart + 1, &tokenStart, outputScript);
         } catch (...) {
             return false;
         }
@@ -3514,7 +3522,7 @@ KnobHelperPrivate::parseListenersFromExpression(int dimension)
     //  - getIntegrateFromTimeToTime
     //  - get
     //  And replace them by addAsDependencyOf(thisParam) which will register the parameters as a dependency of this parameter
-    //  Calls to metadata and metadataKeys likewise become addMetadataAsDependencyOf(thisParam) on the node they are made on.
+    //  Calls to metadata, metadataKeys and scene likewise become addMetadataAsDependencyOf(thisParam) on the node they are made on.
 
     std::string expressionCopy;
 
@@ -3533,24 +3541,25 @@ KnobHelperPrivate::parseListenersFromExpression(int dimension,
     registerRFVListeners(dimension, expressionCopy);
 
     std::string script;
+    const std::vector<bool> code = pythonCodeMask(expressionCopy);
 
-    if  ( !extractAllOcurrences(expressionCopy, "getValue", false, 0, dimension, &script) ) {
+    if (!extractAllOcurrences(expressionCopy, code, "getValue", false, 0, dimension, &script)) {
         return;
     }
 
-    if ( !extractAllOcurrences(expressionCopy, "getValueAtTime", false, 1,  dimension, &script) ) {
+    if (!extractAllOcurrences(expressionCopy, code, "getValueAtTime", false, 1, dimension, &script)) {
         return;
     }
 
-    if ( !extractAllOcurrences(expressionCopy, "getDerivativeAtTime", false, 1,  dimension, &script) ) {
+    if (!extractAllOcurrences(expressionCopy, code, "getDerivativeAtTime", false, 1, dimension, &script)) {
         return;
     }
 
-    if ( !extractAllOcurrences(expressionCopy, "getIntegrateFromTimeToTime", false, 2, dimension, &script) ) {
+    if (!extractAllOcurrences(expressionCopy, code, "getIntegrateFromTimeToTime", false, 2, dimension, &script)) {
         return;
     }
 
-    if ( !extractAllOcurrences(expressionCopy, "get", true, -1, dimension, &script) ) {
+    if (!extractAllOcurrences(expressionCopy, code, "get", true, -1, dimension, &script)) {
         return;
     }
 
@@ -3571,9 +3580,9 @@ KnobHelperPrivate::parseListenersFromExpression(int dimension,
         script.swap(guarded);
     }
 
-    const std::vector<bool> code = pythonCodeMask(expressionCopy);
     extractMetadataReads(expressionCopy, code, "metadata", dimension, &script);
     extractMetadataReads(expressionCopy, code, "metadataKeys", dimension, &script);
+    extractMetadataReads(expressionCopy, code, "scene", dimension, &script);
 
     std::string declarations;
     try {
@@ -3610,14 +3619,26 @@ KnobHelperPrivate::parseListenersFromExpression(int dimension,
     ///This will register the listeners
     std::string error;
     bool ok;
+    bool scenePending;
     {
         PyRFV::ExpressionScope rfvScope(publicInterface, 0., ViewIdx(0));
+        // The parse runs the expression body: a scene read must not compose a stage on the main thread here.
+        const SceneExpressionQuery::NonBlockingScope nonBlocking;
+        const SceneExpressionQuery::PendingScope pending(publicInterface->getHolder());
         ok = NATRON_PYTHON_NAMESPACE::interpretPythonScript(script, &error, NULL);
+        scenePending = pending.isPending();
     }
     if ( !error.empty() ) {
         qDebug() << error.c_str();
     }
     if (readOnly) {
+        return;
+    }
+    if (!ok && scenePending) {
+        // The body may have failed on a pending scene read's placeholder value (None()[0]), so it
+        // is judged when the read completes; the reads it makes are still registered.
+        parseListenersFromExpression(dimension, expressionCopy, true);
+
         return;
     }
     assert(ok);
@@ -3961,20 +3982,35 @@ KnobHelper::validateExpressionInternal(const std::string& expression,
             script.append(callSs.str());
         }
         bool evaluated;
+        bool scenePending;
         {
             PyRFV::ExpressionScope rfvScope(this, getCurrentTime(), getCurrentView());
+            // Validating runs on the editing thread: a scene read must not compose a stage there.
+            const SceneExpressionQuery::NonBlockingScope nonBlocking;
+            const SceneExpressionQuery::PendingScope pending(holder);
             evaluated = NATRON_PYTHON_NAMESPACE::interpretPythonScript(script, &error, 0);
+            scenePending = pending.isPending();
         }
-        if (!evaluated) {
-            throw std::runtime_error(error);
-        }
-        if (function) {
-            // The script bound the function it defined to its name in __main__.
+        if (function && (evaluated || scenePending)) {
+            // The script bound the function it defined to its name in __main__; a pending read
+            // was made by its call, so the definition before it ran.
             PyObject* defined = PyDict_GetItemString(PyModule_GetDict(NATRON_PYTHON_NAMESPACE::getMainModule()), exprFuncName.c_str());
             if (defined) {
                 Py_INCREF(defined);
                 definedFunction.reset(defined);
             }
+        }
+        if (scenePending) {
+            // A pending read's placeholder can fail where the real value would not, so the
+            // result is judged by the expression's first evaluation once the read completes.
+            if (function) {
+                *function = definedFunction.release();
+            }
+
+            return funcExecScript;
+        }
+        if (!evaluated) {
+            throw std::runtime_error(error);
         }
 
         PyObject *ret = PyObject_GetAttrString(NATRON_PYTHON_NAMESPACE::getMainModule(), "ret"); //get our ret variable created above

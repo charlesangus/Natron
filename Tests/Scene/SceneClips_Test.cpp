@@ -62,15 +62,21 @@ pattern(const QTemporaryDir& dir,
     return dir.filePath(QString::fromUtf8(name)).toStdString();
 }
 
-// A clip file: /Root/Ball's radius sampled at each of times, to 10 x the time.
+// A clip file: /Root/Ball's radius sampled at each of times, to 10 x the time, at
+// timeCodesPerSecond when it is not 0.
 void
 writeBall(const std::string& path,
-          const std::vector<double>& times)
+          const std::vector<double>& times,
+          double timeCodesPerSecond = 0.)
 {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
 
     ASSERT_TRUE(out.good()) << path;
-    out << "#usda 1.0\n\ndef Xform \"Root\"\n{\n    def Sphere \"Ball\"\n    {\n        double radius.timeSamples = {\n";
+    out << "#usda 1.0\n";
+    if (timeCodesPerSecond != 0.) {
+        out << "(\n    timeCodesPerSecond = " << timeCodesPerSecond << "\n)\n";
+    }
+    out << "\ndef Xform \"Root\"\n{\n    def Sphere \"Ball\"\n    {\n        double radius.timeSamples = {\n";
     for (double time : times) {
         out << "            " << time << ": " << time * 10. << ",\n";
     }
@@ -87,6 +93,40 @@ writeBalls(const QTemporaryDir& dir,
     for (int n = first; n <= last; n += step) {
         writeBall(numbered(dir, n), { (double)n });
     }
+}
+
+// An Alembic clip file: /Root/Tri, its first point's x sampled at each of times, to the time.
+bool
+writeAlembicChunk(const std::string& path,
+                  const std::vector<double>& times)
+{
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous("chunk.usda");
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(layer);
+
+    if (!stage) {
+        return false;
+    }
+    PXR_NS::UsdGeomXform::Define(stage, PXR_NS::SdfPath("/Root"));
+    PXR_NS::UsdGeomMesh mesh = PXR_NS::UsdGeomMesh::Define(stage, PXR_NS::SdfPath("/Root/Tri"));
+    mesh.CreateFaceVertexCountsAttr().Set(PXR_NS::VtIntArray(1, 3));
+    PXR_NS::VtIntArray indices;
+    indices.push_back(0);
+    indices.push_back(1);
+    indices.push_back(2);
+    mesh.CreateFaceVertexIndicesAttr().Set(indices);
+    PXR_NS::UsdAttribute points = mesh.CreatePointsAttr();
+    for (double time : times) {
+        PXR_NS::VtVec3fArray at;
+        at.push_back(PXR_NS::GfVec3f((float)time, 0.f, 0.f));
+        at.push_back(PXR_NS::GfVec3f(1.f, 0.f, 0.f));
+        at.push_back(PXR_NS::GfVec3f(0.f, 1.f, 0.f));
+        points.Set(at, PXR_NS::UsdTimeCode(time));
+        PXR_NS::VtVec3fArray extent;
+        PXR_NS::UsdGeomPointBased::ComputeExtent(at, &extent);
+        mesh.CreateExtentAttr().Set(extent, PXR_NS::UsdTimeCode(time));
+    }
+
+    return layer->Export(path);
 }
 
 SceneClips::DiscoverArgs
@@ -184,6 +224,38 @@ radiusAt(const SceneClips::AuthorArgs& args,
     args.layer->RemoveSubLayerPath(0);
 
     return radius;
+}
+// The x of /Root/Tri's first point at time, composed as radiusAt() does, or -1.
+double
+pointXAt(const SceneClips::AuthorArgs& args,
+         double time)
+{
+    args.layer->InsertSubLayerPath(args.sequence.files.front().path);
+    double x = -1.;
+    {
+        PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(args.layer);
+        PXR_NS::UsdPrim prim = stage ? stage->GetPrimAtPath(PXR_NS::SdfPath("/Root/Tri")) : PXR_NS::UsdPrim();
+        PXR_NS::VtVec3fArray points;
+        if (prim.IsValid() && prim.GetAttribute(PXR_NS::TfToken("points")).Get(&points, PXR_NS::UsdTimeCode(time)) && !points.empty()) {
+            x = points[0][0];
+        }
+    }
+    args.layer->RemoveSubLayerPath(0);
+
+    return x;
+}
+
+bool
+hasWarningMentioning(const SceneClips::AuthorResult& result,
+                     const char* text)
+{
+    for (const std::string& warning : result.warnings) {
+        if (warning.find(text) != std::string::npos) {
+            return true;
+        }
+    }
+
+    return false;
 }
 } // anonymous namespace
 
@@ -557,4 +629,109 @@ TEST_F(SceneClipsTest, CancellingStopsBeforeReadingFiles)
     EXPECT_FALSE(SceneClips::author(args, &result, &error));
     EXPECT_TRUE(result.cancelled);
     EXPECT_FALSE(bool(args.layer->GetPrimAtPath(PXR_NS::SdfPath("/Root"))));
+}
+
+// Each pass but the last leaves out the frames repeating the first: the last file's own frame and
+// the frames Frame Step holds it over.
+TEST_F(SceneClipsTest, LoopWithEndsMatchingLeavesOutHeldFrames)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    writeBalls(dir, 1, 5, 2);
+    SceneClips::DiscoverArgs discover = discoverArgs(pattern(dir), 1, 5);
+    discover.frameStep = 2;
+    SceneClips::Sequence sequence;
+    std::string error;
+    ASSERT_TRUE(SceneClips::discover(discover, &sequence, &error)) << error;
+
+    SceneClips::AuthorArgs args = authorArgs(sequence);
+    args.loop = true;
+    args.loopUntilFrame = 12;
+    args.loopEndsMatch = true;
+    SceneClips::AuthorResult result;
+    ASSERT_TRUE(SceneClips::author(args, &result, &error)) << error;
+    // Passes start at 1, 5 and 9.
+    EXPECT_DOUBLE_EQ(30., radiusAt(args, 4.));
+    EXPECT_DOUBLE_EQ(10., radiusAt(args, 5.));
+    EXPECT_DOUBLE_EQ(10., radiusAt(args, 6.));
+    EXPECT_DOUBLE_EQ(30., radiusAt(args, 7.));
+    EXPECT_DOUBLE_EQ(10., radiusAt(args, 9.));
+}
+
+// A file's time advances by the stage's seconds: two of its time codes a frame at twice the rate.
+TEST_F(SceneClipsTest, FilesAtAnotherRateAdvanceByTheStageSeconds)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    writeBall(numbered(dir, 1), { 2., 3. }, 48.);
+    writeBall(numbered(dir, 2), { 4., 5. }, 48.);
+    SceneClips::Sequence sequence;
+    std::string error;
+    ASSERT_TRUE(SceneClips::discover(discoverArgs(pattern(dir), 1, 2), &sequence, &error)) << error;
+
+    SceneClips::AuthorArgs args = authorArgs(sequence);
+    args.timeCodesPerSecond = 48.;
+    args.stageTimeCodesPerSecond = 24.;
+    SceneClips::AuthorResult result;
+    ASSERT_TRUE(SceneClips::author(args, &result, &error)) << error;
+    EXPECT_TRUE(result.warnings.empty());
+    EXPECT_DOUBLE_EQ(20., radiusAt(args, 1.));
+    EXPECT_DOUBLE_EQ(30., radiusAt(args, 1.5));
+    EXPECT_DOUBLE_EQ(40., radiusAt(args, 2.));
+    EXPECT_DOUBLE_EQ(50., radiusAt(args, 2.5));
+}
+
+// USD's Alembic plug-in lists a sample at 0 in every file, so Automatic reads Alembic chunks by
+// their numbers, and says so when that differs from reading their first samples.
+TEST_F(SceneClipsTest, AlembicChunksPlayByTheirNumbers)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    for (int n = 1; n <= 5; n += 2) {
+        char name[64];
+        std::snprintf(name, sizeof(name), "chunk.%04d.abc", n);
+        ASSERT_TRUE(writeAlembicChunk(dir.filePath(QString::fromUtf8(name)).toStdString(), { (double)n, n + 1. })) << "USD has no Alembic file-format plug-in to write " << name;
+    }
+    SceneClips::DiscoverArgs discover = discoverArgs(pattern(dir, "chunk.####.abc"), 1, 6);
+    discover.framesPerFile = 2;
+    SceneClips::Sequence sequence;
+    std::string error;
+    ASSERT_TRUE(SceneClips::discover(discover, &sequence, &error)) << error;
+    ASSERT_EQ((std::size_t)3, sequence.files.size());
+
+    SceneClips::AuthorArgs args = authorArgs(sequence);
+    SceneClips::AuthorResult result;
+    ASSERT_TRUE(SceneClips::author(args, &result, &error)) << error;
+    EXPECT_TRUE(hasWarningMentioning(result, "Alembic"));
+    EXPECT_DOUBLE_EQ(1., pointXAt(args, 1.));
+    EXPECT_DOUBLE_EQ(2., pointXAt(args, 2.));
+    EXPECT_DOUBLE_EQ(4., pointXAt(args, 4.));
+    EXPECT_DOUBLE_EQ(5., pointXAt(args, 5.));
+    const std::vector<PXR_NS::GfVec2d> automatic = pairs(result.times);
+
+    args.timeInFile = SceneClips::eTimeInFileFrameNumber;
+    args.layer = PXR_NS::SdfLayer::CreateAnonymous("clips.usda");
+    ASSERT_TRUE(SceneClips::author(args, &result, &error)) << error;
+    EXPECT_FALSE(hasWarningMentioning(result, "Alembic"));
+    EXPECT_EQ(automatic, pairs(result.times));
+}
+
+// A one-sample Alembic file reads its sample at 0 either way: nothing to warn about.
+TEST_F(SceneClipsTest, OneSampleAlembicFilesDoNotWarn)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    for (int n = 1; n <= 3; ++n) {
+        char name[64];
+        std::snprintf(name, sizeof(name), "chunk.%04d.abc", n);
+        ASSERT_TRUE(writeAlembicChunk(dir.filePath(QString::fromUtf8(name)).toStdString(), { 0. })) << name;
+    }
+    SceneClips::Sequence sequence;
+    std::string error;
+    ASSERT_TRUE(SceneClips::discover(discoverArgs(pattern(dir, "chunk.####.abc"), 1, 3), &sequence, &error)) << error;
+
+    SceneClips::AuthorArgs args = authorArgs(sequence);
+    SceneClips::AuthorResult result;
+    ASSERT_TRUE(SceneClips::author(args, &result, &error)) << error;
+    EXPECT_FALSE(hasWarningMentioning(result, "Alembic"));
 }

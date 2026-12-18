@@ -29,6 +29,8 @@ With Source on File, **Sequence** reads File as a numbered sequence,
 as one file per frame, or in chunks of several frames. Turning it on, or changing
 File while it is on, sets **Start Frame** and **End Frame** to the files on disk;
 Reload follows them while they still match, so files added since are read.
+File's browser lists a numbered sequence as one entry while Sequence is on, and
+single files while it is off.
 
 The arc targets the **Template File** (empty: the first file used, at Start
 Frame), which gives the prim its hierarchy, types and default values. Each
@@ -56,16 +58,27 @@ Frame `f` shows the file numbered `f + Frame Offset`.
   sample, wherever it sits (the first and last files are opened to find out,
   every file when those two disagree); **Frame Number** takes a file's time at
   its number to be its number, and opens no file for it.
+- Alembic files list a time sample at 0 whatever frames they hold, so their
+  first sample does not say where a chunk starts: Automatic reads an Alembic
+  sequence as Frame Number does, with a node warning when its files hold more
+  than one sample. Write each chunk's samples at the frames it covers, and set
+  Time In File to Frame Number to clear the warning. A file of one sample reads
+  it whatever the frame, with no warning.
 - **Manifest**, the list of attributes the clips may animate, which USD reads
   instead of opening every file: generated from the first file (default), from
   every file (for sequences whose files differ; opens them all), or read from
-  **Manifest File**. A generated manifest stays in memory and is never written.
-- **Loop** repeats the sequence until **Loop Until Frame**, after which the last
-  frame holds. **Loop Ends Match** leaves out each repeat's last frame but the
-  final one, for sequences whose last frame equals their first.
+  **Manifest File**. A generated manifest stays in memory; USDWrite writes it
+  beside the file it writes, as one more `name_layerN` file. The files opened,
+  for the manifest or for Time In File, are the ones checked for time samples
+  and time codes per second: with Frame Number and a Manifest File, none is.
+- **Loop** plays the repeats up to **Loop Until Frame**; later frames hold the
+  frame shown at it. **Loop Ends Match** leaves out of each repeat but the final
+  one what repeats the first frame: the last file's last frame, and the frames
+  Frame Step holds it over. For sequences whose last frame equals their first.
 
-Files whose time codes per second differ from the template's are read at the
-template's rate, with a node warning. One file matching the pattern is read as a
+Files whose time codes per second differ from the template's draw a node
+warning; a frame advances a file's time by the same seconds as the scene's, at
+the template's rate. One file matching the pattern is read as a
 one-file sequence, with a warning.
 
 Tolerance: none recorded.

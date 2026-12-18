@@ -147,7 +147,6 @@ USDReference::initializeKnobs()
     file->setHintToolTip(tr("The USD file (.usd, .usda, .usdc, .usdz) or Alembic file (.abc) to reference. With Sequence on, "
                             "a frame-number pattern naming a numbered sequence of them, such as sim.####.abc."));
     file->setFileExtensions({ "usd", "usda", "usdc", "usdz", "abc" });
-    file->setOpensSequences();
     file->setAnimationEnabled(false);
     page->addKnob(file);
     _file = file;
@@ -213,6 +212,7 @@ USDReference::initializeKnobs()
     page->addKnob(instanceable);
     _instanceable = instanceable;
 
+    _clips->file = file;
     _clips->create(this, page, false, true, tr("Empty is the Source Prim, else the template file's default prim, else its first root prim."));
     _clips->setReloadButton(reload);
 
@@ -702,8 +702,10 @@ USDReference::authorClips(const SceneLayerEdit& edit,
         }
     }
     args.timeCodesPerSecond = SceneFileSource::getTimeCodesPerSecond(templateLayer);
-    // The clips are read in the node's layer's time, whatever rate the template file has.
+    // The clips' times are authored in the node's layer, whose rate can differ from the files',
+    // and USD maps clip times as given, without converting between the two rates.
     const double timeCodesPerSecond = SceneNodeAuthoring::getTimeCodesPerSecond(edit);
+    args.stageTimeCodesPerSecond = timeCodesPerSecond;
     const double framesPerSecond = (edit.framesPerSecond > 0.) ? edit.framesPerSecond : timeCodesPerSecond;
     args.stageTimeOfFrame = [frameOffset, timeCodesPerSecond, framesPerSecond](double frame) {
         return (frame - frameOffset) * timeCodesPerSecond / framesPerSecond;

@@ -9,10 +9,17 @@ viewer and its Spreadsheet tab shows /World/Tri's points. The script checks:
   - with file 21 written, Reload grows End Frame to 21 and frame 21 reads it;
   - Frame Step 2 makes frame 4 show file 3, held until file 5, and Frame Step 1 shows file 4 again;
   - with file 5 deleted, Reload makes the node show an error naming the missing number;
-  - Missing Frames set to Hold Previous clears it, and frame 5 shows file 4.
+  - Missing Frames set to Hold Previous clears it, and frame 5 shows file 4;
+  - on chunk.####.usda, files 1, 3 and 5 each sampled at their number and the frame after, Frames
+    Per File 2 makes frames 2 and 4 read the second sample of chunks 1 and 3;
+  - USDRead's properties panel shows the Sequence controls, with Manifest File shown once Manifest
+    is From File, and USDReference's panel, which has Frame Offset and no Clip Prim Path, shows its
+    own.
 Screenshots (full window, one file each): usd_value_clips_frame1.png, usd_value_clips_frame5.png,
 usd_value_clips_frame20.png, usd_value_clips_added.png, usd_value_clips_step.png,
-usd_value_clips_step_off.png, usd_value_clips_missing.png and usd_value_clips_hold.png.
+usd_value_clips_step_off.png, usd_value_clips_missing.png, usd_value_clips_hold.png,
+usd_value_clips_chunk2.png, usd_value_clips_chunk4.png, usd_value_clips_panel.png, usd_value_clips_panel_manifest_loop.png and
+usd_value_clips_reference_panel.png.
 
 Run through Tests/gui/run-gui-test.sh, at 1920x1080. Exit status 0 only if every check passed.
 """
@@ -32,6 +39,8 @@ TRI = WORLD + "/Tri"
 SPREADSHEET = "sceneGraphSpreadsheet"
 SPREADSHEET_TITLE = "Spreadsheet"
 HOLD_PREVIOUS = 1
+MANIFEST_FROM_FILE = 2
+CHUNKS = (1, 3, 5)
 
 
 def tri_text(n):
@@ -46,11 +55,25 @@ def tri_text(n):
             '    }\n}\n') % (n, n)
 
 
-try:
-    from PySide6.QtCore import QItemSelectionModel, QModelIndex, Qt
-    from PySide6.QtWidgets import QTabWidget, QTableView, QTreeView, QWidget
+def chunk_text(n):
+    return ('#usda 1.0\n(\n    defaultPrim = "World"\n    metersPerUnit = 1\n    upAxis = "Y"\n)\n\n'
+            'def Xform "World"\n{\n'
+            '    def Mesh "Tri"\n    {\n'
+            '        int[] faceVertexCounts = [3]\n'
+            '        int[] faceVertexIndices = [0, 1, 2]\n'
+            '        point3f[] points.timeSamples = {\n'
+            '            %d: [(0, 0, 0), (%d, 0, 0), (0, 1, 0)],\n'
+            '            %d: [(0, 0, 0), (%d, 0, 0), (0, 1, 0)],\n'
+            '        }\n'
+            '    }\n}\n') % (n, n, n + 1, n + 1)
 
-    from guitest import OUT, check, finish, plugin_problem, report, require, run, section, shot, viewer_up, widgets_of
+
+try:
+    from PySide6.QtCore import QItemSelectionModel, QMetaObject, QModelIndex, Qt
+    from PySide6.QtWidgets import QLabel, QLineEdit, QScrollArea, QTabWidget, QTableView, QTreeView, QWidget
+
+    from guitest import (OUT, check, close_all_panels, finish, plugin_problem, report, require, run, section, shot, viewer_up,
+                         widgets_of)
 
     PATH_ROLE = Qt.UserRole + 1
 
@@ -203,6 +226,51 @@ try:
     def message():
         return str(read.getPersistentMessage() or "")
 
+    def node_graph_view():
+        views = [v for v in widgets_of("NodeGraph") if v.isVisible()]
+        return hold(views[0]) if views else None
+
+    def settings_panel(node):
+        label = node.getLabel()
+        for p in widgets_of("NodeSettingsPanel"):
+            try:
+                if not p.isVisible():
+                    continue
+                for w in p.findChildren(QLineEdit) + p.findChildren(QLabel):
+                    if w.text() == label:
+                        return hold(p)
+            except RuntimeError:
+                continue
+        return None
+
+    def visible_labels(p):
+        texts = set()
+        for w in p.findChildren(QLabel):
+            try:
+                if w.isVisible():
+                    texts.add(str(w.text()).rstrip(":").strip())
+            except RuntimeError:
+                continue
+        return texts
+
+    def enlarge(p):
+        """Grows the panel's scroll areas to their content so every knob is on screen."""
+        for area in p.findChildren(QScrollArea):
+            inner = area.widget()
+            if inner is not None:
+                area.setMinimumHeight(min(inner.sizeHint().height(), 1000))
+
+    def open_panel(node):
+        close_all_panels()
+        view = node_graph_view()
+        require(view is not None, "the node graph is on screen")
+        app.selectNode(node, True)
+        QMetaObject.invokeMethod(view, "showSelectedNodeSettingsPanel")
+        ok = yield ("until", lambda: settings_panel(node) is not None, POLL_TIMEOUT_S)
+        require(ok, "open %s's settings panel" % node.getLabel())
+        enlarge(settings_panel(node))
+        yield ("sleep", SETTLE_MS)
+
     def shows_file(py_viewer, frame, n, shot_name):
         py_viewer.seek(frame)
         want = ["0", str(n), "0"]
@@ -285,6 +353,52 @@ try:
             select(find(TRI))
         py_viewer.seek(MISSING + 1)
         yield from shows_file(py_viewer, MISSING, MISSING - 1, "usd_value_clips_hold.png")
+
+        section("frames per file")
+        for n in CHUNKS:
+            with open(os.path.join(folder, "chunk.%04d.usda" % n), "w") as f:
+                f.write(chunk_text(n))
+        param("framesPerFile").setValue(2)
+        param("filename").setValue(os.path.join(folder, "chunk.####.usda"))
+        ok = yield ("until", lambda: [path_of(i) for i in rows()] == [WORLD], POLL_TIMEOUT_S)
+        if ok and not settled_on(TRI):
+            tree().expand(find(WORLD))
+            select(find(TRI))
+        py_viewer.seek(3)
+        yield from shows_file(py_viewer, 2, 2, "usd_value_clips_chunk2.png")
+        yield from shows_file(py_viewer, 4, 4, "usd_value_clips_chunk4.png")
+        check(message() == "", "the chunks play with no message (got %r)" % (message(),))
+
+        section("USDRead's panel")
+        yield from open_panel(read)
+        labels = visible_labels(settings_panel(read))
+        for label in ("Sequence", "Clip Prim Path", "Template File", "Start Frame", "End Frame", "Frame Step",
+                      "Frames Per File", "Missing Frames", "Manifest", "Time In File", "Loop"):
+            check(label in labels, "USDRead's panel shows %s" % label)
+        check("Manifest File" not in labels, "Manifest File is hidden while Manifest is not From File")
+        shot("usd_value_clips_panel.png")
+        param("manifest").set(MANIFEST_FROM_FILE)
+        param("loop").setValue(True)
+        ok = yield ("until", lambda: "Manifest File" in visible_labels(settings_panel(read)), POLL_TIMEOUT_S)
+        check(ok, "Manifest From File shows Manifest File")
+        yield ("sleep", SETTLE_MS)
+        shot("usd_value_clips_panel_manifest_loop.png")
+        param("manifest").set(0)
+        param("loop").setValue(False)
+
+        section("USDReference's panel")
+        reference = app.createNode("USDReference")
+        require(reference is not None, "create USDReference", plugin_problem("USDReference"))
+        reference.setPosition(200, 0)
+        sequence = reference.getParam("sequence")
+        require(sequence is not None, "USDReference has a sequence parameter")
+        sequence.setValue(True)
+        yield from open_panel(reference)
+        labels = visible_labels(settings_panel(reference))
+        for label in ("Sequence", "Frame Offset", "Template File", "Frames Per File", "Time In File"):
+            check(label in labels, "USDReference's panel shows %s" % label)
+        check("Clip Prim Path" not in labels, "USDReference's panel has no Clip Prim Path")
+        shot("usd_value_clips_reference_panel.png")
         report("NOTE node message at the end: %r" % (message(),))
 
     run(steps())

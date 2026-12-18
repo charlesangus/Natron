@@ -163,7 +163,6 @@ private:
     void reloadFile();
     bool isSequence() const;
 
-    // Authors clips on path in edit's layer, for the sequence whose template file the arc targets.
     bool authorClips(const SceneLayerEdit& edit,
                      const SceneClips::AuthorArgs& clips,
                      const std::string& path,

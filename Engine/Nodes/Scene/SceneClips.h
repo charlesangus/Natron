@@ -75,9 +75,6 @@ struct FrameFile {
  **/
 std::vector<FrameFile> listFrames(const std::string& pattern);
 
-// Whether path holds a frame-number pattern (#, %04d) and so can name a sequence.
-bool isFramePattern(const std::string& path);
-
 struct ClipFile {
     int number = 0;
     std::string path;
@@ -130,6 +127,11 @@ struct AuthorArgs {
     std::string manifestFile;
     // The rate of the template file; a clip file at another rate is warned about.
     double timeCodesPerSecond = 24.;
+    /**
+     * @brief The rate of layer's time, 0 for timeCodesPerSecond. A file's time advances by the
+     * same seconds as the stage's, so at another rate by other time codes.
+     **/
+    double stageTimeCodesPerSecond = 0.;
     // The time in layer at which a project frame number shows.
     std::function<double(double)> stageTimeOfFrame;
     // Polled between file opens.
@@ -150,10 +152,12 @@ struct AuthorResult {
  * the asset paths, the clip prim path, the active clip and the clip time of each stage time, and
  * a manifest. With Automatic time in file, a file's clip time is its first time sample (its start
  * time code without samples, its number without either); only the first and last files are
- * opened when they agree on how their numbers map to their times, else every file is. A loop
- * repeats the sequence until loopUntilFrame; with loopEndsMatch the last frame of each pass but
- * the last is left out, as it repeats the first. False with *errorMessage set when it fails, or
- * with result->cancelled when args.cancelled() turned true.
+ * opened when they agree on how their numbers map to their times, else every file is. Alembic
+ * files take their numbers, as with Frame Number, and warn when that differs from Automatic. A
+ * loop repeats the sequence until loopUntilFrame; with loopEndsMatch each pass but the last
+ * leaves out what repeats the first frame: the last file's last own frame and any frames it is
+ * held over. The files opened are checked for time samples and for their rate. False with
+ * *errorMessage set when it fails, or with result->cancelled when args.cancelled() turned true.
  **/
 bool author(const AuthorArgs& args,
             AuthorResult* result,
@@ -171,6 +175,8 @@ U64 getWarningsKey(const AuthorArgs& args,
  * @brief The Sequence toggle and the group of sequence knobs USDRead and USDReference share.
  **/
 struct Knobs {
+    // The node's File knob, set before create(): its dialog picks a sequence only while Sequence is on.
+    KnobFileWPtr file;
     KnobBoolWPtr sequence;
     KnobGroupWPtr group;
     KnobStringWPtr clipPrimPath;
@@ -206,7 +212,6 @@ struct Knobs {
 
     bool isOn() const;
 
-    // Whether knob is one of these.
     bool owns(const KnobI* knob) const;
 
     // Whether a change of knob can change which file is the template.
@@ -226,7 +231,6 @@ struct Knobs {
     // Fills args with everything but the layer, the prim paths, the sequence and the time mapping.
     void fillAuthorArgs(AuthorArgs* args) const;
 
-    // Sets Start Frame and End Frame to the first and last frames of the pattern on disk.
     void setRangeFromDisk(const std::string& pattern);
 
     /**

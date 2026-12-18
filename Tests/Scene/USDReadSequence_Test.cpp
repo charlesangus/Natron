@@ -33,6 +33,8 @@
 
 #include <gtest/gtest.h>
 
+#include <QDir>
+#include <QFileInfo>
 #include <QString>
 #include <QTemporaryDir>
 
@@ -47,6 +49,7 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDRead.h"
+#include "Engine/Nodes/Scene/USDWriteFiles.h"
 #include "Engine/Project.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
@@ -122,6 +125,23 @@ protected:
         sequence->setValue(true);
 
         return reader;
+    }
+
+    // The text of reader's own layer, the strongest of its scene, or empty.
+    static std::string nodeLayerText(const NodePtr& reader)
+    {
+        ScenePayload payload;
+        std::string error;
+        std::string text;
+
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, reader->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error)) << error;
+        const std::vector<SceneLayerEntry> layers = SceneOps::getLayers(payload);
+        if (layers.empty() || !layers.back().layer) {
+            return text;
+        }
+        layers.back().layer->ExportToString(&text);
+
+        return text;
     }
 
     // The radius of /Root/Ball at project frame frame, or -1.
@@ -231,4 +251,104 @@ TEST_F(USDReadSequenceTest, SequenceOffReadsOneFile)
     EXPECT_FALSE(knob<KnobBool>(reader, "sequence")->getValue());
 
     EXPECT_DOUBLE_EQ(10., radiusAtFrame(reader, 5.));
+}
+
+TEST_F(USDReadSequenceTest, SequenceOffAuthorsNoClips)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    writeBalls(dir, 1, 10);
+    NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+    ASSERT_TRUE(bool(reader));
+    knob<KnobFile>(reader, kUSDReadParamFile)->setValue(numbered(dir, 1));
+    const std::string before = nodeLayerText(reader);
+    ASSERT_FALSE(before.empty());
+    EXPECT_EQ(std::string::npos, before.find("clips")) << before;
+
+    KnobBool* sequence = knob<KnobBool>(reader, "sequence");
+    sequence->setValue(true);
+    sequence->setValue(false);
+    EXPECT_EQ(before, nodeLayerText(reader));
+}
+
+// A single file of a numbered set stays pickable: the sequence dialog only opens with Sequence on.
+TEST_F(USDReadSequenceTest, FileDialogPicksSequencesOnlyWithSequenceOn)
+{
+    NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+    ASSERT_TRUE(bool(reader));
+    KnobFile* file = knob<KnobFile>(reader, kUSDReadParamFile);
+    KnobBool* sequence = knob<KnobBool>(reader, "sequence");
+    ASSERT_TRUE(file != NULL);
+    ASSERT_TRUE(sequence != NULL);
+    EXPECT_FALSE(file->opensSequences());
+
+    sequence->setValue(true);
+    EXPECT_TRUE(file->opensSequences());
+    sequence->setValue(false);
+    EXPECT_FALSE(file->opensSequences());
+}
+
+// The generated manifest lives in memory; an export writes it beside the file, which then plays alone.
+TEST_F(USDReadSequenceTest, ExportWritesTheClipManifest)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    writeBalls(dir, 1, 10);
+    NodePtr reader = createSequenceReader(dir);
+    ASSERT_TRUE(bool(reader));
+    ScenePayload scene;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, reader->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &scene, &error)) << error;
+
+    const USDWrite::ExportModeEnum modes[] = { USDWrite::eExportModeLayered, USDWrite::eExportModeFlattenLayers };
+    for (USDWrite::ExportModeEnum mode : modes) {
+        QTemporaryDir out;
+        ASSERT_TRUE(out.isValid());
+        ExportSettings settings;
+        settings.outputPath = QDir::cleanPath(out.path() + QString::fromUtf8("/shot.usda"));
+        settings.exportMode = mode;
+        settings.firstFrame = 1;
+        settings.lastFrame = 10;
+        UsdExport::ExportReport report;
+        ASSERT_TRUE(UsdExport::writeScene(scene, settings, &report)) << report.error.toStdString();
+
+        PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(settings.outputPath.toStdString());
+        ASSERT_TRUE(bool(stage)) << (int)mode;
+        PXR_NS::UsdPrim ball = stage->GetPrimAtPath(PXR_NS::SdfPath("/Root/Ball"));
+        ASSERT_TRUE(ball.IsValid()) << (int)mode;
+        PXR_NS::SdfLayerHandle clipsLayer;
+        for (const PXR_NS::SdfPrimSpecHandle& spec : ball.GetPrimStack()) {
+            if (spec->HasInfo(PXR_NS::UsdTokens->clips)) {
+                clipsLayer = spec->GetLayer();
+                break;
+            }
+        }
+        ASSERT_TRUE(bool(clipsLayer)) << (int)mode;
+        PXR_NS::VtDictionary clips;
+        ASSERT_TRUE(PXR_NS::UsdClipsAPI(ball).GetClips(&clips)) << (int)mode;
+        bool sawManifest = false;
+        for (const std::pair<const std::string, PXR_NS::VtValue>& clipSet : clips) {
+            ASSERT_TRUE(clipSet.second.IsHolding<PXR_NS::VtDictionary>());
+            const PXR_NS::VtDictionary& info = clipSet.second.UncheckedGet<PXR_NS::VtDictionary>();
+            const PXR_NS::VtDictionary::const_iterator manifest = info.find(PXR_NS::UsdClipsAPIInfoKeys->manifestAssetPath.GetString());
+            if ((manifest == info.end()) || !manifest->second.IsHolding<PXR_NS::SdfAssetPath>()) {
+                continue;
+            }
+            sawManifest = true;
+            const std::string path = manifest->second.UncheckedGet<PXR_NS::SdfAssetPath>().GetAssetPath();
+            EXPECT_FALSE(PXR_NS::SdfLayer::IsAnonymousLayerIdentifier(path)) << path;
+            const std::string file = PXR_NS::SdfComputeAssetPathRelativeToLayer(clipsLayer, path);
+            EXPECT_TRUE(QFileInfo::exists(QString::fromStdString(file))) << file;
+        }
+        EXPECT_TRUE(sawManifest) << (int)mode;
+
+        PXR_NS::UsdAttribute radius = ball.GetAttribute(PXR_NS::TfToken("radius"));
+        double value = -1.;
+        EXPECT_TRUE(radius.Get(&value, PXR_NS::UsdTimeCode(1.)));
+        EXPECT_DOUBLE_EQ(10., value) << (int)mode;
+        EXPECT_TRUE(radius.Get(&value, PXR_NS::UsdTimeCode(5.)));
+        EXPECT_DOUBLE_EQ(50., value) << (int)mode;
+        EXPECT_TRUE(radius.Get(&value, PXR_NS::UsdTimeCode(10.)));
+        EXPECT_DOUBLE_EQ(100., value) << (int)mode;
+    }
 }

@@ -266,7 +266,6 @@ USDRead::initializeKnobs()
     filename->setHintToolTip(tr("The USD file (.usd, .usda, .usdc, .usdz) or Alembic file (.abc) to read. With Sequence on, "
                                 "a frame-number pattern naming a numbered sequence of them, such as shot.####.usd."));
     filename->setFileExtensions({ "usd", "usda", "usdc", "usdz", "abc" });
-    filename->setOpensSequences();
     page->addKnob(filename);
     _filename = filename;
 
@@ -290,6 +289,7 @@ USDRead::initializeKnobs()
     page->addKnob(frameOffset);
     _frameOffset = frameOffset;
 
+    _imp->clips.file = filename;
     _imp->clips.create(this, page, true, false, tr("Empty is the Clip Prim Path."));
     _imp->clips.setReloadButton(reload);
 
@@ -461,11 +461,20 @@ void
 USDRead::refreshUseFileMetricsEnabled()
 {
     KnobButtonPtr useFileMetrics = _useFileMetrics.lock();
-    std::string error;
+    KnobFilePtr filename = _filename.lock();
 
-    if (useFileMetrics) {
-        useFileMetrics->setAllDimensionsEnabled(!getSourcePath(&error).empty());
+    if (!useFileMetrics) {
+        return;
     }
+    // Finding a sequence's files lists its directory, too slow for each knob change; pressed with
+    // no file of the sequence on disk, the button changes nothing.
+    bool hasSource = false;
+    if (!_imp->clips.isOn()) {
+        hasSource = filename && !filename->getSingleFilePath().empty();
+    } else {
+        hasSource = !SceneNodeAuthoring::getAnchoredFilePath(_imp->clips.templateFile.lock()).empty() || !SceneNodeAuthoring::getAnchoredFilePath(filename).empty();
+    }
+    useFileMetrics->setAllDimensionsEnabled(hasSource);
 }
 
 std::string

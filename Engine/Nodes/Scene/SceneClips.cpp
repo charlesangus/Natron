@@ -64,37 +64,34 @@ namespace {
         return QString::fromStdString(text);
     }
 
-    // A '#' run or a printf frame number (%d, %04d) in the file name.
-    bool
-    hasFrameNumberPattern(const std::string& path)
-    {
-        const std::size_t slash = path.find_last_of('/');
-        const std::string name = (slash == std::string::npos) ? path : path.substr(slash + 1);
-
-        if (name.find('#') != std::string::npos) {
-            return true;
-        }
-        for (std::size_t i = 0; i < name.size(); ++i) {
-            if (name[i] != '%') {
-                continue;
-            }
-            std::size_t j = i + 1;
-            while ((j < name.size()) && (name[j] >= '0') && (name[j] <= '9')) {
-                ++j;
-            }
-            if ((j < name.size()) && (name[j] == 'd')) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     struct FileTimes {
         double start = 0.;
         bool hasSamples = false;
+        // Whether a time other than 0 is sampled, which an Alembic file's sample at 0 hides.
+        bool sampledPastZero = false;
         double timeCodesPerSecond = 24.;
     };
+
+    FileTimes
+    getFileTimes(const PXR_NS::SdfLayerRefPtr& layer,
+                 int number)
+    {
+        FileTimes times;
+        const std::set<double> samples = layer->ListAllTimeSamples();
+
+        times.hasSamples = !samples.empty();
+        times.sampledPastZero = (samples.size() > 1) || (times.hasSamples && (*samples.begin() != 0.));
+        if (times.hasSamples) {
+            times.start = *samples.begin();
+        } else if (layer->HasStartTimeCode()) {
+            times.start = layer->GetStartTimeCode();
+        } else {
+            times.start = number;
+        }
+        times.timeCodesPerSecond = SceneFileSource::getTimeCodesPerSecond(layer);
+
+        return times;
+    }
 
     bool
     readFileTimes(const ClipFile& file,
@@ -106,18 +103,22 @@ namespace {
         if (!layer) {
             return false;
         }
-        const std::set<double> samples = layer->ListAllTimeSamples();
-        times->hasSamples = !samples.empty();
-        if (times->hasSamples) {
-            times->start = *samples.begin();
-        } else if (layer->HasStartTimeCode()) {
-            times->start = layer->GetStartTimeCode();
-        } else {
-            times->start = file.number;
-        }
-        times->timeCodesPerSecond = SceneFileSource::getTimeCodesPerSecond(layer);
+        *times = getFileTimes(layer, file.number);
 
         return true;
+    }
+
+    /**
+     * @brief USD's Alembic plug-in lists a time sample at 0 in every file, and its writer stores a
+     * real one there holding the first sample's value, so a file's first sample is not where its
+     * frames start.
+     **/
+    bool
+    isAlembic(const std::string& path)
+    {
+        const std::size_t dot = path.find_last_of('.');
+
+        return (dot != std::string::npos) && (QString::fromStdString(path.substr(dot + 1)).toLower() == QString::fromUtf8("abc"));
     }
 
     struct TimePoint {
@@ -181,18 +182,12 @@ namespace {
     }
 } // anonymous namespace
 
-bool
-isFramePattern(const std::string& path)
-{
-    return hasFrameNumberPattern(path);
-}
-
 std::vector<FrameFile>
 listFrames(const std::string& pattern)
 {
     std::vector<FrameFile> frames;
 
-    if (!hasFrameNumberPattern(pattern)) {
+    if (!FileStampRegistry::hasFramePattern(pattern)) {
         return frames;
     }
     const std::shared_ptr<const std::vector<SequenceFile>> files = FileStampRegistry::instance().sequenceFiles(pattern);
@@ -220,7 +215,7 @@ discover(const DiscoverArgs& args,
 {
     sequence->files.clear();
     sequence->warnings.clear();
-    if (!hasFrameNumberPattern(args.pattern)) {
+    if (!FileStampRegistry::hasFramePattern(args.pattern)) {
         *errorMessage = tr("%1 has no frame number (#### or a printf-style number) to read as a sequence.").arg(q(args.pattern)).toStdString();
 
         return false;
@@ -339,11 +334,21 @@ author(const AuthorArgs& args,
         }
     };
 
-    // The clip time of each file at its number.
+    const bool alembic = isAlembic(files.front().path);
+    bool alembicByNumber = false;
     std::vector<double> clipStart(files.size());
-    if (args.timeInFile == eTimeInFileFrameNumber) {
+    if ((args.timeInFile == eTimeInFileFrameNumber) || alembic) {
         for (std::size_t i = 0; i < files.size(); ++i) {
             clipStart[i] = files[i].number;
+        }
+        if ((args.timeInFile == eTimeInFileAutomatic) && alembic) {
+            FileTimes first;
+            if (wasCancelled(args, result, errorMessage) || !readFileTimes(files.front(), &first, errorMessage)) {
+                return false;
+            }
+            note(files.front(), first);
+            // A file of one sample reads it at 0 either way; only a file of several plays otherwise.
+            alembicByNumber = first.sampledPastZero;
         }
     } else {
         if (wasCancelled(args, result, errorMessage)) {
@@ -405,6 +410,7 @@ author(const AuthorArgs& args,
             if (!layer) {
                 return false;
             }
+            note(files[i], getFileTimes(layer, files[i].number));
             layers.push_back(layer);
         }
         if (!layers.front()->GetPrimAtPath(args.clipSourcePrim)) {
@@ -425,20 +431,22 @@ author(const AuthorArgs& args,
         }
     }
 
-    // A loop repeats the files every period frames; with matching ends, a pass but the last stops
-    // a frame early, so the frame repeating the first is not shown twice.
+    // With matching ends, a pass but the last leaves out what repeats the first frame: the last
+    // frame of the last file's own, and the frames it is held over after them.
     const long long firstNumber = files.front().number;
     const long long fullPeriod = (long long)files.back().number + files.back().span - firstNumber;
+    const long long trim = (long long)files.back().span - (std::max)(1, files.back().ownFrames) + 1;
     long long period = fullPeriod;
     bool trimLast = false;
-    if (args.loop && args.loopEndsMatch && (fullPeriod > 1)) {
-        period = fullPeriod - 1;
+    if (args.loop && args.loopEndsMatch && (fullPeriod > trim)) {
+        period = fullPeriod - trim;
         trimLast = true;
     }
     long long passes = 1;
     if (args.loop && (args.loopUntilFrame >= firstNumber + period)) {
         passes = (args.loopUntilFrame - firstNumber) / period + 1;
     }
+    const double clipPerStage = (args.stageTimeCodesPerSecond > 0.) ? args.timeCodesPerSecond / args.stageTimeCodesPerSecond : 1.;
 
     std::vector<TimePoint> times;
     std::vector<TimePoint> active;
@@ -451,7 +459,7 @@ author(const AuthorArgs& args,
                 break;
             }
             if (trimLast && (pass + 1 < passes) && (i + 1 == files.size())) {
-                end -= 1;
+                end -= trim;
             }
             if (end <= begin) {
                 continue;
@@ -459,7 +467,7 @@ author(const AuthorArgs& args,
             const double stageBegin = args.stageTimeOfFrame((double)begin);
             const double stageEnd = args.stageTimeOfFrame((double)end);
             appendPoint(&times, stageBegin, clipStart[i], holding);
-            appendPoint(&times, stageEnd, clipStart[i] + (stageEnd - stageBegin));
+            appendPoint(&times, stageEnd, clipStart[i] + (stageEnd - stageBegin) * clipPerStage);
             active.push_back(TimePoint { stageBegin, (double)i });
             // Without a jump USD interpolates across the held frames into the next file's sample.
             holding = (end - begin) > files[i].ownFrames;
@@ -510,6 +518,13 @@ author(const AuthorArgs& args,
     }
     if (!otherRate.empty()) {
         result->warnings.push_back(tr("%1 has other time codes per second than the template file, whose rate the scene uses.").arg(q(otherRate)).toStdString());
+    }
+    if (alembicByNumber) {
+        result->warnings.push_back(tr("%1 is an Alembic file, whose first time sample does not show where its frames start, so Time In File "
+                                      "Automatic reads the sequence as Frame Number does: a file's time at its number is its number. "
+                                      "Set Time In File to Frame Number to say so.")
+                                       .arg(q(files.front().path))
+                                       .toStdString());
     }
 
     return true;
@@ -665,7 +680,9 @@ Knobs::create(KnobHolder* holder,
                                        tr("The manifest Manifest File names.").toStdString()));
         manifest = addChoice(tr("Manifest"), "manifest",
                              tr("The clip manifest: the attributes the clips may supply time samples for, which USD reads "
-                                "instead of opening every clip file. A generated manifest is kept in memory and never written."),
+                                "instead of opening every clip file. A generated manifest is kept in memory; USDWrite writes it "
+                                "beside the file it writes. The files opened for it are checked for time samples and their time "
+                                "codes per second."),
                              options);
     }
     manifestFile = addFile(tr("Manifest File"), "manifestFile",
@@ -675,7 +692,8 @@ Knobs::create(KnobHolder* holder,
         options.push_back(ChoiceOption("automatic", tr("Automatic").toStdString(),
                                        tr("A file's time starts at its first time sample, wherever it sits; at its start time code "
                                           "when it has no time samples. The first and last files are opened to read it, every file "
-                                          "when those two disagree.")
+                                          "when those two disagree. Alembic files are read as Frame Number does, with a warning when "
+                                          "they hold several samples, as each lists a sample at 0 whatever its frames.")
                                            .toStdString()));
         options.push_back(ChoiceOption("frameNumber", tr("Frame Number").toStdString(),
                                        tr("A file's time at its number is its number. No file is opened to read it.").toStdString()));
@@ -685,8 +703,7 @@ Knobs::create(KnobHolder* holder,
     loop = addBool(tr("Loop"), "loop",
                    tr("Repeats the sequence after its last frame until Loop Until Frame."));
     loopUntilFrame = addInt(tr("Loop Until Frame"), "loopUntilFrame",
-                            tr("The last frame the loop starts a repeat at or before; after the last repeat the last frame "
-                               "holds."),
+                            tr("Plays the repeats up to this frame; later frames hold the frame shown at it."),
                             100, INT_MIN);
     loopEndsMatch = addBool(tr("Loop Ends Match"), "loopEndsMatch",
                             tr("The last frame of the sequence is the same as the first, so each repeat but the last leaves it "
@@ -774,6 +791,10 @@ Knobs::refreshVisibility()
 
     if (groupKnob) {
         groupKnob->setSecret(!on);
+    }
+    KnobFilePtr fileKnob = file.lock();
+    if (fileKnob) {
+        fileKnob->setOpensSequences(on);
     }
     KnobChoicePtr manifestKnob = manifest.lock();
     setSceneKnobSecret(manifestFile.lock(), !(manifestKnob && (manifestKnob->getValue() == (int)eManifestFromFile)));

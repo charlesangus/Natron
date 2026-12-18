@@ -206,18 +206,25 @@ TEST_F(USDReferenceSequenceTest, FrameOffsetMovesTheSequence)
     EXPECT_DOUBLE_EQ(50., radiusAtFrame(node, 15.));
 }
 
-// Authoring needs the template file, which is the first; the clips behind an unloaded payload
-// are never read, so their files stay closed.
+// Authoring with Automatic Time In File opens the first and last files only, as they agree on how
+// numbers map to times; the clips behind an unloaded payload are never read. The files between
+// are not USD at all, so opening any of them would fail.
 TEST_F(USDReferenceSequenceTest, AnUnloadedPayloadOpensNoOtherFile)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
     writeBalls(dir, 1, 10);
+    for (int n = 2; n <= 9; ++n) {
+        std::ofstream out(numbered(dir, n), std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(out.good());
+        out << "not a USD file\n";
+    }
     NodePtr node = createSequenceReference(dir, USDReference::eModePayload);
     ASSERT_TRUE(bool(node));
-    knob<KnobChoice>(node, "timeInFile")->setValue((int)SceneClips::eTimeInFileFrameNumber);
+    ASSERT_EQ((int)SceneClips::eTimeInFileAutomatic, knob<KnobChoice>(node, "timeInFile")->getValue());
 
     const ScenePayload payload = evaluate(node, 5.);
+    EXPECT_FALSE(node->hasPersistentMessage());
     {
         std::string error;
         SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(payload, std::make_shared<const SceneLoadSet>(SceneLoadSet::none()), &error);

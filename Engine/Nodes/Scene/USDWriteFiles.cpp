@@ -1244,7 +1244,7 @@ writeScene(const ScenePayload& scene,
     PXR_NS::TfErrorMark mark;
     // What is written, the file itself first, then, in layered mode, the sidecars beside it: the
     // runs of anonymous layers below a file the scene reads, and the stacks of the anonymous layers
-    // the written layers reference.
+    // the written layers reference; last, in either mode, the generated clip manifests.
     struct Written {
         QString path;
         PXR_NS::SdfLayerRefPtr layer;
@@ -1334,16 +1334,77 @@ writeScene(const ScenePayload& scene,
             }
         }
 
+        // A sequence's generated clip manifest is an anonymous layer, which no reader of the
+        // written files could open: each is written as a sidecar, numbered after the stacks' own.
+        int manifestIndex = 0;
+        {
+            const QRegularExpression numbered(QString::fromUtf8("^") + QRegularExpression::escape(outputInfo.completeBaseName()) + QString::fromUtf8("_layer([1-9][0-9]*)\\.") + QRegularExpression::escape(outputInfo.suffix()) + QString::fromUtf8("$"));
+            const auto count = [&](const QString& path) {
+                const QRegularExpressionMatch match = numbered.match(QFileInfo(path).fileName());
+                if (match.hasMatch()) {
+                    manifestIndex = (std::max)(manifestIndex, match.captured(1).toInt());
+                }
+            };
+            for (const WrittenStack& stack : stacks) {
+                count(stack.path);
+                for (const QString& run : stack.runPaths) {
+                    count(run);
+                }
+            }
+        }
+        std::map<std::string, QString> manifestPaths;
+        std::vector<Written> manifests;
+        const auto collectManifests = [&](const PXR_NS::SdfLayerRefPtr& layer) {
+            layer->Traverse(PXR_NS::SdfPath::AbsoluteRootPath(), [&](const PXR_NS::SdfPath& path) {
+                if (!path.IsPrimPath()) {
+                    return;
+                }
+                const PXR_NS::SdfPrimSpecHandle prim = layer->GetPrimAtPath(path);
+                if (!prim || !prim->HasInfo(PXR_NS::UsdTokens->clips)) {
+                    return;
+                }
+                const PXR_NS::VtValue clips = prim->GetInfo(PXR_NS::UsdTokens->clips);
+                if (!clips.IsHolding<PXR_NS::VtDictionary>()) {
+                    return;
+                }
+                for (const std::pair<const std::string, PXR_NS::VtValue>& clipSet : clips.UncheckedGet<PXR_NS::VtDictionary>()) {
+                    if (!clipSet.second.IsHolding<PXR_NS::VtDictionary>()) {
+                        continue;
+                    }
+                    const PXR_NS::VtDictionary& info = clipSet.second.UncheckedGet<PXR_NS::VtDictionary>();
+                    const PXR_NS::VtDictionary::const_iterator manifest = info.find(PXR_NS::UsdClipsAPIInfoKeys->manifestAssetPath.GetString());
+                    if ((manifest == info.end()) || !manifest->second.IsHolding<PXR_NS::SdfAssetPath>()) {
+                        continue;
+                    }
+                    const std::string identifier = manifest->second.UncheckedGet<PXR_NS::SdfAssetPath>().GetAssetPath();
+                    if (!PXR_NS::SdfLayer::IsAnonymousLayerIdentifier(identifier) || (manifestPaths.count(identifier) != 0)) {
+                        continue;
+                    }
+                    const PXR_NS::SdfLayerHandle manifestLayer = PXR_NS::SdfLayer::Find(identifier);
+                    if (!manifestLayer) {
+                        continue;
+                    }
+                    const QString manifestPath = QDir(outputDir).filePath(QString::fromUtf8("%1_layer%2.%3").arg(outputInfo.completeBaseName()).arg(++manifestIndex).arg(outputInfo.suffix()));
+                    manifestPaths[identifier] = manifestPath;
+                    manifests.push_back(Written { manifestPath, PXR_NS::SdfLayerRefPtr(manifestLayer) });
+                }
+            });
+        };
         // Asset paths are written relative to dir, the directory of the file holding layer.
         const auto finish = [&](const PXR_NS::SdfLayerRefPtr& layer, const WrittenStack& stack, const QString& dir, bool clip) {
             if (clip && stack.hasRange) {
                 clipTimeSamples(layer, stack.startTime, stack.endTime);
             }
+            collectManifests(layer);
             for (const std::pair<const std::string, PXR_NS::SdfPath>& removed : removeTexturesReading(layer, deletedSourceUris)) {
                 const std::string& consumer = deletedSourceConsumers[removed.first];
                 materialsWithoutDeletedSources.insert(consumer.empty() ? removed.second.GetString() : consumer);
             }
             PXR_NS::UsdUtilsModifyAssetPaths(layer, [&](const std::string& assetPath) {
+                const std::map<std::string, QString>::const_iterator manifestFile = manifestPaths.find(assetPath);
+                if (manifestFile != manifestPaths.end()) {
+                    return rewriteAssetPath(manifestFile->second.toStdString(), dir, pathMode);
+                }
                 const std::map<std::string, std::size_t>::const_iterator sidecar = stackOfLayer.find(assetPath);
                 if (sidecar != stackOfLayer.end()) {
                     return rewriteAssetPath(stacks[sidecar->second].path.toStdString(), dir, stacks[sidecar->second].named ? USDWrite::ePathModeRelative : pathMode);
@@ -1485,6 +1546,8 @@ writeScene(const ScenePayload& scene,
                 output->SetSubLayerOffset(subLayerOffsets[i], (int)i);
             }
         }
+        // Last, so that they are written first, before the files naming them.
+        written.insert(written.end(), manifests.begin(), manifests.end());
         // After the bake and the flattening, which fail first when they cannot be done either.
         if (!plan.errors.empty()) {
             return fail(plan.errors.front().message);

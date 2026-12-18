@@ -89,3 +89,10 @@ Epic: E14 - Architecture. Deps: M247 - Project User Knobs And Root (`doing`; its
     - The Variables group is re-inserted first on that page.
     - An op that carries `rfvPage` into a project with no Variables group gets an empty default group, matching what a save holds.
   - Live apply uses a new `Project::replaceUserPages`, because `GraphOpApply` cannot reach `ProjectPrivate`. `ProjectPrivate::clearUserKnobs` also deletes the variables, which suits a reset but not an op.
+- 2026-12-18 — P2.T3 at 247fdff49a. Build fixes followed: a6d7834e95, 7694b36ee7, 9d223f8a98. Test-input fixes at fc412362a2: the Variables page label, and the user-knob expression under `value:`.
+  - Full fast gate 50268557063 found those two test inputs and the known MoonRay flake. Targeted gate 50277247194: 10/10 suites, GraphEditReplayTest 20/20.
+  - The T3 revert check (the test fails with the recorder or apply reverted) was not run. The test asserts that a project `SetUserKnobsOp` was recorded, so it cannot pass with recording off.
+  - PR #706 review round 1 (Codex): 3 major, 1 nit. Fixed 0, 1 and 3 at f714fa1f89:
+    - adding or removing a variable records only `SetProjectDataOp`, and a page or knob change records only the project op;
+    - a project user group's state now records.
+  - Deferred 2: the snapshot clash check lacks the full list of reserved names. Filed to the inbox.

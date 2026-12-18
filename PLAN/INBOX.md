@@ -628,3 +628,12 @@ The knob YAML decoder (`Serialization/Yaml/KnobYaml.cpp`, `readKnob`/`isKnobLeve
 This came up in a new test in M866 - Project User Pages In Graph Ops. That test passed its equality check on input that had already been emptied, and failed only on an explicit field check.
 
 Goal: an unknown knob key is an error, or at least a warning that callers and tests can see.
+
+### 2026-12-18 — natron-executor-3 — change-request — refs: M866
+Deferred review finding 2 on PR #706 (M866 - Project User Pages In Graph Ops). The snapshot-level clash check in `Serialization/Ops/ApplyOps.cpp` (`applyProjectUserKnobs`) knows only the built-in project knobs listed in `ProjectSerialization::projectKnobs`. That list holds only non-default persistent knobs and no built-in pages or groups. So a project op adding a user page named "Settings", or a knob named like a default-valued built-in, applies to a snapshot instead of returning `eInvalid`. Live `GraphOpApply` refuses it correctly.
+
+Serialization has no full list of reserved project names, because `Project::initializeKnobs` creates them in Engine. Fixing this needs a design choice:
+- a reserved-name list in Serialization, plus an Engine test that checks it against a live project's knobs; or
+- a registry in Serialization that the Engine fills at startup.
+
+`checkVariables` for `SetProjectDataOp` likely has the same gap.

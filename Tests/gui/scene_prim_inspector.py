@@ -22,15 +22,19 @@ Checks:
   - the Layer Stack tab lists the USDEditTransform's layer above the USDCamera's, marks the layers
     holding the camera prim, and double-clicking the USDEditTransform opens its settings panel;
   - on the sphere, the radius value reads blue, the animated displayColor green, the unauthored
-    purpose orange, the computed rows indigo and a relationship's targets red, with the legend
-    under the table, and a slow read greys them all;
+    purpose amber, the computed rows (its bound among them) pink and a relationship's targets red,
+    with the legend under the table in the Source column's words, the viewer settled before the
+    shot, and a slow read greys them all;
+  - with the bound held, a new radius shows at once beside a bound still computing, ungreyed;
+    leaving the tab cancels it, and released, the bound lands;
+  - keying the selected radius keeps it selected and enables the Time Samples tab;
   - the Metadata tab lists the selected radius's typeName and variability under a header naming
     it, and the prim's specifier once no attribute is selected;
   - a camera under a USDXformPrim lists its World Transform with the parent's translate folded in,
-    and Decompose Transforms shows it as translate, rotate and scale rows;
+    and Decompose Transforms shows it as World and Local Translate, Rotate and Scale rows;
   - the Time Samples tab is disabled for a static attribute, lists a keyed attribute's three
     samples with the current frame's highlighted, and Copy CSV puts frame,timeCode,value lines on
-    the clipboard;
+    the clipboard, and a new prim moves back to Attributes, which reads it;
   - the Layer tab shows the viewed USDEditTransform's layer as USDA with its authored over, also with
     no prim selected, and switching it to the composed mode shows the selected prim's definition,
     which follows the selection;
@@ -84,11 +88,13 @@ COMPOSITION = "sceneGraphComposition"
 OPINIONS = "sceneGraphOpinions"
 LAYER_MODE = "sceneGraphLayerMode"
 LAYER_TEXT = "sceneGraphLayerText"
-COMPOSITION_TAB = 3
-OPINIONS_TAB = 4
-LAYER_TAB = 5
-TIME_SAMPLES_TAB = 6
-LAYER_STACK_TAB = 7
+RELATIONSHIPS_TAB = 1
+TIME_SAMPLES_TAB = 2
+METADATA_TAB = 3
+COMPOSITION_TAB = 4
+LAYER_STACK_TAB = 5
+OPINIONS_TAB = 6
+LAYER_TAB = 7
 TIME_SAMPLES = "sceneGraphTimeSamples"
 LAYER_STACK = "sceneGraphLayerStack"
 XFORM_TRANSLATE = (7.0, 8.0, 9.0)
@@ -97,8 +103,8 @@ KEYED = {1: 10.0, 10: 100.0, 20: 200.0}
 # The inspector's value colours, as QColor.name() gives them.
 BLUE = "#6cb4f0"
 GREEN = "#78d278"
-ORANGE = "#e8a050"
-INDIGO = "#8c8cff"
+AMBER = "#e6c85a"
+PINK = "#fabee6"
 RED = "#f07070"
 
 LONG_VALUE = "".join(chr(ord("a") + n % 26) for n in range(LONG_VALUE_LENGTH))
@@ -133,7 +139,7 @@ def write_scene(path):
 try:
     import NatronEngine
     from PySide6.QtCore import QItemSelectionModel, QModelIndex, Qt, QTimer
-    from PySide6.QtGui import QColor
+    from PySide6.QtGui import QColor, QCursor
     from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QDialog, QLabel, QLineEdit, QPlainTextEdit, QTabWidget, QToolButton, QTreeView, QWidget
 
     from guitest import OUT, check, close_all_panels, finish, plugin_problem, report, require, run, shot, viewer_up, widgets_of
@@ -488,20 +494,25 @@ try:
         report("NOTE sphere attributes: %r" % (table_rows(ATTRIBUTES)[:16],))
         check(color_of(ATTRIBUTES, "radius", 2) == BLUE, "an authored default reads blue (got %r)" % (color_of(ATTRIBUTES, "radius", 2),))
         check(color_of(ATTRIBUTES, display_color, 2) == GREEN, "time samples read green (got %r)" % (color_of(ATTRIBUTES, display_color, 2),))
-        check(color_of(ATTRIBUTES, "purpose", 2) == ORANGE, "an unauthored purpose reads orange (got %r)" % (color_of(ATTRIBUTES, "purpose", 2),))
-        check(color_of(ATTRIBUTES, "World Transform", 2) == INDIGO, "a computed row reads indigo (got %r)" % (color_of(ATTRIBUTES, "World Transform", 2),))
+        check(color_of(ATTRIBUTES, "purpose", 2) == AMBER, "an unauthored purpose reads amber (got %r)" % (color_of(ATTRIBUTES, "purpose", 2),))
+        check(color_of(ATTRIBUTES, "World Transform", 2) == PINK, "a computed row reads pink (got %r)" % (color_of(ATTRIBUTES, "World Transform", 2),))
+        world_bound = attributes.get("World Bound", ["", "", ""])[2]
+        check(len(numbers(world_bound)) == 6 and color_of(ATTRIBUTES, "World Bound", 2) == PINK,
+              "the sphere's world bound is computed and reads pink (got %r, %r)" % (world_bound, color_of(ATTRIBUTES, "World Bound", 2)))
         first = table_rows(ATTRIBUTES)[0][0] if table_rows(ATTRIBUTES) else ""
         check(first == "World Transform", "the computed rows come first (got %r)" % (first,))
         check(foreground(ATTRIBUTES) is None, "attribute names keep the text colour")
         legend = child(QLabel, "sceneGraphInspectorLegend")
-        check(legend is not None and legend.isVisible() and "Time sampled" in legend.text(),
+        check(legend is not None and legend.isVisible() and all(word in legend.text() for word in ("Not Set", "Default Value", "Time Samples", "Value Clips")),
               "the legend under the table names the colours (got %r)" % (legend.text() if legend is not None else None,))
         screen = QApplication.primaryScreen().geometry()
         report("NOTE screen %dx%d" % (screen.width(), screen.height()))
+        ok = yield ("until", lambda: view() is not None and not view().property("natronSceneOutOfDate"), LOAD_TIMEOUT_S)
+        check(ok, "the viewer settles on the sphere before the shot (stale work %r)" % (view().property("natronSceneStaleWork") if view() is not None else None,))
         yield ("sleep", SETTLE_MS)
         shot("scene-prim-inspector-colours.png")
 
-        show_tab(1)
+        show_tab(RELATIONSHIPS_TAB)
         ok = yield ("until", lambda: "proxyPrim" in table(RELATIONSHIPS) and settled_on(sphere_prim), POLL_TIMEOUT_S)
         check(ok, "the relationships tab lists proxyPrim (got %r)" % (sorted(table(RELATIONSHIPS).keys()),))
         check(color_of(RELATIONSHIPS, "proxyPrim", 1) == RED, "a relationship's targets read red (got %r)" % (color_of(RELATIONSHIPS, "proxyPrim", 1),))
@@ -514,7 +525,7 @@ try:
         ok = yield ("until", lambda: bool(state("Stale")), POLL_TIMEOUT_S)
         check(ok, "a slow read greys the sphere's rows")
         stale_colours = set(color_of(ATTRIBUTES, key, 2) for key in ("radius", display_color, "purpose", "World Transform"))
-        check(len(stale_colours) == 1 and not stale_colours & set((BLUE, GREEN, ORANGE, INDIGO)),
+        check(len(stale_colours) == 1 and not stale_colours & set((BLUE, GREEN, AMBER, PINK)),
               "a stale read greys every value alike (got %r)" % (stale_colours,))
         hold_reads(False)
         ok = yield ("until", lambda: settled_on(sphere_prim) and not state("Stale") and "radius" in table(ATTRIBUTES), POLL_TIMEOUT_S)
@@ -523,7 +534,7 @@ try:
     def property_metadata_section():
         show_tab(0)
         require(select_row(ATTRIBUTES, "radius"), "the attributes tab lists radius")
-        show_tab(2)
+        show_tab(METADATA_TAB)
         header = child(QLabel, "sceneGraphMetadataHeader")
         ok = yield ("until", lambda: "typeName" in table(METADATA) and settled_on(sphere_prim), POLL_TIMEOUT_S)
         metadata = table(METADATA)
@@ -534,11 +545,53 @@ try:
         shot("scene-prim-inspector-property-metadata.png")
         show_tab(0)
         select_row(ATTRIBUTES, None)
-        show_tab(2)
+        show_tab(METADATA_TAB)
         ok = yield ("until", lambda: "specifier" in table(METADATA) and "variability" not in table(METADATA) and settled_on(sphere_prim), POLL_TIMEOUT_S)
         check(ok, "with no attribute selected the prim's specifier is listed (got %r)" % (sorted(table(METADATA).keys()),))
         check(header is not None and "radius" not in header.text(), "the header no longer names radius (got %r)" % (header.text() if header is not None else None,))
         show_tab(0)
+
+    def bounds_section():
+        """The sphere's other rows show while its bound is held; a cancel leaves no stale rows."""
+        show_tab(0)
+        ok = yield ("until", lambda: settled_on(sphere_prim) and "World Bound" in table(ATTRIBUTES), POLL_TIMEOUT_S)
+        require(ok, "the sphere lists its World Bound")
+        radius = set_radius.getParam("value")
+        inspector().setProperty("natronSceneGraphInspectorHoldComputed", True)
+        radius.setValue(3.0)
+
+        def bound_text():
+            return table(ATTRIBUTES).get("World Bound", ["", "", ""])[2]
+
+        ok = yield ("until", lambda: str(state("Path")) == sphere_prim and bool(state("Busy")) and bound_text().startswith("Computing")
+                    and numbers(table(ATTRIBUTES).get("radius", ["", "", ""])[2]) == [3.0], POLL_TIMEOUT_S)
+        check(ok, "while the bound is held the new radius shows with the bound computing (radius %r, bound %r, busy %r)"
+              % (table(ATTRIBUTES).get("radius"), bound_text(), state("Busy")))
+        check(not state("Stale"), "rows shown before the bound are not greyed")
+        cancelled = state("ReadsCancelled")
+        show_tab(RELATIONSHIPS_TAB)
+        ok = yield ("until", lambda: state("ReadsCancelled") > cancelled and settled_on(sphere_prim), POLL_TIMEOUT_S)
+        check(ok, "leaving the tab cancels the held bound (cancelled %r then %r)" % (cancelled, state("ReadsCancelled")))
+        inspector().setProperty("natronSceneGraphInspectorHoldComputed", False)
+        show_tab(0)
+        ok = yield ("until", lambda: settled_on(sphere_prim) and len(numbers(bound_text())) == 6, POLL_TIMEOUT_S)
+        check(ok, "the bound lands once released (got %r)" % (bound_text(),))
+        check(table(ATTRIBUTES).get("World Bound", ["", "", "", ""])[3] == "Computed", "a sphere's bound counts every prim (got %r)" % (table(ATTRIBUTES).get("World Bound"),))
+
+        require(select_row(ATTRIBUTES, "radius"), "the attributes tab lists radius")
+        check(not tab_enabled(TIME_SAMPLES_TAB), "a static radius disables the Time Samples tab")
+        radius.setValueAtTime(2.0, 1)
+        radius.setValueAtTime(4.0, 10)
+        ok = yield ("until", lambda: settled_on(sphere_prim) and color_of(ATTRIBUTES, "radius", 2) == GREEN, POLL_TIMEOUT_S)
+        check(ok, "keying the radius turns it green (got %r)" % (color_of(ATTRIBUTES, "radius", 2),))
+        selected = child(QTreeView, ATTRIBUTES).selectionModel().selectedRows()
+        check(len(selected) == 1 and str(selected[0].data()) == "radius", "the radius stays selected (got %r)" % ([str(i.data()) for i in selected],))
+        check(tab_enabled(TIME_SAMPLES_TAB), "keying the selected radius enables the Time Samples tab")
+        radius.removeAnimation(0)
+        radius.setValue(2.0)
+        ok = yield ("until", lambda: settled_on(sphere_prim) and color_of(ATTRIBUTES, "radius", 2) == BLUE, POLL_TIMEOUT_S)
+        check(ok, "the radius is static again (got %r)" % (color_of(ATTRIBUTES, "radius", 2),))
+        select_row(ATTRIBUTES, None)
 
     def computed_section():
         show_tab(0)
@@ -565,13 +618,13 @@ try:
         decompose = child(QCheckBox, "sceneGraphInspectorDecompose")
         require(decompose is not None, "the Attributes tab has Decompose Transforms")
         decompose.setChecked(True)
-        parts = ["World Transform Translate", "World Transform Rotate", "World Transform Scale"]
+        parts = ["World Translate", "World Rotate", "World Scale"]
         ok = yield ("until", lambda: all(p in table(ATTRIBUTES) for p in parts) and settled_on(camera_path), POLL_TIMEOUT_S)
         attributes = table(ATTRIBUTES)
         check(ok, "Decompose Transforms shows translate, rotate and scale rows (got %r)" % (sorted(attributes.keys())[:16],))
         check("World Transform" not in attributes, "the decomposed transform has no matrix row")
-        translate = numbers(attributes.get("World Transform Translate", ["", "", ""])[2])
-        local_translate = numbers(attributes.get("Local Transform Translate", ["", "", ""])[2])
+        translate = numbers(attributes.get("World Translate", ["", "", ""])[2])
+        local_translate = numbers(attributes.get("Local Translate", ["", "", ""])[2])
         check(len(translate) == 3 and len(local_translate) == 3 and all(abs(translate[i] - local_translate[i] - XFORM_TRANSLATE[i]) < 1e-6 for i in range(3)),
               "the decomposed world translate holds the parent's (got %r, local %r)" % (translate, local_translate))
         yield ("sleep", SETTLE_MS)
@@ -617,6 +670,15 @@ try:
         values = [[float(x) for x in line.split(",")] for line in lines[1:]]
         check([(r[0], r[2]) for r in values] == [(float(k), v) for k, v in sorted(KEYED.items())],
               "Copy CSV lists frame,timeCode,value for every sample (got %r)" % (lines,))
+
+        tabs = child(QTabWidget, "sceneGraphInspectorTabs")
+        select(find(OTHER))
+        ok = yield ("until", lambda: settled_on(OTHER) and "otherValue" in table(ATTRIBUTES), POLL_TIMEOUT_S)
+        check(ok and tabs.currentIndex() == 0, "a new prim moves the Time Samples tab back to Attributes, which reads the new prim (on tab %d)" % (tabs.currentIndex(),))
+        check(not tab_enabled(TIME_SAMPLES_TAB), "a new prim disables the Time Samples tab")
+        select(find(SMALL))
+        ok = yield ("until", lambda: settled_on(SMALL) and "keyed" in table(ATTRIBUTES), POLL_TIMEOUT_S)
+        require(ok, "the small prim is read again")
         show_tab(0)
         select_row(ATTRIBUTES, None)
 
@@ -641,7 +703,7 @@ try:
         yield ("sleep", SETTLE_MS)
         shot("scene-prim-inspector-camera-attributes.png")
 
-        show_tab(2)
+        show_tab(METADATA_TAB)
         ok = yield ("until", lambda: bool(table(METADATA)) and settled_on(camera_prim), POLL_TIMEOUT_S)
         metadata = table(METADATA)
         check(ok, "the metadata tab lists the camera's metadata (got %r)" % (sorted(metadata.keys()),))
@@ -786,7 +848,7 @@ try:
         yield ("sleep", SETTLE_MS)
         shot("scene-prim-inspector-attributes.png")
 
-        show_tab(1)
+        show_tab(RELATIONSHIPS_TAB)
         ok = yield ("until", lambda: "links" in table(RELATIONSHIPS) and settled_on(SMALL), POLL_TIMEOUT_S)
         relationships = table(RELATIONSHIPS)
         check(ok, "the relationships tab lists links (got %r)" % (sorted(relationships.keys()),))
@@ -798,7 +860,7 @@ try:
         yield ("sleep", SETTLE_MS)
         shot("scene-prim-inspector-relationships.png")
 
-        show_tab(2)
+        show_tab(METADATA_TAB)
         ok = yield ("until", lambda: "kind" in table(METADATA) and settled_on(SMALL), POLL_TIMEOUT_S)
         metadata = table(METADATA)
         check(ok, "the metadata tab lists kind (got %r)" % (sorted(metadata.keys()),))
@@ -1060,6 +1122,8 @@ try:
         yield from layer_text_section(beat)
 
     def steps():
+        # A pointer parked over the panel would draw a hovered tab in every shot.
+        QCursor.setPos(QApplication.primaryScreen().geometry().bottomRight())
         require(viewer.connectInput(0, edit), "connect the Viewer to the USDEditTransform")
         ok = yield ("until", lambda: viewer_up() or view() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the viewer is up")
@@ -1085,6 +1149,7 @@ try:
         yield from layer_section()
         yield from colours_section()
         yield from property_metadata_section()
+        yield from bounds_section()
         yield from computed_section()
 
         py_viewer = hold(app.getViewer(viewer.getScriptName()))

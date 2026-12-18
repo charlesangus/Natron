@@ -56,7 +56,9 @@ public:
                            const std::atomic<U64>& latestGeneration,
                            U64 generation,
                            const NodePtr& node,
-                           const ViewerInstancePtr& viewer);
+                           const ViewerInstancePtr& viewer,
+                           const std::atomic<bool>& rereadOwed,
+                           const std::function<bool(const std::function<void()>& show)>& showFirst);
 
     const QString& getPath() const;
 
@@ -77,6 +79,14 @@ public:
 
     bool isCancelled() const;
 
+    // Cancelled, or a later frame is waiting for this read to end. Work a tab can show without,
+    // such as a bound, stops early on it.
+    bool isOutdated() const;
+
+    // Shows rows read so far, on the main thread, before the slow rest of the read. Returns false
+    // when the read is cancelled meanwhile.
+    bool showFirst(const std::function<void()>& show) const;
+
     // Calls read with the stage, or null when there is none. Returns false, without calling
     // read, when the read is cancelled, also after waiting for the lock.
     bool readStage(const std::function<void(const SceneStage* stage)>& read) const;
@@ -91,6 +101,8 @@ private:
     U64 _generation;
     const NodePtr& _node;
     const ViewerInstancePtr& _viewer;
+    const std::atomic<bool>& _rereadOwed;
+    const std::function<bool(const std::function<void()>& show)>& _showFirst;
 };
 
 /**
@@ -139,14 +151,16 @@ void openScenePrimFullValue(QWidget* parent,
                             const std::function<QString(const std::atomic<bool>* cancelled)>& full);
 
 /**
- * @brief The selected prim's tabs: Attributes, Relationships, Metadata, Composition, Opinions, Layer, Time Samples, Layer Stack, Spreadsheet and Volume at the given frame, each
+ * @brief The selected prim's tabs: Attributes, Relationships, Time Samples, Metadata, Composition, Layer Stack, Opinions, Layer, Spreadsheet and Volume at the given frame, each
  * row naming the node or file that authored it. Attribute values are coloured by where they come
  * from (not set or blocked, schema fallback, authored default, time samples, value clips, spline),
  * with a legend under the table; relationship targets have their own colour. Above the authored
  * attributes, read after them, computed rows show what USD derives for the prim: its world and
  * local transform and bound, its computed visibility and purpose, and its bound material for all
- * purposes and for preview. A bound counts only loaded prims and never loads a payload. Decompose
- * Transforms shows each transform as translate, rotate and scale. The Opinions tab lists the specs
+ * purposes and for preview. A bound counts only loaded prims and never loads a payload; it is
+ * computed last, on a query stage rather than under the stage lock, and its rows say Computing
+ * until it lands, the other rows already up. A new prim, or a new frame during playback, stops it.
+ * Decompose Transforms shows each transform as translate, rotate and scale. The Opinions tab lists the specs
  * behind the prim and behind the attribute or relationship last selected on it, strongest first,
  * and the Metadata tab lists that property's metadata, or the prim's when none is selected. The
  * Layer tab shows the shown node's own layers as USDA, or the selected prim's composed definition.
@@ -181,7 +195,9 @@ void openScenePrimFullValue(QWidget* parent,
  * UsdPrimCompositionQuery the Composition tab has run) and
  * natronSceneGraphInspectorDefinitionReads (how many times the Layer tab has flattened a prim)
  * properties. A script sets natronSceneGraphInspectorHoldReads to true to keep every read from
- * starting until it sets it back, which holds one under way for as long as a test needs.
+ * starting until it sets it back, which holds one under way for as long as a test needs, and
+ * natronSceneGraphInspectorHoldComputed to true to hold an Attributes read once its rows other than
+ * the bounds have shown.
  **/
 class ScenePrimInspector
     : public QWidget {

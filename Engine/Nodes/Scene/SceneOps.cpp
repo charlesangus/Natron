@@ -48,6 +48,7 @@
 #include <pxr/base/tf/stringUtils.h>
 #include <pxr/base/tf/weakBase.h>
 #include <pxr/base/tf/weakPtr.h>
+#include <pxr/usd/sdf/layerTree.h>
 #include <pxr/usd/sdf/listOp.h>
 #include <pxr/usd/sdf/payload.h>
 #include <pxr/usd/sdf/primSpec.h>
@@ -56,6 +57,8 @@
 #include <pxr/usd/sdf/variantSpec.h>
 #include <pxr/usd/usd/collectionAPI.h>
 #include <pxr/usd/usd/notice.h>
+#include <pxr/usd/usdGeom/boundable.h>
+#include <pxr/usd/usdGeom/modelAPI.h>
 
 #include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
@@ -4115,8 +4118,10 @@ readAttribute(const SceneStage& stage,
     attribute->typeName = usdAttribute.GetTypeName().GetAsToken().GetString();
     usdAttribute.Get(&attribute->value, time);
     attribute->source = valueSourceOf(resolveInfo.GetSource());
-    attribute->blocked = resolveInfo.ValueIsBlocked();
-    attribute->numTimeSamples = usdAttribute.GetNumTimeSamples();
+    // ValueIsBlocked() sees only a blocked default; a block among the samples resolves to them,
+    // with no value at the times it covers.
+    attribute->blocked = resolveInfo.ValueIsBlocked()
+        || (attribute->value.IsEmpty() && ((attribute->source == eSceneValueSourceTimeSamples) || (attribute->source == eSceneValueSourceValueClips)));
     attribute->author.node = authoringNodeOf(usdAttribute, time, &attribute->author.layerIdentifier);
     attribute->author.schemaFallback = (attribute->source == eSceneValueSourceFallback);
 
@@ -4124,23 +4129,6 @@ readAttribute(const SceneStage& stage,
 }
 
 namespace {
-    // Load rules alone cannot tell, as they name paths whether or not a payload sits there.
-    bool
-    hasUnloadedPayloadBelow(const PXR_NS::UsdPrim& prim)
-    {
-        if (prim.GetStage()->GetLoadRules().IsLoadedWithAllDescendants(prim.GetPath())) {
-            return false;
-        }
-        const PXR_NS::UsdPrimRange range(prim, PXR_NS::UsdTraverseInstanceProxies(PXR_NS::UsdPrimIsActive && PXR_NS::UsdPrimIsDefined && !PXR_NS::UsdPrimIsAbstract));
-        for (const PXR_NS::UsdPrim& below : range) {
-            if (isUnloadedPayload(below)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     PXR_NS::TfTokenVector
     boundPurposes()
     {
@@ -4203,19 +4191,6 @@ readComputed(const SceneStage& stage,
 
         return true;
     }
-    case eSceneComputedWorldBound:
-    case eSceneComputedLocalBound: {
-        if (!xformable) {
-            return false;
-        }
-        PXR_NS::UsdGeomBBoxCache cache(time, boundPurposes(), /*useExtentsHint*/ true);
-        const PXR_NS::GfBBox3d box = (which == eSceneComputedWorldBound) ? cache.ComputeWorldBound(prim) : cache.ComputeUntransformedBound(prim);
-        attribute->typeName = "range3d";
-        attribute->value = PXR_NS::VtValue(box.ComputeAlignedRange());
-        attribute->loadedPrimsOnly = hasUnloadedPayloadBelow(prim);
-
-        return true;
-    }
     case eSceneComputedVisibility:
         if (!imageable) {
             return false;
@@ -4254,6 +4229,137 @@ readComputed(const SceneStage& stage,
 }
 
 bool
+mayHaveBounds(const SceneStage& stage,
+              const std::string& primPath)
+{
+    const PXR_NS::UsdPrim prim = primAt(stage, primPath);
+
+    if (!prim || !prim.IsA<PXR_NS::UsdGeomXformable>()) {
+        return false;
+    }
+    if (prim.IsA<PXR_NS::UsdGeomBoundable>() || isUnloadedPayload(prim) || PXR_NS::UsdGeomModelAPI(prim).GetExtentsHintAttr().HasAuthoredValue()) {
+        return true;
+    }
+    const auto children = prim.GetFilteredChildren(PXR_NS::UsdTraverseInstanceProxies(PXR_NS::UsdPrimDefaultPredicate));
+
+    return children.begin() != children.end();
+}
+
+namespace {
+    // The bound cache keeps what it completed, so computing the subtrees one at a time first lets
+    // a cancel land between them, and the prim's own bound then only sums them.
+    const int kBoundWarmDepth = 2;
+    const int kBoundWarmCalls = 4096;
+
+    bool
+    warmBounds(PXR_NS::UsdGeomBBoxCache* cache,
+               const PXR_NS::UsdPrim& prim,
+               int depth,
+               int* calls,
+               const std::function<bool()>& cancelled)
+    {
+        if (depth > 0) {
+            for (const PXR_NS::UsdPrim& child : prim.GetFilteredChildren(PXR_NS::UsdTraverseInstanceProxies(PXR_NS::UsdPrimDefaultPredicate))) {
+                if (cancelled()) {
+                    return false;
+                }
+                if (*calls >= kBoundWarmCalls) {
+                    break;
+                }
+                if (!warmBounds(cache, child, depth - 1, calls, cancelled)) {
+                    return false;
+                }
+            }
+        }
+        if (cancelled()) {
+            return false;
+        }
+        ++*calls;
+        cache->ComputeUntransformedBound(prim);
+
+        return true;
+    }
+
+    const std::size_t kPayloadWalkPollEvery = 1024;
+
+    // Load rules alone cannot tell, as they name paths whether or not a payload sits there. Each
+    // prototype is walked once rather than through every instance proxy of it.
+    bool
+    findUnloadedPayloadBelow(const PXR_NS::UsdPrim& prim,
+                             const std::function<bool()>& cancelled,
+                             bool* found)
+    {
+        *found = false;
+        if (prim.GetStage()->GetLoadRules().IsLoadedWithAllDescendants(prim.GetPath())) {
+            return true;
+        }
+        const PXR_NS::Usd_PrimFlagsPredicate predicate = PXR_NS::UsdPrimIsActive && PXR_NS::UsdPrimIsDefined && !PXR_NS::UsdPrimIsAbstract;
+        std::vector<PXR_NS::UsdPrim> roots { prim.IsInstanceProxy() ? prim.GetPrimInPrototype() : prim };
+        std::set<PXR_NS::SdfPath> prototypes;
+        std::size_t visited = 0;
+
+        while (!roots.empty()) {
+            const PXR_NS::UsdPrim root = roots.back();
+            roots.pop_back();
+            for (const PXR_NS::UsdPrim& below : PXR_NS::UsdPrimRange(root, predicate)) {
+                if (((++visited % kPayloadWalkPollEvery) == 0) && cancelled()) {
+                    return false;
+                }
+                if (isUnloadedPayload(below)) {
+                    *found = true;
+
+                    return true;
+                }
+                if (below.IsInstance()) {
+                    const PXR_NS::UsdPrim prototype = below.GetPrototype();
+                    if (prototype && prototypes.insert(prototype.GetPath()).second) {
+                        roots.push_back(prototype);
+                    }
+                }
+            }
+        }
+
+        return true;
+    }
+} // anonymous namespace
+
+bool
+computeBounds(const PXR_NS::UsdStageRefPtr& stage,
+              const std::string& primPath,
+              double timeCode,
+              const std::function<bool()>& cancelled,
+              SceneComputedBounds* bounds)
+{
+    *bounds = SceneComputedBounds();
+    const PXR_NS::UsdPrim prim = (stage && PXR_NS::SdfPath::IsValidPathString(primPath)) ? stage->GetPrimAtPath(PXR_NS::SdfPath(primPath)) : PXR_NS::UsdPrim();
+
+    if (!prim || !prim.IsA<PXR_NS::UsdGeomXformable>()) {
+        return !cancelled();
+    }
+    PXR_NS::UsdGeomBBoxCache cache(PXR_NS::UsdTimeCode(timeCode), boundPurposes(), /*useExtentsHint*/ true);
+    int calls = 0;
+
+    if (!warmBounds(&cache, prim, kBoundWarmDepth, &calls, cancelled)) {
+        return false;
+    }
+    const PXR_NS::GfRange3d local = cache.ComputeUntransformedBound(prim).ComputeAlignedRange();
+    if (local.IsEmpty()) {
+        return !cancelled();
+    }
+    if (cancelled()) {
+        return false;
+    }
+    const PXR_NS::GfRange3d world = cache.ComputeWorldBound(prim).ComputeAlignedRange();
+    if (!findUnloadedPayloadBelow(prim, cancelled, &bounds->loadedPrimsOnly)) {
+        return false;
+    }
+    bounds->local = local;
+    bounds->world = world;
+
+    return true;
+}
+
+bool
 decomposeTransform(const PXR_NS::VtValue& value,
                    PXR_NS::VtValue* translate,
                    PXR_NS::VtValue* rotate,
@@ -4268,12 +4374,17 @@ decomposeTransform(const PXR_NS::VtValue& value,
     PXR_NS::GfMatrix4d r, u, p;
     PXR_NS::GfVec3d s, t;
 
-    matrix.Factor(&r, &s, &u, &t, &p);
+    *translate = PXR_NS::VtValue(matrix.ExtractTranslation());
+    if (!matrix.Factor(&r, &s, &u, &t, &p)) {
+        *rotate = PXR_NS::VtValue();
+        *scale = PXR_NS::VtValue();
+
+        return true;
+    }
     const PXR_NS::GfMatrix4d stretch = r * PXR_NS::GfMatrix4d(1.).SetScale(s) * r.GetTranspose();
     // Decompose() takes the axis applied last first, and XYZ applies X first.
     const PXR_NS::GfVec3d angles = u.ExtractRotation().Decompose(PXR_NS::GfVec3d::ZAxis(), PXR_NS::GfVec3d::YAxis(), PXR_NS::GfVec3d::XAxis());
 
-    *translate = PXR_NS::VtValue(matrix.ExtractTranslation());
     *rotate = PXR_NS::VtValue(PXR_NS::GfVec3d(angles[2], angles[1], angles[0]));
     *scale = PXR_NS::VtValue(PXR_NS::GfVec3d(stretch[0][0], stretch[1][1], stretch[2][2]));
 
@@ -4520,89 +4631,95 @@ flattenPropertyInto(const PXR_NS::UsdStageRefPtr& definition,
 }
 
 namespace {
+    // The composed tree rather than the authored sublayer paths: it leaves muted layers out,
+    // resolves expression variables, and carries the offsets composition applied.
     void
-    appendLayerRows(const PXR_NS::SdfLayerHandle& layer,
-                    const std::string& identifier,
-                    const PXR_NS::SdfLayerOffset& offset,
-                    int depth,
-                    const PXR_NS::SdfPath& specPath,
-                    std::set<const void*>* path,
-                    std::vector<SceneLayerStackRow>* rows)
+    appendLayerTreeRows(const PXR_NS::SdfLayerTreeHandle& tree,
+                        const PXR_NS::SdfLayerOffset& offset,
+                        int depth,
+                        const PXR_NS::SdfPath& specPath,
+                        std::vector<SceneLayerStackRow>* rows)
     {
+        if (!tree) {
+            return;
+        }
+        const PXR_NS::SdfLayerHandle& layer = tree->GetLayer();
+        const PXR_NS::SdfLayerOffset layerOffset = offset * tree->GetOffset();
         SceneLayerStackRow row;
 
         row.depth = depth;
-        row.layerIdentifier = layer ? layer->GetIdentifier() : identifier;
+        row.layerIdentifier = layer ? layer->GetIdentifier() : std::string();
         row.owner = getLayerOwner(layer);
-        row.offset = offset.GetOffset();
-        row.scale = offset.GetScale();
+        row.offset = layerOffset.GetOffset();
+        row.scale = layerOffset.GetScale();
         row.holdsSpec = layer && !specPath.IsEmpty() && layer->HasSpec(specPath);
         rows->push_back(std::move(row));
-        // A sublayer cycle would otherwise never end; USD reports it, the rows stop at it.
-        if (!layer || !path->insert(get_pointer(layer)).second) {
-            return;
+        for (const PXR_NS::SdfLayerTreeHandle& child : tree->GetChildTrees()) {
+            appendLayerTreeRows(child, offset, depth + 1, specPath, rows);
         }
-        int index = 0;
-        for (const std::string& subLayerPath : layer->GetSubLayerPaths()) {
-            const PXR_NS::SdfLayerHandle subLayer = PXR_NS::SdfLayer::FindRelativeToLayer(layer, subLayerPath);
-            appendLayerRows(subLayer, subLayerPath, offset * layer->GetSubLayerOffset(index), depth + 1, specPath, path, rows);
-            ++index;
-        }
-        path->erase(get_pointer(layer));
     }
 
     void
-    appendLayerStackRows(const PXR_NS::SdfLayerHandle& sessionLayer,
-                         const PXR_NS::SdfLayerHandle& rootLayer,
+    appendLayerStackRows(const PXR_NS::PcpLayerStackPtr& layerStack,
                          const PXR_NS::SdfLayerOffset& offset,
                          int depth,
                          const PXR_NS::SdfPath& specPath,
                          std::vector<SceneLayerStackRow>* rows)
     {
-        std::set<const void*> path;
+        if (layerStack) {
+            appendLayerTreeRows(layerStack->GetSessionLayerTree(), offset, depth, specPath, rows);
+            appendLayerTreeRows(layerStack->GetLayerTree(), offset, depth, specPath, rows);
+        }
+    }
 
-        if (sessionLayer) {
-            appendLayerRows(sessionLayer, std::string(), offset, depth, specPath, &path, rows);
+    PXR_NS::UsdPrim
+    layerStackPrim(const PXR_NS::UsdStageRefPtr& stage,
+                   const std::string& primPath)
+    {
+        if (!stage || !PXR_NS::SdfPath::IsValidPathString(primPath)) {
+            return PXR_NS::UsdPrim();
         }
-        if (rootLayer) {
-            appendLayerRows(rootLayer, std::string(), offset, depth, specPath, &path, rows);
-        }
+
+        return stage->GetPrimAtPath(PXR_NS::SdfPath(primPath));
     }
 } // anonymous namespace
 
-bool
-getLayerStackRows(const PXR_NS::UsdStageRefPtr& stage,
-                  const std::string& primPath,
-                  std::size_t branch,
-                  std::vector<SceneLayerStackRow>* rows)
+void
+getStageLayerStackRows(const PXR_NS::UsdStageRefPtr& stage,
+                       const std::string& primPath,
+                       std::vector<SceneLayerStackRow>* rows)
 {
     if (!stage) {
-        return false;
+        return;
     }
-    const bool validPath = PXR_NS::SdfPath::IsValidPathString(primPath);
-    const PXR_NS::UsdPrim prim = validPath ? stage->GetPrimAtPath(PXR_NS::SdfPath(primPath)) : PXR_NS::UsdPrim();
+    const PXR_NS::UsdPrim prim = layerStackPrim(stage, primPath);
+    const PXR_NS::SdfPath specPath = (prim && !prim.IsPseudoRoot()) ? prim.GetPath() : PXR_NS::SdfPath();
+    // Every prim's root node, the pseudo-root's included, sits in the stage's own layer stack.
+    const PXR_NS::PcpNodeRef root = stage->GetPseudoRoot().GetPrimIndex().GetRootNode();
 
-    if (branch == 0) {
-        const PXR_NS::SdfPath specPath = (prim && !prim.IsPseudoRoot()) ? prim.GetPath() : PXR_NS::SdfPath();
-        appendLayerStackRows(stage->GetSessionLayer(), stage->GetRootLayer(), PXR_NS::SdfLayerOffset(), 0, specPath, rows);
-
-        return true;
+    if (root) {
+        appendLayerStackRows(root.GetLayerStack(), PXR_NS::SdfLayerOffset(), 0, specPath, rows);
     }
+}
+
+void
+getArcLayerStackRows(const PXR_NS::UsdStageRefPtr& stage,
+                     const std::string& primPath,
+                     std::vector<SceneLayerStackRow>* rows)
+{
+    const PXR_NS::UsdPrim prim = layerStackPrim(stage, primPath);
+
     if (!prim || prim.IsPseudoRoot() || prim.IsPrototype()) {
-        return false;
+        return;
     }
     const PXR_NS::UsdPrim composed = prim.IsInstanceProxy() ? prim.GetPrimInPrototype() : prim;
     PXR_NS::UsdPrimCompositionQuery query(composed);
     std::set<const void*> listed;
-    std::size_t index = 0;
 
     for (const PXR_NS::UsdPrimCompositionQueryArc& arc : query.GetCompositionArcs()) {
         const PXR_NS::PcpNodeRef node = arc.GetTargetNode();
         const PXR_NS::PcpLayerStackPtr layerStack = node.GetLayerStack();
         if (!layerStack || !listed.insert(get_pointer(layerStack)).second || (arc.GetArcType() == PXR_NS::PcpArcTypeRoot)) {
-            continue;
-        }
-        if (++index < branch) {
             continue;
         }
         SceneLayerStackRow header;
@@ -4613,22 +4730,24 @@ getLayerStackRows(const PXR_NS::UsdStageRefPtr& stage,
         header.offset = offset.GetOffset();
         header.scale = offset.GetScale();
         rows->push_back(std::move(header));
-        const PXR_NS::PcpLayerStackIdentifier& identifier = layerStack->GetIdentifier();
-        appendLayerStackRows(identifier.sessionLayer, identifier.rootLayer, offset, 1, node.GetPath(), rows);
-
-        return true;
+        appendLayerStackRows(layerStack, offset, 1, node.GetPath(), rows);
     }
-
-    return false;
 }
 
-bool
-getLayerStackRows(const SceneStage& stage,
-                  const std::string& primPath,
-                  std::size_t branch,
-                  std::vector<SceneLayerStackRow>* rows)
+void
+getStageLayerStackRows(const SceneStage& stage,
+                       const std::string& primPath,
+                       std::vector<SceneLayerStackRow>* rows)
 {
-    return getLayerStackRows(stage.getStage(), primPath, branch, rows);
+    getStageLayerStackRows(stage.getStage(), primPath, rows);
+}
+
+void
+getArcLayerStackRows(const SceneStage& stage,
+                     const std::string& primPath,
+                     std::vector<SceneLayerStackRow>* rows)
+{
+    getArcLayerStackRows(stage.getStage(), primPath, rows);
 }
 
 std::vector<const void*>

@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <functional>
 #include <limits>
 #include <string>
 #include <vector>
@@ -568,6 +569,22 @@ TEST_F(SceneProvenanceTest, ComputedRowsReadTransformsBoundsVisibilityAndMateria
                                         "}\n"
                                         "def Xform \"Blocked\" {\n"
                                         "    custom double size = None\n"
+                                        "    custom double pulse.timeSamples = { 1: 5, 2: None }\n"
+                                        "}\n"
+                                        "def Sphere \"Unsized\" {\n"
+                                        "    double radius = None\n"
+                                        "}\n"
+                                        "def Camera \"Shot\" { }\n"
+                                        "def Xform \"Turned\" {\n"
+                                        "    double3 xformOp:translate = (4, 5, 6)\n"
+                                        "    float3 xformOp:rotateXYZ = (10, 20, 30)\n"
+                                        "    float3 xformOp:scale = (2, 3, 4)\n"
+                                        "    uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateXYZ\", \"xformOp:scale\"]\n"
+                                        "}\n"
+                                        "def Xform \"Flat\" {\n"
+                                        "    double3 xformOp:translate = (7, 8, 9)\n"
+                                        "    float3 xformOp:scale = (1, 0, 1)\n"
+                                        "    uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:scale\"]\n"
                                         "}\n"));
     SceneStage stage;
     stage.sync(SceneOps::appendLayer(ScenePayload(), layer, 0x5ce0b6ULL));
@@ -581,14 +598,28 @@ TEST_F(SceneProvenanceTest, ComputedRowsReadTransformsBoundsVisibilityAndMateria
     ASSERT_TRUE(row.value.IsHolding<PXR_NS::GfMatrix4d>());
     expectVec3(PXR_NS::GfVec3d(0., 0., 0.), row.value.UncheckedGet<PXR_NS::GfMatrix4d>().ExtractTranslation());
 
-    ASSERT_TRUE(SceneOps::readComputed(stage, "/Parent/Ball", 1., 24., SceneOps::eSceneComputedWorldBound, &row));
-    ASSERT_TRUE(row.value.IsHolding<PXR_NS::GfRange3d>());
-    expectVec3(PXR_NS::GfVec3d(-1., 0., 1.), row.value.UncheckedGet<PXR_NS::GfRange3d>().GetMin());
-    expectVec3(PXR_NS::GfVec3d(3., 4., 5.), row.value.UncheckedGet<PXR_NS::GfRange3d>().GetMax());
-    EXPECT_FALSE(row.loadedPrimsOnly);
-    ASSERT_TRUE(SceneOps::readComputed(stage, "/Parent/Ball", 1., 24., SceneOps::eSceneComputedLocalBound, &row));
-    ASSERT_TRUE(row.value.IsHolding<PXR_NS::GfRange3d>());
-    expectVec3(PXR_NS::GfVec3d(-2., -2., -2.), row.value.UncheckedGet<PXR_NS::GfRange3d>().GetMin());
+    const std::function<bool()> never = []() { return false; };
+    SceneOps::SceneComputedBounds bounds;
+    EXPECT_TRUE(SceneOps::mayHaveBounds(stage, "/Parent/Ball"));
+    EXPECT_TRUE(SceneOps::mayHaveBounds(stage, "/Parent"));
+    ASSERT_TRUE(SceneOps::computeBounds(stage.getStage(), "/Parent/Ball", 1., never, &bounds));
+    ASSERT_FALSE(bounds.world.IsEmpty());
+    expectVec3(PXR_NS::GfVec3d(-1., 0., 1.), bounds.world.GetMin());
+    expectVec3(PXR_NS::GfVec3d(3., 4., 5.), bounds.world.GetMax());
+    expectVec3(PXR_NS::GfVec3d(-2., -2., -2.), bounds.local.GetMin());
+    EXPECT_FALSE(bounds.loadedPrimsOnly);
+    ASSERT_TRUE(SceneOps::computeBounds(stage.getStage(), "/Parent", 1., never, &bounds));
+    expectVec3(PXR_NS::GfVec3d(-1., 0., 1.), bounds.world.GetMin());
+    expectVec3(PXR_NS::GfVec3d(-2., -2., -2.), bounds.local.GetMin());
+
+    // A prim with no geometry has no bound rather than an empty range to show.
+    for (const char* empty : { "/Hidden/Child", "/Shot", "/Looks" }) {
+        EXPECT_FALSE(SceneOps::mayHaveBounds(stage, empty)) << empty;
+        ASSERT_TRUE(SceneOps::computeBounds(stage.getStage(), empty, 1., never, &bounds)) << empty;
+        EXPECT_TRUE(bounds.world.IsEmpty()) << empty;
+        EXPECT_TRUE(bounds.local.IsEmpty()) << empty;
+    }
+    EXPECT_FALSE(SceneOps::computeBounds(stage.getStage(), "/Parent", 1., []() { return true; }, &bounds));
 
     PXR_NS::VtValue translate, rotate, scale;
     ASSERT_TRUE(SceneOps::readComputed(stage, "/Parent/Ball", 1., 24., SceneOps::eSceneComputedWorldTransform, &row));
@@ -599,8 +630,26 @@ TEST_F(SceneProvenanceTest, ComputedRowsReadTransformsBoundsVisibilityAndMateria
     expectVec3(PXR_NS::GfVec3d(1., 1., 1.), scale.UncheckedGet<PXR_NS::GfVec3d>());
     EXPECT_FALSE(SceneOps::decomposeTransform(PXR_NS::VtValue(1.), &translate, &rotate, &scale));
 
+    ASSERT_TRUE(SceneOps::readComputed(stage, "/Turned", 1., 24., SceneOps::eSceneComputedLocalTransform, &row));
+    ASSERT_TRUE(SceneOps::decomposeTransform(row.value, &translate, &rotate, &scale));
+    ASSERT_TRUE(translate.IsHolding<PXR_NS::GfVec3d>() && rotate.IsHolding<PXR_NS::GfVec3d>() && scale.IsHolding<PXR_NS::GfVec3d>());
+    const PXR_NS::GfVec3d turnedRotate = rotate.UncheckedGet<PXR_NS::GfVec3d>();
+    const PXR_NS::GfVec3d turnedScale = scale.UncheckedGet<PXR_NS::GfVec3d>();
+    expectVec3(PXR_NS::GfVec3d(4., 5., 6.), translate.UncheckedGet<PXR_NS::GfVec3d>());
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_NEAR(10. * (i + 1), turnedRotate[i], 1e-4) << i;
+        EXPECT_NEAR(2. + i, turnedScale[i], 1e-5) << i;
+    }
+
+    // A zero scale leaves no rotation to extract, so only the translate is reported.
+    ASSERT_TRUE(SceneOps::readComputed(stage, "/Flat", 1., 24., SceneOps::eSceneComputedLocalTransform, &row));
+    ASSERT_TRUE(SceneOps::decomposeTransform(row.value, &translate, &rotate, &scale));
+    ASSERT_TRUE(translate.IsHolding<PXR_NS::GfVec3d>());
+    expectVec3(PXR_NS::GfVec3d(7., 8., 9.), translate.UncheckedGet<PXR_NS::GfVec3d>());
+    EXPECT_TRUE(rotate.IsEmpty());
+    EXPECT_TRUE(scale.IsEmpty());
+
     EXPECT_FALSE(SceneOps::readComputed(stage, "/Looks", 1., 24., SceneOps::eSceneComputedWorldTransform, &row));
-    EXPECT_FALSE(SceneOps::readComputed(stage, "/Looks", 1., 24., SceneOps::eSceneComputedWorldBound, &row));
     EXPECT_TRUE(SceneOps::readComputed(stage, "/Looks", 1., 24., SceneOps::eSceneComputedVisibility, &row));
     EXPECT_FALSE(SceneOps::readComputed(stage, "/Looks/Red", 1., 24., SceneOps::eSceneComputedVisibility, &row));
     EXPECT_FALSE(SceneOps::readComputed(stage, "/Missing", 1., 24., SceneOps::eSceneComputedVisibility, &row));
@@ -628,7 +677,20 @@ TEST_F(SceneProvenanceTest, ComputedRowsReadTransformsBoundsVisibilityAndMateria
     EXPECT_TRUE(attribute.value.IsEmpty());
     ASSERT_TRUE(SceneOps::readAttribute(stage, "/Parent/Ball", "radius", 1., 24., &attribute));
     EXPECT_FALSE(attribute.blocked);
-    EXPECT_EQ(0u, attribute.numTimeSamples);
+    EXPECT_EQ(SceneOps::eSceneValueSourceDefault, attribute.source);
+
+    // A blocked default still resolves to the schema's fallback, and says it is blocked.
+    ASSERT_TRUE(SceneOps::readAttribute(stage, "/Unsized", "radius", 1., 24., &attribute));
+    EXPECT_TRUE(attribute.blocked);
+    EXPECT_EQ(SceneOps::eSceneValueSourceFallback, attribute.source);
+
+    ASSERT_TRUE(SceneOps::readAttribute(stage, "/Blocked", "pulse", 1., 24., &attribute));
+    EXPECT_FALSE(attribute.blocked);
+    EXPECT_EQ(SceneOps::eSceneValueSourceTimeSamples, attribute.source);
+    ASSERT_TRUE(SceneOps::readAttribute(stage, "/Blocked", "pulse", 2., 24., &attribute));
+    EXPECT_TRUE(attribute.blocked);
+    EXPECT_EQ(SceneOps::eSceneValueSourceTimeSamples, attribute.source);
+    EXPECT_TRUE(attribute.value.IsEmpty());
 }
 
 TEST_F(SceneProvenanceTest, ValueClipsReportTheirSourceAndSamples)
@@ -657,6 +719,7 @@ TEST_F(SceneProvenanceTest, ValueClipsReportTheirSourceAndSamples)
                                    "    }\n"
                                    ") {\n"
                                    "    double size\n"
+                                   "    custom double weight = 7\n"
                                    "}\n";
     PXR_NS::SdfLayerRefPtr layer = SceneOps::createNodeLayer("SceneProvenanceTest");
     ASSERT_TRUE(layer->ImportFromString(text));
@@ -668,18 +731,19 @@ TEST_F(SceneProvenanceTest, ValueClipsReportTheirSourceAndSamples)
     EXPECT_EQ(SceneOps::eSceneValueSourceValueClips, attribute.source);
     ASSERT_TRUE(attribute.value.IsHolding<double>());
     EXPECT_DOUBLE_EQ(10., attribute.value.UncheckedGet<double>());
-    EXPECT_GT(attribute.numTimeSamples, 0u);
 
-    // Whatever USD resolves outside the clips' range, the row reports that same source and value.
+    // Past the clips' range the last clip holds its last sample.
     ASSERT_TRUE(SceneOps::readAttribute(stage, "/Prim", "size", 100., 24., &attribute));
-    const PXR_NS::UsdAttribute usdAttribute = attributeAt(stage.getStage(), "/Prim", "size");
-    ASSERT_TRUE(bool(usdAttribute));
-    const PXR_NS::UsdResolveInfoSource outside = usdAttribute.GetResolveInfo(PXR_NS::UsdTimeCode(100.)).GetSource();
-    EXPECT_EQ((outside == PXR_NS::UsdResolveInfoSourceValueClips) ? SceneOps::eSceneValueSourceValueClips : SceneOps::eSceneValueSourceDefault,
-              attribute.source);
-    PXR_NS::VtValue expected;
-    usdAttribute.Get(&expected, PXR_NS::UsdTimeCode(100.));
-    EXPECT_EQ(expected, attribute.value);
+    EXPECT_EQ(SceneOps::eSceneValueSourceValueClips, attribute.source);
+    ASSERT_TRUE(attribute.value.IsHolding<double>());
+    EXPECT_DOUBLE_EQ(40., attribute.value.UncheckedGet<double>());
+    EXPECT_FALSE(attribute.blocked);
+
+    // The manifest does not list it, so no clip applies and the authored default shows.
+    ASSERT_TRUE(SceneOps::readAttribute(stage, "/Prim", "weight", 3., 24., &attribute));
+    EXPECT_EQ(SceneOps::eSceneValueSourceDefault, attribute.source);
+    ASSERT_TRUE(attribute.value.IsHolding<double>());
+    EXPECT_DOUBLE_EQ(7., attribute.value.UncheckedGet<double>());
 
     const std::vector<double> timeCodes = SceneOps::getTimeSampleCodes(stage, "/Prim", "size");
     EXPECT_NE(timeCodes.end(), std::find(timeCodes.begin(), timeCodes.end(), 1.));
@@ -722,7 +786,6 @@ TEST_F(SceneProvenanceTest, TimeSamplesAndPropertyMetadataReadByPath)
     SceneOps::ScenePrimAttribute attribute;
     ASSERT_TRUE(SceneOps::readAttribute(stage, "/Prim", "animated", 1., 24., &attribute));
     EXPECT_EQ(SceneOps::eSceneValueSourceTimeSamples, attribute.source);
-    EXPECT_EQ(3u, attribute.numTimeSamples);
 
     SceneOps::ScenePrimMetadata metadata;
     ASSERT_TRUE(SceneOps::readPropertyMetadata(stage, "/Prim", "animated", &metadata));
@@ -771,7 +834,7 @@ TEST_F(SceneProvenanceTest, LayerStackListsNodeLayersAndArcs)
     ASSERT_TRUE(bool(stage));
 
     std::vector<SceneOps::SceneLayerStackRow> rows;
-    ASSERT_TRUE(SceneOps::getLayerStackRows(stage, "/World/Box", 0, &rows));
+    SceneOps::getStageLayerStackRows(stage, "/World/Box", &rows);
     std::size_t editRow = rows.size();
     std::size_t fileRow = rows.size();
     for (std::size_t i = 0; i < rows.size(); ++i) {
@@ -790,8 +853,9 @@ TEST_F(SceneProvenanceTest, LayerStackListsNodeLayersAndArcs)
     EXPECT_GT(rows[fileRow].depth, 0);
 
     rows.clear();
-    ASSERT_TRUE(SceneOps::getLayerStackRows(stage, "/World/Box", 1, &rows));
+    SceneOps::getArcLayerStackRows(stage, "/World/Box", &rows);
     ASSERT_GE(rows.size(), 2u);
+    EXPECT_EQ(1, std::count_if(rows.begin(), rows.end(), [](const SceneOps::SceneLayerStackRow& row) { return row.isArc; }));
     EXPECT_TRUE(rows[0].isArc);
     EXPECT_EQ(ScenePrimArc::eReference, rows[0].arcType);
     EXPECT_EQ("/World/Ball", rows[0].arcTarget);
@@ -800,13 +864,14 @@ TEST_F(SceneProvenanceTest, LayerStackListsNodeLayersAndArcs)
     ASSERT_NE(rows.end(), referenced);
     EXPECT_TRUE(referenced->holdsSpec);
     EXPECT_GT(referenced->depth, 0);
-    EXPECT_FALSE(SceneOps::getLayerStackRows(stage, "/World/Box", 2, &rows));
 
     rows.clear();
-    ASSERT_TRUE(SceneOps::getLayerStackRows(stage, std::string(), 0, &rows));
+    SceneOps::getStageLayerStackRows(stage, std::string(), &rows);
     EXPECT_FALSE(rows.empty());
     for (const SceneOps::SceneLayerStackRow& row : rows) {
         EXPECT_FALSE(row.holdsSpec);
     }
-    EXPECT_FALSE(SceneOps::getLayerStackRows(stage, std::string(), 1, &rows));
+    rows.clear();
+    SceneOps::getArcLayerStackRows(stage, std::string(), &rows);
+    EXPECT_TRUE(rows.empty());
 }

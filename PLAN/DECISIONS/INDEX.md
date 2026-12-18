@@ -174,3 +174,4 @@
 - [2026-12-15 F26 UAT round 2](2026-12-15-f26-uat-round-2.md) — not accepted: Cycles dome orientation, MoonRay transmission, MoonRay subdiv black, opacity, diffuse alpha docs
 - 2026-12-15 — overlay-press-falls-through: slot owner first, unconsumed presses fall through to other drawn overlays via their own warp maps; box select owner-only → DECISIONS/2026-12-15-overlay-press-falls-through.md
 - 2026-12-18 — f26-uat-round-3: F26 not accepted yet; renderer material settings (MoonRay casts_caustics, priority, ...) become a new F26 member, as a separate render-settings override node (user) → DECISIONS/2026-12-18-f26-uat-round-3.md
+- 2026-12-18 — f35-uat-round-1-redesign: F35 not accepted; pyro becomes a microsolver block, guides/post/bake become general nodes, presets become toolbar toolsets under a top-level Pyro entry (user) → DECISIONS/2026-12-18-f35-uat-round-1-redesign.md

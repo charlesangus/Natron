@@ -659,3 +659,9 @@ The release `Tests/Tests` link was killed with `ld terminated with signal 9` (ru
 - once in M579 - USD Value Clip Sequences' gate 2, run 50312460511.
 
 Before this it was occasional. The Tests binary may now be close to the runner's memory limit. Worth reducing link memory: `-Wl,--no-keep-memory`, fewer parallel link jobs, or splitting the Tests binary.
+
+### 2026-12-18 — flake: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly (natron-executor-6)
+- type: change-request
+- refs: M579
+- Failed in M571 gate 1 (1.21 s against a 1 s limit) and failed on retry in M579 gate 3 (run of 9954244df1), on F38-based branches. It is a runner-timing check with no relation to the milestones it hit. Either widen the budget for loaded runners or measure abort latency relative to a calibration.
+- USDRenderAovTest.TheLayersAndHashFollowTheRenderVarsOfTheRenderer also failed once in M579 gate 3, passing on retry.

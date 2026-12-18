@@ -60,6 +60,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Generator/LensFlare.h"
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/LensDatabase.h"
 #include "Engine/Optics/Paraxial.h"
@@ -423,6 +424,52 @@ LensBrowser::addPreviewProvider(const QString& name,
                                 const PreviewProvider& provider)
 {
     previewProviders().push_back(NamedProvider { name, provider });
+}
+
+namespace {
+
+constexpr int kFlarePreviewWidth = 480;
+constexpr int kFlarePreviewHeight = 270;
+
+unsigned char
+displayByte(float linear)
+{
+    const double v = std::isfinite(linear) ? std::clamp((double)linear, 0., 1.) : 0.;
+    const double encoded = v <= 0.0031308 ? 12.92 * v : 1.055 * std::pow(v, 1. / 2.4) - 0.055;
+
+    return (unsigned char)std::lround(encoded * 255.);
+}
+
+QImage
+renderFlarePreview(const Optics::Prescription& lens,
+                   const Optics::LensPreviewContext& context,
+                   const QSize&,
+                   const std::atomic<bool>& cancelled)
+{
+    std::vector<float> rgb;
+    const auto aborted = [&cancelled]() { return cancelled.load(); };
+
+    if (!LensFlare::renderPreview(lens, context, kFlarePreviewWidth, kFlarePreviewHeight, aborted, &rgb)) {
+        return QImage();
+    }
+    QImage image(kFlarePreviewWidth, kFlarePreviewHeight, QImage::Format_RGB888);
+    for (int y = 0; y < kFlarePreviewHeight; ++y) {
+        const float* src = rgb.data() + (std::size_t)(kFlarePreviewHeight - 1 - y) * kFlarePreviewWidth * 3;
+        uchar* dst = image.scanLine(y);
+        for (int i = 0; i < kFlarePreviewWidth * 3; ++i) {
+            dst[i] = displayByte(src[i]);
+        }
+    }
+
+    return image;
+}
+
+} // namespace
+
+void
+LensBrowser::addFlarePreviewProvider()
+{
+    addPreviewProvider(QObject::tr("Flare"), renderFlarePreview);
 }
 
 LensBrowser*

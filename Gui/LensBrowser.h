@@ -72,6 +72,10 @@ public:
     static void addPreviewProvider(const QString& name,
                                    const PreviewProvider& provider);
 
+    // Adds the Flare tab: the LensFlare node's flare through the selected lens at low quality, with the
+    // lights and settings of the node the browser was opened from. Main thread only.
+    static void addFlarePreviewProvider();
+
     // Opens a browser for lens, or raises the one already open for it and gives it context.
     static LensBrowser* open(const KnobStringPtr& lens,
                              const Optics::LensPreviewContext& context = Optics::LensPreviewContext());

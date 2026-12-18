@@ -1246,6 +1246,7 @@ GuiApplicationManager::initGui(const CLArgs& args)
     NodeCreationTrace::startFromEnvironment();
 
     Optics::LensKnobs::setBrowseHandler([](const KnobStringPtr& lens, const Optics::LensPreviewContext& context) { LensBrowser::open(lens, context); });
+    LensBrowser::addFlarePreviewProvider();
     USDShaderTweak::setPickHandler([](const NodePtr& node) { ShaderTweakPicker::open(node); });
 
     return exec();

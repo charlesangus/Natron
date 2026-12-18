@@ -586,6 +586,67 @@ PhotoLibraryModel::setBackgroundThumbnailsEnabled(bool enabled)
 }
 
 void
+PhotoLibraryModel::regenerateThumbnails(const std::vector<int>& rows, const std::function<bool(int)>& visible)
+{
+    if (!_catalog) {
+        return;
+    }
+    for (const int rowIndex : rows) {
+        if (rowIndex < 0 || rowIndex >= static_cast<int>(_rows.size())) {
+            continue;
+        }
+        const Row row = _rows[rowIndex];
+        std::vector<std::int64_t> takeIds;
+        std::int64_t shownTakeId = -1;
+        if (row.takeId >= 0) {
+            takeIds.push_back(row.takeId);
+        } else {
+            std::vector<PhotoCatalog::TakeRow> takes;
+            if (!_catalog->takesOfImage(row.imageId, &takes).empty()) {
+                continue;
+            }
+            for (const PhotoCatalog::TakeRow& take : takes) {
+                takeIds.push_back(take.id);
+            }
+            if (const PhotoCatalog::TakeRow* defaultTake = PhotoCatalog::defaultTake(takes)) {
+                shownTakeId = defaultTake->id;
+            }
+        }
+        bool dropped = false;
+        for (const std::int64_t takeId : takeIds) {
+            dropped = _catalog->dropTakeThumbnails(row.imageId, takeId).empty() || dropped;
+        }
+        if (!dropped) {
+            continue;
+        }
+        const bool shown = visible(rowIndex);
+        if (row.takeId >= 0) {
+            _rendered.remove(row.takeId);
+            _renderErrors.remove(row.takeId);
+            _retryableRenderErrors.remove(row.takeId);
+            Q_EMIT dataChanged(index(rowIndex), index(rowIndex), QVector<int>({ ThumbnailErrorRole, Qt::ToolTipRole, Qt::DecorationRole, ThumbnailRole }));
+            if (shown) {
+                _renderer.request(row.imageId, row.takeId);
+            } else {
+                _renderer.requestBackground(row.imageId, row.takeId);
+            }
+        } else {
+            dropRendered(row.imageId);
+            Q_EMIT dataChanged(index(rowIndex), index(rowIndex), QVector<int>({ ThumbnailErrorRole, Qt::ToolTipRole, Qt::DecorationRole, ThumbnailRole }));
+            if (shown) {
+                _renderer.request(row.imageId, PhotoThumbnailRenderer::kDefaultTake);
+            }
+            for (const std::int64_t takeId : takeIds) {
+                if (!shown || takeId != shownTakeId) {
+                    _renderer.requestBackground(row.imageId, takeId);
+                }
+            }
+        }
+    }
+    updateBackgroundCount();
+}
+
+void
 PhotoLibraryModel::scheduleScan(int delayMs)
 {
     if (!_scanTimer.isActive() || _scanTimer.remainingTime() > delayMs) {

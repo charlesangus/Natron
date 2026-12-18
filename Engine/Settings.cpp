@@ -726,6 +726,12 @@ Settings::initializeKnobsProjectSetup()
                                               .arg(QString::fromUtf8(NATRON_APPLICATION_NAME)));
     refreshPhotoTemplates();
     _projectsPage->addKnob(_photoDefaultTemplate);
+    _photoBackgroundThumbnails = AppManager::createKnob<KnobBool>(this, tr("Photo Background Thumbnails"));
+    _photoBackgroundThumbnails->setName("photoBackgroundThumbnails");
+    _photoBackgroundThumbnails->setHintToolTip(tr("If checked, the Photo Library renders the thumbnails of takes that have none in the "
+                                                  "background, on one low-priority process, and pauses while a viewer renders. "
+                                                  "Otherwise only the tiles on screen are rendered."));
+    _projectsPage->addKnob(_photoBackgroundThumbnails);
 
     _autoPreviewEnabledForNewProjects = AppManager::createKnob<KnobBool>( this, tr("Auto-preview enabled by default for new projects") );
     _autoPreviewEnabledForNewProjects->setName("enableAutoPreviewNewProjects");
@@ -2182,6 +2188,7 @@ Settings::setDefaultValues()
     _developRawDemosaic->setDefaultValue(0);
     _developRawDenoise->setDefaultValue(false);
     _photoDefaultTemplate->setDefaultValue(0);
+    _photoBackgroundThumbnails->setDefaultValue(true);
     _autoPreviewEnabledForNewProjects->setDefaultValue(true, 0);
     _fixPathsOnProjectPathChanged->setDefaultValue(true);
 
@@ -4292,6 +4299,19 @@ Settings::setRenderOnEditingFinishedOnly(bool render)
 {
     _renderOnEditingFinished->setValue(render);
     saveSetting(_renderOnEditingFinished.get());
+}
+
+bool
+Settings::getPhotoBackgroundThumbnails() const
+{
+    return _photoBackgroundThumbnails->getValue();
+}
+
+void
+Settings::setPhotoBackgroundThumbnails(bool enabled)
+{
+    _photoBackgroundThumbnails->setValue(enabled);
+    saveSetting(_photoBackgroundThumbnails.get());
 }
 
 std::string

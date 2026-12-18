@@ -561,6 +561,8 @@ struct PhotoLibraryPanel::Implementation {
     QAction* actionCopyDevelop = nullptr;
     QAction* actionPasteDevelop = nullptr;
     QAction* actionUndoPasteDevelop = nullptr;
+    QAction* actionBackgroundThumbnails = nullptr;
+    QAction* actionRegenerateThumbnails = nullptr;
     QPushButton* exportButton = nullptr;
     PhotoExportQueue* exportQueue = nullptr;
     bool metadataCopied = false;
@@ -626,6 +628,8 @@ struct PhotoLibraryPanel::Implementation {
     void buildUi();
     QTreeView* addSidebarSection(QSplitter* sidebar, const QString& title, const QString& objectName, QStandardItemModel* items, QToolButton* button);
     void buildActions(QMenu* menu);
+    void regenerateThumbnails();
+    void updateStatusText();
     void rebuildFolders();
     void refreshSidebar();
     void finishSidebar(QFutureWatcher<SidebarListsPtr>* finished);
@@ -1033,7 +1037,63 @@ PhotoLibraryPanel::Implementation::buildActions(QMenu* menu)
     actionUndoPasteDevelop = menu->addAction(tr("Undo Paste Develop"), panel, &PhotoLibraryPanel::undoPasteDevelop);
     actionUndoPasteDevelop->setObjectName(QStringLiteral("photoLibraryUndoPasteDevelopAction"));
     actionUndoPasteDevelop->setToolTip(tr("Deletes the versions the last Paste Develop wrote, unless they were changed since, and puts their takes back as they were."));
+    menu->addSeparator();
+    actionBackgroundThumbnails = menu->addAction(tr("Background Thumbnails"));
+    actionBackgroundThumbnails->setObjectName(QStringLiteral("photoLibraryBackgroundThumbnailsAction"));
+    actionBackgroundThumbnails->setCheckable(true);
+    actionBackgroundThumbnails->setToolTip(tr("Renders the thumbnails of takes that have none in the background, on one low-priority process, pausing while a viewer renders. The same setting as Photo Background Thumbnails in Preferences."));
+    actionRegenerateThumbnails = menu->addAction(tr("Regenerate Thumbnails"), panel, [this]() { regenerateThumbnails(); });
+    actionRegenerateThumbnails->setObjectName(QStringLiteral("photoLibraryRegenerateThumbnailsAction"));
+    actionRegenerateThumbnails->setToolTip(tr("Discards the stored thumbnails of the selected tiles' takes, or of every listed tile when none is selected, and renders them again."));
+    const SettingsPtr settings = appPTR->getCurrentSettings();
+    actionBackgroundThumbnails->setChecked(settings->getPhotoBackgroundThumbnails());
+    model->setBackgroundThumbnailsEnabled(settings->getPhotoBackgroundThumbnails());
+    QObject::connect(actionBackgroundThumbnails, &QAction::triggered, panel, [](bool checked) {
+        appPTR->getCurrentSettings()->setPhotoBackgroundThumbnails(checked);
+    });
+    QObject::connect(settings.get(), &Settings::settingChanged, panel, [this](KnobI* knob) {
+        if (!knob || knob->getName() != "photoBackgroundThumbnails") {
+            return;
+        }
+        const bool enabled = appPTR->getCurrentSettings()->getPhotoBackgroundThumbnails();
+        actionBackgroundThumbnails->setChecked(enabled);
+        model->setBackgroundThumbnailsEnabled(enabled);
+    });
+    QObject::connect(model, &PhotoLibraryModel::backgroundChanged, panel, [this]() { updateStatusText(); });
     updateState();
+}
+
+void
+PhotoLibraryPanel::Implementation::regenerateThumbnails()
+{
+    if (!catalog || busy()) {
+        return;
+    }
+    std::vector<int> rows;
+    const QModelIndexList selected = view->selectionModel()->selectedIndexes();
+    if (selected.isEmpty()) {
+        rows.reserve(static_cast<size_t>(model->rowCount()));
+        for (int row = 0; row < model->rowCount(); ++row) {
+            rows.push_back(row);
+        }
+    } else {
+        for (const QModelIndex& index : selected) {
+            rows.push_back(index.row());
+        }
+    }
+    const QRect viewport = view->viewport()->rect();
+    model->regenerateThumbnails(rows, [this, viewport](int row) { return view->visualRect(model->index(row)).intersects(viewport); });
+    updateStatusText();
+}
+
+void
+PhotoLibraryPanel::Implementation::updateStatusText()
+{
+    if (!catalog || busy() || !message.isEmpty()) {
+        return;
+    }
+    const int remaining = model->backgroundRemaining();
+    status->setText(remaining > 0 ? tr("Thumbnails: %1 left").arg(remaining) : tr("%1 items").arg(model->rowCount()));
 }
 
 void
@@ -1681,6 +1741,7 @@ PhotoLibraryPanel::Implementation::updateState()
         actionCopyDevelop->setEnabled(selected);
         actionPasteDevelop->setEnabled(selected && !copiedDevelop.empty());
         actionUndoPasteDevelop->setEnabled(open && idle && lastPaste != nullptr);
+        actionRegenerateThumbnails->setEnabled(open && idle);
     }
     panel->setProperty("natronPhotoLibraryCanUndoPaste", open && idle && lastPaste != nullptr);
     panel->setProperty("natronPhotoLibraryCatalog", catalog ? fromStd(catalog->path()) : QString());
@@ -1698,9 +1759,7 @@ PhotoLibraryPanel::Implementation::updateState()
         unknown.push_back(path.split(QLatin1Char('|'), Qt::SkipEmptyParts).join(QStringLiteral(" > ")));
     }
     filterBar->setWarning(unknown.isEmpty() ? QString() : tr("Not in the catalog, so matching no image: %1").arg(unknown.join(QStringLiteral(", "))));
-    if (open && idle && message.isEmpty()) {
-        status->setText(tr("%1 items").arg(model->rowCount()));
-    }
+    updateStatusText();
 }
 
 bool

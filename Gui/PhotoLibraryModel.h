@@ -25,6 +25,7 @@
 #include <atomic>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -156,6 +157,12 @@ public:
 
     /// Background renders waiting, not counting one under way.
     int backgroundRemaining() const { return _renderer.backgroundQueued(); }
+
+    /// Drops the stored thumbnails of the takes the rows show (an image row stands for all the takes of
+    /// its image) and renders them again: the takes of a row for which visible returns true as visible
+    /// requests, the others as background ones, which wait only while background thumbnails are on.
+    /// Without a catalog, or when the catalog is busy, a row is skipped.
+    void regenerateThumbnails(const std::vector<int>& rows, const std::function<bool(int)>& visible);
 
     /// Whether the scan has takes left to read from the catalog.
     bool backgroundScanActive() const { return _scanActive; }

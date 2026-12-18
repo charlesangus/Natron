@@ -249,6 +249,25 @@ TEST(PhotoTemplates, DefaultTemplatePreferenceIsAChoice)
     EXPECT_EQ(folder + "/warm.ntpz", settings->getPhotoDefaultTemplate());
 }
 
+TEST(PhotoTemplates, BackgroundThumbnailsPreferenceDefaultsOnAndFollowsTheKnob)
+{
+    SettingsPtr settings = appPTR->getCurrentSettings();
+    const bool saved = settings->getSaveSettings();
+    settings->setSaveSettings(false);
+    KnobBoolPtr knob = settings->getKnobByNameAndType<KnobBool>("photoBackgroundThumbnails");
+    ASSERT_TRUE(knob != nullptr);
+    EXPECT_EQ("Photo Background Thumbnails", knob->getLabel());
+    EXPECT_TRUE(knob->getDefaultValue(0));
+
+    settings->setPhotoBackgroundThumbnails(false);
+    EXPECT_FALSE(settings->getPhotoBackgroundThumbnails());
+    EXPECT_FALSE(knob->getValue());
+    settings->setPhotoBackgroundThumbnails(true);
+    EXPECT_TRUE(settings->getPhotoBackgroundThumbnails());
+
+    settings->setSaveSettings(saved);
+}
+
 TEST(PhotoTemplates, AMissingDefaultTemplateFallsBackAndKeepsItsId)
 {
     PhotoDefaultTemplateRestorer restorer;

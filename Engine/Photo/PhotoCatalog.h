@@ -541,6 +541,9 @@ public:
     /// tell when it is stale.
     std::string storeThumbnail(std::int64_t imageId, std::int64_t takeId, int longEdge, const std::string& sourceKey, const std::string& bytes);
 
+    /// Deletes the cached thumbnails of one take, so takesNeedingThumbnail finds it again. Notifies nobody.
+    std::string dropTakeThumbnails(std::int64_t imageId, std::int64_t takeId);
+
     /// A take whose Library thumbnail has not been stored.
     struct TakeThumbnailWork {
         std::int64_t imageId = 0;

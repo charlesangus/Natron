@@ -2818,6 +2818,26 @@ PhotoCatalog::takesNeedingThumbnail(std::int64_t afterTakeId, int limit, std::ve
 }
 
 std::string
+PhotoCatalog::dropTakeThumbnails(std::int64_t imageId, std::int64_t takeId)
+{
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return "The photo catalog is not open";
+    }
+    Statement drop(_db, "DELETE FROM thumbnails WHERE image_id = ?1 AND take_id = ?2");
+    if (!drop.ok()) {
+        return "Cannot edit the photo catalog: " + drop.error();
+    }
+    drop.bindInt(1, imageId);
+    drop.bindInt(2, takeId);
+    drop.step();
+    return drop.error();
+}
+
+std::string
 PhotoCatalog::storeThumbnail(std::int64_t imageId, std::int64_t takeId, int longEdge, const std::string& sourceKey, const std::string& bytes)
 {
     Lease lease(*this);

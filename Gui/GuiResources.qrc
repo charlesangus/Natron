@@ -278,7 +278,10 @@
         <file>Resources/Icons/natron/link-mult-cursor.svg</file>
         <file>Resources/Icons/natron/look-through.svg</file>
         <file>Resources/Icons/natron/kernel-arithmetic.svg</file>
+        <file>Resources/Icons/natron/kernel-constant.svg</file>
+        <file>Resources/Icons/natron/kernel-context.svg</file>
         <file>Resources/Icons/natron/kernel-logic.svg</file>
+        <file>Resources/Icons/natron/kernel-noise.svg</file>
         <file>Resources/Icons/natron/kernel-trigonometry.svg</file>
         <file>Resources/Icons/natron/kernel-vector.svg</file>
         <file>Resources/Icons/natron/loop.svg</file>

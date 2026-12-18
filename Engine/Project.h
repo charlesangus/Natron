@@ -61,10 +61,10 @@ CLANG_DIAG_ON(uninitialized)
 
 // The project's Variables page: the RFV group holding the project's Reverse-Flow Variables (see
 // RFV.h).
-#define kProjectParamRFVPage "rfvPage"
+#define kProjectParamRFVPage "variables"
 #define kProjectParamRFVPageLabel "Variables"
-#define kProjectParamRFVVariables "rfvVariables"
-#define kProjectParamRFVVariablesLabel "Variables"
+#define kProjectParamRFVVariables "projectVariables"
+#define kProjectParamRFVVariablesLabel "Project Variables"
 
 NATRON_NAMESPACE_ENTER
 

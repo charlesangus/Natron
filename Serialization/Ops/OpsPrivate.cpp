@@ -136,12 +136,12 @@ namespace OpsDetail {
         // The names of the page and group every project creates, which a load refills, saved as
         // a save of a project holding a variable has them.
         GroupKnobSerialization page;
-        page.name = "rfvPage";
+        page.name = "variables";
         page.label = "Variables";
         GroupKnobChildSerialization group;
         group.isGroup = true;
-        group.group.name = "rfvVariables";
-        group.group.label = "Variables";
+        group.group.name = "projectVariables";
+        group.group.label = "Project Variables";
         group.group.isOpened = true;
         group.group.isRFVGroup = true;
         page.children.push_back(group);
@@ -163,12 +163,12 @@ namespace OpsDetail {
     void dropEmptyProjectVariablesPage(ProjectSerialization* project)
     {
         project->userPages.remove_if([](const GroupKnobSerialization& page) {
-            if ((page.name != "rfvPage") || (page.children.size() != 1)) {
+            if ((page.name != "variables") || (page.children.size() != 1)) {
                 return false;
             }
             const GroupKnobChildSerialization& child = page.children.front();
 
-            return child.isGroup && child.group.children.empty() && (child.group.name == "rfvVariables");
+            return child.isGroup && child.group.children.empty() && (child.group.name == "projectVariables");
         });
     }
 

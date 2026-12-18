@@ -407,7 +407,7 @@ TEST_F(SplineWarpTransformTest, ThePanelLinksTransformsAndUndoRestoresThem)
     const std::vector<RotoCurvePanelHook::MenuAction> actions = hook->getItemMenuActions(std::list<RotoItemPtr> { target, follower, layer });
     bool sawLink = false;
     for (std::size_t i = 0; i < actions.size(); ++i) {
-        if (actions[i].id == "linkTransform") {
+        if (actions[i].id == "linkTransformToFirst") {
             sawLink = true;
             EXPECT_TRUE(actions[i].enabled);
         } else if (actions[i].id == "unlinkTransform") {

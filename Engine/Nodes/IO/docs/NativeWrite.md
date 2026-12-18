@@ -29,7 +29,7 @@ lives in `OiioWriteSupport.*`; the output colourspace knobs reuse
   `zipCompressionLevel`, `tileSize`, `partSplitting`, `views`,
   `colorspace`, the `ocioContext` group of `contextKey1`..`contextKey4` and
   `contextValue1`..`contextValue4`, the hidden `ocioConfigFile`
-  and `ocioWorkingSpace`, `startRender`, `metadata`, `readBack`,
+  and `ocioWorkingSpace`, `render`, `metadata`, `readBack`,
   and `reload` (a Reload button on the `readBack` row). The compression, bit-depth and per-format knobs follow the
   file name through `OiioWriteSupport::paramVisibility()`.
 - **Format.** The file always takes the input's format and pixel aspect

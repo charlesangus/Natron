@@ -273,7 +273,7 @@ try:
             colour.setValue(v, d)
         grade = create(GRADE_ID, 0, 150, opened=True)
         require(grade.connectInput(0, constant), "connect the Grade to the Constant")
-        white = grade.getParam("white")
+        white = grade.getParam("gain")
         for d in range(white.getNumDimensions()):
             white.setValueAtTime(1.0, 1, d)
             white.setValueAtTime(1.5, 25, d)

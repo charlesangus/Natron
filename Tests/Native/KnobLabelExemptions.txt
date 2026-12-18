@@ -1,544 +1,240 @@
 # Knobs whose label is not the readable form of their script name.
 # One entry per line: <pluginId|preferences> <knobName> reason: <text>
 # reason: a permanent exemption; the reason follows the colon and is required.
-Add enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Add hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-Add userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-AddLayers userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-AdjustBBox userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-AppendClip userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-AutoStraighten userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Bilateral enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Bilateral userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Bloom enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Bloom userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Blur enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Blur userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-CheckerBoard NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-CheckerBoard NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-CheckerBoard NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-CheckerBoard userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ChromaKeyer enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-ChromaKeyer userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Clamp enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Clamp hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-Clamp userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ColorBalanceRGB enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-ColorBalanceRGB hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-ColorBalanceRGB userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ColorCorrect enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-ColorCorrect hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-ColorCorrect userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ColorEqualizer enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-ColorEqualizer hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-ColorEqualizer userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ColorLookup enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-ColorLookup hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-ColorLookup userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ColorMatrix enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-ColorMatrix hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-ColorMatrix userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ColorWarp enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-ColorWarp hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-ColorWarp userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ColorWheel NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-ColorWheel NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-ColorWheel NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-ColorWheel userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Colorspace enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Colorspace hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-Colorspace userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Constant NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-Constant NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-Constant NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-Constant userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ContrastTexture enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-ContrastTexture userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-CornerPin enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-CornerPin userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Crop NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-Crop NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-Crop NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-Crop userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Cryptomatte enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Cryptomatte userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepAdd enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-DeepAdd userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepAddLayers userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepAdjustBBox userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepBlur userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepClamp enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-DeepClamp userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepColorLookup enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-DeepColorLookup userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepColorMatrix enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-DeepColorMatrix userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepCompact userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepConstant NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-DeepConstant NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-DeepConstant NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-DeepConstant userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepCopyBBox userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepCrop userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepDepthBlur userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
+Add enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Add hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+Bilateral enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Bloom enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Blur enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+CheckerBoard NatronParamFormatChoice reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+CheckerBoard NatronParamFormatPar reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+CheckerBoard NatronParamFormatSize reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+ChromaKeyer enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Clamp enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Clamp hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+ColorBalanceRGB enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+ColorBalanceRGB hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+ColorCorrect enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+ColorCorrect hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+ColorEqualizer enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+ColorEqualizer hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+ColorLookup enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+ColorLookup hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+ColorMatrix enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+ColorMatrix hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+ColorWarp enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+ColorWarp hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+ColorWheel NatronParamFormatChoice reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+ColorWheel NatronParamFormatPar reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+ColorWheel NatronParamFormatSize reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+Colorspace enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Colorspace hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+Constant NatronParamFormatChoice reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+Constant NatronParamFormatPar reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+Constant NatronParamFormatSize reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+ContrastTexture enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+CornerPin enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Crop NatronParamFormatChoice reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+Crop NatronParamFormatPar reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+Crop NatronParamFormatSize reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+Cryptomatte enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+DeepAdd enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+DeepClamp enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+DeepColorLookup enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+DeepColorMatrix enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+DeepConstant NatronParamFormatChoice reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+DeepConstant NatronParamFormatPar reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+DeepConstant NatronParamFormatSize reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
 DeepExpression expression0 reason: the label is the output channel it feeds, which is the layer's own channel name and follows the input
 DeepExpression expression1 reason: the label is the output channel it feeds, which is the layer's own channel name and follows the input
 DeepExpression expression2 reason: the label is the output channel it feeds, which is the layer's own channel name and follows the input
 DeepExpression expression3 reason: the label is the output channel it feeds, which is the layer's own channel name and follows the input
-DeepExpression userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepFromImage userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepGamma enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-DeepGamma userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepGrade enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-DeepGrade userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepHueShift enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-DeepHueShift userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepIDMatte enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-DeepIDMatte userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepInfo userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepInvert enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-DeepInvert userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepKeyMix enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-DeepKeyMix userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepMerge userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepMultiply enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-DeepMultiply userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepNoise enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-DeepNoise userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepNormalMatte enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-DeepNormalMatte userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepPositionMatte enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-DeepPositionMatte userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepPosterize enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-DeepPosterize userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepRead filename reason: the name is the host's file-parameter identifier, which readers and writers are found by
-DeepRead userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepRecolor userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepReformat NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-DeepReformat NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-DeepReformat NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-DeepReformat userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepRemoveLayers userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepSample userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepSaturation enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-DeepSaturation userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepShuffle userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepSlice userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepThinner userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepToImage userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepTransform userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepWorldPosition userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DeepWrite filename reason: the name is the host's file-parameter identifier, which readers and writers are found by
-DeepWrite startRender reason: the name is the render button every writer carries, which scripts and pipeline tools press by name; the label is the button text
-DeepWrite userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Defocus enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Defocus userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DenoiseProfiled enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-DenoiseProfiled hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-DenoiseProfiled userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Despill enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Despill hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-Despill userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Difference enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Difference userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-DirBlur enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-DirBlur userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Dissolve enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Dissolve userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-EdgeBlur enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-EdgeBlur userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-EdgeDetect enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-EdgeDetect userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-EdgeExtend enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-EdgeExtend userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ErodeDilate enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-ErodeDilate userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-FrameBlend enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-FrameBlend userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-FrameHold NatronOfxParamStringSublabelName reason: the name is the host-wide sublabel parameter that PrecompNode, the panel and OFX plug-ins also look up; the knob is hidden and its label is never shown
-FrameHold userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-FrameRange NatronOfxParamStringSublabelName reason: the name is the host-wide sublabel parameter that PrecompNode, the panel and OFX plug-ins also look up; the knob is hidden and its label is never shown
-FrameRange userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Gamma enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Gamma hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-Gamma userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoAttribBlur userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoAttribCreate userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoAttribNoise userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoAttribPromote userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoAttribRandomize userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoAttribTransfer userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoBend userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoBoolean userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoCarve userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoClean userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoConnectivity userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoConvert userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoCopyToPoints userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoCurve userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoDelete userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoDisplace userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoDivide userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoEdit userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoFile userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoFileCache startRender reason: the name is the render button every writer carries, which scripts and pipeline tools press by name; the label is the button text
-GeoFileCache userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoForEachBegin userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoForEachEnd userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoFuse userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoGroup userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoImportOBJ userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoLattice userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoMeasure userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoMerge userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoMountain userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoNormals userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoPeak userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoPointDeform userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoPolyBevel userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoPolyExtrude userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoPolyReduce userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoPrimitive userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoPython userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoRay userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoRemesh userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoResample userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoRevolve userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoScatter userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoSmooth userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoSolverBegin userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoSolverEnd userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoSort userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoSubdivide userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoSweep userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoToUSD userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoTrail userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoTransform userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoTriangulate userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoUVProject NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-GeoUVProject NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-GeoUVProject NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-GeoUVProject userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GeoWrangle userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Glow enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Glow userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-GodRays enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-GodRays userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Grade black reason: the name is the long-standing Grade script name stored in saved projects and used by pipeline scripts and tests; the label is the word artists look for
-Grade enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Grade hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-Grade userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Grade white reason: the name is the long-standing Grade script name stored in saved projects and used by pipeline scripts and tests; the label is the word artists look for
-HSVKeyer enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-HSVKeyer userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-HSVTool enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-HSVTool hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-HSVTool userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-HueCorrect enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-HueCorrect hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-HueCorrect userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-IBlur enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-IBlur userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ICornerPin enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-ICornerPin userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-IDefocus enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-IDefocus userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-IDistort enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-IDistort userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-IErodeDilate enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-IErodeDilate userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ITransform enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-ITransform userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Invert enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Invert hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-Invert userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-KeyMix enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-KeyMix userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Keyer enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Keyer userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-LensCorrect enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-LensCorrect userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-LensDistortion NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-LensDistortion NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-LensDistortion NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-LensDistortion enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-LensDistortion pfC3 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion pfC5 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion pfFile reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion pfP reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion pfSqueeze reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion pt_a reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion pt_b reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion pt_c reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion pt_d reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion pt_e reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion pt_g reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion pt_t reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Anamorphic_Squeeze reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_B_Cylindric_Bending reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Curvature_X reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Curvature_Y reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Cx02_Degree_2 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Cx04_Degree_4 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Cx06_Degree_6 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Cx22_Degree_2 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Cx24_Degree_4 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Cx26_Degree_6 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Cx44_Degree_4 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Cx46_Degree_6 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Cx66_Degree_6 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Cy02_Degree_2 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Cy04_Degree_4 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Cy06_Degree_6 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Cy22_Degree_2 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Cy24_Degree_4 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Cy26_Degree_6 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Cy44_Degree_4 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Cy46_Degree_6 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Cy66_Degree_6 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Degree_6 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Degree_8 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Distortion reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Distortion_Degree_2 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Lens_Rotation reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Phi_Cylindric_Direction reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Quartic_Distortion reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Quartic_Distortion_Degree_4 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Squeeze_X reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_Squeeze_Y reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_U_Degree_2 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_U_Degree_4 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_V_Degree_2 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_V_Degree_4 reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_custom_focus_distance_cm reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_field_of_view_xa_unit reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_field_of_view_xb_unit reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_field_of_view_ya_unit reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_field_of_view_yb_unit reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_filmback_height_cm reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_filmback_width_cm reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_focal_length_cm reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_lens_center_offset_x_cm reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_lens_center_offset_y_cm reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion tde4_pixel_aspect reason: the name is the parameter name of the third-party lens model it stores, which calibration files and pipeline scripts address by name; the label is the model's artist-facing term
-LensDistortion userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-LoopBegin userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-LoopEnd userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Median enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Median userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Merge enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Merge userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-MetadataCompare userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-MetadataContribute userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-MetadataCopy userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-MetadataModify userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-MetadataRemove userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-MetadataTimeCode userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-MetadataView userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Mirror userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Multiply enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Multiply hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-Multiply userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-NeuralDenoise enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-NeuralDenoise userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-NeuralUpscale userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-NoTimeBlur userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Noise NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-Noise NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-Noise NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-Noise userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-OCIOCDLTransform enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-OCIOCDLTransform hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-OCIOCDLTransform userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-OCIOColorSpace enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-OCIOColorSpace hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-OCIOColorSpace userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-OCIODisplay enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-OCIODisplay hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-OCIODisplay userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-OCIOFileTransform enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-OCIOFileTransform hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-OCIOFileTransform userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-OCIOLookTransform enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-OCIOLookTransform hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-OCIOLookTransform userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ParticleAttract userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ParticleAxisForce userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ParticleCollide userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ParticleDrag userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ParticleEmit userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ParticleEmitImage userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ParticleForce userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ParticleInteract userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ParticleKill userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ParticleNoise userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ParticleRender NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-ParticleRender NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-ParticleRender NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-ParticleRender userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ParticleSolverBegin userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ParticleSolverEnd userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ParticleSpeedLimit userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ParticleWind userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ParticleWrangle userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Position userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Posterize enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Posterize hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-Posterize userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Premult enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Premult hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-Premult userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-RFVRead userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-RFVSet rfvExistingVariable reason: the rfv prefix names the project variable family (the project's rfvPage and rfvVariables, saved projects, the serialisation ops and the m70 scripts address these by name), which this node mirrors
-RFVSet rfvGlobalVariables reason: the rfv prefix names the project variable family (the project's rfvPage and rfvVariables, saved projects, the serialisation ops and the m70 scripts address these by name), which this node mirrors
-RFVSet rfvPage reason: the rfv prefix names the project variable family (the project's rfvPage and rfvVariables, saved projects, the serialisation ops and the m70 scripts address these by name), which this node mirrors
-RFVSet rfvVariables reason: the rfv prefix names the project variable family (the project's rfvPage and rfvVariables, saved projects, the serialisation ops and the m70 scripts address these by name), which this node mirrors
-RFVSet userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-RFVSwitch userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Radial NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-Radial NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-Radial NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-Radial userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Ramp NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-Ramp NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-Ramp NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-Ramp userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-RawCACorrect userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-RawColorCalibration userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-RawDemosaic userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-RawDenoise userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-RawHighlights userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-RawHotPixels userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-RawInputColor userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-RawNeuralDenoise userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-RawPrepare userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-RawTemperature userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-RawToImage userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Read userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Rectangle NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-Rectangle NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-Rectangle NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-Rectangle userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Reformat NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-Reformat NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-Reformat NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-Reformat userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-RemoveLayers userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Retime userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Retouch enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Retouch userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Roto enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Roto hostMix reason: the host-provided mix is named apart from a plugin's own mix knob so the two never collide; the label "Mix" is what artists look for
-Roto userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-RotoPaint enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-RotoPaint hostMix reason: the host-provided mix is named apart from a plugin's own mix knob so the two never collide; the label "Mix" is what artists look for
-RotoPaint userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-STMap enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-STMap userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Saturation enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Saturation hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-Saturation userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Sharpen enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Sharpen hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-Sharpen userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Shuffle userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ShuffleCopy userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-SlitScan userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-SplineWarp duplicateAndLinkMenuAction reason: the label is the entry shown in the viewer's right-click menu, and the name is the <action id>MenuAction convention the curve menu and its tests address by name
-SplineWarp enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-SplineWarp linkMenuAction reason: the label is the entry shown in the viewer's right-click menu, and the name is the <action id>MenuAction convention the curve menu and its tests address by name
-SplineWarp linkTransformMenuAction reason: the label is the entry shown in the viewer's right-click menu, and the name is the <action id>MenuAction convention the curve menu and its tests address by name
-SplineWarp swapMenuAction reason: the label is the entry shown in the viewer's right-click menu, and the name is the <action id>MenuAction convention the curve menu and its tests address by name
-SplineWarp toggleBoundaryMenuAction reason: the label is the entry shown in the viewer's right-click menu, and the name is the <action id>MenuAction convention the curve menu and its tests address by name
-SplineWarp toggleCookieCutterMenuAction reason: the label is the entry shown in the viewer's right-click menu, and the name is the <action id>MenuAction convention the curve menu and its tests address by name
-SplineWarp unlinkMenuAction reason: the label is the entry shown in the viewer's right-click menu, and the name is the <action id>MenuAction convention the curve menu and its tests address by name
-SplineWarp unlinkTransformMenuAction reason: the label is the entry shown in the viewer's right-click menu, and the name is the <action id>MenuAction convention the curve menu and its tests address by name
-SplineWarp userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Switch userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Threshold enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Threshold hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-Threshold userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-TimeBlur userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-TimeOffset userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-TimeWarp userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ToneEqualizer enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-ToneEqualizer hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-ToneEqualizer userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Transform enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Transform userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-TypedPassthrough userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDApplyLook userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDAssignMaterial userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDBakeLook userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDCamera userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDCard userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDComponentGeometry userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDComponentGeometryVariants userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDComponentMaterial userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDComponentOutput startRender reason: the name is the render button every writer carries, which scripts and pipeline tools press by name; the label is the button text
-USDComponentOutput userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDConfigureLayer userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDCube userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDCylinder userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDEditPrim userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDEditTransform userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDEmissiveMaterial userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDExpandHierarchy userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDLayerBegin userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDLayerBreak userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDLayerEnd userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDLight userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDMerge userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
+DeepGamma enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+DeepGrade enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+DeepHueShift enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+DeepIDMatte enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+DeepInvert enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+DeepKeyMix enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+DeepMultiply enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+DeepNoise enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+DeepNormalMatte enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+DeepPositionMatte enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+DeepPosterize enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+DeepRead filename reason: the name is the OFX file parameter name (kOfxImageEffectFileParamName in ofxImageEffect.h), shared with OFX readers and writers
+DeepReformat NatronParamFormatChoice reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+DeepReformat NatronParamFormatPar reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+DeepReformat NatronParamFormatSize reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+DeepSaturation enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+DeepWrite filename reason: the name is the OFX file parameter name (kOfxImageEffectFileParamName in ofxImageEffect.h), shared with OFX readers and writers
+Defocus enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+DenoiseProfiled enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+DenoiseProfiled hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+Despill enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Despill hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+Difference enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+DirBlur enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Dissolve enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+EdgeBlur enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+EdgeDetect enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+EdgeExtend enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+ErodeDilate enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+FrameBlend enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+FrameHold NatronOfxParamStringSublabelName reason: the name is the Natron OFX extension sublabel parameter (ofxNatron.h) that OFX plug-ins also declare; the knob is hidden and its label is never shown
+FrameRange NatronOfxParamStringSublabelName reason: the name is the Natron OFX extension sublabel parameter (ofxNatron.h) that OFX plug-ins also declare; the knob is hidden and its label is never shown
+Gamma enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Gamma hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+GeoUVProject NatronParamFormatChoice reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+GeoUVProject NatronParamFormatPar reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+GeoUVProject NatronParamFormatSize reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+Glow enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+GodRays enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Grade enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Grade hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+HSVKeyer enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+HSVTool enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+HSVTool hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+HueCorrect enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+HueCorrect hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+IBlur enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+ICornerPin enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+IDefocus enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+IDistort enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+IErodeDilate enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+ITransform enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Invert enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Invert hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+KeyMix enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Keyer enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+LensCorrect enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+LensDistortion NatronParamFormatChoice reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+LensDistortion NatronParamFormatPar reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+LensDistortion NatronParamFormatSize reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+LensDistortion enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+LensDistortion pfC3 reason: the model prefix keeps apart the coefficients of the lens models sharing this node, only the selected model's knobs are shown, and the label is the PFBarrel model's own term
+LensDistortion pfC5 reason: the model prefix keeps apart the coefficients of the lens models sharing this node, only the selected model's knobs are shown, and the label is the PFBarrel model's own term
+LensDistortion pfFile reason: the model prefix keeps apart the coefficients of the lens models sharing this node, only the selected model's knobs are shown, and the label is the PFBarrel model's own term
+LensDistortion pfP reason: the model prefix keeps apart the coefficients of the lens models sharing this node, only the selected model's knobs are shown, and the label is the PFBarrel model's own term
+LensDistortion pfSqueeze reason: the model prefix keeps apart the coefficients of the lens models sharing this node, only the selected model's knobs are shown, and the label is the PFBarrel model's own term
+LensDistortion pt_a reason: the model prefix keeps apart the coefficients of the lens models sharing this node, only the selected model's knobs are shown, and the label is the PanoTools coefficient letter
+LensDistortion pt_b reason: the model prefix keeps apart the coefficients of the lens models sharing this node, only the selected model's knobs are shown, and the label is the PanoTools coefficient letter
+LensDistortion pt_c reason: the model prefix keeps apart the coefficients of the lens models sharing this node, only the selected model's knobs are shown, and the label is the PanoTools coefficient letter
+LensDistortion pt_d reason: the model prefix keeps apart the coefficients of the lens models sharing this node, only the selected model's knobs are shown, and the label is the PanoTools coefficient letter
+LensDistortion pt_e reason: the model prefix keeps apart the coefficients of the lens models sharing this node, only the selected model's knobs are shown, and the label is the PanoTools coefficient letter
+LensDistortion pt_g reason: the model prefix keeps apart the coefficients of the lens models sharing this node, only the selected model's knobs are shown, and the label is the PanoTools coefficient letter
+LensDistortion pt_t reason: the model prefix keeps apart the coefficients of the lens models sharing this node, only the selected model's knobs are shown, and the label is the PanoTools coefficient letter
+LensDistortion tde4_Anamorphic_Squeeze reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_B_Cylindric_Bending reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Curvature_X reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Curvature_Y reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Cx02_Degree_2 reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Cx04_Degree_4 reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Cx06_Degree_6 reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Cx22_Degree_2 reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Cx24_Degree_4 reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Cx26_Degree_6 reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Cx44_Degree_4 reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Cx46_Degree_6 reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Cx66_Degree_6 reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Cy02_Degree_2 reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Cy04_Degree_4 reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Cy06_Degree_6 reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Cy22_Degree_2 reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Cy24_Degree_4 reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Cy26_Degree_6 reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Cy44_Degree_4 reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Cy46_Degree_6 reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Cy66_Degree_6 reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Degree_6 reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Degree_8 reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Distortion reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Distortion_Degree_2 reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Lens_Rotation reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Phi_Cylindric_Direction reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Quartic_Distortion reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Quartic_Distortion_Degree_4 reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Squeeze_X reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_Squeeze_Y reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_U_Degree_2 reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_U_Degree_4 reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_V_Degree_2 reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_V_Degree_4 reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_custom_focus_distance_cm reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_field_of_view_xa_unit reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_field_of_view_xb_unit reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_field_of_view_ya_unit reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_field_of_view_yb_unit reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_filmback_height_cm reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_filmback_width_cm reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_focal_length_cm reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_lens_center_offset_x_cm reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_lens_center_offset_y_cm reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+LensDistortion tde4_pixel_aspect reason: the name is the 3DEqualizer lens model parameter identifier, tde4_ plus the model's published parameter name, and the label is that published name
+Median enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Merge enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Multiply enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Multiply hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+NeuralDenoise enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Noise NatronParamFormatChoice reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+Noise NatronParamFormatPar reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+Noise NatronParamFormatSize reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+OCIOCDLTransform enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+OCIOCDLTransform hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+OCIOColorSpace enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+OCIOColorSpace hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+OCIODisplay enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+OCIODisplay hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+OCIOFileTransform enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+OCIOFileTransform hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+OCIOLookTransform enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+OCIOLookTransform hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+ParticleRender NatronParamFormatChoice reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+ParticleRender NatronParamFormatPar reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+ParticleRender NatronParamFormatSize reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+Posterize enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Posterize hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+Premult enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Premult hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+Radial NatronParamFormatChoice reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+Radial NatronParamFormatPar reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+Radial NatronParamFormatSize reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+Ramp NatronParamFormatChoice reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+Ramp NatronParamFormatPar reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+Ramp NatronParamFormatSize reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+Rectangle NatronParamFormatChoice reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+Rectangle NatronParamFormatPar reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+Rectangle NatronParamFormatSize reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+Reformat NatronParamFormatChoice reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+Reformat NatronParamFormatPar reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+Reformat NatronParamFormatSize reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+Retouch enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Roto enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Roto hostMix reason: the host adds this knob to every node, so its name must stay apart from a plug-in's own mix parameter; the label is the plain "Mix"
+RotoPaint enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+RotoPaint hostMix reason: the host adds this knob to every node, so its name must stay apart from a plug-in's own mix parameter; the label is the plain "Mix"
+STMap enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Saturation enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Saturation hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+Sharpen enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Sharpen hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+SplineWarp enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Threshold enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Threshold hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+ToneEqualizer enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+ToneEqualizer hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+Transform enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
 USDPreviewSurface ior reason: the name is the UsdPreviewSurface input token the knob is authored to; the label is the usual acronym IOR
-USDPreviewSurface userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDProject3D userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDProjectUV NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-USDProjectUV NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-USDProjectUV NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-USDProjectUV userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDPrune userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDRead filename reason: the name is the host's file-parameter identifier, which readers and writers are found by
-USDRead userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDReference userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDRender userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDRenderSettings NatronParamFormatChoice reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-USDRenderSettings NatronParamFormatPar reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
-USDRenderSettings NatronParamFormatSize reason: the name is what Node::findPluginFormatKnobs() matches to find the format knobs
+USDProjectUV NatronParamFormatChoice reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+USDProjectUV NatronParamFormatPar reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+USDProjectUV NatronParamFormatSize reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+USDRead filename reason: the name is the OFX file parameter name (kOfxImageEffectFileParamName in ofxImageEffect.h), shared with OFX readers and writers
+USDRenderSettings NatronParamFormatChoice reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+USDRenderSettings NatronParamFormatPar reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+USDRenderSettings NatronParamFormatSize reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
 USDRenderSettings moonray reason: the name is the lowercase renderer id every MoonRay setting is prefixed with; the label is the product spelling MoonRay
 USDRenderSettings moonrayRendererDebug reason: the name is the lowercase renderer id of the debug delegate, and the label is the display name that delegate publishes
-USDRenderSettings userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDScopePrim userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDSetAttribute userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDShaderTweak userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDSphere userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDToGeo userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDVariant userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDVolume userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDVolumeMaterial userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDWrite filename reason: the name is the host's file-parameter identifier, which readers and writers are found by
-USDWrite startRender reason: the name is the render button every writer carries, which scripts and pipeline tools press by name; the label is the button text
-USDWrite userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-USDXformPrim userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Unpremult enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-Unpremult hostUnPremultBy reason: the label names the operation per node (Premult by, Unpremult by) and is checked by the GUI label test
-Unpremult userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-VDBAnalysis userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-VDBCombine userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-VDBConvert userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-VDBFromParticles userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-VDBFromPolygons userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-VDBRead userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-VDBRename userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-VDBResample userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-VDBReshapeSDF userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-VDBSmoothSDF userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-VDBWrite startRender reason: the name is the render button every writer carries, which scripts and pipeline tools press by name; the label is the button text
-VDBWrite userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-VectorBlur enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-VectorBlur userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-VectorGenerator userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-VolumeWrangle userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-Write startRender reason: the name is the render button every writer carries, which scripts and pipeline tools press by name; the label is the button text
-Write userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
-ZDefocus enableMask_Mask reason: the name is generated from the input label and prefix-matched by the footer ordering; the label is the input name shown beside the channel choice
-ZDefocus userTextArea reason: the name is a stable identifier stored in saved projects and used by pipeline and bench scripts; the label "Label" is what artists look for
+USDWrite filename reason: the name is the OFX file parameter name (kOfxImageEffectFileParamName in ofxImageEffect.h), shared with OFX readers and writers
+Unpremult enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+Unpremult hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
+VectorBlur enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+ZDefocus enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+ShaderParameter ParameterPage reason: a shader network node names each page <page>Page so it never collides with the attribute knobs, which other shader nodes name after their renderer's input tokens; the label is the page title

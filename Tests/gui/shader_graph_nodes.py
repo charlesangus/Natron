@@ -51,7 +51,7 @@ SELECTION_ZOOMS = (1.0, 0.4)
 PORT_RADIUS = 5.0
 DIAMOND_REACH = PORT_RADIUS * 1.3
 SHOWN_PORT = "diffuse_roughness"
-LABEL_KNOB = "userTextArea"
+LABEL_KNOB = "label"
 NODE_LABEL = "Skin shader for the hero character, wrapped across more than one line of the node"
 STYLED_LABEL = ('<font size="14" color="#ff8800" face="DejaVu Serif"><b>' + NODE_LABEL + '</b></font>')
 

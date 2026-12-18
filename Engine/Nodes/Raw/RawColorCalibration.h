@@ -77,11 +77,9 @@
 #define kRawColorCalibrationParamGrey "grey"
 #define kRawColorCalibrationParamNormalizeSuffix "Normalize"
 
-// The built-in presets, above the tabs.
 #define kRawColorCalibrationParamPreset "preset"
 #define kRawColorCalibrationParamApplyPreset "applyPreset"
 
-// The Spot group of the CAT tab.
 #define kRawColorCalibrationGroupSpot "spot"
 #define kRawColorCalibrationParamSpotMode "spotMode"
 #define kRawColorCalibrationParamSpotUseMixing "spotUseMixing"
@@ -93,8 +91,7 @@
 #define kRawColorCalibrationParamSpotSize "spotSize"
 #define kRawColorCalibrationParamPick "pick"
 
-// The Checker group, below the tabs. The corners are the chart's guides
-// (its white dots), in pixels of the input.
+// The corners are the chart's guides (its white dots), in pixels of the input.
 #define kRawColorCalibrationGroupChecker "checker"
 #define kRawColorCalibrationParamCheckerChart "checkerChart"
 #define kRawColorCalibrationParamCheckerOptimize "checkerOptimize"
@@ -110,7 +107,6 @@
 #define kRawColorCalibrationParamCalibrate "calibrate"
 #define kRawColorCalibrationParamValidate "validate"
 
-// The tabs.
 #define kRawColorCalibrationTabCat "CAT"
 #define kRawColorCalibrationTabRed "red"
 #define kRawColorCalibrationTabGreen "green"
@@ -314,11 +310,9 @@ struct RawColorCalibrationOp {
     RawColorCalibrationMath::Settings effectiveSettings(const KnobReader& reader,
                                                         const ImageMetadata& source) const;
 
-    // The Preset choice and Apply, on page above the tabs.
     void createPresetKnobs(KnobHolder* holder,
                            const KnobPagePtr& page);
 
-    // The Spot group, at the end of the CAT tab.
     void createSpotKnobs(KnobHolder* holder,
                          const KnobGroupPtr& tab);
 

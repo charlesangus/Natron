@@ -224,7 +224,7 @@ try:
 
     def label_text(name):
         node = app.getNode(name)
-        p = node.getParam("userTextArea") if node is not None else None
+        p = node.getParam("label") if node is not None else None
         return p.getValue() if p is not None else None
 
     def snapshot(name):

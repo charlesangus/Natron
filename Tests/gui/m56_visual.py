@@ -875,8 +875,8 @@ try:
         long_name = "Blur_" + "".join("%d" % (i % 10) for i in range(75))
         longn = create("Blur", 700, 0, long_name)
         grade = create("Grade", 0, 300, "GradeWithUserLabel")
-        user_text = grade.getParam("userTextArea")
-        if check(user_text is not None, "Grade has a user label (userTextArea) param"):
+        user_text = grade.getParam("label")
+        if check(user_text is not None, "Grade has a label param"):
             user_text.set("first line of a user label\nsecond, somewhat longer line of the user label")
         icon_node = create("IDistort", 300, 300, "IDistort with plugin icon label")
         preview = create("Blur", 700, 300, "Blur with a preview, long label")

@@ -59,7 +59,7 @@
 
 #define kNatronWriteParamReload "reload"
 
-#define kNatronWriteParamStartRender "startRender"
+#define kNatronWriteParamStartRender "render"
 
 #define kNatronWriteParamOverwrite "overwrite"
 #define kNatronWriteParamClipToRoD "clipToROD"

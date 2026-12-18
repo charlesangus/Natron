@@ -34,7 +34,7 @@ its role.
 
 Links and boundaries are made from a curve's context menu in the panel:
 
-- **Duplicate and Link** copies the one selected curve onto itself, links the original as the
+- **Duplicate And Link** copies the one selected curve onto itself, links the original as the
   source and the copy as the destination, and selects the copy. Nothing moves until the copy is
   edited. It is refused on a curve that is already linked or a boundary.
 - **Link** links two selected unlinked curves, the first selected as the source. The points of the
@@ -42,13 +42,13 @@ Links and boundaries are made from a curve's context menu in the panel:
   to best match the source's shape, so curves drawn separately, from different starting points or
   in opposite directions, can be linked. Refine the pairing with correspondences.
 - **Unlink** removes the links of the selected curves. The curves stay, with no role.
-- **Swap Source/Destination** swaps the two curves of each selected link, keeping how their
+- **Swap Source And Destination** swaps the two curves of each selected link, keeping how their
   points pair.
 - **Toggle Boundary** makes every selected curve a boundary, or none of them when they all are.
   Boundaries must be closed and unlinked.
 - **Toggle Cookie Cutter** makes every selected closed curve a cookie cutter, or none of them
   when they all are.
-- **Link Transform to First** makes every other selected curve or layer take the first one's
+- **Link Transform To First** makes every other selected curve or layer take the first one's
   transform in place of its own; the Transform Link column names it. **Unlink Transform** ends
   the links of the selected items, which keep the values they followed.
 

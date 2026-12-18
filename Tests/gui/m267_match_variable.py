@@ -127,7 +127,7 @@ try:
         app.addRFVKnob(param)
         declared = app.getProjectParam(name)
         require(declared is not None and declared.getParent() is not None
-                and declared.getParent().getScriptName() == "rfvVariables",
+                and declared.getParent().getScriptName() == "projectVariables",
                 "%s is a project variable" % name)
         ids = list(declared.getOptions())
         check(ids == list(options), "%s has the options %r (got %r)" % (name, options, ids))

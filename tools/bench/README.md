@@ -59,7 +59,7 @@ Results land in `build/bench/results-<tag>.jsonl`, logs in `build/bench/logs/`.
 ### Expression evaluation
 
 Three topologies measure Python knob expressions, each a CheckerBoard followed by N Grades in
-series whose Gain (`white`, dimension 0) is an expression:
+series whose Gain (`gain`, dimension 0) is an expression:
 
 | Topology | Expressions |
 |---|---|

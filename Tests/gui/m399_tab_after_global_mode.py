@@ -43,7 +43,7 @@ STROKE_STEP_MS = 15
 
 TARGETS = (
     ("value", "Blur", "size"),
-    ("colour", "Grade", "white"),
+    ("colour", "Grade", "gain"),
     ("group", "Transform", "rotate"),
 )
 EXITS = ("esc", "enter", "right-click", "deactivate")

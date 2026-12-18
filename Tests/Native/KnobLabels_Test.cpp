@@ -36,6 +36,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -49,12 +50,16 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Knob.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
+#include "Engine/Project.h"
 #include "Engine/Settings.h"
+#include "Serialization/NodeSerialization.h"
 
 #define NATRON_NATIVE_REGISTRY_HEADERS
 #include "NativeRegistryAll.inc"
@@ -66,6 +71,7 @@ namespace {
 
 const char* const kPreferencesId = "preferences";
 const char* const kReasonPrefix = "reason:";
+const char* const kForbiddenLabelWords[] = { "nuke", "houdini", "higx" };
 
 struct Mismatch {
     std::string owner;
@@ -212,6 +218,42 @@ collectMismatches(const std::string& owner, const std::vector<KnobIPtr>& knobs, 
     }
 }
 
+// Labels never name other applications.
+std::string
+forbiddenWordIn(const std::string& label)
+{
+    std::string lower;
+    for (const char c : label) {
+        lower += (char)std::tolower((unsigned char)c);
+    }
+    for (const char* const word : kForbiddenLabelWords) {
+        if (lower.find(word) != std::string::npos) {
+            return word;
+        }
+    }
+
+    return std::string();
+}
+
+void
+collectForbiddenLabels(const std::string& owner, const std::vector<KnobIPtr>& knobs, std::vector<Mismatch>* out)
+{
+    for (const KnobIPtr& knob : knobs) {
+        if (!knob) {
+            continue;
+        }
+        const std::string word = forbiddenWordIn(knob->getLabel());
+        if (!word.empty()) {
+            Mismatch m;
+            m.owner = owner;
+            m.name = knob->getName();
+            m.label = knob->getLabel();
+            m.expected = word;
+            out->push_back(m);
+        }
+    }
+}
+
 std::string
 exemptionKey(const std::string& owner, const std::string& name)
 {
@@ -286,7 +328,15 @@ TEST(KnobLabelsReadableName, FollowsTheRule)
     EXPECT_EQ("USD 3D Nodes Color", readableName("USD3DNodesColor"));
     EXPECT_EQ("Show 3D", readableName("show3D"));
     EXPECT_EQ("Show 3D View", readableName("show3DView"));
-    EXPECT_EQ("Size2", readableName("size2"));
+    EXPECT_EQ("Size2 X", readableName("size2X"));
+}
+
+TEST(KnobLabelsForbiddenWords, NamesNoOtherApplication)
+{
+    EXPECT_EQ("nuke", forbiddenWordIn("Nuke Compatible"));
+    EXPECT_EQ("houdini", forbiddenWordIn("Like HOUDINI"));
+    EXPECT_EQ("higx", forbiddenWordIn("higx point render"));
+    EXPECT_EQ("", forbiddenWordIn("Matrix Size"));
 }
 
 TEST(KnobLabelsGroupPrefix, MatchesAncestorPrefix)
@@ -314,7 +364,7 @@ TEST_F(KnobLabelsTest, LabelsMatchScriptNames)
     {                                                                                         \
         EffectInstancePtr effect(CLASS::BuildEffect(NodePtr()));                              \
         const NativeEffectBase* native = dynamic_cast<const NativeEffectBase*>(effect.get()); \
-        if (native && !native->nodeSpec()->internal) {                                        \
+        if (native) {                                                                         \
             ids.push_back(std::string(native->nodeSpec()->id));                               \
         }                                                                                     \
     }
@@ -323,22 +373,41 @@ TEST_F(KnobLabelsTest, LabelsMatchScriptNames)
 
     ids.push_back(PLUGINID_NATRON_ROTO);
     ids.push_back(PLUGINID_NATRON_ROTOPAINT);
+    // Of the shader network nodes only Parameter is audited: the others' knobs are named after
+    // their renderer's shader input tokens, which are not camelCase script names.
+    ids.push_back(PLUGINID_NATRON_SHADERPARAMETER);
 
     std::vector<Mismatch> mismatches;
+    std::vector<Mismatch> forbidden;
 
     for (const std::string& id : ids) {
-        NodePtr node = createNode(QString::fromStdString(id));
+        CreateNodeArgs args(id, getApp()->getProject());
+        args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
+        if (id == PLUGINID_NATRON_MISSING_PLUGIN) {
+            Serialization::NodeSerializationPtr missing = std::make_shared<Serialization::NodeSerialization>();
+            missing->scriptName = "Missing1";
+            missing->label = "Missing1";
+            missing->pluginID = "com.example.NotInstalled";
+            args.setProperty<Serialization::NodeSerializationPtr>(kCreateNodeArgsPropNodeSerialization, missing);
+        }
+        NodePtr node = getApp()->createNode(args);
         EXPECT_TRUE(bool(node)) << id;
         if (!node) {
             continue;
         }
         collectMismatches(id, node->getEffectInstance()->getKnobs_mt_safe(), &mismatches);
+        collectForbiddenLabels(id, node->getEffectInstance()->getKnobs_mt_safe(), &forbidden);
     }
 
     const SettingsPtr settings = appPTR->getCurrentSettings();
     EXPECT_TRUE(bool(settings));
     if (settings) {
         collectMismatches(kPreferencesId, settings->getKnobs_mt_safe(), &mismatches);
+        collectForbiddenLabels(kPreferencesId, settings->getKnobs_mt_safe(), &forbidden);
+    }
+
+    for (const Mismatch& m : forbidden) {
+        ADD_FAILURE() << "KNOBLABELAPP " << m.owner << " " << m.name << " " << quoted(m.label) << " names " << m.expected;
     }
 
     const char* const auditPath = std::getenv("NATRON_KNOB_LABEL_AUDIT");

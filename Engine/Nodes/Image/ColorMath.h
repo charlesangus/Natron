@@ -159,9 +159,8 @@ addLuminanceMathKnob(KnobHolder* holder,
 }
 
 /**
- * @brief The sRGB and Rec. 709 transfer functions: from_* decodes to linear, to_* encodes from
- * linear, negatives clamped to 0. The Rec. 709 pair uses the BT.2020 constants (1.0993, 0.0181)
- * rather than BT.709's (1.099, 0.018).
+ * @brief The sRGB transfer function: fromSRGB decodes to linear, toSRGB encodes from linear,
+ * negatives clamped to 0.
  **/
 inline float
 fromSRGB(float v)
@@ -183,16 +182,6 @@ toSRGB(float v)
     return 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f;
 }
 
-inline float
-fromRec709(float v)
-{
-    if (v < 0.08145f) {
-        return (v < 0.0f) ? 0.0f : v * (1.0f / 4.5f);
-    }
-
-    return std::pow((v + 0.0993f) * (1.0f / 1.0993f), (1.0f / 0.45f));
-}
-
 // Bounds a value a keyer is given so the sums and differences of its colour maths cannot
 // overflow: the OpenFX keyers turn an infinite or near-FLT_MAX channel into inf - inf or
 // inf * 0, a NaN, while any value up to the bound keys as the limit of ever larger values does.
@@ -210,16 +199,6 @@ boundForKeying(float v)
     }
 
     return v;
-}
-
-inline float
-toRec709(float v)
-{
-    if (v < 0.0181f) {
-        return (v < 0.0f) ? 0.0f : v * 4.5f;
-    }
-
-    return 1.0993f * std::pow(v, 0.45f) - (1.0993f - 1.f);
 }
 
 /**

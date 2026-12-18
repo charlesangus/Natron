@@ -25,8 +25,10 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <list>
 #include <sstream>
 #include <string>
@@ -303,6 +305,74 @@ expectPixel(const RenderedPlane& plane,
     }
 }
 
+// The colour knob holds at most DBL_MAX, which the node reads as a float infinity.
+const double kInfinite = DBL_MAX;
+
+struct ProblemPixel {
+    const char* name;
+    double rgba[4];
+};
+
+// Infinities on and off a blue screen's key channel, opposed infinities, and float max alone and
+// against its negative. NaN comes from a parity source instead: a knob does not keep a NaN.
+const ProblemPixel kProblemPixels[] = {
+    { "infinite red", { kInfinite, 0.5, 0.2, 1. } },
+    { "negative infinite green", { 0.3, -kInfinite, 0.2, 1. } },
+    { "infinite blue", { 0.2, 0.1, kInfinite, 1. } },
+    { "infinite white", { kInfinite, kInfinite, kInfinite, 1. } },
+    { "negative infinite white", { -kInfinite, -kInfinite, -kInfinite, 1. } },
+    { "infinite alpha", { 0.3, 0.6, 0.2, kInfinite } },
+    { "float max white", { FLT_MAX, FLT_MAX, FLT_MAX, FLT_MAX } },
+    { "float max opposed", { FLT_MAX, 0., -FLT_MAX, 0.5 } },
+    { "float max green", { 0., FLT_MAX, -FLT_MAX, 1. } },
+    { "float max blue", { -FLT_MAX, -FLT_MAX, FLT_MAX, 1. } },
+    { "negative float max", { -FLT_MAX, -FLT_MAX, -FLT_MAX, -FLT_MAX } },
+};
+
+// fg is the Source's RGBA, out the keyer's, what names the pixel.
+typedef std::function<void(const float* fg, const float* out, const std::string& what)> PixelCheck;
+
+bool
+hasNaN(const float* rgb)
+{
+    return std::isnan(rgb[0]) || std::isnan(rgb[1]) || std::isnan(rgb[2]);
+}
+
+bool
+isFiniteRgb(const float* rgb)
+{
+    return std::isfinite(rgb[0]) && std::isfinite(rgb[1]) && std::isfinite(rgb[2]);
+}
+
+// An infinity or float max in R, G or B: the pixels the sweep is about. The parity source's
+// ordinary pixels key near the sign changes of the difference, where float and double disagree.
+bool
+isExtreme(const float* rgb)
+{
+    for (int c = 0; c < 3; ++c) {
+        if (std::isinf(rgb[c]) || (std::fabs(rgb[c]) == FLT_MAX)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool
+sameValue(float a,
+          float b)
+{
+    return (a == b) || (std::isnan(a) && std::isnan(b));
+}
+
+// The colour difference on a blue screen, in double.
+double
+blueDifference(const KeySettings& s,
+               const float* rgb)
+{
+    return (double)rgb[2] - s.redWeight * (double)rgb[0] - s.blueGreenWeight * (double)rgb[1];
+}
+
 } // namespace
 
 class NativeColorDifferenceKeyerTest
@@ -397,6 +467,80 @@ protected:
         RenderedPlane out;
         ASSERT_TRUE(NativeShapeTest::renderRgba(keyer, kSmall, &out));
         expectPixel(out, 1, 1, expected, what);
+    }
+
+    void setWorkingSpace(const std::string& name)
+    {
+        KnobChoicePtr workingSpace = getApp()->getProject()->getKnobByNameAndType<KnobChoice>("workingSpace");
+
+        ASSERT_TRUE(bool(workingSpace));
+        workingSpace->setValueFromID(name, 0);
+        ASSERT_EQ(name, getApp()->getProject()->getWorkingColorSpace());
+    }
+
+    // Renders source and keyer over window and passes every pixel to check.
+    void checkKeyedPixels(const NodePtr& source,
+                          const NodePtr& keyer,
+                          const RectI& window,
+                          const std::string& what,
+                          const PixelCheck& check)
+    {
+        RenderedPlane in;
+        RenderedPlane out;
+        if (!NativeShapeTest::renderRgba(source, window, &in) || !NativeShapeTest::renderRgba(keyer, window, &out)) {
+            return;
+        }
+        for (int y = window.y1; y < window.y2; ++y) {
+            for (int x = window.x1; x < window.x2; ++x) {
+                float fg[4];
+                float key[4];
+                for (int c = 0; c < 4; ++c) {
+                    fg[c] = NativeShapeTest::at(in, x, y, c);
+                    key[c] = NativeShapeTest::at(out, x, y, c);
+                }
+                check(fg, key, what + " at (" + std::to_string(x) + ", " + std::to_string(y) + ")");
+            }
+        }
+    }
+
+    // Keys every problem pixel as a constant Source with s, then a parity source whose non-finite
+    // region holds NaN, +inf and -inf in R, G and B, and passes each pixel to check.
+    void sweepProblemPixels(const KeySettings& s,
+                            const PixelCheck& check)
+    {
+        int nonFiniteCount = 0;
+        int nanCount = 0;
+        const PixelCheck counted = [&](const float* fg, const float* out, const std::string& what) {
+            nonFiniteCount += isFiniteRgb(fg) ? 0 : 1;
+            nanCount += hasNaN(fg) ? 1 : 0;
+            check(fg, out, what);
+        };
+
+        NodePtr constant = makeConstant({ 0., 0., 0., 1. });
+        NodePtr keyer = makeKeyer(constant);
+        ASSERT_TRUE(bool(constant) && bool(keyer));
+        apply(keyer, s);
+        if (HasFatalFailure()) {
+            return;
+        }
+        for (const ProblemPixel& p : kProblemPixels) {
+            ASSERT_TRUE(setKnobValues(constant, kConstantParamColor, std::vector<double>(p.rgba, p.rgba + 4))) << p.name;
+            checkKeyedPixels(constant, keyer, kSmall, p.name, counted);
+        }
+
+        NodePtr parity = createNode(QString::fromUtf8(kTestPluginIDParitySource));
+        ASSERT_TRUE(bool(parity));
+        setParitySourceNonFinite(parity, RectI(10, 8, 22, 18));
+        NodePtr parityKeyer = makeKeyer(parity);
+        ASSERT_TRUE(bool(parityKeyer));
+        apply(parityKeyer, s);
+        if (HasFatalFailure()) {
+            return;
+        }
+        checkKeyedPixels(parity, parityKeyer, paritySourceWindow(parity, kTime, 0), "parity source", counted);
+
+        EXPECT_GT(nonFiniteCount, 0) << "no infinite or NaN pixel reached the keyer";
+        EXPECT_GT(nanCount, 0) << "no NaN pixel reached the keyer";
     }
 };
 
@@ -957,4 +1101,171 @@ TEST_F(NativeColorDifferenceKeyerTest, DirectAndScheduledAgreeWithNoUnplannedPul
             EXPECT_EQ(0, unplannedPulls[i]) << "mipmap " << mipmapLevel << ", pool " << poolSizes[i];
         }
     }
+}
+
+// The luma weights are the project working space's. Luminance Match scales transparency by the
+// screen's luminance over the brighter of the two, so a blue screen keys apart under ACEScg and
+// linear Rec.709, whose blue weights differ most, and the node follows the space that is set.
+TEST_F(NativeColorDifferenceKeyerTest, LumaWeightsFollowTheWorkingSpace)
+{
+    KeySettings s;
+    s.luminanceMatch = true;
+    s.screenRange = 0.25;
+    const double fg[3] = { 0.3, 0.2, 0.6 };
+    NodePtr source = makeConstant(rgba(fg));
+    NodePtr keyer = makeKeyer(source);
+    ASSERT_TRUE(bool(source) && bool(keyer));
+    apply(keyer, s);
+    if (HasFatalFailure()) {
+        return;
+    }
+
+    const std::string original = getApp()->getProject()->getWorkingColorSpace();
+    const char* const spaces[] = { "ACEScg", "Linear Rec.709 (sRGB)" };
+    double weights[2][3];
+    double expected[2][4];
+    for (int i = 0; i < 2; ++i) {
+        setWorkingSpace(spaces[i]);
+        workingLuma(weights[i]);
+        referenceKey(s, weights[i], fg, NULL, NULL, NULL, expected[i]);
+        RenderedPlane out;
+        if (NativeShapeTest::renderRgba(keyer, kSmall, &out)) {
+            expectPixel(out, 1, 1, expected[i], spaces[i]);
+        }
+    }
+    setWorkingSpace(original);
+
+    EXPECT_GT(std::fabs(weights[0][2] - weights[1][2]), 0.01) << "the two spaces share their blue weight";
+    double apart = 0.;
+    for (int c = 0; c < 4; ++c) {
+        apart = (std::max)(apart, std::fabs(expected[0][c] - expected[1][c]));
+    }
+    EXPECT_GT(apart, 0.05) << "the case keys alike under both spaces, so it cannot tell whether the node reads the weights";
+}
+
+// A request without a version gets the native node at its current major version, with the
+// documented defaults, and it keys a Source.
+TEST_F(NativeColorDifferenceKeyerTest, UnversionedRequestGetsTheCurrentNativeNode)
+{
+    NodePtr keyer = createNode(QString::fromUtf8(kKeyerID));
+    ASSERT_TRUE(bool(keyer));
+    EXPECT_TRUE(NativeShapeTest::isNative(keyer));
+    EXPECT_EQ(PLUGIN_MAJOR_NATRON_COLORDIFFERENCEKEYER, keyer->getMajorVersion());
+
+    const KeySettings d;
+    const auto expectChoice = [&](const char* name, const char* id) {
+        KnobChoicePtr knob = std::dynamic_pointer_cast<KnobChoice>(keyer->getKnobByName(name));
+        ASSERT_TRUE(bool(knob)) << name;
+        EXPECT_EQ(id, knob->getEntry(knob->getValue()).id) << name;
+    };
+    const auto expectBool = [&](const char* name, bool value) {
+        KnobBoolPtr knob = std::dynamic_pointer_cast<KnobBool>(keyer->getKnobByName(name));
+        ASSERT_TRUE(bool(knob)) << name;
+        EXPECT_EQ(value, knob->getValue()) << name;
+    };
+    const auto expectDouble = [&](const char* name, double value) {
+        KnobDoublePtr knob = std::dynamic_pointer_cast<KnobDouble>(keyer->getKnobByName(name));
+        ASSERT_TRUE(bool(knob)) << name;
+        EXPECT_EQ(value, knob->getValue()) << name;
+    };
+    const auto expectColor = [&](const char* name, const double value[3]) {
+        KnobColorPtr knob = std::dynamic_pointer_cast<KnobColor>(keyer->getKnobByName(name));
+        ASSERT_TRUE(bool(knob)) << name;
+        for (int i = 0; i < 3; ++i) {
+            EXPECT_EQ(value[i], knob->getValue(i)) << name << ", dimension " << i;
+        }
+    };
+    expectChoice(kColorDifferenceKeyerParamScreenType, kScreenTypeIds[d.screenType]);
+    expectColor(kColorDifferenceKeyerParamScreenColor, d.screenColor);
+    expectDouble(kColorDifferenceKeyerParamRedWeight, d.redWeight);
+    expectDouble(kColorDifferenceKeyerParamBlueGreenWeight, d.blueGreenWeight);
+    expectBool(kColorDifferenceKeyerParamLuminanceMatch, d.luminanceMatch);
+    expectDouble(kColorDifferenceKeyerParamScreenRange, d.screenRange);
+    expectBool(kColorDifferenceKeyerParamLuminanceLevelEnable, d.luminanceLevelEnable);
+    expectDouble(kColorDifferenceKeyerParamLuminanceLevel, d.luminanceLevel);
+    expectBool(kColorDifferenceKeyerParamAutolevels, d.autolevels);
+    expectBool(kColorDifferenceKeyerParamKeepYellow, d.keepYellow);
+    expectBool(kColorDifferenceKeyerParamKeepCyan, d.keepCyan);
+    expectBool(kColorDifferenceKeyerParamKeepMagenta, d.keepMagenta);
+    expectBool(kColorDifferenceKeyerParamScreenSubtraction, d.screenSubtraction);
+    expectChoice(kColorDifferenceKeyerParamInsideComponent, kComponentIds[d.insideComponent]);
+    expectChoice(kColorDifferenceKeyerParamOutsideComponent, kComponentIds[d.outsideComponent]);
+    expectChoice(kColorDifferenceKeyerParamInsideReplace, kReplaceIds[d.insideReplace]);
+    expectColor(kColorDifferenceKeyerParamInsideReplaceColor, d.insideReplaceColor);
+
+    const double fg[3] = { 0.3, 0.2, 0.6 };
+    NodePtr source = makeConstant(rgba(fg));
+    ASSERT_TRUE(bool(source));
+    connectNodes(source, keyer, kColorDifferenceKeyerInputSource, true);
+    double w[3];
+    workingLuma(w);
+    double expected[4];
+    referenceKey(d, w, fg, NULL, NULL, NULL, expected);
+    RenderedPlane out;
+    ASSERT_TRUE(NativeShapeTest::renderRgba(keyer, kSmall, &out));
+    expectPixel(out, 1, 1, expected, "unversioned");
+}
+
+// Problem pixels against a blue screen. Alpha is not clamped, so it may go to minus infinity, but
+// it never passes 1, and an input with finite RGB, float max included, keys to a number. A pixel
+// whose difference is 0 or less keys nothing and keeps alpha 1, infinite or not; an infinite
+// difference keys to minus infinity.
+TEST_F(NativeColorDifferenceKeyerTest, ProblemPixelsKeepAlphaAtMostOne)
+{
+    const KeySettings s;
+    sweepProblemPixels(s, [&](const float* fg, const float* out, const std::string& what) {
+        EXPECT_FALSE(out[3] > 1.f) << what << ": alpha " << out[3];
+        if (isFiniteRgb(fg)) {
+            EXPECT_FALSE(std::isnan(out[3])) << what;
+
+            return;
+        }
+        if (hasNaN(fg) || !isExtreme(fg)) {
+            return;
+        }
+        const double difference = blueDifference(s, fg);
+        if (difference <= 0.) {
+            EXPECT_EQ(1.f, out[3]) << what;
+        } else if (std::isinf(difference)) {
+            EXPECT_EQ(-std::numeric_limits<float>::infinity(), out[3]) << what;
+        }
+    });
+}
+
+// With no inside replace, a pixel that keys nothing comes out as it went in, infinities included:
+// an alpha of 1 subtracts none of the screen.
+TEST_F(NativeColorDifferenceKeyerTest, ProblemPixelsThatKeyNothingPassThrough)
+{
+    KeySettings s;
+    s.insideReplace = eReplaceNone;
+    int passed = 0;
+    sweepProblemPixels(s, [&](const float* fg, const float* out, const std::string& what) {
+        if (hasNaN(fg) || !isExtreme(fg) || (blueDifference(s, fg) > 0.)) {
+            return;
+        }
+        ++passed;
+        EXPECT_EQ(1.f, out[3]) << what;
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_TRUE(sameValue(fg[c], out[c])) << what << ", channel " << c << ": " << fg[c] << " became " << out[c];
+        }
+    });
+    EXPECT_GT(passed, 0);
+}
+
+// A picked screen with nothing in its key channel is a zero denominator: every pixel keeps alpha
+// 1, NaN and infinite ones too, and with no inside replace its colour passes through untouched.
+TEST_F(NativeColorDifferenceKeyerTest, ProblemPixelsOnAScreenWithoutKeyChannelKeepEverything)
+{
+    KeySettings s;
+    s.screenType = eTypePick;
+    s.screenColor[0] = 1.;
+    s.screenColor[1] = 0.;
+    s.screenColor[2] = 0.;
+    s.insideReplace = eReplaceNone;
+    sweepProblemPixels(s, [&](const float* fg, const float* out, const std::string& what) {
+        EXPECT_EQ(1.f, out[3]) << what;
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_TRUE(sameValue(fg[c], out[c])) << what << ", channel " << c << ": " << fg[c] << " became " << out[c];
+        }
+    });
 }

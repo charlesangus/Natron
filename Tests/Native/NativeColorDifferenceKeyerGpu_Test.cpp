@@ -25,6 +25,8 @@
 
 #include "Global/Macros.h"
 
+#include <cfloat>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -40,6 +42,7 @@
 
 #include "Engine/KnobChannelSelect.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Generator/Ramp.h"
 #include "Engine/Nodes/Keyer/ColorDifferenceKeyer.h"
 #include "Engine/ViewIdx.h"
@@ -122,6 +125,46 @@ struct KeySettings {
     }
 };
 
+// The colour knob holds at most DBL_MAX, which the node reads as a float infinity.
+const double kInfinite = DBL_MAX;
+
+struct ProblemPixel {
+    const char* name;
+    double rgba[4];
+};
+
+// NaN comes from the parity source's non-finite region instead: a knob does not keep a NaN.
+const ProblemPixel kProblemPixels[] = {
+    { "infinite red", { kInfinite, 0.5, 0.2, 1. } },
+    { "negative infinite green", { 0.3, -kInfinite, 0.2, 1. } },
+    { "infinite blue", { 0.2, 0.1, kInfinite, 1. } },
+    { "infinite white", { kInfinite, kInfinite, kInfinite, 1. } },
+    { "negative infinite white", { -kInfinite, -kInfinite, -kInfinite, 1. } },
+    { "infinite alpha", { 0.3, 0.6, 0.2, kInfinite } },
+    { "float max white", { FLT_MAX, FLT_MAX, FLT_MAX, FLT_MAX } },
+    { "float max opposed", { FLT_MAX, 0., -FLT_MAX, 0.5 } },
+    { "float max green", { 0., FLT_MAX, -FLT_MAX, 1. } },
+    { "float max blue", { -FLT_MAX, -FLT_MAX, FLT_MAX, 1. } },
+    { "negative float max", { -FLT_MAX, -FLT_MAX, -FLT_MAX, -FLT_MAX } },
+};
+
+// The tolerance takes any value where the reference is infinite, so NaN and the infinities are
+// compared on their own: the same class, and the same sign for an infinity, at every sample.
+std::size_t
+nonFiniteMismatches(const std::vector<float>& reference,
+                    const std::vector<float>& other)
+{
+    std::size_t count = 0;
+    for (std::size_t i = 0; (i < reference.size()) && (i < other.size()); ++i) {
+        const float a = reference[i];
+        const float b = other[i];
+        const bool same = (std::isnan(a) == std::isnan(b)) && (std::isinf(a) == std::isinf(b)) && (!std::isinf(a) || (a == b));
+        count += same ? 0 : 1;
+    }
+
+    return count;
+}
+
 } // namespace
 
 class NativeColorDifferenceKeyerGpuTest
@@ -131,11 +174,17 @@ protected:
     NodePtr makeKeyer(NodePtr* source)
     {
         *source = createNode(QString::fromUtf8(kTestPluginIDParitySource));
+
+        return keyerOn(*source);
+    }
+
+    NodePtr keyerOn(const NodePtr& source)
+    {
         NodePtr keyer = createNode(QString::fromUtf8(PLUGINID_NATRON_COLORDIFFERENCEKEYER), PLUGIN_MAJOR_NATRON_COLORDIFFERENCEKEYER);
 
-        EXPECT_TRUE(bool(*source) && bool(keyer));
-        if (*source && keyer) {
-            connectNodes(*source, keyer, kColorDifferenceKeyerInputSource, true);
+        EXPECT_TRUE(bool(source) && bool(keyer));
+        if (source && keyer) {
+            connectNodes(source, keyer, kColorDifferenceKeyerInputSource, true);
         }
 
         return keyer;
@@ -199,6 +248,27 @@ protected:
         const ImageDiff diff = compareImages(result.cpu, result.gpu, tolerance);
         EXPECT_GT(diff.compared, 0u) << name;
         EXPECT_EQ(0u, diff.mismatches) << name << ": " << describeGpuMismatch(result, std::vector<float>(), tolerance);
+    }
+
+    // expectParity() over window, NaN and the infinities also matched by class.
+    void expectProblemParity(const NodePtr& keyer,
+                             const RectI& window,
+                             const std::string& name)
+    {
+        const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ keyer }), keyer, window, kTime);
+        if (result.skipped) {
+            return;
+        }
+        ASSERT_TRUE(result.ok) << name << ": " << result.error;
+        EXPECT_TRUE(result.ranInRegion(keyer)) << name;
+        EXPECT_EQ(1u, result.gpuTasksPerNode.count(keyer->getScriptName_mt_safe())) << name << ": the keyer fell back to the CPU";
+
+        ASSERT_EQ(result.cpu.size(), result.gpu.size()) << name;
+        const ParityTolerance tolerance = ParityTolerance::arithmetic();
+        const ImageDiff diff = compareImages(result.cpu, result.gpu, tolerance);
+        EXPECT_GT(diff.compared, 0u) << name;
+        EXPECT_EQ(0u, diff.mismatches) << name << ": " << describeGpuMismatch(result, std::vector<float>(), tolerance);
+        EXPECT_EQ(0u, nonFiniteMismatches(result.cpu, result.gpu)) << name << ": " << describeGpuMismatch(result, std::vector<float>(), tolerance);
     }
 };
 
@@ -387,5 +457,41 @@ TEST_F(NativeColorDifferenceKeyerGpuTest, HostMaskAndMixMatchTheCpu)
             return;
         }
         expectParity(source, keyer, h.name);
+    }
+}
+
+// Infinite, float max and NaN Source pixels key on the GPU as on the CPU: a blue screen with its
+// defaults, a green screen without the subtraction, and a picked screen with nothing in its key
+// channel.
+TEST_F(NativeColorDifferenceKeyerGpuTest, ProblemPixelsMatchTheCpu)
+{
+    const std::string configs[] = { "blue", "green without subtraction", "pick without key channel" };
+    for (const std::string& config : configs) {
+        KeySettings s;
+        if (config == configs[1]) {
+            s.screenType = eTypeGreen;
+            s.screenSubtraction = false;
+        } else if (config == configs[2]) {
+            s.screenType = eTypePick;
+            s.screenColor[0] = 1.;
+            s.screenColor[1] = 0.;
+            s.screenColor[2] = 0.;
+        }
+        NodePtr parity;
+        NodePtr parityKeyer = makeKeyer(&parity);
+        NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT), PLUGIN_MAJOR_NATRON_CONSTANT);
+        NodePtr constantKeyer = keyerOn(constant);
+        ASSERT_TRUE(bool(parity) && bool(parityKeyer) && bool(constant) && bool(constantKeyer));
+        setParitySourceNonFinite(parity, RectI(10, 8, 22, 18));
+        apply(parityKeyer, s);
+        apply(constantKeyer, s);
+        if (HasFatalFailure()) {
+            return;
+        }
+        expectProblemParity(parityKeyer, paritySourceWindow(parity, kTime, 0), config + ", parity source");
+        for (const ProblemPixel& p : kProblemPixels) {
+            ASSERT_TRUE(setKnobValues(constant, kConstantParamColor, std::vector<double>(p.rgba, p.rgba + 4)));
+            expectProblemParity(constantKeyer, RectI(0, 0, 8, 8), config + ", " + p.name);
+        }
     }
 }

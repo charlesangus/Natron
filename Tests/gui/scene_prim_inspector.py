@@ -535,7 +535,7 @@ try:
         show_tab(0)
         select_row(ATTRIBUTES, None)
         show_tab(2)
-        ok = yield ("until", lambda: "specifier" in table(METADATA) and "typeName" not in table(METADATA) and settled_on(sphere_prim), POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: "specifier" in table(METADATA) and "variability" not in table(METADATA) and settled_on(sphere_prim), POLL_TIMEOUT_S)
         check(ok, "with no attribute selected the prim's specifier is listed (got %r)" % (sorted(table(METADATA).keys()),))
         check(header is not None and "radius" not in header.text(), "the header no longer names radius (got %r)" % (header.text() if header is not None else None,))
         show_tab(0)
@@ -546,12 +546,16 @@ try:
         xform_prim = str(xform.getParam("primPath").getValue())
         ok = yield ("until", lambda: find(xform_prim).isValid(), LOAD_TIMEOUT_S)
         require(ok, "the tree shows the USDXformPrim's prim %s (got %r)" % (xform_prim, top_paths()))
-        children = rows(find(xform_prim))
-        require(bool(children), "the USDXformPrim's prim has the camera below it")
-        camera_path = path_of(children[0])
-        select(children[0])
+        # The tree lists a prim's children on a worker, so its first rows can be placeholders.
+        def listed_children():
+            return [i for i in rows(find(xform_prim)) if path_of(i).startswith(xform_prim + "/")]
+
+        ok = yield ("until", lambda: bool(listed_children()), POLL_TIMEOUT_S)
+        require(ok, "the USDXformPrim's prim has the camera below it")
+        camera_path = path_of(listed_children()[0])
+        select(find(camera_path))
         ok = yield ("until", lambda: "World Transform" in table(ATTRIBUTES) and settled_on(camera_path), POLL_TIMEOUT_S)
-        check(ok, "the camera under the USDXformPrim lists its World Transform (got %r)" % (sorted(table(ATTRIBUTES).keys())[:12],))
+        check(ok, "the camera under the USDXformPrim lists its World Transform (got %r; inspector on %r, camera %r)" % (sorted(table(ATTRIBUTES).keys())[:12], state("Path"), camera_path))
         world = numbers(table(ATTRIBUTES).get("World Transform", ["", "", ""])[2])
         local = numbers(table(ATTRIBUTES).get("Local Transform", ["", "", ""])[2])
         report("NOTE world %r local %r" % (world, local))
@@ -746,10 +750,12 @@ try:
         show_tab(0)
 
     def file_section(py_viewer):
+        ok = yield ("until", lambda: find(SMALL).isValid(), LOAD_TIMEOUT_S)
+        require(ok, "the tree lists the small prim")
         select(find(SMALL))
         ok = yield ("until", lambda: "size" in table(ATTRIBUTES) and settled_on(SMALL), POLL_TIMEOUT_S)
         attributes = table(ATTRIBUTES)
-        check(ok, "the attributes tab lists the small prim (got %r)" % (sorted(attributes.keys())[:12],))
+        check(ok, "the attributes tab lists the small prim (got %r; inspector on %r)" % (sorted(attributes.keys())[:12], state("Path")))
         report("NOTE small prim attributes: %r" % (sorted(attributes.keys()),))
         empty = [""] * 5
         check(attributes.get("size", empty)[3] == "Default Value",
@@ -818,6 +824,8 @@ try:
         row = [r for r in range(rows_model.rowCount()) if str(rows_model.index(r, 0).data()) == "visibility"]
         attributes.selectionModel().select(rows_model.index(row[0], 0), QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
         check(bool(attributes.selectionModel().selectedRows()), "an attribute is selected")
+        ok = yield ("until", lambda: find(PROTO + "/Child").isValid(), POLL_TIMEOUT_S)
+        require(ok, "the tree lists the prototype's child")
         select(find(PROTO + "/Child"))
         ok = yield ("until", lambda: settled_on(PROTO + "/Child"), POLL_TIMEOUT_S)
         check(ok, "the child prim is shown (got %r)" % (state("Path"),))

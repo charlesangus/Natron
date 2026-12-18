@@ -656,7 +656,7 @@ TEST_F(SceneProvenanceTest, ValueClipsReportTheirSourceAndSamples)
                                    "        }\n"
                                    "    }\n"
                                    ") {\n"
-                                   "    double size = 7\n"
+                                   "    double size\n"
                                    "}\n";
     PXR_NS::SdfLayerRefPtr layer = SceneOps::createNodeLayer("SceneProvenanceTest");
     ASSERT_TRUE(layer->ImportFromString(text));

@@ -647,7 +647,7 @@ future core work has solid ground to build on.
 | M568 | USD Render Geometry Settings | todo | M494 |  | E27 | F38 | | [M568-usd-render-geometry-settings.md](PLAN/MILESTONES/M568-usd-render-geometry-settings.md) |
 | M569 | USDInline Node | todo | - |  | E27 | F38 | | [M569-usdinline-node.md](PLAN/MILESTONES/M569-usdinline-node.md) |
 | M570 | Scene Query Expression API | done | - | natron-executor-6 | E27 | F38 | | [M570-scene-query-expression-api.md](PLAN/MILESTONES/M570-scene-query-expression-api.md) |
-| M571 | Prim Inspector Value Sources | todo | - |  | E27 | F38 | | [M571-prim-inspector-value-sources.md](PLAN/MILESTONES/M571-prim-inspector-value-sources.md) |
+| M571 | Prim Inspector Value Sources | doing | - | natron-executor-6 | E27 | F38 | | [M571-prim-inspector-value-sources.md](PLAN/MILESTONES/M571-prim-inspector-value-sources.md) |
 | M572 | Render Region | todo | - |  | E27 | F38 | | [M572-render-region.md](PLAN/MILESTONES/M572-render-region.md) |
 | M573 | USDLightMixer Node | todo | M520 |  | E27 | F38 | | [M573-usdlightmixer-node.md](PLAN/MILESTONES/M573-usdlightmixer-node.md) |
 | M574 | Render Catalogue | todo | M104 |  | E27 | F38 | | [M574-render-catalogue.md](PLAN/MILESTONES/M574-render-catalogue.md) |
@@ -655,7 +655,7 @@ future core work has solid ground to build on.
 | M576 | Point Instance Extract And Prune | todo | M520 |  | E27 | F50 | | [M576-point-instance-extract-and-prune.md](PLAN/MILESTONES/M576-point-instance-extract-and-prune.md) |
 | M577 | USDConstraint Node | todo | M520 |  | E27 | F38 | | [M577-usdconstraint-node.md](PLAN/MILESTONES/M577-usdconstraint-node.md) |
 | M578 | Scene Diff Inspector And Writer | todo | M571, M520 |  | E27 | F38 | | [M578-scene-diff-inspector-and-writer.md](PLAN/MILESTONES/M578-scene-diff-inspector-and-writer.md) |
-| M579 | USD Value Clip Sequences | todo | - |  | E27 | F38 | | [M579-usd-value-clip-sequences.md](PLAN/MILESTONES/M579-usd-value-clip-sequences.md) |
+| M579 | USD Value Clip Sequences | doing | - | natron-executor-6 | E27 | F38 | | [M579-usd-value-clip-sequences.md](PLAN/MILESTONES/M579-usd-value-clip-sequences.md) |
 | M580 | Scene Load Masks | todo | M520 |  | E27 | F38 | | [M580-scene-load-masks.md](PLAN/MILESTONES/M580-scene-load-masks.md) |
 | M581 | Edit Scope Design | todo | - |  | E27 | F38 | | [M581-edit-scope-design.md](PLAN/MILESTONES/M581-edit-scope-design.md) |
 | M582 | Look Layers | done | M448, M449, M450 | natron-executor-2 | E27 | F43 | | [M582-look-layers.md](PLAN/MILESTONES/M582-look-layers.md) |

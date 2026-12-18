@@ -88,9 +88,9 @@ toPython(const SceneExpressionValue& value,
                 return NULL;
             }
             if (tuple) {
-                PyTuple_SET_ITEM(sequence, i, item);
+                PyTuple_SetItem(sequence, i, item);
             } else {
-                PyList_SET_ITEM(sequence, i, item);
+                PyList_SetItem(sequence, i, item);
             }
         }
 
@@ -134,12 +134,19 @@ bool
 toStdString(PyObject* object,
             std::string* out)
 {
+    PyObject* bytes = PyUnicode_AsUTF8String(object);
+    if (!bytes) {
+        return false;
+    }
+    char* text = NULL;
     Py_ssize_t size = 0;
-    const char* text = PyUnicode_AsUTF8AndSize(object, &size);
-    if (!text) {
+    if (PyBytes_AsStringAndSize(bytes, &text, &size) != 0) {
+        Py_DECREF(bytes);
+
         return false;
     }
     out->assign(text, (std::size_t)size);
+    Py_DECREF(bytes);
 
     return true;
 }
@@ -191,15 +198,16 @@ purposesArgument(PyObject* object,
 
         return true;
     }
-    PyObject* sequence = PySequence_Fast(object, "purposes must be a sequence of str.");
+    PyObject* sequence = PySequence_List(object);
     if (!sequence) {
         return false;
     }
-    const Py_ssize_t size = PySequence_Fast_GET_SIZE(sequence);
+    const Py_ssize_t size = PySequence_Size(sequence);
     for (Py_ssize_t i = 0; i < size; ++i) {
-        PyObject* item = PySequence_Fast_GET_ITEM(sequence, i);
+        PyObject* item = PySequence_GetItem(sequence, i);
         std::string purpose;
-        if (!PyUnicode_Check(item) || !toStdString(item, &purpose)) {
+        if (!item || !PyUnicode_Check(item) || !toStdString(item, &purpose)) {
+            Py_XDECREF(item);
             Py_DECREF(sequence);
             if (!PyErr_Occurred()) {
                 PyErr_SetString(PyExc_TypeError, "purposes must be a sequence of str.");
@@ -207,6 +215,7 @@ purposesArgument(PyObject* object,
 
             return false;
         }
+        Py_DECREF(item);
         purposes->push_back(purpose);
     }
     Py_DECREF(sequence);
@@ -218,7 +227,7 @@ bool
 pointArgument(PyObject* object,
               std::vector<double>* point)
 {
-    PyObject* sequence = isNone(object) ? NULL : PySequence_Fast(object, "point must be a sequence of 3 numbers.");
+    PyObject* sequence = isNone(object) ? NULL : PySequence_List(object);
     if (!sequence) {
         if (!PyErr_Occurred()) {
             PyErr_SetString(PyExc_TypeError, "point must be a sequence of 3 numbers.");
@@ -226,9 +235,11 @@ pointArgument(PyObject* object,
 
         return false;
     }
-    const Py_ssize_t size = PySequence_Fast_GET_SIZE(sequence);
+    const Py_ssize_t size = PySequence_Size(sequence);
     for (Py_ssize_t i = 0; i < size; ++i) {
-        const double v = PyFloat_AsDouble(PySequence_Fast_GET_ITEM(sequence, i));
+        PyObject* item = PySequence_GetItem(sequence, i);
+        const double v = item ? PyFloat_AsDouble(item) : -1.0;
+        Py_XDECREF(item);
         if (PyErr_Occurred()) {
             Py_DECREF(sequence);
 
@@ -394,7 +405,7 @@ Scene::loadedPaths() const
 
             return NULL;
         }
-        PyList_SET_ITEM(list, (Py_ssize_t)i, item);
+        PyList_SetItem(list, (Py_ssize_t)i, item);
     }
 
     return list;

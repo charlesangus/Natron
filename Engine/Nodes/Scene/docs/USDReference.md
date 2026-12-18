@@ -45,6 +45,8 @@ Frame `f` shows the file numbered `f + Frame Offset`.
   Empty is Source Prim, else the template's default prim, else its first root
   prim.
 - **Frame Step** uses every n-th file, each held until the next one used.
+  Between files that follow on, a time between two frames blends the two
+  files' values; a file held over a step or a gap does not blend into the next.
 - **Frames Per File** reads files numbered that many frames apart, each for that
   many frames.
 - **Missing Frames**: a file missing from the numbering between Start Frame and

@@ -47,6 +47,8 @@ Frame `f` shows the file numbered `f + Frame Offset`, at the time mapping above.
 - **Clip Source Prim** is the prim of each file whose samples the clip prim
   reads; empty is the Clip Prim Path.
 - **Frame Step** uses every n-th file, each held until the next one used.
+  Between files that follow on, a time between two frames blends the two
+  files' values; a file held over a step or a gap does not blend into the next.
 - **Frames Per File** reads files numbered that many frames apart, each for that
   many frames.
 - **Missing Frames**: a file missing from the numbering between Start Frame and

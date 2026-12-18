@@ -83,6 +83,11 @@ struct ClipFile {
     std::string path;
     // The frames the file covers from its number on, up to the next file used.
     int span = 1;
+    /**
+     * @brief The frames of span the file's own samples cover. Past them, over a gap or a frame
+     * step, it holds its last sample until the next file rather than blending into it.
+     **/
+    int ownFrames = 1;
 };
 
 struct Sequence {
@@ -195,6 +200,9 @@ struct Knobs {
                 bool withClipPrimPath,
                 bool withFrameOffset,
                 const QString& clipSourcePrimHint);
+
+    // Gives the node's Reload button to the file knobs here, which then show no reload icon.
+    void setReloadButton(const KnobButtonPtr& button);
 
     bool isOn() const;
 

@@ -291,6 +291,7 @@ USDRead::initializeKnobs()
     _frameOffset = frameOffset;
 
     _imp->clips.create(this, page, true, false, tr("Empty is the Clip Prim Path."));
+    _imp->clips.setReloadButton(reload);
 
     KnobBoolPtr matchUpAxis = createKnob<KnobBool>(tr("Match Project Up Axis"));
     matchUpAxis->setName(kUSDReadParamMatchUpAxis);

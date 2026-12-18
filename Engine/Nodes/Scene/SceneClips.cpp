@@ -125,12 +125,14 @@ namespace {
         double clip;
     };
 
+    // A repeat of the last point makes a jump: USD reads the clip before it up to that stage time.
     void
     appendPoint(std::vector<TimePoint>* points,
                 double stage,
-                double clip)
+                double clip,
+                bool repeat = false)
     {
-        if (!points->empty() && (points->back().stage == stage) && (points->back().clip == clip)) {
+        if (!repeat && !points->empty() && (points->back().stage == stage) && (points->back().clip == clip)) {
             return;
         }
         points->push_back(TimePoint { stage, clip });
@@ -247,6 +249,7 @@ discover(const DiscoverArgs& args,
         file.number = frame.number;
         file.path = frame.path;
         file.span = (int)stride;
+        file.ownFrames = (std::max)(1, args.framesPerFile);
         sequence->files.push_back(file);
     }
     std::vector<ClipFile>& files = sequence->files;
@@ -439,6 +442,7 @@ author(const AuthorArgs& args,
 
     std::vector<TimePoint> times;
     std::vector<TimePoint> active;
+    bool holding = false;
     for (long long pass = 0; pass < passes; ++pass) {
         for (std::size_t i = 0; i < files.size(); ++i) {
             const long long begin = files[i].number + pass * period;
@@ -454,9 +458,11 @@ author(const AuthorArgs& args,
             }
             const double stageBegin = args.stageTimeOfFrame((double)begin);
             const double stageEnd = args.stageTimeOfFrame((double)end);
-            appendPoint(&times, stageBegin, clipStart[i]);
+            appendPoint(&times, stageBegin, clipStart[i], holding);
             appendPoint(&times, stageEnd, clipStart[i] + (stageEnd - stageBegin));
             active.push_back(TimePoint { stageBegin, (double)i });
+            // Without a jump USD interpolates across the held frames into the next file's sample.
+            holding = (end - begin) > files[i].ownFrames;
         }
     }
     times = withoutCollinearPoints(times);
@@ -698,6 +704,17 @@ Knobs::create(KnobHolder* holder,
 
     refreshVisibility();
 } // Knobs::create
+
+void
+Knobs::setReloadButton(const KnobButtonPtr& button)
+{
+    for (const KnobFileWPtr& weak : { templateFile, manifestFile }) {
+        KnobFilePtr knob = weak.lock();
+        if (knob) {
+            knob->setReloadButton(button);
+        }
+    }
+}
 
 bool
 Knobs::isOn() const

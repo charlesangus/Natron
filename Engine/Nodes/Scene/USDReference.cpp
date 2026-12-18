@@ -214,6 +214,7 @@ USDReference::initializeKnobs()
     _instanceable = instanceable;
 
     _clips->create(this, page, false, true, tr("Empty is the Source Prim, else the template file's default prim, else its first root prim."));
+    _clips->setReloadButton(reload);
 
     refreshVisibility();
 } // USDReference::initializeKnobs

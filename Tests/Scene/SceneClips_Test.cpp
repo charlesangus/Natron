@@ -418,6 +418,37 @@ TEST_F(SceneClipsTest, FramesPerFileMapsEachFileOverItsSpan)
     EXPECT_DOUBLE_EQ(80., radiusAt(args, 8.));
 }
 
+// A file covering frames past its own, here by Frame Step, ends in a jump so it holds there
+// rather than blending into the next file; files that follow on directly still blend.
+TEST_F(SceneClipsTest, FrameStepHoldsEachFileUntilTheNext)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    writeBalls(dir, 1, 5);
+    SceneClips::DiscoverArgs discover = discoverArgs(pattern(dir), 1, 5);
+    discover.frameStep = 2;
+    SceneClips::Sequence sequence;
+    std::string error;
+    ASSERT_TRUE(SceneClips::discover(discover, &sequence, &error)) << error;
+
+    SceneClips::AuthorArgs args = authorArgs(sequence);
+    SceneClips::AuthorResult result;
+    ASSERT_TRUE(SceneClips::author(args, &result, &error)) << error;
+    EXPECT_EQ((std::vector<PXR_NS::GfVec2d> { PXR_NS::GfVec2d(1., 1.), PXR_NS::GfVec2d(3., 3.), PXR_NS::GfVec2d(3., 3.), PXR_NS::GfVec2d(5., 5.),
+                                              PXR_NS::GfVec2d(5., 5.), PXR_NS::GfVec2d(7., 7.) }),
+              pairs(result.times));
+    EXPECT_DOUBLE_EQ(10., radiusAt(args, 2.));
+    EXPECT_DOUBLE_EQ(30., radiusAt(args, 4.));
+    EXPECT_DOUBLE_EQ(30., radiusAt(args, 4.5));
+    EXPECT_DOUBLE_EQ(50., radiusAt(args, 5.));
+
+    discover.frameStep = 1;
+    ASSERT_TRUE(SceneClips::discover(discover, &args.sequence, &error)) << error;
+    args.layer = PXR_NS::SdfLayer::CreateAnonymous("clips.usda");
+    ASSERT_TRUE(SceneClips::author(args, &result, &error)) << error;
+    EXPECT_DOUBLE_EQ(45., radiusAt(args, 4.5));
+}
+
 // The file numbered n shows at the frame stageTimeOfFrame maps it to.
 TEST_F(SceneClipsTest, StageTimeOfFrameMovesTheSequence)
 {

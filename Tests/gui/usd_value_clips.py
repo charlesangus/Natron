@@ -35,7 +35,7 @@ HOLD_PREVIOUS = 1
 
 
 def tri_text(n):
-    return ('#usda 1.0\n(\n    defaultPrim = "World"\n    upAxis = "Y"\n)\n\n'
+    return ('#usda 1.0\n(\n    defaultPrim = "World"\n    metersPerUnit = 1\n    upAxis = "Y"\n)\n\n'
             'def Xform "World"\n{\n'
             '    def Mesh "Tri"\n    {\n'
             '        int[] faceVertexCounts = [3]\n'

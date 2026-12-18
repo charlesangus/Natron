@@ -52,6 +52,7 @@
 #include "Engine/KnobFile.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Optics/LensDiagramData.h"
 #include "Engine/Project.h"
 #include "Engine/RFV.h"
 #include "Engine/RotoContext.h"
@@ -1672,6 +1673,93 @@ const std::string &
 KnobSeparator::typeName() const
 {
     return typeNameStatic();
+}
+
+/******************************KnobLensDiagram**************************************/
+
+KnobLensDiagram::KnobLensDiagram(KnobHolder* holder,
+                                 const std::string& label,
+                                 int dimension,
+                                 bool declaredByPlugin)
+    : KnobBoolBase(holder, label, dimension, declaredByPlugin)
+    , _provider()
+    , _listeners()
+    , _nextListener(0)
+{
+    setIsPersistent(false);
+    setEvaluateOnChange(false);
+}
+
+KnobLensDiagram::~KnobLensDiagram()
+{
+}
+
+bool
+KnobLensDiagram::canAnimate() const
+{
+    return false;
+}
+
+const std::string KnobLensDiagram::_typeNameStr("LensDiagram");
+const std::string&
+KnobLensDiagram::typeNameStatic()
+{
+    return _typeNameStr;
+}
+
+const std::string&
+KnobLensDiagram::typeName() const
+{
+    return typeNameStatic();
+}
+
+void
+KnobLensDiagram::setDataProvider(const DataProvider& provider)
+{
+    _provider = provider;
+}
+
+bool
+KnobLensDiagram::hasDataProvider() const
+{
+    return (bool)_provider;
+}
+
+Optics::LensDiagramData
+KnobLensDiagram::getData(double time) const
+{
+    if (!_provider) {
+        return Optics::LensDiagramData();
+    }
+
+    return _provider(time);
+}
+
+void
+KnobLensDiagram::requestRefresh()
+{
+    // A listener may remove itself, or another, from inside its call.
+    const std::map<int, std::function<void()>> listeners = _listeners;
+    for (const std::pair<const int, std::function<void()>>& listener : listeners) {
+        if (_listeners.count(listener.first)) {
+            listener.second();
+        }
+    }
+}
+
+int
+KnobLensDiagram::addRefreshListener(const std::function<void()>& listener)
+{
+    const int id = _nextListener++;
+    _listeners[id] = listener;
+
+    return id;
+}
+
+void
+KnobLensDiagram::removeRefreshListener(int id)
+{
+    _listeners.erase(id);
 }
 
 /******************************KnobColor**************************************/

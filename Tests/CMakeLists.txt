@@ -20,7 +20,7 @@
 # Where the test-only OFX bundles are built; the test mains append it to OFX_PLUGIN_PATH.
 set(NATRON_TEST_OFX_PLUGIN_DIR ${CMAKE_BINARY_DIR}/Tests/TestPlugins)
 
-set(Tests_HEADERS Ai/AiModelTestEffect.h BaseTest.h CacheMemoryPressureGuard.h CacheStress.h CacheStressTestEffect.h ContextTestEffects.h ContinuationTestEffects.h CountingTestEffect.h CurveHostTestEffect.h DataKindTestEffect.h DeepRenderTestEffect.h FlatExrReader.h Flow/FlowTestPlate.h GeoRenderTestEffect.h IdentityHopTestEffect.h InputChangedFetchTestEffect.h MultiplanarTestEffect.h Native/KeyerMatteReference.h Native/NativeBlurRange.h Native/NativeGolden.h Native/NativeGpuParity.h Native/NativeTimeNodesTest.h NativeMetadataTestEffect.h NativeParity.h PerProcessUserDirs.h RenderBothWays.h SceneTestEffect.h TestWatchdog.h SplineWarpHostTestEffect.h Native/SplineWarpTestCurves.h TestOfxPluginPath.h TestRetiredOfxIds.h TwoPlaneTestEffect.h ViewerInstanceTestAccess.h Native/DefocusReference/AnalyticScene.h Native/DefocusReference/DefocusMetric.h Native/DefocusReference/NiiklCandidate.h Native/DefocusReference/Scenes.h Native/DefocusReference/ZDefocusCandidate.h Native/DefocusReference/niikl/DefocusCore.h Native/DefocusReference/niikl/DefocusGpu.h Native/DefocusReference/niikl/LensTrace.h)
+set(Tests_HEADERS Ai/AiModelTestEffect.h BaseTest.h CacheMemoryPressureGuard.h CacheStress.h CacheStressTestEffect.h ContextTestEffects.h ContinuationTestEffects.h CountingTestEffect.h CurveHostTestEffect.h DataKindTestEffect.h DeepRenderTestEffect.h FlatExrReader.h Flow/FlowTestPlate.h GeoRenderTestEffect.h IdentityHopTestEffect.h InputChangedFetchTestEffect.h LensDiagramHostTestEffect.h MultiplanarTestEffect.h Native/KeyerMatteReference.h Native/NativeBlurRange.h Native/NativeGolden.h Native/NativeGpuParity.h Native/NativeTimeNodesTest.h NativeMetadataTestEffect.h NativeParity.h PerProcessUserDirs.h RenderBothWays.h SceneTestEffect.h TestWatchdog.h SplineWarpHostTestEffect.h Native/SplineWarpTestCurves.h TestOfxPluginPath.h TestRetiredOfxIds.h TwoPlaneTestEffect.h ViewerInstanceTestAccess.h Native/DefocusReference/AnalyticScene.h Native/DefocusReference/DefocusMetric.h Native/DefocusReference/NiiklCandidate.h Native/DefocusReference/Scenes.h Native/DefocusReference/ZDefocusCandidate.h Native/DefocusReference/niikl/DefocusCore.h Native/DefocusReference/niikl/DefocusGpu.h Native/DefocusReference/niikl/LensTrace.h)
 list(APPEND Tests_HEADERS DeepColorOpTestEffect.h)
 list(APPEND Tests_HEADERS DeepMatteOpTestEffect.h)
 list(APPEND Tests_HEADERS DeepColorNodesTestSupport.h)
@@ -189,6 +189,7 @@ set(Tests_SOURCES
     KnobNoOpWrite_Test.cpp
     KnobSetValueAtTime_Test.cpp
     KnobQueuedValueChange_Test.cpp
+    LensDiagramKnob_Test.cpp
     LazyHash_Test.cpp
     LinkedNode_Test.cpp
     NodeAutoConnect_Test.cpp
@@ -493,6 +494,7 @@ set(GuiTests_SOURCES
     GuiGLRequirements_Test.cpp
     GuiThreadGLBinding_Test.cpp
     KnobGuiColorWheelWidth_Test.cpp
+    KnobGuiLensDiagram_Test.cpp
     KnobGuiString_Test.cpp
     KnobGuiTrapezoid_Test.cpp
     KnobUndoHash_Test.cpp

@@ -56,6 +56,7 @@
 #include "Gui/KnobGuiGroup.h"
 #include "Gui/KnobGuiLayerCustomData.h"
 #include "Gui/KnobGuiLayerSelect.h"
+#include "Gui/KnobGuiLensDiagram.h"
 #include "Gui/KnobGuiParametric.h"
 #include "Gui/KnobGuiSeparator.h"
 #include "Gui/KnobGuiShuffleMap.h"
@@ -130,6 +131,7 @@ KnobGuiFactory::loadBultinKnobs()
     _loadedKnobs.insert(knobGuiFactoryEntry<KnobLayerCustomData, KnobGuiLayerCustomData>());
     _loadedKnobs.insert(knobGuiFactoryEntry<KnobExportPreview, KnobGuiExportPreview>());
     _loadedKnobs.insert(knobGuiFactoryEntry<KnobColorWarpPins, KnobGuiColorWarpPins>());
+    _loadedKnobs.insert(knobGuiFactoryEntry<KnobLensDiagram, KnobGuiLensDiagram>());
 }
 
 KnobGui *

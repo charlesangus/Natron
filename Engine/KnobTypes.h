@@ -62,6 +62,10 @@ GCC_ONLY_DIAG_ON(class-memaccess)
 
 NATRON_NAMESPACE_ENTER
 
+namespace Optics {
+struct LensDiagramData;
+}
+
 /**
  * @brief What a numeric knob's value stands for, which picks how global mode drags it.
  **/
@@ -1007,6 +1011,78 @@ private:
     static const std::string _typeNameStr;
     std::vector<ColorWheelSpec> _colorWheels;
 };
+
+/******************************LensDiagram**************************************/
+
+/**
+ * @brief A knob with no value, never saved, whose GUI draws a cross-section of the holder's lens
+ * with ray fans traced through it. The holder supplies what to draw through setDataProvider() and
+ * calls requestRefresh() whenever it may have changed; the GUI reads the provider on the main
+ * thread and traces off it.
+ **/
+class KnobLensDiagram
+    : public KnobBoolBase {
+public:
+    // Called on the main thread with the time to draw.
+    typedef std::function<Optics::LensDiagramData(double time)> DataProvider;
+
+    static KnobHelper* BuildKnob(KnobHolder* holder,
+                                 const std::string& label,
+                                 int dimension,
+                                 bool declaredByPlugin = true)
+    {
+        return new KnobLensDiagram(holder, label, dimension, declaredByPlugin);
+    }
+
+    KnobLensDiagram(KnobHolder* holder,
+                    const std::string& label,
+                    int dimension,
+                    bool declaredByPlugin);
+
+    virtual ~KnobLensDiagram();
+
+    static const std::string& typeNameStatic();
+
+    // Main thread. Does not refresh the GUI by itself.
+    void setDataProvider(const DataProvider& provider);
+    bool hasDataProvider() const;
+
+    // Main thread. Invalid data without a provider.
+    Optics::LensDiagramData getData(double time) const;
+
+    // Main thread.
+    void requestRefresh();
+
+    // Main thread. Returns the id removeRefreshListener() takes.
+    int addRefreshListener(const std::function<void()>& listener);
+    void removeRefreshListener(int id);
+
+private:
+    virtual bool canAnimate() const OVERRIDE FINAL;
+    virtual const std::string& typeName() const OVERRIDE FINAL;
+    virtual bool supportsExpressions() const OVERRIDE FINAL
+    {
+        return false;
+    }
+
+    virtual bool isContentHashed() const OVERRIDE FINAL
+    {
+        return false;
+    }
+
+    virtual bool hasModificationsForSerialization() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    static const std::string _typeNameStr;
+    DataProvider _provider;
+    std::map<int, std::function<void()>> _listeners;
+    int _nextListener;
+};
+
+typedef std::shared_ptr<KnobLensDiagram> KnobLensDiagramPtr;
+typedef std::weak_ptr<KnobLensDiagram> KnobLensDiagramWPtr;
 
 /******************************RGBA_KNOB**************************************/
 

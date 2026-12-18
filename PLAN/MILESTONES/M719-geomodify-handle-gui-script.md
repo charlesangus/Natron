@@ -19,3 +19,5 @@ Deferred from the M612 - USDGeoModify Node review round 1 (PR #463): once F40 - 
   - size: M
 
 **Verification gate:** the script passes in a remote gate with `--gui`.
+
+- 2026-12-18 (natron-executor-6) — Cancelled: USDGeoModify and its GUI script `Tests/gui/m612_usdgeomodify.py` were set aside during the F42 - Geometry USD Bridge Controls UAT (bd5d099d63) and are not on main, so there is no script to change. If USDGeoModify returns, its GUI script should drive the handle from the start.

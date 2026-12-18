@@ -211,7 +211,7 @@ TEST_F(KnobLabelsTest, LabelsMatchScriptNames)
         EffectInstancePtr effect(CLASS::BuildEffect(NodePtr()));                              \
         const NativeEffectBase* native = dynamic_cast<const NativeEffectBase*>(effect.get()); \
         if (native && !native->nodeSpec()->internal) {                                        \
-            ids.push_back(native->nodeSpec()->id);                                            \
+            ids.push_back(std::string(native->nodeSpec()->id));                               \
         }                                                                                     \
     }
 #include "NativeRegistryAll.inc"

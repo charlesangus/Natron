@@ -26,16 +26,22 @@
 #include "Global/Macros.h"
 
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
+#include <functional>
 #include <list>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 #include <string>
 
+#include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QRegularExpression>
 #include <QString>
 #include <QTemporaryDir>
+#include <QThread>
 
 #include <gtest/gtest.h>
 
@@ -177,6 +183,79 @@ const char* const kPayload = "#usda 1.0\n"
                              "        float3[] extent = [(-3, -3, -3), (3, 3, 3)]\n"
                              "    }\n"
                              "}\n";
+// Holds each query run on its worker, once it has answered and before it reports, until the test
+// releases it, so that the test can move the node's hash while the run is in flight.
+class RunGate {
+public:
+    RunGate()
+    {
+        SceneExpressionQuery::setRunHookForTesting([this]() { hold(); });
+    }
+
+    ~RunGate()
+    {
+        SceneExpressionQuery::setRunHookForTesting(std::function<void()>());
+        std::unique_lock<std::mutex> lock(_mutex);
+        _open = true;
+        _changed.notify_all();
+        _changed.wait(lock, [this]() { return _inside == 0; });
+    }
+
+    RunGate(const RunGate&) = delete;
+    RunGate& operator=(const RunGate&) = delete;
+
+    // Main thread: runs its events, which report the runs and start the reruns, until the count of
+    // runs held reaches runs.
+    bool waitForRuns(int runs)
+    {
+        QElapsedTimer timer;
+
+        timer.start();
+        while (getRuns() < runs) {
+            if (timer.elapsed() >= 20000) {
+                return false;
+            }
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            QThread::msleep(2);
+        }
+
+        return true;
+    }
+
+    // Lets the first runs runs report.
+    void release(int runs)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _released = runs;
+        _changed.notify_all();
+    }
+
+    int getRuns() const
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+
+        return _runs;
+    }
+
+private:
+    void hold()
+    {
+        std::unique_lock<std::mutex> lock(_mutex);
+        const int run = ++_runs;
+        ++_inside;
+        _changed.notify_all();
+        _changed.wait(lock, [this, run]() { return _open || (_released >= run); });
+        --_inside;
+        _changed.notify_all();
+    }
+
+    mutable std::mutex _mutex;
+    std::condition_variable _changed;
+    int _runs = 0;
+    int _released = 0;
+    int _inside = 0;
+    bool _open = false;
+};
 } // anonymous namespace
 
 class ScenePythonQueryTest
@@ -553,6 +632,83 @@ TEST_F(ScenePythonQueryTest, ExpressionsSurviveASaveAndLoad)
     EXPECT_EQ(std::string("Camera"), settledValue(label2));
     EXPECT_DOUBLE_EQ(4., settledValue(translate2, 0));
     EXPECT_DOUBLE_EQ(5., settledValue(translate2, 1));
+}
+
+TEST_F(ScenePythonQueryTest, AQueryWhoseNodeHashMovedWhileItRanSettlesUnderTheNewHash)
+{
+    NodePtr camera = createCamera(3., 4., 5.);
+    ASSERT_TRUE(camera != nullptr);
+    KnobDouble* cameraTranslate = dynamic_cast<KnobDouble*>(camera->getKnobByName(kSceneParamTranslate).get());
+    ASSERT_TRUE(cameraTranslate != NULL);
+    SceneExpressionQuery::Request request;
+    request.node = camera;
+    request.path = "/camera1";
+    request.kind = SceneExpressionQuery::eKindTranslate;
+
+    RunGate gate;
+    SceneExpressionQuery::Outcome outcome;
+    ASSERT_FALSE(SceneExpressionQuery::findOrStart(request, &outcome));
+    ASSERT_TRUE(gate.waitForRuns(1));
+    const U64 startHash = camera->getHashValue();
+    cameraTranslate->setValue(7., ViewSpec::all(), 0);
+    EXPECT_NE(startHash, camera->getHashValue());
+    gate.release(1);
+    ASSERT_TRUE(gate.waitForRuns(2));
+    gate.release(2);
+    EXPECT_TRUE(SceneExpressionQuery::waitForPending(20000));
+    EXPECT_EQ(2, gate.getRuns());
+
+    // Without the rerun the answer would be filed under the start hash, and this read would
+    // start another query and return a placeholder.
+    ASSERT_TRUE(SceneExpressionQuery::findOrStart(request, &outcome));
+    EXPECT_EQ((std::size_t)0, SceneExpressionQuery::getNumPending());
+    EXPECT_EQ(SceneExpressionQuery::eErrorNone, outcome.error) << outcome.message;
+    ASSERT_EQ((std::size_t)3, outcome.value.items.size());
+    EXPECT_DOUBLE_EQ(7., outcome.value.items[0].doubleValue);
+    EXPECT_DOUBLE_EQ(4., outcome.value.items[1].doubleValue);
+    EXPECT_DOUBLE_EQ(5., outcome.value.items[2].doubleValue);
+}
+
+TEST_F(ScenePythonQueryTest, AQueryWhoseNodeHashKeepsMovingSettlesAndStopsRerunning)
+{
+    NodePtr camera = createCamera(3., 4., 5.);
+    ASSERT_TRUE(camera != nullptr);
+    KnobDouble* cameraTranslate = dynamic_cast<KnobDouble*>(camera->getKnobByName(kSceneParamTranslate).get());
+    ASSERT_TRUE(cameraTranslate != NULL);
+    SceneExpressionQuery::Request request;
+    request.node = camera;
+    request.path = "/camera1";
+    request.kind = SceneExpressionQuery::eKindTypeName;
+
+    RunGate gate;
+    SceneExpressionQuery::Outcome outcome;
+    ASSERT_FALSE(SceneExpressionQuery::findOrStart(request, &outcome));
+    // The first run and both reruns each see the hash move.
+    for (int run = 1; run <= 3; ++run) {
+        ASSERT_TRUE(gate.waitForRuns(run));
+        cameraTranslate->setValue(5. + run, ViewSpec::all(), 2);
+        camera->getHashValue();
+        gate.release(run);
+    }
+    EXPECT_TRUE(SceneExpressionQuery::waitForPending(20000));
+    EXPECT_EQ(3, gate.getRuns());
+    ASSERT_TRUE(SceneExpressionQuery::findOrStart(request, &outcome));
+    EXPECT_EQ((std::size_t)0, SceneExpressionQuery::getNumPending());
+    EXPECT_EQ(SceneExpressionQuery::eErrorNone, outcome.error) << outcome.message;
+    EXPECT_EQ(std::string("Camera"), outcome.value.stringValue);
+
+    // The next change of a node whose hash kept moving costs one run, even when it moves again.
+    cameraTranslate->setValue(10., ViewSpec::all(), 2);
+    camera->getHashValue();
+    ASSERT_FALSE(SceneExpressionQuery::findOrStart(request, &outcome));
+    ASSERT_TRUE(gate.waitForRuns(4));
+    cameraTranslate->setValue(11., ViewSpec::all(), 2);
+    camera->getHashValue();
+    gate.release(4);
+    EXPECT_TRUE(SceneExpressionQuery::waitForPending(20000));
+    EXPECT_EQ(4, gate.getRuns());
+    ASSERT_TRUE(SceneExpressionQuery::findOrStart(request, &outcome));
+    EXPECT_EQ(std::string("Camera"), outcome.value.stringValue);
 }
 
 TEST_F(ScenePythonQueryTest, TheDocListsEveryBoundMethod)

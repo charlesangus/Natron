@@ -67,6 +67,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/GenericSchedulerThread.h"
 #include "Engine/GpuContext.h"
 #include "Engine/GpuPlacement.h"
+#include "Engine/Hash64.h"
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuRuntime.h"
 #endif
@@ -80,6 +81,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/MemoryFile.h"
 #include "Engine/MemoryInfo.h" // printAsRAM
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/IO/OcioSpaceKnobs.h"
 #include "Engine/Nodes/Loop/LoopBlock.h"
@@ -1462,6 +1464,12 @@ ViewerInstance::initializeKnobs()
                                                                    "it in its own space."));
     mapSiblingOverlays->setDefaultValue(true);
     createMarkerKnobs(this, page);
+    KnobBoolPtr showVisualisers = createViewerKnob<KnobBool>(this, page, tr("Show Visualisers"), kViewerParamShowVisualisers,
+                                                             tr("Draws the viewer's visualisers over the geometry in the 3D view."));
+    showVisualisers->setDefaultValue(true);
+    KnobStringPtr visualisers = createViewerKnob<KnobString>(this, page, tr("Visualisers"), kViewerParamVisualisers,
+                                                             tr("The viewer's visualisers, as JSON."));
+    visualisers->setSecretByDefault(true);
     KnobDoublePtr sdfAdaptivity = createViewerKnob<KnobDouble>(this, page, tr("SDF Adaptivity"), kViewerParamSdfAdaptivity,
                                                                tr("How far the isosurface an SDF is shown as in the 3D view merges "
                                                                   "polygons where the surface is flat, from 0, every voxel's polygons, "
@@ -4759,6 +4767,50 @@ ViewerInstance::evaluateGeometryInput(ViewerArgs& inArgs,
         return false;
     }
 
+    // A failing template is skipped: its error stays on its own node.
+    std::optional<GeoViewerLayer::Template> templateEntry;
+    const NodeCollectionPtr group = sourceNode ? sourceNode->getGroup() : NodeCollectionPtr();
+    if (group) {
+        for (const NodePtr& flagged : group->getTemplateNodes()) {
+            if (flagged == sourceNode) {
+                break;
+            }
+            const EffectInstancePtr templateEffect = flagged->getEffectInstance();
+            if (!templateEffect || !templateEffect->producesGeometryData()) {
+                break;
+            }
+            // Keyed like the displayed detail's cache entry: the content hash alone is the same at
+            // every frame, so an animated template would never be redrawn.
+            Hash64 templateKey;
+            templateKey.append(flagged->getHashValue());
+            templateKey.append(inArgs.params->time);
+            templateKey.append(inArgs.params->view);
+            templateKey.computeHash();
+            const U64 templateHash = templateKey.value();
+            GeoDetailConstPtr templateDetail;
+            std::string templateError;
+            EffectInstance::RenderRoIRetCode templateCode;
+            try {
+                templateCode = templateEffect->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(inArgs.params->time, inArgs.params->view, false, RenderContextPtr()), &templateDetail, &templateError);
+            } catch (...) {
+                templateCode = EffectInstance::eRenderRoIRetCodeFailed;
+            }
+            if (templateCode == EffectInstance::eRenderRoIRetCodeAborted) {
+                *aborted = true;
+
+                return false;
+            }
+            if ((templateCode == EffectInstance::eRenderRoIRetCodeOk) && templateDetail) {
+                GeoViewerLayer::Template entry;
+                entry.node = flagged;
+                entry.detail = templateDetail;
+                entry.hash = templateHash;
+                templateEntry = entry;
+            }
+            break;
+        }
+    }
+
     std::shared_ptr<GeoViewerLayer> layer;
     {
         std::lock_guard<std::mutex> k(_imp->lastSceneMutex);
@@ -4773,7 +4825,7 @@ ViewerInstance::evaluateGeometryInput(ViewerArgs& inArgs,
         return false;
     }
 
-    layer->serveFrame(detail, inArgs.params->time, inArgs.params->isSequential, sourceNode, sourceHash);
+    layer->serveFrame(detail, inArgs.params->time, inArgs.params->isSequential, sourceNode, sourceHash, templateEntry);
     *scene = ScenePayload().withGeometry(layer);
 
     return true;
@@ -7818,6 +7870,30 @@ ViewerInstance::getMarkerCategory() const
     readMarkerKnob(*this, kViewerParamMarkerCategory, &category);
 
     return ViewerMarkerCategoryEnum(std::clamp(category, int(eViewerMarkerCategoryDisplayed), int(eViewerMarkerCategoryCount) - 1));
+}
+
+std::vector<GeoVisualiser>
+ViewerInstance::getVisualisers() const
+{
+    std::string json;
+    readMarkerKnob(*this, kViewerParamVisualisers, &json);
+
+    return geoVisualisersFromJson(json);
+}
+
+bool
+ViewerInstance::getShowVisualisers() const
+{
+    bool show = true;
+    readMarkerKnob(*this, kViewerParamShowVisualisers, &show);
+
+    return show;
+}
+
+std::optional<GeoVisualiser>
+ViewerInstance::surfaceColourVisualiser() const
+{
+    return firstActiveColourVisualiser(getVisualisers());
 }
 
 void

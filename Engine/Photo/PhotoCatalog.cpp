@@ -2784,6 +2784,42 @@ PhotoCatalog::thumbnail(std::int64_t imageId, std::int64_t takeId, int longEdge,
 }
 
 std::string
+PhotoCatalog::takesNeedingThumbnail(std::int64_t afterTakeId, int limit, std::vector<TakeThumbnailWork>* out)
+{
+    out->clear();
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return "The photo catalog is not open";
+    }
+    // Must equal PhotoThumbnailRenderer::kLongEdge; the renderer header cannot be included here.
+    static const int kTakeThumbnailLongEdge = 512;
+    Statement select(_db, "SELECT t.image_id, t.id, t.latest_version FROM takes t "
+                          "WHERE t.id > ?1 AND t.latest_version >= 1 "
+                          "AND NOT EXISTS (SELECT 1 FROM thumbnails th WHERE th.image_id = t.image_id AND th.take_id = t.id AND th.long_edge = ?2) "
+                          "ORDER BY t.id LIMIT ?3");
+    if (!select.ok()) {
+        return "Cannot read the photo catalog: " + select.error();
+    }
+    select.bindInt(1, afterTakeId);
+    select.bindInt(2, kTakeThumbnailLongEdge);
+    select.bindInt(3, limit);
+    while (select.step()) {
+        TakeThumbnailWork work;
+        work.imageId = select.columnInt(0);
+        work.takeId = select.columnInt(1);
+        work.latestVersion = static_cast<int>(select.columnInt(2));
+        out->push_back(work);
+    }
+    if (!select.error().empty()) {
+        out->clear();
+    }
+    return select.error();
+}
+
+std::string
 PhotoCatalog::storeThumbnail(std::int64_t imageId, std::int64_t takeId, int longEdge, const std::string& sourceKey, const std::string& bytes)
 {
     Lease lease(*this);

@@ -538,6 +538,20 @@ public:
     /// tell when it is stale.
     std::string storeThumbnail(std::int64_t imageId, std::int64_t takeId, int longEdge, const std::string& sourceKey, const std::string& bytes);
 
+    /// A take whose Library thumbnail has not been stored.
+    struct TakeThumbnailWork {
+        std::int64_t imageId = 0;
+        std::int64_t takeId = 0;
+        int latestVersion = 0;
+    };
+
+    /// Appends to out, ordered by take id, up to limit takes with an id above afterTakeId that
+    /// have a project file (latest version of 1 or more) and no thumbnail stored at the
+    /// Library's take thumbnail size. A take whose file changed has lost its thumbnail row
+    /// (setTakeLatestVersion with dropThumbnails), so it is found again here. Refused, as the
+    /// other reads are, while another thread holds the catalog.
+    std::string takesNeedingThumbnail(std::int64_t afterTakeId, int limit, std::vector<TakeThumbnailWork>* out);
+
     /// Deletes the keyword at path, the keywords below it and their links to images. Notifies
     /// an eImage change of eFieldKeywords for the images that lost a keyword, with no ids when
     /// none held it, so keyword pickers and smart collections naming it still hear of it. An

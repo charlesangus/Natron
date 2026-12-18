@@ -53,6 +53,7 @@
 #include "Engine/Photo/PhotoCatalog.h"
 #include "Engine/Photo/PhotoImport.h"
 #include "Engine/Photo/PhotoMetadata.h"
+#include "Engine/Photo/PhotoThumbnailRenderer.h"
 
 NATRON_NAMESPACE_USING
 
@@ -1306,6 +1307,50 @@ TEST_F(PhotoCatalogReadTest, RowsCarryEditsAndTakeCounts)
     EXPECT_EQ("bw", takes[1].name);
     EXPECT_EQ(3, takes[1].latestVersion);
     EXPECT_EQ(2, takes[1].rating);
+}
+
+TEST_F(PhotoCatalogReadTest, TakesNeedingThumbnailFollowTheCursorAndStoredThumbnails)
+{
+    std::vector<PhotoCatalog::ImageRow> rows;
+    ASSERT_EQ("", _catalog.listImages(0, true, &rows));
+    const std::int64_t image = rows[0].id;
+    std::int64_t t1 = 0;
+    std::int64_t t2 = 0;
+    std::int64_t t3 = 0;
+    std::int64_t noFile = 0;
+    std::int64_t t4 = 0;
+    ASSERT_EQ("", _catalog.setTakeLatestVersion(image, "", 1, &t1));
+    ASSERT_EQ("", _catalog.setTakeLatestVersion(image, "a", 2, &t2));
+    ASSERT_EQ("", _catalog.setTakeLatestVersion(image, "b", 3, &t3));
+    ASSERT_EQ("", _catalog.setTakeLatestVersion(image, "none", 0, &noFile));
+    ASSERT_EQ("", _catalog.setTakeLatestVersion(rows[1].id, "", 4, &t4));
+
+    ASSERT_EQ("", _catalog.storeThumbnail(image, t2, PhotoThumbnailRenderer::kLongEdge, "k", "x"));
+    ASSERT_EQ("", _catalog.storeThumbnail(image, t3, 256, "k", "x"));
+
+    std::vector<PhotoCatalog::TakeThumbnailWork> work;
+    ASSERT_EQ("", _catalog.takesNeedingThumbnail(0, 100, &work));
+    ASSERT_EQ(3u, work.size());
+    EXPECT_EQ(t1, work[0].takeId);
+    EXPECT_EQ(image, work[0].imageId);
+    EXPECT_EQ(1, work[0].latestVersion);
+    EXPECT_EQ(t3, work[1].takeId) << "a thumbnail at another size does not count";
+    EXPECT_EQ(3, work[1].latestVersion);
+    EXPECT_EQ(t4, work[2].takeId);
+    EXPECT_EQ(rows[1].id, work[2].imageId);
+
+    ASSERT_EQ("", _catalog.takesNeedingThumbnail(0, 2, &work));
+    ASSERT_EQ(2u, work.size());
+    EXPECT_EQ(t3, work[1].takeId);
+
+    ASSERT_EQ("", _catalog.takesNeedingThumbnail(t3, 100, &work));
+    ASSERT_EQ(1u, work.size());
+    EXPECT_EQ(t4, work[0].takeId);
+
+    ASSERT_EQ("", _catalog.setTakeLatestVersion(image, "a", 3, &t2, true));
+    ASSERT_EQ("", _catalog.takesNeedingThumbnail(t1, 100, &work));
+    ASSERT_EQ(3u, work.size());
+    EXPECT_EQ(t2, work[0].takeId) << "a changed take lost its thumbnail";
 }
 
 TEST_F(PhotoCatalogReadTest, FoldersReportTheirNearestParent)

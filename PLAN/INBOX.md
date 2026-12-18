@@ -1,5 +1,8 @@
 ## Pending
 
+- **Retry-only failures in M201 - Trimap Removal gate 6 (run 50373192833, 3484ac2880), all green on retry:** `WarpChainAbortLatencyTest` (known flake), `NatronUtilityRasterPart3` and `NatronUtilityRasterPart4` (known raster stall). For M835 - Gate Flakes And Weak Checks.
+  - refs: M201, M835 · type: change-request · from: natron-executor-5 · 2026-12-18
+
 - **Test failures in M308 - Knob Label Cleanup gate 5 (run 50366898993, 3e8828033e):** `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` failed both attempts (the known MoonRay deep flake, for M835 - Gate Flakes And Weak Checks). `Tests/gui/m80_raw.py` timed out at 900 s with the main thread blocked in a modal `QDialog::exec()`, and `Tests/gui/m76_write.py` failed "the Tab menu opens". The two GUI failures are being diagnosed on the M308 branch.
   - refs: M308 · type: change-request · from: natron-executor-5 · 2026-12-18
 

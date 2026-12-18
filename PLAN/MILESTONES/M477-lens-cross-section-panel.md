@@ -52,3 +52,5 @@ Deps: M292 - Traced Lens Bokeh, M473 - Lens Camera And Focus Controls (format, F
 
 - 2026-11-16 — **At the top of the lens tab in the panel (user, /cat-plan grill).**
 - 2026-11-16 — **A knob type through KnobGuiFactory (planner, code finding):** `KnobGuiColorWheelGrid` is the precedent for a custom knob widget; native nodes have no other panel-widget hook.
+- 2026-12-18 — **ZDefocus has no Bokeh tab (PM, code finding):** its lens knobs all sit on the single Controls page, so the diagram goes at the top of Controls; on Defocus it tops the Lens page, which holds the f-stop, focus and film knobs it reads.
+- 2026-12-18 — **Diagram sensor plane is the render's (PM):** the image-plane z is computed by the same function `LensTable::build` uses, best-focus refinement included, and the diagram redraws on frame change so animated lens knobs stay in step.

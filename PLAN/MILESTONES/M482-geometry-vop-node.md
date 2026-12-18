@@ -184,7 +184,7 @@ Code facts found at elaboration (main 72675b236c):
 
 ## Phase 482.7: UAT round 3 fixes
 
-- [ ] M482.P7.T1 — Loop pairs laid out left to right, iteration controls on the End node
+- [x] M482.P7.T1 — Loop pairs laid out left to right, iteration controls on the End node
   - files: Engine/Nodes/Network/Kernel/KernelStructureNodes.cpp/.h, Engine/Nodes/Network/Kernel/KernelCodegen.cpp, Gui (loop-pair creation placement), Tests/Network/KernelCodegen_Test.cpp, Tests/gui/geo_kernel_graph_workflow.py
   - approach: Tab-created For/While Loop pairs place End to the right of Begin (same row), not below. Move the For loop's iteration controls (iterations/start/step) onto the End node, matching the main graph's loop nodes' layout and naming; Begin keeps the iteration output. Update codegen and tests.
   - verify: kernel loop/codegen suites and geo_kernel_graph_workflow.py green in the phase gate

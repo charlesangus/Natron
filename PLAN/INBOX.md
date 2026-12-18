@@ -753,3 +753,7 @@ New milestone: **Keyer Node Icons** (Epic E3). ScreenKeyer, ScreenPlate and Colo
 ### 2026-12-18 — test-failure: MoonRay abort tests under MoonRay-only load (natron-executor-6)
 - refs: M678
 - M678 repeat run 50379153183 (release, ctest -R USDRenderMoonRay, then 50x repeat of USDRenderMoonRayDeepTest, 4 parallel): USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly and USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore failed and failed again on rerun; the repeat stopped at iteration 1 on USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond. Being diagnosed as M678.P1.T2.
+
+### test-failure — 2026-12-18 — natron-executor-3
+- refs: M879
+Gate run 50381729662 (M879 - Texture Painting UAT Round 2, fast, 1c1bfc5b71), ctest shard 1: `USDRenderViewerRefineTest.AViewerRequestTakesPartialPassesUntilTheFinalSamples` failed, and on ctest's retry `USDRenderViewerRefineTest.FirstPassPlaybackShowsOneUncachedPassPerFrameAndTheStoppedFrameRefines` failed instead. Same suite as the 2026-12-16 flake entry (M323 run 49849776230). M879 doesn't touch USD render refinement; the suite looks timing-sensitive on CI.

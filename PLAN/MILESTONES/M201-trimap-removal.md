@@ -142,3 +142,4 @@ Carried from M31.P6.T2 — Mark only this render's own regions rendered when it 
   | playback, 24 frames | 361.8 → 317.8 | 343.3 → 329.1 | -4 to -12% |
 
   Peak RSS and cache sizes match. No regression; the warm path gains most. Raw lines: `.local/tmp/m201-bench-paired.txt`.
+- 2026-12-18 (user): paired bench results approved; merge after PR CI.

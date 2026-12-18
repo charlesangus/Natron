@@ -50,6 +50,7 @@
 #include "Engine/SchedulerEligibility.h"
 #include "Engine/ViewIdx.h"
 #include "Engine/ViewerMarkers.h"
+#include "Engine/ViewerVisualisers.h"
 #include "Serialization/SerializationFwd.h"
 
 // Script names of the Viewer node's knobs.
@@ -103,6 +104,9 @@
 #define kViewerParamApplyCameraExposure "applyCameraExposure"
 #define kViewerParamMapSiblingOverlays "mapSiblingOverlays"
 #define kViewerParamSdfAdaptivity "sdfAdaptivity"
+#define kViewerParamVisualisers "visualisers"
+#define kViewerParamShowVisualisers "showVisualisers"
+#define kViewerParamOwner "owner"
 
 NATRON_NAMESPACE_ENTER
 
@@ -825,6 +829,15 @@ public:
     // The category the display bar and its options popup edit.
     ViewerMarkerCategoryEnum getMarkerCategory() const;
 
+    // The visualisers the viewer's `visualisers` knob holds, in order.
+    std::vector<GeoVisualiser> getVisualisers() const;
+
+    // Whether the viewer draws its visualisers.
+    bool getShowVisualisers() const;
+
+    // The first active Colour visualiser, the only one that paints surfaces.
+    std::optional<GeoVisualiser> surfaceColourVisualiser() const;
+
     /**
      * @brief The processor for getResolvedDisplayTransform(), from the project's working space.
      * Null when the config cannot build it. MT-safe.
@@ -839,6 +852,11 @@ public:
      * @brief The script name of the node the input is locked to, empty if it is not locked.
      **/
     std::string getLockedInput(int inputNb) const;
+
+    /**
+     * @brief The display name of the live-session user this viewer belongs to, empty for nobody.
+     **/
+    std::string getOwner() const;
 
     /**
      * @brief Also keeps the viewer's label and colour in step with its locks. Main thread only.

@@ -203,7 +203,7 @@ requestedRegion(const NodePtr& consumer,
     if (fv == found->second->frames.end()) {
         return false;
     }
-    *region = fv->second.finalData.finalRoi;
+    *region = fv->second.finalData.actionWindow;
 
     return true;
 }

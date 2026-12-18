@@ -71,8 +71,13 @@
 
 #include <gtest/gtest.h>
 
+#include "BaseTest.h"
+#include "ShutterTestRender.h"
+
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/Utility/Tracer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
@@ -395,7 +400,7 @@ public:
                  const GfVec2d& shutterInterval,
                  int pixelSamples,
                  int segments,
-                 int subdivLevel = 0,
+                 bool subdivided = false,
                  const char* device = kUtilityDeviceCpu)
     {
         RenderDelegates::list();
@@ -416,7 +421,11 @@ public:
         EXPECT_TRUE(_engine->SetRendererAovs({ HdAovTokens->color }));
         _engine->SetRendererSetting(TfToken(kUtilitySettingDevice), VtValue(TfToken(device)));
         _engine->SetRendererSetting(TfToken(kUtilitySettingPixelSamples), VtValue(pixelSamples));
-        _engine->SetRendererSetting(TfToken(kUtilitySettingSubdivLevel), VtValue(subdivLevel));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingSubdivisionSurfaces), VtValue(subdivided));
+        // Every edge finer than the level cap allows, so a subdivided mesh dices uniformly at level 1.
+        _engine->SetRendererSetting(TfToken(kUtilitySettingAdaptiveSpace), VtValue(TfToken(kUtilityAdaptiveSpaceObject)));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingDicingRate), VtValue(0.1f));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingMaxSubdivisionLevel), VtValue(1));
         _engine->SetRendererSetting(TfToken(kUtilitySettingMaxRayDepth), VtValue(0));
         // Ray draws the pixels these tests read; Raster is the delegate's default.
         _engine->SetRendererSetting(TfToken(kUtilitySettingRenderMode), VtValue(TfToken(kUtilityRenderModeRay)));
@@ -1065,8 +1074,8 @@ TEST_P(NatronUtilityMotionSubdiv, ADeformingCubeAtLevelOneBlurs)
         return;
     }
     const std::string usda = cubeStage(cubeMesh("Cube", "    point3f[] points.timeSamples = { 1: " + cubePoints(0., 2.) + ", 2: " + cubePoints(4., 2.) + " }\n"));
-    MotionRender still(usda, GfVec2d(0., 0.), 4, 8, 1, device());
-    MotionRender moving(usda, GfVec2d(0., 1.), 4, 8, 1, device());
+    MotionRender still(usda, GfVec2d(0., 0.), 4, 8, true, device());
+    MotionRender moving(usda, GfVec2d(0., 1.), 4, 8, true, device());
 
     still.render(1.);
     moving.render(1.);
@@ -1098,8 +1107,8 @@ TEST_P(NatronUtilityMotionSubdiv, AnInstancedSubdividedCubeBlursWithItsInstancer
                                        + cubeMesh("Cube", "    point3f[] points = " + cubePoints(0., 1.) + "\n")
                                        + "    }\n"
                                          "}\n");
-    MotionRender still(usda, GfVec2d(0., 0.), 4, 8, 1, device());
-    MotionRender moving(usda, GfVec2d(0., 1.), 4, 8, 1, device());
+    MotionRender still(usda, GfVec2d(0., 0.), 4, 8, true, device());
+    MotionRender moving(usda, GfVec2d(0., 1.), 4, 8, true, device());
 
     still.render(1.);
     moving.render(1.);
@@ -1113,4 +1122,74 @@ TEST_P(NatronUtilityMotionSubdiv, AnInstancedSubdividedCubeBlursWithItsInstancer
     EXPECT_TRUE(VtDictionaryGet<std::string>(moving.stats(), kUtilityStatMotionWarning, VtDefault = std::string()).empty());
 }
 
+// A Catmull-Clark quad 2 units wide, 2 pixels on the image at rest, grows fourfold within the shutter.
+// Pixel space dicing at 0.3 pixels gives its edges 6.7 segments at rest and 26.7 at the shutter's
+// end, rounded up to 8 and 32, so an open shutter dices it as its largest sample does: 2 * 32 * 32
+// triangles. A moving camera is not covered: Hydra hands the delegate one camera transform a frame.
+TEST(NatronUtilityMotionDelegate, PixelSpaceDicingTakesTheLargestSampleInTheShutter)
+{
+    const std::string usda = cubeStage("def Mesh \"Quad\" {\n"
+                                       "    uniform token subdivisionScheme = \"catmullClark\"\n"
+                                       "    int[] faceVertexCounts = [4]\n"
+                                       "    int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                       "    point3f[] points = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)]\n"
+                                       "    color3f[] primvars:displayColor = [(1, 1, 1)] (interpolation = \"constant\")\n"
+                                       "    float3 xformOp:scale.timeSamples = { 1: (1, 1, 1), 2: (4, 4, 1) }\n"
+                                       "    uniform token[] xformOpOrder = [\"xformOp:scale\"]\n"
+                                       "}\n");
+    const auto dicedAt = [&](const GfVec2d& shutter, double frame) {
+        MotionRender render(usda, shutter, 1, 1, true);
+
+        render.setSetting(kUtilitySettingAdaptiveSpace, VtValue(TfToken(kUtilityAdaptiveSpacePixel)));
+        render.setSetting(kUtilitySettingDicingRate, VtValue(0.3f));
+        render.setSetting(kUtilitySettingMaxSubdivisionLevel, VtValue(8));
+        render.render(frame);
+
+        return render.stat(kUtilityStatTriangleCount);
+    };
+
+    EXPECT_EQ(2u * 8u * 8u, dicedAt(GfVec2d(0., 0.), 1.));
+    EXPECT_EQ(2u * 32u * 32u, dicedAt(GfVec2d(0., 0.), 2.));
+    EXPECT_EQ(2u * 32u * 32u, dicedAt(GfVec2d(0., 1.), 1.));
+}
+
 INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityMotionSubdiv, ::testing::Values(Backend::Cpu, Backend::GpuFilm));
+
+class NatronUtilityMotionCamera
+    : public BaseTest {
+protected:
+    virtual void TearDown() OVERRIDE
+    {
+        SceneQueryPool::instance().releaseIdle();
+        BaseTest::TearDown();
+    }
+};
+
+// The shutter a USDCamera node authors smears a moving cube's edges along the motion; a closed one
+// leaves them sharp. At 64 pixels the cube moves about five pixels within the open shutter.
+TEST_F(NatronUtilityMotionCamera, TheCameraNodesShutterBlursAMovingCube)
+{
+    const int size = 64;
+    NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    ASSERT_TRUE(bool(camera));
+    const std::string body = ShutterTestRender::movingCube(1.);
+    const std::map<std::string, VtValue> settings = ShutterTestRender::utilitySettings(16);
+
+    ASSERT_TRUE(ShutterTestRender::setUpCamera(camera, 0., 0.));
+    ScenePayload closedScene;
+    ASSERT_TRUE(ShutterTestRender::evaluateNode(camera, &closedScene));
+    std::vector<float> still;
+    ASSERT_TRUE(ShutterTestRender::renderThroughCamera(closedScene, body, kRenderDelegateUtilityId, settings, size, size, &still));
+
+    ASSERT_TRUE(ShutterTestRender::setUpCamera(camera, -0.25, 0.25));
+    ScenePayload openScene;
+    ASSERT_TRUE(ShutterTestRender::evaluateNode(camera, &openScene));
+    std::vector<float> blurred;
+    ASSERT_TRUE(ShutterTestRender::renderThroughCamera(openScene, body, kRenderDelegateUtilityId, settings, size, size, &blurred));
+    HydraRender::releaseAllCpuEngines();
+
+    const int stillPartly = ShutterTestRender::partlyCoveredAlongX(still, size, size);
+    const int blurredPartly = ShutterTestRender::partlyCoveredAlongX(blurred, size, size);
+    EXPECT_LE(stillPartly, 2) << "the closed shutter blurs";
+    EXPECT_GE(blurredPartly, stillPartly + 4) << "blurred " << blurredPartly << ", still " << stillPartly;
+}

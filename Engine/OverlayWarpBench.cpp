@@ -1220,7 +1220,7 @@ namespace {
                 return;
             }
             try {
-                _context = appPTR->getGPUContextPool()->attachGLContextToRender();
+                _context = appPTR->getGPUContextPool()->getOrCreateContextForCurrentThread();
             } catch (const std::exception& e) {
                 _why = std::string("no render context: ") + e.what();
 
@@ -1244,7 +1244,7 @@ namespace {
         {
             if (_context) {
                 OSGLContext::unsetCurrentContextNoRender();
-                appPTR->getGPUContextPool()->releaseGLContextFromRender(_context);
+                appPTR->getGPUContextPool()->releaseContextForCurrentThread();
             }
             if (_forced) {
                 appPTR->getGPUContextPool()->setRenderingEnabledForTests(std::nullopt);

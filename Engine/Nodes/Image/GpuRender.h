@@ -390,6 +390,32 @@ struct GpuInputChain {
     }
 };
 
+/**
+ * @brief What NativeEffectBase::prepareGpu() is handed, once per region run before the region records anything.
+ **/
+struct GpuPrepareArgs {
+    GpuQuery query;
+
+    // What the member renders over the whole run; a run as strips renders it one strip at a time.
+    RectI outputRect;
+
+    // True once the frame is aborted. A prepare that waits on anything asks it, and gives up once it is true.
+    std::function<bool()> aborted;
+
+    // A new record context on the compute queue, null when the device cannot make one. Its work is the prepare's
+    // own: it runs before the region's and orders nothing the region records, so its results reach the region only
+    // through the host, read back with submitAndWait(timeout, aborted) through a staging buffer.
+    std::function<std::unique_ptr<gpu::GpuRecordContext>()> newComputeContext;
+
+    GpuPrepareArgs()
+        : query()
+        , outputRect()
+        , aborted()
+        , newComputeContext()
+    {
+    }
+};
+
 struct GpuRenderArgs {
     GpuQuery query;
     RectI outputRect;
@@ -426,6 +452,9 @@ struct GpuRenderArgs {
     // saying so with markRefining().
     AbortableRenderInfoPtr refinement;
 
+    // What the member's prepareGpu() returned for this run, the same for every strip; null when it returned nothing.
+    std::shared_ptr<const void> prepared;
+
     explicit GpuRenderArgs(gpu::GpuRecordContext& ctx)
         : query()
         , outputRect()
@@ -439,6 +468,7 @@ struct GpuRenderArgs {
         , context(ctx)
         , recordScope(&ctx)
         , refinement()
+        , prepared()
     {
     }
 

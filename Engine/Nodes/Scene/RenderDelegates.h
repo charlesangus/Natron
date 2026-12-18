@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
@@ -123,6 +124,12 @@ void setRenderFaultHook(std::function<void()> hook);
  * @brief Tests only. While set, sceneDefaultFallback() treats Natron Utility as unavailable.
  **/
 void setUtilityUnavailableForFallback(bool unavailable);
+
+/**
+ * @brief Moves each time the availability sceneDefaultFallback() reads changes, so that a cache of
+ * what Scene Default resolved to can hold the generation it was resolved under. MT-safe.
+ **/
+std::uint64_t availabilityGeneration();
 
 // Runs the hook if one is set.
 void runRenderFaultHook();

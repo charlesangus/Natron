@@ -1986,6 +1986,7 @@ canRecordGpuOp(const GpuOpRef& op,
     case GpuOpRef::Kind::RuntimeShader:
 
         return gate.accept(op.shader, node);
+    case GpuOpRef::Kind::Custom:
     case GpuOpRef::Kind::None:
         break;
     }
@@ -2019,6 +2020,7 @@ recordStagesGpu(const StagePlan& plan,
         }
 
         return recordRuntimeShaderOp(plan, args, op.shader, op.shaderInputs);
+    case GpuOpRef::Kind::Custom:
     case GpuOpRef::Kind::None:
         break;
     }

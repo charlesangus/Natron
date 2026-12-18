@@ -452,7 +452,6 @@ EffectInstance::createParallelRenderArgs(double time,
                                          const NodePtr& treeRoot,
                                          int visitsCount,
                                          const NodeFrameRequestPtr& nodeRequest,
-                                         const OSGLContextPtr& glContext,
                                          int textureIndex,
                                          const TimeLine* timeline,
                                          bool isAnalysis,
@@ -489,7 +488,6 @@ EffectInstance::createParallelRenderArgs(double time,
     args->draftMode = draftMode;
     args->tilesSupported = getNode()->getCurrentSupportTiles();
     args->stats = stats;
-    args->openGLContext = glContext;
 
     return args;
 }
@@ -1021,7 +1019,7 @@ EffectInstance::outputCacheKey(U64 nodeHash,
                                bool draft,
                                unsigned int renderMappedMipmapLevel) const
 {
-    return ImageKey(getNode().get(), nodeHash, isFrameVaryingOrAnimated, time, view, 1., draft, renderMappedMipmapLevel == 0 && !pullsInputsAtScaleOne());
+    return ImageKey(getNode().get(), nodeHash, isFrameVaryingOrAnimated, time, view, draft, renderMappedMipmapLevel == 0 && !pullsInputsAtScaleOne());
 }
 
 namespace {
@@ -1421,22 +1419,15 @@ EffectInstance::getThreadLocalRegionsOfInterests(RoIMap & roiMap) const
 }
 
 OSGLContextPtr
-EffectInstance::getRenderGLContext(const ParallelRenderArgsPtr& frameArgs)
+EffectInstance::getRenderGLContext()
 {
-    if (AppTLS::isRunningScheduledTask()) {
-        return appPTR->getGPUContextPool()->getOrCreateContextForCurrentThread();
-    }
-    if (!frameArgs) {
-        return OSGLContextPtr();
-    }
-
-    return frameArgs->openGLContext.lock();
+    return appPTR->getGPUContextPool()->getOrCreateContextForCurrentThread();
 }
 
 OSGLContextPtr
 EffectInstance::getThreadLocalOpenGLContext() const
 {
-    return getRenderGLContext(getFrameArgs());
+    return appPTR->getGPUContextPool()->getContextForCurrentThread();
 }
 
 static bool
@@ -2091,6 +2082,7 @@ EffectInstance::getImage(int inputNb,
     //    in the kOfxActionInstanceChanged and kOfxActionEndInstanceChanged actions with a kOfxPropChangeReason of kOfxChangeUserEdited
     RectD roi;
     bool roiWasInRequestPass = false;
+    NodeFrameRequestPtr inputPlannedRequest;
     RectD inputRoDInRequestPass;
     bool isAnalysisPass = false;
     RectD thisRod;
@@ -2122,7 +2114,9 @@ EffectInstance::getImage(int inputNb,
             }
             if (request) {
                 roiWasInRequestPass = true;
-                roi = request->finalData.finalRoi;
+                inputPlannedRequest = inputFrameArgs->request;
+                // In the input's own canonical coordinates, as a region read outside the plan is.
+                roi = levelZeroCanonicalWindow(request->finalData.finalPixelRoI, inputEffect->getRenderMetadata(time, view)->getPixelAspectRatio(-1));
                 inputRoDInRequestPass = request->globalData.rod;
             }
         }
@@ -2132,7 +2126,7 @@ EffectInstance::getImage(int inputNb,
             duringPaintStroke = frameRenderArgs->isDuringPaintStrokeCreation;
             isAnalysisPass = frameRenderArgs->isAnalysis;
             if (returnStorage == eStorageModeGLTex) {
-                glContext = getRenderGLContext(frameRenderArgs);
+                glContext = getRenderGLContext();
             }
             renderInfo = frameRenderArgs->abortInfo.lock();
         } else {
@@ -2189,6 +2183,7 @@ EffectInstance::getImage(int inputNb,
 
     RectD inputRoD;
     bool inputRoDSet = false;
+    bool roiIsInputRoD = false;
     if (optionalBoundsParam) {
         //Set the RoI from the parameters given to clipGetImage
         roi = optionalBounds;
@@ -2238,6 +2233,7 @@ EffectInstance::getImage(int inputNb,
                 }
 
                 roi = inputRoD;
+                roiIsInputRoD = true;
             }
         }
     }
@@ -2286,8 +2282,14 @@ EffectInstance::getImage(int inputNb,
         components = clipPrefComps;
     }
 
-
-    RectI pixelRoI = roi.toPixelEnclosing(renderScaleOneUpstreamIfRenderScaleSupportDisabled ? 0 : mipmapLevel, par);
+    // The request pass planned the input's pixels at this clip's ratio: that region is both what the
+    // input is rendered for and what this node is told it may read. A region it did not plan is
+    // converted once, the RoD of the input at the input's own ratio, any other at this clip's.
+    RectI pixelRoI;
+    if (optionalBoundsParam || !roiWasInRequestPass || !inputPlannedRequest->getFrameViewPixelRoI(time, view, renderMappedMipmapLevel, &pixelRoI)) {
+        const double roiPar = roiIsInputRoD ? inputEffect->getRenderMetadata(time, view)->getPixelAspectRatio(-1) : par;
+        pixelRoI = roi.toPixelEnclosing(renderMappedMipmapLevel, roiPar);
+    }
 
     ImagePtr inputImg;
 
@@ -2393,12 +2395,9 @@ EffectInstance::getImage(int inputNb,
     requestedComps.push_back(renderedComps);
     std::map<ImageLayerDesc, ImagePtr> inputImages;
     std::list<ImagePtr> storedImages;
-    // The request pass asked the input for this region in the input's own pixels. At this clip's ratio
-    // instead, an admitted input would grow its cached entry past that, so what this node reads
-    // would depend on whether the input's output is cached.
-    const RectI inputPixelRoI = roi.toPixelEnclosing(renderScaleOneUpstreamIfRenderScaleSupportDisabled ? 0 : mipmapLevel,
-                                                     inputEffect->getRenderMetadata(time, view)->getPixelAspectRatio(-1));
-    const bool fromStore = lookupFrameStore(inputEffect, time, view, renderMappedMipmapLevel, requestedComps, inputPixelRoI, &storedImages, &inputContext);
+    // Rendering the input for any other region than the one this node reads would leave what it
+    // reads to whatever the input's cached entry happens to cover.
+    const bool fromStore = lookupFrameStore(inputEffect, time, view, renderMappedMipmapLevel, requestedComps, pixelRoI, &storedImages, &inputContext);
     if (fromStore) {
         // The pre-render of this render already counted the store images it handed over.
         bool handedOverByPreRender = false;
@@ -2433,7 +2432,7 @@ EffectInstance::getImage(int inputNb,
                                                                         renderMappedMipmapLevel,
                                                                         view,
                                                                         byPassCache,
-                                                                        inputPixelRoI,
+                                                                        pixelRoI,
                                                                         RectD(),
                                                                         requestedComps,
                                                                         depth,
@@ -4106,7 +4105,7 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
     std::unique_ptr<OSGLContextAttacher> glContextAttacher;
     if (layers.useOpenGL) {
         // Setup the viewport and the framebuffer
-        glContext = getRenderGLContext(frameArgs);
+        glContext = getRenderGLContext();
         AbortableRenderInfoPtr abortInfo = frameArgs->abortInfo.lock();
         assert(abortInfo);
         assert(glContext);
@@ -9670,14 +9669,20 @@ EffectInstance::refreshCurrentFrameMetadata(double time,
     if (!getNode()) {
         return;
     }
+    // Read before the metadata: a change landing between the two then costs one extra refresh
+    // later instead of being recorded as already shown.
+    const U64 revision = getNode()->getMetadataRevision();
     NodeMetadataConstPtr metadata = getMetadata(time, ViewIdx(0));
     if (!metadata) {
         return;
     }
     _imp->refreshStreamWarnings(time, ViewIdx(0), *metadata);
-    // The hook's work (menus, panel state) runs only when what it reads moved.
-    const bool changed = force || !_imp->currentFrameMetadata || (*_imp->currentFrameMetadata != *metadata);
+    // The hook's work (menus, panel state) runs only when what it reads moved. The node metadata
+    // holds no image metadata (an upstream render's Cryptomatte manifest, a file's headers), which
+    // can move under an unchanged hash: only the metadata revision tells of that.
+    const bool changed = force || !_imp->currentFrameMetadata || (*_imp->currentFrameMetadata != *metadata) || (_imp->currentFrameMetadataRevision != revision);
     _imp->currentFrameMetadata = metadata;
+    _imp->currentFrameMetadataRevision = revision;
     if (changed) {
         onCurrentFrameMetadataChanged(*metadata);
     }

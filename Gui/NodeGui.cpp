@@ -141,6 +141,7 @@ static const double kStateIndicatorZ = 14;
 
 // Strictly thinner than the state indicator band around the node, so the two never look alike.
 #define NATRON_USER_COLOR_BORDER_WIDTH 5
+#define NATRON_REMOTE_USER_OUTLINE_WIDTH 3
 
 #define NATRON_EDGE_DROP_TOLERANCE 15
 
@@ -192,6 +193,19 @@ makeChainLinkIcon(double diameter)
     rotation.rotate(-45.);
 
     return rotation.map(icon);
+}
+
+/**
+ * @brief A circle centred on (0,0), sized for a badge of the given diameter and meant to be stroked.
+ **/
+static QPainterPath
+makeRingIcon(double diameter)
+{
+    const double rad = 0.55 * diameter / 2.;
+    QPainterPath ring;
+    ring.addEllipse(QPointF(0., 0.), rad, rad);
+
+    return ring;
 }
 
 static QColor
@@ -450,6 +464,7 @@ NodeGui::NodeGui(QGraphicsItem* parent)
     , _linkLinesRefreshPending(false)
     , _expressionIndicator()
     , _linkedNodeIndicator()
+    , _templateIndicator()
     , _magnecEnabled()
     , _magnecDistance()
     , _updateDistanceSinceLastMagnec()
@@ -506,6 +521,7 @@ NodeGui::initialize(NodeGraph* dag,
     QObject::connect(internalNode.get(), SIGNAL(linksChanged()), this, SLOT(onKnobsLinksChanged()));
     QObject::connect( internalNode.get(), SIGNAL(outputsChanged()), this, SLOT(refreshOutputEdgeVisibility()) );
     QObject::connect( internalNode.get(), SIGNAL(previewKnobToggled()), this, SLOT(onPreviewKnobToggled()) );
+    QObject::connect(internalNode.get(), SIGNAL(templateDisplayChanged()), this, SLOT(refreshTemplateIndicator()));
     QObject::connect( internalNode.get(), SIGNAL(disabledKnobToggled(bool)), this, SLOT(onDisabledKnobToggled(bool)) );
     // Whatever can key the Disable knob or give it an expression makes the node follow the timeline.
     KnobBoolPtr disabledKnob = internalNode->getDisabledKnob();
@@ -801,6 +817,7 @@ NodeGui::restoreStateAfterCreation()
     internalNode->refreshIdentityState();
     onPersistentMessageChanged();
     onKnobsLinksChanged();
+    refreshTemplateIndicator();
 
     // A partner whose GUI was created first could not draw its line to this node yet, and this node can
     // be nearer to a partner than the one that partner's lines join.
@@ -1300,6 +1317,16 @@ NodeGui::createGui()
                                                                             NATRON_NAMESPACE::WhiteSpaceNormal));
     _linkedNodeIndicator->setActive(false);
 
+    if (node->hasTemplateDisplayKnob()) {
+        const double ringDiam = TO_DPIX(NATRON_LINK_BADGE_DIAMETER);
+        _templateIndicator.reset(new NodeGuiIndicator(_indicatorLayer, makeRingIcon(ringDiam), bbox.bottomLeft(), ringDiam,
+                                                      QColor(214, 112, 20), QColor(255, 255, 255)));
+        _templateIndicator->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("This node is the template display: its geometry is drawn as a wireframe "
+                                                                                 "behind the geometry being viewed."),
+                                                                              NATRON_NAMESPACE::WhiteSpaceNormal));
+        _templateIndicator->setActive(false);
+    }
+
     onAvailableViewsChanged();
 
     GroupInput* isGroupInput = dynamic_cast<GroupInput*>( node->getEffectInstance().get() );
@@ -1408,6 +1435,25 @@ void
 NodeGui::onPreviewKnobToggled()
 {
     togglePreview_internal();
+}
+
+void
+NodeGui::refreshTemplateIndicator()
+{
+    if (!_templateIndicator) {
+        return;
+    }
+    NodePtr node = getNode();
+    const bool shown = node && node->isTemplateDisplayEnabled();
+    if (_templateIndicator->isActive() != shown) {
+        _templateIndicator->setActive(shown);
+    }
+}
+
+bool
+NodeGui::isTemplateRingShown() const
+{
+    return _templateIndicator && _templateIndicator->isActive();
 }
 
 void
@@ -1696,6 +1742,9 @@ NodeGui::resize(int width,
     }
     if (_passThroughIndicator) {
         _passThroughIndicator->refreshPosition(bottomRight);
+    }
+    if (_templateIndicator) {
+        _templateIndicator->refreshPosition(QPointF(midNodeX, bottomLeft.y()));
     }
 
     refreshUserColorBorderGeometry();
@@ -2549,6 +2598,63 @@ NodeGui::refreshUserColorBorderGeometry()
     const double indicatorOffset = (double)TO_DPIX(NATRON_STATE_INDICATOR_OFFSET) + borderWidth;
     _stateIndicator->setRect(bbox.x() - indicatorOffset, bbox.y() - indicatorOffset,
                              bbox.width() + indicatorOffset * 2, bbox.height() + indicatorOffset * 2);
+    refreshRemoteUsersGeometry();
+}
+
+void
+NodeGui::setRemoteUsers(const LiveSessionUserMarks& users)
+{
+    if (users == _remoteUsers) {
+        return;
+    }
+    _remoteUsers = users;
+    while (_remoteUserOutlines.size() > users.size()) {
+        delete _remoteUserOutlines.back();
+        _remoteUserOutlines.pop_back();
+        delete _remoteUserTags.back();
+        _remoteUserTags.pop_back();
+    }
+    const double depth = zValue();
+    while (_remoteUserOutlines.size() < users.size()) {
+        QGraphicsRectItem* outline = new QGraphicsRectItem(this);
+        outline->setBrush(Qt::NoBrush);
+        outline->setZValue(depth + 1.6);
+        outline->setAcceptedMouseButtons(Qt::NoButton);
+        _remoteUserOutlines.push_back(outline);
+        QGraphicsSimpleTextItem* tag = new QGraphicsSimpleTextItem(this);
+        tag->setZValue(depth + 1.6);
+        tag->setAcceptedMouseButtons(Qt::NoButton);
+        _remoteUserTags.push_back(tag);
+    }
+    for (std::size_t i = 0; i < users.size(); ++i) {
+        QPen pen(users[i].colour, TO_DPIX(NATRON_REMOTE_USER_OUTLINE_WIDTH));
+        pen.setJoinStyle(Qt::MiterJoin);
+        _remoteUserOutlines[i]->setPen(pen);
+        _remoteUserOutlines[i]->setToolTip(users[i].name);
+        _remoteUserTags[i]->setText(users[i].name);
+        _remoteUserTags[i]->setBrush(users[i].colour);
+        _remoteUserTags[i]->setToolTip(users[i].name);
+    }
+    refreshRemoteUsersGeometry();
+}
+
+void
+NodeGui::refreshRemoteUsersGeometry()
+{
+    if (_remoteUserOutlines.empty() || !_stateIndicator) {
+        return;
+    }
+    const QRectF halo = _stateIndicator->rect();
+    const double width = (double)TO_DPIX(NATRON_REMOTE_USER_OUTLINE_WIDTH);
+    const double outermost = width * double(_remoteUserOutlines.size());
+    double tagTop = halo.top() - outermost;
+    for (std::size_t i = 0; i < _remoteUserOutlines.size(); ++i) {
+        // Each ring sits just outside the previous one, so that every user stays visible.
+        const double grow = width * (0.5 + double(i));
+        _remoteUserOutlines[i]->setRect(halo.adjusted(-grow, -grow, grow, grow));
+        tagTop -= _remoteUserTags[i]->boundingRect().height();
+        _remoteUserTags[i]->setPos(halo.left(), tagTop);
+    }
 }
 
 void
@@ -2649,6 +2755,9 @@ NodeGui::setUserSelected(bool b)
     if (changed) {
         refreshEdgesVisility();
         refreshStateIndicator();
+        if (_graph && _graph->getGui()) {
+            _graph->getGui()->notifyLocalPresenceChanged();
+        }
     }
 }
 

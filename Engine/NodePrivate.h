@@ -219,6 +219,7 @@ public:
         , nodeSettingsPage()
         , nodeLabelKnob()
         , previewEnabledKnob()
+        , templateDisplayKnob()
         , disableNodeKnob()
         , infoPage()
         , nodeInfos()
@@ -338,10 +339,6 @@ public:
         computingPreview = v;
     }
 
-    void restoreUserKnobsRecursive(const std::list<Serialization::GroupKnobChildSerialization>& knobs,
-                                   const KnobGroupPtr& group,
-                                   const KnobPagePtr& page);
-
     void storeKnobLinksRecursive(const Serialization::GroupKnobSerialization& group,
                                  const std::map<std::string, std::string>& oldNewScriptNamesMapping);
 
@@ -380,6 +377,9 @@ public:
     PrecompNodeWPtr precomp;
     AppInstanceWPtr app; // pointer to the app: needed to access the application's default-project's format
     bool isPartOfProject;
+    // Whether the reader's renders here may set or add the project format: false on a live
+    // session peer that only replays the edits that made the reader or set its file.
+    std::atomic<bool> setsProjectFormatFromReads { true };
     bool knobsInitialized;
     // Main thread only: set while fromSerialization() restores the knobs.
     bool restoringKnobs;
@@ -472,6 +472,10 @@ public:
     mutable U64 contextReadsGeneration = 0; //< the read-sets generation contextReads was computed at
     mutable RenderContextReadSetConstPtr contextReads;
 
+    mutable std::mutex pathVariableFilesMutex; //< protects the two below; no other lock is taken under it
+    mutable U64 pathVariableFilesGeneration = 0;
+    mutable std::shared_ptr<const std::vector<KnobFileWPtr>> pathVariableFiles;
+
     // The knob part of the content hash, memoized against the effect's knobs content generation.
     // Knobs that read another knob or a file are kept as live entries and hashed on every use.
     struct KnobsDigestEntry {
@@ -511,6 +515,10 @@ public:
     KnobPageWPtr nodeSettingsPage;
     KnobStringWPtr nodeLabelKnob;
     KnobBoolWPtr previewEnabledKnob;
+    KnobBoolWPtr templateDisplayKnob;
+    // Set while the group writes the knob itself, so the knob-changed handler neither clears the group again nor
+    // renders the viewers the writer renders once.
+    std::atomic<bool> templateDisplayApplying { false };
     KnobBoolWPtr disableNodeKnob;
     KnobChoiceWPtr openglRenderingEnabledKnob;
     KnobIntWPtr lifeTimeKnob;

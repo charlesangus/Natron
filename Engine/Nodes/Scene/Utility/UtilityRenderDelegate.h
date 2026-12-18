@@ -34,6 +34,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -49,6 +50,7 @@
 
 #include "Global/Macros.h"
 
+#include "Engine/Nodes/Scene/Utility/UtilityDicing.h"
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
 #include "Engine/Nodes/Scene/Utility/Wavefront.h"
 
@@ -119,24 +121,13 @@
 #define kUtilityDefaultPixelSamples 3
 #define kUtilityDefaultFilterWidth 1.5f
 
-// The shutter. The camera's shutter:open and shutter:close are used unless Override Shutter, a bool,
-// is on; then Shutter, a float, is its length in frames, placed by Shutter Offset, a TfToken, one of
-// the four values below; custom opens it Shutter Custom Offset frames, a float, from the frame.
-// Shutter Segments, an int, is the number of times within it the scene is traced at. The three
-// toggles, bools, choose which motion blurs.
-#define kUtilitySettingOverrideShutter "overrideShutter"
-#define kUtilitySettingShutter "shutter"
-#define kUtilitySettingShutterOffset "shutterOffset"
-#define kUtilitySettingShutterCustomOffset "shutterCustomOffset"
+// The shutter is the camera's shutter:open and shutter:close. Shutter Segments, an int, is the
+// number of times within it the scene is traced at. The three toggles, bools, choose which motion
+// blurs.
 #define kUtilitySettingShutterSegments "shutterSegments"
 #define kUtilitySettingCameraMotionBlur "cameraMotionBlur"
 #define kUtilitySettingTransformMotionBlur "transformMotionBlur"
 #define kUtilitySettingDeformationMotionBlur "deformationMotionBlur"
-#define kUtilityShutterCentred "centred"
-#define kUtilityShutterStart "start"
-#define kUtilityShutterEnd "end"
-#define kUtilityShutterCustom "custom"
-#define kUtilityDefaultShutter 0.5f
 #define kUtilityDefaultShutterSegments 1
 
 // What the motionFwd and motionBwd AOVs measure: Motion Vector Mode, a TfToken, one of the four values
@@ -189,6 +180,7 @@
 
 NATRON_NAMESPACE_ENTER
 
+class UtilityMesh;
 class UtilityRenderBuffer;
 class WavefrontGpu;
 
@@ -295,6 +287,20 @@ public:
     std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::HdDirtyBits>> takeSyncsAgain();
 
     /**
+     * @brief The meshes that render as subdivision surfaces, which the render pass dices before each
+     * frame: a mesh adds itself as it syncs and removes itself as it stops subdividing or goes. MT-safe.
+     **/
+    void addDicedMesh(const PXR_NS::SdfPath& id,
+                      UtilityMesh* mesh);
+    void removeDicedMesh(const PXR_NS::SdfPath& id);
+    std::vector<std::pair<PXR_NS::SdfPath, UtilityMesh*>> dicedMeshes() const;
+    // The meshes whose scheme is not none, as each last synced its topology, which turning
+    // Subdivision Surfaces on or off re-syncs. MT-safe.
+    void setSubdivisionScheme(const PXR_NS::SdfPath& id,
+                              bool subdivides);
+    std::vector<PXR_NS::SdfPath> subdivisionMeshes() const;
+
+    /**
      * @brief The primvar the bound primvars:<name> AOV shows, which meshes pull as they sync: empty when
      * none is bound. Only one is pulled, so a render shows the first such AOV and leaves others clear. MT-safe.
      **/
@@ -354,6 +360,9 @@ private:
     std::atomic<std::chrono::steady_clock::rep> _stoppedFrameEndedAt { 0 };
     std::mutex _syncAgainMutex;
     std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::HdDirtyBits>> _syncAgain;
+    mutable std::mutex _dicedMeshesMutex;
+    std::map<PXR_NS::SdfPath, UtilityMesh*> _dicedMeshes;
+    std::set<PXR_NS::SdfPath> _subdivisionMeshes;
     mutable std::mutex _aovPrimvarMutex;
     PXR_NS::TfToken _aovPrimvar;
     PXR_NS::TfTokenVector _cryptomatteAovs;
@@ -454,6 +463,17 @@ struct UtilityUnwrapTarget {
 };
 
 UtilityUnwrapTarget utilityUnwrapTarget(const PXR_NS::HdRenderDelegate& delegate);
+
+// The subdivision surface settings, as the delegate's settings give them.
+struct UtilitySubdivisionSettings {
+    bool enabled = false;
+    UtilityDicingSettings dicing;
+    // Empty for the render camera.
+    PXR_NS::SdfPath dicingCamera;
+    std::size_t maxTriangles = 0;
+};
+
+UtilitySubdivisionSettings utilitySubdivisionSettings(const PXR_NS::HdRenderDelegate& delegate);
 
 NATRON_NAMESPACE_EXIT
 

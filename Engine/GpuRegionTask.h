@@ -75,6 +75,11 @@ EffectInstance::RenderRoIRetCode runGpuRegion(const FrameRenderContextPtr& conte
                                               RenderScheduler::RegionReport* report);
 
 /**
+ * @brief Records every region on the graphics queue, as if one of its members recorded draws.
+ **/
+void setGpuRegionForceRasterForTests(bool force);
+
+/**
  * @brief Keeps the application's GPU runtime from being recreated while the token is alive; null without a GPU.
  **/
 std::shared_ptr<void> holdGpuRegionRuntime();

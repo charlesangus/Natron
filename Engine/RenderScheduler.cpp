@@ -774,8 +774,8 @@ RenderScheduler::buildGraph(const FrameRenderContextPtr& context,
         task.bitdepth = metadata->getBitDepth(-1);
 
         const double par = metadata->getPixelAspectRatio(-1);
-        if (!fvRequest->finalData.finalRoi.isNull()) {
-            task.roi = fvRequest->finalData.finalRoi.toPixelEnclosing(task.key.mipmapLevel, par);
+        if (!fvRequest->finalData.finalPixelRoI.isNull()) {
+            task.roi = downscalePlannedPixelRoI(fvRequest->finalData.finalPixelRoI, task.key.mipmapLevel);
         }
 
         task.components = fvRequest->componentsRequested;
@@ -1964,28 +1964,16 @@ RenderScheduler::executeTask(const FramePtr& frame,
             sink.append(formatTaskRecord(task, effect, frame->sequence, taskIndex, wallNs, retCode == EffectInstance::eRenderRoIRetCodeOk, false, cacheState));
         }
 
-        bool glPlanes = false;
+#ifndef NDEBUG
         for (std::map<ImageLayerDesc, ImagePtr>::const_iterator it = planes.begin(); it != planes.end(); ++it) {
-            if (it->second && (it->second->getStorageMode() == eStorageModeGLTex)) {
-                glPlanes = true;
-                break;
-            }
+            assert(!it->second || (it->second->getStorageMode() != eStorageModeGLTex));
         }
-        if (glPlanes && (retCode == EffectInstance::eRenderRoIRetCodeOk)) {
-            // A texture lives on the context of the thread that made it, so no other task could read it.
-            failTaskWithReason(effect, "returned an OpenGL texture instead of a RAM image");
-            retCode = EffectInstance::eRenderRoIRetCodeFailed;
-        }
+#endif
         const OSGLContextPtr threadContext = appPTR ? appPTR->getGPUContextPool()->getContextForCurrentThread() : OSGLContextPtr();
         if (threadContext) {
             if (threadContext->getRenderBindCount() != 0) {
                 failTaskWithReason(effect, "left its thread's OpenGL context bound");
                 retCode = EffectInstance::eRenderRoIRetCodeFailed;
-            }
-            if (glPlanes) {
-                // A texture is deleted on whatever context is current, which must be the one that made it.
-                threadContext->setContextCurrentNoRender();
-                planes.clear();
             }
             // The next task on this thread may belong to another frame and must find no context current.
             OSGLContext::unsetCurrentContextNoRender();
@@ -2551,6 +2539,7 @@ RenderScheduler::executeRegion(const FramePtr& frame,
             times.transferHiddenMs = report.transferHiddenMs;
             times.transferExposedMs = report.transferExposedMs;
             times.planMs = report.planMs;
+            times.prepareMs = report.prepareMs;
             times.recordMs = report.recordMs;
             times.acquireMs = report.acquireMs;
             times.submitWaitMs = report.submitWaitMs;

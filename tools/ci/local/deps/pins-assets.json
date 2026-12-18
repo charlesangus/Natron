@@ -1,0 +1,165 @@
+[
+  {
+    "name": "openfx-io",
+    "version": "1e212293a6ec",
+    "kind": "git",
+    "repo": "https://github.com/charlesangus/openfx-io.git",
+    "commit": "1e212293a6ec7bbcbbbf60720781db2f4c1b5b14",
+    "submodules": true,
+    "asset": "openfx-io-1e212293a6ec.tar.gz",
+    "sha256": "0d0f84c5dc67837cf0e4fbcc6569c1c043c79717418e49de9dd07de62e59eb7b"
+  },
+  {
+    "name": "SeExpr",
+    "version": "a5f02bb03199",
+    "kind": "git",
+    "repo": "https://github.com/wdas/SeExpr.git",
+    "commit": "a5f02bb03199630759b0b94a64f37ce56c08675a",
+    "submodules": true,
+    "asset": "SeExpr-a5f02bb03199.tar.gz",
+    "sha256": "f7484e649c23055c77f9eec68c8d046b586fd72f02ecb3f3ca9185ca1674c0bb"
+  },
+  {
+    "name": "openfx-misc",
+    "version": "0f5f557771c0",
+    "kind": "git",
+    "repo": "https://github.com/charlesangus/openfx-misc.git",
+    "commit": "0f5f557771c00175a7b9348cfc9d4349b3916e5b",
+    "submodules": true,
+    "asset": "openfx-misc-0f5f557771c0.tar.gz",
+    "sha256": "9944d856332aa66ad22aaec07e817498e1d0a17dc5fb09ec23a82d16fcd74228"
+  },
+  {
+    "name": "Little-CMS",
+    "version": "453bafeb85b4",
+    "kind": "git",
+    "repo": "https://github.com/mm2/Little-CMS.git",
+    "commit": "453bafeb85b4ef96498866b7a8eadcc74dff9223",
+    "submodules": true,
+    "asset": "Little-CMS-453bafeb85b4.tar.gz",
+    "sha256": "4792ffbce9922357e1cb3d0a51e563da58e7b6a8d79939441af4e7dfdb6cfa57"
+  },
+  {
+    "name": "libzip",
+    "version": "6f8a0cdd24a0",
+    "kind": "git",
+    "repo": "https://github.com/nih-at/libzip.git",
+    "commit": "6f8a0cdd24a0dc6cce9dac4a7679da784ab124ea",
+    "submodules": true,
+    "asset": "libzip-6f8a0cdd24a0.tar.gz",
+    "sha256": "1a9c9f7bec1b5c2dc5ed7f362bb0671ab1ebc2bccab8cfa7d916193fd9c6bdfe"
+  },
+  {
+    "name": "ImageMagick",
+    "version": "b2dd67b1681e",
+    "kind": "git",
+    "repo": "https://github.com/ImageMagick/ImageMagick.git",
+    "commit": "b2dd67b1681e23d0e0b9769d81bed23f05129e2a",
+    "submodules": true,
+    "asset": "ImageMagick-b2dd67b1681e.tar.gz",
+    "sha256": "f982081d6b0762e24a669094d081ab5df4a828b6072e940e1875c23d6798820f"
+  },
+  {
+    "name": "openfx-arena",
+    "version": "0458da8b58d2",
+    "kind": "git",
+    "repo": "https://github.com/charlesangus/openfx-arena.git",
+    "commit": "0458da8b58d29e760dd4571bd1ce7a08c0e54f9c",
+    "submodules": true,
+    "asset": "openfx-arena-0458da8b58d2.tar.gz",
+    "sha256": "63842c0af7773d2cdea490756332e1d829b5dc0d3cb1d8f6f97123fa32685ad3"
+  },
+  {
+    "name": "rawspeed",
+    "version": "c835b05aecfa",
+    "kind": "git",
+    "repo": "https://github.com/darktable-org/rawspeed.git",
+    "commit": "c835b05aecfacb7343f7c424abd620aa12116c3f",
+    "submodules": true,
+    "asset": "rawspeed-c835b05aecfa.tar.gz",
+    "sha256": "4eaa70cd7b487dd33614aaae213b6382f2d98e0975c8a4f66c0f1e7e6af5e74b"
+  },
+  {
+    "name": "lensfun",
+    "version": "052c3ec6380a",
+    "kind": "git",
+    "repo": "https://github.com/lensfun/lensfun.git",
+    "commit": "052c3ec6380aaa172caa6d7ea3a5eaafe0b052da",
+    "submodules": true,
+    "asset": "lensfun-052c3ec6380a.tar.gz",
+    "sha256": "e33430300a8c487a5dbead535f6bc81f526e583b126b55f2597332cb65d3ba11"
+  },
+  {
+    "name": "CImg.h",
+    "version": "b33dcc8f9f1a",
+    "kind": "archive",
+    "url": "https://raw.githubusercontent.com/dtschump/CImg/b33dcc8f9f1acf1f276ded92c04f8231f6c23fcd/CImg.h",
+    "asset": "CImg-b33dcc8f9f1a.h",
+    "sha256": "bf8574b55d6bfc5a4849e4380d514e8886bd26b2f3af02b9a6e36eeb3295229f"
+  },
+  {
+    "name": "inpaint.h",
+    "version": "b33dcc8f9f1a",
+    "kind": "archive",
+    "url": "https://raw.githubusercontent.com/dtschump/CImg/b33dcc8f9f1acf1f276ded92c04f8231f6c23fcd/plugins/inpaint.h",
+    "asset": "inpaint-b33dcc8f9f1a.h",
+    "sha256": "71ddbc6b754eb39d34d8692d84791b214af165f2ae1a1a8860ee0ec5eff61c84"
+  },
+  {
+    "name": "onnxruntime",
+    "version": "1.31.1",
+    "kind": "archive",
+    "url": "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.31.1/microsoft.ml.onnxruntime.1.31.1.nupkg",
+    "asset": "microsoft.ml.onnxruntime.1.31.1.nupkg",
+    "sha256": "6871ccbc97f3d5bdb4095a1dcec33aa78d56f6ed8de5980ef5fa1d9f2e7c679a",
+    "extract": {
+      "format": "zip"
+    }
+  },
+  {
+    "name": "llvm",
+    "version": "21.1.8",
+    "kind": "archive",
+    "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/LLVM-21.1.8-Linux-X64.tar.xz",
+    "asset": "LLVM-21.1.8-Linux-X64.tar.xz",
+    "sha256": "b3b7f2801d15d50736acea3c73982994d025b01c2f035b91ae3b49d1b575732b",
+    "extract": {
+      "strip": 1
+    }
+  },
+  {
+    "name": "shellcheck",
+    "version": "0.10.0",
+    "kind": "archive",
+    "url": "https://github.com/koalaman/shellcheck/releases/download/v0.10.0/shellcheck-v0.10.0.linux.x86_64.tar.xz",
+    "asset": "shellcheck-v0.10.0.linux.x86_64.tar.xz",
+    "sha256": "6c881ab0698e4e6ea235245f22832860544f17ba386442fe7e9d629f8cbedf87",
+    "extract": {
+      "strip": 1
+    }
+  },
+  {
+    "name": "actionlint",
+    "version": "1.7.12",
+    "kind": "archive",
+    "url": "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz",
+    "asset": "actionlint_1.7.12_linux_amd64.tar.gz",
+    "sha256": "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+  },
+  {
+    "name": "clang-format",
+    "version": "21.1.8",
+    "kind": "archive",
+    "url": "https://files.pythonhosted.org/packages/a8/c2/403e7371b1ab0f6175d708ecc93cf18085ea9f903e8fe7d17c43df698f06/clang_format-21.1.8-py2.py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+    "asset": "clang_format-21.1.8-py2.py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+    "sha256": "d12b864b596b80810cdd7f97556c485dc09cfe2952503958535f01359e025fbb"
+  },
+  {
+    "name": "appimagetool",
+    "version": "1.9.1",
+    "kind": "archive",
+    "url": "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage",
+    "asset": "appimagetool-1.9.1-x86_64.AppImage",
+    "sha256": "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+  }
+]

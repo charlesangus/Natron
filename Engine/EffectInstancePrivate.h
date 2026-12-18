@@ -397,6 +397,8 @@ public:
     bool runningClipPreferences; //only used on main thread
     // The current frame's metadata last given to onCurrentFrameMetadataChanged(). Main thread only.
     NodeMetadataConstPtr currentFrameMetadata;
+    // The node's metadata revision when currentFrameMetadata was given. Main thread only.
+    U64 currentFrameMetadataRevision = 0;
 
     // set during interact actions on main-thread
     OverlaySupport* overlaysViewport;

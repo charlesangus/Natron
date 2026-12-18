@@ -57,6 +57,7 @@
 #include "Gui/KnobUndoCommand.h"
 #include "Gui/LineEdit.h"
 #include "Gui/Menu.h"
+#include "Gui/ModalDialogGuard.h"
 #include "Gui/SequenceFileDialog.h"
 #include "Gui/TableModelView.h"
 
@@ -176,22 +177,32 @@ KnobGuiFile::open_file()
         pathWhereToOpen = QString::fromUtf8( path.c_str() );
     }
 
-    SequenceFileDialog dialog(_lineEdit->parentWidget(), filters, knob->opensSequences(),
-                              SequenceFileDialog::eFileDialogModeOpen, pathWhereToOpen.toStdString(), getGui(), true);
+    const bool opensSequences = knob->opensSequences();
+    // Not held across the modal loop, which can apply a live-session op that destroys the node.
+    knob.reset();
+    Gui* gui = getGui();
+    SequenceFileDialog dialog(gui, filters, opensSequences,
+                              SequenceFileDialog::eFileDialogModeOpen, pathWhereToOpen.toStdString(), gui, true);
 
-    if ( dialog.exec() ) {
-        std::string selectedFile = dialog.selectedFiles();
-        std::string originalSelectedFile = selectedFile;
-        path = SequenceParsing::removePath(selectedFile);
-        updateLastOpened( QString::fromUtf8( path.c_str() ) );
+    if (!execWhileOwnersAlive(dialog, { this, _lineEdit })) {
+        return;
+    }
+    knob = _knob.lock();
+    if (!knob) {
+        return;
+    }
+    oldPattern = knob->getValue();
+    std::string selectedFile = dialog.selectedFiles();
+    std::string originalSelectedFile = selectedFile;
+    path = SequenceParsing::removePath(selectedFile);
+    updateLastOpened(QString::fromUtf8(path.c_str()));
 
-        pushUndoCommand( new KnobUndoCommand<std::string>(shared_from_this(), oldPattern, originalSelectedFile) );
+    pushUndoCommand(new KnobUndoCommand<std::string>(shared_from_this(), oldPattern, originalSelectedFile));
 
-        if (const std::optional<std::pair<int, int>> range = dialog.selectedSequenceRange()) {
-            EffectInstance* effect = dynamic_cast<EffectInstance*>(knob->getHolder());
-            UndoStepGuard undoStep(effect ? effect->getApp() : AppInstancePtr(), tr("Set Frame Range").toStdString());
-            ReadTimeDomainKnobs::limitToFrames(effect, range->first, range->second);
-        }
+    if (const std::optional<std::pair<int, int>> range = dialog.selectedSequenceRange()) {
+        EffectInstance* effect = dynamic_cast<EffectInstance*>(knob->getHolder());
+        UndoStepGuard undoStep(effect ? effect->getApp() : AppInstancePtr(), tr("Set Frame Range").toStdString());
+        ReadTimeDomainKnobs::limitToFrames(effect, range->first, range->second);
     }
 }
 
@@ -351,7 +362,7 @@ KnobGuiFile::onAddProjectPathTriggered()
     const std::string oldValue = knob->getValue();
     std::string newValue;
     bool created = false;
-    if (AddPathVariableDialog::runForFilePath(getGui(), knob->getHolder()->getApp()->getProject(), knob, _lineEdit->parentWidget(), &newValue, &created) && !created && (newValue != oldValue)) {
+    if (AddPathVariableDialog::runForFilePath(getGui(), knob->getHolder()->getApp()->getProject(), knob, { this, _lineEdit }, &newValue, &created) && !created && (newValue != oldValue)) {
         pushUndoCommand(new KnobUndoCommand<std::string>(shared_from_this(), oldValue, newValue));
     }
 }
@@ -473,11 +484,15 @@ KnobGuiOutputFile::createWidget(QHBoxLayout* layout)
 void
 KnobGuiOutputFile::onButtonClicked()
 {
-    KnobOutputFilePtr knob = _knob.lock();
-    if (!knob) {
-        return;
+    bool sequences = false;
+    {
+        KnobOutputFilePtr knob = _knob.lock();
+        if (!knob) {
+            return;
+        }
+        sequences = knob->isSequencesDialogEnabled();
     }
-    open_file( knob->isSequencesDialogEnabled() );
+    open_file(sequences);
 }
 
 void
@@ -508,14 +523,17 @@ KnobGuiOutputFile::open_file(bool openSequence)
         filters.push_back("*");
     }
 
-    SequenceFileDialog dialog( _lineEdit->parentWidget(), filters, openSequence, SequenceFileDialog::eFileDialogModeSave, _lastOpened.toStdString(), getGui(), true);
-    if ( dialog.exec() ) {
-        std::string oldPattern = _lineEdit->text().toStdString();
-        std::string newPattern = dialog.filesToSave();
-        updateLastOpened( QString::fromUtf8( SequenceParsing::removePath(oldPattern).c_str() ) );
-
-        pushUndoCommand( new KnobUndoCommand<std::string>(shared_from_this(), oldPattern, newPattern) );
+    knob.reset();
+    Gui* gui = getGui();
+    SequenceFileDialog dialog(gui, filters, openSequence, SequenceFileDialog::eFileDialogModeSave, _lastOpened.toStdString(), gui, true);
+    if (!execWhileOwnersAlive(dialog, { this, _lineEdit }) || !_knob.lock()) {
+        return;
     }
+    std::string oldPattern = _lineEdit->text().toStdString();
+    std::string newPattern = dialog.filesToSave();
+    updateLastOpened(QString::fromUtf8(SequenceParsing::removePath(oldPattern).c_str()));
+
+    pushUndoCommand(new KnobUndoCommand<std::string>(shared_from_this(), oldPattern, newPattern));
 }
 
 void
@@ -668,7 +686,7 @@ KnobGuiOutputFile::onAddProjectPathTriggered()
     const std::string oldValue = knob->getValue();
     std::string newValue;
     bool created = false;
-    if (AddPathVariableDialog::runForFilePath(getGui(), knob->getHolder()->getApp()->getProject(), knob, _lineEdit->parentWidget(), &newValue, &created) && !created && (newValue != oldValue)) {
+    if (AddPathVariableDialog::runForFilePath(getGui(), knob->getHolder()->getApp()->getProject(), knob, { this, _lineEdit }, &newValue, &created) && !created && (newValue != oldValue)) {
         pushUndoCommand(new KnobUndoCommand<std::string>(shared_from_this(), oldValue, newValue));
     }
 }
@@ -778,9 +796,10 @@ void
 KnobGuiPath::onOpenFileButtonClicked()
 {
     std::vector<std::string> filters;
-    SequenceFileDialog dialog( _mainContainer, filters, false, SequenceFileDialog::eFileDialogModeDir, _lastOpened.toStdString(), getGui(), true );
+    Gui* gui = getGui();
+    SequenceFileDialog dialog(gui, filters, false, SequenceFileDialog::eFileDialogModeDir, _lastOpened.toStdString(), gui, true);
 
-    if ( dialog.exec() ) {
+    if (execWhileOwnersAlive(dialog, { this, _mainContainer })) {
         std::string dirPath = dialog.selectedDirectory();
         updateLastOpened( QString::fromUtf8( dirPath.c_str() ) );
 
@@ -800,7 +819,7 @@ KnobGuiPath::addNewUserEntry(QStringList& row)
     std::vector<std::string> filters;
     SequenceFileDialog dialog( getGui(), filters, false, SequenceFileDialog::eFileDialogModeDir, _lastOpened.toStdString(), getGui(), true);
 
-    if ( dialog.exec() ) {
+    if (execWhileOwnersAlive(dialog, { this, tableContainer() })) {
         std::string dirPath = dialog.selectedDirectory();
         if ( !dirPath.empty() && (dirPath[dirPath.size() - 1] == '/') ) {
             dirPath.erase(dirPath.size() - 1, 1);
@@ -825,7 +844,7 @@ KnobGuiPath::editUserEntry(QStringList& row)
     std::vector<std::string> filters;
     SequenceFileDialog dialog(getGui(), filters, false, SequenceFileDialog::eFileDialogModeDir, row[1].toStdString(), getGui(), true );
 
-    if ( dialog.exec() ) {
+    if (execWhileOwnersAlive(dialog, { this, tableContainer() })) {
         std::string dirPath = dialog.selectedDirectory();
         if ( !dirPath.empty() && (dirPath[dirPath.size() - 1] == '/') ) {
             dirPath.erase(dirPath.size() - 1, 1);

@@ -57,6 +57,11 @@ on:
         required: false
         type: string
         default: ''
+      repeat_env:
+        description: 'With repeat_test: space-separated NAME=VALUE pairs set for every iteration, NAME starting NATRON_ or GTEST_'
+        required: false
+        type: string
+        default: ''
       cmake_args:
         description: 'Extra CMake arguments, space-separated'
         required: false
@@ -112,6 +117,11 @@ on:
         required: false
         type: boolean
         default: false
+      deps_mirror_only:
+        description: 'Forbid upstream fallback for pinned build downloads: every job and the dev image build take them from the mirror only'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -124,6 +134,7 @@ env:
   OCIO_CONFIG_VERSION: 2.5
   NATRON_IN_CONTAINER: 1
   PRESET: ${{ inputs.preset || 'fast' }}
+  NATRON_DEPS_MIRROR_ONLY: ${{ inputs.deps_mirror_only && '1' || '' }}
 
 jobs:
   dev-image:
@@ -132,6 +143,8 @@ jobs:
       contents: read
       packages: write
     uses: ./.github/workflows/dev-image.yml
+    with:
+      deps_mirror_only: ${{ inputs.deps_mirror_only || false }}
 
   # Builds once; the ctest job and the package job below run off the build tree it uploads.
   remote-build:
@@ -182,6 +195,8 @@ jobs:
         with:
           path: .git/lfs
           key: lfs-${{ hashFiles('.lfs-assets-id') }}
+          restore-keys: |
+            lfs-
 
       - name: Pull LFS objects
         run: |
@@ -215,6 +230,16 @@ jobs:
       - name: Normalise remote ccache layout
         run: tools/ci/ccache-remote-setup.sh
 
+      # The script itself is not hashed: its recipe key digests every non-pin
+      # input of its stamps, and it rebuilds only stale assets, so an older
+      # entry restored by prefix is still usable.
+      - name: Compute asset recipe key
+        id: asset_recipe
+        run: |
+          recipe=$(tools/ci/local/fetch-assets.sh --print-recipe-key)
+          test -n "$recipe"
+          echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
+
       - name: Cache test assets
         uses: actions/cache@v6.1.0
         with:
@@ -224,7 +249,9 @@ jobs:
             build/assets/rawspeed
             build/assets/lensfun
             build/assets/onnxruntime
-          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
+          restore-keys: |
+            assets-linux-
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh
@@ -444,6 +471,16 @@ jobs:
 
       # The bundle ships the OFX plugins and ONNX Runtime that fetch-assets.sh puts under
       # build/assets; the build job saved the entry, so fetch-assets.sh is a stamp check.
+      # The script itself is not hashed: its recipe key digests every non-pin
+      # input of its stamps, and it rebuilds only stale assets, so an older
+      # entry restored by prefix is still usable.
+      - name: Compute asset recipe key
+        id: asset_recipe
+        run: |
+          recipe=$(tools/ci/local/fetch-assets.sh --print-recipe-key)
+          test -n "$recipe"
+          echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
+
       - name: Restore test assets
         uses: actions/cache/restore@v6.1.0
         with:
@@ -453,7 +490,9 @@ jobs:
             build/assets/rawspeed
             build/assets/lensfun
             build/assets/onnxruntime
-          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
+          restore-keys: |
+            assets-linux-
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh
@@ -587,6 +626,8 @@ jobs:
         with:
           path: .git/lfs
           key: lfs-${{ hashFiles('.lfs-assets-id') }}
+          restore-keys: |
+            lfs-
 
       - name: Pull LFS objects
         run: |
@@ -594,6 +635,16 @@ jobs:
           git lfs pull
 
       # The build job saved both entries, so these hit and fetch-assets.sh is a stamp check.
+      # The script itself is not hashed: its recipe key digests every non-pin
+      # input of its stamps, and it rebuilds only stale assets, so an older
+      # entry restored by prefix is still usable.
+      - name: Compute asset recipe key
+        id: asset_recipe
+        run: |
+          recipe=$(tools/ci/local/fetch-assets.sh --print-recipe-key)
+          test -n "$recipe"
+          echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
+
       - name: Restore test assets
         uses: actions/cache/restore@v6.1.0
         with:
@@ -603,7 +654,9 @@ jobs:
             build/assets/rawspeed
             build/assets/lensfun
             build/assets/onnxruntime
-          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
+          restore-keys: |
+            assets-linux-
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh
@@ -654,6 +707,8 @@ jobs:
       - name: Run ctest suite
         timeout-minutes: ${{ inputs.shuffle_seeds != '' && 120 || inputs.preset == 'debug' && 75 || 60 }}
         env:
+          # Must match timeout-minutes: the test processes dump their stacks shortly before it.
+          STEP_TIMEOUT_MINUTES: ${{ inputs.shuffle_seeds != '' && 120 || inputs.preset == 'debug' && 75 || 60 }}
           VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
           GALLIUM_OVERRIDE_CPU_CAPS: avx
           SHUFFLE_SEEDS: ${{ inputs.shuffle_seeds }}
@@ -674,7 +729,11 @@ jobs:
             export NATRON_CTEST_SHARD="$SHARD/2"
           fi
           grep -m1 'model name' /proc/cpuinfo; nproc; grep -o -w 'avx512f' /proc/cpuinfo | head -1 || true
-          mkdir -p ctest-logs
+          export NATRON_TEST_STEP_DEADLINE=$(( $(date +%s) + STEP_TIMEOUT_MINUTES * 60 ))
+          # Kept under ctest-logs, so the always-run upload takes the running case and stall dump
+          # of a suite the step bound kills, which ctest itself never prints.
+          export NATRON_TEST_STALL_LOG_DIR="$PWD/ctest-logs/stall-shard${SHARD}"
+          mkdir -p ctest-logs "$NATRON_TEST_STALL_LOG_DIR"
           rc=0
           tools/ci/local/test.sh ctest "$PRESET" 2>&1 | tee "ctest-logs/ctest-shard${SHARD}.log" || rc=$?
           # Every seed runs even after a failure, so one dispatch reports all of them; the leg
@@ -686,6 +745,27 @@ jobs:
           done
           exit "$rc"
 
+      # The GL suites skip and pass when no GL context can be made; REQUIRE_GL turns that into a
+      # failure. They take seconds, so one shard runs them.
+      - name: Run GL suites
+        if: (success() || failure()) && matrix.shard == 1
+        timeout-minutes: 5
+        env:
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          GALLIUM_OVERRIDE_CPU_CAPS: avx
+          OFX_PLUGIN_PATH: ${{ github.workspace }}/build/assets/Plugins
+          NATRON_TEST_REQUIRE_GL: 1
+        working-directory: build/${{ env.PRESET }}
+        run: |
+          set -o pipefail
+          mkdir -p "$GITHUB_WORKSPACE/ctest-logs"
+          start=$(date +%s)
+          rc=0
+          xvfb-run --auto-servernum ctest -R '^(GLScheduler|OSGLContext|KnobChangeGLContext|GlHostWrap)$' --no-tests=error \
+            --timeout 240 --output-on-failure 2>&1 | tee "$GITHUB_WORKSPACE/ctest-logs/ctest-gl.log" || rc=$?
+          echo "GL suites wall time: $(( $(date +%s) - start )) s"
+          exit "$rc"
+
       - name: Repeat one ctest case
         if: (success() || failure()) && inputs.repeat_test != '' && matrix.shard == 1
         timeout-minutes: 90
@@ -695,9 +775,18 @@ jobs:
           REPEAT_TEST: ${{ inputs.repeat_test }}
           REPEAT_PARALLEL: ${{ inputs.repeat_parallel }}
           REPEAT_TIMEOUT: ${{ inputs.repeat_timeout }}
+          REPEAT_ENV: ${{ inputs.repeat_env }}
         run: |
           set -o pipefail
           mkdir -p ctest-logs
+          read -ra pairs <<<"$REPEAT_ENV"
+          for pair in "${pairs[@]}"; do
+            if [[ ! "$pair" =~ ^(NATRON_|GTEST_)[A-Z0-9_]*= ]]; then
+              echo "::error::repeat_env entry '$pair' is not NATRON_*=VALUE or GTEST_*=VALUE"
+              exit 1
+            fi
+            export "${pair?}"
+          done
           extra=()
           if [[ -n "$REPEAT_PARALLEL" ]]; then
             extra+=(--parallel "$REPEAT_PARALLEL")
@@ -970,6 +1059,8 @@ jobs:
         with:
           path: .git/lfs
           key: lfs-${{ hashFiles('.lfs-assets-id') }}
+          restore-keys: |
+            lfs-
 
       - name: Pull LFS fixtures
         if: steps.lfs.outputs.include != ''

@@ -419,10 +419,10 @@ TEST_F(WarpChainConcat, RequestPassSendsTheComposedPullBackToTheSource)
 
     const FrameViewRequest* sourceRequest = frameViewOf(request, source);
     ASSERT_TRUE(sourceRequest != NULL);
-    EXPECT_EQ(expected, sourceRequest->finalData.finalRoi);
+    EXPECT_EQ(expected, sourceRequest->finalData.actionWindow);
     const RectD& sourceRoD = sourceRequest->globalData.rod;
-    EXPECT_TRUE(sourceRoD.contains(sourceRequest->finalData.finalRoi));
-    EXPECT_LT(area(sourceRequest->finalData.finalRoi), area(sourceRoD));
+    EXPECT_TRUE(sourceRoD.contains(sourceRequest->finalData.actionWindow));
+    EXPECT_LT(area(sourceRequest->finalData.actionWindow), area(sourceRoD));
 
     EXPECT_TRUE(frameViewOf(request, nearProvider) == NULL);
     EXPECT_TRUE(frameViewOf(request, farProvider) == NULL);

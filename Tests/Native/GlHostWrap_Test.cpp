@@ -40,6 +40,7 @@
 
 #include "BaseTest.h"
 #include "CacheMemoryPressureGuard.h"
+#include "GLTestSupport.h"
 #include "GlHostWrapTestEffect.h"
 #include "NativeParity.h"
 #include "RenderBothWays.h"
@@ -76,27 +77,12 @@ const char* const kGLRenderingDisabledMessage = "OpenGL loaded, but OpenGL rende
 
 const double kTime = 1.;
 
-// Without OpenGL the tests print a skip line and pass, so that ctest runs without a display stay green;
-// NATRON_TEST_REQUIRE_GL=1 turns that into a failure, so a run meant to exercise GL cannot pass vacuously.
 bool
 skipWithoutOpenGL(const char* testName,
                   bool available,
                   const char* failureMessage = kNoOpenGLMessage)
 {
-    if (available) {
-        return false;
-    }
-    const char* require = std::getenv("NATRON_TEST_REQUIRE_GL");
-    if (require && (std::strcmp(require, "1") == 0)) {
-        ADD_FAILURE() << failureMessage;
-
-        return true;
-    }
-    std::cout << "[  SKIPPED ] GlHostWrap." << testName
-              << ": OpenGL not available; run under Tests/gui/run-gl-tests.sh with NATRON_TEST_REQUIRE_GL=1"
-              << std::endl;
-
-    return true;
+    return skipTestWithoutOpenGL("GlHostWrap", testName, available, failureMessage);
 }
 
 // Forces GL rendering on in the GPU context pool and in the project, and raises the thread pool to at least 2 threads,

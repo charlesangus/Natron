@@ -1354,4 +1354,20 @@ GpuDevice::queryBudget(std::vector<VmaBudget>& out)
     return {};
 }
 
+namespace {
+    std::atomic<bool> gRasterFloatBlendOffForTests { false };
+} // namespace
+
+bool
+GpuDevice::rasterFloatBlend() const
+{
+    return info_.rasterFloatBlend && !gRasterFloatBlendOffForTests.load(std::memory_order_acquire);
+}
+
+void
+GpuDevice::setRasterFloatBlendOffForTests(bool off)
+{
+    gRasterFloatBlendOffForTests.store(off, std::memory_order_release);
+}
+
 } // namespace gpu

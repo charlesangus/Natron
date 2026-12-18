@@ -180,7 +180,7 @@ public:
                        "which VolumeRasterizeAttributes turns into volumes. Presets fill the list for smoke, fire, "
                        "burn, fuel and colour sources. A rest geometry on the second input places the points on it "
                        "and carries them with the deforming source.",
-        .grouping = PLUGIN_GROUP_VDB_PYRO,
+        .grouping = PLUGIN_GROUP_PYRO,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = false,

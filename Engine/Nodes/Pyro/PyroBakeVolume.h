@@ -296,7 +296,7 @@ public:
                        "coloured from ramps or a blackbody and summed with the scatter into the emission volume. "
                        "Every volume read and written is named on the Bindings page; written volumes replace the "
                        "input's volumes of the same name, and the rest of the input passes through.",
-        .grouping = PLUGIN_GROUP_VDB_PYRO,
+        .grouping = PLUGIN_GROUP_PYRO,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = false,

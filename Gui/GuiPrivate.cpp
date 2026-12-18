@@ -641,16 +641,16 @@ struct ToolbarModeDesc {
     // The nodes menu grouping whose submenus get the buttons, null for the Universal buttons.
     const char* grouping;
     // Further groupings the mode shows as one button each, after the grouping's own buttons.
-    const char* extraGroupings[2];
+    const char* extraGroupings[3];
     const char* lucideIcon;
     const char* shortcutID;
     const char* shortcutDescription;
 };
 
 const ToolbarModeDesc toolbarModes[] = {
-    { eToolbarModeUniversal, "universal", nullptr, { nullptr, nullptr }, "layout-grid", kShortcutIDActionGraphToolbarModeUniversal, kShortcutDescActionGraphToolbarModeUniversal },
-    { eToolbarModeUSD, "usd", PLUGIN_GROUP_USD, { nullptr, nullptr }, "box", kShortcutIDActionGraphToolbarModeUSD, kShortcutDescActionGraphToolbarModeUSD },
-    { eToolbarModeGeometry, "geometry", PLUGIN_GROUP_GEOMETRY_ROOT, { PLUGIN_GROUP_VDB, PLUGIN_GROUP_PARTICLES }, "shapes", kShortcutIDActionGraphToolbarModeGeometry, kShortcutDescActionGraphToolbarModeGeometry },
+    { eToolbarModeUniversal, "universal", nullptr, { nullptr, nullptr, nullptr }, "layout-grid", kShortcutIDActionGraphToolbarModeUniversal, kShortcutDescActionGraphToolbarModeUniversal },
+    { eToolbarModeUSD, "usd", PLUGIN_GROUP_USD, { nullptr, nullptr, nullptr }, "box", kShortcutIDActionGraphToolbarModeUSD, kShortcutDescActionGraphToolbarModeUSD },
+    { eToolbarModeGeometry, "geometry", PLUGIN_GROUP_GEOMETRY_ROOT, { PLUGIN_GROUP_VDB, PLUGIN_GROUP_PYRO, PLUGIN_GROUP_PARTICLES }, "shapes", kShortcutIDActionGraphToolbarModeGeometry, kShortcutDescActionGraphToolbarModeGeometry },
 };
 
 const ToolbarModeDesc&

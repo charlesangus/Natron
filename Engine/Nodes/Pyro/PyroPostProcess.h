@@ -118,7 +118,7 @@ public:
                        "into vector volumes, adds wind to the velocity, raises the density where there is flame, "
                        "culls voxels by a mask volume or a threshold, resamples to larger voxels, rounds values to "
                        "half precision and records each volume's minimum and maximum. The output is always VDB.",
-        .grouping = PLUGIN_GROUP_VDB_PYRO,
+        .grouping = PLUGIN_GROUP_PYRO,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = false,

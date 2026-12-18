@@ -371,7 +371,7 @@ public:
                        "list names, density, temperature and vel by default. Solved frames are kept, "
                        "in RAM and then on disk, so playing back or scrubbing does not solve them again; an edit to a "
                        "parameter or an input starts the simulation over.",
-        .grouping = PLUGIN_GROUP_VDB_PYRO,
+        .grouping = PLUGIN_GROUP_PYRO,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = false,

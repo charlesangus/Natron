@@ -1,0 +1,5 @@
+# F45 resetProject hang: fixed in the scheduler quit wait
+
+The rare `photo_library_culling.py` hang in `app.resetProject()` after Version Up (the must-fix item from F45 UAT round 2) was diagnosed by reading the code; no native stack was ever captured. Closing the project quits the viewer's scheduler thread with a blocking wait on the main thread, `GenericSchedulerThread::waitForThreadsToQuit_internal`. That wait did not run pending main-thread requests, unlike the abort wait. A viewer current-frame worker that had already called `requestExecutionOnMainThread` therefore deadlocked against it. `PhotoLoupe::close` widened the window by starting a new viewer render during project close.
+
+Fix (feature/f45-photo-library abb11c3d8c): the quit wait now services main-thread requests and is woken by them. The loupe no longer re-renders when it closes for project destruction, GUI closing or panel destruction. Two `GenericSchedulerAbortWait` tests reproduce both orderings deterministically. Gate 50373389041: the culling script passed 53/53, the new tests passed, and ctest had one known refine flake. The F45 UAT round 2 AppImage was refreshed with this build.

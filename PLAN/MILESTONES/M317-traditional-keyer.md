@@ -170,7 +170,7 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
 
 ## Phase 317.4: ScreenKeyer on the CPU
 
-- [ ] M317.P4.T1 — Screen-matte maths header
+- [x] M317.P4.T1 — Screen-matte maths header
   - files: `Engine/Nodes/Keyer/ScreenKeyerMath.h` (new), `Tests/Native/ScreenKeyerMath_Test.cpp` (new)
   - approach:
     - Port Blender `KeyingOperation` (`source/blender/compositor/.../COM_KeyingOperation.cc`; record the URL and commit on the doc's Sources line): primary channel and balanced saturation.
@@ -324,3 +324,10 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
   - The matte premultiplication (subtraction, or fg × alpha) happens before the inside and outside masks, so Inside Replace and the outside rescale work on colour already scaled by the matte. Upstream premultiplied last when subtraction was off. The two orders differ only when subtraction is off and a mask is connected.
   - Inside Replace is enabled only when Inside Component is not None, and Inside Replace Color only for Hard Color or Soft Color.
   - The icon is a placeholder copied from ChromaKeyer's. A real icon is still needed before ChromaKeyer's icon is deleted in P6.T2.
+- 2026-12-18 — P4.T1 is done ahead of phases 2 and 3, because nothing depends on it. Its standalone test passes 12/12. The formulas are adapted for scene-linear values rather than copied:
+  - The balanced saturation drops upstream's `|1 − mix|` factor, which goes to zero at mix 1 and breaks HDR.
+  - Min and max are taken by value, so the balance means the same thing for every primary.
+  - The rules that force the matte to 1 when the minimum is above 1, and the [0,1] clamp, are dropped.
+  - Tuning gains scale the screen gain within their tonal range, so opaque foreground stays exactly 1.
+  - Despill uses the bias-scaled amount without the gains.
+  - The upstream commit is not pinned, because there is no local Blender checkout. The doc's Sources line names `COM_KeyingOperation.cc` at projects.blender.org and says the formula is adapted.

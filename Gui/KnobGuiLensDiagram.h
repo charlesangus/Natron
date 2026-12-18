@@ -80,7 +80,7 @@ public:
     }
 
     // The diagram's height, unscaled.
-    static const int kDiagramHeight = 240;
+    static constexpr int kDiagramHeight = 240;
 
     static LensDiagramInputs inputsFromData(const Optics::LensDiagramData& data,
                                             Optics::Meridian meridian);

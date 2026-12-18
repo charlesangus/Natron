@@ -33,7 +33,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 
 #include "Engine/Optics/Paraxial.h"
 
@@ -487,64 +486,6 @@ namespace Optics {
         result.valid = true;
 
         return result;
-    }
-
-    double
-    bestFocusPlane(const TraceSystem& system,
-                   int wavelengthIndex,
-                   double entrancePupilZ,
-                   double focusDistance,
-                   double paraxialZ,
-                   double lastVertexZ,
-                   double focalLengthMm,
-                   double fNumber)
-    {
-        const Vec3 o { 0., 0., entrancePupilZ - focusDistance };
-        const double zc = paraxialZ;
-        auto spotRms = [&](double zs) {
-            double sum = 0.;
-            int n = 0;
-            const int G = 24;
-            const double rep = 1.25 * focalLengthMm / (2. * fNumber);
-            for (int gy = 0; gy < G; ++gy) {
-                for (int gx = 0; gx < G; ++gx) {
-                    const double fx = rep * (2. * (gx + 0.5) / G - 1.), fy = rep * (2. * (gy + 0.5) / G - 1.);
-                    const double dz = entrancePupilZ - o.z;
-                    const double l = std::sqrt(fx * fx + fy * fy + dz * dz);
-                    const TraceResult r = system.traceSequential(Ray { o, Vec3 { fx / l, fy / l, dz / l } }, wavelengthIndex);
-                    if (!r.valid || r.ray.direction.z <= 1e-12 || r.vignettedBy || r.stopX * r.stopX + r.stopY * r.stopY > 1.) {
-                        continue;
-                    }
-                    const double t = (zs - r.ray.position.z) / r.ray.direction.z;
-                    const double px = r.ray.position.x + t * r.ray.direction.x;
-                    const double py = r.ray.position.y + t * r.ray.direction.y;
-                    sum += px * px + py * py;
-                    ++n;
-                }
-            }
-            return n > 4 ? sum / n : std::numeric_limits<double>::infinity();
-        };
-        double lo = zc - 0.03 * (zc - lastVertexZ + focalLengthMm * 0.2), hi = zc + 0.01 * focalLengthMm;
-        const double gr = 0.6180339887;
-        double x1 = hi - gr * (hi - lo), x2 = lo + gr * (hi - lo);
-        double f1 = spotRms(x1), f2 = spotRms(x2);
-        for (int it = 0; it < 40; ++it) {
-            if (f1 < f2) {
-                hi = x2;
-                x2 = x1;
-                f2 = f1;
-                x1 = hi - gr * (hi - lo);
-                f1 = spotRms(x1);
-            } else {
-                lo = x1;
-                x1 = x2;
-                f1 = f2;
-                x2 = lo + gr * (hi - lo);
-                f2 = spotRms(x2);
-            }
-        }
-
-        return std::isfinite(f1) ? 0.5 * (lo + hi) : zc;
     }
 
 } // namespace Optics

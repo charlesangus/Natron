@@ -190,6 +190,7 @@ set(Tests_SOURCES
     KnobSetValueAtTime_Test.cpp
     KnobQueuedValueChange_Test.cpp
     LensDiagramKnob_Test.cpp
+    LensDiagramFocus_Test.cpp
     LazyHash_Test.cpp
     LinkedNode_Test.cpp
     NodeAutoConnect_Test.cpp

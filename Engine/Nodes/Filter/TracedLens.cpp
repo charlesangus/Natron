@@ -479,20 +479,21 @@ TracedLensKnobs::diagramData(const KnobReader& reader,
     if (!_lensKnobs.resolve(reader, &prescription, &error)) {
         return Optics::LensDiagramData();
     }
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared();
+    LensTrace::LensTable::LensFocus focus;
+    if (catalogue.glasses().empty() || !LensTrace::LensTable::focus(prescription, catalogue, table, &focus, &error)) {
+        return Optics::LensDiagramData();
+    }
     Optics::LensDiagramRequest request;
     request.glassVendor = table.glassVendor;
     request.abbeOffset = table.abbeOffset;
-    request.useAspheric = table.useAspheric;
     request.wavelengthNm = table.wavelengthNm[1];
-    request.focalLengthMm = table.focalLengthMm;
-    request.fNumber = table.fNumber;
-    request.focusDistanceMm = table.focusDistanceMm;
     request.fieldRadiusMm = table.fieldRadiusMm;
     request.coverage = coverage;
     request.terms = table.terms;
     request.anamorphic = LensTrace::LensTable::anamorphic(prescription);
 
-    return Optics::buildLensDiagramData(prescription, Optics::GlassCatalogue::shared(), request);
+    return Optics::buildLensDiagramData(focus.lens, focus.sensorZ, catalogue, request);
 }
 
 std::shared_ptr<const LensTrace::LensTable>

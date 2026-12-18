@@ -163,20 +163,6 @@ namespace Optics {
         TraceResult trace(const Ray& ray, int wavelengthIndex, int bounce1, int bounce2, const PupilTerms* terms, double fieldX, double fieldY, int channel) const;
     };
 
-    // The sensor z of best focus for an axial point at distance focusDistance in front of the
-    // entrance pupil (at entrancePupilZ), searched around the paraxial focus paraxialZ. A camera
-    // focuses on the sharpest image, which with spherical aberration sits in front of the paraxial
-    // focus: this minimises the RMS spot over the open stop. The system's image plane must lie
-    // behind the last surface, as the spot is projected to the sensor along the exit ray.
-    double bestFocusPlane(const TraceSystem& system,
-                          int wavelengthIndex,
-                          double entrancePupilZ,
-                          double focusDistance,
-                          double paraxialZ,
-                          double lastVertexZ,
-                          double focalLengthMm,
-                          double fNumber);
-
 } // namespace Optics
 } // namespace Natron
 

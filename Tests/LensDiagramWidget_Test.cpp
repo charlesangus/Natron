@@ -120,7 +120,7 @@ TEST(LensDiagramWidget, GeometryIsComputedWithoutAWidget)
 {
     Optics::ParaxialFacts facts;
     const std::shared_ptr<Optics::TraceSystem> system = petzvalSystem(&facts);
-    ASSERT_NE(nullptr, system);
+    ASSERT_TRUE(system != nullptr);
 
     LensDiagramInputs inputs;
     inputs.system = system;

@@ -1218,6 +1218,16 @@ Image::currentCachedImage(const ImagePtr& image,
 }
 
 bool
+Image::cachePurgedSince(const ImagePtr& image,
+                        const CachePurgeStamp& stamp)
+{
+    assert(image);
+    const Cache<Image>* cache = dynamic_cast<const Cache<Image>*>(image->getCacheAPI());
+
+    return !cache || cache->purgedSince(image, stamp);
+}
+
+bool
 Image::ensureBoundsByCopy(ImagePtr* image,
                           const RectI& newBounds,
                           bool fillWithBlackAndTransparent,

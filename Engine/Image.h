@@ -206,6 +206,12 @@ public:
     static ImagePtr currentCachedImage(const ImagePtr& image, const CachePurgeStamp& stamp);
 
     /**
+     * @brief Whether the cache of image was cleared or lost the entries of image's holder since stamp. See
+     * Cache::purgedSince().
+     **/
+    static bool cachePurgedSince(const ImagePtr& image, const CachePurgeStamp& stamp);
+
+    /**
      * @brief Serialises, per cache key, the threads that replace a cached image with a grown copy and those that paste
      * rendered pixels into one: a paste into an image between its copy and the swap that retires it would be lost.
      * One mutex per hash rather than a fixed pool shared by hashes, so that a thread waiting on it never waits for an

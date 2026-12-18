@@ -1361,6 +1361,17 @@ public:
     }
 
     /**
+     * @brief Whether the cache was cleared or the entries of entry's holder were removed since stamp was taken.
+     **/
+    bool purgedSince(const EntryTypePtr& entry,
+                     const CachePurgeStamp& stamp) const
+    {
+        QMutexLocker locker(&_lock);
+
+        return purgedSinceLocked(entry->getKeyHolderID(), stamp);
+    }
+
+    /**
      * @brief Puts newEntry, a grown copy of entryToBeEvicted, in its place. When entryToBeEvicted is gone and another
      * entry with its key and params took its place, that entry stays and newEntry is not cached: two copies would cost
      * twice the memory and lookups would only find the first.

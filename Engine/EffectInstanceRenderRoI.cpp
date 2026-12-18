@@ -454,54 +454,44 @@ pasteRenderedInto(ImagePtr* entry,
     }
 }
 
-// The pixels the caller asked for, from an entry the cache no longer lets this render complete, and what it rendered.
-static ImagePtr
-completeOutOfCache(const ImagePtr& entry,
-                   const Image& rendered,
-                   const std::list<RectI>& rects)
+// Fills completed with the pixels of entry it covers and the rectangles rendered over them.
+static void
+pasteEntryAndRendered(Image* completed,
+                      const Image& entry,
+                      const Image& rendered,
+                      const std::list<RectI>& rects)
 {
-    RectI bounds = entry->getBounds();
-    bounds.merge(rendered.getBounds());
-    const ImagePtr completed = makeImageLike(entry, bounds);
-    completed->pasteFrom(*entry, entry->getBounds(), true);
+    const RectI fromEntry = entry.getBounds().intersect(completed->getBounds());
+    if (!fromEntry.isNull()) {
+        completed->pasteFrom(entry, fromEntry, true);
+    }
     for (const RectI& rect : rects) {
         completed->pasteFrom(rendered, rect, true);
     }
-
-    return completed;
 }
 
-// Completes the entry the cache holds now for the key of lookedUp, which other renders may have grown and replaced
-// since this one looked it up. Returns the image holding roi: that entry when it does, else a private image. Nothing is
-// pasted when the node's images were purged since stamp: the render may have read files rewritten since.
-static ImagePtr
-publishOverCachedEntry(const ImagePtr& lookedUp,
-                       const Image& rendered,
-                       const std::list<RectI>& rects,
-                       const RectI& roi,
-                       const RectI& neededBounds,
-                       std::uint64_t renderSequence,
-                       const CachePurgeStamp& stamp)
+static RectI
+completedBounds(const Image& rendered,
+                const RectI& neededBounds)
 {
-    {
-        Image::PublishLocker publishing(*lookedUp);
-        ImagePtr current = Image::currentCachedImage(lookedUp, stamp);
-        if (current && current->getEntryHeader()->servesRequest(renderSequence)) {
-            const bool grownFromLookedUp = (current == lookedUp);
-            pasteRenderedInto(&current, rendered, rects, neededBounds);
-            if (grownFromLookedUp) {
-                return current;
-            }
-            // An entry cached after the looked up one left may lack the part of roi this render found cached.
-            std::list<RectI> missing;
-            current->getRestToRender(roi, missing);
-            if (missing.empty()) {
-                return current;
-            }
-        }
-    }
+    RectI bounds = neededBounds;
+    bounds.merge(rendered.getBounds());
 
-    return completeOutOfCache(lookedUp, rendered, rects);
+    return bounds;
+}
+
+// The pixels the caller asked for, from an entry the cache no longer lets this render complete, and what it rendered.
+// Only neededBounds is copied: the entry may span far beyond it, and the copy is outside the cache's accounting.
+static ImagePtr
+completeOutOfCache(const ImagePtr& entry,
+                   const Image& rendered,
+                   const std::list<RectI>& rects,
+                   const RectI& neededBounds)
+{
+    const ImagePtr completed = makeImageLike(entry, completedBounds(rendered, neededBounds));
+    pasteEntryAndRendered(completed.get(), *entry, rendered, rects);
+
+    return completed;
 }
 
 // Caches rendered, an unpublished image, unless another render of the same image cached one first: rendered then
@@ -532,6 +522,57 @@ publishUnpublished(const ImagePtr& rendered,
     existing->getRestToRender(roi, missing);
 
     return missing.empty() ? existing : rendered;
+}
+
+// Completes the entry the cache holds now for the key of lookedUp, which other renders may have grown and replaced
+// since this one looked it up. Returns the image holding roi: that entry when it does, else a private image. Nothing is
+// pasted or cached when the node's images were purged since stamp: the render may have read files rewritten since.
+static ImagePtr
+publishOverCachedEntry(const ImagePtr& lookedUp,
+                       const Image& rendered,
+                       const std::list<RectI>& rects,
+                       const RectI& roi,
+                       const RectI& neededBounds,
+                       std::uint64_t renderSequence,
+                       const CachePurgeStamp& stamp)
+{
+    bool entryGone = false;
+    {
+        Image::PublishLocker publishing(*lookedUp);
+        ImagePtr current = Image::currentCachedImage(lookedUp, stamp);
+        if (current && current->getEntryHeader()->servesRequest(renderSequence)) {
+            const bool grownFromLookedUp = (current == lookedUp);
+            pasteRenderedInto(&current, rendered, rects, neededBounds);
+            if (grownFromLookedUp) {
+                return current;
+            }
+            // An entry cached after the looked up one left may lack the part of roi this render found cached.
+            std::list<RectI> missing;
+            current->getRestToRender(roi, missing);
+            if (missing.empty()) {
+                return current;
+            }
+        }
+        entryGone = !current;
+    }
+
+    if (!entryGone || Image::cachePurgedSince(lookedUp, stamp)) {
+        return completeOutOfCache(lookedUp, rendered, rects, neededBounds);
+    }
+
+    // The entry was removed without a purge, as eviction does: the completed pixels are cached afresh, like a miss's,
+    // so that the next request does not render them again.
+    const ImageParamsPtr params = std::make_shared<ImageParams>(*lookedUp->getParams());
+    params->setBounds(completedBounds(rendered, neededBounds));
+    ImagePtr completed;
+    appPTR->createUnpublishedImage(lookedUp->getKey(), params, &completed);
+    if (!completed) {
+        return completeOutOfCache(lookedUp, rendered, rects, neededBounds);
+    }
+    copyEntryState(*lookedUp->getEntryHeader(), completed->getEntryHeader().get());
+    pasteEntryAndRendered(completed.get(), *lookedUp, rendered, rects);
+
+    return publishUnpublished(completed, rects, roi, neededBounds, renderSequence, stamp);
 }
 
 EffectInstance::RenderRoIRetCode
@@ -1861,13 +1902,14 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
     const bool refiningOutput = renderSucceeded && hasSomethingToRender && abortInfo && abortInfo->isRefiningOutputOf(this);
     const bool staleOutput = !clean.allowsStoreUnder(nodeHash);
     const bool keepRenderedInCache = !renderSucceeded || !hasSomethingToRender || isDuringPaintStroke || (!staleOutput && !refiningOutput);
+    const RectI& entryBoundsNeeded = renderFullScaleThenDownscale ? upscaledImageBounds : downscaledImageBounds;
     if (!keepRenderedInCache) {
         std::set<ImagePtr> outOfCache;
         std::set<ImagePtr> cached;
         for (std::map<ImageLayerDesc, EffectInstance::LayerToRender>::iterator it = layersToRender->layers.begin(); it != layersToRender->layers.end(); ++it) {
             EffectInstance::LayerToRender& layer = it->second;
             if (layer.cacheEntry) {
-                const ImagePtr completed = completeOutOfCache(layer.cacheEntry, *layer.fullscaleImage, renderedRects);
+                const ImagePtr completed = completeOutOfCache(layer.cacheEntry, *layer.fullscaleImage, renderedRects, entryBoundsNeeded);
                 if (staleOutput) {
                     cached.insert(layer.cacheEntry);
                 }
@@ -1917,7 +1959,6 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
             }
         }
 
-        const RectI& entryBoundsNeeded = renderFullScaleThenDownscale ? upscaledImageBounds : downscaledImageBounds;
         for (std::map<ImageLayerDesc, EffectInstance::LayerToRender>::iterator it = layersToRender->layers.begin(); it != layersToRender->layers.end(); ++it) {
             EffectInstance::LayerToRender& layer = it->second;
             if (layer.cacheEntry) {

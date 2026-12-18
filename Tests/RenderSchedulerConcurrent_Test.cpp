@@ -1202,6 +1202,64 @@ TEST_F(RenderSchedulerConcurrentTest, ARenderWhoseEntryLeftTheCacheCompletesTheN
     }
 }
 
+// The entry A completes leaves the cache while A renders, as eviction takes it, and nothing replaces it. No purge came
+// in between, so A caches what it completed, the corner it found cached included, and the next request is a hit.
+TEST_F(RenderSchedulerConcurrentTest, ARenderWhoseEntryWasEvictedCachesWhatItCompleted)
+{
+    GpuPlacementOffGuard cpuOnly;
+    DisableUnreachableRAMPurging noPurge;
+    PoolSizeGuard pool(kPoolSize);
+
+    const NodePtr source = createPlanesSource();
+    ASSERT_TRUE(bool(source));
+    const RectI cornerCached(0, 0, kSize / 2, kSize / 2);
+    const RectI roiA(0, 0, kSize, kSize / 2);
+    const ImageLayerDesc* const layers[2] = { &firstPlane(), &secondPlane() };
+
+    for (int iteration = 0; iteration < 3; ++iteration) {
+        SCOPED_TRACE("iteration " + std::to_string(iteration));
+        ASSERT_NO_FATAL_FAILURE(expectSchedulerIdle());
+        clearCaches({ source });
+        control().reset();
+        FrameRun first;
+        renderAlone(source, cornerCached, &first);
+        std::list<ImagePtr> lookedUp;
+        for (int plane = 0; plane < 2; ++plane) {
+            const ImagePtr entry = cachedEntry(first, *layers[plane]);
+            ASSERT_TRUE(bool(entry));
+            lookedUp.push_back(entry);
+        }
+
+        control().holdFirst = true;
+        FrameRun a;
+        std::string error;
+        ASSERT_TRUE(prepareFrame(source, 1., roiA, true, false, &a, &error)) << error;
+        submit(&a);
+        const bool aHeld = waitUntil([]() { return control().held.load(); }, kLatchTimeoutMs);
+        for (const ImagePtr& entry : lookedUp) {
+            appPTR->removeFromNodeCache(entry);
+        }
+        lookedUp.clear();
+        for (int plane = 0; plane < 2; ++plane) {
+            EXPECT_TRUE(cachedEntries(a, *layers[plane]).empty()) << layers[plane]->getLayerID() << " is still cached while A is held";
+        }
+        control().holdReleased = true;
+        const EffectInstance::RenderRoIRetCode codeA = a.future->wait();
+        ASSERT_TRUE(aHeld) << "A never started rendering: " << renderState();
+        EXPECT_FALSE(control().holdTimedOut.load()) << "A was never released";
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, codeA);
+
+        expectRootPlanes(a, "request A");
+        expectEntriesRendered(a, { cornerCached, roiA }, "after A");
+
+        const int entered = control().entered.load();
+        FrameRun again;
+        renderAlone(source, roiA, &again);
+        expectRootPlanes(again, "request again");
+        EXPECT_EQ(entered, control().entered.load()) << "the request after A rendered again instead of hitting what A cached";
+    }
+}
+
 // A node purges its images under an unchanged hash after rewriting the files it reads. A render that began before the
 // purge may hold the old files' pixels: it still returns them, but caches nothing, neither as a new entry nor in the
 // one a render begun after the purge cached.

@@ -67,7 +67,7 @@ Epic: E14 - Architecture. Deps: M247 - Project User Knobs And Root (`doing`; its
   - verify: `GraphOpApply_Test` cases: applying a project op adds the page and knob to the live project (name, type, value, page order); applying a second op that removes the knob removes it and its `app.<name>`; a clashing name returns `eInvalid` and leaves the project unchanged; a node op is unaffected.
   - size: M
 
-- [ ] M866.P2.T3 — GraphEditReplay test: record and replay a project user page and knob
+- [x] M866.P2.T3 — GraphEditReplay test: record and replay a project user page and knob
   - files: `Tests/GraphEditReplay_Test.cpp` (new case after `ReplayingRecordedEditsOnTheSavedProjectGivesTheEditedProject` ~115; helpers `snapshot()` ~99, `recorder->subscribe`)
   - approach: save the project (`s0`), subscribe, then create a project user page with a double knob and a string knob through the Python-free engine API M247 added (`getOrCreateUserPageKnob` and `createDoubleKnob` on the project; see `Tests/ProjectUserParamsPython_Test.cpp` and `Tests/UserKnobEdit_Test.cpp` for the calls), set values, then reorder pages, then change a knob and delete one, flushing between steps. Replay the recorded ops with `ApplyOps` on `s0` and compare with `snapshot()` of the edited project (the first test's comparison); then reset the project, load `s0`, replay the ops through `GraphOpApply`, and compare again. Assert at least one op is a project `SetUserKnobsOp` so the test cannot pass by recording nothing. Keep the case independent of the first one's nodes.
   - verify: the case passes on a remote `--tests` gate, and fails when T1's recorder change or the apply is reverted (check once, record in the commit message); `--repeat-test GraphEditReplayTest:20` has zero `FAILED` lines.
@@ -96,3 +96,4 @@ Epic: E14 - Architecture. Deps: M247 - Project User Knobs And Root (`doing`; its
     - adding or removing a variable records only `SetProjectDataOp`, and a page or knob change records only the project op;
     - a project user group's state now records.
   - Deferred 2: the snapshot clash check lacks the full list of reserved names. Filed to the inbox.
+- 2026-12-18 — Shipped. Full fast gate 50281017621 passed 1432/1432, and GraphEditRecorderTest passed 20/20. PR CI 50287116993 was green. Squash-merged as 699d5ad04f (PR #706).

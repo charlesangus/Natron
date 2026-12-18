@@ -95,3 +95,5 @@ In USD 24+ UsdLux light linking is not a pair of relationships on the light: `li
 - 2026-11-24 — lightLink and shadowLink are reached as `CollectionAPI` instances, because UsdLux defines them that way; no UsdLux-specific code (PM draft).
 - 2026-11-24 — **Missing plain-path targets are authored with a warning (user):** a plain absolute path to a prim absent from the input scene is authored as a relationship target and the node warns; wildcard patterns that match nothing author nothing.
 - 2026-12-17 — **Freshness check at claim (natron-executor-6).** `PrimSelector::create` and `AuthoredKnobSet::add` both add the knob to the page, so relationship knobs use a detached `PrimSelector` create, and the rebuild deletes the mode knobs `deleteAll` leaves. P2.T2 splits: authoring stays in P2.T2, the diagnostics move to a new P2.T5. No running milestone overlaps.
+
+Shipped: PR #699 squash-merged into feature/f38-scene-authoring-and-lighting as 3afba1a339 on 2026-12-18 (user OK on the screenshot); main merged into the Feature branch.

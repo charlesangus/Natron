@@ -657,6 +657,8 @@ Knobs::create(KnobHolder* holder,
                            tr("How many frames each file holds: files are numbered this many frames apart, and each is read "
                               "for that many frames."),
                            1, 1);
+    frameStep.lock()->setDisplayMaximum(10);
+    framesPerFile.lock()->setDisplayMaximum(10);
     {
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption("error", tr("Error").toStdString(),

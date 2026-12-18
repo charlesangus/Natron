@@ -47,37 +47,37 @@ A sweep, which the user planned to do later (2026-11-02): make every knob's labe
 
 Each task in this phase: run the audit with `NATRON_KNOB_LABEL_AUDIT`, take the entries whose plugin lives in the listed directories (find the source with `git grep -n "<pluginId>" Engine/Nodes`), apply the fix rule from Scope, delete those entries from `Tests/Native/KnobLabelExemptions.txt`, and update every reference to a renamed script name. Tooltips and docs edited along the way must not name other applications. The task is done when `ctest -R KnobLabels` is green with its entries removed and the affected node tests still pass.
 
-- [ ] M308.P2.T1 — Fix Color, Keyer and OCIO node knobs
+- [x] M308.P2.T1 — Fix Color, Keyer and OCIO node knobs
   - files: `Engine/Nodes/Color/*`, `Engine/Nodes/Keyer/*`, `Engine/Nodes/OCIO/*`, `Tests/gui/*` and `Tests/**` references to renamed names, `Tests/Native/KnobLabelExemptions.txt`
   - approach: as above; `git grep -n "<oldName>" -- Tests Engine Gui` for each renamed script name before finishing.
   - verify: `ctest -R "KnobLabels|Color|Keyer|OCIO"`; `git grep` finds no remaining use of a renamed name.
   - size: M
 
-- [ ] M308.P2.T2 — Fix Filter, Generator and Image node knobs
+- [x] M308.P2.T2 — Fix Filter, Generator and Image node knobs
   - files: `Engine/Nodes/Filter/*`, `Engine/Nodes/Generator/*`, `Engine/Nodes/Image/*`, referenced tests, `Tests/Native/KnobLabelExemptions.txt`
   - approach: as above.
   - verify: `ctest -R "KnobLabels|Filter|Blur|Glow|Bloom|Generator"`; renamed names have no stale references.
   - size: M
 
-- [ ] M308.P2.T3 — Fix Transform, Time, Merge and Channel node knobs
+- [x] M308.P2.T3 — Fix Transform, Time, Merge and Channel node knobs
   - files: `Engine/Nodes/Transform/*`, `Engine/Nodes/Time/*`, `Engine/Nodes/Merge/*`, `Engine/Nodes/Channel/*`, referenced tests, `Tests/Native/KnobLabelExemptions.txt`
   - approach: as above; Merge's operation and mask knobs are referenced by presets and by `Tests/gui/m101_merge_*.py`, so check those scripts.
   - verify: `ctest -R "KnobLabels|Transform|Time|Merge|Channel"`; `Tests/gui/m101_merge_panel.py` and `m101_merge_presets.py` still name valid knobs (`git grep` only; they run in the final gate).
   - size: M
 
-- [ ] M308.P2.T4 — Fix Raw, IO, Metadata, Loop, RFV and Test node knobs
+- [x] M308.P2.T4 — Fix Raw, IO, Metadata, Loop, RFV and Test node knobs
   - files: `Engine/Nodes/Raw/*`, `Engine/Nodes/IO/*`, `Engine/Nodes/Metadata/*`, `Engine/Nodes/Loop/*`, `Engine/Nodes/RFV/*`, `Engine/Nodes/Test/*`, referenced tests, `Tests/Native/KnobLabelExemptions.txt`
   - approach: as above; read/write knobs (`Tests/gui/m223_read_write_knobs.py`) and loop scripts (`m180_loop_blocks.py`, `m181_loop_drivers.py`) reference names, so grep them.
   - verify: `ctest -R "KnobLabels|Raw|Metadata|Loop|RFV|Read|Write"`.
   - size: M
 
-- [ ] M308.P2.T5 — Fix Deep node knobs
+- [x] M308.P2.T5 — Fix Deep node knobs
   - files: `Engine/Nodes/Deep/*`, referenced tests, `Tests/Native/KnobLabelExemptions.txt`
   - approach: as above.
   - verify: `ctest -R "KnobLabels|Deep"`.
   - size: M
 
-- [ ] M308.P2.T6 — Fix Geometry and Scene node knobs
+- [x] M308.P2.T6 — Fix Geometry and Scene node knobs
   - files: `Engine/Nodes/Geometry/*`, `Engine/Nodes/Scene/*`, referenced tests, `Tests/Native/KnobLabelExemptions.txt`
   - approach: as above; USD/Hydra settings knobs generated from a schema (renderer settings, `CyclesSettings` / `MoonRaySettings` keys) take their names from the delegate: relabel there rather than rename. Split the task in two if the list is over about 60 entries.
   - verify: `ctest -R "KnobLabels|Scene|USD|Geometry|Geo"`.
@@ -91,7 +91,7 @@ Each task in this phase: run the audit with `NATRON_KNOB_LABEL_AUDIT`, take the 
   - verify: `ctest -R "KnobLabels|Roto|Settings"`; the audit file is empty apart from reasoned exemptions.
   - size: M
 
-- [ ] M308.P3.T2 — Remove the baseline and make the check strict
+- [x] M308.P3.T2 — Remove the baseline and make the check strict
   - files: `Tests/Native/KnobLabelExemptions.txt`, `Tests/Native/KnobLabels_Test.cpp`
   - approach: the exemption file must contain no `baseline` entry; make the test fail if one is present, so only reasoned exemptions can remain. State the rule in the test's header comment for anyone adding a knob.
   - verify: `grep -c baseline Tests/Native/KnobLabelExemptions.txt` prints 0; `ctest -R KnobLabels` green; temporarily mislabelling any knob fails it.
@@ -104,3 +104,12 @@ Each task in this phase: run the audit with `NATRON_KNOB_LABEL_AUDIT`, take the 
   - `enableMask_Mask`: generated from the mask input's label.
   - `hostUnPremultBy`: one name whose label changes per node.
 - 2026-12-18: readableName keeps "3D" as one word with its digit (`viewer3DSnap` → "Viewer 3D Snap"), like plural acronyms. The audit is extended to cover Roto and RotoPaint.
+- 2026-12-18: P2.T1–T6 (220a12d4ac), the shared helpers (8b8978c1e5) and P3.T2 (73ac31a2ea) fixed every baseline entry. The file now holds only `reason:` lines, about 500 of them. The largest groups:
+  - LensDistortion third-party model parameter names (59).
+  - `userTextArea`, `enableMask_Mask` and `hostUnPremultBy`, which appear per node.
+  - `NatronParamFormat*`, which `findPluginFormatKnobs` matches by name.
+  - `filename` and `startRender`, which scripts address by name.
+  - SplineWarp `*MenuAction`.
+  - Grade `black` and `white` (labelled Lift and Gain).
+  - USDRenderSettings renderer-id prefixes.
+  The radial lens model, formerly named after an application, is labelled "Radial".

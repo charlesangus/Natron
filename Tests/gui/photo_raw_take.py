@@ -4,17 +4,17 @@ Usage, from the repository root: Tests/gui/run-gui-test.sh Tests/gui/photo_raw_t
 
 Asserts, with two copies of the CR2 fixture imported into a new catalog:
   - double-clicking the first raw tile creates and opens its main take, whose graph has exactly one
-    each of Read, RawPrepare, RawTemperature, RawHighlights, RawDemosaic, DenoiseProfiled, Switch
-    "denoise", RawInputColor, RawColorCalibration, Write "developBake", StillsCrop "crop", RenderOutput and Viewer, and at
-    most one RawNeuralDenoise (none leaves the Switch's input 2 empty);
-  - the wiring Read > RawPrepare > RawTemperature > RawHighlights > RawDemosaic > denoise Switch
+    each of Read, RawPrepare, RawTemperature, RawHighlights, RawDemosaic, DenoiseProfiled, Switch,
+    RawInputColor, RawColorCalibration, Write, StillsCrop, RenderOutput and Viewer, all with their
+    default script names, and at most one RawNeuralDenoise (none leaves the Switch's input 2 empty);
+  - the wiring Read > RawPrepare > RawTemperature > RawHighlights > RawDemosaic > Switch
     (input 0 straight, 1 through DenoiseProfiled, 2 through RawNeuralDenoise from RawHighlights) >
-    RawInputColor > RawColorCalibration > developBake > crop > RenderOutput > Viewer;
-  - crop has Sets Project Format on;
-  - denoise.which is 0; developBake has Read Back on, its file is <image>.v001.develop.exr and its
+    RawInputColor > RawColorCalibration > Write > StillsCrop > RenderOutput > Viewer;
+  - the crop has Sets Project Format off;
+  - the Switch's which is 0; the Write has Read Back on, its file is <image>.v001.develop.exr and its
     Render button is enabled;
-  - the project frame range is 1-1 and the project format is the size the crop
-    outputs, which at the crop's defaults is the size RawPrepare outputs;
+  - the project frame range is 1-1 and the project format is the size the Switch
+    outputs, which is the size RawPrepare outputs;
   - Copy Develop from that take and Paste Develop onto the second raw image write a take whose
     bake file names the second image, while the source take keeps naming the first.
 
@@ -208,7 +208,7 @@ try:
         check(os.path.exists(take_file(FIRST)), "the main take's v001 is on disk")
 
         ok = yield ("until", settled(lambda: all(len(nodes_of(p)) >= 1 for p in ("Read", "RawPrepare", "Write", "Viewer"))
-                                     and app.getNode("developBake") is not None), TAKE_TIMEOUT_S)
+                                     and len(nodes_of("StillsCrop")) == 1), TAKE_TIMEOUT_S)
         require(ok, "the take's graph is built (%r)" % sorted(n.getScriptName() for n in app.getChildren()))
 
         gt.section("nodes")
@@ -221,6 +221,9 @@ try:
         if not neural_nodes:
             report("NOTE RawNeuralDenoise could not be created in this build; input 2 of the Switch must be empty")
 
+        def name(node):
+            return node.getScriptName() if node is not None else None
+
         def only(plugin_id):
             found = nodes_of(plugin_id)
             return found[0] if len(found) == 1 else None
@@ -232,23 +235,19 @@ try:
         demosaic = only("RawDemosaic")
         profiled = only("DenoiseProfiled")
         neural = neural_nodes[0] if len(neural_nodes) == 1 else None
-        denoise = app.getNode("denoise")
+        denoise = only("Switch")
         input_color = only("RawInputColor")
         calibration = only("RawColorCalibration")
-        bake = app.getNode("developBake")
-        crop = app.getNode("crop")
+        bake = only("Write")
+        crop = only("StillsCrop")
         render_output = only("RenderOutput")
         viewer = only("Viewer")
         require(None not in (read, prepare, temperature, highlights, demosaic, profiled, denoise, input_color,
                              calibration, bake, crop, render_output, viewer), "every node of the graph is found")
-        check(crop.getPluginID() == "StillsCrop", "the node named crop is the StillsCrop (%r)" % crop.getPluginID())
-        check(denoise.getPluginID() == "Switch", "the node named denoise is the Switch (%r)" % denoise.getPluginID())
-        check(bake.getPluginID() == "Write", "the node named developBake is the Write (%r)" % bake.getPluginID())
+        check(name(crop) not in ("crop",) and name(denoise) != "denoise" and name(bake) != "developBake",
+              "the take's nodes keep their default names (%r, %r, %r)" % (name(crop), name(denoise), name(bake)))
 
         gt.section("wiring")
-
-        def name(node):
-            return node.getScriptName() if node is not None else None
 
         wiring = [
             ("RawPrepare reads the Read", input_name(prepare, 0), name(read)),
@@ -260,9 +259,9 @@ try:
             ("the Switch's input 1 is DenoiseProfiled", input_name(denoise, 1), name(profiled)),
             ("RawInputColor reads the Switch", input_name(input_color, 0), name(denoise)),
             ("RawColorCalibration reads RawInputColor", input_name(calibration, 0), name(input_color)),
-            ("developBake reads RawColorCalibration", input_name(bake, 0), name(calibration)),
-            ("crop reads developBake", input_name(crop, 0), name(bake)),
-            ("RenderOutput reads crop", input_name(render_output, 0), name(crop)),
+            ("the bake Write reads RawColorCalibration", input_name(bake, 0), name(calibration)),
+            ("the crop reads the bake Write", input_name(crop, 0), name(bake)),
+            ("RenderOutput reads the crop", input_name(render_output, 0), name(crop)),
             ("the Viewer reads RenderOutput", input_name(viewer, 0), name(render_output)),
         ]
         for label, actual, expected in wiring:
@@ -274,17 +273,17 @@ try:
             check(input_name(denoise, 2) is None, "the Switch's input 2 is empty (%r)" % input_name(denoise, 2))
 
         gt.section("denoise and bake")
-        check(denoise.getParam("which").getValue() == 0, "denoise.which is 0 (%r)" % denoise.getParam("which").getValue())
-        check(bool(bake.getParam("readBack").getValue()), "developBake has Read Back on")
+        check(denoise.getParam("which").getValue() == 0, "the Switch which is 0 (%r)" % denoise.getParam("which").getValue())
+        check(bool(bake.getParam("readBack").getValue()), "the bake Write has Read Back on")
         bake_file = str(bake.getParam("filename").getValue())
-        check(bake_file.endswith(FIRST + BAKE_SUFFIX), "developBake writes <image>.v001.develop.exr (%r)" % bake_file)
+        check(bake_file.endswith(FIRST + BAKE_SUFFIX), "the bake Write writes <image>.v001.develop.exr (%r)" % bake_file)
         render_button = bake.getParam("startRender")
         check(render_button is not None and render_button.getIsEnabled(), "the Write's Render button is enabled")
         read_file = str(read.getParam("filename").getValue())
         check(read_file.endswith(FIRST), "the Read reads the first raw image (%r)" % read_file)
 
         gt.section("crop")
-        check(bool(crop.getParam("setsProjectFormat").getValue()), "crop has Sets Project Format on")
+        check(not bool(crop.getParam("setsProjectFormat").getValue()), "the crop has Sets Project Format off")
         margins = [crop.getParam(n).getValue() for n in ("marginLeft", "marginRight", "marginTop", "marginBottom")]
         check(margins == [0, 0, 0, 0] and crop.getParam("rotation").getValue() == 0,
               "the crop starts with no margins and no rotation (%r)" % (margins,))
@@ -297,11 +296,11 @@ try:
         prepare_size = (fmt.width(), fmt.height())
         project_size, project_text_entry = project_format_size()
         check(prepare_size[0] > 0 and prepare_size[1] > 0, "RawPrepare reports an output format (%r)" % (prepare_size,))
-        crop_format = crop.getOutputFormat(app.timelineGetTime(), 0)
-        crop_size = (crop_format.width(), crop_format.height())
-        check(crop_size == prepare_size, "the default crop keeps RawPrepare's size (crop %r, RawPrepare %r)" % (crop_size, prepare_size))
-        check(project_size == crop_size, "the project format is the crop's output format (project %r from %r, crop %r)"
-              % (project_size, project_text_entry, crop_size))
+        denoise_format = denoise.getOutputFormat(app.timelineGetTime(), 0)
+        denoise_size = (denoise_format.width(), denoise_format.height())
+        check(denoise_size == prepare_size, "the Switch keeps RawPrepare's size (Switch %r, RawPrepare %r)" % (denoise_size, prepare_size))
+        check(project_size == denoise_size, "the project format is the Switch's output format (project %r from %r, Switch %r)"
+              % (project_size, project_text_entry, denoise_size))
 
         yield ("sleep", 1000)
         gt.shot("photo-raw-take.png")

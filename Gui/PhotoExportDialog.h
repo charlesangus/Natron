@@ -36,6 +36,7 @@
 #include <QtWidgets/QWidget>
 
 #include "Engine/Photo/PhotoExport.h"
+#include "Gui/GuiFwd.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -68,9 +69,11 @@ private:
 };
 
 /**
- * @brief The Library's export queue: runs the exports handed to it one after the other, showing
- * the running one's progress with a cancel button, and lists every image that failed or was
- * skipped until cleared. Hidden while it has nothing to show.
+ * @brief The Library's export queue: runs the exports handed to it one after the other, and lists
+ * every image that failed or was skipped until cleared. Each render of the running export is a
+ * task of the Progress panel, where cancelling it cancels the export. An export matching the
+ * viewer writes through the display and view the active viewer shows when it is queued. Hidden
+ * while it has nothing to show.
  *
  * Publishes for scripts: natronPhotoExportRunning (bool), natronPhotoExportFinished (exports
  * ended), natronPhotoExportFiles (files written, all exports) and natronPhotoExportErrors.
@@ -81,7 +84,7 @@ class PhotoExportQueue : public QWidget {
     GCC_DIAG_SUGGEST_OVERRIDE_ON
 
 public:
-    explicit PhotoExportQueue(QWidget* parent = nullptr);
+    explicit PhotoExportQueue(Gui* gui, QWidget* parent = nullptr);
     ~PhotoExportQueue() override;
 
     /// Queues an export; skipped are the selected tiles left out of items, listed as errors.

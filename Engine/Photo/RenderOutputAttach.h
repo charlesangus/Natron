@@ -42,6 +42,16 @@ NATRON_NAMESPACE_ENTER
  * at their neutral value (resize None, bit depth Auto, colourspace Project default); anything
  * still unset takes the defaults. A RenderOutput with Use Output Settings off supplies nothing.
  **/
+/// The display and view a viewer shows an image through, for writing files that look the same.
+struct RenderOutputViewTransform {
+    std::string display; ///< empty takes the project's default display
+    std::string view; ///< empty takes the project's default view
+    std::string look; ///< empty applies no look
+    /// Also writes scene-referred files (float, or log DPX and Cineon) through it; otherwise they
+    /// keep the scene-referred colourspace.
+    bool sceneReferredFiles = false;
+};
+
 struct RenderOutputOverrides {
     /// The folder the files are written to. Required.
     std::string folder;
@@ -63,6 +73,9 @@ struct RenderOutputOverrides {
     std::optional<std::string> bitDepth; ///< a bit depth id, as NativeWrite's
     std::optional<int> quality;
     std::optional<std::string> fileNameTemplate;
+    /// When set, a Write whose colourspace neither these overrides nor its RenderOutput set writes
+    /// a display-referred file through this display and view (NativeWrite's Display and View).
+    std::optional<RenderOutputViewTransform> viewTransform;
 };
 
 struct RenderOutputAttachResult {

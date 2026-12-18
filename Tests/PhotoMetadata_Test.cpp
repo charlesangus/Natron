@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <filesystem>
@@ -45,6 +46,8 @@
 #include <exiv2/exiv2.hpp>
 
 #include "Engine/Photo/PhotoMetadata.h"
+
+#include "Native/RawFixtures.h"
 
 NATRON_NAMESPACE_USING
 
@@ -315,6 +318,24 @@ TEST_F(PhotoMetadataTest, EmbeddedPreviewIsNullWithoutThumbnail)
     const std::string path = makeJpeg("r.jpg");
     EXPECT_TRUE(PhotoMetadata::embeddedPreview(path, 1).isNull());
     EXPECT_TRUE(PhotoMetadata::embeddedPreview((std::filesystem::path(_dir) / "missing.jpg").string(), 1).isNull());
+}
+
+// The CR2's smallest preview over 512 pixels is a 592x395 bitmap of linear raw values at 16 bits per
+// channel, nearly black on screen; the tile must come from the camera's JPEG instead.
+TEST_F(PhotoMetadataTest, RawPreviewIsTheCamerasJpegNotItsLinearBitmap)
+{
+    const QImage preview = PhotoMetadata::previewImage(bayerFixture().path(), 512);
+    ASSERT_FALSE(preview.isNull());
+    EXPECT_EQ(512, std::max(preview.width(), preview.height()));
+    EXPECT_GT(preview.width(), preview.height()) << "orientation 1 keeps the landscape frame";
+    double sum = 0.;
+    for (int y = 0; y < preview.height(); ++y) {
+        for (int x = 0; x < preview.width(); ++x) {
+            sum += qGray(preview.pixel(x, y));
+        }
+    }
+    const double mean = sum / (double)(preview.width() * preview.height());
+    EXPECT_GT(mean, 40.) << "the linear bitmap averages about 12 of 255";
 }
 
 namespace {

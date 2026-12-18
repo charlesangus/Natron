@@ -13,7 +13,11 @@ Asserts:
   - Rescan after a 21st image is added to the folder shows 21 tiles;
   - the catalog is in Open Recent Catalog;
   - expanding and collapsing the take stack of a tile cut off at the viewport's top leaves the tile,
-    and the scroll position, where they were.
+    and the scroll position, where they were;
+  - the grid scrolls by whole tile rows and stops on row boundaries: one wheel notch, two half
+    notches and trackpad pixels adding up to a row each move it one row, a scroll bar arrow moves
+    one row, a page moves the whole rows in view, a wheel notch from between two rows lands on the
+    next row, and moving the current tile with the keyboard scrolls it into view on a row boundary.
 
 Shot: photo-library-panel.png (the Library panel docked with 20 tiles).
 """
@@ -39,9 +43,9 @@ LIBRARY_ACTIONS = ("New Catalog...", "Open Catalog...", "Open Recent Catalog", "
 
 try:
     import NatronGui
-    from PySide6.QtCore import QEvent, QItemSelectionModel, Qt, QTimer
-    from PySide6.QtGui import QColor, QImage, QKeyEvent
-    from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QGraphicsView, QListView,
+    from PySide6.QtCore import QEvent, QItemSelectionModel, QPoint, QPointF, Qt, QTimer
+    from PySide6.QtGui import QColor, QImage, QKeyEvent, QWheelEvent
+    from PySide6.QtWidgets import (QAbstractSlider, QApplication, QDialog, QFileDialog, QGraphicsView, QListView,
                                    QListWidget, QMenu, QSlider, QToolButton, QTreeView, QWidget)
 
     import guitest as gt
@@ -221,6 +225,73 @@ try:
         require(bar.maximum() > 0, "the grid scrolls at the largest tile size (max %d)" % bar.maximum())
         yield from cut_off_and_toggle("expand", rows + 2)
         yield from cut_off_and_toggle("collapse", rows)
+
+        gt.section("scrolling snaps to tile rows")
+        pitch = 0
+        first_top = view.visualRect(model.index(0, 0)).top()
+        for r in range(1, model.rowCount()):
+            top = view.visualRect(model.index(r, 0)).top()
+            if top != first_top:
+                pitch = top - first_top
+                break
+        require(pitch > 0, "the grid has more than one tile row")
+        require(bar.maximum() >= 3 * pitch, "the grid scrolls by at least three rows (max %d, row %d)" % (bar.maximum(), pitch))
+
+        def wheel(angle, pixels=0, phase=Qt.NoScrollPhase):
+            vp = view.viewport()
+            pos = QPointF(vp.rect().center())
+            QApplication.sendEvent(vp, QWheelEvent(pos, QPointF(vp.mapToGlobal(pos.toPoint())), QPoint(0, pixels),
+                                                   QPoint(0, angle), Qt.NoButton, Qt.NoModifier, phase, False))
+
+        bar.setValue(0)
+        wheel(-120)
+        check(bar.value() == pitch, "one wheel notch scrolls one row (%d, row %d)" % (bar.value(), pitch))
+        wheel(120)
+        check(bar.value() == 0, "one notch back returns to the top (%d)" % bar.value())
+        wheel(-60)
+        check(bar.value() == 0, "half a notch does not scroll (%d)" % bar.value())
+        wheel(-60)
+        check(bar.value() == pitch, "two half notches scroll one row (%d, row %d)" % (bar.value(), pitch))
+        bar.setValue(0)
+        half = pitch // 2 + 1
+        wheel(-half, -half, Qt.ScrollBegin)
+        check(bar.value() == 0, "trackpad pixels short of a row do not scroll (%d)" % bar.value())
+        wheel(-half, -half, Qt.ScrollUpdate)
+        check(bar.value() == pitch, "trackpad pixels adding up to a row scroll one row (%d, row %d)" % (bar.value(), pitch))
+        wheel(0, 0, Qt.ScrollEnd)
+        bar.setValue(0)
+        bar.triggerAction(QAbstractSlider.SliderSingleStepAdd)
+        check(bar.value() == pitch, "a scroll bar arrow scrolls one row (%d, row %d)" % (bar.value(), pitch))
+        whole_rows = max(1, view.viewport().height() // pitch)
+        check(bar.pageStep() == whole_rows * pitch, "a page is the whole rows in view (%d, %d rows of %d)"
+              % (bar.pageStep(), whole_rows, pitch))
+        bar.setValue(0)
+        bar.triggerAction(QAbstractSlider.SliderPageStepAdd)
+        check(bar.value() == min(whole_rows * pitch, bar.maximum()), "a page step scrolls the whole rows in view (%d)" % bar.value())
+        bar.setValue(pitch + pitch // 3)
+        wheel(-120)
+        check(bar.value() == 2 * pitch, "a notch down from between rows lands on the next row (%d, row %d)" % (bar.value(), pitch))
+        bar.setValue(pitch + pitch // 3)
+        wheel(120)
+        check(bar.value() == pitch, "a notch up from between rows lands on the row above (%d, row %d)" % (bar.value(), pitch))
+
+        bar.setValue(0)
+        view.setFocus()
+        view.selectionModel().setCurrentIndex(model.index(0, 0), QItemSelectionModel.ClearAndSelect)
+        yield ("sleep", SETTLE_MS)
+        scrolled = False
+        for _ in range(model.rowCount()):
+            QApplication.sendEvent(view, QKeyEvent(QEvent.KeyPress, Qt.Key_Down, Qt.NoModifier))
+            QApplication.sendEvent(view, QKeyEvent(QEvent.KeyRelease, Qt.Key_Down, Qt.NoModifier))
+            if bar.value() != 0:
+                scrolled = True
+                break
+        require(scrolled, "moving the current tile past the last row in view scrolls the grid")
+        rect = view.visualRect(view.currentIndex())
+        check(bar.value() % pitch == 0 or bar.value() == bar.maximum(),
+              "the keyboard scrolls to a row boundary (%d, row %d)" % (bar.value(), pitch))
+        check(rect.top() >= 0 and (rect.bottom() < view.viewport().height() or pitch > view.viewport().height()),
+              "the current tile is wholly in view (%d..%d of %d)" % (rect.top(), rect.bottom(), view.viewport().height()))
         size.setValue(old_size)
 
         faulthandler.cancel_dump_traceback_later()

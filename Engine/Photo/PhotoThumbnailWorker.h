@@ -58,8 +58,10 @@ std::vector<TakeViewerFeed> viewerFeedsOf(const NodesList& nodes);
 NodePtr pickTakeOutput(const NodesList& nodes, const std::vector<TakeViewerFeed>& viewerFeeds);
 
 /// Loads a take project into a scratch app instance of this process, renders its thumbnail output
-/// once at longEdge pixels and writes the JPEG to outFile. Blocks the calling thread, which must be
-/// the main thread. Returns the reason for a failure, empty on success.
+/// once at longEdge pixels and writes the JPEG to outFile, shown through the OpenColorIO display,
+/// view and look of the take's first Viewer (the project's defaults when it has none), as the
+/// Viewer shows it. Blocks the calling thread, which must be the main thread. Returns the reason
+/// for a failure, empty on success.
 std::string renderTakeThumbnail(const std::string& takeFile, int longEdge, const std::string& outFile);
 
 /// The worker process: connects to the local server named serverName, renders the take of each job

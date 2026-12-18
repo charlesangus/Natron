@@ -27,7 +27,13 @@ nothing.
     group and hidden config knobs. Project default, the first entry, stands for
     no choice: the caller's colourspace, if any, is used, and the Write keeps its
     own default when none is set. The context keys and values are copied
-    to the Write.
+    to the Write. When neither sets a colourspace and the caller asks for a
+    viewer's display and view (`RenderOutputOverrides::viewTransform`, which a
+    Library export that matches the viewer sets), a Write of a display-referred
+    file (8- to 16-bit integer samples, other than log DPX and Cineon) is set to
+    Display and View with that display, view and look, so the file holds what
+    the viewer shows; a scene-referred file (float, log) keeps the colourspace
+    unless the caller asks for those too.
   - `bitDepth`: the Write's ids (`auto` default, `8i`, `10i`, `12i`, `16i`,
     `16f`, `32i`, `32f`, `64i`, `64f`).
   - `quality`: 0 to 100, default 90.

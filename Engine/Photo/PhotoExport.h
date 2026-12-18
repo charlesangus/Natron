@@ -35,6 +35,7 @@
 #include <vector>
 
 #include <QtCore/QObject>
+#include <QtCore/QString>
 #include <QtCore/QTimer>
 
 #include "Engine/EngineFwd.h"
@@ -68,6 +69,12 @@ struct PhotoExportPreset {
     std::string resize; ///< a kRenderOutputResize* id
     int resizeValue = 0;
     std::string colourspace; ///< a colourspace menu id
+    /// With no colourspace, display-referred files are written through the display and view the
+    /// active viewer shows at export time; otherwise the RenderOutput's colourspace applies.
+    bool matchViewer = true;
+    /// With matchViewer, scene-referred files (EXR and other float files, log DPX) are written
+    /// through the viewer's display and view too, instead of keeping their colourspace.
+    bool viewForSceneReferred = false;
     std::string bitDepth; ///< a bit depth id, as the Write's ("8i", "16i", "32f", ...)
     int quality = 0;
     std::string folderTemplate;
@@ -237,6 +244,9 @@ public:
     /// The project items without a take start from; empty builds the plain default graph. The
     /// photo default template setting by default.
     void setDefaultTemplate(const std::string& templatePath);
+    /// The display, view and look a preset that matches the viewer writes through; empty names
+    /// take the project's defaults, as does a job this is not called on.
+    void setViewerTransform(const std::string& display, const std::string& view, const std::string& look);
     void setMaxParallel(int count);
     int maxParallel() const;
 
@@ -262,6 +272,9 @@ public:
 Q_SIGNALS:
     void itemChanged(int index);
     void finished();
+    /// A Write of item index started rendering frame to file in a render process. Cancelling the
+    /// process cancels the whole export.
+    void outputRenderStarted(int index, OutputEffectInstance* writer, int frame, const ProcessHandlerPtr& process, const QString& file);
 
 private Q_SLOTS:
     void step();

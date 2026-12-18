@@ -74,6 +74,7 @@
 #include "Engine/OutputSchedulerThread.h"
 #include "Engine/Plugin.h"
 #include "Engine/Project.h"
+#include "Engine/ProjectColorManagement.h"
 #include "Engine/RectD.h"
 #include "Engine/RectI.h"
 #include "Engine/RenderScale.h"
@@ -314,6 +315,23 @@ std::string
 activeID(const KnobChoicePtr& knob)
 {
     return knob ? knob->getActiveEntry().id : std::string();
+}
+
+// The first of a, b and c that names an entry of `names`, else the first entry: the fallback the
+// viewer resolves its display and view with.
+std::string
+firstListedName(const std::vector<std::string>& names,
+                const std::string& a,
+                const std::string& b,
+                const std::string& c)
+{
+    for (const std::string* name : { &a, &b, &c }) {
+        if (!name->empty() && (std::find(names.begin(), names.end(), *name) != names.end())) {
+            return *name;
+        }
+    }
+
+    return names.empty() ? std::string() : names.front();
 }
 
 // The sample type a file of `formatName` is written with: the Bit Depth choice when the format
@@ -1019,6 +1037,47 @@ NativeWrite::initializeKnobs()
     frameIncr->setDefaultValue(1);
     page->addKnob(frameIncr);
 
+    KnobChoicePtr outputTransform = createKnob<KnobChoice>(tr("Output Transform"));
+    outputTransform->setName(kNatronWriteParamOutputTransform);
+    outputTransform->setHintToolTip(tr("How the image is converted from the project's working space for the file. Colorspace "
+                                       "converts it to the Colorspace below. Display and View writes it as a viewer showing "
+                                       "the Output Display, Output View and Output Look renders it, through the same "
+                                       "OpenColorIO display and view transform; the viewer's gain and gamma are not applied."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(kNatronWriteOutputTransformColorspace, tr("Colorspace").toStdString(), tr("Convert to the Colorspace.").toStdString()));
+        options.push_back(ChoiceOption(kNatronWriteOutputTransformDisplayView, tr("Display and View").toStdString(), tr("Apply the display and view transform the viewer applies.").toStdString()));
+        outputTransform->populateChoices(options);
+    }
+    outputTransform->setDefaultValue(0);
+    outputTransform->setAnimationEnabled(false);
+    page->addKnob(outputTransform);
+    _outputTransform = outputTransform;
+
+    KnobStringPtr outputDisplay = createKnob<KnobString>(tr("Output Display"));
+    outputDisplay->setName(kNatronWriteParamOutputDisplay);
+    outputDisplay->setHintToolTip(tr("The OpenColorIO display Display and View writes for. Empty, or a display the config "
+                                     "lacks, takes the project's default display."));
+    outputDisplay->setAnimationEnabled(false);
+    page->addKnob(outputDisplay);
+    _outputDisplay = outputDisplay;
+
+    KnobStringPtr outputView = createKnob<KnobString>(tr("Output View"));
+    outputView->setName(kNatronWriteParamOutputView);
+    outputView->setHintToolTip(tr("The view of the Output Display that Display and View writes through. Empty, or a view the "
+                                  "display lacks, takes the project's default view."));
+    outputView->setAnimationEnabled(false);
+    page->addKnob(outputView);
+    _outputView = outputView;
+
+    KnobStringPtr outputLook = createKnob<KnobString>(tr("Output Look"));
+    outputLook->setName(kNatronWriteParamOutputLook);
+    outputLook->setHintToolTip(tr("The OpenColorIO look Display and View applies, as the viewer's Look does. Empty, or a look "
+                                  "the config lacks, applies none."));
+    outputLook->setAnimationEnabled(false);
+    page->addKnob(outputLook);
+    _outputLook = outputLook;
+
     OcioSpaceKnobs::Description outputSpace;
     outputSpace.name = kNatronWriteParamColorspace;
     outputSpace.label = tr("Colorspace");
@@ -1522,7 +1581,9 @@ NativeWrite::readBackAvailable() const
     const KnobOutputFilePtr filename = _filename.lock();
     const std::string pattern = filename ? filename->getValue() : std::string();
 
-    return !pattern.empty() && OiioWriteSupport::formatNameForWritableExtension(extensionOf(pattern)) == "openexr";
+    // A display-referred file has no inverse back to the working space in general, so it cannot
+    // stand in for the input.
+    return !pattern.empty() && OiioWriteSupport::formatNameForWritableExtension(extensionOf(pattern)) == "openexr" && !writesDisplayView();
 }
 
 bool
@@ -1661,12 +1722,127 @@ void
 NativeWrite::appendNodeContentHash(ContentHasher& h) const
 {
     _outputSpace.appendHash(h);
+    if (writesDisplayView()) {
+        // Empty names follow the project's defaults, which the knobs hold no trace of.
+        std::string display, view, look;
+        resolvedOutputDisplayView(&display, &view, &look);
+        h.appendString(display);
+        h.appendString(view);
+        h.appendString(look);
+    }
 }
 
 std::string
 NativeWrite::colorspace() const
 {
     return _outputSpace.space();
+}
+
+bool
+NativeWrite::writesDisplayView() const
+{
+    return activeID(_outputTransform.lock()) == kNatronWriteOutputTransformDisplayView;
+}
+
+void
+NativeWrite::resolvedOutputDisplayView(std::string* display,
+                                       std::string* view,
+                                       std::string* look) const
+{
+    const KnobStringPtr displayKnob = _outputDisplay.lock();
+    const KnobStringPtr viewKnob = _outputView.lock();
+    const KnobStringPtr lookKnob = _outputLook.lock();
+    const std::string chosenDisplay = displayKnob ? displayKnob->getValue() : std::string();
+    const std::string chosenView = viewKnob ? viewKnob->getValue() : std::string();
+    const std::string chosenLook = lookKnob ? lookKnob->getValue() : std::string();
+    AppInstancePtr app = getApp();
+    ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    ProjectColorManagementPtr colorManagement = project ? project->getColorManagement() : ProjectColorManagementPtr();
+    std::string resolvedDisplay, resolvedView, resolvedLook;
+
+    if (colorManagement) {
+        std::string projectDisplay, projectView;
+        project->getDefaultDisplayView(&projectDisplay, &projectView);
+        resolvedDisplay = firstListedName(colorManagement->getDisplays(), chosenDisplay, projectDisplay, colorManagement->getDefaultDisplay());
+        resolvedView = firstListedName(colorManagement->getViews(resolvedDisplay), chosenView, projectView, colorManagement->getDefaultView(resolvedDisplay));
+        const std::vector<std::string> looks = colorManagement->getLooks();
+        if (std::find(looks.begin(), looks.end(), chosenLook) != looks.end()) {
+            resolvedLook = chosenLook;
+        }
+    }
+    if (display) {
+        *display = resolvedDisplay;
+    }
+    if (view) {
+        *view = resolvedView;
+    }
+    if (look) {
+        *look = resolvedLook;
+    }
+}
+
+bool
+NativeWrite::writesSceneReferredSamples() const
+{
+    KnobOutputFilePtr filename = _filename.lock();
+    const std::string path = filename ? filename->getValue() : std::string();
+    const std::string extension = extensionOf(path);
+    const std::string formatName = path.empty() ? std::string() : OiioWriteSupport::formatNameForWritableExtension(extension);
+    if (formatName.empty()) {
+        return false;
+    }
+
+    const FileColorCategoryEnum category = colorCategoryOf(resolveDataType(_bitDepth.lock(), formatName, extension), extension);
+
+    return (category == eFileColorCategoryFloat) || (category == eFileColorCategoryLog);
+}
+
+bool
+NativeWrite::outputProcessor(double time,
+                             OCIO_NAMESPACE::ConstCPUProcessorRcPtr* processor,
+                             std::string* tag,
+                             std::string* error) const
+{
+    processor->reset();
+    tag->clear();
+    const ProjectPtr project = getApp()->getProject();
+    if (!writesDisplayView()) {
+        const std::string outputSpace = _outputSpace.space();
+        if (!outputSpace.empty()) {
+            *tag = IoColorSpace::fileTag(*project, outputSpace);
+        }
+
+        return IoColorSpace::processor(*project, _outputSpace.workingSpace(), outputSpace, _outputSpace.contextVariables(time), processor, error);
+    }
+
+    const ProjectColorManagementPtr colorManagement = project->getColorManagement();
+    if (!colorManagement) {
+        *error = tr("No OpenColorIO config is loaded").toStdString();
+
+        return false;
+    }
+    std::string display, view, look;
+    resolvedOutputDisplayView(&display, &view, &look);
+    // The viewer's own processor, from the cache it shares, so the file holds what the viewer
+    // shows, not a rebuild of the transform that could be optimised differently.
+    std::string processorError;
+    const ProjectColorManagement::DisplayProcessorPtr shown = colorManagement->getDisplayProcessor(project->getWorkingColorSpace(), display, view, look, &processorError);
+    if (!shown || !shown->cpu) {
+        *error = tr("The display and view transform %1 / %2 cannot be built: %3").arg(QString::fromStdString(display), QString::fromStdString(view), QString::fromStdString(processorError)).toStdString();
+
+        return false;
+    }
+    *processor = shown->cpu;
+    const OCIO_NAMESPACE::ConstConfigRcPtr config = colorManagement->getConfig();
+    if (config) {
+        const char* displaySpace = config->getDisplayViewColorSpaceName(display.c_str(), view.c_str());
+        const std::string space = displaySpace ? IoColorSpace::nameInConfig(config, displaySpace) : std::string();
+        if (!space.empty()) {
+            *tag = IoColorSpace::fileTag(*project, space);
+        }
+    }
+
+    return true;
 }
 
 bool
@@ -1805,6 +1981,12 @@ NativeWrite::refreshOptions()
     setSecretAndDisabled(_views.lock(), !visible.views || hasViewToken(path));
     setSecretAndDisabled(_clipToRoD.lock(), !caps.displayWindow);
 
+    const bool displayView = writesDisplayView();
+    _outputSpace.setHidden(displayView);
+    setSecretAndDisabled(_outputDisplay.lock(), !displayView);
+    setSecretAndDisabled(_outputView.lock(), !displayView);
+    setSecretAndDisabled(_outputLook.lock(), !displayView);
+
     refreshViewsMenu();
 
     KnobChoicePtr frameRange = _frameRange.lock();
@@ -1909,6 +2091,13 @@ NativeWrite::knobChanged(KnobI* k,
     }
     if (compression && (k == compression.get())) {
         refreshOptions();
+
+        return true;
+    }
+    KnobChoicePtr outputTransform = _outputTransform.lock();
+    if (outputTransform && (k == outputTransform.get())) {
+        refreshOptions();
+        clearPersistentMessage(false);
 
         return true;
     }
@@ -2397,18 +2586,18 @@ NativeWrite::render(const RenderActionArgs& args)
         // Without this OIIO divides RGB by alpha on the way out for the formats it treats as
         // unassociated, and the buffer must be written as it is.
         spec.attribute("oiio:UnassociatedAlpha", 1);
-        const std::string outputSpace = _outputSpace.space();
-        if (!outputSpace.empty()) {
-            spec.attribute("oiio:ColorSpace", IoColorSpace::fileTag(*getApp()->getProject(), outputSpace));
-        }
         OCIO_NAMESPACE::ConstCPUProcessorRcPtr toOutput;
         {
             const utilityProfile::Span processorTimed("write_colour_processor");
             std::string conversionError;
-            if (!IoColorSpace::processor(*getApp()->getProject(), _outputSpace.workingSpace(), outputSpace, _outputSpace.contextVariables(args.time), &toOutput, &conversionError)) {
+            std::string tag;
+            if (!outputProcessor(args.time, &toOutput, &tag, &conversionError)) {
                 setPersistentMessage(eMessageTypeError, conversionError);
 
                 return eStatusFailed;
+            }
+            if (!tag.empty()) {
+                spec.attribute("oiio:ColorSpace", tag);
             }
         }
         if (window.par != 1.) {

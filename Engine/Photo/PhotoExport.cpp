@@ -153,7 +153,7 @@ imageFileOf(const PhotoCatalog::ImageRow& row)
 bool
 PhotoExportPreset::operator==(const PhotoExportPreset& other) const
 {
-    return name == other.name && purposes == other.purposes && fileType == other.fileType && resize == other.resize && resizeValue == other.resizeValue && colourspace == other.colourspace && bitDepth == other.bitDepth && quality == other.quality && folderTemplate == other.folderTemplate && fileNameTemplate == other.fileNameTemplate && conflict == other.conflict && builtIn == other.builtIn;
+    return name == other.name && purposes == other.purposes && fileType == other.fileType && resize == other.resize && resizeValue == other.resizeValue && colourspace == other.colourspace && matchViewer == other.matchViewer && viewForSceneReferred == other.viewForSceneReferred && bitDepth == other.bitDepth && quality == other.quality && folderTemplate == other.folderTemplate && fileNameTemplate == other.fileNameTemplate && conflict == other.conflict && builtIn == other.builtIn;
 }
 
 RenderOutputOverrides
@@ -172,6 +172,10 @@ PhotoExportPreset::overrides(const std::string& folder) const
     }
     if (!colourspace.empty()) {
         o.outputColourspace = colourspace;
+    } else if (matchViewer) {
+        RenderOutputViewTransform view;
+        view.sceneReferredFiles = viewForSceneReferred;
+        o.viewTransform = view;
     }
     if (!bitDepth.empty()) {
         o.bitDepth = bitDepth;
@@ -291,6 +295,8 @@ exportPresetsToJson(const std::vector<PhotoExportPreset>& presets)
         o.insert(QStringLiteral("resize"), fromStd(p.resize));
         o.insert(QStringLiteral("resizeValue"), p.resizeValue);
         o.insert(QStringLiteral("colourspace"), fromStd(p.colourspace));
+        o.insert(QStringLiteral("matchViewer"), p.matchViewer);
+        o.insert(QStringLiteral("viewForSceneReferred"), p.viewForSceneReferred);
         o.insert(QStringLiteral("bitDepth"), fromStd(p.bitDepth));
         o.insert(QStringLiteral("quality"), p.quality);
         o.insert(QStringLiteral("folderTemplate"), fromStd(p.folderTemplate));
@@ -355,6 +361,8 @@ exportPresetsFromJson(const std::string& json, std::vector<PhotoExportPreset>* p
         p.resize = stringField(o, "resize");
         p.resizeValue = o.value(QStringLiteral("resizeValue")).toInt(0);
         p.colourspace = stringField(o, "colourspace");
+        p.matchViewer = o.value(QStringLiteral("matchViewer")).toBool(true);
+        p.viewForSceneReferred = o.value(QStringLiteral("viewForSceneReferred")).toBool(false);
         p.bitDepth = stringField(o, "bitDepth");
         p.quality = o.value(QStringLiteral("quality")).toInt(0);
         p.folderTemplate = stringField(o, "folderTemplate");
@@ -946,6 +954,9 @@ struct PhotoExportJob::Implementation {
     std::vector<PhotoExportItem> items;
     PhotoExportPreset preset;
     std::string templatePath;
+    std::string viewerDisplay;
+    std::string viewerView;
+    std::string viewerLook;
     std::string date;
     int maxParallel = 1;
     bool started = false;
@@ -1106,7 +1117,13 @@ PhotoExportJob::Implementation::attach(int index, ItemRun& run, const AppInstanc
 
     std::vector<std::pair<NodePtr, std::string>> outputs;
     for (const FolderGroups::value_type& group : groupByFolder(chosen, preset, item, date)) {
-        const RenderOutputAttachResult attached = attachOutputs(project, group.second, itemOverrides(preset, group.first, item, date));
+        RenderOutputOverrides overrides = itemOverrides(preset, group.first, item, date);
+        if (overrides.viewTransform) {
+            overrides.viewTransform->display = viewerDisplay;
+            overrides.viewTransform->view = viewerView;
+            overrides.viewTransform->look = viewerLook;
+        }
+        const RenderOutputAttachResult attached = attachOutputs(project, group.second, overrides);
         if (!attached.ok()) {
             return attached.error.empty() ? std::string("cannot attach the outputs") : attached.error;
         }
@@ -1174,10 +1191,15 @@ PhotoExportJob::Implementation::launch(const std::shared_ptr<WriterRun>& w)
     QObject::connect(w->process.get(), &ProcessHandler::processFailedToStart, q, [this, raw]() {
         writerFinished(raw, kFailedToStart);
     });
+    // Queued, because cancel() cancels this process again and its signal would re-enter it.
+    QObject::connect(w->process.get(), &ProcessHandler::processCanceled, q, &PhotoExportJob::cancel, Qt::QueuedConnection);
     // QProcess::start() can fail before the connections above exist.
     if (w->process->failedToStart()) {
         writerFinished(raw, kFailedToStart);
+
+        return;
     }
+    Q_EMIT q->outputRenderStarted(w->item, w->effect, run.frame, w->process, fromStd(w->file));
 }
 
 void
@@ -1314,6 +1336,16 @@ void
 PhotoExportJob::setDefaultTemplate(const std::string& templatePath)
 {
     _imp->templatePath = templatePath;
+}
+
+void
+PhotoExportJob::setViewerTransform(const std::string& display,
+                                   const std::string& view,
+                                   const std::string& look)
+{
+    _imp->viewerDisplay = display;
+    _imp->viewerView = view;
+    _imp->viewerLook = look;
 }
 
 void

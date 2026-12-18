@@ -29,6 +29,7 @@
 #include <atomic>
 #include <climits>
 #include <deque>
+#include <list>
 #include <memory>
 
 #include <QtConcurrent/QtConcurrentRun>
@@ -42,6 +43,7 @@
 #include <QtCore/QThreadPool>
 #include <QtCore/QTimer>
 #include <QtCore/QVariant>
+#include <QtWidgets/QCheckBox>
 #include <QtWidgets/QComboBox>
 #include <QtWidgets/QDialogButtonBox>
 #include <QtWidgets/QFileDialog>
@@ -52,16 +54,22 @@
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QListWidget>
 #include <QtWidgets/QMessageBox>
-#include <QtWidgets/QProgressBar>
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QSpinBox>
 #include <QtWidgets/QToolButton>
 #include <QtWidgets/QVBoxLayout>
 
 #include "Engine/AppManager.h"
+#include "Engine/Node.h"
 #include "Engine/Nodes/IO/RenderOutput.h"
+#include "Engine/OutputEffectInstance.h"
+#include "Engine/ProcessHandler.h"
 #include "Engine/ProjectColorManagement.h"
 #include "Engine/Settings.h"
+#include "Engine/ViewerInstance.h"
+#include "Gui/Gui.h"
+#include "Gui/GuiAppInstance.h"
+#include "Gui/ProgressPanel.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -74,6 +82,9 @@ fromStd(const std::string& s)
 {
     return QString::fromStdString(s);
 }
+
+constexpr int kColourMatchViewerIndex = 0;
+constexpr int kColourFromOutputIndex = 1;
 
 void
 selectData(QComboBox* combo, const QString& data)
@@ -101,7 +112,8 @@ struct PhotoExportDialog::Implementation {
     QComboBox* fileType = nullptr;
     QComboBox* resize = nullptr;
     QSpinBox* resizeValue = nullptr;
-    QComboBox* colourspace = nullptr;
+    QComboBox* colourspace = nullptr; ///< Match the viewer, From the output, then the config's spaces
+    QCheckBox* viewForSceneReferred = nullptr;
     QComboBox* bitDepth = nullptr;
     QSpinBox* quality = nullptr;
     QLineEdit* folder = nullptr;
@@ -159,7 +171,7 @@ void
 PhotoExportDialog::Implementation::showPreset(const PhotoExportPreset& p)
 {
     const QSignalBlocker b1(purposes), b2(fileType), b3(resize), b4(resizeValue), b5(colourspace), b6(bitDepth), b7(quality), b8(folder),
-        b9(fileName), b10(conflict);
+        b9(fileName), b10(conflict), b11(viewForSceneReferred);
     QStringList list;
     for (const std::string& purpose : p.purposes) {
         list << fromStd(purpose);
@@ -168,7 +180,13 @@ PhotoExportDialog::Implementation::showPreset(const PhotoExportPreset& p)
     selectData(fileType, fromStd(p.fileType));
     selectData(resize, fromStd(p.resize));
     resizeValue->setValue(p.resizeValue);
-    selectData(colourspace, fromStd(p.colourspace));
+    if (!p.colourspace.empty()) {
+        selectData(colourspace, fromStd(p.colourspace));
+    } else {
+        colourspace->setCurrentIndex(p.matchViewer ? kColourMatchViewerIndex : kColourFromOutputIndex);
+    }
+    viewForSceneReferred->setChecked(p.viewForSceneReferred);
+    viewForSceneReferred->setEnabled(colourspace->currentIndex() == kColourMatchViewerIndex);
     selectData(bitDepth, fromStd(p.bitDepth));
     quality->setValue(p.quality);
     folder->setText(fromStd(p.folderTemplate));
@@ -194,7 +212,10 @@ PhotoExportDialog::Implementation::edited() const
     p.fileType = fileType->currentData().toString().toStdString();
     p.resize = resize->currentData().toString().toStdString();
     p.resizeValue = resizeValue->value();
-    p.colourspace = colourspace->currentData().toString().toStdString();
+    const int colourIndex = colourspace->currentIndex();
+    p.matchViewer = colourIndex == kColourMatchViewerIndex;
+    p.colourspace = (colourIndex > kColourFromOutputIndex) ? colourspace->currentData().toString().toStdString() : std::string();
+    p.viewForSceneReferred = viewForSceneReferred->isChecked();
     p.bitDepth = bitDepth->currentData().toString().toStdString();
     p.quality = quality->value();
     p.folderTemplate = folder->text().trimmed().toStdString();
@@ -437,6 +458,7 @@ PhotoExportDialog::PhotoExportDialog(const std::vector<PhotoExportItem>& items, 
 
     _imp->colourspace = new QComboBox(this);
     _imp->colourspace->setObjectName(QStringLiteral("photoExportColourspace"));
+    _imp->colourspace->addItem(tr("Match the Viewer"));
     _imp->colourspace->addItem(fromOutput, QString());
     {
         ProjectColorManagement colours;
@@ -447,8 +469,18 @@ PhotoExportDialog::PhotoExportDialog(const std::vector<PhotoExportItem>& items, 
             _imp->colourspace->addItem(fromStd(space), fromStd(space));
         }
     }
-    _imp->colourspace->setToolTip(tr("The colourspace the files are written in."));
+    _imp->colourspace->setToolTip(tr("The colourspace the files are written in. Match the Viewer writes JPEG, PNG, "
+                                     "integer TIFF and other display-referred files through the display and view the "
+                                     "active viewer shows, so they look as the viewer shows them; EXR and other float "
+                                     "or log files keep their output's colourspace unless Bake the View into EXR is on. "
+                                     "From the output uses each output's own colourspace."));
     form->addRow(tr("Colourspace"), _imp->colourspace);
+
+    _imp->viewForSceneReferred = new QCheckBox(tr("Bake the View into EXR"), this);
+    _imp->viewForSceneReferred->setObjectName(QStringLiteral("photoExportViewForSceneReferred"));
+    _imp->viewForSceneReferred->setToolTip(tr("Also write EXR and other float or log files through the viewer's display "
+                                              "and view, instead of keeping them scene-linear."));
+    form->addRow(QString(), _imp->viewForSceneReferred);
 
     _imp->bitDepth = new QComboBox(this);
     _imp->bitDepth->setObjectName(QStringLiteral("photoExportBitDepth"));
@@ -550,6 +582,10 @@ PhotoExportDialog::PhotoExportDialog(const std::vector<PhotoExportItem>& items, 
     for (QSpinBox* spin : { _imp->resizeValue, _imp->quality }) {
         QObject::connect(spin, qOverload<int>(&QSpinBox::valueChanged), this, changed);
     }
+    QObject::connect(_imp->viewForSceneReferred, &QCheckBox::toggled, this, changed);
+    QObject::connect(_imp->colourspace, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
+        _imp->viewForSceneReferred->setEnabled(index == kColourMatchViewerIndex);
+    });
     QObject::connect(_imp->saveAs, &QPushButton::clicked, this, [this]() { _imp->saveAsNew(); });
     QObject::connect(_imp->remove, &QPushButton::clicked, this, [this]() { _imp->removePreset(); });
     QObject::connect(browse, &QToolButton::clicked, this, [this]() {
@@ -606,11 +642,15 @@ struct PendingExport {
     std::vector<PhotoExportItem> items;
     PhotoExportPreset preset;
     std::vector<std::string> skipped;
+    std::string display;
+    std::string view;
+    std::string look;
 };
 } // namespace
 
 struct PhotoExportQueue::Implementation {
     PhotoExportQueue* q;
+    Gui* gui = nullptr;
     std::deque<PendingExport> waiting;
     std::unique_ptr<PhotoExportJob> job;
     QString presetName;
@@ -619,8 +659,6 @@ struct PhotoExportQueue::Implementation {
     QStringList errors;
     int exportsFinished = 0;
     QLabel* status = nullptr;
-    QProgressBar* progress = nullptr;
-    QPushButton* cancel = nullptr;
     QPushButton* clear = nullptr;
     QListWidget* errorList = nullptr;
 
@@ -632,7 +670,22 @@ struct PhotoExportQueue::Implementation {
     void startNext();
     void finishJob();
     void refresh();
+    void showRender(OutputEffectInstance* writer, int frame, const ProcessHandlerPtr& process, const QString& file);
 };
+
+void
+PhotoExportQueue::Implementation::showRender(OutputEffectInstance* writer,
+                                             int frame,
+                                             const ProcessHandlerPtr& process,
+                                             const QString& file)
+{
+    ProgressPanel* panel = gui ? gui->getProgressPanel() : nullptr;
+    NodePtr node = writer ? writer->getNode() : NodePtr();
+    if (!panel || !node || !process) {
+        return;
+    }
+    panel->startTask(node, frame, frame, 1, false, true, tr("Export %1").arg(QFileInfo(file).fileName()), process);
+}
 
 void
 PhotoExportQueue::Implementation::startNext()
@@ -647,7 +700,12 @@ PhotoExportQueue::Implementation::startNext()
     }
     presetName = fromStd(next.preset.name);
     job.reset(new PhotoExportJob(next.items, next.preset));
+    job->setViewerTransform(next.display, next.view, next.look);
     QObject::connect(job.get(), &PhotoExportJob::itemChanged, q, [this]() { refresh(); });
+    QObject::connect(job.get(), &PhotoExportJob::outputRenderStarted, q,
+                     [this](int, OutputEffectInstance* writer, int frame, const ProcessHandlerPtr& process, const QString& file) {
+                         showRender(writer, frame, process, file);
+                     });
     // The job is still inside its own call when it says it finished.
     QObject::connect(job.get(), &PhotoExportJob::finished, q, [this]() { finishJob(); }, Qt::QueuedConnection);
     job->start();
@@ -694,19 +752,15 @@ PhotoExportQueue::Implementation::refresh()
     const bool running = job != nullptr;
     if (running) {
         const int count = job->itemCount();
-        progress->setRange(0, std::max(1, count));
-        progress->setValue(job->itemsDone());
-        QString text = tr("Exporting with %1: %2 of %3 images").arg(presetName).arg(job->itemsDone()).arg(count);
+        QString text = job->isCancelled() ? tr("Cancelling the export with %1").arg(presetName)
+                                          : tr("Exporting with %1: %2 of %3 images").arg(presetName).arg(job->itemsDone()).arg(count);
         if (!waiting.empty()) {
             text += tr(", %n more export(s) waiting", nullptr, static_cast<int>(waiting.size()));
         }
-        status->setText(text);
+        status->setText(text + tr(" (see the Progress panel)"));
     } else {
         status->setText(lastResult);
     }
-    progress->setVisible(running);
-    cancel->setVisible(running);
-    cancel->setEnabled(running && !job->isCancelled());
     clear->setVisible(!running);
     if (errorList->count() != errors.size()) {
         errorList->clear();
@@ -721,27 +775,22 @@ PhotoExportQueue::Implementation::refresh()
     q->setProperty("natronPhotoExportErrors", errors);
 }
 
-PhotoExportQueue::PhotoExportQueue(QWidget* parent)
+PhotoExportQueue::PhotoExportQueue(Gui* gui,
+                                   QWidget* parent)
     : QWidget(parent)
     , _imp(new Implementation(this))
 {
+    _imp->gui = gui;
     setObjectName(QStringLiteral("photoLibraryExportQueue"));
     QVBoxLayout* layout = new QVBoxLayout(this);
     layout->setContentsMargins(4, 2, 4, 2);
     QHBoxLayout* row = new QHBoxLayout();
     _imp->status = new QLabel(this);
     _imp->status->setObjectName(QStringLiteral("photoExportQueueStatus"));
-    _imp->progress = new QProgressBar(this);
-    _imp->progress->setObjectName(QStringLiteral("photoExportQueueProgress"));
-    _imp->progress->setMaximumWidth(260);
-    _imp->cancel = new QPushButton(tr("Cancel Export"), this);
-    _imp->cancel->setObjectName(QStringLiteral("photoExportQueueCancel"));
     _imp->clear = new QPushButton(tr("Clear"), this);
     _imp->clear->setObjectName(QStringLiteral("photoExportQueueClear"));
     _imp->clear->setToolTip(tr("Hides the last result and empties the error list."));
     row->addWidget(_imp->status, 1);
-    row->addWidget(_imp->progress);
-    row->addWidget(_imp->cancel);
     row->addWidget(_imp->clear);
     layout->addLayout(row);
     _imp->errorList = new QListWidget(this);
@@ -749,7 +798,6 @@ PhotoExportQueue::PhotoExportQueue(QWidget* parent)
     _imp->errorList->setMaximumHeight(110);
     layout->addWidget(_imp->errorList);
 
-    QObject::connect(_imp->cancel, &QPushButton::clicked, this, [this]() { cancelAll(); });
     QObject::connect(_imp->clear, &QPushButton::clicked, this, [this]() {
         _imp->lastResult.clear();
         _imp->errors.clear();
@@ -771,6 +819,20 @@ PhotoExportQueue::enqueue(const std::vector<PhotoExportItem>& items, const Photo
     pending.items = items;
     pending.preset = preset;
     pending.skipped = skipped;
+    if (preset.matchViewer && _imp->gui && _imp->gui->getApp()) {
+        const GuiAppInstancePtr app = _imp->gui->getApp();
+        NodePtr viewerNode = app->getActiveViewerNode();
+        if (!viewerNode) {
+            const std::list<NodePtr> recent = app->getViewerNodesByRecentActivity();
+            if (!recent.empty()) {
+                viewerNode = recent.front();
+            }
+        }
+        const ViewerInstance* viewer = viewerNode ? dynamic_cast<const ViewerInstance*>(viewerNode->getEffectInstance().get()) : nullptr;
+        if (viewer) {
+            viewer->getResolvedDisplayTransform(&pending.display, &pending.view, &pending.look);
+        }
+    }
     _imp->waiting.push_back(pending);
     _imp->startNext();
     _imp->refresh();

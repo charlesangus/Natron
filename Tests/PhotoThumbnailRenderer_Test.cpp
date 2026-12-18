@@ -25,6 +25,8 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -37,6 +39,8 @@
 #include <sys/types.h>
 
 #include <gtest/gtest.h>
+
+#include <OpenImageIO/imageio.h>
 
 #include <QByteArray>
 #include <QColor>
@@ -56,6 +60,7 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Color/Grade.h"
+#include "Engine/Nodes/IO/IoColorSpace.h"
 #include "Engine/Nodes/IO/RenderOutput.h"
 #include "Engine/Nodes/Transform/StillsCrop.h"
 #include "Engine/Photo/PhotoCatalog.h"
@@ -63,6 +68,7 @@
 #include "Engine/Photo/PhotoThumbnailRenderer.h"
 #include "Engine/Photo/PhotoThumbnailWorker.h"
 #include "Engine/Project.h"
+#include "Engine/ProjectColorManagement.h"
 
 NATRON_NAMESPACE_USING
 
@@ -658,5 +664,65 @@ TEST_F(ThumbnailRendererFixture, ARawTakeThumbnailNeverWritesItsBake)
     for (std::filesystem::recursive_directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
         const std::string name = it->path().filename().string();
         EXPECT_FALSE(name.size() > suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) << it->path().string();
+    }
+}
+
+// The grey source goes through the take's Read into the working space; the thumbnail must then
+// show it as the Viewer does, through the project's display and view, not as a file colourspace.
+TEST_F(ThumbnailRendererFixture, TheThumbnailShowsTheTakeThroughTheViewersDisplayTransform)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library);
+    if (HasFatalFailure()) {
+        return;
+    }
+
+    const std::string thumbnail = std::filesystem::canonical(dir.path().toStdString()).string() + "/thumbnail.jpg";
+    ASSERT_EQ(std::string(), renderTakeThumbnail(library.image + ".v001.ntpz", 64, thumbnail));
+
+    const ProjectPtr project = getApp()->getProject();
+    const ProjectColorManagementPtr colorManagement = project->getColorManagement();
+    ASSERT_TRUE(colorManagement != nullptr);
+    const std::string working = project->getWorkingColorSpace();
+
+    std::unique_ptr<OIIO::ImageInput> source = OIIO::ImageInput::open(library.image);
+    ASSERT_TRUE(source != nullptr);
+    const std::string inputSpace = IoColorSpace::defaultInputSpace(*project, library.image, source->spec());
+    source->close();
+    float rgb[3] = { 128.f / 255.f, 128.f / 255.f, 128.f / 255.f };
+    OCIO_NAMESPACE::ConstCPUProcessorRcPtr toWorking;
+    std::string error;
+    ASSERT_TRUE(IoColorSpace::toWorkingProcessor(*project, inputSpace, working, {}, &toWorking, &error)) << error;
+    if (toWorking) {
+        toWorking->applyRGB(rgb);
+    }
+
+    std::string display;
+    std::string view;
+    project->getDefaultDisplayView(&display, &view);
+    const std::vector<std::string> displays = colorManagement->getDisplays();
+    if (std::find(displays.begin(), displays.end(), display) == displays.end()) {
+        display = colorManagement->getDefaultDisplay();
+    }
+    const std::vector<std::string> views = colorManagement->getViews(display);
+    if (std::find(views.begin(), views.end(), view) == views.end()) {
+        view = colorManagement->getDefaultView(display);
+    }
+    const ProjectColorManagement::DisplayProcessorPtr shown = colorManagement->getDisplayProcessor(working, display, view, std::string(), &error);
+    ASSERT_TRUE(shown != nullptr) << error;
+    ASSERT_TRUE(shown->cpu != nullptr);
+    shown->cpu->applyRGB(rgb);
+
+    QImage image;
+    ASSERT_TRUE(image.load(QString::fromStdString(thumbnail)));
+    ASSERT_GT(image.width(), 0);
+    const QRgb centre = image.pixel(image.width() / 2, image.height() / 2);
+    const int got[3] = { qRed(centre), qGreen(centre), qBlue(centre) };
+    for (int c = 0; c < 3; ++c) {
+        const int expected = (int)std::lround(std::min(std::max(rgb[c], 0.f), 1.f) * 255.f);
+        EXPECT_NEAR(expected, got[c], 3) << "channel " << c << " through display '" << display << "' view '" << view
+                                         << "' from working space '" << working << "' (input space '" << inputSpace << "')";
     }
 }

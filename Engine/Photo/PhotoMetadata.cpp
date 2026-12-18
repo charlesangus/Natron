@@ -32,8 +32,10 @@
 
 #include <QTransform>
 
+#include <QBuffer>
 #include <QByteArray>
 #include <QImageReader>
+#include <QPixelFormat>
 #include <QSaveFile>
 #include <QString>
 
@@ -881,50 +883,43 @@ PhotoMetadata::writeSidecar(const std::string& imagePath, const PhotoUserFields&
     }
 }
 
+namespace {
+// Raws also carry uncompressed bitmaps of the raw data (a CR2's third IFD is 16 bits per channel,
+// linear and scaled to the sensor's white level, so it shows almost black); only previews encoded
+// for display at 8 bits per channel stand for the picture.
+bool
+isDisplayEncoded(const QImage& image)
+{
+    const QPixelFormat format = image.pixelFormat();
+
+    return (format.channelCount() <= 0) || (format.bitsPerPixel() <= 8 * format.channelCount());
+}
+
+// Decodes the preview, at reduced size when its long edge exceeds scaleLongEdge > 0.
 QImage
-PhotoMetadata::embeddedPreview(const std::string& imagePath, int minLongEdge)
+decodePreview(const Exiv2::PreviewImage& preview,
+              int scaleLongEdge)
+{
+    QByteArray bytes = QByteArray::fromRawData(reinterpret_cast<const char*>(preview.pData()), (int)preview.size());
+    QBuffer buffer(&bytes);
+    if (!buffer.open(QIODevice::ReadOnly)) {
+        return QImage();
+    }
+    QImageReader reader(&buffer);
+    const QSize size = reader.size();
+    if ((scaleLongEdge > 0) && size.isValid() && (std::max(size.width(), size.height()) > scaleLongEdge)) {
+        reader.setScaledSize(size.scaled(scaleLongEdge, scaleLongEdge, Qt::KeepAspectRatio));
+    }
+
+    return reader.read();
+}
+
+QImage
+upright(QImage decoded,
+        const Exiv2::ExifData& exif)
 {
     try {
-        initializeXmp();
-        std::shared_lock<std::shared_mutex> gate(xmpGate());
-        Exiv2::Image::UniquePtr image = Exiv2::ImageFactory::open(imagePath);
-        if (!image) {
-            return QImage();
-        }
-        image->readMetadata();
-
-        Exiv2::PreviewManager manager(*image);
-        const Exiv2::PreviewPropertiesList list = manager.getPreviewProperties();
-        const Exiv2::PreviewProperties* best = nullptr;
-        const Exiv2::PreviewProperties* largest = nullptr;
-        uint32_t bestEdge = 0;
-        uint32_t largestEdge = 0;
-        for (const Exiv2::PreviewProperties& p : list) {
-            const uint32_t edge = std::max(p.width_, p.height_);
-            if (!largest || edge > largestEdge) {
-                largest = &p;
-                largestEdge = edge;
-            }
-            if (minLongEdge <= 0 || edge >= (uint32_t)minLongEdge) {
-                if (!best || edge < bestEdge) {
-                    best = &p;
-                    bestEdge = edge;
-                }
-            }
-        }
-        const Exiv2::PreviewProperties* chosen = best ? best : largest;
-        if (!chosen) {
-            return QImage();
-        }
-
-        const Exiv2::PreviewImage preview = manager.getPreviewImage(*chosen);
-        QImage decoded;
-        if (!decoded.loadFromData(preview.pData(), (uint)preview.size())) {
-            return QImage();
-        }
-
         int orientation = 1;
-        const Exiv2::ExifData& exif = image->exifData();
         Exiv2::ExifData::const_iterator it = exif.findKey(Exiv2::ExifKey("Exif.Image.Orientation"));
         if (it != exif.end() && it->count() > 0) {
             orientation = (int)it->toInt64();
@@ -977,11 +972,69 @@ PhotoMetadata::embeddedPreview(const std::string& imagePath, int minLongEdge)
 }
 
 QImage
+embeddedPreviewScaled(const std::string& imagePath,
+                      int minLongEdge,
+                      int scaleLongEdge)
+{
+    try {
+        initializeXmp();
+        std::shared_lock<std::shared_mutex> gate(xmpGate());
+        Exiv2::Image::UniquePtr image = Exiv2::ImageFactory::open(imagePath);
+        if (!image) {
+            return QImage();
+        }
+        image->readMetadata();
+
+        Exiv2::PreviewManager manager(*image);
+        const Exiv2::PreviewPropertiesList list = manager.getPreviewProperties();
+        std::vector<const Exiv2::PreviewProperties*> candidates;
+        candidates.reserve(list.size());
+        for (const Exiv2::PreviewProperties& p : list) {
+            candidates.push_back(&p);
+        }
+        const auto longEdge = [](const Exiv2::PreviewProperties* p) { return std::max(p->width_, p->height_); };
+        const auto isJpeg = [](const Exiv2::PreviewProperties* p) { return p->mimeType_ == "image/jpeg"; };
+        const auto bigEnough = [&](const Exiv2::PreviewProperties* p) { return (minLongEdge <= 0) || (longEdge(p) >= (uint32_t)minLongEdge); };
+        // JPEGs first, as a camera writes its developed rendition as one; then the smallest that is
+        // big enough, then the largest of the rest.
+        std::stable_sort(candidates.begin(), candidates.end(), [&](const Exiv2::PreviewProperties* a, const Exiv2::PreviewProperties* b) {
+            if (isJpeg(a) != isJpeg(b)) {
+                return isJpeg(a);
+            }
+            if (bigEnough(a) != bigEnough(b)) {
+                return bigEnough(a);
+            }
+            return bigEnough(a) ? (longEdge(a) < longEdge(b)) : (longEdge(a) > longEdge(b));
+        });
+
+        for (const Exiv2::PreviewProperties* chosen : candidates) {
+            const Exiv2::PreviewImage preview = manager.getPreviewImage(*chosen);
+            QImage decoded = decodePreview(preview, scaleLongEdge);
+            if (!decoded.isNull() && isDisplayEncoded(decoded)) {
+                return upright(decoded, image->exifData());
+            }
+        }
+
+        return QImage();
+    } catch (...) {
+        return QImage();
+    }
+}
+
+} // namespace
+
+QImage
+PhotoMetadata::embeddedPreview(const std::string& imagePath, int minLongEdge)
+{
+    return embeddedPreviewScaled(imagePath, minLongEdge, 0);
+}
+
+QImage
 PhotoMetadata::previewImage(const std::string& imagePath, int longEdge, bool* fromEmbedded)
 {
     const auto longSide = [](const QImage& image) { return std::max(image.width(), image.height()); };
 
-    QImage embedded = embeddedPreview(imagePath, longEdge);
+    QImage embedded = embeddedPreviewScaled(imagePath, longEdge, longEdge);
     if (!embedded.isNull() && longSide(embedded) >= longEdge) {
         if (fromEmbedded) {
             *fromEmbedded = true;

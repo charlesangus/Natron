@@ -241,7 +241,7 @@ PhotoThumbnailRenderer::sourceKeyOfFile(const std::string& file, std::string* ke
         }
         hash.addData(chunk);
     }
-    *key = "take:" + hash.result().toHex().toStdString();
+    *key = "viewedTake:" + hash.result().toHex().toStdString();
 
     return true;
 }

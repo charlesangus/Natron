@@ -57,6 +57,7 @@
 #include <QtGui/QKeySequence>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QStandardItemModel>
+#include <QtGui/QWheelEvent>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QComboBox>
 #include <QtWidgets/QDialog>
@@ -354,6 +355,161 @@ importSummary(const PhotoImportResult& r)
 
     return text;
 }
+
+// Scrolling moves the grid by whole tile rows and stops with a row on the top edge, so the eye can
+// follow how far the grid moved; only a slider drag passes through unaligned positions.
+class RowSnappedGridView : public QListView {
+public:
+    explicit RowSnappedGridView(QWidget* parent)
+        : QListView(parent)
+    {
+        QScrollBar* bar = verticalScrollBar();
+        bar->installEventFilter(this);
+        QObject::connect(bar, &QAbstractSlider::actionTriggered, this, [this, bar](int action) {
+            if (rowPitch() <= 0) {
+                return;
+            }
+            switch (action) {
+            case QAbstractSlider::SliderSingleStepAdd:
+                bar->setSliderPosition(rowTarget(bar->value(), 1));
+                break;
+            case QAbstractSlider::SliderSingleStepSub:
+                bar->setSliderPosition(rowTarget(bar->value(), -1));
+                break;
+            case QAbstractSlider::SliderPageStepAdd:
+                bar->setSliderPosition(rowTarget(bar->value(), visibleRows()));
+                break;
+            case QAbstractSlider::SliderPageStepSub:
+                bar->setSliderPosition(rowTarget(bar->value(), -visibleRows()));
+                break;
+            default:
+                break;
+            }
+        });
+        QObject::connect(bar, &QAbstractSlider::sliderReleased, this, [this, bar]() {
+            const int pitch = rowPitch();
+            if (pitch > 0 && bar->value() < bar->maximum()) {
+                bar->setValue(std::clamp((bar->value() + pitch / 2) / pitch * pitch, bar->minimum(), bar->maximum()));
+            }
+        });
+    }
+
+    int rowPitch() const
+    {
+        const QAbstractItemModel* m = model();
+        if (!m || m->rowCount() == 0) {
+            return 0;
+        }
+        const QSize grid = gridSize();
+        const int height = grid.isValid() ? grid.height() : sizeHintForIndex(m->index(0, 0)).height() + spacing();
+
+        return std::max(1, height);
+    }
+
+    void scrollTo(const QModelIndex& index, ScrollHint hint = EnsureVisible) override
+    {
+        QListView::scrollTo(index, hint);
+        const int pitch = rowPitch();
+        QScrollBar* bar = verticalScrollBar();
+        const int value = bar->value();
+        if (pitch <= 0 || !index.isValid() || value % pitch == 0 || value == bar->maximum()) {
+            return;
+        }
+        // Rounding down keeps the tile's top in view and rounding up keeps its bottom; up is taken
+        // only when the top stays in view as well, which is the case after scrolling down to it.
+        const int above = value / pitch * pitch;
+        const int below = std::min(above + pitch, bar->maximum());
+        const int tileTop = visualRect(index).top() + value;
+        bar->setValue(tileTop >= below ? below : above);
+    }
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* e) override
+    {
+        if (watched == verticalScrollBar() && e->type() == QEvent::Wheel && scrollRows(static_cast<QWheelEvent*>(e))) {
+            return true;
+        }
+
+        return QListView::eventFilter(watched, e);
+    }
+
+    void updateGeometries() override
+    {
+        QListView::updateGeometries();
+        const int pitch = rowPitch();
+        if (pitch > 0) {
+            verticalScrollBar()->setSingleStep(pitch);
+            verticalScrollBar()->setPageStep(visibleRows() * pitch);
+        }
+    }
+
+    void wheelEvent(QWheelEvent* e) override
+    {
+        if (!scrollRows(e)) {
+            QListView::wheelEvent(e);
+        }
+    }
+
+private:
+    bool scrollRows(QWheelEvent* e)
+    {
+        const int pitch = rowPitch();
+        if (pitch <= 0 || (e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier)) || e->angleDelta().y() == 0) {
+            return false;
+        }
+        if (e->phase() == Qt::ScrollBegin) {
+            _pixels = 0;
+        }
+        // Trackpads report pixels and fine-resolution wheels report fractions of a notch; both are
+        // summed until they make up a whole row, and a change of direction drops the remainder.
+        int rows = 0;
+        if (!e->pixelDelta().isNull()) {
+            const int delta = e->pixelDelta().y();
+            if (_pixels != 0 && (delta > 0) != (_pixels > 0)) {
+                _pixels = 0;
+            }
+            _pixels += delta;
+            rows = _pixels / pitch;
+            _pixels -= rows * pitch;
+        } else {
+            const int delta = e->angleDelta().y();
+            if (_eighths != 0 && (delta > 0) != (_eighths > 0)) {
+                _eighths = 0;
+            }
+            _eighths += delta;
+            rows = _eighths / QWheelEvent::DefaultDeltasPerStep;
+            _eighths -= rows * QWheelEvent::DefaultDeltasPerStep;
+        }
+        e->accept();
+        if (rows != 0) {
+            QScrollBar* bar = verticalScrollBar();
+            bar->setValue(rowTarget(bar->value(), -rows));
+        }
+
+        return true;
+    }
+
+    int visibleRows() const
+    {
+        const int pitch = rowPitch();
+
+        return pitch > 0 ? std::max(1, viewport()->height() / pitch) : 1;
+    }
+
+    // From a position between two rows the first step down lands on the lower row and the first
+    // step up on the upper one, so a scroll never skips a row it only partly showed.
+    int rowTarget(int value, int rows) const
+    {
+        const int pitch = rowPitch();
+        const QScrollBar* bar = verticalScrollBar();
+        const int base = rows > 0 ? value / pitch : (value + pitch - 1) / pitch;
+
+        return std::clamp((base + rows) * pitch, bar->minimum(), bar->maximum());
+    }
+
+    int _pixels = 0;
+    int _eighths = 0;
+};
 } // namespace
 
 struct PhotoLibraryPanel::Implementation {
@@ -664,7 +820,7 @@ PhotoLibraryPanel::Implementation::buildUi()
 
     model = new PhotoLibraryModel(panel);
     delegate = new PhotoLibraryTileDelegate(panel);
-    view = new QListView(grid);
+    view = new RowSnappedGridView(grid);
     gridLayout->addWidget(view, 1);
     view->setObjectName(QStringLiteral("photoLibraryView"));
     view->setModel(model);
@@ -744,7 +900,7 @@ PhotoLibraryPanel::Implementation::buildUi()
     bar->addWidget(autoAdvance);
     bar->addWidget(sizeLabel);
     bar->addWidget(tileSize);
-    exportQueue = new PhotoExportQueue(panel);
+    exportQueue = new PhotoExportQueue(gui, panel);
     outer->addWidget(exportQueue);
     outer->addLayout(bar);
     QObject::connect(exportButton, &QPushButton::clicked, panel, [this]() { exportSelection(); });

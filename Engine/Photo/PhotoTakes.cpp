@@ -372,14 +372,12 @@ readFileName(const NodePtr& node, KnobFile** knob)
     return *knob ? (*knob)->getValue() : std::string();
 }
 
-const char kDenoiseSwitchName[] = "denoise";
-const char kBakeWriteName[] = "developBake";
-const char kCropName[] = "crop";
-
-// Headless nodes report no size; this is the node graph's default node size.
-const double kDefaultNodeWidth = 80.;
-const double kDefaultNodeHeight = 30.;
-const double kBranchGap = 40.;
+// Nodes created before their graph widget exists report no size or a smaller one than they
+// are drawn at, so the layout never assumes less than this.
+const double kMinNodeWidth = 120.;
+const double kMinNodeHeight = 40.;
+const double kBranchGap = 60.;
+const double kRowGap = 40.;
 
 void
 logTakeProblem(const std::string& message)
@@ -407,10 +405,8 @@ layoutSize(const NodePtr& node)
 {
     RawDevelop::NodeSize size;
     node->getSize(&size.width, &size.height);
-    if (size.width <= 0. || size.height <= 0.) {
-        size.width = kDefaultNodeWidth;
-        size.height = kDefaultNodeHeight;
-    }
+    size.width = std::max(size.width, kMinNodeWidth);
+    size.height = std::max(size.height, kMinNodeHeight);
 
     return size;
 }
@@ -445,7 +441,7 @@ buildRawDevelop(const AppInstancePtr& app, const NodePtr& read, const std::strin
     }
 
     nodes->profiled = createGraphNode(app, PLUGINID_NATRON_DENOISEPROFILED);
-    nodes->denoise = createGraphNode(app, PLUGINID_NATRON_SWITCH, kDenoiseSwitchName);
+    nodes->denoise = createGraphNode(app, PLUGINID_NATRON_SWITCH);
     if (!nodes->profiled || !nodes->denoise) {
         return "Cannot create the denoise nodes of the take";
     }
@@ -468,7 +464,7 @@ buildRawDevelop(const AppInstancePtr& app, const NodePtr& read, const std::strin
         nodes->neural.reset();
     }
 
-    nodes->bake = createGraphNode(app, PLUGINID_NATRON_WRITE, kBakeWriteName);
+    nodes->bake = createGraphNode(app, PLUGINID_NATRON_WRITE);
     if (!nodes->bake || !NodeCollection::connectNodes(0, chain.colorCalibration, nodes->bake)) {
         return "Cannot create the develop bake Write of the take";
     }
@@ -495,30 +491,61 @@ layoutTakeGraph(const NodePtr& read, const std::vector<NodePtr>& column, const R
 {
     read->setPosition(0., 0.);
     const RawDevelop::NodeSize readSize = layoutSize(read);
+
+    // A null slot is the row the denoise branches sit in: DenoiseProfiled and RawNeuralDenoise to
+    // either side of the column, so the Switch's three inputs are apart and the edge from
+    // RawDemosaic to the Switch runs straight down between them.
+    std::vector<NodePtr> slots;
     std::vector<RawDevelop::NodeSize> sizes;
+    RawDevelop::NodeSize branchRow;
+    if (raw) {
+        for (const NodePtr& branch : { raw->profiled, raw->neural }) {
+            if (branch) {
+                const RawDevelop::NodeSize size = layoutSize(branch);
+                branchRow.width = std::max(branchRow.width, size.width);
+                branchRow.height = std::max(branchRow.height, size.height);
+            }
+        }
+    }
     for (const NodePtr& node : column) {
-        sizes.push_back(layoutSize(node));
+        slots.push_back(node);
+        RawDevelop::NodeSize size = layoutSize(node);
+        size.height += kRowGap;
+        sizes.push_back(size);
+        if (raw && node == raw->chain.demosaic) {
+            slots.push_back(NodePtr());
+            sizes.push_back({ branchRow.width, branchRow.height + kRowGap });
+        }
     }
     const RawDevelop::ChainLayout layout = RawDevelop::layoutChain(0., 0., readSize.width, readSize.height, sizes);
-    for (std::size_t i = 0; i < column.size(); ++i) {
-        column[i]->setPosition(layout.nodes[i].x, layout.nodes[i].y);
+    for (std::size_t i = 0; i < slots.size(); ++i) {
+        if (slots[i]) {
+            slots[i]->setPosition(layout.nodes[i].x, layout.nodes[i].y);
+        }
     }
     if (!raw) {
         return;
     }
-    const std::vector<NodePtr>::const_iterator demosaic = std::find(column.begin(), column.end(), raw->chain.demosaic);
-    if (demosaic == column.end()) {
+    const std::vector<NodePtr>::const_iterator row = std::find(slots.begin(), slots.end(), NodePtr());
+    if (row == slots.end()) {
         return;
     }
-    const RawDevelop::GraphRect& anchor = layout.nodes[(std::size_t)(demosaic - column.begin())];
-    double x = anchor.x + anchor.width + kBranchGap;
-    for (const NodePtr& branch : { raw->profiled, raw->neural }) {
-        if (branch) {
-            branch->setPosition(x, anchor.y);
-            x += layoutSize(branch).width + kBranchGap;
-        }
+    const RawDevelop::GraphRect& spacer = layout.nodes[(std::size_t)(row - slots.begin())];
+    const RawDevelop::NodeSize anchor = layoutSize(raw->chain.demosaic);
+    double anchorX = 0.;
+    double anchorY = 0.;
+    raw->chain.demosaic->getPosition(&anchorX, &anchorY);
+    const double centre = anchorX + anchor.width / 2.;
+    if (raw->profiled) {
+        const RawDevelop::NodeSize size = layoutSize(raw->profiled);
+        raw->profiled->setPosition(centre - kBranchGap - size.width, spacer.y);
+    }
+    if (raw->neural) {
+        raw->neural->setPosition(centre + kBranchGap, spacer.y);
     }
 }
+
+void setProjectFormatFrom(const ProjectPtr& project, const NodePtr& formatSource);
 
 void
 setTakeProjectSettings(const ProjectPtr& project, const NodePtr& formatSource)
@@ -532,7 +559,12 @@ setTakeProjectSettings(const ProjectPtr& project, const NodePtr& formatSource)
     if (lock) {
         lock->setValue(true);
     }
+    setProjectFormatFrom(project, formatSource);
+}
 
+void
+setProjectFormatFrom(const ProjectPtr& project, const NodePtr& formatSource)
+{
     const EffectInstancePtr effect = formatSource->getEffectInstance();
     const NodeMetadataConstPtr metadata = effect ? effect->getMetadata(1., ViewIdx(0)) : NodeMetadataConstPtr();
     const Format format = metadata ? Format(metadata->getOutputFormat(), metadata->getPixelAspectRatio(-1)) : Format();
@@ -566,7 +598,7 @@ buildDefaultGraph(const AppInstancePtr& app, const std::string& imagePath)
         }
     }
 
-    const NodePtr crop = createGraphNode(app, PLUGINID_NATRON_STILLSCROP, kCropName);
+    const NodePtr crop = createGraphNode(app, PLUGINID_NATRON_STILLSCROP);
     if (!crop || !crop->connectInput(raw ? rawNodes.bake : read, 0)) {
         return "Cannot create the crop of the take";
     }
@@ -592,28 +624,26 @@ buildDefaultGraph(const AppInstancePtr& app, const std::string& imagePath)
     column.push_back(viewer);
     layoutTakeGraph(read, column, raw ? &rawNodes : nullptr);
 
-    setTakeProjectSettings(project, crop);
-    // Turned on after the project format is set, so the node finds the format already in place and
-    // leaves the project alone.
-    KnobBool* setsFormat = dynamic_cast<KnobBool*>(crop->getKnobByName(kStillsCropParamSetsProjectFormat).get());
-    if (!setsFormat) {
-        return "The take's crop has no Sets Project Format parameter";
-    }
-    setsFormat->setValue(true);
+    // The crop is the last step, so the format the user works on is the prepared size before it.
+    setTakeProjectSettings(project, raw ? rawNodes.denoise : read);
 
     return std::string();
 }
 
-// Gives project the format of its crops, whose images have just changed.
+// Gives project the format of what its crops read, whose images have just changed.
 void
 syncCropFormats(const ProjectPtr& project)
 {
     NodesList nodes;
     project->getNodes_recursive(nodes, true);
     for (const NodePtr& node : nodes) {
-        StillsCrop* crop = node ? dynamic_cast<StillsCrop*>(node->getEffectInstance().get()) : nullptr;
-        if (crop) {
-            crop->syncProjectFormat();
+        if (node && node->getPluginID() == PLUGINID_NATRON_STILLSCROP) {
+            const NodePtr source = node->getInput(0);
+            if (source) {
+                setProjectFormatFrom(project, source);
+
+                return;
+            }
         }
     }
 }

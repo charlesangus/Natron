@@ -57,7 +57,7 @@ class PhotoCatalog;
  * process and keeps the result in the catalog's thumbnail table.
  *
  * A request names an image and a take (kDefaultTake: the image's main take, else its first). The
- * renderer reads the take's latest project file, derives the cache key "take:<sha1 of the file>"
+ * renderer reads the take's latest project file, derives the cache key "viewedTake:<sha1 of the file>"
  * and, when the catalog holds a thumbnail stored under that key, answers from it. Otherwise it
  * sends the file to the child, which loads it into a scratch app instance and renders the
  * thumbnail output (the RenderOutput whose purpose is "thumbnail", else the first RenderOutput by
@@ -120,7 +120,7 @@ public:
     /// build tree's Renderer folder.
     void setWorkerExecutable(const QString& path) { _executable = path; }
 
-    /// The cache key of a take file, "take:" followed by the SHA-1 of its content. False, with
+    /// The cache key of a take file, "viewedTake:" followed by the SHA-1 of its content. False, with
     /// *error set, when the file cannot be read.
     /// A cancel that turns true stops the read between chunks, with *error set.
     static bool sourceKeyOfFile(const std::string& file, std::string* key, std::string* error, const std::atomic<bool>* cancel = nullptr);

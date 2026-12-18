@@ -30,6 +30,7 @@
 #include <iterator>
 #include <map>
 #include <set>
+#include <utility>
 
 #include <QDate>
 #include <QString>
@@ -574,6 +575,26 @@ attachOutputs(const ProjectPtr& project,
         KnobInt* quality = dynamic_cast<KnobInt*>(writer->getKnobByName(kNatronWriteParamQuality).get());
         if (quality && s.quality) {
             quality->setValue(*s.quality);
+        }
+        const std::shared_ptr<NativeWrite> nativeWriter = std::dynamic_pointer_cast<NativeWrite>(writer->getEffectInstance());
+        if (overrides.viewTransform && s.colourspace.empty() && nativeWriter && (overrides.viewTransform->sceneReferredFiles || !nativeWriter->writesSceneReferredSamples())) {
+            if (!setChoice(writer, kNatronWriteParamOutputTransform, kNatronWriteOutputTransformDisplayView)) {
+                result.writers.clear();
+                result.files.clear();
+                result.error = name + ": the Write cannot apply a display and view";
+
+                return result;
+            }
+            const std::pair<const char*, const std::string*> names[] = {
+                { kNatronWriteParamOutputDisplay, &overrides.viewTransform->display },
+                { kNatronWriteParamOutputView, &overrides.viewTransform->view },
+                { kNatronWriteParamOutputLook, &overrides.viewTransform->look },
+            };
+            for (const auto& n : names) {
+                if (KnobString* knob = dynamic_cast<KnobString*>(writer->getKnobByName(n.first).get())) {
+                    knob->setValue(*n.second);
+                }
+            }
         }
 
         result.writers.push_back(writer);

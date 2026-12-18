@@ -105,12 +105,13 @@ extern const char* const kPhotoTemplateImagePlaceholder;
 /// templatePath with its Read nodes re-pointed at imagePath, as createTake describes, and its bake
 /// Writes at the main take's version 1 (repointBakeWrites), so a template made from another
 /// image's take never names that image's bake file. An empty
-/// templatePath builds Read, a StillsCrop "crop" (Sets Project Format on), RenderOutput with an empty
-/// purpose, and Viewer; for a camera raw image the Read goes through the Develop RAW chain with a Switch "denoise" (0: none, 1: DenoiseProfiled,
+/// templatePath builds Read, a StillsCrop, RenderOutput with an empty purpose, and Viewer; for a
+/// camera raw image the Read goes through the Develop RAW chain with a Switch (0: none, 1: DenoiseProfiled,
 /// 2: RawNeuralDenoise, left unconnected when it cannot be created) before RawInputColor, and a
-/// bake Write "developBake" (bakeFileFor the main take's version 1) feeds the crop. That
-/// project is frames 1-1 with Lock Range on, at the crop's output format, which at the crop's
-/// defaults is RawPrepare's for a raw image and the Read's otherwise. Saves nothing. Call from the main thread.
+/// bake Write (bakeFileFor the main take's version 1) feeds the crop. Every node keeps its default
+/// script name; the bake Write is told apart by isBakeWrite. That project is frames 1-1 with Lock
+/// Range on, at the format the Switch outputs for a raw image and the Read's otherwise, and the
+/// crop, which does not set the project format, leaves it alone. Saves nothing. Call from the main thread.
 std::string buildTakeGraph(const AppInstancePtr& app, const std::string& imagePath, const std::string& templatePath);
 
 /// Writes the develop a take of imagePath would start from (buildTakeGraph with templatePath, empty

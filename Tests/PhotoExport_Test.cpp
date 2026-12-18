@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -37,6 +38,8 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+
+#include <OpenImageIO/imageio.h>
 
 #include <QByteArray>
 #include <QColor>
@@ -67,6 +70,7 @@
 #include "Engine/Photo/PhotoTakes.h"
 #include "Engine/Photo/PhotoTemplates.h"
 #include "Engine/Project.h"
+#include "Engine/ProjectColorManagement.h"
 #include "Engine/Settings.h"
 
 NATRON_NAMESPACE_USING
@@ -295,6 +299,10 @@ TEST(PhotoExportPresets, BuiltInsAndJsonRoundTrip)
     own.folderTemplate = "/tmp/proofs";
     own.fileNameTemplate = "{date}/{stem}_proof";
     own.conflict = PhotoExportPreset::eConflictSkip;
+    own.matchViewer = false;
+    own.viewForSceneReferred = true;
+    EXPECT_TRUE(builtIns[0].matchViewer) << "exports match the viewer by default";
+    EXPECT_FALSE(builtIns[0].viewForSceneReferred);
     PhotoExportPreset web = builtIns[0];
     web.builtIn = false;
     web.quality = 70;
@@ -953,4 +961,136 @@ TEST_F(PhotoExportFixture, TakeLessImagesStartFromTheDefaultTemplateChosenNow)
     EXPECT_TRUE(builtIn->errors().empty()) << describe(*builtIn);
     EXPECT_EQ(std::vector<std::string>(1, folder + "/export/C.jpg"), builtIn->files()) << describe(*builtIn);
     expectImage(folder + "/export/C.jpg", "jpeg", 64, 32, 0);
+}
+
+namespace {
+// The RGB of the centre pixel of an image file, as floats (8-bit codes divided by 255).
+bool
+centrePixel(const std::string& path,
+            float rgb[3],
+            std::string* error)
+{
+    std::unique_ptr<OIIO::ImageInput> in = OIIO::ImageInput::open(path);
+    if (!in) {
+        *error = "cannot open " + path;
+
+        return false;
+    }
+    const OIIO::ImageSpec spec = in->spec();
+    if ((spec.nchannels < 3) || (spec.width <= 0) || (spec.height <= 0)) {
+        *error = path + " has no RGB pixels";
+
+        return false;
+    }
+    std::vector<float> pixels((std::size_t)spec.width * spec.height * spec.nchannels);
+    if (!in->read_image(0, 0, 0, spec.nchannels, OIIO::TypeDesc::FLOAT, pixels.data())) {
+        *error = in->geterror();
+
+        return false;
+    }
+    in->close();
+    const std::size_t centre = ((std::size_t)(spec.height / 2) * spec.width + spec.width / 2) * spec.nchannels;
+    for (int c = 0; c < 3; ++c) {
+        rgb[c] = pixels[centre + c];
+    }
+
+    return true;
+}
+} // namespace
+
+// Display-referred files hold what the viewer shows: the working-space pixels through the same
+// display processor. EXR stays scene-linear unless the preset bakes the view into it too.
+TEST_F(PhotoExportFixture, MatchingTheViewerAppliesTheDisplayViewToJpegButNotExr)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    makeCatalog(dir);
+    std::int64_t a = 0;
+    addImage("A.png", &a);
+    std::vector<PhotoExportItem> items;
+    std::vector<std::string> skipped;
+    ASSERT_EQ(std::string(), resolveExportItems(*catalog, std::vector<std::int64_t>(1, a), std::vector<std::int64_t>(), &items, &skipped));
+    ASSERT_EQ((std::size_t)1, items.size());
+
+    const ProjectPtr project = getApp()->getProject();
+    const ProjectColorManagementPtr colorManagement = project->getColorManagement();
+    ASSERT_TRUE(colorManagement != nullptr);
+    const std::string working = project->getWorkingColorSpace();
+
+    auto exportAs = [&](const std::string& name, PhotoExportPreset preset, std::string* file) {
+        preset.name = name;
+        preset.folderTemplate = folder + "/" + name;
+        preset.fileNameTemplate = "{stem}";
+        PhotoExportJob job(items, preset);
+        runJob(job);
+        ASSERT_TRUE(job.isFinished()) << name << " " << describe(job);
+        EXPECT_TRUE(job.errors().empty()) << name << " " << describe(job);
+        ASSERT_EQ((std::size_t)1, job.files().size()) << name << " " << describe(job);
+        *file = job.files()[0];
+    };
+
+    PhotoExportPreset jpeg;
+    jpeg.fileType = "jpg";
+    jpeg.bitDepth = "8i";
+    jpeg.quality = 100;
+    ASSERT_TRUE(jpeg.matchViewer);
+
+    PhotoExportPreset exr;
+    exr.fileType = "exr";
+    exr.bitDepth = "32f";
+
+    PhotoExportPreset workingExr = exr;
+    workingExr.colourspace = working;
+
+    PhotoExportPreset fromOutputExr = exr;
+    fromOutputExr.matchViewer = false;
+
+    PhotoExportPreset bakedExr = exr;
+    bakedExr.viewForSceneReferred = true;
+
+    std::string jpegFile, workingFile, exrFile, fromOutputFile, bakedFile;
+    exportAs("jpeg", jpeg, &jpegFile);
+    exportAs("working", workingExr, &workingFile);
+    exportAs("exr", exr, &exrFile);
+    exportAs("fromOutput", fromOutputExr, &fromOutputFile);
+    exportAs("baked", bakedExr, &bakedFile);
+    if (HasFatalFailure()) {
+        return;
+    }
+
+    std::string error;
+    float workingRgb[3], jpegRgb[3], exrRgb[3], fromOutputRgb[3], bakedRgb[3];
+    ASSERT_TRUE(centrePixel(workingFile, workingRgb, &error)) << error;
+    ASSERT_TRUE(centrePixel(jpegFile, jpegRgb, &error)) << error;
+    ASSERT_TRUE(centrePixel(exrFile, exrRgb, &error)) << error;
+    ASSERT_TRUE(centrePixel(fromOutputFile, fromOutputRgb, &error)) << error;
+    ASSERT_TRUE(centrePixel(bakedFile, bakedRgb, &error)) << error;
+
+    std::string display;
+    std::string view;
+    project->getDefaultDisplayView(&display, &view);
+    const std::vector<std::string> displays = colorManagement->getDisplays();
+    if (std::find(displays.begin(), displays.end(), display) == displays.end()) {
+        display = colorManagement->getDefaultDisplay();
+    }
+    const std::vector<std::string> views = colorManagement->getViews(display);
+    if (std::find(views.begin(), views.end(), view) == views.end()) {
+        view = colorManagement->getDefaultView(display);
+    }
+    const ProjectColorManagement::DisplayProcessorPtr shown = colorManagement->getDisplayProcessor(working, display, view, std::string(), &error);
+    ASSERT_TRUE(shown != nullptr) << error;
+    ASSERT_TRUE(shown->cpu != nullptr);
+    float shownRgb[3] = { workingRgb[0], workingRgb[1], workingRgb[2] };
+    shown->cpu->applyRGB(shownRgb);
+
+    float viewDistance = 0.f;
+    for (int c = 0; c < 3; ++c) {
+        const int expected = (int)std::lround(std::min(std::max(shownRgb[c], 0.f), 1.f) * 255.f);
+        EXPECT_NEAR(expected, (int)std::lround(jpegRgb[c] * 255.f), 2)
+            << "channel " << c << " through display '" << display << "' view '" << view << "' from '" << working << "'";
+        EXPECT_NEAR(shownRgb[c], bakedRgb[c], 1e-4f) << "channel " << c;
+        EXPECT_FLOAT_EQ(fromOutputRgb[c], exrRgb[c]) << "channel " << c << ": a matching EXR keeps its output's colourspace";
+        viewDistance += std::fabs(exrRgb[c] - shownRgb[c]);
+    }
+    EXPECT_GT(viewDistance, 0.05f) << "the EXR must not be written through the view";
 }

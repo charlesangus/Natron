@@ -5,7 +5,12 @@ Usage, from the repository root: Tests/gui/run-gui-test.sh Tests/gui/photo_libra
 Asserts, on a catalog of 3 imported 3000x2000 images without takes:
   - with img_000 and img_001 selected, Export... opens the Export dialog, the Web JPEG 2048 preset
     can be picked, and with a destination folder set the dialog counts 2 files to write;
-  - Export runs in the queue under the grid, which ends with no error and 2 files written;
+  - the colourspace dropdown starts with Match the Viewer, which the built-in preset keeps, then the
+    output's own colourspace and the config's spaces; Bake the View into EXR is usable only while
+    matching the viewer;
+  - Export runs in the queue under the grid, which ends with no error and 2 files written; the
+    queue has no progress bar or cancel button of its own, and the renders show as tasks of the
+    Progress panel;
   - the destination then holds export/img_000.jpg and export/img_001.jpg, both JPEGs 2048 px on their long edge,
     and nothing for img_002.
 
@@ -37,7 +42,8 @@ try:
     import NatronGui
     from PySide6.QtCore import QItemSelectionModel, QTimer
     from PySide6.QtGui import QAction, QColor, QImage, QImageReader
-    from PySide6.QtWidgets import QComboBox, QGraphicsView, QLineEdit, QListView, QListWidget, QPushButton, QToolButton, QWidget
+    from PySide6.QtWidgets import (QCheckBox, QComboBox, QGraphicsView, QLineEdit, QListView, QListWidget, QProgressBar, QPushButton,
+                                   QToolButton, QWidget)
 
     import guitest as gt
     from guitest import check, require
@@ -168,22 +174,28 @@ try:
             file_name = hold(dialog.findChild(QLineEdit, "photoExportFileName"))
             browse = hold(dialog.findChild(QToolButton, "photoExportBrowse"))
             colourspace = hold(dialog.findChild(QComboBox, "photoExportColourspace"))
-            require(None not in (file_name, browse, colourspace), "the dialog has the file name, browse and colourspace controls")
+            bake = hold(dialog.findChild(QCheckBox, "photoExportViewForSceneReferred"))
+            require(None not in (file_name, browse, colourspace, bake),
+                    "the dialog has the file name, browse, colourspace and bake-the-view controls")
             check(folder.text() == "", "the built-in preset's folder is empty, not a token (%r)" % folder.text())
             check("/" in file_name.text() and "{" in file_name.text(),
                   "the built-in preset's subfolders live in the file name (%r)" % file_name.text())
             check(browse.isEnabled() and folder.isEnabled(), "the folder and its browse button are usable")
             check(os.path.isdir(os.path.expanduser("~")), "the browse dialog has a real folder to start in")
             check(isinstance(colourspace, QComboBox), "the colourspace is a dropdown")
-            check(colourspace.count() > 1 and colourspace.itemData(0) == "",
-                  "the colourspace dropdown starts with the output's own and lists the config's spaces (%d)" % colourspace.count())
-            check(colourspace.currentIndex() == 0, "the built-in preset keeps the output's colourspace")
-            space = colourspace.itemData(1)
+            check(colourspace.count() > 2 and colourspace.itemText(0) == "Match the Viewer" and colourspace.itemData(1) == "",
+                  "the colourspace dropdown starts with Match the Viewer, then the output's own, then the config's spaces (%d: %r)"
+                  % (colourspace.count(), [colourspace.itemText(i) for i in range(min(3, colourspace.count()))]))
+            check(colourspace.currentIndex() == 0, "the built-in preset matches the viewer")
+            check(bake.isEnabled() and not bake.isChecked(), "Bake the View into EXR is usable and off while matching the viewer")
             colourspace.setCurrentIndex(1)
+            check(not bake.isEnabled(), "Bake the View into EXR is off limits with the output's own colourspace")
+            space = colourspace.itemData(2)
+            colourspace.setCurrentIndex(2)
             other = combo.findText("Full TIFF 16-bit")
             if other >= 0:
                 combo.setCurrentIndex(other)
-                check(colourspace.currentIndex() == 0, "switching preset resets the colourspace (%r)" % colourspace.currentData())
+                check(colourspace.currentIndex() == 0, "switching preset resets the colourspace (%r)" % colourspace.currentText())
                 combo.setCurrentIndex(index)
             colourspace.setCurrentIndex(colourspace.findData(space))
             check(colourspace.currentData() == space, "the chosen colourspace is held (%r)" % space)
@@ -207,11 +219,25 @@ try:
         check(ok, "the dialog closes on Export")
 
         gt.section("export queue")
-        ok = yield ("until", settled(lambda: (queue.property("natronPhotoExportFinished") or 0) >= 1), EXPORT_TIMEOUT_S)
+        check(queue.findChild(QProgressBar) is None, "the export queue has no progress bar of its own")
+        check(not [b for b in queue.findChildren(QPushButton) if "Cancel" in b.text()], "the export queue has no cancel button of its own")
+        panel_tasks = {"seen": False}
+
+        def export_finished():
+            for progress_panel in gt.widgets_of("ProgressPanel"):
+                try:
+                    if progress_panel.findChildren(QProgressBar):
+                        panel_tasks["seen"] = True
+                except RuntimeError:
+                    continue
+            return (queue.property("natronPhotoExportFinished") or 0) >= 1
+
+        ok = yield ("until", settled(export_finished), EXPORT_TIMEOUT_S)
         files = list(queue.property("natronPhotoExportFiles") or [])
         errors = list(queue.property("natronPhotoExportErrors") or [])
         require(ok, "the export finishes (running %r, files %s, errors %s)" % (queue.property("natronPhotoExportRunning"), files, errors))
         check(not errors, "the export reports no error (%s)" % errors)
+        check(panel_tasks["seen"], "the export's renders show as Progress panel tasks")
         check(queue.isVisible(), "the export queue shows the result")
         yield ("sleep", SETTLE_MS)
         gt.shot("photo-library-export-queue.png")

@@ -85,10 +85,11 @@ another node's format choice, or that was in the list already, stays.
 
 ## In a photo take
 
-A new photo take puts a StillsCrop named `crop` with `setsProjectFormat` on before its RenderOutput:
-after the develop bake for a raw image, straight after the Read for any other. At its default knobs
-the crop is the identity, so the take starts at the picture's own size, and cropping or straightening
-it changes the project format, the viewer, thumbnails and exports together. Paste Develop copies the
+A new photo take puts a StillsCrop with `setsProjectFormat` off before its RenderOutput:
+after the develop bake for a raw image, straight after the Read for any other. The node keeps its
+default name. The take's project format is the size the picture has before the crop (for a raw image,
+the output of the denoise Switch), so cropping or straightening it changes the viewer, thumbnails
+and exports and leaves the project format alone. Paste Develop copies the
 crop with the rest of the take; its margins are percentages, so they apply in proportion to a picture
-of another size, and each pasted take is saved with the format its own picture gives it. So is a take
+of another size, and each pasted take is saved with the project format its own picture gives it. So is a take
 made from a template.

@@ -26,7 +26,9 @@
 #include "PhotoThumbnailWorker.h"
 
 #include <algorithm>
+#include <cmath>
 #include <list>
+#include <memory>
 #include <vector>
 
 #if defined(__linux__)
@@ -40,17 +42,23 @@
 #include <QtCore/QUrl>
 #include <QtNetwork/QLocalSocket>
 
+#include <OpenImageIO/imageio.h>
+
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/IO/IoColorSpace.h"
+#include "Engine/Nodes/IO/OiioWriteSupport.h"
 #include "Engine/Nodes/IO/RenderOutput.h"
 #include "Engine/OutputEffectInstance.h"
 #include "Engine/Photo/PhotoScratchApp.h"
 #include "Engine/Photo/RenderOutputAttach.h"
 #include "Engine/Project.h"
+#include "Engine/ProjectColorManagement.h"
+#include "Engine/ViewerInstance.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -119,6 +127,146 @@ std::string
 decode(const QByteArray& text)
 {
     return QUrl::fromPercentEncoding(text).toStdString();
+}
+
+std::string
+firstListed(const std::vector<std::string>& names,
+            const std::string& preferred,
+            const std::string& fallback)
+{
+    for (const std::string* name : { &preferred, &fallback }) {
+        if (!name->empty() && (std::find(names.begin(), names.end(), *name) != names.end())) {
+            return *name;
+        }
+    }
+
+    return names.empty() ? std::string() : names.front();
+}
+
+// The display, view and look the take's first Viewer shows; without a Viewer, the ones a Viewer
+// left at Project default shows.
+void
+takeDisplayTransform(const ProjectPtr& project,
+                     std::string* display,
+                     std::string* view,
+                     std::string* look)
+{
+    NodesList nodes;
+    project->getNodes_recursive(nodes, true);
+    ViewerInstance* first = nullptr;
+    std::string firstPath;
+    for (const NodePtr& node : nodes) {
+        ViewerInstance* viewer = (node && node->isActivated()) ? node->isEffectViewer() : nullptr;
+        if (!viewer) {
+            continue;
+        }
+        const std::string path = node->getFullyQualifiedName();
+        if (!first || path < firstPath) {
+            first = viewer;
+            firstPath = path;
+        }
+    }
+    if (first) {
+        first->getResolvedDisplayTransform(display, view, look);
+
+        return;
+    }
+    display->clear();
+    view->clear();
+    look->clear();
+    const ProjectColorManagementPtr colorManagement = project->getColorManagement();
+    if (!colorManagement) {
+        return;
+    }
+    std::string projectDisplay;
+    std::string projectView;
+    project->getDefaultDisplayView(&projectDisplay, &projectView);
+    *display = firstListed(colorManagement->getDisplays(), projectDisplay, colorManagement->getDefaultDisplay());
+    *view = firstListed(colorManagement->getViews(*display), projectView, colorManagement->getDefaultView(*display));
+}
+
+int
+channelNamed(const OIIO::ImageSpec& spec,
+             const char* name,
+             int fallback)
+{
+    for (int c = 0; c < spec.nchannels && c < (int)spec.channelnames.size(); ++c) {
+        if (spec.channelnames[c] == name) {
+            return c;
+        }
+    }
+
+    return std::min(fallback, spec.nchannels - 1);
+}
+
+// The take renders scene-linear in the working space, so the thumbnail shows it through the same
+// OpenColorIO display processor as the Viewer instead of a file colourspace, which would skip the
+// view's tone mapping. Only the display window is kept, as the Viewer shows.
+std::string
+writeDisplayThumbnail(const std::string& renderedFile,
+                      const OCIO_NAMESPACE::CPUProcessor* processor,
+                      const std::string& outFile)
+{
+    std::unique_ptr<OIIO::ImageInput> in = OIIO::ImageInput::open(renderedFile);
+    if (!in) {
+        return "The take did not render an image";
+    }
+    const OIIO::ImageSpec spec = in->spec();
+    const int width = spec.full_width;
+    const int height = spec.full_height;
+    if ((width <= 0) || (height <= 0) || (spec.width <= 0) || (spec.height <= 0) || (spec.nchannels <= 0)) {
+        return "The take rendered an empty image";
+    }
+    std::vector<float> data((std::size_t)spec.width * spec.height * spec.nchannels);
+    if (!in->read_image(0, 0, 0, spec.nchannels, OIIO::TypeDesc::FLOAT, data.data())) {
+        return "Cannot read the rendered thumbnail: " + in->geterror();
+    }
+    in->close();
+
+    const int r = channelNamed(spec, "R", 0);
+    const int g = channelNamed(spec, "G", 1);
+    const int b = channelNamed(spec, "B", 2);
+    std::vector<float> row((std::size_t)width * 3);
+    std::vector<unsigned char> pixels((std::size_t)width * height * 3, 0);
+    for (int y = 0; y < height; ++y) {
+        std::fill(row.begin(), row.end(), 0.f);
+        const int dataY = y + spec.full_y - spec.y;
+        if ((dataY >= 0) && (dataY < spec.height)) {
+            for (int x = 0; x < width; ++x) {
+                const int dataX = x + spec.full_x - spec.x;
+                if ((dataX < 0) || (dataX >= spec.width)) {
+                    continue;
+                }
+                const float* src = &data[((std::size_t)dataY * spec.width + dataX) * spec.nchannels];
+                row[x * 3] = src[r];
+                row[x * 3 + 1] = src[g];
+                row[x * 3 + 2] = src[b];
+            }
+        }
+        std::string conversionError;
+        if (processor && !IoColorSpace::convertRow(*processor, row.data(), width, 3, &conversionError)) {
+            return "Cannot apply the Viewer's display transform: " + conversionError;
+        }
+        unsigned char* dst = &pixels[(std::size_t)y * width * 3];
+        for (int i = 0; i < width * 3; ++i) {
+            const float v = std::isfinite(row[i]) ? std::min(std::max(row[i], 0.f), 1.f) : 0.f;
+            dst[i] = (unsigned char)std::lround(v * 255.f);
+        }
+    }
+
+    std::unique_ptr<OIIO::ImageOutput> out = OIIO::ImageOutput::create(outFile);
+    if (!out) {
+        return "Cannot write " + outFile + ": " + OIIO::geterror();
+    }
+    OIIO::ImageSpec outSpec(width, height, 3, OIIO::TypeDesc::UINT8);
+    outSpec.attribute("compression", "jpeg:" + std::to_string(kJpegQuality));
+    bool ok = out->open(outFile, outSpec) && out->write_image(OIIO::TypeDesc::UINT8, pixels.data());
+    ok = out->close() && ok;
+    if (!ok) {
+        return "Cannot write " + outFile + ": " + out->geterror();
+    }
+
+    return std::string();
 }
 
 QByteArray
@@ -214,14 +362,31 @@ renderTakeThumbnail(const std::string& takeFile, int longEdge, const std::string
         return error;
     }
 
+    const std::string working = project->getWorkingColorSpace();
+    std::string display;
+    std::string view;
+    std::string look;
+    takeDisplayTransform(project, &display, &view, &look);
+    const ProjectColorManagementPtr colorManagement = project->getColorManagement();
+    if (!colorManagement || display.empty() || view.empty()) {
+        return "The project's colour config has no display to show the take on";
+    }
+    std::string displayError;
+    const ProjectColorManagement::DisplayProcessorPtr displayProcessor = colorManagement->getDisplayProcessor(working, display, view, look, &displayError);
+    if (!displayProcessor) {
+        return displayError.empty() ? std::string("Cannot build the Viewer's display transform") : displayError;
+    }
+
     RenderOutputOverrides overrides;
     overrides.folder = dir.path().toStdString();
     overrides.stem = "thumbnail";
-    overrides.fileType = std::string("jpg");
+    overrides.fileType = std::string("exr");
     overrides.resize = std::string(kRenderOutputResizeLongEdge);
     overrides.resizeValue = longEdge;
-    overrides.bitDepth = std::string("8i");
-    overrides.quality = kJpegQuality;
+    overrides.bitDepth = std::string(OiioWriteSupport::dataTypeId(OiioWriteSupport::DataType::Half));
+    if (!working.empty()) {
+        overrides.outputColourspace = working;
+    }
     RenderOutputAttachResult attached = attachOutputs(project, std::vector<std::string>(1, purpose), overrides);
     if (!attached.ok()) {
         return attached.error.empty() ? std::string("The take has no output to render") : attached.error;
@@ -239,21 +404,11 @@ renderTakeThumbnail(const std::string& takeFile, int longEdge, const std::string
     works.push_back(AppInstance::RenderWork(effect, frame, frame, 1, false));
     scratch.app()->startWritersRendering(eRenderModeBlocking, works);
 
-    QFile rendered(QString::fromStdString(file));
-    if (!rendered.open(QIODevice::ReadOnly)) {
+    if (!QFile::exists(QString::fromStdString(file))) {
         return "The take did not render an image";
     }
-    const QByteArray bytes = rendered.readAll();
-    rendered.close();
-    if (bytes.isEmpty()) {
-        return "The take rendered an empty image";
-    }
-    QFile out(QString::fromStdString(outFile));
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate) || out.write(bytes) != bytes.size()) {
-        return "Cannot write " + outFile;
-    }
 
-    return std::string();
+    return writeDisplayThumbnail(file, displayProcessor->cpu.get(), outFile);
 }
 
 int

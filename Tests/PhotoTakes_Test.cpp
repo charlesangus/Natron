@@ -417,12 +417,12 @@ TEST_F(TakeFixture, CreateTakeWithoutTemplateBuildsReadRenderOutputViewer)
     NodePtr output = nodesOf(PLUGINID_NATRON_RENDEROUTPUT).front();
     ASSERT_EQ(1u, nodesOf(PLUGINID_NATRON_STILLSCROP).size());
     const NodePtr crop = nodesOf(PLUGINID_NATRON_STILLSCROP).front();
-    EXPECT_EQ(std::string("crop"), crop->getScriptName());
+    EXPECT_NE(std::string("crop"), crop->getScriptName());
     EXPECT_EQ(reads.front(), crop->getInput(0));
     EXPECT_EQ(crop, output->getInput(0));
     KnobBool* setsFormat = dynamic_cast<KnobBool*>(crop->getKnobByName(kStillsCropParamSetsProjectFormat).get());
     ASSERT_TRUE(setsFormat != nullptr);
-    EXPECT_TRUE(setsFormat->getValue());
+    EXPECT_FALSE(setsFormat->getValue());
     EXPECT_EQ(0u, nodesOf(PLUGINID_NATRON_WRITE).size());
 
     const ProjectPtr project = getApp()->getProject();
@@ -437,7 +437,7 @@ TEST_F(TakeFixture, CreateTakeWithoutTemplateBuildsReadRenderOutputViewer)
     EXPECT_TRUE(project->isFrameRangeLocked());
 }
 
-TEST_F(TakeFixture, ChangingTheCropsMarginChangesTheProjectFormat)
+TEST_F(TakeFixture, ChangingTheCropsMarginLeavesTheProjectFormat)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -462,11 +462,10 @@ TEST_F(TakeFixture, ChangingTheCropsMarginChangesTheProjectFormat)
     marginLeft->setValue(25.);
 
     project->getProjectDefaultFormat(&format);
-    EXPECT_EQ(6, format.width());
+    EXPECT_EQ(8, format.width());
     EXPECT_EQ(8, format.height());
 }
 
-// With its image gone the Read takes the project's format, which the crop must not cut again.
 TEST_F(TakeFixture, ATakeWhoseImageIsMissingKeepsItsFormat)
 {
     QTemporaryDir dir;
@@ -493,7 +492,7 @@ TEST_F(TakeFixture, ATakeWhoseImageIsMissingKeepsItsFormat)
         QCoreApplication::processEvents();
         Format format;
         getApp()->getProject()->getProjectDefaultFormat(&format);
-        EXPECT_EQ(6, format.width()) << "load " << i;
+        EXPECT_EQ(8, format.width()) << "load " << i;
         EXPECT_EQ(8, format.height()) << "load " << i;
         ASSERT_TRUE(getApp()->getProject()->saveProject(folder, file, &saved));
     }
@@ -610,17 +609,17 @@ TEST_F(TakeFixture, RawTakeBuildsTheDevelopGraph)
     EXPECT_EQ(crop, output->getInput(0));
     EXPECT_EQ(output, viewer->getInput(0));
 
-    EXPECT_EQ(std::string("crop"), crop->getScriptName());
+    EXPECT_NE(std::string("crop"), crop->getScriptName());
     KnobBool* setsFormat = dynamic_cast<KnobBool*>(crop->getKnobByName(kStillsCropParamSetsProjectFormat).get());
     ASSERT_TRUE(setsFormat != nullptr);
-    EXPECT_TRUE(setsFormat->getValue());
+    EXPECT_FALSE(setsFormat->getValue());
 
-    EXPECT_EQ(std::string("denoise"), denoise->getScriptName());
+    EXPECT_NE(std::string("denoise"), denoise->getScriptName());
     KnobInt* which = dynamic_cast<KnobInt*>(denoise->getKnobByName(kSwitchParamWhich).get());
     ASSERT_TRUE(which != nullptr);
     EXPECT_EQ(0, which->getValue());
 
-    EXPECT_EQ(std::string("developBake"), bake->getScriptName());
+    EXPECT_NE(std::string("developBake"), bake->getScriptName());
     KnobBool* readBack = dynamic_cast<KnobBool*>(bake->getKnobByName(kNatronWriteParamReadBack).get());
     ASSERT_TRUE(readBack != nullptr);
     EXPECT_TRUE(readBack->getValue());

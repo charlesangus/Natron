@@ -27,6 +27,7 @@ lives in `OiioWriteSupport.*`; the output colourspace knobs reuse
   `clipToRoD`, `frameRange`, `firstFrame`, `lastFrame`, `frameIncrement`,
   `bitDepth`, `compression`, `quality`, `dwaCompressionLevel`,
   `zipCompressionLevel`, `tileSize`, `partSplitting`, `views`,
+  `outputTransform`, `outputDisplay`, `outputView`, `outputLook`,
   `colorspace`, the `ocioContext` group of `contextKey1`..`contextKey4` and
   `contextValue1`..`contextValue4`, the hidden `ocioConfigFile`
   and `ocioWorkingSpace`, `startRender`, `metadata`, `readBack`,
@@ -56,6 +57,22 @@ lives in `OiioWriteSupport.*`; the output colourspace knobs reuse
   part of the output hash. The file is tagged with `oiio:ColorSpace`, set to the space's Color
   Interop ID when the config has one, else to the space name
   (`IoColorSpace::fileTag()`).
+- **Display and View.** `outputTransform` picks the conversion: `colorspace`
+  (Colorspace, the default) does the above; `displayView` (Display and View)
+  writes the image as a viewer showing `outputDisplay`, `outputView` and
+  `outputLook` renders it. The names resolve as the viewer resolves its own
+  (`NativeWrite::resolvedOutputDisplayView()`): an empty display or view, or
+  one the config lacks, takes the project's default display and view, then the
+  config's, then its first entry; a look the config lacks applies none. The
+  rows go through `ProjectColorManagement::getDisplayProcessor()` from the
+  project's working space, the cached processor the viewer uses, so the file
+  holds the viewer's pixels exactly (the 8-bit viewer may approximate it
+  within a code value); the viewer's gain and gamma are not applied. The file
+  is tagged with the display and view's colourspace
+  (`getDisplayViewColorSpaceName()`) when the config lists it. The colorspace
+  menu and its context are hidden in this mode, the resolved names are part of
+  the output hash, and `readBack` is unavailable, since a display-referred file
+  has no general inverse to the working space.
 - **Metadata.** The `metadata` choice picks what of the upstream metadata is
   written by `OiioWriteSupport::applyMetadata()`, the inverse of
   `OiioReadSupport::attributeMetadata()`: No Metadata skips the call, Default

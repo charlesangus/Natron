@@ -99,7 +99,7 @@ PhotoLibraryModel::~PhotoLibraryModel()
 QString
 PhotoLibraryModel::sourceKeyFor(std::int64_t mtime, bool embedded)
 {
-    return (embedded ? QStringLiteral("embedded:") : QStringLiteral("image:")) + QString::number(mtime);
+    return (embedded ? QStringLiteral("preview:") : QStringLiteral("image:")) + QString::number(mtime);
 }
 
 void

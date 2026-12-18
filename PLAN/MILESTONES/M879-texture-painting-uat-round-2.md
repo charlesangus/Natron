@@ -24,12 +24,12 @@ Fixes the F11 - Texture Painting UAT feedback from 2026-12-18, given by the user
 
 ## Phase 879.1: Behaviour fixes
 
-- [ ] M879.P1.T1 — Over Base serves premultiplied
+- [x] M879.P1.T1 — Over Base serves premultiplied
   - files: `Engine/Nodes/Scene/SceneNodeAuthoring.{h,cpp}`, `Tests/Scene/USDTexturePaint_Test.cpp`, `Tests/Scene/GeoTexturePaint_Test.cpp`
   - approach: `isPremultipliedPaintSource` returns true for any paint node, in both output modes. Consumers that read opacity already opt out.
   - verify: the flipped assertion passes, and a GeoTexturePaint case with Over Base, no base and a soft brush has no stored texel whose colour exceeds its alpha.
   - size: S
-- [ ] M879.P1.T2 — Painting is the paint node's Node Handle
+- [x] M879.P1.T2 — Painting is the paint node's Node Handle
   - files: `Gui/NodeViewerContext.cpp`, `Gui/SceneViewport.cpp`, `Gui/ViewerTab.cpp`, `Tests/SceneGizmo_Test.cpp`, `Tests/gui/` (a new script plus the existing paint scripts)
   - approach:
     - Register both paint plug-ins as handle tools. `drawsHandleOf` accepts a TexturePaintBase.
@@ -37,7 +37,7 @@ Fixes the F11 - Texture Painting UAT feedback from 2026-12-18, given by the user
     - Opening a paint panel switches the tool to Node Handle (user, 2026-12-18).
   - verify: in Translate a gizmo drag adds no stroke. In Node Handle no gizmo is drawn and a drag paints. The existing paint GUI scripts still pass.
   - size: M
-- [ ] M879.P1.T3 — Clone from other frames in Static mode, Base included
+- [x] M879.P1.T3 — Clone from other frames in Static mode, Base included
   - files: `Engine/Nodes/Scene/USDTexturePaintInteract.cpp`, `Engine/Nodes/Scene/TexturePaintBase.cpp`, `Engine/Nodes/Scene/GeoTexturePaint.cpp`, `Engine/Nodes/Scene/TexelSplat.cpp`, `Tests/Scene/USDTexturePaintInteract_Test.cpp`, `Tests/Scene/USDTexturePaint_Test.cpp`
   - approach:
     - The paint-through source keeps the user's Time Offset. Static mode converts it to an absolute frame, and Animated mode leaves it relative.
@@ -47,17 +47,17 @@ Fixes the F11 - Texture Painting UAT feedback from 2026-12-18, given by the user
 
 ## Phase 879.2: Viewer and sync performance
 
-- [ ] M879.P2.T1 — Counters for live identifiers, prepare pin waits and lost syncs
+- [x] M879.P2.T1 — Counters for live identifiers, prepare pin waits and lost syncs
   - files: `Engine/Nodes/Scene/StormTextureBudget.cpp`, `Engine/Nodes/Scene/StormPtexBudget.cpp`, `Engine/Nodes/Scene/LiveTextureStore.cpp`, `Engine/Nodes/Scene/TexturePaintBase.cpp`, `Gui/SceneViewport.cpp`
   - approach: publish the per-scope identifier count, the Storm texture objects allocated by lookups, `syncLost` and `syncIncomplete`, the prepare pin-wait time and the running pen-up sync count.
   - verify: a GUI script reads them.
   - size: M
-- [ ] M879.P2.T2 — Viewer stops growing per node switch
+- [x] M879.P2.T2 — Viewer stops growing per node switch
   - files: `Engine/Nodes/Scene/StormTextureBudget.cpp`, `Engine/Nodes/Scene/StormPtexBudget.cpp`
   - approach: drop live identifiers whose prim is removed or renamed, and look textures up without allocating ones that no current material uses. Check the pxr texture-registry source before relying on load-on-allocate.
   - verify: switching between a card and a cube N times keeps the identifier count and Storm texture bytes flat.
   - size: M
-- [ ] M879.P2.T3 — The sync thread cannot wedge on a pinned prepare
+- [x] M879.P2.T3 — The sync thread cannot wedge on a pinned prepare
   - files: `Gui/SceneViewport.cpp`, `Engine/Nodes/Scene/LiveTextureStore.cpp`, `Engine/Nodes/Scene/TexturePaintBase.cpp`, `Engine/Nodes/Scene/TexelSplat.cpp`
   - approach:
     - The viewer's `prepare` gets an abort that fires on a newer request or on quit.
@@ -88,3 +88,4 @@ Fixes the F11 - Texture Painting UAT feedback from 2026-12-18, given by the user
 - 2026-12-18 — Gate 50365870366 (2e4c3d70a0) failed to compile: `SceneGizmo_Test.cpp:888` called the private `SceneViewport::offersTransformTool`. Made public at 1c1bfc5b71 on milestone/m879-texture-painting-uat-round-2; gate re-run with the same 12 paint GUI scripts.
 - 2026-12-18 — Gate 50381729662 (1c1bfc5b71): 9/12 GUI scripts green, ctest 1463/1464 (USDRenderViewerRefine flake, filed). The three m879 scripts failed on script bugs: an earlier Owner-target gizmo drag inserted a USDEditTransform that took over Node Handle; the viewer reconnect hit an occupied input; the clone colour check assumed grey-axis blends under the ACES config. Fixed at e2bd94cbc0; GUI-only re-gate from 50381729662.
 - 2026-12-18 — GUI re-gate 50390063198: node_handle 29/0 and clone_after_solid 49/0. viewer_switch failed 6× with "Used expired 'Mesh' prim </Cube>" on every switch to GeoTexturePaint1. Cause: stage edits reach Hydra only inside Render(), but texture streaming reads the scene first. Fixed at 6469752fc6: SelectionEngine::applyStageEdits runs before the draw filter and texture streaming. Test: SceneViewportStorm.TheStageEditsReachHydraBeforeTheTextureStreamingReadsTheRows. Full gate re-run.
+- 2026-12-18 — Gate 50397170596 at 6469752fc6: all 12 paint GUI scripts green (viewer_switch 87/0, node_handle 29/0, clone 49/0). ctest 1463/1464; the one failure is USDRenderMoonRayDeepTest, the known flake M678 is fixing. P1.T1–P2.T3 are done (49ddd93eb6, 2e4c3d70a0, 1c1bfc5b71, e2bd94cbc0, 6469752fc6). P2.T4 is next. Its GPU-VM timing line is dropped: no GPU-host timing gates.

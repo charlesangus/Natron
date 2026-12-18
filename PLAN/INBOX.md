@@ -761,3 +761,7 @@ Gate run 50381729662 (M879 - Texture Painting UAT Round 2, fast, 1c1bfc5b71), ct
 ### change-request — 2026-12-18 — natron-executor-3
 - refs: M879
 A 3D-viewer gizmo drag with the Owner target that ends where it started still counts as a change: on release it inserts a USDEditTransform (`createEditNode` → `openSettingsPanel`, `Gui/SceneTransformTarget.cpp`) and opens its panel. A zero-net drag should probably insert nothing. Found while diagnosing M879 - Texture Painting UAT Round 2's GUI scripts; outside that milestone's scope.
+
+### 2026-12-18T16:30:00Z — info
+- refs: none
+- Flake (natron-executor-2), M852 - Utility Renderer Points PR CI 50372437503 (fbd3aab759, main 2c2bd159d6 merged), Test job: `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull` failed both the run and ctest's serial retry (`Tests/Scene/USDRenderMoonRay_Test.cpp:3561`); `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed then passed on retry (also failing-then-passing in main's last three CI runs). M852 touches no MoonRay code. Re-ran the job.

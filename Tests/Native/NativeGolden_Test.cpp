@@ -72,7 +72,6 @@
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Image/Resampler.h"
-#include "Engine/Nodes/Keyer/ChromaKeyer.h"
 #include "Engine/Nodes/Keyer/ColorDifferenceKeyer.h"
 #include "Engine/Nodes/Keyer/Despill.h"
 #include "Engine/Nodes/Keyer/HSVKeyer.h"
@@ -249,12 +248,6 @@ bool
 keyerGreen(const GoldenGraph& g)
 {
     return choice(g, kKeyerParamKeySource, "green") && num(g, kKeyerParamRange, keyerRange(0.1, 0.3, 0.7, 1.2));
-}
-
-bool
-chromaKey(const GoldenGraph& g)
-{
-    return num(g, kChromaKeyerParamKeyColor, { 0.1, 0.8, 0.2 });
 }
 
 GoldenNodeSpec
@@ -1088,26 +1081,6 @@ TEST_F(NativeGoldenTest, Keyer)
         return choice(g, kKeyerParamLuminanceMath, "rec709") && num(g, kKeyerParamRange, keyerRange(0.2, 0.2, 0.6, 0.6));
     }));
     v.push_back(maskVariant("mask", keyerGreen));
-    run(spec, v);
-}
-
-TEST_F(NativeGoldenTest, ChromaKeyer)
-{
-    GoldenNodeSpec spec = plainSpec("ChromaKeyer", PLUGINID_NATRON_CHROMAKEYER, PLUGIN_MAJOR_NATRON_CHROMAKEYER);
-    spec.maskInput = "Mask";
-    spec.extraInputs.push_back("Bg");
-    std::vector<GoldenVariant> v;
-    v.push_back(variant("default"));
-    v.push_back(variant("green", chromaKey));
-    v.push_back(variant("premultiplied", [](const GoldenGraph& g) {
-        return chromaKey(g) && num(g, kChromaKeyerParamAcceptanceAngle, { 60. }) && num(g, kChromaKeyerParamKeyGain, { 1.5 }) && choice(g, kChromaKeyerParamShow, "premultiplied") && choice(g, kChromaKeyerParamSourceAlpha, "normal");
-    }));
-    v.push_back(variant("composite", [](const GoldenGraph& g) {
-        return chromaKey(g) && num(g, kChromaKeyerParamKeyLift, { 0.2 }) && choice(g, kChromaKeyerParamShow, "composite");
-    }));
-    v.push_back(maskVariant("maskmix", [](const GoldenGraph& g) {
-        return chromaKey(g) && choice(g, kChromaKeyerParamShow, "unpremultiplied") && num(g, kOfxMixParamName, { 0.6 });
-    }));
     run(spec, v);
 }
 

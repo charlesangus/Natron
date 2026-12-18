@@ -39,4 +39,6 @@ Adds a top-level Pyro toolbar entry with its own icon, replacing the VDB/Pyro su
   - size: M
 
 **Verification gate:** full ctest green; `Tests/gui/m881_pyro_toolbar.py` passes under Xvfb; screenshots approved by the user.
+
+## Decisions
 - 2026-12-18: T1 7308d48949, T2 cd117ff79d, test fix 350c055890 on milestone/m881-pyro-toolbar-group. Gate: fast build + full ctest + AppImage + m881/toolbar_modes/m546/m547 GUI scripts green (runs 50386863715 and GUI re-run 50410536132). Screenshots sent to the user for approval.

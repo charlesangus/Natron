@@ -564,8 +564,12 @@ TEST_F(SetAttribute3DTest, RemoveBlocksTheAttribute)
     const PXR_NS::UsdAttribute radius = PXR_NS::UsdGeomSphere(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Large"))).GetRadiusAttr();
     ASSERT_TRUE(bool(radius));
     EXPECT_FALSE(radius.HasAuthoredValue());
-    // The schema's fallback.
-    EXPECT_DOUBLE_EQ(1., getRadius(stage, "/World/Large"));
+    EXPECT_TRUE(radius.HasValue());
+    // USD resolves a Get at the default time code from the strongest default opinion, the block
+    // itself, so only a Get at a frame, as renders and expressions do, falls back to the schema.
+    double fallback = -1.;
+    EXPECT_TRUE(radius.Get(&fallback, PXR_NS::UsdTimeCode(1.)));
+    EXPECT_DOUBLE_EQ(1., fallback);
 }
 
 TEST_F(SetAttribute3DTest, RemoveOnAMissingAttributeFollowsIgnoreMissing)

@@ -265,7 +265,7 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
 
 ## Phase 317.7: GUI script and audit
 
-- [ ] M317.P7.T1 — GUI script for the three keyers
+- [x] M317.P7.T1 — GUI script for the three keyers
   - files: `Tests/gui/m317_keyers.py` (new, after `Tests/gui/m122_hsvkeyer.py` and `guitest.py`)
   - approach:
     - Build a synthetic greenscreen in the script (Constant, Rectangle, Ramp; no files).
@@ -379,3 +379,4 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
 - 2026-12-18 — P6.T3 moved the bench tools to ScreenKeyer at 716381b13d. `keying_grade.ntpz` still has to be regenerated in NatronRenderer from the gate AppImage.
 - 2026-12-18 — P3.T3 and P4.T5 goldens recorded by gate 50354755000 (full suite 1439/1439 green) and committed at b672b36596 on milestone/m317-traditional-keyer. The gate's GUI run failed in m317_keyers.py: the RGBA `screenColor` was set with three values.
 - 2026-12-18 — P7.T2 audit: 56 reference controls, 46 ported, 10 Out by decision (Crops, About, the Bg-reading edge terms), 0 unexplained, 0 default or label mismatches, no reference names in the code. PR-body text is in the PM's .local/tmp/m317-audit.md. GUI fix at 2eb93bf382, re-gating with --from-run 50354755000.
+- 2026-12-18 — P7.T1: m317_keyers.py passes 323/0 (run 50377686873, from-run 50354755000) at d8db6ff104. The failures before that were the script's: colour knob set() takes four values; the Inside Mask ramp needs alpha that follows it; Green with no Screen input keys against pure green (alpha 0.4 on the backing, by design). The forced-Final-Result negative check was not run. Verification gate: release --tests --gui on a144df3adb (main merged); fast --tests was 1439/1439 at 5394c945d5, and later commits are goldens and the GUI script only.

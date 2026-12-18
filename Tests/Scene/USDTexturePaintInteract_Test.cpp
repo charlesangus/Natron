@@ -507,6 +507,22 @@ TEST_F(USDTexturePaintInteractTest, StaticModeClonesTheBaseFromTheOffsetFrame)
     EXPECT_EQ(2, painted->getTimeOffsetKnob()->getValue());
 }
 
+TEST_F(USDTexturePaintInteractTest, StaticModeClonesTheBaseAtZeroOffsetFromTheTexturesOwnBase)
+{
+    ASSERT_TRUE(_effect != nullptr);
+    revealFromBg2(USDTexturePaint::eTextureModeStatic);
+    const RotoPaintInteractPtr paint = _effect->getPaintInteract();
+    pickTool(paint->cloneAction.lock());
+    paint->sourceTypeChoice.lock()->setValue(1);
+    offsetFrom(5, 0);
+
+    stroke(cameraAt(5.), 0.25, 0.5);
+    const RotoStrokeItemPtr painted = lastStroke();
+    ASSERT_TRUE(bool(painted));
+    EXPECT_EQ(0, painted->getTimeOffsetModeKnob()->getValue()) << "left relative, not made absolute";
+    EXPECT_EQ(0, painted->getTimeOffsetKnob()->getValue());
+}
+
 TEST_F(USDTexturePaintInteractTest, AnimatedModeKeepsTheCloneOffset)
 {
     ASSERT_TRUE(_effect != nullptr);

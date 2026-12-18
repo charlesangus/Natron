@@ -6578,6 +6578,33 @@ TEST_F(USDTexturePaintTest, StaticCloneFromTheBaseReadsTheBaseAtItsFrame)
     expectColor(texelAt(tile, 0.1, 0.5), 0.f, 0.f, 1.f, 1.f, "the texture's own base, at its frame 1");
 }
 
+TEST_F(USDTexturePaintTest, StaticCloneFromTheBaseAtZeroOffsetReadsTheTextureTimeBase)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedScene(dir, kTwoQuadsAnimatedRed, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    getKnob<KnobChoice>(paint, kUSDTexturePaintParamTextureMode)->setValueFromID("static", 0);
+    getKnob<KnobChoice>(paint, kUSDTexturePaintParamOutputMode)->setValueFromID("overBase", 0);
+    USDTexturePaint::setSessionPaintModel(session, USDTexturePaint::ePaintModelDirect);
+    getApp()->getTimeLine()->seekFrame(5, false, NULL, eTimelineChangeReasonOtherSeek);
+
+    RotoStrokeItemPtr clone = addBrushStroke(paint, session, eRotoStrokeTypeClone, "clone", kRedU, 0.5);
+    clone->getBrushSourceTypeKnob()->setValue(1);
+    clone->getTimeOffsetModeKnob()->setValue(0);
+    clone->getTimeOffsetKnob()->setValue(0);
+    endStroke(paint);
+    awaitDirectCatchUp(paint, session);
+
+    RectI rendered;
+    const ImagePtr tile = renderNodeImage(paint, 5., ViewIdx(0), 0, RectI(0, 0, kSmallTile, kSmallTile), ImageLayerDesc::getRGBAComponents(), &rendered);
+    ASSERT_TRUE(bool(tile));
+    expectColor(texelAt(tile, 0.5, 0.5), 0.f, 0.f, 1.f, 1.f, "the texture's own base, not the base at frame 5");
+    expectColor(texelAt(tile, 0.1, 0.5), 0.f, 0.f, 1.f, 1.f, "the texture's own base, at its frame 1");
+}
+
 TEST_F(USDTexturePaintTest, AnimatedRevealThroughCameraFollowsTheCameraPerFrame)
 {
     PAINT_THROUGH_PROJECTOR_SETUP("animated");

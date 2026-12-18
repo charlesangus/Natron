@@ -87,7 +87,8 @@ strokeTransformBetween(const PaintThrough::Matrix3& identityPlaced,
 // How a Reveal or Clone stroke whose Source is a paint-through input reads it: the placement and,
 // in Static texture mode, the frame its Time Offset gives from the frame it is painted at, made
 // absolute so that later edits and frame changes do not move it. A Clone from the Base takes that
-// frame too.
+// frame too, except at a zero relative offset: that reads the texture's own base, so restoring it
+// matches what is under the paint.
 RotoPaintInteract::SourceOverride
 paintThroughSourceFor(const TexturePaintBase& node,
                       const RotoPaintInteractPtr& paint,
@@ -107,9 +108,12 @@ paintThroughSourceFor(const TexturePaintBase& node,
         const KnobIntPtr offsetKnob = paint->timeOffsetSpinBox.lock();
         const KnobChoicePtr modeKnob = paint->timeOffsetModeChoice.lock();
         const int offset = offsetKnob ? offsetKnob->getValue() : 0;
-        over.timed = true;
-        over.timeOffsetMode = 1;
-        over.timeOffset = (modeKnob && (modeKnob->getValue() == 1)) ? offset : (int)std::floor(time + 0.5) - offset;
+        const bool absolute = modeKnob && (modeKnob->getValue() == 1);
+        if ((input >= 0) || absolute || (offset != 0)) {
+            over.timed = true;
+            over.timeOffsetMode = 1;
+            over.timeOffset = absolute ? offset : (int)std::floor(time + 0.5) - offset;
+        }
     }
     if (input < 0) {
         return over;

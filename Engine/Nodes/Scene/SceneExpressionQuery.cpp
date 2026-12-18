@@ -67,8 +67,10 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
+#include "Engine/Nodes/Scene/SceneFileSource.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/SceneTeardown.h"
 #include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
@@ -1280,17 +1282,23 @@ namespace {
         // knob's expression keeps the query running until it ends.
         std::vector<const KnobHolder*> readers;
         bool unknownReader = false;
-        // How many times it ran again because its node's hash moved while it ran.
         unsigned reruns = 0;
     };
 
-    // Bounds the reruns of a node whose hash moves on every evaluation.
+    // Bounds the reruns of a node whose hash moves on every evaluation. Once they are used up the
+    // last outcome is filed under the hash read after it, which a main-thread edit made during
+    // that run may also have moved: a possibly stale answer until the next edit is preferred to
+    // waiters that never settle.
     const unsigned kMaxReruns = 2;
 
     struct FinishedQuery {
         const Node* node = nullptr;
         U64 nodeHash = 0;
         Outcome outcome;
+        // Its node's hash still moved after the last rerun. The next query of the key, once that
+        // hash moves again, then runs once only, so that a source that never settles costs one
+        // run per change rather than kMaxReruns more.
+        bool hashKeptMoving = false;
         std::list<std::string>::iterator recency;
     };
 
@@ -1301,6 +1309,8 @@ namespace {
         // The keys of finished, most recently used first.
         std::list<std::string> recency;
         U64 nextId = 0;
+        // The nodes already reported for a hash that kept moving under their queries.
+        std::set<const Node*> reportedKeptMoving;
         // Taken by a worker while it posts to the main thread, so that shutDown() is never
         // passed by a post.
         std::mutex postMutex;
@@ -1319,6 +1329,9 @@ namespace {
     const std::size_t kMaxFinished = 4096;
 
     std::atomic<std::size_t> gNumRunning(0);
+
+    std::mutex gRunHookMutex;
+    std::function<void()> gRunHook;
 
     QThreadPool*
     workerPool()
@@ -1413,12 +1426,66 @@ namespace {
                      U64 id,
                      const AbortableRenderInfoPtr& abortInfo);
 
-    // Main thread.
+    // Under the state's mutex. Gives query a new id, hash and abort for its next run; false once
+    // shutDown() ran.
+    bool
+    renewForRerun(AsyncState& state,
+                  PendingQuery* query,
+                  U64 nodeHash,
+                  U64* id,
+                  AbortableRenderInfoPtr* abortInfo)
+    {
+        std::lock_guard<std::mutex> postLock(state.postMutex);
+        if (state.shutDown) {
+            return false;
+        }
+        query->id = ++state.nextId;
+        query->nodeHash = nodeHash;
+        query->abortInfo = AbortableRenderInfo::create(true, 0);
+        *id = query->id;
+        *abortInfo = query->abortInfo;
+
+        return true;
+    }
+
+    // Main thread. Runs again the query id of key, which waited for the teardown to be idle.
+    void
+    rerunAfterTeardown(const Request& request,
+                       const std::string& key,
+                       U64 id)
+    {
+        const NodePtr node = request.node.lock();
+        if (!node) {
+            forgetPending(key, id);
+
+            return;
+        }
+        const U64 nodeHash = node->getHashValue();
+        AsyncState& state = asyncState();
+        U64 rerunId = 0;
+        AbortableRenderInfoPtr rerunAbortInfo;
+        {
+            std::lock_guard<std::mutex> lock(state.mutex);
+            std::map<std::string, PendingQuery>::iterator found = state.pending.find(key);
+            if ((found == state.pending.end()) || (found->second.id != id)) {
+                return;
+            }
+            if (!renewForRerun(state, &found->second, nodeHash, &rerunId, &rerunAbortInfo)) {
+                state.pending.erase(found);
+
+                return;
+            }
+        }
+        startWorker(request, key, rerunId, rerunAbortInfo);
+    }
+
+    // Main thread. deferred tells that a walk deferred its files' read while the query ran.
     void
     reportFinished(const Request& request,
                    const std::string& key,
                    U64 id,
-                   const Outcome& outcome)
+                   const Outcome& outcome,
+                   bool deferred)
     {
         AsyncState& state = asyncState();
         {
@@ -1436,6 +1503,9 @@ namespace {
         const U64 nodeHash = node ? node->getHashValue() : 0;
         AbortableRenderInfoPtr rerunAbortInfo;
         U64 rerunId = 0;
+        bool waitForTeardown = false;
+        bool reportKeptMoving = false;
+        unsigned runs = 0;
         {
             std::lock_guard<std::mutex> lock(state.mutex);
             std::map<std::string, PendingQuery>::iterator found = state.pending.find(key);
@@ -1443,30 +1513,44 @@ namespace {
                 return;
             }
             PendingQuery& query = found->second;
-            if (node && (query.nodeHash != nodeHash) && (query.reruns < kMaxReruns)) {
-                std::lock_guard<std::mutex> postLock(state.postMutex);
-                if (!state.shutDown) {
-                    query.id = ++state.nextId;
-                    query.nodeHash = nodeHash;
-                    query.abortInfo = AbortableRenderInfo::create(true, 0);
-                    ++query.reruns;
-                    rerunId = query.id;
-                    rerunAbortInfo = query.abortInfo;
-                }
-            }
-            if (!rerunAbortInfo) {
+            const bool moved = node && (query.nodeHash != nodeHash);
+            const bool again = node && (moved || deferred) && (query.reruns < kMaxReruns);
+            if (again && deferred) {
+                // The deferred walk produced an empty scene, and its source re-keys only once the
+                // teardown is idle, which may be after a waiter has already taken this outcome.
+                ++query.reruns;
+                waitForTeardown = true;
+            } else if (again && renewForRerun(state, &query, nodeHash, &rerunId, &rerunAbortInfo)) {
+                ++query.reruns;
+            } else {
                 FinishedQuery finished;
                 finished.node = query.node;
-                finished.nodeHash = query.nodeHash;
+                finished.nodeHash = node ? nodeHash : query.nodeHash;
                 finished.outcome = outcome;
+                finished.hashKeptMoving = moved && (query.reruns >= kMaxReruns);
+                if (finished.hashKeptMoving) {
+                    reportKeptMoving = state.reportedKeptMoving.insert(query.node).second;
+                    runs = query.reruns + 1;
+                }
                 state.pending.erase(found);
                 storeFinished(state, key, std::move(finished));
             }
+        }
+        if (waitForTeardown) {
+            SceneTeardown::notifyWhenIdle([request, key, id]() { rerunAfterTeardown(request, key, id); });
+
+            return;
         }
         if (rerunAbortInfo) {
             startWorker(request, key, rerunId, rerunAbortInfo);
 
             return;
+        }
+        if (reportKeptMoving) {
+            qWarning("%s: its hash moved during each of %u consecutive runs of a scene expression query; the last "
+                     "answer is kept until the node changes again.",
+                     nodeLabel(node).c_str(),
+                     runs);
         }
         if (node) {
             node->onMetadataMayHaveChanged();
@@ -1507,8 +1591,20 @@ namespace {
         workerPool()->start([request, key, id, abortInfo, weakNode, receiver]() {
             NodePtr held = weakNode.lock();
             Outcome result;
+            bool deferred = false;
             if (held && !abortInfo->isAborted()) {
+                // Counts every source's deferrals, so another evaluation's can cost a rerun, never an answer.
+                const std::uint64_t deferredWalks = SceneFileSource::getDeferredWalkCount();
                 result = run(request, abortInfo);
+                deferred = (SceneFileSource::getDeferredWalkCount() != deferredWalks);
+                std::function<void()> hook;
+                {
+                    std::lock_guard<std::mutex> hookLock(gRunHookMutex);
+                    hook = gRunHook;
+                }
+                if (hook) {
+                    hook();
+                }
             }
             const bool report = held && !abortInfo->isAborted();
             bool posted = false;
@@ -1518,9 +1614,9 @@ namespace {
                 if (!state.shutDown && QCoreApplication::instance()) {
                     // The node of a reset project or a deleted node may be held only here: its last
                     // owner must let go of it on the main thread, which its destruction expects.
-                    QMetaObject::invokeMethod(receiver, [request, key, id, result, report, owner = std::move(held)]() mutable {
+                    QMetaObject::invokeMethod(receiver, [request, key, id, result, deferred, report, owner = std::move(held)]() mutable {
                         if (report) {
-                            reportFinished(request, key, id, result);
+                            reportFinished(request, key, id, result, deferred);
                         } else {
                             forgetPending(key, id);
                         }
@@ -1566,6 +1662,7 @@ findOrStart(const Request& request,
 
             return true;
         }
+        const bool hashKeptMoving = (finished != state.finished.end()) && finished->second.hashKeptMoving;
         std::map<std::string, PendingQuery>::iterator pending = state.pending.find(key);
         if ((pending != state.pending.end()) && (pending->second.nodeHash == nodeHash)) {
             addReader(&pending->second, tReader);
@@ -1588,6 +1685,7 @@ findOrStart(const Request& request,
         started.node = node.get();
         started.nodeHash = nodeHash;
         started.abortInfo = AbortableRenderInfo::create(true, 0);
+        started.reruns = hashKeptMoving ? kMaxReruns : 0;
         addReader(&started, tReader);
         state.pending[key] = started;
     }
@@ -1649,6 +1747,7 @@ releaseAll()
         state.pending.clear();
         state.finished.clear();
         state.recency.clear();
+        state.reportedKeptMoving.clear();
     }
     ResultCache::instance().clear();
 }
@@ -1705,6 +1804,7 @@ abortReading(const Node* node)
             ++it;
         }
     }
+    state.reportedKeptMoving.erase(node);
     for (std::unordered_map<std::string, FinishedQuery>::iterator it = state.finished.begin(); it != state.finished.end();) {
         if (it->second.node == node) {
             state.recency.erase(it->second.recency);
@@ -1719,6 +1819,13 @@ std::size_t
 getNumRunning()
 {
     return gNumRunning.load();
+}
+
+void
+setRunHookForTesting(const std::function<void()>& hook)
+{
+    std::lock_guard<std::mutex> lock(gRunHookMutex);
+    gRunHook = hook;
 }
 
 NonBlockingScope::NonBlockingScope()

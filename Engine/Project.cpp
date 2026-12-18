@@ -85,6 +85,7 @@
 
 #include "Serialization/Bundle/ProjectBundle.h"
 #include "Serialization/Bundle/ZipStore.h"
+#include "Serialization/Ops/OpsPrivate.h"
 #include "Serialization/ProjectSerialization.h"
 #include "Serialization/Yaml/YamlScalars.h"
 
@@ -5323,6 +5324,39 @@ Project::isVariablesPageOrGroup(const KnobIPtr& knob) const
     }
 
     return _imp->rfvGroup && (knob == _imp->rfvGroup->getParentKnob());
+}
+
+std::list<Serialization::GroupKnobSerialization>
+Project::replaceUserPages(const std::list<Serialization::GroupKnobSerialization>& userPages,
+                          const std::list<std::string>& pagesOrder)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    const KnobsVec knobs = getKnobs();
+    std::vector<KnobIPtr> pages;
+    for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
+        if (!(*it)->isUserKnob() || isVariablesPageOrGroup(*it)) {
+            continue;
+        }
+        bool isVariable = false;
+        for (KnobIPtr parent = (*it)->getParentKnob(); parent && !isVariable; parent = parent->getParentKnob()) {
+            isVariable = (parent == _imp->rfvGroup);
+        }
+        if (isVariable) {
+            continue;
+        }
+        // A page goes after its knobs, which would otherwise be left without one.
+        if (dynamic_cast<KnobPage*>(it->get())) {
+            pages.push_back(*it);
+            continue;
+        }
+        deleteKnob(it->get(), true);
+    }
+    for (std::vector<KnobIPtr>::const_iterator it = pages.begin(); it != pages.end(); ++it) {
+        deleteKnob(it->get(), true);
+    }
+
+    // The live Variables page is reused, so its other knobs land beside the kept variables.
+    return _imp->restoreUserPages(Serialization::OpsDetail::projectUserPagesWithoutVariablesGroup(userPages), pagesOrder);
 }
 
 void

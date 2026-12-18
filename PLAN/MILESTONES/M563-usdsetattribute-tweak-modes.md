@@ -64,7 +64,7 @@ The new modes read the attribute's composed value on the input stage (borrowed t
   - verify: gtest on a prim with a 4-element `float[]` primvar: Add 0.5 gives each element +0.5 and the interpolation metadata is preserved; Multiply on `displayColor` (`color3f[]`) scales each element; Remove blocks it; a missing primvar follows Ignore Missing.
   - size: M
 
-- [ ] M563.P1.T4 — Interaction with the M523 type lookup
+- [x] M563.P1.T4 — Interaction with the M523 type lookup
   - files: `Engine/Nodes/Scene/USDSetAttribute.cpp`, `Engine/Nodes/Scene/USDSetAttributeLookup.{h,cpp}`, `Tests/Scene/USDSetAttributeLookup_Test.cpp`
   - approach: keep the type lookup as is, and make the mismatch handling mode-aware: for Replace the existing warning stays; for Add/Multiply a mismatch (or an unsupported or non-numeric existing type) is a render error, while the lookup still fills `valueType` on user edit so the user rarely sees it. Remove ignores `valueType` for authoring (it only needs the attribute name) and skips the type check.
   - verify: gtest: Replace with a mismatched type still warns and authors; Add with a mismatched type errors with both type names; Remove with any `valueType` blocks the attribute; the existing `USDSetAttributeLookup_Test` cases pass unchanged.

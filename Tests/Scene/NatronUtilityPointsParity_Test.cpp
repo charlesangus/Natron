@@ -327,6 +327,10 @@ TEST_F(NatronUtilityPointsParity, AdditiveDiscsDrawAsParticleRendersDo)
     target.bounds = RectI(0, 0, size, size);
     target.nComps = 4;
     ASSERT_TRUE(particleRenderSplat(particles, nullptr, params, target.bounds, target, cancel, 4));
+    // ParticleRender lets additive alpha grow past 1 where discs overlap; Utility stops it at 1.
+    for (std::size_t i = 3; i < splatted.size(); i += 4) {
+        splatted[i] = std::min(splatted[i], 1.f);
+    }
 
     double edgeLargest = 0.;
     double largest = 0.;

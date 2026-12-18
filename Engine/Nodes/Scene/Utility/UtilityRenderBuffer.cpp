@@ -2160,9 +2160,16 @@ UtilityRenderBuffer::addSample(unsigned int x,
 
     weights = total;
     for (std::size_t c = 0; c < componentCount; ++c) {
-        const float value = c < sampled ? sample[c] : _clearComponents[c];
+        float value = c < sampled ? sample[c] : _clearComponents[c];
 
-        sums[c] += weight * (added && c < count ? value + added[c] : value);
+        if (added && c < count) {
+            value += added[c];
+            // Additive points brighten without limit, but coverage cannot exceed the whole pixel.
+            if (c == 3) {
+                value = std::min(std::max(value, 0.f), 1.f);
+            }
+        }
+        sums[c] += weight * value;
     }
     if (total <= 0.f) {
         return;

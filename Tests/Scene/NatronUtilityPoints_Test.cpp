@@ -1124,6 +1124,15 @@ def Mesh "Wall" (prepend apiSchemas = ["MaterialBindingAPI"]) {
 
 const GfVec4f kWallColor(0.0625f, 0.125f, 0.25f, 1.f);
 
+// The colour additive points sum to, with the alpha stopped at 1 as the film stops it.
+GfVec4f
+alphaAtMostOne(GfVec4f color)
+{
+    color[3] = std::min(color[3], 1.f);
+
+    return color;
+}
+
 void
 setAdditive(PointsRender& render,
             const char* shape)
@@ -1170,7 +1179,7 @@ largestOf(const std::vector<float>& values)
 
 } // anon namespace
 
-TEST(NatronUtilityPointsAdditive, OverlappingPointsSumUnlitWithTheirAlphaUnclamped)
+TEST(NatronUtilityPointsAdditive, OverlappingPointsSumUnlitWithTheirAlphaStoppedAtOne)
 {
     for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere }) {
         SCOPED_TRACE(shape);
@@ -1181,7 +1190,7 @@ TEST(NatronUtilityPointsAdditive, OverlappingPointsSumUnlitWithTheirAlphaUnclamp
         render.render(1.);
 
         expectColor(kFirstAdds, render.colorAt(5, 8));
-        expectColor(kFirstAdds + kSecondAdds, render.colorAt(8, 8));
+        expectColor(alphaAtMostOne(kFirstAdds + kSecondAdds), render.colorAt(8, 8));
         expectColor(kSecondAdds, render.colorAt(11, 8));
         expectColor(GfVec4f(0.f), render.colorAt(1, 8));
         EXPECT_FALSE(render.coveredAt(8, 8));
@@ -1225,7 +1234,7 @@ TEST(NatronUtilityPointsAdditive, TheDataAovsShowOnlyTheSurfaceBehindThePoints)
         EXPECT_NEAR(kCameraZ + 5., render.distanceAt(8, 8), 1e-3);
         expectShadedNormal(GfVec3f(0.f, 0.f, 1.f), render.normalAt(10, 8));
         expectColor(kWallColor, render.colorAt(1, 8));
-        expectColor(kWallColor + kFirstAdds + kSecondAdds, render.colorAt(8, 8));
+        expectColor(alphaAtMostOne(kWallColor + kFirstAdds + kSecondAdds), render.colorAt(8, 8));
     }
 }
 
@@ -1262,8 +1271,8 @@ def Points "Dots" {
 
         const std::vector<float> alpha = alphas(render);
 
-        EXPECT_NEAR(2.25, sumOf(alpha), 1e-4);
-        expectColor(GfVec4f(0.5f, 0.75f, 1.f, 2.25f), render.colorAt(8, 8));
+        EXPECT_NEAR(1., sumOf(alpha), 1e-4);
+        expectColor(GfVec4f(0.5f, 0.75f, 1.f, 1.f), render.colorAt(8, 8));
         EXPECT_FALSE(render.coveredAt(8, 8));
         EXPECT_EQ(-1, render.primIdAt(8, 8));
     }
@@ -1274,7 +1283,7 @@ def Points "Dots" {
     setAdditive(render, kUtilityPointShapePixel);
     render.render(1.);
 
-    expectColor(column + GfVec4f(0.f, 0.f, 1.f, 1.f), render.colorAt(8, 8));
+    expectColor(alphaAtMostOne(column + GfVec4f(0.f, 0.f, 1.f, 1.f)), render.colorAt(8, 8));
     EXPECT_NEAR(kCameraZ - 1., render.distanceAt(8, 8), 1e-3);
 }
 
@@ -1328,8 +1337,81 @@ TEST(NatronUtilityPointsAdditive, SwitchingTheBlendRedrawsAFinishedFrame)
     setAdditive(render, kUtilityPointShapeDisc);
     render.render(1.);
     EXPECT_FALSE(render.coveredAt(8, 8));
-    expectColor(kFirstAdds + kSecondAdds, render.colorAt(8, 8));
+    expectColor(alphaAtMostOne(kFirstAdds + kSecondAdds), render.colorAt(8, 8));
 }
+
+namespace {
+
+// Three points one behind the other, centred in pixel (8, 8) and clear of every pixel's centre at their edges, each
+// adding (0.75, 0.375, 0.1875, 0.75).
+const char* const kStackedPoints = R"(#usda 1.0
+def Points "Dots" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+    point3f[] points = [(0.5, 0.5, 0), (0.5, 0.5, -1), (0.5, 0.5, -2)]
+    float[] widths = [5.5] (interpolation = "constant")
+    color3f[] primvars:displayColor = [(1, 0.5, 0.25)] (interpolation = "constant")
+    float[] primvars:displayOpacity = [0.75] (interpolation = "constant")
+    rel material:binding = </EmitDisplayColor>
+}
+)";
+
+const GfVec4f kStackedAdds(2.25f, 1.125f, 0.5625f, 1.f);
+
+void
+expectAlphasAtMostOne(const std::vector<float>& values)
+{
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        EXPECT_LE(values[i], 1.f) << "pixel " << i % kSize << ", " << i / kSize;
+        EXPECT_GE(values[i], 0.f) << "pixel " << i % kSize << ", " << i / kSize;
+    }
+}
+
+class NatronUtilityPointsAdditiveAlpha : public ::testing::TestWithParam<const char*> {
+};
+
+} // anon namespace
+
+TEST_P(NatronUtilityPointsAdditiveAlpha, OverlappingPointsAddTheirColourButNoMoreThanOneAlpha)
+{
+    PointsRender render(std::string(kStackedPoints) + kEmitDisplayColor);
+
+    setAdditive(render, GetParam());
+    render.render(1.);
+
+    expectAlphasAtMostOne(alphas(render));
+    expectColor(kStackedAdds, render.colorAt(8, 8));
+}
+
+TEST_P(NatronUtilityPointsAdditiveAlpha, OverlappingPointsOverASurfaceKeepItsAlphaAtOne)
+{
+    PointsRender render(std::string(kStackedPoints) + kWallBehind + kEmitDisplayColor);
+
+    setAdditive(render, GetParam());
+    render.render(1.);
+
+    expectAlphasAtMostOne(alphas(render));
+    expectColor(kWallColor, render.colorAt(1, 1));
+    expectColor(alphaAtMostOne(kWallColor + kStackedAdds), render.colorAt(8, 8));
+}
+
+TEST_P(NatronUtilityPointsAdditiveAlpha, ManySamplesOfOverlappingPointsKeepAlphaAtMostOne)
+{
+    PointsRender render(std::string(kStackedPoints) + kEmitDisplayColor);
+
+    setAdditive(render, GetParam());
+    // A box one pixel wide keeps every sample of pixel (8, 8) inside it, so all of them meet the points.
+    render.setSetting(kUtilitySettingPixelFilter, kUtilityFilterBox);
+    render.setSetting(kUtilitySettingFilterWidth, 1.f);
+    render.setSetting(kUtilitySettingPixelSamples, 4);
+    render.render(1.);
+
+    expectAlphasAtMostOne(alphas(render));
+    EXPECT_NEAR(1.f, render.colorAt(8, 8)[3], 1e-4f);
+    EXPECT_GT(render.colorAt(8, 8)[0], 1.f);
+}
+
+INSTANTIATE_TEST_CASE_P(EveryShape,
+                        NatronUtilityPointsAdditiveAlpha,
+                        ::testing::Values(kUtilityPointShapeDisc, kUtilityPointShapeSphere, kUtilityPointShapePixel));
 
 namespace {
 
@@ -1742,7 +1824,7 @@ TEST(NatronUtilityPointsPerspective, DiscsAndSpheresFaceEachRay)
                     const PerspectiveHits hits = perspectiveHitsAt(x, y);
 
                     if (additive) {
-                        expectColor(hits.sum, render.colorAt(x, y));
+                        expectColor(alphaAtMostOne(hits.sum), render.colorAt(x, y));
                         continue;
                     }
                     EXPECT_EQ(hits.count > 0, render.coveredAt(x, y));
@@ -2440,4 +2522,48 @@ GPU_TEST_F(NatronUtilityPointsRaster, RasterModeBlursMovingPointsAsRayMode)
         }
     }
 }
+namespace {
+
+void
+expectPixelAlphasAtMostOne(const std::vector<PointPixel>& pixels)
+{
+    for (std::size_t i = 0; i < pixels.size(); ++i) {
+        EXPECT_LE(pixels[i].color[3], 1.f) << "pixel " << i % kSize << ", " << i / kSize;
+    }
+}
+
+} // anon namespace
+
+GPU_TEST_F(NatronUtilityPointsGpu, OverlappingAdditivePointsKeepAlphaAtMostOneAsOnTheCpu)
+{
+    PointsRender render(std::string(kStackedPoints) + kWallBehind + kEmitDisplayColor);
+
+    setEvenSamples(render, 2);
+    for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere, kUtilityPointShapePixel }) {
+        SCOPED_TRACE(shape);
+        setAdditive(render, shape);
+
+        const std::vector<PointPixel> cpu = drawOn(render, kUtilityDeviceCpu);
+        const std::vector<PointPixel> gpu = drawOn(render, kUtilityDeviceGpu);
+
+        expectSamePixels(cpu, gpu, 1e-4f, kDistanceTolerance);
+        expectPixelAlphasAtMostOne(gpu);
+        EXPECT_GT(gpu[8 * kSize + 8].color[0], 1.f);
+    }
+}
+
+GPU_TEST_F(NatronUtilityPointsRaster, OverlappingAdditivePointsKeepAlphaAtMostOneInRasterMode)
+{
+    PointsRender render(std::string(kStackedPoints) + kWallBehind + kEmitDisplayColor);
+
+    setEvenSamples(render, 2);
+    for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere, kUtilityPointShapePixel }) {
+        SCOPED_TRACE(shape);
+        setAdditive(render, shape);
+        expectRasterDrawsAsRay(render);
+        render.setSetting(kUtilitySettingRenderMode, kUtilityRenderModeRaster);
+        expectPixelAlphasAtMostOne(drawOn(render, kUtilityDeviceGpu));
+    }
+}
+
 #endif // NATRON_HAVE_GPU

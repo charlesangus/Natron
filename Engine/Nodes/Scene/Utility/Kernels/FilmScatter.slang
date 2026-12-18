@@ -46,8 +46,11 @@ void utilityFilmScatter(uint3 id : SV_DispatchThreadID)
     const bool miss = hitIds[kHitGeometry * params.count + id.x] == kNoHit;
     float4 sample = (miss && params.background == 0) ? asfloat(params.clearValue) : color[id.x];
 
-    if (params.additive != 0)
+    if (params.additive != 0) {
         sample += additiveColor[id.x];
+        // Additive points brighten without limit, but coverage cannot exceed the whole pixel.
+        sample.w = clamp(sample.w, 0.0, 1.0);
+    }
     const float4 sum = accumulation[sumAt] + weight * sample;
     const float total = accumulation[weightAt].x + weight;
     accumulation[sumAt] = sum;

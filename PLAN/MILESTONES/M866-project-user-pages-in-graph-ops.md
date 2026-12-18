@@ -39,13 +39,13 @@ Epic: E14 - Architecture. Deps: M247 - Project User Knobs And Root (`doing`; its
   - verify: `ApplyOps_Test` gains a case that applies a project `SetUserKnobsOp` with a new page and knob to a `ProjectSerialization` holding a Variables group, and checks the page is added, the Variables group untouched and `pagesOrder` as given; the node cases of the same test still pass; a name clash returns `eInvalid` with the project unchanged.
   - size: M
 
-- [ ] M866.P1.T2 — YAML emit and read for the project form
+- [x] M866.P1.T2 — YAML emit and read for the project form
   - files: `Serialization/Yaml/GraphOpYaml.cpp` (emit ~141, read ~346), `Serialization/Yaml/GraphOpYaml.h`, `Tests/Serialization/GraphOpYaml_Test.cpp` (the existing round-trip cases ~237-280)
   - approach: emit `node` only when the id is set, and read it with the optional reader used for `SetKnobOp`'s `node` (find it beside `readNodeId`/`requiredId`); keep `pages` and `userPages` as they are. A node op written before this change reads the same.
   - verify: a round-trip case for a project op (unset id, two pages, a knob with an expression) decodes equal; the existing node round-trips pass.
   - size: M
 
-- [ ] M866.P1.T3 — Snapshot diff emits the project op
+- [x] M866.P1.T3 — Snapshot diff emits the project op
   - files: `Serialization/Ops/SnapshotDiff.cpp` (`emitProjectChanges` ~345, `emitNodeChanges` ~308), `Tests/Serialization/SnapshotDiff_Test.cpp` (~509-530)
   - approach: in `emitProjectChanges`, compare `_a.project.userPages` and `_b.project.userPages` with the Variables group removed from both (a helper beside `projectVariables` in `OpsPrivate.cpp`), and `pagesOrder`; when either differs emit `SetUserKnobsOp { std::nullopt, pagesAfter, orderAfter }`. Ops order: after `SetKnobOp`s of the project, before `SetProjectDataOp`, so variables that link to a user knob find it. A variables-only change must emit no project user op.
   - verify: `SnapshotDiff_Test` cases: adding a page with a knob, deleting it, reordering pages, and a variables-only edit (no user op, only `SetProjectDataOp`); applying the emitted ops through `ApplyOps` to the before snapshot gives the after snapshot.
@@ -55,13 +55,13 @@ Epic: E14 - Architecture. Deps: M247 - Project User Knobs And Root (`doing`; its
 
 ## Phase 866.2: Live recorder and apply, and the replay test
 
-- [ ] M866.P2.T1 — GraphEditRecorder records project user page and knob edits
+- [x] M866.P2.T1 — GraphEditRecorder records project user page and knob edits
   - files: `Engine/GraphEditRecorder.cpp` (`Entry` kinds ~68, the `eEntryKindUserKnobs` case ~383, `onKnobContentChanged` ~770-830 including the `(knob->isUserKnob() && !isProjectVariable(*knob))` early return ~792, `onKnobListChanged` ~836), `Engine/GraphEditRecorder.h` (~121), `Tests/GraphEditRecorder_Test.cpp` (~526-550)
   - approach: add an entry kind `eEntryKindProjectUserKnobs`, coalesced per project like `eEntryKindProjectData`, and build its op from `Project::userPagesToSerialization` and `getKnobPagesOrder` (`Engine/ProjectSerializationConvert.cpp` ~282, ~366) minus the Variables group, as `Project::toSerialization` does. In `onKnobContentChanged` a user knob of the project that is not a variable (or a project page) now records it instead of returning; `onKnobListChanged` for a Project records the user-knobs entry as well as the data entry. A knob made by `createXKnob()` before `setAsUserKnob()` is skipped as for nodes (~364). While the project loads or resets nothing records.
   - verify: `GraphEditRecorder_Test` cases: creating a user page and a double knob on the project records one project `SetUserKnobsOp` carrying them after `flush()`; editing that knob's value records one op; a variable edit records only `SetProjectDataOp`; a node's user knob edit still records the node op.
   - size: M
 
-- [ ] M866.P2.T2 — GraphOpApply applies the project op to the open project
+- [x] M866.P2.T2 — GraphOpApply applies the project op to the open project
   - files: `Engine/GraphOpApply.cpp` (`applyOne(SetUserKnobsOp)` ~422, `setVariables` ~623, `restorePendingLinks` ~678), `Engine/ProjectPrivate.cpp` (`restoreUserPages` ~353, `clearUserKnobs` ~424, which keeps the Variables page), `Engine/Project.cpp` (`recreateUserKnobs`), `Tests/GraphOpApply_Test.cpp` (~380-450)
   - approach: for an unset node id, delete the project's user knobs outside the Variables page/group (what `ProjectPrivate::clearUserKnobs` does), restore from `op.userPages`/`op.pagesOrder` through `restoreUserPages`, call `recreateUserKnobs(true)`, store the links and expressions of the restored knobs into `_pendingProjectKnobs` for `restorePendingLinks()`, and re-declare `app.<name>` Python attributes as a node op declares its fields (find the project-side call, the equivalent of `Node::declarePythonFields`, added by M247 in `Engine/AppInstance.cpp` ~2446). Validate first and refuse with `eInvalid` without changing anything when a knob name clashes with a built-in project knob, a variable, a Python keyword or an existing `App` attribute (M247's clash check, `Engine/UserKnobEdit.cpp` `validateSpec`). The replay must not re-record: the applier already runs under the recorder's suppression, check this with the test.
   - verify: `GraphOpApply_Test` cases: applying a project op adds the page and knob to the live project (name, type, value, page order); applying a second op that removes the knob removes it and its `app.<name>`; a clashing name returns `eInvalid` and leaves the project unchanged; a node op is unaffected.
@@ -83,3 +83,9 @@ Epic: E14 - Architecture. Deps: M247 - Project User Knobs And Root (`doing`; its
 - 2026-12-18 — P1.T1 at bec9813fa3 on milestone/m866-project-user-pages-in-graph-ops. Build verification is batched into the phase 866.1 gate.
   - Apply skips the whole `rfvPage` page an op carries, not only its Variables group.
   - A project with no Variables group gets none created.
+- 2026-12-18 — Progress on milestone/m866-project-user-pages-in-graph-ops: P1.T2 and P1.T3 at f3b78be9fc, P2.T1 at 931ded68a9, P2.T2 at 7748ada9e5. The phase 866.1 gate was folded into one gate for both phases, because the fix below changed phase 1 code.
+  - P1.T2: the YAML form keeps "no `node` key means the project", as the Scope says. It does not copy `SetKnobOp`'s `project: true` marker.
+  - Fix fc37563ef4: the first cut dropped the whole `rfvPage` page in every layer, so an ordinary user knob on the Variables page was lost on replay. All four layers now carry `rfvPage` with only the `rfvVariables` group removed, per the first edge case.
+    - The Variables group is re-inserted first on that page.
+    - An op that carries `rfvPage` into a project with no Variables group gets an empty default group, matching what a save holds.
+  - Live apply uses a new `Project::replaceUserPages`, because `GraphOpApply` cannot reach `ProjectPrivate`. `ProjectPrivate::clearUserKnobs` also deletes the variables, which suits a reset but not an op.

@@ -10,3 +10,10 @@
 - **Presets are toolbar entries**, not in-node menus. They build node networks. Light, camera and render-stage creation is removed.
 - **Pyro is a top-level toolbar entry with its own icon**, replacing the "VDB/Pyro" submenu.
 - **Round-1 defects to fix in the new shape:** the smoke setup has no temperature, so nothing rises; explosion is barely different from fire; fire and explosion make no smoke; the viewer's default volume shading turns any `temperature` field into glow (and ignores `flame`); there is no density/velocity sharpening; a checkpoint write or resume gives no feedback. Diagnosis in `.local/tmp/f35/uat-feedback-diagnosis.md` on natron-executor-8's host.
+
+**Follow-up answers (user, 2026-12-18), refining the microsolver choice:**
+
+- **Microsolvers are inputs to the solver, not a Begin/End block (user).** As in the reference DOP model, microsolver nodes chain into a `PyroSolver` input; the solver walks that chain and runs each microsolver per substep on its resident fields. Hashing comes from the normal input hashes, so no block is needed. Replaces the "PyroSolver Begin/End loop" wording above.
+- **Microsolvers plus a field wrangle (user).** Only pyro microsolvers may sit in a solver's microsolver chain, plus a field-wrangle microsolver for custom per-voxel code (needs new field codegen; the existing GPU wrangle path handles point attributes only).
+- **Fire colour comes from the renderer's shader (user).** Temperature or flame maps to blackbody inside each renderer's material (Cycles built-in; Storm and MoonRay ported). No baked emission-colour grid.
+- **Toolbar presets build through the material (user).** Source, solver, cache, `GeoToUSD` and `USDVolumeMaterial`; never lights or a camera.

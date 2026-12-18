@@ -22,6 +22,66 @@ Fixes the F11 - Texture Painting UAT feedback from 2026-12-18, given by the user
 
 ## Tasks
 
-Elaborated after diagnosis. Each defect gets a consultant diagnosis first, then one fix task.
+## Phase 879.1: Behaviour fixes
+
+- [ ] M879.P1.T1 — Over Base serves premultiplied
+  - files: `Engine/Nodes/Scene/SceneNodeAuthoring.{h,cpp}`, `Tests/Scene/USDTexturePaint_Test.cpp`, `Tests/Scene/GeoTexturePaint_Test.cpp`
+  - approach: `isPremultipliedPaintSource` returns true for any paint node, in both output modes. Consumers that read opacity already opt out.
+  - verify: the flipped assertion passes, and a GeoTexturePaint case with Over Base, no base and a soft brush has no stored texel whose colour exceeds its alpha.
+  - size: S
+- [ ] M879.P1.T2 — Painting is the paint node's Node Handle
+  - files: `Gui/NodeViewerContext.cpp`, `Gui/SceneViewport.cpp`, `Gui/ViewerTab.cpp`, `Tests/SceneGizmo_Test.cpp`, `Tests/gui/` (a new script plus the existing paint scripts)
+  - approach:
+    - Register both paint plug-ins as handle tools. `drawsHandleOf` accepts a TexturePaintBase.
+    - Painting, the clone-source press, the tablet path and the brush overlay act only when the tool is Node Handle and the handle node is the paint node.
+    - Opening a paint panel switches the tool to Node Handle (user, 2026-12-18).
+  - verify: in Translate a gizmo drag adds no stroke. In Node Handle no gizmo is drawn and a drag paints. The existing paint GUI scripts still pass.
+  - size: M
+- [ ] M879.P1.T3 — Clone from other frames in Static mode, Base included
+  - files: `Engine/Nodes/Scene/USDTexturePaintInteract.cpp`, `Engine/Nodes/Scene/TexturePaintBase.cpp`, `Engine/Nodes/Scene/GeoTexturePaint.cpp`, `Engine/Nodes/Scene/TexelSplat.cpp`, `Tests/Scene/USDTexturePaintInteract_Test.cpp`, `Tests/Scene/USDTexturePaint_Test.cpp`
+  - approach:
+    - The paint-through source keeps the user's Time Offset. Static mode converts it to an absolute frame, and Animated mode leaves it relative.
+    - Clone from Base reads base pages built at the source frame, keyed per source frame (user, 2026-12-18: Base too).
+  - verify: frame 5 with relative offset 3 clones from frame 2 for both the paint-through source and Base. A pixel test confirms it.
+  - size: L
+
+## Phase 879.2: Viewer and sync performance
+
+- [ ] M879.P2.T1 — Counters for live identifiers, prepare pin waits and lost syncs
+  - files: `Engine/Nodes/Scene/StormTextureBudget.cpp`, `Engine/Nodes/Scene/StormPtexBudget.cpp`, `Engine/Nodes/Scene/LiveTextureStore.cpp`, `Engine/Nodes/Scene/TexturePaintBase.cpp`, `Gui/SceneViewport.cpp`
+  - approach: publish the per-scope identifier count, the Storm texture objects allocated by lookups, `syncLost` and `syncIncomplete`, the prepare pin-wait time and the running pen-up sync count.
+  - verify: a GUI script reads them.
+  - size: M
+- [ ] M879.P2.T2 — Viewer stops growing per node switch
+  - files: `Engine/Nodes/Scene/StormTextureBudget.cpp`, `Engine/Nodes/Scene/StormPtexBudget.cpp`
+  - approach: drop live identifiers whose prim is removed or renamed, and look textures up without allocating ones that no current material uses. Check the pxr texture-registry source before relying on load-on-allocate.
+  - verify: switching between a card and a cube N times keeps the identifier count and Storm texture bytes flat.
+  - size: M
+- [ ] M879.P2.T3 — The sync thread cannot wedge on a pinned prepare
+  - files: `Gui/SceneViewport.cpp`, `Engine/Nodes/Scene/LiveTextureStore.cpp`, `Engine/Nodes/Scene/TexturePaintBase.cpp`, `Engine/Nodes/Scene/TexelSplat.cpp`
+  - approach:
+    - The viewer's `prepare` gets an abort that fires on a newer request or on quit.
+    - The pin wait ends per sync.
+    - `PageSync::started` fails once its painter is gone.
+    - Then fix any clone corruption the P2.T1 counters show.
+  - verify: back-to-back solid and clone strokes in a GUI script keep updating, with `syncLost` at 0 and the cloned pixels correct.
+  - size: M
+- [ ] M879.P2.T4 — Animated frame changes reuse unchanged versions
+  - files: `Engine/Nodes/Scene/LiveTextureStore.cpp`, `Engine/Nodes/Scene/TexturePaintBase.cpp`, `Gui/SceneViewport.cpp`, `Tests/gui/m819_paint_perf.py`
+  - approach:
+    - Frames with identical content share a version, so stepping does not prepare.
+    - In-place commits work in Animated mode, keyed on the frames each stroke covers.
+  - verify: stepping across unchanged frames gives no prepare and no new version. Timings come from the GPU VM.
+  - size: L
 
 ## Decisions
+- 2026-12-18 — Diagnoses (two opus consultants), recorded as tasks above.
+  - **Over Base unpremultiplied:** `isPremultipliedPaintSource` covers Paint Only only. M819 had left this as a known latent issue.
+  - **Control clash:** the paint nodes are not handle tools.
+  - **Clone in Static mode:** `paintThroughSourceFor` overwrites the user's offset with the current frame.
+  - **Viewer slowdown:** each viewer's live-identifier list never drops a removed material, and lookups allocate Storm textures.
+  - **Stuck "updating scene":** the sync thread's `prepare` waits with no limit on a pin that, since M819, always matches.
+  - **Animated mode:** it skips every M819 fast path, so each frame is a new version plus a full prepare.
+- 2026-12-18 — User decisions:
+  - Opening a paint panel switches the viewer to Node Handle (Auto-switch).
+  - Clone from other frames covers Base too: base pages are built per source frame.

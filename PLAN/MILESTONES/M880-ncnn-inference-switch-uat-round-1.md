@@ -18,6 +18,32 @@ Fixes the F49 - ncnn Inference Switch UAT feedback from 2026-12-18, given by the
 
 ## Tasks
 
-Elaborated after diagnosis.
+- [ ] M880.P1.T1 — Pause and Stop abort a lone frame render
+  - files: `Gui/ViewerTab10.cpp`, `Gui/ViewerTab40.cpp`, `Gui/Gui.cpp`, `Gui/Gui20.cpp`, `Engine/ViewerInstance.cpp`, `Tests/gui/m773_openvino_nodes.py`
+  - approach: an explicit user abort passes `keepOldestRender=false`. Scrubbing and drafts keep the oldest render.
+  - verify: a GUI section starts a BSRGAN render, presses Pause or Stop, and finds the cores idle within 2 s.
+  - size: M
+- [ ] M880.P1.T2 — Download Model is disabled when installed
+  - files: `Engine/Ai/ModelKnob.cpp`, `Tests/Ai/ModelKnob_Test.cpp`
+  - approach: `updateDownloadKnob()` enables the button only when the model is not installed and not downloading. It runs on refresh, on a models change, on a model choice and on download start.
+  - verify: the button is disabled for an installed model and enabled for a missing one, and it flips on the downloader signals.
+  - size: S
+- [ ] M880.P1.T3 — Tiles at the frame border get mirrored context
+  - files: `Engine/Ai/TiledInference.cpp`, `Engine/Nodes/Filter/NeuralDenoise.cpp`, `Engine/Nodes/Transform/NeuralUpscale.cpp`, tests
+  - approach: tiles extend `overlap` past the frame, `pack` mirrors coordinates outside the frame without repeating the edge pixel, and unpack crops to the target.
+  - verify: a TiledInference unit test with an edge-sensitive fixture. The NIND edge band's RMS is no more than 1.5 times the interior's.
+  - size: M
+- [ ] M880.P1.T4 — RawNIND UtNet2 Linear on Vulkan
+  - files: `Engine/Ai/NcnnBackend.cpp`, `Engine/Nodes/Filter/NeuralDenoise.cpp`, tests
+  - approach:
+    - Turn the bf16 options off whenever the manifest says fp32.
+    - Check the package's `output_scale`. If it is not absolute, port the gain match as an `AiTileFinish` for linear denoise models.
+  - verify: a unit test on the session options. The real-model test runs on OpenVINO and on lavapipe Vulkan with finite output within ±2 times the input range.
+  - size: M
 
 ## Decisions
+- 2026-12-18 — Diagnosis (opus consultant), recorded as tasks above.
+  - **Abort:** the viewer's Pause and Stop never abort the oldest render, because `keepOldestRender` defaults to true.
+  - **Download button:** nothing ever disables it.
+  - **Edge junk:** tiles clipped at the frame get zero padding inside the network.
+  - **UtNet2 Linear on Vulkan:** two hypotheses. Either the bf16 options are left at ncnn's defaults, or the RawNIND gain match is missing from NeuralDenoise's linear path.

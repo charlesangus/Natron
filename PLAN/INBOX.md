@@ -713,3 +713,7 @@ Before this it was occasional. The Tests binary may now be close to the runner's
 ### test-failure — 2026-12-18 — natron-executor-3
 - refs: M317
 Remote GUI-only run 50375537087 (`--from-run 50354755000`, M317 - Traditional Keyer) failed in "Setup · pick GUI scripts" before any test ran: checkout fetch got `curl 56 GnuTLS recv error`, then `Failed to connect to github.com port 443` on both retries. Runner network flake; relaunched unchanged.
+
+### test-failure — 2026-12-18 — natron-executor-3
+- refs: M550
+Gate run 50358568942 (M550 - Classic Graph Shift-Drop Creation, release --appimage --gui at cd2f5a29c7): build passed, "Package · release AppImage" failed at checkout with `Connection refused` then HTTP 503 from github.com. GitHub-side outage, same hour as the M317 checkout flake; failed jobs re-run.

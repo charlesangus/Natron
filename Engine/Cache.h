@@ -1321,6 +1321,17 @@ public:
     }
 
     /**
+     * @brief The entry in memory with the key and params of entry: entry itself, a grown copy that took its place, an
+     * unrelated entry cached after it left, or null.
+     **/
+    EntryTypePtr currentEntryFor(const EntryTypePtr& entry) const
+    {
+        QMutexLocker locker(&_lock);
+
+        return findInMemory<EntryType>(entry->getKey(), entry->getParams().get());
+    }
+
+    /**
      * @brief Puts newEntry, a grown copy of entryToBeEvicted, in its place. When entryToBeEvicted is gone and another
      * entry with its key and params took its place, that entry stays and newEntry is not cached: two copies would cost
      * twice the memory and lookups would only find the first.

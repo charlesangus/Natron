@@ -29,6 +29,9 @@
 #include <cassert>
 #include <cstddef>
 #include <cstring> // for std::memcpy, std::memset
+#include <map>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 
 #include <QDebug>
@@ -1155,11 +1158,87 @@ Image::copyAndResizeIfNeeded(const RectI& newBounds,
     return true;
 }
 
+namespace {
+
+struct PublishMutexes {
+    struct Slot {
+        std::shared_ptr<std::mutex> mutex;
+        int holders = 0;
+    };
+
+    std::mutex lock;
+    std::map<U64, Slot> slots;
+};
+
+PublishMutexes&
+publishMutexes()
+{
+    static PublishMutexes mutexes;
+
+    return mutexes;
+}
+
+} // anon namespace
+
+Image::PublishLocker::PublishLocker(const Image& image)
+    : _hash(image.getHashKey())
+{
+    PublishMutexes& mutexes = publishMutexes();
+    {
+        std::lock_guard<std::mutex> l(mutexes.lock);
+        PublishMutexes::Slot& slot = mutexes.slots[_hash];
+        if (!slot.mutex) {
+            slot.mutex = std::make_shared<std::mutex>();
+        }
+        ++slot.holders;
+        _mutex = slot.mutex;
+    }
+    _mutex->lock();
+}
+
+Image::PublishLocker::~PublishLocker()
+{
+    _mutex->unlock();
+    PublishMutexes& mutexes = publishMutexes();
+    std::lock_guard<std::mutex> l(mutexes.lock);
+    const std::map<U64, PublishMutexes::Slot>::iterator found = mutexes.slots.find(_hash);
+    if ((found != mutexes.slots.end()) && (--found->second.holders == 0)) {
+        mutexes.slots.erase(found);
+    }
+}
+
+ImagePtr
+Image::currentCachedImage(const ImagePtr& image)
+{
+    assert(image);
+    const Cache<Image>* cache = dynamic_cast<const Cache<Image>*>(image->getCacheAPI());
+
+    return cache ? cache->currentEntryFor(image) : ImagePtr();
+}
+
 bool
 Image::ensureBoundsByCopy(ImagePtr* image,
                           const RectI& newBounds,
                           bool fillWithBlackAndTransparent,
                           bool setBitmapTo1)
+{
+    assert(image && *image);
+    if ((*image)->getBounds().contains(newBounds)) {
+        return false;
+    }
+    if (!(*image)->getCacheAPI()) {
+        return ensureBoundsByCopyLocked(image, newBounds, fillWithBlackAndTransparent, setBitmapTo1);
+    }
+    PublishLocker publishing(**image);
+
+    return ensureBoundsByCopyLocked(image, newBounds, fillWithBlackAndTransparent, setBitmapTo1);
+}
+
+bool
+Image::ensureBoundsByCopyLocked(ImagePtr* image,
+                                const RectI& newBounds,
+                                bool fillWithBlackAndTransparent,
+                                bool setBitmapTo1)
 {
     assert(image && *image);
     ImagePtr grown;

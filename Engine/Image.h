@@ -33,6 +33,8 @@
 #include <cfloat>
 #include <list>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <string>
 
 #include "Global/GlobalDefines.h"
@@ -192,6 +194,35 @@ public:
      * Returns true if *image was replaced.
      **/
     static bool ensureBoundsByCopy(ImagePtr* image, const RectI& newBounds, bool fillWithBlackAndTransparent = false, bool setBitmapTo1 = false);
+
+    /**
+     * @brief ensureBoundsByCopy() for a caller that holds a PublishLocker of *image.
+     **/
+    static bool ensureBoundsByCopyLocked(ImagePtr* image, const RectI& newBounds, bool fillWithBlackAndTransparent = false, bool setBitmapTo1 = false);
+
+    /**
+     * @brief The image the cache of image holds now for its key and params, or null. See Cache::currentEntryFor().
+     **/
+    static ImagePtr currentCachedImage(const ImagePtr& image);
+
+    /**
+     * @brief Serialises, per cache key, the threads that replace a cached image with a grown copy and those that paste
+     * rendered pixels into one: a paste into an image between its copy and the swap that retires it would be lost.
+     * One mutex per hash rather than a fixed pool shared by hashes, so that a thread waiting on it never waits for an
+     * unrelated key's paste, which may itself wait on a read lock that thread holds.
+     **/
+    class PublishLocker {
+    public:
+        explicit PublishLocker(const Image& image);
+        ~PublishLocker();
+
+    private:
+        PublishLocker(const PublishLocker&) = delete;
+        PublishLocker& operator=(const PublishLocker&) = delete;
+
+        U64 _hash;
+        std::shared_ptr<std::mutex> _mutex;
+    };
 
     static void applyTextureMapping(const RectI& bounds, const RectI& roi);
 

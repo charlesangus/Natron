@@ -166,8 +166,11 @@ recordRecomputeCost(const LayersToRender& layersToRender,
         return;
     }
     // A private image covers only what was left to render: the cost is that of the whole entry it completes.
-    const ImagePtr& whole = first->second.cacheEntry ? first->second.cacheEntry : first->second.renderMappedImage;
-    const double wholePixels = (double)whole->getBounds().area();
+    RectI wholeBounds = first->second.renderMappedImage->getBounds();
+    if (first->second.cacheEntry) {
+        wholeBounds.merge(first->second.cacheEntry->getBounds());
+    }
+    const double wholePixels = (double)wholeBounds.area();
 
     std::set<ImagePtr> rendered;
     for (const auto& layer : layersToRender.layers) {
@@ -411,21 +414,85 @@ makeImageLike(const ImagePtr& entry,
     return image;
 }
 
-// Each rectangle's pixels and bitmap are copied under one write lock of the entry, so a reader of the entry sees the
-// rectangle either unrendered or finished. Returns the entry, or the grown copy that replaced it in the cache.
-static ImagePtr
-pasteRenderedInto(ImagePtr entry,
+// For a caller holding the Image::PublishLocker of *entry. Each rectangle's pixels and bitmap are copied under one
+// write lock of the entry, so a reader of the entry sees the rectangle either unrendered or finished.
+static void
+pasteRenderedInto(ImagePtr* entry,
                   const Image& rendered,
-                  const std::list<RectI>& rects)
+                  const std::list<RectI>& rects,
+                  const RectI& neededBounds)
 {
-    if (entry->getStorageMode() != eStorageModeGLTex) {
-        Image::ensureBoundsByCopy(&entry, rendered.getBounds());
+    if ((*entry)->getStorageMode() != eStorageModeGLTex) {
+        RectI bounds = neededBounds;
+        bounds.merge(rendered.getBounds());
+        Image::ensureBoundsByCopyLocked(entry, bounds);
     }
     for (const RectI& rect : rects) {
-        entry->pasteFrom(rendered, rect, true);
+        (*entry)->pasteFrom(rendered, rect, true);
+    }
+}
+
+// The pixels the caller asked for, from an entry the cache no longer lets this render complete, and what it rendered.
+static ImagePtr
+completeOutOfCache(const ImagePtr& entry,
+                   const Image& rendered,
+                   const std::list<RectI>& rects)
+{
+    RectI bounds = entry->getBounds();
+    bounds.merge(rendered.getBounds());
+    const ImagePtr completed = makeImageLike(entry, bounds);
+    completed->pasteFrom(*entry, entry->getBounds(), true);
+    for (const RectI& rect : rects) {
+        completed->pasteFrom(rendered, rect, true);
     }
 
-    return entry;
+    return completed;
+}
+
+// Completes the entry the cache holds now for the key of lookedUp, which other renders may have grown and replaced
+// since this one looked it up. Returns the image holding roi: that entry when it does, else a private image.
+static ImagePtr
+publishOverCachedEntry(const ImagePtr& lookedUp,
+                       const Image& rendered,
+                       const std::list<RectI>& rects,
+                       const RectI& roi,
+                       const RectI& neededBounds,
+                       std::uint64_t renderSequence)
+{
+    {
+        Image::PublishLocker publishing(*lookedUp);
+        ImagePtr current = Image::currentCachedImage(lookedUp);
+        if (current && current->getEntryHeader()->servesRequest(renderSequence)) {
+            const bool grownFromLookedUp = (current == lookedUp);
+            pasteRenderedInto(&current, rendered, rects, neededBounds);
+            if (grownFromLookedUp) {
+                return current;
+            }
+            // An entry cached after the looked up one left may lack the part of roi this render found cached.
+            std::list<RectI> missing;
+            current->getRestToRender(roi, missing);
+            if (missing.empty()) {
+                return current;
+            }
+        }
+    }
+
+    return completeOutOfCache(lookedUp, rendered, rects);
+}
+
+// Caches rendered, an unpublished image, unless another render of the same image cached one first: rendered then
+// completes that one.
+static void
+publishUnpublished(const ImagePtr& rendered,
+                   const std::list<RectI>& rects,
+                   const RectI& neededBounds,
+                   std::uint64_t renderSequence)
+{
+    Image::PublishLocker publishing(*rendered);
+    ImagePtr existing = appPTR->publishImage(rendered);
+    if (existing && existing->getEntryHeader()->servesRequest(renderSequence)) {
+        pasteRenderedInto(&existing, *rendered, rects, neededBounds);
+    }
 }
 
 EffectInstance::RenderRoIRetCode
@@ -1222,7 +1289,8 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
          * Growing in place would swap the buffer of an image other renders hold and read; a grown copy takes
          * its place in the cache instead. That also takes no write lock on it, which a caller of getImage()
          * holding it for read would deadlock on.
-         * The rendered rectangles are later pasted into the grown copy.
+         * A RAM image is rendered into a private image and grown only when that is published, so it is not copied
+         * here, unless a paint stroke needs the grown part zeroed and marked before it renders.
          */
         const RectI& cachedBoundsNeeded = renderFullScaleThenDownscale ? upscaledImageBounds : downscaledImageBounds;
         for (std::map<ImageLayerDesc, EffectInstance::LayerToRender>::iterator it2 = layersToRender->layers.begin();
@@ -1236,6 +1304,9 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
             if (cachedRod != rod) {
                 cachedRod.merge(rod);
                 it2->second.fullscaleImage->setRoD(cachedRod);
+            }
+            if (!fillGrownBoundsWithZeroes && (it2->second.fullscaleImage->getStorageMode() == eStorageModeRAM)) {
+                continue;
             }
             const ImagePtr cachedImage = it2->second.fullscaleImage;
             if (Image::ensureBoundsByCopy(&it2->second.fullscaleImage, cachedBoundsNeeded, fillGrownBoundsWithZeroes, fillGrownBoundsWithZeroes) && (it2->second.downscaleImage == cachedImage)) {
@@ -1769,14 +1840,7 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
         for (std::map<ImageLayerDesc, EffectInstance::LayerToRender>::iterator it = layersToRender->layers.begin(); it != layersToRender->layers.end(); ++it) {
             EffectInstance::LayerToRender& layer = it->second;
             if (layer.cacheEntry) {
-                // The caller still needs the pixels the entry already had.
-                RectI bounds = layer.cacheEntry->getBounds();
-                bounds.merge(layer.fullscaleImage->getBounds());
-                const ImagePtr completed = makeImageLike(layer.cacheEntry, bounds);
-                completed->pasteFrom(*layer.cacheEntry, layer.cacheEntry->getBounds(), true);
-                for (const RectI& rect : renderedRects) {
-                    completed->pasteFrom(*layer.fullscaleImage, rect, true);
-                }
+                const ImagePtr completed = completeOutOfCache(layer.cacheEntry, *layer.fullscaleImage, renderedRects);
                 if (staleOutput) {
                     cached.insert(layer.cacheEntry);
                 }
@@ -1826,20 +1890,17 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
             }
         }
 
+        const RectI& entryBoundsNeeded = renderFullScaleThenDownscale ? upscaledImageBounds : downscaledImageBounds;
         for (std::map<ImageLayerDesc, EffectInstance::LayerToRender>::iterator it = layersToRender->layers.begin(); it != layersToRender->layers.end(); ++it) {
             EffectInstance::LayerToRender& layer = it->second;
             if (layer.cacheEntry) {
-                layer.fullscaleImage = pasteRenderedInto(layer.cacheEntry, *layer.fullscaleImage, renderedRects);
+                layer.fullscaleImage = publishOverCachedEntry(layer.cacheEntry, *layer.fullscaleImage, renderedRects, roi, entryBoundsNeeded, renderSequence);
                 if (!renderFullScaleThenDownscale) {
                     layer.downscaleImage = layer.fullscaleImage;
                 }
                 layer.cacheEntry.reset();
             } else if (layer.publishOnSuccess) {
-                // Another render of the same image may have published first: what this one rendered completes its entry.
-                const ImagePtr existing = appPTR->publishImage(layer.fullscaleImage);
-                if (existing && existing->getEntryHeader()->servesRequest(renderSequence)) {
-                    pasteRenderedInto(existing, *layer.fullscaleImage, renderedRects);
-                }
+                publishUnpublished(layer.fullscaleImage, renderedRects, entryBoundsNeeded, renderSequence);
                 layer.publishOnSuccess = false;
             }
         }

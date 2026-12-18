@@ -2975,6 +2975,7 @@ PhotoLibraryPanel::importPhotos()
         return;
     }
     const PhotoImportOptions options = dialog.options();
+    _imp->model->stopBackgroundScan();
     PhotoCatalog* catalog = _imp->catalog.get();
     _imp->startJob(tr("Importing photos..."), true, [catalog, options](const std::shared_ptr<JobShared>& shared, PhotoCatalog::ImportLease&) {
         PhotoImport importer(*catalog, options);
@@ -3012,6 +3013,7 @@ PhotoLibraryPanel::rescan()
             roots.push_back(row.path);
         }
     }
+    _imp->model->stopBackgroundScan();
     PhotoCatalog* catalog = _imp->catalog.get();
     _imp->startJob(tr("Rescanning..."), false, [catalog, roots](const std::shared_ptr<JobShared>&, PhotoCatalog::ImportLease& lease) {
         PhotoCatalog::RescanResult result;

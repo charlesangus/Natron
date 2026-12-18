@@ -43,6 +43,7 @@
 #include <QtGui/QPixmap>
 
 #include "Engine/Photo/PhotoCatalog.h"
+#include "Engine/Photo/PhotoTakes.h"
 #include "Engine/Photo/PhotoThumbnailRenderer.h"
 #include "Gui/PhotoCatalogSubscription.h"
 
@@ -72,6 +73,16 @@ NATRON_NAMESPACE_ENTER
  * rating, pick, label, sidecar state and takes, and reloads when a change touches the collection
  * it shows or one nested in it; imports and rescans do not notify, so the owner calls refresh()
  * when they finish.
+ *
+ * Background thumbnails: while a catalog is set and the option is on, a scan on the GUI thread
+ * reads the takes that have no stored thumbnail (PhotoCatalog::takesNeedingThumbnail), a batch at a
+ * time in take id order, and hands each to the renderer as a background request, so the Library
+ * fills in without being scrolled through. It waits while a load runs or thumbnail reads are held,
+ * retries while the catalog is busy, and ends when a batch comes back empty. Setting a catalog,
+ * turning the option on and refresh() start it over from the first take. The model with the
+ * catalog set most recently also hears of take saves (setTakeSavedObserver): the saved take is
+ * asked for as a visible request when it has a row, the image row showing its default take
+ * included, and as a background one otherwise.
  **/
 class PhotoLibraryModel : public QAbstractListModel {
     Q_OBJECT
@@ -131,6 +142,24 @@ public:
     /// during a load, so the owner's own background reads are not interrupted by them over and over.
     void holdThumbnailReads(bool held);
 
+    /// Walks the catalog's takes without a thumbnail from the first, queueing them as background
+    /// renders. Does nothing without a catalog or while the option is off.
+    void startBackgroundScan();
+
+    /// Ends the scan and drops the background renders queued; take saves are still followed. The
+    /// owner calls it as an import or rescan starts and refresh() once it finishes.
+    void stopBackgroundScan();
+
+    /// On by default.
+    void setBackgroundThumbnailsEnabled(bool enabled);
+    bool backgroundThumbnailsEnabled() const { return _renderer.backgroundEnabled(); }
+
+    /// Background renders waiting, not counting one under way.
+    int backgroundRemaining() const { return _renderer.backgroundQueued(); }
+
+    /// Whether the scan has takes left to read from the catalog.
+    bool backgroundScanActive() const { return _scanActive; }
+
     /// Shows or hides the take rows of an image that has takes; no effect on any other image.
     void setStackExpanded(std::int64_t imageId, bool expanded);
     bool isStackExpanded(std::int64_t imageId) const { return _expanded.contains(imageId); }
@@ -170,6 +199,9 @@ Q_SIGNALS:
 
     /// isLoading() changed.
     void loadingChanged(bool loading);
+
+    /// backgroundRemaining() changed.
+    void backgroundChanged();
 
 private:
     struct Row {
@@ -240,6 +272,12 @@ private:
     void emitRenderedChanged(std::int64_t key, std::int64_t imageId, const QVector<int>& roles);
     void dropRendered(std::int64_t imageId);
     static QString sourceKeyFor(std::int64_t mtime, bool embedded = true);
+    void scheduleScan(int delayMs);
+    void resumeScan();
+    void scanTick();
+    void onTakeSaved(const TakeName& take);
+    std::string requestSavedTake(const TakeName& take);
+    void updateBackgroundCount();
 
     PhotoCatalog* _catalog = nullptr;
     PhotoCatalogSubscription _subscription;
@@ -285,6 +323,11 @@ private:
     QHash<std::int64_t, QString> _renderErrors;
     QHash<std::int64_t, std::int64_t> _retryableRenderErrors;
     QTimer _renderRetryTimer;
+    QTimer _scanTimer;
+    bool _scanActive = false;
+    std::int64_t _scanCursor = 0;
+    std::vector<TakeName> _savedTakes;
+    int _backgroundReported = 0;
 };
 
 NATRON_NAMESPACE_EXIT

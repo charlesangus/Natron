@@ -34,23 +34,30 @@
 #include <fstream>
 #include <functional>
 #include <future>
+#include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 #include <QBuffer>
 #include <QByteArray>
+#include <QColor>
 #include <QImage>
 #include <QItemSelectionModel>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QTest>
 
 #include <exiv2/exiv2.hpp>
 #include <unistd.h>
 
+#include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
 #include "Engine/Photo/PhotoCatalog.h"
+#include "Engine/Photo/PhotoTakes.h"
 #include "Gui/PhotoLibraryModel.h"
 
 NATRON_NAMESPACE_USING
@@ -650,4 +657,194 @@ TEST_F(PhotoLibraryModelTest, DetachingWakesALoadWaitingForAnotherWorkerRead)
     EXPECT_FALSE(otherGaveUp.load());
     EXPECT_FALSE(model.isLoading());
     EXPECT_EQ(0, model.rowCount());
+}
+
+namespace {
+
+constexpr int kTakeImages = 3;
+// Each image's main take and a "bw" take of the first.
+constexpr int kTakes = kTakeImages + 1;
+constexpr int kRenderTimeoutMs = 240000;
+
+class PhotoLibraryBackgroundTest : public ::testing::Test {
+protected:
+    void SetUp() override
+    {
+        ASSERT_TRUE(_dir.isValid());
+        const std::string folder = std::filesystem::canonical(_dir.path().toStdString()).string();
+        _catalog = std::make_shared<PhotoCatalog>();
+        ASSERT_EQ("", _catalog->create(folder + "/lib" + PhotoCatalog::extension()));
+        {
+            PhotoCatalog::ImageWriter writer(*_catalog);
+            ASSERT_EQ("", writer.begin());
+            for (int i = 0; i < kTakeImages; ++i) {
+                const std::string fileName = "IMG_000" + std::to_string(i) + ".png";
+                QImage image(16, 8, QImage::Format_RGB32);
+                image.fill(QColor(128, 128, 128));
+                ASSERT_TRUE(image.save(QString::fromStdString(folder + "/" + fileName)));
+                PhotoCatalog::ImageRecord record;
+                record.folder = folder;
+                record.filename = fileName;
+                bool inserted = false;
+                ASSERT_EQ("", writer.insert(record, &inserted));
+                _images.push_back(folder + "/" + fileName);
+            }
+            ASSERT_EQ("", writer.commit());
+        }
+        for (const std::string& path : _images) {
+            std::int64_t imageId = 0;
+            ASSERT_EQ("", _catalog->imageIdForPath(path, &imageId));
+            ASSERT_NE(0, imageId);
+            _imageIds.push_back(imageId);
+            ASSERT_EQ("", createTake(*_catalog, imageId, "", std::string(), nullptr));
+        }
+        ASSERT_EQ("", createTake(*_catalog, _imageIds[0], "bw", std::string(), nullptr));
+    }
+
+    void TearDown() override
+    {
+        if (_app) {
+            _app->setPhotoCatalog(std::shared_ptr<PhotoCatalog>());
+        }
+        waitForTakeRecords(10000);
+    }
+
+    static bool waitFor(const std::function<bool()>& done, int timeoutMs = 20000)
+    {
+        for (int waited = 0; waited < timeoutMs && !done(); waited += 10) {
+            QTest::qWait(10);
+        }
+        return done();
+    }
+
+    /// Takes without a stored thumbnail, or -1 when the catalog cannot say.
+    int missing()
+    {
+        std::vector<PhotoCatalog::TakeThumbnailWork> work;
+        const std::string error = _catalog->takesNeedingThumbnail(0, 1000, &work);
+        return error.empty() ? static_cast<int>(work.size()) : -1;
+    }
+
+    static void prepare(PhotoLibraryModel& model)
+    {
+        model.thumbnailRenderer().setBusyCheck([]() { return false; });
+    }
+
+    QTemporaryDir _dir;
+    std::shared_ptr<PhotoCatalog> _catalog;
+    std::vector<std::string> _images;
+    std::vector<std::int64_t> _imageIds;
+    AppInstancePtr _app;
+};
+
+} // namespace
+
+TEST_F(PhotoLibraryBackgroundTest, TakesFillInWithoutTheirRowsBeingAskedFor)
+{
+    ASSERT_EQ(kTakes, missing());
+    PhotoLibraryModel model;
+    prepare(model);
+    QSignalSpy changed(&model, &PhotoLibraryModel::backgroundChanged);
+    int failures = 0;
+    QString failure;
+    QObject::connect(&model.thumbnailRenderer(), &PhotoThumbnailRenderer::thumbnailFailed, &model, [&](qlonglong, qlonglong, const QString& error) {
+        ++failures;
+        failure = error;
+    });
+
+    model.setCatalog(_catalog.get());
+    ASSERT_TRUE(waitFor([&] { return !model.isLoading(); }));
+    EXPECT_TRUE(waitFor([&] { return missing() == 0 || failures > 0; }, kRenderTimeoutMs)) << missing();
+    EXPECT_EQ(0, failures) << failure.toStdString();
+    EXPECT_EQ(0, missing());
+    EXPECT_TRUE(waitFor([&] { return model.backgroundRemaining() == 0 && !model.backgroundScanActive(); }));
+    EXPECT_GT(changed.count(), 0) << "the remaining count was reported as it changed";
+    EXPECT_EQ(0, model.requestedThumbnailCount()) << "no row was asked for its decoration";
+
+    model.setCatalog(nullptr);
+}
+
+TEST_F(PhotoLibraryBackgroundTest, ASavedTakeIsRenderedAgain)
+{
+    PhotoLibraryModel model;
+    prepare(model);
+    std::vector<std::pair<qlonglong, qlonglong>> ready;
+    QObject::connect(&model.thumbnailRenderer(), &PhotoThumbnailRenderer::thumbnailReady, &model, [&](qlonglong imageId, qlonglong, qlonglong takeId, const QByteArray&) {
+        ready.emplace_back(imageId, takeId);
+    });
+    model.setCatalog(_catalog.get());
+    ASSERT_TRUE(waitFor([&] { return missing() == 0; }, kRenderTimeoutMs)) << missing();
+    ASSERT_TRUE(waitFor([&] { return model.backgroundRemaining() == 0 && !model.backgroundScanActive(); }));
+
+    _app = appPTR->getTopLevelInstance();
+    ASSERT_TRUE(bool(_app));
+    _app->setPhotoCatalog(_catalog);
+
+    std::vector<PhotoCatalog::TakeRow> takes;
+    ASSERT_EQ("", _catalog->takesOfImage(_imageIds[0], &takes));
+    std::int64_t bwTakeId = 0;
+    for (const PhotoCatalog::TakeRow& take : takes) {
+        if (take.name == "bw") {
+            bwTakeId = take.id;
+        }
+    }
+    ASSERT_NE(0, bwTakeId);
+
+    // Its stack is collapsed, so it has no row and comes back as background work.
+    TakeName bw;
+    bw.imagePath = _images[0];
+    bw.take = "bw";
+    bw.version = 1;
+    ready.clear();
+    ASSERT_EQ("", recordTakeSaved(_app, bw));
+    EXPECT_EQ(1, missing()) << "the save dropped its thumbnail";
+    EXPECT_TRUE(waitFor([&] { return missing() == 0; }, kRenderTimeoutMs)) << missing();
+    EXPECT_TRUE(std::find(ready.begin(), ready.end(), std::make_pair(qlonglong(_imageIds[0]), qlonglong(bwTakeId))) != ready.end());
+
+    // The main take is the one its image row shows.
+    TakeName mainTake;
+    mainTake.imagePath = _images[1];
+    mainTake.version = 1;
+    ready.clear();
+    ASSERT_EQ("", recordTakeSaved(_app, mainTake));
+    EXPECT_EQ(1, missing());
+    EXPECT_TRUE(waitFor([&] { return missing() == 0; }, kRenderTimeoutMs)) << missing();
+    bool mainReady = false;
+    for (const std::pair<qlonglong, qlonglong>& entry : ready) {
+        mainReady = mainReady || entry.first == _imageIds[1];
+    }
+    EXPECT_TRUE(mainReady);
+    EXPECT_EQ(0, model.requestedThumbnailCount());
+
+    model.setCatalog(nullptr);
+}
+
+TEST_F(PhotoLibraryBackgroundTest, TurningTheOptionOffStopsFurtherRenders)
+{
+    PhotoLibraryModel model;
+    prepare(model);
+    int answers = 0;
+    QObject::connect(&model.thumbnailRenderer(), &PhotoThumbnailRenderer::thumbnailReady, &model, [&](qlonglong, qlonglong, qlonglong, const QByteArray&) { ++answers; });
+    QObject::connect(&model.thumbnailRenderer(), &PhotoThumbnailRenderer::thumbnailFailed, &model, [&](qlonglong, qlonglong, const QString&) { ++answers; });
+
+    model.setCatalog(_catalog.get());
+    ASSERT_TRUE(waitFor([&] { return model.backgroundRemaining() > 0; })) << "the scan queued the takes";
+    model.setBackgroundThumbnailsEnabled(false);
+    EXPECT_FALSE(model.backgroundThumbnailsEnabled());
+    EXPECT_EQ(0, model.backgroundRemaining());
+    EXPECT_FALSE(model.backgroundScanActive());
+    const int answered = answers;
+    const int left = missing();
+    EXPECT_GT(left, 0);
+    EXPECT_FALSE(waitFor([&] { return answers != answered; }, 3000)) << "nothing renders while the option is off";
+    EXPECT_EQ(left, missing());
+
+    model.refresh();
+    EXPECT_FALSE(model.backgroundScanActive()) << "a refresh does not start it while the option is off";
+
+    model.setBackgroundThumbnailsEnabled(true);
+    EXPECT_TRUE(model.backgroundScanActive());
+    EXPECT_TRUE(waitFor([&] { return missing() == 0; }, kRenderTimeoutMs)) << missing();
+
+    model.setCatalog(nullptr);
 }

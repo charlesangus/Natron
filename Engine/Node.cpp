@@ -131,6 +131,7 @@
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Scene/SceneCaches.h"
 
 #include "Serialization/NodeSerialization.h"
 #include "Serialization/Ops/GraphOp.h"
@@ -3950,6 +3951,7 @@ Node::quitAnyProcessing_non_blocking()
     if (_imp->effect) {
         _imp->effect->quitBackgroundWork(false);
     }
+    SceneCaches::abortExpressionQueriesReading(this);
 
     //If this effect has a RenderEngine, make sure it is finished
     OutputEffectInstance* isOutput = dynamic_cast<OutputEffectInstance*>( _imp->effect.get() );
@@ -3990,6 +3992,7 @@ Node::quitAnyProcessing_blocking(bool allowThreadsToRestart)
     if (_imp->effect) {
         _imp->effect->quitBackgroundWork(true);
     }
+    SceneCaches::abortExpressionQueriesReading(this);
 
     {
         QMutexLocker k(&_imp->nodeIsDequeuingMutex);
@@ -6127,6 +6130,9 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
         GraphEditRecorder::onNodeDeactivating(this);
     }
     _imp->effect->quitBackgroundWork(true);
+    // A deleted node is only deactivated, and a query reading it would keep it, and anything
+    // waiting for queries, busy until the query ends.
+    SceneCaches::abortExpressionQueriesReading(this);
     //first tell the gui to clear any persistent message linked to this node
     clearPersistentMessage(false);
 

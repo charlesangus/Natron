@@ -254,6 +254,7 @@ makeLoadSet(const std::vector<LoadPath>& loadPaths)
 namespace {
 
     const char* const kGoneMessage = "The node no longer exists.";
+    const char* const kAbortedMessage = "The scene query was aborted.";
 
     U64
     queryContextId()
@@ -1156,10 +1157,15 @@ run(const Request& request,
     const EffectInstance::EvaluateSceneArgs args(request.frame, ViewIdx(request.view), SceneEvaluationContext(queryContextId(), loadSet), abortInfo);
     if (effect->evaluateScene(args, &payload, &error) != EffectInstance::eRenderRoIRetCodeOk) {
         if (abortInfo && abortInfo->isAborted()) {
-            return errorOutcome(eErrorRuntime, "The scene query was aborted.");
+            return errorOutcome(eErrorRuntime, kAbortedMessage);
         }
 
         return errorOutcome(eErrorRuntime, error.empty() ? "The scene of " + nodeLabel(node) + " could not be evaluated." : error);
+    }
+
+    const auto aborted = [&abortInfo]() { return abortInfo && abortInfo->isAborted(); };
+    if (aborted()) {
+        return errorOutcome(eErrorRuntime, kAbortedMessage);
     }
 
     const SceneMetadata& metadata = payload.getMetadata();
@@ -1189,6 +1195,9 @@ run(const Request& request,
     return ResultCache::instance().findOrCompute(key.str(), [&](bool* keep) -> Outcome {
         Pxr::UsdStageRefPtr stage;
         SceneQueryPool::Lease lease;
+        if (aborted()) {
+            return errorOutcome(eErrorRuntime, kAbortedMessage);
+        }
         if (!payload.isEmpty()) {
             std::string borrowError;
             ++gNumBorrows;
@@ -1197,6 +1206,9 @@ run(const Request& request,
             if (!stage) {
                 return errorOutcome(eErrorRuntime, borrowError.empty() ? "USD could not compose the scene of " + nodeLabel(node) + "." : borrowError);
             }
+        }
+        if (aborted()) {
+            return errorOutcome(eErrorRuntime, kAbortedMessage);
         }
         Answerer answerer(request, stage, timeCode, framesPerSecond, metadata.timeCodesPerSecond);
         const Outcome outcome = answerer.answer();
@@ -1221,11 +1233,13 @@ namespace {
 
     struct PendingQuery {
         U64 id = 0;
+        const Node* node = nullptr;
         U64 nodeHash = 0;
         AbortableRenderInfoPtr abortInfo;
     };
 
     struct FinishedQuery {
+        const Node* node = nullptr;
         U64 nodeHash = 0;
         Outcome outcome;
     };
@@ -1246,6 +1260,8 @@ namespace {
     }
 
     const std::size_t kMaxFinished = 4096;
+
+    std::atomic<std::size_t> gNumRunning(0);
 
     QThreadPool*
     workerPool()
@@ -1291,6 +1307,7 @@ namespace {
                 return;
             }
             FinishedQuery finished;
+            finished.node = found->second.node;
             finished.nodeHash = found->second.nodeHash;
             finished.outcome = outcome;
             state.pending.erase(found);
@@ -1340,6 +1357,7 @@ findOrStart(const Request& request,
             pending->second.abortInfo->setAborted();
         }
         started.id = ++state.nextId;
+        started.node = node.get();
         started.nodeHash = nodeHash;
         started.abortInfo = AbortableRenderInfo::create(true, 0);
         state.pending[key] = started;
@@ -1349,16 +1367,25 @@ findOrStart(const Request& request,
     const U64 id = started.id;
     const AbortableRenderInfoPtr abortInfo = started.abortInfo;
     const NodeWPtr weakNode = request.node;
+    ++gNumRunning;
     workerPool()->start([request, key, id, abortInfo, weakNode]() {
-        const Outcome result = run(request, abortInfo);
-        if (abortInfo->isAborted()) {
-            return;
+        NodePtr held = weakNode.lock();
+        Outcome result;
+        if (held && !abortInfo->isAborted()) {
+            result = run(request, abortInfo);
         }
+        const bool report = held && !abortInfo->isAborted();
         QCoreApplication* application = QCoreApplication::instance();
-        if (!application) {
-            return;
+        if (application && held) {
+            // The node of a reset project or a deleted node may be held only here: its last owner
+            // must let go of it on the main thread, which its destruction expects.
+            QMetaObject::invokeMethod(application, [key, id, result, weakNode, report, owner = std::move(held)]() mutable {
+                if (report) {
+                    reportFinished(key, id, result, weakNode);
+                }
+                owner.reset(); }, Qt::QueuedConnection);
         }
-        QMetaObject::invokeMethod(application, [key, id, result, weakNode]() { reportFinished(key, id, result, weakNode); }, Qt::QueuedConnection);
+        --gNumRunning;
     });
 
     return false;
@@ -1418,6 +1445,37 @@ releaseAll()
     ResultCache::instance().clear();
 }
 
+void
+abortReading(const Node* node)
+{
+    if (!node) {
+        return;
+    }
+    AsyncState& state = asyncState();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    for (std::map<std::string, PendingQuery>::iterator it = state.pending.begin(); it != state.pending.end();) {
+        if (it->second.node == node) {
+            it->second.abortInfo->setAborted();
+            it = state.pending.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (std::unordered_map<std::string, FinishedQuery>::iterator it = state.finished.begin(); it != state.finished.end();) {
+        if (it->second.node == node) {
+            it = state.finished.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+std::size_t
+getNumRunning()
+{
+    return gNumRunning.load();
+}
+
 NonBlockingScope::NonBlockingScope()
 {
     ++tNonBlockingDepth;
@@ -1464,6 +1522,12 @@ void
 releaseExpressionQueries()
 {
     SceneExpressionQuery::releaseAll();
+}
+
+void
+abortExpressionQueriesReading(const Node* node)
+{
+    SceneExpressionQuery::abortReading(node);
 }
 } // namespace SceneCaches
 

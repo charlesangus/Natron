@@ -30,6 +30,8 @@
 
 #include <string>
 
+#include "Engine/EngineFwd.h"
+
 NATRON_NAMESPACE_ENTER
 
 /**
@@ -49,6 +51,12 @@ void releaseIdleQueryStages();
  * empties the query result cache (SceneExpressionQuery::releaseAll()). MT-safe.
  **/
 void releaseExpressionQueries();
+
+/**
+ * @brief Aborts the scene queries of expressions that read node and forgets their outcomes, so
+ * that nothing waits for them (SceneExpressionQuery::abortReading()). Does not wait. MT-safe.
+ **/
+void abortExpressionQueriesReading(const Node* node);
 
 /**
  * @brief Drops every USDRender node's stage and Storm engine, and the GPU frames the Natron Utility

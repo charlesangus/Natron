@@ -36,12 +36,16 @@
 
 #include <gtest/gtest.h>
 
+#include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QString>
 #include <QTemporaryDir>
+#include <QThread>
 
 #include "BaseTest.h"
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobFile.h"
@@ -592,4 +596,83 @@ TEST_F(SceneExpressionQueryTest, ConcurrentRequestsComputeOnce)
         EXPECT_EQ(results[0], value);
         EXPECT_EQ((std::size_t)2, value.items.size());
     }
+}
+
+namespace {
+
+// Starts r on a worker the way the main thread's expression evaluation does.
+bool
+startOnWorker(const Request& r)
+{
+    const SceneExpressionQuery::NonBlockingScope nonBlocking;
+    const SceneExpressionQuery::PendingScope pending;
+    Outcome outcome;
+
+    return !SceneExpressionQuery::findOrStart(r, &outcome) && pending.isPending();
+}
+
+// Workers hand the nodes they held back to the main thread, so events run while waiting.
+bool
+waitForWorkers(int timeoutMs)
+{
+    QElapsedTimer timer;
+
+    timer.start();
+    while (SceneExpressionQuery::getNumRunning() > 0) {
+        if (timer.elapsed() >= timeoutMs) {
+            return false;
+        }
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        QThread::msleep(2);
+    }
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+
+    return true;
+}
+
+const int kPromptMs = 5000;
+
+} // anonymous namespace
+
+TEST_F(SceneExpressionQueryTest, AnAbortedQueryBorrowsNoStage)
+{
+    const AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+    abortInfo->setAborted();
+    const std::size_t before = SceneExpressionQuery::getNumBorrows();
+    const Outcome outcome = SceneExpressionQuery::run(request("/World/Moved/Ball", SceneExpressionQuery::eKindBound, 3.), abortInfo);
+
+    EXPECT_EQ(SceneExpressionQuery::eErrorRuntime, outcome.error);
+    EXPECT_EQ(before, SceneExpressionQuery::getNumBorrows());
+    EXPECT_EQ((std::size_t)0, SceneExpressionQuery::getCacheSize());
+}
+
+TEST_F(SceneExpressionQueryTest, DeletingTheReadNodeAbortsItsQueriesInFlight)
+{
+    ASSERT_TRUE(startOnWorker(request("/World/Moved/Ball", SceneExpressionQuery::eKindBound, 4.)));
+    ASSERT_EQ((std::size_t)1, SceneExpressionQuery::getNumPending());
+
+    QElapsedTimer timer;
+    timer.start();
+    _reader->deactivate();
+    EXPECT_EQ((std::size_t)0, SceneExpressionQuery::getNumPending());
+    EXPECT_TRUE(SceneExpressionQuery::waitForPending(kPromptMs));
+    EXPECT_TRUE(waitForWorkers(kPromptMs));
+    EXPECT_LT(timer.elapsed(), (qint64)kPromptMs);
+}
+
+TEST_F(SceneExpressionQueryTest, AProjectResetWithAQueryInFlightReturnsPromptly)
+{
+    const Request r = request("/World/Moved/Ball", SceneExpressionQuery::eKindBound, 5.);
+    ASSERT_TRUE(startOnWorker(r));
+    ASSERT_EQ((std::size_t)1, SceneExpressionQuery::getNumPending());
+    _reader.reset();
+
+    QElapsedTimer timer;
+    timer.start();
+    getApp()->getProject()->reset(false, true);
+    EXPECT_LT(timer.elapsed(), (qint64)kPromptMs);
+    EXPECT_EQ((std::size_t)0, SceneExpressionQuery::getNumPending());
+    EXPECT_TRUE(SceneExpressionQuery::waitForPending(kPromptMs));
+    EXPECT_TRUE(waitForWorkers(kPromptMs));
+    EXPECT_TRUE(r.node.expired());
 }

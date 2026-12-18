@@ -9,8 +9,9 @@ Sections:
     scene.load("/"). While that runs, the main thread's worst gap, from a 10 ms heartbeat timer
     less the time it waited for a CPU, stays within STALL_LIMIT_MS; once waitForSceneQueries()
     returns, get() gives the same size as the scene read directly from the script.
-  - close: the project is reset while a heavy query is in flight; the reset returns, the query
-    ends within the timeout, and a node can be created after.
+  - close: the project is saved, so that the reset does not ask to save, then reset while a heavy
+    query is in flight; the reset returns, the query ends within the timeout, and a node can be
+    created after.
 
 The large scene is $NATRON_SCENE_QUERY_STAGE, else the Island scene under .local/usd of the
 checkout, else a generated flat file of FLAT_PRIMS spheres in the output folder.
@@ -33,6 +34,7 @@ STALL_LIMIT_MS = 50.0
 WATCHDOG_S = 1500
 DRAG_STEPS = 12
 FLAT_PRIMS = 20000
+CLOSE_FRAME = 7
 CAMERA_PRIM = "/camera1"
 
 try:
@@ -188,7 +190,12 @@ try:
         require(late is not None, "create the Transform for the in-flight query")
         lateSize = late.getParam("translate")
         require(lateSize.setExpression(bound_expression(other, 1), False, 1), "set a second root bound expression")
-        lateSize.getValue(1)
+        # A project with nodes that is not saved asks whether to save it, modally, before a reset.
+        require(app.saveProjectAs(os.path.join(gt.OUT, "scene-expression-query-close.ntpz")),
+                "save, so the reset does not ask to save")
+        # The save runs events, which can end a query started before it; a frame not read yet
+        # starts another without changing the project.
+        lateSize.getValueAtTime(CLOSE_FRAME, 1)
         check(pending(), "a root bound query is in flight before the reset")
         del lateSize, late, other, reader, holder, size, transform, translate, camera, cameraTranslate
         started = time.monotonic()

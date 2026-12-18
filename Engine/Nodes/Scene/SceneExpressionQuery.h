@@ -198,7 +198,8 @@ SceneExpressionValue defaultValue(KindEnum kind);
  * request.loadPaths, then reads the stage borrowed for it. The answer is served from a bounded
  * cache keyed on the payload, load set, view, path, query and time code when it is there, and a
  * thread asking for a key another thread is computing waits for that one. abortInfo, when set,
- * lets the evaluation be aborted. Never call with the Python GIL held. MT-safe.
+ * lets the evaluation, the stage borrow and the answer be aborted between them. Never call with
+ * the Python GIL held. MT-safe.
  **/
 Outcome run(const Request& request,
             const AbortableRenderInfoPtr& abortInfo = AbortableRenderInfoPtr());
@@ -232,6 +233,16 @@ bool waitForPending(int timeoutMs);
  * Called when a project closes and on a cache purge (SceneCaches).
  **/
 void releaseAll();
+
+/**
+ * @brief Aborts the queries findOrStart() started on node and forgets them and their outcomes, so
+ * that they no longer count as pending. Called when the node is deactivated or stops processing.
+ * Does not wait. MT-safe.
+ **/
+void abortReading(const Node* node);
+
+// How many queries findOrStart() started still run on a worker, aborted ones included. For tests.
+std::size_t getNumRunning();
 
 /**
  * @brief Makes mayNotBlock() true on the main thread for its life, for code that runs an

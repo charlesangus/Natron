@@ -230,9 +230,9 @@ def keying_grade():
 
     key = single("Keyer", "keyer", plate)
     choice(key, "keySource", "green")
-    chroma = single("ChromaKeyer", "chromakey", plate)
-    p(chroma, "keyColor").set(0.07, 0.65, 0.16, 1.0)
-    core = merge("matte_max", "max", chroma, key)
+    screen = single("ScreenKeyer", "screenkey", plate)
+    p(screen, "screenColor").set(0.07, 0.65, 0.16)
+    core = merge("matte_max", "max", screen, key)
     eroded = single("ErodeDilate", "matte_erode", core)
     p(eroded, "size").set(6, 6)
     soft = blur("matte_blur", eroded, 10.0)

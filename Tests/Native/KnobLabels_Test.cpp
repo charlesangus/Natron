@@ -17,10 +17,11 @@
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
  * ***** END LICENSE BLOCK ***** */
 
-// Checks that every knob with a script name and a label shows the readable form of that name
-// (matrixSize -> "Matrix Size") on every native node and in the preferences. Mismatches must be
-// listed in KnobLabelExemptions.txt; an exemption that no longer mismatches, or that is neither
-// "baseline" nor a "reason: ..." line, fails the test.
+// Rule for anyone adding a knob: the label is the readable form of the script name
+// (matrixSize -> "Matrix Size"); a group or page prefix of the name may be dropped from the label.
+// A knob that cannot follow the rule needs an entry in KnobLabelExemptions.txt of the form
+// "<pluginId|preferences> <knobName> reason: <text>" with a written reason. An exemption that no
+// longer mismatches, or that is not a "reason: <text>" line, fails the test.
 
 // ***** BEGIN PYTHON BLOCK *****
 // from <https://docs.python.org/3/c-api/intro.html#include-files>:
@@ -64,7 +65,6 @@ NATRON_NAMESPACE_USING
 namespace {
 
 const char* const kPreferencesId = "preferences";
-const char* const kBaselineTag = "baseline";
 const char* const kReasonPrefix = "reason:";
 
 struct Mismatch {
@@ -352,37 +352,12 @@ TEST_F(KnobLabelsTest, LabelsMatchScriptNames)
     }
 
     std::vector<Exemption> exemptions = readExemptions();
-    bool hasBaseline = false;
-    for (const Exemption& e : exemptions) {
-        if (e.note == kBaselineTag) {
-            hasBaseline = true;
-        }
-    }
-
-    const char* const baselinePath = std::getenv("NATRON_KNOB_LABEL_BASELINE");
-    if (baselinePath && *baselinePath && !hasBaseline) {
-        std::map<std::string, std::string> reasons;
-        for (const Exemption& e : exemptions) {
-            reasons[exemptionKey(e.owner, e.name)] = e.note;
-        }
-        std::ofstream baseline(baselinePath);
-        baseline << "# <pluginId|preferences> <knobName> <baseline|reason: text>\n";
-        baseline << "# baseline: a mismatch awaiting a fix; the entry is deleted with the fix.\n";
-        baseline << "# reason: a permanent exemption, with the reason written after the colon.\n";
-        for (const Mismatch& m : mismatches) {
-            const std::map<std::string, std::string>::const_iterator it = reasons.find(exemptionKey(m.owner, m.name));
-            baseline << m.owner << " " << m.name << " " << ((it != reasons.end()) ? it->second : std::string(kBaselineTag)) << "\n";
-        }
-
-        return;
-    }
-
     std::map<std::string, std::size_t> index;
     for (std::size_t i = 0; i < exemptions.size(); ++i) {
         index[exemptionKey(exemptions[i].owner, exemptions[i].name)] = i;
         const std::string& note = exemptions[i].note;
-        if ((note != kBaselineTag) && (note.rfind(kReasonPrefix, 0) != 0 || trim(note.substr(std::string(kReasonPrefix).size())).empty())) {
-            ADD_FAILURE() << "exemption " << exemptions[i].owner << " " << exemptions[i].name << " is neither \"baseline\" nor \"reason: <text>\"";
+        if (note.rfind(kReasonPrefix, 0) != 0 || trim(note.substr(std::string(kReasonPrefix).size())).empty()) {
+            ADD_FAILURE() << "exemption " << exemptions[i].owner << " " << exemptions[i].name << " must be written as \"reason: <text>\" with a non-empty reason";
         }
     }
 

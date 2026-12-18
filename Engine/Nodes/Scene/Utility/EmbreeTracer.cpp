@@ -38,6 +38,8 @@
 
 #include <pxr/base/tf/diagnostic.h>
 
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
+
 PXR_NAMESPACE_USING_DIRECTIVE
 
 NATRON_NAMESPACE_ENTER
@@ -188,7 +190,8 @@ continueBuild(void* stop,
 
 // A commit that stop can cut short. The scene then holds nothing usable: its caller rebuilds it.
 void
-commitCancellable(RTCScene scene,
+commitCancellable(RTCDevice device,
+                  RTCScene scene,
                   const std::atomic<bool>* stop)
 {
     if (stop) {
@@ -197,6 +200,8 @@ commitCancellable(RTCScene scene,
     rtcCommitScene(scene);
     if (stop) {
         rtcSetSceneProgressMonitorFunction(scene, nullptr, nullptr);
+        // Embree keeps the last error per thread; a cancelled commit would otherwise leave it for the next caller.
+        (void)rtcGetDeviceError(device);
     }
 }
 
@@ -249,6 +254,7 @@ public:
             }
         }
         _scene = newRefittableScene(device);
+        utilityProfile::markPhase("embree: make chunks");
 
         const std::size_t total = _triangles.size();
 
@@ -275,6 +281,7 @@ public:
 
     ~GeometryScene()
     {
+        utilityProfile::markPhase("embree: release geometry");
         for (RTCGeometry chunk : _chunks) {
             rtcReleaseGeometry(chunk);
         }
@@ -505,6 +512,7 @@ struct EmbreeTracer::Implementation {
     // scenes left uncommitted say so themselves.
     bool abandonUpdate()
     {
+        utilityProfile::markPhase("embree: abandon update");
         releaseInstanceScene();
         placements.clear();
         synced = false;
@@ -576,7 +584,9 @@ EmbreeTracer::update(const UtilityScene::Snapshot& snapshot,
         std::unique_ptr<GeometryScene>& scene = imp.geometries[entry.first];
 
         if (!scene || scene->needsRebuild(entry.second)) {
+            utilityProfile::markPhase("embree: build geometry");
             scene.reset(new GeometryScene(imp.device, entry.second, stop));
+            utilityProfile::markPhase("embree: geometry built");
             if (wasStopped(stop)) {
                 // It may be half made; with no entry, the next update builds it anew.
                 imp.geometries.erase(entry.first);
@@ -588,7 +598,7 @@ EmbreeTracer::update(const UtilityScene::Snapshot& snapshot,
                 ++imp.counters.geometryBuilds;
             }
             geometryReplaced = true;
-        } else if (scene->needsRefit(entry.second) && scene->refit(entry.second)) {
+        } else if (scene->needsRefit(entry.second) && (utilityProfile::markPhase("embree: refit geometry"), scene->refit(entry.second))) {
             toCommit.push_back(scene.get());
             ++imp.counters.geometryRefits;
             geometryRefitted = true;
@@ -612,10 +622,11 @@ EmbreeTracer::update(const UtilityScene::Snapshot& snapshot,
     // Embree's TBB builds spawn into whichever arena commits them, which holds them to the budget.
     tbb::task_arena arena(std::max(1, threads));
 
+    utilityProfile::markPhase("embree: commit geometries");
     arena.execute([&]() {
         tbb::parallel_for(std::size_t(0), toCommit.size(), [&](std::size_t i) {
             if (!wasStopped(stop)) {
-                commitCancellable(toCommit[i]->scene(), stop);
+                commitCancellable(imp.device, toCommit[i]->scene(), stop);
             }
         });
     });
@@ -627,14 +638,18 @@ EmbreeTracer::update(const UtilityScene::Snapshot& snapshot,
         scene->setCommitted();
     }
 
+    utilityProfile::markPhase("embree: geometries committed");
     if (rebuildInstances) {
+        utilityProfile::markPhase("embree: build instance scene");
         if (!imp.buildInstanceScene(placements, stop)) {
             return imp.abandonUpdate();
         }
         imp.placements.swap(placements);
+        utilityProfile::markPhase("embree: commit instance scene");
         arena.execute([&]() {
-            commitCancellable(imp.instanceScene, stop);
+            commitCancellable(imp.device, imp.instanceScene, stop);
         });
+        utilityProfile::markPhase("embree: instance scene committed");
         ++imp.counters.instanceSceneBuilds;
     } else {
         bool instancesChanged = false;
@@ -660,7 +675,7 @@ EmbreeTracer::update(const UtilityScene::Snapshot& snapshot,
         imp.placements.swap(placements);
         if (instancesChanged) {
             arena.execute([&]() {
-                commitCancellable(imp.instanceScene, stop);
+                commitCancellable(imp.device, imp.instanceScene, stop);
             });
             ++imp.counters.instanceSceneUpdates;
         }

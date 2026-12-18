@@ -1064,6 +1064,23 @@ Effect::getPersistentMessage() const
     return message;
 }
 
+MessageTypeEnum
+Effect::getPersistentMessageType() const
+{
+    QString message;
+    int type = 0;
+    const NodePtr node = getLiveNode();
+    if (!node) {
+        return eMessageTypeInfo;
+    }
+    node->getPersistentMessage(&message, &type, false);
+    if (message.isEmpty()) {
+        return eMessageTypeInfo;
+    }
+
+    return (MessageTypeEnum)type;
+}
+
 void
 Effect::beginChanges()
 {

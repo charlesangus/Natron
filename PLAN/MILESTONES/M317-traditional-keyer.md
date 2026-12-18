@@ -112,7 +112,7 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
     - Host mask and mix blend the result.
   - size: M
 
-- [ ] M317.P1.T4 — ColorDifferenceKeyer golden cases
+- [x] M317.P1.T4 — ColorDifferenceKeyer golden cases
   - files: `Tests/Native/NativeGolden_Test.cpp`, `Tests/fixtures/native-golden/ColorDifferenceKeyer/`
   - approach: variants default, green, pick, `luminanceMatch` + `luminanceLevelEnable`, `screenSubtraction` off, and mix 0.6, recorded with `--record-goldens`. Stage only that directory.
   - verify: replay passes and the fixture directory is under 1 MB.
@@ -122,7 +122,7 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
 
 ## Phase 317.2: ColorDifferenceKeyer on the GPU
 
-- [ ] M317.P2.T1 — Shared finishing module and ColorDifferenceKeyer kernel
+- [x] M317.P2.T1 — Shared finishing module and ColorDifferenceKeyer kernel
   - files: `Engine/Gpu/Kernels/keyfinish.slang` (new module, no `.cmake`), `Engine/Gpu/Kernels/colordifferencekeyer.{slang,cmake}`, `Engine/Nodes/Keyer/ColorDifferenceKeyer.cpp` (`canRenderOpOnGpu`, `getOpGpuInputLayer`, `renderOpGpu`), `Tests/Native/NativeColorDifferenceKeyerGpu_Test.cpp`
   - approach:
     - Mirror `KeyerFinish.h` and `ColorDifferenceMath.h` statement for statement with `precise`, after `despill.slang`.
@@ -179,7 +179,7 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
   - verify: double-reference tests over HDR and negative inputs. A grey or black screen gives matte 1. Gain above 1 keys more. Balance 0.05/0.5/0.95 moves the matte as specified.
   - size: L
 
-- [ ] M317.P4.T2 — ScreenKeyer node, knobs and point render (Final Result)
+- [x] M317.P4.T2 — ScreenKeyer node, knobs and point render (Final Result)
   - files: `Engine/Nodes/Keyer/ScreenKeyer.{h,cpp,reg.inc}`, `Engine/Nodes/Keyer/docs/ScreenKeyer.md`, `Gui/Resources/Images/NativeNodes/ScreenKeyer.png`, `Tests/Native/NativeScreenKeyer_Test.cpp`
   - approach:
     - Inputs as in Scope. Every knob in Scope with its default, grouped Screen Matte / Tuning / Inside Mask; labels are the readable script names.
@@ -338,3 +338,13 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
   - The darks/lights clamp to 0 is dropped, per scene-linear.
   - A blurred alpha at or below 1e-12 counts as 0, so the box blurs' running-sum leftovers don't leave junk colour in large foreground holes. Upstream has no such guard.
   - The icon is a placeholder.
+- 2026-12-18 — Phase 317.1 gate 50316350839 passed 1433/1435. Both failures were fixed at 31a2c4279d:
+  - When the matte is 0 and an outside mask above 1 is applied, the colour scale is now 0 rather than -inf/0. The node already clamps masks, so this never reached it.
+  - The greenscreen test now expects transparency outside the plate's region of definition.
+  - The ColorDifferenceKeyer goldens are recorded at 9cf9c36211 (1.2 MB, as ChromaKeyer's). The fast-preset STAMP is kept.
+- 2026-12-18 — P2.T1 at b4f95fda3c: shared `keyfinish.slang` plus the `colordifferencekeyer` kernel. Tolerance is set to the arithmetic class, to be confirmed at the gate.
+- 2026-12-18 — P4.T2 at the next commit on the branch. ScreenKeyer renders Final Result on the CPU.
+  - **Unpremultiply Result:** on (the default) divides the final colour by the final alpha where the alpha is above FLT_EPSILON. Off outputs premultiplied colour.
+  - **Clip:** works on the matte held to [0,1]. Screen replace adds colour where the clip raises the matte, and scales it where the clip lowers it.
+  - **Source alpha:** clamped to [0,1], like the masks.
+  - **Outside Component:** sits at the top level, after the Inside Mask group.

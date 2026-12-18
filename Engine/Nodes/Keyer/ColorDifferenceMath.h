@@ -136,6 +136,11 @@ colorDifferenceUnitRampFloat(float x)
  * primary and are more than half saturated. Both ramps are continuous, so the correction never
  * introduces a hard edge of its own. The secondary is named by P's channel; its keep switch
  * leaves it untouched.
+ *
+ * The corrected colour replaces the foreground everywhere downstream: the colour-difference key,
+ * the luminances that luminance match and luminance level read, and screen subtraction. Keying the
+ * corrected colour but subtracting from the original would leave the very screen-channel excess
+ * the correction removed, a screen-coloured fringe on exactly the edges it was meant to fix.
  **/
 inline float
 colorDifferenceAutolevelScreenFloat(const float rgb[3],
@@ -172,6 +177,80 @@ colorDifferenceAutolevelScreenFloat(const float rgb[3],
     const float limit = weight * excess;
 
     return s - limit;
+}
+
+/**
+ * @brief Luminance match: rescales the key's transparency (1 - alpha) by how the foreground's
+ * luminance compares with the screen's, so that areas brighter than the screen stay opaque.
+ *
+ * With Yf and Ys the foreground and screen luminances and r the screen range:
+ * - gain = Ys / (r * max(Yf, Ys));
+ * - result = max(1 - (1 - alpha) * gain, min(alpha, 0)).
+ * A colour difference cannot tell a bright, washed-out foreground (a reflection, a highlight
+ * through glass) from screen, but its luminance can. The screen range sets how bright a pixel may
+ * be and still count as screen: Ys / r. Brighter pixels get a gain below 1 and move towards opaque
+ * in proportion to their excess. Pixels no brighter than the screen get 1 / r, so at the default
+ * range of 1 they are untouched and dark foreground keeps its key. Lowering the range raises their
+ * gain, which drives the residual alpha of a noisy screen to 0 and hardens matte edges; pushed far
+ * enough it also removes partly transparent dark foreground. Scaling transparency, rather than
+ * adding to alpha, leaves opaque pixels exactly opaque and keeps everything continuous in Yf and r.
+ * The floor stops the gain from driving alpha below 0 further than the key already was, so a range
+ * at or near 0 tends to that floor instead of to minus infinity. A screen luminance of 0 or less
+ * gives nothing to match, and the alpha passes through.
+ **/
+inline float
+colorDifferenceLuminanceMatchFloat(float alpha,
+                                   float fgLuma,
+                                   float screenLuma,
+                                   bool enabled,
+                                   float screenRange)
+{
+    if (!enabled || (alpha >= 1.f) || (screenLuma <= 0.f)) {
+        return alpha;
+    }
+    const float lowest = (alpha < 0.f) ? alpha : 0.f;
+    const float brightest = (fgLuma > screenLuma) ? fgLuma : screenLuma;
+    const float allowed = screenRange * brightest;
+    if (allowed <= 0.f) {
+        return lowest;
+    }
+    const float transparency = 1.f - alpha;
+    const float scaled = transparency * screenLuma;
+    const float gained = scaled / allowed;
+    const float matched = 1.f - gained;
+
+    return (matched > lowest) ? matched : lowest;
+}
+
+/**
+ * @brief Luminance level: firms up the key where the foreground is lighter than the screen, by
+ * dividing its transparency by one plus the level times the foreground's luminance excess over the
+ * screen, measured in units of the screen's luminance:
+ * - excess = max(Yf - Ys, 0) / Ys;
+ * - result = 1 - (1 - alpha) / (1 + level * excess).
+ * The excess is relative to the screen, so the effect does not depend on exposure. The level is a
+ * strength: 0, the default, changes nothing even when enabled, and the result approaches 1 but
+ * never passes it however bright the pixel. Pixels no lighter than the screen, opaque pixels, a
+ * level of 0 or less and a screen luminance of 0 or less all pass through.
+ **/
+inline float
+colorDifferenceLuminanceLevelFloat(float alpha,
+                                   float fgLuma,
+                                   float screenLuma,
+                                   bool enabled,
+                                   float level)
+{
+    if (!enabled || (alpha >= 1.f) || (screenLuma <= 0.f) || (level <= 0.f) || (fgLuma <= screenLuma)) {
+        return alpha;
+    }
+    const float above = fgLuma - screenLuma;
+    const float excess = above / screenLuma;
+    const float boost = level * excess;
+    const float divisor = 1.f + boost;
+    const float transparency = 1.f - alpha;
+    const float remaining = transparency / divisor;
+
+    return 1.f - remaining;
 }
 
 NATRON_NAMESPACE_EXIT

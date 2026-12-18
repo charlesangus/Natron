@@ -955,6 +955,7 @@ future core work has solid ground to build on.
 | M877 | Ctest Flake Retry | done | - | natron-executor-7 | E2 |  | | [M877-ctest-flake-retry.md](PLAN/MILESTONES/M877-ctest-flake-retry.md) |
 | M879 | Texture Painting UAT Round 2 | doing | - | natron-executor-3 | E9 | F11 | | [M879-texture-painting-uat-round-2.md](PLAN/MILESTONES/M879-texture-painting-uat-round-2.md) |
 | M880 | ncnn Inference Switch UAT Round 1 | doing | - | natron-executor-3 | E16 | F49 | | [M880-ncnn-inference-switch-uat-round-1.md](PLAN/MILESTONES/M880-ncnn-inference-switch-uat-round-1.md) |
+| M905 | Object Select Viewer Source | todo | - |  | E16 |  |  | [M905-object-select-viewer-source.md](PLAN/MILESTONES/M905-object-select-viewer-source.md) |
 
 # Epics
 

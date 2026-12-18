@@ -48,6 +48,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/GraphEditRecorder.h"
 #include "Engine/GraphOpApply.h"
+#include "Engine/LiveSession/SessionPersonalViewer.h"
 #include "Engine/LiveSession/SessionPresence.h"
 #include "Engine/LiveSession/SessionRemoteEdits.h"
 #include "Engine/LiveSession/SessionShared.h"
@@ -438,6 +439,38 @@ struct SessionHost::Implementation {
         return ops;
     }
 
+    // A client places its new personal viewer from its own copy of the graph, which may still lack
+    // the viewer another user's creation just added there, so two near-simultaneous joins would
+    // stack theirs. The host places each again among the viewers it holds once it is applied, and
+    // the broadcast carries that position.
+    void placePersonalViewers(const ProjectPtr& p,
+                              const Peer* peer,
+                              std::vector<Serialization::GraphOp>* ops,
+                              const std::vector<Serialization::OpResult>& results)
+    {
+        for (std::size_t i = 0; (i < ops->size()) && (i < results.size()); ++i) {
+            Serialization::CreateNodeOp* create = std::get_if<Serialization::CreateNodeOp>(&(*ops)[i]);
+            if (!create || !create->node || !results[i].applied() || !create->parentId.empty()) {
+                continue;
+            }
+            const std::string& nodeId = create->node->id;
+            bool movedLater = false;
+            for (std::size_t j = i + 1; (j < ops->size()) && !movedLater; ++j) {
+                const Serialization::SetNodeUiOp* ui = std::get_if<Serialization::SetNodeUiOp>(&(*ops)[j]);
+                movedLater = ui && (ui->nodeId == nodeId) && ui->position && *ui->position;
+            }
+            QPointF position;
+            if (movedLater || !LiveSession::placePersonalViewer(p->findNodeById(nodeId), peer->name, &position)) {
+                continue;
+            }
+            Serialization::NodeSerializationPtr copy = Serialization::OpsDetail::deepCopyNode(*create->node);
+            copy->layout.hasPosition = true;
+            copy->layout.x = position.x();
+            copy->layout.y = position.y();
+            create->node = copy;
+        }
+    }
+
     ResyncNodeMessage resyncNode(const ProjectPtr& p,
                                  const std::string& nodeId)
     {
@@ -461,12 +494,13 @@ struct SessionHost::Implementation {
             return;
         }
         flushLocalEdits();
-        const std::vector<Serialization::GraphOp> resolved = resolveNames(p, message.ops);
+        std::vector<Serialization::GraphOp> resolved = resolveNames(p, message.ops);
         std::vector<Serialization::OpResult> results;
         {
             LiveSession::RemoteApply remote;
             GraphEditRecorder::Suppress suppress;
             results = applyGraphOps(p, resolved);
+            placePersonalViewers(p, peer, &resolved, results);
         }
 
         BroadcastMessage broadcast;

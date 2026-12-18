@@ -393,7 +393,7 @@ future core work has solid ground to build on.
 | M198 | RenderEngine On Node | todo | M177 |  | E14 | | | [M198-renderengine-on-node.md](PLAN/MILESTONES/M198-renderengine-on-node.md) |
 | M199 | Remove Legacy Scheduler | done | - | | E14 | | | [M199-remove-legacy-scheduler.md](PLAN/MILESTONES/M199-remove-legacy-scheduler.md) |
 | M200 | Folded Knob Shared Storage | todo | - |  | E14 | | | [M200-folded-knob-shared-storage.md](PLAN/MILESTONES/M200-folded-knob-shared-storage.md) |
-| M201 | Trimap Removal | todo | M199 |  | E14 | | | [M201-trimap-removal.md](PLAN/MILESTONES/M201-trimap-removal.md) |
+| M201 | Trimap Removal | doing | M199 | natron-executor-5 | E14 | | | [M201-trimap-removal.md](PLAN/MILESTONES/M201-trimap-removal.md) |
 | M202 | Clean-Hash Cache Stores | done | M167 | bosley-native-nodes | E14 | | | [M202-clean-hash-cache-stores.md](PLAN/MILESTONES/M202-clean-hash-cache-stores.md) |
 | M203 | ONNX Inference Backend | done | - |  | E16 | | | [M203-onnx-inference-backend.md](PLAN/MILESTONES/M203-onnx-inference-backend.md) |
 | M204 | AI Model Manager | done | M203 | bosley-native-nodes | E16 | | | [M204-ai-model-manager.md](PLAN/MILESTONES/M204-ai-model-manager.md) |

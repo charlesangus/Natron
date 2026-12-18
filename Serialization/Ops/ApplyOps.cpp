@@ -395,11 +395,86 @@ namespace {
             return OpResult();
         }
 
+        static void collectUserNames(const GroupKnobSerialization& group,
+                                     std::set<std::string>* names,
+                                     bool* duplicate)
+        {
+            if (!names->insert(group.name).second) {
+                *duplicate = true;
+            }
+            for (const GroupKnobChildSerialization& child : group.children) {
+                if (child.isGroup) {
+                    if (!child.group.isRFVGroup) {
+                        collectUserNames(child.group, names, duplicate);
+                    }
+                } else if (!names->insert(child.knob.name).second) {
+                    *duplicate = true;
+                }
+            }
+        }
+
+        OpResult applyProjectUserKnobs(const SetUserKnobsOp& op)
+        {
+            std::set<std::string> taken;
+            for (const KnobSerialization& knob : _project->projectKnobs) {
+                taken.insert(knob.name);
+            }
+            GroupKnobSerialization* current = findProjectVariablesGroup(_project);
+            if (current) {
+                for (const GroupKnobChildSerialization& child : current->children) {
+                    if (!child.isGroup) {
+                        taken.insert(child.knob.name);
+                    }
+                }
+            }
+            std::set<std::string> names;
+            bool duplicate = false;
+            for (const GroupKnobSerialization& page : op.userPages) {
+                if (page.name == "rfvPage") {
+                    continue;
+                }
+                collectUserNames(page, &names, &duplicate);
+            }
+            if (duplicate) {
+                return OpResult::invalid("a project user page or knob name is used twice");
+            }
+            for (const std::string& name : names) {
+                if (name.empty()) {
+                    return OpResult::invalid("a project user page or knob is unnamed");
+                }
+                if (taken.count(name)) {
+                    return OpResult::invalid("the project user page or knob " + name + " has the name of a project parameter or variable");
+                }
+            }
+
+            GroupKnobSerialization variablesGroup;
+            const bool hadVariables = current != nullptr;
+            if (hadVariables) {
+                variablesGroup = *current;
+            }
+            _project->userPages.clear();
+            for (const GroupKnobSerialization& page : op.userPages) {
+                if (page.name != "rfvPage") {
+                    _project->userPages.push_back(page);
+                }
+            }
+            _project->pagesOrder = op.pagesOrder;
+            if (hadVariables) {
+                *getOrCreateProjectVariablesGroup(_project) = variablesGroup;
+            }
+            dropEmptyProjectVariablesPage(_project);
+
+            return OpResult();
+        }
+
         OpResult applyOne(const SetUserKnobsOp& op)
         {
-            const IndexedNode* found = find(op.nodeId);
+            if (!op.nodeId) {
+                return applyProjectUserKnobs(op);
+            }
+            const IndexedNode* found = find(*op.nodeId);
             if (!found) {
-                return missing(op.nodeId);
+                return missing(*op.nodeId);
             }
             found->node->userPages = op.userPages;
             found->node->pagesOrder = op.pagesOrder;

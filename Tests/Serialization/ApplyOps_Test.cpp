@@ -34,6 +34,7 @@
 
 #include "GraphOpTestHelpers.h"
 #include "Serialization/Ops/ApplyOps.h"
+#include "Serialization/Ops/OpsPrivate.h"
 #include "Serialization/Yaml/KnobYaml.h"
 
 NATRON_NAMESPACE_USING
@@ -443,7 +444,7 @@ TEST(ApplyOps, NodeUiUserKnobsRotoTrackerAndProjectData)
 
     const std::vector<OpResult> missing = apply(&project, {
                                                               SetNodeUiOp { nid(99) },
-                                                              SetUserKnobsOp { nid(99) },
+                                                              SetUserKnobsOp { std::optional<std::string>(nid(99)) },
                                                               SetRotoDataOp { nid(99) },
                                                               SetTrackerDataOp { nid(99) },
                                                           });
@@ -451,6 +452,72 @@ TEST(ApplyOps, NodeUiUserKnobsRotoTrackerAndProjectData)
         EXPECT_EQ(result.status, OpStatus::eTargetMissing);
     }
     EXPECT_SAME_PROJECT(expected, project);
+}
+
+namespace {
+
+const char* const kDoubleKnob = "amount: {value: 0.5, user: {type: \"Double\", dimension: 1, label: \"Amount\", newLine: true, evaluates: true, animates: true, persistent: true, default: 0.5, range: [0, 1, 0, 1]}}";
+
+GroupKnobSerialization
+pageWithDouble(const std::string& pageName,
+               const std::string& knobText)
+{
+    GroupKnobSerialization page;
+    page.name = pageName;
+    page.label = pageName;
+    GroupKnobChildSerialization child;
+    child.knob = knobFromYaml(knobText);
+    page.children.push_back(child);
+
+    return page;
+}
+
+ProjectSerialization
+projectWithVariables()
+{
+    ProjectSerialization project = base();
+    GroupKnobSerialization* variables = OpsDetail::getOrCreateProjectVariablesGroup(&project);
+    GroupKnobChildSerialization child;
+    child.knob = knobFromYaml("gain: {value: 2, user: {type: \"Double\", dimension: 1, label: \"Gain\", newLine: true, evaluates: true, animates: true, persistent: true, default: 2, range: [0, 10, 0, 10]}}");
+    variables->children.push_back(child);
+
+    return project;
+}
+
+} // namespace
+
+TEST(ApplyOps, ProjectUserKnobsReplacePagesAndKeepVariables)
+{
+    ProjectSerialization project = projectWithVariables();
+    SetUserKnobsOp op;
+    op.pagesOrder = { "Extra", "rfvPage" };
+    op.userPages.push_back(pageWithDouble("Extra", kDoubleKnob));
+    expectAllApplied(apply(&project, { op }));
+
+    ProjectSerialization expected = projectWithVariables();
+    std::list<GroupKnobSerialization> variablesPage = expected.userPages;
+    expected.userPages = op.userPages;
+    expected.userPages.insert(expected.userPages.end(), variablesPage.begin(), variablesPage.end());
+    expected.pagesOrder = op.pagesOrder;
+    EXPECT_SAME_PROJECT(expected, project);
+    EXPECT_EQ(project.pagesOrder, op.pagesOrder);
+}
+
+TEST(ApplyOps, ProjectUserKnobsRefuseNameClashes)
+{
+    const std::string variableClash = "gain: {value: 0.5, user: {type: \"Double\", dimension: 1, label: \"Gain\", newLine: true, evaluates: true, animates: true, persistent: true, default: 0.5, range: [0, 1, 0, 1]}}";
+    const std::string builtInClash = "frameRate: {value: 0.5, user: {type: \"Double\", dimension: 1, label: \"Rate\", newLine: true, evaluates: true, animates: true, persistent: true, default: 0.5, range: [0, 1, 0, 1]}}";
+    for (const std::string& text : { variableClash, builtInClash }) {
+        ProjectSerialization project = projectWithVariables();
+        SetUserKnobsOp op;
+        op.pagesOrder = { "Extra" };
+        op.userPages.push_back(pageWithDouble("Extra", text));
+        const std::vector<OpResult> results = apply(&project, { op });
+        ASSERT_EQ(results.size(), 1u);
+        EXPECT_FALSE(results.front().applied());
+        EXPECT_EQ(results.front().status, OpStatus::eInvalid);
+        EXPECT_SAME_PROJECT(projectWithVariables(), project);
+    }
 }
 
 TEST(ApplyOps, AFailedOperationDoesNotStopTheOthers)

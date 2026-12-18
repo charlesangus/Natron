@@ -439,9 +439,12 @@ private:
 
     OpResult applyOne(const Serialization::SetUserKnobsOp& op)
     {
-        NodePtr node = find(op.nodeId);
+        if (!op.nodeId) {
+            return OpResult::invalid("project user pages cannot be applied to a live project");
+        }
+        NodePtr node = find(*op.nodeId);
         if (!node) {
-            return missing(op.nodeId);
+            return missing(*op.nodeId);
         }
         std::list<KnobIWPtr> userKnobs;
         for (const KnobIPtr& knob : node->getKnobs()) {

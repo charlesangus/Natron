@@ -587,6 +587,9 @@ USDApplyLook::renderScene(const SceneRenderActionArgs& args,
 
                 return eStatusOK;
             }
+            if (!matched.warnings.empty()) {
+                warnings += QString::fromStdString(SceneNodeAuthoring::describeReferenceWarnings(matched));
+            }
             targets = matched.paths;
         }
         mapping.sourceRoot = sourceRoot;

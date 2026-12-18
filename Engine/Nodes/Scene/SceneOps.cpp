@@ -44,13 +44,18 @@
 #include <unordered_map>
 #include <vector>
 
+#include <pxr/base/tf/notice.h>
 #include <pxr/base/tf/stringUtils.h>
+#include <pxr/base/tf/weakBase.h>
+#include <pxr/base/tf/weakPtr.h>
 #include <pxr/usd/sdf/listOp.h>
 #include <pxr/usd/sdf/payload.h>
 #include <pxr/usd/sdf/primSpec.h>
 #include <pxr/usd/sdf/schema.h>
 #include <pxr/usd/sdf/variantSetSpec.h>
 #include <pxr/usd/sdf/variantSpec.h>
+#include <pxr/usd/usd/collectionAPI.h>
+#include <pxr/usd/usd/notice.h>
 
 #include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
@@ -1839,6 +1844,101 @@ frameToTimeCode(const ScenePayload& payload,
     return frame * payload.getMetadata().timeCodesPerSecond / framesPerSecond;
 }
 
+namespace {
+    bool
+    isIdentifierStart(char c)
+    {
+        return std::isalpha((unsigned char)c) || (c == '_');
+    }
+
+    bool
+    isIdentifierChar(char c)
+    {
+        return std::isalnum((unsigned char)c) || (c == '_');
+    }
+
+    // Where an atom of a path expression can begin: what a reference may follow.
+    bool
+    isAtomBoundary(const std::string& text,
+                   std::size_t position)
+    {
+        if (position == 0) {
+            return true;
+        }
+        const char c = text[position - 1];
+
+        return std::isspace((unsigned char)c) || (c == '+') || (c == '&') || (c == '-') || (c == '~') || (c == '(');
+    }
+
+    /**
+     * @brief text with each reference written as USD's grammar has it: %name becomes %:name, and
+     * /path.collection:name becomes %/path:name. Returns false with *errorMessage set when a
+     * reference names a namespaced collection, which USD's grammar cannot reference.
+     **/
+    bool
+    rewriteCollectionReferences(const std::string& text,
+                                std::string* rewritten,
+                                std::string* errorMessage)
+    {
+        static const std::string kCollectionSuffix(".collection:");
+        const auto namespacedError = [&text, errorMessage](const std::string& name) {
+            *errorMessage = "\"" + text + "\" references the collection \"" + name + "\", whose name has namespaces; a collection reference names a single identifier.";
+
+            return false;
+        };
+
+        rewritten->clear();
+        std::size_t i = 0;
+        while (i < text.size()) {
+            const char c = text[i];
+            if ((c == '%') && ((i + 1) < text.size()) && isIdentifierStart(text[i + 1])) {
+                std::size_t end = i + 1;
+                while ((end < text.size()) && (isIdentifierChar(text[end]) || (text[end] == ':'))) {
+                    ++end;
+                }
+                const std::string name = text.substr(i + 1, end - i - 1);
+                if (name == "_") {
+                    rewritten->append("%_");
+                } else if (name.find(':') != std::string::npos) {
+                    return namespacedError(name);
+                } else {
+                    rewritten->append("%:" + name);
+                }
+                i = end;
+                continue;
+            }
+            if ((c == '/') && isAtomBoundary(text, i)) {
+                std::size_t end = i;
+                while ((end < text.size()) && (isIdentifierChar(text[end]) || (text[end] == '/'))) {
+                    ++end;
+                }
+                if ((end > i + 1) && (text[end - 1] != '/') && (text.compare(end, kCollectionSuffix.size(), kCollectionSuffix) == 0)) {
+                    std::size_t nameEnd = end + kCollectionSuffix.size();
+                    while ((nameEnd < text.size()) && (isIdentifierChar(text[nameEnd]) || (text[nameEnd] == ':'))) {
+                        ++nameEnd;
+                    }
+                    const std::string name = text.substr(end + kCollectionSuffix.size(), nameEnd - end - kCollectionSuffix.size());
+                    if (!name.empty() && isIdentifierStart(name[0])) {
+                        if (name.find(':') != std::string::npos) {
+                            return namespacedError(name);
+                        }
+                        rewritten->append("%" + text.substr(i, end - i) + ":" + name);
+                        i = nameEnd;
+                        continue;
+                    }
+                }
+                rewritten->append(text, i, end - i);
+                i = end;
+                continue;
+            }
+            rewritten->push_back(c);
+            ++i;
+        }
+
+        return true;
+    } // rewriteCollectionReferences
+} // anonymous namespace
+
 bool
 parsePrimExpression(const std::string& text,
                     PXR_NS::SdfPathExpression* expression,
@@ -1848,10 +1948,16 @@ parsePrimExpression(const std::string& text,
     if (text.find_first_not_of(" \t\r\n") == std::string::npos) {
         return true;
     }
+    std::string usdText = text;
+    if ((text.find('%') != std::string::npos) || (text.find(".collection:") != std::string::npos)) {
+        if (!rewriteCollectionReferences(text, &usdText, errorMessage)) {
+            return false;
+        }
+    }
     PXR_NS::SdfPathExpression parsed;
     {
         PXR_NS::TfErrorMark mark;
-        parsed = PXR_NS::SdfPathExpression(text);
+        parsed = PXR_NS::SdfPathExpression(usdText);
         mark.Clear();
     }
     if (!parsed.GetParseError().empty()) {
@@ -1864,14 +1970,340 @@ parsePrimExpression(const std::string& text,
 
         return false;
     }
-    if (parsed.ContainsExpressionReferences()) {
-        *errorMessage = "\"" + text + "\" references a collection (%), which a prim selection cannot resolve.";
-
-        return false;
-    }
     *expression = parsed;
 
     return true;
+}
+
+namespace {
+    /**
+     * Where %name references find their collection on each stage, so that resolving a pattern
+     * does not walk the whole stage per reference. A collection exists through its prim's applied
+     * schemas, and what Traverse() visits through activation, loading and definition: all of
+     * them resync the prim, so only a resync forgets a stage's names. One listener for every
+     * stage, never destroyed: TfNotice::Revoke() does not wait for a delivery already running on
+     * the writing thread, so a listener freed with its stage could be called after it is gone.
+     **/
+    class CollectionNameIndex
+        : public PXR_NS::TfWeakBase {
+    public:
+        static CollectionNameIndex& instance()
+        {
+            static CollectionNameIndex* index = new CollectionNameIndex();
+
+            return *index;
+        }
+
+        // The first collection named name in stage->Traverse() order.
+        PXR_NS::UsdCollectionAPI find(const PXR_NS::UsdStageRefPtr& stage,
+                                      const PXR_NS::TfToken& name)
+        {
+            const PXR_NS::UsdStage* raw = get_pointer(stage);
+            // A pass that does not return saw the stage resync during its search.
+            for (;;) {
+                bool watched = false;
+                bool known = false;
+                PXR_NS::SdfPath path;
+                U64 serial = 0;
+                std::vector<PXR_NS::TfNotice::Key> revoked;
+                {
+                    std::lock_guard<std::mutex> lock(_mutex);
+                    sweep(&revoked);
+                    const auto found = _stages.find(raw);
+                    if (found != _stages.end()) {
+                        watched = true;
+                        serial = found->second.serial;
+                        const auto named = found->second.names.find(name);
+                        if (named != found->second.names.end()) {
+                            known = true;
+                            path = named->second;
+                        }
+                    }
+                }
+                revoke(&revoked);
+                if (known) {
+                    return path.IsEmpty() ? PXR_NS::UsdCollectionAPI() : PXR_NS::UsdCollectionAPI(stage->GetPrimAtPath(path), name);
+                }
+                if (!watched) {
+                    watch(stage);
+                    continue;
+                }
+                for (const PXR_NS::UsdPrim& prim : stage->Traverse()) {
+                    if (PXR_NS::UsdCollectionAPI(prim, name)) {
+                        path = prim.GetPath();
+                        break;
+                    }
+                }
+                std::lock_guard<std::mutex> lock(_mutex);
+                const auto found = _stages.find(raw);
+                if ((found == _stages.end()) || (found->second.serial != serial)) {
+                    continue;
+                }
+                found->second.names[name] = path;
+
+                return path.IsEmpty() ? PXR_NS::UsdCollectionAPI() : PXR_NS::UsdCollectionAPI(stage->GetPrimAtPath(path), name);
+            }
+        }
+
+    private:
+        struct StageRecord {
+            PXR_NS::UsdStagePtr stage;
+            PXR_NS::TfNotice::Key key;
+            // Changes on every resync, so a search that spans one is not kept.
+            U64 serial = 0;
+            // The prim holding each name's collection, the empty path for none.
+            std::map<PXR_NS::TfToken, PXR_NS::SdfPath> names;
+        };
+
+        static void revoke(std::vector<PXR_NS::TfNotice::Key>* keys)
+        {
+            for (PXR_NS::TfNotice::Key& key : *keys) {
+                PXR_NS::TfNotice::Revoke(key);
+            }
+        }
+
+        // The listener is registered before the stage's record exists, so no resync can land
+        // between a search reading the record's serial and the listener seeing it.
+        void watch(const PXR_NS::UsdStageRefPtr& stage)
+        {
+            const PXR_NS::UsdStage* raw = get_pointer(stage);
+            PXR_NS::TfNotice::Key noticeKey = PXR_NS::TfNotice::Register(PXR_NS::TfCreateWeakPtr(this), &CollectionNameIndex::changed, PXR_NS::UsdStagePtr(stage));
+            std::vector<PXR_NS::TfNotice::Key> revoked;
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                sweep(&revoked);
+                if (_stages.find(raw) == _stages.end()) {
+                    StageRecord record;
+                    record.stage = PXR_NS::UsdStagePtr(stage);
+                    record.key = noticeKey;
+                    record.serial = ++_serial;
+                    _stages.emplace(raw, std::move(record));
+                } else {
+                    revoked.push_back(noticeKey);
+                }
+            }
+            revoke(&revoked);
+        }
+
+        void sweep(std::vector<PXR_NS::TfNotice::Key>* revoked)
+        {
+            for (auto it = _stages.begin(); it != _stages.end();) {
+                if (it->second.stage) {
+                    ++it;
+                    continue;
+                }
+                revoked->push_back(it->second.key);
+                it = _stages.erase(it);
+            }
+        }
+
+        void changed(const PXR_NS::UsdNotice::ObjectsChanged& notice)
+        {
+            if (notice.GetResyncedPaths().empty()) {
+                return;
+            }
+            std::lock_guard<std::mutex> lock(_mutex);
+            const auto found = _stages.find(PXR_NS::get_pointer(notice.GetStage()));
+            if (found == _stages.end()) {
+                return;
+            }
+            found->second.serial = ++_serial;
+            found->second.names.clear();
+        }
+
+        std::mutex _mutex;
+        std::map<const PXR_NS::UsdStage*, StageRecord> _stages;
+        U64 _serial = 0;
+    };
+
+    // Resolves the collection references of prim expressions on one stage.
+    class CollectionReferenceResolver {
+    public:
+        CollectionReferenceResolver(const PXR_NS::UsdStageRefPtr& stage,
+                                    std::vector<std::string>* warnings)
+            : _stage(stage)
+            , _warnings(warnings)
+        {
+        }
+
+        // expression with its references resolved; owner holds the collection expression comes from, if any.
+        PXR_NS::SdfPathExpression resolve(const PXR_NS::SdfPathExpression& expression,
+                                          const PXR_NS::UsdPrim& owner)
+        {
+            auto resolveOne = [this, &owner](const PXR_NS::SdfPathExpression::ExpressionReference& ref) {
+                return resolveReference(ref, owner);
+            };
+            return expression.ResolveReferences(resolveOne);
+        }
+
+    private:
+        void warn(const std::string& text)
+        {
+            if (_warnings && (std::find(_warnings->begin(), _warnings->end(), text) == _warnings->end())) {
+                _warnings->push_back(text);
+            }
+        }
+
+        std::string describeChain(const PXR_NS::SdfPath& closing) const
+        {
+            std::string chain;
+            for (const PXR_NS::SdfPath& path : _visiting) {
+                chain += path.GetString() + ", ";
+            }
+
+            return chain + closing.GetString();
+        }
+
+        void warnCycle(const PXR_NS::SdfPath& closing)
+        {
+            warn("Found circular dependency involving the following collections: [" + describeChain(closing) + "]; the reference matches nothing.");
+        }
+
+        PXR_NS::SdfPathExpression resolveReference(const PXR_NS::SdfPathExpression::ExpressionReference& ref,
+                                                   const PXR_NS::UsdPrim& owner)
+        {
+            if ((ref == PXR_NS::SdfPathExpression::ExpressionReference::Weaker()) || ref.name.empty() || !_stage) {
+                return PXR_NS::SdfPathExpression::Nothing();
+            }
+            const PXR_NS::TfToken name(ref.name);
+            PXR_NS::UsdCollectionAPI collection;
+            std::string label;
+            if (ref.path.IsEmpty()) {
+                collection = owner ? PXR_NS::UsdCollectionAPI(owner, name) : CollectionNameIndex::instance().find(_stage, name);
+                label = owner ? (owner.GetPath().GetString() + ".collection:" + ref.name) : ("%" + ref.name);
+            } else {
+                const PXR_NS::UsdPrim prim = _stage->GetPrimAtPath(ref.path);
+                if (prim) {
+                    collection = PXR_NS::UsdCollectionAPI(prim, name);
+                }
+                label = ref.path.GetString() + ".collection:" + ref.name;
+            }
+            if (!collection) {
+                warn("No collection " + label + " is on the stage; the reference matches nothing.");
+
+                return PXR_NS::SdfPathExpression::Nothing();
+            }
+
+            return resolveCollection(collection);
+        }
+
+        // Whether collection, on top of _visiting, includes a collection already in the chain.
+        bool findIncludeCycle(const PXR_NS::UsdCollectionAPI& collection)
+        {
+            PXR_NS::SdfPathVector includes;
+            collection.GetIncludesRel().GetTargets(&includes);
+            for (const PXR_NS::SdfPath& path : includes) {
+                PXR_NS::TfToken name;
+                if (!PXR_NS::UsdCollectionAPI::IsCollectionAPIPath(path, &name)) {
+                    continue;
+                }
+                if (std::find(_visiting.begin(), _visiting.end(), path) != _visiting.end()) {
+                    warnCycle(path);
+
+                    return true;
+                }
+                const PXR_NS::UsdPrim prim = _stage->GetPrimAtPath(path.GetPrimPath());
+                if (!prim) {
+                    continue;
+                }
+                _visiting.push_back(path);
+                const bool cycle = findIncludeCycle(PXR_NS::UsdCollectionAPI(prim, name));
+                _visiting.pop_back();
+                if (cycle) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        // Whether collection decides membership by its relationships rather than its expression.
+        static bool usesRelationships(const PXR_NS::UsdCollectionAPI& collection)
+        {
+            PXR_NS::SdfPathVector includes;
+            PXR_NS::SdfPathVector excludes;
+            collection.GetIncludesRel().GetTargets(&includes);
+            collection.GetExcludesRel().GetTargets(&excludes);
+            if (!includes.empty() || !excludes.empty()) {
+                return true;
+            }
+            bool includeRoot = false;
+            collection.GetIncludeRootAttr().Get(&includeRoot);
+            PXR_NS::TfToken rule;
+            collection.GetExpansionRuleAttr().Get(&rule);
+
+            return includeRoot && (rule != PXR_NS::UsdTokens->explicitOnly);
+        }
+
+        PXR_NS::SdfPathExpression resolveCollection(const PXR_NS::UsdCollectionAPI& collection)
+        {
+            const PXR_NS::SdfPath collectionPath = collection.GetCollectionPath();
+            if (std::find(_visiting.begin(), _visiting.end(), collectionPath) != _visiting.end()) {
+                warnCycle(collectionPath);
+
+                return PXR_NS::SdfPathExpression::Nothing();
+            }
+            _visiting.push_back(collectionPath);
+            PXR_NS::SdfPathExpression result = PXR_NS::SdfPathExpression::Nothing();
+            if (usesRelationships(collection)) {
+                // USD warns on its own about the include cycles its query skips; finding them
+                // first keeps the warning on the node.
+                if (!findIncludeCycle(collection)) {
+                    const PXR_NS::UsdCollectionMembershipQuery query = collection.ComputeMembershipQuery();
+                    result = PXR_NS::UsdComputePathExpressionFromCollectionMembershipQueryRuleMap(query.GetAsPathExpansionRuleMap());
+                }
+            } else {
+                PXR_NS::SdfPathExpression membership;
+                if (collection.GetMembershipExpressionAttr().Get(&membership) && !membership.IsEmpty()) {
+                    result = resolve(membership.MakeAbsolute(collection.GetPrim().GetPath()), collection.GetPrim());
+                }
+            }
+            _visiting.pop_back();
+
+            return result;
+        }
+
+        PXR_NS::UsdStageRefPtr _stage;
+        std::vector<std::string>* _warnings;
+        // The collections being resolved, outermost first.
+        std::vector<PXR_NS::SdfPath> _visiting;
+    };
+
+    /**
+     * @brief Links parsed, the parse of expression, on stage, its collection references resolved
+     * there first. Returns false with *errorMessage set when a predicate does not link.
+     **/
+    bool
+    linkOnStage(const PXR_NS::UsdStageRefPtr& stage,
+                const PXR_NS::SdfPathExpression& parsed,
+                const std::string& expression,
+                ScenePredicates::PathEval* eval,
+                std::string* errorMessage,
+                std::vector<std::string>* warnings)
+    {
+        const PXR_NS::SdfPathExpression resolved = parsed.ContainsExpressionReferences() ? resolvePrimExpressionReferences(stage, parsed, warnings) : parsed;
+        std::string linkError;
+        if (!ScenePredicates::link(resolved, ScenePredicates::library(), eval, &linkError)) {
+            *errorMessage = "\"" + expression + "\" can't be evaluated: " + linkError;
+
+            return false;
+        }
+
+        return true;
+    }
+} // anonymous namespace
+
+PXR_NS::SdfPathExpression
+resolvePrimExpressionReferences(const PXR_NS::UsdStageRefPtr& stage,
+                                const PXR_NS::SdfPathExpression& expression,
+                                std::vector<std::string>* warnings)
+{
+    if (!expression.ContainsExpressionReferences()) {
+        return expression;
+    }
+    CollectionReferenceResolver resolver(stage, warnings);
+
+    return resolver.resolve(expression, PXR_NS::UsdPrim());
 }
 
 namespace {
@@ -1884,7 +2316,8 @@ namespace {
                     std::vector<PXR_NS::SdfPath>* paths,
                     std::string* errorMessage,
                     const std::function<bool()>& cancelled,
-                    const PXR_NS::Usd_PrimFlagsPredicate& predicate = PXR_NS::UsdPrimDefaultPredicate)
+                    const PXR_NS::Usd_PrimFlagsPredicate& predicate = PXR_NS::UsdPrimDefaultPredicate,
+                    std::vector<std::string>* warnings = nullptr)
     {
         paths->clear();
         PXR_NS::SdfPathExpression parsed;
@@ -1895,10 +2328,7 @@ namespace {
             return true;
         }
         ScenePredicates::PathEval eval;
-        std::string linkError;
-        if (!ScenePredicates::link(parsed, ScenePredicates::library(), &eval, &linkError)) {
-            *errorMessage = "\"" + expression + "\" can't be evaluated: " + linkError;
-
+        if (!linkOnStage(stage, parsed, expression, &eval, errorMessage, warnings)) {
             return false;
         }
         ScenePredicates::Searcher searcher = eval.MakeIncrementalSearcher(ScenePredicates::PrimOfPath { PXR_NS::UsdStageWeakPtr(stage) });
@@ -1929,14 +2359,16 @@ selectPrims(const PXR_NS::UsdStageRefPtr& stage,
             const std::string& expression,
             std::vector<PXR_NS::SdfPath>* paths,
             std::string* errorMessage,
-            bool traverseInstanceProxies)
+            bool traverseInstanceProxies,
+            std::vector<std::string>* warnings)
 {
     return selectPrimsImpl(stage,
                            expression,
                            paths,
                            errorMessage,
                            std::function<bool()>(),
-                           traverseInstanceProxies ? PXR_NS::UsdTraverseInstanceProxies() : PXR_NS::Usd_PrimFlagsPredicate(PXR_NS::UsdPrimDefaultPredicate));
+                           traverseInstanceProxies ? PXR_NS::UsdTraverseInstanceProxies() : PXR_NS::Usd_PrimFlagsPredicate(PXR_NS::UsdPrimDefaultPredicate),
+                           warnings);
 }
 
 bool
@@ -2201,7 +2633,7 @@ namespace {
             return true;
         }
         ScenePredicates::PathEval eval;
-        if (!ScenePredicates::link(parsed, ScenePredicates::library(), &eval, &error)) {
+        if (!linkOnStage(stage, parsed, expression, &eval, &error, nullptr)) {
             return true;
         }
         const PXR_NS::Usd_PrimFlagsPredicate& predicate = drawRulePredicate();
@@ -2256,6 +2688,42 @@ namespace {
         const SceneDrawStates::PathLess less;
         std::sort(matches->begin(), matches->end(), [&less](const SceneDrawRuleMatch& a, const SceneDrawRuleMatch& b) { return less(a.path, b.path); });
     }
+
+    // Matches rule, whose reach is reach, over the whole stage. Returns false when cancelled.
+    bool
+    matchDrawRule(const PXR_NS::UsdStageRefPtr& stage,
+                  const SceneDrawRule& rule,
+                  const PrimSelector::Reach& reach,
+                  std::vector<SceneDrawRuleMatch>* ruleMatches,
+                  const std::function<bool()>& cancelled)
+    {
+        ruleMatches->clear();
+        std::vector<std::string> paths;
+        if (reach.literalOnly) {
+            getLiteralPaths(reach, &paths);
+        } else if (stage) {
+            std::vector<PXR_NS::SdfPath> selected;
+            std::string error;
+            if (!selectPrimsImpl(stage, rule.pattern, &selected, &error, cancelled, drawRulePredicate())) {
+                return !(cancelled && cancelled());
+            }
+            paths.reserve(selected.size());
+            for (const PXR_NS::SdfPath& path : selected) {
+                paths.push_back(path.GetString());
+            }
+        }
+        DrawRuleWalk walk(rule, stage, cancelled);
+        ruleMatches->resize(paths.size());
+        for (std::size_t j = 0; j < paths.size(); ++j) {
+            (*ruleMatches)[j].path = paths[j];
+            if (!walk.match(stage, &(*ruleMatches)[j])) {
+                return false;
+            }
+        }
+        sortMatches(ruleMatches);
+
+        return true;
+    }
 } // anonymous namespace
 
 bool
@@ -2290,36 +2758,11 @@ matchDrawRules(const PXR_NS::UsdStageRefPtr& stage,
             // The node that set the rule reports its own bad pattern.
             continue;
         }
-        std::vector<std::string> paths;
-        if (reach.literalOnly) {
-            getLiteralPaths(reach, &paths);
-        } else if (stage) {
-            std::vector<PXR_NS::SdfPath> selected;
-            if (!selectPrimsImpl(stage, rule.pattern, &selected, &error, cancelled, drawRulePredicate())) {
-                if (cancelled && cancelled()) {
-                    matches->clear();
+        if (!matchDrawRule(stage, rule, reach, &(*matches)[i], cancelled)) {
+            matches->clear();
 
-                    return false;
-                }
-                continue;
-            }
-            paths.reserve(selected.size());
-            for (const PXR_NS::SdfPath& path : selected) {
-                paths.push_back(path.GetString());
-            }
+            return false;
         }
-        DrawRuleWalk walk(rule, stage, cancelled);
-        std::vector<SceneDrawRuleMatch>& ruleMatches = (*matches)[i];
-        ruleMatches.resize(paths.size());
-        for (std::size_t j = 0; j < paths.size(); ++j) {
-            ruleMatches[j].path = paths[j];
-            if (!walk.match(stage, &ruleMatches[j])) {
-                matches->clear();
-
-                return false;
-            }
-        }
-        sortMatches(&ruleMatches);
     }
 
     return true;
@@ -2354,6 +2797,14 @@ rematchDrawRulesUnder(const PXR_NS::UsdStageRefPtr& stage,
         PrimSelector::Reach reach;
         std::string error;
         if (PrimSelector::isBlank(rule.pattern) || !PrimSelector::getReach(rule.pattern, &reach, &error)) {
+            continue;
+        }
+        if (reach.references) {
+            // A load can bring in, or change, the collection a reference names, which moves its
+            // matches anywhere on the stage, not only under the loads.
+            if (!matchDrawRule(stage, rule, reach, &(*matches)[i], cancelled)) {
+                return false;
+            }
             continue;
         }
         DrawRuleWalk walk(rule, stage, cancelled);

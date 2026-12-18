@@ -508,6 +508,42 @@ SceneEvaluationContext getCameraMenuContext(const SceneEvaluationContext& ctx,
                                             const std::string& cameraPath);
 
 /**
+ * @brief One UsdCollectionAPI collection authorCollection() writes on a prim.
+ **/
+struct SceneCollectionSpec {
+    // The instance name, collection:<name>; a namespaced identifier such as render:shadowCasters.
+    std::string name;
+    // UsdTokens->explicitOnly, expandPrims or expandPrimsAndProperties; empty for expandPrims.
+    PXR_NS::TfToken expansionRule;
+    std::vector<PXR_NS::SdfPath> includes;
+    std::vector<PXR_NS::SdfPath> excludes;
+    // Off leaves whatever excludes relationship the prim already composes untouched.
+    bool writeExcludes = true;
+    bool includeRoot = false;
+    // Off leaves includeRoot unauthored.
+    bool writeIncludeRoot = true;
+    // In expression mode the collection is membershipExpression alone: includes, excludes and
+    // includeRoot are cleared.
+    bool expressionMode = false;
+    std::string membershipExpression;
+    // Outside expression mode, blocks a membershipExpression the prim composes, which USD would
+    // otherwise use whenever the relationships and includeRoot leave the rule map empty.
+    bool blockExpression = false;
+};
+
+/**
+ * @brief Applies UsdCollectionAPI collection:<spec.name> on prim and authors its membership
+ * there, replacing what a weaker layer gives it: the expansion rule, includes, excludes and
+ * includeRoot, or in expression mode the membershipExpression with includes and excludes set to
+ * no target and includeRoot off. Returns false with *errorMessage set, and nothing authored, when
+ * the name is not a valid namespaced identifier or the expression does not parse (USD's message);
+ * false with *errorMessage set when authoring fails.
+ **/
+bool authorCollection(const PXR_NS::UsdPrim& prim,
+                      const SceneCollectionSpec& spec,
+                      std::string* errorMessage);
+
+/**
  * @brief One collection-based material binding authorCollectionBinding() writes on a root prim.
  **/
 struct SceneCollectionBinding {
@@ -603,6 +639,8 @@ struct PatternMatches {
      * payloads lie where the pattern could match and were not searched.
      **/
     std::size_t unsearched = 0;
+    // What resolving the pattern's collection references warned about, such as a missing collection.
+    std::vector<std::string> warnings;
 };
 
 // Whether a prim the pattern selects is one the node acts on.
@@ -622,7 +660,8 @@ typedef std::function<bool(const PXR_NS::UsdPrim& prim)> PatternFilter;
  * context's reach, when set. With traverseInstanceProxies, prims inside native instances are
  * searched and can match too (SceneOps::selectPrims()). A non-zero structureDigest
  * (SceneOps::getStructureDigest() of upstream) lets matches found on another stack with the same
- * digest hold too; only for a filter that reads nothing the digest leaves out. Returns false with
+ * digest hold too; only for a filter that reads nothing the digest leaves out, and never for a
+ * pattern with a collection reference, since the digest leaves collections out. Returns false with
  * *errorMessage set when pattern does not parse or the stage does not compose.
  **/
 bool matchPattern(PrimPatternCache* cache,
@@ -640,11 +679,18 @@ bool matchPattern(PrimPatternCache* cache,
 /**
  * @brief The warning a node gives when pattern matches nothing, saying how many unloaded
  * branches were not searched when there are some. consequence finishes the sentence, such as
- * "the scene is passed through unchanged".
+ * "the scene is passed through unchanged"; the matches' warnings follow, one a line.
  **/
 std::string describeNoMatch(const std::string& pattern,
                             const PatternMatches& matches,
                             const std::string& consequence);
+
+/**
+ * @brief The matches' warnings, one a line, such as a missing or circular collection reference.
+ * A node shows them even when the rest of its pattern matches, where describeNoMatch() is not
+ * called. Empty when there are none.
+ **/
+std::string describeReferenceWarnings(const PatternMatches& matches);
 
 } // namespace SceneNodeAuthoring
 

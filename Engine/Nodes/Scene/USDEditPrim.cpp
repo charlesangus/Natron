@@ -170,6 +170,8 @@ resolveRelationships(const std::vector<PendingRelationship>& pending,
                                                                     EffectInstance::tr("%1 is set to no targets")
                                                                         .arg(QString::fromStdString(relationship.name))
                                                                         .toStdString()));
+        } else if (!found.warnings.empty()) {
+            warnings->push_back(SceneNodeAuthoring::describeReferenceWarnings(found));
         }
         resolved->push_back(authored);
     }
@@ -753,6 +755,9 @@ USDEditPrim::renderScene(const SceneRenderActionArgs& args,
                                      SceneNodeAuthoring::describeNoMatch(pattern, found, tr("the scene is passed through unchanged").toStdString()));
 
                 return eStatusOK;
+            }
+            if (!found.warnings.empty()) {
+                warnings.push_back(SceneNodeAuthoring::describeReferenceWarnings(found));
             }
         }
         if (matches.empty()) {

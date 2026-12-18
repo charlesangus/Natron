@@ -12,6 +12,8 @@ values are dropped.
 - Edit overrides the prims Prim Pattern selects in the input scene. Prim Pattern
   is a USD path expression: absolute prim paths separated by spaces, whose names
   may use `*` and `?`, with `//` for any depth and `{isa:Mesh}`-style predicates.
+  It can name a collection's members as `/World.collection:name` or `%name`
+  (see USDCollection).
   A pattern that matches nothing passes the input through unchanged and sets a
   warning on the node.
 - Define defines the prim at Prim Path, typed by the schema when it is a concrete

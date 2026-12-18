@@ -56,7 +56,9 @@ PrimSelector::createDetached(KnobHolder* holder,
                                               "use * (any run of characters) and ? (any one character), such as /World/Geo/*; "
                                               "// matches at any depth (/World//*, //*Light*); {isa:Mesh} and the other USD "
                                               "predicates filter by prim; + or a space unites, & intersects, - subtracts and "
-                                              "~ complements, with parentheses for grouping."));
+                                              "~ complements, with parentheses for grouping. /World.collection:name names the "
+                                              "members of the collection name on /World, and %name those of the first collection "
+                                              "called name in the scene."));
     knob->setAnimationEnabled(false);
     knob->setPrimPathHint(KnobString::ePrimPathHintPattern);
     _knob = knob;
@@ -109,6 +111,7 @@ PrimSelector::getReach(const std::string& expression,
 
     std::vector<std::pair<PXR_NS::SdfPathExpression::Op, int>> stack;
     bool complemented = false;
+    bool references = false;
     bool literalOnly = true;
     std::vector<std::string> prefixes;
     std::vector<std::string> literals;
@@ -127,6 +130,7 @@ PrimSelector::getReach(const std::string& expression,
     };
     auto onReference = [&](const PXR_NS::SdfPathExpression::ExpressionReference&) {
         complemented = true;
+        references = true;
     };
     auto onPattern = [&](const PXR_NS::SdfPathExpression::PathPattern& pattern) {
         const bool literal = pattern.GetComponents().empty() && pattern.GetPredicateExprs().empty() && !pattern.IsProperty()
@@ -152,6 +156,7 @@ PrimSelector::getReach(const std::string& expression,
     }
     reach->prefixes = prefixes;
     reach->literalOnly = literalOnly;
+    reach->references = references;
     if (literalOnly) {
         reach->literals = literals;
     }

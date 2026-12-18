@@ -706,7 +706,7 @@ USDEditTransform::renderScene(const SceneRenderActionArgs& args,
     std::vector<PXR_NS::SdfPath> matches;
     std::vector<PXR_NS::TfToken> opNames;
     std::vector<PXR_NS::VtTokenArray> baseOrders;
-    SceneNodeAuthoring::PatternMatches noMatch;
+    SceneNodeAuthoring::PatternMatches foundMatches;
     if (!upstream.isEmpty() && !PrimSelector::isBlank(pattern)) {
         SceneQueryPool::Lease lease;
         SceneNodeAuthoring::PatternMatches found;
@@ -719,7 +719,7 @@ USDEditTransform::renderScene(const SceneRenderActionArgs& args,
             return eStatusFailed;
         }
         matches = found.paths;
-        noMatch = found;
+        foundMatches = found;
         bool cached = false;
         {
             std::lock_guard<std::mutex> l(_imp->lock);
@@ -787,7 +787,7 @@ USDEditTransform::renderScene(const SceneRenderActionArgs& args,
         *outputScene = upstream;
         if (!upstream.isEmpty() && !PrimSelector::isBlank(pattern)) {
             setPersistentMessage(eMessageTypeWarning,
-                                 SceneNodeAuthoring::describeNoMatch(pattern, noMatch,
+                                 SceneNodeAuthoring::describeNoMatch(pattern, foundMatches,
                                                                      tr("only prims that can hold a transform match, and the scene is "
                                                                         "passed through unchanged")
                                                                          .toStdString()));
@@ -878,7 +878,12 @@ USDEditTransform::renderScene(const SceneRenderActionArgs& args,
 
         return eStatusFailed;
     }
-    clearPersistentMessage(false);
+    const std::string referenceWarnings = SceneNodeAuthoring::describeReferenceWarnings(foundMatches);
+    if (referenceWarnings.empty()) {
+        clearPersistentMessage(false);
+    } else {
+        setPersistentMessage(eMessageTypeWarning, referenceWarnings);
+    }
 
     return eStatusOK;
 } // USDEditTransform::renderScene

@@ -442,6 +442,10 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
         existing = USDSetAttributeLookup::lookup(stage, matches, name, primvar);
     }
     QStringList warnings;
+    const std::string referenceWarnings = SceneNodeAuthoring::describeReferenceWarnings(found);
+    if (!referenceWarnings.empty()) {
+        warnings += QString::fromStdString(referenceWarnings);
+    }
     if (existing.found) {
         const QString attributeText = QString::fromStdString(attributeName);
         const QString chosenText = QString::fromStdString(scalarType.GetAsToken().GetString());

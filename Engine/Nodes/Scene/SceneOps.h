@@ -619,26 +619,45 @@ double frameToTimeCode(const ScenePayload& payload,
  * whose names may hold glob wildcards (/World/*, /World/B?x), // for any depth (/World//*,
  * //*Light*), predicates in braces ({isa:Mesh}, {purpose:proxy}: ScenePredicates::library()),
  * and the set operators: whitespace or + for union, & for intersection, - for difference, ~ for
- * complement, with parentheses. Blank text is the empty expression, which selects nothing. Returns false with *errorMessage naming the failure when
- * text does not parse, holds a relative path, or references a collection (%name), which a node's
- * selector has nothing to resolve against.
+ * complement, with parentheses. Blank text is the empty expression, which selects nothing.
+ * Collection references are accepted in two forms: <path>.collection:<name>, the collection name on
+ * the prim at path, and %name, the collection name on the first prim of the stage, in stage order,
+ * that has one. They are kept as USD expression references (%<path>:<name> and %:<name>), which only
+ * a stage resolves (resolvePrimExpressionReferences()); a reference names a single identifier, so a
+ * namespaced collection name cannot be referenced. Returns false with *errorMessage naming the
+ * failure when text does not parse or holds a relative path.
  **/
 bool parsePrimExpression(const std::string& text,
                          PXR_NS::SdfPathExpression* expression,
                          std::string* errorMessage);
 
 /**
+ * @brief expression (parsePrimExpression()) with every collection reference replaced by what the
+ * collection holds on stage: an expression-mode collection by its membership expression, its own
+ * references resolved in turn, and a relationships-mode collection by the paths its membership
+ * query includes and excludes. A reference to a collection the stage does not have, or one that
+ * takes part in a cycle of references, matches nothing and adds a warning naming it to *warnings
+ * when warnings is set. Without a stage every reference matches nothing.
+ **/
+PXR_NS::SdfPathExpression resolvePrimExpressionReferences(const PXR_NS::UsdStageRefPtr& stage,
+                                                          const PXR_NS::SdfPathExpression& expression,
+                                                          std::vector<std::string>* warnings);
+
+/**
  * @brief The prims of stage that expression (parsePrimExpression()) selects, in depth-first stage
  * order. Only active, loaded, defined, non-abstract prims are visited, so a prim under an inactive one
  * never matches. Returns false with *errorMessage set, and *paths empty, when expression does not
  * parse or names a predicate ScenePredicates::library() lacks; blank text selects nothing. With
- * traverseInstanceProxies, prims inside native instances are visited and can match too.
+ * traverseInstanceProxies, prims inside native instances are visited and can match too. Collection
+ * references resolve on stage (resolvePrimExpressionReferences()), their warnings added to
+ * *warnings when warnings is set.
  **/
 bool selectPrims(const PXR_NS::UsdStageRefPtr& stage,
                  const std::string& expression,
                  std::vector<PXR_NS::SdfPath>* paths,
                  std::string* errorMessage,
-                 bool traverseInstanceProxies = false);
+                 bool traverseInstanceProxies = false,
+                 std::vector<std::string>* warnings = nullptr);
 
 /**
  * @brief selectPrims() visiting the prims @p predicate accepts instead, for callers that also
@@ -700,7 +719,9 @@ bool matchDrawRules(const PXR_NS::UsdStageRefPtr& stage,
 /**
  * @brief Brings *matches, made by matchDrawRules() for rules on stage, up to date with the prims
  * now at and below roots, which loads or unloads changed: only those subtrees are walked, and a
- * match outside them keeps its rows unless its walk reaches into one. Returns false, leaving
+ * match outside them keeps its rows unless its walk reaches into one. A rule whose pattern
+ * references a collection is matched again over the whole stage, since a load can change which
+ * collection the reference names and what it holds. Returns false, leaving
  * *matches unusable, once cancelled turns true.
  **/
 bool rematchDrawRulesUnder(const PXR_NS::UsdStageRefPtr& stage,

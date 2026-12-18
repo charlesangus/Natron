@@ -18,22 +18,22 @@ Fixes the F49 - ncnn Inference Switch UAT feedback from 2026-12-18, given by the
 
 ## Tasks
 
-- [ ] M880.P1.T1 — Pause and Stop abort a lone frame render
+- [x] M880.P1.T1 — Pause and Stop abort a lone frame render
   - files: `Gui/ViewerTab10.cpp`, `Gui/ViewerTab40.cpp`, `Gui/Gui.cpp`, `Gui/Gui20.cpp`, `Engine/ViewerInstance.cpp`, `Tests/gui/m773_openvino_nodes.py`
   - approach: an explicit user abort passes `keepOldestRender=false`. Scrubbing and drafts keep the oldest render.
   - verify: a GUI section starts a BSRGAN render, presses Pause or Stop, and finds the cores idle within 2 s.
   - size: M
-- [ ] M880.P1.T2 — Download Model is disabled when installed
+- [x] M880.P1.T2 — Download Model is disabled when installed
   - files: `Engine/Ai/ModelKnob.cpp`, `Tests/Ai/ModelKnob_Test.cpp`
   - approach: `updateDownloadKnob()` enables the button only when the model is not installed and not downloading. It runs on refresh, on a models change, on a model choice and on download start.
   - verify: the button is disabled for an installed model and enabled for a missing one, and it flips on the downloader signals.
   - size: S
-- [ ] M880.P1.T3 — Tiles at the frame border get mirrored context
+- [x] M880.P1.T3 — Tiles at the frame border get mirrored context
   - files: `Engine/Ai/TiledInference.cpp`, `Engine/Nodes/Filter/NeuralDenoise.cpp`, `Engine/Nodes/Transform/NeuralUpscale.cpp`, tests
   - approach: tiles extend `overlap` past the frame, `pack` mirrors coordinates outside the frame without repeating the edge pixel, and unpack crops to the target.
   - verify: a TiledInference unit test with an edge-sensitive fixture. The NIND edge band's RMS is no more than 1.5 times the interior's.
   - size: M
-- [ ] M880.P1.T4 — RawNIND UtNet2 Linear on Vulkan
+- [x] M880.P1.T4 — RawNIND UtNet2 Linear on Vulkan
   - files: `Engine/Ai/NcnnBackend.cpp`, `Engine/Nodes/Filter/NeuralDenoise.cpp`, tests
   - approach:
     - Turn the bf16 options off whenever the manifest says fp32.
@@ -47,3 +47,4 @@ Fixes the F49 - ncnn Inference Switch UAT feedback from 2026-12-18, given by the
   - **Download button:** nothing ever disables it.
   - **Edge junk:** tiles clipped at the frame get zero padding inside the network.
   - **UtNet2 Linear on Vulkan:** two hypotheses. Either the bf16 options are left at ncnn's defaults, or the RawNIND gain match is missing from NeuralDenoise's linear path.
+- 2026-12-18 — All four fixes are at 22a6b6e349. Gate 50362544627: ctest 1371/1371, m642 111/0. m773_openvino_nodes failed in its abort section on a script bug (`app.getViewer` exists only on GuiApp), fixed at ebe4975d36; GUI re-run 50409567052 gave 209/0. PR #716 is a draft into feature/f49-ncnn-inference-switch, and a Claude review is running (Codex quota spent). The UAT AppImage and its round-2 steps are staged at build/appimages/Natron-f49-ncnn-inference-switch.{AppImage,md}.

@@ -108,6 +108,24 @@ AiTiledRunInfo runTiled(const std::shared_ptr<InferenceSession>& session,
  **/
 std::vector<int> tileStarts(int length, int tile, int overlap);
 
+/**
+ * @brief c mirrored into [lo, hi), which must not be empty, without repeating the edge pixel, as
+ * numpy's "reflect": lo - 1 maps to lo + 1 and hi to hi - 2. A one-pixel range maps every c to lo.
+ **/
+int aiReflectInto(int c, int lo, int hi);
+
+// Reads n pixels from (x, y) into dst, as aiReadReflectedRow() asks.
+typedef std::function<void(int x, int y, int n, float* dst)> AiRowReader;
+
+/**
+ * @brief Reads row y of the span [x1, x1 + width) of an image that exists only within frame,
+ * mirroring coordinates outside frame into it with aiReflectInto(), into dst as `channels`
+ * interleaved floats per pixel. readRow(x, y, n, dst) reads n such pixels from (x, y), a span
+ * that lies within frame. For a pack whose RoI reaches past the image, so a model sees the
+ * mirrored image around a tile at its edge rather than its own zero padding.
+ **/
+void aiReadReflectedRow(const RectI& frame, int x1, int y, int width, int channels, const AiRowReader& readRow, float* dst);
+
 NATRON_NAMESPACE_EXIT
 
 #endif // Engine_Ai_TiledInference_h

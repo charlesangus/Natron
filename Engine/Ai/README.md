@@ -117,6 +117,10 @@ must be padded to, the output scale and the channel counts.
   edge, and neighbouring tiles share at least `overlap` pixels.
 - **Padding.** Each tile is padded up to `multipleOf` by reflection (numpy's `reflect`, which does
   not repeat the edge pixel). The padding is cropped off the result.
+- **Frame edges.** A node runs its RoI grown by `overlap` past the image's edge too, and its `pack`
+  reads rows through `aiReadReflectedRow()`, which mirrors coordinates outside the image into it.
+  A tile at the edge then sees mirrored context there, as it sees its neighbours' pixels inside,
+  rather than the model's own zero padding. `unpack` crops the result to the pixels it needs.
 - **Blending.** Tiles are blended at output resolution with raised-cosine weights, or linear ones
   when `linearBlend` is set. Across a shared span, the weights sum to one.
 - **Fixed-size models.** If the model's input has a fixed height or width, tiles are clamped to that

@@ -38,20 +38,6 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 
-// Mirror padding that does not repeat the edge pixel, as numpy's "reflect".
-int
-reflect(int i,
-        int n)
-{
-    if (n <= 1) {
-        return 0;
-    }
-    const int period = 2 * (n - 1);
-    i %= period;
-
-    return i < n ? i : period - i;
-}
-
 int
 roundUp(int value,
         int multiple)
@@ -164,10 +150,10 @@ runPass(const InferenceSession& session,
             if (padding) {
                 for (int c = 0; c < spec.inChannels; ++c) {
                     for (int y = 0; y < paddedHeight; ++y) {
-                        const float* src = tile.plane(0, c) + (std::size_t)reflect(y, tileHeight) * tileWidth;
+                        const float* src = tile.plane(0, c) + (std::size_t)aiReflectInto(y, 0, tileHeight) * tileWidth;
                         float* dst = padded.plane(0, c) + (std::size_t)y * paddedWidth;
                         for (int x = 0; x < paddedWidth; ++x) {
-                            dst[x] = src[reflect(x, tileWidth)];
+                            dst[x] = src[aiReflectInto(x, 0, tileWidth)];
                         }
                     }
                 }
@@ -244,6 +230,58 @@ tileStarts(int length,
     }
 
     return starts;
+}
+
+int
+aiReflectInto(int c,
+              int lo,
+              int hi)
+{
+    const int n = hi - lo;
+    if (n <= 1) {
+        return lo;
+    }
+    const long long period = 2 * (long long)(n - 1);
+    long long i = (long long)c - lo;
+    if (i < 0) {
+        i = -i;
+    }
+    i %= period;
+
+    return lo + (int)(i < n ? i : period - i);
+}
+
+void
+aiReadReflectedRow(const RectI& frame,
+                   int x1,
+                   int y,
+                   int width,
+                   int channels,
+                   const AiRowReader& readRow,
+                   float* dst)
+{
+    if (width <= 0) {
+        return;
+    }
+    const int row = aiReflectInto(y, frame.y1, frame.y2);
+    if ((x1 >= frame.x1) && (x1 + width <= frame.x2)) {
+        readRow(x1, row, width, dst);
+
+        return;
+    }
+    int first = frame.x2;
+    int last = frame.x1;
+    for (int x = x1; x < x1 + width; ++x) {
+        const int from = aiReflectInto(x, frame.x1, frame.x2);
+        first = std::min(first, from);
+        last = std::max(last, from);
+    }
+    std::vector<float> span((std::size_t)(last - first + 1) * channels);
+    readRow(first, row, last - first + 1, span.data());
+    for (int x = 0; x < width; ++x) {
+        const float* from = &span[(std::size_t)(aiReflectInto(x1 + x, frame.x1, frame.x2) - first) * channels];
+        std::copy(from, from + channels, dst + (std::size_t)x * channels);
+    }
 }
 
 AiTiledRunInfo

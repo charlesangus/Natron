@@ -894,17 +894,18 @@ NeuralUpscale::renderOp(const RenderActionArgs& args,
         const int bandRows = std::max(spec.tile, (budgetRows / tileStep) * tileStep);
         for (int by = target.y1; by < target.y2; by += bandRows) {
             const RectI band(target.x1, by, target.x2, std::min(by + bandRows, target.y2));
-            const RectI grown(band.x1 - spec.overlap, band.y1 - spec.overlap, band.x2 + spec.overlap, band.y2 + spec.overlap);
-            RectI run;
-            if (!PassExec::intersectRects(grown, frame, &run) || run.isNull()) {
-                continue;
-            }
+            // Past the frame's edge the tiles carry the mirrored frame, as they carry their
+            // neighbours' pixels inside it: the model's own zero padding would mark the edge.
+            const RectI run(band.x1 - spec.overlap, band.y1 - spec.overlap, band.x2 + spec.overlap, band.y2 + spec.overlap);
+            const AiRowReader readSource = [&](int x, int y, int n, float* dst) {
+                PassExec::readSourceRow(src.get(), &srcAccess, srcBounds, srcNComps, x, y, n, 3, dst);
+            };
             const AiTilePack pack = [&](const RectI& rect, Tensor& tile) {
                 const int width = rect.width();
                 const std::size_t planeSize = (std::size_t)width * rect.height();
                 std::vector<float> rgb((std::size_t)width * 3);
                 for (int r = 0; r < rect.height(); ++r) {
-                    PassExec::readSourceRow(src.get(), &srcAccess, srcBounds, srcNComps, rect.x1, rect.y2 - 1 - r, width, 3, &rgb[0]);
+                    aiReadReflectedRow(frame, rect.x1, rect.y2 - 1 - r, width, 3, readSource, &rgb[0]);
                     ModelColourspaceKnobs::apply(conversion.toModel, &rgb[0], (std::size_t)width);
                     float* dst = tile.data() + (std::size_t)r * width;
                     for (int x = 0; x < width; ++x) {

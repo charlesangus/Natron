@@ -47,6 +47,7 @@
 
 #include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/InferenceSession.h"
+#include "Engine/Ai/ModelRegistry.h"
 #include "Engine/Ai/NcnnBackend.h"
 #include "Engine/Ai/Tensor.h"
 #include "Engine/Ai/TiledInference.h"
@@ -309,6 +310,47 @@ TEST_F(NcnnBackendTest, Float16FlagStillRoundTripsWithinTolerance)
     for (std::size_t i = 0; i < ramp.size(); ++i) {
         ASSERT_NEAR(ramp.data()[i], rampOut.data()[i], 5e-3f + 5e-3f * std::fabs(ramp.data()[i])) << "element " << i;
     }
+}
+
+TEST_F(NcnnBackendTest, AFloat32ManifestTurnsEveryReducedPrecisionOff)
+{
+    AiModelEntry entry;
+    entry.id = "fp32";
+    AiModelPackageRef ncnn;
+    ncnn.package = "fp32-ncnn";
+    ncnn.files = { "model.ncnn.param", "model.ncnn.bin" };
+    entry.packages[AiModelFormat::eNcnn] = ncnn;
+    const AiSessionOptions options = AiSessionOptions::forModel(entry, "/nowhere/fp32-ncnn/model.ncnn.param");
+    ASSERT_FALSE(options.float16);
+    ASSERT_FALSE(options.float16Storage);
+
+    const NcnnBackend::Precision precision = NcnnBackend::precisionForTesting(options);
+
+    EXPECT_FALSE(precision.fp16Packed);
+    EXPECT_FALSE(precision.fp16Storage);
+    EXPECT_FALSE(precision.fp16Arithmetic);
+    EXPECT_FALSE(precision.fp16Uniform);
+    EXPECT_FALSE(precision.bf16Packed);
+    EXPECT_FALSE(precision.bf16Storage);
+}
+
+TEST_F(NcnnBackendTest, Float16ManifestsTurnOnHalfPrecisionOnly)
+{
+    AiSessionOptions options = AiTest::cpuOptions();
+    options.float16Storage = true;
+    NcnnBackend::Precision precision = NcnnBackend::precisionForTesting(options);
+    EXPECT_TRUE(precision.fp16Packed);
+    EXPECT_TRUE(precision.fp16Storage);
+    EXPECT_FALSE(precision.fp16Arithmetic);
+    EXPECT_FALSE(precision.bf16Packed);
+    EXPECT_FALSE(precision.bf16Storage);
+
+    options.float16 = true;
+    precision = NcnnBackend::precisionForTesting(options);
+    EXPECT_TRUE(precision.fp16Arithmetic);
+    EXPECT_TRUE(precision.fp16Uniform);
+    EXPECT_FALSE(precision.bf16Packed);
+    EXPECT_FALSE(precision.bf16Storage);
 }
 
 TEST_F(NcnnBackendTest, ConcurrentRunsOnOneSessionStayApart)

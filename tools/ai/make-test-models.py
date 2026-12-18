@@ -87,6 +87,19 @@ def upscale_nearest(factor):
                  [scales])
 
 
+def box_blur3():
+    # A per-channel 3x3 mean whose zero padding darkens a tile's edge pixels, so a tiler that hands
+    # the model no context past the image's edge shows there.
+    weights = helper.make_tensor("weights", TensorProto.FLOAT, [3, 1, 3, 3], [1.0 / 9.0] * 27)
+    blur = helper.make_node("Conv", ["image", "weights"], ["output"],
+                            group=3, kernel_shape=[3, 3], pads=[1, 1, 1, 1])
+    return model("box_blur3",
+                 [blur],
+                 [image_value("image", TensorProto.FLOAT)],
+                 [image_value("output", TensorProto.FLOAT)],
+                 [weights])
+
+
 SLOW_CHAIN_LENGTH = 1000
 
 
@@ -438,6 +451,7 @@ MODELS = {
     "scale2-fp16.onnx": lambda: scale2(TensorProto.FLOAT16, "scale2_fp16"),
     "upscale2-nearest.onnx": lambda: upscale_nearest(2),
     "upscale4-nearest.onnx": lambda: upscale_nearest(4),
+    "box-blur3.onnx": box_blur3,
     "slow-chain.onnx": slow_chain,
     "flow-constant.onnx": flow_constant,
     "flow-order.onnx": flow_order,

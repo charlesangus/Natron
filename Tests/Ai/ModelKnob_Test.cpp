@@ -208,6 +208,31 @@ TEST_F(ModelKnobTest, KnobsListTheTaskModelsAndDefaultToTheTaskDefault)
     EXPECT_TRUE(bool(std::dynamic_pointer_cast<KnobButton>(download)));
 }
 
+TEST_F(ModelKnobTest, DownloadModelIsDisabledWhileTheModelIsInstalled)
+{
+    NodePtr node = createModelNode();
+    ASSERT_TRUE(bool(node));
+    KnobIPtr download = node->getKnobByName("downloadModel");
+    ASSERT_TRUE(bool(download));
+    EXPECT_TRUE(download->isEnabled(0));
+
+    std::string error;
+    ASSERT_TRUE(_downloader->download(kModelA, &error)) << error;
+    EXPECT_FALSE(download->isEnabled(0));
+
+    ASSERT_TRUE(_downloader->remove(kModelA, &error)) << error;
+    EXPECT_TRUE(download->isEnabled(0));
+
+    ASSERT_TRUE(_downloader->download(kModelA, &error)) << error;
+    EXPECT_FALSE(download->isEnabled(0));
+    // A node made while the model is installed starts with the button disabled.
+    NodePtr second = createModelNode();
+    ASSERT_TRUE(bool(second));
+    KnobIPtr secondDownload = second->getKnobByName("downloadModel");
+    ASSERT_TRUE(bool(secondDownload));
+    EXPECT_FALSE(secondDownload->isEnabled(0));
+}
+
 TEST_F(ModelKnobTest, MissingModelSetsTheErrorAndInstallingClearsItOnTheNextRender)
 {
     NodePtr node = createModelNode();

@@ -1187,7 +1187,7 @@ KnobHelper::setAsUserKnob(bool b)
     _imp->dynamicallyCreated = b;
     KnobHolder* holder = _imp->holder.load(std::memory_order_acquire);
     if (b && holder && GraphEditRecorder::isActive()) {
-        GraphEditRecorder::onKnobListChanged(holder);
+        GraphEditRecorder::onKnobListChanged(holder, this);
     }
 }
 
@@ -9973,7 +9973,7 @@ KnobHolder::addKnob(const KnobIPtr& k)
     bumpKnobsContentGeneration(k.get());
     KnobHelper::moveHashedMetadataSourcesGeneration();
     if (k->isUserKnob() && GraphEditRecorder::isActive()) {
-        GraphEditRecorder::onKnobListChanged(this);
+        GraphEditRecorder::onKnobListChanged(this, k.get());
     }
 }
 
@@ -10002,7 +10002,7 @@ KnobHolder::insertKnob(int index,
     bumpKnobsContentGeneration(k.get());
     KnobHelper::moveHashedMetadataSourcesGeneration();
     if (k->isUserKnob() && GraphEditRecorder::isActive()) {
-        GraphEditRecorder::onKnobListChanged(this);
+        GraphEditRecorder::onKnobListChanged(this, k.get());
     }
 }
 
@@ -10018,7 +10018,7 @@ KnobHolder::removeKnobFromList(const KnobI* knob)
             bumpKnobsContentGeneration(knob);
             KnobHelper::moveHashedMetadataSourcesGeneration();
             if (knob->isUserKnob() && GraphEditRecorder::isActive()) {
-                GraphEditRecorder::onKnobListChanged(this);
+                GraphEditRecorder::onKnobListChanged(this, knob);
             }
             // ~KnobHolder only clears the knobs it still lists, and another owner may keep this one
             // alive past it; insertKnob() and addKnob() attach it again.
@@ -10128,9 +10128,11 @@ KnobHolder::deleteKnob(KnobI* knob,
         knobs = _imp->knobs;
     }
     KnobIPtr sharedKnob;
+    KnobIPtr formerParent;
     std::set<std::string> recheckNames;
     for (KnobsVec::iterator it = knobs.begin(); it != knobs.end(); ++it) {
         if (it->get() == knob) {
+            formerParent = (*it)->getParentKnob();
             if (getApp()) {
                 recheckNames.insert(knob->getName());
                 EffectInstance* effect = dynamic_cast<EffectInstance*>(this);
@@ -10158,7 +10160,7 @@ KnobHolder::deleteKnob(KnobI* knob,
     bumpKnobsContentGeneration(knob);
     KnobHelper::moveHashedMetadataSourcesGeneration();
     if (sharedKnob && sharedKnob->isUserKnob() && GraphEditRecorder::isActive()) {
-        GraphEditRecorder::onKnobListChanged(this);
+        GraphEditRecorder::onKnobListChanged(this, sharedKnob.get(), formerParent);
     }
 
     if (alsoDeleteGui && _imp->settingsPanel) {
@@ -10250,7 +10252,7 @@ KnobHolder::moveKnobOneStepUp(KnobI* knob)
     }
 
     if (moveOk && GraphEditRecorder::isActive()) {
-        GraphEditRecorder::onKnobListChanged(this);
+        GraphEditRecorder::onKnobListChanged(this, knob);
     }
 
     return moveOk;
@@ -10326,7 +10328,7 @@ KnobHolder::moveKnobOneStepDown(KnobI* knob)
     }
 
     if (moveOk && GraphEditRecorder::isActive()) {
-        GraphEditRecorder::onKnobListChanged(this);
+        GraphEditRecorder::onKnobListChanged(this, knob);
     }
 
     return moveOk;

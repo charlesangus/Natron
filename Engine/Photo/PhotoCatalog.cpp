@@ -2794,8 +2794,6 @@ PhotoCatalog::takesNeedingThumbnail(std::int64_t afterTakeId, int limit, std::ve
     if (!_db) {
         return "The photo catalog is not open";
     }
-    // Must equal PhotoThumbnailRenderer::kLongEdge; the renderer header cannot be included here.
-    static const int kTakeThumbnailLongEdge = 512;
     Statement select(_db, "SELECT t.image_id, t.id, t.latest_version FROM takes t "
                           "WHERE t.id > ?1 AND t.latest_version >= 1 "
                           "AND NOT EXISTS (SELECT 1 FROM thumbnails th WHERE th.image_id = t.image_id AND th.take_id = t.id AND th.long_edge = ?2) "

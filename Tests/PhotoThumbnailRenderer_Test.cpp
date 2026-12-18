@@ -31,6 +31,7 @@
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -169,6 +170,30 @@ protected:
     static bool processExists(qint64 pid)
     {
         return QFileInfo::exists(QStringLiteral("/proc/%1").arg(pid));
+    }
+
+    // Field n of /proc/<pid>/stat, counted from 1 as proc(5) does; empty when the process is gone.
+    static std::string procStatField(qint64 pid, int n)
+    {
+        std::ifstream file("/proc/" + std::to_string(pid) + "/stat");
+        std::string line;
+        if (!std::getline(file, line)) {
+            return std::string();
+        }
+        // The command name, field 2, is in parentheses and may hold spaces.
+        const std::string::size_type close = line.rfind(')');
+        if (close == std::string::npos) {
+            return std::string();
+        }
+        std::istringstream rest(line.substr(close + 1));
+        std::string token;
+        for (int field = 3; rest >> token; ++field) {
+            if (field == n) {
+                return token;
+            }
+        }
+
+        return std::string();
     }
 
     static double meanLuma(const QByteArray& jpeg)
@@ -725,4 +750,192 @@ TEST_F(ThumbnailRendererFixture, TheThumbnailShowsTheTakeThroughTheViewersDispla
         EXPECT_NEAR(expected, got[c], 3) << "channel " << c << " through display '" << display << "' view '" << view
                                          << "' from working space '" << working << "' (input space '" << inputSpace << "')";
     }
+}
+
+TEST_F(ThumbnailRendererFixture, AVisibleRequestIsServedBeforeWaitingBackgroundRequests)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library);
+    if (HasFatalFailure()) {
+        return;
+    }
+    std::vector<PhotoCatalog::TakeRow> takes;
+    ASSERT_EQ(std::string(), library.catalog->takesOfImage(library.imageId, &takes));
+    ASSERT_EQ(1u, takes.size());
+    const std::int64_t takeId = takes[0].id;
+
+    PhotoThumbnailRenderer renderer;
+    renderer.setBusyCheck([]() { return false; });
+    renderer.setCatalog(library.catalog.get());
+
+    std::vector<qlonglong> readyOrder;
+    QString failure;
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailReady, [&](qlonglong, qlonglong requestedTakeId, qlonglong, const QByteArray&) {
+        readyOrder.push_back(requestedTakeId);
+    });
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailFailed, [&](qlonglong, qlonglong, const QString& error) { failure = error; });
+
+    // Held, nothing is served, so both requests wait together.
+    renderer.holdCatalog(true);
+    renderer.requestBackground(library.imageId, takeId);
+    renderer.requestBackground(library.imageId, takeId);
+    EXPECT_EQ(1, renderer.backgroundQueued()) << "a second background request for the same take is dropped";
+    renderer.request(library.imageId, PhotoThumbnailRenderer::kDefaultTake);
+    renderer.holdCatalog(false);
+
+    EXPECT_TRUE(waitUntil([&]() { return readyOrder.size() >= 2 || !failure.isEmpty(); }, 240000));
+    EXPECT_TRUE(failure.isEmpty()) << failure.toStdString();
+    ASSERT_EQ(2u, readyOrder.size());
+    EXPECT_EQ(PhotoThumbnailRenderer::kDefaultTake, readyOrder[0]) << "the visible request is served first";
+    EXPECT_EQ(takeId, readyOrder[1]);
+    EXPECT_EQ(1, renderer.renderCount()) << "the background request is answered from the visible render";
+    EXPECT_EQ(0, renderer.backgroundQueued());
+
+    QObject::disconnect(&renderer, nullptr, nullptr, nullptr);
+    renderer.setCatalog(nullptr);
+}
+
+TEST_F(ThumbnailRendererFixture, BackgroundRequestsAreIgnoredWhileBackgroundWorkIsOff)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library);
+    if (HasFatalFailure()) {
+        return;
+    }
+
+    PhotoThumbnailRenderer renderer;
+    renderer.setBusyCheck([]() { return false; });
+    renderer.setCatalog(library.catalog.get());
+    renderer.setBackgroundEnabled(false);
+    EXPECT_FALSE(renderer.backgroundEnabled());
+
+    bool answered = false;
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailReady, [&](qlonglong, qlonglong, qlonglong, const QByteArray&) { answered = true; });
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailFailed, [&](qlonglong, qlonglong, const QString&) { answered = true; });
+
+    renderer.requestBackground(library.imageId, PhotoThumbnailRenderer::kDefaultTake);
+    EXPECT_EQ(0, renderer.backgroundQueued());
+    EXPECT_FALSE(waitUntil([&]() { return answered || renderer.workerStartCount() > 0; }, 1000));
+    EXPECT_EQ(0, renderer.jobsSent());
+
+    QObject::disconnect(&renderer, nullptr, nullptr, nullptr);
+    renderer.setCatalog(nullptr);
+}
+
+TEST_F(ThumbnailRendererFixture, ClearingTheBackgroundEndsItsRenderSilentlyAndVisibleRequestsStillRender)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library);
+    if (HasFatalFailure()) {
+        return;
+    }
+
+    PhotoThumbnailRenderer renderer;
+    renderer.setBusyCheck([]() { return false; });
+    renderer.setCatalog(library.catalog.get());
+
+    Outcome background;
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailReady, [&](qlonglong, qlonglong, qlonglong, const QByteArray& jpeg) {
+        background.ready = true;
+        background.jpeg = jpeg;
+    });
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailFailed, [&](qlonglong, qlonglong, const QString& error) {
+        background.failed = true;
+        background.error = error;
+    });
+
+    renderer.requestBackground(library.imageId, PhotoThumbnailRenderer::kDefaultTake);
+    ASSERT_TRUE(waitUntil([&]() { return renderer.jobsSent() >= 1 || background.ready || background.failed; }, 120000));
+    ASSERT_FALSE(background.ready) << "the take rendered before the background work could be cleared";
+    ASSERT_FALSE(background.failed) << background.error.toStdString();
+    const qint64 pid = renderer.workerPid();
+    ASSERT_GT(pid, 0);
+
+    renderer.clearBackground();
+    EXPECT_FALSE(renderer.workerRunning());
+    EXPECT_EQ(0, renderer.backgroundQueued());
+    EXPECT_TRUE(waitUntil([&]() { return !processExists(pid); }, 15000)) << "the child process " << pid << " is gone and reaped";
+    EXPECT_FALSE(waitUntil([&]() { return background.ready || background.failed; }, 1000)) << background.error.toStdString();
+    EXPECT_EQ(0, renderer.renderCount());
+    QObject::disconnect(&renderer, nullptr, nullptr, nullptr);
+
+    const Outcome visible = renderOnce(renderer, library.imageId);
+    ASSERT_TRUE(visible.ready) << visible.error.toStdString();
+    EXPECT_EQ(1, renderer.renderCount());
+    EXPECT_EQ(2, renderer.workerStartCount());
+
+    renderer.setCatalog(nullptr);
+}
+
+TEST_F(ThumbnailRendererFixture, TheChildRunsAtTheLowestPriority)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library);
+    if (HasFatalFailure()) {
+        return;
+    }
+
+    PhotoThumbnailRenderer renderer;
+    renderer.setBusyCheck([]() { return false; });
+    renderer.setCatalog(library.catalog.get());
+
+    renderer.requestBackground(library.imageId, PhotoThumbnailRenderer::kDefaultTake);
+    ASSERT_TRUE(waitUntil([&]() { return renderer.jobsSent() >= 1 || renderer.renderCount() > 0; }, 120000));
+    const qint64 pid = renderer.workerPid();
+    ASSERT_GT(pid, 0);
+    EXPECT_EQ("19", procStatField(pid, 19)) << "nice value of the child " << pid;
+
+    renderer.setCatalog(nullptr);
+}
+
+TEST_F(ThumbnailRendererFixture, ABusyViewerStopsABackgroundRenderAndClearingEndsTheStoppedChild)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library);
+    if (HasFatalFailure()) {
+        return;
+    }
+
+    bool viewerBusy = false;
+    PhotoThumbnailRenderer renderer;
+    renderer.setBusyCheck([&]() { return viewerBusy; });
+    renderer.setCatalog(library.catalog.get());
+
+    Outcome outcome;
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailReady, [&](qlonglong, qlonglong, qlonglong, const QByteArray&) { outcome.ready = true; });
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailFailed, [&](qlonglong, qlonglong, const QString& error) {
+        outcome.failed = true;
+        outcome.error = error;
+    });
+
+    renderer.requestBackground(library.imageId, PhotoThumbnailRenderer::kDefaultTake);
+    ASSERT_TRUE(waitUntil([&]() { return renderer.jobsSent() >= 1 || outcome.ready || outcome.failed; }, 120000));
+    ASSERT_FALSE(outcome.ready) << "the take rendered before the viewer could turn busy";
+    ASSERT_FALSE(outcome.failed) << outcome.error.toStdString();
+    const qint64 pid = renderer.workerPid();
+    ASSERT_GT(pid, 0);
+
+    viewerBusy = true;
+    EXPECT_TRUE(waitUntil([&]() { return procStatField(pid, 3) == "T" || outcome.ready; }, 10000));
+    ASSERT_FALSE(outcome.ready) << "the take rendered before the child was stopped";
+    EXPECT_EQ("T", procStatField(pid, 3)) << "state of the child " << pid;
+
+    renderer.clearBackground();
+    EXPECT_FALSE(renderer.workerRunning());
+    EXPECT_TRUE(waitUntil([&]() { return !processExists(pid); }, 15000)) << "the stopped child " << pid << " is gone and reaped";
+    EXPECT_FALSE(outcome.failed) << outcome.error.toStdString();
+    EXPECT_FALSE(outcome.ready);
+
+    QObject::disconnect(&renderer, nullptr, nullptr, nullptr);
+    renderer.setCatalog(nullptr);
 }

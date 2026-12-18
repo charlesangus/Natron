@@ -62,6 +62,9 @@ public:
     /// Bumped whenever the schema changes; a catalog with another version is refused, not migrated.
     static constexpr int kSchemaVersion = 3;
 
+    /// The long edge, in pixels, of the take thumbnails the Library shows.
+    static constexpr int kTakeThumbnailLongEdge = 512;
+
     /// Including the dot.
     static const char* extension();
 

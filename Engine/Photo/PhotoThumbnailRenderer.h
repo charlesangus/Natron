@@ -47,10 +47,9 @@
 #include <QtCore/QTimer>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Photo/PhotoCatalog.h"
 
 NATRON_NAMESPACE_ENTER
-
-class PhotoCatalog;
 
 /**
  * @brief Renders the take of a catalog image through its graph in a hidden NatronRenderer child
@@ -82,12 +81,18 @@ class PhotoCatalog;
  * is busy (an import holds it) defers the request or the store. Renders wait while a viewer of
  * any open project is rendering; a child already working on a take is stopped (SIGSTOP) until the
  * viewer is done, and the time it spends stopped does not count against its time limit.
+ *
+ * Background requests fill in thumbnails nobody is looking at. They wait in their own unbounded
+ * queue, oldest first, and one is served only when no visible request waits; a visible request
+ * that arrives during a background render waits for it to end. Turning background work off or
+ * clearing it drops the background queue and kills the child when it is rendering a background
+ * request, without reporting a failure.
  **/
 class PhotoThumbnailRenderer : public QObject {
     Q_OBJECT
 
 public:
-    static constexpr int kLongEdge = 512;
+    static constexpr int kLongEdge = PhotoCatalog::kTakeThumbnailLongEdge;
     static constexpr std::int64_t kDefaultTake = -1;
     static constexpr int kDefaultIdleTimeoutMs = 20000;
     static constexpr int kMaxStartFailures = 3;
@@ -103,6 +108,22 @@ public:
     /// Queues a request; one already queued or running for the same image and take is kept.
     /// Newest requests are served first.
     void request(std::int64_t imageId, std::int64_t takeId);
+
+    /// Queues a background request, served oldest first and only while no visible request waits.
+    /// Dropped when the same image and take is already queued, deferred or being worked on, and
+    /// ignored while background work is off. A later request() for it makes it visible.
+    void requestBackground(std::int64_t imageId, std::int64_t takeId);
+
+    /// On by default. Turning it off clears the background work, as clearBackground() does.
+    void setBackgroundEnabled(bool enabled);
+    bool backgroundEnabled() const { return _backgroundEnabled; }
+
+    /// Forgets every background request and ends a background render under way. Nothing is
+    /// reported for the requests dropped.
+    void clearBackground();
+
+    /// Background requests waiting, including those set aside while a viewer renders.
+    int backgroundQueued() const;
 
     /// While held, the renderer makes no catalog call: requests wait in the queue and finished
     /// renders wait to be stored, so a worker's preemptible read (the Library's listing load) is
@@ -162,6 +183,7 @@ private:
         std::int64_t imageId = 0;
         std::int64_t takeId = kDefaultTake;
         int workerDeaths = 0;
+        bool background = false;
     };
 
     struct Resolved {
@@ -193,6 +215,9 @@ private:
     void pump();
     void schedulePump(int delayMs);
     bool serveNext();
+    bool hasBackground() const { return !_backgroundPending.empty(); }
+    bool takeBackground(Request* out);
+    void cancelActiveBackground();
     bool proceed();
     std::string locate(const Request& request, Resolved* out);
     void onKeyComputed(std::uint64_t generation, const std::string& file, std::int64_t mtime, std::int64_t size, const std::string& key, const std::string& error);
@@ -227,6 +252,10 @@ private:
     std::shared_ptr<std::atomic<bool>> _hashCancel = std::make_shared<std::atomic<bool>>(false);
     std::deque<Request> _queue;
     std::set<std::pair<std::int64_t, std::int64_t>> _queued;
+    // Entries whose pair has left _backgroundPending were made visible or dropped and are skipped.
+    std::deque<Request> _backgroundQueue;
+    std::set<std::pair<std::int64_t, std::int64_t>> _backgroundPending;
+    bool _backgroundEnabled = true;
     Stage _stage = eIdle;
     Request _activeRequest;
     bool _activeRequestedAgain = false;

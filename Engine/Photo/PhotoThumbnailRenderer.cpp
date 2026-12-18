@@ -159,6 +159,8 @@ PhotoThumbnailRenderer::setCatalog(PhotoCatalog* catalog)
     _catalog = catalog;
     _queue.clear();
     _queued.clear();
+    _backgroundQueue.clear();
+    _backgroundPending.clear();
     _deferred.clear();
     _activeRequestedAgain = false;
     _errors.clear();
@@ -197,11 +199,19 @@ PhotoThumbnailRenderer::request(std::int64_t imageId, std::int64_t takeId)
         return;
     }
     if (_stage != eIdle && _activeRequest.imageId == imageId && _activeRequest.takeId == takeId) {
+        _activeRequest.background = false;
         _activeRequestedAgain = true;
 
         return;
     }
-    if (!_queued.insert(std::make_pair(imageId, takeId)).second) {
+    const std::pair<std::int64_t, std::int64_t> key(imageId, takeId);
+    if (!_queued.insert(key).second && _backgroundPending.erase(key) == 0) {
+        for (Request& deferred : _deferred) {
+            if (deferred.imageId == imageId && deferred.takeId == takeId) {
+                deferred.background = false;
+            }
+        }
+
         return;
     }
     Request r;
@@ -215,6 +225,108 @@ PhotoThumbnailRenderer::request(std::int64_t imageId, std::int64_t takeId)
     if (_stage == eIdle) {
         schedulePump(0);
     }
+}
+
+void
+PhotoThumbnailRenderer::requestBackground(std::int64_t imageId, std::int64_t takeId)
+{
+    if (!_catalog || !_backgroundEnabled) {
+        return;
+    }
+    if (_stage != eIdle && _activeRequest.imageId == imageId && _activeRequest.takeId == takeId) {
+        return;
+    }
+    const std::pair<std::int64_t, std::int64_t> key(imageId, takeId);
+    if (!_queued.insert(key).second) {
+        return;
+    }
+    Request r;
+    r.imageId = imageId;
+    r.takeId = takeId;
+    r.background = true;
+    _backgroundQueue.push_back(r);
+    _backgroundPending.insert(key);
+    if (_stage == eIdle) {
+        schedulePump(0);
+    }
+}
+
+void
+PhotoThumbnailRenderer::setBackgroundEnabled(bool enabled)
+{
+    _backgroundEnabled = enabled;
+    if (!enabled) {
+        clearBackground();
+    }
+}
+
+void
+PhotoThumbnailRenderer::clearBackground()
+{
+    for (const std::pair<std::int64_t, std::int64_t>& key : _backgroundPending) {
+        _queued.erase(key);
+    }
+    _backgroundPending.clear();
+    _backgroundQueue.clear();
+    std::vector<Request> kept;
+    for (const Request& deferred : _deferred) {
+        if (deferred.background) {
+            _queued.erase(std::make_pair(deferred.imageId, deferred.takeId));
+        } else {
+            kept.push_back(deferred);
+        }
+    }
+    _deferred.swap(kept);
+    if (_stage != eIdle && _activeRequest.background) {
+        cancelActiveBackground();
+    }
+}
+
+int
+PhotoThumbnailRenderer::backgroundQueued() const
+{
+    int count = static_cast<int>(_backgroundPending.size());
+    for (const Request& deferred : _deferred) {
+        if (deferred.background) {
+            ++count;
+        }
+    }
+
+    return count;
+}
+
+// Ends the active background request without reporting it. A child working on it is killed rather
+// than left to finish, so turning background work off frees the machine at once.
+void
+PhotoThumbnailRenderer::cancelActiveBackground()
+{
+    _activeRequestedAgain = false;
+    if (_stage == eWaitingForWorker || _stage == eRendering) {
+        continueWorker();
+        retireWorker(true);
+    }
+    finishActive();
+}
+
+bool
+PhotoThumbnailRenderer::takeBackground(Request* out)
+{
+    if (_backgroundPending.empty()) {
+        _backgroundQueue.clear();
+
+        return false;
+    }
+    while (!_backgroundQueue.empty()) {
+        const Request r = _backgroundQueue.front();
+        _backgroundQueue.pop_front();
+        if (_backgroundPending.erase(std::make_pair(r.imageId, r.takeId)) != 0) {
+            *out = r;
+
+            return true;
+        }
+    }
+
+    return false;
 }
 
 bool
@@ -264,8 +376,14 @@ void
 PhotoThumbnailRenderer::retry(const Request& request, int delayMs)
 {
     _activeRequestedAgain = false;
-    if (_queued.insert(std::make_pair(request.imageId, request.takeId)).second) {
-        _queue.push_back(request);
+    const std::pair<std::int64_t, std::int64_t> key(request.imageId, request.takeId);
+    if (_queued.insert(key).second) {
+        if (request.background) {
+            _backgroundQueue.push_front(request);
+            _backgroundPending.insert(key);
+        } else {
+            _queue.push_back(request);
+        }
     }
     _stage = eIdle;
     unwatchJob();
@@ -360,25 +478,34 @@ PhotoThumbnailRenderer::pump()
     if (!_catalog || _stage != eIdle) {
         return;
     }
-    if (_queue.empty()) {
-        if (_deferred.empty()) {
-            return;
-        }
+    if (_queue.empty() && !_deferred.empty()) {
         if (_busyCheck && _busyCheck()) {
             _pumpTimer.start(kViewerRetryMs);
 
             return;
         }
-        // Newest first, as they were set aside.
+        // Newest first, as they were set aside; background ones go back ahead of the background queue.
         for (auto it = _deferred.rbegin(); it != _deferred.rend(); ++it) {
-            _queue.push_back(*it);
+            if (it->background) {
+                _backgroundQueue.push_front(*it);
+                _backgroundPending.insert(std::make_pair(it->imageId, it->takeId));
+            } else {
+                _queue.push_back(*it);
+            }
         }
         _deferred.clear();
+    }
+    if (_queue.empty() && !hasBackground()) {
+        return;
     }
 
     QElapsedTimer budget;
     budget.start();
-    while (_catalog && _stage == eIdle && !_queue.empty() && budget.elapsed() < kPumpBudgetMs) {
+    while (_catalog && _stage == eIdle && budget.elapsed() < kPumpBudgetMs) {
+        // Background work waits while anything is set aside for a viewer, so it is not set aside too.
+        if (_queue.empty() && (!_deferred.empty() || !hasBackground())) {
+            break;
+        }
         if (!serveNext()) {
             return;
         }
@@ -386,7 +513,7 @@ PhotoThumbnailRenderer::pump()
     if (!_catalog || _stage != eIdle) {
         return;
     }
-    if (!_queue.empty()) {
+    if (!_queue.empty() || (_deferred.empty() && hasBackground())) {
         schedulePump(0);
     } else if (!_deferred.empty()) {
         // Overrides an immediate pump asked for during the loop, which would only set the same requests aside again.
@@ -398,8 +525,13 @@ PhotoThumbnailRenderer::pump()
 bool
 PhotoThumbnailRenderer::serveNext()
 {
-    const Request request = _queue.back();
-    _queue.pop_back();
+    Request request;
+    if (!_queue.empty()) {
+        request = _queue.back();
+        _queue.pop_back();
+    } else if (!takeBackground(&request)) {
+        return true;
+    }
     _queued.erase(std::make_pair(request.imageId, request.takeId));
     _activeRequest = request;
     _activeResolved = Resolved();
@@ -552,6 +684,8 @@ PhotoThumbnailRenderer::finishActive()
         schedulePump(0);
     } else if (!_deferred.empty()) {
         schedulePump(kViewerRetryMs);
+    } else if (hasBackground()) {
+        schedulePump(0);
     } else if (_worker) {
         _idleTimer.start(_idleMs);
     }
@@ -888,7 +1022,7 @@ PhotoThumbnailRenderer::workerPid() const
 void
 PhotoThumbnailRenderer::onIdle()
 {
-    if (_stage == eIdle && _queue.empty()) {
+    if (_stage == eIdle && _queue.empty() && !hasBackground()) {
         retireWorker(false);
     }
 }

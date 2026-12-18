@@ -348,3 +348,4 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
   - **Clip:** works on the matte held to [0,1]. Screen replace adds colour where the clip raises the matte, and scales it where the clip lowers it.
   - **Source alpha:** clamped to [0,1], like the masks.
   - **Outside Component:** sits at the top level, after the Inside Mask group.
+- 2026-12-18 — Gate 50329583412 on 01e3dd01be passed 8/9 targeted suites. Everything compiles. The phase 317.1 and 317.2 gates are green: KeyerFinish, ColorDifferenceMath, NativeColorDifferenceKeyer, NativeColorDifferenceKeyerGpu (lavapipe parity at the arithmetic class), NativeGolden and NativePluginList. ScreenKeyerMath and NativeScreenKeyer pass too. `NativeScreenPlateTest.FillsTheForegroundWithTheScreen` fails, and a fix is in progress.

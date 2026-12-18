@@ -1032,7 +1032,8 @@ enum SceneValueSource {
     eSceneValueSourceDefault,
     eSceneValueSourceTimeSamples,
     eSceneValueSourceValueClips,
-    eSceneValueSourceSpline
+    eSceneValueSourceSpline,
+    eSceneValueSourceComputed
 };
 
 struct ScenePrimAttribute {
@@ -1040,6 +1041,46 @@ struct ScenePrimAttribute {
     PXR_NS::VtValue value;
     SceneValueSource source = eSceneValueSourceNone;
     SceneAuthor author;
+    // An authored None, as a default or as a time sample, which hides every weaker opinion. A
+    // schema fallback can still give the value.
+    bool blocked = false;
+};
+
+enum SceneComputedValue {
+    eSceneComputedWorldTransform,
+    eSceneComputedLocalTransform,
+    eSceneComputedVisibility,
+    eSceneComputedPurpose,
+    eSceneComputedMaterialAllPurposes,
+    eSceneComputedMaterialPreview
+};
+
+struct SceneComputedBounds {
+    // Empty when the prim holds no geometry.
+    PXR_NS::GfRange3d world;
+    PXR_NS::GfRange3d local;
+    // Left out what sits below payloads that are not loaded.
+    bool loadedPrimsOnly = false;
+};
+
+struct SceneTimeSample {
+    double frame = 0.;
+    double timeCode = 0.;
+    PXR_NS::VtValue value;
+    SceneValueSource source = eSceneValueSourceNone;
+};
+
+struct SceneLayerStackRow {
+    int depth = 0;
+    // A row heading one arc's layer stack, which names no layer itself.
+    bool isArc = false;
+    ScenePrimArc::Type arcType = ScenePrimArc::eRoot;
+    std::string arcTarget;
+    std::string layerIdentifier;
+    NodePtr owner;
+    double offset = 0.;
+    double scale = 1.;
+    bool holdsSpec = false;
 };
 
 struct ScenePrimRelationship {
@@ -1079,6 +1120,60 @@ bool readAttribute(const SceneStage& stage,
 std::vector<std::string> getRelationshipNames(const SceneStage& stage,
                                               const std::string& primPath);
 
+/**
+ * @brief What USD derives for the prim at primPath rather than reads from an attribute: its
+ * transforms, its inherited visibility and purpose, and the material bound to it. The value is a
+ * GfMatrix4d, a TfToken, or the material's path as a string (empty when none is bound). Returns
+ * false for a value the prim cannot have: transforms need an xformable prim, the rest an imageable
+ * one. Bounds are computeBounds()'s.
+ **/
+bool readComputed(const SceneStage& stage,
+                  const std::string& primPath,
+                  double frame,
+                  double framesPerSecond,
+                  SceneComputedValue which,
+                  ScenePrimAttribute* attribute);
+
+// Whether computeBounds() can find geometry for the prim at primPath, without computing anything.
+bool mayHaveBounds(const SceneStage& stage,
+                   const std::string& primPath);
+
+/**
+ * @brief The bounds of the prim at primPath over the default and render purposes, in world space
+ * and in its own space, at timeCode. Never loads a payload. A bound walks every prim below, so a
+ * caller runs this on a stage no one waits for, such as a SceneQueryPool lease, rather than under
+ * a viewer's lock. Polls cancelled between subtrees and returns false once it is set; leaves the
+ * ranges empty for a prim that is not xformable or holds no geometry.
+ **/
+bool computeBounds(const PXR_NS::UsdStageRefPtr& stage,
+                   const std::string& primPath,
+                   double timeCode,
+                   const std::function<bool()>& cancelled,
+                   SceneComputedBounds* bounds);
+
+/**
+ * @brief Splits a GfMatrix4d value into translate, rotate (XYZ, in degrees) and scale, each a
+ * GfVec3d. False when value holds no matrix. A singular matrix, such as one scaled to zero on an
+ * axis, has no rotation to extract: rotate and scale are then left empty.
+ **/
+bool decomposeTransform(const PXR_NS::VtValue& value,
+                        PXR_NS::VtValue* translate,
+                        PXR_NS::VtValue* rotate,
+                        PXR_NS::VtValue* scale);
+
+// The stage time codes of the attribute's samples, value clips included, earliest first.
+std::vector<double> getTimeSampleCodes(const SceneStage& stage,
+                                       const std::string& primPath,
+                                       const std::string& name);
+
+// The samples at timeCodes, which a caller passes a slice at a time so each read stays short.
+bool readTimeSamples(const SceneStage& stage,
+                     const std::string& primPath,
+                     const std::string& name,
+                     const std::vector<double>& timeCodes,
+                     double framesPerSecond,
+                     std::vector<SceneTimeSample>* samples);
+
 bool readRelationship(const SceneStage& stage,
                       const std::string& primPath,
                       const std::string& name,
@@ -1088,9 +1183,42 @@ bool readMetadata(const SceneStage& stage,
                   const std::string& primPath,
                   ScenePrimMetadata* metadata);
 
+bool readPropertyMetadata(const SceneStage& stage,
+                          const std::string& primPath,
+                          const std::string& name,
+                          ScenePrimMetadata* metadata);
+
 bool getPrimComposition(const SceneStage& stage,
                         const std::string& primPath,
                         ScenePrimComposition* composition);
+
+/**
+ * @brief The stage's layer stack as rows of a tree, strongest first: the session layer, then the
+ * root layer, each followed by the sublayers nested under it, as composition used them (muted
+ * layers left out). A layer holding a spec for the prim at primPath is marked; primPath may be
+ * empty.
+ **/
+void getStageLayerStackRows(const PXR_NS::UsdStageRefPtr& stage,
+                            const std::string& primPath,
+                            std::vector<SceneLayerStackRow>* rows);
+
+void getStageLayerStackRows(const SceneStage& stage,
+                            const std::string& primPath,
+                            std::vector<SceneLayerStackRow>* rows);
+
+/**
+ * @brief The layers each arc of the prim at primPath brings in, strongest first: per arc a header
+ * row and then that arc's layer stack, an arc whose layer stack an earlier one already listed left
+ * out. An instance proxy's arcs are its prototype's. Runs one composition query, which a caller
+ * should not repeat per arc.
+ **/
+void getArcLayerStackRows(const PXR_NS::UsdStageRefPtr& stage,
+                          const std::string& primPath,
+                          std::vector<SceneLayerStackRow>* rows);
+
+void getArcLayerStackRows(const SceneStage& stage,
+                          const std::string& primPath,
+                          std::vector<SceneLayerStackRow>* rows);
 
 bool getPrimOpinions(const SceneStage& stage,
                      const std::string& primPath,

@@ -985,7 +985,7 @@ future core work has solid ground to build on.
 | M925 | UDIM Files In Cycles | todo | M426 |  | E9 |  |  | [M925-udim-files-in-cycles.md](PLAN/MILESTONES/M925-udim-files-in-cycles.md) |
 | M926 | Geometry Display Review Follow-ups | todo | - |  | E9 |  |  | [M926-geometry-display-review-follow-ups.md](PLAN/MILESTONES/M926-geometry-display-review-follow-ups.md) |
 | M927 | Asynchronous Viewer Hover Picks | todo | - |  | E9 |  |  | [M927-asynchronous-viewer-hover-picks.md](PLAN/MILESTONES/M927-asynchronous-viewer-hover-picks.md) |
-| M928 | Pyro Guides After Undo | todo | - |  | E22 |  |  | [M928-pyro-guides-after-undo.md](PLAN/MILESTONES/M928-pyro-guides-after-undo.md) |
+| M928 | ~~Pyro Guides After Undo~~ | cancelled | - |  | E22 |  |  | [M928-pyro-guides-after-undo.md](PLAN/MILESTONES/M928-pyro-guides-after-undo.md) |
 | M929 | Pyro Volume Material Shadows | todo | M893 |  | E22 | F35 |  | [M929-pyro-volume-material-shadows.md](PLAN/MILESTONES/M929-pyro-volume-material-shadows.md) |
 | M930 | Viewer Purpose Defaults | todo | - |  | E9 |  |  | [M930-viewer-purpose-defaults.md](PLAN/MILESTONES/M930-viewer-purpose-defaults.md) |
 | M931 | GPU Tracer Points Memory Budget | todo | - |  | E19 |  |  | [M931-gpu-tracer-points-memory-budget.md](PLAN/MILESTONES/M931-gpu-tracer-points-memory-budget.md) |
@@ -993,7 +993,7 @@ future core work has solid ground to build on.
 | M933 | Live Paint Latency Targets | todo | - |  | E9 |  |  | [M933-live-paint-latency-targets.md](PLAN/MILESTONES/M933-live-paint-latency-targets.md) |
 | M934 | LensFlare GPU Depth Visibility | todo | M467 |  | E3 |  |  | [M934-lensflare-gpu-depth-visibility.md](PLAN/MILESTONES/M934-lensflare-gpu-depth-visibility.md) |
 | M935 | Island Ray Cast Timing Bench | todo | - |  | E9 |  |  | [M935-island-ray-cast-timing-bench.md](PLAN/MILESTONES/M935-island-ray-cast-timing-bench.md) |
-| M936 | 3D View Shows Only Current-Camera Frames | todo | - |  | E9 |  |  | [M936-3d-view-shows-only-current-camera-frames.md](PLAN/MILESTONES/M936-3d-view-shows-only-current-camera-frames.md) |
+| M936 | 3D View Shows Only Current-Camera Frames | todo | - |  | E9 |  | response | [M936-3d-view-shows-only-current-camera-frames.md](PLAN/MILESTONES/M936-3d-view-shows-only-current-camera-frames.md) |
 | M937 | Texture Paint Sharpen Button | todo | - |  | E9 |  |  | [M937-texture-paint-sharpen-button.md](PLAN/MILESTONES/M937-texture-paint-sharpen-button.md) |
 | M938 | Paint Preview Follows Upstream Rewiring | todo | - |  | E9 |  |  | [M938-paint-preview-follows-upstream-rewiring.md](PLAN/MILESTONES/M938-paint-preview-follows-upstream-rewiring.md) |
 | M939 | Cubic Curve Slopes Independent Of Edit Order | todo | M369 |  | E14 |  |  | [M939-cubic-curve-slopes-independent-of-edit-order.md](PLAN/MILESTONES/M939-cubic-curve-slopes-independent-of-edit-order.md) |
@@ -1106,6 +1106,7 @@ future core work has solid ground to build on.
 
 # Open questions
 
+- **M936 - 3D View Shows Only Current-Camera Frames (2026-12-18):** while a frame is pending, should the grey stand-in boxes also appear when Scene Stand-In Mode is Off, so Off no longer means "the last frame stays up"? Recommended: no. With Off, a pending frame shows the background colour with the grid, guides and handles at the current camera. Off users then see a bare view during a slow frame, where today they see a wrong one.
 - **M491 - Extra Input Picker is blocked on M550 - Classic Graph Shift-Drop Creation landing (user, 2026-12-18, UAT):** M491 is being redesigned as one post-connect shift-scroll cycle that replaces its picker and folds in M550's `ConnectorCycle`, so it waits for M550 to merge, then is re-elaborated. The decisions are in M491's file.
 
 

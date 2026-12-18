@@ -26,6 +26,11 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
   - approach: Explosion toolset → GeoFileCache headless for 48 frames → GeoToUSD + USDVolumeMaterial Blackbody → Storm frame 24.
   - verify: the headless cache equals the interactive result hash for hash; renders go to the user.
   - size: M
+- [ ] M896.P1.T4 — Guide survives undo
+  - files: `Tests/gui/m896_pyro_explosion.py`
+  - approach: With Export Guide Field on, solve a few frames, change a solver knob, undo, and check the exported `<scriptName>_guide` field is drawn again without Reset Simulation. This replaces M928 - Pyro Guides After Undo, cancelled once M884 removes the old guide path.
+  - verify: the guide field is present and drawn after the undo, and the GUI script check passes.
+  - size: M
 - [ ] M896.P1.T3 — UAT steps rewrite
   - files: `build/appimages/Natron-f35-pyro.md`
   - approach: Rewrite fresh for the input-chain shape. Sections:

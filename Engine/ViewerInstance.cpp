@@ -4001,7 +4001,7 @@ ViewerInstance::setupMinimalUpdateViewerParams(const SequenceTime time,
     outArgs->params->displayProcessor = getDisplayProcessor();
 
     // Flag that we are going to render
-    outArgs->isRenderingFlag = std::make_shared<RenderingFlagSetter>( getNode() );
+    outArgs->isRenderingFlag = std::make_shared<RenderingFlagSetter>(getNode(), abortInfo);
 
     return true;
 } // ViewerInstance::setupMinimalUpdateViewerParams

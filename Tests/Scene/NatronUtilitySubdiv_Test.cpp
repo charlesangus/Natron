@@ -2066,7 +2066,7 @@ TEST(NatronUtilitySubdivRender, ADicedSphereShowsNoCracksOnTheCpu)
 #ifdef NATRON_HAVE_GPU
 TEST(NatronUtilitySubdivRender, ADicedSphereShowsNoCracksOnTheGpu)
 {
-    SubdivGpuRuntime runtime;
+    UtilityGpuRuntime runtime;
 
     GPUTEST_DEVICE_OR_SKIP(runtime.unavailable.empty(), runtime.unavailable);
 

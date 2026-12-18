@@ -1,0 +1,361 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <cmath>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <QString>
+
+#include "BaseTest.h"
+
+#include "Engine/Geo/GeoOpenVDBLevelSetTools.h"
+
+#include "Engine/AppManager.h"
+#include "Engine/Geo/GeoVDB.h"
+#include "Engine/Geo/Sparse/SparseTileFilter.h"
+#include "Engine/GeoDetail.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/VolumeBlur.h"
+#include "Engine/Nodes/Geometry/VolumeSharpen.h"
+
+NATRON_NAMESPACE_USING
+
+namespace {
+
+GeoDetail
+detailWith(const std::vector<std::pair<std::string, GeoVDBGridBaseConstPtr>>& grids)
+{
+    GeoDetailBuilder b;
+    for (const auto& g : grids) {
+        geoAppendVDB(b, g.second, g.first);
+    }
+
+    return b.finish();
+}
+
+GeoVDBGridBaseConstPtr
+findVDB(const GeoDetail& d,
+        const std::string& name)
+{
+    GeoVDBGridBaseConstPtr found;
+    d.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        if (!found && (d.primitiveType(prim) == eGeoPrimitiveVDB) && (geoVDBName(d, prim) == name)) {
+            found = geoVDBGrid(d, prim);
+        }
+    });
+
+    return found;
+}
+
+/** A fog grid, background 0, with @p values at index coordinates, on 0.5 voxels moved by (1, 2, 3). */
+openvdb::FloatGrid::Ptr
+fog(const std::vector<std::pair<openvdb::Coord, float>>& values)
+{
+    geoInitializeOpenVDB();
+    openvdb::FloatGrid::Ptr grid = openvdb::FloatGrid::create(0.f);
+    grid->setGridClass(openvdb::GRID_FOG_VOLUME);
+    openvdb::math::Transform::Ptr xform = openvdb::math::Transform::createLinearTransform(0.5);
+    xform->postTranslate(openvdb::Vec3d(1., 2., 3.));
+    grid->setTransform(xform);
+    for (const auto& v : values) {
+        grid->tree().setValue(v.first, v.second);
+    }
+
+    return grid;
+}
+
+// The blur of a single @p value at @p at, by the separable weights.
+double
+expectedDelta(const SparseTileBlurSettings& s,
+              const openvdb::Coord& at,
+              const openvdb::Coord& ijk,
+              double value)
+{
+    double out = value;
+    for (int a = 0; a < 3; ++a) {
+        const std::vector<float> w = sparseTileFilterWeights(s.kernel, s.radius[static_cast<std::size_t>(a)]);
+        const int n = (static_cast<int>(w.size()) - 1) / 2;
+        const int d = ijk[a] - at[a];
+        out *= (std::abs(d) <= n) ? (double)w[static_cast<std::size_t>(d + n)] : 0.;
+    }
+
+    return out;
+}
+
+} // anonymous namespace
+
+TEST(VolumeFilterNodesTest, BlurKeepsTheGridMetadata)
+{
+    const openvdb::FloatGrid::Ptr density = fog({ { openvdb::Coord(3, 4, 5), 2.f } });
+    density->insertMeta("source", openvdb::StringMetadata("sim"));
+    const GeoDetail input = detailWith({ { "density", density } });
+    VolumeFilterParams params;
+    GeoDetailBuilder b(input);
+    std::string error;
+    ASSERT_TRUE(VolumeBlur::apply(b, params, nullptr, nullptr, &error)) << error;
+    const GeoVDBGridBaseConstPtr out = findVDB(b.finish(), "density");
+    ASSERT_NE(out, nullptr);
+    EXPECT_NE(out, GeoVDBGridBaseConstPtr(density));
+    EXPECT_TRUE(out->isType<openvdb::FloatGrid>());
+    EXPECT_EQ(out->getName(), "density");
+    EXPECT_EQ(out->getGridClass(), openvdb::GRID_FOG_VOLUME);
+    EXPECT_TRUE(out->transform() == density->transform());
+    const openvdb::StringMetadata::ConstPtr source = out->getMetadata<openvdb::StringMetadata>("source");
+    ASSERT_NE(source, nullptr);
+    EXPECT_EQ(source->value(), "sim");
+}
+
+TEST(VolumeFilterNodesTest, BlurValuesMatchTheKernelAcrossTileSeams)
+{
+    const openvdb::Coord at(3, 4, 5);
+    for (SparseTileFilterKernel kernel : { SparseTileFilterKernel::eBox, SparseTileFilterKernel::eGaussian }) {
+        VolumeFilterParams params;
+        params.kernel = kernel;
+        params.radius = 5.;
+        GeoDetailBuilder b(detailWith({ { "density", fog({ { at, 2.f } }) } }));
+        std::string error;
+        ASSERT_TRUE(VolumeBlur::apply(b, params, nullptr, nullptr, &error)) << error;
+        const openvdb::FloatGrid::ConstPtr out = openvdb::gridConstPtrCast<openvdb::FloatGrid>(findVDB(b.finish(), "density"));
+        ASSERT_NE(out, nullptr);
+        SparseTileBlurSettings s;
+        s.kernel = kernel;
+        s.radius = { 5., 5., 5. };
+        const openvdb::FloatGrid::ConstAccessor acc = out->getConstAccessor();
+        double total = 0.;
+        for (int i = -3; i <= 9; ++i) {
+            for (int j = -2; j <= 10; ++j) {
+                for (int k = -1; k <= 11; ++k) {
+                    const openvdb::Coord ijk(i, j, k);
+                    ASSERT_NEAR(acc.getValue(ijk), expectedDelta(s, at, ijk, 2.), 1e-6) << i << " " << j << " " << k;
+                    total += acc.getValue(ijk);
+                }
+            }
+        }
+        EXPECT_NEAR(total, 2., 1e-4);
+    }
+}
+
+TEST(VolumeFilterNodesTest, AWorldRadiusIsDividedByTheVoxelSize)
+{
+    const openvdb::Coord at(3, 4, 5);
+    VolumeFilterParams voxels;
+    voxels.radius = 2.;
+    VolumeFilterParams world = voxels;
+    world.radius = 1.;
+    world.radiusUnits = eVolumeFilterRadiusUnitsWorld;
+    GeoDetailBuilder a(detailWith({ { "density", fog({ { at, 2.f } }) } }));
+    GeoDetailBuilder b(detailWith({ { "density", fog({ { at, 2.f } }) } }));
+    std::string error;
+    ASSERT_TRUE(VolumeBlur::apply(a, voxels, nullptr, nullptr, &error)) << error;
+    ASSERT_TRUE(VolumeBlur::apply(b, world, nullptr, nullptr, &error)) << error;
+    const openvdb::FloatGrid::ConstPtr x = openvdb::gridConstPtrCast<openvdb::FloatGrid>(findVDB(a.finish(), "density"));
+    const openvdb::FloatGrid::ConstPtr y = openvdb::gridConstPtrCast<openvdb::FloatGrid>(findVDB(b.finish(), "density"));
+    ASSERT_NE(x, nullptr);
+    ASSERT_NE(y, nullptr);
+    for (int d = -3; d <= 3; ++d) {
+        const openvdb::Coord ijk(3 + d, 4, 5 - d);
+        EXPECT_EQ(x->tree().getValue(ijk), y->tree().getValue(ijk));
+    }
+    EXPECT_GT(x->tree().getValue(openvdb::Coord(5, 4, 5)), 0.f);
+}
+
+TEST(VolumeFilterNodesTest, VectorAndDoubleGridsKeepTheirTypes)
+{
+    geoInitializeOpenVDB();
+    const openvdb::Coord at(3, 4, 5);
+    openvdb::Vec3fGrid::Ptr vel = openvdb::Vec3fGrid::create(openvdb::Vec3f(0.f));
+    vel->tree().setValue(at, openvdb::Vec3f(1.f, 2.f, -3.f));
+    openvdb::DoubleGrid::Ptr heat = openvdb::DoubleGrid::create(0.);
+    heat->tree().setValue(at, 4.);
+    VolumeFilterParams params;
+    params.kernel = SparseTileFilterKernel::eBox;
+    GeoDetailBuilder b(detailWith({ { "vel", vel }, { "heat", heat } }));
+    std::string error;
+    ASSERT_TRUE(VolumeBlur::apply(b, params, nullptr, nullptr, &error)) << error;
+    const GeoDetail out = b.finish();
+    const openvdb::Vec3fGrid::ConstPtr v = openvdb::gridConstPtrCast<openvdb::Vec3fGrid>(findVDB(out, "vel"));
+    const openvdb::DoubleGrid::ConstPtr h = openvdb::gridConstPtrCast<openvdb::DoubleGrid>(findVDB(out, "heat"));
+    ASSERT_NE(v, nullptr);
+    ASSERT_NE(h, nullptr);
+    const openvdb::Coord near(4, 3, 5);
+    const openvdb::Vec3f got = v->tree().getValue(near);
+    EXPECT_NEAR(got.x(), 1. / 27., 1e-6);
+    EXPECT_NEAR(got.y(), 2. / 27., 1e-6);
+    EXPECT_NEAR(got.z(), -3. / 27., 1e-6);
+    EXPECT_NEAR(h->tree().getValue(near), 4. / 27., 1e-6);
+}
+
+TEST(VolumeFilterNodesTest, LevelSetsAreRefusedWithAMessage)
+{
+    geoInitializeOpenVDB();
+    const openvdb::FloatGrid::Ptr surface = openvdb::tools::createLevelSetSphere<openvdb::FloatGrid>(1.f, openvdb::Vec3f(0.f), 0.1f);
+    const GeoDetail input = detailWith({ { "surface", surface } });
+    std::string error;
+
+    VolumeFilterParams params;
+    GeoDetailBuilder b(input);
+    VDBNotes notes;
+    ASSERT_TRUE(VolumeBlur::apply(b, params, nullptr, &notes, &error)) << error;
+    EXPECT_EQ(findVDB(b.finish(), "surface"), GeoVDBGridBaseConstPtr(surface));
+    EXPECT_TRUE(notes.warnings.empty());
+    ASSERT_EQ(notes.info.size(), 1u);
+    EXPECT_NE(notes.info[0].find("VDBSmoothSDF"), std::string::npos) << notes.info[0];
+
+    params.group = "surface";
+    GeoDetailBuilder c(input);
+    VDBNotes named;
+    ASSERT_TRUE(VolumeBlur::apply(c, params, nullptr, &named, &error)) << error;
+    ASSERT_EQ(named.warnings.size(), 1u);
+    EXPECT_NE(named.warnings[0].find("VDBSmoothSDF"), std::string::npos) << named.warnings[0];
+
+    VolumeSharpenParams sharpen;
+    sharpen.filter.group = "surface";
+    GeoDetailBuilder d(input);
+    VDBNotes sharpened;
+    ASSERT_TRUE(VolumeSharpen::apply(d, sharpen, nullptr, &sharpened, &error)) << error;
+    EXPECT_EQ(findVDB(d.finish(), "surface"), GeoVDBGridBaseConstPtr(surface));
+    EXPECT_EQ(sharpened.warnings.size(), 1u);
+}
+
+TEST(VolumeFilterNodesTest, SharpenRaisesContrastAndKeepsTheActiveVoxels)
+{
+    std::vector<std::pair<openvdb::Coord, float>> values;
+    for (int i = 0; i < 20; ++i) {
+        for (int j = 0; j < 4; ++j) {
+            for (int k = 0; k < 4; ++k) {
+                values.push_back({ openvdb::Coord(i, j, k), (i < 10) ? 0.25f : 1.f });
+            }
+        }
+    }
+    const openvdb::FloatGrid::Ptr density = fog(values);
+    VolumeSharpenParams params;
+    params.filter.kernel = SparseTileFilterKernel::eBox;
+    params.filter.radius = 1.;
+    GeoDetailBuilder b(detailWith({ { "density", density } }));
+    std::string error;
+    ASSERT_TRUE(VolumeSharpen::apply(b, params, nullptr, nullptr, &error)) << error;
+    const openvdb::FloatGrid::ConstPtr out = openvdb::gridConstPtrCast<openvdb::FloatGrid>(findVDB(b.finish(), "density"));
+    ASSERT_NE(out, nullptr);
+    EXPECT_NEAR(out->tree().getValue(openvdb::Coord(5, 1, 1)), 0.25, 1e-6);
+    EXPECT_NEAR(out->tree().getValue(openvdb::Coord(15, 1, 1)), 1., 1e-6);
+    EXPECT_LT(out->tree().getValue(openvdb::Coord(9, 1, 1)), 0.25f);
+    EXPECT_GT(out->tree().getValue(openvdb::Coord(10, 1, 1)), 1.f);
+    EXPECT_EQ(out->tree().getValue(openvdb::Coord(5, 1, 8)), 0.f);
+    EXPECT_FALSE(out->tree().isValueOn(openvdb::Coord(5, 1, 8)));
+
+    params.amount = std::nan("");
+    GeoDetailBuilder c(detailWith({ { "density", density } }));
+    EXPECT_FALSE(VolumeSharpen::apply(c, params, nullptr, nullptr, &error));
+}
+
+TEST(VolumeFilterNodesTest, TheAlphaMaskLimitsTheBlur)
+{
+    const openvdb::FloatGrid::Ptr density = fog({ { openvdb::Coord(3, 4, 5), 2.f }, { openvdb::Coord(30, 4, 5), 2.f } });
+    const openvdb::FloatGrid::Ptr mask = fog({});
+    mask->fill(openvdb::CoordBBox(openvdb::Coord(20, -10, -10), openvdb::Coord(40, 20, 20)), 1.f, true);
+    const GeoDetail maskDetail = detailWith({ { "mask", mask } });
+    VolumeFilterParams params;
+    params.kernel = SparseTileFilterKernel::eBox;
+    params.useAlphaMask = true;
+    params.alphaMask = "mask";
+    GeoDetailBuilder b(detailWith({ { "density", density } }));
+    std::string error;
+    VDBNotes notes;
+    ASSERT_TRUE(VolumeBlur::apply(b, params, &maskDetail, &notes, &error)) << error;
+    EXPECT_TRUE(notes.warnings.empty());
+    const openvdb::FloatGrid::ConstPtr out = openvdb::gridConstPtrCast<openvdb::FloatGrid>(findVDB(b.finish(), "density"));
+    ASSERT_NE(out, nullptr);
+    EXPECT_EQ(out->tree().getValue(openvdb::Coord(3, 4, 5)), 2.f);
+    EXPECT_EQ(out->tree().getValue(openvdb::Coord(4, 4, 5)), 0.f);
+    EXPECT_NEAR(out->tree().getValue(openvdb::Coord(30, 4, 5)), 2. / 27., 1e-6);
+    EXPECT_NEAR(out->tree().getValue(openvdb::Coord(31, 4, 5)), 2. / 27., 1e-6);
+
+    params.minMaskCutoff = 1.;
+    GeoDetailBuilder c(detailWith({ { "density", density } }));
+    EXPECT_FALSE(VolumeBlur::apply(c, params, &maskDetail, nullptr, &error));
+}
+
+TEST(VolumeFilterNodesTest, EmptyGridsAndOtherTypesPassThrough)
+{
+    geoInitializeOpenVDB();
+    const openvdb::FloatGrid::Ptr empty = fog({});
+    openvdb::Int32Grid::Ptr ids = openvdb::Int32Grid::create(0);
+    ids->tree().setValue(openvdb::Coord(0, 0, 0), 7);
+    const GeoDetail input = detailWith({ { "empty", empty }, { "ids", ids } });
+    VolumeFilterParams params;
+    GeoDetailBuilder b(input);
+    VDBNotes notes;
+    std::string error;
+    ASSERT_TRUE(VolumeBlur::apply(b, params, nullptr, &notes, &error)) << error;
+    const GeoDetail out = b.finish();
+    EXPECT_EQ(findVDB(out, "empty"), GeoVDBGridBaseConstPtr(empty));
+    EXPECT_EQ(findVDB(out, "ids"), GeoVDBGridBaseConstPtr(ids));
+    EXPECT_EQ(notes.info.size(), 1u);
+
+    params.radius = -1.;
+    GeoDetailBuilder c(input);
+    EXPECT_FALSE(VolumeBlur::apply(c, params, nullptr, nullptr, &error));
+}
+
+class VolumeFilterNodeTest
+    : public BaseTest {
+protected:
+    virtual void TearDown() OVERRIDE
+    {
+        if (_node) {
+            appPTR->removeAllCacheEntriesForHolder(_node.get(), true);
+            _node->destroyNode(false, false);
+            _node.reset();
+        }
+        BaseTest::TearDown();
+    }
+
+    void expectHelpPageCarries(const char* pluginID,
+                               const char* phrase)
+    {
+        _node = createNode(QString::fromUtf8(pluginID));
+        ASSERT_TRUE(_node != NULL) << pluginID;
+        const QString page = _node->makeDocumentation(false);
+        EXPECT_TRUE(page.contains(QString::fromUtf8(phrase))) << pluginID << ": " << page.toStdString();
+        EXPECT_FALSE(page.contains(QString::fromUtf8("Tolerance:"))) << pluginID;
+        appPTR->removeAllCacheEntriesForHolder(_node.get(), true);
+        _node->destroyNode(false, false);
+        _node.reset();
+    }
+
+    NodePtr _node;
+};
+
+TEST_F(VolumeFilterNodeTest, TheHelpPagesCarryTheNodeDocs)
+{
+    expectHelpPageCarries(PLUGINID_NATRON_VOLUMEBLUR, "with a box or Gaussian filter");
+    expectHelpPageCarries(PLUGINID_NATRON_VOLUMESHARPEN, "by pushing each voxel away from a blur");
+}

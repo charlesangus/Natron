@@ -1998,7 +1998,7 @@ namespace {
         PXR_NS::UsdCollectionAPI find(const PXR_NS::UsdStageRefPtr& stage,
                                       const PXR_NS::TfToken& name)
         {
-            const PXR_NS::UsdStage* raw = PXR_NS::get_pointer(stage);
+            const PXR_NS::UsdStage* raw = get_pointer(stage);
             // A pass that does not return saw the stage resync during its search.
             for (;;) {
                 bool watched = false;
@@ -2066,7 +2066,7 @@ namespace {
         // between a search reading the record's serial and the listener seeing it.
         void watch(const PXR_NS::UsdStageRefPtr& stage)
         {
-            const PXR_NS::UsdStage* raw = PXR_NS::get_pointer(stage);
+            const PXR_NS::UsdStage* raw = get_pointer(stage);
             PXR_NS::TfNotice::Key noticeKey = PXR_NS::TfNotice::Register(PXR_NS::TfCreateWeakPtr(this), &CollectionNameIndex::changed, PXR_NS::UsdStagePtr(stage));
             std::vector<PXR_NS::TfNotice::Key> revoked;
             {

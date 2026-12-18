@@ -741,3 +741,8 @@ PR CI run 50372836037 (PR #686, M323 - SplineWarp Map Input): debug "Test" job f
 ### change-request — 2026-12-18 — natron-executor-3
 - refs: M317
 New milestone: **Keyer Node Icons** (Epic E3). ScreenKeyer, ScreenPlate and ColorDifferenceKeyer ship with byte-identical copies of the deleted ChromaKeyer icon. Design three icons (SVG sources in `tools/icons/src`, rendered with `tools/icons/render_node_icons.py`), share them as screenshots for the user's sign-off. Raised by the M317 - Traditional Keyer review (PR #712).
+
+### 2026-12-18T22:10:00Z — info
+- refs: F26
+- from: natron-executor-7
+- The user added the ASWF Standard Shader Ball to the main checkout's `.local/StandardShaderBall/` (2026-12-18). Bind a material to `/standard_shader_ball_scene/shader_ball/material_surface` and render through `/standard_shader_ball_scene/camera`. Use it for the F26 - MaterialX Rendering renderer-material-settings member's screenshots and previews, and for MaterialX-vs-native shader comparisons. It is local only: never commit it or its EXRs. Details are in the agent memory `aswf-standard-shader-ball`.

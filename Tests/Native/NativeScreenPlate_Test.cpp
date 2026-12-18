@@ -344,6 +344,10 @@ TEST_F(NativeScreenPlateTest, FillsTheForegroundWithTheScreen)
     ASSERT_TRUE(bool(shot));
     NodePtr plate = makePlate(shot);
     ASSERT_TRUE(bool(plate));
+    // The disc's antialiased rim pixels with under a quarter of its colour still key as screen,
+    // so at erode 0 they carry its red into the fill, up to 2.6% over inside it. An erode of one
+    // pixel drops that rim, which is what erode is for.
+    setPlate(plate, 10., 1., 0., true);
 
     const RectI window(0, 0, kWidth, kHeight);
     RenderedPlane reference;

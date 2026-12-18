@@ -44,20 +44,12 @@
 #include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 #include "Engine/Nodes/Geometry/GeoNodeKnobUtils.h"
 #include "Engine/Nodes/Image/CurveSnapshot.h"
-#include "Engine/Nodes/Pyro/PyroQuickSetups.h"
 
 NATRON_NAMESPACE_ENTER
 
 using namespace GeoAttribOps;
 
 namespace {
-
-enum InitializeEnum {
-    eInitializeCustom = 0,
-    eInitializeSmoke,
-    eInitializeFire,
-    eInitializeBlackbodyFire,
-};
 
 // "scatterTemperatureAt0" -> "Scatter Temperature At 0".
 std::string
@@ -470,26 +462,6 @@ PyroBakeLookKnobs::stampMaterialPath(GeoDetailBuilder& builder,
 }
 
 void
-PyroBakeLookKnobs::createInitialize(KnobHolder* holder,
-                                    const GeoOpsKnobParent& parent)
-{
-    const std::vector<KnobIPtr> before = holder->getKnobs_mt_safe();
-    std::vector<ChoiceOption> presets;
-    presets.push_back(option("custom", QObject::tr("Custom"), QObject::tr("Leaves every control as it is.")));
-    presets.push_back(option("smoke", QObject::tr("Smoke"), QObject::tr("Smoke only: scatter and both fires off.")));
-    presets.push_back(option("fire", QObject::tr("Fire"), QObject::tr("Smoke, scatter and fire, all coloured by ramps; second fire off.")));
-    presets.push_back(option("blackbodyFire", QObject::tr("Blackbody Fire"),
-                             QObject::tr("Smoke, scatter and fire, the scatter and fire coloured as a tone-mapped physical "
-                                         "blackbody; second fire off.")));
-    _initialize = geoOpsAddChoiceKnob(holder, parent, qLabelOf(kPyroBakeParamInitialize), kPyroBakeParamInitialize,
-                                      QObject::tr("Sets the Smoke, Scatter and Fire switches and colour modes to a starting "
-                                                  "look. Choosing a preset changes those controls; it does not keep them in "
-                                                  "step after."),
-                                      presets, eInitializeCustom);
-    ownCreated(holder, before);
-}
-
-void
 PyroBakeLookKnobs::createAssignMaterial(KnobHolder* holder,
                                         const GeoOpsKnobParent& parent)
 {
@@ -884,25 +856,6 @@ PyroBakeLookKnobs::createBindings(KnobHolder* holder,
 }
 
 void
-PyroBakeLookKnobs::applyInitialize(int preset)
-{
-    if (preset == eInitializeCustom) {
-        return;
-    }
-    const bool lit = (preset != eInitializeSmoke);
-    const int mode = (preset == eInitializeBlackbodyFire) ? (int)ePyroBakeColorModePhysicalBlackbody : (int)ePyroBakeColorModeRamp;
-    const bool toneMapping = (preset == eInitializeBlackbodyFire);
-    setKnob(_enableSmoke, true);
-    setKnob(_enableScatter, lit);
-    setKnob(_fire.enable, lit);
-    setKnob(_secondFire.enable, false);
-    setKnob(_scatterColorMode, mode);
-    setKnob(_fire.colorMode, mode);
-    setKnob(_scatterBlackbody.toneMapping, toneMapping);
-    setKnob(_fire.blackbody.toneMapping, toneMapping);
-}
-
-void
 PyroBakeLookKnobs::setLastInput(const GeoDetailConstPtr& input) const
 {
     std::lock_guard<std::mutex> lock(_lastInputMutex);
@@ -967,17 +920,6 @@ PyroBakeLookKnobs::knobChanged(KnobI* k,
                                ValueChangedReasonEnum reason,
                                const NodePtr& node)
 {
-    const KnobChoicePtr initialize = _initialize.lock();
-    if (initialize && (k == initialize.get())) {
-        // A load restores the controls the preset once set; only an edit applies it again.
-        const bool restoring = node && node->isRestoringKnobs();
-        if (!restoring && (reason != eValueChangedReasonTimeChanged) && (reason != eValueChangedReasonSlaveRefresh)) {
-            applyInitialize(initialize->getValue());
-        }
-
-        return true;
-    }
-
     return computeRange(k, node);
 }
 
@@ -1153,20 +1095,6 @@ void
 PyroBakeVolume::initializeKnobs()
 {
     const KnobPagePtr general = createKnob<KnobPage>(tr("General").toStdString());
-    std::vector<ChoiceOption> setups;
-    const std::vector<PyroQuickSetupInfo>& setupInfos = pyroBakeQuickSetupInfos();
-    for (std::size_t i = 0; i < setupInfos.size(); ++i) {
-        setups.push_back(ChoiceOption(setupInfos[i].id, tr(setupInfos[i].label).toStdString(), tr(setupInfos[i].description).toStdString()));
-    }
-    const KnobChoicePtr quickSetup = geoAddChoiceKnob(this, general, tr("Quick Setup").toStdString(), kPyroBakeParamQuickSetup,
-                                                      tr("Builds the nodes and sets the parameters for a common step around this node, as one "
-                                                         "undoable step. The menu returns to None.")
-                                                          .toStdString(),
-                                                      setups, 0);
-    quickSetup->setHashExempt(true);
-    quickSetup->setIsPersistent(false);
-    _quickSetup = quickSetup;
-    _look.createInitialize(this, general);
     _look.createAssignMaterial(this, general);
     _look.createMaxVisResolution(this, general);
     _look.createSmoke(this, createKnob<KnobPage>(tr("Smoke").toStdString()));
@@ -1183,37 +1111,7 @@ PyroBakeVolume::knobChanged(KnobI* k,
                             double /*time*/,
                             bool /*originatedFromMainThread*/)
 {
-    const KnobChoicePtr quickSetup = _quickSetup.lock();
-    if (quickSetup && (k == quickSetup.get())) {
-        runQuickSetup(quickSetup, reason);
-
-        return true;
-    }
-
     return _look.knobChanged(k, reason, getNode());
-}
-
-void
-PyroBakeVolume::runQuickSetup(const KnobChoicePtr& menu,
-                              ValueChangedReasonEnum reason)
-{
-    const int index = menu->getValue();
-    const NodePtr node = getNode();
-    const std::vector<PyroQuickSetupInfo>& infos = pyroBakeQuickSetupInfos();
-
-    if ((index <= 0) || ((std::size_t)index >= infos.size()) || !node || node->isRestoringKnobs() || (reason == eValueChangedReasonTimeChanged) || (reason == eValueChangedReasonSlaveRefresh)) {
-        return;
-    }
-    const PyroQuickSetupEnum setup = infos[(std::size_t)index].setup;
-    ignore_result(menu->setValue(0));
-    std::string error;
-    const std::shared_ptr<PyroQuickSetupCommand> command = PyroQuickSetupCommand::create(setup, node, node->getGroup(), &error);
-    if (!command) {
-        setPersistentMessage(eMessageTypeError, error);
-
-        return;
-    }
-    node->pushUndoCommand(command);
 }
 
 PyroBakeParams

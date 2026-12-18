@@ -40,8 +40,6 @@
 
 #define PLUGINID_NATRON_PYROBAKEVOLUME "PyroBakeVolume"
 
-#define kPyroBakeParamQuickSetup "quickSetup"
-#define kPyroBakeParamInitialize "initialize"
 #define kPyroBakeParamAssignMaterial "assignMaterial"
 #define kPyroBakeParamMaterialPath "materialPath"
 #define kPyroBakeParamEnableMaxVisResolution "enableMaxVisResolution"
@@ -102,8 +100,6 @@ std::string pyroKnobLabel(const std::string& scriptName);
  **/
 class PyroBakeLookKnobs {
 public:
-    void createInitialize(KnobHolder* holder,
-                          const GeoAttribOps::GeoOpsKnobParent& parent);
     void createAssignMaterial(KnobHolder* holder,
                               const GeoAttribOps::GeoOpsKnobParent& parent);
     void createMaxVisResolution(KnobHolder* holder,
@@ -132,7 +128,7 @@ public:
     int readMaxVisResolution(double time,
                              ViewSpec view) const;
 
-    /** @brief Handles a change of Initialize or a Compute Range button; false for any other knob. */
+    /** @brief Handles a Compute Range button; false for any other knob. */
     bool knobChanged(KnobI* k,
                      ValueChangedReasonEnum reason,
                      const NodePtr& node);
@@ -201,7 +197,6 @@ private:
                       const GeoAttribOps::GeoOpsKnobParent& parent,
                       const char* prefix,
                       MaskKnobs* knobs);
-    void applyInitialize(int preset);
     bool computeRange(KnobI* button,
                       const NodePtr& node);
 
@@ -220,7 +215,6 @@ private:
     bool _hasFire = false;
     bool _hasSecondFire = false;
 
-    KnobChoiceWPtr _initialize;
     KnobBoolWPtr _assignMaterial;
     KnobStringWPtr _materialPath;
     KnobBoolWPtr _enableMaxVisResolution;
@@ -329,11 +323,7 @@ private:
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
-    void runQuickSetup(const KnobChoicePtr& menu,
-                       ValueChangedReasonEnum reason);
-
     PyroBakeLookKnobs _look;
-    KnobChoiceWPtr _quickSetup;
 };
 
 NATRON_NAMESPACE_EXIT

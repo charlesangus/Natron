@@ -205,34 +205,14 @@ TEST(PyroSourceNode, SurfaceScatterCountFollowsAreaOverSeparationSquared)
     EXPECT_NEAR(4. / (0.1 * 0.1), (double)big.pointCount(), 0.1 * 4. / (0.1 * 0.1));
 }
 
-TEST(PyroSourceNode, SourceFirePresetCreatesFlameAndTemperatureWithTheirDefaults)
+TEST(PyroSourceNode, DefaultParamsRasterizeDensityAndTemperature)
 {
-    const std::vector<PyroSourceAttribute> preset = pyroSourcePresetAttributes(ePyroSourceInitializeFire);
-    ASSERT_EQ(2u, preset.size());
-    EXPECT_EQ("flame", preset[0].name);
-    EXPECT_EQ("temperature", preset[1].name);
-
-    PyroSourceParams params;
-    params.attributes = preset;
-    const GeoDetail result = run(plane(2, 1.), nullptr, params);
+    const GeoDetail result = run(plane(2, 1.), nullptr, PyroSourceParams());
     ASSERT_GT(result.pointCount(), 0);
-    EXPECT_FLOAT_EQ(1.f, valueOf(result, "flame", 0));
+    EXPECT_FLOAT_EQ(1.f, valueOf(result, "density", 0));
     EXPECT_FLOAT_EQ(1.f, valueOf(result, "temperature", result.pointCount() - 1));
-    EXPECT_TRUE(result.findAttribute(eGeoAttribClassPoint, "density") == nullptr);
+    EXPECT_TRUE(result.findAttribute(eGeoAttribClassPoint, "flame") == nullptr);
     EXPECT_TRUE(result.findAttribute(eGeoAttribClassPoint, "pscale") != nullptr);
-}
-
-TEST(PyroSourceNode, PresetsFillTheirAttributes)
-{
-    EXPECT_TRUE(pyroSourcePresetAttributes(ePyroSourceInitializeCustom).empty());
-    const std::vector<PyroSourceAttribute> smoke = pyroSourcePresetAttributes(ePyroSourceInitializeSmoke);
-    ASSERT_EQ(1u, smoke.size());
-    EXPECT_EQ("density", smoke[0].name);
-    const std::vector<PyroSourceAttribute> color = pyroSourcePresetAttributes(ePyroSourceInitializeColor);
-    ASSERT_EQ(2u, color.size());
-    EXPECT_EQ("Cd", color[0].name);
-    EXPECT_TRUE(color[0].vector);
-    EXPECT_EQ("Alpha", color[1].name);
 }
 
 TEST(PyroSourceNode, VolumeScatterFillsTheInsideOfAClosedMesh)
@@ -528,7 +508,7 @@ TEST(PyroSourceNode, GroupLimitsTheSourcedPrimitives)
 }
 
 namespace {
-class PyroSourceInitializeTest
+class PyroSourceAttributesTest
     : public BaseTest {
 protected:
     template <typename KNOB_TYPE>
@@ -546,6 +526,20 @@ protected:
         return knob<KNOB_TYPE>(node, NativeKnobRepeat::knobName(stem, block));
     }
 
+    // The common attribute an entry's Attribute menu is set to; empty for Custom.
+    static std::string commonAttributeName(const NodePtr& node,
+                                           int block)
+    {
+        const KnobChoicePtr attribute = entryKnob<KnobChoice>(node, kPyroSourceEntryAttribute, block);
+        const std::vector<PyroSourceCommonAttribute>& common = pyroSourceCommonAttributes();
+        const int index = attribute ? attribute->getValue() : 0;
+        if (index <= 0 || (std::size_t)index > common.size()) {
+            return std::string();
+        }
+
+        return common[(std::size_t)index - 1].id;
+    }
+
     static std::string entryName(const NodePtr& node,
                                  int block)
     {
@@ -556,19 +550,31 @@ protected:
 };
 } // anonymous namespace
 
-TEST_F(PyroSourceInitializeTest, ScriptEditAppliesThePresetAndLoadKeepsTheEditedList)
+TEST_F(PyroSourceAttributesTest, FreshNodeListsDensityAndTemperature)
 {
     NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_PYROSOURCE));
     ASSERT_TRUE(node != nullptr);
-    const KnobChoicePtr initialize = knob<KnobChoice>(node, kPyroSourceParamInitialize);
     const KnobIntPtr count = knob<KnobInt>(node, kPyroSourceParamAttributes);
-    ASSERT_TRUE(initialize != nullptr);
     ASSERT_TRUE(count != nullptr);
-
-    initialize->setValue(int(ePyroSourceInitializeFire));
     ASSERT_EQ(2, count->getValue());
-    EXPECT_EQ("flame", entryName(node, 1));
-    EXPECT_EQ("temperature", entryName(node, 2));
+    EXPECT_EQ("density", commonAttributeName(node, 1));
+    EXPECT_EQ("temperature", commonAttributeName(node, 2));
+    for (int block = 1; block <= 2; ++block) {
+        const KnobDoublePtr value = entryKnob<KnobDouble>(node, kPyroSourceEntryDefaultValue, block);
+        const KnobDoublePtr scale = entryKnob<KnobDouble>(node, kPyroSourceEntryScale, block);
+        ASSERT_TRUE(value != nullptr);
+        ASSERT_TRUE(scale != nullptr);
+        EXPECT_DOUBLE_EQ(1., value->getValue());
+        EXPECT_DOUBLE_EQ(1., scale->getValue());
+    }
+}
+
+TEST_F(PyroSourceAttributesTest, EditedListSurvivesSaveAndLoad)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_PYROSOURCE));
+    ASSERT_TRUE(node != nullptr);
+    const KnobIntPtr count = knob<KnobInt>(node, kPyroSourceParamAttributes);
+    ASSERT_TRUE(count != nullptr);
 
     count->setValue(3);
     const KnobStringPtr thirdName = entryKnob<KnobString>(node, kPyroSourceEntryName, 3);
@@ -577,12 +583,6 @@ TEST_F(PyroSourceInitializeTest, ScriptEditAppliesThePresetAndLoadKeepsTheEdited
     const KnobDoublePtr secondScale = entryKnob<KnobDouble>(node, kPyroSourceEntryScale, 2);
     ASSERT_TRUE(secondScale != nullptr);
     secondScale->setValue(2.5);
-    // A value equal to its default is not saved, so only the restore guard keeps it from being overwritten by the preset on load.
-    const KnobChoicePtr firstAttribute = entryKnob<KnobChoice>(node, kPyroSourceEntryAttribute, 1);
-    ASSERT_TRUE(firstAttribute != nullptr);
-    const int firstAttributeDefault = firstAttribute->getDefaultValue(0);
-    ASSERT_NE(firstAttributeDefault, firstAttribute->getValue());
-    firstAttribute->setValue(firstAttributeDefault);
     const std::string scriptName = node->getScriptName();
 
     QTemporaryDir tmp;
@@ -596,23 +596,13 @@ TEST_F(PyroSourceInitializeTest, ScriptEditAppliesThePresetAndLoadKeepsTheEdited
 
     const NodePtr loaded = project->getNodeByName(scriptName);
     ASSERT_TRUE(loaded != nullptr);
-    const KnobChoicePtr loadedInitialize = knob<KnobChoice>(loaded, kPyroSourceParamInitialize);
     const KnobIntPtr loadedCount = knob<KnobInt>(loaded, kPyroSourceParamAttributes);
-    ASSERT_TRUE(loadedInitialize != nullptr);
     ASSERT_TRUE(loadedCount != nullptr);
-    EXPECT_EQ(int(ePyroSourceInitializeFire), loadedInitialize->getValue());
     ASSERT_EQ(3, loadedCount->getValue());
-    EXPECT_EQ("flame", entryName(loaded, 1));
-    EXPECT_EQ("temperature", entryName(loaded, 2));
+    EXPECT_EQ("density", commonAttributeName(loaded, 1));
+    EXPECT_EQ("temperature", commonAttributeName(loaded, 2));
     EXPECT_EQ("heat", entryName(loaded, 3));
     const KnobDoublePtr loadedScale = entryKnob<KnobDouble>(loaded, kPyroSourceEntryScale, 2);
     ASSERT_TRUE(loadedScale != nullptr);
     EXPECT_DOUBLE_EQ(2.5, loadedScale->getValue());
-    const KnobChoicePtr loadedFirstAttribute = entryKnob<KnobChoice>(loaded, kPyroSourceEntryAttribute, 1);
-    ASSERT_TRUE(loadedFirstAttribute != nullptr);
-    EXPECT_EQ(firstAttributeDefault, loadedFirstAttribute->getValue());
-
-    loadedInitialize->setValue(int(ePyroSourceInitializeSmoke));
-    ASSERT_EQ(1, loadedCount->getValue());
-    EXPECT_EQ("density", entryName(loaded, 1));
 }

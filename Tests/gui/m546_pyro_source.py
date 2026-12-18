@@ -1,11 +1,11 @@
 """PyroSource scatters pyro points over a sphere and VolumeRasterizeAttributes turns them into VDB volumes.
 
-Graph: a GeoPrimitive sphere into PyroSource (Initialize on Source Fire) into VolumeRasterizeAttributes
+Graph: a GeoPrimitive sphere into PyroSource (first attribute set to Flame) into VolumeRasterizeAttributes
 into GeoToUSD, merged with a USDCamera looking at the origin, into Viewer1. The sphere stands in for
 a torus, as no node builds one. The Geometry Spreadsheet panel, beside the viewer, lists what each node
 puts out while the viewer shows it. The script checks:
   - PyroSource's points: about area / separation^2 of them, lying on the sphere, with pscale and the
-    flame and temperature attributes the Source Fire preset adds and no density;
+    flame and temperature attributes (the second entry is Temperature by default) and no density;
   - VolumeRasterizeAttributes' output: one VDB primitive per attribute, named flame and temperature;
   - the scene view, on the GeoToUSD merged with the camera, draws the stage; a click at the centre
     selects a volume and draws its volume guide, and the centre of the framed view differs from its
@@ -38,7 +38,8 @@ SPHERE_ROWS = 40
 SPHERE_COLUMNS = 40
 SEPARATION = 0.1
 VOXEL_SIZE = 0.05
-FIRE_PRESET = 2
+# PyroSource's Attribute menu: Custom, Density, Temperature, Flame.
+FLAME_ATTRIBUTE = 3
 # A scatter's count follows the sphere's faceted area, a little under the true sphere's.
 COUNT_TOLERANCE = 0.25
 SURFACE_TOLERANCE = 0.05
@@ -74,7 +75,7 @@ try:
 
     source = make("PyroSource", 0, 120)
     require(source.connectInput(0, sphere), "connect the sphere into PyroSource")
-    param(source, "initialize").set(FIRE_PRESET)
+    param(source, "attribute1").set(FLAME_ATTRIBUTE)
     param(source, "particleSeparation").set(SEPARATION)
 
     raster = make("VolumeRasterizeAttributes", 0, 240)
@@ -277,7 +278,7 @@ try:
         names = headers()
         report_message(source)
         report("NOTE PyroSource point columns: %r" % (names,))
-        check(ok, "the points list the Source Fire attributes (columns %r)" % (names,))
+        check(ok, "the points list the flame and temperature attributes (columns %r)" % (names,))
         counts = class_counts()
         area = 4.0 * math.pi * SPHERE_RADIUS * SPHERE_RADIUS
         expected = area / (SEPARATION * SEPARATION)
@@ -286,7 +287,7 @@ try:
               "the scatter gives about area / separation^2 points (got %r, expected %.0f)" % (counts.get("Points"), expected))
         check("pscale" in names, "the points have pscale")
         check("temperature" in names, "the points have temperature")
-        check("density" not in names, "Source Fire adds no density")
+        check("density" not in names, "the attribute list has no density")
         flame = numbers(column_cells("flame"))
         check(bool(flame) and all(x > 0.0 for x in flame), "every point has a positive flame")
         coords = [numbers(column_cells("P[%s]" % axis)) for axis in "xyz"]

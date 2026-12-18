@@ -58,7 +58,6 @@
 #include "Engine/Nodes/Pyro/PyroBakeVolume.h"
 #include "Engine/Nodes/Pyro/PyroGuides.h"
 #include "Engine/Nodes/Pyro/PyroPostProcess.h"
-#include "Engine/Nodes/Pyro/PyroQuickSetups.h"
 
 #define PLUGINID_NATRON_PYROSOLVER "PyroSolver"
 
@@ -66,7 +65,6 @@
 #define kPyroSolverParamSimulationEpoch "simulationEpoch"
 #define kPyroSolverParamEnableLook "enableLook"
 #define kPyroSolverParamStartFrame "startFrame"
-#define kPyroSolverParamQuickSetups "quickSetups"
 
 #define kPyroSolverParamVoxelSize "voxelSize"
 #define kPyroSolverParamVelocityVoxelScale "velocityVoxelScale"
@@ -452,18 +450,6 @@ public:
 
     void resetSimulation();
 
-    /** @brief The Source Volumes list, one entry per block. */
-    std::vector<PyroQuickSource> getSourceEntries() const WARN_UNUSED_RETURN;
-
-    /** @brief Replaces the Source Volumes list with @p entries, keeping the other settings of the blocks that stay. */
-    void setSourceEntries(const std::vector<PyroQuickSource>& entries);
-
-    /** @brief The Export Fields list, one entry per block. */
-    std::vector<PyroQuickExport> getExportEntries() const WARN_UNUSED_RETURN;
-
-    /** @brief Replaces the Export Fields list with @p entries. */
-    void setExportEntries(const std::vector<PyroQuickExport>& entries);
-
     /**
      * @brief Drops the solved frames kept, in RAM and on disk, and the solved state held in memory,
      * without starting the simulation over: the next render goes on from a checkpoint, or else
@@ -721,11 +707,6 @@ private:
     KnobButtonWPtr _resetSimulation;
     KnobIntWPtr _simulationEpoch;
     KnobIntWPtr _startFrame;
-    KnobChoiceWPtr _quickSetups;
-
-    void runQuickSetup(const KnobChoicePtr& menu,
-                       ValueChangedReasonEnum reason);
-
     KnobDoubleWPtr _voxelSize;
     KnobDoubleWPtr _velocityVoxelScale;
     KnobDoubleWPtr _timeScale;

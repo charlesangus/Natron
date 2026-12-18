@@ -112,7 +112,35 @@ A sequence option on USDRead and USDReference that reads a numbered file sequenc
 
 **Verification gate:** release gate green per `.local/build-mode`; `SceneClipsProbe_Test`, `SceneClips_Test` and the new USDRead and USDReference sequence tests pass, and the existing USDRead and USDReference tests are unchanged; `Tests/gui/usd_value_clips.py` passes under Xvfb at 1920x1080; the user OKs the screenshots.
 
+## Params-to-knob audit
+
+Knobs from `SceneClips::Knobs::create()` on both nodes (script name in brackets); docs are `docs/USDRead.md` and `docs/USDReference.md`, section Sequence.
+
+| Control (Scope, In) | USDRead knob | USDReference knob | Doc line |
+|---|---|---|---|
+| Primitive Path | Clip Prim Path (`clipPrimPath`) | Prim Path (`primPath`, existing) | yes |
+| Clip Set | Clip Set (`clipSet`) | Clip Set (`clipSet`) | yes |
+| Clip Primitive Path | Clip Source Prim (`clipSourcePrim`) | Clip Source Prim (`clipSourcePrim`) | yes |
+| Manifest File | Manifest (`manifest`) + Manifest File (`manifestFile`) | same | yes |
+| Start Frame / First Clip Start Frame | Start Frame (`startFrame`), End Frame (`endFrame`) | same | yes |
+| Placement in project time | Frame Offset (`frameOffset`, existing) | Frame Offset (`frameOffset`, in the group) | yes |
+| Loop Until Frame | Loop (`loop`) + Loop Until Frame (`loopUntilFrame`) | same | yes |
+| Loop First and Last Frames Match | Loop Ends Match (`loopEndsMatch`) | same | yes |
+| Clip File or Sequence | File (`filename`) + Sequence (`sequence`) | File (`file`) + Sequence (`sequence`) | yes |
+| File Duration | Frames Per File (`framesPerFile`) | same | yes |
+| File Sequence Count / Index Start / Index Step | Start Frame, End Frame, Frame Step (`frameStep`) | same | yes |
+| Reference Topology File | Template File (`templateFile`) | same | yes |
+| Handle Missing Files | Missing Frames (`missingFrames`: Error, Hold Previous) | same | yes |
+| Reload Files | Reload (`reload`, re-scans and follows the range) | Reload (`reload`) | yes |
+| All Clip Files Have Matching Scene Graph Structure | Manifest: Generate From First File / From All Files | same | yes |
+| Time In File (In list) | Time In File (`timeInFile`: Automatic, Frame Number) | same | yes |
+
 ## Decisions
 
 - 2026-11-24 — **Milestone now, recommended shape (user):** a sequence option on USDRead and USDReference that authors value-clip metadata for a numbered USD file sequence, and for Alembic if the bundled USD has the Alembic plug-in. It does: `usdAbc` is installed; whether clips work over it is Phase 1's finding.
 - 2026-11-24 — The `Missing Frames` menu is Error and Hold Previous only, and Error is the default (planner).
+- 2026-12-18 — Loop Until Frame has a `Loop` toggle beside it, since an int cannot be "off"; looping without Loop Ends Match repeats the clip pairs end to end (a jump back at each repeat), and with it leaves out each repeat's last frame but the final one (implementer).
+- 2026-12-18 — The generated manifest is an anonymous layer named by `clipManifestAssetPath` and kept alive through the edit's layer dependencies, not sublayered: a sublayered manifest would add its attribute specs as opinions (implementer).
+- 2026-12-18 — Automatic Time In File opens the first and last files only, and every file when their sample offsets disagree; Frame Number opens none. Authoring always opens the template (the first file) for the manifest, so an unloaded payload opens no clip file but the first (implementer).
+- 2026-12-18 — In USDReference the clip prim is Prim Path and the sequence knobs are hidden while Source is Input (implementer).
+- 2026-12-18 — Unverified until `SceneClipsProbe_Test` runs: (a) clips authored in the node's layer beat the template sublayered beneath it (the design relies on clips being consulted right after the layer that authors them); (b) Alembic chunks of two or more samples play through clips (asserted); (c) a one-sample `.abc` file reads as a constant, so its value may not follow the clip mapping (the probe records the value without asserting). The `.abc` refusal edge case waits on (b) (implementer).

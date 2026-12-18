@@ -56,6 +56,7 @@
 #include "RenderBothWays.h"
 
 #include "Engine/Ai/InferenceBackend.h"
+#include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/ModelDownloader.h"
 #include "Engine/Ai/ModelKnob.h"
 #include "Engine/Ai/ModelPackage.h"
@@ -74,6 +75,7 @@
 #include "Engine/Settings.h"
 #include "Engine/ViewIdx.h"
 #include "Serialization/Bundle/ZipStore.h"
+#include "Tests/Ai/AiTestSupport.h"
 
 NATRON_NAMESPACE_USING
 using namespace OcioNodeTest;
@@ -321,10 +323,13 @@ protected:
     }
 
     // A real model installed in NATRON_TEST_AI_MODELS_DIR, else in the default models folder of
-    // the user running the tests (the tests' own data folder is a fresh one), at least halves the
-    // noise of a noisy gradient away from its edges where the gradient lies within 0.05 to 0.95,
-    // the range the sRGB models were trained on.
-    void expectRealModelHalvesTheNoise(const char* id)
+    // the user running the tests (the tests' own data folder is a fresh one), run under the AI
+    // Device choice device, keeps every output value finite and within twice the input's largest
+    // magnitude, and at least halves the noise of a noisy gradient away from its edges where the
+    // gradient lies within 0.05 to 0.95, the range the sRGB models were trained on. Under Vulkan
+    // it must run with ncnn on the first Vulkan device, lavapipe in CI, without falling back.
+    void expectRealModelHalvesTheNoise(const char* id,
+                                       const char* device = "cpu")
     {
         const char* modelsEnv = std::getenv("NATRON_TEST_AI_MODELS_DIR");
         const char* home = std::getenv("HOME");
@@ -343,6 +348,18 @@ protected:
 
             return;
         }
+        const bool vulkan = (std::string(device) == "vulkan");
+        if (vulkan) {
+            if (!AiTest::haveVulkan()) {
+                reportSkip("no Vulkan device");
+
+                return;
+            }
+            SettingsPtr settings = appPTR->getCurrentSettings();
+            settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValueFromID("vulkan", 0);
+            settings->getKnobByNameAndType<KnobInt>("aiGpuIndex")->setValue(0);
+            ASSERT_EQ(AiModelFormat::eNcnn, InferenceSession::formatFor(*entry)) << id;
+        }
         useRegistry(registry);
         ParityPair pair = makePair();
         ASSERT_TRUE(bool(pair.native));
@@ -358,6 +375,35 @@ protected:
         RenderedPlane denoised;
         ASSERT_TRUE(renderColorPlane(pair.native, window, &denoised));
         EXPECT_EQ(std::string(), errorOf(pair.native)) << id;
+        if (vulkan) {
+            const AiModelResolution resolved = registry->resolve(id);
+            ASSERT_EQ(AiModelFormat::eNcnn, resolved.format) << id;
+            ASSERT_FALSE(resolved.files.empty()) << id;
+            const std::string& path = resolved.files.front();
+            const std::shared_ptr<InferenceSession> session = InferenceSession::open(path, AiSessionOptions::forModel(*entry, path));
+            ASSERT_TRUE(bool(session)) << id;
+            EXPECT_EQ(eAiDeviceVulkan, session->device()) << id;
+            EXPECT_FALSE(bool(session->cpuFallback())) << id << " fell back to the CPU";
+        }
+
+        float inMagnitude = 0.f;
+        for (int y = window.y1; y < window.y2; ++y) {
+            for (int x = window.x1; x < window.x2; ++x) {
+                for (int c = 0; c < 3; ++c) {
+                    inMagnitude = std::max(inMagnitude, std::fabs(planeValue(noisy, x, y, c)));
+                }
+            }
+        }
+        ASSERT_GT(inMagnitude, 0.f) << id;
+        for (int y = window.y1; y < window.y2; ++y) {
+            for (int x = window.x1; x < window.x2; ++x) {
+                for (int c = 0; c < 3; ++c) {
+                    const float v = planeValue(denoised, x, y, c);
+                    ASSERT_TRUE(std::isfinite(v) && (std::fabs(v) <= 2.f * inMagnitude))
+                        << id << " on " << device << ": " << v << " at " << x << "," << y << " c=" << c << ", input within +/-" << inMagnitude;
+                }
+            }
+        }
 
         const int border = 8;
         std::vector<float> in, out, clean;
@@ -1044,4 +1090,9 @@ TEST_F(NativeNeuralDenoiseTest, NafnetHalvesTheNoise)
 TEST_F(NativeNeuralDenoiseTest, RawNindLinearHalvesTheNoise)
 {
     expectRealModelHalvesTheNoise("rawdenoise-nind-linear");
+}
+
+TEST_F(NativeNeuralDenoiseTest, RawNindLinearHalvesTheNoiseOnVulkan)
+{
+    expectRealModelHalvesTheNoise("rawdenoise-nind-linear", "vulkan");
 }

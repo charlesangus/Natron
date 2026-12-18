@@ -276,7 +276,12 @@ aiReadReflectedRow(const RectI& frame,
         first = std::min(first, from);
         last = std::max(last, from);
     }
-    std::vector<float> span((std::size_t)(last - first + 1) * channels);
+    // Reused across rows: edge tiles read every one of their rows through here.
+    thread_local std::vector<float> span;
+    const std::size_t needed = (std::size_t)(last - first + 1) * channels;
+    if (span.size() < needed) {
+        span.resize(needed);
+    }
     readRow(first, row, last - first + 1, span.data());
     for (int x = 0; x < width; ++x) {
         const float* from = &span[(std::size_t)(aiReflectInto(x1 + x, frame.x1, frame.x2) - first) * channels];

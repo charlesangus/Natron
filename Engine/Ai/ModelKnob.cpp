@@ -95,6 +95,12 @@ ModelKnob::connectDownloader()
                              postError(failure);
                          }
                      });
+    QObject::connect(_downloader, &ModelDownloader::started, _context.get(),
+                     [this](const QString& id) {
+                         if (id.toStdString() == modelId()) {
+                             updateDownloadKnob();
+                         }
+                     });
     QObject::connect(_downloader, &ModelDownloader::removed, _context.get(),
                      [this](const QString& id) {
                          onModelsChanged(id.toStdString());
@@ -417,7 +423,6 @@ ModelKnob::knobChanged(KnobI* k)
     if (!_downloader->start(id, &error)) {
         postError("Downloading the model " + id + " failed: " + error);
     }
-    updateDownloadKnob();
 
     return true;
 }

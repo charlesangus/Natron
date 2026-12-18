@@ -36,6 +36,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QObject>
 #include <QString>
 #include <QTemporaryDir>
 #include <QUrl>
@@ -231,6 +232,24 @@ TEST_F(ModelKnobTest, DownloadModelIsDisabledWhileTheModelIsInstalled)
     KnobIPtr secondDownload = second->getKnobByName("downloadModel");
     ASSERT_TRUE(bool(secondDownload));
     EXPECT_FALSE(secondDownload->isEnabled(0));
+
+    ASSERT_TRUE(_downloader->remove(kModelA, &error)) << error;
+    ASSERT_TRUE(download->isEnabled(0));
+    ASSERT_TRUE(secondDownload->isEnabled(0));
+    // A download started elsewhere, as from Preferences, disables every node's button as it starts.
+    // The listener is connected after the knobs, so it runs after they have reacted.
+    bool enabledAtStart = true;
+    {
+        QObject listener;
+        QObject::connect(_downloader.get(), &ModelDownloader::started, &listener, [&](const QString& id) {
+            if (id == QString::fromLatin1(kModelA)) {
+                enabledAtStart = download->isEnabled(0) || secondDownload->isEnabled(0);
+            }
+        });
+        ASSERT_TRUE(_downloader->download(kModelA, &error)) << error;
+    }
+    EXPECT_FALSE(enabledAtStart);
+    EXPECT_FALSE(download->isEnabled(0));
 }
 
 TEST_F(ModelKnobTest, MissingModelSetsTheErrorAndInstallingClearsItOnTheNextRender)

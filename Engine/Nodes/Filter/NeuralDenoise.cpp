@@ -963,8 +963,6 @@ NeuralDenoise::renderOp(const RenderActionArgs& args,
                     if (target.isNull()) {
                         return eStatusOK;
                     }
-                    // Past the frame's edge the tiles carry the mirrored frame, as they carry their
-                    // neighbours' pixels inside it: the model's own zero padding would mark the edge.
                     const RectI run(target.x1 - spec.overlap, target.y1 - spec.overlap, target.x2 + spec.overlap, target.y2 + spec.overlap);
                     const AiRowReader readSource = [&](int x, int y, int n, float* dst) {
                         PassExec::readSourceRow(src.get(), &access, srcBounds, srcNComps, x, y, n, 3, dst);

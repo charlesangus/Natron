@@ -79,7 +79,7 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
 
 ## Phase 317.1: Shared key maths and ColorDifferenceKeyer on the CPU
 
-- [ ] M317.P1.T1 — Shared key-finishing maths header
+- [x] M317.P1.T1 — Shared key-finishing maths header
   - files: `Engine/Nodes/Keyer/KeyerFinish.h` (new), `Tests/Native/KeyerFinish_Test.cpp` (new)
   - approach:
     - Port from openfx-misc `PIK/PIK.cpp` (record the URL and commit on the Sources line of both keyers' docs).
@@ -309,3 +309,10 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
   - **Reusable kernels:** Despill (`Despill.cpp:50-62`, params static_assert), Blur, ErodeDilate (`morphology.slang`) and Median (`median.slang`) cover preblur, dilate, softness and despot.
   - **ChromaKeyer touch points:** `Engine/Nodes/Keyer/ChromaKeyer.{h,cpp}`, `Engine/Gpu/Kernels/chromakeyer.slang`, `docs/ChromaKeyer.md`, `Tests/DefaultChannelSet_Test.cpp:119`, `GpuRegionFallback_Test.cpp:698`, `NativeGolden_Test.cpp:1093`, `NativeGpuCapability_Test.cpp:169`, `PyPlugNativeParams_Test.cpp`, and the comment at `ColorMath.h:164`.
 - 2026-12-18 — Elaborated (consultant, opus): 7 phases, 18 tasks. Names are ScreenKeyer, ScreenPlate and ColorDifferenceKeyer, matching the codebase's 'Color' spelling. ScreenPlate ports openfx-misc PIKColor, not Blender's marker-driven KeyingScreen. Autolevels has no upstream code and is designed here.
+- 2026-12-18 — P1.T1 and the first part of P1.T2 at 083c5304b3 on milestone/m317-traditional-keyer. Upstream is openfx-misc at https://github.com/charlesangus/openfx-misc.git, commit eb4cb39ce25d2e8527469d056bedcda9ffbee216 (`PIK/PIK.cpp`, `PIK/PIKColor.py`).
+  - Mask inputs are clamped to [0,1] when the node reads them, as upstream does (PM). The no-clamp rule is for colour, and an unclamped mask above 1 would give negative alpha.
+  - Inverted Alpha on an input with no alpha reads 1, because the missing alpha reads 0.
+  - The Pick tie goes to green, per the tie rule. Upstream sent a tie to blue.
+  - The screen subtraction is not clamped. Upstream clamped negative results to 0.
+  - Autolevels rule: with S the screen channel and P and L the larger and smaller of the others, a pixel changes only when it is nearer the secondary colour than the screen primary and more than half saturated, through continuous ramps. The corrected colour feeds both the key and the screen subtraction.
+  - Luminance match, screen range and luminance level also have no upstream code (`PIK.cpp:120` DISABLE_LM). They are being designed here, like autolevels.

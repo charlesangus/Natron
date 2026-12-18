@@ -630,6 +630,22 @@ future core work has solid ground to build on.
 | M546 | PyroSource And Rasterize | done | M417, M359 | natron-executor-7 | E22 | F35 | | [M546-pyrosource-and-rasterize.md](PLAN/MILESTONES/M546-pyrosource-and-rasterize.md) |
 | M547 | Pyro Look And Post-Process | done | M543, M347 | natron-executor-7 | E22 | F35 | | [M547-pyro-look-and-post-process.md](PLAN/MILESTONES/M547-pyro-look-and-post-process.md) |
 | M548 | Pyro Quick Setups And Checkpoints | done | M544, M545, M546, M547 | natron-executor-7 | E22 | F35 | | [M548-pyro-quick-setups-and-checkpoints.md](PLAN/MILESTONES/M548-pyro-quick-setups-and-checkpoints.md) |
+| M881 | Pyro Toolbar Group | todo | - |  | E22 | F35 | | [M881-pyro-toolbar-group.md](PLAN/MILESTONES/M881-pyro-toolbar-group.md) |
+| M882 | Pyro Microsolver Interface | todo | M881 |  | E22 | F35 | | [M882-pyro-microsolver-interface.md](PLAN/MILESTONES/M882-pyro-microsolver-interface.md) |
+| M883 | Pyro Field Pass Split | todo | M882 |  | E22 | F35 | | [M883-pyro-field-pass-split.md](PLAN/MILESTONES/M883-pyro-field-pass-split.md) |
+| M884 | PyroSolver Core With Forces Input | todo | M882, M883 |  | E22 | F35 | | [M884-pyrosolver-core-with-forces-input.md](PLAN/MILESTONES/M884-pyrosolver-core-with-forces-input.md) |
+| M885 | Pyro Force Microsolvers | todo | M884 |  | E22 | F35 | | [M885-pyro-force-microsolvers.md](PLAN/MILESTONES/M885-pyro-force-microsolvers.md) |
+| M886 | Pyro Dissipate And Diffuse Microsolvers | todo | M884 |  | E22 | F35 | | [M886-pyro-dissipate-and-diffuse-microsolvers.md](PLAN/MILESTONES/M886-pyro-dissipate-and-diffuse-microsolvers.md) |
+| M887 | Pyro Shaping Microsolvers | todo | M884 |  | E22 | F35 | | [M887-pyro-shaping-microsolvers.md](PLAN/MILESTONES/M887-pyro-shaping-microsolvers.md) |
+| M888 | Volume Blur And Sharpen | todo | - |  | E22 | F35 | | [M888-volume-blur-and-sharpen.md](PLAN/MILESTONES/M888-volume-blur-and-sharpen.md) |
+| M889 | Pyro Sharpen And Speed Limit Microsolvers | todo | M884, M888 |  | E22 | F35 | | [M889-pyro-sharpen-and-speed-limit-microsolvers.md](PLAN/MILESTONES/M889-pyro-sharpen-and-speed-limit-microsolvers.md) |
+| M890 | Pyro Field Wrangle | todo | M884 |  | E22 | F35 | | [M890-pyro-field-wrangle.md](PLAN/MILESTONES/M890-pyro-field-wrangle.md) |
+| M891 | Volume Visualize | todo | - |  | E22 | F35 | | [M891-volume-visualize.md](PLAN/MILESTONES/M891-volume-visualize.md) |
+| M892 | Volume Activate, Vector And Precision Ops | todo | M884 |  | E22 | F35 | | [M892-volume-activate-vector-and-precision-ops.md](PLAN/MILESTONES/M892-volume-activate-vector-and-precision-ops.md) |
+| M893 | Volume Look In USDVolumeMaterial | todo | M884 |  | E22 | F35 | | [M893-volume-look-in-usdvolumematerial.md](PLAN/MILESTONES/M893-volume-look-in-usdvolumematerial.md) |
+| M894 | Pyro Checkpoint Feedback | todo | M884 |  | E22 | F35 | | [M894-pyro-checkpoint-feedback.md](PLAN/MILESTONES/M894-pyro-checkpoint-feedback.md) |
+| M895 | Pyro Toolsets | todo | M881, M885, M886, M887, M889, M893 |  | E22 | F35 | | [M895-pyro-toolsets.md](PLAN/MILESTONES/M895-pyro-toolsets.md) |
+| M896 | Pyro Redesign Audit, Proof And UAT | todo | M885, M886, M887, M889, M890, M891, M892, M893, M894, M895 |  | E22 | F35 | | [M896-pyro-redesign-audit-proof-and-uat.md](PLAN/MILESTONES/M896-pyro-redesign-audit-proof-and-uat.md) |
 | M554 | Scene Camera For Delegate Renders | done | M345 | | E9 | F1 | | [M554-scene-camera-for-delegate-renders.md](PLAN/MILESTONES/M554-scene-camera-for-delegate-renders.md) |
 | M555 | Dissolve GPU Smaller-Input Mismatch | done | M495 | | E14 |  | | [M555-dissolve-gpu-smaller-input-mismatch.md](PLAN/MILESTONES/M555-dissolve-gpu-smaller-input-mismatch.md) |
 | M556 | Scene Graph Bulk Commands | done | - | | E9 | F37 | | [M556-scene-graph-bulk-commands.md](PLAN/MILESTONES/M556-scene-graph-bulk-commands.md) |
@@ -1013,7 +1029,7 @@ future core work has solid ground to build on.
 | F33 | Graph Diff And Merge | shipping | natron-executor-1 | uat | feature/f33-graph-diff-and-merge | Diff and merge two versions of a graph, with a resolution UI, accepted in one UAT. |
 | F34 | Scene Lens Distortion | open |  |  | feature/f34-scene-lens-distortion | Camera lens distortion carried in the USD scene, authored on cameras and used by LensDistortion and the projection nodes. |
 | F36 | UI Polish Batch II | landed | | | feature/f36-ui-polish-batch-ii | Ship four small UI fixes — one-key answers in the save prompt, Raw and Loop toolbar icons, a USD toolbar category with functional submenus and easier-to-grab pipes — on one build and one merge. |
-| F35 | Pyro | shipping | natron-executor-8 | uat | feature/f35-pyro | A sparse-tile smoke and fire solver on native VDB volumes, with sourcing, shaping, collisions, look baking and quick setups, on GPU and CPU. Waits for F18 - Geometry Loops And Solver and F22 - Native VDB to land. |
+| F35 | Pyro | open | natron-executor-8 |  | feature/f35-pyro | A sparse-tile smoke and fire solver on native VDB volumes, with sourcing, shaping, collisions, look baking and quick setups, on GPU and CPU. Waits for F18 - Geometry Loops And Solver and F22 - Native VDB to land. |
 | F37 | Scene Graph Bulk Ops | landed | |  | feature/f37-scene-graph-bulk-ops | Load, draw and expand whole Scene Graph branches in one action, by row or down to a kind, with a Purpose column. |
 | F38 | Scene Authoring And Lighting | open | natron-executor-6 |  | feature/f38-scene-authoring-and-lighting | The survey-driven scene authoring and lighting set (M562–M581): relationship, tweak, metadata and layer editing, collections, light linking and mixing, full UsdLux light authoring (every light type and input, shaping, IES and shadows), light filters, light groups, geometry lights and their renderer parity, render attributes and regions, catalogue, restructure, instances, constraints, queries, inspection and load masks. |
 | F39 | Edge Extend Family | shipping | natron-executor-6 | uat | feature/f39-edge-extend-family | Native edge-extend nodes (EdgePush, EdgeClamp, EdgeSmear, EdgePushVector, EdgeDistort) on a shared fill kit, plus EdgeDetail for restoring detail. |

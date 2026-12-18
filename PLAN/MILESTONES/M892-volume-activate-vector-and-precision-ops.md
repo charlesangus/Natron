@@ -1,0 +1,46 @@
+# M892 - Volume Activate, Vector And Precision Ops
+
+Size M. Deps: M884.
+
+Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORMAT §9b); the Feature's UAT covers it. Epic: E22 - Simulation And Solvers. Shared design: `PLAN/DECISIONS/2026-12-18-f35-uat-round-1-redesign.md` (supersedes parts of `2026-11-22-vdb-pyro-solver.md`); design calls and full breakdown: `PLAN/DESIGN/2026-12-18-f35-pyro-redesign.md`.
+
+Covers what remains of PyroPostProcess (`Engine/Geo/Pyro/PyroPost.h:52-90`) with general nodes, then deletes it. It depends on M884 because the solver's Post-Process page used `PyroPost` until then.
+
+## Scope
+**In:**
+- `VDBActivate`: activate by bounds or reference grid, cull below a threshold, prune.
+- `VDBVectorMerge` and `VDBVectorSplit`.
+- A half-float option in VDBConvert precision (`VDBConvert.cpp:273-276`).
+- Deleting `PyroPostProcess.*`, `PyroPost.*` and `PyroPost_Test`.
+
+**Out:**
+- Resample (VDBResample exists), min/max (VDBAnalysis), flame into density (VolumeWrangle), same-name combine (VDBCombine), and add wind (VolumeWrangle).
+
+**Edge cases:**
+- Merge with mismatched transforms: resample to the first grid's transform.
+- Half precision on a level set: allowed.
+
+## Phase 892.1: Nodes
+- [ ] M892.P1.T1 — VDBActivate
+  - files: `Engine/Nodes/Geometry/VDBActivate.{h,cpp,reg.inc}` (new), docs, `Tests/Native/VDBActivate_Test.cpp` (new)
+  - approach:
+    - Use OpenVDB `tools::activate`, `deactivate` and `pruneInactive`.
+    - Old gtest: `INSTANTIATE_TEST_CASE_P` only; no `GTEST_SKIP`; no `ASSERT_TRUE(ptr)`.
+  - verify: the culled voxel count matches expectations; bounds mode clips; prune reduces the leaf count.
+  - size: M
+- [ ] M892.P1.T2 — VDBVectorMerge and VDBVectorSplit
+  - files: new node files, docs, `Tests/Native/VDBVector_Test.cpp` (new)
+  - approach:
+    - Convert `<name>.x/y/z` ↔ `<name>`, with a name-pattern knob.
+    - Old gtest: `INSTANTIATE_TEST_CASE_P` only; no `GTEST_SKIP`; no `ASSERT_TRUE(ptr)`.
+  - verify: a split → merge round trip is exact.
+  - size: M
+- [ ] M892.P1.T3 — Half precision and PyroPostProcess removal
+  - files: `Engine/Nodes/Geometry/VDBConvert.cpp`, `Engine/Nodes/Pyro/PyroPostProcess.{h,cpp,reg.inc}` (delete), `Engine/Geo/Pyro/PyroPost.{h,cpp}` (delete), `Tests/Native/PyroPost_Test.cpp` (delete), the VDBConvert test, CMake
+  - approach:
+    - Add a "16" option that writes half storage through the existing VDB file path.
+    - Old gtest: `INSTANTIATE_TEST_CASE_P` only; no `GTEST_SKIP`; no `ASSERT_TRUE(ptr)`.
+  - verify: a written .vdb reports half; the build has no PyroPost references.
+  - size: M
+
+**Verification gate:** full ctest green including `VDBActivate_Test`, `VDBVector_Test` and the VDBConvert test.

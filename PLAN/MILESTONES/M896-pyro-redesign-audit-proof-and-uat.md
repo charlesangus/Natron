@@ -1,0 +1,51 @@
+# M896 - Pyro Redesign Audit, Proof And UAT
+
+Size M. Deps: M885, M886, M887, M889, M890, M891, M892, M893, M894, M895.
+
+Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORMAT §9b); the Feature's UAT covers it. Epic: E22 - Simulation And Solvers. Shared design: `PLAN/DECISIONS/2026-12-18-f35-uat-round-1-redesign.md` (supersedes parts of `2026-11-22-vdb-pyro-solver.md`); design calls and full breakdown: `PLAN/DESIGN/2026-12-18-f35-pyro-redesign.md`.
+
+## Scope
+**In:**
+- A params→knob audit against the M882 knob map, the reference solver and the reference microsolver control lists used.
+- An end-to-end headless/interactive equivalence check.
+- A chain-overhead profile (informational, not a gate).
+- A docs pass.
+- A fresh rewrite of the UAT steps.
+
+**Out:**
+- New features found by the audit (new members via /cat-plan).
+
+## Phase 896.1: Audit and proof
+- [ ] M896.P1.T1 — Control audit
+  - files: all Pyro node sources (read), `.local/docs/houdini/nodes/dop/{pyrosolver_sparse,gasbuoyancy,gaswind,gasdissipate,gasdiffuse,gasdisturb,gasturbulence,gasshred,gasvortexconfinement,gaslimit,gasfieldwrangle,fieldforce}.md` (read), `.local/tmp/f35/redesign-audit.md` (PR body only, never committed)
+  - approach: Mark each control present, missing, or dropped with a reason. Check that every label equals the readable script name.
+  - verify: every knob-map row is resolved, and nothing is missing without a reason.
+  - size: M
+- [ ] M896.P1.T2 — End-to-end explosion check
+  - files: `Tests/gui/m896_pyro_explosion.py` (new)
+  - approach: Explosion toolset → GeoFileCache headless for 48 frames → GeoToUSD + USDVolumeMaterial Blackbody → Storm frame 24.
+  - verify: the headless cache equals the interactive result hash for hash; renders go to the user.
+  - size: M
+- [ ] M896.P1.T3 — UAT steps rewrite
+  - files: `build/appimages/Natron-f35-pyro.md`
+  - approach: Rewrite fresh for the input-chain shape. Sections:
+    - The toolbar and each toolset.
+    - Microsolver reorder, bypass and PyroMerge reset the cache.
+    - Sharpen visible on density.
+    - A wrangle edit.
+    - VolumeVisualize on a guide field.
+    - Volume ops replacing post-process.
+    - Material Blackbody and second emission per renderer.
+    - The viewer shows no glow from temperature on smoke.
+    - **Checkpoints, explicitly:**
+      1. Enable with interval 5 and solve to 20.
+      2. Read the status line (frame, path, count) and check the files on disk.
+      3. Use Show Checkpoints.
+      4. Purge the cache and request frame 22.
+      5. Read the resume note and the cache-line marker.
+      6. Edit a microsolver knob: the checkpoints are listed as stale and not resumed.
+    - A "Round 2+" section.
+  - verify: every round-1 defect in the 2026-12-18 decision has a step that would catch it.
+  - size: M
+
+**Verification gate:** full ctest green; `Tests/gui/m896_pyro_explosion.py` plus every n*_pyro/volume GUI script passes under Xvfb; the audit has no unexplained gaps; UAT doc reviewed.

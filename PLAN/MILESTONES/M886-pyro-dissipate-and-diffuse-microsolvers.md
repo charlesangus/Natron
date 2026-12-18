@@ -1,0 +1,46 @@
+# M886 - Pyro Dissipate And Diffuse Microsolvers
+
+Size M. Deps: M884.
+
+Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORMAT §9b); the Feature's UAT covers it. Epic: E22 - Simulation And Solvers. Shared design: `PLAN/DECISIONS/2026-12-18-f35-uat-round-1-redesign.md` (supersedes parts of `2026-11-22-vdb-pyro-solver.md`); design calls and full breakdown: `PLAN/DESIGN/2026-12-18-f35-pyro-redesign.md`.
+
+Adds the `PyroDissipate` and `PyroDiffuse` microsolvers.
+
+## Scope
+**In:**
+- **PyroDissipate:**
+  - A multi-row field list (Field, Rate, Control Field and remap). Defaults: `density` 0.1; `temperature` 0.5 (cooling).
+  - Clamp Below and its threshold.
+  - Cd/alpha toward a default colour, with Only Dissipate Alpha.
+- **PyroDiffuse:** a field list (Field, Rate in world units² per second; default `temperature` 0), Tolerance and Max Iterations.
+- Round-1 Density, Temperature and Color knobs per the map.
+
+**Out:**
+- Cd sharpening (M889).
+
+**Edge cases:**
+- An empty list: no-op.
+- A vector field named: per component.
+- A missing field: a no-op note, never created.
+
+## Phase 886.1: Nodes
+- [ ] M886.P1.T1 — PyroDissipate
+  - files: `Engine/Nodes/Pyro/PyroDissipate.{h,cpp,reg.inc}` (new), docs, `Tests/Native/PyroFieldNodes_Test.cpp` (new)
+  - approach:
+    - Wrap the M883 dissipate step. Labels are the readable script names.
+    - Old gtest: `INSTANTIATE_TEST_CASE_P` only; no `GTEST_SKIP`; no `ASSERT_TRUE(ptr)`.
+  - verify:
+    - Density decays as exp(-rate·t).
+    - Temperature cools below the source value away from the source.
+    - The control field masks the effect.
+    - GPU matches CPU.
+  - size: M
+- [ ] M886.P1.T2 — PyroDiffuse
+  - files: `PyroDiffuse.{h,cpp,reg.inc}` (new), docs, `Tests/Native/PyroFieldNodes_Test.cpp`
+  - approach:
+    - Wrap the M883 diffuse step.
+    - Old gtest: `INSTANTIATE_TEST_CASE_P` only; no `GTEST_SKIP`; no `ASSERT_TRUE(ptr)`.
+  - verify: total temperature is conserved within tolerance while the peak drops; GPU matches CPU.
+  - size: M
+
+**Verification gate:** full ctest green including `PyroFieldNodes_Test` (CPU and lavapipe); `Tests/gui/m886_pyro_fire.py` passes under Xvfb (PyroSource flame+temperature → PyroSolver ← Buoyancy → Dissipate, 36 frames: flame present, density rising from combustion, temperature cooling above the flame; screenshot to the user).

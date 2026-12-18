@@ -1,0 +1,82 @@
+# M884 - PyroSolver Core With Forces Input
+
+Size L. Deps: M882, M883.
+
+Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORMAT §9b); the Feature's UAT covers it. Epic: E22 - Simulation And Solvers. Shared design: `PLAN/DECISIONS/2026-12-18-f35-uat-round-1-redesign.md` (supersedes parts of `2026-11-22-vdb-pyro-solver.md`); design calls and full breakdown: `PLAN/DESIGN/2026-12-18-f35-pyro-redesign.md`.
+
+PyroSolver becomes the core solver with a Forces microsolver input. Every per-substep option leaves it, and round-1's fused passes are deleted.
+
+## Scope
+**In:**
+- Inputs: Sourcing, Collision, and Forces (network).
+- Pages kept, per design call 11: Setup, Bounds, Sourcing, Collision, Combustion (from Flame, `:1577`), Simulation (Time Scale, Calculate Speed Field, Viscosity), Advanced/Advection, Checkpoints, Output.
+- Per-frame chain collection and per-substep `makeStep` (design calls 4 and 7).
+- The CPU-fallback note.
+- The info note for "nothing moves the smoke" (design call 12).
+- Guide-field export.
+- Combustion defaults that fix round-1 defects: Emit Density From Flame on, operation Max, scale 0.5 (diagnosis §3).
+- Deleting:
+  - The Buoyancy, Wind, External Forces, Density, Temperature, Color, Shape, Field Guides, Look and Post-Process pages, and their members (`_look`, `_post`, guides).
+  - `PyroGuides.{h,cpp}` and `PyroGuides_Test` (solver-only).
+  - The fused passes (`pyroApplyFieldsPointwise`, `pyroApplyFieldsGpu`, `pyro_fields.slang`) and the `forces`/`forcesGpu` hooks.
+  - The force-volume entries of the Sourcing list.
+  - `Tests/gui/m542-m546` (replaced in M885–M887 and M895).
+
+**Out:**
+- The microsolver nodes (M885–M890).
+- Checkpoint status UI (M894).
+- Deleting `PyroBake.*` and `PyroPost.*`, which still serve PyroBakeVolume and PyroPostProcess (M893, M892).
+
+**Edge cases:**
+- Forces disconnected: advect and project only.
+- A foreign node in a loaded project: the frame fails, naming it.
+- A microsolver edited mid-series: the solve hash changes, the series resets and checkpoints are stale.
+- Two shaping nodes exporting guides: names come from the script names, so they are distinct.
+- The GPU is refused by one step: that frame solves on the CPU, with a note naming the node. The next frame tries the GPU again.
+
+## Phase 884.1: Solver
+- [ ] M884.P1.T1 — Forces input, chain run and notes
+  - files: `Engine/Nodes/Pyro/PyroSolver.{h,cpp}` (`kInputs` `:354-356`, `pullsInputInRender` `:3649`, the substep loop `:4560-4690`), `Tests/Native/PyroSolver_Test.cpp`
+  - approach:
+    - Add input 2 "Forces" (`eDataKindNetwork`, optional, `InputTime::Any`), refusing non-microsolvers via `refusesInputNode`. `pullsInputInRender` is true for it.
+    - Collect the chain per frame, build steps per substep, and fill `hooks.microsolvers`. Side inputs go through the M882 cache.
+    - Report failures with `fail()`/`postMessage` (`:3763-3780`).
+    - Test microsolvers come from M882.
+    - Old gtest: `INSTANTIATE_TEST_CASE_P` only; no `GTEST_SKIP`; no `ASSERT_TRUE(ptr)`.
+  - verify: `PyroSolver_Test`:
+    - With an add-velocity test microsolver, the density centroid moves.
+    - The solve hash changes on a microsolver knob edit, a reorder, a bypass and a side-input edit.
+    - Inserting a Dot does not change results.
+    - With no microsolver writing velocity, the solver posts the note when temperature is present.
+    - GPU matches CPU.
+  - size: L
+- [ ] M884.P1.T2 — Strip pages and fused passes
+  - files: `PyroSolver.{h,cpp}` (pages listed in Scope; `readForceSettings`, `readShapeSettings`, `readFieldSettings`, `readGuideSettings`, `readShapeGuideSettings`, `refreshEnabledKnobs`), `Engine/Geo/Pyro/PyroFields.{h,cpp}`, `PyroStep.{h,cpp}`, `Engine/Gpu/Kernels/pyro_fields.*`, `Engine/Nodes/Pyro/PyroGuides.{h,cpp}` (delete), `Tests/Native/PyroFields_Test.cpp` (delete; covered by `PyroFieldPasses_Test`), `PyroGuides_Test.cpp` (delete), `PyroSourcing_Test.cpp`, `PyroCombustion_Test.cpp`, `Tests/gui/m54[2-6]_pyro_*.py` (delete), CMake
+  - approach:
+    - Remove the per-substep pages and their readers, and move Combustion and Simulation onto new pages per the knob map. The stepper runs M883 - Pyro Field Pass Split's combustion pass as the core stage.
+    - The Sourcing list keeps field entries only.
+    - Rewrite `Engine/Nodes/Pyro/docs/PyroSolver.md` fresh.
+    - Old gtest: `INSTANTIATE_TEST_CASE_P` only; no `GTEST_SKIP`; no `ASSERT_TRUE(ptr)`.
+  - verify:
+    - The build has no references to the deleted symbols.
+    - `PyroCombustion_Test`: a fuel ball burns into flame, makes density by default, and expands (positive divergence integral).
+    - `PyroSourcing_Test` passes.
+    - Every M882 knob-map row assigned to PyroSolver exists, with its label equal to the readable script name.
+  - size: L
+- [ ] M884.P1.T3 — Checkpoint identity over the chain
+  - files: `PyroSolver.cpp` (`:4462`, `:4789`), `Engine/Geo/Pyro/PyroCheckpoint.{h,cpp}`, `Tests/Native/PyroCheckpoint_Test.cpp`
+  - approach:
+    - No new hashing (design call 10). The test proves it.
+    - Resume rebuilds the chain and the side-input cache.
+    - Old gtest: `INSTANTIATE_TEST_CASE_P` only; no `GTEST_SKIP`; no `ASSERT_TRUE(ptr)`.
+  - verify: `PyroCheckpoint_Test`, rewritten with a test microsolver connected:
+    - Solve to 20 with interval 5, clear the cache and request 22. Only 21–22 are stepped, and frame 22 equals an uninterrupted run.
+    - Editing the microsolver knob makes the checkpoints stale, with the existing info message.
+  - size: M
+- [ ] M884.P1.T4 — Timeline cache GUI script
+  - files: `Tests/gui/m841_pyro_timeline_cache.py` → `Tests/gui/m884_pyro_cache.py`
+  - approach: Port to PyroSource → PyroSolver with a test-free chain: a PyroMerge with nothing connected.
+  - verify: under Xvfb, scrubbing does not re-solve, and bypassing the PyroMerge resets the cache line.
+  - size: M
+
+**Verification gate:** full ctest green including `PyroSolver_Test`, `PyroCombustion_Test`, `PyroSourcing_Test` and `PyroCheckpoint_Test` on CPU and lavapipe; `Tests/gui/m884_pyro_cache.py` passes under Xvfb.

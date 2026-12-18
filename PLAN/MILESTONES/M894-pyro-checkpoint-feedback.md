@@ -1,0 +1,41 @@
+# M894 - Pyro Checkpoint Feedback
+
+Size M. Deps: M884.
+
+Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORMAT §9b); the Feature's UAT covers it. Epic: E22 - Simulation And Solvers. Shared design: `PLAN/DECISIONS/2026-12-18-f35-uat-round-1-redesign.md` (supersedes parts of `2026-11-22-vdb-pyro-solver.md`); design calls and full breakdown: `PLAN/DESIGN/2026-12-18-f35-pyro-redesign.md`.
+
+Makes checkpoint writes and resumes visible on PyroSolver (diagnosis §6).
+
+## Scope
+**In:**
+- A read-only Checkpoint Status line on the Checkpoints group: "Last written: frame N → <path>; K on disk (frames a, b, …)".
+- A Show Checkpoints button that lists files with frame, size and match/stale.
+- A resume info note via `postMessage` (`PyroSolver.cpp:3763`): "Resumed from checkpoint frame N (<path>); solving N+1…F".
+- A resume-frame marker on the timeline cache line.
+
+**Out:** none.
+
+**Edge cases:**
+- Folder missing: "none on disk".
+- Only stale files: listed as stale, never resumed.
+- Trail pruning updates the count.
+- Status and button knobs stay out of the solve hash.
+
+## Phase 894.1: Feedback
+- [ ] M894.P1.T1 — Status line and list
+  - files: `Engine/Nodes/Pyro/PyroSolver.{h,cpp}` (Checkpoints group `:574-646`, the write path `:4787-4801`), `Engine/Geo/Pyro/PyroCheckpoint.{h,cpp}`, `Tests/Native/PyroCheckpoint_Test.cpp`
+  - approach:
+    - Update the status from the write path on the main thread through the existing message plumbing. Scan the folder with `pyroFindCheckpoint`'s parser.
+    - Old gtest: `INSTANTIATE_TEST_CASE_P` only; no `GTEST_SKIP`; no `ASSERT_TRUE(ptr)`.
+  - verify:
+    - After solving to 20 with interval 5, the status names frame 20 and the count equals the trail.
+    - After a microsolver edit, everything is listed stale.
+    - The solve hash is unchanged by the status knob.
+  - size: M
+- [ ] M894.P1.T2 — Resume note and cache-line marker
+  - files: `PyroSolver.cpp` (`:4462-4486`), `Gui/TimeLineGui.cpp`, `Tests/gui/m894_pyro_checkpoints.py` (new)
+  - approach: Post the note and expose the resume frame through `GeoSolverCache` for the cache line.
+  - verify: under Xvfb, the script clears the cache, requests a later frame, reads the note text and screenshots the marker. Screenshots go to the user.
+  - size: M
+
+**Verification gate:** full ctest green including `PyroCheckpoint_Test`; `Tests/gui/m894_pyro_checkpoints.py` passes under Xvfb; screenshots approved.

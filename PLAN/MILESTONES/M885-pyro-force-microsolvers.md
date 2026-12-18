@@ -1,0 +1,62 @@
+# M885 - Pyro Force Microsolvers
+
+Size L. Deps: M884.
+
+Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORMAT §9b); the Feature's UAT covers it. Epic: E22 - Simulation And Solvers. Shared design: `PLAN/DECISIONS/2026-12-18-f35-uat-round-1-redesign.md` (supersedes parts of `2026-11-22-vdb-pyro-solver.md`); design calls and full breakdown: `PLAN/DESIGN/2026-12-18-f35-pyro-redesign.md`.
+
+Adds four microsolvers:
+- `PyroBuoyancy`: gravity + buoyancy from temperature, with density-weighted gravity and terminal velocity.
+- `PyroWind`.
+- `PyroFieldForce`: force volumes from a geometry side input, Scaled or Absolute.
+- `PyroVortexConfine`: new.
+
+## Scope
+**In:**
+- Every control the knob map assigns to them, from round-1 Buoyancy/Wind/External Forces (`PyroSolver.cpp:1138-1245`).
+- Vortex Confinement: amount, control field and remap, and Export Guide Field.
+- Docs.
+
+**Out:**
+- A standalone force-volume generator outside the solver (not planned).
+
+**Edge cases:**
+- Buoyancy with no `temperature`: the field is ensured at 0, so there is no lift, plus a note.
+- A force volume outside the bounds is sampled as 0.
+- A FieldForce with no side input is a no-op with a note.
+- A wind change updates the velocity background in the same substep.
+
+## Phase 885.1: Nodes
+- [ ] M885.P1.T1 — PyroBuoyancy and PyroWind
+  - files: `Engine/Nodes/Pyro/PyroBuoyancy.{h,cpp,reg.inc}`, `PyroWind.{h,cpp,reg.inc}` (new), docs, `Tests/Native/PyroForceNodes_Test.cpp` (new)
+  - approach:
+    - Subclass `PyroMicrosolverNode` and wrap the M883 steps. Knobs are read in `makeStep` at substep time. Labels are the readable script names.
+    - Old gtest: `INSTANTIATE_TEST_CASE_P` only; no `GTEST_SKIP`; no `ASSERT_TRUE(ptr)`.
+  - verify: `PyroForceNodes_Test`:
+    - PyroSource (density+temperature) → PyroSolver with Buoyancy: the centroid rises.
+    - Adding Wind drifts it along +x.
+    - A Buoyancy Lift keyed 0→2 within one frame changes the result versus a constant (sub-frame reads).
+    - GPU matches CPU.
+  - size: M
+- [ ] M885.P1.T2 — PyroFieldForce
+  - files: `PyroFieldForce.{h,cpp,reg.inc}` (new), docs, `Tests/Native/PyroForceNodes_Test.cpp`
+  - approach:
+    - Geometry side input "Force Volumes" (VDB vector or vel.x/y/z), Mode Scaled/Absolute, Scale, and Density Field, per the round-1 external-force knobs. Conversion goes through the M882 cache.
+    - Old gtest: `INSTANTIATE_TEST_CASE_P` only; no `GTEST_SKIP`; no `ASSERT_TRUE(ptr)`.
+  - verify:
+    - A static volume converts once per series.
+    - Results equal round-1 force-volume output for the same inputs (recorded constants).
+    - GPU matches CPU.
+  - size: M
+- [ ] M885.P1.T3 — PyroVortexConfine
+  - files: `Engine/Geo/Pyro/PyroVortex.{h,cpp}`, `Engine/Gpu/Kernels/pyro_vortex.{slang,cmake}` (new), `PyroVortexConfine.{h,cpp,reg.inc}` (new), docs, `Tests/Native/PyroForceNodes_Test.cpp`
+  - approach:
+    - Compute vorticity w on the staggered lattice at voxel centres, then N = ∇|w|/|∇|w||, then f = ε·h·(N×w) scattered to faces. Two kernels, flushed between them.
+    - Add a control field and remap, and Export Guide Field (|w|).
+    - Old gtest: `INSTANTIATE_TEST_CASE_P` only; no `GTEST_SKIP`; no `ASSERT_TRUE(ptr)`.
+  - verify:
+    - On a decaying vortex ring, enstrophy after 24 frames is higher with confinement than without.
+    - Amount 0 is bit-identical to no node.
+    - GPU matches CPU within 1e-5.
+  - size: L
+
+**Verification gate:** full ctest green including `PyroForceNodes_Test` (CPU and lavapipe); `Tests/gui/m885_pyro_forces.py` passes under Xvfb (PyroSource → PyroSolver ← Buoyancy → Wind; solve 24 frames; the bounds grow upward and drift +x; screenshot to the user).

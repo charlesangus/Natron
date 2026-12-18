@@ -1,0 +1,74 @@
+# M893 - Volume Look In USDVolumeMaterial
+
+Size L. Deps: M884.
+
+Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORMAT §9b); the Feature's UAT covers it. Epic: E22 - Simulation And Solvers. Shared design: `PLAN/DECISIONS/2026-12-18-f35-uat-round-1-redesign.md` (supersedes parts of `2026-11-22-vdb-pyro-solver.md`); design calls and full breakdown: `PLAN/DESIGN/2026-12-18-f35-pyro-redesign.md`.
+
+Moves PyroBakeVolume's look into `USDVolumeMaterial`, with blackbody in each renderer's shader. It also fixes the viewer default shading, then deletes PyroBakeVolume. It depends on M884 because the solver's Look page used `PyroBake` until then.
+
+## Scope
+**In:**
+- **Viewer fix** in `Engine/Nodes/Scene/StormVolumeDefaultMaterial.cpp:555-571`:
+  - Emission names become `emission`, `flame`, `flames`, `fire`; `temperature` and `heat` never glow by default.
+  - The density fallback never picks `flame` (`:526-549`).
+- **USDVolumeMaterial gains:**
+  - Emission Mode: Grid / Ramp / Blackbody.
+  - Blackbody: Temperature Field, Kelvin range (Min/Max), Intensity, and Normalize.
+  - A second emission (Field, colour or ramp, Strength).
+  - A scatter emission grid binding.
+- Authored per renderer:
+  - Cycles: the `blackbody` node (`Engine/Nodes/Scene/docs/shaders/cycles/cycles_blackbody.md`).
+  - Storm: a Planck function ported into the volume glslfx.
+  - MoonRay: `OpenVdbMap` → a ramp tabulating Planck → `BaseVolume.emission_color`, if the spike passes (Q1).
+- Deleting `PyroBakeVolume.*`, `Engine/Geo/Pyro/PyroBake.*`, `PyroBake_Test` and `Tests/gui/m547_pyro_look.py`.
+
+**Out:**
+- Proxy split / Max Vis Resolution: dropped; VDBResample covers it.
+- Generating the scatter grid (M895 toolsets use VolumeBlur).
+
+**Edge cases:**
+- Blackbody with no temperature grid bound: no emission and a node warning.
+- A MoonRay render with a Blackbody material when the spike fails: per the Q1 answer.
+- A temperature grid normalized 0–1 (as the solver writes it): the Kelvin range maps 0 → Min and 1 → Max.
+
+**Assumptions:**
+- MoonRay's `OpenVdbMap` can read a grid of the bound volume, including volumes served from memory (m802), and `BaseVolume.emission_color` accepts a map binding. The manifest lists both nodes (`Engine/Nodes/Scene/Shaders/manifest/moonray.json`); M893.P1.T1 proves it.
+
+## Phase 893.1: Spike and viewer
+- [ ] M893.P1.T1 — MoonRay blackbody route spike
+  - files: `.local/tmp/f35/moonray-blackbody-spike.md` (report only), scratch USD under `build/`
+  - approach: Author by hand a MoonRay volume material that drives emission_color from OpenVdbMap(temperature) through a RampMap, on a file VDB and on a served volume. Render one frame each.
+  - verify: the report shows both renders, plus a yes/no for file and served volumes. On "no", the PM raises Q1's fallback with the user before M893.P2.T2.
+  - size: M
+- [ ] M893.P1.T2 — Viewer default emission
+  - files: `Engine/Nodes/Scene/StormVolumeDefaultMaterial.cpp`, `Tests/Native/StormVolumeDefaultMaterial_Test.cpp`
+  - approach:
+    - Edit the name list and the density fallback.
+    - Old gtest: `INSTANTIATE_TEST_CASE_P` only; no `GTEST_SKIP`; no `ASSERT_TRUE(ptr)`.
+  - verify: a density+temperature volume has no emission; a volume with `flame` emits from `flame`; a flame-only volume does not use `flame` as density.
+  - size: M
+
+## Phase 893.2: Material
+- [ ] M893.P2.T1 — Blackbody in Cycles and Storm
+  - files: `Engine/Nodes/Scene/USDVolumeMaterial.{h,cpp}`, the Storm volume glslfx, `Tests/Native/USDVolumeMaterial_Test.cpp`
+  - approach:
+    - Add Emission Mode and the Blackbody knobs (labels are the readable script names). Port the Planck colour from `PyroBake.h` (`kPyroBakeReferenceKelvin`) into the glslfx, and author the Cycles `blackbody` → emission colour graph.
+    - Old gtest: `INSTANTIATE_TEST_CASE_P` only; no `GTEST_SKIP`; no `ASSERT_TRUE(ptr)`.
+  - verify:
+    - The authored USD has the expected shader graph per mode and renderer.
+    - A Storm render of a temperature ramp increases monotonically in luminance and shifts red → white.
+  - size: L
+- [ ] M893.P2.T2 — Blackbody in MoonRay
+  - files: `USDVolumeMaterial.cpp` (MoonRay authoring), `Tests/Native/USDVolumeMaterial_Test.cpp`
+  - approach:
+    - Author the spike's route, with the Planck ramp tabulated at the Kelvin range. On Q1's fallback, implement the chosen option instead.
+    - Old gtest: `INSTANTIATE_TEST_CASE_P` only; no `GTEST_SKIP`; no `ASSERT_TRUE(ptr)`.
+  - verify: the authored MoonRay graph matches the expectation; a MoonRay render of the ramp fixture is monotonic (GPU host or CI leg that has MoonRay).
+  - size: M
+- [ ] M893.P2.T3 — Second emission, scatter emission and bake deletion
+  - files: `USDVolumeMaterial.cpp`, `Engine/Nodes/Pyro/PyroBakeVolume.*` (delete), `Engine/Geo/Pyro/PyroBake.*` (delete), `Tests/Native/PyroBake_Test.cpp` (delete), `Tests/gui/m547_pyro_look.py` (delete), `Tests/gui/m893_volume_look.py` (new), CMake
+  - approach: Add a second emission and a scatter emission as extra grid bindings with colour and strength, then delete the bake.
+  - verify: under Xvfb, the GUI script renders fire with blackbody and scatter in Storm. Renders go to the user. The build has no PyroBake references.
+  - size: M
+
+**Verification gate:** full ctest green including `StormVolumeDefaultMaterial_Test` and `USDVolumeMaterial_Test`; `Tests/gui/m893_volume_look.py` passes under Xvfb; renders approved; spike report attached to the PR.

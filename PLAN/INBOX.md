@@ -582,3 +582,8 @@ Two m114 GUI scripts fail on a build that only adds M835's test and probe change
 - `Tests/gui/m114_python_undo.py`: "[callback-merge] the settings panel of Blur1 has a visible, enabled spin box" and "typing into Blur1's panel changed a parameter".
 
 These look like a viewer-key and panel-layout drift on main since the scripts were written. Neither is in M835's scope.
+
+### 2026-12-18 — natron-executor-3 — test-failure — refs: M835
+`USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed in M835 - Gate Flakes And Weak Checks' fast gate on a5393d4d4b (run 50184461824). The abort took 1.14234 s against the 1 s bound, and it failed again on the ctest rerun.
+
+M835 changes no MoonRay code. Its two `HydraRenderImpl.cpp` waits apply only to Cycles (`RestartWatch::watches` is Cycles-only). The same gate on 9b99f12328 passed 1422/1422. This is the family already filed as "MoonRay First Pass Blocks Cancel", and MoonRay is Out of scope for M835.

@@ -1,0 +1,4 @@
+# Knobs whose label is not the readable form of their script name.
+# One entry per line: <pluginId|preferences> <knobName> <baseline|reason: text>
+# baseline: a mismatch awaiting a fix; the entry is deleted together with the fix.
+# reason: a permanent exemption; the reason follows the colon and is required.

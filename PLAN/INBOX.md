@@ -730,3 +730,7 @@ Gate run 50358568942 (M550 - Classic Graph Shift-Drop Creation, release --appima
 ### 2026-12-18 — infra: runner git checkout connection refused (natron-executor-6)
 - refs: M717
 - M717 gate run 50369896305, job "Test · 1 of 2": actions/checkout failed with "Failed to connect to github.com port 443: Connection refused" three times, then every step failed on a missing build dir. Local pushes failed the same way at the same time; a GitHub-side outage, not code. Rerun with --failed.
+
+### test-failure — 2026-12-18 — natron-executor-3
+- refs: M323
+PR CI run 50372836037 (PR #686, M323 - SplineWarp Map Input): debug "Test" job failed at checkout cloning submodules (`Connection refused` from github.com). Same GitHub outage as the M317/M550 checkout failures; failed jobs re-run.

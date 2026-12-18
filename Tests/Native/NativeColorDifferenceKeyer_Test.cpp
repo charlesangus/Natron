@@ -554,7 +554,9 @@ TEST_F(NativeColorDifferenceKeyerTest, UnitPrimariesKeyOut)
 
 // A foreground rectangle over a green screen, keyed with Pick on the screen colour: the screen
 // keys to transparent black, the foreground stays whole, and every pixel, antialiased edge
-// included, matches the reference.
+// included, matches the reference. The Rectangle's region is its box plus a border of the screen
+// colour; past it the plate has no image, so the keyer, whose region is its source's, has none
+// either, even though keying the black that the plate reads as there would give alpha 1.
 TEST_F(NativeColorDifferenceKeyerTest, GreenscreenPlate)
 {
     NativeShapeTest::resetProject(getApp(), 16, 8);
@@ -581,13 +583,25 @@ TEST_F(NativeColorDifferenceKeyerTest, GreenscreenPlate)
     ASSERT_TRUE(NativeShapeTest::renderRgba(keyer, window, &out));
     double w[3];
     workingLuma(w);
+    const EffectInstancePtr plateEffect = plate->getEffectInstance();
+    RectD plateRoD;
+    bool isProjectFormat = false;
+    ASSERT_EQ(eStatusOK, plateEffect->getRegionOfDefinition_public(plateEffect->getRenderHash(), kTime, RenderScale::identity, ViewIdx(0), &plateRoD, &isProjectFormat));
+    const RectI plateRegion = plateRoD.toPixelEnclosing(0, 1.);
+    ASSERT_GT(plateRegion.x1, window.x1);
+    ASSERT_LT(plateRegion.x1, 4);
+    ASSERT_GT(plateRegion.y1, window.y1);
 
     const double transparent[4] = { 0., 0., 0., 0. };
     const double opaque[4] = { fg[0], fg[1], fg[2], 1. };
-    expectPixel(out, 1, 1, transparent, "screen");
+    expectPixel(out, plateRegion.x1, plateRegion.y1, transparent, "screen");
     expectPixel(out, 8, 4, opaque, "foreground");
     for (int y = window.y1; y < window.y2; ++y) {
         for (int x = window.x1; x < window.x2; ++x) {
+            if (!plateRegion.contains(x, y)) {
+                expectPixel(out, x, y, transparent, "outside the plate");
+                continue;
+            }
             double pixel[3];
             for (int c = 0; c < 3; ++c) {
                 pixel[c] = NativeShapeTest::at(platePixels, x, y, c);

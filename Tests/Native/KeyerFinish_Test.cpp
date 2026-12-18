@@ -225,7 +225,7 @@ TEST(KeyerFinish, CombineMatchesReference)
                     ra = inside;
                 }
                 if (outside > 0. && ra > 1. - outside) {
-                    rscale = (1. - outside) / ra;
+                    rscale = (ra == 0.) ? 0. : (1. - outside) / ra;
                     ra = 1. - outside;
                 }
                 const KeyerCombined c = keyerCombineMasks(kValues[a], kValues[i], kValues[o], eKeyerSourceAlphaIgnore, 0.f);

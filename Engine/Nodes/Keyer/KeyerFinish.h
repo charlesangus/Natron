@@ -162,7 +162,8 @@ struct KeyerCombined {
  * @brief Combines the screen matte with the inside and outside masks. The inside mask raises the
  * matte to at least its value, then the outside mask caps it at 1 - outside, so where both are 1
  * the pixel is outside. insideDiff is the amount the inside mask added, for the inside replace.
- * colorScale rescales colour that was premultiplied by the matte before the outside cap; Normal
+ * colorScale rescales colour that was premultiplied by the matte before the outside cap, and is 0
+ * where a zero matte is capped below 0. Normal
  * source alpha then multiplies both the matte and the colour by the source alpha, which a source
  * without alpha passes as 1.
  **/
@@ -184,7 +185,9 @@ keyerCombineMasks(float alpha,
     if ((outsideMask > 0.f) && (alpha > 1.f - outsideMask)) {
         const float capped = 1.f - outsideMask;
 
-        r.colorScale = capped / alpha;
+        // A zero matte is capped only by an outside mask above 1. Its colour is scaled to nothing,
+        // as an outside mask of exactly 1 does, rather than by an infinite factor.
+        r.colorScale = (alpha == 0.f) ? 0.f : capped / alpha;
         alpha = capped;
     }
     if (sourceAlphaMode == eKeyerSourceAlphaNormal) {

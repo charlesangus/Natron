@@ -255,7 +255,7 @@ protected:
     {
         std::string error, output;
 
-        EXPECT_TRUE(NATRON_PYTHON_NAMESPACE::interpretPythonScript(script, &error, &output)) << error;
+        EXPECT_TRUE(NATRON_NAMESPACE::NATRON_PYTHON_NAMESPACE::interpretPythonScript(script, &error, &output)) << error;
     }
 
     // The knob's value once every scene query it started has answered.

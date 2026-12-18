@@ -50,6 +50,7 @@
 #include "Engine/RotoCurveContext.h"
 #include "Engine/TrackMarker.h"
 #include "Engine/TrackerContext.h"
+#include "Serialization/Ops/OpsPrivate.h"
 #include "Serialization/ProjectSerialization.h"
 
 NATRON_NAMESPACE_ENTER
@@ -354,16 +355,12 @@ struct GraphEditRecorder::Implementation {
             return Serialization::GraphOp(projectDataOp(*project));
         }
         if (entry.kind == eEntryKindProjectUserKnobs) {
-            // The Variables page travels in SetProjectDataOp, so the op leaves it out as
+            // The variables travel in SetProjectDataOp, so the op leaves them out as
             // diffSnapshots does.
             Serialization::ProjectSerialization serialization;
             project->toSerialization(&serialization);
             Serialization::SetUserKnobsOp op;
-            for (const Serialization::GroupKnobSerialization& page : serialization.userPages) {
-                if (page.name != kProjectParamRFVPage) {
-                    op.userPages.push_back(page);
-                }
-            }
+            op.userPages = Serialization::OpsDetail::projectUserPagesWithoutVariablesGroup(serialization.userPages);
             op.pagesOrder = serialization.pagesOrder;
 
             return Serialization::GraphOp(op);

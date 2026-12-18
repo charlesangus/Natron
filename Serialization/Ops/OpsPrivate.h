@@ -82,8 +82,8 @@ namespace OpsDetail {
     GroupKnobSerialization* findProjectVariablesGroup(ProjectSerialization* project);
 
     /**
-     * @brief The project's RFV group among its saved user pages, added on a new Variables page
-     * when none was saved.
+     * @brief The project's RFV group among its saved user pages, added first on the saved Variables
+     * page, or on a new one, when none was saved.
      **/
     GroupKnobSerialization* getOrCreateProjectVariablesGroup(ProjectSerialization* project);
 
@@ -98,10 +98,12 @@ namespace OpsDetail {
     std::list<KnobSerialization> projectVariables(const ProjectSerialization& project);
 
     /**
-     * @brief The project's user pages without the Variables page, which SetProjectDataOp owns and
-     * a project SetUserKnobsOp neither replaces nor reads.
+     * @brief userPages without the RFV group and its variables, which SetProjectDataOp owns and a
+     * project SetUserKnobsOp neither replaces nor reads. The Variables page stays while it holds
+     * other knobs, and is left out otherwise, so a project holding only variables has the pages
+     * of one holding none.
      **/
-    std::list<GroupKnobSerialization> projectUserPagesWithoutVariables(const ProjectSerialization& project);
+    std::list<GroupKnobSerialization> projectUserPagesWithoutVariablesGroup(const std::list<GroupKnobSerialization>& userPages);
 
 } // namespace OpsDetail
 } // namespace Serialization

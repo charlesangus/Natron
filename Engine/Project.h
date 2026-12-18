@@ -792,9 +792,9 @@ public:
     /**
      * @brief Deletes every user page and knob but the variables page, its RFV group and the
      * variables, then restores userPages in pagesOrder as a project load does and returns the
-     * pages it restored. The variables page and any RFV group in userPages are left out, so the
-     * live variables stay as they are. Links and expressions are not restored, and no app.<name>
-     * is declared.
+     * pages it restored. Any RFV group in userPages is left out, so the live variables stay as they
+     * are, and the other knobs of a Variables page in userPages are restored onto the live one beside
+     * them. Links and expressions are not restored, and no app.<name> is declared.
      **/
     std::list<Serialization::GroupKnobSerialization> replaceUserPages(const std::list<Serialization::GroupKnobSerialization>& userPages,
                                                                       const std::list<std::string>& pagesOrder);

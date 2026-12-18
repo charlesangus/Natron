@@ -368,8 +368,8 @@ namespace {
         {
             emitKnobChanges(std::nullopt, _a.project.projectKnobs, _b.project.projectKnobs);
             // The page order is applied as given, including the Variables page's place in it.
-            const std::list<GroupKnobSerialization> pagesBefore = projectUserPagesWithoutVariables(_a.project);
-            const std::list<GroupKnobSerialization> pagesAfter = projectUserPagesWithoutVariables(_b.project);
+            const std::list<GroupKnobSerialization> pagesBefore = projectUserPagesWithoutVariablesGroup(_a.project.userPages);
+            const std::list<GroupKnobSerialization> pagesAfter = projectUserPagesWithoutVariablesGroup(_b.project.userPages);
             if (!(pagesBefore == pagesAfter) || (_a.project.pagesOrder != _b.project.pagesOrder)) {
                 _ops.push_back(SetUserKnobsOp { std::nullopt, pagesAfter, _b.project.pagesOrder });
             }

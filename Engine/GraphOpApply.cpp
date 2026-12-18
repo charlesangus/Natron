@@ -470,10 +470,10 @@ private:
     {
         std::vector<std::string> names;
         for (const Serialization::GroupKnobSerialization& page : op.userPages) {
-            if (page.name == kProjectParamRFVPage) {
-                continue;
+            // The live Variables page takes the op's other knobs on that page.
+            if (page.name != kProjectParamRFVPage) {
+                names.push_back(page.name);
             }
-            names.push_back(page.name);
             collectProjectUserNames(page.children, &names);
         }
         const KnobGroupPtr variables = _project->getRFVGroup();

@@ -620,6 +620,36 @@ TEST(SnapshotDiff, VariablesOnlyEditEmitsNoProjectUserKnobs)
     EXPECT_EQ(names(checkedDiff(withGain, plain)), (std::vector<std::string> { "setProjectData" }));
 }
 
+TEST(SnapshotDiff, OrdinaryKnobOnTheVariablesPage)
+{
+    const ProjectSerialization plain = projectFromYaml(kGraph);
+    const ProjectSerialization withGain = withVariables(plain, { variable("gain", "Gain") });
+    ProjectSerialization withMine = withGain;
+    GroupKnobChildSerialization mine;
+    mine.knob = variable("mineKnob", "Mine");
+    withMine.userPages.front().children.push_back(mine);
+
+    const std::vector<GraphOp> added = checkedDiff(withGain, withMine);
+    ASSERT_EQ(names(added), (std::vector<std::string> { "setUserKnobs" }));
+    const SetUserKnobsOp& op = std::get<SetUserKnobsOp>(added[0]);
+    EXPECT_FALSE(op.nodeId.has_value());
+    ASSERT_EQ(op.userPages.size(), 1u);
+    EXPECT_EQ(op.userPages.front().name, "rfvPage");
+    ASSERT_EQ(op.userPages.front().children.size(), 1u);
+    EXPECT_EQ(op.userPages.front().children.front().knob.name, "mineKnob");
+
+    EXPECT_EQ(names(checkedDiff(withMine, withGain)), (std::vector<std::string> { "setUserKnobs" }));
+
+    ProjectSerialization renamedGain = withVariables(plain, { variable("gain", "Gain amount") });
+    renamedGain.userPages.front().children.push_back(mine);
+    EXPECT_EQ(names(checkedDiff(withMine, renamedGain)), (std::vector<std::string> { "setProjectData" }));
+
+    ProjectSerialization mineOnly = withVariables(plain, {});
+    mineOnly.userPages.front().children.push_back(mine);
+    EXPECT_EQ(names(checkedDiff(plain, mineOnly)), (std::vector<std::string> { "setUserKnobs" }));
+    EXPECT_EQ(names(checkedDiff(mineOnly, plain)), (std::vector<std::string> { "setUserKnobs" }));
+}
+
 TEST(SnapshotDiff, SessionStateIsNotAnEdit)
 {
     ProjectSerialization before = projectFromYaml(kGraph);

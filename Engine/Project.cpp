@@ -85,6 +85,7 @@
 
 #include "Serialization/Bundle/ProjectBundle.h"
 #include "Serialization/Bundle/ZipStore.h"
+#include "Serialization/Ops/OpsPrivate.h"
 #include "Serialization/ProjectSerialization.h"
 #include "Serialization/Yaml/YamlScalars.h"
 
@@ -5325,23 +5326,6 @@ Project::isVariablesPageOrGroup(const KnobIPtr& knob) const
     return _imp->rfvGroup && (knob == _imp->rfvGroup->getParentKnob());
 }
 
-namespace {
-void
-dropRFVGroups(std::list<Serialization::GroupKnobChildSerialization>* children)
-{
-    for (std::list<Serialization::GroupKnobChildSerialization>::iterator it = children->begin(); it != children->end();) {
-        if (it->isGroup && it->group.isRFVGroup) {
-            it = children->erase(it);
-            continue;
-        }
-        if (it->isGroup) {
-            dropRFVGroups(&it->group.children);
-        }
-        ++it;
-    }
-}
-} // anon namespace
-
 std::list<Serialization::GroupKnobSerialization>
 Project::replaceUserPages(const std::list<Serialization::GroupKnobSerialization>& userPages,
                           const std::list<std::string>& pagesOrder)
@@ -5371,16 +5355,8 @@ Project::replaceUserPages(const std::list<Serialization::GroupKnobSerialization>
         deleteKnob(it->get(), true);
     }
 
-    std::list<Serialization::GroupKnobSerialization> kept;
-    for (std::list<Serialization::GroupKnobSerialization>::const_iterator it = userPages.begin(); it != userPages.end(); ++it) {
-        if (it->name == kProjectParamRFVPage) {
-            continue;
-        }
-        kept.push_back(*it);
-        dropRFVGroups(&kept.back().children);
-    }
-
-    return _imp->restoreUserPages(kept, pagesOrder);
+    // The live Variables page is reused, so its other knobs land beside the kept variables.
+    return _imp->restoreUserPages(Serialization::OpsDetail::projectUserPagesWithoutVariablesGroup(userPages), pagesOrder);
 }
 
 void

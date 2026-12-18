@@ -427,12 +427,10 @@ namespace {
                     }
                 }
             }
+            const std::list<GroupKnobSerialization> pages = projectUserPagesWithoutVariablesGroup(op.userPages);
             std::set<std::string> names;
             bool duplicate = false;
-            for (const GroupKnobSerialization& page : op.userPages) {
-                if (page.name == "rfvPage") {
-                    continue;
-                }
+            for (const GroupKnobSerialization& page : pages) {
                 collectUserNames(page, &names, &duplicate);
             }
             if (duplicate) {
@@ -452,15 +450,17 @@ namespace {
             if (hadVariables) {
                 variablesGroup = *current;
             }
-            _project->userPages.clear();
-            for (const GroupKnobSerialization& page : op.userPages) {
-                if (page.name != "rfvPage") {
-                    _project->userPages.push_back(page);
-                }
-            }
+            _project->userPages = pages;
             _project->pagesOrder = op.pagesOrder;
-            if (hadVariables) {
-                *getOrCreateProjectVariablesGroup(_project) = variablesGroup;
+            const bool variablesPage = std::any_of(pages.begin(), pages.end(), [](const GroupKnobSerialization& page) {
+                return page.name == "rfvPage";
+            });
+            // A save keeps the group, even empty, on a Variables page that holds other knobs.
+            if (hadVariables || variablesPage) {
+                GroupKnobSerialization* group = getOrCreateProjectVariablesGroup(_project);
+                if (hadVariables) {
+                    *group = variablesGroup;
+                }
             }
             dropEmptyProjectVariablesPage(_project);
 

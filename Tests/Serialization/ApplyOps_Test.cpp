@@ -503,6 +503,32 @@ TEST(ApplyOps, ProjectUserKnobsReplacePagesAndKeepVariables)
     EXPECT_EQ(project.pagesOrder, op.pagesOrder);
 }
 
+TEST(ApplyOps, ProjectUserKnobsAddAnOrdinaryKnobBesideTheVariables)
+{
+    ProjectSerialization project = projectWithVariables();
+    SetUserKnobsOp op;
+    op.pagesOrder = { "rfvPage" };
+    op.userPages.push_back(pageWithDouble("rfvPage", kDoubleKnob));
+    GroupKnobChildSerialization staleVariables;
+    staleVariables.isGroup = true;
+    staleVariables.group.name = "rfvVariables";
+    staleVariables.group.isRFVGroup = true;
+    op.userPages.front().children.push_front(staleVariables);
+    expectAllApplied(apply(&project, { op }));
+
+    ProjectSerialization expected = projectWithVariables();
+    ASSERT_EQ(expected.userPages.size(), 1u);
+    GroupKnobChildSerialization amount;
+    amount.knob = knobFromYaml(kDoubleKnob);
+    expected.userPages.front().children.push_back(amount);
+    expected.pagesOrder = op.pagesOrder;
+    EXPECT_SAME_PROJECT(expected, project);
+
+    const std::list<KnobSerialization> variables = OpsDetail::projectVariables(project);
+    ASSERT_EQ(variables.size(), 1u);
+    EXPECT_EQ(variables.front().name, "gain");
+}
+
 TEST(ApplyOps, ProjectUserKnobsRefuseNameClashes)
 {
     const std::string variableClash = "gain: {value: 0.5, user: {type: \"Double\", dimension: 1, label: \"Gain\", newLine: true, evaluates: true, animates: true, persistent: true, default: 0.5, range: [0, 1, 0, 1]}}";

@@ -751,3 +751,56 @@ TEST_F(GraphOpApplyTest, ProjectUserKnobsKeepTheLiveVariables)
     EXPECT_EQ(projectDouble("rfvGain"), variable);
     EXPECT_DOUBLE_EQ(variable->getValue(0), 5.);
 }
+
+TEST_F(GraphOpApplyTest, ProjectUserKnobsOnTheVariablesPageLandBesideTheVariables)
+{
+    KnobGroupPtr variables = project()->getRFVGroup();
+    ASSERT_NE(variables, nullptr);
+    KnobIPtr variablesPage = variables->getParentKnob();
+    ASSERT_NE(variablesPage, nullptr);
+    KnobDoublePtr variable = project()->createDoubleKnob("rfvGain", "Gain", 1);
+    ASSERT_TRUE(variables->addKnob(variable));
+    variable->setValue(2., ViewSpec::all(), 0);
+    ASSERT_NE(addUserKnob(project().get(), KnobPage::typeNameStatic(), "shotPage"), nullptr);
+    ASSERT_NE(addUserKnob(project().get(), KnobDouble::typeNameStatic(), "besideVariables", "shotPage"), nullptr);
+    SetUserKnobsOp op = projectUserKnobsOp();
+    GroupKnobSerialization* shotPage = userPage(&op, "shotPage");
+    GroupKnobSerialization* onVariablesPage = userPage(&op, kProjectParamRFVPage);
+    ASSERT_NE(shotPage, nullptr);
+    ASSERT_NE(onVariablesPage, nullptr);
+    ASSERT_EQ(shotPage->children.size(), 1u);
+    const GroupKnobChildSerialization beside = shotPage->children.front();
+    onVariablesPage->children.push_back(beside);
+    op.userPages.remove_if([](const GroupKnobSerialization& page) {
+        return page.name == "shotPage";
+    });
+    op.pagesOrder.remove("shotPage");
+    variable->setValue(5., ViewSpec::all(), 0);
+
+    expectAllApplied(apply({ op }));
+    EXPECT_EQ(project()->getKnobByName("shotPage"), nullptr);
+    KnobDoublePtr made = projectDouble("besideVariables");
+    ASSERT_NE(made, nullptr);
+    EXPECT_TRUE(made->isUserKnob());
+    EXPECT_EQ(made->getParentKnob(), variablesPage);
+    EXPECT_EQ(project()->getKnobByName(kProjectParamRFVPage), variablesPage);
+    EXPECT_EQ(project()->getRFVGroup(), variables);
+    EXPECT_EQ(variables->getParentKnob(), variablesPage);
+    EXPECT_EQ(projectDouble("rfvGain"), variable);
+    EXPECT_EQ(variable->getParentKnob(), variables);
+    EXPECT_DOUBLE_EQ(variable->getValue(0), 5.);
+    EXPECT_TRUE(appHas("besideVariables"));
+
+    onVariablesPage = userPage(&op, kProjectParamRFVPage);
+    ASSERT_NE(onVariablesPage, nullptr);
+    onVariablesPage->children.remove_if([](const GroupKnobChildSerialization& child) {
+        return !child.isGroup && (child.knob.name == "besideVariables");
+    });
+    expectAllApplied(apply({ op }));
+    EXPECT_EQ(project()->getKnobByName("besideVariables"), nullptr);
+    EXPECT_FALSE(appHas("besideVariables"));
+    EXPECT_EQ(project()->getKnobByName(kProjectParamRFVPage), variablesPage);
+    EXPECT_EQ(project()->getRFVGroup(), variables);
+    EXPECT_EQ(projectDouble("rfvGain"), variable);
+    EXPECT_DOUBLE_EQ(variable->getValue(0), 5.);
+}

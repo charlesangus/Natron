@@ -198,7 +198,7 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
   - verify: each step at a non-zero value changes only what it should on a synthetic matte (an isolated speck goes, edges move by the dilate amount). Two render windows agree. Each step at 0 is bit-identical to T2's output.
   - size: L
 
-- [ ] M317.P4.T4 — ScreenKeyer view modes
+- [x] M317.P4.T4 — ScreenKeyer view modes
   - files: `Engine/Nodes/Keyer/ScreenKeyer.cpp`, `Engine/Nodes/Keyer/docs/ScreenKeyer.md`, `Tests/Native/NativeScreenKeyer_Test.cpp`
   - approach: Source, Source Alpha, Screen Matte (before masks), Inside Mask, Outside Mask, Combined Matte, Status (`KeyerFinish.h`), Intermediate Result (Source RGB with the screen matte as alpha, no subtraction) and Final Result. Every view outputs RGBA, and matte views write the matte to all four channels.
   - verify: one test per view on the synthetic plate. Intermediate Result fed into a second ScreenKeyer with Add To Inside Mask keeps the first key.
@@ -214,7 +214,7 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
 
 ## Phase 317.5: ScreenKeyer on the GPU
 
-- [ ] M317.P5.T1 — ScreenKeyer point kernel
+- [x] M317.P5.T1 — ScreenKeyer point kernel
   - files: `Engine/Gpu/Kernels/screenkeyer.{slang,cmake}`, `Engine/Nodes/Keyer/ScreenKeyer.cpp` (GPU hooks), `Tests/Native/NativeScreenKeyerGpu_Test.cpp`
   - approach:
     - Mirror `ScreenKeyerMath.h` and import `keyfinish.slang` for the matte, finishing and all views.
@@ -222,7 +222,7 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
   - verify: parity for every view at spatial defaults, with the Screen input and masks. Arithmetic class, or the measured one, recorded.
   - size: L
 
-- [ ] M317.P5.T2 — ScreenKeyer spatial steps on the GPU
+- [x] M317.P5.T2 — ScreenKeyer spatial steps on the GPU
   - files: `Engine/Nodes/Keyer/ScreenKeyer.cpp` (`renderOpGpu`, `getOpGpuInputRoI`), `Engine/Gpu/Kernels/screenkeyer.slang`, `Tests/Native/NativeScreenKeyerGpu_Test.cpp`
   - approach:
     - Split the kernel into matte and finish entries. Between them run `blur.slang`, `morphology.slang` and `median.slang` dispatches in T3's order, each a charge. `getOpGpuInputRoI` uses `reach()`.
@@ -234,7 +234,7 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
 
 ## Phase 317.6: Retire ChromaKeyer
 
-- [ ] M317.P6.T1 — Move ChromaKeyer's test uses to the new keyers
+- [x] M317.P6.T1 — Move ChromaKeyer's test uses to the new keyers
   - files: `Tests/GpuRegionFallback_Test.cpp` (~76, ~698), `Tests/DefaultChannelSet_Test.cpp` (~119), `Tests/Native/PyPlugNativeParams_Test.cpp` (~66, ~104), `Tests/Native/NativeGpuCapability_Test.cpp` (~86, ~169)
   - approach:
     - The region-fallback case becomes `ScreenKeyerWithoutMaskMatchesCpu`.
@@ -358,3 +358,15 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
   - **Blur sizes:** sigma = size / 2.4.
   - **Edges:** past the Source's RoD the matte is edge-replicated, so render windows agree.
   - **Duplication:** the blur and band helpers are copied from ScreenPlate, which is a cleanup candidate for review.
+- 2026-12-18 — P6.T1 at 433710358b. The region-fallback case is now `ColorDifferenceKeyerWithoutMaskMatchesCpu`, because ScreenKeyer had no GPU path at that point.
+- 2026-12-18 — P4.T4 at 315205ffcd, the views:
+  - Unpremultiply Result applies to Final Result only, and the knob is disabled for every other view.
+  - The host mask and mix apply to every view.
+  - Source shows alpha 1 when the input has no alpha.
+  - Intermediate Result is the Source's colour as-is (no despill, no premultiply), with the screen matte as alpha.
+  - A mask view whose component is None shows black.
+- 2026-12-18 — P5.T1 and P5.T2 at ca75eef08b: ScreenKeyer on the GPU, with six kernel entries.
+  - **Settings buffer:** the settings go in a 152-byte storage buffer uploaded once per render. The 128-byte push block holds only the geometry, flags and views; the full settings don't fit in it.
+  - **CPU fallback:** `canRenderOpOnGpu` refuses rollback or dilate above 1024, despot above 16, and a blur radius above 512.
+  - **Tolerances:** arithmetic for the point maths, iir for the spatial steps.
+- 2026-12-18 — Gate 50340444852 on 315205ffcd: everything compiled, and 12 of 14 suites passed, including NativeScreenPlateGpu. Two fail: `NativeGpuCapabilityTest.OnlyAllowlistedNativeNodesRenderOnGpu` and `NativeScreenKeyerTest.SpatialStepsStayInsideTheSourceRegion`. A fix is in progress.

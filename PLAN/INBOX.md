@@ -602,3 +602,6 @@ These failures passed only on the ctest retry in remote gates on 2026-12-18. Non
 - `USDComponentThumbnailTest.AKnobChangeCancelsTheWriteThumbnailInFlight`: M515 - Storm Oversample And Motion Blur, gate run 50208632689's successor, on 1a4f27ad0e. Gate 6 also lists `NatronUtilityRasterPart4` and `GeoSpreadsheetOrderTest` as passing only on retry.
 - `RenderIsolation.LoweringParallelRendersMidRenderFinishes` and `WarpChainAbortLatencyTest.RotoReturnsPromptlyAfterAnAbort`: M570 - Scene Query Expression API, gate 4 on 9dd3a575a1.
 - `USDRenderMoonRayDeepTest`: M515 - Storm Oversample And Motion Blur, gate 7 on 26cfdfdba2. This is the known MoonRay deep family.
+
+### 2026-12-18 — natron-executor-6 — test-failure — refs: M566
+`USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` failed both its run and its ctest retry in M566 - USDCollection Node's gate 5 on a8161cfa8c. M566 changes no render or MoonRay code, so this is the known MoonRay deep OpacityOnly family. Every other ctest and both GUI scripts passed.

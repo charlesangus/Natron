@@ -131,3 +131,14 @@ Carried from M31.P6.T2 — Mark only this render's own regions rendered when it 
 - 2026-12-18: gate 5 (run 50360887784, c5e9a73125) ran on an Intel Xeon 6973P-C and baseline 3 (run 50360703089) on an AMD EPYC 9V74. Raw medians match within 1-5% (cold 2k 111.94 vs 111.98 ms, 4k 447.71 vs 446.75, playback 274.98 vs 287.81), but the calibration case (a single-thread scalar blur) differs 434.88 vs 777.83 ms because of the CPU, so calibrated numbers are not used. The user's comparison needs both sides on one CPU model: re-run the baseline's test jobs until `BENCH_HOST` matches the branch gate. A paired same-job bench option in `remote-build.yml` would be infra work outside M201.
 - 2026-12-18: the gate 4 and gate 5 failures of `AnAbortedRenderPublishesNothing` were a test bug, not a publish-path bug. The worker still holds the finished frame's future, and so its root planes, briefly after the scheduler counts go idle. `Cache::clear()` keeps held entries (a rule from the tiered cache), so iteration 1 started as a full cache hit and never rendered. The tests now also call `removeAllImagesFromCache(true)`, check before submitting that the key is not cached, and stop the latch wait as soon as a frame finishes (3484ac2880).
 - 2026-12-18: gate 6 (run 50373192833, 3484ac2880) green, 1431/0, with `RenderSchedulerConcurrentTest` passing first time. It ran on the same CPU model as baseline 3 (AMD EPYC 9V74), yet the single-thread calibration case read 997.94 ms against 777.83, so shared runners of one model still differ by about 28%. Raw cold 2k is 135.59 against 111.98 ms. Separate runs can't settle a 10-20% question, so the comparison runs both build trees back to back in one job (throwaway branch `bench/m201-paired`, never merged).
+- 2026-12-18: paired bench (run 50387116801, throwaway branch `bench/m201-paired`): gate 6's and baseline 3's build trees, run alternately in one job on one AMD EPYC 7763 runner, 3 pairs, medians of 5. The runner slowed mid-run (from pair 2's branch side on, memory-bound cases about 35% slower, calibration unchanged), so pair 2 straddles the change and only pairs 1 and 3 compare like with like:
+
+  | Case | Pair 1 base → branch (ms) | Pair 3 base → branch (ms) | Change |
+  |---|---|---|---|
+  | cold 2k | 139.1 → 134.1 | 185.6 → 179.3 | -3 to -4% |
+  | cold 4k | 548.5 → 544.8 | 729.6 → 702.6 | -1 to -4% |
+  | warm | 3.50 → 2.38 | 3.83 → 4.65 (min 3.55 → 2.40) | about -32% |
+  | concurrent same key | 156.1 → 160.1 | 263.2 → 190.1 (min 206 → 188) | within noise |
+  | playback, 24 frames | 361.8 → 317.8 | 343.3 → 329.1 | -4 to -12% |
+
+  Peak RSS and cache sizes match. No regression; the warm path gains most. Raw lines: `.local/tmp/m201-bench-paired.txt`.

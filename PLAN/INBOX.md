@@ -749,3 +749,7 @@ New milestone: **Keyer Node Icons** (Epic E3). ScreenKeyer, ScreenPlate and Colo
 - refs: F26
 - from: natron-executor-7
 - The user added the ASWF Standard Shader Ball to the main checkout's `.local/StandardShaderBall/` (2026-12-18). Bind a material to `/standard_shader_ball_scene/shader_ball/material_surface` and render through `/standard_shader_ball_scene/camera`. Use it for the F26 - MaterialX Rendering renderer-material-settings member's screenshots and previews, and for MaterialX-vs-native shader comparisons. It is local only: never commit it or its EXRs. Details are in the agent memory `aswf-standard-shader-ball`.
+
+### 2026-12-18 — test-failure: MoonRay abort tests under MoonRay-only load (natron-executor-6)
+- refs: M678
+- M678 repeat run 50379153183 (release, ctest -R USDRenderMoonRay, then 50x repeat of USDRenderMoonRayDeepTest, 4 parallel): USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly and USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore failed and failed again on rerun; the repeat stopped at iteration 1 on USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond. Being diagnosed as M678.P1.T2.

@@ -35,7 +35,7 @@ A sweep, which the user planned to do later (2026-11-02): make every knob's labe
 
 ## Phase 308.1: Audit and ratchet
 
-- [ ] M308.P1.T1 — Add the knob-label audit test with a baseline exemption list
+- [x] M308.P1.T1 — Add the knob-label audit test with a baseline exemption list
   - files: `Tests/Native/KnobLabels_Test.cpp` (new; `Tests/CMakeLists.txt` globs `Tests/Native/*_Test.cpp`, ~355), `Tests/Native/KnobLabelExemptions.txt` (new)
   - approach: a test fixture derived like `NativePluginListTest` (`BaseTest`); a helper `readableScriptName(const std::string&)` implementing the rule in Scope; for each native plugin in `appPTR->getPluginsList()` (native = the ones `CreatedNodesAreNative` checks) `createNode`, then walk `node->getKnobs()` comparing `KnobI::getName()` to `getLabel()` (skip empty name or empty label); do the same over `appPTR->getCurrentSettings()->getKnobs()`. Exemptions file: one `<pluginId|preferences> <knobName> <baseline|reason: text>` per line. The test fails on (a) a mismatch with no exemption, (b) an exemption that no longer mismatches (stale), (c) a non-baseline exemption without a reason. When `NATRON_KNOB_LABEL_AUDIT` names a file, write every mismatch there as `pluginId knobName label expected` and do not fail. Generate the first baseline from the audit file. Write a second small test over `readableScriptName` with the examples from Scope (`matrixSize`, `blurRGB`, `size2`, `x`, `uvScale`). Bundled gtest is old: `TEST_F` only, no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`. Comments say what the test checks, no application names.
   - verify: `ctest -R KnobLabels` passes at the baseline; adding a mismatching knob label locally makes it fail; the audit file lists `resetCloneTransform` / "Reset Transform" for RotoPaint (if RotoPaint is reached through the node walk; else it is caught in P3.T1).
@@ -85,7 +85,7 @@ Each task in this phase: run the audit with `NATRON_KNOB_LABEL_AUDIT`, take the 
 
 ## Phase 308.3: Shared knobs, Roto, preferences, strict mode
 
-- [ ] M308.P3.T1 — Fix node-wide knobs, Roto / RotoPaint and the preferences
+- [x] M308.P3.T1 — Fix node-wide knobs, Roto / RotoPaint and the preferences
   - files: `Engine/Node.cpp`, `Engine/RotoContext.cpp` (`resetCloneTransform` knob, ~369-405), `Engine/RotoPaint*`, `Engine/Settings.cpp`, `Gui/Resources` and `Tests/gui/*` references to renamed names, `Tests/Native/KnobLabelExemptions.txt`
   - approach: relabel the RotoPaint `resetCloneTransform` knob "Reset Clone Transform" (the label that matches the name and distinguishes it from other reset buttons); fix the remaining entries (node-wide, Roto, preferences) with the Scope rule. A preference rename also changes its serialised key in the user's settings file: that is accepted (no backward compatibility). `Tests/gui/pipe_grab.py` hard-codes preference labels (`LABELS`, ~50): update it if any of those change.
   - verify: `ctest -R "KnobLabels|Roto|Settings"`; the audit file is empty apart from reasoned exemptions.

@@ -6,6 +6,7 @@ Usage: Tests/gui/run-gui-test.sh Tests/gui/m471_lens_browser_previews.py <Natron
 
 Shots: m471_flare_preview_a.png and m471_flare_preview_b.png (the browser with each lens's Flare tab)
 and m471_flare_a.png / m471_flare_b.png (the preview images themselves).
+m471_grid_fisheyes.png is the thumbnail grid filtered to fisheyes.
 Results and screenshots go where Tests/gui/run-gui-test.sh puts them; see guitest.py.
 """
 import os
@@ -30,7 +31,7 @@ try:
     import faulthandler
 
     from PySide6.QtCore import QTimer, Qt
-    from PySide6.QtWidgets import QApplication, QLabel, QTableView, QTabWidget
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QListView, QTableView, QTabWidget, QToolButton
 
     import guitest as gt
     from guitest import check, require
@@ -171,6 +172,35 @@ try:
         selected = table.model().index(row_d, 0).data(Qt.UserRole)
         details = child(dialog, QLabel, "lensDetails").text()
         check(str(selected).split("/", 1)[-1] in details, "the details describe the last selection %s" % selected)
+
+        gt.section("grid")
+        search = child(dialog, QLineEdit, "lensSearch")
+        grid = child(dialog, QListView, "lensGrid")
+        grid_button = child(dialog, QToolButton, "lensViewGrid")
+        table_button = child(dialog, QToolButton, "lensViewTable")
+        search.setText("fisheye")
+        QApplication.processEvents()
+        filtered = table.model().rowCount()
+        check(0 < filtered < rows, "the fisheye search narrows the table: %d of %d lenses" % (filtered, rows))
+        grid_button.click()
+        QApplication.processEvents()
+        check(grid.isVisible() and not table.isVisible(), "the Grid button shows the grid in place of the table")
+        check(grid.model().rowCount() == filtered, "the grid shows the same filtered lenses as the table")
+        from_archive = bool(grid.property("thumbnailsFromArchive"))
+        check(from_archive, "the grid shows archive thumbnails, not cross-section diagrams")
+        yield ("sleep", SETTLE_MS)
+        gt.shot("m471_grid_fisheyes.png")
+        last = filtered - 1
+        grid.setCurrentIndex(grid.model().index(last, 0))
+        grid.selectionModel().select(grid.model().index(last, 0), grid.selectionModel().ClearAndSelect)
+        QApplication.processEvents()
+        picked = grid.model().index(last, 0).data(Qt.UserRole)
+        check(dialog.selectedId() == picked, "selecting in the grid selects the same lens: %s" % picked)
+        check(table.selectionModel().hasSelection(), "the table follows the grid selection")
+        table_button.click()
+        QApplication.processEvents()
+        check(table.isVisible() and dialog.selectedId() == picked, "the Table button returns to the table with the lens still selected")
+        search.setText("")
         faulthandler.cancel_dump_traceback_later()
 
     gt.run(steps())

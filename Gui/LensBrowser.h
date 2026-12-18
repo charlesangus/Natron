@@ -95,6 +95,8 @@ public Q_SLOTS:
     void onSelectionChanged();
     void onFiltersChanged();
     void onVendorChanged();
+    void onViewModeChanged(bool grid);
+    void onGridSelectionChanged();
     void onPreviewReady();
     virtual void accept() OVERRIDE;
 

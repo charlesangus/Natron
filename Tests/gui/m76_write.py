@@ -177,6 +177,10 @@ try:
         # from its enter event; Xvfb has no pointer to move there.
         centre = QPointF(view.rect().center())
         QApplication.sendEvent(view, QEnterEvent(centre, centre, QPointF(view.mapToGlobal(view.rect().center()))))
+        # The Tab shortcut is also ignored unless the graph has keyboard focus.
+        view.window().activateWindow()
+        view.setFocus()
+        QApplication.processEvents()
         QTest.keyClick(view, Qt.Key_Tab)
         ok = yield ("until", lambda: any(d.isVisible() for d in gt.widgets_of("TabTabTabWidget")), POLL_TIMEOUT_S)
         require(ok, "the Tab menu opens")

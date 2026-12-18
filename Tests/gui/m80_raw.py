@@ -938,7 +938,7 @@ try:
 
         gt.section("reload")
         before = settle_counts()
-        path = os.path.join(gt.OUT, "m80-develop.ntp")
+        path = os.path.join(gt.OUT, "m80-develop.ntpz")
         if check(app.saveProjectAs(path), "save the project to " + path):
             if check(app.resetProject(), "reset the project"):
                 reloaded = app.loadProject(path)

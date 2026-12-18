@@ -8,10 +8,13 @@ Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
         Tests/gui/run-gui-test.sh Tests/gui/geo_kernel_graph_workflow.py <AppImage or build/fast/App/Natron>'
 
 Checks:
-  - the toolbar's Script submenu creates a Geo Kernel Graph, which holds Input 0 and Input 1 side
-    by side and an Output below them, none overlapping, and no Context;
+  - the toolbar's Script submenu creates a Geo Kernel Graph, which holds Input 1 below Input 0 and
+    an Output about five node widths to their right, top-aligned with Input 0, none overlapping,
+    and no Context;
   - the kernel graph's Tab menu lists kernel nodes (and Backdrop, Dot) only, and a
     USDMaterialBuilder's Tab menu lists none;
+  - inside the kernel graph the toolbar has a button with an icon per kernel category, listing its
+    node types directly, and the mode button reads Toolbar Mode: Kernel;
   - the Parameter named amp is promoted to the graph's panel, and keyframed there the points the
     Geometry Spreadsheet shows differ from frame to frame;
   - View Code highlights the lines of the selected node within the code's line count;
@@ -20,9 +23,12 @@ Checks:
     that node's highlighted lines;
   - the Tab menu lists For Loop and While Loop as pairs, with no separate Begin or End entry;
     each pair is created together, named, the End reading the Begin and placed below it, and the
-    node graph draws the loop's outline round both.
+    node graph draws the loop's outline round both, with the Begin's wedge on its right and the
+    End's on its left; each Begin shows an iteration output, the For Loop Begin has Iterations,
+    Start and Step and an iterations port, the For Loop End a stopCondition port, and both While
+    Loop nodes a condition port;
 
-Shots: geo-kernel-graph-default.png (the new graph's nodes), geo-kernel-graph-panel.png (the graph and its panel), geo-kernel-graph-view-code.png and
+Shots: geo-kernel-graph-default.png (the new graph's nodes), geo-kernel-graph-panel.png (the graph and its panel), geo-kernel-graph-toolbar.png, geo-kernel-graph-view-code.png and
 geo-kernel-graph-loops.png (the two loop pairs and their outlines).
 """
 import os
@@ -43,6 +49,11 @@ AMPLITUDES = ((1, 0.0), (3, 1.0), (5, 2.0))
 SPREADSHEET = "geometrySpreadsheet"
 SHEET_ROWS = 16
 GRID = 9
+PROP_GROUPING = "natronGrouping"
+KERNEL_CATEGORIES = ["Arithmetic", "Constant", "Context", "Logic", "Matrix", "Noise", "Structure", "Trigonometry",
+                     "Vector"]
+KERNEL_MODE = "Toolbar Mode: Kernel"
+FOR_BOUNDS = (("iterations", 4), ("start", 0), ("step", 1))
 LOOP_PAIRS = (("ForLoop", "kernel_ForLoopBegin", "kernel_ForLoopEnd"),
               ("WhileLoop", "kernel_WhileLoopBegin", "kernel_WhileLoopEnd"))
 
@@ -50,7 +61,7 @@ try:
     import faulthandler
 
     from PySide6.QtCore import QMetaObject, QPointF, QRectF
-    from PySide6.QtWidgets import QApplication, QDialog, QLabel, QLineEdit, QPushButton, QTabWidget, QTableView, QToolButton, QWidget
+    from PySide6.QtWidgets import QApplication, QDialog, QLabel, QLineEdit, QPushButton, QTabWidget, QTableView, QToolBar, QToolButton, QWidget
 
     import NatronGui
     import guitest as gt
@@ -216,6 +227,40 @@ try:
             w = w.parentWidget()
         return None
 
+    def mode_button():
+        win = sg.main_window()
+        bars = hold(win).findChildren(QToolBar) if win is not None else []
+        if not bars:
+            return None
+        bar = hold(bars[0])
+        for a in bar.actions():
+            w = bar.widgetForAction(a)
+            if w is not None and w.objectName() == "toolbarModeButton":
+                return hold(w)
+        return None
+
+    def check_kernel_toolbar():
+        buttons = [hold(b) for b in sg.toolbox_buttons()]
+        groupings = [gt.menu_of(b).menuAction().property(PROP_GROUPING) or "" for b in buttons]
+        categories = [g for g in groupings if g]
+        check(categories == KERNEL_CATEGORIES,
+              "the kernel graph's toolbar has one button per kernel category, in order (got %r)" % groupings)
+        for button, grouping in zip(buttons, groupings):
+            if grouping in KERNEL_CATEGORIES:
+                check(not button.icon().isNull(), "the %s button draws an icon" % grouping)
+                entries = [a for a in gt.menu_of(button).actions() if not a.isSeparator()]
+                _held.extend(entries)
+                check(bool(entries) and all(gt.menu_of(a) is None for a in entries),
+                      "the %s button lists its node types directly" % grouping)
+        button = mode_button()
+        if check(button is not None, "the toolbar has the mode button"):
+            check(KERNEL_MODE in (button.toolTip() or ""),
+                  "the mode button reads %s inside the kernel graph (got %r)" % (KERNEL_MODE, button.toolTip()))
+            actions = [a for a in gt.menu_of(button).actions() if not a.isSeparator() and a.isVisible()]
+            _held.extend(actions)
+            checked = [a.text() for a in actions if a.isChecked()]
+            check(checked == [KERNEL_MODE], "the mode menu checks %s alone (got %r)" % (KERNEL_MODE, checked))
+
     def tab_menu_entries(view):
         """(plug-in ID, loop pair name) of every item the graph's Tab menu lists."""
         popup, line_edit, list_view = yield from sg.open_tab_menu(view)
@@ -240,6 +285,23 @@ try:
         except RuntimeError:
             return None
         return None
+
+    def wedge_tips(view, name):
+        try:
+            for item in view.items():
+                obj = item.toGraphicsObject()
+                if obj is not None and obj.objectName() == "LoopBlockItem":
+                    return list(hold(obj).property(name) or [])
+        except RuntimeError:
+            return []
+        return []
+
+    def wedges_flow_right(view, begin, end):
+        """Whether a wedge points right from begin's right side and one left from end's left side."""
+        b, e = node_rect(begin), node_rect(end)
+        right = any(p.x() > b.right() and b.top() <= p.y() <= b.bottom() for p in wedge_tips(view, "natronBeginWedgeTips"))
+        left = any(p.x() < e.left() and e.top() <= p.y() <= e.bottom() for p in wedge_tips(view, "natronEndWedgeTips"))
+        return right and left
 
     def node_centre(node):
         x, y = node.getPosition()[0:2]
@@ -280,6 +342,28 @@ try:
             pg.frame(graph, begin)
             ok = yield ("until", lambda: outlines(graph, (begin, end)), POLL_TIMEOUT_S)
             check(ok, "the node graph outlines the %s pair (outline %r)" % (kind, loop_block_rect(graph)))
+            check(wedges_flow_right(graph, begin, end),
+                  "the %s Begin's wedge is on its right and the End's on its left (begin tips %r, end tips %r)"
+                  % (kind, wedge_tips(graph, "natronBeginWedgeTips"), wedge_tips(graph, "natronEndWedgeTips")))
+        for kind, begin, end in created:
+            name = pg.full_name(builder, begin)
+            check("iteration" in pg.names(graph, "output", name), "the %s Begin shows its iteration output (got %r)"
+                  % (kind, pg.names(graph, "output", name)))
+            end_name = pg.full_name(builder, end)
+            if kind == "ForLoop":
+                for knob, default in FOR_BOUNDS:
+                    param = begin.getParam(knob)
+                    check(param is not None and param.get() == default,
+                          "the For Loop Begin has %s, %d by default (got %r)" % (knob, default, param and param.get()))
+                check("iterations" in pg.names(graph, "input", name), "the For Loop Begin shows its iterations port (got %r)"
+                      % pg.names(graph, "input", name))
+                check("stopCondition" in pg.names(graph, "input", end_name), "the For Loop End shows its stopCondition port (got %r)"
+                      % pg.names(graph, "input", end_name))
+            else:
+                check("condition" in pg.names(graph, "input", name), "the While Loop Begin shows its condition port (got %r)"
+                      % pg.names(graph, "input", name))
+                check("condition" in pg.names(graph, "input", end_name), "the While Loop End shows its condition port (got %r)"
+                      % pg.names(graph, "input", end_name))
         pg.frame(graph, created[0][1])
         yield ("sleep", SETTLE_MS)
         gt.shot("geo-kernel-graph-loops.png")
@@ -350,9 +434,12 @@ try:
             for j in range(i + 1, len(defaults)):
                 check(not rects[i].intersects(rects[j]), "%s and %s do not overlap (%r, %r)"
                       % (defaults[i].getLabel(), defaults[j].getLabel(), rects[i], rects[j]))
-        check(rects[0].top() == rects[1].top() and rects[0].right() < rects[1].left(),
-              "Input 1 sits beside Input 0, to its right (%r, %r)" % (rects[0], rects[1]))
-        check(rects[2].top() > max(rects[0].bottom(), rects[1].bottom()), "the Output sits below the Inputs (%r)" % rects[2])
+        check(rects[0].left() == rects[1].left() and rects[0].bottom() < rects[1].top(),
+              "Input 1 sits below Input 0, at the same x (%r, %r)" % (rects[0], rects[1]))
+        check(rects[2].top() == rects[0].top(), "the Output is top-aligned with Input 0 (%r, %r)" % (rects[2], rects[0]))
+        gap = rects[2].left() - max(rects[0].right(), rects[1].right())
+        check(4 * rects[0].width() <= gap <= 6 * rects[0].width(),
+              "the Output sits about five node widths right of the Inputs (gap %r, width %r)" % (gap, rects[0].width()))
         gt.shot("geo-kernel-graph-default.png")
 
         gt.section("tab menus")
@@ -361,6 +448,12 @@ try:
         check(not others, "the kernel graph's Tab menu lists kernel nodes only (also %r)" % others[:5])
         for wanted in ("kernel_Noise", "kernel_Multiply", "kernel_Parameter", "kernel_Code"):
             check(wanted in ids, "the kernel graph's Tab menu lists %s" % wanted)
+
+        gt.section("toolbar")
+        ok = yield ("until", sg.toolbox_settled(lambda n: n >= len(KERNEL_CATEGORIES) + 1), 20.0)
+        check(ok, "the toolbar settles on the kernel graph's buttons (%d)" % len(sg.toolbox_buttons()))
+        check_kernel_toolbar()
+        gt.shot("geo-kernel-graph-toolbar.png")
 
         material = sg.create(app, sg.BUILDER, 400, -300)
         yield ("sleep", SETTLE_MS)

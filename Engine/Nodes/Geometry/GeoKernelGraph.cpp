@@ -471,22 +471,20 @@ GeoKernelGraph::populateNewGraph()
             *height = fallbackHeight;
         }
     };
-    double x = 0.;
-    double rowHeight = 0.;
+    // The graph flows left to right: the inputs stack in a column and the Output sits five node
+    // widths to their right, leaving room for the nodes in between.
+    double y = 0.;
+    double columnWidth = 0.;
     for (const NodePtr& input : inputs) {
         double width = 0.;
         double height = 0.;
         sizeOf(input, &width, &height);
-        input->setPosition(x, 0.);
-        x += width + gap;
-        rowHeight = std::max(rowHeight, height);
+        input->setPosition(0., y);
+        y += height + gap;
+        columnWidth = std::max(columnWidth, width);
     }
     if (output) {
-        double width = 0.;
-        double height = 0.;
-        sizeOf(output, &width, &height);
-        const double rowWidth = inputs.empty() ? width : x - gap;
-        output->setPosition((rowWidth - width) / 2., inputs.empty() ? 0. : rowHeight + gap);
+        output->setPosition(inputs.empty() ? 0. : columnWidth * 6., 0.);
     }
 }
 

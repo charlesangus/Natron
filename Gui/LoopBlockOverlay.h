@@ -50,8 +50,9 @@ NATRON_NAMESPACE_ENTER
 /**
  * @brief Paints the loop blocks of a node graph under its nodes, image loops, geometry for-each
  * loops, solvers and kernel loops alike: a hull around each block's nodes in the colour the block's nodes
- * share, a downward wedge under each begin and an upward one over the end, and, while any of them is selected, the hull's outline and a ring round
- * each.
+ * share, a downward wedge under each begin and an upward one over the end (in a network, which
+ * flows left to right, a wedge right of each begin and one left of the end), and, while any of
+ * them is selected, the hull's outline and a ring round each.
  **/
 class LoopBlockItem
     : public QGraphicsObject {

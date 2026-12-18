@@ -409,10 +409,11 @@ private:
         std::vector<std::string> ports;
         // Keyed by output, the declared locals.
         std::map<std::string, std::string> locals;
-        // A block Begin's locals holding its values across the block, keyed by value, and the
-        // local its loop counts or tests on.
+        // A block Begin's locals holding its values across the block, keyed by value, the local
+        // its loop counts or tests on, and, for a While Loop, the local counting its runs.
         std::map<std::string, std::string> carried;
         std::string control;
+        std::string counter;
     };
 
     // A Begin and its End, and the nodes that run between them.
@@ -684,6 +685,7 @@ KernelCodeGenerator::assignLocals()
             info.control = claim(localBase(node) + "_counter");
         } else if (block->getKind() == KernelBlockKind::WhileLoop) {
             info.control = claim(localBase(node) + "_running");
+            info.counter = claim(localBase(node) + "_runs");
         }
     }
 }
@@ -1368,18 +1370,25 @@ KernelCodeGenerator::emitBlock(const Block& block)
         code += value.type + " " + beginInfo.carried[value.name] + " = " + inputText(beginInfo, begin, value.name) + ";\n";
     }
     const std::string& control = beginInfo.control;
+    const std::string& counter = beginInfo.counter;
+    const std::string iteration = localOf(beginInfo, kKernelBlockIterationOutput);
     switch (block.beginNode->getKind()) {
-    case KernelBlockKind::ForLoop: {
-        code += "for (int " + control + " = 0; " + control + " < " + inputText(beginInfo, begin, kKernelBlockParamCount) + "; " + control + " += 1) {\n";
-        const std::string index = localOf(beginInfo, kKernelBlockIndexOutput);
-        if (!index.empty()) {
-            code += "int " + index + " = " + control + ";\n";
+    case KernelBlockKind::ForLoop:
+        code += "for (int " + control + " = 0; " + control + " < " + inputText(beginInfo, begin, kKernelBlockParamIterations) + "; " + control + " += 1) {\n";
+        if (!iteration.empty()) {
+            code += "int " + iteration + " = (" + inputText(beginInfo, begin, kKernelBlockParamStart) + ") + " + control + " * ("
+                + inputText(beginInfo, begin, kKernelBlockParamStep) + ");\n";
         }
         break;
-    }
     case KernelBlockKind::WhileLoop:
+        if (!iteration.empty()) {
+            code += "int " + counter + " = 0;\n";
+        }
         code += "int " + control + " = " + inputText(beginInfo, begin, kKernelBlockParamCondition) + ";\n";
         code += "while (" + control + ") {\n";
+        if (!iteration.empty()) {
+            code += "int " + iteration + " = " + counter + ";\n";
+        }
         break;
     }
     for (const KernelCodePort& value : values) {
@@ -1400,8 +1409,13 @@ KernelCodeGenerator::emitBlock(const Block& block)
             code += beginInfo.carried[value.name] + " = " + inputText(endInfo, end, value.name) + ";\n";
         }
     }
-    if (block.beginNode->getKind() == KernelBlockKind::WhileLoop) {
+    if (block.beginNode->getKind() == KernelBlockKind::ForLoop) {
+        code += "if (" + inputText(endInfo, end, kKernelBlockParamStopCondition) + ") {\nbreak;\n}\n";
+    } else {
         code += control + " = " + inputText(endInfo, end, kKernelBlockParamCondition) + ";\n";
+        if (!iteration.empty()) {
+            code += counter + " += 1;\n";
+        }
     }
     code += "}\n";
     for (const KernelCodePort& value : outputs) {

@@ -40,6 +40,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Loop/LoopBlock.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
 
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
@@ -128,6 +129,22 @@ LoopBlockItem::setBlocks(const std::vector<Block>& sceneBlocks)
     // Panning moves the parent, so the shapes are kept in the item's own coordinates, which move with the nodes.
     std::vector<Block> blocks = sceneBlocks;
     QRectF bounds;
+
+    // The wedges' tips in scene coordinates, for scripts checking which way they point.
+    QVariantList beginTips;
+    QVariantList endTips;
+    for (const Block& block : sceneBlocks) {
+        for (const QPolygonF& wedge : block.beginWedges) {
+            if (!wedge.isEmpty()) {
+                beginTips.push_back(wedge.back());
+            }
+        }
+        if (!block.endWedge.isEmpty()) {
+            endTips.push_back(block.endWedge.back());
+        }
+    }
+    setProperty("natronBeginWedgeTips", beginTips);
+    setProperty("natronEndWedgeTips", endTips);
 
     for (Block& block : blocks) {
         block.hull = mapFromScene(block.hull);
@@ -410,14 +427,26 @@ LoopBlockOverlay::refresh()
         shape.hull.addPolygon(convexHull(corners));
         shape.hull.closeSubpath();
 
-        // The begin opens the block downwards and the end closes it from above, like a bracket pair.
+        // The begin opens the block the way the graph flows and the end closes it, like a bracket
+        // pair: downwards in an image or geometry graph, rightwards in a network, whose nodes take
+        // their inputs on the left and give their outputs on the right.
+        const NodePtr endNode = block.end.lock();
+        const bool flowsRight = endNode && dynamic_cast<NetworkNode*>(endNode->getEffectInstance().get());
         for (const QRectF& b : shape.beginRects) {
             QPolygonF wedge;
-            wedge << b.bottomLeft() << b.bottomRight() << QPointF(b.center().x(), b.bottom() + kWedgeHeight);
+            if (flowsRight) {
+                wedge << b.topRight() << b.bottomRight() << QPointF(b.right() + kWedgeHeight, b.center().y());
+            } else {
+                wedge << b.bottomLeft() << b.bottomRight() << QPointF(b.center().x(), b.bottom() + kWedgeHeight);
+            }
             shape.beginWedges.push_back(wedge);
         }
         const QRectF& e = shape.endRect;
-        shape.endWedge << e.topLeft() << e.topRight() << QPointF(e.center().x(), e.top() - kWedgeHeight);
+        if (flowsRight) {
+            shape.endWedge << e.topLeft() << e.bottomLeft() << QPointF(e.left() - kWedgeHeight, e.center().y());
+        } else {
+            shape.endWedge << e.topLeft() << e.topRight() << QPointF(e.center().x(), e.top() - kWedgeHeight);
+        }
         shapes.push_back(shape);
     }
     _item->setBlocks(shapes);

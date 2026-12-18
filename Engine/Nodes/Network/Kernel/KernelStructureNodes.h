@@ -55,13 +55,19 @@
 #define kKernelBlockParamValues "values"
 // While Loop Begin: whether the block runs. While Loop End: whether it runs again.
 #define kKernelBlockParamCondition "condition"
-// For Loop Begin: how many times the block runs.
-#define kKernelBlockParamCount "count"
+// For Loop Begin: how many times the block runs, the iteration output's value on the first run
+// and what it goes up by from one run to the next.
+#define kKernelBlockParamIterations "iterations"
+#define kKernelBlockParamStart "start"
+#define kKernelBlockParamStep "step"
+// For Loop End: whether to end the block after this run, from the values it leaves.
+#define kKernelBlockParamStopCondition "stopCondition"
 // The End's port that reads its Begin's kKernelBlockOutput, which pairs the two.
 #define kKernelBlockBeginPort "begin"
 #define kKernelBlockOutput "block"
-// For Loop Begin: which run of the block this is, from 0.
-#define kKernelBlockIndexOutput "index"
+// For Loop Begin: start plus step for each earlier run. While Loop Begin: the runs before this
+// one.
+#define kKernelBlockIterationOutput "iteration"
 // For Loop End and While Loop End: the block's name, which colours its hull in the node graph.
 // The other loop ends' name knobs share the script name, so a created pair names any of them.
 #define kKernelBlockParamLoopName "loopName"
@@ -187,8 +193,9 @@ enum class KernelBlockKind {
 /**
  * @brief The Begin or the End of a For Loop or While Loop block. The End's begin input reads the
  * Begin's block output, which pairs them. The nodes downstream of the Begin and upstream of the
- * End run inside the block: count times for a For Loop, and, for a While Loop, while the Begin's
- * condition holds at the start and the End's condition after each run. The values the Begin carries are its inputs before the block and its outputs
+ * End run inside the block: Iterations times for a For Loop, or until the End's stop condition
+ * holds after a run, and, for a While Loop, while the Begin's condition holds at the start and the
+ * End's condition after each run. The values the Begin carries are its inputs before the block and its outputs
  * inside it; the End's inputs give the values a run leaves (an unconnected one leaves the value as
  * it was), and its outputs are the values after the block. A Begin and an End that are not a pair
  * pass their inputs on unchanged, and the code generator reports them.

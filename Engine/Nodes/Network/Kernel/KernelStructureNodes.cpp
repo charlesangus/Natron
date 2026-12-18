@@ -326,18 +326,20 @@ blockLayout(KernelBlockKind kind,
     switch (kind) {
     case KernelBlockKind::ForLoop:
         layout.searchAliases = { "for", "loop", "repeat", "block" };
-        layout.description = begin ? "Starts a For Loop block. The nodes between it and its For Loop End run count times. Inside "
-                                     "the block its outputs are the values it carries as the previous run left them, and index "
-                                     "counts the runs from 0."
-                                   : "Ends a For Loop block. Its inputs give the values each run leaves for the next; its outputs "
-                                     "are the values after the last run.";
+        layout.description = begin ? "Starts a For Loop block. The nodes between it and its For Loop End run Iterations times. "
+                                     "Inside the block its outputs are the values it carries as the previous run left them, and "
+                                     "iteration is Start on the first run and goes up by Step on each run after it."
+                                   : "Ends a For Loop block. Its inputs give the values each run leaves for the next, and its stop "
+                                     "condition, computed from them, whether to end the block early; its outputs are the values "
+                                     "after the last run.";
         break;
     case KernelBlockKind::WhileLoop:
         layout.searchAliases = { "while", "loop", "repeat", "block" };
         layout.description = begin ? "Starts a While Loop block. The nodes between it and its While Loop End run while the "
                                      "condition holds: this node's before the first run, the While Loop End's after each run. "
-                                     "Inside the block its outputs are the values it carries as the previous run left them. A "
-                                     "loop that never ends runs until the render is cancelled."
+                                     "Inside the block its outputs are the values it carries as the previous run left them, and "
+                                     "iteration counts the runs from 0. A loop that never ends runs until the render is "
+                                     "cancelled."
                                    : "Ends a While Loop block. Its inputs give the values each run leaves for the next, and its "
                                      "condition, computed from them, whether to run again; its outputs are the values after the "
                                      "last run.";
@@ -363,8 +365,18 @@ blockLayout(KernelBlockKind kind,
     const std::string link = KernelBlockNode::linkType(kind);
     if (begin) {
         if (kind == KernelBlockKind::ForLoop) {
-            layout.attributes.push_back(blockPortAttribute(kKernelBlockParamCount, "int", NetworkKnobKind::Int, 1., "How many times the block runs."));
-            layout.defaultPorts = { kKernelBlockParamCount };
+            layout.attributes.push_back(blockPortAttribute(kKernelBlockParamIterations, "int", NetworkKnobKind::Int, 4., "How many times the block runs."));
+            NetworkAttribute start = blockPortAttribute(kKernelBlockParamStart, "int", NetworkKnobKind::Int, 0., "iteration on the first run.");
+            start.hasMinimum = false;
+            layout.attributes.push_back(start);
+            NetworkAttribute step = blockPortAttribute(kKernelBlockParamStep, "int", NetworkKnobKind::Int, 1.,
+                                                       "What iteration goes up by from one run to the next.");
+            step.hasMinimum = false;
+            step.hasDisplayMinimum = true;
+            step.displayMinimum = 1.;
+            step.displayMaximum = 10.;
+            layout.attributes.push_back(step);
+            layout.defaultPorts = { kKernelBlockParamIterations };
         } else {
             layout.attributes.push_back(blockPortAttribute(kKernelBlockParamCondition, "int", NetworkKnobKind::Bool, 1.,
                                                            "Whether the block runs at all: any value but zero runs it once, "
@@ -372,14 +384,17 @@ blockLayout(KernelBlockKind kind,
             layout.defaultPorts = { kKernelBlockParamCondition };
         }
         layout.outputs.push_back(outputDescriptor(kKernelBlockOutput, link));
-        if (kind == KernelBlockKind::ForLoop) {
-            layout.outputs.push_back(outputDescriptor(kKernelBlockIndexOutput, "int"));
-        }
+        layout.outputs.push_back(outputDescriptor(kKernelBlockIterationOutput, "int"));
     } else {
         layout.attributes.push_back(blockPortAttribute(kKernelBlockBeginPort, link, NetworkKnobKind::None, 0.,
                                                        "The block output of the " + label + " Begin this node ends the block of."));
         layout.defaultPorts = { kKernelBlockBeginPort };
-        if (kind == KernelBlockKind::WhileLoop) {
+        if (kind == KernelBlockKind::ForLoop) {
+            layout.attributes.push_back(blockPortAttribute(kKernelBlockParamStopCondition, "int", NetworkKnobKind::Bool, 0.,
+                                                           "Whether to end the block after this run, from the values it leaves: any "
+                                                           "value but zero ends it before the next run."));
+            layout.defaultPorts.push_back(kKernelBlockParamStopCondition);
+        } else {
             layout.attributes.push_back(blockPortAttribute(kKernelBlockParamCondition, "int", NetworkKnobKind::Bool, 0.,
                                                            "Whether to run the block again, from the values this run leaves: any value but zero runs it again."));
             layout.defaultPorts.push_back(kKernelBlockParamCondition);
@@ -396,10 +411,13 @@ blockReservedNames()
     static const std::vector<std::string> names = {
         kKernelBlockParamValues,
         kKernelBlockParamCondition,
-        kKernelBlockParamCount,
+        kKernelBlockParamIterations,
+        kKernelBlockParamStart,
+        kKernelBlockParamStep,
+        kKernelBlockParamStopCondition,
         kKernelBlockBeginPort,
         kKernelBlockOutput,
-        kKernelBlockIndexOutput,
+        kKernelBlockIterationOutput,
         kKernelBlockParamLoopName,
     };
 
@@ -818,9 +836,9 @@ KernelBlockNode::expandCode(const std::function<std::string(const std::string&)>
             code += local + " = " + input(port.name) + ";\n";
         }
     }
-    const std::string index = (_begin && (_kind == KernelBlockKind::ForLoop)) ? output(kKernelBlockIndexOutput) : std::string();
-    if (!index.empty()) {
-        code += index + " = 0;\n";
+    const std::string iteration = _begin ? output(kKernelBlockIterationOutput) : std::string();
+    if (!iteration.empty()) {
+        code += iteration + " = " + ((_kind == KernelBlockKind::ForLoop) ? input(kKernelBlockParamStart) : std::string("0")) + ";\n";
     }
 
     return code;

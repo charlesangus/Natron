@@ -613,3 +613,6 @@ PR CI (debug) of M835 - Gate Flakes And Weak Checks, run 50219104172 on bbc87414
 - `USDRenderMoonRayLooksTest` hit its 300 s ctest timeout and passed on retry.
 
 The branch changes no MoonRay code. It is the same family as the "MoonRay First Pass Blocks Cancel" entry, which has hit branches that change only GUI scripts.
+
+### 2026-12-18 — natron-executor-6 — test-failure — refs: M515
+`USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples` failed its run and its ctest retry in M515 - Storm Oversample And Motion Blur gate 8 on 346588155f. M515 changes no MoonRay code, and this is the known MoonRay deep VolumeCompression family.

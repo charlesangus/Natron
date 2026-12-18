@@ -84,6 +84,7 @@ try:
     from PySide6.QtWidgets import QAbstractButton, QApplication, QMessageBox, QTextBrowser, QTreeWidget
 
     import NatronEngine
+    import NatronGui
     from guitest import check, report, require
 
     with open(os.path.join(gt.ROOT, "Engine", "Ai", "data", "ai_models.json")) as f:
@@ -677,7 +678,7 @@ try:
     def section_abort(viewer, x):
         """A lone frame render, with no playback, is stopped by the viewer's Stop and by its Pause."""
         gt.section("abort")
-        held = {"viewer": app.getViewer(viewer.getScriptName())}
+        held = {"viewer": NatronGui.natron.getGuiInstance(app.getAppID()).getViewer(viewer.getScriptName())}
         require(held["viewer"] is not None, "the Viewer node has a viewer")
         yield from stop_render(viewer, x, "abort-stop", 910, lambda node: held["viewer"].pause())
         viewer.disconnectInput(0)

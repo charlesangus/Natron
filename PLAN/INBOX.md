@@ -675,3 +675,8 @@ Before this it was occasional. The Tests binary may now be close to the runner's
   - **Problem pixels:** a rendered sweep with inf and float-max inputs. Today only the maths-level tests cover these.
 
   The full map from old cases to new ones is in commit 031d37749f on milestone/m317-traditional-keyer. `fromRec709`/`toRec709` in `Engine/Nodes/Image/ColorMath.h` lost their last caller; delete them or find them a use.
+
+### change-request — F46 - UV Editor: check F11 - Texture Painting's UV tools
+- from: natron-executor-3
+- refs: M735
+- body: The user accepted F11 - Texture Painting's UV operators (2026-12-18) without testing them, because there is no UV viewer yet. Once M735 - UV View Display lands, add a task to an F46 milestone that checks F11's UV tools in the UV view: the UV operators F11 shipped for painting native geometry, and how their seams and islands look.

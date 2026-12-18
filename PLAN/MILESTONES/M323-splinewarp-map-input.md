@@ -78,6 +78,11 @@ Context: the inputs are Source, Mask and Vectors (`Engine/Nodes/Transform/Spline
   - approach: Pattern it on m274_splinewarp_controls.py. A checker Source, one link, and a Ramp Map. Screenshots of the viewer with no Map, with the ramp Map and with Invert Map on, plus the Warp page at 1920x1080. Assert drawn pixels: the warp fades along the ramp, and the black end is unwarped.
   - verify: passes under Xvfb through a remote `--gui` gate
   - size: M
+- [ ] M323.P3.T2 — Map knobs in a group
+  - files: the SplineWarp knob setup, its docs and the GUI script
+  - approach: put the Map knobs in a collapsible group, closed by default (user, UAT 2026-12-18: "good but put the map knobs in a twirldown").
+  - verify: the GUI script passes, with a new screenshot of the group closed and open.
+  - size: S
 
 **Verification gate:**
 - The remote `fast --tests` gate is green, including `NativeSplineWarpMap*`, `SplineWarpKnobs`, `NativeSplineWarpGpu` on lavapipe and an unchanged SplineWarp golden.
@@ -93,3 +98,4 @@ Context: the inputs are Source, Mask and Vectors (`Engine/Nodes/Transform/Spline
 - 2026-12-16: Phase 323.2 written (7d627b6fc4), not yet compiled. Known GPU/CPU difference: under Stretch, when the Map window (output plus one pixel) misses the Map image entirely, the GPU reads black while the CPU repeats the nearest edge pixel. IDistort's GPU Map path behaves the same way, and no test covers that case. The GUI script (P3.T1) is being written so one remote gate checks phases 2 and 3 together (--tests --gui).
 - 2026-12-16: Phases 323.2 and 323.3 gate green. Fast ctest 1413/1413 (run 49849776230, at 6bfe42f7ce), including NativeSplineWarpGpuTest on lavapipe; USDRenderViewerRefineTest and USDRenderMoonRayDeepTest passed only on retry, both filed. The first GUI run failed on the script's geometry: Boundary BBox was left on, which pins the frame edges. Fixed in 69e0abf05b; the --from-run re-check 49858065851 passed 47/47. Measured moved fractions: no Map about 0.47; ramp white 0.487, middle 0.273, black 0.000; invert swaps them.
 - 2026-12-16: PR #686, round 1 review (Claude opus; codex capped): 0 major, 3 minor, 4 nit, all fixed in 698e4cd425. The fixes add RenderScaleKeepsTheMapGradientTerm and OutputMaskWithAMapFrameMatchesTheCpu, and document the Stretch difference. SplineWarp ctest 20/20 (run 49860921107), and replies are posted. Remaining: user OK on the 4 screenshots, then gh pr ready, full PR CI, and merge.
+- 2026-12-18 — UAT (user): approved, with one change: put the Map knobs in a twirldown (P3.T2).

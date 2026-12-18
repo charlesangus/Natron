@@ -505,7 +505,7 @@ future core work has solid ground to build on.
 | M320 | Write All Input Metadata | done | - | misty-marten | E3 | | | [M320-write-all-input-metadata.md](PLAN/MILESTONES/M320-write-all-input-metadata.md) |
 | M321 | Render Thread Count Race | done | - | bosley-native-nodes | E2 | | | [M321-render-thread-count-race.md](PLAN/MILESTONES/M321-render-thread-count-race.md) |
 | M322 | NVIDIA Exit Deadlock Fix | done | - | bosley-native-nodes | E14 | |  | [M322-nvidia-exit-deadlock-fix.md](PLAN/MILESTONES/M322-nvidia-exit-deadlock-fix.md) |
-| M323 | SplineWarp Map Input | doing | M274 | natron-executor-3 | E3 | | uat | [M323-splinewarp-map-input.md](PLAN/MILESTONES/M323-splinewarp-map-input.md) |
+| M323 | SplineWarp Map Input | doing | M274 | natron-executor-3 | E3 | | | [M323-splinewarp-map-input.md](PLAN/MILESTONES/M323-splinewarp-map-input.md) |
 | M324 | SplineWarp STMap And IDistort Outputs | todo | M274 |  | E3 | | | [M324-splinewarp-stmap-idistort-outputs.md](PLAN/MILESTONES/M324-splinewarp-stmap-idistort-outputs.md) |
 | M325 | MoonRay Fork | done | M252 | bosley-native-nodes | E9 | | | [M325-moonray-fork.md](PLAN/MILESTONES/M325-moonray-fork.md) |
 | M326 | Legible Viewer Warning Banner | done | - | misty-marten | E10 | F10 | | [M326-legible-viewer-warning-banner.md](PLAN/MILESTONES/M326-legible-viewer-warning-banner.md) |
@@ -936,6 +936,8 @@ future core work has solid ground to build on.
 | M874 | GeoAttribDelete Node | todo | - | | E9 | F52 | | [M874-geoattribdelete-node.md](PLAN/MILESTONES/M874-geoattribdelete-node.md) |
 | M875 | Groups As Attributes | done | - | natron-executor-6 | E9 | F52 | | [M875-groups-as-attributes.md](PLAN/MILESTONES/M875-groups-as-attributes.md) |
 | M877 | Ctest Flake Retry | done | - | natron-executor-7 | E2 |  | | [M877-ctest-flake-retry.md](PLAN/MILESTONES/M877-ctest-flake-retry.md) |
+| M879 | Texture Painting UAT Round 2 | doing | - | natron-executor-3 | E9 | F11 | | [M879-texture-painting-uat-round-2.md](PLAN/MILESTONES/M879-texture-painting-uat-round-2.md) |
+| M880 | ncnn Inference Switch UAT Round 1 | doing | - | natron-executor-3 | E16 | F49 | | [M880-ncnn-inference-switch-uat-round-1.md](PLAN/MILESTONES/M880-ncnn-inference-switch-uat-round-1.md) |
 
 # Epics
 
@@ -986,7 +988,7 @@ future core work has solid ground to build on.
 | F8 | Motion Vectors | landed | | | feature/f8-motion-vectors | Generate dense motion vectors classically, on the GPU and with a neural model, and move Roto and SplineWarp curves along them. |
 | F9 | Delegate Projection | landed | bosley-native-nodes |  | feature/f9-delegate-projection | Live textures and camera projection in Cycles and MoonRay, with per-placement and deforming-geometry projection. |
 | F10 | Viewer Polish | landed | bosley-native-nodes |  | feature/f10-viewer-polish | Ship a batch of small viewer and properties-panel fixes on one build and one UAT. |
-| F11 | Texture Painting | shipping | natron-executor-3 | uat | ship/f11-texture-painting | Paint directly on meshes in the 3D view with UDIM textures, layering over existing materials, baking and paint-through inputs, including painting native geometry with its own UV operators, attribute painting, and a Viewer 2D/3D switch. |
+| F11 | Texture Painting | shipping | natron-executor-3 | | ship/f11-texture-painting | Paint directly on meshes in the 3D view with UDIM textures, layering over existing materials, baking and paint-through inputs, including painting native geometry with its own UV operators, attribute painting, and a Viewer 2D/3D switch. |
 | F12 | Expression Speed | landed | natron-executor-5 |  | feature/f12-expression-speed | Benchmark Python knob expressions and make them cheap on large graphs, through a lighter interpreter path and a result cache. |
 | F13 | ZDefocus Rework | open | natron-executor-6 |  | feature/f13-zdefocus-rework | Measure ZDefocus against ground truth, add traced lenses and debug outputs, match or exceed Higx Optics' traced bokeh, and revisit its engine from the results. |
 | F14 | Map Blend I-Nodes | landed | bosley-executor |  | feature/f14-map-blend-i-nodes | Turn any subgraph into a Map-driven I-node through LoopEnd's Map blend and one Make I-Node action. |
@@ -1024,7 +1026,7 @@ future core work has solid ground to build on.
 | F46 | UV Editor | open |  |  | feature/f46-uv-editor | A UV mode in the viewer with UDIM grid, texture and stretch display, and a full native UV editor: select and transform, pins with interactive flatten, align, straighten and snap. |
 | F47 | Geometry Pin Alignment | open |  |  | feature/f47-geometry-pin-alignment | Align geometry or a camera to a plate by pinning and dragging points on the mesh while looking through the camera over the plate, with keyed solves and a baked camera export. |
 | F48 | Scatter Toolkit | open |  |  | feature/f48-scatter-toolkit | Houdini-parity scattering: every Scatter control on surfaces, curves and VDB volumes with any-attribute transfer, plus Attribute Interpolate, Points From Volume and Scatter and Align. |
-| F49 | ncnn Inference Switch | shipping | natron-executor-3 | uat | feature/f49-ncnn-inference-switch | Replace ONNX Runtime with ncnn (CPU and Vulkan), optionally OpenVINO on CPU, in one accepted switch. |
+| F49 | ncnn Inference Switch | shipping | natron-executor-3 | | feature/f49-ncnn-inference-switch | Replace ONNX Runtime with ncnn (CPU and Vulkan), optionally OpenVINO on CPU, in one accepted switch. |
 | F50 | Set Dressing Tools | open |  |  | feature/f50-set-dressing-tools | Dress an environment by hand in the viewer: pick, paint, snap, drop, align and edit point instances, accepted in one UAT. |
 | F51 | UI Polish Batch IV | open |  |  | feature/f51-ui-polish-batch-iv | Ship user-feedback UI fixes on one build: crosshair hover and one-click selection in the node graph, viewer keys on a multi-selection, a clearer point normals icon, panels that shrink to their pane, and sliders and folding on user knobs. |
 | F52 | Geometry Groups And Cleanup | open | natron-executor-6 |  | feature/f52-geometry-groups-and-cleanup | Re-solve the geometry solver when a body node is removed, add an attribute delete node, and make groups usable like attributes in the spreadsheet, wrangles, patterns and material assignment. |

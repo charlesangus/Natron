@@ -73,6 +73,7 @@
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Image/Resampler.h"
 #include "Engine/Nodes/Keyer/ChromaKeyer.h"
+#include "Engine/Nodes/Keyer/ColorDifferenceKeyer.h"
 #include "Engine/Nodes/Keyer/Despill.h"
 #include "Engine/Nodes/Keyer/HSVKeyer.h"
 #include "Engine/Nodes/Keyer/Keyer.h"
@@ -1106,6 +1107,29 @@ TEST_F(NativeGoldenTest, ChromaKeyer)
     }));
     v.push_back(maskVariant("maskmix", [](const GoldenGraph& g) {
         return chromaKey(g) && choice(g, kChromaKeyerParamShow, "unpremultiplied") && num(g, kOfxMixParamName, { 0.6 });
+    }));
+    run(spec, v);
+}
+
+TEST_F(NativeGoldenTest, ColorDifferenceKeyer)
+{
+    GoldenNodeSpec spec = plainSpec("ColorDifferenceKeyer", PLUGINID_NATRON_COLORDIFFERENCEKEYER, PLUGIN_MAJOR_NATRON_COLORDIFFERENCEKEYER);
+    std::vector<GoldenVariant> v;
+    v.push_back(variant("default"));
+    v.push_back(variant("green", [](const GoldenGraph& g) {
+        return choice(g, kColorDifferenceKeyerParamScreenType, "green");
+    }));
+    v.push_back(variant("pick", [](const GoldenGraph& g) {
+        return choice(g, kColorDifferenceKeyerParamScreenType, "pick") && num(g, kColorDifferenceKeyerParamScreenColor, { 0.1, 0.8, 0.2 });
+    }));
+    v.push_back(variant("luminance", [](const GoldenGraph& g) {
+        return choice(g, kColorDifferenceKeyerParamScreenType, "green") && num(g, kColorDifferenceKeyerParamLuminanceMatch, { 1. }) && num(g, kColorDifferenceKeyerParamScreenRange, { 0.6 }) && num(g, kColorDifferenceKeyerParamLuminanceLevelEnable, { 1. }) && num(g, kColorDifferenceKeyerParamLuminanceLevel, { 0.3 });
+    }));
+    v.push_back(variant("nosubtraction", [](const GoldenGraph& g) {
+        return choice(g, kColorDifferenceKeyerParamScreenType, "green") && num(g, kColorDifferenceKeyerParamScreenSubtraction, { 0. });
+    }));
+    v.push_back(variant("mix", [](const GoldenGraph& g) {
+        return choice(g, kColorDifferenceKeyerParamScreenType, "green") && num(g, kOfxMixParamName, { 0.6 });
     }));
     run(spec, v);
 }

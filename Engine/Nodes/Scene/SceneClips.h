@@ -36,6 +36,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Global/GlobalDefines.h"
 
 NATRON_NAMESPACE_ENTER
 

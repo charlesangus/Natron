@@ -25,7 +25,7 @@ Carried from M31.P6.T2 — Mark only this render's own regions rendered when it 
 ## Phase 201.1: Measure first
 
 - [ ] M201.P1.T1 — Add a CPU render-path cost bench
-  - files: `Tests/Native/TrimapPublishBench_Test.cpp` (new; disabled unless `NATRON_BENCH=1`, so ctest only compiles it)
+  - files: `Tests/Native/TrimapPublishBench_Test.cpp` (new; a normal ctest that runs in ≤60 s, asserts nothing about timing, and prints one `BENCH {json}` line per case so the gate log carries the numbers)
   - approach: Time CPU renders through the task graph. Cases:
     - a cold single render of a heavy chain (Constant → Blur → Grade at 2K and 4K, tiled);
     - a warm re-render served from the cache;

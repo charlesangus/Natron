@@ -275,7 +275,7 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
   - verify: the script passes in `--gui` on the gate AppImage, and fails when a view is forced to Final Result (check once and note it in the commit).
   - size: M
 
-- [ ] M317.P7.T2 — Params-to-knob audit report
+- [x] M317.P7.T2 — Params-to-knob audit report
   - files: none committed; the report goes to the PR body and the PM
   - approach:
     - For every control on the three reference pages (`.local/docs/nuke/html/content/reference_guide/keyer_nodes/{keylight,ibkgizmo,ibkcolor}.html`), give: ported or not; our knob script name and label; its default against the reference default; and the Out reason when it is not ported.
@@ -378,3 +378,4 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
   - `fromRec709`/`toRec709` in ColorMath.h now have no callers.
 - 2026-12-18 — P6.T3 moved the bench tools to ScreenKeyer at 716381b13d. `keying_grade.ntpz` still has to be regenerated in NatronRenderer from the gate AppImage.
 - 2026-12-18 — P3.T3 and P4.T5 goldens recorded by gate 50354755000 (full suite 1439/1439 green) and committed at b672b36596 on milestone/m317-traditional-keyer. The gate's GUI run failed in m317_keyers.py: the RGBA `screenColor` was set with three values.
+- 2026-12-18 — P7.T2 audit: 56 reference controls, 46 ported, 10 Out by decision (Crops, About, the Bg-reading edge terms), 0 unexplained, 0 default or label mismatches, no reference names in the code. PR-body text is in the PM's .local/tmp/m317-audit.md. GUI fix at 2eb93bf382, re-gating with --from-run 50354755000.

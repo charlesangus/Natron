@@ -1251,6 +1251,11 @@ matchPattern(PrimPatternCache* cache,
     if (upstream.isEmpty() || PrimSelector::isBlank(pattern)) {
         return true;
     }
+    if (reach.references) {
+        // The structure digest leaves collections out, and an edited collection changes what a
+        // reference selects.
+        structureDigest = 0;
+    }
     PrimPatternCache::State& state = cache->getState();
     {
         std::lock_guard<std::mutex> lock(state.mutex);
@@ -1331,7 +1336,7 @@ matchPattern(PrimPatternCache* cache,
         found.erase(std::unique(found.begin(), found.end()), found.end());
     } else {
         std::vector<PXR_NS::SdfPath> selected;
-        if (!SceneOps::selectPrims(stage, pattern, &selected, errorMessage, traverseInstanceProxies)) {
+        if (!SceneOps::selectPrims(stage, pattern, &selected, errorMessage, traverseInstanceProxies, &matches->warnings)) {
             return false;
         }
         for (const PXR_NS::SdfPath& path : selected) {
@@ -1374,18 +1379,24 @@ describeNoMatch(const std::string& pattern,
                 const PatternMatches& matches,
                 const std::string& consequence)
 {
+    std::string text;
     if (matches.unsearched > 0) {
-        return EffectInstance::tr("The prim pattern \"%1\" found 0 matches, %2 unloaded branches not searched; %3.")
-            .arg(QString::fromStdString(pattern))
-            .arg((qulonglong)matches.unsearched)
-            .arg(QString::fromStdString(consequence))
-            .toStdString();
+        text = EffectInstance::tr("The prim pattern \"%1\" found 0 matches, %2 unloaded branches not searched; %3.")
+                   .arg(QString::fromStdString(pattern))
+                   .arg((qulonglong)matches.unsearched)
+                   .arg(QString::fromStdString(consequence))
+                   .toStdString();
+    } else {
+        text = EffectInstance::tr("The prim pattern \"%1\" matches no prim; %2.")
+                   .arg(QString::fromStdString(pattern))
+                   .arg(QString::fromStdString(consequence))
+                   .toStdString();
+    }
+    for (const std::string& warning : matches.warnings) {
+        text += "\n" + warning;
     }
 
-    return EffectInstance::tr("The prim pattern \"%1\" matches no prim; %2.")
-        .arg(QString::fromStdString(pattern))
-        .arg(QString::fromStdString(consequence))
-        .toStdString();
+    return text;
 }
 
 double
@@ -2047,6 +2058,70 @@ getCollectionBindingNames(const PXR_NS::UsdPrim& prim)
 }
 
 bool
+authorCollection(const PXR_NS::UsdPrim& prim,
+                 const SceneCollectionSpec& spec,
+                 std::string* errorMessage)
+{
+    const QString name = QString::fromStdString(spec.name);
+    const QString primPath = QString::fromStdString(prim ? prim.GetPath().GetString() : std::string());
+
+    if (!PXR_NS::SdfPath::IsValidNamespacedIdentifier(spec.name)
+        || !PXR_NS::UsdSchemaRegistry::IsAllowedAPISchemaInstanceName(PXR_NS::TfToken("CollectionAPI"), PXR_NS::TfToken(spec.name))) {
+        *errorMessage = EffectInstance::tr("\"%1\" is not a valid collection name.").arg(name).toStdString();
+
+        return false;
+    }
+    PXR_NS::SdfPathExpression expression;
+    if (spec.expressionMode) {
+        {
+            PXR_NS::TfErrorMark mark;
+            expression = PXR_NS::SdfPathExpression(spec.membershipExpression);
+            mark.Clear();
+        }
+        if (!expression.GetParseError().empty()) {
+            *errorMessage = EffectInstance::tr("\"%1\" is not a valid path expression: %2")
+                                .arg(QString::fromStdString(spec.membershipExpression))
+                                .arg(QString::fromStdString(expression.GetParseError()))
+                                .toStdString();
+
+            return false;
+        }
+    }
+    if (!prim) {
+        *errorMessage = EffectInstance::tr("USD could not author the collection %1: there is no prim to author it on.").arg(name).toStdString();
+
+        return false;
+    }
+    const PXR_NS::UsdCollectionAPI collection = PXR_NS::UsdCollectionAPI::Apply(prim, PXR_NS::TfToken(spec.name));
+    const PXR_NS::TfToken rule = spec.expansionRule.IsEmpty() ? PXR_NS::UsdTokens->expandPrims : spec.expansionRule;
+    bool authored = collection && collection.CreateExpansionRuleAttr(PXR_NS::VtValue(rule));
+    if (authored && spec.expressionMode) {
+        authored = collection.CreateIncludesRel().SetTargets(PXR_NS::SdfPathVector())
+            && collection.CreateExcludesRel().SetTargets(PXR_NS::SdfPathVector())
+            && collection.CreateIncludeRootAttr(PXR_NS::VtValue(false))
+            && collection.CreateMembershipExpressionAttr(PXR_NS::VtValue(expression));
+    } else if (authored) {
+        authored = collection.CreateIncludesRel().SetTargets(spec.includes)
+            && (!spec.writeExcludes || collection.CreateExcludesRel().SetTargets(spec.excludes))
+            && (!spec.writeIncludeRoot || collection.CreateIncludeRootAttr(PXR_NS::VtValue(spec.includeRoot)));
+        if (authored && spec.blockExpression) {
+            const PXR_NS::UsdAttribute expressionAttr = collection.CreateMembershipExpressionAttr();
+            authored = bool(expressionAttr);
+            if (authored) {
+                expressionAttr.Block();
+            }
+        }
+    }
+    if (!authored) {
+        *errorMessage = EffectInstance::tr("USD could not author the collection %1 on %2.").arg(name).arg(primPath).toStdString();
+
+        return false;
+    }
+
+    return true;
+} // authorCollection
+
+bool
 authorCollectionBinding(const PXR_NS::UsdPrim& root,
                         const SceneCollectionBinding& binding,
                         std::string* errorMessage)
@@ -2064,12 +2139,17 @@ authorCollectionBinding(const PXR_NS::UsdPrim& root,
         return false;
     }
     const PXR_NS::TfToken name(binding.bindingName);
-    const PXR_NS::UsdCollectionAPI collection = PXR_NS::UsdCollectionAPI::Apply(root, name);
-    const PXR_NS::UsdShadeMaterialBindingAPI bindingAPI = PXR_NS::UsdShadeMaterialBindingAPI::Apply(root);
-    bool authored = collection && bindingAPI
-        && collection.CreateExpansionRuleAttr(PXR_NS::VtValue(PXR_NS::UsdTokens->expandPrims))
-        && collection.CreateIncludesRel().SetTargets(binding.includes)
-        && (binding.excludes.empty() || collection.CreateExcludesRel().SetTargets(binding.excludes));
+    SceneCollectionSpec spec;
+    spec.name = binding.bindingName;
+    spec.includes = binding.includes;
+    spec.excludes = binding.excludes;
+    spec.writeExcludes = !binding.excludes.empty();
+    spec.writeIncludeRoot = false;
+    std::string collectionError;
+    bool authored = authorCollection(root, spec, &collectionError);
+    const PXR_NS::UsdCollectionAPI collection(root, name);
+    const PXR_NS::UsdShadeMaterialBindingAPI bindingAPI = authored ? PXR_NS::UsdShadeMaterialBindingAPI::Apply(root) : PXR_NS::UsdShadeMaterialBindingAPI();
+    authored = authored && collection && bindingAPI;
     PXR_NS::TfToken relName;
     if (authored) {
         relName = bindingAPI.GetCollectionBindingRel(name, binding.purpose).GetName();

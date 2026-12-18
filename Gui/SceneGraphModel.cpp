@@ -3248,6 +3248,8 @@ struct SceneGraphPrimWalk::Implementation {
     int unloadedBranches = 0;
     QStringList unloadedPaths;
     bool hasExpression = false;
+    // The parsed expression while it holds collection references, which each walk resolves on its stage.
+    SdfPathExpression withReferences;
     ScenePredicates::PathEval eval;
     // Valid from the walk's start on stage; it holds where the depth-first search is.
     ScenePredicates::Searcher searcher;
@@ -3292,6 +3294,7 @@ SceneGraphPrimWalk::setExpression(const QString& text,
     _imp->stage = nullptr;
     _imp->searcher = ScenePredicates::Searcher();
     _imp->eval = ScenePredicates::PathEval();
+    _imp->withReferences = SdfPathExpression();
     _imp->hasExpression = !text.trimmed().isEmpty();
     if (!_imp->hasExpression) {
         return true;
@@ -3303,10 +3306,13 @@ SceneGraphPrimWalk::setExpression(const QString& text,
 
         return false;
     }
-    if (!ScenePredicates::link(parsed, filterPredicateLibrary(), &_imp->eval, &error)) {
+    if (!ScenePredicates::link(SceneOps::resolvePrimExpressionReferences(UsdStageRefPtr(), parsed, nullptr), filterPredicateLibrary(), &_imp->eval, &error)) {
         *errorMessage = QString::fromUtf8("\"%1\" can't be evaluated: %2").arg(text, QString::fromStdString(error));
 
         return false;
+    }
+    if (parsed.ContainsExpressionReferences()) {
+        _imp->withReferences = parsed;
     }
 
     return true;
@@ -3357,6 +3363,13 @@ SceneGraphPrimWalk::step(const SceneStage* stage,
         _imp->editCount = stage->getEditCount();
         _imp->unloadedBranches = 0;
         _imp->unloadedPaths.clear();
+        if (_imp->hasExpression && !_imp->withReferences.IsEmpty()) {
+            std::string error;
+            ScenePredicates::PathEval eval;
+            if (ScenePredicates::link(SceneOps::resolvePrimExpressionReferences(usdStage, _imp->withReferences, nullptr), filterPredicateLibrary(), &eval, &error)) {
+                _imp->eval = std::move(eval);
+            }
+        }
         if (_imp->hasExpression) {
             _imp->searcher = _imp->eval.MakeIncrementalSearcher(ScenePredicates::PrimOfPath { UsdStageWeakPtr(usdStage) });
         }

@@ -1,5 +1,7 @@
 ## Pending
 
+- Flake in the M491 - Extra Input Picker gate 3 (run 50186214249): `WarpChainAbortLatencyTest.RotoReturnsPromptlyAfterAnAbort` failed at `WarpChainAbortLatency_Test.cpp:641` (`probe->units > 0`, actual 0), then passed on retry. The branch does not touch rendering. This is the known WarpChainAbortLatency flake, for M835 - Gate Flakes And Weak Checks.
+  - refs: M491, M835 · type: change-request · from: natron-executor-5 · 2026-12-17
 - Dicing Camera motion samples for Natron Utility. Follow-up from M289 - Utility Adaptive Subdivision, review finding #10.
   - A named Dicing Camera dices from its current-frame transform only, because Hydra's `HdCamera` keeps no transform samples. The render camera already takes the maximum rate over the shutter.
   - Give the Utility delegate its own camera sprim that records transform samples (as `UtilityMesh` does for points), so a moving dicing camera also dices at the maximum over the shutter.

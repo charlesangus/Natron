@@ -20,7 +20,7 @@
 # Where the test-only OFX bundles are built; the test mains append it to OFX_PLUGIN_PATH.
 set(NATRON_TEST_OFX_PLUGIN_DIR ${CMAKE_BINARY_DIR}/Tests/TestPlugins)
 
-set(Tests_HEADERS Ai/AiModelTestEffect.h BaseTest.h CacheMemoryPressureGuard.h CacheStress.h CacheStressTestEffect.h ContextTestEffects.h ContinuationTestEffects.h CountingTestEffect.h CurveHostTestEffect.h DataKindTestEffect.h DeepRenderTestEffect.h FlatExrReader.h Flow/FlowTestPlate.h GeoRenderTestEffect.h IdentityHopTestEffect.h InputChangedFetchTestEffect.h MultiplanarTestEffect.h Native/KeyerMatteReference.h Native/NativeBlurRange.h Native/NativeGolden.h Native/NativeGpuParity.h Native/NativeTimeNodesTest.h NativeMetadataTestEffect.h NativeParity.h PerProcessUserDirs.h RenderBothWays.h SceneTestEffect.h TestWatchdog.h SplineWarpHostTestEffect.h Native/SplineWarpTestCurves.h TestOfxPluginPath.h TestRetiredOfxIds.h TwoPlaneTestEffect.h ViewerInstanceTestAccess.h)
+set(Tests_HEADERS Ai/AiModelTestEffect.h BaseTest.h CacheMemoryPressureGuard.h CacheStress.h CacheStressTestEffect.h ContextTestEffects.h ContinuationTestEffects.h CountingTestEffect.h CurveHostTestEffect.h DataKindTestEffect.h DeepRenderTestEffect.h FlatExrReader.h Flow/FlowTestPlate.h GeoRenderTestEffect.h IdentityHopTestEffect.h InputChangedFetchTestEffect.h MultiplanarTestEffect.h Native/KeyerMatteReference.h Native/NativeBlurRange.h Native/NativeGolden.h Native/NativeGpuParity.h Native/NativeTimeNodesTest.h NativeMetadataTestEffect.h NativeParity.h PerProcessUserDirs.h RenderBothWays.h SceneTestEffect.h TestWatchdog.h SplineWarpHostTestEffect.h Native/SplineWarpTestCurves.h SubPixelRoITestEffect.h TestOfxPluginPath.h TwoPlaneTestEffect.h ViewerInstanceTestAccess.h)
 list(APPEND Tests_HEADERS DeepColorOpTestEffect.h)
 list(APPEND Tests_HEADERS DeepMatteOpTestEffect.h)
 list(APPEND Tests_HEADERS DeepColorNodesTestSupport.h)
@@ -40,6 +40,9 @@ set(Tests_SOURCES
     CacheStressConcurrent_Test.cpp
     CacheStressSelf_Test.cpp
     AbortableRenderInfo_Test.cpp
+    AssetGalleryScan_Test.cpp
+    AssetGallerySettings_Test.cpp
+    AssetGallerySidecar_Test.cpp
     BlockingRenderIdle_Test.cpp
     ChannelSetRender_Test.cpp
     CLArgs_Test.cpp
@@ -85,6 +88,7 @@ set(Tests_SOURCES
     GeneratorLayer_Test.cpp
     GeoAttribCreate_Test.cpp
     GeoAttribPromote_Test.cpp
+    GeoAttribRamp_Test.cpp
     GeoAttribOps_Test.cpp
     GeoAttribTransfer_Test.cpp
     GeoAttribute_Test.cpp
@@ -136,8 +140,10 @@ set(Tests_SOURCES
     GeoSmooth_Test.cpp
     GeoSpreadsheet_Test.cpp
     GeoSubdivide_Test.cpp
+    GeoDisplayFlags_Test.cpp
     GeoTrail_Test.cpp
     GeoTrailGraph_Test.cpp
+    GeoTimeBlend_Test.cpp
     GeoSweep_Test.cpp
     GeoTransform_Test.cpp
     GeoTriangulate_Test.cpp
@@ -162,6 +168,7 @@ set(Tests_SOURCES
     GpuMemberTiming_Test.cpp
     GpuPlacement_Test.cpp
     GpuRegionFallback_Test.cpp
+    GpuRegionRaster_Test.cpp
     GpuResidency_Test.cpp
     GpuWeight_Test.cpp
     GraphScaling_Test.cpp
@@ -199,6 +206,10 @@ set(Tests_SOURCES
     NodeConvert_Test.cpp
     NodeId_Test.cpp
     GraphOpApply_Test.cpp
+    LiveSessionConvergence_Test.cpp
+    LiveSessionProject_Test.cpp
+    LiveSessionPresence_Test.cpp
+    LiveSessionPersonalViewer_Test.cpp
     GraphEditRecorder_Test.cpp
     GraphEditReplay_Test.cpp
     GenericSchedulerAbortWait_Test.cpp
@@ -283,6 +294,7 @@ set(Tests_SOURCES
     ViewerDisplayTransform_Test.cpp
     ViewerKnobs_Test.cpp
     ViewerMarkerCategories_Test.cpp
+    ViewerVisualisers_Test.cpp
     ViewerScheduler_Test.cpp
     ViewerStaleState_Test.cpp
     RefiningOutputCache_Test.cpp
@@ -290,6 +302,7 @@ set(Tests_SOURCES
     ProjectOCIOPlugins_Test.cpp
     ProjectOCIO_Test.cpp
     ProjectSerialization_Test.cpp
+    ProjectUserParamsPython_Test.cpp
     Serialization/ProjectEquivalence.cpp
     PyKeyTangents_Test.cpp
     PyVectorFollow_Test.cpp
@@ -322,12 +335,14 @@ set(Tests_SOURCES
     RenderRange_Test.cpp
     RenderScheduler_Test.cpp
     RenderSchedulerAbort_Test.cpp
+    RequestPassPixelRoI_Test.cpp
     RotoFeatherBanding_Test.cpp
     RotoFeatherDrag_Test.cpp
     RotoLayer_Test.cpp
     SchedulerAbortLatency_Test.cpp
     SchedulerEquivalence_Test.cpp
     SchedulerWriters_Test.cpp
+    SecondBackgroundApp_Test.cpp
     Shuffle_Test.cpp
     ShufflePluginList_Test.cpp
     ShuffleRender_Test.cpp
@@ -350,7 +365,6 @@ set(Tests_SOURCES
     OfxClipPreferencesThread_Test.cpp
     OfxPerFrameMetadata_Test.cpp
     OfxMetadataBridge_Test.cpp
-    OfxRetired_Test.cpp
     OfxTestPlugin_Test.cpp
     OverlayDrawList_Test.cpp
     OverlayImage_Test.cpp
@@ -427,8 +441,21 @@ string(STRIP "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${NATRON_GOLDEN_BUILD_TYPE_UP
 string(REGEX REPLACE "[^A-Za-z0-9.+=-]+" "_" NATRON_GOLDEN_FLAGS "${NATRON_GOLDEN_FLAGS}")
 set(NATRON_GOLDEN_CONFIG "${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}-${CMAKE_BUILD_TYPE}-${NATRON_GOLDEN_FLAGS}")
 # What fetch-assets.sh pins, against what the installed lensfun was built from: stale assets fail.
-file(STRINGS "${CMAKE_SOURCE_DIR}/tools/ci/local/fetch-assets.sh" NATRON_TESTS_LENSFUN_PIN REGEX "^LENSFUN_REF=")
-string(REGEX MATCH "[0-9a-f]+" NATRON_TESTS_LENSFUN_PIN "${NATRON_TESTS_LENSFUN_PIN}")
+set(NATRON_ASSET_PINS_FILE "${CMAKE_SOURCE_DIR}/tools/ci/local/deps/pins-assets.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NATRON_ASSET_PINS_FILE}")
+file(READ "${NATRON_ASSET_PINS_FILE}" NATRON_ASSET_PINS_JSON)
+string(JSON NATRON_ASSET_PINS_COUNT LENGTH "${NATRON_ASSET_PINS_JSON}")
+math(EXPR NATRON_ASSET_PINS_LAST "${NATRON_ASSET_PINS_COUNT} - 1")
+set(NATRON_TESTS_LENSFUN_PIN "")
+foreach(pin_index RANGE ${NATRON_ASSET_PINS_LAST})
+    string(JSON pin_name GET "${NATRON_ASSET_PINS_JSON}" ${pin_index} name)
+    if(pin_name STREQUAL "lensfun")
+        string(JSON NATRON_TESTS_LENSFUN_PIN GET "${NATRON_ASSET_PINS_JSON}" ${pin_index} commit)
+    endif()
+endforeach()
+if(NOT NATRON_TESTS_LENSFUN_PIN)
+    message(FATAL_ERROR "no lensfun pin in ${NATRON_ASSET_PINS_FILE}")
+endif()
 target_compile_definitions(Tests
     PRIVATE
         NATRON_GOLDEN_CONFIG="${NATRON_GOLDEN_CONFIG}"
@@ -436,6 +463,7 @@ target_compile_definitions(Tests
         NATRON_TESTS_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
         NATRON_TESTS_PYPLUGS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../Gui/Resources/PyPlugs"
         NATRON_TESTS_ENGINE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../Engine"
+        NATRON_TESTS_PYTHON_DIR="${CMAKE_CURRENT_SOURCE_DIR}/python"
         NATRON_TESTS_CIMG_HEADER="${CMAKE_CURRENT_SOURCE_DIR}/../build/assets/CImg/CImg.h"
         # Tests/Ai loads this ONNX Runtime directly, whatever the Preferences say.
         NATRON_TESTS_ONNXRUNTIME_DIR="${NATRON_ONNXRUNTIME_ROOT}"
@@ -463,6 +491,9 @@ set(GuiTests_SOURCES
     google-test/src/gtest-all.cc
     google-mock/src/gmock-all.cc
     ActionShortcuts_Test.cpp
+    AssetGalleryModel_Test.cpp
+    AssetGalleryScanner_Test.cpp
+    AssetGalleryThumbnails_Test.cpp
     ColorAdjustPanel_Test.cpp
     ColorEditSlider_Test.cpp
     ColorKnobUndoMerge_Test.cpp

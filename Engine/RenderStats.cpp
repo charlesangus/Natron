@@ -841,9 +841,9 @@ formatRegionRecord(unsigned long long frameSequence,
                   times.wallMs, times.strips, times.stripsInFlight, times.transferHiddenMs, times.transferExposedMs);
     line.append(num);
     std::snprintf(num, sizeof(num),
-                  "\"planMs\":%.6f,\"recordMs\":%.6f,\"acquireMs\":%.6f,\"submitWaitMs\":%.6f,\"poolMisses\":%llu,\"importCount\":%llu,"
-                  "\"newImportBytes\":%llu,\"predictedTransferMs\":",
-                  times.planMs, times.recordMs, times.acquireMs, times.submitWaitMs, times.poolMisses, times.importCount, times.newImportBytes);
+                  "\"planMs\":%.6f,\"prepareMs\":%.6f,\"recordMs\":%.6f,\"acquireMs\":%.6f,\"submitWaitMs\":%.6f,\"poolMisses\":%llu,"
+                  "\"importCount\":%llu,\"newImportBytes\":%llu,\"predictedTransferMs\":",
+                  times.planMs, times.prepareMs, times.recordMs, times.acquireMs, times.submitWaitMs, times.poolMisses, times.importCount, times.newImportBytes);
     line.append(num);
     if (std::isfinite(times.predictedTransferMs)) {
         std::snprintf(num, sizeof(num), "%.6f", times.predictedTransferMs);

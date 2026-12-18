@@ -62,107 +62,6 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 
-// The UTF-8 text of a str, through the calls the limited API offers.
-bool
-utf8Of(PyObject* object,
-       std::string* text)
-{
-    if (!object || !PyUnicode_Check(object)) {
-        return false;
-    }
-    PyObject* bytes = PyUnicode_AsUTF8String(object);
-    if (!bytes) {
-        return false;
-    }
-    const char* data = PyBytes_AsString(bytes);
-    if (data) {
-        text->assign(data, (std::size_t)PyBytes_Size(bytes));
-    }
-    Py_DECREF(bytes);
-
-    return data != NULL;
-}
-
-// The text of the pending Python error, which it clears.
-std::string
-takePythonError()
-{
-    PyObject* type = NULL;
-    PyObject* value = NULL;
-    PyObject* traceback = NULL;
-    PyErr_Fetch(&type, &value, &traceback);
-    std::string message;
-    if (value) {
-        PyObject* text = PyObject_Str(value);
-        utf8Of(text, &message);
-        Py_XDECREF(text);
-    }
-    Py_XDECREF(type);
-    Py_XDECREF(value);
-    Py_XDECREF(traceback);
-    PyErr_Clear();
-
-    return message;
-}
-
-// The text patterns match a value against. False when Python fails, its error pending.
-bool
-canonicalText(PyObject* object,
-              std::string* text)
-{
-    if (PyBool_Check(object)) {
-        *text = (object == Py_True) ? "True" : "False";
-
-        return true;
-    }
-    if (PyFloat_Check(object)) {
-        const double value = PyFloat_AsDouble(object);
-        // A whole number reads as an int would, so 5.0 matches the pattern 5.
-        if (std::isfinite(value) && (std::floor(value) == value) && (std::fabs(value) < 1e15)) {
-            *text = std::to_string((long long)value);
-
-            return true;
-        }
-        // repr() is the shortest text that reads back as the same double.
-        PyObject* repr = PyObject_Repr(object);
-        const bool done = utf8Of(repr, text);
-        Py_XDECREF(repr);
-
-        return done;
-    }
-    if (PyList_Check(object) || PyTuple_Check(object)) {
-        // No brackets: a [ in a glob opens a character class.
-        const Py_ssize_t size = PySequence_Size(object);
-        if (size < 0) {
-            return false;
-        }
-        text->clear();
-        for (Py_ssize_t i = 0; i < size; ++i) {
-            PyObject* item = PySequence_GetItem(object, i);
-            std::string itemText;
-            const bool done = item && canonicalText(item, &itemText);
-            Py_XDECREF(item);
-            if (!done) {
-                return false;
-            }
-            if (i > 0) {
-                text->append(", ");
-            }
-            text->append(itemText);
-        }
-
-        return true;
-    }
-    if (PyUnicode_Check(object)) {
-        return utf8Of(object, text);
-    }
-    PyObject* str = PyObject_Str(object);
-    const bool done = utf8Of(str, text);
-    Py_XDECREF(str);
-
-    return done;
-}
-
 std::string
 joined(const std::set<std::string>& lines)
 {
@@ -911,39 +810,11 @@ RFVSwitch::readVariable(const std::string& name,
                         std::string* error) const
 {
     KnobStringPtr variable = _variable.lock();
-    if (!variable || name.empty()) {
+    if (!variable) {
         return false;
     }
-    PythonGILLocker pgl;
-    // rfv resolves the variable for an expression of this node: under the context the node is
-    // queried under, an RFVSet's binding evaluated at time, and the project's value otherwise.
-    PyRFV::ExpressionScope scope(variable.get(), time, view);
-    std::vector<std::string> labels;
-    PyObject* object = PyRFV::getVariable(name, &labels);
-    if (!object) {
-        *error = takePythonError();
 
-        return false;
-    }
-    bool found = false;
-    if (object != Py_None) {
-        const bool isIndex = !labels.empty() && PyLong_Check(object) && !PyBool_Check(object);
-        long long index = isIndex ? PyLong_AsLongLong(object) : -1;
-        if (isIndex && PyErr_Occurred()) {
-            PyErr_Clear();
-            index = -1;
-        }
-        if (isIndex && RFV::choiceLabel(RenderContextValue((std::int64_t)index), labels, value)) {
-            found = true;
-        } else if (canonicalText(object, value)) {
-            found = true;
-        } else {
-            *error = takePythonError();
-        }
-    }
-    Py_DECREF(object);
-
-    return found;
+    return RFV::readVariableText(variable.get(), name, time, view, value, error);
 }
 
 RFVSwitch::Outcome

@@ -61,6 +61,7 @@
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h" // appPTR
 #include "Gui/GuiPrivate.h"
+#include "Gui/LiveSessionPresenceTracker.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
@@ -576,10 +577,36 @@ Gui::getSceneGraphPanel() const
     return _imp->_sceneGraphPanel;
 }
 
+LiveSessionUsersPanel*
+Gui::getLiveSessionUsersPanel() const
+{
+    return _imp->_liveSessionUsersPanel;
+}
+
+LiveSessionPresenceTracker*
+Gui::getLiveSessionPresenceTracker() const
+{
+    return _imp->_liveSessionPresence;
+}
+
+void
+Gui::notifyLocalPresenceChanged()
+{
+    if (_imp && _imp->_liveSessionPresence) {
+        _imp->_liveSessionPresence->scheduleLocalUpdate();
+    }
+}
+
 GeoSpreadsheetPanel*
 Gui::getGeoSpreadsheetPanel() const
 {
     return _imp->_geoSpreadsheetPanel;
+}
+
+AssetGalleryPanel*
+Gui::getAssetGalleryPanel() const
+{
+    return _imp->_assetGalleryPanel;
 }
 
 PropertiesBinWrapper*

@@ -58,6 +58,10 @@ CLANG_DIAG_ON(uninitialized)
 
 NATRON_NAMESPACE_ENTER
 
+class LiveSessionStatus;
+class LiveSessionPresenceTracker;
+class LiveSessionUsersPanel;
+
 #define NATRON_CONNECT_INPUT_NB (2 * 10)
 
 struct GuiPrivate
@@ -100,6 +104,11 @@ public:
     ActionWithShortcut *actionSaveAs_project;
     ActionWithShortcut *actionExportAsGroup;
     ActionWithShortcut *actionSaveAndIncrementVersion;
+    QAction* actionHostLiveSession;
+    QAction* actionJoinLiveSession;
+    QAction* actionLeaveLiveSession;
+    LiveSessionStatus* liveSessionStatus; //< created with the first session
+    bool leavingLiveSession; //< the user asked to leave: no need to say the session ended
     ActionWithShortcut *actionPreferences;
     ActionWithShortcut *actionExit;
     ActionWithShortcut *actionProject_settings;
@@ -188,7 +197,10 @@ public:
     ProgressPanel* _progressPanel;
     SceneGraphPanel* _sceneGraphPanel;
     GeoSpreadsheetPanel* _geoSpreadsheetPanel;
+    AssetGalleryPanel* _assetGalleryPanel;
     std::list<SceneGraphPanel*> _extraSceneGraphPanels;
+    LiveSessionPresenceTracker* _liveSessionPresence;
+    LiveSessionUsersPanel* _liveSessionUsersPanel;
 
     // The dope sheet
     DopeSheetEditor *_dopeSheetEditor;
@@ -342,7 +354,10 @@ public:
 
     void createSceneGraphPanelGui();
 
+    void createLiveSessionUsersPanelGui();
     void createGeoSpreadsheetPanelGui();
+
+    void createAssetGalleryPanelGui();
 
     ///If there's only 1 non-floating pane in the main window, return it, otherwise returns NULL
     TabWidget* getOnly1NonFloatingPane(int & count) const;

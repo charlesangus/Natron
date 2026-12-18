@@ -123,6 +123,18 @@ public:
                 const GeoElementGroup* group = nullptr) const;
 
     /**
+     * @brief As closest(), with distances measured in the space the affine map @p toSpace takes
+     * the BVH's space to, where @p position and @p maxDistance are given. Row r of @p toSpace
+     * gives coordinate r from (x, y, z, 1). Under a non-uniform scale this differs from closest()
+     * on the unmapped position. The hit's position stays in the BVH's space; its distance is
+     * measured in the mapped one.
+     **/
+    Hit closestMapped(const std::array<std::array<double, 4>, 3>& toSpace,
+                      const std::array<double, 3>& position,
+                      double maxDistance = std::numeric_limits<double>::infinity(),
+                      const GeoElementGroup* group = nullptr) const;
+
+    /**
      * @brief The vertex offsets and weights that interpolate the primitive at uv; false when the
      * number is not a polygon the BVH holds. A uv outside the primitive's parametric domain is
      * clamped onto it.

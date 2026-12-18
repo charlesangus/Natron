@@ -9,8 +9,8 @@
 #
 # Graph: USDRead of a generated stage (a camera whose translation is time-sampled, a quad whose translation and
 # rotation are time-sampled) into USDAssignMaterial, which binds a USDProject3D (a CheckerBoard seen through a
-# static USDCamera) to the quad, into USDRenderSettings (Natron Utility, Override Shutter on, a one-frame shutter
-# centred on the frame by the default Shutter Offset) into USDRender into a timing Write (an uncompressed half-float
+# static USDCamera) to the quad, into USDRenderSettings (Override Shutter on, a one-frame shutter
+# centred on the frame, Shutter Open -0.5 and Shutter Close 0.5) into USDRender into a timing Write (an uncompressed half-float
 # EXR by default) and a PNG Write the blur gate reads.
 #
 # The projector stands still while the render camera pans, so the plate, fixed in the world, smears across the
@@ -781,7 +781,7 @@ def utility_knobs(settings):
         raise RuntimeError("the settings node has no Natron Utility Render Mode parameter; this build has no Raster mode")
     prefix = mode[:-len("RenderMode")]
     knobs = {}
-    for suffix in ("Device", "RenderMode", "RasterSamples", "PixelSamples", "Seed", "OverrideShutter", "Shutter", "PixelFilter"):
+    for suffix in ("Device", "RenderMode", "RasterSamples", "PixelSamples", "Seed", "PixelFilter"):
         param = settings.getParam(prefix + suffix)
         if param is None:
             raise RuntimeError("the settings node has no %s parameter" % (prefix + suffix))
@@ -940,8 +940,9 @@ def run():
     settings, render, timing, gate = build(stage)
     knobs = utility_knobs(settings)
     knobs["Device"].set(DEVICE)
-    knobs["OverrideShutter"].set(True)
-    knobs["Shutter"].set(1.0)
+    settings.getParam("overrideShutter").set(True)
+    settings.getParam("shutterOpen").set(-0.5)
+    settings.getParam("shutterClose").set(0.5)
     if PIXEL_FILTER:
         knobs["PixelFilter"].set(PIXEL_FILTER)
     tail = ProfileTail(PROFILE) if PROFILE else None

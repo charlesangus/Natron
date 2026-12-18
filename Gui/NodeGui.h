@@ -63,6 +63,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/EngineFwd.h"
 
 #include "Gui/GuiFwd.h"
+#include "Gui/LiveSessionUserMark.h"
 
 #include "Serialization/SerializationFwd.h"
 
@@ -419,6 +420,17 @@ public:
     /* @brief Is the node selected ? MT-Safe */
     bool getIsSelected() const;
 
+    /**
+     * @brief Outlines the node in the colour of each other live session user selecting it, one
+     * ring outside the other, with their names above it.
+     **/
+    void setRemoteUsers(const LiveSessionUserMarks& users);
+
+    const LiveSessionUserMarks& getRemoteUsers() const
+    {
+        return _remoteUsers;
+    }
+
     virtual bool isUserSelected() const OVERRIDE FINAL
     {
         return getIsSelected();
@@ -734,6 +746,8 @@ public Q_SLOTS:
 
     void onPreviewKnobToggled();
 
+    void refreshTemplateIndicator();
+
     void onDisabledKnobToggled(bool disabled);
 
     /**
@@ -815,6 +829,9 @@ public Q_SLOTS:
     void setVisibleSettingsPanel(bool b, bool minimized = false, bool hideUnmodified = false);
 
     void refreshRenderingIndicator();
+
+    // Whether the template display ring is drawn on the node.
+    bool isTemplateRingShown() const;
 
     // Test hook: while set, refreshRenderingIndicator() lights every input edge and ignores the render state.
     void setRenderingIndicatorForced(bool forced);
@@ -988,6 +1005,7 @@ private:
 
     void refreshUserColorBorderGeometry();
 
+    void refreshRemoteUsersGeometry();
     void refreshMessageGeometry(const QRectF& bbox);
 
     void refreshNameItemTextColor();
@@ -1030,6 +1048,10 @@ private:
     // instead of eating into it, and kept above those items in z-order so it is never painted
     // over by them.
     NodeGraphRectItem* _userColorBorder;
+
+    LiveSessionUserMarks _remoteUsers;
+    std::vector<QGraphicsRectItem*> _remoteUserOutlines;
+    std::vector<QGraphicsSimpleTextItem*> _remoteUserTags;
 
     /*A pointer to the channels pixmap displayed*/
     QGraphicsPixmapItem* _channelsPixmap;
@@ -1159,6 +1181,7 @@ private:
     bool _linkLinesRefreshPending;
     NodeGuiIndicatorPtr _expressionIndicator;
     NodeGuiIndicatorPtr _linkedNodeIndicator;
+    NodeGuiIndicatorPtr _templateIndicator;
     QPoint _magnecEnabled; //<enabled in X or/and Y
     QPointF _magnecDistance; //for x and for  y
     QPoint _updateDistanceSinceLastMagnec; //for x and for y

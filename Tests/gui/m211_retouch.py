@@ -93,7 +93,7 @@ try:
     from PySide6.QtCore import QEvent, QItemSelectionModel, QMetaObject, QModelIndex, QPoint, QPointF, QRect, Qt, QTimer
     from PySide6.QtGui import QGuiApplication, QKeyEvent, QMouseEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMainWindow, QScrollArea, QTreeWidget
+    from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QLineEdit, QMainWindow, QScrollArea, QTreeWidget
 
     import guitest as gt
     from guitest import check, report, require
@@ -825,6 +825,21 @@ try:
         QMetaObject.invokeMethod(node_graph_view(), "showSelectedNodeSettingsPanel")
         ok = yield ("until", lambda: panel_of(healer) is not None, POLL_TIMEOUT_S)
         require(ok, "the textured Retouch's panel opened")
+
+        def viewer_interface_shown():
+            for b in QApplication.allWidgets():
+                try:
+                    if isinstance(b, QAbstractButton) and b.isVisible() and b.text() == "Reset Clone Offset":
+                        return True
+                except RuntimeError:
+                    continue
+            return False
+
+        # The viewer interface lands a frame after the panel and shrinks the viewer, which refits
+        # its zoom: outlines measured before then put the press off the source.
+        ok = yield ("until", viewer_interface_shown, POLL_TIMEOUT_S)
+        require(ok, "the textured Retouch's viewer interface is shown")
+        yield ("sleep", SETTLE_MS)
         healed = heal_ellipse(healer, OFFSET_X, 0.0)
         healed_offset = healed.getParam("sourceOffset")
         found = {"red": []}

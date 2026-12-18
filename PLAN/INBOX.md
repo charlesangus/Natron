@@ -665,3 +665,13 @@ Before this it was occasional. The Tests binary may now be close to the runner's
 - refs: M579
 - Failed in M571 gate 1 (1.21 s against a 1 s limit) and failed on retry in M579 gate 3 (run of 9954244df1), on F38-based branches. It is a runner-timing check with no relation to the milestones it hit. Either widen the budget for loaded runners or measure abort latency relative to a calibration.
 - USDRenderAovTest.TheLayersAndHashFollowTheRenderVarsOfTheRenderer also failed once in M579 gate 3, passing on retry.
+
+### change-request — M317 - Traditional Keyer: test gaps left by ChromaKeyer's removal
+- from: natron-executor-3
+- refs: M317
+- body: Deleting ChromaKeyer left three of its test cases with no counterpart in ScreenKeyer or ColorDifferenceKeyer:
+  - **Working colour space:** a render under the ACES/AP1 working space. Both new keyers read the project's luma weights, but no test changes the working space.
+  - **Unversioned create:** creating the node without a version.
+  - **Problem pixels:** a rendered sweep with inf and float-max inputs. Today only the maths-level tests cover these.
+
+  The full map from old cases to new ones is in commit 031d37749f on milestone/m317-traditional-keyer. `fromRec709`/`toRec709` in `Engine/Nodes/Image/ColorMath.h` lost their last caller; delete them or find them a use.

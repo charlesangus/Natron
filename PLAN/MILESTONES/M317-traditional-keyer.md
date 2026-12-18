@@ -242,7 +242,7 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
   - verify: the four suites pass with ChromaKeyer still present, and `git grep -i chromakey Tests` shows only ChromaKeyer's own tests and goldens.
   - size: M
 
-- [ ] M317.P6.T2 — Delete ChromaKeyer
+- [x] M317.P6.T2 — Delete ChromaKeyer
   - files:
     - Delete: `Engine/Nodes/Keyer/ChromaKeyer.{h,cpp,reg.inc}`, `Engine/Nodes/Keyer/docs/ChromaKeyer.md`, `Engine/Gpu/Kernels/chromakeyer.{slang,cmake}`, `Gui/Resources/Images/NativeNodes/ChromaKeyer.png`, `Tests/Native/NativeChromaKeyer{,Gpu}_Test.cpp`, `Tests/fixtures/native-golden/ChromaKeyer/`.
     - Edit: the golden case in `Tests/Native/NativeGolden_Test.cpp` (~254, ~1093), `Engine/Nodes/Image/ColorMath.h:164`, `Engine/Nodes/README.md` (~1192, ~1572, ~1661), `docs/cache-invalidation/actions-and-metadata.md:120`.
@@ -253,7 +253,7 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
   - verify: `git grep -n -i chromakey -- ':!docs/decisions' ':!tools'` is empty, and `NativePluginList*` passes.
   - size: M
 
-- [ ] M317.P6.T3 — Bench tools use ScreenKeyer
+- [x] M317.P6.T3 — Bench tools use ScreenKeyer
   - files: `tools/bench/comps/build_comps.py` (~233), `tools/bench/comps/keying_grade.ntpz`, `tools/bench/graph_bench.py` (~13, ~422, ~588), `tools/bench/node_profile.py` (~68), `tools/bench/gpu_region_bench.sh` (~82), `tools/bench/README.md` (~219)
   - approach:
     - Swap ChromaKeyer for ScreenKeyer: knob `screenGain` replaces `acceptanceAngle` in the sweep, and `screenColor` replaces `keyColor`. Rename case `chromakeyer` to `screenkeyer`.
@@ -370,3 +370,10 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
   - **CPU fallback:** `canRenderOpOnGpu` refuses rollback or dilate above 1024, despot above 16, and a blur radius above 512.
   - **Tolerances:** arithmetic for the point maths, iir for the spatial steps.
 - 2026-12-18 — Gate 50340444852 on 315205ffcd: everything compiled, and 12 of 14 suites passed, including NativeScreenPlateGpu. Two fail: `NativeGpuCapabilityTest.OnlyAllowlistedNativeNodesRenderOnGpu` and `NativeScreenKeyerTest.SpatialStepsStayInsideTheSourceRegion`. A fix is in progress.
+- 2026-12-18 — Gate 50348039433 on bca893f183 passed 15/15 targeted suites, including NativeScreenKeyerGpu and NativeScreenPlateGpu on lavapipe.
+  - **GPU-capability test fix:** ChromaKeyer stayed on the GPU allowlist until its deletion, and ScreenKeyer was added to it.
+  - **ScreenKeyer region test fix:** its Rectangle source had a one-pixel transparent border that keyed as opaque, so it now uses a Constant.
+- 2026-12-18 — P6.T2 deleted ChromaKeyer at 031d37749f. The commit message maps each old test case to its replacement, and the gaps (ACES luma, unversioned create, problem-pixel sweep) are filed to the inbox.
+  - The `chromaKey` local in `RawHighlights.cpp` is a chroma-pass cache key, unrelated to the keyer, so it stays.
+  - `fromRec709`/`toRec709` in ColorMath.h now have no callers.
+- 2026-12-18 — P6.T3 moved the bench tools to ScreenKeyer at 716381b13d. `keying_grade.ntpz` still has to be regenerated in NatronRenderer from the gate AppImage.

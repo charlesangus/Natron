@@ -108,7 +108,8 @@ setUpCamera(const NATRON_NAMESPACE::NodePtr& camera,
     NATRON_NAMESPACE::KnobDouble* farKnob = doubleKnob(camera, kUSDCameraParamFar);
     NATRON_NAMESPACE::KnobDouble* open = doubleKnob(camera, kUSDCameraParamShutterOpen);
     NATRON_NAMESPACE::KnobDouble* close = doubleKnob(camera, kUSDCameraParamShutterClose);
-    if (!primPath || !translate || !focalLength || !horizontalAperture || !verticalAperture || !nearKnob || !farKnob || !open || !close) {
+    NATRON_NAMESPACE::KnobChoice* position = dynamic_cast<NATRON_NAMESPACE::KnobChoice*>(camera->getKnobByName(kUSDCameraParamShutterPosition).get());
+    if (!primPath || !translate || !focalLength || !horizontalAperture || !verticalAperture || !nearKnob || !farKnob || !open || !close || !position) {
         ADD_FAILURE() << "the camera node lacks a knob";
 
         return false;
@@ -120,6 +121,7 @@ setUpCamera(const NATRON_NAMESPACE::NodePtr& camera,
     verticalAperture->setValue(18.);
     nearKnob->setValue(0.5);
     farKnob->setValue(50.);
+    position->setValue((int)NATRON_NAMESPACE::eUSDCameraShutterPositionCustom);
     open->setValue(shutterOpen);
     close->setValue(shutterClose);
 

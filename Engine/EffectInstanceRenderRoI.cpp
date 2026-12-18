@@ -205,6 +205,28 @@ noteImagesServed(const LayersToRender& layersToRender,
     }
 }
 
+thread_local int tRenderRoIDepth = 0;
+
+// Nested renderRoI() calls on the thread, such as an input pulled through getImage(), render with the context the
+// outermost one took, so only the outermost hands it back.
+class RenderGLContextLease {
+public:
+    RenderGLContextLease()
+    {
+        ++tRenderRoIDepth;
+    }
+
+    ~RenderGLContextLease()
+    {
+        if ((--tRenderRoIDepth == 0) && appPTR) {
+            appPTR->getGPUContextPool()->releaseContextForCurrentThread();
+        }
+    }
+
+    RenderGLContextLease(const RenderGLContextLease&) = delete;
+    RenderGLContextLease& operator=(const RenderGLContextLease&) = delete;
+};
+
 } // namespace
 
 EffectInstance::RenderCacheStateEnum
@@ -516,6 +538,7 @@ EffectInstance::RenderRoIRetCode
 EffectInstance::renderRoI(const RenderRoIArgs& args,
                           std::map<ImageLayerDesc, ImagePtr>* outputLayers)
 {
+    const RenderGLContextLease glContextLease;
     CacheRecomputeStopwatch wholeCall;
 
     //Do nothing if no components were requested
@@ -980,10 +1003,10 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
         }
     }
 
-    // A task creates its thread's context on first use, so only the renders that will use one may ask for it. Without
+    // A render takes its thread's context on first use, so only the renders that will use one may ask for it. Without
     // info to identify the render, the context cannot be managed properly, so such a render never uses OpenGL.
     if (abortInfo && (wantsOpenGLRender || (args.returnStorage == eStorageModeGLTex))) {
-        glContext = getRenderGLContext(frameArgs);
+        glContext = getRenderGLContext();
     }
 
     // The limit is only known once a context exists.

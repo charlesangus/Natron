@@ -2015,7 +2015,7 @@ public:
             U64 nodeHash = viewerInput->getHashValue();
 
             const EffectInstancePtr effect = viewerInput->getEffectInstance();
-            pushArgs(effect.get(), effect->createParallelRenderArgs(time, view, isRenderUserInteraction, isSequential, nodeHash, abortInfo, treeRoot, 1, NodeFrameRequestPtr(), _openGLContext.lock(), textureIndex, timeline, isAnalysis, false, NodesList(), viewerInput->getCurrentRenderThreadSafety(), viewerInput->getCurrentOpenGLRenderSupport(), draftMode, stats));
+            pushArgs(effect.get(), effect->createParallelRenderArgs(time, view, isRenderUserInteraction, isSequential, nodeHash, abortInfo, treeRoot, 1, NodeFrameRequestPtr(), textureIndex, timeline, isAnalysis, false, NodesList(), viewerInput->getCurrentRenderThreadSafety(), viewerInput->getCurrentOpenGLRenderSupport(), draftMode, stats));
         }
     }
 
@@ -4001,7 +4001,7 @@ ViewerInstance::setupMinimalUpdateViewerParams(const SequenceTime time,
     outArgs->params->displayProcessor = getDisplayProcessor();
 
     // Flag that we are going to render
-    outArgs->isRenderingFlag = std::make_shared<RenderingFlagSetter>( getNode() );
+    outArgs->isRenderingFlag = std::make_shared<RenderingFlagSetter>(getNode(), abortInfo);
 
     return true;
 } // ViewerInstance::setupMinimalUpdateViewerParams

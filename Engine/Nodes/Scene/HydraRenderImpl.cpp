@@ -80,8 +80,10 @@
 #include <pxr/imaging/hd/aov.h>
 #include <pxr/imaging/hd/driver.h>
 #include <pxr/imaging/hd/renderBuffer.h>
+#include <pxr/imaging/hd/sceneIndex.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hd/types.h>
+#include <pxr/imaging/hd/visibilitySchema.h>
 #include <pxr/imaging/hdx/taskControllerSceneIndex.h>
 #include <pxr/imaging/hdx/tokens.h>
 #include <pxr/imaging/hgi/hgi.h>
@@ -93,6 +95,9 @@
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usd/tokens.h>
 #include <pxr/usd/usdGeom/camera.h>
+#include <pxr/usd/usdGeom/tokens.h>
+#include <pxr/usd/usdVol/openVDBAsset.h>
+#include <pxr/usd/usdVol/volume.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 #include <pxr/usdImaging/usdImagingGL/renderParams.h>
 #ifdef NATRON_HYDRARENDER_RESTORE_EMIT
@@ -387,6 +392,8 @@ private:
 // How long a render waits, before restarting a converged Cycles session, for it to say it is idle:
 // it marks its buffers converged a moment before, and its progress holds still only after.
 const std::chrono::milliseconds kIdleSettle(250);
+// How often that wait reads the stats again.
+const std::chrono::milliseconds kSettlePoll(5);
 
 // The samples per pixel the delegate reports rendered, -1 if it reports none: Cycles' annotation
 // carries "Sample N/M", "Sample N" when uncapped.
@@ -583,33 +590,82 @@ stringsOf(const VtDictionary& stats,
     return strings ? std::vector<std::string>(strings->begin(), strings->end()) : std::vector<std::string>();
 }
 
-// What a frame Cycles says converged is worth, and what to do about it.
-struct CyclesFrameCheck {
-    enum Verdict {
-        eAccept,
-        // A reset or a field's retry came after the one that converged: the frame is not done.
-        eWait,
-        // A new engine syncs and resets the whole scene, as no edit to the old one would be sure to.
-        eRemake,
-        eFail,
-    };
-    Verdict verdict = eAccept;
-    // What the frame left out of what was asked of it.
-    std::string mismatch;
-};
+// Whether filter hands the prim at path to the delegate, and visible.
+bool
+filterDraws(const SceneDrawFilter& filter,
+            const SdfPath& path)
+{
+    const HdSceneIndexPrim prim = filter.GetPrim(path);
+    if (prim.primType.IsEmpty()) {
+        return false;
+    }
+    const HdBoolDataSourceHandle visibility = HdVisibilitySchema::GetFromParent(prim.dataSource).GetVisibility();
+
+    return !visibility || visibility->GetTypedValue(0.f);
+}
 
 /**
- * Judges a converged Cycles frame by stats read once it converged. Its counts show the buffers belong
- * to the last reset, not that the scene then held what the stage gives it: a velocity grid that did not
- * load renders a still volume that converges like any other. A Cycles build that reports no reset
- * record is trusted. A field that failed to load was already read again by Cycles, so a new engine
- * would only read it again in vain.
+ * How many of the stage's volumes a Cycles frame under an open shutter must move by their velocity
+ * field: the visible ones of default purpose whose velocity binds an OpenVDB asset, as Cycles binds no
+ * other. A volume whose velocity field the stats name as failed, absent or read again is left out:
+ * the field notes report those, and Cycles counted them as it reset, before the read that recovered.
+ * An instance's volume is left out too. Leaving a volume out only lets a still frame of it by, where
+ * counting one Cycles does not draw would fail a frame that is right.
+ **/
+int
+stageVelocityVolumes(const VtDictionary& stats,
+                     const UsdStageRefPtr& stage,
+                     const UsdTimeCode& time,
+                     const SceneDrawFilter* filter)
+{
+    std::set<std::string> unread;
+    for (const char* key : { "fieldLoadFailures", "fieldsAbsent", "fieldLoadFailuresRecovered" }) {
+        for (const std::string& line : stringsOf(stats, key)) {
+            unread.insert(line.substr(0, line.find(": ")));
+        }
+    }
+    static const TfToken velocity("velocity");
+    int count = 0;
+    for (const SdfPath& path : DelegateSupport::volumePrims(stage)) {
+        const UsdPrim prim = stage->GetPrimAtPath(path);
+        if (!prim || prim.IsInstanceProxy()) {
+            continue;
+        }
+        const UsdVolVolume volume(prim);
+        const SdfPath field = volume.GetFieldPath(velocity);
+        if (field.IsEmpty() || unread.count(field.GetString()) || !stage->GetPrimAtPath(field).IsA<UsdVolOpenVDBAsset>()) {
+            continue;
+        }
+        if ((volume.ComputeVisibility(time) == UsdGeomTokens->invisible) || (volume.ComputePurpose() != UsdGeomTokens->default_)) {
+            continue;
+        }
+        if (filter && !filterDraws(*filter, path)) {
+            continue;
+        }
+        ++count;
+    }
+
+    return count;
+}
+
+} // anon namespace
+
+namespace HydraRender {
+/**
+ * Judges a converged Cycles frame by stats read once it converged, against what the stage asked of
+ * it: Cycles turns motion blur on whenever the render camera's shutter is open, and on nothing else. Its counts show the buffers belong to the last reset, not that the scene
+ * then held what the stage gives it: a camera shutter that reached the delegate late, or a velocity
+ * grid that did not load, renders a still volume that converges like any other, and Cycles then
+ * reports motion blur off, or no volume to move, as if none were asked for. A Cycles build that reports
+ * no reset record is trusted. A field that failed to load was already read again by Cycles, so a new
+ * engine would only read it again in vain. filter, if any, is the engine's draw filter.
  **/
 CyclesFrameCheck
 checkCyclesFrame(const VtDictionary& stats,
                  const UsdStageRefPtr& stage,
                  const SdfPath& cameraPath,
                  const UsdTimeCode& time,
+                 const SceneDrawFilter* filter,
                  bool remade)
 {
     CyclesFrameCheck check;
@@ -631,23 +687,31 @@ checkCyclesFrame(const VtDictionary& stats,
         (void)camera.GetShutterOpenAttr().Get(&shutterOpen, time);
         (void)camera.GetShutterCloseAttr().Get(&shutterClose, time);
     }
-    const bool motionBlur = statOf<bool>(stats, "motionBlur").value_or(false);
-    const bool shutterOpens = motionBlur && (shutterOpen < shutterClose);
+    const bool blurs = shutterOpen < shutterClose;
+    // Under a closed shutter, motion blur on renders the same still frame as off, and the shutter
+    // Cycles reports is checked below either way.
+    const std::optional<bool> renderedBlur = statOf<bool>(stats, "motionBlur");
+    if (blurs && renderedBlur && !*renderedBlur) {
+        mismatches.push_back("it rendered with motion blur off where the camera's shutter turns it on");
+    }
     // Cycles keeps the shutter as floats.
-    const GfVec2f wanted = shutterOpens ? GfVec2f((float)shutterOpen, (float)shutterClose) : GfVec2f(0.f);
+    const GfVec2f wanted = blurs ? GfVec2f((float)shutterOpen, (float)shutterClose) : GfVec2f(0.f);
     const GfVec2f shutter = statOf<GfVec2f>(stats, "motionShutter").value_or(wanted);
     const float kShutterTolerance = 1e-4f;
     if ((std::abs(shutter[0] - wanted[0]) > kShutterTolerance) || (std::abs(shutter[1] - wanted[1]) > kShutterTolerance)) {
         mismatches.push_back("it rendered the shutter " + std::to_string(shutter[0]) + " to " + std::to_string(shutter[1]) + " for the camera's " + std::to_string(wanted[0]) + " to " + std::to_string(wanted[1]));
     }
-    const int withVelocity = statOf<int>(stats, "volumesWithVelocityField").value_or(0);
-    const int withMotion = statOf<int>(stats, "volumesWithMotion").value_or(0);
-    if (shutterOpens && (withMotion < withVelocity)) {
-        mismatches.push_back(std::to_string(withVelocity - withMotion) + " of its " + std::to_string(withVelocity) + " volumes with a velocity field did not move");
+    const std::optional<int> withVelocity = statOf<int>(stats, "volumesWithVelocityField");
+    const std::optional<int> withMotion = statOf<int>(stats, "volumesWithMotion");
+    if (blurs && withVelocity && withMotion) {
+        const int toMove = std::max(*withVelocity, stageVelocityVolumes(stats, stage, time, filter));
+        if (*withMotion < toMove) {
+            mismatches.push_back(std::to_string(toMove - *withMotion) + " of its " + std::to_string(toMove) + " volumes with a velocity field did not move");
+        }
     }
     const double rate = statOf<double>(stats, "timeCodesPerSecond").value_or(0.);
     const double stageRate = stage->GetTimeCodesPerSecond();
-    if ((withMotion > 0) && (std::abs(rate - stageRate) > 1e-6 * stageRate)) {
+    if ((withMotion.value_or(0) > 0) && (std::abs(rate - stageRate) > 1e-6 * stageRate)) {
         mismatches.push_back("its volumes moved at " + std::to_string(rate) + " time codes a second for the stage's " + std::to_string(stageRate));
     }
     const std::vector<std::string> failures = stringsOf(stats, "fieldLoadFailures");
@@ -664,6 +728,12 @@ checkCyclesFrame(const VtDictionary& stats,
 
     return check;
 }
+
+} // namespace HydraRender
+
+namespace {
+using HydraRender::checkCyclesFrame;
+using HydraRender::CyclesFrameCheck;
 
 std::string
 cyclesMismatchError(const std::string& rendererName,
@@ -923,6 +993,8 @@ HydraGLContextFactory gFactory;
 std::atomic<std::size_t> gMemoryBudget(kDefaultMemoryBudget);
 std::atomic<std::uint64_t> gEngineBuilds(0);
 std::atomic<std::uint64_t> gEngineRenders(0);
+std::mutex gStormSubSampleHookMutex;
+std::function<void(std::size_t)> gStormSubSampleHook;
 
 // Startup phases of the latest render, in seconds; all are reset when a render starts and -1 means the phase did not run
 // in it, as an engine already made skips the reaper wait and newEngine.
@@ -1449,6 +1521,90 @@ stormFieldMemoryLimit(const std::map<std::string, VtValue>& settings,
     return number.IsEmpty() ? 128. : number.UncheckedGet<double>();
 }
 
+// A GL texture an entry owns, deleted with it on the render thread, whose context is current
+// wherever an entry goes; release() gives it up without a GL call where the context is lost.
+class OwnedTexture {
+public:
+    OwnedTexture() = default;
+    OwnedTexture(const OwnedTexture&) = delete;
+    OwnedTexture& operator=(const OwnedTexture&) = delete;
+
+    OwnedTexture(OwnedTexture&& other) noexcept
+        : _name(other._name)
+        , _width(other._width)
+        , _height(other._height)
+    {
+        other.release();
+    }
+
+    OwnedTexture& operator=(OwnedTexture&& other) noexcept
+    {
+        if (this != &other) {
+            reset();
+            _name = other._name;
+            _width = other._width;
+            _height = other._height;
+            other.release();
+        }
+
+        return *this;
+    }
+
+    ~OwnedTexture()
+    {
+        reset();
+    }
+
+    // An RGBA32F texture of width x height, kept when it already is one; false when GL fails to make it.
+    bool ensureRgba32f(int width,
+                       int height)
+    {
+        if (_name && (_width == width) && (_height == height)) {
+            return true;
+        }
+        reset();
+        glCreateTextures(GL_TEXTURE_2D, 1, &_name);
+        if (!_name) {
+            return false;
+        }
+        glTextureStorage2D(_name, 1, GL_RGBA32F, width, height);
+        _width = width;
+        _height = height;
+
+        return true;
+    }
+
+    void reset()
+    {
+        if (_name) {
+            glDeleteTextures(1, &_name);
+        }
+        release();
+    }
+
+    void release()
+    {
+        _name = 0;
+        _width = 0;
+        _height = 0;
+    }
+
+    GLuint name() const
+    {
+        return _name;
+    }
+
+    std::size_t bytes() const
+    {
+        return (std::size_t)_width * (std::size_t)_height * 16;
+    }
+
+private:
+    GLuint _name = 0;
+    int _width = 0;
+    int _height = 0;
+};
+
 struct EngineEntry {
     // The render delegate the engine was made with, and the name its errors give it.
     std::string renderer;
@@ -1562,6 +1718,13 @@ struct EngineEntry {
     bool showProxy = false;
     bool showGuides = false;
     std::vector<std::pair<double, GfFrustum>> cameraMotion;
+    std::vector<HydraRender::SubSample> subSamples;
+    // The average of that render's sub-samples' colours, which stands for the colour AOV while
+    // accumulated is set; held only while the requests ask for sub-samples.
+    OwnedTexture accumulation;
+    bool accumulated = false;
+    // The projection that render's last pass drew through, which its depth AOV is read back by.
+    GfMatrix4d depthProjection;
     // The parameters of that render's Render() calls, which the translucent id pass draws with.
     UsdImagingGLRenderParams params;
 
@@ -1637,6 +1800,30 @@ void main()
 }
 )GLSL";
 
+// Adds a pass's colour AOV, times weight, into the accumulation; the first pass replaces it. Float
+// only, so it builds where the pack shader's doubles do not.
+const char* const kAccumulateShader = R"GLSL(#version 450 core
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D colorAov;
+layout(rgba32f, binding = 0) uniform image2D accumulation;
+uniform ivec2 renderSize;
+uniform float weight;
+uniform int first;
+
+void main()
+{
+    const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(at, renderSize))) {
+        return;
+    }
+    vec4 sum = texelFetch(colorAov, at, 0) * weight;
+    if (first == 0) {
+        sum += imageLoad(accumulation, at);
+    }
+    imageStore(accumulation, at, sum);
+}
+)GLSL";
+
 // Drains GL's errors; the first, or GL_NO_ERROR.
 GLenum
 takeGlError()
@@ -1650,6 +1837,19 @@ takeGlError()
     }
 
     return first;
+}
+
+// framing with its display window moved so that each pixel samples the scene at jitter, in
+// pixels down and to the right, from its centre.
+CameraUtilFraming
+jitteredFraming(const CameraUtilFraming& framing,
+                const GfVec2d& jitter)
+{
+    CameraUtilFraming moved = framing;
+    const GfVec2f shift((float)-jitter[0], (float)-jitter[1]);
+    moved.displayWindow = GfRange2f(moved.displayWindow.GetMin() + shift, moved.displayWindow.GetMax() + shift);
+
+    return moved;
 }
 
 /**
@@ -2120,6 +2320,7 @@ public:
         if (_gl && (!_context || !_context->makeCurrent())) {
             // Its GL objects cannot be freed without the context; leak them with the engine.
             (void)found->second.engine.release();
+            found->second.accumulation.release();
         } else if (_gl) {
             section->collectWith(_hgi.get());
         }
@@ -2347,6 +2548,16 @@ private:
                       const TfToken& name,
                       std::string* error);
 
+    // Builds the accumulation program on first use; false with *error when it cannot be.
+    bool accumulateAvailable(std::string* error);
+
+    // Adds the colour AOV of the pass entry's engine just rendered, times weight, into its
+    // accumulation, which first replaces; false with *error set.
+    bool accumulate(EngineEntry& entry,
+                    bool first,
+                    float weight,
+                    std::string* error);
+
     explicit RenderThread(bool gl)
         : _gl(gl)
     {
@@ -2572,6 +2783,12 @@ private:
     GLuint _packProgram = 0;
     GLuint _packSampler = 0;
     GLint _packUniforms[6] = { -1, -1, -1, -1, -1, -1 };
+    // The accumulation program, as the pack program's state.
+    int _accumulateState = 0;
+    std::string _accumulateError;
+    GLuint _accumulateProgram = 0;
+    GLuint _accumulateSampler = 0;
+    GLint _accumulateUniforms[3] = { -1, -1, -1 };
     // The primId plane of the render of serial _idsSerial, for pack().
     GLuint _idsBuffer = 0;
     std::uint64_t _idsSerial = 0;
@@ -3229,7 +3446,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     const bool cameraMoved = (entry.camera != request.camera) || (entry.fit != request.fit) || (entry.pixelAspect != request.pixelAspect);
     const U64 writeCount = SceneWriteBarrier::getWriteCount();
     entry.lastUse = ++_useSerial;
-    const bool sameRender = entry.rendered && !edited && (entry.writeCount == writeCount) && (entry.time == request.time) && (entry.view == view) && (entry.projection == projection) && (entry.width == width) && (entry.height == height) && (entry.framing == framing) && !cameraMoved && (entry.showRender == request.showRender) && (entry.showProxy == request.showProxy) && (entry.showGuides == request.showGuides) && (entry.cameraMotion == request.cameraMotion);
+    const bool sameRender = entry.rendered && !edited && (entry.writeCount == writeCount) && (entry.time == request.time) && (entry.view == view) && (entry.projection == projection) && (entry.width == width) && (entry.height == height) && (entry.framing == framing) && !cameraMoved && (entry.showRender == request.showRender) && (entry.showProxy == request.showProxy) && (entry.showGuides == request.showGuides) && (entry.cameraMotion == request.cameraMotion) && (entry.subSamples == request.subSamples);
     // The windows of one request all copy the same pass of a frame still refining, as does a request that holds it.
     if (sameRender && (!entry.partial || (request.refine && (request.hold || ((request.sequence != 0) && (request.sequence == entry.partialSequence)))))) {
         // Held, the delegate would go on drawing the frame on its own threads, changing the pixels copied from it.
@@ -3280,6 +3497,10 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         }
     }
     entry.rendered = false;
+    entry.accumulated = false;
+    // Set ahead of the rest of the render's description: accumulate() reads the AOVs at this size.
+    entry.width = width;
+    entry.height = height;
     entry.idsDecoded = false;
     entry.primId.clear();
     entry.primPaths.clear();
@@ -3358,18 +3579,71 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     entry.targetSamples = -1;
     entry.engineLost = false;
     if (_gl) {
-        for (int pass = 0; pass < kMaxRenderPasses; ++pass) {
+        const std::vector<HydraRender::SubSample>& subSamples = request.subSamples;
+        std::string accumulateFailure;
+        if (subSamples.empty()) {
+            entry.accumulation.reset();
+        } else if (!accumulateAvailable(&accumulateFailure)) {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            *error = accumulateFailure;
+
+            return nullptr;
+        }
+        const std::size_t subSampleCount = std::max<std::size_t>(subSamples.size(), 1);
+        for (std::size_t s = 0; s < subSampleCount; ++s) {
             if (cancel && cancel->requested()) {
                 break;
             }
-            if (!renderGuarded(engine, stage->GetPseudoRoot(), params, &renderFailure)) {
+            if (!subSamples.empty()) {
+                // Out of the section between passes, so that the main thread's scene views draw
+                // while a frame of many passes renders.
+                if (s > 0) {
+                    section.reset();
+                    enterGLSection(&section);
+                }
+                const HydraRender::SubSample& sub = subSamples[s];
+                HydraRender::EngineCamera passCamera = engineCamera;
+                if (request.camera.IsEmpty()) {
+                    passCamera.frustum = sub.frustum;
+                }
+                passCamera.framing = jitteredFraming(framing, sub.jitter);
+                HydraRender::setEngineCamera(engine, passCamera, &entry.throughCamera);
+                params.frame = sub.time;
+            }
+            for (int pass = 0; pass < kMaxRenderPasses; ++pass) {
+                if (cancel && cancel->requested()) {
+                    break;
+                }
+                if (!renderGuarded(engine, stage->GetPseudoRoot(), params, &renderFailure)) {
+                    break;
+                }
+                if (engine->IsConverged()) {
+                    break;
+                }
+            }
+            if (!renderFailure.empty() || (cancel && cancel->requested())) {
                 break;
             }
-            if (engine->IsConverged()) {
+            if (!subSamples.empty() && !accumulate(entry, s == 0, (float)(1. / (double)subSampleCount), &accumulateFailure)) {
                 break;
+            }
+            if (!subSamples.empty()) {
+                std::function<void(std::size_t)> hook;
+                {
+                    const std::lock_guard<std::mutex> l(gStormSubSampleHookMutex);
+                    hook = gStormSubSampleHook;
+                }
+                if (hook) {
+                    hook(s);
+                }
             }
         }
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (renderFailure.empty() && !accumulateFailure.empty()) {
+            *error = accumulateFailure;
+
+            return nullptr;
+        }
         if (renderFailure.empty() && cancel && cancel->requested()) {
             *error = "The " + entry.rendererName + " render was cancelled.";
             // Unlike the path tracers' engines, Storm's runs nothing between passes and takes no
@@ -3528,8 +3802,23 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 }
                 if (restartSeen && restartWatch.converged() && converged && !(cancel && cancel->requested())) {
                     // Read again: the stats above predate the convergence.
-                    const CyclesFrameCheck check = cycles ? checkCyclesFrame(engine->GetRenderStats(), stage, request.camera, request.time, !firstMismatch.empty()) : CyclesFrameCheck();
+                    const CyclesFrameCheck check = cycles ? checkCyclesFrame(engine->GetRenderStats(), stage, request.camera, request.time, nullptr, !firstMismatch.empty()) : CyclesFrameCheck();
                     if (check.verdict == CyclesFrameCheck::eAccept) {
+                        // Cycles says it converged before its progress counts the last batch of samples, so
+                        // a count read now can fall short of what the buffers hold until it reads as done.
+                        if (cycles && tracerCounts) {
+                            const std::chrono::steady_clock::time_point convergedAt = std::chrono::steady_clock::now();
+                            VtDictionary settled = engine->GetRenderStats();
+                            const auto countedAll = [&]() {
+                                return (targetSamples > 0) && (samplesOf(settled, targetSamples) >= targetSamples);
+                            };
+                            while (!RestartWatch::idle(settled) && !countedAll() && !(cancel && cancel->requested()) && (std::chrono::steady_clock::now() - convergedAt < kIdleSettle)) {
+                                yieldToBarrier();
+                                std::this_thread::sleep_for(kSettlePoll);
+                                settled = engine->GetRenderStats();
+                            }
+                            samples = std::max(samples, samplesOf(settled, targetSamples));
+                        }
                         tracerFinished = tracerCounts;
                         break;
                     }
@@ -3720,6 +4009,9 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             entry.samples = (int)shown.passes;
             entry.targetSamples = (int)shown.wanted;
         }
+        if (utilityProfile::probeEnabled() && tracerCounts) {
+            std::fprintf(stderr, "[  PROBE   ] refine pass %lld ms: owner %p key %llu sequence %llu, partial %d, finished %d, samples %d of %d, published before %d, fresh engine %d, remade %d, trace passes %d samples %d converged %d\n", (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(), request.owner, (unsigned long long)request.refineKey, (unsigned long long)request.sequence, (int)partial, (int)tracerFinished, entry.samples, entry.targetSamples, publishedSamples, (int)freshEngine, (int)remade, entry.trace.passes, entry.trace.samples, (int)entry.trace.converged);
+        }
         // Only Cycles is probed: making a delegate to ask it its types may start a render.
         if (!entry.supportChecked) {
             entry.supportWarning = CyclesAovs::isCycles(renderer) ? DelegateSupport::warningText(stage, CyclesAovs::support(), entry.rendererName) : std::string();
@@ -3820,6 +4112,9 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     entry.showProxy = request.showProxy;
     entry.showGuides = request.showGuides;
     entry.cameraMotion = request.cameraMotion;
+    entry.subSamples = request.subSamples;
+    entry.accumulated = _gl && !request.subSamples.empty();
+    entry.depthProjection = request.subSamples.empty() ? projection : request.subSamples.back().frustum.ComputeProjectionMatrix();
     entry.params = params;
     // A held frame begun again, after an edit, stays at its first pass as one found held stays at its last.
     if (entry.partial && request.hold) {
@@ -3841,7 +4136,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         bytes = std::max(bytes, used->second.UncheckedGet<size_t>());
     }
     entry.idPassBytes = entry.engine.get_deleter().stormIds ? static_cast<StormIdEngine*>(engine)->getIdPassBytes() : 0;
-    entry.bytes = bytes + entry.idPassBytes;
+    entry.bytes = bytes + entry.idPassBytes + entry.accumulation.bytes();
     const void* owner = request.owner;
     enforceBudget(owner);
 
@@ -3878,12 +4173,28 @@ RenderThread::cpuFrame(EngineEntry& entry,
     const unsigned int wanted = planes & ~entry.cpuPlanes;
     const int width = entry.width;
     const int height = entry.height;
-    const GfMatrix4d& projection = entry.projection;
+    const GfMatrix4d& projection = entry.depthProjection;
     const std::size_t pixels = (std::size_t)width * (std::size_t)height;
     const int threads = conversionThreads();
     HydraRender::Result* result = &entry.cpuResult;
 
-    if (wanted & (1u << HydraRender::ePlaneColor)) {
+    if ((wanted & (1u << HydraRender::ePlaneColor)) && entry.accumulated) {
+        result->rgba.resize(pixels * 4);
+        (void)takeGlError();
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        glPixelStorei(GL_PACK_ALIGNMENT, 4);
+        glGetTextureImage(entry.accumulation.name(), 0, GL_RGBA, GL_FLOAT, (GLsizei)(result->rgba.size() * sizeof(float)), result->rgba.data());
+        const GLenum failed = takeGlError();
+        if (failed != GL_NO_ERROR) {
+            char code[16];
+            std::snprintf(code, sizeof(code), "0x%04x", failed);
+            *error = std::string("Reading Storm's accumulated samples back raised GL error ") + code + ".";
+            result->rgba.clear();
+
+            return false;
+        }
+        entry.cpuPlanes |= 1u << HydraRender::ePlaneColor;
+    } else if (wanted & (1u << HydraRender::ePlaneColor)) {
         MappedAov color(entry, HdAovTokens->color, error);
         if (!color.valid()) {
             return false;
@@ -4329,6 +4640,104 @@ RenderThread::packAvailable(std::string* error)
     return true;
 } // RenderThread::packAvailable
 
+bool
+RenderThread::accumulateAvailable(std::string* error)
+{
+    if (_accumulateState == 0) {
+        _accumulateState = -1;
+        GLuint shader = glCreateShader(GL_COMPUTE_SHADER);
+        glShaderSource(shader, 1, &kAccumulateShader, nullptr);
+        glCompileShader(shader);
+        GLint compiled = GL_FALSE;
+        glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
+        GLint linked = GL_FALSE;
+        if (compiled == GL_TRUE) {
+            _accumulateProgram = glCreateProgram();
+            glAttachShader(_accumulateProgram, shader);
+            glLinkProgram(_accumulateProgram);
+            glGetProgramiv(_accumulateProgram, GL_LINK_STATUS, &linked);
+        }
+        if ((compiled != GL_TRUE) || (linked != GL_TRUE)) {
+            char log[1024] = { 0 };
+            if (compiled != GL_TRUE) {
+                glGetShaderInfoLog(shader, sizeof(log) - 1, nullptr, log);
+            } else {
+                glGetProgramInfoLog(_accumulateProgram, sizeof(log) - 1, nullptr, log);
+            }
+            _accumulateError = "Storm's sample accumulation shader does not build on " + contextDescription() + ": " + log;
+            if (_accumulateProgram) {
+                glDeleteProgram(_accumulateProgram);
+                _accumulateProgram = 0;
+            }
+        } else {
+            const char* const names[3] = { "renderSize", "weight", "first" };
+            for (int i = 0; i < 3; ++i) {
+                _accumulateUniforms[i] = glGetUniformLocation(_accumulateProgram, names[i]);
+            }
+            glCreateSamplers(1, &_accumulateSampler);
+            glSamplerParameteri(_accumulateSampler, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glSamplerParameteri(_accumulateSampler, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glSamplerParameteri(_accumulateSampler, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+            _accumulateState = (takeGlError() == GL_NO_ERROR) ? 1 : -1;
+            if (_accumulateState < 0) {
+                _accumulateError = "Storm's sample accumulation shader could not be set up on " + contextDescription() + ".";
+            }
+        }
+        glDeleteShader(shader);
+    }
+    if (_accumulateState < 0) {
+        *error = _accumulateError;
+
+        return false;
+    }
+
+    return true;
+} // RenderThread::accumulateAvailable
+
+bool
+RenderThread::accumulate(EngineEntry& entry,
+                         bool first,
+                         float weight,
+                         std::string* error)
+{
+    if (!accumulateAvailable(error)) {
+        return false;
+    }
+    (void)takeGlError();
+    const GLuint color = aovTexture(entry, HdAovTokens->color, error);
+    if (!color) {
+        return false;
+    }
+    if (!entry.accumulation.ensureRgba32f(entry.width, entry.height)) {
+        *error = "Storm's sample accumulation texture could not be made on " + contextDescription() + ".";
+
+        return false;
+    }
+    glUseProgram(_accumulateProgram);
+    glUniform2i(_accumulateUniforms[0], entry.width, entry.height);
+    glUniform1f(_accumulateUniforms[1], weight);
+    glUniform1i(_accumulateUniforms[2], first ? 1 : 0);
+    glBindTextureUnit(0, color);
+    glBindSampler(0, _accumulateSampler);
+    glBindImageTexture(0, entry.accumulation.name(), 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA32F);
+    glDispatchCompute((GLuint)((entry.width + 7) / 8), (GLuint)((entry.height + 7) / 8), 1);
+    glMemoryBarrier(GL_ALL_BARRIER_BITS);
+    glBindImageTexture(0, 0, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA32F);
+    glBindSampler(0, 0);
+    glBindTextureUnit(0, 0);
+    glUseProgram(0);
+    const GLenum failed = takeGlError();
+    if (failed != GL_NO_ERROR) {
+        char code[16];
+        std::snprintf(code, sizeof(code), "0x%04x", failed);
+        *error = std::string("Storm's sample accumulation shader raised GL error ") + code + ".";
+
+        return false;
+    }
+
+    return true;
+} // RenderThread::accumulate
+
 GLuint
 RenderThread::aovTexture(EngineEntry& entry,
                          const TfToken& name,
@@ -4380,7 +4789,7 @@ RenderThread::pack(EngineEntry& entry,
     GLuint depth = 0;
     switch (window.plane) {
     case HydraRender::ePlaneColor:
-        color = aovTexture(entry, HdAovTokens->color, error);
+        color = entry.accumulated ? entry.accumulation.name() : aovTexture(entry, HdAovTokens->color, error);
         if (!color) {
             return false;
         }
@@ -4411,7 +4820,7 @@ RenderThread::pack(EngineEntry& entry,
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, _idsBuffer);
         break;
     }
-    const GfMatrix4d inverse = entry.projection.GetInverse();
+    const GfMatrix4d inverse = entry.depthProjection.GetInverse();
     const double inverseZ[4] = { inverse[0][2], inverse[1][2], inverse[2][2], inverse[3][2] };
     const double inverseW[4] = { inverse[0][3], inverse[1][3], inverse[2][3], inverse[3][3] };
 
@@ -5024,10 +5433,11 @@ namespace {
         RendererSettings settings;
         GfVec2d shutter;
         std::vector<std::pair<double, GfFrustum>> cameraMotion;
+        std::vector<SubSample> subSamples;
 
         bool operator==(const DeviceFrameKey& other) const
         {
-            return (shutter == other.shutter) && (cameraMotion == other.cameraMotion) && (renderer == other.renderer) && (stackHash == other.stackHash) && (metadata == other.metadata) && (writeCount == other.writeCount) && (time == other.time) && (view == other.view) && (projection == other.projection) && (width == other.width) && (height == other.height) && (framing == other.framing) && (camera == other.camera) && (fit == other.fit) && (pixelAspect == other.pixelAspect) && (headlight == other.headlight) && (showRender == other.showRender) && (showProxy == other.showProxy) && (showGuides == other.showGuides) && (settings == other.settings);
+            return (shutter == other.shutter) && (cameraMotion == other.cameraMotion) && (subSamples == other.subSamples) && (renderer == other.renderer) && (stackHash == other.stackHash) && (metadata == other.metadata) && (writeCount == other.writeCount) && (time == other.time) && (view == other.view) && (projection == other.projection) && (width == other.width) && (height == other.height) && (framing == other.framing) && (camera == other.camera) && (fit == other.fit) && (pixelAspect == other.pixelAspect) && (headlight == other.headlight) && (showRender == other.showRender) && (showProxy == other.showProxy) && (showGuides == other.showGuides) && (settings == other.settings);
         }
     };
 
@@ -5058,6 +5468,7 @@ namespace {
         }
         key.shutter = HydraRender::shutterInterval(request);
         key.cameraMotion = request.cameraMotion;
+        key.subSamples = request.subSamples;
 
         return key;
     }
@@ -5713,6 +6124,13 @@ buildCpuEngineForTests(const std::string& renderer,
     }
 
     return true;
+}
+
+void
+setStormSubSampleHook(const std::function<void(std::size_t)>& hook)
+{
+    const std::lock_guard<std::mutex> l(gStormSubSampleHookMutex);
+    gStormSubSampleHook = hook;
 }
 
 std::uint64_t
@@ -7185,7 +7603,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                 std::lock_guard<std::mutex> l(engineMutex);
                 if (engine && workerStage) {
                     // Read again: the pass's stats predate the convergence.
-                    check = checkCyclesFrame(engine->GetRenderStats(), workerStage->getStage(), v.camera, v.time, mismatchRemade);
+                    check = checkCyclesFrame(engine->GetRenderStats(), workerStage->getStage(), v.camera, v.time, get_pointer(drawFilter), mismatchRemade);
                 }
             }
             lock.lock();

@@ -1989,8 +1989,12 @@ public:
 
     bool hasAnimatedKnob() const;
 
-
-    void setNodeIsRendering(std::list<NodeWPtr>& nodes);
+    /**
+     * @brief Marks this node and its inputs as rendering. With started, the render is marked as
+     * started (AbortableRenderInfo::markStarted()) at each node before the node counts it.
+     **/
+    void setNodeIsRendering(std::list<NodeWPtr>& nodes,
+                            const AbortableRenderInfoPtr& started = AbortableRenderInfoPtr());
     void unsetNodeIsRendering();
 
     /**
@@ -3045,7 +3049,8 @@ private:
 
     std::string makeCacheInfo() const;
 
-    void setNodeIsRenderingInternal(std::list<NodeWPtr>& markedNodes);
+    void setNodeIsRenderingInternal(std::list<NodeWPtr>& markedNodes,
+                                    const AbortableRenderInfoPtr& started);
 
     /**
      * @brief Sets ok to whether this node's hash depends on input's, as hashDependsOn() with no
@@ -3170,8 +3175,9 @@ class RenderingFlagSetter
     std::list<NodeWPtr> nodes;
 
 public:
-
-    RenderingFlagSetter(const NodePtr& n);
+    /** @brief started: the render setting the flag, marked as started once it holds each node. */
+    explicit RenderingFlagSetter(const NodePtr& n,
+                                 const AbortableRenderInfoPtr& started = AbortableRenderInfoPtr());
 
     ~RenderingFlagSetter();
 };

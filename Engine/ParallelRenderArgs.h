@@ -243,9 +243,6 @@ public:
     ///Various stats local to the render of a frame
     RenderStatsPtr stats;
 
-    ///The OpenGL context to use for the render of this frame
-    OSGLContextWPtr openGLContext;
-
     ///The texture index of the viewer being rendered, only useful for abortable renders
     int textureIndex;
 
@@ -709,10 +706,6 @@ class ParallelRenderArgsSetter
     std::shared_ptr<std::map<NodePtr, ParallelRenderArgsPtr> > argsMap;
     NodesList nodes;
 
-protected:
-
-    OSGLContextWPtr _openGLContext;
-
 public:
     /**
      * @brief Set the TLS for rendering a frame on the tree upstream of treeRoot (including it) and all nodes that
@@ -722,9 +715,6 @@ public:
      * relying on other nodes that do not belong in the tree through expressions.
      * When setUpstreamArgs is false only treeRoot gets TLS: callers that do not render use this to avoid walking the
      * whole graph, and EffectInstance::getImage installs args on an input lazily if it ends up being pulled.
-     * Such a setter attaches no OpenGL context either, so its args carry none: those callers run on the main
-     * thread, where creating the first context of the pool stalls the UI for over 100 ms, and a render they pull
-     * through getImage gets its context from the setter getImage installs.
      **/
     ParallelRenderArgsSetter(double time,
                              ViewIdx view,
@@ -763,7 +753,6 @@ public:
                              bool draftMode,
                              const RenderStatsPtr& stats,
                              bool setUpstreamArgs,
-                             const OSGLContextPtr& glContext,
                              std::map<NodePtr, ParallelRenderArgsPtr>* out,
                              ArgsInstallSequence* installSequence = 0,
                              NodesList* collectedNodes = 0);

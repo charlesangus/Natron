@@ -1585,7 +1585,6 @@ namespace LensTrace {
         // Focus: the sensor where an axial point at the focus distance images in green.
         const double S = std::max(p.focusDistanceMm, 1.01 * p.focalLengthMm);
         {
-            const Vec3 o { 0., 0., zEP - S };
             double zc = 0.;
             if (!Optics::focusTo(work, S, &zc, &why, greenIor)) {
                 return fail("cannot focus at that distance: " + why);
@@ -1593,49 +1592,7 @@ namespace LensTrace {
             if (!std::isfinite(zc) || zc <= lastZ) {
                 return fail("cannot focus at that distance");
             }
-            // Best focus, not paraxial: a camera focuses on the sharpest image, which with spherical
-            // aberration sits in front of the paraxial focus. Golden section on the RMS spot of the
-            // axial point over the open stop, around the paraxial position.
-            auto spotRms = [&](double zs) {
-                Channel t = g;
-                t.sensorZ = zs;
-                double sum = 0.;
-                int n = 0;
-                const int G = 24;
-                const double rep = 1.25 * p.focalLengthMm / (2. * tab->_fNumber);
-                for (int gy = 0; gy < G; ++gy) {
-                    for (int gx = 0; gx < G; ++gx) {
-                        const double fx = rep * (2. * (gx + 0.5) / G - 1.), fy = rep * (2. * (gy + 0.5) / G - 1.);
-                        SensorHit hit;
-                        if (!t.trace(o, normalised(Vec3 { fx, fy, zEP - o.z }), &hit) || hit.blocked || hit.stopX * hit.stopX + hit.stopY * hit.stopY > 1.) {
-                            continue;
-                        }
-                        sum += hit.position.x * hit.position.x + hit.position.y * hit.position.y;
-                        ++n;
-                    }
-                }
-                return n > 4 ? sum / n : std::numeric_limits<double>::infinity();
-            };
-            double lo = zc - 0.03 * (zc - lastZ + p.focalLengthMm * 0.2), hi = zc + 0.01 * p.focalLengthMm;
-            const double gr = 0.6180339887;
-            double x1 = hi - gr * (hi - lo), x2 = lo + gr * (hi - lo);
-            double f1 = spotRms(x1), f2 = spotRms(x2);
-            for (int it = 0; it < 40; ++it) {
-                if (f1 < f2) {
-                    hi = x2;
-                    x2 = x1;
-                    f2 = f1;
-                    x1 = hi - gr * (hi - lo);
-                    f1 = spotRms(x1);
-                } else {
-                    lo = x1;
-                    x1 = x2;
-                    f1 = f2;
-                    x2 = lo + gr * (hi - lo);
-                    f2 = spotRms(x2);
-                }
-            }
-            const double zBest = std::isfinite(f1) ? 0.5 * (lo + hi) : zc;
+            const double zBest = Optics::bestFocusPlane(*shared, g.wavelength, zEP, S, zc, lastZ, p.focalLengthMm, tab->_fNumber);
             for (int c = 0; c < 3; ++c) {
                 ch[c].sensorZ = zBest;
             }

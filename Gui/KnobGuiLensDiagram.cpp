@@ -29,7 +29,9 @@
 #include <QToolButton>
 #include <QtConcurrentRun>
 
+#include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/TimeLine.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -184,6 +186,17 @@ KnobGuiLensDiagram::createWidget(QHBoxLayout* layout)
     if (knob) {
         _listener = knob->addRefreshListener([this]() {
             refresh();
+        });
+    }
+    KnobHolder* holder = knob ? knob->getHolder() : nullptr;
+    AppInstancePtr app = holder ? holder->getApp() : AppInstancePtr();
+    TimeLinePtr timeline = app ? app->getTimeLine() : TimeLinePtr();
+    if (timeline) {
+        // Animated parameters give a different lens at each frame.
+        QObject::connect(timeline.get(), &TimeLine::frameChanged, this, [this](SequenceTime, int) {
+            if (_expanded && _diagram && _diagram->isVisible()) {
+                refresh();
+            }
         });
     }
     refresh();

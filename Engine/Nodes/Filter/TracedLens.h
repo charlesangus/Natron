@@ -44,6 +44,7 @@
 #include "Engine/Nodes/Filter/LensTable.h"
 #include "Engine/Nodes/Image/PassExecutor.h"
 #include "Engine/Optics/ApertureKnobs.h"
+#include "Engine/Optics/LensDiagramData.h"
 #include "Engine/Optics/LensKnobs.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/RectD.h"
@@ -69,6 +70,7 @@
 #define kTracedLensParamVignettingMode "lensVignettingMode"
 #define kTracedLensParamVignettingModeRelative "relative"
 #define kTracedLensParamVignettingModeAbsolute "absolute"
+#define kTracedLensParamDiagram "lensDiagram"
 
 NATRON_NAMESPACE_ENTER
 
@@ -145,6 +147,24 @@ public:
         _lensKnobs.setPreviewSettings(source);
     }
 
+    /**
+     * @brief Adds the Lens Diagram knob to page, which draws provider's data. The holder calls
+     * refreshDiagram() when what the provider reads changes.
+     **/
+    void createDiagram(KnobHolder* holder,
+                       const KnobPagePtr& page,
+                       const std::function<Optics::LensDiagramData(double time)>& provider) const;
+
+    /// Shows the Lens Diagram only with a traced lens, and has it read its data again.
+    void refreshDiagram(KnobHolder* holder,
+                        bool traced) const;
+
+    /// Has the Lens Diagram read its data again.
+    void requestDiagramRefresh(KnobHolder* holder) const;
+
+    /// Whether a change of k, among the knobs the two defocus nodes share, changes what the diagram draws.
+    static bool affectsDiagram(const KnobI* k) WARN_UNUSED_RETURN;
+
     /// Forwards to the lens selection's knobChanged(); true when k is one of its knobs.
     bool knobChanged(KnobI* k) const;
 
@@ -159,6 +179,15 @@ public:
                                 const LensTrace::LensTableParams& table,
                                 double offsetMm,
                                 double* focusDistanceMm) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief What a lens diagram draws for the selected lens as table's geometry and terms set it,
+     * with the field coverage the node's kernels are looked up under. Invalid when the lens cannot
+     * be read, scaled or focused.
+     **/
+    Optics::LensDiagramData diagramData(const KnobReader& reader,
+                                        const LensTrace::LensTableParams& table,
+                                        double coverage) const WARN_UNUSED_RETURN;
 
     /**
      * @brief The table of the selected lens with table's parameters, traced on a helper thread so

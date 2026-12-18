@@ -839,6 +839,8 @@ Defocus::initializeKnobs()
 
     const KnobPagePtr lensPage = createKnob<KnobPage>(tr("Lens"));
 
+    _tracedLensKnobs.createDiagram(this, lensPage, [this](double time) { return lensDiagramData(time); });
+
     KnobBoolPtr fromLensKnob = AppManager::createKnob<KnobBool>(this, tr("Size From Lens"));
     fromLensKnob->setName(kDefocusParamSizeFromLens);
     fromLensKnob->setHintToolTip(tr("The Size and Focus Side follow from a thin lens of this page's Focal Length, F Stop and Film Back Width, "
@@ -961,6 +963,19 @@ Defocus::initializeKnobs()
 
     getNode()->declareLayerKnob(channelKnob, kDefocusInputKernel, LayerKnobSpec::eRoleInputBound);
 } // Defocus::initializeKnobs
+
+Optics::LensDiagramData
+Defocus::lensDiagramData(double time) const
+{
+    const ViewIdx view(0);
+    const DefocusParams params = getParams(time, view);
+
+    if (!params.traced.enabled) {
+        return Optics::LensDiagramData();
+    }
+
+    return _tracedLensKnobs.diagramData(KnobReader(time, view), params.traced.table, params.lens.coverage);
+}
 
 DefocusParams
 Defocus::getParams(double time,
@@ -2135,6 +2150,9 @@ Defocus::knobChanged(KnobI* k,
                      double /*time*/,
                      bool /*originatedFromMainThread*/)
 {
+    if (TracedLensKnobs::affectsDiagram(k)) {
+        _tracedLensKnobs.requestDiagramRefresh(this);
+    }
     KnobChoicePtr type = _kernelType.lock();
     if (type && (k == type.get())) {
         refreshKernelWarning();
@@ -2163,6 +2181,8 @@ Defocus::knobChanged(KnobI* k,
         return true;
     }
     if (_creativeKnobs.knobChanged(k, reason)) {
+        _tracedLensKnobs.requestDiagramRefresh(this);
+
         return true;
     }
     if (_tracedLensKnobs.knobChanged(k)) {
@@ -2239,6 +2259,7 @@ Defocus::refreshLensKnobs()
 
     const bool traced = _tracedLensKnobs.refresh(this, type && (shapeOf(type->getValue()) == BokehShape::Image));
     _creativeKnobs.refresh(this, traced);
+    _tracedLensKnobs.refreshDiagram(this, traced);
     _frontFilterKnobs.refresh(this, type && (shapeOf(type->getValue()) == BokehShape::Image), traced);
 }
 

@@ -790,6 +790,16 @@ public:
     void userPagesToSerialization(std::list<Serialization::GroupKnobSerialization>* userPages) const;
 
     /**
+     * @brief Deletes every user page and knob but the variables page, its RFV group and the
+     * variables, then restores userPages in pagesOrder as a project load does and returns the
+     * pages it restored. The variables page and any RFV group in userPages are left out, so the
+     * live variables stay as they are. Links and expressions are not restored, and no app.<name>
+     * is declared.
+     **/
+    std::list<Serialization::GroupKnobSerialization> replaceUserPages(const std::list<Serialization::GroupKnobSerialization>& userPages,
+                                                                      const std::list<std::string>& pagesOrder);
+
+    /**
      * @brief Has the variables, the only project knobs that can animate or hold an expression, tell
      * their interfaces that their value at the new time may differ (see KnobI::onTimeChanged()).
      **/

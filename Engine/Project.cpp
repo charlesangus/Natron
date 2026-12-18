@@ -5325,6 +5325,64 @@ Project::isVariablesPageOrGroup(const KnobIPtr& knob) const
     return _imp->rfvGroup && (knob == _imp->rfvGroup->getParentKnob());
 }
 
+namespace {
+void
+dropRFVGroups(std::list<Serialization::GroupKnobChildSerialization>* children)
+{
+    for (std::list<Serialization::GroupKnobChildSerialization>::iterator it = children->begin(); it != children->end();) {
+        if (it->isGroup && it->group.isRFVGroup) {
+            it = children->erase(it);
+            continue;
+        }
+        if (it->isGroup) {
+            dropRFVGroups(&it->group.children);
+        }
+        ++it;
+    }
+}
+} // anon namespace
+
+std::list<Serialization::GroupKnobSerialization>
+Project::replaceUserPages(const std::list<Serialization::GroupKnobSerialization>& userPages,
+                          const std::list<std::string>& pagesOrder)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    const KnobsVec knobs = getKnobs();
+    std::vector<KnobIPtr> pages;
+    for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
+        if (!(*it)->isUserKnob() || isVariablesPageOrGroup(*it)) {
+            continue;
+        }
+        bool isVariable = false;
+        for (KnobIPtr parent = (*it)->getParentKnob(); parent && !isVariable; parent = parent->getParentKnob()) {
+            isVariable = (parent == _imp->rfvGroup);
+        }
+        if (isVariable) {
+            continue;
+        }
+        // A page goes after its knobs, which would otherwise be left without one.
+        if (dynamic_cast<KnobPage*>(it->get())) {
+            pages.push_back(*it);
+            continue;
+        }
+        deleteKnob(it->get(), true);
+    }
+    for (std::vector<KnobIPtr>::const_iterator it = pages.begin(); it != pages.end(); ++it) {
+        deleteKnob(it->get(), true);
+    }
+
+    std::list<Serialization::GroupKnobSerialization> kept;
+    for (std::list<Serialization::GroupKnobSerialization>::const_iterator it = userPages.begin(); it != userPages.end(); ++it) {
+        if (it->name == kProjectParamRFVPage) {
+            continue;
+        }
+        kept.push_back(*it);
+        dropRFVGroups(&kept.back().children);
+    }
+
+    return _imp->restoreUserPages(kept, pagesOrder);
+}
+
 void
 Project::refreshVariablesAfterTimeChange(bool isPlayback,
                                          double time)

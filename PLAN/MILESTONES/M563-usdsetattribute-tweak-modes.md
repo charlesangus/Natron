@@ -72,7 +72,7 @@ The new modes read the attribute's composed value on the input stage (borrowed t
 
 ## Phase 563.2: Docs and GUI check
 
-- [ ] M563.P2.T1 — Node doc page
+- [x] M563.P2.T1 — Node doc page
   - files: `Engine/Nodes/Scene/docs/USDSetAttribute.md`
   - approach: document Prim Pattern, Attribute Name, Value Type, Primvar, Value, Mode and Ignore Missing: each mode's rule, the numeric types Add and Multiply take, how Remove blocks, what Ignore Missing skips, the type-from-stage fill and mismatch warning from M523, and why there is no list mode. Style of the other Scene docs; no mention of other applications.
   - verify: a reviewer checks the page's mode names, script names and defaults against the knobs.

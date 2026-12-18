@@ -1208,12 +1208,13 @@ Image::PublishLocker::~PublishLocker()
 }
 
 ImagePtr
-Image::currentCachedImage(const ImagePtr& image)
+Image::currentCachedImage(const ImagePtr& image,
+                          const CachePurgeStamp& stamp)
 {
     assert(image);
     const Cache<Image>* cache = dynamic_cast<const Cache<Image>*>(image->getCacheAPI());
 
-    return cache ? cache->currentEntryFor(image) : ImagePtr();
+    return cache ? cache->currentEntryFor(image, stamp) : ImagePtr();
 }
 
 bool

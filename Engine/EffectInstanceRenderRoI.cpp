@@ -450,18 +450,20 @@ completeOutOfCache(const ImagePtr& entry,
 }
 
 // Completes the entry the cache holds now for the key of lookedUp, which other renders may have grown and replaced
-// since this one looked it up. Returns the image holding roi: that entry when it does, else a private image.
+// since this one looked it up. Returns the image holding roi: that entry when it does, else a private image. Nothing is
+// pasted when the node's images were purged since stamp: the render may have read files rewritten since.
 static ImagePtr
 publishOverCachedEntry(const ImagePtr& lookedUp,
                        const Image& rendered,
                        const std::list<RectI>& rects,
                        const RectI& roi,
                        const RectI& neededBounds,
-                       std::uint64_t renderSequence)
+                       std::uint64_t renderSequence,
+                       const CachePurgeStamp& stamp)
 {
     {
         Image::PublishLocker publishing(*lookedUp);
-        ImagePtr current = Image::currentCachedImage(lookedUp);
+        ImagePtr current = Image::currentCachedImage(lookedUp, stamp);
         if (current && current->getEntryHeader()->servesRequest(renderSequence)) {
             const bool grownFromLookedUp = (current == lookedUp);
             pasteRenderedInto(&current, rendered, rects, neededBounds);
@@ -481,18 +483,33 @@ publishOverCachedEntry(const ImagePtr& lookedUp,
 }
 
 // Caches rendered, an unpublished image, unless another render of the same image cached one first: rendered then
-// completes that one.
-static void
+// completes that one. Returns the image holding roi: the cached one when it does, else rendered. Nothing is cached when
+// the node's images were purged since stamp: the render may have read files rewritten since.
+static ImagePtr
 publishUnpublished(const ImagePtr& rendered,
                    const std::list<RectI>& rects,
+                   const RectI& roi,
                    const RectI& neededBounds,
-                   std::uint64_t renderSequence)
+                   std::uint64_t renderSequence,
+                   const CachePurgeStamp& stamp)
 {
     Image::PublishLocker publishing(*rendered);
-    ImagePtr existing = appPTR->publishImage(rendered);
-    if (existing && existing->getEntryHeader()->servesRequest(renderSequence)) {
-        pasteRenderedInto(&existing, *rendered, rects, neededBounds);
+    bool published = false;
+    ImagePtr existing = appPTR->publishImage(rendered, stamp, &published);
+    if (!existing || !existing->getEntryHeader()->servesRequest(renderSequence)) {
+        return rendered;
     }
+    pasteRenderedInto(&existing, *rendered, rects, neededBounds);
+    // The cost was measured on rendered, which leaves no trace in the cache.
+    CacheEntryHeader& header = *existing->getEntryHeader();
+    const float cost = rendered->getEntryHeader()->recomputeCostNs.load();
+    if (cost > header.recomputeCostNs.load()) {
+        header.recomputeCostNs.store(cost);
+    }
+    std::list<RectI> missing;
+    existing->getRestToRender(roi, missing);
+
+    return missing.empty() ? existing : rendered;
 }
 
 EffectInstance::RenderRoIRetCode
@@ -520,6 +537,10 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
     }
 
     RenderCacheStateRecorder cacheStateRecorder;
+
+    // Taken before the cache lookup and before any input is read: a node purges its images under an unchanged hash
+    // after rewriting the files it reads, and what this render made from the old files must then stay out of the cache.
+    const CachePurgeStamp purgeStamp = appPTR->nodeCachePurgeStamp();
 
     {
         const AppInstancePtr app = getApp();
@@ -1729,28 +1750,11 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
             Q_UNUSED(locker);
         }
 
-
-        ///For eRenderSafetyFullySafe, don't take any lock, the image already has a lock on itself so we're sure it can't be written to by 2 different threads.
+        // For eRenderSafetyFullySafe, no lock: each render writes its own private image, so no two threads write one.
 
         if ( frameArgs->stats && frameArgs->stats->isInDepthProfilingEnabled() ) {
             frameArgs->stats->setGlobalRenderInfosForNode(getNode(), rod, processChannels, frameArgs->tilesSupported, !renderFullScaleThenDownscale, renderMappedMipmapLevel);
         }
-
-# ifdef DEBUG
-
-        /*{
-         const std::list<RectToRender>& rectsToRender = layersToRender->rectsToRender;
-         qDebug() <<'('<<QThread::currentThread()<<")--> "<< getNode()->getScriptName_mt_safe().c_str() << ": render view: " << args.view << ", time: " << args.time << " No. tiles: " << rectsToRender.size() << " rectangles";
-         for (std::list<RectToRender>::const_iterator it = rectsToRender.begin(); it != rectsToRender.end(); ++it) {
-         qDebug() << "rect: " << "x1= " <<  it->rect.x1 << " , y1= " << it->rect.y1 << " , x2= " << it->rect.x2 << " , y2= " << it->rect.y2 << "(identity:" << it->isIdentity << ")";
-         }
-         for (std::map<ImageComponents, LayerToRender> ::iterator it = layersToRender->layers.begin(); it != layersToRender->layers.end(); ++it) {
-         qDebug() << "layer: " <<  it->second.downscaleImage.get() << it->first.getLayerName().c_str();
-         }
-         qDebug() << "Cached:" << (isLayerCached.get() != 0) << "Rendered elsewhere:" << layersToRender->isBeingRenderedElsewhere;
-
-         }*/
-# endif
 
         bool attachGLOK = true;
         if (useOpenGL) {
@@ -1894,13 +1898,16 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
         for (std::map<ImageLayerDesc, EffectInstance::LayerToRender>::iterator it = layersToRender->layers.begin(); it != layersToRender->layers.end(); ++it) {
             EffectInstance::LayerToRender& layer = it->second;
             if (layer.cacheEntry) {
-                layer.fullscaleImage = publishOverCachedEntry(layer.cacheEntry, *layer.fullscaleImage, renderedRects, roi, entryBoundsNeeded, renderSequence);
+                layer.fullscaleImage = publishOverCachedEntry(layer.cacheEntry, *layer.fullscaleImage, renderedRects, roi, entryBoundsNeeded, renderSequence, purgeStamp);
                 if (!renderFullScaleThenDownscale) {
                     layer.downscaleImage = layer.fullscaleImage;
                 }
                 layer.cacheEntry.reset();
             } else if (layer.publishOnSuccess) {
-                publishUnpublished(layer.fullscaleImage, renderedRects, entryBoundsNeeded, renderSequence);
+                layer.fullscaleImage = publishUnpublished(layer.fullscaleImage, renderedRects, roi, entryBoundsNeeded, renderSequence, purgeStamp);
+                if (!renderFullScaleThenDownscale) {
+                    layer.downscaleImage = layer.fullscaleImage;
+                }
                 layer.publishOnSuccess = false;
             }
         }

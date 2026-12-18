@@ -148,6 +148,11 @@ struct RenderControl {
     std::atomic<bool> latchTimedOut { false };
     std::atomic<int> rowDelayUs { 0 };
     std::atomic<int> rowsWritten { 0 };
+    // The first render call to start after holdFirst is set waits in render() until holdReleased, and sets held.
+    std::atomic<bool> holdFirst { false };
+    std::atomic<bool> held { false };
+    std::atomic<bool> holdReleased { false };
+    std::atomic<bool> holdTimedOut { false };
 
     void reset()
     {
@@ -156,6 +161,10 @@ struct RenderControl {
         latchTimedOut = false;
         rowDelayUs = 0;
         rowsWritten = 0;
+        holdFirst = false;
+        held = false;
+        holdReleased = false;
+        holdTimedOut = false;
     }
 };
 
@@ -321,6 +330,26 @@ private:
         }
     }
 
+    void waitIfHeld()
+    {
+        RenderControl& ctl = control();
+        bool first = true;
+
+        if (!ctl.holdFirst.compare_exchange_strong(first, false)) {
+            return;
+        }
+        ctl.held = true;
+        QElapsedTimer timer;
+        timer.start();
+        while (!ctl.holdReleased.load() && !aborted()) {
+            if (timer.elapsed() > kLatchTimeoutMs) {
+                ctl.holdTimedOut = true;
+                break;
+            }
+            QThread::usleep(100);
+        }
+    }
+
     virtual StatusEnum render(const RenderActionArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         struct InFlight {
@@ -329,6 +358,7 @@ private:
             ~InFlight() { --control().inFlight; }
         } inFlight;
 
+        waitIfHeld();
         waitForLatch();
 
         std::vector<std::pair<int, ImagePtr>> planes;
@@ -963,8 +993,9 @@ TEST_F(RenderSchedulerConcurrentTest, TwoRendersCompletingAPartialHitAtOnce)
     }
 }
 
-// A grows the cached image to its region and is still rendering when B, needing a region A's copy lacks, grows that
-// copy again. What A renders must still reach the entry the cache holds once both are done.
+// A completes a partly cached image and is held rendering while B, needing a region the cached image lacks, renders
+// and publishes a grown copy of it. A then finds a different entry in the cache than the one it looked up, and what it
+// rendered must still reach that one.
 TEST_F(RenderSchedulerConcurrentTest, ARenderOutlivingTheGrowthOfItsEntryStillPublishes)
 {
     GpuPlacementOffGuard cpuOnly;
@@ -984,25 +1015,203 @@ TEST_F(RenderSchedulerConcurrentTest, ARenderOutlivingTheGrowthOfItsEntryStillPu
         FrameRun first;
         renderAlone(source, cornerCached, &first);
 
-        control().latchTarget = 2;
+        control().holdFirst = true;
         FrameRun a;
         FrameRun b;
         std::string error;
         ASSERT_TRUE(prepareFrame(source, 1., roiA, true, false, &a, &error)) << error;
         ASSERT_TRUE(prepareFrame(source, 1., roiB, true, false, &b, &error)) << error;
         submit(&a);
-        // B looks the entry up only once A has grown it and is held rendering.
-        const bool aRendering = waitUntil([]() { return control().inFlight.load() >= 1; }, kLatchTimeoutMs);
+        const bool aHeld = waitUntil([]() { return control().held.load(); }, kLatchTimeoutMs);
         submit(&b);
-        const EffectInstance::RenderRoIRetCode codeA = a.future->wait();
         const EffectInstance::RenderRoIRetCode codeB = b.future->wait();
-        ASSERT_TRUE(aRendering) << "A never started rendering";
+        control().holdReleased = true;
+        const EffectInstance::RenderRoIRetCode codeA = a.future->wait();
+        ASSERT_TRUE(aHeld) << "A never started rendering";
+        EXPECT_FALSE(control().holdTimedOut.load()) << "B did not finish while A was held";
         ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, codeA);
         ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, codeB);
-        EXPECT_FALSE(control().latchTimedOut.load()) << "the two requests never rendered at once";
 
         expectRootPlanes(a, "request A");
         expectRootPlanes(b, "request B");
         expectEntriesRendered(a, { cornerCached, roiA, roiB }, "after both");
+    }
+}
+
+// The entry A completes leaves the cache while A renders, and B caches a new one lacking the part A found cached: A
+// pastes its rectangles into the new entry and returns the whole of its region from a private image.
+TEST_F(RenderSchedulerConcurrentTest, ARenderWhoseEntryLeftTheCacheCompletesTheNewOne)
+{
+    GpuPlacementOffGuard cpuOnly;
+    DisableUnreachableRAMPurging noPurge;
+    PoolSizeGuard pool(kPoolSize);
+
+    const NodePtr source = createPlanesSource();
+    ASSERT_TRUE(bool(source));
+    const RectI cornerCached(0, 0, kSize / 2, kSize / 2);
+    const RectI roiA(0, 0, kSize, kSize / 2);
+    const RectI renderedByA(kSize / 2, 0, kSize, kSize / 2);
+    const RectI roiB(0, kSize / 2, kSize, kSize);
+    const ImageLayerDesc* const layers[2] = { &firstPlane(), &secondPlane() };
+
+    for (int iteration = 0; iteration < 3; ++iteration) {
+        SCOPED_TRACE("iteration " + std::to_string(iteration));
+        appPTR->clearAllCaches();
+        control().reset();
+        FrameRun first;
+        renderAlone(source, cornerCached, &first);
+        std::list<ImagePtr> lookedUp;
+        for (int plane = 0; plane < 2; ++plane) {
+            const ImagePtr entry = cachedEntry(first, *layers[plane]);
+            ASSERT_TRUE(bool(entry));
+            lookedUp.push_back(entry);
+        }
+
+        control().holdFirst = true;
+        FrameRun a;
+        std::string error;
+        ASSERT_TRUE(prepareFrame(source, 1., roiA, true, false, &a, &error)) << error;
+        submit(&a);
+        const bool aHeld = waitUntil([]() { return control().held.load(); }, kLatchTimeoutMs);
+        for (const ImagePtr& entry : lookedUp) {
+            appPTR->removeFromNodeCache(entry);
+        }
+        lookedUp.clear();
+        FrameRun b;
+        ASSERT_TRUE(prepareFrame(source, 1., roiB, true, false, &b, &error)) << error;
+        submit(&b);
+        const EffectInstance::RenderRoIRetCode codeB = b.future->wait();
+        control().holdReleased = true;
+        const EffectInstance::RenderRoIRetCode codeA = a.future->wait();
+        ASSERT_TRUE(aHeld) << "A never started rendering";
+        EXPECT_FALSE(control().holdTimedOut.load()) << "B did not finish while A was held";
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, codeA);
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, codeB);
+
+        expectRootPlanes(a, "request A");
+        expectRootPlanes(b, "request B");
+        for (int plane = 0; plane < 2; ++plane) {
+            const std::string label = std::string("entry ") + layers[plane]->getLayerID();
+            const ImagePtr entry = cachedEntry(b, *layers[plane]);
+            EXPECT_TRUE(bool(entry)) << label << " was not cached";
+            if (!entry) {
+                continue;
+            }
+            expectRendered(entry, roiB, label);
+            expectRendered(entry, renderedByA, label);
+            expectMarksHoldRenderedPixels(entry, plane, &cornerCached, label);
+        }
+    }
+}
+
+// A node purges its images under an unchanged hash after rewriting the files it reads. A render that began before the
+// purge may hold the old files' pixels: it still returns them, but caches nothing, neither as a new entry nor in the
+// one a render begun after the purge cached.
+TEST_F(RenderSchedulerConcurrentTest, ARenderBegunBeforeAPurgeCachesNothing)
+{
+    GpuPlacementOffGuard cpuOnly;
+    DisableUnreachableRAMPurging noPurge;
+    PoolSizeGuard pool(kPoolSize);
+
+    const NodePtr source = createPlanesSource();
+    ASSERT_TRUE(bool(source));
+    const RectI cornerCached(0, 0, kSize / 2, kSize / 2);
+    const RectI roiA(0, 0, kSize, kSize / 2);
+    const RectI roiB(0, kSize / 2, kSize, kSize);
+    const ImageLayerDesc* const layers[2] = { &firstPlane(), &secondPlane() };
+
+    // A misses the cache, or completes an entry that held the corner.
+    for (int partialHit = 0; partialHit < 2; ++partialHit) {
+        for (int iteration = 0; iteration < 2; ++iteration) {
+            SCOPED_TRACE(std::string(partialHit ? "partial hit" : "miss") + ", iteration " + std::to_string(iteration));
+            appPTR->clearAllCaches();
+            control().reset();
+            if (partialHit) {
+                FrameRun first;
+                renderAlone(source, cornerCached, &first);
+            }
+
+            control().holdFirst = true;
+            FrameRun a;
+            std::string error;
+            ASSERT_TRUE(prepareFrame(source, 1., roiA, true, false, &a, &error)) << error;
+            submit(&a);
+            const bool aHeld = waitUntil([]() { return control().held.load(); }, kLatchTimeoutMs);
+            source->removeAllImagesFromCache(true);
+
+            if (iteration == 0) {
+                control().holdReleased = true;
+                ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, a.future->wait());
+                ASSERT_TRUE(aHeld) << "A never started rendering";
+                expectRootPlanes(a, "request A");
+                for (int plane = 0; plane < 2; ++plane) {
+                    EXPECT_TRUE(cachedEntries(a, *layers[plane]).empty()) << layers[plane]->getLayerID() << " was cached";
+                }
+                continue;
+            }
+
+            FrameRun b;
+            ASSERT_TRUE(prepareFrame(source, 1., roiB, true, false, &b, &error)) << error;
+            submit(&b);
+            const EffectInstance::RenderRoIRetCode codeB = b.future->wait();
+            control().holdReleased = true;
+            const EffectInstance::RenderRoIRetCode codeA = a.future->wait();
+            ASSERT_TRUE(aHeld) << "A never started rendering";
+            EXPECT_FALSE(control().holdTimedOut.load()) << "B did not finish while A was held";
+            ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, codeA);
+            ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, codeB);
+
+            expectRootPlanes(a, "request A");
+            expectRootPlanes(b, "request B");
+            for (int plane = 0; plane < 2; ++plane) {
+                const std::string label = std::string("entry ") + layers[plane]->getLayerID();
+                const ImagePtr entry = cachedEntry(b, *layers[plane]);
+                EXPECT_TRUE(bool(entry)) << label << " was not cached";
+                if (!entry) {
+                    continue;
+                }
+                expectRendered(entry, roiB, label);
+                expectMarksHoldRenderedPixels(entry, plane, &roiA, label);
+            }
+        }
+    }
+}
+
+// The latched source is cached without its time, so requests at two frames, a viewer's and a writer's, are both in
+// render() for the one entry at once.
+TEST_F(RenderSchedulerConcurrentTest, ViewerAndWriterAtDifferentFramesRenderOneEntryAtOnce)
+{
+    GpuPlacementOffGuard cpuOnly;
+    DisableUnreachableRAMPurging noPurge;
+    PoolSizeGuard pool(kPoolSize);
+
+    const NodePtr source = createPlanesSource();
+    ASSERT_TRUE(bool(source));
+    const RectI full(0, 0, kSize, kSize);
+
+    for (int iteration = 0; iteration < 4; ++iteration) {
+        SCOPED_TRACE("iteration " + std::to_string(iteration));
+        appPTR->clearAllCaches();
+        control().reset();
+        control().latchTarget = 2;
+
+        FrameRun viewer;
+        FrameRun writer;
+        std::string error;
+        ASSERT_TRUE(prepareFrame(source, 2., full, true, false, &viewer, &error)) << error;
+        ASSERT_TRUE(prepareFrame(source, 7., full, false, false, &writer, &error)) << error;
+        ASSERT_FALSE(viewer.cacheKeyHasTime);
+        ASSERT_TRUE(outputKey(viewer) == outputKey(writer));
+        submit(&viewer, RenderScheduler::Priority::Interactive);
+        submit(&writer, RenderScheduler::Priority::Background);
+        const EffectInstance::RenderRoIRetCode viewerCode = viewer.future->wait();
+        const EffectInstance::RenderRoIRetCode writerCode = writer.future->wait();
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, viewerCode);
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, writerCode);
+        EXPECT_FALSE(control().latchTimedOut.load()) << "the two requests never rendered at once";
+
+        expectRootPlanes(viewer, "viewer");
+        expectRootPlanes(writer, "writer");
+        expectEntriesRendered(viewer, { full }, "after both");
     }
 }

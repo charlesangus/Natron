@@ -332,6 +332,16 @@ public:
 typedef TileCacheFilePtr TileCacheFilePtr;
 
 /**
+ * @brief The purges a cache had seen when a render began: clears, and removals of every entry of one holder. A node
+ * removes its entries after rewriting the files it reads, under an unchanged hash, so a render that began before such
+ * a removal may hold the old files' pixels and must not cache them after it.
+ **/
+struct CachePurgeStamp {
+    std::uint64_t clearGeneration = 0;
+    std::uint64_t holderPurges = 0;
+};
+
+/**
  * @brief Defines the API of the Cache as seen by the cache entries
  **/
 class CacheAPI

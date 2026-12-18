@@ -2883,8 +2883,8 @@ getOrCreateFromCacheInternal(const ImageKey& key,
         }
 
         /*
-         * Note that at this point the image is already exposed to other threads and another one might already have allocated it.
-         * This function does nothing if it has been reallocated already.
+         * Unless unpublished, the image is already exposed to other threads at this point and another one might already
+         * have allocated it. This function does nothing if it has been allocated already.
          */
         (*image)->allocateMemory();
 
@@ -4032,11 +4032,9 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
         }
 
         const bool mappedMatchesOutput = (prefComp == it->second.renderMappedImage->getComponents()) && (outputClipPrefDepth == it->second.renderMappedImage->getBitDepth());
-        // Rendering straight into the cached image is safe: the trimap marks the render window as
-        // being rendered so readers wait for it, the effect's Image::WriteAccess holds the image's
-        // write lock so a concurrent grown copy of it never reads half-written pixels, a cached
-        // image is never reallocated in place, and renderRoI() marks the window rendered only after the render succeeded, so what a
-        // failed, aborted or throwing kernel left there is rendered again. Host-tiled renders keep
+        // Rendering straight into renderMappedImage is safe: renderRoI() hands the render a private image, unpublished
+        // or a copy beside the cache entry, that no other thread reaches until it is published once the render
+        // succeeded, so what a failed, aborted or throwing kernel left there is never read. Host-tiled renders keep
         // the temporary because tiles writing into one image would serialise on its write lock.
         const bool rendersIntoMappedImage = mappedMatchesOutput && !layers.useOpenGL && (it->second.renderMappedImage->getStorageMode() == eStorageModeRAM) && (layers.rectsToRender.size() == 1) && _publicInterface->rendersOnlyInsideRenderWindow();
 

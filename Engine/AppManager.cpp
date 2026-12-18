@@ -3164,10 +3164,18 @@ AppManager::createUnpublishedImage(const ImageKey& key,
     _imp->_nodeCache->createUnpublished(key.forEntry(params->getMipmapLevel(), params->getComponents(), params->getBitDepth()), params, returnValue);
 }
 
-ImagePtr
-AppManager::publishImage(const ImagePtr& image) const
+CachePurgeStamp
+AppManager::nodeCachePurgeStamp() const
 {
-    return _imp->_nodeCache->publishOrGetExisting(image);
+    return _imp->_nodeCache->purgeStamp();
+}
+
+ImagePtr
+AppManager::publishImage(const ImagePtr& image,
+                         const CachePurgeStamp& stamp,
+                         bool* published) const
+{
+    return _imp->_nodeCache->publishOrGetExisting(image, stamp, published);
 }
 
 void

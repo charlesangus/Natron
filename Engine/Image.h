@@ -183,8 +183,8 @@ public:
 
     /**
      * @brief Same as ensureBounds() except that if a resize is needed, it will do the resize in the output image instead to avoid taking the
-     * write lock from this image. The output is created in this image's cache when it has one, and regions that
-     * renders under way had reserved in this image are left to render again in the output.
+     * write lock from this image. The output is created in this image's cache when it has one, and carries this image's
+     * bitmap as is.
      **/
     bool copyAndResizeIfNeeded(const RectI& newBounds, bool fillWithBlackAndTransparent, bool setBitmapTo1, ImagePtr* output);
 
@@ -203,7 +203,7 @@ public:
     /**
      * @brief The image the cache of image holds now for its key and params, or null. See Cache::currentEntryFor().
      **/
-    static ImagePtr currentCachedImage(const ImagePtr& image);
+    static ImagePtr currentCachedImage(const ImagePtr& image, const CachePurgeStamp& stamp);
 
     /**
      * @brief Serialises, per cache key, the threads that replace a cached image with a grown copy and those that paste

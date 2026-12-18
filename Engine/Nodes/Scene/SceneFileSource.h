@@ -89,6 +89,9 @@ public:
 
     WalkResultEnum walk(const std::string& path);
 
+    // How many walk() calls of any source have returned eWalkDeferred. MT-safe.
+    static std::uint64_t getDeferredWalkCount();
+
     /**
      * @brief After walk() returned eWalkDeferred: once SceneTeardown is idle, on the main thread,
      * drops the stamps of the stale files whose layers are gone, takes a new digest and calls

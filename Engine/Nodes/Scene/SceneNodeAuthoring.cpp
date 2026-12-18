@@ -640,8 +640,8 @@ runInline(const std::shared_ptr<SceneWorker::Implementation>& imp)
 
 /**
  * Queues imp's strand on the pool, making a thread when the queue outgrows the idle ones and the
- * pool is not full. When no thread can be made and the pool has none, the strand runs on the
- * calling thread: its job must still run. False after joinAll().
+ * pool is not full. When no thread can be made and the pool has none, every queued strand runs on
+ * the calling thread: their jobs must still run. False after joinAll().
  **/
 bool
 scheduleStrand(const std::shared_ptr<SceneWorker::Implementation>& imp)
@@ -684,21 +684,24 @@ scheduleStrand(const std::shared_ptr<SceneWorker::Implementation>& imp)
             qWarning("A scene worker thread could not be started (%s): scene jobs run on the threads already started, or on the thread posting them while there is none.", e.what());
         }
     }
-    bool runHere = false;
+    // Every strand queued now, not only imp: other posters may have queued theirs counting on a
+    // thread that failed to start too, and no thread is left to run them.
+    std::vector<std::shared_ptr<SceneWorker::Implementation>> orphans;
     {
         std::lock_guard<std::mutex> l(threads.lock);
         --threads.threads;
         if (threads.threads == 0) {
-            const std::deque<std::shared_ptr<SceneWorker::Implementation>>::iterator queued = std::find(threads.ready.begin(), threads.ready.end(), imp);
-            if (queued != threads.ready.end()) {
-                threads.ready.erase(queued);
-                ++threads.inlineRuns;
-                runHere = true;
+            orphans.assign(threads.ready.begin(), threads.ready.end());
+            threads.ready.clear();
+            for (std::pair<const WorkerClock::time_point, std::shared_ptr<SceneWorker::Implementation>>& deferred : threads.later) {
+                orphans.push_back(std::move(deferred.second));
             }
+            threads.later.clear();
+            threads.inlineRuns += orphans.size();
         }
     }
-    if (runHere) {
-        runInline(imp);
+    for (const std::shared_ptr<SceneWorker::Implementation>& orphan : orphans) {
+        runInline(orphan);
     }
 
     return true;

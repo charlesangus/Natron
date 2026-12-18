@@ -41,7 +41,6 @@ typedef std::chrono::steady_clock Clock;
 
 const char* const kDelegate = "WatchdogTestDelegate";
 
-// Sets the no-progress limit for a test and puts back the one before.
 class ScopedLimit {
 public:
     explicit ScopedLimit(std::chrono::milliseconds limit)
@@ -86,8 +85,6 @@ secondsBetween(Clock::time_point from,
 }
 } // anon namespace
 
-// A render that never completes and reports nothing new is stopped once the limit passes, and
-// fails with an error that names the delegate and how long it went without progress.
 TEST(HydraRenderWatchdog, ARenderWithoutProgressFailsWithinTheLimit)
 {
     const std::chrono::milliseconds kLimit(1000);
@@ -109,7 +106,6 @@ TEST(HydraRenderWatchdog, ARenderWithoutProgressFailsWithinTheLimit)
     EXPECT_LT(seconds, std::chrono::duration<double>(kLimit).count() + 2.);
 }
 
-// A render that keeps reporting progress for longer than the limit runs to its end.
 TEST(HydraRenderWatchdog, ARenderThatKeepsProgressingOutlivesTheLimit)
 {
     const std::chrono::milliseconds kLimit(500);
@@ -138,7 +134,6 @@ TEST(HydraRenderWatchdog, ARenderThatKeepsProgressingOutlivesTheLimit)
     EXPECT_GE(seconds, std::chrono::duration<double>(kRun).count());
 }
 
-// An abort during the wait ends a render without progress promptly, long before the limit.
 TEST(HydraRenderWatchdog, AnAbortDuringTheWaitReturnsPromptly)
 {
     const ScopedLimit limit(std::chrono::seconds(600));
@@ -169,7 +164,6 @@ TEST(HydraRenderWatchdog, AnAbortDuringTheWaitReturnsPromptly)
     EXPECT_LT(secondsBetween(abortedAt, returned), 1.);
 }
 
-// A limit of zero turns the watch off: a render without progress runs until it ends on its own.
 TEST(HydraRenderWatchdog, AZeroLimitNeverStopsARender)
 {
     const ScopedLimit limit(std::chrono::milliseconds(0));

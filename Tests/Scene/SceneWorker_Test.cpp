@@ -135,6 +135,56 @@ TEST_F(SceneWorkerTest, AJobRunsOnThePosterWhenNoThreadCanBeMade)
     EXPECT_EQ(0u, SceneWorker::poolThreadCount());
 }
 
+TEST_F(SceneWorkerTest, ConcurrentFailedThreadStartsLeaveNoJobQueued)
+{
+    const int kPosters = 3;
+    std::mutex lock;
+    std::condition_variable arrived;
+    int inFactory = 0;
+    // Every poster's reservation is taken before any fails, so that only the last failure leaves
+    // the pool without a thread.
+    SceneWorker::setThreadFactoryForTests([&](const std::function<void()>&) {
+        {
+            std::unique_lock<std::mutex> l(lock);
+            ++inFactory;
+            arrived.notify_all();
+            arrived.wait_for(l, std::chrono::milliseconds(kWaitMs), [&]() { return inFactory >= kPosters; });
+        }
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    const AppInstancePtr app = getApp();
+    ASSERT_TRUE(bool(app));
+
+    std::vector<std::unique_ptr<SceneWorker>> workers;
+    std::vector<std::shared_ptr<std::atomic<bool>>> ran;
+    for (int i = 0; i < kPosters; ++i) {
+        workers.emplace_back(new SceneWorker);
+        ran.push_back(std::make_shared<std::atomic<bool>>(false));
+    }
+    std::vector<std::thread> posters;
+    for (int i = 0; i < kPosters; ++i) {
+        SceneWorker* const worker = workers[i].get();
+        const std::shared_ptr<std::atomic<bool>> flag = ran[i];
+        posters.emplace_back([worker, flag, app]() {
+            worker->post(app, [flag]() { *flag = true; }, SceneWorker::Task());
+        });
+    }
+    for (std::thread& poster : posters) {
+        poster.join();
+    }
+
+    {
+        std::lock_guard<std::mutex> l(lock);
+        EXPECT_EQ(kPosters, inFactory);
+    }
+    for (int i = 0; i < kPosters; ++i) {
+        EXPECT_TRUE(workers[i]->waitIdle(5000)) << "worker " << i;
+        EXPECT_TRUE(ran[i]->load()) << "worker " << i;
+    }
+    EXPECT_EQ(0u, SceneWorker::poolThreadCount());
+    workers.clear();
+}
+
 TEST_F(SceneWorkerTest, ManyWorkersShareTheBoundedPool)
 {
     std::atomic<int> made(0);

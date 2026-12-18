@@ -803,6 +803,25 @@ annotationOf(const VtDictionary& stats)
     return std::string();
 }
 
+// The stats that move only as a render gets on: clocks and memory are left out, as they can keep
+// moving while a stuck render shows nothing new.
+VtDictionary
+progressStatsOf(const VtDictionary& stats)
+{
+    static const char* const kProgressKeys[] = {
+        "percentDone", "fractionDone", "renderProgressAnnotation", "resetsRequested", "resetsWritten", "resetsConverged", "deepBytes", kUtilityStatFrame, kUtilityStatSamples
+    };
+    VtDictionary progress;
+    for (const char* key : kProgressKeys) {
+        const VtDictionary::const_iterator found = stats.find(key);
+        if (found != stats.end()) {
+            progress[key] = found->second;
+        }
+    }
+
+    return progress;
+}
+
 void
 recordTimeline(HydraRender::RenderTrace* trace,
                std::chrono::steady_clock::time_point began,
@@ -1160,17 +1179,12 @@ delegateLogPaths(const std::string& renderer)
     return paths;
 }
 
-/**
- * @brief The progress of the job a waiter waits for on a render thread. The render thread arms it
- * while it renders, for as long as the delegate's progress is what it waits on, and marks progress
- * whenever the delegate reports something new; the waiter reads how long it has gone without and
- * stops the render through the cancel the render thread attached.
- **/
+// Written by the render thread and read by the waiter: every decision to fire is taken under the
+// same lock as progress and disarming, so a render that progressed or ended is never failed.
 class ProgressWatch {
 public:
     typedef std::chrono::steady_clock Clock;
 
-    // A scope that arms the watch, counting its start as progress.
     class Armed {
     public:
         Armed(ProgressWatch* watch,
@@ -1180,13 +1194,11 @@ public:
             : _watch(watch)
         {
             if (_watch) {
-                {
-                    const std::lock_guard<std::mutex> l(_watch->_mutex);
-                    _watch->_renderer = renderer;
-                    _watch->_rendererName = rendererName;
-                    _watch->_cancel = cancel;
-                }
-                _watch->progressed();
+                const std::lock_guard<std::mutex> l(_watch->_mutex);
+                _watch->_renderer = renderer;
+                _watch->_rendererName = rendererName;
+                _watch->_cancel = cancel;
+                _watch->_last = Clock::now();
                 ++_watch->_armed;
             }
         }
@@ -1194,8 +1206,8 @@ public:
         ~Armed()
         {
             if (_watch) {
-                --_watch->_armed;
                 const std::lock_guard<std::mutex> l(_watch->_mutex);
+                --_watch->_armed;
                 _watch->_cancel = nullptr;
             }
         }
@@ -1207,13 +1219,14 @@ public:
         ProgressWatch* _watch;
     };
 
-    // A scope in which the render waits on something other than its delegate, a barrier write.
+    // A barrier write can hold the render thread longer than the limit while its delegate is fine.
     class Suspended {
     public:
         explicit Suspended(ProgressWatch* watch)
             : _watch(watch)
         {
             if (_watch) {
+                const std::lock_guard<std::mutex> l(_watch->_mutex);
                 ++_watch->_suspended;
             }
         }
@@ -1221,7 +1234,8 @@ public:
         ~Suspended()
         {
             if (_watch) {
-                _watch->progressed();
+                const std::lock_guard<std::mutex> l(_watch->_mutex);
+                _watch->_last = Clock::now();
                 --_watch->_suspended;
             }
         }
@@ -1235,7 +1249,8 @@ public:
 
     void progressed()
     {
-        _last.store(Clock::now().time_since_epoch().count());
+        const std::lock_guard<std::mutex> l(_mutex);
+        _last = Clock::now();
     }
 
     void setStatus(const std::string& status)
@@ -1244,26 +1259,27 @@ public:
         _status = status;
     }
 
-    // How long the armed watch has gone without progress; zero while disarmed or suspended.
-    std::chrono::milliseconds stalledFor(Clock::time_point now) const
-    {
-        if ((_armed.load() <= 0) || (_suspended.load() > 0)) {
-            return std::chrono::milliseconds(0);
-        }
-        const Clock::time_point last { Clock::duration(_last.load()) };
-
-        return (now > last) ? std::chrono::duration_cast<std::chrono::milliseconds>(now - last) : std::chrono::milliseconds(0);
-    }
-
-    // The waiter's: marks the watch fired, stops the render, and returns why it failed.
-    std::string fire(std::chrono::milliseconds stalled)
+    // Empty unless the armed, unsuspended watch has gone limit without progress, in which case the
+    // render is stopped and the failure returned.
+    std::string fireIfStalled(std::chrono::milliseconds limit)
     {
         RenderCancel* cancel = nullptr;
         std::string renderer;
         std::string name;
         std::string status;
+        std::chrono::milliseconds stalled(0);
         {
             const std::lock_guard<std::mutex> l(_mutex);
+            if (_fired || (limit.count() <= 0) || (_armed <= 0) || (_suspended > 0)) {
+                return std::string();
+            }
+            const Clock::time_point now = Clock::now();
+            if (now > _last) {
+                stalled = std::chrono::duration_cast<std::chrono::milliseconds>(now - _last);
+            }
+            if (stalled < limit) {
+                return std::string();
+            }
             _fired = true;
             cancel = _cancel;
             renderer = _renderer;
@@ -1307,9 +1323,9 @@ private:
     std::string _status;
     RenderCancel* _cancel = nullptr;
     bool _fired = false;
-    std::atomic<int> _armed { 0 };
-    std::atomic<int> _suspended { 0 };
-    std::atomic<Clock::rep> _last { 0 };
+    int _armed = 0;
+    int _suspended = 0;
+    Clock::time_point _last;
 };
 
 #ifdef NATRON_HAVE_GPU
@@ -2229,11 +2245,7 @@ public:
                 whileWaiting();
             }
             if (stall.empty()) {
-                const std::chrono::milliseconds limit = noProgressLimit();
-                const std::chrono::milliseconds stalled = watch.stalledFor(std::chrono::steady_clock::now());
-                if ((limit.count() > 0) && (stalled >= limit)) {
-                    stall = watch.fire(stalled);
-                }
+                stall = watch.fireIfStalled(noProgressLimit());
             }
         }
         const std::string failure = stall.empty() ? finished.get() : stall;
@@ -3976,17 +3988,20 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         {
             std::unique_ptr<RenderCancel::Attachment> attachment(new RenderCancel::Attachment(cancel, engine));
             const ProgressWatch::Armed watched(_watch, renderer, entry.rendererName, cancel);
-            // What the delegate last reported: anything new in it, or a buffer converging, is progress.
-            VtDictionary reportedStats;
+            VtDictionary reportedProgress;
             bool reportedConverged = false;
             bool reported = false;
             const auto noteReport = [&](const VtDictionary& stats,
                                         bool converged) {
-                if (!_watch || (reported && (converged == reportedConverged) && (stats == reportedStats))) {
+                if (!_watch) {
+                    return;
+                }
+                VtDictionary progress = progressStatsOf(stats);
+                if (reported && (converged == reportedConverged) && (progress == reportedProgress)) {
                     return;
                 }
                 reported = true;
-                reportedStats = stats;
+                reportedProgress = std::move(progress);
                 reportedConverged = converged;
                 _watch->progressed();
                 _watch->setStatus(annotationOf(stats));

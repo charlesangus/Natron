@@ -92,6 +92,8 @@ struct Target {
     bool array = false;
     // Outside Replace: the attribute's type in the input, which the layer authors.
     PXR_NS::SdfValueTypeName type;
+    // Outside Replace, a primvar's interpolation, which the layer authors again.
+    PXR_NS::TfToken interpolation;
     // Add and Multiply: the combined value at each of frames, which hold the first frame alone
     // unless animated.
     bool animated = false;
@@ -460,8 +462,7 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
     std::string name = nameKnob ? QString::fromStdString(nameKnob->getValue()).trimmed().toStdString() : std::string();
     const bool primvar = primvarKnob && primvarKnob->getValue();
     const bool ignoreMissing = ignoreMissingKnob && ignoreMissingKnob->getValue();
-    // A primvar's existing value may be an array of any length, which only Replace authors.
-    const ModeEnum mode = primvar ? eModeReplace : getMode();
+    const ModeEnum mode = getMode();
     const bool combining = (mode == eModeAdd) || (mode == eModeMultiply);
     SchemaKnobMapper::AttributeKnob description;
     KnobIPtr value;
@@ -575,6 +576,10 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
                 target.type = present.GetTypeName();
                 target.custom = present.IsCustom();
                 target.uniform = (present.GetVariability() == PXR_NS::SdfVariabilityUniform);
+                if (primvar) {
+                    const PXR_NS::UsdGeomPrimvar existingPrimvar(present);
+                    target.interpolation = existingPrimvar ? existingPrimvar.GetInterpolation() : PXR_NS::UsdGeomTokens->constant;
+                }
             }
             if (combining) {
                 target.animated = (valueAnimated || present.ValueMightBeTimeVarying()) && !target.uniform;
@@ -592,7 +597,11 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
                     PXR_NS::VtValue combined;
                     std::string error;
                     bool clampedAtFrame = false;
-                    if (!USDSetAttributeTweak::combine(op, current, SchemaKnobMapper::getValue(description, value, frame), &combined, &error, &clampedAtFrame)) {
+                    const PXR_NS::VtValue amount = SchemaKnobMapper::getValue(description, value, frame);
+                    const bool combinedOk = (primvar && target.type.IsArray())
+                        ? USDSetAttributeTweak::combineArray(op, current, amount, &combined, &error, &clampedAtFrame)
+                        : USDSetAttributeTweak::combine(op, current, amount, &combined, &error, &clampedAtFrame);
+                    if (!combinedOk) {
                         failures += tr("%1 on %2: %3").arg(attributeText).arg(primText).arg(QString::fromStdString(error));
                         failed = true;
                         break;
@@ -675,6 +684,7 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
         facts.appendBool(target.uniform);
         facts.appendBool(target.array);
         facts.appendString(target.type.GetAsToken().GetString());
+        facts.appendString(target.interpolation.GetString());
         facts.appendBool(target.animated);
         anyAnimated = anyAnimated || target.animated;
     }
@@ -703,9 +713,12 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
                     authored = true;
                 }
             } else if (mode != eModeReplace) {
-                attribute = prim ? prim.CreateAttribute(token, target.type, target.custom,
-                                                        target.uniform ? PXR_NS::SdfVariabilityUniform : PXR_NS::SdfVariabilityVarying)
-                                 : PXR_NS::UsdAttribute();
+                if (prim && primvar) {
+                    attribute = PXR_NS::UsdGeomPrimvarsAPI(prim).CreatePrimvar(PXR_NS::TfToken(name), target.type, target.interpolation).GetAttr();
+                } else if (prim) {
+                    attribute = prim.CreateAttribute(token, target.type, target.custom,
+                                                     target.uniform ? PXR_NS::SdfVariabilityUniform : PXR_NS::SdfVariabilityVarying);
+                }
                 // The layer's frames are the ones the values were read at, unless an edit to the
                 // project range landed since, which leaves this layer unmemoized.
                 const auto valueAt = [&target](double frame) {

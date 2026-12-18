@@ -154,6 +154,56 @@ protected:
             && layer->Save();
     }
 
+    // A primvar tweak node in mode over the stage saved at layerPath.
+    NodePtr createPrimvarTweak(const QString& layerPath,
+                               const std::string& pattern,
+                               const std::string& name,
+                               const std::string& type,
+                               USDSetAttribute::ModeEnum mode)
+    {
+        NodePtr node = createSetAttribute(pattern, name, type, true);
+        NodePtr reader = node ? node->getInput(0) : NodePtr();
+        EXPECT_TRUE(bool(reader));
+        if (!reader) {
+            return NodePtr();
+        }
+        getKnob<KnobFile>(reader, kUSDReadParamFile)->setValue(layerPath.toStdString());
+        getKnob<KnobChoice>(node, kUSDSetAttributeParamMode)->setValue((int)mode);
+
+        return node;
+    }
+
+    // Saves at path /World/Small with a four-element vertex float[] primvar "weights" of 1, 2, 3
+    // and 4, indexed by weights:indices, and a displayColor of two colours; /World/Large has
+    // neither weights nor an authored displayColor.
+    static bool writePrimvars(const QString& path)
+    {
+        PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateNew(path.toStdString());
+        PXR_NS::UsdStageRefPtr stage = layer ? PXR_NS::UsdStage::Open(layer) : PXR_NS::UsdStageRefPtr();
+        if (!stage) {
+            return false;
+        }
+        PXR_NS::UsdPrim small = PXR_NS::UsdGeomSphere::Define(stage, PXR_NS::SdfPath("/World/Small")).GetPrim();
+        PXR_NS::UsdGeomSphere::Define(stage, PXR_NS::SdfPath("/World/Large"));
+        PXR_NS::UsdGeomPrimvarsAPI api(small);
+        PXR_NS::UsdGeomPrimvar weights = api.CreatePrimvar(PXR_NS::TfToken("weights"), PXR_NS::SdfValueTypeNames->FloatArray, PXR_NS::UsdGeomTokens->vertex);
+        PXR_NS::VtFloatArray weightValues;
+        for (int i = 1; i <= 4; ++i) {
+            weightValues.push_back((float)i);
+        }
+        PXR_NS::VtIntArray indices;
+        for (int i = 0; i < 4; ++i) {
+            indices.push_back(3 - i);
+        }
+        PXR_NS::VtVec3fArray colors;
+        colors.push_back(PXR_NS::GfVec3f(0.2f, 0.4f, 0.6f));
+        colors.push_back(PXR_NS::GfVec3f(1.f, 0.5f, 0.f));
+
+        return weights.Set(weightValues) && weights.SetIndices(indices)
+            && api.CreatePrimvar(PXR_NS::TfToken("displayColor"), PXR_NS::SdfValueTypeNames->Color3fArray, PXR_NS::UsdGeomTokens->uniform).Set(colors)
+            && layer->Save();
+    }
+
     static double getRadius(const PXR_NS::UsdStageRefPtr& stage,
                             const char* path)
     {
@@ -616,4 +666,114 @@ TEST_F(SetAttribute3DTest, ReplaceCreatesAMissingAttributeUnlessIgnoreMissing)
     ASSERT_TRUE(bool(smallGain));
     ASSERT_TRUE(smallGain.Get(&gain));
     EXPECT_FLOAT_EQ(5.f, gain);
+}
+
+TEST_F(SetAttribute3DTest, AddToAnArrayPrimvarKeepsItsLengthAndInterpolation)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString layerPath = tmp.path() + QLatin1String("/primvars.usda");
+    ASSERT_TRUE(writePrimvars(layerPath));
+    NodePtr node = createPrimvarTweak(layerPath, "/World/Small", "weights", "float", USDSetAttribute::eModeAdd);
+    ASSERT_TRUE(bool(node));
+    getKnob<KnobDouble>(node, kUSDSetAttributeParamValue)->setValue(0.5);
+
+    ScenePayload payload;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdGeomPrimvar primvar = PXR_NS::UsdGeomPrimvarsAPI(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Small"))).GetPrimvar(PXR_NS::TfToken("weights"));
+    ASSERT_TRUE(bool(primvar));
+    EXPECT_EQ(PXR_NS::SdfValueTypeNames->FloatArray, primvar.GetTypeName());
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->vertex, primvar.GetInterpolation());
+    PXR_NS::VtFloatArray values;
+    ASSERT_TRUE(primvar.Get(&values));
+    ASSERT_EQ(4u, values.size());
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        EXPECT_FLOAT_EQ((float)(i + 1) + 0.5f, values[i]);
+    }
+    PXR_NS::VtIntArray indices;
+    ASSERT_TRUE(primvar.GetIndices(&indices));
+    EXPECT_EQ(4u, indices.size());
+}
+
+TEST_F(SetAttribute3DTest, MultiplyScalesEachElementOfDisplayColor)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString layerPath = tmp.path() + QLatin1String("/primvars.usda");
+    ASSERT_TRUE(writePrimvars(layerPath));
+    NodePtr node = createPrimvarTweak(layerPath, "/World/Small", "displayColor", "color3f", USDSetAttribute::eModeMultiply);
+    ASSERT_TRUE(bool(node));
+    KnobColorPtr value = getKnob<KnobColor>(node, kUSDSetAttributeParamValue);
+    ASSERT_TRUE(bool(value));
+    value->setValue(2., ViewSpec::all(), 0);
+    value->setValue(2., ViewSpec::all(), 1);
+    value->setValue(2., ViewSpec::all(), 2);
+
+    ScenePayload payload;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdGeomPrimvar primvar = PXR_NS::UsdGeomPrimvarsAPI(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Small"))).GetPrimvar(PXR_NS::TfToken("displayColor"));
+    ASSERT_TRUE(bool(primvar));
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->uniform, primvar.GetInterpolation());
+    PXR_NS::VtVec3fArray colors;
+    ASSERT_TRUE(primvar.Get(&colors));
+    ASSERT_EQ(2u, colors.size());
+    EXPECT_FLOAT_EQ(0.4f, colors[0][0]);
+    EXPECT_FLOAT_EQ(0.8f, colors[0][1]);
+    EXPECT_FLOAT_EQ(1.2f, colors[0][2]);
+    EXPECT_FLOAT_EQ(2.f, colors[1][0]);
+    EXPECT_FLOAT_EQ(1.f, colors[1][1]);
+    EXPECT_FLOAT_EQ(0.f, colors[1][2]);
+}
+
+TEST_F(SetAttribute3DTest, RemoveBlocksAPrimvarAndLeavesItsIndices)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString layerPath = tmp.path() + QLatin1String("/primvars.usda");
+    ASSERT_TRUE(writePrimvars(layerPath));
+    NodePtr node = createPrimvarTweak(layerPath, "/World/Small", "weights", "float", USDSetAttribute::eModeRemove);
+    ASSERT_TRUE(bool(node));
+
+    ScenePayload payload;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Small"));
+    const PXR_NS::UsdAttribute values = prim.GetAttribute(PXR_NS::TfToken("primvars:weights"));
+    ASSERT_TRUE(bool(values));
+    EXPECT_FALSE(values.HasAuthoredValue());
+    const PXR_NS::UsdAttribute indices = prim.GetAttribute(PXR_NS::TfToken("primvars:weights:indices"));
+    ASSERT_TRUE(bool(indices));
+    EXPECT_TRUE(indices.HasAuthoredValue());
+}
+
+TEST_F(SetAttribute3DTest, ATweakOfAMissingPrimvarFollowsIgnoreMissing)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString layerPath = tmp.path() + QLatin1String("/primvars.usda");
+    ASSERT_TRUE(writePrimvars(layerPath));
+    NodePtr node = createPrimvarTweak(layerPath, "/World/*", "weights", "float", USDSetAttribute::eModeAdd);
+    ASSERT_TRUE(bool(node));
+    getKnob<KnobDouble>(node, kUSDSetAttributeParamValue)->setValue(1.);
+
+    ScenePayload failed;
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &failed));
+    ASSERT_TRUE(node->hasPersistentMessage());
+    EXPECT_NE(std::string::npos, getMessage(node).find("/World/Large")) << getMessage(node);
+
+    getKnob<KnobBool>(node, kUSDSetAttributeParamIgnoreMissing)->setValue(true);
+    ScenePayload payload;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(bool(stage));
+    PXR_NS::VtFloatArray values;
+    ASSERT_TRUE(PXR_NS::UsdGeomPrimvarsAPI(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Small"))).GetPrimvar(PXR_NS::TfToken("weights")).Get(&values));
+    ASSERT_EQ(4u, values.size());
+    EXPECT_FLOAT_EQ(2.f, values[0]);
+    EXPECT_FALSE(bool(PXR_NS::UsdGeomPrimvarsAPI(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Large"))).GetPrimvar(PXR_NS::TfToken("weights"))));
 }

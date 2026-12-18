@@ -225,11 +225,11 @@ TEST(GraphOpYaml, SetUserKnobsOnProject)
     EXPECT_FALSE(decoded.nodeId.has_value());
     EXPECT_EQ(decoded.pagesOrder, op.pagesOrder);
     ASSERT_EQ(decoded.userPages.size(), 2u);
-    EXPECT_EQ(decoded.userPages[0].name, "Settings");
-    EXPECT_EQ(decoded.userPages[1].name, "Extra");
-    ASSERT_EQ(decoded.userPages[1].children.size(), 1u);
-    ASSERT_EQ(decoded.userPages[1].children.front().knob.dimensions.size(), 1u);
-    EXPECT_EQ(decoded.userPages[1].children.front().knob.dimensions[0].expression, "frame * 2");
+    EXPECT_EQ(decoded.userPages.front().name, "Settings");
+    EXPECT_EQ(decoded.userPages.back().name, "Extra");
+    ASSERT_EQ(decoded.userPages.back().children.size(), 1u);
+    ASSERT_EQ(decoded.userPages.back().children.front().knob.dimensions.size(), 1u);
+    EXPECT_EQ(decoded.userPages.back().children.front().knob.dimensions[0].expression, "frame * 2");
     EXPECT_EQ(decoded.userPages.back(), op.userPages.back());
 }
 

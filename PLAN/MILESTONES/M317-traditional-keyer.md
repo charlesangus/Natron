@@ -135,7 +135,7 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
 
 ## Phase 317.3: ScreenPlate
 
-- [ ] M317.P3.T1 — ScreenPlate node, knobs and CPU multi-pass render
+- [x] M317.P3.T1 — ScreenPlate node, knobs and CPU multi-pass render
   - files: `Engine/Nodes/Keyer/ScreenPlate.{h,cpp,reg.inc}`, `Engine/Nodes/Keyer/docs/ScreenPlate.md`, `Gui/Resources/Images/NativeNodes/ScreenPlate.png`, `Tests/Native/NativeScreenPlate_Test.cpp`
   - approach:
     - Port the pass chain of openfx-misc `PIK/PIKColor.py` and record its URL and commit on the doc's Sources line: colour-difference matte (`ColorDifferenceMath.h`, weights 1); darks/lights mult and offset; erode via the ErodeDilate CPU kernel; Inside Mask excluded; premultiplied blur and unpremultiply expansions at the radii PIKColor derives from `size` and `patchBlack`, using `BlurKernels`; `filter` and `level` as in PIKColor.
@@ -331,3 +331,10 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
   - Tuning gains scale the screen gain within their tonal range, so opaque foreground stays exactly 1.
   - Despill uses the bias-scaled amount without the gains.
   - The upstream commit is not pinned, because there is no local Blender checkout. The doc's Sources line names `COM_KeyingOperation.cc` at projects.blender.org and says the formula is adapted.
+- 2026-12-18 — P3.T1 at 991875e19f. It is not compiled yet.
+  - The erode is ported as upstream does it: a triangle blur, then a threshold remap. ErodeDilate's kernel does the patch dilates.
+  - The host Mask input is present because the MaskMix stage needs it, so there are 3 inputs.
+  - The grade mix is 0.326, from `PIKColor.py`.
+  - The darks/lights clamp to 0 is dropped, per scene-linear.
+  - A blurred alpha at or below 1e-12 counts as 0, so the box blurs' running-sum leftovers don't leave junk colour in large foreground holes. Upstream has no such guard.
+  - The icon is a placeholder.

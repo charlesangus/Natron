@@ -1765,11 +1765,13 @@ TEST_F(NativeScreenKeyerTest, SpatialStepsStayInsideTheSourceRegion)
 {
     NativeShapeTest::resetProject(getApp(), 32, 24);
     const double fg[3] = { 0.3, 0.6, 0.25 };
-    NodePtr plate = createNode(QString::fromUtf8(PLUGINID_NATRON_RECTANGLE), PLUGIN_MAJOR_NATRON_RECTANGLE);
+    // A Constant, not a Rectangle: Rectangle's region carries a border of colour 0, which the
+    // edge replication would repeat as black, so opaque, matte.
+    NodePtr plate = makeConstant(rgba(fg));
     ASSERT_TRUE(bool(plate));
+    ASSERT_TRUE(setKnobValue(plate, kNativeGeneratorParamExtent, std::string(kNativeGeneratorExtentSize)));
     ASSERT_TRUE(setKnobValues(plate, kNativeGeneratorParamBottomLeft, { 8., 6. }));
     ASSERT_TRUE(setKnobValues(plate, kNativeGeneratorParamSize, { 16., 12. }));
-    ASSERT_TRUE(setKnobValues(plate, kShapeParamColor1, rgba(fg)));
     NodePtr keyer = makeKeyer(plate);
     ASSERT_TRUE(bool(keyer));
     KeySettings s;

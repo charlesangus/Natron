@@ -352,7 +352,8 @@ try:
         connect(merge, 0, backing)
         connect(merge, 1, rect)
         ramp = create(PLUGIN_RAMP, 400, 0)
-        param(ramp, "color0").set(0.0, 0.0, 0.0, 1.0)
+        # Alpha follows the ramp too: ScreenPlate reads its Inside Mask from the alpha, the keyers from luminance.
+        param(ramp, "color0").set(0.0, 0.0, 0.0, 0.0)
         param(ramp, "color1").set(1.0, 1.0, 1.0, 1.0)
         set_pair(ramp, "point0", x1 + 0.1 * w, 0.5 * (y1 + y2))
         set_pair(ramp, "point1", x1 + 0.9 * w, 0.5 * (y1 + y2))
@@ -361,6 +362,25 @@ try:
         set_choice(plate, "screenType", "green")
         set_value(plate, "size", PLATE_SIZE)
         _scene.update(backing=backing, rect=rect, merge=merge, ramp=ramp, plate=plate)
+
+    def ramp_level(point):
+        """The linear Ramp's value at a canonical point, from its two points."""
+        ramp = _scene["ramp"]
+        x0, x1 = param(ramp, "point0").get().x, param(ramp, "point1").get().x
+        return min(1.0, max(0.0, (point[0] - x0) / (x1 - x0)))
+
+    def color_difference_alpha(keyer, fg, screen, channel):
+        """The documented colour-difference alpha of fg against screen on channel (1 green, 2 blue),
+        with the keyer's current weights."""
+        red_weight, bg_weight = param(keyer, "redWeight").get(), param(keyer, "blueGreenWeight").get()
+        complement = 3 - channel
+
+        def difference(c):
+            return c[channel] - red_weight * c[0] - bg_weight * c[complement]
+
+        if screen[channel] <= 0 or difference(fg) <= 0 or difference(screen) <= 0:
+            return 1.0
+        return 1.0 - difference(fg) / difference(screen)
 
     def mask_constant(alpha, x=600, y=0):
         node = create(PLUGIN_CONSTANT, x, y)
@@ -583,7 +603,10 @@ try:
 
         set_choice(keyer, "screenType", "green")
         img = yield from render()
-        expect("ColorDifferenceKeyer Green", img, 0, 1)
+        # Green with no Screen input keys against the unit primary, so the backing is only partly keyed.
+        green_alpha = color_difference_alpha(keyer, SCREEN_RGB, (0.0, 1.0, 0.0), 1)
+        check(0.0 < green_alpha < 1.0, "the backing is a partly saturated green (alpha %.2f against the unit primary)" % green_alpha)
+        expect("ColorDifferenceKeyer Green against the unit primary", img, green_alpha, 1)
         shot("colordifferencekeyer", "green")
         set_choice(keyer, "screenType", "blue")
         img = yield from render()
@@ -606,6 +629,9 @@ try:
         shot("colordifferencekeyer", "green_plate")
         disconnect(keyer, CD_INPUT_SCREEN)
 
+        # The rest key against the backing's own colour, so the screen probe reaches alpha 0.
+        set_choice(keyer, "screenType", "pick")
+        param(keyer, "screenColor").set(SCREEN_RGB[0], SCREEN_RGB[1], SCREEN_RGB[2], 1.0)
         set_value(keyer, "screenSubtraction", False)
         img = yield from render()
         expect("ColorDifferenceKeyer with Screen Subtraction off", img, 0, 1)
@@ -652,11 +678,11 @@ try:
         set_choice(keyer, "outsideComponent", "luminance")
         img = yield from render()
         s, f = level_at(img, p["screen"]), level_at(img, p["fg"])
-        check(s < 0.15 and f > 0.85, "ColorDifferenceKeyer's Outside Mask leaves the probes where the ramp is dark (%.2f, %.2f)" % (s, f))
+        fg_cap = 1.0 - ramp_level(p["fg"])
+        check(s < 0.15 and matches(f, fg_cap), "ColorDifferenceKeyer's Outside Mask caps the foreground at one minus the ramp (%.2f at the screen, %.2f at the foreground, want %.2f)" % (s, f, fg_cap))
         set_choice(keyer, "outsideComponent", "none")
         disconnect(keyer, 3)
 
-        set_choice(keyer, "screenType", "green")
         yield from host_footer(keyer, "ColorDifferenceKeyer", CD_INPUT_MASK, lambda: None, 1, 0)
         no_error(keyer)
         keyer.destroy()

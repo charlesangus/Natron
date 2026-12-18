@@ -745,6 +745,27 @@ jobs:
           done
           exit "$rc"
 
+      # The GL suites skip and pass when no GL context can be made; REQUIRE_GL turns that into a
+      # failure. They take seconds, so one shard runs them.
+      - name: Run GL suites
+        if: (success() || failure()) && matrix.shard == 1
+        timeout-minutes: 5
+        env:
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          GALLIUM_OVERRIDE_CPU_CAPS: avx
+          OFX_PLUGIN_PATH: ${{ github.workspace }}/build/assets/Plugins
+          NATRON_TEST_REQUIRE_GL: 1
+        working-directory: build/${{ env.PRESET }}
+        run: |
+          set -o pipefail
+          mkdir -p "$GITHUB_WORKSPACE/ctest-logs"
+          start=$(date +%s)
+          rc=0
+          xvfb-run --auto-servernum ctest -R '^(GLScheduler|OSGLContext|KnobChangeGLContext|GlHostWrap)$' --no-tests=error \
+            --timeout 240 --output-on-failure 2>&1 | tee "$GITHUB_WORKSPACE/ctest-logs/ctest-gl.log" || rc=$?
+          echo "GL suites wall time: $(( $(date +%s) - start )) s"
+          exit "$rc"
+
       - name: Repeat one ctest case
         if: (success() || failure()) && inputs.repeat_test != '' && matrix.shard == 1
         timeout-minutes: 90

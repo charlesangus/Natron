@@ -2666,7 +2666,7 @@ protected:
         USDRenderRendererTest::SetUp();
         // Natron Utility too traces one ray through each pixel's centre, and Storm renders the cage,
         // which a level above 0 would refine on the Utility side. Storm has no reflections.
-        HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingSubdivLevel, PXR_NS::VtValue(0) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) }, { kUtilitySettingRenderMode, PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay)) } });
+        HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingSubdivisionSurfaces, PXR_NS::VtValue(false) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) }, { kUtilitySettingRenderMode, PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay)) } });
         const char* samples = std::getenv("HDX_MSAA_SAMPLE_COUNT");
         ASSERT_TRUE(samples && (std::strcmp(samples, "1") == 0)) << "run this suite alone with HDX_MSAA_SAMPLE_COUNT=1, as ctest does";
     }
@@ -3451,7 +3451,7 @@ TEST(USDRenderRenderers, ANewSeedKeepsNatronUtilitysEngine)
     EXPECT_LT(renders, HydraRender::getEngineRenderCount()) << "the new seed was not rendered";
     EXPECT_EQ(first.primId.size(), reseeded.primId.size());
 
-    request.settings[kUtilitySettingSubdivLevel] = PXR_NS::VtValue(1);
+    request.settings[kUtilitySettingSubdivisionSurfaces] = PXR_NS::VtValue(true);
     HydraRender::Result subdivided;
     ASSERT_TRUE(HydraRender::render(request, &subdivided, &error)) << error;
     EXPECT_EQ(builds + 1, HydraRender::getEngineBuildCount());

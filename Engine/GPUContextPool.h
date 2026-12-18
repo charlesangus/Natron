@@ -37,9 +37,6 @@
 
 NATRON_NAMESPACE_ENTER
 
-// If set, multiple frame renders may use the same GPU context instead of locking it for the whole render of a frame.
-#define NATRON_RENDER_SHARED_CONTEXT
-
 struct GPUContextPoolPrivate;
 class GPUContextPool
 {
@@ -49,7 +46,8 @@ public:
 
     ~GPUContextPool();
 
-    // The number of contexts handed out when no test override is set.
+    // The number of contexts that exist at once, leased or idle, when no test override is set. It bounds how many
+    // threads render through the GL suite at the same time.
     static constexpr int kMaxRenderGLContexts = 2;
 
     /**
@@ -77,37 +75,22 @@ public:
     //////////////////////////////// OpenGL related /////////////////////////////////
 
     /**
-     * @brief Attaches one of the OpenGL context in the pool to a specific frame render.
-     * The context will not be available to other renders until releaseGLContextFromRender() is called
-     * for on the same thread that called this function.
-     * This function is blocking and the calling thread will wait until one context is made available
-     * in the pool again.
-     * If a context is already attached on the thread, this function returns immediately
-     * After returning this function, the context must be made current before
-     * OpenGL calls can be made.
-     * If during the render, other threads are participating and needs to make the context current, they
-     * may call makeContextCurrent with the context returned from this function.
-     *
-     * @param renderUniqueAbortInfo These are the infos that uniquely identify the render attached to the context
-     **/
-    OSGLContextPtr attachGLContextToRender(bool checkIfGLLoaded = true);
-
-    /**
-     * @brief Releases the given OpenGL context from a render. After this call the context may be re-used
-     * by other threads waiting in attachContextToThread().
-     * This function MUST be call when a render is finished and the argument passed should be the context returned
-     * from the function attachGLContextToRender().
-     **/
-    void releaseGLContextFromRender(const OSGLContextPtr& context);
-
-    /**
-     * @brief Returns the thread-exclusive OpenGL context of the calling thread, creating it on first use, or null when
-     * OpenGL rendering is unavailable or disabled, or when the maximum number of contexts already have one. These contexts are not part of the pool handed out by
-     * attachGLContextToRender() and share nothing with any other context, so a texture made on one is only valid on it.
+     * @brief Returns the thread-exclusive OpenGL context leased to the calling thread. A thread without one takes an
+     * idle context, or a new one while fewer than the maximum exist, and keeps it until
+     * releaseContextForCurrentThread(). Returns null when OpenGL rendering is unavailable or disabled, or when every
+     * context is leased to another thread. These are the only render contexts. They share nothing with any other
+     * context, so a texture made on one is only valid on it.
      * The caller must leave the context unbound when it is done rendering, so that the context is never current on a
-     * thread other than the one it belongs to.
+     * thread other than the one it is leased to.
      **/
     OSGLContextPtr getOrCreateContextForCurrentThread();
+
+    /**
+     * @brief Hands the calling thread's context back for any thread to take, unless a render still has it bound.
+     * renderRoI() calls it when its outermost call on a thread returns, so that neither scheduler workers nor the
+     * threads that pull directly (previews, samplers, trackers) keep a context between renders.
+     **/
+    void releaseContextForCurrentThread();
 
     /**
      * @brief The context getOrCreateContextForCurrentThread() returned on the calling thread, or null if it never ran
@@ -116,13 +99,19 @@ public:
     OSGLContextPtr getContextForCurrentThread() const;
 
     /**
-     * @brief Number of live contexts created by getOrCreateContextForCurrentThread() that were bound for a render at
-     * least once.
+     * @brief Number of live contexts, leased or idle, that were bound for a render at least once.
      **/
     std::size_t getNumThreadContextsUsedForRender() const;
 
     /**
+     * @brief Number of contexts getOrCreateContextForCurrentThread() has created since startup. Never decreases, not
+     * even on clear().
+     **/
+    std::size_t getNumContextsCreated() const;
+
+    /**
      * @brief Returns the max texture size, i.e: the value returned by glGetIntegerv(GL_MAX_TEXTURE_SIZE,&v)
+     * read when the first thread context is handed out, 0 before that.
      * This does not call glGetIntegerv and does not require a context to be bound.
      **/
     int getCurrentOpenGLRendererMaxTextureSize() const;

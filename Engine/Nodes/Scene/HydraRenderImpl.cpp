@@ -6042,6 +6042,9 @@ struct ProgressiveRender::Implementation {
     // rules are of.
     SceneDrawFilter::WeakPtr drawFilter;
     std::uint64_t appliedDrawEdits = 0;
+    // The display overrides set, under mutex, and those the engine's filter holds, under engineMutex.
+    std::shared_ptr<const SceneDisplayOverrides> displayOverrides;
+    std::shared_ptr<const SceneDisplayOverrides> appliedOverrides;
     // Whether the engine has the headlight that stands in for the scene's lights while the rules
     // hide every one, as Storm's viewer lights such a scene.
     bool headlit = false;
@@ -6313,6 +6316,7 @@ struct ProgressiveRender::Implementation {
         rendererStopped = false;
         drawFilter = filter;
         appliedDrawEdits = rulesEdits;
+        appliedOverrides.reset();
         headlit = false;
         engineLightsKnown = false;
         engineRenderer = id;
@@ -6480,7 +6484,8 @@ struct ProgressiveRender::Implementation {
                       std::uint64_t* passGeneration,
                       std::uint64_t* restartIndex,
                       std::uint64_t* passDrawEdits,
-                      SceneDrawFilter::Rules* passRules)
+                      SceneDrawFilter::Rules* passRules,
+                      std::shared_ptr<const SceneDisplayOverrides>* passOverrides)
     {
         std::unique_lock<std::mutex> caller(callerMutex);
         // The caller edits its stage and bumps the generation under stageLock, so the generation
@@ -6509,6 +6514,7 @@ struct ProgressiveRender::Implementation {
         if (drawEdits != appliedDrawEdits) {
             *passRules = drawTarget();
         }
+        *passOverrides = displayOverrides;
 
         return true;
     }
@@ -6995,9 +7001,10 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         std::uint64_t restartIndex = 0;
         std::uint64_t passDrawEdits = 0;
         SceneDrawFilter::Rules passRules;
+        std::shared_ptr<const SceneDisplayOverrides> passOverrides;
         SceneStageSnapshot snapshot;
         bool hasStage = false;
-        if (!takeSnapshot(&snapshot, &hasStage, &v, &cap, &passGeneration, &restartIndex, &passDrawEdits, &passRules)) {
+        if (!takeSnapshot(&snapshot, &hasStage, &v, &cap, &passGeneration, &restartIndex, &passDrawEdits, &passRules, &passOverrides)) {
             lock.lock();
             break;
         }
@@ -7095,6 +7102,12 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                         filter->replaceRules(passRules);
                     }
                     appliedDrawEdits = passDrawEdits;
+                }
+                if (passOverrides != appliedOverrides) {
+                    if (filter) {
+                        filter->applyDisplayOverrides(passOverrides ? *passOverrides : SceneDisplayOverrides());
+                    }
+                    appliedOverrides = passOverrides;
                 }
                 const bool headlight = viewHeadlight || carriedHeadlight || wantsHeadlight(stage);
                 carriedHeadlight = false;
@@ -7549,6 +7562,19 @@ ProgressiveRender::applyDrawDeltas(const std::vector<SceneDrawDelta>& deltas)
     if (!_imp->renderEverything) {
         _imp->drawEdited();
     }
+}
+
+void
+ProgressiveRender::setDisplayOverrides(const std::shared_ptr<const SceneDisplayOverrides>& overrides)
+{
+    std::lock_guard<std::mutex> l(_imp->mutex);
+
+    if (overrides == _imp->displayOverrides) {
+        return;
+    }
+    _imp->displayOverrides = overrides;
+    ++_imp->sceneEdits;
+    _imp->edited();
 }
 
 void

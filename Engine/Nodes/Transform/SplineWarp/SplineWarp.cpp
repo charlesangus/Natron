@@ -442,7 +442,12 @@ SplineWarp::initializeKnobs()
     // The mask is written to a layer of the output, not read from an input.
     getNode()->declareLayerKnob(outputMask, -1, LayerKnobSpec::eRoleTarget);
 
-    _map.createKnobs(this, page, kMapWarpKnobHints);
+    KnobGroupPtr mapGroup = createKnob<KnobGroup>(tr("Map"));
+    mapGroup->setName("map");
+    mapGroup->setHintToolTip(tr("How the Map input scales the warp per pixel.").toStdString());
+    mapGroup->setDefaultValue(false);
+    page->addKnob(mapGroup);
+    _map.createKnobs(this, page, kMapWarpKnobHints, mapGroup);
     _map.declareLayerKnob(getNode(), kSplineWarpInputMap);
 
     const KnobPagePtr transformPage = createKnob<KnobPage>(tr("Transform"));

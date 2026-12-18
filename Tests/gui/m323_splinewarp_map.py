@@ -11,10 +11,11 @@ Sections:
     and the black end equals the CheckerBoard.
   - invert-map: Invert Map on swaps the ends: the white end equals the CheckerBoard and the black
     end moves further than the middle.
-  - warp-page: the Map knobs sit on the Warp page and are on screen.
+  - warp-page: the Map knobs sit in the Map group on the Warp page; the group is closed by default,
+    and open they are on screen.
 Every pixel is read from screen grabs of the viewer with all panels closed, so no curve overlay is
 drawn into them, and each comparison is between two grabs of the same display pipeline.
-Screenshots: m323-no-map.png, m323-ramp-map.png, m323-invert-map.png, m323-warp-page.png in
+Screenshots: m323-no-map.png, m323-ramp-map.png, m323-invert-map.png, m323-warp-page-closed.png, m323-warp-page-open.png in
 $NATRON_GUI_TEST_OUT.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/m323_splinewarp_map.py
@@ -311,7 +312,11 @@ try:
             param = warp.getParam(name)
             parent = param.getParent() if param is not None else None
             label = parent.getLabel() if parent is not None else None
-            check(label == "Warp", "%s is on the Warp page (%r)" % (name, label))
+            check(label == "Map", "%s is in the Map group (%r)" % (name, label))
+        group = warp.getParam("map")
+        require(group is not None, "the SplineWarp has a map group")
+        check(group.getIsOpened() is False, "the Map group is closed by default")
+        check(group.getParent().getLabel() == "Warp", "the Map group is on the Warp page")
         view = hold(node_graph_view())
         require(view is not None, "the node graph is on screen")
         app.clearSelection()
@@ -321,6 +326,9 @@ try:
         require(ok, "opened the SplineWarp's settings panel")
         panel, tabs = warp_page_tabs()
         tabs.setCurrentIndex(next(i for i in range(tabs.count()) if tabs.tabText(i) == "Warp"))
+        yield ("sleep", SETTLE_MS)
+        gt.shot("m323-warp-page-closed.png")
+        group.setOpened(True)
         yield ("sleep", SETTLE_MS)
         labels = [(text, hold(knob_label(panel, text))) for _, text in MAP_KNOBS]
         area = hold(scroll_area_of(panel))
@@ -339,7 +347,7 @@ try:
                 viewport = area.viewport()
                 on_screen = on_screen and QRect(viewport.mapToGlobal(QPoint(0, 0)), viewport.size()).contains(box)
             check(w.isVisible() and on_screen, "the %s label is on screen (%r)" % (text, box.getRect()))
-        gt.shot("m323-warp-page.png")
+        gt.shot("m323-warp-page-open.png")
 
         faulthandler.cancel_dump_traceback_later()
 

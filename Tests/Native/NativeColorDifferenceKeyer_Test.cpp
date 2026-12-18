@@ -51,10 +51,13 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Generator/Constant.h"
+#include "Engine/Nodes/Generator/Radial.h"
 #include "Engine/Nodes/Generator/Ramp.h"
 #include "Engine/Nodes/Generator/Rectangle.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Keyer/ColorDifferenceKeyer.h"
+#include "Engine/Nodes/Keyer/ScreenPlate.h"
+#include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/Project.h"
 #include "Engine/ProjectColorManagement.h"
 #include "Engine/ViewIdx.h"
@@ -672,6 +675,93 @@ TEST_F(NativeColorDifferenceKeyerTest, ScreenInputRampsTheMatte)
         }
         EXPECT_GT(NativeShapeTest::at(out, 15, 3, 3) - NativeShapeTest::at(out, 0, 3, 3), 0.3f) << kScreenTypeIds[type];
     }
+}
+
+// On a screen lit unevenly, a single picked colour leaves the darker side partly opaque and keys
+// the brighter side below 0, while ScreenPlate's clean plate on the Screen input follows the
+// gradient and keys the whole backing.
+TEST_F(NativeColorDifferenceKeyerTest, ScreenPlateKeysAnUnevenScreenBetterThanPick)
+{
+    const int width = 128;
+    const int height = 64;
+    const double screenLeft[4] = { 0.05, 0.45, 0.10, 1. };
+    const double screenRight[4] = { 0.10, 0.85, 0.20, 1. };
+    const double discColor[4] = { 0.8, 0.3, 0.1, 1. };
+    const int discCentreX = 64;
+    const int discCentreY = 32;
+    const int discRadius = 8;
+
+    NativeShapeTest::resetProject(getApp(), width, height);
+    NodePtr screen = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP), PLUGIN_MAJOR_NATRON_RAMP);
+    NodePtr disc = createNode(QString::fromUtf8(PLUGINID_NATRON_RADIAL), PLUGIN_MAJOR_NATRON_RADIAL);
+    NodePtr shot = createNode(QString::fromUtf8(PLUGINID_NATRON_NATIVE_MERGE), PLUGIN_MAJOR_NATRON_NATIVE_MERGE);
+    ASSERT_TRUE(bool(screen) && bool(disc) && bool(shot));
+    ASSERT_TRUE(setKnobValue(screen, kRampParamFalloff, "linear"));
+    ASSERT_TRUE(setKnobValues(screen, kRampParamPoint0, { 0., height / 2. }));
+    ASSERT_TRUE(setKnobValues(screen, kRampParamPoint1, { (double)width, height / 2. }));
+    ASSERT_TRUE(setKnobValues(screen, kRampParamColor0, std::vector<double>(screenLeft, screenLeft + 4)));
+    ASSERT_TRUE(setKnobValues(screen, kRampParamColor1, std::vector<double>(screenRight, screenRight + 4)));
+    ASSERT_TRUE(setKnobValue(disc, kNativeGeneratorParamExtent, std::string(kNativeGeneratorExtentSize)));
+    ASSERT_TRUE(setKnobValues(disc, kNativeGeneratorParamBottomLeft, { (double)(discCentreX - discRadius), (double)(discCentreY - discRadius) }));
+    ASSERT_TRUE(setKnobValues(disc, kNativeGeneratorParamSize, { 2. * discRadius, 2. * discRadius }));
+    ASSERT_TRUE(setKnobValues(disc, kRadialParamSoftness, { 0. }));
+    ASSERT_TRUE(setKnobValues(disc, kRadialParamColor0, { 0., 0., 0., 0. }));
+    ASSERT_TRUE(setKnobValues(disc, kRadialParamColor1, std::vector<double>(discColor, discColor + 4)));
+    ASSERT_TRUE(setKnobValue(shot, kNativeMergeParamOperation, "over"));
+    connectNodes(screen, shot, 0, true);
+    connectNodes(disc, shot, 1, true);
+
+    NodePtr plate = createNode(QString::fromUtf8(PLUGINID_NATRON_SCREENPLATE), PLUGIN_MAJOR_NATRON_SCREENPLATE);
+    ASSERT_TRUE(bool(plate));
+    connectNodes(shot, plate, kScreenPlateInputSource, true);
+    ASSERT_TRUE(setKnobValue(plate, kScreenPlateParamScreenType, "green"));
+    // At erode 0 the disc's antialiased rim keys as screen and carries its red into the plate.
+    ASSERT_TRUE(setKnobValues(plate, kScreenPlateParamErode, { 1. }));
+
+    NodePtr picked = makeKeyer(shot);
+    NodePtr plated = makeKeyer(shot);
+    ASSERT_TRUE(bool(picked) && bool(plated));
+    connectNodes(plate, plated, kColorDifferenceKeyerInputScreen, true);
+    KeySettings s;
+    s.screenType = eTypePick;
+    for (int c = 0; c < 3; ++c) {
+        s.screenColor[c] = 0.5 * (screenLeft[c] + screenRight[c]);
+    }
+    apply(picked, s);
+    apply(plated, s);
+
+    const RectI window(0, 0, width, height);
+    RenderedPlane platePixels;
+    RenderedPlane pickedOut;
+    RenderedPlane platedOut;
+    ASSERT_TRUE(NativeShapeTest::renderRgba(plate, window, &platePixels));
+    ASSERT_TRUE(NativeShapeTest::renderRgba(picked, window, &pickedOut));
+    ASSERT_TRUE(NativeShapeTest::renderRgba(plated, window, &platedOut));
+    EXPECT_EQ(0, NativeShapeTest::countNonFinite(platedOut));
+
+    // Absolute values, so that the picked key's negative alpha on the brighter side counts as a
+    // residual rather than cancelling the darker side's.
+    double pickedResidual = 0.;
+    double platedResidual = 0.;
+    int backing = 0;
+    for (int y = 16; y < height - 16; ++y) {
+        for (int x = 16; x < width - 16; ++x) {
+            const double dx = x + 0.5 - discCentreX;
+            const double dy = y + 0.5 - discCentreY;
+            if ((std::sqrt(dx * dx + dy * dy) <= discRadius + 16) || (NativeShapeTest::at(platePixels, x, y, 3) < 0.999f)) {
+                continue;
+            }
+            ++backing;
+            pickedResidual += std::abs(NativeShapeTest::at(pickedOut, x, y, 3));
+            platedResidual += std::abs(NativeShapeTest::at(platedOut, x, y, 3));
+        }
+    }
+    ASSERT_GT(backing, 500);
+    pickedResidual /= backing;
+    platedResidual /= backing;
+    EXPECT_GT(pickedResidual, 0.05);
+    EXPECT_LT(platedResidual, 0.01);
+    EXPECT_LT(platedResidual, pickedResidual);
 }
 
 // Each mask component, read from mask inputs whose values lie inside and outside [0, 1]: the

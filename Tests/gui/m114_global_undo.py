@@ -444,8 +444,14 @@ try:
                    "%d keys left" % num_keys(d))
 
         app.setSelection([app.getNode(b)])
+        win = main_window()
+        win.activateWindow()
+        win.raise_()
+        graph.setFocus()
+        ok = yield ("until", lambda: win.isActiveWindow(), 10.0)
+        gt.require(ok, "the main window is active before the 1 key", "an inactive window drops shortcuts")
         QApplication.processEvents()
-        send_key(main_window(), Qt.Key_1)
+        send_key(win, Qt.Key_1)
         yield ("sleep", SETTLE_MS)
         gt.require(viewer_input_name(viewer) == b, "5: the 1 key connected the viewer to " + b,
                    "viewer input is %r" % viewer_input_name(viewer))

@@ -34,7 +34,7 @@ VARIABLES_TAB = "Variables"
 USER_TAB = "User"
 VARIABLES_PAGE = "variables"
 VARIABLES_GROUP = "projectVariables"
-VARIABLES_HEADER = "Variables"
+VARIABLES_HEADER = "Project Variables"
 
 
 def modal_message_box():

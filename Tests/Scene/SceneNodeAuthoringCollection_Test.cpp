@@ -184,18 +184,18 @@ toStrings(const std::vector<PXR_NS::SdfPath>& paths)
 
 TEST(SceneNodeAuthoringCollection, ANamespacedNameIsAuthoredWithItsExpansionRule)
 {
-    SceneNodeAuthoring::SceneCollectionSpec spec = makeSpec("karma:traceset:a", { "/Asset/geo" });
+    SceneNodeAuthoring::SceneCollectionSpec spec = makeSpec("render:shadowCasters", { "/Asset/geo" });
     spec.expansionRule = PXR_NS::UsdTokens->explicitOnly;
     const PXR_NS::UsdStageRefPtr stage = compose({ author("/Asset", spec), makeLayer(kAsset) });
 
-    const PXR_NS::UsdCollectionAPI collection(stage->GetPrimAtPath(PXR_NS::SdfPath("/Asset")), PXR_NS::TfToken("karma:traceset:a"));
+    const PXR_NS::UsdCollectionAPI collection(stage->GetPrimAtPath(PXR_NS::SdfPath("/Asset")), PXR_NS::TfToken("render:shadowCasters"));
     ASSERT_TRUE(bool(collection));
-    EXPECT_EQ("/Asset.collection:karma:traceset:a", collection.GetCollectionPath().GetString());
+    EXPECT_EQ("/Asset.collection:render:shadowCasters", collection.GetCollectionPath().GetString());
     PXR_NS::TfToken rule;
     EXPECT_TRUE(collection.GetExpansionRuleAttr().Get(&rule));
     EXPECT_EQ(PXR_NS::UsdTokens->explicitOnly, rule);
     EXPECT_EQ(std::vector<std::string>(1, "/Asset/geo"), targetsOf(collection.GetIncludesRel()));
-    EXPECT_EQ(std::set<std::string>({ "/Asset/geo" }), membersOf(stage, "/Asset", "karma:traceset:a"));
+    EXPECT_EQ(std::set<std::string>({ "/Asset/geo" }), membersOf(stage, "/Asset", "render:shadowCasters"));
 }
 
 TEST(SceneNodeAuthoringCollection, ExpandPrimsIsTheDefaultRuleAndTakesDescendants)

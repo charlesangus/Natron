@@ -44,7 +44,10 @@
 #include <unordered_map>
 #include <vector>
 
+#include <pxr/base/tf/notice.h>
 #include <pxr/base/tf/stringUtils.h>
+#include <pxr/base/tf/weakBase.h>
+#include <pxr/base/tf/weakPtr.h>
 #include <pxr/usd/sdf/listOp.h>
 #include <pxr/usd/sdf/payload.h>
 #include <pxr/usd/sdf/primSpec.h>
@@ -52,6 +55,7 @@
 #include <pxr/usd/sdf/variantSetSpec.h>
 #include <pxr/usd/sdf/variantSpec.h>
 #include <pxr/usd/usd/collectionAPI.h>
+#include <pxr/usd/usd/notice.h>
 
 #include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
@@ -1972,6 +1976,146 @@ parsePrimExpression(const std::string& text,
 }
 
 namespace {
+    /**
+     * Where %name references find their collection on each stage, so that resolving a pattern
+     * does not walk the whole stage per reference. A collection exists through its prim's applied
+     * schemas, and what Traverse() visits through activation, loading and definition: all of
+     * them resync the prim, so only a resync forgets a stage's names. One listener for every
+     * stage, never destroyed: TfNotice::Revoke() does not wait for a delivery already running on
+     * the writing thread, so a listener freed with its stage could be called after it is gone.
+     **/
+    class CollectionNameIndex
+        : public PXR_NS::TfWeakBase {
+    public:
+        static CollectionNameIndex& instance()
+        {
+            static CollectionNameIndex* index = new CollectionNameIndex();
+
+            return *index;
+        }
+
+        // The first collection named name in stage->Traverse() order.
+        PXR_NS::UsdCollectionAPI find(const PXR_NS::UsdStageRefPtr& stage,
+                                      const PXR_NS::TfToken& name)
+        {
+            const PXR_NS::UsdStage* raw = PXR_NS::get_pointer(stage);
+            // A pass that does not return saw the stage resync during its search.
+            for (;;) {
+                bool watched = false;
+                bool known = false;
+                PXR_NS::SdfPath path;
+                U64 serial = 0;
+                std::vector<PXR_NS::TfNotice::Key> revoked;
+                {
+                    std::lock_guard<std::mutex> lock(_mutex);
+                    sweep(&revoked);
+                    const auto found = _stages.find(raw);
+                    if (found != _stages.end()) {
+                        watched = true;
+                        serial = found->second.serial;
+                        const auto named = found->second.names.find(name);
+                        if (named != found->second.names.end()) {
+                            known = true;
+                            path = named->second;
+                        }
+                    }
+                }
+                revoke(&revoked);
+                if (known) {
+                    return path.IsEmpty() ? PXR_NS::UsdCollectionAPI() : PXR_NS::UsdCollectionAPI(stage->GetPrimAtPath(path), name);
+                }
+                if (!watched) {
+                    watch(stage);
+                    continue;
+                }
+                for (const PXR_NS::UsdPrim& prim : stage->Traverse()) {
+                    if (PXR_NS::UsdCollectionAPI(prim, name)) {
+                        path = prim.GetPath();
+                        break;
+                    }
+                }
+                std::lock_guard<std::mutex> lock(_mutex);
+                const auto found = _stages.find(raw);
+                if ((found == _stages.end()) || (found->second.serial != serial)) {
+                    continue;
+                }
+                found->second.names[name] = path;
+
+                return path.IsEmpty() ? PXR_NS::UsdCollectionAPI() : PXR_NS::UsdCollectionAPI(stage->GetPrimAtPath(path), name);
+            }
+        }
+
+    private:
+        struct StageRecord {
+            PXR_NS::UsdStagePtr stage;
+            PXR_NS::TfNotice::Key key;
+            // Changes on every resync, so a search that spans one is not kept.
+            U64 serial = 0;
+            // The prim holding each name's collection, the empty path for none.
+            std::map<PXR_NS::TfToken, PXR_NS::SdfPath> names;
+        };
+
+        static void revoke(std::vector<PXR_NS::TfNotice::Key>* keys)
+        {
+            for (PXR_NS::TfNotice::Key& key : *keys) {
+                PXR_NS::TfNotice::Revoke(key);
+            }
+        }
+
+        // The listener is registered before the stage's record exists, so no resync can land
+        // between a search reading the record's serial and the listener seeing it.
+        void watch(const PXR_NS::UsdStageRefPtr& stage)
+        {
+            const PXR_NS::UsdStage* raw = PXR_NS::get_pointer(stage);
+            PXR_NS::TfNotice::Key noticeKey = PXR_NS::TfNotice::Register(PXR_NS::TfCreateWeakPtr(this), &CollectionNameIndex::changed, PXR_NS::UsdStagePtr(stage));
+            std::vector<PXR_NS::TfNotice::Key> revoked;
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                sweep(&revoked);
+                if (_stages.find(raw) == _stages.end()) {
+                    StageRecord record;
+                    record.stage = PXR_NS::UsdStagePtr(stage);
+                    record.key = noticeKey;
+                    record.serial = ++_serial;
+                    _stages.emplace(raw, std::move(record));
+                } else {
+                    revoked.push_back(noticeKey);
+                }
+            }
+            revoke(&revoked);
+        }
+
+        void sweep(std::vector<PXR_NS::TfNotice::Key>* revoked)
+        {
+            for (auto it = _stages.begin(); it != _stages.end();) {
+                if (it->second.stage) {
+                    ++it;
+                    continue;
+                }
+                revoked->push_back(it->second.key);
+                it = _stages.erase(it);
+            }
+        }
+
+        void changed(const PXR_NS::UsdNotice::ObjectsChanged& notice)
+        {
+            if (notice.GetResyncedPaths().empty()) {
+                return;
+            }
+            std::lock_guard<std::mutex> lock(_mutex);
+            const auto found = _stages.find(PXR_NS::get_pointer(notice.GetStage()));
+            if (found == _stages.end()) {
+                return;
+            }
+            found->second.serial = ++_serial;
+            found->second.names.clear();
+        }
+
+        std::mutex _mutex;
+        std::map<const PXR_NS::UsdStage*, StageRecord> _stages;
+        U64 _serial = 0;
+    };
+
     // Resolves the collection references of prim expressions on one stage.
     class CollectionReferenceResolver {
     public:
@@ -2015,18 +2159,6 @@ namespace {
             warn("Found circular dependency involving the following collections: [" + describeChain(closing) + "]; the reference matches nothing.");
         }
 
-        PXR_NS::UsdCollectionAPI findByName(const PXR_NS::TfToken& name) const
-        {
-            for (const PXR_NS::UsdPrim& prim : _stage->Traverse()) {
-                const PXR_NS::UsdCollectionAPI collection(prim, name);
-                if (collection) {
-                    return collection;
-                }
-            }
-
-            return PXR_NS::UsdCollectionAPI();
-        }
-
         PXR_NS::SdfPathExpression resolveReference(const PXR_NS::SdfPathExpression::ExpressionReference& ref,
                                                    const PXR_NS::UsdPrim& owner)
         {
@@ -2037,7 +2169,7 @@ namespace {
             PXR_NS::UsdCollectionAPI collection;
             std::string label;
             if (ref.path.IsEmpty()) {
-                collection = owner ? PXR_NS::UsdCollectionAPI(owner, name) : findByName(name);
+                collection = owner ? PXR_NS::UsdCollectionAPI(owner, name) : CollectionNameIndex::instance().find(_stage, name);
                 label = owner ? (owner.GetPath().GetString() + ".collection:" + ref.name) : ("%" + ref.name);
             } else {
                 const PXR_NS::UsdPrim prim = _stage->GetPrimAtPath(ref.path);
@@ -2556,6 +2688,42 @@ namespace {
         const SceneDrawStates::PathLess less;
         std::sort(matches->begin(), matches->end(), [&less](const SceneDrawRuleMatch& a, const SceneDrawRuleMatch& b) { return less(a.path, b.path); });
     }
+
+    // Matches rule, whose reach is reach, over the whole stage. Returns false when cancelled.
+    bool
+    matchDrawRule(const PXR_NS::UsdStageRefPtr& stage,
+                  const SceneDrawRule& rule,
+                  const PrimSelector::Reach& reach,
+                  std::vector<SceneDrawRuleMatch>* ruleMatches,
+                  const std::function<bool()>& cancelled)
+    {
+        ruleMatches->clear();
+        std::vector<std::string> paths;
+        if (reach.literalOnly) {
+            getLiteralPaths(reach, &paths);
+        } else if (stage) {
+            std::vector<PXR_NS::SdfPath> selected;
+            std::string error;
+            if (!selectPrimsImpl(stage, rule.pattern, &selected, &error, cancelled, drawRulePredicate())) {
+                return !(cancelled && cancelled());
+            }
+            paths.reserve(selected.size());
+            for (const PXR_NS::SdfPath& path : selected) {
+                paths.push_back(path.GetString());
+            }
+        }
+        DrawRuleWalk walk(rule, stage, cancelled);
+        ruleMatches->resize(paths.size());
+        for (std::size_t j = 0; j < paths.size(); ++j) {
+            (*ruleMatches)[j].path = paths[j];
+            if (!walk.match(stage, &(*ruleMatches)[j])) {
+                return false;
+            }
+        }
+        sortMatches(ruleMatches);
+
+        return true;
+    }
 } // anonymous namespace
 
 bool
@@ -2590,36 +2758,11 @@ matchDrawRules(const PXR_NS::UsdStageRefPtr& stage,
             // The node that set the rule reports its own bad pattern.
             continue;
         }
-        std::vector<std::string> paths;
-        if (reach.literalOnly) {
-            getLiteralPaths(reach, &paths);
-        } else if (stage) {
-            std::vector<PXR_NS::SdfPath> selected;
-            if (!selectPrimsImpl(stage, rule.pattern, &selected, &error, cancelled, drawRulePredicate())) {
-                if (cancelled && cancelled()) {
-                    matches->clear();
+        if (!matchDrawRule(stage, rule, reach, &(*matches)[i], cancelled)) {
+            matches->clear();
 
-                    return false;
-                }
-                continue;
-            }
-            paths.reserve(selected.size());
-            for (const PXR_NS::SdfPath& path : selected) {
-                paths.push_back(path.GetString());
-            }
+            return false;
         }
-        DrawRuleWalk walk(rule, stage, cancelled);
-        std::vector<SceneDrawRuleMatch>& ruleMatches = (*matches)[i];
-        ruleMatches.resize(paths.size());
-        for (std::size_t j = 0; j < paths.size(); ++j) {
-            ruleMatches[j].path = paths[j];
-            if (!walk.match(stage, &ruleMatches[j])) {
-                matches->clear();
-
-                return false;
-            }
-        }
-        sortMatches(&ruleMatches);
     }
 
     return true;
@@ -2654,6 +2797,14 @@ rematchDrawRulesUnder(const PXR_NS::UsdStageRefPtr& stage,
         PrimSelector::Reach reach;
         std::string error;
         if (PrimSelector::isBlank(rule.pattern) || !PrimSelector::getReach(rule.pattern, &reach, &error)) {
+            continue;
+        }
+        if (reach.references) {
+            // A load can bring in, or change, the collection a reference names, which moves its
+            // matches anywhere on the stage, not only under the loads.
+            if (!matchDrawRule(stage, rule, reach, &(*matches)[i], cancelled)) {
+                return false;
+            }
             continue;
         }
         DrawRuleWalk walk(rule, stage, cancelled);

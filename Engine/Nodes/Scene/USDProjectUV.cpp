@@ -230,6 +230,8 @@ struct USDProjectUV::Result {
     bool animated = false;
     bool matchedAny = false;
     std::size_t unsearched = 0;
+    // What resolving the pattern's collection references warned about.
+    std::vector<std::string> referenceWarnings;
     std::vector<std::string> nonMeshGprims;
     std::vector<std::string> malformedMeshes;
     std::size_t pointsBehind = 0;
@@ -1032,6 +1034,7 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
         }
         computed->matchedAny = !found.empty() || !computed->missingCamera.empty();
         computed->unsearched = matches.unsearched;
+        computed->referenceWarnings = matches.warnings;
         computed->loadReach = context.reach->getPrefixes();
         const PXR_NS::TfToken primvarName(settings.primvarName);
         const bool filterFaces = (settings.projectOn != eProjectOnBoth) || (settings.frustumCulling && (settings.projection == eProjectionPerspective));
@@ -1222,7 +1225,12 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
     if (!result->matchedAny) {
         SceneNodeAuthoring::PatternMatches none;
         none.unsearched = result->unsearched;
+        none.warnings = result->referenceWarnings;
         warnings.push_back(QString::fromStdString(SceneNodeAuthoring::describeNoMatch(settings.pattern, none, tr("the scene is passed through unchanged").toStdString())));
+    } else if (!result->referenceWarnings.empty()) {
+        SceneNodeAuthoring::PatternMatches matched;
+        matched.warnings = result->referenceWarnings;
+        warnings.push_back(QString::fromStdString(SceneNodeAuthoring::describeReferenceWarnings(matched)));
     }
     if (!result->nonMeshGprims.empty()) {
         warnings.push_back(tr("These matched prims are not meshes and get no UVs: %1")

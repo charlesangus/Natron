@@ -92,7 +92,7 @@ USDCollection::initializeKnobs()
 
     KnobStringPtr collectionName = createKnob<KnobString>(tr("Collection Name"));
     collectionName->setName(kUSDCollectionParamCollectionName);
-    collectionName->setHintToolTip(tr("The name of the collection, such as geo or, with namespaces, karma:traceset:edges. "
+    collectionName->setHintToolTip(tr("The name of the collection, such as geo or, with namespaces, render:shadowCasters. "
                                       "Other nodes' prim patterns name its members as /prim.collection:name, or as %name, "
                                       "which takes the first collection of that name in the scene; a name with namespaces "
                                       "cannot be named in a pattern. Blank, the node authors nothing."));
@@ -306,14 +306,13 @@ USDCollection::renderScene(const SceneRenderActionArgs& args,
         }
         SceneQueryPool::Lease lease;
         SceneNodeAuthoring::PatternMatches found;
-        if (!SceneNodeAuthoring::matchPattern(cache, upstream, pattern, args.context, proxies ? 1 : 0, SceneNodeAuthoring::PatternFilter(),
+        if (!SceneNodeAuthoring::matchPattern(cache, upstream, pattern, args.context, 0, SceneNodeAuthoring::PatternFilter(),
                                               &lease, &found, errorMessage, proxies)) {
             return false;
         }
-        if (found.paths.empty()) {
-            warnings.push_back(SceneNodeAuthoring::describeNoMatch(pattern, found, consequence));
-        } else {
-            warnings.insert(warnings.end(), found.warnings.begin(), found.warnings.end());
+        const std::string warning = found.paths.empty() ? SceneNodeAuthoring::describeNoMatch(pattern, found, consequence) : SceneNodeAuthoring::describeReferenceWarnings(found);
+        if (!warning.empty()) {
+            warnings.push_back(warning);
         }
         *targets = found.paths;
 

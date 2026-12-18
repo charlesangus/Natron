@@ -28,11 +28,18 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <functional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
+
+#include <pxr/usd/sdf/payload.h>
+#include <pxr/usd/sdf/primSpec.h>
+#include <pxr/usd/usd/collectionAPI.h>
+#include <pxr/usd/usd/collectionMembershipQuery.h>
 
 #include "Engine/Nodes/Scene/PrimSelector.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
@@ -78,9 +85,10 @@ makeLayer(const std::string& body)
 }
 
 // kScene with, over it, expression-mode collections authorCollection() writes on /Asset: name to
-// expression for each pair.
+// expression for each pair, each with expansionRule (expandPrims when empty).
 PXR_NS::UsdStageRefPtr
-makeStage(const std::vector<std::pair<std::string, std::string>>& expressions = std::vector<std::pair<std::string, std::string>>())
+makeStage(const std::vector<std::pair<std::string, std::string>>& expressions = std::vector<std::pair<std::string, std::string>>(),
+          const PXR_NS::TfToken& expansionRule = PXR_NS::TfToken())
 {
     PXR_NS::SdfLayerRefPtr nodeLayer = PXR_NS::SdfLayer::CreateAnonymous("SceneOpsCollectionRefTest-node");
     {
@@ -88,6 +96,7 @@ makeStage(const std::vector<std::pair<std::string, std::string>>& expressions = 
         for (const std::pair<std::string, std::string>& expression : expressions) {
             SceneNodeAuthoring::SceneCollectionSpec spec;
             spec.name = expression.first;
+            spec.expansionRule = expansionRule;
             spec.expressionMode = true;
             spec.membershipExpression = expression.second;
             std::string error;
@@ -242,8 +251,8 @@ TEST(SceneOpsCollectionRef, ParsingAcceptsReferencesThatOnlyAStageResolves)
 
     // A reference names one identifier.
     error.clear();
-    EXPECT_FALSE(SceneOps::parsePrimExpression("%karma:traceset:a", &parsed, &error));
-    EXPECT_NE(std::string::npos, error.find("karma:traceset:a")) << error;
+    EXPECT_FALSE(SceneOps::parsePrimExpression("%lights:key", &parsed, &error));
+    EXPECT_NE(std::string::npos, error.find("lights:key")) << error;
 
     // Without a stage a reference selects nothing.
     std::vector<PXR_NS::SdfPath> paths(1, PXR_NS::SdfPath("/stale"));
@@ -268,4 +277,125 @@ TEST(SceneOpsCollectionRef, AReferenceReachesEverywhereAndNeedsAStage)
     SceneDrawRule rule;
     rule.pattern = "/Asset.collection:geo";
     EXPECT_TRUE(SceneOps::drawRulesNeedStage(SceneDrawRules(1, rule)));
+}
+
+TEST(SceneOpsCollectionRef, AnExpressionModeCollectionSelectsWhatUsdIncludesForAPrimWithChildren)
+{
+    // /Asset/geo has children; USD tests prims against an expression-mode collection's
+    // expression under every expansion rule, adding no descendants of a match.
+    const PXR_NS::TfToken rules[] = { PXR_NS::TfToken(), PXR_NS::UsdTokens->expandPrims, PXR_NS::UsdTokens->explicitOnly, PXR_NS::UsdTokens->expandPrimsAndProperties };
+    for (const PXR_NS::TfToken& rule : rules) {
+        const PXR_NS::UsdStageRefPtr stage = makeStage({ { "geoExpr", "/Asset/geo" } }, rule);
+        ASSERT_TRUE(bool(stage));
+        const PXR_NS::UsdCollectionAPI collection(stage->GetPrimAtPath(PXR_NS::SdfPath("/Asset")), PXR_NS::TfToken("geoExpr"));
+        ASSERT_TRUE(bool(collection));
+        Paths included;
+        for (const PXR_NS::SdfPath& path : PXR_NS::UsdComputeIncludedPathsFromCollection(collection.ComputeMembershipQuery(), stage)) {
+            if (path.IsPrimPath()) {
+                included.push_back(path.GetString());
+            }
+        }
+        std::sort(included.begin(), included.end());
+
+        EXPECT_EQ(included, select(stage, "%geoExpr")) << rule.GetString();
+        EXPECT_EQ(included, select(stage, "/Asset.collection:geoExpr")) << rule.GetString();
+        EXPECT_NE(included.end(), std::find(included.begin(), included.end(), std::string("/Asset/geo"))) << rule.GetString();
+    }
+}
+
+TEST(SceneOpsCollectionRef, AMissingReferenceWarnsWhenTheRestOfThePatternMatches)
+{
+    const PXR_NS::UsdStageRefPtr stage = makeStage();
+    ASSERT_TRUE(bool(stage));
+
+    std::vector<std::string> warnings;
+    EXPECT_EQ(Paths({ "/Asset/other" }), select(stage, "/Asset/other + %missing", &warnings));
+    EXPECT_TRUE(anyContains(warnings, "%missing"));
+
+    SceneNodeAuthoring::PatternMatches matches;
+    matches.paths.push_back(PXR_NS::SdfPath("/Asset/other"));
+    matches.warnings = warnings;
+    EXPECT_NE(std::string::npos, SceneNodeAuthoring::describeReferenceWarnings(matches).find("%missing"));
+    matches.warnings.clear();
+    EXPECT_TRUE(SceneNodeAuthoring::describeReferenceWarnings(matches).empty());
+}
+
+TEST(SceneOpsCollectionRef, TheNameFormFindsACollectionAppliedAfterAnEarlierLookup)
+{
+    const PXR_NS::UsdStageRefPtr stage = makeStage();
+    ASSERT_TRUE(bool(stage));
+
+    std::vector<std::string> warnings;
+    EXPECT_TRUE(select(stage, "%late", &warnings).empty());
+    EXPECT_TRUE(anyContains(warnings, "%late"));
+
+    const PXR_NS::UsdCollectionAPI late = PXR_NS::UsdCollectionAPI::Apply(stage->GetPrimAtPath(PXR_NS::SdfPath("/Asset/other")), PXR_NS::TfToken("late"));
+    ASSERT_TRUE(bool(late));
+    late.CreateExpansionRuleAttr(PXR_NS::VtValue(PXR_NS::UsdTokens->explicitOnly));
+    late.CreateIncludesRel().AddTarget(PXR_NS::SdfPath("/Asset/geo/a"));
+    warnings.clear();
+    EXPECT_EQ(Paths({ "/Asset/geo/a" }), select(stage, "%late", &warnings));
+    EXPECT_TRUE(warnings.empty());
+
+    // A collection of the same name earlier in stage order takes over.
+    const PXR_NS::UsdCollectionAPI earlier = PXR_NS::UsdCollectionAPI::Apply(stage->GetPrimAtPath(PXR_NS::SdfPath("/Asset/geo")), PXR_NS::TfToken("late"));
+    ASSERT_TRUE(bool(earlier));
+    earlier.CreateExpansionRuleAttr(PXR_NS::VtValue(PXR_NS::UsdTokens->explicitOnly));
+    earlier.CreateIncludesRel().AddTarget(PXR_NS::SdfPath("/Asset/geo/b"));
+    EXPECT_EQ(Paths({ "/Asset/geo/b" }), select(stage, "%late"));
+}
+
+TEST(SceneOpsCollectionRef, ADrawRuleWithAReferenceIsRematchedOverTheWholeStageAfterALoad)
+{
+    // Unloaded, /World/b holds nothing, so %sel is /World/c's collection, holding /World/a.
+    // Loading /World/b brings a sel earlier in stage order, holding /World/b/geo.
+    const char* const asset = "def Xform \"Asset\" (\n"
+                              "    prepend apiSchemas = [\"CollectionAPI:sel\"]\n"
+                              ")\n{\n"
+                              "    uniform token collection:sel:expansionRule = \"explicitOnly\"\n"
+                              "    rel collection:sel:includes = </Asset/geo>\n"
+                              "    def Xform \"geo\"\n    {\n    }\n"
+                              "}\n";
+    const char* const world = "def Xform \"World\"\n{\n"
+                              "    def Xform \"a\"\n    {\n    }\n"
+                              "    def Xform \"b\"\n    {\n    }\n"
+                              "    def Xform \"c\" (\n"
+                              "        prepend apiSchemas = [\"CollectionAPI:sel\"]\n"
+                              "    )\n    {\n"
+                              "        uniform token collection:sel:expansionRule = \"explicitOnly\"\n"
+                              "        rel collection:sel:includes = </World/a>\n"
+                              "    }\n"
+                              "}\n";
+    const PXR_NS::SdfLayerRefPtr assetLayer = makeLayer(asset);
+    const PXR_NS::SdfLayerRefPtr worldLayer = makeLayer(world);
+    const PXR_NS::SdfPrimSpecHandle b = worldLayer->GetPrimAtPath(PXR_NS::SdfPath("/World/b"));
+    ASSERT_TRUE(bool(b));
+    b->GetPayloadList().Prepend(PXR_NS::SdfPayload(assetLayer->GetIdentifier(), PXR_NS::SdfPath("/Asset")));
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(worldLayer, PXR_NS::UsdStage::LoadNone);
+    ASSERT_TRUE(bool(stage));
+
+    SceneDrawRule rule;
+    rule.pattern = "%sel";
+    rule.state = eSceneDrawStateHidden;
+    rule.origin = "Expand1";
+    const SceneDrawRules rules(1, rule);
+    const auto pathsOf = [](const SceneOps::SceneDrawRuleMatches& matches) {
+        Paths paths;
+        for (const SceneOps::SceneDrawRuleMatch& match : matches.at(0)) {
+            paths.push_back(match.path);
+        }
+
+        return paths;
+    };
+    SceneOps::SceneDrawRuleMatches matches;
+    ASSERT_TRUE(SceneOps::matchDrawRules(stage, rules, &matches, std::function<bool()>()));
+    EXPECT_EQ(Paths({ "/World/a" }), pathsOf(matches));
+
+    stage->Load(PXR_NS::SdfPath("/World/b"));
+    ASSERT_TRUE(SceneOps::rematchDrawRulesUnder(stage, rules, Paths(1, "/World/b"), &matches, std::function<bool()>()));
+    SceneOps::SceneDrawRuleMatches whole;
+    ASSERT_TRUE(SceneOps::matchDrawRules(stage, rules, &whole, std::function<bool()>()));
+
+    EXPECT_EQ(Paths({ "/World/b/geo" }), pathsOf(whole));
+    EXPECT_EQ(pathsOf(whole), pathsOf(matches));
 }

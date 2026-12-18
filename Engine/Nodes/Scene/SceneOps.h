@@ -719,7 +719,9 @@ bool matchDrawRules(const PXR_NS::UsdStageRefPtr& stage,
 /**
  * @brief Brings *matches, made by matchDrawRules() for rules on stage, up to date with the prims
  * now at and below roots, which loads or unloads changed: only those subtrees are walked, and a
- * match outside them keeps its rows unless its walk reaches into one. Returns false, leaving
+ * match outside them keeps its rows unless its walk reaches into one. A rule whose pattern
+ * references a collection is matched again over the whole stage, since a load can change which
+ * collection the reference names and what it holds. Returns false, leaving
  * *matches unusable, once cancelled turns true.
  **/
 bool rematchDrawRulesUnder(const PXR_NS::UsdStageRefPtr& stage,

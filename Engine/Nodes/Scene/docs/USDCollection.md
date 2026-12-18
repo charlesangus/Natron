@@ -8,7 +8,7 @@ any node's prim pattern can then refer to the collection by name. The node does
 not touch colour. With no input it authors the collection on a scene of its own.
 
 Collection Name (default `collection`) names the collection. A name with
-namespaces, such as `karma:traceset:edges`, is allowed. A blank name authors
+namespaces, such as `render:shadowCasters`, is allowed. A blank name authors
 nothing: the scene passes through unchanged and the node sets a warning. A name
 that is not a valid namespaced identifier, or that clashes with the collection
 schema's own attributes (`includes`, `excludes`, `expansionRule`,
@@ -56,7 +56,10 @@ any later change to the scene. The text is USD's path expression syntax: there,
 a collection is referenced as `%/World:name`, or `%:name` for one on the
 collection's own prim. Text USD cannot parse sets a node error with USD's
 message. Excludes and Include Root do not apply in this mode and are disabled;
-the includes and excludes targets are cleared.
+the includes and excludes targets are cleared. USD tests each prim against the
+expression, so in this mode Expand Prims adds no descendants of a matched prim:
+`/World/Geo//` names `/World/Geo` and everything below it. No Expansion behaves
+as Expand Prims, and Expand Prims And Properties tests properties too.
 
 Include Instance Proxies (off by default) lets Includes and Excludes match the
 prims inside native instances, so their instance proxy paths can be members.

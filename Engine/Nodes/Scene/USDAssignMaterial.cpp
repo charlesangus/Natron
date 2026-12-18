@@ -954,6 +954,9 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
                             .arg(QString::fromStdString(scope))
                             .arg(skipped.join(QLatin1String(", ")));
         }
+        if ((!roots.empty() || !instances.empty()) && !matched.warnings.empty()) {
+            warnings += QString::fromStdString(SceneNodeAuthoring::describeReferenceWarnings(matched));
+        }
         if (roots.empty() && instances.empty()) {
             warnings += QString::fromStdString(SceneNodeAuthoring::describeNoMatch(pattern, matched,
                                                                                    tr("the scene is passed through unchanged")

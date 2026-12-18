@@ -511,7 +511,7 @@ SceneEvaluationContext getCameraMenuContext(const SceneEvaluationContext& ctx,
  * @brief One UsdCollectionAPI collection authorCollection() writes on a prim.
  **/
 struct SceneCollectionSpec {
-    // The instance name, collection:<name>; a namespaced identifier such as karma:traceset:a.
+    // The instance name, collection:<name>; a namespaced identifier such as render:shadowCasters.
     std::string name;
     // UsdTokens->explicitOnly, expandPrims or expandPrimsAndProperties; empty for expandPrims.
     PXR_NS::TfToken expansionRule;
@@ -684,6 +684,13 @@ bool matchPattern(PrimPatternCache* cache,
 std::string describeNoMatch(const std::string& pattern,
                             const PatternMatches& matches,
                             const std::string& consequence);
+
+/**
+ * @brief The matches' warnings, one a line, such as a missing or circular collection reference.
+ * A node shows them even when the rest of its pattern matches, where describeNoMatch() is not
+ * called. Empty when there are none.
+ **/
+std::string describeReferenceWarnings(const PatternMatches& matches);
 
 } // namespace SceneNodeAuthoring
 

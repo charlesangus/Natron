@@ -481,3 +481,60 @@ TEST_F(USDCollectionTest, APruneNamingTheCollectionFollowsItsEdits)
     ASSERT_TRUE(bool(stage));
     EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/geoB")).IsActive());
 }
+
+TEST_F(USDCollectionTest, AMissingReferenceWarnsWhenTheRestOfThePatternMatches)
+{
+    NodePtr node = collection(readUsda(kWorld), "geo", "/World", "/World/geoA + %missing");
+    ASSERT_TRUE(node != nullptr);
+
+    PXR_NS::UsdStageRefPtr stage;
+    const PXR_NS::UsdCollectionAPI geo = composed(node, "/World", "geo", &stage);
+    ASSERT_TRUE(bool(geo));
+    EXPECT_EQ(Paths({ "/World/geoA" }), targetsOf(geo.GetIncludesRel()));
+    EXPECT_NE(std::string::npos, getMessage(node).find("%missing")) << getMessage(node);
+
+    NodePtr prune = createNode(QString::fromUtf8(PLUGINID_NATRON_USDPRUNE));
+    ASSERT_TRUE(prune != nullptr);
+    setString(prune, kUSDPruneParamPrimPattern, "/World/geoA + %missing");
+    ASSERT_TRUE(prune->connectInput(node, 0));
+    ScenePayload payload;
+    ASSERT_TRUE(evaluate(prune, &payload)) << getMessage(prune);
+    stage = SceneOps::compose(payload);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/geoA")).IsActive());
+    EXPECT_NE(std::string::npos, getMessage(prune).find("%missing")) << getMessage(prune);
+
+    setString(prune, kUSDPruneParamPrimPattern, "/World/geoA + %geo");
+    ASSERT_TRUE(evaluate(prune, &payload)) << getMessage(prune);
+    EXPECT_TRUE(getMessage(prune).empty()) << getMessage(prune);
+}
+
+TEST_F(USDCollectionTest, AnExpressionModeCollectionOnAPrimWithChildrenMatchesAsUsdDoes)
+{
+    NodePtr node = collection(readUsda(kWorld), "geo", "/collections", "/World");
+    ASSERT_TRUE(node != nullptr);
+    setBool(node, kUSDCollectionParamPatternIsPathExpression, true);
+
+    PXR_NS::UsdStageRefPtr stage;
+    const PXR_NS::UsdCollectionAPI geo = composed(node, "/collections", "geo", &stage);
+    ASSERT_TRUE(bool(geo));
+    PXR_NS::TfToken rule;
+    EXPECT_TRUE(geo.GetExpansionRuleAttr().Get(&rule));
+    EXPECT_EQ(PXR_NS::UsdTokens->expandPrims, rule);
+    std::vector<std::string> included;
+    for (const PXR_NS::SdfPath& path : PXR_NS::UsdComputeIncludedPathsFromCollection(geo.ComputeMembershipQuery(), stage)) {
+        included.push_back(path.GetString());
+    }
+    std::sort(included.begin(), included.end());
+
+    std::vector<PXR_NS::SdfPath> selected;
+    std::string error;
+    ASSERT_TRUE(SceneOps::selectPrims(stage, "%geo", &selected, &error)) << error;
+    std::vector<std::string> paths;
+    for (const PXR_NS::SdfPath& path : selected) {
+        paths.push_back(path.GetString());
+    }
+    std::sort(paths.begin(), paths.end());
+    EXPECT_EQ(included, paths);
+    EXPECT_NE(paths.end(), std::find(paths.begin(), paths.end(), std::string("/World")));
+}

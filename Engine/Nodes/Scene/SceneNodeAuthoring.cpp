@@ -1399,6 +1399,20 @@ describeNoMatch(const std::string& pattern,
     return text;
 }
 
+std::string
+describeReferenceWarnings(const PatternMatches& matches)
+{
+    std::string text;
+    for (const std::string& warning : matches.warnings) {
+        if (!text.empty()) {
+            text += "\n";
+        }
+        text += warning;
+    }
+
+    return text;
+}
+
 double
 getTimeCodesPerSecond(const SceneLayerEdit& edit)
 {

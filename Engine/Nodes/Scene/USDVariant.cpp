@@ -431,7 +431,10 @@ USDVariant::renderScene(const SceneRenderActionArgs& args,
 
         return eStatusFailed;
     }
-    if (lacking.empty()) {
+    const std::string referenceWarnings = SceneNodeAuthoring::describeReferenceWarnings(found);
+    if (!referenceWarnings.empty()) {
+        setPersistentMessage(eMessageTypeWarning, referenceWarnings);
+    } else if (lacking.empty()) {
         clearPersistentMessage(false);
     } else {
         // Not an error: a set of that name may compose there downstream, by a reference or payload.

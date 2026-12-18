@@ -169,28 +169,82 @@ make()
     segments.displayMaximum = 16;
     c.settings.push_back(segments);
 
-    RenderSettingsKnobs::CuratedSetting subdivLevel;
+    const RenderSettingsKnobs::EnabledBy subdivided = { kUtilitySettingSubdivisionSurfaces, false, VtValue() };
+    RenderSettingsKnobs::CuratedSetting subdivisionSurfaces;
 
-    subdivLevel.key = kUtilitySettingSubdivLevel;
-    subdivLevel.name = "subdivLevel";
-    subdivLevel.tooltip = "How many times subdivision-surface meshes are refined before they render. 0, the default, renders each mesh's cage as authored. Each level splits every face into four and shades with the limit surface's smooth normals. A mesh's natron:subdivLevel primvar overrides this, and so does the viewer's refine level when it is above 0. Meshes with the subdivision scheme none are never refined.";
-    subdivLevel.defaultValue = VtValue(int(UtilitySubdivRefinement::kDefaultLevel));
-    subdivLevel.hasRange = true;
-    subdivLevel.minimum = 0;
-    subdivLevel.displayMaximum = UtilitySubdivRefinement::kMaxLevel;
-    subdivLevel.maximum = UtilitySubdivRefinement::kMaxLevel;
-    subdivLevel.hasMaximum = true;
-    c.settings.push_back(subdivLevel);
+    subdivisionSurfaces.key = kUtilitySettingSubdivisionSurfaces;
+    subdivisionSurfaces.name = "subdivisionSurfaces";
+    subdivisionSurfaces.tooltip = "Renders each mesh whose subdivision scheme is Catmull-Clark, Loop or bilinear as a subdivision surface, diced into small triangles at render time to the dicing settings below; a mesh whose scheme is none stays as it is. USD's default scheme is Catmull-Clark, so with this on every mesh that does not author none is smoothed. A subdivided mesh shades with its limit surface's normals and ignores authored ones. Off, the default, renders every mesh as its polygons. The viewer's refine level has no effect on this renderer.";
+    subdivisionSurfaces.defaultValue = VtValue(false);
+    c.settings.push_back(subdivisionSurfaces);
+
+    RenderSettingsKnobs::CuratedSetting dicingRate;
+
+    dicingRate.key = kUtilitySettingDicingRate;
+    dicingRate.name = "dicingRate";
+    dicingRate.tooltip = "The length a diced triangle's edge aims for, in pixels with Adaptive Space at Pixel and in scene units with it at Object. Lower is smoother and takes more time and memory; 1 is a good start, and 2 to 4 suit previews. A mesh's constant primvar natron:dicingRate multiplies it for that mesh: 2 dices it twice as coarse.";
+    dicingRate.defaultValue = VtValue(kUtilityDefaultDicingRate);
+    dicingRate.hasRange = true;
+    dicingRate.minimum = 0.1;
+    dicingRate.displayMaximum = 8.;
+    dicingRate.enabledBy = { subdivided };
+    c.settings.push_back(dicingRate);
+
+    RenderSettingsKnobs::CuratedSetting maxSubdivisionLevel;
+
+    maxSubdivisionLevel.key = kUtilitySettingMaxSubdivisionLevel;
+    maxSubdivisionLevel.name = "maxSubdivisionLevel";
+    maxSubdivisionLevel.tooltip = "The most times a face's edge may be split in half however close it comes, which caps the time and memory a mesh near the camera takes.";
+    maxSubdivisionLevel.defaultValue = VtValue(int(kUtilityDefaultMaxSubdivisionLevel));
+    maxSubdivisionLevel.hasRange = true;
+    maxSubdivisionLevel.minimum = 0;
+    maxSubdivisionLevel.displayMaximum = 16;
+    maxSubdivisionLevel.maximum = 16;
+    maxSubdivisionLevel.hasMaximum = true;
+    maxSubdivisionLevel.enabledBy = { subdivided };
+    c.settings.push_back(maxSubdivisionLevel);
+
+    RenderSettingsKnobs::CuratedSetting adaptiveSpace;
+
+    adaptiveSpace.key = kUtilitySettingAdaptiveSpace;
+    adaptiveSpace.name = "adaptiveSpace";
+    adaptiveSpace.tooltip = "What Dicing Rate is measured in. Pixel dices finer where a mesh covers more of the image, as seen from the dicing camera. Object dices evenly in scene units, whatever the camera sees. Renders without a camera, such as UV Unwrap, dice in Object space.";
+    adaptiveSpace.defaultValue = VtValue(TfToken(kUtilityAdaptiveSpacePixel));
+    adaptiveSpace.choices = { { "pixel", "Pixel", VtValue(TfToken(kUtilityAdaptiveSpacePixel)) }, { "object", "Object", VtValue(TfToken(kUtilityAdaptiveSpaceObject)) } };
+    adaptiveSpace.enabledBy = { subdivided };
+    c.settings.push_back(adaptiveSpace);
+
+    RenderSettingsKnobs::CuratedSetting dicingCamera;
+
+    dicingCamera.key = kUtilitySettingDicingCamera;
+    dicingCamera.name = "dicingCamera";
+    dicingCamera.tooltip = "The path of the camera prim meshes are diced as seen from, with Adaptive Space at Pixel. Empty uses the render camera. Name another camera to dice as a wider or closer shot sees the meshes, for example so that the dicing holds still while the render camera moves.";
+    dicingCamera.defaultValue = VtValue(std::string());
+    dicingCamera.enabledBy = { subdivided, { kUtilitySettingAdaptiveSpace, false, VtValue(TfToken(kUtilityAdaptiveSpacePixel)) } };
+    c.settings.push_back(dicingCamera);
+
+    RenderSettingsKnobs::CuratedSetting offscreenDicingScale;
+
+    offscreenDicingScale.key = kUtilitySettingOffscreenDicingScale;
+    offscreenDicingScale.name = "offscreenDicingScale";
+    offscreenDicingScale.tooltip = "How many times coarser than Dicing Rate the parts of a mesh outside the dicing camera's view, or behind it, are diced, at their distance. They still show in reflections and shadows, so 1 dices them as finely as what the camera sees; higher saves time and memory.";
+    offscreenDicingScale.defaultValue = VtValue(kUtilityDefaultOffscreenDicingScale);
+    offscreenDicingScale.hasRange = true;
+    offscreenDicingScale.minimum = 1.;
+    offscreenDicingScale.displayMaximum = 16.;
+    offscreenDicingScale.enabledBy = { subdivided, { kUtilitySettingAdaptiveSpace, false, VtValue(TfToken(kUtilityAdaptiveSpacePixel)) } };
+    c.settings.push_back(offscreenDicingScale);
 
     RenderSettingsKnobs::CuratedSetting maxSubdivTriangles;
 
     maxSubdivTriangles.key = kUtilitySettingMaxSubdivTriangles;
     maxSubdivTriangles.name = "maxSubdivTriangles";
-    maxSubdivTriangles.tooltip = "The most triangles one mesh may refine to. A mesh whose level would exceed this renders at the highest level within it, or as its cage, and the render warns naming it.";
-    maxSubdivTriangles.defaultValue = VtValue(static_cast<int>(UtilitySubdivRefinement::kDefaultMaxTriangles));
+    maxSubdivTriangles.tooltip = "The most triangles the whole scene's subdivision surfaces may be diced into, each instanced mesh counted once. A scene that would exceed it is diced uniformly coarser until it fits, and the render warns.";
+    maxSubdivTriangles.defaultValue = VtValue(static_cast<int>(UtilitySubdivSurfaces::kDefaultMaxTriangles));
     maxSubdivTriangles.hasRange = true;
     maxSubdivTriangles.minimum = 0;
     maxSubdivTriangles.displayMaximum = 200000000;
+    maxSubdivTriangles.enabledBy = { subdivided };
     c.settings.push_back(maxSubdivTriangles);
 
     const struct {

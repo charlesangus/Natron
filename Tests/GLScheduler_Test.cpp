@@ -29,6 +29,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -45,6 +46,7 @@
 #include <QtConcurrent/QtConcurrentRun>
 
 #include "BaseTest.h"
+#include "GLTestSupport.h"
 #include "Native/GlHostWrapTestEffect.h"
 #include "NativeParity.h"
 #include "RenderBothWays.h"
@@ -79,27 +81,12 @@ const char* const kGLRenderingDisabledMessage = "OpenGL loaded, but OpenGL rende
 
 const int kFormatSize = 256;
 
-// Without OpenGL the tests print a skip line and pass, so that ctest runs without a display stay green;
-// NATRON_TEST_REQUIRE_GL=1 turns that into a failure, so a run meant to exercise GL cannot pass vacuously.
 bool
 skipWithoutOpenGL(const char* testName,
                   bool available,
                   const char* failureMessage = kNoOpenGLMessage)
 {
-    if (available) {
-        return false;
-    }
-    const char* require = std::getenv("NATRON_TEST_REQUIRE_GL");
-    if (require && (std::strcmp(require, "1") == 0)) {
-        ADD_FAILURE() << failureMessage;
-
-        return true;
-    }
-    std::cout << "[  SKIPPED ] GLScheduler." << testName
-              << ": OpenGL not available; run under Tests/gui/run-gl-tests.sh with NATRON_TEST_REQUIRE_GL=1"
-              << std::endl;
-
-    return true;
+    return skipTestWithoutOpenGL("GLScheduler", testName, available, failureMessage);
 }
 
 // How long a thread holding its context bound waits for the other thread to hold its own.
@@ -210,6 +197,7 @@ bindOwnContext(std::atomic<int>* holding)
     }
     r.currentAfterDetach = OSGLContext::threadHasACurrentContext();
     r.bindCountAfterDetach = r.context->getRenderBindCount();
+    appPTR->getGPUContextPool()->releaseContextForCurrentThread();
 
     return r;
 }
@@ -358,7 +346,10 @@ TEST_F(GLScheduler, PrivateContextsAreDistinctPerThread)
     QFuture<bool> again = QtConcurrent::run(QThreadPool::globalInstance(), []() {
         GPUContextPool* pool = appPTR->getGPUContextPool();
         const OSGLContextPtr created = pool->getOrCreateContextForCurrentThread();
-        return created && (created == pool->getContextForCurrentThread());
+        const bool same = created && (created == pool->getContextForCurrentThread());
+        pool->releaseContextForCurrentThread();
+
+        return same;
     });
     EXPECT_TRUE(again.result());
 }
@@ -451,4 +442,161 @@ TEST_F(GLScheduler, ConcurrentGLTasksBeyondTheContextLimitRenderOnCPU)
         EXPECT_GT(frames[i].tasksRun, 0) << "pass " << i;
         EXPECT_EQ(0, frames[i].legacyFallbacks) << "pass " << i << ": " << describeReasons(frames[i].fallbackReasons);
     }
+}
+
+TEST_F(GLScheduler, NoGlContextWithoutAGlSuitePlugin)
+{
+    if (skipWithoutOpenGL("NoGlContextWithoutAGlSuitePlugin", appPTR->isOpenGLLoaded())) {
+        return;
+    }
+    OpenGLRenderingGuard guard(getApp()->getProject());
+    ASSERT_TRUE(guard.isValid());
+    if (skipWithoutOpenGL("NoGlContextWithoutAGlSuitePlugin", appPTR->getGPUContextPool()->isRenderingEnabled(), kGLRenderingDisabledMessage)) {
+        return;
+    }
+
+    NodePtr a = createNode(QString::fromUtf8(kCheckerBoardPluginID));
+    ASSERT_TRUE(bool(a));
+    NodePtr b = createNode(QString::fromUtf8(kCheckerBoardPluginID));
+    ASSERT_TRUE(bool(b));
+    ASSERT_TRUE(setKnobValues(b, kCheckerBoardParamBoxSize, { 24. }));
+    NodePtr merge;
+    ASSERT_NO_FATAL_FAILURE(createMerge(a, b, &merge));
+
+    // A context leased or idle from an earlier test would be handed out without counting as created, and one at the
+    // limit would make a request return null without counting, so any request must find room to create one.
+    GPUContextPool* pool = appPTR->getGPUContextPool();
+    pool->clear();
+    MaxOpenGLContextsGuard maxContexts(64);
+    ASSERT_TRUE(maxContexts.isValid());
+    const std::size_t createdBefore = pool->getNumContextsCreated();
+    const RectI roi(0, 0, kFormatSize, kFormatSize);
+
+    std::vector<RenderedPlane> scheduled;
+    std::string error;
+    ASSERT_TRUE(renderNodePlanesScheduled(merge, 1., ViewIdx(0), 0, roi, true, &scheduled, &error)) << error;
+    EXPECT_FALSE(scheduled.empty());
+    EXPECT_EQ(createdBefore, pool->getNumContextsCreated()) << "a scheduled render of native nodes created a GL context";
+
+    std::list<ImageLayerDesc> layers;
+    layers.push_back(ImageLayerDesc::getRGBAComponents());
+    std::vector<RenderedPlane> direct;
+    ASSERT_TRUE(renderNodePlanesDirect(merge, 1., ViewIdx(0), 0, roi, layers, &direct, &error)) << error;
+    EXPECT_FALSE(direct.empty());
+    EXPECT_EQ(createdBefore, pool->getNumContextsCreated()) << "a direct pull of native nodes created a GL context";
+}
+
+TEST_F(GLScheduler, DirectPullGlNodeUsesItsThreadContext)
+{
+    if (skipWithoutOpenGL("DirectPullGlNodeUsesItsThreadContext", appPTR->isOpenGLLoaded())) {
+        return;
+    }
+    OpenGLRenderingGuard guard(getApp()->getProject());
+    ASSERT_TRUE(guard.isValid());
+    if (skipWithoutOpenGL("DirectPullGlNodeUsesItsThreadContext", appPTR->getGPUContextPool()->isRenderingEnabled(), kGLRenderingDisabledMessage)) {
+        return;
+    }
+
+    NodePtr checker = createNode(QString::fromUtf8(kCheckerBoardPluginID));
+    ASSERT_TRUE(bool(checker));
+    NodePtr glNode;
+    ASSERT_NO_FATAL_FAILURE(createGLNode(checker, &glNode));
+    KnobChoicePtr gpuKnob = std::dynamic_pointer_cast<KnobChoice>(glNode->getKnobByName("enableGPURendering"));
+    ASSERT_TRUE(bool(gpuKnob));
+
+    // Contexts left by earlier tests count against the limit and could leave this thread none.
+    GPUContextPool* pool = appPTR->getGPUContextPool();
+    pool->clear();
+    const std::size_t createdBefore = pool->getNumContextsCreated();
+
+    const RectI roi(0, 0, 64, 64);
+    std::list<ImageLayerDesc> layers;
+    layers.push_back(ImageLayerDesc::getRGBAComponents());
+    std::string error;
+
+    gpuKnob->setValueFromID("Enabled", 0);
+    GlHostWrapTestEffect::glRenders() = 0;
+    GlHostWrapTestEffect::cpuRenders() = 0;
+    std::vector<RenderedPlane> gl;
+    ASSERT_TRUE(renderNodePlanesDirect(glNode, 1., ViewIdx(0), 0, roi, layers, &gl, &error)) << "GL pass: " << error;
+    EXPECT_GT(GlHostWrapTestEffect::glRenders().load(), 0) << "the direct pull did not render through GL";
+    EXPECT_EQ(0, GlHostWrapTestEffect::cpuRenders().load()) << "the direct pull also rendered on the CPU";
+    EXPECT_GT(pool->getNumContextsCreated(), createdBefore) << "the direct pull did not create a context";
+    EXPECT_FALSE(bool(pool->getContextForCurrentThread())) << "the direct pull kept its context after it returned";
+    EXPECT_FALSE(OSGLContext::threadHasACurrentContext()) << "the direct pull left its context bound";
+
+    gpuKnob->setValueFromID("Disabled", 0);
+    GlHostWrapTestEffect::glRenders() = 0;
+    std::vector<RenderedPlane> cpu;
+    ASSERT_TRUE(renderNodePlanesDirect(glNode, 1., ViewIdx(0), 0, roi, layers, &cpu, &error)) << "CPU pass: " << error;
+    EXPECT_EQ(0, GlHostWrapTestEffect::glRenders().load()) << "the CPU pass rendered through GL";
+
+    ASSERT_EQ(1u, gl.size());
+    ASSERT_EQ(1u, cpu.size());
+    ASSERT_EQ(cpu[0].pixels.size(), gl[0].pixels.size());
+    std::size_t mismatches = 0;
+    for (std::size_t i = 0; i < cpu[0].pixels.size(); ++i) {
+        if (cpu[0].pixels[i] != gl[0].pixels[i]) {
+            if (mismatches == 0) {
+                ADD_FAILURE() << "first difference at value " << i << ": GL " << gl[0].pixels[i] << ", CPU " << cpu[0].pixels[i];
+            }
+            ++mismatches;
+        }
+    }
+    EXPECT_EQ(0u, mismatches) << "GL and CPU renders differ";
+}
+
+// Contexts are leased for a render, not kept by a thread, so with a single context a scheduled render and a direct
+// pull on another thread take turns with it instead of the first to render keeping it for good.
+TEST_F(GLScheduler, ScheduledRendersAndDirectPullsShareTheContextLimit)
+{
+    if (skipWithoutOpenGL("ScheduledRendersAndDirectPullsShareTheContextLimit", appPTR->isOpenGLLoaded())) {
+        return;
+    }
+    OpenGLRenderingGuard guard(getApp()->getProject());
+    ASSERT_TRUE(guard.isValid());
+    if (skipWithoutOpenGL("ScheduledRendersAndDirectPullsShareTheContextLimit", appPTR->getGPUContextPool()->isRenderingEnabled(), kGLRenderingDisabledMessage)) {
+        return;
+    }
+    MaxOpenGLContextsGuard maxContexts(1);
+    ASSERT_TRUE(maxContexts.isValid());
+
+    // Each pass renders its own GL node over its own source, so that none takes a cached image instead of rendering.
+    std::vector<NodePtr> glNodes(3);
+    for (std::size_t i = 0; i < glNodes.size(); ++i) {
+        NodePtr checker = createNode(QString::fromUtf8(kCheckerBoardPluginID));
+        ASSERT_TRUE(bool(checker));
+        ASSERT_TRUE(setKnobValues(checker, kCheckerBoardParamBoxSize, { 16. + 8. * (double)i }));
+        ASSERT_NO_FATAL_FAILURE(createGLNode(checker, &glNodes[i]));
+    }
+
+    GPUContextPool* pool = appPTR->getGPUContextPool();
+    pool->clear();
+    const std::size_t createdBefore = pool->getNumContextsCreated();
+    const RectI roi(0, 0, 64, 64);
+    std::list<ImageLayerDesc> layers;
+    layers.push_back(ImageLayerDesc::getRGBAComponents());
+    std::string error;
+
+    // Tiles of a scheduled pass may run at once on several workers, and those beyond the one context render on the
+    // CPU, so only a GL render is required of the scheduled passes.
+    GlHostWrapTestEffect::glRenders() = 0;
+    std::vector<RenderedPlane> scheduledFirst;
+    ASSERT_TRUE(renderNodePlanesScheduled(glNodes[0], 1., ViewIdx(0), 0, roi, true, &scheduledFirst, &error)) << "first scheduled pass: " << error;
+    EXPECT_GT(GlHostWrapTestEffect::glRenders().load(), 0) << "the first scheduled render did not render through GL";
+
+    GlHostWrapTestEffect::glRenders() = 0;
+    GlHostWrapTestEffect::cpuRenders() = 0;
+    std::vector<RenderedPlane> direct;
+    ASSERT_TRUE(renderNodePlanesDirect(glNodes[1], 1., ViewIdx(0), 0, roi, layers, &direct, &error)) << "direct pass: " << error;
+    EXPECT_GT(GlHostWrapTestEffect::glRenders().load(), 0) << "the scheduled render kept the only context from the direct pull";
+    EXPECT_EQ(0, GlHostWrapTestEffect::cpuRenders().load()) << "the direct pull fell back to the CPU";
+    EXPECT_FALSE(bool(pool->getContextForCurrentThread())) << "the direct pull kept the context after it returned";
+
+    GlHostWrapTestEffect::glRenders() = 0;
+    std::vector<RenderedPlane> scheduledSecond;
+    ASSERT_TRUE(renderNodePlanesScheduled(glNodes[2], 1., ViewIdx(0), 0, roi, true, &scheduledSecond, &error)) << "second scheduled pass: " << error;
+    EXPECT_GT(GlHostWrapTestEffect::glRenders().load(), 0) << "the direct pull kept the only context from the scheduled render";
+
+    EXPECT_EQ(createdBefore + 1, pool->getNumContextsCreated()) << "the passes did not all render on the one context";
 }

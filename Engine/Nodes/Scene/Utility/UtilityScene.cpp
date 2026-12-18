@@ -217,6 +217,14 @@ UtilityScene::setWarning(GeometryId id,
 }
 
 void
+UtilityScene::setDicingWarning(const std::string& warning)
+{
+    std::lock_guard<std::mutex> l(_mutex);
+
+    _dicingWarning = warning;
+}
+
+void
 UtilityScene::setColors(GeometryId id,
                         ColorBinding binding,
                         const VtVec4fArray& colors,
@@ -487,6 +495,9 @@ UtilityScene::stats() const
         if (!entry.second.warning.empty()) {
             stats.warnings.push_back(entry.second.warning);
         }
+    }
+    if (!_dicingWarning.empty()) {
+        stats.warnings.push_back(_dicingWarning);
     }
     for (const auto& entry : _records) {
         if (entry.second.topologyVaries) {

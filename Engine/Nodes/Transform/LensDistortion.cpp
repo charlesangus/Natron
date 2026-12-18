@@ -94,8 +94,8 @@ const ParamDef kParamDefs[] = {
     { LensDistortion::eParamK1, kLensDistortionParamK1, "K1", "Nuke: First radial distortion coefficient (coefficient for r^2).", 1, { 0., 0. }, -0.3, 0.3, kNuke },
     { LensDistortion::eParamK2, kLensDistortionParamK2, "K2", "Nuke: Second radial distortion coefficient (coefficient for r^4).", 1, { 0., 0. }, -0.1, 0.1, kNuke },
     { LensDistortion::eParamCenter, kLensDistortionParamCenter, "Center", "Nuke: Offset of the distortion center from the image center.", 2, { 0., 0. }, -1., 1., kNuke },
-    { LensDistortion::eParamSqueeze, kLensDistortionParamSqueeze, "Squeeze", "Nuke: Anamorphic squeeze (only for anamorphic lens). Values below 0.001 count as 0.001.", 1, { 1., 1. }, 0., 1., kNuke },
-    { LensDistortion::eParamAsymmetric, kLensDistortionParamAsymmetric, "Asymmetric", "Nuke: Asymmetric distortion (only for anamorphic lens).", 2, { 0., 0. }, -0.5, 0.5, kNuke },
+    { LensDistortion::eParamSqueeze, kLensDistortionParamSqueeze, "Anamorphic Squeeze", "Nuke: Anamorphic squeeze (only for anamorphic lens). Values below 0.001 count as 0.001.", 1, { 1., 1. }, 0., 1., kNuke },
+    { LensDistortion::eParamAsymmetric, kLensDistortionParamAsymmetric, "Asymmetric Distortion", "Nuke: Asymmetric distortion (only for anamorphic lens).", 2, { 0., 0. }, -0.5, 0.5, kNuke },
     { LensDistortion::eParamPFC3, kLensDistortionParamPFC3, "C3", "PFBarrel: Low order radial distortion coefficient.", 1, { 0., 0. }, -0.5, 0.5, kPFBarrel },
     { LensDistortion::eParamPFC5, kLensDistortionParamPFC5, "C5", "PFBarrel: High order radial distortion coefficient.", 1, { 0., 0. }, -0.5, 0.5, kPFBarrel },
     { LensDistortion::eParamPFP, kLensDistortionParamPFP, "Center", "PFBarrel: The distortion center of the lens (specified as a factor rather than a pixel value).", 2, { 0.5, 0.5 }, 0., 1., kPFBarrel },
@@ -430,7 +430,7 @@ LensDistortion::initializeKnobs()
     page->addKnob(cropToFormat);
     _cropToFormat = cropToFormat;
 
-    KnobBoolPtr useRoD = createKnob<KnobBool>(tr("Use Source RoD"));
+    KnobBoolPtr useRoD = createKnob<KnobBool>(tr("Use Source ROD"));
     useRoD->setName(kLensDistortionParamUseRoD);
     useRoD->setHintToolTip(tr("Use the region of definition of the Source as the Source format: the default reference format, "
                               "and the box STMap output normalizes against."));

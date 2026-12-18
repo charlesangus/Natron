@@ -60,8 +60,8 @@ def main():
     source.getParam("boxSize").set(9, 9)
     reformat = app.createNode("Reformat")
     reformat.connectInput(0, source)
-    reformat.getParam("reformatType").set("scale")
-    reformat.getParam("reformatScale").set(0.25, 0.25)
+    reformat.getParam("type").set("scale")
+    reformat.getParam("scale").set(0.25, 0.25)
     choice = reformat.getParam("filter")
     if FILTER not in choice.getOptions():
         log("build=%s has no filter %s" % (BUILD, FILTER))

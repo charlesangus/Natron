@@ -565,7 +565,7 @@ protected:
             return node;
         }
         KnobDouble* bbox = dynamic_cast<KnobDouble*>(node->getKnobByName("bbox").get());
-        KnobBool* useBBoxKnob = dynamic_cast<KnobBool*>(node->getKnobByName("useBBox").get());
+        KnobBool* useBBoxKnob = dynamic_cast<KnobBool*>(node->getKnobByName("useBbox").get());
         KnobDouble* zRange = dynamic_cast<KnobDouble*>(node->getKnobByName("zRange").get());
         KnobBool* useZRangeKnob = dynamic_cast<KnobBool*>(node->getKnobByName("useZRange").get());
         KnobBool* reformatKnob = dynamic_cast<KnobBool*>(node->getKnobByName("reformat").get());

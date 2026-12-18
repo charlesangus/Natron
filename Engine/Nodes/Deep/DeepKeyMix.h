@@ -40,7 +40,7 @@
 #define kDeepKeyMixParamChannels "channels"
 #define kDeepKeyMixParamMaskInvert "maskInvert"
 #define kDeepKeyMixParamMix "mix"
-#define kDeepKeyMixParamSetBBox "setBBox"
+#define kDeepKeyMixParamSetBBox "setBbox"
 
 #define kDeepKeyMixInputB 0
 #define kDeepKeyMixInputA 1

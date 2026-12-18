@@ -534,7 +534,7 @@ try:
                 demosaic.getParam("captureSharpen").setValue(capture)
                 shown = capture and not passing
                 expected = {"method": bayer, "xtransMethod": not bayer, "dualThreshold": mode.endswith("Dual"),
-                            "lmmseRefine": mode == "lmmse", "captureSharpen": not passing,
+                            "LMMSERefine": mode == "lmmse", "captureSharpen": not passing,
                             "captureSharpCenter": shown and demosaic.getParam("captureCornerBoost").getValue() != 0}
                 if bayer:
                     expected["edgeThreshold"] = mode == "ppg"
@@ -584,8 +584,8 @@ try:
         illuminants = options_of(cal, "illuminant")
         check("camera" in illuminants, "RawColorCalibration offers the camera illuminant for a raw input (%r)" % illuminants)
         yield from open_panel(cal)
-        cal.getParam("areaMapping").setOpened(True)
-        cal.getParam("colorChecker").setOpened(True)
+        cal.getParam("spot").setOpened(True)
+        cal.getParam("checker").setOpened(True)
         yield ("sleep", SETTLE_MS)
         select_tab(cal, 0)
         enabled_wrong = []
@@ -651,8 +651,8 @@ try:
 
         yield from view(cal, "CR2 RawColorCalibration", "m80-viewer-colorcalibration.png")
         yield from open_panel(cal)
-        cal.getParam("areaMapping").setOpened(True)
-        cal.getParam("colorChecker").setOpened(True)
+        cal.getParam("spot").setOpened(True)
+        cal.getParam("checker").setOpened(True)
         yield ("sleep", 1500)
         gt.shot("m80-viewer-colorcalibration-overlays.png")
 

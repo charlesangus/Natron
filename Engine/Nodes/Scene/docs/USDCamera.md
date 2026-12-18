@@ -10,7 +10,7 @@ scene unit: a USD value is `mm / (100 x metersPerUnit)`, with metersPerUnit
 0.01 (centimetres), so a 50 mm lens
 is `focalLength = 50` in a centimetre scene and `0.5` in a metre scene. The camera
 is not linked to the project format. Defaults are a 50 mm lens, a 36 x 24 mm
-aperture and clipping 0.1 to 10000 scene units. F-Stop is written as is and Focus
+aperture and clipping 0.1 to 10000 scene units. F Stop is written as is and Focus
 Distance in scene units.
 
 Shutter Open and Shutter Close (defaults -0.25 and 0.25) are written as

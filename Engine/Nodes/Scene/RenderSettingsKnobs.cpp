@@ -364,6 +364,45 @@ capitalized(std::string word)
     return word;
 }
 
+// A script name spells an acronym in capitals, so that its label reads the same way.
+std::string
+acronymized(const std::string& camel)
+{
+    static const char* const acronyms[] = { "AA", "AO", "AOV", "BSDF", "BSSRDF", "FPS", "GI", "GPU", "ID", "MIS", "OIDN", "RDL", "UDIM", "UV" };
+    std::vector<std::string> words;
+    for (std::size_t i = 0; i < camel.size(); ++i) {
+        const unsigned char c = (unsigned char)camel[i];
+        bool split = words.empty();
+        if (!split && std::isupper(c)) {
+            const unsigned char prev = (unsigned char)camel[i - 1];
+            split = std::islower(prev) || std::isdigit(prev) || (std::isupper(prev) && (i + 1 < camel.size()) && std::islower((unsigned char)camel[i + 1]));
+        }
+        if (split) {
+            words.push_back(std::string());
+        }
+        words.back() += (char)c;
+    }
+    std::string out;
+    for (const std::string& w : words) {
+        std::string upper;
+        for (char c : w) {
+            upper += (char)std::toupper((unsigned char)c);
+        }
+        std::string word = capitalized(w);
+        for (const char* acronym : acronyms) {
+            const std::string a(acronym);
+            if (upper == a) {
+                word = a;
+            } else if ((upper == a + "S") && ((a == "AOV") || (a == "ID") || (a == "UV"))) {
+                word = a + "s";
+            }
+        }
+        out += word;
+    }
+
+    return out;
+}
+
 // What a delegate declares: its settings, and the namespaces of its render settings prim attributes.
 struct Declared {
     RenderSettingsKnobs::DescriptorList list;
@@ -679,14 +718,14 @@ RenderSettingsKnobs::validateGroups(const Curated& curated,
     taken.insert("Settings");
     taken.insert("OtherSettings");
     for (const CuratedSetting& c : curated.settings) {
-        taken.insert(capitalized(c.name));
+        taken.insert(RenderSettingsKnobs::scriptWord(c.name));
     }
     std::map<std::string, std::string> parents;
     for (const GroupSpec& g : curated.groups) {
         if (g.name.empty()) {
             return fail("a group has no name");
         }
-        const std::string scriptName = capitalized(g.name);
+        const std::string scriptName = RenderSettingsKnobs::scriptWord(g.name);
         if (taken.count(scriptName)) {
             return fail("group " + g.name + " has the script name of a setting or of a reserved group");
         }
@@ -804,6 +843,12 @@ RenderSettingsKnobs::scriptPrefix(const std::string& rendererId)
 }
 
 std::string
+RenderSettingsKnobs::scriptWord(const std::string& camel)
+{
+    return acronymized(camel);
+}
+
+std::string
 RenderSettingsKnobs::camelCaseFromKey(const std::string& key,
                                       bool wholeKey)
 {
@@ -844,37 +889,25 @@ RenderSettingsKnobs::labelFromScriptName(const std::string& scriptName,
     if (!prefix.empty() && (name.size() > prefix.size()) && (name.compare(0, prefix.size(), prefix) == 0)) {
         name = name.substr(prefix.size());
     }
-    std::vector<std::string> words;
-    for (std::size_t i = 0; i < name.size(); ++i) {
-        const char c = name[i];
-        const bool upper = std::isupper((unsigned char)c);
-        const bool digit = std::isdigit((unsigned char)c);
-        const char prev = (i > 0) ? name[i - 1] : '\0';
-        const bool nextLower = (i + 1 < name.size()) && std::islower((unsigned char)name[i + 1]);
-        // A one-letter word before a capitalised one, as Z in deepZTolerance; longer capital runs are acronyms,
-        // including plurals such as the IDs in objectIDs.
-        const bool pluralS = (i + 1 < name.size()) && name[i + 1] == 's' && ((i + 2 >= name.size()) || !std::islower((unsigned char)name[i + 2]));
-        const bool afterLetterWord = upper && !pluralS && std::isupper((unsigned char)prev) && nextLower && ((i < 2) || !std::isupper((unsigned char)name[i - 2]));
-        const bool startsWord = words.empty() || (upper && !std::isupper((unsigned char)prev)) || afterLetterWord || (digit && !std::isdigit((unsigned char)prev)) || (!digit && std::isdigit((unsigned char)prev));
-        if (startsWord) {
-            words.push_back(std::string());
-        }
-        words.back() += c;
-    }
-    static const char* const acronyms[] = { "AA", "AO", "BSDF", "BSSRDF", "FPS", "GI", "GPU", "ID", "MIS", "OIDN", "RDL", "UDIM", "UV" };
     std::string label;
-    for (const std::string& w : words) {
-        std::string word = capitalized(w);
-        std::string upperWord;
-        for (char c : word) {
-            upperWord += (char)std::toupper((unsigned char)c);
-        }
-        for (const char* acronym : acronyms) {
-            if (upperWord == acronym) {
-                word = upperWord;
+    for (std::size_t i = 0; i < name.size(); ++i) {
+        const unsigned char c = (unsigned char)name[i];
+        if (i > 0) {
+            const unsigned char prev = (unsigned char)name[i - 1];
+            bool split = false;
+            if (std::isupper(c)) {
+                if (std::islower(prev) || std::isdigit(prev)) {
+                    split = true;
+                } else if (std::isupper(prev) && (i + 1 < name.size()) && std::islower((unsigned char)name[i + 1])) {
+                    const bool pluralAcronym = (name[i + 1] == 's') && ((i + 2 == name.size()) || std::isupper((unsigned char)name[i + 2]) || std::isdigit((unsigned char)name[i + 2]));
+                    split = !pluralAcronym;
+                }
+            }
+            if (split) {
+                label += ' ';
             }
         }
-        label += (label.empty() ? "" : " ") + word;
+        label += (char)(label.empty() ? std::toupper(c) : c);
     }
 
     return label;
@@ -1330,10 +1363,10 @@ RenderSettingsKnobs::addRenderer(const std::string& rendererId,
                                 const std::string& disabledReason,
                                 const CuratedSetting* range) {
         if (names.count(scriptName)) {
-            scriptName = prefix + capitalized(camelCaseFromKey(key, true));
+            scriptName = prefix + RenderSettingsKnobs::scriptWord(camelCaseFromKey(key, true));
         }
         for (int n = 2; names.count(scriptName); ++n) {
-            scriptName = prefix + capitalized(camelCaseFromKey(key, true)) + std::to_string(n);
+            scriptName = prefix + RenderSettingsKnobs::scriptWord(camelCaseFromKey(key, true)) + std::to_string(n);
         }
         names.insert(scriptName);
         const bool inverted = range && range->inverted && knobDefault.IsHolding<bool>();
@@ -1410,7 +1443,7 @@ RenderSettingsKnobs::addRenderer(const std::string& rendererId,
         if (useGroups) {
             for (const GroupSpec& g : curated->groups) {
                 specs[g.name] = &g;
-                names.insert(prefix + capitalized(g.name));
+                names.insert(prefix + RenderSettingsKnobs::scriptWord(g.name));
             }
         } else if (!groupsError.empty()) {
             std::fprintf(stderr, "Render settings of %s: %s; its groups are ignored\n", rendererId.c_str(), groupsError.c_str());
@@ -1433,7 +1466,7 @@ RenderSettingsKnobs::addRenderer(const std::string& rendererId,
                 return found->second;
             }
             const GroupSpec& spec = *specs[name];
-            const std::string scriptName = prefix + capitalized(spec.name);
+            const std::string scriptName = prefix + RenderSettingsKnobs::scriptWord(spec.name);
             KnobGroupPtr group = AppManager::createKnob<KnobGroup>(_imp->holder, labelFromScriptName(scriptName, prefix));
             group->setName(scriptName);
             group->setHintToolTip(spec.tooltip);
@@ -1464,7 +1497,7 @@ RenderSettingsKnobs::addRenderer(const std::string& rendererId,
             if (leader && (kindOf(leader->knobDefault) == kindOf(knobDefault))) {
                 knobDefault = leader->knobDefault;
             }
-            addSetting(groupFor(c.group), c.key, prefix + capitalized(c.name), c.tooltip, knobDefault, delegateDefault,
+            addSetting(groupFor(c.group), c.key, prefix + RenderSettingsKnobs::scriptWord(c.name), c.tooltip, knobDefault, delegateDefault,
                        c.choices, c.follows, c.disabledReason, &c);
             handled.insert(c.key);
         }
@@ -1483,12 +1516,12 @@ RenderSettingsKnobs::addRenderer(const std::string& rendererId,
     if (!curated) {
         std::set<std::string> natural;
         for (const Descriptor* d : leftover) {
-            natural.insert(prefix + capitalized(camelCaseFromKey(d->key, false)));
+            natural.insert(prefix + RenderSettingsKnobs::scriptWord(camelCaseFromKey(d->key, false)));
         }
         std::vector<const Descriptor*> unclaimed;
         for (const Descriptor* d : leftover) {
             const std::string group = classifyKey(d->key);
-            if (!group.empty() && !natural.count(prefix + capitalized(group)) && !names.count(prefix + capitalized(group))) {
+            if (!group.empty() && !natural.count(prefix + RenderSettingsKnobs::scriptWord(group)) && !names.count(prefix + RenderSettingsKnobs::scriptWord(group))) {
                 classified[group].push_back(d);
             } else {
                 unclaimed.push_back(d);
@@ -1502,7 +1535,7 @@ RenderSettingsKnobs::addRenderer(const std::string& rendererId,
         if (members == classified.end()) {
             continue;
         }
-        const std::string scriptName = prefix + capitalized(groupName);
+        const std::string scriptName = prefix + RenderSettingsKnobs::scriptWord(groupName);
         names.insert(scriptName);
         KnobGroupPtr group = AppManager::createKnob<KnobGroup>(_imp->holder, labelFromScriptName(scriptName, prefix));
         group->setName(scriptName);
@@ -1512,7 +1545,7 @@ RenderSettingsKnobs::addRenderer(const std::string& rendererId,
         first = false;
         for (const Descriptor* d : members->second) {
             std::map<std::string, std::string>::const_iterator off = disabled.find(d->key);
-            addSetting(group, d->key, prefix + capitalized(camelCaseFromKey(d->key, false)), descriptorTooltip(d->key, d->name), d->defaultValue, d->defaultValue,
+            addSetting(group, d->key, prefix + RenderSettingsKnobs::scriptWord(camelCaseFromKey(d->key, false)), descriptorTooltip(d->key, d->name), d->defaultValue, d->defaultValue,
                        std::vector<Choice>(), std::string(), (off == disabled.end()) ? std::string() : off->second, nullptr);
             handled.insert(d->key);
         }
@@ -1530,7 +1563,7 @@ RenderSettingsKnobs::addRenderer(const std::string& rendererId,
             page->addKnob(other);
         }
         std::map<std::string, std::string>::const_iterator off = disabled.find(d.key);
-        addSetting(other, d.key, prefix + capitalized(camelCaseFromKey(d.key, false)), descriptorTooltip(d.key, d.name), d.defaultValue, d.defaultValue,
+        addSetting(other, d.key, prefix + RenderSettingsKnobs::scriptWord(camelCaseFromKey(d.key, false)), descriptorTooltip(d.key, d.name), d.defaultValue, d.defaultValue,
                    std::vector<Choice>(), std::string(), (off == disabled.end()) ? std::string() : off->second, nullptr);
         handled.insert(d.key);
     }

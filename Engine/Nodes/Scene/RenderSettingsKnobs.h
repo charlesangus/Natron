@@ -192,6 +192,9 @@ public:
     // "cyclesMaxDiffuseBounce" with prefix "cycles" -> "Max Diffuse Bounce".
     static std::string labelFromScriptName(const std::string& scriptName, const std::string& prefix);
 
+    // "aoBounces" -> "AOBounces": the part of a script name after its prefix, capitalised, acronyms in capitals.
+    static std::string scriptWord(const std::string& camel);
+
     // "cycles:integrator:max_diffuse_bounce" -> "maxDiffuseBounce".
     static std::string camelCaseFromKey(const std::string& key, bool wholeKey);
 

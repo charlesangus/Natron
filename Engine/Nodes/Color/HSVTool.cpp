@@ -50,10 +50,10 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 
-// Pixels darker or greyer than this carry too noisy a hue for Set Src from Rectangle.
+// Pixels darker or greyer than this carry too noisy a hue for Set Src From Rectangle.
 const double kMinSaturation = 0.1;
 const double kMinValue = 0.1;
-// The rolloff Set Src from Rectangle sets, as a fraction of the range it measured.
+// The rolloff Set Src From Rectangle sets, as a fraction of the range it measured.
 const double kRectangleRolloff = 0.5;
 
 #ifdef NATRON_HAVE_GPU
@@ -312,7 +312,7 @@ HSVToolOp::createKnobs(KnobHolder* knobHolder,
         size = knob;
     }
     {
-        KnobButtonPtr knob = AppManager::createKnob<KnobButton>(knobHolder, EffectInstance::tr("Set Src from Rectangle").toStdString());
+        KnobButtonPtr knob = AppManager::createKnob<KnobButton>(knobHolder, EffectInstance::tr("Set Src From Rectangle").toStdString());
         knob->setName(kHSVToolParamSetSrcFromRectangle);
         knob->setHintToolTip(EffectInstance::tr("Set the Src color and ranges and the adjustments from the colors of the source image within the selection rectangle and the Dst Color.").toStdString());
         knob->setEvaluateOnChange(false);
@@ -396,7 +396,7 @@ HSVToolOp::createKnobs(KnobHolder* knobHolder,
     {
         KnobBoolPtr knob = AppManager::createKnob<KnobBool>(knobHolder, EffectInstance::tr("No Upper Limit").toStdString());
         knob->setName(kHSVToolParamBrightnessRangeOpen);
-        knob->setHintToolTip(EffectInstance::tr("Select every brightness above the lower end of Brightness Range, so HDR values are selected. Setting Src Color or Set Src from Rectangle turns this off.").toStdString());
+        knob->setHintToolTip(EffectInstance::tr("Select every brightness above the lower end of Brightness Range, so HDR values are selected. Setting Src Color or Set Src From Rectangle turns this off.").toStdString());
         knob->setDefaultValue(true);
         knob->setAnimationEnabled(false);
         brightness->addKnob(knob);

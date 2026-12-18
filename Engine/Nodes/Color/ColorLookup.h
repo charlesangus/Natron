@@ -40,7 +40,7 @@
 #define PLUGIN_MAJOR_NATRON_COLORLOOKUP 1
 
 #define kColorLookupParamLookupTable "lookupTable"
-#define kColorLookupParamDisplay "backgroundDisplay"
+#define kColorLookupParamDisplay "display"
 #define kColorLookupParamUpdateHistogram "updateHistogram"
 #define kColorLookupParamSource "source"
 #define kColorLookupParamTarget "target"

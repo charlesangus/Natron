@@ -198,7 +198,7 @@ DeepKeyMix::initializeKnobs()
     page->addKnob(mix);
     _mix = mix;
 
-    KnobChoicePtr setBBox = createKnob<KnobChoice>(tr("Set BBox"));
+    KnobChoicePtr setBBox = createKnob<KnobChoice>(tr("Set Bbox"));
     setBBox->setName(kDeepKeyMixParamSetBBox);
     setBBox->setHintToolTip(tr("The output's region of definition."));
     {

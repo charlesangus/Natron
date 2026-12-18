@@ -2677,7 +2677,7 @@ Node::getUpstreamContextReadSet() const
     static const RenderContextReadSetConstPtr emptyReads = std::make_shared<const RenderContextReadSet>();
 
     // Tarjan's strongly connected components, iteratively so that a deep graph cannot overflow
-    // the stack. Expressions and Feedback LoopBegins can make the graph cyclic. An edge of a cycle
+    // the stack. Expressions and Feedback Loop Begins can make the graph cyclic. An edge of a cycle
     // can override variables, as the LoopEnd of a loop nested in a Feedback body does, so the nodes
     // of a cycle read different sets: each component is solved to its least fixed point. Every
     // node walked gets its memo, so asking each node of a graph in turn walks the graph once.

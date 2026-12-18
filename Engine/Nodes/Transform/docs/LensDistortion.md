@@ -16,7 +16,7 @@ one, as STMap expects), blue is 0, and alpha is 1 where the model has a solution
 Feeding that map to STMap reproduces the Image output.
 
 The model is defined over the reference format, which the extent knobs choose: by default the
-Source format (its region of definition under `useRoD`, or when it has no format), otherwise a
+Source format (its region of definition under `useSourceROD`, or when it has no format), otherwise a
 format, a rectangle, or the project format. `overscan` makes the output format that much larger,
 in percent of the reference width and height, split evenly between opposite sides, so that what
 the distortion pushes out of the frame is kept. The region of definition is where the edges of the

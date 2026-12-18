@@ -64,7 +64,7 @@ auditRows()
 {
     static const std::vector<KnobRow> rows = {
         { kSplineWarpParamCropToFormat, "Crop To Format", kWarp, { 1. } },
-        { kSplineWarpParamBoundaryBBox, "Boundary BBox", kWarp, { 1. } },
+        { kSplineWarpParamBoundaryBBox, "Boundary Bbox", kWarp, { 1. } },
         { kSplineWarpUIParamOutputWarped, "Output Warped", kWarp, { 1. } },
         { kSplineWarpParamAmount, "Amount", kWarp, { 1. } },
         { kSplineWarpParamLayerAmount, "Layer Amount", kWarp, { 1. } },
@@ -94,7 +94,7 @@ auditRows()
         { kSplineWarpParamSmoothness, "Smoothness", kRender, { 0. } },
         { kSplineWarpParamFieldResolution, "Field Resolution", kRender, { 8. } },
         { kResamplerParamFilterClamp, "Clamp", kRender, { 0. } },
-        { kSplineWarpParamBBox, "BBox", kRender, { 0. } },
+        { kSplineWarpParamBBox, "Bbox", kRender, { 0. } },
         { kSplineWarpParamMotionBlur, "Motion Blur", kRender, { 0. } },
         { kSplineWarpParamShutter, "Shutter", kRender, { 0.5 } },
         { kResamplerParamShutterOffset, "Shutter Offset", kRender, { (double)Resampler::eShutterOffsetStart } },

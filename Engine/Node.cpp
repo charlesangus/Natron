@@ -4499,7 +4499,7 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
         settingsPage->addKnob(onNodeDeleted);
     }
     if (_imp->effect->isWriter()) {
-        KnobStringPtr beforeFrameRender =  AppManager::createKnob<KnobString>(_imp->effect.get(), tr("Before frame render"), 1, false);
+        KnobStringPtr beforeFrameRender = AppManager::createKnob<KnobString>(_imp->effect.get(), tr("Before Frame Render"), 1, false);
 
         beforeFrameRender->setName("beforeFrameRender");
         beforeFrameRender->setHashExempt(true);
@@ -4513,7 +4513,7 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
         settingsPage->addKnob(beforeFrameRender);
         _imp->beforeFrameRender = beforeFrameRender;
 
-        KnobStringPtr beforeRender =  AppManager::createKnob<KnobString>(_imp->effect.get(), tr("Before render"), 1, false);
+        KnobStringPtr beforeRender = AppManager::createKnob<KnobString>(_imp->effect.get(), tr("Before Render"), 1, false);
         beforeRender->setName("beforeRender");
         beforeRender->setHashExempt(true);
         beforeRender->setAnimationEnabled(false);
@@ -4525,7 +4525,7 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
         settingsPage->addKnob(beforeRender);
         _imp->beforeRender = beforeRender;
 
-        KnobStringPtr afterFrameRender =  AppManager::createKnob<KnobString>(_imp->effect.get(), tr("After frame render"), 1, false);
+        KnobStringPtr afterFrameRender = AppManager::createKnob<KnobString>(_imp->effect.get(), tr("After Frame Render"), 1, false);
         afterFrameRender->setName("afterFrameRender");
         afterFrameRender->setHashExempt(true);
         afterFrameRender->setAnimationEnabled(false);
@@ -4538,7 +4538,7 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
         settingsPage->addKnob(afterFrameRender);
         _imp->afterFrameRender = afterFrameRender;
 
-        KnobStringPtr afterRender =  AppManager::createKnob<KnobString>(_imp->effect.get(), tr("After render"), 1, false);
+        KnobStringPtr afterRender = AppManager::createKnob<KnobString>(_imp->effect.get(), tr("After Render"), 1, false);
         afterRender->setName("afterRender");
         afterRender->setHashExempt(true);
         afterRender->setAnimationEnabled(false);

@@ -1557,7 +1557,7 @@ TEST_F(USDRenderNodeTest, ACameraOnlyEditFindsTheAovSpecAndAnAovTickReadsItAgain
     KnobBool* tick = nullptr;
     for (const KnobIPtr& k : settings->getKnobs()) {
         KnobBool* b = dynamic_cast<KnobBool*>(k.get());
-        if (b && (k->getName().find("Aov") != std::string::npos)) {
+        if (b && (k->getName().find("AOVs") != std::string::npos)) {
             tick = b;
             break;
         }

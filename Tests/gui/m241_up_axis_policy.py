@@ -1,6 +1,6 @@
 """USDRead's up axis and units policy in the Viewer: a Z-up centimetre file read into a Y-up metre
 project is shown as it is, with a warning, until Match Project Up Axis and Match Project Units
-convert it; Use File's Metrics For Project adopts the file's metrics instead, as one undo step.
+convert it; Use File Metrics For Project adopts the file's metrics instead, as one undo step.
 
 Graph: USDRead1 (a Z-up, 0.01 meters-per-unit box 100 x 100 x 300 units, tall along Z, generated
 under $NATRON_GUI_TEST_OUT/work) into Viewer1. The composed stage is read by flattening USDRead1 to
@@ -11,7 +11,7 @@ Checks:
     stays Z-up, 0.01, and the box is 300 units tall along Z;
  2. both toggles on: no warning; the stage is Y-up, 1 meter per unit, and the box stands 3 units
     tall along Y, 1 x 1 across; the viewport changes;
- 3. toggles off, then Use File's Metrics For Project: the project is Z / 0.01, the warning clears and
+ 3. toggles off, then Use File Metrics For Project: the project is Z / 0.01, the warning clears and
     the viewport grid changes; Edit > Undo puts the project back to Y / 1.
 
 Screenshots: m241_uncorrected.png, m241_corrected.png, m241_file_metrics.png (full window), each with
@@ -212,7 +212,7 @@ try:
         report("NOTE corrected bounds %r" % (bounds,))
         check(near(bounds[0], (0, 0, -1)) and near(bounds[1], (1, 3, 0)), "corrected: the box stands 3 m tall along Y, 1 m across (%r)" % (bounds,))
 
-        # 3. Use File's Metrics For Project, then undo.
+        # 3. Use File Metrics For Project, then undo.
         match_up_axis.setValue(False)
         match_units.setValue(False)
         ok = yield ("until", lambda: "up axis is Z" in message(), POLL_TIMEOUT_S)
@@ -221,9 +221,9 @@ try:
         before = crop()
         use_file_metrics.trigger()
         QApplication.processEvents()
-        check(project_up_axis.getValue() == 1, "Use File's Metrics For Project sets the project to Z (%r)" % project_up_axis.getValue())
+        check(project_up_axis.getValue() == 1, "Use File Metrics For Project sets the project to Z (%r)" % project_up_axis.getValue())
         check(abs(project_meters_per_unit.getValue() - 0.01) < 1e-12,
-              "Use File's Metrics For Project sets the project to 0.01 (%r)" % project_meters_per_unit.getValue())
+              "Use File Metrics For Project sets the project to 0.01 (%r)" % project_meters_per_unit.getValue())
         ok = yield ("until", lambda: message() == "" and crop() is not None and corrected is not None and crop() != corrected, POLL_TIMEOUT_S)
         after = crop()
         metric = differing(corrected, after)
@@ -231,8 +231,8 @@ try:
                % (metric, corrected.size() if corrected is not None else None, after.size() if after is not None else None))
         if not ok:
             save_failure_crops("m241_file_metrics_failed", corrected, after)
-        check(message() == "", "Use File's Metrics For Project clears the warning (%r)" % message())
-        check(ok, "Use File's Metrics For Project flips the grid to Z: the viewport differs from the corrected Y-up crop (differing pixels %r)" % metric)
+        check(message() == "", "Use File Metrics For Project clears the warning (%r)" % message())
+        check(ok, "Use File Metrics For Project flips the grid to Z: the viewport differs from the corrected Y-up crop (differing pixels %r)" % metric)
         yield ("sleep", SETTLE_MS)
         save_shots("m241_file_metrics")
         check(edit_undo(), "Edit > Undo is enabled after the button")

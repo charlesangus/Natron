@@ -69,7 +69,7 @@ auto-keying on, adding or moving a correspondence sets a key at the current fram
 **Boundaries and feather:** with at least one boundary, nothing outside every boundary's feather
 moves. Inside a boundary's curve the warp is whole; between the curve and its feather points it
 eases to nothing along the curve's Feather Fall-off.
-A boundary with no feather cuts the warp off at the curve. Boundary BBox (on by default) holds the
+A boundary with no feather cuts the warp off at the curve. Boundary Bbox (on by default) holds the
 Source format's edges still without masking anything, so the warp fades toward them but the image
 edges stay put. Boundary Curve Resolution is the distance, in full-resolution pixels, between
 samples along each boundary's feather and the format's edges.

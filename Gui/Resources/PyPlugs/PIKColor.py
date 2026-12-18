@@ -288,7 +288,7 @@ def createInstance(app,group):
     lastNode.setColor(0.48, 0.66, 1)
     groupClamp2 = lastNode
 
-    param = lastNode.getParam("maximumEnable")
+    param = lastNode.getParam("enableMaximum")
     if param is not None:
         param.setValue(False)
         del param
@@ -457,12 +457,12 @@ def createInstance(app,group):
         param.setValue(0, 3)
         del param
 
-    param = lastNode.getParam("minClampToEnable")
+    param = lastNode.getParam("enableMinClampTo")
     if param is not None:
         param.setValue(True)
         del param
 
-    param = lastNode.getParam("maxClampToEnable")
+    param = lastNode.getParam("enableMaxClampTo")
     if param is not None:
         param.setValue(True)
         del param
@@ -978,7 +978,7 @@ def createInstance(app,group):
         param.setValue(0, 1)
         del param
 
-    param = lastNode.getParam("expandRoD")
+    param = lastNode.getParam("expandROD")
     if param is not None:
         param.setValue(False)
         del param
@@ -1011,7 +1011,7 @@ def createInstance(app,group):
         param.setValue(-2, 1)
         del param
 
-    param = lastNode.getParam("expandRoD")
+    param = lastNode.getParam("expandROD")
     if param is not None:
         param.setValue(False)
         del param

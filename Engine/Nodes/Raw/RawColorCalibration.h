@@ -56,15 +56,15 @@
 #define kRawColorCalibrationParamAdaptation "adaptation"
 #define kRawColorCalibrationParamApproxCct "approxCct"
 #define kRawColorCalibrationParamIlluminant "illuminant"
-#define kRawColorCalibrationParamFluorescent "illumFluo"
-#define kRawColorCalibrationParamLed "illumLed"
+#define kRawColorCalibrationParamFluorescent "fSource"
+#define kRawColorCalibrationParamLed "LEDSource"
 #define kRawColorCalibrationParamTemperature "temperature"
-#define kRawColorCalibrationParamHue "illumHue"
-#define kRawColorCalibrationParamChroma "illumChroma"
-#define kRawColorCalibrationParamX "illumX"
-#define kRawColorCalibrationParamY "illumY"
-#define kRawColorCalibrationParamGamut "gamut"
-#define kRawColorCalibrationParamClip "clip"
+#define kRawColorCalibrationParamHue "hue"
+#define kRawColorCalibrationParamChroma "chroma"
+#define kRawColorCalibrationParamX "illuminantX"
+#define kRawColorCalibrationParamY "illuminantY"
+#define kRawColorCalibrationParamGamut "gamutCompression"
+#define kRawColorCalibrationParamClip "clipNegativeRGB"
 #define kRawColorCalibrationParamVersion "saturationVersion"
 
 // The rows of the R, G, B, colorfulness, brightness and gray pages: a slider per input channel,
@@ -81,8 +81,8 @@
 #define kRawColorCalibrationParamPreset "preset"
 #define kRawColorCalibrationParamApplyPreset "applyPreset"
 
-// The Area Color Mapping group of the CAT tab.
-#define kRawColorCalibrationGroupSpot "areaMapping"
+// The Spot group of the CAT tab.
+#define kRawColorCalibrationGroupSpot "spot"
 #define kRawColorCalibrationParamSpotMode "spotMode"
 #define kRawColorCalibrationParamSpotUseMixing "spotUseMixing"
 #define kRawColorCalibrationParamSpotInput "spotInput"
@@ -93,9 +93,9 @@
 #define kRawColorCalibrationParamSpotSize "spotSize"
 #define kRawColorCalibrationParamPick "pick"
 
-// The Calibrate With a Color Checker group, below the tabs. The corners are the chart's guides
+// The Checker group, below the tabs. The corners are the chart's guides
 // (its white dots), in pixels of the input.
-#define kRawColorCalibrationGroupChecker "colorChecker"
+#define kRawColorCalibrationGroupChecker "checker"
 #define kRawColorCalibrationParamCheckerChart "checkerChart"
 #define kRawColorCalibrationParamCheckerOptimize "checkerOptimize"
 #define kRawColorCalibrationParamCheckerPatchScale "checkerPatchScale"
@@ -111,13 +111,13 @@
 #define kRawColorCalibrationParamValidate "validate"
 
 // The tabs.
-#define kRawColorCalibrationTabCat "catTab"
-#define kRawColorCalibrationTabRed "redTab"
-#define kRawColorCalibrationTabGreen "greenTab"
-#define kRawColorCalibrationTabBlue "blueTab"
-#define kRawColorCalibrationTabColorfulness "colorfulnessTab"
-#define kRawColorCalibrationTabBrightness "brightnessTab"
-#define kRawColorCalibrationTabGray "grayTab"
+#define kRawColorCalibrationTabCat "CAT"
+#define kRawColorCalibrationTabRed "red"
+#define kRawColorCalibrationTabGreen "green"
+#define kRawColorCalibrationTabBlue "blue"
+#define kRawColorCalibrationTabColorfulness "saturation"
+#define kRawColorCalibrationTabBrightness "lightness"
+#define kRawColorCalibrationTabGray "grey"
 
 NATRON_NAMESPACE_ENTER
 
@@ -318,11 +318,11 @@ struct RawColorCalibrationOp {
     void createPresetKnobs(KnobHolder* holder,
                            const KnobPagePtr& page);
 
-    // The Area Color Mapping group, at the end of the CAT tab.
+    // The Spot group, at the end of the CAT tab.
     void createSpotKnobs(KnobHolder* holder,
                          const KnobGroupPtr& tab);
 
-    // The Calibrate With a Color Checker group, on page below the tabs as darktable has it below
+    // The Checker group, on page below the tabs as darktable has it below
     // its notebook, so it stays in view on every tab.
     void createCheckerKnobs(KnobHolder* holder,
                             const KnobPagePtr& page);
@@ -405,7 +405,7 @@ public:
     /**
      * @brief Reads the source at full scale over the chart, fits the illuminant and the channel
      * mix that map it onto the chart's references (_extract_color_checker()), and writes them
-     * as _commit_profile_callback() does, with Override File Defaults on, in one undo step. The
+     * as _commit_profile_callback() does, with Override on, in one undo step. The
      * quality report goes in the Report knob. False, changing nothing but the report, when there
      * is no source or the chart cannot be read.
      **/
@@ -445,11 +445,11 @@ private:
     virtual ImageMetadata deriveOutputMetadata(double time,
                                                ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
-    // While Override File Defaults is off the CAT knobs show the source's defaults and are
+    // While Override is off the CAT knobs show the source's defaults and are
     // disabled; the adaptation is disabled while the illuminant is the camera's.
     void refreshEnabled();
 
-    // reload_defaults() into the knobs, while Override File Defaults is off.
+    // reload_defaults() into the knobs, while Override is off.
     void showSourceDefaults();
 
     // The camera illuminant is offered for a raw source only (or while it is the value).
@@ -496,7 +496,7 @@ private:
     void showCheckerReport(const std::string& report);
 
     // _auto_set_illuminant() on the last picked mean: measure writes the target, correction the
-    // custom illuminant, with Override File Defaults on.
+    // custom illuminant, with Override on.
     void applySpot(double time,
                    ViewIdx view,
                    bool oneUndoStep);
@@ -505,7 +505,7 @@ private:
     // _spot_settings_changed_callback() does.
     void onSpotSettingsChanged(ValueChangedReasonEnum reason);
 
-    // Every param of settings into the knobs, with Override File Defaults on.
+    // Every param of settings into the knobs, with Override on.
     void writeSettings(const RawColorCalibrationMath::Settings& settings);
 
     // The knobs' visibility, enabled state, labels and warnings after writing params.

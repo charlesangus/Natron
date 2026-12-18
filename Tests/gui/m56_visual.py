@@ -833,7 +833,7 @@ try:
         """UV Offset's expanded U and V boxes sit together, and its dimension switch lines up with
         UV Scale's at the row's end."""
         switches = {}
-        for knob in ("uvOffset", "uvScale"):
+        for knob in ("UVOffset", "UVScale"):
             _l, fields = knob_widgets(panel, knob)
             spins = [f for f in fields if gt.class_name(f) == "SpinBox"]
             if not check(bool(spins), "IDistort: found the %s spin boxes" % knob):
@@ -844,11 +844,11 @@ try:
             if not check(bool(twos), "IDistort: found the %s dimension switch" % knob):
                 return
             switches[knob] = twos[0]
-            if knob == "uvOffset" and len(spins) >= 2:
+            if knob == "UVOffset" and len(spins) >= 2:
                 spins.sort(key=lambda w: left_in(panel, w))
                 gap = left_in(panel, spins[1]) - right_in(panel, spins[0])
                 check(gap <= px(24), "IDistort: the U and V boxes sit together (gap %d px)" % gap)
-        a, b = right_in(panel, switches["uvOffset"]), right_in(panel, switches["uvScale"])
+        a, b = right_in(panel, switches["UVOffset"]), right_in(panel, switches["UVScale"])
         check(abs(a - b) <= ALIGN_TOLERANCE,
               "IDistort: the UV Offset and UV Scale dimension switches share a right edge (%d vs %d)" % (a, b))
 

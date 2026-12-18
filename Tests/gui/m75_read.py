@@ -272,16 +272,16 @@ try:
         report("NOTE panel labels top to bottom: %r" % rows)
         labels = [t for t, _ in rows]
         check(not any("rame rate" in l or "FPS" in l for l in labels), "no frame rate or custom FPS label on the panel")
-        order = ["Filename", "Proxy", "First Frame", "Last Frame", "Colorspace", "OCIO Context"]
+        order = ["Filename", "Proxy", "First Frame", "Last Frame", "Colorspace", "Ocio Context"]
         ys = [first_y(rows, n) for n in order]
-        check(all(y is not None for y in ys) and ys == sorted(ys), "Filename, Proxy, frame range, Colorspace, OCIO Context run top to bottom (%r)" % list(zip(order, ys)))
+        check(all(y is not None for y in ys) and ys == sorted(ys), "Filename, Proxy, frame range, Colorspace, Ocio Context run top to bottom (%r)" % list(zip(order, ys)))
         sliders = [w for w in panel.findChildren(QWidget) if gt.class_name(w) == "ScaleSliderQt" and w.isVisible()]
         fy, ly = first_y(rows, "First Frame"), first_y(rows, "Last Frame")
         near = [w for w in sliders if fy is not None and ly is not None and fy - 10 <= w.mapTo(panel, w.rect().topLeft()).y() <= ly + 30]
         check(not near, "First Frame and Last Frame have no slider (%d slider(s) in the panel)" % len(sliders))
         screen_crop("m75-read-panel.png", global_rect(panel))
 
-        check(read.getParam("ocioContext") is not None, "the OCIO Context group exists")
+        check(read.getParam("ocioContext") is not None, "the Ocio Context group exists")
         toggles = [w for w in panel.findChildren(QLabel) if gt.class_name(w) == "GroupBoxLabel" and w.isVisible()]
         require(len(toggles) == 1, "the panel has one group toggle (%d)" % len(toggles))
         click(toggles[0])
@@ -289,7 +289,7 @@ try:
         rows = panel_rows(panel)
         report("NOTE labels with the Context group open: %r" % rows)
         names = [t.rstrip(":") for t, _ in rows]
-        check(all(("Context Key %d" % n) in names and ("Context Value %d" % n) in names for n in range(1, 5)), "Context Key 1..4 and Context Value 1..4 are shown in the Context group")
+        check(all(("Context Key%d" % n) in names and ("Context Value%d" % n) in names for n in range(1, 5)), "Context Key1..4 and Context Value1..4 are shown in the Context group")
         screen_crop("m75-read-panel-context.png", global_rect(panel))
 
         combo = knob_combo(panel, first_y(rows, "Colorspace"))

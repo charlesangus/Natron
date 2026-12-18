@@ -366,9 +366,9 @@ TEST_F(RenderSettingsKnobsTest, NamesAndLabels)
     EXPECT_EQ(std::string("cyclesIntegratorSeed"), RenderSettingsKnobs::camelCaseFromKey("cycles:integrator:seed", true));
     EXPECT_EQ(std::string("enableTinyPrimCulling"), RenderSettingsKnobs::camelCaseFromKey("enableTinyPrimCulling", false));
     EXPECT_EQ(std::string("Max Diffuse Bounce"), RenderSettingsKnobs::labelFromScriptName("cyclesMaxDiffuseBounce", "cycles"));
-    EXPECT_EQ(std::string("AO Bounces"), RenderSettingsKnobs::labelFromScriptName("cyclesAoBounces", "cycles"));
+    EXPECT_EQ(std::string("AO Bounces"), RenderSettingsKnobs::labelFromScriptName("cyclesAOBounces", "cycles"));
     EXPECT_EQ(std::string("Enable OIDN"), RenderSettingsKnobs::labelFromScriptName("moonrayEnableOIDN", "moonray"));
-    EXPECT_EQ(std::string("BSDF Samples"), RenderSettingsKnobs::labelFromScriptName("moonrayBsdfSamples", "moonray"));
+    EXPECT_EQ(std::string("BSDF Samples"), RenderSettingsKnobs::labelFromScriptName("moonrayBSDFSamples", "moonray"));
     EXPECT_EQ(std::string("Cycles Settings"), RenderSettingsKnobs::labelFromScriptName("cyclesSettings", ""));
     EXPECT_EQ(std::string("Deep Z Tolerance"), RenderSettingsKnobs::labelFromScriptName("moonrayDeepZTolerance", "moonray"));
     EXPECT_EQ(std::string("Object IDs"), RenderSettingsKnobs::labelFromScriptName("moonrayObjectIDs", "moonray"));
@@ -543,7 +543,7 @@ TEST_F(RenderSettingsKnobsTest, GroupTablesAreChecked)
     unknown.settings.push_back(curatedSetting("test:x", "x", "nowhere"));
     EXPECT_FALSE(RenderSettingsKnobs::validateGroups(unknown, &error));
 
-    EXPECT_EQ(std::string("GI Bounces"), RenderSettingsKnobs::labelFromScriptName("cyclesGiBounces", "cycles"));
+    EXPECT_EQ(std::string("GI Bounces"), RenderSettingsKnobs::labelFromScriptName("cyclesGIBounces", "cycles"));
 }
 
 // Groups are made in the order settings first need them, nest under their parent, start in

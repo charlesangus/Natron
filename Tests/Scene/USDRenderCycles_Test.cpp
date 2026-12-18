@@ -1646,18 +1646,18 @@ const std::map<std::string, std::string>&
 cyclesScriptNames()
 {
     static const std::map<std::string, std::string> names = {
-        { "cycles:integrator:aa_samples", "cyclesAaSamples" },
+        { "cycles:integrator:aa_samples", "cyclesAASamples" },
         { "cycles:integrator:adaptive_min_samples", "cyclesAdaptiveMinSamples" },
         { "cycles:integrator:adaptive_threshold", "cyclesAdaptiveThreshold" },
-        { "cycles:integrator:ao_additive_factor", "cyclesAoAdditiveFactor" },
-        { "cycles:integrator:ao_bounces", "cyclesAoBounces" },
-        { "cycles:integrator:ao_distance", "cyclesAoDistance" },
-        { "cycles:integrator:ao_factor", "cyclesAoFactor" },
+        { "cycles:integrator:ao_additive_factor", "cyclesAOAdditiveFactor" },
+        { "cycles:integrator:ao_bounces", "cyclesAOBounces" },
+        { "cycles:integrator:ao_distance", "cyclesAODistance" },
+        { "cycles:integrator:ao_factor", "cyclesAOFactor" },
         { "cycles:integrator:caustics_reflective", "cyclesCausticsReflective" },
         { "cycles:integrator:caustics_refractive", "cyclesCausticsRefractive" },
         { "cycles:integrator:custom_pixel_jitter_sample", "cyclesCustomPixelJitterSample" },
         { "cycles:integrator:denoise_start_sample", "cyclesDenoiseStartSample" },
-        { "cycles:integrator:denoise_use_gpu", "cyclesDenoiseUseGpu" },
+        { "cycles:integrator:denoise_use_gpu", "cyclesDenoiseUseGPU" },
         { "cycles:integrator:denoiser_passes", "cyclesDenoiserPasses" },
         { "cycles:integrator:denoiser_prefilter", "cyclesDenoiserPrefilter" },
         { "cycles:integrator:denoiser_quality", "cyclesDenoiserQuality" },
@@ -1695,7 +1695,7 @@ cyclesScriptNames()
         { "cycles:integrator:use_glossy", "cyclesUseGlossy" },
         { "cycles:integrator:use_guiding", "cyclesUseGuiding" },
         { "cycles:integrator:use_guiding_direct_light", "cyclesUseGuidingDirectLight" },
-        { "cycles:integrator:use_guiding_mis_weights", "cyclesUseGuidingMisWeights" },
+        { "cycles:integrator:use_guiding_mis_weights", "cyclesUseGuidingMISWeights" },
         { "cycles:integrator:use_indirect_light", "cyclesUseIndirectLight" },
         { "cycles:integrator:use_light_tree", "cyclesUseLightTree" },
         { "cycles:integrator:use_pixel_jitter", "cyclesUsePixelJitter" },
@@ -1758,22 +1758,22 @@ cyclesLayout()
 {
     static const std::vector<CyclesGroupLayout> layout = {
         { "cyclesSampling", "cycles", true, { "cyclesSamples", "cyclesUseAdaptiveSampling", "cyclesAdaptiveThreshold", "cyclesAdaptiveMinSamples", "cyclesTimeLimit", "cyclesSeed" } },
-        { "cyclesDenoise", "cycles", false, { "cyclesUseDenoise", "cyclesDenoiserType", "cyclesDenoiserQuality", "cyclesDenoiserPrefilter", "cyclesDenoiserPasses", "cyclesDenoiseStartSample", "cyclesDenoiserUpscaleFactor", "cyclesDenoiseUseGpu", "cyclesDenoisingPassFollowReflections", "cyclesDenoisingPassUseAlbedoRoughnessWeighting" } },
-        { "cyclesLightPaths", "cycles", true, { "cyclesBounces", "cyclesClamping", "cyclesCaustics", "cyclesFastGi" } },
+        { "cyclesDenoise", "cycles", false, { "cyclesUseDenoise", "cyclesDenoiserType", "cyclesDenoiserQuality", "cyclesDenoiserPrefilter", "cyclesDenoiserPasses", "cyclesDenoiseStartSample", "cyclesDenoiserUpscaleFactor", "cyclesDenoiseUseGPU", "cyclesDenoisingPassFollowReflections", "cyclesDenoisingPassUseAlbedoRoughnessWeighting" } },
+        { "cyclesLightPaths", "cycles", true, { "cyclesBounces", "cyclesClamping", "cyclesCaustics", "cyclesFastGI" } },
         { "cyclesBounces", "cyclesLightPaths", false, { "cyclesMaxBounce", "cyclesMaxDiffuseBounce", "cyclesMaxGlossyBounce", "cyclesMaxTransmissionBounce", "cyclesMaxVolumeBounce", "cyclesTransparentMaxBounce" } },
         { "cyclesClamping", "cyclesLightPaths", false, { "cyclesSampleClampDirect", "cyclesSampleClampIndirect" } },
         { "cyclesCaustics", "cyclesLightPaths", false, { "cyclesCausticsReflective", "cyclesCausticsRefractive", "cyclesFilterGlossy" } },
-        { "cyclesFastGi", "cyclesLightPaths", false, { "cyclesAoBounces", "cyclesAoFactor", "cyclesAoDistance", "cyclesAoAdditiveFactor" } },
+        { "cyclesFastGI", "cyclesLightPaths", false, { "cyclesAOBounces", "cyclesAOFactor", "cyclesAODistance", "cyclesAOAdditiveFactor" } },
         { "cyclesLights", "cycles", false, { "cyclesMatchLightLevels", "cyclesUseLightTree", "cyclesLightSamplingThreshold" } },
         { "cyclesVolumes", "cycles", false, { "cyclesVolumeRayMarching", "cyclesVolumeMaxSteps", "cyclesVolumeStepRate" } },
         { "cyclesSubdivision", "cycles", false, { "cyclesSubdivisionSurfaces", "cyclesDicingRate", "cyclesMaxSubdivisionLevel", "cyclesAdaptiveSpace", "cyclesDicingCamera" } },
-        { "cyclesPathGuiding", "cycles", false, { "cyclesUseGuiding", "cyclesDeterministicGuiding", "cyclesUseSurfaceGuiding", "cyclesSurfaceGuidingProbability", "cyclesUseVolumeGuiding", "cyclesVolumeGuidingProbability", "cyclesGuidingTrainingSamples", "cyclesUseGuidingDirectLight", "cyclesUseGuidingMisWeights", "cyclesGuidingDistributionType", "cyclesGuidingDirectionalSamplingType", "cyclesGuidingRoughnessThreshold" } },
+        { "cyclesPathGuiding", "cycles", false, { "cyclesUseGuiding", "cyclesDeterministicGuiding", "cyclesUseSurfaceGuiding", "cyclesSurfaceGuidingProbability", "cyclesUseVolumeGuiding", "cyclesVolumeGuidingProbability", "cyclesGuidingTrainingSamples", "cyclesUseGuidingDirectLight", "cyclesUseGuidingMISWeights", "cyclesGuidingDistributionType", "cyclesGuidingDirectionalSamplingType", "cyclesGuidingRoughnessThreshold" } },
         { "cyclesLightContributions", "cycles", false, { "cyclesUseDirectLight", "cyclesUseIndirectLight", "cyclesUseDiffuse", "cyclesUseGlossy", "cyclesUseTransmission", "cyclesUseEmission" } },
         { "cyclesFilm", "cycles", false, { "cyclesExposure", "cyclesFilterType", "cyclesFilterWidth", "cyclesTransparent", "cyclesTransparentGlass", "cyclesTransparentRoughnessThreshold", "cyclesUseApproximateShadowCatcher" } },
         { "cyclesPasses", "cycles", false, { "cyclesMistStart", "cyclesMistDepth", "cyclesMistFalloff", "cyclesCryptomattePasses", "cyclesCryptomatteDepth", "cyclesPassAlphaThreshold" } },
         { "cyclesDeep", "cycles", false, { "cyclesDeepMergeDistance", "cyclesVolumeCompression", "cyclesDeepMaxSamples", "cyclesDeepAlphaCull", "cyclesDeepOcclusionCutoff", "cyclesDeepWorkingSamples", "cyclesDeepPeel" } },
         { "cyclesWorld", "cycles", false, { "cyclesUseShader", "cyclesVisibility", "cyclesLightgroup" } },
-        { "cyclesAdvanced", "cycles", false, { "cyclesSamplingPattern", "cyclesScramblingDistance", "cyclesAaSamples", "cyclesMinBounce", "cyclesTransparentMinBounce", "cyclesUsePixelJitter", "cyclesUseCustomPixelJitterSample", "cyclesCustomPixelJitterSample", "cyclesSampleSubset" } },
+        { "cyclesAdvanced", "cycles", false, { "cyclesSamplingPattern", "cyclesScramblingDistance", "cyclesAASamples", "cyclesMinBounce", "cyclesTransparentMinBounce", "cyclesUsePixelJitter", "cyclesUseCustomPixelJitterSample", "cyclesCustomPixelJitterSample", "cyclesSampleSubset" } },
         { "cyclesSampleSubset", "cyclesAdvanced", false, { "cyclesSampleOffset", "cyclesUseSampleSubset", "cyclesSampleSubsetOffset", "cyclesSampleSubsetLength" } },
     };
 
@@ -1855,7 +1855,7 @@ TEST_F(USDRenderCyclesTest, KnobsAreLaidOutInGroups)
         EXPECT_EQ(expected.open, group->getValue()) << expected.group;
         EXPECT_EQ(expected.children, knobNames(group->getChildren())) << expected.group;
     }
-    EXPECT_EQ(std::string("Fast GI"), groups["cyclesFastGi"]->getLabel());
+    EXPECT_EQ(std::string("Fast GI"), groups["cyclesFastGI"]->getLabel());
 }
 
 // The table's types and defaults are the delegate's, and each menu sends Cycles' own enum values

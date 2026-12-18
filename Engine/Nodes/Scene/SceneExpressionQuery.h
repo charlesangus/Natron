@@ -23,6 +23,7 @@
 #include "Global/Macros.h"
 
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -255,6 +256,13 @@ void abortReading(const Node* node);
 
 // How many queries findOrStart() started still run on a worker, aborted ones included. For tests.
 std::size_t getNumRunning();
+
+/**
+ * @brief Called on the worker after each run of a query findOrStart() started, before the outcome
+ * is reported, including the reruns of a query whose node's hash moved meanwhile. An empty
+ * function removes it. For tests.
+ **/
+void setRunHookForTesting(const std::function<void()>& hook);
 
 /**
  * @brief Makes mayNotBlock() true on the main thread for its life, for code that runs an

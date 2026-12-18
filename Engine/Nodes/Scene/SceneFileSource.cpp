@@ -90,6 +90,14 @@ makeUnwalkedDigest()
 
     return h.finalize();
 }
+
+std::atomic<std::uint64_t>&
+deferredWalkCount()
+{
+    static std::atomic<std::uint64_t> count(0);
+
+    return count;
+}
 } // anonymous namespace
 
 SceneFileSource::SceneFileSource()
@@ -318,6 +326,7 @@ SceneFileSource::walk(const std::string& path)
             if (_loadCount == loadCount) {
                 _stale.insert(_stale.end(), stale.begin(), stale.end());
             }
+            deferredWalkCount().fetch_add(1);
 
             return eWalkDeferred;
         }
@@ -367,6 +376,12 @@ walkDelayMilliseconds()
     return delay;
 }
 } // anonymous namespace
+
+std::uint64_t
+SceneFileSource::getDeferredWalkCount()
+{
+    return deferredWalkCount().load();
+}
 
 std::chrono::milliseconds
 SceneFileSource::getWalkDelay()

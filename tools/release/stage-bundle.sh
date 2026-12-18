@@ -919,6 +919,10 @@ section "Verifying the staged tree resolves against itself"
 section "Verifying the staged binaries start"
 "$CHECK_STARTUP" "$STAGE_DIR"
 
+# After the start-up check, so the renderer it runs is known to start. Never fails the stage.
+section "Rendering the lens thumbnails"
+"$SCRIPT_DIR/stage-lens-thumbnails.sh" "$BUILD_DIR" "$STAGE_DIR" "$SOURCE_DIR"
+
 section "Staging complete: $STAGE_DIR"
 section_end
 echo "==> Total staging time ${SECONDS}s"

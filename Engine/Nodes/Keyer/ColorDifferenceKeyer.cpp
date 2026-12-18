@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cstddef>
+#include <cstdint>
 #include <list>
 #include <memory>
 #include <string>
@@ -49,6 +50,12 @@
 #include "Engine/Project.h"
 #include "Engine/ProjectColorManagement.h"
 #include "Engine/RectD.h"
+
+#ifdef NATRON_HAVE_GPU
+#include <span>
+
+#include "Engine/Gpu/GpuRecord.h"
+#endif
 
 NATRON_NAMESPACE_ENTER
 
@@ -87,6 +94,59 @@ enum ScreenTypeEnum {
     eScreenTypeGreen,
     eScreenTypePick
 };
+
+#ifdef NATRON_HAVE_GPU
+// Mirrors the parameter block of Kernels/colordifferencekeyer.slang, word for word.
+struct ColorDifferenceKeyerGpuView {
+    uint32_t offset;
+    uint32_t stride;
+    int32_t x1;
+    int32_t y1;
+    int32_t x2;
+    int32_t y2;
+    uint32_t comps;
+};
+
+struct ColorDifferenceKeyerGpuParams {
+    uint32_t screenType;
+    uint32_t flags;
+    float redWeight;
+    float blueGreenWeight;
+    float screenRange;
+    float luminanceLevel;
+    float screen[3];
+    float luma[3];
+    float insideReplaceColor[3];
+    uint32_t insideComponent;
+    uint32_t outsideComponent;
+    uint32_t insideReplace;
+    ColorDifferenceKeyerGpuView screenView;
+    ColorDifferenceKeyerGpuView insideView;
+    ColorDifferenceKeyerGpuView outsideView;
+};
+static_assert(sizeof(ColorDifferenceKeyerGpuView) == 7 * 4, "the kernel reads a view as 7 words");
+static_assert(sizeof(ColorDifferenceKeyerGpuParams) == 39 * 4, "the kernel reads 39 words");
+static_assert(offsetof(ColorDifferenceKeyerGpuParams, luminanceLevel) == 5 * 4, "cdLoad() reads the luminance level at word 5");
+static_assert(offsetof(ColorDifferenceKeyerGpuParams, screen) == 6 * 4, "cdLoad() reads the screen colour at word 6");
+static_assert(offsetof(ColorDifferenceKeyerGpuParams, luma) == 9 * 4, "cdLoad() reads the luma weights at word 9");
+static_assert(offsetof(ColorDifferenceKeyerGpuParams, insideReplaceColor) == 12 * 4, "cdLoad() reads the replace colour at word 12");
+static_assert(offsetof(ColorDifferenceKeyerGpuParams, insideComponent) == 15 * 4, "cdLoad() reads the inside component at word 15");
+static_assert(offsetof(ColorDifferenceKeyerGpuParams, insideReplace) == 17 * 4, "cdLoad() reads the replace mode at word 17");
+static_assert(offsetof(ColorDifferenceKeyerGpuParams, screenView) == 18 * 4, "cdLoad() reads the Screen view at word 18");
+static_assert(offsetof(ColorDifferenceKeyerGpuParams, insideView) == 25 * 4, "cdLoad() reads the Inside Mask view at word 25");
+static_assert(offsetof(ColorDifferenceKeyerGpuParams, outsideView) == 32 * 4, "cdLoad() reads the Outside Mask view at word 32");
+
+const uint32_t kGpuFlagLuminanceMatch = 1u;
+const uint32_t kGpuFlagLuminanceLevelEnable = 2u;
+const uint32_t kGpuFlagAutolevels = 4u;
+const uint32_t kGpuFlagKeepYellow = 8u;
+const uint32_t kGpuFlagKeepCyan = 16u;
+const uint32_t kGpuFlagKeepMagenta = 32u;
+const uint32_t kGpuFlagScreenSubtraction = 64u;
+const uint32_t kGpuFlagHasScreen = 128u;
+const uint32_t kGpuFlagHasInside = 256u;
+const uint32_t kGpuFlagHasOutside = 512u;
+#endif // NATRON_HAVE_GPU
 } // anonymous namespace
 
 struct ColorDifferenceKeyerSettings {
@@ -138,6 +198,28 @@ struct ColorDifferenceKeyerSettings {
 };
 
 namespace {
+// The screen colour keyed against without a Screen input.
+void
+fixedScreenColor(const ColorDifferenceKeyerSettings& s,
+                 float out[3])
+{
+    out[0] = out[1] = out[2] = 0.f;
+    switch (s.screenType) {
+    case eScreenTypeGreen:
+        out[eColorDifferenceChannelGreen] = 1.f;
+        break;
+    case eScreenTypePick:
+        for (int c = 0; c < 3; ++c) {
+            out[c] = s.screenColor[c];
+        }
+        break;
+    case eScreenTypeBlue:
+    default:
+        out[eColorDifferenceChannelBlue] = 1.f;
+        break;
+    }
+}
+
 // fg and screen are RGB; out receives RGBA.
 void
 keyPixel(const ColorDifferenceKeyerSettings& s,
@@ -248,6 +330,55 @@ isFloatImage(const ImagePtr& image)
 {
     return !image || (image->getBitDepth() == eImageBitDepthFloat);
 }
+
+#ifdef NATRON_HAVE_GPU
+// The float index of pixel (x, y) of v, false when the view does not fit the kernel's 32-bit
+// indices.
+bool
+gpuFloatIndex(const GpuImageView& v,
+              int x,
+              int y,
+              uint32_t* index)
+{
+    const uint64_t base = v.byteOffset / sizeof(float);
+    const uint64_t rows = (uint64_t)std::max(0, v.bounds.height());
+
+    if (base + rows * (uint64_t)v.rowStrideFloats > UINT32_MAX) {
+        return false;
+    }
+    *index = (uint32_t)(base + (uint64_t)(y - v.bounds.y1) * v.rowStrideFloats + (uint64_t)(x - v.bounds.x1) * v.nComps);
+
+    return true;
+}
+
+bool
+hasGpuPixels(const GpuImageView& v)
+{
+    return v.buffer && !v.bounds.isNull();
+}
+
+// A view without a buffer packs as empty bounds, which the kernel reads as zero.
+bool
+packGpuView(const GpuImageView& v,
+            ColorDifferenceKeyerGpuView* out)
+{
+    *out = ColorDifferenceKeyerGpuView();
+    if (!hasGpuPixels(v)) {
+        return true;
+    }
+    if (!gpuFloatIndex(v, v.bounds.x1, v.bounds.y1, &out->offset)) {
+        return false;
+    }
+    out->stride = (uint32_t)v.rowStrideFloats;
+    out->x1 = v.bounds.x1;
+    out->y1 = v.bounds.y1;
+    out->x2 = v.bounds.x2;
+    out->y2 = v.bounds.y2;
+    out->comps = (uint32_t)v.nComps;
+
+    return true;
+}
+#endif // NATRON_HAVE_GPU
 
 void
 lockImage(const ImagePtr& image,
@@ -739,21 +870,8 @@ ColorDifferenceKeyer::renderOp(const RenderActionArgs& args,
     lockImage(outside, &outsideLocked);
     const bool hasScreen = bool(getInput(kColorDifferenceKeyerInputScreen));
 
-    float unitScreen[3] = { 0.f, 0.f, 0.f };
-    switch (settings.screenType) {
-    case eScreenTypeGreen:
-        unitScreen[eColorDifferenceChannelGreen] = 1.f;
-        break;
-    case eScreenTypePick:
-        for (int c = 0; c < 3; ++c) {
-            unitScreen[c] = settings.screenColor[c];
-        }
-        break;
-    case eScreenTypeBlue:
-    default:
-        unitScreen[eColorDifferenceChannelBlue] = 1.f;
-        break;
-    }
+    float unitScreen[3];
+    fixedScreenColor(settings, unitScreen);
 
     const auto row = [&](const RowIO& io) {
         const int nComps = io.nComps;
@@ -799,9 +917,129 @@ ColorDifferenceKeyer::renderOp(const RenderActionArgs& args,
 } // ColorDifferenceKeyer::renderOp
 
 bool
-ColorDifferenceKeyer::canRenderOpOnGpu(const GpuQuery& /*query*/) const
+ColorDifferenceKeyer::canRenderOpOnGpu(const GpuQuery& query) const
 {
+#ifdef NATRON_HAVE_GPU
+    if ((query.bitDepth != eImageBitDepthFloat) || (query.nComps != 4) || !canRunStagesGpu(resolveGpuPlan(query), query)) {
+        return false;
+    }
+    const int further[] = { kColorDifferenceKeyerInputScreen, kColorDifferenceKeyerInputInsideMask, kColorDifferenceKeyerInputOutsideMask };
+    for (int inputNb : further) {
+        ImageLayerDesc layer;
+        if (resolveInputLayer(inputNb, query.time, query.view, &layer) && ((layer.getNumComponents() < 1) || (layer.getNumComponents() > 4))) {
+            return false;
+        }
+    }
+
+    return true;
+#else
+    Q_UNUSED(query);
+
     return false;
+#endif
 }
+
+bool
+ColorDifferenceKeyer::getOpGpuInputLayer(int inputNb,
+                                         const ImageLayerDesc& plane,
+                                         double time,
+                                         ViewIdx view,
+                                         ImageLayerDesc* layer) const
+{
+    if ((inputNb != kColorDifferenceKeyerInputScreen) && (inputNb != kColorDifferenceKeyerInputInsideMask) && (inputNb != kColorDifferenceKeyerInputOutsideMask)) {
+        stageGpuInputLayer(*this, inputNb, plane, time, view, layer);
+
+        return true;
+    }
+    // renderOp() reads these in the layer they resolve to, whatever plane it renders.
+    *layer = plane;
+    ImageLayerDesc resolved;
+    if (resolveInputLayer(inputNb, time, view, &resolved) && (resolved.getNumComponents() > 0)) {
+        *layer = resolved;
+    }
+
+    return true;
+}
+
+StatusEnum
+ColorDifferenceKeyer::renderOpGpu(const GpuRenderArgs& args)
+{
+#ifdef NATRON_HAVE_GPU
+    const GpuQuery& query = args.query;
+    if (!canRenderOpOnGpu(query)) {
+        return eStatusFailed;
+    }
+
+    ColorDifferenceKeyerSettings settings;
+    readSettings(query.time, query.view, &settings);
+
+    const StagePlan plan = resolveGpuPlan(query);
+    GpuRenderArgs cropped = args;
+    const int sourceInput = plan.sourceInput;
+    if ((sourceInput >= 0) && (sourceInput < (int)cropped.inputs.size())) {
+        // Cropped to the Source's region of definition, outside which renderOp() reads zero.
+        if (!stageGpuInputView(*this, args, sourceInput, &cropped.inputs[sourceInput])) {
+            return eStatusFailed;
+        }
+    }
+
+    // As renderOp() fetches them: the Screen whenever it resolves, a mask only when its component
+    // reads it. A connected Screen without pixels is a black screen, while a mask without an image
+    // reads 0 whatever its component.
+    enum {
+        eViewScreen = 0,
+        eViewInside,
+        eViewOutside,
+        eViewCount
+    };
+    GpuImageView views[eViewCount];
+    const auto stage = [&](int inputNb, GpuImageView* view) -> bool {
+        ImageLayerDesc layer;
+
+        return !resolveInputLayer(inputNb, query.time, query.view, &layer) || stageGpuInputView(*this, args, inputNb, view);
+    };
+    if (!stage(kColorDifferenceKeyerInputScreen, &views[eViewScreen])) {
+        return eStatusFailed;
+    }
+    if ((settings.insideComponent != eKeyerMaskNone) && !stage(kColorDifferenceKeyerInputInsideMask, &views[eViewInside])) {
+        return eStatusFailed;
+    }
+    if ((settings.outsideComponent != eKeyerMaskNone) && !stage(kColorDifferenceKeyerInputOutsideMask, &views[eViewOutside])) {
+        return eStatusFailed;
+    }
+
+    ColorDifferenceKeyerGpuParams params = ColorDifferenceKeyerGpuParams();
+    params.screenType = (uint32_t)settings.screenType;
+    params.flags = (settings.luminanceMatch ? kGpuFlagLuminanceMatch : 0u) | (settings.luminanceLevelEnable ? kGpuFlagLuminanceLevelEnable : 0u) | (settings.autolevels ? kGpuFlagAutolevels : 0u)
+        | (settings.keepYellow ? kGpuFlagKeepYellow : 0u) | (settings.keepCyan ? kGpuFlagKeepCyan : 0u) | (settings.keepMagenta ? kGpuFlagKeepMagenta : 0u)
+        | (settings.screenSubtraction ? kGpuFlagScreenSubtraction : 0u) | (getInput(kColorDifferenceKeyerInputScreen) ? kGpuFlagHasScreen : 0u)
+        | (hasGpuPixels(views[eViewInside]) ? kGpuFlagHasInside : 0u) | (hasGpuPixels(views[eViewOutside]) ? kGpuFlagHasOutside : 0u);
+    params.redWeight = settings.redWeight;
+    params.blueGreenWeight = settings.blueGreenWeight;
+    params.screenRange = settings.screenRange;
+    params.luminanceLevel = settings.luminanceLevel;
+    fixedScreenColor(settings, params.screen);
+    for (int c = 0; c < 3; ++c) {
+        params.luma[c] = settings.luma[c];
+        params.insideReplaceColor[c] = settings.insideReplaceColor[c];
+    }
+    params.insideComponent = (uint32_t)settings.insideComponent;
+    params.outsideComponent = (uint32_t)settings.outsideComponent;
+    params.insideReplace = (uint32_t)settings.insideReplace;
+    if (!packGpuView(views[eViewScreen], &params.screenView) || !packGpuView(views[eViewInside], &params.insideView) || !packGpuView(views[eViewOutside], &params.outsideView)) {
+        return eStatusFailed;
+    }
+
+    PixelKernelGpu op;
+    op.kernel = (int)gpu::GpuKernelId::colordifferencekeyer_wrapped;
+    op.setParams(params);
+
+    return recordStagesGpuKernelInputs(plan, cropped, op, std::span<const GpuImageView>(views, eViewCount));
+#else
+    Q_UNUSED(args);
+
+    return eStatusFailed;
+#endif
+} // ColorDifferenceKeyer::renderOpGpu
 
 NATRON_NAMESPACE_EXIT

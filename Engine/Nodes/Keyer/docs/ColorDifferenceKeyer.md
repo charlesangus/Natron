@@ -1,6 +1,14 @@
 # ColorDifferenceKeyer
 
-Tolerance: none recorded.
+Tolerance:
+
+| Node (ID) | Class | Test constant | Notes |
+|---|---|---|---|
+| ColorDifferenceKeyer, GPU | arithmetic | `ParityTolerance::arithmetic()` | every screen type, autolevels, luminance match and level, Screen and mask inputs, mix |
+
+The kernel ports the CPU maths statement for statement in float, marks every
+intermediate `precise` and divides with `divideRounded`, so the GPU differs from
+the CPU only by the rounding of fused or reordered operations.
 
 ColorDifferenceKeyer is a colour-difference keyer in the scene-linear working
 space. Luminances use the working space's luma weights
@@ -9,7 +17,9 @@ clamped except the mask inputs, so foreground values above 1 or below 0 pass
 through the key, the screen subtraction and the replace colours. The alpha is
 not clamped either: a foreground more saturated than the screen goes below 0.
 
-The node renders on the CPU only (`Tests/Native/NativeColorDifferenceKeyer_Test.cpp`).
+The node renders on the CPU (`Tests/Native/NativeColorDifferenceKeyer_Test.cpp`)
+and on the GPU for a float RGBA output
+(`Tests/Native/NativeColorDifferenceKeyerGpu_Test.cpp`).
 
 Sources: openfx-misc https://github.com/charlesangus/openfx-misc.git commit
 eb4cb39ce25d2e8527469d056bedcda9ffbee216, `PIK/PIK.cpp` (the colour-difference

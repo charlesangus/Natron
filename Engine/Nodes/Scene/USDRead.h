@@ -59,6 +59,9 @@
 NATRON_NAMESPACE_ENTER
 
 struct SceneLayerEdit;
+namespace SceneClips {
+struct AuthorArgs;
+}
 
 /**
  * @brief Reads a USD file (.usd, .usda, .usdc, .usdz) or, through USD's Alembic file-format
@@ -77,6 +80,10 @@ struct SceneLayerEdit;
  * Initial Draw sets the draw rules its output carries for the file's top-level prims, the ones
  * the file defines at its root. They tell viewers how to draw those prims; the layer and the
  * stack hash are the same whatever they say.
+ *
+ * With Sequence on, File is a frame-number pattern: the layer sublayers the sequence's template
+ * file in its place and authors the sequence as value clips (SceneClips) on an over of the clip
+ * prim, the file numbered n showing at frame n - frame offset.
  **/
 class USDRead
     : public NativeEffectBase {
@@ -163,6 +170,12 @@ private:
      **/
     void stampClosure();
 
+    /**
+     * @brief The file the node reads its scene graph from: File, or with Sequence on, the
+     * sequence's template file. Empty with *errorMessage set when Sequence names none.
+     **/
+    std::string getSourcePath(std::string* errorMessage) const;
+
     // Once a closed scene's stale layers are gone: keys the node on the files as they are now.
     void rekeyAfterTeardown();
 
@@ -176,6 +189,7 @@ private:
                      bool matchUpAxis,
                      bool matchUnits,
                      const SceneLoadSetPtr& loadSet,
+                     const std::shared_ptr<const SceneClips::AuthorArgs>& clips,
                      std::string* errorMessage);
 
     KnobFileWPtr _filename;

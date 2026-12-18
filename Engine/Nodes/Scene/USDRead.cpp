@@ -26,6 +26,8 @@
 #include "USDRead.h"
 
 #include <algorithm>
+#include <functional>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
@@ -41,8 +43,11 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/SceneClips.h"
 #include "Engine/Nodes/Scene/SceneFileSource.h"
+#include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
@@ -153,6 +158,12 @@ struct USDRead::Implementation {
     std::string rootPrimsPath;
     U64 rootPrimsDigest = 0;
     RootPrims rootPrims;
+    SceneClips::Knobs clips;
+    // The warnings of the last clip authoring, and the sequence they are about: a layer the memo
+    // returns without authoring it again still shows them.
+    std::mutex clipWarningsMutex;
+    U64 clipWarningsKey = 0;
+    std::vector<std::string> clipWarnings;
 
     Implementation()
         : sourceDigest(0)
@@ -252,8 +263,10 @@ USDRead::initializeKnobs()
     KnobFilePtr filename = createKnob<KnobFile>(tr("File"));
 
     filename->setName(kUSDReadParamFile);
-    filename->setHintToolTip(tr("The USD file (.usd, .usda, .usdc, .usdz) or Alembic file (.abc) to read."));
+    filename->setHintToolTip(tr("The USD file (.usd, .usda, .usdc, .usdz) or Alembic file (.abc) to read. With Sequence on, "
+                                "a frame-number pattern naming a numbered sequence of them, such as shot.####.usd."));
     filename->setFileExtensions({ "usd", "usda", "usdc", "usdz", "abc" });
+    filename->setOpensSequences();
     page->addKnob(filename);
     _filename = filename;
 
@@ -271,11 +284,13 @@ USDRead::initializeKnobs()
     frameOffset->setName(kUSDReadParamFrameOffset);
     frameOffset->setHintToolTip(tr("Frames added to the project frame before it is converted to the file's timecode: "
                                    "frame f reads the file at (f + offset) x the file's time codes per second / the "
-                                   "project frame rate."));
+                                   "project frame rate. With Sequence on, frame f shows the file numbered f + offset."));
     frameOffset->setAnimationEnabled(false);
     frameOffset->setDefaultValue(0.);
     page->addKnob(frameOffset);
     _frameOffset = frameOffset;
+
+    _imp->clips.create(this, page, true, false, tr("Empty is the Clip Prim Path."));
 
     KnobBoolPtr matchUpAxis = createKnob<KnobBool>(tr("Match Project Up Axis"));
     matchUpAxis->setName(kUSDReadParamMatchUpAxis);
@@ -445,16 +460,29 @@ void
 USDRead::refreshUseFileMetricsEnabled()
 {
     KnobButtonPtr useFileMetrics = _useFileMetrics.lock();
-    KnobFilePtr filename = _filename.lock();
+    std::string error;
 
     if (useFileMetrics) {
-        useFileMetrics->setAllDimensionsEnabled(filename && !filename->getSingleFilePath().empty());
+        useFileMetrics->setAllDimensionsEnabled(!getSourcePath(&error).empty());
     }
+}
+
+std::string
+USDRead::getSourcePath(std::string* errorMessage) const
+{
+    KnobFilePtr filename = _filename.lock();
+
+    if (!_imp->clips.isOn()) {
+        return filename ? filename->getSingleFilePath() : std::string();
+    }
+
+    return _imp->clips.getTemplatePath(SceneNodeAuthoring::getAnchoredFilePath(filename), errorMessage);
 }
 
 void
 USDRead::onKnobsLoaded()
 {
+    _imp->clips.refreshVisibility();
     refreshUseFileMetricsEnabled();
     refreshInitialDrawKnobs();
 }
@@ -462,8 +490,8 @@ USDRead::onKnobsLoaded()
 void
 USDRead::useFileMetricsForProject()
 {
-    KnobFilePtr filename = _filename.lock();
-    const std::string path = filename ? filename->getSingleFilePath() : std::string();
+    std::string sourceError;
+    const std::string path = getSourcePath(&sourceError);
     AppInstancePtr app = getApp();
     ProjectPtr project = app ? app->getProject() : ProjectPtr();
 
@@ -514,6 +542,10 @@ USDRead::knobChanged(KnobI* k,
     KnobFilePtr filename = _filename.lock();
     KnobButtonPtr useFileMetrics = _useFileMetrics.lock();
     KnobChoicePtr initialDraw = _initialDraw.lock();
+    AppInstancePtr app = getApp();
+    ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    // A loaded project keeps the range it was saved with.
+    const bool loading = project && project->isLoadingProject();
 
     if (initialDraw && (k == initialDraw.get())) {
         refreshInitialDrawKnobs();
@@ -521,8 +553,24 @@ USDRead::knobChanged(KnobI* k,
         return true;
     }
     if (filename && (k == filename.get())) {
+        if (_imp->clips.isOn() && !loading) {
+            _imp->clips.setRangeFromDisk(SceneNodeAuthoring::getAnchoredFilePath(filename));
+        }
         refreshUseFileMetricsEnabled();
         stampClosure();
+
+        return true;
+    }
+    if (_imp->clips.owns(k)) {
+        KnobBoolPtr sequence = _imp->clips.sequence.lock();
+        if (sequence && (k == sequence.get()) && sequence->getValue() && !loading) {
+            _imp->clips.setRangeFromDisk(SceneNodeAuthoring::getAnchoredFilePath(filename));
+        }
+        _imp->clips.refreshVisibility();
+        if (_imp->clips.movesTemplate(k)) {
+            refreshUseFileMetricsEnabled();
+            stampClosure();
+        }
 
         return true;
     }
@@ -534,11 +582,34 @@ USDRead::knobChanged(KnobI* k,
     if (!reload || (k != reload.get())) {
         return false;
     }
+    const bool sequenceOn = _imp->clips.isOn();
+    const std::string pattern = sequenceOn ? SceneNodeAuthoring::getAnchoredFilePath(filename) : std::string();
+    const std::vector<SceneClips::FrameFile> framesBefore = sequenceOn ? SceneClips::listFrames(pattern) : std::vector<SceneClips::FrameFile>();
+    if (sequenceOn) {
+        // The clip files a stage has read are reloaded in place; the others are read fresh when a
+        // stage first reads them.
+        std::vector<PXR_NS::SdfLayerRefPtr> clipLayers;
+        for (const SceneClips::FrameFile& frame : framesBefore) {
+            PXR_NS::SdfLayerHandle open = PXR_NS::SdfLayer::Find(frame.path);
+            if (open) {
+                clipLayers.push_back(PXR_NS::SdfLayerRefPtr(open));
+            }
+        }
+        if (!clipLayers.empty()) {
+            const std::weak_ptr<EffectInstance> self = weak_from_this();
+            SceneOps::requestFileLayerReload(SceneOps::withoutStalePendingLayers(clipLayers), [this, self](bool ok, const std::string& error) {
+                if (!ok && self.lock()) {
+                    setPersistentMessage(eMessageTypeError, tr("Reload failed: %1").arg(QString::fromStdString(error)).toStdString());
+                }
+            });
+        }
+    }
     // The node's hash moves once the layers hold the new content, which may be after this
     // returns: a render keyed by the new hash must not read the old layers. inCall is set while
     // this call runs: a reload that ends inside it leaves the render to the Reload bracket.
     const std::shared_ptr<bool> inCall = std::make_shared<bool>(true);
-    _imp->source.reload(filename ? filename->getSingleFilePath() : std::string(), weak_from_this(), [this, inCall](bool ok, const std::string& error, const std::vector<std::string>& reloaded) {
+    std::string sourceError;
+    _imp->source.reload(getSourcePath(&sourceError), weak_from_this(), [this, inCall, sequenceOn, pattern, framesBefore](bool ok, const std::string& error, const std::vector<std::string>& reloaded) {
         KnobFilePtr file = _filename.lock();
         if (!ok) {
             setPersistentMessage(eMessageTypeError, tr("Reload failed: %1").arg(QString::fromStdString(error)).toStdString());
@@ -546,6 +617,11 @@ USDRead::knobChanged(KnobI* k,
             clearPersistentMessage(false);
         }
         purgeCaches();
+        if (sequenceOn) {
+            // purgeCaches() dropped the pattern's stamp, so this lists the directory again.
+            _imp->clips.followRange(framesBefore, SceneClips::listFrames(pattern));
+            stampClosure();
+        }
         // Same as NativeRead: the Reload bracket hashed this node before purgeCaches() moved its
         // hash inputs.
         NodePtr node = getNode();
@@ -571,6 +647,11 @@ USDRead::purgeCaches()
 
     if (filename) {
         filename->invalidateFileStamp();
+    }
+    for (const KnobFilePtr& file : { _imp->clips.templateFile.lock(), _imp->clips.manifestFile.lock() }) {
+        if (file) {
+            file->invalidateFileStamp();
+        }
     }
     _imp->source.purgeStamps();
     invalidateSceneLayer();
@@ -627,9 +708,9 @@ USDRead::onEffectCreated(bool /*mayCreateFileDialog*/,
 void
 USDRead::stampClosure()
 {
-    KnobFilePtr filename = _filename.lock();
+    std::string error;
 
-    _imp->source.load(filename ? filename->getSingleFilePath() : std::string());
+    _imp->source.load(getSourcePath(&error));
     NodePtr node = getNode();
     if (node) {
         node->markHashDirty();
@@ -650,6 +731,7 @@ USDRead::authorLayer(const SceneLayerEdit& edit,
                      bool matchUpAxis,
                      bool matchUnits,
                      const SceneLoadSetPtr& loadSet,
+                     const std::shared_ptr<const SceneClips::AuthorArgs>& clips,
                      std::string* errorMessage)
 {
     // One layer per file, shared with every other consumer through USD's layer registry, and
@@ -715,6 +797,45 @@ USDRead::authorLayer(const SceneLayerEdit& edit,
         }
     }
 
+    if (clips) {
+        SceneClips::AuthorArgs clipArgs = *clips;
+        clipArgs.layer = layer;
+        if (clipArgs.clipPrimPath.IsEmpty()) {
+            clipArgs.clipPrimPath = fileLayer->GetDefaultPrimAsPath();
+            if (clipArgs.clipPrimPath.IsEmpty() && !fileLayer->GetRootPrims().empty()) {
+                clipArgs.clipPrimPath = fileLayer->GetRootPrims().front()->GetPath();
+            }
+            if (clipArgs.clipPrimPath.IsEmpty()) {
+                *errorMessage = tr("%1 has no prim to read the sequence onto; set Clip Prim Path.").arg(QString::fromStdString(path)).toStdString();
+
+                return false;
+            }
+        }
+        if (clipArgs.clipSourcePrim.IsEmpty()) {
+            clipArgs.clipSourcePrim = clipArgs.clipPrimPath;
+        }
+        clipArgs.timeCodesPerSecond = timeCodesPerSecond;
+        // Frame f shows the file numbered f + frameOffset, as it reads the template file.
+        clipArgs.stageTimeOfFrame = [frameOffset, timeCodesPerSecond, framesPerSecond](double frame) {
+            return (frame - frameOffset) * timeCodesPerSecond / framesPerSecond;
+        };
+        SceneClips::AuthorResult authored;
+        if (!SceneClips::author(clipArgs, &authored, errorMessage)) {
+            return false;
+        }
+        if (!edit.dependencies) {
+            *errorMessage = tr("USD could not keep the sequence's clip manifest.").toStdString();
+
+            return false;
+        }
+        std::shared_ptr<SceneLayerDependencies> dependencies = std::make_shared<SceneLayerDependencies>();
+        dependencies->layers.push_back(authored.manifest);
+        *edit.dependencies = dependencies;
+        std::lock_guard<std::mutex> lock(_imp->clipWarningsMutex);
+        _imp->clipWarningsKey = SceneClips::getWarningsKey(*clips, path);
+        _imp->clipWarnings = authored.warnings;
+    }
+
     _imp->source.hold(fileLayer);
     if (edit.sublayerLinks) {
         *edit.sublayerLinks = _imp->source.getLinks();
@@ -729,10 +850,50 @@ USDRead::renderScene(const SceneRenderActionArgs& args,
                      std::string* errorMessage)
 {
     KnobFilePtr filename = _filename.lock();
-    const std::string path = filename ? filename->getSingleFilePath() : std::string();
+    const bool sequenceOn = _imp->clips.isOn();
+    std::shared_ptr<SceneClips::AuthorArgs> clips;
+    if (sequenceOn) {
+        clips = std::make_shared<SceneClips::AuthorArgs>();
+        const std::string pattern = SceneNodeAuthoring::getAnchoredFilePath(filename);
+        if (pattern.empty()) {
+            *errorMessage = tr("No file sequence to read.").toStdString();
+            setPersistentMessage(eMessageTypeError, *errorMessage);
+
+            return eStatusFailed;
+        }
+        if (!SceneClips::discover(_imp->clips.getDiscoverArgs(pattern), &clips->sequence, errorMessage)) {
+            setPersistentMessage(eMessageTypeError, *errorMessage);
+
+            return eStatusFailed;
+        }
+        _imp->clips.fillAuthorArgs(clips.get());
+        KnobStringPtr clipPrimPath = _imp->clips.clipPrimPath.lock();
+        KnobStringPtr clipSourcePrim = _imp->clips.clipSourcePrim.lock();
+        const std::pair<std::string, PXR_NS::SdfPath*> primPaths[] = {
+            { clipPrimPath ? clipPrimPath->getValue() : std::string(), &clips->clipPrimPath },
+            { clipSourcePrim ? clipSourcePrim->getValue() : std::string(), &clips->clipSourcePrim },
+        };
+        for (const std::pair<std::string, PXR_NS::SdfPath*>& primPath : primPaths) {
+            if (primPath.first.empty()) {
+                continue;
+            }
+            if (!PXR_NS::SdfPath::IsValidPathString(primPath.first) || !PXR_NS::SdfPath(primPath.first).IsAbsolutePath() || !PXR_NS::SdfPath(primPath.first).IsPrimPath()) {
+                *errorMessage = tr("\"%1\" is not an absolute prim path such as /World/Prim.").arg(QString::fromStdString(primPath.first)).toStdString();
+                setPersistentMessage(eMessageTypeError, *errorMessage);
+
+                return eStatusFailed;
+            }
+            *primPath.second = PXR_NS::SdfPath(primPath.first);
+        }
+        clips->cancelled = [this]() { return aborted(); };
+    }
+    std::string sourceError;
+    const std::string path = getSourcePath(&sourceError);
 
     if (path.empty()) {
-        if (filename && !filename->getValue().empty()) {
+        if (sequenceOn) {
+            *errorMessage = sourceError.empty() ? tr("No USD file to read.").toStdString() : sourceError;
+        } else if (filename && !filename->getValue().empty()) {
             *errorMessage = tr("%1 names a frame sequence; USDRead reads a single file.").arg(QString::fromStdString(filename->getValue())).toStdString();
         } else {
             *errorMessage = tr("No USD file to read.").toStdString();
@@ -784,8 +945,12 @@ USDRead::renderScene(const SceneRenderActionArgs& args,
             args.context.reach->add(std::vector<std::string>(1, "/"));
         }
     }
-    if (!emitSceneLayer(ScenePayload(), reads, [this, path, frameOffset, matchUpAxis, matchUnits, loadSet](const SceneLayerEdit& edit, std::string* error) { return authorLayer(edit, path, frameOffset, matchUpAxis, matchUnits, loadSet, error); }, outputScene, errorMessage)) {
-        setPersistentMessage(eMessageTypeError, *errorMessage);
+    const std::shared_ptr<const SceneClips::AuthorArgs> clipArgs = clips;
+    if (!emitSceneLayer(ScenePayload(), reads, [this, path, frameOffset, matchUpAxis, matchUnits, loadSet, clipArgs](const SceneLayerEdit& edit, std::string* error) { return authorLayer(edit, path, frameOffset, matchUpAxis, matchUnits, loadSet, clipArgs, error); }, outputScene, errorMessage)) {
+        // An edit cancelled the sequence's file reads; the next evaluation reads them.
+        if (!aborted()) {
+            setPersistentMessage(eMessageTypeError, *errorMessage);
+        }
 
         return eStatusFailed;
     }
@@ -811,6 +976,14 @@ USDRead::renderScene(const SceneRenderActionArgs& args,
         }
         const QString fallback = tr(" (unauthored, USD fallback)");
         QStringList differences;
+        if (clips) {
+            std::lock_guard<std::mutex> lock(_imp->clipWarningsMutex);
+            if (_imp->clipWarningsKey == SceneClips::getWarningsKey(*clips, path)) {
+                for (const std::string& warning : _imp->clipWarnings) {
+                    differences << QString::fromStdString(warning);
+                }
+            }
+        }
         if (scene.upAxis != projectUpAxis) {
             differences << tr("The file's up axis is %1%2; the project's is %3. Match Project Up Axis converts it.")
                                .arg(upAxisName(scene.upAxis))

@@ -23,6 +23,51 @@ reading the same file are re-keyed with it.
 A file that is missing or does not parse sets a
 node error carrying USD's diagnostic, and the scene action fails.
 
+## Sequence
+
+**Sequence** reads File as a numbered sequence, `cache.####.usd` or
+`sim.%04d.abc`, played as one animated scene: a cache written as one file per
+frame, or in chunks of several frames. Turning it on, or changing File while it
+is on, sets **Start Frame** and **End Frame** to the files on disk; Reload
+follows them while they still match, so files added since are read.
+
+The scene graph comes from one file, the **Template File** (empty: the first
+file used, at Start Frame), which this node's layer sublayers as it does a single
+file. Each frame's time samples come from the file of that frame, through USD
+value clips authored on the **Clip Prim Path** (empty: the template's default
+prim, else its first root prim) in the clip set **Clip Set**. USD opens a clip
+file when a value is first read from it, so a long sequence plays without
+opening all of it, and the files stay USD's shared layers, reloaded by Reload
+like any other. Clips supply time samples only: a value a file authors only as
+a default is not read, so an attribute keeps the template's value there, and a
+file with no time samples at all draws a node warning naming it.
+
+Frame `f` shows the file numbered `f + Frame Offset`, at the time mapping above.
+
+- **Clip Source Prim** is the prim of each file whose samples the clip prim
+  reads; empty is the Clip Prim Path.
+- **Frame Step** uses every n-th file, each held until the next one used.
+- **Frames Per File** reads files numbered that many frames apart, each for that
+  many frames.
+- **Missing Frames**: a file missing from the numbering between Start Frame and
+  End Frame is an error naming its number (**Error**), or the file before it is
+  held over the gap (**Hold Previous**).
+- **Time In File**: **Automatic** starts each file's time at its first time
+  sample, wherever it sits (the first and last files are opened to find out,
+  every file when those two disagree); **Frame Number** takes a file's time at
+  its number to be its number, and opens no file for it.
+- **Manifest**, the list of attributes the clips may animate, which USD reads
+  instead of opening every file: generated from the first file (default), from
+  every file (for sequences whose files differ; opens them all), or read from
+  **Manifest File**. A generated manifest stays in memory and is never written.
+- **Loop** repeats the sequence until **Loop Until Frame**, after which the last
+  frame holds. **Loop Ends Match** leaves out each repeat's last frame but the
+  final one, for sequences whose last frame equals their first.
+
+Files whose time codes per second differ from the template's are read at the
+template's rate, with a node warning. One file matching the pattern is read as a
+one-file sequence, with a warning.
+
 ## Up axis and units
 
 The project's Up Axis and Meters Per Unit are what every Natron-authored layer

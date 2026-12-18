@@ -28,6 +28,8 @@
 
 #include "Global/Macros.h"
 
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -47,6 +49,12 @@
 
 NATRON_NAMESPACE_ENTER
 
+struct SceneLayerEdit;
+namespace SceneClips {
+struct AuthorArgs;
+struct Knobs;
+}
+
 /**
  * @brief Brings a prim of another scene into the input scene at a prim path, by a USD reference
  * or payload arc authored on that prim: the prim and its descendants compose from the source
@@ -58,6 +66,11 @@ NATRON_NAMESPACE_ENTER
  * it composes, and USDWrite writes that stack beside the file it writes. The source prim is the
  * Source Prim path when set, else the source's default prim; for the Source input, its first
  * root prim when it has no default prim.
+ *
+ * With Sequence on, File is a frame-number pattern: the arc targets the sequence's template file
+ * and the sequence is authored as value clips (SceneClips) on the prim, the file numbered n
+ * showing at frame n - Frame Offset. In Payload mode the clips are read only while the payload
+ * is loaded.
  **/
 class USDReference
     : public NativeEffectBase {
@@ -148,6 +161,16 @@ private:
                          ViewIdx view) const;
     void refreshVisibility();
     void reloadFile();
+    bool isSequence() const;
+
+    // Authors clips on path in edit's layer, for the sequence whose template file the arc targets.
+    bool authorClips(const SceneLayerEdit& edit,
+                     const SceneClips::AuthorArgs& clips,
+                     const std::string& path,
+                     const std::string& templatePath,
+                     const std::string& sourcePath,
+                     double frameOffset,
+                     std::string* errorMessage);
 
     KnobStringWPtr _primPath;
     KnobChoiceWPtr _mode;
@@ -156,6 +179,12 @@ private:
     KnobButtonWPtr _reload;
     KnobStringWPtr _sourcePrim;
     KnobBoolWPtr _instanceable;
+    std::unique_ptr<SceneClips::Knobs> _clips;
+    // The warnings of the last clip authoring, and the sequence they are about: a layer the memo
+    // returns without authoring it again still shows them.
+    std::mutex _clipWarningsMutex;
+    U64 _clipWarningsKey = 0;
+    std::vector<std::string> _clipWarnings;
 };
 
 NATRON_NAMESPACE_EXIT

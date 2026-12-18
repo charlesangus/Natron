@@ -509,6 +509,7 @@ TEST(ApplyOps, ProjectUserKnobsAddAnOrdinaryKnobBesideTheVariables)
     SetUserKnobsOp op;
     op.pagesOrder = { "rfvPage" };
     op.userPages.push_back(pageWithDouble("rfvPage", kDoubleKnob));
+    op.userPages.front().label = "Variables";
     GroupKnobChildSerialization staleVariables;
     staleVariables.isGroup = true;
     staleVariables.group.name = "rfvVariables";

@@ -218,7 +218,7 @@ TEST(GraphOpYaml, SetUserKnobsOnProject)
         op.userPages.push_back(page);
     }
     GroupKnobChildSerialization child;
-    child.knob = knobFromYaml("amount: {expr: \"frame * 2\", hasRet: false, user: {type: \"Double\", dimension: 1, label: \"Amount\", newLine: true, evaluates: true, animates: true, persistent: true, default: 0.5, range: [0, 1, 0, 1]}}");
+    child.knob = knobFromYaml("amount: {value: {expr: \"frame * 2\", hasRet: false}, user: {type: \"Double\", dimension: 1, label: \"Amount\", newLine: true, evaluates: true, animates: true, persistent: true, default: 0.5, range: [0, 1, 0, 1]}}");
     op.userPages.back().children.push_back(child);
 
     const SetUserKnobsOp decoded = std::get<SetUserKnobsOp>(roundTrip(op));

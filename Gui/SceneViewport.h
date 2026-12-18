@@ -2020,6 +2020,9 @@ public:
 
     int getTransformTool() const;
 
+    // False for the node handle tool while no node offers a handle, so that its key passes on.
+    bool offersTransformTool(int tool) const;
+
     // Translate, rotate, scale and back to translate; from the select tool, translate.
     void cycleTransformTool();
 
@@ -2477,9 +2480,6 @@ private:
      * node's has no parent space and no current prim, and without a pivot no pivot to choose.
      **/
     void syncTransformChoices();
-
-    // False for the node handle tool while no node offers a handle, so that its key passes on.
-    bool offersTransformTool(int tool) const;
 
     // Gives the node handle tool way to Select once no node offers a handle and no drag holds it.
     void leaveNodeHandleToolWithoutNode();

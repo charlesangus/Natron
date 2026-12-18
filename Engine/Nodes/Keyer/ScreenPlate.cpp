@@ -54,6 +54,15 @@
 #include "Engine/RectD.h"
 #include "Engine/RenderScale.h"
 
+#ifdef NATRON_HAVE_GPU
+#include <array>
+#include <cstdint>
+#include <span>
+
+#include "Engine/Gpu/GpuMorphology.h"
+#include "Engine/Gpu/GpuRecord.h"
+#endif
+
 NATRON_NAMESPACE_ENTER
 
 namespace {
@@ -948,10 +957,400 @@ ScreenPlate::renderOp(const RenderActionArgs& args,
     return runStagesCpu(*this, plan, args, StageRowFn(row));
 } // ScreenPlate::renderOp
 
+#ifdef NATRON_HAVE_GPU
+namespace {
+// Mirrors ScreenPlateParams in Engine/Gpu/Kernels/screenplate.slang.
+struct ScreenPlateGpuParams {
+    int32_t originX;
+    int32_t originY;
+    uint32_t width;
+    uint32_t height;
+    int32_t bufX1;
+    int32_t bufY1;
+    uint32_t bufWidth;
+    uint32_t flags;
+    uint32_t sourceOffset;
+    uint32_t sourceStride;
+    int32_t sourceX1;
+    int32_t sourceY1;
+    int32_t sourceX2;
+    int32_t sourceY2;
+    uint32_t insideOffset;
+    uint32_t insideStride;
+    int32_t insideX1;
+    int32_t insideY1;
+    int32_t insideX2;
+    int32_t insideY2;
+    float darks[3];
+    float lights[3];
+    float erodeLow;
+    float erodeHigh;
+    float level;
+};
+static_assert(sizeof(ScreenPlateGpuParams) == 116, "ScreenPlateGpuParams must match ScreenPlateParams");
+static_assert(offsetof(ScreenPlateGpuParams, flags) == 28, "ScreenPlateGpuParams must match ScreenPlateParams");
+static_assert(offsetof(ScreenPlateGpuParams, sourceOffset) == 32, "ScreenPlateGpuParams must match ScreenPlateParams");
+static_assert(offsetof(ScreenPlateGpuParams, insideOffset) == 56, "ScreenPlateGpuParams must match ScreenPlateParams");
+static_assert(offsetof(ScreenPlateGpuParams, darks) == 80, "ScreenPlateGpuParams must match ScreenPlateParams");
+static_assert(offsetof(ScreenPlateGpuParams, lights) == 92, "ScreenPlateGpuParams must match ScreenPlateParams");
+static_assert(offsetof(ScreenPlateGpuParams, erodeLow) == 104, "ScreenPlateGpuParams must match ScreenPlateParams");
+static_assert(offsetof(ScreenPlateGpuParams, level) == 112, "ScreenPlateGpuParams must match ScreenPlateParams");
+
+constexpr uint32_t kGpuFlagGreen = 1u;
+constexpr uint32_t kGpuFlagSpreads = 2u;
+constexpr uint32_t kGpuSourceCompsShift = 8u;
+constexpr uint32_t kGpuInsideCompsShift = 16u;
+
+// The bindings of every screenplate entry, in the kernel's declaration order.
+enum ScreenPlateGpuBinding {
+    eBindingSource = 0,
+    eBindingInside,
+    eBindingMatteIn,
+    eBindingMatteOut,
+    eBindingColorIn,
+    eBindingColorOut,
+    eBindingPatch,
+    eBindingSpread,
+    eBindingResult,
+    eBindingCount
+};
+
+// A view as the kernel reads it: its first pixel's float index, row stride, rect and component
+// count. A view without pixels packs as empty, which the kernel reads as zero. False when the view
+// does not fit the kernel's 32-bit indices.
 bool
-ScreenPlate::canRenderOpOnGpu(const GpuQuery& /*query*/) const
+packGpuView(const GpuImageView& v,
+            uint32_t* offset,
+            uint32_t* stride,
+            int32_t* x1,
+            int32_t* y1,
+            int32_t* x2,
+            int32_t* y2,
+            uint32_t* comps)
 {
-    return false;
+    *offset = 0;
+    *stride = 0;
+    *x1 = *y1 = *x2 = *y2 = 0;
+    *comps = 0;
+    if (!v.buffer || PassExec::isEmptyRect(v.bounds)) {
+        return true;
+    }
+    const uint64_t base = v.byteOffset / sizeof(float);
+    if ((v.nComps < 1) || (v.nComps > 4) || (base + (uint64_t)v.bounds.height() * (uint64_t)v.rowStrideFloats > UINT32_MAX)) {
+        return false;
+    }
+    *offset = (uint32_t)base;
+    *stride = (uint32_t)v.rowStrideFloats;
+    *x1 = v.bounds.x1;
+    *y1 = v.bounds.y1;
+    *x2 = v.bounds.x2;
+    *y2 = v.bounds.y2;
+    *comps = (uint32_t)v.nComps;
+
+    return true;
 }
+} // anonymous namespace
+#endif // NATRON_HAVE_GPU
+
+bool
+ScreenPlate::canRenderOpOnGpu(const GpuQuery& query) const
+{
+#ifdef NATRON_HAVE_GPU
+    if ((query.bitDepth != eImageBitDepthFloat) || (query.nComps != 4) || !canRunStagesGpu(resolveGpuPlan(query), query)) {
+        return false;
+    }
+    ImageLayerDesc layer;
+    if (resolveInputLayer(kScreenPlateInputInsideMask, query.time, query.view, &layer) && ((layer.getNumComponents() < 1) || (layer.getNumComponents() > 4))) {
+        return false;
+    }
+    ScreenPlateSettings settings;
+    readSettings(query.time, query.view, &settings);
+    const PassSizes sizes = passSizes(settings, query.mappedScale.toOfxPointD().x);
+
+    // The morphology kernel's window is bounded; a wider dilate renders on the CPU.
+    return sizes.dilateHalfWidth <= (int)gpu::kGpuMorphMaxRadius;
+#else
+    Q_UNUSED(query);
+
+    return false;
+#endif
+}
+
+bool
+ScreenPlate::getOpGpuInputLayer(int inputNb,
+                                const ImageLayerDesc& plane,
+                                double time,
+                                ViewIdx view,
+                                ImageLayerDesc* layer) const
+{
+    if (inputNb != kScreenPlateInputInsideMask) {
+        stageGpuInputLayer(*this, inputNb, plane, time, view, layer);
+
+        return true;
+    }
+    // renderOp() reads the Inside Mask in the layer it resolves to, whatever plane it renders.
+    *layer = plane;
+    ImageLayerDesc resolved;
+    if (resolveInputLayer(inputNb, time, view, &resolved) && (resolved.getNumComponents() > 0)) {
+        *layer = resolved;
+    }
+
+    return true;
+}
+
+RectI
+ScreenPlate::getOpGpuInputRoI(int inputNb,
+                              double time,
+                              ViewIdx view,
+                              const RectI& outputRect,
+                              const RenderScale& scale) const
+{
+    if ((inputNb != kScreenPlateInputSource) && (inputNb != kScreenPlateInputInsideMask)) {
+        return outputRect;
+    }
+    ScreenPlateSettings settings;
+    readSettings(time, view, &settings);
+    const int r = reach(settings, scale.toOfxPointD().x);
+
+    return RectI(outputRect.x1 - r, outputRect.y1 - r, outputRect.x2 + r, outputRect.y2 + r);
+}
+
+StatusEnum
+ScreenPlate::renderOpGpu(const GpuRenderArgs& args)
+{
+#ifdef NATRON_HAVE_GPU
+    using namespace PassExec;
+
+    const GpuQuery& query = args.query;
+    const RectI& rect = args.outputRect;
+    if (!canRenderOpOnGpu(query) || isEmptyRect(rect) || !isUsableGpuView(args.output, 4) || !args.output.bounds.contains(rect)) {
+        return eStatusFailed;
+    }
+    const StagePlan plan = resolveGpuPlan(query);
+
+    ScreenPlateSettings settings;
+    readSettings(query.time, query.view, &settings);
+    const PassSizes sizes = passSizes(settings, query.mappedScale.toOfxPointD().x);
+    const PassFilters filters(sizes);
+    const int r = reachOf(sizes, filters);
+    const RectI buffer(rect.x1 - r, rect.y1 - r, rect.x2 + r, rect.y2 + r);
+
+    GpuRenderArgs cropped = args;
+    const int sourceInput = plan.sourceInput;
+    if ((sourceInput >= 0) && (sourceInput < (int)cropped.inputs.size())) {
+        // Cropped to the Source's region of definition, outside which renderOp() reads zero.
+        if (!stageGpuInputView(*this, args, sourceInput, &cropped.inputs[sourceInput])) {
+            return eStatusFailed;
+        }
+    }
+    GpuImageView source;
+    GpuImageView inside;
+    ImageLayerDesc layer;
+    if (resolveInputLayer(kScreenPlateInputSource, query.time, query.view, &layer) && !stageGpuInputView(*this, args, kScreenPlateInputSource, &source)) {
+        return eStatusFailed;
+    }
+    if (resolveInputLayer(kScreenPlateInputInsideMask, query.time, query.view, &layer) && !stageGpuInputView(*this, args, kScreenPlateInputInsideMask, &inside)) {
+        return eStatusFailed;
+    }
+
+    ScreenPlateGpuParams params = ScreenPlateGpuParams();
+    uint32_t sourceComps = 0;
+    uint32_t insideComps = 0;
+    if (!packGpuView(source, &params.sourceOffset, &params.sourceStride, &params.sourceX1, &params.sourceY1, &params.sourceX2, &params.sourceY2, &sourceComps)
+        || !packGpuView(inside, &params.insideOffset, &params.insideStride, &params.insideX1, &params.insideY1, &params.insideX2, &params.insideY2, &insideComps)) {
+        return eStatusFailed;
+    }
+    const bool spreads = !filters.spread.isIdentity();
+    params.bufX1 = buffer.x1;
+    params.bufY1 = buffer.y1;
+    params.bufWidth = (uint32_t)buffer.width();
+    params.flags = ((settings.screenType == (int)eScreenTypeGreen) ? kGpuFlagGreen : 0u) | (spreads ? kGpuFlagSpreads : 0u) | (sourceComps << kGpuSourceCompsShift)
+        | (insideComps << kGpuInsideCompsShift);
+    for (int c = 0; c < 3; ++c) {
+        params.darks[c] = knobValueAsFloat(settings.darks[c]);
+        params.lights[c] = knobValueAsFloat(settings.lights[c]);
+    }
+    params.erodeLow = (float)sizes.erodeLow;
+    params.erodeHigh = (float)sizes.erodeHigh;
+    params.level = knobValueAsFloat(settings.level);
+
+    gpu::GpuRecordContext& ctx = args.context;
+    const uint64_t maxFloats = std::min<uint64_t>(UINT32_MAX, ctx.maxScratchBytes() / sizeof(float));
+    const uint64_t count = (uint64_t)buffer.width() * (uint64_t)buffer.height();
+    const uint64_t resultFloats = (uint64_t)rect.width() * (uint64_t)rect.height() * 4;
+    if ((count * 4 > maxFloats) || (resultFloats > maxFloats)) {
+        return eStatusFailed;
+    }
+    const auto scratch = [&](uint64_t floats, gpu::GpuBuffer** out) -> bool {
+        return ctx.scratch(std::max<uint64_t>(floats, 1) * sizeof(float), *out) && *out;
+    };
+    // Two single-plane and two four-plane buffers over buffer, a patch plane, the result over
+    // rect, and a stand-in for the bindings a dispatch does not read.
+    gpu::GpuBuffer* matte[2] = { nullptr, nullptr };
+    gpu::GpuBuffer* color[2] = { nullptr, nullptr };
+    gpu::GpuBuffer* patch = nullptr;
+    gpu::GpuBuffer* result = nullptr;
+    gpu::GpuBuffer* standIn = nullptr;
+    if (!scratch(count, &matte[0]) || !scratch(count, &matte[1]) || !scratch(count * 4, &color[0]) || !scratch(count * 4, &color[1]) || !scratch(count, &patch)
+        || !scratch(resultFloats, &result) || !scratch(4, &standIn)) {
+        return eStatusFailed;
+    }
+
+    // Each pass ends in a barrier and is charged on its own, so a stop falls between passes.
+    const auto charge = [&](uint64_t work) -> bool {
+        ctx.computeBarrier();
+
+        return (bool)ctx.chargeWork(work);
+    };
+    const auto runPoint = [&](gpu::GpuKernelId kernel, const RectI& over, const std::array<const gpu::GpuBuffer*, eBindingCount>& bound, uint64_t workPerPixel) -> bool {
+        ScreenPlateGpuParams p = params;
+        p.originX = over.x1;
+        p.originY = over.y1;
+        p.width = (uint32_t)over.width();
+        p.height = (uint32_t)over.height();
+        std::array<const gpu::GpuBuffer*, eBindingCount> buffers = bound;
+        buffers[eBindingSource] = source.buffer ? source.buffer : standIn;
+        buffers[eBindingInside] = inside.buffer ? inside.buffer : standIn;
+        for (const gpu::GpuBuffer*& b : buffers) {
+            if (!b) {
+                b = standIn;
+            }
+        }
+        if (!ctx.dispatch(kernel, std::span<const gpu::GpuBuffer* const>(buffers.data(), buffers.size()), std::as_bytes(std::span<const ScreenPlateGpuParams>(&p, 1)), { p.width, p.height, 1u })) {
+            return false;
+        }
+
+        return charge((uint64_t)over.width() * (uint64_t)over.height() * workPerPixel);
+    };
+
+    gpu::GpuBuffer* window = nullptr;
+    const gpu::GpuBlurRect bufferRect = toGpuBlurRect(buffer);
+    if (!gpu::recordFilterWindow(ctx, bufferRect, bufferRect, 0, 0, window)) {
+        return eStatusFailed;
+    }
+    const auto plane = [&](const gpu::GpuBuffer* b, int comps) -> gpu::GpuBlurImage {
+        gpu::GpuBlurImage image;
+        image.buffer = b;
+        image.offsetFloats = 0;
+        image.bounds = bufferRect;
+        image.strideFloats = (uint32_t)(buffer.width() * comps);
+
+        return image;
+    };
+    // The CPU's blurPlanes() over the whole buffer: every row, then every column, black past the
+    // buffer's edges.
+    const auto blur = [&](const BlurKernels::LineFilter& filter, const gpu::GpuBuffer* from, const gpu::GpuBuffer* to, int comps) -> bool {
+        gpu::GpuLineBlur b;
+        b.src = plane(from, comps);
+        b.srcValid = bufferRect;
+        b.srcEdgeMode = EdgeMode::Black;
+        b.dst = plane(to, comps);
+        b.output = bufferRect;
+        b.domain = bufferRect;
+        b.window = window;
+        b.channels = (uint32_t)comps;
+        b.filterX = BlurKernels::toGpuLineFilter(filter);
+        b.filterY = b.filterX;
+        if (!gpu::recordLineBlur(ctx, b)) {
+            return false;
+        }
+
+        return charge(count * (uint64_t)comps * 2);
+    };
+
+    std::array<const gpu::GpuBuffer*, eBindingCount> bound = {};
+    bound[eBindingMatteOut] = matte[0];
+    if (!runPoint(gpu::GpuKernelId::screenplate_key, buffer, bound, 8)) {
+        return eStatusFailed;
+    }
+    int screenMatte = 0;
+    if (!filters.erode.isIdentity()) {
+        if (!blur(filters.erode, matte[0], matte[1], 1)) {
+            return eStatusFailed;
+        }
+        screenMatte = 1;
+    }
+    const int eroded = 1 - screenMatte;
+    bound = {};
+    bound[eBindingMatteIn] = matte[screenMatte];
+    bound[eBindingMatteOut] = matte[eroded];
+    bound[eBindingColorOut] = color[0];
+    if (!runPoint(gpu::GpuKernelId::screenplate_remap, buffer, bound, 8)) {
+        return eStatusFailed;
+    }
+    int premultiplied = 0;
+    if (!filters.fill.isIdentity()) {
+        if (!blur(filters.fill, color[0], color[1], 4)) {
+            return eStatusFailed;
+        }
+        premultiplied = 1;
+    }
+    const int fill = 1 - premultiplied;
+    bound = {};
+    bound[eBindingColorIn] = color[premultiplied];
+    bound[eBindingColorOut] = color[fill];
+    bound[eBindingPatch] = patch;
+    if (!runPoint(gpu::GpuKernelId::screenplate_unpremult, buffer, bound, 8)) {
+        return eStatusFailed;
+    }
+
+    // The patch matte moves between patch and the screen matte's plane, which the erode left free.
+    gpu::GpuBuffer* patchAt = patch;
+    gpu::GpuBuffer* patchSpare = matte[screenMatte];
+    if (sizes.dilateHalfWidth > 0) {
+        gpu::GpuMorphPass passes[2];
+        passes[0].half = (uint32_t)sizes.dilateHalfWidth;
+        passes[0].vertical = false;
+        passes[0].takeMax = true;
+        passes[1] = passes[0];
+        passes[1].vertical = true;
+        gpu::GpuMorphology morph;
+        morph.src = plane(patchAt, 1);
+        morph.edgeMode = EdgeMode::Black;
+        morph.dst = plane(patchSpare, 1);
+        morph.output = bufferRect;
+        morph.rod = bufferRect;
+        morph.passes = std::span<const gpu::GpuMorphPass>(passes, 2);
+        morph.channels = 1;
+        if (!gpu::recordMorphology(ctx, morph) || !charge(count * 2 * ((uint64_t)sizes.dilateHalfWidth * 2 + 1))) {
+            return eStatusFailed;
+        }
+        std::swap(patchAt, patchSpare);
+    }
+    if (!filters.patch.isIdentity()) {
+        if (!blur(filters.patch, patchAt, patchSpare, 1)) {
+            return eStatusFailed;
+        }
+        std::swap(patchAt, patchSpare);
+    }
+    // The spread blurs the filled colour into the four-plane buffer the fill blur read from.
+    if (spreads && !blur(filters.spread, color[fill], color[premultiplied], 4)) {
+        return eStatusFailed;
+    }
+
+    bound = {};
+    bound[eBindingMatteIn] = matte[eroded];
+    bound[eBindingColorIn] = color[fill];
+    bound[eBindingPatch] = patchAt;
+    bound[eBindingSpread] = spreads ? color[premultiplied] : nullptr;
+    bound[eBindingResult] = result;
+    if (!runPoint(gpu::GpuKernelId::screenplate_final, rect, bound, 16)) {
+        return eStatusFailed;
+    }
+
+    GpuImageView filtered;
+    filtered.buffer = result;
+    filtered.byteOffset = 0;
+    filtered.bounds = rect;
+    filtered.rowStrideFloats = rect.width() * 4;
+    filtered.nComps = 4;
+
+    return recordStagesGpuFinish(plan, cropped, filtered);
+#else
+    Q_UNUSED(args);
+
+    return eStatusFailed;
+#endif
+} // ScreenPlate::renderOpGpu
 
 NATRON_NAMESPACE_EXIT

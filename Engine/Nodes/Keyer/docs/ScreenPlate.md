@@ -1,7 +1,19 @@
 # ScreenPlate
 
-Tolerance: none recorded. A render window agrees with the full frame within
-Blur's IIR tolerance (`ParityTolerance::iir()`), from the Gaussian patch blur.
+Tolerance:
+
+| Node (ID) | Class | Test constant | Notes |
+|---|---|---|---|
+| ScreenPlate, GPU | IIR | `ParityTolerance::iir()` | defaults, Erode with Patch Black over the frame and an inner window, Filter off, Size 0 |
+
+The GPU path runs the CPU's passes over the same buffer, the render window grown
+by the reach. The point steps (grade and key, erode remap, unpremultiply, final
+blend) are ported statement for statement in `screenplate.slang`; the blurs and
+the dilate are the shared `blur_lines` and `morphology` dispatches. The
+tolerance comes from the recursive Gaussian and the box filters' float-float
+sums, and from the erode remap, which the CPU divides in double and the kernel
+in float. A render window also agrees with the full frame within the same
+tolerance, from the Gaussian patch blur.
 
 ScreenPlate builds a clean plate of a blue or green screen from the footage
 itself, in the scene-linear working space: the foreground is keyed out and the
@@ -9,7 +21,9 @@ holes it leaves are filled with the surrounding screen colour. Its output feeds
 the Screen input of ColorDifferenceKeyer. Nothing is clamped except the Inside
 Mask; the grade that drives the matte floors at 0.
 
-The node renders on the CPU only (`Tests/Native/NativeScreenPlate_Test.cpp`).
+The node renders on the CPU (`Tests/Native/NativeScreenPlate_Test.cpp`) and on
+the GPU (`Tests/Native/NativeScreenPlateGpu_Test.cpp`). A dilate wider than the
+morphology kernel's window renders on the CPU.
 
 Sources: openfx-misc https://github.com/charlesangus/openfx-misc.git commit
 eb4cb39ce25d2e8527469d056bedcda9ffbee216, `PIK/PIKColor.py` (the pass chain,

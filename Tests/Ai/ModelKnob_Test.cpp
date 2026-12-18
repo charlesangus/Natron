@@ -36,6 +36,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QObject>
 #include <QString>
 #include <QTemporaryDir>
 #include <QUrl>
@@ -206,6 +207,49 @@ TEST_F(ModelKnobTest, KnobsListTheTaskModelsAndDefaultToTheTaskDefault)
     ASSERT_TRUE(bool(download));
     EXPECT_EQ(download->getLabel(), "Download Model");
     EXPECT_TRUE(bool(std::dynamic_pointer_cast<KnobButton>(download)));
+}
+
+TEST_F(ModelKnobTest, DownloadModelIsDisabledWhileTheModelIsInstalled)
+{
+    NodePtr node = createModelNode();
+    ASSERT_TRUE(bool(node));
+    KnobIPtr download = node->getKnobByName("downloadModel");
+    ASSERT_TRUE(bool(download));
+    EXPECT_TRUE(download->isEnabled(0));
+
+    std::string error;
+    ASSERT_TRUE(_downloader->download(kModelA, &error)) << error;
+    EXPECT_FALSE(download->isEnabled(0));
+
+    ASSERT_TRUE(_downloader->remove(kModelA, &error)) << error;
+    EXPECT_TRUE(download->isEnabled(0));
+
+    ASSERT_TRUE(_downloader->download(kModelA, &error)) << error;
+    EXPECT_FALSE(download->isEnabled(0));
+    // A node made while the model is installed starts with the button disabled.
+    NodePtr second = createModelNode();
+    ASSERT_TRUE(bool(second));
+    KnobIPtr secondDownload = second->getKnobByName("downloadModel");
+    ASSERT_TRUE(bool(secondDownload));
+    EXPECT_FALSE(secondDownload->isEnabled(0));
+
+    ASSERT_TRUE(_downloader->remove(kModelA, &error)) << error;
+    ASSERT_TRUE(download->isEnabled(0));
+    ASSERT_TRUE(secondDownload->isEnabled(0));
+    // A download started elsewhere, as from Preferences, disables every node's button as it starts.
+    // The listener is connected after the knobs, so it runs after they have reacted.
+    bool enabledAtStart = true;
+    {
+        QObject listener;
+        QObject::connect(_downloader.get(), &ModelDownloader::started, &listener, [&](const QString& id) {
+            if (id == QString::fromLatin1(kModelA)) {
+                enabledAtStart = download->isEnabled(0) || secondDownload->isEnabled(0);
+            }
+        });
+        ASSERT_TRUE(_downloader->download(kModelA, &error)) << error;
+    }
+    EXPECT_FALSE(enabledAtStart);
+    EXPECT_FALSE(download->isEnabled(0));
 }
 
 TEST_F(ModelKnobTest, MissingModelSetsTheErrorAndInstallingClearsItOnTheNextRender)

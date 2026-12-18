@@ -29,6 +29,8 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <set>
+#include <string>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -359,8 +361,13 @@ ModelDownloader::start(const std::string& id,
         }
         jobs.push_back(std::move(job));
     }
+    std::set<std::string> joined { id };
     for (std::unique_ptr<Job>& job : jobs) {
+        joined.insert(job->ids.begin(), job->ids.end());
         launchJob(std::move(job));
+    }
+    for (const std::string& model : joined) {
+        Q_EMIT started(QString::fromStdString(model));
     }
 
     return true;

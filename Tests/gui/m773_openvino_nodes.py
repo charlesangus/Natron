@@ -12,6 +12,9 @@ Cancel: a viewer render of NeuralUpscale on a large input is stopped by an inval
 node's disable switch), and the process must stop computing within CANCEL_IDLE_S. Python cannot ask
 a node whether it is inferring, so the process's CPU time over short windows stands for it.
 
+Abort: the same lone frame render, with no playback, is stopped by the viewer's Stop and by its Pause
+(Shift+P), within CANCEL_IDLE_S too.
+
 Models land under $M773_AI_DATA_HOME (default $NATRON_GUI_TEST_OUT/m773-ai/data), so a rerun with the
 same folder skips the downloads (about 1.5 GB in all, both formats, 0.85 GB of it SegNext).
 
@@ -81,6 +84,7 @@ try:
     from PySide6.QtWidgets import QAbstractButton, QApplication, QMessageBox, QTextBrowser, QTreeWidget
 
     import NatronEngine
+    import NatronGui
     from guitest import check, report, require
 
     with open(os.path.join(gt.ROOT, "Engine", "Ai", "data", "ai_models.json")) as f:
@@ -596,13 +600,15 @@ try:
         key(gl, Qt.Key_Escape)
         check_error_log("Object Select")
 
-    def section_cancel(viewer, x):
-        gt.section("cancel")
+    def stop_render(viewer, x, label, seed, stop):
+        """Starts a viewer render of NeuralUpscale on a large input, runs stop(node) once it computes and
+        checks the process is idle within CANCEL_IDLE_S. Returns the node, or None if the render never
+        got going."""
         gt.close_all_panels()
         node = create("NeuralUpscale", x, 150)
         pick(node, "scale", "4x")
         pick(node, "model", UPSCALE_MODEL)
-        source = noise(os.path.join(WORK, "cancel-in.exr"), CANCEL_SIZE[0], CANCEL_SIZE[1], 900)
+        source = noise(os.path.join(WORK, "%s-in.exr" % label), CANCEL_SIZE[0], CANCEL_SIZE[1], seed)
         read = app.createReader(source)
         require(read is not None, "create a Read of " + source)
         read.setPosition(x, 0)
@@ -619,23 +625,23 @@ try:
             return cpu["load"]
 
         ok = yield ("until", lambda: window() is not None and window() < IDLE_CORES, POLL_TIMEOUT_S)
-        check(ok, "cancel: the process is idle before the render (%s cores)" % cpu["load"])
+        check(ok, "%s: the process is idle before the render (%s cores)" % (label, cpu["load"]))
 
         connect(viewer, 0, node)
         started = time.time()
         ok = yield ("until", lambda: (window() or 0.0) > BUSY_CORES, POLL_TIMEOUT_S)
-        check(ok, "cancel: the viewer render of NeuralUpscale computes (%.1f cores after %.1fs)" % (
-            cpu["load"] or 0.0, time.time() - started))
+        check(ok, "%s: the viewer render of NeuralUpscale computes (%.1f cores after %.1fs)" % (
+            label, cpu["load"] or 0.0, time.time() - started))
         if not ok:
-            return
+            return None
         yield ("sleep", 1000)
         busy = (window() or 0.0) > BUSY_CORES
-        check(busy, "cancel: the render is still computing a second later (%.1f cores)" % (cpu["load"] or 0.0))
+        check(busy, "%s: the render is still computing a second later (%.1f cores)" % (label, cpu["load"] or 0.0))
         if not busy:
             report("NOTE the render ended in under a second: raise CANCEL_SIZE")
-            return
+            return None
 
-        param(node, "disableNode").setValue(True)
+        stop(node)
         aborted = time.time()
         def idle_since_abort():
             # window() first: it is what advances the measurement past the change.
@@ -644,12 +650,46 @@ try:
 
         ok = yield ("until", idle_since_abort, 4 * CANCEL_IDLE_S)
         idle_after = cpu["end"] - aborted
-        check(ok and idle_after <= CANCEL_IDLE_S, "cancel: the render stops computing within %.1fs of the change "
-              "(idle after %.2fs, %.2f cores)" % (CANCEL_IDLE_S, idle_after, cpu["load"] or 0.0))
-        check(not node.getPersistentMessage(), "cancel: the aborted node shows no error (%r)" % (
-            node.getPersistentMessage(),))
+        check(ok and idle_after <= CANCEL_IDLE_S, "%s: the render stops computing within %.1fs "
+              "(idle after %.2fs, %.2f cores)" % (label, CANCEL_IDLE_S, idle_after, cpu["load"] or 0.0))
+        check(not node.getPersistentMessage(), "%s: the aborted node shows no error (%r)" % (
+            label, node.getPersistentMessage(),))
+        return node
+
+    def section_cancel(viewer, x):
+        gt.section("cancel")
+        yield from stop_render(viewer, x, "cancel", 900, lambda node: param(node, "disableNode").setValue(True))
         viewer.disconnectInput(0)
         check_error_log("cancel")
+
+    def visible_viewer_tab():
+        for tab in gt.widgets_of("ViewerTab"):
+            if tab.isVisible():
+                return tab
+        return None
+
+    def toggle_viewer_pause():
+        tab = visible_viewer_tab()
+        require(tab is not None, "a viewer tab is on screen")
+        QApplication.sendEvent(tab, QKeyEvent(QEvent.KeyPress, Qt.Key_P, Qt.ShiftModifier))
+        QApplication.sendEvent(tab, QKeyEvent(QEvent.KeyRelease, Qt.Key_P, Qt.ShiftModifier))
+        QApplication.processEvents()
+
+    def section_abort(viewer, x):
+        """A lone frame render, with no playback, is stopped by the viewer's Stop and by its Pause."""
+        gt.section("abort")
+        held = {"viewer": NatronGui.natron.getGuiInstance(app.getAppID()).getViewer(viewer.getScriptName())}
+        require(held["viewer"] is not None, "the Viewer node has a viewer")
+        yield from stop_render(viewer, x, "abort-stop", 910, lambda node: held["viewer"].pause())
+        viewer.disconnectInput(0)
+        QApplication.processEvents()
+
+        yield from stop_render(viewer, x + 150, "abort-pause", 920, lambda node: toggle_viewer_pause())
+        # Unpaused with nothing connected, so the viewer has nothing to render again.
+        viewer.disconnectInput(0)
+        QApplication.processEvents()
+        toggle_viewer_pause()
+        check_error_log("abort")
 
     def steps():
         ok = yield ("until", lambda: gt.widgets_of("NodeGraph") != [], STARTUP_TIMEOUT_S)
@@ -679,6 +719,7 @@ try:
         yield from section_flow(900)
         yield from section_object_select(viewer)
         yield from section_cancel(viewer, 1800)
+        yield from section_abort(viewer, 2100)
 
     gt.run(steps())
 except Exception:

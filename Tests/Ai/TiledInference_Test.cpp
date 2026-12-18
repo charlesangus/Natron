@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -381,4 +382,94 @@ TEST_F(AiTiledInference, AnInvalidSpecOrModelIsAnError)
     wrongScale.scale = 2;
     EXPECT_THROW(runTiled(openCpu("identity.onnx"), RectI(0, 0, 100, 100), wrongScale, packSource(3), keep(&unpacked)), AiError);
     EXPECT_EQ(0, unpacked.calls);
+}
+
+TEST(AiReflectInto, MirrorsWithoutRepeatingTheEdgePixel)
+{
+    EXPECT_EQ(10, aiReflectInto(10, 10, 15));
+    EXPECT_EQ(14, aiReflectInto(14, 10, 15));
+    EXPECT_EQ(11, aiReflectInto(9, 10, 15));
+    EXPECT_EQ(12, aiReflectInto(8, 10, 15));
+    EXPECT_EQ(13, aiReflectInto(15, 10, 15));
+    EXPECT_EQ(12, aiReflectInto(16, 10, 15));
+    // Past a whole period of the range, the mirroring repeats.
+    EXPECT_EQ(11, aiReflectInto(1, 10, 15));
+    EXPECT_EQ(13, aiReflectInto(23, 10, 15));
+    EXPECT_EQ(-3, aiReflectInto(-50, -3, -2));
+}
+
+TEST(AiReadReflectedRow, ReadsOnlyInsideTheFrameAndMirrorsTheRest)
+{
+    const RectI frame(0, 0, 5, 4);
+    std::vector<RectI> reads;
+    const AiRowReader reader = [&](int x, int y, int n, float* dst) {
+        reads.push_back(RectI(x, y, x + n, y + 1));
+        for (int i = 0; i < n; ++i) {
+            dst[2 * i] = (float)(x + i);
+            dst[2 * i + 1] = (float)y;
+        }
+    };
+
+    std::vector<float> row(9 * 2, -1.f);
+    aiReadReflectedRow(frame, -2, -1, 9, 2, reader, row.data());
+    const int expectedX[9] = { 2, 1, 0, 1, 2, 3, 4, 3, 2 };
+    for (int i = 0; i < 9; ++i) {
+        EXPECT_EQ((float)expectedX[i], row[2 * i]) << "pixel " << i;
+        EXPECT_EQ(1.f, row[2 * i + 1]) << "pixel " << i;
+    }
+
+    aiReadReflectedRow(frame, 1, 4, 3, 2, reader, row.data());
+    EXPECT_EQ(1.f, row[0]);
+    EXPECT_EQ(3.f, row[4]);
+    EXPECT_EQ(2.f, row[1]);
+
+    for (const RectI& read : reads) {
+        EXPECT_TRUE((read.x1 >= frame.x1) && (read.x2 <= frame.x2) && (read.y1 >= frame.y1) && (read.y2 <= frame.y2))
+            << read.x1 << "," << read.y1 << " to " << read.x2 << "," << read.y2;
+    }
+}
+
+TEST_F(AiTiledInference, TilesPastTheFrameEdgeCarryTheMirroredFrame)
+{
+    // A 3x3 mean with zero padding over a constant frame: only the model's own padding can move a
+    // pixel off the constant, and that happens at a tile's edge. Inside the frame, where tiles
+    // meet, the darkened edge of one tile still has a blend weight under 0.003, hence the tolerance.
+    const float seam = 2e-3f;
+    const RectI frame(-20, 10, 280, 210);
+    AiTileSpec spec;
+    spec.tile = 128;
+    spec.overlap = 16;
+    const AiTilePack packFrame = [&](const RectI& rect, Tensor& tile) {
+        const AiRowReader constant = [](int, int, int n, float* dst) {
+            std::fill(dst, dst + (std::size_t)n * 3, 0.75f);
+        };
+        std::vector<float> rgb((std::size_t)rect.width() * 3);
+        for (int row = 0; row < rect.height(); ++row) {
+            aiReadReflectedRow(frame, rect.x1, rect.y2 - 1 - row, rect.width(), 3, constant, rgb.data());
+            for (int c = 0; c < 3; ++c) {
+                for (int col = 0; col < rect.width(); ++col) {
+                    tile.at(0, c, row, col) = rgb[(std::size_t)col * 3 + c];
+                }
+            }
+        }
+    };
+
+    Unpacked clipped;
+    runTiled(openCpu("box-blur3.onnx"), frame, spec, packFrame, keep(&clipped));
+    ASSERT_EQ(1, clipped.calls);
+    EXPECT_NEAR(0.75f * 4.f / 9.f, clipped.result.at(0, 0, 0, 0), 1e-5f) << "the fixture does not darken a clipped corner";
+
+    const RectI grown(frame.x1 - spec.overlap, frame.y1 - spec.overlap, frame.x2 + spec.overlap, frame.y2 + spec.overlap);
+    Unpacked mirrored;
+    const AiTiledRunInfo info = runTiled(openCpu("box-blur3.onnx"), grown, spec, packFrame, keep(&mirrored));
+    EXPECT_GT(info.tiles, 1);
+    ASSERT_EQ(1, mirrored.calls);
+    ASSERT_EQ(grown, mirrored.outRoI);
+    for (int c = 0; c < 3; ++c) {
+        for (int y = frame.y1; y < frame.y2; ++y) {
+            for (int x = frame.x1; x < frame.x2; ++x) {
+                ASSERT_NEAR(0.75f, mirrored.result.at(0, c, grown.y2 - 1 - y, x - grown.x1), seam) << "channel " << c << " at " << x << "," << y;
+            }
+        }
+    }
 }

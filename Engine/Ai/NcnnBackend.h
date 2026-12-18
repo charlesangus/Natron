@@ -89,6 +89,18 @@ public:
      **/
     static void setGpuOpenFailureForTesting(bool fail);
 
+    // The reduced-precision switches a network opened under options is configured with.
+    struct Precision {
+        bool fp16Packed = false;
+        bool fp16Storage = false;
+        bool fp16Arithmetic = false;
+        bool fp16Uniform = false;
+        bool bf16Packed = false;
+        bool bf16Storage = false;
+    };
+
+    static Precision precisionForTesting(const AiSessionOptions& options);
+
     /**
      * @brief Whether options name a Vulkan device ncnn models open on: under Auto the hardware
      * device whose UUID is gpuUuid, otherwise the device the explicit choice and gpuIndex name.

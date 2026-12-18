@@ -3017,7 +3017,7 @@ SequenceFileDialog::teardownPreview()
         return;
     }
     /// Don't delete the viewer with the dialog: it is shared by all file dialogs.
-    viewerUI->abortRendering();
+    viewerUI->abortRendering(false);
     viewerUI->hide();
     _centerAreaLayout->removeWidget(viewerUI);
     viewerUI->setParent(NULL);

@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <set>
 #include <stdexcept>
 
 #include <QApplication>
@@ -334,14 +335,18 @@ ViewerTab::pausePlayback()
 {
     Gui* gui = getGui();
     if (!gui) {
-        abortRendering();
+        abortRendering(false);
 
         return;
     }
     const std::list<ViewerTab*> tabs = gui->getViewersList();
     std::list<ViewerTab*> playing;
+    std::set<ViewerTab*> stoppedFrameRenders;
     for (ViewerTab* tab : tabs) {
         ViewerInstance* viewer = tab->getInternalNode();
+        if (viewer && !viewer->getRenderEngine()->isDoingSequentialRender() && viewer->getRenderEngine()->hasThreadsWorking()) {
+            stoppedFrameRenders.insert(tab);
+        }
         if (viewer && viewer->getRenderEngine()->isDoingSequentialRender()) {
             // Taken before the abort: stopping, the scheduler can move the timeline back to the 2D viewer's
             // last image, depending on whether the abort beat its restart check.
@@ -354,14 +359,18 @@ ViewerTab::pausePlayback()
             playing.push_back(tab);
         }
     }
-    abortRendering();
+    // An explicit stop: a lone frame render is the oldest one, which an abort that keeps it would leave running.
+    abortRendering(false);
     for (ViewerTab* tab : playing) {
         // A pause never resumes: with a restart allowed, the render of the paused frame would play on.
         tab->getInternalNode()->getRenderEngine()->setPlaybackAutoRestartEnabled(false);
     }
     if (playing.empty()) {
         for (ViewerTab* tab : tabs) {
-            tab->renderTimelineFrameIfStale(true);
+            // Rendering the frame again would undo the stop of its render.
+            if (!stoppedFrameRenders.count(tab)) {
+                tab->renderTimelineFrameIfStale(true);
+            }
         }
     }
 }
@@ -462,7 +471,7 @@ ViewerTab::renderTimelineFrameWhereStale()
 }
 
 void
-ViewerTab::abortRendering()
+ViewerTab::abortRendering(bool keepOldestRender)
 {
     if (_imp->play_Forward_Button) {
         _imp->play_Forward_Button->setDown(false);
@@ -482,7 +491,7 @@ ViewerTab::abortRendering()
         for (std::list<ViewerTab*>::const_iterator it = activeNodes.begin(); it != activeNodes.end(); ++it) {
             ViewerInstance* viewer = (*it)->getInternalNode();
             if (viewer) {
-                viewer->getRenderEngine()->abortRenderingNoRestart();
+                viewer->getRenderEngine()->abortRenderingNoRestart(keepOldestRender);
             }
         }
     }

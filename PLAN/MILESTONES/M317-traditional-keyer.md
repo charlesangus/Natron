@@ -158,7 +158,7 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
     - `renderAbortedFrame` after one batch: `batchesAfterAbort <= 1`, and `liveAfter == liveBefore`.
   - size: L
 
-- [ ] M317.P3.T3 — ScreenPlate golden cases and ColorDifferenceKeyer fed by ScreenPlate
+- [x] M317.P3.T3 — ScreenPlate golden cases and ColorDifferenceKeyer fed by ScreenPlate
   - files: `Tests/Native/NativeGolden_Test.cpp`, `Tests/fixtures/native-golden/ScreenPlate/`, `Tests/Native/NativeColorDifferenceKeyer_Test.cpp`
   - approach:
     - Goldens: default, green, `erode` + `patchBlack`, Inside Mask.
@@ -204,7 +204,7 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
   - verify: one test per view on the synthetic plate. Intermediate Result fed into a second ScreenKeyer with Add To Inside Mask keeps the first key.
   - size: M
 
-- [ ] M317.P4.T5 — ScreenKeyer golden cases
+- [x] M317.P4.T5 — ScreenKeyer golden cases
   - files: `Tests/Native/NativeGolden_Test.cpp`, `Tests/fixtures/native-golden/ScreenKeyer/`
   - approach: variants green default, blue with balance 0.95, clip + rollback, despot + softness, status, Hard Color replace, and mix 0.6.
   - verify: replay passes. Stage only the directory.
@@ -377,3 +377,4 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
   - The `chromaKey` local in `RawHighlights.cpp` is a chroma-pass cache key, unrelated to the keyer, so it stays.
   - `fromRec709`/`toRec709` in ColorMath.h now have no callers.
 - 2026-12-18 — P6.T3 moved the bench tools to ScreenKeyer at 716381b13d. `keying_grade.ntpz` still has to be regenerated in NatronRenderer from the gate AppImage.
+- 2026-12-18 — P3.T3 and P4.T5 goldens recorded by gate 50354755000 (full suite 1439/1439 green) and committed at b672b36596 on milestone/m317-traditional-keyer. The gate's GUI run failed in m317_keyers.py: the RGBA `screenColor` was set with three values.

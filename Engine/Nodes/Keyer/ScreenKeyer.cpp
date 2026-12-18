@@ -27,12 +27,15 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <cmath>
 #include <cstddef>
+#include <functional>
 #include <list>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include "Engine/AbortPollHook.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
@@ -40,15 +43,21 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Filter/BlurKernels.h"
+#include "Engine/Nodes/Filter/ErodeDilate.h"
+#include "Engine/Nodes/Filter/Median.h"
 #include "Engine/Nodes/Image/ColorMath.h"
+#include "Engine/Nodes/Image/PassExecutor.h"
 #include "Engine/Nodes/Image/PixelKernel.h"
 #include "Engine/Nodes/Image/StagePlan.h"
 #include "Engine/Nodes/Keyer/KeyerFinish.h"
 #include "Engine/Nodes/Keyer/ScreenKeyerMath.h"
 #include "Engine/Nodes/KnobReader.h"
+#include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Project.h"
 #include "Engine/ProjectColorManagement.h"
 #include "Engine/RectD.h"
+#include "Engine/RenderScale.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -122,6 +131,13 @@ struct ScreenKeyerSettings {
     KeyerMaskComponent outsideComponent;
     bool sourceHasAlpha;
     float luma[3];
+    // The spatial sizes in pixels at render scale 1.
+    double screenPreblur;
+    double clipRollback;
+    double screenDilate;
+    double screenSoftness;
+    double screenDespotBlack;
+    double screenDespotWhite;
 
     ScreenKeyerSettings()
         : unpremultiplyResult(true)
@@ -140,6 +156,12 @@ struct ScreenKeyerSettings {
         , insideReplace(eKeyerReplaceSoftColor)
         , outsideComponent(eKeyerMaskNone)
         , sourceHasAlpha(false)
+        , screenPreblur(0.)
+        , clipRollback(0.)
+        , screenDilate(0.)
+        , screenSoftness(0.)
+        , screenDespotBlack(0.)
+        , screenDespotWhite(0.)
     {
         const double* w = ColorMath::acesCgLumaWeights();
         for (int i = 0; i < 3; ++i) {
@@ -161,10 +183,13 @@ clampUnit(float v)
 }
 
 // fg is the Source's RGBA and screen RGB; out receives RGBA. The masks are already in [0, 1].
+// spatialMatte is the screen matte after the clip and the spatial steps, or NULL to clip this
+// pixel's own matte.
 void
 keyPixel(const ScreenKeyerSettings& s,
          const float fg[4],
          const float screen[3],
+         const float* spatialMatte,
          float insideMask,
          float outsideMask,
          float out[4])
@@ -183,8 +208,10 @@ keyPixel(const ScreenKeyerSettings& s,
 
     // The despilled colour is in step with the matte held to [0, 1]: a matte below 0 comes from a
     // pixel the despill already took to nothing, so the clip raises or lowers from the held value.
-    // At the default clip points the clip equals the hold, and the colour is untouched.
-    const float clipped = keyerClipMatte(matte, s.clipBlack, s.clipWhite);
+    // At the default clip points the clip equals the hold, and the colour is untouched. The
+    // spatial steps' matte is measured against the same hold, since the despill reads the
+    // unblurred Source.
+    const float clipped = spatialMatte ? *spatialMatte : keyerClipMatte(matte, s.clipBlack, s.clipWhite);
     const float held = clampUnit(matte);
     if (clipped > held) {
         const float diff = clipped - held;
@@ -287,6 +314,246 @@ lockImage(const ImagePtr& image,
         locked->image = image.get();
         locked->bounds = image->getBounds();
         locked->access = std::make_shared<Image::ReadAccess>(image.get());
+    }
+}
+
+const int kRowsPerBand = 16;
+
+// The sizes of the spatial steps at one render scale, in pixels.
+struct StepSizes {
+    // The Gaussian sigmas of the preblur and the softness, a Blur size over 2.4.
+    double preblurSigma;
+    double softnessSigma;
+    // A fractional radius r takes floor(r) and blends towards floor(r) + 1 by the fraction.
+    int rollbackWhole;
+    float rollbackFraction;
+    int despotBlackRadius;
+    int despotWhiteRadius;
+    int dilateWhole;
+    float dilateFraction;
+    bool dilateGrows;
+};
+
+void
+splitRadius(double r,
+            int* whole,
+            float* fraction)
+{
+    const double w = std::floor(r);
+
+    *whole = (int)w;
+    *fraction = (float)(r - w);
+}
+
+StepSizes
+stepSizes(const ScreenKeyerSettings& s,
+          double scale)
+{
+    StepSizes p;
+
+    p.preblurSigma = std::max(0., s.screenPreblur) * scale / 2.4;
+    p.softnessSigma = std::max(0., s.screenSoftness) * scale / 2.4;
+    splitRadius(std::max(0., s.clipRollback) * scale, &p.rollbackWhole, &p.rollbackFraction);
+    p.despotBlackRadius = (int)std::floor(std::max(0., s.screenDespotBlack) * scale);
+    p.despotWhiteRadius = (int)std::floor(std::max(0., s.screenDespotWhite) * scale);
+    splitRadius(std::fabs(s.screenDilate) * scale, &p.dilateWhole, &p.dilateFraction);
+    p.dilateGrows = (s.screenDilate > 0.);
+
+    return p;
+}
+
+int
+splitReach(int whole,
+           float fraction)
+{
+    return whole + ((fraction > 0.f) ? 1 : 0);
+}
+
+int
+reachOf(const StepSizes& p)
+{
+    return BlurKernels::LineFilter::firGaussianRadius(p.preblurSigma)
+        + splitReach(p.rollbackWhole, p.rollbackFraction)
+        + p.despotBlackRadius
+        + p.despotWhiteRadius
+        + splitReach(p.dilateWhole, p.dilateFraction)
+        + BlurKernels::LineFilter::firGaussianRadius(p.softnessSigma);
+}
+
+// Runs body over [0, count) in chunks of chunk, on the effect's threads, until the render is
+// aborted. Every chunk is one unit of the abort poll.
+class Chunks {
+public:
+    Chunks(int threads,
+           RenderCancellation& cancel)
+        : _threads(threads)
+        , _cancel(cancel)
+    {
+    }
+
+    // False once the render is aborted.
+    bool run(int count,
+             int chunk,
+             const std::function<void(int, int)>& body)
+    {
+        const int chunks = (count + chunk - 1) / chunk;
+
+        parallelForCancellable(chunks, _threads, _cancel, [&](int i) {
+            AbortPollHook::reached(kScreenKeyerAbortPollLoop);
+            if (_cancel.check()) {
+                return;
+            }
+            const int first = i * chunk;
+            body(first, std::min(count, first + chunk));
+        });
+
+        return !_cancel.check();
+    }
+
+    // Runs body(k) over every pixel of a width by height plane, a band of rows at a time.
+    bool eachPixel(int width,
+                   int height,
+                   const std::function<void(std::size_t)>& body)
+    {
+        return run(height, kRowsPerBand, [&](int y0, int y1) {
+            for (std::size_t k = (std::size_t)y0 * width; k < (std::size_t)y1 * width; ++k) {
+                body(k);
+            }
+        });
+    }
+
+private:
+    int _threads;
+    RenderCancellation& _cancel;
+};
+
+// Filters every plane of width by height in place, rows then columns. Whole lines only: the
+// buffer is the window grown by the reach, so the cut lines end outside every window pixel's
+// support.
+bool
+blurPlanes(Chunks& chunks,
+           const BlurKernels::LineFilter& filter,
+           const std::vector<float*>& planes,
+           int width,
+           int height)
+{
+    if (filter.isIdentity() || planes.empty()) {
+        return true;
+    }
+    const int nPlanes = (int)planes.size();
+    const int rowBands = (height + kRowsPerBand - 1) / kRowsPerBand;
+    const bool rows = chunks.run(rowBands * nPlanes, 1, [&](int i, int /*end*/) {
+        float* plane = planes[i / rowBands];
+        const int y0 = (i % rowBands) * kRowsPerBand;
+        const int y1 = std::min(height, y0 + kRowsPerBand);
+        BlurKernels::LineScratch scratch;
+        for (int y = y0; y < y1; ++y) {
+            filter.apply(plane + (std::size_t)y * width, width, 1, scratch);
+        }
+    });
+    if (!rows) {
+        return false;
+    }
+    const int block = BlurKernels::LineFilter::kColumnBlock;
+    const int columnBlocks = (width + block - 1) / block;
+
+    return chunks.run(columnBlocks * nPlanes, 1, [&](int i, int /*end*/) {
+        float* plane = planes[i / columnBlocks];
+        const int x0 = (i % columnBlocks) * block;
+        const int x1 = std::min(width, x0 + block);
+        BlurKernels::LineScratch scratch;
+        filter.applyColumns(plane + x0, height, width, x1 - x0, scratch);
+    });
+}
+
+// The maximum (takeMax) or minimum over a square of 2 halfWidth + 1 pixels, rows then columns.
+bool
+extremumPlane(Chunks& chunks,
+              float* plane,
+              int width,
+              int height,
+              int halfWidth,
+              bool takeMax)
+{
+    if (halfWidth <= 0) {
+        return true;
+    }
+    const bool rows = chunks.run(height, kRowsPerBand, [&](int y0, int y1) {
+        ErodeDilateKernels::LineScratch scratch;
+        for (int y = y0; y < y1; ++y) {
+            ErodeDilateKernels::filterLine(plane + (std::size_t)y * width, width, 1, halfWidth, takeMax, scratch);
+        }
+    });
+    if (!rows) {
+        return false;
+    }
+
+    return chunks.run(width, ErodeDilateKernels::kColumnBlock, [&](int x0, int x1) {
+        ErodeDilateKernels::LineScratch scratch;
+        ErodeDilateKernels::filterColumns(plane + x0, height, width, x1 - x0, halfWidth, takeMax, scratch);
+    });
+}
+
+// out receives the median of in over the square of 2 radius + 1 pixels around each pixel, the
+// window clamped to the plane, with Median's sample rule.
+bool
+medianPlane(Chunks& chunks,
+            const float* in,
+            float* out,
+            int width,
+            int height,
+            int radius)
+{
+    const int side = 2 * radius + 1;
+    const std::size_t count = (std::size_t)side * side;
+
+    return chunks.run(height, kRowsPerBand, [&](int y0, int y1) {
+        std::vector<float> window(count);
+        float* const mid = &window[0] + count / 2;
+        for (int row = y0; row < y1; ++row) {
+            for (int x = 0; x < width; ++x) {
+                std::size_t k = 0;
+                for (int dy = -radius; dy <= radius; ++dy) {
+                    const int y = std::min(std::max(row + dy, 0), height - 1);
+                    const float* src = in + (std::size_t)y * width;
+                    for (int dx = -radius; dx <= radius; ++dx) {
+                        window[k++] = Median::windowSample(src[std::min(std::max(x + dx, 0), width - 1)]);
+                    }
+                }
+                std::nth_element(&window[0], mid, &window[0] + count);
+                out[(std::size_t)row * width + x] = *mid;
+            }
+        }
+    });
+}
+
+// Fills row (RGBA, width pixels from x0) from the image at the pixel of clampTo nearest to each
+// of row y's pixels, so that the region's edge pixels repeat beyond it. Zero when clampTo is
+// empty. span is scratch.
+void
+readClampedRow(const LockedImage& locked,
+               const RectI& clampTo,
+               int x0,
+               int y,
+               int width,
+               std::vector<float>& span,
+               float* row)
+{
+    if (clampTo.isNull()) {
+        std::fill(row, row + (std::size_t)width * 4, 0.f);
+
+        return;
+    }
+    const auto clampX = [&](int x) {
+        return std::min(std::max(x, clampTo.x1), clampTo.x2 - 1);
+    };
+    const int lo = clampX(x0);
+    const int hi = clampX(x0 + width - 1);
+    span.resize((std::size_t)(hi - lo + 1) * 4);
+    readRgbaRow(locked, lo, std::min(std::max(y, clampTo.y1), clampTo.y2 - 1), hi - lo + 1, &span[0]);
+    for (int i = 0; i < width; ++i) {
+        const float* src = &span[(std::size_t)(clampX(x0 + i) - lo) * 4];
+        std::copy(src, src + 4, row + (std::size_t)i * 4);
     }
 }
 
@@ -461,6 +728,17 @@ readFloat(const KnobDoubleWPtr& weak,
     return knobValueAsFloat(knob ? knob->getValueAtTime(time, 0, view) : defaultValue);
 }
 
+// The knob's value, 0 when it is gone.
+double
+readDouble(const KnobDoubleWPtr& weak,
+           double time,
+           ViewIdx view)
+{
+    KnobDoublePtr knob = weak.lock();
+
+    return knob ? knob->getValueAtTime(time, 0, view) : 0.;
+}
+
 bool
 readBool(const KnobBoolWPtr& weak,
          double time,
@@ -528,6 +806,13 @@ ScreenKeyer::ScreenKeyer(NodePtr node)
 
 ScreenKeyer::~ScreenKeyer()
 {
+}
+
+int
+ScreenKeyer::reach(const ScreenKeyerSettings& settings,
+                   double scale)
+{
+    return reachOf(stepSizes(settings, scale));
 }
 
 const NodeSpec*
@@ -742,6 +1027,40 @@ ScreenKeyer::getRegionOfDefinition(U64 /*hash*/,
     return (input->getRegionOfDefinition_public(input->getRenderHash(), time, inputScale, view, rod, &isProjectFormat) == eStatusFailed) ? eStatusFailed : eStatusOK;
 }
 
+void
+ScreenKeyer::getRegionsOfInterest(double time,
+                                  const RenderScale& scale,
+                                  const RectD& outputRoD,
+                                  const RectD& renderWindow,
+                                  ViewIdx view,
+                                  RoIMap* ret)
+{
+    StagedImageEffect::getRegionsOfInterest(time, scale, outputRoD, renderWindow, view, ret);
+
+    ScreenKeyerSettings settings;
+    readSettings(time, view, &settings);
+    const int r = reach(settings, scale.toOfxPointD().x);
+    if (r <= 0) {
+        return;
+    }
+    const NodeMetadataConstPtr metadata = getRenderMetadata(time, view);
+    const double par = metadata ? metadata->getPixelAspectRatio(-1) : 1.;
+    RectI pixels = PassExec::toPixelEnclosing(renderWindow, scale, par);
+    pixels.x1 -= r;
+    pixels.y1 -= r;
+    pixels.x2 += r;
+    pixels.y2 += r;
+    const RectD grown = PassExec::toCanonical(pixels, scale, par);
+    // The masks are read at the window only: they shape the matte after the spatial steps.
+    const int inputs[] = { kScreenKeyerInputSource, kScreenKeyerInputScreen };
+    for (int inputNb : inputs) {
+        EffectInstancePtr input = getInput(inputNb);
+        if (input) {
+            (*ret)[input] = grown;
+        }
+    }
+}
+
 bool
 ScreenKeyer::isOpIdentity(double /*time*/,
                           const RenderScale& /*scale*/,
@@ -810,6 +1129,12 @@ ScreenKeyer::readSettings(double time,
     s->insideReplace = (KeyerReplaceMode)readChoice(_insideReplace, time, view, (int)eKeyerReplaceSoftColor, (int)eKeyerReplaceSoftColor);
     s->outsideComponent = (KeyerMaskComponent)readChoice(_outsideComponent, time, view, (int)eKeyerMaskNone, (int)eKeyerMaskInvertedAlpha);
     s->sourceHasAlpha = sourceHasAlpha(time, view);
+    s->screenPreblur = readDouble(_screenPreblur, time, view);
+    s->clipRollback = readDouble(_clipRollback, time, view);
+    s->screenDilate = readDouble(_screenDilate, time, view);
+    s->screenSoftness = readDouble(_screenSoftness, time, view);
+    s->screenDespotBlack = readDouble(_screenDespotBlack, time, view);
+    s->screenDespotWhite = readDouble(_screenDespotWhite, time, view);
 
     double luma[3];
     const double* fallback = ColorMath::acesCgLumaWeights();
@@ -834,12 +1159,224 @@ ScreenKeyer::readSettings(double time,
     replaceColorFor(s->insideReplace, insideReplaceColor, s->luma, s->insideReplaceColor);
 } // ScreenKeyer::readSettings
 
+bool
+ScreenKeyer::computeSpatialMatte(const RenderActionArgs& args,
+                                 const ScreenKeyerSettings& settings,
+                                 int r,
+                                 RectI* bufferOut,
+                                 std::vector<float>* matteOut,
+                                 StatusEnum* status)
+{
+    *status = eStatusOK;
+    const StepSizes sizes = stepSizes(settings, args.mappedScale.toOfxPointD().x);
+    const RectI& window = args.roi;
+    const RectI buffer(window.x1 - r, window.y1 - r, window.x2 + r, window.y2 + r);
+    const int width = buffer.width();
+    const int height = buffer.height();
+    const std::size_t count = (std::size_t)width * height;
+    *bufferOut = buffer;
+
+    // Fetched and locked on the calling thread; the band threads only read through them.
+    const auto fetch = [&](int inputNb, bool mapToClipPrefs, ImagePtr* image) -> bool {
+        ImageLayerDesc layer;
+        if (resolveInputLayer(inputNb, args.time, args.view, &layer)) {
+            RectI roi;
+            *image = getImage(inputNb, args.time, args.mappedScale, args.view, NULL, &layer, mapToClipPrefs, false /*dontUpscale*/, eStorageModeRAM, NULL, &roi);
+        }
+
+        return isFloatImage(*image);
+    };
+    ImagePtr source;
+    ImagePtr screen;
+    if (!fetch(kScreenKeyerInputSource, true, &source) || !fetch(kScreenKeyerInputScreen, false, &screen)) {
+        *status = eStatusFailed;
+
+        return false;
+    }
+    LockedImage sourceLocked;
+    LockedImage screenLocked;
+    lockImage(source, &sourceLocked);
+    lockImage(screen, &screenLocked);
+    const bool hasScreen = bool(getInput(kScreenKeyerInputScreen));
+
+    // The matte is pulled at the Source pixel nearest each buffer pixel, so that past the
+    // Source's region the steps see its edge rather than a black, and so opaque, frame. The
+    // region, not the fetched image's bounds, is the clamp, which keeps it the same for every
+    // render window.
+    RectI region;
+    RectD rod;
+    if (getRegionOfDefinition(getRenderHash(), args.time, args.mappedScale, args.view, &rod) == eStatusOK) {
+        const NodeMetadataConstPtr metadata = getRenderMetadata(args.time, args.view);
+        const double par = metadata ? metadata->getPixelAspectRatio(-1) : 1.;
+        region = PassExec::toPixelEnclosing(rod, args.mappedScale, par).intersect(sourceLocked.bounds);
+    }
+
+    RenderCancellation cancel(this);
+    Chunks chunks(appPTR->getNCPUsAvailableForEffect(), cancel);
+
+    // Only the matte is pulled from the blurred colour; the despill reads the unblurred Source.
+    const BlurKernels::LineFilter preblur = BlurKernels::LineFilter::firGaussian(sizes.preblurSigma, 0, EdgeMode::Black);
+    const bool preblurs = (BlurKernels::LineFilter::firGaussianRadius(sizes.preblurSigma) > 0);
+    std::vector<float> key(preblurs ? count * 3 : 0);
+    float* const keyPlane[3] = { preblurs ? &key[0] : NULL, preblurs ? &key[count] : NULL, preblurs ? &key[2 * count] : NULL };
+    if (preblurs) {
+        const bool read = chunks.run(height, kRowsPerBand, [&](int y0, int y1) {
+            std::vector<float> row((std::size_t)width * 4);
+            std::vector<float> span;
+            for (int j = y0; j < y1; ++j) {
+                readClampedRow(sourceLocked, region, buffer.x1, buffer.y1 + j, width, span, &row[0]);
+                const std::size_t line = (std::size_t)j * width;
+                for (int i = 0; i < width; ++i) {
+                    for (int c = 0; c < 3; ++c) {
+                        keyPlane[c][line + i] = row[(std::size_t)i * 4 + c];
+                    }
+                }
+            }
+        });
+        if (!read || !blurPlanes(chunks, preblur, std::vector<float*>(keyPlane, keyPlane + 3), width, height)) {
+            return false;
+        }
+    }
+
+    // Matte and clip. Rollback also needs the unclipped matte held to [0, 1], and which side of
+    // the clip points each pixel fell on: 0 at or below Clip Black, 1 at or above Clip White,
+    // 0.5 between.
+    const bool rollsBack = (splitReach(sizes.rollbackWhole, sizes.rollbackFraction) > 0);
+    std::vector<float>& matte = *matteOut;
+    matte.assign(count, 0.f);
+    std::vector<float> held(rollsBack ? count : 0);
+    std::vector<float> side(rollsBack ? count : 0);
+    bool ok = chunks.run(height, kRowsPerBand, [&](int y0, int y1) {
+        std::vector<float> row(preblurs ? 0 : (std::size_t)width * 4);
+        std::vector<float> screenRow(hasScreen ? (std::size_t)width * 4 : 0);
+        std::vector<float> span;
+        for (int j = y0; j < y1; ++j) {
+            const int y = buffer.y1 + j;
+            const std::size_t line = (std::size_t)j * width;
+            if (!preblurs) {
+                readClampedRow(sourceLocked, region, buffer.x1, y, width, span, &row[0]);
+            }
+            if (hasScreen) {
+                readClampedRow(screenLocked, region, buffer.x1, y, width, span, &screenRow[0]);
+            }
+            for (int i = 0; i < width; ++i) {
+                const std::size_t k = line + i;
+                float blurred[3];
+                const float* fg = blurred;
+                if (preblurs) {
+                    for (int c = 0; c < 3; ++c) {
+                        blurred[c] = keyPlane[c][k];
+                    }
+                } else {
+                    fg = &row[(std::size_t)i * 4];
+                }
+                const float* screenPix = hasScreen ? &screenRow[(std::size_t)i * 4] : settings.screenColor;
+                const float amount = screenKeyerScreenAmountFloat(fg, screenPix, settings.alphaScale, settings.screenBalance);
+                const float tonal = screenKeyerTonalGainFloat(fg, settings.luma, settings.midtonesAt, settings.shadowGain, settings.midtonesGain, settings.highlightsGain);
+                const float m = screenKeyerMatteFloat(amount, settings.screenGain * tonal);
+                matte[k] = keyerClipMatte(m, settings.clipBlack, settings.clipWhite);
+                if (rollsBack) {
+                    held[k] = clampUnit(m);
+                    side[k] = (m <= settings.clipBlack) ? 0.f : ((m >= settings.clipWhite) ? 1.f : 0.5f);
+                }
+            }
+        }
+    });
+    if (!ok) {
+        return false;
+    }
+    key.clear();
+    key.shrink_to_fit();
+
+    // Rollback: a pixel within the radius of a pixel on another side of the clip points is near
+    // the clipped edge, and takes back its unclipped value. The fraction of the radius blends
+    // towards the band one pixel wider.
+    if (rollsBack) {
+        std::vector<float> lowest(side);
+        std::vector<float>& highest = side;
+        std::vector<float> weight(count);
+        if (!extremumPlane(chunks, &highest[0], width, height, sizes.rollbackWhole, true) || !extremumPlane(chunks, &lowest[0], width, height, sizes.rollbackWhole, false) || !chunks.eachPixel(width, height, [&](std::size_t k) {
+                weight[k] = (highest[k] > lowest[k]) ? 1.f : 0.f;
+            })) {
+            return false;
+        }
+        if (sizes.rollbackFraction > 0.f) {
+            if (!extremumPlane(chunks, &highest[0], width, height, 1, true) || !extremumPlane(chunks, &lowest[0], width, height, 1, false)) {
+                return false;
+            }
+        }
+        const float fraction = sizes.rollbackFraction;
+        ok = chunks.eachPixel(width, height, [&](std::size_t k) {
+            float w = weight[k];
+            if (fraction > 0.f) {
+                const float wider = (highest[k] > lowest[k]) ? 1.f : 0.f;
+                w += (wider - w) * fraction;
+            }
+            matte[k] += (held[k] - matte[k]) * w;
+        });
+        if (!ok) {
+            return false;
+        }
+    }
+
+    // Despot: the median over the radius, taken only where it raises the matte for black specks
+    // and only where it lowers it for white ones, so each removes one kind of speck.
+    std::vector<float> scratch;
+    const int despotRadius[2] = { sizes.despotBlackRadius, sizes.despotWhiteRadius };
+    for (int pass = 0; pass < 2; ++pass) {
+        if (despotRadius[pass] <= 0) {
+            continue;
+        }
+        scratch.resize(count);
+        const bool raises = (pass == 0);
+        if (!medianPlane(chunks, &matte[0], &scratch[0], width, height, despotRadius[pass]) || !chunks.eachPixel(width, height, [&](std::size_t k) {
+                matte[k] = raises ? std::max(matte[k], scratch[k]) : std::min(matte[k], scratch[k]);
+            })) {
+            return false;
+        }
+    }
+
+    // Dilate: a maximum (grow) or minimum (shrink) over a square of the whole radius, blended by
+    // the fraction towards one pixel more, so that a hard edge moves by the dilate in sub-pixel
+    // steps.
+    if (splitReach(sizes.dilateWhole, sizes.dilateFraction) > 0) {
+        if (!extremumPlane(chunks, &matte[0], width, height, sizes.dilateWhole, sizes.dilateGrows)) {
+            return false;
+        }
+        if (sizes.dilateFraction > 0.f) {
+            scratch.assign(matte.begin(), matte.end());
+            const float fraction = sizes.dilateFraction;
+            if (!extremumPlane(chunks, &scratch[0], width, height, 1, sizes.dilateGrows) || !chunks.eachPixel(width, height, [&](std::size_t k) {
+                    matte[k] += (scratch[k] - matte[k]) * fraction;
+                })) {
+                return false;
+            }
+        }
+    }
+
+    const BlurKernels::LineFilter softness = BlurKernels::LineFilter::firGaussian(sizes.softnessSigma, 0, EdgeMode::Black);
+    if ((BlurKernels::LineFilter::firGaussianRadius(sizes.softnessSigma) > 0) && !blurPlanes(chunks, softness, std::vector<float*>(1, &matte[0]), width, height)) {
+        return false;
+    }
+
+    return true;
+} // ScreenKeyer::computeSpatialMatte
+
 StatusEnum
 ScreenKeyer::renderOp(const RenderActionArgs& args,
                       const StagePlan& plan)
 {
     ScreenKeyerSettings settings;
     readSettings(args.time, args.view, &settings);
+    const int r = reach(settings, args.mappedScale.toOfxPointD().x);
+    RectI buffer;
+    std::vector<float> spatial;
+    if (r > 0) {
+        StatusEnum status = eStatusOK;
+        if (!computeSpatialMatte(args, settings, r, &buffer, &spatial, &status)) {
+            return status;
+        }
+    }
 
     // The further inputs are fetched before runStagesCpu() fetches the rest, and locked here, on
     // the calling thread; the band threads only read through them.
@@ -894,6 +1431,8 @@ ScreenKeyer::renderOp(const RenderActionArgs& args,
         if (outside) {
             readRgbaRow(outsideLocked, io.x0, io.y, io.width, &outsideRow[0]);
         }
+        const int j = io.y - buffer.y1;
+        const bool spatialRow = !spatial.empty() && (j >= 0) && (j < buffer.height());
         for (int i = 0; i < io.width; ++i) {
             const std::size_t p = (std::size_t)i * 4;
             const float* fg = io.src[0] + p;
@@ -908,7 +1447,9 @@ ScreenKeyer::renderOp(const RenderActionArgs& args,
                 const float* m = &outsideRow[p];
                 outsideMask = clampUnit(keyerMaskValue(settings.outsideComponent, m[0], m[1], m[2], m[3], settings.luma));
             }
-            keyPixel(settings, fg, screenPix, insideMask, outsideMask, io.dst + p);
+            const int x = io.x0 + i;
+            const float* spatialMatte = (spatialRow && (x >= buffer.x1) && (x < buffer.x2)) ? &spatial[(std::size_t)j * buffer.width() + (x - buffer.x1)] : NULL;
+            keyPixel(settings, fg, screenPix, spatialMatte, insideMask, outsideMask, io.dst + p);
         }
     };
 

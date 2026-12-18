@@ -30,6 +30,7 @@
 
 #include <list>
 #include <string>
+#include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/ImageLayerDesc.h"
@@ -75,6 +76,9 @@
 #define kScreenKeyerInputOutsideMask 3
 #define kScreenKeyerInputMask 4
 
+// The AbortPollHook loop name of the render's row bands and column blocks, in every spatial step.
+#define kScreenKeyerAbortPollLoop "ScreenKeyerBands"
+
 NATRON_NAMESPACE_ENTER
 
 struct ScreenKeyerSettings;
@@ -104,6 +108,13 @@ public:
 
     virtual ~ScreenKeyer();
 
+    /**
+     * @brief How far, in pixels at scale, an output pixel reads the Source and the Screen input:
+     * the sum of the spatial steps' reaches. 0 when every spatial step is an identity at scale,
+     * in which case the node keys each pixel on its own.
+     **/
+    static int reach(const ScreenKeyerSettings& settings, double scale) WARN_UNUSED_RETURN;
+
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual const ImagePipelineSpec& imagePipelineSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -117,6 +128,14 @@ public:
                                              const RenderScale& scale,
                                              ViewIdx view,
                                              RectD* rod) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+protected:
+    virtual void getRegionsOfInterest(double time,
+                                      const RenderScale& scale,
+                                      const RectD& outputRoD,
+                                      const RectD& renderWindow,
+                                      ViewIdx view,
+                                      RoIMap* ret) OVERRIDE FINAL;
 
 private:
     // Never an identity: the output is always RGBA with the matte as alpha. Mix 0 is the stages'.
@@ -150,6 +169,18 @@ private:
     bool resolveInputLayer(int inputNb, double time, ViewIdx view, ImageLayerDesc* layer) const WARN_UNUSED_RETURN;
 
     bool sourceHasAlpha(double time, ViewIdx view) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Pulls the screen matte over buffer, the render window grown by reachPixels, and runs the
+     * clip and the spatial steps on it in place, row-major. False when the render must stop, with
+     * status eStatusFailed for an input that is not float and eStatusOK once aborted.
+     **/
+    bool computeSpatialMatte(const RenderActionArgs& args,
+                             const ScreenKeyerSettings& settings,
+                             int reachPixels,
+                             RectI* buffer,
+                             std::vector<float>* matte,
+                             StatusEnum* status) WARN_UNUSED_RETURN;
 
     void updateEnabledKnobs();
 

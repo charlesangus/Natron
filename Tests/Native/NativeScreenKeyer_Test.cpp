@@ -273,6 +273,7 @@ replaceAdd(int mode,
 
 // The key as the node's documentation states it, in double. fg is the Source's RGBA; screen is
 // null for Screen Color; inside and outside are the mask inputs' RGBA, null when unconnected.
+// spatialMatte, when given, is the matte after the spatial steps, which stands for the clip.
 void
 referenceKey(const KeySettings& s,
              const double w[3],
@@ -280,7 +281,8 @@ referenceKey(const KeySettings& s,
              const double* screenIn,
              const double* inside,
              const double* outside,
-             double out[4])
+             double out[4],
+             const double* spatialMatte = NULL)
 {
     const double* screen = screenIn ? screenIn : s.screenColor;
     const double fgLuma = luma(w, fg);
@@ -293,7 +295,9 @@ referenceKey(const KeySettings& s,
     }
 
     double clipped;
-    if (matte <= s.clipBlack) {
+    if (spatialMatte) {
+        clipped = *spatialMatte;
+    } else if (matte <= s.clipBlack) {
         clipped = 0.;
     } else if (matte >= s.clipWhite) {
         clipped = 1.;
@@ -362,6 +366,62 @@ std::vector<double>
 vec3(const double v[3])
 {
     return std::vector<double>(v, v + 3);
+}
+
+const char* const kSpatialKnobs[] = {
+    kScreenKeyerParamScreenPreblur, kScreenKeyerParamClipRollback, kScreenKeyerParamScreenDilate,
+    kScreenKeyerParamScreenSoftness, kScreenKeyerParamScreenDespotBlack, kScreenKeyerParamScreenDespotWhite
+};
+
+// Every pixel of a and b, the same window, bit for bit the same except where differs(x, y).
+template <typename DIFFERS>
+void
+expectSameExcept(const RenderedPlane& a,
+                 const RenderedPlane& b,
+                 DIFFERS differs,
+                 const std::string& what)
+{
+    const RectI& w = a.window;
+    int mismatches = 0;
+    for (int y = w.y1; y < w.y2; ++y) {
+        for (int x = w.x1; x < w.x2; ++x) {
+            if (differs(x, y)) {
+                continue;
+            }
+            for (int c = 0; c < 4; ++c) {
+                if (!NativeShapeTest::sameBits(NativeShapeTest::at(a, x, y, c), NativeShapeTest::at(b, x, y, c)) && (++mismatches <= 5)) {
+                    ADD_FAILURE() << what << ": pixel (" << x << ", " << y << ") channel " << c << ": " << NativeShapeTest::at(a, x, y, c) << " != " << NativeShapeTest::at(b, x, y, c);
+                }
+            }
+        }
+    }
+    EXPECT_EQ(0, mismatches) << what;
+}
+
+// The Chebyshev distance from (x, y) to the nearest pixel of box, 0 inside it.
+int
+distanceTo(const RectI& box,
+           int x,
+           int y)
+{
+    const int dx = (std::max)((std::max)(box.x1 - x, x - (box.x2 - 1)), 0);
+    const int dy = (std::max)((std::max)(box.y1 - y, y - (box.y2 - 1)), 0);
+
+    return (std::max)(dx, dy);
+}
+
+// The Chebyshev distance from (x, y) to box's edge: to the nearest pixel outside box from inside,
+// to the nearest pixel inside from outside.
+int
+distanceToEdge(const RectI& box,
+               int x,
+               int y)
+{
+    if (!box.contains(x, y)) {
+        return distanceTo(box, x, y);
+    }
+
+    return (std::min)((std::min)(x - box.x1, box.x2 - 1 - x), (std::min)(y - box.y1, box.y2 - 1 - y)) + 1;
 }
 
 } // namespace
@@ -461,6 +521,51 @@ protected:
         RenderedPlane out;
         ASSERT_TRUE(NativeShapeTest::renderRgba(keyer, kSmall, &out));
         expectPixel(out, 1, 1, expected, what);
+    }
+
+    // A Constant of colour keyed against a Screen input that is a Rectangle of the same colour
+    // over hole: the screen matte is 0 in the hole and 1 elsewhere, where the Screen input has no
+    // image.
+    void makeHoleKeyer(const double colour[3],
+                       const RectI& hole,
+                       NodePtr* keyer)
+    {
+        NodePtr source = makeConstant(rgba(colour));
+        NodePtr screen = createNode(QString::fromUtf8(PLUGINID_NATRON_RECTANGLE), PLUGIN_MAJOR_NATRON_RECTANGLE);
+        ASSERT_TRUE(bool(source) && bool(screen));
+        ASSERT_TRUE(setKnobValues(screen, kNativeGeneratorParamBottomLeft, { (double)hole.x1, (double)hole.y1 }));
+        ASSERT_TRUE(setKnobValues(screen, kNativeGeneratorParamSize, { (double)hole.width(), (double)hole.height() }));
+        ASSERT_TRUE(setKnobValues(screen, kShapeParamColor1, rgba(colour)));
+        *keyer = makeKeyer(source);
+        ASSERT_TRUE(bool(*keyer));
+        connectNodes(screen, *keyer, kScreenKeyerInputScreen, true);
+    }
+
+    // The hole keyer's output, colour outside the hole and black in it, keyed again by keyer: with
+    // Screen Color set to colour, a matte of 1 in the hole and 0 around it.
+    void makeChainedKeyer(const double colour[3],
+                          const RectI& hole,
+                          NodePtr* plate,
+                          NodePtr* keyer)
+    {
+        makeHoleKeyer(colour, hole, plate);
+        ASSERT_TRUE(bool(*plate));
+        *keyer = makeKeyer(*plate);
+        ASSERT_TRUE(bool(*keyer));
+    }
+
+    void setSpatial(const NodePtr& keyer,
+                    const char* name,
+                    double value)
+    {
+        ASSERT_TRUE(setKnobValues(keyer, name, { value }));
+    }
+
+    void clearSpatial(const NodePtr& keyer)
+    {
+        for (const char* name : kSpatialKnobs) {
+            setSpatial(keyer, name, 0.);
+        }
     }
 };
 
@@ -1105,6 +1210,416 @@ TEST_F(NativeScreenKeyerTest, DirectAndScheduledAgreeWithNoUnplannedPull)
         const RectI window = paritySourceWindow(source, kTime, mipmapLevel);
         std::vector<int> unplannedPulls;
         const RenderMismatch m = renderBothWaysDirect(keyer, kTime, ViewIdx(0), mipmapLevel, window, poolSizes, std::function<void()>(), 0.f, &unplannedPulls);
+        EXPECT_FALSE(m.any) << "mipmap " << mipmapLevel << ": " << describe(m);
+        ASSERT_EQ(poolSizes.size(), unplannedPulls.size());
+        for (std::size_t i = 0; i < unplannedPulls.size(); ++i) {
+            EXPECT_EQ(0, unplannedPulls[i]) << "mipmap " << mipmapLevel << ", pool " << poolSizes[i];
+        }
+    }
+}
+
+// With every spatial knob back at 0, or at a size below one pixel, the render is the point render
+// bit for bit.
+TEST_F(NativeScreenKeyerTest, SpatialStepsAtZeroAreThePointRender)
+{
+    NativeShapeTest::resetProject(getApp(), 40, 32);
+    const double colour[3] = { 0.05, 0.7, 0.1 };
+    const RectI hole(16, 12, 24, 20);
+    const RectI window(4, 4, 36, 28);
+    NodePtr keyer;
+    makeHoleKeyer(colour, hole, &keyer);
+    ASSERT_TRUE(bool(keyer));
+    KeySettings s;
+    s.clipBlack = 0.1;
+    s.clipWhite = 0.9;
+    apply(keyer, s);
+    RenderedPlane point;
+    ASSERT_TRUE(NativeShapeTest::renderRgba(keyer, window, &point));
+
+    for (const char* name : kSpatialKnobs) {
+        setSpatial(keyer, name, 2.);
+        RenderedPlane on;
+        ASSERT_TRUE(NativeShapeTest::renderRgba(keyer, window, &on));
+        setSpatial(keyer, name, 0.);
+        RenderedPlane off;
+        ASSERT_TRUE(NativeShapeTest::renderRgba(keyer, window, &off));
+        EXPECT_TRUE(NativeShapeTest::sameAsWhole(off, point)) << name;
+    }
+
+    const double belowOnePixel[] = { 0.04, 0., 0., 0.04, 0.9, 0.9 };
+    for (std::size_t i = 0; i < sizeof(kSpatialKnobs) / sizeof(kSpatialKnobs[0]); ++i) {
+        setSpatial(keyer, kSpatialKnobs[i], belowOnePixel[i]);
+    }
+    RenderedPlane small;
+    ASSERT_TRUE(NativeShapeTest::renderRgba(keyer, window, &small));
+    EXPECT_TRUE(NativeShapeTest::sameAsWhole(small, point));
+}
+
+// Despot Black fills a one-pixel hole in an opaque matte and leaves the rest alone; Despot White
+// leaves that hole. On a one-pixel opaque speck in a transparent matte the roles swap.
+TEST_F(NativeScreenKeyerTest, DespotRemovesOnlyItsSpeck)
+{
+    NativeShapeTest::resetProject(getApp(), 40, 32);
+    const double colour[3] = { 0.05, 0.7, 0.1 };
+    const RectI speck(20, 16, 21, 17);
+    const RectI window(8, 8, 32, 24);
+    const auto isSpeck = [&](int x, int y) {
+        return speck.contains(x, y);
+    };
+
+    NodePtr hole;
+    makeHoleKeyer(colour, speck, &hole);
+    ASSERT_TRUE(bool(hole));
+    RenderedPlane base;
+    ASSERT_TRUE(NativeShapeTest::renderRgba(hole, window, &base));
+    ASSERT_LT(NativeShapeTest::at(base, 20, 16, 3), 1e-4f);
+    ASSERT_GT(NativeShapeTest::at(base, 19, 16, 3), 0.9999f);
+
+    setSpatial(hole, kScreenKeyerParamScreenDespotWhite, 1.);
+    RenderedPlane out;
+    ASSERT_TRUE(NativeShapeTest::renderRgba(hole, window, &out));
+    expectSameExcept(out, base, [](int, int) { return false; }, "despot white on a hole");
+    setSpatial(hole, kScreenKeyerParamScreenDespotWhite, 0.);
+    setSpatial(hole, kScreenKeyerParamScreenDespotBlack, 1.);
+    ASSERT_TRUE(NativeShapeTest::renderRgba(hole, window, &out));
+    EXPECT_NEAR(1., NativeShapeTest::at(out, 20, 16, 3), 1e-6);
+    expectSameExcept(out, base, isSpeck, "despot black on a hole");
+
+    NodePtr plate;
+    NodePtr keyer;
+    makeChainedKeyer(colour, speck, &plate, &keyer);
+    ASSERT_TRUE(bool(keyer));
+    KeySettings s;
+    std::copy(colour, colour + 3, s.screenColor);
+    apply(keyer, s);
+    ASSERT_TRUE(NativeShapeTest::renderRgba(keyer, window, &base));
+    ASSERT_GT(NativeShapeTest::at(base, 20, 16, 3), 0.9999f);
+    ASSERT_LT(NativeShapeTest::at(base, 19, 16, 3), 1e-4f);
+
+    setSpatial(keyer, kScreenKeyerParamScreenDespotBlack, 1.);
+    ASSERT_TRUE(NativeShapeTest::renderRgba(keyer, window, &out));
+    expectSameExcept(out, base, [](int, int) { return false; }, "despot black on a speck");
+    setSpatial(keyer, kScreenKeyerParamScreenDespotBlack, 0.);
+    setSpatial(keyer, kScreenKeyerParamScreenDespotWhite, 1.);
+    ASSERT_TRUE(NativeShapeTest::renderRgba(keyer, window, &out));
+    EXPECT_NEAR(0., NativeShapeTest::at(out, 20, 16, 3), 1e-6);
+    expectSameExcept(out, base, isSpeck, "despot white on a speck");
+}
+
+// Dilate moves the hole's edges by its amount: whole pixels exactly, a fraction as a blend
+// towards one pixel more. Pixels beyond its reach are untouched.
+TEST_F(NativeScreenKeyerTest, DilateMovesTheEdge)
+{
+    NativeShapeTest::resetProject(getApp(), 40, 32);
+    const double colour[3] = { 0.05, 0.7, 0.1 };
+    const RectI hole(16, 12, 24, 20);
+    const RectI window(4, 4, 36, 28);
+    NodePtr keyer;
+    makeHoleKeyer(colour, hole, &keyer);
+    ASSERT_TRUE(bool(keyer));
+    RenderedPlane base;
+    ASSERT_TRUE(NativeShapeTest::renderRgba(keyer, window, &base));
+    const int y = 16;
+
+    struct Case {
+        double dilate;
+        int x;
+        double alpha;
+    };
+    // Growing the matte shrinks the hole, and shrinking it grows the hole.
+    const Case cases[] = {
+        { 2., 17, 1. },
+        { 2., 18, 0. },
+        { 2., 21, 0. },
+        { 2., 22, 1. },
+        { -2., 13, 1. },
+        { -2., 14, 0. },
+        { -2., 25, 0. },
+        { -2., 26, 1. },
+        { 1.5, 16, 1. },
+        { 1.5, 17, 0.5 },
+        { 1.5, 18, 0. },
+        { 1.5, 22, 0.5 },
+        { 1.5, 23, 1. },
+        { -1.25, 14, 0.75 },
+        { -1.25, 15, 0. },
+        { -1.25, 24, 0. },
+        { -1.25, 25, 0.75 },
+    };
+    double current = 0.;
+    RenderedPlane out;
+    for (const Case& c : cases) {
+        if (c.dilate != current) {
+            current = c.dilate;
+            setSpatial(keyer, kScreenKeyerParamScreenDilate, current);
+            ASSERT_TRUE(NativeShapeTest::renderRgba(keyer, window, &out));
+            const int reach = (int)std::ceil(std::abs(current));
+            std::ostringstream what;
+            what << "dilate " << current;
+            expectSameExcept(out, base, [&](int x, int yy) { return distanceToEdge(hole, x, yy) <= reach; }, what.str());
+        }
+        EXPECT_NEAR(c.alpha, NativeShapeTest::at(out, c.x, y, 3), 1e-6) << "dilate " << c.dilate << " at x " << c.x;
+    }
+}
+
+// Softness blurs the matte across the edge and leaves the matte away from it.
+TEST_F(NativeScreenKeyerTest, SoftnessBlursTheMatte)
+{
+    NativeShapeTest::resetProject(getApp(), 40, 32);
+    const double colour[3] = { 0.05, 0.7, 0.1 };
+    // Tall enough that row 16 is beyond the blur's reach of the top and bottom edges.
+    const RectI hole(16, 10, 24, 22);
+    const RectI window(4, 4, 36, 28);
+    NodePtr keyer;
+    makeHoleKeyer(colour, hole, &keyer);
+    ASSERT_TRUE(bool(keyer));
+    RenderedPlane base;
+    ASSERT_TRUE(NativeShapeTest::renderRgba(keyer, window, &base));
+    setSpatial(keyer, kScreenKeyerParamScreenSoftness, 3.);
+    RenderedPlane out;
+    ASSERT_TRUE(NativeShapeTest::renderRgba(keyer, window, &out));
+
+    // sigma = 3 / 2.4 reads ceil(3 sigma) = 4 pixels each side.
+    const int reach = 4;
+    const float outside = NativeShapeTest::at(out, 15, 16, 3);
+    const float inside = NativeShapeTest::at(out, 16, 16, 3);
+    EXPECT_GT(outside, 0.5f);
+    EXPECT_LT(outside, 0.99f);
+    EXPECT_GT(inside, 0.01f);
+    EXPECT_LT(inside, 0.5f);
+    EXPECT_NEAR(1., outside + inside, 1e-5);
+    for (int yy = window.y1; yy < window.y2; ++yy) {
+        for (int x = window.x1; x < window.x2; ++x) {
+            if (distanceToEdge(hole, x, yy) > reach) {
+                EXPECT_NEAR(NativeShapeTest::at(base, x, yy, 3), NativeShapeTest::at(out, x, yy, 3), 1e-6) << "(" << x << ", " << yy << ")";
+            }
+        }
+    }
+}
+
+// Preblur softens the matte, and the colour is still the despill of the unblurred Source measured
+// against that matte.
+TEST_F(NativeScreenKeyerTest, PreblurShapesOnlyTheMatte)
+{
+    NativeShapeTest::resetProject(getApp(), 40, 32);
+    const double fg[3] = { 0.3, 0.6, 0.25 };
+    const RectI hole(16, 12, 24, 20);
+    const RectI window(4, 4, 36, 28);
+    NodePtr plate;
+    NodePtr keyer;
+    makeChainedKeyer(fg, hole, &plate, &keyer);
+    ASSERT_TRUE(bool(keyer));
+    KeySettings s;
+    s.unpremultiplyResult = false;
+    s.screenColor[0] = 0.05;
+    s.screenColor[1] = 0.7;
+    s.screenColor[2] = 0.1;
+    apply(keyer, s);
+    RenderedPlane platePixels;
+    ASSERT_TRUE(NativeShapeTest::renderRgba(plate, window, &platePixels));
+    RenderedPlane base;
+    ASSERT_TRUE(NativeShapeTest::renderRgba(keyer, window, &base));
+    setSpatial(keyer, kScreenKeyerParamScreenPreblur, 3.);
+    RenderedPlane out;
+    ASSERT_TRUE(NativeShapeTest::renderRgba(keyer, window, &out));
+
+    double w[3];
+    workingLuma(w);
+    int changed = 0;
+    for (int y = window.y1; y < window.y2; ++y) {
+        for (int x = window.x1; x < window.x2; ++x) {
+            const double alpha = NativeShapeTest::at(out, x, y, 3);
+            if (std::abs(alpha - NativeShapeTest::at(base, x, y, 3)) > 0.01) {
+                ++changed;
+            }
+            double pixel[4];
+            for (int c = 0; c < 4; ++c) {
+                pixel[c] = NativeShapeTest::at(platePixels, x, y, c);
+            }
+            double expected[4];
+            referenceKey(s, w, pixel, NULL, NULL, NULL, expected, &alpha);
+            expectPixel(out, x, y, expected, "preblur");
+        }
+    }
+    EXPECT_GT(changed, 0);
+    EXPECT_NEAR(NativeShapeTest::at(base, 8, 8, 3), NativeShapeTest::at(out, 8, 8, 3), 1e-5);
+}
+
+// Clip Black clears the partial matte around the opaque hole; rollback brings it back within its
+// radius of the hole, with a fractional radius blending the next pixel, and nowhere else.
+TEST_F(NativeScreenKeyerTest, RollbackRestoresNearTheClippedEdge)
+{
+    NativeShapeTest::resetProject(getApp(), 40, 32);
+    const double fg[3] = { 0.3, 0.6, 0.25 };
+    const RectI hole(16, 12, 24, 20);
+    const RectI window(4, 4, 36, 28);
+    NodePtr plate;
+    NodePtr keyer;
+    makeChainedKeyer(fg, hole, &plate, &keyer);
+    ASSERT_TRUE(bool(keyer));
+    KeySettings s;
+    s.screenColor[0] = 0.05;
+    s.screenColor[1] = 0.7;
+    s.screenColor[2] = 0.1;
+    apply(keyer, s);
+    RenderedPlane unclipped;
+    ASSERT_TRUE(NativeShapeTest::renderRgba(keyer, window, &unclipped));
+    const double partial = NativeShapeTest::at(unclipped, 8, 16, 3);
+    ASSERT_GT(partial, 0.2);
+    ASSERT_LT(partial, 0.55);
+    ASSERT_GT(NativeShapeTest::at(unclipped, 20, 16, 3), 0.9999f);
+
+    s.clipBlack = 0.6;
+    apply(keyer, s);
+    RenderedPlane clipped;
+    ASSERT_TRUE(NativeShapeTest::renderRgba(keyer, window, &clipped));
+    ASSERT_EQ(0.f, NativeShapeTest::at(clipped, 15, 16, 3));
+
+    setSpatial(keyer, kScreenKeyerParamClipRollback, 2.);
+    RenderedPlane out;
+    ASSERT_TRUE(NativeShapeTest::renderRgba(keyer, window, &out));
+    EXPECT_NEAR(partial, NativeShapeTest::at(out, 15, 16, 3), 1e-6);
+    EXPECT_NEAR(partial, NativeShapeTest::at(out, 14, 16, 3), 1e-6);
+    EXPECT_NEAR(partial, NativeShapeTest::at(out, 14, 10, 3), 1e-6);
+    EXPECT_EQ(0.f, NativeShapeTest::at(out, 13, 16, 3));
+    expectSameExcept(out, clipped, [&](int x, int y) { return distanceTo(hole, x, y) <= 2; }, "rollback 2");
+
+    setSpatial(keyer, kScreenKeyerParamClipRollback, 1.5);
+    ASSERT_TRUE(NativeShapeTest::renderRgba(keyer, window, &out));
+    EXPECT_NEAR(partial, NativeShapeTest::at(out, 15, 16, 3), 1e-6);
+    EXPECT_NEAR(0.5 * partial, NativeShapeTest::at(out, 14, 16, 3), 1e-6);
+    EXPECT_EQ(0.f, NativeShapeTest::at(out, 13, 16, 3));
+    expectSameExcept(out, clipped, [&](int x, int y) { return distanceTo(hole, x, y) <= 2; }, "rollback 1.5");
+}
+
+// With every step on, a render window inside another gets the same pixels, at full and half
+// scale.
+TEST_F(NativeScreenKeyerTest, SpatialRenderWindowsAgree)
+{
+    NativeShapeTest::resetProject(getApp(), 48, 40);
+    const double fg[3] = { 0.3, 0.6, 0.25 };
+    const RectI hole(18, 14, 30, 24);
+    NodePtr plate;
+    NodePtr keyer;
+    makeChainedKeyer(fg, hole, &plate, &keyer);
+    ASSERT_TRUE(bool(keyer));
+    KeySettings s;
+    s.screenColor[0] = 0.05;
+    s.screenColor[1] = 0.7;
+    s.screenColor[2] = 0.1;
+    s.clipBlack = 0.4;
+    s.clipWhite = 0.95;
+    apply(keyer, s);
+    setSpatial(keyer, kScreenKeyerParamScreenPreblur, 1.5);
+    setSpatial(keyer, kScreenKeyerParamClipRollback, 1.3);
+    setSpatial(keyer, kScreenKeyerParamScreenDespotBlack, 1.);
+    setSpatial(keyer, kScreenKeyerParamScreenDespotWhite, 1.);
+    setSpatial(keyer, kScreenKeyerParamScreenDilate, -0.7);
+    setSpatial(keyer, kScreenKeyerParamScreenSoftness, 2.);
+
+    const ParityTolerance tolerance = ParityTolerance::iir();
+    for (unsigned level = 0; level <= 1; ++level) {
+        const int d = 1 << level;
+        const RectI whole(0, 0, 48 / d, 40 / d);
+        const RectI parts[] = { RectI(16 / d, 12 / d, 26 / d, 20 / d), RectI(0, 0, 20 / d, 16 / d), RectI(25 / d, 18 / d, 48 / d, 40 / d) };
+        RenderedPlane all;
+        ASSERT_TRUE(NativeShapeTest::renderRgba(keyer, whole, &all, level));
+        for (const RectI& part : parts) {
+            RenderedPlane piece;
+            ASSERT_TRUE(NativeShapeTest::renderRgba(keyer, part, &piece, level));
+            int mismatches = 0;
+            for (int y = part.y1; y < part.y2; ++y) {
+                for (int x = part.x1; x < part.x2; ++x) {
+                    for (int c = 0; c < 4; ++c) {
+                        const float a = NativeShapeTest::at(all, x, y, c);
+                        const float b = NativeShapeTest::at(piece, x, y, c);
+                        if (!tolerance.accepts(a, b) && (++mismatches <= 5)) {
+                            ADD_FAILURE() << "level " << level << " (" << x << ", " << y << ") channel " << c << ": " << a << " != " << b;
+                        }
+                    }
+                }
+            }
+            EXPECT_EQ(0, mismatches) << "level " << level;
+        }
+    }
+}
+
+// Past the Source's region the keyer outputs nothing, with every step on; inside it, a uniform
+// Source keys to its point matte up to the edge, since the steps repeat the edge pixels.
+TEST_F(NativeScreenKeyerTest, SpatialStepsStayInsideTheSourceRegion)
+{
+    NativeShapeTest::resetProject(getApp(), 32, 24);
+    const double fg[3] = { 0.3, 0.6, 0.25 };
+    NodePtr plate = createNode(QString::fromUtf8(PLUGINID_NATRON_RECTANGLE), PLUGIN_MAJOR_NATRON_RECTANGLE);
+    ASSERT_TRUE(bool(plate));
+    ASSERT_TRUE(setKnobValues(plate, kNativeGeneratorParamBottomLeft, { 8., 6. }));
+    ASSERT_TRUE(setKnobValues(plate, kNativeGeneratorParamSize, { 16., 12. }));
+    ASSERT_TRUE(setKnobValues(plate, kShapeParamColor1, rgba(fg)));
+    NodePtr keyer = makeKeyer(plate);
+    ASSERT_TRUE(bool(keyer));
+    KeySettings s;
+    s.screenColor[0] = 0.05;
+    s.screenColor[1] = 0.7;
+    s.screenColor[2] = 0.1;
+    apply(keyer, s);
+    const RectI window(0, 0, 32, 24);
+    const RectI region(8, 6, 24, 18);
+    RenderedPlane point;
+    ASSERT_TRUE(NativeShapeTest::renderRgba(keyer, window, &point));
+    const double partial = NativeShapeTest::at(point, 12, 12, 3);
+    ASSERT_GT(partial, 0.2);
+    ASSERT_LT(partial, 0.8);
+
+    setSpatial(keyer, kScreenKeyerParamScreenPreblur, 2.);
+    setSpatial(keyer, kScreenKeyerParamScreenDespotBlack, 1.);
+    setSpatial(keyer, kScreenKeyerParamScreenDilate, 1.5);
+    setSpatial(keyer, kScreenKeyerParamScreenSoftness, 2.);
+    RenderedPlane out;
+    ASSERT_TRUE(NativeShapeTest::renderRgba(keyer, window, &out));
+    const double transparent[4] = { 0., 0., 0., 0. };
+    for (int y = window.y1; y < window.y2; ++y) {
+        for (int x = window.x1; x < window.x2; ++x) {
+            if (!region.contains(x, y)) {
+                expectPixel(out, x, y, transparent, "outside the source");
+            } else {
+                EXPECT_NEAR(partial, NativeShapeTest::at(out, x, y, 3), 1e-5) << "(" << x << ", " << y << ")";
+            }
+        }
+    }
+}
+
+TEST_F(NativeScreenKeyerTest, SpatialDirectAndScheduledAgreeWithNoUnplannedPull)
+{
+    NodePtr source = createNode(QString::fromUtf8(kTestPluginIDParitySource));
+    NodePtr screen = createNode(QString::fromUtf8(kTestPluginIDParitySource));
+    NodePtr inside = createNode(QString::fromUtf8(kTestPluginIDParitySource));
+    ASSERT_TRUE(bool(source) && bool(screen) && bool(inside));
+    setParitySourceOrigin(screen, 8, 4);
+    setParitySourceOrigin(inside, -3, 5);
+    NodePtr keyer = makeKeyer(source);
+    ASSERT_TRUE(bool(keyer));
+    connectNodes(screen, keyer, kScreenKeyerInputScreen, true);
+    connectNodes(inside, keyer, kScreenKeyerInputInsideMask, true);
+    KeySettings s;
+    s.screenGain = 1.2;
+    s.clipBlack = 0.05;
+    s.clipWhite = 0.9;
+    s.insideComponent = eComponentLuminance;
+    apply(keyer, s);
+    setSpatial(keyer, kScreenKeyerParamScreenPreblur, 1.5);
+    setSpatial(keyer, kScreenKeyerParamClipRollback, 1.2);
+    setSpatial(keyer, kScreenKeyerParamScreenDespotBlack, 1.);
+    setSpatial(keyer, kScreenKeyerParamScreenDespotWhite, 1.);
+    setSpatial(keyer, kScreenKeyerParamScreenDilate, -0.6);
+    setSpatial(keyer, kScreenKeyerParamScreenSoftness, 1.3);
+
+    std::vector<int> poolSizes;
+    poolSizes.push_back(1);
+    poolSizes.push_back(4);
+    for (unsigned mipmapLevel = 0; mipmapLevel <= 1; ++mipmapLevel) {
+        const RectI window = paritySourceWindow(source, kTime, mipmapLevel);
+        std::vector<int> unplannedPulls;
+        const RenderMismatch m = renderBothWaysDirect(keyer, kTime, ViewIdx(0), mipmapLevel, window, poolSizes, std::function<void()>(), 1e-4f, &unplannedPulls);
         EXPECT_FALSE(m.any) << "mipmap " << mipmapLevel << ": " << describe(m);
         ASSERT_EQ(poolSizes.size(), unplannedPulls.size());
         for (std::size_t i = 0; i < unplannedPulls.size(); ++i) {

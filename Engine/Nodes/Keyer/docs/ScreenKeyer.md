@@ -16,8 +16,8 @@ Source's alpha are read clamped to [0, 1].
 The node renders on the CPU (`Tests/Native/NativeScreenKeyer_Test.cpp`). Only
 the Final Result view renders so far; the other views output it too. The
 spatial knobs (`screenPreblur`, `clipRollback`, `screenDilate`,
-`screenSoftness`, `screenDespotBlack`, `screenDespotWhite`) exist with their
-defaults of 0 and have no effect yet.
+`screenSoftness`, `screenDespotBlack`, `screenDespotWhite`) act on the screen
+matte between the clip and the masks; see Spatial steps.
 
 Sources: Blender `source/blender/compositor/operations/COM_KeyingOperation.cc`
 (https://projects.blender.org/blender/blender; the saturation and screen
@@ -71,7 +71,9 @@ Per pixel, with fg the Source colour and S the screen colour:
    [0, 1], h: where clipped > h, `screenReplace` adds its colour times
    clipped - h; where clipped < h, the colour is scaled by clipped / h. At the
    default clip points clipped equals h and the colour is untouched; a matte
-   below 0 is a pixel the despill has already taken to nothing.
+   below 0 is a pixel the despill has already taken to nothing. With any
+   spatial knob set, clipped is the matte after the spatial steps, still
+   measured against h from the unblurred Source.
 9. **Source alpha.** Ignore uses nothing. Add To Inside Mask raises the inside
    mask to the Source's alpha; an RGB Source adds nothing. Normal multiplies
    the combined matte and the colour by the Source's alpha; an RGB Source
@@ -88,6 +90,43 @@ Per pixel, with fg the Source colour and S the screen colour:
 The replace methods add, times the raise: nothing (None), the foreground
 (Source), the replace colour (Hard Color), or the replace colour scaled to
 luminance 1 and times the foreground's luminance (Soft Color).
+
+## Spatial steps
+
+With every spatial knob at 0 the node renders pixel by pixel as above, and
+none of the steps below runs. Otherwise they run in this order, sizes in
+pixels at render scale 1 and scaled with the render scale:
+
+1. **Preblur.** The Source's RGB, as used to pull the matte only, is blurred
+   with Blur's FIR Gaussian, sigma = `screenPreblur` / 2.4. The despill and
+   the replace colours read the unblurred Source.
+2. **Matte and clip.** Steps 1 to 6 and the clip of step 8 run on the
+   (blurred) Source over the whole buffer.
+3. **Rollback.** Each pixel is classed below (matte at or below
+   `clipBlack`), above (at or above `clipWhite`) or between. A pixel near
+   the clipped edge is one with a pixel of another class within a square of
+   half-width r = `clipRollback`; it takes back its unclipped matte, held to
+   [0, 1]. A fractional r blends between the bands of floor(r) and
+   floor(r) + 1. Away from the edges of clipped regions the clip stands.
+4. **Despot black.** The matte rises to its median over a square of
+   half-width floor(`screenDespotBlack`), which fills dark specks inside
+   opaque areas and leaves light ones.
+5. **Despot white.** The matte falls to its median over a square of
+   half-width floor(`screenDespotWhite`), which removes light specks inside
+   transparent areas. Both medians read Median's samples (NaN and -0 as 0).
+6. **Dilate.** A maximum (positive `screenDilate`) or minimum (negative) over
+   a square of half-width floor(|d|), blended by the fraction of |d| towards
+   one pixel more, so a hard edge moves by d at sub-pixel steps.
+7. **Softness.** Blur's FIR Gaussian on the matte, sigma =
+   `screenSoftness` / 2.4.
+
+The steps read the render window grown by the reach, the sum of the steps'
+reaches: ceil(3 sigma) for each Gaussian (0 below sigma 0.1), r rounded up
+for the rollback and the dilate, and the radius for each despot.
+`ScreenKeyer::reach()` gives it and the Source and Screen regions of interest
+grow by it. Past the Source's region of definition the matte is pulled from
+the nearest pixel inside it, so the frame edge is not taken for foreground
+and every render window gets the same matte.
 
 ## Mask components
 
@@ -108,14 +147,14 @@ it; an alpha-only input reads luminance 0.
 | `alphaBias` | Alpha Bias | (0.5, 0.5, 0.5) | always |
 | `despillBias` | Despill Bias | (0.5, 0.5, 0.5) | Use Alpha Bias For Despill is off |
 | `useAlphaBiasForDespill` | Use Alpha Bias For Despill | on | always |
-| `screenPreblur` | Screen Preblur | 0 | always (no effect yet) |
+| `screenPreblur` | Screen Preblur | 0 | always |
 | `clipBlack` | Clip Black | 0 | always (Screen Matte group) |
 | `clipWhite` | Clip White | 1 | always (Screen Matte group) |
-| `clipRollback` | Clip Rollback | 0 | always (Screen Matte group, no effect yet) |
-| `screenDilate` | Screen Dilate | 0 | always (Screen Matte group, no effect yet) |
-| `screenSoftness` | Screen Softness | 0 | always (Screen Matte group, no effect yet) |
-| `screenDespotBlack` | Screen Despot Black | 0 | always (Screen Matte group, no effect yet) |
-| `screenDespotWhite` | Screen Despot White | 0 | always (Screen Matte group, no effect yet) |
+| `clipRollback` | Clip Rollback | 0 | always (Screen Matte group) |
+| `screenDilate` | Screen Dilate | 0 | always (Screen Matte group) |
+| `screenSoftness` | Screen Softness | 0 | always (Screen Matte group) |
+| `screenDespotBlack` | Screen Despot Black | 0 | always (Screen Matte group) |
+| `screenDespotWhite` | Screen Despot White | 0 | always (Screen Matte group) |
 | `screenReplace` | Screen Replace | Soft Color | always (Screen Matte group) |
 | `screenReplaceColor` | Screen Replace Color | (0.5, 0.5, 0.5) | Screen Replace is Hard Color or Soft Color |
 | `midtonesAt` | Midtones At | 0.5 | always (Tuning group) |

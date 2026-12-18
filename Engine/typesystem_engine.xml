@@ -292,25 +292,27 @@
 
    <!--A scene query getter answering prim paths: a str or a list of str becomes ScenePrims of the same scene-->
    <template name="sceneQueryPrims">
-       PyObject* paths = %CPPSELF.%FUNCTION_NAME(%ARGUMENT_NAMES);
-       if (!paths) {
+       PyObject* primPaths = %CPPSELF.%FUNCTION_NAME(%ARGUMENT_NAMES);
+       if (!primPaths) {
        if (!PyErr_Occurred()) {
        PyErr_SetString(PyExc_RuntimeError, "the scene query failed.");
        }
        return nullptr;
        }
-       if (PyUnicode_Check(paths)) {
-       %PYARG_0 = %CONVERTTOPYTHON[ScenePrim](%CPPSELF.primAt(std::string(PyUnicode_AsUTF8(paths))));
-       Py_DECREF(paths);
-       } else if (PyList_Check(paths)) {
-       const Py_ssize_t count = PyList_GET_SIZE(paths);
-       %PYARG_0 = PyList_New(count);
-       for (Py_ssize_t i = 0; %PYARG_0 &amp;&amp; i &lt; count; ++i) {
-       PyList_SET_ITEM(%PYARG_0, i, %CONVERTTOPYTHON[ScenePrim](%CPPSELF.primAt(std::string(PyUnicode_AsUTF8(PyList_GET_ITEM(paths, i))))));
+       if (PyUnicode_Check(primPaths)) {
+       ScenePrim queriedPrim = %CPPSELF.primAt(std::string(PyUnicode_AsUTF8(primPaths)));
+       %PYARG_0 = %CONVERTTOPYTHON[ScenePrim](queriedPrim);
+       Py_DECREF(primPaths);
+       } else if (PyList_Check(primPaths)) {
+       const Py_ssize_t primCount = PyList_GET_SIZE(primPaths);
+       %PYARG_0 = PyList_New(primCount);
+       for (Py_ssize_t primIndex = 0; %PYARG_0 &amp;&amp; primIndex &lt; primCount; ++primIndex) {
+       ScenePrim queriedPrim = %CPPSELF.primAt(std::string(PyUnicode_AsUTF8(PyList_GET_ITEM(primPaths, primIndex))));
+       PyList_SET_ITEM(%PYARG_0, primIndex, %CONVERTTOPYTHON[ScenePrim](queriedPrim));
        }
-       Py_DECREF(paths);
+       Py_DECREF(primPaths);
        } else {
-       %PYARG_0 = paths;
+       %PYARG_0 = primPaths;
        }
        return %PYARG_0;
    </template>

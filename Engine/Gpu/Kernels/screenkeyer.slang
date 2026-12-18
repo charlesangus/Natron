@@ -334,7 +334,8 @@ float skScreenAmount(float3 fg, float3 screen, float3 biasScale, float balance)
 float skMatte(float amount, float gain)
 {
     precise float removed = gain * amount;
-    precise float result = 1.0 - removed;
+    precise float keyed = 1.0 - removed;
+    const float result = (amount == 0.0) ? 1.0 : keyed;
     return result;
 }
 

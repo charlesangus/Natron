@@ -56,6 +56,7 @@
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Generator/Radial.h"
 #include "Engine/Nodes/Generator/Ramp.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
@@ -457,6 +458,44 @@ TEST_F(NativeScreenPlateTest, SizeZeroSkipsTheExpansions)
                 EXPECT_NEAR(expected, NativeShapeTest::at(out, x, y, c), 1e-6) << "pixel (" << x << ", " << y << ") channel " << c;
             }
             EXPECT_EQ(onScreen ? 1.f : 0.f, NativeShapeTest::at(out, x, y, 3)) << "pixel (" << x << ", " << y << ")";
+        }
+    }
+}
+
+// Negative values reach the colour-difference key unfloored: a negative green adds to blue's lead,
+// and a negative blue offset from Darks can take it away.
+TEST_F(NativeScreenPlateTest, GradeKeepsNegativeValues)
+{
+    const struct {
+        const char* name;
+        double color[4];
+        double darks[3];
+        float alpha;
+    } cases[] = {
+        { "negative green", { 0.1, -0.3, 0.05, 1. }, { 0., 0., 0. }, 1.f },
+        { "darks below zero", { 0.1, 0.05, 0.3, 1. }, { 0., 0., -0.5 }, 0.f },
+    };
+    for (const auto& k : cases) {
+        NativeShapeTest::resetProject(getApp(), 16, 16);
+        NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT), PLUGIN_MAJOR_NATRON_CONSTANT);
+        ASSERT_TRUE(bool(constant)) << k.name;
+        ASSERT_TRUE(setKnobValues(constant, kConstantParamColor, std::vector<double>(k.color, k.color + 4))) << k.name;
+        NodePtr plate = makePlate(constant);
+        ASSERT_TRUE(bool(plate)) << k.name;
+        setPlate(plate, 0., 0., 0., true);
+        ASSERT_TRUE(setKnobValues(plate, kScreenPlateParamDarks, std::vector<double>(k.darks, k.darks + 3))) << k.name;
+
+        RenderedPlane out;
+        ASSERT_TRUE(NativeShapeTest::renderRgba(plate, RectI(0, 0, 16, 16), &out)) << k.name;
+        EXPECT_EQ(0, NativeShapeTest::countNonFinite(out)) << k.name;
+        for (int y = 0; y < 16; ++y) {
+            for (int x = 0; x < 16; ++x) {
+                EXPECT_EQ(k.alpha, NativeShapeTest::at(out, x, y, 3)) << k.name << ", pixel (" << x << ", " << y << ")";
+                for (int c = 0; c < 3; ++c) {
+                    const double expected = (k.alpha > 0.f) ? k.color[c] : 0.;
+                    EXPECT_NEAR(expected, NativeShapeTest::at(out, x, y, c), 1e-6) << k.name << ", pixel (" << x << ", " << y << ") channel " << c;
+                }
+            }
         }
     }
 }

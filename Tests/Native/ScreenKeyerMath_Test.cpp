@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -258,6 +259,7 @@ TEST(ScreenKeyerMath, GreyOrBlackScreenGivesMatteOne)
         for (float balance : kBalances) {
             for (const Rgb& fg : grid) {
                 EXPECT_EQ(1.f, matte(fg.c, screen, balance, 3.f));
+                EXPECT_EQ(1.f, matte(fg.c, screen, balance, std::numeric_limits<float>::infinity()));
             }
         }
     }

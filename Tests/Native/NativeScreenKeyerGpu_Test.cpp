@@ -275,6 +275,34 @@ TEST_F(NativeScreenKeyerGpuTest, HostMaskAndMixMatchTheCpu)
     expectParity(keyer, windowOf(source, 0), ParityTolerance::iir(), "mask, mix 0.5");
 }
 
+// A black screen keys nothing even at a gain that reads as infinity, where gain times the zero
+// screen amount would otherwise be NaN.
+TEST_F(NativeScreenKeyerGpuTest, BlackScreenAtInfiniteGainKeysNothing)
+{
+    NodePtr source;
+    NodePtr keyer = makeKeyer(&source);
+    ASSERT_TRUE(bool(source) && bool(keyer));
+    ASSERT_TRUE(setKnobValues(keyer, kScreenKeyerParamScreenColor, { 0., 0., 0. }));
+    ASSERT_TRUE(setKnobValues(keyer, kScreenKeyerParamScreenGain, { 1e39 }));
+    ASSERT_TRUE(setKnobValue(keyer, kScreenKeyerParamView, "screenMatte"));
+
+    const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ keyer }), keyer, windowOf(source, 0), kTime);
+    if (result.skipped) {
+        return;
+    }
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_EQ(1u, result.gpuTasksPerNode.count(keyer->getScriptName_mt_safe())) << "the keyer fell back to the CPU";
+    ASSERT_EQ(result.cpu.size(), result.gpu.size());
+    ASSERT_FALSE(result.gpu.empty());
+    int wrong = 0;
+    for (std::size_t i = 0; i < result.gpu.size(); ++i) {
+        if (((result.gpu[i] != 1.f) || (result.cpu[i] != 1.f)) && (++wrong <= 10)) {
+            ADD_FAILURE() << "sample " << i << ": gpu " << result.gpu[i] << ", cpu " << result.cpu[i];
+        }
+    }
+    EXPECT_EQ(0, wrong);
+}
+
 #ifdef NATRON_HAVE_GPU
 // Every pass is charged on its own, so an abort after the first command buffer stops the frame
 // within the next one and leaves no pool buffer held.

@@ -185,6 +185,16 @@ TEST_F(NativeScreenPlateGpuTest, SizeZeroMatchesTheCpu)
     expectParity(plate, RectI(0, 0, kWidth, kHeight), "size 0");
 }
 
+// Darks below zero take the graded red and green of the screen negative, which the key reads as
+// they are.
+TEST_F(NativeScreenPlateGpuTest, NegativeGradeMatchesTheCpu)
+{
+    NodePtr plate = makePlate();
+    ASSERT_TRUE(bool(plate));
+    ASSERT_TRUE(setKnobValues(plate, kScreenPlateParamDarks, { -0.4, -0.7, -0.2 }));
+    expectParity(plate, RectI(0, 0, kWidth, kHeight), "negative grade");
+}
+
 #ifdef NATRON_HAVE_GPU
 // Every pass is charged on its own, so an abort after the first command buffer stops the frame
 // within the next one and leaves no pool buffer held.

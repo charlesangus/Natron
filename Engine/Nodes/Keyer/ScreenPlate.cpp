@@ -814,8 +814,8 @@ ScreenPlate::renderOp(const RenderActionArgs& args,
                 const float* px = &row[(std::size_t)i * 4];
                 float graded[3];
                 for (int c = 0; c < 3; ++c) {
-                    const float grade = std::max(0.f, px[c] * lights[c] + darks[c]);
-                    graded[c] = std::max(0.f, (1.f - kGradeMix) * px[c] + kGradeMix * grade);
+                    const float grade = px[c] * lights[c] + darks[c];
+                    graded[c] = (1.f - kGradeMix) * px[c] + kGradeMix * grade;
                     srcPlane[c][line + i] = px[c];
                 }
                 float key = clampUnit(colorDifferenceAlphaFloat(graded, graded, channel, 1.f, 1.f));

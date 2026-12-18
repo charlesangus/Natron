@@ -129,18 +129,11 @@ float spClampUnit(float v)
     return (v > 0.0) ? ((v < 1.0) ? v : 1.0) : 0.0;
 }
 
-// std::max(0.f, v): a NaN reads 0.
-float spFloor0(float v)
-{
-    return (0.0 < v) ? v : 0.0;
-}
-
 float spGrade(float v, float lights, float darks)
 {
-    precise float lifted = v * lights + darks;
-    const float grade = spFloor0(lifted);
+    precise float grade = v * lights + darks;
     precise float mixed = (1.0 - kSpGradeMix) * v + kSpGradeMix * grade;
-    return spFloor0(mixed);
+    return mixed;
 }
 
 // colorDifferenceAlphaFloat(rgb, rgb, channel, 1, 1): green or blue, against the graded colour

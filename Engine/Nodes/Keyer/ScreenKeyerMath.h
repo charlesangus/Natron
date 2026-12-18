@@ -138,6 +138,10 @@ inline float
 screenKeyerMatteFloat(float amount,
                       float gain)
 {
+    // An infinite gain times an amount of 0 would be NaN.
+    if (amount == 0.f) {
+        return 1.f;
+    }
     const float removed = gain * amount;
 
     return 1.f - removed;

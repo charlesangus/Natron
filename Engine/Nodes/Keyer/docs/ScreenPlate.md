@@ -19,7 +19,7 @@ ScreenPlate builds a clean plate of a blue or green screen from the footage
 itself, in the scene-linear working space: the foreground is keyed out and the
 holes it leaves are filled with the surrounding screen colour. Its output feeds
 the Screen input of ColorDifferenceKeyer. Nothing is clamped except the Inside
-Mask; the grade that drives the matte floors at 0.
+Mask, so negative values pass through the grade that drives the matte.
 
 The node renders on the CPU (`Tests/Native/NativeScreenPlate_Test.cpp`) and on
 the GPU (`Tests/Native/NativeScreenPlateGpu_Test.cpp`). A dilate wider than the
@@ -63,7 +63,7 @@ screen matte as alpha.
 With ch the screen channel (blue or green) and every blur run with black
 outside the buffer:
 
-1. **Grade.** g = max(0, 0.674 src + 0.326 max(0, src x `lights` + `darks`)),
+1. **Grade.** g = 0.674 src + 0.326 (src x `lights` + `darks`),
    per channel. Only the matte reads it.
 2. **Screen matte.** m = 1 - clamp01(colour-difference alpha of g against
    itself, unit weights), so 1 where ch leads the other two channels, else 0;

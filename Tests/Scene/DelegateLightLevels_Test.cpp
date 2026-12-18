@@ -67,13 +67,54 @@ expectUsdLuxLevels(const char* delegate,
     }
     HydraRender::releaseAllCpuEngines();
 }
-// Renders the card under owner at frame 1 into *mean and whether the engine was made for it into
-// *freshEngine; false after a gtest failure.
+
+// For each light case named in ratios, expects renderer to light the card that many times brighter
+// under off than under on.
+void
+expectParityOffRatios(const char* delegate,
+                      const std::string& renderer,
+                      const std::map<std::string, PXR_NS::VtValue>& on,
+                      const std::map<std::string, PXR_NS::VtValue>& off,
+                      const std::map<std::string, double>& ratios)
+{
+    const WhiteEnvironment environment;
+    std::size_t checked = 0;
+    for (const LightCase& c : lightCases(environment.path(), 1.)) {
+        std::map<std::string, double>::const_iterator ratio = ratios.find(c.name);
+        if (ratio == ratios.end()) {
+            continue;
+        }
+        ++checked;
+        double matched = 0.;
+        double unmatched = 0.;
+        if (!meanLevel(renderer, c.light, c.metersPerUnit, on, &matched) || !meanLevel(renderer, c.light, c.metersPerUnit, off, &unmatched)) {
+            continue;
+        }
+        ASSERT_GT(matched, 0.) << delegate << ", " << c.name;
+        std::printf("[          ] %s, %s: %.4f with parity, %.4f without, ratio %.4f, expected %.4f\n", delegate, c.name, matched, unmatched, unmatched / matched, ratio->second);
+        EXPECT_NEAR(ratio->second, unmatched / matched, kTolerance * ratio->second) << delegate << ", " << c.name;
+    }
+    EXPECT_EQ(ratios.size(), checked) << delegate;
+    HydraRender::releaseAllCpuEngines();
+}
+
+std::map<std::string, PXR_NS::VtValue>
+parity(std::map<std::string, PXR_NS::VtValue> settings,
+       bool on)
+{
+    settings["natron:matchLightLevels"] = PXR_NS::VtValue(on);
+
+    return settings;
+}
+
+// Renders the card under owner at frame 1 with settings into *mean and whether the engine was made
+// for it into *freshEngine; false after a gtest failure.
 bool
 renderCard(const void* owner,
            const PXR_NS::SdfLayerRefPtr& layer,
            double* mean,
-           bool* freshEngine)
+           bool* freshEngine,
+           const std::map<std::string, PXR_NS::VtValue>& settings = std::map<std::string, PXR_NS::VtValue>())
 {
     PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(layer);
     if (!stage) {
@@ -88,6 +129,7 @@ renderCard(const void* owner,
     request.width = kSize;
     request.height = kSize;
     request.renderer = kRenderDelegateStormId;
+    request.settings = settings;
     std::string error;
     if (!HydraRender::cameraFrustum(stage, PXR_NS::SdfPath("/World/Cam"), request.time, 1., HydraRender::eFitModeFill, &request.frustum, &error)) {
         ADD_FAILURE() << error;
@@ -177,4 +219,70 @@ TEST(DelegateLightLevels, StormNormalizeEditedOnTheLiveStageScalesTheLevelOnTheS
     EXPECT_FALSE(secondFresh);
     EXPECT_NEAR(normalized->expected, before, kTolerance * normalized->expected);
     EXPECT_NEAR(normalized->expected * normalized->area, after, kTolerance * normalized->expected * normalized->area);
+}
+
+// Without Light Unit Parity, Storm lights a normalized sphere light by its intensity over the area
+// of a disk of its radius, not of the sphere, so 4 times brighter; it lights the others as before.
+TEST(DelegateLightLevels, StormParityOffPassesLightValuesUnchanged)
+{
+    if (!stormOrSkip()) {
+        return;
+    }
+    const std::map<std::string, PXR_NS::VtValue> none;
+    expectParityOffRatios("Storm", kRenderDelegateStormId, parity(none, true), parity(none, false),
+                          { { "normalized sphere", 4. }, { "normalized sphere of radius 4", 4. }, { "sphere", 1. }, { "normalized rect", 1. }, { "normalized distant", 1. } });
+}
+
+// Without it, MoonRay lights a normalized distant light pi times brighter, and divides a normalized
+// area light's intensity by pi and by its default scene_scale, 0.01, squared as well as by its area.
+TEST(DelegateLightLevels, MoonRayParityOffPassesLightValuesUnchanged)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const double area = 1. / (M_PI * 0.01 * 0.01);
+    expectParityOffRatios("MoonRay", kMoonRayRendererId, parity(moonRaySettings(), true), parity(moonRaySettings(), false),
+                          { { "normalized distant", M_PI }, { "normalized sphere", area }, { "normalized rect", area }, { "normalized disk", area }, { "distant", 1. }, { "sphere", 1. } });
+}
+
+// Turned off on a live Storm engine, the normalized sphere light brightens on that engine.
+TEST(DelegateLightLevels, StormParityOffOnTheSameEngineScalesTheNormalizedSphere)
+{
+    if (!stormOrSkip()) {
+        return;
+    }
+    const WhiteEnvironment environment;
+    const std::vector<LightCase> cases = lightCases(environment.path(), 1.);
+    const LightCase* normalized = nullptr;
+    for (const LightCase& c : cases) {
+        if (std::strcmp(c.name, "normalized sphere") == 0) {
+            normalized = &c;
+        }
+    }
+    ASSERT_FALSE(normalized == nullptr);
+
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    ASSERT_TRUE(layer->ImportFromString(litCard(normalized->light, 1.)));
+    const std::map<std::string, PXR_NS::VtValue> none;
+    static const int owner = 0;
+    double matched = 0.;
+    double unmatched = 0.;
+    double rematched = 0.;
+    bool firstFresh = false;
+    bool secondFresh = true;
+    bool thirdFresh = true;
+    ASSERT_TRUE(renderCard(&owner, layer, &matched, &firstFresh, parity(none, true)));
+    ASSERT_TRUE(HydraRender::setEngineSetting(&owner, "natron:matchLightLevels", PXR_NS::VtValue(false)));
+    ASSERT_TRUE(renderCard(&owner, layer, &unmatched, &secondFresh, parity(none, false)));
+    ASSERT_TRUE(HydraRender::setEngineSetting(&owner, "natron:matchLightLevels", PXR_NS::VtValue(true)));
+    ASSERT_TRUE(renderCard(&owner, layer, &rematched, &thirdFresh, parity(none, true)));
+    HydraRender::release(&owner);
+    HydraRender::releaseAllCpuEngines();
+
+    EXPECT_TRUE(firstFresh);
+    EXPECT_FALSE(secondFresh);
+    EXPECT_FALSE(thirdFresh);
+    EXPECT_NEAR(normalized->expected, matched, kTolerance * normalized->expected);
+    EXPECT_NEAR(4. * normalized->expected, unmatched, kTolerance * 4. * normalized->expected);
+    EXPECT_NEAR(normalized->expected, rematched, kTolerance * normalized->expected);
 }

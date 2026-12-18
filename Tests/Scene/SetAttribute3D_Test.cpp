@@ -151,7 +151,7 @@ TEST_F(SetAttribute3DTest, TheValueKnobFollowsTheType)
     EXPECT_TRUE(bool(getKnob<KnobInt>(node, kUSDSetAttributeParamValue)));
 }
 
-TEST_F(SetAttribute3DTest, APrimvarIsAConstantOneElementArray)
+TEST_F(SetAttribute3DTest, ASchemaArrayPrimvarLikeDisplayColorIsAConstantOneElementArray)
 {
     NodePtr node = createSetAttribute("/World/Box", "displayColor", "color3f", true);
     ASSERT_TRUE(bool(node));
@@ -183,6 +183,70 @@ TEST_F(SetAttribute3DTest, APrimvarIsAConstantOneElementArray)
     ASSERT_TRUE(bool(spec));
     EXPECT_EQ(PXR_NS::SdfSpecifierOver, spec->GetSpecifier());
     EXPECT_EQ(1u, spec->GetProperties().size());
+}
+
+TEST_F(SetAttribute3DTest, ANewPrimvarIsAConstantScalar)
+{
+    NodePtr node = createSetAttribute("/World/Box", "moonray:visible_in_camera", "bool", true);
+    ASSERT_TRUE(bool(node));
+    getKnob<KnobBool>(node, kUSDSetAttributeParamValue)->setValue(false);
+
+    ScenePayload payload;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdGeomPrimvar primvar = PXR_NS::UsdGeomPrimvarsAPI(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Box"))).GetPrimvar(PXR_NS::TfToken("moonray:visible_in_camera"));
+    ASSERT_TRUE(bool(primvar));
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->constant, primvar.GetInterpolation());
+    EXPECT_EQ(PXR_NS::SdfValueTypeNames->Bool, primvar.GetTypeName());
+    bool visible = true;
+    ASSERT_TRUE(primvar.Get(&visible));
+    EXPECT_FALSE(visible);
+}
+
+TEST_F(SetAttribute3DTest, AnExistingPrimvarKeepsItsArrayness)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString layerPath = tmp.path() + QLatin1String("/primvars.usda");
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateNew(layerPath.toStdString());
+    ASSERT_TRUE(bool(layer));
+    PXR_NS::UsdStageRefPtr source = PXR_NS::UsdStage::Open(layer);
+    ASSERT_TRUE(bool(source));
+    PXR_NS::UsdPrim box = PXR_NS::UsdGeomCube::Define(source, PXR_NS::SdfPath("/World/Box")).GetPrim();
+    PXR_NS::UsdGeomPrimvarsAPI api(box);
+    ASSERT_TRUE(api.CreatePrimvar(PXR_NS::TfToken("gain"), PXR_NS::SdfValueTypeNames->Float, PXR_NS::UsdGeomTokens->constant).Set(1.f));
+    ASSERT_TRUE(api.CreatePrimvar(PXR_NS::TfToken("amounts"), PXR_NS::SdfValueTypeNames->FloatArray, PXR_NS::UsdGeomTokens->constant).Set(PXR_NS::VtFloatArray(1, 1.f)));
+    ASSERT_TRUE(layer->Save());
+
+    const char* const names[] = { "gain", "amounts" };
+    for (const char* const primvarName : names) {
+        NodePtr node = createSetAttribute("/World/Box", primvarName, "float", true);
+        ASSERT_TRUE(bool(node));
+        NodePtr reader = node->getInput(0);
+        ASSERT_TRUE(bool(reader));
+        getKnob<KnobFile>(reader, kUSDReadParamFile)->setValue(layerPath.toStdString());
+        getKnob<KnobDouble>(node, kUSDSetAttributeParamValue)->setValue(2.);
+
+        ScenePayload payload;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+        PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+        ASSERT_TRUE(bool(stage));
+        const PXR_NS::UsdGeomPrimvar primvar = PXR_NS::UsdGeomPrimvarsAPI(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Box"))).GetPrimvar(PXR_NS::TfToken(primvarName));
+        ASSERT_TRUE(bool(primvar));
+        if (std::string(primvarName) == "gain") {
+            EXPECT_EQ(PXR_NS::SdfValueTypeNames->Float, primvar.GetTypeName());
+            float scalar = 0.f;
+            ASSERT_TRUE(primvar.Get(&scalar));
+            EXPECT_FLOAT_EQ(2.f, scalar);
+        } else {
+            EXPECT_EQ(PXR_NS::SdfValueTypeNames->FloatArray, primvar.GetTypeName());
+            PXR_NS::VtFloatArray values;
+            ASSERT_TRUE(primvar.Get(&values));
+            ASSERT_EQ(1u, values.size());
+            EXPECT_FLOAT_EQ(2.f, values[0]);
+        }
+    }
 }
 
 TEST_F(SetAttribute3DTest, ASchemaAttributeKeepsItsType)

@@ -884,9 +884,9 @@ resampleGpuSourceRoI(const EffectInstance& effect,
         return outputRect;
     }
 
-    // The source renders its region of interest in its own pixels, as the CPU's request pass
-    // asks it to, even when this node's source clip reports another pixel aspect ratio.
-    return clampedPixelEnclosing(roi, scale, input->getRenderMetadata(time, view)->getPixelAspectRatio(-1));
+    // The request pass plans the source's pixels at the source clip's pixel aspect ratio, so the
+    // source renders its region of interest there, whatever its own ratio.
+    return clampedPixelEnclosing(roi, scale, effect.getRenderMetadata(time, view)->getPixelAspectRatio(sourceInput));
 }
 
 StatusEnum
@@ -929,8 +929,8 @@ recordResampleGpu(EffectInstance& effect,
                 valid = intersectPixels(valid, resampleGpuSourceRoI(effect, sourceInput, time, query.view, rect, scale));
             } else if (request.clipSourceToRoI) {
                 // runResampleCpu() clips to the region getImage() reports, which encloses the
-                // region of interest at the source clip's pixel aspect ratio. A node that does not
-                // take several clip ratios reports its own there, whatever the source renders in.
+                // region of interest at the source clip's pixel aspect ratio, the region the source
+                // is rendered for. A node that does not take several clip ratios reports its own there.
                 RectD roi;
                 if (sourceCanonicalRoI(effect, input, time, query.view, rect, scale, &roi)) {
                     valid = intersectPixels(valid, clampedPixelEnclosing(roi, scale, effect.getRenderMetadata(time, query.view)->getPixelAspectRatio(sourceInput)));

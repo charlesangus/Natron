@@ -30,6 +30,11 @@
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
+#include <map>
+#include <string>
+
+#include <pxr/base/tf/token.h>
+#include <pxr/base/vt/value.h>
 #include <pxr/imaging/hd/sceneIndex.h>
 
 NATRON_NAMESPACE_ENTER
@@ -38,16 +43,55 @@ NATRON_NAMESPACE_ENTER
  * @brief Gives Storm's normalized sphere lights the level UsdLux defines.
  *
  * Storm lights a normalized sphere as a point source of the light's intensity, which is four times
- * the radiance UsdLux gives it (intensity over the sphere's surface area). The filter serves the
- * intensity of every sphere light at a quarter while the light's normalize is on, at every time
- * sample, and dirties the intensity when normalize or radius change, so an edit reaches Storm
- * without a new engine. Other lights and prims pass through untouched.
+ * the radiance UsdLux gives it (intensity over the sphere's surface area). While its engine's
+ * natron:matchLightLevels setting is on, the filter serves the intensity of every sphere light at a
+ * quarter while the light's normalize is on, at every time sample, and dirties the intensity when
+ * normalize or radius change, so an edit reaches Storm without a new engine. Other lights and prims
+ * pass through untouched.
  **/
 namespace StormLightUnitsFilter {
 // Puts the filter on every Storm render index made from now on. Once per process; MT-safe.
 void registerForStorm();
 
-PXR_NS::HdSceneIndexBaseRefPtr New(const PXR_NS::HdSceneIndexBaseRefPtr& input);
+PXR_NS::HdSceneIndexBaseRefPtr New(const PXR_NS::HdSceneIndexBaseRefPtr& input,
+                                   bool matchLightLevels = true);
+
+const PXR_NS::TfToken& matchLightLevelsKey();
+
+// The value of matchLightLevelsKey() in settings: true when it is missing or not a bool.
+bool matchLightLevels(const std::map<std::string, PXR_NS::VtValue>& settings);
+
+/**
+ * @brief The filter of a Storm engine built on this thread while one lives starts with
+ * matchLightLevels; one built with none starts on. bind() then ties that filter to the engine, for
+ * setMatchLightLevels().
+ **/
+class EngineScope {
+public:
+    explicit EngineScope(bool matchLightLevels);
+    ~EngineScope();
+    EngineScope(const EngineScope&) = delete;
+    EngineScope& operator=(const EngineScope&) = delete;
+
+    bool getMatchLightLevels() const;
+
+    void setFilter(const PXR_NS::HdSceneIndexBaseRefPtr& filter);
+
+    void bind(const void* engine);
+
+private:
+    EngineScope* _previous;
+    bool _matchLightLevels;
+    PXR_NS::HdSceneIndexBaseRefPtr _filter;
+};
+
+/**
+ * @brief Turns the correction of engine's filter on or off, dirtying the intensity of every sphere
+ * light when that changes it. No-op for an engine without one. Between renders, on the engine's
+ * thread.
+ **/
+void setMatchLightLevels(const void* engine,
+                         bool matchLightLevels);
 } // namespace StormLightUnitsFilter
 
 NATRON_NAMESPACE_EXIT

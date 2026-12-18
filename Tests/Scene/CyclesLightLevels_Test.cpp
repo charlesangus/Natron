@@ -61,7 +61,7 @@ NATRON_NAMESPACE_USING
 
 using namespace LightLevelsTestUtils;
 
-// With Match Light Levels on, Cycles lights the card as UsdLux says each light does, and as Storm
+// With Light Unit Parity on, Cycles lights the card as UsdLux says each light does, and as Storm
 // and MoonRay do.
 TEST(CyclesLightLevels, MatchedLevelsAgreeWithStormAndMoonRay)
 {

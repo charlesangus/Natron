@@ -1,10 +1,10 @@
 """Project paths are string variables of the project, created from a dialog that allows nesting,
-refuses duplicates and is reachable from a file knob.
+refuses duplicates and is reached from a file knob's right-click menu.
 
 Sections:
   - setup: the project is saved under the test output folder, so [Project] names that folder;
-  - nested: "Add Path Variable..." on the project settings' Variables tab opens the dialog; shots is
-    made from [Project], inserted from the dialog's drop-down, then shot as [shots]/s01, and the
+  - nested: "Add Project Path..." on the file of a Write with no file opens the dialog empty; shots
+    is made from [Project], inserted from the dialog's drop-down, then shot as [shots]/s01, and the
     dialog previews both fully expanded; both are string variables of the project;
   - duplicates: a value naming shot's folder offers "Use [shot]" and "Create Anyway" and keeps OK
     disabled until "Create Anyway" is ticked; a taken name keeps OK disabled; Cancel creates nothing;
@@ -12,7 +12,7 @@ Sections:
     folder the dialog starts at [shot] and "Use [shot]" spells the file as [shot]/...; for a new
     folder it starts at [Project]/renders, and OK creates renders and spells the file through it;
   - undo: one Edit > Undo removes renders and restores the Write's absolute file, one Edit > Redo
-    brings both back; a variable created from the project settings is undone the same way.
+    brings both back; a variable created from the Write with no file is undone the same way.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh for the GL/Xvfb setup):
     docker exec -e NATRON_GUI_TEST_OUT=build/m245-path-variables/out -w /home/bosley/git/Natron natron-dev \\
@@ -31,7 +31,6 @@ SETTLE_MS = 500
 
 RFV_GROUP = "rfvVariables"
 DIALOG = "AddPathVariableDialog"
-ADD_BUTTON = "Add Path Variable..."
 ADD_ACTION = "Add Project Path..."
 
 try:
@@ -85,18 +84,20 @@ try:
                 return hold(b)
         return None
 
-    def visible_button_in(widget, *texts):
-        for b in widget.findChildren(QAbstractButton):
-            if b.text().replace("&", "") in texts and b.isVisible():
-                return hold(b)
-        return None
-
     def child(dialog, cls, name):
         return hold(dialog.findChild(cls, name))
 
+    def has_tab(panel, text):
+        for tabs in panel.findChildren(QTabWidget):
+            for i in range(tabs.count()):
+                if tabs.tabText(i).replace("&", "") == text:
+                    return True
+        return False
+
     def project_panel():
+        # The Variables rows are not built until the tab is first shown, so the tab itself identifies the panel.
         for panel in gt.widgets_of("DockablePanel"):
-            if panel.isVisible() and button_in(panel, ADD_BUTTON) is not None:
+            if panel.isVisible() and has_tab(panel, "Variables"):
                 return hold(panel)
         return None
 
@@ -135,30 +136,23 @@ try:
             "allowVisible": allow.isVisible(),
         }
 
-    def current_tab_text(panel):
-        for tabs in panel.findChildren(QTabWidget):
-            for i in range(tabs.count()):
-                if tabs.tabText(i).replace("&", "") == "Variables":
-                    return tabs.tabText(tabs.currentIndex()).replace("&", "")
-        return None
-
-    opened = [0]
+    blank_write = []
 
     def open_add_dialog():
-        panel = project_panel()
-        require(panel is not None, "the project settings panel is open")
-        if opened[0]:
-            now = current_tab_text(panel)
-            check(now == "Variables", "creating a variable keeps the Variables tab current (current tab %r)" % now)
-        opened[0] += 1
-        # Creating a variable rebuilds the settings pages: the Variables tab may need re-selecting, and the
-        # replaced page's hidden button lingers until its deferred delete runs.
-        show_tab(panel, "Variables")
-        button = visible_button_in(panel, ADD_BUTTON)
-        require(button is not None, "the Variables tab shows " + ADD_BUTTON)
-        button.click()  # the dialog opens from a queued call, after this step
+        """Opens the dialog from the file of a Write with no file, so it starts empty and creating a
+        variable spells no file through it."""
+        if not blank_write:
+            node = app.createNode("Write")
+            require(node is not None, "create a Write with no file", gt.plugin_problem("Write"))
+            require(node.getParam("filename").getValue() == "", "the new Write has no file")
+            blank_write.append(node)
+        node = blank_write[0]
+        if panel_of(node) is None:
+            yield from open_panel(node)
+            yield ("sleep", SETTLE_MS)
+        right_click_file(node, ADD_ACTION)
         ok = yield ("until", lambda: modal_class() == DIALOG, DIALOG_TIMEOUT_S)
-        require(ok, ADD_BUTTON + " opened the dialog", "modal is %r" % modal_class())
+        require(ok, ADD_ACTION + " opened the dialog", "modal is %r" % modal_class())
         yield ("sleep", SETTLE_MS)
 
     def project_param(name):
@@ -392,7 +386,6 @@ try:
               "the same redo spells the second Write's file through [renders] again (%r)"
               % write2.getParam("filename").getValue())
 
-        require(show_tab(project_panel(), "Variables"), "the project settings panel still has a Variables tab")
         yield from open_add_dialog()
         s = dialog_state()
         s["name"].setText("textures")
@@ -403,7 +396,7 @@ try:
         ok = yield ("until", lambda: modal_class() != DIALOG, DIALOG_TIMEOUT_S)
         check(ok, "OK closes the dialog")
         check(is_path_variable("textures", "[Project]/textures"), "textures is a project variable")
-        check(trigger_edit("undo"), "the Edit menu undoes the creation from the project settings")
+        check(trigger_edit("undo"), "the Edit menu undoes the creation from the Write with no file")
         ok = yield ("until", lambda: project_param("textures") is None, DIALOG_TIMEOUT_S)
         check(ok, "one undo removes textures")
         check(is_path_variable("renders", "[Project]/renders"), "undoing textures keeps renders")

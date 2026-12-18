@@ -48,6 +48,7 @@
 #include "Engine/Nodes/Scene/MoonRaySettings.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
+#include "Engine/Nodes/Scene/StormSettings.h"
 #include "Engine/Nodes/Scene/UtilitySettings.h"
 
 #include <pxr/base/gf/vec2d.h>
@@ -598,6 +599,8 @@ RenderSettingsKnobs::curatedFor(const std::string& rendererId)
         return &MoonRaySettings::curated();
     } else if (rendererId == kRenderDelegateUtilityId) {
         return &UtilitySettings::curated();
+    } else if (RenderDelegates::isStorm(rendererId)) {
+        return &StormSettings::curated();
     }
 
     return nullptr;
@@ -1400,9 +1403,9 @@ RenderSettingsKnobs::addRenderer(const std::string& rendererId,
         _imp->settings.push_back(setting);
     };
 
+    std::map<std::string, KnobGroupPtr> made;
     if (curated) {
         const std::string defaultGroupName = prefix + "Settings";
-        std::map<std::string, KnobGroupPtr> made;
         KnobGroupPtr defaultGroup;
         std::string groupsError;
         const bool useGroups = validateGroups(*curated, &groupsError);
@@ -1477,10 +1480,11 @@ RenderSettingsKnobs::addRenderer(const std::string& rendererId,
         }
     }
 
-    // A renderer with a table has laid itself out; the others are sorted by what their keys say.
+    // A renderer with a table has laid itself out, unless it asks for the rest to be sorted by
+    // what their keys say, as the others are.
     const bool allOpen = leftover.size() <= 20;
     std::map<std::string, std::vector<const Descriptor*>> classified;
-    if (!curated) {
+    if (!curated || curated->classifyLeftovers) {
         std::set<std::string> natural;
         for (const Descriptor* d : leftover) {
             natural.insert(prefix + capitalized(camelCaseFromKey(d->key, false)));
@@ -1488,7 +1492,7 @@ RenderSettingsKnobs::addRenderer(const std::string& rendererId,
         std::vector<const Descriptor*> unclaimed;
         for (const Descriptor* d : leftover) {
             const std::string group = classifyKey(d->key);
-            if (!group.empty() && !natural.count(prefix + capitalized(group)) && !names.count(prefix + capitalized(group))) {
+            if (!group.empty() && !natural.count(prefix + capitalized(group)) && (made.count(group) || !names.count(prefix + capitalized(group)))) {
                 classified[group].push_back(d);
             } else {
                 unclaimed.push_back(d);
@@ -1502,13 +1506,19 @@ RenderSettingsKnobs::addRenderer(const std::string& rendererId,
         if (members == classified.end()) {
             continue;
         }
-        const std::string scriptName = prefix + capitalized(groupName);
-        names.insert(scriptName);
-        KnobGroupPtr group = AppManager::createKnob<KnobGroup>(_imp->holder, labelFromScriptName(scriptName, prefix));
-        group->setName(scriptName);
-        group->setHintToolTip(std::string(classifiedTooltip(groupName)));
-        group->setDefaultValue(allOpen || first);
-        page->addKnob(group);
+        std::map<std::string, KnobGroupPtr>::const_iterator ofTable = made.find(groupName);
+        KnobGroupPtr group;
+        if (ofTable != made.end()) {
+            group = ofTable->second;
+        } else {
+            const std::string scriptName = prefix + capitalized(groupName);
+            names.insert(scriptName);
+            group = AppManager::createKnob<KnobGroup>(_imp->holder, labelFromScriptName(scriptName, prefix));
+            group->setName(scriptName);
+            group->setHintToolTip(std::string(classifiedTooltip(groupName)));
+            group->setDefaultValue(allOpen || first);
+            page->addKnob(group);
+        }
         first = false;
         for (const Descriptor* d : members->second) {
             std::map<std::string, std::string>::const_iterator off = disabled.find(d->key);

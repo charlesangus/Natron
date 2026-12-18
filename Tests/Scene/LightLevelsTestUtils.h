@@ -284,7 +284,7 @@ struct LightCase {
     std::string light;
     // albedo / pi times the irradiance UsdLux gives the card at the centre of the frame.
     double expected;
-    // How much brighter Cycles renders the light with Match Light Levels off.
+    // How much brighter Cycles renders the light with Light Unit Parity off.
     double unmatchedRatio;
     bool moonRay;
     // A light whose intensity is normalized by its area; only the delegate-level tests use these.

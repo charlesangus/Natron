@@ -66,6 +66,9 @@ struct RenderContextName {
     // Set by a loop's end on its own output, never seen by the loop body.
     static RenderContextName loopFold(const std::string& name);
     static RenderContextName choiceLabels(const std::string& name);
+    // Set on a node's restricted context to the stamps of the files it reads at paths the context
+    // changes (see restrictContextToNode()), so that a file edited there re-keys the node.
+    static RenderContextName fileStamps();
     // A variable each value of which stands for a state only one render step reads, such as the
     // result a solver substep starts from; see renderContextHasOneUseVariables().
     static RenderContextName oneUse(const std::string& owner,

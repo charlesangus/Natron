@@ -25,8 +25,11 @@
 
 #include "StormLightUnitsFilter.h"
 
+#include <atomic>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <pxr/imaging/hd/containerDataSourceEditor.h>
@@ -35,6 +38,7 @@
 #include <pxr/imaging/hd/light.h>
 #include <pxr/imaging/hd/lightSchema.h>
 #include <pxr/imaging/hd/sceneIndexPluginRegistry.h>
+#include <pxr/imaging/hd/sceneIndexPrimView.h>
 #include <pxr/imaging/hd/tokens.h>
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -83,7 +87,7 @@ namespace {
         VtValue GetValue(Time shutterOffset) override
         {
             const VtValue intensity = _intensity->GetValue(shutterOffset);
-            if (!intensity.IsHolding<float>() || !_normalize) {
+            if (!intensity.IsHolding<float>() || !_normalize || !_matchLightLevels->load()) {
                 return intensity;
             }
             if (!_normalize->GetValue(shutterOffset).GetWithDefault<bool>(false)) {
@@ -102,14 +106,17 @@ namespace {
 
     private:
         ScaledIntensityDataSource(const HdSampledDataSourceHandle& intensity,
-                                  const HdSampledDataSourceHandle& normalize)
+                                  const HdSampledDataSourceHandle& normalize,
+                                  const std::shared_ptr<const std::atomic<bool>>& matchLightLevels)
             : _intensity(intensity)
             , _normalize(normalize)
+            , _matchLightLevels(matchLightLevels)
         {
         }
 
         HdSampledDataSourceHandle _intensity;
         HdSampledDataSourceHandle _normalize;
+        std::shared_ptr<const std::atomic<bool>> _matchLightLevels;
     };
 
     class LightUnitsFilter;
@@ -118,9 +125,26 @@ namespace {
     class LightUnitsFilter
         : public HdSingleInputFilteringSceneIndexBase {
     public:
-        static LightUnitsFilterRefPtr New(const HdSceneIndexBaseRefPtr& input)
+        static LightUnitsFilterRefPtr New(const HdSceneIndexBaseRefPtr& input,
+                                          bool matchLightLevels)
         {
-            return TfCreateRefPtr(new LightUnitsFilter(input));
+            return TfCreateRefPtr(new LightUnitsFilter(input, matchLightLevels));
+        }
+
+        void setMatchLightLevels(bool matchLightLevels)
+        {
+            if (_matchLightLevels->exchange(matchLightLevels) == matchLightLevels) {
+                return;
+            }
+            HdSceneIndexObserver::DirtiedPrimEntries dirtied;
+            for (const SdfPath& path : HdSceneIndexPrimView(_GetInputSceneIndex())) {
+                if (_GetInputSceneIndex()->GetPrim(path).primType == HdPrimTypeTokens->sphereLight) {
+                    dirtied.emplace_back(path, intensityLocator());
+                }
+            }
+            if (!dirtied.empty()) {
+                _SendPrimsDirtied(dirtied);
+            }
         }
 
         HdSceneIndexPrim GetPrim(const SdfPath& path) const override
@@ -138,7 +162,7 @@ namespace {
                 return prim;
             }
             HdContainerDataSourceEditor editor(prim.dataSource);
-            editor.Set(intensityLocator(), ScaledIntensityDataSource::New(intensity, HdSampledDataSource::Cast(light->Get(HdLightTokens->normalize))));
+            editor.Set(intensityLocator(), ScaledIntensityDataSource::New(intensity, HdSampledDataSource::Cast(light->Get(HdLightTokens->normalize)), _matchLightLevels));
             prim.dataSource = editor.Finish();
 
             return prim;
@@ -190,12 +214,105 @@ namespace {
         }
 
     private:
-        explicit LightUnitsFilter(const HdSceneIndexBaseRefPtr& input)
+        LightUnitsFilter(const HdSceneIndexBaseRefPtr& input,
+                         bool matchLightLevels)
             : HdSingleInputFilteringSceneIndexBase(input)
+            , _matchLightLevels(std::make_shared<std::atomic<bool>>(matchLightLevels))
         {
         }
+
+        // Shared with the intensity data sources handed out, which may outlive a GetPrim().
+        std::shared_ptr<std::atomic<bool>> _matchLightLevels;
     };
+
+    typedef TfWeakPtr<LightUnitsFilter> LightUnitsFilterPtr;
+
+    thread_local EngineScope* activeScope = nullptr;
+
+    std::mutex boundMutex;
+    std::unordered_map<const void*, LightUnitsFilterPtr> bound;
 } // anonymous namespace
+
+EngineScope::EngineScope(bool matchLightLevels)
+    : _previous(activeScope)
+    , _matchLightLevels(matchLightLevels)
+{
+    activeScope = this;
+}
+
+EngineScope::~EngineScope()
+{
+    activeScope = _previous;
+}
+
+bool
+EngineScope::getMatchLightLevels() const
+{
+    return _matchLightLevels;
+}
+
+void
+EngineScope::setFilter(const HdSceneIndexBaseRefPtr& filter)
+{
+    _filter = filter;
+}
+
+void
+EngineScope::bind(const void* engine)
+{
+    LightUnitsFilter* filter = dynamic_cast<LightUnitsFilter*>(get_pointer(_filter));
+    std::lock_guard<std::mutex> lock(boundMutex);
+    // An engine's address can come back for another; the entries of engines gone are dropped here.
+    for (auto it = bound.begin(); it != bound.end();) {
+        if (get_pointer(it->second)) {
+            ++it;
+        } else {
+            it = bound.erase(it);
+        }
+    }
+    if (filter) {
+        bound[engine] = LightUnitsFilterPtr(filter);
+    } else {
+        bound.erase(engine);
+    }
+}
+
+void
+setMatchLightLevels(const void* engine,
+                    bool matchLightLevels)
+{
+    LightUnitsFilter* filter = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(boundMutex);
+        const auto found = bound.find(engine);
+        if (found != bound.end()) {
+            filter = get_pointer(found->second);
+        }
+    }
+    // The engine, which owns the filter, is its caller's and outlives the call.
+    if (filter) {
+        filter->setMatchLightLevels(matchLightLevels);
+    }
+}
+
+const TfToken&
+matchLightLevelsKey()
+{
+    static const TfToken key("natron:matchLightLevels");
+
+    return key;
+}
+
+bool
+matchLightLevels(const std::map<std::string, VtValue>& settings)
+{
+    const auto found = settings.find(matchLightLevelsKey().GetString());
+    if (found == settings.end() || !found->second.IsHolding<bool>()) {
+        return true;
+    }
+
+    return found->second.UncheckedGet<bool>();
+}
 
 void
 registerForStorm()
@@ -205,7 +322,13 @@ registerForStorm()
         HdSceneIndexPluginRegistry::GetInstance().RegisterSceneIndexForRenderer(
             kStormDisplayName,
             [](const std::string& /*renderInstanceId*/, const HdSceneIndexBaseRefPtr& input, const HdContainerDataSourceHandle& /*args*/) -> HdSceneIndexBaseRefPtr {
-                return New(input);
+                if (!activeScope) {
+                    return New(input);
+                }
+                const HdSceneIndexBaseRefPtr filter = New(input, activeScope->getMatchLightLevels());
+                activeScope->setFilter(filter);
+
+                return filter;
             },
             HdContainerDataSourceHandle(),
             0,
@@ -214,9 +337,10 @@ registerForStorm()
 }
 
 HdSceneIndexBaseRefPtr
-New(const HdSceneIndexBaseRefPtr& input)
+New(const HdSceneIndexBaseRefPtr& input,
+    bool matchLightLevels)
 {
-    return LightUnitsFilter::New(input);
+    return LightUnitsFilter::New(input, matchLightLevels);
 }
 } // namespace StormLightUnitsFilter
 

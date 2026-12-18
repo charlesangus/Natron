@@ -80,8 +80,10 @@
 #include <pxr/imaging/hd/aov.h>
 #include <pxr/imaging/hd/driver.h>
 #include <pxr/imaging/hd/renderBuffer.h>
+#include <pxr/imaging/hd/sceneIndex.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hd/types.h>
+#include <pxr/imaging/hd/visibilitySchema.h>
 #include <pxr/imaging/hdx/taskControllerSceneIndex.h>
 #include <pxr/imaging/hdx/tokens.h>
 #include <pxr/imaging/hgi/hgi.h>
@@ -93,6 +95,9 @@
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usd/tokens.h>
 #include <pxr/usd/usdGeom/camera.h>
+#include <pxr/usd/usdGeom/tokens.h>
+#include <pxr/usd/usdVol/openVDBAsset.h>
+#include <pxr/usd/usdVol/volume.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 #include <pxr/usdImaging/usdImagingGL/renderParams.h>
 #ifdef NATRON_HYDRARENDER_RESTORE_EMIT
@@ -101,10 +106,12 @@
 #endif
 
 #include "Engine/DeepCompaction.h"
+#include "Engine/Nodes/Keyer/CryptomatteSupport.h"
 #include "Engine/Nodes/Scene/AovLayers.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/DelegateSupport.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
+#include "Engine/Nodes/Scene/EngineReaper.h"
 #include "Engine/Nodes/Scene/HeadlessGLContext.h"
 #include "Engine/Nodes/Scene/HydraDeepHost.h"
 #include "Engine/Nodes/Scene/HydraGLContext.h"
@@ -120,6 +127,7 @@
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/Nodes/Scene/StormGLSection.h"
 #include "Engine/Nodes/Scene/StormIdPass.h"
+#include "Engine/Nodes/Scene/StormLightUnitsFilter.h"
 #include "Engine/Nodes/Scene/StormPtexBindingFilter.h"
 #include "Engine/Nodes/Scene/StormPtexBudget.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
@@ -385,6 +393,8 @@ private:
 // How long a render waits, before restarting a converged Cycles session, for it to say it is idle:
 // it marks its buffers converged a moment before, and its progress holds still only after.
 const std::chrono::milliseconds kIdleSettle(250);
+// How often that wait reads the stats again.
+const std::chrono::milliseconds kSettlePoll(5);
 
 // The samples per pixel the delegate reports rendered, -1 if it reports none: Cycles' annotation
 // carries "Sample N/M", "Sample N" when uncapped.
@@ -581,33 +591,82 @@ stringsOf(const VtDictionary& stats,
     return strings ? std::vector<std::string>(strings->begin(), strings->end()) : std::vector<std::string>();
 }
 
-// What a frame Cycles says converged is worth, and what to do about it.
-struct CyclesFrameCheck {
-    enum Verdict {
-        eAccept,
-        // A reset or a field's retry came after the one that converged: the frame is not done.
-        eWait,
-        // A new engine syncs and resets the whole scene, as no edit to the old one would be sure to.
-        eRemake,
-        eFail,
-    };
-    Verdict verdict = eAccept;
-    // What the frame left out of what was asked of it.
-    std::string mismatch;
-};
+// Whether filter hands the prim at path to the delegate, and visible.
+bool
+filterDraws(const SceneDrawFilter& filter,
+            const SdfPath& path)
+{
+    const HdSceneIndexPrim prim = filter.GetPrim(path);
+    if (prim.primType.IsEmpty()) {
+        return false;
+    }
+    const HdBoolDataSourceHandle visibility = HdVisibilitySchema::GetFromParent(prim.dataSource).GetVisibility();
+
+    return !visibility || visibility->GetTypedValue(0.f);
+}
 
 /**
- * Judges a converged Cycles frame by stats read once it converged. Its counts show the buffers belong
- * to the last reset, not that the scene then held what the stage gives it: a velocity grid that did not
- * load renders a still volume that converges like any other. A Cycles build that reports no reset
- * record is trusted. A field that failed to load was already read again by Cycles, so a new engine
- * would only read it again in vain.
+ * How many of the stage's volumes a Cycles frame under an open shutter must move by their velocity
+ * field: the visible ones of default purpose whose velocity binds an OpenVDB asset, as Cycles binds no
+ * other. A volume whose velocity field the stats name as failed, absent or read again is left out:
+ * the field notes report those, and Cycles counted them as it reset, before the read that recovered.
+ * An instance's volume is left out too. Leaving a volume out only lets a still frame of it by, where
+ * counting one Cycles does not draw would fail a frame that is right.
+ **/
+int
+stageVelocityVolumes(const VtDictionary& stats,
+                     const UsdStageRefPtr& stage,
+                     const UsdTimeCode& time,
+                     const SceneDrawFilter* filter)
+{
+    std::set<std::string> unread;
+    for (const char* key : { "fieldLoadFailures", "fieldsAbsent", "fieldLoadFailuresRecovered" }) {
+        for (const std::string& line : stringsOf(stats, key)) {
+            unread.insert(line.substr(0, line.find(": ")));
+        }
+    }
+    static const TfToken velocity("velocity");
+    int count = 0;
+    for (const SdfPath& path : DelegateSupport::volumePrims(stage)) {
+        const UsdPrim prim = stage->GetPrimAtPath(path);
+        if (!prim || prim.IsInstanceProxy()) {
+            continue;
+        }
+        const UsdVolVolume volume(prim);
+        const SdfPath field = volume.GetFieldPath(velocity);
+        if (field.IsEmpty() || unread.count(field.GetString()) || !stage->GetPrimAtPath(field).IsA<UsdVolOpenVDBAsset>()) {
+            continue;
+        }
+        if ((volume.ComputeVisibility(time) == UsdGeomTokens->invisible) || (volume.ComputePurpose() != UsdGeomTokens->default_)) {
+            continue;
+        }
+        if (filter && !filterDraws(*filter, path)) {
+            continue;
+        }
+        ++count;
+    }
+
+    return count;
+}
+
+} // anon namespace
+
+namespace HydraRender {
+/**
+ * Judges a converged Cycles frame by stats read once it converged, against what the stage asked of
+ * it: Cycles turns motion blur on whenever the render camera's shutter is open, and on nothing else. Its counts show the buffers belong to the last reset, not that the scene
+ * then held what the stage gives it: a camera shutter that reached the delegate late, or a velocity
+ * grid that did not load, renders a still volume that converges like any other, and Cycles then
+ * reports motion blur off, or no volume to move, as if none were asked for. A Cycles build that reports
+ * no reset record is trusted. A field that failed to load was already read again by Cycles, so a new
+ * engine would only read it again in vain. filter, if any, is the engine's draw filter.
  **/
 CyclesFrameCheck
 checkCyclesFrame(const VtDictionary& stats,
                  const UsdStageRefPtr& stage,
                  const SdfPath& cameraPath,
                  const UsdTimeCode& time,
+                 const SceneDrawFilter* filter,
                  bool remade)
 {
     CyclesFrameCheck check;
@@ -629,23 +688,31 @@ checkCyclesFrame(const VtDictionary& stats,
         (void)camera.GetShutterOpenAttr().Get(&shutterOpen, time);
         (void)camera.GetShutterCloseAttr().Get(&shutterClose, time);
     }
-    const bool motionBlur = statOf<bool>(stats, "motionBlur").value_or(false);
-    const bool shutterOpens = motionBlur && (shutterOpen < shutterClose);
+    const bool blurs = shutterOpen < shutterClose;
+    // Under a closed shutter, motion blur on renders the same still frame as off, and the shutter
+    // Cycles reports is checked below either way.
+    const std::optional<bool> renderedBlur = statOf<bool>(stats, "motionBlur");
+    if (blurs && renderedBlur && !*renderedBlur) {
+        mismatches.push_back("it rendered with motion blur off where the camera's shutter turns it on");
+    }
     // Cycles keeps the shutter as floats.
-    const GfVec2f wanted = shutterOpens ? GfVec2f((float)shutterOpen, (float)shutterClose) : GfVec2f(0.f);
+    const GfVec2f wanted = blurs ? GfVec2f((float)shutterOpen, (float)shutterClose) : GfVec2f(0.f);
     const GfVec2f shutter = statOf<GfVec2f>(stats, "motionShutter").value_or(wanted);
     const float kShutterTolerance = 1e-4f;
     if ((std::abs(shutter[0] - wanted[0]) > kShutterTolerance) || (std::abs(shutter[1] - wanted[1]) > kShutterTolerance)) {
         mismatches.push_back("it rendered the shutter " + std::to_string(shutter[0]) + " to " + std::to_string(shutter[1]) + " for the camera's " + std::to_string(wanted[0]) + " to " + std::to_string(wanted[1]));
     }
-    const int withVelocity = statOf<int>(stats, "volumesWithVelocityField").value_or(0);
-    const int withMotion = statOf<int>(stats, "volumesWithMotion").value_or(0);
-    if (shutterOpens && (withMotion < withVelocity)) {
-        mismatches.push_back(std::to_string(withVelocity - withMotion) + " of its " + std::to_string(withVelocity) + " volumes with a velocity field did not move");
+    const std::optional<int> withVelocity = statOf<int>(stats, "volumesWithVelocityField");
+    const std::optional<int> withMotion = statOf<int>(stats, "volumesWithMotion");
+    if (blurs && withVelocity && withMotion) {
+        const int toMove = std::max(*withVelocity, stageVelocityVolumes(stats, stage, time, filter));
+        if (*withMotion < toMove) {
+            mismatches.push_back(std::to_string(toMove - *withMotion) + " of its " + std::to_string(toMove) + " volumes with a velocity field did not move");
+        }
     }
     const double rate = statOf<double>(stats, "timeCodesPerSecond").value_or(0.);
     const double stageRate = stage->GetTimeCodesPerSecond();
-    if ((withMotion > 0) && (std::abs(rate - stageRate) > 1e-6 * stageRate)) {
+    if ((withMotion.value_or(0) > 0) && (std::abs(rate - stageRate) > 1e-6 * stageRate)) {
         mismatches.push_back("its volumes moved at " + std::to_string(rate) + " time codes a second for the stage's " + std::to_string(stageRate));
     }
     const std::vector<std::string> failures = stringsOf(stats, "fieldLoadFailures");
@@ -662,6 +729,12 @@ checkCyclesFrame(const VtDictionary& stats,
 
     return check;
 }
+
+} // namespace HydraRender
+
+namespace {
+using HydraRender::checkCyclesFrame;
+using HydraRender::CyclesFrameCheck;
 
 std::string
 cyclesMismatchError(const std::string& rendererName,
@@ -922,6 +995,22 @@ std::atomic<std::size_t> gMemoryBudget(kDefaultMemoryBudget);
 std::atomic<std::uint64_t> gEngineBuilds(0);
 std::atomic<std::uint64_t> gEngineRenders(0);
 
+// Startup phases of the latest render, in seconds; all are reset when a render starts and -1 means the phase did not run
+// in it, as an engine already made skips the reaper wait and newEngine.
+std::atomic<double> gStartupReaperSeconds(-1.);
+std::atomic<double> gStartupEngineSeconds(-1.);
+std::atomic<double> gStartupFirstPassSeconds(-1.);
+// Bit 0: cancel seen before the reaper wait ended; bit 1: after newEngine; bit 2: after the first pass.
+std::atomic<int> gStartupCancelBits(0);
+
+double
+secondsSince(const std::chrono::steady_clock::time_point& start)
+{
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+}
+// How many threads waitForReaperIdle() keeps waiting for a busy reaper.
+std::atomic<int> gReaperWaiters(0);
+
 // A cancel asked for on the waiting caller's thread while the render thread is inside
 // UsdImagingGLEngine::Render, which only the delegate's stop can cut short. The render thread takes
 // _mutex only outside Render, so a stop blocking under it on the running pass cannot deadlock.
@@ -1159,6 +1248,18 @@ onlyUtilityFrameSettingsDiffer(const RendererSettings& a,
     return onlyFrameSettingsMissing(a, b) && onlyFrameSettingsMissing(b, a);
 }
 
+// Storm takes no light-level setting of its own; its light units filter does.
+void
+setRendererSetting(UsdImagingGLEngine* engine,
+                   const TfToken& key,
+                   const VtValue& value)
+{
+    engine->SetRendererSetting(key, value);
+    if (key == StormLightUnitsFilter::matchLightLevelsKey()) {
+        StormLightUnitsFilter::setMatchLightLevels(engine, !value.IsHolding<bool>() || value.UncheckedGet<bool>());
+    }
+}
+
 // Sets on engine each setting whose value differs from from to to, but those overrides holds, which the
 // engine already has in their place.
 void
@@ -1171,13 +1272,16 @@ applyChangedSettings(UsdImagingGLEngine* engine,
         const RendererSettings::const_iterator old = from.find(setting.first);
 
         if ((old == from.end() || old->second != setting.second) && !overrides.count(setting.first)) {
-            engine->SetRendererSetting(TfToken(setting.first), setting.second);
+            setRendererSetting(engine, TfToken(setting.first), setting.second);
         }
     }
     // A setting dropped from the map is back at the delegate's default, which the engine holds only once told.
     for (const std::pair<const std::string, VtValue>& setting : from) {
         if (to.count(setting.first) || overrides.count(setting.first)) {
             continue;
+        }
+        if (setting.first == StormLightUnitsFilter::matchLightLevelsKey().GetString()) {
+            StormLightUnitsFilter::setMatchLightLevels(engine, true);
         }
         for (const HdRenderSettingDescriptor& descriptor : UtilityRenderDelegate::settingDescriptors()) {
             if (descriptor.key.GetString() == setting.first) {
@@ -1360,7 +1464,7 @@ typedef std::unique_ptr<UsdImagingGLEngine, EngineDeleter> EnginePtr;
  * engine made with subdivides subdivides the meshes that author subdivision. A StormIdEngine
  * (stormIds) is made for Storm on the GPU. Only an engine made with wantFilter gets a
  * SceneDrawFilter, whose renderInstanceId goes to *filterId if given; the viewer's draw states
- * mean nothing to the others.
+ * mean nothing to the others. A Storm engine's light units filter starts with matchLightLevels.
  **/
 EnginePtr
 newEngine(const UsdImagingGLEngine::Parameters& parameters,
@@ -1368,10 +1472,12 @@ newEngine(const UsdImagingGLEngine::Parameters& parameters,
           int threads,
           bool subdivides,
           bool stormIds,
+          bool matchLightLevels,
           bool wantFilter,
           std::string* filterId = nullptr)
 {
     EnginePtr engine(nullptr, EngineDeleter { cycles, stormIds });
+    StormLightUnitsFilter::EngineScope lightUnits(matchLightLevels);
     std::unique_ptr<SceneDrawFilter::EngineScope> scope;
     if (wantFilter) {
         scope.reset(new SceneDrawFilter::EngineScope);
@@ -1388,6 +1494,7 @@ newEngine(const UsdImagingGLEngine::Parameters& parameters,
         if (scope && filterId) {
             *filterId = scope->getInstanceId();
         }
+        lightUnits.bind(engine.get());
     };
 
     if (!cycles) {
@@ -1660,6 +1767,43 @@ setHeadlight(UsdImagingGLEngine* engine,
 }
 
 /**
+ * Waits until the reaper holds no engine, polling every kConvergencePoll and calling yield between
+ * polls. False as soon as cancelled() is true. Returns true at once inside an engine lifecycle
+ * section, which the reaper needs to destroy an engine.
+ *
+ * Every engine is made after this: the reaped engine ends inside the engine lifecycle section,
+ * which the new one would wait for, uncancellable, as it is made.
+ **/
+bool
+waitForReaperIdle(const std::function<bool()>& cancelled,
+                  const std::function<void()>& yield)
+{
+    if (EngineLifecycle::isHeldOnThisThread()) {
+        return true;
+    }
+    const EngineReaper& reaper = EngineReaper::instance();
+    if (reaper.isIdle()) {
+        return true;
+    }
+    struct Waiter {
+        Waiter() { ++gReaperWaiters; }
+        ~Waiter() { --gReaperWaiters; }
+    } const waiter;
+    for (;;) {
+        if (cancelled && cancelled()) {
+            return false;
+        }
+        if (yield) {
+            yield();
+        }
+        std::this_thread::sleep_for(kConvergencePoll);
+        if (reaper.isIdle()) {
+            return true;
+        }
+    }
+}
+
+/**
  * A thread renders run on, and what only it touches: Storm's has the GL context, its engines and
  * the framebuffer Storm renders under; the other delegates' has their engines and no GL. Never
  * destroyed: at exit the thread is still waiting for work, and the context and engines go with
@@ -1864,14 +2008,62 @@ public:
         return _gl && StormGLSection::isHeldOnThisThread() && !EngineLifecycle::isHeldOnThisThread();
     }
 
-    // Lets entry's engine go, now or, by mustRetireEngines(), once the job is over.
+    // Lets entry's engine go, now, by mustRetireEngines() once the job is over, or by reapsEngine() on the reaper.
     void discardEngine(EngineEntry& entry)
     {
         if (entry.engine && mustRetireEngines()) {
             _retired.push_back(RetiredEngine { std::unique_ptr<SceneStage>(), std::move(entry.engine) });
+        } else if (entry.engine && reapsEngine(entry.renderer)) {
+            reapEngine(entry);
         }
         entry.engine.reset();
         entry.paused = false;
+    }
+
+    // Whether an engine of renderer let go of here goes on the reaper: Cycles and MoonRay end their sessions as the
+    // engine goes, for a second or more, and hold no state tied to this thread. Storm's engines are bound to the GL
+    // context, and other delegates' are not known to be free of thread affinity.
+    bool reapsEngine(const std::string& renderer) const
+    {
+        return !_gl && (CyclesAovs::isCycles(renderer) || MoonRayAovs::isMoonRay(renderer));
+    }
+
+    /**
+     * Hands entry's engine to the reaper, with entry's stage, which the next render makes again. The engine's scene
+     * delegate listens to that UsdStage's notices for as long as it lives, and UsdImagingGLEngine has no call that
+     * detaches it short of destroying it, so the stage cannot stay with the entry. It is first synced to no layers:
+     * an edit of a layer it composed would otherwise notify the engine on the editing thread while the reaper
+     * destroys it, outside the barrier that keeps writes off this thread's jobs. When the reaper is full both go here.
+     **/
+    void reapEngine(EngineEntry& entry)
+    {
+        std::unique_ptr<ReapedEngine> reaped(new ReapedEngine);
+        if (entry.stage) {
+            (void)entry.stage->sync(ScenePayload());
+        }
+        reaped->stage = std::move(entry.stage);
+        reaped->engine = std::move(entry.engine);
+        entry.supportChecked = false;
+        entry.volumesFound = false;
+        entry.volumeChecked = false;
+        entry.timeVaryingKnown = false;
+        std::unique_ptr<EngineReaper::Item> item(reaped.release());
+        if (!EngineReaper::instance().reap(&item, ownerOf(entry))) {
+            item.reset();
+        }
+    }
+
+    // waitForReaperIdle(), letting barrier writes through; false, with *error set when error is, if cancel is requested first.
+    bool waitForReaper(RenderCancel* cancel,
+                       const std::string& rendererName,
+                       std::string* error)
+    {
+        const bool idle = waitForReaperIdle([cancel]() { return cancel && cancel->requested(); }, [this]() { (void)yieldToBarrier(); });
+        if (!idle && error) {
+            *error = "The " + rendererName + " render was cancelled.";
+        }
+
+        return idle;
     }
 
     // Stops the delegate's threads drawing entry's frame further, where it can; the frame keeps its samples.
@@ -1979,7 +2171,7 @@ public:
         if ((found == _engines.end()) || !found->second.engine) {
             return false;
         }
-        found->second.engine->SetRendererSetting(key, value);
+        setRendererSetting(found->second.engine.get(), key, value);
         // The limit set replaces the one the pauses raised, and a restart must not put that back.
         if (key == cyclesTimeLimitKey()) {
             found->second.timeLimitRaise = 0.;
@@ -2003,6 +2195,11 @@ public:
 
             return;
         }
+        // A Cycles or MoonRay engine ends its session on the reaper, for a second or more, rather than here ahead of
+        // every other owner's render or cancel. Process teardown drains the reaper.
+        if (found->second.engine && reapsEngine(found->second.renderer)) {
+            reapEngine(found->second);
+        }
         std::optional<EngineLifecycle::Section> lifecycle;
         std::optional<StormGLSection> section;
         if (_gl) {
@@ -2017,6 +2214,15 @@ public:
         }
         _engines.erase(found);
         _engineCount = _engines.size();
+    }
+
+    // Unlike releaseEngine, which also drops the engine of an owner that is still alive and must
+    // see its next refining request reported lost, this is for an owner that is gone: a later
+    // owner at the same address must start clean.
+    void forgetOwner(const void* owner)
+    {
+        releaseEngine(owner);
+        _refining.erase(owner);
     }
 
     void releaseAllEngines()
@@ -2052,16 +2258,24 @@ public:
      * its CPU device once, when it is made, from TaskScheduler::max_concurrency(), which is the
      * TBB arena concurrency the first live session was made in for as long as any session lives;
      * nothing changes it afterwards. So a session follows a new budget only if it is made when no
-     * other lives. The engines keep their stages, and the next render of each makes it again.
+     * other lives. The next render of each makes it again.
+     *
+     * Each engine but rendering's goes on the reaper with its stage. rendering's is destroyed here
+     * and keeps its stage: the job under way has synced that stage to its request and reads it on.
      **/
-    void dropCyclesEnginesUnlessMadeFor(int threads)
+    void dropCyclesEnginesUnlessMadeFor(int threads,
+                                        const void* rendering = nullptr)
     {
         if (threads == _cyclesThreads) {
             return;
         }
         for (std::map<const void*, EngineEntry>::iterator it = _engines.begin(); it != _engines.end(); ++it) {
             if (it->second.engine && CyclesAovs::isCycles(it->second.renderer)) {
-                it->second.engine.reset();
+                if ((it->first != rendering) && reapsEngine(it->second.renderer)) {
+                    reapEngine(it->second);
+                } else {
+                    it->second.engine.reset();
+                }
                 it->second.paused = false;
                 it->second.rendered = false;
             }
@@ -2070,8 +2284,9 @@ public:
     }
 
     // Asks CyclesThreads for threads if this thread last asked for another count, and drops its
-    // Cycles engines made under another count than the one in force.
-    void followCyclesThreads(int threads)
+    // Cycles engines made under another count than the one in force; see dropCyclesEnginesUnlessMadeFor().
+    void followCyclesThreads(int threads,
+                             const void* rendering)
     {
         if (!_cyclesHolder) {
             _cyclesHolder = CyclesThreads::instance().addHolder([this]() {
@@ -2082,7 +2297,7 @@ public:
             _cyclesAsked = threads;
             CyclesThreads::instance().ask(threads);
         }
-        dropCyclesEnginesUnlessMadeFor(CyclesThreads::instance().count());
+        dropCyclesEnginesUnlessMadeFor(CyclesThreads::instance().count(), rendering);
     }
 
     /**
@@ -2425,6 +2640,11 @@ private:
         EnginePtr engine;
     };
     std::vector<RetiredEngine> _retired;
+    // An engine reapEngine() handed to the reaper, and its stage, declared first so that the engine goes first.
+    struct ReapedEngine : public EngineReaper::Item {
+        std::unique_ptr<SceneStage> stage;
+        EnginePtr engine;
+    };
     std::atomic<std::size_t> _engineCount { 0 };
     // The thread budget every live Cycles engine was made under; see dropCyclesEnginesUnlessMadeFor().
     int _cyclesThreads = 0;
@@ -2841,6 +3061,19 @@ RenderThread::makeEngine(EngineEntry& entry,
         // touches GL.
         parameters.gpuEnabled = false;
     }
+    // A reaped engine ends inside the engine lifecycle section, which any engine would wait for, uncancellable, as it
+    // is made: the wait is here instead, where a cancel ends it. Only one path tracer's buffers then live at once, and
+    // the reaped engine's Cycles session is closed before this one opens. Storm's thread holds the section by now and
+    // has waited before entering it.
+    const std::chrono::steady_clock::time_point reaperStart = std::chrono::steady_clock::now();
+    const bool reaperWaited = waitForReaper(cancel, entry.rendererName, error);
+    gStartupReaperSeconds.store(secondsSince(reaperStart), std::memory_order_relaxed);
+    if (cancel && cancel->requested()) {
+        gStartupCancelBits.fetch_or(1, std::memory_order_relaxed);
+    }
+    if (!reaperWaited) {
+        return false;
+    }
     int threads = 0;
     if (cycles && !openCyclesSession(cancel, &threads, error)) {
         return false;
@@ -2848,7 +3081,12 @@ RenderThread::makeEngine(EngineEntry& entry,
     std::string startError;
     {
         TfErrorMark mark;
-        entry.engine = newEngine(parameters, cycles, threads, cycles && CyclesAovs::subdivides(settings), _gl && RenderDelegates::isStorm(renderer), false);
+        const std::chrono::steady_clock::time_point engineStart = std::chrono::steady_clock::now();
+        entry.engine = newEngine(parameters, cycles, threads, cycles && CyclesAovs::subdivides(settings), _gl && RenderDelegates::isStorm(renderer), StormLightUnitsFilter::matchLightLevels(settings), false);
+        gStartupEngineSeconds.store(secondsSince(engineStart), std::memory_order_relaxed);
+        if (cancel && cancel->requested()) {
+            gStartupCancelBits.fetch_or(2, std::memory_order_relaxed);
+        }
         ++gEngineBuilds;
         // The engine reports a delegate it could not start as coding errors and renders nothing.
         if (entry.engine->GetCurrentRendererId() != TfToken(renderer)) {
@@ -3012,13 +3250,17 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     }
     const bool cycles = CyclesAovs::isCycles(renderer);
     if (cycles) {
-        followCyclesThreads(request.threads);
+        followCyclesThreads(request.threads, request.owner);
     }
     // A headlight once set cannot be taken back, so the engine is made again when the request
     // drops it; and some settings, such as Cycles' integrator's, restart a render only when they
     // change, so an engine is made again under new ones too, as a MoonRay engine is under a new
     // thread budget.
     const bool budgetChanged = MoonRayAovs::isMoonRay(renderer) && (request.threads != entry.threads);
+    gStartupReaperSeconds.store(-1., std::memory_order_relaxed);
+    gStartupEngineSeconds.store(-1., std::memory_order_relaxed);
+    gStartupFirstPassSeconds.store(-1., std::memory_order_relaxed);
+    gStartupCancelBits.store(0, std::memory_order_relaxed);
     bool freshEngine = false;
     const bool settingsChanged = settings != entry.settings;
     const bool settingsInPlace = settingsChanged && entry.engine && (renderer == kRenderDelegateUtilityId) && onlyUtilityFrameSettingsDiffer(settings, entry.settings);
@@ -3026,7 +3268,11 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     const bool rateChanged = entry.engine && cyclesRateMoved(renderer, entry.timeCodesPerSecond, entry.stage->getStage());
     const bool engineChanges = !entry.engine || rendererChanged || (request.headlight != entry.headlight) || (settingsChanged && !settingsInPlace) || budgetChanged || aovsChanged || rateChanged;
     // A Storm engine is made and goes inside the StormGLSection, which comes after the lifecycle
-    // section: see EngineLifecycle.h.
+    // section: see EngineLifecycle.h. The reaper's teardowns hold that section too, so the wait for
+    // them comes first, where a cancel ends it.
+    if (_gl && engineChanges && !waitForReaper(cancel, entry.rendererName, error)) {
+        return nullptr;
+    }
     std::optional<EngineLifecycle::Section> lifecycle;
     if (_gl && engineChanges) {
         lifecycle.emplace();
@@ -3331,7 +3577,16 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 const std::uint64_t convergedBefore = waitsForConverged ? UtilityRenderBuffer::convergedCount() : 0;
                 passRan = true;
                 ++entry.trace.passes;
-                if (!renderGuarded(engine, stage->GetPseudoRoot(), params, &renderFailure)) {
+                const bool firstPass = entry.trace.passes == 1;
+                const std::chrono::steady_clock::time_point passStart = std::chrono::steady_clock::now();
+                const bool passOk = renderGuarded(engine, stage->GetPseudoRoot(), params, &renderFailure);
+                if (firstPass) {
+                    gStartupFirstPassSeconds.store(secondsSince(passStart), std::memory_order_relaxed);
+                    if (cancel && cancel->requested()) {
+                        gStartupCancelBits.fetch_or(4, std::memory_order_relaxed);
+                    }
+                }
+                if (!passOk) {
                     break;
                 }
                 // The progress is read before the convergence: once it shows the new render, the
@@ -3362,8 +3617,23 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 }
                 if (restartSeen && restartWatch.converged() && converged && !(cancel && cancel->requested())) {
                     // Read again: the stats above predate the convergence.
-                    const CyclesFrameCheck check = cycles ? checkCyclesFrame(engine->GetRenderStats(), stage, request.camera, request.time, !firstMismatch.empty()) : CyclesFrameCheck();
+                    const CyclesFrameCheck check = cycles ? checkCyclesFrame(engine->GetRenderStats(), stage, request.camera, request.time, nullptr, !firstMismatch.empty()) : CyclesFrameCheck();
                     if (check.verdict == CyclesFrameCheck::eAccept) {
+                        // Cycles says it converged before its progress counts the last batch of samples, so
+                        // a count read now can fall short of what the buffers hold until it reads as done.
+                        if (cycles && tracerCounts) {
+                            const std::chrono::steady_clock::time_point convergedAt = std::chrono::steady_clock::now();
+                            VtDictionary settled = engine->GetRenderStats();
+                            const auto countedAll = [&]() {
+                                return (targetSamples > 0) && (samplesOf(settled, targetSamples) >= targetSamples);
+                            };
+                            while (!RestartWatch::idle(settled) && !countedAll() && !(cancel && cancel->requested()) && (std::chrono::steady_clock::now() - convergedAt < kIdleSettle)) {
+                                yieldToBarrier();
+                                std::this_thread::sleep_for(kSettlePoll);
+                                settled = engine->GetRenderStats();
+                            }
+                            samples = std::max(samples, samplesOf(settled, targetSamples));
+                        }
                         tracerFinished = tracerCounts;
                         break;
                     }
@@ -3553,6 +3823,9 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         } else if (partial) {
             entry.samples = (int)shown.passes;
             entry.targetSamples = (int)shown.wanted;
+        }
+        if (utilityProfile::probeEnabled() && tracerCounts) {
+            std::fprintf(stderr, "[  PROBE   ] refine pass %lld ms: owner %p key %llu sequence %llu, partial %d, finished %d, samples %d of %d, published before %d, fresh engine %d, remade %d, trace passes %d samples %d converged %d\n", (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(), request.owner, (unsigned long long)request.refineKey, (unsigned long long)request.sequence, (int)partial, (int)tracerFinished, entry.samples, entry.targetSamples, publishedSamples, (int)freshEngine, (int)remade, entry.trace.passes, entry.trace.samples, (int)entry.trace.converged);
         }
         // Only Cycles is probed: making a delegate to ask it its types may start a render.
         if (!entry.supportChecked) {
@@ -4357,63 +4630,6 @@ private:
     RenderThread& _thread;
     EngineEntry& _entry;
 };
-
-std::uint32_t
-rotateLeft(std::uint32_t x,
-           int r)
-{
-    return (x << r) | (x >> (32 - r));
-}
-
-// MurmurHash3_x86_32, Austin Appleby's public-domain reference, as Cryptomatte uses it.
-std::uint32_t
-murmurHash3(const std::string& text,
-            std::uint32_t seed)
-{
-    const unsigned char* data = reinterpret_cast<const unsigned char*>(text.data());
-    const std::size_t length = text.size();
-    const std::size_t blocks = length / 4;
-    const std::uint32_t c1 = 0xcc9e2d51;
-    const std::uint32_t c2 = 0x1b873593;
-    std::uint32_t h1 = seed;
-
-    for (std::size_t i = 0; i < blocks; ++i) {
-        std::uint32_t k1 = (std::uint32_t)data[i * 4] | ((std::uint32_t)data[i * 4 + 1] << 8) | ((std::uint32_t)data[i * 4 + 2] << 16) | ((std::uint32_t)data[i * 4 + 3] << 24);
-        k1 *= c1;
-        k1 = rotateLeft(k1, 15);
-        k1 *= c2;
-        h1 ^= k1;
-        h1 = rotateLeft(h1, 13);
-        h1 = h1 * 5 + 0xe6546b64;
-    }
-    const unsigned char* tail = data + blocks * 4;
-    std::uint32_t k1 = 0;
-    switch (length & 3) {
-    case 3:
-        k1 ^= (std::uint32_t)tail[2] << 16;
-        // fall through
-    case 2:
-        k1 ^= (std::uint32_t)tail[1] << 8;
-        // fall through
-    case 1:
-        k1 ^= tail[0];
-        k1 *= c1;
-        k1 = rotateLeft(k1, 15);
-        k1 *= c2;
-        h1 ^= k1;
-        break;
-    default:
-        break;
-    }
-    h1 ^= (std::uint32_t)length;
-    h1 ^= h1 >> 16;
-    h1 *= 0x85ebca6b;
-    h1 ^= h1 >> 13;
-    h1 *= 0xc2b2ae35;
-    h1 ^= h1 >> 16;
-
-    return h1;
-} // murmurHash3
 } // anon namespace
 
 void
@@ -4640,25 +4856,13 @@ renderableCamera(const UsdStageRefPtr& stage,
 std::uint32_t
 primPathHash(const std::string& path)
 {
-    std::uint32_t hash = murmurHash3(path, 0);
-    // As Cryptomatte: no infinity, NaN or denormal once the bits are read as a float.
-    const std::uint32_t exponent = (hash >> 23) & 255;
-
-    if ((exponent == 0) || (exponent == 255)) {
-        hash ^= 1u << 23;
-    }
-
-    return hash;
+    return CryptomatteSupport::hashName(path);
 }
 
 float
 hashToFloat(std::uint32_t hash)
 {
-    float value;
-
-    std::memcpy(&value, &hash, sizeof(value));
-
-    return value;
+    return CryptomatteSupport::hashToFloat(hash);
 }
 
 namespace {
@@ -5275,9 +5479,10 @@ deviceFrameFellBack(const void* owner,
 }
 #endif
 
-void
-release(const void* owner)
-{
+namespace {
+    void
+    releaseDeviceState(const void* owner)
+    {
 #ifdef NATRON_HAVE_GPU
     {
         const std::lock_guard<std::mutex> lock(gDeviceFramesMutex);
@@ -5285,12 +5490,32 @@ release(const void* owner)
                             gDeviceFrames.upper_bound(DeviceFrameSlot(owner, std::numeric_limits<int>::max())));
     }
     forgetDeviceFallback(owner);
+#else
+        (void)owner;
 #endif
+    }
+} // anon namespace
+
+void
+release(const void* owner)
+{
+    releaseDeviceState(owner);
     RenderThread& storm = RenderThread::storm();
     RenderThread& cpu = RenderThread::cpu();
 
     (void)storm.post([&storm, owner]() { storm.releaseEngine(owner); }, false);
     (void)cpu.post([&cpu, owner]() { cpu.releaseEngine(owner); }, false);
+}
+
+void
+forget(const void* owner)
+{
+    releaseDeviceState(owner);
+    RenderThread& storm = RenderThread::storm();
+    RenderThread& cpu = RenderThread::cpu();
+
+    (void)storm.post([&storm, owner]() { storm.forgetOwner(owner); }, false);
+    (void)cpu.post([&cpu, owner]() { cpu.forgetOwner(owner); }, false);
 }
 
 void
@@ -5495,12 +5720,23 @@ releaseAllCpuEnginesAndWait(int timeoutMs)
         thread.releaseAllEngines();
     };
 
+    typedef std::chrono::steady_clock Clock;
+    const Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(std::max(0, timeoutMs));
     // A thread that never started holds no engine.
-    if (!thread.post(job, false)) {
-        return true;
+    if (thread.post(job, false) && (done.wait_until(deadline) != std::future_status::ready)) {
+        return false;
     }
+    // The engines released or left by cancelled renders end their sessions on the reaper, MoonRay's render
+    // processes included, and must be gone before the teardown goes on.
+    const long long left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
 
-    return done.wait_for(std::chrono::milliseconds(std::max(0, timeoutMs))) == std::future_status::ready;
+    return waitForReapedEngines((int)std::max(0LL, left));
+}
+
+bool
+waitForReapedEngines(int timeoutMs)
+{
+    return EngineReaper::instance().waitIdle(timeoutMs);
 }
 
 void
@@ -5539,6 +5775,26 @@ getEngineBuildCount()
     return gEngineBuilds.load();
 }
 
+StartupTiming
+getStartupTiming()
+{
+    StartupTiming timing;
+    timing.reaperSeconds = gStartupReaperSeconds.load(std::memory_order_relaxed);
+    timing.engineSeconds = gStartupEngineSeconds.load(std::memory_order_relaxed);
+    timing.firstPassSeconds = gStartupFirstPassSeconds.load(std::memory_order_relaxed);
+    const int bits = gStartupCancelBits.load(std::memory_order_relaxed);
+    timing.cancelRequestedByReaperEnd = (bits & 1) != 0;
+    timing.cancelRequestedByEngineEnd = (bits & 2) != 0;
+    timing.cancelRequestedByFirstPassEnd = (bits & 4) != 0;
+    return timing;
+}
+
+int
+getReaperWaiterCount()
+{
+    return gReaperWaiters.load();
+}
+
 bool
 buildCpuEngineForTests(const std::string& renderer,
                        std::string* error)
@@ -5554,7 +5810,7 @@ buildCpuEngineForTests(const std::string& renderer,
     parameters.rendererPluginId = TfToken(renderer);
     parameters.gpuEnabled = false;
     TfErrorMark mark;
-    EnginePtr engine = newEngine(parameters, cycles, threads, false, false, false);
+    EnginePtr engine = newEngine(parameters, cycles, threads, false, false, true, false);
     ++gEngineBuilds;
     if (engine->GetCurrentRendererId() != TfToken(renderer)) {
         *error = "the renderer " + renderer + " could not be started";
@@ -5805,6 +6061,9 @@ struct ProgressiveRender::Implementation {
     // rules are of.
     SceneDrawFilter::WeakPtr drawFilter;
     std::uint64_t appliedDrawEdits = 0;
+    // The display overrides set, under mutex, and those the engine's filter holds, under engineMutex.
+    std::shared_ptr<const SceneDisplayOverrides> displayOverrides;
+    std::shared_ptr<const SceneDisplayOverrides> appliedOverrides;
     // Whether the engine has the headlight that stands in for the scene's lights while the rules
     // hide every one, as Storm's viewer lights such a scene.
     bool headlit = false;
@@ -6020,7 +6279,7 @@ struct ProgressiveRender::Implementation {
         std::string filterId;
         {
             TfErrorMark mark;
-            made = newEngine(parameters, cycles, threads, cycles && CyclesAovs::subdivides(settings), false, true, &filterId);
+            made = newEngine(parameters, cycles, threads, cycles && CyclesAovs::subdivides(settings), false, StormLightUnitsFilter::matchLightLevels(settings), true, &filterId);
             ++gEngineBuilds;
             if (made->GetCurrentRendererId() != TfToken(id)) {
                 std::string reasons;
@@ -6076,6 +6335,7 @@ struct ProgressiveRender::Implementation {
         rendererStopped = false;
         drawFilter = filter;
         appliedDrawEdits = rulesEdits;
+        appliedOverrides.reset();
         headlit = false;
         engineLightsKnown = false;
         engineRenderer = id;
@@ -6243,7 +6503,8 @@ struct ProgressiveRender::Implementation {
                       std::uint64_t* passGeneration,
                       std::uint64_t* restartIndex,
                       std::uint64_t* passDrawEdits,
-                      SceneDrawFilter::Rules* passRules)
+                      SceneDrawFilter::Rules* passRules,
+                      std::shared_ptr<const SceneDisplayOverrides>* passOverrides)
     {
         std::unique_lock<std::mutex> caller(callerMutex);
         // The caller edits its stage and bumps the generation under stageLock, so the generation
@@ -6272,6 +6533,7 @@ struct ProgressiveRender::Implementation {
         if (drawEdits != appliedDrawEdits) {
             *passRules = drawTarget();
         }
+        *passOverrides = displayOverrides;
 
         return true;
     }
@@ -6533,8 +6795,20 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             const RendererSettings primSettings = settings;
             const SceneDrawFilter::Rules rules = drawTarget();
             const std::uint64_t rulesEdits = drawEdits;
+            const std::uint64_t buildGeneration = generation;
             lock.unlock();
             const bool cycles = CyclesAovs::isCycles(id);
+            // Every engine waits here, as makeEngine() of the render threads does: a reaped engine ends inside the
+            // engine lifecycle section its making needs. Before a Cycles session is opened, so a cut-short wait leaves
+            // none counted. An edit supersedes the build, and the next iteration parks, releases or remakes as it asks.
+            const bool reaped = waitForReaperIdle([this, buildGeneration]() {
+                std::lock_guard<std::mutex> l(mutex);
+
+                return quit || parkAsked || gpuReleaseAsked || lostGpuReleaseAsked || (generation != buildGeneration); }, std::function<void()>());
+            if (!reaped) {
+                lock.lock();
+                continue;
+            }
             int threads = 0;
             if (MoonRayAovs::isMoonRay(id)) {
                 threads = std::max(0, threadsWanted(threadsFn));
@@ -6746,9 +7020,10 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         std::uint64_t restartIndex = 0;
         std::uint64_t passDrawEdits = 0;
         SceneDrawFilter::Rules passRules;
+        std::shared_ptr<const SceneDisplayOverrides> passOverrides;
         SceneStageSnapshot snapshot;
         bool hasStage = false;
-        if (!takeSnapshot(&snapshot, &hasStage, &v, &cap, &passGeneration, &restartIndex, &passDrawEdits, &passRules)) {
+        if (!takeSnapshot(&snapshot, &hasStage, &v, &cap, &passGeneration, &restartIndex, &passDrawEdits, &passRules, &passOverrides)) {
             lock.lock();
             break;
         }
@@ -6846,6 +7121,12 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                         filter->replaceRules(passRules);
                     }
                     appliedDrawEdits = passDrawEdits;
+                }
+                if (passOverrides != appliedOverrides) {
+                    if (filter) {
+                        filter->applyDisplayOverrides(passOverrides ? *passOverrides : SceneDisplayOverrides());
+                    }
+                    appliedOverrides = passOverrides;
                 }
                 const bool headlight = viewHeadlight || carriedHeadlight || wantsHeadlight(stage);
                 carriedHeadlight = false;
@@ -7011,7 +7292,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                 std::lock_guard<std::mutex> l(engineMutex);
                 if (engine && workerStage) {
                     // Read again: the pass's stats predate the convergence.
-                    check = checkCyclesFrame(engine->GetRenderStats(), workerStage->getStage(), v.camera, v.time, mismatchRemade);
+                    check = checkCyclesFrame(engine->GetRenderStats(), workerStage->getStage(), v.camera, v.time, get_pointer(drawFilter), mismatchRemade);
                 }
             }
             lock.lock();
@@ -7300,6 +7581,19 @@ ProgressiveRender::applyDrawDeltas(const std::vector<SceneDrawDelta>& deltas)
     if (!_imp->renderEverything) {
         _imp->drawEdited();
     }
+}
+
+void
+ProgressiveRender::setDisplayOverrides(const std::shared_ptr<const SceneDisplayOverrides>& overrides)
+{
+    std::lock_guard<std::mutex> l(_imp->mutex);
+
+    if (overrides == _imp->displayOverrides) {
+        return;
+    }
+    _imp->displayOverrides = overrides;
+    ++_imp->sceneEdits;
+    _imp->edited();
 }
 
 void

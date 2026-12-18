@@ -168,12 +168,22 @@ find(const std::string& id,
 
 namespace {
     std::atomic<bool> gUtilityUnavailableForFallback(false);
+    std::atomic<std::uint64_t> gAvailabilityGeneration(0);
 } // namespace
 
 void
 setUtilityUnavailableForFallback(bool unavailable)
 {
-    gUtilityUnavailableForFallback = unavailable;
+    // The flag is set before the generation moves: a reader that sees the new generation sees the new flag.
+    if (gUtilityUnavailableForFallback.exchange(unavailable) != unavailable) {
+        ++gAvailabilityGeneration;
+    }
+}
+
+std::uint64_t
+availabilityGeneration()
+{
+    return gAvailabilityGeneration.load();
 }
 
 std::string

@@ -450,7 +450,8 @@ TEST_F(USDRenderSettingsTest, NatronUtilityRenderModeChangesTheHashAndShowsRaste
     EXPECT_NE(hash, render->getHashValue()) << "Raster Samples left the hash";
 }
 
-// Storm declares few settings, each placed by its name: volumes, lights and performance, all open.
+// Storm declares few settings, each placed by its name: volumes, lights and performance, all open;
+// Light Unit Parity, Natron's own, joins its lights.
 TEST_F(USDRenderSettingsTest, StormSettingsAreGroupedByTheirNames)
 {
     NodePtr node = settings(NodePtr());
@@ -465,6 +466,7 @@ TEST_F(USDRenderSettingsTest, StormSettingsAreGroupedByTheirNames)
         { "volumeRaymarchingStepSizeLighting", "Volumes" },
         { "volumeMaxTextureMemoryPerField", "Volumes" },
         { "maxLights", "Lights" },
+        { "natron:matchLightLevels", "Lights" },
         { "enableTinyPrimCulling", "Performance" },
     };
     const std::string prefix = knobs->page(id) ? knobs->page(id)->getName() : std::string();
@@ -1395,15 +1397,26 @@ authorsAShutter(const NodePtr& node)
 
     return false;
 }
+
+// Chooses path on the node's Camera menu without waiting for the menu to list the input's cameras.
+void
+chooseCamera(const NodePtr& node,
+             const char* path)
+{
+    KnobChoice* camera = knob<KnobChoice>(node, kUSDRenderSettingsParamCamera);
+    ASSERT_TRUE(camera != nullptr);
+    camera->setActiveEntry(ChoiceOption(path, path, ""));
+}
 } // anon namespace
 
-// Off, the camera keeps its own shutter and the node authors none; on, the input's first camera
-// takes the knobs' shutter, as doubles.
-TEST_F(USDRenderSettingsTest, TheShutterOverrideIsAuthoredOntoTheInputsCameraOnlyWhenOn)
+// Off, the camera keeps its own shutter and the node authors none; on, the chosen camera takes the
+// knobs' shutter, as doubles.
+TEST_F(USDRenderSettingsTest, TheShutterOverrideIsAuthoredOntoTheChosenCameraOnlyWhenOn)
 {
     NodePtr cam = camera("/World/Cam");
     NodePtr node = settings(cam);
     ASSERT_TRUE(cam && node);
+    chooseCamera(node, "/World/Cam");
     KnobBool* overrideShutter = knob<KnobBool>(node, kUSDRenderSettingsParamOverrideShutter);
     KnobDouble* shutterOpen = knob<KnobDouble>(node, kUSDRenderSettingsParamShutterOpen);
     KnobDouble* shutterClose = knob<KnobDouble>(node, kUSDRenderSettingsParamShutterClose);
@@ -1504,6 +1517,7 @@ TEST_F(USDRenderSettingsTest, DisableMotionBlurClosesTheRenderCamerasShutter)
     NodePtr cam = camera("/World/Cam");
     NodePtr node = settings(cam);
     ASSERT_TRUE(cam && node);
+    chooseCamera(node, "/World/Cam");
     knob<KnobBool>(node, kUSDRenderSettingsParamDisableMotionBlur)->setValue(true);
 
     double open = 1.;
@@ -1541,12 +1555,14 @@ TEST_F(USDRenderSettingsTest, TheShutterOverrideWithNoCameraAuthorsNothing)
     EXPECT_FALSE(node->hasPersistentMessage());
 }
 
-// The input's first camera is read for the override: moving it moves the override with it.
-TEST_F(USDRenderSettingsTest, ChangingTheInputsFirstCameraReauthorsTheOverride)
+// With Make Active on, a camera in the input but none chosen, the override authors nothing: a
+// USDRender fails on the prim's missing camera, so the input's first camera is not the render camera.
+TEST_F(USDRenderSettingsTest, TheShutterOverrideWithNoCameraChosenAuthorsNothing)
 {
     NodePtr cam = camera("/World/A");
     NodePtr node = settings(cam);
     ASSERT_TRUE(cam && node);
+    knob<KnobBool>(node, kUSDRenderSettingsParamMakeActive)->setValue(true);
     knob<KnobBool>(node, kUSDRenderSettingsParamOverrideShutter)->setValue(true);
     knob<KnobDouble>(node, kUSDRenderSettingsParamShutterOpen)->setValue(0.);
     knob<KnobDouble>(node, kUSDRenderSettingsParamShutterClose)->setValue(0.5);
@@ -1558,6 +1574,31 @@ TEST_F(USDRenderSettingsTest, ChangingTheInputsFirstCameraReauthorsTheOverride)
         const UsdStageRefPtr stage = stageOf(node, &lease);
         ASSERT_TRUE(bool(stage));
         ASSERT_TRUE(shutterOf(stage, "/World/A", &open, &close));
+        EXPECT_DOUBLE_EQ(-0.25, open) << "the input's first camera took the override";
+        EXPECT_DOUBLE_EQ(0.25, close) << "the input's first camera took the override";
+    }
+}
+
+// With Make Active off and no camera chosen, a USDRender renders through the input's first camera,
+// so the override lands there, and moving that camera moves the override with it.
+TEST_F(USDRenderSettingsTest, WithMakeActiveOffTheShutterOverrideFollowsTheInputsFirstCamera)
+{
+    NodePtr cam = camera("/World/A");
+    NodePtr node = settings(cam);
+    ASSERT_TRUE(cam && node);
+    knob<KnobBool>(node, kUSDRenderSettingsParamMakeActive)->setValue(false);
+    knob<KnobBool>(node, kUSDRenderSettingsParamOverrideShutter)->setValue(true);
+    knob<KnobDouble>(node, kUSDRenderSettingsParamShutterOpen)->setValue(0.);
+    knob<KnobDouble>(node, kUSDRenderSettingsParamShutterClose)->setValue(0.5);
+
+    double open = 1.;
+    double close = 1.;
+    {
+        SceneQueryPool::Lease lease;
+        const UsdStageRefPtr stage = stageOf(node, &lease);
+        ASSERT_TRUE(bool(stage));
+        ASSERT_TRUE(shutterOf(stage, "/World/A", &open, &close));
+        EXPECT_DOUBLE_EQ(0., open);
         EXPECT_DOUBLE_EQ(0.5, close);
     }
 
@@ -1572,4 +1613,5 @@ TEST_F(USDRenderSettingsTest, ChangingTheInputsFirstCameraReauthorsTheOverride)
         const UsdPrim stale = stage->GetPrimAtPath(SdfPath("/World/A"));
         EXPECT_FALSE(stale && stale.GetAttribute(TfToken("shutter:close"))) << "the override stayed on the old camera";
     }
+    EXPECT_FALSE(node->hasPersistentMessage());
 }

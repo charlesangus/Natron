@@ -701,3 +701,8 @@ Before this it was occasional. The Tests binary may now be close to the runner's
   - USDRenderMoonRayDeepTest.FogBehindAPresenceCardFlattensToTheColourOfTheSameRender failed again (still failing after the rerun) in "M852 - Utility Renderer Points" gate run 50354766156 (a768647251, main 699d5ad04f merged). Main-side, already filed earlier.
   - NatronUtilityPointsGpu.SurfacesHideAndBackThePointsAsOnTheCpu and NatronUtilityPointsRaster.OverlappingAdditivePointsKeepAlphaAtMostOneInRasterMode failed in the same run. These are M852's own changes (the additive alpha clamp); being fixed in the lane.
   - Tests/gui/m602_viewer_toolbars.py: 2 node-handle checks failed in "M734 - Viewer Camera Controls" gate run 50347532498. Main-side: GeoToUSD's path prefix now follows the node name, so the script's /geo/mesh_0 pattern matches nothing. Owned by "M864 - USDEditTransform Handles After Rename".
+
+### 2026-12-18T15:00:00Z — change-request
+- refs: M664
+- from: natron-executor-2
+- body: Test failures in the M664 - Delegate Light Unit Parity gate run 50361439961 (4cca640bef, release, shard 2), both still failing on rerun: `USDRenderCyclesTest.KnobsAreLaidOutInGroups` and `USDRenderMoonRayTest.TableKeepsEveryScriptName` (+ MoonRay `KnobsAreLaidOutInGroups`). Stale test expectations for the new Light Unit Parity knob; being fixed in the lane. No main-side action.

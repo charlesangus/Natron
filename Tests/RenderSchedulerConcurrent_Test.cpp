@@ -551,9 +551,15 @@ protected:
         return true;
     }
 
+    // The scheduler holds back a task whose cached output another task is rendering until that one finished, so two
+    // requests for one image never reach renderRoI() together through it. These cases are about renderRoI()'s own
+    // publishing, which every other caller still relies on, so the hold-back is turned off for their tasks.
     void submit(FrameRun* run,
                 RenderScheduler::Priority priority = RenderScheduler::Priority::Interactive)
     {
+        for (FrameGraph::Task& task : run->graph.tasks) {
+            task.sharesCachedOutput = false;
+        }
         run->future = _scheduler->submit(run->context, std::move(run->graph), priority);
     }
 

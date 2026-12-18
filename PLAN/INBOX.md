@@ -616,3 +616,6 @@ The branch changes no MoonRay code. It is the same family as the "MoonRay First 
 
 ### 2026-12-18 — natron-executor-6 — test-failure — refs: M515
 `USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples` failed its run and its ctest retry in M515 - Storm Oversample And Motion Blur gate 8 on 346588155f. M515 changes no MoonRay code, and this is the known MoonRay deep VolumeCompression family.
+
+### 2026-12-18 — natron-executor-3 — test-failure — refs: M866
+`USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed in the fast gate of M866 - Project User Pages In Graph Ops (run 50268557063 on 9d223f8a98) and failed again on its retry. That branch touches only graph ops and project user knobs. This is the same MoonRay first-pass cancel family as the earlier entries.

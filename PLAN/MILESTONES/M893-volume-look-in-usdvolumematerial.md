@@ -72,3 +72,6 @@ Moves PyroBakeVolume's look into `USDVolumeMaterial`, with blackbody in each ren
   - size: M
 
 **Verification gate:** full ctest green including `StormVolumeDefaultMaterial_Test` and `USDVolumeMaterial_Test`; `Tests/gui/m893_volume_look.py` passes under Xvfb; renders approved; spike report attached to the PR.
+
+## Decisions
+- 2026-12-18 (user): if the MoonRay OpenVdbMap → Planck ramp → emission_color spike fails, write a custom MoonRay volume shader for exact blackbody colour inside this milestone (an L task, new build artefact), rather than a flat colour or a MoonRay-only baked grid.

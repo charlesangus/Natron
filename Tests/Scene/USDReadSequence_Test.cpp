@@ -316,8 +316,11 @@ TEST_F(USDReadSequenceTest, ExportWritesTheClipManifest)
         ASSERT_TRUE(bool(stage)) << (int)mode;
         PXR_NS::UsdPrim ball = stage->GetPrimAtPath(PXR_NS::SdfPath("/Root/Ball"));
         ASSERT_TRUE(ball.IsValid()) << (int)mode;
+        // The clips are on the clip prim, the template's first root prim, which Ball inherits them from.
+        PXR_NS::UsdPrim clipPrim = stage->GetPrimAtPath(PXR_NS::SdfPath("/Root"));
+        ASSERT_TRUE(clipPrim.IsValid()) << (int)mode;
         PXR_NS::SdfLayerHandle clipsLayer;
-        for (const PXR_NS::SdfPrimSpecHandle& spec : ball.GetPrimStack()) {
+        for (const PXR_NS::SdfPrimSpecHandle& spec : clipPrim.GetPrimStack()) {
             if (spec->HasInfo(PXR_NS::UsdTokens->clips)) {
                 clipsLayer = spec->GetLayer();
                 break;
@@ -325,7 +328,7 @@ TEST_F(USDReadSequenceTest, ExportWritesTheClipManifest)
         }
         ASSERT_TRUE(bool(clipsLayer)) << (int)mode;
         PXR_NS::VtDictionary clips;
-        ASSERT_TRUE(PXR_NS::UsdClipsAPI(ball).GetClips(&clips)) << (int)mode;
+        ASSERT_TRUE(PXR_NS::UsdClipsAPI(clipPrim).GetClips(&clips)) << (int)mode;
         bool sawManifest = false;
         for (const std::pair<const std::string, PXR_NS::VtValue>& clipSet : clips) {
             ASSERT_TRUE(clipSet.second.IsHolding<PXR_NS::VtDictionary>());

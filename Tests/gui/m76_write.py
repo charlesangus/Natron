@@ -402,7 +402,7 @@ try:
         rows = panel_rows(panel)
         report("NOTE panel labels top to bottom: %r" % rows)
         order = ["Filename", "Overwrite", "Clip To ROD", "Frame Range", "First Frame", "Last Frame",
-                 "Frame Increment", "Colorspace", "Ocio Context", "Compression", "Write Metadata",
+                 "Frame Increment", "Colorspace", "Ocio Context", "Compression", "Metadata",
                  "Read Back"]
         ys = [first_y(rows, n) for n in order]
         check(all(y is not None for y in ys) and ys == sorted(ys),

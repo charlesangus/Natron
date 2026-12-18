@@ -67,4 +67,10 @@ cannot reintroduce them. Epic E3.
   - verify: PR #314 shows the new commits; Lint (Format, Lint CI, Code rules) and PR CI are green.
   - size: S
 
+- [ ] M752.P1.T5 — Remove the comparison tables from the Time node docs
+  - files: `Engine/Nodes/Time/docs/TimeWarp.md` (~57-70), `Engine/Nodes/Time/docs/Retime.md` (~94-113)
+  - approach: both pages carry a "Port audit (every OFX and Nuke control)" table and "Differences" paragraphs comparing with another application, found while M753 - Time Nodes On Geometry edited them. Delete the tables and comparison paragraphs. Keep any default or behaviour fact as a plain statement of what the node does. Then grep `Engine/Nodes/**/docs/*.md` and tooltips for other such mentions in the same sweep and fix them (P1.T2's grep covers the names; this task covers the tables).
+  - verify: `git grep -n -i -E "nuke|port audit|differences from" -- Engine/Nodes/Time/docs` is empty, and the P1.T3 check passes.
+  - size: S
+
 **Verification gate:** branch builds; ctest green (including `USDRenderSettings*`); `tools/ci/check_app_names.sh` passes on the branch and fails on a planted name; PR #314's Lint and PR CI runs green; the planner confirms the exceptions list with the user before merge.

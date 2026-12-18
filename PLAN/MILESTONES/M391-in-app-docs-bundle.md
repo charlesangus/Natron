@@ -76,13 +76,21 @@ Context:
   - verify: Under Xvfb, with the local source, the node "?" button, the preferences help and Help → Documentation each open the expected local URL: capture the URL handed to `QDesktopServices` through a test hook or logging. With the online source, each URL matches the site layout from M392 - Docs Publishing's nav. Screenshots of the rendered local node page and the Help menu are sent to the user one file each.
   - size: M
 
+- [ ] M391.P2.T3 — In-app docs search works from file:// and the local server
+  - files: `tools/docs/build.sh`, `mkdocs.yml` / the in-app variant's config (`extra.polyfills`), `Gui/DocumentationManager.cpp`
+  - approach: M388 - Docs Site Scaffold's in-app build omits Material's `offline` plugin because it pulls an unpkg `iframe-worker` shim, so search does not work from `file://` (found by natron-executor-3, 2026-12-16). Either serve the bundled docs over the local server from P2.T1, where search works, or vendor a built `iframe-worker` shim (MIT) under `extra.polyfills` so the offline plugin needs no network. The sandbox could not fetch the shim from npm or unpkg, so fetch it on a runner with network access, or build it in the docs container.
+  - verify: with the P1.T1 AppImage under Xvfb, a search query on the served docs returns results from the local server. If the shim route is chosen, the same query returns results when a page is opened from `file://`.
+  - size: M
+
 **Verification gate:**
 - The remote `fast` build and full ctest pass.
 - A packaged AppImage contains the docs and serves them offline. The P2.T1 curl checks pass against that AppImage under Xvfb.
 - The help buttons open the right local and online URLs.
+- In-app docs search returns results from the bundle.
 - Screenshots of a local node help page, the Python reference page and the Help menu are sent to the user one file each.
 
 ## Decisions
 
 - 2026-11-10 — Docs are bundled into the AppImage and the tarball and served offline. The "online" source points at the site's `latest` docs (user).
 - 2026-11-10 — The local server serves the MkDocs output as static files and wraps only the truly live pages (unbundled plug-ins, live preferences) in a template: the Sphinx toctree-injection parser has nothing to parse in Material's output (planner).
+- 2026-12-16 — In-app docs search (natron-executor-3, from M388): M388's in-app build omits Material's `offline` plugin because it pulls an unpkg `iframe-worker` shim, so search fails from `file://`. This milestone either serves the bundle over the local server or vendors a built shim under `extra.polyfills`.

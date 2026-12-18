@@ -817,7 +817,7 @@ future core work has solid ground to build on.
 | M716 | Shader Parameter Node | done | M621, M352 | | E9 | F2 | | [M716-shader-parameter-node.md](PLAN/MILESTONES/M716-shader-parameter-node.md) |
 | M717 | Personal Viewer Placement Collision | doing | M561 | natron-executor-6 | E11 |  | | [M717-personal-viewer-placement-collision.md](PLAN/MILESTONES/M717-personal-viewer-placement-collision.md) |
 | M718 | Paint Catch-Up Reliability | done | M314 | - | E9 | F11 | | [M718-paint-catch-up-reliability.md](PLAN/MILESTONES/M718-paint-catch-up-reliability.md) |
-| M719 | GeoModify Handle GUI Script | cancelled | M604, M612 | natron-executor-6 | E9 |  | | [M719-geomodify-handle-gui-script.md](PLAN/MILESTONES/M719-geomodify-handle-gui-script.md) |
+| M719 | ~~GeoModify Handle GUI Script~~ | cancelled | M604, M612 | natron-executor-6 | E9 |  | | [M719-geomodify-handle-gui-script.md](PLAN/MILESTONES/M719-geomodify-handle-gui-script.md) |
 | M720 | Level-Set Isosurface Display | todo | M417, M634 |  | E9 |  | | [M720-level-set-isosurface-display.md](PLAN/MILESTONES/M720-level-set-isosurface-display.md) |
 | M721 | Remote Build Attach And Timeout | done | - | bosley-executor-2 | E2 |  | | [M721-remote-build-attach-and-timeout.md](PLAN/MILESTONES/M721-remote-build-attach-and-timeout.md) |
 | M725 | MoonRay Progressive Frame Count | done | M711 | bosley-executor-2 | E14 | | | [M725-moonray-progressive-frame-count.md](PLAN/MILESTONES/M725-moonray-progressive-frame-count.md) |
@@ -963,6 +963,52 @@ future core work has solid ground to build on.
 | M902 | Anchor Navigation And History | todo | M900 |  | E31 | F53 |  | [M902-anchor-navigation-and-history.md](PLAN/MILESTONES/M902-anchor-navigation-and-history.md) |
 | M903 | Anchors Panel | todo | M902 |  | E31 |  |  | [M903-anchors-panel.md](PLAN/MILESTONES/M903-anchors-panel.md) |
 | M904 | Inputs From Anchors | todo | M900 |  | E31 |  |  | [M904-inputs-from-anchors.md](PLAN/MILESTONES/M904-inputs-from-anchors.md) |
+| M906 | Gate Flakes Round 2 | todo | - |  | E14 |  |  | [M906-gate-flakes-round-2.md](PLAN/MILESTONES/M906-gate-flakes-round-2.md) |
+| M907 | Main GUI Script Failures | todo | - |  | E14 |  |  | [M907-main-gui-script-failures.md](PLAN/MILESTONES/M907-main-gui-script-failures.md) |
+| M908 | MoonRay First Pass Blocks Cancel | todo | M678 |  | E8 |  |  | [M908-moonray-first-pass-blocks-cancel.md](PLAN/MILESTONES/M908-moonray-first-pass-blocks-cancel.md) |
+| M909 | Lavapipe Progressive Utility GPU Free | todo | - |  | E14 |  |  | [M909-lavapipe-progressive-utility-gpu-free.md](PLAN/MILESTONES/M909-lavapipe-progressive-utility-gpu-free.md) |
+| M910 | Input RoI Pixel Aspect | todo | M366 |  | E14 |  |  | [M910-input-roi-pixel-aspect.md](PLAN/MILESTONES/M910-input-roi-pixel-aspect.md) |
+| M911 | No-Render-Scale Cache Reuse | todo | M366 |  | E14 |  |  | [M911-no-render-scale-cache-reuse.md](PLAN/MILESTONES/M911-no-render-scale-cache-reuse.md) |
+| M912 | Natron Utility Black Frame | todo | - |  | E19 |  |  | [M912-natron-utility-black-frame.md](PLAN/MILESTONES/M912-natron-utility-black-frame.md) |
+| M913 | Override Shutter With Active Render Settings | todo | M750 |  | E9 |  |  | [M913-override-shutter-with-active-render-settings.md](PLAN/MILESTONES/M913-override-shutter-with-active-render-settings.md) |
+| M914 | Cycles Coloured Points Heap Corruption | todo | M852 |  | E9 |  |  | [M914-cycles-coloured-points-heap-corruption.md](PLAN/MILESTONES/M914-cycles-coloured-points-heap-corruption.md) |
+| M915 | Unpublished On-The-Fly Planes | todo | M201 |  | E14 |  |  | [M915-unpublished-on-the-fly-planes.md](PLAN/MILESTONES/M915-unpublished-on-the-fly-planes.md) |
+| M916 | Tests Link Runner OOM | todo | M768 |  | E2 |  |  | [M916-tests-link-runner-oom.md](PLAN/MILESTONES/M916-tests-link-runner-oom.md) |
+| M917 | NodeGroup Input Order Survives Load | todo | M482 |  | E14 |  |  | [M917-nodegroup-input-order-survives-load.md](PLAN/MILESTONES/M917-nodegroup-input-order-survives-load.md) |
+| M918 | Island Load Below Stall | todo | - |  | E9 |  |  | [M918-island-load-below-stall.md](PLAN/MILESTONES/M918-island-load-below-stall.md) |
+| M919 | Zero-Net Gizmo Drag Inserts Nothing | todo | M879 |  | E9 |  |  | [M919-zero-net-gizmo-drag-inserts-nothing.md](PLAN/MILESTONES/M919-zero-net-gizmo-drag-inserts-nothing.md) |
+| M920 | GeoSolverEnd Commit Race | todo | M841 |  | E22 |  |  | [M920-geosolverend-commit-race.md](PLAN/MILESTONES/M920-geosolverend-commit-race.md) |
+| M921 | Empty Prim Pattern Warning | todo | M664 |  | E9 |  |  | [M921-empty-prim-pattern-warning.md](PLAN/MILESTONES/M921-empty-prim-pattern-warning.md) |
+| M922 | NetworkBuilder Panels Open On Controls | todo | M482 |  | E10 |  |  | [M922-networkbuilder-panels-open-on-controls.md](PLAN/MILESTONES/M922-networkbuilder-panels-open-on-controls.md) |
+| M923 | Pyro Ground Plane And Collider Fixes | todo | M545 |  | E22 | F35 |  | [M923-pyro-ground-plane-and-collider-fixes.md](PLAN/MILESTONES/M923-pyro-ground-plane-and-collider-fixes.md) |
+| M924 | Dicing Camera Motion Samples | todo | - |  | E19 |  |  | [M924-dicing-camera-motion-samples.md](PLAN/MILESTONES/M924-dicing-camera-motion-samples.md) |
+| M925 | UDIM Files In Cycles | todo | M426 |  | E9 |  |  | [M925-udim-files-in-cycles.md](PLAN/MILESTONES/M925-udim-files-in-cycles.md) |
+| M926 | Geometry Display Review Follow-ups | todo | - |  | E9 |  |  | [M926-geometry-display-review-follow-ups.md](PLAN/MILESTONES/M926-geometry-display-review-follow-ups.md) |
+| M927 | Asynchronous Viewer Hover Picks | todo | - |  | E9 |  |  | [M927-asynchronous-viewer-hover-picks.md](PLAN/MILESTONES/M927-asynchronous-viewer-hover-picks.md) |
+| M928 | Pyro Guides After Undo | todo | - |  | E22 |  |  | [M928-pyro-guides-after-undo.md](PLAN/MILESTONES/M928-pyro-guides-after-undo.md) |
+| M929 | Pyro Volume Material Shadows | todo | M893 |  | E22 | F35 |  | [M929-pyro-volume-material-shadows.md](PLAN/MILESTONES/M929-pyro-volume-material-shadows.md) |
+| M930 | Viewer Purpose Defaults | todo | - |  | E9 |  |  | [M930-viewer-purpose-defaults.md](PLAN/MILESTONES/M930-viewer-purpose-defaults.md) |
+| M931 | GPU Tracer Points Memory Budget | todo | - |  | E19 |  |  | [M931-gpu-tracer-points-memory-budget.md](PLAN/MILESTONES/M931-gpu-tracer-points-memory-budget.md) |
+| M932 | Pyro Quick Setups Graph Entry | todo | - |  | E22 |  |  | [M932-pyro-quick-setups-graph-entry.md](PLAN/MILESTONES/M932-pyro-quick-setups-graph-entry.md) |
+| M933 | Live Paint Latency Targets | todo | - |  | E9 |  |  | [M933-live-paint-latency-targets.md](PLAN/MILESTONES/M933-live-paint-latency-targets.md) |
+| M934 | LensFlare GPU Depth Visibility | todo | M467 |  | E3 |  |  | [M934-lensflare-gpu-depth-visibility.md](PLAN/MILESTONES/M934-lensflare-gpu-depth-visibility.md) |
+| M935 | Island Ray Cast Timing Bench | todo | - |  | E9 |  |  | [M935-island-ray-cast-timing-bench.md](PLAN/MILESTONES/M935-island-ray-cast-timing-bench.md) |
+| M936 | 3D View Shows Only Current-Camera Frames | todo | - |  | E9 |  |  | [M936-3d-view-shows-only-current-camera-frames.md](PLAN/MILESTONES/M936-3d-view-shows-only-current-camera-frames.md) |
+| M937 | Texture Paint Sharpen Button | todo | - |  | E9 |  |  | [M937-texture-paint-sharpen-button.md](PLAN/MILESTONES/M937-texture-paint-sharpen-button.md) |
+| M938 | Paint Preview Follows Upstream Rewiring | todo | - |  | E9 |  |  | [M938-paint-preview-follows-upstream-rewiring.md](PLAN/MILESTONES/M938-paint-preview-follows-upstream-rewiring.md) |
+| M939 | Cubic Curve Slopes Independent Of Edit Order | todo | M369 |  | E14 |  |  | [M939-cubic-curve-slopes-independent-of-edit-order.md](PLAN/MILESTONES/M939-cubic-curve-slopes-independent-of-edit-order.md) |
+| M940 | Read Stamps In Downstream Cache Keys | todo | - |  | E14 |  |  | [M940-read-stamps-in-downstream-cache-keys.md](PLAN/MILESTONES/M940-read-stamps-in-downstream-cache-keys.md) |
+| M941 | Geometry Labels Only When Shown | todo | M868 |  | E9 |  |  | [M941-geometry-labels-only-when-shown.md](PLAN/MILESTONES/M941-geometry-labels-only-when-shown.md) |
+| M942 | Knob YAML Rejects Unknown Keys | todo | - |  | E14 |  |  | [M942-knob-yaml-rejects-unknown-keys.md](PLAN/MILESTONES/M942-knob-yaml-rejects-unknown-keys.md) |
+| M943 | Reserved Project Knob Names | todo | - |  | E14 |  |  | [M943-reserved-project-knob-names.md](PLAN/MILESTONES/M943-reserved-project-knob-names.md) |
+| M944 | Polyhedral Keyer | todo | M317 |  | E3 |  |  | [M944-polyhedral-keyer.md](PLAN/MILESTONES/M944-polyhedral-keyer.md) |
+| M945 | Consistent No-Material Fallback | todo | - |  | E9 |  |  | [M945-consistent-no-material-fallback.md](PLAN/MILESTONES/M945-consistent-no-material-fallback.md) |
+| M946 | Docs Toolchain Successor | todo | - |  | E21 |  |  | [M946-docs-toolchain-successor.md](PLAN/MILESTONES/M946-docs-toolchain-successor.md) |
+| M947 | Optional Libgcc Glibc Floor | todo | - |  | E21 |  |  | [M947-optional-libgcc-glibc-floor.md](PLAN/MILESTONES/M947-optional-libgcc-glibc-floor.md) |
+| M948 | Renderer Material Settings Node | todo | - |  | E9 | F26 |  | [M948-renderer-material-settings-node.md](PLAN/MILESTONES/M948-renderer-material-settings-node.md) |
+| M949 | Keyer Node Icons | todo | M317 |  | E3 |  |  | [M949-keyer-node-icons.md](PLAN/MILESTONES/M949-keyer-node-icons.md) |
+| M950 | Background Take Thumbnails | todo | - |  | E29 | F45 |  | [M950-background-take-thumbnails.md](PLAN/MILESTONES/M950-background-take-thumbnails.md) |
+| M951 | Photo Print Colour Management Research | todo | M950 |  | E29 |  |  | [M951-photo-print-colour-management-research.md](PLAN/MILESTONES/M951-photo-print-colour-management-research.md) |
 
 # Epics
 

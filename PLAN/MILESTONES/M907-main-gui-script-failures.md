@@ -1,0 +1,204 @@
+# M907 - Main GUI Script Failures
+
+GUI scripts in `Tests/gui/` that fail on main or race the product's timing. Each was filed from a remote gate of a milestone that does not touch the failing code, and several also failed on control runs of main's own AppImage.
+
+Some are real product bugs:
+- the Scene Graph no longer lists a scene;
+- Utility deep cards ignore `inputs:opacity`;
+- renderer switches stall the GUI.
+
+The rest are scripts that measure the wrong thing or race the product:
+- a pause racing a fast render;
+- a view switch that picks the default view;
+- a check run straight after a panel opens, before its viewer toolbar arrives.
+
+One task per script. Where the failure is a real product bug, the task fixes the product and keeps the script strict. Two of the filed failures already look fixed on main, and their tasks only confirm it:
+- `m376_geo_playback.py`'s wrap check, fixed by M363 - Geometry Display Extras (7ae33de55f, 2026-12-17);
+- `scene_viewer_budget.py`'s band check, fixed by M661 - Forced Geometry Draw States (#612), on main through F44 - UI Polish Batch III's squash merge 372ad5babe.
+
+## Scope
+
+**In:**
+- `m337_spreadsheet_geo.py` "[scene graph] the Scene Graph lists the grid's scene": consistent on main, a product bug (inbox L57-59).
+- `m381_deferred_matching_gui.py` "[menus after a load] the target building's row is listed as unloaded (state None)": the Scene Graph row never appears within 30 s, possibly the same cause as m337 (inbox L533-540).
+- `m286_utility_deep.py`, 3 checks: deep cards render fully opaque despite `inputs:opacity = 0.5` (inbox L533-540).
+- `m364_cancel_responsiveness.py`, 3-4 checks (inbox L533-540):
+  - renderer-switch GUI stalls of 493-713 ms against a 100 ms limit;
+  - the first Storm frame at 776-1009 ms against a steady 665-786 ms;
+  - a viewer disconnect stall of 136 ms.
+- `m114_global_undo.py` "[edits] 5: the 1 key connected the viewer to Blur2 (viewer input is None)" (inbox L599-604).
+- `m114_python_undo.py`, two checks (inbox L599-604):
+  - "[callback-merge] the settings panel of Blur1 has a visible, enabled spin box";
+  - "typing into Blur1's panel changed a parameter".
+- `m177_background_frozen.py` "[background render] the pause stopped the render before the end (10 of 10)": a pause race (inbox L80-82).
+- `m127_ocio.py` "[chain] choosing another view changes the picture (0 sampled pixels differ)": a script bug (inbox L481-483).
+- `m600_viewer_playback.py` on CI llvmpipe (inbox L274-276):
+  - "pass 1: no frame skipped";
+  - "frames come at the project rate (mean ~56 ms, budget 46 ms)".
+- Confirming two fixes already on main:
+  - `scene_viewer_budget.py` "[out of view] Polygon Limit 5600, framed: no kept unit is farther than a demoted one" (inbox L274-276);
+  - `m376_geo_playback.py`'s wrap (inbox L143-145).
+- The panel-open viewer-toolbar race (inbox L21-22). Audit the GUI scripts that measure or press in the viewer right after opening a node panel whose node has a viewer toolbar, and give them a shared wait.
+
+**Out:**
+- `m211_retouch.py` itself: fixed on the M308 - Knob Label Cleanup branch (the check waits for the "Reset Clone Offset" button). This milestone covers the other scripts only.
+- `m602_viewer_toolbars.py`'s node-handle checks: owned by M864 - USDEditTransform Handles After Rename.
+- `m80_raw.py` and `m76_write.py` failures in M308's gate 5: being diagnosed on the M308 branch.
+- `m748_usdrender_progressive.py`: passed on main, failed once in M750's gate; watch only.
+- `m709_unthreaded_viewer_close.py`'s float timing: owner M845 (done).
+- Every ctest flake: M906 - Gate Flakes Round 2.
+
+**Edge cases:**
+- **Already fixed:** a check that passes on current main in the first gate is recorded as such in Decisions and closed without a code change. The two confirm-only tasks are that case by construction.
+- **Timing checks on llvmpipe:** a responsiveness check (m364, m600) failing on llvmpipe is only relaxed when a measurement on a real GPU shows the product meets the budget there and llvmpipe alone misses it. Otherwise the product is slow, and the task fixes the product. GUI stalls are never a known limitation (user rule: the UI stays responsive).
+- **Waits:** every new wait in a script is on an observable condition (a widget, a property, a count), with the script's `POLL_TIMEOUT_S` as guard. Never a bare longer sleep.
+- **Undo checks:** m114 scripts change only where the product's behaviour legitimately changed. A shortcut or panel that stopped working is a product bug.
+
+**Assumptions:**
+- `build.sh --gui Tests/gui/<name>.py` (remote, `qrun.sh` without `--slot`) runs a script under Xvfb on the CI image. `build.sh --from-run <id> --gui ... --gui-ref <branch or full sha>` re-runs scripts on an existing AppImage for script-only changes.
+- The failures recorded on 2026-12-16/17 still reproduce on current main unless a task's first gate shows otherwise.
+
+## Phase 907.1: Product bugs on main
+
+- [ ] M907.P1.T1 — Restore the Scene Graph listing of a viewed geometry scene
+  - files: `Tests/gui/m337_spreadsheet_geo.py` (`scene_graph_section` ~339-370, the wait at ~354-356 on `tree.model().rowCount() > 0`), `Gui/SceneGraphModel.cpp` (lazy fill: `canFetchMore` ~2845, `fetchMore` ~2879), `Gui/SceneGraphPanel.cpp` (the tree ~2655, how the panel picks the viewed node's stage)
+  - approach:
+    - The check fails consistently, not as a flake:
+      - in M875 - Groups As Attributes' gate run 50004385817 and its gate 3;
+      - on a pre-M875 control: the AppImage of run 49922113033 with main's scripts at 75f2add95b, control run 50033067255.
+    - So main broke it between the script's last green run and 75f2add95b.
+    - The script moves the `sceneGraph` tab into a new split under the viewer and views a GeoGrid. The tree's root never gains a row.
+    - Find the commit with `build.sh --gui Tests/gui/m337_spreadsheet_geo.py --from-run <run>` against gate AppImages of main commits, bisecting between the script's last green run and 75f2add95b.
+    - The likely area is how the Scene Graph panel finds its stage when it is moved to a new pane, or when the viewed node is native geometry rather than a USD node: geometry served through the scene index, as M878 - Scene Index Material Bindings and M363 changed.
+    - Fix the product so a viewed geometry node's scene lists. Keep the check as it is.
+    - Record the breaking commit and the cause in Decisions.
+  - verify: `build.sh --gui Tests/gui/m337_spreadsheet_geo.py` passes with zero FAIL lines. Add a ctest regression if the cause is engine-side, for example a Scene Graph model test that a geometry node's stage yields root rows.
+  - size: L
+
+- [ ] M907.P1.T2 — The deferred-matching row appears after a load
+  - files: `Tests/gui/m381_deferred_matching_gui.py` (the wait ~432-434 for `/World` and `state(TARGET) == STATE_UNLOADED`), `Gui/SceneGraphModel.cpp`, `Gui/SceneGraphPanel.cpp`
+  - approach:
+    - It failed on main's control run 49833213186 (the GUI-gate AppImage of 25abfe0e62) exactly as in M750's gate 49742633151: the target building's Scene Graph row is never listed (state None) within 30 s.
+    - Run it on a build with P1.T1's fix. If it passes, record that the cause was shared, and close.
+    - Otherwise trace why an unloaded payload's prim row is missing after a project load: the lazy fill skipping unloaded prims, or the row state not set until a payload load. Fix the product.
+    - Never load or peek into payloads to list the row: deferred matching must not load anything without user action.
+  - verify: `build.sh --gui Tests/gui/m381_deferred_matching_gui.py` passes with zero FAIL lines, and no payload is loaded by the listing (the script's own unloaded-state check).
+  - size: M
+
+- [ ] M907.P1.T3 — Utility deep cards honour inputs:opacity
+  - files: `Tests/gui/m286_utility_deep.py` (material helper setting `inputs:opacity` ~78-83, the deep colour checks ~553-601), `Engine/Nodes/Scene/Utility/Kernels/ShadeSurface.slang` (opacity-only ~138-139, ~769-777), `Engine/Nodes/Scene/Utility/Kernels/ShadeHit.slang` (`surface.opacity` ~140-186), the CPU path's deep sample writer under `Engine/Nodes/Scene/Utility/`
+  - approach:
+    - On main's control run 49833213186 (25abfe0e62), the half-opacity cards render fully opaque. Examples:
+      - "red card over the cube shows red through it, less green than the cube alone (165, 55, 55) vs (222, 211, 88)";
+      - "in the overlap the 2D card's green is weakest".
+    - First run the script on a current-main gate. Recent Utility changes may matter: M835 0332904be6, M289 d48f7f402a, M290 47fe99d8c4.
+    - If it still fails, find where the deep sample's alpha loses the material's opacity: the material read of `inputs:opacity`, the shade kernels, or the deep sample writer. Which backend does the script render with?
+    - Fix the renderer. Add a ctest in `Tests/Scene/` (next to the existing Utility deep tests) that a 0.5-opacity card's deep sample carries alpha 0.5 on every backend. Bundled old gtest: `INSTANTIATE_TEST_CASE_P` only, no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`.
+    - Record the cause, or "passes on main", in Decisions.
+  - verify: the new ctest fails before the fix and passes after; `build.sh --gui Tests/gui/m286_utility_deep.py` passes with zero FAIL lines.
+  - size: L
+
+- [ ] M907.P1.T4 — Renderer switches and viewer disconnects do not stall the GUI
+  - files: `Tests/gui/m364_cancel_responsiveness.py` (`STALL_LIMIT_MS` ~78, the first-sync and setting stall checks ~509-511, the first-Storm-frame check ~535-540, the disconnect check described in the docstring ~33-35), the renderer-switch path the script drives (find it from the renderer knob's change handler on the scene view and `Engine/Nodes/Scene/HydraRenderImpl.cpp` engine release and creation)
+  - approach:
+    - On main's control run 49833213186, as in M750's gate 49742633151, the script saw:
+      - GUI stalls of 493-713 ms on a renderer switch, against 100 ms;
+      - a first Storm frame of 776-1009 ms against a steady 665-786 ms;
+      - a 136 ms viewer disconnect stall.
+    - Run it on current main first.
+    - If it still fails, capture the main thread's stack during a stall, using the GUI watchdog's native stacks from M836 - GUI Watchdog Native Stacks or a timed `eu-stack` in the gate.
+    - Find what the main thread waits on: an engine release or creation run inline (M857 - MoonRay Deep Abort Timing Flake moved released engines to the reaper only on the CPU render thread), a synchronous scene-index rebuild, or a GL context teardown.
+    - Move the blocking work off the main thread. The 100 ms limits stay.
+    - If a stall is only llvmpipe's GL compile on a first Storm frame, show that with a run on a real GPU (cloud VM or GPU host) before any change to the script, and record the numbers in Decisions.
+  - verify: `build.sh --gui Tests/gui/m364_cancel_responsiveness.py` passes with zero FAIL lines in two consecutive runs.
+  - size: L
+
+- [ ] M907.P1.T5 — m114 viewer key and panel spin box
+  - files:
+    - `Tests/gui/m114_global_undo.py`: `send_key(main_window(), Qt.Key_1)` ~448, the check ~450-451, header note ~13.
+    - `Tests/gui/m114_python_undo.py`: `panel_of` and `type_into_panel` ~120-145, the "callback-merge" section ~332-350.
+    - The viewer-input shortcut handling: find the action bound to the "1" key in `Gui/` (`NodeGraph30.cpp` ~273 connects the viewer).
+  - approach:
+    - Both fail on a build that only adds M835's test changes to main (run 50125642858, 7985d131c1), and identically before M835.P5's fix.
+    - **m114_global_undo:** decide whether the "1" key still connects the active viewer to the selected node when the key goes to the main window. If the shortcut broke (focus routing, a shortcut context change, M308 - Knob Label Cleanup's action renames), fix the product. If the script sends the key to a widget that no longer owns the shortcut, send it where a user's key press lands (the node graph with focus).
+    - **m114_python_undo:** list the widgets Blur1's panel holds when the check runs, and its first page. Blur's controls may have moved to a different page or widget class since the native Blur port. The panel may also be read before it is laid out, which is the panel-open race of P2.T4. Fix the script to find the Size control by its knob name, not the first spin box, and wait for the panel to be shown.
+    - Record each cause in Decisions.
+  - verify: `build.sh --gui Tests/gui/m114_global_undo.py Tests/gui/m114_python_undo.py Tests/gui/m114_rebuild_undo.py` passes all three with zero FAIL lines.
+  - size: M
+
+**Phase 907.1 gate:** one remote GUI gate over m337, m381, m286, m364 and the three m114 scripts, zero FAIL lines, plus the new ctests green.
+
+## Phase 907.2: Script races and wrong checks
+
+- [ ] M907.P2.T1 — m177: the pause cannot lose the race to the render
+  - files: `Tests/gui/m177_background_frozen.py` (`FRAMES = 10` ~19, `build_graph` ~128-151 with the Blur-150 "slow node", `render_section` ~153-190, the check ~186)
+  - approach:
+    - In M836 - GUI Watchdog Native Stacks' gate 2 (run 49940112049), all 10 frames were written before the pause took effect. A Blur of size 150 on a Constant is fast on a quick runner; check whether the native Blur shortcuts a constant input.
+    - Make the render long enough by construction: raise `FRAMES` so a finished render before the pause is implausible (pausing after `PAUSE_AFTER` frames of 100 or more), and make each frame do real work (a noise or checkerboard source, which a blur cannot shortcut).
+    - Then make the check about the pause: after "Restart task" appears, wait 1 s and check that no frame file was added. That proves the pause held, rather than only that the render had not finished.
+    - Keep the BLUE edit and the frozen-graph checks after it unchanged.
+  - verify: `build.sh --gui Tests/gui/m177_background_frozen.py` passes with zero FAIL lines three times in one gate. A temporary run with the pause click removed fails the new "no frame added" check (run id in the commit message).
+  - size: M
+
+- [ ] M907.P2.T2 — m127: switch to a view that differs from the default
+  - files: `Tests/gui/m127_ocio.py` (~321-329), `Engine/Nodes/OCIO/OCIODisplay.cpp` (`OCIODisplayOp::refreshViewMenu` ~214-223, `displayChanged` ~228)
+  - approach:
+    - The menu is [Project default (<config default view>), view0, view1, ...]. The script moves from index 0 to 1, and on studio-config-v4.0.0's sRGB display, view0 is the default view, so the picture cannot change.
+    - Pick the first option at index 1 or later whose view name differs from the default named in option 0's label, and check the picture changes.
+    - If there is no such option, `require` fails with the menu contents, rather than skipping the check.
+    - Found in M145 - OFX Fork Plugin Purge's gate 49657158811 (167a1a5464). No product change.
+  - verify: `build.sh --gui Tests/gui/m127_ocio.py` passes with zero FAIL lines.
+  - size: M
+
+- [ ] M907.P2.T3 — m600 playback rate on llvmpipe, and confirm scene_viewer_budget on main
+  - files: `Tests/gui/m600_viewer_playback.py` (`FIRST`/`LAST` ~41-43, `at_end` ~297-300, per-frame pacing and the pass 1 checks ~320-340, the llvmpipe note ~127), `Tests/gui/scene_viewer_budget.py` (~474)
+  - approach:
+    - The failures were on ship/f11-based builds (remote runs 49257444584, 49269360550, 49287161354 on d3cbd8f0a9 and later):
+      - "pass 1: no frame skipped";
+      - "frames come at the project rate (mean ~56 ms, budget 46 ms)".
+    - `scene_viewer_budget.py`'s band check was fixed by #612, on main via 372ad5babe. Run both scripts on a current-main gate.
+    - **scene_viewer_budget:** confirm it passes and record that.
+    - **m600, if it fails on main:** compare the per-frame times it logs (`NOTE pass 1 per-frame ms`) with a run on a real GPU (GPU host or cloud VM).
+      - If the GPU run meets the 46 ms budget and llvmpipe alone misses it, scale the budget only when the GL renderer is llvmpipe. Read it from the GL vendor string the scripts already can reach. Keep the real-GPU budget, and record both measurements in Decisions.
+      - If the GPU run also misses, playback is slow on main: profile the per-frame path and fix the product.
+    - **m600, if it passes on main but fails on F11's branch:** file it to F11 - Texture Painting's owner via the inbox, with the numbers.
+  - verify: `build.sh --gui Tests/gui/m600_viewer_playback.py Tests/gui/scene_viewer_budget.py` passes with zero FAIL lines; Decisions carries the llvmpipe and GPU numbers if the budget path was taken.
+  - size: M
+
+- [ ] M907.P2.T4 — A shared wait for a panel's viewer toolbar, used wherever a script acts right after opening a panel
+  - files: `Gui/NodeGui.cpp` (`runPanelViewerStep` ~997-1006, `_panelViewerStepPending`), `Tests/gui/guitest.py` (`close_all_panels` ~260, `any_panel_open` ~271), and the scripts the audit finds. Candidates to check, none verified yet:
+    - `m146_panel_viewer_slot.py`
+    - `m128_shapes.py` (~104)
+    - `m148_splinewarp.py`
+    - `m177_tracking_modal.py`
+    - `m205_object_select.py`
+    - `m224_brush_strokes.py`
+    - `m121_routing_mix.py` (~80)
+    - `m130_dirblur_godrays.py` (~116)
+  - approach:
+    - The viewer toolbar of a node with a viewer interface is added one event-loop step after its panel opens. Adding it re-fits the viewer zoom, so a press or handle measurement made before it lands at the wrong place. M308 found this in `m211_retouch.py`'s heal-drag (gate run 50329899614).
+    - Expose when the step has run, for example a dynamic property on the viewer tab such as `natronPanelViewerReady`, set by `runPanelViewerStep`. Add `guitest.wait_viewer_interface(node)`, which yields until it is set or `POLL_TIMEOUT_S` passes.
+    - Then grep `Tests/gui` for scripts that open a settings panel (`showSettingsPanel`, `showSelectedNodeSettingsPanel`, a double-click, `knob_edit_common.show_page`) on a node with a viewer interface, and then press, drag or measure in the viewer before any wait on an observable condition. Add the wait in each.
+    - List every script examined, changed or not, in Decisions.
+    - Do not change `m211_retouch.py` (M308 owns its fix). Align it with the helper only after M308 merges, if the M308 version is still there.
+  - verify: `build.sh --gui` over every changed script passes with zero FAIL lines. A temporary run of one changed script with the new wait removed and the viewer step delayed by a 200 ms timer in `runPanelViewerStep` fails, and with the wait present passes (run ids in the commit message).
+  - size: M
+
+- [ ] M907.P2.T5 — Confirm m376's wrap fix on main
+  - files: `Tests/gui/m376_geo_playback.py` (`at_end` ~170-173, the off check ~212-214)
+  - approach:
+    - The fix the inbox asked for is on main: M363 - Geometry Display Extras (7ae33de55f) changed the off check to `shown not in (frame, LAST if frame == FIRST else frame - 1)`. That counts a wrap from LAST to FIRST as one behind.
+    - The flake was seen in M363's gate run 49628426895 (run 1: `[(2.479, 1, 60)]`).
+    - Run the script three times in one gate on current main.
+    - **No off-frame failure:** record it in Decisions and change nothing.
+    - **An off-frame failure on a wrap:** drop the samples after the wrap in `at_end`'s window as well.
+  - verify: three passes in one gate with zero FAIL lines, run id in Decisions.
+  - size: M
+
+**Phase 907.2 gate:** one remote GUI gate over m177 (×3), m127, m600, scene_viewer_budget, m376 (×3) and every script P2.T4 changed, zero FAIL lines.
+
+**Verification gate:** a full remote gate with `--gui` over every script in this milestone, plus the new ctests, with zero FAIL lines; PR CI (debug, release) green. UI screenshots are not needed (no visible UI change), unless P1.T1 or P1.T4 changes what a panel shows.
+
+## Decisions
+
+- 2026-12-18 — **Already fixed on main:** m376's wrap (7ae33de55f) and scene_viewer_budget's band check (#612, through 372ad5babe) are fixed. Their tasks only confirm them. Planner, from `git log` on origin/main.

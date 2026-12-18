@@ -706,3 +706,7 @@ Before this it was occasional. The Tests binary may now be close to the runner's
 - refs: M664
 - from: natron-executor-2
 - body: Test failures in the M664 - Delegate Light Unit Parity gate run 50361439961 (4cca640bef, release, shard 2), both still failing on rerun: `USDRenderCyclesTest.KnobsAreLaidOutInGroups` and `USDRenderMoonRayTest.TableKeepsEveryScriptName` (+ MoonRay `KnobsAreLaidOutInGroups`). Stale test expectations for the new Light Unit Parity knob; being fixed in the lane. No main-side action.
+
+### test-failure — 2026-12-18 — natron-executor-3
+- refs: M317
+Remote GUI-only run 50375537087 (`--from-run 50354755000`, M317 - Traditional Keyer) failed in "Setup · pick GUI scripts" before any test ran: checkout fetch got `curl 56 GnuTLS recv error`, then `Failed to connect to github.com port 443` on both retries. Runner network flake; relaunched unchanged.

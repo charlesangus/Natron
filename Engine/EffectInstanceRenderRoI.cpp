@@ -569,6 +569,8 @@ publishOverCachedEntry(const ImagePtr& lookedUp,
     if (!completed) {
         return completeOutOfCache(lookedUp, rendered, rects, neededBounds);
     }
+    // The cache makes entries without their buffer.
+    completed->allocateMemory();
     copyEntryState(*lookedUp->getEntryHeader(), completed->getEntryHeader().get());
     pasteEntryAndRendered(completed.get(), *lookedUp, rendered, rects);
 

@@ -1438,21 +1438,9 @@ AppManager::initializeOpenGLFunctionsOnce(bool createOpenGLContext)
             try {
                 _imp->initGLAPISpecific();
 
-                glContext = _imp->renderingContextPool->attachGLContextToRender(false /*checkIfGLLoaded*/);
-                if (glContext) {
-                    // Make the context current and check its version
-                    glContext->setContextCurrentNoRender();
-                } else {
-                    AppManagerPrivate::OpenGLRequirementsData& vdata = _imp->glRequirements[eOpenGLRequirementsTypeViewer];
-                    AppManagerPrivate::OpenGLRequirementsData& rdata = _imp->glRequirements[eOpenGLRequirementsTypeRendering];
-                    rdata.error = tr("Error creating OpenGL context.");
-                    vdata.error = rdata.error;
-                    rdata.hasRequirements = false;
-                    vdata.hasRequirements = false;
-                    _imp->addOpenGLRequirementsString(rdata.error, eOpenGLRequirementsTypeRendering);
-                    _imp->addOpenGLRequirementsString(vdata.error, eOpenGLRequirementsTypeViewer);
-                }
-
+                // The default renderer: the one picked in the settings is only known once they are loaded.
+                glContext = std::make_shared<OSGLContext>(FramebufferConfig(), nullptr, GLVersion.major, GLVersion.minor, GLRendererID());
+                glContext->setContextCurrentNoRender();
 
             } catch (const std::exception& e) {
                 std::cerr << "Error while loading OpenGL: " << e.what() << std::endl;
@@ -1486,13 +1474,9 @@ AppManager::initializeOpenGLFunctionsOnce(bool createOpenGLContext)
                     }
                 }
             }
-            
-            _imp->renderingContextPool->releaseGLContextFromRender(glContext);
-            glContext->unsetCurrentContextNoRender();
 
-            // Clear created contexts because this context was created with the "default" OpenGL renderer and it might be different from the one
-            // selected by the user in the settings (which are not created yet).
-            _imp->renderingContextPool->clear();
+            glContext->unsetCurrentContextNoRender();
+            glContext.reset();
         } else {
             updateAboutWindowLibrariesVersion();
         }
@@ -2268,7 +2252,9 @@ AppManager::registerBuiltInEffect(const EffectInstancePtr& node,
         // A group's inputs are its Input nodes, and it has none until it is created.
         p->setFirstInputDataKind(true, eDataKindPolymorphic);
         p->setInputDataKinds({ eDataKindPolymorphic });
+        p->setOutputDataKind(eDataKindPolymorphic);
     } else {
+        p->setOutputDataKind(node->getOutputDataKind());
         p->setFirstInputDataKind(node->getNInputs() > 0, (node->getNInputs() > 0) ? node->getInputDataKind(0) : eDataKindImage);
         std::vector<DataKindEnum> kinds;
         for (int i = 0; i < node->getNInputs(); ++i) {
@@ -2810,6 +2796,7 @@ AppManager::loadPythonGroups()
             // Its inputs are only known once its script has built it.
             p->setFirstInputDataKind(true, eDataKindPolymorphic);
             p->setInputDataKinds({ eDataKindPolymorphic });
+            p->setOutputDataKind(eDataKindPolymorphic);
         }
     }
 } // AppManager::loadPythonGroups
@@ -4088,7 +4075,7 @@ void
 AppManager::launchPythonInterpreter()
 {
     std::string err;
-    std::string s = "app = app1\n";
+    std::string s = "app = app1\nroot = app\n";
     bool ok = NATRON_PYTHON_NAMESPACE::interpretPythonScript(s, &err, 0);
 
     assert(ok);

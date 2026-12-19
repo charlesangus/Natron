@@ -84,6 +84,7 @@
 #include "Engine/Nodes/Generator/Rectangle.h"
 #include "Engine/Nodes/Image/GpuRender.h"
 #include "Engine/Nodes/Keyer/ChromaKeyer.h"
+#include "Engine/Nodes/Keyer/Cryptomatte.h"
 #include "Engine/Nodes/Keyer/Despill.h"
 #include "Engine/Nodes/Keyer/Difference.h"
 #include "Engine/Nodes/Keyer/HSVKeyer.h"
@@ -167,6 +168,7 @@ gpuCapableIds()
         PLUGINID_NATRON_AUTOSTRAIGHTEN,
         PLUGINID_NATRON_KEYER,
         PLUGINID_NATRON_CHROMAKEYER,
+        PLUGINID_NATRON_CRYPTOMATTE,
         PLUGINID_NATRON_RAWINPUTCOLOR,
         PLUGINID_NATRON_RAWCOLORCALIBRATION,
         PLUGINID_NATRON_RAWHOTPIXELS,

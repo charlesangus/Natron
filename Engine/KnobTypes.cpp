@@ -1935,8 +1935,9 @@ refreshRFVDeclarations(const KnobGroup& group)
 {
     if (group.isRFVGroup()) {
         RFV::refreshDeclarationSnapshot(group.getHolder());
-        if (GraphEditRecorder::isActive() && dynamic_cast<Project*>(group.getHolder())) {
-            GraphEditRecorder::onKnobListChanged(group.getHolder());
+        Project* project = dynamic_cast<Project*>(group.getHolder());
+        if (project && GraphEditRecorder::isActive()) {
+            GraphEditRecorder::onProjectDataChanged(project);
         }
     }
 }

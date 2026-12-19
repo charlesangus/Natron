@@ -34,6 +34,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -49,6 +50,7 @@
 
 #include "Global/Macros.h"
 
+#include "Engine/Nodes/Scene/Utility/UtilityDicing.h"
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
 #include "Engine/Nodes/Scene/Utility/Wavefront.h"
 
@@ -56,6 +58,7 @@
 #define kUtilityStatGeometryCount "utilityGeometryCount"
 #define kUtilityStatInstanceCount "utilityInstanceCount"
 #define kUtilityStatTriangleCount "utilityTriangleCount"
+#define kUtilityStatPointCount "utilityPointCount"
 #define kUtilityStatTopologyBuilds "utilityTopologyBuilds"
 #define kUtilityStatPointUpdates "utilityPointUpdates"
 #define kUtilityStatColorUpdates "utilityColorUpdates"
@@ -63,7 +66,9 @@
 #define kUtilityStatPrimSyncs "utilityPrimSyncs"
 // The device the last frame rendered on, as a std::string.
 #define kUtilityStatDevice "utilityDevice"
-// Why the last frame did not render on the device asked for, as a std::string; empty when it did.
+// Why the last frame did not render on the device or in the mode asked for, as a std::string; empty when it did.
+#define kUtilityStatFrameWarning "utilityFrameWarning"
+// kUtilityStatFrameWarning and what the prims lack to draw as authored, as a std::string of lines; empty when nothing.
 #define kUtilityStatWarning "utilityWarning"
 // What the scene draws other than as authored, as a std::string of lines; empty when nothing.
 #define kUtilityStatSceneWarning "utilitySceneWarning"
@@ -137,6 +142,18 @@
 #define kUtilityMotionVectorsVelocity "velocity"
 #define kUtilityMotionVectorsNormalized "normalized"
 
+// How points prims draw: Point Shape and Point Blend, TfTokens, each one of the values below it. A Disc faces the
+// origin of the ray that meets it; a Pixel fills the one pixel its centre projects into, for camera rays alone. Opaque
+// points hide what is behind them; Additive ones add their colour to the frame in front of the nearest surface and
+// leave every data AOV to it.
+#define kUtilitySettingPointShape "pointShape"
+#define kUtilityPointShapeDisc "disc"
+#define kUtilityPointShapeSphere "sphere"
+#define kUtilityPointShapePixel "pixel"
+#define kUtilitySettingPointBlend "pointBlend"
+#define kUtilityPointBlendOpaque "opaque"
+#define kUtilityPointBlendAdditive "additive"
+
 // Cryptomatte Depth, an int of at least 1: how many (id, coverage) ranks each pixel of a Cryptomatte level keeps,
 // kWavefrontDefaultCryptomatteDepth by default. The ids past it with the least coverage are dropped.
 #define kUtilitySettingCryptomatteDepth "cryptomatteDepth"
@@ -178,6 +195,7 @@
 
 NATRON_NAMESPACE_ENTER
 
+class UtilityMesh;
 class UtilityRenderBuffer;
 class WavefrontGpu;
 
@@ -284,6 +302,20 @@ public:
     std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::HdDirtyBits>> takeSyncsAgain();
 
     /**
+     * @brief The meshes that render as subdivision surfaces, which the render pass dices before each
+     * frame: a mesh adds itself as it syncs and removes itself as it stops subdividing or goes. MT-safe.
+     **/
+    void addDicedMesh(const PXR_NS::SdfPath& id,
+                      UtilityMesh* mesh);
+    void removeDicedMesh(const PXR_NS::SdfPath& id);
+    std::vector<std::pair<PXR_NS::SdfPath, UtilityMesh*>> dicedMeshes() const;
+    // The meshes whose scheme is not none, as each last synced its topology, which turning
+    // Subdivision Surfaces on or off re-syncs. MT-safe.
+    void setSubdivisionScheme(const PXR_NS::SdfPath& id,
+                              bool subdivides);
+    std::vector<PXR_NS::SdfPath> subdivisionMeshes() const;
+
+    /**
      * @brief The primvar the bound primvars:<name> AOV shows, which meshes pull as they sync: empty when
      * none is bound. Only one is pulled, so a render shows the first such AOV and leaves others clear. MT-safe.
      **/
@@ -343,6 +375,9 @@ private:
     std::atomic<std::chrono::steady_clock::rep> _stoppedFrameEndedAt { 0 };
     std::mutex _syncAgainMutex;
     std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::HdDirtyBits>> _syncAgain;
+    mutable std::mutex _dicedMeshesMutex;
+    std::map<PXR_NS::SdfPath, UtilityMesh*> _dicedMeshes;
+    std::set<PXR_NS::SdfPath> _subdivisionMeshes;
     mutable std::mutex _aovPrimvarMutex;
     PXR_NS::TfToken _aovPrimvar;
     PXR_NS::TfTokenVector _cryptomatteAovs;
@@ -382,6 +417,10 @@ public:
 
     // How many delegates exist right now, for the tests' leak checks. MT-safe.
     static int liveCount();
+
+    // For tests only, to reach the delegate an engine made: the most recently constructed one still alive, or
+    // nullptr. It stays valid only while its engine does, which the caller must hold.
+    static UtilityRenderDelegate* lastLive();
 
     // The declared settings, each at the default a delegate holds until one is set.
     static PXR_NS::HdRenderSettingDescriptorList settingDescriptors();
@@ -443,6 +482,17 @@ struct UtilityUnwrapTarget {
 };
 
 UtilityUnwrapTarget utilityUnwrapTarget(const PXR_NS::HdRenderDelegate& delegate);
+
+// The subdivision surface settings, as the delegate's settings give them.
+struct UtilitySubdivisionSettings {
+    bool enabled = false;
+    UtilityDicingSettings dicing;
+    // Empty for the render camera.
+    PXR_NS::SdfPath dicingCamera;
+    std::size_t maxTriangles = 0;
+};
+
+UtilitySubdivisionSettings utilitySubdivisionSettings(const PXR_NS::HdRenderDelegate& delegate);
 
 NATRON_NAMESPACE_EXIT
 

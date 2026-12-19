@@ -261,6 +261,21 @@ GeoFile::expandPattern(EffectInstance* effect,
 }
 
 std::string
+GeoFile::expandPatternFor(EffectInstance* effect,
+                          const KnobI* reader,
+                          const std::string& value,
+                          double time,
+                          ViewIdx view)
+{
+    std::string path = value;
+    if (!path.empty() && effect && effect->getApp() && effect->getApp()->getProject()) {
+        effect->getApp()->getProject()->canonicalizePath(reader, path, time, view);
+    }
+
+    return normalizeFrameTokens(path);
+}
+
+std::string
 GeoFile::resolvePath(EffectInstance* effect,
                      const std::string& pattern,
                      int frame,
@@ -588,6 +603,16 @@ GeoFile::currentPattern() const
     return file ? expandPattern(const_cast<GeoFile*>(this), file->getValue()) : std::string();
 }
 
+std::string
+GeoFile::patternAt(double time,
+                   ViewIdx view) const
+{
+    const KnobFilePtr file = _file.lock();
+
+    // getValue() is not const; it only reads the stored value.
+    return file ? expandPatternFor(const_cast<GeoFile*>(this), file.get(), file->getValue(), time, view) : std::string();
+}
+
 void
 GeoFile::refreshOriginalFrameRange()
 {
@@ -671,10 +696,10 @@ GeoFile::refreshFileDependencies(const std::vector<std::string>& paths)
 
 StatusEnum
 GeoFile::getPreferredMetadataAt(double time,
-                                ViewIdx /*view*/,
+                                ViewIdx view,
                                 NodeMetadata& metadata)
 {
-    metadata.setIsFrameVarying(isFrameVarying(currentPattern(), _timeDomain.settingsAt(time)));
+    metadata.setIsFrameVarying(isFrameVarying(patternAt(time, view), _timeDomain.settingsAt(time)));
 
     return eStatusOK;
 }
@@ -685,7 +710,7 @@ GeoFile::renderGeometry(const GeoRenderActionArgs& args,
                         std::string* errorMessage)
 {
     std::string error;
-    if (!readFrameAt(this, currentPattern(), _timeDomain.settingsAt(args.time), args.time, args.view, readNativeFile, outputDetail, &error)) {
+    if (!readFrameAt(this, patternAt(args.time, args.view), _timeDomain.settingsAt(args.time), args.time, args.view, readNativeFile, outputDetail, &error)) {
         if (errorMessage) {
             *errorMessage = error;
         }

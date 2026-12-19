@@ -147,3 +147,8 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
   refs: M888
   date: 2026-12-19
   body: VolumeBlur/VolumeSharpen (M888 - Volume Blur And Sharpen) now deep-copy each filtered grid twice to keep the input's active voxels and ignore inactive values; peak memory roughly triples per grid on large volumes. Rework to a single copy (e.g. filter into the tile field from active values only and write back into one copy) when the nodes move to the GPU path.
+
+### 2026-12-19T13:30:00Z — change-request
+- refs: F45
+- from: natron-executor-7
+- Follow-up from F45 - Photo Library's main merge: exiv2 still bypasses main's asset pin system. `tools/ci/local/fetch-assets.sh` pins it with a hard-coded repo URL. It is not in `pins-assets.json`, not in `--print-recipe-key`, and probably not fetched through main's new mirror. The F45 workflows therefore keep a separate "Cache exiv2" step keyed on `fetch-assets.sh` (9 places across ci/nightly/release/remote-build.yml). Move exiv2 into `pins-assets.json` and the recipe key, then drop the extra cache step. Note that any `fetch-assets.sh` edit busts the asset cache.

@@ -92,7 +92,7 @@ Corrections to Scope:
 - **Dicing:** Natron authors no dicing primvars today; M494 only reads them.
 - **Bool values:** boolean MoonRay attributes accept a bool or an int; enum attributes accept the value or its name token.
 
-- [ ] M568.P1.T2 — MoonRay holdout and shadow catcher research
+- [x] M568.P1.T2 — MoonRay holdout and shadow catcher research
   - files: read only. Moonshine at the image pin (fetch it under `.local/forks/`), the moonray and hdMoonray pins above, and the MoonRay docs in `.local/docs`
   - approach: find how MoonRay makes an object a holdout (matte, cutout) or a shadow catcher. Candidates: a moonshine cutout or shadow-catcher material, a matte or `cutout` attribute, matte AOVs or light path expressions, or `visible_in_camera` with a shadow-only material. Recommend the Natron authoring for each knob (geometry primvar, a material bound by the node, or a render-settings change), with source lines.
   - verify: a written answer per knob with evidence, or a sourced "impossible" that turns the knob Cycles-only, its tooltip saying so.
@@ -100,13 +100,13 @@ Corrections to Scope:
 
 ## Phase 568.2: Cycles fork
 
-- [ ] M568.P2.T1 — Read object primvars in the Cycles delegate
+- [x] M568.P2.T1 — Read object primvars in the Cycles delegate
   - files: `.local/forks/cycles/src/hydra/geometry.inl` (and `curves.cpp`/`mesh.cpp` as needed), `.local/forks/cycles/src/hydra/util.{h,cpp}`, `tools/ci/local/Dockerfile`
   - approach: on sync of every geometry, read the constant primvars `cycles:object:visibility:{camera,diffuse,glossy,transmission,shadow,scatter}` (bool), `cycles:object:use_holdout`, `cycles:object:is_shadow_catcher`, `cycles:object:is_caustics_caster`, `cycles:object:is_caustics_receiver`, `cycles:object:shadow_terminator_shading_offset`, `cycles:object:shadow_terminator_geometry_offset`, `cycles:object:use_motion_blur` (forces off only) through the existing primvar readers, and set them on every `Object` instance together with the prim's own visibility. Absent primvar leaves the Cycles default. Re-sync when a primvar changes. Commit to the fork branch, then bump `NATRON_CYCLES_COMMIT` and its SHA256 in `tools/ci/local/Dockerfile`. Rebase on M494's fork changes first.
   - verify: the fork builds in the image (release gate); `USDRenderGeometrySettings_Test` Cycles cases (Phase 3) pass; with no primvars authored the existing Cycles goldens do not change.
   - size: L
 
-- [ ] M568.P2.T2 — Light caustics and the shadow-catcher pass
+- [x] M568.P2.T2 — Light caustics and the shadow-catcher pass
   - files: `.local/forks/cycles/src/hydra/light.cpp`, `.local/forks/cycles/src/hydra/session.cpp` (AOV list), `.local/forks/cycles/src/hydra/render_buffer*`, `Engine/Nodes/Scene/USDLight.{h,cpp}`, the Cycles pin
   - approach: the light reads a `cycles:light:use_caustics` (or an `inputs:` form) bool and sets `Light::use_caustics`, so Caustics Caster/Receiver actually render MNEE caustics. USDLight gets a Cycles group Caustics toggle (default off) authoring it. The delegate offers Cycles' shadow catcher and shadow catcher matte passes as AOVs, so a caught shadow can be shown and composited; check what the combined pass does with a catcher object.
   - verify: a Cycles render with a caustics light and a caster/receiver pair differs from the same scene without the light toggle; the shadow-catcher AOV of a plane catching a sphere's shadow is non-empty under the sphere.
@@ -155,3 +155,12 @@ Corrections to Scope:
 - 2026-11-24 — **Cycles per-object primvar patch accepted (user):** the Cycles delegate fork reads `cycles:object:*` primvars (M568.P2.T1).
 - 2026-12-19 — **Moved to F26 - MaterialX Rendering** (user): F26's round-3 UAT asked for renderer-specific per-object settings, MoonRay's in particular, and the user chose to land this node in F26 before its next UAT instead of filing a duplicate member. It merges into feature/f26-materialx-rendering. M494 - Delegate Subdivision is already on main and on the F26 branch. It shares the M948 - Renderer Material Settings Node pattern (renderer-namespaced attributes, AuthoredKnobSet toggles); keep the two nodes' knob naming and docs consistent.
 - 2026-12-19 — **The P1 audit's open calls** (user): Caustics gets the light side as well: a USDLight Cycles Caustics toggle and the fork reading it (P2.T2). Shadow Catcher gets Cycles' shadow catcher passes as AOVs (P2.T2), so the caught shadow renders. Holdout and Shadow Catcher on MoonRay are researched inside M568 before the node is built (P1.T2), not left as a follow-up.
+- 2026-12-19 — **MoonRay holdout and shadow catcher (P1.T2):**
+  - Holdout uses MoonRay's `RaySwitchMaterial` with `cutout_camera_rays=true` and `default_material` wired to the prim's own surface (moonray 0df78ae `dso/material/RaySwitch/RaySwitchMaterial.cc:77-126`; `PathIntegrator.cc:817-857`). Camera rays get alpha 0; shadows, reflections and bounces keep the original look. The node authors `moonray:holdout` material config on a per-holdout material variant bound to the matched prims, and the M948 MoonRay filter wraps the surface in RaySwitch. No fork change is needed.
+  - Moonshine (a3c8667) has no cutout material, and nothing in MoonRay gives a single-pass shadow catcher. **Shadow Catcher is Cycles-only (user)**: its tooltip says so, and a MoonRay catcher (hdMoonray ShadowDisplayFilter, or two light-path outputs divided in comp) is a follow-up.
+- 2026-12-19 — **Cycles fork (P2)**, on `natron/m568-object-settings` 0fb2c83647:
+  - Reads `cycles:object:visibility:{camera,shadow,diffuse,glossy,transmission,scatter}`, `cycles:object:{use_holdout,is_shadow_catcher,is_caustics_caster,is_caustics_receiver,shadow_terminator_shading_offset,shadow_terminator_geometry_offset}` and `cycles:geometry:use_motion_blur`. Bool values may be bool, int, float or a one-element array; an unauthored value means the Cycles default.
+  - The base visibility mask is now `PATH_RAY_VISIBILITY_ALL` instead of `~0`; with `~0`, every object would carry the shadow-catcher bits.
+  - Lights read `inputs:cycles:light:use_caustics`. The AOV `cycles:shadow_catcher` is offered.
+  - The shadow-catcher matte is not offered as a separate AOV: once a catcher exists, Cycles already returns `color` from the matte pass, so the catcher is transparent there and its shadow is only in `cycles:shadow_catcher`, a multiplier where 1 means unshadowed.
+  - The pin moved in pins-image.json (sha256 is of the GitHub archive), together with the manifest commit field.

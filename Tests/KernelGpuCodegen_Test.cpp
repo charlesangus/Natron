@@ -57,10 +57,10 @@ testParameters()
     offset.components = 3;
     offset.values = { 0.5, -1., 2. };
     parameters["offset"] = offset;
-    GeoKernelParameter label;
-    label.kind = GeoKernelParameterKind::eString;
-    label.string = "x";
-    parameters["label"] = label;
+    GeoKernelParameter tagText;
+    tagText.kind = GeoKernelParameterKind::eString;
+    tagText.string = "x";
+    parameters["tag_text"] = tagText;
     return parameters;
 }
 

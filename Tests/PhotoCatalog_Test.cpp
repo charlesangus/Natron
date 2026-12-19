@@ -704,6 +704,31 @@ TEST_F(PhotoImportTest, ImportRecordsTheTakesBesideTheImportedImages)
     EXPECT_EQ(std::vector<std::string>({ "a.jpg/:3", "a.jpg/alt:1", "b.jpg/:3" }), column(takesSql)) << "importing a folder again syncs its takes";
 }
 
+TEST_F(PhotoImportTest, CopyModeNeverTakesANameThatALeftoverTakeBelongsTo)
+{
+    makeJpeg("card/x.jpg", "2021:05:06 07:08:09");
+    const std::filesystem::path dayFolder = _dir / "lib/2021/2021-05-06";
+    ASSERT_TRUE(std::filesystem::create_directories(dayFolder));
+    auto touch = [](const std::filesystem::path& path) { std::ofstream(path, std::ios::binary) << "x"; };
+    touch(dayFolder / "x.jpg.v001.ntpz");
+    touch(dayFolder / "x_1.jpg.alt.v002.ntpz");
+
+    PhotoImportOptions options;
+    options.mode = PhotoImportOptions::Mode::eCopy;
+    options.sources = { (_dir / "card").string() };
+    options.destination = (_dir / "lib").string();
+    const PhotoImportResult result = runImport(options);
+    ASSERT_EQ("", result.error);
+    EXPECT_EQ(1u, result.added);
+
+    const std::filesystem::path day = std::filesystem::canonical(dayFolder);
+    EXPECT_FALSE(std::filesystem::exists(day / "x.jpg"));
+    EXPECT_FALSE(std::filesystem::exists(day / "x_1.jpg"));
+    EXPECT_TRUE(std::filesystem::exists(day / "x_2.jpg"));
+    EXPECT_EQ(std::vector<std::string>({ "x_2.jpg" }), column("SELECT filename FROM images"));
+    EXPECT_TRUE(column("SELECT id FROM takes").empty()) << "the copy adopted a take it did not come with";
+}
+
 TEST_F(PhotoImportTest, RelocateFolderFollowsAMovedTreeIncludingSubfolders)
 {
     makeJpeg("old/a.jpg");
@@ -1385,6 +1410,29 @@ TEST_F(PhotoCatalogReadTest, TakesNeedingThumbnailFollowTheCursorAndStoredThumbn
     ASSERT_EQ("", _catalog.takesNeedingThumbnail(t1, 100, &work));
     ASSERT_EQ(3u, work.size());
     EXPECT_EQ(t2, work[0].takeId) << "a changed take lost its thumbnail";
+
+    std::int64_t count = -1;
+    ASSERT_EQ("", _catalog.countTakesNeedingThumbnail(0, &count));
+    EXPECT_EQ(4, count);
+    ASSERT_EQ("", _catalog.countTakesNeedingThumbnail(t3, &count));
+    EXPECT_EQ(1, count);
+
+    ASSERT_EQ("", _catalog.storeThumbnail(image, t1, PhotoThumbnailRenderer::kLongEdge, "k", "x"));
+    ASSERT_EQ("", _catalog.storeThumbnail(image, t2, PhotoThumbnailRenderer::kLongEdge, "k", "x"));
+    ASSERT_EQ("", _catalog.storeThumbnail(image, t3, PhotoThumbnailRenderer::kLongEdge, "k", "x"));
+    ASSERT_EQ("", _catalog.storeThumbnail(rows[1].id, t4, PhotoThumbnailRenderer::kLongEdge, "k", "x"));
+    ASSERT_EQ("", _catalog.storeThumbnail(image, 0, PhotoThumbnailRenderer::kLongEdge, "k", "x"));
+    ASSERT_EQ("", _catalog.countTakesNeedingThumbnail(0, &count));
+    EXPECT_EQ(0, count);
+
+    ASSERT_EQ("", _catalog.dropTakeThumbnails({ { image, 0 }, { rows[1].id, t4 } }));
+    ASSERT_EQ("", _catalog.takesNeedingThumbnail(0, 100, &work));
+    ASSERT_EQ(4u, work.size()) << "every take of the first image and the named take of the second";
+    EXPECT_EQ(t4, work[3].takeId);
+    PhotoCatalog::ThumbnailData stored;
+    bool found = false;
+    ASSERT_EQ("", _catalog.thumbnail(image, 0, PhotoThumbnailRenderer::kLongEdge, &stored, &found));
+    EXPECT_TRUE(found) << "the image's own thumbnail stays";
 }
 
 TEST_F(PhotoCatalogReadTest, FoldersReportTheirNearestParent)

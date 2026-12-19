@@ -130,11 +130,13 @@ PhotoThumbnailRenderer::PhotoThumbnailRenderer(QObject* parent)
     _pumpTimer.setSingleShot(true);
     _idleTimer.setSingleShot(true);
     _watchdogTimer.setSingleShot(true);
+    _preemptTimer.setSingleShot(true);
     _viewerTimer.setInterval(kViewerRetryMs);
     connect(&_pumpTimer, &QTimer::timeout, this, [this]() { pump(); });
     connect(&_idleTimer, &QTimer::timeout, this, [this]() { onIdle(); });
     connect(&_watchdogTimer, &QTimer::timeout, this, [this]() { onWatchdog(); });
     connect(&_viewerTimer, &QTimer::timeout, this, [this]() { onViewerCheck(); });
+    connect(&_preemptTimer, &QTimer::timeout, this, [this]() { onPreempt(); });
 }
 
 PhotoThumbnailRenderer::~PhotoThumbnailRenderer()
@@ -224,6 +226,8 @@ PhotoThumbnailRenderer::request(std::int64_t imageId, std::int64_t takeId)
     }
     if (_stage == eIdle) {
         schedulePump(0);
+    } else if (_activeRequest.background) {
+        preemptBackground();
     }
 }
 
@@ -306,6 +310,34 @@ PhotoThumbnailRenderer::cancelActiveBackground()
         retireWorker(true);
     }
     finishActive();
+}
+
+// A child still starting has not taken the job, so the background request steps aside at once.
+void
+PhotoThumbnailRenderer::preemptBackground()
+{
+    if (_stage == eWaitingForWorker) {
+        retry(_activeRequest, 0);
+    } else if (_stage == eRendering && !_preemptTimer.isActive()) {
+        _preemptTimer.start(_preemptGraceMs);
+    }
+}
+
+void
+PhotoThumbnailRenderer::onPreempt()
+{
+    if (_stage != eRendering || !_activeRequest.background || _queue.empty()) {
+        return;
+    }
+    // A child stopped for a viewer frees nothing, and the visible request would wait for the viewer too.
+    if (_workerStopped) {
+        _preemptTimer.start(kViewerRetryMs);
+
+        return;
+    }
+    const Request interrupted = _activeRequest;
+    retireWorker(true);
+    retry(interrupted, 0);
 }
 
 bool
@@ -836,6 +868,11 @@ PhotoThumbnailRenderer::retireWorker(bool kill)
 bool
 PhotoThumbnailRenderer::dispatch()
 {
+    if (_activeRequest.background && !_queue.empty()) {
+        retry(_activeRequest, 0);
+
+        return true;
+    }
     if (_busyCheck && _busyCheck()) {
         defer();
 
@@ -876,7 +913,8 @@ PhotoThumbnailRenderer::dispatch()
 void
 PhotoThumbnailRenderer::sendJob()
 {
-    QByteArray line = "JOB\t" + QByteArray::number(static_cast<qulonglong>(_jobId)) + "\t" + encode(_activeResolved.file) + "\t" + encode(_jobOutput) + "\t" + QByteArray::number(kLongEdge) + "\n";
+    _lastJobThreads = _activeRequest.background ? 1 : std::max(1, QThread::idealThreadCount() - 1);
+    QByteArray line = "JOB\t" + QByteArray::number(static_cast<qulonglong>(_jobId)) + "\t" + encode(_activeResolved.file) + "\t" + encode(_jobOutput) + "\t" + QByteArray::number(kLongEdge) + "\t" + QByteArray::number(_lastJobThreads) + "\n";
     _worker->socket->write(line);
     ++_jobsSent;
 }
@@ -1049,6 +1087,7 @@ PhotoThumbnailRenderer::unwatchJob()
 {
     _watchdogTimer.stop();
     _viewerTimer.stop();
+    _preemptTimer.stop();
     continueWorker();
 }
 

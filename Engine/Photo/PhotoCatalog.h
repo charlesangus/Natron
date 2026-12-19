@@ -32,6 +32,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Engine/Photo/PhotoFilter.h"
@@ -542,8 +543,10 @@ public:
     /// tell when it is stale.
     std::string storeThumbnail(std::int64_t imageId, std::int64_t takeId, int longEdge, const std::string& sourceKey, const std::string& bytes);
 
-    /// Deletes the cached thumbnails of one take, so takesNeedingThumbnail finds it again. Notifies nobody.
-    std::string dropTakeThumbnails(std::int64_t imageId, std::int64_t takeId);
+    /// Deletes the cached thumbnails of each (image id, take id) of takes in one transaction, so
+    /// takesNeedingThumbnail finds them again; a take id of 0 stands for every take of the image,
+    /// leaving the image's own thumbnails. Nothing is deleted when it fails. Notifies nobody.
+    std::string dropTakeThumbnails(const std::vector<std::pair<std::int64_t, std::int64_t>>& takes);
 
     /// A take whose Library thumbnail has not been stored.
     struct TakeThumbnailWork {
@@ -558,6 +561,9 @@ public:
     /// (setTakeLatestVersion with dropThumbnails), so it is found again here. Refused, as the
     /// other reads are, while another thread holds the catalog.
     std::string takesNeedingThumbnail(std::int64_t afterTakeId, int limit, std::vector<TakeThumbnailWork>* out);
+
+    /// How many takes takesNeedingThumbnail would list with no limit.
+    std::string countTakesNeedingThumbnail(std::int64_t afterTakeId, std::int64_t* count);
 
     /// Deletes the keyword at path, the keywords below it and their links to images. Notifies
     /// an eImage change of eFieldKeywords for the images that lost a keyword, with no ids when

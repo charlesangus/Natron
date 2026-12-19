@@ -41,6 +41,7 @@
 #include "Engine/Nodes/IO/RawExtensions.h"
 #include "Engine/Photo/PhotoCatalog.h"
 #include "Engine/Photo/PhotoMetadata.h"
+#include "Engine/Photo/PhotoTakes.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -223,11 +224,43 @@ private:
     std::vector<std::string>* _unlisted;
 };
 
+/// The file names in folder that end like a take project file.
+std::set<std::string>
+takeFilesIn(const fs::path& folder)
+{
+    static const std::string kSuffix = ".ntpz";
+    std::set<std::string> names;
+    std::error_code ec;
+    for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (name.size() > kSuffix.size() && name.compare(name.size() - kSuffix.size(), kSuffix.size(), kSuffix) == 0) {
+            names.insert(name);
+        }
+    }
+
+    return names;
+}
+
+bool
+claimedByTake(const std::set<std::string>& takeFiles, const std::string& imageName)
+{
+    const std::string prefix = imageName + ".";
+    for (auto it = takeFiles.lower_bound(prefix); it != takeFiles.end() && it->compare(0, prefix.size(), prefix) == 0; ++it) {
+        TakeName parsed;
+        if (TakeName::parse(*it, { imageName }, &parsed)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 /// Copies source into folder under its own name or the first free name with a _N suffix, and
-/// its sidecar alongside under the matching name. *created lists every file made, kept even on
-/// failure so the caller can delete them.
+/// its sidecar alongside under the matching name. A name that a sidecar or a take project file in
+/// takeFiles (folder's, from takeFilesIn) already belongs to is not free. *created lists every
+/// file made, kept even on failure so the caller can delete them.
 std::string
-copyWithFreeName(const fs::path& source, const fs::path& folder, std::string* newName, std::vector<std::string>* created)
+copyWithFreeName(const fs::path& source, const fs::path& folder, const std::set<std::string>& takeFiles, std::string* newName, std::vector<std::string>* created)
 {
     const std::string filename = source.filename().string();
     const size_t dot = filename.find_last_of('.');
@@ -241,8 +274,8 @@ copyWithFreeName(const fs::path& source, const fs::path& folder, std::string* ne
         const std::string name = n == 0 ? filename : stem + "_" + std::to_string(n) + ext;
         const fs::path target = folder / name;
         const std::string targetSidecar = PhotoMetadata::sidecarPath(target.string());
-        // A leftover sidecar would otherwise be adopted by an unrelated image.
-        if (fs::exists(fs::path(targetSidecar), ec)) {
+        // A leftover sidecar or take would otherwise be adopted by an unrelated image.
+        if (fs::exists(fs::path(targetSidecar), ec) || claimedByTake(takeFiles, name)) {
             continue;
         }
         if (!fs::copy_file(source, target, fs::copy_options::none, ec)) {
@@ -485,6 +518,7 @@ PhotoImport::runLeased(const ProgressCallback& progress)
     std::size_t addedInBatch = 0;
     std::vector<std::string> batchCopies;
     std::map<std::string, std::string> canonicalTargets;
+    std::map<std::string, std::set<std::string>> targetTakeFiles;
     std::set<std::string> imageFolders;
 
     auto failBatch = [&](const std::string& error) {
@@ -584,8 +618,16 @@ PhotoImport::runLeased(const ProgressCallback& progress)
                 }
                 std::vector<std::string> created;
                 std::string newName;
-                const std::string copyError = target->second.empty() ? "cannot create " + (destination / relative).string() + " inside the destination"
-                                                                     : copyWithFreeName(fs::path(path), fs::path(target->second), &newName, &created);
+                std::string copyError;
+                if (target->second.empty()) {
+                    copyError = "cannot create " + (destination / relative).string() + " inside the destination";
+                } else {
+                    auto takeFiles = targetTakeFiles.find(target->second);
+                    if (takeFiles == targetTakeFiles.end()) {
+                        takeFiles = targetTakeFiles.emplace(target->second, takeFilesIn(fs::path(target->second))).first;
+                    }
+                    copyError = copyWithFreeName(fs::path(path), fs::path(target->second), takeFiles->second, &newName, &created);
+                }
                 if (copyError.empty()) {
                     batchCopies.insert(batchCopies.end(), created.begin(), created.end());
                     record.folder = target->second;

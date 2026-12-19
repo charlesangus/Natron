@@ -67,7 +67,8 @@ std::string renderTakeThumbnail(const std::string& takeFile, int longEdge, const
 /// The worker process: connects to the local server named serverName, renders the take of each job
 /// line it receives and answers with one line. Returns the exit code once the server closes the
 /// connection. Job and reply lines are tab separated, with every text field percent-encoded:
-///   job:   "JOB" id takeFile outFile longEdge
+///   job:   "JOB" id takeFile outFile longEdge threads
+/// threads sets the number of render threads for that job and the ones after it.
 ///   reply: "OK" id                 or  "ERR" id message
 int runPhotoThumbnailWorker(const QString& serverName);
 

@@ -32,7 +32,6 @@
 #include <limits>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <set>
 #include <string>
 #include <system_error>
@@ -939,39 +938,7 @@ takeRecordPool()
 
     return *pool;
 }
-
-std::mutex&
-takeSavedObserverMutex()
-{
-    static std::mutex mutex;
-
-    return mutex;
-}
-
-std::function<void(const TakeName&)>&
-takeSavedObserver()
-{
-    static std::function<void(const TakeName&)> observer;
-
-    return observer;
-}
-
-void
-notifyTakeSaved(const TakeName& take)
-{
-    std::lock_guard<std::mutex> lock(takeSavedObserverMutex());
-    if (takeSavedObserver()) {
-        takeSavedObserver()(take);
-    }
-}
 } // namespace
-
-void
-setTakeSavedObserver(std::function<void(const TakeName&)> observer)
-{
-    std::lock_guard<std::mutex> lock(takeSavedObserverMutex());
-    takeSavedObserver() = std::move(observer);
-}
 
 std::string
 recordTakeSaved(const AppInstancePtr& app, const TakeName& take)
@@ -984,19 +951,13 @@ recordTakeSaved(const AppInstancePtr& app, const TakeName& take)
     PhotoCatalog* target = catalog.get();
     // The version is read from disk when the record lands, not when the save happened, so a
     // record that waited behind a job never sets an older version than a later save left.
-    TakeName recorded = take;
-    recorded.imagePath = imagePath;
-    const std::function<std::string()> record = [target, imagePath, take, recorded]() {
+    const std::function<std::string()> record = [target, imagePath, take]() {
         std::int64_t imageId = 0;
         const std::string error = target->imageIdForPath(imagePath, &imageId);
         if (!error.empty() || imageId == 0) {
             return error;
         }
-        const std::string recordError = target->setTakeLatestVersion(imageId, take.take, latestOnDisk(take), nullptr, true);
-        if (recordError.empty()) {
-            notifyTakeSaved(recorded);
-        }
-        return recordError;
+        return target->setTakeLatestVersion(imageId, take.take, latestOnDisk(take), nullptr, true);
     };
     const std::string error = record();
     if (error != PhotoCatalog::busyError()) {

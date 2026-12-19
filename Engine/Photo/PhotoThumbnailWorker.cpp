@@ -58,6 +58,7 @@
 #include "Engine/Photo/RenderOutputAttach.h"
 #include "Engine/Project.h"
 #include "Engine/ProjectColorManagement.h"
+#include "Engine/Settings.h"
 #include "Engine/ViewerInstance.h"
 
 NATRON_NAMESPACE_ENTER
@@ -273,10 +274,14 @@ QByteArray
 handleJob(const QList<QByteArray>& fields)
 {
     const QByteArray id = fields.value(1);
-    if (fields.size() != 5 || fields.at(0) != "JOB") {
+    if (fields.size() != 6 || fields.at(0) != "JOB") {
         return "ERR\t" + id + "\t" + encode("Malformed thumbnail job") + "\n";
     }
     const int longEdge = fields.at(4).toInt();
+    const int threads = std::max(1, fields.at(5).toInt());
+    if (appPTR->getCurrentSettings()->getNumberOfThreads() != threads) {
+        appPTR->setNumberOfThreads(threads);
+    }
     const std::string error = renderTakeThumbnail(decode(fields.at(2)), longEdge, decode(fields.at(3)));
 
     return error.empty() ? "OK\t" + id + "\n" : "ERR\t" + id + "\t" + encode(error) + "\n";

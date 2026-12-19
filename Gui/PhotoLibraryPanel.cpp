@@ -663,8 +663,10 @@ struct PhotoLibraryPanel::Implementation {
     bool askCatalogPath(bool create, QString* path);
     void rememberCatalog(const QString& path);
     using JobWork = std::function<JobResult(const std::shared_ptr<JobShared>&, PhotoCatalog::ImportLease&)>;
-    void startJob(const QString& label, bool cancellable, const JobWork& work);
-    void runJob(const QString& label, bool cancellable, const JobWork& work);
+    // stopsBackground: the job rewrites what the background scan reads, so the scan stops once the
+    // job holds the catalog; the refresh that follows the job starts it again.
+    void startJob(const QString& label, bool cancellable, const JobWork& work, bool stopsBackground = false);
+    void runJob(const QString& label, bool cancellable, const JobWork& work, bool stopsBackground);
     // For work whose catalog calls all go through runQueuedWrite: it needs no lease, so it is
     // never refused by another holder.
     using QueuedWork = std::function<JobResult()>;
@@ -2779,21 +2781,21 @@ PhotoLibraryPanel::Implementation::undoPasteDevelop()
 }
 
 void
-PhotoLibraryPanel::Implementation::startJob(const QString& label, bool cancellable, const JobWork& work)
+PhotoLibraryPanel::Implementation::startJob(const QString& label, bool cancellable, const JobWork& work, bool stopsBackground)
 {
     // The job must see the edits the metadata pane has queued, and must not be overwritten by
     // them afterwards; the pane is locked meanwhile, so none join the queue.
     ++waitingJobs;
     showMessage(label);
     updateState();
-    metadata->whenWritten([this, label, cancellable, work]() {
+    metadata->whenWritten([this, label, cancellable, work, stopsBackground]() {
         --waitingJobs;
-        runJob(label, cancellable, work);
+        runJob(label, cancellable, work, stopsBackground);
     });
 }
 
 void
-PhotoLibraryPanel::Implementation::runJob(const QString& label, bool cancellable, const JobWork& work)
+PhotoLibraryPanel::Implementation::runJob(const QString& label, bool cancellable, const JobWork& work, bool stopsBackground)
 {
     // Reserved here, before the worker is queued, so a GUI-thread catalog call cannot slip in first.
     std::shared_ptr<PhotoCatalog::ImportLease> lease = std::make_shared<PhotoCatalog::ImportLease>(*catalog);
@@ -2802,6 +2804,9 @@ PhotoLibraryPanel::Implementation::runJob(const QString& label, bool cancellable
         updateState();
 
         return;
+    }
+    if (stopsBackground) {
+        model->stopBackgroundScan();
     }
     launchJob(label, cancellable, [work, lease](const std::shared_ptr<JobShared>& job) {
         const JobResult result = work(job, *lease);
@@ -3039,7 +3044,6 @@ PhotoLibraryPanel::importPhotos()
         return;
     }
     const PhotoImportOptions options = dialog.options();
-    _imp->model->stopBackgroundScan();
     PhotoCatalog* catalog = _imp->catalog.get();
     _imp->startJob(tr("Importing photos..."), true, [catalog, options](const std::shared_ptr<JobShared>& shared, PhotoCatalog::ImportLease&) {
         PhotoImport importer(*catalog, options);
@@ -3054,8 +3058,7 @@ PhotoLibraryPanel::importPhotos()
         out.error = fromStd(result.error);
         out.summary = importSummary(result);
 
-        return out;
-    });
+        return out; }, true);
 }
 
 void
@@ -3077,7 +3080,6 @@ PhotoLibraryPanel::rescan()
             roots.push_back(row.path);
         }
     }
-    _imp->model->stopBackgroundScan();
     PhotoCatalog* catalog = _imp->catalog.get();
     _imp->startJob(tr("Rescanning..."), false, [catalog, roots](const std::shared_ptr<JobShared>&, PhotoCatalog::ImportLease& lease) {
         PhotoCatalog::RescanResult result;
@@ -3092,8 +3094,7 @@ PhotoLibraryPanel::rescan()
             out.summary += QObject::tr(", %1 problems").arg(result.problems.size());
         }
 
-        return out;
-    });
+        return out; }, true);
 }
 
 void

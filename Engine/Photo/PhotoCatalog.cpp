@@ -2873,7 +2873,32 @@ PhotoCatalog::takesNeedingThumbnail(std::int64_t afterTakeId, int limit, std::ve
 }
 
 std::string
-PhotoCatalog::dropTakeThumbnails(std::int64_t imageId, std::int64_t takeId)
+PhotoCatalog::countTakesNeedingThumbnail(std::int64_t afterTakeId, std::int64_t* count)
+{
+    *count = 0;
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return "The photo catalog is not open";
+    }
+    Statement select(_db, "SELECT COUNT(*) FROM takes t "
+                          "WHERE t.id > ?1 AND t.latest_version >= 1 "
+                          "AND NOT EXISTS (SELECT 1 FROM thumbnails th WHERE th.image_id = t.image_id AND th.take_id = t.id AND th.long_edge = ?2)");
+    if (!select.ok()) {
+        return "Cannot read the photo catalog: " + select.error();
+    }
+    select.bindInt(1, afterTakeId);
+    select.bindInt(2, kTakeThumbnailLongEdge);
+    if (select.step()) {
+        *count = select.columnInt(0);
+    }
+    return select.error();
+}
+
+std::string
+PhotoCatalog::dropTakeThumbnails(const std::vector<std::pair<std::int64_t, std::int64_t>>& takes)
 {
     Lease lease(*this);
     if (!lease.ok()) {
@@ -2882,14 +2907,29 @@ PhotoCatalog::dropTakeThumbnails(std::int64_t imageId, std::int64_t takeId)
     if (!_db) {
         return "The photo catalog is not open";
     }
-    Statement drop(_db, "DELETE FROM thumbnails WHERE image_id = ?1 AND take_id = ?2");
-    if (!drop.ok()) {
-        return "Cannot edit the photo catalog: " + drop.error();
+    Statement dropTake(_db, "DELETE FROM thumbnails WHERE image_id = ?1 AND take_id = ?2");
+    Statement dropImageTakes(_db, "DELETE FROM thumbnails WHERE image_id = ?1 AND take_id > 0");
+    if (!dropTake.ok() || !dropImageTakes.ok()) {
+        return "Cannot edit the photo catalog: " + (dropTake.ok() ? dropImageTakes.error() : dropTake.error());
     }
-    drop.bindInt(1, imageId);
-    drop.bindInt(2, takeId);
-    drop.step();
-    return drop.error();
+    Transaction tx(_db);
+    std::string txError = tx.begin();
+    if (!txError.empty()) {
+        return txError;
+    }
+    for (const std::pair<std::int64_t, std::int64_t>& take : takes) {
+        Statement& drop = take.second > 0 ? dropTake : dropImageTakes;
+        drop.bindInt(1, take.first);
+        if (take.second > 0) {
+            drop.bindInt(2, take.second);
+        }
+        drop.step();
+        if (!drop.error().empty()) {
+            return "Cannot edit the photo catalog: " + drop.error();
+        }
+        drop.reset();
+    }
+    return tx.commit();
 }
 
 std::string

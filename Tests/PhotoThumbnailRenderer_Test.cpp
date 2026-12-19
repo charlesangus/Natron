@@ -50,6 +50,7 @@
 #include <QImage>
 #include <QString>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QTimer>
 
 #include "BaseTest.h"
@@ -870,6 +871,65 @@ TEST_F(ThumbnailRendererFixture, ClearingTheBackgroundEndsItsRenderSilentlyAndVi
     EXPECT_EQ(1, renderer.renderCount());
     EXPECT_EQ(2, renderer.workerStartCount());
 
+    renderer.setCatalog(nullptr);
+}
+
+TEST_F(ThumbnailRendererFixture, AVisibleRequestTakesTheChildFromABackgroundRender)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library);
+    if (HasFatalFailure()) {
+        return;
+    }
+    ASSERT_EQ(std::string(), createTake(*library.catalog, library.imageId, "b", std::string(), nullptr));
+    std::vector<PhotoCatalog::TakeRow> takes;
+    ASSERT_EQ(std::string(), library.catalog->takesOfImage(library.imageId, &takes));
+    std::int64_t takeB = 0;
+    for (const PhotoCatalog::TakeRow& take : takes) {
+        if (take.name == "b") {
+            takeB = take.id;
+        }
+    }
+    ASSERT_NE(0, takeB);
+
+    PhotoThumbnailRenderer renderer;
+    renderer.setBusyCheck([]() { return false; });
+    renderer.setPreemptGraceMs(0);
+    renderer.setCatalog(library.catalog.get());
+
+    std::vector<qlonglong> readyOrder;
+    int visibleThreads = 0;
+    QString failure;
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailReady, [&](qlonglong, qlonglong requestedTakeId, qlonglong, const QByteArray&) {
+        readyOrder.push_back(requestedTakeId);
+        if (requestedTakeId == PhotoThumbnailRenderer::kDefaultTake) {
+            visibleThreads = renderer.lastJobThreads();
+        }
+    });
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailFailed, [&](qlonglong, qlonglong, const QString& error) { failure = error; });
+
+    renderer.requestBackground(library.imageId, takeB);
+    ASSERT_TRUE(waitUntil([&]() { return renderer.jobsSent() >= 1 || !readyOrder.empty() || !failure.isEmpty(); }, 120000));
+    ASSERT_TRUE(readyOrder.empty()) << "the background take rendered before a visible request could arrive";
+    ASSERT_TRUE(failure.isEmpty()) << failure.toStdString();
+    EXPECT_EQ(1, renderer.lastJobThreads()) << "a background job renders on one thread";
+    const qint64 backgroundPid = renderer.workerPid();
+    ASSERT_GT(backgroundPid, 0);
+
+    renderer.request(library.imageId, PhotoThumbnailRenderer::kDefaultTake);
+    EXPECT_TRUE(waitUntil([&]() { return readyOrder.size() >= 2 || !failure.isEmpty(); }, 240000));
+    EXPECT_TRUE(failure.isEmpty()) << failure.toStdString();
+    ASSERT_EQ(2u, readyOrder.size());
+    EXPECT_EQ(PhotoThumbnailRenderer::kDefaultTake, readyOrder[0]) << "the visible request does not wait for the background render";
+    EXPECT_EQ(takeB, readyOrder[1]) << "the interrupted background request is served afterwards";
+    EXPECT_EQ(std::max(1, QThread::idealThreadCount() - 1), visibleThreads);
+    EXPECT_GE(renderer.workerStartCount(), 2) << "the background render's child was ended";
+    EXPECT_TRUE(waitUntil([&]() { return !processExists(backgroundPid); }, 15000)) << "the interrupted child " << backgroundPid << " is gone";
+    EXPECT_EQ(0, renderer.backgroundQueued());
+
+    QObject::disconnect(&renderer, nullptr, nullptr, nullptr);
     renderer.setCatalog(nullptr);
 }
 

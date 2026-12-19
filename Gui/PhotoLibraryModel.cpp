@@ -26,6 +26,7 @@
 #include "PhotoLibraryModel.h"
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <utility>
 
@@ -52,6 +53,8 @@ constexpr int kLoadRetryMs = 250;
 constexpr int kScanBatch = 64;
 constexpr int kScanTickMs = 20;
 constexpr int kScanBusyRetryMs = 1000;
+constexpr int kScanHighWater = 256;
+constexpr int kScanLowWater = 64;
 
 // Keeps a cancelled load's wait to a fraction of a millisecond.
 constexpr std::size_t kRowsPerCancelCheck = 4096;
@@ -63,9 +66,6 @@ joinPath(const QString& folder, const QString& fileName)
 {
     return folder.endsWith(QLatin1Char('/')) ? folder + fileName : folder + QLatin1Char('/') + fileName;
 }
-
-// Touched on the GUI thread only.
-PhotoLibraryModel* takeSaveListener = nullptr;
 
 } // namespace
 
@@ -82,6 +82,9 @@ PhotoLibraryModel::PhotoLibraryModel(QObject* parent)
         onRenderedBytes(imageId, requestedTakeId, jpeg);
         setProperty("natronPhotoLibraryRendered", _renderer.renderCount());
         updateBackgroundCount();
+        if (_scanActive && _renderer.backgroundQueued() <= kScanLowWater) {
+            scheduleScan(0);
+        }
     });
     _renderRetryTimer.setSingleShot(true);
     _renderRetryTimer.setInterval(PhotoThumbnailRenderer::kStartRetryMs);
@@ -93,6 +96,9 @@ PhotoLibraryModel::PhotoLibraryModel(QObject* parent)
         onRenderFailed(imageId, requestedTakeId, error, retryable);
         setProperty("natronPhotoLibraryRenderFailed", property("natronPhotoLibraryRenderFailed").toInt() + 1);
         updateBackgroundCount();
+        if (_scanActive && _renderer.backgroundQueued() <= kScanLowWater) {
+            scheduleScan(0);
+        }
     });
     _scanTimer.setSingleShot(true);
     connect(&_scanTimer, &QTimer::timeout, this, [this]() { scanTick(); });
@@ -100,10 +106,6 @@ PhotoLibraryModel::PhotoLibraryModel(QObject* parent)
 
 PhotoLibraryModel::~PhotoLibraryModel()
 {
-    if (takeSaveListener == this) {
-        setTakeSavedObserver(nullptr);
-        takeSaveListener = nullptr;
-    }
     _subscription.reset();
     stopLoad();
     _pool->clear();
@@ -124,8 +126,10 @@ PhotoLibraryModel::setCatalog(PhotoCatalog* catalog)
     stopLoad();
     _changesDuringLoad.clear();
     _scanActive = false;
+    _scanUnread = 0;
     _scanTimer.stop();
-    _savedTakes.clear();
+    _regenerations.clear();
+    _takesChangedImages.clear();
     _catalog = catalog;
     ++_generation;
     _expanded.clear();
@@ -142,16 +146,6 @@ PhotoLibraryModel::setCatalog(PhotoCatalog* catalog)
     _retryableRenderErrors.clear();
     _renderRetryTimer.stop();
     _renderer.setCatalog(catalog);
-    if (catalog) {
-        // The saver may be on a worker thread; the queued call is dropped if the model dies first.
-        setTakeSavedObserver([this](const TakeName& take) {
-            QMetaObject::invokeMethod(this, [this, take]() { onTakeSaved(take); }, Qt::QueuedConnection);
-        });
-        takeSaveListener = this;
-    } else if (takeSaveListener == this) {
-        setTakeSavedObserver(nullptr);
-        takeSaveListener = nullptr;
-    }
     if (!_rows.empty()) {
         // The rows name the previous catalog's images; none may reach the new one.
         beginResetModel();
@@ -560,6 +554,7 @@ PhotoLibraryModel::startBackgroundScan()
     }
     _scanActive = true;
     _scanCursor = 0;
+    _scanUnread = -1;
     scheduleScan(0);
 }
 
@@ -567,8 +562,18 @@ void
 PhotoLibraryModel::stopBackgroundScan()
 {
     _scanActive = false;
+    _scanUnread = 0;
     _renderer.clearBackground();
     updateBackgroundCount();
+}
+
+int
+PhotoLibraryModel::backgroundRemaining() const
+{
+    const std::int64_t remaining = std::max<std::int64_t>(0, _scanUnread) + _renderer.backgroundQueued() + (_renderer.backgroundActive() ? 1 : 0)
+        + static_cast<std::int64_t>(_regenerations.size());
+
+    return static_cast<int>(std::min<std::int64_t>(remaining, std::numeric_limits<int>::max()));
 }
 
 void
@@ -595,55 +600,106 @@ PhotoLibraryModel::regenerateThumbnails(const std::vector<int>& rows, const std:
         if (rowIndex < 0 || rowIndex >= static_cast<int>(_rows.size())) {
             continue;
         }
-        const Row row = _rows[rowIndex];
-        std::vector<std::int64_t> takeIds;
-        std::int64_t shownTakeId = -1;
-        if (row.takeId >= 0) {
-            takeIds.push_back(row.takeId);
+        Regeneration regeneration;
+        regeneration.imageId = _rows[rowIndex].imageId;
+        regeneration.takeId = _rows[rowIndex].takeId;
+        regeneration.shown = visible(rowIndex);
+        _regenerations.push_back(regeneration);
+    }
+    if (!_regenerations.empty()) {
+        scheduleScan(0);
+    }
+    updateBackgroundCount();
+}
+
+// Drops the thumbnails of the next batch of regenerations in one transaction. Once the last batch
+// has landed the scan starts over, which queues every dropped take the user cannot see.
+std::string
+PhotoLibraryModel::applyRegenerations()
+{
+    const std::size_t count = std::min<std::size_t>(_regenerations.size(), kScanBatch);
+    std::vector<std::pair<std::int64_t, std::int64_t>> drops;
+    drops.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        drops.emplace_back(_regenerations[i].imageId, std::max<std::int64_t>(0, _regenerations[i].takeId));
+    }
+    const std::string error = _catalog->dropTakeThumbnails(drops);
+    if (error == PhotoCatalog::busyError()) {
+        return error;
+    }
+    const std::vector<Regeneration> batch(_regenerations.begin(), _regenerations.begin() + count);
+    _regenerations.erase(_regenerations.begin(), _regenerations.begin() + count);
+    if (!error.empty()) {
+        return error;
+    }
+    const QVector<int> roles({ ThumbnailErrorRole, Qt::ToolTipRole, Qt::DecorationRole, ThumbnailRole });
+    for (const Regeneration& regeneration : batch) {
+        int row = -1;
+        if (regeneration.takeId >= 0) {
+            _rendered.remove(regeneration.takeId);
+            _renderErrors.remove(regeneration.takeId);
+            _retryableRenderErrors.remove(regeneration.takeId);
+            row = rowOfTake(regeneration.takeId);
         } else {
-            std::vector<PhotoCatalog::TakeRow> takes;
-            if (!_catalog->takesOfImage(row.imageId, &takes).empty()) {
-                continue;
-            }
-            for (const PhotoCatalog::TakeRow& take : takes) {
-                takeIds.push_back(take.id);
-            }
-            if (const PhotoCatalog::TakeRow* defaultTake = PhotoCatalog::defaultTake(takes)) {
-                shownTakeId = defaultTake->id;
-            }
+            dropRendered(regeneration.imageId);
+            row = rowOfImage(regeneration.imageId);
         }
-        bool dropped = false;
-        for (const std::int64_t takeId : takeIds) {
-            dropped = _catalog->dropTakeThumbnails(row.imageId, takeId).empty() || dropped;
+        if (row >= 0) {
+            Q_EMIT dataChanged(index(row), index(row), roles);
         }
-        if (!dropped) {
+        if (regeneration.shown) {
+            _renderer.request(regeneration.imageId, regeneration.takeId >= 0 ? regeneration.takeId : PhotoThumbnailRenderer::kDefaultTake);
+        }
+    }
+    if (_regenerations.empty()) {
+        startBackgroundScan();
+    }
+
+    return std::string();
+}
+
+// Queues, as background work, the takes of the next batch of images whose takes changed that have
+// no stored thumbnail, such as a take just saved. Tiles on screen ask for their own render when
+// they repaint.
+std::string
+PhotoLibraryModel::requestChangedTakes()
+{
+    if (!_renderer.backgroundEnabled()) {
+        _takesChangedImages.clear();
+
+        return std::string();
+    }
+    for (int handled = 0; handled < kScanBatch && !_takesChangedImages.empty(); ++handled) {
+        const std::int64_t imageId = *_takesChangedImages.begin();
+        std::vector<PhotoCatalog::TakeRow> takes;
+        std::string error = _catalog->takesOfImage(imageId, &takes);
+        if (error == PhotoCatalog::busyError()) {
+            return error;
+        }
+        _takesChangedImages.erase(_takesChangedImages.begin());
+        if (!error.empty()) {
+            _lastError = QString::fromStdString(error);
             continue;
         }
-        const bool shown = visible(rowIndex);
-        if (row.takeId >= 0) {
-            _rendered.remove(row.takeId);
-            _renderErrors.remove(row.takeId);
-            _retryableRenderErrors.remove(row.takeId);
-            Q_EMIT dataChanged(index(rowIndex), index(rowIndex), QVector<int>({ ThumbnailErrorRole, Qt::ToolTipRole, Qt::DecorationRole, ThumbnailRole }));
-            if (shown) {
-                _renderer.request(row.imageId, row.takeId);
-            } else {
-                _renderer.requestBackground(row.imageId, row.takeId);
+        for (const PhotoCatalog::TakeRow& take : takes) {
+            if (take.latestVersion < 1) {
+                continue;
             }
-        } else {
-            dropRendered(row.imageId);
-            Q_EMIT dataChanged(index(rowIndex), index(rowIndex), QVector<int>({ ThumbnailErrorRole, Qt::ToolTipRole, Qt::DecorationRole, ThumbnailRole }));
-            if (shown) {
-                _renderer.request(row.imageId, PhotoThumbnailRenderer::kDefaultTake);
+            PhotoCatalog::ThumbnailData stored;
+            bool found = false;
+            error = _catalog->thumbnail(imageId, take.id, PhotoThumbnailRenderer::kLongEdge, &stored, &found);
+            if (error == PhotoCatalog::busyError()) {
+                _takesChangedImages.insert(imageId);
+
+                return error;
             }
-            for (const std::int64_t takeId : takeIds) {
-                if (!shown || takeId != shownTakeId) {
-                    _renderer.requestBackground(row.imageId, takeId);
-                }
+            if (error.empty() && !found) {
+                _renderer.requestBackground(imageId, take.id);
             }
         }
     }
-    updateBackgroundCount();
+
+    return std::string();
 }
 
 void
@@ -657,7 +713,7 @@ PhotoLibraryModel::scheduleScan(int delayMs)
 void
 PhotoLibraryModel::resumeScan()
 {
-    if (_scanActive || !_savedTakes.empty()) {
+    if (_scanActive || !_regenerations.empty() || !_takesChangedImages.empty()) {
         scheduleScan(0);
     }
 }
@@ -669,26 +725,55 @@ PhotoLibraryModel::scanTick()
     if (!_catalog || _loading || _thumbnailReadsHeld) {
         return;
     }
-    while (!_savedTakes.empty()) {
-        const std::string error = requestSavedTake(_savedTakes.front());
-        if (error == PhotoCatalog::busyError()) {
-            scheduleScan(kScanBusyRetryMs);
-            updateBackgroundCount();
+    std::string error;
+    if (!_regenerations.empty()) {
+        error = applyRegenerations();
+    }
+    if (error.empty() && !_takesChangedImages.empty()) {
+        error = requestChangedTakes();
+    }
+    if (error == PhotoCatalog::busyError()) {
+        scheduleScan(kScanBusyRetryMs);
+        updateBackgroundCount();
 
-            return;
-        }
-        if (!error.empty()) {
-            _lastError = QString::fromStdString(error);
-        }
-        _savedTakes.erase(_savedTakes.begin());
+        return;
+    }
+    if (!error.empty()) {
+        _lastError = QString::fromStdString(error);
+    }
+    if (!_regenerations.empty() || !_takesChangedImages.empty()) {
+        updateBackgroundCount();
+        scheduleScan(kScanTickMs);
+
+        return;
     }
     if (!_scanActive) {
         updateBackgroundCount();
 
         return;
     }
+    // The renders it completes bring the scan back sooner, through the renderer's signals.
+    if (_renderer.backgroundQueued() >= kScanHighWater) {
+        updateBackgroundCount();
+        scheduleScan(kScanBusyRetryMs);
+
+        return;
+    }
+    if (_scanUnread < 0) {
+        std::int64_t unread = 0;
+        error = _catalog->countTakesNeedingThumbnail(_scanCursor, &unread);
+        if (error == PhotoCatalog::busyError()) {
+            scheduleScan(kScanBusyRetryMs);
+
+            return;
+        }
+        if (!error.empty()) {
+            _lastError = QString::fromStdString(error);
+        }
+        _scanUnread = unread;
+    }
     std::vector<PhotoCatalog::TakeThumbnailWork> batch;
-    const std::string error = _catalog->takesNeedingThumbnail(_scanCursor, kScanBatch, &batch);
+    error = _catalog->takesNeedingThumbnail(_scanCursor, kScanBatch, &batch);
     if (error == PhotoCatalog::busyError()) {
         scheduleScan(kScanBusyRetryMs);
 
@@ -699,6 +784,7 @@ PhotoLibraryModel::scanTick()
             _lastError = QString::fromStdString(error);
         }
         _scanActive = false;
+        _scanUnread = 0;
         updateBackgroundCount();
 
         return;
@@ -707,53 +793,15 @@ PhotoLibraryModel::scanTick()
         _renderer.requestBackground(work.imageId, work.takeId);
         _scanCursor = work.takeId;
     }
+    _scanUnread = std::max<std::int64_t>(0, _scanUnread - static_cast<std::int64_t>(batch.size()));
     updateBackgroundCount();
     scheduleScan(kScanTickMs);
 }
 
 void
-PhotoLibraryModel::onTakeSaved(const TakeName& take)
-{
-    if (!_catalog) {
-        return;
-    }
-    _savedTakes.push_back(take);
-    scheduleScan(0);
-}
-
-std::string
-PhotoLibraryModel::requestSavedTake(const TakeName& take)
-{
-    std::int64_t imageId = 0;
-    std::string error = _catalog->imageIdForPath(take.imagePath, &imageId);
-    if (!error.empty() || imageId == 0) {
-        return error;
-    }
-    std::vector<PhotoCatalog::TakeRow> takes;
-    error = _catalog->takesOfImage(imageId, &takes);
-    if (!error.empty()) {
-        return error;
-    }
-    const auto saved = std::find_if(takes.begin(), takes.end(), [&take](const PhotoCatalog::TakeRow& row) { return row.name == take.take; });
-    if (saved == takes.end()) {
-        return std::string();
-    }
-    const PhotoCatalog::TakeRow* shown = PhotoCatalog::defaultTake(takes);
-    if (rowOfTake(saved->id) >= 0) {
-        _renderer.request(imageId, saved->id);
-    } else if (rowOfImage(imageId) >= 0 && shown && shown->id == saved->id) {
-        _renderer.request(imageId, PhotoThumbnailRenderer::kDefaultTake);
-    } else {
-        _renderer.requestBackground(imageId, saved->id);
-    }
-
-    return std::string();
-}
-
-void
 PhotoLibraryModel::updateBackgroundCount()
 {
-    const int remaining = _renderer.backgroundQueued();
+    const int remaining = backgroundRemaining();
     if (remaining == _backgroundReported) {
         return;
     }
@@ -849,6 +897,10 @@ PhotoLibraryModel::applyChange(const PhotoCatalog::Change& change)
     }
     if (!_catalog || !(change.fields & kDisplayedFields)) {
         return;
+    }
+    if (change.kind == PhotoCatalog::ItemKind::eImage && (change.fields & PhotoCatalog::eFieldTakes)) {
+        _takesChangedImages.insert(change.ids.begin(), change.ids.end());
+        scheduleScan(0);
     }
     if (_loading) {
         _changesDuringLoad.push_back(change);

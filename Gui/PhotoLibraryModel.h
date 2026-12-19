@@ -27,6 +27,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -44,7 +45,6 @@
 #include <QtGui/QPixmap>
 
 #include "Engine/Photo/PhotoCatalog.h"
-#include "Engine/Photo/PhotoTakes.h"
 #include "Engine/Photo/PhotoThumbnailRenderer.h"
 #include "Gui/PhotoCatalogSubscription.h"
 
@@ -75,15 +75,10 @@ NATRON_NAMESPACE_ENTER
  * it shows or one nested in it; imports and rescans do not notify, so the owner calls refresh()
  * when they finish.
  *
- * Background thumbnails: while a catalog is set and the option is on, a scan on the GUI thread
- * reads the takes that have no stored thumbnail (PhotoCatalog::takesNeedingThumbnail), a batch at a
- * time in take id order, and hands each to the renderer as a background request, so the Library
- * fills in without being scrolled through. It waits while a load runs or thumbnail reads are held,
- * retries while the catalog is busy, and ends when a batch comes back empty. Setting a catalog,
- * turning the option on and refresh() start it over from the first take. The model with the
- * catalog set most recently also hears of take saves (setTakeSavedObserver): the saved take is
- * asked for as a visible request when it has a row, the image row showing its default take
- * included, and as a background one otherwise.
+ * Background thumbnails make their catalog calls on the GUI thread a bounded batch per event-loop
+ * turn, none while a load runs or thumbnail reads are held, and stop reading the catalog while
+ * the renderer already holds a few hundred background requests, so a large catalog is never
+ * materialised in the queue at once.
  **/
 class PhotoLibraryModel : public QAbstractListModel {
     Q_OBJECT
@@ -147,21 +142,23 @@ public:
     /// renders. Does nothing without a catalog or while the option is off.
     void startBackgroundScan();
 
-    /// Ends the scan and drops the background renders queued; take saves are still followed. The
-    /// owner calls it as an import or rescan starts and refresh() once it finishes.
+    /// Ends the scan and drops the background renders queued; take changes are still followed. The
+    /// owner calls it once an import or rescan has the catalog and refresh() once it finishes.
     void stopBackgroundScan();
 
     /// On by default.
     void setBackgroundThumbnailsEnabled(bool enabled);
     bool backgroundThumbnailsEnabled() const { return _renderer.backgroundEnabled(); }
 
-    /// Background renders waiting, not counting one under way.
-    int backgroundRemaining() const { return _renderer.backgroundQueued(); }
+    /// Thumbnails still to make in the background: the background renders waiting or under way,
+    /// the takes the scan has not reached yet and the regenerations not yet applied.
+    int backgroundRemaining() const;
 
     /// Drops the stored thumbnails of the takes the rows show (an image row stands for all the takes of
-    /// its image) and renders them again: the takes of a row for which visible returns true as visible
-    /// requests, the others as background ones, which wait only while background thumbnails are on.
-    /// Without a catalog, or when the catalog is busy, a row is skipped.
+    /// its image) and renders them again: the shown take of a row for which visible returns true as a
+    /// visible request, the others through the background scan, which runs only while background
+    /// thumbnails are on. Only records the rows; the drops land a batch per event-loop turn, each batch
+    /// in one transaction, retried while the catalog is busy.
     void regenerateThumbnails(const std::vector<int>& rows, const std::function<bool(int)>& visible);
 
     /// Whether the scan has takes left to read from the catalog.
@@ -282,8 +279,8 @@ private:
     void scheduleScan(int delayMs);
     void resumeScan();
     void scanTick();
-    void onTakeSaved(const TakeName& take);
-    std::string requestSavedTake(const TakeName& take);
+    std::string applyRegenerations();
+    std::string requestChangedTakes();
     void updateBackgroundCount();
 
     PhotoCatalog* _catalog = nullptr;
@@ -333,7 +330,14 @@ private:
     QTimer _scanTimer;
     bool _scanActive = false;
     std::int64_t _scanCursor = 0;
-    std::vector<TakeName> _savedTakes;
+    std::int64_t _scanUnread = 0;
+    struct Regeneration {
+        std::int64_t imageId = 0;
+        std::int64_t takeId = -1; ///< -1 for every take of the image
+        bool shown = false;
+    };
+    std::deque<Regeneration> _regenerations;
+    std::set<std::int64_t> _takesChangedImages;
     int _backgroundReported = 0;
 };
 

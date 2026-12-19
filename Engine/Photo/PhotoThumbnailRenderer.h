@@ -82,11 +82,14 @@ NATRON_NAMESPACE_ENTER
  * any open project is rendering; a child already working on a take is stopped (SIGSTOP) until the
  * viewer is done, and the time it spends stopped does not count against its time limit.
  *
- * Background requests fill in thumbnails nobody is looking at. They wait in their own unbounded
- * queue, oldest first, and one is served only when no visible request waits; a visible request
- * that arrives during a background render waits for it to end. Turning background work off or
- * clearing it drops the background queue and kills the child when it is rendering a background
- * request, without reporting a failure.
+ * Background requests fill in thumbnails nobody is looking at. They wait in their own queue,
+ * oldest first, and one is served only when no visible request waits. The child renders a
+ * background job on one thread and a visible one on all but one of the machine's threads. A
+ * visible request that arrives during a background render lets it run for the preempt grace
+ * period, so the short jobs that make up most of a fill are not thrown away, then kills the child
+ * and puts the background request back at the head of its queue, without counting it as a death.
+ * Turning background work off or clearing it drops the background queue and kills the child when
+ * it is rendering a background request, without reporting a failure.
  **/
 class PhotoThumbnailRenderer : public QObject {
     Q_OBJECT
@@ -97,6 +100,7 @@ public:
     static constexpr int kDefaultIdleTimeoutMs = 20000;
     static constexpr int kMaxStartFailures = 3;
     static constexpr int kStartRetryMs = 60000;
+    static constexpr int kDefaultPreemptGraceMs = 1000;
 
     explicit PhotoThumbnailRenderer(QObject* parent = nullptr);
     ~PhotoThumbnailRenderer() override;
@@ -125,6 +129,9 @@ public:
     /// Background requests waiting, including those set aside while a viewer renders.
     int backgroundQueued() const;
 
+    /// Whether a background request is being worked on.
+    bool backgroundActive() const { return _stage != eIdle && _activeRequest.background; }
+
     /// While held, the renderer makes no catalog call: requests wait in the queue and finished
     /// renders wait to be stored, so a worker's preemptible read (the Library's listing load) is
     /// not interrupted by them. Releasing serves the queue again.
@@ -133,6 +140,9 @@ public:
 
     /// Replaces the check that holds renders back while the user's viewer is rendering.
     void setBusyCheck(std::function<bool()> check);
+
+    /// How long a background render may go on once a visible request waits behind it.
+    void setPreemptGraceMs(int ms) { _preemptGraceMs = ms; }
 
     /// How long the child lives with an empty queue before it ends.
     void setIdleTimeoutMs(int ms) { _idleMs = ms; }
@@ -157,6 +167,9 @@ public:
 
     /// How many render jobs were sent to a child.
     int jobsSent() const { return _jobsSent; }
+
+    /// The render thread count sent with the latest job, 0 before the first.
+    int lastJobThreads() const { return _lastJobThreads; }
 
     /// The process id of the current child, 0 when there is none.
     qint64 workerPid() const;
@@ -218,6 +231,8 @@ private:
     bool hasBackground() const { return !_backgroundPending.empty(); }
     bool takeBackground(Request* out);
     void cancelActiveBackground();
+    void preemptBackground();
+    void onPreempt();
     bool proceed();
     std::string locate(const Request& request, Resolved* out);
     void onKeyComputed(std::uint64_t generation, const std::string& file, std::int64_t mtime, std::int64_t size, const std::string& key, const std::string& error);
@@ -270,6 +285,8 @@ private:
     QTimer _idleTimer;
     QTimer _watchdogTimer;
     QTimer _viewerTimer;
+    QTimer _preemptTimer;
+    int _preemptGraceMs = kDefaultPreemptGraceMs;
     bool _workerStopped = false;
     int _watchdogRemainingMs = 0;
     int _idleMs = kDefaultIdleTimeoutMs;
@@ -282,6 +299,7 @@ private:
     std::string _jobOutput;
     int _workerStarts = 0;
     int _jobsSent = 0;
+    int _lastJobThreads = 0;
     int _startFailures = 0;
     QElapsedTimer _startFailureClock;
     int _renderCount = 0;

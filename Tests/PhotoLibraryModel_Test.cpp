@@ -819,6 +819,77 @@ TEST_F(PhotoLibraryBackgroundTest, ASavedTakeIsRenderedAgain)
     model.setCatalog(nullptr);
 }
 
+TEST_F(PhotoLibraryBackgroundTest, ASaveReachesAModelAfterAnotherModelLetsGoOfTheCatalog)
+{
+    PhotoLibraryModel model;
+    prepare(model);
+    std::vector<std::pair<qlonglong, qlonglong>> ready;
+    QObject::connect(&model.thumbnailRenderer(), &PhotoThumbnailRenderer::thumbnailReady, &model, [&](qlonglong imageId, qlonglong, qlonglong takeId, const QByteArray&) {
+        ready.emplace_back(imageId, takeId);
+    });
+    model.setCatalog(_catalog.get());
+    ASSERT_TRUE(waitFor([&] { return missing() == 0; }, kRenderTimeoutMs)) << missing();
+    ASSERT_TRUE(waitFor([&] { return model.backgroundRemaining() == 0 && !model.backgroundScanActive(); }));
+
+    {
+        PhotoLibraryModel other;
+        prepare(other);
+        other.setCatalog(_catalog.get());
+        ASSERT_TRUE(waitFor([&] { return !other.isLoading() && !other.backgroundScanActive(); }));
+        other.setCatalog(nullptr);
+    }
+
+    _app = appPTR->getTopLevelInstance();
+    ASSERT_TRUE(bool(_app));
+    _app->setPhotoCatalog(_catalog);
+
+    std::vector<PhotoCatalog::TakeRow> takes;
+    ASSERT_EQ("", _catalog->takesOfImage(_imageIds[0], &takes));
+    std::int64_t bwTakeId = 0;
+    for (const PhotoCatalog::TakeRow& take : takes) {
+        if (take.name == "bw") {
+            bwTakeId = take.id;
+        }
+    }
+    ASSERT_NE(0, bwTakeId);
+
+    TakeName bw;
+    bw.imagePath = _images[0];
+    bw.take = "bw";
+    bw.version = 1;
+    ready.clear();
+    ASSERT_EQ("", recordTakeSaved(_app, bw));
+    EXPECT_EQ(1, missing()) << "the save dropped its thumbnail";
+    EXPECT_TRUE(waitFor([&] { return missing() == 0; }, kRenderTimeoutMs)) << missing();
+    EXPECT_TRUE(std::find(ready.begin(), ready.end(), std::make_pair(qlonglong(_imageIds[0]), qlonglong(bwTakeId))) != ready.end());
+
+    model.setCatalog(nullptr);
+}
+
+TEST_F(PhotoLibraryBackgroundTest, RegeneratingRowsNobodySeesRendersThemInTheBackground)
+{
+    PhotoLibraryModel model;
+    prepare(model);
+    model.setCatalog(_catalog.get());
+    ASSERT_TRUE(waitFor([&] { return missing() == 0; }, kRenderTimeoutMs)) << missing();
+    ASSERT_TRUE(waitFor([&] { return model.backgroundRemaining() == 0 && !model.backgroundScanActive(); }));
+
+    int rendered = 0;
+    QObject::connect(&model.thumbnailRenderer(), &PhotoThumbnailRenderer::thumbnailReady, &model, [&](qlonglong, qlonglong, qlonglong, const QByteArray&) { ++rendered; });
+    std::vector<int> rows;
+    for (int row = 0; row < model.rowCount(); ++row) {
+        rows.push_back(row);
+    }
+    model.regenerateThumbnails(rows, [](int) { return false; });
+    EXPECT_GT(model.backgroundRemaining(), 0) << "the pending drops count as work left";
+    EXPECT_TRUE(waitFor([&] { return rendered >= kTakes; }, kRenderTimeoutMs)) << rendered;
+    EXPECT_EQ(0, missing());
+    EXPECT_TRUE(waitFor([&] { return model.backgroundRemaining() == 0 && !model.backgroundScanActive(); }));
+    EXPECT_EQ(0, model.requestedThumbnailCount());
+
+    model.setCatalog(nullptr);
+}
+
 TEST_F(PhotoLibraryBackgroundTest, TurningTheOptionOffStopsFurtherRenders)
 {
     PhotoLibraryModel model;

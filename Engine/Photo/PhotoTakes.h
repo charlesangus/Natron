@@ -25,7 +25,6 @@
 #include "Engine/EngineFwd.h"
 
 #include <cstdint>
-#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -189,20 +188,11 @@ std::string saveAsTake(const AppInstancePtr& app, const std::string& takeName, T
 /// holder (a Library job) has the catalog, the record is queued on a worker thread through
 /// PhotoCatalog::runQueuedWrite and lands once it lets go; that also succeeds here. Queued records
 /// run one at a time in save order, and each reads the version from disk as it lands, so the
-/// catalog ends at the latest version on disk whatever order they land in. Each record that lands
-/// is reported to the take-saved observer (setTakeSavedObserver).
+/// catalog ends at the latest version on disk whatever order they land in.
 std::string recordTakeSaved(const AppInstancePtr& app, const TakeName& take);
 
 /// Waits up to msecs for every queued take record (recordTakeSaved) to land; false on timeout.
 bool waitForTakeRecords(int msecs);
-
-/// Installs the one process-wide observer of take saves, replacing the previous one; an empty
-/// function removes it. recordTakeSaved calls it once the catalog holds the save, on the thread
-/// that wrote the record (a worker when the record waited behind a job), with the take's imagePath
-/// as the catalog holds it. It runs under a lock this function also takes, so once this returns
-/// the previous observer is not running and never runs again. It must return quickly and must not
-/// call setTakeSavedObserver.
-void setTakeSavedObserver(std::function<void(const TakeName&)> observer);
 
 /// A catalog tile a develop is pasted onto.
 struct PasteDevelopTarget {

@@ -96,3 +96,6 @@ A camera's parametric lens distortion lives in the USD scene as a codeless `Natr
 - 2026-11-22 — The "Nuke" model entry and "Nuke:" tooltip prefixes stay as they are (user).
 - 2026-11-22 — No lens in USDRender for now (user, grilling): the render-side redistort and Natron Utility distorted rays from the design's sketch (D, G) are not filed; the design doc keeps them on record.
 - 2026-11-22 — The lens milestones ship as one Feature, F34 - Scene Lens Distortion (user, grilling): a lens on a camera does nothing visible until a consumer uses it, so one UAT covers the set.
+- 2026-12-19 — USDLensDistortion authors on a layer-only stage, the way the other in-out scene nodes do, so SceneLens gets a lower-level authoring call. It takes the camera's existing lens targets, which the node reads from the input scene first; `authorLens` wraps it for USDCamera. The node reuses USDCamera's icon and sits under USD/Cameras.
+- 2026-12-19 — Animated lens knobs author a sample at every whole project frame, like the other Scene nodes, not only at keyframes; this also covers expressions.
+- 2026-12-19 — The model menu (ids, labels, hints) lives in `LensModelParams` with the parameter table, so LensDistortion, USDCamera and USDLensDistortion share it.

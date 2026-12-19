@@ -550,8 +550,8 @@ USDCamera::initializeKnobs()
     _far = createLengthKnob(this, page, tr("Far"), kUSDCameraParamFar,
                             tr("The far clipping distance, in scene units."), 10000., 0.);
 
-    KnobGroupPtr lensGroup = createKnob<KnobGroup>(tr("Lens Distortion"));
-    lensGroup->setName("lensDistortionGroup");
+    KnobGroupPtr lensGroup = createKnob<KnobGroup>(tr("Lens Distortion Settings"));
+    lensGroup->setName("lensDistortionSettings");
     lensGroup->setHintToolTip(tr("The lens distortion authored on the camera, which nodes rendering through the camera can apply."));
     lensGroup->setDefaultValue(false);
     page->addKnob(lensGroup);

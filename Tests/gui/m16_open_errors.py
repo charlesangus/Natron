@@ -45,6 +45,7 @@ try:
     from PySide6.QtCore import QSettings
     from PySide6.QtWidgets import (QAbstractButton, QApplication, QLabel, QLineEdit, QMainWindow,
                                    QToolButton, QWidget)
+    import shiboken6
 
     import guitest as gt
     from guitest import check, report, require
@@ -65,6 +66,9 @@ try:
     def main_windows():
         return [w for w in QApplication.topLevelWidgets()
                 if isinstance(w, QMainWindow) and w.isVisible()]
+
+    def window_ids():
+        return {shiboken6.getCppPointer(w)[0] for w in main_windows()}
 
     def menu_action(window, text):
         for a in window.findChildren(QAction):
@@ -261,9 +265,8 @@ try:
               label + ": the recent files are unchanged (%r -> %r)" % (before["recent"], after["recent"]))
         check(bool(main_windows()), label + ": the application is still running")
 
-    def save_through_menu(expect_prompt, answer):
-        """File > Save Project. Returns the replace prompt's text, or None if none appeared."""
-        window = main_windows()[0]
+    def save_through_menu(window, expect_prompt, answer):
+        """File > Save Project in window. Returns the replace prompt's text, or None if none appeared."""
         action = menu_action(window, "Save Project")
         require(action is not None, "found the File > Save Project action")
         flag = {}
@@ -356,20 +359,26 @@ try:
 
         gt.section("folder save")
         check(not os.path.exists(FOLDER_BUNDLE), "no " + FOLDER_BUNDLE + " before the first save")
-        prompt = yield from save_through_menu(False, None)
+        prompt = yield from save_through_menu(main_windows()[0], False, None)
         check(prompt is None, "no replace prompt when the .ntpz is not there")
         check(valid_bundle(FOLDER_BUNDLE), "Save wrote %s beside the folder" % FOLDER_BUNDLE)
 
-        # A save clears the folder state, so reopen the folder to get the replace prompt.
+        # A save clears the folder state, so reopen the folder to get the replace prompt. The graph
+        # now has saved nodes, so the folder opens in a new window, and the top-level widget order
+        # says nothing about which window is which.
+        before_ids = window_ids()
         yield from open_through_dialog(FOLDER, False)
         yield ("sleep", SETTLE_MS)
+        opened = [w for w in main_windows() if shiboken6.getCppPointer(w)[0] not in before_ids]
+        require(len(opened) == 1, "reopening the folder opened one new window (got %d)" % len(opened))
+        folder_window = opened[0]
         old = time.time() - 3600
         os.utime(FOLDER_BUNDLE, (old, old))
-        prompt = yield from save_through_menu(True, "Cancel")
+        prompt = yield from save_through_menu(folder_window, True, "Cancel")
         check(prompt is not None and "fixture.ntpz" in prompt, "the replace prompt names fixture.ntpz (got %r)" % (prompt,))
         check(abs(os.path.getmtime(FOLDER_BUNDLE) - old) < 2, "Cancel left the existing .ntpz alone")
 
-        prompt = yield from save_through_menu(True, "Yes")
+        prompt = yield from save_through_menu(folder_window, True, "Yes")
         check(prompt is not None, "the replace prompt appeared again")
         check(os.path.getmtime(FOLDER_BUNDLE) > old + 60, "Yes rewrote the existing .ntpz")
         check(valid_bundle(FOLDER_BUNDLE), "the rewritten .ntpz is a valid bundle")

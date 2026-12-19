@@ -25,8 +25,9 @@
 
 #include "KnobGuiButton.h"
 
-#include <cfloat>
 #include <algorithm> // min, max
+#include <cfloat>
+#include <functional>
 #include <stdexcept>
 
 CLANG_DIAG_OFF(deprecated)
@@ -227,11 +228,22 @@ KnobGuiButton::emitValueChanged(bool clicked)
 
     assert(k);
 
+    KnobGuiContainerI* container = getContainer();
+    const std::function<void(const std::function<void()>&)> runEdit = [container](const std::function<void()>& edit) {
+        if (container) {
+            container->runKnobEdit(edit);
+        } else {
+            edit();
+        }
+    };
+
     if ( k->getIsCheckable() ) {
         _button->setDown(clicked);
         _button->setChecked(clicked);
 
-        pushUndoCommand( new KnobUndoCommand<bool>(shared_from_this(), k->getValue(), clicked, 0, false) );
+        runEdit([this, k, clicked]() {
+            pushUndoCommand(new KnobUndoCommand<bool>(shared_from_this(), k->getValue(), clicked, 0, false));
+        });
     } else if (k->isRenderButton()) {
         EffectInstance* isEffect = dynamic_cast<EffectInstance*>(k->getHolder());
         NodePtr node = isEffect ? isEffect->getNode() : NodePtr();
@@ -242,7 +254,7 @@ KnobGuiButton::emitValueChanged(bool clicked)
             showRenderDialog(getGui(), writers);
         } else {
             UndoStepGuard undoStep(k->getHolder() ? k->getHolder()->getApp() : AppInstancePtr(), k->getLabel());
-            k->trigger();
+            runEdit([k]() { k->trigger(); });
         }
     } else if (k->getName() == kGeoKernelGraphParamViewCode && dynamic_cast<GeoKernelGraph*>(k->getHolder()) && getGui()) {
         EffectInstance* effect = dynamic_cast<EffectInstance*>(k->getHolder());
@@ -250,7 +262,7 @@ KnobGuiButton::emitValueChanged(bool clicked)
     } else {
         // What the button's callback changes is undone in one step.
         UndoStepGuard undoStep(k->getHolder() ? k->getHolder()->getApp() : AppInstancePtr(), k->getLabel());
-        k->trigger();
+        runEdit([k]() { k->trigger(); });
     }
 }
 

@@ -294,6 +294,7 @@ public:
         , currentSupportOpenGLRender(ePluginOpenGLRenderSupportNone)
         , currentSupportSequentialRender(eSequentialPreferenceNotSequential)
         , currentCanTransform(false)
+        , currentCanInverseWarp(false)
         , draftModeUsed(false)
         , mustComputeInputRelatedData(true)
         , inputEditStamp(0)
@@ -653,6 +654,7 @@ public:
     PluginOpenGLRenderSupport currentSupportOpenGLRender;
     SequentialPreferenceEnum currentSupportSequentialRender;
     bool currentCanTransform;
+    bool currentCanInverseWarp;
     bool draftModeUsed, mustComputeInputRelatedData;
     // Main thread only. An edit of this node (its inputs, or the metadata it derives from them)
     // leaves every node below it dirty: a node is dirty while an edit stamp upstream of it is
@@ -667,6 +669,8 @@ public:
 
     mutable QMutex isBeingDestroyedMutex;
     bool isBeingDestroyed;
+    // The app whose fetches are held off since destroyNode began, until the node has left the graph.
+    const AppInstance* teardownApp = nullptr;
     NodeRenderWatcherPtr renderWatcher;
     // Held by the blocking quit/abort while they use the effect, which may run on any watcher thread
     // listing this node, and while the effect is detached: the effect cannot be freed under them.

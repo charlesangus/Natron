@@ -103,6 +103,7 @@
 #include "Engine/OfxHost.h"
 #include "Engine/OneViewNode.h"
 #include "Engine/OpenGLViewerI.h"
+#include "Engine/OverlayMapFetch.h"
 #include "Engine/Plugin.h"
 #include "Engine/PrecompNode.h"
 #include "Engine/Project.h"
@@ -603,6 +604,22 @@ Node::getCurrentCanTransform() const
 }
 
 void
+Node::setCurrentCanInverseWarp(bool support)
+{
+    QMutexLocker k(&_imp->pluginsPropMutex);
+
+    _imp->currentCanInverseWarp = support;
+}
+
+bool
+Node::getCurrentCanInverseWarp() const
+{
+    QMutexLocker k(&_imp->pluginsPropMutex);
+
+    return _imp->currentCanInverseWarp;
+}
+
+void
 Node::refreshDynamicProperties()
 {
     PluginOpenGLRenderSupport pluginGLSupport = ePluginOpenGLRenderSupportNone;
@@ -624,6 +641,7 @@ Node::refreshDynamicProperties()
     setCurrentSupportTiles(multiResSupported && tilesSupported);
     setCurrentSequentialRenderSupport( _imp->effect->getSequentialPreference() );
     setCurrentCanTransform(canTransform);
+    setCurrentCanInverseWarp(_imp->effect->getCanInverseWarp());
 }
 
 bool
@@ -3960,6 +3978,10 @@ Node::areAllProcessingThreadsQuit() const
         return false;
     }
 
+    if (OverlayMapFetch::hasAppFetches(_imp->effect->getApp().get())) {
+        return false;
+    }
+
     return true;
 }
 
@@ -3968,6 +3990,7 @@ Node::quitAnyProcessing_non_blocking()
 {
     if (_imp->effect) {
         _imp->effect->quitBackgroundWork(false);
+        OverlayMapFetch::abortFetches(_imp->effect.get(), false);
     }
 
     //If this effect has a RenderEngine, make sure it is finished
@@ -4008,6 +4031,10 @@ Node::quitAnyProcessing_blocking(bool allowThreadsToRestart)
 
     if (_imp->effect) {
         _imp->effect->quitBackgroundWork(true);
+        OverlayMapFetch::abortFetches(_imp->effect.get(), true);
+        // A fetch renders everything upstream of its input, so it reaches this node without being
+        // owned by it or reading it directly; none may still run on the graph while a node leaves it.
+        OverlayMapFetch::abortAppFetches(_imp->effect->getApp().get(), true, _imp->effect.get());
     }
 
     {
@@ -4074,6 +4101,7 @@ Node::abortAnyProcessing_non_blocking()
     }
 
     _imp->abortPreview_non_blocking();
+    OverlayMapFetch::abortFetches(_imp->effect.get(), false);
 }
 
 namespace {
@@ -5510,8 +5538,8 @@ Node::hasEffectAttached() const
 EffectInstancePtr
 Node::getEffectInstance() const
 {
-    ///Thread safe as it never changes
-    return _imp->effect;
+    // Destroying the node swaps the effect out under this mutex while render threads read it.
+    return _imp->effectForWorker();
 }
 
 std::optional<DataKindEnum>
@@ -6140,6 +6168,7 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
         GraphEditRecorder::onNodeDeactivating(this);
     }
     _imp->effect->quitBackgroundWork(true);
+    OverlayMapFetch::abortAppFetches(_imp->effect->getApp().get(), false, _imp->effect.get());
     //first tell the gui to clear any persistent message linked to this node
     clearPersistentMessage(false);
 
@@ -9363,6 +9392,12 @@ Node::onRefreshIdentityStateRequestReceived()
     assert(nodeUi);
     nodeUi->onIdentityStateChanged(isIdentity ? inputNb : -1);
 } // Node::onRefreshIdentityStateRequestReceived
+
+void
+Node::notifyOverlayMapChanged()
+{
+    Q_EMIT overlayMapChanged();
+}
 
 void
 Node::refreshIdentityState()

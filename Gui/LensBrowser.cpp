@@ -570,6 +570,7 @@ struct PreviewTab {
     LensBrowser::PreviewProvider provider;
     QString name;
     QLabel* label = 0;
+    QLabel* caption = 0;
     QFutureWatcher<QImage>* watcher = 0;
     std::shared_ptr<std::atomic<bool>> cancelled;
     QString lensId;
@@ -623,8 +624,48 @@ LensBrowser::addPreviewProvider(const QString& name,
 
 namespace {
 
+// A provider hands the caption shown under its preview to the GUI thread as this QImage text entry.
+constexpr const char* kCaptionKey = "caption";
 constexpr int kFlarePreviewWidth = 480;
 constexpr int kFlarePreviewHeight = 270;
+constexpr double kFlareExposurePercentile = 0.99;
+constexpr double kFlareExposureTarget = 0.5;
+
+double
+percentileOf(std::vector<float>& values)
+{
+    if (values.empty()) {
+        return 0.;
+    }
+    const std::size_t at = std::min(values.size() - 1, (std::size_t)(kFlareExposurePercentile * (double)values.size()));
+    std::nth_element(values.begin(), values.begin() + (std::ptrdiff_t)at, values.end());
+
+    return values[at];
+}
+
+// The flare is rendered in the node's units, where the ghosts of a light of Intensity 1 are a
+// thousandth of it or less and the light's own pixels are hundreds: shown as they are, only the
+// light is visible. The preview is there to compare the lenses' ghosts, so it scales the image so
+// that the brightest percent of its pixels reach kFlareExposureTarget and the light clips above it.
+// tools/optics/render_thumbnails.py exposes the grid's thumbnails by the same rule.
+double
+flarePreviewExposure(const std::vector<float>& rgb)
+{
+    std::vector<float> peaks;
+    peaks.reserve(rgb.size() / 3);
+    for (std::size_t i = 0; i + 2 < rgb.size(); i += 3) {
+        const float peak = std::max({ rgb[i], rgb[i + 1], rgb[i + 2] });
+        peaks.push_back(std::isfinite(peak) ? std::max(peak, 0.f) : 0.f);
+    }
+    double reference = percentileOf(peaks);
+    if (!(reference > 0.)) {
+        // Ghosts covering under a percent of the frame are exposed among the lit pixels alone.
+        peaks.erase(std::remove(peaks.begin(), peaks.end(), 0.f), peaks.end());
+        reference = percentileOf(peaks);
+    }
+
+    return reference > 0. ? kFlareExposureTarget / reference : 1.;
+}
 
 unsigned char
 displayByte(float linear)
@@ -647,12 +688,16 @@ renderFlarePreview(const Optics::Prescription& lens,
     if (!LensFlare::renderPreview(lens, context, kFlarePreviewWidth, kFlarePreviewHeight, aborted, &rgb)) {
         return QImage();
     }
+    const float exposure = (float)flarePreviewExposure(rgb);
     QImage image(kFlarePreviewWidth, kFlarePreviewHeight, QImage::Format_RGB888);
+    const double stops = std::log2((double)exposure);
+    image.setText(QString::fromUtf8(kCaptionKey),
+                  QObject::tr("Auto exposure %1%2 stops").arg(stops < 0. ? QString(QChar(0x2212)) : QString::fromUtf8("+"), QString::number(std::fabs(stops), 'f', 1)));
     for (int y = 0; y < kFlarePreviewHeight; ++y) {
         const float* src = rgb.data() + (std::size_t)(kFlarePreviewHeight - 1 - y) * kFlarePreviewWidth * 3;
         uchar* dst = image.scanLine(y);
         for (int i = 0; i < kFlarePreviewWidth * 3; ++i) {
-            dst[i] = displayByte(src[i]);
+            dst[i] = displayByte(src[i] * exposure);
         }
     }
 
@@ -897,12 +942,21 @@ LensBrowser::LensBrowser(const KnobStringPtr& lens,
     for (const NamedProvider& p : previewProviders()) {
         _imp->previews.emplace_back(p);
         PreviewTab& tab = _imp->previews.back();
-        tab.label = new QLabel(_imp->tabs);
+        QWidget* page = new QWidget(_imp->tabs);
+        QVBoxLayout* pageLayout = new QVBoxLayout(page);
+        pageLayout->setContentsMargins(0, 0, 0, 0);
+        tab.label = new QLabel(page);
+        tab.label->setObjectName(QString::fromUtf8("lensPreviewImage"));
         tab.label->setAlignment(Qt::AlignCenter);
         tab.label->setMinimumSize(480, 260);
+        pageLayout->addWidget(tab.label, 1);
+        tab.caption = new QLabel(page);
+        tab.caption->setObjectName(QString::fromUtf8("lensFlareExposure"));
+        tab.caption->setAlignment(Qt::AlignCenter);
+        pageLayout->addWidget(tab.caption);
         tab.watcher = new QFutureWatcher<QImage>(this);
         QObject::connect(tab.watcher, SIGNAL(finished()), this, SLOT(onPreviewReady()));
-        _imp->tabs->addTab(tab.label, p.name);
+        _imp->tabs->addTab(page, p.name);
     }
     rightLayout->addWidget(_imp->tabs, 3);
     _imp->details = new QLabel(right);
@@ -1080,6 +1134,7 @@ LensBrowser::onSelectionChanged()
         }
         tab.lensId = id;
         tab.label->clear();
+        tab.caption->clear();
         if (!loaded) {
             continue;
         }
@@ -1147,6 +1202,7 @@ LensBrowser::onPreviewReady()
         }
         const QImage image = watcher->result();
         tab.label->setPixmap(image.isNull() ? QPixmap() : QPixmap::fromImage(image));
+        tab.caption->setText(image.text(QString::fromUtf8(kCaptionKey)));
     }
 }
 

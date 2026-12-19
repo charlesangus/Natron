@@ -10,6 +10,7 @@ m471_grid_fisheyes.png is the thumbnail grid filtered to fisheyes.
 Results and screenshots go where Tests/gui/run-gui-test.sh puts them; see guitest.py.
 """
 import os
+import re
 import sys
 import time
 import traceback
@@ -26,11 +27,13 @@ TICK_MS = 10
 MAX_STALL_MS = 100.0
 MIN_DIFFERENT_PIXELS = 200
 BRIGHT = 24
+MIN_BRIGHT_FRACTION = 0.02
+MIN_MEAN_LUMA = 4.0
 
 try:
     import faulthandler
 
-    from PySide6.QtCore import QTimer, Qt
+    from PySide6.QtCore import QItemSelectionModel, QTimer, Qt
     from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QListView, QTableView, QTabWidget, QToolButton
 
     import guitest as gt
@@ -53,8 +56,16 @@ try:
         for i in range(tabs.count()):
             if tabs.tabText(i) == TAB_NAME:
                 tabs.setCurrentIndex(i)
-                return tabs.widget(i)
+                return child(tabs.widget(i), QLabel, "lensPreviewImage")
         require(False, "the browser has a %s preview tab" % TAB_NAME)
+
+    def exposure_caption(dialog):
+        return child(dialog, QLabel, "lensFlareExposure").text()
+
+    def check_caption(dialog, which):
+        text = exposure_caption(dialog)
+        check(re.match(r"^Auto exposure [+\u2212]\d+\.\d stops$", text) is not None,
+              "the %s preview is labelled with its auto exposure: '%s'" % (which, text))
 
     def preview_image(label):
         pixmap = label.pixmap()
@@ -62,14 +73,27 @@ try:
             return None
         return pixmap.toImage()
 
-    def bright_pixels(image):
-        count = 0
+    def exposure_stats(image):
+        """The fraction of sampled pixels brighter than BRIGHT and the mean Rec. 709 luma, 0-255."""
+        bright = 0
+        luma = 0.0
+        samples = 0
         for y in range(0, image.height(), 2):
             for x in range(0, image.width(), 2):
                 c = image.pixelColor(x, y)
                 if max(c.red(), c.green(), c.blue()) > BRIGHT:
-                    count += 1
-        return count
+                    bright += 1
+                luma += 0.2126 * c.red() + 0.7152 * c.green() + 0.0722 * c.blue()
+                samples += 1
+        return (bright / samples, luma / samples) if samples else (0.0, 0.0)
+
+    def check_exposed(image, which):
+        fraction, mean = exposure_stats(image)
+        check(fraction >= MIN_BRIGHT_FRACTION,
+              "the %s preview shows the ghosts, not only the light: %.2f%% of sampled pixels above %d, want %.0f%%"
+              % (which, 100.0 * fraction, BRIGHT, 100.0 * MIN_BRIGHT_FRACTION))
+        check(mean >= MIN_MEAN_LUMA,
+              "the %s preview is exposed: mean luma %.2f, want at least %.1f" % (which, mean, MIN_MEAN_LUMA))
 
     def different_pixels(a, b):
         if a.size() != b.size():
@@ -135,7 +159,8 @@ try:
         image_a = preview_image(label).copy()
         check(image_a.width() == 480 and image_a.height() == 270,
               "the preview is 480x270: %dx%d" % (image_a.width(), image_a.height()))
-        check(bright_pixels(image_a) > 0, "the first preview shows some flare")
+        check_exposed(image_a, "first")
+        check_caption(dialog, "first")
         yield ("sleep", SETTLE_MS)
         gt.shot("m471_flare_preview_a.png")
         image_a.save(os.path.join(gt.OUT, "m471_flare_a.png"))
@@ -144,10 +169,12 @@ try:
         table.selectRow(row_b)
         QApplication.processEvents()
         check(preview_image(label) is None, "selecting another lens clears the old preview")
+        check(exposure_caption(dialog) == "", "selecting another lens clears the exposure label")
         ok = yield ("until", lambda: preview_image(label) is not None, POLL_TIMEOUT_S)
         require(ok, "the Flare tab shows a preview of the second lens")
         image_b = preview_image(label).copy()
-        check(bright_pixels(image_b) > 0, "the second preview shows some flare")
+        check_exposed(image_b, "second")
+        check_caption(dialog, "second")
         yield ("sleep", SETTLE_MS)
         gt.shot("m471_flare_preview_b.png")
         image_b.save(os.path.join(gt.OUT, "m471_flare_b.png"))
@@ -192,7 +219,7 @@ try:
         gt.shot("m471_grid_fisheyes.png")
         last = filtered - 1
         grid.setCurrentIndex(grid.model().index(last, 0))
-        grid.selectionModel().select(grid.model().index(last, 0), grid.selectionModel().ClearAndSelect)
+        grid.selectionModel().select(grid.model().index(last, 0), QItemSelectionModel.SelectionFlag.ClearAndSelect)
         QApplication.processEvents()
         picked = grid.model().index(last, 0).data(Qt.UserRole)
         check(dialog.selectedId() == picked, "selecting in the grid selects the same lens: %s" % picked)

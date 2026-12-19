@@ -8,8 +8,11 @@ Packaging (tools/release/stage-lens-thumbnails.sh) runs this twice:
 
   NatronRenderer -b render_thumbnails.py        (settings in THUMBS_* environment variables)
       renders one LensFlare per lens, all in this one process, at a fixed preset: one off-axis light,
-      D65, 3 wavelengths, max divisions 32, the starburst on, 128 x 72. A lens whose render fails gets
-      a placeholder image and a WARNING line; the script still exits 0 and still writes the archive.
+      D65, 3 wavelengths, max divisions 32, the starburst on, 128 x 72, the light at (96, 20) pixels
+      from the bottom left. Each float render is exposed as the lens browser's flare preview is (see
+      exposure_of) and sRGB-encoded. A lens whose render fails gets a placeholder image and a WARNING
+      line; the script still exits 0 and still writes the archive. It exits 1 only when the script
+      itself raises, and leaves NatronRenderer before it would render the project's Writes again.
 
 Environment of the render run:
   THUMBS_OUT            path of the thumbnails.zip to write
@@ -26,13 +29,16 @@ thumbnails.zip layout:
   png/NNNNN.png one 128 x 72 PNG per lens, NNNNN a zero-padded running number; the entry of a lens in
                 "placeholders" is a flat grey stand-in
 """
+import array
 import gzip
 import hashlib
 import json
+import math
 import os
 import struct
 import sys
 import time
+import traceback
 import zipfile
 import zlib
 
@@ -43,9 +49,12 @@ LIGHT_POSITION = (96.0, 20.0)
 WAVELENGTHS = 3
 MAX_DIVISIONS = 32
 ILLUMINANT = "D65"
-LENS_MODEL = "Database"
+LENS_MODEL = "database"
+EXPOSURE_PERCENTILE = 0.99
+EXPOSURE_TARGET = 0.5
 PLACEHOLDER_GREY = 48
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+SRGB_STEPS = 65535
 
 
 def archive_lens_ids(archive):
@@ -57,30 +66,91 @@ def archive_lens_ids(archive):
     return ids
 
 
-def placeholder_png():
-    row = b"\x00" + bytes([PLACEHOLDER_GREY]) * (WIDTH * 3)
-    raw = row * HEIGHT
-
+def png_bytes(raw_rows):
+    """An 8-bit RGB WIDTH x HEIGHT PNG of raw_rows, the top row first, each WIDTH * 3 bytes."""
     def chunk(tag, data):
         body = tag + data
         return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
 
+    raw = b"".join(b"\x00" + bytes(row) for row in raw_rows)
     ihdr = struct.pack(">IIBBBBB", WIDTH, HEIGHT, 8, 2, 0, 0, 0)
-    return PNG_SIGNATURE + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+    return PNG_SIGNATURE + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
 
 
-def png_problem(path):
-    """Why the file at path is not a WIDTH x HEIGHT PNG, or None when it is."""
+def placeholder_png():
+    return png_bytes([[PLACEHOLDER_GREY] * (WIDTH * 3)] * HEIGHT)
+
+
+def read_pfm(path):
+    """The rows of the WIDTH x HEIGHT colour PFM at path, the top row first, each WIDTH * 3 floats."""
     if not os.path.isfile(path) or os.path.getsize(path) == 0:
-        return "the Write produced no file"
+        raise RuntimeError("the Write produced no file")
     with open(path, "rb") as f:
-        head = f.read(24)
-    if len(head) < 24 or head[:8] != PNG_SIGNATURE:
-        return "the file is not a PNG"
-    width, height = struct.unpack(">II", head[16:24])
+        data = f.read()
+    fields = []
+    pos = 0
+    while len(fields) < 4:
+        while data[pos:pos + 1].isspace():
+            pos += 1
+        end = pos
+        while end < len(data) and not data[end:end + 1].isspace():
+            end += 1
+        if end == pos:
+            raise RuntimeError("the file is not a PFM")
+        fields.append(data[pos:end])
+        pos = end + 1
+    if fields[0] != b"PF":
+        raise RuntimeError("the file is not a colour PFM")
+    width, height, scale = int(fields[1]), int(fields[2]), float(fields[3])
     if (width, height) != (WIDTH, HEIGHT):
-        return "the PNG is %dx%d, not %dx%d" % (width, height, WIDTH, HEIGHT)
-    return None
+        raise RuntimeError("the PFM is %dx%d, not %dx%d" % (width, height, WIDTH, HEIGHT))
+    values = array.array("f")
+    values.frombytes(data[pos:pos + 4 * width * height * 3])
+    if len(values) != width * height * 3:
+        raise RuntimeError("the PFM is truncated")
+    if (scale < 0) != (sys.byteorder == "little"):
+        values.byteswap()
+    stride = width * 3
+    return [values[y * stride:(y + 1) * stride] for y in range(height - 1, -1, -1)]
+
+
+def srgb_table():
+    table = bytearray(SRGB_STEPS + 1)
+    for i in range(SRGB_STEPS + 1):
+        v = i / SRGB_STEPS
+        encoded = 12.92 * v if v <= 0.0031308 else 1.055 * v ** (1.0 / 2.4) - 0.055
+        table[i] = int(round(encoded * 255.0))
+    return table
+
+
+def exposure_of(rows):
+    """The scale the browser's flare preview applies too: the ghosts of a light of Intensity 1 are a
+    thousandth of it or less while the light's own pixels are hundreds, so unscaled linear values
+    show only the light. The EXPOSURE_PERCENTILE brightest pixel's largest channel maps to
+    EXPOSURE_TARGET; the light and the starburst core above it clip."""
+    peaks = []
+    for row in rows:
+        for i in range(0, len(row), 3):
+            peak = max(row[i], row[i + 1], row[i + 2])
+            peaks.append(peak if math.isfinite(peak) and peak > 0.0 else 0.0)
+    peaks.sort()
+    reference = peaks[min(len(peaks) - 1, int(EXPOSURE_PERCENTILE * len(peaks)))]
+    if not (reference > 0.0):
+        lit = [p for p in peaks if p > 0.0]
+        reference = lit[min(len(lit) - 1, int(EXPOSURE_PERCENTILE * len(lit)))] if lit else 0.0
+    return EXPOSURE_TARGET / reference if reference > 0.0 else 1.0
+
+
+def thumbnail_png(rows, table):
+    exposure = exposure_of(rows)
+    out = []
+    for row in rows:
+        encoded = bytearray(len(row))
+        for i, v in enumerate(row):
+            v *= exposure
+            encoded[i] = table[SRGB_STEPS if v >= 1.0 else int(v * SRGB_STEPS + 0.5)] if v > 0.0 else 0
+        out.append(encoded)
+    return png_bytes(out)
 
 
 def header_of(path):
@@ -103,39 +173,51 @@ def check(argv):
 
 def render_all(app, ids, work, warn):
     """Returns {lens id: PNG bytes or None}; None marks a failed lens."""
-    try:
-        app.addFormat("lensThumb %dx%d %dx%d 1" % (WIDTH, HEIGHT, WIDTH, HEIGHT))
-        output_format = app.getProjectParam("outputFormat")
-        output_format.set("lensThumb")
-        chosen = output_format.getOption(output_format.get())
-        if chosen != "lensThumb":
-            raise RuntimeError("the project format is %s after selecting lensThumb" % chosen)
+    def knob(node, name):
+        p = node.getParam(name)
+        if p is None:
+            raise RuntimeError("%s has no %s knob" % (node.getScriptName(), name))
+        return p
 
+    def choose(node, name, option):
+        p = knob(node, name)
+        p.set(option)
+        chosen = p.getOption(p.get())
+        if chosen != option:
+            raise RuntimeError("%s is %s after selecting %s" % (name, chosen, option))
+
+    try:
         flare = app.createNode("LensFlare")
         if flare is None:
             raise RuntimeError("could not create a LensFlare node")
-        out_path = os.path.join(work, "thumb.png")
+        # The generator's own extent, reformatted, sets the format the flare's film and light
+        # position are measured in, whatever the project's format is.
+        choose(flare, "extent", "size")
+        knob(flare, "bottomLeft").set(0.0, 0.0)
+        knob(flare, "size").set(float(WIDTH), float(HEIGHT))
+        knob(flare, "reformat").set(True)
+
+        out_path = os.path.join(work, "thumb.pfm")
         writer = app.createWriter(out_path)
         if writer is None:
             raise RuntimeError("could not create a Write node")
         if not writer.connectInput(0, flare):
             raise RuntimeError("could not connect the Write to the LensFlare")
+        working = knob(writer, "ocioWorkingSpace").get()
+        if not working:
+            raise RuntimeError("the Write has no working colourspace to keep the PFM in")
+        knob(writer, "colorspace").set(working)
 
-        def knob(name):
-            p = flare.getParam(name)
-            if p is None:
-                raise RuntimeError("LensFlare has no %s knob" % name)
-            return p
-
-        knob("lensModel").set(LENS_MODEL)
-        knob("wavelengths").set(WAVELENGTHS)
-        knob("maxDivisions").set(MAX_DIVISIONS)
-        knob("light1Position").set(LIGHT_POSITION[0], LIGHT_POSITION[1])
+        choose(flare, "lensModel", LENS_MODEL)
+        knob(flare, "wavelengths").set(WAVELENGTHS)
+        knob(flare, "maxDivisions").set(MAX_DIVISIONS)
+        knob(flare, "light1Position").set(LIGHT_POSITION[0], LIGHT_POSITION[1])
         try:
-            knob("light1Illuminant").set(ILLUMINANT)
+            choose(flare, "light1Illuminant", ILLUMINANT)
         except Exception as e:
             warn("could not select the %s illuminant, the light keeps its default: %s" % (ILLUMINANT, e))
-        lens_knob = knob("lens")
+        lens_knob = knob(flare, "lens")
+        table = srgb_table()
     except Exception as e:
         warn("could not set up the thumbnail graph, every lens gets a placeholder: %s" % e)
         return {i: None for i in ids}
@@ -147,11 +229,7 @@ def render_all(app, ids, work, warn):
                 os.remove(out_path)
             lens_knob.set(lens_id)
             app.render(writer, 1, 1)
-            problem = png_problem(out_path)
-            if problem:
-                raise RuntimeError(problem)
-            with open(out_path, "rb") as f:
-                results[lens_id] = f.read()
+            results[lens_id] = thumbnail_png(read_pfm(out_path), table)
         except Exception as e:
             warn("thumbnail of lens %s failed, using a placeholder: %s" % (lens_id, e))
             results[lens_id] = None
@@ -205,7 +283,17 @@ def render_main():
 
 
 if "app" in globals():
-    render_main()
+    # NatronRenderer renders every Write in the project once the script returns, and fails when
+    # there is none; leaving here keeps it from rendering the last lens again or failing after a
+    # setup error.
+    try:
+        render_main()
+    except Exception:
+        traceback.print_exc()
+        sys.stdout.flush()
+        os._exit(1)
+    sys.stdout.flush()
+    os._exit(0)
 elif __name__ == "__main__":
     if len(sys.argv) >= 2 and sys.argv[1] == "--check":
         sys.exit(check(sys.argv[1:]))

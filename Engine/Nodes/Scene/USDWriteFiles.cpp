@@ -46,6 +46,7 @@
 
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/SceneLens.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
@@ -1191,6 +1192,33 @@ copyUnderClass(const PXR_NS::SdfLayerRefPtr& source,
 
     return true;
 }
+
+// A target the stage lacks is written as it is, and dangles in the file.
+std::vector<std::pair<std::string, std::string>>
+findLensesOutsideStage(const PXR_NS::UsdStageRefPtr& stage)
+{
+    std::vector<std::pair<std::string, std::string>> outside;
+    if (!stage) {
+        return outside;
+    }
+    for (const PXR_NS::UsdPrim& prim : stage->Traverse()) {
+        if (!prim.IsA<PXR_NS::UsdGeomCamera>()) {
+            continue;
+        }
+        const PXR_NS::UsdRelationship lenses = prim.GetRelationship(PXR_NS::TfToken(kSceneLensRelationship));
+        PXR_NS::SdfPathVector targets;
+        if (!lenses || !lenses.GetTargets(&targets)) {
+            continue;
+        }
+        for (const PXR_NS::SdfPath& target : targets) {
+            if (!stage->GetPrimAtPath(target)) {
+                outside.push_back(std::make_pair(prim.GetPath().GetString(), target.GetString()));
+            }
+        }
+    }
+
+    return outside;
+}
 } // anonymous namespace
 
 namespace UsdExport {
@@ -1251,6 +1279,8 @@ writeScene(const ScenePayload& scene,
     };
     std::vector<Written> written;
     ProjectionBake projectionBake;
+    // Camera path and lens target pairs whose target is no prim of the written stage.
+    std::vector<std::pair<std::string, std::string>> lensesOutsideStage;
     // The files the write produces or references, which a removal of stale sidecars spares.
     std::set<QString> keep;
     {
@@ -1308,7 +1338,9 @@ writeScene(const ScenePayload& scene,
                     return writtenLayersReach(writtenLayers, path);
                 };
             }
-            bakeProjections(SceneOps::compose(scene), stacks[0].layout.output, times, plan.layout->locator, writes, &projectionBake);
+            const PXR_NS::UsdStageRefPtr composed = SceneOps::compose(scene);
+            bakeProjections(composed, stacks[0].layout.output, times, plan.layout->locator, writes, &projectionBake);
+            lensesOutsideStage = findLensesOutsideStage(composed);
             stacks[0].layout.output->SetSubLayerPaths(std::vector<std::string>());
             if (projectionBake.failed.empty()) {
                 const std::map<std::size_t, std::vector<PXR_NS::SdfPath>> properties = getStrippableSpecs(projectionBake.baked.properties, projectionBake.kept.properties, projectionBake.networks.properties);
@@ -1624,6 +1656,12 @@ writeScene(const ScenePayload& scene,
         warnings.push_back(USDWrite::tr("The projection %1 sets %2, which baked UVs cannot honour: the export ignores them.")
                                .arg(QString::fromStdString(ignored.first))
                                .arg(ignored.second.join(QString::fromUtf8(", "))));
+    }
+    for (const std::pair<std::string, std::string>& outside : lensesOutsideStage) {
+        warnings.push_back(USDWrite::tr("The camera %1 names the lens %2, which is no prim of the written stage: the file's lens "
+                                        "relationship dangles, and its distortion is not applied.")
+                               .arg(QString::fromStdString(outside.first))
+                               .arg(QString::fromStdString(outside.second)));
     }
     // A layered write replaces its own sidecars, as expected; a flattened one removes files the user
     // may not know the export mode made, so it says which.

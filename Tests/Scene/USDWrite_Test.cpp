@@ -69,11 +69,13 @@
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/SceneLens.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneProjectionCameras.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/SceneSchemas.h"
 #include "Engine/Nodes/Scene/USDAssignMaterial.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDCard.h"
@@ -3688,5 +3690,163 @@ TEST_F(USDWriteTest, DrawRulesReachDownstreamInInputOrderAndNeverReachAWrite)
             EXPECT_FALSE(file.second.contains("DrawRuleShared")) << file.first.toStdString();
             EXPECT_FALSE(file.second.contains("DrawRuleOwn")) << file.first.toStdString();
         }
+    }
+}
+
+namespace {
+const PXR_NS::SdfPath kWrittenLensCamera("/World/cam");
+
+SceneLens::LensValues
+keyedLensValues()
+{
+    SceneLens::LensValues values;
+    values.model = LensModels::eModelNuke;
+    values.params[LensModelParams::eParamK1].times = { 1., 2. };
+    values.params[LensModelParams::eParamK1].values = { { 0.1, 0. }, { 0.3, 0. } };
+    values.params[LensModelParams::eParamCenter].values = { { 0.25, -0.5 } };
+    values.referenceWidth = 1920;
+    values.referenceHeight = 1080;
+
+    return values;
+}
+
+// A file holding /World/cam, with the keyed lens when withLens, and a second natron:lenses target
+// no prim answers to when withDanglingTarget.
+void
+writeLensFile(const QString& path,
+              bool withLens,
+              bool withDanglingTarget)
+{
+    ASSERT_TRUE(SceneSchemas::registerLensSchema(nullptr));
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateNew(path.toStdString());
+    ASSERT_TRUE(static_cast<bool>(stage));
+    stage->DefinePrim(PXR_NS::SdfPath("/World"), PXR_NS::TfToken("Xform"));
+    const PXR_NS::UsdGeomCamera camera = PXR_NS::UsdGeomCamera::Define(stage, kWrittenLensCamera);
+    ASSERT_TRUE(static_cast<bool>(camera));
+    camera.GetHorizontalApertureAttr().Set(36.f);
+    camera.GetVerticalApertureAttr().Set(20.25f);
+    std::string error;
+    if (withLens) {
+        ASSERT_TRUE(SceneLens::authorLens(stage, kWrittenLensCamera, "lens", keyedLensValues(), SceneLens::eAddModeAppend, &error)) << error;
+    }
+    if (withDanglingTarget) {
+        camera.GetPrim().CreateRelationship(PXR_NS::TfToken(kSceneLensRelationship), false).AddTarget(PXR_NS::SdfPath("/World/missing"));
+    }
+    ASSERT_TRUE(stage->GetRootLayer()->Save());
+}
+
+SceneLens::LensSample
+resolveLens(const PXR_NS::UsdStageRefPtr& stage,
+            double time)
+{
+    SceneLens::LensSample sample;
+    std::string warning;
+    std::string error;
+    EXPECT_TRUE(SceneLens::resolve(stage, kWrittenLensCamera, SceneLens::LensChoice(), PXR_NS::UsdTimeCode(time), &sample, &warning, &error)) << error;
+
+    return sample;
+}
+} // namespace
+
+// The lens prim and the camera's natron:lenses travel with the scene in either mode: the written
+// file resolves the same lens at keyed and in-between times.
+TEST_F(USDWriteTest, ALensRoundTripsInBothModes)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString sourcePath = tmp.path() + QString::fromUtf8("/lens-source.usda");
+    writeLensFile(sourcePath, true, false);
+    const PXR_NS::UsdStageRefPtr source = PXR_NS::UsdStage::Open(sourcePath.toStdString());
+    ASSERT_TRUE(static_cast<bool>(source));
+
+    NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+    KnobFile* file = reader ? getKnob<KnobFile>(reader, kUSDReadParamFile) : NULL;
+    ASSERT_TRUE(file != NULL);
+    file->setValue(sourcePath.toStdString());
+
+    const USDWrite::ExportModeEnum modes[] = { USDWrite::eExportModeLayered, USDWrite::eExportModeFlattened };
+    for (USDWrite::ExportModeEnum mode : modes) {
+        const QString path = tmp.path() + QString::fromUtf8(mode == USDWrite::eExportModeLayered ? "/layered.usda" : "/flattened.usdc");
+        NodePtr writer = createWriter(reader, path, mode, 1, 2);
+        ASSERT_TRUE(writer && getWriter(writer));
+        ASSERT_EQ(eStatusOK, getWriter(writer)->writeFrameRange(1, 2, ViewIdx(0)));
+        EXPECT_FALSE(writer->hasPersistentMessage());
+
+        NodePtr back = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+        KnobFile* backFile = back ? getKnob<KnobFile>(back, kUSDReadParamFile) : NULL;
+        ASSERT_TRUE(backFile != NULL);
+        backFile->setValue(path.toStdString());
+        const PXR_NS::UsdStageRefPtr stage = composeOutput(back);
+        ASSERT_TRUE(static_cast<bool>(stage));
+
+        for (double time : { 1., 1.5, 2. }) {
+            const SceneLens::LensSample expected = resolveLens(source, time);
+            const SceneLens::LensSample actual = resolveLens(stage, time);
+            ASSERT_TRUE(expected.active);
+            ASSERT_TRUE(actual.active) << (int)mode << " at " << time;
+            EXPECT_EQ(expected.lens, actual.lens);
+            EXPECT_EQ(expected.model, actual.model);
+            EXPECT_EQ(expected.referenceWidth, actual.referenceWidth);
+            EXPECT_EQ(expected.referenceHeight, actual.referenceHeight);
+            EXPECT_DOUBLE_EQ(expected.pixelAspectRatio, actual.pixelAspectRatio);
+            for (int param = 0; param < LensModelParams::eParamCount; ++param) {
+                EXPECT_NEAR(expected.params[param][0], actual.params[param][0], 1e-6) << param << " at " << time;
+                EXPECT_NEAR(expected.params[param][1], actual.params[param][1], 1e-6) << param << " at " << time;
+            }
+        }
+    }
+}
+
+TEST_F(USDWriteTest, AFileWithNoLensWritesNoDistortion)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString sourcePath = tmp.path() + QString::fromUtf8("/no-lens-source.usda");
+    writeLensFile(sourcePath, false, false);
+
+    NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+    KnobFile* file = reader ? getKnob<KnobFile>(reader, kUSDReadParamFile) : NULL;
+    ASSERT_TRUE(file != NULL);
+    file->setValue(sourcePath.toStdString());
+
+    const QString path = tmp.path() + QString::fromUtf8("/flattened.usdc");
+    NodePtr writer = createWriter(reader, path, USDWrite::eExportModeFlattened, 1, 1);
+    ASSERT_TRUE(writer && getWriter(writer));
+    ASSERT_EQ(eStatusOK, getWriter(writer)->writeFrameRange(1, 1, ViewIdx(0)));
+    EXPECT_FALSE(writer->hasPersistentMessage());
+
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+    ASSERT_TRUE(static_cast<bool>(stage));
+    EXPECT_FALSE(resolveLens(stage, 1.).active);
+}
+
+// A natron:lenses target that is no prim of the written stage dangles in the file.
+TEST_F(USDWriteTest, ALensTargetOutsideTheWrittenStageWarns)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString sourcePath = tmp.path() + QString::fromUtf8("/dangling-source.usda");
+    writeLensFile(sourcePath, true, true);
+
+    NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+    KnobFile* file = reader ? getKnob<KnobFile>(reader, kUSDReadParamFile) : NULL;
+    ASSERT_TRUE(file != NULL);
+    file->setValue(sourcePath.toStdString());
+
+    const USDWrite::ExportModeEnum modes[] = { USDWrite::eExportModeLayered, USDWrite::eExportModeFlattened };
+    for (USDWrite::ExportModeEnum mode : modes) {
+        const QString path = tmp.path() + QString::fromUtf8(mode == USDWrite::eExportModeLayered ? "/layered.usda" : "/flattened.usdc");
+        NodePtr writer = createWriter(reader, path, mode, 1, 1);
+        ASSERT_TRUE(writer && getWriter(writer));
+        ASSERT_EQ(eStatusOK, getWriter(writer)->writeFrameRange(1, 1, ViewIdx(0)));
+
+        ASSERT_TRUE(writer->hasPersistentMessage());
+        QString message;
+        int type = 0;
+        writer->getPersistentMessage(&message, &type, false);
+        EXPECT_EQ((int)eMessageTypeWarning, type);
+        EXPECT_TRUE(message.contains(QString::fromUtf8("/World/missing"))) << message.toStdString();
+        EXPECT_TRUE(message.contains(QString::fromUtf8("/World/cam"))) << message.toStdString();
+        EXPECT_FALSE(message.contains(QString::fromUtf8("/World/cam/lens"))) << message.toStdString();
     }
 }

@@ -66,6 +66,8 @@ DeepReformat NatronParamFormatPar reason: the name is the Natron OFX extension f
 DeepReformat NatronParamFormatSize reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
 DeepSaturation enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
 DeepWrite filename reason: the name is the OFX file parameter name (kOfxImageEffectFileParamName in ofxImageEffect.h), shared with OFX readers and writers
+Defocus caGreenMagenta reason: "CA" is the chromatic-aberration acronym, which no camelCase name reads as (the name spells it "ca")
+Defocus caRedBlue reason: "CA" is the chromatic-aberration acronym, which no camelCase name reads as (the name spells it "ca")
 Defocus enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
 DenoiseProfiled enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
 DenoiseProfiled hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
@@ -236,5 +238,7 @@ USDWrite filename reason: the name is the OFX file parameter name (kOfxImageEffe
 Unpremult enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
 Unpremult hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
 VectorBlur enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+ZDefocus caGreenMagenta reason: "CA" is the chromatic-aberration acronym, which no camelCase name reads as (the name spells it "ca")
+ZDefocus caRedBlue reason: "CA" is the chromatic-aberration acronym, which no camelCase name reads as (the name spells it "ca")
 ZDefocus enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
 ShaderParameter ParameterPage reason: a shader network node names each page <page>Page so it never collides with the attribute knobs, which other shader nodes name after their renderer's input tokens; the label is the page title

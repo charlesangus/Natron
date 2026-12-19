@@ -115,6 +115,8 @@ expectedDelta(const SparseTileBlurSettings& s,
 TEST(VolumeFilterNodesTest, BlurKeepsTheGridMetadata)
 {
     const openvdb::FloatGrid::Ptr density = fog({ { openvdb::Coord(3, 4, 5), 2.f } });
+    // geoAppendVDB only sets the primitive's name attribute, so the grid's own name is set here.
+    density->setName("density");
     density->insertMeta("source", openvdb::StringMetadata("sim"));
     const GeoDetail input = detailWith({ { "density", density } });
     VolumeFilterParams params;

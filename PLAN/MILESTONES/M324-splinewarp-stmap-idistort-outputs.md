@@ -1,12 +1,73 @@
 # M324 - SplineWarp STMap And IDistort Outputs
 
-> Stub — elaborate into phases/tasks before starting (PLAN-FORMAT.md §5).
+Let SplineWarp output its warp as data ready to drive an STMap and an IDistort: normalised source UVs for STMap and per-pixel displacement for IDistort, as extra layers, so the warp can be baked, reused on other plates, or applied downstream (user, 2026-11-04, SplineWarp UAT).
 
-Let SplineWarp output its warp as data ready to drive an STMap and an IDistort: normalised source UVs for STMap and per-pixel displacement (forward/backward vectors) for IDistort, as extra layers, so the warp can be baked, reused on other plates, or applied downstream (user, 2026-11-04, SplineWarp UAT).
+## Scope
 
-Blocked on: the SplineWarp stack (M147–M152, M274) landing with its Round 2 UAT fixes (final solver and render path), and checking Natron's STMap/IDistort conventions (UV origin, pixel centre, displacement direction and units) so the outputs plug in without conversion.
+**In:**
+- Two opt-in output layers, `SplineWarpUV` (U, V, B = 0, A) and `SplineWarpVector` (X, Y).
+- Two Warp-page bools that turn them on: `outputUV` "Output UV" and `outputVector` "Output Vector".
+- Both layers carry this node's own warp: field, Amount, Invert, boundaries, Map, Crop To Format. Motion blur averages the coordinates over the sub-frames.
+- CPU and GPU, with docs, tests and an Xvfb GUI script.
 
-Acceptance sketch:
-- SplineWarp → STMap on the same source reproduces SplineWarp's output within filtering tolerance.
-- SplineWarp's displacement layer → IDistort reproduces it likewise.
-- Layers named and documented; motion blur and Amount respected.
+**Out:**
+- Forward (destination-from-source) vectors, which would need the field inverted.
+- Writing into the Natron `forward`/`backward` motion layers.
+- Any change to STMap or IDistort.
+
+**Edge cases:**
+- Folding: either layer on → `canOfferInverseWarp` returns false and `isOpIdentity` returns false, as `outputMask` does.
+- Transforms or warps folded in above the Source are left out. The coordinates are relative to the Source input as it arrives.
+- Host mask, mix and the channel set do not touch the data layers; the Map scales them geometrically.
+- Crop To Format under Black, outside the format: write the unclamped coordinate with A = 0, so STMap's default UV Alpha blacks it out. IDistort cannot gate on alpha (documented). Under Stretch, write the clamped coordinate.
+- Output Warped off → identity UV and zero vectors. Draft renders use the draft field.
+- BBox Union past the Source region of definition: IDistort crops to its Source's region of definition. Documented.
+
+**Assumptions:**
+- A layer's alpha gates STMap only when the layer has four channels.
+- `addProducedPlanes` can name two planes beside `outputMask`.
+
+## Phase 324.1: CPU data layers
+
+- [ ] M324.P1.T1 — Declare the Output UV and Output Vector knobs and their produced planes
+  - files: Engine/Nodes/Transform/SplineWarp/SplineWarp.{h,cpp}
+  - approach: Add `kSplineWarpParamOutputUV` and `kSplineWarpParamOutputVector` (default off, not animated) on the Warp page next to `outputMask`. Register the layers with `project->addLayer` the way `registerOutputMaskLayer` does. Extend `addProducedPlanes`, `canOfferInverseWarp` and `isOpIdentity`, and add an `isDataPlane()` helper. Mark both planes all-channels in `addProducedPlanesChannels`. Labels are the readable script names. Tooltips name no other software.
+  - verify: SplineWarpKnobs_Test checks that the knobs exist, the layers appear in the produced planes only when their knob is on, folding is refused while either is on, and isOpIdentity is false.
+  - size: M
+
+- [ ] M324.P1.T2 — Write the data planes in renderOp
+  - files: Engine/Nodes/Transform/SplineWarp/SplineWarp.cpp, Tests/Native/NativeSplineWarpOutputs_Test.cpp (new), Tests/Native/goldens/
+  - approach: Add a data-plane branch in the `Plane` loop (around :2475) that reads no Source. Per pixel: field `getRow`, then `scaleRowByMap`, then the crop. Leave out the chain and the concatenated matrix. UV: U = (sx − F.x1)/F.w, V = (sy − F.y1)/F.h, where F is the Source format in pixels at render scale (its region of definition when there is no format), as `STMap::getSourceDomain`; B = 0; A = 0 where the crop sends the pixel outside under Black, otherwise 1. Vector: X = (sx − (x+0.5))/s.x, Y = (sy − (y+0.5))/s.y, in full-resolution pixels. Motion blur: average the coordinates over the sub-frames. Skip mask and mix.
+  - verify: NativeSplineWarpOutputs_Test, with goldens as ≤256 px half-float crops: STMap(Source, UV layer) against the SplineWarp rgba, and IDistort(Source, Vector layer) likewise, exact for impulse and within resampling tolerance for cubic, on both solvers; Amount 0.5, Invert, a Map of 0.5, mip 1 (layer values do not depend on scale), and a Black-crop pixel whose A is 0; motion blur against hand-averaged coordinates.
+  - size: L
+
+## Phase 324.2: GPU and docs
+
+- [ ] M324.P2.T1 — Write the data planes on the GPU
+  - files: Engine/Gpu/Kernels/splinewarp.slang, Engine/Nodes/Transform/SplineWarp/SplineWarpGpu.h, Engine/Nodes/Transform/SplineWarp/SplineWarp.cpp (renderOpGpu, readsGpuInput), Tests/Native/NativeSplineWarpGpu_Test.cpp
+  - approach: Add a `kSplineWarpGpuOutUV|OutVector` flag. The kernel writes its `fieldAt`/`scaleByMap`/crop coordinates in place of `readSample`, and sums and divides over the sub-frames as the CPU does. The data planes read no Source (as `maskPlane` at :2843). They take the no-chain path.
+  - verify: NativeSplineWarpGpu_Test: the GPU matches the CPU within `ParityTolerance::resampling()` on both layers, with a Map, motion blur and a Black crop.
+  - size: M
+
+- [ ] M324.P2.T2 — Document the layers
+  - files: Engine/Nodes/Transform/docs/SplineWarp.md
+  - approach: A section on the knobs, the layer channels and the conventions (cite the STMap and IDistort docs), the edge cases above and a tolerance table row. Do not name other software.
+  - verify: Review against the Scope; grep finds no names of other software.
+  - size: S
+
+- [ ] M324.P2.T3 — Xvfb GUI script for the layers
+  - files: Tests/gui/m324_splinewarp_outputs.py
+  - approach: Build Source → SplineWarp (one link) → STMap and IDistort. Turn the knobs on and view both layers and both rebuilt images. Capture screenshots at 1920x1080.
+  - verify: The script passes on the remote `--gui` gate. Screenshots of the panel and the viewed layers go to the user.
+  - size: M
+
+**Verification gate:** remote `build.sh release --tests` plus `--gui Tests/gui/m324_splinewarp_outputs.py` green; NativeSplineWarpOutputs/Gpu/Knobs tests pass; screenshots approved by the user; PR CI green.
+
+## Decisions
+
+- 2026-12-19 — **Conventions found while elaborating (consultant):**
+  - IDistort samples dst + vec: output pixel x samples `x+0.5 + (u−off)·scale` (IDistort.cpp:713-714); the offset is in full-resolution pixels, multiplied by the render scale (:521-522); it reads rgba.R/G by default (:126); output keeps the Source's region of definition. So the vector layer is source minus pixel centre, divided by the render scale.
+  - STMap: origin bottom-left, p = F.x1 + u·F.w (STMap.cpp:1024-1025); F is the Source format at render scale, falling back to the region of definition (:449-461); pixel centre at (x+0.5)/w; U and V do not depend on proxy scale; defaults rgba.R/G (:213, :223), Clamp wrap (:262).
+  - STMap UV Alpha is on by default (:291) and reads channel 3 only on a 4-channel layer (:430, ImageLayerDesc.cpp:410-420), hence the 4-channel UV layer.
+  - SplineWarp's field gives pixel coordinates at render scale (SplineWarp.cpp:2412); the Map applies in `scaleRowByMap` (:117-142); Amount and Invert act before the solve; the Black crop writes NaN or an outside coordinate (:181-183, :1874-1876); sub-frames are summed then divided (:2675).
+  - `outputMask` is the precedent for a produced layer: `addProducedPlanes` (:1457-1466), blocks folding (:2025-2028) and identity (:2357-2359).

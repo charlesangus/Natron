@@ -74,7 +74,7 @@ Builds the connection, the engine interface, the chain walk and the stepper slot
     - It overrides `refusesInputNode` so network inputs accept pyro microsolvers only, and declares `makeStep` and `sideInputs()`.
     - PyroMerge has variadic network inputs "Input 1…" and no knobs.
     - Nodes have no settings-free shortcuts: every microsolver gets the standard bypass.
-  - verify: covered by M882.P2.T2's test. The build compiles and PyroMerge shows in the Pyro menu.
+  - verify: the build compiles; PyroMerge shows in the Pyro toolbar group; a small test in `Tests/Native/PyroMicrosolverChain_Test.cpp` (created here) checks a PyroMerge input accepts a test microsolver and refuses a non-microsolver network node.
   - size: M
 - [ ] M882.P2.T2 — Chain walk
   - files: `Engine/Nodes/Pyro/PyroMicrosolverChain.{h,cpp}` (new), `Tests/Native/PyroMicrosolverChain_Test.cpp` (new)

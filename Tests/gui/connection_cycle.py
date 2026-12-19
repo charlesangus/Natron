@@ -78,7 +78,7 @@ try:
     faulthandler.dump_traceback_later(WATCHDOG_S, exit=True, file=_watchdog_file)
 
     def send_mouse(widget, etype, pos, button, buttons, modifiers=Qt.NoModifier):
-        QApplication.sendEvent(widget, QMouseEvent(etype, QPointF(pos), button, buttons, modifiers))
+        QApplication.sendEvent(widget, QMouseEvent(etype, QPointF(pos), QPointF(widget.mapToGlobal(QPointF(pos).toPoint())), button, buttons, modifiers))
         QApplication.processEvents()
 
     def drag(widget, start, end):
@@ -254,6 +254,22 @@ try:
         graph.centerOn((min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0)
         QApplication.processEvents()
 
+    def frame_named(graph, names):
+        """Centres the view on every drawn item of the named nodes, zooming out if they do not fit."""
+        rect = None
+        for name in names:
+            for side in ("body", "input", "output"):
+                for item in pg.items(graph, side, name, visible_only=False):
+                    r = item.sceneBoundingRect()
+                    rect = r if rect is None else rect.united(r)
+        require(rect is not None, "the nodes %r are drawn" % (names,))
+        graph.resetTransform()
+        graph.centerOn(rect.center())
+        QApplication.processEvents()
+        if not graph.viewport().rect().contains(graph.mapFromScene(rect).boundingRect().adjusted(-20, -20, 20, 20)):
+            graph.fitInView(rect.adjusted(-40, -40, 40, 40), Qt.KeepAspectRatio)
+            QApplication.processEvents()
+
     def shown_list():
         shown = [w for w in gt.widgets_of("PortAttributeList") if w.isVisible()]
         return shown[0] if shown else None
@@ -275,6 +291,7 @@ try:
         separate_name = pg.full_name(builder, separate)
         app.clearSelection()
         frame_scene(graph, [occupier, separate, math])
+        frame_named(graph, [math_name, separate_name, pg.full_name(builder, occupier)])
         yield ("sleep", SETTLE_MS)
         take_python_errors()
 
@@ -342,7 +359,7 @@ try:
         map_name = pg.full_name(builder, image_map)
         material_name = pg.full_name(builder, material)
         app.clearSelection()
-        frame_scene(graph, [image_map, material])
+        frame_named(graph, [map_name, material_name])
         yield ("sleep", SETTLE_MS)
         focused = yield from sg.focus_graph(graph)
         require(focused, "the builder's graph has the focus")

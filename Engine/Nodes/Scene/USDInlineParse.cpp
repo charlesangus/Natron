@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <optional>
 #include <regex>
 
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
@@ -56,6 +57,82 @@ toLineNumber(const std::string& digits)
 
     return std::stoi(digits);
 }
+
+// UsdUtilsModifyAssetPaths hands its callback the evaluated result of a variable expression and
+// writes the callback's return in place of the expression, so expressions cannot be kept through
+// it; the layer's asset paths are walked here instead.
+std::string
+anchorUnlessExpression(const std::string& path,
+                       const std::string& directory)
+{
+    if (!path.empty() && (path[0] == '`')) {
+        return path;
+    }
+
+    return SceneNodeAuthoring::anchorAssetPath(path, directory);
+}
+
+PXR_NS::VtValue
+anchorValue(const PXR_NS::VtValue& value,
+            const std::string& directory)
+{
+    if (value.IsHolding<PXR_NS::SdfAssetPath>()) {
+        return PXR_NS::VtValue(PXR_NS::SdfAssetPath(anchorUnlessExpression(value.UncheckedGet<PXR_NS::SdfAssetPath>().GetAssetPath(), directory)));
+    }
+    if (value.IsHolding<PXR_NS::VtArray<PXR_NS::SdfAssetPath>>()) {
+        PXR_NS::VtArray<PXR_NS::SdfAssetPath> assets = value.UncheckedGet<PXR_NS::VtArray<PXR_NS::SdfAssetPath>>();
+        for (PXR_NS::SdfAssetPath& asset : assets) {
+            asset = PXR_NS::SdfAssetPath(anchorUnlessExpression(asset.GetAssetPath(), directory));
+        }
+
+        return PXR_NS::VtValue(assets);
+    }
+    if (value.IsHolding<PXR_NS::SdfReferenceListOp>()) {
+        PXR_NS::SdfReferenceListOp listOp = value.UncheckedGet<PXR_NS::SdfReferenceListOp>();
+        listOp.ModifyOperations([&directory](const PXR_NS::SdfReference& reference) -> std::optional<PXR_NS::SdfReference> {
+            PXR_NS::SdfReference anchored = reference;
+            anchored.SetAssetPath(anchorUnlessExpression(reference.GetAssetPath(), directory));
+
+            return anchored;
+        });
+
+        return PXR_NS::VtValue(listOp);
+    }
+    if (value.IsHolding<PXR_NS::SdfPayloadListOp>()) {
+        PXR_NS::SdfPayloadListOp listOp = value.UncheckedGet<PXR_NS::SdfPayloadListOp>();
+        listOp.ModifyOperations([&directory](const PXR_NS::SdfPayload& payload) -> std::optional<PXR_NS::SdfPayload> {
+            PXR_NS::SdfPayload anchored = payload;
+            anchored.SetAssetPath(anchorUnlessExpression(payload.GetAssetPath(), directory));
+
+            return anchored;
+        });
+
+        return PXR_NS::VtValue(listOp);
+    }
+    if (value.IsHolding<PXR_NS::SdfTimeSampleMap>()) {
+        PXR_NS::SdfTimeSampleMap samples = value.UncheckedGet<PXR_NS::SdfTimeSampleMap>();
+        for (std::pair<const double, PXR_NS::VtValue>& sample : samples) {
+            sample.second = anchorValue(sample.second, directory);
+        }
+
+        return PXR_NS::VtValue(samples);
+    }
+    if (value.IsHolding<PXR_NS::VtDictionary>()) {
+        PXR_NS::VtDictionary dictionary = value.UncheckedGet<PXR_NS::VtDictionary>();
+        for (std::pair<const std::string, PXR_NS::VtValue>& entry : dictionary) {
+            // A clip set's template is a plain string pattern of asset paths.
+            if ((entry.first == PXR_NS::UsdClipsAPIInfoKeys->templateAssetPath.GetString()) && entry.second.IsHolding<std::string>()) {
+                entry.second = PXR_NS::VtValue(anchorUnlessExpression(entry.second.UncheckedGet<std::string>(), directory));
+            } else {
+                entry.second = anchorValue(entry.second, directory);
+            }
+        }
+
+        return PXR_NS::VtValue(dictionary);
+    }
+
+    return value;
+} // anchorValue
 } // anonymous namespace
 
 bool
@@ -173,14 +250,34 @@ USDInlineParse::anchorAssetPaths(const PXR_NS::SdfLayerRefPtr& layer,
     if (!layer || directory.empty()) {
         return;
     }
-    PXR_NS::UsdUtilsModifyAssetPaths(layer, [&directory](const std::string& assetPath) {
-        // A variable expression is evaluated by USD itself; anchoring would break its quoting.
-        if (!assetPath.empty() && (assetPath[0] == '`')) {
-            return assetPath;
+    const std::vector<std::string> sublayers = layer->GetSubLayerPaths();
+    std::vector<std::string> anchoredSublayers;
+    anchoredSublayers.reserve(sublayers.size());
+    for (const std::string& sublayer : sublayers) {
+        anchoredSublayers.push_back(anchorUnlessExpression(sublayer, directory));
+    }
+    if (anchoredSublayers != sublayers) {
+        const PXR_NS::SdfLayerOffsetVector offsets = layer->GetSubLayerOffsets();
+        layer->SetSubLayerPaths(anchoredSublayers);
+        for (std::size_t i = 0; i < offsets.size(); ++i) {
+            layer->SetSubLayerOffset(offsets[i], static_cast<int>(i));
         }
+    }
 
-        return SceneNodeAuthoring::anchorAssetPath(assetPath, directory);
+    std::vector<PXR_NS::SdfPath> specs;
+    layer->Traverse(PXR_NS::SdfPath::AbsoluteRootPath(), [&specs](const PXR_NS::SdfPath& path) {
+        specs.push_back(path);
     });
-}
+    PXR_NS::SdfChangeBlock changes;
+    for (const PXR_NS::SdfPath& path : specs) {
+        for (const PXR_NS::TfToken& field : layer->ListFields(path)) {
+            const PXR_NS::VtValue value = layer->GetField(path, field);
+            const PXR_NS::VtValue anchored = anchorValue(value, directory);
+            if (anchored != value) {
+                layer->SetField(path, field, anchored);
+            }
+        }
+    }
+} // USDInlineParse::anchorAssetPaths
 
 NATRON_NAMESPACE_EXIT

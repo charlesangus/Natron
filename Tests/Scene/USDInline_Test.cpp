@@ -275,14 +275,19 @@ TEST_F(USDInlineTest, ParseOfTheHeaderAloneGivesAnEmptyLayer)
     EXPECT_TRUE(layer->GetRootPrims().empty());
 }
 
-TEST_F(USDInlineTest, ParseOfADuplicatePrimSucceeds)
+TEST_F(USDInlineTest, ParseOfADuplicatePrimFailsOnItsLine)
 {
     PXR_NS::SdfLayerRefPtr layer = SceneOps::createNodeLayer("parse");
     ASSERT_TRUE(bool(layer));
 
     std::string error;
-    EXPECT_TRUE(USDInlineParse::importUsdText(layer, "#usda 1.0\ndef Xform \"A\" {\n}\ndef Xform \"A\" {\n}\n", nullptr, &error, nullptr)) << error;
-    EXPECT_TRUE(bool(layer->GetPrimAtPath(PXR_NS::SdfPath("/A"))));
+    int line = -1;
+    EXPECT_FALSE(USDInlineParse::importUsdText(layer, "#usda 1.0\ndef Xform \"A\" {\n}\ndef Xform \"A\" {\n}\n", nullptr, &error, &line));
+    EXPECT_EQ(4, line) << error;
+    const std::string message = USDInlineParse::withoutLocation(error.substr(0, error.find('\n')));
+    EXPECT_NE(std::string::npos, message.find("Duplicate prim")) << error;
+    ASSERT_FALSE(message.empty());
+    EXPECT_NE(':', message[0]) << error;
 }
 
 TEST_F(USDInlineTest, ParseOfBlankTextEmptiesTheLayer)
@@ -552,6 +557,27 @@ TEST_F(USDInlineTest, TheTextLayerIsTheStrongestAtTheNode)
     PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
     ASSERT_TRUE(bool(stage));
     const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath("/A"));
+    double value = 0.;
+    EXPECT_TRUE(prim.GetAttribute(PXR_NS::TfToken("natron:value")).Get(&value));
+    EXPECT_EQ(2., value);
+    EXPECT_TRUE(prim.GetAttribute(PXR_NS::TfToken("natron:kept")).Get(&value));
+    EXPECT_EQ(3., value);
+}
+
+TEST_F(USDInlineTest, ADefOfAPrimTheInputDefinesComposesByStrength)
+{
+    NodePtr first = createInline(NodePtr(), "#usda 1.0\ndef Xform \"A\" {\n    double natron:value = 1\n    double natron:kept = 3\n}\n");
+    ASSERT_TRUE(bool(first));
+    NodePtr second = createInline(first, "#usda 1.0\ndef Xform \"A\" {\n    double natron:value = 2\n}\n");
+    ASSERT_TRUE(bool(second));
+
+    ScenePayload payload;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(second, &payload));
+    EXPECT_FALSE(second->hasPersistentMessage()) << getMessage(second);
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath("/A"));
+    ASSERT_TRUE(prim.IsValid());
     double value = 0.;
     EXPECT_TRUE(prim.GetAttribute(PXR_NS::TfToken("natron:value")).Get(&value));
     EXPECT_EQ(2., value);

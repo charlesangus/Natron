@@ -37,6 +37,8 @@
 #include <string>
 #include <vector>
 
+#include <OpenColorIO/OpenColorIO.h>
+
 #include "Engine/EffectInstance.h" // for PLUGINID_NATRON_WRITE
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/IO/OcioSpaceKnobs.h"
@@ -80,6 +82,12 @@
 #define kNatronWriteParamFirstFrame "firstFrame"
 #define kNatronWriteParamLastFrame "lastFrame"
 #define kNatronWriteParamColorspace "colorspace"
+#define kNatronWriteParamOutputTransform "outputTransform"
+#define kNatronWriteOutputTransformColorspace "colorspace"
+#define kNatronWriteOutputTransformDisplayView "displayView"
+#define kNatronWriteParamOutputDisplay "outputDisplay"
+#define kNatronWriteParamOutputView "outputView"
+#define kNatronWriteParamOutputLook "outputLook"
 
 #define kNatronWriteFrameRangeUnion "union"
 #define kNatronWriteFrameRangeProject "project"
@@ -102,8 +110,9 @@ NATRON_NAMESPACE_ENTER
  * @brief The native image writer, registered under PLUGINID_NATRON_WRITE.
  *
  * Tests, tools and host code look its knobs up by name: filename, overwrite, clipToROD,
- * frameRange, firstFrame, lastFrame, frameIncrement, colorspace, the ocioContext group
- * contextKey1..4 and contextValue1..4, the hidden ocioConfigFile and ocioWorkingSpace, bitDepth,
+ * frameRange, firstFrame, lastFrame, frameIncrement, colorspace, outputTransform, outputDisplay,
+ * outputView, outputLook, the ocioContext group contextKey1..4 and contextValue1..4, the hidden
+ * ocioConfigFile and ocioWorkingSpace, bitDepth,
  * compression, quality, dwaCompressionLevel, zipCompressionLevel, tileSize, partSplitting,
  * views, metadata, readBack, reload.
  *
@@ -200,6 +209,27 @@ public:
      * stands for now.
      **/
     std::string colorspace() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Whether outputTransform is Display and View: the file is written through the
+     * display and view transform the viewer applies, and the colorspace menu is not used.
+     **/
+    bool writesDisplayView() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The display, view and look Display and View writes with. An empty display or view,
+     * or a name the project's config lacks, falls back to the project's default display and
+     * view, then to the config's, then to its first entry, as the viewer resolves its own; a
+     * look the config lacks applies no look.
+     **/
+    void resolvedOutputDisplayView(std::string* display, std::string* view, std::string* look) const;
+
+    /**
+     * @brief Whether the file, at the bit depth it resolves to now, holds scene-referred data:
+     * floating-point samples (half, float or double), or log samples (10-bit and deeper DPX or
+     * Cineon). Integer samples of other formats are display-referred.
+     **/
+    bool writesSceneReferredSamples() const WARN_UNUSED_RETURN;
 
 private:
     /**
@@ -318,7 +348,7 @@ private:
 
     StatusEnum renderReadBack(const RenderActionArgs& args, const OiioReadSupport::Header& header, const std::string& path) WARN_UNUSED_RETURN;
 
-    // The Render button is off while the node shows the file, and Reload is on only then.
+    // Read Back and Reload show only for an EXR file, and Reload is on only while Read Back is.
     void refreshReadBackState();
 
     // A finished sequence wrote files that the cached images, layers and headers do not reflect.
@@ -343,7 +373,15 @@ private:
     std::unique_ptr<OiioWriteSupport::WriteScratch> takeWriteScratch();
     void returnWriteScratch(std::unique_ptr<OiioWriteSupport::WriteScratch> scratch);
 
+    // The processor that takes the working space to what the file holds, and the colourspace the
+    // file is tagged with, empty for none. False with \p error set when it cannot be built.
+    bool outputProcessor(double time, OCIO_NAMESPACE::ConstCPUProcessorRcPtr* processor, std::string* tag, std::string* error) const;
+
     OcioSpaceKnobs _outputSpace;
+    KnobChoiceWPtr _outputTransform;
+    KnobStringWPtr _outputDisplay;
+    KnobStringWPtr _outputView;
+    KnobStringWPtr _outputLook;
     KnobOutputFileWPtr _filename;
     KnobBoolWPtr _overwrite;
     KnobBoolWPtr _clipToRoD;

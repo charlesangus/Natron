@@ -38,6 +38,7 @@
 
 #include <OpenImageIO/imageio.h>
 
+#include <QFileInfo>
 #include <QMetaObject>
 #include <QString>
 #include <QTemporaryDir>
@@ -478,12 +479,17 @@ TEST_F(NativeWriteReadBackTest, AFileWrittenWithReadBackOnHoldsTheOutputContentH
     setBitDepth("32f");
     pickOutputSpace(project()->getWorkingColorSpace());
     setReadBack(true);
+    ASSERT_FALSE(QFileInfo::exists(QString::fromStdString(path)));
+    EXPECT_TRUE(writeEffect()->outputFollowsLayerKnob(1., ViewIdx(0)));
+
     writeSequence();
     finishSequence();
 
     OIIO::ImageInput::unique_ptr in = OIIO::ImageInput::open(path);
     ASSERT_TRUE(bool(in));
     EXPECT_EQ(currentHashText(), in->spec().get_string_attribute(kNatronWriteOutputHashAttribute));
+    EXPECT_FALSE(writeEffect()->outputFollowsLayerKnob(1., ViewIdx(0)));
+    EXPECT_TRUE(outputIsGray(kGray, 1e-6f)) << message();
 }
 
 TEST_F(NativeWriteReadBackTest, TurningItOffPassesTheInputThrough)
@@ -533,7 +539,7 @@ TEST_F(NativeWriteReadBackTest, AMissingFrameShowsTheInputWithoutAnError)
     EXPECT_FALSE(_writer->hasPersistentMessage()) << message();
 }
 
-TEST_F(NativeWriteReadBackTest, TheRenderButtonIsDisabledWhileReadBackIsOn)
+TEST_F(NativeWriteReadBackTest, TheRenderButtonStaysEnabledWhileReadBackIsOn)
 {
     KnobIPtr button = _writer->getKnobByName(kNatronWriteParamStartRender);
 
@@ -542,7 +548,7 @@ TEST_F(NativeWriteReadBackTest, TheRenderButtonIsDisabledWhileReadBackIsOn)
     EXPECT_TRUE(button->isEnabled(0));
 
     setReadBack(true);
-    EXPECT_FALSE(button->isEnabled(0));
+    EXPECT_TRUE(button->isEnabled(0));
 
     setReadBack(false);
     EXPECT_TRUE(button->isEnabled(0));

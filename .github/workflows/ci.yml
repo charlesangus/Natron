@@ -190,6 +190,9 @@ jobs:
       # build/assets/lensfun is the same for lensfun (static library,
       # header, lens database).
       #
+      # build/assets/exiv2 is the same for exiv2 (static library with its
+      # bundled XMP SDK, headers, CMake package config).
+      #
       # build/assets/onnxruntime is the unpacked ONNX Runtime CPU package
       # whose headers the build includes and whose library the bundle ships.
       - name: Cache test assets
@@ -200,6 +203,7 @@ jobs:
             build/assets/CImg
             build/assets/rawspeed
             build/assets/lensfun
+            build/assets/exiv2
             build/assets/onnxruntime
           key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
           restore-keys: |
@@ -357,6 +361,7 @@ jobs:
             build/assets/CImg
             build/assets/rawspeed
             build/assets/lensfun
+            build/assets/exiv2
             build/assets/onnxruntime
           key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
           restore-keys: |
@@ -455,6 +460,7 @@ jobs:
             build/assets/CImg
             build/assets/rawspeed
             build/assets/lensfun
+            build/assets/exiv2
             build/assets/onnxruntime
           key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
           restore-keys: |

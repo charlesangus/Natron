@@ -150,6 +150,7 @@
 #include "Engine/OfxHost.h"
 #include "Engine/OfxImageEffectInstance.h"
 #include "Engine/OneViewNode.h"
+#include "Engine/Photo/PhotoThumbnailWorker.h"
 #include "Engine/Plugin.h"
 #include "Engine/PrecompNode.h"
 #include "Engine/ProcessHandler.h" // ProcessInputChannel
@@ -1665,10 +1666,14 @@ AppManager::loadInternalAfterInitGui(const CLArgs& cl)
     } else {
         onLoadCompleted();
 
+        const bool photoWorker = !cl.getPhotoThumbnailWorker().isEmpty();
+        bool workerOk = true;
+        if (photoWorker) {
+            workerOk = runPhotoThumbnailWorker(cl.getPhotoThumbnailWorker()) == 0;
+        }
+
         ///In background project auto-run the rendering is finished at this point, just exit the instance
-        if ( ( (_imp->_appType == eAppTypeBackgroundAutoRun) ||
-               ( _imp->_appType == eAppTypeBackgroundAutoRunLaunchedFromGui) ||
-               ( _imp->_appType == eAppTypeInterpreter) ) && mainInstance ) {
+        if ((photoWorker || (_imp->_appType == eAppTypeBackgroundAutoRun) || (_imp->_appType == eAppTypeBackgroundAutoRunLaunchedFromGui) || (_imp->_appType == eAppTypeInterpreter)) && mainInstance) {
             bool wasKilled = true;
             const AppInstanceVec& instances = appPTR->getAppInstances();
             for (AppInstanceVec::const_iterator it = instances.begin(); it != instances.end(); ++it) {
@@ -1694,7 +1699,7 @@ AppManager::loadInternalAfterInitGui(const CLArgs& cl)
             }
         }
 
-        return true;
+        return workerOk;
     }
 } // AppManager::loadInternalAfterInitGui
 

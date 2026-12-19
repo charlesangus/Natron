@@ -581,7 +581,7 @@ NeuralUpscale::getPreferredMetadataAt(double time,
     }
     const RectI format = metadata.getOutputFormat();
     const int f = factor();
-    metadata.setOutputFormat(RectI(format.x1 * f, format.y1 * f, format.x2 * f, format.y2 * f));
+    metadata.setDerivedOutputFormat(RectI(format.x1 * f, format.y1 * f, format.x2 * f, format.y2 * f));
 
     return eStatusOK;
 }

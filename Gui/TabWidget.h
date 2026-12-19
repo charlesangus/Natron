@@ -316,6 +316,7 @@ public Q_SLOTS:
 
     void moveLiveSessionUsersHere();
     void moveGeoSpreadsheetHere();
+    void movePhotoLibraryHere();
 
     void moveAssetGalleryHere();
 

@@ -505,7 +505,12 @@ Crop::getPreferredMetadataAt(double time,
         metadata.setPixelAspectRatio(-1, par);
     }
     if ((pixelFormat.x2 > pixelFormat.x1) && (pixelFormat.y2 > pixelFormat.y1)) {
-        metadata.setOutputFormat(pixelFormat);
+        metadata.setDerivedOutputFormat(pixelFormat);
+        if (extent == eExtentFormat) {
+            metadata.setOutputFormatFromProject(false);
+        } else if (extent == eExtentProject) {
+            metadata.setOutputFormatFromProject(true);
+        }
     }
 
     return eStatusOK;

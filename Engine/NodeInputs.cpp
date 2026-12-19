@@ -1795,7 +1795,8 @@ Node::getInputNames(std::map<std::string, std::string> & inputNames) const
     QMutexLocker l(&_imp->inputsLabelsMutex);
     assert(inputs.size() == _imp->inputLabels.size());
     for (std::size_t i = 0; (i < inputs.size()) && (i < _imp->inputLabels.size()); ++i) {
-        if (inputs[i]) {
+        // A node outside the project is not in the file, so its name could never be resolved on load.
+        if (inputs[i] && inputs[i]->isPartOfProject()) {
             inputNames.insert(std::make_pair(_imp->inputLabels[i], inputs[i]->getScriptName_mt_safe()));
         }
     }

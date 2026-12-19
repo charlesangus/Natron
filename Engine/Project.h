@@ -204,16 +204,26 @@ public:
     void unregisterNodeId(const Node* node);
     void onNodeIdChanged(const NodePtr& node, const std::string& previousId);
 
+    /// Thrown by writeProjectFileAtomically with noReplace when filePath already exists.
+    struct FileExistsError
+        : public std::runtime_error {
+        using std::runtime_error::runtime_error;
+    };
+
     /**
      * @brief Writes a project file at filePath without ever leaving a partial one there:
      * writeArchive writes the whole archive to a new file in the same directory, beforeReplace
      * runs once it is complete and synced, then that file replaces filePath. When writeArchive
      * or the file system fails, filePath is left as it was and std::runtime_error is thrown
      * (or whatever writeArchive threw).
+     *
+     * With noReplace the file is published only if filePath does not exist at that moment, and
+     * FileExistsError is thrown when it does (or appears meanwhile); beforeReplace is not run.
      **/
     static void writeProjectFileAtomically(const QString& filePath,
                                            const std::function<void(Serialization::ZipOutput&)>& writeArchive,
-                                           const std::function<void()>& beforeReplace = std::function<void()>());
+                                           const std::function<void()>& beforeReplace = std::function<void()>(),
+                                           bool noReplace = false);
 
     /**
      * @brief Makes room for a save over filePath that keeps saveVersions versions: drops the
@@ -231,6 +241,13 @@ public:
     bool saveProject(const QString & path, const QString & name, QString* newFilePath);
 
     /**
+     * @brief Like saveProject() for a file that must not exist yet: never overwrites. When path + name
+     * exists, or is created by someone else during the save, nothing is written, *exists is set,
+     * no error dialog is shown and false is returned.
+     **/
+    bool saveNewProject(const QString& path, const QString& name, QString* newFilePath, bool* exists);
+
+    /**
      * @brief Saves the project. A periodic auto-save that finds another save running is skipped.
      * Any other save (by the user, a script, before closing or for a render process) that finds
      * a save running in another thread waits for it and then runs, so it is never dropped; on the
@@ -240,7 +257,7 @@ public:
      * is skipped once getSaveGeneration() has moved past it.
      **/
     bool saveProject_imp(const QString& path, const QString& name, bool autoSave, bool updateProjectProperties, QString* newFilePath = 0,
-                         std::optional<U64> requestedAtSaveGeneration = std::nullopt);
+                         std::optional<U64> requestedAtSaveGeneration = std::nullopt, bool noReplace = false, bool* exists = 0);
 
     /**
      * @brief Moves whenever a user save, a project load or a reset leaves nothing for an auto-save
@@ -306,6 +323,21 @@ public:
      * @brief Same as autoSave() but the auto-save is run in a separate thread instead.
      **/
     void triggerAutoSave();
+
+    /**
+     * @brief While one exists, triggerAutoSave() does nothing, so edits made meanwhile that are not
+     * the user's leave the project saved and unmodified. Main thread only.
+     **/
+    class AutoSaveSuppressor {
+    public:
+        explicit AutoSaveSuppressor(const ProjectPtr& project);
+        ~AutoSaveSuppressor();
+        AutoSaveSuppressor(const AutoSaveSuppressor&) = delete;
+        AutoSaveSuppressor& operator=(const AutoSaveSuppressor&) = delete;
+
+    private:
+        ProjectPtr _project;
+    };
 
     /**
      * @brief Returns the path to where the auto save files are stored on disk.
@@ -422,6 +454,33 @@ public:
     bool updateLayerUsersOf(const NodePtr& node);
 
     void setOrAddProjectFormat(const Format & frmt, bool skipAdd = false);
+
+    /**
+     * @brief Makes frmt the project format, adding it to the format list when it is new, and turns
+     * off the automatic setting of the format from the first Read. frmt takes the name of a known
+     * format of the same size and pixel aspect ratio. A format added here is automatic: the next
+     * call replaces it, unless a node's format choice has it selected or something else added the
+     * same format since. Main thread only.
+     **/
+    void setProjectFormat(const Format& frmt);
+
+    /**
+     * @brief The index in getAdditionalFormats() of the automatic format, see setProjectFormat(),
+     * or -1 when there is none.
+     **/
+    int getAutomaticFormatIndex() const;
+
+    /**
+     * @brief Makes f the automatic format, see setProjectFormat(), without selecting it. Does
+     * nothing when the project already holds f. Main thread only.
+     **/
+    void setAutomaticFormat(const Format& f);
+
+    /**
+     * @brief Takes the automatic format out of the list, unless it is selected in the project or
+     * a node or is not the last one. Main thread only.
+     **/
+    void dropAutomaticFormat();
 
     bool isAutoSetProjectFormatEnabled() const;
 
@@ -851,6 +910,13 @@ public:
     void toSerialization(Serialization::ProjectSerialization* serialization) const;
 
     /**
+     * @brief Sets a function every save runs on the project's serialization before it is written,
+     * for state that is on loan to a live object and must not reach the file. It may run on the
+     * saving thread. An empty function removes it.
+     **/
+    void setSerializationFilter(const std::function<void(Serialization::ProjectSerialization*)>& filter);
+
+    /**
      * @brief Restores the project from serialization, as loading a project file does once it
      * is read. name and path are the project file's.
      **/
@@ -992,6 +1058,19 @@ private:
     /*Returns the index of the format*/
     int tryAddProjectFormat(const Format & f, bool* existed);
 
+    // Returns the index of the format, or -1.
+    int findProjectFormat(const Format& f) const;
+
+    // Adds f as the automatic format or puts it in place of the one there is, and returns its index
+    // among all the formats. A format the project already holds is returned as it is.
+    int addAutomaticFormat(const Format& f);
+
+    // Whether a node's format choice has the automatic format selected.
+    bool isAutomaticFormatUsed() const;
+
+    // Puts every format in the format menus; a menu keeps its choice by name.
+    void refreshFormatEntries();
+
     void setProjectDefaultFormat(const Format & f);
 
     bool loadProjectInternal(const QString& path, const QString& name, const QString& source,
@@ -1006,7 +1085,7 @@ private:
                            const QString& filePath, bool isAutoSave, bool isUntitledAutosave, bool takeLock,
                            bool acceptUserInput, bool* mustSave);
 
-    QString saveProjectInternal(const QString & path, const QString & name, bool autosave, bool updateProjectProperties);
+    QString saveProjectInternal(const QString& path, const QString& name, bool autosave, bool updateProjectProperties, bool noReplace = false);
 
     void emitProjectNameChanged(const QString& filePath, bool modified);
 

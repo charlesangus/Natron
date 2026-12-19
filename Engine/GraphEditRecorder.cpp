@@ -218,6 +218,7 @@ projectDataOp(const Project& project)
     Serialization::SetProjectDataOp op;
     std::list<Format> formats;
     project.getAdditionalFormats(&formats);
+    const int automaticFormat = project.getAutomaticFormatIndex();
     op.formats.emplace();
     for (const Format& format : formats) {
         Serialization::FormatSerialization serialization;
@@ -227,6 +228,7 @@ projectDataOp(const Project& project)
         serialization.y2 = format.y2;
         serialization.pixelAspectRatio = format.getPixelAspectRatio();
         serialization.name = format.getName();
+        serialization.automatic = (int)op.formats->size() == automaticFormat;
         op.formats->push_back(serialization);
     }
     op.layers.emplace();

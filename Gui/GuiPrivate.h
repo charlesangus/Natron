@@ -104,6 +104,8 @@ public:
     ActionWithShortcut *actionSaveAs_project;
     ActionWithShortcut *actionExportAsGroup;
     ActionWithShortcut *actionSaveAndIncrementVersion;
+    ActionWithShortcut* actionVersionUpTake;
+    ActionWithShortcut* actionSaveAsTake;
     QAction* actionHostLiveSession;
     QAction* actionJoinLiveSession;
     QAction* actionLeaveLiveSession;
@@ -197,6 +199,7 @@ public:
     ProgressPanel* _progressPanel;
     SceneGraphPanel* _sceneGraphPanel;
     GeoSpreadsheetPanel* _geoSpreadsheetPanel;
+    PhotoLibraryPanel* _photoLibraryPanel;
     AssetGalleryPanel* _assetGalleryPanel;
     std::list<SceneGraphPanel*> _extraSceneGraphPanels;
     LiveSessionPresenceTracker* _liveSessionPresence;
@@ -357,6 +360,7 @@ public:
     void createLiveSessionUsersPanelGui();
     void createGeoSpreadsheetPanelGui();
 
+    void createPhotoLibraryPanelGui();
     void createAssetGalleryPanelGui();
 
     ///If there's only 1 non-floating pane in the main window, return it, otherwise returns NULL

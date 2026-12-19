@@ -856,7 +856,7 @@ LensDistortion::getPreferredMetadataAt(double time,
     Geometry geometry;
     getGeometry(time, view, true, &geometry);
     if (!geometry.output.isNull()) {
-        metadata.setOutputFormat(geometry.output);
+        metadata.setDerivedOutputFormat(geometry.output);
     }
     metadata.setPixelAspectRatio(-1, geometry.par);
 

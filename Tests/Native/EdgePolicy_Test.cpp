@@ -99,6 +99,7 @@
 #include "Engine/Nodes/Transform/STMap.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarp.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarpContext.h"
+#include "Engine/Nodes/Transform/StillsCrop.h"
 #include "Engine/Nodes/Transform/Transform.h"
 #include "Engine/Plugin.h"
 #include "Engine/Project.h"
@@ -575,6 +576,10 @@ buildMatrixRows()
     rows.push_back(sourceRow("AutoStraighten", PLUGINID_NATRON_AUTOSTRAIGHTEN, PLUGIN_MAJOR_NATRON_AUTOSTRAIGHTEN, ParityTolerance::make(1e-5, 1e-4), Oracle::Materialised, [](EdgePolicyTest& t, const NodePtr& b) -> NodePtr {
         NodePtr n = t.on(PLUGINID_NATRON_AUTOSTRAIGHTEN, PLUGIN_MAJOR_NATRON_AUTOSTRAIGHTEN, b);
         return orNull(n, n && setKnobValues(n, kAutoStraightenParamRotation, { 7. }) && setKnobValue(n, kAutoStraightenParamAutoCrop, std::string("off")));
+    }));
+    rows.push_back(sourceRow("StillsCrop", PLUGINID_NATRON_STILLSCROP, PLUGIN_MAJOR_NATRON_STILLSCROP, ParityTolerance::make(1e-5, 1e-4), Oracle::Materialised, [](EdgePolicyTest& t, const NodePtr& b) -> NodePtr {
+        NodePtr n = t.on(PLUGINID_NATRON_STILLSCROP, PLUGIN_MAJOR_NATRON_STILLSCROP, b);
+        return orNull(n, n && setKnobValues(n, kStillsCropParamRotation, { 7. }) && setKnobValues(n, kStillsCropParamAutoCrop, { 0. }));
     }));
     rows.push_back(sourceRow("SplineWarp", PLUGINID_NATRON_SPLINEWARP, PLUGIN_MAJOR_NATRON_SPLINEWARP, ParityTolerance::resampling(), Oracle::Materialised, [](EdgePolicyTest& t, const NodePtr& b) -> NodePtr {
         NodePtr n = t.withInputs(PLUGINID_NATRON_SPLINEWARP, PLUGIN_MAJOR_NATRON_SPLINEWARP, { { kSplineWarpInputSource, b } });

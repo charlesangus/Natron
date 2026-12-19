@@ -1,0 +1,191 @@
+"""USDSetAttribute's Mode: Add, Multiply and Remove change an attribute that matched prims already have.
+
+Graph: USDEditPrim (Define, schema Sphere, /ball) -> USDSetAttribute, with a Viewer on the latter.
+ 1. radius (double), Mode Add, Value 2: the composed radius downstream is the fallback 1 plus 2.
+ 2. Mode Multiply, Value 2: the composed radius is 1 times 2.
+ 3. Mode Remove: the Value knob is hidden and the composed radius is back at the fallback 1.
+ 4. A missing attribute in Mode Add fails with a message naming it while Ignore Missing is off, and
+    raises no error once it is on.
+ 5. Mode and Ignore Missing survive saving and reopening the project.
+
+Screenshots: usd-setattribute-modes-add.png (the node's knob page in Add mode).
+
+Usage: Tests/gui/run-gui-test.sh Tests/gui/usd_setattribute_modes.py
+"""
+import os
+import sys
+import traceback
+
+sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
+
+POLL_TIMEOUT_S = 40.0
+SETTLE_MS = 800
+STARTUP_TIMEOUT_S = 60.0
+PROJECT_NAME = "usd-setattribute-modes.ntpz"
+SPHERE_PRIM = "/ball"
+MISSING_ATTRIBUTE = "userProperties:missing"
+FALLBACK_RADIUS = 1.0
+
+try:
+    from PySide6.QtCore import QMetaObject, QRect
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit
+
+    import guitest as gt
+    from guitest import check, plugin_problem, report, require, run
+
+    def make(plugin_id, x, y):
+        node = app.createNode(plugin_id)
+        require(node is not None, "create " + plugin_id, plugin_problem(plugin_id))
+        node.setPosition(x, y)
+        return node
+
+    def param(node, name):
+        p = node.getParam(name)
+        require(p is not None, "%s has a %s parameter" % (node.getLabel(), name))
+        return p
+
+    def set_choice(p, entry_id):
+        for i in range(p.getNumOptions()):
+            if p.getOption(i) == entry_id:
+                p.setValue(i)
+                return True
+        return False
+
+    def selected(node, name):
+        p = node.getParam(name)
+        return p.getOption(p.get()) if p is not None else None
+
+    def radius_of(node):
+        try:
+            return node.scene().prim(SPHERE_PRIM).attribute("radius").get()
+        except Exception:
+            return None
+
+    def radius_is(node, expected):
+        value = radius_of(node)
+        return value is not None and abs(value - expected) < 1e-6
+
+    def node_graph_view():
+        views = [v for v in gt.widgets_of("NodeGraph") if v.isVisible()]
+        return views[0] if views else None
+
+    def panel_of(node):
+        label = node.getLabel()
+        for panel in gt.widgets_of("NodeSettingsPanel"):
+            if not panel.isVisible():
+                continue
+            for w in panel.findChildren(QLineEdit) + panel.findChildren(QLabel):
+                try:
+                    if w.text() == label:
+                        return panel
+                except RuntimeError:
+                    continue
+        return None
+
+    def open_panel(node):
+        graph = node_graph_view()
+        require(graph is not None, "the node graph is on screen")
+        gt.close_all_panels()
+        app.selectNode(node, True)
+        QMetaObject.invokeMethod(graph, "showSelectedNodeSettingsPanel")
+        ok = yield ("until", lambda: panel_of(node) is not None, POLL_TIMEOUT_S)
+        require(ok, "open %s's settings panel" % node.getLabel())
+        yield ("sleep", SETTLE_MS)
+
+    def panel_shot(name, panel):
+        QApplication.processEvents()
+        screen = QGuiApplication.primaryScreen().grabWindow(0)
+        rect = QRect(panel.mapToGlobal(panel.rect().topLeft()), panel.size())
+        rect = rect.intersected(QRect(0, 0, screen.width(), screen.height()))
+        path = os.path.join(gt.OUT, name)
+        if screen.copy(rect).save(path):
+            report("SHOT " + path)
+        else:
+            report("NOTE could not save screenshot " + path)
+
+    def steps():
+        viewer = app.getNode("Viewer1")
+        if viewer is None:
+            viewer = app.createNode("Viewer")
+        require(viewer is not None, "create the Viewer")
+        ok = yield ("until", gt.viewer_up, STARTUP_TIMEOUT_S)
+        require(ok, "the viewer is up")
+
+        define = make("USDEditPrim", 0, 0)
+        param(define, "mode").setValue(1)
+        param(define, "primPath").setValue(SPHERE_PRIM)
+        require(set_choice(param(define, "schema"), "Sphere"), "the Schema menu lists Sphere")
+        set_attr = make("USDSetAttribute", 0, 150)
+        require(set_attr.connectInput(0, define), "connect the Sphere prim to USDSetAttribute")
+        require(viewer.connectInput(0, set_attr), "view USDSetAttribute")
+
+        ok = yield ("until", lambda: radius_is(define, FALLBACK_RADIUS), POLL_TIMEOUT_S)
+        require(ok, "the defined Sphere reads its fallback radius (got %r)" % (radius_of(define),))
+
+        param(set_attr, "primPattern").setValue(SPHERE_PRIM)
+        param(set_attr, "attributeName").setValue("radius")
+        require(set_choice(param(set_attr, "valueType"), "double"), "Value Type lists double")
+        yield ("sleep", SETTLE_MS)
+        mode = param(set_attr, "mode")
+        ignore_missing = param(set_attr, "ignoreMissing")
+
+        gt.section("add")
+        require(set_choice(mode, "add"), "the Mode menu lists Add")
+        param(set_attr, "value").setValue(2.0)
+        ok = yield ("until", lambda: radius_is(set_attr, FALLBACK_RADIUS + 2.0), POLL_TIMEOUT_S)
+        check(ok, "Add 2 composes radius 3 downstream (got %r)" % (radius_of(set_attr),))
+        yield from open_panel(set_attr)
+        panel_shot("usd-setattribute-modes-add.png", panel_of(set_attr))
+
+        gt.section("multiply")
+        require(set_choice(mode, "multiply"), "the Mode menu lists Multiply")
+        ok = yield ("until", lambda: radius_is(set_attr, FALLBACK_RADIUS * 2.0), POLL_TIMEOUT_S)
+        check(ok, "Multiply by 2 composes radius 2 downstream (got %r)" % (radius_of(set_attr),))
+
+        gt.section("remove")
+        require(set_choice(mode, "remove"), "the Mode menu lists Remove")
+        ok = yield ("until", lambda: not param(set_attr, "value").getIsVisible(), POLL_TIMEOUT_S)
+        check(ok, "Remove hides the Value knob")
+        ok = yield ("until", lambda: radius_is(set_attr, FALLBACK_RADIUS), POLL_TIMEOUT_S)
+        check(ok, "Remove puts radius back at its fallback (got %r)" % (radius_of(set_attr),))
+
+        gt.section("missing attribute")
+        require(set_choice(mode, "add"), "back to Add")
+        ok = yield ("until", lambda: param(set_attr, "value").getIsVisible(), POLL_TIMEOUT_S)
+        check(ok, "Add shows the Value knob again")
+        param(set_attr, "attributeName").setValue(MISSING_ATTRIBUTE)
+        require(set_choice(param(set_attr, "valueType"), "double"), "Value Type is double")
+        ignore_missing.setValue(False)
+        ok = yield ("until", lambda: MISSING_ATTRIBUTE in gt.node_error(set_attr), POLL_TIMEOUT_S)
+        check(ok, "a missing attribute with Ignore Missing off names it in the error (%r)" % (gt.node_error(set_attr),))
+        ignore_missing.setValue(True)
+        ok = yield ("until", lambda: gt.node_error(set_attr) == "", POLL_TIMEOUT_S)
+        check(ok, "Ignore Missing on clears the error (%r)" % (gt.node_error(set_attr),))
+
+        gt.section("saved")
+        require(set_choice(mode, "multiply"), "pick Multiply to save")
+        yield ("sleep", SETTLE_MS)
+        set_attr_name = set_attr.getScriptName()
+        path = os.path.join(gt.OUT, PROJECT_NAME)
+        require(app.saveProjectAs(path), "save the project to " + path)
+        require(app.resetProject(), "reset the project")
+        yield ("sleep", SETTLE_MS)
+        reloaded = app.loadProject(path)
+        require(reloaded is not None, "reopen " + path)
+        ok = yield ("until", lambda: reloaded.getNode(set_attr_name) is not None, POLL_TIMEOUT_S)
+        require(ok, "the node is back after reopening")
+        yield ("sleep", 2 * SETTLE_MS)
+        back = reloaded.getNode(set_attr_name)
+        check(selected(back, "mode") == "multiply", "Mode survives the load (got %r)" % (selected(back, "mode"),))
+        check(back.getParam("ignoreMissing").get() is True, "Ignore Missing survives the load")
+        gt.finish()
+
+    run(steps())
+except Exception:
+    try:
+        check(False, "setup error: " + traceback.format_exc())
+        gt.finish()
+    except NameError:
+        traceback.print_exc()
+        os._exit(1)

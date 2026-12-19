@@ -25,6 +25,8 @@
 
 #include "USDSetAttribute.h"
 
+#include <algorithm>
+#include <climits>
 #include <string>
 #include <vector>
 
@@ -39,9 +41,11 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/SchemaKnobMapper.h"
 #include "Engine/Nodes/Scene/USDSetAttributeLookup.h"
+#include "Engine/Nodes/Scene/USDSetAttributeTweak.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
@@ -87,7 +91,70 @@ struct Target {
     bool uniform = false;
     // A primvar is authored as a one-element array when the prim's primvar of that name is array-typed.
     bool array = false;
+    // Outside Replace: the attribute's type in the input, which the layer authors.
+    PXR_NS::SdfValueTypeName type;
+    // Outside Replace, a primvar's interpolation, which the layer authors again.
+    PXR_NS::TfToken interpolation;
+    // Add and Multiply: the combined value at each of frames, which hold the first frame alone
+    // unless animated.
+    bool animated = false;
+    std::vector<double> frames;
+    std::vector<PXR_NS::VtValue> values;
 };
+
+// Why path cannot be tweaked: it lacks the attribute, or has no value of it.
+QString
+describeMissing(const PXR_NS::UsdStageRefPtr& stage,
+                const PXR_NS::SdfPath& path,
+                const std::string& attributeName)
+{
+    QString message = EffectInstance::tr("%1 has no %2 to tweak.")
+                          .arg(QString::fromStdString(path.GetString()))
+                          .arg(QString::fromStdString(attributeName));
+
+    // A path under an unloaded payload matches without its prim existing.
+    for (PXR_NS::SdfPath at = path; !at.IsEmpty() && !at.IsAbsoluteRootPath(); at = at.GetParentPath()) {
+        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(at);
+        if (!prim) {
+            continue;
+        }
+        if (prim.HasAuthoredPayloads() && !prim.IsLoaded()) {
+            message += QLatin1Char(' ') + EffectInstance::tr("It may be inside the unloaded payload of %1.").arg(QString::fromStdString(at.GetString()));
+        }
+        break;
+    }
+
+    return message;
+}
+
+// A uint is added to or multiplied by the knob's signed value, so a negative amount subtracts and
+// clamps at zero; Replace authors the value clamped at zero.
+void
+applyModeToValueKnob(const KnobIPtr& value,
+                     const std::string& builtType,
+                     USDSetAttribute::ModeEnum mode)
+{
+    if (!value) {
+        return;
+    }
+    value->setSecret(mode == USDSetAttribute::eModeRemove);
+    KnobInt* isInt = dynamic_cast<KnobInt*>(value.get());
+    if (isInt && (builtType == "uint")) {
+        const bool combining = (mode == USDSetAttribute::eModeAdd) || (mode == USDSetAttribute::eModeMultiply);
+        isInt->setMinimum(combining ? INT_MIN : 0);
+    }
+}
+
+// The amount Add and Multiply combine with: for a uint, the knob's signed value.
+PXR_NS::VtValue
+getCombineAmount(const SchemaKnobMapper::AttributeKnob& description,
+                 const KnobIPtr& value,
+                 double frame)
+{
+    KnobInt* isInt = (description.typeName == "uint") ? dynamic_cast<KnobInt*>(value.get()) : NULL;
+
+    return isInt ? PXR_NS::VtValue((int)isInt->getValueAtTime(frame)) : SchemaKnobMapper::getValue(description, value, frame);
+}
 } // anonymous namespace
 
 USDSetAttribute::USDSetAttribute(NodePtr node)
@@ -158,6 +225,43 @@ USDSetAttribute::initializeKnobs()
     page->addKnob(primvar);
     _primvar = primvar;
 
+    KnobChoicePtr mode = createKnob<KnobChoice>(tr("Mode"));
+    mode->setName(kUSDSetAttributeParamMode);
+    mode->setHintToolTip(tr("What the node does with the attribute on each matched prim. Add and Multiply take the "
+                            "numeric types only (int, uint, half, float, double and their vectors and colours), and "
+                            "combine with each prim's own value: the value it has in the input, its schema's "
+                            "fallback when nothing is authored. Bool, string, token and asset path "
+                            "attributes take only Replace and Remove."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("replace", tr("Replace").toStdString(),
+                                       tr("Sets the attribute to the Value, creating it on a prim that lacks it.").toStdString()));
+        options.push_back(ChoiceOption("add", tr("Add").toStdString(),
+                                       tr("Adds the Value to the prim's value, component by component. A negative "
+                                          "Value subtracts; a uint result below zero clamps at zero.")
+                                           .toStdString()));
+        options.push_back(ChoiceOption("multiply", tr("Multiply").toStdString(),
+                                       tr("Multiplies the prim's value by the Value, component by component.").toStdString()));
+        options.push_back(ChoiceOption("remove", tr("Remove").toStdString(),
+                                       tr("Blocks the attribute, so it reads as unauthored: its schema's fallback, or "
+                                          "no value for a custom attribute.")
+                                           .toStdString()));
+        mode->populateChoices(options);
+    }
+    mode->setDefaultValue((int)eModeReplace);
+    mode->setAnimationEnabled(false);
+    page->addKnob(mode);
+    _mode = mode;
+
+    KnobBoolPtr ignoreMissing = createKnob<KnobBool>(tr("Ignore Missing"));
+    ignoreMissing->setName(kUSDSetAttributeParamIgnoreMissing);
+    ignoreMissing->setHintToolTip(tr("Skips the matched prims that lack the attribute, in every mode. Off, Add, Multiply "
+                                     "and Remove fail on such a prim, and Replace creates the attribute on it."));
+    ignoreMissing->setDefaultValue(false);
+    ignoreMissing->setAnimationEnabled(false);
+    page->addKnob(ignoreMissing);
+    _ignoreMissing = ignoreMissing;
+
     rebuildValueKnob();
 } // USDSetAttribute::initializeKnobs
 
@@ -168,6 +272,28 @@ USDSetAttribute::getSelectedType() const
     const std::string selected = valueType ? valueType->getActiveEntry().id : std::string();
 
     return selected.empty() ? std::string(kDefaultValueType) : selected;
+}
+
+USDSetAttribute::ModeEnum
+USDSetAttribute::getMode() const
+{
+    KnobChoicePtr mode = _mode.lock();
+    const int index = mode ? mode->getValue() : (int)eModeReplace;
+
+    return ((index >= (int)eModeReplace) && (index <= (int)eModeRemove)) ? (ModeEnum)index : eModeReplace;
+}
+
+void
+USDSetAttribute::refreshValueKnobForMode()
+{
+    KnobIPtr value;
+    std::string builtType;
+    {
+        std::lock_guard<std::mutex> l(_lock);
+        value = _value;
+        builtType = _builtType;
+    }
+    applyModeToValueKnob(value, builtType, getMode());
 }
 
 void
@@ -194,7 +320,8 @@ USDSetAttribute::rebuildValueKnob()
     if (!value) {
         return;
     }
-    value->setHintToolTip(tr("The value to set, of the Value Type.").toStdString());
+    value->setHintToolTip(tr("The value to set, add or multiply by, of the Value Type.").toStdString());
+    applyModeToValueKnob(value, description.typeName, getMode());
     page->addKnob(value);
     {
         std::lock_guard<std::mutex> l(_lock);
@@ -229,6 +356,11 @@ USDSetAttribute::knobChanged(KnobI* k,
         // A lookup still running would replace the type the user just chose.
         ++_lookupGeneration;
         rebuildValueKnob();
+
+        return true;
+    }
+    if (k == _mode.lock().get()) {
+        refreshValueKnobForMode();
 
         return true;
     }
@@ -269,6 +401,7 @@ void
 USDSetAttribute::onKnobsLoaded()
 {
     rebuildValueKnob();
+    refreshValueKnobForMode();
 }
 
 void
@@ -345,11 +478,23 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
                              std::string* errorMessage)
 {
     const ScenePayload upstream = args.getInputScene(0);
+
+    // Taken before any knob is read, so that values combined under knobs an edit has since changed
+    // are not memoized under the edited key.
+    SceneLayerMemo::Key layerKey;
+    if (!getSceneLayerKey(SceneLayerReads(), &layerKey, errorMessage)) {
+        return eStatusFailed;
+    }
+
     const std::string pattern = _primPattern.getExpression();
     KnobStringPtr nameKnob = _attributeName.lock();
     KnobBoolPtr primvarKnob = _primvar.lock();
+    KnobBoolPtr ignoreMissingKnob = _ignoreMissing.lock();
     std::string name = nameKnob ? QString::fromStdString(nameKnob->getValue()).trimmed().toStdString() : std::string();
     const bool primvar = primvarKnob && primvarKnob->getValue();
+    const bool ignoreMissing = ignoreMissingKnob && ignoreMissingKnob->getValue();
+    const ModeEnum mode = getMode();
+    const bool combining = (mode == eModeAdd) || (mode == eModeMultiply);
     SchemaKnobMapper::AttributeKnob description;
     KnobIPtr value;
     {
@@ -365,7 +510,7 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
 
         return eStatusFailed;
     }
-    if (upstream.isEmpty() || PrimSelector::isBlank(pattern) || name.empty() || !value) {
+    if (upstream.isEmpty() || PrimSelector::isBlank(pattern) || name.empty() || (!value && (mode != eModeRemove))) {
         *outputScene = upstream;
         clearPersistentMessage(false);
 
@@ -384,9 +529,25 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
 
         return eStatusFailed;
     }
-    const PXR_NS::SdfValueTypeName scalarType = SchemaKnobMapper::getValueTypeName(description);
+    const PXR_NS::SdfValueTypeName scalarType = value ? SchemaKnobMapper::getValueTypeName(description) : PXR_NS::SdfValueTypeName();
+    const QString attributeText = QString::fromStdString(attributeName);
+    const bool valueAnimated = value && SceneNodeAuthoring::isAnimated(value);
+    std::vector<double> sampleFrames;
+    {
+        SceneLayerEdit range;
+        range.firstFrame = layerKey.firstFrame;
+        range.lastFrame = layerKey.lastFrame;
+        sampleFrames = SceneNodeAuthoring::getSampleFrames(range);
+    }
+    const USDSetAttributeTweak::Op op = (mode == eModeMultiply) ? USDSetAttributeTweak::Op::Multiply : USDSetAttributeTweak::Op::Add;
 
     std::vector<Target> targets;
+    QStringList failures;
+    QStringList clampedPrims;
+    // A uniform attribute still reads a varying value, at the first frame.
+    bool readsVaryingValue = false;
+    // Every input value the layer combines, so that the layer follows them and nothing else upstream.
+    ContentHasher existingValues;
     USDSetAttributeLookup::Result existing;
     SceneNodeAuthoring::PatternMatches found;
     {
@@ -413,33 +574,115 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
         for (const PXR_NS::SdfPath& path : matches) {
             Target target;
             target.path = path;
+            const QString primText = QString::fromStdString(path.GetString());
             const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
             const PXR_NS::UsdPrimDefinition::Attribute defined = prim ? prim.GetPrimDefinition().GetAttributeDefinition(token) : PXR_NS::UsdPrimDefinition::Attribute();
+            const PXR_NS::UsdAttribute present = prim ? prim.GetAttribute(token) : PXR_NS::UsdAttribute();
+            if (!present) {
+                if (ignoreMissing) {
+                    continue;
+                }
+                if (mode != eModeReplace) {
+                    failures += describeMissing(stage, path, attributeName);
+                    continue;
+                }
+            }
             if (primvar && !defined) {
-                const PXR_NS::UsdAttribute present = prim ? prim.GetAttribute(token) : PXR_NS::UsdAttribute();
                 target.array = present && present.GetTypeName().IsArray();
             }
-            if (defined) {
+            if (defined && (mode == eModeReplace)) {
                 target.array = primvar && defined.GetTypeName().IsArray();
                 const PXR_NS::SdfValueTypeName authoredType = target.array ? scalarType.GetArrayType() : scalarType;
                 // An opinion of another type than the schema's would not compose as the schema's attribute.
                 if (defined.GetTypeName() != authoredType) {
-                    *errorMessage = tr("%1 on %2 is a %3 attribute of its schema, not a %4 one.")
-                                        .arg(QString::fromStdString(attributeName))
-                                        .arg(QString::fromStdString(path.GetString()))
-                                        .arg(QString::fromStdString(defined.GetTypeName().GetAsToken().GetString()))
-                                        .arg(QString::fromStdString(authoredType.GetAsToken().GetString()))
-                                        .toStdString();
-                    setPersistentMessage(eMessageTypeError, *errorMessage);
-
-                    return eStatusFailed;
+                    failures += tr("%1 on %2 is a %3 attribute of its schema, not a %4 one.")
+                                    .arg(attributeText)
+                                    .arg(primText)
+                                    .arg(QString::fromStdString(defined.GetTypeName().GetAsToken().GetString()))
+                                    .arg(QString::fromStdString(authoredType.GetAsToken().GetString()));
+                    continue;
                 }
                 target.custom = false;
                 target.uniform = (defined.GetVariability() == PXR_NS::SdfVariabilityUniform);
             }
+            if (mode != eModeReplace) {
+                target.type = present.GetTypeName();
+                target.custom = present.IsCustom();
+                target.uniform = (present.GetVariability() == PXR_NS::SdfVariabilityUniform);
+                if (primvar) {
+                    const PXR_NS::UsdGeomPrimvar existingPrimvar(present);
+                    target.interpolation = existingPrimvar ? existingPrimvar.GetInterpolation() : PXR_NS::UsdGeomTokens->constant;
+                }
+            }
+            if (combining) {
+                const PXR_NS::SdfValueTypeName presentType = present.GetTypeName();
+                const PXR_NS::SdfValueTypeName presentElementType = (primvar && presentType.IsArray()) ? presentType.GetScalarType() : presentType;
+                if (presentElementType != scalarType) {
+                    failures += tr("%1 on %2 is a %3 attribute, but the Value Type is %4.")
+                                    .arg(attributeText)
+                                    .arg(primText)
+                                    .arg(QString::fromStdString(presentElementType.GetAsToken().GetString()))
+                                    .arg(QString::fromStdString(scalarType.GetAsToken().GetString()));
+                    continue;
+                }
+                const bool varying = valueAnimated || present.ValueMightBeTimeVarying();
+                readsVaryingValue = readsVaryingValue || varying;
+                target.animated = varying && !target.uniform;
+                target.frames = target.animated ? sampleFrames : std::vector<double>(1, layerKey.firstFrame);
+                bool missing = false;
+                bool failed = false;
+                bool clamped = false;
+                for (double frame : target.frames) {
+                    PXR_NS::VtValue current;
+                    if (!present.Get(&current, PXR_NS::UsdTimeCode(SceneOps::frameToTimeCode(upstream, frame, layerKey.framesPerSecond))) || current.IsEmpty()) {
+                        missing = true;
+                        break;
+                    }
+                    existingValues.appendU64((U64)current.GetHash());
+                    PXR_NS::VtValue combined;
+                    std::string error;
+                    bool clampedAtFrame = false;
+                    const PXR_NS::VtValue amount = getCombineAmount(description, value, frame);
+                    const bool combinedOk = (primvar && target.type.IsArray())
+                        ? USDSetAttributeTweak::combineArray(op, current, amount, &combined, &error, &clampedAtFrame)
+                        : USDSetAttributeTweak::combine(op, current, amount, &combined, &error, &clampedAtFrame);
+                    if (!combinedOk) {
+                        // combine's error names C++ types; the attribute's USD type reads better.
+                        failures += ((op == USDSetAttributeTweak::Op::Add) ? tr("%1 on %2 is a %3 attribute, which cannot be added to.")
+                                                                           : tr("%1 on %2 is a %3 attribute, which cannot be multiplied."))
+                                        .arg(attributeText)
+                                        .arg(primText)
+                                        .arg(QString::fromStdString(target.type.GetAsToken().GetString()));
+                        failed = true;
+                        break;
+                    }
+                    clamped = clamped || clampedAtFrame;
+                    target.values.push_back(combined);
+                }
+                if (missing) {
+                    if (!ignoreMissing) {
+                        failures += describeMissing(stage, path, attributeName);
+                    }
+                    continue;
+                }
+                if (failed) {
+                    continue;
+                }
+                if (clamped) {
+                    clampedPrims += primText;
+                }
+            }
             targets.push_back(target);
         }
-        existing = USDSetAttributeLookup::lookup(stage, matches, name, primvar);
+        if (mode == eModeReplace) {
+            existing = USDSetAttributeLookup::lookup(stage, matches, name, primvar);
+        }
+    }
+    if (!failures.isEmpty()) {
+        *errorMessage = failures.join(QLatin1Char('\n')).toStdString();
+        setPersistentMessage(eMessageTypeError, *errorMessage);
+
+        return eStatusFailed;
     }
     QStringList warnings;
     const std::string referenceWarnings = SceneNodeAuthoring::describeReferenceWarnings(found);
@@ -447,7 +690,6 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
         warnings += QString::fromStdString(referenceWarnings);
     }
     if (existing.found) {
-        const QString attributeText = QString::fromStdString(attributeName);
         const QString chosenText = QString::fromStdString(scalarType.GetAsToken().GetString());
         const QString existingType = QString::fromStdString(existing.typeName);
         const QString primText = QString::fromStdString(existing.primPath);
@@ -465,26 +707,42 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
                             .arg(QString::fromStdString(existing.conflictPath));
         }
     }
+    if (!clampedPrims.isEmpty()) {
+        warnings += tr("%1 went outside the uint range and was clamped to it on %2.").arg(attributeText).arg(clampedPrims.join(QString::fromUtf8(", ")));
+    }
     if (targets.empty()) {
         *outputScene = upstream;
-        setPersistentMessage(eMessageTypeWarning,
-                             SceneNodeAuthoring::describeNoMatch(pattern, found, tr("the scene is passed through unchanged").toStdString()));
+        if (found.paths.empty()) {
+            setPersistentMessage(eMessageTypeWarning,
+                                 SceneNodeAuthoring::describeNoMatch(pattern, found, tr("the scene is passed through unchanged").toStdString()));
+        } else if (warnings.isEmpty()) {
+            clearPersistentMessage(false);
+        } else {
+            setPersistentMessage(eMessageTypeWarning, warnings.join(QLatin1Char('\n')).toStdString());
+        }
 
         return eStatusOK;
     }
 
-    const bool animated = SceneNodeAuthoring::isAnimated(value);
+    bool anyAnimated = ((mode == eModeReplace) && valueAnimated) || readsVaryingValue;
     ContentHasher facts;
     SceneNodeAuthoring::appendUpstreamMetadata(upstream, &facts);
+    facts.appendU64((U64)mode);
+    facts.appendBool(ignoreMissing);
     facts.appendU64(targets.size());
     for (const Target& target : targets) {
         facts.appendString(target.path.GetString());
         facts.appendBool(target.custom);
         facts.appendBool(target.uniform);
         facts.appendBool(target.array);
+        facts.appendString(target.type.GetAsToken().GetString());
+        facts.appendString(target.interpolation.GetString());
+        facts.appendBool(target.animated);
+        anyAnimated = anyAnimated || target.animated;
     }
-    SceneLayerMemo::AuthorFunc author = [targets, name, attributeName, primvar, scalarType, description, value, animated](const SceneLayerEdit& edit,
-                                                                                                                          std::string* error) {
+    facts.appendU64(existingValues.finalize());
+    SceneLayerMemo::AuthorFunc author = [targets, name, attributeName, primvar, mode, scalarType, description, value, valueAnimated](const SceneLayerEdit& edit,
+                                                                                                                                     std::string* error) {
         PXR_NS::UsdStageRefPtr stage = SceneNodeAuthoring::openLayerStage(edit, error);
         if (!stage) {
             if (error->empty()) {
@@ -493,21 +751,49 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
 
             return false;
         }
+        const PXR_NS::TfToken token(attributeName);
         for (const Target& target : targets) {
-            const auto valueAt = [&description, &value, &target](double frame) {
-                const PXR_NS::VtValue scalar = SchemaKnobMapper::getValue(description, value, frame);
-
-                return target.array ? toOneElementArray(scalar) : scalar;
-            };
             const PXR_NS::UsdPrim prim = stage->OverridePrim(target.path);
             PXR_NS::UsdAttribute attribute;
-            if (prim && primvar) {
-                attribute = PXR_NS::UsdGeomPrimvarsAPI(prim).CreatePrimvar(PXR_NS::TfToken(name), target.array ? scalarType.GetArrayType() : scalarType, PXR_NS::UsdGeomTokens->constant).GetAttr();
-            } else if (prim) {
-                attribute = prim.CreateAttribute(PXR_NS::TfToken(attributeName), scalarType, target.custom,
-                                                 target.uniform ? PXR_NS::SdfVariabilityUniform : PXR_NS::SdfVariabilityVarying);
+            bool authored = false;
+            if (mode == eModeRemove) {
+                attribute = prim ? prim.CreateAttribute(token, target.type, target.custom,
+                                                        target.uniform ? PXR_NS::SdfVariabilityUniform : PXR_NS::SdfVariabilityVarying)
+                                 : PXR_NS::UsdAttribute();
+                if (attribute) {
+                    attribute.Block();
+                    authored = true;
+                }
+            } else if (mode != eModeReplace) {
+                if (prim && primvar) {
+                    attribute = PXR_NS::UsdGeomPrimvarsAPI(prim).CreatePrimvar(PXR_NS::TfToken(name), target.type, target.interpolation).GetAttr();
+                } else if (prim) {
+                    attribute = prim.CreateAttribute(token, target.type, target.custom,
+                                                     target.uniform ? PXR_NS::SdfVariabilityUniform : PXR_NS::SdfVariabilityVarying);
+                }
+                // The layer's frames are the ones the values were read at, unless an edit to the
+                // project range landed since, which leaves this layer unmemoized.
+                const auto valueAt = [&target](double frame) {
+                    std::size_t i = (std::size_t)(std::lower_bound(target.frames.begin(), target.frames.end(), frame) - target.frames.begin());
+
+                    return target.values[std::min(i, target.values.size() - 1)];
+                };
+                authored = SceneNodeAuthoring::authorValue(attribute, edit, target.animated, valueAt);
+            } else {
+                const auto valueAt = [&description, &value, &target](double frame) {
+                    const PXR_NS::VtValue scalar = SchemaKnobMapper::getValue(description, value, frame);
+
+                    return target.array ? toOneElementArray(scalar) : scalar;
+                };
+                if (prim && primvar) {
+                    attribute = PXR_NS::UsdGeomPrimvarsAPI(prim).CreatePrimvar(PXR_NS::TfToken(name), target.array ? scalarType.GetArrayType() : scalarType, PXR_NS::UsdGeomTokens->constant).GetAttr();
+                } else if (prim) {
+                    attribute = prim.CreateAttribute(token, scalarType, target.custom,
+                                                     target.uniform ? PXR_NS::SdfVariabilityUniform : PXR_NS::SdfVariabilityVarying);
+                }
+                authored = SceneNodeAuthoring::authorValue(attribute, edit, valueAnimated && !target.uniform, valueAt);
             }
-            if (!SceneNodeAuthoring::authorValue(attribute, edit, animated && !target.uniform, valueAt)) {
+            if (!authored) {
                 *error = tr("USD could not author %1 on %2.")
                              .arg(QString::fromStdString(attributeName))
                              .arg(QString::fromStdString(target.path.GetString()))
@@ -520,12 +806,16 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
         return true;
     };
 
-    // Of the input, the layer reads only the metadata, the prims it edits and their schemas' say on
-    // the attribute.
+    // Of the input, the layer reads only the metadata, the prims it edits, their schemas' say on
+    // the attribute and, to add or multiply, the attribute's values, all of which facts hashes.
     SceneLayerReads reads;
     reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
     reads.factsDigest = facts.finalize();
-    reads.frameRange = animated;
+    reads.frameRange = anyAnimated;
+    if (combining) {
+        reads.valuesRead = true;
+        reads.valuesReadUnder = layerKey;
+    }
     if (!emitSceneLayer(upstream, reads, author, outputScene, errorMessage)) {
         setPersistentMessage(eMessageTypeError, *errorMessage);
 

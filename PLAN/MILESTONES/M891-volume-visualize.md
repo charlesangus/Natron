@@ -21,14 +21,14 @@ Adds a general `VolumeVisualize` node in the VDB group that draws a slice plane,
 - An empty grid: nothing drawn, no error.
 
 ## Phase 891.1: Engine and node
-- [ ] M891.P1.T1 — VolumeGuides engine
+- [x] M891.P1.T1 — VolumeGuides engine
   - files: `Engine/Geo/VolumeGuides.{h,cpp}` (new, generalised from `Engine/Nodes/Pyro/PyroGuides.cpp`), `Tests/Native/VolumeGuides_Test.cpp` (new)
   - approach:
     - Take `GeoVDBGridBaseConstPtr` and settings, with no solver types.
     - Old gtest: `INSTANTIATE_TEST_CASE_P` only; no `GTEST_SKIP`; no `ASSERT_TRUE(ptr)`.
   - verify: each mode gives the expected primitive and point counts for a known 16³ grid.
   - size: M
-- [ ] M891.P1.T2 — VolumeVisualize node
+- [x] M891.P1.T2 — VolumeVisualize node
   - files: `Engine/Nodes/Geometry/VolumeVisualize.{h,cpp,reg.inc}` (new), docs, `Tests/gui/m891_volume_visualize.py` (new)
   - approach: Pass the input through and add guide geometry; Guides Only drops the input. Labels are the readable script names.
   - verify: under Xvfb, a VDBRead fixture's slice, vectors and bounds show in the viewer. Screenshots go to the user.
@@ -38,3 +38,4 @@ Adds a general `VolumeVisualize` node in the VDB group that draws a slice plane,
 
 ## Decisions
 - 2026-12-19: T1+T2 implemented in 11cda38ea6 (milestone/m891-volume-visualize); gate 1 running. Implementer choices: Plane Offset is 0–1 across the active voxel range; several grids are offset side by side along X; guides carry `guideGrid` (points) and `name` (prims) with the grid name; level sets ignore Range and centre the band on the ramp; Plane mode includes inactive voxels at the background value; unsupported value types draw Bounds only with a warning. Ramp painter copied from PyroBakeVolume (anonymous namespace; PyroBakeVolume is deleted later).
+- 2026-12-19: Codex round 1 (6 findings) all fixed; gate 4 (0aed465370) green: full ctest + m891_volume_visualize. PR #723 ready; screenshots sent to the user (approval collected at the F35 UAT if not before).

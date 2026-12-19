@@ -181,6 +181,12 @@ jobs:
           set -euo pipefail
           shellcheck tools/ci/check_kernel_fma.sh
 
+      - name: Run shellcheck on tools/docs
+        shell: bash
+        run: |
+          set -euo pipefail
+          shellcheck tools/docs/*.sh tools/docs/screenshots/*.sh
+
       - name: Check Slang and glslang pins match local image
         shell: bash
         run: |
@@ -211,3 +217,23 @@ jobs:
         run: |
           set -euo pipefail
           tools/ci/check_kernel_fma.sh
+
+  docs:
+    name: Docs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@v5.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@v6.3.0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: docs/user/requirements.txt
+
+      - name: Build docs strictly
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools/docs/build.sh --out build/docs/site

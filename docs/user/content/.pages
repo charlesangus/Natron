@@ -1,0 +1,6 @@
+nav:
+  - index.md
+  - Getting Started: getting-started
+  - Reference: reference
+  - Python: python
+  - Releases: releases.md

@@ -1314,6 +1314,26 @@ NetworkNode::connectionCheckReason(ConnectionCheckEnum check)
     return std::string();
 }
 
+bool
+NetworkNode::refusesInputNode(int /*inputNb*/,
+                              const Node& upstream,
+                              std::string* reason) const
+{
+    // An Input of a builder is the one non-network node that stands in for a network node's
+    // output; checkGroupInputConnection() judges which ports it feeds.
+    if ((upstream.getPluginID() == PLUGINID_NATRON_INPUT) || dynamic_cast<const NetworkNode*>(upstream.getEffectInstance().get())) {
+        return false;
+    }
+    if (upstream.getEffectiveOutputDataKind() != eDataKindNetwork) {
+        return false;
+    }
+    if (reason) {
+        *reason = tr("it takes network nodes of its own kind only").toStdString();
+    }
+
+    return true;
+}
+
 StatusEnum
 NetworkNode::render(const RenderActionArgs& /*args*/)
 {

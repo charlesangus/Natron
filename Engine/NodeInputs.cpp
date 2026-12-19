@@ -1087,8 +1087,26 @@ Node::canConnectInput(const NodePtr& input,
         return eCanConnectInput_incompatiblePorts;
     }
 
+    if (refusesInputNode(input, inputNumber)) {
+        return eCanConnectInput_refusedNode;
+    }
+
     return eCanConnectInput_ok;
 } // Node::canConnectInput
+
+bool
+Node::refusesInputNode(const NodePtr& input,
+                       int inputNumber,
+                       std::string* reason) const
+{
+    // Not getInput(): it would follow an Input of a builder out to what feeds the builder.
+    NodePtr source = input;
+    while (source && (source->getPluginID() == PLUGINID_NATRON_DOT)) {
+        source = source->getRealInput(0);
+    }
+
+    return source && _imp->effect->refusesInputNode(inputNumber, *source, reason);
+}
 
 bool
 Node::connectInput(const NodePtr & input,

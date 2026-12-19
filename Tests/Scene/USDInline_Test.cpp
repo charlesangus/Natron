@@ -25,6 +25,8 @@
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
+#include <pxr/usd/usdGeom/cube.h>
+
 #include "Global/Macros.h"
 
 #include <list>
@@ -42,6 +44,7 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
@@ -401,7 +404,7 @@ TEST_F(USDInlineTest, TheTextsLayerMetadataIsKeptAndTheRestComesFromTheInput)
     ASSERT_TRUE(bool(layer));
     EXPECT_EQ(1., layer->GetField(PXR_NS::SdfPath::AbsoluteRootPath(), PXR_NS::UsdGeomTokens->metersPerUnit).Get<double>());
     EXPECT_TRUE(layer->HasTimeCodesPerSecond());
-    EXPECT_EQ(SceneNodeAuthoring::getTimeCodesPerSecond(payload), layer->GetTimeCodesPerSecond());
+    EXPECT_EQ(payload.getMetadata().timeCodesPerSecond, layer->GetTimeCodesPerSecond());
     EXPECT_TRUE(layer->HasField(PXR_NS::SdfPath::AbsoluteRootPath(), PXR_NS::UsdGeomTokens->upAxis));
 }
 

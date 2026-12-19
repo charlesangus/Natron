@@ -34,7 +34,7 @@ A USDMaterialSettings node authors renderer material settings as `config:moonray
   - size: L
 
 ## Phase 948.2: The node
-- [ ] M948.P2.T1 — Add the USDMaterialSettings node
+- [x] M948.P2.T1 — Add the USDMaterialSettings node
   - files: Engine/Nodes/Scene/USDMaterialSettings.{h,cpp,reg.inc} (new)
   - approach: model it on USDShaderTweak: Material Pattern with an isMaterial filter through SceneNodeAuthoring::matchPattern; a warning when nothing matches; PLUGIN_GROUP_USD_MATERIALS; `NATRON_NATIVE_NODE` reg.inc. Build a MoonRay group and a Cycles group from the MaterialSettings tables. Each setting is an enable toggle plus a value on one row. Script names are camelCase and labels match them (castsCaustics → "Casts Caustics", normalAAStrategy, materialLabel for `label`, displacementMethod, passId, ...). Animation off. For each enabled setting, author `config:<renderer>:<key>` with the table's USD type (token for Cycles enums, int for MoonRay enums) as an over in the node's layer; disabled settings author nothing. Tooltips come from the table.
   - verify: syntax-check
@@ -81,3 +81,4 @@ A USDMaterialSettings node authors renderer material settings as `config:moonray
 - 2026-12-19 — (user) On MoonRay layer, mix and switch materials, the filter pushes each setting into every base material underneath instead of letting hdMoonray reject it.
 - 2026-12-19 — (user) Geometry-level renderer settings (ray visibility, side type, mesh resolution and the like) become a second F26 member before the next F26 UAT round. Filed to the inbox, not part of this milestone.
 - 2026-12-19 — MoonRay material classes in moonray.json number 23, not 22. `dwaBaseOnly` means "not on every material class" (HairDiffuseMaterial has casts_caustics too), so the filter checks the class it reaches. MoonRay `priority` (0–10) and `normal_AA_dial` (0–2) slider ranges are display ranges only, since the manifest has no range data.
+- 2026-12-19 — Override toggles follow the existing `AuthoredKnobSet` convention (`<scriptName>Authored`, as in USDEditPrim and USDConfigureLayer), not `...Enable`. Editing a value turns its toggle on. Node label `USDMaterialSettings`, like the other USD nodes.

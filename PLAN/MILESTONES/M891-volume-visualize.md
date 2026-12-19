@@ -35,3 +35,6 @@ Adds a general `VolumeVisualize` node in the VDB group that draws a slice plane,
   - size: M
 
 **Verification gate:** full ctest green including `VolumeGuides_Test`; `Tests/gui/m891_volume_visualize.py` passes under Xvfb; screenshots approved.
+
+## Decisions
+- 2026-12-19: T1+T2 implemented in 11cda38ea6 (milestone/m891-volume-visualize); gate 1 running. Implementer choices: Plane Offset is 0–1 across the active voxel range; several grids are offset side by side along X; guides carry `guideGrid` (points) and `name` (prims) with the grid name; level sets ignore Range and centre the band on the ramp; Plane mode includes inactive voxels at the background value; unsupported value types draw Bounds only with a warning. Ramp painter copied from PyroBakeVolume (anonymous namespace; PyroBakeVolume is deleted later).

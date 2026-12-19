@@ -20,7 +20,7 @@ Adds general `VolumeBlur` and `VolumeSharpen` geometry nodes for any VDB, built 
 - An empty grid: passes through.
 
 ## Phase 888.1: Filters and nodes
-- [ ] M888.P1.T1 — Sparse filter kernels
+- [x] M888.P1.T1 — Sparse filter kernels
   - files: `Engine/Geo/Sparse/SparseTileFilter.{h,cpp}`, `Engine/Gpu/Kernels/sparse_filter.{slang,cmake}` (new), `Tests/Native/SparseTileFilter_Test.cpp` (new)
   - approach:
     - Blur over tiles using the 27-neighbour table (`SparseTileFieldGpu.h:122`). Sharpen is v + amount·(v − blur(v)), gated by the threshold.
@@ -31,7 +31,7 @@ Adds general `VolumeBlur` and `VolumeSharpen` geometry nodes for any VDB, built 
     - Results across a tile seam equal a dense reference.
     - GPU matches CPU.
   - size: M
-- [ ] M888.P1.T2 — VolumeBlur and VolumeSharpen nodes
+- [x] M888.P1.T2 — VolumeBlur and VolumeSharpen nodes
   - files: `Engine/Nodes/Geometry/VolumeBlur.{h,cpp,reg.inc}`, `VolumeSharpen.{h,cpp,reg.inc}` (new), docs, `Tests/Native/VolumeFilterNodes_Test.cpp` (new)
   - approach:
     - The pipeline is VDB → tiles (`SparseTileVDB`) → filter → VDB, keeping name, class and transform. Labels are the readable script names.
@@ -44,3 +44,4 @@ Adds general `VolumeBlur` and `VolumeSharpen` geometry nodes for any VDB, built 
 ## Decisions
 - 2026-12-18 (PM): implementer's open points settled. Sharpen also refuses SDF grids (sharpening breaks a distance field as blur does). Blur grows the active region by radius × iterations; sharpen keeps the input's active tiles. A Filter Type knob (Box/Gaussian, default Gaussian) is added beyond the scope list. Amount may go negative (blurs instead), as documented. The nodes run on the CPU for now; the GPU kernels are exercised by the parity test and by M889 - Pyro Sharpen And Speed Limit Microsolvers inside the solver. The filter's sparse field also allocates velocity storage (unmeasured memory cost): a follow-up is filed to the inbox.
 - 2026-12-18: P1 (T1+T2) committed as 6c369c2f3a on milestone/m888-volume-blur-and-sharpen; gate pending.
+- 2026-12-19: gate 4 (run 50464495880, aa897a900e) green: full ctest (MoonRay deep flake passed on retry), f22_vdb_menu and node_icons_present PASS.

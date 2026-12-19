@@ -32,13 +32,13 @@ PROP_ID = "natronPluginID"
 PROP_GROUPING = "natronGrouping"
 
 KNOWN_MISSING = frozenset({
-    "AddLayers", "AppendClip", "Cryptomatte", "LoopBegin", "LoopEnd", "MetadataCompare", "MetadataContribute", "MetadataCopy", "MetadataModify",
-    "MetadataRemove", "MetadataTimeCode", "MetadataView", "OCIOCDLTransform", "OCIOColorSpace",
-    "OCIODisplay", "OCIOFileTransform", "OCIOLookTransform", "Read", "RemoveLayers", "Shuffle",
-    "ShuffleCopy", "TypedPassthrough", "VDBAnalysis", "VDBCombine", "VDBConvert", "VDBFromParticles",
-    "VDBFromPolygons", "VDBRead", "VDBRename", "VDBResample", "VDBReshapeSDF", "VDBSmoothSDF",
-    "VDBWrite", "VolumeBlur", "VolumeRasterizeAttributes", "VolumeSharpen", "VolumeWrangle",
-    "PyroBakeVolume", "PyroPostProcess", "PyroSolver", "PyroSource",
+    "AddLayers", "AppendClip", "Cryptomatte", "LoopBegin", "LoopEnd", "MetadataCompare", "MetadataContribute",
+    "MetadataCopy", "MetadataModify", "MetadataRemove", "MetadataTimeCode", "MetadataView", "OCIOCDLTransform",
+    "OCIOColorSpace", "OCIODisplay", "OCIOFileTransform", "OCIOLookTransform", "PyroBakeVolume", "PyroPostProcess",
+    "PyroSolver", "PyroSource", "Read", "RemoveLayers", "Shuffle", "ShuffleCopy", "TypedPassthrough", "VDBAnalysis",
+    "VDBCombine", "VDBConvert", "VDBFromParticles", "VDBFromPolygons", "VDBRead", "VDBRename", "VDBResample",
+    "VDBReshapeSDF", "VDBSmoothSDF", "VDBWrite", "VolumeBlur", "VolumeRasterizeAttributes", "VolumeSharpen",
+    "VolumeVisualize", "VolumeWrangle",
 })
 
 # These register through a shader layout or a getPluginID() override, not a NodeSpec.

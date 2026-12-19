@@ -59,10 +59,14 @@ pyroIsMicrosolverChainNode(const Node& node)
 }
 
 bool
-PyroMicrosolverNode::refusesInputNode(int /*inputNb*/,
+PyroMicrosolverNode::refusesInputNode(int inputNb,
                                       const Node& upstream,
                                       std::string* reason) const
 {
+    // Geometry side inputs take ordinary geometry nodes; the port and data-kind checks judge them.
+    if (getInputDataKind(inputNb) != eDataKindNetwork) {
+        return false;
+    }
     if (pyroIsMicrosolverChainNode(upstream)) {
         return false;
     }

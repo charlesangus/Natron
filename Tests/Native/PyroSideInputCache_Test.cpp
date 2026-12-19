@@ -398,6 +398,17 @@ protected:
     }
 };
 
+TEST_F(PyroSideInputCacheTest, ASideInputTakesAGeometryNodeWhileTheNetworkInputRefusesIt)
+{
+    NodePtr volume = createNode(QString::fromUtf8(kPyroSideTestStaticVolumeID));
+    NodePtr microsolver = createNode(QString::fromUtf8(kPyroSideTestMicrosolverID));
+    ASSERT_TRUE(volume != nullptr);
+    ASSERT_TRUE(microsolver != nullptr);
+
+    EXPECT_EQ(Node::eCanConnectInput_ok, microsolver->canConnectInput(volume, kSideInput));
+    EXPECT_EQ(Node::eCanConnectInput_refusedNode, microsolver->canConnectInput(volume, 0));
+}
+
 TEST_F(PyroSideInputCacheTest, AStaticSideInputConvertsOnceOverTenFramesOfFourSubsteps)
 {
     NodePtr volume = createNode(QString::fromUtf8(kPyroSideTestStaticVolumeID));

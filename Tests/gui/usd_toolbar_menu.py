@@ -28,9 +28,9 @@ SUBMENUS = [
     ("Cameras", ["USDCamera", "USDProject3D", "USDProjectUV"]),
     ("Materials", ["USDApplyLook", "USDAssignMaterial", "USDBakeLook", "USDEmissiveMaterial", "USDMaterialBuilder", "USDPreviewSurface", "USDShaderTweak", "USDVolumeMaterial"]),
     ("Composition", ["USDMerge", "USDReference", "USDVariant", "USDPrune", "USDExpandHierarchy",
-                     "USDLayerBreak", "USDLayerBegin", "USDLayerEnd", "USDConfigureLayer",
+                     "USDLayerBreak", "USDLayerBegin", "USDLayerEnd", "USDConfigureLayer", "USDInline",
                      "USDComponentGeometry", "USDComponentGeometryVariants", "USDComponentMaterial", "USDComponentOutput"]),
-    ("Edit", ["USDEditPrim", "USDEditTransform", "USDSetAttribute"]),
+    ("Edit", ["USDCollection", "USDEditPrim", "USDEditTransform", "USDSetAttribute"]),
     ("Render", ["USDRender", "USDRenderSettings"]),
     ("IO", ["USDRead", "USDWrite"]),
 ]

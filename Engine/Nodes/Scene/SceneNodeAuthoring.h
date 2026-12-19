@@ -143,6 +143,13 @@ double getMetersPerUnit(const SceneLayerEdit& edit);
 std::string getAnchoredFilePath(const KnobFilePtr& knob);
 
 /**
+ * @brief path as an asset path to author in an anonymous layer: a relative path made absolute
+ * against directory, any other path, URI or empty path left as it is.
+ **/
+std::string anchorAssetPath(const std::string& path,
+                            const std::string& directory);
+
+/**
  * @brief The live texture of layer of the image the node connected to consumer's input inputNb
  * renders: the node, its content hash and whether it varies over time, without rendering it, over
  * the project's frame range. False when nothing is connected. A node keys its layer on these (appendLiveTextureSource) and

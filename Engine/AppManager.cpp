@@ -176,6 +176,7 @@
 #include "Engine/Nodes/Scene/MoonRayRuntime.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
+#include "Engine/Nodes/Scene/SceneSchemas.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
@@ -787,6 +788,10 @@ AppManager::loadFromArgs(const CLArgs& cl)
         std::string geoLayerError;
         if (!GeoLayers::registerPlugin(&geoLayerError)) {
             std::cerr << geoLayerError << std::endl;
+        }
+        std::string lensSchemaError;
+        if (!SceneSchemas::registerLensSchema(&lensSchemaError)) {
+            std::cerr << lensSchemaError << std::endl;
         }
     }
     // After the plug-in registrations above: the scene index registry discovers its plug-ins once,

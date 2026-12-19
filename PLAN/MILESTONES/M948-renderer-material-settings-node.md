@@ -17,12 +17,12 @@ A USDMaterialSettings node authors renderer material settings as `config:moonray
 - Knob groups on the USDOpenPBR or MaterialX nodes: the user chose a separate node.
 
 ## Phase 948.1: Settings tables and MoonRay pass-through
-- [ ] M948.P1.T1 — Move the Cycles material settings table out of ShaderOutput into a shared module
+- [x] M948.P1.T1 — Move the Cycles material settings table out of ShaderOutput into a shared module
   - files: Engine/Nodes/Scene/Shaders/MaterialSettings.{h,cpp} (new), Engine/Nodes/Scene/Shaders/ShaderOutput.cpp
   - approach: move `cyclesSettings()` (ShaderOutput.cpp:124-194) into `MaterialSettings::cycles()`, each entry carrying config key, type, default, choices, range and hint. ShaderOutput builds its `cycles_*` knobs from it with unchanged names, labels and defaults. No behaviour change.
   - verify: tools/ci/local/syntax-check.py on the touched files; USDRenderCyclesSettings_Test passes unchanged at the phase gate
   - size: M
-- [ ] M948.P1.T2 — Add the MoonRay material settings table and a test checking both tables against the manifests
+- [x] M948.P1.T2 — Add the MoonRay material settings table and a test checking both tables against the manifests
   - files: Engine/Nodes/Scene/Shaders/MaterialSettings.{h,cpp}, Tests/Scene/MaterialSettingsTable_Test.cpp (new)
   - approach: `MaterialSettings::moonray()` lists the 9 MoonRay attributes in the inventory, with type, default and enum taken from manifest/moonray.json and tooltips written from the rdl2 comments. Leave out scene-object attributes and look attributes. The test checks every Cycles entry against cycles.json "settings" and every MoonRay entry against DwaBaseMaterial in moonray.json (type, default, enum), and that the 4 base attributes are on all 22 material classes. Old gtest: no GTEST_SKIP, no ASSERT_TRUE(ptr).
   - verify: syntax-check; the new test passes at the phase gate
@@ -80,3 +80,4 @@ A USDMaterialSettings node authors renderer material settings as `config:moonray
 - 2026-12-19 — Elaborated (opus consultant). Design: `config:moonray:<attr>` / `config:cycles:<socket>` overs on Material prims, the same form ShaderOutput writes. hdCycles (pinned f9c256b) reads `cycles:*` config already. A phase-1 MoonRay material filter copies `moonray:*` config onto the surface terminal's parameters, which hdMoonray sets as rdl2 attributes by name. No renderer fork change and no pin bump. Per-setting enable toggles: an enabled setting can force even a default over an upstream value (match-Houdini default for material property overrides). Out: scene-object attributes (`extra_aovs`, `sss_trace_set`, lightsets) and look attributes already written by the MaterialX translation.
 - 2026-12-19 — (user) On MoonRay layer, mix and switch materials, the filter pushes each setting into every base material underneath instead of letting hdMoonray reject it.
 - 2026-12-19 — (user) Geometry-level renderer settings (ray visibility, side type, mesh resolution and the like) become a second F26 member before the next F26 UAT round. Filed to the inbox, not part of this milestone.
+- 2026-12-19 — MoonRay material classes in moonray.json number 23, not 22. `dwaBaseOnly` means "not on every material class" (HairDiffuseMaterial has casts_caustics too), so the filter checks the class it reaches. MoonRay `priority` (0–10) and `normal_AA_dial` (0–2) slider ranges are display ranges only, since the manifest has no range data.

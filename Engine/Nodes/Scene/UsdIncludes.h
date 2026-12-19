@@ -85,6 +85,7 @@
 #include <pxr/usd/sdf/variantSetSpec.h>
 #include <pxr/usd/sdf/variantSpec.h>
 #include <pxr/usd/usd/attribute.h>
+#include <pxr/usd/usd/clipsAPI.h>
 #include <pxr/usd/usd/collectionMembershipQuery.h>
 #include <pxr/usd/usd/modelAPI.h>
 #include <pxr/usd/usd/notice.h>
@@ -96,6 +97,7 @@
 #include <pxr/usd/usd/schemaBase.h>
 #include <pxr/usd/usd/schemaRegistry.h>
 #include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usd/tokens.h>
 #include <pxr/usd/usd/variantSets.h>
 #include <pxr/usd/usdGeom/bboxCache.h>
 #include <pxr/usd/usdGeom/camera.h>

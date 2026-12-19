@@ -222,11 +222,11 @@ try:
         grid.selectionModel().select(grid.model().index(last, 0), QItemSelectionModel.SelectionFlag.ClearAndSelect)
         QApplication.processEvents()
         picked = grid.model().index(last, 0).data(Qt.UserRole)
-        check(dialog.selectedId() == picked, "selecting in the grid selects the same lens: %s" % picked)
+        check(dialog.property("selectedLensId") == picked, "selecting in the grid selects the same lens: %s" % picked)
         check(table.selectionModel().hasSelection(), "the table follows the grid selection")
         table_button.click()
         QApplication.processEvents()
-        check(table.isVisible() and dialog.selectedId() == picked, "the Table button returns to the table with the lens still selected")
+        check(table.isVisible() and dialog.property("selectedLensId") == picked, "the Table button returns to the table with the lens still selected")
         search.setText("")
         faulthandler.cancel_dump_traceback_later()
 

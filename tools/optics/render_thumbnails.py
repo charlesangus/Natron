@@ -52,6 +52,8 @@ ILLUMINANT = "D65"
 LENS_MODEL = "database"
 EXPOSURE_PERCENTILE = 0.99
 EXPOSURE_TARGET = 0.5
+# A fraction of WIDTH; the browser's preview excludes the same disc around its lights.
+EXPOSURE_LIGHT_RADIUS = 0.05
 PLACEHOLDER_GREY = 48
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 SRGB_STEPS = 65535
@@ -123,21 +125,38 @@ def srgb_table():
     return table
 
 
-def exposure_of(rows):
-    """The scale the browser's flare preview applies too: the ghosts of a light of Intensity 1 are a
-    thousandth of it or less while the light's own pixels are hundreds, so unscaled linear values
-    show only the light. The EXPOSURE_PERCENTILE brightest pixel's largest channel maps to
-    EXPOSURE_TARGET; the light and the starburst core above it clip."""
-    peaks = []
-    for row in rows:
-        for i in range(0, len(row), 3):
-            peak = max(row[i], row[i + 1], row[i + 2])
-            peaks.append(peak if math.isfinite(peak) and peak > 0.0 else 0.0)
-    peaks.sort()
+def exposure_reference(peaks):
+    peaks = sorted(peaks)
+    if not peaks:
+        return 0.0
     reference = peaks[min(len(peaks) - 1, int(EXPOSURE_PERCENTILE * len(peaks)))]
     if not (reference > 0.0):
         lit = [p for p in peaks if p > 0.0]
         reference = lit[min(len(lit) - 1, int(EXPOSURE_PERCENTILE * len(lit)))] if lit else 0.0
+    return reference
+
+
+def exposure_of(rows):
+    """The scale the browser's flare preview applies too: the ghosts of a light of Intensity 1 are a
+    thousandth of it or less while the light's own pixels are hundreds, so unscaled linear values
+    show only the light. The EXPOSURE_PERCENTILE brightest pixel's largest channel, among the pixels
+    farther than EXPOSURE_LIGHT_RADIUS from the light, maps to EXPOSURE_TARGET; the light and the
+    starburst core above it clip. Counting the light's own pixels would expose a lens with small
+    ghosts for the light alone. An image lit only near the light is exposed for it."""
+    radius = EXPOSURE_LIGHT_RADIUS * WIDTH
+    every = []
+    away = []
+    for r, row in enumerate(rows):
+        y = len(rows) - 1 - r
+        for i in range(0, len(row), 3):
+            peak = max(row[i], row[i + 1], row[i + 2])
+            value = peak if math.isfinite(peak) and peak > 0.0 else 0.0
+            every.append(value)
+            if math.hypot(i // 3 + 0.5 - LIGHT_POSITION[0], y + 0.5 - LIGHT_POSITION[1]) > radius:
+                away.append(value)
+    reference = exposure_reference(away)
+    if not (reference > 0.0):
+        reference = exposure_reference(every)
     return EXPOSURE_TARGET / reference if reference > 0.0 else 1.0
 
 

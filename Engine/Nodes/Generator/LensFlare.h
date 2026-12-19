@@ -33,6 +33,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
@@ -458,8 +459,9 @@ public:
      * @brief Renders the flare of context's lens as the node does, without a node, on the GPU when one
      * is usable and else on the CPU: the lights, f-stop, apertures and coatings of context.nodeSettings,
      * or one off-axis light with the node's defaults when that is empty or not a LensFlare's. It traces
-     * with 3 wavelengths and at most 32 divisions. Writes width x height interleaved linear RGB, the bottom row first. False once
-     * aborted returns true, or when the lens cannot be traced; rgb is then unspecified. Safe to call
+     * with 3 wavelengths and at most 32 divisions. Writes width x height interleaved linear RGB, the bottom row first, and,
+     * when lightPixels is given, the (x, y) pixel position of each light drawn, from the bottom left. False once
+     * aborted returns true, or when the lens cannot be traced; rgb and lightPixels are then unspecified. Safe to call
      * from any thread.
      **/
     static bool renderPreview(const Optics::Prescription& lens,
@@ -467,7 +469,8 @@ public:
                               int width,
                               int height,
                               const std::function<bool()>& aborted,
-                              std::vector<float>* rgb);
+                              std::vector<float>* rgb,
+                              std::vector<std::pair<double, double>>* lightPixels = nullptr);
 
     virtual StatusEnum getRegionOfDefinition(U64 hash,
                                              double time,

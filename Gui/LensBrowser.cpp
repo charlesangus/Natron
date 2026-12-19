@@ -29,6 +29,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <utility>
 #include <vector>
 
 CLANG_DIAG_OFF(uninitialized)
@@ -630,6 +631,9 @@ constexpr int kFlarePreviewWidth = 480;
 constexpr int kFlarePreviewHeight = 270;
 constexpr double kFlareExposurePercentile = 0.99;
 constexpr double kFlareExposureTarget = 0.5;
+// The radius, as a fraction of the preview's width, of the disc around each light whose pixels do not
+// set the exposure.
+constexpr double kFlareExposureLightRadius = 0.05;
 
 double
 percentileOf(std::vector<float>& values)
@@ -643,25 +647,54 @@ percentileOf(std::vector<float>& values)
     return values[at];
 }
 
+double
+exposureReference(std::vector<float>& peaks)
+{
+    const double reference = percentileOf(peaks);
+    if (reference > 0.) {
+        return reference;
+    }
+    // Ghosts covering under a percent of the pixels are exposed among the lit pixels alone.
+    peaks.erase(std::remove(peaks.begin(), peaks.end(), 0.f), peaks.end());
+
+    return percentileOf(peaks);
+}
+
 // The flare is rendered in the node's units, where the ghosts of a light of Intensity 1 are a
 // thousandth of it or less and the light's own pixels are hundreds: shown as they are, only the
 // light is visible. The preview is there to compare the lenses' ghosts, so it scales the image so
-// that the brightest percent of its pixels reach kFlareExposureTarget and the light clips above it.
+// that the brightest percent of the pixels away from the lights reach kFlareExposureTarget and the
+// light clips above it. Were the light's own pixels counted, a lens with small ghosts would be exposed
+// for the light and show nothing else. An image lit only near its lights is exposed for them.
 // tools/optics/render_thumbnails.py exposes the grid's thumbnails by the same rule.
 double
-flarePreviewExposure(const std::vector<float>& rgb)
+flarePreviewExposure(const std::vector<float>& rgb,
+                     int width,
+                     int height,
+                     const std::vector<std::pair<double, double>>& lights)
 {
-    std::vector<float> peaks;
-    peaks.reserve(rgb.size() / 3);
-    for (std::size_t i = 0; i + 2 < rgb.size(); i += 3) {
-        const float peak = std::max({ rgb[i], rgb[i + 1], rgb[i + 2] });
-        peaks.push_back(std::isfinite(peak) ? std::max(peak, 0.f) : 0.f);
+    const double radius = kFlareExposureLightRadius * width;
+    std::vector<float> all;
+    std::vector<float> away;
+    all.reserve((std::size_t)width * height);
+    away.reserve((std::size_t)width * height);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const std::size_t i = ((std::size_t)y * width + x) * 3;
+            const float peak = std::max({ rgb[i], rgb[i + 1], rgb[i + 2] });
+            const float value = std::isfinite(peak) ? std::max(peak, 0.f) : 0.f;
+            all.push_back(value);
+            const bool nearLight = std::any_of(lights.begin(), lights.end(), [&](const std::pair<double, double>& light) {
+                return std::hypot(x + 0.5 - light.first, y + 0.5 - light.second) <= radius;
+            });
+            if (!nearLight) {
+                away.push_back(value);
+            }
+        }
     }
-    double reference = percentileOf(peaks);
+    double reference = exposureReference(away);
     if (!(reference > 0.)) {
-        // Ghosts covering under a percent of the frame are exposed among the lit pixels alone.
-        peaks.erase(std::remove(peaks.begin(), peaks.end(), 0.f), peaks.end());
-        reference = percentileOf(peaks);
+        reference = exposureReference(all);
     }
 
     return reference > 0. ? kFlareExposureTarget / reference : 1.;
@@ -683,12 +716,13 @@ renderFlarePreview(const Optics::Prescription& lens,
                    const std::atomic<bool>& cancelled)
 {
     std::vector<float> rgb;
+    std::vector<std::pair<double, double>> lights;
     const auto aborted = [&cancelled]() { return cancelled.load(); };
 
-    if (!LensFlare::renderPreview(lens, context, kFlarePreviewWidth, kFlarePreviewHeight, aborted, &rgb)) {
+    if (!LensFlare::renderPreview(lens, context, kFlarePreviewWidth, kFlarePreviewHeight, aborted, &rgb, &lights)) {
         return QImage();
     }
-    const float exposure = (float)flarePreviewExposure(rgb);
+    const float exposure = (float)flarePreviewExposure(rgb, kFlarePreviewWidth, kFlarePreviewHeight, lights);
     QImage image(kFlarePreviewWidth, kFlarePreviewHeight, QImage::Format_RGB888);
     const double stops = std::log2((double)exposure);
     image.setText(QString::fromUtf8(kCaptionKey),
@@ -1107,6 +1141,8 @@ void
 LensBrowser::onSelectionChanged()
 {
     const QString id = selectedId();
+    // Read by GUI test scripts, which see the browser only as a QDialog.
+    setProperty("selectedLensId", id);
     _imp->buttons->button(QDialogButtonBox::Ok)->setEnabled(!id.isEmpty());
     if (!_imp->syncing) {
         _imp->syncing = true;

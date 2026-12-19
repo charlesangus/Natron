@@ -3497,8 +3497,12 @@ LensFlare::renderPreview(const Optics::Prescription& lens,
                          int width,
                          int height,
                          const std::function<bool()>& aborted,
-                         std::vector<float>* rgb)
+                         std::vector<float>* rgb,
+                         std::vector<std::pair<double, double>>* lightPixels)
 {
+    if (lightPixels) {
+        lightPixels->clear();
+    }
     if ((width < 1) || (height < 1) || !rgb) {
         return false;
     }
@@ -3558,6 +3562,9 @@ LensFlare::renderPreview(const Optics::Prescription& lens,
         light.illuminant = placed.illuminant;
         light.tint = placed.tint;
         lights.push_back(light);
+        if (lightPixels) {
+            lightPixels->emplace_back(light.x, light.y);
+        }
     }
     rgb->assign((std::size_t)width * height * 3, 0.f);
     if (lights.empty()) {

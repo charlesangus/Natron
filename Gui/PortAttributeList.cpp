@@ -81,6 +81,7 @@ PortAttributeList::compatibleAttributes(const NodePtr& target,
     for (const std::string& page : pages) {
         for (const NetworkAttribute& attribute : layout.attributes) {
             if ((attribute.page != page) || !NetworkNode::canShowPort(attribute)
+                || (std::find(ports.begin(), ports.end(), attribute.name) != ports.end())
                 || !canConnectPorts(from->layout().targets, *out, layout.targets, attribute.port)) {
                 continue;
             }
@@ -88,7 +89,6 @@ PortAttributeList::compatibleAttributes(const NodePtr& target,
             entry.attribute = attribute.name;
             entry.label = QString::fromUtf8((attribute.label.empty() ? attribute.name : attribute.label).c_str());
             entry.page = page;
-            entry.isPort = std::find(ports.begin(), ports.end(), attribute.name) != ports.end();
             entries.push_back(entry);
         }
     }
@@ -160,7 +160,7 @@ PortAttributeList::PortAttributeList(const QString& title,
         item->setText(0, entry.label);
         item->setData(0, kAttributeRole, QString::fromUtf8(entry.attribute.c_str()));
         item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-        item->setToolTip(0, entry.isPort ? QString::fromUtf8(entry.attribute.c_str()) : tr("%1 (not a port yet: picking it shows its port)").arg(QString::fromUtf8(entry.attribute.c_str())));
+        item->setToolTip(0, tr("%1 (hidden: picking it shows its port)").arg(QString::fromUtf8(entry.attribute.c_str())));
     }
     _tree->expandAll();
 

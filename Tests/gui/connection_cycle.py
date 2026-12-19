@@ -17,7 +17,16 @@ redo replays Vectors; (c) Escape reverts the drop; (d) a click ends the cycle, a
 moves nothing; (e) a Constant -> Blur pipe's arrowhead picked up and clicked onto RotoPaint: the Blur
 loses its input, the cycle reaches Vectors, and one undo restores Constant -> Blur.
 
-Shots: connection_cycle_mid.png (RotoPaint's offered inputs highlighted, the drop on Vectors).
+In a USDMaterialBuilder: (f) a Separate Color's r output dropped on a Math's value1 port, with
+value2 fed by another Math: value3 is offered, value2 is not, Shift+wheel moves the connection to
+value3 and back, and one undo restores the graph; (g) the Math's free value3 input end dropped on
+the Separate Color's g output: Shift+wheel moves it to another of r, g and b, and one undo
+disconnects it; (h) an Image Map dropped on a DWA material's body lists only its hidden
+attributes; the pick shows and connects one, Shift+wheel moves the connection to another free port,
+and one undo hides the picked attribute again with nothing connected.
+
+Shots: connection_cycle_mid.png (RotoPaint's offered inputs highlighted, the drop on Vectors),
+connection_cycle_port_inputs.png and connection_cycle_port_outputs.png (the port cycles mid-way).
 
 Edges carry item data: 2 "classicEdge", 3 the highlight ("halo", "dimmed" or ""), 4 the input
 number (-1 for an output stub), 5 the owning node's fully qualified name.
@@ -44,17 +53,25 @@ VECTORS = 11
 # Below a node's bottom edge, on its output stub drawn straight down.
 OUTPUT_STUB_PRESS = 6.0
 WHEEL_NOTCH = 120
+MATH = "cycles_math"
+SEPARATE = "cycles_separate_color"
+MATH_INPUTS = ("value1", "value2", "value3")
+SEPARATE_OUTPUTS = ("r", "g", "b")
+MAP = "ImageMap"
+MAP_OUTPUT = "out"
+MATERIAL = "DwaBaseMaterial"
 
 try:
     import faulthandler
 
-    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+    from PySide6.QtCore import Q_ARG, QEvent, QMetaObject, QPoint, QPointF, Qt
     from PySide6.QtGui import QCursor, QMouseEvent, QWheelEvent
     from PySide6.QtWidgets import QApplication
 
     import guitest as gt
     from guitest import check, report, require
 
+    import port_graph_util as pg
     import shader_graph_util as sg
 
     _watchdog_file = open(os.path.join(gt.OUT, "watchdog.txt"), "w")
@@ -203,6 +220,163 @@ try:
         yield ("sleep", SETTLE_MS)
         return connected_input(target, source)
 
+    def port_point(graph, name, side, port):
+        item = pg.item_named(graph, side, name, port)
+        require(item is not None, "%s draws its %s port %s" % (name, side, port))
+        point = pg.view_point(graph, item)
+        require(graph.viewport().rect().contains(point.toPoint()), "%s.%s is in view (at %r)" % (name, port, point))
+        return point
+
+    def port_highlight(graph, name, side, port):
+        item = pg.item_named(graph, side, name, port)
+        return (item.data(3) or "") if item is not None else None
+
+    def lit_ports(graph):
+        """Every port item in the graph with a halo or dimmed, as (node, side, port, state)."""
+        lit = []
+        for item in graph.scene().items():
+            if item.data(0) in ("input", "output") and item.data(3) in ("halo", "dimmed"):
+                lit.append((item.data(2), item.data(0), item.data(1), item.data(3)))
+        return lit
+
+    def fed_ports(node, source):
+        """The ports of node that source feeds."""
+        return [p for p in node.getPorts() if sg.input_source(node, p) == source.getScriptName()]
+
+    def show_ports(node, ports):
+        for port in ports:
+            if port not in list(node.getPorts()):
+                require(node.showPort(port), "show %s.%s" % (node.getScriptName(), port))
+
+    def frame_scene(graph, nodes):
+        xs = [box(n)[0] for n in nodes] + [box(n)[0] + box(n)[2] for n in nodes]
+        ys = [box(n)[1] for n in nodes] + [box(n)[1] + box(n)[3] for n in nodes]
+        graph.resetTransform()
+        graph.centerOn((min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0)
+        QApplication.processEvents()
+
+    def shown_list():
+        shown = [w for w in gt.widgets_of("PortAttributeList") if w.isVisible()]
+        return shown[0] if shown else None
+
+    def port_steps():
+        gt.section("(f) build a shader graph")
+        builder = sg.create(app, sg.BUILDER, ORIGIN[0], ORIGIN[1] + 6 * GAP)
+        yield ("sleep", SETTLE_MS)
+        graph = yield from pg.show_builder(app, builder)
+        occupier = sg.create(app, MATH, -400, -250, builder)
+        separate = sg.create(app, SEPARATE, -400, 50, builder)
+        math = sg.create(app, MATH, 0, 0, builder)
+        yield ("sleep", SETTLE_MS)
+        show_ports(math, MATH_INPUTS)
+        sg.connect(occupier, "value", math, "value2")
+        yield ("sleep", SETTLE_MS)
+        graph = sg.graph_of(builder)
+        math_name = pg.full_name(builder, math)
+        separate_name = pg.full_name(builder, separate)
+        app.clearSelection()
+        frame_scene(graph, [occupier, separate, math])
+        yield ("sleep", SETTLE_MS)
+        take_python_errors()
+
+        gt.section("(f) an output dropped on an input port cycles the inputs")
+        focused = yield from sg.focus_graph(graph)
+        require(focused, "the builder's graph has the focus")
+        drag(graph.viewport(), port_point(graph, separate_name, "output", "r"), port_point(graph, math_name, "input", "value1"))
+        yield ("sleep", SETTLE_MS)
+        check(fed_ports(math, separate) == ["value1"], "the drop feeds value1 (got %r)" % fed_ports(math, separate))
+        check(math.getOutputForInput("value1") == "r", "value1 reads r (got %r)" % math.getOutputForInput("value1"))
+        check(port_highlight(graph, math_name, "input", "value3") == "halo", "the free value3 has a halo (got %r)" % port_highlight(graph, math_name, "input", "value3"))
+        check(port_highlight(graph, math_name, "input", "value2") != "halo", "the occupied value2 is not offered (got %r)" % port_highlight(graph, math_name, "input", "value2"))
+        yield from wheel(graph, -1)
+        check(fed_ports(math, separate) == ["value3"], "Shift+wheel moves the connection to value3 (got %r)" % fed_ports(math, separate))
+        check(math.getOutputForInput("value3") == "r", "value3 reads r (got %r)" % math.getOutputForInput("value3"))
+        check(sg.input_source(math, "value2") == occupier.getScriptName(), "value2 stays on the other Math")
+        gt.shot("connection_cycle_port_inputs.png")
+        yield from key(graph, Qt.Key_Down)
+        check(fed_ports(math, separate) == ["value1"], "Down wraps back to value1 (got %r)" % fed_ports(math, separate))
+        yield from wheel(graph, 1)
+        check(fed_ports(math, separate) == ["value3"], "Shift+wheel up wraps to value3 (got %r)" % fed_ports(math, separate))
+        trigger_edit("undo")
+        ok = yield ("until", lambda: not fed_ports(math, separate), POLL_TIMEOUT_S)
+        check(ok, "one undo disconnects the Separate Color (got %r)" % fed_ports(math, separate))
+        check(sg.input_source(math, "value2") == occupier.getScriptName(), "one undo leaves value2 on the other Math")
+        check(not lit_ports(graph), "undo leaves no highlight (got %r)" % lit_ports(graph))
+        trigger_edit("redo")
+        ok = yield ("until", lambda: bool(fed_ports(math, separate)), POLL_TIMEOUT_S)
+        check(ok and fed_ports(math, separate) == ["value3"], "redo replays value3 (got %r)" % fed_ports(math, separate))
+        trigger_edit("undo")
+        ok = yield ("until", lambda: not fed_ports(math, separate), POLL_TIMEOUT_S)
+        check(ok, "undo disconnects the Separate Color again")
+        check_no_python_errors("(f)")
+
+        gt.section("(g) an input end dropped on an output cycles the outputs")
+        focused = yield from sg.focus_graph(graph)
+        require(focused, "the builder's graph has the focus")
+        drag(graph.viewport(), port_point(graph, math_name, "input", "value3"), port_point(graph, separate_name, "output", "g"))
+        yield ("sleep", SETTLE_MS)
+        check(fed_ports(math, separate) == ["value3"], "the drop feeds value3 (got %r)" % fed_ports(math, separate))
+        check(math.getOutputForInput("value3") == "g", "value3 reads g (got %r)" % math.getOutputForInput("value3"))
+        lit = dict((o, port_highlight(graph, separate_name, "output", o)) for o in SEPARATE_OUTPUTS)
+        check(all(state == "halo" for state in lit.values()), "r, g and b have a halo (got %r)" % lit)
+        yield from wheel(graph, -1)
+        moved = math.getOutputForInput("value3")
+        check(moved in ("r", "b"), "Shift+wheel moves value3 to another output (got %r)" % moved)
+        check(fed_ports(math, separate) == ["value3"], "value3 still reads the Separate Color (got %r)" % fed_ports(math, separate))
+        gt.shot("connection_cycle_port_outputs.png")
+        yield from key(graph, Qt.Key_Up)
+        check(math.getOutputForInput("value3") == "g", "Up moves value3 back to g (got %r)" % math.getOutputForInput("value3"))
+        yield from key(graph, Qt.Key_Down)
+        check(math.getOutputForInput("value3") == moved, "Down moves it to %s again (got %r)" % (moved, math.getOutputForInput("value3")))
+        trigger_edit("undo")
+        ok = yield ("until", lambda: not fed_ports(math, separate), POLL_TIMEOUT_S)
+        check(ok, "one undo disconnects value3 (got %r)" % fed_ports(math, separate))
+        check(sg.input_source(math, "value2") == occupier.getScriptName(), "(g) value2 stays on the other Math")
+        check(not lit_ports(graph), "(g) undo leaves no highlight (got %r)" % lit_ports(graph))
+        check_no_python_errors("(g)")
+
+        gt.section("(h) a body drop lists hidden attributes and the pick cycles")
+        image_map = sg.create(app, MAP, -400, 700, builder)
+        material = sg.create(app, MATERIAL, 0, 700, builder)
+        yield ("sleep", SETTLE_MS)
+        graph = sg.graph_of(builder)
+        map_name = pg.full_name(builder, image_map)
+        material_name = pg.full_name(builder, material)
+        app.clearSelection()
+        frame_scene(graph, [image_map, material])
+        yield ("sleep", SETTLE_MS)
+        focused = yield from sg.focus_graph(graph)
+        require(focused, "the builder's graph has the focus")
+        ports_before = list(material.getPorts())
+        body = pg.items(graph, "body", material_name, visible_only=False)
+        require(bool(body), "the material has a body item")
+        drag(graph.viewport(), port_point(graph, map_name, "output", MAP_OUTPUT), pg.view_point(graph, body[0]))
+        ok = yield ("until", lambda: shown_list() is not None, POLL_TIMEOUT_S)
+        require(ok, "a drop on the material's body opens the attribute list")
+        popup = shown_list()
+        listed = list(popup.listedAttributes())
+        report("NOTE listed %r" % listed)
+        check(bool(listed), "the list offers hidden attributes")
+        shown = [name for name in listed if name in ports_before]
+        check(not shown, "the list leaves out the shown ports (also %r)" % shown)
+        picked = listed[0]
+        QMetaObject.invokeMethod(popup, "pick", Q_ARG(str, picked))
+        popup = None
+        ok = yield ("until", lambda: shown_list() is None, POLL_TIMEOUT_S)
+        require(ok, "the pick closes the list")
+        yield ("sleep", SETTLE_MS)
+        check(picked in list(material.getPorts()), "the pick shows %s" % picked)
+        check(fed_ports(material, image_map) == [picked], "the pick feeds %s (got %r)" % (picked, fed_ports(material, image_map)))
+        yield from wheel(graph, -1)
+        moved = fed_ports(material, image_map)
+        check(len(moved) == 1 and moved[0] != picked, "Shift+wheel moves the connection off %s (got %r)" % (picked, moved))
+        trigger_edit("undo")
+        ok = yield ("until", lambda: not fed_ports(material, image_map), POLL_TIMEOUT_S)
+        check(ok, "one undo disconnects the Image Map (got %r)" % fed_ports(material, image_map))
+        check(picked not in list(material.getPorts()), "one undo hides %s again" % picked)
+        check(list(material.getPorts()) == ports_before, "one undo restores the material's ports (got %r)" % list(material.getPorts()))
+        check_no_python_errors("(h)")
+
     def steps():
         ok = yield ("until", lambda: sg.root_graph() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the node graph is up")
@@ -329,6 +503,8 @@ try:
         check(not connected_input(roto, mover), "one undo disconnects RotoPaint from the arrowhead's Constant (got %r)" % connected_input(roto, mover))
         check(same(roto.getInput(BG), bg), "(e) undo leaves Bg on the first Constant")
         check_no_python_errors("(e)")
+
+        yield from port_steps()
 
         faulthandler.cancel_dump_traceback_later()
 

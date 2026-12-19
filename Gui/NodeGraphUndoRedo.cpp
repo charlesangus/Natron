@@ -861,6 +861,28 @@ PortPromoteConnectCommand::redo()
     }
 }
 
+bool
+PortPromoteConnectCommand::setInput(int inputNb)
+{
+    NodeGuiPtr dst = _dst.lock();
+    NodeGuiPtr src = _newSrc.lock();
+
+    if (!_connect || !dst || !src) {
+        return false;
+    }
+    const int previous = _connect->getInputNb();
+    _connect->undo();
+    _connect.reset(new PortConnectCommand(_graph, dst, inputNb, src, _newOutput));
+    _connect->redo();
+    if (!_connect->isObsolete()) {
+        return true;
+    }
+    _connect.reset(new PortConnectCommand(_graph, dst, previous, src, _newOutput));
+    _connect->redo();
+
+    return false;
+}
+
 PortWireCommand::PortWireCommand(NodeGraph* graph,
                                  const NodeGuiPtr& fixed,
                                  const ConnectorHit& fixedEnd,
@@ -937,19 +959,30 @@ PortWireCommand::redo()
     _done = true;
 }
 
-void
+bool
 PortWireCommand::setPort(const ConnectorHit& port)
 {
     if (!_done) {
         _port = port;
         _connect.reset();
 
-        return;
+        return true;
     }
+    const ConnectorHit previous = _port;
     undo();
     _port = port;
     _connect.reset();
     redo();
+    if (!isObsolete()) {
+        return true;
+    }
+    // A refused connection is never made, so the previous one is made again from the same state.
+    setObsolete(false);
+    _port = previous;
+    _connect.reset();
+    redo();
+
+    return false;
 }
 
 ClassicWireCommand::ClassicWireCommand(NodeGraph* graph,

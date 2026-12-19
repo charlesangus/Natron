@@ -13,7 +13,7 @@ Let SplineWarp output its warp as data ready to drive an STMap and an IDistort: 
 **Out:**
 - Forward (destination-from-source) vectors, which would need the field inverted.
 - Writing into the Natron `forward`/`backward` motion layers.
-- Any change to STMap or IDistort.
+- Any change to IDistort, and any STMap change beyond UV Alpha gating on a 4-channel non-colour layer (user, 2026-12-19).
 
 **Edge cases:**
 - Folding: either layer on → `canOfferInverseWarp` returns false and `isOpIdentity` returns false, as `outputMask` does.
@@ -72,3 +72,4 @@ Let SplineWarp output its warp as data ready to drive an STMap and an IDistort: 
   - SplineWarp's field gives pixel coordinates at render scale (SplineWarp.cpp:2412); the Map applies in `scaleRowByMap` (:117-142); Amount and Invert act before the solve; the Black crop writes NaN or an outside coordinate (:181-183, :1874-1876); sub-frames are summed then divided (:2675).
   - `outputMask` is the precedent for a produced layer: `addProducedPlanes` (:1457-1466), blocks folding (:2025-2028) and identity (:2357-2359).
 - 2026-12-19 — **User answers (user, AskUserQuestion):** two opt-in bools, each with a layer selector for a custom channel layer ("As 1 but with layer selector for custom channel layer selection"); default own layers, not the motion layers; backward vectors only; motion blur averages the coordinates over the shutter. Mask/mix ignored on data layers and Black crop unsupported for IDistort stay as planner defaults (documented).
+- 2026-12-19 — **STMap gates on any 4-channel UV layer (user, AskUserQuestion: "Fix STMap").** STMap's UV Alpha only gated when Channel U read the colour layer (STMap.cpp ~423, `used.layer.isColorLayer()`), contrary to its tooltip, so the SplineWarpUV layer's A was ignored and the Black crop could not round-trip. STMap's UV Alpha now reads the alpha of whatever layer Channel U reads when that layer has 4 channels. The earlier Decisions note citing STMap.cpp:430 misread this.

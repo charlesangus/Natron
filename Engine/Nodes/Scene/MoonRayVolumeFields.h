@@ -28,6 +28,8 @@
 
 #include "Global/Macros.h"
 
+#include <cstddef>
+
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 #include <pxr/imaging/hd/sceneIndex.h>
@@ -56,14 +58,24 @@ NATRON_NAMESPACE_ENTER
  * getBoundVolumeMaterialPath(), whose maps name the volume's prim path in openvdb_geometry;
  * hdMoonray resolves that path to the volume's VdbGeometry, and so to its file, grids and
  * transform. The copy's nodes are renamed under the copy, as hdMoonray names its shaders by node
- * path.
+ * path. MoonRay's OpenVdbMap reloads only when its openvdb_geometry changes, so a change of the
+ * volume's grids or transform, or of the map's parameters, replaces the copy with one at a new
+ * path rather than dirtying it.
  **/
 namespace MoonRayVolumeFields {
 const PXR_NS::SdfPath& getEmissionMaterialPath();
 
-// Where volume's copy of material lives in MoonRay's render index: a child of volume.
+/**
+ * @brief Where volume's copy of material lives in MoonRay's render index: a child of volume.
+ * state hashes what the copy's maps read only when MoonRay loads them (the volume's field files
+ * and grids, its transform, the maps' parameters), so that a change of it gives a new path.
+ **/
 PXR_NS::SdfPath getBoundVolumeMaterialPath(const PXR_NS::SdfPath& material,
-                                           const PXR_NS::SdfPath& volume);
+                                           const PXR_NS::SdfPath& volume,
+                                           size_t state);
+
+// Whether path is where getBoundVolumeMaterialPath() puts a copy.
+bool isBoundVolumeMaterialPath(const PXR_NS::SdfPath& path);
 
 // Puts the filter on every MoonRay render index made from now on. Once per process; MT-safe.
 void registerForMoonRay();

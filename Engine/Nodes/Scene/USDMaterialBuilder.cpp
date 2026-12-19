@@ -27,7 +27,10 @@
 
 #include "USDMaterialBuilder.h"
 
+#include <iterator>
+#include <list>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <QString>
@@ -42,6 +45,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
@@ -51,6 +55,7 @@
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
 #include "Engine/Nodes/Scene/VdbMapStore.h"
+#include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 
 NATRON_NAMESPACE_ENTER
@@ -59,10 +64,11 @@ NATRON_NAMESPACE_ANONYMOUS_ENTER
 
 const char* const kLiveTextureLayer = "rgba";
 
-/**
- * The VDB grids of the geometry input brings in at time, each stored under its natronvdb:// URI
- * whether or not the layer is authored again, since the store may have let an older version go.
- **/
+// The kept VDB evaluation results of each builder: the renders' contexts and a few viewers', and
+// a frame of each still filtering while the next is evaluated.
+const std::size_t kVdbPinSets = 8;
+
+// The VDB grids of the geometry input brings in at time, unversioned until authoring names them.
 EffectInstance::RenderRoIRetCode
 gatherVolume(const EffectInstancePtr& input,
              double time,
@@ -71,6 +77,7 @@ gatherVolume(const EffectInstancePtr& input,
 {
     GeoDetailConstPtr detail;
     std::string error;
+    volume->time = time;
     const EffectInstance::RenderRoIRetCode code = input->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, view), &detail, &error);
     if (code == EffectInstance::eRenderRoIRetCodeAborted) {
         return code;
@@ -80,7 +87,6 @@ gatherVolume(const EffectInstancePtr& input,
 
         return EffectInstance::eRenderRoIRetCodeOk;
     }
-    VdbMapStore& store = VdbMapStore::instance();
     detail->primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset primitive) {
         if (detail->primitiveType(primitive) != eGeoPrimitiveVDB) {
             return;
@@ -96,8 +102,7 @@ gatherVolume(const EffectInstancePtr& input,
         }
         ShaderAuthoring::VdbMapGrid named;
         named.name = name;
-        named.version = VdbMapStore::gridVersion(*grid, name);
-        store.insert(VdbMapStore::makeUri(volume->nodeName, named.name, named.version), grid, named.name);
+        named.grid = grid;
         volume->grids.push_back(named);
     });
 
@@ -226,6 +231,7 @@ USDMaterialBuilder::renderScene(const SceneRenderActionArgs& args,
     // upstream image edit re-authors this layer and no other.
     ShaderAuthoring::InputTextures textures;
     ShaderAuthoring::InputVolumes volumes;
+    std::vector<ShaderAuthoring::VdbMapInput*> volumesInOrder;
     ContentHasher facts;
     const int inputs = getNInputs();
     for (int i = 0; i < inputs; ++i) {
@@ -238,13 +244,8 @@ USDMaterialBuilder::renderScene(const SceneRenderActionArgs& args,
             if (gatherVolume(upstream, args.time, args.view, &volume) == eRenderRoIRetCodeAborted) {
                 return eStatusFailed;
             }
+            volumesInOrder.push_back(&volume);
             facts.appendBool(true);
-            facts.appendString(volume.nodeName);
-            facts.appendString(volume.failure);
-            for (const ShaderAuthoring::VdbMapGrid& grid : volume.grids) {
-                facts.appendString(grid.name);
-                facts.appendU64(grid.version);
-            }
             continue;
         }
         const bool connected = input && SceneNodeAuthoring::getLiveTextureSource(*this, i, kLiveTextureLayer, &source);
@@ -263,6 +264,28 @@ USDMaterialBuilder::renderScene(const SceneRenderActionArgs& args,
 
         return eStatusFailed;
     }
+    RenderCancellation cancel(this);
+    const GeoVDBAbortFunc aborted = [&cancel]() { return cancel.check(); };
+    std::vector<GeoVDBGridConstPtr> named;
+    for (ShaderAuthoring::VdbMapInput* const input : volumesInOrder) {
+        ShaderAuthoring::VdbMapInput& volume = *input;
+        facts.appendString(volume.nodeName);
+        facts.appendString(volume.failure);
+        for (ShaderAuthoring::VdbMapGrid& grid : volume.grids) {
+            facts.appendString(grid.name);
+            if (!grid.referenced) {
+                continue;
+            }
+            if (!grid.grid->computeHashes(aborted)) {
+                return eStatusFailed;
+            }
+            grid.version = VdbMapStore::gridVersion(*grid.grid, grid.name);
+            VdbMapStore::instance().insert(VdbMapStore::makeUri(volume.nodeName, grid.name, grid.version), grid.grid, grid.name);
+            named.push_back(grid.grid);
+            facts.appendU64(grid.version);
+        }
+    }
+    pinVdbMapGrids(args.time, std::move(named));
     const KnobStringPtr primPath = _primPath.lock();
     SceneLayerReads reads;
     reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
@@ -304,5 +327,28 @@ USDMaterialBuilder::renderScene(const SceneRenderActionArgs& args,
 
     return eStatusOK;
 } // USDMaterialBuilder::renderScene
+
+void
+USDMaterialBuilder::pinVdbMapGrids(double time,
+                                   std::vector<GeoVDBGridConstPtr> grids)
+{
+    typedef std::list<std::pair<std::pair<U64, double>, std::vector<GeoVDBGridConstPtr>>> Pins;
+    const std::pair<U64, double> key(SceneEvaluationContext::current().id, time);
+    Pins released;
+    std::lock_guard<std::mutex> lock(_vdbPinsMutex);
+
+    for (Pins::iterator it = _vdbPins.begin(); it != _vdbPins.end(); ++it) {
+        if (it->first == key) {
+            released.splice(released.end(), _vdbPins, it);
+            break;
+        }
+    }
+    if (!grids.empty()) {
+        _vdbPins.emplace_front(key, std::move(grids));
+    }
+    while (_vdbPins.size() > kVdbPinSets) {
+        released.splice(released.end(), _vdbPins, std::prev(_vdbPins.end()));
+    }
+}
 
 NATRON_NAMESPACE_EXIT

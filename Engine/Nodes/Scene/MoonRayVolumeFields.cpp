@@ -32,7 +32,9 @@
 #include <string>
 #include <vector>
 
+#include <pxr/base/gf/matrix4d.h>
 #include <pxr/base/gf/vec3f.h>
+#include <pxr/base/tf/hash.h>
 #include <pxr/base/tf/stringUtils.h>
 #include <pxr/imaging/hd/containerDataSourceEditor.h>
 #include <pxr/imaging/hd/filteringSceneIndex.h>
@@ -49,6 +51,7 @@
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hd/volumeFieldBindingSchema.h>
 #include <pxr/imaging/hd/volumeFieldSchema.h>
+#include <pxr/imaging/hd/xformSchema.h>
 #include <pxr/usd/sdf/assetPath.h>
 
 #include "Engine/Nodes/Scene/DelegateSupport.h"
@@ -271,6 +274,36 @@ namespace {
         return false;
     }
 
+    // The parameters of material's bound-volume maps, which OpenVdbMap reads only when it loads.
+    size_t
+    boundVolumeMapsHash(const HdContainerDataSourceHandle& materialSource)
+    {
+        size_t hash = 0;
+        const HdMaterialSchema material = HdMaterialSchema::GetFromParent(materialSource);
+        if (!material) {
+            return hash;
+        }
+        for (const TfToken& context : material.GetContainer()->GetNames()) {
+            const HdMaterialNetworkSchema network(HdContainerDataSource::Cast(material.GetContainer()->Get(context)));
+            const HdMaterialNodeContainerSchema nodes = network.GetNodes();
+            if (!nodes) {
+                continue;
+            }
+            for (const TfToken& name : nodes.GetNames()) {
+                const HdMaterialNodeSchema node = nodes.Get(name);
+                if (!isBoundVolumeMap(node) || !node.GetParameters()) {
+                    continue;
+                }
+                hash = TfHash::Combine(hash, context.Hash(), name.Hash());
+                for (const TfToken& parameter : node.GetParameters().GetNames()) {
+                    hash = TfHash::Combine(hash, parameter.Hash(), parameterValue(node, parameter).GetHash());
+                }
+            }
+        }
+
+        return hash;
+    }
+
     std::set<SdfPath>
     boundMaterials(const HdContainerDataSourceHandle& primSource)
     {
@@ -424,7 +457,7 @@ namespace {
             if (path == getScopePath()) {
                 return { TfToken(), HdRetainedContainerDataSource::New() };
             }
-            if (isCopyPath(path)) {
+            if (isBoundVolumeMaterialPath(path)) {
                 HdSceneIndexPrim copy = getCopy(path);
                 if (copy.dataSource) {
                     return copy;
@@ -537,7 +570,7 @@ namespace {
                     }
                     dirtyUsersOf(entry.primPath, &dirtied);
                     usersOfMaterial(entry.primPath, &changed);
-                    copiesOfFieldUsers(entry.primPath, &dirtied);
+                    volumesWithCopiesUsing(entry.primPath, &changed);
                 }
             }
             if (announce) {
@@ -643,7 +676,10 @@ namespace {
                 for (const HdSceneIndexObserver::DirtiedPrimEntry& entry : entries) {
                     if (entry.dirtyLocators.Intersects(HdVolumeFieldSchema::GetDefaultLocator())) {
                         dirtyUsersOf(entry.primPath, &dirtied);
-                        copiesOfFieldUsers(entry.primPath, &dirtied);
+                        volumesWithCopiesUsing(entry.primPath, &changed);
+                    }
+                    if (entry.dirtyLocators.Intersects(HdXformSchema::GetDefaultLocator()) && _volumeCopies.count(entry.primPath)) {
+                        changed.insert(entry.primPath);
                     }
                     if (entry.dirtyLocators.Intersects(kBindings) && _volumeMaterials.count(entry.primPath)) {
                         // Another field is another grid for the copies' maps to sample.
@@ -694,11 +730,6 @@ namespace {
             }
         }
 
-        static bool isCopyPath(const SdfPath& path)
-        {
-            return path.IsPrimPath() && TfStringStartsWith(path.GetName(), getCopyPrefix());
-        }
-
         // By material, the copy of it the volume is bound to instead.
         std::map<SdfPath, SdfPath> copiesFor(const SdfPath& volume,
                                              const HdContainerDataSourceHandle& volumeSource) const
@@ -706,14 +737,55 @@ namespace {
             std::map<SdfPath, SdfPath> copies;
             const std::set<SdfPath> materials = boundMaterials(volumeSource);
             noteMaterials(volume, materials);
+            size_t volumeState = 0;
+            bool hashed = false;
             for (const SdfPath& material : materials) {
                 const HdSceneIndexPrim prim = _GetInputSceneIndex()->GetPrim(material);
                 if ((prim.primType == HdPrimTypeTokens->material) && hasBoundVolumeMap(prim.dataSource)) {
-                    copies[material] = getBoundVolumeMaterialPath(material, volume);
+                    if (!hashed) {
+                        volumeState = volumeHash(volumeSource);
+                        hashed = true;
+                    }
+                    copies[material] = getBoundVolumeMaterialPath(material, volume, TfHash::Combine(volumeState, boundVolumeMapsHash(prim.dataSource)));
                 }
             }
 
             return copies;
+        }
+
+        /*
+         * The files and grids of the volume's fields and its transform. OpenVdbMap reads them when
+         * openvdb_geometry changes and not when its material is only dirtied, so they go into the
+         * copy's path: a change of any of them makes a new copy, which MoonRay loads anew.
+         */
+        size_t volumeHash(const HdContainerDataSourceHandle& volumeSource) const
+        {
+            size_t hash = 0;
+            const HdVolumeFieldBindingSchema fieldBindings = HdVolumeFieldBindingSchema::GetFromParent(volumeSource);
+            for (const TfToken& name : fieldBindings.GetVolumeFieldBindingNames()) {
+                const HdPathDataSourceHandle target = fieldBindings.GetVolumeFieldBinding(name);
+                const SdfPath fieldPath = target ? target->GetTypedValue(0.f) : SdfPath();
+                hash = TfHash::Combine(hash, name.Hash(), fieldPath.GetHash());
+                if (fieldPath.IsEmpty()) {
+                    continue;
+                }
+                const HdVolumeFieldSchema field = HdVolumeFieldSchema::GetFromParent(_GetInputSceneIndex()->GetPrim(fieldPath).dataSource);
+                const HdAssetPathDataSourceHandle file = field.GetFilePath();
+                const HdTokenDataSourceHandle grid = field.GetFieldName();
+                const HdIntDataSourceHandle index = field.GetFieldIndex();
+                const SdfAssetPath asset = file ? file->GetTypedValue(0.f) : SdfAssetPath();
+                hash = TfHash::Combine(hash, std::hash<std::string>()(asset.GetAssetPath()), std::hash<std::string>()(asset.GetResolvedPath()), grid ? grid->GetTypedValue(0.f).Hash() : size_t(0), index ? index->GetTypedValue(0.f) : -1);
+            }
+            const HdMatrixDataSourceHandle matrix = HdXformSchema::GetFromParent(volumeSource).GetMatrix();
+            if (matrix) {
+                const GfMatrix4d xform = matrix->GetTypedValue(0.f);
+                const double* values = xform.GetArray();
+                for (int i = 0; i < 16; ++i) {
+                    hash = TfHash::Combine(hash, std::hash<double>()(values[i]));
+                }
+            }
+
+            return hash;
         }
 
         HdSceneIndexPrim getCopy(const SdfPath& path) const
@@ -735,8 +807,10 @@ namespace {
         /*
          * Brings what was announced of volume's copies up to date. A copy is announced again when
          * the volume itself was added, as a volume added anew has none in the render index;
-         * refresh dirties the copies that are kept, for a change of their source material or of
-         * the volume's grids. The volume's bindings are dirtied when its copies change.
+         * refresh dirties the copies that are kept, for a change of their source material that
+         * leaves their maps alone. The copy path hashes the volume's grids and transform, because
+         * MoonRay reloads a map only when its geometry binding changes; the volume's bindings are
+         * dirtied whenever its set of copies differs.
          */
         void restudy(const SdfPath& volume,
                      bool volumeAdded,
@@ -837,21 +911,17 @@ namespace {
             }
         }
 
-        // Needs _mutex.
-        void copiesOfFieldUsers(const SdfPath& field,
-                                HdSceneIndexObserver::DirtiedPrimEntries* dirtied) const
+        // Needs _mutex. The volumes with copies that read field, whose copies' paths it is part of.
+        void volumesWithCopiesUsing(const SdfPath& field,
+                                    std::set<SdfPath>* volumes) const
         {
             std::map<SdfPath, std::set<SdfPath>>::const_iterator users = _fieldUsers.find(field);
             if (users == _fieldUsers.end()) {
                 return;
             }
             for (const SdfPath& volume : users->second) {
-                std::map<SdfPath, std::map<SdfPath, SdfPath>>::const_iterator copies = _volumeCopies.find(volume);
-                if (copies == _volumeCopies.end()) {
-                    continue;
-                }
-                for (const std::pair<const SdfPath, SdfPath>& copy : copies->second) {
-                    dirtied->emplace_back(copy.second, HdMaterialSchema::GetDefaultLocator());
+                if (_volumeCopies.count(volume)) {
+                    volumes->insert(volume);
                 }
             }
         }
@@ -930,11 +1000,18 @@ getEmissionMaterialPath()
 
 SdfPath
 getBoundVolumeMaterialPath(const SdfPath& material,
-                           const SdfPath& volume)
+                           const SdfPath& volume,
+                           size_t state)
 {
-    const size_t hash = std::hash<std::string>()(material.GetString() + '\n' + volume.GetString());
+    const size_t hash = TfHash::Combine(std::hash<std::string>()(material.GetString() + '\n' + volume.GetString()), state);
 
     return volume.AppendChild(TfToken(getCopyPrefix() + TfStringPrintf("%016zx", hash)));
+}
+
+bool
+isBoundVolumeMaterialPath(const SdfPath& path)
+{
+    return path.IsPrimPath() && TfStringStartsWith(path.GetName(), getCopyPrefix());
 }
 
 void

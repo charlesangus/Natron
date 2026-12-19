@@ -872,7 +872,7 @@ authorMaterial(const NodePtr& result,
                const ShaderAuthoring::InputTextures& textures,
                std::vector<std::string>* warnings,
                std::string* errorMessage,
-               const ShaderAuthoring::InputVolumes* volumes)
+               ShaderAuthoring::InputVolumes* volumes)
 {
     ShaderAuthoring::InputTextures recorded;
 

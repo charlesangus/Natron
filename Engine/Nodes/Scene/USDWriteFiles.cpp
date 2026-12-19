@@ -342,16 +342,17 @@ vdbMapExportPath(const std::string& uri,
                  const QString& directory,
                  const std::map<std::string, VdbMapExport>& planned)
 {
-    const std::string::size_type begin = std::string(kVdbMapScheme "://").size();
-    const std::string::size_type slash = uri.find('/', begin);
-    const std::string node = uri.substr(begin, (slash == std::string::npos) ? std::string::npos : slash - begin);
+    std::string node;
+    std::string grid;
+    U64 version = 0;
+    if (!VdbMapStore::parseUri(uri, &node, &grid, &version)) {
+        node.clear();
+    }
     const QString stem = QDir(directory).filePath(fileNameOf(node) + QLatin1Char('_') + fileNameOf(gridName));
     const QString plain = stem + QString::fromUtf8(".vdb");
     for (const std::pair<const std::string, VdbMapExport>& other : planned) {
         if (other.second.path == plain) {
-            const std::string::size_type version = uri.rfind("?v=");
-
-            return stem + QLatin1Char('_') + QString::fromStdString((version == std::string::npos) ? std::string() : uri.substr(version + 3)) + QString::fromUtf8(".vdb");
+            return stem + QLatin1Char('_') + QString::fromUtf8("%1").arg((qulonglong)version, 16, 16, QLatin1Char('0')) + QString::fromUtf8(".vdb");
         }
     }
 
@@ -1264,6 +1265,8 @@ writeScene(const ScenePayload& scene,
     std::map<std::string, VdbMapExport> vdbMaps;
     // natronvdb:// URIs whose grid this session no longer holds, or never had (a missing grid).
     std::set<std::string> staleVdbMaps;
+    // natronvdb:// URIs written as they are, which only this session resolves.
+    std::set<std::string> unexportedVdbMaps;
     // The textures of image inputs whose node was deleted, which nothing can render, and the nodes
     // that author them. Written without them, their materials show their own colour.
     std::set<std::string> deletedSourceUris;
@@ -1412,7 +1415,7 @@ writeScene(const ScenePayload& scene,
                             return assetPath;
                         }
                         if (!exportLiveTextures) {
-                            unexportedLiveTextures.insert(assetPath);
+                            unexportedVdbMaps.insert(assetPath);
 
                             return assetPath;
                         }
@@ -1577,17 +1580,11 @@ writeScene(const ScenePayload& scene,
         if (!QDir().mkpath(texturesDir)) {
             return fail(USDWrite::tr("Cannot create the directory %1.").arg(texturesDir));
         }
-        std::string cached;
-        std::string ensureError;
-        if (!geoEnsureVDBFile(*vdb.second.grid, vdb.second.name, geoVDBCacheDirectory(), &cached, &ensureError)) {
-            return fail(USDWrite::tr("The VDB grid %1 could not be written: %2").arg(QString::fromStdString(vdb.first)).arg(QString::fromStdString(ensureError)));
-        }
-        // QFile::copy() refuses to overwrite.
-        if (QFile::exists(vdb.second.path) && !QFile::remove(vdb.second.path)) {
-            return fail(USDWrite::tr("Cannot replace %1.").arg(vdb.second.path));
-        }
-        if (!QFile::copy(QString::fromStdString(cached), vdb.second.path)) {
-            return fail(USDWrite::tr("Cannot copy %1 to %2.").arg(QString::fromStdString(cached)).arg(vdb.second.path));
+        // Written beside the layer only: going through the disk cache would write a large grid twice
+        // and charge the cache for a file no render reads.
+        std::string writeError;
+        if (!geoWriteVDBFile(*vdb.second.grid->grid(), vdb.second.name, vdb.second.path.toStdString(), &writeError)) {
+            return fail(USDWrite::tr("The VDB grid %1 could not be written: %2").arg(QString::fromStdString(vdb.first)).arg(QString::fromStdString(writeError)));
         }
     }
     // Layers already open on the files, such as a USDRead's of them, would go on showing what
@@ -1654,6 +1651,13 @@ writeScene(const ScenePayload& scene,
                                .arg(outputInfo.fileName())
                                .arg((int)staleLiveTextures.size())
                                .arg(QString::fromStdString(*staleLiveTextures.begin())));
+    }
+    if (!unexportedVdbMaps.empty()) {
+        warnings.push_back(USDWrite::tr("%1 names %2 VDB maps of grids made in the node graph, such as %3, which only this Natron session can read: "
+                                        "turn on Export Live Textures to write them beside it.")
+                               .arg(outputInfo.fileName())
+                               .arg((int)unexportedVdbMaps.size())
+                               .arg(QString::fromStdString(*unexportedVdbMaps.begin())));
     }
     if (!staleVdbMaps.empty()) {
         warnings.push_back(USDWrite::tr("%1 names %2 VDB maps, such as %3, whose grid is no longer available: "

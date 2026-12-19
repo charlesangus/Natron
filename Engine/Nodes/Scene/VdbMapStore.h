@@ -29,10 +29,11 @@
 #include "Global/GlobalDefines.h"
 #include "Global/Macros.h"
 
-#include <list>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "Engine/GeoDetail.h"
 
@@ -49,18 +50,27 @@ NATRON_NAMESPACE_ENTER
 
 /**
  * @brief The grids natronvdb:// URIs name, for a renderer's material filter or an export to turn
- * into a .vdb file. Holds the latest two versions of each node's grid, since a frame's render can
- * still be filtering one while the next frame's material names the next.
+ * into a .vdb file. The store keeps no grid alive: an entry lasts while something else holds its
+ * grid, such as the builder whose layer names it or a filter that handed out its file, so that a
+ * grid no layer names any more does not stay in memory for the session.
  **/
 class VdbMapStore {
 public:
     static VdbMapStore& instance();
 
+    // <node> and <grid> are percent-encoded, so that neither a '/' nor a "?v=" in them is read
+    // as a separator.
     static std::string makeUri(const std::string& nodeName,
                                const std::string& gridName,
                                U64 version);
 
-    // The version of a grid stored as name: never 0.
+    // Splits a natronvdb:// URI into its decoded parts; false when uri is not one.
+    static bool parseUri(const std::string& uri,
+                         std::string* nodeName,
+                         std::string* gridName,
+                         U64* version);
+
+    // The version of a grid stored as name: never 0. Hashes the grid unless it has been already.
     static U64 gridVersion(const GeoVDBGrid& grid,
                            const std::string& name);
 
@@ -73,18 +83,19 @@ public:
               GeoVDBGridConstPtr* grid,
               std::string* name) const;
 
+    // The URIs of the grids still held.
+    std::vector<std::string> heldUris() const;
+
     void clear();
 
 private:
     struct Entry {
-        std::string uri;
-        GeoVDBGridConstPtr grid;
+        std::weak_ptr<const GeoVDBGrid> grid;
         std::string name;
     };
 
     mutable std::mutex _mutex;
-    // Newest first, by the URI without its version.
-    std::map<std::string, std::list<Entry>> _entries;
+    std::map<std::string, Entry> _entries;
 };
 
 NATRON_NAMESPACE_EXIT

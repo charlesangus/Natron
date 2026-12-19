@@ -26,6 +26,8 @@
 #include "VdbMapSceneIndex.h"
 
 #include <algorithm>
+#include <filesystem>
+#include <system_error>
 
 #ifdef emit
 #define NATRON_VDBMAPSCENEINDEX_RESTORE_EMIT
@@ -34,12 +36,16 @@
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/vt/value.h>
 #include <pxr/usd/sdf/assetPath.h>
+#include <pxr/usd/sdf/types.h>
 #ifdef NATRON_VDBMAPSCENEINDEX_RESTORE_EMIT
 #undef NATRON_VDBMAPSCENEINDEX_RESTORE_EMIT
 #define emit
 #endif
 
 #include "Engine/Geo/GeoVDB.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderAuthoring.h"
 #include "Engine/Nodes/Scene/VdbMapStore.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -47,6 +53,8 @@ PXR_NAMESPACE_USING_DIRECTIVE
 NATRON_NAMESPACE_ENTER
 
 namespace {
+// Gives up, leaving no file, once the render filtering the network is cancelled: the render then
+// drops its engine, so the next one filters again.
 bool
 ensureFile(const GeoVDBGridConstPtr& grid,
            const std::string& name,
@@ -54,7 +62,7 @@ ensureFile(const GeoVDBGridConstPtr& grid,
 {
     std::string error;
 
-    return grid && geoEnsureVDBFile(*grid, name, geoVDBCacheDirectory(), path, &error);
+    return grid && geoEnsureVDBFile(*grid, name, geoVDBCacheDirectory(), path, &error, LiveTextureStore::currentExportAbort());
 }
 
 bool
@@ -64,6 +72,36 @@ isVdbMap(const TfToken& type)
     static const TfToken v2("OpenVdbMap_v2");
 
     return (type == v1) || (type == v2);
+}
+
+// The type of input of node: its value's, or for an input without one the type its shader
+// declares it with.
+SdfValueTypeName
+inputType(HdMaterialNetworkInterface* network,
+          const TfToken& node,
+          const TfToken& input)
+{
+    const VtValue current = network->GetNodeParameterValue(node, input);
+    if (current.IsHolding<float>()) {
+        return SdfValueTypeNames->Float;
+    }
+    if (current.IsHolding<GfVec3f>()) {
+        return SdfValueTypeNames->Float3;
+    }
+    if (!current.IsEmpty()) {
+        return SdfValueTypeName();
+    }
+    const NetworkNodeLayout* layout = NetworkNode::findLayout(network->GetNodeType(node).GetString());
+    if (!layout) {
+        return SdfValueTypeName();
+    }
+    for (const NetworkAttribute& attribute : layout->attributes) {
+        if (attribute.name == input.GetString()) {
+            return ShaderAuthoring::inputValueType(attribute);
+        }
+    }
+
+    return SdfValueTypeName();
 }
 
 void
@@ -95,9 +133,14 @@ replaceWithDefaultValue(HdMaterialNetworkInterface* network,
             } else {
                 network->SetNodeInputConnection(node, input, kept);
             }
-            // A map can bind a scalar attribute, which reads its first channel.
-            const VtValue current = network->GetNodeParameterValue(node, input);
-            network->SetNodeParameterValue(node, input, current.IsHolding<float>() ? VtValue(colour[0]) : VtValue(colour));
+            // A map can bind a scalar attribute, which reads its first channel. The delegate
+            // rejects a value of the wrong type, so an input of no known type keeps its default.
+            const SdfValueTypeName type = inputType(network, node, input);
+            if (type == SdfValueTypeNames->Float) {
+                network->SetNodeParameterValue(node, input, VtValue(colour[0]));
+            } else if (type && (type.GetType() == SdfValueTypeNames->Float3.GetType())) {
+                network->SetNodeParameterValue(node, input, VtValue(colour));
+            }
         }
     }
     for (const TfToken& terminal : network->GetTerminalNames()) {
@@ -117,6 +160,7 @@ VdbMapHolds::get(const SdfPath& prim,
 {
     const Key key(prim, node);
     std::vector<Held> marked;
+    std::error_code error;
     {
         std::lock_guard<std::mutex> lock(_mutex);
         const std::map<Key, Generations>::const_iterator found = _holds.find(key);
@@ -129,8 +173,13 @@ VdbMapHolds::get(const SdfPath& prim,
         std::string path;
         for (const Held& held : marked) {
             std::string ensured;
-            if (ensureFile(held.grid, held.name, &ensured) && (held.uri == uri)) {
-                path = ensured;
+            if (held.uri == uri) {
+                if (ensureFile(held.grid, held.name, &ensured)) {
+                    path = ensured;
+                }
+            } else if (!held.path.empty() && std::filesystem::exists(held.path, error)) {
+                // Only marks it used: an evicted file of the other generation is not written again.
+                (void)ensureFile(held.grid, held.name, &ensured);
             }
         }
 

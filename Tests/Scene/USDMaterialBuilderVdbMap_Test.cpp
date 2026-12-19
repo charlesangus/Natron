@@ -32,6 +32,7 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -92,9 +93,30 @@ writeDensity(const std::string& path,
     file.close();
 }
 
-// An OpenVdbMap reading uri, feeding a surface's albedo, as a renderer's material filter sees it.
+// Fog grids named names, in order, whose voxel at the origin holds 1.
+void
+writeGrids(const std::string& path,
+           const std::vector<std::string>& names)
+{
+    geoInitializeOpenVDB();
+    openvdb::GridPtrVec grids;
+    for (const std::string& name : names) {
+        openvdb::FloatGrid::Ptr grid = openvdb::FloatGrid::create(0.f);
+        grid->setName(name);
+        grid->setGridClass(openvdb::GRID_FOG_VOLUME);
+        grid->tree().setValue(openvdb::Coord(0, 0, 0), 1.f);
+        grids.push_back(grid);
+    }
+    openvdb::io::File file(path);
+    file.write(grids);
+    file.close();
+}
+
+// An OpenVdbMap reading uri, feeding the input of a surface, its albedo unless named otherwise, as
+// a renderer's material filter sees it.
 PXR_NS::HdMaterialNetwork2
-makeMapNetwork(const std::string& uri)
+makeMapNetwork(const std::string& uri,
+               const char* fed = "albedo")
 {
     PXR_NS::HdMaterialNode2 map;
     map.nodeTypeId = PXR_NS::TfToken(kOpenVdbMap);
@@ -106,7 +128,7 @@ makeMapNetwork(const std::string& uri)
     PXR_NS::HdMaterialConnection2 connection;
     connection.upstreamNode = PXR_NS::SdfPath(kMapNode);
     connection.upstreamOutputName = PXR_NS::TfToken("out");
-    surface.inputConnections[PXR_NS::TfToken("albedo")] = { connection };
+    surface.inputConnections[PXR_NS::TfToken(fed)] = { connection };
 
     PXR_NS::HdMaterialConnection2 terminal;
     terminal.upstreamNode = PXR_NS::SdfPath(kSurfaceNode);
@@ -389,4 +411,78 @@ TEST_F(USDMaterialBuilderVdbMapTest, AGridTheGeometryLacksWarnsAndTheMapReadsIts
     ASSERT_TRUE(albedo != surface.parameters.end());
     ASSERT_TRUE(albedo->second.IsHolding<PXR_NS::GfVec3f>());
     EXPECT_EQ(PXR_NS::GfVec3f(0.25f, 0.5f, 0.75f), albedo->second.UncheckedGet<PXR_NS::GfVec3f>());
+}
+
+// A float input left at its default reads the first channel of the map's default.
+TEST_F(USDMaterialBuilderVdbMapTest, AMissingMapFeedingAScalarInputGivesItTheDefaultsFirstChannel)
+{
+    writeDensity(path("smoke.vdb"), "density", 1.f);
+    readFile(path("smoke.vdb"));
+    buildNetwork();
+
+    const std::string uri = uriPrefix("temperature") + "0000000000000000";
+    PXR_NS::HdMaterialNetwork2 network = makeMapNetwork(uri, "roughness");
+    const LiveTextureSceneIndex::MaterialFilter filter = LiveTextureSceneIndex::makeMaterialFilter();
+    PXR_NS::HdMaterialNetwork2Interface interface(PXR_NS::SdfPath("/Material"), &network);
+    filter(&interface);
+    EXPECT_TRUE(network.nodes.find(PXR_NS::SdfPath(kMapNode)) == network.nodes.end());
+    const PXR_NS::HdMaterialNode2& surface = network.nodes.at(PXR_NS::SdfPath(kSurfaceNode));
+    const std::map<PXR_NS::TfToken, PXR_NS::VtValue>::const_iterator roughness = surface.parameters.find(PXR_NS::TfToken("roughness"));
+    ASSERT_TRUE(roughness != surface.parameters.end());
+    ASSERT_TRUE(roughness->second.IsHolding<float>()) << roughness->second.GetTypeName();
+    EXPECT_EQ(0.25f, roughness->second.UncheckedGet<float>());
+}
+
+// Hashing a grid reads every voxel and the store's grids can be large: only the grid a port names
+// is versioned and stored.
+TEST_F(USDMaterialBuilderVdbMapTest, OnlyTheGridAPortNamesIsStored)
+{
+    writeGrids(path("fire.vdb"), { "density", "temperature", "velocity" });
+    readFile(path("fire.vdb"));
+    buildNetwork();
+    setGridName("temperature");
+
+    ScenePayload payload;
+    const std::string uri = input(evaluateMap(&payload), "texture");
+    ASSERT_EQ(0u, uri.find(uriPrefix("temperature"))) << uri;
+    EXPECT_NE(uriPrefix("temperature") + "0000000000000000", uri);
+    EXPECT_EQ(std::vector<std::string> { uri }, VdbMapStore::instance().heldUris());
+}
+
+// A grid the store holds goes once nothing that names it keeps it.
+TEST_F(USDMaterialBuilderVdbMapTest, AGridNothingKeepsLeavesTheStore)
+{
+    const std::string uri = VdbMapStore::makeUri("Read1", "density", 1);
+    {
+        geoInitializeOpenVDB();
+        openvdb::FloatGrid::Ptr grid = openvdb::FloatGrid::create(0.f);
+        const GeoVDBGridConstPtr held = std::make_shared<const GeoVDBGrid>(grid);
+        VdbMapStore::instance().insert(uri, held, "density");
+        GeoVDBGridConstPtr found;
+        std::string name;
+        EXPECT_TRUE(VdbMapStore::instance().find(uri, &found, &name));
+        EXPECT_EQ("density", name);
+    }
+    GeoVDBGridConstPtr found;
+    std::string name;
+    EXPECT_FALSE(VdbMapStore::instance().find(uri, &found, &name));
+    EXPECT_TRUE(VdbMapStore::instance().heldUris().empty());
+}
+
+// A '/' or a "?v=" in a node or grid name is no separator.
+TEST(VdbMapStoreUri, NamesWithSeparatorsRoundTrip)
+{
+    const std::string uri = VdbMapStore::makeUri("Group1.Read 1", "a/b?v=1%", 0x1234);
+    const std::string path = uri.substr(std::string(kVdbMapScheme "://").size());
+    EXPECT_EQ(1, std::count(path.begin(), path.end(), '/')) << uri;
+    EXPECT_EQ(uri.rfind("?v="), uri.find("?v=")) << uri;
+    std::string node;
+    std::string grid;
+    U64 version = 0;
+    ASSERT_TRUE(VdbMapStore::parseUri(uri, &node, &grid, &version)) << uri;
+    EXPECT_EQ("Group1.Read 1", node);
+    EXPECT_EQ("a/b?v=1%", grid);
+    EXPECT_EQ(0x1234u, version);
+    EXPECT_NE(VdbMapStore::makeUri("a", "b/c", 1), VdbMapStore::makeUri("a/b", "c", 1));
+    EXPECT_FALSE(VdbMapStore::parseUri("natron://Read1/rgba", &node, &grid, &version));
 }

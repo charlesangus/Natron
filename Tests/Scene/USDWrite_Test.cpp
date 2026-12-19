@@ -1099,8 +1099,11 @@ TEST_F(USDWriteVdbMapTest, TheGridIsExportedBesideTheLayer)
         const QString path = tmp.path() + QString::fromUtf8("/out/") + name + QString::fromUtf8(".usda");
         NodePtr writer = createWriter(material, path, mode, 1, 1);
         ASSERT_TRUE(writer && getWriter(writer));
+        const QStringList cached = fileNames(QString::fromStdString(geoVDBCacheDirectory()));
         ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 1));
         EXPECT_FALSE(writer->hasPersistentMessage()) << name.toStdString();
+        // The sidecar is written directly, not through the disk cache.
+        EXPECT_EQ(cached, fileNames(QString::fromStdString(geoVDBCacheDirectory()))) << name.toStdString();
 
         const QString texturesDir = tmp.path() + QString::fromUtf8("/out/") + name + QString::fromUtf8("_textures");
         EXPECT_EQ(QStringList() << QString::fromUtf8("Smoke1_density.vdb"), fileNames(texturesDir));
@@ -1151,6 +1154,28 @@ TEST_F(USDWriteVdbMapTest, AGridNoLongerHeldWarnsAsSuch)
     EXPECT_EQ((int)eMessageTypeWarning, type);
     EXPECT_TRUE(message.contains(QString::fromUtf8(kVdbMapScheme "://"))) << message.toStdString();
     EXPECT_TRUE(message.contains(QString::fromUtf8("no longer available"))) << message.toStdString();
+}
+
+TEST_F(USDWriteVdbMapTest, AGridLeftUnexportedWarnsAsAVdbMap)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr material = createMaterial(tmp.path() + QString::fromUtf8("/smoke.vdb"));
+    ASSERT_TRUE(bool(material));
+    NodePtr writer = createWriter(material, tmp.path() + QString::fromUtf8("/scene.usda"), USDWrite::eExportModeFlattened, 1, 1);
+    ASSERT_TRUE(writer && getWriter(writer));
+    getKnob<KnobBool>(writer, kUSDWriteParamExportLiveTextures)->setValue(false);
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 1));
+
+    EXPECT_FALSE(QFileInfo(tmp.path() + QString::fromUtf8("/scene_textures")).exists());
+    ASSERT_TRUE(writer->hasPersistentMessage());
+    QString message;
+    int type = 0;
+    writer->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("1 VDB maps"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8(kVdbMapScheme "://"))) << message.toStdString();
+    EXPECT_FALSE(message.contains(QString::fromUtf8("live textures,"))) << message.toStdString();
 }
 
 class USDWriteProjectionTest

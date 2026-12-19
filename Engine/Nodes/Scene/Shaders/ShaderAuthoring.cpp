@@ -340,7 +340,7 @@ public:
                   const KnobHolder* builder,
                   const ShaderAuthoring::InputTextures& textures,
                   ShaderAuthoring::InputTextures* recorded,
-                  const ShaderAuthoring::InputVolumes* volumes,
+                  ShaderAuthoring::InputVolumes* volumes,
                   std::vector<std::string>* warnings)
         : _stage(stage)
         , _material(material)
@@ -644,15 +644,15 @@ private:
     } // authorImage
 
     // The geometry an Input of the builder brings to the VDB attribute of node, null when none does.
-    const ShaderAuthoring::VdbMapInput* volumeInput(const NodePtr& node,
-                                                    const NetworkNode& network,
-                                                    const NetworkAttribute& attribute) const
+    ShaderAuthoring::VdbMapInput* volumeInput(const NodePtr& node,
+                                              const NetworkNode& network,
+                                              const NetworkAttribute& attribute) const
     {
         const NodePtr source = realSource(node, portInput(network, attribute.name));
         if (!source || (source->getPluginID() != PLUGINID_NATRON_INPUT) || !_volumes) {
             return NULL;
         }
-        const ShaderAuthoring::InputVolumes::const_iterator found = _volumes->find(source.get());
+        const ShaderAuthoring::InputVolumes::iterator found = _volumes->find(source.get());
 
         return (found == _volumes->end()) ? NULL : &found->second;
     }
@@ -666,14 +666,15 @@ private:
                       std::string* errorMessage)
     {
         *authored = false;
-        const ShaderAuthoring::VdbMapInput* volume = volumeInput(node, network, attribute);
+        ShaderAuthoring::VdbMapInput* volume = volumeInput(node, network, attribute);
         if (!volume) {
             return true;
         }
         *authored = true;
         const KnobStringBasePtr gridKnob = std::dynamic_pointer_cast<KnobStringBase>(network.getAttributeKnob(attribute.vdbGrid));
-        const double frame = _edit ? _edit->firstFrame : 0.;
-        const std::string wanted = gridKnob ? gridKnob->getValueAtTime(frame, 0) : std::string();
+        // The time the grids were gathered at, so that the pass without a stage, which marks the
+        // grids to version, picks the grid the authored layer names.
+        const std::string wanted = gridKnob ? gridKnob->getValueAtTime(volume->time, 0) : std::string();
         ShaderAuthoring::VdbMapGrid grid;
         grid.name = wanted;
         if (!volume->failure.empty()) {
@@ -681,12 +682,14 @@ private:
         } else if (volume->grids.empty()) {
             warn("The geometry " + volume->nodeName + " feeding the VDB input " + attribute.name + " of " + nodeName + " holds no VDB.");
         } else if (wanted.empty()) {
+            volume->grids.front().referenced = true;
             grid = volume->grids.front();
         } else {
-            const std::vector<ShaderAuthoring::VdbMapGrid>::const_iterator found = std::find_if(volume->grids.begin(), volume->grids.end(), [&wanted](const ShaderAuthoring::VdbMapGrid& g) { return g.name == wanted; });
+            const std::vector<ShaderAuthoring::VdbMapGrid>::iterator found = std::find_if(volume->grids.begin(), volume->grids.end(), [&wanted](const ShaderAuthoring::VdbMapGrid& g) { return g.name == wanted; });
             if (found == volume->grids.end()) {
                 warn("The geometry " + volume->nodeName + " feeding the VDB input " + attribute.name + " of " + nodeName + " has no grid named " + wanted + ".");
             } else {
+                found->referenced = true;
                 grid = *found;
             }
         }
@@ -1070,7 +1073,7 @@ private:
     const SceneLayerEdit* const _edit;
     const KnobHolder* const _builder;
     const ShaderAuthoring::InputTextures& _textures;
-    const ShaderAuthoring::InputVolumes* const _volumes;
+    ShaderAuthoring::InputVolumes* const _volumes;
     std::vector<std::string>* const _warnings;
     std::map<std::pair<const Node*, std::string>, PXR_NS::UsdShadeShader> _shaders;
     ShaderAuthoring::InputTextures _ownRecorded;
@@ -1411,7 +1414,7 @@ authorShaderNetwork(const NodePtr& result,
                     std::vector<std::string>* warnings,
                     std::string* errorMessage,
                     InputTextures* recorded,
-                    const InputVolumes* volumes)
+                    InputVolumes* volumes)
 {
     PXR_NS::UsdShadeMaterial material;
 

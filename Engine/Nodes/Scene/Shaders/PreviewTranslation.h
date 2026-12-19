@@ -146,7 +146,7 @@ bool authorMaterial(const NodePtr& result,
                     const ShaderAuthoring::InputTextures& textures,
                     std::vector<std::string>* warnings,
                     std::string* errorMessage,
-                    const ShaderAuthoring::InputVolumes* volumes = NULL);
+                    ShaderAuthoring::InputVolumes* volumes = NULL);
 } // namespace PreviewTranslation
 
 NATRON_NAMESPACE_EXIT

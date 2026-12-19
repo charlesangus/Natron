@@ -470,8 +470,9 @@ TEST_F(MoonRayVdbMapRenderTest, GoldenABoundVolumeMapGlowsAlignedWithAMovedVolum
     expectEmissionOnTheHotHalf(rendered.rgba, 0.5 * kFrame + kMoveX * kPixelsPerUnit, 0.5 * kFrame + kMoveY * kPixelsPerUnit);
 }
 
-// Moving the volume after a render moves its glow with it: MoonRay rereads the volume's transform
-// for the map even though the volume's grids, and so its material copy, are unchanged.
+// Moving the volume after a render moves its glow with it. The render helper clears every cache
+// around a render, which may give each render a render index of its own, so a render index that
+// lives on is covered by MoonRayVolumeFields_Test: a move gives the map a new copy to load.
 TEST_F(MoonRayVdbMapRenderTest, GoldenMovingTheVolumeMovesTheBoundVolumeMapsGlow)
 {
     if (!moonRayOrSkip()) {

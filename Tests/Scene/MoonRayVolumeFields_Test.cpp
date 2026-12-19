@@ -37,8 +37,11 @@
 #include <openvdb/io/File.h>
 #include <openvdb/openvdb.h>
 
+#include <QFile>
 #include <QTemporaryDir>
 
+#include <pxr/base/gf/matrix4d.h>
+#include <pxr/base/gf/vec3d.h>
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/imaging/hd/materialBindingSchema.h>
 #include <pxr/imaging/hd/materialBindingsSchema.h>
@@ -54,6 +57,7 @@
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hd/volumeFieldBindingSchema.h>
 #include <pxr/imaging/hd/volumeFieldSchema.h>
+#include <pxr/imaging/hd/xformSchema.h>
 #include <pxr/usd/sdf/assetPath.h>
 
 #include "Engine/Nodes/Scene/DelegateSupport.h"
@@ -432,14 +436,15 @@ connectionTo(const TfToken& node,
 const VtValue kFromTexture(TfToken("from texture"));
 const VtValue kFromGeometry(TfToken("from OpenVdbGeometry"));
 
-// A MoonRay BaseVolume whose emission colour is an OpenVdbMap of the flames grid, of vdbSource and
-// naming geometry when it is not empty.
+// A MoonRay BaseVolume whose emission colour is an OpenVdbMap of gridName, of vdbSource and naming
+// geometry when it is not empty.
 HdContainerDataSourceHandle
 mapMaterial(const VtValue& vdbSource,
-            const std::string& geometry)
+            const std::string& geometry,
+            const std::string& gridName = std::string("flames"))
 {
     TfTokenVector names = { TfToken("vdb_source"), TfToken("grid_name") };
-    std::vector<HdDataSourceBaseHandle> values = { parameterOf(vdbSource), parameterOf(VtValue(std::string("flames"))) };
+    std::vector<HdDataSourceBaseHandle> values = { parameterOf(vdbSource), parameterOf(VtValue(gridName)) };
     if (!geometry.empty()) {
         names.push_back(TfToken("openvdb_geometry"));
         values.push_back(parameterOf(VtValue(geometry)));
@@ -462,17 +467,53 @@ mapMaterial(const VtValue& vdbSource,
     return HdRetainedContainerDataSource::New(HdMaterialSchema::GetSchemaToken(), HdMaterialSchema::BuildRetained(1, &context, &network));
 }
 
+// A matrix whose value a test changes in place, as a moved prim's flattened transform does.
+class MatrixSource
+    : public HdMatrixDataSource {
+public:
+    HD_DECLARE_DATASOURCE(MatrixSource);
+
+    VtValue GetValue(Time /*shutterOffset*/) override
+    {
+        return VtValue(matrix);
+    }
+
+    GfMatrix4d GetTypedValue(Time /*shutterOffset*/) override
+    {
+        return matrix;
+    }
+
+    bool GetContributingSampleTimesForInterval(Time /*startTime*/,
+                                               Time /*endTime*/,
+                                               std::vector<Time>* /*outSampleTimes*/) override
+    {
+        return false;
+    }
+
+    GfMatrix4d matrix = GfMatrix4d(1.);
+
+private:
+    MatrixSource() = default;
+};
+
 HdContainerDataSourceHandle
 volumeBoundTo(const SdfPath& volume,
-              const SdfPath& material)
+              const SdfPath& material,
+              const HdMatrixDataSourceHandle& xform = HdMatrixDataSourceHandle())
 {
     const TfToken name("density");
     const HdDataSourceBaseHandle field = HdRetainedTypedSampledDataSource<SdfPath>::New(volume.AppendChild(name));
     const TfToken purpose = HdMaterialBindingsSchemaTokens->allPurpose;
     const HdDataSourceBaseHandle binding = HdMaterialBindingSchema::Builder().SetPath(HdRetainedTypedSampledDataSource<SdfPath>::New(material)).Build();
+    HdMatrixDataSourceHandle placed = xform;
+    if (!placed) {
+        placed = HdRetainedTypedSampledDataSource<GfMatrix4d>::New(GfMatrix4d(1.));
+    }
+    const HdDataSourceBaseHandle matrix = HdXformSchema::Builder().SetMatrix(placed).Build();
 
     return HdRetainedContainerDataSource::New(HdVolumeFieldBindingSchema::GetSchemaToken(), HdVolumeFieldBindingSchema::BuildRetained(1, &name, &field),
-                                              HdMaterialBindingsSchema::GetSchemaToken(), HdMaterialBindingsSchema::BuildRetained(1, &purpose, &binding));
+                                              HdMaterialBindingsSchema::GetSchemaToken(), HdMaterialBindingsSchema::BuildRetained(1, &purpose, &binding),
+                                              HdXformSchema::GetSchemaToken(), matrix);
 }
 
 // Two volumes, each with a density field of its own reading grid from file, bound to material.
@@ -569,11 +610,13 @@ TEST(MoonRayVolumeFields, EachVolumeBoundToABoundVolumeMapGetsItsOwnCopy)
     filter->AddObserver(HdSceneIndexObserverPtr(&recorder));
     addVolumes(scene, file, "density", mapMaterial(kFromGeometry, std::string()));
 
-    const SdfPath fireCopy = MoonRayVolumeFields::getBoundVolumeMaterialPath(kMaterial, kFire);
-    const SdfPath smokeCopy = MoonRayVolumeFields::getBoundVolumeMaterialPath(kMaterial, kSmoke);
+    const SdfPath fireCopy = materialOf(filter, kFire);
+    const SdfPath smokeCopy = materialOf(filter, kSmoke);
     EXPECT_NE(fireCopy, smokeCopy);
-    EXPECT_EQ(fireCopy, materialOf(filter, kFire));
-    EXPECT_EQ(smokeCopy, materialOf(filter, kSmoke));
+    EXPECT_TRUE(MoonRayVolumeFields::isBoundVolumeMaterialPath(fireCopy)) << fireCopy;
+    EXPECT_TRUE(MoonRayVolumeFields::isBoundVolumeMaterialPath(smokeCopy)) << smokeCopy;
+    EXPECT_EQ(kFire, fireCopy.GetParentPath());
+    EXPECT_EQ(kSmoke, smokeCopy.GetParentPath());
     EXPECT_TRUE(contains(recorder.added, fireCopy));
     EXPECT_TRUE(contains(recorder.added, smokeCopy));
     EXPECT_TRUE(contains(filter->GetChildPrimPaths(kFire), fireCopy));
@@ -604,7 +647,9 @@ TEST(MoonRayVolumeFields, EachVolumeBoundToABoundVolumeMapGetsItsOwnCopy)
     filter->RemoveObserver(HdSceneIndexObserverPtr(&recorder));
 }
 
-TEST(MoonRayVolumeFields, AGridChangeReDirtiesOnlyItsVolumesCopy)
+// MoonRay's OpenVdbMap reloads only when its openvdb_geometry changes, which a dirtied copy keeps:
+// a volume whose grids change gets a copy at a new path, and the old one goes.
+TEST(MoonRayVolumeFields, AGridChangeGivesOnlyItsVolumeANewCopy)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -614,25 +659,87 @@ TEST(MoonRayVolumeFields, AGridChangeReDirtiesOnlyItsVolumesCopy)
     CopyRecorder recorder;
     filter->AddObserver(HdSceneIndexObserverPtr(&recorder));
     addVolumes(scene, file, "density", mapMaterial(kFromGeometry, std::string()));
-    const SdfPath fireCopy = MoonRayVolumeFields::getBoundVolumeMaterialPath(kMaterial, kFire);
-    const SdfPath smokeCopy = MoonRayVolumeFields::getBoundVolumeMaterialPath(kMaterial, kSmoke);
+    const SdfPath fireCopy = materialOf(filter, kFire);
+    const SdfPath smokeCopy = materialOf(filter, kSmoke);
 
     recorder.clear();
     scene->AddPrims({ { kFire.AppendChild(TfToken("density")), TfToken("openvdbAsset"), fieldIn(file, "flames") } });
-    EXPECT_TRUE(contains(recorder.rematerialed, fireCopy));
-    EXPECT_FALSE(contains(recorder.rematerialed, smokeCopy));
+    const SdfPath newFireCopy = materialOf(filter, kFire);
+    EXPECT_NE(fireCopy, newFireCopy);
+    EXPECT_TRUE(MoonRayVolumeFields::isBoundVolumeMaterialPath(newFireCopy)) << newFireCopy;
+    EXPECT_TRUE(contains(recorder.added, newFireCopy));
+    EXPECT_TRUE(contains(recorder.removed, fireCopy));
+    EXPECT_TRUE(filter->GetPrim(fireCopy).dataSource == nullptr);
+    EXPECT_EQ(HdPrimTypeTokens->material, filter->GetPrim(newFireCopy).primType);
+    EXPECT_FALSE(contains(filter->GetChildPrimPaths(kFire), fireCopy));
+    EXPECT_TRUE(contains(filter->GetChildPrimPaths(kFire), newFireCopy));
+    EXPECT_EQ(smokeCopy, materialOf(filter, kSmoke));
     EXPECT_FALSE(contains(recorder.added, smokeCopy));
-    EXPECT_TRUE(recorder.removed.empty());
+    EXPECT_FALSE(contains(recorder.removed, smokeCopy));
 
+    // Dirtied with nothing changed, the copy keeps its path and is dirtied.
     recorder.clear();
     scene->DirtyPrims({ { kSmoke.AppendChild(TfToken("density")), HdVolumeFieldSchema::GetDefaultLocator() } });
+    EXPECT_EQ(smokeCopy, materialOf(filter, kSmoke));
     EXPECT_TRUE(contains(recorder.rematerialed, smokeCopy));
-    EXPECT_FALSE(contains(recorder.rematerialed, fireCopy));
+    EXPECT_FALSE(contains(recorder.rematerialed, newFireCopy));
+    EXPECT_TRUE(recorder.removed.empty());
 
+    // A change of the source material that leaves its maps alone dirties the copies in place.
     recorder.clear();
     scene->DirtyPrims({ { kMaterial, HdMaterialSchema::GetDefaultLocator() } });
-    EXPECT_TRUE(contains(recorder.rematerialed, fireCopy));
+    EXPECT_TRUE(contains(recorder.rematerialed, newFireCopy));
     EXPECT_TRUE(contains(recorder.rematerialed, smokeCopy));
+    EXPECT_TRUE(recorder.removed.empty());
+    filter->RemoveObserver(HdSceneIndexObserverPtr(&recorder));
+}
+
+// Every change MoonRay reads only on load moves the copy: the field's file, its grid, the
+// volume's transform (dirtied in place, as a flattened transform is) and the map's grid name.
+TEST(MoonRayVolumeFields, EachChangeTheMapReadsOnLoadGivesANewCopyPath)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string file = writeFire(dir);
+    const std::string otherFile = dir.filePath(QString::fromUtf8("fire-next.vdb")).toStdString();
+    ASSERT_TRUE(QFile::copy(QString::fromStdString(file), QString::fromStdString(otherFile)));
+    const HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    const HdSceneIndexBaseRefPtr filter = MoonRayVolumeFields::New(scene);
+    CopyRecorder recorder;
+    filter->AddObserver(HdSceneIndexObserverPtr(&recorder));
+    const MatrixSource::Handle xform = MatrixSource::New();
+    scene->AddPrims({ { kMaterial, HdPrimTypeTokens->material, mapMaterial(kFromGeometry, std::string()) } });
+    scene->AddPrims({ { kFire.AppendChild(TfToken("density")), TfToken("openvdbAsset"), fieldIn(file, "density") } });
+    scene->AddPrims({ { kFire, HdPrimTypeTokens->volume, volumeBoundTo(kFire, kMaterial, xform) } });
+    std::vector<SdfPath> seen { materialOf(filter, kFire) };
+    ASSERT_TRUE(MoonRayVolumeFields::isBoundVolumeMaterialPath(seen.back())) << seen.back();
+
+    const auto expectNewCopy = [&](const char* change) {
+        const SdfPath copy = materialOf(filter, kFire);
+        EXPECT_TRUE(MoonRayVolumeFields::isBoundVolumeMaterialPath(copy)) << change;
+        EXPECT_TRUE(std::find(seen.begin(), seen.end(), copy) == seen.end()) << change;
+        EXPECT_TRUE(contains(recorder.removed, seen.back())) << change;
+        EXPECT_TRUE(contains(recorder.added, copy)) << change;
+        EXPECT_TRUE(filter->GetPrim(seen.back()).dataSource == nullptr) << change;
+        const HdMaterialNetworkSchema network = HdMaterialSchema::GetFromParent(filter->GetPrim(copy).dataSource).GetMaterialNetwork(TfTokenVector { TfToken("moonray") });
+        EXPECT_EQ(VtValue(kFire.GetString()), valueOf(network.GetNodes().Get(nodeOf(copy, "Vdb")), "openvdb_geometry")) << change;
+        seen.push_back(copy);
+        recorder.clear();
+    };
+
+    recorder.clear();
+    scene->AddPrims({ { kFire.AppendChild(TfToken("density")), TfToken("openvdbAsset"), fieldIn(otherFile, "density") } });
+    expectNewCopy("field file");
+
+    scene->AddPrims({ { kFire.AppendChild(TfToken("density")), TfToken("openvdbAsset"), fieldIn(otherFile, "flames") } });
+    expectNewCopy("field grid");
+
+    xform->matrix = GfMatrix4d(1.).SetTranslate(GfVec3d(2., 0., 0.));
+    scene->DirtyPrims({ { kFire, HdXformSchema::GetDefaultLocator() } });
+    expectNewCopy("transform");
+
+    scene->AddPrims({ { kMaterial, HdPrimTypeTokens->material, mapMaterial(kFromGeometry, std::string(), "density") } });
+    expectNewCopy("map grid name");
     filter->RemoveObserver(HdSceneIndexObserverPtr(&recorder));
 }
 
@@ -647,11 +754,13 @@ TEST(MoonRayVolumeFields, AMaterialThatLosesItsBoundVolumeMapLosesItsCopies)
     CopyRecorder recorder;
     filter->AddObserver(HdSceneIndexObserverPtr(&recorder));
     addVolumes(scene, file, "density", mapMaterial(kFromGeometry, std::string()));
+    const SdfPath fireCopy = materialOf(filter, kFire);
+    const SdfPath smokeCopy = materialOf(filter, kSmoke);
 
     recorder.clear();
     scene->AddPrims({ { kMaterial, HdPrimTypeTokens->material, mapMaterial(kFromTexture, std::string()) } });
-    EXPECT_TRUE(contains(recorder.removed, MoonRayVolumeFields::getBoundVolumeMaterialPath(kMaterial, kFire)));
-    EXPECT_TRUE(contains(recorder.removed, MoonRayVolumeFields::getBoundVolumeMaterialPath(kMaterial, kSmoke)));
+    EXPECT_TRUE(contains(recorder.removed, fireCopy));
+    EXPECT_TRUE(contains(recorder.removed, smokeCopy));
     EXPECT_EQ(kMaterial, materialOf(filter, kFire));
     EXPECT_EQ(kMaterial, materialOf(filter, kSmoke));
     filter->RemoveObserver(HdSceneIndexObserverPtr(&recorder));
@@ -673,11 +782,13 @@ TEST_P(MoonRayVolumeFieldsNoBoundVolumeMap, LeavesTheVolumeAndItsMaterialAlone)
     addVolumes(scene, file, "density", mapMaterial(GetParam().first, GetParam().second));
 
     for (const SdfPath& volume : { kFire, kSmoke }) {
-        const SdfPath copy = MoonRayVolumeFields::getBoundVolumeMaterialPath(kMaterial, volume);
         EXPECT_EQ(kMaterial, materialOf(filter, volume));
-        EXPECT_FALSE(contains(recorder.added, copy));
-        EXPECT_FALSE(contains(filter->GetChildPrimPaths(volume), copy));
-        EXPECT_TRUE(filter->GetPrim(copy).dataSource == nullptr);
+        for (const SdfPath& added : recorder.added) {
+            EXPECT_FALSE(MoonRayVolumeFields::isBoundVolumeMaterialPath(added)) << added;
+        }
+        for (const SdfPath& child : filter->GetChildPrimPaths(volume)) {
+            EXPECT_FALSE(MoonRayVolumeFields::isBoundVolumeMaterialPath(child)) << child;
+        }
     }
     filter->RemoveObserver(HdSceneIndexObserverPtr(&recorder));
 }

@@ -25,6 +25,7 @@
 
 #include "VdbMapStore.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <iterator>
 
@@ -34,14 +35,71 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
-const std::size_t kVersionsKept = 2;
+const char* const kUriPrefix = kVdbMapScheme "://";
+const char* const kVersionQuery = "?v=";
+
+bool
+keptAsIs(char c)
+{
+    return ((c >= 'A') && (c <= 'Z')) || ((c >= 'a') && (c <= 'z')) || ((c >= '0') && (c <= '9')) || (c == '.') || (c == '_') || (c == '-');
+}
 
 std::string
-unversioned(const std::string& uri)
+encoded(const std::string& component)
 {
-    const std::string::size_type query = uri.rfind("?v=");
+    static const char* const hex = "0123456789ABCDEF";
+    std::string out;
 
-    return (query == std::string::npos) ? uri : uri.substr(0, query);
+    for (const char c : component) {
+        if (keptAsIs(c)) {
+            out += c;
+        } else {
+            const unsigned char byte = (unsigned char)c;
+            out += '%';
+            out += hex[byte >> 4];
+            out += hex[byte & 0xF];
+        }
+    }
+
+    return out;
+}
+
+int
+hexDigit(char c)
+{
+    if ((c >= '0') && (c <= '9')) {
+        return c - '0';
+    }
+    if ((c >= 'A') && (c <= 'F')) {
+        return c - 'A' + 10;
+    }
+    if ((c >= 'a') && (c <= 'f')) {
+        return c - 'a' + 10;
+    }
+
+    return -1;
+}
+
+bool
+decoded(const std::string& component,
+        std::string* out)
+{
+    out->clear();
+    for (std::size_t i = 0; i < component.size(); ++i) {
+        if (component[i] != '%') {
+            out->push_back(component[i]);
+            continue;
+        }
+        const int high = (i + 2 < component.size()) ? hexDigit(component[i + 1]) : -1;
+        const int low = (high < 0) ? -1 : hexDigit(component[i + 2]);
+        if (low < 0) {
+            return false;
+        }
+        out->push_back((char)((high << 4) | low));
+        i += 2;
+    }
+
+    return true;
 }
 } // anonymous namespace
 
@@ -62,7 +120,31 @@ VdbMapStore::makeUri(const std::string& nodeName,
 
     std::snprintf(hex, sizeof(hex), "%016llx", (unsigned long long)version);
 
-    return std::string(kVdbMapScheme "://") + nodeName + "/" + gridName + "?v=" + hex;
+    return kUriPrefix + encoded(nodeName) + "/" + encoded(gridName) + kVersionQuery + hex;
+}
+
+bool
+VdbMapStore::parseUri(const std::string& uri,
+                      std::string* nodeName,
+                      std::string* gridName,
+                      U64* version)
+{
+    const std::string prefix(kUriPrefix);
+    if (uri.compare(0, prefix.size(), prefix) != 0) {
+        return false;
+    }
+    const std::string::size_type slash = uri.find('/', prefix.size());
+    const std::string::size_type query = uri.find(kVersionQuery, prefix.size());
+    if ((slash == std::string::npos) || (query == std::string::npos) || (query < slash)) {
+        return false;
+    }
+    const std::string digits = uri.substr(query + std::string(kVersionQuery).size());
+    if (digits.empty() || (digits.size() > 16) || !std::all_of(digits.begin(), digits.end(), [](char c) { return hexDigit(c) >= 0; })) {
+        return false;
+    }
+    *version = (U64)std::stoull(digits, nullptr, 16);
+
+    return decoded(uri.substr(prefix.size(), slash - prefix.size()), nodeName) && decoded(uri.substr(slash + 1, query - slash - 1), gridName);
 }
 
 U64
@@ -86,20 +168,11 @@ VdbMapStore::insert(const std::string& uri,
     if (!grid) {
         return;
     }
-    std::list<Entry> dropped;
     std::lock_guard<std::mutex> lock(_mutex);
-    std::list<Entry>& versions = _entries[unversioned(uri)];
-    for (std::list<Entry>::iterator it = versions.begin(); it != versions.end(); ++it) {
-        if (it->uri == uri) {
-            versions.splice(versions.begin(), versions, it);
-
-            return;
-        }
+    for (std::map<std::string, Entry>::iterator it = _entries.begin(); it != _entries.end();) {
+        it = it->second.grid.expired() ? _entries.erase(it) : std::next(it);
     }
-    versions.push_front(Entry { uri, grid, name });
-    while (versions.size() > kVersionsKept) {
-        dropped.splice(dropped.end(), versions, std::prev(versions.end()));
-    }
+    _entries[uri] = Entry { grid, name };
 }
 
 bool
@@ -107,31 +180,44 @@ VdbMapStore::find(const std::string& uri,
                   GeoVDBGridConstPtr* grid,
                   std::string* name) const
 {
+    GeoVDBGridConstPtr held;
     std::lock_guard<std::mutex> lock(_mutex);
-    const std::map<std::string, std::list<Entry>>::const_iterator found = _entries.find(unversioned(uri));
+    const std::map<std::string, Entry>::const_iterator found = _entries.find(uri);
 
     if (found == _entries.end()) {
         return false;
     }
-    for (const Entry& entry : found->second) {
-        if (entry.uri == uri) {
-            *grid = entry.grid;
-            *name = entry.name;
+    held = found->second.grid.lock();
+    if (!held) {
+        return false;
+    }
+    *grid = held;
+    *name = found->second.name;
 
-            return true;
+    return true;
+}
+
+std::vector<std::string>
+VdbMapStore::heldUris() const
+{
+    std::vector<std::string> uris;
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    for (const std::pair<const std::string, Entry>& entry : _entries) {
+        if (!entry.second.grid.expired()) {
+            uris.push_back(entry.first);
         }
     }
 
-    return false;
+    return uris;
 }
 
 void
 VdbMapStore::clear()
 {
-    std::map<std::string, std::list<Entry>> dropped;
     std::lock_guard<std::mutex> lock(_mutex);
 
-    dropped.swap(_entries);
+    _entries.clear();
 }
 
 NATRON_NAMESPACE_EXIT

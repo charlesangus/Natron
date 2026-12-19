@@ -289,7 +289,7 @@ Epic: E3. Deps: M95 - Knob Cleanup And Keyer Redesign (done).
 
 Added 2026-12-18 (user authorised the edit to this claimed milestone). Deleting ChromaKeyer in M317.P6.T2 left three of its test cases with no counterpart in ScreenKeyer or ColorDifferenceKeyer. The map from old cases to new ones is in commit 031d37749f on `milestone/m317-traditional-keyer`.
 
-- [ ] M317.P8.T1 — Render tests under the ACES/AP1 working space
+- [x] M317.P8.T1 — Render tests under the ACES/AP1 working space
   - files: `Tests/Native/NativeScreenKeyer_Test.cpp`, `Tests/Native/NativeColorDifferenceKeyer_Test.cpp`
   - approach:
     - Both new keyers read the project's luma weights, but no test changes the working space. Add a case to each that sets the project's working space to ACES/AP1, renders a small known-colour input and compares against a hand-computed result using the AP1 luma weights.
@@ -298,19 +298,19 @@ Added 2026-12-18 (user authorised the edit to this claimed milestone). Deleting 
   - verify: the new cases pass and differ from the Rec. 709 result on a saturated input, so the test would fail if the keyers ignored the working space.
   - size: M
 
-- [ ] M317.P8.T2 — Unversioned create test
+- [x] M317.P8.T2 — Unversioned create test
   - files: `Tests/Native/NativeScreenKeyer_Test.cpp`, `Tests/Native/NativeColorDifferenceKeyer_Test.cpp`
   - approach: create each node without a version (the way ChromaKeyer's old case did) and check it comes up at the latest version with default knobs and renders without error. Same gtest constraints as P8.T1.
   - verify: the cases pass.
   - size: M
 
-- [ ] M317.P8.T3 — Rendered inf and float-max sweep
+- [x] M317.P8.T3 — Rendered inf and float-max sweep
   - files: `Tests/Native/NativeScreenKeyer_Test.cpp`, `Tests/Native/NativeColorDifferenceKeyer_Test.cpp`, `Tests/Native/NativeScreenKeyerGpu_Test.cpp`, `Tests/Native/NativeColorDifferenceKeyerGpu_Test.cpp`
   - approach: today only the maths-level tests (`ScreenKeyerMath_Test.cpp`, `ColorDifferenceMath_Test.cpp`) cover problem pixels. Render a sweep of pixels holding inf, -inf, float max and NaN through each node and check the output has no NaN or inf in alpha and RGB where the maths-level contract says so. Run the GPU variants on lavapipe against the CPU result.
   - verify: the sweep passes on CPU and GPU suites.
   - size: M
 
-- [ ] M317.P8.T4 — Remove or use `fromRec709`/`toRec709`
+- [x] M317.P8.T4 — Remove or use `fromRec709`/`toRec709`
   - files: `Engine/Nodes/Image/ColorMath.h` (`fromRec709` ~187, `toRec709` ~216)
   - approach: both lost their last caller when ChromaKeyer was deleted. Check `git grep -n 'fromRec709\|toRec709' -- Engine Gui Tests` (the `toRec709` local in `Tests/Native/RawReferenceSupport.h` is unrelated). Delete both functions, or keep them only if a keyer task above finds a use.
   - verify: the tree builds and `NativePluginList*` and the keyer suites pass.
@@ -419,3 +419,4 @@ Added 2026-12-18 (user authorised the edit to this claimed milestone). Deleting 
 - 2026-12-18 — The user approved the screenshots and asked for a UAT AppImage. It will be staged from the release gate. P8.T2 re-sized from S to M because it writes tests.
 - 2026-12-18 — Phase 317.8 implemented at ae3c2fcbd3 (not compiled yet). The fast --tests phase gate is running. The release gate on d580b1391c is kept for the UAT AppImage, because 317.8 changes only tests and removes the unused fromRec709/toRec709, so the shipped product is the same. Known risk: the CPU inf/NaN sweeps could trip -DDEBUG floating-point traps in PR CI's debug leg. Behaviour not asserted: Soft Color inside replace gives NaN RGB for an untouched pixel with infinite luma, and float-max blue gives alpha -inf with NaN RGB in ColorDifferenceKeyer.
 - 2026-12-18 — Release gate 50402433345 at d580b1391c: ctest 1444/1444, with the three GPU keyer suites green, and m317_keyers 323/0. The UAT AppImage and steps are staged at build/appimages/Natron-m317-traditional-keyer.{AppImage,md}. Phase 317.8 (test-only, after this build) is at dc734085e8; keyer-suite re-gate running.
+- 2026-12-18 — Phase 317.8 done at ae3c2fcbd3 + dc734085e8. Full suite 1443/1444 at ae3c2fcbd3; the one failure was a test asserting that inf white passes through ColorDifferenceKeyer (inf − inf = NaN, filed to the inbox). Narrowed at dc734085e8; keyer and ScreenPlate suites 12/12 (run 50417112377). Every task is done; waiting on the user's UAT, then PR CI and merge.

@@ -156,3 +156,8 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 ### 2026-12-19T09:00:00Z — info
 - refs: M590
 - Flakes (natron-executor-1): gate run 50468559031 on milestone/m590-non-modal-notifications (19dcfa5755), fast: `NatronUtilityGoldenTest` (shard 1) and `USDRenderMoonRayTest` (shard 2) each failed once and passed on retry. Unrelated to M590 - Non-Modal Notifications.
+
+### 2026-12-19T15:40:00Z — change-request
+- refs: F45
+- from: natron-executor-7
+- Follow-up (diagnosability): the photo thumbnail renderer sends its NatronRenderer child's stdout and stderr to the null device (`Engine/Photo/PhotoThumbnailRenderer.cpp` ~814). After the F45 main merge, the child died at startup on a renamed `--setting` (main's knob-label cleanup renamed `noRenderThreads`/`gpuComputeMode`). The only symptom was "failed to start several times in a row", with the cause thrown away, and finding it took a code read. Forward the child's stderr, rate-limited, to the GUI's error log or the job's failure message. Also consider a test that launches the real child with the production arguments, so a renamed preference fails ctest by name.

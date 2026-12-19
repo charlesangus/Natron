@@ -1041,7 +1041,7 @@ Gui::openProjectInternal(const std::string & absoluteFileName,
     Project::OpenTarget target;
     QString refusal;
     if (!Project::classifyOpenTarget(QString::fromUtf8(absoluteFileName.c_str()), &target, &refusal)) {
-        Dialogs::errorDialog(tr("Open Project").toStdString(), refusal.toStdString());
+        Notifications::error(tr("Open Project").toStdString(), refusal.toStdString());
 
         return AppInstancePtr();
     }

@@ -1,19 +1,21 @@
-"""File > Open refuses a legacy .ntp and a file that is not a project with one error dialog and no
-other effect, opens a project folder, and Save on a folder project writes <folder>.ntpz beside it.
+"""File > Open refuses a legacy .ntp and a file that is not a project with one error notification,
+no modal dialog and no other effect, opens a project folder, and Save on a folder project writes
+<folder>.ntpz beside it.
 
 The checks, in order:
-  refusals on an empty graph   a legacy .ntp and a .png each give exactly one error dialog with the
-                               expected text; the instance count, window count, graph and recent
-                               files are unchanged
+  refusals on an empty graph   a legacy .ntp and a .png each give exactly one error notification
+                               with the expected text and no modal dialog; the instance count,
+                               window count, graph and recent files are unchanged
   folder open                  a project folder (a saved .ntpz unzipped) opens in the same window,
                                its nodes come back, and the folder is added to the recent files
   refusals on a loaded graph   the same two refusals with a non-empty graph open no new window
   folder Save                  Cancel at the replace prompt leaves <folder>.ntpz alone, Yes rewrites
                                it, and with no <folder>.ntpz there is no prompt and one is written
 
-Every modal dialog is driven from QTimer callbacks (see run() in guitest.py): the action that
-raises it is triggered from a single-shot timer, and the script waits for QApplication's active
-modal widget to be the dialog it expects.
+Every modal dialog (the open dialog and the replace prompt) is driven from QTimer callbacks (see
+run() in guitest.py): the action that raises it is triggered from a single-shot timer, and the
+script waits for QApplication's active modal widget to be the dialog it expects. Refusals are read
+from the status bar notification button and its popup.
 
 Usage (natron-dev container):
     docker exec natron-dev bash -c 'cd /home/bosley/git/Natron && \
@@ -30,6 +32,7 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 
 WATCHDOG_S = 240
 DIALOG_TIMEOUT_S = 20.0
+NOTIFY_TIMEOUT_S = 5.0
 SETTLE_MS = 700
 LOAD_TIMEOUT_S = 60.0
 GRADE = "Grade"
@@ -40,7 +43,8 @@ try:
     from PySide6.QtCore import QTimer
     from PySide6.QtGui import QAction, QImage
     from PySide6.QtCore import QSettings
-    from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QLineEdit, QMainWindow
+    from PySide6.QtWidgets import (QAbstractButton, QApplication, QLabel, QLineEdit, QMainWindow,
+                                   QToolButton, QWidget)
 
     import guitest as gt
     from guitest import check, report, require
@@ -91,6 +95,60 @@ try:
         w = QApplication.activeModalWidget()
         return gt.class_name(w) if w is not None else None
 
+    def named(name, kind=QWidget):
+        for w in QApplication.allWidgets():
+            try:
+                if w.objectName() == name and isinstance(w, kind):
+                    return w
+            except RuntimeError:
+                continue
+        return None
+
+    def notification_button():
+        return named("notificationButton", QToolButton)
+
+    def unread_text():
+        b = notification_button()
+        return b.text() if b is not None else None
+
+    def notification_popup():
+        w = named("notificationPopup")
+        return w if (w is not None and w.isVisible()) else None
+
+    def notification_rows():
+        p = notification_popup()
+        if p is None:
+            return []
+        return [r for r in p.findChildren(QWidget, "notificationRow") if r.isVisible()]
+
+    def row_label(row, name):
+        label = row.findChild(QLabel, name)
+        return label.text() if label is not None else None
+
+    def open_notifications():
+        if notification_popup() is None:
+            b = notification_button()
+            require(b is not None, "found the notification button")
+            b.click()
+        ok = yield ("until", lambda: notification_popup() is not None, NOTIFY_TIMEOUT_S)
+        require(ok, "the notification popup opened")
+        yield ("sleep", 300)
+
+    def close_notifications():
+        p = notification_popup()
+        if p is not None:
+            p.hide()
+        yield ("sleep", 200)
+
+    def clear_notifications():
+        yield from open_notifications()
+        clear = notification_popup().findChild(QAbstractButton, "notificationClear")
+        require(clear is not None, "the notification popup has a Clear button")
+        clear.click()
+        ok = yield ("until", lambda: not notification_rows() and not unread_text(), NOTIFY_TIMEOUT_S)
+        require(ok, "Clear emptied the notifications (rows %d, button %r)" % (len(notification_rows()), unread_text()))
+        yield from close_notifications()
+
     def dialog_text(dialog):
         return "\n".join(l.text() for l in dialog.findChildren(QLabel) if l.text())
 
@@ -131,7 +189,9 @@ try:
         return True
 
     def open_through_dialog(path, expect_error):
-        """File > Open with path typed in. Returns (error text or None, dialog count)."""
+        """File > Open with path typed in. Returns (notification messages, leftover modal class)."""
+        if expect_error:
+            yield from clear_notifications()
         window = main_windows()[0]
         action = menu_action(window, "Open Project...")
         require(action is not None, "found the File > Open Project action")
@@ -140,40 +200,41 @@ try:
         ok = yield ("until", lambda: modal_class() == "SequenceFileDialog", DIALOG_TIMEOUT_S)
         require(ok, "the open dialog appeared for " + os.path.basename(path), "modal is %r" % modal_class())
         require(submit_open_dialog(path), "typed " + path + " into the open dialog and pressed Open")
-        texts = []
-        if expect_error:
-            ok = yield ("until", lambda: modal_class() == "QMessageBox", DIALOG_TIMEOUT_S)
-            if ok:
-                dialog = QApplication.activeModalWidget()
-                texts.append(dialog_text(dialog))
-                yield ("sleep", 300)
-                gt.shot("m16-open-error-%s.png" % os.path.basename(path).replace(".", "-"))
-                button = push_button(dialog, "OK", "Ok")
-                require(button is not None, "the error dialog has an OK button")
-                button.click()
-            else:
-                report("NOTE no error dialog appeared; modal is %r" % modal_class())
-                if modal_class() is not None:
-                    QApplication.activeModalWidget().reject()
-        ok = yield ("until", lambda: flag["done"], DIALOG_TIMEOUT_S)
-        check(ok, "File > Open returned for " + os.path.basename(path))
-        # Any second dialog would show up as a new modal widget once the first is gone.
+        ok = yield ("until", lambda: flag["done"] or modal_class() not in (None, "SequenceFileDialog"),
+                    DIALOG_TIMEOUT_S)
+        check(ok and flag["done"], "File > Open returned for %s without a modal dialog (modal is %r)"
+              % (os.path.basename(path), modal_class()))
         yield ("sleep", SETTLE_MS)
         extra = modal_class()
         if extra is not None:
-            texts.append(dialog_text(QApplication.activeModalWidget()))
+            report("NOTE unexpected modal %r: %r" % (extra, dialog_text(QApplication.activeModalWidget())))
             QApplication.activeModalWidget().reject()
             yield ("sleep", 300)
+            ok = yield ("until", lambda: flag["done"], DIALOG_TIMEOUT_S)
+            check(ok, "File > Open returned for " + os.path.basename(path))
+        texts = []
+        if expect_error:
+            ok = yield ("until", lambda: unread_text() == "1", NOTIFY_TIMEOUT_S)
+            check(ok, "the notification button shows 1 unread (got %r)" % unread_text())
+            yield from open_notifications()
+            rows = notification_rows()
+            texts = [row_label(r, "notificationMessage") or "" for r in rows]
+            titles = [row_label(r, "notificationTitle") for r in rows]
+            counts = [row_label(r, "notificationCount") for r in rows]
+            check(titles == ["Open Project"], "the notification is titled Open Project (got %r)" % (titles,))
+            check(counts == [None], "the notification was posted once (counts %r)" % (counts,))
+            gt.shot("m16-open-error-%s.png" % os.path.basename(path).replace(".", "-"))
+            yield from close_notifications()
         return texts, extra
 
     def expect_refusal(path, needle, label):
         before = state()
         texts, extra = yield from open_through_dialog(path, True)
         after = state()
-        check(len(texts) == 1, label + ": exactly one error dialog (got %d: %r)" % (len(texts), texts))
+        check(len(texts) == 1, label + ": exactly one notification (got %d: %r)" % (len(texts), texts))
         check(bool(texts) and needle in texts[0],
-              label + ": the dialog says %r (got %r)" % (needle, texts[:1]))
-        check(extra is None, label + ": no dialog is left open")
+              label + ": the notification says %r (got %r)" % (needle, texts[:1]))
+        check(extra is None, label + ": no modal dialog was raised")
         check(after["instances"] == before["instances"],
               label + ": no new app instance (%d -> %d)" % (before["instances"], after["instances"]))
         check(after["windows"] == before["windows"],

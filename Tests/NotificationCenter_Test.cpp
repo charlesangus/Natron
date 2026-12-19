@@ -176,6 +176,27 @@ TEST_F(NotificationCenterTest, NotificationsApiPostsToTheApplicationCenter)
     center.clear();
 }
 
+TEST_F(NotificationCenterTest, WorkerThreadErrorReturnsWithoutAnEventLoop)
+{
+    NotificationCenter& center = appPTR->getNotificationCenter();
+    center.clear();
+    const std::string message("render-thread-error");
+    const int loggedBefore = errorLogEntriesWith(QString::fromStdString(message));
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    std::thread worker([&message]() {
+        Notifications::error("Render", message);
+    });
+    worker.join();
+    const std::chrono::steady_clock::duration elapsed = std::chrono::steady_clock::now() - start;
+    EXPECT_LT(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count(), 100);
+    ASSERT_EQ(center.entries().size(), (size_t)1);
+    EXPECT_EQ(center.entries().back().severity, eNotificationSeverityError);
+    EXPECT_EQ(center.entries().back().title, QString::fromUtf8("Render"));
+    EXPECT_EQ(center.entries().back().message, QString::fromStdString(message));
+    EXPECT_EQ(errorLogEntriesWith(QString::fromStdString(message)), loggedBefore + 1);
+    center.clear();
+}
+
 namespace {
 QStringList
 makeWarnings(int count)

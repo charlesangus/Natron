@@ -35,6 +35,8 @@
 #include <utility>
 #include <vector>
 
+#include <QMetaObject>
+
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
@@ -153,7 +155,9 @@ mappedBoundingBox(const LensModels::Model& model,
 LensDistortion::LensDistortion(NodePtr node)
     : StagedImageEffect(node)
     , _extentKnobs(this, lensDistortionExtentPolicy())
+    , _sceneRefreshPending(false)
 {
+    _sceneRefresh.setRerun([this]() { return refreshScene(); });
 }
 
 LensDistortion::~LensDistortion()
@@ -180,6 +184,8 @@ LensDistortion::getInputHint(int inputNb) const
         return tr("The image to distort or undistort. Its format is the default reference format.").toStdString();
     case kLensDistortionInputMask:
         return tr("The mask limiting where the distortion applies.").toStdString();
+    case kLensDistortionInputScene:
+        return tr("The scene whose camera lens gives the model when Model Source is Scene.").toStdString();
     default:
         break;
     }
@@ -207,6 +213,41 @@ LensDistortion::initializeKnobs()
     overscan->setIsMetadataSlave(true);
     page->addKnob(overscan);
     _overscan = overscan;
+
+    KnobChoicePtr modelSource = createKnob<KnobChoice>(tr("Model Source"));
+    modelSource->setName(kLensDistortionParamModelSource);
+    modelSource->setHintToolTip(tr("Where the model and its parameters come from."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(kLensDistortionModelSourceKnobs, "Knobs", tr("The Model knob and the parameters below.").toStdString()));
+        options.push_back(ChoiceOption(kLensDistortionModelSourceScene, "Scene", tr("The lens Lens picks on the camera Camera Path names in the Scene input, read at each frame over the reference format. The model knobs then show its values and cannot be edited.").toStdString()));
+        modelSource->populateChoices(options);
+    }
+    modelSource->setDefaultValue(0);
+    modelSource->setAnimationEnabled(false);
+    page->addKnob(modelSource);
+    _modelSource = modelSource;
+
+    _camera.create(this, page, kLensDistortionParamCamera, kLensDistortionParamCameraPath,
+                   tr("The cameras of the Scene input: picking one sets Camera Path to it."),
+                   tr("The path of the camera whose lens gives the model when Model Source is Scene. Empty, the "
+                      "first camera of the Scene input is used."));
+
+    KnobChoicePtr lens = createKnob<KnobChoice>(tr("Lens"));
+    lens->setName(kLensDistortionParamLens);
+    lens->setHintToolTip(tr("The lens of the camera that gives the model when Model Source is Scene. Default is the "
+                            "camera's first lens; None distorts nothing and passes the Source through."));
+    lens->setMatchesExactID(true);
+    lens->setAnimationEnabled(false);
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(SceneLensSource::defaultLensId(), "Default", ""));
+        options.push_back(ChoiceOption(SceneLensSource::noneLensId(), "None", ""));
+        lens->populateChoices(options);
+    }
+    lens->setDefaultValue(0);
+    page->addKnob(lens);
+    _lens = lens;
 
     KnobChoicePtr model = createKnob<KnobChoice>(tr("Model"));
     model->setName(kLensDistortionParamModel);
@@ -340,11 +381,23 @@ LensDistortion::updateModelVisibility()
     KnobChoicePtr model = _model.lock();
     const int type = model ? model->getValue() : 0;
     const unsigned bit = 1u << (unsigned)std::max(0, type);
+    const bool fromScene = modelFromScene(getCurrentTime(), ViewIdx(0));
 
     for (int i = 0; i < eParamCount; ++i) {
-        setSecretAndDisabled(_params[i].lock(), !(LensModelParams::paramModels(i) & bit));
+        const KnobDoublePtr knob = _params[i].lock();
+        setSecretAndDisabled(knob, !(LensModelParams::paramModels(i) & bit));
+        if (knob && fromScene) {
+            knob->setAllDimensionsEnabled(false);
+        }
     }
-    setSecretAndDisabled(_pfFile.lock(), !(LensModelParams::kPFBarrel & bit));
+    const KnobFilePtr pfFile = _pfFile.lock();
+    setSecretAndDisabled(pfFile, !(LensModelParams::kPFBarrel & bit));
+    if (pfFile && fromScene) {
+        pfFile->setAllDimensionsEnabled(false);
+    }
+    if (model) {
+        model->setAllDimensionsEnabled(!fromScene);
+    }
 }
 
 void
@@ -353,7 +406,178 @@ LensDistortion::onKnobsLoaded()
     _extentKnobs.updateVisibility();
     updateModelVisibility();
     _filterKnobs.updateVisibility(getApp()->getTimeLine()->currentFrame(), ViewIdx(0));
+    scheduleSceneRefresh();
 }
+
+void
+LensDistortion::onInputChanged(int inputNo)
+{
+    StagedImageEffect::onInputChanged(inputNo);
+    if (inputNo == kLensDistortionInputScene) {
+        scheduleSceneRefresh();
+    }
+}
+
+void
+LensDistortion::onNodeHashChanged(U64 hash)
+{
+    StagedImageEffect::onNodeHashChanged(hash);
+    scheduleSceneRefresh();
+}
+
+void
+LensDistortion::quitBackgroundWork(bool blocking)
+{
+    _sceneRefresh.quit(blocking);
+}
+
+void
+LensDistortion::refreshExtraStateAfterTimeChanged(bool isPlayback,
+                                                  double time)
+{
+    StagedImageEffect::refreshExtraStateAfterTimeChanged(isPlayback, time);
+    // Writing knobs during playback would only slow it down; the knobs catch up when it stops.
+    if (!isPlayback && modelFromScene(time, ViewIdx(0)) && getInput(kLensDistortionInputScene)) {
+        scheduleSceneRefresh();
+    }
+}
+
+void
+LensDistortion::scheduleSceneRefresh()
+{
+    if (_sceneRefreshPending.exchange(true)) {
+        return;
+    }
+    // The hooks that call this fire mid-recompute of a hash, before the upstream scene settled.
+    QMetaObject::invokeMethod(this, [this]() {
+        _sceneRefreshPending = false;
+        refreshScene(); }, Qt::QueuedConnection);
+}
+
+std::shared_ptr<SceneMenuJob>
+LensDistortion::refreshScene()
+{
+    bool noViewer = false;
+    const SceneEvaluationContext viewerContext = _sceneRefresh.getContext(this, &noViewer);
+    const EffectInstancePtr input = getInput(kLensDistortionInputScene);
+    const double time = getCurrentTime();
+    const std::string cameraPath = _camera.getPath();
+    SceneEvaluationContext context = viewerContext;
+    if (input) {
+        context = SceneLensSource::menuContext(viewerContext, cameraPath);
+        if (!context.hasSameLoadSet(viewerContext)) {
+            context.id = _sceneRefresh.getMappedContextId();
+        }
+        context.reach = std::make_shared<SceneLoadReach>();
+    }
+    Geometry geometry;
+    getGeometry(time, ViewIdx(0), false, &geometry);
+    const LensModels::Frame frame = { geometry.reference.x1, geometry.reference.y1, geometry.reference.x2, geometry.reference.y2, geometry.par };
+    const KnobChoicePtr lens = _lens.lock();
+    std::string lensId = lens ? lens->getActiveEntry().id : std::string();
+    if (lensId.empty()) {
+        lensId = SceneLensSource::defaultLensId();
+    }
+    const AppInstancePtr app = getApp();
+    const double framesPerSecond = app ? app->getProjectFrameRate() : 0.;
+    const SceneMenuRefresh::WorkFunc work = SceneLensSource::menuWork(EffectInstanceWPtr(input), time, framesPerSecond, context, cameraPath, lensId, frame);
+
+    return _sceneRefresh.start(this, context, noViewer, work, [this](const std::shared_ptr<SceneMenuJob>& job) { applyScene(job); });
+}
+
+bool
+LensDistortion::applyScene(const std::shared_ptr<SceneMenuJob>& job)
+{
+    if (!_sceneRefresh.take(job)) {
+        return false;
+    }
+    const SceneMenuJob::Result result = job->getResult();
+    const SceneLensSource::MenuFound found = SceneLensSource::readMenuResult(result);
+    _camera.refreshMenu(found.cameras, false, result.unsearched, job->hasNoViewer());
+
+    KnobChoicePtr lens = _lens.lock();
+    if (lens) {
+        const std::string chosen = lens->getActiveEntry().id;
+        std::vector<ChoiceOption> options;
+        bool listed = false;
+        for (std::size_t i = 0; i < found.lensIds.size(); ++i) {
+            const std::string label = (i < found.lensLabels.size()) ? found.lensLabels[i] : found.lensIds[i];
+            options.push_back(ChoiceOption(found.lensIds[i], label, ""));
+            listed = listed || (found.lensIds[i] == chosen);
+        }
+        if (options.empty()) {
+            options.push_back(ChoiceOption(SceneLensSource::defaultLensId(), "Default", ""));
+            options.push_back(ChoiceOption(SceneLensSource::noneLensId(), "None", ""));
+            listed = (chosen == SceneLensSource::defaultLensId()) || (chosen == SceneLensSource::noneLensId());
+        }
+        // A lens the camera lacks is kept, for a lens that arrives upstream later.
+        if (!chosen.empty() && !listed) {
+            options.push_back(ChoiceOption(chosen,
+                                           tr("%1 (missing)").arg(QString::fromStdString(chosen)).toStdString(),
+                                           tr("The camera has no lens of this name: the Source passes through until it has one.").toStdString()));
+        }
+        // Repopulating an unchanged menu would move the node's hash and come back here.
+        const std::vector<ChoiceOption> current = lens->getEntries_mt_safe();
+        bool same = current.size() == options.size();
+        for (std::size_t i = 0; same && (i < options.size()); ++i) {
+            same = (current[i].id == options[i].id) && (current[i].label == options[i].label);
+        }
+        if (!same) {
+            lens->populateChoices(options);
+        }
+    }
+
+    if (found.resolved && modelFromScene(getCurrentTime(), ViewIdx(0))) {
+        showSceneValues(found);
+    }
+
+    return true;
+} // LensDistortion::applyScene
+
+void
+LensDistortion::showSceneValues(const SceneLensSource::MenuFound& found)
+{
+    KnobChoicePtr model = _model.lock();
+    std::vector<KnobIPtr> knobs;
+    if (model) {
+        knobs.push_back(model);
+    }
+    for (int i = 0; i < eParamCount; ++i) {
+        if (KnobDoublePtr knob = _params[i].lock()) {
+            knobs.push_back(knob);
+        }
+    }
+    // The render reads the scene, not these knobs, so writing them must not start one.
+    std::vector<bool> evaluates;
+    for (const KnobIPtr& knob : knobs) {
+        evaluates.push_back(knob->getEvaluateOnChange());
+        knob->setEvaluateOnChange(false);
+    }
+    beginChanges();
+    if (model && (model->getValue() != (int)found.type)) {
+        model->setValue((int)found.type, ViewSpec::all(), 0, true);
+    }
+    for (const LensModelParams::ParamDef& def : LensModelParams::paramDefs()) {
+        KnobDoublePtr knob = _params[def.param].lock();
+        if (!knob) {
+            continue;
+        }
+        for (int d = 0; d < std::min(def.dimensions, knob->getDimension()); ++d) {
+            // Keys stay as the user set them; only an unkeyed knob shows the scene's value.
+            if (knob->isAnimated(d) || !knob->getExpression(d).empty()) {
+                continue;
+            }
+            const double value = found.params[def.param][d];
+            if (knob->getValue(d) != value) {
+                knob->setValue(value, ViewSpec::all(), d, true);
+            }
+        }
+    }
+    endChanges();
+    for (std::size_t i = 0; i < knobs.size(); ++i) {
+        knobs[i]->setEvaluateOnChange(evaluates[i]);
+    }
+} // LensDistortion::showSceneValues
 
 bool
 LensDistortion::knobChanged(KnobI* k,
@@ -364,6 +588,24 @@ LensDistortion::knobChanged(KnobI* k,
 {
     if (_extentKnobs.onKnobChanged(k, reason, time)) {
         return true;
+    }
+    if (reason != eValueChangedReasonTimeChanged) {
+        bool menuStale = false;
+        if (_camera.knobChanged(k, reason, &menuStale)) {
+            if (menuStale) {
+                scheduleSceneRefresh();
+            }
+
+            return true;
+        }
+        KnobChoicePtr modelSource = _modelSource.lock();
+        KnobChoicePtr lens = _lens.lock();
+        if ((modelSource && (k == modelSource.get())) || (lens && (k == lens.get()))) {
+            updateModelVisibility();
+            scheduleSceneRefresh();
+
+            return true;
+        }
     }
     KnobChoicePtr model = _model.lock();
     if (model && (k == model.get())) {
@@ -607,17 +849,131 @@ LensDistortion::modelAt(double time,
     return buildModel(time, view, geometry);
 }
 
+bool
+LensDistortion::modelFromScene(double time,
+                               ViewIdx view) const
+{
+    KnobChoicePtr modelSource = _modelSource.lock();
+
+    return modelSource && (modelSource->getValueAtTime(time, 0, view) == 1);
+}
+
+SceneLensSource::Resolved
+LensDistortion::sceneModel(double time,
+                           ViewIdx view,
+                           const Geometry& geometry)
+{
+    const LensModels::Frame frame = { geometry.reference.x1, geometry.reference.y1, geometry.reference.x2, geometry.reference.y2, geometry.par };
+    KnobChoicePtr lens = _lens.lock();
+    std::string lensId = lens ? lens->getActiveEntry().id : std::string();
+    if (lensId.empty()) {
+        lensId = SceneLensSource::defaultLensId();
+    }
+    const AppInstancePtr app = getApp();
+    const double framesPerSecond = app ? app->getProjectFrameRate() : 0.;
+    const SceneLensSource::Resolved resolved = SceneLensSource::resolveInput(getInput(kLensDistortionInputScene), time, view, framesPerSecond,
+                                                                             _camera.getPath(), lensId, frame, &_sceneCache);
+    switch (resolved.status) {
+    case SceneLensSource::Resolved::eStatusModel:
+        postSceneMessage(eMessageTypeWarning, resolved.message);
+        break;
+    case SceneLensSource::Resolved::eStatusPassThrough:
+        postSceneMessage(eMessageTypeWarning, resolved.message);
+        break;
+    case SceneLensSource::Resolved::eStatusError:
+        // An aborted evaluation has no message: the render replacing it posts its own.
+        if (!resolved.message.empty()) {
+            postSceneMessage(eMessageTypeError, resolved.message);
+        }
+        break;
+    }
+
+    return resolved;
+}
+
+bool
+LensDistortion::renderModel(double time,
+                            ViewIdx view,
+                            const Geometry& geometry,
+                            LensModels::Model* model)
+{
+    if (!modelFromScene(time, view)) {
+        postSceneMessage(eMessageTypeWarning, std::string());
+        *model = buildModel(time, view, geometry);
+
+        return true;
+    }
+    const SceneLensSource::Resolved resolved = sceneModel(time, view, geometry);
+    *model = (resolved.status == SceneLensSource::Resolved::eStatusModel) ? resolved.model : LensModels::Model();
+
+    return resolved.status != SceneLensSource::Resolved::eStatusError;
+}
+
+void
+LensDistortion::postSceneMessage(MessageTypeEnum type,
+                                 const std::string& message)
+{
+    std::string posted;
+    {
+        std::lock_guard<std::mutex> lock(_sceneMessageLock);
+        if (message == _postedSceneMessage) {
+            return;
+        }
+        posted.swap(_postedSceneMessage);
+        _postedSceneMessage = message;
+    }
+    NodePtr node = getNode();
+    // Only the message posted here is withdrawn; another one stays the user's to read.
+    if (!posted.empty() && node) {
+        QString current;
+        int currentType = 0;
+        node->getPersistentMessage(&current, &currentType, false);
+        if (current == QString::fromUtf8(posted.c_str())) {
+            node->clearPersistentMessage(false);
+        }
+    }
+    if (!message.empty()) {
+        setPersistentMessage(type, message);
+    }
+}
+
 Route
 LensDistortion::route(double time,
                       ViewIdx view)
 {
-    Q_UNUSED(time);
-    Q_UNUSED(view);
     if (!getInput(kLensDistortionInputSource)) {
         return Route::black();
     }
+    if (modelFromScene(time, view)) {
+        Geometry geometry;
+        getGeometry(time, view, false, &geometry);
+        if (sceneModel(time, view, geometry).status == SceneLensSource::Resolved::eStatusPassThrough) {
+            return Route::input(kLensDistortionInputSource, time);
+        }
+    }
 
     return Route::none();
+}
+
+FramesNeededMap
+LensDistortion::getFramesNeeded(double time,
+                                ViewIdx view)
+{
+    FramesNeededMap frames = StagedImageEffect::getFramesNeeded(time, view);
+
+    frames.erase(kLensDistortionInputScene);
+
+    return frames;
+}
+
+void
+LensDistortion::addInputLayersNeeded(double time,
+                                     ViewIdx view,
+                                     const std::list<ImageLayerDesc>& producedPlanes,
+                                     EffectInstance::ComponentsNeededMap* comps)
+{
+    StagedImageEffect::addInputLayersNeeded(time, view, producedPlanes, comps);
+    comps->erase(kLensDistortionInputScene);
 }
 
 StatusEnum
@@ -673,8 +1029,12 @@ LensDistortion::getRegionOfDefinition(U64 /*hash*/,
     } else if (!hasSourceRoD) {
         rod->clear();
     } else {
-        // Where the edges of the Source land, in lens pixels.
-        const LensModels::Model model = buildModel(time, view, geometry);
+        // Where the edges of the Source land, in lens pixels; a scene lens that cannot be used
+        // maps nothing, which leaves the output format.
+        LensModels::Model model;
+        if (!renderModel(time, view, geometry, &model)) {
+            model = LensModels::Model();
+        }
         const RectD sourceLens(sourceRoD.x1 / par, sourceRoD.y1, sourceRoD.x2 / par, sourceRoD.y2);
         const RectD outputLens(geometry.output.x1, geometry.output.y1, geometry.output.x2, geometry.output.y2);
         RectD box;
@@ -732,6 +1092,10 @@ LensDistortion::getRegionsOfInterest(double time,
                                      RoIMap* ret)
 {
     StagedImageEffect::getRegionsOfInterest(time, scale, outputRoD, renderWindow, view, ret);
+    EffectInstancePtr scene = getInput(kLensDistortionInputScene);
+    if (scene) {
+        ret->erase(scene);
+    }
 
     Settings settings;
     readSettings(time, view, &settings);
@@ -771,7 +1135,10 @@ LensDistortion::renderOp(const RenderActionArgs& args,
     Geometry geometry;
     getGeometry(args.time, args.view, false, &geometry);
     // Built here, on the calling thread; the band threads only read it.
-    const LensModels::Model model = buildModel(args.time, args.view, geometry);
+    LensModels::Model model;
+    if (!renderModel(args.time, args.view, geometry, &model)) {
+        return eStatusFailed;
+    }
     // Each output pixel reads the Source where the opposite direction sends it.
     const LensModels::Direction inverse = (settings.direction == LensModels::eDirectionDistort) ? LensModels::eDirectionUndistort : LensModels::eDirectionDistort;
 
@@ -1008,7 +1375,10 @@ LensDistortion::renderOpGpu(const GpuRenderArgs& args)
     }
     Geometry geometry;
     getGeometry(query.time, query.view, false, &geometry);
-    const LensModels::Model model = buildModel(query.time, query.view, geometry);
+    LensModels::Model model;
+    if (!renderModel(query.time, query.view, geometry, &model)) {
+        return eStatusFailed;
+    }
 
     LensDistortionGpuParams params;
     const Resampler::FilterSpec spec(settings.filter);

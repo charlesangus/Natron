@@ -134,13 +134,30 @@ bool resolve(const PXR_NS::UsdStageRefPtr& stage,
              std::string* warning,
              std::string* error) WARN_UNUSED_RETURN;
 
+/// One value per LensModelParams::Param and dimension, as LensSample::params holds them.
+using ParamValues = std::array<std::array<double, 2>, LensModelParams::eParamCount>;
+
 /**
- * @brief The model of an active sample over @p frame, through LensModelParams::buildModel. With
+ * @brief The parameters buildModel() builds an active sample's model from over @p frame. With
  * useCameraIntrinsics, a 3DE model takes its focal length, filmback, lens-centre offset and
  * focus distance from @p camera at @p time, in the stage's metersPerUnit; when the reference
  * aspect is off the aperture's, the filmback height follows the reference aspect, so the lens
- * fits the aperture horizontally as resolve() warns. Returns false, with
- * *error set, when the sample is inactive, the camera is needed but invalid, or the model is not
+ * fits the aperture horizontally as resolve() warns. With a reference size, the pixel-unit
+ * PanoTools parameters (d, e, g, t) are rescaled from the reference size's pixels to the
+ * frame's, the frame fitting the reference horizontally: x scales by the width ratio, y by the
+ * width ratio times the ratio of the pixel aspect ratios. Returns false, with *error set, when
+ * the sample is inactive or the camera is needed but invalid.
+ **/
+bool modelParams(const LensSample& sample,
+                 const PXR_NS::UsdGeomCamera& camera,
+                 PXR_NS::UsdTimeCode time,
+                 const LensModels::Frame& frame,
+                 ParamValues* params,
+                 std::string* error) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The model of an active sample over @p frame, through LensModelParams::buildModel, from
+ * modelParams(). Returns false, with *error set, when modelParams() does or the model is not
  * valid.
  **/
 bool buildModel(const LensSample& sample,

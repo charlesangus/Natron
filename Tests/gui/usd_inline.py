@@ -60,7 +60,7 @@ try:
                 + 'over "%s" {\n    uniform bool doubleSided = 1\n    double m569:value = 5\n}\n' % sphere_name
                 + 'def Xform "Added" {\n    def Cube "Box" {\n    }\n}\n')
 
-    def flattened(source, writer, owner=None):
+    def flattened(source, writer):
         """Writes source flattened through writer to a fresh .usda and opens it, or returns None."""
         counter[0] += 1
         path = os.path.join(work_dir, "probe%d.usda" % counter[0])
@@ -68,7 +68,7 @@ try:
         require(writer.connectInput(0, source), "connect the writer to %s" % source.getLabel())
         writer.getParam("filename").setValue(path)
         writer.getParam("exportMode").setValue(2)
-        (owner or app).renderBlocking(writer, 1, 1)
+        app.renderBlocking(writer, 1, 1)
         return Usd.Stage.Open(path) if os.path.isfile(path) else None
 
     def check_composed(stage, sphere_name, what):
@@ -186,16 +186,16 @@ try:
         require(app.saveProjectAs(path), "save the project again")
         require(app.resetProject(), "reset the project")
         yield ("sleep", SETTLE_MS)
-        reloaded = app.loadProject(path)
-        require(reloaded is not None, "reopen " + path)
-        ok = yield ("until", lambda: reloaded.getNode(inline_name) is not None, POLL_TIMEOUT_S)
+        loaded = app.loadProject(path)
+        require(loaded is not None, "reopen " + path)
+        ok = yield ("until", lambda: app.getNode(inline_name) is not None, POLL_TIMEOUT_S)
         require(ok, "USDInline is back after reopening")
         yield ("sleep", 2 * SETTLE_MS)
-        inline = reloaded.getNode(inline_name)
-        writer = reloaded.getNode(writer_name)
+        inline = app.getNode(inline_name)
+        writer = app.getNode(writer_name)
         require(writer is not None, "the USDWrite is back after reopening")
         check(param(inline, "usdSource").getValue() == text, "the text survives the reload")
-        stage = flattened(inline, writer, reloaded)
+        stage = flattened(inline, writer)
         check_composed(stage, sphere_name, "reloaded")
         check(stage is not None and stage.GetPrimAtPath("/FromSub").IsValid(), "the sublayer resolves after the reload")
 
@@ -203,7 +203,7 @@ try:
         param(inline, "usdSource").setValue(BAD_TEXT)
         ok = yield ("until", lambda: gt.node_error(inline).startswith("line 3: "), POLL_TIMEOUT_S)
         check(ok, "the error is led by the line it names (%r)" % gt.node_error(inline))
-        opened = yield from open_settings_panel(reloaded, inline)
+        opened = yield from open_settings_panel(app, inline)
         check(opened, "USDInline's settings panel opens")
         check(any("this is not usda" in t for t in panel_texts(inline)), "the panel shows the text")
         gt.shot("m569-inline-error.png")

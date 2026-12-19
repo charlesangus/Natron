@@ -124,11 +124,11 @@ PyroPostKnobs::create(KnobHolder* holder,
                                                       "the voxels along each axis. 1 leaves the volumes as they are."),
                                           1, d.voxelSizeScale, 0.1, 8.);
 
-    _use16bitFloat = geoOpsAddBoolKnob(holder, parent, labelFor(kPyroPostParamUse16bitFloat), kPyroPostParamUse16bitFloat,
-                                       QObject::tr("Rounds the float and vector volumes' values to half precision and marks them "
-                                                   "to be stored as 16-bit floats, which halves the size of a saved file. A "
-                                                   "reader that wants 32-bit floats still reads them."),
-                                       d.use16BitFloat);
+    _useHalfFloat = geoOpsAddBoolKnob(holder, parent, labelFor(kPyroPostParamUseHalfFloat), kPyroPostParamUseHalfFloat,
+                                      QObject::tr("Rounds the float and vector volumes' values to half precision and marks them "
+                                                  "to be stored as 16-bit floats, which halves the size of a saved file. A "
+                                                  "reader that wants 32-bit floats still reads them."),
+                                      d.use16BitFloat);
     _computeMinMax = geoOpsAddBoolKnob(holder, parent, labelFor(kPyroPostParamComputeMinMaxValues), kPyroPostParamComputeMinMaxValues,
                                        QObject::tr("Stores each float or vector volume's smallest and largest value, or vector "
                                                    "length, in its metadata as pyroMin and pyroMax."),
@@ -180,7 +180,7 @@ PyroPostKnobs::readParams(double time,
     p.windSpeed = geoKnobValueAt<double>(_windSpeed, p.windSpeed, time, view);
     p.computeMinMax = geoKnobValueAt<bool>(_computeMinMax, p.computeMinMax, time, view);
     p.combineVolumes = geoKnobValueAt<bool>(_combineVolumes, p.combineVolumes, time, view);
-    p.use16BitFloat = geoKnobValueAt<bool>(_use16bitFloat, p.use16BitFloat, time, view);
+    p.use16BitFloat = geoKnobValueAt<bool>(_useHalfFloat, p.use16BitFloat, time, view);
     p.cullVolume = geoKnobValueAt<bool>(_cullVolume, p.cullVolume, time, view);
     p.cullMaskVolume = geoKnobValueAt<std::string>(_cullMaskVolume, p.cullMaskVolume, time, view);
     p.cullThreshold = geoKnobValueAt<double>(_cullThreshold, p.cullThreshold, time, view);

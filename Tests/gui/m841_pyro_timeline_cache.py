@@ -65,7 +65,7 @@ try:
     solver = make("PyroSolver", 0, 200)
     require(solver.connectInput(0, fog), "connect the VDBFromPolygons into the PyroSolver")
     param(solver, "voxelSize").setValue(VOXEL_SIZE)
-    param(solver, "sourceVolume2").setValue("density")
+    param(solver, "source2SourceVolume").setValue("density")
     param(solver, "useGpu").setValue(USE_GPU_OFF)
     to_usd = make("GeoToUSD", 0, 300)
     require(to_usd.connectInput(0, solver), "connect the PyroSolver into the GeoToUSD")

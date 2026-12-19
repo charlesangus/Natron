@@ -44,7 +44,7 @@
 #define kPyroPostParamVelocityVolume "velocityVolume"
 #define kPyroPostParamComputeMinMaxValues "computeMinMaxValues"
 #define kPyroPostParamCombineVolumes "combineVolumes"
-#define kPyroPostParamUse16bitFloat "use16bitFloat"
+#define kPyroPostParamUseHalfFloat "useHalfFloat"
 #define kPyroPostParamCullVolume "cullVolume"
 #define kPyroPostParamCullThreshold "cullThreshold"
 #define kPyroPostParamCullMaskVolume "cullMaskVolume"
@@ -92,7 +92,7 @@ private:
     KnobStringWPtr _velocityVolume;
     KnobBoolWPtr _computeMinMax;
     KnobBoolWPtr _combineVolumes;
-    KnobBoolWPtr _use16bitFloat;
+    KnobBoolWPtr _useHalfFloat;
     KnobBoolWPtr _cullVolume;
     KnobDoubleWPtr _cullThreshold;
     KnobStringWPtr _cullMaskVolume;

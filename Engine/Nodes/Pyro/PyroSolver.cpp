@@ -440,7 +440,7 @@ void
 PyroSolver::initializePostProcessKnobs(const KnobPagePtr& page)
 {
     _post.addOwned(page);
-    const KnobGroupPtr group = GeoAttribOps::geoOpsAddGroup(this, page, tr("Output Post-Process"), "outputPostProcess", true);
+    const KnobGroupPtr group = GeoAttribOps::geoOpsAddGroup(this, page, tr("Output Post Process"), "outputPostProcess", true);
     _post.addOwned(group);
     _post.create(this, group, false);
     _post.setWindSource(_windSpeed.lock(), _windDirection.lock());
@@ -491,7 +491,7 @@ PyroSolver::initializeSetupKnobs(const KnobPagePtr& page)
     gpuModes.push_back(ChoiceOption("on", tr("On").toStdString(),
                                     tr("The GPU solves every frame. Without a usable GPU the CPU does, with a warning.").toStdString()));
     gpuModes.push_back(ChoiceOption("off", tr("Off").toStdString(), tr("The CPU solves every frame.").toStdString()));
-    _useGpu = geoAddChoiceKnob(this, page, tr("Use GPU").toStdString(), kPyroSolverParamUseGpu,
+    _useGpu = geoAddChoiceKnob(this, page, tr("Use Gpu").toStdString(), kPyroSolverParamUseGpu,
                                tr("Where the simulation is solved. Minimal GPU always uses the GPU when there is one.").toStdString(),
                                gpuModes, ePyroUseGpuAuto);
 
@@ -506,7 +506,7 @@ PyroSolver::initializeSetupKnobs(const KnobPagePtr& page)
     _globalSubsteps = globalSubsteps;
 
     KnobIntPtr maxSubsteps = geoAddKnob<KnobInt>(this, page, tr("Max Substeps").toStdString(), kPyroSolverParamMaxSubsteps,
-                                                 tr("The most substeps a global substep is split into to keep within CFL Condition. "
+                                                 tr("The most substeps a global substep is split into to keep within Cfl Condition. "
                                                     "Minimal GPU always takes this many.")
                                                      .toStdString());
     maxSubsteps->setMinimum(1);
@@ -515,7 +515,7 @@ PyroSolver::initializeSetupKnobs(const KnobPagePtr& page)
     maxSubsteps->setDefaultValue(1);
     _maxSubsteps = maxSubsteps;
 
-    _cflCondition = geoAddDoubleKnob(this, page, tr("CFL Condition").toStdString(), kPyroSolverParamCflCondition,
+    _cflCondition = geoAddDoubleKnob(this, page, tr("Cfl Condition").toStdString(), kPyroSolverParamCflCondition,
                                      tr("The most voxels the fastest smoke may move in a substep before the step is split, up to "
                                         "Max Substeps. Not used by Minimal GPU, whose substeps are fixed.")
                                          .toStdString(),
@@ -567,7 +567,7 @@ PyroSolver::initializeCheckpointKnobs(const KnobPagePtr& page)
     page->addKnob(group);
 
     KnobBoolPtr save = geoAddBoolKnob(this, page, labelOf(kPyroSolverParamSaveCheckpoints), kPyroSolverParamSaveCheckpoints,
-                                      tr("Writes the whole state of the simulation every Checkpoint Interval frames to Base Folder. "
+                                      tr("Writes the whole state of the simulation every Checkpoint Interval frames to Checkpoint Folder. "
                                          "When the solved frames are no longer in memory, as after reopening the project, the "
                                          "simulation goes on from the newest checkpoint at or before the frame asked for, instead "
                                          "of solving again from Start Frame. A checkpoint saved with other settings or inputs is "
@@ -578,15 +578,15 @@ PyroSolver::initializeCheckpointKnobs(const KnobPagePtr& page)
     (void)group->addKnob(save);
     _saveCheckpoints = save;
 
-    KnobStringPtr baseName = geoAddStringKnob(this, page, tr("Base Name").toStdString(),
+    KnobStringPtr baseName = geoAddStringKnob(this, page, tr("Checkpoint Base Name").toStdString(),
                                               kPyroSolverParamCheckpointBaseName,
-                                              tr("The start of each checkpoint's file name: <Base Name>.v<Version>.<frame>.ngeo.").toStdString(),
+                                              tr("The start of each checkpoint's file name: <Checkpoint Base Name>.v<Checkpoint Version>.<frame>.ngeo.").toStdString(),
                                               defaults.baseName);
     baseName->setHashExempt(true);
     (void)group->addKnob(baseName);
     _checkpointBaseName = baseName;
 
-    KnobPathPtr folder = geoAddKnob<KnobPath>(this, page, tr("Base Folder").toStdString(), kPyroSolverParamCheckpointFolder,
+    KnobPathPtr folder = geoAddKnob<KnobPath>(this, page, tr("Checkpoint Folder").toStdString(), kPyroSolverParamCheckpointFolder,
                                               tr("The folder the checkpoints are written to, created when missing. Project path "
                                                  "variables such as [Project] are expanded.")
                                                   .toStdString());
@@ -595,7 +595,7 @@ PyroSolver::initializeCheckpointKnobs(const KnobPagePtr& page)
     (void)group->addKnob(folder);
     _checkpointFolder = folder;
 
-    KnobIntPtr version = geoAddKnob<KnobInt>(this, page, tr("Version").toStdString(),
+    KnobIntPtr version = geoAddKnob<KnobInt>(this, page, tr("Checkpoint Version").toStdString(),
                                              kPyroSolverParamCheckpointVersion,
                                              tr("The version in the file names, so a new series of checkpoints can be written beside "
                                                 "an earlier one.")
@@ -736,6 +736,7 @@ PyroSolver::sourceSpec()
     spec.groupStem = kPyroSolverSourceGroup;
     spec.groupLabel = tr("Source").toStdString();
     spec.groupLabelShowsIndex = true;
+    spec.knobNamesCarryGroup = true;
 
     RepeatedKnobSpec activation = repeatedKnob(Type::Bool, kPyroSolverSourceActivation, tr("Activation"),
                                                tr("Turns the entry off without deleting its settings."), 1.);
@@ -920,7 +921,7 @@ PyroSolver::initializeCollisionKnobs(const KnobPagePtr& page)
         return knob;
     };
 
-    KnobGroupPtr range = addGroup("collisionRange", tr("Limit Collision Range"), false);
+    KnobGroupPtr range = addGroup("collisionRange", tr("Collision Range"), false);
     KnobBoolPtr limit = geoAddBoolKnob(this, page, labelOf(kPyroSolverParamLimitCollisionRange), kPyroSolverParamLimitCollisionRange,
                                        tr("Collides only with some frames of Volumes Or Geometry For Collision, as Collision "
                                           "Range Type says. Off, every frame collides with the input at the same frame.")
@@ -1239,7 +1240,7 @@ PyroSolver::initializeAdvancedKnobs(const KnobPagePtr& page)
 
         return k;
     };
-    _minimalGpuSolve = mirror(tr("Minimal GPU Solve"), kPyroSolverParamMinimalGpuSolve,
+    _minimalGpuSolve = mirror(tr("Minimal Gpu Solve"), kPyroSolverParamMinimalGpuSolve,
                               tr("On when Simulation Type is Minimal GPU. Change it with Simulation Type on the Setup page."), false);
     _enableSparseSolving = mirror(tr("Enable Sparse Solving"), kPyroSolverParamEnableSparseSolving,
                                   tr("On when Simulation Type is Sparse. Change it with Simulation Type on the Setup page."), true);
@@ -1262,7 +1263,7 @@ PyroSolver::initializeAdvancedKnobs(const KnobPagePtr& page)
     frames->setAnimationEnabled(false);
     _framesBeforeSolve = frames;
 
-    _singleVCycleForPressureProjection = geoAddBoolKnob(this, page, tr("Single V-Cycle For Pressure Projection").toStdString(), kPyroSolverParamSingleVCycleForPressureProjection,
+    _singleVCycleForPressureProjection = geoAddBoolKnob(this, page, tr("Single V Cycle For Pressure Projection").toStdString(), kPyroSolverParamSingleVCycleForPressureProjection,
                                                         tr("Projects the velocity with one multigrid V-cycle rather than iterating to the tolerance: "
                                                            "faster, but the velocity keeps some divergence.")
                                                             .toStdString(),
@@ -2211,6 +2212,7 @@ PyroSolver::exportSpec()
     spec.groupStem = kPyroSolverExportGroup;
     spec.groupLabel = tr("Export Field").toStdString();
     spec.groupLabelShowsIndex = true;
+    spec.knobNamesCarryGroup = true;
 
     RepeatedKnobSpec enabled = repeatedKnob(Type::Bool, kPyroSolverExportEnabled, tr("Export"),
                                             tr("Outputs the field. Off keeps the entry without outputting it."), 1.);

@@ -579,7 +579,7 @@ TEST_F(PyroPostProcessTest, RegisteredIdentityAndKnobs)
         { kPyroPostParamAddWindToVelocityField, "Add Wind To Velocity Field" },
         { kPyroPostParamComputeMinMaxValues, "Compute Min Max Values" },
         { kPyroPostParamCombineVolumes, "Combine Volumes" },
-        { kPyroPostParamUse16bitFloat, "Use 16bit Float" },
+        { kPyroPostParamUseHalfFloat, "Use Half Float" },
         { kPyroPostParamCullVolume, "Cull Volume" },
         { kPyroPostParamResampleVolumes, "Resample Volumes" },
         { kPyroPostParamVoxelSizeScale, "Voxel Size Scale" },
@@ -618,7 +618,7 @@ TEST_F(PyroPostProcessTest, SolverPostKnobsEditTheOutputWithoutSolvingAgain)
     ASSERT_TRUE(before != NULL);
     EXPECT_FALSE(before->saveFloatAsHalf());
 
-    setBool(node, kPyroPostParamUse16bitFloat, true);
+    setBool(node, kPyroPostParamUseHalfFloat, true);
     setBool(node, kPyroPostParamComputeMinMaxValues, true);
     setDouble(node, kPyroPostParamVoxelSizeScale, 2.);
     GeoDetailConstPtr edited;

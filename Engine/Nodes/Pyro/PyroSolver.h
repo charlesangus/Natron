@@ -679,7 +679,7 @@ private:
                            std::string* errorMessage);
 
     // The hash a solved series is kept under: the render hash's ingredients without the Look and
-    // Output Post-Process controls, so editing them re-bakes or re-processes the cached frames
+    // Output Post Process controls, so editing them re-bakes or re-processes the cached frames
     // instead of solving them again.
     U64 solveHash() const WARN_UNUSED_RETURN;
 

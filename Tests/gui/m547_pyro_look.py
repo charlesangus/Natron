@@ -10,7 +10,7 @@ Sections:
     prim carries material:binding to the USDVolumeMaterial, and with Max Vis Resolution off no purpose is authored;
   - storm: USDRender in Storm writes a PNG whose centre holds lit, red-dominant pixels over a dark background;
   - cycles: the same through Cycles (SKIP when the build lists no available Cycles delegate);
-  - post-process: a PyroPostProcess with Use 16bit Float on between the bake and the GeoToUSD, still rendering fire;
+  - post-process: a PyroPostProcess with Use Half Float on between the bake and the GeoToUSD, still rendering fire;
   - max vis resolution: with it on the stage holds a render-purpose and a proxy-purpose volume, both bound to the material, and
     the Storm render matches the knob-off render, the render using the full-resolution volume.
 Renders: m547_pyro_look_<name>.png in $NATRON_GUI_TEST_OUT. Rendering the first frame solves frames 1 to RENDER_FRAME on
@@ -33,7 +33,7 @@ SPHERE_RADIUS = 0.5
 VOXEL_SIZE = 0.1
 CAMERA_Z = 8.0
 MAX_VIS_RESOLUTION = 8
-# GeoPrimitive's Type, PyroSolver's Use GPU.
+# GeoPrimitive's Type, PyroSolver's Use Gpu.
 SHAPE_SPHERE = 3
 USE_GPU_OFF = 2
 STORM_ID = "HdStormRendererPlugin"
@@ -93,10 +93,10 @@ try:
     require(solver.connectInput(0, fog), "connect the VDBFromPolygons into the PyroSolver")
     param(solver, "voxelSize").setValue(VOXEL_SIZE)
     param(solver, "numberOfSources").setValue(2)
-    param(solver, "sourceVolume1").setValue("flame")
-    param(solver, "targetField1").setValue("flame")
-    param(solver, "sourceVolume2").setValue("flame")
-    param(solver, "targetField2").setValue("temperature")
+    param(solver, "source1SourceVolume").setValue("flame")
+    param(solver, "source1TargetField").setValue("flame")
+    param(solver, "source2SourceVolume").setValue("flame")
+    param(solver, "source2TargetField").setValue("temperature")
     param(solver, "createFlameField").setValue(True)
     param(solver, "emitDensityFromFlame").setValue(True)
     param(solver, "addExpansion").setValue(True)
@@ -120,7 +120,7 @@ try:
     param(bake, "maxVisResolution").setValue(MAX_VIS_RESOLUTION)
 
     post = make("PyroPostProcess", 300, 300)
-    param(post, "use16bitFloat").setValue(True)
+    param(post, "useHalfFloat").setValue(True)
 
     to_usd = make("GeoToUSD", 0, 400)
     require(to_usd.connectInput(0, bake), "connect the PyroBakeVolume into the GeoToUSD")
@@ -282,7 +282,7 @@ try:
         to_usd.disconnectInput(0)
         require(to_usd.connectInput(0, post), "connect the PyroPostProcess into the GeoToUSD")
         post_image = render_to("post_process", STORM_ID)
-        check(post_image is not None, "USDRender renders through Storm with Use 16bit Float on")
+        check(post_image is not None, "USDRender renders through Storm with Use Half Float on")
         check_fire("post process", post_image)
         to_usd.disconnectInput(0)
         require(to_usd.connectInput(0, bake), "connect the PyroBakeVolume back into the GeoToUSD")

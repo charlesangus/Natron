@@ -47,6 +47,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/ImageLayerDesc.h"
+#include "Engine/InverseWarpChain.h"
 #include "Engine/KnobChannelSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -59,6 +60,7 @@
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarp.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarpContext.h"
 #include "Engine/Project.h"
+#include "Engine/RectD.h"
 #include "Engine/RectI.h"
 #include "Engine/RenderScale.h"
 #include "Engine/ViewIdx.h"
@@ -79,18 +81,17 @@ const RectI kWideExtent(-8, -8, kParitySourceWidth + 8, kParitySourceHeight + 8)
 const char* const kFilters[] = { "impulse", "cubic" };
 
 // A cubic widens its footprint per source axis by max(1, the norm of that row of the Jacobian).
-// SplineWarp takes its field's exact Jacobian, STMap and IDistort the central differences of
-// neighbouring pixels' coordinates, so where the warp squeezes the two footprints differ and so do
-// the results, while where it does not both read the same unwidened kernel at the same point. The
-// impulse rebuilds already prove the positions exact; the cubic ones check the two regimes apart.
+// STMap and IDistort take the central differences of neighbouring pixels' coordinates, the
+// derivative of the positions they sample. SplineWarp takes its field's Jacobian: central
+// differences between grid nodes a Field Resolution apart, interpolated bilinearly, which smooths
+// the derivative over up to two cells and so can exceed 1 where the pixel's own does not, near a
+// pin or a boundary. Where neither widens both read the same unwidened kernel at the same point;
+// elsewhere the footprints differ and so do the results. The impulse rebuilds already prove the
+// positions exact; the cubic ones check the two regimes apart.
 const double kCubicTolerance = 2e-3;
 
-// Differenced kernel scales up to this are 1 up to the float rounding of the layers.
+// Kernel scales up to this are 1 up to the float rounding of the layers and of the Jacobians.
 const double kUnwidenedScale = 1. + 1e-4;
-
-// A differenced Jacobian is the mean of the exact one over two pixels, so it can hide a squeeze
-// next to a stretch; requiring every one within this many pixels unwidened rules that out.
-const int kUnwidenedRadius = 2;
 
 // A cubic's weights are non-negative, so wherever its footprint lies, the result stays within the
 // range of the Source pixels it reads, up to float rounding.
@@ -244,23 +245,41 @@ differencedKernelScale(const RenderedPlane& vectors,
     return scale;
 }
 
-// The largest differenced kernel scale of the pixels within radius of (x, y) that have their four
-// neighbours in the frame.
-double
-largestKernelScaleNear(const RenderedPlane& vectors,
-                       int x,
-                       int y,
-                       int radius)
+// The kernel scale SplineWarp gives each full-resolution pixel of kFrame, row by row, from the
+// Jacobian of the map it offers a warp chain: the same field, so the same Jacobian its own render
+// samples with. mapValue is a constant Map's value, which takes the Jacobian J to I + m (J - I).
+bool
+warpKernelScales(const NodePtr& warp,
+                 double mapValue,
+                 std::vector<double>* scales)
 {
-    double scale = 1.;
-
-    for (int j = std::max(y - radius, kFrame.y1 + 1); j <= std::min(y + radius, kFrame.y2 - 2); ++j) {
-        for (int i = std::max(x - radius, kFrame.x1 + 1); i <= std::min(x + radius, kFrame.x2 - 2); ++i) {
-            scale = std::max(scale, differencedKernelScale(vectors, i, j));
+    const InverseWarpMapConstPtr map = warp->getEffectInstance()->getInverseWarpMap(kTime, ViewIdx(0), RenderScale::identity, false, RectD(kFrame.x1, kFrame.y1, kFrame.x2, kFrame.y2));
+    if (!map) {
+        return false;
+    }
+    const int width = kFrame.width();
+    const double identity[4] = { 1., 0., 0., 1. };
+    std::vector<double> sx(width);
+    std::vector<double> sy(width);
+    std::vector<double> jacobian((std::size_t)width * 4);
+    scales->assign((std::size_t)width * kFrame.height(), 1.);
+    for (int y = kFrame.y1; y < kFrame.y2; ++y) {
+        for (int i = 0; i < width; ++i) {
+            sx[i] = kFrame.x1 + i + 0.5;
+            sy[i] = y + 0.5;
+            std::copy(identity, identity + 4, &jacobian[(std::size_t)i * 4]);
+        }
+        map->mapRow((std::size_t)width, sx.data(), sy.data(), jacobian.data());
+        for (int i = 0; i < width; ++i) {
+            double J[4];
+            for (int m = 0; m < 4; ++m) {
+                J[m] = identity[m] + mapValue * (jacobian[(std::size_t)i * 4 + m] - identity[m]);
+            }
+            (*scales)[(std::size_t)(y - kFrame.y1) * width + i] = std::max(Resampler::kernelScale(J[0], J[1]), Resampler::kernelScale(J[2], J[3]));
         }
     }
 
-    return scale;
+    return true;
 }
 
 // Whether every channel of value lies within the range of the frame's Source pixels at most
@@ -297,14 +316,16 @@ withinSourceRange(const RenderedPlane& source,
 }
 
 // Checks a cubic rebuild of warped away from the frame's edges, where the filters' edge handling
-// differs. Where no differenced kernel scale nearby widens, both filters read the same kernel at
-// the same point and agree to kCubicTolerance; elsewhere the footprints differ and the rebuild
-// need only stay within the Source pixels its footprint can reach. Returns how many displaced
-// pixels the tight comparison covered.
+// differs. Where neither SplineWarp's kernel scale (warpScales, per pixel of kFrame) nor the
+// differenced one widens, both filters read the same kernel at the same point and agree to
+// kCubicTolerance; elsewhere the footprints differ and the rebuild need only stay within the
+// Source pixels its footprint can reach. Returns how many displaced pixels the tight comparison
+// covered.
 std::size_t
 expectCubicRebuild(const RenderedPlane& warped,
                    const RenderedPlane& rebuilt,
                    const RenderedPlane& vectors,
+                   const std::vector<double>& warpScales,
                    const RenderedPlane& source,
                    const std::string& what)
 {
@@ -320,7 +341,8 @@ expectCubicRebuild(const RenderedPlane& warped,
             const float* v = pixelAt(vectors, x, y);
             const float* want = pixelAt(warped, x, y);
             const float* got = pixelAt(rebuilt, x, y);
-            const double scale = largestKernelScaleNear(vectors, x, y, kUnwidenedRadius);
+            const double warpScale = warpScales[(std::size_t)(y - kFrame.y1) * kFrame.width() + (x - kFrame.x1)];
+            const double scale = std::max(warpScale, differencedKernelScale(vectors, x, y));
             if (scale <= kUnwidenedScale) {
                 if ((std::abs(v[0]) > 0.5) || (std::abs(v[1]) > 0.5)) {
                     ++unwidenedMoved;
@@ -336,8 +358,8 @@ expectCubicRebuild(const RenderedPlane& warped,
                 }
                 continue;
             }
-            // The exact Jacobian may widen past the differenced one: twice its scale, plus a pixel
-            // for the kernel's own reach, bounds either footprint.
+            // Twice the larger scale, plus a pixel for the kernel's own reach, bounds either
+            // footprint.
             const int radius = (int)std::ceil(2. * scale) + 1;
             if (!withinSourceRange(source, x + 0.5 + v[0], y + 0.5 + v[1], radius, got, kRangeTolerance)) {
                 if (outOfRange == 0) {
@@ -674,7 +696,9 @@ TEST_F(NativeSplineWarpOutputsTest, STMapOfTheUVLayerRebuildsTheWarp)
                 if (impulse) {
                     EXPECT_EQ(0u, countMismatches(warped, rebuilt, kFrame, 0., [](int, int) { return true; }, what)) << what;
                 } else {
-                    unwidenedMoved += expectCubicRebuild(warped, rebuilt, vectors, sourcePixels, what);
+                    std::vector<double> warpScales;
+                    ASSERT_TRUE(warpKernelScales(warp, (variant == eVariantHalfMap) ? 0.5 : 1., &warpScales)) << what;
+                    unwidenedMoved += expectCubicRebuild(warped, rebuilt, vectors, warpScales, sourcePixels, what);
                 }
             }
         }
@@ -711,7 +735,9 @@ TEST_F(NativeSplineWarpOutputsTest, IDistortOfTheVectorLayerRebuildsTheWarp)
                     const std::function<bool(int, int)> keep = [&vectors](int x, int y) { return samplesInside(vectors, x, y, 0.); };
                     EXPECT_EQ(0u, countMismatches(warped, rebuilt, kFrame, 0., keep, what)) << what;
                 } else {
-                    unwidenedMoved += expectCubicRebuild(warped, rebuilt, vectors, sourcePixels, what);
+                    std::vector<double> warpScales;
+                    ASSERT_TRUE(warpKernelScales(warp, (variant == eVariantHalfMap) ? 0.5 : 1., &warpScales)) << what;
+                    unwidenedMoved += expectCubicRebuild(warped, rebuilt, vectors, warpScales, sourcePixels, what);
                 }
             }
         }
@@ -776,22 +802,34 @@ TEST_F(NativeSplineWarpOutputsTest, BlackCropPixelHasZeroAlpha)
     }
     EXPECT_EQ(1.f, pixelAt(uv, 32, 24)[3]);
 
-    // STMap gates on the alpha of the colour layer only, which the data layers never are, so it
-    // cannot black the cropped pixels. Its output also spans the UV input's format, past the
-    // warp's region of definition, where the rendered layer is 0 and A with it.
+    // STMap's UV Alpha, on by default, reads the layer's A, so it blacks the cropped pixels as
+    // the warp does. Its output also spans the UV input's format, past the warp's region of
+    // definition, where the rendered layer is 0 throughout and STMap's handling of the UV input's
+    // edge, not the crop, decides; a cropped pixel keeps a coordinate outside the format instead.
     NodePtr stmap = makeSTMap(source, warp, "impulse");
     ASSERT_TRUE(stmap != nullptr);
     RenderedPlane rebuilt;
     ASSERT_TRUE(renderRGBA(stmap, kFrame, &rebuilt));
     std::size_t opaque = 0;
-    const std::function<bool(int, int)> keep = [&uv, &opaque](int x, int y) {
-        const bool kept = pixelAt(uv, x, y)[3] == 1.f;
-        opaque += kept ? 1 : 0;
+    std::size_t cropped = 0;
+    const std::function<bool(int, int)> keep = [&uv, &opaque, &cropped](int x, int y) {
+        const float* p = pixelAt(uv, x, y);
+        if (p[3] == 1.f) {
+            ++opaque;
 
-        return kept;
+            return true;
+        }
+        if ((p[3] == 0.f) && ((p[0] < 0.f) || (p[0] > 1.f) || (p[1] < 0.f) || (p[1] > 1.f))) {
+            ++cropped;
+
+            return true;
+        }
+
+        return false;
     };
     EXPECT_EQ(0u, countMismatches(warped, rebuilt, kFrame, 0., keep, "Black crop"));
     EXPECT_GT(opaque, (std::size_t)kFrame.area() / 2);
+    EXPECT_GT(cropped, 0u);
 }
 
 // Motion blur averages the coordinates over the shutter's sub-frames: the layers equal the mean

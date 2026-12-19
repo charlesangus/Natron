@@ -39,7 +39,6 @@ namespace {
         return token;
     }
 
-    // A NatronLens target that is missing or of another type.
     bool
     isDangling(const PXR_NS::UsdStagePtr& stage,
                const PXR_NS::SdfPath& target)
@@ -240,6 +239,26 @@ candidates(const PXR_NS::UsdPrim& camera)
     }
 
     return found;
+}
+
+std::vector<PXR_NS::SdfPath>
+appendBaseTargets(const PXR_NS::UsdPrim& camera)
+{
+    PXR_NS::SdfPathVector targets;
+    if (!camera) {
+        return targets;
+    }
+    const PXR_NS::UsdRelationship lenses = camera.GetRelationship(PXR_NS::TfToken(kSceneLensRelationship));
+    if (lenses && lenses.HasAuthoredTargets()) {
+        lenses.GetTargets(&targets);
+
+        return targets;
+    }
+    for (const PXR_NS::UsdPrim& lens : candidates(camera)) {
+        targets.push_back(lens.GetPath());
+    }
+
+    return targets;
 }
 
 std::vector<MenuEntry>
@@ -484,10 +503,7 @@ authorLens(const PXR_NS::UsdStageRefPtr& stage,
     }
     PXR_NS::SdfPathVector existing;
     if (mode == eAddModeAppend) {
-        const PXR_NS::UsdRelationship lenses = stage->GetPrimAtPath(camera).GetRelationship(PXR_NS::TfToken(kSceneLensRelationship));
-        if (lenses) {
-            lenses.GetTargets(&existing);
-        }
+        existing = appendBaseTargets(stage->GetPrimAtPath(camera));
     }
 
     return authorLensOver(stage, camera, name, values, mode, existing, error);
@@ -611,7 +627,7 @@ authorLensOver(const PXR_NS::UsdStageRefPtr& stage,
         return false;
     }
 
-    const PXR_NS::UsdRelationship lenses = cameraPrim.CreateRelationship(PXR_NS::TfToken(kSceneLensRelationship), false);
+    const PXR_NS::UsdRelationship lenses = cameraPrim.CreateRelationship(PXR_NS::TfToken(kSceneLensRelationship), true);
     PXR_NS::SdfPathVector targets;
     if (mode == eAddModeAppend) {
         targets = existingTargets;

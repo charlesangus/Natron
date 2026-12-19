@@ -41,7 +41,7 @@ NATRON_NAMESPACE_ENTER
 namespace {
 struct CameraTarget {
     PXR_NS::SdfPath camera;
-    // The camera's natron:lenses targets in the input, read for Append only.
+    // The lenses Append keeps first, read from the input: its natron:lenses targets, or its child lenses when it authors none.
     PXR_NS::SdfPathVector lenses;
 };
 } // anonymous namespace
@@ -208,10 +208,7 @@ USDLensDistortion::renderScene(const SceneRenderActionArgs& args,
         CameraTarget target;
         target.camera = path;
         if (mode == SceneLens::eAddModeAppend) {
-            const PXR_NS::UsdRelationship lenses = prim.GetRelationship(PXR_NS::TfToken(kSceneLensRelationship));
-            if (lenses) {
-                lenses.GetTargets(&target.lenses);
-            }
+            target.lenses = SceneLens::appendBaseTargets(prim);
         }
         cameras.push_back(target);
     }

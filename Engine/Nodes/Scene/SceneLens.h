@@ -91,6 +91,10 @@ bool isLens(const PXR_NS::UsdPrim& prim);
 /// The camera's lenses by the lookup rule. An invalid prim has none.
 std::vector<PXR_NS::UsdPrim> candidates(const PXR_NS::UsdPrim& camera);
 
+/// The lens paths Append keeps first: the authored natron:lenses targets, or, when it authors
+/// none, the paths of candidates() so child lenses stay ahead of the one added.
+std::vector<PXR_NS::SdfPath> appendBaseTargets(const PXR_NS::UsdPrim& camera);
+
 /**
  * @brief Default, None, then each candidate's name, once: a name two candidates share selects
  * the first. Only Default and None when the camera is not on the stage.

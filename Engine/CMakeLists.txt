@@ -364,7 +364,6 @@ install(FILES ${NatronEngine_VOLUME_GLSLFX} DESTINATION Resources/usd/natronLive
 set(NatronEngine_GEO_LAYER_PLUGINFO ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/plugInfo.json)
 configure_file(${NatronEngine_GEO_LAYER_PLUGINFO} ${CMAKE_BINARY_DIR}/Resources/usd/natronGeo/plugInfo.json COPYONLY)
 install(FILES ${NatronEngine_GEO_LAYER_PLUGINFO} DESTINATION Resources/usd/natronGeo)
-# The codeless NatronLens schema, registered at startup by SceneSchemas::registerLensSchema.
 set(NatronEngine_LENS_PLUGINFO ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/lens/plugInfo.json)
 set(NatronEngine_LENS_SCHEMA ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/lens/generatedSchema.usda)
 configure_file(${NatronEngine_LENS_PLUGINFO} ${CMAKE_BINARY_DIR}/Resources/usd/natronLens/plugInfo.json COPYONLY)

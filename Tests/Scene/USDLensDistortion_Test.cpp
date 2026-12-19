@@ -57,7 +57,7 @@
 NATRON_NAMESPACE_USING
 
 namespace {
-// Two cameras, the first already listing a lens, and a prim that is not a camera.
+// Three cameras, the first listing a lens, the third holding one as a child only, and a prim that is not a camera.
 const char* const kTwoCameras = "#usda 1.0\n"
                                 "def Xform \"World\"\n{\n"
                                 "    def Camera \"CamA\"\n    {\n"
@@ -67,11 +67,15 @@ const char* const kTwoCameras = "#usda 1.0\n"
                                 "        }\n"
                                 "    }\n"
                                 "    def Camera \"CamB\"\n    {\n    }\n"
+                                "    def Camera \"CamC\"\n    {\n"
+                                "        def NatronLens \"plate\" {}\n"
+                                "    }\n"
                                 "    def Xform \"Rig\"\n    {\n    }\n"
                                 "}\n";
 
 const PXR_NS::SdfPath kCamA("/World/CamA");
 const PXR_NS::SdfPath kCamB("/World/CamB");
+const PXR_NS::SdfPath kCamC("/World/CamC");
 
 template <typename KNOB>
 std::shared_ptr<KNOB>
@@ -238,6 +242,21 @@ TEST_F(USDLensDistortionTest, AppendKeepsTheExistingLensFirstAndReplaceDropsIt)
     ASSERT_TRUE(bool(stage));
     const std::vector<std::string> replaced = { "/World/CamA/lens" };
     EXPECT_EQ(replaced, candidatePaths(stage, kCamA));
+}
+
+TEST_F(USDLensDistortionTest, AppendKeepsChildLensesFirstWhenNoRelationIsAuthored)
+{
+    NodePtr reader = createReader();
+    ASSERT_TRUE(bool(reader));
+    NodePtr node = createLens(reader, "/World/CamC", "append", 0.25);
+    ASSERT_TRUE(bool(node));
+
+    ScenePayload payload;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(bool(stage));
+    const std::vector<std::string> appended = { "/World/CamC/plate", "/World/CamC/lens" };
+    EXPECT_EQ(appended, candidatePaths(stage, kCamC));
 }
 
 TEST_F(USDLensDistortionTest, APatternMatchingNothingPassesTheSceneThrough)

@@ -262,7 +262,7 @@ bool modelFromToken(const std::string& token, LensModels::ModelType* type);
 typedef std::function<double(Param, int)> ParamValueFn;
 
 /// The model `type` gives over `frame` with the values `value` returns. A type outside
-/// LensModels::ModelType builds the Nuke model.
+/// LensModels::ModelType builds the Radial model.
 LensModels::Model buildModel(LensModels::ModelType type, const LensModels::Frame& frame, const ParamValueFn& value);
 } // namespace LensModelParams
 

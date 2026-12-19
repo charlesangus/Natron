@@ -551,7 +551,7 @@ TEST_F(SceneLensTest, AnAspectMismatchWarnsAndFitsHorizontally)
 
 namespace {
 bool
-boundsOfNuke(double k1, SceneLens::Bounds* bounds, std::string* error)
+boundsOfRadial(double k1, SceneLens::Bounds* bounds, std::string* error)
 {
     const LensModels::Frame format = { 0., 0., 1920., 1080., 1. };
     const LensModels::NukeParams params = { k1, 0., 0., 0., 1., 0., 0. };
@@ -570,7 +570,7 @@ TEST_F(SceneLensTest, AnIdentityModelKeepsTheFormat)
 {
     SceneLens::Bounds b;
     std::string error;
-    ASSERT_TRUE(boundsOfNuke(0., &b, &error)) << error;
+    ASSERT_TRUE(boundsOfRadial(0., &b, &error)) << error;
     EXPECT_NEAR(b.x1, 0., 1e-6);
     EXPECT_NEAR(b.y1, 0., 1e-6);
     EXPECT_NEAR(b.x2, 1920., 1e-6);
@@ -581,8 +581,8 @@ TEST_F(SceneLensTest, OppositeDistortionSignsGrowAndShrinkTheBounds)
 {
     SceneLens::Bounds positive, negative;
     std::string error;
-    ASSERT_TRUE(boundsOfNuke(0.05, &positive, &error)) << error;
-    ASSERT_TRUE(boundsOfNuke(-0.05, &negative, &error)) << error;
+    ASSERT_TRUE(boundsOfRadial(0.05, &positive, &error)) << error;
+    ASSERT_TRUE(boundsOfRadial(-0.05, &negative, &error)) << error;
     const double format = 1920. * 1080.;
     EXPECT_NE(area(positive) > format, area(negative) > format);
     EXPECT_NE(area(positive) < format, area(negative) < format);
@@ -594,7 +594,7 @@ TEST_F(SceneLensTest, ABoundaryThatDivergesIsAnError)
     for (double k1 : { 0.9, -0.9 }) {
         SceneLens::Bounds b;
         std::string error;
-        if (!boundsOfNuke(k1, &b, &error)) {
+        if (!boundsOfRadial(k1, &b, &error)) {
             EXPECT_FALSE(error.empty());
             ++errors;
         }
@@ -606,7 +606,7 @@ namespace {
 const char* const kCameraOnly = "def Xform \"World\"\n{\n    def Camera \"cam\"\n    {\n        float horizontalAperture = 36\n        float verticalAperture = 20.25\n    }\n}\n";
 
 SceneLens::LensValues
-keyedNukeValues()
+keyedRadialValues()
 {
     SceneLens::LensValues values;
     values.model = LensModels::eModelNuke;
@@ -626,7 +626,7 @@ TEST_F(SceneLensTest, AnAuthoredLensResolvesAtKeyedAndInBetweenTimes)
     const PXR_NS::UsdStageRefPtr stage = openStage(kCameraOnly);
     ASSERT_TRUE(stage != nullptr);
     std::string error;
-    ASSERT_TRUE(SceneLens::authorLens(stage, kCamera, "lens", keyedNukeValues(), SceneLens::eAddModeAppend, &error)) << error;
+    ASSERT_TRUE(SceneLens::authorLens(stage, kCamera, "lens", keyedRadialValues(), SceneLens::eAddModeAppend, &error)) << error;
 
     for (double time : { 1., 1.5, 2. }) {
         SceneLens::LensSample sample;
@@ -652,21 +652,35 @@ TEST_F(SceneLensTest, AppendKeepsOneEntryAndReplaceDropsTheOthers)
     const PXR_NS::UsdRelationship lenses = stage->GetPrimAtPath(kCamera).GetRelationship(PXR_NS::TfToken(kSceneLensRelationship));
     PXR_NS::SdfPathVector targets;
 
-    ASSERT_TRUE(SceneLens::authorLens(stage, kCamera, "a", keyedNukeValues(), SceneLens::eAddModeAppend, &error)) << error;
-    ASSERT_TRUE(SceneLens::authorLens(stage, kCamera, "a", keyedNukeValues(), SceneLens::eAddModeAppend, &error)) << error;
+    ASSERT_TRUE(SceneLens::authorLens(stage, kCamera, "a", keyedRadialValues(), SceneLens::eAddModeAppend, &error)) << error;
+    ASSERT_TRUE(SceneLens::authorLens(stage, kCamera, "a", keyedRadialValues(), SceneLens::eAddModeAppend, &error)) << error;
     ASSERT_TRUE(lenses.GetTargets(&targets));
     ASSERT_EQ(1u, targets.size());
+    EXPECT_TRUE(lenses.IsCustom());
 
-    ASSERT_TRUE(SceneLens::authorLens(stage, kCamera, "b", keyedNukeValues(), SceneLens::eAddModeAppend, &error)) << error;
+    ASSERT_TRUE(SceneLens::authorLens(stage, kCamera, "b", keyedRadialValues(), SceneLens::eAddModeAppend, &error)) << error;
     ASSERT_TRUE(lenses.GetTargets(&targets));
     ASSERT_EQ(2u, targets.size());
     EXPECT_EQ(kCamera.AppendChild(PXR_NS::TfToken("a")), targets[0]);
     EXPECT_EQ(kCamera.AppendChild(PXR_NS::TfToken("b")), targets[1]);
 
-    ASSERT_TRUE(SceneLens::authorLens(stage, kCamera, "c", keyedNukeValues(), SceneLens::eAddModeReplace, &error)) << error;
+    ASSERT_TRUE(SceneLens::authorLens(stage, kCamera, "c", keyedRadialValues(), SceneLens::eAddModeReplace, &error)) << error;
     ASSERT_TRUE(lenses.GetTargets(&targets));
     ASSERT_EQ(1u, targets.size());
     EXPECT_EQ(kCamera.AppendChild(PXR_NS::TfToken("c")), targets[0]);
+}
+
+TEST_F(SceneLensTest, AppendKeepsChildLensesFirstWhenNoRelationIsAuthored)
+{
+    const PXR_NS::UsdStageRefPtr stage = openStage("def Xform \"World\"\n{\n    def Camera \"cam\"\n    {\n"
+                                                   "        def NatronLens \"plate\" {}\n"
+                                                   "    }\n}\n");
+    ASSERT_TRUE(stage != nullptr);
+    std::string error;
+    ASSERT_TRUE(SceneLens::authorLens(stage, kCamera, "lens", keyedRadialValues(), SceneLens::eAddModeAppend, &error)) << error;
+
+    const std::vector<std::string> expected = { "/World/cam/plate", "/World/cam/lens" };
+    EXPECT_EQ(expected, candidateNames(stage, "/World/cam"));
 }
 
 TEST_F(SceneLensTest, OnlyTheParametersTheModelUsesAreAuthored)
@@ -694,9 +708,9 @@ TEST_F(SceneLensTest, AuthoringRejectsABadCameraNameOrKeys)
     const PXR_NS::UsdStageRefPtr stage = openStage(kCameraOnly);
     ASSERT_TRUE(stage != nullptr);
     std::string error;
-    EXPECT_FALSE(SceneLens::authorLens(stage, PXR_NS::SdfPath("/World"), "lens", keyedNukeValues(), SceneLens::eAddModeAppend, &error));
-    EXPECT_FALSE(SceneLens::authorLens(stage, kCamera, "bad:name", keyedNukeValues(), SceneLens::eAddModeAppend, &error));
-    SceneLens::LensValues values = keyedNukeValues();
+    EXPECT_FALSE(SceneLens::authorLens(stage, PXR_NS::SdfPath("/World"), "lens", keyedRadialValues(), SceneLens::eAddModeAppend, &error));
+    EXPECT_FALSE(SceneLens::authorLens(stage, kCamera, "bad:name", keyedRadialValues(), SceneLens::eAddModeAppend, &error));
+    SceneLens::LensValues values = keyedRadialValues();
     values.params[LensModelParams::eParamK1].times.push_back(3.);
     EXPECT_FALSE(SceneLens::authorLens(stage, kCamera, "lens", values, SceneLens::eAddModeAppend, &error));
 }
@@ -716,7 +730,7 @@ TEST_F(SceneLensTest, AuthoringOverAnInputKeepsItsLensesFirstAndLeavesTheCameraA
     const PXR_NS::UsdStageRefPtr layerStage = PXR_NS::UsdStage::Open(layer);
     ASSERT_TRUE(layerStage != nullptr);
     std::string error;
-    ASSERT_TRUE(SceneLens::authorLensOver(layerStage, kCamera, "lens", keyedNukeValues(), SceneLens::eAddModeAppend, existing, &error)) << error;
+    ASSERT_TRUE(SceneLens::authorLensOver(layerStage, kCamera, "lens", keyedRadialValues(), SceneLens::eAddModeAppend, existing, &error)) << error;
 
     const PXR_NS::SdfPrimSpecHandle cameraSpec = layer->GetPrimAtPath(kCamera);
     ASSERT_TRUE(bool(cameraSpec));
@@ -744,7 +758,7 @@ TEST_F(SceneLensTest, AuthoringOverAnInputKeepsItsLensesFirstAndLeavesTheCameraA
     ASSERT_TRUE(sample.active);
     EXPECT_NEAR(0.1, sample.params[LensModelParams::eParamK1][0], 1e-6);
 
-    ASSERT_TRUE(SceneLens::authorLensOver(layerStage, kCamera, "lens", keyedNukeValues(), SceneLens::eAddModeReplace, existing, &error)) << error;
+    ASSERT_TRUE(SceneLens::authorLensOver(layerStage, kCamera, "lens", keyedRadialValues(), SceneLens::eAddModeReplace, existing, &error)) << error;
     const std::vector<std::string> replaced = { "/World/cam/lens" };
     EXPECT_EQ(replaced, candidateNames(composed, "/World/cam"));
 }

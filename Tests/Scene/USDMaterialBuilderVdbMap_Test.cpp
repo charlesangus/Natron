@@ -274,6 +274,30 @@ protected:
         return std::string();
     }
 
+    // The grid the builder's layer holds, the one the store serves, once the payload is dropped.
+    GeoVDBGridConstPtr evaluateHeldGrid()
+    {
+        ScenePayload payload;
+        std::string error;
+        const bool ok = _builder->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error) == EffectInstance::eRenderRoIRetCodeOk;
+        EXPECT_TRUE(ok) << error;
+        const std::shared_ptr<const ScenePayloadImpl>& impl = payload.getImpl();
+        if (!ok || !impl || !impl->top.vdbGrids || (impl->top.vdbGrids->size() != 1)) {
+            ADD_FAILURE() << "The builder's layer holds no single grid.";
+
+            return GeoVDBGridConstPtr();
+        }
+        const GeoVDBGridConstPtr grid = impl->top.vdbGrids->front();
+        const std::vector<std::string> uris = VdbMapStore::instance().heldUris();
+        EXPECT_EQ(1u, uris.size());
+        GeoVDBGridConstPtr served;
+        std::string name;
+        EXPECT_TRUE(!uris.empty() && VdbMapStore::instance().find(uris.front(), &served, &name));
+        EXPECT_TRUE(served == grid);
+
+        return grid;
+    }
+
     std::string warning() const
     {
         QString message;
@@ -467,6 +491,50 @@ TEST_F(USDMaterialBuilderVdbMapTest, AGridNothingKeepsLeavesTheStore)
     std::string name;
     EXPECT_FALSE(VdbMapStore::instance().find(uri, &found, &name));
     EXPECT_TRUE(VdbMapStore::instance().heldUris().empty());
+}
+
+// The upstream node's own caches may keep the grid, so what is checked is that the builder lets
+// go of its reference.
+TEST_F(USDMaterialBuilderVdbMapTest, ABuilderReleasesItsGridsOnDisconnectDisableAndDelete)
+{
+    writeDensity(path("smoke.vdb"), "density", 1.f);
+    readFile(path("smoke.vdb"));
+    buildNetwork();
+
+    GeoVDBGridConstPtr grid = evaluateHeldGrid();
+    ASSERT_TRUE(grid != nullptr);
+    long held = grid.use_count();
+    EXPECT_EQ(1, _builder->disconnectInput(0));
+    EXPECT_EQ(held - 1, grid.use_count());
+
+    ASSERT_TRUE(_builder->connectInput(_read, 0));
+    grid = evaluateHeldGrid();
+    ASSERT_TRUE(grid != nullptr);
+    held = grid.use_count();
+    _builder->setNodeDisabled(true);
+    EXPECT_EQ(held - 1, grid.use_count());
+
+    _builder->setNodeDisabled(false);
+    grid = evaluateHeldGrid();
+    ASSERT_TRUE(grid != nullptr);
+    held = grid.use_count();
+    _builder->deactivate(NodesList(), true, false, true, false);
+    EXPECT_EQ(held - 1, grid.use_count());
+}
+
+// An entry still held keeps serving the grid first stored under its URI.
+TEST_F(USDMaterialBuilderVdbMapTest, InsertingUnderAHeldUriKeepsTheHeldGrid)
+{
+    const std::string uri = VdbMapStore::makeUri("Read1", "density", 1);
+    geoInitializeOpenVDB();
+    const GeoVDBGridConstPtr first = std::make_shared<const GeoVDBGrid>(openvdb::FloatGrid::create(0.f));
+    const GeoVDBGridConstPtr second = std::make_shared<const GeoVDBGrid>(openvdb::FloatGrid::create(0.f));
+    EXPECT_TRUE(VdbMapStore::instance().insert(uri, first, "density") == first);
+    EXPECT_TRUE(VdbMapStore::instance().insert(uri, second, "density") == first);
+    GeoVDBGridConstPtr found;
+    std::string name;
+    ASSERT_TRUE(VdbMapStore::instance().find(uri, &found, &name));
+    EXPECT_TRUE(found == first);
 }
 
 // A '/' or a "?v=" in a node or grid name is no separator.

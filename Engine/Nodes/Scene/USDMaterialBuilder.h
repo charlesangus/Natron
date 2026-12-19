@@ -29,11 +29,8 @@
 #include "Global/Macros.h"
 
 #include <list>
-#include <mutex>
-#include <utility>
 #include <vector>
 
-#include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Scene/SceneLayerEmitter.h"
 
@@ -122,16 +119,10 @@ private:
                                    ScenePayload* outputScene,
                                    std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
-    // Keeps the grids the layer of an evaluation context at a time names, for VdbMapStore holds
-    // only what someone else keeps.
-    void pinVdbMapGrids(double time,
-                        std::vector<GeoVDBGridConstPtr> grids);
+    virtual void onInputConnectionChanged(int inputNo) OVERRIDE FINAL;
 
     KnobStringWPtr _primPath;
     SceneLayerEmitter _sceneLayer;
-    std::mutex _vdbPinsMutex;
-    // Newest first, by evaluation context and time.
-    std::list<std::pair<std::pair<U64, double>, std::vector<GeoVDBGridConstPtr>>> _vdbPins;
 };
 
 NATRON_NAMESPACE_EXIT

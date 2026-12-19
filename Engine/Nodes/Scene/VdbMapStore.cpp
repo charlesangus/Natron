@@ -160,19 +160,27 @@ VdbMapStore::gridVersion(const GeoVDBGrid& grid,
     return (version == 0) ? 1 : version;
 }
 
-void
+GeoVDBGridConstPtr
 VdbMapStore::insert(const std::string& uri,
                     const GeoVDBGridConstPtr& grid,
                     const std::string& name)
 {
     if (!grid) {
-        return;
+        return grid;
     }
     std::lock_guard<std::mutex> lock(_mutex);
     for (std::map<std::string, Entry>::iterator it = _entries.begin(); it != _entries.end();) {
         it = it->second.grid.expired() ? _entries.erase(it) : std::next(it);
     }
+    const std::map<std::string, Entry>::const_iterator found = _entries.find(uri);
+    if (found != _entries.end()) {
+        if (const GeoVDBGridConstPtr held = found->second.grid.lock()) {
+            return held;
+        }
+    }
     _entries[uri] = Entry { grid, name };
+
+    return grid;
 }
 
 bool

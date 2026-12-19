@@ -51,7 +51,7 @@ NATRON_NAMESPACE_ENTER
 /**
  * @brief The grids natronvdb:// URIs name, for a renderer's material filter or an export to turn
  * into a .vdb file. The store keeps no grid alive: an entry lasts while something else holds its
- * grid, such as the builder whose layer names it or a filter that handed out its file, so that a
+ * grid, such as a layer that names it or a filter that handed out its file, so that a
  * grid no layer names any more does not stay in memory for the session.
  **/
 class VdbMapStore {
@@ -74,9 +74,11 @@ public:
     static U64 gridVersion(const GeoVDBGrid& grid,
                            const std::string& name);
 
-    void insert(const std::string& uri,
-                const GeoVDBGridConstPtr& grid,
-                const std::string& name);
+    // Stores grid under uri unless a grid is still held there, and returns the stored one: an
+    // evaluation racing another hands its layer the grid the store serves, not an equal copy.
+    GeoVDBGridConstPtr insert(const std::string& uri,
+                              const GeoVDBGridConstPtr& grid,
+                              const std::string& name);
 
     // False when the store does not hold uri.
     bool find(const std::string& uri,

@@ -183,6 +183,21 @@ namespace {
         return token;
     }
 
+    const TfToken&
+    getTextureToken()
+    {
+        static const TfToken token("texture");
+
+        return token;
+    }
+
+    // What a bound-volume map's texture is set to for the load state hashed as state.
+    std::string
+    getLoadKey(size_t state)
+    {
+        return "natron-bound-volume:" + TfStringPrintf("%016zx", state);
+    }
+
     VtValue
     parameterValue(const HdMaterialNodeSchema& node,
                    const TfToken& name)
@@ -360,7 +375,8 @@ namespace {
     copiedNetwork(const HdMaterialNetworkSchema& network,
                   const SdfPath& material,
                   const SdfPath& copy,
-                  const SdfPath& volume)
+                  const SdfPath& volume,
+                  const std::string& loadKey)
     {
         HdContainerDataSourceEditor editor(network.GetContainer());
         const HdMaterialNodeContainerSchema nodes = network.GetNodes();
@@ -393,6 +409,8 @@ namespace {
                     // A string, not an SdfPath: hdMoonray takes a string or token parameter that is
                     // an absolute prim path for the rprim of that path.
                     nodeEditor.Set(HdDataSourceLocator(HdMaterialNodeSchemaTokens->parameters, getVdbGeometryToken()), parameter(VtValue(volume.GetString())));
+                    // Unread when the map samples a geometry, but a change of it reloads the map.
+                    nodeEditor.Set(HdDataSourceLocator(HdMaterialNodeSchemaTokens->parameters, getTextureToken()), parameter(VtValue(loadKey)));
                 }
                 names.push_back(copiedNodeName(name, material, copy));
                 copied.push_back(nodeEditor.Finish());
@@ -421,7 +439,8 @@ namespace {
     copiedMaterial(const HdContainerDataSourceHandle& materialSource,
                    const SdfPath& material,
                    const SdfPath& copy,
-                   const SdfPath& volume)
+                   const SdfPath& volume,
+                   const std::string& loadKey)
     {
         const HdMaterialSchema schema = HdMaterialSchema::GetFromParent(materialSource);
         if (!schema) {
@@ -431,7 +450,7 @@ namespace {
         for (const TfToken& context : schema.GetContainer()->GetNames()) {
             const HdMaterialNetworkSchema network(HdContainerDataSource::Cast(schema.GetContainer()->Get(context)));
             if (network) {
-                editor.Set(HdMaterialSchema::GetDefaultLocator().Append(context), copiedNetwork(network, material, copy, volume));
+                editor.Set(HdMaterialSchema::GetDefaultLocator().Append(context), copiedNetwork(network, material, copy, volume, loadKey));
             }
         }
 
@@ -737,16 +756,10 @@ namespace {
             std::map<SdfPath, SdfPath> copies;
             const std::set<SdfPath> materials = boundMaterials(volumeSource);
             noteMaterials(volume, materials);
-            size_t volumeState = 0;
-            bool hashed = false;
             for (const SdfPath& material : materials) {
                 const HdSceneIndexPrim prim = _GetInputSceneIndex()->GetPrim(material);
                 if ((prim.primType == HdPrimTypeTokens->material) && hasBoundVolumeMap(prim.dataSource)) {
-                    if (!hashed) {
-                        volumeState = volumeHash(volumeSource);
-                        hashed = true;
-                    }
-                    copies[material] = getBoundVolumeMaterialPath(material, volume, TfHash::Combine(volumeState, boundVolumeMapsHash(prim.dataSource)));
+                    copies[material] = getBoundVolumeMaterialPath(material, volume);
                 }
             }
 
@@ -754,9 +767,8 @@ namespace {
         }
 
         /*
-         * The files and grids of the volume's fields and its transform. OpenVdbMap reads them when
-         * openvdb_geometry changes and not when its material is only dirtied, so they go into the
-         * copy's path: a change of any of them makes a new copy, which MoonRay loads anew.
+         * The files and grids of the volume's fields and its transform, which OpenVdbMap reads only
+         * when it loads, so they go into the key its texture is set to.
          */
         size_t volumeHash(const HdContainerDataSourceHandle& volumeSource) const
         {
@@ -797,7 +809,10 @@ namespace {
             }
             for (const std::pair<const SdfPath, SdfPath>& copy : copiesFor(volume, prim.dataSource)) {
                 if (copy.second == path) {
-                    return { HdPrimTypeTokens->material, copiedMaterial(_GetInputSceneIndex()->GetPrim(copy.first).dataSource, copy.first, path, volume) };
+                    const HdContainerDataSourceHandle materialSource = _GetInputSceneIndex()->GetPrim(copy.first).dataSource;
+                    const size_t state = TfHash::Combine(volumeHash(prim.dataSource), boundVolumeMapsHash(materialSource));
+
+                    return { HdPrimTypeTokens->material, copiedMaterial(materialSource, copy.first, path, volume, getLoadKey(state)) };
                 }
             }
 
@@ -808,9 +823,9 @@ namespace {
          * Brings what was announced of volume's copies up to date. A copy is announced again when
          * the volume itself was added, as a volume added anew has none in the render index;
          * refresh dirties the copies that are kept, for a change of their source material that
-         * leaves their maps alone. The copy path hashes the volume's grids and transform, because
-         * MoonRay reloads a map only when its geometry binding changes; the volume's bindings are
-         * dirtied whenever its set of copies differs.
+         * leaves their maps alone, and for a change of what the maps load, which reloads them
+         * through the key their texture is set to. The volume's bindings are dirtied whenever its
+         * set of copies differs.
          */
         void restudy(const SdfPath& volume,
                      bool volumeAdded,
@@ -1000,10 +1015,9 @@ getEmissionMaterialPath()
 
 SdfPath
 getBoundVolumeMaterialPath(const SdfPath& material,
-                           const SdfPath& volume,
-                           size_t state)
+                           const SdfPath& volume)
 {
-    const size_t hash = TfHash::Combine(std::hash<std::string>()(material.GetString() + '\n' + volume.GetString()), state);
+    const size_t hash = std::hash<std::string>()(material.GetString() + '\n' + volume.GetString());
 
     return volume.AppendChild(TfToken(getCopyPrefix() + TfStringPrintf("%016zx", hash)));
 }

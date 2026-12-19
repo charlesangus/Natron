@@ -27,7 +27,6 @@
 
 #include "USDMaterialBuilder.h"
 
-#include <iterator>
 #include <list>
 #include <string>
 #include <utility>
@@ -63,10 +62,6 @@ NATRON_NAMESPACE_ENTER
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
 const char* const kLiveTextureLayer = "rgba";
-
-// The kept VDB evaluation results of each builder: the renders' contexts and a few viewers', and
-// a frame of each still filtering while the next is evaluated.
-const std::size_t kVdbPinSets = 8;
 
 // The VDB grids of the geometry input brings in at time, unversioned until authoring names them.
 EffectInstance::RenderRoIRetCode
@@ -114,6 +109,16 @@ NATRON_NAMESPACE_ANONYMOUS_EXIT
 USDMaterialBuilder::USDMaterialBuilder(const NodePtr& node)
     : NetworkBuilder(node, builderTargets())
 {
+    // The memoized layers hold the VDB grids they name: a deleted builder waits in the undo stack,
+    // and a disabled one is not evaluated, so neither would replace them.
+    if (node) {
+        QObject::connect(node.get(), &Node::deactivated, this, [this]() { _sceneLayer.invalidate(); });
+        QObject::connect(node.get(), &Node::disabledKnobToggled, this, [this](bool disabled) {
+            if (disabled) {
+                _sceneLayer.invalidate();
+            }
+        });
+    }
 }
 
 std::vector<std::string>
@@ -277,20 +282,21 @@ USDMaterialBuilder::renderScene(const SceneRenderActionArgs& args,
                 continue;
             }
             if (!grid.grid->computeHashes(aborted)) {
+                *errorMessage = "Hashing the VDB grid " + grid.name + " of " + volume.nodeName + " was cancelled.";
+
                 return eStatusFailed;
             }
             grid.version = VdbMapStore::gridVersion(*grid.grid, grid.name);
-            VdbMapStore::instance().insert(VdbMapStore::makeUri(volume.nodeName, grid.name, grid.version), grid.grid, grid.name);
+            grid.grid = VdbMapStore::instance().insert(VdbMapStore::makeUri(volume.nodeName, grid.name, grid.version), grid.grid, grid.name);
             named.push_back(grid.grid);
             facts.appendU64(grid.version);
         }
     }
-    pinVdbMapGrids(args.time, std::move(named));
     const KnobStringPtr primPath = _primPath.lock();
     SceneLayerReads reads;
     reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
     reads.factsDigest = facts.finalize();
-    const SceneLayerMemo::AuthorFunc author = [&result, &primPath, &textures, &volumes, &previewMap](const SceneLayerEdit& edit, std::string* error) {
+    const SceneLayerMemo::AuthorFunc author = [&result, &primPath, &textures, &volumes, &previewMap, &named](const SceneLayerEdit& edit, std::string* error) {
         PXR_NS::SdfPath path;
         if (!SceneNodeAuthoring::getPrimPath(primPath, &path, error)) {
             return false;
@@ -300,8 +306,14 @@ USDMaterialBuilder::renderScene(const SceneRenderActionArgs& args,
             return false;
         }
         std::vector<std::string> gathered;
+        if (!PreviewTranslation::authorMaterial(result, previewMap, stage, path, &edit, textures, &gathered, error, &volumes)) {
+            return false;
+        }
+        if (edit.vdbGrids) {
+            *edit.vdbGrids = named;
+        }
 
-        return PreviewTranslation::authorMaterial(result, previewMap, stage, path, &edit, textures, &gathered, error, &volumes);
+        return true;
     };
     if (!_sceneLayer.emitLayer(*this, ScenePayload(), reads, author, outputScene, errorMessage)) {
         setPersistentMessage(eMessageTypeError, *errorMessage);
@@ -329,26 +341,11 @@ USDMaterialBuilder::renderScene(const SceneRenderActionArgs& args,
 } // USDMaterialBuilder::renderScene
 
 void
-USDMaterialBuilder::pinVdbMapGrids(double time,
-                                   std::vector<GeoVDBGridConstPtr> grids)
+USDMaterialBuilder::onInputConnectionChanged(int inputNo)
 {
-    typedef std::list<std::pair<std::pair<U64, double>, std::vector<GeoVDBGridConstPtr>>> Pins;
-    const std::pair<U64, double> key(SceneEvaluationContext::current().id, time);
-    Pins released;
-    std::lock_guard<std::mutex> lock(_vdbPinsMutex);
-
-    for (Pins::iterator it = _vdbPins.begin(); it != _vdbPins.end(); ++it) {
-        if (it->first == key) {
-            released.splice(released.end(), _vdbPins, it);
-            break;
-        }
-    }
-    if (!grids.empty()) {
-        _vdbPins.emplace_front(key, std::move(grids));
-    }
-    while (_vdbPins.size() > kVdbPinSets) {
-        released.splice(released.end(), _vdbPins, std::prev(_vdbPins.end()));
-    }
+    NetworkBuilder::onInputConnectionChanged(inputNo);
+    // The memoized layers hold the VDB grids of what was connected.
+    _sceneLayer.invalidate();
 }
 
 NATRON_NAMESPACE_EXIT

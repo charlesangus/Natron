@@ -36,7 +36,7 @@ Make every input of a node reachable without moving other arrows. Today `NodeGui
 
 ## Phase 491.2: Every connect starts the cycle
 
-- [ ] M491.P2.T1 — Classic drops start a cycle
+- [x] M491.P2.T1 — Classic drops start a cycle
   - files: `Gui/NodeGraphUndoRedo.{h,cpp}` (`ClassicWireCommand`), `Gui/NodeGraph15.cpp` (`connectSourceToPreferredInput` ~230, `moveInputArrowDestinationToNode` ~193, the release branch ~1636, pick-up connect ~770), `Tests/gui/connection_cycle.py` (new)
   - approach: `ClassicWireCommand` accepts an occupied input. It records the old source and restores it on undo or on `setInput` away. Both helpers push it (the move nests it under "Move pipe" after the disconnect child). Collect candidates before connecting, then `prepare()`, push, and `begin()` with the reused `ClassicWireRewire`. `TabCreationRewire` stays as it is.
   - verify: new script: Constant → RotoPaint (Bg). Drop a second Constant's stub on RotoPaint's body, then Shift+wheel to Vectors (11): Bg and Source are unchanged. Down/Up wrap. One undo restores the pre-drop graph, and redo gives Vectors. Escape reverts. A click ends the cycle, after which Shift+wheel does nothing. An arrowhead move cycles too. Screenshot mid-cycle.

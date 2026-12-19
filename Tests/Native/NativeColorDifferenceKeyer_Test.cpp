@@ -1240,7 +1240,12 @@ TEST_F(NativeColorDifferenceKeyerTest, ProblemPixelsThatKeyNothingPassThrough)
     s.insideReplace = eReplaceNone;
     int passed = 0;
     sweepProblemPixels(s, [&](const float* fg, const float* out, const std::string& what) {
-        if (hasNaN(fg) || !isExtreme(fg) || (blueDifference(s, fg) > 0.)) {
+        if (hasNaN(fg) || !isExtreme(fg)) {
+            return;
+        }
+        // Infinite white gives inf - inf, a difference that is neither positive nor 0 or less.
+        const double difference = blueDifference(s, fg);
+        if (std::isnan(difference) || (difference > 0.)) {
             return;
         }
         ++passed;

@@ -1682,7 +1682,8 @@ KnobLensDiagram::KnobLensDiagram(KnobHolder* holder,
                                  int dimension,
                                  bool declaredByPlugin)
     : KnobBoolBase(holder, label, dimension, declaredByPlugin)
-    , _provider()
+    , _source(std::make_shared<DataSource>())
+    , _listenersMutex()
     , _listeners()
     , _nextListener(0)
 {
@@ -1713,21 +1714,11 @@ KnobLensDiagram::typeName() const
     return typeNameStatic();
 }
 
-void
-KnobLensDiagram::setDataProvider(const DataProvider& provider)
-{
-    _provider = provider;
-}
-
-bool
-KnobLensDiagram::hasDataProvider() const
-{
-    return (bool)_provider;
-}
-
 Optics::LensDiagramData
-KnobLensDiagram::getData(double time) const
+KnobLensDiagram::DataSource::read(double time) const
 {
+    const std::lock_guard<std::mutex> lock(_mutex);
+
     if (!_provider) {
         return Optics::LensDiagramData();
     }
@@ -1736,10 +1727,45 @@ KnobLensDiagram::getData(double time) const
 }
 
 void
+KnobLensDiagram::DataSource::set(const DataProvider& provider)
+{
+    const std::lock_guard<std::mutex> lock(_mutex);
+
+    _provider = provider;
+}
+
+bool
+KnobLensDiagram::DataSource::has() const
+{
+    const std::lock_guard<std::mutex> lock(_mutex);
+
+    return (bool)_provider;
+}
+
+void
+KnobLensDiagram::setDataProvider(const DataProvider& provider)
+{
+    _source->set(provider);
+}
+
+bool
+KnobLensDiagram::hasDataProvider() const
+{
+    return _source->has();
+}
+
+Optics::LensDiagramData
+KnobLensDiagram::getData(double time) const
+{
+    return _source->read(time);
+}
+
+void
 KnobLensDiagram::requestRefresh()
 {
-    // A listener may remove itself, or another, from inside its call.
+    const std::lock_guard<std::recursive_mutex> lock(_listenersMutex);
     const std::map<int, std::function<void()>> listeners = _listeners;
+
     for (const std::pair<const int, std::function<void()>>& listener : listeners) {
         if (_listeners.count(listener.first)) {
             listener.second();
@@ -1750,7 +1776,9 @@ KnobLensDiagram::requestRefresh()
 int
 KnobLensDiagram::addRefreshListener(const std::function<void()>& listener)
 {
+    const std::lock_guard<std::recursive_mutex> lock(_listenersMutex);
     const int id = _nextListener++;
+
     _listeners[id] = listener;
 
     return id;
@@ -1759,6 +1787,8 @@ KnobLensDiagram::addRefreshListener(const std::function<void()>& listener)
 void
 KnobLensDiagram::removeRefreshListener(int id)
 {
+    const std::lock_guard<std::recursive_mutex> lock(_listenersMutex);
+
     _listeners.erase(id);
 }
 

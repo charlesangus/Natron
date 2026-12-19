@@ -31,6 +31,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -149,11 +150,15 @@ public:
 
     /**
      * @brief Adds the Lens Diagram knob to page, which draws provider's data. The holder calls
-     * refreshDiagram() when what the provider reads changes.
+     * refreshDiagram() when what the provider reads changes, and releaseDiagram() first in its
+     * destructor. provider runs on a worker thread.
      **/
     void createDiagram(KnobHolder* holder,
                        const KnobPagePtr& page,
                        const std::function<Optics::LensDiagramData(double time)>& provider) const;
+
+    /// Drops the provider, waiting for a read of it in progress.
+    void releaseDiagram(KnobHolder* holder) const;
 
     /// Shows the Lens Diagram only with a traced lens, and has it read its data again.
     void refreshDiagram(KnobHolder* holder,
@@ -162,8 +167,13 @@ public:
     /// Has the Lens Diagram read its data again.
     void requestDiagramRefresh(KnobHolder* holder) const;
 
-    /// Whether a change of k, among the knobs the two defocus nodes share, changes what the diagram draws.
-    static bool affectsDiagram(const KnobI* k) WARN_UNUSED_RETURN;
+    /**
+     * @brief Whether k is named in inputs, the knobs outside the lens selection whose value the
+     * holder's provider reads, or is the Lens Coverage. The lens selection's own knobs reach the
+     * diagram through knobChanged() and refreshDiagram().
+     **/
+    static bool affectsDiagram(const KnobI* k,
+                               std::initializer_list<const char*> inputs) WARN_UNUSED_RETURN;
 
     /// Forwards to the lens selection's knobChanged(); true when k is one of its knobs.
     bool knobChanged(KnobI* k) const;

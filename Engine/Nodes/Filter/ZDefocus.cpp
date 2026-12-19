@@ -928,6 +928,7 @@ ZDefocus::ZDefocus(NodePtr node)
 
 ZDefocus::~ZDefocus()
 {
+    _tracedLensKnobs.releaseDiagram(this);
 }
 
 const NodeSpec*
@@ -3289,6 +3290,14 @@ ZDefocus::onInputChanged(int /*inputNo*/)
     refreshKernelWarning();
 }
 
+void
+ZDefocus::onCurrentFrameMetadataChanged(const NodeMetadata& metadata)
+{
+    StagedImageEffect::onCurrentFrameMetadataChanged(metadata);
+    // The diagram's corner field follows the input's format.
+    _tracedLensKnobs.requestDiagramRefresh(this);
+}
+
 bool
 ZDefocus::knobChanged(KnobI* k,
                       ValueChangedReasonEnum reason,
@@ -3296,7 +3305,7 @@ ZDefocus::knobChanged(KnobI* k,
                       double time,
                       bool originatedFromMainThread)
 {
-    if (TracedLensKnobs::affectsDiagram(k)) {
+    if (TracedLensKnobs::affectsDiagram(k, { kZDefocusParamFStop, kZDefocusParamFocalLength, kZDefocusParamFilmFormat, kZDefocusParamFilmBackWidth, kZDefocusParamFocusMethod, kZDefocusParamFilmbackOffset, kZDefocusParamFocalPlane, kZDefocusParamDepthUnits, kZDefocusParamSceneUnit, kZDefocusParamMode })) {
         _tracedLensKnobs.requestDiagramRefresh(this);
     }
     KnobChoicePtr type = _kernelType.lock();

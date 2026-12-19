@@ -188,7 +188,7 @@ traceFanRay(const FanSetup& setup,
     const double s = std::sin(angle), c = std::cos(angle);
     const Optics::Vec3 direction = meridian == Optics::Meridian::YZ ? Optics::Vec3 { 0., s, c } : Optics::Vec3 { s, 0., c };
     const double paraxialEntry = std::tan(angle) * -setup.entrancePupilZ + fraction * setup.pupilSemiDiameter;
-    const double entry = setup.stopLimit > 0. ? aimAtStop(setup, direction, paraxialEntry, fraction * setup.stopLimit) : paraxialEntry;
+    const double entry = highlightBlocked && setup.stopLimit > 0. ? aimAtStop(setup, direction, paraxialEntry, fraction * setup.stopLimit) : paraxialEntry;
     const Optics::Vec3 entryXY = meridianVector(entry, 0., meridian);
     Optics::Ray ray = system.rayAtFrontSurface(entryXY.x, entryXY.y, direction);
     const Optics::Ray start = ray;
@@ -250,7 +250,6 @@ computeLensDiagram(const LensDiagramInputs& inputs)
 {
     LensDiagramGeometry g;
     g.rayStyle = inputs.rayStyle;
-    g.frontFilterZ = inputs.frontFilterZ;
     if (!inputs.system || inputs.system->prescription().surfaces.empty()) {
         return g;
     }
@@ -410,11 +409,6 @@ LensDiagramWidget::paintEvent(QPaintEvent*)
     p.setPen(QPen(QColor(90, 90, 90), 1., Qt::DashLine));
     p.drawLine(map(QPointF(g.minZ, 0.)), map(QPointF(g.maxZ, 0.)));
     p.drawLine(map(QPointF(g.imageZ, -g.maxY)), map(QPointF(g.imageZ, g.maxY)));
-
-    if (g.frontFilterZ) {
-        p.setPen(QPen(QColor(120, 200, 200), 1.5));
-        p.drawLine(map(QPointF(*g.frontFilterZ, -g.maxY)), map(QPointF(*g.frontFilterZ, g.maxY)));
-    }
 
     p.setPen(QPen(QColor(150, 190, 230), 1.2));
     p.setBrush(QColor(110, 150, 200, 90));

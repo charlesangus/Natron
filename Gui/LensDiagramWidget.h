@@ -52,9 +52,10 @@ QColor lensDiagramBlockedRayColor();
 
 struct LensDiagramInputs {
     enum RayStyle {
-        // Rays in warm colours, the pupil's edge rays highlighted, drawn whole whatever blocks them.
+        // Rays in warm colours aimed at the paraxial pupil, the pupil's edge rays highlighted, drawn
+        // whole whatever blocks them.
         eRayStyleSummary,
-        // Grey rays turning red from the surface that blocks them.
+        // Grey rays aimed at the real stop, turning red from the surface that blocks them.
         eRayStyleBlocked
     };
 
@@ -63,8 +64,6 @@ struct LensDiagramInputs {
     double stopSemiDiameter = 0.;
     // Overrides the system's image plane z, in mm.
     std::optional<double> imagePlaneZ;
-    // z of a front filter, drawn as a vertical line.
-    std::optional<double> frontFilterZ;
     // Image-plane heights in mm along the meridian; one ray fan each, entering at the field angle
     // that lands its chief ray there. Empty draws the on-axis fan only in the summary style, and none
     // in the blocked style.
@@ -95,7 +94,6 @@ struct LensDiagramGeometry {
     std::vector<std::pair<double, double>> stops;
     std::vector<LensDiagramRay> rays;
     LensDiagramInputs::RayStyle rayStyle = LensDiagramInputs::eRayStyleBlocked;
-    std::optional<double> frontFilterZ;
     double minZ = 0.;
     double maxZ = 1.;
     double imageZ = 1.;
@@ -106,8 +104,8 @@ struct LensDiagramGeometry {
 LensDiagramGeometry computeLensDiagram(const LensDiagramInputs& inputs);
 
 /**
- * @brief A lens cross-section: the elements, the stop, the sensor plane, an optional front filter and
- * ray fans traced through the lens. It is fed its data and reads no knob.
+ * @brief A lens cross-section: the elements, the stop, the sensor plane and ray fans
+ * traced through the lens. It is fed its data and reads no knob.
  **/
 class LensDiagramWidget
     : public QWidget {

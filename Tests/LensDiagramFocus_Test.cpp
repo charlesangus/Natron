@@ -22,8 +22,11 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
+#include <algorithm>
+#include <cmath>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -31,7 +34,9 @@
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/LensDiagramBuilder.h"
 #include "Engine/Optics/LensDiagramData.h"
+#include "Engine/Optics/Paraxial.h"
 #include "Engine/Optics/Prescription.h"
+#include "Engine/Optics/Trace.h"
 
 using namespace Natron;
 using Natron::LensTrace::LensTable;
@@ -54,6 +59,65 @@ catalogue()
     EXPECT_TRUE(loaded);
 
     return c;
+}
+
+// The sensor z where the RMS spot of an axial point focusDistanceMm in front of the entrance pupil
+// is smallest, in green, over a 24 x 24 grid of rays through the open stop. Every ray's landing
+// moves linearly with the sensor plane, so the mean squared radius is a quadratic in z whose
+// minimum is solved for directly rather than searched for.
+bool
+bestFocusInClosedForm(const Optics::Prescription& focused,
+                      const Optics::GlassCatalogue& glass,
+                      const LensTableParams& p,
+                      double* sensorZ)
+{
+    const std::vector<double> wavelengths = { p.wavelengthNm[0], p.wavelengthNm[1], p.wavelengthNm[2] };
+    Optics::TraceSystem system(focused, glass, p.glassVendor, p.abbeOffset, wavelengths);
+    std::vector<double> greenIor;
+    for (size_t i = 0; i < focused.surfaces.size(); ++i) {
+        greenIor.push_back(system.ior((int)i, 1));
+    }
+    Optics::ParaxialFacts facts;
+    std::string error;
+    if (!Optics::paraxialFacts(focused, &facts, &error, greenIor) || !(facts.entrancePupilSemiDiameter > 0.)) {
+        return false;
+    }
+    double maxSemi = 0.;
+    for (const Optics::Surface& s : focused.surfaces) {
+        maxSemi = std::max(maxSemi, s.semiDiameter);
+    }
+    const double planeZ = focused.layout().back().vertexZ + maxSemi + 1.;
+    system.setImagePlaneZ(planeZ);
+
+    const double distance = std::max(p.focusDistanceMm, 1.01 * p.focalLengthMm);
+    const Optics::Vec3 origin { 0., 0., facts.entrancePupilZ - distance };
+    const double reach = 1.25 * facts.entrancePupilSemiDiameter;
+    const int grid = 24;
+    double ps = 0., ss = 0.;
+    int n = 0;
+    for (int gy = 0; gy < grid; ++gy) {
+        for (int gx = 0; gx < grid; ++gx) {
+            const double fx = reach * (2. * (gx + 0.5) / grid - 1.), fy = reach * (2. * (gy + 0.5) / grid - 1.);
+            const double length = std::sqrt(fx * fx + fy * fy + distance * distance);
+            const Optics::Ray ray { origin, Optics::Vec3 { fx / length, fy / length, distance / length } };
+            const Optics::TraceResult r = system.traceSequential(ray, 1);
+            if (!r.valid || (r.ray.direction.z <= 1e-12) || r.vignettedBy || (r.stopX * r.stopX + r.stopY * r.stopY > 1.)) {
+                continue;
+            }
+            const double t = (planeZ - r.ray.position.z) / r.ray.direction.z;
+            const double x = r.ray.position.x + t * r.ray.direction.x, y = r.ray.position.y + t * r.ray.direction.y;
+            const double sx = r.ray.direction.x / r.ray.direction.z, sy = r.ray.direction.y / r.ray.direction.z;
+            ps += x * sx + y * sy;
+            ss += sx * sx + sy * sy;
+            ++n;
+        }
+    }
+    if ((n <= 4) || !(ss > 0.)) {
+        return false;
+    }
+    *sensorZ = planeZ - ps / ss;
+
+    return true;
 }
 
 void
@@ -85,6 +149,11 @@ expectDiagramSensorIsTheRenders(double fNumber,
     const Optics::LensDiagramData data = Optics::buildLensDiagramData(focus.lens, focus.sensorZ, glass, request);
     ASSERT_TRUE(data.valid);
     ASSERT_TRUE(data.imagePlaneZ.has_value());
+
+    double bestZ = 0.;
+    ASSERT_TRUE(bestFocusInClosedForm(focus.lens, glass, p, &bestZ));
+    EXPECT_NEAR(bestZ, table->sensorZ(), 1e-4);
+    EXPECT_NEAR(bestZ, focus.sensorZ, 1e-4);
 
     EXPECT_EQ(table->sensorZ(), *data.imagePlaneZ);
     EXPECT_EQ(table->backFocusMm(), *data.imagePlaneZ - focus.lens.layout().back().vertexZ);

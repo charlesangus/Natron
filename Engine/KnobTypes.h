@@ -31,6 +31,8 @@
 #include <atomic>
 #include <functional>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -1017,14 +1019,32 @@ private:
 /**
  * @brief A knob with no value, never saved, whose GUI draws a cross-section of the holder's lens
  * with ray fans traced through it. The holder supplies what to draw through setDataProvider() and
- * calls requestRefresh() whenever it may have changed; the GUI reads the provider on the main
- * thread and traces off it.
+ * calls requestRefresh() whenever it may have changed; the GUI reads the provider and traces on a
+ * worker thread.
  **/
 class KnobLensDiagram
     : public KnobBoolBase {
 public:
-    // Called on the main thread with the time to draw.
+    // Called on a worker thread with the time to draw. It reads knobs as a render does, and must
+    // never wait on the main thread, which may be waiting for it in clearDataProvider().
     typedef std::function<Optics::LensDiagramData(double time)> DataProvider;
+
+    /**
+     * @brief The provider as readers off the main thread hold it. A worker keeps it past the knob's
+     * GUI; a read holds the provider until it returns, and set() waits for that read.
+     **/
+    class DataSource {
+    public:
+        Optics::LensDiagramData read(double time) const;
+        void set(const DataProvider& provider);
+        bool has() const;
+
+    private:
+        mutable std::mutex _mutex;
+        DataProvider _provider;
+    };
+
+    typedef std::shared_ptr<DataSource> DataSourcePtr;
 
     static KnobHelper* BuildKnob(KnobHolder* holder,
                                  const std::string& label,
@@ -1043,17 +1063,24 @@ public:
 
     static const std::string& typeNameStatic();
 
-    // Main thread. Does not refresh the GUI by itself.
+    // Does not refresh the GUI by itself. Waits for a read in progress, so the holder clears the
+    // provider before the members it reads are destroyed.
     void setDataProvider(const DataProvider& provider);
     bool hasDataProvider() const;
 
-    // Main thread. Invalid data without a provider.
+    // Any thread. Invalid data without a provider.
     Optics::LensDiagramData getData(double time) const;
 
-    // Main thread.
+    const DataSourcePtr& getDataSource() const
+    {
+        return _source;
+    }
+
+    // Any thread; each listener runs on the calling thread.
     void requestRefresh();
 
-    // Main thread. Returns the id removeRefreshListener() takes.
+    // Returns the id removeRefreshListener() takes. A removal waits for a call of that listener in
+    // progress on another thread.
     int addRefreshListener(const std::function<void()>& listener);
     void removeRefreshListener(int id);
 
@@ -1076,7 +1103,9 @@ private:
     }
 
     static const std::string _typeNameStr;
-    DataProvider _provider;
+    const DataSourcePtr _source;
+    // Recursive so that a listener may remove itself, or another, from inside its call.
+    std::recursive_mutex _listenersMutex;
     std::map<int, std::function<void()>> _listeners;
     int _nextListener;
 };

@@ -53,6 +53,7 @@
 #include "Engine/Optics/LensDiagramData.h"
 #include "Engine/Optics/Prescription.h"
 #include "Engine/Optics/Trace.h"
+#include "Engine/Optics/ZemaxParser.h"
 #include "Engine/Project.h"
 
 #include "Gui/KnobGuiContainerI.h"
@@ -121,6 +122,52 @@ petzvalData(double cornerHeight)
     data.valid = true;
 
     return data;
+}
+
+// A test lens squeezed 2x in x by cylinders, wide open, with the given field heights traced.
+Optics::LensDiagramData
+anamorphicData(double cornerHeight)
+{
+    Optics::LensDiagramData data;
+    Optics::Prescription lens;
+    Optics::LensFileError error;
+    if (!Optics::loadLensFile(NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx", &lens, &error)) {
+        return data;
+    }
+    const int stopIndex = lens.stopIndex();
+    if (stopIndex < 0) {
+        return data;
+    }
+    data.stopSemiDiameter = lens.surfaces[stopIndex].semiDiameter;
+    data.system = std::make_shared<Optics::TraceSystem>(lens, Optics::GlassCatalogue::shared(), std::string(), 0.,
+                                                        std::vector<double>(1, Optics::kWavelengthDNm));
+    data.cornerHeight = cornerHeight;
+    data.anamorphic = true;
+    data.valid = true;
+
+    return data;
+}
+
+// Whether two diagrams draw the same elements and rays.
+bool
+sameDrawing(const LensDiagramGeometry& a,
+            const LensDiagramGeometry& b)
+{
+    if ((a.elements.size() != b.elements.size()) || (a.rays.size() != b.rays.size())) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.elements.size(); ++i) {
+        if (a.elements[i] != b.elements[i]) {
+            return false;
+        }
+    }
+    for (std::size_t i = 0; i < a.rays.size(); ++i) {
+        if (a.rays[i].points != b.rays[i].points) {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 // Pixels that differ from the diagram's background.
@@ -330,6 +377,7 @@ TEST_F(LensDiagramKnobGui, CollapsingHidesTheDiagramAndDefersTheTrace)
 
     setData(petzvalData(0.));
     _knob->requestRefresh();
+    QApplication::processEvents();
     EXPECT_FALSE(_gui->isComputing());
     EXPECT_EQ(30u, _gui->getDiagramWidget()->diagram().rays.size());
 
@@ -340,6 +388,24 @@ TEST_F(LensDiagramKnobGui, CollapsingHidesTheDiagramAndDefersTheTrace)
     EXPECT_EQ(15u, _gui->getDiagramWidget()->diagram().rays.size());
 }
 
+TEST_F(LensDiagramKnobGui, ARefreshWhileThePageIsHiddenWaitsForItToShow)
+{
+    build(petzvalData(kFullFrameCornerMm));
+    ASSERT_EQ(30u, _gui->getDiagramWidget()->diagram().rays.size());
+
+    _page->hide();
+    QApplication::processEvents();
+    setData(petzvalData(0.));
+    _knob->requestRefresh();
+    QApplication::processEvents();
+    EXPECT_FALSE(_gui->isComputing());
+    EXPECT_EQ(30u, _gui->getDiagramWidget()->diagram().rays.size());
+
+    _page->show();
+    ASSERT_TRUE(waitForTrace());
+    EXPECT_EQ(15u, _gui->getDiagramWidget()->diagram().rays.size());
+}
+
 TEST_F(LensDiagramKnobGui, ThePlaneToggleIsOfferedOnlyForAnAnamorphicLens)
 {
     build(petzvalData(kFullFrameCornerMm));
@@ -347,20 +413,29 @@ TEST_F(LensDiagramKnobGui, ThePlaneToggleIsOfferedOnlyForAnAnamorphicLens)
     ASSERT_TRUE(toggle != nullptr);
     EXPECT_FALSE(toggle->isVisible());
 
-    Optics::LensDiagramData anamorphic = petzvalData(kFullFrameCornerMm);
-    anamorphic.anamorphic = true;
+    const Optics::LensDiagramData anamorphic = anamorphicData(kFullFrameCornerMm);
+    ASSERT_TRUE(anamorphic.valid);
     setData(anamorphic);
     _knob->requestRefresh();
     ASSERT_TRUE(waitForTrace());
     EXPECT_TRUE(toggle->isVisible());
     EXPECT_EQ(std::string("X-Z Plane"), toggle->text().toStdString());
+    const LensDiagramGeometry yz = _gui->getDiagramWidget()->diagram();
+    ASSERT_TRUE(yz.valid);
 
     toggle->setChecked(true);
     ASSERT_TRUE(waitForTrace());
-    EXPECT_EQ(Optics::Meridian::XZ, KnobGuiLensDiagram::inputsFromData(anamorphic, Optics::Meridian::XZ).meridian);
-    EXPECT_EQ(30u, _gui->getDiagramWidget()->diagram().rays.size());
+    const LensDiagramGeometry xz = _gui->getDiagramWidget()->diagram();
+    ASSERT_TRUE(xz.valid);
+    EXPECT_FALSE(sameDrawing(yz, xz));
     EXPECT_GT(drawnPixels(drawing()), 1000);
 
+    toggle->setChecked(false);
+    ASSERT_TRUE(waitForTrace());
+    EXPECT_TRUE(sameDrawing(yz, _gui->getDiagramWidget()->diagram()));
+
+    toggle->setChecked(true);
+    ASSERT_TRUE(waitForTrace());
     setData(petzvalData(kFullFrameCornerMm));
     _knob->requestRefresh();
     ASSERT_TRUE(waitForTrace());

@@ -620,6 +620,7 @@ Defocus::Defocus(NodePtr node)
 
 Defocus::~Defocus()
 {
+    _tracedLensKnobs.releaseDiagram(this);
 }
 
 const NodeSpec*
@@ -2143,6 +2144,14 @@ Defocus::onInputChanged(int /*inputNo*/)
     refreshKernelWarning();
 }
 
+void
+Defocus::onCurrentFrameMetadataChanged(const NodeMetadata& metadata)
+{
+    StagedImageEffect::onCurrentFrameMetadataChanged(metadata);
+    // The diagram's corner field follows the input's format.
+    _tracedLensKnobs.requestDiagramRefresh(this);
+}
+
 bool
 Defocus::knobChanged(KnobI* k,
                      ValueChangedReasonEnum reason,
@@ -2150,7 +2159,7 @@ Defocus::knobChanged(KnobI* k,
                      double /*time*/,
                      bool /*originatedFromMainThread*/)
 {
-    if (TracedLensKnobs::affectsDiagram(k)) {
+    if (TracedLensKnobs::affectsDiagram(k, { kDefocusParamFStop, kDefocusParamFocalLength, kDefocusParamFilmFormat, kDefocusParamFilmBackWidth, kDefocusParamFocusMethod, kDefocusParamFilmbackOffset, kDefocusParamFocusDistance, kDefocusParamSizeFromLens })) {
         _tracedLensKnobs.requestDiagramRefresh(this);
     }
     KnobChoicePtr type = _kernelType.lock();

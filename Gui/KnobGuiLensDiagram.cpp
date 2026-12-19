@@ -25,7 +25,9 @@
 #include "KnobGuiLensDiagram.h"
 
 #include <QCheckBox>
+#include <QEvent>
 #include <QHBoxLayout>
+#include <QMetaObject>
 #include <QToolButton>
 #include <QtConcurrentRun>
 
@@ -43,8 +45,9 @@ KnobGuiLensDiagram::KnobGuiLensDiagram(KnobIPtr knob,
     , _collapse()
     , _meridianToggle()
     , _diagram()
-    , _watcher(new QFutureWatcher<LensDiagramGeometry>(this))
+    , _watcher(new QFutureWatcher<Result>(this))
     , _queued()
+    , _refreshPosted(false)
     , _generation(0)
     , _runningGeneration(0)
     , _running(false)
@@ -56,7 +59,7 @@ KnobGuiLensDiagram::KnobGuiLensDiagram(KnobIPtr knob,
     , _hiddenByHolder(false)
 {
     QObject::connect(_watcher, &QFutureWatcherBase::finished, this, [this]() {
-        onTraceFinished();
+        onJobFinished();
     });
 }
 
@@ -104,7 +107,7 @@ KnobGuiLensDiagram::isDataValid() const
 bool
 KnobGuiLensDiagram::isComputing() const
 {
-    return _running || _queued.has_value();
+    return _refreshPosted || _running || _queued.has_value();
 }
 
 bool
@@ -182,10 +185,16 @@ KnobGuiLensDiagram::createWidget(QHBoxLayout* layout)
     _diagram->setFixedHeight(TO_DPIY(kDiagramHeight));
     _diagram->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 
+    // The page showing again, after another tab or a closed panel, brings a stale diagram up to date.
+    if (parent) {
+        parent->installEventFilter(this);
+    }
+
     stopListening();
     if (knob) {
+        // knobChanged, which requests the refresh, can run off the main thread.
         _listener = knob->addRefreshListener([this]() {
-            refresh();
+            postRefresh();
         });
     }
     KnobHolder* holder = knob ? knob->getHolder() : nullptr;
@@ -194,12 +203,32 @@ KnobGuiLensDiagram::createWidget(QHBoxLayout* layout)
     if (timeline) {
         // Animated parameters give a different lens at each frame.
         QObject::connect(timeline.get(), &TimeLine::frameChanged, this, [this](SequenceTime, int) {
-            if (_expanded && _diagram && _diagram->isVisible()) {
-                refresh();
-            }
+            postRefresh();
         });
     }
-    refresh();
+    postRefresh();
+}
+
+bool
+KnobGuiLensDiagram::eventFilter(QObject* watched,
+                                QEvent* event)
+{
+    if (_stale && (event->type() == QEvent::Show)) {
+        postRefresh();
+    }
+
+    return KnobGui::eventFilter(watched, event);
+}
+
+void
+KnobGuiLensDiagram::postRefresh()
+{
+    if (_refreshPosted.exchange(true)) {
+        return;
+    }
+    QMetaObject::invokeMethod(this, [this]() {
+        _refreshPosted = false;
+        refresh(); }, Qt::QueuedConnection);
 }
 
 void
@@ -240,6 +269,9 @@ KnobGuiLensDiagram::_show()
 {
     _hiddenByHolder = false;
     applyVisibility();
+    if (_stale) {
+        postRefresh();
+    }
 }
 
 void
@@ -279,73 +311,104 @@ KnobGuiLensDiagram::setExpanded(bool expanded)
     }
 }
 
+bool
+KnobGuiLensDiagram::isOnScreen() const
+{
+    const QWidget* row = _header ? _header->parentWidget() : nullptr;
+
+    return !_hiddenByHolder && row && row->isVisible();
+}
+
 void
 KnobGuiLensDiagram::refresh()
 {
     KnobLensDiagramPtr knob = _knob.lock();
-    const Optics::LensDiagramData data = knob ? knob->getData(knob->getCurrentTime()) : Optics::LensDiagramData();
 
-    _valid = data.valid && data.system;
-    _anamorphic = _valid && data.anamorphic;
-    applyVisibility();
-    if (!_valid) {
-        ++_generation;
-        _queued.reset();
-        _stale = false;
-        if (_diagram) {
-            _diagram->clear();
-        }
-
+    if (!knob) {
         return;
     }
-    if (!_expanded || !_diagram) {
+    const bool trace = _expanded && _diagram;
+    if (!isOnScreen() || (!trace && _valid)) {
+        // A read already running is for older data, and must not clear the mark.
+        ++_generation;
+        _queued.reset();
         _stale = true;
 
         return;
     }
-    _stale = false;
-    const bool xz = _meridianToggle && _meridianToggle->isChecked();
-    const LensDiagramInputs inputs = inputsFromData(data, xz ? Optics::Meridian::XZ : Optics::Meridian::YZ);
+    Request request;
+    request.time = knob->getCurrentTime();
+    request.meridian = (_meridianToggle && _meridianToggle->isChecked()) ? Optics::Meridian::XZ : Optics::Meridian::YZ;
+    request.trace = trace;
     ++_generation;
     if (_running) {
-        _queued = inputs;
+        _queued = request;
 
         return;
     }
-    startTrace(inputs);
+    startJob(request);
 }
 
 void
-KnobGuiLensDiagram::startTrace(const LensDiagramInputs& inputs)
+KnobGuiLensDiagram::startJob(const Request& request)
 {
+    KnobLensDiagramPtr knob = _knob.lock();
+
+    if (!knob) {
+        return;
+    }
     _running = true;
     _runningGeneration = _generation;
-    _watcher->setFuture(QtConcurrent::run([inputs]() {
-        return computeLensDiagram(inputs);
+    const KnobLensDiagram::DataSourcePtr source = knob->getDataSource();
+    _watcher->setFuture(QtConcurrent::run([source, request]() {
+        Result result;
+        const Optics::LensDiagramData data = source->read(request.time);
+        result.valid = data.valid && data.system;
+        result.anamorphic = result.valid && data.anamorphic;
+        if (result.valid && request.trace) {
+            result.geometry = computeLensDiagram(inputsFromData(data, request.meridian));
+        }
+
+        return result;
     }));
 }
 
 void
-KnobGuiLensDiagram::onTraceFinished()
+KnobGuiLensDiagram::onJobFinished()
 {
     if (!_running) {
         return;
     }
     _running = false;
     if (_queued) {
-        const LensDiagramInputs next = *_queued;
+        const Request next = *_queued;
         _queued.reset();
-        startTrace(next);
+        startJob(next);
 
         return;
     }
-    if ((_runningGeneration != _generation) || !_diagram) {
+    if (_runningGeneration != _generation) {
         return;
     }
-    const QFuture<LensDiagramGeometry> future = _watcher->future();
-    if (future.resultCount()) {
-        _diagram->setDiagram(future.result());
+    const QFuture<Result> future = _watcher->future();
+    if (!future.resultCount()) {
+        return;
     }
+    const Result result = future.result();
+    _valid = result.valid;
+    _anamorphic = result.anamorphic;
+    if (!_valid) {
+        _stale = false;
+        if (_diagram) {
+            _diagram->clear();
+        }
+    } else if (result.geometry && _diagram) {
+        _stale = false;
+        _diagram->setDiagram(*result.geometry);
+    } else {
+        _stale = true;
+    }
+    applyVisibility();
 }
 
 NATRON_NAMESPACE_EXIT

@@ -27,6 +27,7 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <optional>
 
 CLANG_DIAG_OFF(deprecated)
@@ -52,9 +53,10 @@ NATRON_NAMESPACE_ENTER
 /**
  * @brief The GUI of a KnobLensDiagram: a header with a collapse arrow, and for an anamorphic lens a
  * toggle to the x-z plane, above a full-width LensDiagramWidget. Each refresh reads the holder's
- * data on the main thread and traces it on the global thread pool; while a trace runs, later
- * refreshes collapse into one that starts when it ends, and only the latest request is drawn. The
- * whole row hides while the data is invalid.
+ * data and traces it on the global thread pool; while one runs, later refreshes collapse into one
+ * that starts when it ends, and only the latest request is drawn. The whole row hides while the
+ * data is invalid. Off screen, hidden or collapsed, the diagram is only marked stale and is brought
+ * up to date when it shows again.
  **/
 class KnobGuiLensDiagram
     : public KnobGui {
@@ -92,16 +94,37 @@ public:
     // Whether the last data read was valid.
     bool isDataValid() const;
 
-    // Whether a trace is running or waiting to.
+    // Whether a refresh is posted, or a read or trace is running or waiting to.
     bool isComputing() const;
 
     bool isExpanded() const;
     void setExpanded(bool expanded);
 
-    // Reads the holder's data now and retraces it if the diagram is expanded, or when it next is.
+    // Starts reading the holder's data, and tracing it if the diagram is expanded. Off screen or
+    // hidden it only marks the diagram stale.
     void refresh();
 
+    // Any thread: refreshes on the main thread, once for all the calls made before it runs.
+    void postRefresh();
+
+protected:
+    virtual bool eventFilter(QObject* watched, QEvent* event) OVERRIDE;
+
 private:
+    struct Request {
+        double time = 0.;
+        Optics::Meridian meridian = Optics::Meridian::YZ;
+        // False reads the data only: the diagram is collapsed, and only whether to show the header
+        // is wanted.
+        bool trace = true;
+    };
+
+    struct Result {
+        bool valid = false;
+        bool anamorphic = false;
+        std::optional<LensDiagramGeometry> geometry;
+    };
+
     virtual bool shouldAddStretch() const OVERRIDE FINAL { return false; }
 
     virtual void createWidget(QHBoxLayout* layout) OVERRIDE FINAL;
@@ -125,8 +148,9 @@ private:
     }
 
     void applyVisibility();
-    void startTrace(const LensDiagramInputs& inputs);
-    void onTraceFinished();
+    bool isOnScreen() const;
+    void startJob(const Request& request);
+    void onJobFinished();
     void stopListening();
 
     KnobLensDiagramWPtr _knob;
@@ -134,8 +158,9 @@ private:
     QPointer<QToolButton> _collapse;
     QPointer<QCheckBox> _meridianToggle;
     QPointer<LensDiagramWidget> _diagram;
-    QFutureWatcher<LensDiagramGeometry>* _watcher;
-    std::optional<LensDiagramInputs> _queued;
+    QFutureWatcher<Result>* _watcher;
+    std::optional<Request> _queued;
+    std::atomic<bool> _refreshPosted;
     // Bumped by each request; a trace started for an older one is dropped when it ends.
     int _generation;
     int _runningGeneration;
@@ -144,7 +169,7 @@ private:
     bool _valid;
     bool _anamorphic;
     bool _expanded;
-    // The diagram was not retraced for the latest data because it was collapsed.
+    // What is shown may not be the holder's data at the current time.
     bool _stale;
     bool _hiddenByHolder;
 };

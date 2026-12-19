@@ -1,8 +1,10 @@
 """The Lens Diagram in ZDefocus's panel: it shows only with a traced lens, redraws as the f-stop and
-the focus distance change, and the panel with it fits a 1920x1080 screen.
+the focus distance change, and the panel with it fits a 1920x1080 screen. Defocus shows it on its
+Lens page.
 
 The node is a ZDefocus with no input. The Petzval 100 mm lens is selected, and the diagram is grabbed
-at f/1.8 and f/8 at one focus distance, then at a near and a far focus at f/2.8.
+at f/1.8 and f/8 at one focus distance, then at a far and back at a near focus at f/2.8. A Defocus
+then selects the same lens and its diagram is looked for on the Lens page.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/m477_lens_diagram.py <Natron>
 
@@ -22,6 +24,8 @@ WATCHDOG_S = 300
 SETTLE_MS = 700
 SCREEN = (1920, 1080)
 PLUGIN_ZDEFOCUS = "ZDefocus"
+PLUGIN_DEFOCUS = "Defocus"
+DEFOCUS_LENS_PAGE = "Lens"
 LENS = "Classic Designs/petzval100"
 FOCAL_LENGTH = 100.0
 FILM_BACK = 36.0
@@ -38,7 +42,7 @@ try:
 
     import NatronEngine
     from PySide6.QtCore import QRect
-    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QTabWidget
 
     import guitest as gt
     from guitest import check, require
@@ -107,6 +111,18 @@ try:
         return check(rect.left() >= 0 and rect.top() >= 0 and rect.right() < SCREEN[0] and rect.bottom() < SCREEN[1],
                      "%s fits %dx%d: %d,%d %dx%d" % (what, SCREEN[0], SCREEN[1], rect.x(), rect.y(), rect.width(), rect.height()))
 
+    def show_page(node, page_label):
+        panel = panel_of(node)
+        if panel is None:
+            return False
+        for tabs in panel.findChildren(QTabWidget):
+            for i in range(tabs.count()):
+                if tabs.tabText(i).replace("&", "") == page_label:
+                    tabs.setCurrentIndex(i)
+                    QApplication.processEvents()
+                    return True
+        return False
+
     def param(node, name):
         p = node.getParam(name)
         require(p is not None, "%s has a parameter %r" % (node.getPluginID(), name))
@@ -160,17 +176,19 @@ try:
         param(node, "fStop").set(F_MID)
         ok = yield ("until", settled_after(narrow), POLL_TIMEOUT_S)
         require(ok, "the diagram redraws at f/%g" % F_MID)
-        param(node, "focalPlane").set(FOCUS_NEAR)
-        ok = yield ("until", settled_after(None), POLL_TIMEOUT_S)
-        near = grab_diagram()
-        require(near is not None, "the diagram is drawn with the near focus")
-        gt.shot("m477_lens_diagram_focus_near.png")
+        mid_stop = grab_diagram()
         param(node, "focalPlane").set(FOCUS_FAR)
-        ok = yield ("until", settled_after(near), POLL_TIMEOUT_S)
+        ok = yield ("until", settled_after(mid_stop), POLL_TIMEOUT_S)
         check(ok, "the diagram redraws as the focus moves from %g to %g" % (FOCUS_NEAR, FOCUS_FAR))
         far = grab_diagram()
-        check(far is not None and far != near, "the diagram at the far focus differs from the near focus")
+        require(far is not None, "the diagram is drawn with the far focus")
         gt.shot("m477_lens_diagram_focus_far.png")
+        param(node, "focalPlane").set(FOCUS_NEAR)
+        ok = yield ("until", settled_after(far), POLL_TIMEOUT_S)
+        check(ok, "the diagram redraws as the focus moves back from %g to %g" % (FOCUS_FAR, FOCUS_NEAR))
+        near = grab_diagram()
+        check(near is not None and near != far, "the diagram at the near focus differs from the far focus")
+        gt.shot("m477_lens_diagram_focus_near.png")
 
         gt.section("screen")
         panel = panel_of(node)
@@ -182,6 +200,25 @@ try:
         param(node, "lensModel").set("procedural")
         ok = yield ("until", lambda: diagram_widget() is None, POLL_TIMEOUT_S)
         check(ok, "the diagram hides again with the procedural lens")
+
+        gt.section("defocus")
+        gt.close_all_panels()
+        yield ("sleep", SETTLE_MS)
+        defocus = app.createNode(PLUGIN_DEFOCUS, -1, None, props)
+        require(defocus is not None, "create " + PLUGIN_DEFOCUS, gt.plugin_problem(PLUGIN_DEFOCUS))
+        defocus.setPosition(200, 0)
+        yield ("sleep", SETTLE_MS)
+        require(defocus.getParam("lensDiagram") is not None, "Defocus has the lensDiagram knob")
+        param(defocus, "lensModel").set("database")
+        param(defocus, "lens").set(LENS)
+        yield ("sleep", SETTLE_MS)
+        require(show_page(defocus, DEFOCUS_LENS_PAGE), "Defocus's panel has a %s page" % DEFOCUS_LENS_PAGE)
+        ok = yield ("until", lambda: diagram_widget() is not None, POLL_TIMEOUT_S)
+        check(ok, "the diagram shows on Defocus's %s page" % DEFOCUS_LENS_PAGE)
+        if ok:
+            ok = yield ("until", settled_after(None), POLL_TIMEOUT_S)
+            drawn = grab_diagram()
+            check(ok and drawn is not None and inked(drawn) > 200, "Defocus's diagram draws the Petzval lens")
         faulthandler.cancel_dump_traceback_later()
 
     gt.run(steps())

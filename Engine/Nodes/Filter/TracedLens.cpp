@@ -430,6 +430,15 @@ TracedLensKnobs::createDiagram(KnobHolder* holder,
 }
 
 void
+TracedLensKnobs::releaseDiagram(KnobHolder* holder) const
+{
+    KnobLensDiagramPtr diagram = std::dynamic_pointer_cast<KnobLensDiagram>(holder->getKnobByName(kTracedLensParamDiagram));
+    if (diagram) {
+        diagram->setDataProvider(KnobLensDiagram::DataProvider());
+    }
+}
+
+void
 TracedLensKnobs::refreshDiagram(KnobHolder* holder,
                                 bool traced) const
 {
@@ -451,17 +460,18 @@ TracedLensKnobs::requestDiagramRefresh(KnobHolder* holder) const
 }
 
 bool
-TracedLensKnobs::affectsDiagram(const KnobI* k)
+TracedLensKnobs::affectsDiagram(const KnobI* k,
+                                std::initializer_list<const char*> inputs)
 {
-    static const char* const names[] = { "lensModel", "lens", "lensFile", "glassVendor", "abbeOffset", "useAspheric", kBokehParamLensCoverage,
-                                         "fStop", "focalLength", "filmFormat", "filmBackWidth", "focusMethod", "filmbackOffset", "focusDistance",
-                                         "focalPlane", "focalPoint", "depthUnits", "sceneUnit", "mode", "sizeFromLens" };
     if (!k) {
         return false;
     }
     const std::string name = k->getName();
-    for (const char* n : names) {
-        if (name == n) {
+    if (name == kBokehParamLensCoverage) {
+        return true;
+    }
+    for (const char* input : inputs) {
+        if (name == input) {
             return true;
         }
     }

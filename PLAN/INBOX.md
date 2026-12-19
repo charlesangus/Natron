@@ -80,3 +80,7 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 ### 2026-12-18 — infra: release link OOM in PR CI (natron-executor-6)
 - refs: M579
 - PR CI run 50407567114 of M579 - USD Value Clip Sequences, job "Build · release": `collect2: fatal error: ld terminated with signal 9 [Killed]` linking Tests/Tests (runner OOM). Rerun with --failed.
+
+### 2026-12-19T02:20:00Z — info
+- refs: M563
+- Flake (natron-executor-1): gate run 50426735009 on milestone/m563-usdsetattribute-tweak-modes (17426000c3), release, shard 2: `NatronUtilityRasterPart4` failed once and passed on retry. Unrelated to M563 - USDSetAttribute Tweak Modes.

@@ -430,7 +430,7 @@ try:
         gt.section("straighten")
         reset("free")
         yield from settle()
-        action = tool_action("straightenToolAction")
+        action = tool_action("straighten")
         gt.require(action is not None, "the viewer toolbar has the Straighten tool")
         action.trigger()
         yield from settle()
@@ -449,7 +449,7 @@ try:
         check(param("marginLeft").get() == 0. and param("marginRight").get() == 0.,
               "the Straighten line does not move the margins")
         check_one_undo(before, after, "the Straighten line")
-        crop_tool = tool_action("cropToolAction")
+        crop_tool = tool_action("crop")
         if check(crop_tool is not None, "the viewer toolbar has the Crop tool"):
             crop_tool.trigger()
         yield from settle()

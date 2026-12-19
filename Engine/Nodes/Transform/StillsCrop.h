@@ -64,14 +64,14 @@
 #define kStillsCropParamGridSubdivisions "gridSubdivisions"
 #define kStillsCropParamSetsProjectFormat "setsProjectFormat"
 
-#define kStillsCropUIParamToolbar "stillsCropToolbar"
+#define kStillsCropUIParamToolbar "toolbar"
 #define kStillsCropUIParamCropTool "cropTool"
 #define kStillsCropUIParamCropToolLabel "Crop Tool"
-#define kStillsCropUIParamCropToolAction "cropToolAction"
+#define kStillsCropUIParamCropToolAction "crop"
 #define kStillsCropUIParamCropToolActionLabel "Crop"
 #define kStillsCropUIParamStraightenTool "straightenTool"
 #define kStillsCropUIParamStraightenToolLabel "Straighten Tool"
-#define kStillsCropUIParamStraightenToolAction "straightenToolAction"
+#define kStillsCropUIParamStraightenToolAction "straighten"
 #define kStillsCropUIParamStraightenToolActionLabel "Straighten"
 
 NATRON_NAMESPACE_ENTER

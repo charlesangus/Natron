@@ -411,6 +411,8 @@ constexpr std::uint32_t kThreads = 256;
 constexpr std::uint64_t kMaxGroupsX = 65535;
 // Vulkan refuses zero-sized buffers.
 constexpr std::uint64_t kMinBufferBytes = 16;
+// GpuRecordContext::updateBuffer takes at most this many bytes at a time.
+constexpr std::size_t kUpdateChunkBytes = 65536;
 
 // sparse_filter.slang's SparseFilterPush; 4-byte members only, so no padding.
 struct SparseFilterPush {
@@ -471,7 +473,6 @@ latticeOf(const SparseTileFieldGpu& device,
     return l;
 }
 
-// The three axes' weights in one buffer, with each axis's offset and tap count.
 struct GpuWeights {
     gpu::GpuBuffer* buffer = nullptr;
     std::array<std::uint32_t, 3> offset = { 0, 0, 0 };
@@ -495,7 +496,15 @@ uploadWeights(gpu::GpuRecordContext& ctx,
         return s;
     }
 
-    return ctx.updateBuffer(*out.buffer, 0, std::as_bytes(std::span<const float>(packed)));
+    const std::span<const std::byte> all = std::as_bytes(std::span<const float>(packed));
+    for (std::size_t offset = 0; offset < all.size(); offset += kUpdateChunkBytes) {
+        const std::size_t size = std::min(kUpdateChunkBytes, all.size() - offset);
+        if (gpu::GpuStatus s = ctx.updateBuffer(*out.buffer, offset, all.subspan(offset, size)); !s) {
+            return s;
+        }
+    }
+
+    return {};
 }
 
 SparseFilterPush
@@ -513,7 +522,6 @@ basePush(const GpuLattice& lattice,
     return p;
 }
 
-// One blur iteration of @p data in place, ping-ponging through @p a and @p b.
 gpu::GpuStatus
 recordBlurOnce(gpu::GpuRecordContext& ctx,
                const GpuLattice& lattice,

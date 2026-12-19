@@ -529,3 +529,48 @@ TEST(SparseTileFilter, GpuMatchesCpu)
     EXPECT_FALSE(bool(sparseTileBlurGpu(*context, device, false, device.scalarData(0), 1, &scalarBackground, bad)));
 #endif
 }
+
+TEST(SparseTileFilter, GpuUploadsWeightsPastOneBufferUpdate)
+{
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<GpuParityRuntime> rt;
+    if (!createRuntime(rt)) {
+        return;
+    }
+    const auto make = []() {
+        SparseTileField field(1., { 0., 0., 0. });
+        const int f = field.addScalarField("density", 0.f);
+        field.setActiveTiles(std::vector<SparseTileCoord> { SparseTileCoord { 0, 0, 0 } });
+        (void)field.setScalarValue(f, 3, 4, 5, 1.f);
+
+        return field;
+    };
+    SparseTileBlurSettings blur;
+    blur.kernel = SparseTileFilterKernel::eBox;
+    blur.radius = { 9000., 0., 0. };
+    ASSERT_GT(sparseTileFilterWeights(blur.kernel, blur.radius[0]).size() * sizeof(float), 65536u);
+
+    SparseTileField cpu = make();
+    SparseTileField gpu = make();
+    sparseTileBlurScalar(cpu, 0, blur);
+
+    gpu::GpuRuntime& vk = rt->runtime();
+    SparseTileFieldGpu device;
+    const gpu::GpuStatus uploaded = device.upload(vk, gpu);
+    ASSERT_TRUE(bool(uploaded)) << uploaded.message;
+    std::unique_ptr<gpu::GpuRecordContext> context;
+    const gpu::GpuStatus created = vk.newRecordContext(context);
+    ASSERT_TRUE(bool(created)) << created.message;
+    const float background = gpu.scalarBackground(0);
+    const gpu::GpuStatus recorded = sparseTileBlurGpu(*context, device, false, device.scalarData(0), 1, &background, blur);
+    ASSERT_TRUE(bool(recorded)) << recorded.message;
+    const gpu::GpuStatus submitted = context->submitAndWait();
+    ASSERT_TRUE(bool(submitted)) << submitted.message;
+    const gpu::GpuStatus downloaded = device.download(vk, gpu);
+    ASSERT_TRUE(bool(downloaded)) << downloaded.message;
+
+    EXPECT_LT(worstRelative(cpu.scalarData(0), gpu.scalarData(0), cpu.tileCount() * kSparseTileVoxels), 1e-5);
+    EXPECT_NEAR(gpu.scalarValue(0, 0, 4, 5), 1. / 18001., 1e-9);
+    EXPECT_EQ(gpu.scalarValue(0, 0, 3, 5), 0.f);
+#endif
+}

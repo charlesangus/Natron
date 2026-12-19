@@ -167,6 +167,51 @@ blurSettings(const VolumeFilterParams& params,
     return s;
 }
 
+// The filter reads only active values, so an inactive voxel holding something other than the
+// background counts as background, as an inactive tile already does.
+template <typename GridT>
+GeoVDBGridBaseConstPtr
+activeValuesOnly(const GeoVDBGridBaseConstPtr& base)
+{
+    using LeafT = typename GridT::TreeType::LeafNodeType;
+    const typename GridT::ConstPtr grid = openvdb::gridConstPtrCast<GridT>(base);
+    const typename GridT::Ptr out = grid->deepCopy();
+    out->tree().voxelizeActiveTiles(true);
+    const typename GridT::ValueType background = out->background();
+    for (auto leaf = out->tree().beginLeaf(); leaf; ++leaf) {
+        for (openvdb::Index n = 0; n < LeafT::SIZE; ++n) {
+            if (!leaf->isValueOn(n)) {
+                leaf->setValueOnly(n, background);
+            }
+        }
+    }
+
+    return out;
+}
+
+// The export activates voxels by their values alone; this puts back the input's own active voxels
+// and its inactive values, adding the voxels a blur (@p grow) carried values into.
+template <typename GridT>
+GeoVDBGridBaseConstPtr
+withInputTopology(const GeoVDBGridBaseConstPtr& inputBase,
+                  const GeoVDBGridBaseConstPtr& filteredBase,
+                  bool grow)
+{
+    const typename GridT::ConstPtr input = openvdb::gridConstPtrCast<GridT>(inputBase);
+    const typename GridT::ConstPtr filtered = openvdb::gridConstPtrCast<GridT>(filteredBase);
+    const typename GridT::Ptr out = input->deepCopy();
+    out->tree().voxelizeActiveTiles(true);
+    if (grow) {
+        out->tree().topologyUnion(filtered->tree());
+    }
+    const typename GridT::ConstAccessor accessor = filtered->getConstAccessor();
+    for (auto v = out->tree().beginValueOn(); v; ++v) {
+        v.setValue(accessor.getValue(v.getCoord()));
+    }
+
+    return out;
+}
+
 /** @brief The filtered copy of @p grid, null with @p error set when it cannot be made. */
 GeoVDBGridBaseConstPtr
 filterGrid(const GeoVDBGridBaseConstPtr& grid,
@@ -196,10 +241,10 @@ filterGrid(const GeoVDBGridBaseConstPtr& grid,
         const openvdb::Vec3f bg = openvdb::gridConstPtrCast<openvdb::Vec3fGrid>(indexed)->background();
         index = field.addVectorField("value", SparseTileVec3f { bg.x(), bg.y(), bg.z() });
         stride = 3;
-        imported = sparseTileImportVector(field, index, indexed, error);
+        imported = sparseTileImportVector(field, index, activeValuesOnly<openvdb::Vec3fGrid>(indexed), error);
     } else {
         index = field.addScalarField("value", openvdb::gridConstPtrCast<openvdb::FloatGrid>(indexed)->background());
-        imported = sparseTileImportScalar(field, index, indexed, error);
+        imported = sparseTileImportScalar(field, index, activeValuesOnly<openvdb::FloatGrid>(indexed), error);
     }
     if (!imported) {
         return GeoVDBGridBaseConstPtr();
@@ -229,7 +274,9 @@ filterGrid(const GeoVDBGridBaseConstPtr& grid,
         applyMask(field, data, before, stride, *mask, grid->transform(), params);
     }
 
-    GeoVDBGridBaseConstPtr out = vector ? sparseTileExportVector(field, index) : sparseTileExportScalar(field, index, SparseTileVDBClass::eUnknown);
+    const GeoVDBGridBaseConstPtr exported = vector ? sparseTileExportVector(field, index) : sparseTileExportScalar(field, index, SparseTileVDBClass::eUnknown);
+    GeoVDBGridBaseConstPtr out = vector ? withInputTopology<openvdb::Vec3fGrid>(indexed, exported, !sharpen)
+                                        : withInputTopology<openvdb::FloatGrid>(indexed, exported, !sharpen);
     if (wide) {
         out = geoVDBConvertValues(out, eGeoVDBValueTypeSame, eGeoVDBPrecision64, error);
         if (!out) {
@@ -239,7 +286,6 @@ filterGrid(const GeoVDBGridBaseConstPtr& grid,
     // The copy shares its tree with the local @c out, so only its metadata and transform are mutable here.
     const openvdb::GridBase::Ptr placed = std::const_pointer_cast<openvdb::GridBase>(out->copyGridReplacingTransform(grid->transform().copy()));
     placed->insertMeta(*grid);
-    // The export named the grid after its working field, and the metadata merge does not restore the input's name.
     placed->setName(grid->getName());
 
     return placed;
@@ -275,11 +321,16 @@ volumeFilterApply(GeoDetailBuilder& builder,
     } catch (const std::invalid_argument& e) {
         return vdbFail(error, e.what());
     }
+    if (params.useAlphaMask && !(params.minMaskCutoff < params.maxMaskCutoff)) {
+        return vdbFail(error, "Min Mask Cutoff must be below Max Mask Cutoff.");
+    }
+    // Rebuilding a grid is not free of change: double grids round through float, so settings that
+    // filter nothing leave every grid untouched.
+    if ((params.radius == 0.) || (params.iterations == 0) || (sharpen && (sharpen->amount == 0.))) {
+        return true;
+    }
     openvdb::FloatGrid::ConstPtr mask;
     if (params.useAlphaMask) {
-        if (!(params.minMaskCutoff < params.maxMaskCutoff)) {
-            return vdbFail(error, "Min Mask Cutoff must be below Max Mask Cutoff.");
-        }
         mask = resolveMask(params, maskDetail, *notes);
     }
 

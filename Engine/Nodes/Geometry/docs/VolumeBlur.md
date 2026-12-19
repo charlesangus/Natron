@@ -2,7 +2,7 @@
 
 Tolerance: none recorded.
 
-VolumeBlur blurs the volumes held in VDB primitives, such as density, temperature or colour, with a box or Gaussian filter. Vector grids are blurred one component at a time. The blur runs along x, then y, then z, and spreads values past the input's active voxels, so a blurred volume grows by the radius times the iterations. Each grid becomes a new grid that keeps its name, class, transform and other metadata; other geometry passes through unchanged, and so do VDB primitives the group leaves out.
+VolumeBlur blurs the volumes held in VDB primitives, such as density, temperature or colour, with a box or Gaussian filter. Vector grids are blurred one component at a time. The blur runs along x, then y, then z, and reads only active voxels: inactive ones count as the grid's background. The input's active voxels stay active, and the blur activates the voxels it spreads values into, so a blurred volume grows by the radius times the iterations. Each grid becomes a new grid that keeps its name, class, transform and other metadata; other geometry passes through unchanged, and so do VDB primitives the group leaves out.
 
 Grids of float or double numbers, and of float or double vectors, are blurred. Signed distance fields (SDFs) are left as they are, because a blur would stop them being distances: VDBSmoothSDF smooths them. Grids of other values are left as they are too. The node warns when the group names such a grid exactly, and notes it in its info otherwise. Grids with no active voxels pass through.
 

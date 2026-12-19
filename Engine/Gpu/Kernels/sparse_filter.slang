@@ -1,11 +1,7 @@
 import sparse_tiles;
 
-// The device passes of Engine/Geo/Sparse/SparseTileFilter.cpp, evaluating the same float
-// expressions in the same order as the C++:
-//   sparse_filter_pass:    one 1D blur pass along an axis, filterSrc -> filterDst, one thread per
-//                          voxel component;
-//   sparse_filter_sharpen: filterDst the field, filterSrc its blur, one thread per voxel.
-// Both bind the lattice the data lives on: the scalar lattice or the velocity lattice.
+// These evaluate the same float expressions in the same order as SparseTileFilter.cpp, so the
+// GPU and CPU results agree.
 //
 // Groups beyond what one dimension of a dispatch may hold continue along y; groupsX is the x extent.
 

@@ -278,6 +278,86 @@ TEST(VolumeFilterNodesTest, SharpenRaisesContrastAndKeepsTheActiveVoxels)
     EXPECT_FALSE(VolumeSharpen::apply(c, params, nullptr, nullptr, &error));
 }
 
+TEST(VolumeFilterNodesTest, SettingsThatFilterNothingLeaveTheGridsUntouched)
+{
+    geoInitializeOpenVDB();
+    openvdb::DoubleGrid::Ptr heat = openvdb::DoubleGrid::create(0.);
+    heat->tree().setValue(openvdb::Coord(3, 4, 5), 0.1);
+    heat->tree().setValue(openvdb::Coord(4, 4, 5), 0.);
+    const GeoDetail input = detailWith({ { "heat", heat } });
+    std::string error;
+
+    VolumeFilterParams zeroRadius;
+    zeroRadius.radius = 0.;
+    VolumeFilterParams zeroIterations;
+    zeroIterations.iterations = 0;
+    for (const VolumeFilterParams& params : { zeroRadius, zeroIterations }) {
+        GeoDetailBuilder b(input);
+        ASSERT_TRUE(VolumeBlur::apply(b, params, nullptr, nullptr, &error)) << error;
+        EXPECT_EQ(findVDB(b.finish(), "heat"), GeoVDBGridBaseConstPtr(heat));
+        VolumeSharpenParams sharpen;
+        sharpen.filter = params;
+        GeoDetailBuilder c(input);
+        ASSERT_TRUE(VolumeSharpen::apply(c, sharpen, nullptr, nullptr, &error)) << error;
+        EXPECT_EQ(findVDB(c.finish(), "heat"), GeoVDBGridBaseConstPtr(heat));
+    }
+
+    VolumeSharpenParams zeroAmount;
+    zeroAmount.amount = 0.;
+    GeoDetailBuilder d(input);
+    ASSERT_TRUE(VolumeSharpen::apply(d, zeroAmount, nullptr, nullptr, &error)) << error;
+    const GeoVDBGridBaseConstPtr out = findVDB(d.finish(), "heat");
+    EXPECT_EQ(out, GeoVDBGridBaseConstPtr(heat));
+    const openvdb::DoubleGrid::ConstPtr kept = openvdb::gridConstPtrCast<openvdb::DoubleGrid>(out);
+    ASSERT_NE(kept, nullptr);
+    EXPECT_EQ(kept->tree().getValue(openvdb::Coord(3, 4, 5)), 0.1);
+    EXPECT_TRUE(kept->tree().isValueOn(openvdb::Coord(4, 4, 5)));
+}
+
+TEST(VolumeFilterNodesTest, TheInputsActiveVoxelsAreKeptAndInactiveValuesIgnored)
+{
+    const openvdb::Coord data(3, 3, 3);
+    const openvdb::Coord inactiveNear(3, 3, 4);
+    const openvdb::Coord activeBackground(20, 20, 20);
+    const openvdb::Coord inactiveFar(40, 40, 40);
+    const openvdb::FloatGrid::Ptr density = fog({ { data, 1.f }, { activeBackground, 0.f } });
+    density->tree().setValueOff(inactiveNear, 5.f);
+    density->tree().setValueOff(inactiveFar, 5.f);
+    ASSERT_TRUE(density->tree().isValueOn(activeBackground));
+    std::string error;
+
+    VolumeFilterParams blur;
+    blur.kernel = SparseTileFilterKernel::eBox;
+    GeoDetailBuilder b(detailWith({ { "density", density } }));
+    ASSERT_TRUE(VolumeBlur::apply(b, blur, nullptr, nullptr, &error)) << error;
+    const openvdb::FloatGrid::ConstPtr blurred = openvdb::gridConstPtrCast<openvdb::FloatGrid>(findVDB(b.finish(), "density"));
+    ASSERT_NE(blurred, nullptr);
+    EXPECT_NEAR(blurred->tree().getValue(data), 1. / 27., 1e-6);
+    EXPECT_NEAR(blurred->tree().getValue(inactiveNear), 1. / 27., 1e-6);
+    EXPECT_TRUE(blurred->tree().isValueOn(inactiveNear));
+    EXPECT_TRUE(blurred->tree().isValueOn(openvdb::Coord(4, 4, 4)));
+    EXPECT_TRUE(blurred->tree().isValueOn(activeBackground));
+    EXPECT_EQ(blurred->tree().getValue(activeBackground), 0.f);
+    EXPECT_FALSE(blurred->tree().isValueOn(inactiveFar));
+    EXPECT_EQ(blurred->tree().getValue(inactiveFar), 5.f);
+    EXPECT_FALSE(blurred->tree().isValueOn(openvdb::Coord(41, 40, 40)));
+
+    VolumeSharpenParams sharpen;
+    sharpen.filter.kernel = SparseTileFilterKernel::eBox;
+    GeoDetailBuilder c(detailWith({ { "density", density } }));
+    ASSERT_TRUE(VolumeSharpen::apply(c, sharpen, nullptr, nullptr, &error)) << error;
+    const openvdb::FloatGrid::ConstPtr sharpened = openvdb::gridConstPtrCast<openvdb::FloatGrid>(findVDB(c.finish(), "density"));
+    ASSERT_NE(sharpened, nullptr);
+    EXPECT_NEAR(sharpened->tree().getValue(data), 2. - 1. / 27., 1e-6);
+    EXPECT_FALSE(sharpened->tree().isValueOn(inactiveNear));
+    EXPECT_FALSE(sharpened->tree().isValueOn(openvdb::Coord(4, 4, 4)));
+    EXPECT_TRUE(sharpened->tree().isValueOn(activeBackground));
+    EXPECT_EQ(sharpened->tree().getValue(activeBackground), 0.f);
+    EXPECT_FALSE(sharpened->tree().isValueOn(inactiveFar));
+    EXPECT_EQ(sharpened->tree().getValue(inactiveFar), 5.f);
+    EXPECT_EQ(sharpened->tree().activeVoxelCount(), density->tree().activeVoxelCount());
+}
+
 TEST(VolumeFilterNodesTest, TheAlphaMaskLimitsTheBlur)
 {
     const openvdb::FloatGrid::Ptr density = fog({ { openvdb::Coord(3, 4, 5), 2.f }, { openvdb::Coord(30, 4, 5), 2.f } });

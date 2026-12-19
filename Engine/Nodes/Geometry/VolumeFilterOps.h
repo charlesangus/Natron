@@ -74,10 +74,12 @@ struct VolumeSharpenParams {
 /**
  * @brief Blurs, or with @p sharpen set sharpens, each float, double, Vec3f or Vec3d grid that
  * params.group selects in @p builder, each a new grid under the same name with the metadata,
- * class and transform of the old. A blur grows the active tiles so values spread past the
- * input's; a sharpen keeps them. SDFs, other value types and grids with no active voxels are
- * left as they are, the first two with a note in @p notes (may be null). False with @p error
- * set for bad settings or an empty mask range.
+ * class and transform of the old. Only active values are filtered; inactive voxels read as the
+ * background and keep their values. The input's active voxels stay active; a blur also activates
+ * the voxels it carries values into. A zero radius, zero iterations or, sharpening, a zero amount
+ * leaves every grid as it is. SDFs, other value types and grids with no active voxels are left as
+ * they are, the first two with a note in @p notes (may be null). False with @p error set for bad
+ * settings or an empty mask range.
  **/
 bool volumeFilterApply(GeoDetailBuilder& builder,
                        const VolumeFilterParams& params,

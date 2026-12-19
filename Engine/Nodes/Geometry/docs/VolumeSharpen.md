@@ -2,7 +2,7 @@
 
 Tolerance: none recorded.
 
-VolumeSharpen sharpens the volumes held in VDB primitives, such as density, temperature or colour, by pushing each voxel away from a blur of its neighbours: the result is the value plus Amount times its difference from the blur. Voxels that differ from the blur by no more than the threshold keep their values. Vector grids are sharpened one component at a time, with the threshold applied to the length of the difference. The active voxels stay as they were. Each grid becomes a new grid that keeps its name, class, transform and other metadata; other geometry passes through unchanged, and so do VDB primitives the group leaves out.
+VolumeSharpen sharpens the volumes held in VDB primitives, such as density, temperature or colour, by pushing each voxel away from a blur of its neighbours: the result is the value plus Amount times its difference from the blur. Voxels that differ from the blur by no more than the threshold keep their values. Vector grids are sharpened one component at a time, with the threshold applied to the length of the difference. Only active voxels are read, inactive ones counting as the grid's background, and the active voxels stay as they were. Each grid becomes a new grid that keeps its name, class, transform and other metadata; other geometry passes through unchanged, and so do VDB primitives the group leaves out.
 
 Grids of float or double numbers, and of float or double vectors, are sharpened. Signed distance fields (SDFs) are left as they are, because sharpening would stop them being distances. Grids of other values are left as they are too. The node warns when the group names such a grid exactly, and notes it in its info otherwise. Grids with no active voxels pass through.
 
@@ -26,7 +26,7 @@ Grids of float or double numbers, and of float or double vectors, are sharpened.
   - **World** is a distance in world units.
   Voxels by default.
 - **Iterations** is how many times the sharpening runs, each on the result of the last. 0 leaves the grids as they are. 1 by default.
-- **Amount** is how far each voxel moves away from the blur, as a multiple of its difference from it. Negative values blur instead. 1 by default.
+- **Amount** is how far each voxel moves away from the blur, as a multiple of its difference from it. Negative values blur instead. 0 leaves the grids as they are. 1 by default.
 - **Threshold** is the difference from the blur at or below which a voxel keeps its value, so noise in flat regions is not amplified. 0 by default.
 - **Invert Alpha Mask** sharpens where the mask is low instead of where it is high. Off by default.
 - **Min Mask Cutoff** is the mask value at or below which voxels keep the input's values. 0 by default.

@@ -713,6 +713,51 @@ public:
     };
 
     /**
+     * @brief Whether this node stands for an input of the NodeGroup that contains it: the group
+     * gains an input for it, and graph walks step from it to what feeds that input of the group.
+     **/
+    virtual bool isGroupInputConnector() const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    /**
+     * @brief For a group input connector: whether the group's input it stands for is optional.
+     **/
+    virtual bool isGroupInputOptional() const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    /**
+     * @brief For a group input connector: whether the group's input it stands for is a mask.
+     **/
+    virtual bool isGroupInputMask() const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    /**
+     * @brief For a group input connector: the key ordering the group's inputs, lowest first, or -1
+     * for none, in which case the input comes after all keyed ones, in activation order. It must be
+     * persisted with the node: a project restores a group's nodes in name order, not input order.
+     **/
+    virtual int getGroupInputOrder() const WARN_UNUSED_RETURN
+    {
+        return -1;
+    }
+
+    /**
+     * @brief Stores the key getGroupInputOrder() returns. The group assigns one to a connector that
+     * has none, or whose key another of its inputs already holds. A connector that keeps no key
+     * ignores it. A change made after activation must call
+     * NodeCollection::notifyInputOrderChanged().
+     **/
+    virtual void setGroupInputOrder(int /*order*/)
+    {
+    }
+
+    /**
      * @brief Is the input a roto brush ?
      **/
     virtual bool isInputRotoBrush(int /*inputNb*/) const WARN_UNUSED_RETURN
@@ -4778,6 +4823,16 @@ public:
  * It is used to build a new instance of an effect. Basically it should just call the constructor.
  **/
 typedef EffectInstance* (*EffectBuilder)(NodePtr);
+
+/**
+ * @brief Whether effect is a group input connector (EffectInstance::isGroupInputConnector()),
+ * the stock Input node or any other. Null is none.
+ **/
+inline bool
+actsAsGroupInput(const EffectInstance* effect)
+{
+    return effect && effect->isGroupInputConnector();
+}
 
 NATRON_NAMESPACE_EXIT
 

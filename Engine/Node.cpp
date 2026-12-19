@@ -344,7 +344,7 @@ isSkippedByHashInputs(const Node& node)
 {
     const EffectInstancePtr effect = node.getEffectInstance();
 
-    return node.isPassThroughGroup() || dynamic_cast<GroupInput*>(effect.get()) || dynamic_cast<GroupOutput*>(effect.get()) || dynamic_cast<PrecompNode*>(effect.get());
+    return node.isPassThroughGroup() || actsAsGroupInput(effect.get()) || dynamic_cast<GroupOutput*>(effect.get()) || dynamic_cast<PrecompNode*>(effect.get());
 }
 } // anonymous namespace
 
@@ -2983,6 +2983,23 @@ Node::inputAcceptsKindViaAdapter(int inputNb,
     return inputAcceptsViaAdapter(_imp->effect, inputNb, kind, _imp->effect->getInputDataKind(inputNb));
 }
 
+// The connector inside group standing for its input inputNb, when it hands on what feeds that
+// input; null when there is none, or when it delivers a kind of its own whatever feeds it, such as
+// a kernel graph's input turning geometry into kernel values, so the group's declared input kind
+// is all that input requires.
+static NodePtr
+passThroughGroupInput(const NodeGroup* group,
+                      int inputNb)
+{
+    NodePtr groupInput = group ? group->getGroupInputNode(inputNb) : NodePtr();
+
+    if (groupInput && (groupInput->getEffectInstance()->getOutputDataKind() != eDataKindPolymorphic)) {
+        return NodePtr();
+    }
+
+    return groupInput;
+}
+
 // The node whose consumers receive what node delivers. A GroupOutput has none inside its group:
 // what reaches it leaves through the group node, so the group node's consumers are the ones.
 static NodePtr
@@ -3156,8 +3173,7 @@ Node::collectUpstreamDataKindConstraint(int overrideInputNb,
 
     // A GroupInput has no real inputs of its own: what feeds it is whatever is connected to the
     // corresponding input of the enclosing Group node, one graph up.
-    GroupInput* isGroupInput = dynamic_cast<GroupInput*>(_imp->effect.get());
-    if (isGroupInput) {
+    if (actsAsGroupInput(_imp->effect.get())) {
         NodeGroup* group = dynamic_cast<NodeGroup*>(getGroup().get());
         if (group) {
             NodePtr thisShared = std::const_pointer_cast<Node>(shared_from_this());
@@ -3222,11 +3238,14 @@ Node::collectDownstreamDataKindRequirement(DataKindConstraint* constraint) const
         // A group's input requires whatever the consumers of its GroupInput inside require.
         NodeGroup* consumerGroup = consumer->isEffectGroup();
         if (consumerGroup) {
-            NodePtr groupInput = consumerGroup->getGroupInputNode(slot);
-            if (groupInput) {
-                groupInput->collectDownstreamDataKindRequirement(constraint);
+            const NodePtr groupInput = consumerGroup->getGroupInputNode(slot);
+            if (!groupInput) {
+                continue;
             }
-            continue;
+            if (passThroughGroupInput(consumerGroup, slot)) {
+                groupInput->collectDownstreamDataKindRequirement(constraint);
+                continue;
+            }
         }
         DataKindEnum required = consumer->getEffectInstance()->getInputDataKind(slot);
         if (required != eDataKindPolymorphic) {
@@ -3282,7 +3301,8 @@ Node::findDataKindConflictDownstream(const DataKindConstraint& constraint,
         if (slot < 0) {
             continue;
         }
-        if (consumer->isEffectGroup()) {
+        NodeGroup* consumerGroup = consumer->isEffectGroup();
+        if (consumerGroup && (!consumerGroup->getGroupInputNode(slot) || passThroughGroupInput(consumerGroup, slot))) {
             if (consumer->findDataKindConflictInsideGroup(slot, constraint, conflictingNode)) {
                 return true;
             }
@@ -3330,8 +3350,7 @@ Node::findDataKindConflictInsideGroup(int inputNb,
                                       const DataKindConstraint& constraint,
                                       NodePtr* conflictingNode) const
 {
-    NodeGroup* isGroup = isEffectGroup();
-    NodePtr groupInput = isGroup ? isGroup->getGroupInputNode(inputNb) : NodePtr();
+    NodePtr groupInput = passThroughGroupInput(isEffectGroup(), inputNb);
 
     if (!groupInput) {
         return false;
@@ -3514,7 +3533,7 @@ Node::invalidateEffectiveOutputDataKindCaches(const std::vector<Node*>& starts)
         if (precomp && (precomp->getOutputNode().get() == node)) {
             node->getOutputsWithGroupRedirection(neighbours);
         }
-        if (dynamic_cast<const GroupInput*>(effect) || dynamic_cast<const GroupOutput*>(effect)) {
+        if (actsAsGroupInput(effect) || dynamic_cast<const GroupOutput*>(effect)) {
             NodeGroup* enclosing = dynamic_cast<NodeGroup*>(node->getGroup().get());
             if (enclosing) {
                 neighbours.push_back(enclosing->getNode());
@@ -9573,11 +9592,10 @@ Node::onEffectKnobValueChanged(KnobI* what,
     }
 
     if (!ret) {
-        GroupInput* isInput = dynamic_cast<GroupInput*>(_imp->effect.get());
-        if (isInput) {
+        if (actsAsGroupInput(_imp->effect.get())) {
             if ( (what->getName() == kNatronGroupInputIsOptionalParamName)
                  || ( what->getName() == kNatronGroupInputIsMaskParamName) ) {
-                NodeCollectionPtr col = isInput->getNode()->getGroup();
+                NodeCollectionPtr col = getGroup();
                 assert(col);
                 // An Input node can be created at the top level of the project, where there is no
                 // group whose inputs it drives.
@@ -11092,7 +11110,7 @@ Node::appendInputEditSources(std::vector<NodePtr>* sources) const
         }
         sources->push_back(std::move(input));
     }
-    if (dynamic_cast<const GroupInput*>(_imp->effect.get())) {
+    if (actsAsGroupInput(_imp->effect.get())) {
         NodeGroup* isGroup = dynamic_cast<NodeGroup*>(getGroup().get());
         NodePtr container = isGroup ? isGroup->getNode() : NodePtr();
         if (container) {
@@ -12644,7 +12662,7 @@ Node::getHostMixingValue(double time,
 std::optional<PortDescriptor>
 Node::getInputPortDescriptor(int inputNb) const
 {
-    const NetworkNode* network = dynamic_cast<const NetworkNode*>(_imp->effect.get());
+    const NetworkPorts* network = networkPortsOf(_imp->effect.get());
 
     return network ? network->getInputPortDescriptor(inputNb) : std::nullopt;
 }
@@ -12652,7 +12670,7 @@ Node::getInputPortDescriptor(int inputNb) const
 std::vector<OutputPortDescriptor>
 Node::getOutputPorts() const
 {
-    const NetworkNode* network = dynamic_cast<const NetworkNode*>(_imp->effect.get());
+    const NetworkPorts* network = networkPortsOf(_imp->effect.get());
 
     return network ? network->getOutputPorts() : std::vector<OutputPortDescriptor>();
 }

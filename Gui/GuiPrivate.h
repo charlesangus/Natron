@@ -38,6 +38,7 @@
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
 #include <QCoreApplication>
+#include <QIcon>
 #include <QMessageBox>
 #include <QMutex>
 #include <QPointer>
@@ -221,6 +222,12 @@ public:
     std::set<ToolbarModeEnum> _toolbarModeFallbackWarned;
     // The saved mode shows the Universal buttons because its category has no submenus.
     bool _toolbarModeFallback;
+    // Checked in the mode menu while the toolbox lists a network's node types, which have a mode
+    // of their own the user does not pick; hidden elsewhere.
+    QAction* _networkModeAction;
+    // The network mode's name and icon, empty outside a network.
+    QString _networkModeLabel;
+    QIcon _networkModeIcon;
 
     ///holds the properties dock
     PropertiesBinWrapper *_propertiesBin;
@@ -312,8 +319,9 @@ public:
 
     QToolButton* addToolButton(const QIcon& icon, const QString& label);
 
-    // Adds a button per target listing its network node types by category, only those of
-    // pluginIds when set, and one for Backdrop.
+    // Adds a button per target listing its network node types by category, or, for a network of
+    // one target, a button per category; only those of pluginIds when set, and one for Backdrop.
+    // Sets the network mode the mode button shows.
     void addNetworkToolButtons(const std::vector<std::string>& targets,
                                const std::optional<std::vector<std::string>>& pluginIds);
 

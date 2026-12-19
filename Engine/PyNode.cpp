@@ -511,7 +511,7 @@ Effect::connectInput(int inputNumber,
 {
     if (input && input->getInternalNode() && (getInternalNode()->canConnectInput(input->getInternalNode(), inputNumber) == Node::eCanConnectInput_incompatiblePorts)) {
         std::string reason;
-        (void)NetworkNode::checkInputConnection(input->getInternalNode(), *getInternalNode(), inputNumber, &reason);
+        (void)NetworkPorts::checkInputConnection(input->getInternalNode(), *getInternalNode(), inputNumber, &reason);
         const std::string message = "Cannot connect " + input->getInternalNode()->getScriptName_mt_safe() + " to " + getInternalNode()->getScriptName_mt_safe() + ": " + reason + ".";
         // A warning, not an error: a refused connection returns False, as for any other reason,
         // even when a warnings filter turns the warning into an exception.
@@ -662,6 +662,12 @@ networkEffectOf(const NodePtr& node)
     return node ? dynamic_cast<NetworkNode*>(node->getEffectInstance().get()) : nullptr;
 }
 
+EffectInstance*
+effectOf(NetworkPorts* ports)
+{
+    return dynamic_cast<EffectInstance*>(ports);
+}
+
 QStringList
 toQStringList(const std::vector<std::string>& list)
 {
@@ -679,7 +685,7 @@ NATRON_NAMESPACE_ANONYMOUS_EXIT
 QStringList
 Effect::getPorts() const
 {
-    NetworkNode* effect = networkEffectOf(getInternalNode());
+    NetworkPorts* effect = networkPortsOf(getInternalNode());
 
     return effect ? toQStringList(effect->getPorts()) : QStringList();
 }
@@ -737,7 +743,7 @@ Effect::hidePort(const QString& attribute)
 QString
 Effect::getOutputForInput(const QString& inputLabel) const
 {
-    NetworkNode* effect = networkEffectOf(getInternalNode());
+    NetworkPorts* effect = networkPortsOf(getInternalNode());
 
     return effect ? QString::fromUtf8(effect->getOutputForInput(inputLabel.toStdString()).c_str()) : QString();
 }
@@ -747,29 +753,22 @@ Effect::setOutputForInput(const QString& inputLabel,
                           const QString& outputName)
 {
     NodePtr node = getInternalNode();
-    NetworkNode* effect = networkEffectOf(node);
+    NetworkPorts* ports = networkPortsOf(node);
+    EffectInstance* effect = effectOf(ports);
 
-    if (!effect || !checkHolderIsEditable(effect)) {
+    if (!ports || !effect || !checkHolderIsEditable(effect)) {
         return false;
     }
     const std::string label = inputLabel.toStdString();
     const std::string output = outputName.toStdString();
-    const std::vector<std::string> ports = effect->getPorts();
-    const std::vector<std::string>::const_iterator port = std::find(ports.begin(), ports.end(), label);
-    if (port == ports.end()) {
-        return false;
-    }
-    // A disconnected input takes any name: the node it is next connected to drops one it lacks.
-    NodePtr upstream = node->getInput((int)(port - ports.begin()));
-    const NetworkNode* upstreamEffect = networkEffectOf(upstream);
-    if (!output.empty() && upstreamEffect && (NetworkNode::checkConnection(*upstreamEffect, output, *effect, label) != NetworkNode::eConnectionOk)) {
+    if (!ports->acceptsOutputForInput(label, output)) {
         return false;
     }
     KnobIPtr knob = effect->getKnobByName(kNetworkNodeParamInputOutputs);
     if (knob && !recordPythonKnobEdit(knob)) {
         return false;
     }
-    effect->setOutputForInput(label, output);
+    ports->setOutputForInput(label, output);
 
     return true;
 }

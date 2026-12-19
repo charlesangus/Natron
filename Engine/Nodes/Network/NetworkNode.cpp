@@ -68,17 +68,6 @@ struct LayoutRegistry {
     std::vector<std::pair<std::string, std::vector<std::string>>> registered;
 };
 
-NodePtr
-throughDots(NodePtr node)
-{
-    // Not getInput(): it would follow an Input of the builder out to what feeds the builder.
-    while (node && (node->getPluginID() == PLUGINID_NATRON_DOT)) {
-        node = node->getRealInput(0);
-    }
-
-    return node;
-}
-
 LayoutRegistry&
 layoutRegistry()
 {
@@ -382,8 +371,10 @@ NetworkNode::NetworkNode(NodePtr node)
     , _spec()
     , _current()
     , _applyingPorts(false)
-    , _portUpstreams()
     , _attributeKnobs()
+    , _variantKnobs()
+    , _extraAttributes(nullptr)
+    , _extraHistory()
     , _portsKnob()
     , _inputOutputsKnob()
 {
@@ -418,25 +409,28 @@ NetworkNode::findAttribute(const std::string& name) const
             return &attribute;
         }
     }
-
-    return nullptr;
-}
-
-const OutputPortDescriptor*
-NetworkNode::findOutput(const std::string& name) const
-{
-    const std::vector<OutputPortDescriptor>& outputs = getOutputPorts();
-
-    if (name.empty()) {
-        return outputs.empty() ? nullptr : &outputs.front();
-    }
-    for (const OutputPortDescriptor& output : outputs) {
-        if (output.name == name) {
-            return &output;
+    if (const std::vector<NetworkAttribute>* extra = _extraAttributes.load(std::memory_order_acquire)) {
+        for (const NetworkAttribute& attribute : *extra) {
+            if (attribute.name == name) {
+                return &attribute;
+            }
         }
     }
 
     return nullptr;
+}
+
+void
+NetworkNode::setExtraAttributes(std::vector<NetworkAttribute> attributes)
+{
+    _extraHistory.push_back(std::make_unique<const std::vector<NetworkAttribute>>(std::move(attributes)));
+    _extraAttributes.store(_extraHistory.back().get(), std::memory_order_release);
+}
+
+void
+NetworkNode::publishDefaultPorts()
+{
+    publishSpec(sanitizePorts(_layout->defaultPorts));
 }
 
 std::string
@@ -457,6 +451,63 @@ NetworkNode::getAttributeKnob(const std::string& attribute) const
     const std::map<std::string, KnobIWPtr>::const_iterator it = _attributeKnobs.find(attribute);
 
     return (it == _attributeKnobs.end()) ? KnobIPtr() : it->second.lock();
+}
+
+std::string
+NetworkNode::findKnobAttribute(const KnobI* knob) const
+{
+    std::string found;
+
+    if (!knob) {
+        return found;
+    }
+    for (const auto& entry : _attributeKnobs) {
+        if (entry.second.lock().get() != knob) {
+            continue;
+        }
+        if (!found.empty()) {
+            return std::string();
+        }
+        found = entry.first;
+    }
+    if (!found.empty()) {
+        return found;
+    }
+    for (const auto& entry : _variantKnobs) {
+        if (entry.second.lock().get() == knob) {
+            return entry.first;
+        }
+    }
+
+    return found;
+}
+
+KnobIPtr
+NetworkNode::addVariantKnob(const std::string& attribute,
+                            const NetworkAttribute& variant)
+{
+    const KnobIPtr base = getAttributeKnob(attribute);
+    if (!base) {
+        return KnobIPtr();
+    }
+    const KnobIPtr knob = createAttributeKnob(this, variant);
+    if (!knob) {
+        return KnobIPtr();
+    }
+    const int placed = (int)_variantKnobs.count(attribute) + 1;
+    const KnobIPtr parent = base->getParentKnob();
+    if (const KnobGroupPtr group = std::dynamic_pointer_cast<KnobGroup>(parent)) {
+        const std::vector<KnobIPtr> children = group->getChildren();
+        const std::vector<KnobIPtr>::const_iterator it = std::find(children.begin(), children.end(), base);
+        group->insertKnob(std::min((int)(it - children.begin()) + placed, (int)children.size()), knob);
+    } else if (const KnobPagePtr page = std::dynamic_pointer_cast<KnobPage>(parent)) {
+        const std::vector<KnobIPtr> children = page->getChildren();
+        const std::vector<KnobIPtr>::const_iterator it = std::find(children.begin(), children.end(), base);
+        (void)page->insertKnob(std::min((int)(it - children.begin()) + placed, (int)children.size()), knob);
+    }
+    _variantKnobs.emplace(attribute, knob);
+
+    return knob;
 }
 
 void
@@ -656,6 +707,13 @@ NetworkNode::sanitizePorts(const std::vector<std::string>& ports) const
             ret.push_back(attribute.name);
         }
     }
+    if (const std::vector<NetworkAttribute>* extra = _extraAttributes.load(std::memory_order_acquire)) {
+        for (const NetworkAttribute& attribute : *extra) {
+            if (attribute.portOnly && seen.insert(attribute.name).second) {
+                ret.push_back(attribute.name);
+            }
+        }
+    }
 
     return ret;
 }
@@ -668,11 +726,20 @@ NetworkNode::publishSpec(const std::vector<std::string>& ports)
     for (const std::string& port : ports) {
         storage->labels.push_back(port);
         const NetworkAttribute* attribute = findAttribute(port);
-        PortDescriptor descriptor = attribute ? attribute->port : PortDescriptor();
+        PortDescriptor descriptor = attribute ? describeInputPort(*attribute) : PortDescriptor();
         descriptor.shown = true;
         storage->ports.push_back(descriptor);
     }
     _current.store(std::move(storage), std::memory_order_release);
+}
+
+void
+NetworkNode::refreshInputPorts()
+{
+    publishSpec(getPorts());
+    if (const NodePtr node = getNode()) {
+        Q_EMIT node->outputsChanged();
+    }
 }
 
 std::vector<std::string>
@@ -745,12 +812,29 @@ NetworkNode::getPortDescriptors() const
         if (!attribute.linkable) {
             continue;
         }
-        PortDescriptor descriptor = attribute.port;
+        PortDescriptor descriptor = describeInputPort(attribute);
         descriptor.shown = std::find(ports.begin(), ports.end(), attribute.name) != ports.end();
         ret.push_back(descriptor);
     }
+    if (const std::vector<NetworkAttribute>* extra = _extraAttributes.load(std::memory_order_acquire)) {
+        for (const NetworkAttribute& attribute : *extra) {
+            if (!attribute.linkable) {
+                continue;
+            }
+            PortDescriptor descriptor = describeInputPort(attribute);
+            descriptor.shown = std::find(ports.begin(), ports.end(), attribute.name) != ports.end();
+            ret.push_back(descriptor);
+        }
+    }
 
     return ret;
+}
+
+void
+NetworkNode::renamePort(const std::string& from,
+                        const std::string& to)
+{
+    _pendingRename = std::make_pair(from, to);
 }
 
 void
@@ -758,7 +842,9 @@ NetworkNode::applyPorts(const std::vector<std::string>& requested)
 {
     const std::vector<std::string> ports = sanitizePorts(requested);
     const std::vector<std::string> old = getPorts();
+    const std::pair<std::string, std::string> rename = _pendingRename;
 
+    _pendingRename = std::pair<std::string, std::string>();
     if (ports == old) {
         writePortsKnob(networkJoinPorts(ports));
 
@@ -766,18 +852,25 @@ NetworkNode::applyPorts(const std::vector<std::string>& requested)
     }
     NodePtr node = getNode();
     std::map<std::string, NodePtr> upstream;
+    // A renamed port keeps its place in the maps under its new name.
+    const auto nameAfter = [&rename](const std::string& name) {
+        return (!rename.first.empty() && (name == rename.first)) ? rename.second : name;
+    };
 
+    if (!rename.first.empty()) {
+        renamePortEntry(rename.first, rename.second);
+    }
     for (std::size_t i = 0; i < old.size(); ++i) {
-        NodePtr input = node->getInput((int)i);
+        NodePtr input = node->getRealInput((int)i);
         if (input) {
-            upstream[old[i]] = input;
+            upstream[nameAfter(old[i])] = input;
         }
     }
     // initializeInputs() keeps connections by input number, so every connection whose port moves
     // or goes away is undone first, which also clears it from the upstream node's outputs.
     _applyingPorts = true;
     for (std::size_t i = 0; i < old.size(); ++i) {
-        if (upstream.count(old[i]) && ((i >= ports.size()) || (ports[i] != old[i]))) {
+        if (upstream.count(nameAfter(old[i])) && ((i >= ports.size()) || (ports[i] != nameAfter(old[i])))) {
             node->disconnectInput((int)i);
         }
     }
@@ -785,7 +878,7 @@ NetworkNode::applyPorts(const std::vector<std::string>& requested)
     node->initializeInputs();
     for (std::size_t i = 0; i < ports.size(); ++i) {
         const std::map<std::string, NodePtr>::const_iterator it = upstream.find(ports[i]);
-        if ((it != upstream.end()) && !node->getInput((int)i)) {
+        if ((it != upstream.end()) && !node->getRealInput((int)i)) {
             node->connectInput(it->second, (int)i);
         }
     }
@@ -857,13 +950,23 @@ NetworkNode::refreshKnobsEnabled()
     std::set<std::string> connected;
 
     for (std::size_t i = 0; node && (i < ports.size()); ++i) {
-        if (node->getInput((int)i)) {
+        if (node->getRealInput((int)i)) {
             connected.insert(ports[i]);
         }
     }
     std::map<KnobI*, KnobIPtr> knobs;
     std::set<KnobI*> driven;
     for (const auto& entry : _attributeKnobs) {
+        KnobIPtr knob = entry.second.lock();
+        if (!knob) {
+            continue;
+        }
+        knobs[knob.get()] = knob;
+        if (connected.count(entry.first)) {
+            driven.insert(knob.get());
+        }
+    }
+    for (const auto& entry : _variantKnobs) {
         KnobIPtr knob = entry.second.lock();
         if (!knob) {
             continue;
@@ -906,6 +1009,7 @@ NetworkNode::onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& s
     if (!serialization) {
         return;
     }
+    restoreExtraAttributes(serialization);
     // The inputs must exist before the loader connects them, and it connects them by label. The
     // ports knob is saved unless it is empty, its default.
     std::vector<std::string> savedPorts;
@@ -949,6 +1053,11 @@ NetworkNode::onKnobsLoaded()
             enableUnlinkedDimensions(knob.get());
         }
     }
+    for (const auto& entry : _variantKnobs) {
+        if (KnobIPtr knob = entry.second.lock()) {
+            enableUnlinkedDimensions(knob.get());
+        }
+    }
     _disabledKnobs.clear();
     refreshKnobsEnabled();
 }
@@ -975,85 +1084,16 @@ NetworkNode::knobChanged(KnobI* k,
     return true;
 }
 
-std::map<std::string, std::string>
-NetworkNode::getInputOutputs() const
+NodePtr
+NetworkNode::getPortsNode() const
 {
-    std::map<std::string, std::string> ret;
-    KnobStringPtr knob = _inputOutputsKnob.lock();
-
-    if (!knob) {
-        return ret;
-    }
-    for (const std::string& entry : networkSplitPorts(knob->getValue())) {
-        const std::size_t eq = entry.find('=');
-        if ((eq != std::string::npos) && (eq > 0)) {
-            ret[entry.substr(0, eq)] = entry.substr(eq + 1);
-        }
-    }
-
-    return ret;
+    return getNode();
 }
 
-std::string
-NetworkNode::getOutputForInput(const std::string& inputLabel) const
+KnobStringPtr
+NetworkNode::getInputOutputsKnob() const
 {
-    const std::map<std::string, std::string> outputs = getInputOutputs();
-    const std::map<std::string, std::string>::const_iterator it = outputs.find(inputLabel);
-
-    return (it == outputs.end()) ? std::string() : it->second;
-}
-
-void
-NetworkNode::setInputOutputs(const std::map<std::string, std::string>& outputs)
-{
-    std::vector<std::string> entries;
-
-    for (const auto& entry : outputs) {
-        entries.push_back(entry.first + "=" + entry.second);
-    }
-    KnobStringPtr knob = _inputOutputsKnob.lock();
-    const std::string text = networkJoinPorts(entries);
-    if (knob && (knob->getValue() != text)) {
-        knob->setValue(text);
-    }
-}
-
-void
-NetworkNode::setOutputForInput(const std::string& inputLabel,
-                               const std::string& outputName)
-{
-    std::map<std::string, std::string> outputs = getInputOutputs();
-
-    if (outputName.empty()) {
-        outputs.erase(inputLabel);
-    } else {
-        outputs[inputLabel] = outputName;
-    }
-    setInputOutputs(outputs);
-}
-
-void
-NetworkNode::pruneInputOutputs()
-{
-    const std::vector<std::string> ports = getPorts();
-    const std::map<std::string, std::string> outputs = getInputOutputs();
-    std::map<std::string, std::string> kept;
-
-    for (const auto& entry : outputs) {
-        if (std::find(ports.begin(), ports.end(), entry.first) != ports.end()) {
-            kept.insert(entry);
-        }
-    }
-    for (std::map<std::string, NodeWPtr>::iterator it = _portUpstreams.begin(); it != _portUpstreams.end();) {
-        if (std::find(ports.begin(), ports.end(), it->first) == ports.end()) {
-            it = _portUpstreams.erase(it);
-        } else {
-            ++it;
-        }
-    }
-    if (kept.size() != outputs.size()) {
-        setInputOutputs(kept);
-    }
+    return _inputOutputsKnob.lock();
 }
 
 void
@@ -1062,14 +1102,7 @@ NetworkNode::onInputConnectionChanged(int inputNb)
     if (_applyingPorts) {
         return;
     }
-    // A load or a paste connects inputs without calling onInputChanged(), so the upstream node is
-    // recorded here too: a later connection to another node must then drop the output name.
-    const std::vector<std::string> ports = getPorts();
-    NodePtr node = getNode();
-    NodePtr input = (node && (inputNb >= 0) && (inputNb < (int)ports.size())) ? throughDots(node->getInput(inputNb)) : NodePtr();
-    if (input && !_portUpstreams.count(ports[inputNb])) {
-        _portUpstreams[ports[inputNb]] = input;
-    }
+    noteInputConnected(inputNb);
     refreshKnobsEnabled();
 }
 
@@ -1079,203 +1112,42 @@ NetworkNode::onInputChanged(int inputNb)
     if (_applyingPorts) {
         return;
     }
-    const std::vector<std::string> ports = getPorts();
-    if ((inputNb < 0) || (inputNb >= (int)ports.size())) {
-        return;
-    }
-    NodePtr node = getNode();
-    NodePtr input = node ? throughDots(node->getInput(inputNb)) : NodePtr();
-    // A disconnect keeps the name: deleting the upstream node disconnects the input, and undoing
-    // the delete reconnects the same node, which must read the same output again.
-    if (!input) {
-        return;
-    }
-    const std::string& label = ports[inputNb];
-    const std::map<std::string, NodeWPtr>::const_iterator previous = _portUpstreams.find(label);
-    const bool otherUpstream = (previous != _portUpstreams.end()) && (previous->second.lock() != input);
-    _portUpstreams[label] = input;
-    const std::string output = getOutputForInput(label);
-    if (output.empty()) {
-        return;
-    }
-    const NetworkNode* upstream = dynamic_cast<const NetworkNode*>(input->getEffectInstance().get());
-    // A missing shader's outputs are unknown, so the name its reader saved is kept for the day
-    // the shader is back.
-    const bool missingUpstream = dynamic_cast<const MissingPluginNode*>(input->getEffectInstance().get()) != NULL;
-    // A loader or a paste connects inputs one at a time after all their names are set, with no
-    // previous upstream, so only the changed input's entry is checked.
-    if (otherUpstream || (!upstream && !missingUpstream) || (upstream && !upstream->findOutput(output))) {
-        setOutputForInput(label, std::string());
-    }
-}
-
-NetworkNode::ConnectionCheckEnum
-NetworkNode::checkConnection(const NetworkNode& upstream,
-                             const std::string& outputName,
-                             const NetworkNode& downstream,
-                             const std::string& inputLabel,
-                             std::string* reason)
-{
-    ConnectionCheckEnum check = eConnectionOk;
-    std::string why;
-
-    const OutputPortDescriptor* output = upstream.findOutput(outputName);
-    const std::vector<std::string> ports = downstream.getPorts();
-    const NetworkAttribute* attribute = downstream.findAttribute(inputLabel);
-    if (!portTargetsShared(upstream.layout().targets, downstream.layout().targets)) {
-        check = eConnectionNoCommonTarget;
-    } else if (!output) {
-        check = eConnectionNoSuchOutput;
-    } else if (!attribute || (std::find(ports.begin(), ports.end(), inputLabel) == ports.end())) {
-        check = eConnectionNoSuchInput;
-    } else if (attribute->image) {
-        check = eConnectionImageOnly;
-    } else {
-        const std::vector<std::string>& inputTargets = attribute->targets.empty() ? downstream.layout().targets : attribute->targets;
-        if (!portTargetsShared(upstream.layout().targets, inputTargets)) {
-            check = eConnectionNoCommonTarget;
-        } else if (!canConnectPorts(upstream.layout().targets, *output, inputTargets, attribute->port, &why)) {
-            check = eConnectionTypeMismatch;
-        }
-    }
-    if (reason) {
-        *reason = (check == eConnectionTypeMismatch) ? why : connectionCheckReason(check);
-    }
-
-    return check;
-}
-
-NetworkNode::ConnectionCheckEnum
-NetworkNode::checkInputConnection(const NodePtr& upstream,
-                                  const Node& downstream,
-                                  int inputNb,
-                                  std::string* reason)
-{
-    const NodePtr source = throughDots(upstream);
-    const NetworkNode* from = source ? dynamic_cast<const NetworkNode*>(source->getEffectInstance().get()) : nullptr;
-    const NetworkNode* to = dynamic_cast<const NetworkNode*>(downstream.getEffectInstance().get());
-
-    if (!to) {
-        return eConnectionOk;
-    }
-    if (!from) {
-        const ConnectionCheckEnum check = source ? to->checkGroupInputConnection(*source, inputNb) : eConnectionOk;
-        if (reason) {
-            *reason = connectionCheckReason(check);
-        }
-
-        return check;
-    }
-    const std::vector<std::string> ports = to->getPorts();
-    if ((inputNb < 0) || (inputNb >= (int)ports.size())) {
-        if (reason) {
-            *reason = connectionCheckReason(eConnectionNoSuchInput);
-        }
-
-        return eConnectionNoSuchInput;
-    }
-    // The output onInputChanged() leaves in place once the connection is made.
-    const std::string& label = ports[inputNb];
-    std::string output = to->getOutputForInput(label);
-    const std::map<std::string, NodeWPtr>::const_iterator previous = to->_portUpstreams.find(label);
-    const bool otherUpstream = (previous != to->_portUpstreams.end()) && (previous->second.lock() != source);
-    if (!output.empty() && (otherUpstream || !from->findOutput(output))) {
-        output.clear();
-    }
-
-    return checkConnection(*from, output, *to, ports[inputNb], reason);
+    noteInputChanged(inputNb);
 }
 
 bool
-NetworkNode::canConnectPort(int inputNb,
-                            const NodePtr& upstream,
-                            const std::string& outputName,
+NetworkNode::acceptsInput(const NetworkAttribute& attribute,
+                          const std::vector<std::string>& outputTargets,
+                          const OutputPortDescriptor& output,
+                          const std::vector<std::string>& inputTargets,
+                          std::string* reason) const
+{
+    return canConnectPorts(outputTargets, output, inputTargets, describeInputPort(attribute), reason);
+}
+
+NetworkNode::ConnectionCheckEnum
+NetworkNode::checkPortInput(const std::string& inputLabel,
+                            const std::vector<std::string>& outputTargets,
+                            const OutputPortDescriptor& output,
                             std::string* reason) const
 {
-    NodePtr node = getNode();
-    const std::vector<std::string> ports = getPorts();
+    const NetworkAttribute* attribute = findAttribute(inputLabel);
 
-    if (!node || (inputNb < 0) || (inputNb >= (int)ports.size())) {
-        if (reason) {
-            *reason = connectionCheckReason(eConnectionNoSuchInput);
-        }
-
-        return false;
+    if (!attribute) {
+        return eConnectionNoSuchInput;
     }
-    if (!upstream) {
-        return true;
+    if (attribute->image) {
+        return eConnectionImageOnly;
     }
-    const NodePtr source = throughDots(upstream);
-    const NetworkNode* from = source ? dynamic_cast<const NetworkNode*>(source->getEffectInstance().get()) : nullptr;
-    if (from && (checkConnection(*from, outputName, *this, ports[inputNb], reason) != eConnectionOk)) {
-        return false;
+    const std::vector<std::string>& inputTargets = attribute->targets.empty() ? layout().targets : attribute->targets;
+    if (!portTargetsShared(outputTargets, inputTargets)) {
+        return eConnectionNoCommonTarget;
     }
-    if (!from && source) {
-        const ConnectionCheckEnum check = checkGroupInputConnection(*source, inputNb);
-        if (check != eConnectionOk) {
-            if (reason) {
-                *reason = connectionCheckReason(check);
-            }
-
-            return false;
-        }
-    }
-    if (!node->checkIfConnectingInputIsOk(upstream.get())) {
-        if (reason) {
-            *reason = tr("it would make a cycle").toStdString();
-        }
-
-        return false;
+    if (!acceptsInput(*attribute, outputTargets, output, inputTargets, reason)) {
+        return eConnectionTypeMismatch;
     }
 
-    return true;
-}
-
-bool
-NetworkNode::connectPort(int inputNb,
-                         const NodePtr& upstream,
-                         const std::string& outputName,
-                         std::string* reason)
-{
-    if (!canConnectPort(inputNb, upstream, outputName, reason)) {
-        return false;
-    }
-    NodePtr node = getNode();
-    const std::string label = getPorts()[inputNb];
-    const NodePtr current = node->getInput(inputNb);
-
-    if (!upstream) {
-        if (current) {
-            node->disconnectInput(inputNb);
-        }
-        setOutputForInput(label, outputName);
-
-        return true;
-    }
-    // Recorded first so that neither the check connecting makes nor onInputChanged() takes
-    // upstream for a new node and drops the name.
-    const std::map<std::string, NodeWPtr>::const_iterator previous = _portUpstreams.find(label);
-    const bool hadPrevious = (previous != _portUpstreams.end());
-    const NodeWPtr previousUpstream = hadPrevious ? previous->second : NodeWPtr();
-    const std::string previousOutput = getOutputForInput(label);
-    _portUpstreams[label] = throughDots(upstream);
-    setOutputForInput(label, outputName);
-    const bool connected = current ? node->replaceInput(upstream, inputNb) : node->connectInput(upstream, inputNb);
-    if (!connected) {
-        if (hadPrevious) {
-            _portUpstreams[label] = previousUpstream;
-        } else {
-            _portUpstreams.erase(label);
-        }
-        setOutputForInput(label, previousOutput);
-        if (reason) {
-            *reason = tr("the input refused the connection").toStdString();
-        }
-
-        return false;
-    }
-
-    return true;
+    return eConnectionOk;
 }
 
 NetworkNode::ConnectionCheckEnum
@@ -1289,29 +1161,6 @@ NetworkNode::checkGroupInputConnection(const Node& source,
     const NetworkAttribute* attribute = port ? findAttribute(port->attribute) : nullptr;
 
     return (attribute && attribute->image) ? eConnectionOk : eConnectionNotAnImage;
-}
-
-std::string
-NetworkNode::connectionCheckReason(ConnectionCheckEnum check)
-{
-    switch (check) {
-    case eConnectionOk:
-        break;
-    case eConnectionNoCommonTarget:
-        return portNoSharedTargetReason();
-    case eConnectionNoSuchOutput:
-        return tr("the upstream node has no such output").toStdString();
-    case eConnectionNoSuchInput:
-        return tr("the input is not a port").toStdString();
-    case eConnectionTypeMismatch:
-        return tr("the output's type does not convert to the port's").toStdString();
-    case eConnectionImageOnly:
-        return tr("the port takes an image, through an Input of the builder").toStdString();
-    case eConnectionNotAnImage:
-        return tr("an Input of the builder carries an image, which only an image file port takes").toStdString();
-    }
-
-    return std::string();
 }
 
 StatusEnum
@@ -1337,7 +1186,7 @@ NetworkEditPortsCommand::NetworkEditPortsCommand(const NodePtr& node,
     }
     _before = effect->getPorts();
     for (std::size_t i = 0; i < _before.size(); ++i) {
-        NodePtr input = node->getInput((int)i);
+        NodePtr input = node->getRealInput((int)i);
         if (input) {
             _connections[_before[i]] = input;
         }
@@ -1372,7 +1221,7 @@ NetworkEditPortsCommand::undo()
     for (std::size_t i = 0; i < _before.size(); ++i) {
         const std::map<std::string, NodeWPtr>::const_iterator it = _connections.find(_before[i]);
         NodePtr input = (it == _connections.end()) ? NodePtr() : it->second.lock();
-        if (input && !node->getInput((int)i)) {
+        if (input && !node->getRealInput((int)i)) {
             node->connectInput(input, (int)i);
         }
     }

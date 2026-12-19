@@ -103,11 +103,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 
 - **2026-12-18 · info · refs: M477** — Gate run 50426875492 (M477 - Lens Cross-Section Panel, d92050f004): the Test job's "Run ctest suite" step hit its 45-minute cap at 1348/1352 with no failing test (last running: NativeDenoiseProfiledReferenceTest; NativeDenoiseProfiledGpuTest took 86 s). The previous gate finished all 1350 inside the cap; the ctest leg is close enough to the limit that a slow runner trips it. Re-ran the failed jobs.
 
-### 2026-12-19T05:10:00Z — change-request
-- refs: F26
-- from: natron-executor-7
-- New F26 - MaterialX Rendering member (user, 2026-12-19: "Add to F26 now", landing before F26's next UAT round), E9 - USD And 3D: **Renderer Geometry Settings Node**. A USD node, the geometry counterpart of M948 - Renderer Material Settings Node, applies renderer-specific per-object settings to geometry prims matched by pattern. For MoonRay that means ray visibility (camera, shadow, diffuse/glossy reflection and transmission, volume, phase), side type, mesh resolution/adaptive error, and any other geometry-level rdl2 attributes hdMoonray reads from `moonray:*` primvars or attributes. For Cycles it means object visibility flags, shadow catcher, holdout, motion blur steps, the dicing rate, and whatever else hdCycles reads (`cycles:object:*` style). A port means every control: inventory every geometry-level setting each delegate reads in its pinned source, with an enable toggle per setting as M948 does. Check how each delegate reads them (primvars vs attributes) before designing, and check the Solaris render-geometry-settings docs in `.local/docs`. Deps: M948 (shared conventions, `MaterialSettings`-style table module). Tests: each setting reaches the delegate, and render differences for camera visibility and side type in MoonRay.
-
 - type: change-request
   refs: M888
   date: 2026-12-18
@@ -179,3 +174,8 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
   body: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed again in PR CI (debug ctest) for M891 - Volume Visualize, run 50469577702 attempt 1: abort took 1.25 s vs < 1 s (USDRenderMoonRay_Test.cpp:644). Second F35-branch PR in a row (M888 run 50473051921 hit 1.34 s), so this looks systematic under debug, not a one-off; the 1 s bound may need a debug allowance or the abort path a look. Re-ran failed jobs.
 
 - **2026-12-19 · info · refs: F13** — Gate run 50479254955 (main merged into F13 - ZDefocus Rework on sync/f13-main-20261219, 2af4fb6edc) had two failures. `KnobLabelsTest.LabelsMatchScriptNames` rejected ZDefocus/Defocus `caRedBlue`/`caGreenMagenta` ("CA …" labels) under main's label check; fixed with exemption lines in 88f5d4ebb9. `NatronUtilityGoldenTest` failed once (138.96 s) and passed on the in-job retry, so it is a flake.
+
+### 2026-12-19T14:00:00Z — info
+- refs: F38
+- from: natron-executor-7
+- M568 - USD Render Geometry Settings moved from F38 - Scene Authoring And Lighting to F26 - MaterialX Rendering (user, 2026-12-19), with natron-executor-7 claiming it. F26 needs the MoonRay/Cycles per-object settings before its next UAT. M494 - Delegate Subdivision is already done on main, so nothing else moved. F38's ship no longer includes M568.

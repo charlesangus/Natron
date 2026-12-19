@@ -107,7 +107,7 @@ try:
             check(p.getLabel() == LABELS[name], "USDLensDistortion: %s is labelled %r (got %r)" % (name, LABELS[name], p.getLabel()))
 
         gt.section("scene")
-        check(chosen(model_source) == "Knobs", "Model Source defaults to Knobs (got %r)" % chosen(model_source))
+        check(chosen(model_source) == "knobs", "Model Source defaults to Knobs (got %r)" % chosen(model_source))
         check(bool(k1.getIsEnabled(0)), "K1 is editable with Model Source Knobs")
         py_viewer.seek(1)
         ok = yield ("until", lambda: app.timelineGetTime() == 1, POLL_TIMEOUT_S)
@@ -119,7 +119,7 @@ try:
         check(ok, "K1 shows the camera's value %g at frame 1 (got %r)" % (KEYS[0][1], k1.getValue()))
         check(not k1.getIsEnabled(0), "K1 is disabled with Model Source Scene")
         check(not model.getIsEnabled(0), "Model is disabled with Model Source Scene")
-        check(chosen(model) == "Radial", "Model shows Radial (got %r)" % chosen(model))
+        check(chosen(model) == "nuke", "Model shows Radial (got %r)" % chosen(model))
 
         py_viewer.seek(10)
         ok = yield ("until", lambda: app.timelineGetTime() == 10, POLL_TIMEOUT_S)

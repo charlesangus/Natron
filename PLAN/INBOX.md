@@ -235,3 +235,8 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
   refs: M897
   date: 2026-12-19
   body: Flakes in M897 - MoonRay In-Memory VDB Maps gate 4 (run 50528395892): NatronUtilityRasterPart4 and USDRenderNodeTest (FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory, 90 s) — the latter passed on one retry and failed on another this session; worth a look.
+
+- type: change-request
+  refs: M897
+  date: 2026-12-19
+  body: Deferred from the M897 - MoonRay In-Memory VDB Maps review (PR #730). (1) Time-varying graph VDBs over a USD export frame range: the natronvdb URI is authored once per layer edit, so USDWrite freezes a graph VDB at one frame; write one sidecar per frame (time samples on the texture input) with a two-frame USDWrite test. Per-frame authoring of time-varying graph VDBs over a USD export range (with a two-frame USDWrite test) is separable follow-up work on the export path. (2) A bound-volume map whose grid_name is absent from the volume's field files should warn on the node (Scope edge case); belongs in DelegateSupport::volumeWarningText once it can detect MoonRay bound-volume maps. A grid_name check for bound-volume maps against the volume's field files belongs in DelegateSupport::volumeWarningText and needs MoonRay bound-map detection there; separable follow-up. (3) USDWrite's sidecar .vdb write cannot be cancelled: writeScene has no abort hook.

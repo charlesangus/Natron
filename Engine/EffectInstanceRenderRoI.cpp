@@ -444,13 +444,15 @@ pasteRenderedInto(ImagePtr* entry,
                   const std::list<RectI>& rects,
                   const RectI& neededBounds)
 {
-    if ((*entry)->getStorageMode() != eStorageModeGLTex) {
-        RectI bounds = neededBounds;
-        bounds.merge(rendered.getBounds());
+    RectI bounds = neededBounds;
+    bounds.merge(rendered.getBounds());
+    if (!bounds.isNull() && ((*entry)->getStorageMode() != eStorageModeGLTex)) {
         Image::ensureBoundsByCopyLocked(entry, bounds);
     }
     for (const RectI& rect : rects) {
-        (*entry)->pasteFrom(rendered, rect, true);
+        if (!rect.isNull()) {
+            (*entry)->pasteFrom(rendered, rect, true);
+        }
     }
 }
 
@@ -466,7 +468,9 @@ pasteEntryAndRendered(Image* completed,
         completed->pasteFrom(entry, fromEntry, true);
     }
     for (const RectI& rect : rects) {
-        completed->pasteFrom(rendered, rect, true);
+        if (!rect.isNull()) {
+            completed->pasteFrom(rendered, rect, true);
+        }
     }
 }
 
@@ -1739,12 +1743,14 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
                 if (it->second.fullscaleImage->getStorageMode() == eStorageModeRAM) {
                     RectI renderedBounds;
                     for (std::list<RectToRender>::const_iterator itRect = layersToRender->rectsToRender.begin(); itRect != layersToRender->rectsToRender.end(); ++itRect) {
-                        renderedBounds.merge(itRect->rect);
+                        if (!itRect->rect.isNull()) {
+                            renderedBounds.merge(itRect->rect);
+                        }
                     }
                     it->second.cacheEntry = it->second.fullscaleImage;
                     it->second.fullscaleImage = makeImageLike(it->second.cacheEntry, renderedBounds);
                     // A paint stroke is drawn over the strokes already in the image.
-                    if (isDuringPaintStroke) {
+                    if (isDuringPaintStroke && !renderedBounds.isNull()) {
                         it->second.fullscaleImage->pasteFrom(*it->second.cacheEntry, renderedBounds, false);
                     }
                     if (!renderFullScaleThenDownscale) {

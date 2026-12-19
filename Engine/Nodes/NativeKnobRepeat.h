@@ -171,6 +171,11 @@ public:
     static std::string knobName(const std::string& stem,
                                 int block);
 
+    // The name of a block's knob when the spec sets knobNamesCarryGroup: the group's name, then the stem with a capital.
+    static std::string groupKnobName(const std::string& groupStem,
+                                     int block,
+                                     const std::string& stem);
+
     // Creates the saved count's blocks so the values loaded next find their knobs.
     void onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& serialization);
 

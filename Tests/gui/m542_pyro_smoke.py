@@ -5,7 +5,7 @@ whose second source entry reads that density into the temperature field too, so 
 rises. The stage is read by flattening the GeoToUSD to a .usda through a probe USDWrite and opening it
 with pxr; the top of the extent of its Volume prims tells how far the smoke has risen.
 
-Sections, run once with Use GPU On and once with it Off:
+Sections, run once with Use Gpu On and once with it Off:
   - playback: the timeline steps through frames 1 to LAST_FRAME, each shown in the scene view with no
     error; the smoke at LAST_FRAME reaches higher than at the first shot frame;
   - scrub: back to frame SCRUB_FRAME, the stage holds the smoke as high as it was after playback;
@@ -36,7 +36,7 @@ SPHERE_RADIUS = 0.5
 VOXEL_SIZE = 0.1
 # How much higher, in world units, the smoke must reach to count as having risen further.
 RISE_MARGIN = 0.05
-# GeoPrimitive's Type, and PyroSolver's Use GPU.
+# GeoPrimitive's Type, and PyroSolver's Use Gpu.
 SHAPE_SPHERE = 3
 USE_GPU_ON = 1
 USE_GPU_OFF = 2
@@ -80,7 +80,7 @@ try:
     require(solver.connectInput(0, fog), "connect the VDBFromPolygons into the PyroSolver")
     param(solver, "voxelSize").setValue(VOXEL_SIZE)
     # The second source entry targets temperature; reading the density volume into it makes the smoke hot.
-    param(solver, "sourceVolume2").setValue("density")
+    param(solver, "source2SourceVolume").setValue("density")
     to_usd = make("GeoToUSD", 0, 300)
     require(to_usd.connectInput(0, solver), "connect the PyroSolver into the GeoToUSD")
 

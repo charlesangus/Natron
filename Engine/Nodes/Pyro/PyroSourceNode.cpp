@@ -896,9 +896,10 @@ PyroSource::entrySpec()
     spec.countDefault = 2;
     spec.countMinimum = 0;
     spec.countMaximum = 64;
-    spec.groupStem = "entry";
+    spec.groupStem = kPyroSourceEntryGroup;
     spec.groupLabel = tr("Attribute").toStdString();
     spec.groupLabelShowsIndex = true;
+    spec.knobNamesCarryGroup = true;
 
     RepeatedKnobSpec attribute;
     attribute.type = RepeatedKnobSpec::Type::Choice;

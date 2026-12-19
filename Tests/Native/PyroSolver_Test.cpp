@@ -714,7 +714,7 @@ TEST_F(PyroSolverTest, HotSmokeRises)
     ASSERT_TRUE(hot != NULL);
     ASSERT_TRUE(still != NULL);
     for (const NodePtr& node : { hot, still }) {
-        setString(node, NativeKnobRepeat::knobName(kPyroSolverSourceVolume, 2), kPyroDensityField);
+        setString(node, NativeKnobRepeat::groupKnobName(kPyroSolverSourceGroup, 2, kPyroSolverSourceVolume), kPyroDensityField);
     }
     setDouble(still, kPyroSolverParamBuoyancyScale, 0.);
 
@@ -734,7 +734,7 @@ TEST_F(PyroSolverTest, ExportingOnlyDensityOutputsOnePrimitive)
     NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);
     ASSERT_TRUE(node != NULL);
     for (int block = 2; block <= 3; ++block) {
-        setBool(node, NativeKnobRepeat::knobName(kPyroSolverExportEnabled, block).c_str(), false);
+        setBool(node, NativeKnobRepeat::groupKnobName(kPyroSolverExportGroup, block, kPyroSolverExportEnabled).c_str(), false);
     }
 
     GeoDetailConstPtr detail;
@@ -772,13 +772,13 @@ TEST_F(PyroSolverTest, ExportFieldsEditsKeepTheSolvedFrames)
 
     setInt(node, kPyroSolverParamFieldsToExport, 4);
     kept += "; after Fields To Export: " + keptNow();
-    setString(node, NativeKnobRepeat::knobName(kPyroSolverExportField, 4).c_str(), kPyroTemperatureField);
+    setString(node, NativeKnobRepeat::groupKnobName(kPyroSolverExportGroup, 4, kPyroSolverExportField).c_str(), kPyroTemperatureField);
     kept += "; after Field 4: " + keptNow();
     for (int block = 2; block <= 3; ++block) {
-        setBool(node, NativeKnobRepeat::knobName(kPyroSolverExportEnabled, block).c_str(), false);
+        setBool(node, NativeKnobRepeat::groupKnobName(kPyroSolverExportGroup, block, kPyroSolverExportEnabled).c_str(), false);
     }
     kept += "; after Export 2 and 3: " + keptNow();
-    setChoice(node, NativeKnobRepeat::knobName(kPyroSolverExportVisualization, 1).c_str(), (int)ePyroExportVisualizationInvisible);
+    setChoice(node, NativeKnobRepeat::groupKnobName(kPyroSolverExportGroup, 1, kPyroSolverExportVisualization).c_str(), (int)ePyroExportVisualizationInvisible);
     kept += "; after Visualization 1: " + keptNow();
 
     ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 3., &detail, &error)) << error;
@@ -1059,7 +1059,7 @@ protected:
     {
         NodePtr node = solverOn(source, 0.2);
         if (node) {
-            setString(node, NativeKnobRepeat::knobName(kPyroSolverSourceVolume, 2), kPyroDensityField);
+            setString(node, NativeKnobRepeat::groupKnobName(kPyroSolverSourceGroup, 2, kPyroSolverSourceVolume), kPyroDensityField);
         }
 
         return node;
@@ -1164,7 +1164,7 @@ protected:
     {
         NodePtr node = solverOn(source, 0.2, ePyroSimulationDense);
         if (node) {
-            setString(node, NativeKnobRepeat::knobName(kPyroSolverSourceVolume, 2), kPyroDensityField);
+            setString(node, NativeKnobRepeat::groupKnobName(kPyroSolverSourceGroup, 2, kPyroSolverSourceVolume), kPyroDensityField);
         }
 
         return node;

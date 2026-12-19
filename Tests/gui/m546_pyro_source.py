@@ -75,7 +75,7 @@ try:
 
     source = make("PyroSource", 0, 120)
     require(source.connectInput(0, sphere), "connect the sphere into PyroSource")
-    param(source, "attribute1").set(FLAME_ATTRIBUTE)
+    param(source, "attribute1Attribute").set(FLAME_ATTRIBUTE)
     param(source, "particleSeparation").set(SEPARATION)
 
     raster = make("VolumeRasterizeAttributes", 0, 240)

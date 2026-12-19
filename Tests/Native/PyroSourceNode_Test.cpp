@@ -523,7 +523,7 @@ protected:
                                                 const std::string& stem,
                                                 int block)
     {
-        return knob<KNOB_TYPE>(node, NativeKnobRepeat::knobName(stem, block));
+        return knob<KNOB_TYPE>(node, NativeKnobRepeat::groupKnobName(kPyroSourceEntryGroup, block, stem));
     }
 
     // The common attribute an entry's Attribute menu is set to; empty for Custom.

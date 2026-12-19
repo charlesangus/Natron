@@ -46,7 +46,7 @@ Max Vis Resolution adds a proxy-purpose preview volume next to the render-purpos
 - **Compute Range** sets Source Range from the scatter source volume.
 - **Scatter Color Ramp** is the scatter colour by source value, one curve per channel. Ramp mode only.
 - **Temperature Scale** multiplies the source value before it is mapped to kelvin. Blackbody modes only.
-- **Temperature At 0** and **Temperature At 1** are the temperatures in kelvin that a scaled source value of 0 and of 1 map to. Blackbody modes only.
+- **Temperature At0** and **Temperature At1** are the temperatures in kelvin that a scaled source value of 0 and of 1 map to. Blackbody modes only.
 - **Enable Tone Mapping** (Physical Blackbody only) scales the colour by the blackbody's brightness, relative to 2000 K, through a curve that compresses the bright end toward 1. Off keeps a brightness of 1 at every temperature.
 - **Adaptation** multiplies the brightness before the tone curve: higher brightens the cooler parts.
 - **Burn** lets the hottest parts climb past 1 instead of levelling off, burning them out to white.
@@ -87,7 +87,7 @@ The two pages have the same controls; the second fire adds a second flame, for e
 - **Fire Intensity Ramp** is the intensity by source value. Ramp mode only.
 - **Color Mode** chooses how the colour volume becomes the fire's colour: **Ramp**, **Physical Blackbody** or **Planck Blackbody**, as for the scatter.
 - **Fire Color Ramp** is the fire colour by source value, one curve per channel. Ramp mode only.
-- **Temperature Scale**, **Temperatures At 0** and **At 1**, **Enable Tone Mapping**, **Adaptation** and **Burn** work as they do for the scatter.
+- **Temperature Scale**, **Temperature At0** and **At1**, **Enable Tone Mapping**, **Adaptation** and **Burn** work as they do for the scatter.
 
 ### Bindings
 

@@ -135,6 +135,7 @@ VolumeRasterizeAttributes::ruleSpec()
     spec.groupStem = kVolumeRasterizeRuleGroup;
     spec.groupLabel = tr("Rule").toStdString();
     spec.groupLabelShowsIndex = true;
+    spec.knobNamesCarryGroup = true;
 
     RepeatedKnobSpec attributes;
     attributes.type = RepeatedKnobSpec::Type::String;
@@ -195,7 +196,7 @@ VolumeRasterizeAttributes::initializeKnobs()
                                              "are still output, but not drawn."),
                                           defaults.visibleVolumes);
 
-    const KnobGroupPtr filterGroup = geoOpsAddGroup(this, page, tr("Filter"), kVolumeRasterizeParamFilterGroup, true);
+    const KnobGroupPtr filterGroup = geoOpsAddGroup(this, page, tr("Filter Group"), kVolumeRasterizeParamFilterGroup, true);
     {
         std::vector<ChoiceOption> filters;
         filters.push_back(ChoiceOption("box", tr("Box").toStdString(),
@@ -223,7 +224,7 @@ VolumeRasterizeAttributes::initializeKnobs()
                                                 "or vanish between voxels."),
                                              1, defaults.minimumFilterSize, 0., 4.);
 
-    const KnobGroupPtr velocityBlurGroup = geoOpsAddGroup(this, page, tr("Velocity Blur"), kVolumeRasterizeParamVelocityBlurGroup, false);
+    const KnobGroupPtr velocityBlurGroup = geoOpsAddGroup(this, page, tr("Velocity Blur Group"), kVolumeRasterizeParamVelocityBlurGroup, false);
     const KnobBoolPtr velocityBlur = geoOpsAddBoolKnob(this, velocityBlurGroup, tr("Velocity Blur"), kVolumeRasterizeParamVelocityBlur,
                                                        tr("Smear each point with v, in units per second, over the "
                                                           "shutter interval. Points without v are not blurred."),

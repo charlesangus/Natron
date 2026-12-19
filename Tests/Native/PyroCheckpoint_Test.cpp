@@ -550,9 +550,9 @@ TEST_F(PyroCheckpointTest, CheckpointKnobsLeaveTheSolveHashAlone)
 
     const char* labels[][2] = {
         { kPyroSolverParamSaveCheckpoints, "Save Checkpoints" },
-        { kPyroSolverParamCheckpointBaseName, "Base Name" },
-        { kPyroSolverParamCheckpointFolder, "Base Folder" },
-        { kPyroSolverParamCheckpointVersion, "Version" },
+        { kPyroSolverParamCheckpointBaseName, "Checkpoint Base Name" },
+        { kPyroSolverParamCheckpointFolder, "Checkpoint Folder" },
+        { kPyroSolverParamCheckpointVersion, "Checkpoint Version" },
         { kPyroSolverParamCheckpointTrailLength, "Checkpoint Trail Length" },
         { kPyroSolverParamCheckpointInterval, "Checkpoint Interval" },
     };

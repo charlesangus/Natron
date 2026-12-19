@@ -51,7 +51,7 @@ using namespace GeoAttribOps;
 
 namespace {
 
-// "scatterTemperatureAt0" -> "Scatter Temperature At 0".
+// "scatterTemperatureAt0" -> "Scatter Temperature At0": a number stays with the word before it.
 std::string
 labelOf(const std::string& name)
 {
@@ -62,8 +62,7 @@ labelOf(const std::string& name)
             label += (char)std::toupper(c);
             continue;
         }
-        const unsigned char prev = (unsigned char)name[i - 1];
-        if (std::isupper(c) || (std::isdigit(c) && !std::isdigit(prev))) {
+        if (std::isupper(c)) {
             label += ' ';
         }
         label += (char)c;

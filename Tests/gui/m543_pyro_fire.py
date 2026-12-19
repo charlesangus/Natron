@@ -20,7 +20,7 @@ Sections:
     frames again, the view's guide layer holds the guide as curves, six per active tile, and the
     output stage still holds no guide geometry.
 Screenshots: m543_pyro_fire_temperature_plane_f12.png, m543_pyro_fire_temperature_plane_f24.png and
-m543_pyro_fire_active_region.png in $NATRON_GUI_TEST_OUT. Use GPU is On; without a usable GPU
+m543_pyro_fire_active_region.png in $NATRON_GUI_TEST_OUT. Use Gpu is On; without a usable GPU
 the CPU solves, which is noted from natron.log and from the solver's warning, polled while each
 frame is shown.
 
@@ -41,7 +41,7 @@ SHOT_FRAMES = (12, 24)
 SPHERE_RADIUS = 0.5
 VOXEL_SIZE = 0.1
 PLANE_TOLERANCE = 1e-4
-# GeoPrimitive's Type, PyroSolver's Use GPU, and PyroSolver's Field Guide, Visualize As and Plane Orientation.
+# GeoPrimitive's Type, PyroSolver's Use Gpu, and PyroSolver's Field Guide, Visualize As and Plane Orientation.
 SHAPE_SPHERE = 3
 USE_GPU_ON = 1
 GUIDE_TEMPERATURE = 2
@@ -89,10 +89,10 @@ try:
     require(solver.connectInput(0, fog), "connect the VDBFromPolygons into the PyroSolver")
     param(solver, "voxelSize").setValue(VOXEL_SIZE)
     param(solver, "numberOfSources").setValue(2)
-    param(solver, "sourceVolume1").setValue("flame")
-    param(solver, "targetField1").setValue("flame")
-    param(solver, "sourceVolume2").setValue("flame")
-    param(solver, "targetField2").setValue("temperature")
+    param(solver, "source1SourceVolume").setValue("flame")
+    param(solver, "source1TargetField").setValue("flame")
+    param(solver, "source2SourceVolume").setValue("flame")
+    param(solver, "source2TargetField").setValue("temperature")
     param(solver, "createFlameField").setValue(True)
     param(solver, "emitDensityFromFlame").setValue(True)
     param(solver, "addExpansion").setValue(True)

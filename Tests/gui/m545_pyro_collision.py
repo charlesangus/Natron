@@ -11,7 +11,7 @@ open and publishes a summary of it as natronGeoGuides.
 
 Sections:
   - collision page: the PyroSolver's panel is opened, before anything is rendered, on its Collision page,
-    which holds the Limit Collision Range, Source Collision, Ground Planes, Advanced Collision Mask and
+    which holds the Collision Range, Source Collision, Ground Planes, Advanced Collision Mask and
     Collision Correction groups, each header on screen inside a 1920x1080 window; the page is shot;
   - collided: the timeline stepped through frames 1 to LAST_FRAME with the collider connected, no error on
     the scene view or on the node; the view is shot and the output stage at LAST_FRAME is read;
@@ -21,7 +21,7 @@ Sections:
     drawn as a Plane through z = 0. The view's summary of the node's guides holds points and the view
     paints it. The view is shot.
 Screenshots: m545_pyro_collision_page.png, m545_pyro_collision_plume_f24.png and
-m545_pyro_collision_guide_f24.png in $NATRON_GUI_TEST_OUT. Use GPU is On; without a usable GPU the CPU
+m545_pyro_collision_guide_f24.png in $NATRON_GUI_TEST_OUT. Use Gpu is On; without a usable GPU the CPU
 solves, which is noted from natron.log and from the solver's warning, polled while each frame is shown.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/m545_pyro_collision.py
@@ -49,7 +49,7 @@ GROUND_Y = -0.6
 EXTENT_MARGIN = 1e-3
 SCREEN_WIDTH = 1920
 SCREEN_HEIGHT = 1080
-# GeoPrimitive's Type, PyroSolver's Use GPU, Collision Type, a Ground Plane mode, the Field Guide,
+# GeoPrimitive's Type, PyroSolver's Use Gpu, Collision Type, a Ground Plane mode, the Field Guide,
 # Visualize As and Plane Orientation.
 SHAPE_SPHERE = 3
 USE_GPU_ON = 1
@@ -64,7 +64,7 @@ GPU_UNAVAILABLE = "GPU compute is unavailable: "
 GPU_WARNING = "GPU is not available"
 # The Collision page's groups: script name and the label they show.
 COLLISION_GROUPS = (
-    ("collisionRange", "Limit Collision Range"),
+    ("collisionRange", "Collision Range"),
     ("sourceCollision", "Source Collision"),
     ("groundPlanes", "Ground Planes"),
     ("advancedCollisionMask", "Advanced Collision Mask"),
@@ -116,9 +116,9 @@ try:
     param(solver, "voxelSize").setValue(VOXEL_SIZE)
     # The second source entry targets temperature; reading the density volume into it makes the smoke hot.
     param(solver, "numberOfSources").setValue(2)
-    param(solver, "sourceVolume1").setValue("density")
-    param(solver, "sourceVolume2").setValue("density")
-    param(solver, "targetField2").setValue("temperature")
+    param(solver, "source1SourceVolume").setValue("density")
+    param(solver, "source2SourceVolume").setValue("density")
+    param(solver, "source2TargetField").setValue("temperature")
     param(solver, "useGpu").setValue(USE_GPU_ON)
     param(solver, "collisionType").setValue(COLLISION_GEOMETRY)
     param(solver, "collisionYGroundPlane").setValue(GROUND_CLOSED_BELOW)

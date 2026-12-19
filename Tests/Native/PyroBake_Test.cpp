@@ -429,7 +429,7 @@ TEST_F(PyroBakeVolumeTest, RegisteredIdentityAndKnobDefaults)
     EXPECT_EQ("emission", emission->getValue());
     const KnobDoublePtr at0 = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName("scatterTemperatureAt0"));
     ASSERT_TRUE(at0 != nullptr);
-    EXPECT_EQ(std::string("Scatter Temperature At 0"), at0->getLabel());
+    EXPECT_EQ(std::string("Scatter Temperature At0"), at0->getLabel());
 
     for (const char* name : { "secondFireMaskCenter", "fireMaskCenter", "scatterMaskingRamp", "fireColorRamp", "secondFireColorRamp",
                               "computeFireSourceRange", "computeSecondFireColorRange", kPyroBakeParamDownsample,

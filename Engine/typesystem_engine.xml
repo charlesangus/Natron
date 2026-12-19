@@ -909,6 +909,14 @@
                 <define-ownership class="target" owner="target"/>
             </modify-argument>
         </modify-function>
+        <modify-function signature="notify(QString,QString,QString)">
+            <inject-code class="target" position="beginning">
+                %CPPSELF.%FUNCTION_NAME(%1, %2, %3);
+                if (PyErr_Occurred()) {
+                    return nullptr;
+                }
+            </inject-code>
+        </modify-function>
         <modify-function signature="addProjectLayer(QString,QStringList)">
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>

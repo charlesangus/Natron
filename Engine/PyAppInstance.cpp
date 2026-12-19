@@ -515,6 +515,25 @@ App::writeToScriptEditor(const QString& message)
 }
 
 void
+App::notify(const QString& severity,
+            const QString& title,
+            const QString& message)
+{
+    const std::string titleStr = title.toStdString();
+    const std::string messageStr = message.toStdString();
+
+    if (severity == QLatin1String("info")) {
+        Notifications::info(titleStr, messageStr);
+    } else if (severity == QLatin1String("warning")) {
+        Notifications::warning(titleStr, messageStr);
+    } else if (severity == QLatin1String("error")) {
+        Notifications::error(titleStr, messageStr);
+    } else {
+        PyErr_SetString(PyExc_ValueError, "App.notify: severity must be \"info\", \"warning\" or \"error\".");
+    }
+}
+
+void
 App::addFormat(const QString& formatSpec)
 {
     if ( !getInternalApp()->getProject()->addFormat( formatSpec.toStdString() ) ) {

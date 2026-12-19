@@ -469,6 +469,131 @@ undistortedBounds(const LensModels::Model& model,
 
     return true;
 }
+bool
+authorLens(const PXR_NS::UsdStageRefPtr& stage,
+           const PXR_NS::SdfPath& camera,
+           const std::string& name,
+           const LensValues& values,
+           AddMode mode,
+           std::string* error)
+{
+    const char* const modelToken = LensModelParams::modelToken(values.model);
+    if (!stage || !PXR_NS::UsdGeomCamera(stage->GetPrimAtPath(camera))) {
+        *error = "The lens needs a camera on the stage.";
+
+        return false;
+    }
+    if (!PXR_NS::SdfPath::IsValidIdentifier(name)) {
+        *error = "\"" + name + "\" is not a valid lens name.";
+
+        return false;
+    }
+    if (!modelToken) {
+        *error = "The lens model is not valid.";
+
+        return false;
+    }
+    if (values.referenceWidth < 0 || values.referenceHeight < 0 || !std::isfinite(values.pixelAspectRatio) || values.pixelAspectRatio <= 0.) {
+        *error = "The lens's reference size or pixel aspect ratio is not valid.";
+
+        return false;
+    }
+    for (const LensModelParams::ParamDef& def : LensModelParams::paramDefs()) {
+        if (!LensModelParams::paramUsedBy(def.param, values.model)) {
+            continue;
+        }
+        const ParamKeys& keys = values.params[def.param];
+        if (!keys.times.empty() && keys.times.size() != keys.values.size()) {
+            *error = std::string("The keys of ") + def.name + " have " + std::to_string(keys.times.size()) + " times for " + std::to_string(keys.values.size()) + " values.";
+
+            return false;
+        }
+        for (const std::array<double, 2>& value : keys.values) {
+            if (!std::isfinite(value[0]) || (def.dimensions == 2 && !std::isfinite(value[1]))) {
+                *error = std::string("A value of ") + def.name + " is not finite.";
+
+                return false;
+            }
+        }
+        for (double time : keys.times) {
+            if (!std::isfinite(time)) {
+                *error = std::string("A key time of ") + def.name + " is not finite.";
+
+                return false;
+            }
+        }
+    }
+
+    const PXR_NS::SdfPath lensPath = camera.AppendChild(PXR_NS::TfToken(name));
+    const PXR_NS::UsdPrim existing = stage->GetPrimAtPath(lensPath);
+    if (existing && !isLens(existing) && !existing.GetTypeName().IsEmpty()) {
+        *error = lensPath.GetString() + " is not a " + kSceneLensTypeName + ".";
+
+        return false;
+    }
+    const PXR_NS::UsdPrim lens = stage->DefinePrim(lensPath, lensTypeToken());
+    if (!lens) {
+        *error = "Could not define " + lensPath.GetString() + ".";
+
+        return false;
+    }
+
+    for (const LensModelParams::ParamDef& def : LensModelParams::paramDefs()) {
+        const PXR_NS::TfToken attributeName(std::string(kSceneLensAttrParametersPrefix) + def.name);
+        const PXR_NS::SdfValueTypeName type = def.dimensions == 2 ? PXR_NS::SdfValueTypeNames->Float2 : PXR_NS::SdfValueTypeNames->Float;
+        PXR_NS::UsdAttribute attribute = lens.GetAttribute(attributeName);
+        if (attribute) {
+            attribute.Clear();
+        }
+        const ParamKeys& keys = values.params[def.param];
+        if (!LensModelParams::paramUsedBy(def.param, values.model) || keys.values.empty()) {
+            continue;
+        }
+        if (!attribute) {
+            attribute = lens.CreateAttribute(attributeName, type, false);
+        }
+        const auto toValue = [&def](const std::array<double, 2>& value) {
+            return def.dimensions == 2 ? PXR_NS::VtValue(PXR_NS::GfVec2f((float)value[0], (float)value[1])) : PXR_NS::VtValue((float)value[0]);
+        };
+        if (keys.times.empty()) {
+            attribute.Set(toValue(keys.values[0]));
+        } else {
+            for (size_t i = 0; i < keys.times.size(); ++i) {
+                attribute.Set(toValue(keys.values[i]), PXR_NS::UsdTimeCode(keys.times[i]));
+            }
+        }
+    }
+
+    const auto setUniform = [&lens](const char* attributeName, const PXR_NS::SdfValueTypeName& type, const PXR_NS::VtValue& value) {
+        PXR_NS::UsdAttribute attribute = lens.CreateAttribute(PXR_NS::TfToken(attributeName), type, false, PXR_NS::SdfVariabilityUniform);
+
+        return attribute && attribute.Set(value);
+    };
+    if (!setUniform(kSceneLensAttrModel, PXR_NS::SdfValueTypeNames->Token, PXR_NS::VtValue(PXR_NS::TfToken(modelToken)))
+        || !setUniform(kSceneLensAttrUseCameraIntrinsics, PXR_NS::SdfValueTypeNames->Bool, PXR_NS::VtValue(values.useCameraIntrinsics))
+        || !setUniform(kSceneLensAttrReferenceSize, PXR_NS::SdfValueTypeNames->Int2, PXR_NS::VtValue(PXR_NS::GfVec2i(values.referenceWidth, values.referenceHeight)))
+        || !setUniform(kSceneLensAttrPixelAspectRatio, PXR_NS::SdfValueTypeNames->Float, PXR_NS::VtValue((float)values.pixelAspectRatio))) {
+        *error = "Could not write the attributes of " + lensPath.GetString() + ".";
+
+        return false;
+    }
+
+    const PXR_NS::UsdRelationship lenses = stage->GetPrimAtPath(camera).CreateRelationship(PXR_NS::TfToken(kSceneLensRelationship), false);
+    PXR_NS::SdfPathVector targets;
+    if (mode == eAddModeAppend && lenses) {
+        lenses.GetTargets(&targets);
+    }
+    if (std::find(targets.begin(), targets.end(), lensPath) == targets.end()) {
+        targets.push_back(lensPath);
+    }
+    if (!lenses || !lenses.SetTargets(targets)) {
+        *error = "Could not write " + std::string(kSceneLensRelationship) + " of " + camera.GetString() + ".";
+
+        return false;
+    }
+
+    return true;
+}
 } // namespace SceneLens
 
 NATRON_NAMESPACE_EXIT

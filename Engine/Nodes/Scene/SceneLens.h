@@ -163,6 +163,46 @@ bool undistortedBounds(const LensModels::Model& model,
                        const LensModels::Frame& format,
                        Bounds* bounds,
                        std::string* error) WARN_UNUSED_RETURN;
+
+/// One lens parameter's values. Empty values leave the parameter unauthored, so the schema
+/// fallback applies; empty times author values[0] as the default; otherwise times and values
+/// pair up as time samples. A one-dimensional parameter reads value[0] only.
+struct ParamKeys {
+    std::vector<double> times;
+    std::vector<std::array<double, 2>> values;
+};
+
+/// What authorLens writes. Parameters the model does not use are ignored.
+struct LensValues {
+    LensModels::ModelType model = LensModels::eModelNuke;
+    std::array<ParamKeys, LensModelParams::eParamCount> params;
+    bool useCameraIntrinsics = false;
+    // 0 by 0 is the schema's unauthored size, which skips the aspect check.
+    int referenceWidth = 0;
+    int referenceHeight = 0;
+    double pixelAspectRatio = 1.;
+};
+
+enum AddMode {
+    // Adds the lens to natron:lenses unless it is a target already; existing targets stay first.
+    eAddModeAppend = 0,
+    // Makes the lens the only target of natron:lenses.
+    eAddModeReplace
+};
+
+/**
+ * @brief Defines <camera>/<name> as a NatronLens and writes the model, the uniforms and the
+ * parameters @p values.model uses, into the stage's edit target. A lens already at that path is
+ * rewritten: the attributes it authors in the edit target are cleared first. Returns false, with
+ * *error set, when the camera is not a UsdGeomCamera, @p name is no prim name, the path holds
+ * another type, or @p values is not valid.
+ **/
+bool authorLens(const PXR_NS::UsdStageRefPtr& stage,
+                const PXR_NS::SdfPath& camera,
+                const std::string& name,
+                const LensValues& values,
+                AddMode mode,
+                std::string* error) WARN_UNUSED_RETURN;
 } // namespace SceneLens
 
 NATRON_NAMESPACE_EXIT

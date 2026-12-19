@@ -107,7 +107,6 @@ private:
     PrimSelector _materialPattern;
     PrimPatternCache _matches;
     AuthoredKnobSet _authored;
-    // Filled once by initializeKnobs(), read-only afterwards.
     std::vector<Entry> _entries;
 };
 

@@ -53,7 +53,6 @@ isMaterial(const PXR_NS::UsdPrim& prim)
     return prim.IsA<PXR_NS::UsdShadeMaterial>();
 }
 
-// One config:<key> the node authors on every matched material.
 struct Config {
     PXR_NS::TfToken name;
     PXR_NS::SdfValueTypeName type;
@@ -130,6 +129,21 @@ readConfig(const MaterialSetting& setting,
     return false;
 } // readConfig
 
+// The MaterialX Cycles translation gives a displacement terminal the true method when the material
+// sets none, so leaving the setting off does not fall back to the table's Bump for those materials.
+std::string
+hintOf(const MaterialSetting& setting)
+{
+    if (setting.configKey == "cycles:displacement_method") {
+        static const std::string unauthored = " With the toggle off, a material translated from MaterialX uses True "
+                                              "unless it sets a method of its own, and any other material uses Bump.";
+
+        return setting.hint + unauthored;
+    }
+
+    return setting.hint;
+}
+
 KnobIPtr
 createValueKnob(NativeEffectBase* effect,
                 const MaterialSetting& setting)
@@ -194,7 +208,7 @@ createValueKnob(NativeEffectBase* effect,
     }
     if (ret) {
         ret->setName(setting.scriptName);
-        ret->setHintToolTip(setting.hint);
+        ret->setHintToolTip(hintOf(setting));
         // USD imaging reads a material's config at the default time only.
         ret->setAnimationEnabled(false);
     }

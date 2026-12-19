@@ -126,8 +126,8 @@ makeCycles()
     ret.push_back(stepRate);
 
     MaterialSetting passId = setting(kShaderTargetCycles, "pass_id", "passId", "Pass Id", MaterialSettingType::Int,
-                                     "The material's index, which the material index pass writes for every pixel the "
-                                     "material covers.");
+                                     "The material's index. Read it with the Material Index output of an Object Info "
+                                     "shader node in the material's shaders.");
     passId.hasDisplayMinimum = true;
     passId.displayMinimum = 0.;
     passId.hasDisplayMaximum = true;
@@ -162,31 +162,25 @@ makeMoonRay()
     ret.push_back(setting(kShaderTargetMoonRay, "record_refracted_cryptomatte", "recordRefractedCryptomatte", "Record Refracted Cryptomatte", MaterialSettingType::Bool,
                           "The next surface seen through the material appears in the refracted cryptomatte layers."));
 
-    MaterialSetting caustics = setting(kShaderTargetMoonRay, "casts_caustics", "castsCaustics", "Casts Caustics", MaterialSettingType::Bool,
-                                       "Light paths continue through the material's specular reflection and "
-                                       "transmission, so it casts caustics onto the surfaces around it.");
-    caustics.dwaBaseOnly = true;
-    ret.push_back(caustics);
+    ret.push_back(setting(kShaderTargetMoonRay, "casts_caustics", "castsCaustics", "Casts Caustics", MaterialSettingType::Bool,
+                          "Light paths continue through the material's specular reflection and "
+                          "transmission, so it casts caustics onto the surfaces around it."));
 
     MaterialSetting selfIntersections = setting(kShaderTargetMoonRay, "resolve_self_intersections", "resolveSelfIntersections", "Resolve Self Intersections", MaterialSettingType::Bool,
                                                 "Random walk subsurface scattering evaluates only the intersections where a "
                                                 "path exits the surface, which resolves self-intersecting geometry.");
     selfIntersections.defaultValue = 1.;
-    selfIntersections.dwaBaseOnly = true;
     ret.push_back(selfIntersections);
 
-    MaterialSetting sssNormal = setting(kShaderTargetMoonRay, "enable_sss_input_normal", "enableSSSInputNormal", "Enable SSS Input Normal", MaterialSettingType::Bool,
-                                        "Subsurface scattering samples read the normal map too: more accurate, and "
-                                        "possibly slower.");
-    sssNormal.dwaBaseOnly = true;
-    ret.push_back(sssNormal);
+    ret.push_back(setting(kShaderTargetMoonRay, "enable_sss_input_normal", "enableSSSInputNormal", "Enable SSS Input Normal", MaterialSettingType::Bool,
+                          "Subsurface scattering samples read the normal map too: more accurate, and "
+                          "possibly slower."));
 
     MaterialSetting strategy = setting(kShaderTargetMoonRay, "normal_AA_strategy", "normalAAStrategy", "Normal AA Strategy", MaterialSettingType::Enum,
                                        "How the normal map is anti-aliased. None uses plain mip-mapping. Toksvig "
                                        "raises the specular roughness to make up for the detail mip-mapping filters "
                                        "out.");
     strategy.choices = { choice("none", "None", 0), choice("toksvig", "Toksvig", 1) };
-    strategy.dwaBaseOnly = true;
     ret.push_back(strategy);
 
     MaterialSetting dial = setting(kShaderTargetMoonRay, "normal_AA_dial", "normalAADial", "Normal AA Dial", MaterialSettingType::Float,
@@ -196,7 +190,6 @@ makeMoonRay()
     dial.displayMinimum = 0.;
     dial.hasDisplayMaximum = true;
     dial.displayMaximum = 2.;
-    dial.dwaBaseOnly = true;
     ret.push_back(dial);
 
     return ret;

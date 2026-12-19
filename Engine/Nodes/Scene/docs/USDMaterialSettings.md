@@ -72,7 +72,11 @@ hits, not from the materials a layer blends.
 - Displacement Method is how the Displacement terminal moves the surface. Bump
   only shades as if displaced, True moves the geometry's vertices, so the mesh
   needs vertices dense enough to show it, and Both moves them and bumps the
-  detail between them.
+  detail between them. With the toggle off, the method is not always Bump: a
+  material translated from MaterialX, such as a USDOpenPBR or one read from a
+  `.mtlx` file, uses True unless it sets a method of its own, and any other
+  material uses Bump, Cycles' default. Turning the toggle on with the value
+  left at Bump therefore switches a translated material from True to Bump.
 - Emission Sampling Method is which sides of an emissive surface Cycles samples
   as a light. Auto, the default, picks from the emission; None treats the
   surface as a plain emitter that lights the scene only where rays happen to
@@ -90,5 +94,5 @@ hits, not from the materials a layer blends.
   voxels: Linear, or Cubic, which is smoother and slower.
 - Volume Step Rate scales the distance between the steps Cycles takes through a
   volume whose density varies. Lower is more accurate and slower.
-- Pass Id is the material's index, which the material index pass writes for
-  every pixel the material covers.
+- Pass Id is the material's index. Read it with the Material Index output of an
+  Object Info shader node in the material's shaders.

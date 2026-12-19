@@ -381,6 +381,27 @@ TEST_F(USDMaterialSettingsTest, EveryTableEntryHasAValueKnobAndAnAuthoredToggle)
     }
 }
 
+// The MaterialX Cycles translation authors True on a displacement terminal the material leaves
+// unset, so the table's Bump default alone would misstate what an unauthored setting does there.
+TEST_F(USDMaterialSettingsTest, TheDisplacementMethodTooltipStatesTheUnauthoredMethods)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMATERIALSETTINGS));
+    ASSERT_TRUE(node != nullptr);
+    KnobIPtr knob = node->getKnobByName("displacementMethod");
+    ASSERT_TRUE(knob != nullptr);
+    const std::string& hint = knob->getHintToolTip();
+    EXPECT_NE(std::string::npos, hint.find("translated from MaterialX uses True")) << hint;
+    EXPECT_NE(std::string::npos, hint.find("any other material uses Bump")) << hint;
+
+    for (const MaterialSetting& setting : MaterialSettings::cycles()) {
+        if (setting.key != "displacement_method") {
+            KnobIPtr other = node->getKnobByName(setting.scriptName);
+            ASSERT_TRUE(other != nullptr);
+            EXPECT_EQ(setting.hint, other->getHintToolTip()) << setting.key;
+        }
+    }
+}
+
 TEST_F(USDMaterialSettingsTest, EnabledSettingsAreAuthoredWithTheirTypeAndValue)
 {
     NodePtr node = createSettings(createReader(kFixture), kFloorMaterial);

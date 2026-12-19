@@ -258,25 +258,3 @@ TEST(MaterialSettingsTable, TheBaseMoonRaySettingsAreOnEveryMaterialClass)
         }
     }
 }
-
-// The flag decides whether the material filter must check a class for the attribute before
-// setting it, so it must match the manifest both ways.
-TEST(MaterialSettingsTable, DwaBaseOnlyMatchesTheMaterialClasses)
-{
-    const std::vector<QJsonObject> classes = moonRayMaterialClasses();
-    ASSERT_FALSE(classes.empty()) << "no material classes in the embedded MoonRay manifest";
-
-    for (const MaterialSetting& setting : MaterialSettings::moonray()) {
-        std::size_t holders = 0;
-        for (const QJsonObject& node : classes) {
-            if (hasAttribute(node, setting.key)) {
-                ++holders;
-            }
-        }
-        if (setting.dwaBaseOnly) {
-            EXPECT_LT(holders, classes.size()) << setting.key << " is on every material class";
-        } else {
-            EXPECT_EQ(holders, classes.size()) << setting.key << " is missing from some material class";
-        }
-    }
-}

@@ -79,6 +79,9 @@ const char* const kDisplacedMaterial = "Displaced";
 const double kChangedMean = 0.01;
 // Two renders of the same scene with the same seed.
 const double kSameMean = 1e-3;
+// The region mean difference a probe's setting must make, well above what two renders of one scene
+// differ by.
+const double kProbeChangedMean = 5e-3;
 
 struct Frame {
     std::vector<float> rgba;
@@ -188,6 +191,303 @@ frameDifference(const Frame& a,
     return regionDifference(a, b, all);
 }
 
+// The pixels covering the world-space box from /World/Cam.
+Region
+boxRegion(const double box[6])
+{
+    Region region;
+    for (int corner = 0; corner < 8; ++corner) {
+        region.add(box[(corner & 1) ? 3 : 0], box[(corner & 2) ? 4 : 1], box[(corner & 4) ? 5 : 2]);
+    }
+
+    return region;
+}
+
+// The mean red of a block at the bottom middle of the frame, where only the floor is seen.
+double
+floorRed(const Frame& frame)
+{
+    double sum = 0.;
+    int count = 0;
+    for (int y = 1; y <= 4; ++y) {
+        for (int x = kWidth / 2 - 10; x <= kWidth / 2 + 10; ++x) {
+            sum += frame.rgba[((std::size_t)y * kWidth + (std::size_t)x) * 4];
+            ++count;
+        }
+    }
+
+    return sum / count;
+}
+
+enum class ProbeEffect {
+    // The render differs over the box.
+    Changes,
+    // The whole frame is darker.
+    Darkens,
+    // The floor shows the setting's value.
+    FloorReads,
+};
+
+// A scene in which one Cycles setting shows: prims added under /World and the shaders of
+// /World/Materials/Probe, which carries the setting.
+struct Probe {
+    const char* key;
+    const char* attribute;
+    const char* prims;
+    const char* shaders;
+    ProbeEffect effect;
+    double box[6];
+    double value;
+};
+
+const Probe kProbes[] = {
+    // A fully transparent veil between the lamp and the floor, which shadows the floor only when
+    // the veil's transparency does not reach shadow rays.
+    {
+        "use_transparent_shadow",
+        "bool config:cycles:use_transparent_shadow = 0",
+        R"(
+    def Mesh "Veil" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-6, 4, -6), (-6, 4, 4), (2, 4, 4), (2, 4, -6)]
+        rel material:binding = </World/Materials/Probe>
+    }
+)",
+        R"(
+            token outputs:cycles:surface.connect = </World/Materials/Probe/Veil.outputs:BSDF>
+            def Shader "Veil"
+            {
+                uniform token info:id = "cycles_transparent_bsdf"
+                color3f inputs:color = (1, 1, 1)
+                token outputs:BSDF
+            }
+)",
+        ProbeEffect::Darkens,
+        { 0., 0., 0., 0., 0., 0. },
+        0.,
+    },
+    // An emissive panel just above the floor: unsampled as a light, it lights the floor only where
+    // diffuse bounces happen to hit it, with other noise.
+    {
+        "emission_sampling_method",
+        "token config:cycles:emission_sampling_method = \"none\"",
+        R"(
+    def Mesh "Panel" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1, 1.2, 5), (1, 1.2, 5), (1, 1.2, 7), (-1, 1.2, 7)]
+        rel material:binding = </World/Materials/Probe>
+    }
+)",
+        R"(
+            token outputs:cycles:surface.connect = </World/Materials/Probe/Glow.outputs:Emission>
+            def Shader "Glow"
+            {
+                uniform token info:id = "cycles_emission"
+                color3f inputs:color = (1, 0.9, 0.8)
+                float inputs:strength = 5
+                token outputs:Emission
+            }
+)",
+        ProbeEffect::Changes,
+        { -3., 0., 3., 3., 1.2, 9. },
+        0.,
+    },
+    // A floor bumped steeply everywhere, seen at grazing angles, where uncorrected bumped normals
+    // reflect below the surface.
+    {
+        "use_bump_map_correction",
+        "bool config:cycles:use_bump_map_correction = 0",
+        R"(
+    over "Floor"
+    {
+        rel material:binding = </World/Materials/Probe>
+    }
+)",
+        R"(
+            token outputs:cycles:surface.connect = </World/Materials/Probe/Surface.outputs:BSDF>
+            def Shader "Position"
+            {
+                uniform token info:id = "cycles_geometry"
+                point3f outputs:Position
+            }
+            def Shader "Noise"
+            {
+                uniform token info:id = "cycles_noise_texture"
+                float inputs:scale = 4
+                point3f inputs:vector.connect = </World/Materials/Probe/Position.outputs:Position>
+                float outputs:Fac
+            }
+            def Shader "Bump"
+            {
+                uniform token info:id = "cycles_bump"
+                float inputs:strength = 1
+                float inputs:distance = 1
+                float inputs:height.connect = </World/Materials/Probe/Noise.outputs:Fac>
+                normal3f outputs:Normal
+            }
+            def Shader "Surface"
+            {
+                uniform token info:id = "cycles_principled_bsdf"
+                float inputs:roughness = 0.3
+                normal3f inputs:normal.connect = </World/Materials/Probe/Bump.outputs:Normal>
+                token outputs:BSDF
+            }
+)",
+        ProbeEffect::Changes,
+        { -20., 0., -20., 20., 0., 12. },
+        0.,
+    },
+    // A lit box of uniform fog: equiangular sampling picks other points along the rays through it.
+    {
+        "volume_sampling_method",
+        "token config:cycles:volume_sampling_method = \"equiangular\"",
+        R"(
+    def Cube "Fog" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        double size = 3
+        double3 xformOp:translate = (0, 1.5, 5)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        rel material:binding = </World/Materials/Probe>
+    }
+)",
+        R"(
+            token outputs:cycles:volume.connect = </World/Materials/Probe/Fog.outputs:Volume>
+            def Shader "Fog"
+            {
+                uniform token info:id = "cycles_principled_volume"
+                float inputs:density = 0.5
+                token outputs:Volume
+            }
+)",
+        ProbeEffect::Changes,
+        { -1.5, 0., 3.5, 1.5, 3., 6.5 },
+        0.,
+    },
+    // The same box with a density that varies in space, which Cycles steps through at a distance
+    // the step rate scales.
+    {
+        "volume_step_rate",
+        "float config:cycles:volume_step_rate = 8",
+        R"(
+    def Cube "Fog" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        double size = 3
+        double3 xformOp:translate = (0, 1.5, 5)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        rel material:binding = </World/Materials/Probe>
+    }
+)",
+        R"(
+            token outputs:cycles:volume.connect = </World/Materials/Probe/Fog.outputs:Volume>
+            def Shader "Position"
+            {
+                uniform token info:id = "cycles_geometry"
+                point3f outputs:Position
+            }
+            def Shader "Noise"
+            {
+                uniform token info:id = "cycles_noise_texture"
+                float inputs:scale = 2
+                point3f inputs:vector.connect = </World/Materials/Probe/Position.outputs:Position>
+                float outputs:Fac
+            }
+            def Shader "Fog"
+            {
+                uniform token info:id = "cycles_principled_volume"
+                float inputs:density.connect = </World/Materials/Probe/Noise.outputs:Fac>
+                token outputs:Volume
+            }
+)",
+        ProbeEffect::Changes,
+        { -1.5, 0., 3.5, 1.5, 3., 6.5 },
+        0.,
+    },
+    // A voxel grid scaled up three times: cubic interpolation reshapes the falloff at its edge.
+    {
+        "volume_interpolation_method",
+        "token config:cycles:volume_interpolation_method = \"cubic\"",
+        R"(
+    def Volume "Grid" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        double3 xformOp:translate = (1.5, 2, 4)
+        double3 xformOp:scale = (3, 3, 3)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        rel field:density = </World/Grid/density>
+        rel material:binding = </World/Materials/Probe>
+
+        def OpenVDBAsset "density"
+        {
+            asset filePath = @)" NATRON_TESTS_FIXTURES_DIR R"(/volume-sphere.0001.vdb@
+            token fieldName = "density"
+        }
+    }
+)",
+        R"(
+            token outputs:cycles:volume.connect = </World/Materials/Probe/Fog.outputs:Volume>
+            def Shader "Grid"
+            {
+                uniform token info:id = "cycles_attribute"
+                string inputs:attribute = "density"
+                float outputs:Fac
+            }
+            def Shader "Fog"
+            {
+                uniform token info:id = "cycles_principled_volume"
+                float inputs:density.connect = </World/Materials/Probe/Grid.outputs:Fac>
+                token outputs:Volume
+            }
+)",
+        ProbeEffect::Changes,
+        { -1.875, 0.5, 2.5, 1.125, 3.5, 5.5 },
+        0.,
+    },
+    // A floor that emits its material index, which Cycles takes from the pass id.
+    {
+        "pass_id",
+        "int config:cycles:pass_id = 3",
+        R"(
+    over "Floor"
+    {
+        rel material:binding = </World/Materials/Probe>
+    }
+)",
+        R"(
+            token outputs:cycles:surface.connect = </World/Materials/Probe/Glow.outputs:Emission>
+            def Shader "Info"
+            {
+                uniform token info:id = "cycles_object_info"
+                float outputs:material_index
+            }
+            def Shader "Glow"
+            {
+                uniform token info:id = "cycles_emission"
+                color3f inputs:color = (1, 1, 1)
+                float inputs:strength.connect = </World/Materials/Probe/Info.outputs:material_index>
+                token outputs:Emission
+            }
+)",
+        ProbeEffect::FloorReads,
+        { 0., 0., 0., 0., 0., 0. },
+        3.,
+    },
+};
+
+const int kProbeCount = (int)(sizeof(kProbes) / sizeof(kProbes[0]));
+
 double
 frameSum(const Frame& frame)
 {
@@ -277,6 +577,26 @@ protected:
                  << "        rel material:binding = </World/Materials/" << kDisplacedMaterial << ">\n    }\n";
         }
         text << "}\n";
+
+        return text.str();
+    }
+
+    // The fixture with the probe's prims and material, set up as layerText() does, with the setting
+    // on the material when authored is set.
+    static std::string probeLayer(const Probe& probe,
+                                  bool authored)
+    {
+        std::ostringstream text;
+        text << "#usda 1.0\n(\n    defaultPrim = \"World\"\n    metersPerUnit = 1\n    subLayers = [@" << kFixture << "@]\n)\n\n"
+             << "over \"World\"\n{\n    over \"ImportedBox\" (\n        active = false\n    )\n    {\n    }\n"
+             << probe.prims
+             << "    over \"Materials\"\n    {\n"
+             << "        over \"ImportedMoonRay\" (\n            active = false\n        )\n        {\n        }\n"
+             << "        def Material \"Probe\"\n        {\n";
+        if (authored) {
+            text << "            " << probe.attribute << "\n";
+        }
+        text << probe.shaders << "        }\n    }\n}\n";
 
         return text.str();
     }
@@ -446,6 +766,61 @@ TEST_F(USDRenderCyclesMaterialSettingsTest, TheCyclesTableHasEightSettings)
     EXPECT_EQ(8u, MaterialSettings::cycles().size());
 }
 
+class USDRenderCyclesMaterialSettingsProbeTest
+    : public USDRenderCyclesMaterialSettingsTest,
+      public ::testing::WithParamInterface<int> {
+};
+
+// Each setting renders its probe scene differently from Cycles' default, which hdCycles would not
+// do if it dropped or ignored the setting.
+TEST_P(USDRenderCyclesMaterialSettingsProbeTest, TheSettingReachesTheCyclesShader)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const Probe& probe = kProbes[GetParam()];
+    SCOPED_TRACE(probe.key);
+
+    Frame unset;
+    Frame set;
+    ASSERT_TRUE(render(probeLayer(probe, false), true, &unset));
+    ASSERT_TRUE(render(probeLayer(probe, true), true, &set));
+    EXPECT_TRUE(unset.message.empty()) << unset.message;
+    EXPECT_TRUE(set.message.empty()) << set.message;
+    switch (probe.effect) {
+    case ProbeEffect::Changes: {
+        const double changed = regionDifference(unset, set, boxRegion(probe.box));
+        std::cout << probe.key << ": region mean difference " << changed << ", whole frame " << frameDifference(unset, set) << std::endl;
+        EXPECT_GT(changed, kProbeChangedMean);
+        break;
+    }
+    case ProbeEffect::Darkens: {
+        const double before = frameSum(unset);
+        const double after = frameSum(set);
+        std::cout << probe.key << ": frame sum " << before << " unset, " << after << " set" << std::endl;
+        EXPECT_LT(after, 0.8 * before);
+        break;
+    }
+    case ProbeEffect::FloorReads:
+        EXPECT_NEAR(0., floorRed(unset), 0.05);
+        EXPECT_NEAR(probe.value, floorRed(set), 0.05);
+        break;
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(CyclesProbes, USDRenderCyclesMaterialSettingsProbeTest, ::testing::Range(0, kProbeCount));
+
+TEST_F(USDRenderCyclesMaterialSettingsTest, EveryCyclesSettingHasARenderCheck)
+{
+    for (const MaterialSetting& setting : MaterialSettings::cycles()) {
+        bool found = setting.key == "displacement_method";
+        for (int i = 0; i < kProbeCount && !found; ++i) {
+            found = setting.key == kProbes[i].key;
+        }
+        EXPECT_TRUE(found) << setting.key << " has no probe";
+    }
+}
+
 // With true displacement the plane's surface rises a unit, which moves its outline and shading;
 // with bump it stays where it was and only its shading tilts.
 TEST_F(USDRenderCyclesMaterialSettingsTest, TrueDisplacementRendersDifferentlyFromBump)
@@ -467,6 +842,25 @@ TEST_F(USDRenderCyclesMaterialSettingsTest, TrueDisplacementRendersDifferentlyFr
     const double region = regionDifference(bumped, moved, displacedRegion());
     std::cout << "displacement true vs bump: region mean difference " << region << ", whole frame " << frameDifference(bumped, moved) << std::endl;
     EXPECT_GT(region, kChangedMean);
+}
+
+// With no method authored, the MaterialX translation displaces a translated material's geometry.
+TEST_F(USDRenderCyclesMaterialSettingsTest, AnUnauthoredTranslatedDisplacementRendersAsTrue)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const std::map<std::string, std::vector<std::string>> none;
+    std::map<std::string, std::vector<std::string>> truth;
+    truth[kDisplacedMaterial].push_back("token config:cycles:displacement_method = \"true\"");
+
+    Frame unset;
+    Frame moved;
+    ASSERT_TRUE(render(layerText(none, true), true, &unset));
+    ASSERT_TRUE(render(layerText(truth, true), true, &moved));
+    const double region = regionDifference(unset, moved, displacedRegion());
+    std::cout << "unauthored vs true: region mean difference " << region << std::endl;
+    EXPECT_LT(region, kSameMean);
 }
 
 // A material whose setting is removed renders as it did before the setting was authored, both in

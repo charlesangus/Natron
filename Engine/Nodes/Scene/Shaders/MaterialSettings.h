@@ -79,10 +79,6 @@ struct MaterialSetting {
     double displayMinimum = 0.;
     bool hasDisplayMaximum = false;
     double displayMaximum = 1.;
-    // MoonRay only: the attribute is on DwaBaseMaterial and some other material classes but not
-    // on every one, so the class a setting reaches must be checked for it. False means every
-    // MoonRay material class has it.
-    bool dwaBaseOnly = false;
 };
 
 namespace MaterialSettings {

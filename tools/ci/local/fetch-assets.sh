@@ -294,8 +294,7 @@ LENSFUN_REF="$(pin_field lensfun commit)"
 # EXIV2_REF: Exiv2/exiv2 at the v0.28.9 tag (peeled commit), the latest 0.28
 # release. Linked statically like rawspeed, with its own stamp, into a directory
 # CI caches. Its dependencies, expat and zlib, are the image's shared libraries.
-EXIV2_REPO="https://github.com/Exiv2/exiv2.git"
-EXIV2_REF="b0859fc61fea5dedfc898aece6b15893ddf4314e"
+EXIV2_REF="$(pin_field exiv2 commit)"
 
 # ONNXRUNTIME_VERSION: the Microsoft.ML.OnnxRuntime NuGet package (the official
 # Linux x64 CPU build), downloaded prebuilt and checked against the sha256
@@ -412,6 +411,33 @@ LENSFUN_CMAKE_FLAGS=(
     -DINSTALL_HELPER_SCRIPTS=OFF
 )
 LENSFUN_DEP_GLIB="/usr/lib64/libglib-2.0.so"
+EXIV2_DEP_INCLUDE_DIR="/usr/local/include"
+EXIV2_DEP_ZLIB="/usr/local/lib/libz.so"
+EXIV2_CMAKE_FLAGS=(
+    -DCMAKE_BUILD_TYPE=Release
+    -DCMAKE_PREFIX_PATH=/usr/local
+    -DCMAKE_INSTALL_LIBDIR=lib
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+    -DBUILD_SHARED_LIBS=OFF
+    -DEXIV2_ENABLE_BMFF=ON
+    -DEXIV2_ENABLE_XMP=ON
+    -DEXIV2_ENABLE_EXTERNAL_XMP=OFF
+    -DEXIV2_ENABLE_PNG=ON
+    -DEXIV2_ENABLE_VIDEO=ON
+    -DEXIV2_ENABLE_INIH=OFF
+    -DEXIV2_ENABLE_BROTLI=OFF
+    -DEXIV2_ENABLE_NLS=OFF
+    -DEXIV2_ENABLE_WEBREADY=OFF
+    -DEXIV2_ENABLE_CURL=OFF
+    -DEXIV2_ENABLE_SSH=OFF
+    -DEXIV2_BUILD_EXIV2_COMMAND=OFF
+    -DEXIV2_BUILD_SAMPLES=OFF
+    -DEXIV2_BUILD_UNIT_TESTS=OFF
+    -DEXIV2_BUILD_DOC=OFF
+    -DEXIV2_TEAM_WARNINGS_AS_ERRORS=OFF
+    -DZLIB_INCLUDE_DIR="${EXIV2_DEP_INCLUDE_DIR}"
+    -DZLIB_LIBRARY="${EXIV2_DEP_ZLIB}"
+)
 
 rawspeed_config_cmake() {
     cat <<CONFIG
@@ -496,7 +522,8 @@ LENSFUN_WANT="lensfun=${LENSFUN_REF} ${LENSFUN_RECIPE}"
 
 EXIV2_PREFIX="${ASSETS_DIR}/exiv2"
 EXIV2_STAMP="${EXIV2_PREFIX}/.natron-exiv2-pin"
-EXIV2_WANT="exiv2=${EXIV2_REF} recipe=1"
+EXIV2_RECIPE="recipe=${ASSET_RECIPE_VERSION} image=${DEV_IMAGE_TAG} fetch=${FETCH_PY_DIGEST} flags=$(flags_digest "${EXIV2_CMAKE_FLAGS[@]}")"
+EXIV2_WANT="exiv2=${EXIV2_REF} ${EXIV2_RECIPE}"
 
 ONNXRUNTIME_PREFIX="${ASSETS_DIR}/onnxruntime"
 ONNXRUNTIME_STAMP="${ONNXRUNTIME_PREFIX}/.natron-onnxruntime-pin"
@@ -504,7 +531,7 @@ ONNXRUNTIME_RECIPE="recipe=${ASSET_RECIPE_VERSION} fetch=${FETCH_PY_DIGEST}"
 ONNXRUNTIME_WANT="onnxruntime=${ONNXRUNTIME_VERSION} sha256=${ONNXRUNTIME_SHA256} ${ONNXRUNTIME_RECIPE}"
 
 if [[ "${PRINT_RECIPE_KEY}" -eq 1 ]]; then
-    flags_digest "${PLUGINS_RECIPE}" "${RAWSPEED_RECIPE}" "${LENSFUN_RECIPE}" "${ONNXRUNTIME_RECIPE}"
+    flags_digest "${PLUGINS_RECIPE}" "${RAWSPEED_RECIPE}" "${LENSFUN_RECIPE}" "${EXIV2_RECIPE}" "${ONNXRUNTIME_RECIPE}"
     exit 0
 fi
 
@@ -548,10 +575,11 @@ if [[ "${CHECK_PINS}" -eq 1 ]]; then
 fi
 
 if [[ "${WRITE_STAMPS_ONLY}" -eq 1 ]]; then
-    mkdir -p "${PLUGINS_TARGET}" "${RAWSPEED_PREFIX}" "${LENSFUN_PREFIX}" "${ONNXRUNTIME_PREFIX}"
+    mkdir -p "${PLUGINS_TARGET}" "${RAWSPEED_PREFIX}" "${LENSFUN_PREFIX}" "${EXIV2_PREFIX}" "${ONNXRUNTIME_PREFIX}"
     echo "${PLUGINS_WANT}" > "${PLUGINS_STAMP}"
     echo "${RAWSPEED_WANT}" > "${RAWSPEED_STAMP}"
     echo "${LENSFUN_WANT}" > "${LENSFUN_STAMP}"
+    echo "${EXIV2_WANT}" > "${EXIV2_STAMP}"
     echo "${ONNXRUNTIME_WANT}" > "${ONNXRUNTIME_STAMP}"
     exit 0
 fi
@@ -580,6 +608,7 @@ if prune_stale_asset "${PLUGINS_TARGET}" "${PLUGINS_STAMP}" "${PLUGINS_WANT}"; t
 fi
 prune_stale_asset "${RAWSPEED_PREFIX}" "${RAWSPEED_STAMP}" "${RAWSPEED_WANT}" || true
 prune_stale_asset "${LENSFUN_PREFIX}" "${LENSFUN_STAMP}" "${LENSFUN_WANT}" || true
+prune_stale_asset "${EXIV2_PREFIX}" "${EXIV2_STAMP}" "${EXIV2_WANT}" || true
 prune_stale_asset "${ONNXRUNTIME_PREFIX}" "${ONNXRUNTIME_STAMP}" "${ONNXRUNTIME_WANT}" || true
 
 # Defined unconditionally (not just in the build branch below) so both the
@@ -1041,8 +1070,6 @@ fi
 #   CMAKE_INSTALL_LIBDIR=lib         -- not lib64, so the install layout is fixed.
 EXIV2_LIB="${EXIV2_PREFIX}/lib/libexiv2.a"
 EXIV2_CONFIG="${EXIV2_PREFIX}/lib/cmake/exiv2/exiv2Config.cmake"
-EXIV2_DEP_INCLUDE_DIR="/usr/local/include"
-EXIV2_DEP_ZLIB="/usr/local/lib/libz.so"
 
 if [ -f "${EXIV2_STAMP}" ] && [ "$(cat "${EXIV2_STAMP}")" = "${EXIV2_WANT}" ] \
     && [ -f "${EXIV2_LIB}" ] && [ -f "${EXIV2_CONFIG}" ]; then
@@ -1056,34 +1083,10 @@ else
     EXIV2_BUILD="${PLUGINS_SRC_DIR}/exiv2-build"
     EXIV2_STAGE="${EXIV2_PREFIX}.partial"
     mkdir -p "${PLUGINS_SRC_DIR}"
-    clone_at_ref "${EXIV2_REPO}" "${EXIV2_REF}" "${EXIV2_SRC}"
+    fetch_pin exiv2 "${EXIV2_SRC}"
 
     rm -rf "${EXIV2_BUILD}"
-    cmake -S "${EXIV2_SRC}" -B "${EXIV2_BUILD}" \
-        -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_PREFIX_PATH=/usr/local \
-        -DCMAKE_INSTALL_LIBDIR=lib \
-        -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-        -DBUILD_SHARED_LIBS=OFF \
-        -DEXIV2_ENABLE_BMFF=ON \
-        -DEXIV2_ENABLE_XMP=ON \
-        -DEXIV2_ENABLE_EXTERNAL_XMP=OFF \
-        -DEXIV2_ENABLE_PNG=ON \
-        -DEXIV2_ENABLE_VIDEO=ON \
-        -DEXIV2_ENABLE_INIH=OFF \
-        -DEXIV2_ENABLE_BROTLI=OFF \
-        -DEXIV2_ENABLE_NLS=OFF \
-        -DEXIV2_ENABLE_WEBREADY=OFF \
-        -DEXIV2_ENABLE_CURL=OFF \
-        -DEXIV2_ENABLE_SSH=OFF \
-        -DEXIV2_BUILD_EXIV2_COMMAND=OFF \
-        -DEXIV2_BUILD_SAMPLES=OFF \
-        -DEXIV2_BUILD_UNIT_TESTS=OFF \
-        -DEXIV2_BUILD_DOC=OFF \
-        -DEXIV2_TEAM_WARNINGS_AS_ERRORS=OFF \
-        -DZLIB_INCLUDE_DIR="${EXIV2_DEP_INCLUDE_DIR}" \
-        -DZLIB_LIBRARY="${EXIV2_DEP_ZLIB}" \
-        > /dev/null
+    cmake -S "${EXIV2_SRC}" -B "${EXIV2_BUILD}" "${EXIV2_CMAKE_FLAGS[@]}" > /dev/null
     cmake --build "${EXIV2_BUILD}" -j "$(nproc)"
 
     rm -rf "${EXIV2_STAGE}"

@@ -428,14 +428,18 @@ connectionTo(const TfToken& node,
         .Build();
 }
 
+// vdb_source as Natron authors it: the choice name, which hdMoonray maps to the enum's value.
+const VtValue kFromTexture(TfToken("from texture"));
+const VtValue kFromGeometry(TfToken("from OpenVdbGeometry"));
+
 // A MoonRay BaseVolume whose emission colour is an OpenVdbMap of the flames grid, of vdbSource and
 // naming geometry when it is not empty.
 HdContainerDataSourceHandle
-mapMaterial(int vdbSource,
+mapMaterial(const VtValue& vdbSource,
             const std::string& geometry)
 {
     TfTokenVector names = { TfToken("vdb_source"), TfToken("grid_name") };
-    std::vector<HdDataSourceBaseHandle> values = { parameterOf(VtValue(vdbSource)), parameterOf(VtValue(std::string("flames"))) };
+    std::vector<HdDataSourceBaseHandle> values = { parameterOf(vdbSource), parameterOf(VtValue(std::string("flames"))) };
     if (!geometry.empty()) {
         names.push_back(TfToken("openvdb_geometry"));
         values.push_back(parameterOf(VtValue(geometry)));
@@ -563,7 +567,7 @@ TEST(MoonRayVolumeFields, EachVolumeBoundToABoundVolumeMapGetsItsOwnCopy)
     const HdSceneIndexBaseRefPtr filter = MoonRayVolumeFields::New(scene);
     CopyRecorder recorder;
     filter->AddObserver(HdSceneIndexObserverPtr(&recorder));
-    addVolumes(scene, file, "density", mapMaterial(1, std::string()));
+    addVolumes(scene, file, "density", mapMaterial(kFromGeometry, std::string()));
 
     const SdfPath fireCopy = MoonRayVolumeFields::getBoundVolumeMaterialPath(kMaterial, kFire);
     const SdfPath smokeCopy = MoonRayVolumeFields::getBoundVolumeMaterialPath(kMaterial, kSmoke);
@@ -586,7 +590,7 @@ TEST(MoonRayVolumeFields, EachVolumeBoundToABoundVolumeMapGetsItsOwnCopy)
         ASSERT_TRUE(map.IsDefined()) << copy;
         EXPECT_EQ(VtValue(volumeCopy.first.GetString()), valueOf(map, "openvdb_geometry"));
         EXPECT_EQ(VtValue(std::string("flames")), valueOf(map, "grid_name"));
-        EXPECT_EQ(VtValue(1), valueOf(map, "vdb_source"));
+        EXPECT_EQ(kFromGeometry, valueOf(map, "vdb_source"));
         const HdMaterialNodeSchema volume = network.GetNodes().Get(nodeOf(copy, "Vol"));
         ASSERT_TRUE(volume.IsDefined());
         const HdMaterialConnectionVectorSchema emission = volume.GetInputConnections().Get(TfToken("emission_color"));
@@ -609,7 +613,7 @@ TEST(MoonRayVolumeFields, AGridChangeReDirtiesOnlyItsVolumesCopy)
     const HdSceneIndexBaseRefPtr filter = MoonRayVolumeFields::New(scene);
     CopyRecorder recorder;
     filter->AddObserver(HdSceneIndexObserverPtr(&recorder));
-    addVolumes(scene, file, "density", mapMaterial(1, std::string()));
+    addVolumes(scene, file, "density", mapMaterial(kFromGeometry, std::string()));
     const SdfPath fireCopy = MoonRayVolumeFields::getBoundVolumeMaterialPath(kMaterial, kFire);
     const SdfPath smokeCopy = MoonRayVolumeFields::getBoundVolumeMaterialPath(kMaterial, kSmoke);
 
@@ -642,10 +646,10 @@ TEST(MoonRayVolumeFields, AMaterialThatLosesItsBoundVolumeMapLosesItsCopies)
     const HdSceneIndexBaseRefPtr filter = MoonRayVolumeFields::New(scene);
     CopyRecorder recorder;
     filter->AddObserver(HdSceneIndexObserverPtr(&recorder));
-    addVolumes(scene, file, "density", mapMaterial(1, std::string()));
+    addVolumes(scene, file, "density", mapMaterial(kFromGeometry, std::string()));
 
     recorder.clear();
-    scene->AddPrims({ { kMaterial, HdPrimTypeTokens->material, mapMaterial(0, std::string()) } });
+    scene->AddPrims({ { kMaterial, HdPrimTypeTokens->material, mapMaterial(kFromTexture, std::string()) } });
     EXPECT_TRUE(contains(recorder.removed, MoonRayVolumeFields::getBoundVolumeMaterialPath(kMaterial, kFire)));
     EXPECT_TRUE(contains(recorder.removed, MoonRayVolumeFields::getBoundVolumeMaterialPath(kMaterial, kSmoke)));
     EXPECT_EQ(kMaterial, materialOf(filter, kFire));
@@ -654,7 +658,7 @@ TEST(MoonRayVolumeFields, AMaterialThatLosesItsBoundVolumeMapLosesItsCopies)
 }
 
 class MoonRayVolumeFieldsNoBoundVolumeMap
-    : public ::testing::TestWithParam<std::pair<int, std::string>> {
+    : public ::testing::TestWithParam<std::pair<VtValue, std::string>> {
 };
 
 TEST_P(MoonRayVolumeFieldsNoBoundVolumeMap, LeavesTheVolumeAndItsMaterialAlone)
@@ -681,4 +685,4 @@ TEST_P(MoonRayVolumeFieldsNoBoundVolumeMap, LeavesTheVolumeAndItsMaterialAlone)
 // A map reading its texture, and one naming its geometry, which hdMoonray resolves itself.
 INSTANTIATE_TEST_CASE_P(MoonRayVolumeFields,
                         MoonRayVolumeFieldsNoBoundVolumeMap,
-                        ::testing::Values(std::make_pair(0, std::string()), std::make_pair(1, std::string("/Fire"))));
+                        ::testing::Values(std::make_pair(kFromTexture, std::string()), std::make_pair(kFromGeometry, std::string("/Fire"))));

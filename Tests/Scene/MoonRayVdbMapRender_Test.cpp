@@ -33,6 +33,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -270,6 +271,19 @@ saveForReview(const RenderedPlane& plane,
     std::cout << "[ render ] saved " << base << ".exr and .png" << std::endl;
 }
 
+// GeoToUSD binds every grid of the file as a field and MoonRay renders no temperature field, so the
+// render reports that one skipped even though the map samples it; any other warning is a failure.
+void
+expectOnlyTheTemperatureSkip(const std::string& warning)
+{
+    const std::string skipped = std::string(kVolume) + " (temperature)";
+    std::istringstream lines(warning);
+    std::string line;
+    while (std::getline(lines, line)) {
+        EXPECT_NE(std::string::npos, line.find(skipped)) << warning;
+    }
+}
+
 // The volume shows at centre, the projection of its centre (cx, cy) in pixels, and glows on the +x
 // half of its density and nowhere else.
 void
@@ -452,7 +466,7 @@ TEST_F(MoonRayVdbMapRenderTest, ABoundVolumeMapGlowsAlignedWithAMovedVolume)
     MoonRayRender rendered;
     ASSERT_TRUE(render(&rendered));
     saveForReview(rendered.rgba, "bound-volume-moved");
-    EXPECT_TRUE(rendered.warning.empty()) << rendered.warning;
+    expectOnlyTheTemperatureSkip(rendered.warning);
     expectEmissionOnTheHotHalf(rendered.rgba, 0.5 * kFrame + kMoveX * kPixelsPerUnit, 0.5 * kFrame + kMoveY * kPixelsPerUnit);
 }
 
@@ -482,7 +496,7 @@ TEST_F(MoonRayVdbMapRenderTest, MovingTheVolumeMovesTheBoundVolumeMapsGlow)
     MoonRayRender moved;
     ASSERT_TRUE(render(&moved));
     saveForReview(moved.rgba, "bound-volume-edited");
-    EXPECT_TRUE(moved.warning.empty()) << moved.warning;
+    expectOnlyTheTemperatureSkip(moved.warning);
     expectEmissionOnTheHotHalf(moved.rgba, 0.5 * kFrame + kMoveX * kPixelsPerUnit, 0.5 * kFrame + kMoveY * kPixelsPerUnit);
 }
 
@@ -503,6 +517,6 @@ TEST_F(MoonRayVdbMapRenderTest, AGraphVdbThroughABuilderInputGlows)
     MoonRayRender rendered;
     ASSERT_TRUE(render(&rendered));
     saveForReview(rendered.rgba, "graph-vdb");
-    EXPECT_TRUE(rendered.warning.empty()) << rendered.warning;
+    expectOnlyTheTemperatureSkip(rendered.warning);
     expectEmissionOnTheHotHalf(rendered.rgba, 0.5 * kFrame, 0.5 * kFrame);
 }

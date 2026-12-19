@@ -49,13 +49,14 @@ NATRON_NAMESPACE_ENTER
  * multiplies the emission grid away. The bindings and the material exist only in MoonRay's render
  * index. Fields whose files cannot be read are left as they are.
  *
- * An OpenVdbMap whose vdb_source is 1 ("from OpenVdbGeometry") and whose openvdb_geometry is
- * neither set nor connected samples the volume its material is bound to. hdMoonray builds a
- * material's shaders once, for the first geometry that asks, so each volume bound to a material
- * holding such a map is bound instead to its own copy, at getBoundVolumeMaterialPath(), whose
- * maps name the volume's prim path in openvdb_geometry; hdMoonray resolves that path to the
- * volume's VdbGeometry, and so to its file, grids and transform. The copy's nodes are renamed
- * under the copy, as hdMoonray names its shaders by node path.
+ * An OpenVdbMap whose vdb_source is "from OpenVdbGeometry" (or its value, 1) and whose
+ * openvdb_geometry is neither set nor connected samples the volume its material is bound to.
+ * hdMoonray builds a material's shaders once, for the first geometry that asks, so each volume
+ * bound to a material holding such a map is bound instead to its own copy, at
+ * getBoundVolumeMaterialPath(), whose maps name the volume's prim path in openvdb_geometry;
+ * hdMoonray resolves that path to the volume's VdbGeometry, and so to its file, grids and
+ * transform. The copy's nodes are renamed under the copy, as hdMoonray names its shaders by node
+ * path.
  **/
 namespace MoonRayVolumeFields {
 const PXR_NS::SdfPath& getEmissionMaterialPath();

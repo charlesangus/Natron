@@ -212,6 +212,22 @@ namespace {
         return false;
     }
 
+    // Natron authors a MoonRay enum by its choice name, which hdMoonray maps to the value; a number
+    // is the value itself.
+    bool
+    readsFromVdbGeometry(const VtValue& source)
+    {
+        static const std::string kFromGeometry("from OpenVdbGeometry");
+        if (source.IsHolding<TfToken>()) {
+            return source.UncheckedGet<TfToken>().GetString() == kFromGeometry;
+        }
+        if (source.IsHolding<std::string>()) {
+            return source.UncheckedGet<std::string>() == kFromGeometry;
+        }
+
+        return source.CanCast<int>() && (VtValue::Cast<int>(source).UncheckedGet<int>() == 1);
+    }
+
     bool
     isBoundVolumeMap(const HdMaterialNodeSchema& node)
     {
@@ -221,8 +237,7 @@ namespace {
         if (!identifier || (identifier->GetTypedValue(0.f) != kOpenVdbMap)) {
             return false;
         }
-        const VtValue source = parameterValue(node, kVdbSource);
-        if (!source.CanCast<int>() || (VtValue::Cast<int>(source).UncheckedGet<int>() != 1)) {
+        if (!readsFromVdbGeometry(parameterValue(node, kVdbSource))) {
             return false;
         }
         if (!isUnset(parameterValue(node, getVdbGeometryToken()))) {

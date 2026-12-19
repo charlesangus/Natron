@@ -240,7 +240,7 @@ Gui::loadStyleSheet()
             qApp->setStyleSheet(content);
         }
     } else {
-        Dialogs::errorDialog( tr("Stylesheet").toStdString(), tr("Failure to load stylesheet file ").toStdString() + qss.fileName().toStdString() );
+        Notifications::error(tr("Stylesheet").toStdString(), tr("Failure to load stylesheet file ").toStdString() + qss.fileName().toStdString());
     }
 } // Gui::loadStyleSheet
 
@@ -1285,7 +1285,7 @@ Gui::hostLiveSession()
     dialog.rememberChoices();
     QString error;
     if (!app->hostLiveSession(dialog.getBindAddress(), dialog.getPort(), dialog.getDisplayName(), &error)) {
-        Dialogs::errorDialog(tr("Host Live Session").toStdString(), error.toStdString());
+        Notifications::error(tr("Host Live Session").toStdString(), error.toStdString());
     }
 }
 

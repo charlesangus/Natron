@@ -1154,7 +1154,7 @@ promoteToProjectNow(const KnobIPtr& knob,
 {
     std::string error;
     if (!RFV::canPromoteToProject(knob, &error)) {
-        Dialogs::errorDialog(KnobGui::tr("Add to project variables").toStdString(), error);
+        Notifications::error(KnobGui::tr("Add to project variables").toStdString(), error);
 
         return;
     }
@@ -1167,7 +1167,7 @@ promoteToProjectNow(const KnobIPtr& knob,
         command->redo();
     }
     if (!command->getProjectVariable()) {
-        Dialogs::errorDialog(KnobGui::tr("Add to project variables").toStdString(), command->getError());
+        Notifications::error(KnobGui::tr("Add to project variables").toStdString(), command->getError());
     }
 }
 

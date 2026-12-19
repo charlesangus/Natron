@@ -2192,7 +2192,7 @@ TabWidget::onTabScriptNameChanged(PanelWidget* tab,
 
     std::string paneName = objectName_mt_safe().toStdString();
     if ( NATRON_PYTHON_NAMESPACE::isKeyword(newName) ) {
-        Dialogs::errorDialog(paneName, newName + " is a Python keyword");
+        Notifications::error(paneName, newName + " is a Python keyword");
 
         return;
     }

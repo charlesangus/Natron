@@ -57,6 +57,9 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
+#include "Engine/Nodes/Scene/USDCamera.h"
+#include "Engine/Nodes/Scene/USDLensDistortion.h"
+#include "Engine/Nodes/Transform/LensModelParams.h"
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
 #include "Serialization/NodeSerialization.h"
@@ -296,6 +299,23 @@ readExemptions()
     return list;
 }
 
+// USDCamera and USDLensDistortion build the lens model knobs from the same table as
+// LensDistortion and must keep its names and labels, so they share its exemptions.
+std::string
+exemptionOwner(const std::string& owner, const std::string& name)
+{
+    if (owner != PLUGINID_NATRON_USDCAMERA && owner != PLUGINID_NATRON_USDLENSDISTORTION) {
+        return owner;
+    }
+    for (const LensModelParams::ParamDef& def : LensModelParams::paramDefs()) {
+        if (name == def.name) {
+            return "LensDistortion";
+        }
+    }
+
+    return owner;
+}
+
 std::string
 quoted(const std::string& s)
 {
@@ -433,7 +453,7 @@ TEST_F(KnobLabelsTest, LabelsMatchScriptNames)
     std::ostringstream report;
     std::size_t unexempted = 0;
     for (const Mismatch& m : mismatches) {
-        const std::map<std::string, std::size_t>::const_iterator it = index.find(exemptionKey(m.owner, m.name));
+        const std::map<std::string, std::size_t>::const_iterator it = index.find(exemptionKey(exemptionOwner(m.owner, m.name), m.name));
         if (it != index.end()) {
             exemptions[it->second].used = true;
             continue;

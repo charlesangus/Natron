@@ -264,6 +264,7 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPeak.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoCopyToPoints.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/ShaderParameter.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDLensDistortion.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDMaterialBuilder.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDShaderTweak.md
 )
@@ -363,6 +364,11 @@ install(FILES ${NatronEngine_VOLUME_GLSLFX} DESTINATION Resources/usd/natronLive
 set(NatronEngine_GEO_LAYER_PLUGINFO ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/plugInfo.json)
 configure_file(${NatronEngine_GEO_LAYER_PLUGINFO} ${CMAKE_BINARY_DIR}/Resources/usd/natronGeo/plugInfo.json COPYONLY)
 install(FILES ${NatronEngine_GEO_LAYER_PLUGINFO} DESTINATION Resources/usd/natronGeo)
+set(NatronEngine_LENS_PLUGINFO ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/lens/plugInfo.json)
+set(NatronEngine_LENS_SCHEMA ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/lens/generatedSchema.usda)
+configure_file(${NatronEngine_LENS_PLUGINFO} ${CMAKE_BINARY_DIR}/Resources/usd/natronLens/plugInfo.json COPYONLY)
+configure_file(${NatronEngine_LENS_SCHEMA} ${CMAKE_BINARY_DIR}/Resources/usd/natronLens/generatedSchema.usda COPYONLY)
+install(FILES ${NatronEngine_LENS_PLUGINFO} ${NatronEngine_LENS_SCHEMA} DESTINATION Resources/usd/natronLens)
 
 # Serves live textures to OIIO in the Cycles delegate and in MoonRay's execComp, found at run time from
 # <bin>/../lib/oiio (SceneCaches::registerLiveTextures). A separate library as execComp loads it too.

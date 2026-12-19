@@ -1,0 +1,96 @@
+#usda 1.0
+(
+    "WARNING: THIS FILE IS HAND-MAINTAINED IN STEP WITH plugInfo.json. The parameters: attributes mirror LensModelParams::paramDefs()."
+)
+
+class NatronLens "NatronLens" (
+    customData = {
+        string userDocBrief = """A camera lens: the parametric distortion model a camera was solved with, over the camera's full aperture."""
+    }
+)
+{
+    uniform token model = "none" (
+        allowedTokens = ["nuke", "pfbarrel", "3declassic", "3deanamorphic6", "3defisheye8", "3deradial4", "3deanamorphic4", "panotools", "none"]
+        customData = {
+            string userDocBrief = """The distortion model; none when the lens has no parametric form."""
+        }
+    )
+    float parameters:k1 = 0
+    float parameters:k2 = 0
+    float2 parameters:center = (0, 0)
+    float parameters:anamorphicSqueeze = 1
+    float2 parameters:asymmetricDistortion = (0, 0)
+    float parameters:pfC3 = 0
+    float parameters:pfC5 = 0
+    float2 parameters:pfP = (0.5, 0.5)
+    float parameters:pfSqueeze = 1
+    float parameters:tde4_field_of_view_xa_unit = 0
+    float parameters:tde4_field_of_view_ya_unit = 0
+    float parameters:tde4_field_of_view_xb_unit = 1
+    float parameters:tde4_field_of_view_yb_unit = 1
+    float parameters:tde4_focal_length_cm = 1
+    float parameters:tde4_custom_focus_distance_cm = 100
+    float parameters:tde4_filmback_width_cm = 0.8
+    float parameters:tde4_filmback_height_cm = 0.6
+    float parameters:tde4_lens_center_offset_x_cm = 0
+    float parameters:tde4_lens_center_offset_y_cm = 0
+    float parameters:tde4_pixel_aspect = 1
+    float parameters:tde4_Distortion = 0
+    float parameters:tde4_Anamorphic_Squeeze = 1
+    float parameters:tde4_Curvature_X = 0
+    float parameters:tde4_Curvature_Y = 0
+    float parameters:tde4_Quartic_Distortion = 0
+    float parameters:tde4_Distortion_Degree_2 = 0
+    float parameters:tde4_U_Degree_2 = 0
+    float parameters:tde4_V_Degree_2 = 0
+    float parameters:tde4_Quartic_Distortion_Degree_4 = 0
+    float parameters:tde4_U_Degree_4 = 0
+    float parameters:tde4_V_Degree_4 = 0
+    float parameters:tde4_Phi_Cylindric_Direction = 0
+    float parameters:tde4_B_Cylindric_Bending = 0
+    float parameters:tde4_Cx02_Degree_2 = 0
+    float parameters:tde4_Cy02_Degree_2 = 0
+    float parameters:tde4_Cx22_Degree_2 = 0
+    float parameters:tde4_Cy22_Degree_2 = 0
+    float parameters:tde4_Cx04_Degree_4 = 0
+    float parameters:tde4_Cy04_Degree_4 = 0
+    float parameters:tde4_Cx24_Degree_4 = 0
+    float parameters:tde4_Cy24_Degree_4 = 0
+    float parameters:tde4_Cx44_Degree_4 = 0
+    float parameters:tde4_Cy44_Degree_4 = 0
+    float parameters:tde4_Cx06_Degree_6 = 0
+    float parameters:tde4_Cy06_Degree_6 = 0
+    float parameters:tde4_Cx26_Degree_6 = 0
+    float parameters:tde4_Cy26_Degree_6 = 0
+    float parameters:tde4_Cx46_Degree_6 = 0
+    float parameters:tde4_Cy46_Degree_6 = 0
+    float parameters:tde4_Cx66_Degree_6 = 0
+    float parameters:tde4_Cy66_Degree_6 = 0
+    float parameters:tde4_Lens_Rotation = 0
+    float parameters:tde4_Squeeze_X = 1
+    float parameters:tde4_Squeeze_Y = 1
+    float parameters:tde4_Degree_6 = 0
+    float parameters:tde4_Degree_8 = 0
+    float parameters:pt_a = 0
+    float parameters:pt_b = 0
+    float parameters:pt_c = 0
+    float parameters:pt_d = 0
+    float parameters:pt_e = 0
+    float parameters:pt_g = 0
+    float parameters:pt_t = 0
+    uniform bool useCameraIntrinsics = 0 (
+        customData = {
+            string userDocBrief = """For the 3DE models: take the focal length, filmback, lens centre offset and focus distance from the camera instead of the stored parameters."""
+        }
+    )
+    uniform int2 referenceSize = (0, 0) (
+        customData = {
+            string userDocBrief = """The format, in pixels, that the lens spans: the camera's full aperture."""
+        }
+    )
+    uniform float pixelAspectRatio = 1 (
+        customData = {
+            string userDocBrief = """The pixel aspect ratio of referenceSize."""
+        }
+    )
+}

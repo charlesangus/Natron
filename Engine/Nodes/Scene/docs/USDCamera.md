@@ -42,6 +42,28 @@ an expression) authors a time sample at every frame of the project range, at
 timecode `frame x timeCodesPerSecond / project fps`; the layer's
 time codes per second are the project frame rate.
 
+## Lens Distortion
+
+The Lens Distortion group authors a lens on the camera. With Lens Distortion
+(`lensDistortion`, default off) off, no lens is authored. With it on, the node
+defines a `NatronLens` prim named Lens Name (`lensName`, default `lens`) under the
+camera and makes it the only target of the camera's `natron:lenses`, replacing any
+other the layer authors. Nodes that render through the camera can apply it.
+
+Model (`model`) chooses the distortion model and shows only the parameter knobs that
+model uses, under the same script names, labels and defaults as LensDistortion's.
+Use Camera Intrinsics (`useCameraIntrinsics`) lets a 3DE model take its focal length,
+filmback, lens-centre offset and focus distance from the camera. Reference Size
+(`referenceSize`, default 0 by 0) is the size in pixels of the camera's full aperture
+the lens was solved for, with Pixel Aspect Ratio (`pixelAspectRatio`, default 1); a
+Reference Size whose aspect differs from the aperture's warns where the lens is read.
+
+A parameter knob that is animated (keyframes or an expression) is written as a time
+sample at every frame of the project range, like the camera's own knobs; any other is
+written as a single value. Model, Use Camera Intrinsics, Reference Size and Pixel
+Aspect Ratio are not animatable. A Lens Name that is not a prim name, or that names a
+prim of another type under the camera, sets a node error.
+
 A Prim Path that is not an absolute prim path sets a node error and the scene
 action fails.
 

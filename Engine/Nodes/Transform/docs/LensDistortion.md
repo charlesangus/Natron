@@ -32,6 +32,21 @@ Filtering uses the model's analytic Jacobian, so strong distortion is filtered b
 scale. openfx-misc used an identity Jacobian. The impulse filter, and draft renders, skip it and
 take the nearest pixel.
 
+The Scene input takes a scene and gives no image. `modelSource` (Model Source) chooses where the
+model comes from: Knobs, the default, uses the Model knob and the parameters below it; Scene reads
+the lens of a camera of the Scene input at each frame, over the reference format. `camera` (Camera)
+lists the cameras of the Scene input and sets Camera Path to the one picked; with Camera Path empty,
+the first camera is used. `lens` (Lens) picks which lens of that camera is read: Default is the
+camera's first lens, None distorts nothing and passes the Source through, and a lens added to the
+camera appears by name.
+
+With Model Source set to Scene the Model knob and the parameters are disabled and show the scene's
+values at the current frame, so the shown values follow the timeline. A knob that is keyed or has
+an expression keeps its keys or expression and does not show the scene's value. Switching back to
+Knobs makes the knobs editable again with the values they showed. The node warns when the Scene
+input is not connected or has no camera, when Camera Path names no camera, and when the chosen lens
+no longer exists on the camera (a dangling Lens); the Source then passes through unchanged.
+
 Choosing a PFBarrel `.pfb` file sets C3, C5, Center and Squeeze from it. A file with several keys
 sets keyframes, each with its own values. openfx-misc gave every key the first key's values and
 left Squeeze alone. 3DE and PFBarrel honour a format whose origin is not (0,0).

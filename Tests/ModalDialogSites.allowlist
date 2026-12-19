@@ -1,22 +1,23 @@
 # Remaining call sites of the blocking message dialogs: Dialogs::errorDialog/warningDialog/informationDialog,
 # the same calls on an app or Gui object, and the static QMessageBox::critical/warning/information.
-# Format: relative/path: expected-count: reason
-# The count is per file, so edits that move a call do not matter. Engine and background code posts
+# Format: relative/path: kind=count [kind=count ...]: reason
+# Kinds are errorDialog, warningDialog, informationDialog and QMessageBox::critical/warning/information. Counts are per
+# file and kind, so edits that move a call do not matter but swapping one kind for another does. Engine and background code posts
 # through Notifications:: instead; a new entry needs a reason that a notification would not be seen
 # or would be wrong.
 
-Engine/AppManager.cpp: 8: Dialogs::* forwarders to the top-level instance (6) and the instance-teardown errors (2), where the instance is removed right after and a notification would be lost
-Gui/GuiAppInstance.cpp: 7: GuiAppInstance::*Dialog forwarders to Gui (6) and the render-start error shown over the modal render dialog (1)
+Engine/AppManager.cpp: errorDialog=4 warningDialog=2 informationDialog=2: Dialogs::* forwarders to the top-level instance (6) and the instance-teardown errors (2), where the instance is removed right after and a notification would be lost
+Gui/GuiAppInstance.cpp: errorDialog=3 warningDialog=2 informationDialog=2: GuiAppInstance::*Dialog forwarders to Gui (6) and the render-start error shown over the modal render dialog (1)
 
-Gui/AddKnobDialog.cpp: 7: raised from inside a modal dialog, where a notification would not be seen
-Gui/ExportGroupTemplateDialog.cpp: 4: raised from inside a modal dialog, where a notification would not be seen
-Gui/ManageUserParamsDialog.cpp: 2: raised from inside a modal dialog, where a notification would not be seen
-Gui/NewLayerDialog.cpp: 1: raised from inside a modal dialog, where a notification would not be seen
-Gui/EditScriptDialog.cpp: 1: help the user asked for from inside a modal dialog
-Gui/SequenceFileDialog.cpp: 2: folder-creation warnings raised from inside the modal file dialog
-Gui/GuiApplicationManager10.cpp: 1: startup error shown before the main window exists, so there is no notification centre to show it
-Gui/KnobGui.cpp: 1: one call site also reached from inside ManageUserParamsDialog, which is modal
-Gui/DockablePanel.cpp: 1: plug-in help the user asked for; the dialog is the answer
-Gui/ForegroundTaskDialog.cpp: 1: failure of a task the user waited on behind an application-modal dialog
-Gui/PyGlobalGui.h: 3: Python API; a script that asks for a dialog blocks on purpose, App.notify is the non-blocking form
-Gui/FileTypeMainWindow_win.cpp: 2: Windows-only registry file-type dialog, not built on Linux
+Gui/AddKnobDialog.cpp: errorDialog=7: raised from inside a modal dialog, where a notification would not be seen
+Gui/ExportGroupTemplateDialog.cpp: errorDialog=4: raised from inside a modal dialog, where a notification would not be seen
+Gui/ManageUserParamsDialog.cpp: errorDialog=1 warningDialog=1: raised from inside a modal dialog, where a notification would not be seen
+Gui/NewLayerDialog.cpp: errorDialog=1: raised from inside a modal dialog, where a notification would not be seen
+Gui/EditScriptDialog.cpp: informationDialog=1: help the user asked for from inside a modal dialog
+Gui/SequenceFileDialog.cpp: QMessageBox::warning=2: folder-creation warnings raised from inside the modal file dialog
+Gui/GuiApplicationManager10.cpp: QMessageBox::critical=1: startup error shown before the main window exists, so there is no notification centre to show it
+Gui/KnobGui.cpp: errorDialog=1: one call site also reached from inside ManageUserParamsDialog, which is modal
+Gui/DockablePanel.cpp: informationDialog=1: plug-in help the user asked for; the dialog is the answer
+Gui/ForegroundTaskDialog.cpp: errorDialog=1: failure of a task the user waited on behind an application-modal dialog
+Gui/PyGlobalGui.h: errorDialog=1 warningDialog=1 informationDialog=1: Python API; a script that asks for a dialog blocks on purpose, App.notify is the non-blocking form
+Gui/FileTypeMainWindow_win.cpp: QMessageBox::warning=2: Windows-only registry file-type dialog, not built on Linux

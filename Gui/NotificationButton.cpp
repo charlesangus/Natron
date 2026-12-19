@@ -54,7 +54,7 @@ const int kStatusMessageTimeoutMs = 8000;
 // render or load thread does not flood the event loop with redraws.
 const int kRefreshIntervalMs = 100;
 
-const char* const kButtonIconPath = NATRON_ICONS_PATH "lucide/info.svg";
+const char* const kButtonIconPath = NATRON_ICONS_PATH "lucide/bell.svg";
 
 QColor
 severityColor(NotificationSeverityEnum severity)

@@ -54,14 +54,25 @@ trim(const std::string& s)
     return s.substr(first, last - first + 1);
 }
 
-// Counts the calls to the blocking message dialogs on one line. A definition such as
-// "Dialogs::errorDialog(const std::string & title," has a parameter list, not arguments, and is skipped.
-int
-countModalCalls(const std::string& rawLine)
-{
-    static const std::regex dialogCall("(Dialogs::|->|\\.)(error|warning|information)Dialog\\s*\\(\\s*(const\\s)?");
-    static const std::regex messageBoxCall("QMessageBox::(critical|warning|information)\\s*\\(");
+typedef std::map<std::string, int> KindCounts;
 
+// Lists the blocking message dialog calls on one line, one kind name per call ("errorDialog",
+// "QMessageBox::critical", ...). The dialog name needs a word boundary before it, so "onErrorDialog(" and
+// "_errorDialogShown" never match, and any qualifier (Dialogs::, Gui::, ->, .) or none is accepted. A definition or
+// declaration has a parameter list, not arguments, so "(const ..." and "void [Class::]name(" are skipped.
+std::vector<std::string>
+modalCallKinds(const std::string& rawLine)
+{
+    static const std::regex dialogCall("\\b(error|warning|information)Dialog\\s*\\(\\s*(const\\s)?");
+    static const std::regex messageBoxCall("QMessageBox::(critical|warning|information)\\s*\\(");
+    static const std::regex returnsVoid("\\bvoid\\s*$");
+    static const std::regex classQualifier("(\\w+::)*$");
+
+    std::vector<std::string> kinds;
+    // std::regex is slow in unoptimised builds, and nearly every line lacks both needles.
+    if (rawLine.find("Dialog") == std::string::npos && rawLine.find("QMessageBox::") == std::string::npos) {
+        return kinds;
+    }
     std::string line = rawLine;
     const std::size_t comment = line.find("//");
     if (comment != std::string::npos) {
@@ -69,20 +80,30 @@ countModalCalls(const std::string& rawLine)
     }
     const std::string stripped = trim(line);
     if (stripped.empty() || stripped[0] == '*' || stripped.compare(0, 2, "/*") == 0) {
-        return 0;
+        return kinds;
     }
 
-    int count = 0;
     for (std::sregex_iterator it(line.begin(), line.end(), dialogCall), end; it != end; ++it) {
-        if (!(*it)[3].matched) {
-            ++count;
+        if ((*it)[2].matched) {
+            continue;
         }
+        const std::string before = std::regex_replace(line.substr(0, it->position(0)), classQualifier, "");
+        if (std::regex_search(before, returnsVoid)) {
+            continue;
+        }
+        kinds.push_back((*it)[1].str() + "Dialog");
     }
     for (std::sregex_iterator it(line.begin(), line.end(), messageBoxCall), end; it != end; ++it) {
-        ++count;
+        kinds.push_back("QMessageBox::" + (*it)[1].str());
     }
 
-    return count;
+    return kinds;
+}
+
+int
+countModalCalls(const std::string& rawLine)
+{
+    return (int)modalCallKinds(rawLine).size();
 }
 
 bool
@@ -93,10 +114,10 @@ isCppSource(const fs::path& path)
     return ext == ".cpp" || ext == ".h" || ext == ".hpp" || ext == ".mm";
 }
 
-std::map<std::string, int>
+std::map<std::string, KindCounts>
 scanSources(const fs::path& root)
 {
-    std::map<std::string, int> counts;
+    std::map<std::string, KindCounts> counts;
     for (const char* dirName : kScannedDirs) {
         const fs::path dir = root / dirName;
         if (!fs::is_directory(dir)) {
@@ -108,12 +129,14 @@ scanSources(const fs::path& root)
             }
             std::ifstream in(entry.path());
             std::string line;
-            int fileCount = 0;
+            KindCounts fileCounts;
             while (std::getline(in, line)) {
-                fileCount += countModalCalls(line);
+                for (const std::string& kind : modalCallKinds(line)) {
+                    ++fileCounts[kind];
+                }
             }
-            if (fileCount > 0) {
-                counts[fs::relative(entry.path(), root).generic_string()] = fileCount;
+            if (!fileCounts.empty()) {
+                counts[fs::relative(entry.path(), root).generic_string()] = fileCounts;
             }
         }
     }
@@ -122,11 +145,11 @@ scanSources(const fs::path& root)
 }
 
 struct AllowEntry {
-    int count = 0;
+    KindCounts counts;
     std::string reason;
 };
 
-// Lines are "relative/path: count: reason"; blank lines and lines starting with '#' are ignored.
+// Lines are "relative/path: kind=count kind=count: reason"; blank lines and lines starting with '#' are ignored.
 std::map<std::string, AllowEntry>
 loadAllowlist(const fs::path& file, std::vector<std::string>* problems)
 {
@@ -149,16 +172,25 @@ loadAllowlist(const fs::path& file, std::vector<std::string>* problems)
         const std::size_t first = text.find(": ");
         const std::size_t second = first == std::string::npos ? std::string::npos : text.find(": ", first + 2);
         if (second == std::string::npos) {
-            problems->push_back(where + "expected 'path: count: reason'");
+            problems->push_back(where + "expected 'path: kind=count ...: reason'");
             continue;
         }
         AllowEntry entry;
         const std::string countText = trim(text.substr(first + 2, second - first - 2));
-        if (countText.empty() || countText.find_first_not_of("0123456789") != std::string::npos) {
-            problems->push_back(where + "count is not a number");
+        std::istringstream tokens(countText);
+        std::string token;
+        bool valid = !countText.empty();
+        while (valid && tokens >> token) {
+            const std::size_t eq = token.find('=');
+            const std::string number = eq == std::string::npos ? std::string() : token.substr(eq + 1);
+            if (eq == 0 || number.empty() || number.find_first_not_of("0123456789") != std::string::npos || !entry.counts.insert(std::make_pair(token.substr(0, eq), std::stoi(number))).second) {
+                valid = false;
+            }
+        }
+        if (!valid) {
+            problems->push_back(where + "counts must be unique 'kind=number' tokens");
             continue;
         }
-        entry.count = std::stoi(countText);
         entry.reason = trim(text.substr(second + 2));
         if (entry.reason.empty()) {
             problems->push_back(where + "missing reason");
@@ -183,12 +215,32 @@ TEST(ModalDialogSites, MatcherCountsCallsAndSkipsDeclarations)
     EXPECT_EQ(1, countModalCalls("    app.errorDialog(title, message);"));
     EXPECT_EQ(1, countModalCalls("    QMessageBox::warning(this, title, text);"));
     EXPECT_EQ(2, countModalCalls("    if (a) { Dialogs::errorDialog(t, a); } else { Dialogs::errorDialog(t, b); }"));
+    EXPECT_EQ(1, countModalCalls("    errorDialog(title, message);"));
+    EXPECT_EQ(1, countModalCalls("    if (a) warningDialog( title, message, true );"));
+    EXPECT_EQ(1, countModalCalls("    Gui::informationDialog(title, message, false);"));
+    EXPECT_EQ(1, countModalCalls("    errorDialog("));
     EXPECT_EQ(0, countModalCalls("Dialogs::errorDialog(const std::string & title,"));
+    EXPECT_EQ(0, countModalCalls("void Gui::errorDialog(const QString& title,"));
+    EXPECT_EQ(0, countModalCalls("void Gui::errorDialog(QString title,"));
+    EXPECT_EQ(0, countModalCalls("    virtual void errorDialog(const std::string & title, bool useHtml) const;"));
+    EXPECT_EQ(0, countModalCalls("    onErrorDialog(title, message);"));
+    EXPECT_EQ(0, countModalCalls("    myerrorDialog(title, message);"));
+    EXPECT_EQ(0, countModalCalls("    _errorDialogShown = true;"));
+    EXPECT_EQ(0, countModalCalls("    connect(a, &A::errorDialog, b, &B::show);"));
     EXPECT_EQ(0, countModalCalls("void errorDialog(const std::string & title, const std::string & message);"));
     EXPECT_EQ(0, countModalCalls("    //Dialogs::errorDialog(title, message);"));
     EXPECT_EQ(0, countModalCalls("    * Dialogs::errorDialog(title, message);"));
     EXPECT_EQ(0, countModalCalls("    Notifications::error(title, message);"));
     EXPECT_EQ(0, countModalCalls("    QMessageBox::question(this, title, text);"));
+}
+
+TEST(ModalDialogSites, MatcherReportsCallKinds)
+{
+    const std::vector<std::string> kinds = modalCallKinds("    errorDialog(a, b); Dialogs::warningDialog(a, b); QMessageBox::critical(this, a, b);");
+    ASSERT_EQ(3u, kinds.size());
+    EXPECT_EQ("errorDialog", kinds[0]);
+    EXPECT_EQ("warningDialog", kinds[1]);
+    EXPECT_EQ("QMessageBox::critical", kinds[2]);
 }
 
 TEST(ModalDialogSites, EverySiteIsAllowlisted)
@@ -200,17 +252,23 @@ TEST(ModalDialogSites, EverySiteIsAllowlisted)
         ADD_FAILURE() << problem;
     }
 
-    const std::map<std::string, int> found = scanSources(root);
+    const std::map<std::string, KindCounts> found = scanSources(root);
     EXPECT_FALSE(found.empty()) << "no call sites found under " << root.string() << ": is the source directory right?";
 
     for (const auto& site : found) {
         const auto it = allowed.find(site.first);
         if (it == allowed.end()) {
-            ADD_FAILURE() << site.first << " has " << site.second << " blocking dialog call(s) and no allowlist entry. "
+            ADD_FAILURE() << site.first << " has blocking dialog call(s) and no allowlist entry. "
                           << "Use Notifications::error/warning/info, or add the file to Tests/ModalDialogSites.allowlist with a reason.";
-        } else if (site.second > it->second.count) {
-            ADD_FAILURE() << site.first << " has " << site.second << " blocking dialog call(s) but the allowlist expects "
-                          << it->second.count << ".";
+            continue;
+        }
+        for (const auto& kind : site.second) {
+            const auto allowedKind = it->second.counts.find(kind.first);
+            const int expected = allowedKind == it->second.counts.end() ? 0 : allowedKind->second;
+            if (kind.second > expected) {
+                ADD_FAILURE() << site.first << " has " << kind.second << " " << kind.first << " call(s) but the allowlist expects "
+                              << expected << ".";
+            }
         }
     }
 }
@@ -220,16 +278,21 @@ TEST(ModalDialogSites, NoStaleAllowlistEntries)
     const fs::path root = fs::path(NATRON_TESTS_SOURCE_DIR).lexically_normal();
     std::vector<std::string> problems;
     const std::map<std::string, AllowEntry> allowed = loadAllowlist(root / "Tests" / "ModalDialogSites.allowlist", &problems);
-    const std::map<std::string, int> found = scanSources(root);
+    const std::map<std::string, KindCounts> found = scanSources(root);
 
     for (const auto& entry : allowed) {
         const auto it = found.find(entry.first);
-        const int actual = it == found.end() ? 0 : it->second;
-        if (actual == 0) {
+        if (it == found.end()) {
             ADD_FAILURE() << entry.first << " is allowlisted but has no blocking dialog call any more: remove the entry.";
-        } else if (actual < entry.second.count) {
-            ADD_FAILURE() << entry.first << " is allowlisted for " << entry.second.count << " call(s) but has " << actual
-                          << ": lower the count.";
+            continue;
+        }
+        for (const auto& kind : entry.second.counts) {
+            const auto actualKind = it->second.find(kind.first);
+            const int actual = actualKind == it->second.end() ? 0 : actualKind->second;
+            if (actual < kind.second) {
+                ADD_FAILURE() << entry.first << " is allowlisted for " << kind.second << " " << kind.first << " call(s) but has "
+                              << actual << ": lower the count or remove the kind.";
+            }
         }
     }
 }

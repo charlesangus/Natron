@@ -13,7 +13,6 @@ are set by hand and the file knob is left empty.
 
 The whole run needs GUI_TEST_TIMEOUT of about 300 seconds. Results and screenshots go where Tests/gui/run-gui-test.sh puts them; see guitest.py.
 """
-import glob
 import os
 import sys
 import traceback
@@ -30,6 +29,7 @@ ALL_SECTIONS = ("plugin-ids", "models", "round-trip", "stmap", "settings-panel")
 PLUGIN_CHECKER = "CheckerBoard"
 PLUGIN_VIEWER = "Viewer"
 PLUGIN_LENS = "LensDistortion"
+RETIRED_LENS = "net.sf.openfx.LensDistortion"
 
 PIXEL_DIFF_MIN = 60
 CHANGED_PIXELS_MIN = 150
@@ -209,25 +209,12 @@ try:
         frame_all()
         yield ("sleep", SETTLE_MS)
 
-    def retired_marker():
-        pattern = os.path.join(ROOT, "Engine", "OfxRetired", "*LensDistortion*")
-        found = [p for p in glob.glob(pattern) if os.path.isfile(p)]
-        return found[0] if len(found) == 1 else None
-
     # ---- sections ------------------------------------------------------------------------
 
     def section_plugin_ids():
         gt.section("plugin-ids")
-        marker = retired_marker()
-        check(marker is not None, "exactly one retired-OFX marker names LensDistortion under Engine/OfxRetired")
-        if marker is None:
-            return
-        retired_id = os.path.basename(marker)
-        with open(marker) as f:
-            replacement = f.read().strip()
         ids = set(NatronEngine.natron.getPluginIDs())
-        check(retired_id not in ids, "the retired OFX plug-in %s is not in the plug-in list" % retired_id)
-        check(replacement == PLUGIN_LENS, "the marker's replacement is %r (got %r)" % (PLUGIN_LENS, replacement))
+        check(RETIRED_LENS not in ids, "the retired OFX plug-in %s is not in the plug-in list" % RETIRED_LENS)
         check(PLUGIN_LENS in ids, "the native plug-in %s is in the plug-in list" % PLUGIN_LENS)
         lens = create(PLUGIN_LENS, 0, 100)
         check(lens.getPluginID() == PLUGIN_LENS, "creating %s gives a node with that plug-in ID (%s)" %

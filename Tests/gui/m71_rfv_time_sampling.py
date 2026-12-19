@@ -20,7 +20,9 @@ Usage (natron-dev container; see Tests/gui/run-gui-test.sh for the GL/Xvfb setup
         Tests/gui/run-gui-test.sh Tests/gui/m71_rfv_time_sampling.py build/fast/App/Natron
 """
 import os
+import re
 import sys
+import time
 import traceback
 
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
@@ -30,6 +32,8 @@ WATCHDOG_S = 280
 SETTLE_MS = 600
 RENDER_MS = 2000
 POLL_TIMEOUT_S = 25.0
+STEADY_POLL_MS = 250
+STEADY_GRABS = 4
 
 PLUGIN_CHECKER = "CheckerBoard"
 PLUGIN_TRANSFORM = "Transform"
@@ -49,7 +53,7 @@ try:
 
     import NatronEngine
     from PySide6.QtGui import QGuiApplication
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QPushButton
 
     import guitest as gt
     from guitest import check, report, require
@@ -100,13 +104,38 @@ try:
                     count += 1
         return count
 
+    def refresh_icon_key():
+        """The cache key of the icon on the viewer's refresh button, or None. Read while the child
+        list is alive: PySide drops the wrapper of a widget found through it once the list goes."""
+        for tab in gt.widgets_of("ViewerTab"):
+            if not tab.isVisible():
+                continue
+            for b in tab.findChildren(QPushButton):
+                try:
+                    tip = " ".join(re.sub(r"<[^>]*>|&nbsp;|\xa0", " ", b.toolTip() or "").split())
+                    if "new render" in tip:
+                        return b.icon().cacheKey()
+                except RuntimeError:
+                    continue
+        return None
+
+    idle_icon = {}
+
+    def viewer_rendering():
+        """The viewer swaps its refresh button's icon while any render for it is under way."""
+        key = refresh_icon_key()
+        if key is None:
+            return False
+        idle_icon.setdefault("key", key)
+        return key != idle_icon["key"]
+
     def render_at(py_viewer, frame, shot_name, previous=None):
         """Seeks, then waits until the viewer has landed the render. With `previous` (the image the
-        viewer showed before the change), first polls until a grab differs from it, so a slow render
-        cannot be mistaken for the still-unchanged old frame, then waits until two consecutive grabs
-        agree. If the viewer never differs from `previous`, the last crop is returned and the
-        caller's check fails honestly. RENDER_MS is the minimum wait and the fallback if it never
-        settles."""
+        viewer showed before the change), first polls until a grab differs from it by at least
+        CHANGED_PIXELS_MIN sampled pixels, so neither a slow render nor the viewer's render-in-progress
+        marker passes for the new frame. Then waits until no render runs and STEADY_GRABS grabs
+        STEADY_POLL_MS apart agree. A viewer that never differs from `previous` is still waited on,
+        and the caller's check fails honestly on what it shows."""
         py_viewer.seek(frame)
         yield ("sleep", SETTLE_MS)
         timeout = RENDER_MS / 1000.0 + POLL_TIMEOUT_S
@@ -115,21 +144,19 @@ try:
         if previous is not None:
             def differs():
                 last[0] = viewer_crop()
-                return changed_pixels(previous, last[0]) != 0
+                return changed_pixels(previous, last[0]) >= CHANGED_PIXELS_MIN
 
             if not (yield ("until", differs, timeout)):
                 report("NOTE viewer never differed from the previous image at frame %d" % frame)
-                gt.shot(shot_name)
-                return last[0]
 
-        def settled():
+        deadline = time.time() + timeout
+        steady = 0
+        while time.time() < deadline and steady < STEADY_GRABS:
+            yield ("sleep", STEADY_POLL_MS)
             now = viewer_crop()
-            same = changed_pixels(last[0], now) == 0
+            steady = steady + 1 if (not viewer_rendering() and changed_pixels(last[0], now) == 0) else 0
             last[0] = now
-            return same
-
-        ok = yield ("until", settled, timeout)
-        if not ok:
+        if steady < STEADY_GRABS:
             report("NOTE viewer did not settle at frame %d; falling back to a fixed wait" % frame)
             yield ("sleep", RENDER_MS)
             last[0] = viewer_crop()
@@ -140,6 +167,8 @@ try:
         ok = yield ("until", lambda: bool(gt.widgets_of("NodeGraph")), STARTUP_TIMEOUT_S)
         require(ok, "node graph widget is up")
         gt.close_all_panels()
+        # The refresh button's icon while nothing is connected to the viewer is its idle one.
+        viewer_rendering()
 
         # A short timeline, so that seeking to the test frame is not clamped.
         frame_range = app.getProjectParam("frameRange")

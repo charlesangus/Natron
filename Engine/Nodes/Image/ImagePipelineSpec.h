@@ -203,14 +203,15 @@ pipelineReadsRaw(const NodeSpec& spec)
 
 /**
  * @brief An image node outputs an image, or raw data read from a raw Source input. A Route op,
- * which only hands an input on, may instead output whatever reaches its polymorphic Source input.
+ * which only hands an input on, may instead output whatever reaches its polymorphic Source input,
+ * and so may a Custom op that answers a route() for everything but the images it renders itself.
  **/
 constexpr bool
 pipelineOutputKindIsValid(const ImagePipelineSpec& pipeline,
                           const NodeSpec& spec)
 {
     if (spec.outputKind == eDataKindPolymorphic) {
-        return (pipeline.op == OpKind::Route) && (nodeSpecSourceKind(spec) == eDataKindPolymorphic);
+        return ((pipeline.op == OpKind::Route) || (pipeline.op == OpKind::Custom)) && (nodeSpecSourceKind(spec) == eDataKindPolymorphic);
     }
 
     return (spec.outputKind == eDataKindImage) || ((spec.outputKind == eDataKindRaw) && pipelineReadsRaw(spec));
@@ -252,7 +253,7 @@ staticImagePipelineSpec()
     static_assert(pipelinePremultHasSource(PIPELINE, SPEC), "a Premult or Divisor stage needs a Source input to divide");
     static_assert(pipelineDivisorIsValid(PIPELINE), "a Divisor stage hands a Point op the divisor, so it goes with no Premult stage and no other op kind");
     static_assert(pipelineRouteHasNoStages(PIPELINE), "a Route op renders nothing, so it has no stages and no raw stage");
-    static_assert(pipelineOutputKindIsValid(PIPELINE, SPEC), "an image pipeline outputs eDataKindImage, eDataKindRaw from an eDataKindRaw Source input, or for a Route op eDataKindPolymorphic from a polymorphic Source input");
+    static_assert(pipelineOutputKindIsValid(PIPELINE, SPEC), "an image pipeline outputs eDataKindImage, eDataKindRaw from an eDataKindRaw Source input, or for a Route or Custom op eDataKindPolymorphic from a polymorphic Source input");
     static_assert(pipelineRawStageHasRawSource(PIPELINE, SPEC), "a raw stage other than Any needs an eDataKindRaw Source input");
     static_assert(!pipelineReadsRaw(SPEC) || (!PIPELINE.stages.has(Stage::Premult) && !PIPELINE.stages.has(Stage::Divisor)), "a raw Source input has no alpha to divide by, so no Premult or Divisor stage");
     static_assert(!pipelineReadsRaw(SPEC) || !PIPELINE.stages.has(Stage::MaskMix), "a raw Source input is not blended against a mask, so no MaskMix stage");

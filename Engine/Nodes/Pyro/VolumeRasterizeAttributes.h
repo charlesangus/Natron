@@ -76,7 +76,7 @@ public:
                        "one) times Particle Scale, shaped by Filter; Velocity Blur smears it along v over the "
                        "shutter. Where points overlap, their values are averaged by coverage, accumulated, picked "
                        "at random or maximised, per Attribute Rules. The output holds only the VDB primitives.",
-        .grouping = PLUGIN_GROUP_VDB_PYRO,
+        .grouping = PLUGIN_GROUP_PYRO,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = false,

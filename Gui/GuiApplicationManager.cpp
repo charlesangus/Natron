@@ -488,6 +488,9 @@ pixmapEnumToPath(PixmapEnum e)
     case NATRON_PIXMAP_VDB_GROUPING:
         path = NATRON_ICONS_PATH "natron/vdb.svg";
         break;
+    case NATRON_PIXMAP_PYRO_GROUPING:
+        path = NATRON_ICONS_PATH "natron/pyro.svg";
+        break;
     case NATRON_PIXMAP_PARTICLES_GROUPING:
         path = NATRON_ICONS_PATH "natron/particle-group.svg";
         break;
@@ -1418,6 +1421,7 @@ const char* const namedGroupsOrdered[] = {
     PLUGIN_GROUP_USD,
     PLUGIN_GROUP_GEOMETRY_ROOT,
     PLUGIN_GROUP_VDB,
+    PLUGIN_GROUP_PYRO,
     PLUGIN_GROUP_PARTICLES,
     PLUGIN_GROUP_DEEP,
     PLUGIN_GROUP_METADATA,
@@ -1464,6 +1468,8 @@ getIconForGrouping(QIcon* icon,
         e = NATRON_PIXMAP_3D_GROUPING;
     } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_VDB)) {
         e = NATRON_PIXMAP_VDB_GROUPING;
+    } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_PYRO)) {
+        e = NATRON_PIXMAP_PYRO_GROUPING;
     } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_PARTICLES)) {
         e = NATRON_PIXMAP_PARTICLES_GROUPING;
     } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_USD)) {
@@ -2035,6 +2041,7 @@ GuiApplicationManager::getNetworkNodesMenu()
         action->setProperty(kNodesMenuPropPluginMajor, plugin->getMajorVersion());
         action->setProperty(kNodesMenuPropInputKind, TabMenuBridge::dataKindKey(eDataKindNetwork));
         action->setProperty(kNodesMenuPropInputKinds, TabMenuBridge::dataKindKey(eDataKindNetwork));
+        action->setProperty(kNodesMenuPropOutputKind, TabMenuBridge::dataKindKey(eDataKindNetwork));
         action->setProperty(kNodesMenuPropPrimPathKnob, QString());
         action->setProperty(kNodesMenuPropNetworkTargets, targets.join(QLatin1Char(',')));
         QStringList aliases;
@@ -2367,6 +2374,7 @@ GuiApplicationManagerPrivate::addNodesMenuLoopPairActions(QMenu* menu,
             inputKinds.push_back(TabMenuBridge::dataKindKey(inputKind));
         }
         action->setProperty(kNodesMenuPropInputKinds, inputKinds.join(QLatin1Char(',')));
+        action->setProperty(kNodesMenuPropOutputKind, TabMenuBridge::dataKindKey(end->getOutputDataKind()));
         refreshLoopPairActionProperties(action, begin);
         QObject::connect(action, &QAction::triggered, _publicInterface, [this, name]() {
             createLoopPairFromNodesMenu(name);
@@ -2411,6 +2419,7 @@ GuiApplicationManagerPrivate::addNodesMenuPluginAction(QMenu* menu,
             inputKinds.push_back(TabMenuBridge::dataKindKey(eDataKindImage));
         }
         action->setProperty(kNodesMenuPropInputKinds, inputKinds.join(QLatin1Char(',')));
+        action->setProperty(kNodesMenuPropOutputKind, TabMenuBridge::dataKindKey(plugin ? plugin->getOutputDataKind() : eDataKindImage));
     }
     refreshPluginActionProperties(action, plugin);
 

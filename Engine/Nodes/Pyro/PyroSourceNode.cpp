@@ -746,30 +746,6 @@ pyroSourceCommonAttributes()
     return attributes;
 }
 
-std::vector<PyroSourceAttribute>
-pyroSourcePresetAttributes(PyroSourceInitializeEnum preset)
-{
-    const auto scalar = [](const char* name) {
-        return PyroSourceAttribute { name, false, { 1., 1., 1. }, 1. };
-    };
-    switch (preset) {
-    case ePyroSourceInitializeCustom:
-        return {};
-    case ePyroSourceInitializeSmoke:
-        return { scalar("density") };
-    case ePyroSourceInitializeFire:
-        return { scalar("flame"), scalar("temperature") };
-    case ePyroSourceInitializeBurn:
-        return { scalar("burn"), scalar("temperature") };
-    case ePyroSourceInitializeFuel:
-        return { scalar("fuel"), scalar("temperature") };
-    case ePyroSourceInitializeColor:
-        return { PyroSourceAttribute { "Cd", true, { 1., 1., 1. }, 1. }, scalar("Alpha") };
-    }
-
-    return {};
-}
-
 bool
 pyroSourceGeometry(const GeoDetail& source,
                    const GeoDetail* rest,
@@ -917,7 +893,7 @@ PyroSource::entrySpec()
     spec.countName = kPyroSourceParamAttributes;
     spec.countLabel = tr("Attributes").toStdString();
     spec.countHint = tr("How many attributes the exported points get, each with its own controls.").toStdString();
-    spec.countDefault = 1;
+    spec.countDefault = 2;
     spec.countMinimum = 0;
     spec.countMaximum = 64;
     spec.groupStem = "entry";
@@ -937,7 +913,9 @@ PyroSource::entrySpec()
     attribute.animates = false;
     attribute.configure = [](const KnobIPtr& knob, int block) {
         if (const KnobChoicePtr k = std::dynamic_pointer_cast<KnobChoice>(knob)) {
-            k->setDefaultValue(block == 1 ? commonAttributeMenuIndex("density") : 0);
+            const std::vector<PyroSourceAttribute> defaults = PyroSourceParams().attributes;
+            const std::size_t index = block >= 1 ? static_cast<std::size_t>(block - 1) : defaults.size();
+            k->setDefaultValue(index < defaults.size() ? commonAttributeMenuIndex(defaults[index].name) : 0);
         }
     };
     spec.knobs.push_back(attribute);
@@ -1041,24 +1019,6 @@ PyroSource::initializeKnobs()
     groupType->setAnimationEnabled(false);
     page->addKnob(groupType);
     _groupType = groupType;
-
-    KnobChoicePtr initialize = createKnob<KnobChoice>(tr("Initialize").toStdString());
-    initialize->setName(kPyroSourceParamInitialize);
-    initialize->setHintToolTip(tr("Fills the Attributes list for a common kind of source. Choosing a preset replaces the list; Custom leaves it alone.").toStdString());
-    {
-        std::vector<ChoiceOption> presets;
-        presets.push_back(option("custom", tr("Custom"), tr("Leaves the Attributes list as it is.")));
-        presets.push_back(option("smoke", tr("Source Smoke"), tr("Density, for smoke simulations.")));
-        presets.push_back(option("fire", tr("Source Fire"), tr("Flame and temperature, for fire.")));
-        presets.push_back(option("burn", tr("Source Burn"), tr("Burn and temperature, for burning that consumes fuel by the burn rate.")));
-        presets.push_back(option("fuel", tr("Source Fuel"), tr("Fuel and temperature, for sparse fire simulations.")));
-        presets.push_back(option("color", tr("Source Color"), tr("Colour (Cd) and colour density (Alpha), to be blended into a colour field.")));
-        initialize->populateChoices(presets);
-    }
-    initialize->setDefaultValue((int)ePyroSourceInitializeSmoke);
-    initialize->setAnimationEnabled(false);
-    page->addKnob(initialize);
-    _initialize = initialize;
 
     KnobChoicePtr mode = createKnob<KnobChoice>(tr("Mode").toStdString());
     mode->setName(kPyroSourceParamMode);
@@ -1246,43 +1206,6 @@ PyroSource::updateVisibility()
 }
 
 void
-PyroSource::applyInitialize(PyroSourceInitializeEnum preset)
-{
-    const std::vector<PyroSourceAttribute> attributes = pyroSourcePresetAttributes(preset);
-    const KnobIntPtr count = _entries.getCountKnob();
-    if (attributes.empty() || !count) {
-        return;
-    }
-    count->setValue((int)attributes.size());
-    _entries.onKnobsLoaded();
-    for (std::size_t i = 0; i < attributes.size(); ++i) {
-        const int block = (int)i + 1;
-        const PyroSourceAttribute& a = attributes[i];
-        if (const KnobChoicePtr k = _entries.getKnob<KnobChoice>(block, kPyroSourceEntryAttribute)) {
-            k->setValue(commonAttributeMenuIndex(a.name));
-        }
-        if (const KnobStringPtr k = _entries.getKnob<KnobString>(block, kPyroSourceEntryName)) {
-            k->setValue(a.name);
-        }
-        if (const KnobBoolPtr k = _entries.getKnob<KnobBool>(block, kPyroSourceEntryVectorAttribute)) {
-            k->setValue(a.vector);
-        }
-        if (const KnobDoublePtr k = _entries.getKnob<KnobDouble>(block, kPyroSourceEntryDefaultValue)) {
-            k->setValue(a.defaultValue[0]);
-        }
-        if (const KnobDoublePtr k = _entries.getKnob<KnobDouble>(block, kPyroSourceEntryDefaultVector)) {
-            for (int d = 0; d < 3; ++d) {
-                k->setValue(a.defaultValue[(std::size_t)d], ViewSpec::all(), d);
-            }
-        }
-        if (const KnobDoublePtr k = _entries.getKnob<KnobDouble>(block, kPyroSourceEntryScale)) {
-            k->setValue(a.scale);
-        }
-    }
-    updateVisibility();
-}
-
-void
 PyroSource::onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& serialization)
 {
     _entries.onKnobsAboutToBeLoaded(serialization);
@@ -1316,20 +1239,6 @@ PyroSource::knobChanged(KnobI* k,
     const int block = _entries.blockOfKnob(k);
     if (block > 0) {
         updateEntryVisibility(block);
-
-        return true;
-    }
-    const KnobChoicePtr initialize = _initialize.lock();
-    if (initialize && k == initialize.get()) {
-        // A load restores the saved Attributes list; an edit from the panel or a script replaces it.
-        const NodePtr node = getNode();
-        const bool restoring = node && node->isRestoringKnobs();
-        if (!restoring && (reason != eValueChangedReasonTimeChanged) && (reason != eValueChangedReasonSlaveRefresh)) {
-            const int preset = initialize->getValue();
-            if (preset >= ePyroSourceInitializeCustom && preset <= ePyroSourceInitializeColor) {
-                applyInitialize((PyroSourceInitializeEnum)preset);
-            }
-        }
 
         return true;
     }

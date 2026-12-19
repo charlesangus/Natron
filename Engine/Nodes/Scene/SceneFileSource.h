@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -106,6 +107,20 @@ public:
     {
         _walkHook = hook;
     }
+
+    /**
+     * @brief How long every walk() waits after walking, before it publishes: the milliseconds
+     * NATRON_TEST_SCENE_WALK_DELAY_MS names, read at the first call, so that a GUI test can have
+     * authoring end after the viewer took its input's hash. None when the variable is unset or
+     * not a positive whole number.
+     **/
+    static std::chrono::milliseconds getWalkDelay();
+
+    // Replaces what getWalkDelay() returns. For tests.
+    static void setWalkDelayForTesting(std::chrono::milliseconds delay);
+
+    // The delay a NATRON_TEST_SCENE_WALK_DELAY_MS value asks for; null reads as unset.
+    static std::chrono::milliseconds parseWalkDelay(const char* value);
 
     /**
      * @brief Holds layer open until the next hold(), so a stage composed meanwhile finds it rather

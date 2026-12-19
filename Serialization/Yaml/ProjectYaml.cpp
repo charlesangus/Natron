@@ -223,6 +223,16 @@ encodeProjectYaml(const ProjectSerialization& project,
         em << YAML::Value;
         emitKnobMap(em, project.projectKnobs);
     }
+    if (!project.pagesOrder.empty()) {
+        emitKey(em, "pages");
+        em << YAML::Value;
+        emitStringList(em, project.pagesOrder);
+    }
+    if (!project.userPages.empty()) {
+        emitKey(em, "userPages");
+        em << YAML::Value;
+        emitUserPages(em, project.userPages);
+    }
     if (!project.additionalFormats.empty()) {
         emitKey(em, "formats");
         em << YAML::Value;
@@ -279,6 +289,12 @@ decodeProjectYaml(std::string_view text,
     }
     if (YAML::Node knobs = reader.get("knobs")) {
         project.projectKnobs = readKnobMap(knobs, "project.knobs", warnings);
+    }
+    if (YAML::Node pages = reader.get("pages")) {
+        project.pagesOrder = readStringList(pages, "project.pages");
+    }
+    if (YAML::Node userPages = reader.get("userPages")) {
+        project.userPages = readUserPages(userPages, "project.userPages", warnings);
     }
     if (YAML::Node formats = reader.get("formats")) {
         project.additionalFormats = readFormats(formats, warnings);

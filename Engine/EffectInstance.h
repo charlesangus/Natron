@@ -1223,7 +1223,6 @@ public:
                                                    const NodePtr& treeRoot,
                                                    int visitsCount,
                                                    const NodeFrameRequestPtr& nodeRequest,
-                                                   const OSGLContextPtr& glContext,
                                                    int textureIndex,
                                                    const TimeLine* timeline,
                                                    bool isAnalysis,
@@ -1335,9 +1334,9 @@ public:
 
     /**
      * @brief Runs the request pass from each of roots in turn against request, which may already hold a pass's
-     * entries: an entry reached again has its final RoI grown to the union of the regions requested from it, as the
-     * planned pass does, and only what a root adds is walked upstream. When newWork is set, appends to it each region
-     * the pass added to an entry, in the order the pass added them. Not MT-safe on request: run it on a map no
+     * entries: an entry reached again has its final pixel RoI grown to the bounding box of the regions requested from
+     * it, as the planned pass does, and only what a root adds is walked upstream. When newWork is set, appends to it
+     * each level-0 pixel region the pass added to an entry, in the order the pass added them. Not MT-safe on request: run it on a map no
      * other thread reads. Implem is in ParallelRenderArgs.cpp
      **/
     static StatusEnum extendRequestPass(const std::vector<RequestPassRoot>& roots,
@@ -1452,8 +1451,8 @@ public:
     /**
      * @brief Refreshes what the GUI shows of this node's metadata at time, the timeline's current
      * frame: the bit-depth, pixel aspect ratio and frame rate warnings, then
-     * onCurrentFrameMetadataChanged() when that frame's answer differs from the last one shown,
-     * or always with force, which a change of the node's hash or inputs sets. No render reads
+     * onCurrentFrameMetadataChanged() when that frame's answer or the node's metadata revision
+     * (see Node::onMetadataChangedUnderSameHash()) differs from the last one shown, or always with force, which a change of the node's hash or inputs sets. No render reads
      * what this sets. Main thread only.
      **/
     void refreshCurrentFrameMetadata(double time, bool force);
@@ -1742,14 +1741,16 @@ public:
 
     bool getThreadLocalRegionsOfInterests(RoIMap & roiMap) const;
 
+    /**
+     * @brief The calling thread's render context if a render already created it, else null. Never creates one.
+     **/
     OSGLContextPtr getThreadLocalOpenGLContext() const;
 
     /**
-     * @brief The OpenGL context a render of this effect uses on the calling thread: the thread's own context inside a
-     * RenderScheduler task, since a frame's tasks run concurrently on several threads, and the context attached to
-     * the frame otherwise.
+     * @brief The OpenGL context a render uses on the calling thread: the thread's own context, created on first use,
+     * or null when there is none to give.
      **/
-    static OSGLContextPtr getRenderGLContext(const ParallelRenderArgsPtr& frameArgs);
+    static OSGLContextPtr getRenderGLContext();
 
     void getThreadLocalInputImages(InputImagesMap* images) const;
 

@@ -29,7 +29,6 @@ therefore shared by content: two nodes with equal hashes share images.
 | --- | --- | --- | --- | --- |
 | `_nodeHashKey` | yes (:71) | yes | `frameArgs->nodeHash` (:379), the per-frame captured hash (keys.md) | everything the content hash omits (keys.md K3-K8) |
 | `_time` | only if `_frameVaryingOrAnimated` (:72-73) | only if the left operand is frame-varying (:84) | `args.time` | time, for a node that is not frame-varying or animated |
-| `_pixelAspect` | yes (:76) | yes | always `1.` (:822, :830) | the real pixel aspect |
 | `_view` | yes (:75) | yes | `args.view` | — |
 | `_draftMode` | yes (:77) | yes | `draftModeSupported && frameArgs->draftMode` (:823); a second key with `false` is looked up first (:825-832, :882-888) | — |
 | `_frameVaryingOrAnimated` | no (it selects whether time is hashed) | selects the comparison | `frameArgs->isFrameVaryingOrAnimated`, else `isFrameVaryingOrAnimated_Recursive()` (:801) | see below |
@@ -46,6 +45,10 @@ Not in the key at all; checked per entry after lookup in `getImageFromCacheAndCo
 - Project-format RoD. An entry whose RoD followed the project format is dropped when the format
   changed (EffectInstance.cpp:2109-2117).
 - Pins are found through `getPinnedImage` (AppManager.cpp), for a DiskCache node's keys only.
+- Pixel aspect. An entry holds the node's own pixels, and pixel aspect is applied once, where a
+  consumer's RoI action answers, at its clip ratio (see [../pixel-aspect.md](../pixel-aspect.md)).
+  The request pass plans each input for that pixel region, so what an entry covers never depends on
+  a ratio. A ratio change reaches the node hash through its source ([keys.md](keys.md)).
 
 ### DeepImageKey (DeepImageKey.h:46-49; DeepImageKey.cpp:53-64)
 

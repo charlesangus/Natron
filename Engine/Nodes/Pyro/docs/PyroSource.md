@@ -22,14 +22,6 @@ The output holds only points. The input's polygons are not passed on.
   - **Points** selects points.
   - **Primitives** selects primitives.
   Guess from Group by default.
-- **Initialize** fills the Attributes list for a common kind of source. Choosing a preset replaces the list; Custom leaves it as it is.
-  - **Custom** leaves the Attributes list as it is.
-  - **Source Smoke** adds density, for smoke simulations.
-  - **Source Fire** adds flame and temperature, for fire.
-  - **Source Burn** adds burn and temperature, for burning that consumes fuel by the burn rate.
-  - **Source Fuel** adds fuel and temperature, for sparse fire simulations.
-  - **Source Color** adds colour (`Cd`) and colour density (`Alpha`), to be blended into a colour field.
-  Source Smoke by default.
 - **Mode** chooses which points the node exports:
   - **Surface Scatter** scatters points over the polygons of the input.
   - **Keep Input** uses the input's points as they are.
@@ -51,7 +43,7 @@ The output holds only points. The input's polygons are not passed on.
 
 ## Attributes
 
-**Attributes** is the number of attributes the exported points get, each with its own group of controls, **Attribute 1**, **Attribute 2** and so on. Choosing an Initialize preset sets the count and the entries.
+**Attributes** is the number of attributes the exported points get, each with its own group of controls, **Attribute 1**, **Attribute 2** and so on. A new node has two, Density and Temperature, each with a Scale of 1.
 
 - **Attribute** chooses the attribute: Custom, Density, Temperature, Flame, Burn, Fuel, Color (Cd), Color Density (Alpha) or Velocity (v). An attribute the points already have keeps its values and is scaled by Scale.
 - **Vector Attribute** makes a custom attribute a vector of three values; off makes it a single value. It shows only for Custom.

@@ -176,6 +176,13 @@ public:
                    const NodeGuiPtr & newSrc,
                    QUndoCommand *parent = 0);
 
+    ConnectCommand(NodeGraph* graph,
+                   const NodeGuiPtr& dst,
+                   int inputNb,
+                   const NodeGuiPtr& oldSrc,
+                   const NodeGuiPtr& newSrc,
+                   QUndoCommand* parent = 0);
+
     virtual void undo();
     virtual void redo();
 
@@ -295,6 +302,40 @@ private:
     NodeGuiWPtr _other;
     ConnectorHit _port;
     std::unique_ptr<PortConnectCommand> _connect;
+    bool _done;
+};
+
+/*
+ * @brief Connects the output of source to input inputNb of dst, an input that has no source,
+ * through ConnectCommand. setInput() moves the connection to another input of dst in place, so that
+ * the command still undoes to the state from before it first connected. A first connection dst
+ * refuses makes the command obsolete.
+ */
+class ClassicWireCommand
+    : public QUndoCommand {
+    Q_DECLARE_TR_FUNCTIONS(ClassicWireCommand)
+
+public:
+    ClassicWireCommand(NodeGraph* graph,
+                       const NodeGuiPtr& source,
+                       const NodeGuiPtr& dst,
+                       int inputNb,
+                       QUndoCommand* parent = 0);
+
+    virtual ~ClassicWireCommand() OVERRIDE;
+
+    virtual void undo() OVERRIDE;
+    virtual void redo() OVERRIDE;
+
+    // Returns false, back on the input it held, when dst refuses inputNb.
+    bool setInput(int inputNb);
+
+private:
+    NodeGraph* _graph;
+    NodeGuiWPtr _source;
+    NodeGuiWPtr _dst;
+    int _inputNb;
+    std::unique_ptr<ConnectCommand> _connect;
     bool _done;
 };
 
@@ -549,6 +590,33 @@ private:
 
     NodeGuiWPtr _node;
     QString _oldName, _newName;
+};
+
+/**
+ * @brief Moves the template display flag of one node collection to a node, or clears it, so the set and
+ * the clears on the other nodes undo together.
+ **/
+class TemplateDisplayUndoRedoCommand
+    : public QUndoCommand {
+    Q_DECLARE_TR_FUNCTIONS(TemplateDisplayUndoRedoCommand)
+
+public:
+    /**
+     * @param newTemplate The node to flag, or null to leave the collection without a template node.
+     * @param previous The nodes of the collection flagged before the command.
+     **/
+    TemplateDisplayUndoRedoCommand(const NodeCollectionPtr& group,
+                                   const NodePtr& newTemplate,
+                                   const NodesList& previous);
+
+    virtual ~TemplateDisplayUndoRedoCommand();
+    virtual void undo();
+    virtual void redo();
+
+private:
+    NodeCollectionWPtr _group;
+    NodeWPtr _newTemplate;
+    std::list<NodeWPtr> _previous;
 };
 
 struct ExtractedOutput

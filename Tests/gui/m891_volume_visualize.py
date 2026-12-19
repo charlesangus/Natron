@@ -64,18 +64,31 @@ try:
     require(viewer is not None, "a Viewer exists")
     viewer.setPosition(0, 300)
 
+    # Wrappers of the widgets found on the way are kept alive: a child wrapper dies with its parent's.
+    _held = []
+
     def view():
         for top in QApplication.topLevelWidgets():
             if not top.isVisible():
                 continue
+            _held.append(top)
             for v in top.findChildren(QWidget, "SceneViewport"):
                 if v.isVisible():
+                    _held.append(v)
                     return v
         return None
 
     def prop(name):
-        v = view()
-        return v.property(name) if v is not None else None
+        # The viewport can be rebuilt while the graph evaluates, so it is looked up on every read and
+        # asked to publish its bounds each time, never once.
+        try:
+            v = view()
+            if v is None:
+                return None
+            v.setProperty("natronGeoPublishBounds", True)
+            return v.property(name)
+        except RuntimeError:
+            return None
 
     def bounds():
         b = prop("natronGeoBounds")
@@ -118,8 +131,6 @@ try:
         require(ok, "the viewer is up")
         ok = yield ("until", lambda: view() is not None, POLL_TIMEOUT_S)
         require(ok, "the 3D view is up")
-        view().setProperty("natronGeoPublishBounds", True)
-        view().update()
 
         plane = yield from show("Plane", "density", MODE_PLANE, flat_slice, None)
         vectors = yield from show("Vectors", "velocity", MODE_VECTORS, solid, plane)

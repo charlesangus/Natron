@@ -406,13 +406,7 @@ TEST_F(ConfigurePrimTest, ACustomDataRowOfEachTypeLandsAsItsValue)
 {
     NodePtr node = createConfigure("/World/Plain");
     ASSERT_TRUE(node != nullptr);
-    setRows(node, kUSDConfigurePrimParamCustomData, { { "s", "String", "hello world" },
-                                                      { "sa", "String Array", "one \"two three\"" },
-                                                      { "t", "Token", "tok" },
-                                                      { "ta", "Token Array", "x y" },
-                                                      { "f", "Float", "0.5" },
-                                                      { "i", "Integer", "7" },
-                                                      { "b", "Boolean", "true" } });
+    setRows(node, kUSDConfigurePrimParamCustomData, { { "s", "String", "hello world" }, { "sa", "String Array", "one \"two three\"" }, { "t", "Token", "tok" }, { "ta", "Token Array", "x y" }, { "f", "Float", "0.5" }, { "i", "Integer", "7" }, { "b", "Boolean", "true" } });
 
     ScenePayload payload;
     ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));

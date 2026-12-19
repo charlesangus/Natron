@@ -119,6 +119,9 @@ std::string networkTargetLabel(const std::string& target);
 struct PortConversions {
     // (from, to): an output of class from may feed a port of class to.
     std::vector<std::pair<PortTypeClass, PortTypeClass>> classes;
+    // (from, to): an output of type name from may feed a port of type name to. For types that
+    // share the Custom class, which a class pair cannot tell apart.
+    std::vector<std::pair<std::string, std::string>> types;
     // A texture output feeds any varying port: it evaluates to a value at every point.
     bool textureFeedsVarying = false;
 };

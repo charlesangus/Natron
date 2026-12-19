@@ -29,7 +29,7 @@ A USDMaterialSettings node authors renderer material settings as `config:moonray
   - size: M
 - [ ] M948.P1.T3 — MoonRay material settings filter, with its scene-index test
   - files: Engine/Nodes/Scene/MoonRayMaterialSettings.{h,cpp} (new), Engine/AppManager.cpp (registration next to line 798), Tests/Scene/MoonRayMaterialSettingsSceneIndex_Test.cpp (new)
-  - approach: an HdMaterialFilteringSceneIndexBase registered for "Moonray" at insertion phase 1, so it runs after MtlxSceneIndex and LiveTexture (phase 0). It reads the network's config (GetMaterialConfigKeys/Value) and copies each `moonray:<attr>` value onto the surface terminal's upstream node as parameter `<attr>`, overriding any value already there. Leave other keys alone. A terminal class without the attribute is left to hdMoonray's existing rejection message. Test cases: a native moonray-context DwaBaseMaterial network; a MaterialX OpenPBR material after MtlxSceneIndex (the parameter appears on the translated DwaBaseMaterial); a `cycles:` key not copied; a removed config key also removing the parameter (re-dirty).
+  - approach: an HdMaterialFilteringSceneIndexBase registered for "Moonray" at insertion phase 1, so it runs after MtlxSceneIndex and LiveTexture (phase 0). It reads the network's config (GetMaterialConfigKeys/Value) and copies each `moonray:<attr>` value onto the surface terminal's upstream node as parameter `<attr>`, overriding any value already there. Leave other keys alone. When the terminal is a layer, mix or switch material (DwaLayerMaterial, DwaMixMaterial, DwaSwitchMaterial and the like: any class without the attribute that has material-typed inputs), walk its material inputs recursively and set the parameter on every base material underneath (user, 2026-12-19). Only a class with neither the attribute nor material inputs is left to hdMoonray's rejection message. Test cases: a native moonray-context DwaBaseMaterial network; a MaterialX OpenPBR material after MtlxSceneIndex (the parameter appears on the translated DwaBaseMaterial); a `cycles:` key not copied; a removed config key also removing the parameter (re-dirty); a DwaLayerMaterial over two DwaBaseMaterials gets the parameter on both bases and not on the layer.
   - verify: syntax-check; the new test passes at the phase gate
   - size: L
 
@@ -46,7 +46,7 @@ A USDMaterialSettings node authors renderer material settings as `config:moonray
   - size: M
 - [ ] M948.P2.T3 — Docs page for USDMaterialSettings
   - files: Engine/Nodes/Scene/docs/USDMaterialSettings.md (new), Engine/CMakeLists.txt (docs list, about line 303)
-  - approach: what the node is for, the pattern, each setting per renderer and what it changes, a note that MoonRay layer/mix materials reject DwaBase-only settings, and that the values are static. No mention of other applications.
+  - approach: what the node is for, the pattern, each setting per renderer and what it changes, a note that on MoonRay layer/mix materials the settings apply to every material underneath, and that the values are static. No mention of other applications.
   - verify: the docs build lists the page; a reviewer checks it against the tables
   - size: M
 
@@ -58,7 +58,7 @@ A USDMaterialSettings node authors renderer material settings as `config:moonray
   - size: M
 - [ ] M948.P3.T2 — MoonRay render tests
   - files: Tests/Scene/USDRenderMoonRayMaterialSettings_Test.cpp (new; NOT USDRenderMoonRay_Test.cpp)
-  - approach: use MoonRayShaderTestUtils.h / MoonRayTestProcesses.h, low sample counts, and mean-difference thresholds (no goldens, so no LFS). Casts Caustics on vs off changes the floor region under the sphere. Swapping priorities 1/2 between the overlapping spheres changes the overlap region. A parameterised case (INSTANTIATE_TEST_CASE_P) sets each of the 9 settings away from its default on the translated material and expects no rejection for it. A DwaLayerMaterial terminal reports the rejection.
+  - approach: use MoonRayShaderTestUtils.h / MoonRayTestProcesses.h, low sample counts, and mean-difference thresholds (no goldens, so no LFS). Casts Caustics on vs off changes the floor region under the sphere. Swapping priorities 1/2 between the overlapping spheres changes the overlap region. A parameterised case (INSTANTIATE_TEST_CASE_P) sets each of the 9 settings away from its default on the translated material and expects no rejection for it. Casts Caustics on a DwaLayerMaterial-terminated material reaches its base materials, with no rejection.
   - verify: passes at the gate; failures counted with grep FAILED
   - size: L
 - [ ] M948.P3.T3 — Cycles render tests
@@ -78,3 +78,5 @@ A USDMaterialSettings node authors renderer material settings as `config:moonray
 
 - 2026-12-18 — (user) A separate USD node applies the settings to any material by path as a property override, not knob groups on USDOpenPBR/MaterialX nodes. Recorded from F26 UAT round 3.
 - 2026-12-19 — Elaborated (opus consultant). Design: `config:moonray:<attr>` / `config:cycles:<socket>` overs on Material prims, the same form ShaderOutput writes. hdCycles (pinned f9c256b) reads `cycles:*` config already. A phase-1 MoonRay material filter copies `moonray:*` config onto the surface terminal's parameters, which hdMoonray sets as rdl2 attributes by name. No renderer fork change and no pin bump. Per-setting enable toggles: an enabled setting can force even a default over an upstream value (match-Houdini default for material property overrides). Out: scene-object attributes (`extra_aovs`, `sss_trace_set`, lightsets) and look attributes already written by the MaterialX translation.
+- 2026-12-19 — (user) On MoonRay layer, mix and switch materials, the filter pushes each setting into every base material underneath instead of letting hdMoonray reject it.
+- 2026-12-19 — (user) Geometry-level renderer settings (ray visibility, side type, mesh resolution and the like) become a second F26 member before the next F26 UAT round. Filed to the inbox, not part of this milestone.

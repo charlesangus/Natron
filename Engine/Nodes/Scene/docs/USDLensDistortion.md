@@ -30,6 +30,15 @@ the camera's full aperture the lens was solved for, with Pixel Aspect Ratio
 (`pixelAspectRatio`, default 1); a Reference Size whose aspect differs from a
 camera's aperture warns where the lens is read.
 
+Source Node (`sourceNode`) lists the LensDistortion nodes of the node's group,
+and Copy From LensDistortion (`copyFromLensDistortion`) copies the chosen node's
+Model and every parameter knob into the Lens group in one undo step: values,
+keyframes and expressions, in every dimension. A source that reads its
+parameters from a file passes on the values it read (C3, C5, Center and Squeeze),
+never the file. Use Camera Intrinsics, Reference Size and Pixel Aspect Ratio keep
+their values. The list is refreshed when the project loads and when the button
+is pressed, which sets a warning when the chosen node is gone or none is chosen.
+
 A parameter knob that is animated (keyframes or an expression) is written as a
 time sample at every frame of the project range; any other is written as a
 single value. Model, Use Camera Intrinsics, Reference Size and Pixel Aspect Ratio

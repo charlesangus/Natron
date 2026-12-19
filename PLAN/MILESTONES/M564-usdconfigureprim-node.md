@@ -51,31 +51,31 @@ The node follows the USDVariant pattern (`Engine/Nodes/Scene/USDVariant.cpp`): r
 
 ## Phase 564.1: The node
 
-- [ ] M564.P1.T1 — Node skeleton, pattern, simple metadata fields
+- [x] M564.P1.T1 — Node skeleton, pattern, simple metadata fields
   - files: `Engine/Nodes/Scene/USDConfigurePrim.{h,cpp}`, `Engine/Nodes/Scene/USDConfigurePrim.reg.inc`, `Engine/Nodes/Scene/CMakeLists.txt` (or the file lists the other Scene nodes use), `Gui/Resources/Images/NativeNodes/USDConfigurePrim.png`, `Tests/Scene/ConfigurePrim_Test.cpp` (new), `Tests/CMakeLists.txt`
   - approach: a scene node on the USDVariant pattern: one Scene input, `PrimSelector` Prim Pattern, and knobs `kind`, `active`, `instanceable`, `hidden`, `specifier` each in an `AuthoredKnobSet` (companion toggles), with tooltips that say what is and is not here (purpose and draw mode live in USDEditPrim). `renderScene` resolves the pattern (`matchPattern`), and `emitSceneLayer` authors, for each match, `SdfCreatePrimInLayer(layer, path)` with the specifier set and `SetKind`/`SetActive`/`SetInstanceable`/`SetHidden` for the toggled fields only; the facts digest holds the matched paths and toggled values. Registered under `PLUGIN_GROUP_USD_Edit`. Knob labels are the readable script names.
   - verify: gtest on in-memory stages: each field alone authors only its metadata (composed `GetKind`, `IsActive`, `IsInstanceable`, `IsHidden`, `GetSpecifier` match; an untouched field leaves the input's value); no toggle authors nothing; an empty-match pattern warns and passes through; Kind None blocks a weaker `component`.
   - size: L
 
-- [ ] M564.P1.T2 — Table knob reuse and Custom Data
+- [x] M564.P1.T2 — Table knob reuse and Custom Data
   - files: `Engine/Nodes/Scene/USDConfigurePrim.cpp`, `Engine/Nodes/Scene/CustomDataRows.{h,cpp}` (shared parser, extracted from `USDConfigureLayer.cpp` if M449 left it inline), `Tests/Scene/ConfigurePrim_Test.cpp`
   - approach: add the `customData` table knob (`KnobLayerCustomData`); parse rows into a `VtDictionary` with the type rules M449 defined (arrays split on whitespace, String Array respects quotes, Token Array does not); names with colons nest; author with `SdfPrimSpec::SetCustomData` after merging with nothing (the node authors only its rows, USD dictionaries compose key-wise over the input). Row errors name the row.
   - verify: gtest: one row of each type lands as the expected `VtValue`; `a:b` nests and composes key-wise with an input `customData["a"]["c"]`; duplicate and empty names and an integer row holding text are errors naming the row.
   - size: M
 
-- [ ] M564.P1.T3 — Asset Info
+- [x] M564.P1.T3 — Asset Info
   - files: `Engine/Nodes/Scene/USDConfigurePrim.cpp`, `Tests/Scene/ConfigurePrim_Test.cpp`
   - approach: add the four fixed fields (identifier as an asset path knob, name, version, dependencies as a multi-line string), each with its toggle, and an `assetInfo` table knob of extra entries; author into `SetAssetInfo` under `identifier`, `name`, `version`, `payloadAssetDependencies` (an `SdfAssetPathArray`) and the extra keys. Anchor relative asset paths like other nodes.
   - verify: gtest: the composed `UsdModelAPI(prim).GetAssetIdentifier/GetAssetName/GetAssetVersion/GetPayloadAssetDependencies` return the values; an extra row lands in `assetInfo`; untouched fields leave the input's asset info key-wise.
   - size: M
 
-- [ ] M564.P1.T4 — Fix Kind Hierarchy
+- [x] M564.P1.T4 — Fix Kind Hierarchy
   - files: `Engine/Nodes/Scene/USDConfigurePrim.cpp`, `Tests/Scene/ConfigurePrim_Test.cpp`
   - approach: implement the rule in Scope as a pure function over the composed stage and the matched paths (`UsdModelAPI::IsModel`/`GetKind`, `KindRegistry::IsA`): for each configured prim with a model kind, walk its ancestors and give `group` to those whose composed kind is not `group` or `assembly`; author the ancestors' `kind` as `over`s.
   - verify: gtest on `/A/B/C` with C `component`: A and B (no kind) become `group`; an ancestor already `assembly` is untouched; a C of kind `subcomponent` or none changes nothing; with the toggle off nothing extra is authored. The table of cases is written into the test first.
   - size: M
 
-- [ ] M564.P1.T5 — Warnings for Define, Class, inactive ancestors
+- [x] M564.P1.T5 — Warnings for Define, Class, inactive ancestors
   - files: `Engine/Nodes/Scene/USDConfigurePrim.cpp`, `Tests/Scene/ConfigurePrim_Test.cpp`
   - approach: add the node warnings from Edge cases (Define does not retype, Class removes the prim from traversal, a matched prim below an inactive ancestor) through one `setPersistentMessage` composer so several apply together; clear when none.
   - verify: gtest on the node's message for each case and for a clean configuration (message cleared).

@@ -1894,6 +1894,46 @@ moveByMap(const CardOverlayMapConstPtr& map,
 
     return OverlayPointMap::eMapped;
 }
+
+// A source point through the card into the output. The homography still answers off the card and
+// behind either camera, where the render shows nothing of the point, so those are unmappable.
+OverlayPointMap::Result
+sourceThroughCard(const CardProjectMath::Projection& projection,
+                  const Point& in,
+                  Point* out)
+{
+    const TransformMath::Point3 o = projection.forward * TransformMath::Point3(in.x, in.y, 1.);
+    if (!(o.z != 0.) || !std::isfinite(o.z)) {
+        return OverlayPointMap::eUnmappable;
+    }
+    Point p;
+    p.x = o.x / o.z;
+    p.y = o.y / o.z;
+    Point back;
+    const double tolerance = 1e-6 * std::max(1., std::max(std::fabs(in.x), std::fabs(in.y)));
+    if (!CardProjectMath::outputToSource(projection, p.x, p.y, &back.x, &back.y)
+        || (std::fabs(back.x - in.x) > tolerance) || (std::fabs(back.y - in.y) > tolerance)) {
+        return OverlayPointMap::eUnmappable;
+    }
+    *out = p;
+
+    return OverlayPointMap::eMapped;
+}
+
+// An output point back onto the source through the card; unmappable off the card.
+OverlayPointMap::Result
+outputThroughCard(const CardProjectMath::Projection& projection,
+                  const Point& in,
+                  Point* out)
+{
+    Point q;
+    if (!CardProjectMath::outputToSource(projection, in.x, in.y, &q.x, &q.y)) {
+        return OverlayPointMap::eUnmappable;
+    }
+    *out = q;
+
+    return OverlayPointMap::eMapped;
+}
 } // anon namespace
 
 OverlayPointMap::PreparedLegConstPtr
@@ -1918,7 +1958,13 @@ CardProject25D::prepareOverlayMap(double time,
         return OverlayPointMap::resultLeg(OverlayPointMap::eUnmappable, true);
     }
     if (!anyMapConnected()) {
-        return OverlayPointMap::matrixLeg(TransformMath::toEngineMatrix(projection.forward));
+        const OverlayPointMap::LegFn plain = [projection](OverlayPointMap::Direction direction,
+                                                          const Point& in,
+                                                          Point* out) {
+            return (direction == OverlayPointMap::eDirectionInverse) ? outputThroughCard(projection, in, out) : sourceThroughCard(projection, in, out);
+        };
+
+        return OverlayPointMap::makePreparedLeg(plain, true, "cardproject");
     }
 
     const EffectInstancePtr self = shared_from_this();
@@ -1974,30 +2020,17 @@ CardProject25D::prepareOverlayMap(double time,
                                                                                                                        const Point& in,
                                                                                                                        Point* out) {
         Point p;
+        Point q;
         if (direction == OverlayPointMap::eDirectionInverse) {
-            Point q;
             if (moveByMap(redistort, redistortInverted, frames.output, in, &p) != OverlayPointMap::eMapped
-                || !CardProjectMath::outputToSource(projection, p.x, p.y, &q.x, &q.y)) {
+                || (outputThroughCard(projection, p, &q) != OverlayPointMap::eMapped)) {
                 return OverlayPointMap::eUnmappable;
             }
 
             return moveByMap(undistort, undistortInverted, frames.source, q, out);
         }
-        Point q;
-        if (moveByMap(undistort, !undistortInverted, frames.source, in, &q) != OverlayPointMap::eMapped) {
-            return OverlayPointMap::eUnmappable;
-        }
-        const TransformMath::Point3 o = projection.forward * TransformMath::Point3(q.x, q.y, 1.);
-        if (!(o.z != 0.) || !std::isfinite(o.z)) {
-            return OverlayPointMap::eUnmappable;
-        }
-        p.x = o.x / o.z;
-        p.y = o.y / o.z;
-        // Off the card the homography still answers, but the render shows nothing of q there.
-        Point back;
-        const double tolerance = 1e-6 * std::max(1., std::max(std::fabs(q.x), std::fabs(q.y)));
-        if (!CardProjectMath::outputToSource(projection, p.x, p.y, &back.x, &back.y)
-            || (std::fabs(back.x - q.x) > tolerance) || (std::fabs(back.y - q.y) > tolerance)) {
+        if ((moveByMap(undistort, !undistortInverted, frames.source, in, &q) != OverlayPointMap::eMapped)
+            || (sourceThroughCard(projection, q, &p) != OverlayPointMap::eMapped)) {
             return OverlayPointMap::eUnmappable;
         }
 

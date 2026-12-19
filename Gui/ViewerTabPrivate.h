@@ -381,15 +381,17 @@ struct ViewerTabPrivate
     /**
      * @brief Maps pos, in the viewed node's canonical space, back across the surfaces of
      * placement's route into node's overlay space, and sets the viewer's pixel scale override to
-     * the local scale there. As mapPenThroughChain(), time is the viewer's frame and a drag's last
-     * position stands in while pos is unmappable.
+     * the local scale there. As mapPenThroughChain(), time is the viewer's frame, a drag's last
+     * position stands in while pos is unmappable, and a false return sets pending when the path is
+     * still being prepared on the pool or waits on an image.
      **/
     bool mapPenThroughSurface(const NodePtr& node,
                               const OverlayPathResult& placement,
                               double time,
                               ViewIdx view,
                               const QPointF& pos,
-                              QPointF* overlayPos);
+                              QPointF* overlayPos,
+                              bool* pending);
 
     // Records a pen mapping of node at time and view, with its pixel scale when hasScale.
     void notePenMapped(const NodePtr& node,

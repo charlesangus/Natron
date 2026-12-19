@@ -39,8 +39,8 @@ Run in the natron-dev container (software GL needs the same setup as the other G
     docker exec natron-dev bash -c 'cd /home/bosley/git/Natron && \\
         NATRON_GUI_TEST_OUT=build/m435-overlays/out GUI_TEST_TIMEOUT=420 \\
         Tests/gui/run-gui-test.sh Tests/gui/m435_overlays_through_warps.py <AppImage or build/fast/App/Natron>'
-Screenshots: m435_<case>_before.png and m435_<case>_after.png for each Roto case (the lens pair is the
-P1.T2 and P1.T3 evidence), m435_cornerpin_lens.png for the CornerPin case.
+Screenshots: m435_<case>_before.png and m435_<case>_after.png for each Roto case (the lens pair shows
+the shapes following the lens distortion), m435_cornerpin_lens.png for the CornerPin case.
 
 Canonical coordinates are mapped to viewer widget pixels through the ViewerGL's
 natronCanonicalToWidget property [origin x, origin y, pixels per unit x, pixels per unit y].

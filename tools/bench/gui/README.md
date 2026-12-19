@@ -391,7 +391,7 @@ tools/bench/gui/run.sh --host --driver roto --appimage Natron-x86_64.AppImage
 ```
 
 The default roto run does everything (strokes over a 300-node graph, 200-key shapes, then the overlay
-ops) and takes hours on the N100 host. For the M434 overlay gate use the overlay preset:
+ops) and takes hours on the N100 host. For the overlay draw bench use the overlay preset:
 
 ```
 tools/bench/gui/run.sh --xvfb --preset overlay --appimage PATH

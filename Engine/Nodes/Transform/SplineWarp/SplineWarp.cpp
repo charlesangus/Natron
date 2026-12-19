@@ -1627,67 +1627,6 @@ SplineWarp::getRenderTimes(double time,
     return times;
 }
 
-OverlayPointMap::Result
-SplineWarp::mapOverlayPoint(double time,
-                            ViewIdx view,
-                            int inputNb,
-                            OverlayPointMap::Direction direction,
-                            const Point& in,
-                            Point* out)
-{
-    if ((inputNb != kSplineWarpInputSource) || !getInput(kSplineWarpInputSource)) {
-        return OverlayPointMap::eIdentity;
-    }
-    if (getMixValue(time, view) == 0.) {
-        return OverlayPointMap::eIdentity;
-    }
-    Settings settings;
-    readSettings(time, view, &settings);
-    Warp warp;
-    if (!computeWarp(time, view, settings, &warp) || warp.identity || !warp.samples || (!warp.mesh && !warp.map)) {
-        return OverlayPointMap::eIdentity;
-    }
-    const bool mapConnected = (bool)getInput(kSplineWarpInputMap);
-    MapOverlaySampler mapSampler;
-    if (mapConnected) {
-        mapSampler = _map.overlaySampler(shared_from_this(), kSplineWarpInputMap, time, view);
-        if (mapSampler.status() != OverlayPointMap::eMapped) {
-            return mapSampler.status();
-        }
-    }
-    const double scaleX = 1. / getOutputPixelAspectRatio(time, view);
-    const double fieldResolution = settings.fieldResolution;
-    const OverlayPointMap::PointFn toSource = [&](const Point& p, Point* source) {
-        const double px = p.x * scaleX;
-        if (!(std::fabs(px) < 1e9) || !(std::fabs(p.y) < 1e9)) {
-            return OverlayPointMap::eUnmappable;
-        }
-        // The grid is aligned on multiples of its step whatever the window, so a window of a few
-        // pixels around the point gives the render's own value without touching its field cache.
-        const int x = (int)std::floor(px);
-        const int y = (int)std::floor(p.y);
-        const RectI window(x - 1, y - 1, x + 2, y + 2);
-        const Point s = warp.mesh ? SplineWarpField(*warp.mesh, warp.samples->boundaries, window, scaleX, 1., fieldResolution).getSource(p.x, p.y) : SplineWarpField(*warp.map, warp.samples->boundaries, window, scaleX, 1., fieldResolution).getSource(p.x, p.y);
-        *source = s;
-        if (mapConnected) {
-            scaleOverlaySourceByMap(mapSampler, p, source);
-        }
-
-        return OverlayPointMap::eMapped;
-    };
-    if (direction == OverlayPointMap::eDirectionInverse) {
-        return toSource(in, out);
-    }
-    OverlayPointMap::InvertOptions options;
-    const RectD bounds = warp.mesh ? warp.meshBox : getSourceBounds(time, view);
-    if (!bounds.isNull()) {
-        options.seedRegion = bounds;
-        options.seedStep = std::max(bounds.width(), bounds.height()) / 16.;
-    }
-
-    return OverlayPointMap::invertNumerically(toSource, in, *out, out, options);
-} // SplineWarp::mapOverlayPoint
-
 OverlayPointMap::PreparedLegConstPtr
 SplineWarp::prepareOverlayMap(double time,
                               ViewIdx view,
@@ -1710,8 +1649,8 @@ SplineWarp::prepareOverlayMap(double time,
         options.seedRegion = bounds;
         options.seedStep = std::max(bounds.width(), bounds.height()) / 16.;
     }
-    // One field over the region the points mostly fall in, solved once; mapPoint takes a point's
-    // source from it when it holds the few pixels mapOverlayPoint solves around the point. The
+    // One field over the region the points mostly fall in, solved once; a point takes its source
+    // from it when it holds the few pixels around the point, else from a tile solved there. The
     // grid sits on the same lattice whatever the window, so both give the same source.
     SplineWarpFieldConstPtr field;
     const double margin = std::ceil(std::max(fieldResolution, 1.)) + 2.;

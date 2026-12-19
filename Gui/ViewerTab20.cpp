@@ -313,7 +313,7 @@ ViewerTab::overlayTimeAndPosition(const NodePtr& node,
     double x = 0., y = 0.;
     if (placement.surface) {
         QPointF mapped;
-        if (placement.surface->render.expired() || !_imp->mapPenThroughSurface(node, placement, viewerTime, getCurrentView(), pos, &mapped)) {
+        if (placement.surface->render.expired() || !_imp->mapPenThroughSurface(node, placement, viewerTime, getCurrentView(), pos, &mapped, pending)) {
             return false;
         }
         x = mapped.x();
@@ -594,7 +594,8 @@ ViewerTabPrivate::mapPenThroughSurface(const NodePtr& node,
                                        double time,
                                        ViewIdx view,
                                        const QPointF& pos,
-                                       QPointF* overlayPos)
+                                       QPointF* overlayPos,
+                                       bool* pending)
 {
     for (auto it = penInverses.begin(); it != penInverses.end();) {
         if (it->first.expired()) {
@@ -614,7 +615,8 @@ ViewerTabPrivate::mapPenThroughSurface(const NodePtr& node,
     target.x = pos.x();
     target.y = pos.y();
     Point mapped;
-    if (path && OverlayPointMap::isUsable(path->invertPoint(target, &mapped))) {
+    const OverlayPointMap::Result result = path ? path->invertPoint(target, &mapped) : OverlayPointMap::ePending;
+    if (OverlayPointMap::isUsable(result)) {
         // The overlay units a screen pixel spans there, from the inverse one pixel along each axis.
         double pixelX = 1., pixelY = 1.;
         viewer->getPixelScale(pixelX, pixelY);
@@ -636,6 +638,10 @@ ViewerTabPrivate::mapPenThroughSurface(const NodePtr& node,
         }
         notePenMapped(node, time, view, mapped, hasScale, scales[0], scales[1]);
     } else if (!(hasPenDown && state.dragMapped && state.valid)) {
+        if (pending) {
+            *pending = (result == OverlayPointMap::ePending);
+        }
+
         return false;
     }
     if (state.hasPixelScale) {

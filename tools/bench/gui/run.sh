@@ -12,10 +12,10 @@
 #                            create is mixed at 0,300,3000 nodes running only the node-creation ops
 #                            create_by_shortcut, tab_menu_open, tab_menu_create and create_then_key (20 reps
 #                            each; --reps does not apply); --ops, --sizes and --topologies still override it
-#                            overlay is the M434 overlay_draw gate: roto driver (implied), only overlay_draw,
+#                            overlay is the overlay draw bench: roto driver (implied), only overlay_draw,
 #                            3 reps, a 30 minute cap on the run and 300 s per op, at 1, 30 and 100 shapes,
 #                            and overlay_draw_all (every shape and point selected) at 30 shapes
-#                            overlay-warp is the M435 overlay_warp matrix: roto driver (implied), only
+#                            overlay-warp is the overlay warp matrix: roto driver (implied), only
 #                            overlay_warp, 3 reps, a 2 hour cap on the run and 600 s per op, every chain
 #                            of --overlay-warp (default none,lens,spline,stmap,all) at 30, 100 and 500
 #                            shapes

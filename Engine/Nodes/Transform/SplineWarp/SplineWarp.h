@@ -446,16 +446,9 @@ private:
 
     bool computeWarp(double time, ViewIdx view, const Settings& settings, Warp* warp);
 
-    // The field the render samples at full displacement for any mix above 0; the identity at 0.
-    virtual OverlayPointMap::Result mapOverlayPoint(double time,
-                                                    ViewIdx view,
-                                                    int inputNb,
-                                                    OverlayPointMap::Direction direction,
-                                                    const Point& in,
-                                                    Point* out) OVERRIDE FINAL WARN_UNUSED_RETURN;
-
-    // mapOverlayPoint's map with the warp solved once and, where it can be, one field over the
-    // warped region in place of a few pixels' field per point.
+    // The field the render samples at full displacement for any mix above 0, the identity at 0,
+    // with the warp solved once and, where it can be, one field over the warped region in place of
+    // a few pixels' field per point.
     virtual OverlayPointMap::PreparedLegConstPtr prepareOverlayMap(double time,
                                                                    ViewIdx view,
                                                                    int inputNb) OVERRIDE FINAL WARN_UNUSED_RETURN;

@@ -2773,6 +2773,11 @@ TEST_F(OverlayPointMapTest, CardProjectDotFollowsTheCard)
     EXPECT_GT(dist(moved, kDotCentre), 1.);
     expectDotFollowsMap(card, kDotCentre, 0.5);
     expectRoundTrip(card, pt(30., 25.), 1e-6);
+    // The render shows nothing off the card, with or without the lens maps.
+    const Point offCard = pt(-1e4, -1e4);
+    Point unused;
+    EXPECT_EQ(OverlayPointMap::eUnmappable, map(card, OverlayPointMap::eDirectionForward, offCard, &unused));
+    EXPECT_EQ(OverlayPointMap::eUnmappable, map(card, OverlayPointMap::eDirectionInverse, offCard, &unused));
 
     // Both maps shift by kUVShift, so the dot moves twice over on top of the homography.
     NodePtr undistort = createNodeAtMajor(getApp(), kTestPluginIDOverlayUV, -1);
@@ -2792,6 +2797,8 @@ TEST_F(OverlayPointMapTest, CardProjectDotFollowsTheCard)
     EXPECT_GT(dist(warped, moved), 2. * kUVShift - 2.);
     expectDotFollowsMap(card, kDotCentre, 0.5);
     expectRoundTrip(card, pt(60., 45.), 1e-2);
+    EXPECT_EQ(OverlayPointMap::eUnmappable, mapSettled(card, OverlayPointMap::eDirectionForward, offCard, &unused));
+    EXPECT_EQ(OverlayPointMap::eUnmappable, mapSettled(card, OverlayPointMap::eDirectionInverse, offCard, &unused));
 
     // A lone Undistort stands in for Redistort through its inverse, as in the render.
     disconnectNodes(redistort, card, true);

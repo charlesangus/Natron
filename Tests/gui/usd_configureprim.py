@@ -25,6 +25,7 @@ PANEL_PAGE = "Controls"
 
 try:
     import NatronEngine
+    from PySide6.QtCore import QMetaObject
     from PySide6.QtWidgets import QApplication, QLineEdit, QTabWidget
     from pxr import Usd
 
@@ -59,6 +60,17 @@ try:
                 if gt.class_name(le) == "LineEdit" and le.text() == label:
                     return p
         return None
+
+    def open_panel(node):
+        """showSelectedNodeSettingsPanel does nothing unless the node is the only selected one."""
+        gt.close_all_panels()
+        app.clearSelection()
+        app.selectNode(node, True)
+        QApplication.processEvents()
+        for view in gt.widgets_of("NodeGraph"):
+            if view.isVisible():
+                QMetaObject.invokeMethod(view, "showSelectedNodeSettingsPanel")
+                return
 
     def show_page(node, page_label):
         p = panel_of(node)
@@ -133,6 +145,7 @@ try:
         check(not prim.HasMetadata("instanceable"), "instanceable is not authored")
 
         gt.section("page screenshot")
+        open_panel(configure)
         ok = yield ("until", lambda: show_page(configure, PANEL_PAGE), POLL_TIMEOUT_S)
         check(ok, "the panel shows the %s page" % PANEL_PAGE)
         yield ("sleep", SETTLE_MS)

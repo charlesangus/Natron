@@ -479,8 +479,10 @@ TEST(GeoDetailTest, GeometryHeadersIncludeNoPxr)
 {
     const std::filesystem::path engine(NATRON_TESTS_ENGINE_DIR);
     std::vector<std::filesystem::path> files { engine / "GeoDetail.h" };
-    for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(engine / "Geo")) {
-        files.push_back(entry.path());
+    for (const std::filesystem::directory_entry& entry : std::filesystem::recursive_directory_iterator(engine / "Geo")) {
+        if (entry.is_regular_file()) {
+            files.push_back(entry.path());
+        }
     }
     ASSERT_GT(files.size(), 1u);
 

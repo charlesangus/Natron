@@ -22,12 +22,19 @@ connected to the material's volume output for that renderer's render context:
   on, the attribute goes through a `cycles_map_range`, `CyclesEmissionRange`,
   into a `cycles_rgb_ramp`, `CyclesEmissionRamp`, whose `Color` is the
   emission colour, and the emission strength is Emission Strength itself.
+  With an Emission Color Field named, a `cycles_attribute`,
+  `CyclesEmissionColorField`, reads that field instead, its `Color` output is
+  the emission colour and the emission strength is Emission Strength itself;
+  neither `CyclesEmissionGrid` nor the ramp nodes are written.
 - MoonRay (`outputs:moonray:volume`): a `BaseVolume` shader named
   `MoonRayVolume`.
 - Storm (`outputs:glslfx:volume`): a shader named `StormVolume` sourced from
   `natronVolume.glslfx`, installed in `Resources/usd/natronLiveTexture`. Its
   density and emission grids are read through `HwFieldReader_float` shaders,
-  `StormDensityField` and `StormEmissionField`.
+  `StormDensityField` and `StormEmissionField`. With an Emission Color Field
+  named, the shader's `emissionField` input reads that field through an
+  `HwFieldReader_float3`, `StormEmissionColorField`, instead, and its
+  `useEmissionColorField` input is 1.
 
 Colours are in the project working space and are written unchanged. Animated
 knobs are written as time samples.
@@ -51,6 +58,7 @@ says what it is.
 | Emission Range | 0 to 1 | `map_range` `from_min`, `from_max` | ignored | maps the grid onto the stops |
 | Density Grid | `density` | `density_attribute` | always the field bound as `field:density` | the field read |
 | Emission Grid | empty | the attribute read | the field bound as `field:emission`, else the density field | the field read |
+| Emission Color Field | empty | the attribute whose colour is `emission_color` | ignored: the field bound as `field:emission` | the colour field read |
 
 **Density** multiplies the density grid's values: 0 leaves only the emission.
 
@@ -97,6 +105,16 @@ empty Emission Grid uses the density grid, so the volume glows where it is
 dense. MoonRay reads fixed field names: density from `field:density`, and
 emission from `field:emission` when the volume binds one, else from the density
 field. The grid names on this node do not change what it reads.
+
+**Emission Color Field** names an RGB (vec3) field holding the emission's
+colour and brightness together, such as the emission volume PyroBakeVolume
+writes (`emission`). Named, it replaces Emission Grid, Emission Color and the
+emission ramp in Cycles and Storm: a point gives off Emission Strength x the
+field's colour, so Emission Strength must be above 0 for the volume to glow.
+Empty, the default, leaves the emission as the other controls set it. MoonRay
+already reads a colour emission field bound as `field:emission`, times
+Emission Color and Emission Strength, and is written the same whether this is
+set or not.
 
 ## Storm
 

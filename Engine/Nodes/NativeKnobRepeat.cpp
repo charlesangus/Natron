@@ -57,6 +57,19 @@ onMainThread()
     return qApp && (QThread::currentThread() == qApp->thread());
 }
 
+bool
+isBlockName(const std::string& name,
+            const std::string& stem)
+{
+    if (stem.empty() || (name.size() <= stem.size()) || (name.compare(0, stem.size(), stem) != 0) || (name[stem.size()] == '0')) {
+        return false;
+    }
+
+    return std::all_of(name.begin() + stem.size(), name.end(), [](char c) {
+        return (c >= '0') && (c <= '9');
+    });
+}
+
 std::string
 numberedLabel(const std::string& label,
               bool showsIndex,
@@ -115,36 +128,52 @@ createRepeatedKnob(KnobHolder* holder,
                    const std::string& groupName)
 {
     const std::string label = numberedLabel(spec.label, spec.labelShowsIndex, block);
+    std::string name;
+    if (groupName.empty() || spec.stem.empty()) {
+        name = NativeKnobRepeat::knobName(spec.stem, block);
+    } else {
+        std::string stem = spec.stem;
+        stem[0] = (char)std::toupper((unsigned char)stem[0]);
+        name = groupName + stem;
+    }
     const int dimension = std::max(1, spec.dimension);
     KnobIPtr knob;
 
+    // Named before any value is set: setting one runs instanceChanged, which hashes the node, and
+    // a holder telling its block knobs by name would take a knob still named by its label for
+    // one of its own.
     switch (spec.type) {
     case RepeatedKnobSpec::Type::Int: {
         KnobIntPtr k = AppManager::createKnob<KnobInt>(holder, label, dimension);
+        k->setName(name);
         applyNumeric<KnobInt, int>(*k, spec);
         knob = k;
         break;
     }
     case RepeatedKnobSpec::Type::Double: {
         KnobDoublePtr k = AppManager::createKnob<KnobDouble>(holder, label, dimension);
+        k->setName(name);
         applyNumeric<KnobDouble, double>(*k, spec);
         knob = k;
         break;
     }
     case RepeatedKnobSpec::Type::Color: {
         KnobColorPtr k = AppManager::createKnob<KnobColor>(holder, label, (dimension == 4) ? 4 : 3);
+        k->setName(name);
         applyNumeric<KnobColor, double>(*k, spec);
         knob = k;
         break;
     }
     case RepeatedKnobSpec::Type::Bool: {
         KnobBoolPtr k = AppManager::createKnob<KnobBool>(holder, label);
+        k->setName(name);
         k->setDefaultValue(defaultOf(spec, 0) != 0.);
         knob = k;
         break;
     }
     case RepeatedKnobSpec::Type::Choice: {
         KnobChoicePtr k = AppManager::createKnob<KnobChoice>(holder, label);
+        k->setName(name);
         k->populateChoices(spec.choices);
         k->setDefaultValue((int)std::lround(defaultOf(spec, 0)));
         knob = k;
@@ -152,19 +181,13 @@ createRepeatedKnob(KnobHolder* holder,
     }
     case RepeatedKnobSpec::Type::String: {
         KnobStringPtr k = AppManager::createKnob<KnobString>(holder, label);
+        k->setName(name);
         k->setDefaultValue(spec.defaultString);
         knob = k;
         break;
     }
     }
 
-    if (groupName.empty() || spec.stem.empty()) {
-        knob->setName(NativeKnobRepeat::knobName(spec.stem, block));
-    } else {
-        std::string stem = spec.stem;
-        stem[0] = (char)std::toupper((unsigned char)stem[0]);
-        knob->setName(groupName + stem);
-    }
     if (!spec.hint.empty()) {
         knob->setHintToolTip(spec.hint);
     }
@@ -371,6 +394,21 @@ NativeKnobRepeat::blockOfKnob(const KnobI* knob) const
     }
 
     return 0;
+}
+
+bool
+NativeKnobRepeat::ownsKnobName(const std::string& name) const
+{
+    if ((name == _spec.countName) || isBlockName(name, _spec.groupStem)) {
+        return true;
+    }
+    for (const RepeatedKnobSpec& spec : _spec.knobs) {
+        if (isBlockName(name, spec.stem)) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 std::string

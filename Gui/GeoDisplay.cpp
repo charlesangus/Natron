@@ -139,6 +139,8 @@ const int kTemplateBezierSamples = 16;
 
 // The layer's content changes in place, so one hash stands for it whatever it holds.
 const U64 kGuideLayerHash = 0x4e47656f44697370ULL;
+const U64 kNodeGuideLayerHash = 0x4e4e6f6465477569ULL;
+const char* const kNodeGuideRootName = "NatronNodeGuides";
 
 // The share a view scale must move by before the guides' widths follow it.
 const double kViewScaleTolerance = 0.02;
@@ -3240,6 +3242,10 @@ struct GeoDisplay::Implementation {
     double viewScale = 0.;
     std::map<std::string, GeoGuideSummary> guideSummary;
     std::shared_ptr<const SceneOverlayLines> overlay;
+    std::vector<std::pair<std::string, GeoDetailConstPtr>> nodeGuides;
+    U64 nodeGuideVersion = 0;
+    std::map<std::string, GeoGuideSummary> nodeGuideSummary;
+    std::string nodeGuideLayerIdentifier;
 
     std::atomic<bool> staged { false };
     std::atomic<bool> layerStaged { false };
@@ -3249,9 +3255,16 @@ struct GeoDisplay::Implementation {
     std::atomic<bool> hasRefreshFrame { false };
     std::atomic<long long> shownPoints { -1 };
     std::atomic<U64> authoredPointerVersion { 0 };
+    std::atomic<bool> nodeGuidesStaged { false };
+    // Whether the node guide layer last authored holds any guide: guide purpose is drawn only
+    // then over a stage that is not viewer geometry, so that stage's own guides show no longer
+    // than a node guide does.
+    std::atomic<bool> nodeGuidesAuthored { false };
+    std::atomic<U64> authoredNodeGuideVersion { 0 };
 
     // Only while the geometry is staged as a layer: the overlay holds the guides otherwise.
     SdfLayerRefPtr guideLayer;
+    SdfLayerRefPtr nodeGuideLayer;
     // The layer the guides were last authored to, null while they are in the overlay.
     SdfLayerRefPtr authoredLayer;
     // The overlay's guide prims, by name, and its surfaces.
@@ -3519,6 +3532,19 @@ struct GeoDisplay::Implementation {
         return usesNearPointer(options.markers, false) && (pointerVersion != authoredPointerVersion);
     }
 
+    bool nodeGuidesOwed() const
+    {
+        if (!nodeGuidesStaged || !nodeGuideLayer) {
+            return false;
+        }
+        std::lock_guard<std::mutex> lock(mutex);
+
+        return nodeGuideVersion != authoredNodeGuideVersion;
+    }
+
+    // Authors the node guides into their layer when they changed since last; true if it did.
+    bool authorNodeGuides();
+
     // The overlay the guides are authored to now: @p index's while the geometry is served from it.
     HdRetainedSceneIndexRefPtr overlayFor(GeoSceneIndex* index) const
     {
@@ -3590,6 +3616,76 @@ struct GeoDisplay::Implementation {
     }
 };
 
+bool
+GeoDisplay::Implementation::authorNodeGuides()
+{
+    if (!nodeGuidesStaged || !nodeGuideLayer) {
+        return false;
+    }
+    std::vector<std::pair<std::string, GeoDetailConstPtr>> guides;
+    U64 version;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (nodeGuideVersion == authoredNodeGuideVersion) {
+            return false;
+        }
+        guides = nodeGuides;
+        version = nodeGuideVersion;
+    }
+    std::map<std::string, GeoGuideSummary> authored;
+    {
+        SdfChangeBlock block;
+        const SdfLayerHandle layer = nodeGuideLayer;
+        layer->Clear();
+        const SdfPath rootPath = SdfPath::AbsoluteRootPath().AppendChild(TfToken(kNodeGuideRootName));
+        const TfToken guidePurpose("guide");
+        for (std::size_t i = 0; i < guides.size(); ++i) {
+            const GeoDetailConstPtr& detail = guides[i].second;
+            if (!detail) {
+                continue;
+            }
+            GeoUsdConvertOptions convertOptions;
+            convertOptions.rootPath = rootPath.AppendChild(TfToken("Guide" + std::to_string(i)));
+            const GeoUsdConvert convert(detail, convertOptions);
+            std::string error;
+            if (!convert.author(layer, UsdTimeCode::Default(), &error)) {
+                continue;
+            }
+            // Purpose is set on each prim drawn as well as on the roots: what the view draws as a
+            // guide must not depend on how the conversion types the prims between them.
+            std::vector<SdfPath> purposed { convertOptions.rootPath };
+            for (std::size_t partition = 0; partition < convert.partitionCount(); ++partition) {
+                purposed.push_back(convert.partitionPath(partition));
+            }
+            for (const SdfPath& path : purposed) {
+                const SdfPrimSpecHandle prim = layer->GetPrimAtPath(path);
+                if (prim) {
+                    setAttribute(prim, "purpose", SdfValueTypeNames->Token, VtValue(guidePurpose), SdfVariabilityUniform);
+                }
+            }
+            GeoGuideSummary& entry = authored["NodeGuide:" + guides[i].first];
+            entry.count += (int)detail->pointCount();
+            entry.version = version;
+        }
+        SdfPrimSpecHandle root = layer->GetPrimAtPath(rootPath);
+        if (!root) {
+            root = SdfPrimSpec::New(layer->GetPseudoRoot(), kNodeGuideRootName, SdfSpecifierDef, "Scope");
+        }
+        if (root) {
+            root->SetTypeName("Scope");
+            setAttribute(root, "purpose", SdfValueTypeNames->Token, VtValue(guidePurpose), SdfVariabilityUniform);
+        }
+    }
+    authoredNodeGuideVersion = version;
+    nodeGuidesAuthored = !authored.empty();
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        nodeGuideSummary.swap(authored);
+    }
+
+    return true;
+} // GeoDisplay::Implementation::authorNodeGuides
+
 GeoDisplay::GeoDisplay()
     : _imp(new Implementation)
 {
@@ -3622,6 +3718,39 @@ GeoDisplay::getOptions() const
 ScenePayload
 GeoDisplay::stagedPayload(const ScenePayload& payload,
                           std::string* error)
+{
+    bool nodeGuides;
+    {
+        std::lock_guard<std::mutex> lock(_imp->mutex);
+        nodeGuides = !_imp->nodeGuides.empty();
+    }
+    const bool geometry = payload.getGeometry() != nullptr;
+    // Stacked whenever geometry is viewed, so that guides coming and going only edit the layer.
+    if ((geometry || nodeGuides) && !payload.isEmpty()) {
+        if (!_imp->nodeGuideLayer) {
+            _imp->nodeGuideLayer = SdfLayer::CreateAnonymous("natron-node-guides");
+            std::lock_guard<std::mutex> lock(_imp->mutex);
+            _imp->nodeGuideLayerIdentifier = _imp->nodeGuideLayer->GetIdentifier();
+        }
+        _imp->nodeGuidesStaged = true;
+    } else if (_imp->nodeGuidesStaged.exchange(false)) {
+        _imp->nodeGuidesAuthored = false;
+        std::lock_guard<std::mutex> lock(_imp->mutex);
+        _imp->nodeGuideSummary.clear();
+        // Authored afresh once staged again, which brings the summary back.
+        _imp->authoredNodeGuideVersion = ~U64(0);
+    }
+    const ScenePayload staged = stagedGeometryPayload(payload, error);
+    if (!_imp->nodeGuidesStaged) {
+        return staged;
+    }
+
+    return SceneOps::appendLayer(staged, _imp->nodeGuideLayer, kNodeGuideLayerHash).withDrawRules(staged.getDrawRules()).withGeometry(staged.getGeometry());
+}
+
+ScenePayload
+GeoDisplay::stagedGeometryPayload(const ScenePayload& payload,
+                                  std::string* error)
 {
     const std::shared_ptr<GeoViewerLayer>& geometry = payload.getGeometry();
     if (_imp->stagedGeometry && (_imp->stagedGeometry != geometry)) {
@@ -3761,6 +3890,9 @@ templateHashOf(const GeoViewerLayer& geometry)
 bool
 GeoDisplay::hasPendingEdits() const
 {
+    if (_imp->nodeGuidesOwed()) {
+        return true;
+    }
     GeoSceneIndex* const index = _imp->targetIndex();
     const bool fromIndex = _imp->servesFromIndex(index);
     if ((index && !fromIndex && index->convert()) || _imp->overlayStale(index)) {
@@ -3865,6 +3997,7 @@ GeoDisplay::editStage(SceneStage& stage,
     if (renderChanged) {
         *renderChanged = false;
     }
+    const bool nodeGuidesEdited = _imp->authorNodeGuides();
     const std::shared_ptr<const GeoSceneIndex::Prepared> prepared = std::move(_imp->prepared);
     const GeoDetailConstPtr preparedDetail = std::move(_imp->preparedDetail);
     GeoSceneIndex* const preparedIndex = std::exchange(_imp->preparedIndex, nullptr);
@@ -3914,7 +4047,7 @@ GeoDisplay::editStage(SceneStage& stage,
             *renderChanged = edited;
         }
 
-        return edited;
+        return edited || nodeGuidesEdited;
     }
     std::shared_ptr<const GeoUsdConvert> convert;
     if (fromIndex) {
@@ -4119,7 +4252,7 @@ GeoDisplay::editStage(SceneStage& stage,
     _imp->authoredViewScale = viewScale;
     if (!anyGuideOwed && !anyLabelOwed && !highlightOwed && !selectionOwed && !falloffOwed && !edgeMarkersOwed && !convertsChanged && !optionsChanged
         && !surfacesOwed && !viewScaleChanged && !templateMarkersOwed && !anyVisualiserOwed) {
-        return edited;
+        return edited || nodeGuidesEdited;
     }
 
     VtVec3fArray falloffPoints, falloffColours;
@@ -4673,7 +4806,7 @@ GeoDisplay::editStage(SceneStage& stage,
 bool
 GeoDisplay::showsGuidePurpose() const
 {
-    return _imp->staged;
+    return _imp->staged || (_imp->nodeGuidesStaged && _imp->nodeGuidesAuthored);
 }
 
 bool
@@ -4875,8 +5008,37 @@ std::map<std::string, GeoGuideSummary>
 GeoDisplay::getGuideSummary() const
 {
     std::lock_guard<std::mutex> lock(_imp->mutex);
+    std::map<std::string, GeoGuideSummary> summary = _imp->guideSummary;
+    summary.insert(_imp->nodeGuideSummary.begin(), _imp->nodeGuideSummary.end());
 
-    return _imp->guideSummary;
+    return summary;
+}
+
+bool
+GeoDisplay::setNodeGuides(std::vector<std::pair<std::string, GeoDetailConstPtr>> guides)
+{
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+    if (guides == _imp->nodeGuides) {
+        return false;
+    }
+    _imp->nodeGuides.swap(guides);
+    ++_imp->nodeGuideVersion;
+
+    return true;
+}
+
+bool
+GeoDisplay::hasNodeGuideLayer() const
+{
+    return _imp->nodeGuidesStaged;
+}
+
+std::string
+GeoDisplay::getNodeGuideLayerIdentifier() const
+{
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+
+    return _imp->nodeGuideLayerIdentifier;
 }
 
 bool

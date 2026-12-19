@@ -214,9 +214,11 @@ osError(const std::string& path,
 class FileSink : public Sink {
 public:
     FileSink(std::FILE* file,
-             const std::string& path)
+             const std::string& path,
+             const std::function<bool()>& aborted)
         : _file(file)
         , _path(path)
+        , _aborted(aborted)
     {
     }
 
@@ -225,11 +227,24 @@ public:
         if (bytes && std::fwrite(data, 1, bytes, _file) != bytes) {
             throw GeoFileError(osError(_path, "write", errno ? errno : EIO));
         }
+        // Most writes are a few bytes of headers, so the callback is polled once per megabyte
+        // written rather than once per call.
+        _unpolled += bytes;
+        if (_aborted && (_unpolled >= kAbortPollBytes)) {
+            _unpolled = 0;
+            if (_aborted()) {
+                throw GeoFileAborted("Writing " + _path + " was aborted");
+            }
+        }
     }
 
 private:
+    static constexpr std::size_t kAbortPollBytes = std::size_t(1) << 20;
+
     std::FILE* _file;
     const std::string& _path;
+    const std::function<bool()>& _aborted;
+    std::size_t _unpolled = 0;
 };
 
 struct PageRef {
@@ -742,6 +757,14 @@ public:
     }
 
     void setSection(std::string section) { _section = std::move(section); }
+    void setAborted(std::function<bool()> aborted) { _aborted = std::move(aborted); }
+
+    void pollAborted() const
+    {
+        if (_aborted && _aborted()) {
+            throw GeoFileAborted("Reading " + _source + " was aborted");
+        }
+    }
     const std::string& section() const { return _section; }
     std::size_t remaining() const { return std::size_t(_end - _p); }
 
@@ -808,6 +831,7 @@ private:
     const unsigned char* _end;
     std::string _source;
     std::string _section;
+    std::function<bool()> _aborted;
 };
 
 struct ParsedPage {
@@ -923,6 +947,7 @@ std::vector<unsigned char>
 decodeColumn(const ParsedColumn& col,
              const Cursor& errors)
 {
+    errors.pollAborted();
     std::vector<unsigned char> out(col.size * col.elementBytes);
     geoParallelFor(col.pages.size(), [&](std::size_t pi) { decodePage(col, pi, out.data() + (pi << kGeoPageBits) * col.elementBytes, errors); }, 2);
 
@@ -1538,6 +1563,7 @@ buildDetail(const ParsedDetail& pd,
 
         section = pd.gridSection;
         for (std::size_t i = 0; i < pd.grids.size(); ++i) {
+            errors.pollAborted();
             if (b.addSharedGrid(decodeGrid(pd.grids[i], errors, section)) != std::int32_t(i)) {
                 throw GeoFileError(errors.error(section, "shared grid table out of order"));
             }
@@ -1548,6 +1574,7 @@ buildDetail(const ParsedDetail& pd,
             const std::vector<ParsedAttribute>& list = pd.attributes[std::size_t(cls)];
             for (std::size_t i = 0; i < list.size(); ++i) {
                 section = list[i].desc.isArray ? list[i].lengths.section : list[i].values.section;
+                errors.pollAborted();
                 GeoAttribute built = buildAttribute(list[i], classSize, errors);
                 if (cls == eGeoAttribClassPoint && i == 0) {
                     b.positionForWriting() = std::move(built);
@@ -1657,6 +1684,7 @@ geoFileDecode(std::span<const unsigned char> bytes,
               const GeoFileReadOptions& options)
 {
     Cursor c(bytes, sourceName);
+    c.setAborted(options.aborted);
     const GeoFileInfo info = parseHeader(c, true);
 
     std::vector<ParsedDetail> parsed;
@@ -1672,9 +1700,11 @@ geoFileDecode(std::span<const unsigned char> bytes,
     std::vector<GeoDetailConstPtr> records;
     records.reserve(parsed.size());
     for (const ParsedDetail& pd : parsed) {
+        c.pollAborted();
         records.push_back(std::make_shared<const GeoDetail>(buildDetail(pd, records, c)));
     }
     GeoDetail root = *records.back();
+    c.pollAborted();
     if (options.verifyContentHash && root.contentHash() != info.contentHash) {
         throw GeoFileError(c.error("the content", "the content hash does not match the header"));
     }
@@ -1694,8 +1724,11 @@ geoFileWrite(const GeoDetail& detail,
         throw GeoFileError(osError(path, "create", errno));
     }
     try {
-        FileSink sink(file, path);
+        FileSink sink(file, path, options.aborted);
         encodeTo(sink, detail, options);
+        if (options.aborted && options.aborted()) {
+            throw GeoFileAborted("Writing " + path + " was aborted");
+        }
         if (std::fflush(file) != 0) {
             throw GeoFileError(osError(path, "write", errno));
         }

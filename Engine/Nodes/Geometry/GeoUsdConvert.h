@@ -80,8 +80,8 @@ inline constexpr const char* kGeoUsdRootXformAttr = "usdrootxform";
 
 /**
  * @brief A primitive string attribute, a point one for points prims, naming the material bound
- * to the prim, or to the GeomSubset the primitive belongs to, when it was read. Not exported as a
- * primvar.
+ * to the prim, or to the GeomSubset the primitive belongs to, when it was read. On the VDB
+ * primitives of a volume it names the volume's material. Not exported as a primvar.
  **/
 inline constexpr const char* kGeoUsdMaterialPathAttr = "usdmaterialpath";
 

@@ -3512,7 +3512,7 @@ GeoUsdConvert::authorAttributeSubsets(Partition& p,
 void
 GeoUsdConvert::planMaterials(Partition& p)
 {
-    if (!_options.bindMaterials || p.transformOnly || (p.kind != eGeoUsdPrimMesh && !isCurveKind(p.kind) && p.kind != eGeoUsdPrimPoints)) {
+    if (!_options.bindMaterials || p.transformOnly || (p.kind != eGeoUsdPrimMesh && !isCurveKind(p.kind) && p.kind != eGeoUsdPrimPoints && p.kind != eGeoUsdPrimVolume)) {
         return;
     }
     const GeoDetail& d = *_detail;

@@ -61,6 +61,16 @@ file(GLOB NatronEngineGeo_HEADERS Geo/*.h)
 file(GLOB NatronEngineGeo_SOURCES Geo/*.cpp)
 list(APPEND NatronEngine_HEADERS ${NatronEngineGeo_HEADERS})
 list(APPEND NatronEngine_SOURCES ${NatronEngineGeo_SOURCES})
+# Engine/Geo/Sparse/ is the sparse tile grid the volume solvers run on.
+file(GLOB NatronEngineGeoSparse_HEADERS Geo/Sparse/*.h)
+file(GLOB NatronEngineGeoSparse_SOURCES Geo/Sparse/*.cpp)
+list(APPEND NatronEngine_HEADERS ${NatronEngineGeoSparse_HEADERS})
+list(APPEND NatronEngine_SOURCES ${NatronEngineGeoSparse_SOURCES})
+# Engine/Geo/Pyro/ is the pyro library: sourcing and rasterising points into volumes.
+file(GLOB NatronEngineGeoPyro_HEADERS Geo/Pyro/*.h)
+file(GLOB NatronEngineGeoPyro_SOURCES Geo/Pyro/*.cpp)
+list(APPEND NatronEngine_HEADERS ${NatronEngineGeoPyro_HEADERS})
+list(APPEND NatronEngine_SOURCES ${NatronEngineGeoPyro_SOURCES})
 # Engine/Kernel/ is the context-neutral kernel language front end and bytecode; no Geo types.
 file(GLOB NatronEngineKernel_HEADERS Kernel/*.h)
 file(GLOB NatronEngineKernel_SOURCES Kernel/*.cpp)
@@ -229,6 +239,8 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBAnalysis.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBRename.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBWrite.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VolumeBlur.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VolumeSharpen.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPython.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoEdit.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoToUSD.md
@@ -263,6 +275,11 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoSmooth.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPeak.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoCopyToPoints.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroBakeVolume.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroPostProcess.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroSolver.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroSource.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/VolumeRasterizeAttributes.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/ShaderParameter.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDMaterialBuilder.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDShaderTweak.md

@@ -43,6 +43,8 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Loop/GeoSimCache.h"
+#include "Engine/Nodes/Loop/GeoSolverCache.h"
+#include "Engine/Nodes/Loop/GeoSolverWalk.h"
 #include "Engine/Nodes/Loop/LoopBlock.h"
 #include "Engine/Nodes/Loop/LoopEndCooks.h"
 #include "Engine/Nodes/NativeEffectBase.h"
@@ -80,7 +82,8 @@ NATRON_NAMESPACE_ENTER
  **/
 class GeoSolverEnd
     : public NativeEffectBase,
-      public LoopBlockEnd {
+      public LoopBlockEnd,
+      public GeoSolverCache {
 public:
     static constexpr InputSpec kInputs[] = {
         InputSpec { .label = "Source", .kind = eDataKindGeometry, .optional = false },
@@ -157,16 +160,13 @@ public:
      * @brief The frames kept of the series last rendered, true for those in RAM, false for those
      * spilled to disk.
      **/
-    std::map<int, bool> getKeptFrames() const WARN_UNUSED_RETURN;
-
-    /** @brief The GeoSolverEnds node reads, itself included, through every input. */
-    static std::vector<std::shared_ptr<GeoSolverEnd>> upstreamOf(const NodePtr& node) WARN_UNUSED_RETURN;
+    virtual std::map<int, bool> getKeptFrames() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
      * @brief Whether frame, shown now, is one solved before rather than by the render that
      * output it: output from the frames kept, or kept and output again from elsewhere.
      **/
-    bool outputKeptFrame(int frame) const WARN_UNUSED_RETURN;
+    virtual bool outputKeptFrame(int frame) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual std::string getBlockLoopName() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual std::vector<NodePtr> getBlockBegins() const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -295,14 +295,6 @@ private:
     StatusEnum fail(const std::string& message,
                     std::string* errorMessage);
 
-    /**
-     * @brief Ends the render that asked for the frame whose solve the user cancelled as aborted,
-     * so that no caller asks for that frame again in the same render. A render that cannot be
-     * aborted fails instead, and asks for no walk of its own again (wasCancelledInThisRender()).
-     **/
-    StatusEnum endCancelledRender(std::string* errorMessage);
-    bool wasCancelledInThisRender() const WARN_UNUSED_RETURN;
-
     RenderContextPtr substepContext(const RenderContextPtr& base,
                                     const std::string& loopName,
                                     int startFrame,
@@ -311,9 +303,6 @@ private:
                                     int substeps,
                                     const GeoDetailConstPtr& previous) const;
 
-    // Tells the timelines the frames kept changed.
-    void notifyKeptFramesChanged(int frame) const;
-
     // Re-renders, on the main thread, the viewers of the body's nodes, which show the frames kept.
     void refreshViewersOfTheBody() const;
 
@@ -321,16 +310,12 @@ private:
                       int frame,
                       bool kept);
 
-    class SolveProgress;
-
     // Solves solve.frame from solve.previous by cooking the body substep by substep, into *result.
     // contextOf gives a substep's render context from the result of the substep before it.
     StatusEnum cookFrame(const FrameSolve& solve,
                          const std::function<RenderContextPtr(int substep, const GeoDetailConstPtr& before)>& contextOf,
                          GeoDetailConstPtr* result,
                          std::string* errorMessage);
-
-    std::shared_ptr<std::timed_mutex> walkMutex(const GeoSimSeries& series);
 
     KnobIntWPtr _startFrame;
     KnobIntWPtr _substeps;
@@ -357,13 +342,7 @@ private:
     bool _outputKept = false;
     bool _hasOutput = false;
 
-    // One walk at a time shows its progress.
-    std::atomic<bool> _progressShown { false };
-    // The render sequence of the last render whose walk the user cancelled, 0 if none.
-    std::atomic<U64> _cancelledRender { 0 };
-
-    std::mutex _walksMutex;
-    std::map<GeoSimSeries, std::shared_ptr<std::timed_mutex>> _walks;
+    GeoSolverWalks _walks { this };
 
     LoopEndCooks _cooks { this };
 };

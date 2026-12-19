@@ -3149,6 +3149,28 @@ AppManager::getPinnedImageOrCreate(const ImageKey& key,
 }
 
 void
+AppManager::createUnpublishedImage(const ImageKey& key,
+                                   const ImageParamsPtr& params,
+                                   ImagePtr* returnValue) const
+{
+    _imp->_nodeCache->createUnpublished(key.forEntry(params->getMipmapLevel(), params->getComponents(), params->getBitDepth()), params, returnValue);
+}
+
+CachePurgeStamp
+AppManager::nodeCachePurgeStamp() const
+{
+    return _imp->_nodeCache->purgeStamp();
+}
+
+ImagePtr
+AppManager::publishImage(const ImagePtr& image,
+                         const CachePurgeStamp& stamp,
+                         bool* published) const
+{
+    return _imp->_nodeCache->publishOrGetExisting(image, stamp, published);
+}
+
+void
 AppManager::pinRenderedImage(const std::string& holderID,
                              const ImagePtr& image)
 {

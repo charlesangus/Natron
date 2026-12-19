@@ -464,6 +464,68 @@ struct SessionClient::Implementation {
         }
     }
 
+    // The "ui:" key also covers a SetNodeUiOp that sets no position, which leaves the host's
+    // placement standing.
+    bool isPendingMove(const std::string& nodeId) const
+    {
+        if (!isPendingKey("ui:" + nodeId)) {
+            return false;
+        }
+        for (const PendingEdit& edit : pending) {
+            for (const Serialization::GraphOp& op : edit.ops) {
+                const Serialization::SetNodeUiOp* ui = std::get_if<Serialization::SetNodeUiOp>(&op);
+                if (ui && (ui->nodeId == nodeId) && ui->position && *ui->position) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    // The host may have placed this user's creations elsewhere than asked for: it places a
+    // personal viewer again among the viewers it holds, which can include one this user's copy
+    // did not have yet. A later move in the same edit is this user's own placement and stands.
+    void adoptHostPlacement(const ProjectPtr& p,
+                            const std::vector<Serialization::GraphOp>& acknowledged)
+    {
+        std::vector<Serialization::GraphOp> moves;
+        std::set<std::string> movedLater;
+        for (std::vector<Serialization::GraphOp>::const_reverse_iterator it = acknowledged.rbegin(); it != acknowledged.rend(); ++it) {
+            if (const Serialization::SetNodeUiOp* ui = std::get_if<Serialization::SetNodeUiOp>(&*it)) {
+                if (ui->position && *ui->position) {
+                    movedLater.insert(ui->nodeId);
+                }
+                continue;
+            }
+            const Serialization::CreateNodeOp* create = std::get_if<Serialization::CreateNodeOp>(&*it);
+            if (!create || !create->node || !create->node->layout.hasPosition) {
+                continue;
+            }
+            const std::string& nodeId = create->node->id;
+            if (movedLater.count(nodeId) || isPendingMove(nodeId) || isPendingKey(LiveSession::nodeExistenceKey(nodeId))) {
+                continue;
+            }
+            NodePtr node = p->findNodeById(nodeId);
+            if (!node) {
+                continue;
+            }
+            double x = 0., y = 0.;
+            node->getPosition(&x, &y);
+            const Serialization::NodeLayoutSerialization& layout = create->node->layout;
+            if ((x == layout.x) && (y == layout.y)) {
+                continue;
+            }
+            Serialization::SetNodeUiOp move;
+            move.nodeId = nodeId;
+            move.position = std::make_optional(std::make_pair(layout.x, layout.y));
+            moves.push_back(Serialization::GraphOp(move));
+        }
+        if (!moves.empty()) {
+            applyHostOps(p, moves);
+        }
+    }
+
     // The project was just loaded from the host, so a node already holding the name a pending
     // creation or rename asks for holds it on the host too: the pending node waits under a free
     // name until the host's name for it arrives.
@@ -563,6 +625,7 @@ struct SessionClient::Implementation {
                 popPending();
             }
             adoptHostNames(p, broadcast.ops);
+            adoptHostPlacement(p, broadcast.ops);
             retryDeferred(p);
         } else if (broadcast.seq > seq) {
             applyHostOps(p, broadcast.ops);

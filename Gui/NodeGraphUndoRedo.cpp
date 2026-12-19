@@ -998,7 +998,9 @@ ClassicWireCommand::redo()
         return;
     }
     if (!_connect) {
-        _connect.reset(new ConnectCommand(_graph, dst, _inputNb, NodeGuiPtr(), source));
+        NodePtr previous = dst->getNode()->getInput(_inputNb);
+        NodeGuiPtr previousGui = previous ? std::dynamic_pointer_cast<NodeGui>(previous->getNodeGui()) : NodeGuiPtr();
+        _connect.reset(new ConnectCommand(_graph, dst, _inputNb, previousGui, source));
     }
     _connect->redo();
     // ConnectCommand leaves a refused connection unmade without saying so.

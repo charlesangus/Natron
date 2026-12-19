@@ -306,10 +306,11 @@ private:
 };
 
 /*
- * @brief Connects the output of source to input inputNb of dst, an input that has no source,
- * through ConnectCommand. setInput() moves the connection to another input of dst in place, so that
- * the command still undoes to the state from before it first connected. A first connection dst
- * refuses makes the command obsolete.
+ * @brief Connects the output of source to input inputNb of dst through ConnectCommand. An input
+ * that already has a source gets it back on undo, and when setInput() moves the connection away.
+ * setInput() moves the connection to another input of dst in place, so that the command still
+ * undoes to the state from before it first connected. A first connection dst refuses makes the
+ * command obsolete.
  */
 class ClassicWireCommand
     : public QUndoCommand {

@@ -187,35 +187,6 @@ NodeGraph::connectInputArrowToNode(Edge* arrow,
     return ok;
 }
 
-// Moves the arrowhead end of a connected pipe: the input it fed is disconnected and the target's
-// preferred input takes the same source, as one undo step.
-bool
-NodeGraph::moveInputArrowDestinationToNode(Edge* arrow,
-                                           const NodeGuiPtr& target)
-{
-    assert(arrow && !arrow->isOutputEdge());
-    NodeGuiPtr source = arrow->getSource();
-    NodeGuiPtr oldDest = arrow->getDest();
-    if (!source || !oldDest || !target) {
-        return false;
-    }
-    int preferredInput = target->getNode()->getPreferredInputForConnection(source->getNode()->getOutputDataKindIfKnown());
-    if (preferredInput == -1) {
-        return false;
-    }
-    Edge* targetInput = target->getInputArrow(preferredInput);
-    if (!targetInput || !handleConnectionError(target, source, preferredInput)) {
-        return false;
-    }
-
-    QUndoCommand* moveCommand = new QUndoCommand(tr("Move pipe"));
-    new ConnectCommand(this, arrow, source, NodeGuiPtr(), moveCommand);
-    new ConnectCommand(this, targetInput, targetInput->getSource(), source, moveCommand);
-    pushUndoCommand(moveCommand, NodesGuiList { oldDest, source, target, targetInput->getSource() });
-
-    return true;
-}
-
 // Connects the node owning an output stub to the target's preferred input, as one undo step.
 bool
 NodeGraph::connectOutputArrowToNode(Edge* arrow,
@@ -224,27 +195,6 @@ NodeGraph::connectOutputArrowToNode(Edge* arrow,
     assert(arrow && arrow->isOutputEdge());
 
     return connectSourceToPreferredInput(arrow->getSource(), target);
-}
-
-bool
-NodeGraph::connectSourceToPreferredInput(const NodeGuiPtr& source,
-                                         const NodeGuiPtr& target)
-{
-    if (!source || !target || (target == source)) {
-        return false;
-    }
-    int preferredInput = target->getNode()->getPreferredInputForConnection(source->getNode()->getOutputDataKindIfKnown());
-    if (preferredInput == -1) {
-        return false;
-    }
-    Edge* targetInput = target->getInputArrow(preferredInput);
-    if (!targetInput || !handleConnectionError(target, source, preferredInput)) {
-        return false;
-    }
-    pushUndoCommand(new ConnectCommand(this, targetInput, targetInput->getSource(), source),
-                    NodesGuiList { target, targetInput->getSource(), source });
-
-    return true;
 }
 
 // The kind of data a pipe carries: its source's output, or for an input with no source, what that
@@ -266,7 +216,7 @@ arrowDataKind(Edge* arrow)
 
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
-// Moves a shift-dropped classic pipe among the inputs of the node it created.
+// Moves a classic connection among the inputs of the node it feeds.
 class ClassicWireRewire
     : public ConnectorCycle::Rewire {
 public:
@@ -335,6 +285,29 @@ classicInputsTaking(const NodeGuiPtr& created,
     return hits;
 }
 
+// The inputs a classic connect to input inputNb of dst cycles through: that input, connected or
+// not, then the free inputs of dst that source can feed. Judged before connecting, since a
+// connected input takes no other source.
+std::vector<ConnectorHit>
+classicConnectCandidates(const NodeGuiPtr& dst,
+                         const NodeGuiPtr& source,
+                         int inputNb)
+{
+    std::vector<ConnectorHit> hits = classicInputsTaking(dst, source);
+    for (std::vector<ConnectorHit>::iterator it = hits.begin(); it != hits.end(); ++it) {
+        if (it->inputNb == inputNb) {
+            hits.erase(it);
+            break;
+        }
+    }
+    ConnectorHit hit;
+    hit.kind = eConnectorKindInput;
+    hit.inputNb = inputNb;
+    hits.insert(hits.begin(), hit);
+
+    return hits;
+}
+
 // Moves the selected node's connection among the inputs of the node a plain Tab creation made.
 // It reconnects with no command of its own, because the creation's undo deactivates the node,
 // which hands its outputs to its one connected input whichever it is. A command of its own would
@@ -391,6 +364,69 @@ private:
 };
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+// Moves the arrowhead end of a connected pipe: the input it fed is disconnected and the target's
+// preferred input takes the same source, as one undo step.
+bool
+NodeGraph::moveInputArrowDestinationToNode(Edge* arrow,
+                                           const NodeGuiPtr& target)
+{
+    assert(arrow && !arrow->isOutputEdge());
+    NodeGuiPtr source = arrow->getSource();
+    NodeGuiPtr oldDest = arrow->getDest();
+    if (!source || !oldDest || !target) {
+        return false;
+    }
+    int preferredInput = target->getNode()->getPreferredInputForConnection(source->getNode()->getOutputDataKindIfKnown());
+    if (preferredInput == -1) {
+        return false;
+    }
+    Edge* targetInput = target->getInputArrow(preferredInput);
+    if (!targetInput || !handleConnectionError(target, source, preferredInput)) {
+        return false;
+    }
+
+    const std::vector<ConnectorHit> candidates = classicConnectCandidates(target, source, preferredInput);
+    _imp->_connectorCycle.forget();
+    QUndoCommand* moveCommand = new QUndoCommand(tr("Move pipe"));
+    new ConnectCommand(this, arrow, source, NodeGuiPtr(), moveCommand);
+    ClassicWireCommand* wire = new ClassicWireCommand(this, source, target, preferredInput, moveCommand);
+    pushUndoCommand(moveCommand, NodesGuiList { oldDest, source, target, targetInput->getSource() });
+    if ((candidates.size() >= 2) && (target->getNode()->getInput(preferredInput) == source->getNode())) {
+        _imp->_connectorCycle.prepare(target, candidates, 0, std::unique_ptr<ConnectorCycle::Rewire>(new ClassicWireRewire(this, wire)));
+        _imp->_connectorCycle.begin(target);
+    }
+
+    return true;
+}
+
+bool
+NodeGraph::connectSourceToPreferredInput(const NodeGuiPtr& source,
+                                         const NodeGuiPtr& target)
+{
+    if (!source || !target || (target == source)) {
+        return false;
+    }
+    int preferredInput = target->getNode()->getPreferredInputForConnection(source->getNode()->getOutputDataKindIfKnown());
+    if (preferredInput == -1) {
+        return false;
+    }
+    Edge* targetInput = target->getInputArrow(preferredInput);
+    if (!targetInput || !handleConnectionError(target, source, preferredInput)) {
+        return false;
+    }
+    const std::vector<ConnectorHit> candidates = classicConnectCandidates(target, source, preferredInput);
+    _imp->_connectorCycle.forget();
+    ClassicWireCommand* wire = new ClassicWireCommand(this, source, target, preferredInput);
+    pushUndoCommand(wire, NodesGuiList { target, targetInput->getSource(), source });
+    // A refused wire is deleted by the history, so the input is checked instead of the command.
+    if ((candidates.size() >= 2) && (target->getNode()->getInput(preferredInput) == source->getNode())) {
+        _imp->_connectorCycle.prepare(target, candidates, 0, std::unique_ptr<ConnectorCycle::Rewire>(new ClassicWireRewire(this, wire)));
+        _imp->_connectorCycle.begin(target);
+    }
+
+    return true;
+}
 
 void
 NodeGraph::armTabCreationCycle()

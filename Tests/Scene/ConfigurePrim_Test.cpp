@@ -15,6 +15,7 @@
  *
  * You should have received a copy of the GNU General Public License
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
 
 // ***** BEGIN PYTHON BLOCK *****
 // from <https://docs.python.org/3/c-api/intro.html#include-files>:
@@ -745,4 +746,91 @@ TEST_F(ConfigurePrimTest, FixKindHierarchyGroupsAboveAPrimBelowAnInactiveAncesto
     EXPECT_EQ(std::string("group"), composedKind(stage, "/World/A"));
     EXPECT_EQ(std::string("group"), composedKind(stage, "/World/A/B"));
     EXPECT_EQ(std::string("assembly"), composedKind(stage, "/World"));
+}
+
+namespace {
+
+struct InControl {
+    const char* control;
+    const char* knob;
+    bool hasToggle;
+};
+
+const InControl kInControls[] = {
+    { "Prim Pattern", kUSDConfigurePrimParamPrimPattern, false },
+    { "Kind", kUSDConfigurePrimParamKind, true },
+    { "Fix Kind Hierarchy", kUSDConfigurePrimParamFixKindHierarchy, false },
+    { "Active", kUSDConfigurePrimParamActive, true },
+    { "Instanceable", kUSDConfigurePrimParamInstanceable, true },
+    { "Hide Prim In Scene Graph", kUSDConfigurePrimParamHidden, true },
+    { "Specifier", kUSDConfigurePrimParamSpecifier, true },
+    { "Asset Identifier", kUSDConfigurePrimParamAssetIdentifier, true },
+    { "Asset Name", kUSDConfigurePrimParamAssetName, true },
+    { "Asset Version", kUSDConfigurePrimParamAssetVersion, true },
+    { "Asset Dependencies", kUSDConfigurePrimParamAssetDependencies, true },
+    { "Asset Info table", kUSDConfigurePrimParamAssetInfo, false },
+    { "Custom Data table", kUSDConfigurePrimParamCustomData, false },
+};
+
+struct OutControl {
+    const char* control;
+    const char* knob;
+};
+
+const OutControl kOutControls[] = {
+    { "Sampling Behavior", "samplingBehavior" },
+    { "Start Frame", "startFrame" },
+    { "End Frame", "endFrame" },
+    { "Frame Increment", "frameIncrement" },
+    { "Subframe Sampling", "subframeSampling" },
+    { "Shutter", "shutter" },
+    { "Samples", "samples" },
+    { "Always Include Frame Sample", "alwaysIncludeFrameSample" },
+    { "Purpose", "purpose" },
+    { "Proxy Primitive", "proxyPrim" },
+    { "Visibility", "visibility" },
+    { "Set Extents", "setExtents" },
+    { "Extent", "extent" },
+    { "Apply Draw Mode", "applyDrawMode" },
+    { "Draw Mode", "drawMode" },
+    { "Draw Mode Color", "drawModeColor" },
+    { "Card Geometry", "cardGeometry" },
+    { "Card Texture X Positive", "cardTextureXPos" },
+    { "Card Texture Y Positive", "cardTextureYPos" },
+    { "Card Texture Z Positive", "cardTextureZPos" },
+    { "Card Texture X Negative", "cardTextureXNeg" },
+    { "Card Texture Y Negative", "cardTextureYNeg" },
+    { "Card Texture Z Negative", "cardTextureZNeg" },
+    { "Type", "primType" },
+    { "Apply API Schemas", "apiSchemas" },
+    { "Asset Thumbnail", "thumbnail" },
+    { "Icon", "icon" },
+    { "Catalog Parent Path", "catalogParentPath" },
+    { "Allow LOPs to Edit This Primitive", "allowLopsEdit" },
+    { "Allow Viewport Selection", "allowViewportSelection" },
+};
+
+} // namespace
+
+TEST_F(ConfigurePrimTest, EveryInControlHasItsKnobAndToggle)
+{
+    NodePtr node = createConfigure("/World");
+    ASSERT_TRUE(node != nullptr);
+    for (const InControl& in : kInControls) {
+        EXPECT_TRUE(node->getKnobByName(in.knob) != nullptr) << "In control without a knob: " << in.control << " (" << in.knob << ")";
+        const std::string companion = std::string(in.knob) + "Authored";
+        const bool found = node->getKnobByName(companion) != nullptr;
+        EXPECT_EQ(in.hasToggle, found) << (in.hasToggle ? "In control without its toggle: " : "In control with an unexpected toggle: ")
+                                       << in.control << " (" << companion << ")";
+    }
+}
+
+TEST_F(ConfigurePrimTest, EveryOutControlHasNoKnob)
+{
+    NodePtr node = createConfigure("/World");
+    ASSERT_TRUE(node != nullptr);
+    for (const OutControl& out : kOutControls) {
+        EXPECT_TRUE(node->getKnobByName(out.knob) == nullptr) << "Out control has a knob: " << out.control << " (" << out.knob << ")";
+        EXPECT_TRUE(node->getKnobByName(std::string(out.knob) + "Authored") == nullptr) << "Out control has a toggle: " << out.control << " (" << out.knob << "Authored)";
+    }
 }

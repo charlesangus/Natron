@@ -42,6 +42,7 @@
 #define kUSDLensDistortionParamLensName "lensName"
 #define kUSDLensDistortionParamAddToLenses "addToLenses"
 #define kUSDLensDistortionParamSourceNode "sourceNode"
+#define kUSDLensDistortionSourceNodeNone ":none"
 #define kUSDLensDistortionParamCopyFromLensDistortion "copyFromLensDistortion"
 
 NATRON_NAMESPACE_ENTER

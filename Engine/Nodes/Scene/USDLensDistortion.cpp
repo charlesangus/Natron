@@ -136,7 +136,7 @@ USDLensDistortion::refreshSourceMenu()
         return;
     }
     std::vector<ChoiceOption> options;
-    options.push_back(ChoiceOption("", tr("None").toStdString(), ""));
+    options.push_back(ChoiceOption(kUSDLensDistortionSourceNodeNone, tr("None").toStdString(), ""));
     NodePtr self = getNode();
     NodeCollectionPtr group = self ? self->getGroup() : NodeCollectionPtr();
     if (group) {
@@ -174,7 +174,7 @@ USDLensDistortion::copyFromSourceNode()
     NodePtr self = getNode();
     NodeCollectionPtr group = self ? self->getGroup() : NodeCollectionPtr();
     const std::string name = menu ? menu->getActiveEntry().id : std::string();
-    if (name.empty() || !group) {
+    if (name.empty() || (name == kUSDLensDistortionSourceNodeNone) || !group) {
         setPersistentMessage(eMessageTypeWarning, tr("Choose a LensDistortion node in Source Node first.").toStdString());
 
         return;

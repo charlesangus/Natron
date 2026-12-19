@@ -185,7 +185,17 @@ try:
             check(not any(visible[n] for n in unused),
                   "model %s hides the other models' knobs (got %r)" % (label, [n for n in unused if visible[n]]))
         camera_knobs["model"].set("Radial")
+        group = camera.getParam("lensDistortionSettings")
+        require(group is not None, "USDCamera has the lensDistortionSettings group")
+        group.setOpened(True)
+        ok = yield ("until", lambda: bool(group.getIsOpened()) and bool(camera_knobs["k1"].getIsVisible()),
+                    POLL_TIMEOUT_S)
+        check(ok and group.getIsOpened(), "the Lens Distortion Settings group is open before the shot")
         yield ("sleep", SETTLE_MS)
+        for area in widgets_of("QScrollArea"):
+            if area.isVisible() and area.verticalScrollBar().maximum() > 0:
+                area.verticalScrollBar().setValue(area.verticalScrollBar().maximum())
+        yield ("sleep", 100)
         shot("m497_usdcamera_lens_group.png")
         camera_knobs["lensDistortion"].setValue(False)
         yield ("sleep", 100)

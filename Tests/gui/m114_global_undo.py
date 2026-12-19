@@ -451,7 +451,8 @@ try:
         ok = yield ("until", lambda: win.isActiveWindow(), 10.0)
         gt.require(ok, "the main window is active before the 1 key", "an inactive window drops shortcuts")
         QApplication.processEvents()
-        send_key(win, Qt.Key_1)
+        # Only the node graph pipes its selection into the viewer; the window-wide key just shows input 1.
+        send_key(graph, Qt.Key_1)
         yield ("sleep", SETTLE_MS)
         gt.require(viewer_input_name(viewer) == b, "5: the 1 key connected the viewer to " + b,
                    "viewer input is %r" % viewer_input_name(viewer))

@@ -801,8 +801,8 @@ PhotoThumbnailRenderer::startWorker()
     }
     const int threads = std::max(1, QThread::idealThreadCount() - 1);
     arguments << QStringLiteral("--") + QString::fromUtf8(kPhotoThumbnailWorkerSwitch) << serverName
-              << QStringLiteral("--setting") << QStringLiteral("noRenderThreads=%1").arg(threads)
-              << QStringLiteral("--setting") << QStringLiteral("gpuComputeMode=\"off\"");
+              << QStringLiteral("--setting") << QStringLiteral("renderThreads=%1").arg(threads)
+              << QStringLiteral("--setting") << QStringLiteral("GPUComputeMode=\"off\"");
 
     worker->process = new QProcess(this);
     QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();

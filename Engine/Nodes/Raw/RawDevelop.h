@@ -107,7 +107,7 @@ Chain buildChain(const NodePtr& read);
 /**
  * @brief The default development of read with nothing for the user to see or undo: the chain
  * buildChain() makes, with the same nodes at the same defaults, the same demosaic and denoise
- * choice from the "Develop RAW Demosaic" and "developRawDenoise" preferences, connected read,
+ * choice from the "Develop RAW Demosaic" and "developRAWDenoise" preferences, connected read,
  * prepare, ..., colorCalibration in read's group, but with no node interface, no position, no
  * backdrop and no undo entry. Whether read's file is a camera raw file is the caller's to check.
  *

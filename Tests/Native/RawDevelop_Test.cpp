@@ -244,7 +244,7 @@ TEST_F(RawDevelopTest, TheHeadlessChainIsTheInteractiveOneWithoutTheBackdrop)
 
 TEST_F(RawDevelopTest, TheHeadlessChainFollowsTheDenoisePreference)
 {
-    KnobBoolPtr preference = appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("developRawDenoise");
+    KnobBoolPtr preference = appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("developRAWDenoise");
     ASSERT_TRUE(bool(preference));
     preference->setValue(true);
     NodePtr read = createRawRead();
@@ -264,9 +264,9 @@ TEST_F(RawDevelopTest, TheHeadlessChainFollowsTheDenoisePreference)
 // A caller that wants the plain chain gets it whatever the preferences say.
 TEST_F(RawDevelopTest, TheHeadlessChainCanIgnoreThePreferences)
 {
-    KnobBoolPtr denoise = appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("developRawDenoise");
+    KnobBoolPtr denoise = appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("developRAWDenoise");
     ASSERT_TRUE(bool(denoise));
-    KnobChoicePtr demosaic = appPTR->getCurrentSettings()->getKnobByNameAndType<KnobChoice>("developRawDemosaic");
+    KnobChoicePtr demosaic = appPTR->getCurrentSettings()->getKnobByNameAndType<KnobChoice>("developRAWDemosaic");
     ASSERT_TRUE(bool(demosaic));
     denoise->setValue(true);
     NodePtr plainRead = createRawRead();

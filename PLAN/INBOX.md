@@ -214,3 +214,8 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 ### 2026-12-19T15:30:00Z — info
 - refs: M564
 - Flake (natron-executor-1): gate run 50517698951 on milestone/m564-usdconfigureprim-node (95fef03b2d), fast, shard 2: `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed both attempts (1.121 s vs < 1 s). M564 - USDConfigurePrim Node touches no render code; same flake as in M563 - USDSetAttribute Tweak Modes PR CI.
+
+- type: change-request
+  refs: M897
+  date: 2026-12-19
+  body: Test failures from M897 - MoonRay In-Memory VDB Maps gate 3 (run 50520277813): MoonRayVdbMapRenderTest (all three render black), ShaderAuditTest.EveryShaderHasEveryManifestAttributeWithItsDefault, KnobLabelsTest.LabelsMatchScriptNames — being fixed on the branch; USDRenderNodeTest flaked (passed on retry).

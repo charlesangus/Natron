@@ -14,13 +14,6 @@ The Look controls of PyroSolver's Look tab are the same controls on the same bak
 
 ### General
 
-- **Quick Setup** builds the nodes of a common step around this node, as one undoable step; see [Quick Setups](#quick-setups). The menu returns to None after each choice.
-- **Initialize** sets the Smoke, Scatter and Fire switches and colour modes to a starting look. It changes those controls once and does not keep them in step after.
-  - **Custom** leaves every control as it is.
-  - **Smoke** is smoke only: scatter and both fires off.
-  - **Fire** is smoke, scatter and fire, all coloured by ramps; the second fire is off.
-  - **Blackbody Fire** is smoke, scatter and fire, the scatter and fire coloured as a tone-mapped physical blackbody; the second fire is off.
-  Custom by default.
 - **Assign Material** writes Material Path onto every output volume, so that GeoToUSD binds that material to it. Off by default.
 - **Material Path** is the prim path of the material to bind, such as `/materials/fire`. The material is not created here: it must be a USDVolumeMaterial (or another Material) in the scene GeoToUSD writes into, for example one connected to GeoToUSD's Scene input. For the fire to glow in its baked colours, set that material's Emission Color Field to `emission` and its Emission Strength above 0 (see Rendering the result). With Assign Material on and the path empty, the volumes are output unbound, with a warning.
 - **Enable Max Vis Resolution** also outputs a coarser copy of every volume that is larger than Max Vis Resolution voxels along its longest side. The copies are tagged with the proxy purpose and the full-resolution volumes with the render purpose. Off by default, which outputs the full-resolution volumes only, with no purpose.
@@ -117,15 +110,3 @@ Each binding names the volume it reads or writes. Defaults: `density` for the sm
 ## Rendering the result
 
 Connect the output to GeoToUSD, and a USDVolumeMaterial to GeoToUSD's Scene input, and point Material Path at the material's Prim Path. The emission volume is a colour volume, so set the material's Emission Color Field to the Emission Volume's name (`emission` by default) and its Emission Strength above 0, which is 0 by default, so the volume glows in the baked colours. The fire is then drawn by any renderer that reads volume materials.
-
-## Quick Setups
-
-Choosing an entry of **Quick Setup** creates its nodes beside this node, connects them and sets parameters. Undo removes the nodes, restores the connections and the parameters in one step, and redo applies it again.
-
-- **Create Material** adds a USDVolumeMaterial node, turns Assign Material on and sets Material Path to the material's prim path. The material is fed to the Scene input of the GeoToUSD node after this one; when that input already has a scene, a USDMerge joins the two, and when no GeoToUSD follows, one is added.
-- **Break Material References** clears Material Path, so that no material is bound to the volumes. Assign Material and the material nodes stay as they are.
-- **Create Lights** adds a key light and a fill light, merged into one scene.
-- **Create Lights/Cameras** adds a key light, a fill light and a camera, merged into one scene.
-- **Create Render Stage** builds this node's volumes, lights and a camera into a scene (GeoToUSD, lights, camera, USDMerge) and adds a USDRender node to draw it. This node is the look; no other PyroBakeVolume is added.
-- **Sharpen Volume** adds a PyroPostProcess node after this one and turns Sharpening on in the PyroSolver feeding this node, if any.
-- **Cache Simulation** adds a GeoFileCache node after this one and makes the PyroSolver feeding this node, if any, keep every solved frame.

@@ -42,7 +42,6 @@
 
 #define kPyroSourceParamGroup "group"
 #define kPyroSourceParamGroupType "groupType"
-#define kPyroSourceParamInitialize "initialize"
 #define kPyroSourceParamMode "mode"
 #define kPyroSourceParamParticleSeparation "particleSeparation"
 #define kPyroSourceParamParticleScale "particleScale"
@@ -79,15 +78,6 @@ enum PyroSourceGroupTypeEnum {
     ePyroSourceGroupPrimitives,
 };
 
-enum PyroSourceInitializeEnum {
-    ePyroSourceInitializeCustom = 0,
-    ePyroSourceInitializeSmoke,
-    ePyroSourceInitializeFire,
-    ePyroSourceInitializeBurn,
-    ePyroSourceInitializeFuel,
-    ePyroSourceInitializeColor,
-};
-
 /** @brief One attribute the node adds to the points it exports. */
 struct PyroSourceAttribute {
     std::string name;
@@ -120,7 +110,8 @@ struct PyroSourceParams {
     int minimumPoints = 5;
     int maximumPoints = 50;
     int seed = 0;
-    std::vector<PyroSourceAttribute> attributes = { PyroSourceAttribute { "density", false, { 1., 1., 1. }, 1. } };
+    std::vector<PyroSourceAttribute> attributes = { PyroSourceAttribute { "density", false, { 1., 1., 1. }, 1. },
+                                                    PyroSourceAttribute { "temperature", false, { 1., 1., 1. }, 1. } };
 };
 
 struct PyroSourceReport {
@@ -130,9 +121,6 @@ struct PyroSourceReport {
 
 /** @brief The Attribute menu's entries after Custom, in menu order. */
 const std::vector<PyroSourceCommonAttribute>& pyroSourceCommonAttributes();
-
-/** @brief The Attributes list an Initialize preset fills; empty for Custom. */
-std::vector<PyroSourceAttribute> pyroSourcePresetAttributes(PyroSourceInitializeEnum preset);
 
 /**
  * @brief Writes to @p output the points that source pyro: scattered over the polygons of
@@ -177,10 +165,9 @@ public:
         .description = "Create points for sourcing pyro and smoke from the input geometry: scattered over its surface "
                        "or through its inside at a particle separation, or the input's own points. The points carry "
                        "pscale and the attributes of the Attributes list (density, temperature, flame, colour, ...), "
-                       "which VolumeRasterizeAttributes turns into volumes. Presets fill the list for smoke, fire, "
-                       "burn, fuel and colour sources. A rest geometry on the second input places the points on it "
-                       "and carries them with the deforming source.",
-        .grouping = PLUGIN_GROUP_VDB_PYRO,
+                       "which VolumeRasterizeAttributes turns into volumes. A rest geometry on the second input "
+                       "places the points on it and carries them with the deforming source.",
+        .grouping = PLUGIN_GROUP_PYRO,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = false,
@@ -217,14 +204,12 @@ private:
     static RepeatedBlockSpec entrySpec();
     PyroSourceParams readParams(double time,
                                 ViewSpec view) const;
-    void applyInitialize(PyroSourceInitializeEnum preset);
     void updateVisibility();
     void updateEntryVisibility(int block);
 
     NativeKnobRepeat _entries;
     KnobStringWPtr _group;
     KnobChoiceWPtr _groupType;
-    KnobChoiceWPtr _initialize;
     KnobChoiceWPtr _mode;
     KnobDoubleWPtr _particleSeparation;
     KnobDoubleWPtr _particleScale;

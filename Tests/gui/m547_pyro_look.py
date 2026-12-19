@@ -33,10 +33,9 @@ SPHERE_RADIUS = 0.5
 VOXEL_SIZE = 0.1
 CAMERA_Z = 8.0
 MAX_VIS_RESOLUTION = 8
-# GeoPrimitive's Type, PyroSolver's Use GPU, PyroBakeVolume's Initialize.
+# GeoPrimitive's Type, PyroSolver's Use GPU.
 SHAPE_SPHERE = 3
 USE_GPU_OFF = 2
-INITIALIZE_FIRE = 2
 STORM_ID = "HdStormRendererPlugin"
 CYCLES_ID = "HdCyclesPlugin"
 # Pixels count as lit above LIT_SUM (sum of the 8-bit channels); the background corners must stay under DARK_SUM.
@@ -111,7 +110,9 @@ try:
 
     bake = make("PyroBakeVolume", 0, 300)
     require(bake.connectInput(0, solver), "connect the PyroSolver into the PyroBakeVolume")
-    param(bake, "initialize").setValue(INITIALIZE_FIRE)
+    for enable in ("enableSmoke", "enableScatter", "enableFire"):
+        param(bake, enable).setValue(True)
+        require(bool(param(bake, enable).getValue()), "%s is on after setting it" % enable)
     param(bake, "bakeEmissionVolume").setValue(True)
     param(bake, "assignMaterial").setValue(True)
     param(bake, "materialPath").setValue(material_path)

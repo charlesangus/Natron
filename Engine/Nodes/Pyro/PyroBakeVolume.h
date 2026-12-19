@@ -40,8 +40,6 @@
 
 #define PLUGINID_NATRON_PYROBAKEVOLUME "PyroBakeVolume"
 
-#define kPyroBakeParamQuickSetup "quickSetup"
-#define kPyroBakeParamInitialize "initialize"
 #define kPyroBakeParamAssignMaterial "assignMaterial"
 #define kPyroBakeParamMaterialPath "materialPath"
 #define kPyroBakeParamEnableMaxVisResolution "enableMaxVisResolution"
@@ -102,8 +100,6 @@ std::string pyroKnobLabel(const std::string& scriptName);
  **/
 class PyroBakeLookKnobs {
 public:
-    void createInitialize(KnobHolder* holder,
-                          const GeoAttribOps::GeoOpsKnobParent& parent);
     void createAssignMaterial(KnobHolder* holder,
                               const GeoAttribOps::GeoOpsKnobParent& parent);
     void createMaxVisResolution(KnobHolder* holder,
@@ -132,7 +128,7 @@ public:
     int readMaxVisResolution(double time,
                              ViewSpec view) const;
 
-    /** @brief Handles a change of Initialize or a Compute Range button; false for any other knob. */
+    /** @brief Handles a Compute Range button; false for any other knob. */
     bool knobChanged(KnobI* k,
                      ValueChangedReasonEnum reason,
                      const NodePtr& node);
@@ -201,7 +197,6 @@ private:
                       const GeoAttribOps::GeoOpsKnobParent& parent,
                       const char* prefix,
                       MaskKnobs* knobs);
-    void applyInitialize(int preset);
     bool computeRange(KnobI* button,
                       const NodePtr& node);
 
@@ -220,7 +215,6 @@ private:
     bool _hasFire = false;
     bool _hasSecondFire = false;
 
-    KnobChoiceWPtr _initialize;
     KnobBoolWPtr _assignMaterial;
     KnobStringWPtr _materialPath;
     KnobBoolWPtr _enableMaxVisResolution;
@@ -296,7 +290,7 @@ public:
                        "coloured from ramps or a blackbody and summed with the scatter into the emission volume. "
                        "Every volume read and written is named on the Bindings page; written volumes replace the "
                        "input's volumes of the same name, and the rest of the input passes through.",
-        .grouping = PLUGIN_GROUP_VDB_PYRO,
+        .grouping = PLUGIN_GROUP_PYRO,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = false,
@@ -329,11 +323,7 @@ private:
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
-    void runQuickSetup(const KnobChoicePtr& menu,
-                       ValueChangedReasonEnum reason);
-
     PyroBakeLookKnobs _look;
-    KnobChoiceWPtr _quickSetup;
 };
 
 NATRON_NAMESPACE_EXIT

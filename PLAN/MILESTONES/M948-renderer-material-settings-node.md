@@ -66,7 +66,7 @@ A USDMaterialSettings node authors renderer material settings as `config:moonray
   - approach: through the node, each of the 8 settings on the MaterialX material and on the native material renders with no setting rejection. Displacement Method True vs Bump changes the render of the translated material. Disabling the setting restores the default render.
   - verify: passes at the gate
   - size: M
-- [ ] M948.P3.T4 — Xvfb GUI script
+- [x] M948.P3.T4 — Xvfb GUI script
   - files: Tests/gui/scene_material_settings_moonray.py (new)
   - approach: USDRead(fixture) → USDMaterialSettings → USDRender (MoonRay). Set Casts Caustics, Priority and Material Label; screenshot the node panel and the render. An env var pointing at the local shader ball (.local/StandardShaderBall, bound at /standard_shader_ball_scene/shader_ball/material_surface, rendered through /standard_shader_ball_scene/camera) switches to user-facing shots; never commit the ball.
   - verify: passes in the remote gate's --gui leg

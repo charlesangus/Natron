@@ -32,6 +32,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Engine/Photo/PhotoFilter.h"
@@ -61,6 +62,9 @@ class PhotoCatalog {
 public:
     /// Bumped whenever the schema changes; a catalog with another version is refused, not migrated.
     static constexpr int kSchemaVersion = 3;
+
+    /// The long edge, in pixels, of the take thumbnails the Library shows.
+    static constexpr int kTakeThumbnailLongEdge = 512;
 
     /// Including the dot.
     static const char* extension();
@@ -378,7 +382,8 @@ public:
 
     /// Records that the named take of an image has files up to latestVersion: adds the row, or
     /// sets latest_version of the existing one and leaves its rating, pick and label. The main
-    /// take is the row with an empty name. dropThumbnails also clears the take's cached thumbnails in the same
+    /// take is the row with an empty name. latest_mtime is set from the files beside the image as
+    /// rescan sets it, so a later rescan sees the take as unchanged. dropThumbnails also clears the take's cached thumbnails in the same
     /// transaction. Notifies one eImage change of eFieldTakes for the image.
     /// *takeId, when given, receives the row's id.
     std::string setTakeLatestVersion(std::int64_t imageId, const std::string& takeName, int latestVersion, std::int64_t* takeId = nullptr, bool dropThumbnails = false);
@@ -538,6 +543,34 @@ public:
     /// tell when it is stale.
     std::string storeThumbnail(std::int64_t imageId, std::int64_t takeId, int longEdge, const std::string& sourceKey, const std::string& bytes);
 
+    /// Deletes the cached thumbnails of each (image id, take id) of takes in one transaction, so
+    /// takesNeedingThumbnail finds them again; a take id of 0 stands for every take of the image,
+    /// leaving the image's own thumbnails. Nothing is deleted when it fails. Notifies nobody.
+    std::string dropTakeThumbnails(const std::vector<std::pair<std::int64_t, std::int64_t>>& takes);
+
+    /// A take whose Library thumbnail has not been stored.
+    struct TakeThumbnailWork {
+        std::int64_t imageId = 0;
+        std::int64_t takeId = 0;
+        int latestVersion = 0;
+    };
+
+    /// Appends to out, ordered by take id, up to limit takes with an id above afterTakeId that
+    /// have a project file (latest version of 1 or more) and no thumbnail stored at the
+    /// Library's take thumbnail size. A take whose file changed has lost its thumbnail row
+    /// (setTakeLatestVersion with dropThumbnails), so it is found again here. Refused, as the
+    /// other reads are, while another thread holds the catalog.
+    std::string takesNeedingThumbnail(std::int64_t afterTakeId, int limit, std::vector<TakeThumbnailWork>* out);
+
+    /// Like takesNeedingThumbnail, for the takes of one image only, in take id order.
+    std::string imageTakesNeedingThumbnail(std::int64_t imageId, std::vector<TakeThumbnailWork>* out);
+
+    /// Looks at up to examine takes with an id above afterTakeId, in id order, and sets *count to
+    /// how many of them takesNeedingThumbnail would list and *lastTakeId to the last id looked
+    /// at, or to afterTakeId when there was none. *done is true once no take is left past the
+    /// window, so a caller can count the whole table in bounded steps.
+    std::string countTakesNeedingThumbnail(std::int64_t afterTakeId, int examine, std::int64_t* count, std::int64_t* lastTakeId, bool* done);
+
     /// Deletes the keyword at path, the keywords below it and their links to images. Notifies
     /// an eImage change of eFieldKeywords for the images that lost a keyword, with no ids when
     /// none held it, so keyword pickers and smart collections naming it still hear of it. An
@@ -619,6 +652,8 @@ public:
     std::string collectionAncestors(std::int64_t id, std::vector<std::int64_t>* ancestors, bool* found);
 
 private:
+    friend class PhotoImport;
+
     struct KeywordLinker;
 
     /// The condition selecting the images of a collection scope; appends to unknown the keyword
@@ -651,6 +686,11 @@ private:
     /// catalog folder path). Counts into out and appends the ids of the images that changed.
     std::string syncTakes(const std::vector<std::string>& listedRoots, const std::set<std::string>& listedFolders, const std::map<std::string, std::vector<std::string>>& projectFilesByFolder, RescanResult& out,
                           std::vector<std::int64_t>* changed);
+
+    /// The take step of an import, under the hold the import already has: syncTakes over each of
+    /// folders (canonical catalog folder paths) alone, not its subfolders, with the project files
+    /// listed in it now. A folder that cannot be listed is left alone and reported in out.problems.
+    std::string syncFolderTakes(const std::set<std::string>& folders, RescanResult& out);
 
     /// A prepared statement that finalizes itself. The first failure is kept in error().
     class Statement {

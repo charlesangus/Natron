@@ -1216,6 +1216,20 @@ joinPath(const std::string& folder, const std::string& filename)
     return (std::filesystem::path(folder) / filename).string();
 }
 
+/// What syncTakes records as latest_mtime for a take whose highest version on disk is
+/// latestVersion: the mtime of that version's file as found in the folder, 0 when the folder's
+/// highest version is another one.
+std::int64_t
+latestTakeFileMtime(const std::string& folder, const std::string& filename, const std::string& takeName, int latestVersion)
+{
+    for (const TakeVersions& take : listTakes(joinPath(folder, filename))) {
+        if (take.take == takeName && !take.versions.empty() && take.versions.back() == latestVersion) {
+            return PhotoCatalog::modificationTime(joinPath(folder, take.latestFile));
+        }
+    }
+    return 0;
+}
+
 } // namespace
 
 std::string
@@ -1357,6 +1371,7 @@ PhotoCatalog::rescan(const std::vector<std::string>& folders, RescanResult* resu
 
     PhotoImportOptions options;
     options.recursive = false;
+    options.syncTakes = false;
     for (const auto& file : onDisk) {
         if (!known.count(file)) {
             options.sources.push_back(joinPath(file.first, file.second));
@@ -1551,6 +1566,36 @@ PhotoCatalog::syncTakes(const std::vector<std::string>& listedRoots, const std::
     out.takesRemoved += removed;
     changed->insert(changed->end(), staged.begin(), staged.end());
     return std::string();
+}
+
+std::string
+PhotoCatalog::syncFolderTakes(const std::set<std::string>& folders, RescanResult& out)
+{
+    std::vector<std::string> listedRoots;
+    std::set<std::string> listedFolders;
+    std::map<std::string, std::vector<std::string>> projectFilesByFolder;
+    for (const std::string& folder : folders) {
+        std::vector<std::pair<std::string, std::string>> files;
+        std::vector<std::pair<std::string, std::string>> projectFiles;
+        std::set<std::string> listed;
+        std::vector<std::string> unlisted;
+        const std::string error = PhotoImport::listImageFiles(folder, false, &files, &projectFiles, &listed, &unlisted);
+        if (!error.empty() || !listed.count(folder)) {
+            out.problems.push_back(error.empty() ? folder + ": cannot list the folder" : error);
+            continue;
+        }
+        listedRoots.push_back(folder);
+        listedFolders.insert(folder);
+        std::vector<std::string>& names = projectFilesByFolder[folder];
+        for (const auto& project : projectFiles) {
+            names.push_back(project.second);
+        }
+    }
+    if (listedRoots.empty()) {
+        return std::string();
+    }
+    std::vector<std::int64_t> changed;
+    return syncTakes(listedRoots, listedFolders, projectFilesByFolder, out, &changed);
 }
 
 std::string
@@ -2356,11 +2401,20 @@ PhotoCatalog::setTakeLatestVersion(std::int64_t imageId, const std::string& take
     if (!_db) {
         return "The photo catalog is not open";
     }
-    Statement upsert(_db, "INSERT INTO takes (image_id, name, latest_version) VALUES (?1, ?2, ?3) "
-                          "ON CONFLICT(image_id, name) DO UPDATE SET latest_version = excluded.latest_version");
-    if (!upsert.ok()) {
-        return "Cannot edit the photo catalog: " + upsert.error();
+    Statement where(_db, "SELECT f.path, i.filename FROM images i JOIN folders f ON f.id = i.folder_id WHERE i.id = ?1");
+    Statement upsert(_db, "INSERT INTO takes (image_id, name, latest_version, latest_mtime) VALUES (?1, ?2, ?3, ?4) "
+                          "ON CONFLICT(image_id, name) DO UPDATE SET latest_version = excluded.latest_version, latest_mtime = excluded.latest_mtime");
+    if (!where.ok() || !upsert.ok()) {
+        return "Cannot edit the photo catalog: " + (where.ok() ? upsert.error() : where.error());
     }
+    where.bindInt(1, imageId);
+    // Recorded as a rescan would record it, so a rescan with no outside edit leaves the take and
+    // its thumbnails alone.
+    const std::int64_t latestMtime = where.step() ? latestTakeFileMtime(where.columnText(0), where.columnText(1), takeName, latestVersion) : 0;
+    if (!where.error().empty()) {
+        return "Cannot read the photo catalog: " + where.error();
+    }
+    where.reset();
     Transaction tx(_db);
     std::string txError = tx.begin();
     if (!txError.empty()) {
@@ -2369,6 +2423,7 @@ PhotoCatalog::setTakeLatestVersion(std::int64_t imageId, const std::string& take
     upsert.bindInt(1, imageId);
     upsert.bindText(2, takeName);
     upsert.bindInt(3, latestVersion);
+    upsert.bindInt(4, latestMtime);
     upsert.step();
     if (!upsert.error().empty()) {
         return "Cannot record take \"" + takeName + "\" of image " + std::to_string(imageId) + ": " + upsert.error();
@@ -2781,6 +2836,144 @@ PhotoCatalog::thumbnail(std::int64_t imageId, std::int64_t takeId, int longEdge,
         *found = true;
     }
     return select.error();
+}
+
+std::string
+PhotoCatalog::takesNeedingThumbnail(std::int64_t afterTakeId, int limit, std::vector<TakeThumbnailWork>* out)
+{
+    out->clear();
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return "The photo catalog is not open";
+    }
+    Statement select(_db, "SELECT t.image_id, t.id, t.latest_version FROM takes t "
+                          "WHERE t.id > ?1 AND t.latest_version >= 1 "
+                          "AND NOT EXISTS (SELECT 1 FROM thumbnails th WHERE th.image_id = t.image_id AND th.take_id = t.id AND th.long_edge = ?2) "
+                          "ORDER BY t.id LIMIT ?3");
+    if (!select.ok()) {
+        return "Cannot read the photo catalog: " + select.error();
+    }
+    select.bindInt(1, afterTakeId);
+    select.bindInt(2, kTakeThumbnailLongEdge);
+    select.bindInt(3, limit);
+    while (select.step()) {
+        TakeThumbnailWork work;
+        work.imageId = select.columnInt(0);
+        work.takeId = select.columnInt(1);
+        work.latestVersion = static_cast<int>(select.columnInt(2));
+        out->push_back(work);
+    }
+    if (!select.error().empty()) {
+        out->clear();
+    }
+    return select.error();
+}
+
+std::string
+PhotoCatalog::imageTakesNeedingThumbnail(std::int64_t imageId, std::vector<TakeThumbnailWork>* out)
+{
+    out->clear();
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return "The photo catalog is not open";
+    }
+    Statement select(_db, "SELECT t.image_id, t.id, t.latest_version FROM takes t "
+                          "WHERE t.image_id = ?1 AND t.latest_version >= 1 "
+                          "AND NOT EXISTS (SELECT 1 FROM thumbnails th WHERE th.image_id = t.image_id AND th.take_id = t.id AND th.long_edge = ?2) "
+                          "ORDER BY t.id");
+    if (!select.ok()) {
+        return "Cannot read the photo catalog: " + select.error();
+    }
+    select.bindInt(1, imageId);
+    select.bindInt(2, kTakeThumbnailLongEdge);
+    while (select.step()) {
+        TakeThumbnailWork work;
+        work.imageId = select.columnInt(0);
+        work.takeId = select.columnInt(1);
+        work.latestVersion = static_cast<int>(select.columnInt(2));
+        out->push_back(work);
+    }
+    if (!select.error().empty()) {
+        out->clear();
+    }
+    return select.error();
+}
+
+std::string
+PhotoCatalog::countTakesNeedingThumbnail(std::int64_t afterTakeId, int examine, std::int64_t* count, std::int64_t* lastTakeId, bool* done)
+{
+    *count = 0;
+    *lastTakeId = afterTakeId;
+    *done = false;
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return "The photo catalog is not open";
+    }
+    // The window limits the takes looked at, not the matches, so a table whose takes nearly all
+    // have thumbnails still costs only examine rows per call.
+    Statement select(_db, "SELECT COUNT(*), COALESCE(SUM(w.needs), 0), MAX(w.id) FROM ("
+                          "SELECT t.id AS id, (t.latest_version >= 1 "
+                          "AND NOT EXISTS (SELECT 1 FROM thumbnails th WHERE th.image_id = t.image_id AND th.take_id = t.id AND th.long_edge = ?2)) AS needs "
+                          "FROM takes t WHERE t.id > ?1 ORDER BY t.id LIMIT ?3) w");
+    if (!select.ok()) {
+        return "Cannot read the photo catalog: " + select.error();
+    }
+    select.bindInt(1, afterTakeId);
+    select.bindInt(2, kTakeThumbnailLongEdge);
+    select.bindInt(3, examine);
+    if (select.step()) {
+        const std::int64_t examined = select.columnInt(0);
+        *count = select.columnInt(1);
+        if (examined > 0) {
+            *lastTakeId = select.columnInt(2);
+        }
+        *done = examined < examine;
+    }
+    return select.error();
+}
+
+std::string
+PhotoCatalog::dropTakeThumbnails(const std::vector<std::pair<std::int64_t, std::int64_t>>& takes)
+{
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return "The photo catalog is not open";
+    }
+    Statement dropTake(_db, "DELETE FROM thumbnails WHERE image_id = ?1 AND take_id = ?2");
+    Statement dropImageTakes(_db, "DELETE FROM thumbnails WHERE image_id = ?1 AND take_id > 0");
+    if (!dropTake.ok() || !dropImageTakes.ok()) {
+        return "Cannot edit the photo catalog: " + (dropTake.ok() ? dropImageTakes.error() : dropTake.error());
+    }
+    Transaction tx(_db);
+    std::string txError = tx.begin();
+    if (!txError.empty()) {
+        return txError;
+    }
+    for (const std::pair<std::int64_t, std::int64_t>& take : takes) {
+        Statement& drop = take.second > 0 ? dropTake : dropImageTakes;
+        drop.bindInt(1, take.first);
+        if (take.second > 0) {
+            drop.bindInt(2, take.second);
+        }
+        drop.step();
+        if (!drop.error().empty()) {
+            return "Cannot edit the photo catalog: " + drop.error();
+        }
+        drop.reset();
+    }
+    return tx.commit();
 }
 
 std::string

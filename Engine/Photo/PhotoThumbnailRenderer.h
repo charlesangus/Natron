@@ -47,10 +47,9 @@
 #include <QtCore/QTimer>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Photo/PhotoCatalog.h"
 
 NATRON_NAMESPACE_ENTER
-
-class PhotoCatalog;
 
 /**
  * @brief Renders the take of a catalog image through its graph in a hidden NatronRenderer child
@@ -82,16 +81,30 @@ class PhotoCatalog;
  * is busy (an import holds it) defers the request or the store. Renders wait while a viewer of
  * any open project is rendering; a child already working on a take is stopped (SIGSTOP) until the
  * viewer is done, and the time it spends stopped does not count against its time limit.
+ *
+ * Background requests fill in thumbnails nobody is looking at. They wait in their own queue,
+ * oldest first, and one is served only when no visible request waits. The child renders a
+ * background job on one thread and a visible one on all but one of the machine's threads. A
+ * visible request that arrives during a background render lets it run for the preempt grace
+ * period, so the short jobs that make up most of a fill are not thrown away, then kills the child
+ * and puts the background request at the back of its queue, without counting it as a death, so
+ * the rest of the fill goes on while the user browses. A background request preempted
+ * kMaxPreemptions times is left to finish, and visible requests wait for it, so a long take is
+ * not thrown away over and over.
+ * Turning background work off or clearing it drops the background queue and kills the child when
+ * it is rendering a background request, without reporting a failure.
  **/
 class PhotoThumbnailRenderer : public QObject {
     Q_OBJECT
 
 public:
-    static constexpr int kLongEdge = 512;
+    static constexpr int kLongEdge = PhotoCatalog::kTakeThumbnailLongEdge;
     static constexpr std::int64_t kDefaultTake = -1;
     static constexpr int kDefaultIdleTimeoutMs = 20000;
     static constexpr int kMaxStartFailures = 3;
     static constexpr int kStartRetryMs = 60000;
+    static constexpr int kDefaultPreemptGraceMs = 1000;
+    static constexpr int kMaxPreemptions = 2;
 
     explicit PhotoThumbnailRenderer(QObject* parent = nullptr);
     ~PhotoThumbnailRenderer() override;
@@ -104,6 +117,25 @@ public:
     /// Newest requests are served first.
     void request(std::int64_t imageId, std::int64_t takeId);
 
+    /// Queues a background request, served oldest first and only while no visible request waits.
+    /// Dropped when the same image and take is already queued, deferred or being worked on, and
+    /// ignored while background work is off. A later request() for it makes it visible.
+    void requestBackground(std::int64_t imageId, std::int64_t takeId);
+
+    /// On by default. Turning it off clears the background work, as clearBackground() does.
+    void setBackgroundEnabled(bool enabled);
+    bool backgroundEnabled() const { return _backgroundEnabled; }
+
+    /// Forgets every background request and ends a background render under way. Nothing is
+    /// reported for the requests dropped.
+    void clearBackground();
+
+    /// Background requests waiting, including those set aside while a viewer renders.
+    int backgroundQueued() const;
+
+    /// Whether a background request is being worked on.
+    bool backgroundActive() const { return _stage != eIdle && _activeRequest.background; }
+
     /// While held, the renderer makes no catalog call: requests wait in the queue and finished
     /// renders wait to be stored, so a worker's preemptible read (the Library's listing load) is
     /// not interrupted by them. Releasing serves the queue again.
@@ -112,6 +144,9 @@ public:
 
     /// Replaces the check that holds renders back while the user's viewer is rendering.
     void setBusyCheck(std::function<bool()> check);
+
+    /// How long a background render may go on once a visible request waits behind it.
+    void setPreemptGraceMs(int ms) { _preemptGraceMs = ms; }
 
     /// How long the child lives with an empty queue before it ends.
     void setIdleTimeoutMs(int ms) { _idleMs = ms; }
@@ -136,6 +171,13 @@ public:
 
     /// How many render jobs were sent to a child.
     int jobsSent() const { return _jobsSent; }
+
+    /// The render thread count sent with the latest job, 0 before the first.
+    int lastJobThreads() const { return _lastJobThreads; }
+
+    /// The render thread count the child reported having in effect for the latest job it
+    /// finished with an image, 0 before the first.
+    int lastWorkerThreads() const { return _lastWorkerThreads; }
 
     /// The process id of the current child, 0 when there is none.
     qint64 workerPid() const;
@@ -162,6 +204,8 @@ private:
         std::int64_t imageId = 0;
         std::int64_t takeId = kDefaultTake;
         int workerDeaths = 0;
+        int preemptions = 0;
+        bool background = false;
     };
 
     struct Resolved {
@@ -193,11 +237,16 @@ private:
     void pump();
     void schedulePump(int delayMs);
     bool serveNext();
+    bool hasBackground() const { return !_backgroundPending.empty(); }
+    bool takeBackground(Request* out);
+    void cancelActiveBackground();
+    void preemptBackground();
+    void onPreempt();
     bool proceed();
     std::string locate(const Request& request, Resolved* out);
     void onKeyComputed(std::uint64_t generation, const std::string& file, std::int64_t mtime, std::int64_t size, const std::string& key, const std::string& error);
     void requeue(const Request& request);
-    void retry(const Request& request, int delayMs);
+    void retry(const Request& request, int delayMs, bool toBack = false);
     void defer();
     void noteStartFailure();
     bool startsSuspended();
@@ -227,6 +276,10 @@ private:
     std::shared_ptr<std::atomic<bool>> _hashCancel = std::make_shared<std::atomic<bool>>(false);
     std::deque<Request> _queue;
     std::set<std::pair<std::int64_t, std::int64_t>> _queued;
+    // Entries whose pair has left _backgroundPending were made visible or dropped and are skipped.
+    std::deque<Request> _backgroundQueue;
+    std::set<std::pair<std::int64_t, std::int64_t>> _backgroundPending;
+    bool _backgroundEnabled = true;
     Stage _stage = eIdle;
     Request _activeRequest;
     bool _activeRequestedAgain = false;
@@ -241,6 +294,8 @@ private:
     QTimer _idleTimer;
     QTimer _watchdogTimer;
     QTimer _viewerTimer;
+    QTimer _preemptTimer;
+    int _preemptGraceMs = kDefaultPreemptGraceMs;
     bool _workerStopped = false;
     int _watchdogRemainingMs = 0;
     int _idleMs = kDefaultIdleTimeoutMs;
@@ -253,6 +308,8 @@ private:
     std::string _jobOutput;
     int _workerStarts = 0;
     int _jobsSent = 0;
+    int _lastJobThreads = 0;
+    int _lastWorkerThreads = 0;
     int _startFailures = 0;
     QElapsedTimer _startFailureClock;
     int _renderCount = 0;

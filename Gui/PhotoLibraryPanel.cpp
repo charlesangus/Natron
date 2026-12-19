@@ -561,6 +561,8 @@ struct PhotoLibraryPanel::Implementation {
     QAction* actionCopyDevelop = nullptr;
     QAction* actionPasteDevelop = nullptr;
     QAction* actionUndoPasteDevelop = nullptr;
+    QAction* actionBackgroundThumbnails = nullptr;
+    QAction* actionRegenerateThumbnails = nullptr;
     QPushButton* exportButton = nullptr;
     PhotoExportQueue* exportQueue = nullptr;
     bool metadataCopied = false;
@@ -626,6 +628,8 @@ struct PhotoLibraryPanel::Implementation {
     void buildUi();
     QTreeView* addSidebarSection(QSplitter* sidebar, const QString& title, const QString& objectName, QStandardItemModel* items, QToolButton* button);
     void buildActions(QMenu* menu);
+    void regenerateThumbnails();
+    void updateStatusText();
     void rebuildFolders();
     void refreshSidebar();
     void finishSidebar(QFutureWatcher<SidebarListsPtr>* finished);
@@ -659,8 +663,10 @@ struct PhotoLibraryPanel::Implementation {
     bool askCatalogPath(bool create, QString* path);
     void rememberCatalog(const QString& path);
     using JobWork = std::function<JobResult(const std::shared_ptr<JobShared>&, PhotoCatalog::ImportLease&)>;
-    void startJob(const QString& label, bool cancellable, const JobWork& work);
-    void runJob(const QString& label, bool cancellable, const JobWork& work);
+    // stopsBackground: the job rewrites what the background scan reads, so the scan stops once the
+    // job holds the catalog; the refresh that follows the job starts it again.
+    void startJob(const QString& label, bool cancellable, const JobWork& work, bool stopsBackground = false);
+    void runJob(const QString& label, bool cancellable, const JobWork& work, bool stopsBackground);
     // For work whose catalog calls all go through runQueuedWrite: it needs no lease, so it is
     // never refused by another holder.
     using QueuedWork = std::function<JobResult()>;
@@ -1033,7 +1039,67 @@ PhotoLibraryPanel::Implementation::buildActions(QMenu* menu)
     actionUndoPasteDevelop = menu->addAction(tr("Undo Paste Develop"), panel, &PhotoLibraryPanel::undoPasteDevelop);
     actionUndoPasteDevelop->setObjectName(QStringLiteral("photoLibraryUndoPasteDevelopAction"));
     actionUndoPasteDevelop->setToolTip(tr("Deletes the versions the last Paste Develop wrote, unless they were changed since, and puts their takes back as they were."));
+    menu->addSeparator();
+    actionBackgroundThumbnails = menu->addAction(tr("Background Thumbnails"));
+    actionBackgroundThumbnails->setObjectName(QStringLiteral("photoLibraryBackgroundThumbnailsAction"));
+    actionBackgroundThumbnails->setCheckable(true);
+    actionBackgroundThumbnails->setToolTip(tr("Renders the thumbnails of takes that have none in the background, on one low-priority process, pausing while a viewer renders. The same setting as Photo Background Thumbnails in Preferences."));
+    actionRegenerateThumbnails = menu->addAction(tr("Regenerate Thumbnails"), panel, [this]() { regenerateThumbnails(); });
+    actionRegenerateThumbnails->setObjectName(QStringLiteral("photoLibraryRegenerateThumbnailsAction"));
+    actionRegenerateThumbnails->setToolTip(tr("Discards the stored thumbnails of the selected tiles' takes, or of every listed tile when none is selected, and renders them again."));
+    const SettingsPtr settings = appPTR->getCurrentSettings();
+    actionBackgroundThumbnails->setChecked(settings->getPhotoBackgroundThumbnails());
+    model->setBackgroundThumbnailsEnabled(settings->getPhotoBackgroundThumbnails());
+    QObject::connect(actionBackgroundThumbnails, &QAction::triggered, panel, [](bool checked) {
+        appPTR->getCurrentSettings()->setPhotoBackgroundThumbnails(checked);
+    });
+    QObject::connect(settings.get(), &Settings::settingChanged, panel, [this](KnobI* knob) {
+        if (!knob || knob->getName() != "photoBackgroundThumbnails") {
+            return;
+        }
+        const bool enabled = appPTR->getCurrentSettings()->getPhotoBackgroundThumbnails();
+        actionBackgroundThumbnails->setChecked(enabled);
+        model->setBackgroundThumbnailsEnabled(enabled);
+    });
+    QObject::connect(model, &PhotoLibraryModel::backgroundChanged, panel, [this]() { updateStatusText(); });
     updateState();
+}
+
+void
+PhotoLibraryPanel::Implementation::regenerateThumbnails()
+{
+    if (!catalog || busy()) {
+        return;
+    }
+    std::vector<int> rows;
+    const QModelIndexList selected = view->selectionModel()->selectedIndexes();
+    if (selected.isEmpty()) {
+        rows.reserve(static_cast<size_t>(model->rowCount()));
+        for (int row = 0; row < model->rowCount(); ++row) {
+            rows.push_back(row);
+        }
+    } else {
+        for (const QModelIndex& index : selected) {
+            rows.push_back(index.row());
+        }
+    }
+    const QRect viewport = view->viewport()->rect();
+    model->regenerateThumbnails(rows, [this, viewport](int row) { return view->visualRect(model->index(row)).intersects(viewport); });
+    updateStatusText();
+}
+
+void
+PhotoLibraryPanel::Implementation::updateStatusText()
+{
+    if (!catalog || busy()) {
+        return;
+    }
+    const int remaining = model->backgroundRemaining();
+    if (!message.isEmpty()) {
+        status->setText(remaining > 0 ? tr("%1 \u00b7 Thumbnails: %2 left").arg(message).arg(remaining) : message);
+        return;
+    }
+    status->setText(remaining > 0 ? tr("Thumbnails: %1 left").arg(remaining) : tr("%1 items").arg(model->rowCount()));
 }
 
 void
@@ -1634,6 +1700,7 @@ PhotoLibraryPanel::Implementation::showMessage(const QString& text)
     message = text;
     panel->setProperty("natronPhotoLibraryMessage", text);
     status->setText(text);
+    updateStatusText();
 }
 
 void
@@ -1681,6 +1748,7 @@ PhotoLibraryPanel::Implementation::updateState()
         actionCopyDevelop->setEnabled(selected);
         actionPasteDevelop->setEnabled(selected && !copiedDevelop.empty());
         actionUndoPasteDevelop->setEnabled(open && idle && lastPaste != nullptr);
+        actionRegenerateThumbnails->setEnabled(open && idle);
     }
     panel->setProperty("natronPhotoLibraryCanUndoPaste", open && idle && lastPaste != nullptr);
     panel->setProperty("natronPhotoLibraryCatalog", catalog ? fromStd(catalog->path()) : QString());
@@ -1698,9 +1766,7 @@ PhotoLibraryPanel::Implementation::updateState()
         unknown.push_back(path.split(QLatin1Char('|'), Qt::SkipEmptyParts).join(QStringLiteral(" > ")));
     }
     filterBar->setWarning(unknown.isEmpty() ? QString() : tr("Not in the catalog, so matching no image: %1").arg(unknown.join(QStringLiteral(", "))));
-    if (open && idle && message.isEmpty()) {
-        status->setText(tr("%1 items").arg(model->rowCount()));
-    }
+    updateStatusText();
 }
 
 bool
@@ -2715,21 +2781,21 @@ PhotoLibraryPanel::Implementation::undoPasteDevelop()
 }
 
 void
-PhotoLibraryPanel::Implementation::startJob(const QString& label, bool cancellable, const JobWork& work)
+PhotoLibraryPanel::Implementation::startJob(const QString& label, bool cancellable, const JobWork& work, bool stopsBackground)
 {
     // The job must see the edits the metadata pane has queued, and must not be overwritten by
     // them afterwards; the pane is locked meanwhile, so none join the queue.
     ++waitingJobs;
     showMessage(label);
     updateState();
-    metadata->whenWritten([this, label, cancellable, work]() {
+    metadata->whenWritten([this, label, cancellable, work, stopsBackground]() {
         --waitingJobs;
-        runJob(label, cancellable, work);
+        runJob(label, cancellable, work, stopsBackground);
     });
 }
 
 void
-PhotoLibraryPanel::Implementation::runJob(const QString& label, bool cancellable, const JobWork& work)
+PhotoLibraryPanel::Implementation::runJob(const QString& label, bool cancellable, const JobWork& work, bool stopsBackground)
 {
     // Reserved here, before the worker is queued, so a GUI-thread catalog call cannot slip in first.
     std::shared_ptr<PhotoCatalog::ImportLease> lease = std::make_shared<PhotoCatalog::ImportLease>(*catalog);
@@ -2738,6 +2804,9 @@ PhotoLibraryPanel::Implementation::runJob(const QString& label, bool cancellable
         updateState();
 
         return;
+    }
+    if (stopsBackground) {
+        model->stopBackgroundScan();
     }
     launchJob(label, cancellable, [work, lease](const std::shared_ptr<JobShared>& job) {
         const JobResult result = work(job, *lease);
@@ -2989,8 +3058,7 @@ PhotoLibraryPanel::importPhotos()
         out.error = fromStd(result.error);
         out.summary = importSummary(result);
 
-        return out;
-    });
+        return out; }, true);
 }
 
 void
@@ -3026,8 +3094,7 @@ PhotoLibraryPanel::rescan()
             out.summary += QObject::tr(", %1 problems").arg(result.problems.size());
         }
 
-        return out;
-    });
+        return out; }, true);
 }
 
 void

@@ -25,7 +25,9 @@
 #include <atomic>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -72,6 +74,11 @@ NATRON_NAMESPACE_ENTER
  * rating, pick, label, sidecar state and takes, and reloads when a change touches the collection
  * it shows or one nested in it; imports and rescans do not notify, so the owner calls refresh()
  * when they finish.
+ *
+ * Background thumbnails make their catalog calls on the GUI thread a bounded batch per event-loop
+ * turn, none while a load runs or thumbnail reads are held, and stop reading the catalog while
+ * the renderer already holds a few hundred background requests, so a large catalog is never
+ * materialised in the queue at once.
  **/
 class PhotoLibraryModel : public QAbstractListModel {
     Q_OBJECT
@@ -131,6 +138,32 @@ public:
     /// during a load, so the owner's own background reads are not interrupted by them over and over.
     void holdThumbnailReads(bool held);
 
+    /// Walks the catalog's takes without a thumbnail from the first, queueing them as background
+    /// renders. Does nothing without a catalog or while the option is off.
+    void startBackgroundScan();
+
+    /// Ends the scan and drops the background renders queued; take changes are still followed. The
+    /// owner calls it once an import or rescan has the catalog and refresh() once it finishes.
+    void stopBackgroundScan();
+
+    /// On by default.
+    void setBackgroundThumbnailsEnabled(bool enabled);
+    bool backgroundThumbnailsEnabled() const { return _renderer.backgroundEnabled(); }
+
+    /// Thumbnails still to make in the background: the background renders waiting or under way,
+    /// the takes the scan has not reached yet and the regenerations not yet applied.
+    int backgroundRemaining() const;
+
+    /// Drops the stored thumbnails of the takes the rows show (an image row stands for all the takes of
+    /// its image) and renders them again: the shown take of a row for which visible returns true as a
+    /// visible request, the others through the background scan, which runs only while background
+    /// thumbnails are on. Only records the rows; the drops land a batch per event-loop turn, each batch
+    /// in one transaction, retried while the catalog is busy.
+    void regenerateThumbnails(const std::vector<int>& rows, const std::function<bool(int)>& visible);
+
+    /// Whether the scan has takes left to read from the catalog.
+    bool backgroundScanActive() const { return _scanActive; }
+
     /// Shows or hides the take rows of an image that has takes; no effect on any other image.
     void setStackExpanded(std::int64_t imageId, bool expanded);
     bool isStackExpanded(std::int64_t imageId) const { return _expanded.contains(imageId); }
@@ -170,6 +203,9 @@ Q_SIGNALS:
 
     /// isLoading() changed.
     void loadingChanged(bool loading);
+
+    /// backgroundRemaining() changed.
+    void backgroundChanged();
 
 private:
     struct Row {
@@ -240,6 +276,12 @@ private:
     void emitRenderedChanged(std::int64_t key, std::int64_t imageId, const QVector<int>& roles);
     void dropRendered(std::int64_t imageId);
     static QString sourceKeyFor(std::int64_t mtime, bool embedded = true);
+    void scheduleScan(int delayMs);
+    void resumeScan();
+    void scanTick();
+    std::string applyRegenerations();
+    std::string requestChangedTakes();
+    void updateBackgroundCount();
 
     PhotoCatalog* _catalog = nullptr;
     PhotoCatalogSubscription _subscription;
@@ -285,6 +327,21 @@ private:
     QHash<std::int64_t, QString> _renderErrors;
     QHash<std::int64_t, std::int64_t> _retryableRenderErrors;
     QTimer _renderRetryTimer;
+    QTimer _scanTimer;
+    bool _scanActive = false;
+    std::int64_t _scanCursor = 0;
+    std::int64_t _scanUnread = 0; ///< counted takes past _scanCursor still to queue
+    std::int64_t _scanCountCursor = 0;
+    bool _scanCounted = true;
+    bool _regenerationDropped = false;
+    struct Regeneration {
+        std::int64_t imageId = 0;
+        std::int64_t takeId = -1; ///< -1 for every take of the image
+        bool shown = false;
+    };
+    std::deque<Regeneration> _regenerations;
+    std::set<std::int64_t> _takesChangedImages;
+    int _backgroundReported = 0;
 };
 
 NATRON_NAMESPACE_EXIT

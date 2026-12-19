@@ -512,8 +512,12 @@ TEST_F(TakeFixture, ATakeFollowsTheSizeOfItsReadsFile)
     ASSERT_EQ(1u, nodesOf(PLUGINID_NATRON_STILLSCROP).size());
 
     dynamic_cast<KnobFile*>(readers().front()->getKnobByName(kOfxImageEffectFileParamName).get())->setValue(larger);
-    // What a viewer or a render reads.
-    EXPECT_NE(0u, nodesOf(PLUGINID_NATRON_STILLSCROP).front()->getEffectInstance()->getRenderHash());
+    const QString folder = dir.path() + QString::fromUtf8("/");
+    const QString file = QString::fromStdString(std::filesystem::path(created.format()).filename().string());
+    QString saved;
+    ASSERT_TRUE(getApp()->getProject()->saveProject(folder, file, &saved));
+
+    ASSERT_TRUE(getApp()->loadProject(created.format()) != nullptr);
     QCoreApplication::processEvents();
     Format format;
     getApp()->getProject()->getProjectDefaultFormat(&format);
@@ -1180,6 +1184,59 @@ TEST_F(TakeFixture, TakeSavesKeepTheCatalogInStep)
 
     EXPECT_EQ(std::vector<std::string>({ "|2", "bw|1" }), sqlRows(catalogPath, "SELECT name, latest_version FROM takes ORDER BY name"));
     EXPECT_EQ(std::vector<std::string>({ "0" }), sqlRows(catalogPath, "SELECT count(*) FROM thumbnails"));
+    getApp()->setPhotoCatalog(std::shared_ptr<PhotoCatalog>());
+}
+
+TEST_F(TakeFixture, ARescanAfterTakeSavesChangesNothing)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string image = writeImage(dir);
+    const std::string folder = std::filesystem::canonical(dir.path().toStdString()).string();
+    const std::string catalogPath = folder + "/lib" + PhotoCatalog::extension();
+
+    std::shared_ptr<PhotoCatalog> catalog(new PhotoCatalog);
+    ASSERT_EQ(std::string(), catalog->create(catalogPath));
+    {
+        PhotoCatalog::ImageWriter writer(*catalog);
+        ASSERT_EQ(std::string(), writer.error());
+        PhotoCatalog::ImageRecord record;
+        record.folder = folder;
+        record.filename = "IMG_0001.png";
+        bool inserted = false;
+        ASSERT_EQ(std::string(), writer.begin());
+        ASSERT_EQ(std::string(), writer.insert(record, &inserted));
+        ASSERT_EQ(std::string(), writer.commit());
+        ASSERT_TRUE(inserted);
+    }
+    std::int64_t imageId = 0;
+    ASSERT_EQ(std::string(), catalog->imageIdForPath(folder + "/IMG_0001.png", &imageId));
+    ASSERT_TRUE(imageId != 0);
+    ASSERT_EQ(std::string(), createTake(*catalog, imageId, "", std::string(), nullptr));
+
+    TakeName mainTake;
+    ASSERT_TRUE(catalogTakeName(image, "", 1, &mainTake));
+    AppInstancePtr opened;
+    getApp()->setPhotoCatalog(catalog);
+    ASSERT_EQ(std::string(), openTake(getApp(), mainTake, &opened));
+    TakeName saved;
+    ASSERT_EQ(std::string(), versionUpTake(opened, &saved));
+    ASSERT_EQ(std::string(), saveTake(opened));
+    ASSERT_EQ(std::string(), saveAsTake(opened, "bw", &saved));
+    ASSERT_EQ(std::string(), catalog->close());
+    sqlExec(catalogPath, "INSERT INTO thumbnails (image_id, take_id, long_edge, data) SELECT image_id, id, 256, x'00' FROM takes");
+    EXPECT_EQ(std::vector<std::string>({ "2" }), sqlRows(catalogPath, "SELECT count(*) FROM thumbnails"));
+
+    ASSERT_EQ(std::string(), catalog->open(catalogPath));
+    PhotoCatalog::RescanResult result;
+    ASSERT_EQ(std::string(), catalog->rescan({ folder }, &result));
+    EXPECT_EQ(0u, result.takesAdded);
+    EXPECT_EQ(0u, result.takesUpdated) << "a take Natron saved is not seen as changed";
+    EXPECT_EQ(0u, result.takesRemoved);
+    ASSERT_EQ(std::string(), catalog->close());
+
+    EXPECT_EQ(std::vector<std::string>({ "|2", "bw|1" }), sqlRows(catalogPath, "SELECT name, latest_version FROM takes ORDER BY name"));
+    EXPECT_EQ(std::vector<std::string>({ "2" }), sqlRows(catalogPath, "SELECT count(*) FROM thumbnails")) << "the rescan kept the stored thumbnails";
     getApp()->setPhotoCatalog(std::shared_ptr<PhotoCatalog>());
 }
 

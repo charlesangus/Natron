@@ -37,6 +37,7 @@
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
 #include <QtCore/QFutureWatcher>
+#include <QtCore/QSet>
 #include <QtCore/QSettings>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QStringList>
@@ -734,6 +735,15 @@ PhotoExportQueue::Implementation::finishJob()
     const int written = static_cast<int>(job->files().size());
     lastResult = job->isCancelled() ? tr("Export cancelled: %n file(s) written", nullptr, written)
                                     : tr("Exported %n image(s)", nullptr, done) + tr(", %n file(s) written", nullptr, written);
+    QSet<QString> folders;
+    for (const std::string& file : job->files()) {
+        folders.insert(QFileInfo(fromStd(file)).absolutePath());
+    }
+    if (folders.size() == 1) {
+        lastResult += tr(" to %1").arg(*folders.begin());
+    } else if (folders.size() > 1) {
+        lastResult += tr(" to %n folder(s)", nullptr, static_cast<int>(folders.size()));
+    }
     if (!presetName.isEmpty()) {
         lastResult += tr(" with %1").arg(presetName);
     }

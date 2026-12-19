@@ -114,6 +114,10 @@ extern const char* const kPhotoTemplateImagePlaceholder;
 /// crop, which does not set the project format, leaves it alone. Saves nothing. Call from the main thread.
 std::string buildTakeGraph(const AppInstancePtr& app, const std::string& imagePath, const std::string& templatePath);
 
+/// Gives project the format of the prepared image of its take, the same rule as a new take's graph:
+/// the denoise Switch of a raw develop, else the Read. A missing image leaves the format alone.
+void syncTakeProjectFormat(const ProjectPtr& project);
+
 /// Writes the develop a take of imagePath would start from (buildTakeGraph with templatePath, empty
 /// for the built-in take) as a new project file in the temporary folder, for a develop copied from
 /// an image that has no take. The file is not beside the image, so it is pasted with the image

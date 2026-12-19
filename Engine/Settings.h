@@ -372,6 +372,10 @@ public:
     /// per template. The choice keeps naming the template, so it comes back with the file.
     std::string getPhotoDefaultTemplate() const;
 
+    // Whether the Photo Library renders take thumbnails nobody is looking at.
+    bool getPhotoBackgroundThumbnails() const;
+    void setPhotoBackgroundThumbnails(bool enabled);
+
     /// Fills the Photo Default Template menu from listPhotoTemplates(), after "Built-in Take". A
     /// chosen template whose file is gone stays chosen as a "<name> (missing)" entry.
     void refreshPhotoTemplates();
@@ -769,6 +773,7 @@ private:
     KnobChoicePtr _colorTrackballWheelWidth;
     KnobFilePtr _defaultLayoutFile;
     KnobChoicePtr _photoDefaultTemplate;
+    KnobBoolPtr _photoBackgroundThumbnails;
     mutable std::mutex _photoTemplatesLoggedMissingMutex;
     mutable std::set<std::string> _photoTemplatesLoggedMissing;
 #ifdef Q_OS_WIN

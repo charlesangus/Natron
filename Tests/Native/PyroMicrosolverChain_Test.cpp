@@ -38,11 +38,15 @@
 #include "Tests/Scene/ShaderManifestTestUtils.h"
 #include "Tests/TestBuiltInPlugins.h"
 
+#include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/LibraryBinary.h"
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Pyro/PyroMerge.h"
+#include "Engine/Nodes/Pyro/PyroMicrosolverChain.h"
 #include "Engine/Nodes/Pyro/PyroMicrosolverNode.h"
 #include "Engine/Plugin.h"
 #include "Engine/Project.h"
@@ -128,6 +132,57 @@ protected:
     {
         return createNode(QString::fromUtf8(PLUGINID_NATRON_PYROMERGE));
     }
+
+    NodePtr createIn(const NodeCollectionPtr& parent,
+                     const std::string& pluginID)
+    {
+        CreateNodeArgs args(pluginID, parent);
+        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+
+        return getApp()->createNode(args);
+    }
+
+    NodePtr createEmptyGroup()
+    {
+        CreateNodeArgs args(PLUGINID_NATRON_GROUP, getApp()->getProject());
+        args.setProperty<bool>(kCreateNodeArgsPropNodeGroupDisableCreateInitialNodes, true);
+        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+
+        return getApp()->createNode(args);
+    }
+
+    // Node::connectInput does not run the refusal checks canConnectInput() does, as when a project loads.
+    NodePtr createChain(const NodePtr& upstream)
+    {
+        NodePtr node = createMicrosolver();
+
+        if (node && upstream) {
+            EXPECT_TRUE(node->connectInput(upstream, 0));
+        }
+
+        return node;
+    }
+
+    static std::vector<const PyroMicrosolverNode*> effectsOf(const std::vector<NodePtr>& nodes)
+    {
+        std::vector<const PyroMicrosolverNode*> effects;
+
+        for (const NodePtr& node : nodes) {
+            effects.push_back(dynamic_cast<const PyroMicrosolverNode*>(node->getEffectInstance().get()));
+        }
+
+        return effects;
+    }
+
+    void expectChain(const NodePtr& head,
+                     const std::vector<NodePtr>& expected)
+    {
+        std::vector<const PyroMicrosolverNode*> chain;
+        std::string reason;
+
+        EXPECT_TRUE(pyroCollectMicrosolvers(head, 0., &chain, &reason)) << reason;
+        EXPECT_TRUE(chain == effectsOf(expected));
+    }
 };
 
 TEST_F(PyroMicrosolverChainTest, AMergeInputTakesAMicrosolverAndAnotherMerge)
@@ -166,4 +221,114 @@ TEST_F(PyroMicrosolverChainTest, PyroInputsRefuseANetworkNodeThatIsNotAMicrosolv
     EXPECT_EQ(Node::eCanConnectInput_refusedNode, merge->canConnectInput(shader, 0));
     EXPECT_EQ(Node::eCanConnectInput_refusedNode, merge->canConnectInput(dot, 1));
     EXPECT_EQ(Node::eCanConnectInput_refusedNode, microsolver->canConnectInput(shader, 0));
+}
+
+TEST_F(PyroMicrosolverChainTest, AChainRunsUpstreamFirst)
+{
+    NodePtr a = createMicrosolver();
+    NodePtr b = createChain(a);
+    NodePtr c = createChain(b);
+
+    ASSERT_TRUE(a && b && c);
+    expectChain(c, { a, b, c });
+}
+
+TEST_F(PyroMicrosolverChainTest, ADotAndABypassedMicrosolverAreSkipped)
+{
+    NodePtr a = createMicrosolver();
+    NodePtr dot = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
+    ASSERT_TRUE(a && dot);
+    ASSERT_TRUE(dot->connectInput(a, 0));
+    NodePtr b = createChain(dot);
+    NodePtr c = createChain(b);
+
+    ASSERT_TRUE(b && c);
+    expectChain(c, { a, b, c });
+    b->getDisabledKnob()->setValue(true);
+    expectChain(c, { a, c });
+}
+
+TEST_F(PyroMicrosolverChainTest, AMergeJoinsItsInputsInOrderAndBypassedRunsInputOne)
+{
+    NodePtr a = createMicrosolver();
+    NodePtr b = createChain(a);
+    NodePtr c = createMicrosolver();
+    NodePtr merge = createMerge();
+
+    ASSERT_TRUE(a && b && c && merge);
+    ASSERT_TRUE(merge->connectInput(b, 0));
+    ASSERT_TRUE(merge->connectInput(c, 1));
+    expectChain(merge, { a, b, c });
+    merge->getDisabledKnob()->setValue(true);
+    expectChain(merge, { a, b });
+}
+
+TEST_F(PyroMicrosolverChainTest, AGroupIsEnteredThroughItsOutput)
+{
+    NodePtr a = createMicrosolver();
+    NodePtr group = createEmptyGroup();
+
+    ASSERT_TRUE(a && group);
+    NodeCollectionPtr inside = std::dynamic_pointer_cast<NodeCollection>(group->getEffectInstance());
+    NodePtr input = createIn(inside, PLUGINID_NATRON_INPUT);
+    NodePtr b = createIn(inside, kPyroChainTestMicrosolverID);
+    NodePtr output = createIn(inside, PLUGINID_NATRON_OUTPUT);
+    ASSERT_TRUE(input && b && output);
+    ASSERT_TRUE(b->connectInput(input, 0));
+    ASSERT_TRUE(output->connectInput(b, 0));
+    ASSERT_TRUE(group->connectInput(a, 0));
+    NodePtr c = createChain(group);
+
+    ASSERT_TRUE(c);
+    expectChain(c, { a, b, c });
+}
+
+TEST_F(PyroMicrosolverChainTest, AGroupWithoutAnOutputFailsNamingIt)
+{
+    NodePtr a = createMicrosolver();
+    NodePtr group = createEmptyGroup();
+
+    ASSERT_TRUE(a && group);
+    NodeCollectionPtr inside = std::dynamic_pointer_cast<NodeCollection>(group->getEffectInstance());
+    NodePtr input = createIn(inside, PLUGINID_NATRON_INPUT);
+    ASSERT_TRUE(input != nullptr);
+    ASSERT_TRUE(group->connectInput(a, 0));
+
+    std::vector<const PyroMicrosolverNode*> chain;
+    std::string reason;
+    EXPECT_FALSE(pyroCollectMicrosolvers(group, 0., &chain, &reason));
+    EXPECT_NE(std::string::npos, reason.find(group->getFullyQualifiedName()));
+}
+
+TEST_F(PyroMicrosolverChainTest, ADiamondFailsNamingTheNodeReachedTwice)
+{
+    NodePtr a = createMicrosolver();
+    NodePtr b = createChain(a);
+    NodePtr c = createChain(a);
+    NodePtr merge = createMerge();
+
+    ASSERT_TRUE(a && b && c && merge);
+    ASSERT_TRUE(merge->connectInput(b, 0));
+    ASSERT_TRUE(merge->connectInput(c, 1));
+
+    std::vector<const PyroMicrosolverNode*> chain;
+    std::string reason;
+    EXPECT_FALSE(pyroCollectMicrosolvers(merge, 0., &chain, &reason));
+    EXPECT_EQ(a->getFullyQualifiedName() + " is reached twice", reason);
+}
+
+TEST_F(PyroMicrosolverChainTest, ANetworkNodeThatIsNotAMicrosolverIsRefusedAndFailsAForcedWalk)
+{
+    NodePtr a = createMicrosolver();
+    NodePtr shader = createShaderNode(getApp(), "cycles_principled_bsdf", getApp()->getProject());
+    NodePtr b = createMicrosolver();
+
+    ASSERT_TRUE(a && shader && b);
+    EXPECT_EQ(Node::eCanConnectInput_refusedNode, b->canConnectInput(shader, 0));
+    ASSERT_TRUE(b->connectInput(shader, 0));
+
+    std::vector<const PyroMicrosolverNode*> chain;
+    std::string reason;
+    EXPECT_FALSE(pyroCollectMicrosolvers(b, 0., &chain, &reason));
+    EXPECT_NE(std::string::npos, reason.find(shader->getFullyQualifiedName()));
 }

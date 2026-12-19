@@ -11,3 +11,7 @@ Acceptance sketch:
 - The chosen control is implemented: a user can force a node onto the CPU or the GPU, or force a region boundary, and the placement honours it, falling back to the CPU with a visible reason when the GPU can't run it.
 - The node graph shows where each node executes and where GPU regions begin and end.
 - Placement tests cover forced CPU, forced GPU, forced boundaries, and the fallback.
+
+## Decisions
+
+- 2026-12-19 — Control-model comparison written (Opus consultant; report sent to the user, kept at .local/tmp/m222-control-models.md). Recommendation: per-node Execution knob (Auto/CPU/GPU, replacing the OFX-era enableGPURendering) plus a GPU Region knob (Auto/Start Here/End Here) as edge cuts in placeGraph; no Begin/End nodes. Awaiting the user's pick and answers to the open questions before elaboration.

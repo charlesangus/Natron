@@ -2,6 +2,10 @@
 
 
 ### info — 2026-12-19 — natron-executor-5
+- refs: F25
+F25 - Overlay Flow gate 8 (run 50488061187, de1ec8f51d): GUI `m201_smear_stroke.py` failed on main's own content: M201 - Trimap Removal's script still read `hardnessSpinbox`/`opacitySpinbox`/`sizeSpinbox`, which M308 - Knob Label Cleanup renamed to `strokeHardness`/`strokeOpacity`/`strokeSize` (the two landed separately). main stays broken for that script until F25 lands (fixed in 68368d679f). `USDRenderMoonRayTest` failed once and passed on retry.
+
+### info — 2026-12-19 — natron-executor-5
 - refs: M201
 M201 - Trimap Removal PR CI (run 50457116770, debug test job, cb5fdec407): `CacheStressTest.NonHashedKnobSweep` aborted on `Image.cpp:945 Assertion '!bounds.isNull()'` in `pasteFromForDepth` (an M201 paste path; release gates are NDEBUG and never hit it; being fixed on the branch). Same job: `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (1.85 s after abort, limit 1 s), `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` failed, and `NatronUtilityLights` and `USDRenderMoonRayLooksTest` timed out — MoonRay/utility tests under the debug build, likely load-related, to confirm on the re-run.
 

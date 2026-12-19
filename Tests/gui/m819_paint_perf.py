@@ -62,6 +62,13 @@ numeric field since the row before, and attributed_bytes, the sum of the ATTRIBU
 live textures, paint pages, coverage, image cache and allocator's free lists hold, plus Storm's textures on
 a software GL renderer, where they live in process memory. Bytes are bytes, *_kb fields kB, *_ms fields ms.
 
+PAINT_PERF_ANIMATED=1 sets Texture Mode to Animated before the strokes, which then live on frame 1 alone, and
+after the summary steps the timeline across STEP_FRAMES, frames that draw no stroke and so share one texture
+version. Once the first of them settled, stepping to the others must leave STEP_COUNTERS as they were: no new
+texture version and no tile rendered (natronLiveTexturesRendered). natronLivePrepareCount is reported, not checked,
+since the view hands every synced frame to prepare(), which finds its textures already there. The steps are
+"step" rows in the jsonl.
+
 PAINT_PERF_TRIM_EVERY=N (default 0) has the view measure VmRSS before and after malloc_trim(0) after every
 Nth stroke, as rss_before_trim_kb and rss_after_trim_kb; it is always measured after the last stroke, once
 that row's other fields are read. Trimming returns freed memory, so it changes the RSS of later strokes.
@@ -109,6 +116,10 @@ STROKES = int(os.environ.get("PAINT_PERF_STROKES", "40"))
 WIRING = os.environ.get("PAINT_PERF_WIRING", "paint")
 TRIM_EVERY = int(os.environ.get("PAINT_PERF_TRIM_EVERY", "0"))
 BRUSH = os.environ.get("PAINT_PERF_BRUSH", "Solid")
+ANIMATED = os.environ.get("PAINT_PERF_ANIMATED", "0") not in ("", "0")
+ANIMATED_MODE = 1
+STEP_FRAMES = (3, 4, 5, 6, 4, 3)
+STEP_COUNTERS = ("natronLiveTextureVersions", "natronLiveTexturesRendered")
 # Brush name to the viewer-toolbar tool id of the paint node's tool knobs.
 BRUSH_TOOLS = {"Solid": "PaintSolidTool", "Eraser": "EraserTool", "Clone": "CloneTool",
                "ClonePaint": "CloneTool", "Reveal": "RevealTool", "RevealBase": "RevealTool", "Blur": "BlurTool",
@@ -144,7 +155,7 @@ DRAG_STEPS = 30
 DRAG_STEP_MS = 16
 PROPERTIES = ("natronSceneSyncCount", "natronLastSyncMs", "natronLiveTextureBytes", "natronLiveTextureVersions",
               "natronLiveTextureMaxVersionsPerKey", "natronPaintPagesBytes", "natronPaintPagesLimitBytes",
-              "natronLivePrepareCount", "natronLivePaintRung", "natronLivePatchReadbacks",
+              "natronLivePrepareCount", "natronLiveTexturesRendered", "natronLivePaintRung", "natronLivePatchReadbacks",
               "natronStrokeFrames", "natronStrokeMoves",
               "natronStrokeFrameIntervalP50Ms", "natronStrokeFrameIntervalP95Ms", "natronStrokeFrameIntervalMaxMs",
               "natronStrokeMoveToFrameP50Ms", "natronStrokeMoveToFrameP95Ms", "natronStrokeMoveToFrameMaxMs",
@@ -163,6 +174,7 @@ PROPERTIES = ("natronSceneSyncCount", "natronLastSyncMs", "natronLiveTextureByte
               "natronLiveAdoptRefusedUnpatched", "natronLiveAdoptRefusedNonPaintInvalid",
               "natronLiveAdoptRefusedVaryingAtFreeze", "natronLiveAdoptRefusedVaryingNow",
               "natronLiveAdoptRefusedNonPaintChanged", "natronLiveAdoptRefusedIncompletePatch",
+              "natronLiveAdoptRefusedNotFrameKeyed", "natronLiveFrameVersionsRetired",
               "natronLiveAdoptGuardBrokenNonPaint", "natronLiveAdoptGuardBrokenStrokes", "natronLiveAdoptLastChange",
               "natronLargeBufferMappedBytes", "natronLargeBufferMaps", "natronPaintBandBytes",
               "natronGpuDabStrokes", "natronGpuDabFallbacks", "natronGpuDabMs", "natronGpuDabDeviceMs",
@@ -579,6 +591,8 @@ try:
             colour.setValue(value, dim)
         paint.getParam("tileResolution").setValue(TILE_4K)
         paint.getParam("paintModel").setValue(DIRECT)
+        if ANIMATED:
+            paint.getParam("textureMode").setValue(ANIMATED_MODE)
         ok = yield ("until", lambda: viewer_up() or view() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the viewer is up")
         if WIRING == "paint":
@@ -618,6 +632,7 @@ try:
         out.write(json.dumps({
             "header": True, "scene": os.path.basename(scene_path), "udim": 1001, "tile_px": 4096,
             "paint_model": "Direct", "wiring": WIRING, "brush": BRUSH, "strokes": STROKES, "trim_every": TRIM_EVERY,
+            "animated": ANIMATED, "step_frames": list(STEP_FRAMES) if ANIMATED else None,
             "prepaint": prepaint_colours, "visible_min_px": VISIBLE_PIXELS,
             "gl_renderer": renderer, "software_gl": software_gl,
             "attributed": list(ATTRIBUTED) + (["natronStormTextureBytes"] if software_gl else []),
@@ -862,6 +877,39 @@ try:
                    last.get("natronLiveAdoptGuardBrokenNonPaint"), last.get("natronLiveAdoptGuardBrokenStrokes"),
                    last.get("natronLiveAdoptLastChange")))
         check(len(rows) == STROKES, "every stroke settled and was recorded (%d of %d)" % (len(rows), STROKES))
+
+        if ANIMATED:
+            section("Animated stepping")
+            py_viewer = app.getViewer(viewer.getScriptName())
+            require(py_viewer is not None, "the Viewer has a Python handle to step frames with")
+            steps_read = []
+            out = open(jsonl_path, "a")
+            for frame in STEP_FRAMES:
+                py_viewer.seek(frame)
+                # The seek's sync starts on a later event, so a settle check right away would find the
+                # view as the last frame left it.
+                yield ("sleep", SETTLE_LOOK_MS)
+                ok = yield ("until", settled, SETTLE_TIMEOUT_S)
+                check(ok, "the view settles at frame %d within %d s" % (frame, SETTLE_TIMEOUT_S))
+                step = read_row(v, {"step": frame})
+                out.write(json.dumps(step) + "\n")
+                out.flush()
+                steps_read.append(step)
+            out.close()
+            first = steps_read[0]
+            report("NOTE m819 animated stepping over frames %s: versions %s, tiles rendered %s, prepares %s, "
+                   "frame versions retired %r" % (
+                       list(STEP_FRAMES), [r.get("natronLiveTextureVersions") for r in steps_read],
+                       [r.get("natronLiveTexturesRendered") for r in steps_read],
+                       [r.get("natronLivePrepareCount") for r in steps_read],
+                       steps_read[-1].get("natronLiveFrameVersionsRetired")))
+            for name in STEP_COUNTERS:
+                check(first.get(name) is not None, "the view publishes %s" % name)
+            for step in steps_read[1:]:
+                for name in STEP_COUNTERS:
+                    check(step.get(name) == first.get(name),
+                          "stepping to frame %d, which draws what frame %d does, leaves %s at %r (now %r)" % (
+                              step["step"], STEP_FRAMES[0], name, first.get(name), step.get(name)))
 
     run(steps())
 except Exception:

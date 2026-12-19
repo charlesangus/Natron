@@ -351,6 +351,8 @@ struct Stroke {
     double sourceTransform[9] = { 1., 0., 0., 0., 1., 0., 0., 0., 1. };
     // Clone copies the base rather than the paint under the stroke.
     bool cloneFromBase = false;
+    // With cloneFromBase, the base at another frame than context.base's, read instead of it. Never written.
+    TexelPages* cloneBase = nullptr;
     /**
      * Reveal and Clone take their colour from this rather than the base. Reveal asks samplePaint
      * for sourceTransform times the projected texel when throughScreen is set and sampleWorld for

@@ -43,10 +43,13 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoAttribPaint.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
 #include "Engine/Nodes/Geometry/GeoUVProject.h"
+#include "Engine/Nodes/Scene/GeoTexturePaint.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
+#include "Engine/Nodes/Scene/USDTexturePaint.h"
 #include "Engine/Plugin.h"
 
 #include "Gui/ActionShortcuts.h"
@@ -86,6 +89,15 @@ handleTools()
         { PLUGINID_NATRON_GEOPRIMITIVE,
           { QCoreApplication::translate("NodeViewerContext", "Transform Handle"), QString::fromUtf8("natron/handle-transform.svg"),
             QCoreApplication::translate("NodeViewerContext", "draws boxes sizing the primitive along each axis.") } },
+        { PLUGINID_NATRON_USDTEXTUREPAINT,
+          { QCoreApplication::translate("NodeViewerContext", "Paint"), QString::fromUtf8("lucide/brush.svg"),
+            QCoreApplication::translate("NodeViewerContext", "paints the textures of the prims through the view, with the brush, the clone source and the paint-through handles; no other tool paints.") } },
+        { PLUGINID_NATRON_GEOTEXTUREPAINT,
+          { QCoreApplication::translate("NodeViewerContext", "Paint"), QString::fromUtf8("lucide/brush.svg"),
+            QCoreApplication::translate("NodeViewerContext", "paints the geometry's texture through the view, with the brush, the clone source and the paint-through handles; no other tool paints.") } },
+        { PLUGINID_NATRON_GEOATTRIBPAINT,
+          { QCoreApplication::translate("NodeViewerContext", "Paint"), QString::fromUtf8("lucide/brush.svg"),
+            QCoreApplication::translate("NodeViewerContext", "paints the attribute on the geometry with the brush; no other tool paints.") } },
     };
 
     return tools;

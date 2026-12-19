@@ -300,6 +300,8 @@ public:
     QString getLivePaintRung() const;
     // Texture levels read back to the host to rebuild mip levels under live paint.
     quint64 getLivePatchReadbacks() const;
+    // The live-texture identifiers the materials of this context's Storm engine recorded, as of its last frame. Any thread.
+    quint64 getLiveIdentifierCount() const;
     // The live paint deliveries written so far: composed on the device, and in host memory.
     quint64 getLiveDeviceDeliveryCount() const;
     quint64 getLiveHostDeliveryCount() const;
@@ -1974,25 +1976,29 @@ public:
      * naming it: a registered handle tool the view cannot draw would enable the node handle tool
      * with nothing to show, and hide a node it can draw. A USDEditTransform's handle is drawn
      * only on a stage, a geometry node's only on geometry and only while it has one to offer (a
-     * camera projection GeoUVProject has none).
+     * camera projection GeoUVProject has none). A paint node's handle is its painting: a
+     * USDTexturePaint's on a stage, a GeoAttribPaint's on geometry, and a GeoTexturePaint's in
+     * either, as the view of it shows the geometry it binds to as a scene.
      **/
     bool drawsHandleOf(const NodePtr& node) const;
 
     /**
      * @brief Sets the function that names the texture paint node the view paints: one with its
-     * settings panel open, or null for none. While it names one, a left drag with no modifier
-     * paints that node through the view's camera, unless the mouse bindings give it to
-     * navigation; the other bindings keep their actions. Navigating, and the Bake Paint key,
-     * close the session being painted and queue its bake.
+     * settings panel open, or null for none. While it names one and the node handle tool shows
+     * it, a left drag with no modifier paints that node through the view's camera, unless the
+     * mouse bindings give it to navigation; the other bindings keep their actions. Under any other
+     * tool nothing paints, and the brush and paint-through handles are not drawn. Opening the
+     * panel switches to the node handle tool. Navigating, and the Bake Paint key, close the
+     * session being painted and queue its bake.
      **/
     void setPaintNodeProvider(const std::function<NodePtr()>& provider);
 
     /**
      * @brief Sets the function that names the GeoAttribPaint node the view paints: one with its
-     * settings panel open, or null for none. While it names one, the view shows its Attribute, and
-     * left or middle drags with no modifier, Shift or Ctrl paint the operation its knobs bind
-     * there, unless the mouse bindings give the drag to navigation. Ctrl+Shift with a left drag or
-     * the wheel resizes the brush.
+     * settings panel open, or null for none. While it names one, the view shows its Attribute.
+     * While the node handle tool shows it too, left or middle drags with no modifier, Shift or Ctrl
+     * paint the operation its knobs bind there, unless the mouse bindings give the drag to
+     * navigation, and Ctrl+Shift with a left drag or the wheel resizes the brush.
      **/
     void setAttribPaintNodeProvider(const std::function<NodePtr()>& provider);
 
@@ -2013,6 +2019,9 @@ public:
     void setTransformTool(int tool);
 
     int getTransformTool() const;
+
+    // False for the node handle tool while no node offers a handle, so that its key passes on.
+    bool offersTransformTool(int tool) const;
 
     // Translate, rotate, scale and back to translate; from the select tool, translate.
     void cycleTransformTool();
@@ -2472,11 +2481,15 @@ private:
      **/
     void syncTransformChoices();
 
-    // False for the node handle tool while no node offers a handle, so that its key passes on.
-    bool offersTransformTool(int tool) const;
-
     // Gives the node handle tool way to Select once no node offers a handle and no drag holds it.
     void leaveNodeHandleToolWithoutNode();
+
+    /**
+     * @brief Takes up a paint node's panel opened since the last paint, which turns the Node Handle
+     * tool on, before a press, hover or tool pick is handled: the press paints without waiting for a
+     * repaint, and the picked tool is not overridden by the next one.
+     **/
+    void followOpenedPaintNode();
 
     /**
      * @brief Hands the pick mode and component selection to the view's guides and highlight, and

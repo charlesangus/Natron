@@ -2427,3 +2427,154 @@ TEST_F(LiveTextureTest, TheBudgetKeepsATextureAStrokePaintsInPlace)
     EXPECT_EQ(0u, store.rewriteFrozen(node, 1., 0, true, dab, render));
     EXPECT_FALSE(store.thaw(node)) << "a painted texture gone mid-stroke leaves the stroke incomplete";
 }
+
+TEST_F(LiveTextureTest, OverlappingStrokesEachCompleteTheTexturesOfTheirOwnFreeze)
+{
+    const int size = 16;
+    static const char nodeToken = 0;
+    const Node* node = reinterpret_cast<const Node*>(&nodeToken);
+    const U64 first = 0x1001;
+    const U64 second = 0x1002;
+    const std::string firstUri = "natron://generation-test-1/rgba";
+    const std::string secondUri = "natron://generation-test-2/rgba";
+    LiveTextureStore& store = LiveTextureStore::instance();
+
+    const auto insertVersion = [&](const std::string& uri, U64 version) {
+        const std::shared_ptr<LiveTextureBuffer> buffer = LiveTextureBuffer::create(size, size);
+        if (!buffer) {
+            return false;
+        }
+        for (int y = 0; y < size; ++y) {
+            std::fill(buffer->getRow(y), buffer->getRow(y) + std::size_t(size) * 4, 0.f);
+        }
+        LiveTextureOrigin origin;
+        origin.node = node;
+        origin.contentHash = version;
+        origin.layer = "rgba";
+        origin.window = RectI(0, 0, size, size);
+        store.insert(uri, buffer, origin);
+
+        return true;
+    };
+    ASSERT_TRUE(insertVersion(firstUri, first));
+    ASSERT_TRUE(insertVersion(secondUri, second));
+    const auto redAt = [&](const std::string& uri) {
+        const LiveTextureBufferConstPtr buffer = store.find(uri);
+
+        return buffer ? buffer->getRow(4)[4 * 4] : -1.f;
+    };
+
+    const RectI dab(4, 4, 6, 6);
+    const LiveTextureStore::TexelRender render = [](int /*tile*/, const std::string& /*layer*/, const RectI& rect, std::vector<float>* rgba) {
+        rgba->assign(std::size_t(rect.width()) * std::size_t(rect.height()) * 4, 1.f);
+
+        return true;
+    };
+    const LiveTextureStore::TexelRender failing = [](int /*tile*/, const std::string& /*layer*/, const RectI& /*rect*/, std::vector<float>* /*rgba*/) {
+        return false;
+    };
+
+    // The first stroke, at frame 1, lifts its pen and its sync is still running.
+    store.freezeAtFrame(node, first, 1.);
+    const U64 firstGeneration = store.getFrozenGeneration(node);
+    EXPECT_NE(0u, firstGeneration);
+    U64 pinned = 0;
+    EXPECT_TRUE(store.thawPinned(node, &pinned));
+    EXPECT_EQ(firstGeneration, pinned);
+
+    // The second stroke, at frame 2, freezes another version before that sync lands.
+    store.freezeAtFrame(node, second, 2.);
+    const U64 secondGeneration = store.getFrozenGeneration(node);
+    EXPECT_NE(0u, secondGeneration);
+    EXPECT_NE(firstGeneration, secondGeneration);
+
+    EXPECT_EQ(1u, store.rewriteHeld(node, firstGeneration, 1., 0, true, dab, render)) << "the first sync completes the texture its own stroke froze";
+    EXPECT_EQ(1.f, redAt(firstUri));
+    EXPECT_EQ(0.f, redAt(secondUri)) << "the second stroke's texture is not the first's to write";
+    EXPECT_EQ(0u, store.rewriteHeld(node, firstGeneration, 2., 0, true, dab, render)) << "a freeze writes only its own frame";
+
+    EXPECT_EQ(0u, store.rewriteHeld(node, secondGeneration, 2., 0, true, dab, failing));
+    EXPECT_FALSE(store.thawPinned(node, &pinned)) << "the second stroke's failed rewrite is its own";
+    EXPECT_EQ(secondGeneration, pinned);
+    EXPECT_TRUE(store.isPinned(node));
+
+    EXPECT_TRUE(store.unpin(node, firstGeneration)) << "every rewrite of the first stroke was written";
+    EXPECT_TRUE(store.isPinned(node)) << "the second stroke's pin outlives the first's";
+    EXPECT_EQ(0u, store.rewriteHeld(node, firstGeneration, 1., 0, true, dab, render)) << "an unpinned freeze is not rewritten";
+    EXPECT_EQ(1u, store.rewriteHeld(node, secondGeneration, 2., 0, true, dab, render));
+    EXPECT_EQ(1.f, redAt(secondUri));
+    EXPECT_TRUE(store.unpin(node, secondGeneration));
+    EXPECT_FALSE(store.isPinned(node));
+
+    store.freezeAtFrame(node, second, 2.);
+    const U64 thirdGeneration = store.getFrozenGeneration(node);
+    EXPECT_TRUE(store.thawPinned(node));
+    EXPECT_EQ(0u, store.rewriteHeld(node, thirdGeneration, 2., 0, true, dab, failing));
+    EXPECT_FALSE(store.unpin(node, thirdGeneration)) << "a failed rewrite of a pin leaves it incomplete";
+    EXPECT_TRUE(store.unpin(node, thirdGeneration)) << "an unknown pin has nothing left to complete";
+}
+
+// A dab's rewrite that runs while the texture of the frozen hash is still being rendered finds no
+// entry to write, and the render may predate the dab.
+TEST_F(LiveTextureTest, ARewriteDuringTheRenderOfAHeldTextureLeavesItsFreezeIncomplete)
+{
+    SlowSource slow(createNode(QString::fromUtf8(kTestPluginIDCounting)), createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT)));
+    ASSERT_TRUE(bool(slow.node));
+    const Node* node = slow.node.get();
+    const std::string uri = slow.source.getUri(1.);
+    LiveTextureStore& store = LiveTextureStore::instance();
+    const LiveTextureStore::TexelRender render = [](int /*tile*/, const std::string& /*layer*/, const RectI& rect, std::vector<float>* rgba) {
+        rgba->assign(std::size_t(rect.width()) * std::size_t(rect.height()) * 4, 1.f);
+
+        return true;
+    };
+    std::atomic<bool> rewritten(false);
+    CountingTestRegistry::setRenderHook([&](const Node* rendered) {
+        if ((rendered == node) && !rewritten.exchange(true)) {
+            (void)store.rewriteFrozen(node, 1., 0, true, RectI(0, 0, 1, 1), render);
+        }
+    });
+
+    store.freeze(node, slow.source.contentHash);
+    EXPECT_EQ(0, prepareOffMainThread(LiveTextureSourceList(1, slow.source), 1.));
+    EXPECT_TRUE(rewritten.load());
+    EXPECT_TRUE(store.contains(uri)) << "still frozen, the texture is kept for the later rewrites";
+    EXPECT_FALSE(store.thaw(node)) << "the texture may lack the dab, so the node leaves its address";
+}
+
+// Thawed by the time its render ends, nothing would mend the texture: it is rendered once more.
+TEST_F(LiveTextureTest, ARewriteDuringTheRenderOfATextureNoLongerHeldRendersItAgain)
+{
+    SlowSource slow(createNode(QString::fromUtf8(kTestPluginIDCounting)), createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT)));
+    ASSERT_TRUE(bool(slow.node));
+    const Node* node = slow.node.get();
+    const std::string uri = slow.source.getUri(1.);
+    LiveTextureStore& store = LiveTextureStore::instance();
+    const LiveTextureStore::TexelRender render = [](int /*tile*/, const std::string& /*layer*/, const RectI& rect, std::vector<float>* rgba) {
+        rgba->assign(std::size_t(rect.width()) * std::size_t(rect.height()) * 4, 1.f);
+
+        return true;
+    };
+    std::atomic<bool> rewritten(false);
+    std::atomic<int> rendersAfter(0);
+    CountingTestRegistry::setRenderHook([&](const Node* rendered) {
+        if (rendered != node) {
+            return;
+        }
+        if (!rewritten.exchange(true)) {
+            (void)store.rewriteFrozen(node, 1., 0, true, RectI(0, 0, 1, 1), render);
+            (void)store.thaw(node);
+        } else {
+            ++rendersAfter;
+        }
+    });
+
+    const std::size_t rendersBefore = store.getRenderCounts()[0];
+    store.freeze(node, slow.source.contentHash);
+    EXPECT_EQ(0, prepareOffMainThread(LiveTextureSourceList(1, slow.source), 1.));
+    EXPECT_TRUE(rewritten.load());
+    EXPECT_LT(0, rendersAfter.load()) << "the texture is rendered again after the rewrite";
+    EXPECT_EQ(2u, store.getRenderCounts()[0] - rendersBefore) << "once more, not until no rewrite overlaps";
+    EXPECT_TRUE(store.contains(uri));
+    EXPECT_TRUE(store.getFailure(uri).empty());
+}

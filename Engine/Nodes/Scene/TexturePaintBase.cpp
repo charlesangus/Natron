@@ -40,6 +40,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <list>
 #include <map>
 #include <memory>
@@ -73,6 +74,7 @@
 #include "Engine/ChoiceOption.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/Curve.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/FileStampRegistry.h"
 #include "Engine/Format.h"
@@ -675,8 +677,21 @@ struct TexturePaintPenUpSyncs {
     std::condition_variable landed;
     // The pen-up sync jobs running.
     int running = 0;
-    // The nodes commitStroke() pinned while a job ran, unpinned once none runs.
-    std::vector<const Node*> pinned;
+    // The ticket of each running sync. A pen-up's paint hands its own to the sync it starts.
+    std::multiset<quint64> tickets;
+    quint64 lastTicket = 0;
+    struct Pin {
+        const Node* node = nullptr;
+        U64 generation = 0;
+        // The newest ticket running when the pin was taken.
+        quint64 through = 0;
+    };
+    /*
+     * The nodes commitStroke() pinned while syncs ran. Each is unpinned once the syncs running then
+     * have ended: a later stroke's sync rewrites what its own commit pins, and waiting for it too
+     * would keep the pin while painting goes on.
+     */
+    std::vector<Pin> pinned;
     // Bumped, under jobsMutex, by quitBackgroundWork() and the destructor, which stop the running jobs.
     std::atomic<quint64> stops { 0 };
     // The threads in awaitPaintSync(): a sync holding for its frame to be shown runs at once for them.
@@ -687,6 +702,7 @@ struct TexturePaintPenUpSyncs {
         const Node* node = nullptr;
         int untiledTile = 1001;
         int delayMs = 0;
+        quint64 ticket = 0;
         // The LivePaintFeed finalSequence of the stroke's last hand-off, zero for none, and the
         // USDTexturePaintDirect::paintFromNs of its paint.
         uint64_t finalSequence = 0;
@@ -718,20 +734,49 @@ const int kPenUpSyncShownHoldMs = 50;
 std::atomic<int> gPenUpSyncShownHoldMs { kPenUpSyncShownHoldMs };
 // Pen-up sync threads started and not yet joined, in every node.
 std::atomic<int> gPenUpSyncJobs { 0 };
+// Pen-up syncs running, in every node.
+std::atomic<int> gPenUpSyncsRunning { 0 };
 // The thread painting a pen-up, which counts as a running sync until its job starts.
 thread_local bool gPaintingPenUp = false;
+// The ticket of the pen-up the thread paints, 0 for none.
+thread_local quint64 gPenUpTicket = 0;
 
-// Ends one running sync; the last unpins what commits pinned meanwhile. Whether their rewrites were whole.
+// Under syncs.mutex: counts one more running sync, under ticket or a new one for 0. Returns its ticket.
+quint64
+beginPenUpSyncLocked(TexturePaintPenUpSyncs& syncs,
+                     quint64 ticket)
+{
+    if (ticket == 0) {
+        ticket = ++syncs.lastTicket;
+    }
+    syncs.tickets.insert(ticket);
+    ++syncs.running;
+    ++gPenUpSyncsRunning;
+
+    return ticket;
+}
+
+// Ends one running sync, and unpins what no running sync still rewrites. Whether their rewrites were whole.
 bool
-endPenUpSync(TexturePaintPenUpSyncs& syncs)
+endPenUpSync(TexturePaintPenUpSyncs& syncs,
+             quint64 ticket)
 {
     bool whole = true;
     std::lock_guard<std::mutex> lock(syncs.mutex);
-    if (--syncs.running == 0) {
-        for (const Node* pinned : syncs.pinned) {
-            whole = LiveTextureStore::instance().unpin(pinned) && whole;
+    --syncs.running;
+    --gPenUpSyncsRunning;
+    const std::multiset<quint64>::iterator found = syncs.tickets.find(ticket);
+    if (found != syncs.tickets.end()) {
+        syncs.tickets.erase(found);
+    }
+    const quint64 oldest = syncs.tickets.empty() ? std::numeric_limits<quint64>::max() : *syncs.tickets.begin();
+    for (std::vector<TexturePaintPenUpSyncs::Pin>::iterator pin = syncs.pinned.begin(); pin != syncs.pinned.end();) {
+        if (pin->through < oldest) {
+            whole = LiveTextureStore::instance().unpin(pin->node, pin->generation) && whole;
+            pin = syncs.pinned.erase(pin);
+        } else {
+            ++pin;
         }
-        syncs.pinned.clear();
     }
     syncs.landed.notify_all();
 
@@ -773,14 +818,16 @@ stopPenUpSyncJobs(TexturePaintPenUpSyncs& syncs)
 // before their sync starts.
 struct PenUpPainting {
     std::shared_ptr<TexturePaintPenUpSyncs> syncs;
+    quint64 ticket = 0;
 
     explicit PenUpPainting(const std::shared_ptr<TexturePaintPenUpSyncs>& counted)
         : syncs(counted)
     {
         if (syncs) {
             std::lock_guard<std::mutex> lock(syncs->mutex);
-            ++syncs->running;
+            ticket = beginPenUpSyncLocked(*syncs, 0);
             gPaintingPenUp = true;
+            gPenUpTicket = ticket;
         }
     }
 
@@ -788,7 +835,8 @@ struct PenUpPainting {
     {
         if (syncs) {
             gPaintingPenUp = false;
-            (void)endPenUpSync(*syncs);
+            gPenUpTicket = 0;
+            (void)endPenUpSync(*syncs, ticket);
         }
     }
 
@@ -4487,6 +4535,14 @@ struct TexturePaintDirectStrokeCounts {
     }
 };
 
+// The Base at another frame than the texture's, over the meshes' layout at that frame.
+struct USDTexturePaintFrameBase {
+    // Declared first: coverage reads it, and pages' fill holds coverage.
+    PaintMeshIndex index;
+    std::shared_ptr<const TexelSplat::Coverage> coverage;
+    std::unique_ptr<TexelPages> pages;
+};
+
 struct USDTexturePaintDirect {
     // A stroke laid into the pages, and the pages as they were before it, to take it off again.
     struct Laid {
@@ -4615,6 +4671,8 @@ struct USDTexturePaintDirect {
     // What Eraser restores, and Reveal and Clone from the background read: the base the tiles are
     // composed over, under the paint of every session laid.
     std::unique_ptr<TexelPages> base;
+    // The bases at the other frames Clone strokes from the base read, by frame: only those read.
+    std::map<double, std::unique_ptr<USDTexturePaintFrameBase>> frameBases;
     // The tiles whose base holds bit for bit what their file holds while no session is under this one.
     std::set<int> exactBaseTiles;
     // The tiles of the sessions under this one, as is every page's start.
@@ -4653,6 +4711,8 @@ struct USDTexturePaintDirect {
     // publishMutex.
     std::vector<TexelSplat::PageSyncPtr> syncs;
     bool rewriteOwed = false;
+    // The freezes, by store generation, whose textures the owed rewrite completes.
+    std::set<U64> rewriteGenerations;
     TexelPages::Painted rewriteFrom;
     std::set<TexelPages::PageKey> rewriteHanded;
     // A pen-up sync failed: the pages lack its stroke until every stroke is laid again.
@@ -5244,6 +5304,101 @@ emptyThroughSampler()
 }
 } // namespace
 
+namespace {
+// Fills base pages from the tiles' base files, else from colours, else with transparent black.
+TexelPages::BaseFill
+directBaseFill(const std::map<int, std::string>& basePaths,
+               const TexelPages::BaseFill& colours,
+               int size)
+{
+    return [basePaths, colours, size](int tile, int plane, const RectI& texels, float* rgba, std::string* fillError) -> bool {
+        const std::map<int, std::string>::const_iterator it = basePaths.find(tile);
+        if (it != basePaths.end()) {
+            return TexelPages::readFileRegion(it->second, size, texels, rgba, fillError);
+        }
+        if (colours) {
+            return colours(tile, plane, texels, rgba, fillError);
+        }
+        std::fill_n(rgba, (std::size_t)texels.width() * (std::size_t)texels.height() * 4, 0.f);
+
+        return true;
+    };
+}
+} // namespace
+
+TexelPages*
+TexturePaintBase::getDirectFrameBase(USDTexturePaintDirect& direct,
+                                     double frame,
+                                     const std::function<bool()>& cancelled,
+                                     std::string* error)
+{
+    error->clear();
+    if ((frame == direct.time) || !direct.coverage) {
+        return direct.base.get();
+    }
+    const std::map<double, std::unique_ptr<USDTexturePaintFrameBase>>::const_iterator known = direct.frameBases.find(frame);
+    if (known != direct.frameBases.end()) {
+        return known->second->pages.get();
+    }
+    // The meshes, their UVs and their colours may all differ at frame: its Base is laid out over
+    // them as they are there, never over the texture's frame's layout.
+    const AppInstancePtr app = getApp();
+    const double fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
+    const std::string primvar = getUvPrimvar();
+    std::shared_ptr<const PaintMeshSource> source;
+    if (!openMeshSource(getInput(meshInput()), frame, direct.view, fps, getPrimPatternExpression(), primvar.empty() ? std::string("st") : primvar, &source, error)) {
+        return nullptr;
+    }
+    std::unique_ptr<USDTexturePaintFrameBase> frameBase(new USDTexturePaintFrameBase);
+    std::vector<PXR_NS::SdfPath> meshes;
+    if (source) {
+        PaintMeshIndex::Key key;
+        key.sceneHash = source->hash();
+        key.stName = source->stName();
+        key.time = source->time();
+        key.meshes = source->targets();
+        meshes = key.meshes;
+        if (!meshes.empty()) {
+            if (!frameBase->index.buildFromSource(*source, key, 0, error)) {
+                return nullptr;
+            }
+            frameBase->coverage = std::make_shared<TexelSplat::Coverage>(frameBase->index, direct.size);
+        }
+    }
+    const bool paintOnly = getOutputMode() == eOutputModePaintOnly;
+    const std::string purpose = planePurpose(direct.plane);
+    std::map<int, std::string> basePaths;
+    TexelPages::BaseFill colours;
+    if (frameBase->coverage) {
+        for (int tile : frameBase->coverage->tiles()) {
+            if (cancelled && cancelled()) {
+                return nullptr;
+            }
+            const std::string output = getBakedOutputPath(purpose, tile, frame);
+            std::string baseWarning;
+            if (output.empty() && !paintOnly && !prepareFrameBase(tile, frame, direct.view, cancelled, &baseWarning, error)) {
+                return nullptr;
+            }
+            const std::string path = (output.empty() && !paintOnly) ? getFrameBasePath(purpose, tile, frame) : output;
+            if (!path.empty()) {
+                basePaths[tile] = path;
+            }
+        }
+        if (!paintOnly && direct.plane.isColorLayer() && hasConstantBase()) {
+            std::vector<PXR_NS::GfVec3f> meshColours;
+            for (std::size_t i = 0; i < meshes.size(); ++i) {
+                meshColours.push_back(source->constantBase(i));
+            }
+            colours = TexelSplat::meshColourBase(frameBase->coverage, meshColours);
+        }
+    }
+    frameBase->pages.reset(new TexelPages(direct.size, directBaseFill(basePaths, colours, direct.size)));
+    TexelPages* const pages = frameBase->pages.get();
+    direct.frameBases[frame] = std::move(frameBase);
+
+    return pages;
+}
+
 bool
 TexturePaintBase::setDirectPaintThrough(USDTexturePaintDirect& direct,
                                         const RotoDrawableItem& item,
@@ -5470,18 +5625,8 @@ TexturePaintBase::prepareDirectPaint(USDTexturePaintDirect& direct,
             direct.exactBaseTiles.insert(tile);
         }
     }
-    const TexelPages::BaseFill baseFill = [basePaths, colours, size](int tile, int plane, const RectI& texels, float* rgba, std::string* fillError) -> bool {
-        const std::map<int, std::string>::const_iterator it = basePaths.find(tile);
-        if (it != basePaths.end()) {
-            return TexelPages::readFileRegion(it->second, size, texels, rgba, fillError);
-        }
-        if (colours) {
-            return colours(tile, plane, texels, rgba, fillError);
-        }
-        std::fill_n(rgba, (std::size_t)texels.width() * (std::size_t)texels.height() * 4, 0.f);
-
-        return true;
-    };
+    const TexelPages::BaseFill baseFill = directBaseFill(basePaths, colours, size);
+    direct.frameBases.clear();
     // A tile not built yet is noted for the painting thread to build, outside the splat's workers.
     USDTexturePaintDirect* const owner = &direct;
     const TexelPages::BaseFill belowFill = [owner, size](int tile, int /*plane*/, const RectI& texels, float* rgba, std::string* fillError) -> bool {
@@ -5900,6 +6045,13 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
         if (drawn) {
             if (!setDirectPaintThrough(direct, *items[i], cancelled, &stroke, &entry.throughWarning, error)) {
                 return false;
+            }
+            if ((stroke.type == eRotoStrokeTypeClone) && stroke.cloneFromBase) {
+                TexelPages* frameBase = getDirectFrameBase(direct, strokeSourceFrame(*items[i], direct.time), cancelled, error);
+                if (!frameBase && (!error->empty() || (cancelled && cancelled()))) {
+                    return false;
+                }
+                stroke.cloneBase = (frameBase != direct.base.get()) ? frameBase : nullptr;
             }
             context.base = direct.base.get();
             // The resident tiles are uploaded from belowPaths, the tiles of the sessions under this
@@ -6579,7 +6731,7 @@ TexturePaintBase::landDirectPaint(bool final)
 
 namespace {
 /**
- * Rewrites the textures the store holds for node, frozen or pinned, where keys lie, from the pages
+ * Rewrites the textures the store holds for node's freeze of generation, frozen or pinned, where keys lie, from the pages
  * of after, handing the texels to the viewports showing them, with unlessShown only to those that
  * have yet to show a stroke's last device delivery of them, and as delivered after the stroke with
  * afterStroke. False when stopped returned true first; a null stopped never does.
@@ -6587,6 +6739,7 @@ namespace {
 bool
 rewriteHeldTextures(USDTexturePaintDirect& direct,
                     const Node* node,
+                    U64 generation,
                     const std::shared_ptr<const USDTexturePaintDirect::Published>& after,
                     const std::set<TexelPages::PageKey>& keys,
                     int untiledTile,
@@ -6660,7 +6813,7 @@ rewriteHeldTextures(USDTexturePaintDirect& direct,
                 targets[std::make_pair(at, 0)].push_back(feedTarget(target));
                 LivePaintFeed::instance().publishHost(node, std::vector<LivePaintFeed::ComposedRect>(1, composed), std::make_shared<const std::vector<float>>(rgba), targets, unlessShown, afterStroke);
             };
-            (void)LiveTextureStore::instance().rewriteHeld(node, direct.time, tile.first, tile.first == untiledTile, run, render, rewritten);
+            (void)LiveTextureStore::instance().rewriteHeld(node, generation, direct.time, tile.first, tile.first == untiledTile, run, render, rewritten);
         }
     }
 
@@ -6697,6 +6850,7 @@ landPenUpSyncs(USDTexturePaintDirect& direct,
     }
     paintPhaseCounters().syncLandedAtNs = steadyNowNs();
     bool rewrite = false;
+    std::set<U64> generations;
     TexelPages::Painted before;
     std::set<TexelPages::PageKey> handed;
     std::shared_ptr<USDTexturePaintDirect::Published> after = std::make_shared<USDTexturePaintDirect::Published>();
@@ -6715,6 +6869,7 @@ landPenUpSyncs(USDTexturePaintDirect& direct,
         }
         rewrite = direct.rewriteOwed;
         direct.rewriteOwed = false;
+        generations.swap(direct.rewriteGenerations);
         before.swap(direct.rewriteFrom);
         handed.swap(direct.rewriteHanded);
     }
@@ -6735,7 +6890,10 @@ landPenUpSyncs(USDTexturePaintDirect& direct,
         }
     }
 
-    const bool whole = rewriteHeldTextures(direct, node, after, shown, untiledTile, stopped, true, true) && rewriteHeldTextures(direct, node, after, keys, untiledTile, stopped, false, true);
+    bool whole = true;
+    for (U64 generation : generations) {
+        whole = whole && rewriteHeldTextures(direct, node, generation, after, shown, untiledTile, stopped, true, true) && rewriteHeldTextures(direct, node, generation, after, keys, untiledTile, stopped, false, true);
+    }
     paintPhaseCounters().syncRewrittenAtNs = steadyNowNs();
 
     return whole;
@@ -6751,11 +6909,20 @@ TexturePaintBase::rewriteFrozenTextures(USDTexturePaintDirect& direct,
     if (!node || !_strokeFrozen.load()) {
         return;
     }
+    {
+        // The store patches only the frozen frame's version, so paint at another frame leaves the
+        // texture without what the commit's new keys draw.
+        std::lock_guard<std::mutex> lock(_frameKeysMutex);
+        if (_frameFreeze.active && (std::floor(direct.time) != _frameFreeze.frame)) {
+            _strokeUnpatched = true;
+        }
+    }
     std::unique_ptr<PhaseTimer> phase;
     if (final) {
         phase.reset(new PhaseTimer(paintPhaseCounters().penUpSyncNs));
     }
     const quint64 freezes = _strokeFreezes.load();
+    const U64 generation = _frozenGeneration.load();
     TexelPages::Painted before;
     std::shared_ptr<const USDTexturePaintDirect::Published> after;
     std::set<TexelPages::PageKey> handed;
@@ -6783,6 +6950,7 @@ TexturePaintBase::rewriteFrozenTextures(USDTexturePaintDirect& direct,
                 direct.rewriteFrom = before;
             }
             direct.rewriteOwed = true;
+            direct.rewriteGenerations.insert(generation);
             direct.rewriteHanded.insert(handed.begin(), handed.end());
         }
     }
@@ -6815,7 +6983,7 @@ TexturePaintBase::rewriteFrozenTextures(USDTexturePaintDirect& direct,
     }
     const KnobIntPtr outputTile = _outputTile.lock();
     const int untiledTile = outputTile ? outputTile->getValue() : 1001;
-    (void)rewriteHeldTextures(direct, node, after, keys, untiledTile, std::function<bool()>());
+    (void)rewriteHeldTextures(direct, node, generation, after, keys, untiledTile, std::function<bool()>());
 } // TexturePaintBase::rewriteFrozenTextures
 
 bool
@@ -6832,14 +7000,17 @@ TexturePaintBase::freezeStroke()
 
         return false;
     }
-    U64 address = getHash();
-    if (!getLiveTextureAddress(&address)) {
-        address = getHash();
-    }
     _frozenNonPaintParts.clear();
     _frozenNonPaintValid = getNonPaintDigest(&_frozenNonPaint, &_frozenNonPaintParts);
     _strokeUnpatched = false;
-    LiveTextureStore::instance().freeze(node.get(), address, isFrameVaryingOrAnimated_Recursive());
+    if (!freezeFrameVersion(node.get())) {
+        U64 address = getHash();
+        if (!getLiveTextureAddress(&address)) {
+            address = getHash();
+        }
+        LiveTextureStore::instance().freeze(node.get(), address, isFrameVaryingOrAnimated_Recursive());
+    }
+    _frozenGeneration = LiveTextureStore::instance().getFrozenGeneration(node.get());
     _frozenNode = node.get();
     // A viewport took a delivery while a hand-off waited for it: the pen's paint is asked again, on
     // the main thread as the pen asks it, so that what it owes shows with the pen held still.
@@ -6919,6 +7090,8 @@ struct LiveAdoptCounters {
     std::atomic<quint64> refusedVaryingNow { 0 };
     std::atomic<quint64> refusedNonPaintChanged { 0 };
     std::atomic<quint64> refusedIncompletePatch { 0 };
+    std::atomic<quint64> refusedNotFrameKeyed { 0 };
+    std::atomic<quint64> frameVersionsRetired { 0 };
     std::atomic<quint64> guardBrokenNonPaint { 0 };
     std::atomic<quint64> guardBrokenStrokes { 0 };
     std::atomic<quint64> syncLost { 0 };
@@ -6979,10 +7152,13 @@ TexturePaintBase::getLiveAdoptStats()
     stats.refusedVaryingNow = counters.refusedVaryingNow.load();
     stats.refusedNonPaintChanged = counters.refusedNonPaintChanged.load();
     stats.refusedIncompletePatch = counters.refusedIncompletePatch.load();
+    stats.refusedNotFrameKeyed = counters.refusedNotFrameKeyed.load();
+    stats.frameVersionsRetired = counters.frameVersionsRetired.load();
     stats.guardBrokenNonPaint = counters.guardBrokenNonPaint.load();
     stats.guardBrokenStrokes = counters.guardBrokenStrokes.load();
     stats.syncLost = counters.syncLost.load();
     stats.syncIncomplete = counters.syncIncomplete.load();
+    stats.penUpSyncsRunning = (quint64)std::max(0, gPenUpSyncsRunning.load());
 
     return stats;
 }
@@ -7013,6 +7189,12 @@ TexturePaintBase::commitStroke(bool land,
     NonPaintParts parts;
     LiveAdoptCounters& counters = liveAdoptCounters();
     std::atomic<quint64>* refused = nullptr;
+    bool byFrame = false;
+    {
+        std::lock_guard<std::mutex> lock(_frameKeysMutex);
+        byFrame = _frameFreeze.active;
+    }
+    std::shared_ptr<const std::vector<U64>> frameKeys;
     if (inPlace) {
         if (!frozen || !LiveTextureStore::instance().getFrozen(frozen, &address, &varying)) {
             refused = &counters.refusedNotFrozen;
@@ -7020,23 +7202,37 @@ TexturePaintBase::commitStroke(bool land,
             refused = &counters.refusedUnpatched;
         } else if (!_frozenNonPaintValid) {
             refused = &counters.refusedNonPaintInvalid;
-        } else if (varying) {
+        } else if (!byFrame && varying) {
             refused = &counters.refusedVaryingAtFreeze;
-        } else if (isFrameVaryingOrAnimated_Recursive()) {
+        } else if (!byFrame && isFrameVaryingOrAnimated_Recursive()) {
             refused = &counters.refusedVaryingNow;
         } else if (!getNonPaintDigest(&nonPaint, &parts)) {
             refused = &counters.refusedNonPaintInvalid;
         } else if (nonPaint != _frozenNonPaint) {
             refused = &counters.refusedNonPaintChanged;
             noteLiveAdoptChange(_frozenNonPaintParts, parts);
+        } else if (byFrame) {
+            const AppInstancePtr app = getApp();
+            double firstFrame = 0.;
+            double lastFrame = 0.;
+            if (app && app->getProject()) {
+                app->getProject()->getFrameRange(&firstFrame, &lastFrame);
+                frameKeys = getFrameKeys(firstFrame, lastFrame, nonPaint);
+            }
+            if (!frameKeys) {
+                refused = &counters.refusedNotFrameKeyed;
+            }
         }
         if (refused) {
             ++*refused;
         }
     }
     const bool adopt = inPlace && !refused;
+    U64 frameVersion = 0;
     // Set before the thaw, so that no reader finds the node neither frozen nor at its address.
-    if (adopt) {
+    if (byFrame) {
+        (void)settleFrameFreeze(adopt ? frameKeys : std::shared_ptr<const std::vector<U64>>(), &frameVersion);
+    } else if (adopt) {
         const U64 guard = getLiveTextureGuard(nonPaint);
         std::lock_guard<std::mutex> lock(_liveAddressMutex);
         _liveAddress = address;
@@ -7050,8 +7246,11 @@ TexturePaintBase::commitStroke(bool land,
         // until it lands.
         std::lock_guard<std::mutex> lock(_penUpSyncs->mutex);
         if (frozen && (_penUpSyncs->running > 0)) {
-            whole = LiveTextureStore::instance().thawPinned(frozen);
-            _penUpSyncs->pinned.push_back(frozen);
+            TexturePaintPenUpSyncs::Pin pin;
+            whole = LiveTextureStore::instance().thawPinned(frozen, &pin.generation);
+            pin.node = frozen;
+            pin.through = _penUpSyncs->tickets.empty() ? _penUpSyncs->lastTicket : *_penUpSyncs->tickets.rbegin();
+            _penUpSyncs->pinned.push_back(pin);
         } else {
             whole = LiveTextureStore::instance().thaw(frozen);
         }
@@ -7061,6 +7260,10 @@ TexturePaintBase::commitStroke(bool land,
     }
     if (!adopt || !whole) {
         forgetLiveTextureAddress();
+    }
+    if (byFrame && adopt && !whole) {
+        std::lock_guard<std::mutex> lock(_frameKeysMutex);
+        retireFrameVersionLocked(frameVersion);
     }
     ++_strokeCommits;
     if (const NodePtr node = getNode()) {
@@ -7089,6 +7292,8 @@ TexturePaintBase::abandonStroke()
     _strokeFrozenByEdit = false;
     // Whatever was written meanwhile is in the textures of the address held.
     forgetLiveTextureAddress();
+    U64 frameVersion = 0;
+    (void)settleFrameFreeze(std::shared_ptr<const std::vector<U64>>(), &frameVersion);
     _directWake->frozenNode = nullptr;
     const Node* const frozen = _frozenNode.exchange(nullptr);
     LivePaintFeed::instance().endStroke(frozen);
@@ -7228,6 +7433,466 @@ TexturePaintBase::getLiveTextureAddress(U64* contentHash) const
     }
 
     return false;
+}
+
+namespace {
+bool
+knobDrawsByFrame(const KnobIPtr& knob)
+{
+    bool expression = false;
+    bool readsOutside = false;
+    knob->getContentHashDependencies(&expression, &readsOutside);
+    if (expression) {
+        return true;
+    }
+    for (int i = 0; i < knob->getDimension(); ++i) {
+        if (knob->getMaster(i).second) {
+            return true;
+        }
+    }
+    // A file knob hashes what its file holds now, which no frame changes.
+    if (readsOutside && !std::dynamic_pointer_cast<KnobFile>(knob)) {
+        return true;
+    }
+    if (!knob->canAnimate()) {
+        return false;
+    }
+    // A knob keeps one curve per dimension for every view, so view 0's curve is every view's.
+    for (int i = 0; i < knob->getDimension(); ++i) {
+        const CurvePtr curve = knob->getCurve(ViewIdx(0), i, true);
+        if (curve && !curve->isConstant()) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// A version no key has, for a key whose texture no longer shows what it draws.
+U64
+freshFrameVersion(U64 key)
+{
+    static std::atomic<quint64> retirements { 0 };
+    ContentHasher h;
+    h.appendString("retired frame version");
+    h.appendU64(key);
+    h.appendU64(++retirements);
+
+    return h.finalize();
+}
+
+// A drawable of the paint tree, with what decides the frames it is drawn at.
+struct FrameDrawable {
+    RotoDrawableItemPtr item;
+    U64 hash = 0;
+    bool enabled = false;
+    int lifetime = 0;
+    double lifetimeFrame = 0.;
+    KnobBoolPtr activated;
+    // A Clone or Reveal of the foreground reads the image at its source frame.
+    bool readsForeground = false;
+};
+
+// One step of the walk of the paint tree: a layer opening, with the hash of its own knobs, a
+// drawable, by index, or a layer closing.
+struct FrameStep {
+    enum Kind {
+        eOpen,
+        eDrawable,
+        eClose
+    } kind
+        = eOpen;
+    U64 value = 0;
+};
+
+bool
+collectFrameSteps(const RotoLayerPtr& layer,
+                  std::vector<FrameStep>* steps,
+                  std::vector<FrameDrawable>* drawables)
+{
+    ContentHasher own;
+    own.appendBool(layer->isDeactivatedRecursive());
+    for (const std::list<KnobIPtr>* knobs : { &layer->getKnobs(), &layer->getHostKnobs() }) {
+        for (const KnobIPtr& knob : *knobs) {
+            if (!knob || !knob->isRenderHashed()) {
+                continue;
+            }
+            if (knobDrawsByFrame(knob)) {
+                return false;
+            }
+            own.appendU64(knob->getContentHash());
+        }
+    }
+    FrameStep open;
+    open.kind = FrameStep::eOpen;
+    open.value = own.finalize();
+    steps->push_back(open);
+    for (const RotoItemPtr& child : layer->getItems_mt_safe()) {
+        if (const RotoLayerPtr sublayer = std::dynamic_pointer_cast<RotoLayer>(child)) {
+            if (!collectFrameSteps(sublayer, steps, drawables)) {
+                return false;
+            }
+            continue;
+        }
+        const RotoDrawableItemPtr item = std::dynamic_pointer_cast<RotoDrawableItem>(child);
+        if (!item) {
+            continue;
+        }
+        if (!item->isMaskFrameInvariant()) {
+            return false;
+        }
+        FrameDrawable drawable;
+        drawable.item = item;
+        drawable.hash = item->getContentHash();
+        drawable.enabled = item->isGloballyActivated();
+        const KnobIPtr lifetime = item->getKnobByName("lifeTime");
+        const KnobIntPtr lifetimeFrame = item->getLifeTimeFrameKnob();
+        drawable.activated = item->getActivatedKnob();
+        if (!lifetime || !lifetimeFrame || !drawable.activated) {
+            return false;
+        }
+        // isActivated() reads the lifetime and its frame at the current time, and the activated
+        // curve at the frame drawn, which an expression may tie to anything.
+        if (knobDrawsByFrame(lifetime) || knobDrawsByFrame(lifetimeFrame)) {
+            return false;
+        }
+        bool expression = false;
+        bool readsOutside = false;
+        drawable.activated->getContentHashDependencies(&expression, &readsOutside);
+        if (expression || readsOutside) {
+            return false;
+        }
+        const KnobChoicePtr lifetimeChoice = std::dynamic_pointer_cast<KnobChoice>(lifetime);
+        if (!lifetimeChoice) {
+            return false;
+        }
+        drawable.lifetime = lifetimeChoice->getValue();
+        drawable.lifetimeFrame = (double)lifetimeFrame->getValue();
+        const RotoStrokeItemPtr stroke = std::dynamic_pointer_cast<RotoStrokeItem>(item);
+        if (stroke && ((stroke->getBrushType() == eRotoStrokeTypeClone) || (stroke->getBrushType() == eRotoStrokeTypeReveal))) {
+            const KnobChoicePtr source = stroke->getBrushSourceTypeKnob();
+            drawable.readsForeground = source && (source->getValue() == 0);
+        }
+        FrameStep step;
+        step.kind = FrameStep::eDrawable;
+        step.value = drawables->size();
+        steps->push_back(step);
+        drawables->push_back(drawable);
+    }
+    FrameStep close;
+    close.kind = FrameStep::eClose;
+    steps->push_back(close);
+
+    return true;
+}
+
+// As RotoDrawableItem::isActivated() at time, with the lifetime knobs read once.
+bool
+isDrawnAt(const FrameDrawable& drawable,
+          double time)
+{
+    if (!drawable.enabled) {
+        return false;
+    }
+    switch ((RotoPaintItemLifeTimeTypeEnum)drawable.lifetime) {
+    case eRotoPaintItemLifeTimeTypeAll:
+        return true;
+    case eRotoPaintItemLifeTimeTypeSingle:
+        return time == drawable.lifetimeFrame;
+    case eRotoPaintItemLifeTimeTypeFromStart:
+        return time <= drawable.lifetimeFrame;
+    case eRotoPaintItemLifeTimeTypeToEnd:
+        return time >= drawable.lifetimeFrame;
+    case eRotoPaintItemLifeTimeTypeCustom:
+        return drawable.activated->getValueAtTime(time);
+    }
+
+    return false;
+}
+} // namespace
+
+std::shared_ptr<const std::vector<U64>>
+TexturePaintBase::computeFrameKeys(double firstFrame,
+                                   double lastFrame,
+                                   U64 nonPaint) const
+{
+    const NodePtr node = getNode();
+    const RotoCurveContextPtr strokes = node ? node->getCurveContext() : RotoCurveContextPtr();
+    if (!strokes || (getTextureMode() != eTextureModeAnimated) || strokes->getIgnoreItemLifetimes()) {
+        return std::shared_ptr<const std::vector<U64>>();
+    }
+    for (const KnobIPtr& knob : getKnobs_mt_safe()) {
+        if (!knob || !knob->isRenderHashed() || (knob->getName() == kTexturePaintParamBakeGeneration) || strokes->isItemProxyKnob(knob)) {
+            continue;
+        }
+        if (knobDrawsByFrame(knob)) {
+            return std::shared_ptr<const std::vector<U64>>();
+        }
+    }
+    for (int i = 0; i < getNInputs(); ++i) {
+        const EffectInstancePtr input = getInput(i);
+        if (input && input->isFrameVaryingOrAnimated_Recursive()) {
+            return std::shared_ptr<const std::vector<U64>>();
+        }
+    }
+    std::vector<NodePtr> extra;
+    appendExtraHashSources(&extra);
+    for (const NodePtr& source : extra) {
+        const EffectInstancePtr effect = source ? source->getEffectInstance() : EffectInstancePtr();
+        if (effect && effect->isFrameVaryingOrAnimated_Recursive()) {
+            return std::shared_ptr<const std::vector<U64>>();
+        }
+    }
+    // In Animated mode a baked file holds one frame's image.
+    std::vector<KnobStringPtr> records = getBaseRecordKnobs();
+    records.push_back(_bakedOutput.lock());
+    for (const KnobStringPtr& record : records) {
+        if (record && !record->getValue().empty()) {
+            return std::shared_ptr<const std::vector<U64>>();
+        }
+    }
+    const RotoLayerPtr base = strokes->getBaseLayer();
+    std::vector<FrameStep> steps;
+    std::vector<FrameDrawable> drawables;
+    if (base && !collectFrameSteps(base, &steps, &drawables)) {
+        return std::shared_ptr<const std::vector<U64>>();
+    }
+    const U64 tree = strokes->getContentHash();
+    const double first = std::ceil(firstFrame);
+    const double last = std::max(first, std::floor(lastFrame));
+    std::shared_ptr<std::vector<U64>> keys = std::make_shared<std::vector<U64>>();
+    keys->reserve((std::size_t)(last - first) + 1);
+    for (double frame = first; frame <= last; frame += 1.) {
+        ContentHasher h;
+        h.appendU64(nonPaint);
+        std::vector<double> readFrames;
+        for (const FrameStep& step : steps) {
+            switch (step.kind) {
+            case FrameStep::eOpen:
+                h.appendI64(1);
+                h.appendU64(step.value);
+                break;
+            case FrameStep::eClose:
+                h.appendI64(2);
+                break;
+            case FrameStep::eDrawable: {
+                const FrameDrawable& drawable = drawables[(std::size_t)step.value];
+                if (!isDrawnAt(drawable, frame)) {
+                    break;
+                }
+                h.appendI64(3);
+                h.appendU64(drawable.hash);
+                if (drawable.readsForeground) {
+                    const double read = strokeSourceFrame(*drawable.item, frame);
+                    if (read != frame) {
+                        readFrames.push_back(read);
+                    }
+                }
+                break;
+            }
+            }
+        }
+        // What another frame shows depends on every stroke drawn there.
+        if (!readFrames.empty()) {
+            h.appendU64(tree);
+            for (double read : readFrames) {
+                h.appendDouble(read);
+            }
+        }
+        keys->push_back(h.finalize());
+    }
+
+    return keys;
+} // TexturePaintBase::computeFrameKeys
+
+std::shared_ptr<const std::vector<U64>>
+TexturePaintBase::getFrameKeys(double firstFrame,
+                               double lastFrame,
+                               U64 nonPaint) const
+{
+    const NodePtr node = getNode();
+    const RotoCurveContextPtr strokes = node ? node->getCurveContext() : RotoCurveContextPtr();
+    if (!strokes) {
+        return std::shared_ptr<const std::vector<U64>>();
+    }
+    const U64 tree = strokes->getContentHash();
+    {
+        std::lock_guard<std::mutex> lock(_frameKeysMutex);
+        const FrameKeyMemo& memo = _frameKeyMemo;
+        if (memo.valid && (memo.nonPaint == nonPaint) && (memo.strokes == tree) && (memo.firstFrame == firstFrame) && (memo.lastFrame == lastFrame)) {
+            return memo.keys;
+        }
+    }
+    const std::shared_ptr<const std::vector<U64>> keys = computeFrameKeys(firstFrame, lastFrame, nonPaint);
+    // Kept only when the strokes are still the ones walked: an edit meanwhile may not show in them.
+    if (strokes->getContentHash() == tree) {
+        std::lock_guard<std::mutex> lock(_frameKeysMutex);
+        _frameKeyMemo.nonPaint = nonPaint;
+        _frameKeyMemo.strokes = tree;
+        _frameKeyMemo.firstFrame = firstFrame;
+        _frameKeyMemo.lastFrame = lastFrame;
+        _frameKeyMemo.keys = keys;
+        _frameKeyMemo.valid = true;
+    }
+
+    return keys;
+}
+
+bool
+TexturePaintBase::getLiveTextureFrameVersions(double firstFrame,
+                                              double lastFrame,
+                                              std::shared_ptr<const std::vector<U64>>* versions) const
+{
+    {
+        std::lock_guard<std::mutex> lock(_frameKeysMutex);
+        if (_frameFreeze.active) {
+            if ((_frameFreeze.firstFrame == firstFrame) && (_frameFreeze.lastFrame == lastFrame)) {
+                *versions = _frameFreeze.versions;
+
+                return true;
+            }
+            // Laid out over other frames than the frozen versions: versions of their own, which
+            // no paint is written into.
+            const double first = std::ceil(firstFrame);
+            const double last = std::max(first, std::floor(lastFrame));
+            std::shared_ptr<std::vector<U64>> own = std::make_shared<std::vector<U64>>();
+            for (double frame = first; frame <= last; frame += 1.) {
+                ContentHasher h;
+                h.appendString("frozen elsewhere");
+                h.appendU64(_frameFreeze.key);
+                h.appendDouble(frame);
+                own->push_back(h.finalize());
+            }
+            *versions = own;
+
+            return true;
+        }
+    }
+    U64 nonPaint = 0;
+    if ((getTextureMode() != eTextureModeAnimated) || !getNonPaintDigest(&nonPaint)) {
+        return false;
+    }
+    const std::shared_ptr<const std::vector<U64>> keys = getFrameKeys(firstFrame, lastFrame, nonPaint);
+    if (!keys) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(_frameKeysMutex);
+    if (_frameVersionsMemo && (_frameVersionsMemoKeys == keys)) {
+        *versions = _frameVersionsMemo;
+
+        return true;
+    }
+    std::shared_ptr<std::vector<U64>> resolved = std::make_shared<std::vector<U64>>(*keys);
+    if (!_frameAliases.empty()) {
+        for (U64& version : *resolved) {
+            const std::map<U64, U64>::const_iterator alias = _frameAliases.find(version);
+            if (alias != _frameAliases.end()) {
+                version = alias->second;
+            }
+        }
+    }
+    _frameVersionsMemoKeys = keys;
+    _frameVersionsMemo = resolved;
+    *versions = resolved;
+
+    return true;
+}
+
+bool
+TexturePaintBase::freezeFrameVersion(const Node* node)
+{
+    const AppInstancePtr app = getApp();
+    if (!node || !app || !app->getProject()) {
+        return false;
+    }
+    double firstFrame = 0.;
+    double lastFrame = 0.;
+    app->getProject()->getFrameRange(&firstFrame, &lastFrame);
+    std::shared_ptr<const std::vector<U64>> versions;
+    U64 nonPaint = 0;
+    if (!getLiveTextureFrameVersions(firstFrame, lastFrame, &versions) || !versions || versions->empty() || !getNonPaintDigest(&nonPaint)) {
+        return false;
+    }
+    const std::shared_ptr<const std::vector<U64>> keys = getFrameKeys(firstFrame, lastFrame, nonPaint);
+    if (!keys || (keys->size() != versions->size())) {
+        return false;
+    }
+    const double first = std::ceil(firstFrame);
+    const double last = std::max(first, std::floor(lastFrame));
+    const double frame = std::min(last, std::max(first, std::floor(getCurrentTime())));
+    const std::size_t index = std::min(versions->size() - 1, (std::size_t)(frame - first));
+    {
+        std::lock_guard<std::mutex> lock(_frameKeysMutex);
+        _frameFreeze.active = true;
+        _frameFreeze.firstFrame = firstFrame;
+        _frameFreeze.lastFrame = lastFrame;
+        _frameFreeze.index = index;
+        _frameFreeze.frame = frame;
+        _frameFreeze.key = (*keys)[index];
+        _frameFreeze.version = (*versions)[index];
+        _frameFreeze.versions = versions;
+    }
+    LiveTextureStore::instance().freezeAtFrame(node, (*versions)[index], frame);
+
+    return true;
+}
+
+bool
+TexturePaintBase::settleFrameFreeze(const std::shared_ptr<const std::vector<U64>>& newKeys,
+                                    U64* version)
+{
+    std::lock_guard<std::mutex> lock(_frameKeysMutex);
+    if (!_frameFreeze.active) {
+        return false;
+    }
+    const FrameFreeze frozen = _frameFreeze;
+    _frameFreeze = FrameFreeze();
+    *version = frozen.version;
+    const bool sameLayout = newKeys && (newKeys->size() == frozen.versions->size()) && (frozen.index < newKeys->size());
+    if (!sameLayout) {
+        retireFrameVersionLocked(frozen.version);
+
+        return true;
+    }
+    const U64 key = (*newKeys)[frozen.index];
+    if (key == frozen.key) {
+        return true;
+    }
+    retireFrameVersionLocked(frozen.version);
+    // The frames the stroke covers that showed the frozen frame's image now show what it was
+    // painted into.
+    _frameAliases[key] = frozen.version;
+    _adoptedFrameVersions.insert(frozen.version);
+    _frameVersionsMemo.reset();
+
+    return true;
+}
+
+void
+TexturePaintBase::retireFrameVersionLocked(U64 version)
+{
+    for (std::pair<const U64, U64>& alias : _frameAliases) {
+        if (alias.second == version) {
+            alias.second = freshFrameVersion(alias.first);
+        }
+    }
+    // An unaliased key is its own version.
+    if (_frameAliases.find(version) == _frameAliases.end()) {
+        _frameAliases[version] = freshFrameVersion(version);
+    }
+    _adoptedFrameVersions.erase(version);
+    _frameVersionsMemo.reset();
+    ++liveAdoptCounters().frameVersionsRetired;
+}
+
+void
+TexturePaintBase::forgetFrameAdoptions()
+{
+    std::lock_guard<std::mutex> lock(_frameKeysMutex);
+    const std::set<U64> adopted = _adoptedFrameVersions;
+    for (U64 version : adopted) {
+        retireFrameVersionLocked(version);
+    }
 }
 
 void
@@ -7423,6 +8088,12 @@ TexturePaintBase::getPaintMemoryStats()
             if (!lock.owns_lock()) {
                 ++stats.directBusy;
                 continue;
+            }
+            for (const std::pair<const double, std::unique_ptr<USDTexturePaintFrameBase>>& frameBase : direct->frameBases) {
+                stats.baseResidentBytes += frameBase.second->pages->residentPageCount() * TexelPages::kPageBytes;
+                if (frameBase.second->coverage) {
+                    stats.coverageBytes += frameBase.second->coverage->byteSize();
+                }
             }
             if (direct->base) {
                 stats.baseResidentBytes += direct->base->residentPageCount() * TexelPages::kPageBytes;
@@ -8027,6 +8698,8 @@ TexturePaintBase::quitBackgroundWork(bool blocking)
     if (_strokeFrozen.exchange(false)) {
         _strokeFrozenByEdit = false;
         forgetLiveTextureAddress();
+        U64 frameVersion = 0;
+        (void)settleFrameFreeze(std::shared_ptr<const std::vector<U64>>(), &frameVersion);
         _directWake->frozenNode = nullptr;
         const Node* const frozen = _frozenNode.exchange(nullptr);
         LivePaintFeed::instance().setDrain(frozen, nullptr);
@@ -8463,10 +9136,11 @@ runPenUpSyncs(const std::shared_ptr<TexturePaintPenUpSyncs>& syncs,
         }
         bool lost = false;
         const bool landed = !stopped() && landPenUpSyncs(*work->direct, work->node, work->untiledTile, stopped, &lost);
+        const quint64 ticket = work->ticket;
         // Released before the sync counts as ended, so that nothing waiting on it sees the paint
         // still held.
         work.reset();
-        const bool whole = endPenUpSync(*syncs);
+        const bool whole = endPenUpSync(*syncs, ticket);
         if (buffers.texels.capacity() > 2 * buffers.texels.size()) {
             std::vector<float>().swap(buffers.texels);
             std::vector<std::uint8_t>().swap(buffers.laid);
@@ -8481,8 +9155,9 @@ runPenUpSyncs(const std::shared_ptr<TexturePaintPenUpSyncs>& syncs,
     refused.swap(job->queue);
     lock.unlock();
     for (std::unique_ptr<TexturePaintPenUpSyncs::Work>& work : refused) {
+        const quint64 ticket = work->ticket;
         work.reset();
-        (void)endPenUpSync(*syncs);
+        (void)endPenUpSync(*syncs, ticket);
     }
     lock.lock();
     job->done.store(true);
@@ -8498,6 +9173,7 @@ TexturePaintBase::landedPenUpSync(bool lost,
     if (lost || !whole) {
         ++(lost ? liveAdoptCounters().syncLost : liveAdoptCounters().syncIncomplete);
         forgetLiveTextureAddress();
+        forgetFrameAdoptions();
         incrHashAndEvaluate(true, false);
     }
     if (lost) {
@@ -8534,7 +9210,7 @@ TexturePaintBase::startPenUpSync(const std::shared_ptr<USDTexturePaintDirect>& d
     }
     {
         std::lock_guard<std::mutex> counting(syncs.mutex);
-        ++syncs.running;
+        work->ticket = beginPenUpSyncLocked(syncs, gPenUpTicket);
     }
     if (syncs.jobs.empty() || (syncs.jobs.back().stops != stops) || syncs.jobs.back().done.load()) {
         syncs.jobs.emplace_back();
@@ -8544,7 +9220,7 @@ TexturePaintBase::startPenUpSync(const std::shared_ptr<USDTexturePaintDirect>& d
             job->thread = std::thread([shared, job, onMain]() { runPenUpSyncs(shared, job, onMain); });
         } catch (const std::system_error&) {
             syncs.jobs.pop_back();
-            (void)endPenUpSync(syncs);
+            (void)endPenUpSync(syncs, work->ticket);
 
             return;
         }

@@ -479,6 +479,10 @@ heldTexture(const HdStTextureObjectSharedPtr& object,
     return texture ? texture->GetTexture() : HgiTextureHandle();
 }
 
+// Lookups whose identifier no material held a loaded texture under, which leaves the registry a new
+// texture object to load at its next commit.
+std::atomic<uint64_t> gLookupAllocations { 0 };
+
 // The GL texture a material holds under identifier, or null.
 HgiTextureHandle
 heldLiveTexture(const HdStResourceRegistrySharedPtr& registry,
@@ -496,7 +500,14 @@ heldLiveTexture(const HdStResourceRegistrySharedPtr& registry,
 #else
     const HdStTextureIdentifier textureId(TfToken(identifier.filePath), std::move(subtexture));
 #endif
-    const HgiTextureHandle texture = heldTexture(registry->AllocateTextureObject(textureId, identifier.udim ? HdStTextureType::Udim : HdStTextureType::Uv), identifier.udim);
+    // OpenUSD offers no lookup that does not allocate: AllocateTextureObject() queues a new
+    // identifier's object for loading. The identifiers come from the materials the engine holds now,
+    // so they name objects those allocated already.
+    const HdStTextureObjectSharedPtr object = registry->AllocateTextureObject(textureId, identifier.udim ? HdStTextureType::Udim : HdStTextureType::Uv);
+    if (object && (object.use_count() <= 2) && !object->IsValid()) {
+        gLookupAllocations.fetch_add(1, std::memory_order_relaxed);
+    }
+    const HgiTextureHandle texture = heldTexture(object, identifier.udim);
     HgiGLTexture* glTexture = texture ? dynamic_cast<HgiGLTexture*>(texture.Get()) : nullptr;
 
     return (glTexture && glTexture->GetTextureId()) ? texture : HgiTextureHandle();
@@ -627,6 +638,7 @@ getStormLiveTextureLookups()
     lookups.unrecorded = gLookupsUnrecorded.load(std::memory_order_relaxed);
     lookups.unheld = gLookupsUnheld.load(std::memory_order_relaxed);
     lookups.mismatched = gLookupsMismatched.load(std::memory_order_relaxed);
+    lookups.allocated = gLookupAllocations.load(std::memory_order_relaxed);
 
     return lookups;
 }

@@ -103,6 +103,7 @@ struct TexturePaintDirectStrokeCounts;
 struct TexturePaintPrepare;
 struct TexturePaintPrepareRequest;
 class PaintMeshSource;
+class TexelPages;
 
 namespace SceneRaster {
 struct ExplicitCamera;
@@ -348,6 +349,20 @@ public:
      **/
     bool getLiveTextureAddress(U64* contentHash) const WARN_UNUSED_RETURN;
 
+    /**
+     * @brief In Animated mode, the version of the live texture at each frame from firstFrame to
+     * lastFrame, as LiveTextureSource::frameVersions holds them: frames that draw the same strokes
+     * share one, and a stroke changes only the versions of the frames it is drawn at. A stroke
+     * committed in place leaves its frame's version, and that of every frame it covers that showed
+     * the same image, on the texture it was written into. False when the frames differ by more
+     * than which strokes they draw (an animated knob, stroke or layer, a frame-varying input, a
+     * baked file per frame), or outside Animated mode. While a stroke is frozen, the versions it
+     * was frozen with. MT-safe.
+     **/
+    bool getLiveTextureFrameVersions(double firstFrame,
+                                     double lastFrame,
+                                     std::shared_ptr<const std::vector<U64>>* versions) const WARN_UNUSED_RETURN;
+
     // Drops the page journal of every Direct session, so that what an undo takes off is replayed.
     void clearDirectJournalsForTesting();
 
@@ -454,11 +469,18 @@ public:
         quint64 refusedVaryingNow = 0;
         quint64 refusedNonPaintChanged = 0;
         quint64 refusedIncompletePatch = 0;
+        // Frozen by frame version, but its frames now differ by more than their strokes.
+        quint64 refusedNotFrameKeyed = 0;
+        // Frame versions given up because their texture was painted: the frozen frame's at each
+        // commit that changed its image, and an adopted one whose pen-up sync was lost or incomplete.
+        quint64 frameVersionsRetired = 0;
         quint64 guardBrokenNonPaint = 0;
         quint64 guardBrokenStrokes = 0;
         // Adopted, then given up by the pen-up sync: a sync that failed, or a rewrite it left incomplete.
         quint64 syncLost = 0;
         quint64 syncIncomplete = 0;
+        // Pen-up syncs running now in every node, a pen-up's paint counting as one until its sync starts.
+        quint64 penUpSyncsRunning = 0;
     };
 
     static LiveAdoptStats getLiveAdoptStats() WARN_UNUSED_RETURN;
@@ -1308,6 +1330,27 @@ protected:
         return true;
     }
 
+    /**
+     * @brief As prepareBase() and getBasePath(), but for the base as it is at frame whatever the
+     * texture mode, which a Clone from the base reads at its Time Offset's frame.
+     **/
+    virtual bool prepareFrameBase(int tile,
+                                  double frame,
+                                  ViewIdx view,
+                                  const std::function<bool()>& cancelled,
+                                  std::string* warning,
+                                  std::string* error)
+    {
+        return prepareBase(tile, frame, view, cancelled, warning, error);
+    }
+
+    virtual std::string getFrameBasePath(const std::string& purpose,
+                                         int tile,
+                                         double frame) const WARN_UNUSED_RETURN
+    {
+        return getBasePath(purpose, tile, frame);
+    }
+
     // Whether a tile with no base file starts from the meshes' constant colour, else from transparent black.
     virtual bool hasConstantBase() const WARN_UNUSED_RETURN
     {
@@ -1627,6 +1670,17 @@ private:
                                std::string* warning,
                                std::string* error);
 
+    /**
+     * @brief The base a Clone stroke whose Source is the base reads when its Time Offset gives
+     * frame: direct's own base at direct's time, else pages over the base built at frame, made on
+     * first use and kept on direct under the shared texel budget. Under direct's mutex. Null with
+     * *error set when the base cannot be made, null with *error empty once cancelled.
+     **/
+    TexelPages* getDirectFrameBase(USDTexturePaintDirect& direct,
+                                   double frame,
+                                   const std::function<bool()>& cancelled,
+                                   std::string* error);
+
     // Has catchUpDirectPaint() run on the main thread, once for any number of calls before it. Any thread.
     void scheduleDirectCatchUp();
 
@@ -1718,6 +1772,25 @@ private:
     // nonPaint with the strokes, which getLiveTextureAddress() holds to.
     U64 getLiveTextureGuard(U64 nonPaint) const WARN_UNUSED_RETURN;
     void forgetLiveTextureAddress();
+    /**
+     * @brief What each frame from firstFrame to lastFrame draws, given nonPaint, as frames are
+     * floored and clamped into the range: equal keys render the same image. Null when the frames
+     * differ by more than which strokes they draw. MT-safe.
+     **/
+    std::shared_ptr<const std::vector<U64>> getFrameKeys(double firstFrame, double lastFrame, U64 nonPaint) const WARN_UNUSED_RETURN;
+    std::shared_ptr<const std::vector<U64>> computeFrameKeys(double firstFrame, double lastFrame, U64 nonPaint) const WARN_UNUSED_RETURN;
+    // Freezes the node by the version of the current frame. False when it has no frame versions.
+    bool freezeFrameVersion(const Node* node);
+    /**
+     * @brief Ends a freezeFrameVersion(). With newKeys, the keys after a stroke written in full,
+     * the frozen frame's new key takes the texture; else the old key gives it up. False when no
+     * freeze was by frame version. *version is the texture's.
+     **/
+    bool settleFrameFreeze(const std::shared_ptr<const std::vector<U64>>& newKeys, U64* version);
+    // Gives up version for every frame key showing it: its texture lacks what they draw.
+    void retireFrameVersionLocked(U64 version);
+    // Gives up every version a stroke committed in place left to new frame keys.
+    void forgetFrameAdoptions();
     // Drops the paint-through inputs and samplers of every texel set of session. The baker.
     void dropDirectPaintThrough(const RotoLayerPtr& session);
     // Lands the paint now when final, else once 100 ms passed since the last landing. Main thread.
@@ -1920,6 +1993,8 @@ private:
     // destructor thaws when quitBackgroundWork() did not.
     std::atomic<bool> _strokeFrozen { false };
     std::atomic<const Node*> _frozenNode { nullptr };
+    // The store's generation of that freeze, which the rewrites of its stroke name.
+    std::atomic<U64> _frozenGeneration { 0 };
     // Bumped by each freezeStroke(), so that a Direct paint knows where its rewrites start.
     std::atomic<quint64> _strokeFreezes { 0 };
     // Bumped by each commit, in the node's hash.
@@ -1940,6 +2015,36 @@ private:
     // What the guard was made of, to tell which half of it a drop of the address follows.
     mutable U64 _liveAddressNonPaint = 0;
     mutable NonPaintParts _liveAddressParts;
+    // The frame keys of the last getFrameKeys() and what they were computed for.
+    struct FrameKeyMemo {
+        U64 nonPaint = 0;
+        U64 strokes = 0;
+        double firstFrame = 0.;
+        double lastFrame = 0.;
+        std::shared_ptr<const std::vector<U64>> keys;
+        bool valid = false;
+    };
+    struct FrameFreeze {
+        bool active = false;
+        double firstFrame = 0.;
+        double lastFrame = 0.;
+        std::size_t index = 0;
+        double frame = 0.;
+        U64 key = 0;
+        U64 version = 0;
+        std::shared_ptr<const std::vector<U64>> versions;
+    };
+    mutable std::mutex _frameKeysMutex;
+    mutable FrameKeyMemo _frameKeyMemo;
+    // Under _frameKeysMutex. A key not in _frameAliases is its own version. A key's texture that a
+    // frozen stroke painted moves to the frame's new key, and the old key takes a version never
+    // stored, so that a texture is always the image of at most one key.
+    std::map<U64, U64> _frameAliases;
+    std::set<U64> _adoptedFrameVersions;
+    FrameFreeze _frameFreeze;
+    // The versions resolved from _frameAliases for memoKeys; dropped when an alias changes.
+    mutable std::shared_ptr<const std::vector<U64>> _frameVersionsMemoKeys;
+    mutable std::shared_ptr<const std::vector<U64>> _frameVersionsMemo;
 };
 
 NATRON_NAMESPACE_EXIT

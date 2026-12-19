@@ -159,6 +159,13 @@ protected:
                              const std::function<bool()>& cancelled,
                              std::string* warning,
                              std::string* error) OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual bool prepareFrameBase(int tile,
+                                  double frame,
+                                  ViewIdx view,
+                                  const std::function<bool()>& cancelled,
+                                  std::string* warning,
+                                  std::string* error) OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual std::string getFrameBasePath(const std::string& purpose, int tile, double frame) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual bool hasConstantBase() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         return false;

@@ -255,3 +255,8 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - Follow-up from M569 - USDInline Node (natron-executor-1): nodes that anchor relative paths to the project directory (USDInline's text, and every `SceneNodeAuthoring::getAnchoredFilePath` caller) are not invalidated when the project path changes (Save As, or the first save of an unsaved project); the viewer keeps resolving against the old directory until something else changes. New milestone "Project Path Change Invalidates Anchored Nodes": an engine-wide project-path-changed notification that invalidates nodes whose cache key includes the anchor directory, with a test that a Save As to another directory re-resolves a relative sublayer.
 
 - **2026-12-19 · info · refs: M498** — PR CI run 50531454550 (PR #728, M498 - LensDistortion From Scene, a85c2aa1d7) failed in debug: 11 tests aborted on `KnobTypes.cpp:993` (`!newEntries[i].id.empty()`). The branch's USDLensDistortion Source Node menu had an empty "None" id; the remote fast gates are NDEBUG and missed it. Being fixed on the branch. Flakes in the same run: `NatronUtilityGoldenTest` failed (139.5 s, third time today); `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed, then passed on retry.
+
+- type: change-request
+  refs: M897
+  date: 2026-12-19
+  body: Flake in M897 - MoonRay In-Memory VDB Maps gate 6 (run 50543524062): USDRenderMoonRayDeepTest failed once and passed on retry (seen before in M891 - Volume Visualize gates).

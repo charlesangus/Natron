@@ -97,3 +97,4 @@ Each task: inventory its files with `git grep -nE "Dialogs::(errorDialog|warning
   - size: M
 
 **Verification gate:** release build; `ctest -R "NotificationCenter|ModalDialogSites|Project|Node|Settings"`; `Tests/gui/m590_notifications.py` plus every GUI script updated in Phase 590.3 pass under Xvfb at 1920x1080; `app.loadProject` of a warnings project returns without interaction; PR CI green; the user has approved the Phase 590.2 screenshots.
+- 2026-12-19 — background mode keeps its stderr path for load warnings (Scope Out), so engine tests cannot load into the centre: P1.T2 unit-tests an extracted summary function, and the end-to-end "loadProject posts one notification, no dialog" check rests on the P2.T2 GUI script (PM).

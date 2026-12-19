@@ -100,6 +100,76 @@ struct FanSetup {
     double stub = 1.;
 };
 
+// Where a ray entering at entry along the meridian crosses the stop, apertures ignored.
+bool
+stopCrossing(const FanSetup& setup,
+             const Optics::Vec3& direction,
+             double entry,
+             double* height)
+{
+    const Optics::TraceSystem& system = *setup.system;
+    const Optics::Meridian meridian = setup.inputs->meridian;
+    const Optics::Vec3 entryXY = meridianVector(entry, 0., meridian);
+    Optics::Ray ray = system.rayAtFrontSurface(entryXY.x, entryXY.y, direction);
+    for (int i = 0; i <= setup.stopIndex; ++i) {
+        Optics::SurfaceHit hit;
+        if (!system.intersect(i, ray, &hit)) {
+            return false;
+        }
+        ray.position = hit.position;
+        if (i == setup.stopIndex) {
+            *height = alongMeridian(hit.position, meridian);
+
+            return std::isfinite(*height);
+        }
+        const double n1 = system.ior(i - 1, 0), n2 = system.ior(i, 0);
+        if (n1 != n2 && !Optics::refract(ray.direction, hit.normal, n1 / n2, &ray.direction)) {
+            return false;
+        }
+    }
+
+    return false;
+}
+
+// The entry height whose real ray crosses the stop at target. The paraxial pupil misses the stop
+// edge by the lens's pupil aberration, and the render keeps exactly the rays inside the real stop,
+// so a fan aimed paraxially would draw its marginal rays clipped by the stop. Falls back to guess
+// when the ray cannot be aimed.
+double
+aimAtStop(const FanSetup& setup,
+          const Optics::Vec3& direction,
+          double guess,
+          double target)
+{
+    if (setup.stopIndex < 0) {
+        return guess;
+    }
+    const double scale = std::max(1e-3, std::max(setup.stopLimit, setup.pupilSemiDiameter));
+    const double step = 1e-5 * scale;
+    double entry = guess;
+    for (int it = 0; it < 30; ++it) {
+        double h = 0., h2 = 0.;
+        if (!stopCrossing(setup, direction, entry, &h) || !stopCrossing(setup, direction, entry + step, &h2)) {
+            return guess;
+        }
+        const double error = h - target;
+        if (std::abs(error) <= 1e-10 * scale) {
+            return entry;
+        }
+        const double slope = (h2 - h) / step;
+        if (!(std::abs(slope) > 1e-12)) {
+            return guess;
+        }
+        entry -= error / slope;
+        if (!std::isfinite(entry)) {
+            return guess;
+        }
+    }
+    double h = 0.;
+
+    return stopCrossing(setup, direction, entry, &h) && std::abs(h - target) <= 1e-6 * scale ? entry : guess;
+}
+
 // The vertices of a sequential trace at the first wavelength. The tracer itself only reports where a
 // ray lands, so the walk repeats its steps to find the vertices and the surface that first blocks the
 // ray.
@@ -117,7 +187,8 @@ traceFanRay(const FanSetup& setup,
     const double angle = setup.efl > 0. ? std::atan(fieldHeight / setup.efl) : 0.;
     const double s = std::sin(angle), c = std::cos(angle);
     const Optics::Vec3 direction = meridian == Optics::Meridian::YZ ? Optics::Vec3 { 0., s, c } : Optics::Vec3 { s, 0., c };
-    const double entry = std::tan(angle) * -setup.entrancePupilZ + fraction * setup.pupilSemiDiameter;
+    const double paraxialEntry = std::tan(angle) * -setup.entrancePupilZ + fraction * setup.pupilSemiDiameter;
+    const double entry = setup.stopLimit > 0. ? aimAtStop(setup, direction, paraxialEntry, fraction * setup.stopLimit) : paraxialEntry;
     const Optics::Vec3 entryXY = meridianVector(entry, 0., meridian);
     Optics::Ray ray = system.rayAtFrontSurface(entryXY.x, entryXY.y, direction);
     const Optics::Ray start = ray;

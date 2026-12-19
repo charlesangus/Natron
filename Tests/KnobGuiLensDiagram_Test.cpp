@@ -229,9 +229,10 @@ protected:
         return true;
     }
 
+    // Knobs stay on the shared project between tests, so later tests get a numbered script name.
     QWidget* header() const
     {
-        return _page->findChild<QWidget*>(QString::fromUtf8("LensDiagramHeader_lensDiagram"));
+        return _page->findChild<QWidget*>(QString::fromUtf8("LensDiagramHeader_") + QString::fromUtf8(_knob->getName().c_str()));
     }
 
     QImage drawing() const

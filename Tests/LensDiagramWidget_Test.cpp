@@ -79,7 +79,8 @@ countBlockedPixels(const QImage& image)
     return count;
 }
 
-// The Petzval's stop opened to f/1.4, with one fan at fieldHeight.
+// The Petzval wide open at its design f/2.4, the widest the render opens its stop, with one fan at
+// fieldHeight.
 int
 blockedPixelsAt(double fieldHeight)
 {
@@ -95,7 +96,7 @@ blockedPixelsAt(double fieldHeight)
     inputs.system = system;
     inputs.fieldHeights.push_back(fieldHeight);
     inputs.cornerHeight = kFullFrameCornerMm;
-    inputs.stopSemiDiameter = stop.semiDiameter * (facts.effectiveFocalLength / (2. * 1.4)) / facts.entrancePupilSemiDiameter;
+    inputs.stopSemiDiameter = stop.semiDiameter;
 
     LensDiagramWidget widget;
     widget.resize(900, 500);

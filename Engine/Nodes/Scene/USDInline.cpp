@@ -26,7 +26,7 @@
 #include "USDInline.h"
 
 #include <algorithm>
-#include <cctype>
+#include <cstddef>
 #include <map>
 #include <string>
 #include <utility>
@@ -51,12 +51,8 @@ NATRON_NAMESPACE_ENTER
 namespace {
 const char* const kDefaultSource = "#usda 1.0\n\n";
 const int kMaxMessageLines = 10;
-
-bool
-isBlank(const std::string& text)
-{
-    return std::all_of(text.begin(), text.end(), [](unsigned char c) { return std::isspace(c) != 0; });
-}
+// More than the few layers the memo keeps, one per evaluation context, so a reused layer finds its warnings.
+const std::size_t kMaxRememberedWarnings = 8;
 
 // USD's first diagnostic, led by the line it names, then the others, ten lines in all.
 std::string
@@ -69,7 +65,8 @@ describeParseError(const std::string& error,
         lines.push_back(QString());
     }
     if (line > 0) {
-        lines[0] = EffectInstance::tr("line %1: %2").arg(line).arg(lines[0]);
+        const QString first = QString::fromStdString(USDInlineParse::withoutLocation(lines[0].toStdString()));
+        lines[0] = EffectInstance::tr("line %1: %2").arg(line).arg(first);
     }
     while (lines.size() > kMaxMessageLines) {
         lines.removeLast();
@@ -106,7 +103,6 @@ authorUnsetLayerMetadata(const SceneLayerEdit& edit)
 
 USDInline::USDInline(NodePtr node)
     : NativeEffectBase(node)
-    , _warningsDigest(0)
 {
 }
 
@@ -173,7 +169,7 @@ USDInline::renderScene(const SceneRenderActionArgs& args,
     KnobStringPtr sourceKnob = _usdSource.lock();
     const std::string text = sourceKnob ? sourceKnob->getValue() : std::string();
 
-    if (isBlank(text)) {
+    if (USDInlineParse::isBlank(text)) {
         *outputScene = upstream;
         clearPersistentMessage(false);
 
@@ -223,11 +219,19 @@ USDInline::renderScene(const SceneRenderActionArgs& args,
     }
     {
         std::lock_guard<std::mutex> lock(_warningsMutex);
+        std::deque<std::pair<U64, std::vector<std::string>>>::iterator found = std::find_if(_warnings.begin(), _warnings.end(), [digest](const std::pair<U64, std::vector<std::string>>& entry) {
+            return entry.first == digest;
+        });
         if (parsed) {
-            _warningsDigest = digest;
-            _warnings = warnings;
-        } else if (_warningsDigest == digest) {
-            warnings = _warnings;
+            if (found != _warnings.end()) {
+                _warnings.erase(found);
+            }
+            _warnings.emplace_front(digest, warnings);
+            while (_warnings.size() > kMaxRememberedWarnings) {
+                _warnings.pop_back();
+            }
+        } else if (found != _warnings.end()) {
+            warnings = found->second;
         }
     }
     if (warnings.empty()) {

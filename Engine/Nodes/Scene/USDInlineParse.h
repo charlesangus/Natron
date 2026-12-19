@@ -36,12 +36,16 @@
 NATRON_NAMESPACE_ENTER
 
 namespace USDInlineParse {
+// Whether text holds nothing but whitespace.
+bool isBlank(const std::string& text);
+
 /**
  * @brief Replaces the content of layer, root metadata included, with the usda text. Blank text
  * empties it. On success returns true with *warnings set to the diagnostics USD posted while still
  * accepting the text. On failure returns false, leaving layer as it was, with *error set to
- * every diagnostic USD posted, one per line, the first first, and *line to the first text line a
- * diagnostic names, or 0 when none names one. Any of warnings, error and line may be null.
+ * every diagnostic USD posted, one per line, and *line to the first text line a diagnostic names,
+ * or 0 when none names one. The diagnostic *line comes from leads *error, the others following in
+ * the order USD posted them. Any of warnings, error and line may be null.
  **/
 bool importUsdText(const PXR_NS::SdfLayerRefPtr& layer,
                    const std::string& text,
@@ -50,13 +54,18 @@ bool importUsdText(const PXR_NS::SdfLayerRefPtr& layer,
                    int* line);
 
 /**
- * @brief The text line a USD parser diagnostic names ("... line 7 ..." or "...:7:12..."), or 0.
+ * @brief The text line a USD parser diagnostic names ("... line 7 ..." or a leading
+ * "<layer>:7:12:" location), or 0.
  **/
 int findLineNumber(const std::string& message);
 
+// message without a leading "<layer>:7:12:" location, the spaces after it included.
+std::string withoutLocation(const std::string& message);
+
 /**
  * @brief Makes every relative asset path layer holds (sublayers, references, payloads,
- * asset-valued attributes and metadata) absolute against directory.
+ * asset-valued attributes and metadata) absolute against directory. Variable expressions
+ * (backtick-quoted) are kept as written.
  **/
 void anchorAssetPaths(const PXR_NS::SdfLayerRefPtr& layer,
                       const std::string& directory);

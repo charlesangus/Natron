@@ -248,7 +248,41 @@ TEST_F(USDInlineTest, ParseErrorNamesTheLineAndLeavesTheLayer)
     EXPECT_FALSE(USDInlineParse::importUsdText(layer, kBadThirdLine, nullptr, &error, &line));
     EXPECT_FALSE(error.empty());
     EXPECT_EQ(3, line) << error;
+    EXPECT_EQ(3, USDInlineParse::findLineNumber(error.substr(0, error.find('\n')))) << error;
     EXPECT_TRUE(bool(layer->GetPrimAtPath(PXR_NS::SdfPath("/Old"))));
+}
+
+TEST_F(USDInlineTest, ParseOfAUsdcHeaderFails)
+{
+    PXR_NS::SdfLayerRefPtr layer = SceneOps::createNodeLayer("parse");
+    ASSERT_TRUE(bool(layer));
+
+    std::string error;
+    EXPECT_FALSE(USDInlineParse::importUsdText(layer, "#usdc 1.0\ndef Xform \"A\" {\n}\n", nullptr, &error, nullptr));
+    EXPECT_FALSE(error.empty());
+    EXPECT_FALSE(bool(layer->GetPrimAtPath(PXR_NS::SdfPath("/A"))));
+}
+
+TEST_F(USDInlineTest, ParseOfTheHeaderAloneGivesAnEmptyLayer)
+{
+    PXR_NS::SdfLayerRefPtr layer = SceneOps::createNodeLayer("parse");
+    ASSERT_TRUE(bool(layer));
+    PXR_NS::SdfCreatePrimInLayer(layer, PXR_NS::SdfPath("/Old"));
+
+    std::string error;
+    EXPECT_TRUE(USDInlineParse::importUsdText(layer, "#usda 1.0\n", nullptr, &error, nullptr)) << error;
+    EXPECT_TRUE(error.empty()) << error;
+    EXPECT_TRUE(layer->GetRootPrims().empty());
+}
+
+TEST_F(USDInlineTest, ParseOfADuplicatePrimSucceeds)
+{
+    PXR_NS::SdfLayerRefPtr layer = SceneOps::createNodeLayer("parse");
+    ASSERT_TRUE(bool(layer));
+
+    std::string error;
+    EXPECT_TRUE(USDInlineParse::importUsdText(layer, "#usda 1.0\ndef Xform \"A\" {\n}\ndef Xform \"A\" {\n}\n", nullptr, &error, nullptr)) << error;
+    EXPECT_TRUE(bool(layer->GetPrimAtPath(PXR_NS::SdfPath("/A"))));
 }
 
 TEST_F(USDInlineTest, ParseOfBlankTextEmptiesTheLayer)
@@ -284,16 +318,27 @@ TEST_F(USDInlineTest, FindLineNumberToleratesMessagesWithoutOne)
     EXPECT_EQ(7, USDInlineParse::findLineNumber("syntax error at 'x' in <string> on line 7"));
     EXPECT_EQ(12, USDInlineParse::findLineNumber("Line 12, column 3: unexpected token"));
     EXPECT_EQ(4, USDInlineParse::findLineNumber("<string>:4:9: parse error"));
+    EXPECT_EQ(3, USDInlineParse::findLineNumber(":3:5: Expected } at x"));
+    EXPECT_EQ(3, USDInlineParse::findLineNumber("anon:0x1234:inline.usda:3:5: Expected } at x"));
+    EXPECT_EQ(0, USDInlineParse::findLineNumber("Failed at 10:30:45: timeout"));
     EXPECT_EQ(0, USDInlineParse::findLineNumber("Failed to parse the text"));
     EXPECT_EQ(0, USDInlineParse::findLineNumber(""));
     EXPECT_EQ(0, USDInlineParse::findLineNumber("line 123456789012345"));
+}
+
+TEST_F(USDInlineTest, WithoutLocationDropsOnlyALeadingLocation)
+{
+    EXPECT_EQ(std::string("Expected } at x"), USDInlineParse::withoutLocation(":3:5: Expected } at x"));
+    EXPECT_EQ(std::string("Expected } at x"), USDInlineParse::withoutLocation("anon:0x1234:inline.usda:3:5: Expected } at x"));
+    EXPECT_EQ(std::string("Failed at 10:30:45: timeout"), USDInlineParse::withoutLocation("Failed at 10:30:45: timeout"));
+    EXPECT_EQ(std::string("syntax error on line 7"), USDInlineParse::withoutLocation("syntax error on line 7"));
 }
 
 TEST_F(USDInlineTest, AnchorMakesOnlyRelativeAssetPathsAbsolute)
 {
     PXR_NS::SdfLayerRefPtr layer = SceneOps::createNodeLayer("anchor");
     ASSERT_TRUE(bool(layer));
-    layer->SetSubLayerPaths({ "sub.usda", "/absolute/sub.usda", "scheme:sub.usda" });
+    layer->SetSubLayerPaths({ "sub.usda", "/absolute/sub.usda", "scheme:sub.usda", "`\"{NAME}.usda\"`" });
     PXR_NS::SdfPrimSpecHandle spec = PXR_NS::SdfCreatePrimInLayer(layer, PXR_NS::SdfPath("/Ref"));
     ASSERT_TRUE(bool(spec));
     spec->GetReferenceList().Prepend(PXR_NS::SdfReference("./assets/../ref.usda"));
@@ -301,10 +346,11 @@ TEST_F(USDInlineTest, AnchorMakesOnlyRelativeAssetPathsAbsolute)
     USDInlineParse::anchorAssetPaths(layer, "/project/dir");
 
     const std::vector<std::string> sublayers = layer->GetSubLayerPaths();
-    ASSERT_EQ(3u, sublayers.size());
+    ASSERT_EQ(4u, sublayers.size());
     EXPECT_EQ(std::string("/project/dir/sub.usda"), sublayers[0]);
     EXPECT_EQ(std::string("/absolute/sub.usda"), sublayers[1]);
     EXPECT_EQ(std::string("scheme:sub.usda"), sublayers[2]);
+    EXPECT_EQ(std::string("`\"{NAME}.usda\"`"), sublayers[3]);
     const PXR_NS::SdfReferenceVector references = layer->GetPrimAtPath(PXR_NS::SdfPath("/Ref"))->GetReferenceList().GetPrependedItems();
     ASSERT_EQ(1u, references.size());
     EXPECT_EQ(std::string("/project/dir/ref.usda"), references.front().GetAssetPath());
@@ -383,6 +429,8 @@ TEST_F(USDInlineTest, ASyntaxErrorFailsTheNodeWithTheLine)
     EXPECT_FALSE(bool(getTopLayer(payload)));
     const std::string message = getMessage(node);
     EXPECT_EQ(0u, message.find("line 3: ")) << message;
+    const std::string firstLine = message.substr(0, message.find('\n'));
+    EXPECT_EQ(std::string::npos, firstLine.find(":3:", 8)) << message;
 
     // Fixing the text clears the error.
     setText(node, overSphere(sphere, "    uniform bool doubleSided = 1"));
@@ -421,6 +469,47 @@ TEST_F(USDInlineTest, BlankTextPassesTheInputThrough)
     ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
     EXPECT_EQ(getTopLayer(upstream), getTopLayer(payload));
     EXPECT_FALSE(node->hasPersistentMessage()) << getMessage(node);
+}
+
+TEST_F(USDInlineTest, TheDefaultTextLeavesTheInputUnchanged)
+{
+    NodePtr sphere = createSphere();
+    ASSERT_TRUE(bool(sphere));
+    ScenePayload upstream;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(sphere, &upstream));
+    NodePtr node = createInline(sphere, "#usda 1.0\n\n");
+    ASSERT_TRUE(bool(node));
+
+    ScenePayload payload;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+    EXPECT_FALSE(node->hasPersistentMessage()) << getMessage(node);
+    PXR_NS::UsdStageRefPtr upstreamStage = SceneOps::compose(upstream);
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(bool(upstreamStage));
+    ASSERT_TRUE(bool(stage));
+
+    std::vector<std::string> upstreamPrims;
+    for (const PXR_NS::UsdPrim& prim : upstreamStage->Traverse()) {
+        upstreamPrims.push_back(prim.GetPath().GetString());
+    }
+    std::vector<std::string> prims;
+    for (const PXR_NS::UsdPrim& prim : stage->Traverse()) {
+        prims.push_back(prim.GetPath().GetString());
+        const PXR_NS::UsdPrim before = upstreamStage->GetPrimAtPath(prim.GetPath());
+        ASSERT_TRUE(before.IsValid()) << prim.GetPath().GetString();
+        EXPECT_EQ(before.GetTypeName(), prim.GetTypeName()) << prim.GetPath().GetString();
+        const std::vector<PXR_NS::UsdAttribute> attributes = prim.GetAttributes();
+        EXPECT_EQ(before.GetAttributes().size(), attributes.size()) << prim.GetPath().GetString();
+        for (const PXR_NS::UsdAttribute& attribute : attributes) {
+            const PXR_NS::UsdAttribute original = before.GetAttribute(attribute.GetName());
+            ASSERT_TRUE(original.IsValid()) << attribute.GetPath().GetString();
+            PXR_NS::VtValue value;
+            PXR_NS::VtValue originalValue;
+            EXPECT_EQ(original.Get(&originalValue, PXR_NS::UsdTimeCode(1.)), attribute.Get(&value, PXR_NS::UsdTimeCode(1.))) << attribute.GetPath().GetString();
+            EXPECT_EQ(originalValue, value) << attribute.GetPath().GetString();
+        }
+    }
+    EXPECT_EQ(upstreamPrims, prims);
 }
 
 TEST_F(USDInlineTest, TheSameTextReusesItsLayer)

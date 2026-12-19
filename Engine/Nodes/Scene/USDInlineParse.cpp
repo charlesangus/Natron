@@ -36,10 +36,14 @@ NATRON_NAMESPACE_ENTER
 namespace {
 const char* const kEmptyLayerText = "#usda 1.0\n";
 
-bool
-isBlank(const std::string& text)
+// A layer identifier holds no whitespace, so the location cannot start past the first word, and a
+// time or version later in the message is never taken for it.
+const std::regex&
+locationPattern()
 {
-    return std::all_of(text.begin(), text.end(), [](unsigned char c) { return std::isspace(c) != 0; });
+    static const std::regex pattern("^[^\\s]*?:([0-9]+):[0-9]+:\\s*");
+
+    return pattern;
 }
 
 int
@@ -54,21 +58,38 @@ toLineNumber(const std::string& digits)
 }
 } // anonymous namespace
 
+bool
+USDInlineParse::isBlank(const std::string& text)
+{
+    return std::all_of(text.begin(), text.end(), [](unsigned char c) { return std::isspace(c) != 0; });
+}
+
 int
 USDInlineParse::findLineNumber(const std::string& message)
 {
     static const std::regex word("\\bline\\s+([0-9]+)", std::regex::icase);
-    static const std::regex position(":([0-9]+):[0-9]+");
     std::smatch match;
 
     if (std::regex_search(message, match, word)) {
         return toLineNumber(match[1].str());
     }
-    if (std::regex_search(message, match, position)) {
+    if (std::regex_search(message, match, locationPattern())) {
         return toLineNumber(match[1].str());
     }
 
     return 0;
+}
+
+std::string
+USDInlineParse::withoutLocation(const std::string& message)
+{
+    std::smatch match;
+
+    if (std::regex_search(message, match, locationPattern())) {
+        return match.suffix().str();
+    }
+
+    return message;
 }
 
 bool
@@ -114,21 +135,24 @@ USDInlineParse::importUsdText(const PXR_NS::SdfLayerRefPtr& layer,
         if (messages.empty()) {
             messages.push_back("USD could not parse the text.");
         }
+        // The parser's own message names the line; a generic failure may be posted before it.
+        int found = 0;
+        for (std::vector<std::string>::iterator it = messages.begin(); it != messages.end(); ++it) {
+            found = findLineNumber(*it);
+            if (found > 0) {
+                std::rotate(messages.begin(), it, it + 1);
+                break;
+            }
+        }
+        if (line) {
+            *line = found;
+        }
         if (error) {
             for (const std::string& message : messages) {
                 if (!error->empty()) {
                     *error += '\n';
                 }
                 *error += message;
-            }
-        }
-        if (line) {
-            // The parser's own message names the line; a generic failure may be posted before it.
-            for (const std::string& message : messages) {
-                *line = findLineNumber(message);
-                if (*line > 0) {
-                    break;
-                }
             }
         }
 
@@ -150,6 +174,11 @@ USDInlineParse::anchorAssetPaths(const PXR_NS::SdfLayerRefPtr& layer,
         return;
     }
     PXR_NS::UsdUtilsModifyAssetPaths(layer, [&directory](const std::string& assetPath) {
+        // A variable expression is evaluated by USD itself; anchoring would break its quoting.
+        if (!assetPath.empty() && (assetPath[0] == '`')) {
+            return assetPath;
+        }
+
         return SceneNodeAuthoring::anchorAssetPath(assetPath, directory);
     });
 }

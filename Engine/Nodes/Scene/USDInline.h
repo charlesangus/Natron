@@ -28,8 +28,10 @@
 
 #include "Global/Macros.h"
 
+#include <deque>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
@@ -92,10 +94,10 @@ private:
                                    std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     KnobStringWPtr _usdSource;
-    // The warnings of the last parse, for a memoized layer re-emitted without parsing.
+    // The warnings of the latest parses by facts digest, newest first, for a memoized layer
+    // re-emitted without parsing.
     std::mutex _warningsMutex;
-    U64 _warningsDigest;
-    std::vector<std::string> _warnings;
+    std::deque<std::pair<U64, std::vector<std::string>>> _warnings;
 };
 
 NATRON_NAMESPACE_EXIT

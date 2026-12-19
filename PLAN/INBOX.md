@@ -72,3 +72,7 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - PR CI run 50407567114 of M579 - USD Value Clip Sequences, job "Build · release": `collect2: fatal error: ld terminated with signal 9 [Killed]` linking Tests/Tests (runner OOM). Rerun with --failed.
 
 - **2026-12-18 · info · refs: M477** — Gate run 50417892619 (M477 - Lens Cross-Section Panel, 0e6b2af109): `Tests/gui/m463_lens_browser.py` failed "the browser lists the whole database: 994 lenses". Real bug: the browser's focal-length filter hid Nikon 120mm f4.5 Gugutto Macro (paraxial EFL −82.65 mm) at the default lower bound 0. Fixed on the M477 branch in d92050f004 (`Gui/LensBrowser.cpp`); the F-Number lower bound has the same shape but no lens trips it today.
+
+### 2026-12-18 — infra: release link OOM in PR CI (natron-executor-6)
+- refs: M579
+- PR CI run 50407567114 of M579 - USD Value Clip Sequences, job "Build · release": `collect2: fatal error: ld terminated with signal 9 [Killed]` linking Tests/Tests (runner OOM). Rerun with --failed.

@@ -631,7 +631,7 @@ future core work has solid ground to build on.
 | M547 | Pyro Look And Post-Process | done | M543, M347 | natron-executor-7 | E22 | F35 | | [M547-pyro-look-and-post-process.md](PLAN/MILESTONES/M547-pyro-look-and-post-process.md) |
 | M548 | Pyro Quick Setups And Checkpoints | done | M544, M545, M546, M547 | natron-executor-7 | E22 | F35 | | [M548-pyro-quick-setups-and-checkpoints.md](PLAN/MILESTONES/M548-pyro-quick-setups-and-checkpoints.md) |
 | M881 | Pyro Toolbar Group | done | - | natron-executor-8 | E22 | F35 | | [M881-pyro-toolbar-group.md](PLAN/MILESTONES/M881-pyro-toolbar-group.md) |
-| M882 | Pyro Microsolver Interface | todo | M881 |  | E22 | F35 | | [M882-pyro-microsolver-interface.md](PLAN/MILESTONES/M882-pyro-microsolver-interface.md) |
+| M882 | Pyro Microsolver Interface | doing | M881 | natron-executor-8 | E22 | F35 | | [M882-pyro-microsolver-interface.md](PLAN/MILESTONES/M882-pyro-microsolver-interface.md) |
 | M883 | Pyro Field Pass Split | todo | M882 |  | E22 | F35 | | [M883-pyro-field-pass-split.md](PLAN/MILESTONES/M883-pyro-field-pass-split.md) |
 | M884 | PyroSolver Core With Forces Input | todo | M882, M883 |  | E22 | F35 | | [M884-pyrosolver-core-with-forces-input.md](PLAN/MILESTONES/M884-pyrosolver-core-with-forces-input.md) |
 | M885 | Pyro Force Microsolvers | todo | M884 |  | E22 | F35 | | [M885-pyro-force-microsolvers.md](PLAN/MILESTONES/M885-pyro-force-microsolvers.md) |

@@ -63,12 +63,20 @@ MoonRay read them all.
   original, is named after it with `_holdout` added, takes everything from the
   original and is marked as a holdout; MoonRay renders it as the original for
   every ray but the camera's. The binding keeps the original's purpose and
-  strength. A gprim bound to no material gets a variant of a default material,
-  in `/HoldoutMaterials`, that is grey unless the gprim has a display color.
-  A gprim whose material is decided by a binding on an ancestor that is
-  stronger than descendants, or by a collection binding on the gprim itself,
-  cannot be rebound; the node warns and names it. Holdout cannot be animated,
-  and turning it off does not undo a holdout an upstream node set for MoonRay.
+  strength. When that binding is on an ancestor, is stronger than descendants
+  and the pattern matches the ancestor, the ancestor's binding is rebound
+  instead. A variant an upstream node already made for the same material is
+  reused. A gprim bound to no material gets a holdout material in a
+  `HoldoutMaterials` scope under the stage's default prim (or at the root when
+  there is none), with the look each renderer gives a gprim with no material,
+  so its shadows and bounce light do not change in either renderer.
+
+  Some gprims cannot be rebound, and the node warns and names them: gprims
+  inside a native instance, gprims whose material is decided by a collection
+  binding on the gprim itself, and gprims whose material is decided by a
+  stronger-than-descendants binding on an ancestor the pattern does not match.
+  Holdout cannot be animated, and turning it off does not undo a holdout an
+  upstream node set for MoonRay.
 
 - Shadow Catcher makes the prims catch the shadows other objects cast on them,
   and otherwise hides them, for compositing the shadows over a plate. Cycles

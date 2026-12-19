@@ -35,15 +35,14 @@
 #include "Engine/Nodes/Scene/AuthoredKnobSet.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
 
-// Free of USD, like every node header.
-
 #define PLUGINID_NATRON_USDRENDERGEOMETRYSETTINGS "USDRenderGeometrySettings"
 
 #define kUSDRenderGeometrySettingsParamPrimPattern "primPattern"
 #define kUSDRenderGeometrySettingsParamHoldout "holdout"
 
-// The scope the holdout variant of the default material is defined under, for prims bound to none.
-#define kUSDRenderGeometrySettingsHoldoutScope "/HoldoutMaterials"
+// The scope the holdout variant of the default material is defined in, for prims bound to none. It
+// goes under the stage's default prim, so that a reference to the default prim takes it along.
+#define kUSDRenderGeometrySettingsHoldoutScope "HoldoutMaterials"
 #define kUSDRenderGeometrySettingsDefaultHoldout "defaultMaterial_holdout"
 // Appended to a material's name to name its holdout variant, a sibling of it.
 #define kUSDRenderGeometrySettingsHoldoutSuffix "_holdout"

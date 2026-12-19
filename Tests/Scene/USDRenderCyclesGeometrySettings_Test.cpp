@@ -405,6 +405,38 @@ TEST_F(USDRenderCyclesGeometrySettingsTest, HoldoutMakesTheBallTransparent)
     EXPECT_GT(regionAlpha(held.rgba, open), 0.95) << "the holdout reached the ground";
 }
 
+// A held-out gprim with no material keeps the look Cycles gives it without one, so the ground in
+// front of it gets the same bounce light as before; turning its diffuse visibility off shows that the
+// ground does get bounce light from it.
+TEST_F(USDRenderCyclesGeometrySettingsTest, HoldoutKeepsTheBounceOfAnUnboundPrim)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const std::string bare = "    def Sphere \"Bare\"\n    {\n        double radius = 1\n"
+                             "        double3 xformOp:translate = (-3, 1, 0)\n        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n";
+    Region sphere, front;
+    ASSERT_TRUE(projectedRegion(PXR_NS::GfVec3d(-3.4, 0.6, -0.4), PXR_NS::GfVec3d(-2.6, 1.4, 0.4), &sphere));
+    ASSERT_TRUE(projectedRegion(PXR_NS::GfVec3d(-3.8, 0., 1.05), PXR_NS::GfVec3d(-2.2, 0.01, 1.7), &front));
+
+    Frame reference;
+    Frame held;
+    Frame unbounced;
+    ASSERT_TRUE(render(bare, {}, &reference));
+    ASSERT_TRUE(render(bare, { Edit { "/World/Bare", kUSDRenderGeometrySettingsParamHoldout, 1. } }, &held));
+    ASSERT_TRUE(render(bare, { Edit { "/World/Bare", "diffuse", 0. } }, &unbounced));
+    EXPECT_TRUE(held.message.empty()) << held.message;
+
+    const double heldChange = regionDifference(reference.rgba, held.rgba, front);
+    const double bounce = regionDifference(reference.rgba, unbounced.rgba, front);
+    std::cout << "[   INFO   ] front ground " << front << ": change " << heldChange << " held out, " << bounce
+              << " without its bounce; sphere " << sphere << ": alpha " << regionAlpha(held.rgba, sphere) << " held out" << std::endl;
+    EXPECT_LT(regionAlpha(held.rgba, sphere), 0.05);
+    EXPECT_GE(heldChange, 0.);
+    EXPECT_LT(heldChange, kChangedMean);
+    EXPECT_GT(bounce, heldChange);
+}
+
 // Once the scene has a catcher, the colour is Cycles' shadow catcher matte, in which the catcher is
 // transparent; the shadow it caught is in the shadow catcher pass, which is 1 where nothing shadows it.
 TEST_F(USDRenderCyclesGeometrySettingsTest, AShadowCatcherGroundIsTransparentAndCatchesTheShadow)

@@ -218,7 +218,7 @@ struct Edit {
 inline const std::vector<std::string>&
 editedKnobs()
 {
-    static const std::vector<std::string> names = { "camera", "shadow", kUSDRenderGeometrySettingsParamHoldout,
+    static const std::vector<std::string> names = { "camera", "shadow", "diffuse", kUSDRenderGeometrySettingsParamHoldout,
                                                     "shadowCatcher", "causticsCaster", "causticsReceiver", "motionBlur", "doubleSided" };
 
     return names;

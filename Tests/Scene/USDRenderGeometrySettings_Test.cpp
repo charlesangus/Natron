@@ -95,6 +95,145 @@ def Scope "Looks"
 }
 )";
 
+// The holdout cases: Strong binds Floor stronger than descendants over Inner's own Paint; Collected
+// binds Paint through a collection on itself; Faces has a subset with a binding of its own and one
+// without; Twin shares Paint with Faces; Bare and Spare bind nothing; Part is inside a native
+// instance; Coated binds a material inside one.
+const char* const kHoldoutCasesAsset = R"(#usda 1.0
+(
+    defaultPrim = "World"
+)
+
+def Xform "World"
+{
+    def Xform "Strong" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </World/Looks/Floor> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+
+        def Mesh "Inner" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </World/Looks/Paint>
+        }
+    }
+
+    def Mesh "Collected" (
+        prepend apiSchemas = ["MaterialBindingAPI", "CollectionAPI:mine"]
+    )
+    {
+        rel collection:mine:includes = </World/Collected>
+        rel material:binding:collection:mine = [
+            </World/Collected.collection:mine>,
+            </World/Looks/Paint>,
+        ]
+    }
+
+    def Mesh "Faces" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </World/Looks/Paint>
+
+        def GeomSubset "Own" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            uniform token elementType = "face"
+            uniform token familyName = "materialBind"
+            int[] indices = [0]
+            rel material:binding = </World/Looks/Floor>
+        }
+
+        def GeomSubset "Follows"
+        {
+            uniform token elementType = "face"
+            uniform token familyName = "materialBind"
+            int[] indices = [1]
+        }
+    }
+
+    def Mesh "Twin" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </World/Looks/Paint>
+    }
+
+    def Mesh "Bare"
+    {
+    }
+
+    def Mesh "Spare"
+    {
+    }
+
+    def Xform "Instanced" (
+        instanceable = true
+        prepend references = </Prototype>
+    )
+    {
+    }
+
+    def Xform "Kit" (
+        instanceable = true
+        prepend references = </KitPrototype>
+    )
+    {
+    }
+
+    def Mesh "Coated" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </World/Kit/Coat>
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Floor"
+        {
+            token outputs:surface.connect = </World/Looks/Floor/surface.outputs:surface>
+
+            def Shader "surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                token outputs:surface
+            }
+        }
+
+        def Material "Paint"
+        {
+            token outputs:surface.connect = </World/Looks/Paint/surface.outputs:surface>
+
+            def Shader "surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                token outputs:surface
+            }
+        }
+    }
+}
+
+class Xform "Prototype"
+{
+    def Mesh "Part"
+    {
+    }
+}
+
+class Xform "KitPrototype"
+{
+    def Material "Coat"
+    {
+    }
+}
+)";
+
 enum class Kind {
     Bool,
     Int,
@@ -229,6 +368,39 @@ boundMaterial(const PXR_NS::UsdStageRefPtr& stage,
     return material ? material.GetPath() : PXR_NS::SdfPath();
 }
 
+// The targets of path's direct binding for purpose, empty when it has none.
+PXR_NS::SdfPathVector
+directBindingTargets(const PXR_NS::UsdStageRefPtr& stage,
+                     const char* path,
+                     const PXR_NS::TfToken& purpose)
+{
+    PXR_NS::SdfPathVector targets;
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath(path));
+    const PXR_NS::UsdRelationship rel = prim ? PXR_NS::UsdShadeMaterialBindingAPI(prim).GetDirectBindingRel(purpose) : PXR_NS::UsdRelationship();
+    if (rel) {
+        rel.GetTargets(&targets);
+    }
+
+    return targets;
+}
+
+PXR_NS::SdfPath
+defaultHoldoutUnder(const PXR_NS::SdfPath& parent)
+{
+    return parent.AppendChild(PXR_NS::TfToken(kUSDRenderGeometrySettingsHoldoutScope)).AppendChild(PXR_NS::TfToken(kUSDRenderGeometrySettingsDefaultHoldout));
+}
+
+std::string
+shaderIdOf(const PXR_NS::UsdShadeShader& shader)
+{
+    PXR_NS::TfToken id;
+    if (!shader.GetPrim().IsValid() || !shader.GetShaderId(&id)) {
+        return std::string();
+    }
+
+    return id.GetString();
+}
+
 bool
 holdoutConfig(const PXR_NS::UsdStageRefPtr& stage,
               const PXR_NS::SdfPath& path)
@@ -259,13 +431,13 @@ protected:
         return node->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), payload, &error);
     }
 
-    // A USDRenderGeometrySettings over the upstream asset, on the prims pattern selects; null after a gtest failure.
-    NodePtr createSettings(const std::string& pattern)
+    // A USDRead of asset; null after a gtest failure.
+    NodePtr createReader(const char* asset)
     {
-        const QString path = _dir.filePath(QString::fromUtf8("upstream.usda"));
+        const QString path = _dir.filePath(QString::fromUtf8("upstream%1.usda").arg(_files++));
         QFile file(path);
         EXPECT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
-        file.write(kUpstreamAsset);
+        file.write(asset);
         file.close();
 
         NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
@@ -277,12 +449,22 @@ protected:
         }
         fileKnob->setValue(path.toStdString());
 
+        return reader;
+    }
+
+    // A USDRenderGeometrySettings over input, on the prims pattern selects; null after a gtest failure.
+    NodePtr createSettingsOn(const NodePtr& input,
+                             const std::string& pattern)
+    {
+        if (!input) {
+            return NodePtr();
+        }
         NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERGEOMETRYSETTINGS));
         EXPECT_TRUE(node != nullptr);
         if (!node) {
             return NodePtr();
         }
-        EXPECT_TRUE(node->connectInput(reader, 0));
+        EXPECT_TRUE(node->connectInput(input, 0));
         KnobStringPtr knob = getKnob<KnobString>(node, kUSDRenderGeometrySettingsParamPrimPattern);
         EXPECT_TRUE(knob != nullptr);
         if (!knob) {
@@ -291,6 +473,41 @@ protected:
         knob->setValue(pattern);
 
         return node;
+    }
+
+    // A USDRenderGeometrySettings over asset, on the prims pattern selects; null after a gtest failure.
+    NodePtr createSettings(const std::string& pattern,
+                           const char* asset = kUpstreamAsset)
+    {
+        return createSettingsOn(createReader(asset), pattern);
+    }
+
+    static void setHoldout(const NodePtr& node,
+                           bool holdout)
+    {
+        KnobBoolPtr knob = getKnob<KnobBool>(node, kUSDRenderGeometrySettingsParamHoldout);
+        ASSERT_TRUE(knob != nullptr);
+        knob->setValue(holdout);
+        setAuthored(node, kUSDRenderGeometrySettingsParamHoldout, true);
+    }
+
+    // The node's warning, empty when it shows none.
+    static std::string warningOf(const NodePtr& node)
+    {
+        QString message;
+        int type = 0;
+        node->getPersistentMessage(&message, &type, false);
+
+        return (node->hasPersistentMessage() && (type == (int)eMessageTypeWarning)) ? message.toStdString() : std::string();
+    }
+
+    // The composed output of node; null after a gtest failure.
+    static PXR_NS::UsdStageRefPtr composeOutput(const NodePtr& node)
+    {
+        ScenePayload payload;
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+
+        return SceneOps::compose(payload);
     }
 
     // The toggle is set after the value, because editing a value turns its toggle on.
@@ -372,6 +589,7 @@ protected:
     }
 
     QTemporaryDir _dir;
+    int _files = 0;
 };
 
 TEST_F(USDRenderGeometrySettingsTest, EverySettingHasAReadableLabelAndAnAuthoredToggleOff)
@@ -461,7 +679,7 @@ TEST_F(USDRenderGeometrySettingsTest, TogglesOffWriteNothing)
     for (const PXR_NS::UsdPrim& prim : stage->Traverse()) {
         EXPECT_TRUE(authoredPrimvarNames(prim).empty()) << prim.GetPath().GetString();
     }
-    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath(kUSDRenderGeometrySettingsHoldoutScope)).IsValid());
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath::AbsoluteRootPath().AppendChild(PXR_NS::TfToken(kUSDRenderGeometrySettingsHoldoutScope))).IsValid());
     EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/Looks/Floor_holdout")).IsValid());
     EXPECT_EQ(PXR_NS::SdfPath("/Looks/Floor"), boundMaterial(stage, "/World/Ground"));
 }
@@ -557,14 +775,50 @@ TEST_F(USDRenderGeometrySettingsTest, HoldoutBindsHoldoutVariantsKeepingPurposeA
     EXPECT_EQ(PXR_NS::UsdShadeTokens->strongerThanDescendants, PXR_NS::UsdShadeMaterialBindingAPI::GetMaterialBindingStrength(rel));
     EXPECT_FALSE(PXR_NS::UsdShadeMaterialBindingAPI(ground).GetDirectBindingRel().IsValid());
 
-    // Unbound gprims share one holdout variant of the default material.
-    const PXR_NS::SdfPath defaultVariant = PXR_NS::SdfPath(kUSDRenderGeometrySettingsHoldoutScope).AppendChild(PXR_NS::TfToken(kUSDRenderGeometrySettingsDefaultHoldout));
+    // Unbound gprims share one holdout variant of the default material, at the root of a stage with
+    // no default prim.
+    const PXR_NS::SdfPath defaultVariant = defaultHoldoutUnder(PXR_NS::SdfPath::AbsoluteRootPath());
     EXPECT_EQ(defaultVariant, boundMaterial(stage, "/World/Group/Child"));
     EXPECT_EQ(defaultVariant, boundMaterial(stage, "/World/Group/Ball"));
     EXPECT_TRUE(holdoutConfig(stage, defaultVariant));
     const PXR_NS::UsdShadeMaterial defaultMaterial(stage->GetPrimAtPath(defaultVariant));
     ASSERT_TRUE(defaultMaterial.GetPrim().IsValid());
-    EXPECT_TRUE(defaultMaterial.ComputeSurfaceSource().GetPrim().IsValid());
+}
+
+// Each renderer's surface is the look it gives a gprim with no material, so a held-out unbound
+// gprim shadows and bounces light as before; a renderer with neither falls back to its own.
+TEST_F(USDRenderGeometrySettingsTest, TheDefaultHoldoutLooksLikeNoMaterialInEachRenderer)
+{
+    NodePtr node = createSettings("/World/Group");
+    ASSERT_TRUE(node != nullptr);
+    setHoldout(node, true);
+    PXR_NS::UsdStageRefPtr stage = composeOutput(node);
+    ASSERT_TRUE(stage != nullptr);
+    const PXR_NS::UsdShadeMaterial material(stage->GetPrimAtPath(defaultHoldoutUnder(PXR_NS::SdfPath::AbsoluteRootPath())));
+    ASSERT_TRUE(material.GetPrim().IsValid());
+
+    EXPECT_FALSE(material.GetSurfaceOutput().GetAttr().IsValid());
+
+    const PXR_NS::UsdShadeShader moonray = material.ComputeSurfaceSource(PXR_NS::TfTokenVector { PXR_NS::TfToken("moonray") });
+    ASSERT_EQ("UsdPreviewSurface", shaderIdOf(moonray));
+    float roughness = 0.f;
+    EXPECT_TRUE(moonray.GetInput(PXR_NS::TfToken("roughness")).Get(&roughness));
+    EXPECT_FLOAT_EQ(0.3f, roughness);
+    PXR_NS::UsdShadeConnectableAPI source;
+    PXR_NS::TfToken sourceName;
+    PXR_NS::UsdShadeAttributeType sourceType;
+    ASSERT_TRUE(moonray.GetInput(PXR_NS::TfToken("diffuseColor")).GetConnectedSource(&source, &sourceName, &sourceType));
+    const PXR_NS::UsdShadeShader displayColor(source.GetPrim());
+    ASSERT_EQ("UsdPrimvarReader_float3", shaderIdOf(displayColor));
+    std::string varname;
+    EXPECT_TRUE(displayColor.GetInput(PXR_NS::TfToken("varname")).Get(&varname));
+    EXPECT_EQ("displayColor", varname);
+
+    const PXR_NS::UsdShadeShader cycles = material.ComputeSurfaceSource(PXR_NS::TfTokenVector { PXR_NS::TfToken("cycles") });
+    ASSERT_EQ("cycles_diffuse_bsdf", shaderIdOf(cycles));
+    ASSERT_TRUE(cycles.GetInput(PXR_NS::TfToken("color")).GetConnectedSource(&source, &sourceName, &sourceType));
+    EXPECT_EQ("cycles_object_info", shaderIdOf(PXR_NS::UsdShadeShader(source.GetPrim())));
+    EXPECT_EQ("color", sourceName.GetString());
 }
 
 TEST_F(USDRenderGeometrySettingsTest, HoldoutOffWritesOnlyTheCyclesPrimvar)
@@ -583,6 +837,118 @@ TEST_F(USDRenderGeometrySettingsTest, HoldoutOffWritesOnlyTheCyclesPrimvar)
     ASSERT_TRUE(PXR_NS::UsdGeomPrimvarsAPI(world).GetPrimvar(PXR_NS::TfToken("cycles:object:use_holdout")).Get(&useHoldout));
     EXPECT_FALSE(useHoldout);
     EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/Looks/Floor_holdout")).IsValid());
+    EXPECT_EQ(PXR_NS::SdfPath("/Looks/Floor"), boundMaterial(stage, "/World/Ground"));
+    EXPECT_TRUE(boundMaterial(stage, "/World/Group/Child").IsEmpty());
+}
+
+TEST_F(USDRenderGeometrySettingsTest, HoldoutRebindsAMatchedStrongerAncestorSubsetsAndSharedMaterials)
+{
+    NodePtr node = createSettings("/World", kHoldoutCasesAsset);
+    ASSERT_TRUE(node != nullptr);
+    setHoldout(node, true);
+    PXR_NS::UsdStageRefPtr stage = composeOutput(node);
+    ASSERT_TRUE(stage != nullptr);
+
+    const PXR_NS::SdfPath floor("/World/Looks/Floor_holdout");
+    const PXR_NS::SdfPath paint("/World/Looks/Paint_holdout");
+    EXPECT_TRUE(holdoutConfig(stage, floor));
+    EXPECT_TRUE(holdoutConfig(stage, paint));
+
+    // The stronger binding is rebound where it is, keeping its strength, and Inner keeps its own.
+    EXPECT_EQ(PXR_NS::SdfPathVector { floor }, directBindingTargets(stage, "/World/Strong", PXR_NS::UsdShadeTokens->allPurpose));
+    const PXR_NS::UsdPrim strong = stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Strong"));
+    ASSERT_TRUE(strong.IsValid());
+    EXPECT_EQ(PXR_NS::UsdShadeTokens->strongerThanDescendants,
+              PXR_NS::UsdShadeMaterialBindingAPI::GetMaterialBindingStrength(PXR_NS::UsdShadeMaterialBindingAPI(strong).GetDirectBindingRel()));
+    EXPECT_EQ(PXR_NS::SdfPathVector { PXR_NS::SdfPath("/World/Looks/Paint") }, directBindingTargets(stage, "/World/Strong/Inner", PXR_NS::UsdShadeTokens->allPurpose));
+    EXPECT_EQ(floor, boundMaterial(stage, "/World/Strong/Inner"));
+
+    // A subset with its own binding gets that material's variant; one without follows its gprim.
+    EXPECT_EQ(paint, boundMaterial(stage, "/World/Faces"));
+    EXPECT_EQ(PXR_NS::SdfPathVector { floor }, directBindingTargets(stage, "/World/Faces/Own", PXR_NS::UsdShadeTokens->allPurpose));
+    EXPECT_EQ(floor, boundMaterial(stage, "/World/Faces/Own"));
+    EXPECT_TRUE(directBindingTargets(stage, "/World/Faces/Follows", PXR_NS::UsdShadeTokens->allPurpose).empty());
+    EXPECT_EQ(paint, boundMaterial(stage, "/World/Faces/Follows"));
+
+    // Gprims on one material share its variant.
+    EXPECT_EQ(paint, boundMaterial(stage, "/World/Twin"));
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Looks/Paint_holdout1")).IsValid());
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Looks/Floor_holdout1")).IsValid());
+
+    // The default variant goes under the default prim, and so does the variant of a material inside
+    // an instance, which cannot have a sibling.
+    const PXR_NS::SdfPath defaultVariant = defaultHoldoutUnder(PXR_NS::SdfPath("/World"));
+    EXPECT_EQ(defaultVariant, boundMaterial(stage, "/World/Bare"));
+    EXPECT_EQ(defaultVariant, boundMaterial(stage, "/World/Spare"));
+    EXPECT_FALSE(stage->GetPrimAtPath(defaultHoldoutUnder(PXR_NS::SdfPath::AbsoluteRootPath())).IsValid());
+    const PXR_NS::SdfPath coat = PXR_NS::SdfPath("/World").AppendChild(PXR_NS::TfToken(kUSDRenderGeometrySettingsHoldoutScope)).AppendChild(PXR_NS::TfToken("Coat_holdout"));
+    EXPECT_EQ(coat, boundMaterial(stage, "/World/Coated"));
+    EXPECT_TRUE(holdoutConfig(stage, coat));
+
+    // The collection binding on Collected and the instanced Part cannot be rebound.
+    EXPECT_EQ(PXR_NS::SdfPath("/World/Looks/Paint"), boundMaterial(stage, "/World/Collected"));
+    EXPECT_TRUE(boundMaterial(stage, "/World/Instanced/Part").IsEmpty());
+    const std::string warning = warningOf(node);
+    EXPECT_NE(std::string::npos, warning.find("/World/Collected")) << warning;
+    EXPECT_NE(std::string::npos, warning.find("/World/Instanced/Part")) << warning;
+    EXPECT_EQ(std::string::npos, warning.find("/World/Strong/Inner")) << warning;
+    EXPECT_EQ(std::string::npos, warning.find("/World/Faces")) << warning;
+}
+
+TEST_F(USDRenderGeometrySettingsTest, HoldoutWarnsOfAStrongerBindingOnAnUnmatchedAncestor)
+{
+    NodePtr node = createSettings("/World/Strong/Inner", kHoldoutCasesAsset);
+    ASSERT_TRUE(node != nullptr);
+    setHoldout(node, true);
+    PXR_NS::UsdStageRefPtr stage = composeOutput(node);
+    ASSERT_TRUE(stage != nullptr);
+
+    EXPECT_EQ(PXR_NS::SdfPath("/World/Looks/Floor"), boundMaterial(stage, "/World/Strong/Inner"));
+    EXPECT_EQ(PXR_NS::SdfPathVector { PXR_NS::SdfPath("/World/Looks/Floor") }, directBindingTargets(stage, "/World/Strong", PXR_NS::UsdShadeTokens->allPurpose));
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Looks/Floor_holdout")).IsValid());
+    const std::string warning = warningOf(node);
+    EXPECT_NE(std::string::npos, warning.find("/World/Strong/Inner")) << warning;
+}
+
+TEST_F(USDRenderGeometrySettingsTest, AChainedHoldoutReusesTheUpstreamVariants)
+{
+    NodePtr first = createSettings("/World/Twin /World/Bare", kHoldoutCasesAsset);
+    ASSERT_TRUE(first != nullptr);
+    setHoldout(first, true);
+    NodePtr second = createSettingsOn(first, "/World/Faces /World/Spare");
+    ASSERT_TRUE(second != nullptr);
+    setHoldout(second, true);
+    PXR_NS::UsdStageRefPtr stage = composeOutput(second);
+    ASSERT_TRUE(stage != nullptr);
+
+    const PXR_NS::SdfPath paint("/World/Looks/Paint_holdout");
+    const PXR_NS::SdfPath defaultVariant = defaultHoldoutUnder(PXR_NS::SdfPath("/World"));
+    EXPECT_EQ(paint, boundMaterial(stage, "/World/Twin"));
+    EXPECT_EQ(paint, boundMaterial(stage, "/World/Faces"));
+    EXPECT_EQ(defaultVariant, boundMaterial(stage, "/World/Bare"));
+    EXPECT_EQ(defaultVariant, boundMaterial(stage, "/World/Spare"));
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Looks/Paint_holdout1")).IsValid());
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath(defaultVariant.GetString() + "1")).IsValid());
+    // The subset's Floor has no variant upstream, so this node makes one.
+    EXPECT_EQ(PXR_NS::SdfPath("/World/Looks/Floor_holdout"), boundMaterial(stage, "/World/Faces/Own"));
+}
+
+TEST_F(USDRenderGeometrySettingsTest, TurningHoldoutOffDropsTheVariantsAndBindings)
+{
+    NodePtr node = createSettings("/World");
+    ASSERT_TRUE(node != nullptr);
+    setHoldout(node, true);
+    {
+        PXR_NS::UsdStageRefPtr stage = composeOutput(node);
+        ASSERT_TRUE(stage != nullptr);
+        EXPECT_EQ(PXR_NS::SdfPath("/Looks/Floor_holdout"), boundMaterial(stage, "/World/Ground"));
+    }
+
+    setHoldout(node, false);
+    PXR_NS::UsdStageRefPtr stage = composeOutput(node);
+    ASSERT_TRUE(stage != nullptr);
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/Looks/Floor_holdout")).IsValid());
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath::AbsoluteRootPath().AppendChild(PXR_NS::TfToken(kUSDRenderGeometrySettingsHoldoutScope))).IsValid());
     EXPECT_EQ(PXR_NS::SdfPath("/Looks/Floor"), boundMaterial(stage, "/World/Ground"));
     EXPECT_TRUE(boundMaterial(stage, "/World/Group/Child").IsEmpty());
 }

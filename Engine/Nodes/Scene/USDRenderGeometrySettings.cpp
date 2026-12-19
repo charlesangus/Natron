@@ -55,7 +55,6 @@ enum class GeometrySettingType {
     Enum,
 };
 
-// How a primvar's value is made from its knob's.
 enum class GeometryPrimvarValue {
     Bool,
     Int,
@@ -172,8 +171,9 @@ buildGroups()
                                      "while shadows, reflections and bounces keep their look. Cycles and MoonRay. For "
                                      "MoonRay, each gprim at or under a matched prim is bound to a variant of its material, "
                                      "named after it with _holdout, that specializes it and marks it as a holdout; a gprim "
-                                     "bound to no material gets a variant of a default grey material. Turning the toggle off "
-                                     "does not undo a holdout an upstream node set for MoonRay. It cannot be animated.",
+                                     "bound to no material gets a holdout material with the look each renderer gives a gprim "
+                                     "with no material. Gprims inside native instances cannot be rebound; a warning names "
+                                     "them. Turning the toggle off does not undo a holdout an upstream node set for MoonRay. It cannot be animated.",
                                      { boolPrimvar("cycles:object:use_holdout") });
     holdout.animates = false;
     matte.settings.push_back(holdout);
@@ -398,6 +398,7 @@ struct HoldoutPlan {
     std::vector<HoldoutVariant> variants;
     std::vector<HoldoutBinding> bindings;
     std::vector<PXR_NS::SdfPath> unbound;
+    PXR_NS::SdfPath scope;
     bool defineScope = false;
 };
 
@@ -429,45 +430,103 @@ bindingPurpose(const PXR_NS::UsdRelationship& rel)
 }
 
 bool
-isHoldoutMaterial(const PXR_NS::UsdShadeMaterial& material)
+isHoldoutMaterial(const PXR_NS::UsdPrim& material)
 {
-    const PXR_NS::UsdAttribute config = material.GetPrim().GetAttribute(PXR_NS::TfToken(kUSDRenderGeometrySettingsHoldoutConfig));
+    const PXR_NS::UsdAttribute config = material.GetAttribute(PXR_NS::TfToken(kUSDRenderGeometrySettingsHoldoutConfig));
     bool holdout = false;
 
     return config && config.Get(&holdout) && holdout;
 }
 
+// Whether prim is a holdout variant of original, or of the default material when original is empty,
+// as this node or an upstream one defines it.
+bool
+isHoldoutVariantOf(const PXR_NS::UsdPrim& prim,
+                   const PXR_NS::SdfPath& original)
+{
+    if (!prim.IsA<PXR_NS::UsdShadeMaterial>() || !isHoldoutMaterial(prim)) {
+        return false;
+    }
+    bool specializesAny = false;
+    bool specializesOriginal = false;
+    for (const PXR_NS::UsdPrimCompositionQueryArc& arc : PXR_NS::UsdPrimCompositionQuery(prim).GetCompositionArcs()) {
+        if ((arc.GetArcType() != PXR_NS::PcpArcTypeSpecialize) || arc.IsAncestral()) {
+            continue;
+        }
+        specializesAny = true;
+        specializesOriginal = specializesOriginal || (arc.GetTargetPrimPath() == original);
+    }
+
+    return original.IsEmpty() ? !specializesAny : specializesOriginal;
+}
+
+PXR_NS::SdfPath
+holdoutScope(const PXR_NS::UsdStageRefPtr& stage)
+{
+    const PXR_NS::UsdPrim defaultPrim = stage->GetDefaultPrim();
+    // Children authored under an instance do not compose.
+    const bool under = defaultPrim && !defaultPrim.IsInstance() && !defaultPrim.IsInstanceProxy();
+
+    return (under ? defaultPrim.GetPath() : PXR_NS::SdfPath::AbsoluteRootPath()).AppendChild(PXR_NS::TfToken(kUSDRenderGeometrySettingsHoldoutScope));
+}
+
 class HoldoutPlanner {
 public:
     HoldoutPlanner(const PXR_NS::UsdStageRefPtr& stage,
+                   const std::vector<PXR_NS::SdfPath>& matches,
                    HoldoutPlan* plan)
         : _stage(stage)
+        , _matches(matches)
         , _plan(plan)
     {
+        _plan->scope = holdoutScope(stage);
     }
 
+    void plan()
+    {
+        for (const PXR_NS::SdfPath& path : _matches) {
+            addMatch(path);
+        }
+    }
+
+private:
     void addMatch(const PXR_NS::SdfPath& path)
     {
         const PXR_NS::UsdPrim matched = _stage->GetPrimAtPath(path);
         if (!matched) {
             return;
         }
-        for (const PXR_NS::UsdPrim& prim : PXR_NS::UsdPrimRange(matched)) {
+        for (const PXR_NS::UsdPrim& prim : PXR_NS::UsdPrimRange(matched, PXR_NS::UsdTraverseInstanceProxies())) {
             if (!prim.IsA<PXR_NS::UsdGeomGprim>() || !_visited.insert(prim.GetPath()).second) {
                 continue;
             }
             addPrim(prim, false);
+            if (prim.IsInstanceProxy()) {
+                continue;
+            }
             for (const PXR_NS::UsdGeomSubset& subset : PXR_NS::UsdGeomSubset::GetAllGeomSubsets(PXR_NS::UsdGeomImageable(prim))) {
                 addPrim(subset.GetPrim(), true);
             }
         }
     }
 
-private:
+    bool isMatched(const PXR_NS::SdfPath& path) const
+    {
+        for (const PXR_NS::SdfPath& match : _matches) {
+            if (path.HasPrefix(match)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /**
      * A direct binding authored on prim wins over a weaker binding of an ancestor, but not over a
-     * stronger one, nor over a collection binding on prim itself. A subset that does not bind a
-     * material of its own follows its gprim, which is rebound already.
+     * stronger one, nor over a collection binding on prim itself. A stronger direct binding on a
+     * matched ancestor is rebound there instead, since every prim it reaches is matched too. A subset
+     * that does not bind a material of its own follows its gprim, which is rebound already. An
+     * instance proxy takes its binding from the prototype, which an over on its path cannot change.
      **/
     void addPrim(const PXR_NS::UsdPrim& prim,
                  bool subset)
@@ -478,7 +537,12 @@ private:
         if (subset && !own) {
             return;
         }
-        if (bound && isHoldoutMaterial(bound)) {
+        if (bound && isHoldoutMaterial(bound.GetPrim())) {
+            return;
+        }
+        if (prim.IsInstanceProxy()) {
+            _plan->unbound.push_back(prim.GetPath());
+
             return;
         }
         HoldoutBinding binding;
@@ -486,14 +550,27 @@ private:
         binding.purpose = PXR_NS::UsdShadeTokens->allPurpose;
         if (winner) {
             const PXR_NS::TfToken strength = PXR_NS::UsdShadeMaterialBindingAPI::GetMaterialBindingStrength(winner);
+            const bool stronger = (strength == PXR_NS::UsdShadeTokens->strongerThanDescendants);
             const bool collection = PXR_NS::UsdShadeMaterialBindingAPI::CollectionBinding::IsCollectionBindingRel(winner);
-            if ((own && collection) || (!own && (strength == PXR_NS::UsdShadeTokens->strongerThanDescendants))) {
+            if (own && collection) {
                 _plan->unbound.push_back(prim.GetPath());
 
                 return;
             }
+            if (!own && stronger) {
+                const PXR_NS::UsdPrim owner = winner.GetPrim();
+                if (collection || owner.IsInstanceProxy() || !isMatched(owner.GetPath())) {
+                    _plan->unbound.push_back(prim.GetPath());
+
+                    return;
+                }
+                if (!_reboundOwners.insert(winner.GetPath()).second) {
+                    return;
+                }
+                binding.prim = owner.GetPath();
+            }
             binding.purpose = bindingPurpose(winner);
-            if (strength == PXR_NS::UsdShadeTokens->strongerThanDescendants) {
+            if (stronger) {
                 binding.strength = strength;
             }
         }
@@ -508,17 +585,29 @@ private:
         if (found != _variants.end()) {
             return found->second;
         }
-        const PXR_NS::SdfPath scope(kUSDRenderGeometrySettingsHoldoutScope);
-        // Children of an instance proxy come from the prototype, so a sibling defined there would not compose.
+        // A material inside an instance is an instance proxy whose siblings come from the prototype,
+        // so a variant defined next to it would not compose.
         const bool sibling = bound && !bound.GetPrim().IsInstanceProxy();
-        const PXR_NS::SdfPath parent = sibling ? original.GetParentPath() : scope;
+        const PXR_NS::SdfPath parent = sibling ? original.GetParentPath() : _plan->scope;
         const std::string base = bound ? (original.GetName() + kUSDRenderGeometrySettingsHoldoutSuffix) : std::string(kUSDRenderGeometrySettingsDefaultHoldout);
-        PXR_NS::SdfPath path = parent.AppendChild(PXR_NS::TfToken(base));
-        for (int i = 1; _stage->GetPrimAtPath(path) || _taken.count(path); ++i) {
-            path = parent.AppendChild(PXR_NS::TfToken(base + std::to_string(i)));
+        PXR_NS::SdfPath path;
+        for (int i = 0;; ++i) {
+            path = parent.AppendChild(PXR_NS::TfToken(i ? (base + std::to_string(i)) : base));
+            if (_taken.count(path)) {
+                continue;
+            }
+            const PXR_NS::UsdPrim existing = _stage->GetPrimAtPath(path);
+            if (!existing) {
+                break;
+            }
+            if (isHoldoutVariantOf(existing, original)) {
+                _variants[original] = path;
+
+                return path;
+            }
         }
         _taken.insert(path);
-        if ((parent == scope) && !_stage->GetPrimAtPath(scope)) {
+        if ((parent == _plan->scope) && !_stage->GetPrimAtPath(parent)) {
             _plan->defineScope = true;
         }
         _variants[original] = path;
@@ -528,50 +617,76 @@ private:
     }
 
     PXR_NS::UsdStageRefPtr _stage;
+    std::vector<PXR_NS::SdfPath> _matches;
     HoldoutPlan* _plan;
     std::set<PXR_NS::SdfPath> _visited;
     std::set<PXR_NS::SdfPath> _taken;
+    std::set<PXR_NS::SdfPath> _reboundOwners;
     std::map<PXR_NS::SdfPath, PXR_NS::SdfPath> _variants;
 };
 
-// The look a renderer gives a prim bound to no material: displayColor and displayOpacity.
+PXR_NS::UsdShadeShader
+defineShader(const PXR_NS::UsdStageRefPtr& stage,
+             const PXR_NS::SdfPath& material,
+             const char* name,
+             const char* id)
+{
+    PXR_NS::UsdShadeShader shader = PXR_NS::UsdShadeShader::Define(stage, material.AppendChild(PXR_NS::TfToken(name)));
+    if (shader && !shader.CreateIdAttr(PXR_NS::VtValue(PXR_NS::TfToken(id)))) {
+        return PXR_NS::UsdShadeShader();
+    }
+
+    return shader;
+}
+
+/**
+ * The look each renderer gives a prim bound to no material, so that a holdout keeps it in shadows,
+ * reflections and bounces: MoonRay's default UsdPreviewSurface reading displayColor and
+ * displayOpacity, and Cycles' default diffuse in the object colour. There is no universal surface,
+ * so any other renderer falls back to its own default.
+ **/
 bool
 authorDefaultSurface(const PXR_NS::UsdStageRefPtr& stage,
                      const PXR_NS::UsdShadeMaterial& material)
 {
     const PXR_NS::SdfPath path = material.GetPath();
-    PXR_NS::UsdShadeShader surface = PXR_NS::UsdShadeShader::Define(stage, path.AppendChild(PXR_NS::TfToken("surface")));
-    PXR_NS::UsdShadeShader color = PXR_NS::UsdShadeShader::Define(stage, path.AppendChild(PXR_NS::TfToken("displayColor")));
-    PXR_NS::UsdShadeShader opacity = PXR_NS::UsdShadeShader::Define(stage, path.AppendChild(PXR_NS::TfToken("displayOpacity")));
-    if (!surface || !color || !opacity) {
+    PXR_NS::UsdShadeShader surface = defineShader(stage, path, "surface", "UsdPreviewSurface");
+    PXR_NS::UsdShadeShader color = defineShader(stage, path, "displayColor", "UsdPrimvarReader_float3");
+    PXR_NS::UsdShadeShader opacity = defineShader(stage, path, "displayOpacity", "UsdPrimvarReader_float");
+    PXR_NS::UsdShadeShader diffuse = defineShader(stage, path, "cyclesSurface", "cycles_diffuse_bsdf");
+    PXR_NS::UsdShadeShader objectInfo = defineShader(stage, path, "cyclesObjectInfo", "cycles_object_info");
+    if (!surface || !color || !opacity || !diffuse || !objectInfo) {
         return false;
     }
-    const bool ids = surface.CreateIdAttr(PXR_NS::VtValue(PXR_NS::TfToken("UsdPreviewSurface")))
-        && color.CreateIdAttr(PXR_NS::VtValue(PXR_NS::TfToken("UsdPrimvarReader_float3")))
-        && opacity.CreateIdAttr(PXR_NS::VtValue(PXR_NS::TfToken("UsdPrimvarReader_float")));
-    const bool readers = ids
-        && color.CreateInput(PXR_NS::TfToken("varname"), PXR_NS::SdfValueTypeNames->String).Set(std::string("displayColor"))
+    const bool readers = color.CreateInput(PXR_NS::TfToken("varname"), PXR_NS::SdfValueTypeNames->String).Set(std::string("displayColor"))
         && color.CreateInput(PXR_NS::TfToken("fallback"), PXR_NS::SdfValueTypeNames->Float3).Set(PXR_NS::GfVec3f(0.5f, 0.5f, 0.5f))
         && opacity.CreateInput(PXR_NS::TfToken("varname"), PXR_NS::SdfValueTypeNames->String).Set(std::string("displayOpacity"))
         && opacity.CreateInput(PXR_NS::TfToken("fallback"), PXR_NS::SdfValueTypeNames->Float).Set(1.f);
     const PXR_NS::UsdShadeOutput colorOut = color.CreateOutput(PXR_NS::TfToken("result"), PXR_NS::SdfValueTypeNames->Float3);
     const PXR_NS::UsdShadeOutput opacityOut = opacity.CreateOutput(PXR_NS::TfToken("result"), PXR_NS::SdfValueTypeNames->Float);
     const PXR_NS::UsdShadeOutput surfaceOut = surface.CreateOutput(PXR_NS::TfToken("surface"), PXR_NS::SdfValueTypeNames->Token);
-
-    return readers && colorOut && opacityOut && surfaceOut
+    const bool moonray = readers && colorOut && opacityOut && surfaceOut
         && surface.CreateInput(PXR_NS::TfToken("roughness"), PXR_NS::SdfValueTypeNames->Float).Set(0.3f)
         && surface.CreateInput(PXR_NS::TfToken("diffuseColor"), PXR_NS::SdfValueTypeNames->Color3f).ConnectToSource(colorOut)
         && surface.CreateInput(PXR_NS::TfToken("opacity"), PXR_NS::SdfValueTypeNames->Float).ConnectToSource(opacityOut)
-        && material.CreateSurfaceOutput().ConnectToSource(surfaceOut);
-}
+        && material.CreateSurfaceOutput(PXR_NS::TfToken("moonray")).ConnectToSource(surfaceOut);
+
+    const PXR_NS::UsdShadeOutput objectColor = objectInfo.CreateOutput(PXR_NS::TfToken("color"), PXR_NS::SdfValueTypeNames->Color3f);
+    const PXR_NS::UsdShadeOutput bsdf = diffuse.CreateOutput(PXR_NS::TfToken("BSDF"), PXR_NS::SdfValueTypeNames->Token);
+    const bool cycles = objectColor && bsdf
+        && diffuse.CreateInput(PXR_NS::TfToken("color"), PXR_NS::SdfValueTypeNames->Color3f).ConnectToSource(objectColor)
+        && material.CreateSurfaceOutput(PXR_NS::TfToken("cycles")).ConnectToSource(bsdf);
+
+    return moonray && cycles;
+} // authorDefaultSurface
 
 bool
 authorHoldout(const PXR_NS::UsdStageRefPtr& stage,
               const HoldoutPlan& plan,
               std::string* error)
 {
-    if (plan.defineScope && !PXR_NS::UsdGeomScope::Define(stage, PXR_NS::SdfPath(kUSDRenderGeometrySettingsHoldoutScope))) {
-        *error = EffectInstance::tr("USD could not define %1.").arg(QString::fromUtf8(kUSDRenderGeometrySettingsHoldoutScope)).toStdString();
+    if (plan.defineScope && !PXR_NS::UsdGeomScope::Define(stage, plan.scope)) {
+        *error = EffectInstance::tr("USD could not define %1.").arg(QString::fromStdString(plan.scope.GetString())).toStdString();
 
         return false;
     }
@@ -738,10 +853,8 @@ USDRenderGeometrySettings::renderScene(const SceneRenderActionArgs& args,
 
                 return eStatusFailed;
             }
-            HoldoutPlanner planner(stage, &holdoutPlan);
-            for (const PXR_NS::SdfPath& path : found.paths) {
-                planner.addMatch(path);
-            }
+            HoldoutPlanner planner(stage, found.paths, &holdoutPlan);
+            planner.plan();
         }
     }
     if (found.paths.empty()) {
@@ -759,6 +872,7 @@ USDRenderGeometrySettings::renderScene(const SceneRenderActionArgs& args,
     for (const PXR_NS::SdfPath& path : prims) {
         facts.appendString(path.GetString());
     }
+    facts.appendString(holdoutPlan.scope.GetString());
     facts.appendBool(holdoutPlan.defineScope);
     facts.appendU64(holdoutPlan.variants.size());
     for (const HoldoutVariant& variant : holdoutPlan.variants) {
@@ -830,8 +944,9 @@ USDRenderGeometrySettings::renderScene(const SceneRenderActionArgs& args,
             paths += QString::fromStdString(path.GetString());
         }
         setPersistentMessage(eMessageTypeWarning,
-                             tr("MoonRay holds out none of %1: a binding stronger than descendants on an ancestor, or a "
-                                "collection binding on the prim itself, decides its material, so the node cannot rebind it.")
+                             tr("MoonRay holds out none of %1: each is inside a native instance, or its material is decided "
+                                "by a collection binding on the prim itself or by a binding stronger than descendants on "
+                                "an ancestor the pattern does not match, so the node cannot rebind it.")
                                  .arg(paths.join(QString::fromUtf8(", ")))
                                  .toStdString());
     }

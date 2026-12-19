@@ -25,7 +25,6 @@
 
 #include "USDConfigureLayer.h"
 
-#include <list>
 #include <string>
 #include <vector>
 
@@ -36,6 +35,7 @@
 #include "Engine/KnobLayerCustomData.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/CustomDataRows.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 
@@ -258,34 +258,10 @@ USDConfigureLayer::renderScene(const SceneRenderActionArgs& args,
         }
     });
 
-    KnobLayerCustomDataPtr customData = _knobs->customData.lock();
-    if (customData) {
-        std::list<std::vector<std::string>> rows;
-        customData->getTable(&rows);
-        int rowNumber = 0;
-        for (const std::vector<std::string>& row : rows) {
-            ++rowNumber;
-            SceneLayerCustomDatum datum;
-            std::string error;
-            if (!SceneOps::parseCustomDatum(row.size() > 0 ? row[0] : std::string(), row.size() > 1 ? row[1] : std::string(),
-                                            row.size() > 2 ? row[2] : std::string(), &datum, &error)) {
-                *errorMessage = tr("Custom Data row %1: %2").arg(rowNumber).arg(QString::fromStdString(error)).toStdString();
-                setPersistentMessage(eMessageTypeError, *errorMessage);
+    if (!CustomDataRows::parseRows(_knobs->customData.lock(), tr("Custom Data").toStdString(), &settings.customData, errorMessage)) {
+        setPersistentMessage(eMessageTypeError, *errorMessage);
 
-                return eStatusFailed;
-            }
-            std::vector<SceneLayerCustomDatum>::iterator same = settings.customData.begin();
-            while ((same != settings.customData.end()) && (same->name != datum.name)) {
-                ++same;
-            }
-            if (same != settings.customData.end()) {
-                *errorMessage = tr("Custom Data row %1: another row is already named %2.").arg(rowNumber).arg(QString::fromStdString(datum.name)).toStdString();
-                setPersistentMessage(eMessageTypeError, *errorMessage);
-
-                return eStatusFailed;
-            }
-            settings.customData.push_back(datum);
-        }
+        return eStatusFailed;
     }
     clearPersistentMessage(false);
 

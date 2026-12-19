@@ -637,7 +637,7 @@ future core work has solid ground to build on.
 | M885 | Pyro Force Microsolvers | todo | M884 |  | E22 | F35 | | [M885-pyro-force-microsolvers.md](PLAN/MILESTONES/M885-pyro-force-microsolvers.md) |
 | M886 | Pyro Dissipate And Diffuse Microsolvers | todo | M884 |  | E22 | F35 | | [M886-pyro-dissipate-and-diffuse-microsolvers.md](PLAN/MILESTONES/M886-pyro-dissipate-and-diffuse-microsolvers.md) |
 | M887 | Pyro Shaping Microsolvers | todo | M884 |  | E22 | F35 | | [M887-pyro-shaping-microsolvers.md](PLAN/MILESTONES/M887-pyro-shaping-microsolvers.md) |
-| M888 | Volume Blur And Sharpen | doing | - | natron-executor-8 | E22 | F35 | | [M888-volume-blur-and-sharpen.md](PLAN/MILESTONES/M888-volume-blur-and-sharpen.md) |
+| M888 | Volume Blur And Sharpen | done | - | natron-executor-8 | E22 | F35 | | [M888-volume-blur-and-sharpen.md](PLAN/MILESTONES/M888-volume-blur-and-sharpen.md) |
 | M889 | Pyro Sharpen And Speed Limit Microsolvers | todo | M884, M888 |  | E22 | F35 | | [M889-pyro-sharpen-and-speed-limit-microsolvers.md](PLAN/MILESTONES/M889-pyro-sharpen-and-speed-limit-microsolvers.md) |
 | M890 | Pyro Field Wrangle | todo | M884 |  | E22 | F35 | | [M890-pyro-field-wrangle.md](PLAN/MILESTONES/M890-pyro-field-wrangle.md) |
 | M891 | Volume Visualize | doing | - | natron-executor-8 | E22 | F35 | | [M891-volume-visualize.md](PLAN/MILESTONES/M891-volume-visualize.md) |

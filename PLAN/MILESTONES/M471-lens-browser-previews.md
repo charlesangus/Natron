@@ -23,19 +23,19 @@ Fill M463 - Bundled Lens Database's lens browser with flare samples: a live flar
 
 ## Phase 471.1: Previews
 
-- [ ] M471.P1.T1 — Live flare preview
+- [x] M471.P1.T1 — Live flare preview
   - files: `Gui/LensBrowser.{h,cpp}`, `Engine/Nodes/Generator/LensFlare.{h,cpp}` (a static preview-render entry), `Tests/gui/m471_lens_browser_previews.py` (new)
   - approach: Register a "Flare" preview provider: build a transient LensFlare render from the calling node's knobs (or defaults) with the selected lens, at 480 × 270, `wavelengths` 3, `maxDivisions` 32, on a worker thread with abort on selection change.
   - verify: the GUI script opens the browser from a LensFlare node, selects two lenses and screenshots two differing previews; changing the selection mid-render does not block the UI (the script's event loop timing stays under 100 ms per step).
   - size: M
 
-- [ ] M471.P1.T2 — Package-time thumbnails
+- [x] M471.P1.T2 — Package-time thumbnails
   - files: `tools/optics/render_thumbnails.py` (new, a NatronRenderer script), `tools/ci/local/package.sh` (or the AppImage packaging script it calls), `App/CMakeLists.txt` (install the archive when present)
   - approach: The script loads the database, renders each lens at the preset with LensFlare (CPU or GPU as available) through NatronRenderer, writes 128 × 72 PNGs and packs them with an index into `thumbnails.zip` keyed by lens id plus a header with the database archive hash and renderer version. Packaging runs it when that header differs from the cached one, keeping the cache in the build directory.
   - verify: running the packaging step twice renders once (second run skips, logged); the AppImage contains the archive; a lens that fails gets a placeholder and a warning; total time logged.
   - size: M
 
-- [ ] M471.P1.T3 — Thumbnail grid in the browser
+- [x] M471.P1.T3 — Thumbnail grid in the browser
   - files: `Gui/LensBrowser.{h,cpp}`, `Tests/gui/m471_lens_browser_previews.py`
   - approach: A table/grid toggle; the grid shows thumbnails from the installed archive (lazy decode), honouring the same filters and search; with no archive it shows diagrams.
   - verify: the GUI script switches to the grid on an AppImage with the archive, filters to fisheyes and screenshots the grid.
@@ -48,3 +48,5 @@ Fill M463 - Bundled Lens Database's lens browser with flare samples: a live flar
 - 2026-11-16 — **Live preview on selection and pre-rendered thumbnails, rendered at build/package time (user, /cat-plan grill).**
 - 2026-12-19 — **Flare preview and thumbnails are auto-exposed, labelled (user).** Ghosts are about 1/1000 of the light, the same as the node renders, so a plain sRGB display looked black. The browser preview and the package-time thumbnails scale the render so the 99th-percentile lit pixel sits at 0.5 linear, and the light clips. The Flare tab shows "Auto exposure +N stops". The node's own render is unchanged. Chosen over a data-exact exposure slider and over a brighter preview light.
 - 2026-12-19 — The thumbnail step sets the LensFlare node's own extent (size 128x72, reformat on) instead of the project format, and ends NatronRenderer with `os._exit` so it does not render a Write afterwards. The first gate's archive was all placeholders because `set("lensThumb")` matched no project format id.
+- 2026-12-19 — **Thumbnail generation time:** 995 lenses (986 database plus 9 built-in), 0 placeholders, 315 s single-process on a 4-vCPU CI runner (CPU path, fast build; gate 50426040692). It runs inside `stage-bundle.sh`. It is skipped when the cached archive's header (database sha256 and a hash of the LensFlare/Optics sources and the script) matches; CI runners start cold, so every packaging run renders.
+- 2026-12-19 — Six wide fisheyes (Canon EF8-15, Kinoptik 1.9 and 5.7mm, both Nikon Fisheye-Nikkor 6mm, Olympus OM 8mm, Sigma 8mm F3.5) render only the light, in the node too. Ghost-trace sampling misses the stop for small pupils behind large front elements. Filed to the inbox as a LensFlare follow-up; out of scope here.

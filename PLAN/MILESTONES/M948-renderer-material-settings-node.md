@@ -1,17 +1,8 @@
 # M948 - Renderer Material Settings Node
 
-> Stub — elaborate into phases/tasks before starting (PLAN-FORMAT.md §5).
+Epic E9 - USD And 3D, member of F26 - MaterialX Rendering. User-requested from F26 UAT round 3 (user, 2026-12-18; `PLAN/DECISIONS/2026-12-18-f26-uat-round-3.md`), filed by natron-executor-7. Deps: F26's members (all done). A port means every control.
 
-Blocked on: elaboration at claim time (user, 2026-12-18: stubbed in the inbox drain; the claiming PM elaborates it before its first task).
-
-Epic E9 - USD And 3D, member of F26 - MaterialX Rendering. User-requested from F26 UAT round 3 (user, 2026-12-18; `PLAN/DECISIONS/2026-12-18-f26-uat-round-3.md`), filed by natron-executor-7. Deps: F26's members (all done). Once the row exists, natron-executor-7 sets F26 back to open (§9b) and runs it as F26's next member, then a fresh F26 UAT round. A port means every control.
-
-Set renderer-specific material settings that materials need to render correctly, for example MoonRay's `casts_caustics` and `priority` material attributes and the Cycles equivalents, from a separate USD node that applies them to any material by path as a property override. This covers .mtlx-loaded and imported USD materials.
-
-Acceptance sketch:
-- A new node applies renderer-specific material attributes to any material by path.
-- Each attribute reaches the delegate's material, and `casts_caustics` and `priority` change a MoonRay render.
-- The node has per-renderer groups, a docs page and tooltips.
+A USDMaterialSettings node authors renderer material settings as `config:moonray:<attr>` / `config:cycles:<socket>` overs on any Material prim matched by pattern. USD imaging turns `config:*` into the material network's config, and MtlxSceneIndex keeps it through translation. hdCycles (pinned f9c256b) already applies `cycles:*` config. A MoonRay material filter copies `moonray:*` config onto the surface terminal node, whose parameters hdMoonray sets as rdl2 attributes by name. No renderer fork change or pin bump. Inventory: MoonRay priority, label, record_reflected_cryptomatte, record_refracted_cryptomatte, casts_caustics, resolve_self_intersections, enable_sss_input_normal, normal_AA_strategy, normal_AA_dial; Cycles displacement_method, emission_sampling_method, use_transparent_shadow, use_bump_map_correction, volume_sampling_method, volume_interpolation_method, volume_step_rate, pass_id.
 
 ## Scope
 
@@ -25,6 +16,65 @@ Acceptance sketch:
 **Out:**
 - Knob groups on the USDOpenPBR or MaterialX nodes: the user chose a separate node.
 
+## Phase 948.1: Settings tables and MoonRay pass-through
+- [ ] M948.P1.T1 — Move the Cycles material settings table out of ShaderOutput into a shared module
+  - files: Engine/Nodes/Scene/Shaders/MaterialSettings.{h,cpp} (new), Engine/Nodes/Scene/Shaders/ShaderOutput.cpp
+  - approach: move `cyclesSettings()` (ShaderOutput.cpp:124-194) into `MaterialSettings::cycles()`, each entry carrying config key, type, default, choices, range and hint. ShaderOutput builds its `cycles_*` knobs from it with unchanged names, labels and defaults. No behaviour change.
+  - verify: tools/ci/local/syntax-check.py on the touched files; USDRenderCyclesSettings_Test passes unchanged at the phase gate
+  - size: M
+- [ ] M948.P1.T2 — Add the MoonRay material settings table and a test checking both tables against the manifests
+  - files: Engine/Nodes/Scene/Shaders/MaterialSettings.{h,cpp}, Tests/Scene/MaterialSettingsTable_Test.cpp (new)
+  - approach: `MaterialSettings::moonray()` lists the 9 MoonRay attributes in the inventory, with type, default and enum taken from manifest/moonray.json and tooltips written from the rdl2 comments. Leave out scene-object attributes and look attributes. The test checks every Cycles entry against cycles.json "settings" and every MoonRay entry against DwaBaseMaterial in moonray.json (type, default, enum), and that the 4 base attributes are on all 22 material classes. Old gtest: no GTEST_SKIP, no ASSERT_TRUE(ptr).
+  - verify: syntax-check; the new test passes at the phase gate
+  - size: M
+- [ ] M948.P1.T3 — MoonRay material settings filter, with its scene-index test
+  - files: Engine/Nodes/Scene/MoonRayMaterialSettings.{h,cpp} (new), Engine/AppManager.cpp (registration next to line 798), Tests/Scene/MoonRayMaterialSettingsSceneIndex_Test.cpp (new)
+  - approach: an HdMaterialFilteringSceneIndexBase registered for "Moonray" at insertion phase 1, so it runs after MtlxSceneIndex and LiveTexture (phase 0). It reads the network's config (GetMaterialConfigKeys/Value) and copies each `moonray:<attr>` value onto the surface terminal's upstream node as parameter `<attr>`, overriding any value already there. Leave other keys alone. A terminal class without the attribute is left to hdMoonray's existing rejection message. Test cases: a native moonray-context DwaBaseMaterial network; a MaterialX OpenPBR material after MtlxSceneIndex (the parameter appears on the translated DwaBaseMaterial); a `cycles:` key not copied; a removed config key also removing the parameter (re-dirty).
+  - verify: syntax-check; the new test passes at the phase gate
+  - size: L
+
+## Phase 948.2: The node
+- [ ] M948.P2.T1 — Add the USDMaterialSettings node
+  - files: Engine/Nodes/Scene/USDMaterialSettings.{h,cpp,reg.inc} (new)
+  - approach: model it on USDShaderTweak: Material Pattern with an isMaterial filter through SceneNodeAuthoring::matchPattern; a warning when nothing matches; PLUGIN_GROUP_USD_MATERIALS; `NATRON_NATIVE_NODE` reg.inc. Build a MoonRay group and a Cycles group from the MaterialSettings tables. Each setting is an enable toggle plus a value on one row. Script names are camelCase and labels match them (castsCaustics → "Casts Caustics", normalAAStrategy, materialLabel for `label`, displacementMethod, passId, ...). Animation off. For each enabled setting, author `config:<renderer>:<key>` with the table's USD type (token for Cycles enums, int for MoonRay enums) as an over in the node's layer; disabled settings author nothing. Tooltips come from the table.
+  - verify: syntax-check
+  - size: L
+- [ ] M948.P2.T2 — Authoring tests for USDMaterialSettings
+  - files: Tests/Scene/USDMaterialSettings_Test.cpp (new)
+  - approach: every table entry has a knob whose label matches its script name; enabled settings are authored with the right type and value; disabled settings are not; the node overrides a config value authored upstream; non-material matches are skipped; materials from a USDOpenPBR node and from a USDRead of a .usda both receive the settings; a knob edit changes the node's hash.
+  - verify: the new test passes at the phase gate
+  - size: M
+- [ ] M948.P2.T3 — Docs page for USDMaterialSettings
+  - files: Engine/Nodes/Scene/docs/USDMaterialSettings.md (new), Engine/CMakeLists.txt (docs list, about line 303)
+  - approach: what the node is for, the pattern, each setting per renderer and what it changes, a note that MoonRay layer/mix materials reject DwaBase-only settings, and that the values are static. No mention of other applications.
+  - verify: the docs build lists the page; a reviewer checks it against the tables
+  - size: M
+
+## Phase 948.3: Render proof and GUI
+- [ ] M948.P3.T1 — Committed render fixture
+  - files: Tests/fixtures/scene-material-settings.usda (new)
+  - approach: a small scene. A glass OpenPBR (MaterialX) sphere above a diffuse floor, lit by a small sphere light. Two overlapping glass spheres with different transmission colours. One native moonray-context DwaBaseMaterial material standing in for an imported USD material. A camera.
+  - verify: opens cleanly with usdchecker in natron-dev
+  - size: M
+- [ ] M948.P3.T2 — MoonRay render tests
+  - files: Tests/Scene/USDRenderMoonRayMaterialSettings_Test.cpp (new; NOT USDRenderMoonRay_Test.cpp)
+  - approach: use MoonRayShaderTestUtils.h / MoonRayTestProcesses.h, low sample counts, and mean-difference thresholds (no goldens, so no LFS). Casts Caustics on vs off changes the floor region under the sphere. Swapping priorities 1/2 between the overlapping spheres changes the overlap region. A parameterised case (INSTANTIATE_TEST_CASE_P) sets each of the 9 settings away from its default on the translated material and expects no rejection for it. A DwaLayerMaterial terminal reports the rejection.
+  - verify: passes at the gate; failures counted with grep FAILED
+  - size: L
+- [ ] M948.P3.T3 — Cycles render tests
+  - files: Tests/Scene/USDRenderCyclesMaterialSettings_Test.cpp (new)
+  - approach: through the node, each of the 8 settings on the MaterialX material and on the native material renders with no setting rejection. Displacement Method True vs Bump changes the render of the translated material. Disabling the setting restores the default render.
+  - verify: passes at the gate
+  - size: M
+- [ ] M948.P3.T4 — Xvfb GUI script
+  - files: Tests/gui/scene_material_settings_moonray.py (new)
+  - approach: USDRead(fixture) → USDMaterialSettings → USDRender (MoonRay). Set Casts Caustics, Priority and Material Label; screenshot the node panel and the render. An env var pointing at the local shader ball (.local/StandardShaderBall, bound at /standard_shader_ball_scene/shader_ball/material_surface, rendered through /standard_shader_ball_scene/camera) switches to user-facing shots; never commit the ball.
+  - verify: passes in the remote gate's --gui leg
+  - size: M
+
+**Verification gate:** `tools/ci/remote/build.sh fast --tests --gui Tests/gui/scene_material_settings_moonray.py` is green, including the 5 new test files and an unchanged USDRenderCyclesSettings_Test. PR CI is green. Shader-ball screenshots (the panel, plus MoonRay renders with Casts Caustics and Priority on and off) are staged for the next F26 UAT round.
+
 ## Decisions
 
 - 2026-12-18 — (user) A separate USD node applies the settings to any material by path as a property override, not knob groups on USDOpenPBR/MaterialX nodes. Recorded from F26 UAT round 3.
+- 2026-12-19 — Elaborated (opus consultant). Design: `config:moonray:<attr>` / `config:cycles:<socket>` overs on Material prims, the same form ShaderOutput writes. hdCycles (pinned f9c256b) reads `cycles:*` config already. A phase-1 MoonRay material filter copies `moonray:*` config onto the surface terminal's parameters, which hdMoonray sets as rdl2 attributes by name. No renderer fork change and no pin bump. Per-setting enable toggles: an enabled setting can force even a default over an upstream value (match-Houdini default for material property overrides). Out: scene-object attributes (`extra_aovs`, `sss_trace_set`, lightsets) and look attributes already written by the MaterialX translation.

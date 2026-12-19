@@ -76,7 +76,7 @@ Builds the connection, the engine interface, the chain walk and the stepper slot
     - Nodes have no settings-free shortcuts: every microsolver gets the standard bypass.
   - verify: the build compiles; PyroMerge shows in the Pyro toolbar group; a small test in `Tests/Native/PyroMicrosolverChain_Test.cpp` (created here) checks a PyroMerge input accepts a test microsolver and refuses a non-microsolver network node.
   - size: M
-- [ ] M882.P2.T2 — Chain walk
+- [x] M882.P2.T2 — Chain walk
   - files: `Engine/Nodes/Pyro/PyroMicrosolverChain.{h,cpp}` (new), `Tests/Native/PyroMicrosolverChain_Test.cpp` (new)
   - approach:
     - `pyroCollectMicrosolvers(const NodePtr& head, double time, std::vector<const PyroMicrosolverNode*>*, std::string* reason)` follows the walk rules in design call 4. It is modelled on `planBody` (`ParticleSolverEnd.cpp:309-382`): it skips Dots and disabled nodes, enters a Group through its Output node, and leaves through the matching GroupInput.

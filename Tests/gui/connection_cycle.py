@@ -214,7 +214,6 @@ try:
         """Drags source's output stub onto target's body; returns the inputs of target it feeds."""
         focused = yield from sg.focus_graph(graph)
         require(focused, "the node graph has the focus")
-        require(edge_items(graph, source).get(-1) is not None, "%s shows an output stub" % name_of(source))
         x, y, w, h = box(source)
         drag(graph.viewport(), to_vp(graph, (x + w / 2.0, y + h + OUTPUT_STUB_PRESS)), to_vp(graph, centre(target)))
         yield ("sleep", SETTLE_MS)

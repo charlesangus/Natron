@@ -1,0 +1,418 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#include "SceneLens.h"
+
+#include <cmath>
+#include <set>
+
+#include <pxr/base/gf/vec2i.h>
+
+NATRON_NAMESPACE_ENTER
+
+namespace SceneLens {
+namespace {
+    const double kAspectTolerance = 0.001;
+
+    const PXR_NS::TfToken&
+    lensTypeToken()
+    {
+        static const PXR_NS::TfToken token(kSceneLensTypeName);
+
+        return token;
+    }
+
+    // A NatronLens target that is missing or of another type.
+    bool
+    isDangling(const PXR_NS::UsdStagePtr& stage,
+               const PXR_NS::SdfPath& target)
+    {
+        return !isLens(stage->GetPrimAtPath(target));
+    }
+
+    bool
+    readNumber(const PXR_NS::VtValue& value,
+               double* out)
+    {
+        if (value.IsHolding<float>()) {
+            *out = value.UncheckedGet<float>();
+        } else if (value.IsHolding<double>()) {
+            *out = value.UncheckedGet<double>();
+        } else {
+            return false;
+        }
+
+        return std::isfinite(*out);
+    }
+
+    bool
+    readPair(const PXR_NS::VtValue& value,
+             std::array<double, 2>* out)
+    {
+        std::array<double, 2> pair;
+        if (value.IsHolding<PXR_NS::GfVec2f>()) {
+            const PXR_NS::GfVec2f& v = value.UncheckedGet<PXR_NS::GfVec2f>();
+            pair = { v[0], v[1] };
+        } else if (value.IsHolding<PXR_NS::GfVec2d>()) {
+            const PXR_NS::GfVec2d& v = value.UncheckedGet<PXR_NS::GfVec2d>();
+            pair = { v[0], v[1] };
+        } else {
+            return false;
+        }
+        if (!std::isfinite(pair[0]) || !std::isfinite(pair[1])) {
+            return false;
+        }
+        *out = pair;
+
+        return true;
+    }
+
+    void
+    readParams(const PXR_NS::UsdPrim& lens,
+               PXR_NS::UsdTimeCode time,
+               LensSample* sample)
+    {
+        for (const LensModelParams::ParamDef& def : LensModelParams::paramDefs()) {
+            std::array<double, 2>& value = sample->params[def.param];
+            value = { def.defaultValue[0], def.defaultValue[1] };
+            const PXR_NS::UsdAttribute attribute = lens.GetAttribute(PXR_NS::TfToken(std::string(kSceneLensAttrParametersPrefix) + def.name));
+            PXR_NS::VtValue authored;
+            if (!attribute || !attribute.Get(&authored, time)) {
+                continue;
+            }
+            if (def.dimensions == 2) {
+                readPair(authored, &value);
+            } else {
+                double number = 0.;
+                if (readNumber(authored, &number)) {
+                    value = { number, number };
+                }
+            }
+        }
+    }
+
+    // The aperture's width over height at time; 0 when either is not positive.
+    double
+    apertureAspect(const PXR_NS::UsdGeomCamera& camera,
+                   PXR_NS::UsdTimeCode time)
+    {
+        float horizontal = 0.f;
+        float vertical = 0.f;
+        camera.GetHorizontalApertureAttr().Get(&horizontal, time);
+        camera.GetVerticalApertureAttr().Get(&vertical, time);
+
+        return (horizontal > 0.f && vertical > 0.f) ? double(horizontal) / double(vertical) : 0.;
+    }
+
+    double
+    referenceAspect(const LensSample& sample)
+    {
+        return (sample.referenceWidth > 0 && sample.referenceHeight > 0 && sample.pixelAspectRatio > 0.)
+            ? sample.referenceWidth * sample.pixelAspectRatio / sample.referenceHeight
+            : 0.;
+    }
+
+    bool
+    aspectsDiffer(double reference,
+                  double aperture)
+    {
+        return reference > 0. && aperture > 0. && std::abs(reference / aperture - 1.) > kAspectTolerance;
+    }
+
+    // The lens that choice selects, or an invalid prim with *warning set when it is gone.
+    PXR_NS::UsdPrim
+    chooseLens(const PXR_NS::UsdPrim& camera,
+               const LensChoice& choice,
+               std::string* warning)
+    {
+        const std::string cameraPath = camera.GetPath().GetString();
+        if (choice.kind == LensChoice::eKindNone) {
+            return PXR_NS::UsdPrim();
+        }
+        if (choice.kind == LensChoice::eKindDefault) {
+            const PXR_NS::UsdRelationship lenses = camera.GetRelationship(PXR_NS::TfToken(kSceneLensRelationship));
+            PXR_NS::SdfPathVector targets;
+            // Skipping a dangling first target would silently apply a lens the camera does not put first.
+            if (lenses && lenses.HasAuthoredTargets() && lenses.GetTargets(&targets) && !targets.empty()
+                && isDangling(camera.GetStage(), targets.front())) {
+                *warning = "The first lens of " + cameraPath + ", " + targets.front().GetString() + ", is not a " kSceneLensTypeName " prim on the stage: no lens distortion is applied.";
+
+                return PXR_NS::UsdPrim();
+            }
+            const std::vector<PXR_NS::UsdPrim> found = candidates(camera);
+
+            return found.empty() ? PXR_NS::UsdPrim() : found.front();
+        }
+        for (const PXR_NS::UsdPrim& lens : candidates(camera)) {
+            if (lens.GetName().GetString() == choice.name) {
+                return lens;
+            }
+        }
+        *warning = "The lens " + choice.name + " of " + cameraPath + " is gone: no lens distortion is applied.";
+
+        return PXR_NS::UsdPrim();
+    }
+} // namespace
+
+LensChoice
+choiceFromId(const std::string& id)
+{
+    LensChoice choice;
+    if (id == kSceneLensChoiceDefault) {
+        choice.kind = LensChoice::eKindDefault;
+    } else if (id == kSceneLensChoiceNone) {
+        choice.kind = LensChoice::eKindNone;
+    } else {
+        choice.kind = LensChoice::eKindNamed;
+        choice.name = id;
+    }
+
+    return choice;
+}
+
+std::string
+choiceId(const LensChoice& choice)
+{
+    switch (choice.kind) {
+    case LensChoice::eKindNone:
+        return kSceneLensChoiceNone;
+    case LensChoice::eKindNamed:
+        return choice.name;
+    case LensChoice::eKindDefault:
+    default:
+        return kSceneLensChoiceDefault;
+    }
+}
+
+bool
+isLens(const PXR_NS::UsdPrim& prim)
+{
+    if (!prim) {
+        return false;
+    }
+    const PXR_NS::TfType type = PXR_NS::UsdSchemaRegistry::GetTypeFromSchemaTypeName(lensTypeToken());
+
+    return type.IsUnknown() ? prim.GetTypeName() == lensTypeToken() : prim.IsA(type);
+}
+
+std::vector<PXR_NS::UsdPrim>
+candidates(const PXR_NS::UsdPrim& camera)
+{
+    std::vector<PXR_NS::UsdPrim> found;
+    if (!camera) {
+        return found;
+    }
+    const PXR_NS::UsdRelationship lenses = camera.GetRelationship(PXR_NS::TfToken(kSceneLensRelationship));
+    if (lenses && lenses.HasAuthoredTargets()) {
+        PXR_NS::SdfPathVector targets;
+        lenses.GetTargets(&targets);
+        const PXR_NS::UsdStagePtr stage = camera.GetStage();
+        for (const PXR_NS::SdfPath& target : targets) {
+            const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(target);
+            if (isLens(prim)) {
+                found.push_back(prim);
+            }
+        }
+
+        return found;
+    }
+    for (const PXR_NS::UsdPrim& child : camera.GetChildren()) {
+        if (isLens(child)) {
+            found.push_back(child);
+        }
+    }
+
+    return found;
+}
+
+std::vector<MenuEntry>
+menuEntries(const PXR_NS::UsdStageRefPtr& stage,
+            const PXR_NS::SdfPath& camera)
+{
+    std::vector<MenuEntry> entries;
+    MenuEntry entry;
+    entry.choice.kind = LensChoice::eKindDefault;
+    entry.id = kSceneLensChoiceDefault;
+    entry.label = "Default";
+    entries.push_back(entry);
+    entry.choice.kind = LensChoice::eKindNone;
+    entry.id = kSceneLensChoiceNone;
+    entry.label = "None";
+    entries.push_back(entry);
+    if (!stage || camera.IsEmpty() || !camera.IsAbsoluteRootOrPrimPath()) {
+        return entries;
+    }
+    std::set<std::string> names;
+    for (const PXR_NS::UsdPrim& lens : candidates(stage->GetPrimAtPath(camera))) {
+        const std::string name = lens.GetName().GetString();
+        if (!names.insert(name).second) {
+            continue;
+        }
+        entry.choice.kind = LensChoice::eKindNamed;
+        entry.choice.name = name;
+        entry.id = name;
+        entry.label = name;
+        entries.push_back(entry);
+    }
+
+    return entries;
+}
+
+bool
+resolve(const PXR_NS::UsdStageRefPtr& stage,
+        const PXR_NS::SdfPath& camera,
+        const LensChoice& choice,
+        PXR_NS::UsdTimeCode time,
+        LensSample* sample,
+        std::string* warning,
+        std::string* error)
+{
+    *sample = LensSample();
+    warning->clear();
+    error->clear();
+    const PXR_NS::UsdPrim cameraPrim = (stage && !camera.IsEmpty() && camera.IsAbsoluteRootOrPrimPath()) ? stage->GetPrimAtPath(camera) : PXR_NS::UsdPrim();
+    const PXR_NS::UsdGeomCamera geomCamera(cameraPrim);
+    if (!cameraPrim || !cameraPrim.IsA<PXR_NS::UsdGeomCamera>()) {
+        *error = "There is no camera at " + camera.GetString() + " to read a lens from.";
+
+        return false;
+    }
+
+    const PXR_NS::UsdPrim lens = chooseLens(cameraPrim, choice, warning);
+    if (!lens) {
+        return true;
+    }
+    sample->lens = lens.GetPath();
+
+    PXR_NS::TfToken model;
+    const PXR_NS::UsdAttribute modelAttribute = lens.GetAttribute(PXR_NS::TfToken(kSceneLensAttrModel));
+    if (modelAttribute) {
+        modelAttribute.Get(&model, time);
+    }
+    if (model.IsEmpty() || model.GetString() == kSceneLensModelNone) {
+        return true;
+    }
+    if (!LensModelParams::modelFromToken(model.GetString(), &sample->model)) {
+        *error = "The lens " + lens.GetPath().GetString() + " has an unknown model, \"" + model.GetString() + "\".";
+        sample->lens = PXR_NS::SdfPath();
+
+        return false;
+    }
+
+    readParams(lens, time, sample);
+
+    bool useCameraIntrinsics = false;
+    const PXR_NS::UsdAttribute intrinsics = lens.GetAttribute(PXR_NS::TfToken(kSceneLensAttrUseCameraIntrinsics));
+    if (intrinsics && intrinsics.Get(&useCameraIntrinsics, time)) {
+        sample->useCameraIntrinsics = useCameraIntrinsics;
+    }
+    PXR_NS::GfVec2i referenceSize(0, 0);
+    const PXR_NS::UsdAttribute size = lens.GetAttribute(PXR_NS::TfToken(kSceneLensAttrReferenceSize));
+    if (size && size.Get(&referenceSize, time)) {
+        sample->referenceWidth = referenceSize[0];
+        sample->referenceHeight = referenceSize[1];
+    }
+    float pixelAspectRatio = 1.f;
+    const PXR_NS::UsdAttribute par = lens.GetAttribute(PXR_NS::TfToken(kSceneLensAttrPixelAspectRatio));
+    if (par && par.Get(&pixelAspectRatio, time) && std::isfinite(pixelAspectRatio) && pixelAspectRatio > 0.f) {
+        sample->pixelAspectRatio = pixelAspectRatio;
+    }
+    sample->active = true;
+
+    const double reference = referenceAspect(*sample);
+    const double aperture = apertureAspect(geomCamera, time);
+    if (aspectsDiffer(reference, aperture)) {
+        *warning = "The reference size of the lens " + lens.GetPath().GetString() + " has an aspect ratio of " + std::to_string(reference)
+            + ", but the aperture of " + camera.GetString() + " has " + std::to_string(aperture) + ": the lens fits the aperture horizontally.";
+    }
+
+    return true;
+} // resolve
+
+bool
+buildModel(const LensSample& sample,
+           const PXR_NS::UsdGeomCamera& camera,
+           PXR_NS::UsdTimeCode time,
+           const LensModels::Frame& frame,
+           LensModels::Model* model,
+           std::string* error)
+{
+    if (!sample.active) {
+        *error = "There is no lens to build a model from.";
+
+        return false;
+    }
+    std::array<std::array<double, 2>, LensModelParams::eParamCount> params = sample.params;
+    const bool is3DE = (LensModelParams::k3DE & LensModelParams::modelBit(sample.model)) != 0;
+    if (sample.useCameraIntrinsics && is3DE) {
+        if (!camera) {
+            *error = "The lens " + sample.lens.GetString() + " takes its intrinsics from a camera, but there is none.";
+
+            return false;
+        }
+        float focalLength = 0.f;
+        float horizontalAperture = 0.f;
+        float verticalAperture = 0.f;
+        float horizontalApertureOffset = 0.f;
+        float verticalApertureOffset = 0.f;
+        float focusDistance = 0.f;
+        camera.GetFocalLengthAttr().Get(&focalLength, time);
+        camera.GetHorizontalApertureAttr().Get(&horizontalAperture, time);
+        camera.GetVerticalApertureAttr().Get(&verticalAperture, time);
+        camera.GetHorizontalApertureOffsetAttr().Get(&horizontalApertureOffset, time);
+        camera.GetVerticalApertureOffsetAttr().Get(&verticalApertureOffset, time);
+        camera.GetFocusDistanceAttr().Get(&focusDistance, time);
+
+        // Lens and filmback attributes are in tenths of a scene unit, focusDistance in scene units.
+        const double metersPerUnit = PXR_NS::UsdGeomGetStageMetersPerUnit(camera.GetPrim().GetStage());
+        const double tenthsToCm = 10. * metersPerUnit;
+        const double unitsToCm = 100. * metersPerUnit;
+        const double filmbackWidth = horizontalAperture * tenthsToCm;
+        double filmbackHeight = verticalAperture * tenthsToCm;
+        const double reference = referenceAspect(sample);
+        if (aspectsDiffer(reference, apertureAspect(camera, time))) {
+            filmbackHeight = filmbackWidth / reference;
+        }
+        const auto set = [&](LensModelParams::Param param, double value) {
+            params[param] = { value, value };
+        };
+        set(LensModelParams::eParam3DEFocalLength, focalLength * tenthsToCm);
+        set(LensModelParams::eParam3DEFilmbackWidth, filmbackWidth);
+        set(LensModelParams::eParam3DEFilmbackHeight, filmbackHeight);
+        // The aperture offset moves the film window off the lens axis, so the lens centre sits at
+        // minus the offset from the window's centre.
+        set(LensModelParams::eParam3DELensCenterOffsetX, -horizontalApertureOffset * tenthsToCm);
+        set(LensModelParams::eParam3DELensCenterOffsetY, -verticalApertureOffset * tenthsToCm);
+        set(LensModelParams::eParam3DEFocusDistance, focusDistance * unitsToCm);
+    }
+
+    *model = LensModelParams::buildModel(sample.model, frame, [&params](LensModelParams::Param param, int dimension) {
+        return params[param][(dimension == 1) ? 1 : 0];
+    });
+    if (!model->valid) {
+        *error = "The lens " + sample.lens.GetString() + " gives no valid " + LensModelParams::modelToken(sample.model) + " model: its parameters make a singular or non-finite mapping.";
+
+        return false;
+    }
+
+    return true;
+} // buildModel
+} // namespace SceneLens
+
+NATRON_NAMESPACE_EXIT

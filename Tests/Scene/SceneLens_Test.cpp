@@ -27,15 +27,18 @@
 
 #include "Global/Macros.h"
 
+#include <cmath>
 #include <filesystem>
 #include <string>
 #include <system_error>
+#include <vector>
 
 #include <pxr/base/gf/vec2i.h>
 
 #include <gtest/gtest.h>
 
 #include "BaseTest.h"
+#include "Engine/Nodes/Scene/SceneLens.h"
 #include "Engine/Nodes/Scene/SceneSchemas.h"
 #include "Engine/Nodes/Transform/LensModelParams.h"
 
@@ -165,4 +168,383 @@ TEST_F(SceneLensTest, ThePluginIsStagedBesideTheExecutable)
     const std::filesystem::path dir = (exe.parent_path() / ".." / "Resources" / "usd" / "natronLens").lexically_normal();
     EXPECT_TRUE(std::filesystem::is_regular_file(dir / "plugInfo.json", ec)) << dir.string();
     EXPECT_TRUE(std::filesystem::is_regular_file(dir / "generatedSchema.usda", ec)) << dir.string();
+}
+
+namespace {
+// The camera's apertures give a 16:9 aspect, matching a 1920x1080 reference with square pixels.
+const char* const kWideApertures = "        float horizontalAperture = 36\n"
+                                   "        float verticalAperture = 20.25\n";
+
+PXR_NS::UsdStageRefPtr
+openStage(const std::string& body,
+          double metersPerUnit = 0.01)
+{
+    if (!SceneSchemas::registerLensSchema(nullptr)) {
+        return PXR_NS::UsdStageRefPtr();
+    }
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    const std::string text = "#usda 1.0\n(\n    metersPerUnit = " + std::to_string(metersPerUnit) + "\n)\n" + body;
+    if (!layer->ImportFromString(text)) {
+        return PXR_NS::UsdStageRefPtr();
+    }
+
+    return PXR_NS::UsdStage::Open(layer);
+}
+
+std::vector<std::string>
+candidateNames(const PXR_NS::UsdStageRefPtr& stage,
+               const char* camera)
+{
+    std::vector<std::string> names;
+    for (const PXR_NS::UsdPrim& lens : SceneLens::candidates(stage->GetPrimAtPath(PXR_NS::SdfPath(camera)))) {
+        names.push_back(lens.GetPath().GetString());
+    }
+
+    return names;
+}
+
+SceneLens::LensChoice
+named(const std::string& name)
+{
+    SceneLens::LensChoice choice;
+    choice.kind = SceneLens::LensChoice::eKindNamed;
+    choice.name = name;
+
+    return choice;
+}
+
+SceneLens::LensChoice
+kindOf(SceneLens::LensChoice::Kind kind)
+{
+    SceneLens::LensChoice choice;
+    choice.kind = kind;
+
+    return choice;
+}
+
+const PXR_NS::SdfPath kCamera("/World/cam");
+
+LensModels::Frame
+hdFrame()
+{
+    LensModels::Frame frame = { 0., 0., 1920., 1080., 1. };
+
+    return frame;
+}
+
+// A fisheye lens on a camera whose focal length zooms from 35 to 70 between times 1 and 2.
+std::string
+zoomStage(bool useCameraIntrinsics)
+{
+    std::string text = std::string("def Xform \"World\"\n{\n    def Camera \"cam\"\n    {\n") + kWideApertures;
+    text += "        float focalLength.timeSamples = { 1: 35, 2: 70 }\n"
+            "        def NatronLens \"lens\"\n"
+            "        {\n"
+            "            uniform token model = \"3defisheye8\"\n"
+            "            float parameters:tde4_Distortion_Degree_2 = 0.02\n";
+    text += std::string("            uniform bool useCameraIntrinsics = ") + (useCameraIntrinsics ? "1" : "0") + "\n";
+    text += "            uniform int2 referenceSize = (1920, 1080)\n"
+            "        }\n"
+            "    }\n}\n";
+
+    return text;
+}
+
+double
+halfDiagonal(double width,
+             double height)
+{
+    return std::sqrt(width * width + height * height) / 2.;
+}
+} // namespace
+
+TEST_F(SceneLensTest, ChildrenAreTheCandidatesInNamespaceOrder)
+{
+    const PXR_NS::UsdStageRefPtr stage = openStage("def Xform \"World\"\n{\n    def Camera \"cam\"\n    {\n"
+                                                   "        def NatronLens \"shot\" {}\n"
+                                                   "        def Xform \"notALens\" {}\n"
+                                                   "        def NatronLens \"plate\" {}\n"
+                                                   "    }\n}\n");
+    ASSERT_TRUE(stage != nullptr);
+
+    const std::vector<std::string> names = candidateNames(stage, "/World/cam");
+    ASSERT_EQ(size_t(2), names.size());
+    EXPECT_EQ(std::string("/World/cam/shot"), names[0]);
+    EXPECT_EQ(std::string("/World/cam/plate"), names[1]);
+
+    const std::vector<SceneLens::MenuEntry> entries = SceneLens::menuEntries(stage, kCamera);
+    ASSERT_EQ(size_t(4), entries.size());
+    EXPECT_EQ(std::string("Default"), entries[0].label);
+    EXPECT_EQ(SceneLens::LensChoice::eKindDefault, entries[0].choice.kind);
+    EXPECT_EQ(std::string("None"), entries[1].label);
+    EXPECT_EQ(SceneLens::LensChoice::eKindNone, entries[1].choice.kind);
+    EXPECT_EQ(std::string("shot"), entries[2].id);
+    EXPECT_EQ(std::string("plate"), entries[3].id);
+    EXPECT_EQ(SceneLens::LensChoice::eKindNamed, entries[3].choice.kind);
+    EXPECT_EQ(std::string("plate"), entries[3].choice.name);
+}
+
+TEST_F(SceneLensTest, TheRelationshipOrdersTheCandidates)
+{
+    const PXR_NS::UsdStageRefPtr stage = openStage("def Xform \"World\"\n{\n"
+                                                   "    def Camera \"cam\"\n    {\n"
+                                                   "        rel natron:lenses = [</World/shared/witness>, </World/cam/plate>]\n"
+                                                   "        def NatronLens \"shot\" {}\n"
+                                                   "        def NatronLens \"plate\" {}\n"
+                                                   "    }\n"
+                                                   "    def Scope \"shared\"\n    {\n"
+                                                   "        def NatronLens \"witness\" {}\n"
+                                                   "    }\n"
+                                                   "    def Camera \"empty\"\n    {\n"
+                                                   "        rel natron:lenses = []\n"
+                                                   "        def NatronLens \"unlisted\" {}\n"
+                                                   "    }\n}\n");
+    ASSERT_TRUE(stage != nullptr);
+
+    const std::vector<std::string> names = candidateNames(stage, "/World/cam");
+    ASSERT_EQ(size_t(2), names.size());
+    EXPECT_EQ(std::string("/World/shared/witness"), names[0]);
+    EXPECT_EQ(std::string("/World/cam/plate"), names[1]);
+
+    EXPECT_TRUE(candidateNames(stage, "/World/empty").empty());
+    EXPECT_EQ(size_t(2), SceneLens::menuEntries(stage, PXR_NS::SdfPath("/World/empty")).size());
+}
+
+TEST_F(SceneLensTest, DefaultNoneAndANameSelectTheLens)
+{
+    const PXR_NS::UsdStageRefPtr stage = openStage("def Xform \"World\"\n{\n    def Camera \"cam\"\n    {\n"
+                                                   "        def NatronLens \"shot\"\n        {\n"
+                                                   "            uniform token model = \"nuke\"\n"
+                                                   "        }\n"
+                                                   "        def NatronLens \"plate\"\n        {\n"
+                                                   "            uniform token model = \"panotools\"\n"
+                                                   "        }\n"
+                                                   "    }\n}\n");
+    ASSERT_TRUE(stage != nullptr);
+    SceneLens::LensSample sample;
+    std::string warning;
+    std::string error;
+
+    ASSERT_TRUE(SceneLens::resolve(stage, kCamera, kindOf(SceneLens::LensChoice::eKindDefault), PXR_NS::UsdTimeCode(1.), &sample, &warning, &error)) << error;
+    EXPECT_TRUE(sample.active);
+    EXPECT_EQ(std::string("/World/cam/shot"), sample.lens.GetString());
+    EXPECT_EQ(LensModels::eModelNuke, sample.model);
+    EXPECT_TRUE(warning.empty()) << warning;
+
+    ASSERT_TRUE(SceneLens::resolve(stage, kCamera, kindOf(SceneLens::LensChoice::eKindNone), PXR_NS::UsdTimeCode(1.), &sample, &warning, &error)) << error;
+    EXPECT_FALSE(sample.active);
+    EXPECT_TRUE(warning.empty()) << warning;
+
+    ASSERT_TRUE(SceneLens::resolve(stage, kCamera, named("plate"), PXR_NS::UsdTimeCode(1.), &sample, &warning, &error)) << error;
+    EXPECT_TRUE(sample.active);
+    EXPECT_EQ(std::string("/World/cam/plate"), sample.lens.GetString());
+    EXPECT_EQ(LensModels::eModelPanoTools, sample.model);
+
+    for (const char* id : { kSceneLensChoiceDefault, kSceneLensChoiceNone, "plate" }) {
+        EXPECT_EQ(std::string(id), SceneLens::choiceId(SceneLens::choiceFromId(id)));
+    }
+    EXPECT_EQ(SceneLens::LensChoice::eKindNamed, SceneLens::choiceFromId("default").kind);
+}
+
+TEST_F(SceneLensTest, ADanglingTargetOrAGoneLensWarnsAndDistortsNothing)
+{
+    const PXR_NS::UsdStageRefPtr stage = openStage("def Xform \"World\"\n{\n    def Camera \"cam\"\n    {\n"
+                                                   "        rel natron:lenses = [</World/cam/removed>, </World/cam/plate>]\n"
+                                                   "        def NatronLens \"plate\"\n        {\n"
+                                                   "            uniform token model = \"nuke\"\n"
+                                                   "        }\n"
+                                                   "    }\n}\n");
+    ASSERT_TRUE(stage != nullptr);
+    SceneLens::LensSample sample;
+    std::string warning;
+    std::string error;
+
+    ASSERT_TRUE(SceneLens::resolve(stage, kCamera, kindOf(SceneLens::LensChoice::eKindDefault), PXR_NS::UsdTimeCode(1.), &sample, &warning, &error)) << error;
+    EXPECT_FALSE(sample.active);
+    EXPECT_NE(std::string::npos, warning.find("/World/cam/removed")) << warning;
+
+    ASSERT_TRUE(SceneLens::resolve(stage, kCamera, named("removed"), PXR_NS::UsdTimeCode(1.), &sample, &warning, &error)) << error;
+    EXPECT_FALSE(sample.active);
+    EXPECT_NE(std::string::npos, warning.find("removed")) << warning;
+
+    ASSERT_TRUE(SceneLens::resolve(stage, kCamera, named("plate"), PXR_NS::UsdTimeCode(1.), &sample, &warning, &error)) << error;
+    EXPECT_TRUE(sample.active);
+    EXPECT_TRUE(warning.empty()) << warning;
+}
+
+TEST_F(SceneLensTest, AnUnknownModelTokenOrAnInvalidModelIsAnError)
+{
+    const PXR_NS::UsdStageRefPtr stage = openStage("def Xform \"World\"\n{\n    def Camera \"cam\"\n    {\n"
+                                                   "        def NatronLens \"bad\"\n        {\n"
+                                                   "            uniform token model = \"nonsense\"\n"
+                                                   "        }\n"
+                                                   "        def NatronLens \"flat\"\n        {\n"
+                                                   "            uniform token model = \"3deradial4\"\n"
+                                                   "            float parameters:tde4_filmback_width_cm = 0\n"
+                                                   "            float parameters:tde4_filmback_height_cm = 0\n"
+                                                   "        }\n"
+                                                   "    }\n}\n");
+    ASSERT_TRUE(stage != nullptr);
+    SceneLens::LensSample sample;
+    std::string warning;
+    std::string error;
+
+    EXPECT_FALSE(SceneLens::resolve(stage, kCamera, named("bad"), PXR_NS::UsdTimeCode(1.), &sample, &warning, &error));
+    EXPECT_NE(std::string::npos, error.find("nonsense")) << error;
+    EXPECT_FALSE(sample.active);
+
+    ASSERT_TRUE(SceneLens::resolve(stage, kCamera, named("flat"), PXR_NS::UsdTimeCode(1.), &sample, &warning, &error)) << error;
+    ASSERT_TRUE(sample.active);
+    LensModels::Model model;
+    EXPECT_FALSE(SceneLens::buildModel(sample, PXR_NS::UsdGeomCamera(stage->GetPrimAtPath(kCamera)), PXR_NS::UsdTimeCode(1.), hdFrame(), &model, &error));
+    EXPECT_FALSE(error.empty());
+}
+
+TEST_F(SceneLensTest, ATimeSampledCoefficientInterpolatesAndUnauthoredOnesTakeTheDefaults)
+{
+    const PXR_NS::UsdStageRefPtr stage = openStage(std::string("def Xform \"World\"\n{\n    def Camera \"cam\"\n    {\n")
+                                                   + kWideApertures
+                                                   + "        def NatronLens \"lens\"\n        {\n"
+                                                     "            uniform token model = \"nuke\"\n"
+                                                     "            float parameters:k1.timeSamples = { 1: 0.1, 2: 0.3 }\n"
+                                                     "            float2 parameters:center = (0.25, -0.5)\n"
+                                                     "            uniform int2 referenceSize = (1920, 1080)\n"
+                                                     "        }\n"
+                                                     "    }\n}\n");
+    ASSERT_TRUE(stage != nullptr);
+    SceneLens::LensSample sample;
+    std::string warning;
+    std::string error;
+
+    ASSERT_TRUE(SceneLens::resolve(stage, kCamera, kindOf(SceneLens::LensChoice::eKindDefault), PXR_NS::UsdTimeCode(1.5), &sample, &warning, &error)) << error;
+    ASSERT_TRUE(sample.active);
+    EXPECT_TRUE(warning.empty()) << warning;
+    EXPECT_NEAR(0.2, sample.params[LensModelParams::eParamK1][0], 1e-6);
+    EXPECT_NEAR(0.25, sample.params[LensModelParams::eParamCenter][0], 1e-6);
+    EXPECT_NEAR(-0.5, sample.params[LensModelParams::eParamCenter][1], 1e-6);
+    EXPECT_EQ(1920, sample.referenceWidth);
+    EXPECT_EQ(1080, sample.referenceHeight);
+    EXPECT_DOUBLE_EQ(1., sample.pixelAspectRatio);
+    EXPECT_FALSE(sample.useCameraIntrinsics);
+    for (const LensModelParams::ParamDef& def : LensModelParams::paramDefs()) {
+        if (def.param == LensModelParams::eParamK1 || def.param == LensModelParams::eParamCenter) {
+            continue;
+        }
+        EXPECT_NEAR(def.defaultValue[0], sample.params[def.param][0], 1e-6) << def.name;
+        if (def.dimensions == 2) {
+            EXPECT_NEAR(def.defaultValue[1], sample.params[def.param][1], 1e-6) << def.name;
+        }
+    }
+
+    LensModels::Model model;
+    ASSERT_TRUE(SceneLens::buildModel(sample, PXR_NS::UsdGeomCamera(stage->GetPrimAtPath(kCamera)), PXR_NS::UsdTimeCode(1.5), hdFrame(), &model, &error)) << error;
+    EXPECT_TRUE(model.valid);
+    EXPECT_EQ(LensModels::eModelNuke, model.type);
+}
+
+TEST_F(SceneLensTest, ACameraZoomDrivesA3DEModelOnlyWithTheFlagOn)
+{
+    const LensModels::Frame frame = hdFrame();
+    for (bool flag : { true, false }) {
+        const PXR_NS::UsdStageRefPtr stage = openStage(zoomStage(flag));
+        ASSERT_TRUE(stage != nullptr);
+        const PXR_NS::UsdGeomCamera camera(stage->GetPrimAtPath(kCamera));
+        double focal[2] = { 0., 0. };
+        double undistorted[2][2] = { { 0., 0. }, { 0., 0. } };
+        for (int i = 0; i < 2; ++i) {
+            const PXR_NS::UsdTimeCode time(1. + i);
+            SceneLens::LensSample sample;
+            std::string warning;
+            std::string error;
+            ASSERT_TRUE(SceneLens::resolve(stage, kCamera, kindOf(SceneLens::LensChoice::eKindDefault), time, &sample, &warning, &error)) << error;
+            ASSERT_TRUE(sample.active);
+            EXPECT_TRUE(warning.empty()) << warning;
+            EXPECT_EQ(flag, sample.useCameraIntrinsics);
+            LensModels::Model model;
+            ASSERT_TRUE(SceneLens::buildModel(sample, camera, time, frame, &model, &error)) << error;
+            focal[i] = model.c[0];
+            ASSERT_TRUE(model.undistort(1700., 950., &undistorted[i][0], &undistorted[i][1]));
+        }
+        if (flag) {
+            // 35 and 70 mm over a 36 x 20.25 mm filmback, in centimetres.
+            const double radius = halfDiagonal(3.6, 2.025);
+            EXPECT_NEAR(3.5 / radius, focal[0], 1e-6);
+            EXPECT_NEAR(7.0 / radius, focal[1], 1e-6);
+            EXPECT_GT(std::abs(undistorted[0][0] - undistorted[1][0]) + std::abs(undistorted[0][1] - undistorted[1][1]), 1e-3);
+        } else {
+            // The table's 1 cm focal length over its 0.8 x 0.6 cm filmback.
+            EXPECT_NEAR(1. / halfDiagonal(0.8, 0.6), focal[0], 1e-6);
+            EXPECT_DOUBLE_EQ(focal[0], focal[1]);
+            EXPECT_DOUBLE_EQ(undistorted[0][0], undistorted[1][0]);
+            EXPECT_DOUBLE_EQ(undistorted[0][1], undistorted[1][1]);
+        }
+    }
+}
+
+TEST_F(SceneLensTest, CameraIntrinsicsFollowTheStageUnits)
+{
+    // In decimetres, a tenth of a scene unit is a centimetre: 3.5 is the same 35 mm lens.
+    const PXR_NS::UsdStageRefPtr stage = openStage("def Xform \"World\"\n{\n    def Camera \"cam\"\n    {\n"
+                                                   "        float horizontalAperture = 3.6\n"
+                                                   "        float verticalAperture = 2.025\n"
+                                                   "        float focalLength = 3.5\n"
+                                                   "        def NatronLens \"lens\"\n        {\n"
+                                                   "            uniform token model = \"3defisheye8\"\n"
+                                                   "            uniform bool useCameraIntrinsics = 1\n"
+                                                   "            uniform int2 referenceSize = (1920, 1080)\n"
+                                                   "        }\n"
+                                                   "    }\n}\n",
+                                                   0.1);
+    ASSERT_TRUE(stage != nullptr);
+    SceneLens::LensSample sample;
+    std::string warning;
+    std::string error;
+    ASSERT_TRUE(SceneLens::resolve(stage, kCamera, kindOf(SceneLens::LensChoice::eKindDefault), PXR_NS::UsdTimeCode(1.), &sample, &warning, &error)) << error;
+    LensModels::Model model;
+    ASSERT_TRUE(SceneLens::buildModel(sample, PXR_NS::UsdGeomCamera(stage->GetPrimAtPath(kCamera)), PXR_NS::UsdTimeCode(1.), hdFrame(), &model, &error)) << error;
+    EXPECT_NEAR(3.5 / halfDiagonal(3.6, 2.025), model.c[0], 1e-6);
+}
+
+TEST_F(SceneLensTest, AnAspectMismatchWarnsAndFitsHorizontally)
+{
+    const auto lensOn = [](const char* apertures, const char* referenceSize, const char* pixelAspectRatio) {
+        std::string text = std::string("def Xform \"World\"\n{\n    def Camera \"cam\"\n    {\n") + apertures;
+        text += "        float focalLength = 35\n"
+                "        def NatronLens \"lens\"\n        {\n"
+                "            uniform token model = \"3defisheye8\"\n"
+                "            uniform bool useCameraIntrinsics = 1\n";
+        text += std::string("            uniform int2 referenceSize = ") + referenceSize + "\n";
+        text += std::string("            uniform float pixelAspectRatio = ") + pixelAspectRatio + "\n";
+        text += "        }\n"
+                "    }\n}\n";
+
+        return text;
+    };
+    const char* const academy = "        float horizontalAperture = 20.955\n"
+                                "        float verticalAperture = 15.2908\n";
+    SceneLens::LensSample sample;
+    std::string warning;
+    std::string error;
+
+    const PXR_NS::UsdStageRefPtr mismatched = openStage(lensOn(academy, "(1920, 1080)", "1"));
+    ASSERT_TRUE(mismatched != nullptr);
+    ASSERT_TRUE(SceneLens::resolve(mismatched, kCamera, kindOf(SceneLens::LensChoice::eKindDefault), PXR_NS::UsdTimeCode(1.), &sample, &warning, &error)) << error;
+    EXPECT_TRUE(sample.active);
+    EXPECT_NE(std::string::npos, warning.find("horizontally")) << warning;
+    LensModels::Model model;
+    ASSERT_TRUE(SceneLens::buildModel(sample, PXR_NS::UsdGeomCamera(mismatched->GetPrimAtPath(kCamera)), PXR_NS::UsdTimeCode(1.), hdFrame(), &model, &error)) << error;
+    const double width = 2.0955;
+    EXPECT_NEAR(3.5 / halfDiagonal(width, width * 1080. / 1920.), model.c[0], 1e-5);
+
+    const PXR_NS::UsdStageRefPtr squeezed = openStage(lensOn(kWideApertures, "(960, 1080)", "2"));
+    ASSERT_TRUE(squeezed != nullptr);
+    ASSERT_TRUE(SceneLens::resolve(squeezed, kCamera, kindOf(SceneLens::LensChoice::eKindDefault), PXR_NS::UsdTimeCode(1.), &sample, &warning, &error)) << error;
+    EXPECT_TRUE(sample.active);
+    EXPECT_TRUE(warning.empty()) << warning;
+    EXPECT_DOUBLE_EQ(2., sample.pixelAspectRatio);
+
+    const PXR_NS::UsdStageRefPtr withinTolerance = openStage(lensOn(kWideApertures, "(1921, 1080)", "1"));
+    ASSERT_TRUE(withinTolerance != nullptr);
+    ASSERT_TRUE(SceneLens::resolve(withinTolerance, kCamera, kindOf(SceneLens::LensChoice::eKindDefault), PXR_NS::UsdTimeCode(1.), &sample, &warning, &error)) << error;
+    EXPECT_TRUE(warning.empty()) << warning;
 }

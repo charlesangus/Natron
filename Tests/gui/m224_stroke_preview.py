@@ -280,10 +280,10 @@ try:
         require(rp is not None, "create RotoPaint", gt.plugin_problem("RotoPaint"))
         require(rp.getRotoContext() is not None, "the RotoPaint node has a roto context")
         _keep["rp"] = rp
-        rp.getParam("sizeSpinbox").setValue(BRUSH_PX)
-        rp.getParam("hardnessSpinbox").setValue(1.0)
-        rp.getParam("opacitySpinbox").setValue(1.0)
-        colour = rp.getParam("strokeColorButton")
+        rp.getParam("strokeSize").setValue(BRUSH_PX)
+        rp.getParam("strokeHardness").setValue(1.0)
+        rp.getParam("strokeOpacity").setValue(1.0)
+        colour = rp.getParam("strokeColor")
         for dim, v in enumerate((1.0, 0.0, 0.0)):
             colour.setValue(v, dim)
         if viewer.getInput(0) is not None:

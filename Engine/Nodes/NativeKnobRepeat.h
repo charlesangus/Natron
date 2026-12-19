@@ -84,7 +84,10 @@ struct RepeatedKnobSpec {
 /**
  * @brief The count knob and the block template of a NativeKnobRepeat. When groupStem is set,
  * block n's knobs sit in a group named groupStem followed by n, labelled groupLabel, or
- * groupLabel followed by " n" when groupLabelShowsIndex is set.
+ * groupLabel followed by " n" when groupLabelShowsIndex is set. With knobNamesCarryGroup the index is attached
+ * to the label without a space, matching the group's script name, and each knob
+ * is named after its group (groupStem, n, then the knob's stem with a capital), so its label may omit
+ * the group's name.
  **/
 struct RepeatedBlockSpec {
     std::string countName;
@@ -96,6 +99,7 @@ struct RepeatedBlockSpec {
     std::string groupStem;
     std::string groupLabel;
     bool groupLabelShowsIndex = true;
+    bool knobNamesCarryGroup = false;
     std::vector<RepeatedKnobSpec> knobs;
 };
 

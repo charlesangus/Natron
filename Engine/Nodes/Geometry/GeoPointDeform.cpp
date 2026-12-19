@@ -1397,7 +1397,7 @@ GeoPointDeform::initializeKnobs()
                                              "only by rest points with the same value, so separate pieces deform independently. Empty "
                                              "captures across everything."),
                                           std::string());
-    _preSeparatePieces = geoOpsAddBoolKnob(this, piecesGroup, tr("Pre-Separate Pieces"), kGeoPointDeformParamPreSeparatePieces,
+    _preSeparatePieces = geoOpsAddBoolKnob(this, piecesGroup, tr("Pre Separate Pieces"), kGeoPointDeformParamPreSeparatePieces,
                                            tr("Capture each piece of the Geometry only by rest points of its own piece, so close pieces "
                                               "deform independently. Pieces are the Piece Attribute's values when it is set; otherwise "
                                               "they are the Geometry's connected pieces, and each rest point belongs to the piece of the "

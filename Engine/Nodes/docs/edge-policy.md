@@ -114,7 +114,7 @@ below each table is what it becomes.
 | Op mask (`list.opMask`) | `PassExecutor.cpp:1076` | `PassGpuIO::mask` (`PassExecutor.h:389-392`) | 0 outside, 1 everywhere when no mask is applied |
 | MaskMix stage, staged plan | `StagePlan.cpp:1268` | `pixelwrap.slang:128-134` | 0 outside |
 | MaskMix stage, resample executor | `ResampleExecutor.cpp:609` | same | 0 outside |
-| IWarp, IDistort, SplineWarp, VectorBlur masks | `IWarp.cpp:990`, `IDistort.cpp:703`, `SplineWarp.cpp:2060`, `VectorBlur.cpp:1103` | the node's kernel | 0 outside |
+| IWarp, IDistort, SplineWarp, VectorBlur masks | `IWarp.cpp:990`, `IDistort.cpp:703`, `SplineWarp.cpp:2272`, `VectorBlur.cpp:1103` | the node's kernel | 0 outside |
 | Mask-misses-window identity shortcut | `StagePlan.cpp:653` (`stageMaskMissesWindow`), used at `StagedImageEffect.cpp:825` | n/a | A non-inverted mask that does not reach the window leaves the source unchanged: sound only because the mask reads 0 there |
 | Divisor (the (un)premult-by channel, a channel of the node's own source) | `PassExecutor.cpp:517`, `StagePlan.cpp:1250` | `pixelwrap.slang:105` | 1 outside |
 
@@ -144,6 +144,7 @@ as a band on both CPU and GPU (2.4); under Black it reads as a black pixel does.
 |---|---|---|---|
 | IBlur, IErodeDilate, IDefocus, IWarp Map | `MapPlane` (`MapInput.cpp`: `at`, `tileRange`, `fill`), mode from `MapInput::read` | `iblur.slang`, `ierodedilate.slang`, `idefocus.slang` (`kMapEdgeBlack`), `iwarp.slang` (`kIWarpMapEdgeBlack`), each through `edgePixel` | Stretch: the nearest Map pixel, remapped. Black: `remap(0)`, as a black pixel inside it |
 | STMap, IDistort Map | as IWarp's Map | `stmap.slang` `warpMap` (`kWarpMapEdgeBlack`) | as above |
+| SplineWarp Map | as IWarp's Map | `splinewarp.slang` `splineWarpMapAt` (`kSplineWarpMapEdgeBlack`) | as above; the Map reads one pixel past the window for its gradient |
 | EdgeBlur Map | the edges of the matte over EdgeDetect's RoD, `EdgeBlur.cpp` | IBlur's kernel with the flag set | Black always: the Map is derived inside the node and has no edge of its own to repeat |
 | IDistort UV | `IDistort.cpp` `coordRow` (`readChannelRow` with the mode) | `stmap.slang` `idistort_main`, `uvAt` (`kWarpGpuUVEdgeBlack`, set in `WarpGpu.h`) | Stretch: the nearest UV pixel. Black: 0 |
 | STMap UV and UV alpha | `STMap.cpp` `UVPlane` | `stmap.slang` `stmap_main`, `uvAt`, `uvReadable` (`kWarpGpuUVEdgeBlack`) | Stretch: the nearest UV pixel, the alpha gate included. Black: `outside` |

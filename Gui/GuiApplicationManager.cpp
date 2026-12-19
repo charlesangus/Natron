@@ -2050,6 +2050,7 @@ GuiApplicationManager::getNetworkNodesMenu()
         action->setProperty(kNodesMenuPropPluginMajor, plugin->getMajorVersion());
         action->setProperty(kNodesMenuPropInputKind, TabMenuBridge::dataKindKey(eDataKindNetwork));
         action->setProperty(kNodesMenuPropInputKinds, TabMenuBridge::dataKindKey(eDataKindNetwork));
+        action->setProperty(kNodesMenuPropOutputKind, TabMenuBridge::dataKindKey(eDataKindNetwork));
         action->setProperty(kNodesMenuPropPrimPathKnob, QString());
         action->setProperty(kNodesMenuPropNetworkTargets, targets.join(QLatin1Char(',')));
         QStringList aliases;
@@ -2396,6 +2397,7 @@ GuiApplicationManagerPrivate::addNodesMenuLoopPairActions(QMenu* menu,
             inputKinds.push_back(TabMenuBridge::dataKindKey(inputKind));
         }
         action->setProperty(kNodesMenuPropInputKinds, inputKinds.join(QLatin1Char(',')));
+        action->setProperty(kNodesMenuPropOutputKind, TabMenuBridge::dataKindKey(end->getOutputDataKind()));
         refreshLoopPairActionProperties(action, begin);
         QObject::connect(action, &QAction::triggered, _publicInterface, [this, name]() {
             createLoopPairFromNodesMenu(name);
@@ -2440,6 +2442,7 @@ GuiApplicationManagerPrivate::addNodesMenuPluginAction(QMenu* menu,
             inputKinds.push_back(TabMenuBridge::dataKindKey(eDataKindImage));
         }
         action->setProperty(kNodesMenuPropInputKinds, inputKinds.join(QLatin1Char(',')));
+        action->setProperty(kNodesMenuPropOutputKind, TabMenuBridge::dataKindKey(plugin ? plugin->getOutputDataKind() : eDataKindImage));
     }
     refreshPluginActionProperties(action, plugin);
 

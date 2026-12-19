@@ -26,6 +26,7 @@
 #include "GpuRegionTask.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -77,6 +78,8 @@
 NATRON_NAMESPACE_ENTER
 
 NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+std::atomic<bool> gForceRaster(false);
 
 // Only HostImageMemory's large buffers tell the import cache when they are freed. Smaller ones are
 // plain mallocs and disk-cache images are mapped files, so an import of either cached by address
@@ -380,6 +383,9 @@ struct Member {
     // into outSlot at the task's level. Only that downscale reads it.
     int fullSlot = -1;
     RectI fullRect;
+
+    // What the member's prepareGpu() returned for this run, handed to each of its renderGpu() calls.
+    std::shared_ptr<const void> prepared;
 };
 
 /**
@@ -501,12 +507,22 @@ private:
                 return failed();
             }
         }
+        const Clock::time_point planEnd = Clock::now();
+        {
+            const utilityProfile::Span prepareTimed("gpu_region_prepare");
+            const EffectInstance::RenderRoIRetCode prepared = prepareMembers();
+            if (prepared != EffectInstance::eRenderRoIRetCodeOk) {
+                return (prepared == EffectInstance::eRenderRoIRetCodeFailed) ? failed() : prepared;
+            }
+        }
         const Clock::time_point begin = Clock::now();
         if (_report) {
-            _report->planMs = msBetween(planBegin, begin);
+            _report->planMs = msBetween(planBegin, planEnd);
+            _report->prepareMs = msBetween(planEnd, begin);
             _report->strips = (int)strips.size();
             _report->stripsInFlight = strips.empty() ? 0 : _inFlight;
             _report->overlapStrips = _overlapped;
+            _report->graphicsQueue = _raster;
         }
         {
             const utilityProfile::Span importTimed("gpu_region_import");
@@ -595,6 +611,58 @@ private:
 
         return EffectInstance::eRenderRoIRetCodeOk;
     } // runPlanned
+
+    EffectInstance::RenderRoIRetCode prepareMembers()
+    {
+        for (Member& member : _members) {
+            if (member.identity || !member.effect) {
+                continue;
+            }
+            if (isAborted()) {
+                return EffectInstance::eRenderRoIRetCodeAborted;
+            }
+            GpuPrepareArgs args;
+            args.query = member.query;
+            args.outputRect = renderRectOf(member);
+            args.aborted = stopWhenAborted();
+            args.newComputeContext = [this]() {
+                std::unique_ptr<gpu::GpuRecordContext> recorder;
+                if (!_runtime.newRecordContext(recorder).ok()) {
+                    recorder.reset();
+                }
+
+                return recorder;
+            };
+            std::shared_ptr<const void> prepared;
+            StatusEnum status = eStatusFailed;
+            try {
+                const ContextFrameArgsScope contextScope(member.contextArgs ? member.effect->shared_from_this() : EffectInstancePtr(), member.contextArgs);
+                status = member.effect->prepareGpu(args, &prepared);
+            } catch (const std::exception& e) {
+                fail(member.task, std::string("preparing threw: ") + e.what());
+            } catch (...) {
+                fail(member.task, "preparing threw");
+            }
+            if (status == eStatusOK) {
+                member.prepared = std::move(prepared);
+                continue;
+            }
+            if (_runtime.isLost()) {
+                fail(member.task, "the device was lost while the node prepared its GPU work", FailureKind::DeviceError);
+            } else if (isAborted()) {
+                // A prepare that gives up on the abort reports a failure, which must not cost the frame a CPU fallback.
+                _stoppedByAbort = true;
+            } else if (status == eStatusOutOfMemory) {
+                fail(member.task, "the node ran out of device memory preparing its GPU work", FailureKind::OutOfMemory);
+            } else {
+                fail(member.task, "the node failed to prepare its GPU work");
+            }
+
+            return EffectInstance::eRenderRoIRetCodeFailed;
+        }
+
+        return EffectInstance::eRenderRoIRetCodeOk;
+    }
 
 public:
     enum class FailureKind {
@@ -747,7 +815,6 @@ private:
                               frameArgs ? frameArgs->isFrameVaryingOrAnimated : true,
                               task.key.time,
                               task.key.view,
-                              1.,
                               frameArgs && frameArgs->draftMode,
                               (mipmapLevel == 0) && !(effect && effect->pullsInputsAtScaleOne()));
 
@@ -1195,6 +1262,8 @@ private:
         if (_region.members.empty() || !request) {
             return fail(NodePtr(), "the region has no member or no request");
         }
+        _raster = gForceRaster.load();
+        int rasterTask = _raster ? _region.members.front() : -1;
 
         for (std::size_t i = 0; i < _region.members.size(); ++i) {
             const int taskIndex = _region.members[i];
@@ -1281,6 +1350,10 @@ private:
 
                 member.query = plane.query;
                 member.contextArgs = contextArgs;
+                if (!_raster && effect->gpuRecordsDraws(member.query)) {
+                    _raster = true;
+                    rasterTask = taskIndex;
+                }
                 Slot out;
                 out.layout = layoutOf(task, plane.plane, task.renderedRoI, task.key.mipmapLevel);
                 if (fullScale) {
@@ -1315,6 +1388,10 @@ private:
                 member.outSlot = (int)_slots.size() - 1;
                 addMember((int)i, member);
             }
+        }
+
+        if (_raster && !_runtime.device().info().rasterFloatBlend) {
+            return fail(rasterTask, "the node records draws, which the device cannot blend");
         }
 
         // Reads are marked once every slot exists, as an identity member reads through to the slot it shares.
@@ -1595,6 +1672,7 @@ private:
             }
             gpu::StreamOptions options;
             options.handoff = gpu::ComputeHandoff::Record;
+            options.family = handoffFamily();
             if (_queries && (_uploadQuery[s] >= 0)) {
                 options.timestampPool = _queries;
                 options.timestampQuery = queryOf(0, _uploadQuery[s]);
@@ -1662,7 +1740,7 @@ private:
         _segmentTimed = false;
         const std::uint32_t count = (std::uint32_t)_members.size() + 2;
         if (!_segmentQueries) {
-            if (!_runtime.transfer().timestampsSupported()) {
+            if (!_runtime.transfer().timestampsSupported(handoffFamily())) {
                 return;
             }
             VkQueryPoolCreateInfo info { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
@@ -2132,6 +2210,7 @@ private:
             }
             gpu::StreamOptions options;
             options.handoff = gpu::ComputeHandoff::Record;
+            options.family = handoffFamily();
             options.waits = std::span<const gpu::TimelineValue>(&_segments[(std::size_t)slot.downloadSegment].done, 1);
             if (_queries && (_downloadQuery[s] >= 0)) {
                 options.timestampPool = _queries;
@@ -2274,11 +2353,21 @@ private:
         return segment.members.empty() ? firstMemberTask() : _members[segment.members.front()].task;
     }
 
+    gpu::GpuStatus newRecordContext(std::unique_ptr<gpu::GpuRecordContext>& out)
+    {
+        return _raster ? _runtime.newRasterRecordContext(out) : _runtime.newRecordContext(out);
+    }
+
+    gpu::HandoffFamily handoffFamily() const
+    {
+        return _raster ? gpu::HandoffFamily::Graphics : gpu::HandoffFamily::Compute;
+    }
+
     bool openSegment()
     {
         _segments.emplace_back();
         Segment& segment = _segments.back();
-        const gpu::GpuStatus status = _runtime.newRecordContext(segment.recorder);
+        const gpu::GpuStatus status = newRecordContext(segment.recorder);
         if (!status) {
             return failGpu(firstMemberTask(), "cannot record device work", status);
         }
@@ -2393,6 +2482,7 @@ private:
                 args.query = member.query;
                 args.outputRect = renderRectOf(member);
                 args.refinement = refinementOf(member);
+                args.prepared = member.prepared;
                 if (!setInputs(member, &args)) {
                     fail(member.task, "an input is not on the device");
 
@@ -2976,7 +3066,8 @@ private:
             return;
         }
         const gpu::GpuDevice& device = _runtime.device();
-        const bool downloadsStayReadable = device.queueFamily(gpu::QueueKind::Download) == device.queueFamily(gpu::QueueKind::Compute);
+        const gpu::QueueKind recordQueue = _raster ? gpu::QueueKind::Graphics : gpu::QueueKind::Compute;
+        const bool downloadsStayReadable = device.queueFamily(gpu::QueueKind::Download) == device.queueFamily(recordQueue);
         std::vector<std::pair<double, int>> candidates;
         for (std::size_t m = 0; m < _members.size(); ++m) {
             if (!isCachedOutput((int)m)) {
@@ -3143,6 +3234,7 @@ private:
             }
             gpu::StreamOptions options;
             options.handoff = flight ? gpu::ComputeHandoff::Record : gpu::ComputeHandoff::Submit;
+            options.family = handoffFamily();
             if (_queries && (_uploadQuery[s] >= 0)) {
                 options.timestampPool = _queries;
                 options.timestampQuery = queryOf(index, _uploadQuery[s]);
@@ -3236,6 +3328,7 @@ private:
             args.query = member.query;
             args.outputRect = rect;
             args.refinement = refinementOf(member);
+            args.prepared = member.prepared;
             if (!setInputs(member, &args)) {
                 fail(member.task, "a strip of its input is not on the device");
 
@@ -3283,7 +3376,7 @@ private:
         std::unique_ptr<gpu::GpuRecordContext> recorder;
         std::vector<int> segment;
 
-        const gpu::GpuStatus status = _runtime.newRecordContext(recorder);
+        const gpu::GpuStatus status = newRecordContext(recorder);
         if (!status) {
             failGpu(firstMemberTask(), "cannot record device work", status);
 
@@ -3363,6 +3456,7 @@ private:
             }
             gpu::StreamOptions options;
             options.handoff = flight ? gpu::ComputeHandoff::Record : gpu::ComputeHandoff::Submit;
+            options.family = handoffFamily();
             if (flight) {
                 options.waits = std::span<const gpu::TimelineValue>(&flight->computeDone, 1);
             }
@@ -3418,7 +3512,8 @@ private:
     {
         const gpu::GpuDeviceInfo& info = _runtime.device().info();
 
-        return _allowPipeline && gpuStripPipeliningAllowed(info.pushDescriptor, info.transferSharesComputeQueue);
+        // gpuStripPipeliningAllowed() reasons about the transfer and compute queues, not the graphics queue.
+        return _allowPipeline && !_raster && gpuStripPipeliningAllowed(info.pushDescriptor, info.transferSharesComputeQueue);
     }
 
     std::uint32_t queryOf(std::size_t strip,
@@ -3450,7 +3545,7 @@ private:
                        bool timeMembers)
     {
         gpu::GpuDevice& device = _runtime.device();
-        if (!_runtime.transfer().timestampsSupported()) {
+        if (!_runtime.transfer().timestampsSupported(handoffFamily())) {
             return true;
         }
         int pairs = 1;
@@ -3489,7 +3584,7 @@ private:
             // The queries are written from both queues, so without host resets they are reset on the device, and
             // waited for, before any strip starts.
             std::unique_ptr<gpu::GpuRecordContext> reset;
-            resetStatus = _runtime.newRecordContext(reset);
+            resetStatus = newRecordContext(reset);
             if (resetStatus) {
                 reset->resetQueries(_queries, 0, info.queryCount);
                 resetStatus = _runtime.note(reset->submitAndWait(30'000'000'000ull, stopWhenAborted()));
@@ -3522,7 +3617,7 @@ private:
                                                  StripInFlight* flight,
                                                  const std::vector<gpu::TimelineValue>& uploads)
     {
-        const gpu::GpuStatus created = _runtime.newRecordContext(flight->recorder);
+        const gpu::GpuStatus created = newRecordContext(flight->recorder);
         if (!created) {
             failGpu(firstMemberTask(), "cannot record device work", created);
 
@@ -4096,6 +4191,8 @@ private:
     RenderScheduler::RegionReport* _report;
     const int _forcedRows;
     const bool _allowPipeline;
+    // Some member records draws, so every context of the region records on the graphics queue.
+    bool _raster = false;
     int _stripRows = 0;
     int _inFlight = 1;
     bool _overlapped = false;
@@ -4463,6 +4560,7 @@ runGpuRegion(const FrameRenderContextPtr& context,
     }
 #endif
 
+    report->graphicsQueue = false;
     report->cpuFallback = reason;
     report->retries = retries;
     if (stats) {
@@ -4471,6 +4569,12 @@ runGpuRegion(const FrameRenderContextPtr& context,
     logRegion(node, QString::fromUtf8("GPU region rendered on the CPU (%1): %2").arg(QString::fromUtf8(reason), QString::fromUtf8(detail.c_str())));
 
     return renderMembersOnCpu(context, graph, region, leaseCpu, runtime, rootPlanes, report);
+}
+
+void
+setGpuRegionForceRasterForTests(bool force)
+{
+    gForceRaster.store(force);
 }
 
 std::shared_ptr<void>

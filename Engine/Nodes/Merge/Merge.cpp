@@ -318,7 +318,7 @@ void
 NativeMergeOp::createKnobs(KnobHolder* holder,
                            const KnobPagePtr& page)
 {
-    // The panel's rows: B Layers and B's alpha; A Layers and A's alpha; Operation; Set BBox,
+    // The panel's rows: B Layers and B's alpha; A Layers and A's alpha; Operation; Set Bbox,
     // Metadata From and Range From; each group under a separator. The host's mask and mix rows
     // follow under their own separator.
     KnobChannelSetPtr layersKnob = AppManager::createKnob<KnobChannelSet>(holder, EffectInstance::tr("B Layers").toStdString());
@@ -398,7 +398,7 @@ NativeMergeOp::createKnobs(KnobHolder* holder,
 
     addSeparator(holder, page, "operationSeparator");
 
-    KnobChoicePtr setBBoxKnob = AppManager::createKnob<KnobChoice>(holder, EffectInstance::tr("Set BBox").toStdString());
+    KnobChoicePtr setBBoxKnob = AppManager::createKnob<KnobChoice>(holder, EffectInstance::tr("Set Bbox").toStdString());
     setBBoxKnob->setName(kNativeMergeParamSetBBox);
     setBBoxKnob->setHintToolTip(EffectInstance::tr("The output's region of definition.").toStdString());
     {

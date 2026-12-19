@@ -77,8 +77,28 @@ struct KernelCutoutParams {
 
 static_assert(sizeof(KernelCutoutParams) == 128, "KernelCutoutParams must match CutoutParams");
 
-// Mirrors CutoutFrame in Kernels/RasterCutout.slang, whose comments say what each field holds. Each position
-// and step takes four floats, the fourth holding the field after it.
+// Mirrors RasterPointsParams in Kernels/RasterPoint.slang, whose comments say what each field holds.
+struct KernelRasterPointsParams {
+    float viewProjection[4][4];
+    float jitter[2];
+    float time;
+    std::uint32_t firstPoint;
+    std::uint32_t size[2];
+    std::uint32_t instancesLow;
+    std::uint32_t instancesHigh;
+    std::uint32_t firstInstance;
+    std::uint32_t cutouts;
+    std::uint32_t unused[2];
+    std::uint32_t hitTablesLow;
+    std::uint32_t hitTablesHigh;
+    std::int32_t origin[2];
+};
+
+static_assert(sizeof(KernelRasterPointsParams) == 128, "KernelRasterPointsParams must match RasterPointsParams");
+
+// Mirrors CutoutFrame in Kernels/RasterCutout.slang and Kernels/RasterPointsAdditive.slang, whose comments say what
+// each field holds; only the second reads count and batchRow. Each position and step takes four floats, the fourth
+// holding the field after it.
 struct KernelCutoutFrame {
     float nearAtCentre[3];
     float jitterX;
@@ -89,9 +109,9 @@ struct KernelCutoutFrame {
     float farAtCentre[3];
     std::int32_t windowHeight;
     float farPerX[3];
-    std::uint32_t padding0;
+    std::uint32_t count;
     float farPerY[3];
-    std::uint32_t padding1;
+    std::int32_t batchRow;
     float pixelFootprint[4];
 };
 
@@ -123,6 +143,64 @@ struct KernelRasterHitsParams {
 };
 
 static_assert(sizeof(KernelRasterHitsParams) == 128, "KernelRasterHitsParams must match RasterHitsParams");
+
+// Mirrors RasterShadeFrame in Kernels/RasterShadeAccumulate.slang, whose comments say what each field holds. Each
+// position is a float3 with the scalar after it in the same 16 bytes.
+struct KernelRasterShadeFrame {
+    float nearAtCentre[3];
+    float time;
+    float nearPerX[3];
+    float weight;
+    float nearPerY[3];
+    float jitterX;
+    float farAtCentre[3];
+    float jitterY;
+    float farPerX[3];
+    float viewZAtNear;
+    float farPerY[3];
+    float viewZAtFar;
+    float projection[4];
+    float pixelFootprint[4];
+    std::uint32_t clearValue[4];
+    std::int32_t window[4];
+    std::uint32_t scene[4];
+    std::uint32_t picks[4];
+    std::uint32_t pickPlanes[4];
+    std::uint32_t pickMisses[4];
+};
+
+static_assert(sizeof(KernelRasterShadeFrame) == 224, "KernelRasterShadeFrame must match RasterShadeFrame");
+
+// Mirror kImageFloatTexels and kImageLevels in Kernels/UtilityTypes.slang: the flag of an image record's levels word
+// for an image stored float, and the bits that count its levels.
+const std::uint32_t kKernelImageFloatTexels = 0x80000000u;
+const std::uint32_t kKernelImageLevels = 0xffffu;
+
+// Mirror kFrameBackground and kFrameConstantPlate in Kernels/RasterShadeAccumulate.slang.
+const std::uint32_t kKernelRasterShadeBackground = 1;
+const std::uint32_t kKernelRasterShadeConstantPlate = 2;
+
+// Mirrors RasterShadeParams in Kernels/RasterShadeAccumulate.slang.
+struct KernelRasterShadeParams {
+    std::int32_t tileX;
+    std::int32_t tileY;
+    std::int32_t tileWidth;
+    std::int32_t tileHeight;
+    std::uint32_t filmWidth;
+    std::uint32_t filmRows;
+    std::int32_t filmY;
+    std::uint32_t writes;
+    std::uint32_t layers;
+};
+
+static_assert(sizeof(KernelRasterShadeParams) == 36, "KernelRasterShadeParams must match RasterShadeParams");
+
+// Mirrors kMaxLayers in Kernels/RasterShadeAccumulate.slang.
+const std::uint32_t kKernelRasterShadeMaxLayers = 8;
+
+// Mirror kWritesFilm and kWritesPicks in Kernels/RasterShadeAccumulate.slang.
+const std::uint32_t kKernelRasterShadeWritesFilm = 1;
+const std::uint32_t kKernelRasterShadeWritesPicks = 2;
 
 // Mirrors RayGenParams in Kernels/RayGen.slang, where each position is a float3 with the scalar after
 // it in the same 16 bytes.
@@ -166,10 +244,21 @@ struct KernelShadeParams {
     // The bounce shaded, 0 for camera rays; the bounces the frame traces; the most by reflection and by
     // refraction.
     std::uint32_t bounce[4];
-    // The camera rays aovOut holds, the light group planes after its AOVs, and the plane of what surfaces
-    // show themselves, or kKernelNoLightGroup.
+    // The camera rays aovOut holds, the light group planes after its AOVs, the plane of what surfaces
+    // show themselves, or kKernelNoLightGroup, and the kKernelShade flags.
     std::uint32_t aovLayout[4];
+    // First nonzero for a deep frame, whose camera rays go on through the surfaces that do not end them; second
+    // nonzero when its bins hold opacity only, so that its rays sample no lights and bounce off nothing. A nonzero
+    // third adds two floats per camera ray after the light group planes: the primId and instanceId of the hit, as
+    // the bits of an int, which a deep frame's fragments take.
+    std::uint32_t deep[4];
 };
+
+// Mirror kShadeConstantProject3D and kShadeHideDomes in Kernels/ShadeSurface.slang: the bits of
+// KernelShadeParams::aovLayout[3]. The second hides the domes from the misses of paths that have only gone
+// straight on from the camera, for WavefrontFrame::domeCameraVisibility off.
+const std::uint32_t kKernelShadeConstantProject3D = 1;
+const std::uint32_t kKernelShadeHideDomes = 2;
 
 static_assert(sizeof(KernelShadeParams) <= 128, "KernelShadeParams must fit the 128 bytes of push constants every device has");
 
@@ -186,6 +275,9 @@ const std::uint32_t kKernelAovUv = 9;
 const std::uint32_t kKernelAovSt = 10;
 const std::uint32_t kKernelAovMotionFwd = 11;
 const std::uint32_t kKernelAovMotionBwd = 12;
+// The ids, which only the fragments of a deep frame carry, as the bits of an int.
+const std::uint32_t kKernelAovPrimId = 13;
+const std::uint32_t kKernelAovInstanceId = 14;
 const std::uint32_t kKernelAovAlbedo = 15;
 const std::uint32_t kKernelAovCoverage = 16;
 const std::uint32_t kKernelAovPrimvar = 17;
@@ -216,7 +308,8 @@ const std::size_t kKernelShadowLobeWords = 8;
 inline std::size_t
 kernelDataAovComponents(std::uint32_t aov)
 {
-    if (aov == kKernelAovZlinear || aov == kKernelAovZdistance || aov == kKernelAovCoverage || ((kKernelCryptoAovs >> aov) & 1u)) {
+    if (aov == kKernelAovZlinear || aov == kKernelAovZdistance || aov == kKernelAovCoverage || aov == kKernelAovPrimId || aov == kKernelAovInstanceId
+        || ((kKernelCryptoAovs >> aov) & 1u)) {
         return 1;
     }
     if (aov == kKernelAovUv || aov == kKernelAovSt || aov == kKernelAovMotionFwd || aov == kKernelAovMotionBwd) {
@@ -289,6 +382,56 @@ struct KernelCryptomatteParams {
     std::uint32_t padding;
 };
 
+// kHeaderFloats and kBaseFloats in Kernels/DeepBins.slang: the floats of a pixel's deep header and the base floats of
+// each of its bins, then the colour's three unless the bins are opacity-only, which the floats of the bound AOVs
+// follow, laid out as aovStart() in Kernels/AovData.slang does for one ray: the AOVs of
+// KernelDeepBinsParams::binAovs, then three floats for each light group.
+const std::uint32_t kKernelDeepHeaderFloats = 3;
+const std::uint32_t kKernelDeepBaseFloats = 5;
+const std::uint32_t kKernelDeepColorFloats = 3;
+// Where a bin keeps the sum of its fragments' weight times depth, their weight and weight times the alpha they show,
+// then weight times each channel of the colour they show, and where a pixel's header keeps the weight of all its
+// samples and its bins in use. What a fragment shows is scaled by the transmittance of its sample's fragments in
+// front of it, so the bins' sums add up to the pixel's flat colour and alpha.
+const std::uint32_t kKernelDeepZSum = 0;
+const std::uint32_t kKernelDeepWeightSum = 1;
+const std::uint32_t kKernelDeepAlpha = 2;
+const std::uint32_t kKernelDeepColor = 5;
+const std::uint32_t kKernelDeepPixelWeight = 0;
+const std::uint32_t kKernelDeepBinsUsed = 1;
+
+// Mirrors DeepBinsParams in Kernels/DeepBins.slang.
+struct KernelDeepBinsParams {
+    std::uint32_t count;
+    std::uint32_t bounce;
+    std::uint32_t continues;
+    std::uint32_t tileX;
+    std::uint32_t tileY;
+    std::uint32_t tileWidth;
+    std::uint32_t filmWidth;
+    std::uint32_t filmHeight;
+    std::uint32_t slotCount;
+    std::uint32_t sampleTag;
+    float mergeDistance;
+    // The AOVs aovOut holds, as KernelShadeParams::aovs does, and how many light group planes follow them; ids:
+    // nonzero when the primId and instanceId of each hit follow those; aovRays: the camera rays it holds.
+    std::uint32_t aovs;
+    std::uint32_t lightGroups;
+    std::uint32_t ids;
+    std::uint32_t aovRays;
+    // The AOVs each bin carries: those of aovs but the Cryptomatte ones, and the id bits when ids is set. Its floats
+    // follow the bin's base floats, binAovFloats of them with the light groups. closestAovs: of those,
+    // the ones whose value a merged bin takes from its heavier contributor rather than adding weighted.
+    std::uint32_t binAovs;
+    std::uint32_t closestAovs;
+    std::uint32_t binAovFloats;
+    // Nonzero when the batch's slots are its pixels and colorTotal, which the CPU entry point leaves unbound,
+    // takes each later bounce's colour, so that a bounce's colour is its own for the fragments.
+    std::uint32_t accumulate;
+    // The floats of colour each bin keeps: kKernelDeepColorFloats, or 0 for an opacity-only frame.
+    std::uint32_t colorFloats;
+};
+
 // Mirrors ResolveParams in Kernels/ResolveHits.slang.
 struct KernelResolveParams {
     float pixelFootprint[4];
@@ -346,8 +489,11 @@ struct KernelGeometryRecord {
     std::uint32_t cryptoObject;
     std::uint32_t cryptoMaterial;
     std::uint32_t cryptoAsset;
-    std::uint32_t padding;
+    std::uint32_t kind;
 };
+
+const std::uint32_t kKernelGeometryTriangles = 0;
+const std::uint32_t kKernelGeometryPoints = 1;
 
 const std::uint32_t kKernelStBindingNone = 0xffffffffu;
 const std::uint32_t kKernelNormalBindingNone = 0xffffffffu;
@@ -418,7 +564,7 @@ enum KernelTableSlot : std::uint32_t {
 };
 
 // kRayArrays in Kernels/UtilityTypes.slang: the float arrays of a ray batch.
-const std::size_t kKernelRayArrays = 9;
+const std::size_t kKernelRayArrays = 11;
 // kNoMotion and kMotionRowsPerStep in Kernels/UtilityTypes.slang.
 const std::uint32_t kKernelNoMotion = 0xffffffffu;
 const std::uint32_t kKernelMotionRowsPerStep = 4;
@@ -460,10 +606,13 @@ struct KernelShadeBuffers {
     std::size_t materialCount = 0;
     const KernelTextureBinding* textureBindings = nullptr;
     std::size_t textureBindingCount = 0;
-    const std::uint32_t* images = nullptr; // four per image: width, height, levels, first texel
+    // Four per image: width, height, levels with kKernelImageFloatTexels set for an image stored float, and the
+    // 8-byte unit of texels its full-size level starts at.
+    const std::uint32_t* images = nullptr;
     std::size_t imageCount = 0;
-    const float* texels = nullptr; // four per texel
-    std::size_t texelCount = 0;
+    // Half-float RGBA texels of 8 bytes, or float RGBA of 16 for an image stored float.
+    const unsigned char* texels = nullptr;
+    std::size_t texelBytes = 0;
     const KernelProjectionRecord* projections = nullptr;
     std::size_t projectionCount = 0;
     const float* points = nullptr; // four per point
@@ -507,14 +656,47 @@ struct KernelShadeBuffers {
     KernelPathState* nextPaths = nullptr;
 };
 
+// Mirrors PointPixelsParams in Kernels/PointPixels.slang.
+struct KernelPointPixelsParams {
+    // The rays, the screen positions each candidate has, the kKernelPointPixels flags, and the base-2 logarithm of
+    // a cell's size in pixels.
+    std::uint32_t counts[4];
+    // The frame's window: x, y, width, height.
+    std::int32_t window[4];
+    // The tile the rays cover: x, y, width, height.
+    std::int32_t tile[4];
+    // As KernelResolveParams has it.
+    float pixelFootprint[4];
+};
+
+const std::uint32_t kKernelPointPixelsAdditive = 1;
+// Materials may leave holes, where a point is not drawn.
+const std::uint32_t kKernelPointPixelsHoles = 2;
+
+// What PointPixels reads besides the scene's tables, as WavefrontPointPixels holds it.
+struct KernelPointPixelsBuffers {
+    const float* rays = nullptr; // kKernelRayArrays arrays
+    float* hitSurface = nullptr; // three arrays
+    std::uint32_t* hitIds = nullptr; // three arrays
+    const std::uint32_t* candidates = nullptr; // four words each
+    std::size_t candidateCount = 0;
+    const float* screens = nullptr; // two floats each
+    std::size_t screenCount = 0;
+    const std::uint32_t* pixelOffsets = nullptr;
+    std::size_t pixelOffsetCount = 0;
+    const std::uint32_t* pixelCandidates = nullptr;
+    std::size_t pixelCandidateCount = 0;
+    float* additiveColor = nullptr; // four per ray, for additive points alone
+};
+
 // The per-batch buffers ResolveHits reads and writes besides the scene's tables, count rays each.
 struct KernelResolveBuffers {
-    const float* rays = nullptr; // nine arrays
+    const float* rays = nullptr; // kKernelRayArrays arrays
     float* hitSurface = nullptr; // three arrays
     std::uint32_t* hitIds = nullptr; // three arrays
     const float* nextHitSurface = nullptr;
     const std::uint32_t* nextHitIds = nullptr;
-    float* retrace = nullptr; // nine arrays
+    float* retrace = nullptr; // kKernelRayArrays arrays
     // Shadow rays only: the verdict, the light of each ray, and its contribution of four floats, which
     // transmissive surfaces dim.
     std::uint32_t* blocked = nullptr;
@@ -553,6 +735,11 @@ void runRayGenUvKernel(const KernelRayGenParams& params,
 void runShadeSurfaceKernel(const KernelShadeParams& params,
                            const KernelShadeBuffers& buffers);
 
+// Runs the C++ build of PointPixels.slang over params.counts[0] camera rays of one tile. MT-safe.
+void runPointPixelsKernel(const KernelPointPixelsParams& params,
+                          const KernelShadeBuffers& tables,
+                          const KernelPointPixelsBuffers& buffers);
+
 /**
  * @brief Runs the C++ build of ResolveHits.slang over params.count rays, reading the scene from the
  * tables of buffers. MT-safe.
@@ -585,6 +772,28 @@ void runCryptomatteKernel(const KernelCryptomatteParams& params,
                           const std::uint32_t* ids,
                           std::uint32_t* slotTable,
                           float* totals);
+
+/**
+ * @brief Runs the C++ build of DeepBins.slang over the params.count rays of one bounce of a deep frame, after the
+ * bounce was shaded: records each camera ray's hit as a fragment in the bins of its pixel, bins being
+ * params.slotCount bins of kKernelDeepBaseFloats + params.colorFloats + params.binAovFloats floats behind a kKernelDeepHeaderFloats header for every pixel of
+ * the film. nextPaths is read and written when params.continues is set. aovOut is the shading's, of aovOutFloats
+ * floats, whose lighting AOVs and light groups the kernel takes into the bins and clears. MT-safe for tiles that do
+ * not overlap.
+ **/
+void runDeepBinsKernel(const KernelDeepBinsParams& params,
+                       const float* rays,
+                       const float* hitSurface,
+                       const std::uint32_t* hitIds,
+                       const float* colorOut,
+                       const std::uint32_t* paths,
+                       const float* nextRays,
+                       std::uint32_t* nextPaths,
+                       const float* weights,
+                       const float* cameraRows,
+                       float* bins,
+                       float* aovOut,
+                       std::size_t aovOutFloats);
 
 NATRON_NAMESPACE_EXIT
 

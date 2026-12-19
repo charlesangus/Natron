@@ -43,7 +43,7 @@
 
 #define kMapInputLabel "Map"
 #define kMapInputParamChannel "mapChannel"
-#define kMapInputParamInvert "mapInvert"
+#define kMapInputParamInvert "invertMap"
 #define kMapInputParamResponse "mapResponse"
 #define kMapInputParamResponseLinear "linear"
 #define kMapInputParamResponseSmooth "smooth"
@@ -194,9 +194,9 @@ public:
 
     /**
      * @brief Adds the Map's channel, invert, response and gamma knobs to page, the response and
-     * gamma tooltips from hints.
+     * gamma tooltips from hints. With a group, the knobs go in it rather than directly on page.
      **/
-    void createKnobs(KnobHolder* holder, const KnobPagePtr& page, const MapKnobHints& hints = kMapSizeKnobHints);
+    void createKnobs(KnobHolder* holder, const KnobPagePtr& page, const MapKnobHints& hints = kMapSizeKnobHints, const KnobGroupPtr& group = KnobGroupPtr());
 
     void declareLayerKnob(const NodePtr& node, int inputNb) const;
 

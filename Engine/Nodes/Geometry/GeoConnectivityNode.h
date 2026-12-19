@@ -41,7 +41,7 @@
 #define kGeoConnectivityParamAttributeType "attributeType"
 #define kGeoConnectivityParamPrefix "prefix"
 #define kGeoConnectivityParamUseUVConnectivity "useUVConnectivity"
-#define kGeoConnectivityParamUVAttribute "uvAttribute"
+#define kGeoConnectivityParamUVAttribute "UVAttribute"
 #define kGeoConnectivityParamPrimitiveConnection "primitiveConnection"
 
 NATRON_NAMESPACE_ENTER

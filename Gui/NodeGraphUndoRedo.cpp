@@ -146,6 +146,7 @@ AddMultipleNodesCommand::AddMultipleNodesCommand(NodeGraph* graph,
     for (std::list<NodeGuiPtr> ::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
         _nodes.push_back(*it);
     }
+    setText(tr("Add node"));
 }
 
 AddMultipleNodesCommand::AddMultipleNodesCommand(NodeGraph* graph,
@@ -159,6 +160,7 @@ AddMultipleNodesCommand::AddMultipleNodesCommand(NodeGraph* graph,
     , _creationAutoSaves(false)
 {
     _nodes.push_back(node);
+    setText(tr("Add node"));
 }
 
 namespace {
@@ -212,7 +214,6 @@ AddMultipleNodesCommand::~AddMultipleNodesCommand()
             }
         }
     }
-    setText( tr("Add node") );
 }
 
 void
@@ -584,6 +585,30 @@ ConnectCommand::ConnectCommand(NodeGraph* graph,
     }
 }
 
+ConnectCommand::ConnectCommand(NodeGraph* graph,
+                               const NodeGuiPtr& dst,
+                               int inputNb,
+                               const NodeGuiPtr& oldSrc,
+                               const NodeGuiPtr& newSrc,
+                               QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _oldSrc(oldSrc)
+    , _newSrc(newSrc)
+    , _dst(dst)
+    , _graph(graph)
+    , _inputNb(inputNb)
+{
+    assert(dst);
+    if (newSrc) {
+        setText(tr("Connect %1 to %2")
+                    .arg(QString::fromUtf8(dst->getNode()->getLabel().c_str()))
+                    .arg(QString::fromUtf8(newSrc->getNode()->getLabel().c_str())));
+    } else {
+        setText(tr("Disconnect %1")
+                    .arg(QString::fromUtf8(dst->getNode()->getLabel().c_str())));
+    }
+}
+
 void
 ConnectCommand::undo()
 {
@@ -925,6 +950,90 @@ PortWireCommand::setPort(const ConnectorHit& port)
     _port = port;
     _connect.reset();
     redo();
+}
+
+ClassicWireCommand::ClassicWireCommand(NodeGraph* graph,
+                                       const NodeGuiPtr& source,
+                                       const NodeGuiPtr& dst,
+                                       int inputNb,
+                                       QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _graph(graph)
+    , _source(source)
+    , _dst(dst)
+    , _inputNb(inputNb)
+    , _connect()
+    , _done(false)
+{
+    assert(source && dst);
+    setText(tr("Connect %1 to %2")
+                .arg(QString::fromUtf8(dst->getNode()->getLabel().c_str()))
+                .arg(QString::fromUtf8(source->getNode()->getLabel().c_str())));
+}
+
+ClassicWireCommand::~ClassicWireCommand()
+{
+}
+
+void
+ClassicWireCommand::undo()
+{
+    if (_connect) {
+        _connect->undo();
+        if (_connect->isObsolete()) {
+            setObsolete(true);
+        }
+    }
+    _done = false;
+}
+
+void
+ClassicWireCommand::redo()
+{
+    NodeGuiPtr source = _source.lock();
+    NodeGuiPtr dst = _dst.lock();
+    if (!source || !dst) {
+        setObsolete(true);
+
+        return;
+    }
+    if (!_connect) {
+        _connect.reset(new ConnectCommand(_graph, dst, _inputNb, NodeGuiPtr(), source));
+    }
+    _connect->redo();
+    // ConnectCommand leaves a refused connection unmade without saying so.
+    if (_connect->isObsolete() || (dst->getNode()->getInput(_inputNb) != source->getNode())) {
+        setObsolete(true);
+
+        return;
+    }
+    _done = true;
+}
+
+bool
+ClassicWireCommand::setInput(int inputNb)
+{
+    if (!_done) {
+        _inputNb = inputNb;
+        _connect.reset();
+
+        return true;
+    }
+    const int previous = _inputNb;
+    undo();
+    _inputNb = inputNb;
+    _connect.reset();
+    redo();
+    if (_done) {
+        return true;
+    }
+    // Back on the input it held, the command is live again rather than obsolete.
+    setObsolete(false);
+    _inputNb = previous;
+    _connect.reset();
+    redo();
+
+    return false;
 }
 
 KissConnectCommand::KissConnectCommand(NodeGraph* graph,
@@ -1856,6 +1965,53 @@ RenameNodeUndoRedoCommand::redo()
         return;
     }
     node->setName(_newName);
+}
+
+TemplateDisplayUndoRedoCommand::TemplateDisplayUndoRedoCommand(const NodeCollectionPtr& group,
+                                                               const NodePtr& newTemplate,
+                                                               const NodesList& previous)
+    : QUndoCommand()
+    , _group(group)
+    , _newTemplate(newTemplate)
+    , _previous(previous.begin(), previous.end())
+{
+    setText(tr("Template display"));
+}
+
+TemplateDisplayUndoRedoCommand::~TemplateDisplayUndoRedoCommand()
+{
+}
+
+void
+TemplateDisplayUndoRedoCommand::undo()
+{
+    NodeCollectionPtr group = _group.lock();
+
+    if (!group) {
+        setObsolete(true);
+
+        return;
+    }
+    group->setTemplateNode(NodePtr());
+    for (const NodeWPtr& weak : _previous) {
+        NodePtr node = weak.lock();
+        if (node) {
+            node->setTemplateDisplayValue(true);
+        }
+    }
+}
+
+void
+TemplateDisplayUndoRedoCommand::redo()
+{
+    NodeCollectionPtr group = _group.lock();
+
+    if (!group) {
+        setObsolete(true);
+
+        return;
+    }
+    group->setTemplateNode(_newTemplate.lock());
 }
 
 static void

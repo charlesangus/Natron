@@ -1,6 +1,7 @@
 import pixelwrap;
 import coordmap;
 import resamplecore;
+import mapremap;
 import edgesample;
 
 // SplineWarp::renderOp per pixel, SplineWarpField::getRow() included. The wrap's push block
@@ -9,11 +10,12 @@ import edgesample;
 // the geometry of sampleBuf; fieldBuf holds the
 // tables SplineWarpField::getGpuTables() builds, after a table of the fields to average with
 // motion blur; sampleBuf holds the image sampled: the Source cropped to its format, or the
-// cookie mask itself. SplineWarpGpuParams in
+// cookie mask itself; mapBuf holds the Map's pixels. SplineWarpGpuParams in
 // Engine/Nodes/Transform/SplineWarp/SplineWarpGpu.h mirrors the block's words.
 
 [[vk::binding(4, 0)]] StructuredBuffer<uint> fieldBuf;
 [[vk::binding(5, 0)]] StructuredBuffer<float> sampleBuf;
+[[vk::binding(6, 0)]] StructuredBuffer<float> mapBuf;
 
 static const uint kSplineWarpClamp = 1;
 static const uint kSplineWarpEdgeBlack = 2;
@@ -21,10 +23,28 @@ static const uint kSplineWarpJacobian = 4;
 static const uint kSplineWarpSample = 8;
 static const uint kSplineWarpField = 16;
 static const uint kSplineWarpFeathers = 32;
+static const uint kSplineWarpMapConnected = 64;
+static const uint kSplineWarpMapRead = 128;
+static const uint kSplineWarpMapInvert = 256;
+static const uint kSplineWarpMapSmooth = 512;
+static const uint kSplineWarpMapEdgeBlack = 1024;
 
 // Words per grid point and per window column or row in fieldBuf.
 static const uint kNodeWords = 8;
 static const uint kLineWords = 3;
+
+struct SplineWarpMap
+{
+    uint offset;
+    uint stride;
+    int x1;
+    int y1;
+    int x2;
+    int y2;
+    uint comps;
+    int component;
+    float exponent;
+}
 
 struct SplineWarpParams
 {
@@ -48,12 +68,13 @@ struct SplineWarpParams
     int sampleX2;
     int sampleY2;
     uint sampleNComps;
+    SplineWarpMap map;
 }
 
 SplineWarpParams splineWarpLoad(StructuredBuffer<uint> params)
 {
     SplineWarpParams s;
-    s.spec = loadFilterSpec(params, 0, 20);
+    s.spec = loadFilterSpec(params, 0, 29);
     s.flags = params[1];
     s.x1 = int(params[2]);
     s.y1 = int(params[3]);
@@ -73,6 +94,15 @@ SplineWarpParams splineWarpLoad(StructuredBuffer<uint> params)
     s.sampleX2 = int(params[17]);
     s.sampleY2 = int(params[18]);
     s.sampleNComps = params[19];
+    s.map.offset = params[20];
+    s.map.stride = params[21];
+    s.map.x1 = int(params[22]);
+    s.map.y1 = int(params[23]);
+    s.map.x2 = int(params[24]);
+    s.map.y2 = int(params[25]);
+    s.map.comps = params[26];
+    s.map.component = int(params[27]);
+    s.map.exponent = asfloat(params[28]);
     return s;
 }
 
@@ -158,6 +188,77 @@ void fieldAt(SplineWarpParams s, int2 p, out float2 coord, out float4 J)
     }
 }
 
+// The remapped Map value at p, as MapInput::read() fills the CPU's plane: a black pixel, remapped
+// and inverted like any other, when its channel is not read, and off the Map's pixels a black
+// pixel under the Map's Black edge mode or its nearest pixel under Stretch.
+float splineWarpMapAt(SplineWarpParams s, int2 p)
+{
+    float raw = 0.0;
+    int2 q;
+    if ((s.flags & kSplineWarpMapRead) != 0 && s.map.component >= 0
+        && edgePixel(p, int4(s.map.x1, s.map.y1, s.map.x2, s.map.y2), edgeModeFromFlags(s.flags, kSplineWarpMapEdgeBlack), q))
+        raw = mapBuf[s.map.offset + uint(q.y - s.map.y1) * s.map.stride + uint(q.x - s.map.x1) * s.map.comps + uint(s.map.component)];
+    return mapRemap(raw, (s.flags & kSplineWarpMapInvert) != 0, (s.flags & kSplineWarpMapSmooth) != 0, s.map.exponent);
+}
+
+// The Map value m at a pixel and its central differences, which every sub-frame shares.
+struct SplineWarpMapSample
+{
+    float m;
+    float gx;
+    float gy;
+    bool scales;
+}
+
+// The half-differences are exact before their one rounding to float, so the zero-gradient skip
+// agrees with the CPU's; J' then differs from the CPU's double J' only by float rounding.
+// Without the Map, or at m = 1 with no gradient, scales is false and the field passes untouched.
+SplineWarpMapSample splineWarpMapSample(SplineWarpParams s, int2 p)
+{
+    SplineWarpMapSample ms;
+    ms.m = 1.0;
+    ms.gx = 0.0;
+    ms.gy = 0.0;
+    if ((s.flags & kSplineWarpMapConnected) != 0)
+    {
+        ms.m = splineWarpMapAt(s, p);
+        const float left = splineWarpMapAt(s, int2(p.x - 1, p.y));
+        const float right = splineWarpMapAt(s, int2(p.x + 1, p.y));
+        const float below = splineWarpMapAt(s, int2(p.x, p.y - 1));
+        const float above = splineWarpMapAt(s, int2(p.x, p.y + 1));
+        ms.gx = ffHalf(ffAdd(ffMake(right, 0.0), ffMake(-left, 0.0))).hi;
+        ms.gy = ffHalf(ffAdd(ffMake(above, 0.0), ffMake(-below, 0.0))).hi;
+    }
+    ms.scales = !(ms.m == 1.0 && ms.gx == 0.0 && ms.gy == 0.0);
+    return ms;
+}
+
+// scaleRowByMap() of SplineWarp.cpp for pixel p: s' = c + m (s - c) and
+// J' = I + m (J - I) + (s - c) (grad m)^T. The coordinate is formed in two-float arithmetic so it
+// rounds to the float the CPU's double expression does, which decides whether the pixel is left
+// in place; at m = 0 it is the centre exactly.
+void scaleByMap(SplineWarpMapSample ms, int2 p, bool jacobian, inout float2 coord, inout float4 J)
+{
+    if (ms.scales)
+    {
+        const float cx = float(p.x) + 0.5;
+        const float cy = float(p.y) + 0.5;
+        const FF dx = ffTwoSum(coord.x, -cx);
+        const FF dy = ffTwoSum(coord.y, -cy);
+        if (ms.m == 0.0)
+            coord = float2(cx, cy);
+        else
+            coord = float2(ffAddF(ffMulF(dx, ms.m), cx).hi, ffAddF(ffMulF(dy, ms.m), cy).hi);
+        if (jacobian)
+        {
+            const float ex = dx.hi + dx.lo;
+            const float ey = dy.hi + dy.lo;
+            J = float4(1.0 + ms.m * (J.x - 1.0) + ex * ms.gx, ms.m * J.y + ex * ms.gy, ms.m * J.z + ey * ms.gx,
+                       1.0 + ms.m * (J.w - 1.0) + ey * ms.gy);
+        }
+    }
+}
+
 ResampleSource splineWarpSource(SplineWarpParams s)
 {
     ResampleSource src;
@@ -187,8 +288,9 @@ float4 readSample(SplineWarpParams s, int2 p)
     return v;
 }
 
-// The sample in channel-bit order, a one-channel pixel being alpha.
-float4 splineWarpSample(SplineWarpParams s, int2 p)
+// The sample in channel-bit order, a one-channel pixel being alpha, with the field scaled by the
+// Map sample ms.
+float4 splineWarpSample(SplineWarpParams s, int2 p, SplineWarpMapSample ms)
 {
     const float4 zero = float4(0.0, 0.0, 0.0, 0.0);
     if ((s.flags & kSplineWarpSample) == 0)
@@ -196,13 +298,14 @@ float4 splineWarpSample(SplineWarpParams s, int2 p)
     float2 coord;
     float4 J;
     fieldAt(s, p, coord, J);
+    const bool jacobian = (s.flags & kSplineWarpJacobian) != 0;
+    scaleByMap(ms, p, jacobian, coord, J);
     if (coord.x == float(p.x) + 0.5 && coord.y == float(p.y) + 0.5)
     {
         // A pixel the warp leaves in place is the Source pixel itself, which a filter would soften
         // with its neighbours.
         return readSample(s, p);
     }
-    const bool jacobian = (s.flags & kSplineWarpJacobian) != 0;
     const float4 v = sampleAt(splineWarpSource(s), coord.x, coord.y, J, jacobian, s.spec, (s.flags & kSplineWarpClamp) != 0, kWrapNone,
                               kWrapNone, int4(0, 0, 0, 0));
     if (s.sampleNComps == 1)
@@ -221,12 +324,14 @@ struct SplineWarpOp : IPixelOp
 
     float4 apply(float4 v, int2 xy)
     {
+        // The Map is read once, at the render time, for every sub-frame.
+        const SplineWarpMapSample ms = splineWarpMapSample(s, xy);
         if (s.subFrames == 0)
-            return splineWarpSample(s, xy);
+            return splineWarpSample(s, xy, ms);
         // Summed in sub-frame order then divided, as SplineWarp::renderOp does.
-        float4 sum = splineWarpSample(subFrameParams(s, 0), xy);
+        float4 sum = splineWarpSample(subFrameParams(s, 0), xy, ms);
         for (uint i = 1; i < s.subFrames; ++i)
-            sum += splineWarpSample(subFrameParams(s, i), xy);
+            sum += splineWarpSample(subFrameParams(s, i), xy, ms);
         return sum / float(s.subFrames);
     }
 }

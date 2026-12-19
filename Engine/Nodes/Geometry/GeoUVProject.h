@@ -53,7 +53,7 @@
 #define kGeoUVProjectParamFrameHold "frameHold"
 #define kGeoUVProjectParamInvertU "invertU"
 #define kGeoUVProjectParamInvertV "invertV"
-#define kGeoUVProjectParamUVAttribute "uvAttribute"
+#define kGeoUVProjectParamUVAttribute "UVAttribute"
 #define kGeoUVProjectParamAttributeClass "attributeClass"
 
 NATRON_NAMESPACE_ENTER

@@ -43,6 +43,7 @@
 #include <QtCore/QRect>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
+#include <QtCore/QVariant>
 
 #include <OpenColorIO/OpenColorIO.h>
 
@@ -82,6 +83,7 @@ class SceneDrawStates;
 class SceneDrawTiming;
 class SceneStageEditor;
 struct GeoDisplayOptions;
+struct GeoVisualiserPaint;
 struct GeoLabelPaint;
 class UndoHistory;
 class SceneTransformTarget;
@@ -175,7 +177,10 @@ public:
     // Where a camera is and what it sees, as Gf (row-vector) matrices in row-major order: its
     // camera-to-world and its parent's local-to-world transforms, the height of its view at unit
     // depth (perspective) or in scene units (orthographic), its width over its height, its clip
-    // distances, and the depth ahead of it that navigation turns about.
+    // distances, the depth ahead of it that navigation turns about, and the depth at which viewer
+    // markers are sized in pixels. That last depth never comes from the scene's bounds, so
+    // markers keep their size as geometry grows: it is the free camera's distance, or a stage
+    // camera's focus distance (the free camera's distance when none is authored).
     struct CameraPose {
         double cameraToWorld[16];
         double parentToWorld[16];
@@ -185,6 +190,7 @@ public:
         double nearClip = 0.1;
         double farClip = 10000.;
         double pivotDepth = 1.;
+        double markerDepth = 1.;
     };
 
     SceneViewportRenderer();
@@ -426,6 +432,12 @@ public:
         unsigned long long heldInvisible = 0;
         // Native instances turned off in their instancer's mask.
         unsigned long long maskedInstances = 0;
+        // The display override notices the filter sent: prims gaining and losing one, and those
+        // dirtied at displayColor and at materialBindings.
+        unsigned long long overrideAdded = 0;
+        unsigned long long overrideRemoved = 0;
+        unsigned long long displayColorDirtied = 0;
+        unsigned long long materialBindingsDirtied = 0;
         long long lastInputAddedEpochMs = 0;
         unsigned long long stageEdits = 0;
         unsigned long long stageLoadEdits = 0;
@@ -435,6 +447,19 @@ public:
         unsigned long long infoOnlyPaths = 0;
     };
     DrawFilterStats getDrawFilterStats() const;
+
+    // The gprims the stage editor's display overrides colour in the draw that shows the view, by path.
+    std::vector<std::string> getShownOverridePaths() const;
+    std::size_t getShownOverrideCount() const;
+
+    /**
+     * @brief The displayColor that draw is given at @p element of the gprim at @p primPath, and
+     * its interpolation; false when the gprim has no override or the element is past its end.
+     **/
+    bool getShownOverrideColour(const std::string& primPath,
+                                std::size_t element,
+                                std::array<float, 3>* colour,
+                                std::string* interpolation) const;
 
     // The boxes and the markers of boxed rows the last frame drew.
     int getDrawnBoxCount() const;
@@ -847,6 +872,13 @@ public:
     const std::string& getLookThroughCamera() const;
 
     /**
+     * @brief True once, when the camera looked through was in the stage and no longer is. Clears the
+     * look-through then, so the view is the free camera again. A path never seen in the stage is
+     * left alone: its payload may not have loaded yet.
+     **/
+    bool dropMissingLookThroughCamera();
+
+    /**
      * @brief Draws the camera looked through from cameraToWorld (a Gf row-major matrix) in place of
      * its prim's transform, until clearLookThroughTransform() or another camera is looked through.
      * Lets a move of the camera show at once, before its edit reaches the stage.
@@ -942,6 +974,12 @@ public:
 
     // Whether the drag under way is of a geometry node's handle.
     bool isGeoTransformDrag() const;
+
+    /**
+     * @brief Whether the view shows geometry, where the selection gets no transform widget: its
+     * prims are a display of the geometry, which only the geometry's own handles edit.
+     **/
+    void setGeometryContext(bool geometry);
 
     /**
      * @brief The transform widget's tool, frame and origin (SceneTransform::ToolEnum, SpaceEnum
@@ -1297,6 +1335,18 @@ public:
     // The renderer chosen: a delegate's id, or kRenderDelegateSceneDefaultId.
     std::string getRendererId() const;
 
+    // GeoSceneIndex::removedNoticeCount() and addedNoticeCount() of the Storm engine's native geometry.
+    void getGeometryNoticeCounts(U64* removed,
+                                 U64* added) const;
+
+    // GeoSceneIndex::dirtyCounts() of the Storm engine's native geometry, as points only, points and
+    // extent, xform only, topology and other.
+    std::array<U64, 5> getGeometryDirtyCounts() const;
+
+    // The segments of the hovered prim's bounds box as resolved for the hover now; empty when
+    // there is none. For scripts, through natronSceneHoverBox.
+    std::vector<std::array<double, 3>> getHoverBoxSegments() const;
+
     // The delegate rendering: the one chosen, or for Scene Default the one the prim names as of
     // the last render.
     std::string getActiveRendererId() const;
@@ -1421,6 +1471,8 @@ public:
         double countMs = 0.;
         double countReadMs = 0.;
         unsigned long long unitsComputed = 0;
+        // Of the latest units, those for the native geometry's partitions.
+        unsigned long long nativeUnits = 0;
         // Of the latest budget the worker solved: its solve, and the building of its boxes.
         double solveMs = 0.;
         double boxesMs = 0.;
@@ -1740,6 +1792,9 @@ public:
     // The geometry the component selection is picked on, null when none is shown.
     GeoDetailConstPtr shownDetail() const;
 
+    // What the last surface paint of the geometry's colour visualiser found.
+    GeoVisualiserPaint visualiserPaint() const;
+
     /**
      * @brief Whether the view is reselecting, as beginReselect() starts it. While it is, Enter
      * hands the selection to the commitReselect selection action and Escape to cancelReselect.
@@ -1888,6 +1943,18 @@ public:
     void populateRendererMenu(QMenu* menu);
     void populateLookThroughMenu(QMenu* menu);
     void populateViewMenu(QMenu* menu);
+
+    /**
+     * @brief Empties menu and fills it with the free view, each camera of the stage to look
+     * through, and the axis views, one of them checked: what the view stands at now.
+     **/
+    void populateViewControlMenu(QMenu* menu);
+
+    /**
+     * @brief The view in words: "Free", the path of the camera looked through, or the axis view's
+     * name such as "Top".
+     **/
+    QString getViewDescription() const;
     void populateClippingMenu(QMenu* menu);
 
     // Called with the context menu before it opens, to add entries the view does not own.
@@ -2034,6 +2101,14 @@ public:
     QString unloadRows(const QStringList& paths, const QString& scope, bool* queued);
 
 public Q_SLOTS:
+    /**
+     * @brief For scripts: the gprims the geometry's display overrides colour in this view, and the
+     * colour one is given at an element, as red, green, blue and interpolation; empty when it has
+     * none there.
+     **/
+    QStringList surfaceColourPrims() const;
+    QVariantList surfaceColourAt(const QString& primPath, int element) const;
+
     // Replaces the selection. A slot, so that scripts reach it through the meta object.
     void selectPaths(const QStringList& paths);
 
@@ -2164,6 +2239,13 @@ Q_SIGNALS:
 
     // isOutOfDate() changed (main thread).
     void outOfDateChanged(bool outOfDate);
+
+    // visualiserPaint() changed, after the paint that found it (main thread).
+    void visualiserPaintChanged();
+
+    // A sync landed, so the view has taken in newer scene content, possibly while still out of
+    // date for later requests (main thread).
+    void sceneProgressed();
 
     // What a kind-scoped draw state edit's walk has done, after each slice and when it ends or
     // stops (main thread).
@@ -2302,6 +2384,10 @@ private:
     // Remembers the handle and the knobs it binds as they are when its drag starts.
     void beginGeoDrag();
 
+    // Writes the component or geometry handle drag's latest move as a live preview once the
+    // scene has synced the last such write, else arms the write timer for when it may.
+    void writeLiveDrag();
+
     /**
      * @brief Writes the geometry handle drag under way, moved by change, to the knobs it binds,
      * auto-keying animated ones: with @p commit as one undo step, creating the GeoTransform first
@@ -2330,6 +2416,14 @@ private:
     // Unlocks the view once it no longer looks through a camera, writing a move of the camera under
     // way, so a later look-through starts unlocked.
     void endLockOutsideLookThrough();
+
+    // Leaves the camera looked through for the free perspective view, whatever view the free camera
+    // had before the look-through.
+    void fallBackToFreeView();
+
+    // Applies the framing bounds; a look-through the framing ends on a camera the stage no longer
+    // has falls back to the free view.
+    void applyFrameBounds(const SceneViewportRenderer::FrameBounds& bounds);
 
     // Starts moving the locked camera's node. False, with the HUD saying why, when it has none.
     bool beginCameraLock();
@@ -2453,6 +2547,7 @@ private:
     // Draws the composing status over what the framebuffer has, or the background if it has no scene.
     void paintComposingStatus();
     void noteBlankPaint();
+    void notePresent(const char* branch);
 
     // What keeps the frame shown from being the frame of the view's state, eStaleWorkNone when it is.
     enum StaleWorkEnum {
@@ -2502,6 +2597,9 @@ private:
      * paintGL(): the render row it shows or hides resizes this widget.
      **/
     void publishActiveRenderer();
+
+    // Syncs the payload again when the delegate rendering now draws native geometry another way.
+    void restageGeometry();
 
     struct Implementation;
     std::unique_ptr<Implementation> _imp;

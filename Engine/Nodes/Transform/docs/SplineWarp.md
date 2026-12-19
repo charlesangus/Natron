@@ -9,9 +9,10 @@ The node shares the resampling Filter list and its Lobes, Bicubic B and Bicubic 
 
 The settings panel has three pages:
 
-- **Warp:** what applies to the whole warp: `amount`, `invert`, `layerAmount`, `linkAmount`, `boundaryBBox`, `cropToFormat`,
-  `outputMask`, `edgeMode`, and the mask and mix every staged node has.
-- **Transform:** what transforms the items selected in the curve list: the selected curve's or layer's `translate`, `rotate`, `scale` with `uniform`, `skewx`, `skewy`,
+- **Warp:** what applies to the whole warp: `amount`, `invert`, `layerAmount`, `linkAmount`, `boundaryBbox`, `cropToFormat`,
+  `outputMask`, `edgeMode`, the `map` group, closed by default, holding the Map's `mapChannel`, `invertMap`, `mapResponse` and `mapGamma`, and the mask and
+  mix every staged node has.
+- **Transform:** what transforms the items selected in the curve list: the selected curve's or layer's `translate`, `rotate`, `scale` with `uniform`, `skewX`, `skewY`,
   `skewOrder`, `center` and `extraMatrix`. Whether dragging the transform handle updates the
   viewer while it moves is the "Refresh viewer only when editing is finished" preference.
 - **Render:** `solver`, `smoothness`, `curveResolution`, `boundaryCurveResolution`,
@@ -34,7 +35,7 @@ its role.
 
 Links and boundaries are made from a curve's context menu in the panel:
 
-- **Duplicate and Link** copies the one selected curve onto itself, links the original as the
+- **Duplicate And Link** copies the one selected curve onto itself, links the original as the
   source and the copy as the destination, and selects the copy. Nothing moves until the copy is
   edited. It is refused on a curve that is already linked or a boundary.
 - **Link** links two selected unlinked curves, the first selected as the source. The points of the
@@ -42,13 +43,13 @@ Links and boundaries are made from a curve's context menu in the panel:
   to best match the source's shape, so curves drawn separately, from different starting points or
   in opposite directions, can be linked. Refine the pairing with correspondences.
 - **Unlink** removes the links of the selected curves. The curves stay, with no role.
-- **Swap Source/Destination** swaps the two curves of each selected link, keeping how their
+- **Swap Source And Destination** swaps the two curves of each selected link, keeping how their
   points pair.
 - **Toggle Boundary** makes every selected curve a boundary, or none of them when they all are.
   Boundaries must be closed and unlinked.
 - **Toggle Cookie Cutter** makes every selected closed curve a cookie cutter, or none of them
   when they all are.
-- **Link Transform to First** makes every other selected curve or layer take the first one's
+- **Link Transform To First** makes every other selected curve or layer take the first one's
   transform in place of its own; the Transform Link column names it. **Unlink Transform** ends
   the links of the selected items, which keep the values they followed.
 
@@ -69,7 +70,7 @@ auto-keying on, adding or moving a correspondence sets a key at the current fram
 **Boundaries and feather:** with at least one boundary, nothing outside every boundary's feather
 moves. Inside a boundary's curve the warp is whole; between the curve and its feather points it
 eases to nothing along the curve's Feather Fall-off.
-A boundary with no feather cuts the warp off at the curve. Boundary BBox (on by default) holds the
+A boundary with no feather cuts the warp off at the curve. Boundary Bbox (on by default) holds the
 Source format's edges still without masking anything, so the warp fades toward them but the image
 edges stay put. Boundary Curve Resolution is the distance, in full-resolution pixels, between
 samples along each boundary's feather and the format's edges.
@@ -115,6 +116,46 @@ curve's shape, or its destination curve's with Invert on.
 **Crop To Format:** `cropToFormat` (on by default) samples the Source only inside its format,
 counting what is outside as black, and keeps the output inside the format. Off, the warp can pull
 in the Source's pixels outside the format, and the whole region of definition is warped.
+
+**Map:** the optional Map input (input 3, after the Mask) scales the warp per pixel. With m the
+Map value and c the centre of output pixel (x, y), the pixel samples the Source at
+`c + m * (s - c)` instead of s, where the warp alone sends it. The filter footprint follows:
+the Jacobian becomes `I + m * (J - I) + (s - c) ⊗ ∇m`, ∇m being the Map's gradient from its
+neighbouring pixels. Map Channel picks one channel of any of the Map's layers (alpha by default)
+and Invert Map inverts it; the value is clamped to [0, 1] and remapped by Map Gamma and Map
+Response as in IBlur (`Engine/Nodes/Filter/docs/IBlur.md`). Where m is 0 the pixel is the Source
+pixel exactly; where m is 1 and the Map is flat the warp is the unmapped one. With no Map
+connected the whole warp applies and the output is bit for bit the node's without the input.
+A Map Channel that does not resolve, None or a layer the Map lacks, reads black everywhere: no
+warp, or the whole warp with Invert Map on.
+
+- The Map is sampled in output space, at the pixel being written, not where that pixel comes from
+  in the Source. Outside its image the Map follows its own edge mode: under Stretch it repeats its
+  nearest edge pixel, under Black it reads as a black pixel, inverted and remapped like any other
+  (no warp unless Invert Map is on).
+- The gradient makes the Map be read one pixel past the render window. A hard Map edge between
+  black and white tears the image along it where the warp is large; soften the Map to bend the
+  image instead.
+- The Map scales where the Source is sampled, before Crop To Format and before a transform above
+  the Source is folded in. The cookie cutter mask on `outputMask` is scaled the same way.
+- The host mask and mix apply after the Map, blending the Map-scaled warp with the Source: the Map
+  changes geometry, the mask changes pixels.
+- With motion blur the Map is read once, at the render time, and scales every sub-frame.
+- The Map never makes the node an identity, and it leaves the region of definition as it is: a
+  partly scaled warp lands between each point and its full destination.
+- The GPU reads the Map as an extra input and remaps it with `mapremap.slang`, the CPU's remap
+  operation for operation. One case differs: under Stretch, a render window that misses the Map's
+  image entirely reads black on the GPU, as IDistort's Map does, rather than repeating the edge
+  pixel.
+
+Tolerance:
+
+| Node (ID) | Class | Test constant | Notes |
+|---|---|---|---|
+| SplineWarp (SplineWarp) | exact | `ParityTolerance::exact()` | Map: a black Map against the Source, a white Map and a disconnected Map against no Map, a Map of 0.5 (impulse) against `Resampler::interpolate()` halfway, the Map outside its image, Invert Map, an unresolved channel, two tiles against the whole window, a Mask after the Map against the Source and the unmasked render (`NativeSplineWarpMap_Test.cpp`) |
+| SplineWarp (SplineWarp) | resampling | `ParityTolerance::resampling()`, exact for impulse | Map: mip 1 against the downscaled full-resolution render, a Ramp Map at mip 1 against `Resampler::interpolateSuper()` with the Map-scaled Jacobian, Mix 0.5 after the Map, a black Map with motion blur against the Source (`NativeSplineWarpMap_Test.cpp`) |
+| SplineWarp (SplineWarp) | measured | `kWarpTolerance` (1e-4, CPU) | Map: a Map of 0.5 with motion blur against the warp moved halfway, whose coordinates round differently (`NativeSplineWarpMap_Test.cpp`) |
+| SplineWarp (SplineWarp) | resampling | `ParityTolerance::resampling()` | the GPU against the CPU with a Map under each filter and solver, disconnected again, outside its image under Black and Stretch, inverted, an unresolved channel, gamma with Smooth and from another channel, motion blur, Mask and Mix, the outputMask plane (`NativeSplineWarpGpu_Test.cpp`) |
 
 **Transform page:** every curve and layer has its own transform, applied before the warp: a
 transformed destination curve moves the warp with it. The page shows and edits the selected item's

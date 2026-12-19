@@ -28,6 +28,8 @@
 #include <limits>
 #include <vector>
 
+#include "Engine/Nodes/Scene/CyclesAovs.h"
+
 PXR_NAMESPACE_USING_DIRECTIVE
 
 NATRON_NAMESPACE_ENTER
@@ -118,6 +120,7 @@ make()
     c.groups.push_back(groupSpec("lightContributions", "", false, "Switches kinds of light on and off to break down or debug an image. Leave them all on for a correct render."));
     c.groups.push_back(groupSpec("film", "", false, "How the image is exposed and filtered, and whether the background is transparent."));
     c.groups.push_back(groupSpec("passes", "", false, "Extra render passes: mist depth, Cryptomatte, and alpha handling."));
+    c.groups.push_back(groupSpec("deep", "", false, "How the deep output is rendered and how many samples each of its pixels keeps."));
     c.groups.push_back(groupSpec("world", "", false, "How the world background takes part in the render: whether it shines, which rays see it, and its light group."));
     c.groups.push_back(groupSpec("advanced", "", false, "Rarely needed controls of the sampling pattern, path lengths and camera rays. The defaults suit most renders."));
     c.groups.push_back(groupSpec("sampleSubset", "advanced", false, "Renders only part of the sample sequence, for example to split a render across runs. Only Sample Offset has any effect."));
@@ -186,7 +189,7 @@ make()
 
     // direct_light_sampling_type has no entry: Cycles declares it only when built with
     // WITH_CYCLES_DEBUG, and a knob here would be a control the delegate ignores.
-    add("lights", setting("natron:matchLightLevels", "matchLightLevels", "Lights the scene as brightly as Storm does for the same lights and exposure. Turn it off for the levels Cycles gives on its own, where dome lights are about 3.14 times brighter and distant lights 4 times brighter.", VtValue(true)));
+    add("lights", setting("natron:matchLightLevels", "lightUnitParity", "Lights the scene at the levels the lights' USD intensity, exposure and normalization describe. Turn it off to pass light values to the renderer unchanged, at the levels it gives on its own: dome lights about 3.14 times brighter and distant lights 4 times brighter.", VtValue(true)));
     add("lights", setting("cycles:integrator:use_light_tree", "useLightTree", "Picks the lights that matter most to each point rather than treating them alike. It greatly reduces noise with many lights, at a small cost to prepare, so leave it on. Light Sampling Threshold works only with this off.", VtValue(true)));
     add("lights", setting("cycles:integrator:light_sampling_threshold", "lightSamplingThreshold", "Skips most shadow rays to lights too weak to matter at a point. Higher is faster and can add noise; 0.01 is a good start and 0 turns it off.", VtValue(0.f)));
 
@@ -236,6 +239,18 @@ make()
     add("passes", setting("cycles:film:cryptomatte_depth", "cryptomatteDepth", "How many overlapping IDs a Cryptomatte pixel can hold. Each level adds one ID per pixel.", VtValue(0)));
     add("passes", setting("cycles:film:pass_alpha_threshold", "passAlphaThreshold", "The alpha above which a pixel counts as covered in the data passes, such as depth and normals. Lower includes more soft edges.", VtValue(0.5f)));
 
+    {
+        RenderSettingsKnobs::CuratedSetting s = ranged(setting(kCyclesDeepMergeDistanceKey, "deepMergeDistance", "How far apart in depth two samples of a pixel of the deep output may lie and still merge into one, in scene units. 0 merges none.", VtValue(0.1f)), 0, 1);
+        s.engineDefault = true;
+        add("deep", s);
+    }
+    add("deep", ranged(setting("cycles:film:deep_volume_compression", "volumeCompression", "How far a volume's deep samples may stray from its true opacity, front to back, before neighbouring ones merge into one. 0 keeps every piece Cycles traces, up to half of Deep Working Samples; each step up doubles the error allowed, and 10 makes each stretch of volume between surfaces one sample. Higher gives fewer samples and smaller deep images; a thin volume needs fewer samples than a deep, dense one at any value.", VtValue(4.0f)), 0, 10));
+    add("deep", ranged(setting(kHydraDeepMaxSamplesKey, "deepMaxSamples", "The most samples a pixel of the deep output keeps; the nearest are kept and the closest in depth merge to get there. 0 keeps as many as the pixel has.", VtValue(0)), 0, 32));
+    add("deep", ranged(setting(kHydraDeepAlphaCullKey, "deepAlphaCull", "Samples of the deep output whose alpha is below this are dropped.", VtValue(0.f)), 0, 1));
+    add("deep", ranged(setting(kHydraDeepOcclusionCutoffKey, "deepOcclusionCutoff", "Samples of the deep output behind surfaces that cover this much of their pixel are dropped. 1 drops none.", VtValue(1.f)), 0, 1));
+    add("deep", ranged(setting("cycles:film:deep_max_samples", "deepWorkingSamples", "The samples each pixel holds while the deep output renders, before it is compacted. Where more surfaces meet in a pixel, a path joins the sample nearest in depth. Memory grows in step with it, for every pixel of the frame.", VtValue(16)), 1, 64));
+    add("deep", ranged(setting("cycles:film:deep_peel", "deepPeel", "Camera rays of the deep output pass through the first this many objects they meet, so it holds what lies behind them; those objects still cast shadows and show in reflections. 0 peels none.", VtValue(0)), 0, 8));
+
     add("world", setting("cycles:background:use_shader", "useShader", "Lets the world shader light the scene and show behind it. Off gives a black world.", VtValue(true)));
     add("world", setting("cycles:background:visibility", "visibility", "Which kinds of ray can see the world, as the sum of Camera 1, Transmission 2, Diffuse 4, Glossy 8, Volume Scatter 16 and Shadow 96. The default of 127 shows it to all of them.", VtValue(127u)));
     add("world", setting("cycles:background:lightgroup", "lightgroup", "The light group the world's light is rendered into, for adjusting it separately afterwards. Empty means none.", VtValue(std::string())));
@@ -246,7 +261,6 @@ make()
     add("advanced", setting("cycles:integrator:aa_samples", "aaSamples", "This has no effect: each render overwrites it from Samples, so set Samples instead.", VtValue(0)));
     add("advanced", setting("cycles:integrator:min_bounce", "minBounce", "The bounces a path always takes before it may be ended early at random. Higher gives less noise in dark bounced light and takes longer; 0 is fine for most shots and 3 to 8 can help.", VtValue(0)));
     add("advanced", setting("cycles:integrator:transparent_min_bounce", "transparentMinBounce", "The transparent surfaces a path always passes through before it may be ended early at random. Higher gives less noise in layered transparency and takes longer; 0 is fine for most shots and 3 to 8 can help.", VtValue(0)));
-    add("advanced", setting("cycles:integrator:motion_blur", "motionBlur", "Blurs what moves while the camera's shutter is open. It takes more time and memory; leave it off for sharp frames and previews.", VtValue(false)));
     add("advanced", setting("cycles:integrator:use_pixel_jitter", "usePixelJitter", "Shifts the camera rays within each pixel by an offset that changes at each update, for effects that combine several frames. Most renders leave it off. With Use Custom Pixel Jitter Sample on as well, the offset is the one in Custom Pixel Jitter Sample, if that holds at least two numbers.", VtValue(false)));
     add("advanced", setting("cycles:integrator:use_custom_pixel_jitter_sample", "useCustomPixelJitterSample", "Uses the offset in Custom Pixel Jitter Sample rather than one that changes. Most renders leave it off. It has an effect with Use Pixel Jitter on as well, and with fewer than two numbers in Custom Pixel Jitter Sample, the offset still changes.", VtValue(false)));
     add("advanced", setting("cycles:integrator:custom_pixel_jitter_sample", "customPixelJitterSample", "The offset within the pixel, as two numbers separated by a space, for example 0.5 0.5. Use it to place a sample exactly. It is ignored with fewer than two numbers, or unless Use Pixel Jitter and Use Custom Pixel Jitter Sample are both on.", VtValue(VtFloatArray())));
@@ -312,6 +326,9 @@ make()
     // pass through the output driver, by name, as these leave it.
     c.excludedKeys.push_back("cycles:film:display_pass");
     c.excludedKeys.push_back("cycles:film:show_active_pixels");
+    // Cycles turns motion blur on itself whenever the render camera's shutter is open, so the
+    // shutter, from the camera or the render settings' override, is the one control for it.
+    c.excludedKeys.push_back("cycles:integrator:motion_blur");
 
     return c;
 } // make

@@ -942,11 +942,11 @@ GeoTrail::initializeKnobs()
                                                 false);
 
     const KnobGroupPtr pointMatchingGroup = geoOpsAddGroup(this, page, tr("Point Matching"), "pointMatching", false);
-    _matchByAttribute = geoOpsAddBoolKnob(this, pointMatchingGroup, tr("Match by Attribute"), kGeoTrailParamMatchByAttribute,
-                                          tr("Pair points across frames by the Attribute to Match when the current frame has it. Off, or "
+    _matchByAttribute = geoOpsAddBoolKnob(this, pointMatchingGroup, tr("Match By Attribute"), kGeoTrailParamMatchByAttribute,
+                                          tr("Pair points across frames by the Attribute To Match when the current frame has it. Off, or "
                                              "without it, points are paired by point number."),
                                           true);
-    _attributeToMatch = geoOpsAddStringKnob(this, pointMatchingGroup, tr("Attribute to Match"), kGeoTrailParamAttributeToMatch,
+    _attributeToMatch = geoOpsAddStringKnob(this, pointMatchingGroup, tr("Attribute To Match"), kGeoTrailParamAttributeToMatch,
                                             tr("The integer or string point attribute identifying a point across frames."), "id");
 
     const KnobGroupPtr cacheGroup = geoOpsAddGroup(this, page, tr("Cache"), "cache", false);

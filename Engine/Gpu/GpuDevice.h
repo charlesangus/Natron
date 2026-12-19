@@ -131,6 +131,9 @@ struct GpuDeviceInfo {
     bool shaderFloat16 = false;
     // Double-precision arithmetic in shaders, enabled whenever the device offers it.
     bool shaderFloat64 = false;
+    // The shaderInt64 feature, enabled whenever the device offers it. A device without it is still used; a kernel
+    // using 64-bit integers cannot be created on it.
+    bool shaderInt64 = false;
     bool externalMemoryFd = false;
     bool externalSemaphoreFd = false;
     bool externalMemoryHost = false;
@@ -265,6 +268,14 @@ public:
     // with device addresses. NATRON_GPU_NO_RAY_QUERY=1 forces false.
     bool supportsRayQuery() const { return info_.rayQuery; }
     bool supportsConditionalRendering() const { return info_.conditionalRendering; }
+    bool supportsInt64() const { return info_.shaderInt64; }
+
+    // GpuDeviceInfo::rasterFloatBlend, unless setRasterFloatBlendOffForTests() turned it off. Nodes that draw ask
+    // this rather than the info, so a test can place them as a device without the capability would.
+    bool rasterFloatBlend() const;
+
+    // Makes rasterFloatBlend() false on every device while `off` is true.
+    static void setRasterFloatBlendOffForTests(bool off);
     PFN_vkCmdBeginConditionalRenderingEXT beginConditionalRenderingFn() const { return beginConditionalRendering_; }
     PFN_vkCmdEndConditionalRenderingEXT endConditionalRenderingFn() const { return endConditionalRendering_; }
 

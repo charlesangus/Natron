@@ -426,79 +426,19 @@ pressGoldenButton(const NodePtr& node,
 }
 
 bool
-checkGolden(const NodePtr& node,
-            const std::string& group,
-            const std::string& caseName,
-            unsigned mipmapLevel,
-            double time,
-            const GoldenPlaneAcceptance& planeAcceptance)
+checkGoldenPlanes(const std::vector<RenderedPlane>& planes,
+                  const std::string& group,
+                  const std::string& caseName,
+                  const GoldenPlaneAcceptance& planeAcceptance)
 {
-    const RectI window = goldenWindow(mipmapLevel);
-    std::list<ImageLayerDesc> layers;
-
-    node->getEffectInstance()->getPresentLayers(time, ViewIdx(0), -1, &layers);
-    if (layers.empty()) {
-        ADD_FAILURE() << caseName << ": the node presents no plane";
+    if (planes.empty()) {
+        ADD_FAILURE() << caseName << ": no plane to check";
 
         return false;
     }
 
     const std::string recordDir = goldenRecordDir();
-    const std::string refDir = recordDir.empty() ? goldenReferenceDir() : recordDir;
-    std::vector<ParityF32Image> references;
-    if (recordDir.empty()) {
-        std::vector<std::string> missing;
-        for (std::list<ImageLayerDesc>::const_iterator it = layers.begin(); it != layers.end(); ++it) {
-            const std::string path = parityReferencePath(refDir, group, caseName, 0, *it);
-            if (!QFileInfo::exists(QString::fromStdString(path))) {
-                missing.push_back(path);
-                continue;
-            }
-            ParityF32Image image;
-            std::string error;
-            if (!readParityF32(path, &image, &error)) {
-                ADD_FAILURE() << caseName << ": " << error;
-
-                return false;
-            }
-            if ((image.width != window.width()) || (image.height != window.height()) || (image.nComps != it->getNumComponents())) {
-                ADD_FAILURE() << path << " is " << image.width << "x" << image.height << "x" << image.nComps << ", the case renders " << window.width() << "x"
-                              << window.height() << "x" << it->getNumComponents();
-
-                return false;
-            }
-            references.push_back(image);
-        }
-        if (!missing.empty()) {
-            ADD_FAILURE() << caseName << ": no golden reference " << joinStrings(missing) << ". Record the goldens of unchanged nodes by running this test with "
-                          << "NATRON_GOLDEN_RECORD_DIR=" << refDir << " and commit the files.";
-
-            return false;
-        }
-        std::set<std::string> stale = recordedPlanes(refDir + "/" + group, caseName);
-        for (std::list<ImageLayerDesc>::const_iterator it = layers.begin(); it != layers.end(); ++it) {
-            stale.erase(planeSuffix(*it));
-        }
-        if (!stale.empty()) {
-            ADD_FAILURE() << caseName << ": the node no longer presents the recorded plane(s) "
-                          << joinStrings(std::vector<std::string>(stale.begin(), stale.end()));
-
-            return false;
-        }
-    }
-
-    std::vector<RenderedPlane> planes;
     std::string error;
-    if (!renderNodePlanesDirect(node, time, ViewIdx(0), mipmapLevel, window, layers, &planes, &error)) {
-        ADD_FAILURE() << caseName << ": render failed: " << error;
-
-        return false;
-    }
-    if (planes.size() != layers.size()) {
-        ADD_FAILURE() << caseName << ": rendered " << planes.size() << " planes of " << layers.size();
-
-        return false;
-    }
 
     if (!recordDir.empty()) {
         bool ok = true;
@@ -523,20 +463,90 @@ checkGolden(const NodePtr& node,
         return ok;
     }
 
+    const std::string refDir = goldenReferenceDir();
+    std::vector<ParityF32Image> references;
+    std::vector<std::string> missing;
+    for (std::size_t i = 0; i < planes.size(); ++i) {
+        const RenderedPlane& plane = planes[i];
+        const std::string path = parityReferencePath(refDir, group, caseName, 0, plane.layer);
+        if (!QFileInfo::exists(QString::fromStdString(path))) {
+            missing.push_back(path);
+            continue;
+        }
+        ParityF32Image image;
+        if (!readParityF32(path, &image, &error)) {
+            ADD_FAILURE() << caseName << ": " << error;
+
+            return false;
+        }
+        if ((image.width != plane.window.width()) || (image.height != plane.window.height()) || (image.nComps != static_cast<int>(plane.channels.size()))) {
+            ADD_FAILURE() << path << " is " << image.width << "x" << image.height << "x" << image.nComps << ", the case renders " << plane.window.width() << "x"
+                          << plane.window.height() << "x" << plane.channels.size();
+
+            return false;
+        }
+        references.push_back(image);
+    }
+    if (!missing.empty()) {
+        ADD_FAILURE() << caseName << ": no golden reference " << joinStrings(missing) << ". Record the goldens of unchanged nodes by running this test with "
+                      << "NATRON_GOLDEN_RECORD_DIR=" << refDir << " and commit the files.";
+
+        return false;
+    }
+    std::set<std::string> stale = recordedPlanes(refDir + "/" + group, caseName);
+    for (std::size_t i = 0; i < planes.size(); ++i) {
+        stale.erase(planeSuffix(planes[i].layer));
+    }
+    if (!stale.empty()) {
+        ADD_FAILURE() << caseName << ": the node no longer presents the recorded plane(s) "
+                      << joinStrings(std::vector<std::string>(stale.begin(), stale.end()));
+
+        return false;
+    }
+
     const bool strict = referencesMatchConfig(refDir);
     bool ok = true;
     for (std::size_t i = 0; i < planes.size(); ++i) {
         const std::string what = caseName + " plane " + planes[i].layer.getLayerID();
-        if (static_cast<int>(planes[i].channels.size()) != references[i].nComps) {
-            ADD_FAILURE() << what << " has " << planes[i].channels.size() << " channels, the golden reference " << references[i].nComps;
-            ok = false;
-            continue;
-        }
         const GoldenPlaneAcceptance::const_iterator custom = planeAcceptance.find(planes[i].layer.getLayerID());
         ok = expectSamePlane(what, references[i], planes[i], strict, (custom != planeAcceptance.end()) ? custom->second : GoldenValueAcceptance()) && ok;
     }
 
     return ok;
+} // checkGoldenPlanes
+
+bool
+checkGolden(const NodePtr& node,
+            const std::string& group,
+            const std::string& caseName,
+            unsigned mipmapLevel,
+            double time,
+            const GoldenPlaneAcceptance& planeAcceptance)
+{
+    const RectI window = goldenWindow(mipmapLevel);
+    std::list<ImageLayerDesc> layers;
+
+    node->getEffectInstance()->getPresentLayers(time, ViewIdx(0), -1, &layers);
+    if (layers.empty()) {
+        ADD_FAILURE() << caseName << ": the node presents no plane";
+
+        return false;
+    }
+
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    if (!renderNodePlanesDirect(node, time, ViewIdx(0), mipmapLevel, window, layers, &planes, &error)) {
+        ADD_FAILURE() << caseName << ": render failed: " << error;
+
+        return false;
+    }
+    if (planes.size() != layers.size()) {
+        ADD_FAILURE() << caseName << ": rendered " << planes.size() << " planes of " << layers.size();
+
+        return false;
+    }
+
+    return checkGoldenPlanes(planes, group, caseName, planeAcceptance);
 } // checkGolden
 
 void

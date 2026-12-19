@@ -60,7 +60,7 @@
 #define kGeoPolyReduceParamRetainAttribute "retainAttribute"
 #define kGeoPolyReduceParamRetainWeight "retainWeight"
 #define kGeoPolyReduceParamUseUV "useUV"
-#define kGeoPolyReduceParamUVWeight "uvWeight"
+#define kGeoPolyReduceParamUVWeight "UVWeight"
 #define kGeoPolyReduceParamUseN "useN"
 #define kGeoPolyReduceParamNWeight "nWeight"
 #define kGeoPolyReduceParamUseCd "useCd"

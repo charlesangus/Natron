@@ -71,6 +71,13 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Nodes/Merge/Merge.h" // PLUGINID_NATRON_NATIVE_MERGE
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Particles/ParticleCollide.h"
+#include "Engine/Nodes/Particles/ParticleEmit.h"
+#include "Engine/Nodes/Particles/ParticleEmitImage.h"
+#include "Engine/Nodes/Particles/ParticleInteract.h"
+#include "Engine/Nodes/Particles/ParticleKill.h"
+#include "Engine/Nodes/Particles/ParticleRender.h"
+#include "Engine/Nodes/Particles/ParticleWrangle.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
 #include "Engine/Nodes/Scene/USDShaderTweak.h"
 #include "Engine/Nodes/Transform/Transform.h"
@@ -480,6 +487,9 @@ pixmapEnumToPath(PixmapEnum e)
         break;
     case NATRON_PIXMAP_VDB_GROUPING:
         path = NATRON_ICONS_PATH "natron/vdb.svg";
+        break;
+    case NATRON_PIXMAP_PARTICLES_GROUPING:
+        path = NATRON_ICONS_PATH "natron/particle-group.svg";
         break;
     case NATRON_PIXMAP_USD_GROUPING:
         path = NATRON_ICONS_PATH "natron/usd.svg";
@@ -1377,6 +1387,7 @@ pluginSubmenuIconPath(const QString& grouping)
         { PLUGIN_GROUP_DEEP_TRANSFORM, NATRON_ICONS_PATH "natron/deep-group-transform.svg" },
         { PLUGIN_GROUP_DEEP_CHANNEL, NATRON_ICONS_PATH "natron/deep-group-channel.svg" },
         { PLUGIN_GROUP_DEEP_UTILITY, NATRON_ICONS_PATH "natron/deep-group-utility.svg" },
+        { PLUGIN_GROUP_PARTICLES "/Forces", NATRON_ICONS_PATH "natron/particle-force.svg" },
     };
 
     for (const auto& entry : kSubmenuIcons) {
@@ -1408,6 +1419,7 @@ const char* const namedGroupsOrdered[] = {
     PLUGIN_GROUP_USD,
     PLUGIN_GROUP_GEOMETRY_ROOT,
     PLUGIN_GROUP_VDB,
+    PLUGIN_GROUP_PARTICLES,
     PLUGIN_GROUP_DEEP,
     PLUGIN_GROUP_METADATA,
     PLUGIN_GROUP_LOOP,
@@ -1453,6 +1465,8 @@ getIconForGrouping(QIcon* icon,
         e = NATRON_PIXMAP_3D_GROUPING;
     } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_VDB)) {
         e = NATRON_PIXMAP_VDB_GROUPING;
+    } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_PARTICLES)) {
+        e = NATRON_PIXMAP_PARTICLES_GROUPING;
     } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_USD)) {
         e = NATRON_PIXMAP_USD_GROUPING;
     } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_DEEP)) {
@@ -1476,11 +1490,16 @@ getIconForGrouping(QIcon* icon,
 QString
 submenuIconPath(const PluginGroupNode& node)
 {
-    if (!node.hasParent() || node.getChildren().empty() || node.getParent()->hasParent()) {
+    if (!node.hasParent() || node.getChildren().empty()) {
         return QString();
     }
 
-    return pluginSubmenuIconPath(node.getParent()->getLabel() + QLatin1Char('/') + node.getLabel());
+    QString path = node.getLabel();
+    for (PluginGroupNodePtr parent = node.getParent(); parent; parent = parent->hasParent() ? parent->getParent() : PluginGroupNodePtr()) {
+        path = parent->getLabel() + QLatin1Char('/') + path;
+    }
+
+    return pluginSubmenuIconPath(path);
 }
 
 QPixmap
@@ -1641,6 +1660,29 @@ refreshPluginActionProperties(QAction* action,
 {
     action->setProperty(kNodesMenuPropCategoryColor, plugin ? categoryColorName(*plugin) : QString());
     action->setProperty(kNodesMenuPropShortcut, plugin ? shortcutText(*plugin) : QString());
+}
+
+// A pair listed outside its begin node's menu has no begin action beside it to take the icon from.
+QIcon
+pluginMenuIcon(const Plugin* plugin)
+{
+    const QString iconPath = plugin ? plugin->getIconFilePath() : QString();
+
+    if (iconPath.isEmpty() || !QFile::exists(iconPath)) {
+        return QIcon();
+    }
+    const int menuSize = TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE);
+    if (ThemedIcon::isSvgPath(iconPath)) {
+        return ThemedIcon::icon(iconPath, menuSize);
+    }
+    QPixmap pix(iconPath);
+    if (!pix.isNull() && (std::max(pix.width(), pix.height()) != menuSize)) {
+        pix = pix.scaled(menuSize, menuSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    }
+    QIcon icon;
+    icon.addPixmap(pix);
+
+    return icon;
 }
 
 // A pair takes its begin node's colour. The begin's shortcut creates the begin alone, so the pair shows none.
@@ -1862,15 +1904,77 @@ workflowSubmenuRank(const QStringList& order,
     return index < 0 ? order.size() : index;
 }
 
+// The particle menu follows the order a particle solver is built in rather than the alphabet. Each
+// entry names one of a plug-in ID, a loop pair or a submenu grouping; unlisted actions follow, by text.
+struct ParticleMenuEntry {
+    const char* pluginID;
+    const char* loopPair;
+    const char* submenu;
+};
+
+const ParticleMenuEntry particleMenuOrdered[] = {
+    { nullptr, "ParticleSolver", nullptr },
+    { PLUGINID_NATRON_PARTICLEEMIT, nullptr, nullptr },
+    { PLUGINID_NATRON_PARTICLEEMITIMAGE, nullptr, nullptr },
+    { nullptr, nullptr, "Forces" },
+    { PLUGINID_NATRON_PARTICLEINTERACT, nullptr, nullptr },
+    { PLUGINID_NATRON_PARTICLECOLLIDE, nullptr, nullptr },
+    { PLUGINID_NATRON_PARTICLEKILL, nullptr, nullptr },
+    { PLUGINID_NATRON_PARTICLEWRANGLE, nullptr, nullptr },
+    { PLUGINID_NATRON_PARTICLERENDER, nullptr, nullptr },
+};
+const int particleMenuCount = sizeof(particleMenuOrdered) / sizeof(particleMenuOrdered[0]);
+
+bool
+particleMenuEntryMatches(const char* expected,
+                         const QString& actual)
+{
+    return expected && !actual.isEmpty() && (actual == QString::fromUtf8(expected));
+}
+
+int
+particleMenuRank(const QAction* action)
+{
+    const bool isSubmenu = action->menu() != nullptr;
+    const QString pluginID = isSubmenu ? QString() : action->property(kNodesMenuPropPluginID).toString();
+    const QString loopPair = isSubmenu ? QString() : action->property(kNodesMenuPropLoopPair).toString();
+    const QString submenu = isSubmenu ? action->property(kNodesMenuPropGrouping).toString() : QString();
+
+    for (int i = 0; i < particleMenuCount; ++i) {
+        const ParticleMenuEntry& entry = particleMenuOrdered[i];
+        const bool matches = particleMenuEntryMatches(entry.pluginID, pluginID) || particleMenuEntryMatches(entry.loopPair, loopPair) || particleMenuEntryMatches(entry.submenu, submenu);
+        if (matches) {
+            return i;
+        }
+    }
+
+    return particleMenuCount;
+}
+
+bool
+particleMenuLessThan(const QAction* lhs,
+                     const QAction* rhs)
+{
+    const int lhsRank = particleMenuRank(lhs);
+    const int rhsRank = particleMenuRank(rhs);
+
+    return lhsRank != rhsRank ? lhsRank < rhsRank : actionTextLessThan(lhs, rhs);
+}
+
 void
-sortPluginOwnedSubmenus(QMenu* menu)
+sortPluginOwnedSubmenus(QMenu* menu,
+                        const QString& parentPath = QString())
 {
     QList<QAction*> actions = menu->actions();
 
     for (int i = 0; i < actions.size(); ++i) {
         if (actions[i]->menu() && isPluginOwned(actions[i])) {
-            const QStringList& order = workflowSubmenuOrder(actions[i]->property(kNodesMenuPropGrouping).toString());
-            if (!order.isEmpty()) {
+            const QString grouping = actions[i]->property(kNodesMenuPropGrouping).toString();
+            const QString path = parentPath.isEmpty() ? grouping : parentPath + QLatin1Char('/') + grouping;
+            const QStringList& order = workflowSubmenuOrder(grouping);
+            if (path == QString::fromUtf8(PLUGIN_GROUP_PARTICLES)) {
+                orderPluginOwnedActions(actions[i]->menu(), particleMenuLessThan);
+            } else if (!order.isEmpty()) {
                 orderPluginOwnedActions(actions[i]->menu(), [&order](const QAction* lhs, const QAction* rhs) {
                     const int lhsRank = workflowSubmenuRank(order, lhs);
                     const int rhsRank = workflowSubmenuRank(order, rhs);
@@ -1880,7 +1984,7 @@ sortPluginOwnedSubmenus(QMenu* menu)
             } else {
                 orderPluginOwnedActions(actions[i]->menu(), actionTextLessThan);
             }
-            sortPluginOwnedSubmenus(actions[i]->menu());
+            sortPluginOwnedSubmenus(actions[i]->menu(), path);
         }
     }
 }
@@ -1932,6 +2036,7 @@ GuiApplicationManager::getNetworkNodesMenu()
         action->setProperty(kNodesMenuPropPluginMajor, plugin->getMajorVersion());
         action->setProperty(kNodesMenuPropInputKind, TabMenuBridge::dataKindKey(eDataKindNetwork));
         action->setProperty(kNodesMenuPropInputKinds, TabMenuBridge::dataKindKey(eDataKindNetwork));
+        action->setProperty(kNodesMenuPropOutputKind, TabMenuBridge::dataKindKey(eDataKindNetwork));
         action->setProperty(kNodesMenuPropPrimPathKnob, QString());
         action->setProperty(kNodesMenuPropNetworkTargets, targets.join(QLatin1Char(',')));
         QStringList aliases;
@@ -2160,9 +2265,23 @@ GuiApplicationManagerPrivate::createLoopPairFromNodesMenu(const QString& kindNam
     if (!kind || !getNodesMenuCreationTarget(&app, &group)) {
         return;
     }
-    createLoopPair(app, *kind, [this, &group](CreateNodeArgs& args) {
+    // The node a created node would auto-connect to: the selection when it is exactly one node
+    // that is not a backdrop; with several selected, none.
+    NodePtr source;
+    NodeGraph* graph = dynamic_cast<NodeGraph*>(group->getNodeGraph());
+    if (graph) {
+        const NodesGuiList& selected = graph->getSelectedNodes();
+        if (selected.size() == 1) {
+            source = selected.front()->getNode();
+            if (source && source->isBackdropNode()) {
+                source.reset();
+            }
+        }
+    }
+    const auto makeArgs = [this, &group](CreateNodeArgs& args) {
         makeNodesMenuCreateNodeArgs(args, group);
-    });
+    };
+    createLoopPair(app, *kind, makeArgs, source);
 }
 
 void
@@ -2196,15 +2315,22 @@ GuiApplicationManagerPrivate::populateNodesMenuGroup(QMenu* parent,
             populateNodesMenuGroup(menu, **it, (*it)->getChildren());
         }
     }
-    if (group.getLabel() == QString::fromUtf8(PLUGIN_GROUP_LOOP)) {
-        addNodesMenuLoopPairActions(menu);
+    QString groupPath = group.getLabel();
+    for (const PluginGroupNode* ancestor = &group; ancestor->hasParent();) {
+        ancestor = ancestor->getParent().get();
+        groupPath = ancestor->getLabel() + QLatin1Char('/') + groupPath;
     }
+    addNodesMenuLoopPairActions(menu, groupPath);
 }
 
 void
-GuiApplicationManagerPrivate::addNodesMenuLoopPairActions(QMenu* menu)
+GuiApplicationManagerPrivate::addNodesMenuLoopPairActions(QMenu* menu,
+                                                          const QString& groupPath)
 {
     for (const LoopPairKind& kind : loopPairKinds()) {
+        if (groupPath != QString::fromUtf8(kind.group ? kind.group : PLUGIN_GROUP_LOOP)) {
+            continue;
+        }
         const QString beginID = QString::fromUtf8(kind.beginPluginID);
         const Plugin* begin = findHighestPlugin(beginID);
         const Plugin* end = findHighestPlugin(QString::fromUtf8(kind.endPluginID));
@@ -2225,6 +2351,10 @@ GuiApplicationManagerPrivate::addNodesMenuLoopPairActions(QMenu* menu)
             continue;
         }
 
+        if (icon.isNull()) {
+            icon = pluginMenuIcon(begin);
+        }
+
         QAction* action = new QAction(menu);
         action->setText(escapedMenuText(name));
         action->setIcon(icon);
@@ -2239,6 +2369,7 @@ GuiApplicationManagerPrivate::addNodesMenuLoopPairActions(QMenu* menu)
             inputKinds.push_back(TabMenuBridge::dataKindKey(inputKind));
         }
         action->setProperty(kNodesMenuPropInputKinds, inputKinds.join(QLatin1Char(',')));
+        action->setProperty(kNodesMenuPropOutputKind, TabMenuBridge::dataKindKey(end->getOutputDataKind()));
         refreshLoopPairActionProperties(action, begin);
         QObject::connect(action, &QAction::triggered, _publicInterface, [this, name]() {
             createLoopPairFromNodesMenu(name);
@@ -2283,6 +2414,7 @@ GuiApplicationManagerPrivate::addNodesMenuPluginAction(QMenu* menu,
             inputKinds.push_back(TabMenuBridge::dataKindKey(eDataKindImage));
         }
         action->setProperty(kNodesMenuPropInputKinds, inputKinds.join(QLatin1Char(',')));
+        action->setProperty(kNodesMenuPropOutputKind, TabMenuBridge::dataKindKey(plugin ? plugin->getOutputDataKind() : eDataKindImage));
     }
     refreshPluginActionProperties(action, plugin);
 

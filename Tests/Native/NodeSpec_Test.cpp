@@ -132,6 +132,16 @@ static_assert(!nodeSpecLayerPairsAreValid(kPairCycleSpec) && !isValidNodeSpec(kP
 static_assert(!nodeSpecLayerPairsAreValid(kPairTwoCycleSpec) && !isValidNodeSpec(kPairTwoCycleSpec));
 static_assert(nodeSpecLayerPairsAreValid(kPairChainSpec) && isValidNodeSpec(kPairChainSpec));
 
+inline constexpr NodeSpec kMainDepthSpec = { .id = "good.mainDepth", .label = "Good", .inputs = kInputs, .mainInput = 1 };
+inline constexpr NodeSpec kMainMaskSpec = { .id = "bad.mainMask", .label = "Bad", .inputs = kInputs, .mainInput = 2 };
+inline constexpr NodeSpec kMainVariadicSpec = { .id = "bad.mainVariadic", .label = "Bad", .inputs = kInputs, .mainInput = 3 };
+inline constexpr NodeSpec kMainOutOfRangeSpec = { .id = "bad.mainOutOfRange", .label = "Bad", .inputs = kInputs, .mainInput = 6 };
+
+static_assert(nodeSpecMainInputIsValid(kSpec) && nodeSpecMainInputIsValid(kMainDepthSpec) && isValidNodeSpec(kMainDepthSpec));
+static_assert(!nodeSpecMainInputIsValid(kMainMaskSpec) && !isValidNodeSpec(kMainMaskSpec));
+static_assert(!nodeSpecMainInputIsValid(kMainVariadicSpec) && !isValidNodeSpec(kMainVariadicSpec));
+static_assert(!nodeSpecMainInputIsValid(kMainOutOfRangeSpec) && !isValidNodeSpec(kMainOutOfRangeSpec));
+
 inline constexpr InputSpec kBakeInputs[] = {
     InputSpec { .label = "Source", .optional = true },
 };

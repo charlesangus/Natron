@@ -1,6 +1,6 @@
 # LensDistortion
 
-Adds or removes lens distortion with one of eight models: Nuke, PFBarrel, 3DE Classic, 3DE4
+Adds or removes lens distortion with one of eight models: Radial, PFBarrel, 3DE Classic, 3DE4
 Anamorphic Degree 6, 3DE4 Radial Fisheye Degree 8, 3DE4 Radial Standard Degree 4, 3DE4 Anamorphic
 Standard Degree 4 and PanoTools. Only the selected model's parameters are shown. `direction`
 Distort applies the distortion and Undistort removes it. For each output pixel the node solves the
@@ -16,7 +16,7 @@ one, as STMap expects), blue is 0, and alpha is 1 where the model has a solution
 Feeding that map to STMap reproduces the Image output.
 
 The model is defined over the reference format, which the extent knobs choose: by default the
-Source format (its region of definition under `useRoD`, or when it has no format), otherwise a
+Source format (its region of definition under `useSourceROD`, or when it has no format), otherwise a
 format, a rectangle, or the project format. `overscan` makes the output format that much larger,
 in percent of the reference width and height, split evenly between opposite sides, so that what
 the distortion pushes out of the frame is kept. The region of definition is where the edges of the
@@ -24,7 +24,7 @@ Source land, sampled at 11 points per edge as openfx-misc does. With `cropToForm
 where the Source stayed inside its format are cropped to the output format.
 
 A pixel where the model has no solution (outside its domain, or where the solve does not converge)
-is black, never NaN. **Strong Nuke distortion on an anamorphic format leaves black corners**: the
+is black, never NaN. **Strong Radial-model distortion on an anamorphic format leaves black corners**: the
 distort direction has no solution there. 3DE4 Radial Fisheye reports rays at or past 90 degrees from
 the axis as having no solution, unlike ldpk, which clamps them.
 

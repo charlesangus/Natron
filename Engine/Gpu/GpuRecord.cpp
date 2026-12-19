@@ -301,27 +301,6 @@ GpuRecordContext::dispatch(GpuKernelId kernel, std::span<const GpuBuffer* const>
     return k->record(cmd_, handles, push, threads);
 }
 
-bool
-GpuRecordContext::outsideComputeFamily() const
-{
-    const GpuDeviceInfo& info = registry_.device().info();
-    return isRaster() && info.graphicsFamily != info.computeFamily;
-}
-
-GpuStatus
-GpuRecordContext::checkTextureBindings(const char* where, std::span<const GpuBinding> bindings) const
-{
-    if (!outsideComputeFamily()) {
-        return {};
-    }
-    for (const GpuBinding& b : bindings) {
-        if (b.kind == GpuBinding::Kind::Texture) {
-            return { VK_ERROR_INITIALIZATION_FAILED, std::string(where) + ": a raster context outside the compute family samples no textures; textures belong to the compute family" };
-        }
-    }
-    return {};
-}
-
 void
 GpuRecordContext::touchBindings(std::span<const GpuBinding> bindings)
 {
@@ -337,9 +316,6 @@ GpuRecordContext::dispatchBindings(GpuKernelId kernel, std::span<const GpuBindin
                                    std::span<const std::byte> push, std::array<uint32_t, 3> threads)
 {
     if (GpuStatus s = checkAbort("GpuRecordContext::dispatchBindings"); !s) {
-        return s;
-    }
-    if (GpuStatus s = checkTextureBindings("GpuRecordContext::dispatchBindings", bindings); !s) {
         return s;
     }
     for (const GpuBinding& b : bindings) {
@@ -379,9 +355,6 @@ GpuRecordContext::dispatchBindings(const std::shared_ptr<GpuKernel>& kernel, std
     if (!kernel) {
         return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::dispatchBindings: no kernel" };
     }
-    if (GpuStatus s = checkTextureBindings("GpuRecordContext::dispatchBindings", bindings); !s) {
-        return s;
-    }
     for (const GpuBinding& b : bindings) {
         if (b.kind != GpuBinding::Kind::StorageBuffer) {
             continue;
@@ -405,9 +378,6 @@ GpuRecordContext::texture(const GpuTextureDesc& desc, std::span<const float> tex
     if (!open_) {
         return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::texture: context already submitted" };
     }
-    if (outsideComputeFamily()) {
-        return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::texture: a raster context outside the compute family takes no textures; they are uploaded on the compute queue" };
-    }
     std::unique_ptr<GpuTexture> created;
     if (GpuStatus s = GpuTexture::create(registry_.device(), desc, texels, created); !s) {
         if (s.result == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
@@ -425,9 +395,6 @@ GpuRecordContext::cachedTexture(const std::string& key, const GpuTextureDesc& de
                                 const GpuTexture*& out)
 {
     out = nullptr;
-    if (outsideComputeFamily()) {
-        return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::cachedTexture: a raster context outside the compute family takes no textures; they are uploaded on the compute queue" };
-    }
     if (!textureCache_) {
         return texture(desc, texels, out);
     }
@@ -484,6 +451,26 @@ GpuRecordContext::computeBarrier()
     dep.memoryBarrierCount = 1;
     dep.pMemoryBarriers = &mb;
     vkCmdPipelineBarrier2(cmd_, &dep);
+}
+
+void
+GpuRecordContext::workBarrier()
+{
+    if (!open_ || rasterTarget_) {
+        return;
+    }
+    VkPipelineStageFlags2 stages = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    VkAccessFlags2 reads = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT;
+    if (isRaster()) {
+        stages |= kDrawStages;
+        reads |= VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT;
+    }
+    if (conditionalStages()) {
+        stages |= VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT;
+        reads |= VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT;
+    }
+    const VkAccessFlags2 writes = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    memoryBarrier(cmd_, stages, writes, stages, reads | writes);
 }
 
 bool
@@ -634,11 +621,8 @@ GpuRecordContext::acquireFromTransfer(const GpuTransfer& transfer, const GpuBuff
     if (GpuStatus s = recordable("GpuRecordContext::acquireFromTransfer"); !s) {
         return s;
     }
-    if (outsideComputeFamily()) {
-        return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::acquireFromTransfer: a raster context outside the compute family takes uploads through a compute context" };
-    }
     touched_.push_back(buffer.buffer());
-    transfer.recordComputeAcquire(cmd_, buffer, offset, bytes);
+    transfer.recordComputeAcquire(cmd_, buffer, offset, bytes, handoffFamily());
     return {};
 }
 
@@ -649,11 +633,8 @@ GpuRecordContext::releaseToTransfer(const GpuTransfer& transfer, const GpuBuffer
     if (GpuStatus s = recordable("GpuRecordContext::releaseToTransfer"); !s) {
         return s;
     }
-    if (outsideComputeFamily()) {
-        return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::releaseToTransfer: a raster context outside the compute family hands downloads to a compute context" };
-    }
     touched_.push_back(buffer.buffer());
-    transfer.recordComputeRelease(cmd_, buffer, offset, bytes);
+    transfer.recordComputeRelease(cmd_, buffer, offset, bytes, handoffFamily());
     return {};
 }
 
@@ -993,7 +974,7 @@ GpuRecordContext::endRaster()
 }
 
 GpuStatus
-GpuRecordContext::copyToImage(const GpuBuffer& dst)
+GpuRecordContext::copyToImage(const GpuBuffer& dst, VkDeviceSize offset)
 {
     if (!isRaster()) {
         return { VK_ERROR_FEATURE_NOT_PRESENT, "GpuRecordContext::copyToImage: not a raster context" };
@@ -1004,13 +985,14 @@ GpuRecordContext::copyToImage(const GpuBuffer& dst)
     if (!rendered_) {
         return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::copyToImage: no raster pass was ended" };
     }
-    if (!dst || dst.size() < rendered_->packedBytes()) {
+    if (!dst || offset > dst.size() || dst.size() - offset < rendered_->packedBytes()) {
         return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::copyToImage: the buffer is smaller than the attachment" };
     }
     memoryBarrier(cmd_, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT | kDrawStages,
                   VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
                   VK_ACCESS_2_TRANSFER_WRITE_BIT);
     VkBufferImageCopy region {};
+    region.bufferOffset = offset;
     region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
     region.imageExtent = { rendered_->desc().width, rendered_->desc().height, 1 };
     touched_.push_back(dst.buffer());
@@ -1374,6 +1356,36 @@ GpuRecordContext::submit(std::span<const TimelineValue> waits, TimelineValue sig
         return abortedStatus(where);
     }
     return s;
+}
+
+GpuStatus
+GpuRecordContext::retireAfter(TimelineValue signal)
+{
+    GpuDevice& device = registry_.device();
+    if (device.hasAbandonedWork()) {
+        parkInFlightWork();
+        // The command buffers go with their pool.
+        cmd_ = VK_NULL_HANDLE;
+        finished_.clear();
+        return {};
+    }
+    const VkDevice vk = device.device();
+    VkFence fence = VK_NULL_HANDLE;
+    VkFenceCreateInfo fi { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+    if (GpuStatus s = device.check(vkCreateFence(vk, &fi, nullptr, &fence), "vkCreateFence"); !s) {
+        return s;
+    }
+    // Fences signal only for submissions, so one that waits for `signal` alone stands for the work.
+    const VkSemaphoreSubmitInfo waitInfo = signal.waitInfo();
+    VkSubmitInfo2 submit { VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
+    submit.waitSemaphoreInfoCount = 1;
+    submit.pWaitSemaphoreInfos = &waitInfo;
+    if (GpuStatus s = device.submitUncounted(queue_, std::span<const VkSubmitInfo2>(&submit, 1), fence); !s) {
+        vkDestroyFence(vk, fence, nullptr);
+        return s;
+    }
+    retireWork(fence);
+    return {};
 }
 
 GpuStatus

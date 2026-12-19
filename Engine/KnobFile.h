@@ -28,8 +28,10 @@
 
 #include "Global/Macros.h"
 
-#include <vector>
 #include <map>
+#include <set>
+#include <string>
+#include <vector>
 
 CLANG_DIAG_OFF(deprecated)
 #include <QObject>
@@ -179,6 +181,27 @@ public:
     std::string getResolvedPath();
 
     /**
+     * @brief getResolvedPath() as the knob's node reads it at time and view: in a render, a
+     * variable the render's context sets takes its value there (see Project::canonicalizePath()).
+     **/
+    std::string getResolvedPathAt(double time, ViewIdx view);
+
+    /**
+     * @brief Whether the knob's value or a keyframe of it spells a project variable as [name].
+     **/
+    bool spellsPathVariables() const;
+
+    /**
+     * @brief Adds to stamps, by path, the FileStampRegistry stamp of each file or sequence the
+     * knob names under context, a node's restricted render context, that differs from what it
+     * names without one: the value's, or every keyframe's of an animated value, each file then
+     * being stamped again by a Reload as the resolved one is. A path whose expansion depends on
+     * the time through a binding (see Project::canonicalizePathUnder()), or a value given by an
+     * expression or a link, adds FileStampRegistry::sessionStamp() under the empty path instead.
+     **/
+    void appendContextFileStamps(const RenderContextPtr& context, std::map<std::string, U64>* stamps);
+
+    /**
      * @brief Forces the file or sequence the knob names to be stamped again on the next
      * content hash, and marks the holder's hash dirty.
      **/
@@ -219,10 +242,20 @@ private:
     virtual bool canAnimate() const OVERRIDE FINAL;
     virtual const std::string & typeName() const OVERRIDE FINAL;
     static const std::string _typeNameStr;
+    // The value and every keyframe of it, as written.
+    void getPathTexts(std::vector<std::string>* texts) const;
+
     int _isInputImage;
     bool _opensSequences;
     KnobButtonWPtr _reloadButton;
     std::vector<std::string> _fileExtensions;
+
+    // appendContextFileStamps() results by context hash, valid for one read-sets generation, and
+    // every path one named, which a Reload stamps again.
+    mutable QMutex _contextStampsMutex;
+    U64 _contextStampsGeneration;
+    std::map<U64, std::vector<std::pair<std::string, U64>>> _contextStamps;
+    std::set<std::string> _contextPaths;
 };
 
 /******************************KnobOutputFile**************************************/

@@ -239,3 +239,236 @@ TEST(GeoTransformTest, GuessWithMixedClassesFailsNamingTheTerms)
     EXPECT_NE(std::string::npos, error.find("p0-1"));
     EXPECT_NE(std::string::npos, error.find("top"));
 }
+
+namespace {
+constexpr GeoIndex kHeavyPointCount = 200000;
+
+// Every seventh point is deleted so the transform also meets offsets that are no longer live.
+GeoDetail
+heavyCloud()
+{
+    GeoDetailBuilder builder;
+    const GeoOffset first = builder.appendPoints(kHeavyPointCount);
+    GeoAttribute& n = builder.addAttribute(eGeoAttribClassPoint, GeoAttributeDesc { "N", eGeoStorageFloat32, 3, eGeoTypeInfoNormal, false });
+    GeoAttribute& v = builder.addAttribute(eGeoAttribClassPoint, GeoAttributeDesc { "v", eGeoStorageFloat32, 3, eGeoTypeInfoVector, false });
+    GeoElementGroup& group = builder.addGroup(eGeoAttribClassPoint, "every3");
+    std::vector<GeoOffset> dead;
+    for (GeoIndex i = 0; i < kHeavyPointCount; ++i) {
+        const GeoOffset p = first + GeoOffset(i);
+        const double t = double(i);
+        builder.setPointPosition(p, 50. * std::sin(t * 1e-3), 20. * std::cos(t * 1.3e-3), t * 1e-4);
+        const float nv[3] = { float(std::sin(t * 0.01)), float(0.5 + std::cos(t * 0.02)), 0.75f };
+        const float vv[3] = { float(i % 13) - 6.f, 1.f, float(i % 7) * 0.5f };
+        for (int c = 0; c < 3; ++c) {
+            n.set<float>(std::size_t(p), nv[c], c);
+            v.set<float>(std::size_t(p), vv[c], c);
+        }
+        if (i % 3 == 0) {
+            group.add(p);
+        }
+        if (i % 7 == 3) {
+            dead.push_back(p);
+        }
+    }
+    builder.deletePoints(dead);
+
+    return builder.finish();
+}
+
+GeoTransformParams
+heavyParams()
+{
+    GeoTransformParams params;
+    params.translate = { 1.5, -2., 0.25 };
+    params.rotate = { 30., 45., -60. };
+    params.scale = { 2., 0.5, 1.5 };
+    params.pivot = { 0.3, 0.1, -0.2 };
+
+    return params;
+}
+
+struct PointValues {
+    std::vector<float> p;
+    std::vector<float> n;
+    std::vector<float> v;
+};
+
+// Every storage offset, live or not, so a test can tell which ones a transform touched.
+PointValues
+pointValues(const GeoDetail& d)
+{
+    PointValues out;
+    const GeoAttribute* p = d.findAttribute(eGeoAttribClassPoint, GeoDetail::kPositionName);
+    const GeoAttribute* n = d.findAttribute(eGeoAttribClassPoint, "N");
+    const GeoAttribute* v = d.findAttribute(eGeoAttribClassPoint, "v");
+    if (!p || !n || !v) {
+        ADD_FAILURE() << "missing P, N or v";
+
+        return out;
+    }
+    for (std::size_t o = 0; o < p->size(); ++o) {
+        for (int c = 0; c < 3; ++c) {
+            out.p.push_back(p->get<float>(o, c));
+            out.n.push_back(n->get<float>(o, c));
+            out.v.push_back(v->get<float>(o, c));
+        }
+    }
+
+    return out;
+}
+
+std::array<double, 3>
+linearTimes(const GeoMatrix4& m,
+            const std::array<double, 3>& x,
+            bool transposed)
+{
+    std::array<double, 3> out {};
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            out[r] += (transposed ? m[c * 4 + r] : m[r * 4 + c]) * x[c];
+        }
+    }
+
+    return out;
+}
+
+std::array<double, 3>
+withLength(std::array<double, 3> x,
+           double length)
+{
+    const double current = std::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+    for (double& c : x) {
+        c *= length / current;
+    }
+
+    return x;
+}
+
+double
+length(const std::array<double, 3>& x)
+{
+    return std::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+}
+
+// Positions by the matrix, vectors by its linear part and normals by its inverse transpose, both
+// keeping their length; elements outside @p moved and dead offsets keep their input values.
+void
+expectReferenceTransform(const GeoDetail& input,
+                         const PointValues& before,
+                         const PointValues& after,
+                         const GeoMatrix4& m,
+                         const std::vector<char>& moved)
+{
+    const std::optional<GeoMatrix4> inverse = geoMatrixInverse(m);
+    ASSERT_TRUE(inverse.has_value());
+    ASSERT_EQ(before.p.size(), after.p.size());
+    std::size_t bad = 0;
+    std::size_t firstBad = 0;
+    const auto expectNear = [&](double expected, float got, std::size_t o) {
+        if (!(std::abs(expected - double(got)) <= 1e-4 * std::max(1., std::abs(expected)))) {
+            firstBad = bad++ ? firstBad : o;
+        }
+    };
+    std::size_t movedCount = 0;
+    for (std::size_t o = 0; o < before.p.size() / 3; ++o) {
+        const std::size_t i = o * 3;
+        if (!input.pointMap().isLive(GeoOffset(o)) || !moved[o]) {
+            for (int c = 0; c < 3; ++c) {
+                if (before.p[i + c] != after.p[i + c] || before.n[i + c] != after.n[i + c] || before.v[i + c] != after.v[i + c]) {
+                    firstBad = bad++ ? firstBad : o;
+                }
+            }
+            continue;
+        }
+        ++movedCount;
+        const std::array<double, 3> p = geoTransformPoint(m, { before.p[i], before.p[i + 1], before.p[i + 2] });
+        const std::array<double, 3> nIn = { before.n[i], before.n[i + 1], before.n[i + 2] };
+        const std::array<double, 3> vIn = { before.v[i], before.v[i + 1], before.v[i + 2] };
+        const std::array<double, 3> n = withLength(linearTimes(*inverse, nIn, true), length(nIn));
+        const std::array<double, 3> v = withLength(linearTimes(m, vIn, false), length(vIn));
+        for (int c = 0; c < 3; ++c) {
+            expectNear(p[c], after.p[i + c], o);
+            expectNear(n[c], after.n[i + c], o);
+            expectNear(v[c], after.v[i + c], o);
+        }
+    }
+    EXPECT_GT(movedCount, std::size_t(0));
+    EXPECT_EQ(std::size_t(0), bad) << "first mismatch at point offset " << firstBad;
+}
+} // namespace
+
+TEST(GeoTransformTest, HeavyDetailMatchesAReferenceTransformAndLeavesTheInputAlone)
+{
+    const GeoDetail input = heavyCloud();
+    const PointValues before = pointValues(input);
+    const GeoTransformParams params = heavyParams();
+    const std::optional<GeoMatrix4> m = GeoTransform::matrix(params);
+    ASSERT_TRUE(m.has_value());
+
+    const GeoDetail everything = transformed(input, params);
+    const std::vector<char> all(std::size_t(input.pointMap().offsetSize()), 1);
+    expectReferenceTransform(input, before, pointValues(everything), *m, all);
+
+    GeoTransformParams grouped = params;
+    grouped.group = "every3";
+    grouped.groupType = eGeoGroupTypePoints;
+    const GeoDetail some = transformed(input, grouped);
+    std::vector<char> inGroup(all.size(), 0);
+    for (std::size_t i = 0; i < inGroup.size(); ++i) {
+        inGroup[i] = i % 3 == 0;
+    }
+    expectReferenceTransform(input, before, pointValues(some), *m, inGroup);
+
+    // A pattern that selects every element goes through the selection masks and must agree bit
+    // for bit with the blank group.
+    GeoTransformParams star = params;
+    star.group = "*";
+    star.groupType = eGeoGroupTypePoints;
+    const PointValues viaMasks = pointValues(transformed(input, star));
+    const PointValues direct = pointValues(everything);
+    EXPECT_TRUE(viaMasks.p == direct.p);
+    EXPECT_TRUE(viaMasks.n == direct.n);
+    EXPECT_TRUE(viaMasks.v == direct.v);
+
+    const PointValues inputAfter = pointValues(input);
+    EXPECT_TRUE(before.p == inputAfter.p) << "the input detail's pages are shared and must not be written";
+    EXPECT_TRUE(before.n == inputAfter.n);
+    EXPECT_TRUE(before.v == inputAfter.v);
+}
+
+TEST(GeoTransformTest, AnAbortStopsTheTransformAndReportsIt)
+{
+    const GeoDetail input = heavyCloud();
+    const PointValues before = pointValues(input);
+    const GeoTransformParams params = heavyParams();
+
+    for (int abortAfter : { 0, 3 }) {
+        int asked = 0;
+        RenderCancellation cancel([&asked, abortAfter]() {
+            return ++asked > abortAfter;
+        });
+        GeoDetailBuilder builder(input);
+        std::string error;
+        EXPECT_FALSE(GeoTransform::apply(builder, params, &error, &cancel)) << "abort after " << abortAfter;
+        EXPECT_EQ(std::string("aborted"), error);
+    }
+
+    int asked = 0;
+    RenderCancellation never([&asked]() {
+        ++asked;
+
+        return false;
+    });
+    GeoDetailBuilder builder(input);
+    std::string error;
+    EXPECT_TRUE(GeoTransform::apply(builder, params, &error, &never)) << error;
+    EXPECT_GT(asked, 0);
+    const PointValues withCancel = pointValues(builder.finish());
+    const PointValues without = pointValues(transformed(input, params));
+    EXPECT_TRUE(withCancel.p == without.p);
+    EXPECT_TRUE(withCancel.n == without.n);
+    EXPECT_TRUE(withCancel.v == without.v);
+
+    const PointValues inputAfter = pointValues(input);
+    EXPECT_TRUE(before.p == inputAfter.p);
+}

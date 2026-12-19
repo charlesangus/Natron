@@ -428,6 +428,10 @@ public:
         // The region fits the device whole and was stripped anyway, to overlap its transfers with its compute.
         bool overlapStrips = false;
 
+        // The region's GPU run recorded on the graphics queue, as a member records draws; false for one on the compute
+        // queue and for members rendered on the CPU.
+        bool graphicsQueue = false;
+
         // Transfer time on the device spent while compute ran, so hidden by it, and the rest, which the region waited
         // for. Only a pipelined region hides any.
         double transferHiddenMs = 0.;
@@ -435,6 +439,10 @@ public:
 
         // Host time before wallMs starts, planning the region and its strips and finding its inputs.
         double planMs = 0.;
+
+        // Host time in the members' prepareGpu() calls, between planning and wallMs, including the device work a
+        // prepare submits and waits for itself.
+        double prepareMs = 0.;
 
         // Host time recording the members: their renderGpu calls and the buffers acquired for their outputs.
         double recordMs = 0.;

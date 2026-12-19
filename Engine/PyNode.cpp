@@ -228,6 +228,37 @@ UserParamHolder::checkIsEditable() const
     return checkHolderIsEditable(_holder);
 }
 
+bool
+UserParamHolder::checkNewParamName(const QString& name) const
+{
+    if (!checkIsEditable()) {
+        return false;
+    }
+    if (!dynamic_cast<Project*>(_holder)) {
+        return true;
+    }
+    const std::string error = RFV::getProjectParamNameError(_holder->getApp(), name.toStdString());
+    if (!error.empty()) {
+        PyErr_SetString(PyExc_ValueError, error.c_str());
+
+        return false;
+    }
+
+    return true;
+}
+
+void
+UserParamHolder::refreshProjectAttributes() const
+{
+    if (!dynamic_cast<Project*>(_holder)) {
+        return;
+    }
+    AppInstancePtr app = _holder->getApp();
+    if (app) {
+        app->refreshProjectParamsInPython();
+    }
+}
+
 Effect::Effect(const NodePtr& node)
     : Group()
     , UserParamHolder(node ? node->getEffectInstance().get() : 0)
@@ -1036,6 +1067,23 @@ Effect::getPersistentMessage() const
     return message;
 }
 
+MessageTypeEnum
+Effect::getPersistentMessageType() const
+{
+    QString message;
+    int type = 0;
+    const NodePtr node = getLiveNode();
+    if (!node) {
+        return eMessageTypeInfo;
+    }
+    node->getPersistentMessage(&message, &type, false);
+    if (message.isEmpty()) {
+        return eMessageTypeInfo;
+    }
+
+    return (MessageTypeEnum)type;
+}
+
 void
 Effect::beginChanges()
 {
@@ -1069,7 +1117,7 @@ IntParam*
 UserParamHolder::createIntParam(const QString& name,
                                 const QString& label)
 {
-    if (!checkIsEditable()) {
+    if (!checkNewParamName(name)) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1081,6 +1129,8 @@ UserParamHolder::createIntParam(const QString& name,
             userPage->addKnob(knob);
         }
 
+        refreshProjectAttributes();
+
         return new IntParam(knob);
     } else {
         return 0;
@@ -1091,7 +1141,7 @@ Int2DParam*
 UserParamHolder::createInt2DParam(const QString& name,
                                   const QString& label)
 {
-    if (!checkIsEditable()) {
+    if (!checkNewParamName(name)) {
         return 0;
     }
     KnobIntPtr knob = _holder->createIntKnob(name.toStdString(), label.toStdString(), 2);
@@ -1101,6 +1151,8 @@ UserParamHolder::createInt2DParam(const QString& name,
         if (userPage) {
             userPage->addKnob(knob);
         }
+
+        refreshProjectAttributes();
 
         return new Int2DParam(knob);
     } else {
@@ -1112,7 +1164,7 @@ Int3DParam*
 UserParamHolder::createInt3DParam(const QString& name,
                                   const QString& label)
 {
-    if (!checkIsEditable()) {
+    if (!checkNewParamName(name)) {
         return 0;
     }
     KnobIntPtr knob = _holder->createIntKnob(name.toStdString(), label.toStdString(), 3);
@@ -1122,6 +1174,8 @@ UserParamHolder::createInt3DParam(const QString& name,
         if (userPage) {
             userPage->addKnob(knob);
         }
+
+        refreshProjectAttributes();
 
         return new Int3DParam(knob);
     } else {
@@ -1133,7 +1187,7 @@ DoubleParam*
 UserParamHolder::createDoubleParam(const QString& name,
                                    const QString& label)
 {
-    if (!checkIsEditable()) {
+    if (!checkNewParamName(name)) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1145,6 +1199,8 @@ UserParamHolder::createDoubleParam(const QString& name,
             userPage->addKnob(knob);
         }
 
+        refreshProjectAttributes();
+
         return new DoubleParam(knob);
     } else {
         return 0;
@@ -1155,7 +1211,7 @@ Double2DParam*
 UserParamHolder::createDouble2DParam(const QString& name,
                                      const QString& label)
 {
-    if (!checkIsEditable()) {
+    if (!checkNewParamName(name)) {
         return 0;
     }
     KnobDoublePtr knob = _holder->createDoubleKnob(name.toStdString(), label.toStdString(), 2);
@@ -1165,6 +1221,8 @@ UserParamHolder::createDouble2DParam(const QString& name,
         if (userPage) {
             userPage->addKnob(knob);
         }
+
+        refreshProjectAttributes();
 
         return new Double2DParam(knob);
     } else {
@@ -1176,7 +1234,7 @@ Double3DParam*
 UserParamHolder::createDouble3DParam(const QString& name,
                                      const QString& label)
 {
-    if (!checkIsEditable()) {
+    if (!checkNewParamName(name)) {
         return 0;
     }
     KnobDoublePtr knob = _holder->createDoubleKnob(name.toStdString(), label.toStdString(), 3);
@@ -1186,6 +1244,8 @@ UserParamHolder::createDouble3DParam(const QString& name,
         if (userPage) {
             userPage->addKnob(knob);
         }
+
+        refreshProjectAttributes();
 
         return new Double3DParam(knob);
     } else {
@@ -1197,7 +1257,7 @@ BooleanParam*
 UserParamHolder::createBooleanParam(const QString& name,
                                     const QString& label)
 {
-    if (!checkIsEditable()) {
+    if (!checkNewParamName(name)) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1209,6 +1269,8 @@ UserParamHolder::createBooleanParam(const QString& name,
             userPage->addKnob(knob);
         }
 
+        refreshProjectAttributes();
+
         return new BooleanParam(knob);
     } else {
         return 0;
@@ -1219,7 +1281,7 @@ ChoiceParam*
 UserParamHolder::createChoiceParam(const QString& name,
                                    const QString& label)
 {
-    if (!checkIsEditable()) {
+    if (!checkNewParamName(name)) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1230,6 +1292,8 @@ UserParamHolder::createChoiceParam(const QString& name,
         if (userPage) {
             userPage->addKnob(knob);
         }
+
+        refreshProjectAttributes();
 
         return new ChoiceParam(knob);
     } else {
@@ -1242,7 +1306,7 @@ UserParamHolder::createColorParam(const QString& name,
                                   const QString& label,
                                   bool useAlpha)
 {
-    if (!checkIsEditable()) {
+    if (!checkNewParamName(name)) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1254,6 +1318,8 @@ UserParamHolder::createColorParam(const QString& name,
             userPage->addKnob(knob);
         }
 
+        refreshProjectAttributes();
+
         return new ColorParam(knob);
     } else {
         return 0;
@@ -1264,7 +1330,7 @@ StringParam*
 UserParamHolder::createStringParam(const QString& name,
                                    const QString& label)
 {
-    if (!checkIsEditable()) {
+    if (!checkNewParamName(name)) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1276,6 +1342,8 @@ UserParamHolder::createStringParam(const QString& name,
             userPage->addKnob(knob);
         }
 
+        refreshProjectAttributes();
+
         return new StringParam(knob);
     } else {
         return 0;
@@ -1286,7 +1354,7 @@ FileParam*
 UserParamHolder::createFileParam(const QString& name,
                                  const QString& label)
 {
-    if (!checkIsEditable()) {
+    if (!checkNewParamName(name)) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1298,6 +1366,8 @@ UserParamHolder::createFileParam(const QString& name,
             userPage->addKnob(knob);
         }
 
+        refreshProjectAttributes();
+
         return new FileParam(knob);
     } else {
         return 0;
@@ -1308,7 +1378,7 @@ OutputFileParam*
 UserParamHolder::createOutputFileParam(const QString& name,
                                        const QString& label)
 {
-    if (!checkIsEditable()) {
+    if (!checkNewParamName(name)) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1320,6 +1390,8 @@ UserParamHolder::createOutputFileParam(const QString& name,
             userPage->addKnob(knob);
         }
 
+        refreshProjectAttributes();
+
         return new OutputFileParam(knob);
     } else {
         return 0;
@@ -1330,7 +1402,7 @@ PathParam*
 UserParamHolder::createPathParam(const QString& name,
                                  const QString& label)
 {
-    if (!checkIsEditable()) {
+    if (!checkNewParamName(name)) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1342,6 +1414,8 @@ UserParamHolder::createPathParam(const QString& name,
             userPage->addKnob(knob);
         }
 
+        refreshProjectAttributes();
+
         return new PathParam(knob);
     } else {
         return 0;
@@ -1352,7 +1426,7 @@ ChannelSetParam*
 UserParamHolder::createChannelSetParam(const QString& name,
                                        const QString& label)
 {
-    if (!checkIsEditable()) {
+    if (!checkNewParamName(name)) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1363,6 +1437,8 @@ UserParamHolder::createChannelSetParam(const QString& name,
         if (userPage) {
             userPage->addKnob(knob);
         }
+
+        refreshProjectAttributes();
 
         return new ChannelSetParam(knob);
     } else {
@@ -1375,7 +1451,7 @@ UserParamHolder::createLayerSelectParam(const QString& name,
                                         const QString& label,
                                         bool withChannelButtons)
 {
-    if (!checkIsEditable()) {
+    if (!checkNewParamName(name)) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1387,6 +1463,8 @@ UserParamHolder::createLayerSelectParam(const QString& name,
             userPage->addKnob(knob);
         }
 
+        refreshProjectAttributes();
+
         return new LayerSelectParam(knob);
     } else {
         return 0;
@@ -1397,7 +1475,7 @@ ChannelSelectParam*
 UserParamHolder::createChannelSelectParam(const QString& name,
                                           const QString& label)
 {
-    if (!checkIsEditable()) {
+    if (!checkNewParamName(name)) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1409,6 +1487,8 @@ UserParamHolder::createChannelSelectParam(const QString& name,
             userPage->addKnob(knob);
         }
 
+        refreshProjectAttributes();
+
         return new ChannelSelectParam(knob);
     } else {
         return 0;
@@ -1419,7 +1499,7 @@ ButtonParam*
 UserParamHolder::createButtonParam(const QString& name,
                                    const QString& label)
 {
-    if (!checkIsEditable()) {
+    if (!checkNewParamName(name)) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1431,6 +1511,8 @@ UserParamHolder::createButtonParam(const QString& name,
             userPage->addKnob(knob);
         }
 
+        refreshProjectAttributes();
+
         return new ButtonParam(knob);
     } else {
         return 0;
@@ -1441,7 +1523,7 @@ SeparatorParam*
 UserParamHolder::createSeparatorParam(const QString& name,
                                       const QString& label)
 {
-    if (!checkIsEditable()) {
+    if (!checkNewParamName(name)) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1453,6 +1535,8 @@ UserParamHolder::createSeparatorParam(const QString& name,
             userPage->addKnob(knob);
         }
 
+        refreshProjectAttributes();
+
         return new SeparatorParam(knob);
     } else {
         return 0;
@@ -1463,7 +1547,7 @@ GroupParam*
 UserParamHolder::createGroupParam(const QString& name,
                                   const QString& label)
 {
-    if (!checkIsEditable()) {
+    if (!checkNewParamName(name)) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1475,6 +1559,8 @@ UserParamHolder::createGroupParam(const QString& name,
             userPage->addKnob(knob);
         }
 
+        refreshProjectAttributes();
+
         return new GroupParam(knob);
     } else {
         return 0;
@@ -1485,7 +1571,7 @@ PageParam*
 UserParamHolder::createPageParam(const QString& name,
                                  const QString& label)
 {
-    if (!checkIsEditable()) {
+    if (!checkNewParamName(name)) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1496,6 +1582,8 @@ UserParamHolder::createPageParam(const QString& name,
     }
     KnobPagePtr knob = _holder->createPageKnob( name.toStdString(), label.toStdString() );
     if (knob) {
+        refreshProjectAttributes();
+
         return new PageParam(knob);
     } else {
         return 0;
@@ -1507,7 +1595,7 @@ UserParamHolder::createParametricParam(const QString& name,
                                        const QString& label,
                                        int nbCurves)
 {
-    if (!checkIsEditable()) {
+    if (!checkNewParamName(name)) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1518,6 +1606,8 @@ UserParamHolder::createParametricParam(const QString& name,
         if (userPage) {
             userPage->addKnob(knob);
         }
+
+        refreshProjectAttributes();
 
         return new ParametricParam(knob);
     } else {
@@ -1541,6 +1631,7 @@ UserParamHolder::removeParam(Param* param)
     }
 
     _holder->deleteKnob(knob.get(), true);
+    refreshProjectAttributes();
 
     return true;
 }

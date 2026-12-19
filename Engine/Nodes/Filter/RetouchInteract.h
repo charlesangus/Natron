@@ -36,7 +36,7 @@
 
 NATRON_NAMESPACE_ENTER
 
-#define kRetouchUIParamBrushToolButton "BrushToolButton"
+#define kRetouchUIParamBrushToolButton "BrushTool"
 #define kRetouchUIParamBrushToolButtonLabel "Brush Tool"
 #define kRetouchUIParamDrawBrushAction "DrawBrushTool"
 #define kRetouchUIParamDrawBrushActionLabel "Draw Brush Tool"

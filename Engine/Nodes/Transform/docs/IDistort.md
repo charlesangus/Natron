@@ -1,7 +1,7 @@
 # IDistort
 
 Displaces the Source by a per-pixel offset read from the UV input. Output pixel (x, y) samples
-the Source at `(x + 0.5 + (u - uvOffset.u) * uvScale.u, y + 0.5 + (v - uvOffset.v) * uvScale.v)`,
+the Source at `(x + 0.5 + (u - UVOffset.u) * UVScale.u, y + 0.5 + (v - UVOffset.v) * UVScale.v)`,
 where u and v are the channels `channelU` and `channelV` select from any layer of the UV input
 (by default rgba.R and rgba.G). A channel the UV input lacks, or a selector set to None, reads 0.
 Offsets are in full-resolution pixels and are multiplied by the render scale.
@@ -16,7 +16,7 @@ black. NaN never reaches the output.
 
 The Source is read over its whole region of definition, and the UV input over the render window
 grown by one pixel. The output keeps the Source's region of definition. With the UV input
-disconnected, both selectors None, or a zero `uvScale`, the node is an identity of the Source.
+disconnected, both selectors None, or a zero `UVScale`, the node is an identity of the Source.
 The host mask and mix apply as for every staged node.
 
 The optional Map input (input 3, after the Mask) scales the displacement per pixel: output pixel

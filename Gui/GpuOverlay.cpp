@@ -463,7 +463,7 @@ GpuRegionOverlay::refreshChangedRegions()
 void
 GpuRegionOverlay::onSettingChanged(KnobI* knob)
 {
-    if (!knob || (knob->getName() != "showGpuRegions") || _pending) {
+    if (!knob || (knob->getName() != "showGPURegions") || _pending) {
         return;
     }
     // Turning the overlay off must still reach refresh(), which schedule() skips while off.

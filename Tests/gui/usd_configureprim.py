@@ -25,8 +25,8 @@ PANEL_PAGE = "Controls"
 
 try:
     import NatronEngine
-    from PySide6.QtCore import QMetaObject
-    from PySide6.QtWidgets import QApplication, QLineEdit, QTabWidget
+    from PySide6.QtCore import Q_ARG, QMetaObject
+    from PySide6.QtWidgets import QApplication, QLineEdit, QTabBar, QTabWidget
     from pxr import Usd
 
     import guitest as gt
@@ -56,33 +56,67 @@ try:
     def panel_of(node):
         label = node.getLabel()
         for p in gt.widgets_of("NodeSettingsPanel"):
-            for le in p.findChildren(QLineEdit):
-                if gt.class_name(le) == "LineEdit" and le.text() == label:
-                    return p
+            try:
+                if not p.isVisible():
+                    continue
+                for le in p.findChildren(QLineEdit):
+                    if gt.class_name(le) == "LineEdit" and le.text() == label:
+                        return p
+            except RuntimeError:
+                continue
         return None
 
-    def open_panel(node):
-        """showSelectedNodeSettingsPanel does nothing unless the node is the only selected one."""
-        gt.close_all_panels()
-        app.clearSelection()
-        app.selectNode(node, True)
-        QApplication.processEvents()
-        for view in gt.widgets_of("NodeGraph"):
+    def graph_view():
+        graphs = gt.widgets_of("NodeGraph")
+        for view in graphs:
             if view.isVisible():
+                return view
+        # A finished render leaves the Progress panel current in the node graph's pane.
+        for graph in graphs:
+            pane = graph.parentWidget()
+            while pane is not None and gt.class_name(pane) != "TabWidget":
+                pane = pane.parentWidget()
+            bars = pane.findChildren(QTabBar) if pane is not None else []
+            for i in range(bars[0].count() if bars else 0):
+                QMetaObject.invokeMethod(pane, "makeCurrentTab", Q_ARG(int, i))
+                QApplication.processEvents()
+                if graph.isVisible():
+                    return graph
+        # showSelectedNodeSettingsPanel does not need the graph on screen, so any NodeGraph will do.
+        return graphs[0] if graphs else None
+
+    def open_panel(node):
+        """Steps that open the node's panel; showSelectedNodeSettingsPanel does nothing unless the node is the only selected one."""
+        for attempt in range(2):
+            gt.close_all_panels()
+            yield ("sleep", 300)
+            app.clearSelection()
+            guis = [w for w in gt.widgets_of("Gui") if w.isVisible()]
+            if guis:
+                guis[0].activateWindow()
+                guis[0].raise_()
+            app.selectNode(node, True)
+            QApplication.processEvents()
+            view = graph_view()
+            if view is not None:
                 QMetaObject.invokeMethod(view, "showSelectedNodeSettingsPanel")
-                return
+            ok = yield ("until", lambda: panel_of(node) is not None, POLL_TIMEOUT_S / 2)
+            if ok:
+                return True
+        return False
 
     def show_page(node, page_label):
         p = panel_of(node)
         if p is None:
             return False
-        for tabs in p.findChildren(QTabWidget):
+        tab_widgets = p.findChildren(QTabWidget)
+        for tabs in tab_widgets:
             for i in range(tabs.count()):
                 if tabs.tabText(i).replace("&", "") == page_label:
                     tabs.setCurrentIndex(i)
                     QApplication.processEvents()
                     return True
-        return False
+        return not any(t.count() > 1 for t in tab_widgets)
 
     work_dir = os.path.join(OUT, "work")
     if not os.path.isdir(work_dir):
@@ -145,7 +179,8 @@ try:
         check(not prim.HasMetadata("instanceable"), "instanceable is not authored")
 
         gt.section("page screenshot")
-        open_panel(configure)
+        opened = yield from open_panel(configure)
+        require(opened, "the USDConfigurePrim panel opens")
         ok = yield ("until", lambda: show_page(configure, PANEL_PAGE), POLL_TIMEOUT_S)
         check(ok, "the panel shows the %s page" % PANEL_PAGE)
         yield ("sleep", SETTLE_MS)

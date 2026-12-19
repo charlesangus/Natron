@@ -1,0 +1,175 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <chrono>
+#include <list>
+#include <thread>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <QString>
+
+#include "BaseTest.h"
+
+#include "Engine/AppManager.h"
+#include "Engine/NotificationCenter.h"
+
+NATRON_NAMESPACE_USING
+
+namespace {
+int
+errorLogEntriesWith(const QString& text)
+{
+    std::list<LogEntry> entries;
+    appPTR->getErrorLog_mt_safe(&entries);
+    int count = 0;
+    for (const LogEntry& entry : entries) {
+        if (entry.message.contains(text)) {
+            ++count;
+        }
+    }
+
+    return count;
+}
+} // namespace
+
+class NotificationCenterTest
+    : public BaseTest {
+};
+
+TEST_F(NotificationCenterTest, ConcurrentPostsStayBounded)
+{
+    NotificationCenter center;
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 8; ++t) {
+        threads.emplace_back([&center, t]() {
+            for (int i = 0; i < 1000; ++i) {
+                center.post(eNotificationSeverityInfo, QString::fromUtf8("t"), QString::fromUtf8("m%1_%2").arg(t).arg(i), false, false);
+            }
+        });
+    }
+    for (std::thread& th : threads) {
+        th.join();
+    }
+    EXPECT_LE(center.entries().size(), (size_t)NotificationCenter::kMaxEntries);
+    EXPECT_EQ(center.entries().size(), (size_t)NotificationCenter::kMaxEntries);
+}
+
+TEST_F(NotificationCenterTest, IdenticalConsecutivePostsMerge)
+{
+    NotificationCenter center;
+    const QString title = QString::fromUtf8("title");
+    const QString message = QString::fromUtf8("same");
+    for (int i = 0; i < 3; ++i) {
+        center.post(eNotificationSeverityWarning, title, message, false, false);
+    }
+    ASSERT_EQ(center.entries().size(), (size_t)1);
+    EXPECT_EQ(center.entries().back().count, 3);
+
+    center.post(eNotificationSeverityError, title, message, false, false);
+    center.post(eNotificationSeverityWarning, title, message, false, false);
+    EXPECT_EQ(center.entries().size(), (size_t)3);
+    EXPECT_EQ(center.entries().back().count, 1);
+}
+
+TEST_F(NotificationCenterTest, MergeMakesTheEntryUnreadAgain)
+{
+    NotificationCenter center;
+    center.post(eNotificationSeverityInfo, QString::fromUtf8("a"), QString::fromUtf8("b"), false, false);
+    center.markAllRead();
+    EXPECT_EQ(center.unreadCount(), 0);
+    center.post(eNotificationSeverityInfo, QString::fromUtf8("a"), QString::fromUtf8("b"), false, false);
+    EXPECT_EQ(center.entries().size(), (size_t)1);
+    EXPECT_EQ(center.unreadCount(), 1);
+}
+
+TEST_F(NotificationCenterTest, MarkAllReadZeroesTheUnreadCount)
+{
+    NotificationCenter center;
+    center.post(eNotificationSeverityInfo, QString::fromUtf8("a"), QString::fromUtf8("1"), false, false);
+    center.post(eNotificationSeverityError, QString::fromUtf8("a"), QString::fromUtf8("2"), false, false);
+    EXPECT_EQ(center.unreadCount(), 2);
+    center.markAllRead();
+    EXPECT_EQ(center.unreadCount(), 0);
+    EXPECT_EQ(center.entries().size(), (size_t)2);
+    center.clear();
+    EXPECT_EQ(center.entries().size(), (size_t)0);
+}
+
+TEST_F(NotificationCenterTest, HighestUnreadSeverityFollowsPosts)
+{
+    NotificationCenter center;
+    NotificationSeverityEnum severity = eNotificationSeverityInfo;
+    EXPECT_FALSE(center.highestUnreadSeverity(&severity));
+
+    center.post(eNotificationSeverityWarning, QString::fromUtf8("a"), QString::fromUtf8("1"), false, false);
+    ASSERT_TRUE(center.highestUnreadSeverity(&severity));
+    EXPECT_EQ(severity, eNotificationSeverityWarning);
+
+    center.post(eNotificationSeverityInfo, QString::fromUtf8("a"), QString::fromUtf8("2"), false, false);
+    ASSERT_TRUE(center.highestUnreadSeverity(&severity));
+    EXPECT_EQ(severity, eNotificationSeverityWarning);
+
+    center.post(eNotificationSeverityError, QString::fromUtf8("a"), QString::fromUtf8("3"), false, false);
+    ASSERT_TRUE(center.highestUnreadSeverity(&severity));
+    EXPECT_EQ(severity, eNotificationSeverityError);
+
+    center.markAllRead();
+    EXPECT_FALSE(center.highestUnreadSeverity(&severity));
+}
+
+TEST_F(NotificationCenterTest, ErrorLogIsWrittenOnlyWhenAsked)
+{
+    NotificationCenter center;
+    const QString withLog = QString::fromUtf8("notification-center-logged");
+    const QString withoutLog = QString::fromUtf8("notification-center-unlogged");
+    center.post(eNotificationSeverityError, QString::fromUtf8("ctx"), withLog, false, true);
+    center.post(eNotificationSeverityError, QString::fromUtf8("ctx"), withoutLog, false, false);
+    EXPECT_EQ(errorLogEntriesWith(withLog), 1);
+    EXPECT_EQ(errorLogEntriesWith(withoutLog), 0);
+}
+
+TEST_F(NotificationCenterTest, PostReturnsWithoutAnEventLoop)
+{
+    NotificationCenter center;
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    center.post(eNotificationSeverityInfo, QString::fromUtf8("a"), QString::fromUtf8("fast"), false, false);
+    const std::chrono::steady_clock::duration elapsed = std::chrono::steady_clock::now() - start;
+    EXPECT_LT(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count(), 50);
+}
+
+TEST_F(NotificationCenterTest, NotificationsApiPostsToTheApplicationCenter)
+{
+    NotificationCenter& center = appPTR->getNotificationCenter();
+    center.clear();
+    Notifications::warning("api-title", "api-message", false, false);
+    ASSERT_EQ(center.entries().size(), (size_t)1);
+    EXPECT_EQ(center.entries().back().severity, eNotificationSeverityWarning);
+    EXPECT_EQ(center.entries().back().title, QString::fromUtf8("api-title"));
+    center.clear();
+}

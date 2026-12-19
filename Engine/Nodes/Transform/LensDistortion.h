@@ -246,6 +246,14 @@ private:
                                    const RectI& outputRect,
                                    const RenderScale& scale) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    /**
+     * @brief The Scene input is evaluated by the render itself, not handed over as an image.
+     **/
+    virtual bool readsGpuInput(int inputNb,
+                               const ImageLayerDesc& plane,
+                               double time,
+                               ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
     void readSettings(double time, ViewIdx view, Settings* settings) const;
 
     // derivingMetadata: called from getPreferredMetadataAt(), so Source's metadata is the one that

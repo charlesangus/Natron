@@ -1360,6 +1360,15 @@ LensDistortion::getOpGpuInputRoI(int inputNb,
     return StagedImageEffect::getOpGpuInputRoI(inputNb, time, view, outputRect, scale);
 }
 
+bool
+LensDistortion::readsGpuInput(int inputNb,
+                              const ImageLayerDesc& /*plane*/,
+                              double /*time*/,
+                              ViewIdx /*view*/) const
+{
+    return inputNb != kLensDistortionInputScene;
+}
+
 StatusEnum
 LensDistortion::renderOpGpu(const GpuRenderArgs& args)
 {

@@ -50,7 +50,7 @@ How it works today: engine code calls `Dialogs::errorDialog / warningDialog / in
   - verify: gtest: posts from 8 threads (1000 each) end with at most 500 entries and no crash; identical consecutive posts merge with the right count; `markAllRead` zeroes `unreadCount`; `highestUnreadSeverity` follows posts; a post with `writeToErrorLog` adds one error-log entry and one without adds none; `post` returns within 50 ms with no event loop running. Bundled gtest is old: no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`.
   - size: M
 
-- [ ] M590.P1.T2 — Route the project load warnings through the centre
+- [x] M590.P1.T2 — Route the project load warnings through the centre
   - files: `Engine/Project.cpp` (`reportLoadWarnings` ~1306), `Tests/` (an engine test beside the existing project load tests; find with `git grep -ln addLoadWarning Tests`)
   - approach: replace `Dialogs::warningDialog` with one `Notifications::warning(tr("Project loader"), summary)`: the summary is "The project was loaded, but N problems were found" plus the first 5 warnings and "see the error log for all of them" when N > 5. Pass `writeToErrorLog = false` (each warning is already in the error log via `addLoadWarning`). Keep the background-mode stderr path as it is.
   - verify: a test loads a project fixture that produces warnings (reuse the fixtures of the existing load-warning tests) and asserts the centre holds exactly one warning with the right count text, `entries()` has no dialog involvement, the error log holds all N warnings once each, and the load call returned without a GUI.

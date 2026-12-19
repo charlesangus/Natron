@@ -30,7 +30,7 @@ Lets USDMaterialBuilder networks for MoonRay sample in-memory VDB grids with `Op
 - hdMoonray passes a material `SceneObject*` parameter given as an rprim path to the rdl object. Unverified: M897.P1.T1 settles it, and the fallback is baking the prim transform into a sibling file.
 
 ## Phase 897.1: Spike
-- [ ] M897.P1.T1 — Bound-volume route spike
+- [x] M897.P1.T1 — Bound-volume route spike
   - files: `.local/tmp/f35/n1-spike.md` (report), scratch USD under `build/`
   - approach: Hand-author a MoonRay `BaseVolume` with emission_color ← RampMap ← RgbToFloatMap ← OpenVdbMap on a translated and scaled volume. Try (a) `openvdb_geometry` given as the volume path through hdMoonray, and (b) `texture` = the field file. Read hdMoonray's material translation (`.local/forks/hdMoonray-m664/lib/hydramoonray/`) for SceneObject parameters.
   - verify: the report shows renders with the emission aligned to density or not, and names the route: (a) unpatched, (a) with a named hdMoonray patch, or (b) with a baked-transform file.
@@ -69,3 +69,5 @@ Lets USDMaterialBuilder networks for MoonRay sample in-memory VDB grids with `Op
 - 2026-12-18 (user): pursue in-memory VDB reads for MoonRay shader networks as a general capability, reusing the live-texture pattern (a per-renderer filter rewriting paths).
 - 2026-12-18 (user): if the spike shows hdMoonray does not map the `openvdb_geometry` binding, patch our hdMoonray fork (bump the pin, rebuild the image) rather than baking the prim transform into an extra .vdb.
 - 2026-12-18 (user): graph-produced VDBs fed to materials live on the size-managed disk cache (`<cache>/vdb/<hash>.vdb`), not tmpfs.
+- 2026-12-19 — Spike (report `.local/tmp/f35/n1-spike.md`, renders under `build/m897-spike/renders/`): route (a) unpatched fails — hdMoonray fills `SceneObject*` material params only via coordSys binding names (`Material.cc:126-161, 186-191`), so `openvdb_geometry` never resolves to the volume (no emission). Route (b) `texture` = field file glows only on an untransformed volume (samples in file space). Chosen route, per the user's standing decision: (a) with an hdMoonray patch — in `lib/hydramoonray/Material.cc` `makeMoonrayShader`, an absolute prim path in a `SceneObject*` param resolves to that rprim's rdl `VdbGeometry`; bare names keep the coordSys lookup. M897.P2.T2 is therefore required.
+- 2026-12-19 — Spike finding for M893: MoonRay `BaseVolume.emission_color` only emits when the volume has a vec3 grid bound as `field:emission` (emission = that grid × colour). A temperature → ramp → emission_color network glows on no route without one.

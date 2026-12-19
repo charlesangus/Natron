@@ -52,16 +52,10 @@ setSecretAndDisabled(const KnobIPtr& knob,
 std::vector<ChoiceOption>
 modelOptions()
 {
-    const auto tr = [](const char* text) { return EffectInstance::tr(text); };
     std::vector<ChoiceOption> options;
-    options.push_back(ChoiceOption(kLensDistortionModelNuke, "Radial", tr("Two-coefficient radial model with an optional anamorphic squeeze and asymmetric term.").toStdString()));
-    options.push_back(ChoiceOption(kLensDistortionModelPFBarrel, "PFBarrel", tr("The PFBarrel model used in PFTrack by PixelFarm.").toStdString()));
-    options.push_back(ChoiceOption(kLensDistortionModel3DEClassic, "3DE Classic", tr("Degree-2 anamorphic and degree-4 radial mixed model, used in 3DEqualizer by Science-D-Visions. Works, but it is recommended to use 3DE4 Radial Standard Degree 4 or 3DE4 Anamorphic Standard Degree 4 instead.").toStdString()));
-    options.push_back(ChoiceOption(kLensDistortionModel3DEAnamorphic6, "3DE4 Anamorphic Degree 6", tr("Degree-6 anamorphic model, used in 3DEqualizer by Science-D-Visions.").toStdString()));
-    options.push_back(ChoiceOption(kLensDistortionModel3DEFisheye8, "3DE4 Radial Fisheye Degree 8", tr("Radial lens distortion model with equisolid-angle fisheye projection, used in 3DEqualizer by Science-D-Visions. Rays at 90 degrees or more from the axis have no image.").toStdString()));
-    options.push_back(ChoiceOption(kLensDistortionModel3DEStandard, "3DE4 Radial Standard Degree 4", tr("Radial lens distortion model, a.k.a. radial decentered cylindric degree 4, which compensates for decentered lenses (and beam splitter artefacts in stereo rigs), used in 3DEqualizer by Science-D-Visions.").toStdString()));
-    options.push_back(ChoiceOption(kLensDistortionModel3DEAnamorphic4, "3DE4 Anamorphic Standard Degree 4", tr("Degree-4 anamorphic model with anamorphic lens rotation, which handles 'human-touched' mounted anamorphic lenses, used in 3DEqualizer by Science-D-Visions.").toStdString()));
-    options.push_back(ChoiceOption(kLensDistortionModelPanoTools, "PanoTools", tr("The model used in PanoTools, PTGui, PTAssembler, Hugin. See http://wiki.panotools.org/Lens_correction_model").toStdString()));
+    for (const LensModelParams::ModelOption& option : LensModelParams::modelOptions()) {
+        options.push_back(ChoiceOption(option.id, option.label, EffectInstance::tr(option.hint).toStdString()));
+    }
 
     return options;
 }

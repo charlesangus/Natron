@@ -100,16 +100,16 @@ namespace {
         { eParamPanoToolsT, kLensDistortionParamPanoToolsT, "t", "PanoTools: Horizontal lens shear (in pixels).", 1, { 0., 0. }, -1000., 1000., kPanoTools },
     } };
 
-    const char* const kModelTokens[kModelCount] = {
-        kLensDistortionModelNuke,
-        kLensDistortionModelPFBarrel,
-        kLensDistortionModel3DEClassic,
-        kLensDistortionModel3DEAnamorphic6,
-        kLensDistortionModel3DEFisheye8,
-        kLensDistortionModel3DEStandard,
-        kLensDistortionModel3DEAnamorphic4,
-        kLensDistortionModelPanoTools,
-    };
+    const std::array<ModelOption, kModelCount> kModelOptions = { {
+        { LensModels::eModelNuke, kLensDistortionModelNuke, "Radial", "Two-coefficient radial model with an optional anamorphic squeeze and asymmetric term." },
+        { LensModels::eModelPFBarrel, kLensDistortionModelPFBarrel, "PFBarrel", "The PFBarrel model used in PFTrack by PixelFarm." },
+        { LensModels::eModel3DEClassic, kLensDistortionModel3DEClassic, "3DE Classic", "Degree-2 anamorphic and degree-4 radial mixed model, used in 3DEqualizer by Science-D-Visions. Works, but it is recommended to use 3DE4 Radial Standard Degree 4 or 3DE4 Anamorphic Standard Degree 4 instead." },
+        { LensModels::eModel3DEAnamorphic6, kLensDistortionModel3DEAnamorphic6, "3DE4 Anamorphic Degree 6", "Degree-6 anamorphic model, used in 3DEqualizer by Science-D-Visions." },
+        { LensModels::eModel3DEFisheye8, kLensDistortionModel3DEFisheye8, "3DE4 Radial Fisheye Degree 8", "Radial lens distortion model with equisolid-angle fisheye projection, used in 3DEqualizer by Science-D-Visions. Rays at 90 degrees or more from the axis have no image." },
+        { LensModels::eModel3DEStandard, kLensDistortionModel3DEStandard, "3DE4 Radial Standard Degree 4", "Radial lens distortion model, a.k.a. radial decentered cylindric degree 4, which compensates for decentered lenses (and beam splitter artefacts in stereo rigs), used in 3DEqualizer by Science-D-Visions." },
+        { LensModels::eModel3DEAnamorphic4, kLensDistortionModel3DEAnamorphic4, "3DE4 Anamorphic Standard Degree 4", "Degree-4 anamorphic model with anamorphic lens rotation, which handles 'human-touched' mounted anamorphic lenses, used in 3DEqualizer by Science-D-Visions." },
+        { LensModels::eModelPanoTools, kLensDistortionModelPanoTools, "PanoTools", "The model used in PanoTools, PTGui, PTAssembler, Hugin. See http://wiki.panotools.org/Lens_correction_model" },
+    } };
 
 } // namespace
 
@@ -144,10 +144,16 @@ paramUsedBy(Param param,
     return (paramModels((int)param) & modelBit(type)) != 0;
 }
 
+const std::array<ModelOption, kModelCount>&
+modelOptions()
+{
+    return kModelOptions;
+}
+
 const char*
 modelToken(LensModels::ModelType type)
 {
-    return ((int)type >= 0 && (int)type < kModelCount) ? kModelTokens[(int)type] : nullptr;
+    return ((int)type >= 0 && (int)type < kModelCount) ? kModelOptions[(int)type].id : nullptr;
 }
 
 bool
@@ -155,7 +161,7 @@ modelFromToken(const std::string& token,
                LensModels::ModelType* type)
 {
     for (int i = 0; i < kModelCount; ++i) {
-        if (token == kModelTokens[i]) {
+        if (token == kModelOptions[i].id) {
             *type = (LensModels::ModelType)i;
 
             return true;

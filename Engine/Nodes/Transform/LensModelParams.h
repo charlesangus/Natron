@@ -241,6 +241,17 @@ unsigned paramModels(int param);
 /// True when `param` is a knob of `type`.
 bool paramUsedBy(Param param, LensModels::ModelType type);
 
+/// An entry of the model choice: its option id, label and untranslated hint.
+struct ModelOption {
+    LensModels::ModelType type;
+    const char* id;
+    const char* label;
+    const char* hint;
+};
+
+/// The options of the model choice, indexed by LensModels::ModelType.
+const std::array<ModelOption, kModelCount>& modelOptions();
+
 /// The option id of a model, the kLensDistortionModel* strings; null for a value outside ModelType.
 const char* modelToken(LensModels::ModelType type);
 

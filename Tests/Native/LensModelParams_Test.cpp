@@ -124,6 +124,11 @@ TEST_F(LensModelParamsTest, ModelTokensRoundTrip)
         LensModels::ModelType back = LensModels::eModelNuke;
         ASSERT_TRUE(LensModelParams::modelFromToken(token, &back));
         EXPECT_EQ((int)type, (int)back);
+        const LensModelParams::ModelOption& option = LensModelParams::modelOptions()[i];
+        EXPECT_EQ(i, (int)option.type);
+        EXPECT_STREQ(token, option.id);
+        ASSERT_TRUE(option.label != nullptr);
+        ASSERT_TRUE(option.hint != nullptr);
     }
     LensModels::ModelType unchanged = LensModels::eModelPanoTools;
     EXPECT_FALSE(LensModelParams::modelFromToken("noSuchModel", &unchanged));

@@ -43,19 +43,19 @@ Let SplineWarp output its warp as data ready to drive an STMap and an IDistort: 
 
 ## Phase 324.2: GPU and docs
 
-- [ ] M324.P2.T1 — Write the data planes on the GPU
+- [x] M324.P2.T1 — Write the data planes on the GPU
   - files: Engine/Gpu/Kernels/splinewarp.slang, Engine/Nodes/Transform/SplineWarp/SplineWarpGpu.h, Engine/Nodes/Transform/SplineWarp/SplineWarp.cpp (renderOpGpu, readsGpuInput), Tests/Native/NativeSplineWarpGpu_Test.cpp
   - approach: Add a `kSplineWarpGpuOutUV|OutVector` flag. The kernel writes its `fieldAt`/`scaleByMap`/crop coordinates in place of `readSample`, and sums and divides over the sub-frames as the CPU does. The data planes read no Source (as `maskPlane` at :2843). They take the no-chain path.
   - verify: NativeSplineWarpGpu_Test: the GPU matches the CPU within `ParityTolerance::resampling()` on both layers, with a Map, motion blur and a Black crop.
   - size: M
 
-- [ ] M324.P2.T2 — Document the layers
+- [x] M324.P2.T2 — Document the layers
   - files: Engine/Nodes/Transform/docs/SplineWarp.md
   - approach: A section on the knobs, the layer channels and the conventions (cite the STMap and IDistort docs), the edge cases above and a tolerance table row. Do not name other software.
   - verify: Review against the Scope; grep finds no names of other software.
   - size: S
 
-- [ ] M324.P2.T3 — Xvfb GUI script for the layers
+- [x] M324.P2.T3 — Xvfb GUI script for the layers
   - files: Tests/gui/m324_splinewarp_outputs.py
   - approach: Build Source → SplineWarp (one link) → STMap and IDistort. Turn the knobs on and view both layers and both rebuilt images. Capture screenshots at 1920x1080.
   - verify: The script passes on the remote `--gui` gate. Screenshots of the panel and the viewed layers go to the user.
@@ -74,3 +74,4 @@ Let SplineWarp output its warp as data ready to drive an STMap and an IDistort: 
 - 2026-12-19 — **User answers (user, AskUserQuestion):** two opt-in bools, each with a layer selector for a custom channel layer ("As 1 but with layer selector for custom channel layer selection"); default own layers, not the motion layers; backward vectors only; motion blur averages the coordinates over the shutter. Mask/mix ignored on data layers and Black crop unsupported for IDistort stay as planner defaults (documented).
 - 2026-12-19 — **STMap gates on any 4-channel UV layer (user, AskUserQuestion: "Fix STMap").** STMap's UV Alpha only gated when Channel U read the colour layer (STMap.cpp ~423, `used.layer.isColorLayer()`), contrary to its tooltip, so the SplineWarpUV layer's A was ignored and the Black crop could not round-trip. STMap's UV Alpha now reads the alpha of whatever layer Channel U reads when that layer has 4 channels. The earlier Decisions note citing STMap.cpp:430 misread this.
 - 2026-12-19 — Phase 324.1 done: ac676c3440, b78f30adfa, 6b801bae82 on milestone/m324-splinewarp-stmap-idistort-outputs; gate 3 (run 50536294381) 1491/1491 with two retry flakes (NatronUtilityGoldenTest.TexturedSubdivisionGpu, USDComponentThumbnailTest.ASecondWriteThumbnailCancelsTheFirst).
+- 2026-12-19 — Phase 324.2 done: 6ccc0aa10e; gate 4 (run 50542593249) 1491/1491 (USDRenderMoonRayDeepTest retry flake), m324_splinewarp_outputs 100/0, m148 82/0, m323 50/0. Screenshots sent to the user.

@@ -584,7 +584,7 @@ GeoToUSD::initializeKnobs()
     hierarchy->addKnob(adjust);
     _adjustTransformsForInputHierarchy = adjust;
 
-    KnobBoolPtr commonApi = createKnob<KnobBool>(tr("Use XformCommonAPI"));
+    KnobBoolPtr commonApi = createKnob<KnobBool>(tr("Use Xform Common API"));
     commonApi->setName(kGeoToUSDParamUseXformCommonAPI);
     commonApi->setHintToolTip(tr("On, transforms are written as separate translate, rotateXYZ and scale operations, which "
                                  "tools that edit transforms by component expect. A transform with shear cannot be written "
@@ -2100,7 +2100,7 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
         }
     }
     if (!matrixTransforms.empty()) {
-        section(tr("Use XformCommonAPI is on, but these transforms shear on at least one frame, so they are written "
+        section(tr("Use Xform Common API is on, but these transforms shear on at least one frame, so they are written "
                    "as matrices on every frame:"));
         const std::size_t kListed = 20;
         for (std::size_t i = 0; (i < matrixTransforms.size()) && (i < kListed); ++i) {

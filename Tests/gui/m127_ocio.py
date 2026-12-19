@@ -320,8 +320,14 @@ try:
 
         # A different view must change the picture.
         view = param(display, "view")
-        if view.getNumOptions() > 1:
-            view.set((view.get() + 1) % view.getNumOptions())
+        current = str(view.getOption(view.get()))
+        same = {current}
+        if current.startswith("Project default (") and current.endswith(")"):
+            same.add(current[len("Project default ("):-1])
+        others = [i for i in range(view.getNumOptions())
+                  if str(view.getOption(i)) not in same and not str(view.getOption(i)).startswith("Project default")]
+        if others:
+            view.set(others[0])
             yield ("sleep", SETTLE_MS * 3)
             other = viewer_crop()
             diff = changed_pixels(shown, other)
@@ -346,7 +352,7 @@ try:
         check(all(abs(v - 1.0) < 1e-9 for v in defaults), "slope starts at 1 (%s)" % defaults)
 
         param(cdl, "file").set(path)
-        param(cdl, "cccId").set("natron_test_cdl")
+        param(cdl, "CCCId").set("natron_test_cdl")
         param(cdl, "readFromFile").set(True)
         yield ("sleep", SETTLE_MS * 2)
 
@@ -361,7 +367,7 @@ try:
 
         ok = yield ("until", knobs_match, POLL_TIMEOUT_S)
         check(ok, "the slope, offset, power and saturation knobs show the file's values")
-        check(str(param(cdl, "cccId").get()) == "natron_test_cdl", "the cccId knob holds the id")
+        check(str(param(cdl, "CCCId").get()) == "natron_test_cdl", "the CCCId knob holds the id")
 
         connect(viewer, 0, checker)
         yield ("sleep", SETTLE_MS * 2)

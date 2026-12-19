@@ -11,10 +11,10 @@ its OpenCL path.
 - Each photosite becomes `(value - black) / (white - black)`. `black` is the level of the
   photosite's cell of the 2x2 block at the CFA origin (`raw/black_levels`), or of its channel for
   data without a CFA. `white` is `raw/white_level`. Both are in the units of the raw data. The
-  **Override Black Levels** and **Override White Level** knobs replace them. Turning an override on
+  **Black Levels Override** and **White Level Override** knobs replace them. Turning an override on
   in the interface fills the knob from the file.
 - The kept area is `raw/crop` (the sensor's active area), or the source's region less the
-  **Crop** margins when **Override Crop** is on. It moves to the origin, and the CFA origin moves
+  **Crop** margins when **Crop Override** is on. It moves to the origin, and the CFA origin moves
   with it (`RawLayout::croppedTo()`), so every photosite keeps its colour.
 - The output's metadata has `raw/stage` `prepared`, zero black levels, a white level of 1,
   `raw/crop` covering the whole output, `raw/sensor` moved with the kept area and

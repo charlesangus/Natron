@@ -399,7 +399,7 @@ RawHotPixelsOp::createKnobs(KnobHolder* holder,
     page->addKnob(strengthKnob);
     strength = strengthKnob;
 
-    KnobBoolPtr permissiveKnob = AppManager::createKnob<KnobBool>(holder, EffectInstance::tr("Detect By 3 Neighbours").toStdString());
+    KnobBoolPtr permissiveKnob = AppManager::createKnob<KnobBool>(holder, EffectInstance::tr("Permissive").toStdString());
     permissiveKnob->setName(kRawHotPixelsParamPermissive);
     permissiveKnob->setHintToolTip(EffectInstance::tr("A photosite is hot when it is above three of its four neighbours instead of all four, "
                                                       "which also catches pairs of adjacent hot pixels.")

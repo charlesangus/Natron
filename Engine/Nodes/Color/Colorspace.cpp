@@ -137,10 +137,10 @@ ColorspaceOp::createKnobs(KnobHolder* knobHolder,
                           const KnobPagePtr& page)
 {
     holder = knobHolder;
-    KnobChoicePtr inKnob = addModelKnob(knobHolder, page, kColorspaceParamIn, EffectInstance::tr("In").toStdString(), EffectInstance::tr("The model the input's RGB channels are in.").toStdString());
+    KnobChoicePtr inKnob = addModelKnob(knobHolder, page, kColorspaceParamIn, EffectInstance::tr("Colorspace In").toStdString(), EffectInstance::tr("The model the input's RGB channels are in.").toStdString());
     inKnob->setAddNewLine(false);
     in = inKnob;
-    out = addModelKnob(knobHolder, page, kColorspaceParamOut, EffectInstance::tr("Out").toStdString(), EffectInstance::tr("The model the output's RGB channels are converted to.").toStdString());
+    out = addModelKnob(knobHolder, page, kColorspaceParamOut, EffectInstance::tr("Colorspace Out").toStdString(), EffectInstance::tr("The model the output's RGB channels are converted to.").toStdString());
 }
 
 ColorspaceOp::Params

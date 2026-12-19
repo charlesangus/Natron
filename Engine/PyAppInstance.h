@@ -391,6 +391,16 @@ public:
      **/
     bool waitForReloads(int timeoutMs = 60000);
 
+    /**
+     * @brief Runs the overlay warp bench of Engine/OverlayWarpBench.h in this app's project, which
+     * it resets, printing its OVERLAY_WARP_BENCH lines on stdout. With full, every approach is
+     * timed within a budget at 1, 100 and 500 shapes; otherwise each runs once over a single shape.
+     * The GPU approach uses the render context pool as the preferences configure it and falls back
+     * to c_emulated without one. Returns whether every accuracy and consistency check passed. Call
+     * it from the main thread.
+     **/
+    bool runOverlayWarpBench(bool full = true);
+
     void render(Effect* writeNode, int firstFrame, int lastFrame, int frameStep = 1);
     void render(const std::list<Effect*>& effects, const std::list<int>& firstFrames, const std::list<int>& lastFrames, const std::list<int>& frameSteps);
 

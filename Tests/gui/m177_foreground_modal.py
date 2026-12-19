@@ -319,10 +319,10 @@ try:
             return
         panel = panel_of(write)
         state["write_panel"] = panel
-        found = yield ("until", lambda: knob_widget(panel, "startRender", "QPushButton") is not None, POLL_TIMEOUT_S)
+        found = yield ("until", lambda: knob_widget(panel, "render", "QPushButton") is not None, POLL_TIMEOUT_S)
         if not check(found, "found the Write panel's Render button"):
             return
-        buttons = [knob_widget(panel, "startRender", "QPushButton")]
+        buttons = [knob_widget(panel, "render", "QPushButton")]
         seen = {}
         driver = drive_render_dialog(seen)
         buttons[0].click()
@@ -330,7 +330,7 @@ try:
         check(seen.get("dialog", False), "the Render button opened the Render dialog")
 
     def via_trigger(write):
-        write.getParam("startRender").trigger()
+        write.getParam("render").trigger()
         yield ("sleep", 0)
 
     def via_app_render(write):

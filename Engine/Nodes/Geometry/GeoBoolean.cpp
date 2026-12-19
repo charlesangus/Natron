@@ -1624,7 +1624,7 @@ GeoBoolean::initializeKnobs()
                            "primitive B Group does not, and with both empty A operates on itself."),
                         "");
     _aTreatAs = addChoice(tr("A Treat As"), kGeoBooleanParamATreatAs, tr("Whether A encloses a volume or is an open sheet."), treatAs);
-    _aResolveSelfIntersections = addBool(tr("A Resolve Self-Intersections"), kGeoBooleanParamAResolveSelfIntersections,
+    _aResolveSelfIntersections = addBool(tr("A Resolve Self Intersections"), kGeoBooleanParamAResolveSelfIntersections,
                                          tr("Treats the space A overlaps itself in as inside A once, removing the faces "
                                             "buried inside A. Off keeps every face of A that the operation keeps."),
                                          true);
@@ -1635,7 +1635,7 @@ GeoBoolean::initializeKnobs()
                            "Without a B input the pattern picks primitives of A."),
                         "");
     _bTreatAs = addChoice(tr("B Treat As"), kGeoBooleanParamBTreatAs, tr("Whether B encloses a volume or is an open sheet."), treatAs);
-    _bResolveSelfIntersections = addBool(tr("B Resolve Self-Intersections"), kGeoBooleanParamBResolveSelfIntersections,
+    _bResolveSelfIntersections = addBool(tr("B Resolve Self Intersections"), kGeoBooleanParamBResolveSelfIntersections,
                                          tr("Treats the space B overlaps itself in as inside B once, removing the faces "
                                             "buried inside B. Off keeps every face of B that the operation keeps."),
                                          true);
@@ -1683,21 +1683,21 @@ GeoBoolean::initializeKnobs()
     const KnobGroupPtr seamCurvesGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Seam Curves"), "seamCurves", true);
     _seamCurvesGroup = seamCurvesGroup;
     parent = seamCurvesGroup;
-    _generateAASeams = addBool(tr("Generate A-A Seams"), kGeoBooleanParamGenerateAASeams, tr("Outputs the curves where A crosses itself."), true);
-    _generateBBSeams = addBool(tr("Generate B-B Seams"), kGeoBooleanParamGenerateBBSeams, tr("Outputs the curves where B crosses itself."), true);
-    _generateABSeams = addBool(tr("Generate A-B Seams"), kGeoBooleanParamGenerateABSeams, tr("Outputs the curves where A and B cross."), true);
+    _generateAASeams = addBool(tr("Generate AA Seams"), kGeoBooleanParamGenerateAASeams, tr("Outputs the curves where A crosses itself."), true);
+    _generateBBSeams = addBool(tr("Generate BB Seams"), kGeoBooleanParamGenerateBBSeams, tr("Outputs the curves where B crosses itself."), true);
+    _generateABSeams = addBool(tr("Generate AB Seams"), kGeoBooleanParamGenerateABSeams, tr("Outputs the curves where A and B cross."), true);
 
     const KnobGroupPtr detectGroupsGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Detect Groups"), "detectGroups", true);
     _detectGroupsGroup = detectGroupsGroup;
     parent = detectGroupsGroup;
-    _axaPolygons = addBool(tr("AxA Polygons"), kGeoBooleanParamAxAPolygons, tr("Groups the polygons of A that cross A."), true);
-    _axaPolygonsName = addString(tr("AxA Polygons Name"), kGeoBooleanParamAxAPolygonsName, tr("The name of the AxA Polygons group."), "axapolys");
-    _axbPolygons = addBool(tr("AxB Polygons"), kGeoBooleanParamAxBPolygons, tr("Groups the polygons of A and B that cross each other. With B on the second input, only A's polygons are in the output, so only they are grouped."), true);
-    _axbPolygonsName = addString(tr("AxB Polygons Name"), kGeoBooleanParamAxBPolygonsName, tr("The name of the AxB Polygons group."), "axbpolys");
-    _axaList = addBool(tr("AxA List"), kGeoBooleanParamAxAList, tr("Stores, per polygon of A, the polygons of A it crosses."), false);
-    _axaListName = addString(tr("AxA List Name"), kGeoBooleanParamAxAListName, tr("The name of the AxA List attribute."), "axalist");
-    _axbList = addBool(tr("AxB List"), kGeoBooleanParamAxBList, tr("Stores, per polygon, the polygons of the other set it crosses. With B on the second input, only A's polygons are in the output and hold a list."), false);
-    _axbListName = addString(tr("AxB List Name"), kGeoBooleanParamAxBListName, tr("The name of the AxB List attribute."), "axblist");
+    _axaPolygons = addBool(tr("AA Polygons"), kGeoBooleanParamAxAPolygons, tr("Groups the polygons of A that cross A."), true);
+    _axaPolygonsName = addString(tr("AA Polygons Name"), kGeoBooleanParamAxAPolygonsName, tr("The name of the AA Polygons group."), "axapolys");
+    _axbPolygons = addBool(tr("AB Polygons"), kGeoBooleanParamAxBPolygons, tr("Groups the polygons of A and B that cross each other. With B on the second input, only A's polygons are in the output, so only they are grouped."), true);
+    _axbPolygonsName = addString(tr("AB Polygons Name"), kGeoBooleanParamAxBPolygonsName, tr("The name of the AB Polygons group."), "axbpolys");
+    _axaList = addBool(tr("AA List"), kGeoBooleanParamAxAList, tr("Stores, per polygon of A, the polygons of A it crosses."), false);
+    _axaListName = addString(tr("AA List Name"), kGeoBooleanParamAxAListName, tr("The name of the AA List attribute."), "axalist");
+    _axbList = addBool(tr("AB List"), kGeoBooleanParamAxBList, tr("Stores, per polygon, the polygons of the other set it crosses. With B on the second input, only A's polygons are in the output and hold a list."), false);
+    _axbListName = addString(tr("AB List Name"), kGeoBooleanParamAxBListName, tr("The name of the AB List attribute."), "axblist");
 
     const KnobGroupPtr polygonCleanupGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Polygon Cleanup"), "polygonCleanup", false);
     parent = polygonCleanupGroup;
@@ -1711,7 +1711,7 @@ GeoBoolean::initializeKnobs()
                                          tr("Takes polygons along the seams to be flat, so they are cut in their own plane."), true);
     _uniquePointsAlongSeams = addBool(tr("Unique Points Along Seams"), kGeoBooleanParamUniquePointsAlongSeams,
                                       tr("Gives each side of a seam its own points, so the pieces are not connected."), false);
-    _collapseTinySeamAdjacentEdges = addBool(tr("Collapse Tiny Seam-Adjacent Edges"), kGeoBooleanParamCollapseTinySeamAdjacentEdges,
+    _collapseTinySeamAdjacentEdges = addBool(tr("Collapse Tiny Seam Adjacent Edges"), kGeoBooleanParamCollapseTinySeamAdjacentEdges,
                                              tr("Collapses edges next to the seams shorter than Edge Length Threshold."), true);
     {
         KnobDoublePtr k = createKnob<KnobDouble>(tr("Edge Length Threshold").toStdString());
@@ -1736,12 +1736,12 @@ GeoBoolean::initializeKnobs()
     _bOutsideAName = addString(tr("B Outside A Name"), kGeoBooleanParamBOutsideAName, tr("The name of the B Outside A group."), "boutsidea");
 
     GeoAttribOps::geoOpsAddSeparator(this, page, "seamGroupsSeparator");
-    _aaSeams = addBool(tr("A-A Seams"), kGeoBooleanParamAASeams, tr("Groups the edges where A crosses itself."), false);
-    _aaSeamsName = addString(tr("A-A Seams Name"), kGeoBooleanParamAASeamsName, tr("The name of the A-A Seams edge group."), "aaseams");
-    _bbSeams = addBool(tr("B-B Seams"), kGeoBooleanParamBBSeams, tr("Groups the edges where B crosses itself."), false);
-    _bbSeamsName = addString(tr("B-B Seams Name"), kGeoBooleanParamBBSeamsName, tr("The name of the B-B Seams edge group."), "bbseams");
-    _abSeams = addBool(tr("A-B Seams"), kGeoBooleanParamABSeams, tr("Groups the edges where A and B cross."), false);
-    _abSeamsName = addString(tr("A-B Seams Name"), kGeoBooleanParamABSeamsName, tr("The name of the A-B Seams edge group."), "abseams");
+    _aaSeams = addBool(tr("AA Seams"), kGeoBooleanParamAASeams, tr("Groups the edges where A crosses itself."), false);
+    _aaSeamsName = addString(tr("AA Seams Name"), kGeoBooleanParamAASeamsName, tr("The name of the AA Seams edge group."), "aaseams");
+    _bbSeams = addBool(tr("BB Seams"), kGeoBooleanParamBBSeams, tr("Groups the edges where B crosses itself."), false);
+    _bbSeamsName = addString(tr("BB Seams Name"), kGeoBooleanParamBBSeamsName, tr("The name of the BB Seams edge group."), "bbseams");
+    _abSeams = addBool(tr("AB Seams"), kGeoBooleanParamABSeams, tr("Groups the edges where A and B cross."), false);
+    _abSeamsName = addString(tr("AB Seams Name"), kGeoBooleanParamABSeamsName, tr("The name of the AB Seams edge group."), "abseams");
 
     updateVisibility();
 }

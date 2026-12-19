@@ -205,7 +205,7 @@ TEST_F(NativeFrameBlendTest, KnobsAndDefaults)
         { kFrameBlendParamDecay, "Decay" },
         { kFrameBlendParamOutputCount, "Output Count" },
         { kOfxMixParamName, "Mix" },
-        { kOfxMaskInvertParamName, "Invert Mask" },
+        { kOfxMaskInvertParamName, "Mask Invert" },
     };
     for (const Expected& k : knobs) {
         KnobIPtr knob = blend->getKnobByName(k.name);

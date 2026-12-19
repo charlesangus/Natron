@@ -44,7 +44,7 @@ A USDMaterialSettings node authors renderer material settings as `config:moonray
   - approach: every table entry has a knob whose label matches its script name; enabled settings are authored with the right type and value; disabled settings are not; the node overrides a config value authored upstream; non-material matches are skipped; materials from a USDOpenPBR node and from a USDRead of a .usda both receive the settings; a knob edit changes the node's hash.
   - verify: the new test passes at the phase gate
   - size: M
-- [ ] M948.P2.T3 — Docs page for USDMaterialSettings
+- [x] M948.P2.T3 — Docs page for USDMaterialSettings
   - files: Engine/Nodes/Scene/docs/USDMaterialSettings.md (new), Engine/CMakeLists.txt (docs list, about line 303)
   - approach: what the node is for, the pattern, each setting per renderer and what it changes, a note that on MoonRay layer/mix materials the settings apply to every material underneath, and that the values are static. No mention of other applications.
   - verify: the docs build lists the page; a reviewer checks it against the tables

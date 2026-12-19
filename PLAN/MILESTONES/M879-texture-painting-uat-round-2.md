@@ -66,7 +66,7 @@ Fixes the F11 - Texture Painting UAT feedback from 2026-12-18, given by the user
     - Then fix any clone corruption the P2.T1 counters show.
   - verify: back-to-back solid and clone strokes in a GUI script keep updating, with `syncLost` at 0 and the cloned pixels correct.
   - size: M
-- [ ] M879.P2.T4 — Animated frame changes reuse unchanged versions
+- [x] M879.P2.T4 — Animated frame changes reuse unchanged versions
   - files: `Engine/Nodes/Scene/LiveTextureStore.cpp`, `Engine/Nodes/Scene/TexturePaintBase.cpp`, `Gui/SceneViewport.cpp`, `Tests/gui/m819_paint_perf.py`
   - approach:
     - Frames with identical content share a version, so stepping does not prepare.
@@ -90,3 +90,4 @@ Fixes the F11 - Texture Painting UAT feedback from 2026-12-18, given by the user
 - 2026-12-18 — GUI re-gate 50390063198: node_handle 29/0 and clone_after_solid 49/0. viewer_switch failed 6× with "Used expired 'Mesh' prim </Cube>" on every switch to GeoTexturePaint1. Cause: stage edits reach Hydra only inside Render(), but texture streaming reads the scene first. Fixed at 6469752fc6: SelectionEngine::applyStageEdits runs before the draw filter and texture streaming. Test: SceneViewportStorm.TheStageEditsReachHydraBeforeTheTextureStreamingReadsTheRows. Full gate re-run.
 - 2026-12-18 — Gate 50397170596 at 6469752fc6: all 12 paint GUI scripts green (viewer_switch 87/0, node_handle 29/0, clone 49/0). ctest 1463/1464; the one failure is USDRenderMoonRayDeepTest, the known flake M678 is fixing. P1.T1–P2.T3 are done (49ddd93eb6, 2e4c3d70a0, 1c1bfc5b71, e2bd94cbc0, 6469752fc6). P2.T4 is next. Its GPU-VM timing line is dropped: no GPU-host timing gates.
 - 2026-12-18 — P2.T4 at bf7ec9c495, not compiled yet. In Animated mode each frame gets a key covering the node settings, the layer tree and the strokes drawn on it, and frames with equal keys share a texture version. Frame keying switches off when anything varies per frame: expressions, links, animated knobs or lifetimes, a frame-varying input, baked records, or shape animation. In-place commits freeze the current frame's version at pen-down; at commit the new key adopts the patched version, and other frames that shared it get a fresh version. Known limits, for the review: other frames sharing the frozen version briefly show the patch mid-stroke, and a frame first rendered mid-stroke may miss the patch. Gate re-run with m819_paint_perf added.
+- 2026-12-18 — Gate 50412574912 at bf7ec9c495: ctest all green, and all 13 paint GUI scripts pass, including m819_paint_perf 188/0. P2.T4 done.

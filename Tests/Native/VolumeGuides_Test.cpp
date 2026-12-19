@@ -347,7 +347,7 @@ TEST(VolumeGuides, EmptyGridDrawsNothingWithoutANote)
 TEST(VolumeGuides, EmptyUnsupportedGridDrawsNothingWithoutANote)
 {
     geoInitializeOpenVDB();
-    const openvdb::StringGrid::Ptr empty = openvdb::StringGrid::create("");
+    const openvdb::MaskGrid::Ptr empty = openvdb::MaskGrid::create();
     const VolumeGuideMode modes[] = { VolumeGuideMode::ePlane, VolumeGuideMode::ePoints, VolumeGuideMode::eVectors };
     for (const VolumeGuideMode mode : modes) {
         int drawn = -1;

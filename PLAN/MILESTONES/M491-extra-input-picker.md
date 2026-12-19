@@ -28,7 +28,7 @@ Make every input of a node reachable without moving other arrows. Today `NodeGui
 
 ## Phase 491.1: One cycle, Shift+scroll
 
-- [ ] M491.P1.T1 — Generalise ConnectorCycle and move its gesture to Shift+wheel
+- [x] M491.P1.T1 — Generalise ConnectorCycle and move its gesture to Shift+wheel
   - files: `Gui/ConnectorCycle.{h,cpp}`, `Gui/NodeGraph30.cpp` (`wheelEvent` ~388), `Gui/NodeGraph25.cpp` (ShortcutOverride ~262, keyPress ~507), `Gui/NodeGraph10.cpp` (~811), `Gui/NodeGraph.cpp` (signal hookups), `Tests/gui/classic_graph_shift_drop.py`, `Tests/gui/classic_tab_cycle.py`, `Tests/gui/shader_graph_shift_drop.py`
   - approach: rename `created` to the connected node and reword the docs so the cycle no longer assumes a creation. `handleWheel` takes the event only when Shift is held, using `angleDelta().y()` or `.x()`, whichever is non-zero; otherwise it returns false and `wheelEvent` zooms as before. End with keep on `selectionChanged` when the selection differs from the one snapshotted at `begin()`, and on the start of a pipe drag or node move (the press path already ends it). Escape keeps `end(false)`: undo and discard. `disconnectLifted` runs only for creations. Update the wheel helpers in M550's tests to send `Qt.ShiftModifier`, and add one check that a plain wheel during a cycle zooms and leaves the connection and highlights in place.
   - verify: the three updated GUI scripts pass under Xvfb at 1920x1080, with keys sent to the graph widget; `classic_tab_cycle.py` asserts that a plain wheel no longer steps.

@@ -193,7 +193,7 @@ protected:
         ASSERT_TRUE(input != nullptr);
         ASSERT_TRUE(_read != nullptr);
         ASSERT_TRUE(shaderEffect(_map)->showPort("texture"));
-        EXPECT_EQ(eDataKindGeometry, shaderEffect(_map)->getInputDataKind(shaderInputIndex("texture")));
+        EXPECT_EQ(eDataKindGeometry, _map->getEffectInstance()->getInputDataKind(shaderInputIndex("texture")));
         ASSERT_TRUE(connectShaderPort(_map, dwa, "albedo"));
         ASSERT_TRUE(connectShaderPort(dwa, _output, "moonray_surface"));
         ASSERT_TRUE(connectShaderPort(input, _map, "texture"));

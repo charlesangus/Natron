@@ -133,3 +133,8 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
   refs: M891
   date: 2026-12-19
   body: Test failures from M891 - Volume Visualize gate 1 (run 50450669653): flake USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples (USDRender_MoonRay_Test.cpp:3623) failed then passed on retry; GUI m891_volume_visualize.py died on a deleted PySide QWidget (script bug, fixing on the branch); node_icons_present.py reports Cryptomatte plus the five pyro nodes iconless.
+
+- type: change-request
+  refs: none
+  date: 2026-12-19
+  body: On main, Tests/gui/node_icons_present.py likely fails since M290 - Native Cryptomatte Keyer (#694): the Cryptomatte node has no menu icon and is not in KNOWN_MISSING. Either add an icon for Cryptomatte or list it there. (Seen on the F35 branch, which is synced to main; fixed there by listing it.)

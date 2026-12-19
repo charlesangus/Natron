@@ -229,3 +229,4 @@ Code facts found at elaboration (main 72675b236c):
 - UAT round 3 (user, 2026-12-18): loop Begin/End created side by side (left/right), not stacked; iterations/start/step controls go on the End node like the other loop nodes; the constant, context, logic and noise icons need redrawing — three options each shown as screenshots, user approves. No further UAT after these.
 - Icon picks (user, 2026-12-18): Logic = B (branching fork), Noise = A (speckle). Context: new candidates as a plug (plugs the context in) or a microscope (inspects it). Constant: new candidates as a square.
 - Icon picks final (user, 2026-12-18): Context = plug A, Constant = outline square A.
+- 2026-12-19 — Phase 7 gated: g20 (9e833ea57f, main merged) 1445/1446 ctest + 6 GUI scripts green; the one failure (stale loop-placement expectation) fixed in 83d712726d and g21 kernel/loop suites 32/32 green. No further review round: the user-directed UAT fixes follow two closed rounds. PR #669 ready.

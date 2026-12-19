@@ -172,3 +172,8 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
   refs: M888
   date: 2026-12-19
   body: Flakes in PR CI (debug ctest) for M888 - Volume Blur And Sharpen, run 50473051921 attempt 1, unrelated to the change: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly (USDRenderMoonRay_Test.cpp:644, abort took 1.34 s vs < 1 s under debug) and USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore (:3517-3518, noise 0.0251 vs bound 0.0231/0.0232). Re-ran failed jobs.
+
+- type: change-request
+  refs: M891
+  date: 2026-12-19
+  body: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed again in PR CI (debug ctest) for M891 - Volume Visualize, run 50469577702 attempt 1: abort took 1.25 s vs < 1 s (USDRenderMoonRay_Test.cpp:644). Second F35-branch PR in a row (M888 run 50473051921 hit 1.34 s), so this looks systematic under debug, not a one-off; the 1 s bound may need a debug allowance or the abort path a look. Re-ran failed jobs.

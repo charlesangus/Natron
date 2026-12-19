@@ -26,4 +26,4 @@ A grid with no active voxels draws nothing, without a warning.
 - **Color Ramp** is the colours values are drawn with, from the start of Range on the left to its end on the right. Blue, cyan, green, yellow and red by default.
 - **Guides Only** outputs only the guides, without the input geometry. Off by default.
 
-Float, double, integer, boolean and vector grids can be drawn in every mode they suit. Grids of other types draw only in Bounds mode, and the node's info names them.
+Float, double, 32 and 64 bit integer, boolean and Vec3 float, double and 32 bit integer grids can be drawn in every mode they suit. Grids of other types draw only in Bounds mode, and the node's info names them.

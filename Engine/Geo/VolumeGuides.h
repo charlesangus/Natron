@@ -39,26 +39,6 @@
 
 NATRON_NAMESPACE_ENTER
 
-/*
- * Volume guides: geometry drawn from VDB grids so the 3D view can show what they hold. Every guide
- * point carries its colour in the point attribute Cd, the raw value it stands for in
- * kVolumeGuideValueAttrib and the name of its grid in kVolumeGuideGridAttrib; guide primitives
- * carry that name in the primitive attribute kGeoNameAttr too.
- *
- *   - Plane: a slice through the grid's active voxels, one quad per voxel of the slice, each with
- *     its own four points and the colour of the voxel's value. Inactive voxels inside the slice
- *     are drawn too, so a level set's interior shows its negative background.
- *   - Points: a point per active voxel at its centre, pscale half a voxel.
- *   - Vectors: for vector grids, a two-point polyline per active voxel from its centre along the
- *     vector, one voxel long at the top of the range and shorter below it.
- *   - Bounds: the box around the active voxels, six open polylines over eight points: two closed
- *     loops and the four edges joining them.
- *
- * Scalar values map through the range onto the colour ramp; vector values by their length. Level
- * sets map their band, minus the background to plus it, onto the ramp instead, so the surface
- * sits at its middle and the sign picks the half.
- */
-
 inline constexpr const char* kVolumeGuideValueAttrib = "guideValue";
 inline constexpr const char* kVolumeGuideGridAttrib = "guideGrid";
 
@@ -79,9 +59,7 @@ typedef std::array<float, 3> VolumeGuideColor;
 
 struct VolumeGuideSettings {
     VolumeGuideMode mode = VolumeGuideMode::ePlane;
-    // The plane's normal, along the grid's index axes.
     VolumeGuideAxis planeAxis = VolumeGuideAxis::eZ;
-    // Where the plane crosses the active voxels along planeAxis: 0 the first layer, 1 the last.
     double planeOffset = 0.5;
     std::array<double, 2> range = { 0., 1. };
     // Evenly spaced from the low end of the range to the high end; empty for volumeGuideDefaultRamp().

@@ -48,7 +48,6 @@ namespace {
 
 constexpr int kRampSamples = 64;
 
-// Paints the ramp's colours behind its curves, across the whole height of the view.
 void
 installRampPainter(const KnobParametricPtr& ramp)
 {

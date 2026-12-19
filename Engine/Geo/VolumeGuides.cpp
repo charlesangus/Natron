@@ -163,7 +163,6 @@ addBounds(GuideGeometry& g,
     }
 }
 
-// Where a value of the grid sits on the colour ramp.
 struct RampMapper {
     const VolumeGuideSettings* settings = nullptr;
     bool levelSet = false;
@@ -246,7 +245,6 @@ drawPlane(GuideGeometry& g,
     return true;
 }
 
-// Calls @p visit with every active voxel's coordinate and value, tiles walked voxel by voxel.
 template <typename GridT, typename VisitT>
 bool
 forEachActiveVoxel(const GridT& grid,
@@ -329,7 +327,6 @@ drawVectors(GuideGeometry& g,
     });
 }
 
-// False once @p aborted stops it.
 bool
 drawGuide(GuideGeometry& g,
           const openvdb::GridBase& grid,
@@ -368,7 +365,7 @@ drawGuide(GuideGeometry& g,
         return finished;
     }
     const std::string label = g.name.empty() ? std::string("A VDB with no name") : g.name;
-    if (!known) {
+    if (!known && (s.mode != VolumeGuideMode::eBounds) && (grid.activeVoxelCount() > 0)) {
         notes->push_back(label + " holds " + grid.valueType() + " values, which only Bounds can draw.");
     } else if (scalarInVectorMode && (grid.activeVoxelCount() > 0)) {
         notes->push_back(label + " holds scalar values; Vectors draws vector grids only.");

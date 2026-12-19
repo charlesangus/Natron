@@ -52,7 +52,6 @@ constexpr int kDim = 16;
 constexpr int kVoxels = kDim * kDim * kDim;
 constexpr int kSlice = kDim * kDim;
 
-// A 16^3 fog volume over index 0 to 15, its value rising along X from 0 to 1.
 openvdb::FloatGrid::Ptr
 fogGrid()
 {
@@ -205,7 +204,6 @@ TEST(VolumeGuides, VectorsDrawOneLinePerActiveVoxel)
     EXPECT_EQ(countOf(d, eGeoPrimitivePolyline), kVoxels);
     EXPECT_EQ(d.primitiveCount(), GeoIndex(kVoxels));
     EXPECT_EQ(d.pointCount(), GeoIndex(2 * kVoxels));
-    // Half way up the range draws half a voxel along the vector.
     const GeoVertexRange line = d.primitiveVertices(0);
     ASSERT_EQ(line.count, GeoOffset(2));
     const std::array<double, 3> from = d.pointPosition(d.vertexPoint(line.start));
@@ -342,6 +340,21 @@ TEST(VolumeGuides, EmptyGridDrawsNothingWithoutANote)
         EXPECT_EQ(drawn, 0);
         EXPECT_EQ(d.pointCount(), GeoIndex(0));
         EXPECT_EQ(d.primitiveCount(), GeoIndex(0));
+        EXPECT_TRUE(notes.empty());
+    }
+}
+
+TEST(VolumeGuides, EmptyUnsupportedGridDrawsNothingWithoutANote)
+{
+    geoInitializeOpenVDB();
+    const openvdb::StringGrid::Ptr empty = openvdb::StringGrid::create("");
+    const VolumeGuideMode modes[] = { VolumeGuideMode::ePlane, VolumeGuideMode::ePoints, VolumeGuideMode::eVectors };
+    for (const VolumeGuideMode mode : modes) {
+        int drawn = -1;
+        std::vector<std::string> notes;
+        const GeoDetail d = guidesOf(empty, mode, &drawn, &notes);
+        EXPECT_EQ(drawn, 0);
+        EXPECT_EQ(d.pointCount(), GeoIndex(0));
         EXPECT_TRUE(notes.empty());
     }
 }

@@ -1436,9 +1436,9 @@ RenderSettingsKnobs::addRenderer(const std::string& rendererId,
         _imp->settings.push_back(setting);
     };
 
+    std::map<std::string, KnobGroupPtr> made;
     if (curated) {
         const std::string defaultGroupName = prefix + "Settings";
-        std::map<std::string, KnobGroupPtr> made;
         KnobGroupPtr defaultGroup;
         std::string groupsError;
         const bool useGroups = validateGroups(*curated, &groupsError);
@@ -1525,7 +1525,7 @@ RenderSettingsKnobs::addRenderer(const std::string& rendererId,
         std::vector<const Descriptor*> unclaimed;
         for (const Descriptor* d : leftover) {
             const std::string group = classifyKey(d->key);
-            if (!group.empty() && !natural.count(prefix + RenderSettingsKnobs::scriptWord(group)) && !names.count(prefix + RenderSettingsKnobs::scriptWord(group))) {
+            if (!group.empty() && !natural.count(prefix + RenderSettingsKnobs::scriptWord(group)) && (made.count(group) || !names.count(prefix + RenderSettingsKnobs::scriptWord(group)))) {
                 classified[group].push_back(d);
             } else {
                 unclaimed.push_back(d);
@@ -1539,13 +1539,19 @@ RenderSettingsKnobs::addRenderer(const std::string& rendererId,
         if (members == classified.end()) {
             continue;
         }
-        const std::string scriptName = prefix + RenderSettingsKnobs::scriptWord(groupName);
-        names.insert(scriptName);
-        KnobGroupPtr group = AppManager::createKnob<KnobGroup>(_imp->holder, labelFromScriptName(scriptName, prefix));
-        group->setName(scriptName);
-        group->setHintToolTip(std::string(classifiedTooltip(groupName)));
-        group->setDefaultValue(allOpen || first);
-        page->addKnob(group);
+        std::map<std::string, KnobGroupPtr>::const_iterator ofTable = made.find(groupName);
+        KnobGroupPtr group;
+        if (ofTable != made.end()) {
+            group = ofTable->second;
+        } else {
+            const std::string scriptName = prefix + RenderSettingsKnobs::scriptWord(groupName);
+            names.insert(scriptName);
+            group = AppManager::createKnob<KnobGroup>(_imp->holder, labelFromScriptName(scriptName, prefix));
+            group->setName(scriptName);
+            group->setHintToolTip(std::string(classifiedTooltip(groupName)));
+            group->setDefaultValue(allOpen || first);
+            page->addKnob(group);
+        }
         first = false;
         for (const Descriptor* d : members->second) {
             std::map<std::string, std::string>::const_iterator off = disabled.find(d->key);

@@ -452,7 +452,8 @@ TEST_F(USDRenderSettingsTest, NatronUtilityRenderModeChangesTheHashAndShowsRaste
 }
 
 // Storm's page starts with Natron's own Storm settings; Storm declares few settings, each placed by
-// its name: volumes, lights and performance, all open.
+// its name: volumes, lights and performance, all open. Light Unit Parity, Natron's own, joins its
+// lights.
 TEST_F(USDRenderSettingsTest, StormSettingsAreGroupedByTheirNames)
 {
     NodePtr node = settings(NodePtr());
@@ -467,6 +468,7 @@ TEST_F(USDRenderSettingsTest, StormSettingsAreGroupedByTheirNames)
         { "volumeRaymarchingStepSizeLighting", "Volumes" },
         { "volumeMaxTextureMemoryPerField", "Volumes" },
         { "maxLights", "Lights" },
+        { "natron:matchLightLevels", "Lights" },
         { "enableTinyPrimCulling", "Performance" },
     };
     const std::string prefix = knobs->page(id) ? knobs->page(id)->getName() : std::string();

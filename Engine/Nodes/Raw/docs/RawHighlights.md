@@ -7,13 +7,13 @@ Port of darktable's highlight reconstruction (`src/iop/highlights.c` with
 `release-5.6.2`).
 
 - Raw in, raw out, at the prepared stage.
-- **Clipping Threshold** is multiplied by `raw/white_level`, which is 1 after RawPrepare. It
+- **Clip** is multiplied by `raw/white_level`, which is 1 after RawPrepare. It
   shows the smaller of 1 and `raw/linear_response_limit` (1 when the key is absent), as
-  darktable's `reload_defaults()` sets it, until **Override Clipping Threshold** is on; turning
+  darktable's `reload_defaults()` sets it, until **Clip Override** is on; turning
   the override off shows the file's value again, and changing the input keeps an override.
 - A mode the source cannot run falls back to Inpaint Opposed with darktable's message as a node
   warning ("highlights: mode not available for this type of image. falling back to inpaint
-  opposed."); the Method knob keeps the choice, so a CFA source brings it back. Each mode
+  opposed."); the Mode knob keeps the choice, so a CFA source brings it back. Each mode
   declares the sensor it needs in `rawHighlightsModeRequirement()`: Reconstruct in LCh and
   Reconstruct Color and Segmentation Based need a CFA, and Guided Laplacians needs a Bayer mosaic,
   so an X-Trans source falls back too.
@@ -38,7 +38,7 @@ Port of darktable's highlight reconstruction (`src/iop/highlights.c` with
   rebuilds. The threshold is the clipping threshold times the `raw/wb_applied` multiplier of each
   colour. The node keeps the result as one float per photosite under `RawNodeSupport::frameKey()`,
   reading the source in place, and each render copies its window. On data without a CFA it falls
-  back to Inpaint Opposed. The label and the value are appended to the Method choice after
+  back to Inpaint Opposed. The label and the value are appended to the Mode choice after
   Reconstruct in LCh.
 - Image borders are those of the whole source, never of a tile. darktable's X-Trans LCh keeps a
   ring buffer of clipped columns, which is evaluated directly here with the same result.
@@ -47,28 +47,28 @@ Port of darktable's highlight reconstruction (`src/iop/highlights.c` with
   starts from Inpaint Opposed and its chroma, then works on three planes at a third of the mosaic
   size: clipped areas are dilated by **Combine Segments** and flood-filled into segments, and
   each segment takes the cube of the most suitable unclipped neighbourhood around it, as
-  **Candidating** weighs smoothness against the opposed result. **Rebuild** adds a gradient to
+  **Candidating** weighs smoothness against the opposed result. **Recovery** adds a gradient to
   all-clipped segments, scaled by **Strength**, with Poisson noise at **Noise Level** seeded from
-  each segment's position, so renders repeat. Strength and Noise Level show only when Rebuild is
+  each segment's position, so renders repeat. Strength and Noise Level show only when Recovery is
   not off. The whole frame is computed once per `RawNodeSupport::frameKey()` and each render
   copies its window. It has no GPU path. Where darktable
   races in the candidate pass, segments are applied in darktable's serial order.
 - **Mask View** draws darktable's mask views over the viewer's image as overlay images, never into
   the render, while the panel is open: Clipped in any method but Unclipped, Combine, Candidating
-  and Strength in Segmentation Based, Strength only while Rebuild is not off. The first three are
+  and Strength in Segmentation Based, Strength only while Recovery is not off. The first three are
   one exclusive plane per colour mix, from a 3x3 per-colour mean like `demosaic_box3()`. darktable's
   dimmed backdrop is left out, the viewer's image takes its place. The knob is one choice instead
-  of darktable's four buttons, is not saved, and turns off when Method changes.
+  of darktable's four buttons, is not saved, and turns off when Mode changes.
 - **Guided Laplacians** (`laplacian.c`, Aurélien Pierre's, `RawKernels::laplacianReconstruct()` and
   `laplacianRemosaic()`) builds a bilinear RGB image and its norm from the mosaic, divided by the
   `raw/wb_applied` multipliers, with a mask of the colours that read a photosite above 0.995 x the
   clipping threshold x that multiplier, blurred by a 5x5 box mean. Both are downsampled 4 times;
   there **Iterations** rounds each run guided Laplacians (the clipped colours follow the high
   frequencies of the channel with the most detail, with Poisson noise at **Noise Level** / 4 in the
-  last round) then heat diffusion of the colour ratios (**Inpaint a Flat Color** damps it towards a
-  flat colour), over `ceil(log2(diameter / 4))` wavelet scales for **Diameter of Reconstruction**.
+  last round) then heat diffusion of the colour ratios (**Solid Color** damps it towards a
+  flat colour), over `ceil(log2(diameter / 4))` wavelet scales for **Scales**.
   The result is upsampled and blended over the mosaic by the blurred mask. Noise Level, Iterations,
-  Inpaint a Flat Color and Diameter of Reconstruction show only for this mode; Noise Level is shared
+  Solid Color and Scales show only for this mode; Noise Level is shared
   with Segmentation Based. The downsampled result is computed once per
   `RawNodeSupport::frameKey()` from the whole source; each render rebuilds its window at full
   resolution from it and its own photosites grown by 3, so tiles match the full frame bit for bit

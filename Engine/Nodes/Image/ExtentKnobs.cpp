@@ -159,7 +159,7 @@ ExtentKnobs::createKnobs(const KnobPagePtr& page)
     page->addKnob(extent);
     _extent = extent;
 
-    KnobButtonPtr recenter = AppManager::createKnob<KnobButton>(_effect, EffectInstance::tr("Center"));
+    KnobButtonPtr recenter = AppManager::createKnob<KnobButton>(_effect, EffectInstance::tr("Recenter"));
     recenter->setName(kNativeGeneratorParamRecenter);
     recenter->setHintToolTip(EffectInstance::tr("Centers the region of definition to the input region of definition. "
                                                 "If there is no input, then the region of definition is centered to the project window."));

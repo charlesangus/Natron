@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 POLL_TIMEOUT_S = 20.0
 STARTUP_TIMEOUT_S = 60.0
 PLUGIN_ID = "ColorEqualizer"
-TABS = (("Hue", "hue"), ("Saturation", "saturation"), ("Brightness", "brightness"), ("Options", "options"))
+TABS = (("Hue Nodes", "hue"), ("Saturation Nodes", "saturation"), ("Brightness Nodes", "brightness"), ("Options", "options"))
 NODES = ("Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Lavender", "Magenta")
 BUSY_HUE = (20.0, -15.0, 10.0, 35.0, -25.0, 12.0, -8.0, 30.0)
 BUSY_SATURATION = (1.3, 0.7, 1.1, 0.6, 1.4, 0.9, 1.2, 0.8)
@@ -137,7 +137,7 @@ try:
                           "%s%s is labelled %r (got %r)" % (prefix, name, "%s %s" % (prefix.capitalize(), name), param.getLabel()))
 
         gt.section("curves")
-        show_tab(panel_of(node), "Saturation")
+        show_tab(panel_of(node), "Saturation Nodes")
         yield ("sleep", 300)
         curves = curve_widget(panel_of(node))
         require(curves is not None, "found the Curves preview")

@@ -653,7 +653,7 @@ fragments.
   `prepared`) travels as image metadata under the `raw/` keys
   (`Engine/Nodes/IO/RawMetadata.h`), not in the kind. There is no adapter
   between raw and image: the conversion is always a node in the graph. Raw
-  edges have their own Preferences colour (`edgeRawColor`).
+  edges have their own Preferences colour (`rawEdges`).
 - `eDataKindGeometry` -- native SOP-style geometry: a copy-on-write `GeoDetail`
   with one shared point pool, vertices and primitives indexing it, and
   detail/primitive/vertex/point attributes. Like Scene it is a different payload
@@ -664,7 +664,7 @@ fragments.
   participate in connection typing, but there is no detail type, no geometry
   cache and no `renderGeometry()` path yet. Geometry pipes take the Native 3D node
   colour preference (`native3DNodesColor`), except pipes leaving a node in the
-  VDB grouping, which take their own preference (`edgeVDBColor`) whatever kind
+  VDB grouping, which take their own preference (`VDBEdges`) whatever kind
   they carry.
 
 A node declares kinds via `NodeSpec::inputs[i].kind` and

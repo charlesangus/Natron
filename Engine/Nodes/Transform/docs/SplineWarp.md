@@ -9,10 +9,10 @@ The node shares the resampling Filter list and its Lobes, Bicubic B and Bicubic 
 
 The settings panel has three pages:
 
-- **Warp:** what applies to the whole warp: `amount`, `invert`, `layerAmount`, `linkAmount`, `boundaryBBox`, `cropToFormat`,
-  `outputMask`, `edgeMode`, the `map` group, closed by default, holding the Map's `mapChannel`, `mapInvert`, `mapResponse` and `mapGamma`, and the mask and
+- **Warp:** what applies to the whole warp: `amount`, `invert`, `layerAmount`, `linkAmount`, `boundaryBbox`, `cropToFormat`,
+  `outputMask`, `edgeMode`, the `map` group, closed by default, holding the Map's `mapChannel`, `invertMap`, `mapResponse` and `mapGamma`, and the mask and
   mix every staged node has.
-- **Transform:** what transforms the items selected in the curve list: the selected curve's or layer's `translate`, `rotate`, `scale` with `uniform`, `skewx`, `skewy`,
+- **Transform:** what transforms the items selected in the curve list: the selected curve's or layer's `translate`, `rotate`, `scale` with `uniform`, `skewX`, `skewY`,
   `skewOrder`, `center` and `extraMatrix`. Whether dragging the transform handle updates the
   viewer while it moves is the "Refresh viewer only when editing is finished" preference.
 - **Render:** `solver`, `smoothness`, `curveResolution`, `boundaryCurveResolution`,
@@ -35,7 +35,7 @@ its role.
 
 Links and boundaries are made from a curve's context menu in the panel:
 
-- **Duplicate and Link** copies the one selected curve onto itself, links the original as the
+- **Duplicate And Link** copies the one selected curve onto itself, links the original as the
   source and the copy as the destination, and selects the copy. Nothing moves until the copy is
   edited. It is refused on a curve that is already linked or a boundary.
 - **Link** links two selected unlinked curves, the first selected as the source. The points of the
@@ -43,13 +43,13 @@ Links and boundaries are made from a curve's context menu in the panel:
   to best match the source's shape, so curves drawn separately, from different starting points or
   in opposite directions, can be linked. Refine the pairing with correspondences.
 - **Unlink** removes the links of the selected curves. The curves stay, with no role.
-- **Swap Source/Destination** swaps the two curves of each selected link, keeping how their
+- **Swap Source And Destination** swaps the two curves of each selected link, keeping how their
   points pair.
 - **Toggle Boundary** makes every selected curve a boundary, or none of them when they all are.
   Boundaries must be closed and unlinked.
 - **Toggle Cookie Cutter** makes every selected closed curve a cookie cutter, or none of them
   when they all are.
-- **Link Transform to First** makes every other selected curve or layer take the first one's
+- **Link Transform To First** makes every other selected curve or layer take the first one's
   transform in place of its own; the Transform Link column names it. **Unlink Transform** ends
   the links of the selected items, which keep the values they followed.
 
@@ -70,7 +70,7 @@ auto-keying on, adding or moving a correspondence sets a key at the current fram
 **Boundaries and feather:** with at least one boundary, nothing outside every boundary's feather
 moves. Inside a boundary's curve the warp is whole; between the curve and its feather points it
 eases to nothing along the curve's Feather Fall-off.
-A boundary with no feather cuts the warp off at the curve. Boundary BBox (on by default) holds the
+A boundary with no feather cuts the warp off at the curve. Boundary Bbox (on by default) holds the
 Source format's edges still without masking anything, so the warp fades toward them but the image
 edges stay put. Boundary Curve Resolution is the distance, in full-resolution pixels, between
 samples along each boundary's feather and the format's edges.
@@ -136,8 +136,12 @@ warp, or the whole warp with Invert Map on.
 - The gradient makes the Map be read one pixel past the render window. A hard Map edge between
   black and white tears the image along it where the warp is large; soften the Map to bend the
   image instead.
-- The Map scales where the Source is sampled, before Crop To Format and before a transform above
-  the Source is folded in. The cookie cutter mask on `outputMask` is scaled the same way.
+- The Map scales where the Source is sampled, before Crop To Format and before the transforms and
+  warps above the Source are folded in. The cookie cutter mask on `outputMask` is scaled the same
+  way. With the Map connected the node is not folded into a consumer below it, which would sample
+  through its field without the Map.
+- Overlays drawn through the node follow the Map: a point moves by its displacement scaled by the
+  Map value at the point.
 - The host mask and mix apply after the Map, blending the Map-scaled warp with the Source: the Map
   changes geometry, the mask changes pixels.
 - With motion blur the Map is read once, at the render time, and scales every sub-frame.
@@ -155,7 +159,7 @@ Tolerance:
 | SplineWarp (SplineWarp) | exact | `ParityTolerance::exact()` | Map: a black Map against the Source, a white Map and a disconnected Map against no Map, a Map of 0.5 (impulse) against `Resampler::interpolate()` halfway, the Map outside its image, Invert Map, an unresolved channel, two tiles against the whole window, a Mask after the Map against the Source and the unmasked render (`NativeSplineWarpMap_Test.cpp`) |
 | SplineWarp (SplineWarp) | resampling | `ParityTolerance::resampling()`, exact for impulse | Map: mip 1 against the downscaled full-resolution render, a Ramp Map at mip 1 against `Resampler::interpolateSuper()` with the Map-scaled Jacobian, Mix 0.5 after the Map, a black Map with motion blur against the Source (`NativeSplineWarpMap_Test.cpp`) |
 | SplineWarp (SplineWarp) | measured | `kWarpTolerance` (1e-4, CPU) | Map: a Map of 0.5 with motion blur against the warp moved halfway, whose coordinates round differently (`NativeSplineWarpMap_Test.cpp`) |
-| SplineWarp (SplineWarp) | resampling | `ParityTolerance::resampling()` | the GPU against the CPU with a Map under each filter and solver, disconnected again, outside its image under Black and Stretch, inverted, an unresolved channel, gamma with Smooth and from another channel, motion blur, Mask and Mix, the outputMask plane (`NativeSplineWarpGpu_Test.cpp`) |
+| SplineWarp (SplineWarp) | resampling | `ParityTolerance::resampling()` | the GPU against the CPU with a Map under each filter and solver, disconnected again, outside its image under Black and Stretch, inverted, an unresolved channel, gamma with Smooth and from another channel, motion blur, Mask and Mix, the outputMask plane, a Transform or SplineWarp concatenated into a mapped warp, a mapped SplineWarp above another one (`NativeSplineWarpGpu_Test.cpp`) |
 
 **Transform page:** every curve and layer has its own transform, applied before the warp: a
 transformed destination curve moves the warp with it. The page shows and edits the selected item's
@@ -208,6 +212,12 @@ step. Correspondences keep their keys.
 
 ## Notes
 
+- SplineWarp concatenates: transforms and warps above the Source fold into its resample, and a
+  consumer below it samples through its field, so the image is resampled once. A mask, a mix below
+  1, a partial channel selection or motion blur over a non-matrix chain stops it, and a connected
+  Map stops the consumer below. The GPU does the
+  same with `warpchain.slang`, and the consumer weighs what SplineWarp would have
+  (`Tests/Native/NativeSplineWarpGpu_Test.cpp`, `Tests/WarpChainGpuPlacement_Test.cpp`).
 - `curveResolution` and `boundaryCurveResolution` are distances in pixels between samples (default
   4).
 - `solver` defaults to Thin Plate Spline; Mesh is the triangle mesh solver.

@@ -101,7 +101,7 @@ public:
     ~GpuDeviceMenuRestorer()
     {
         QSettings settings(QString::fromUtf8(NATRON_ORGANIZATION_NAME), QString::fromUtf8(NATRON_APPLICATION_NAME));
-        settings.remove(QString::fromUtf8("gpuDevice"));
+        settings.remove(QString::fromUtf8("GPUDevice"));
         appPTR->getCurrentSettings()->populateGpuDevices(enumerateGpuDevices());
         _knob->setValue(0);
     }
@@ -122,12 +122,12 @@ TEST(GpuPreferences, GpuPageHoldsTheGpuKnobsAndThreadingDoesNot)
     const KnobPagePtr threading = findSettingsPage("Threading");
     ASSERT_NE(threading, nullptr);
 
-    for (const char* name : { "gpuComputeMode", "gpuDevice", "gpuMemoryBudgetMB", "gpuStatus" }) {
+    for (const char* name : { "GPUComputeMode", "GPUDevice", "GPUMemoryBudgetMB", "GPUStatus" }) {
         EXPECT_TRUE(pageHoldsKnob(gpu, name)) << name << " is not on the GPU page";
         EXPECT_FALSE(pageHoldsKnob(threading, name)) << name << " is still on the Threading page";
     }
 
-    KnobStringPtr status = appPTR->getCurrentSettings()->getKnobByNameAndType<KnobString>("gpuStatus");
+    KnobStringPtr status = appPTR->getCurrentSettings()->getKnobByNameAndType<KnobString>("GPUStatus");
     ASSERT_NE(status, nullptr);
     EXPECT_TRUE(status->isLabel());
     EXPECT_EQ(appPTR->getGPUContextPool()->getRendererStatus(), status->getValue());
@@ -135,8 +135,8 @@ TEST(GpuPreferences, GpuPageHoldsTheGpuKnobsAndThreadingDoesNot)
 
 TEST(GpuPreferences, GpuDeviceIsAChoiceOfAutoThenEachEnumeratedDevice)
 {
-    KnobChoicePtr device = appPTR->getCurrentSettings()->getKnobByNameAndType<KnobChoice>("gpuDevice");
-    ASSERT_NE(device, nullptr) << "gpuDevice is not a choice";
+    KnobChoicePtr device = appPTR->getCurrentSettings()->getKnobByNameAndType<KnobChoice>("GPUDevice");
+    ASSERT_NE(device, nullptr) << "GPUDevice is not a choice";
 
     const std::vector<GpuDeviceSummary> devices = enumerateGpuDevices();
     const std::vector<ChoiceOption> entries = device->getEntries_mt_safe();
@@ -151,7 +151,7 @@ TEST(GpuPreferences, GpuDeviceIsAChoiceOfAutoThenEachEnumeratedDevice)
 
 TEST(GpuPreferences, DeviceEntriesAreLabelledWithNameAndTypeAndReadAsTheirUuid)
 {
-    KnobChoicePtr device = appPTR->getCurrentSettings()->getKnobByNameAndType<KnobChoice>("gpuDevice");
+    KnobChoicePtr device = appPTR->getCurrentSettings()->getKnobByNameAndType<KnobChoice>("GPUDevice");
     ASSERT_NE(device, nullptr);
     GpuDeviceMenuRestorer restore(device);
 
@@ -169,7 +169,7 @@ TEST(GpuPreferences, DeviceEntriesAreLabelledWithNameAndTypeAndReadAsTheirUuid)
 
 TEST(GpuPreferences, SavedDeviceIsRestoredByUuidAndAnOldStringValueIsIgnored)
 {
-    KnobChoicePtr device = appPTR->getCurrentSettings()->getKnobByNameAndType<KnobChoice>("gpuDevice");
+    KnobChoicePtr device = appPTR->getCurrentSettings()->getKnobByNameAndType<KnobChoice>("GPUDevice");
     ASSERT_NE(device, nullptr);
     GpuDeviceMenuRestorer restore(device);
 
@@ -179,17 +179,17 @@ TEST(GpuPreferences, SavedDeviceIsRestoredByUuidAndAnOldStringValueIsIgnored)
 
     {
         QSettings settings(QString::fromUtf8(NATRON_ORGANIZATION_NAME), QString::fromUtf8(NATRON_APPLICATION_NAME));
-        settings.setValue(QString::fromUtf8("gpuDevice"), QString::fromStdString(uuidHex(fake[1].uuid)));
+        settings.setValue(QString::fromUtf8("GPUDevice"), QString::fromStdString(uuidHex(fake[1].uuid)));
     }
     appPTR->getCurrentSettings()->restoreKnobsFromSettings(knobs);
     EXPECT_EQ(2, device->getValue());
 
-    // A value saved when gpuDevice was a free-text name or index matches no entry, so the knob keeps its value.
+    // A value saved when GPUDevice was a free-text name or index matches no entry, so the knob keeps its value.
     device->setValue(0);
     for (const char* old : { "Radeon", "1", "" }) {
         {
             QSettings settings(QString::fromUtf8(NATRON_ORGANIZATION_NAME), QString::fromUtf8(NATRON_APPLICATION_NAME));
-            settings.setValue(QString::fromUtf8("gpuDevice"), QString::fromUtf8(old));
+            settings.setValue(QString::fromUtf8("GPUDevice"), QString::fromUtf8(old));
         }
         appPTR->getCurrentSettings()->restoreKnobsFromSettings(knobs);
         EXPECT_EQ(0, device->getValue()) << "old value \"" << old << "\"";

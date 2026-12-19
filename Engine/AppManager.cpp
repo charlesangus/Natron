@@ -150,6 +150,7 @@
 #include "Engine/OfxHost.h"
 #include "Engine/OfxImageEffectInstance.h"
 #include "Engine/OneViewNode.h"
+#include "Engine/OverlayMapFetch.h"
 #include "Engine/Plugin.h"
 #include "Engine/PrecompNode.h"
 #include "Engine/ProcessHandler.h" // ProcessInputChannel
@@ -893,6 +894,11 @@ AppManager::~AppManager()
             appsEmpty = _imp->_appInstances.empty();
         }
     }
+
+    // Overlay map fetches run on the global pool and use the app TLS and the plugins.
+    setTeardownStage("waiting for overlay map fetches");
+    OverlayMapFetch::abortAllFetches(true);
+    SceneCaches::releaseOverlayMaps(5000);
 
     // The nodes are gone, so every scene job is cancelled; they read the caches, Python and the
     // QApplication torn down below. Bounded: a job stuck past it is left to the process exit.
@@ -1973,6 +1979,7 @@ AppManager::clearCaches(bool inRamOnly)
         _imp->_geoDetailCache->clear();
     }
     SceneCaches::releaseIdleQueryStages();
+    SceneCaches::releaseOverlayMaps(0);
     // Not freeGpuMemory(): the GPU pool's free buffers are what the next renders reuse.
     SceneCaches::releaseRenderEngines();
     SceneCaches::releaseLiveTextures();
@@ -2252,7 +2259,9 @@ AppManager::registerBuiltInEffect(const EffectInstancePtr& node,
         // A group's inputs are its Input nodes, and it has none until it is created.
         p->setFirstInputDataKind(true, eDataKindPolymorphic);
         p->setInputDataKinds({ eDataKindPolymorphic });
+        p->setOutputDataKind(eDataKindPolymorphic);
     } else {
+        p->setOutputDataKind(node->getOutputDataKind());
         p->setFirstInputDataKind(node->getNInputs() > 0, (node->getNInputs() > 0) ? node->getInputDataKind(0) : eDataKindImage);
         std::vector<DataKindEnum> kinds;
         for (int i = 0; i < node->getNInputs(); ++i) {
@@ -2794,6 +2803,7 @@ AppManager::loadPythonGroups()
             // Its inputs are only known once its script has built it.
             p->setFirstInputDataKind(true, eDataKindPolymorphic);
             p->setInputDataKinds({ eDataKindPolymorphic });
+            p->setOutputDataKind(eDataKindPolymorphic);
         }
     }
 } // AppManager::loadPythonGroups
@@ -3138,6 +3148,28 @@ AppManager::getPinnedImageOrCreate(const ImageKey& key,
                                    ImagePtr* returnValue) const
 {
     return _imp->_nodeCache->getOrCreatePinned(key.forEntry(params->getMipmapLevel(), params->getComponents(), params->getBitDepth()), params, returnValue);
+}
+
+void
+AppManager::createUnpublishedImage(const ImageKey& key,
+                                   const ImageParamsPtr& params,
+                                   ImagePtr* returnValue) const
+{
+    _imp->_nodeCache->createUnpublished(key.forEntry(params->getMipmapLevel(), params->getComponents(), params->getBitDepth()), params, returnValue);
+}
+
+CachePurgeStamp
+AppManager::nodeCachePurgeStamp() const
+{
+    return _imp->_nodeCache->purgeStamp();
+}
+
+ImagePtr
+AppManager::publishImage(const ImagePtr& image,
+                         const CachePurgeStamp& stamp,
+                         bool* published) const
+{
+    return _imp->_nodeCache->publishOrGetExisting(image, stamp, published);
 }
 
 void

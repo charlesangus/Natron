@@ -50,6 +50,7 @@
 #include "Engine/Gpu/GpuBuffer.h"
 #include "Engine/Gpu/GpuRuntime.h"
 #include "Engine/Nodes/Image/GpuRender.h"
+#include "Engine/PoolQueueWait.h"
 #include "Engine/ViewerGpuProcess.h"
 
 NATRON_NAMESPACE_ENTER
@@ -300,7 +301,7 @@ public:
                 job->run();
             }
         };
-        QThreadPool::globalInstance()->start(runnable, kFillRunnablePriority);
+        PoolQueueWait::startOnGlobalPool(PoolQueueWait::eClassHandoff, runnable, kFillRunnablePriority);
     }
 
     bool finished() const
@@ -585,7 +586,7 @@ struct ViewerHandoff::Imp {
         job->processor = precompileProcessor;
         job->format = pixelFormatOf(precompileRequest->second);
         precompiling = job;
-        QThreadPool::globalInstance()->start([job]() { job->run(); }, kPrecompileRunnablePriority);
+        PoolQueueWait::startOnGlobalPool(PoolQueueWait::eClassHandoff, [job]() { job->run(); }, kPrecompileRunnablePriority);
     }
 
     void drop(const std::string& why,

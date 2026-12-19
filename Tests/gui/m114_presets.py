@@ -335,10 +335,10 @@ try:
         filt = target.getParam("filter")
         filt.setValue((default(tgt, "filter") + 1) % filt.getNumOptions())
         target.getParam("disableNode").setValue(True)
-        target.getParam("userTextArea").setValue(LABEL)
+        target.getParam("label").setValue(LABEL)
         yield ("sleep", SETTLE_MS)
         require(value(tgt, "cropToFormat") == (not crop_default), "the link carries %s's value" % lnk)
-        watched = ("size", "cropToFormat", "filter", "disableNode", "userTextArea")
+        watched = ("size", "cropToFormat", "filter", "disableNode", "label")
         modified = node_state(tgt, watched)
 
         import_preset(tgt, path)
@@ -350,7 +350,7 @@ try:
         check(value(tgt, "cropToFormat") == crop_default, "the import removed the link to %s" % lnk)
         check(value(tgt, "filter") == default(tgt, "filter"), "filter is at its default")
         check(value(tgt, "disableNode") is True, "the import kept the disable switch")
-        check(str(value(tgt, "userTextArea")) == LABEL, "the import kept the label")
+        check(str(value(tgt, "label")) == LABEL, "the import kept the label")
         applied = node_state(tgt, watched)
         gt.shot("m114-presets-blur.png")
 

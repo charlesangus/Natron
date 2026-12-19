@@ -1277,8 +1277,8 @@ moonRayScriptNames()
     static const std::map<std::string, std::string> names = {
         { "moonray:sceneVariable:pixel_samples", "moonrayPixelSamples" },
         { "moonray:sceneVariable:light_samples", "moonrayLightSamples" },
-        { "moonray:sceneVariable:bsdf_samples", "moonrayBsdfSamples" },
-        { "moonray:sceneVariable:bssrdf_samples", "moonrayBssrdfSamples" },
+        { "moonray:sceneVariable:bsdf_samples", "moonrayBSDFSamples" },
+        { "moonray:sceneVariable:bssrdf_samples", "moonrayBSSRDFSamples" },
         { "moonray:sceneVariable:max_depth", "moonrayMaxDepth" },
         { "moonray:sceneVariable:max_diffuse_depth", "moonrayMaxDiffuseDepth" },
         { "moonray:sceneVariable:max_glossy_depth", "moonrayMaxGlossyDepth" },
@@ -1297,6 +1297,7 @@ moonRayScriptNames()
         { kHydraDeepOcclusionCutoffKey, "moonrayDeepOcclusionCutoff" },
         { "enableMotionBlur", "moonrayEnableMotionBlur" },
         { "disableLighting", "moonrayDisableLighting" },
+        { "natron:matchLightLevels", "moonrayLightUnitParity" },
         { "cullBackfaces", "moonrayCullBackfaces" },
         { "decodeNormals", "moonrayDecodeNormals" },
         { "pruneWillow", "moonrayPruneWillow" },
@@ -1309,13 +1310,13 @@ moonRayScriptNames()
         { "natron:adaptiveError", "moonrayAdaptiveError" },
         { "natron:dicingCamera", "moonrayDicingCamera" },
         { "executionMode", "moonrayExecutionMode" },
-        { "maxFps", "moonrayMaxFps" },
+        { "maxFps", "moonrayMaxFPS" },
         { "useRemoteHosts", "moonrayUseRemoteHosts" },
         { "remoteHosts", "moonrayRemoteHosts" },
         { "logLevel", "moonrayLogLevel" },
         { "debug", "moonrayDebug" },
         { "info", "moonrayInfo" },
-        { "rdlOutput", "moonrayRdlOutput" },
+        { "rdlOutput", "moonrayRDLOutput" },
     };
 
     return names;
@@ -1332,17 +1333,17 @@ const std::vector<MoonRayGroupLayout>&
 moonRayLayout()
 {
     static const std::vector<MoonRayGroupLayout> layout = {
-        { "moonraySampling", "moonray", true, { "moonrayPixelSamples", "moonrayLightSamples", "moonrayBsdfSamples", "moonrayBssrdfSamples" } },
+        { "moonraySampling", "moonray", true, { "moonrayPixelSamples", "moonrayLightSamples", "moonrayBSDFSamples", "moonrayBSSRDFSamples" } },
         { "moonrayDepth", "moonray", true, { "moonrayMaxDepth", "moonrayMaxDiffuseDepth", "moonrayMaxGlossyDepth", "moonrayMaxMirrorDepth", "moonrayMaxVolumeDepth" } },
         { "moonrayFiltering", "moonray", true, { "moonrayPixelFilter", "moonrayPixelFilterWidth" } },
         { "moonrayDenoise", "moonray", true, { "moonrayEnableDenoise", "moonrayEnableOIDN", "moonrayDenoiseAlbedoGuiding", "moonrayDenoiseNormalGuiding" } },
         { "moonrayDeep", "moonray", false, { "moonrayDeepZTolerance", "moonrayVolumeCompressionRes", "moonrayDeepMaxSamples", "moonrayDeepAlphaCull", "moonrayDeepOcclusionCutoff" } },
-        { "moonraySceneToggles", "moonray", false, { "moonrayEnableMotionBlur", "moonrayDisableLighting", "moonrayCullBackfaces", "moonrayDecodeNormals", "moonrayPrune" } },
+        { "moonraySceneToggles", "moonray", false, { "moonrayEnableMotionBlur", "moonrayDisableLighting", "moonrayLightUnitParity", "moonrayCullBackfaces", "moonrayDecodeNormals", "moonrayPrune" } },
         { "moonrayPrune", "moonraySceneToggles", false, { "moonrayPruneWillow", "moonrayPruneFurDeform", "moonrayPruneVolume", "moonrayPruneWrapDeform", "moonrayPruneCurveDeform" } },
         { "moonraySubdivision", "moonray", false, { "moonraySubdivisionSurfaces", "moonrayMeshResolution", "moonrayAdaptiveError", "moonrayDicingCamera" } },
-        { "moonrayPerformance", "moonray", false, { "moonrayExecutionMode", "moonrayMaxFps" } },
+        { "moonrayPerformance", "moonray", false, { "moonrayExecutionMode", "moonrayMaxFPS" } },
         { "moonrayRemote", "moonray", false, { "moonrayUseRemoteHosts", "moonrayRemoteHosts" } },
-        { "moonrayLogging", "moonray", false, { "moonrayLogLevel", "moonrayDebug", "moonrayInfo", "moonrayRdlOutput" } },
+        { "moonrayLogging", "moonray", false, { "moonrayLogLevel", "moonrayDebug", "moonrayInfo", "moonrayRDLOutput" } },
     };
 
     return layout;
@@ -1382,7 +1383,7 @@ TEST_F(USDRenderMoonRayTest, TableKeepsEveryScriptName)
     EXPECT_TRUE(RenderSettingsKnobs::validateGroups(curated, &error)) << error;
     std::map<std::string, std::string> names;
     for (const RenderSettingsKnobs::CuratedSetting& c : curated.settings) {
-        names[c.key] = "moonray" + std::string(1, (char)std::toupper((unsigned char)c.name[0])) + c.name.substr(1);
+        names[c.key] = "moonray" + RenderSettingsKnobs::scriptWord(c.name);
         EXPECT_FALSE(c.group.empty()) << c.key;
     }
     EXPECT_EQ(curated.settings.size(), names.size());

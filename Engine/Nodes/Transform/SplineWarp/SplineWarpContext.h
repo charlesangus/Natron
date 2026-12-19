@@ -122,7 +122,7 @@ private:
 
 /**
  * @brief The values of the Transform page's knobs, one per dimension of translate, rotate, scale,
- * uniform, skewx, skewy, skewOrder, center and extraMatrix, in that order. A layer holds one; a
+ * uniform, skewX, skewY, skewOrder, center and extraMatrix, in that order. A layer holds one; a
  * curve holds the same values in its own knobs. Not MT-safe on its own.
  **/
 class SplineWarpTransform {
@@ -481,6 +481,12 @@ public:
      * @brief Replaces local by the transform item follows, if any, then applies its layers'.
      **/
     virtual void composeItemTransform(const RotoDrawableItem& item, double time, const Transform::Matrix3x3& local, Transform::Matrix3x3* matrix) const OVERRIDE;
+
+    // Linked and stored transforms live outside the item's and its layers' knobs.
+    virtual bool composesOnlyLayerTransforms() const OVERRIDE FINAL
+    {
+        return false;
+    }
 
     // The warp keeps layer transforms in its own table: see getLayerTransform().
     virtual bool layersOwnTransforms() const OVERRIDE FINAL

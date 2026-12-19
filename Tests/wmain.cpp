@@ -50,6 +50,7 @@
 // that start a TestWatchdog.
 #include "TestWatchdog.h"
 #include "TwoPlaneTestEffect.h"
+#include "WarpChainTestEffects.h"
 
 using namespace NATRON_NAMESPACE;
 
@@ -214,6 +215,15 @@ registerIdentityHopTestPlugins()
 }
 
 void
+registerWarpChainTestPlugins()
+{
+    // Registered so WarpChainConcat_Test.cpp can concatenate through map providers before any
+    // shipped node offers its inverse warp.
+    registerTestBuiltInPlugin<WarpChainTestProvider>();
+    registerTestBuiltInPlugin<WarpChainTestConsumer>();
+}
+
+void
 registerSubPixelRoITestPlugins()
 {
     // Registered so RequestPassPixelRoI_Test.cpp can hand one input windows that differ only below a
@@ -349,7 +359,7 @@ GTEST_API_ int main(int argc, char **argv)
         args << QString::fromUtf8("--clear-cache");
         args << QString::fromUtf8("--clear-openfx-cache");
         args << QString::fromUtf8("--no-settings");
-        args << QString::fromUtf8("--settings") << QString::fromUtf8("useStdOFXPluginsLocation=False");
+        args << QString::fromUtf8("--settings") << QString::fromUtf8("useStandardOFXPluginsLocation=False");
         CLArgs cl(args, true);
         if (!manager.load(argc, 0, cl)) {
             printf("Failed to load AppManager\n");
@@ -365,6 +375,7 @@ GTEST_API_ int main(int argc, char **argv)
     registerGraphScalingTestPlugins();
     registerRenderSchedulerTestPlugins();
     registerIdentityHopTestPlugins();
+    registerWarpChainTestPlugins();
     registerSubPixelRoITestPlugins();
     registerFrameGraphBuildTestPlugins();
     registerNativeParityTestPlugins();

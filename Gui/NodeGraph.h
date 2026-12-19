@@ -282,6 +282,21 @@ public:
                                    const NodeGuiPtr& selected,
                                    bool autoConnect);
 
+    /**
+     * @brief Called before the plain Tab menu's choice runs. With exactly one node selected, a node
+     * the choice creates below that node, fed by it through moveNodesForIdealPosition(), records a
+     * cycle of its inputs the selected node can feed, starting on the one auto-connect chose. With
+     * any other selection nothing is recorded.
+     **/
+    void armTabCreationCycle();
+
+    /**
+     * @brief Called once the plain Tab menu's choice has run and its undo entry is closed: starts
+     * the cycle armTabCreationCycle() let the creation record, if any. Escape in it undoes and
+     * discards the whole creation, the reconnection of the selected node's former outputs included.
+     **/
+    void beginTabCreationCycle();
+
     void copyNodes(const NodesGuiList& nodes, NodeClipBoard& clipboard);
 
     void pasteCliboard(const NodeClipBoard& clipboard, std::list<std::pair<std::string, NodeGuiPtr> >* newNodes);
@@ -569,7 +584,27 @@ private:
 
     bool connectSourceToPreferredInput(const NodeGuiPtr& source, const NodeGuiPtr& target);
 
-    bool launchTabMenuForDroppedArrow(Edge* arrow, const QPointF& dropScenePos);
+    /**
+     * @brief Opens the Tab menu for arrow, released or clicked with Shift on empty space at
+     * dropScenePos, and wires the node chosen there, which lands at dropScenePos, in one undo step.
+     * Where the arrow has a source, that source feeds the node's preferred input and the inputs it
+     * can feed cycle; a connected input arrow is fed by the node instead. An input arrow with no
+     * source is fed by the node's output. Returns false when the menu could not open.
+     **/
+    bool launchClassicShiftDropMenu(Edge* arrow, const QPointF& dropScenePos);
+
+    /**
+     * @brief Whether input inputNb of dst takes source, as canConnectInput() judges it, counting an
+     * input that is already connected and warnings as taking it; *reason receives why not.
+     **/
+    static bool canConnectClassic(const NodeGuiPtr& dst, int inputNb, const NodeGuiPtr& source, QString* reason);
+
+    /**
+     * @brief Connects selected to input inputNb of created, as auto-connect does below a selected
+     * node, and records the cycle armTabCreationCycle() allows when created has at least two inputs
+     * selected can feed. Returns whether the connection was made.
+     **/
+    bool connectCreatedToSelection(const NodeGuiPtr& created, const NodeGuiPtr& selected, int inputNb);
 
     void applyConnectPlan(const std::vector<ConnectPlanConnection>& plan, const QString& undoText);
 
@@ -649,23 +684,10 @@ private:
     /**
      * @brief Ends the pipe and opens the tab menu listing the node types with a target in common
      * with the pipe's fixed end and a port that can take it. The node chosen lands at the cursor,
-     * connected by its first such port, and starts a port cycle. False, leaving the pipe as is,
+     * connected by its first such port, and starts a connector cycle. False, leaving the pipe as is,
      * when no node type qualifies.
      **/
     bool launchShiftDropMenu();
-
-    void beginPortCycle(const NodeGuiPtr& created);
-
-    // Whether the port cycle is still the history's newest entry and its node is alive; ends it otherwise.
-    bool isPortCycleLive();
-
-    void stepPortCycle(int step);
-
-    // Keeps the node and its connection, or undoes and forgets both and disconnects the lifted pipe.
-    void endPortCycle(bool keep);
-
-    // Whether e was the port cycle's to take.
-    bool handlePortCycleKey(QKeyEvent* e);
 
     void cancelPortPipe();
 

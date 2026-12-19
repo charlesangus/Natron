@@ -706,13 +706,13 @@ TEST_F(NativeGoldenTest, Gamma)
 TEST_F(NativeGoldenTest, Grade)
 {
     const Apply multiplyOffset = [](const GoldenGraph& g) {
-        return num(g, kGradeParamMultiply, { 1.5, 0.75, 2., 1.25 }) && num(g, kGradeParamOffset, { 0.1, -0.05, 0.2, 0. }) && num(g, kGradeParamBlackPoint, { 0.05 }) && num(g, kGradeParamWhite, { 1.1 }) && num(g, kGradeParamGamma, { 0.8 }) && num(g, kGradeParamClampBlack, { 1. });
+        return num(g, kGradeParamMultiply, { 1.5, 0.75, 2., 1.25 }) && num(g, kGradeParamOffset, { 0.1, -0.05, 0.2, 0. }) && num(g, kGradeParamBlackPoint, { 0.05 }) && num(g, kGradeParamGain, { 1.1 }) && num(g, kGradeParamGamma, { 0.8 }) && num(g, kGradeParamClampBlack, { 1. });
     };
     std::vector<GoldenVariant> v;
     v.push_back(variant("default"));
     v.push_back(variant("multiplyoffset", multiplyOffset));
     v.push_back(variant("reverse", [](const GoldenGraph& g) {
-        return num(g, kGradeParamReverse, { 1. }) && num(g, kGradeParamMultiply, { 1.5 }) && num(g, kGradeParamBlack, { 0.1 }) && num(g, kGradeParamGamma, { 0.8 }) && num(g, kGradeParamClampBlack, { 0. });
+        return num(g, kGradeParamReverse, { 1. }) && num(g, kGradeParamMultiply, { 1.5 }) && num(g, kGradeParamLift, { 0.1 }) && num(g, kGradeParamGamma, { 0.8 }) && num(g, kGradeParamClampBlack, { 0. });
     }));
     addPremultAndMaskMix(&v, multiplyOffset);
     run(filterSpec("Grade", PLUGINID_NATRON_GRADE, PLUGIN_MAJOR_NATRON_GRADE), v);

@@ -1906,9 +1906,11 @@ NativeWrite::purgeCaches()
     invalidateOutputMetadata();
     clearActionsCache();
     // A file read or rewritten under an unchanged hash makes the node show other pixels than the
-    // images cached under that hash hold.
+    // images cached under that hash hold. The removal blocks: the evaluation that follows renders
+    // under the same hashes, and a removal queued for the cleaner thread can lose that race, so
+    // the render finds the old images and the viewer keeps them.
     NodePtr node = getNode();
-    node->removeAllImagesFromCache(false);
+    node->removeAllImagesFromCache(true);
 
     // Neither do the hashes downstream change, yet what those nodes cached was derived from what
     // this one showed before: the layers they pass through and the images they rendered.
@@ -1925,7 +1927,7 @@ NativeWrite::purgeCaches()
         if (effect) {
             effect->clearActionsCache();
         }
-        output->removeAllImagesFromCache(false);
+        output->removeAllImagesFromCache(true);
         output->getOutputsWithGroupRedirection(toVisit);
     }
 }

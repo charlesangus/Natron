@@ -2,14 +2,14 @@
 # RawHighlights, RawDemosaic, RawInputColor) to an EXR and prints the time of each render and the
 # process's peak RSS. Run inside NatronRenderer; raw_large_bench.sh runs it at several thread counts:
 #
-#   BENCH_RAW_FILE=big.dng NatronRenderer --setting noRenderThreads=4 -b tools/bench/raw_large_bench.py
+#   BENCH_RAW_FILE=big.dng NatronRenderer --setting renderThreads=4 -b tools/bench/raw_large_bench.py
 #
 # Environment:
 #   BENCH_RAW_FILE   the raw file (default Tests/fixtures/raw/canon-eos-5d-mark-iii.cr2)
 #   BENCH_RENDER_DIR absolute existing directory for the EXR (default /tmp); removed after each render
 #   BENCH_REPS       timed renders after the untimed first one, which decodes the file (default 3)
 #   BENCH_OUT        JSON-lines file the result is appended to (default none)
-#   BENCH_THREADS    recorded in the result only; the thread count is the noRenderThreads setting
+#   BENCH_THREADS    recorded in the result only; the thread count is the renderThreads setting
 #   BENCH_MODE       "default" (the node defaults), "lmmse" (RawDemosaic's LMMSE) or "capture"
 #                    (capture sharpening with the automatic radius); recorded in the result
 

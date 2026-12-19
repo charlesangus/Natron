@@ -96,13 +96,13 @@ takes this node's source, data type and layer.
 - One group per installed renderer that Natron knows the AOVs of (Cycles AOVs,
   MoonRay AOVs, Storm AOVs, ...), with a switch per AOV. The list is the
   renderer's own when its delegate publishes one, else the AOVs Natron knows it
-  renders. A switch's script name is the renderer's prefix, `Aov` and the AOV's
-  name without the renderer's namespace (`cyclesAovAo` for `cycles:ao`,
-  `cyclesAovDiffuseDirect` for `cycles:diffuse_direct`, `moonrayAovP`).
+  renders. A switch's script name is the renderer's prefix, `AOVs` and the AOV's
+  name without the renderer's namespace (`cyclesAOVsAO` for `cycles:ao`,
+  `cyclesAOVsDiffuseDirect` for `cycles:diffuse_direct`, `moonrayAOVsP`).
 - A ticked AOV is authored in the renderer's namespace (`cycles:normal`,
   `moonray:P`), so other renderers leave it out: ticks for several renderers
   can sit on one node, and each render takes only its own.
-- Custom AOVs (`customAovs`): a table of RenderVars the groups do not list, one
+- Custom AOVs (`customAOVs`): a table of RenderVars the groups do not list, one
   per row. Name is the `sourceName`: a primvar, a light path expression, or an
   AOV in a renderer's namespace (`moonray:albedo`), which only that renderer
   renders. Source Type is `raw`, `primvar` or `lpe`; empty is `raw`. Data Type

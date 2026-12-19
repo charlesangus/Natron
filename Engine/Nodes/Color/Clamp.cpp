@@ -144,13 +144,13 @@ ClampOp::createKnobs(KnobHolder* holder,
                                 EffectInstance::tr("If enabled, all values that are higher than this number are set to this value, or to the maxClampTo value if maxClampTo is enabled.").toStdString(), 1.);
     maximumEnable = addClampEnableKnob(holder, page, kClampParamMaximumEnable, EffectInstance::tr("Enable Maximum").toStdString(),
                                        EffectInstance::tr("Whether to clamp selected channels to a maximum value.").toStdString(), true);
-    minClampTo = addClampColorKnob(holder, page, kClampParamMinClampTo, EffectInstance::tr("MinClampTo").toStdString(),
+    minClampTo = addClampColorKnob(holder, page, kClampParamMinClampTo, EffectInstance::tr("Min Clamp To").toStdString(),
                                    EffectInstance::tr("The value to which values below minimum are clamped when minClampTo is enabled. Setting this to a custom color helps visualizing the clamped areas or create graphic effects.").toStdString(), 0.);
-    minClampToEnable = addClampEnableKnob(holder, page, kClampParamMinClampToEnable, EffectInstance::tr("Enable MinClampTo").toStdString(),
+    minClampToEnable = addClampEnableKnob(holder, page, kClampParamMinClampToEnable, EffectInstance::tr("Enable Min Clamp To").toStdString(),
                                           EffectInstance::tr("When enabled, all values below minimum are set to the minClampTo value.\nWhen disabled, all values below minimum are clamped to the minimum value.").toStdString(), false);
-    maxClampTo = addClampColorKnob(holder, page, kClampParamMaxClampTo, EffectInstance::tr("MaxClampTo").toStdString(),
+    maxClampTo = addClampColorKnob(holder, page, kClampParamMaxClampTo, EffectInstance::tr("Max Clamp To").toStdString(),
                                    EffectInstance::tr("The value to which values above maximum are clamped when maxClampTo is enabled. Setting this to a custom color helps visualizing the clamped areas or create graphic effects.").toStdString(), 1.);
-    maxClampToEnable = addClampEnableKnob(holder, page, kClampParamMaxClampToEnable, EffectInstance::tr("Enable MaxClampTo").toStdString(),
+    maxClampToEnable = addClampEnableKnob(holder, page, kClampParamMaxClampToEnable, EffectInstance::tr("Enable Max Clamp To").toStdString(),
                                           EffectInstance::tr("When enabled, all values above maximum are set to the maxClampTo value.\nWhen disabled, all values above maximum are clamped to the maximum value.").toStdString(), false);
 }
 

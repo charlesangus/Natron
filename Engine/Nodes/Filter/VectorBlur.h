@@ -42,7 +42,7 @@
 #define PLUGINID_NATRON_VECTORBLUR "VectorBlur"
 #define PLUGIN_MAJOR_NATRON_VECTORBLUR 1
 
-#define kVectorBlurParamUV "uv"
+#define kVectorBlurParamUV "UV"
 #define kVectorBlurParamOffset "offset"
 #define kVectorBlurParamScale "scale"
 #define kVectorBlurParamVectorUnits "vectorUnits"

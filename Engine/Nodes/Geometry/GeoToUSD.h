@@ -50,7 +50,7 @@
 #define kGeoToUSDParamDeactivateRemovedPrimitives "deactivateRemovedPrimitives"
 #define kGeoToUSDParamOtherPrimitives "otherPrimitives"
 #define kGeoToUSDParamDefineOnlyLeafPrimitives "defineOnlyLeafPrimitives"
-#define kGeoToUSDParamPackedUsdPrimitives "packedUsdPrimitives"
+#define kGeoToUSDParamPackedUsdPrimitives "packedUSDPrimitives"
 #define kGeoToUSDParamPackedPrimitives "packedPrimitives"
 #define kGeoToUSDParamParentPrimitiveType "parentPrimitiveType"
 #define kGeoToUSDParamKindAuthoring "kindAuthoring"
@@ -83,8 +83,8 @@
 #define kGeoToUSDParamSubsetAttributes "subsetAttributes"
 #define kGeoToUSDParamPrefixSubsets "prefixSubsets"
 #define kGeoToUSDParamSubsetGroups "subsetGroups"
-#define kGeoToUSDParamCustomAttributes "customAttributes"
-#define kGeoToUSDParamTranslateUvToSt "translateUvToSt"
+#define kGeoToUSDParamCustomAttributes "USDCustomAttributes"
+#define kGeoToUSDParamTranslateUvToSt "translateUVToST"
 #define kGeoToUSDInputGeometry 0
 #define kGeoToUSDInputScene 1
 

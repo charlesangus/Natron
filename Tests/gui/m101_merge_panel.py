@@ -1,5 +1,5 @@
 """The Merge properties panel: its knobs sit in the rows B Layers; B Alpha Source and B Alpha;
-A Layers; A Alpha Source and A Alpha; Operation; Set BBox, Metadata From and Range From, top to
+A Layers; A Alpha Source and A Alpha; Operation; Set Bbox, Metadata From and Range From, top to
 bottom, with a divider after each group. There is no Layer, Output, B Layer or Also Merge knob. B
 Layers is set to the three layers of a
 multi-layer Read connected to B, with rgba's row merging R, G and B alone: each row shows a button
@@ -26,7 +26,7 @@ ROWS = [
     ["A Layers"],
     ["A Alpha Source", "A Alpha"],
     ["Operation"],
-    ["Set BBox", "Metadata From", "Range From"],
+    ["Set Bbox", "Metadata From", "Range From"],
 ]
 
 try:
@@ -146,7 +146,7 @@ try:
 
         for name in ("layer", "output", "bLayer", "alsoMerge", "bbox"):
             check(merge.getParam(name) is None, "Merge has no %s param" % name)
-        check(merge.getParam("setBBox") is not None, "Merge has a setBBox param")
+        check(merge.getParam("setBbox") is not None, "Merge has a setBbox param")
         layers = merge.getParam("bLayers")
         require(layers is not None, "Merge has a layers param")
 

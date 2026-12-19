@@ -814,7 +814,7 @@ RawHighlights::initializeKnobs()
 {
     KnobPagePtr page = createControlsPage();
 
-    KnobChoicePtr mode = createKnob<KnobChoice>(tr("Method"));
+    KnobChoicePtr mode = createKnob<KnobChoice>(tr("Mode"));
     mode->setName(kRawHighlightsParamMode);
     mode->setHintToolTip(tr("How clipped photosites are reconstructed."));
     std::vector<ChoiceOption> modes;
@@ -831,7 +831,7 @@ RawHighlights::initializeKnobs()
     page->addKnob(mode);
     _mode = mode;
 
-    KnobDoublePtr clip = createKnob<KnobDouble>(tr("Clipping Threshold"));
+    KnobDoublePtr clip = createKnob<KnobDouble>(tr("Clip"));
     clip->setName(kRawHighlightsParamClip);
     clip->setHintToolTip(tr("The fraction of the white level above which a photosite counts as clipped. Until overridden it shows the limit the raw file says the sensor responds linearly up to, or 1."));
     clip->setDefaultValue(1.);
@@ -842,7 +842,7 @@ RawHighlights::initializeKnobs()
     page->addKnob(clip);
     _clip = clip;
 
-    KnobBoolPtr clipOverride = createKnob<KnobBool>(tr("Override Clipping Threshold"));
+    KnobBoolPtr clipOverride = createKnob<KnobBool>(tr("Clip Override"));
     clipOverride->setName(kRawHighlightsParamClipOverride);
     clipOverride->setHintToolTip(tr("Use the clipping threshold above instead of the one the raw file gives."));
     clipOverride->setDefaultValue(false);
@@ -872,7 +872,7 @@ RawHighlights::initializeKnobs()
     page->addKnob(candidating);
     _candidating = candidating;
 
-    KnobChoicePtr recovery = createKnob<KnobChoice>(tr("Rebuild"));
+    KnobChoicePtr recovery = createKnob<KnobChoice>(tr("Recovery"));
     recovery->setName(kRawHighlightsParamRecovery);
     recovery->setHintToolTip(tr("Approximate lost data in regions with all photosites clipped, the effect depends on segment size and border gradients.\n"
                                 "Choose a mode tuned for segment size or the generic mode that tries to find best settings for every segment.\n"
@@ -921,7 +921,7 @@ RawHighlights::initializeKnobs()
     page->addKnob(iterations);
     _iterations = iterations;
 
-    KnobDoublePtr solidColor = createKnob<KnobDouble>(tr("Inpaint a Flat Color"));
+    KnobDoublePtr solidColor = createKnob<KnobDouble>(tr("Solid Color"));
     solidColor->setName(kRawHighlightsParamSolidColor);
     solidColor->setHintToolTip(tr("Increase if magenta highlights don't get fully corrected.\nthis may produce non-smooth boundaries between valid and clipped regions."));
     solidColor->setDefaultValue(0.);
@@ -932,7 +932,7 @@ RawHighlights::initializeKnobs()
     page->addKnob(solidColor);
     _solidColor = solidColor;
 
-    KnobChoicePtr scales = createKnob<KnobChoice>(tr("Diameter of Reconstruction"));
+    KnobChoicePtr scales = createKnob<KnobChoice>(tr("Scales"));
     scales->setName(kRawHighlightsParamScales);
     scales->setHintToolTip(tr("Increase to correct larger clipped areas.\nlarge values bring huge performance penalties"));
     std::vector<ChoiceOption> diameters;

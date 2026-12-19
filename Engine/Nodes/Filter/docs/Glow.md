@@ -29,7 +29,7 @@ Bloom applied to the highlights of the image, then added or screened over it.
    (`a + g - a g` where either is at most 1, else the larger), or output alone (`glowOnly`). A
    processed alpha is clamped to [0, 1].
 
-`preview` outputs the ungraded map (step 1) instead. `expandRoD` grows the region of definition by
+`glowMapPreview` outputs the ungraded map (step 1) instead. `expandROD` grows the region of definition by
 the bloom's reach; off, the glow is cropped to the source's region. Alpha is not processed by
 default. There is no "(Un)premult by": the source is glowed as it comes, since light adds to a
 premultiplied image as it is. The mask is not a host mix: it multiplies the map inside the node
@@ -48,7 +48,7 @@ so switching it re-renders Glow.
 | `knee` | 0.5 | Width of the soft knee above the threshold; 0 is a hard threshold |
 | `isolateHue` | off | Key the map by `pickHue`'s hue |
 | `pickHue` | (0, 0, 0) | The colour whose hue `isolateHue` keeps (black: hue 0, red) |
-| `preview` | off | Output the map (step 1) |
+| `glowMapPreview` | off | Output the map (step 1) |
 | `size` | 3 | The first blur's size, in canonical pixels |
 | `stretch` | 0 | Shrinks the vertical (turned: the short) size by `1 - stretch` |
 | `rotate` | 0 | Degrees the stretch turns clockwise; no effect without a stretch |
@@ -62,7 +62,7 @@ so switching it re-renders Glow.
 | `screen` | off | Screen the glow over the source instead of adding it |
 | `addInput` | off | Add the saturated map to its bloom |
 | `glowOnly` | off | Output the glow alone |
-| `expandRoD` | off | Grow the region of definition by the bloom's reach |
+| `expandROD` | off | Grow the region of definition by the bloom's reach |
 
 The Glow PyPlug's controls map as follows. "isolate highlights" is `threshold` (plus `knee`,
 which is new; 0 is a hard threshold). "Isolate Hue", "pick Hue" (`pickHue`), "Rotate", "size",

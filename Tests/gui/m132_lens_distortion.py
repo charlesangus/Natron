@@ -6,7 +6,7 @@ distortion. Sections (all by default; LENSDIST_GUI_SECTIONS selects some, comma-
     models           one screenshot per lens model family, each checked to differ from the source
     round-trip       Distort then Undistort with the same parameters, compared with the source
     stmap            the STMap output mode
-    settings-panel   the settings panel, for the Nuke model and for the model with the most knobs
+    settings-panel   the settings panel, for the Radial model and for the model with the most knobs
 
 PFBarrel normally takes its coefficients from a file; no fixture is shipped, so its coefficient knobs
 are set by hand and the file knob is left empty.
@@ -37,7 +37,7 @@ ROUND_TRIP_MAX_FRACTION = 0.06
 
 # (screenshot name, model label, [(knob, value), ...]) in the order of the model choice.
 MODELS = (
-    ("nuke", "Nuke", [("k1", 0.2), ("k2", 0.05)]),
+    ("nuke", "Radial", [("k1", 0.2), ("k2", 0.05)]),
     ("pfbarrel", "PFBarrel", [("pfC3", 0.2), ("pfC5", 0.05)]),
     ("3de-classic", "3DE Classic", [("tde4_Distortion", 0.2), ("tde4_Quartic_Distortion", 0.05)]),
     ("3de-anamorphic6", "3DE4 Anamorphic Degree 6",

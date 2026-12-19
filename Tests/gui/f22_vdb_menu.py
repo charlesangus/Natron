@@ -226,7 +226,7 @@ try:
 
         gt.section("VDB graph colours")
         vdb_node_colour = pref_colour("vdbNodesColor")
-        vdb_edge_colour = pref_colour("edgeVDBColor")
+        vdb_edge_colour = pref_colour("VDBEdges")
 
         box = create("GeoPrimitive", 0, 0)
         from_polys = create("VDBFromPolygons", 0, NODE_GAP)

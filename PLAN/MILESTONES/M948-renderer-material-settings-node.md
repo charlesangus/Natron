@@ -56,7 +56,7 @@ A USDMaterialSettings node authors renderer material settings as `config:moonray
   - approach: a small scene. A glass OpenPBR (MaterialX) sphere above a diffuse floor, lit by a small sphere light. Two overlapping glass spheres with different transmission colours. One native moonray-context DwaBaseMaterial material standing in for an imported USD material. A camera.
   - verify: opens cleanly with usdchecker in natron-dev
   - size: M
-- [ ] M948.P3.T2 — MoonRay render tests
+- [x] M948.P3.T2 — MoonRay render tests
   - files: Tests/Scene/USDRenderMoonRayMaterialSettings_Test.cpp (new; NOT USDRenderMoonRay_Test.cpp)
   - approach: use MoonRayShaderTestUtils.h / MoonRayTestProcesses.h, low sample counts, and mean-difference thresholds (no goldens, so no LFS). Casts Caustics on vs off changes the floor region under the sphere. Swapping priorities 1/2 between the overlapping spheres changes the overlap region. A parameterised case (INSTANTIATE_TEST_CASE_P) sets each of the 9 settings away from its default on the translated material and expects no rejection for it. Casts Caustics on a DwaLayerMaterial-terminated material reaches its base materials, with no rejection.
   - verify: passes at the gate; failures counted with grep FAILED

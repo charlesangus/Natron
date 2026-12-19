@@ -948,7 +948,7 @@ TEST_F(SetAttribute3DTest, AMissingAttributeUnderAnUnloadedPayloadSaysSo)
         ASSERT_TRUE(heavy.GetPayloads().AddPayload(payloadPath, PXR_NS::SdfPath("/Box")));
         ASSERT_TRUE(root->GetRootLayer()->Save());
     }
-    NodePtr node = createTweak(rootPath, "/World/*", "userProperties:gain", "float", USDSetAttribute::eModeAdd);
+    NodePtr node = createTweak(rootPath, "/World/Heavy", "userProperties:gain", "float", USDSetAttribute::eModeAdd);
     ASSERT_TRUE(bool(node));
     getKnob<KnobDouble>(node, kUSDSetAttributeParamValue)->setValue(1.);
 

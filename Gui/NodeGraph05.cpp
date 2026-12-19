@@ -279,7 +279,7 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr &node,
             ///finally we connect the created node to the selected node
             int createdInput = createdNodeInternal->getPreferredInputForConnection(selectedNodeInternal->getOutputDataKindIfKnown());
             if (createdInput != -1) {
-                ignore_result( createdNodeInternal->connectInput(selectedNodeInternal, createdInput) );
+                ignore_result(connectCreatedToSelection(node, selected, createdInput));
             }
 
             if ( !createdNodeInternal->isOutputNode() ) {

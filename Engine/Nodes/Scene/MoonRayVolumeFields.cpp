@@ -39,7 +39,6 @@
 #include <pxr/imaging/hd/materialBindingSchema.h>
 #include <pxr/imaging/hd/materialBindingsSchema.h>
 #include <pxr/imaging/hd/materialConnectionSchema.h>
-#include <pxr/imaging/hd/materialInterfaceMappingSchema.h>
 #include <pxr/imaging/hd/materialNetworkSchema.h>
 #include <pxr/imaging/hd/materialNodeParameterSchema.h>
 #include <pxr/imaging/hd/materialNodeSchema.h>
@@ -365,31 +364,8 @@ namespace {
             }
             editor.Set(HdDataSourceLocator(HdMaterialNetworkSchemaTokens->terminals), HdMaterialConnectionContainerSchema::BuildRetained(names.size(), names.data(), copied.data()));
         }
-        const HdMaterialInterfaceMappingsContainerSchema mappings = network.GetInterfaceMappings();
-        if (mappings) {
-            TfTokenVector names;
-            std::vector<HdDataSourceBaseHandle> copied;
-            for (const TfToken& name : mappings.GetNames()) {
-                const HdMaterialInterfaceMappingVectorSchema targets = mappings.Get(name);
-                std::vector<HdDataSourceBaseHandle> elements;
-                for (size_t i = 0; i < targets.GetNumElements(); ++i) {
-                    const HdMaterialInterfaceMappingSchema target = targets.GetElement(i);
-                    const HdTokenDataSourceHandle nodePath = target.GetNodePath();
-                    if (!nodePath) {
-                        elements.push_back(target.GetContainer());
-                        continue;
-                    }
-                    elements.push_back(HdContainerDataSourceEditor(target.GetContainer())
-                                           .Set(HdDataSourceLocator(HdMaterialInterfaceMappingSchemaTokens->nodePath),
-                                                HdRetainedTypedSampledDataSource<TfToken>::New(copiedNodeName(nodePath->GetTypedValue(0.f), material, copy)))
-                                           .Finish());
-                }
-                names.push_back(name);
-                copied.push_back(HdMaterialInterfaceMappingVectorSchema::BuildRetained(elements.size(), elements.data()));
-            }
-            editor.Set(HdDataSourceLocator(HdMaterialNetworkSchemaTokens->interfaceMappings), HdMaterialInterfaceMappingsContainerSchema::BuildRetained(names.size(), names.data(), copied.data()));
-        }
-
+        // The material interface stays as is: its mappings name nodes relative to the
+        // material prim, so they still resolve under the copy path.
         return editor.Finish();
     } // copiedNetwork
 

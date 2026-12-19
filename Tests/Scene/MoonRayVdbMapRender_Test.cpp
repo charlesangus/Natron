@@ -450,7 +450,7 @@ protected:
 
 // The bound-volume map follows a moved and scaled volume: the glow lands on the hot half of where
 // the density is drawn.
-TEST_F(MoonRayVdbMapRenderTest, ABoundVolumeMapGlowsAlignedWithAMovedVolume)
+TEST_F(MoonRayVdbMapRenderTest, GoldenABoundVolumeMapGlowsAlignedWithAMovedVolume)
 {
     if (!moonRayOrSkip()) {
         return;
@@ -472,7 +472,7 @@ TEST_F(MoonRayVdbMapRenderTest, ABoundVolumeMapGlowsAlignedWithAMovedVolume)
 
 // Moving the volume after a render moves its glow with it: MoonRay rereads the volume's transform
 // for the map even though the volume's grids, and so its material copy, are unchanged.
-TEST_F(MoonRayVdbMapRenderTest, MovingTheVolumeMovesTheBoundVolumeMapsGlow)
+TEST_F(MoonRayVdbMapRenderTest, GoldenMovingTheVolumeMovesTheBoundVolumeMapsGlow)
 {
     if (!moonRayOrSkip()) {
         return;
@@ -502,7 +502,7 @@ TEST_F(MoonRayVdbMapRenderTest, MovingTheVolumeMovesTheBoundVolumeMapsGlow)
 
 // The same network fed the graph's VDB through a builder input renders the glow. The map samples
 // the grid in the file's own space, so the volume stays where the file puts it.
-TEST_F(MoonRayVdbMapRenderTest, AGraphVdbThroughABuilderInputGlows)
+TEST_F(MoonRayVdbMapRenderTest, GoldenAGraphVdbThroughABuilderInputGlows)
 {
     if (!moonRayOrSkip()) {
         return;

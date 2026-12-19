@@ -5,8 +5,8 @@ Let SplineWarp output its warp as data ready to drive an STMap and an IDistort: 
 ## Scope
 
 **In:**
-- Two opt-in output layers, `SplineWarpUV` (U, V, B = 0, A) and `SplineWarpVector` (X, Y).
-- Two Warp-page bools that turn them on: `outputUV` "Output UV" and `outputVector` "Output Vector".
+- Two opt-in data outputs: source UVs (U, V, B = 0, A) and backward displacement (X, Y).
+- Two Warp-page bools that turn them on: `outputUV` "Output UV" and `outputVector` "Output Vector", each with a layer selector (`outputUVLayer` "Output UV Layer", `outputVectorLayer` "Output Vector Layer") that picks which layer the data is written to, including a user-made custom layer. Defaults: own layers `SplineWarpUV` (4 channels) and `SplineWarpVector` (2 channels).
 - Both layers carry this node's own warp: field, Amount, Invert, boundaries, Map, Crop To Format. Motion blur averages the coordinates over the sub-frames.
 - CPU and GPU, with docs, tests and an Xvfb GUI script.
 
@@ -31,8 +31,8 @@ Let SplineWarp output its warp as data ready to drive an STMap and an IDistort: 
 
 - [ ] M324.P1.T1 — Declare the Output UV and Output Vector knobs and their produced planes
   - files: Engine/Nodes/Transform/SplineWarp/SplineWarp.{h,cpp}
-  - approach: Add `kSplineWarpParamOutputUV` and `kSplineWarpParamOutputVector` (default off, not animated) on the Warp page next to `outputMask`. Register the layers with `project->addLayer` the way `registerOutputMaskLayer` does. Extend `addProducedPlanes`, `canOfferInverseWarp` and `isOpIdentity`, and add an `isDataPlane()` helper. Mark both planes all-channels in `addProducedPlanesChannels`. Labels are the readable script names. Tooltips name no other software.
-  - verify: SplineWarpKnobs_Test checks that the knobs exist, the layers appear in the produced planes only when their knob is on, folding is refused while either is on, and isOpIdentity is false.
+  - approach: Add `kSplineWarpParamOutputUV` and `kSplineWarpParamOutputVector` (default off, not animated) on the Warp page next to `outputMask`, each followed by a layer selector (`outputUVLayer`, `outputVectorLayer`) built the way other native nodes offer an output-layer choice with custom layers (find the existing pattern; reuse it, don't invent a new widget). The selector is greyed out while its bool is off. Register the default layers with `project->addLayer` the way `registerOutputMaskLayer` does. Extend `addProducedPlanes`, `canOfferInverseWarp` and `isOpIdentity`, and add an `isDataPlane()` helper. Mark both planes all-channels in `addProducedPlanesChannels`. Labels are the readable script names. Tooltips name no other software.
+  - verify: SplineWarpKnobs_Test checks that the knobs exist, a custom layer picked in a selector is the produced plane, the layers appear in the produced planes only when their knob is on, folding is refused while either is on, and isOpIdentity is false.
   - size: M
 
 - [ ] M324.P1.T2 — Write the data planes in renderOp
@@ -71,3 +71,4 @@ Let SplineWarp output its warp as data ready to drive an STMap and an IDistort: 
   - STMap UV Alpha is on by default (:291) and reads channel 3 only on a 4-channel layer (:430, ImageLayerDesc.cpp:410-420), hence the 4-channel UV layer.
   - SplineWarp's field gives pixel coordinates at render scale (SplineWarp.cpp:2412); the Map applies in `scaleRowByMap` (:117-142); Amount and Invert act before the solve; the Black crop writes NaN or an outside coordinate (:181-183, :1874-1876); sub-frames are summed then divided (:2675).
   - `outputMask` is the precedent for a produced layer: `addProducedPlanes` (:1457-1466), blocks folding (:2025-2028) and identity (:2357-2359).
+- 2026-12-19 — **User answers (user, AskUserQuestion):** two opt-in bools, each with a layer selector for a custom channel layer ("As 1 but with layer selector for custom channel layer selection"); default own layers, not the motion layers; backward vectors only; motion blur averages the coordinates over the shutter. Mask/mix ignored on data layers and Black crop unsupported for IDistort stay as planner defaults (documented).

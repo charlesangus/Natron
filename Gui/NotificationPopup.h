@@ -28,6 +28,9 @@
 
 #include "Global/Macros.h"
 
+#include <map>
+
+#include <QDateTime>
 #include <QFrame>
 #include <QPointer>
 
@@ -37,6 +40,7 @@
 class QLabel;
 class QScrollArea;
 class QTimer;
+class QVBoxLayout;
 class QWidget;
 
 NATRON_NAMESPACE_ENTER
@@ -81,11 +85,20 @@ private Q_SLOTS:
     void onShowErrorLogClicked();
 
 private:
+    struct Row {
+        QWidget* widget;
+        int count;
+        QDateTime time;
+    };
+
     void fitAndAnchor();
 
     Gui* _gui;
     QPointer<QWidget> _anchor;
     QScrollArea* _scroll;
+    QWidget* _content;
+    QVBoxLayout* _contentLayout;
+    std::map<quint64, Row> _rows;
     QWidget* _buttonRow;
     QLabel* _emptyLabel;
     QTimer* _rebuildTimer;

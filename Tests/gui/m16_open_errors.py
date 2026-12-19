@@ -116,14 +116,25 @@ try:
         return w if (w is not None and w.isVisible()) else None
 
     def notification_rows():
+        """The visible rows, top to bottom, as {label objectName: text} snapshots."""
         p = notification_popup()
         if p is None:
             return []
-        return [r for r in p.findChildren(QWidget, "notificationRow") if r.isVisible()]
+        found = [r for r in p.findChildren(QWidget, "notificationRow") if r.isVisible()]
+        found.sort(key=lambda r: r.mapTo(p, r.rect().topLeft()).y())
+        # PySide invalidates child wrappers once the popup wrapper they were found through is freed, so
+        # the label texts are read while p is still held.
+        snapshots = []
+        for r in found:
+            labels = {}
+            for name in ("notificationTitle", "notificationCount", "notificationTime", "notificationMessage"):
+                label = r.findChild(QLabel, name)
+                labels[name] = label.text() if label is not None else None
+            snapshots.append(labels)
+        return snapshots
 
     def row_label(row, name):
-        label = row.findChild(QLabel, name)
-        return label.text() if label is not None else None
+        return row.get(name)
 
     def open_notifications():
         if notification_popup() is None:
@@ -140,11 +151,17 @@ try:
             p.hide()
         yield ("sleep", 200)
 
+    def click_notification_button(name):
+        p = notification_popup()
+        b = p.findChild(QAbstractButton, name) if p is not None else None
+        if b is None:
+            return False
+        b.click()
+        return True
+
     def clear_notifications():
         yield from open_notifications()
-        clear = notification_popup().findChild(QAbstractButton, "notificationClear")
-        require(clear is not None, "the notification popup has a Clear button")
-        clear.click()
+        require(click_notification_button("notificationClear"), "the notification popup has a Clear button")
         ok = yield ("until", lambda: not notification_rows() and not unread_text(), NOTIFY_TIMEOUT_S)
         require(ok, "Clear emptied the notifications (rows %d, button %r)" % (len(notification_rows()), unread_text()))
         yield from close_notifications()

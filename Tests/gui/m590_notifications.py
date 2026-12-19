@@ -81,19 +81,28 @@ try:
         return b.text() if b is not None else None
 
     def rows():
+        """The visible rows, top to bottom, as {label objectName: text} snapshots."""
         p = popup()
         if p is None:
             return []
         found = [r for r in p.findChildren(QWidget, "notificationRow") if r.isVisible()]
-        return sorted(found, key=lambda r: r.mapTo(p, r.rect().topLeft()).y())
+        found.sort(key=lambda r: r.mapTo(p, r.rect().topLeft()).y())
+        # PySide invalidates child wrappers once the popup wrapper they were found through is freed, so
+        # the label texts are read while p is still held.
+        snapshots = []
+        for r in found:
+            labels = {}
+            for name in ("notificationTitle", "notificationCount"):
+                label = r.findChild(QLabel, name)
+                labels[name] = label.text() if label is not None else None
+            snapshots.append(labels)
+        return snapshots
 
     def row_title(row):
-        label = row.findChild(QLabel, "notificationTitle")
-        return label.text() if label is not None else None
+        return row["notificationTitle"]
 
     def row_count(row):
-        label = row.findChild(QLabel, "notificationCount")
-        return label.text() if label is not None else None
+        return row["notificationCount"]
 
     def press(name):
         p = popup()

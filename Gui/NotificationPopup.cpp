@@ -27,6 +27,7 @@
 
 #include <algorithm> // min, max
 #include <deque>
+#include <set>
 
 #include <QFont>
 #include <QHBoxLayout>
@@ -142,6 +143,9 @@ NotificationPopup::NotificationPopup(Gui* gui,
     , _gui(gui)
     , _anchor()
     , _scroll(0)
+    , _content(0)
+    , _contentLayout(0)
+    , _rows()
     , _buttonRow(0)
     , _emptyLabel(0)
     , _rebuildTimer(0)
@@ -162,6 +166,14 @@ NotificationPopup::NotificationPopup(Gui* gui,
     _scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     _scroll->setFocusPolicy(Qt::NoFocus);
     mainLayout->addWidget(_scroll, 1);
+
+    _content = new QWidget();
+    _content->setObjectName(QString::fromUtf8("notificationListContent"));
+    _contentLayout = new QVBoxLayout(_content);
+    _contentLayout->setContentsMargins(0, 0, 0, 0);
+    _contentLayout->setSpacing(TO_DPIX(4));
+    _contentLayout->addStretch(1);
+    _scroll->setWidget(_content);
 
     _emptyLabel = new QLabel(tr("No notifications."), this);
     _emptyLabel->setObjectName(QString::fromUtf8("notificationEmptyLabel"));
@@ -239,18 +251,42 @@ NotificationPopup::rebuild()
 
     const int scrollValue = _scroll->verticalScrollBar()->value();
 
-    QWidget* content = new QWidget();
-    content->setObjectName(QString::fromUtf8("notificationListContent"));
-    QVBoxLayout* contentLayout = new QVBoxLayout(content);
-    contentLayout->setContentsMargins(0, 0, 0, 0);
-    contentLayout->setSpacing(TO_DPIX(4));
-    for (std::deque<Notification>::const_reverse_iterator it = entries.rbegin(); it != entries.rend(); ++it) {
-        contentLayout->addWidget(createRow(*it, content));
+    // Rows whose notification is unchanged are kept, so opening the popup or a single post does not
+    // recreate up to NotificationCenter::kMaxEntries widgets.
+    std::set<quint64> live;
+    for (const Notification& entry : entries) {
+        live.insert(entry.id);
     }
-    contentLayout->addStretch(1);
+    for (std::map<quint64, Row>::iterator it = _rows.begin(); it != _rows.end();) {
+        if (live.count(it->first) == 0) {
+            delete it->second.widget;
+            it = _rows.erase(it);
+        } else {
+            ++it;
+        }
+    }
 
-    // setWidget() deletes the previous content and every row in it.
-    _scroll->setWidget(content);
+    while (QLayoutItem* item = _contentLayout->takeAt(0)) {
+        delete item;
+    }
+    for (std::deque<Notification>::const_reverse_iterator it = entries.rbegin(); it != entries.rend(); ++it) {
+        std::map<quint64, Row>::iterator found = _rows.find(it->id);
+        if (found != _rows.end() && (found->second.count != it->count || found->second.time != it->time)) {
+            delete found->second.widget;
+            _rows.erase(found);
+            found = _rows.end();
+        }
+        if (found == _rows.end()) {
+            Row row;
+            row.widget = createRow(*it, _content);
+            row.count = it->count;
+            row.time = it->time;
+            found = _rows.insert(std::make_pair(it->id, row)).first;
+        }
+        _contentLayout->addWidget(found->second.widget);
+    }
+    _contentLayout->addStretch(1);
+
     _scroll->setVisible(!entries.empty());
     _emptyLabel->setVisible(entries.empty());
 
@@ -267,11 +303,10 @@ NotificationPopup::fitAndAnchor()
     const int maxHeight = TO_DPIX(kMaxHeight);
 
     int popupHeight = maxHeight;
-    QWidget* content = _scroll->widget();
-    if (_scroll->isVisibleTo(this) && content) {
+    if (_scroll->isVisibleTo(this)) {
         const QMargins margins = layout()->contentsMargins();
         const int contentWidth = maxWidth - margins.left() - margins.right() - 2 * _scroll->frameWidth() - _scroll->verticalScrollBar()->sizeHint().width();
-        const int contentHeight = content->hasHeightForWidth() ? content->heightForWidth(contentWidth) : content->sizeHint().height();
+        const int contentHeight = _content->hasHeightForWidth() ? _content->heightForWidth(contentWidth) : _content->sizeHint().height();
         const int chrome = margins.top() + margins.bottom() + layout()->spacing() + _buttonRow->sizeHint().height() + 2 * _scroll->frameWidth() + 2 * frameWidth();
         popupHeight = std::min(maxHeight, contentHeight + chrome);
     } else {

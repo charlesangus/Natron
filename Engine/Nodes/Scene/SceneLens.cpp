@@ -19,6 +19,7 @@
 
 #include "SceneLens.h"
 
+#include <algorithm>
 #include <cmath>
 #include <set>
 
@@ -413,6 +414,61 @@ buildModel(const LensSample& sample,
 
     return true;
 } // buildModel
+
+bool
+undistortedBounds(const LensModels::Model& model,
+                  const LensModels::Frame& format,
+                  Bounds* bounds,
+                  std::string* error)
+{
+    const double width = format.x2 - format.x1;
+    const double height = format.y2 - format.y1;
+    if (!model.valid || !(width > 0.) || !(height > 0.) || !std::isfinite(width) || !std::isfinite(height)) {
+        *error = "The format or the lens model is not valid.";
+
+        return false;
+    }
+    Bounds box { 0., 0., 0., 0. };
+    bool any = false;
+    bool failed = false;
+    const auto add = [&](double x, double y) {
+        LensModels::Sample s;
+        if (!model.map(LensModels::eDirectionUndistort, x, y, &s) || !std::isfinite(s.x) || !std::isfinite(s.y)) {
+            failed = true;
+
+            return;
+        }
+        if (!any) {
+            box = { s.x, s.y, s.x, s.y };
+            any = true;
+        } else {
+            box.x1 = std::min(box.x1, s.x);
+            box.y1 = std::min(box.y1, s.y);
+            box.x2 = std::max(box.x2, s.x);
+            box.y2 = std::max(box.y2, s.y);
+        }
+    };
+    const int columns = (int)std::ceil(width);
+    const int rows = (int)std::ceil(height);
+    for (int i = 0; i <= columns && !failed; ++i) {
+        const double x = (i == columns) ? format.x2 : format.x1 + i;
+        add(x, format.y1);
+        add(x, format.y2);
+    }
+    for (int j = 1; j < rows && !failed; ++j) {
+        const double y = format.y1 + j;
+        add(format.x1, y);
+        add(format.x2, y);
+    }
+    if (failed || !any) {
+        *error = "The lens has no finite undistorted position for part of the format's edge.";
+
+        return false;
+    }
+    *bounds = box;
+
+    return true;
+}
 } // namespace SceneLens
 
 NATRON_NAMESPACE_EXIT

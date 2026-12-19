@@ -548,3 +548,56 @@ TEST_F(SceneLensTest, AnAspectMismatchWarnsAndFitsHorizontally)
     ASSERT_TRUE(SceneLens::resolve(withinTolerance, kCamera, kindOf(SceneLens::LensChoice::eKindDefault), PXR_NS::UsdTimeCode(1.), &sample, &warning, &error)) << error;
     EXPECT_TRUE(warning.empty()) << warning;
 }
+
+namespace {
+bool
+boundsOfNuke(double k1, SceneLens::Bounds* bounds, std::string* error)
+{
+    const LensModels::Frame format = { 0., 0., 1920., 1080., 1. };
+    const LensModels::NukeParams params = { k1, 0., 0., 0., 1., 0., 0. };
+
+    return SceneLens::undistortedBounds(LensModels::makeNuke(format, params), format, bounds, error);
+}
+
+double
+area(const SceneLens::Bounds& b)
+{
+    return (b.x2 - b.x1) * (b.y2 - b.y1);
+}
+} // namespace
+
+TEST_F(SceneLensTest, AnIdentityModelKeepsTheFormat)
+{
+    SceneLens::Bounds b;
+    std::string error;
+    ASSERT_TRUE(boundsOfNuke(0., &b, &error)) << error;
+    EXPECT_NEAR(b.x1, 0., 1e-6);
+    EXPECT_NEAR(b.y1, 0., 1e-6);
+    EXPECT_NEAR(b.x2, 1920., 1e-6);
+    EXPECT_NEAR(b.y2, 1080., 1e-6);
+}
+
+TEST_F(SceneLensTest, OppositeDistortionSignsGrowAndShrinkTheBounds)
+{
+    SceneLens::Bounds positive, negative;
+    std::string error;
+    ASSERT_TRUE(boundsOfNuke(0.05, &positive, &error)) << error;
+    ASSERT_TRUE(boundsOfNuke(-0.05, &negative, &error)) << error;
+    const double format = 1920. * 1080.;
+    EXPECT_NE(area(positive) > format, area(negative) > format);
+    EXPECT_NE(area(positive) < format, area(negative) < format);
+}
+
+TEST_F(SceneLensTest, ABoundaryThatDivergesIsAnError)
+{
+    int errors = 0;
+    for (double k1 : { 0.9, -0.9 }) {
+        SceneLens::Bounds b;
+        std::string error;
+        if (!boundsOfNuke(k1, &b, &error)) {
+            EXPECT_FALSE(error.empty());
+            ++errors;
+        }
+    }
+    EXPECT_GT(errors, 0);
+}

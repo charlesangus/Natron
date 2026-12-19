@@ -145,6 +145,24 @@ bool buildModel(const LensSample& sample,
                 const LensModels::Frame& frame,
                 LensModels::Model* model,
                 std::string* error) WARN_UNUSED_RETURN;
+
+/// A rectangle in the lens pixels of a LensModels::Frame: x is not scaled by the pixel aspect.
+struct Bounds {
+    double x1 = 0.;
+    double y1 = 0.;
+    double x2 = 0.;
+    double y2 = 0.;
+};
+
+/**
+ * @brief The rectangle enclosing the undistorted positions of every pixel-edge sample along the
+ * border of @p format, in the same pixel space as @p format. The size is not capped. Returns
+ * false, with *error set, when the format is empty or a sample has no finite undistorted position.
+ **/
+bool undistortedBounds(const LensModels::Model& model,
+                       const LensModels::Frame& format,
+                       Bounds* bounds,
+                       std::string* error) WARN_UNUSED_RETURN;
 } // namespace SceneLens
 
 NATRON_NAMESPACE_EXIT

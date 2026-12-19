@@ -38,7 +38,7 @@ Builds the connection, the engine interface, the chain walk and the stepper slot
   - approach: List every `createKnob`/`geoAdd*Knob` by page (`PyroSolver.cpp:338-411` and the initializers `:464-2213`), each with one destination: PyroSolver page, microsolver node and knob, general node and knob, USDVolumeMaterial knob, or dropped with a reason. Give new script names and labels (label = readable script name). This is the checklist for M884–M893 and M896.
   - verify: every knob created in the four files appears exactly once (grep count equals row count).
   - size: M
-- [ ] M882.P1.T2 — Input-node refusal hook
+- [x] M882.P1.T2 — Input-node refusal hook
   - files: `Engine/EffectInstance.h`, `Engine/NodeInputs.cpp:1085`, `Engine/Nodes/Network/NetworkNode.{h,cpp}`, `Engine/PyNode.cpp:481`, `Tests/Native/NetworkKind_Test.cpp`
   - approach:
     - Add `virtual bool refusesInputNode(int inputNb, const Node& upstream, std::string* reason) const` (default false), called in `Node::canConnectInput` after the port check with the upstream seen through Dots, and returning a new `eCanConnectInput_refusedNode`.

@@ -79,7 +79,7 @@ constexpr NodeSpec kCryptomatteNodeSpec = {
     .description = "Keys objects out of the Cryptomatte ID layers of the Source.\n"
                    "The objects are listed in Matte List by manifest name, by wildcard pattern over the manifest names, "
                    "or by ID as <0x...>. The matte is the sum of the coverages of a pixel's ranks whose ID is listed, "
-                   "written to the Output To channel; the other channels are the Source's unless Matte Only or Preview Mode is on.",
+                   "written to the Output Channel; the other channels are the Source's unless Matte Only or Preview Mode is on.",
     .grouping = PLUGIN_GROUP_KEYER,
     .majorVersion = PLUGIN_MAJOR_NATRON_CRYPTOMATTE,
     .minorVersion = 0,
@@ -360,7 +360,7 @@ Cryptomatte::initializeKnobs()
     page->addKnob(single);
     _singleSelection = single;
 
-    KnobChoicePtr output = createKnob<KnobChoice>(tr("Output To").toStdString());
+    KnobChoicePtr output = createKnob<KnobChoice>(tr("Output Channel").toStdString());
     output->setName(kCryptomatteParamOutputChannel);
     output->setHintToolTip(tr("The channel of the output the matte is written to.").toStdString());
     std::vector<ChoiceOption> channels;
@@ -377,7 +377,7 @@ Cryptomatte::initializeKnobs()
     KnobBoolPtr preview = createKnob<KnobBool>(tr("Preview Mode").toStdString());
     preview->setName(kCryptomatteParamPreviewMode);
     preview->setHintToolTip(tr("Colours every object by its ID, blended by coverage, with the keyed objects highlighted in yellow. "
-                               "The matte is still written to the Output To channel.")
+                               "The matte is still written to the Output Channel.")
                                 .toStdString());
     preview->setDefaultValue(false);
     page->addKnob(preview);

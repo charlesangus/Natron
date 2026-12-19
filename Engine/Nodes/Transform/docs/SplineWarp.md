@@ -9,10 +9,10 @@ The node shares the resampling Filter list and its Lobes, Bicubic B and Bicubic 
 
 The settings panel has three pages:
 
-- **Warp:** what applies to the whole warp: `amount`, `invert`, `layerAmount`, `linkAmount`, `boundaryBBox`, `cropToFormat`,
-  `outputMask`, `edgeMode`, the `map` group, closed by default, holding the Map's `mapChannel`, `mapInvert`, `mapResponse` and `mapGamma`, and the mask and
+- **Warp:** what applies to the whole warp: `amount`, `invert`, `layerAmount`, `linkAmount`, `boundaryBbox`, `cropToFormat`,
+  `outputMask`, `edgeMode`, the `map` group, closed by default, holding the Map's `mapChannel`, `invertMap`, `mapResponse` and `mapGamma`, and the mask and
   mix every staged node has.
-- **Transform:** what transforms the items selected in the curve list: the selected curve's or layer's `translate`, `rotate`, `scale` with `uniform`, `skewx`, `skewy`,
+- **Transform:** what transforms the items selected in the curve list: the selected curve's or layer's `translate`, `rotate`, `scale` with `uniform`, `skewX`, `skewY`,
   `skewOrder`, `center` and `extraMatrix`. Whether dragging the transform handle updates the
   viewer while it moves is the "Refresh viewer only when editing is finished" preference.
 - **Render:** `solver`, `smoothness`, `curveResolution`, `boundaryCurveResolution`,
@@ -35,7 +35,7 @@ its role.
 
 Links and boundaries are made from a curve's context menu in the panel:
 
-- **Duplicate and Link** copies the one selected curve onto itself, links the original as the
+- **Duplicate And Link** copies the one selected curve onto itself, links the original as the
   source and the copy as the destination, and selects the copy. Nothing moves until the copy is
   edited. It is refused on a curve that is already linked or a boundary.
 - **Link** links two selected unlinked curves, the first selected as the source. The points of the
@@ -43,13 +43,13 @@ Links and boundaries are made from a curve's context menu in the panel:
   to best match the source's shape, so curves drawn separately, from different starting points or
   in opposite directions, can be linked. Refine the pairing with correspondences.
 - **Unlink** removes the links of the selected curves. The curves stay, with no role.
-- **Swap Source/Destination** swaps the two curves of each selected link, keeping how their
+- **Swap Source And Destination** swaps the two curves of each selected link, keeping how their
   points pair.
 - **Toggle Boundary** makes every selected curve a boundary, or none of them when they all are.
   Boundaries must be closed and unlinked.
 - **Toggle Cookie Cutter** makes every selected closed curve a cookie cutter, or none of them
   when they all are.
-- **Link Transform to First** makes every other selected curve or layer take the first one's
+- **Link Transform To First** makes every other selected curve or layer take the first one's
   transform in place of its own; the Transform Link column names it. **Unlink Transform** ends
   the links of the selected items, which keep the values they followed.
 
@@ -70,7 +70,7 @@ auto-keying on, adding or moving a correspondence sets a key at the current fram
 **Boundaries and feather:** with at least one boundary, nothing outside every boundary's feather
 moves. Inside a boundary's curve the warp is whole; between the curve and its feather points it
 eases to nothing along the curve's Feather Fall-off.
-A boundary with no feather cuts the warp off at the curve. Boundary BBox (on by default) holds the
+A boundary with no feather cuts the warp off at the curve. Boundary Bbox (on by default) holds the
 Source format's edges still without masking anything, so the warp fades toward them but the image
 edges stay put. Boundary Curve Resolution is the distance, in full-resolution pixels, between
 samples along each boundary's feather and the format's edges.

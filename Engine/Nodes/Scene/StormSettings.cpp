@@ -27,6 +27,8 @@
 
 #include <string>
 
+#include "Engine/Nodes/Scene/StormLightUnitsFilter.h"
+
 PXR_NAMESPACE_USING_DIRECTIVE
 
 NATRON_NAMESPACE_ENTER
@@ -39,6 +41,7 @@ make()
 
     c.tooltip = "How many passes Storm renders each frame in, and whether they spread over the camera's shutter.";
     c.classifyLeftover = true;
+    c.groups = { { "lights", std::string(), true, "How lights and shadows are sampled, and how bright they are." } };
 
     RenderSettingsKnobs::CuratedSetting samples;
 
@@ -66,6 +69,15 @@ make()
                          "Motion Blur is on.";
     motionBlur.defaultValue = VtValue(false);
     c.settings.push_back(motionBlur);
+
+    RenderSettingsKnobs::CuratedSetting parity;
+
+    parity.key = StormLightUnitsFilter::matchLightLevelsKey().GetString();
+    parity.name = "lightUnitParity";
+    parity.tooltip = "Lights normalized sphere lights at the levels their USD intensity, exposure and normalization describe. Turn it off to pass light values to the renderer unchanged, at the levels it gives on its own: normalized sphere lights 4 times brighter.";
+    parity.defaultValue = VtValue(true);
+    parity.group = "lights";
+    c.settings.push_back(parity);
 
     return c;
 }

@@ -135,13 +135,13 @@ namespace OpsDetail {
         }
         GroupKnobChildSerialization group;
         group.isGroup = true;
-        group.group.name = "rfvVariables";
-        group.group.label = "Variables";
+        group.group.name = "projectVariables";
+        group.group.label = "Project Variables";
         group.group.isOpened = true;
         group.group.isRFVGroup = true;
         // Every project creates the group first on its page, before any knob the user adds there.
         for (GroupKnobSerialization& page : project->userPages) {
-            if (page.name == "rfvPage") {
+            if (page.name == "variables") {
                 page.children.push_front(group);
 
                 return &page.children.front().group;
@@ -150,7 +150,7 @@ namespace OpsDetail {
         // The names of the page and group every project creates, which a load refills, saved as
         // a save of a project holding a variable has them.
         GroupKnobSerialization page;
-        page.name = "rfvPage";
+        page.name = "variables";
         page.label = "Variables";
         page.children.push_back(group);
         // The saved pages are in page order, and without a saved order the Variables page comes
@@ -171,12 +171,12 @@ namespace OpsDetail {
     void dropEmptyProjectVariablesPage(ProjectSerialization* project)
     {
         project->userPages.remove_if([](const GroupKnobSerialization& page) {
-            if ((page.name != "rfvPage") || (page.children.size() != 1)) {
+            if ((page.name != "variables") || (page.children.size() != 1)) {
                 return false;
             }
             const GroupKnobChildSerialization& child = page.children.front();
 
-            return child.isGroup && child.group.children.empty() && (child.group.name == "rfvVariables");
+            return child.isGroup && child.group.children.empty() && (child.group.name == "projectVariables");
         });
     }
 
@@ -220,7 +220,7 @@ namespace OpsDetail {
             dropVariablesGroups(&page.children);
         }
         pages.remove_if([](const GroupKnobSerialization& page) {
-            return (page.name == "rfvPage") && page.children.empty();
+            return (page.name == "variables") && page.children.empty();
         });
 
         return pages;

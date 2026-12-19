@@ -261,7 +261,7 @@ USDRenderSettings::initializeKnobs()
         const std::string prefix = RenderSettingsKnobs::scriptPrefix(id);
         const std::string ns = RenderSettingsPrim::namespaces(id).front();
         KnobGroupPtr group = createKnob<KnobGroup>(tr("%1 AOVs").arg(displayName));
-        group->setName(prefix + "Aovs");
+        group->setName(prefix + "AOVs");
         group->setHintToolTip(tr("The AOVs %1 renders. Each one ticked is a RenderVar of the prim's product, named in the %2 "
                                  "namespace so that other renderers leave it out.")
                                   .arg(displayName)
@@ -272,16 +272,13 @@ USDRenderSettings::initializeKnobs()
         firstGroup = false;
         for (const std::string& aov : aovs) {
             const std::string sourceName = (aov.find(':') == std::string::npos) ? ns + ":" + aov : aov;
-            std::string camel = RenderSettingsKnobs::camelCaseFromKey(RenderSettingsPrim::withoutOwnNamespace(aov, id), true);
-            if (!camel.empty()) {
-                camel[0] = (char)std::toupper((unsigned char)camel[0]);
-            }
-            const std::string base = prefix + "Aov" + camel;
+            const std::string camel = RenderSettingsKnobs::scriptWord(RenderSettingsKnobs::camelCaseFromKey(RenderSettingsPrim::withoutOwnNamespace(aov, id), true));
+            const std::string base = prefix + "AOVs" + camel;
             std::string scriptName = base;
             for (int n = 2; getKnobByName(scriptName); ++n) {
                 scriptName = base + std::to_string(n);
             }
-            KnobBoolPtr tick = createKnob<KnobBool>(RenderSettingsKnobs::labelFromScriptName(scriptName, prefix + "Aov"));
+            KnobBoolPtr tick = createKnob<KnobBool>(RenderSettingsKnobs::labelFromScriptName(scriptName, prefix + "AOVs"));
             tick->setName(scriptName);
             tick->setHintToolTip(tr("Renders %1's %2 AOV to a layer of its own, authored as a RenderVar of sourceName %3.")
                                      .arg(displayName)

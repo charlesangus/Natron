@@ -1192,7 +1192,7 @@ GeoSweep::initializeKnobs()
     orientationGroup->addKnob(upVector);
     _upVector = upVector;
 
-    const KnobGroupPtr uvsGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("UVs"), "uvs", false);
+    const KnobGroupPtr uvsGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("UVs"), "UVs", false);
     KnobBoolPtr computeUVs = createKnob<KnobBool>(tr("Compute UVs").toStdString());
     computeUVs->setName(kGeoSweepParamComputeUVs);
     computeUVs->setHintToolTip(tr("Writes the uv vertex attribute: U along the curve and V along the cross section, both by "

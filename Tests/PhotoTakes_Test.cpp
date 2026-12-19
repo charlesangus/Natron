@@ -512,8 +512,12 @@ TEST_F(TakeFixture, ATakeFollowsTheSizeOfItsReadsFile)
     ASSERT_EQ(1u, nodesOf(PLUGINID_NATRON_STILLSCROP).size());
 
     dynamic_cast<KnobFile*>(readers().front()->getKnobByName(kOfxImageEffectFileParamName).get())->setValue(larger);
-    // What a viewer or a render reads.
-    EXPECT_NE(0u, nodesOf(PLUGINID_NATRON_STILLSCROP).front()->getEffectInstance()->getRenderHash());
+    const QString folder = dir.path() + QString::fromUtf8("/");
+    const QString file = QString::fromStdString(std::filesystem::path(created.format()).filename().string());
+    QString saved;
+    ASSERT_TRUE(getApp()->getProject()->saveProject(folder, file, &saved));
+
+    ASSERT_TRUE(getApp()->loadProject(created.format()) != nullptr);
     QCoreApplication::processEvents();
     Format format;
     getApp()->getProject()->getProjectDefaultFormat(&format);

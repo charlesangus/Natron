@@ -42,7 +42,7 @@ try:
     import NatronGui
     from PySide6.QtCore import QItemSelectionModel, QTimer
     from PySide6.QtGui import QAction, QColor, QImage, QImageReader
-    from PySide6.QtWidgets import (QCheckBox, QComboBox, QGraphicsView, QLineEdit, QListView, QListWidget, QProgressBar, QPushButton,
+    from PySide6.QtWidgets import (QCheckBox, QComboBox, QGraphicsView, QLabel, QLineEdit, QListView, QListWidget, QProgressBar, QPushButton,
                                    QToolButton, QWidget)
 
     import guitest as gt
@@ -238,7 +238,11 @@ try:
         require(ok, "the export finishes (running %r, files %s, errors %s)" % (queue.property("natronPhotoExportRunning"), files, errors))
         check(not errors, "the export reports no error (%s)" % errors)
         check(panel_tasks["seen"], "the export's renders show as Progress panel tasks")
-        check(queue.isVisible(), "the export queue shows the result")
+        status = queue.findChild(QLabel, "photoExportQueueStatus")
+        # The render tasks bring the Progress panel forward, so the queue's tab is hidden here.
+        check(not queue.isHidden() and status is not None and status.text().startswith("Exported 2 image(s), 2 file(s) written to ")
+              and os.path.join(destination, "export") in status.text(),
+              "the export queue shows the result and where the files went (%s)" % (status.text() if status is not None else None))
         yield ("sleep", SETTLE_MS)
         gt.shot("photo-library-export-queue.png")
 

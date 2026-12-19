@@ -1089,10 +1089,14 @@ PhotoLibraryPanel::Implementation::regenerateThumbnails()
 void
 PhotoLibraryPanel::Implementation::updateStatusText()
 {
-    if (!catalog || busy() || !message.isEmpty()) {
+    if (!catalog || busy()) {
         return;
     }
     const int remaining = model->backgroundRemaining();
+    if (!message.isEmpty()) {
+        status->setText(remaining > 0 ? tr("%1 \u00b7 Thumbnails: %2 left").arg(message).arg(remaining) : message);
+        return;
+    }
     status->setText(remaining > 0 ? tr("Thumbnails: %1 left").arg(remaining) : tr("%1 items").arg(model->rowCount()));
 }
 
@@ -1694,6 +1698,7 @@ PhotoLibraryPanel::Implementation::showMessage(const QString& text)
     message = text;
     panel->setProperty("natronPhotoLibraryMessage", text);
     status->setText(text);
+    updateStatusText();
 }
 
 void

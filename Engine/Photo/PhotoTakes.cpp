@@ -569,6 +569,9 @@ setProjectFormatFrom(const ProjectPtr& project, const NodePtr& formatSource)
     const EffectInstancePtr effect = formatSource->getEffectInstance();
     const NodeMetadataConstPtr metadata = effect ? effect->getMetadata(1., ViewIdx(0)) : NodeMetadataConstPtr();
     const Format format = metadata ? Format(metadata->getOutputFormat(), metadata->getPixelAspectRatio(-1)) : Format();
+    if (metadata && metadata->isOutputFormatFromProject()) {
+        return;
+    }
     if (format.isNull()) {
         logTakeProblem("The take keeps the default project format: " + formatSource->getScriptName_mt_safe() + " gives no output format.");
 
@@ -631,15 +634,34 @@ buildDefaultGraph(const AppInstancePtr& app, const std::string& imagePath)
     return std::string();
 }
 
+// The prepared size before the crop: the denoise Switch of a raw develop, else the Read.
+NodePtr
+formatSourceOf(const NodePtr& crop)
+{
+    NodePtr node = crop->getInput(0);
+    NodePtr first = node;
+    for (int depth = 0; node && depth < 64; ++depth) {
+        const EffectInstancePtr effect = node->getEffectInstance();
+        if (node->getPluginID() == PLUGINID_NATRON_SWITCH || (effect && effect->isReader())) {
+            return node;
+        }
+        node = node->getInput(0);
+    }
+
+    return first;
+}
+
+} // namespace
+
 // Gives project the format of what its crops read, whose images have just changed.
 void
-syncCropFormats(const ProjectPtr& project)
+syncTakeProjectFormat(const ProjectPtr& project)
 {
     NodesList nodes;
     project->getNodes_recursive(nodes, true);
     for (const NodePtr& node : nodes) {
         if (node && node->getPluginID() == PLUGINID_NATRON_STILLSCROP) {
-            const NodePtr source = node->getInput(0);
+            const NodePtr source = formatSourceOf(node);
             if (source) {
                 setProjectFormatFrom(project, source);
 
@@ -649,6 +671,7 @@ syncCropFormats(const ProjectPtr& project)
     }
 }
 
+namespace {
 std::string
 repointTemplateReads(const AppInstancePtr& app, const std::string& imagePath)
 {
@@ -708,7 +731,7 @@ buildTakeGraph(const AppInstancePtr& app, const std::string& imagePath, const st
     mainTake.imagePath = imagePath;
     mainTake.version = 1;
     repointBakeWrites(app->getProject(), mainTake);
-    syncCropFormats(app->getProject());
+    syncTakeProjectFormat(app->getProject());
     return std::string();
 }
 
@@ -1366,7 +1389,7 @@ PhotoDevelopPaste::Implementation::write(PasteDevelopBatch::Version version)
     for (;;) {
         ++version.take.version;
         repointBakeWrites(project, version.take);
-        syncCropFormats(project);
+        syncTakeProjectFormat(project);
         const fs::path file(version.take.format());
         QString savedPath;
         bool exists = false;

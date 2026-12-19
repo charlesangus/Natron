@@ -225,7 +225,7 @@ try:
             return int(model.property("natronPhotoLibraryRenderFailed") or 0)
 
         def remaining():
-            m = re.match(r"Thumbnails: (\d+) left", status.text())
+            m = re.search(r"(?:^| \u00b7 )Thumbnails: (\d+) left$", status.text())
             return int(m.group(1)) if m else 0
 
         def idle():
@@ -266,7 +266,7 @@ try:
         rescan.trigger()
         ok = yield ("until", lambda: remaining() > 0, FILL_START_TIMEOUT_S)
         require(ok, "the status line counts thumbnails left (%r)" % status.text())
-        check(status.text().startswith("Thumbnails: "), "the status shows 'Thumbnails: N left' (%r)" % status.text())
+        check(re.search(r"(?:^| \u00b7 )Thumbnails: \d+ left$", status.text()) is not None, "the status shows 'Thumbnails: N left', after any job message (%r)" % status.text())
         first_page = {r for r in range(model.rowCount()) if on_screen(r)}
         last_row = model.rowCount() - 1
         require(model.rowCount() >= IMAGE_COUNT and bar.maximum() > 0 and last_row not in first_page,

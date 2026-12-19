@@ -113,6 +113,7 @@
 #include "Engine/Nodes/IO/OcioSpaceKnobs.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/OutputSchedulerThread.h"
+#include "Engine/Photo/PhotoTakes.h"
 #include "Engine/ProjectPrivate.h"
 #include "Engine/RFV.h"
 #include "Engine/RectDSerialization.h"
@@ -466,6 +467,12 @@ Project::loadProject(const QString & path,
     }
 
     Q_EMIT loaded();
+    {
+        TakeName take;
+        if (getApp()->getCurrentTake(&take)) {
+            syncTakeProjectFormat(shared_from_this());
+        }
+    }
     refreshViewersAndPreviews();
 
     return true;

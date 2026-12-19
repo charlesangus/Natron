@@ -8,7 +8,7 @@ Tolerance:
 
 - **Deliberate fix.** Blur, EdgeDetect and Erode/Dilate filter the whole window plus the halo whatever the mask, where CImg shrinks it past mask-zero rows and columns, which moves the IIR filters' lines. Blur's `mask-mix` case trims only rows and columns within the halo of the frame's edge, so its buffer, and its reference, are unchanged; EdgeDetect's is replaced by a check of the mask blend against the node's own unmasked render.
 
-- **Deliberate fix.** Blur has no derivative orders (EdgeDetect computes derivatives), no border-condition choice (it is black outside the image), no alpha threshold, no "Expand RoD" (the region of definition always grows by the filter's reach) and no "Uniform" toggle (the size knob folds its dimensions) and no "(Un)premult by" (a premult-blur-unpremult chain uses the Premult and Unpremult nodes); the OFX plug-in's defaults are those behaviours, so the recorded cases are unchanged.
+- **Deliberate fix.** Blur has no derivative orders (EdgeDetect computes derivatives), no border-condition choice (it is black outside the image), no alpha threshold, no "Expand ROD" (the region of definition always grows by the filter's reach) and no "Uniform" toggle (the size knob folds its dimensions) and no "(Un)premult by" (a premult-blur-unpremult chain uses the Premult and Unpremult nodes); the OFX plug-in's defaults are those behaviours, so the recorded cases are unchanged.
 
 Blur's FIR Gaussian holds
 2e-6 absolute. Blur's quasi-Gaussian, Gaussian (IIR), box, triangle and quadratic filters hold `iir()`: one thread runs

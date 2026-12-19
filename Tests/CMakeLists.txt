@@ -339,6 +339,7 @@ set(Tests_SOURCES
     RenderRange_Test.cpp
     RenderScheduler_Test.cpp
     RenderSchedulerAbort_Test.cpp
+    RenderSchedulerConcurrent_Test.cpp
     RequestPassPixelRoI_Test.cpp
     RotoFeatherBanding_Test.cpp
     RotoFeatherDrag_Test.cpp

@@ -72,7 +72,7 @@ class RotoDragUndoCommand;
 #define kRotoUIParamToolbar "Toolbar"
 
 #define kRotoUIParamSelectionToolButton "SelectionToolButton"
-#define kRotoUIParamSelectionToolButtonLabel "Selection Tool"
+#define kRotoUIParamSelectionToolButtonLabel "Selection Tool Button"
 
 #define kRotoUIParamSelectAllToolButtonAction "SelectAllTool"
 #define kRotoUIParamSelectAllToolButtonActionLabel "Select All Tool"
@@ -88,11 +88,11 @@ class RotoDragUndoCommand;
 #define kRotoUIParamSelectShapesToolButtonActionHint "Only Shapes may be selected"
 
 #define kRotoUIParamSelectFeatherPointsToolButtonAction "SelectFeatherTool"
-#define kRotoUIParamSelectFeatherPointsToolButtonActionLabel "Select Feather Points Tool"
+#define kRotoUIParamSelectFeatherPointsToolButtonActionLabel "Select Feather Tool"
 #define kRotoUIParamSelectFeatherPointsToolButtonActionHint "Only Feather points may be selected"
 
 #define kRotoUIParamEditPointsToolButton "EditPointsToolButton"
-#define kRotoUIParamEditPointsToolButtonLabel "Points Edition Tool"
+#define kRotoUIParamEditPointsToolButtonLabel "Edit Points Tool Button"
 
 #define kRotoUIParamAddPointsToolButtonAction "AddPointsTool"
 #define kRotoUIParamAddPointsToolButtonActionLabel "Add Points Tool"
@@ -111,26 +111,26 @@ class RotoDragUndoCommand;
 #define kRotoUIParamSmoothPointsToolButtonActionHint "Smooth points on the shape"
 
 #define kRotoUIParamOpenCloseCurveToolButtonAction "OpenCloseShapeTool"
-#define kRotoUIParamOpenCloseCurveToolButtonActionLabel "Open/Close Shape Tool"
+#define kRotoUIParamOpenCloseCurveToolButtonActionLabel "Open Close Shape Tool"
 #define kRotoUIParamOpenCloseCurveToolButtonActionHint "Open or Close shapes"
 
 #define kRotoUIParamRemoveFeatherToolButtonAction "RemoveFeatherPointTool"
-#define kRotoUIParamRemoveFeatherToolButtonActionLabel "Remove Feather Tool"
+#define kRotoUIParamRemoveFeatherToolButtonActionLabel "Remove Feather Point Tool"
 #define kRotoUIParamRemoveFeatherToolButtonActionHint "Remove feather on points"
 
 #define kRotoUIParamBezierEditionToolButton "EditBezierToolButton"
-#define kRotoUIParamBezierEditionToolButtonLabel "Shapes Drawing Tool"
+#define kRotoUIParamBezierEditionToolButtonLabel "Edit Bezier Tool Button"
 
 #define kRotoUIParamDrawBezierToolButtonAction "DrawBezierTool"
-#define kRotoUIParamDrawBezierToolButtonActionLabel "Bezier Tool"
+#define kRotoUIParamDrawBezierToolButtonActionLabel "Draw Bezier Tool"
 #define kRotoUIParamDrawBezierToolButtonActionHint "Draw Bezier"
 
 #define kRotoUIParamDrawEllipseToolButtonAction "DrawEllipseTool"
-#define kRotoUIParamDrawEllipseToolButtonActionLabel "Ellipse Tool"
+#define kRotoUIParamDrawEllipseToolButtonActionLabel "Draw Ellipse Tool"
 #define kRotoUIParamDrawEllipseToolButtonActionHint "Draw Ellipse"
 
 #define kRotoUIParamDrawRectangleToolButtonAction "DrawRectangleTool"
-#define kRotoUIParamDrawRectangleToolButtonActionLabel "Rectangle Tool"
+#define kRotoUIParamDrawRectangleToolButtonActionLabel "Draw Rectangle Tool"
 #define kRotoUIParamDrawRectangleToolButtonActionHint "Draw Rectangle"
 
 #define kRotoUIParamOpenBezierToolButtonAction "OpenBezierTool"
@@ -141,7 +141,7 @@ class RotoDragUndoCommand;
 #define kRotoUIParamPointToolButtonActionLabel "Point Tool"
 #define kRotoUIParamPointToolButtonActionHint "Each click makes a curve of a single point"
 
-#define kRotoUIParamResetCloneOffset "resetCloneOffsetButton"
+#define kRotoUIParamResetCloneOffset "resetCloneOffset"
 #define kRotoUIParamResetCloneOffsetLabel "Reset Clone Offset"
 #define kRotoUIParamResetCloneOffsetHint "Reset the transform applied before cloning to identity"
 
@@ -157,19 +157,20 @@ class RotoDragUndoCommand;
 
 // The right click menu
 #define kRotoUIParamRightClickMenu kNatronOfxParamRightClickMenu
+#define kRotoUIParamRightClickMenuLabel "Natron Ofx Param Right Click Menu"
 
 // For all items
-#define kRotoUIParamRightClickMenuActionRemoveItems "removeItemsAction"
-#define kRotoUIParamRightClickMenuActionRemoveItemsLabel "Remove Selected Item(s)"
+#define kRotoUIParamRightClickMenuActionRemoveItems "removeSelectedItems"
+#define kRotoUIParamRightClickMenuActionRemoveItemsLabel "Remove Selected Items"
 
-#define kRotoUIParamRightClickMenuActionCuspItems "cuspItemsAction"
-#define kRotoUIParamRightClickMenuActionCuspItemsLabel "Cusp Selected Item(s)"
+#define kRotoUIParamRightClickMenuActionCuspItems "cuspSelectedItems"
+#define kRotoUIParamRightClickMenuActionCuspItemsLabel "Cusp Selected Items"
 
-#define kRotoUIParamRightClickMenuActionSmoothItems "SmoothItemsAction"
-#define kRotoUIParamRightClickMenuActionSmoothItemsLabel "Smooth Selected Item(s)"
+#define kRotoUIParamRightClickMenuActionSmoothItems "smoothSelectedItems"
+#define kRotoUIParamRightClickMenuActionSmoothItemsLabel "Smooth Selected Items"
 
-#define kRotoUIParamRightClickMenuActionRemoveItemsFeather "removeItemsFeatherAction"
-#define kRotoUIParamRightClickMenuActionRemoveItemsFeatherLabel "Remove Selected item(s) Feather"
+#define kRotoUIParamRightClickMenuActionRemoveItemsFeather "removeFeather"
+#define kRotoUIParamRightClickMenuActionRemoveItemsFeatherLabel "Remove Feather"
 
 #define kRotoUIParamRightClickMenuActionIncreaseFeather "increaseFeather"
 #define kRotoUIParamRightClickMenuActionIncreaseFeatherLabel "Increase Feather"
@@ -180,7 +181,7 @@ class RotoDragUndoCommand;
 #define kRotoUIParamRightClickMenuActionIncreaseFeatherKeepTangentsHint "Moves the feather of the selected points (or of every point of the selected shapes) outwards by 10 screen pixels, leaving the feather tangents as they are"
 
 #define kRotoUIParamRightClickMenuActionLinkToTrack "linkToTrack"
-#define kRotoUIParamRightClickMenuActionLinkToTrackLabel "Link To Track..."
+#define kRotoUIParamRightClickMenuActionLinkToTrackLabel "Link To Track"
 #define kRotoUIParamRightClickMenuActionLinkToTrackHint "Makes the selected control points follow a track, keeping their offsets from the track at the current frame"
 
 #define kRotoUIParamRightClickMenuActionUnlinkTrack "unlinkTrack"
@@ -191,63 +192,63 @@ class RotoDragUndoCommand;
 #define kRotoUIParamRightClickMenuActionUnlinkTrackAndBakeLabel "Unlink Track And Bake"
 #define kRotoUIParamRightClickMenuActionUnlinkTrackAndBakeHint "Stops the selected control points following their track, keying them where the track took them at every frame of its keyed range"
 
-#define kRotoUIParamRightClickMenuActionNudgeLeft "nudgeLeftAction"
+#define kRotoUIParamRightClickMenuActionNudgeLeft "nudgeLeft"
 #define kRotoUIParamRightClickMenuActionNudgeLeftLabel "Nudge Left"
 
-#define kRotoUIParamRightClickMenuActionNudgeRight "nudgeRightAction"
+#define kRotoUIParamRightClickMenuActionNudgeRight "nudgeRight"
 #define kRotoUIParamRightClickMenuActionNudgeRightLabel "Nudge Right"
 
-#define kRotoUIParamRightClickMenuActionNudgeBottom "nudgeBottomAction"
+#define kRotoUIParamRightClickMenuActionNudgeBottom "nudgeBottom"
 #define kRotoUIParamRightClickMenuActionNudgeBottomLabel "Nudge Bottom"
 
-#define kRotoUIParamRightClickMenuActionNudgeTop "nudgeTopAction"
+#define kRotoUIParamRightClickMenuActionNudgeTop "nudgeTop"
 #define kRotoUIParamRightClickMenuActionNudgeTopLabel "Nudge Top"
 
 // just for shapes
-#define kRotoUIParamRightClickMenuActionSelectAll "selectAllAction"
+#define kRotoUIParamRightClickMenuActionSelectAll "selectAll"
 #define kRotoUIParamRightClickMenuActionSelectAllLabel "Select All"
 
-#define kRotoUIParamRightClickMenuActionOpenClose "openCloseAction"
-#define kRotoUIParamRightClickMenuActionOpenCloseLabel "Open/Close Shape"
+#define kRotoUIParamRightClickMenuActionOpenClose "openCloseShape"
+#define kRotoUIParamRightClickMenuActionOpenCloseLabel "Open Close Shape"
 
-#define kRotoUIParamRightClickMenuActionLockShapes "lockShapesAction"
-#define kRotoUIParamRightClickMenuActionLockShapesLabel "Lock Shape(s)"
+#define kRotoUIParamRightClickMenuActionLockShapes "lockShapes"
+#define kRotoUIParamRightClickMenuActionLockShapesLabel "Lock Shapes"
 
-#define kRotoUIParamRightClickMenuActionShowInCurveEditor "showInCurveEditorAction"
-#define kRotoUIParamRightClickMenuActionShowInCurveEditorLabel "Show in Curve Editor"
+#define kRotoUIParamRightClickMenuActionShowInCurveEditor "showInCurveEditor"
+#define kRotoUIParamRightClickMenuActionShowInCurveEditorLabel "Show In Curve Editor"
 
-#define kRotoUIParamRightClickMenuActionRemoveFromCurveEditor "removeFromCurveEditorAction"
-#define kRotoUIParamRightClickMenuActionRemoveFromCurveEditorLabel "Remove from Curve Editor"
+#define kRotoUIParamRightClickMenuActionRemoveFromCurveEditor "removeFromCurveEditor"
+#define kRotoUIParamRightClickMenuActionRemoveFromCurveEditorLabel "Remove From Curve Editor"
 
 // Viewer UI buttons
 
 // Roto
-#define kRotoUIParamAutoKeyingEnabled "autoKeyingEnabledButton"
-#define kRotoUIParamAutoKeyingEnabledLabel "Enable Auto-Keying"
+#define kRotoUIParamAutoKeyingEnabled "autoKeying"
+#define kRotoUIParamAutoKeyingEnabledLabel "Auto Keying"
 #define kRotoUIParamAutoKeyingEnabledHint "When activated any change made to a control point will set a keyframe at the current time"
 
-#define kRotoUIParamFeatherLinkEnabled "featherLinkEnabledButton"
-#define kRotoUIParamFeatherLinkEnabledLabel "Enable Feather-Link"
+#define kRotoUIParamFeatherLinkEnabled "featherLink"
+#define kRotoUIParamFeatherLinkEnabledLabel "Feather Link"
 #define kRotoUIParamFeatherLinkEnabledHint "Feather-link: When activated the feather points will follow the same" \
                                            " movement as their counter-part does"
 
-#define kRotoUIParamDisplayFeather "displayFeatherButton"
+#define kRotoUIParamDisplayFeather "displayFeather"
 #define kRotoUIParamDisplayFeatherLabel "Display Feather"
 #define kRotoUIParamDisplayFeatherHint "When checked, the feather curve applied to the shape(s) will be visible and editable"
 
-#define kRotoUIParamStickySelectionEnabled "stickySelectionEnabledButton"
-#define kRotoUIParamStickySelectionEnabledLabel "Enable Sticky Selection"
+#define kRotoUIParamStickySelectionEnabled "stickySelection"
+#define kRotoUIParamStickySelectionEnabledLabel "Sticky Selection"
 #define kRotoUIParamStickySelectionEnabledHint "Sticky-selection: When activated, " \
                                                " clicking outside of any shape will not clear the current selection"
 
-#define kRotoUIParamStickyBbox "stickyBboxButton"
-#define kRotoUIParamStickyBboxLabel "Enable Sticky Bounding Box"
+#define kRotoUIParamStickyBbox "stickyBoundingBox"
+#define kRotoUIParamStickyBboxLabel "Sticky Bounding Box"
 #define kRotoUIParamStickyBboxHint "Easy bounding box manipulation: When activated, "                              \
                                    " clicking inside of the bounding box of selected points will move the points." \
                                    "When deactivated, only clicking on the cross will move the points"
 
-#define kRotoUIParamRippleEdit "rippleEditButton"
-#define kRotoUIParamRippleEditLabel "Enable Ripple Edit"
+#define kRotoUIParamRippleEdit "rippleEdit"
+#define kRotoUIParamRippleEditLabel "Ripple Edit"
 #define kRotoUIParamRippleEditLabelHint "Ripple-edit: When activated, moving a control point"     \
                                         " will move it by the same amount for all the keyframes " \
                                         "it has"
@@ -266,15 +267,15 @@ class RotoDragUndoCommand;
 #define kRotoUIParamRippleRangeEndLabel "Ripple Range End"
 #define kRotoUIParamRippleRangeEndHint "Last frame of the ripple edit range (included)"
 
-#define kRotoUIParamAddKeyFrame "addKeyframeButton"
+#define kRotoUIParamAddKeyFrame "addKeyframe"
 #define kRotoUIParamAddKeyFrameLabel "Add Keyframe"
 #define kRotoUIParamAddKeyFrameHint "Set a keyframe at the current time for the selected shape(s), if any"
 
-#define kRotoUIParamRemoveKeyframe "removeKeyframeButton"
+#define kRotoUIParamRemoveKeyframe "removeKeyframe"
 #define kRotoUIParamRemoveKeyframeLabel "Remove Keyframe"
 #define kRotoUIParamRemoveKeyframeHint "Remove a keyframe at the current time for the selected shape(s), if any"
 
-#define kRotoUIParamShowTransform "showTransformButton"
+#define kRotoUIParamShowTransform "showTransformHandle"
 #define kRotoUIParamShowTransformLabel "Show Transform Handle"
 #define kRotoUIParamShowTransformHint "When unchecked, even if the Transform tab is visible in the settings panel, the transform handle will be hidden"
 

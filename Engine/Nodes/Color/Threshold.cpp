@@ -79,8 +79,8 @@ void
 ThresholdOp::createKnobs(KnobHolder* holder,
                          const KnobPagePtr& page)
 {
-    level = addThresholdKnob(holder, page, kThresholdParamLevel, EffectInstance::tr("Threshold Level").toStdString(), EffectInstance::tr("Threshold level for the selected channels.").toStdString(), -DBL_MAX, -1.);
-    softness = addThresholdKnob(holder, page, kThresholdParamSoftness, EffectInstance::tr("Threshold Softness").toStdString(), EffectInstance::tr("Threshold softness for the selected channels.").toStdString(), 0., 0.);
+    level = addThresholdKnob(holder, page, kThresholdParamLevel, EffectInstance::tr("Level").toStdString(), EffectInstance::tr("Threshold level for the selected channels.").toStdString(), -DBL_MAX, -1.);
+    softness = addThresholdKnob(holder, page, kThresholdParamSoftness, EffectInstance::tr("Softness").toStdString(), EffectInstance::tr("Threshold softness for the selected channels.").toStdString(), 0., 0.);
 }
 
 ThresholdOp::Params

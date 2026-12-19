@@ -40,7 +40,7 @@
 
 #define kGlowParamThreshold "threshold"
 #define kGlowParamKnee "knee"
-#define kGlowParamPreview "preview"
+#define kGlowParamPreview "glowMapPreview"
 #define kGlowParamSize "size"
 #define kGlowParamStretch "stretch"
 #define kGlowParamRatio "ratio"
@@ -54,7 +54,7 @@
 #define kGlowParamScreen "screen"
 #define kGlowParamAddInput "addInput"
 #define kGlowParamGlowOnly "glowOnly"
-#define kGlowParamExpandRoD "expandRoD"
+#define kGlowParamExpandRoD "expandROD"
 #define kGlowParamRotate "rotate"
 #define kGlowParamIsolateHue "isolateHue"
 #define kGlowParamPickHue "pickHue"

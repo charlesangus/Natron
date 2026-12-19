@@ -620,7 +620,7 @@ GeoAttribCreate::entrySpec()
 {
     RepeatedBlockSpec spec;
     spec.countName = kGeoAttribCreateParamCount;
-    spec.countLabel = tr("Number of Attributes").toStdString();
+    spec.countLabel = tr("Number Of Attributes").toStdString();
     spec.countHint = tr("How many attributes this node creates, each with its own controls.").toStdString();
     spec.countDefault = 1;
     spec.countMinimum = 0;
@@ -628,6 +628,7 @@ GeoAttribCreate::entrySpec()
     spec.groupStem = "attribute";
     spec.groupLabel = tr("Attribute").toStdString();
     spec.groupLabelShowsIndex = true;
+    spec.knobNamesCarryGroup = true;
 
     RepeatedKnobSpec enable;
     enable.type = RepeatedKnobSpec::Type::Bool;

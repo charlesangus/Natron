@@ -44,19 +44,19 @@ The node registers under `PLUGIN_GROUP_USD_Edit` (or the submenu `PLUGIN_GROUP_U
 
 ## Phase 569.1: The node
 
-- [ ] M569.P1.T1 — USD text parsing helper
+- [x] M569.P1.T1 — USD text parsing helper
   - files: `Engine/Nodes/Scene/USDInlineParse.{h,cpp}` (new, free of knobs), `Tests/Scene/USDInline_Test.cpp` (new), `Tests/CMakeLists.txt`
   - approach: `bool importUsdText(const SdfLayerRefPtr& layer, const std::string& text, std::vector<std::string>* warnings, std::string* error, int* line)`: opens a `TfErrorMark`, calls `layer->ImportFromString(text)`, on failure collects the mark's errors into `error` (first message), extracts the line number from USD's message (a `line <n>` match), and returns false; on success returns the mark's warnings (`TfDiagnosticBase` status/warning entries) in `warnings`. Blank or header-only text succeeds with an empty layer.
   - verify: gtest: a valid prim parses and `layer->GetPrimAtPath` finds it; header-only text is empty and valid; a syntax error on line 3 reports line 3 and a non-empty message; text with a wrong header (`#usdc`) fails; a duplicate-prim text composes without error (parse-level).
   - size: M
 
-- [ ] M569.P1.T2 — The USDInline node
+- [x] M569.P1.T2 — The USDInline node
   - files: `Engine/Nodes/Scene/USDInline.{h,cpp}`, `Engine/Nodes/Scene/USDInline.reg.inc`, `Engine/Nodes/Scene/CMakeLists.txt` (or the Scene node source list), `Gui/Resources/Images/NativeNodes/USDInline.png`, `Tests/Scene/USDInline_Test.cpp`
   - approach: a scene node on the USDVariant pattern: one Scene input, a multi-line `usdText` knob ("USD Source", default `#usda 1.0`), `renderScene` runs `emitSceneLayer` with an author function that calls `importUsdText` on `edit.layer`, then fills `timeCodesPerSecond`, `upAxis` and `metersPerUnit` from the edit where the text left them unauthored (per the Assumptions check), sets `SceneLayerReads` with a digest of the text, the anchor and the upstream metadata, `frameRange = false`. On failure `setPersistentMessage(eMessageTypeError, "line N: ...")` and return `eStatusFailed`; on warnings set a warning message; on success clear. Knob label is the readable script name, tooltip explains the format and that errors name the line. Register under `PLUGIN_GROUP_USD_Edit`.
   - verify: gtest on payloads: Sphere -> USDInline with `over "Sphere" { double radius = 5 }` composes `radius` 5 over the input's; text defining a new prim adds it; a syntax error fails the node with the line number in its message and no output; text that sets `metersPerUnit` is preserved in the payload's metadata; an empty text passes through; the same text twice hits the layer memo (no second parse).
   - size: L
 
-- [ ] M569.P1.T3 — Strength and composition tests
+- [x] M569.P1.T3 — Strength and composition tests
   - files: `Tests/Scene/USDInline_Test.cpp`
   - approach: tests on the node as built: the text layer is the strongest entry of the output stack (a USDEditTransform or USDSetAttribute downstream still overrides it, per the rule that later nodes are stronger); text with a relative sublayer and a relative reference resolves against the project directory; a `payload` arc in the text is unloaded in the default load set and loads with the user's load set; a text prim over an upstream prim keeps the upstream's untouched attributes.
   - verify: the tests pass, together with every existing `USDVariant_Test` and `ScenePayload` test (no change to the payload code is expected).
@@ -64,7 +64,7 @@ The node registers under `PLUGIN_GROUP_USD_Edit` (or the submenu `PLUGIN_GROUP_U
 
 ## Phase 569.2: Docs and GUI check
 
-- [ ] M569.P2.T1 — Node doc page
+- [x] M569.P2.T1 — Node doc page
   - files: `Engine/Nodes/Scene/docs/USDInline.md`
   - approach: document the knob, that the text becomes the strongest layer at this node, what a parse error looks like (message with the line), how relative paths resolve, time-codes behaviour, and two short `usda` examples (a new prim; an `over` of an upstream prim). No mention of other applications.
   - verify: a reviewer runs both examples in the node; text and results agree.
@@ -82,3 +82,6 @@ The node registers under `PLUGIN_GROUP_USD_Edit` (or the submenu `PLUGIN_GROUP_U
 
 - 2026-11-24 — **A USDInline node takes usda text as a layer composed over the input (user):** a text knob of usda imported as a layer (`SdfLayer::ImportFromString`), composed over the input, strength matched to Solaris Inline USD; parse errors become node errors with the line number.
 - 2026-11-24 — Strength is "strongest layer at this node", as Solaris adds the layer to the top of the stack; Natron nodes each own their layer, so Solaris's "Allow Following Nodes to Edit New Layer" has no control (PM draft).
+- 2026-12-19 — The text knob's script name is `usdSource`, matching its label "USD Source" (PM).
+- 2026-12-19 — USDInline sits in the USD Composition submenu: it adds a whole layer and may write composition arcs, like USDConfigureLayer and USDLayerBreak (implementer, per DECISIONS/2026-11-22-usd-toolbar-submenus.md).
+- 2026-12-19 — The text is parsed into a scratch `.usda` anonymous layer and moved into the node's layer with `TransferContent`, because the node's layer has no `.usda` format to parse `#usda` text; the text's own upAxis/metersPerUnit/timeCodesPerSecond are kept over the project metadata. Relative asset paths are anchored after import with `UsdUtilsModifyAssetPaths` (as USDWriteFiles does). `TfErrorMark` catches errors only, so the node reports parse errors, not USD warnings; the unresolved-asset warning is not run, per the edge case that missing files are a composition error reported downstream (implementer).

@@ -177,3 +177,4 @@
 - 2026-12-18 — f35-uat-round-1-redesign: F35 not accepted; pyro becomes a microsolver block, guides/post/bake become general nodes, presets become toolbar toolsets under a top-level Pyro entry (user) → DECISIONS/2026-12-18-f35-uat-round-1-redesign.md
 - 2026-12-18 — f45-reset-hang-fix: resetProject hang = scheduler quit wait not servicing main-thread requests; fixed + loupe skips close re-render (abb11c3d8c) → DECISIONS/2026-12-18-f45-reset-hang-fix.md
 - 2026-12-18 — f45-uat-round-2: not accepted; 7 fixes on the branch (export bakes viewer view for display formats), background take thumbnails = new F45 member, print colour research = follow-up (user) → DECISIONS/2026-12-18-f45-uat-round-2.md
+- 2026-12-18 — merge-when-main-moved-disjointly: green PR merges without re-CI if main moved only in files the lane does not touch → DECISIONS/2026-12-18-merge-when-main-moved-disjointly.md

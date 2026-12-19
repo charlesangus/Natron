@@ -123,3 +123,4 @@ Design basis: shading (ShadeHit/ShadeSurface/ResolveHits) is shared CPU/SPIR-V (
 - 2026-12-13 — The GUI script's Raster section skips on runners without a usable GPU, like the other Raster GUI scripts; Raster coverage stays in ctest on lavapipe. (PM call.)
 - 2026-12-13 — (user) Cycles parity narrowed to uncoloured spheres: hdCycles corrupts the heap on points with vertex displayColor + material (pre-existing Cycles-fork bug, filed to the inbox as a follow-up milestone).
 - UAT accepted 2026-12-18 (user) with two tweaks, no further UAT: point render settings go in a twirldown (collapsible group); point alpha is clamped to 0-1 in additive mode too. Verify mechanically, then merge.
+- 2026-12-18 — Merged as 1685440d40 (PR #654) after PR CI green on d3a61d06ba (main 963373c198); main then gained only M717 LiveSession files, merged per the disjoint-main decision.

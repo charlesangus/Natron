@@ -37,8 +37,8 @@ NATRON_NAMESPACE_ENTER
 
 /**
  * @brief The parameter block of splinewarp.slang, word for word: the sampling settings, the
- * field's window and the layout of its tables (SplineWarpField::getGpuTables()), and where the
- * image sampled lies in its buffer.
+ * field's window and the layout of its tables (SplineWarpField::getGpuTables()), where the
+ * image sampled lies in its buffer, and the Map view (setSplineWarpGpuMap()).
  **/
 struct SplineWarpGpuParams {
     uint32_t filter = 0;
@@ -66,12 +66,23 @@ struct SplineWarpGpuParams {
     int32_t sampleX2 = 0;
     int32_t sampleY2 = 0;
     uint32_t sampleNComps = 0;
+    // The Map's pixels, in floats from the start of their buffer, mapComps floats per pixel of
+    // [mapX1, mapX2) x [mapY1, mapY2), of which component mapComponent is read.
+    uint32_t mapOffset = 0;
+    uint32_t mapStride = 0;
+    int32_t mapX1 = 0;
+    int32_t mapY1 = 0;
+    int32_t mapX2 = 0;
+    int32_t mapY2 = 0;
+    uint32_t mapComps = 1;
+    int32_t mapComponent = -1;
+    float mapExponent = 1.f;
     int32_t lobes = 4;
     float bicubicB = 1.f / 3.f;
     float bicubicC = 1.f / 3.f;
 };
 
-static_assert(sizeof(SplineWarpGpuParams) == 23 * 4, "splinewarp.slang reads 23 words");
+static_assert(sizeof(SplineWarpGpuParams) == 32 * 4, "splinewarp.slang reads 32 words");
 
 inline constexpr uint32_t kSplineWarpGpuSubFrameWords = 11;
 
@@ -84,6 +95,13 @@ inline constexpr uint32_t kSplineWarpGpuSample = 8;
 // The field's tables are bound; without them every pixel is its own source.
 inline constexpr uint32_t kSplineWarpGpuField = 16;
 inline constexpr uint32_t kSplineWarpGpuFeathers = 32;
+// The Map is connected: its value scales the field. Without kSplineWarpGpuMapRead it reads as a
+// black pixel everywhere.
+inline constexpr uint32_t kSplineWarpGpuMapConnected = 64;
+inline constexpr uint32_t kSplineWarpGpuMapRead = 128;
+inline constexpr uint32_t kSplineWarpGpuMapInvert = 256;
+inline constexpr uint32_t kSplineWarpGpuMapSmooth = 512;
+inline constexpr uint32_t kSplineWarpGpuMapEdgeBlack = 1024;
 
 // The image sampled: offset and stride in floats, bounds in pixels.
 inline void
@@ -100,6 +118,26 @@ setSplineWarpGpuSample(uint64_t offsetFloats,
     params->sampleX2 = bounds.x2;
     params->sampleY2 = bounds.y2;
     params->sampleNComps = (uint32_t)nComps;
+}
+
+// The Map's pixels: offset and stride in floats, bounds in pixels, and the component read.
+inline void
+setSplineWarpGpuMap(uint64_t offsetFloats,
+                    int strideFloats,
+                    const RectI& bounds,
+                    int nComps,
+                    int component,
+                    SplineWarpGpuParams* params)
+{
+    params->flags |= kSplineWarpGpuMapRead;
+    params->mapOffset = (uint32_t)offsetFloats;
+    params->mapStride = (uint32_t)strideFloats;
+    params->mapX1 = bounds.x1;
+    params->mapY1 = bounds.y1;
+    params->mapX2 = bounds.x2;
+    params->mapY2 = bounds.y2;
+    params->mapComps = (uint32_t)nComps;
+    params->mapComponent = component;
 }
 
 inline void

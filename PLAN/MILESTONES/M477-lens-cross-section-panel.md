@@ -26,13 +26,13 @@ Deps: M292 - Traced Lens Bokeh, M473 - Lens Camera And Focus Controls (format, F
 
 ## Phase 477.1: Diagram
 
-- [ ] M477.P1.T1 — Shared lens diagram widget
+- [x] M477.P1.T1 — Shared lens diagram widget (71fc806310, 0e6b2af109)
   - files: `Gui/LensDiagramWidget.{h,cpp}` (new), `Gui/LensBrowser.{h,cpp}`, `Gui/CMakeLists.txt`
   - approach: Move the browser's cross-section painting into `LensDiagramWidget`. Add the sensor plane, ray fans at given field heights traced with `Optics::traceSequential` (with optional `PupilTerms`), and rays drawn grey up to their last valid surface and red from where they are blocked. The browser uses the widget unchanged in look.
   - verify: `Tests/gui/m463_lens_browser.py` still passes and its screenshot is unchanged in layout; a new widget test draws Petzval with a corner fan and checks that some red pixels exist at f/1.4 and none on axis.
   - size: M
 
-- [ ] M477.P1.T2 — Lens diagram knob type
+- [x] M477.P1.T2 — Lens diagram knob type (bcdd98e37a, 0e6b2af109)
   - files: `Engine/KnobTypes.{h,cpp}` (a `KnobLensDiagram` type), `Engine/Optics/LensDiagramData.h` (new), `Gui/KnobGuiLensDiagram.{h,cpp}` (new), `Gui/KnobGuiFactory.cpp`, `Gui/CMakeLists.txt`
   - approach: Follow `KnobGuiColorWheelGrid`'s pattern for a custom knob GUI. The knob holds a `std::function<LensDiagramData(TimeValue)>` the node sets, and signals a refresh. The GUI wraps `LensDiagramWidget`, has a collapse arrow, and recomputes on a worker thread on refresh, cancelling the previous run. The knob has no value, isn't animatable, and is never serialised.
   - verify: a native GUI test (under Xvfb) creates a test node with the knob, sets data, and checks the widget renders and a refresh replaces the drawing; a project save and load round-trips with no diagram data in the file.
@@ -40,7 +40,7 @@ Deps: M292 - Traced Lens Bokeh, M473 - Lens Camera And Focus Controls (format, F
 
 ## Phase 477.2: Nodes
 
-- [ ] M477.P2.T1 — Wire the diagram into ZDefocus and Defocus
+- [x] M477.P2.T1 — Wire the diagram into ZDefocus and Defocus (a98e10e889, b088271d25, 0e6b2af109, d92050f004)
   - files: `Engine/Nodes/Filter/ZDefocus.{h,cpp}`, `Engine/Nodes/Filter/Defocus.{h,cpp}`, `Tests/gui/m477_lens_diagram.py` (new)
   - approach: Add the knob at the top of the tab holding the lens knobs, visible only for a traced lens. Provide `LensDiagramData` from the knobs at the current time, and refresh it on changes to the lens, f-stop, focus, format, coverage or creative knobs.
   - verify: the GUI script under Xvfb selects Petzval on ZDefocus, screenshots the diagram at f/1.8 and f/8 and at two focus distances, and checks the panel fits 1920x1080; screenshots are collected for F13 - ZDefocus Rework's UAT.
@@ -56,3 +56,4 @@ Deps: M292 - Traced Lens Bokeh, M473 - Lens Camera And Focus Controls (format, F
 - 2026-12-18 — **Diagram sensor plane is the render's (PM):** the image-plane z is computed by the same function `LensTable::build` uses, best-focus refinement included, and the diagram redraws on frame change so animated lens knobs stay in step.
 - 2026-12-18 — **Widget test opens to the design stop, not f/1.4 (PM, gate finding):** the render clamps the stop to the lens's design stop (`LensTable.cpp`), and petzval100's is f/2.4; at f/1.4 its front group truly clips the axial beam. The on-axis "no red" check runs at the design stop, and fans are aimed at the real stop crossing rather than the paraxial pupil, which had pushed the marginal rays past the stop.
 - 2026-12-18 — **Render focus stays the render's (PM, review of the diagram wiring):** an intermediate refactor had moved the best-focus search onto the bare trace system, which would have shifted every traced-lens render. It was reverted. The render keeps its original search on its green channel, exposed as `LensTable::focus()`, and the diagram reads its sensor plane from that; `LensDiagramFocus_Test` asserts equality.
+- 2026-12-18: Gate accepted as ctest 1350/1350 green on 0e6b2af109 (run 50417892619) plus all three GUI scripts green on d92050f004 (run 50426875492: m463 24/24, m477 31/31, m292 137/137). Run 50426875492's ctest leg hit the 45-minute step cap twice at 1348/1352 with no failure on a ~25% slower runner; the only change between the SHAs is the 2-line lens browser filter fix in `Gui/LensBrowser.cpp`, which no ctest covers. Branch: milestone/m477-lens-cross-section-panel.

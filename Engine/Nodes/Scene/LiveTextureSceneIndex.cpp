@@ -56,6 +56,7 @@
 
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/VdbMapSceneIndex.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -500,6 +501,7 @@ registerSceneIndices()
 
 MaterialFilter::MaterialFilter(bool cycles)
     : _holds(std::make_shared<TextureHolds>())
+    , _vdbHolds(std::make_shared<VdbMapSceneIndex::VdbMapHolds>())
     , _cycles(cycles)
 {
 }
@@ -510,6 +512,8 @@ MaterialFilter::operator()(HdMaterialNetworkInterface* network) const
     filterNetwork(network, *_holds, _cycles);
     if (_cycles) {
         transformsToMappingNodes(network);
+    } else {
+        VdbMapSceneIndex::filterNetwork(network, *_vdbHolds);
     }
 }
 
@@ -517,6 +521,7 @@ void
 MaterialFilter::forget(const SdfPathVector& paths) const
 {
     _holds->forget(paths);
+    _vdbHolds->forget(paths);
 }
 
 MaterialFilter

@@ -711,6 +711,33 @@ readImageInputs(const QJsonObject& imageInputs,
 }
 
 bool
+readVdbInputs(const QJsonObject& vdbInputs,
+              NetworkNodeLayout* layout,
+              std::string* error)
+{
+    for (QJsonObject::const_iterator it = vdbInputs.constBegin(); it != vdbInputs.constEnd(); ++it) {
+        NetworkAttribute* attribute = findLayoutAttribute(layout, toStd(it.key()));
+        if (!attribute) {
+            *error = "the VDB input " + toStd(it.key()) + " is not an attribute";
+
+            return false;
+        }
+        attribute->image = true;
+        attribute->vdb = true;
+        attribute->linkable = true;
+        attribute->port.varying = false;
+        attribute->vdbGrid = toStd(it.value().toObject().value(QLatin1String("grid")).toString());
+        if (!findLayoutAttribute(layout, attribute->vdbGrid)) {
+            *error = "the VDB input " + attribute->name + " names no grid attribute";
+
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
 buildLayout(const std::string& renderer,
             const QJsonObject& node,
             const QJsonObject& nodeLayout,
@@ -795,6 +822,11 @@ buildLayout(const std::string& renderer,
         rampCurves(node.value(QLatin1String("attributes")).toArray(), layout);
     }
     if (!readImageInputs(nodeLayout.value(QLatin1String("image_inputs")).toObject(), layout, error)) {
+        *error = layout->pluginId + ": " + *error;
+
+        return false;
+    }
+    if (!readVdbInputs(nodeLayout.value(QLatin1String("vdb_inputs")).toObject(), layout, error)) {
         *error = layout->pluginId + ": " + *error;
 
         return false;

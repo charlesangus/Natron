@@ -48,6 +48,7 @@
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
+#include "Engine/Nodes/Scene/VdbMapStore.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -339,6 +340,7 @@ public:
                   const KnobHolder* builder,
                   const ShaderAuthoring::InputTextures& textures,
                   ShaderAuthoring::InputTextures* recorded,
+                  const ShaderAuthoring::InputVolumes* volumes,
                   std::vector<std::string>* warnings)
         : _stage(stage)
         , _material(material)
@@ -346,6 +348,7 @@ public:
         , _edit(edit)
         , _builder(builder)
         , _textures(textures)
+        , _volumes(volumes)
         , _warnings(warnings)
         , _recorded(recorded ? *recorded : _ownRecorded)
     {
@@ -478,6 +481,12 @@ private:
         // The attributes an image read sets, which their knobs then leave alone.
         std::set<std::string> settled;
         for (const NetworkAttribute& attribute : network.layout().attributes) {
+            if (attribute.vdb) {
+                if (volumeInput(node, network, attribute)) {
+                    settled.insert(attribute.vdbGrid);
+                }
+                continue;
+            }
             if (attribute.image && imageTexture(node, network, attribute, NULL)) {
                 for (const std::pair<std::string, std::string>& setting : attribute.imageSettings) {
                     settled.insert(setting.first);
@@ -486,6 +495,16 @@ private:
         }
         for (const NetworkAttribute& attribute : network.layout().attributes) {
             if (settled.count(attribute.name)) {
+                continue;
+            }
+            if (attribute.vdb) {
+                bool authored = false;
+                if (!authorVolume(node, network, attribute, name, *shader, &authored, errorMessage)) {
+                    return false;
+                }
+                if (!authored && !authorKnob(network, attribute, name, *shader, errorMessage)) {
+                    return false;
+                }
                 continue;
             }
             if (attribute.image) {
@@ -623,6 +642,78 @@ private:
 
         return true;
     } // authorImage
+
+    // The geometry an Input of the builder brings to the VDB attribute of node, null when none does.
+    const ShaderAuthoring::VdbMapInput* volumeInput(const NodePtr& node,
+                                                    const NetworkNode& network,
+                                                    const NetworkAttribute& attribute) const
+    {
+        const NodePtr source = realSource(node, portInput(network, attribute.name));
+        if (!source || (source->getPluginID() != PLUGINID_NATRON_INPUT) || !_volumes) {
+            return NULL;
+        }
+        const ShaderAuthoring::InputVolumes::const_iterator found = _volumes->find(source.get());
+
+        return (found == _volumes->end()) ? NULL : &found->second;
+    }
+
+    bool authorVolume(const NodePtr& node,
+                      const NetworkNode& network,
+                      const NetworkAttribute& attribute,
+                      const std::string& nodeName,
+                      PXR_NS::UsdShadeShader shader,
+                      bool* authored,
+                      std::string* errorMessage)
+    {
+        *authored = false;
+        const ShaderAuthoring::VdbMapInput* volume = volumeInput(node, network, attribute);
+        if (!volume) {
+            return true;
+        }
+        *authored = true;
+        const KnobStringBasePtr gridKnob = std::dynamic_pointer_cast<KnobStringBase>(network.getAttributeKnob(attribute.vdbGrid));
+        const double frame = _edit ? _edit->firstFrame : 0.;
+        const std::string wanted = gridKnob ? gridKnob->getValueAtTime(frame, 0) : std::string();
+        ShaderAuthoring::VdbMapGrid grid;
+        grid.name = wanted;
+        if (!volume->failure.empty()) {
+            warn("The geometry " + volume->nodeName + " feeding the VDB input " + attribute.name + " of " + nodeName + " failed: " + volume->failure);
+        } else if (volume->grids.empty()) {
+            warn("The geometry " + volume->nodeName + " feeding the VDB input " + attribute.name + " of " + nodeName + " holds no VDB.");
+        } else if (wanted.empty()) {
+            grid = volume->grids.front();
+        } else {
+            const std::vector<ShaderAuthoring::VdbMapGrid>::const_iterator found = std::find_if(volume->grids.begin(), volume->grids.end(), [&wanted](const ShaderAuthoring::VdbMapGrid& g) { return g.name == wanted; });
+            if (found == volume->grids.end()) {
+                warn("The geometry " + volume->nodeName + " feeding the VDB input " + attribute.name + " of " + nodeName + " has no grid named " + wanted + ".");
+            } else {
+                grid = *found;
+            }
+        }
+        if (!checkName(attribute, nodeName) || !_stage || !_edit) {
+            return true;
+        }
+        const std::string uri = VdbMapStore::makeUri(volume->nodeName, grid.name, grid.version);
+        const PXR_NS::UsdShadeInput file = shader.CreateInput(inputToken(attribute.name), PXR_NS::SdfValueTypeNames->Asset);
+        if (!file || !author(file.GetAttr(), false, [&uri](double /*frame*/) { return PXR_NS::SdfAssetPath(uri); })) {
+            *errorMessage = "Could not author the VDB input " + attribute.name + " of " + nodeName;
+
+            return false;
+        }
+        const NetworkAttribute* gridAttribute = findAttribute(network, attribute.vdbGrid);
+        const PXR_NS::SdfValueTypeName type = gridAttribute ? ShaderAuthoring::inputValueType(*gridAttribute) : PXR_NS::SdfValueTypeName();
+        if (!type || grid.name.empty()) {
+            return true;
+        }
+        const PXR_NS::UsdShadeInput gridInput = shader.CreateInput(inputToken(attribute.vdbGrid), type);
+        if (!gridInput || !gridInput.Set((type == PXR_NS::SdfValueTypeNames->Token) ? PXR_NS::VtValue(PXR_NS::TfToken(grid.name)) : PXR_NS::VtValue(grid.name))) {
+            *errorMessage = "Could not author the input " + attribute.vdbGrid + " of " + nodeName;
+
+            return false;
+        }
+
+        return true;
+    } // authorVolume
 
     bool authorPromoted(const NetworkNode& network,
                         const NetworkAttribute& attribute,
@@ -979,6 +1070,7 @@ private:
     const SceneLayerEdit* const _edit;
     const KnobHolder* const _builder;
     const ShaderAuthoring::InputTextures& _textures;
+    const ShaderAuthoring::InputVolumes* const _volumes;
     std::vector<std::string>* const _warnings;
     std::map<std::pair<const Node*, std::string>, PXR_NS::UsdShadeShader> _shaders;
     ShaderAuthoring::InputTextures _ownRecorded;
@@ -1318,7 +1410,8 @@ authorShaderNetwork(const NodePtr& result,
                     const InputTextures& textures,
                     std::vector<std::string>* warnings,
                     std::string* errorMessage,
-                    InputTextures* recorded)
+                    InputTextures* recorded,
+                    const InputVolumes* volumes)
 {
     PXR_NS::UsdShadeMaterial material;
 
@@ -1333,7 +1426,7 @@ authorShaderNetwork(const NodePtr& result,
     // Held, as the material is authored on scene workers while the main thread may destroy result.
     const std::shared_ptr<const NetworkNode> output = result ? std::dynamic_pointer_cast<const NetworkNode>(result->getEffectInstance()) : std::shared_ptr<const NetworkNode>();
     const NodeCollectionPtr group = result ? result->getGroup() : NodeCollectionPtr();
-    NetworkAuthor author(stage, material, materialPath, edit, dynamic_cast<const KnobHolder*>(group.get()), textures, recorded, warnings);
+    NetworkAuthor author(stage, material, materialPath, edit, dynamic_cast<const KnobHolder*>(group.get()), textures, recorded, volumes, warnings);
     bool anyTerminal = false;
     if (output) {
         for (const ShaderTerminal& terminal : shaderOutputTerminals()) {
@@ -1424,7 +1517,7 @@ findImageSettings(const std::string& shaderId,
         if (!layout || (layout->getShaderId() != shaderId)) {
             continue;
         }
-        const std::vector<NetworkAttribute>::const_iterator file = std::find_if(layout->attributes.begin(), layout->attributes.end(), [&input](const NetworkAttribute& a) { return a.image && (a.name == input); });
+        const std::vector<NetworkAttribute>::const_iterator file = std::find_if(layout->attributes.begin(), layout->attributes.end(), [&input](const NetworkAttribute& a) { return a.image && !a.vdb && (a.name == input); });
         if (file == layout->attributes.end()) {
             continue;
         }

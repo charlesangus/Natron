@@ -44,6 +44,7 @@
 #include <QString>
 #include <QStringList>
 
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
@@ -55,6 +56,7 @@
 #include "Engine/Nodes/Scene/USDWrite.h"
 #include "Engine/Nodes/Scene/USDWriteExportPlan.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Engine/Nodes/Scene/VdbMapStore.h"
 
 #include <pxr/usd/sdf/copyUtils.h>
 #include <pxr/usd/sdf/listOp.h>
@@ -321,6 +323,39 @@ planLiveTextureExports(const LiveTextureSourceList& sources,
     }
 
     return exports;
+}
+
+// A VDB map the written file refers to, and the file beside it its grid is copied to.
+struct VdbMapExport {
+    GeoVDBGridConstPtr grid;
+    std::string name;
+    QString path;
+};
+
+/**
+ * @brief The file in directory the grid of uri is exported to, <node>_<grid>.vdb, with the URI's
+ * version appended when another URI of the same node and grid already took that name.
+ **/
+QString
+vdbMapExportPath(const std::string& uri,
+                 const std::string& gridName,
+                 const QString& directory,
+                 const std::map<std::string, VdbMapExport>& planned)
+{
+    const std::string::size_type begin = std::string(kVdbMapScheme "://").size();
+    const std::string::size_type slash = uri.find('/', begin);
+    const std::string node = uri.substr(begin, (slash == std::string::npos) ? std::string::npos : slash - begin);
+    const QString stem = QDir(directory).filePath(fileNameOf(node) + QLatin1Char('_') + fileNameOf(gridName));
+    const QString plain = stem + QString::fromUtf8(".vdb");
+    for (const std::pair<const std::string, VdbMapExport>& other : planned) {
+        if (other.second.path == plain) {
+            const std::string::size_type version = uri.rfind("?v=");
+
+            return stem + QLatin1Char('_') + QString::fromStdString((version == std::string::npos) ? std::string() : uri.substr(version + 3)) + QString::fromUtf8(".vdb");
+        }
+    }
+
+    return plain;
 }
 
 // Writes buffer to path as half-float RGBA OpenEXR, top row first.
@@ -1226,6 +1261,9 @@ writeScene(const ScenePayload& scene,
     std::set<std::string> unexportedLiveTextures;
     // natron:// URIs no live texture of the scene authors, such as those of a file written earlier.
     std::set<std::string> staleLiveTextures;
+    std::map<std::string, VdbMapExport> vdbMaps;
+    // natronvdb:// URIs whose grid this session no longer holds, or never had (a missing grid).
+    std::set<std::string> staleVdbMaps;
     // The textures of image inputs whose node was deleted, which nothing can render, and the nodes
     // that author them. Written without them, their materials show their own colour.
     std::set<std::string> deletedSourceUris;
@@ -1363,6 +1401,26 @@ writeScene(const ScenePayload& scene,
                     live->second.needed = true;
 
                     return rewriteAssetPath(live->second.path.toStdString(), dir, pathMode);
+                }
+                if (assetPath.compare(0, std::string(kVdbMapScheme "://").size(), kVdbMapScheme "://") == 0) {
+                    std::map<std::string, VdbMapExport>::const_iterator planned = vdbMaps.find(assetPath);
+                    if (planned == vdbMaps.end()) {
+                        VdbMapExport e;
+                        if (!VdbMapStore::instance().find(assetPath, &e.grid, &e.name)) {
+                            staleVdbMaps.insert(assetPath);
+
+                            return assetPath;
+                        }
+                        if (!exportLiveTextures) {
+                            unexportedLiveTextures.insert(assetPath);
+
+                            return assetPath;
+                        }
+                        e.path = vdbMapExportPath(assetPath, e.name, texturesDir, vdbMaps);
+                        planned = vdbMaps.insert(std::make_pair(assetPath, e)).first;
+                    }
+
+                    return rewriteAssetPath(planned->second.path.toStdString(), dir, pathMode);
                 }
                 const QString referenced = referencedFilePath(assetPath);
                 if (!referenced.isEmpty()) {
@@ -1515,6 +1573,23 @@ writeScene(const ScenePayload& scene,
             return fail(USDWrite::tr("Cannot write %1: %2").arg(live.second.path).arg(QString::fromStdString(writeError)));
         }
     }
+    for (const std::pair<const std::string, VdbMapExport>& vdb : vdbMaps) {
+        if (!QDir().mkpath(texturesDir)) {
+            return fail(USDWrite::tr("Cannot create the directory %1.").arg(texturesDir));
+        }
+        std::string cached;
+        std::string ensureError;
+        if (!geoEnsureVDBFile(*vdb.second.grid, vdb.second.name, geoVDBCacheDirectory(), &cached, &ensureError)) {
+            return fail(USDWrite::tr("The VDB grid %1 could not be written: %2").arg(QString::fromStdString(vdb.first)).arg(QString::fromStdString(ensureError)));
+        }
+        // QFile::copy() refuses to overwrite.
+        if (QFile::exists(vdb.second.path) && !QFile::remove(vdb.second.path)) {
+            return fail(USDWrite::tr("Cannot replace %1.").arg(vdb.second.path));
+        }
+        if (!QFile::copy(QString::fromStdString(cached), vdb.second.path)) {
+            return fail(USDWrite::tr("Cannot copy %1 to %2.").arg(QString::fromStdString(cached)).arg(vdb.second.path));
+        }
+    }
     // Layers already open on the files, such as a USDRead's of them, would go on showing what
     // they held before: they are reloaded in place, through the barrier, so every stage composing
     // them sees the new content.
@@ -1579,6 +1654,13 @@ writeScene(const ScenePayload& scene,
                                .arg(outputInfo.fileName())
                                .arg((int)staleLiveTextures.size())
                                .arg(QString::fromStdString(*staleLiveTextures.begin())));
+    }
+    if (!staleVdbMaps.empty()) {
+        warnings.push_back(USDWrite::tr("%1 names %2 VDB maps, such as %3, whose grid is no longer available: "
+                                        "they cannot be exported, and read the map's default value.")
+                               .arg(outputInfo.fileName())
+                               .arg((int)staleVdbMaps.size())
+                               .arg(QString::fromStdString(*staleVdbMaps.begin())));
     }
     for (const UnbakedProjection& unbaked : projectionBake.unbaked) {
         const QString material = QString::fromStdString(unbaked.material);

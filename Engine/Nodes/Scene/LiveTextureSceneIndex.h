@@ -46,6 +46,10 @@
 
 NATRON_NAMESPACE_ENTER
 
+namespace VdbMapSceneIndex {
+class VdbMapHolds;
+}
+
 /**
  * @brief What lets Cycles and MoonRay read a natron:// texture: neither goes through Ar for textures,
  * both hand the resolved path of a texture node's file to OIIO. A material filter sets that path to the
@@ -56,6 +60,8 @@ NATRON_NAMESPACE_ENTER
  *
  * Neither delegate honours a UsdUVTexture's fallback either: with no file to give, the filter removes
  * the texture node and writes kLiveTextureMissingColour onto the inputs it fed, magenta in both.
+ *
+ * MoonRay's filter also gives its VDB maps their files (VdbMapSceneIndex.h).
  **/
 namespace LiveTextureSceneIndex {
 class TextureHolds;
@@ -86,6 +92,7 @@ public:
 
 private:
     std::shared_ptr<TextureHolds> _holds;
+    std::shared_ptr<VdbMapSceneIndex::VdbMapHolds> _vdbHolds;
     bool _cycles;
 };
 

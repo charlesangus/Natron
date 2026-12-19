@@ -871,11 +871,12 @@ authorMaterial(const NodePtr& result,
                const SceneLayerEdit* edit,
                const ShaderAuthoring::InputTextures& textures,
                std::vector<std::string>* warnings,
-               std::string* errorMessage)
+               std::string* errorMessage,
+               const ShaderAuthoring::InputVolumes* volumes)
 {
     ShaderAuthoring::InputTextures recorded;
 
-    if (!ShaderAuthoring::authorShaderNetwork(result, stage, materialPath, edit, textures, warnings, errorMessage, &recorded)) {
+    if (!ShaderAuthoring::authorShaderNetwork(result, stage, materialPath, edit, textures, warnings, errorMessage, &recorded, volumes)) {
         return false;
     }
     const std::vector<std::string> authored = authoredSurfaceTargets(result);

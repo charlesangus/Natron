@@ -46,3 +46,5 @@ Fill M463 - Bundled Lens Database's lens browser with flare samples: a live flar
 ## Decisions
 
 - 2026-11-16 — **Live preview on selection and pre-rendered thumbnails, rendered at build/package time (user, /cat-plan grill).**
+- 2026-12-19 — **Flare preview and thumbnails are auto-exposed, labelled (user).** Ghosts are about 1/1000 of the light, the same as the node renders, so a plain sRGB display looked black. The browser preview and the package-time thumbnails scale the render so the 99th-percentile lit pixel sits at 0.5 linear, and the light clips. The Flare tab shows "Auto exposure +N stops". The node's own render is unchanged. Chosen over a data-exact exposure slider and over a brighter preview light.
+- 2026-12-19 — The thumbnail step sets the LensFlare node's own extent (size 128x72, reformat on) instead of the project format, and ends NatronRenderer with `os._exit` so it does not render a Write afterwards. The first gate's archive was all placeholders because `set("lensThumb")` matched no project format id.

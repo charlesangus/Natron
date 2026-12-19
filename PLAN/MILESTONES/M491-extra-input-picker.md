@@ -1,42 +1,54 @@
 # M491 - Extra Input Picker
 
-Make every input of a node reachable without moving other arrows. Today `NodeGui::initializeInputs` (`Gui/NodeGui.cpp`) fans regular inputs over the top arc and puts the first two masks at angles 0 and π, so a later input stacks on another arrow. RotoPaint's Vectors input is one, and the user has to drag other inputs aside to reach it (user, F8 - Motion Vectors UAT, 2026-11-17). Dropping a dragged output edge on a node body connects the node's preferred input (`NodeGraph::mouseReleaseEvent`, `Gui/NodeGraph15.cpp:296-316`, via `getPreferredInputForConnection`). This milestone adds an input picker: a plain drop keeps today's behaviour, Ctrl+drop on the body opens a list of the node's inputs, and the node's right-click menu gets "Connect Input ▸ <name>". Drawing is unchanged.
+Make every input of a node reachable without moving other arrows. Today `NodeGui::initializeInputs` (`Gui/NodeGui.cpp`) stacks later inputs, such as RotoPaint's Vectors, on other arrows (user, F8 - Motion Vectors UAT, 2026-11-17). M550 - Classic Graph Shift-Drop Creation added `ConnectorCycle` (`Gui/ConnectorCycle.{h,cpp}`): after a Shift-drop or Tab creation, the plain wheel or Up/Down moves the new connection among the node's inputs, re-pointing one undo entry in place. This milestone makes that the only mechanism. After any pipe connect, Shift+scroll or Up/Down cycles the connection through the node's inputs, or through a port node's inputs or outputs on whichever end was connected. The cycle lasts until the next click, selection change, pipe drag or node move. Plain scroll goes back to navigating. There is no picker popup and no context-menu entry.
 
 ## Scope
 
 **In:**
-- An input picker popup listing every input by label, with connected inputs marked by their source's name and mask inputs marked. Picking one connects it as one undo step.
-- Ctrl+drop of an output edge on a node body opens the picker. A plain drop behaves exactly as today.
-- Right-click on a node, with exactly one other node selected, offers "Connect Input ▸ <label>". It connects the selected node to that input.
-- Tooltip and node graph docs mention both.
+- One post-connect cycle (`ConnectorCycle`) for every connect gesture: an output stub dropped or picked up onto a node body, an arrowhead moved to another node, Shift-drop creation, Tab creation below a selection, and port-graph drops on a port or picks from the port drop list.
+- Gesture: Shift+wheel steps (either wheel axis, since X11 may report Shift+wheel as horizontal), Up/Down step, Enter keeps, Escape reverts the whole gesture. A plain wheel zooms and leaves the cycle live.
+- End conditions: a mouse press, any other key, a selection change made after the cycle began, a pipe drag, a node move, or a new undo entry.
+- Undo: the gesture is one undo entry, re-pointed in place on each step. One undo after any number of steps restores the state from before the gesture, and redo replays the final connection.
 
 **Out:**
-- Changing arrow layout or drawing: none (user chose the picker only).
-- Dragging an input arrow onto a node: unchanged, since a node has one output.
-- Shader-graph drop lists: M351 - Shader Graph Presentation's own.
+- The Ctrl+drop picker and the right-click "Connect Input" menu: not built (user, 2026-12-18). Branch `milestone/m491-extra-input-picker` is not carried.
+- Arrow layout or drawing changes; the existing connector highlights show the candidates.
+- Connections made by moving a node (kiss, splice insert), viewer number keys, paste and Python: no cycle.
+- The port graph's body-drop attribute list (`openPortAttributeList`) stays as it is; only its pick starts a cycle.
 
 **Edge cases:**
-- Picking an input whose connection would form a cycle or fails the kind check: the usual `handleConnectionError` message, and nothing changes.
-- Picking an already-connected input: replaces the connection, as dropping on an occupied arrow does.
-- Inputs hidden by `isInputRotoBrush`: excluded from the list.
-- A node with one input: Ctrl+drop connects directly, with no popup.
-- Ctrl is already read on release (`modCASIsControl` counts a Ctrl release as a move): only a release on a node body changes, and a Ctrl release elsewhere behaves as today.
+- Candidates are the input the gesture connected plus the free inputs that accept the source (`classicInputsTaking` order). Occupied inputs are skipped, so other arrows never move. Stepping away from an input the drop replaced gives its old source back.
+- Fewer than two candidates: no cycle and no highlights.
+- An input end dropped on a classic node connects that node's single output: nothing to cycle.
+- Selection changes caused by the gesture itself (for example, the created node getting selected) do not end the cycle. `selectionChanged` is deferred (`Gui/NodeGraph.h:190`).
+- A candidate refused at step time (cycle or kind check): skipped, as `ConnectorCycle::step` already does.
 
-## Phase 491.1: Picker
+**Assumptions:**
+- "Port node" means `PortNodeGui` (network nodes with input rows and named outputs). Classic GroupInput/GroupOutput nodes have one connector on each side, so nothing cycles there.
 
-- [x] M491.P1.T1 — Add the input picker popup and Ctrl+drop
-  - files: `Gui/NodeInputPicker.{h,cpp}` (new), `Gui/NodeGraph15.cpp`, `Gui/CMakeLists.txt` or the Gui sources list, `Tests/gui/extra_input_picker.py`
-  - approach: a small `QMenu`-based popup built from the node's inputs (`getInputLabel`, `isInputMask`, `isInputRotoBrush`, current sources). In `mouseReleaseEvent`'s output-edge branch, when Ctrl is held on a node body and the node has more than one eligible input, open the popup at the cursor instead of using the preferred input. Connect the picked one through `handleConnectionError` and `ConnectCommand`, as the existing branch does.
-  - verify: an Xvfb script at 1920x1080 builds Read → RotoPaint, Ctrl+drops a second Read's output on RotoPaint's body, picks Vectors, and asserts the input connected while Source and Bg are unchanged; one undo restores the previous state; a plain drop still connects the preferred input. A screenshot of the open picker goes to the user.
+## Phase 491.1: One cycle, Shift+scroll
+
+- [ ] M491.P1.T1 — Generalise ConnectorCycle and move its gesture to Shift+wheel
+  - files: `Gui/ConnectorCycle.{h,cpp}`, `Gui/NodeGraph30.cpp` (`wheelEvent` ~388), `Gui/NodeGraph25.cpp` (ShortcutOverride ~262, keyPress ~507), `Gui/NodeGraph10.cpp` (~811), `Gui/NodeGraph.cpp` (signal hookups), `Tests/gui/classic_graph_shift_drop.py`, `Tests/gui/classic_tab_cycle.py`, `Tests/gui/shader_graph_shift_drop.py`
+  - approach: rename `created` to the connected node and reword the docs so the cycle no longer assumes a creation. `handleWheel` takes the event only when Shift is held, using `angleDelta().y()` or `.x()`, whichever is non-zero; otherwise it returns false and `wheelEvent` zooms as before. End with keep on `selectionChanged` when the selection differs from the one snapshotted at `begin()`, and on the start of a pipe drag or node move (the press path already ends it). Escape keeps `end(false)`: undo and discard. `disconnectLifted` runs only for creations. Update the wheel helpers in M550's tests to send `Qt.ShiftModifier`, and add one check that a plain wheel during a cycle zooms and leaves the connection and highlights in place.
+  - verify: the three updated GUI scripts pass under Xvfb at 1920x1080, with keys sent to the graph widget; `classic_tab_cycle.py` asserts that a plain wheel no longer steps.
   - size: M
 
-- [x] M491.P1.T2 — Add Connect Input to the node context menu
-  - files: `Gui/NodeGraph35.cpp`, `Gui/NodeInputPicker.cpp`, `Tests/gui/extra_input_picker.py`, the node graph docs page under `Documentation/`
-  - approach: when the right-click lands on a node and exactly one other node is selected, add a "Connect Input" submenu filled by `NodeInputPicker`'s list builder, connecting the selected node. Add the tooltip and doc text for both gestures.
-  - verify: the same Xvfb script right-clicks RotoPaint with the Read selected, picks Vectors and asserts the connection and single-step undo; a screenshot of the menu goes to the user.
+## Phase 491.2: Every connect starts the cycle
+
+- [ ] M491.P2.T1 — Classic drops start a cycle
+  - files: `Gui/NodeGraphUndoRedo.{h,cpp}` (`ClassicWireCommand`), `Gui/NodeGraph15.cpp` (`connectSourceToPreferredInput` ~230, `moveInputArrowDestinationToNode` ~193, the release branch ~1636, pick-up connect ~770), `Tests/gui/connection_cycle.py` (new)
+  - approach: `ClassicWireCommand` accepts an occupied input. It records the old source and restores it on undo or on `setInput` away. Both helpers push it (the move nests it under "Move pipe" after the disconnect child). Collect candidates before connecting, then `prepare()`, push, and `begin()` with the reused `ClassicWireRewire`. `TabCreationRewire` stays as it is.
+  - verify: new script: Constant → RotoPaint (Bg). Drop a second Constant's stub on RotoPaint's body, then Shift+wheel to Vectors (11): Bg and Source are unchanged. Down/Up wrap. One undo restores the pre-drop graph, and redo gives Vectors. Escape reverts. A click ends the cycle, after which Shift+wheel does nothing. An arrowhead move cycles too. Screenshot mid-cycle.
+  - size: L
+
+- [ ] M491.P2.T2 — Port-graph drops start a cycle
+  - files: `Gui/NodeGraph15.cpp` (`dropPortPipe` ~1232-1335, `openPortAttributeList` ~1339, `PortWireRewire` ~999), `Gui/NodeGraphUndoRedo.{h,cpp}` if `PortWireCommand` needs an occupied-port case, `Tests/gui/connection_cycle.py`
+  - approach: replace the plain `PortConnectCommand` push with a `PortWireCommand` (keeping the "Move connection" parent when a lifted input is disconnected). Candidates are `connectorsTakingPipe` on the connected end: inputs when an output was dropped on an input, outputs when an input was dropped on an output. A pick from the drop list prepares the same cycle once its port exists.
+  - verify: the script builds BSDF and Math nodes in a shader graph, drops an output on a port and Shift+wheels through inputs, then drops an input end on a multi-output node and cycles outputs. One undo each. Screenshot.
   - size: M
 
-**Verification gate:** release gate green per `.local/build-mode`; `Tests/gui/extra_input_picker.py` passes under Xvfb; the GUI bench rule (board Context) is run and recorded, since the diff touches `Gui/NodeGraph*`; the user OKs the screenshots.
+**Verification gate:** release gate green per `.local/build-mode`; `connection_cycle.py`, `classic_graph_shift_drop.py`, `classic_tab_cycle.py` and `shader_graph_shift_drop.py` pass under Xvfb at 1920x1080; the GUI bench rule (board Context) is run and recorded, since the diff touches `Gui/NodeGraph*`; the user OKs the screenshots; a UAT AppImage and its steps .md are staged in build/appimages.
 
 ## Decisions
 

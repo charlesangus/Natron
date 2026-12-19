@@ -59,10 +59,43 @@ What the delegates read today, found in their sources: hdMoonray turns `primvars
 
 ## Phase 568.1: Mapping audit
 
-- [ ] M568.P1.T1 — Verify every delegate attribute against the sources
+- [x] M568.P1.T1 — Verify every delegate attribute against the sources
   - files: `build/forks/hdMoonray/lib/hydramoonray/*.cc`, `.local/forks/scene_rdl2-src/lib/scene/rdl2/Geometry.h`, `.local/forks/openmoonray`, `.local/forks/cycles/src/{hydra,scene}/` (read only), this milestone file
   - approach: for each In knob in Scope, find the exact RDL attribute (MoonRay) or `Object`/`Geometry` socket (Cycles), whether `Primvars.cc`'s generic `moonray:` override reaches it, and the value type each takes (bool or int for the visibility primvars). Specifically settle MoonRay holdout and shadow catcher: search `Geometry`, `Layer`, material and light RDL classes for holdout, matte and shadow-catcher attributes. Write the table (knob, Cycles primvar, MoonRay primvar, notes) into `## Decisions`.
   - verify: the table has a row per In knob with source file and line for each mapping; unmapped cells say "none".
+  - size: M
+
+### Mapping (P1.T1, 2026-12-19)
+
+The audit read these pins: Cycles f9c256b8f (`.local/forks/cycles-f26-sync`), hdMoonray 5ffe91d (`hdMoonray-f26-sync`), scene_rdl2 d3da034 and moonray 0df78ae. Cycles paths are under `src/`, hdMoonray paths under `lib/hydramoonray/`.
+
+| Knob | MoonRay (attribute, type, how it is reached) | Cycles (socket, type, read today?) |
+|---|---|---|
+| Camera | `visible_in_camera` bool, generic `moonray:` override (Primvars.cc:184) | `visibility` bit CAMERA (kernel/types.h:154); no, only `IsVisible()` (geometry.inl:191) |
+| Shadow | `visible_shadow` | bits SHADOW_OPAQUE and SHADOW_TRANSPARENT; no |
+| Diffuse | `visible_diffuse_reflection` and `visible_diffuse_transmission` | bit DIFFUSE; no |
+| Glossy | `visible_glossy_reflection` and `visible_mirror_reflection` | bit GLOSSY; no |
+| Transmission | `visible_glossy_transmission` and `visible_mirror_transmission` | bit TRANSMIT; no |
+| Volume Scatter | `visible_volume` | bit VOLUME_SCATTER; no |
+| Holdout | none (to be researched, P1.T2) | `use_holdout` bool (object.h:54); no |
+| Shadow Catcher | none (to be researched, P1.T2) | `is_shadow_catcher` bool (object.h:55); no; the shadow shows only in the shadow-catcher passes, which the delegate doesn't output |
+| Motion Blur | `motion_blur_type` int, 0 = static (CommonAttributes.h:104); deformation only, transform blur stays | `Geometry::use_motion_blur` (geometry.h:103), overwritten at hydra/util.cpp:83; plus `Object::motion`; no |
+| Dicing Rate / Max Subdivision Level | none | `cycles:dicing_rate` and `cycles:max_level` are already read (mesh.cpp:146, 152); only used when the subdivision type is not none |
+| Mesh Resolution / Adaptive Error | `mesh_resolution` / `adaptive_error` float, generic (Mesh.cc:335-350) | none |
+| Shadow Terminator Offsets | none | `shadow_terminator_{shading,geometry}_offset` float (object.h:56-57); no |
+| Caustics Caster / Receiver | none | `is_caustics_{caster,receiver}` bool (object.h:59-60); no; MNEE needs a light with `use_caustics` (scene.cpp:596) |
+| Double Sided | `side_type` int: 0 two-sided, 1 single, 2 mesh default (rdl2/Geometry.cc:74) | none |
+
+Corrections to Scope:
+- **MoonRay blur:** `use_local_motion_blur` does not turn blur off; Motion Blur uses `motion_blur_type`.
+- **Cycles blur:** there is no Object `use_motion_blur` socket; the fork reads `cycles:geometry:use_motion_blur` instead.
+- **Dicing:** Natron authors no dicing primvars today; M494 only reads them.
+- **Bool values:** boolean MoonRay attributes accept a bool or an int; enum attributes accept the value or its name token.
+
+- [ ] M568.P1.T2 — MoonRay holdout and shadow catcher research
+  - files: read only. Moonshine at the image pin (fetch it under `.local/forks/`), the moonray and hdMoonray pins above, and the MoonRay docs in `.local/docs`
+  - approach: find how MoonRay makes an object a holdout (matte, cutout) or a shadow catcher. Candidates: a moonshine cutout or shadow-catcher material, a matte or `cutout` attribute, matte AOVs or light path expressions, or `visible_in_camera` with a shadow-only material. Recommend the Natron authoring for each knob (geometry primvar, a material bound by the node, or a render-settings change), with source lines.
+  - verify: a written answer per knob with evidence, or a sourced "impossible" that turns the knob Cycles-only, its tooltip saying so.
   - size: M
 
 ## Phase 568.2: Cycles fork
@@ -71,6 +104,12 @@ What the delegates read today, found in their sources: hdMoonray turns `primvars
   - files: `.local/forks/cycles/src/hydra/geometry.inl` (and `curves.cpp`/`mesh.cpp` as needed), `.local/forks/cycles/src/hydra/util.{h,cpp}`, `tools/ci/local/Dockerfile`
   - approach: on sync of every geometry, read the constant primvars `cycles:object:visibility:{camera,diffuse,glossy,transmission,shadow,scatter}` (bool), `cycles:object:use_holdout`, `cycles:object:is_shadow_catcher`, `cycles:object:is_caustics_caster`, `cycles:object:is_caustics_receiver`, `cycles:object:shadow_terminator_shading_offset`, `cycles:object:shadow_terminator_geometry_offset`, `cycles:object:use_motion_blur` (forces off only) through the existing primvar readers, and set them on every `Object` instance together with the prim's own visibility. Absent primvar leaves the Cycles default. Re-sync when a primvar changes. Commit to the fork branch, then bump `NATRON_CYCLES_COMMIT` and its SHA256 in `tools/ci/local/Dockerfile`. Rebase on M494's fork changes first.
   - verify: the fork builds in the image (release gate); `USDRenderGeometrySettings_Test` Cycles cases (Phase 3) pass; with no primvars authored the existing Cycles goldens do not change.
+  - size: L
+
+- [ ] M568.P2.T2 — Light caustics and the shadow-catcher pass
+  - files: `.local/forks/cycles/src/hydra/light.cpp`, `.local/forks/cycles/src/hydra/session.cpp` (AOV list), `.local/forks/cycles/src/hydra/render_buffer*`, `Engine/Nodes/Scene/USDLight.{h,cpp}`, the Cycles pin
+  - approach: the light reads a `cycles:light:use_caustics` (or an `inputs:` form) bool and sets `Light::use_caustics`, so Caustics Caster/Receiver actually render MNEE caustics. USDLight gets a Cycles group Caustics toggle (default off) authoring it. The delegate offers Cycles' shadow catcher and shadow catcher matte passes as AOVs, so a caught shadow can be shown and composited; check what the combined pass does with a catcher object.
+  - verify: a Cycles render with a caustics light and a caster/receiver pair differs from the same scene without the light toggle; the shadow-catcher AOV of a plane catching a sphere's shadow is non-empty under the sphere.
   - size: L
 
 ## Phase 568.3: The node
@@ -115,3 +154,4 @@ What the delegates read today, found in their sources: hdMoonray turns `primvars
 - 2026-11-24 — **Per-prim subdivision primvars stay in this milestone (user):** `cycles:dicing_rate`, `cycles:max_level`, `moonray:mesh_resolution`, `moonray:adaptive_error` are authored by this node, not handed to M494 - Delegate Subdivision (doing). M494 owns the global toggle and settings and the delegates' reading of the names; the dependency on M494 stays because both change the Cycles fork and its image pin, so this milestone rebases on M494's fork commits first.
 - 2026-11-24 — **Cycles per-object primvar patch accepted (user):** the Cycles delegate fork reads `cycles:object:*` primvars (M568.P2.T1).
 - 2026-12-19 — **Moved to F26 - MaterialX Rendering** (user): F26's round-3 UAT asked for renderer-specific per-object settings, MoonRay's in particular, and the user chose to land this node in F26 before its next UAT instead of filing a duplicate member. It merges into feature/f26-materialx-rendering. M494 - Delegate Subdivision is already on main and on the F26 branch. It shares the M948 - Renderer Material Settings Node pattern (renderer-namespaced attributes, AuthoredKnobSet toggles); keep the two nodes' knob naming and docs consistent.
+- 2026-12-19 — **The P1 audit's open calls** (user): Caustics gets the light side as well: a USDLight Cycles Caustics toggle and the fork reading it (P2.T2). Shadow Catcher gets Cycles' shadow catcher passes as AOVs (P2.T2), so the caught shadow renders. Holdout and Shadow Catcher on MoonRay are researched inside M568 before the node is built (P1.T2), not left as a follow-up.

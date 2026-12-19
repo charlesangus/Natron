@@ -381,7 +381,8 @@ public:
 
     /// Records that the named take of an image has files up to latestVersion: adds the row, or
     /// sets latest_version of the existing one and leaves its rating, pick and label. The main
-    /// take is the row with an empty name. dropThumbnails also clears the take's cached thumbnails in the same
+    /// take is the row with an empty name. latest_mtime is set from the files beside the image as
+    /// rescan sets it, so a later rescan sees the take as unchanged. dropThumbnails also clears the take's cached thumbnails in the same
     /// transaction. Notifies one eImage change of eFieldTakes for the image.
     /// *takeId, when given, receives the row's id.
     std::string setTakeLatestVersion(std::int64_t imageId, const std::string& takeName, int latestVersion, std::int64_t* takeId = nullptr, bool dropThumbnails = false);
@@ -639,6 +640,8 @@ public:
     std::string collectionAncestors(std::int64_t id, std::vector<std::int64_t>* ancestors, bool* found);
 
 private:
+    friend class PhotoImport;
+
     struct KeywordLinker;
 
     /// The condition selecting the images of a collection scope; appends to unknown the keyword
@@ -671,6 +674,11 @@ private:
     /// catalog folder path). Counts into out and appends the ids of the images that changed.
     std::string syncTakes(const std::vector<std::string>& listedRoots, const std::set<std::string>& listedFolders, const std::map<std::string, std::vector<std::string>>& projectFilesByFolder, RescanResult& out,
                           std::vector<std::int64_t>* changed);
+
+    /// The take step of an import, under the hold the import already has: syncTakes over each of
+    /// folders (canonical catalog folder paths) alone, not its subfolders, with the project files
+    /// listed in it now. A folder that cannot be listed is left alone and reported in out.problems.
+    std::string syncFolderTakes(const std::set<std::string>& folders, RescanResult& out);
 
     /// A prepared statement that finalizes itself. The first failure is kept in error().
     class Statement {

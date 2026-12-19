@@ -670,6 +670,40 @@ TEST_F(PhotoImportTest, RescanKeepsTakesOfAFolderItCouldNotList)
     EXPECT_EQ(std::vector<std::string>({ "b.jpg" }), column("SELECT i.filename FROM takes t JOIN images i ON i.id = t.image_id"));
 }
 
+TEST_F(PhotoImportTest, ImportRecordsTheTakesBesideTheImportedImages)
+{
+    makeJpeg("src/a.jpg");
+    makeJpeg("src/sub/b.jpg");
+    makeJpeg("other/c.jpg");
+    const std::string src = std::filesystem::canonical(_dir / "src").string();
+    auto touch = [](const std::string& path) { std::ofstream(path, std::ios::binary) << "x"; };
+    touch(src + "/a.jpg.v001.ntpz");
+    touch(src + "/a.jpg.v002.ntpz");
+    touch(src + "/a.jpg.alt.v001.ntpz");
+    touch(src + "/sub/b.jpg.v003.ntpz");
+    touch((_dir / "other/c.jpg.v001.ntpz").string());
+    const char* takesSql = "SELECT i.filename || '/' || t.name || ':' || t.latest_version FROM takes t JOIN images i ON i.id = t.image_id ORDER BY i.filename, t.name";
+
+    PhotoImportOptions options;
+    options.sources = { (_dir / "src").string() };
+    const PhotoImportResult imported = runImport(options);
+    ASSERT_EQ("", imported.error);
+    EXPECT_EQ(2u, imported.added);
+    EXPECT_TRUE(imported.problems.empty());
+    EXPECT_EQ(std::vector<std::string>({ "a.jpg/:2", "a.jpg/alt:1", "b.jpg/:3" }), column(takesSql));
+
+    PhotoCatalog catalog;
+    ASSERT_EQ("", catalog.open(_path));
+    PhotoCatalog::RescanResult result;
+    ASSERT_EQ("", catalog.rescan({ src }, &result));
+    EXPECT_EQ(0u, result.takesAdded + result.takesUpdated + result.takesRemoved) << "the import recorded the takes as a rescan does";
+    catalog.close();
+
+    touch(src + "/a.jpg.v003.ntpz");
+    ASSERT_EQ("", runImport(options).error);
+    EXPECT_EQ(std::vector<std::string>({ "a.jpg/:3", "a.jpg/alt:1", "b.jpg/:3" }), column(takesSql)) << "importing a folder again syncs its takes";
+}
+
 TEST_F(PhotoImportTest, RelocateFolderFollowsAMovedTreeIncludingSubfolders)
 {
     makeJpeg("old/a.jpg");

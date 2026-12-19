@@ -485,6 +485,7 @@ PhotoImport::runLeased(const ProgressCallback& progress)
     std::size_t addedInBatch = 0;
     std::vector<std::string> batchCopies;
     std::map<std::string, std::string> canonicalTargets;
+    std::set<std::string> imageFolders;
 
     auto failBatch = [&](const std::string& error) {
         writer.rollback();
@@ -522,6 +523,7 @@ PhotoImport::runLeased(const ProgressCallback& progress)
         struct stat st;
         if (present) {
             ++result.alreadyInCatalog;
+            imageFolders.insert(source.folder);
         } else if (::stat(path.c_str(), &st) != 0) {
             result.problems.push_back(path + ": cannot read the file");
         } else {
@@ -617,6 +619,7 @@ PhotoImport::runLeased(const ProgressCallback& progress)
                 } else {
                     ++result.alreadyInCatalog;
                 }
+                imageFolders.insert(record.folder);
             }
         }
 
@@ -643,6 +646,14 @@ PhotoImport::runLeased(const ProgressCallback& progress)
         const std::string error = writer.commit();
         if (!error.empty()) {
             failBatch(error);
+        }
+    }
+    if (result.error.empty() && _options.syncTakes && !imageFolders.empty()) {
+        PhotoCatalog::RescanResult takes;
+        const std::string error = _catalog.syncFolderTakes(imageFolders, takes);
+        result.problems.insert(result.problems.end(), takes.problems.begin(), takes.problems.end());
+        if (!error.empty()) {
+            result.problems.push_back(error);
         }
     }
     return result;

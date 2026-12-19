@@ -4,7 +4,7 @@ Usage, from the repository root:
   GUI_TEST_TIMEOUT=900 Tests/gui/run-gui-test.sh Tests/gui/photo_library_background_thumbnails.py
 
 Builds IMAGE_COUNT small JPEGs of distinct colours, each with its own take file, opens a catalog,
-imports them and rescans, with the grid never scrolled. Asserts:
+imports them (which records their takes) and rescans, with the grid never scrolled. Asserts:
   - with the option on, every take gets a rendered thumbnail while "Thumbnails: N left" counts down,
     and tiles that were never on screen show their image's colour as soon as they are scrolled to;
   - the event loop has no gap over MAX_GAP_MS while that fill runs, nor during a timer-driven scroll
@@ -486,7 +486,20 @@ try:
         yield from gt.run_modal(import_photos, "PhotoImportDialog",
                                 lambda d: d.findChild(QListWidget, "photoImportSources").addItem(big_folder),
                                 timeout_s=60.0)
-        ok = yield ("until", lambda: find_worker() is not None and find_worker()[1] == "R", FILL_START_TIMEOUT_S)
+
+        def big_takes():
+            return sum(int(model.data(model.index(r, 0), ROLE_BASE + 10) or 0) for r in range(model.rowCount())
+                       if str(model.data(model.index(r, 0), FILE_NAME_ROLE)) == "big.jpg")
+
+        ok = yield ("until", lambda: (panel.property("natronPhotoLibraryRows") or 0) > IMAGE_COUNT and idle(), IMPORT_TIMEOUT_S)
+        require(ok, "the big image is imported (%r rows)" % panel.property("natronPhotoLibraryRows"))
+        require(big_takes() > 0, "the import finds the big image's take")
+
+        def worker_state():
+            found = find_worker()
+            return found[1] if found is not None else None
+
+        ok = yield ("until", lambda: worker_state() == "R", FILL_START_TIMEOUT_S)
         require(ok, "the child is rendering the big take before the viewer renders (%r)" % (find_worker(),))
         require(viewer.connectInput(0, blur), "wire the Blur to the Viewer")
         seen_stopped = False

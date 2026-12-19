@@ -54,6 +54,9 @@ struct PhotoImportOptions {
     std::string dateTemplate = "{YYYY}/{YYYY}-{MM}-{DD}";
     /// Images per transaction.
     int batchSize = 500;
+    /// Once the images are in, bring the take rows of every folder that holds an imported image
+    /// in line with the take project files in it, as a rescan does.
+    bool syncTakes = true;
 };
 
 struct PhotoImportProgress {
@@ -73,7 +76,7 @@ struct PhotoImportResult {
     /// A failure that stopped the import; the batch in progress was rolled back.
     std::string error;
     /// "path: message" for each file that was skipped, and each whose metadata could not be read
-    /// (it is still added, with empty metadata).
+    /// (it is still added, with empty metadata); also why the takes of a folder were not synced.
     std::vector<std::string> problems;
 };
 

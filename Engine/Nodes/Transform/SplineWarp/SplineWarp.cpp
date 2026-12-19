@@ -1694,6 +1694,32 @@ SplineWarp::getSourceBounds(double time,
     return rod;
 }
 
+RectI
+SplineWarp::getUVDomain(double time,
+                        ViewIdx view,
+                        const RenderScale& scale)
+{
+    RectI domain;
+    EffectInstancePtr source = getInput(kSplineWarpInputSource);
+    const NodeMetadataConstPtr sourceMetadata = source ? source->getRenderMetadata(time, view) : NodeMetadataConstPtr();
+    const RectI format = sourceMetadata ? sourceMetadata->getOutputFormat() : RectI();
+    const OfxPointD s = scale.toOfxPointD();
+
+    if (!format.isNull()) {
+        domain.x1 = (int)std::floor(format.x1 * s.x);
+        domain.y1 = (int)std::floor(format.y1 * s.y);
+        domain.x2 = (int)std::ceil(format.x2 * s.x);
+        domain.y2 = (int)std::ceil(format.y2 * s.y);
+    } else if (sourceMetadata) {
+        const RectD rod = getSourceBounds(time, view);
+        if (!rod.isNull()) {
+            domain = rod.toPixelEnclosing(scale, sourceMetadata->getPixelAspectRatio(-1));
+        }
+    }
+
+    return domain;
+}
+
 std::shared_ptr<const SplineWarpSampleSet>
 SplineWarp::sampleWarp(double time,
                        const Settings& settings)
@@ -2731,25 +2757,7 @@ SplineWarp::renderOp(const RenderActionArgs& args,
         anyMaskPlane = anyMaskPlane || planes[p]->maskPlane;
         anyUVPlane = anyUVPlane || (planes[p]->dataKind == eDataPlaneUV);
     }
-    // The UVs are normalised to the domain an STMap over the Source maps them back into: the
-    // Source's format at the render scale, or its region of definition without a format.
-    RectI uvDomain;
-    if (anyUVPlane) {
-        EffectInstancePtr source = getInput(kSplineWarpInputSource);
-        const NodeMetadataConstPtr sourceMetadata = source ? source->getRenderMetadata(args.time, args.view) : NodeMetadataConstPtr();
-        const RectI format = sourceMetadata ? sourceMetadata->getOutputFormat() : RectI();
-        if (!format.isNull()) {
-            uvDomain.x1 = (int)std::floor(format.x1 * s.x);
-            uvDomain.y1 = (int)std::floor(format.y1 * s.y);
-            uvDomain.x2 = (int)std::ceil(format.x2 * s.x);
-            uvDomain.y2 = (int)std::ceil(format.y2 * s.y);
-        } else if (sourceMetadata) {
-            const RectD rod = getSourceBounds(args.time, args.view);
-            if (!rod.isNull()) {
-                uvDomain = rod.toPixelEnclosing(args.mappedScale, sourceMetadata->getPixelAspectRatio(-1));
-            }
-        }
-    }
+    const RectI uvDomain = anyUVPlane ? getUVDomain(args.time, args.view, args.mappedScale) : RectI();
     SplineWarpCookieMaskConstPtr cookie;
     if (anyMaskPlane) {
         cookie = computeCookieMask(args.time, settings, args.mappedScale, par);
@@ -3084,20 +3092,26 @@ bool
 SplineWarp::canRenderOpOnGpu(const GpuQuery& query) const
 {
 #ifdef NATRON_HAVE_GPU
-    // The kernel writes no data plane, so a render asking for one stays on the CPU.
-    if (isDataPlane(query.plane, query.time, query.view)) {
-        return false;
-    }
-    const StagePlan plan = resolveGpuPlan(query);
-    if ((query.bitDepth != eImageBitDepthFloat) || !canRunStagesGpu(plan, query)) {
-        return false;
+    const bool dataPlane = isDataPlane(query.plane, query.time, query.view);
+    // A data plane reads no Source and is neither divided, masked nor mixed, so only the plane's
+    // own shape and the Map limit it.
+    StagePlan plan;
+    if (dataPlane) {
+        if ((query.bitDepth != eImageBitDepthFloat) || (query.nComps < 1) || (query.nComps > 4)) {
+            return false;
+        }
+    } else {
+        plan = resolveGpuPlan(query);
+        if ((query.bitDepth != eImageBitDepthFloat) || !canRunStagesGpu(plan, query)) {
+            return false;
+        }
     }
     ImageLayerDesc mapLayer;
     int mapChannel = -1;
     if (!resolveWarpGpuMapChannel(*this, _map, kSplineWarpInputMap, query.time, query.view, &mapLayer, &mapChannel)) {
         return false;
     }
-    if (!query.hasConcatenatedInput) {
+    if (dataPlane || !query.hasConcatenatedInput) {
         return true;
     }
     // The finishing stages would blend against the Source upstream of the concatenated nodes,
@@ -3153,8 +3167,12 @@ SplineWarp::readsGpuInput(int inputNb,
 
         return resolveWarpGpuMapChannel(*this, _map, kSplineWarpInputMap, time, view, &layer, &channel) && (channel >= 0);
     }
+    // A data plane is neither sampled from the Source nor masked.
+    if (isDataPlane(plane, time, view)) {
+        return false;
+    }
 
-    return (inputNb != kSplineWarpInputSource) || (!isOutputMaskPlane(plane, time, view) && !isDataPlane(plane, time, view));
+    return (inputNb != kSplineWarpInputSource) || !isOutputMaskPlane(plane, time, view);
 }
 
 RectI
@@ -3199,8 +3217,18 @@ SplineWarp::renderOpGpu(const GpuRenderArgs& args)
 
     gpu::GpuRecordContext& ctx = args.context;
     const bool maskPlane = isOutputMaskPlane(query.plane, query.time, query.view);
+    const DataPlaneEnum dataKind = getDataPlaneKind(query.plane, query.time, query.view);
+    const bool dataPlane = dataKind != eDataPlaneNone;
     const bool crop = !settings.cropFormat.isNull();
     const RectI formatPixels = crop ? settings.cropFormat.toPixelEnclosing(query.mappedScale, par) : RectI();
+    if (dataPlane) {
+        const bool uv = dataKind == eDataPlaneUV;
+        const RectI uvDomain = uv ? getUVDomain(query.time, query.view, query.mappedScale) : RectI();
+        const bool blackCrop = crop && ((settings.edgeMode == EdgeMode::Black) || formatPixels.isNull());
+        // The coordinates are written whatever the filter, which only a sample would apply.
+        params.flags &= ~kSplineWarpGpuJacobian;
+        setSplineWarpGpuData(uv, uvDomain, crop, formatPixels, blackCrop, s.x, s.y, &params);
+    }
     SplineWarpCookieMaskConstPtr cookie;
     if (maskPlane) {
         cookie = computeCookieMask(query.time, settings, query.mappedScale, par);
@@ -3226,11 +3254,18 @@ SplineWarp::renderOpGpu(const GpuRenderArgs& args)
     StagePlan plan = resolveGpuPlan(query);
     // The output reaches past the Source, where the blend reads it as the CPU does.
     plan.blendSourceFollowsEdgeMode = true;
+    if (dataPlane) {
+        // Every channel is written as computed: no Source to divide by or blend with, no mask, no mix.
+        plan.sourceInput = -1;
+        plan.applyMask = false;
+        plan.mix = 1.;
+        plan.processChannels.set();
+    }
     GpuRenderArgs cropped = args;
     const int sourceInput = plan.sourceInput;
-    // The cookie mask plane never reads the Source.
-    const GpuInputChain* chain = maskPlane ? nullptr : args.chainOf(sourceInput);
-    if (!maskPlane && !chain && query.concatenatedStepsOf(sourceInput)) {
+    // The cookie mask plane and the data planes never read the Source.
+    const GpuInputChain* chain = (maskPlane || dataPlane) ? nullptr : args.chainOf(sourceInput);
+    if (!maskPlane && !dataPlane && !chain && query.concatenatedStepsOf(sourceInput)) {
         return eStatusFailed;
     }
     GpuImageView sampleView;
@@ -3258,7 +3293,7 @@ SplineWarp::renderOpGpu(const GpuRenderArgs& args)
 
     GpuImageView fieldView;
     GpuImageView chainView;
-    if (params.flags & kSplineWarpGpuSample) {
+    if ((params.flags & kSplineWarpGpuSample) || dataPlane) {
         std::vector<TimedWarp> warps;
         computeShutterWarps(query.time, query.view, settings, &warps);
         const bool subFrames = warps.size() > 1;

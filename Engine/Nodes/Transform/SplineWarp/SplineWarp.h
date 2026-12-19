@@ -529,6 +529,11 @@ private:
     // The Source's region of definition at full scale, null without a Source or when it fails.
     RectD getSourceBounds(double time, ViewIdx view);
 
+    // The rect the UV data plane spans from 0 to 1, in pixels at scale: the domain an STMap over
+    // the Source maps the UVs back into, the Source's format or, without one, its region of
+    // definition. Null without a Source.
+    RectI getUVDomain(double time, ViewIdx view, const RenderScale& scale);
+
     /**
      * @brief The warps a render at time averages, as getRenderTimes() gives their times. False
      * when the node has no SplineWarp curve context.

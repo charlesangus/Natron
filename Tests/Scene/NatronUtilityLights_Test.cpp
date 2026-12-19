@@ -75,7 +75,7 @@
 #include "Engine/Gpu/GpuRuntime.h"
 #include "Engine/GpuContext.h"
 #include "Gpu/GpuTestDevice.h"
-#include "Gpu/GpuTestSelector.h"
+#include "UtilityGpuRuntime.h"
 #endif
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -396,53 +396,6 @@ profileCandela(double thetaDegrees)
 
     return 60. - 40. * (thetaDegrees - 45.) / 45.;
 }
-
-#ifdef NATRON_HAVE_GPU
-// Puts a GPU context of the test's own in the application's place while it lives, able to pick a
-// CPU-type device. Must outlive every LitRender of the test.
-class LightsGpuRuntime {
-public:
-    LightsGpuRuntime()
-    {
-        GpuContextOptions options;
-        std::shared_ptr<std::string> logged = std::make_shared<std::string>();
-
-        options.mode = GpuResolvedMode::Force;
-        options.device = gputest::cpuFallbackSelector();
-        options.infoLog = [logged](const std::string& line) {
-            *logged = line;
-        };
-
-        std::unique_ptr<GpuContext> own(new GpuContext(options));
-
-        if (!own->waitForInit(std::chrono::seconds(60)) || !own->isAvailable()) {
-            unavailable = logged->empty() ? std::string("the GPU context did not come up") : *logged;
-
-            return;
-        }
-        _saved = appPTR->swapGpuContextForTests(std::move(own));
-        _swapped = true;
-    }
-
-    ~LightsGpuRuntime()
-    {
-        if (_swapped) {
-            appPTR->swapGpuContextForTests(std::move(_saved));
-        }
-    }
-
-    std::string missingSupport() const
-    {
-        return WavefrontGpu::missingSupport(*appPTR->getGpuContext()->runtime());
-    }
-
-    std::string unavailable;
-
-private:
-    std::unique_ptr<GpuContext> _saved;
-    bool _swapped = false;
-};
-#endif // NATRON_HAVE_GPU
 
 // A cube of side 2 two to four units over the ground, under a sun 45 degrees off overhead towards +X.
 // Its shadow falls on x in [-5, -1], y in [-1, 1], and the camera sees past the cube onto it there.
@@ -1270,7 +1223,7 @@ TEST(NatronUtilityLights, ALightLinkedToOneNativeInstanceLightsOnlyThatInstance)
 #ifdef NATRON_HAVE_GPU
 TEST(NatronUtilityLights, GpuShadowsAndLightsAsTheCpuDoes)
 {
-    LightsGpuRuntime runtime;
+    UtilityGpuRuntime runtime;
 
     GPUTEST_DEVICE_OR_SKIP(runtime.unavailable.empty(), runtime.unavailable);
 
@@ -1305,7 +1258,7 @@ TEST(NatronUtilityLights, GpuShadowsAndLightsAsTheCpuDoes)
 
 TEST(NatronUtilityLights, GpuHonoursShadowLinksAsTheCpuDoes)
 {
-    LightsGpuRuntime runtime;
+    UtilityGpuRuntime runtime;
 
     GPUTEST_DEVICE_OR_SKIP(runtime.unavailable.empty(), runtime.unavailable);
 
@@ -1338,7 +1291,7 @@ TEST(NatronUtilityLights, GpuHonoursShadowLinksAsTheCpuDoes)
 }
 TEST(NatronUtilityLights, GpuLightsMaterialsFocusAndTheDomeAsTheCpuDoes)
 {
-    LightsGpuRuntime runtime;
+    UtilityGpuRuntime runtime;
 
     GPUTEST_DEVICE_OR_SKIP(runtime.unavailable.empty(), runtime.unavailable);
 
@@ -1384,7 +1337,7 @@ TEST(NatronUtilityLights, GpuLightsMaterialsFocusAndTheDomeAsTheCpuDoes)
 
 TEST(NatronUtilityLights, GpuHidesTheDomeFromTheCameraAsTheCpuDoes)
 {
-    LightsGpuRuntime runtime;
+    UtilityGpuRuntime runtime;
 
     GPUTEST_DEVICE_OR_SKIP(runtime.unavailable.empty(), runtime.unavailable);
 
@@ -1426,7 +1379,7 @@ TEST(NatronUtilityLights, GpuHidesTheDomeFromTheCameraAsTheCpuDoes)
 
 TEST(NatronUtilityLights, GpuSeesAndLightsThroughCutoutsAsTheCpuDoes)
 {
-    LightsGpuRuntime runtime;
+    UtilityGpuRuntime runtime;
 
     GPUTEST_DEVICE_OR_SKIP(runtime.unavailable.empty(), runtime.unavailable);
 
@@ -1466,7 +1419,7 @@ TEST(NatronUtilityLights, GpuSeesAndLightsThroughCutoutsAsTheCpuDoes)
 
 TEST(NatronUtilityLights, GpuMaxCutoutsLimitsTheStackAsTheCpuDoes)
 {
-    LightsGpuRuntime runtime;
+    UtilityGpuRuntime runtime;
 
     GPUTEST_DEVICE_OR_SKIP(runtime.unavailable.empty(), runtime.unavailable);
 

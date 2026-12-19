@@ -50,6 +50,8 @@ MAX_SCROLL_S = 60.0
 ENOUGH_RENDERED = 10
 OFF_QUIET_MS = 4000
 VIEWER_TIMEOUT_S = 40.0
+BIG_TAKE_BLUR = 300.0
+VIEWER_BLUR = 100.0
 WIGGLE_EVERY_TICKS = 5
 EDIT_DARK = 0.1
 EDIT_LIGHT = 0.5
@@ -464,17 +466,28 @@ try:
         bar.setValue(0)
 
         gt.section("the child stops while a viewer renders")
+        # The renderer only stops a child whose job outlives its first viewer check, and starts no job
+        # while a viewer renders, so the stop needs a job that is already running and runs for seconds:
+        # the big image blurred at full size, rendered from a take of its own.
+        ok = yield ("until", lambda: remaining() == 0 and idle(), FILL_TIMEOUT_S)
+        require(ok, "the earlier background work is done (%r)" % status.text())
         big_read = hold(app.createReader(big_image))
         blur = hold(app.createNode("Blur"))
         require(big_read is not None and blur is not None, "create the big Read and a Blur", gt.plugin_problem("Blur"))
         require(blur.connectInput(0, big_read), "wire the big Read to the Blur")
         size = hold(blur.getParam("size"))
         require(size is not None, "the Blur has a size")
+        size.set(BIG_TAKE_BLUR, BIG_TAKE_BLUR)
+        output.disconnectInput(0)
+        require(output.connectInput(0, blur), "wire the Blur to the RenderOutput")
+        require(app.saveProjectAs(big_image + ".v001.ntpz"), "save the big image's take")
         viewer = hold(app.getNode("Viewer1") or app.createNode("Viewer"))
         require(viewer is not None, "the project has a Viewer")
-        regenerate.trigger()
-        ok = yield ("until", lambda: find_worker() is not None, FILL_START_TIMEOUT_S)
-        require(ok, "the child is working before the viewer renders")
+        yield from gt.run_modal(import_photos, "PhotoImportDialog",
+                                lambda d: d.findChild(QListWidget, "photoImportSources").addItem(big_folder),
+                                timeout_s=60.0)
+        ok = yield ("until", lambda: find_worker() is not None and find_worker()[1] == "R", FILL_START_TIMEOUT_S)
+        require(ok, "the child is rendering the big take before the viewer renders (%r)" % (find_worker(),))
         require(viewer.connectInput(0, blur), "wire the Blur to the Viewer")
         seen_stopped = False
         ticks = 0
@@ -483,7 +496,8 @@ try:
         while time.time() - start < VIEWER_TIMEOUT_S:
             if ticks % WIGGLE_EVERY_TICKS == 0:
                 wiggle += 1
-                value = 100.0 + 150.0 * (wiggle % 2)
+                # A size never used before, so the viewer renders rather than showing a cached frame.
+                value = VIEWER_BLUR + 0.5 * wiggle
                 size.set(value, value)
             ticks += 1
             found = find_worker()

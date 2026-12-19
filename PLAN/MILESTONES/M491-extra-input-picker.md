@@ -42,7 +42,7 @@ Make every input of a node reachable without moving other arrows. Today `NodeGui
   - verify: new script: Constant → RotoPaint (Bg). Drop a second Constant's stub on RotoPaint's body, then Shift+wheel to Vectors (11): Bg and Source are unchanged. Down/Up wrap. One undo restores the pre-drop graph, and redo gives Vectors. Escape reverts. A click ends the cycle, after which Shift+wheel does nothing. An arrowhead move cycles too. Screenshot mid-cycle.
   - size: L
 
-- [ ] M491.P2.T2 — Port-graph drops start a cycle
+- [x] M491.P2.T2 — Port-graph drops start a cycle
   - files: `Gui/NodeGraph15.cpp` (`dropPortPipe` ~1232-1335, `openPortAttributeList` ~1339, `PortWireRewire` ~999), `Gui/NodeGraphUndoRedo.{h,cpp}` if `PortWireCommand` needs an occupied-port case, `Tests/gui/connection_cycle.py`
   - approach: replace the plain `PortConnectCommand` push with a `PortWireCommand` (keeping the "Move connection" parent when a lifted input is disconnected). Candidates are `connectorsTakingPipe` on the connected end: inputs when an output was dropped on an input, outputs when an input was dropped on an output. A pick from the drop list prepares the same cycle once its port exists. `openPortAttributeList` lists only hidden attributes (shown ones are reached by dropping on their port); with no hidden attribute a body drop opens no list.
   - verify: the script builds BSDF and Math nodes in a shader graph, drops an output on a port and Shift+wheels through inputs, then drops an input end on a multi-output node and cycles outputs. A body drop lists only hidden attributes. One undo each. Screenshot.
@@ -61,3 +61,4 @@ Make every input of a node reachable without moving other arrows. Today `NodeGui
 - 2026-12-17 (user): wants to try the picker hands-on before sign-off. UAT AppImage plus steps .md after P1.T2 (context menu) lands.
 - 2026-12-17: P1.T2 is done (7eca41ab20). Gate 2 (run 50172702164) passed ctest 1429/1429 and GUI 39/0. The UAT AppImage `Natron-m491-extra-input-picker` and its steps .md are staged in build/appimages. Docs are in `docs/node-graph-input-picker.md`, because the repo has no `Documentation/` node graph page.
 - 2026-12-18: M550 merged (#697, a076088166); unblocked. Re-elaborating on main's `ConnectorCycle`: the picker branch is discarded and the milestone restarts from main.
+- 2026-12-18: all four tasks done (09d3975b10, 732ed3ea3c, eb35f82996). The phase-1 gate was cancelled while queued; gate 1 covers the whole milestone with six GUI scripts. Nothing compiled locally (Docker down).

@@ -266,22 +266,31 @@ MapInput::createSizeAtBlackKnob(KnobHolder* holder,
 void
 MapInput::createKnobs(KnobHolder* holder,
                       const KnobPagePtr& page,
-                      const MapKnobHints& hints)
+                      const MapKnobHints& hints,
+                      const KnobGroupPtr& group)
 {
+    const auto add = [&](const KnobIPtr& knob) {
+        if (group) {
+            group->addKnob(knob);
+        } else {
+            page->addKnob(knob);
+        }
+    };
+
     KnobChannelSelectPtr channel = AppManager::createKnob<KnobChannelSelect>(holder, EffectInstance::tr("Map Channel"));
     channel->setName(kMapInputParamChannel);
     channel->setAnimationEnabled(false);
     channel->setDefaultValue(channel->encode(std::string(kNatronColorViewRGBA) + ".A"));
     channel->setHintToolTip(EffectInstance::tr("The channel of the Map input, in any of its layers, that scales the effect per "
                                                "pixel. A channel the input does not have, or None, reads 0."));
-    page->addKnob(channel);
+    add(channel);
     _channel = channel;
 
     KnobBoolPtr invert = AppManager::createKnob<KnobBool>(holder, EffectInstance::tr("Invert Map"));
     invert->setName(kMapInputParamInvert);
     invert->setDefaultValue(false);
     invert->setHintToolTip(EffectInstance::tr("Use 1 - Map before Map Gamma and Map Response apply."));
-    page->addKnob(invert);
+    add(invert);
     _invert = invert;
 
     KnobChoicePtr response = AppManager::createKnob<KnobChoice>(holder, EffectInstance::tr("Map Response"));
@@ -297,7 +306,7 @@ MapInput::createKnobs(KnobHolder* holder,
     }
     response->setDefaultValue(0);
     response->setAddNewLine(false);
-    page->addKnob(response);
+    add(response);
     _response = response;
 
     KnobDoublePtr gamma = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Map Gamma"));
@@ -307,7 +316,7 @@ MapInput::createKnobs(KnobHolder* holder,
     gamma->setDisplayMinimum(0.2);
     gamma->setDisplayMaximum(5.);
     gamma->setHintToolTip(EffectInstance::tr(hints.gamma));
-    page->addKnob(gamma);
+    add(gamma);
     _gamma = gamma;
 } // MapInput::createKnobs
 

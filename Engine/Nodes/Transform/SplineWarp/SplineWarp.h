@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Nodes/Filter/MapInput.h"
 #include "Engine/Nodes/Image/FilterKnobs.h"
 #include "Engine/Nodes/Image/Resampler.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
@@ -83,6 +84,7 @@
 #define kSplineWarpInputSource 0
 #define kSplineWarpInputMask 1
 #define kSplineWarpInputVectors 2
+#define kSplineWarpInputMap 3
 
 NATRON_NAMESPACE_ENTER
 
@@ -90,6 +92,7 @@ inline constexpr InputSpec kSplineWarpInputs[] = {
     InputSpec { .label = "Source" },
     InputSpec { .label = "Mask", .role = InputRole::Mask, .optional = true },
     InputSpec { .label = kVectorFollowInputLabel, .role = InputRole::Aux, .optional = true },
+    kMapInputSpec,
 };
 
 inline constexpr NodeSpec kSplineWarpNodeSpec = {
@@ -102,7 +105,9 @@ inline constexpr NodeSpec kSplineWarpNodeSpec = {
                    "destination toward its source, so at 0 the link holds its source curve in place.\n"
                    "With boundary curves, nothing outside every boundary's feather moves, and the warp eases out "
                    "between a boundary's curve and its feather.\n"
-                   "Curves neither linked nor boundaries are ignored.",
+                   "Curves neither linked nor boundaries are ignored.\n"
+                   "The optional Map scales the warp per pixel: where it is 0 the Source is left in place, where it "
+                   "is 1 the warp applies whole.",
     .grouping = PLUGIN_GROUP_TRANSFORM,
     .majorVersion = PLUGIN_MAJOR_NATRON_SPLINEWARP,
     .minorVersion = 0,
@@ -168,9 +173,9 @@ public:
     }
 
     /**
-     * @brief Offers the field on the Source unless the output is masked, mixed, limited to some
-     * channels, produces the outputMask layer, or averages motion-blur sub-frames: a consumer
-     * sampling through the field alone would render none of those.
+     * @brief Offers the field on the Source unless the Map is connected, or the output is masked,
+     * mixed, limited to some channels, produces the outputMask layer, or averages motion-blur
+     * sub-frames: a consumer sampling through the field alone would render none of those.
      **/
     virtual bool canOfferInverseWarp(double time,
                                      ViewIdx view,
@@ -348,7 +353,10 @@ private:
     /**
      * @brief The Source over the box holding the sources of the render window's pixels, grown by
      * the filter's support and clipped to the Source's region of definition. The mask keeps the
-     * render window.
+     * render window. With the Map connected, the Source is read over its whole region of
+     * definition, clipped to the crop format, since the Map's gradient widens the filter
+     * footprint without bound, and the Map over the render window grown by one pixel, for that
+     * gradient.
      **/
     virtual void getRegionsOfInterest(double time,
                                       const RenderScale& scale,
@@ -356,6 +364,11 @@ private:
                                       const RectD& renderWindow,
                                       ViewIdx view,
                                       RoIMap* ret) OVERRIDE FINAL;
+
+    virtual bool getInputLayersRead(int inputNb,
+                                    double time,
+                                    ViewIdx view,
+                                    std::list<ImageLayerDesc>* layers) OVERRIDE FINAL;
 
     /**
      * @brief The frames StagedImageEffect::getFramesNeeded() lists, without the Vectors input,
@@ -381,20 +394,21 @@ private:
                                 unsigned int mipmapLevel) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
-     * @brief Accepts what the stages accept in float, unless the Source comes through a
-     * concatenated upstream transform, whose matrix the GPU path is not handed.
+     * @brief Accepts what the stages accept in float, unless the Map's channel resolves to a
+     * layer of more than four channels, or the Source comes through concatenated nodes the GPU
+     * chain cannot map, under a mask, mix or channel limit, or, past a matrix, with motion blur.
      **/
     virtual bool canRenderOpOnGpu(const GpuQuery& query) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
      * @brief Builds the field over args.outputRect on the CPU, uploads it and samples the Source
-     * through it with splinewarp.slang. Fails, so the region renders on the CPU, for a field larger
-     * than a dispatch can bind.
+     * through it with splinewarp.slang, the Map's view bound for the kernel to scale the field by.
+     * Fails, so the region renders on the CPU, for a field larger than a dispatch can bind.
      **/
     virtual StatusEnum renderOpGpu(const GpuRenderArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
-    // The outputMask plane is made from the cookie cutters alone, and only the follow tools read
-    // the Vectors input.
+    // The outputMask plane is made from the cookie cutters alone, only the follow tools read the
+    // Vectors input, and the Map is read only while its channel resolves.
     virtual bool readsGpuInput(int inputNb,
                                const ImageLayerDesc& plane,
                                double time,
@@ -407,7 +421,8 @@ private:
                                     ImageLayerDesc* layer) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
-     * @brief For the Source, the region getRegionsOfInterest() names, in the Source's pixels.
+     * @brief For the Source, the region getRegionsOfInterest() names, in the Source's pixels;
+     * for the Map, outputRect grown by one pixel, for its gradient.
      **/
     virtual RectI getOpGpuInputRoI(int inputNb,
                                    double time,
@@ -531,6 +546,7 @@ private:
     // The layer refreshOutputMaskLayer() last saw produced, empty for none. Main thread only.
     std::string _outputMaskLayer;
     KnobBoolWPtr _cropToFormat;
+    MapInput _map;
     // While syncAmountKnobs() sets the amount knobs, which must not write back.
     bool _syncingAmounts;
     // While syncTransformKnobs() or autoKeyTransformKnob() set the transform knobs.

@@ -58,8 +58,10 @@
 #include "Engine/Nodes/Image/ResampleExecutor.h"
 #include "Engine/Nodes/Image/StagePlan.h"
 #include "Engine/Nodes/Image/TransformMath.h"
+#include "Engine/Nodes/KnobReader.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarpContext.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarpGpu.h"
+#include "Engine/Nodes/Transform/WarpGpu.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
@@ -102,6 +104,65 @@ mergePoint(RectD* r,
     } else {
         r->merge(x, y, x, y);
     }
+}
+
+// Scales the displacement of the pixels x1 to x1 + n - 1 of row y by the Map value m:
+// s' = c + m (s - c), with c the pixel centre, and, by the product rule, J' = I + m (J - I) +
+// (s - c) (grad m)^T, the gradient from central differences, which reads one pixel past the row.
+// A pixel at m = 1 with no gradient keeps its floats untouched, so a white Map is bit-exact with no
+// Map; one at m = 0 lands exactly on its centre, which the left-in-place copy recognises. A chained
+// row's doubles are scaled without rounding to float, as the chain maps them.
+template <typename T>
+void
+scaleRowByMap(const MapPlane& map,
+              int x1,
+              int y,
+              int n,
+              T* sx,
+              T* sy,
+              T* jacobian)
+{
+    const double cy = (double)y + 0.5;
+
+    for (int i = 0; i < n; ++i) {
+        const int x = x1 + i;
+        const float m = map.at(x, y);
+        const double gx = 0.5 * ((double)map.at(x + 1, y) - (double)map.at(x - 1, y));
+        const double gy = 0.5 * ((double)map.at(x, y + 1) - (double)map.at(x, y - 1));
+        if ((m == 1.f) && (gx == 0.) && (gy == 0.)) {
+            continue;
+        }
+        const double cx = (double)x + 0.5;
+        const double dx = (double)sx[i] - cx;
+        const double dy = (double)sy[i] - cy;
+        if (m == 0.f) {
+            sx[i] = (T)cx;
+            sy[i] = (T)cy;
+        } else {
+            sx[i] = (T)(cx + (double)m * dx);
+            sy[i] = (T)(cy + (double)m * dy);
+        }
+        if (jacobian) {
+            T* J = &jacobian[(std::size_t)i * 4];
+            J[0] = (T)(1. + (double)m * ((double)J[0] - 1.) + dx * gx);
+            J[1] = (T)((double)m * (double)J[1] + dx * gy);
+            J[2] = (T)((double)m * (double)J[2] + dy * gx);
+            J[3] = (T)(1. + (double)m * ((double)J[3] - 1.) + dy * gy);
+        }
+    }
+}
+
+// An overlay point's source through the field, its displacement scaled by the Map value at the
+// point as scaleRowByMap() scales a pixel's.
+void
+scaleOverlaySourceByMap(const MapOverlaySampler& map,
+                        const Point& p,
+                        Point* source)
+{
+    const double m = map.value(p);
+
+    source->x = p.x + m * (source->x - p.x);
+    source->y = p.y + m * (source->y - p.y);
 }
 
 // Sends Source positions outside the format outside every image under EdgeMode::Black, or onto the
@@ -212,6 +273,11 @@ SplineWarp::getInputHint(int inputNb) const
     }
     if (inputNb == kSplineWarpInputVectors) {
         return tr(kVectorFollowInputHint).toStdString();
+    }
+    if (inputNb == kSplineWarpInputMap) {
+        return tr("How much of the warp each output pixel gets: none where the Map is black, all of it where it "
+                  "is white. Read at the output pixel. With no Map connected, the whole warp applies.")
+            .toStdString();
     }
 
     return EffectInstance::getInputHint(inputNb);
@@ -356,6 +422,14 @@ SplineWarp::initializeKnobs()
     _outputMask = outputMask;
     // The mask is written to a layer of the output, not read from an input.
     getNode()->declareLayerKnob(outputMask, -1, LayerKnobSpec::eRoleTarget);
+
+    KnobGroupPtr mapGroup = createKnob<KnobGroup>(tr("Map"));
+    mapGroup->setName("map");
+    mapGroup->setHintToolTip(tr("How the Map input scales the warp per pixel.").toStdString());
+    mapGroup->setDefaultValue(false);
+    page->addKnob(mapGroup);
+    _map.createKnobs(this, page, kMapWarpKnobHints, mapGroup);
+    _map.declareLayerKnob(getNode(), kSplineWarpInputMap);
 
     const KnobPagePtr transformPage = createKnob<KnobPage>(tr("Transform"));
 
@@ -1573,6 +1647,14 @@ SplineWarp::mapOverlayPoint(double time,
     if (!computeWarp(time, view, settings, &warp) || warp.identity || !warp.samples || (!warp.mesh && !warp.map)) {
         return OverlayPointMap::eIdentity;
     }
+    const bool mapConnected = (bool)getInput(kSplineWarpInputMap);
+    MapOverlaySampler mapSampler;
+    if (mapConnected) {
+        mapSampler = _map.overlaySampler(shared_from_this(), kSplineWarpInputMap, time, view);
+        if (mapSampler.status() != OverlayPointMap::eMapped) {
+            return mapSampler.status();
+        }
+    }
     const double scaleX = 1. / getOutputPixelAspectRatio(time, view);
     const double fieldResolution = settings.fieldResolution;
     const OverlayPointMap::PointFn toSource = [&](const Point& p, Point* source) {
@@ -1587,6 +1669,9 @@ SplineWarp::mapOverlayPoint(double time,
         const RectI window(x - 1, y - 1, x + 2, y + 2);
         const Point s = warp.mesh ? SplineWarpField(*warp.mesh, warp.samples->boundaries, window, scaleX, 1., fieldResolution).getSource(p.x, p.y) : SplineWarpField(*warp.map, warp.samples->boundaries, window, scaleX, 1., fieldResolution).getSource(p.x, p.y);
         *source = s;
+        if (mapConnected) {
+            scaleOverlaySourceByMap(mapSampler, p, source);
+        }
 
         return OverlayPointMap::eMapped;
     };
@@ -1666,6 +1751,16 @@ SplineWarp::prepareOverlayMap(double time,
         }
     }
 
+    const bool mapConnected = (bool)getInput(kSplineWarpInputMap);
+    MapOverlaySampler mapSampler;
+    if (mapConnected) {
+        mapSampler = _map.overlaySampler(shared_from_this(), kSplineWarpInputMap, time, view);
+        if (mapSampler.status() == OverlayPointMap::eUnmappable) {
+            return OverlayPointMap::resultLeg(OverlayPointMap::eUnmappable, true);
+        }
+    }
+    const bool mapPending = (mapSampler.status() == OverlayPointMap::ePending);
+
     static std::atomic<unsigned long long> s_legIds(0);
     const unsigned long long legId = ++s_legIds;
     // A point outside the field solves a tile around it, shared by every thread mapping through
@@ -1677,9 +1772,9 @@ SplineWarp::prepareOverlayMap(double time,
     };
     const std::shared_ptr<TileCache> tiles = std::make_shared<TileCache>();
 
-    return OverlayPointMap::makePreparedLeg([warp, field, scaleX, fieldResolution, options, legId, tiles](OverlayPointMap::Direction direction,
-                                                                                                          const Point& in,
-                                                                                                          Point* out) {
+    return OverlayPointMap::makePreparedLeg([warp, field, scaleX, fieldResolution, options, legId, tiles, mapConnected, mapSampler, mapPending](OverlayPointMap::Direction direction,
+                                                                                                                                                const Point& in,
+                                                                                                                                                Point* out) {
         // Weak, so a thread that last mapped through a leg keeps none of its fields alive.
         struct Tile {
             unsigned long long leg = 0;
@@ -1736,16 +1831,18 @@ SplineWarp::prepareOverlayMap(double time,
                 }
                 *source = current->getSource(p.x, p.y);
             }
+            if (mapConnected) {
+                scaleOverlaySourceByMap(mapSampler, p, source);
+            }
 
             return OverlayPointMap::eMapped;
         };
-        if (direction == OverlayPointMap::eDirectionInverse) {
-            return toSource(in, out);
-        }
+        const OverlayPointMap::Result result = (direction == OverlayPointMap::eDirectionInverse) ? toSource(in, out)
+                                                                                                 : OverlayPointMap::invertNumerically(toSource, in, *out, out, options);
 
-        return OverlayPointMap::invertNumerically(toSource, in, *out, out, options);
+        return mapPending ? OverlayPointMap::ePending : result;
     },
-                                            true, field ? "field" : "per_point");
+                                            !mapPending, field ? "field" : "per_point");
 } // SplineWarp::prepareOverlayMap
 
 OverlayPointMap::Kind
@@ -1970,7 +2067,7 @@ SplineWarp::canOfferInverseWarp(double time,
                                 bool /*draftRender*/,
                                 int* inputNb) const
 {
-    if (!getInput(kSplineWarpInputSource) || isMaskApplied() || (getMixValue(time, view) != 1.) || hasMotionBlur(time, view)) {
+    if (!getInput(kSplineWarpInputSource) || getInput(kSplineWarpInputMap) || isMaskApplied() || (getMixValue(time, view) != 1.) || hasMotionBlur(time, view)) {
         return false;
     }
     KnobChannelSetPtr channels = std::dynamic_pointer_cast<KnobChannelSet>(getKnobByName(kNodeParamChannelSet));
@@ -2206,24 +2303,52 @@ SplineWarp::getRegionsOfInterest(double time,
     StagedImageEffect::getRegionsOfInterest(time, scale, outputRoD, renderWindow, view, ret);
 
     EffectInstancePtr source = getInput(kSplineWarpInputSource);
+    const EffectInstancePtr map = getInput(kSplineWarpInputMap);
     const EffectInstancePtr vectors = getInput(kSplineWarpInputVectors);
-    if (vectors && (vectors != source) && (vectors != getInput(kSplineWarpInputMask))) {
+    if (vectors && (vectors != source) && (vectors != getInput(kSplineWarpInputMask)) && (vectors != map)) {
         ret->erase(vectors);
     }
+    const double par = getOutputPixelAspectRatio(time, view);
+    // Set after the Source's region, which replaces whatever the Map shares it with.
+    const auto addMapRegion = [&]() {
+        if (!map) {
+            return;
+        }
+        RectI pixels = PassExec::toPixelEnclosing(renderWindow, scale, par);
+        pixels.x1 -= 1;
+        pixels.y1 -= 1;
+        pixels.x2 += 1;
+        pixels.y2 += 1;
+        const RectD grown = PassExec::toCanonical(pixels, scale, par);
+        RoIMap::iterator found = ret->find(map);
+        if (found == ret->end()) {
+            ret->insert(std::make_pair(map, grown));
+        } else {
+            found->second.merge(grown);
+        }
+    };
     if (!source) {
+        addMapRegion();
+
         return;
     }
     Settings settings;
     readSettings(time, view, &settings, isDraftRender());
-    const double par = getOutputPixelAspectRatio(time, view);
     const OfxPointD s = scale.toOfxPointD();
+
+    const RenderScale inputScale = source->supportsRenderScale() ? scale : RenderScale::identity;
+    RectD sourceRoD;
+    bool isProjectFormat = false;
+    const bool hasSourceRoD = (source->getRegionOfDefinition_public(source->getRenderHash(), time, inputScale, view, &sourceRoD, &isProjectFormat) != eStatusFailed) && !sourceRoD.isNull();
 
     RectD region = renderWindow;
     std::vector<TimedWarp> warps;
     const SplineWarpAbortProbe abortProbe = [this]() {
         return aborted();
     };
-    if (computeShutterWarps(time, view, settings, &warps)) {
+    if (map && hasSourceRoD) {
+        region = sourceRoD;
+    } else if (computeShutterWarps(time, view, settings, &warps)) {
         const RectI window = PassExec::toPixelEnclosing(renderWindow, scale, par);
         const bool subFrames = warps.size() > 1;
         for (std::size_t i = 0; i < warps.size(); ++i) {
@@ -2246,17 +2371,28 @@ SplineWarp::getRegionsOfInterest(double time,
         }
     }
 
-    const RenderScale inputScale = source->supportsRenderScale() ? scale : RenderScale::identity;
-    RectD sourceRoD;
-    bool isProjectFormat = false;
-    if ((source->getRegionOfDefinition_public(source->getRenderHash(), time, inputScale, view, &sourceRoD, &isProjectFormat) != eStatusFailed) && !sourceRoD.isNull()) {
+    if (hasSourceRoD) {
         region.clipIfOverlaps(sourceRoD);
     }
     if (!settings.cropFormat.isNull()) {
         region.clipIfOverlaps(settings.cropFormat);
     }
     (*ret)[source] = region;
+    addMapRegion();
 } // SplineWarp::getRegionsOfInterest
+
+bool
+SplineWarp::getInputLayersRead(int inputNb,
+                               double time,
+                               ViewIdx view,
+                               std::list<ImageLayerDesc>* layers)
+{
+    if (inputNb == kSplineWarpInputMap) {
+        return _map.getInputLayersRead(this, kSplineWarpInputMap, time, view, layers);
+    }
+
+    return false;
+}
 
 FramesNeededMap
 SplineWarp::getFramesNeeded(double time,
@@ -2361,6 +2497,17 @@ SplineWarp::renderOp(const RenderActionArgs& args,
     }
     if (!PassExec::isFloatImage(mask)) {
         return eStatusFailed;
+    }
+    // Copied out over the window grown by one pixel, for the gradient.
+    const bool mapped = (bool)getInput(kSplineWarpInputMap);
+    MapPlane mapPlane;
+    if (mapped) {
+        const MapInputParams mapParams = _map.bake(KnobReader(args.time, args.view));
+        const RectI mapWindow(roi.x1 - 1, roi.y1 - 1, roi.x2 + 1, roi.y2 + 1);
+        const StatusEnum status = _map.read(this, kSplineWarpInputMap, mapParams, args.time, args.view, args.mappedScale, mapWindow, &mapPlane);
+        if (status != eStatusOK) {
+            return status;
+        }
     }
 
     struct Plane {
@@ -2520,12 +2667,15 @@ SplineWarp::renderOp(const RenderActionArgs& args,
         float* const jac = impulse ? NULL : jacobian.data();
         Resampler::ChainRowScratch chainRow;
         chainRow.resize(plane.chained ? (std::size_t)width : 0, !impulse);
-        // Row y's pixel centres through the field when given, the crop, then the chain, sampled
-        // into row.
+        // Row y's pixel centres through the field and the Map when given, the crop, then the chain,
+        // sampled into row.
         const auto sampleRowThroughChain = [&](const SplineWarpField* field, int y, float* row) {
             chainRow.loadPixelCentres((std::size_t)width, roi.x1, y);
             if (field) {
                 field->mapPoints((std::size_t)width, chainRow.x.data(), chainRow.y.data(), chainRow.jacobianData());
+                if (mapped) {
+                    scaleRowByMap(mapPlane, roi.x1, y, width, chainRow.x.data(), chainRow.y.data(), chainRow.jacobianData());
+                }
                 if (crop) {
                     cropPointsToFormat(formatPixels, settings.edgeMode, (std::size_t)width, chainRow.x.data(), chainRow.y.data());
                 }
@@ -2539,6 +2689,9 @@ SplineWarp::renderOp(const RenderActionArgs& args,
                 return;
             }
             field.getRow(y, roi.x1, roi.x2, sx.data(), sy.data(), jac);
+            if (mapped) {
+                scaleRowByMap(mapPlane, roi.x1, y, width, sx.data(), sy.data(), jac);
+            }
             if (plane.concatenated) {
                 if (crop) {
                     cropRowToFormat(formatPixels, settings.edgeMode, width, sx.data(), sy.data());
@@ -2686,6 +2839,11 @@ SplineWarp::canRenderOpOnGpu(const GpuQuery& query) const
     if ((query.bitDepth != eImageBitDepthFloat) || !canRunStagesGpu(plan, query)) {
         return false;
     }
+    ImageLayerDesc mapLayer;
+    int mapChannel = -1;
+    if (!resolveWarpGpuMapChannel(*this, _map, kSplineWarpInputMap, query.time, query.view, &mapLayer, &mapChannel)) {
+        return false;
+    }
     if (!query.hasConcatenatedInput) {
         return true;
     }
@@ -2716,6 +2874,12 @@ SplineWarp::getOpGpuInputLayer(int inputNb,
                                ViewIdx view,
                                ImageLayerDesc* layer) const
 {
+    if (inputNb == kSplineWarpInputMap) {
+        int channel = -1;
+        if (resolveWarpGpuMapChannel(*this, _map, kSplineWarpInputMap, time, view, layer, &channel) && (layer->getNumComponents() > 0)) {
+            return true;
+        }
+    }
     stageGpuInputLayer(*this, inputNb, plane, time, view, layer);
 
     return true;
@@ -2730,6 +2894,12 @@ SplineWarp::readsGpuInput(int inputNb,
     if (inputNb == kSplineWarpInputVectors) {
         return false;
     }
+    if (inputNb == kSplineWarpInputMap) {
+        ImageLayerDesc layer;
+        int channel = -1;
+
+        return resolveWarpGpuMapChannel(*this, _map, kSplineWarpInputMap, time, view, &layer, &channel) && (channel >= 0);
+    }
 
     return (inputNb != kSplineWarpInputSource) || !isOutputMaskPlane(plane, time, view);
 }
@@ -2743,6 +2913,9 @@ SplineWarp::getOpGpuInputRoI(int inputNb,
 {
     if (inputNb == kSplineWarpInputSource) {
         return resampleGpuSourceRoI(*this, inputNb, time, view, outputRect, scale);
+    }
+    if (inputNb == kSplineWarpInputMap) {
+        return RectI(outputRect.x1 - 1, outputRect.y1 - 1, outputRect.x2 + 1, outputRect.y2 + 1);
     }
 
     return StagedImageEffect::getOpGpuInputRoI(inputNb, time, view, outputRect, scale);
@@ -2897,13 +3070,34 @@ SplineWarp::renderOpGpu(const GpuRenderArgs& args)
         }
     }
 
+    // The Map's view, read one pixel past the output for its gradient, as MapInput::read() reads it.
+    GpuImageView mapView;
+    if (getInput(kSplineWarpInputMap)) {
+        ImageLayerDesc mapLayer;
+        int mapChannel = -1;
+        if (!resolveWarpGpuMapChannel(*this, _map, kSplineWarpInputMap, query.time, query.view, &mapLayer, &mapChannel)
+            || !stageGpuInputView(*this, args, kSplineWarpInputMap, &mapView)) {
+            return eStatusFailed;
+        }
+        const MapInputParams mapParams = _map.bake(KnobReader(query.time, query.view));
+        params.flags |= kSplineWarpGpuMapConnected | (mapParams.invert ? kSplineWarpGpuMapInvert : 0u) | (mapParams.smooth ? kSplineWarpGpuMapSmooth : 0u)
+            | ((stageInputEdgeMode(*this, kSplineWarpInputMap, query.time, query.view) == EdgeMode::Black) ? kSplineWarpGpuMapEdgeBlack : 0u);
+        params.mapExponent = mapParams.exponent;
+        const int component = (mapView.buffer && (mapChannel >= 0) && (mapChannel < mapLayer.getNumComponents())) ? stageGpuMaskViewComponent(mapLayer, mapChannel, mapView.nComps) : -1;
+        if ((component >= 0) && (component < mapView.nComps)) {
+            setSplineWarpGpuMap(mapView.byteOffset / sizeof(float), mapView.rowStrideFloats, mapView.bounds, mapView.nComps, component, &params);
+        } else {
+            mapView = GpuImageView();
+        }
+    }
+
     PixelKernelGpu op;
     op.kernel = (int)(chainView.buffer ? gpu::GpuKernelId::splinewarp_chain : gpu::GpuKernelId::splinewarp);
     op.setParams(params);
 
-    const GpuImageView inputs[3] = { fieldView, sampleView, chainView };
+    const GpuImageView inputs[4] = { fieldView, sampleView, mapView, chainView };
 
-    return recordStagesGpuKernelInputs(plan, cropped, op, std::span<const GpuImageView>(inputs, 3));
+    return recordStagesGpuKernelInputs(plan, cropped, op, std::span<const GpuImageView>(inputs, 4));
 #else
     Q_UNUSED(args);
 

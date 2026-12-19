@@ -1412,18 +1412,49 @@ TEST_F(PhotoCatalogReadTest, TakesNeedingThumbnailFollowTheCursorAndStoredThumbn
     EXPECT_EQ(t2, work[0].takeId) << "a changed take lost its thumbnail";
 
     std::int64_t count = -1;
-    ASSERT_EQ("", _catalog.countTakesNeedingThumbnail(0, &count));
+    std::int64_t last = -1;
+    bool done = false;
+    ASSERT_EQ("", _catalog.countTakesNeedingThumbnail(0, 100, &count, &last, &done));
     EXPECT_EQ(4, count);
-    ASSERT_EQ("", _catalog.countTakesNeedingThumbnail(t3, &count));
+    EXPECT_EQ(t4, last);
+    EXPECT_TRUE(done);
+    ASSERT_EQ("", _catalog.countTakesNeedingThumbnail(t3, 100, &count, &last, &done));
     EXPECT_EQ(1, count);
+    ASSERT_EQ("", _catalog.countTakesNeedingThumbnail(0, 2, &count, &last, &done));
+    EXPECT_EQ(2, count);
+    EXPECT_EQ(t2, last);
+    EXPECT_FALSE(done);
+    ASSERT_EQ("", _catalog.countTakesNeedingThumbnail(t2, 2, &count, &last, &done));
+    EXPECT_EQ(1, count) << "the window covers the take without a file, which does not count";
+    EXPECT_EQ(noFile, last);
+    EXPECT_FALSE(done);
+    ASSERT_EQ("", _catalog.countTakesNeedingThumbnail(noFile, 2, &count, &last, &done));
+    EXPECT_EQ(1, count);
+    EXPECT_EQ(t4, last);
+    EXPECT_TRUE(done);
+    ASSERT_EQ("", _catalog.countTakesNeedingThumbnail(t4, 2, &count, &last, &done));
+    EXPECT_EQ(0, count);
+    EXPECT_EQ(t4, last);
+    EXPECT_TRUE(done);
+
+    ASSERT_EQ("", _catalog.imageTakesNeedingThumbnail(image, &work));
+    ASSERT_EQ(3u, work.size()) << "the take without a file never needs one";
+    EXPECT_EQ(t1, work[0].takeId);
+    EXPECT_EQ(t2, work[1].takeId);
+    EXPECT_EQ(t3, work[2].takeId);
+    ASSERT_EQ("", _catalog.imageTakesNeedingThumbnail(rows[1].id, &work));
+    ASSERT_EQ(1u, work.size());
+    EXPECT_EQ(t4, work[0].takeId);
 
     ASSERT_EQ("", _catalog.storeThumbnail(image, t1, PhotoThumbnailRenderer::kLongEdge, "k", "x"));
     ASSERT_EQ("", _catalog.storeThumbnail(image, t2, PhotoThumbnailRenderer::kLongEdge, "k", "x"));
     ASSERT_EQ("", _catalog.storeThumbnail(image, t3, PhotoThumbnailRenderer::kLongEdge, "k", "x"));
     ASSERT_EQ("", _catalog.storeThumbnail(rows[1].id, t4, PhotoThumbnailRenderer::kLongEdge, "k", "x"));
     ASSERT_EQ("", _catalog.storeThumbnail(image, 0, PhotoThumbnailRenderer::kLongEdge, "k", "x"));
-    ASSERT_EQ("", _catalog.countTakesNeedingThumbnail(0, &count));
+    ASSERT_EQ("", _catalog.countTakesNeedingThumbnail(0, 100, &count, &last, &done));
     EXPECT_EQ(0, count);
+    ASSERT_EQ("", _catalog.imageTakesNeedingThumbnail(image, &work));
+    EXPECT_TRUE(work.empty());
 
     ASSERT_EQ("", _catalog.dropTakeThumbnails({ { image, 0 }, { rows[1].id, t4 } }));
     ASSERT_EQ("", _catalog.takesNeedingThumbnail(0, 100, &work));

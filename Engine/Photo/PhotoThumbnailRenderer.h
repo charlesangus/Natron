@@ -87,7 +87,10 @@ NATRON_NAMESPACE_ENTER
  * background job on one thread and a visible one on all but one of the machine's threads. A
  * visible request that arrives during a background render lets it run for the preempt grace
  * period, so the short jobs that make up most of a fill are not thrown away, then kills the child
- * and puts the background request back at the head of its queue, without counting it as a death.
+ * and puts the background request at the back of its queue, without counting it as a death, so
+ * the rest of the fill goes on while the user browses. A background request preempted
+ * kMaxPreemptions times is left to finish, and visible requests wait for it, so a long take is
+ * not thrown away over and over.
  * Turning background work off or clearing it drops the background queue and kills the child when
  * it is rendering a background request, without reporting a failure.
  **/
@@ -101,6 +104,7 @@ public:
     static constexpr int kMaxStartFailures = 3;
     static constexpr int kStartRetryMs = 60000;
     static constexpr int kDefaultPreemptGraceMs = 1000;
+    static constexpr int kMaxPreemptions = 2;
 
     explicit PhotoThumbnailRenderer(QObject* parent = nullptr);
     ~PhotoThumbnailRenderer() override;
@@ -171,6 +175,10 @@ public:
     /// The render thread count sent with the latest job, 0 before the first.
     int lastJobThreads() const { return _lastJobThreads; }
 
+    /// The render thread count the child reported having in effect for the latest job it
+    /// finished with an image, 0 before the first.
+    int lastWorkerThreads() const { return _lastWorkerThreads; }
+
     /// The process id of the current child, 0 when there is none.
     qint64 workerPid() const;
 
@@ -196,6 +204,7 @@ private:
         std::int64_t imageId = 0;
         std::int64_t takeId = kDefaultTake;
         int workerDeaths = 0;
+        int preemptions = 0;
         bool background = false;
     };
 
@@ -237,7 +246,7 @@ private:
     std::string locate(const Request& request, Resolved* out);
     void onKeyComputed(std::uint64_t generation, const std::string& file, std::int64_t mtime, std::int64_t size, const std::string& key, const std::string& error);
     void requeue(const Request& request);
-    void retry(const Request& request, int delayMs);
+    void retry(const Request& request, int delayMs, bool toBack = false);
     void defer();
     void noteStartFailure();
     bool startsSuspended();
@@ -300,6 +309,7 @@ private:
     int _workerStarts = 0;
     int _jobsSent = 0;
     int _lastJobThreads = 0;
+    int _lastWorkerThreads = 0;
     int _startFailures = 0;
     QElapsedTimer _startFailureClock;
     int _renderCount = 0;

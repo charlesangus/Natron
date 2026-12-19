@@ -318,7 +318,7 @@ PhotoThumbnailRenderer::preemptBackground()
 {
     if (_stage == eWaitingForWorker) {
         retry(_activeRequest, 0);
-    } else if (_stage == eRendering && !_preemptTimer.isActive()) {
+    } else if (_stage == eRendering && _activeRequest.preemptions < kMaxPreemptions && !_preemptTimer.isActive()) {
         _preemptTimer.start(_preemptGraceMs);
     }
 }
@@ -335,9 +335,10 @@ PhotoThumbnailRenderer::onPreempt()
 
         return;
     }
-    const Request interrupted = _activeRequest;
+    Request interrupted = _activeRequest;
+    ++interrupted.preemptions;
     retireWorker(true);
-    retry(interrupted, 0);
+    retry(interrupted, 0, true);
 }
 
 bool
@@ -405,13 +406,17 @@ PhotoThumbnailRenderer::requeue(const Request& request)
 }
 
 void
-PhotoThumbnailRenderer::retry(const Request& request, int delayMs)
+PhotoThumbnailRenderer::retry(const Request& request, int delayMs, bool toBack)
 {
     _activeRequestedAgain = false;
     const std::pair<std::int64_t, std::int64_t> key(request.imageId, request.takeId);
     if (_queued.insert(key).second) {
         if (request.background) {
-            _backgroundQueue.push_front(request);
+            if (toBack) {
+                _backgroundQueue.push_back(request);
+            } else {
+                _backgroundQueue.push_front(request);
+            }
             _backgroundPending.insert(key);
         } else {
             _queue.push_back(request);
@@ -961,6 +966,7 @@ PhotoThumbnailRenderer::onWorkerData(std::uint64_t serial)
             continue;
         }
         if (fields.at(0) == "OK") {
+            _lastWorkerThreads = fields.value(2).toInt();
             onJobResult(true, std::string());
         } else {
             onJobResult(false, decode(fields.value(2)));

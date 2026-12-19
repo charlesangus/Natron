@@ -2873,9 +2873,9 @@ PhotoCatalog::takesNeedingThumbnail(std::int64_t afterTakeId, int limit, std::ve
 }
 
 std::string
-PhotoCatalog::countTakesNeedingThumbnail(std::int64_t afterTakeId, std::int64_t* count)
+PhotoCatalog::imageTakesNeedingThumbnail(std::int64_t imageId, std::vector<TakeThumbnailWork>* out)
 {
-    *count = 0;
+    out->clear();
     Lease lease(*this);
     if (!lease.ok()) {
         return std::string(kCatalogBusyText);
@@ -2883,16 +2883,60 @@ PhotoCatalog::countTakesNeedingThumbnail(std::int64_t afterTakeId, std::int64_t*
     if (!_db) {
         return "The photo catalog is not open";
     }
-    Statement select(_db, "SELECT COUNT(*) FROM takes t "
-                          "WHERE t.id > ?1 AND t.latest_version >= 1 "
-                          "AND NOT EXISTS (SELECT 1 FROM thumbnails th WHERE th.image_id = t.image_id AND th.take_id = t.id AND th.long_edge = ?2)");
+    Statement select(_db, "SELECT t.image_id, t.id, t.latest_version FROM takes t "
+                          "WHERE t.image_id = ?1 AND t.latest_version >= 1 "
+                          "AND NOT EXISTS (SELECT 1 FROM thumbnails th WHERE th.image_id = t.image_id AND th.take_id = t.id AND th.long_edge = ?2) "
+                          "ORDER BY t.id");
+    if (!select.ok()) {
+        return "Cannot read the photo catalog: " + select.error();
+    }
+    select.bindInt(1, imageId);
+    select.bindInt(2, kTakeThumbnailLongEdge);
+    while (select.step()) {
+        TakeThumbnailWork work;
+        work.imageId = select.columnInt(0);
+        work.takeId = select.columnInt(1);
+        work.latestVersion = static_cast<int>(select.columnInt(2));
+        out->push_back(work);
+    }
+    if (!select.error().empty()) {
+        out->clear();
+    }
+    return select.error();
+}
+
+std::string
+PhotoCatalog::countTakesNeedingThumbnail(std::int64_t afterTakeId, int examine, std::int64_t* count, std::int64_t* lastTakeId, bool* done)
+{
+    *count = 0;
+    *lastTakeId = afterTakeId;
+    *done = false;
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return "The photo catalog is not open";
+    }
+    // The window limits the takes looked at, not the matches, so a table whose takes nearly all
+    // have thumbnails still costs only examine rows per call.
+    Statement select(_db, "SELECT COUNT(*), COALESCE(SUM(w.needs), 0), MAX(w.id) FROM ("
+                          "SELECT t.id AS id, (t.latest_version >= 1 "
+                          "AND NOT EXISTS (SELECT 1 FROM thumbnails th WHERE th.image_id = t.image_id AND th.take_id = t.id AND th.long_edge = ?2)) AS needs "
+                          "FROM takes t WHERE t.id > ?1 ORDER BY t.id LIMIT ?3) w");
     if (!select.ok()) {
         return "Cannot read the photo catalog: " + select.error();
     }
     select.bindInt(1, afterTakeId);
     select.bindInt(2, kTakeThumbnailLongEdge);
+    select.bindInt(3, examine);
     if (select.step()) {
-        *count = select.columnInt(0);
+        const std::int64_t examined = select.columnInt(0);
+        *count = select.columnInt(1);
+        if (examined > 0) {
+            *lastTakeId = select.columnInt(2);
+        }
+        *done = examined < examine;
     }
     return select.error();
 }

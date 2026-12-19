@@ -330,7 +330,10 @@ private:
     QTimer _scanTimer;
     bool _scanActive = false;
     std::int64_t _scanCursor = 0;
-    std::int64_t _scanUnread = 0;
+    std::int64_t _scanUnread = 0; ///< counted takes past _scanCursor still to queue
+    std::int64_t _scanCountCursor = 0;
+    bool _scanCounted = true;
+    bool _regenerationDropped = false;
     struct Regeneration {
         std::int64_t imageId = 0;
         std::int64_t takeId = -1; ///< -1 for every take of the image

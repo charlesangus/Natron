@@ -890,6 +890,61 @@ TEST_F(PhotoLibraryBackgroundTest, RegeneratingRowsNobodySeesRendersThemInTheBac
     model.setCatalog(nullptr);
 }
 
+TEST_F(PhotoLibraryBackgroundTest, RegeneratingAShownImageWithoutTakesLeavesItAlone)
+{
+    const std::string folder = std::filesystem::path(_images[0]).parent_path().string();
+    const std::string fileName = "IMG_plain.png";
+    QImage plain(16, 8, QImage::Format_RGB32);
+    plain.fill(QColor(64, 64, 64));
+    ASSERT_TRUE(plain.save(QString::fromStdString(folder + "/" + fileName)));
+    {
+        PhotoCatalog::ImageWriter writer(*_catalog);
+        ASSERT_EQ("", writer.begin());
+        PhotoCatalog::ImageRecord record;
+        record.folder = folder;
+        record.filename = fileName;
+        bool inserted = false;
+        ASSERT_EQ("", writer.insert(record, &inserted));
+        ASSERT_EQ("", writer.commit());
+    }
+    std::int64_t plainId = 0;
+    ASSERT_EQ("", _catalog->imageIdForPath(folder + "/" + fileName, &plainId));
+    ASSERT_NE(0, plainId);
+
+    PhotoLibraryModel model;
+    prepare(model);
+    model.setCatalog(_catalog.get());
+    ASSERT_TRUE(waitFor([&] { return missing() == 0; }, kRenderTimeoutMs)) << missing();
+    ASSERT_TRUE(waitFor([&] { return model.backgroundRemaining() == 0 && !model.backgroundScanActive(); }));
+
+    int plainRow = -1;
+    std::vector<int> rows;
+    for (int row = 0; row < model.rowCount(); ++row) {
+        rows.push_back(row);
+        if (model.data(model.index(row), PhotoLibraryModel::ImageIdRole).toLongLong() == plainId) {
+            plainRow = row;
+        }
+    }
+    ASSERT_GE(plainRow, 0);
+    ASSERT_EQ(0, model.data(model.index(plainRow), PhotoLibraryModel::TakeCountRole).toInt());
+
+    int rendered = 0;
+    int plainFailures = 0;
+    QObject::connect(&model.thumbnailRenderer(), &PhotoThumbnailRenderer::thumbnailReady, &model, [&](qlonglong, qlonglong, qlonglong, const QByteArray&) { ++rendered; });
+    QObject::connect(&model.thumbnailRenderer(), &PhotoThumbnailRenderer::thumbnailFailed, &model, [&](qlonglong imageId, qlonglong, const QString&) {
+        if (imageId == plainId) {
+            ++plainFailures;
+        }
+    });
+    model.regenerateThumbnails(rows, [](int) { return true; });
+    EXPECT_TRUE(waitFor([&] { return rendered >= kTakes; }, kRenderTimeoutMs)) << rendered;
+    EXPECT_TRUE(waitFor([&] { return model.backgroundRemaining() == 0 && !model.backgroundScanActive(); }));
+    EXPECT_EQ(0, plainFailures) << "nothing was asked of an image without takes";
+    EXPECT_TRUE(model.data(model.index(plainRow), PhotoLibraryModel::ThumbnailErrorRole).toString().isEmpty());
+
+    model.setCatalog(nullptr);
+}
+
 TEST_F(PhotoLibraryBackgroundTest, TurningTheOptionOffStopsFurtherRenders)
 {
     PhotoLibraryModel model;

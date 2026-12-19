@@ -39,6 +39,7 @@
 #include <QtCore/QFile>
 #include <QtCore/QList>
 #include <QtCore/QTemporaryDir>
+#include <QtCore/QThreadPool>
 #include <QtCore/QUrl>
 #include <QtNetwork/QLocalSocket>
 
@@ -284,7 +285,11 @@ handleJob(const QList<QByteArray>& fields)
     }
     const std::string error = renderTakeThumbnail(decode(fields.at(2)), longEdge, decode(fields.at(3)));
 
-    return error.empty() ? "OK\t" + id + "\n" : "ERR\t" + id + "\t" + encode(error) + "\n";
+    if (!error.empty()) {
+        return "ERR\t" + id + "\t" + encode(error) + "\n";
+    }
+
+    return "OK\t" + id + "\t" + QByteArray::number(QThreadPool::globalInstance()->maxThreadCount()) + "\n";
 }
 } // namespace
 

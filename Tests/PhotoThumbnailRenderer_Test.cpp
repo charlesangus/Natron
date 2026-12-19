@@ -901,11 +901,16 @@ TEST_F(ThumbnailRendererFixture, AVisibleRequestTakesTheChildFromABackgroundRend
 
     std::vector<qlonglong> readyOrder;
     int visibleThreads = 0;
+    int visibleWorkerThreads = 0;
+    int backgroundWorkerThreads = 0;
     QString failure;
     QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailReady, [&](qlonglong, qlonglong requestedTakeId, qlonglong, const QByteArray&) {
         readyOrder.push_back(requestedTakeId);
         if (requestedTakeId == PhotoThumbnailRenderer::kDefaultTake) {
             visibleThreads = renderer.lastJobThreads();
+            visibleWorkerThreads = renderer.lastWorkerThreads();
+        } else {
+            backgroundWorkerThreads = renderer.lastWorkerThreads();
         }
     });
     QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailFailed, [&](qlonglong, qlonglong, const QString& error) { failure = error; });
@@ -925,8 +930,75 @@ TEST_F(ThumbnailRendererFixture, AVisibleRequestTakesTheChildFromABackgroundRend
     EXPECT_EQ(PhotoThumbnailRenderer::kDefaultTake, readyOrder[0]) << "the visible request does not wait for the background render";
     EXPECT_EQ(takeB, readyOrder[1]) << "the interrupted background request is served afterwards";
     EXPECT_EQ(std::max(1, QThread::idealThreadCount() - 1), visibleThreads);
+    EXPECT_EQ(std::max(1, QThread::idealThreadCount() - 1), visibleWorkerThreads) << "the child's thread pool follows the visible job";
+    EXPECT_EQ(1, backgroundWorkerThreads) << "the child's thread pool follows the background job";
     EXPECT_GE(renderer.workerStartCount(), 2) << "the background render's child was ended";
     EXPECT_TRUE(waitUntil([&]() { return !processExists(backgroundPid); }, 15000)) << "the interrupted child " << backgroundPid << " is gone";
+    EXPECT_EQ(0, renderer.backgroundQueued());
+
+    QObject::disconnect(&renderer, nullptr, nullptr, nullptr);
+    renderer.setCatalog(nullptr);
+}
+
+TEST_F(ThumbnailRendererFixture, ABackgroundRenderPreemptedTwiceIsLeftToFinish)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library);
+    if (HasFatalFailure()) {
+        return;
+    }
+    for (const char* name : { "b", "c", "d" }) {
+        ASSERT_EQ(std::string(), createTake(*library.catalog, library.imageId, name, std::string(), nullptr));
+    }
+    std::vector<PhotoCatalog::TakeRow> takes;
+    ASSERT_EQ(std::string(), library.catalog->takesOfImage(library.imageId, &takes));
+    std::int64_t takeB = 0;
+    std::int64_t takeC = 0;
+    std::int64_t takeD = 0;
+    for (const PhotoCatalog::TakeRow& take : takes) {
+        if (take.name == "b") {
+            takeB = take.id;
+        } else if (take.name == "c") {
+            takeC = take.id;
+        } else if (take.name == "d") {
+            takeD = take.id;
+        }
+    }
+    ASSERT_NE(0, takeB);
+    ASSERT_NE(0, takeC);
+    ASSERT_NE(0, takeD);
+
+    PhotoThumbnailRenderer renderer;
+    renderer.setBusyCheck([]() { return false; });
+    renderer.setPreemptGraceMs(0);
+    renderer.setCatalog(library.catalog.get());
+
+    std::vector<qlonglong> readyOrder;
+    QString failure;
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailReady, [&](qlonglong, qlonglong requestedTakeId, qlonglong, const QByteArray&) { readyOrder.push_back(requestedTakeId); });
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailFailed, [&](qlonglong, qlonglong, const QString& error) { failure = error; });
+    const auto isReady = [&](qlonglong takeId) { return std::find(readyOrder.begin(), readyOrder.end(), takeId) != readyOrder.end(); };
+
+    renderer.requestBackground(library.imageId, takeB);
+    const std::int64_t visible[] = { PhotoThumbnailRenderer::kDefaultTake, takeC, takeD };
+    for (int burst = 0; burst < 3; ++burst) {
+        const int backgroundJob = 2 * burst + 1;
+        ASSERT_TRUE(waitUntil([&]() { return (renderer.backgroundActive() && renderer.jobsSent() >= backgroundJob) || isReady(takeB) || !failure.isEmpty(); }, 240000));
+        ASSERT_TRUE(failure.isEmpty()) << failure.toStdString();
+        ASSERT_FALSE(isReady(takeB)) << "the background take rendered before visible burst " << burst << " could arrive";
+        renderer.request(library.imageId, visible[burst]);
+        if (burst < 2) {
+            ASSERT_TRUE(waitUntil([&]() { return isReady(visible[burst]) || !failure.isEmpty(); }, 240000));
+            ASSERT_FALSE(isReady(takeB)) << "visible burst " << burst << " preempted the background render";
+        }
+    }
+    EXPECT_TRUE(waitUntil([&]() { return readyOrder.size() >= 4 || !failure.isEmpty(); }, 240000));
+    EXPECT_TRUE(failure.isEmpty()) << failure.toStdString();
+    ASSERT_EQ(4u, readyOrder.size());
+    EXPECT_EQ(takeB, readyOrder[2]) << "after two preemptions the background render finishes first";
+    EXPECT_EQ(takeD, readyOrder[3]);
     EXPECT_EQ(0, renderer.backgroundQueued());
 
     QObject::disconnect(&renderer, nullptr, nullptr, nullptr);

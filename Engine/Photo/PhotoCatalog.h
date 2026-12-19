@@ -562,8 +562,14 @@ public:
     /// other reads are, while another thread holds the catalog.
     std::string takesNeedingThumbnail(std::int64_t afterTakeId, int limit, std::vector<TakeThumbnailWork>* out);
 
-    /// How many takes takesNeedingThumbnail would list with no limit.
-    std::string countTakesNeedingThumbnail(std::int64_t afterTakeId, std::int64_t* count);
+    /// Like takesNeedingThumbnail, for the takes of one image only, in take id order.
+    std::string imageTakesNeedingThumbnail(std::int64_t imageId, std::vector<TakeThumbnailWork>* out);
+
+    /// Looks at up to examine takes with an id above afterTakeId, in id order, and sets *count to
+    /// how many of them takesNeedingThumbnail would list and *lastTakeId to the last id looked
+    /// at, or to afterTakeId when there was none. *done is true once no take is left past the
+    /// window, so a caller can count the whole table in bounded steps.
+    std::string countTakesNeedingThumbnail(std::int64_t afterTakeId, int examine, std::int64_t* count, std::int64_t* lastTakeId, bool* done);
 
     /// Deletes the keyword at path, the keywords below it and their links to images. Notifies
     /// an eImage change of eFieldKeywords for the images that lost a keyword, with no ids when

@@ -83,13 +83,13 @@ The node follows the USDVariant pattern (`Engine/Nodes/Scene/USDVariant.cpp`): r
 
 ## Phase 564.2: Docs and checks
 
-- [ ] M564.P2.T1 — Params-to-knob audit
+- [x] M564.P2.T1 — Params-to-knob audit
   - files: `Tests/Scene/ConfigurePrim_Test.cpp`
   - approach: a test table of every Solaris Configure Primitives control listed in `## Scope` (In and Out) against the built node's knobs: each In control has a knob with the documented script name and a companion toggle; each Out control has no knob. Failure names the control.
   - verify: the audit test passes.
   - size: M
 
-- [ ] M564.P2.T2 — Node doc page
+- [x] M564.P2.T2 — Node doc page
   - files: `Engine/Nodes/Scene/docs/USDConfigurePrim.md`
   - approach: document the node: only toggled fields are authored; each field's USD meaning; the model-hierarchy rule behind Kind and Fix Kind Hierarchy; custom data and asset info rows; what is deliberately elsewhere (purpose, visibility, draw mode, API schemas, relationships: USDEditPrim). No mention of other applications.
   - verify: a reviewer checks names and defaults against the knobs.

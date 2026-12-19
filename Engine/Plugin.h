@@ -191,6 +191,7 @@ class Plugin
     // -1 for a plug-in without inputs.
     int _firstInputDataKind = (int)Natron::eDataKindImage;
     std::vector<Natron::DataKindEnum> _inputDataKinds { Natron::eDataKindImage };
+    Natron::DataKindEnum _outputDataKind = Natron::eDataKindImage;
     std::string _primPathKnob;
     bool _primPathKnobTakesPattern = false;
 
@@ -414,6 +415,11 @@ public:
     // Image unless set.
     void setInputDataKinds(const std::vector<Natron::DataKindEnum>& kinds);
     const std::vector<Natron::DataKindEnum>& getInputDataKinds() const { return _inputDataKinds; }
+
+    // What the plug-in declares its output gives, before any connection resolves a polymorphic one.
+    // Image unless set.
+    void setOutputDataKind(Natron::DataKindEnum kind) { _outputDataKind = kind; }
+    Natron::DataKindEnum getOutputDataKind() const { return _outputDataKind; }
 
     // The script name of the prim path or pattern knob the node declares, empty for none, and
     // whether it takes a pattern.

@@ -246,7 +246,7 @@ if(NATRON_MOONRAY_BUNDLED)
             USDRenderMoonRayLooksTest USDRenderMoonRayTerminalsTest
             USDRenderMoonRayMtlxShadersTest USDRenderMoonRayMtlxTest USDRenderMoonRayMtlxSurfacesTest
             USDRenderMoonRayMtlxTerminalsTest MtlxCoverage USDOpenPBRRenderMoonRayTest
-            USDMaterialBuilderMtlxRenderMoonRayTest)
+            USDMaterialBuilderMtlxRenderMoonRayTest USDRenderMoonRayMaterialSettingsTest)
         if(NOT "${_suite}" IN_LIST NATRON_GTEST_SUITE_TESTS)
             message(FATAL_ERROR "SuiteProperties.cmake: '${_suite}' is not a registered test; "
                                 "update the suite name or it would silently lose its properties.")

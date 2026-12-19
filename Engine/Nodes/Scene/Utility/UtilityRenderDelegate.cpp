@@ -31,9 +31,11 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <mutex>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
+#include <vector>
 
 #include <QtCore/QDebug>
 #include <QtCore/QString>
@@ -54,6 +56,8 @@
 #include "Engine/Nodes/Scene/Utility/UtilityLight.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMesh.h"
+#include "Engine/Nodes/Scene/Utility/UtilityPoints.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderPass.h"
 #include "Engine/Nodes/Scene/Utility/UtilitySubdiv.h"
@@ -70,6 +74,10 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 std::atomic<int> gLiveDelegates { 0 };
+
+// Live delegates in construction order, for lastLive().
+std::mutex gLiveListMutex;
+std::vector<UtilityRenderDelegate*> gLiveList;
 
 // How often a frame waiting for the GPU executor to compile its kernels looks at its cancel flag.
 const std::chrono::milliseconds kGpuExecutorPoll(20);
@@ -540,6 +548,7 @@ void
 UtilityRenderParam::stop(bool blocking)
 {
     _stopRequestedAt.store(std::chrono::steady_clock::now().time_since_epoch().count());
+    utilityProfile::markPhase("stop requested");
     _stop.store(true);
     _cancel.store(true);
     if (blocking) {
@@ -655,7 +664,9 @@ UtilityRenderParam::startFrame(const std::function<void()>& body)
             _worker = std::thread([this]() { workerLoop(); });
         }
         _work = [this, body]() {
+            utilityProfile::markPhase("frame start");
             body();
+            utilityProfile::markPhase("frame end");
             if (_stop.load()) {
                 _stoppedFrameEndedAt.store(std::chrono::steady_clock::now().time_since_epoch().count());
             }
@@ -720,11 +731,27 @@ UtilityRenderDelegate::construct()
     _renderParam.reset(new UtilityRenderParam(_scene.get(), _executor.get()));
     _PopulateDefaultSettings(GetRenderSettingDescriptors());
     ++gLiveDelegates;
+    {
+        const std::lock_guard<std::mutex> lock(gLiveListMutex);
+        gLiveList.push_back(this);
+    }
 }
 
 UtilityRenderDelegate::~UtilityRenderDelegate()
 {
+    {
+        const std::lock_guard<std::mutex> lock(gLiveListMutex);
+        gLiveList.erase(std::remove(gLiveList.begin(), gLiveList.end(), this), gLiveList.end());
+    }
     --gLiveDelegates;
+}
+
+UtilityRenderDelegate*
+UtilityRenderDelegate::lastLive()
+{
+    const std::lock_guard<std::mutex> lock(gLiveListMutex);
+
+    return gLiveList.empty() ? nullptr : gLiveList.back();
 }
 
 int
@@ -742,7 +769,7 @@ UtilityRenderDelegate::GetRenderParam() const
 const TfTokenVector&
 UtilityRenderDelegate::GetSupportedRprimTypes() const
 {
-    static const TfTokenVector types = { HdPrimTypeTokens->mesh };
+    static const TfTokenVector types = { HdPrimTypeTokens->mesh, HdPrimTypeTokens->points };
 
     return types;
 }
@@ -801,6 +828,9 @@ UtilityRenderDelegate::CreateRprim(const TfToken& typeId,
 {
     if (typeId == HdPrimTypeTokens->mesh) {
         return new UtilityMesh(rprimId);
+    }
+    if (typeId == HdPrimTypeTokens->points) {
+        return new UtilityPoints(rprimId);
     }
     TF_CODING_ERROR("Unknown Rprim type %s", typeId.GetText());
 
@@ -994,6 +1024,8 @@ UtilityRenderDelegate::settingDescriptors()
         HdRenderSettingDescriptor { "Transform Motion Blur", TfToken(kUtilitySettingTransformMotionBlur), VtValue(true) },
         HdRenderSettingDescriptor { "Deformation Motion Blur", TfToken(kUtilitySettingDeformationMotionBlur), VtValue(true) },
         HdRenderSettingDescriptor { "Motion Vector Mode", TfToken(kUtilitySettingMotionVectorMode), VtValue(TfToken(kUtilityMotionVectorsPixelsPerFrame)) },
+        HdRenderSettingDescriptor { "Point Shape", TfToken(kUtilitySettingPointShape), VtValue(TfToken(kUtilityPointShapeDisc)) },
+        HdRenderSettingDescriptor { "Point Blend", TfToken(kUtilitySettingPointBlend), VtValue(TfToken(kUtilityPointBlendOpaque)) },
         HdRenderSettingDescriptor { "Cryptomatte Depth", TfToken(kUtilitySettingCryptomatteDepth), VtValue(static_cast<int>(kWavefrontDefaultCryptomatteDepth)) },
         HdRenderSettingDescriptor { "Deep Merge Distance", TfToken(kUtilitySettingDeepMergeDistance), VtValue(0.1f) },
         HdRenderSettingDescriptor { "Deep Max Samples", TfToken(kUtilitySettingDeepMaxSamples), VtValue(0) },
@@ -1025,6 +1057,7 @@ UtilityRenderDelegate::GetRenderStats() const
     dictionary[kUtilityStatGeometryCount] = VtValue(stats.geometryCount);
     dictionary[kUtilityStatInstanceCount] = VtValue(stats.instanceCount);
     dictionary[kUtilityStatTriangleCount] = VtValue(stats.triangleCount);
+    dictionary[kUtilityStatPointCount] = VtValue(stats.pointCount);
     dictionary[kUtilityStatTopologyBuilds] = VtValue(stats.topologyBuilds);
     dictionary[kUtilityStatPointUpdates] = VtValue(stats.pointUpdates);
     dictionary[kUtilityStatColorUpdates] = VtValue(stats.colorUpdates);
@@ -1035,6 +1068,7 @@ UtilityRenderDelegate::GetRenderStats() const
     std::string warning;
 
     _renderParam->frameReport(&device, &warning);
+    dictionary[kUtilityStatFrameWarning] = VtValue(warning);
     for (const std::string& line : stats.warnings) {
         warning += (warning.empty() ? "" : "\n") + line;
     }

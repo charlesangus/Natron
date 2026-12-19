@@ -203,6 +203,23 @@ struct AovPlane {
     std::vector<float> pixels;
 };
 
+// One of the passes a Storm frame is averaged from.
+struct SubSample {
+    PXR_NS::UsdTimeCode time;
+    // The camera at time, as cameraFrustum() gives a scene camera's. A free camera renders
+    // through it; a scene camera is read at time by Storm itself, so for one only the last pass's
+    // is read, converting its depth back to distances.
+    PXR_NS::GfFrustum frustum;
+    // Where in its pixel the pass samples, in pixels of the request's width and height from the
+    // pixel's centre, x to the right and y down the image.
+    PXR_NS::GfVec2d jitter;
+
+    bool operator==(const SubSample& other) const
+    {
+        return (time == other.time) && (frustum == other.frustum) && (jitter == other.jitter);
+    }
+};
+
 struct Request {
     // Whose stage and engine render it. A request of the owner's last render with the same stack,
     // time, camera, size, headlight and purposes, and no barrier write since, reuses that render, so the
@@ -272,6 +289,11 @@ struct Request {
     // The camera's frustum at times within shutterInterval(*this), relative to time and increasing.
     // Empty for a camera that does not blur: its frustum is frustum throughout.
     std::vector<std::pair<double, PXR_NS::GfFrustum>> cameraMotion;
+    // Storm only, ignored by the other delegates: the passes whose colours are averaged into the
+    // frame, rendered in order. Depth, primId and the other AOVs are the last pass's, never
+    // averaged, so the last should have no jitter. Empty renders the frame once, at time through
+    // frustum.
+    std::vector<SubSample> subSamples;
     // Pixels of width and height beyond the frustum's frame on each side. The frustum frames the
     // image within them and the delegate carries its projection on into them, as a framing whose
     // data window is larger than its display window asks.
@@ -339,6 +361,34 @@ PXR_NS::GfVec2d shutterInterval(const Request& request) WARN_UNUSED_RETURN;
 
 // Whether request's delegate blurs the camera's motion within shutterInterval(request).
 bool cameraMotionBlur(const Request& request) WARN_UNUSED_RETURN;
+
+// What a frame Cycles says converged is worth, and what to do about it.
+struct CyclesFrameCheck {
+    enum Verdict {
+        eAccept,
+        // A reset or a field's retry came after the one that converged: the frame is not done.
+        eWait,
+        // A new engine syncs and resets the whole scene, as no edit to the old one would be sure to.
+        eRemake,
+        eFail,
+    };
+    Verdict verdict = eAccept;
+    // What the frame left out of what was asked of it.
+    std::string mismatch;
+};
+
+/**
+ * @brief Judges a converged Cycles frame by its stats, read once it converged, against what stage and
+ * the camera at cameraPath at time ask of it.
+ * filter, if any, is the engine's draw filter. A frame that left out what was asked is made again,
+ * then fails once remade.
+ **/
+CyclesFrameCheck checkCyclesFrame(const PXR_NS::VtDictionary& stats,
+                                  const PXR_NS::UsdStageRefPtr& stage,
+                                  const PXR_NS::SdfPath& cameraPath,
+                                  const PXR_NS::UsdTimeCode& time,
+                                  const SceneDrawFilter* filter,
+                                  bool remade) WARN_UNUSED_RETURN;
 
 // The framing request's engine renders under: its width by height pixels, the frustum framing the
 // part within its overscan.
@@ -663,6 +713,13 @@ bool buildCpuEngineForTests(const std::string& renderer,
 // How many frames engines of every delegate have rendered in this process, not counting a request
 // served by the owner's last render.
 std::uint64_t getEngineRenderCount();
+
+/**
+ * @brief For tests: hook is called on the Storm render thread after each of a request's subSamples
+ * is rendered and added to the frame, with its index; an empty hook removes it. The render waits
+ * for the hook, so a test can hold it between two passes.
+ **/
+void setStormSubSampleHook(const std::function<void(std::size_t)>& hook);
 
 // How many times, in this process, the stall check of a MoonRay render, USDRender's or a
 // progressive one, read its session's progress once it had shown a frame: the session is connected,

@@ -133,17 +133,25 @@ namespace OpsDetail {
         if (found) {
             return found;
         }
-        // The names of the page and group every project creates, which a load refills, saved as
-        // a save of a project holding a variable has them.
-        GroupKnobSerialization page;
-        page.name = "variables";
-        page.label = "Variables";
         GroupKnobChildSerialization group;
         group.isGroup = true;
         group.group.name = "projectVariables";
         group.group.label = "Project Variables";
         group.group.isOpened = true;
         group.group.isRFVGroup = true;
+        // Every project creates the group first on its page, before any knob the user adds there.
+        for (GroupKnobSerialization& page : project->userPages) {
+            if (page.name == "variables") {
+                page.children.push_front(group);
+
+                return &page.children.front().group;
+            }
+        }
+        // The names of the page and group every project creates, which a load refills, saved as
+        // a save of a project holding a variable has them.
+        GroupKnobSerialization page;
+        page.name = "variables";
+        page.label = "Variables";
         page.children.push_back(group);
         // The saved pages are in page order, and without a saved order the Variables page comes
         // before every other user page.
@@ -185,6 +193,37 @@ namespace OpsDetail {
         }
 
         return variables;
+    }
+
+    namespace {
+
+        void dropVariablesGroups(std::list<GroupKnobChildSerialization>* children)
+        {
+            for (std::list<GroupKnobChildSerialization>::iterator it = children->begin(); it != children->end();) {
+                if (it->isGroup && it->group.isRFVGroup) {
+                    it = children->erase(it);
+                    continue;
+                }
+                if (it->isGroup) {
+                    dropVariablesGroups(&it->group.children);
+                }
+                ++it;
+            }
+        }
+
+    } // namespace
+
+    std::list<GroupKnobSerialization> projectUserPagesWithoutVariablesGroup(const std::list<GroupKnobSerialization>& userPages)
+    {
+        std::list<GroupKnobSerialization> pages = userPages;
+        for (GroupKnobSerialization& page : pages) {
+            dropVariablesGroups(&page.children);
+        }
+        pages.remove_if([](const GroupKnobSerialization& page) {
+            return (page.name == "variables") && page.children.empty();
+        });
+
+        return pages;
     }
 
 } // namespace OpsDetail

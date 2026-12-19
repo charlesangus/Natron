@@ -10376,7 +10376,8 @@ Node::canOthersConnectToThisNode() const
 }
 
 void
-Node::setNodeIsRenderingInternal(std::list<NodeWPtr>& markedNodes)
+Node::setNodeIsRenderingInternal(std::list<NodeWPtr>& markedNodes,
+                                 const AbortableRenderInfoPtr& started)
 {
     ///If marked, we already set render args
     for (std::list<NodeWPtr>::iterator it = markedNodes.begin(); it != markedNodes.end(); ++it) {
@@ -10395,6 +10396,11 @@ Node::setNodeIsRenderingInternal(std::list<NodeWPtr>& markedNodes)
                 _imp->nodeIsDequeuingCond.wait(k.mutex(), 10);
             }
         }
+        // Before the count: an edit this render holds back then counts the render among those
+        // started before it.
+        if (started) {
+            started->markStarted();
+        }
         QMutexLocker nrLocker(&_imp->nodeIsRenderingMutex);
         ++_imp->nodeIsRendering;
     }
@@ -10408,16 +10414,17 @@ Node::setNodeIsRenderingInternal(std::list<NodeWPtr>& markedNodes)
     for (int i = 0; i < maxInpu; ++i) {
         NodePtr input = getInput(i);
         if (input) {
-            input->setNodeIsRenderingInternal(markedNodes);
+            input->setNodeIsRenderingInternal(markedNodes, started);
         }
     }
 }
 
-RenderingFlagSetter::RenderingFlagSetter(const NodePtr& n)
+RenderingFlagSetter::RenderingFlagSetter(const NodePtr& n,
+                                         const AbortableRenderInfoPtr& started)
     : node(n)
     , nodes()
 {
-    n->setNodeIsRendering(nodes);
+    n->setNodeIsRendering(nodes, started);
 }
 
 RenderingFlagSetter::~RenderingFlagSetter()
@@ -10432,9 +10439,10 @@ RenderingFlagSetter::~RenderingFlagSetter()
 }
 
 void
-Node::setNodeIsRendering(std::list<NodeWPtr>& nodes)
+Node::setNodeIsRendering(std::list<NodeWPtr>& nodes,
+                         const AbortableRenderInfoPtr& started)
 {
-    setNodeIsRenderingInternal(nodes);
+    setNodeIsRenderingInternal(nodes, started);
 }
 
 void
@@ -10507,7 +10515,7 @@ Node::notifyActionQueued()
 void
 Node::dequeueActions()
 {
-    assert( QThread::currentThread() == qApp->thread() );
+    assert(QThread::currentThread() == qApp->thread());
 
     // A render that started after mustDequeueActions was emitted still holds the node: its hash
     // names the inputs it started with, so the queue waits. Its unsetNodeIsRendering emits again.

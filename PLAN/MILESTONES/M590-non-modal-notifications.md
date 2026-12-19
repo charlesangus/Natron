@@ -78,13 +78,13 @@ How it works today: engine code calls `Dialogs::errorDialog / warningDialog / in
 
 Each task: inventory its files with `git grep -nE "Dialogs::(errorDialog|warningDialog|informationDialog)" -- <paths>`; for each site decide, in the task's report, notification or stays modal (stays modal when raised from inside another modal dialog, or when the code depends on the user having read it before continuing, such as an unsaved-data warning right before an exit); switch the rest to `Notifications::` with the same title and text; for the `stopAsking` overloads drop the check box and treat as `*stopAsking = false`. Every GUI test that expected a modal dialog from a switched site (`git grep -ln "activeModalWidget\|QMessageBox" Tests/gui`: `m16_open_errors.py`, `m204_ai_models.py`, `m245_path_variables.py`, `m322_exit_behaviour.py`, `m336_reopen_teardown.py`, `m76_write.py`, `m92_linked_nodes.py`, `m55_node_graph.py`, `m615_geofile.py`, `m70_rfv.py`, `scene_bake_to_node.py`, `scene_draw_save.py` and others) is updated to assert the notification instead of driving a dialog. Wording rule: no other application is named in any message.
 
-- [ ] M590.P3.T1 — Engine call sites
+- [x] M590.P3.T1 — Engine call sites
   - files: `Engine/AppManager.cpp`, `Engine/AppInstance.cpp` (~710, ~1046, ~1199, ~1538, ~1564, ~1652, ~1680, ~2425, ~2917), `Engine/Project.cpp`, `Engine/Node.cpp` (~7447-7455), `Engine/Settings.cpp`, `Engine/PrecompNode.cpp`, `Engine/OfxHost.cpp` (~532, ~1194), `Engine/OutputEffectInstance.cpp` (~230), `Gui/GuiAppInstance.cpp` (~561, an invalid-file refusal), the GUI tests that drove those dialogs (`Tests/gui/m16_open_errors.py` first)
   - approach: as in the phase intro. The missing-plug-in and failed-save paths (`AppInstance.cpp` plugin and project loader errors, `Project` save errors) go to `Notifications::error`; an error dialog on a render or load thread no longer waits.
   - verify: `ctest -R "Project|Node|Settings"`; `Tests/gui/m16_open_errors.py` updated to expect notifications (refusal gives exactly one notification, no modal widget) and passing; a render-thread error post returns immediately (test in the same engine test file as P1.T1's, with a worker thread that reports and finishes while no event loop runs).
   - size: L
 
-- [ ] M590.P3.T2 — Node graph, panels, knobs and viewer call sites
+- [x] M590.P3.T2 — Node graph, panels, knobs and viewer call sites
   - files: `Gui/NodeGraph40.cpp`, `Gui/NodeGraph15.cpp`, `Gui/NodeGraph45.cpp`, `Gui/NodeSettingsPanel.cpp`, `Gui/MultiInstancePanel.cpp`, `Gui/KnobEditMode.cpp`, `Gui/KnobUndoCommand.cpp`, `Gui/KnobGui*.cpp`, `Gui/KnobWidgetDnD.cpp`, `Gui/DockablePanel.cpp`, `Gui/Gui*.cpp`, `Gui/ViewerTab40.cpp`, `Gui/TrackerPanel.cpp`, `Gui/RotoPanel.cpp`, `Gui/TabWidget.cpp`, `Gui/DopeSheet.cpp`, `Gui/ScriptEditor.cpp`, and the GUI tests they affect
   - approach: as in the phase intro; this batch has the most sites, so split by directory halves if the diff exceeds about 40 sites.
   - verify: `ctest -R "KnobGui|NodeGraph|Roto"`; the GUI scripts that drove these dialogs pass under Xvfb (list them in the task report).

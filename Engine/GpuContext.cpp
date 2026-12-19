@@ -151,6 +151,9 @@ struct GpuContext::Shared {
     // Taken before holders is read or changed, and held through a recreation.
     std::mutex holdMutex;
     int holders = 0;
+    // Set by the destructor before it runs the teardown waiters, so that a holder counted in by a waiter before
+    // taking its token is either refused here or seen by that waiter.
+    bool tearingDown = false;
     std::chrono::steady_clock::time_point nextRecoveryAttempt;
     // Set once a device was abandoned over a timeout; every recreation leaks the abandoned device, so none follows.
     bool timedOutForSession = false;
@@ -243,6 +246,10 @@ GpuContext::~GpuContext()
     }
     if (_shared->hookId != 0) {
         HostImageMemory::removeFreeHook(_shared->hookId);
+    }
+    {
+        std::lock_guard<std::mutex> k(_shared->holdMutex);
+        _shared->tearingDown = true;
     }
     if (_shared->runtime) {
         std::vector<TeardownWaiter> waiters;
@@ -382,6 +389,9 @@ GpuContext::holdRuntime()
     std::shared_ptr<Shared> shared = _shared;
     {
         std::lock_guard<std::mutex> k(shared->holdMutex);
+        if (shared->tearingDown) {
+            return std::shared_ptr<void>();
+        }
         ++shared->holders;
     }
 

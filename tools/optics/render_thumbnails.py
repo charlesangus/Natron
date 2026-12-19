@@ -172,21 +172,32 @@ def thumbnail_png(rows, table):
     return png_bytes(out)
 
 
-def header_of(path):
-    try:
-        with zipfile.ZipFile(path) as z:
-            return json.loads(z.read("header.json").decode("utf-8"))
-    except (OSError, KeyError, ValueError, zipfile.BadZipFile):
-        return None
+def archive_complete(z, header):
+    """Whether every lens the header counts has a readable member, which the browser assumes."""
+    index = json.loads(z.read("index.json").decode("utf-8"))
+    if not isinstance(index, dict) or len(index) != header.get("count"):
+        return False
+    names = set(z.namelist())
+    if not all(isinstance(k, str) and isinstance(v, str) and v in names for k, v in index.items()):
+        return False
+    placeholders = header.get("placeholders")
+    if not isinstance(placeholders, list) or not set(placeholders) <= set(index):
+        return False
+    return z.testzip() is None
 
 
 def check(argv):
     args = dict(zip(argv[0::2], argv[1::2]))
-    header = header_of(args["--check"])
-    ok = (header is not None
-          and header.get("format") == FORMAT_VERSION
-          and header.get("database") == args["--database"]
-          and header.get("renderer") == args["--renderer"])
+    try:
+        with zipfile.ZipFile(args["--check"]) as z:
+            header = json.loads(z.read("header.json").decode("utf-8"))
+            ok = (isinstance(header, dict)
+                  and header.get("format") == FORMAT_VERSION
+                  and header.get("database") == args["--database"]
+                  and header.get("renderer") == args["--renderer"]
+                  and archive_complete(z, header))
+    except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+        ok = False
     return 0 if ok else 1
 
 
@@ -289,7 +300,7 @@ def render_main():
         sys.stdout.flush()
 
     start = time.perf_counter()
-    ids = archive_lens_ids(archive) + builtin
+    ids = list(dict.fromkeys(archive_lens_ids(archive) + builtin))
     os.makedirs(work, exist_ok=True)
     print("[thumbnails] rendering %d lenses at %dx%d" % (len(ids), WIDTH, HEIGHT))
     sys.stdout.flush()

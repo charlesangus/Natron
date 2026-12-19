@@ -2361,7 +2361,6 @@ drawApertureCentred(const Optics::ApertureParams& params,
     return true;
 }
 
-// What drawFlareLights() traces and draws every light with.
 struct FlareLightsJob {
     const Optics::Prescription& lens;
     const std::string& vendor;
@@ -2386,9 +2385,7 @@ struct FlareLightsJob {
     int nThreads;
 };
 
-// Traces each light through the lens, or takes its trace from the cache, and adds its ghosts into
-// ghosts and its starburst into starbursts over the raster's window; a null buffer is not drawn.
-// False once aborted returns true or a trace is not had.
+// A null ghosts or starbursts buffer is left undrawn rather than being an error.
 bool
 drawFlareLights(const FlareLightsJob& job,
                 const std::vector<LightValues>& lights,
@@ -2975,7 +2972,6 @@ typedef std::function<gpu::GpuRecordContext*()> GpuFlareRecorder;
 typedef std::function<StatusEnum()> GpuFlareRecordFailure;
 typedef std::vector<std::pair<const GpuFlareStarburstBuild*, std::shared_ptr<gpu::GpuLensFlareStarburstTexture>>> GpuFlareBuiltTextures;
 
-// The raster and starburst settings of a flare over film at renderScale, but for the window.
 void
 setGpuFlareSettings(const LensFlareOp::Params& params,
                     const LensFlareGhosts::FilmFormat& film,
@@ -3013,7 +3009,6 @@ setGpuFlareSettings(const LensFlareOp::Params& params,
     }
 }
 
-// What recordGpuFlareLights() traces and lays out every light with.
 struct GpuFlareLightsJob {
     const Optics::Prescription& lens;
     const std::string& vendor;
@@ -3041,16 +3036,13 @@ struct GpuFlareLightsJob {
     int nThreads;
 };
 
-// Device work recorded for the lights, which the caches take once it is done.
+// Kept apart from the caches until the device work is done, so no other render reuses an unfinished trace.
 struct GpuFlarePending {
     std::vector<std::pair<std::vector<std::uint64_t>, std::shared_ptr<GpuFlareGhosts>>> ghosts;
     std::vector<std::pair<std::vector<std::uint64_t>, std::shared_ptr<gpu::GpuLensFlareStarburstTexture>>> starbursts;
     std::vector<std::pair<std::vector<std::uint64_t>, std::shared_ptr<GpuFlareStarburstBuild>>> starburstBuilds;
 };
 
-// Adds to result->lights what each light draws, recording the traces and starburst textures no
-// cache has into the context recorderFor makes. A starburst is made from the Starburst Aperture
-// input's image when result->starburstAperture is set.
 StatusEnum
 recordGpuFlareLights(const GpuFlareLightsJob& job,
                      const std::vector<LightValues>& lights,
@@ -3205,8 +3197,6 @@ recordGpuFlareLights(const GpuFlareLightsJob& job,
     return eStatusOK;
 } // recordGpuFlareLights
 
-// The ghost image of an aperture these tables describe, recorded into the context recorderFor
-// makes; null with *failure set when that fails.
 std::shared_ptr<gpu::GpuBuffer>
 recordGpuGhostImage(const std::vector<uint32_t>& tables,
                     const LensFlareOp::Params& params,
@@ -3243,9 +3233,8 @@ recordGpuGhostImage(const std::vector<uint32_t>& tables,
     return made;
 }
 
-// Records the ghosts and starbursts of flare's lights over rect into an RGBA image of rect's size,
-// row rect.y1 first, and sets *image to it. ghostImage shapes the ghosts; builtTextures stand for
-// the starburst textures of the lights' starburstBuilds.
+// builtTextures replace the starburst textures of the lights' starburstBuilds, which an input-made
+// starburst has instead of a cached texture.
 StatusEnum
 recordGpuFlareComp(gpu::GpuRecordContext& context,
                    const GpuFlarePrepared& flare,
@@ -3317,11 +3306,10 @@ recordGpuFlareComp(gpu::GpuRecordContext& context,
     return eStatusOK;
 } // recordGpuFlareComp
 
-// Previews using a runtime, which its teardown waits for.
 struct PreviewGpuUsers {
     std::mutex mutex;
     std::condition_variable ended;
-    std::map<const gpu::GpuRuntime*, int> running;
+    int running = 0;
 };
 
 PreviewGpuUsers&
@@ -3336,44 +3324,63 @@ previewGpuUsers()
 const std::chrono::seconds kPreviewTeardownWait(2);
 const uint64_t kPreviewGpuTimeoutNs = 30'000'000'000ull;
 
+// Waits for previews on every runtime, since a preview counts itself in before it knows its runtime.
 bool
-waitForPreviews(const gpu::GpuRuntime& runtime)
+waitForPreviews(const gpu::GpuRuntime&)
 {
     PreviewGpuUsers& users = previewGpuUsers();
     std::unique_lock<std::mutex> lock(users.mutex);
 
-    return users.ended.wait_for(lock, kPreviewTeardownWait, [&]() { return users.running[&runtime] == 0; });
+    return users.ended.wait_for(lock, kPreviewTeardownWait, [&]() { return users.running == 0; });
 }
 
-// Counts a preview in on a runtime for as long as it lives. A runtime hold keeps the runtime from
-// being recreated but not from being torn down, which waits for this count instead.
-class PreviewGpuUse {
+// Counts a preview in before it touches the runtime and takes its hold, which teardown refuses once it began: a
+// preview counted in after the teardown waiter looked finds no hold, and one counted in before is waited for.
+class PreviewGpuLease {
 public:
-    explicit PreviewGpuUse(const gpu::GpuRuntime* runtime)
-        : _runtime(runtime)
+    explicit PreviewGpuLease(GpuContext& context)
     {
         static std::once_flag registered;
         std::call_once(registered, []() { GpuContext::addTeardownWaiter(waitForPreviews); });
         PreviewGpuUsers& users = previewGpuUsers();
-        std::lock_guard<std::mutex> lock(users.mutex);
-        ++users.running[_runtime];
+        {
+            std::lock_guard<std::mutex> lock(users.mutex);
+            ++users.running;
+        }
+        _hold = context.holdRuntime();
     }
 
-    ~PreviewGpuUse()
+    ~PreviewGpuLease()
     {
+        _hold.reset();
         PreviewGpuUsers& users = previewGpuUsers();
         {
             std::lock_guard<std::mutex> lock(users.mutex);
-            --users.running[_runtime];
+            --users.running;
         }
         users.ended.notify_all();
     }
 
-    PreviewGpuUse(const PreviewGpuUse&) = delete;
-    PreviewGpuUse& operator=(const PreviewGpuUse&) = delete;
+    bool granted() const
+    {
+        return (bool)_hold;
+    }
+
+    void releaseHold()
+    {
+        _hold.reset();
+    }
+
+    void retakeHold(GpuContext& context)
+    {
+        _hold = context.holdRuntime();
+    }
+
+    PreviewGpuLease(const PreviewGpuLease&) = delete;
+    PreviewGpuLease& operator=(const PreviewGpuLease&) = delete;
 
 private:
-    const gpu::GpuRuntime* _runtime;
+    std::shared_ptr<void> _hold;
 };
 
 enum class PreviewGpuOutcome {
@@ -3382,9 +3389,7 @@ enum class PreviewGpuOutcome {
     Unavailable,
 };
 
-// Draws job's lights over width x height on the application's GPU into rgb, through the device
-// work the node's GPU render records. Unavailable when there is no usable GPU or the device work
-// fails, for the caller to draw on the CPU instead.
+// Unavailable rather than failed, since the caller then draws the preview on the CPU.
 PreviewGpuOutcome
 renderPreviewGpu(const GpuFlareLightsJob& job,
                  const std::vector<LightValues>& lights,
@@ -3396,15 +3401,23 @@ renderPreviewGpu(const GpuFlareLightsJob& job,
 {
     GpuContext* const gpuContext = appPTR ? appPTR->getGpuContext() : nullptr;
     // A preview does not wait for a GPU that is still starting, since the CPU draws it meanwhile.
-    if (!gpuContext || gpuContext->isInitializing() || !gpuContext->recoverIfLost() || !gpuContext->isAvailable()) {
+    if (!gpuContext || gpuContext->isInitializing()) {
         return PreviewGpuOutcome::Unavailable;
     }
-    const std::shared_ptr<void> hold = gpuContext->holdRuntime();
-    gpu::GpuRuntime* const runtime = hold ? gpuContext->runtime() : nullptr;
+    PreviewGpuLease lease(*gpuContext);
+    if (!lease.granted()) {
+        return PreviewGpuOutcome::Unavailable;
+    }
+    // Recovery refuses to recreate the runtime while any hold is alive, this one included.
+    lease.releaseHold();
+    if (!gpuContext->recoverIfLost() || !gpuContext->isAvailable()) {
+        return PreviewGpuOutcome::Unavailable;
+    }
+    lease.retakeHold(*gpuContext);
+    gpu::GpuRuntime* const runtime = lease.granted() ? gpuContext->runtime() : nullptr;
     if (!runtime || runtime->isLost() || !runtime->device().rasterFloatBlend()) {
         return PreviewGpuOutcome::Unavailable;
     }
-    const PreviewGpuUse use(runtime);
     const auto failed = [&aborted]() {
         return aborted() ? PreviewGpuOutcome::Aborted : PreviewGpuOutcome::Unavailable;
     };

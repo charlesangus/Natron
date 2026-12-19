@@ -418,15 +418,10 @@ public:
         _diagrams.clear();
     }
 
-    // The image for id, and whether it comes from the archive.
-    QPixmap pixmap(const QString& id,
-                   bool* fromArchive)
+    QPixmap pixmap(const QString& id)
     {
-        *fromArchive = false;
         const auto archived = _archived.find(id);
         if (archived != _archived.end()) {
-            *fromArchive = true;
-
             return archived->second;
         }
         const auto drawn = _diagrams.find(id);
@@ -435,7 +430,6 @@ public:
         }
         QPixmap image = decode(id);
         if (!image.isNull()) {
-            *fromArchive = true;
             _archived[id] = image;
 
             return image;
@@ -547,8 +541,7 @@ public:
         const QWidget* widget = option.widget;
         (widget ? widget->style() : QApplication::style())->drawControl(QStyle::CE_ItemViewItem, &opt, painter, widget);
 
-        bool fromArchive = false;
-        const QPixmap image = _source->pixmap(index.data(Qt::UserRole).toString(), &fromArchive);
+        const QPixmap image = _source->pixmap(index.data(Qt::UserRole).toString());
         const QRect area = option.rect.adjusted(6, 4, -6, -4);
         painter->drawPixmap(area.left(), area.top(), image);
         painter->setPen(option.state & QStyle::State_Selected ? option.palette.highlightedText().color() : option.palette.text().color());
@@ -1050,13 +1043,14 @@ LensBrowser::LensBrowser(const KnobStringPtr& lens,
 
 LensBrowser::~LensBrowser()
 {
+    // A preview owns everything it renders from, so it is left to finish on the global pool, which the
+    // application drains before it tears down what a preview reaches.
     for (PreviewTab& tab : _imp->previews) {
         if (tab.cancelled) {
             *tab.cancelled = true;
         }
         if (tab.watcher) {
             QObject::disconnect(tab.watcher, 0, this, 0);
-            tab.watcher->waitForFinished();
         }
     }
 }

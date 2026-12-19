@@ -49,6 +49,9 @@ RENDERER_VERSION="$(
 
 START=$SECONDS
 mkdir -p "$CACHE_DIR"
+# The staging directory may be reused, and an archive left from an earlier package would otherwise ship
+# for a database it was not rendered from.
+rm -f "$DEST" "$DEST.part"
 
 if "$PYTHON" -I "$SCRIPT" --check "$CACHE" --database "$DATABASE_HASH" --renderer "$RENDERER_VERSION"; then
     echo "thumbnails up to date, skipped"
@@ -81,11 +84,12 @@ else
     fi
 fi
 
-if [[ -f "$CACHE" ]]; then
-    cp "$CACHE" "$DEST"
+if "$PYTHON" -I "$SCRIPT" --check "$CACHE" --database "$DATABASE_HASH" --renderer "$RENDERER_VERSION" &&
+    cp "$CACHE" "$DEST.part" && mv -f "$DEST.part" "$DEST"; then
     COUNT="$("$PYTHON" -I -c 'import json,sys,zipfile; print(json.loads(zipfile.ZipFile(sys.argv[1]).read("header.json"))["count"])' "$CACHE" 2>/dev/null || echo '?')"
     echo "==> lens thumbnails: $COUNT lenses installed in $((SECONDS - START))s"
 else
-    warn "no thumbnails.zip was produced, the bundle ships without it"
+    rm -f "$DEST.part"
+    warn "no complete thumbnails.zip was produced, the bundle ships without it"
 fi
 exit 0

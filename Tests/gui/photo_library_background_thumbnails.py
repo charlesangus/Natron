@@ -243,6 +243,9 @@ try:
         def on_screen(row):
             return view.visualRect(model.index(row, 0)).intersects(view.viewport().rect())
 
+        def fully_on_screen(row):
+            return view.viewport().rect().contains(view.visualRect(model.index(row, 0)))
+
         def tile_colour(row):
             """The most colourful pixel in the middle of the tile's picture, as (r, g, b)."""
             rect = view.visualRect(model.index(row, 0))
@@ -308,7 +311,8 @@ try:
         bottom = []
 
         def bottom_tiles_ready():
-            rows = [r for r in range(model.rowCount()) if on_screen(r) and r not in first_page]
+            # A tile cut off at the top edge shows only its caption, so its picture cannot be sampled.
+            rows = [r for r in range(model.rowCount()) if fully_on_screen(r) and r not in first_page]
             bottom[:] = rows
             return bool(rows) and all(is_picture(tile_colour(r)) for r in rows)
 
@@ -333,6 +337,8 @@ try:
         gt.shot("photo-library-bg-before-edit.png")
         grade = hold(app.createNode("Grade"))
         require(grade is not None, "create a Grade", gt.plugin_problem("Grade"))
+        # connectInput refuses an input that is already connected, and the RenderOutput's holds the Read.
+        output.disconnectInput(0)
         require(grade.connectInput(0, read) and output.connectInput(0, grade), "wire the Grade between the Read and the RenderOutput")
         gain = hold(grade.getParam("multiply"))
         require(gain is not None, "the Grade has a multiply parameter")

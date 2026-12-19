@@ -450,3 +450,49 @@ TEST(MoonRayMaterialSettings, ClassWithoutTheAttributeOrMaterialInputsKeepsThePa
     ASSERT_TRUE(read.found);
     EXPECT_EQ(VtValue(true), valueOf(read, "casts_caustics"));
 }
+
+TEST(MoonRayMaterialSettings, HoldoutWrapsTheSurfaceInARaySwitch)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    const NodeSpec base { "Base", "DwaBaseMaterial", {}, {} };
+    addMaterial(scene, "moonray", network({ base }, "Base", config({ { "moonray:holdout", VtValue(true) }, { "moonray:casts_caustics", VtValue(true) }, { "moonray:priority", VtValue(3) } })));
+    const HdSceneIndexBaseRefPtr filter = MoonRayMaterialSettings::New(scene);
+    const HdContainerDataSourceHandle filtered = networkOf(filter);
+
+    const std::string switchName = surfaceNodeOf(filtered);
+    ASSERT_NE(nodePath("Base"), switchName);
+    const NodeRead readSwitch = readNode(filtered, switchName);
+    ASSERT_TRUE(readSwitch.found);
+    EXPECT_EQ("RaySwitchMaterial", readSwitch.type);
+    EXPECT_EQ(VtValue(true), valueOf(readSwitch, "cutout_camera_rays"));
+    EXPECT_EQ(0u, readSwitch.parameters.count("holdout"));
+    // The material bound to the hit is the switch, so it keeps priority; the rest reaches the original surface.
+    EXPECT_EQ(VtValue(3), valueOf(readSwitch, "priority"));
+    EXPECT_EQ(0u, readSwitch.parameters.count("casts_caustics"));
+
+    HdDataSourceMaterialNetworkInterface read(kMaterial, filtered, HdContainerDataSourceHandle());
+    const HdMaterialNetworkInterface::InputConnectionVector inputs = read.GetNodeInputConnection(TfToken(switchName), TfToken("default_material"));
+    ASSERT_EQ(1u, inputs.size());
+    EXPECT_EQ(nodePath("Base"), inputs[0].upstreamNodeName.GetString());
+
+    const NodeRead readBase = readNode(filtered, nodePath("Base"));
+    ASSERT_TRUE(readBase.found);
+    EXPECT_EQ(0u, readBase.parameters.count("holdout"));
+    EXPECT_EQ(VtValue(true), valueOf(readBase, "casts_caustics"));
+}
+
+TEST(MoonRayMaterialSettings, HoldoutOffLeavesTheSurface)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    const NodeSpec base { "Base", "DwaBaseMaterial", {}, {} };
+    addMaterial(scene, "moonray", network({ base }, "Base", config({ { "moonray:holdout", VtValue(false) } })));
+    const HdSceneIndexBaseRefPtr filter = MoonRayMaterialSettings::New(scene);
+    const HdContainerDataSourceHandle filtered = networkOf(filter);
+
+    EXPECT_EQ(nodePath("Base"), surfaceNodeOf(filtered));
+    const NodeRead readBase = readNode(filtered, nodePath("Base"));
+    ASSERT_TRUE(readBase.found);
+    EXPECT_EQ(0u, readBase.parameters.count("holdout"));
+    HdDataSourceMaterialNetworkInterface read(kMaterial, filtered, HdContainerDataSourceHandle());
+    EXPECT_EQ(1u, read.GetNodeNames().size());
+}

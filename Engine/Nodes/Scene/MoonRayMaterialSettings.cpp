@@ -63,6 +63,8 @@ NATRON_NAMESPACE_ENTER
 namespace MoonRayMaterialSettings {
 namespace {
     const char kConfigPrefix[] = "moonray:";
+    const char kHoldoutKey[] = "holdout";
+    const char kRaySwitchClass[] = "RaySwitchMaterial";
 
     // Above the MaterialX translation and the live texture filter, which register in the lowest.
     const int kInsertionPhase = 1;
@@ -167,10 +169,54 @@ namespace {
         }
     }
 
+    bool
+    isTrue(const VtValue& value)
+    {
+        if (value.IsHolding<bool>()) {
+            return value.UncheckedGet<bool>();
+        }
+        if (value.IsHolding<int>()) {
+            return value.UncheckedGet<int>() != 0;
+        }
+
+        return false;
+    }
+
+    /**
+     * Wraps the surface in a RaySwitchMaterial that cuts camera rays out and sends every other ray
+     * to the original surface, which MoonRay renders as a holdout: transparent to the camera while
+     * it still shadows, reflects and bounces light. Returns the new surface node.
+     **/
+    TfToken
+    wrapInHoldout(HdMaterialNetworkInterface* network,
+                  const HdMaterialNetworkInterface::InputConnection& surface)
+    {
+        if (network->GetNodeType(surface.upstreamNodeName) == TfToken(kRaySwitchClass)) {
+            network->SetNodeParameterValue(surface.upstreamNodeName, TfToken("cutout_camera_rays"), VtValue(true));
+
+            return surface.upstreamNodeName;
+        }
+        // hdMoonray names its scene objects after the node names, which must be paths for that.
+        const std::vector<TfToken> names = network->GetNodeNames();
+        const std::set<TfToken> taken(names.begin(), names.end());
+        const SdfPath materialPath = network->GetMaterialPrimPath();
+        TfToken name = materialPath.AppendChild(TfToken("holdoutRaySwitch")).GetAsToken();
+        for (int i = 1; taken.count(name) != 0; ++i) {
+            name = materialPath.AppendChild(TfToken("holdoutRaySwitch" + std::to_string(i))).GetAsToken();
+        }
+        network->SetNodeType(name, TfToken(kRaySwitchClass));
+        network->SetNodeParameterValue(name, TfToken("cutout_camera_rays"), VtValue(true));
+        network->SetNodeInputConnection(name, TfToken("default_material"), { surface });
+        network->SetTerminalConnection(HdMaterialTerminalTokens->surface, { name, TfToken("out") });
+
+        return name;
+    }
+
     void
     applySettings(HdMaterialNetworkInterface* network)
     {
         std::vector<std::pair<TfToken, VtValue>> settings;
+        bool holdout = false;
         const std::size_t prefixLength = sizeof(kConfigPrefix) - 1;
         for (const TfToken& key : network->GetMaterialConfigKeys()) {
             const std::string& name = key.GetString();
@@ -178,20 +224,23 @@ namespace {
                 continue;
             }
             const VtValue value = network->GetMaterialConfigValue(key);
-            if (!value.IsEmpty()) {
+            if (name.compare(prefixLength, std::string::npos, kHoldoutKey) == 0) {
+                holdout = isTrue(value);
+            } else if (!value.IsEmpty()) {
                 settings.emplace_back(TfToken(name.substr(prefixLength)), value);
             }
         }
-        if (settings.empty()) {
+        if (settings.empty() && !holdout) {
             return;
         }
         const HdMaterialNetworkInterface::InputConnectionResult surface = network->GetTerminalConnection(HdMaterialTerminalTokens->surface);
         if (!surface.first || surface.second.upstreamNodeName.IsEmpty()) {
             return;
         }
+        const TfToken surfaceNode = holdout ? wrapInHoldout(network, surface.second) : surface.second.upstreamNodeName;
         for (const std::pair<TfToken, VtValue>& setting : settings) {
             std::set<TfToken> visited;
-            place(network, surface.second.upstreamNodeName, setting.first, setting.second, &visited);
+            place(network, surfaceNode, setting.first, setting.second, &visited);
         }
     }
 

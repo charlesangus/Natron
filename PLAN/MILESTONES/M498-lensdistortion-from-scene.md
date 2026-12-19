@@ -46,3 +46,6 @@ LensDistortion gains an optional Scene input with Camera and Lens dropdowns and 
   - size: M
 
 **Verification gate:** full build and ctest green, PR CI green, a remote GUI gate including `Tests/gui/m498_lens_from_scene.py` and `Tests/gui/m132_lens_distortion.py`, a screenshot of the Scene controls before sign-off.
+- 2026-12-19 — Scene lens parameters are stored as float, so a scene K1 of -0.05 reads back as `double(-0.05f)`. The bit-identity test sets Knobs to that same value.
+- 2026-12-19 — With Model Source = Scene, a model knob dimension that has keys or an expression keeps them and does not show the scene value, as USDCamera's file display does. Unkeyed knobs show the resolved values with no undo and no render.
+- 2026-12-19 — LensDistortion borrows the Scene input's stage at render time like an image input, with the load set narrowed to the Camera Path, because it is not a scene node.

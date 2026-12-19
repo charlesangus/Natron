@@ -1,6 +1,10 @@
 ## Pending
 
 
+### info — 2026-12-18 — natron-executor-5
+- refs: M308
+M308 - Knob Label Cleanup gate 11 (run 50423679686, commit 1c359b94cf): `RenderIsolation.LoweringParallelRendersMidRenderFinishes` failed and passed on retry (second time today, also in M201 - Trimap Removal gate 8); `USDRenderMoonRayEveryShader1Test` timed out and passed on retry. `KernelGpuCodegenTest.UnsupportedBuiltinsNameThemselves` failed for real (stale parameter name in the test) and is fixed on the branch. Shard 2's first attempt and M201's packaging job were lost to GitHub submodule fetch timeouts (300 s, `SequenceParsing`/`tinydir`).
+
 ### change-request — 2026-12-18 — natron-executor-5
 - refs: M201
 Follow-up from M201 - Trimap Removal review finding 9: `RenderSchedulerConcurrentTest.ViewerAndWriterAtDifferentFramesShareOneEntry` (`Tests/RenderSchedulerConcurrent_Test.cpp`) has no latch. `control()` doesn't apply to Constant or Grade, so nothing makes the viewer and writer renders overlap, and the test can pass with them running one after the other. Put a latched test effect upstream of Grade, or assert overlap with an in-flight counter. Also: gate 8 (run 50422540675) had `RenderIsolation` fail once and pass on retry (flake).

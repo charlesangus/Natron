@@ -1242,7 +1242,7 @@ TEST_F(PyroSolverCollisionTest, CollisionLabelsAreTheirScriptNames)
         const char* name;
         const char* label;
     } expected[] = {
-        { kPyroSolverParamLimitCollisionRange, "Collision Range" },
+        { kPyroSolverParamLimitCollisionRange, "Limit Collision Range" },
         { kPyroSolverParamCollisionRangeType, "Collision Range Type" },
         { kPyroSolverParamCollisionFrame, "Collision Frame" },
         { kPyroSolverParamCollisionFrameRange, "Collision Frame Range" },

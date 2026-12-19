@@ -60,3 +60,6 @@ Adds four microsolvers:
   - size: L
 
 **Verification gate:** full ctest green including `PyroForceNodes_Test` (CPU and lavapipe); `Tests/gui/m885_pyro_forces.py` passes under Xvfb (PyroSource → PyroSolver ← Buoyancy → Wind; solve 24 frames; the bounds grow upward and drift +x; screenshot to the user).
+
+## Decisions
+- 2026-12-19 — The M882 knob map (`.local/tmp/f35/knob-map.md`, open items listed in M882's Decisions) assigns knobs to this milestone; read it at start.

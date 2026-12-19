@@ -45,3 +45,6 @@ Adds the `PyroDisturb`, `PyroTurbulence` and `PyroShred` microsolvers, each with
   - size: M
 
 **Verification gate:** full ctest green including `PyroShapeNodes_Test`; `Tests/gui/m887_pyro_shape.py` passes under Xvfb (Disturb with Export Guide Field → output into VolumeVisualize once M891 has landed, else the viewer's VDB display); screenshot to the user.
+
+## Decisions
+- 2026-12-19 — The M882 knob map (`.local/tmp/f35/knob-map.md`, open items listed in M882's Decisions) assigns knobs to this milestone; read it at start.

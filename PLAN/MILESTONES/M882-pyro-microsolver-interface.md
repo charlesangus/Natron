@@ -33,7 +33,7 @@ Builds the connection, the engine interface, the chain walk and the stepper slot
 - A grand-input (a microsolver's geometry side input) evaluates correctly through `evaluateGeometry` under the solver's render context, as direct inputs do (`PyroSolver.cpp:3799`). M882.P2.T3 proves it.
 
 ## Phase 882.1: Connection and interface
-- [ ] M882.P1.T1 — Knob destination map
+- [x] M882.P1.T1 — Knob destination map
   - files: `Engine/Nodes/Pyro/PyroSolver.cpp`, `PyroSourceNode.cpp`, `PyroBakeVolume.cpp`, `PyroPostProcess.cpp` (all read), `.local/tmp/f35/knob-map.md` (report only, never committed)
   - approach: List every `createKnob`/`geoAdd*Knob` by page (`PyroSolver.cpp:338-411` and the initializers `:464-2213`), each with one destination: PyroSolver page, microsolver node and knob, general node and knob, USDVolumeMaterial knob, or dropped with a reason. Give new script names and labels (label = readable script name). This is the checklist for M884–M893 and M896.
   - verify: every knob created in the four files appears exactly once (grep count equals row count).
@@ -103,3 +103,6 @@ Builds the connection, the engine interface, the chain walk and the stepper slot
   - size: M
 
 **Verification gate:** full ctest green including `NetworkKind_Test`, `PyroMicrosolverStep_Test`, `PyroMicrosolverChain_Test` and `PyroSideInputCache_Test`, on CPU and on the lavapipe GPU leg. All round-1 Pyro tests stay green.
+
+## Decisions
+- 2026-12-19 — P1.T1 knob map written to `.local/tmp/f35/knob-map.md` (not committed; counts PyroSolver 229, PyroSourceNode 21, PyroBakeVolume 73, PyroPostProcess 17). Open items it raised, routed to the milestones that place those knobs: Hourglass (4 knobs, projection not a force) stays on PyroSolver's Simulation page (M884/M887); the Create Cd And Alpha toggle is dropped, Cd arrives through sourcing (M884); Scaled/Absolute Forces lists map to the force microsolver's Force Volumes side input (M885, confirm there); Time Scale moves to Simulation, substeps/CFL/cache stay on Setup (M884); PyroBakeVolume look knobs that M893 places nowhere (smoke colour ramp, shadow, scatter modes and ramps, fire intensity mode, tone mapping, masks) need a user call at M893 start — a port keeps every control unless the user drops it.

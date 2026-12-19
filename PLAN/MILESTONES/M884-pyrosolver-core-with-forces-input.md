@@ -80,3 +80,6 @@ PyroSolver becomes the core solver with a Forces microsolver input. Every per-su
   - size: M
 
 **Verification gate:** full ctest green including `PyroSolver_Test`, `PyroCombustion_Test`, `PyroSourcing_Test` and `PyroCheckpoint_Test` on CPU and lavapipe; `Tests/gui/m884_pyro_cache.py` passes under Xvfb.
+
+## Decisions
+- 2026-12-19 — The M882 knob map (`.local/tmp/f35/knob-map.md`, open items listed in M882's Decisions) assigns knobs to this milestone; read it at start.

@@ -4,8 +4,8 @@ Tolerance: none recorded.
 
 ## Behaviour
 
-DeepShuffle mirrors the Shuffle node's controls on deep data: **In 1** and **In 2** pick layers
-of the Source, **Out 1** and **Out 2** pick the layers written, and the mapping matrix gives
+DeepShuffle mirrors the Shuffle node's controls on deep data: **In1** and **In2** pick layers
+of the Source, **Out1** and **Out2** pick the layers written, and the mapping matrix gives
 every output channel a slot channel, 0 or 1. An output channel with no mapping row takes the
 same channel of its own slot. The mapping applies to every sample.
 

@@ -1648,7 +1648,7 @@ IErodeDilate::initializeKnobs()
 
     _map.createKnobs(this, page);
 
-    KnobBoolPtr expandRoDKnob = AppManager::createKnob<KnobBool>(this, tr("Expand RoD"));
+    KnobBoolPtr expandRoDKnob = AppManager::createKnob<KnobBool>(this, tr("Expand ROD"));
     expandRoDKnob->setName(kIErodeDilateParamExpandRoD);
     expandRoDKnob->setHintToolTip(tr("Grow the source region of definition by the largest dilating (negative) size on each axis."));
     expandRoDKnob->setDefaultValue(true);

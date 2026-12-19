@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -625,6 +626,27 @@ void setMoonRayEngineNeverReadyForTests(bool neverReady);
 // For tests: every render through hdMoonray reads its session as one whose engine came ready and
 // whose render process never ends loading the scene sent to it.
 void setMoonRaySceneLoadingForTests(bool loading);
+
+/**
+ * @brief How long a render on a delegate's thread may go without progress before it is stopped
+ * and fails with an error naming the delegate and the stall, and the delegate's log paths are
+ * logged. Progress is anything new the delegate reports: its stats, its convergence, a pass drawn
+ * or a buffer converging, so a slow render that keeps moving is never failed for taking long.
+ * Zero turns the watch off. 120 s unless NATRON_RENDER_NO_PROGRESS_S says otherwise.
+ **/
+void setNoProgressLimit(std::chrono::milliseconds limit);
+std::chrono::milliseconds getNoProgressLimit();
+
+/**
+ * @brief For tests: runs task on the thread renderer's renders run on (not Storm's), watched as a
+ * render of renderer is; task calls progressed() for each sign of progress and returns, false for
+ * a failure, once stopped() says the render was stopped. aborted, when set, is polled as
+ * Request::aborted is. False with *error set if task failed or went without progress too long.
+ **/
+bool runWatchedForTests(const std::string& renderer,
+                        const std::function<bool(const std::function<void()>& progressed, const std::function<bool()>& stopped)>& task,
+                        const std::function<bool()>& aborted,
+                        std::string* error);
 
 // Drops owner's stage and engine, whichever delegate it is of, without waiting.
 void release(const void* owner);

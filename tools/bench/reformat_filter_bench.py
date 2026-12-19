@@ -1,12 +1,12 @@
 # Times one 4x Reformat downscale of a CheckerBoard to an uncompressed EXR. Run inside NatronRenderer;
 # reformat_filter_bench.sh runs it per build, filter and thread count:
 #
-#   BENCH_FILTER=lanczos3 NatronRenderer --setting noRenderThreads=8 -b tools/bench/reformat_filter_bench.py
+#   BENCH_FILTER=lanczos3 NatronRenderer --setting renderThreads=8 -b tools/bench/reformat_filter_bench.py
 #
 # Environment:
 #   BENCH_FILTER     the Reformat filter ID (default cubic)
 #   BENCH_BUILD      recorded in the result only ("main", "branch")
-#   BENCH_THREADS    recorded in the result only; the thread count is the noRenderThreads setting
+#   BENCH_THREADS    recorded in the result only; the thread count is the renderThreads setting
 #   BENCH_SIZE       source width and height (default "3840 2160")
 #   BENCH_REPS       timed renders after the untimed first one (default 5); the best is reported
 #   BENCH_RENDER_DIR absolute existing directory for the EXR (default /tmp); removed after each render
@@ -60,8 +60,8 @@ def main():
     source.getParam("boxSize").set(9, 9)
     reformat = app.createNode("Reformat")
     reformat.connectInput(0, source)
-    reformat.getParam("reformatType").set("scale")
-    reformat.getParam("reformatScale").set(0.25, 0.25)
+    reformat.getParam("type").set("scale")
+    reformat.getParam("scale").set(0.25, 0.25)
     choice = reformat.getParam("filter")
     if FILTER not in choice.getOptions():
         log("build=%s has no filter %s" % (BUILD, FILTER))

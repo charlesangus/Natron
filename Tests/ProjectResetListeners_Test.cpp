@@ -79,9 +79,9 @@ build(const AppInstancePtr& app,
     if (!g->reader || !g->driver || !constant || !g->driver->connectInput(constant, 0) || !g->reader->connectInput(g->driver, 0)) {
         return false;
     }
-    g->readerWhite = g->reader->getKnobByName(kGradeParamWhite);
+    g->readerWhite = g->reader->getKnobByName(kGradeParamGain);
     g->readerGamma = g->reader->getKnobByName(kGradeParamGamma);
-    g->driverWhite = g->driver->getKnobByName(kGradeParamWhite);
+    g->driverWhite = g->driver->getKnobByName(kGradeParamGain);
     g->driverGamma = g->driver->getKnobByName(kGradeParamGamma);
 
     return g->readerWhite && g->readerGamma && g->driverWhite && g->driverGamma;
@@ -191,7 +191,7 @@ TEST_F(ProjectResetListenersTest, ResetFreesAReaderWhoseKnobLivesOn)
 {
     ReaderOverDriver g;
     ASSERT_TRUE(build(getApp(), &g));
-    ASSERT_NO_THROW(g.readerWhite->setExpression(0, readExpression(g.driver, kGradeParamWhite), false, true));
+    ASSERT_NO_THROW(g.readerWhite->setExpression(0, readExpression(g.driver, kGradeParamGain), false, true));
     ASSERT_TRUE(listens(g.driverWhite, g.readerWhite, 0));
 
     g.reader->getEffectInstance()->removeKnobFromList(g.readerWhite.get());
@@ -207,7 +207,7 @@ TEST_F(ProjectResetListenersTest, LifetimeReferenceKeepsDeletedDriverAlive)
 {
     ReaderOverDriver g;
     ASSERT_TRUE(build(getApp(), &g));
-    ASSERT_NO_THROW(g.readerWhite->setExpression(0, readExpression(g.driver, kGradeParamWhite), false, true));
+    ASSERT_NO_THROW(g.readerWhite->setExpression(0, readExpression(g.driver, kGradeParamGain), false, true));
     ASSERT_TRUE(listens(g.driverWhite, g.readerWhite, 0));
 
     const EffectInstanceWPtr w = g.driver->getEffectInstance();
@@ -235,7 +235,7 @@ TEST_F(ProjectResetListenersTest, DeletedDriverIsGoneWithoutALifetimeReference)
 {
     ReaderOverDriver g;
     ASSERT_TRUE(build(getApp(), &g));
-    ASSERT_NO_THROW(g.readerWhite->setExpression(0, readExpression(g.driver, kGradeParamWhite), false, true));
+    ASSERT_NO_THROW(g.readerWhite->setExpression(0, readExpression(g.driver, kGradeParamGain), false, true));
 
     const EffectInstanceWPtr w = g.driver->getEffectInstance();
     g.driver->destroyNode(true, false);
@@ -255,7 +255,7 @@ TEST_F(ProjectResetListenersTest, DeletedDriverInvalidatesTheReadersExpression)
     ASSERT_TRUE(driverWhite != nullptr);
     ASSERT_TRUE(readerWhite != nullptr);
     driverWhite->setValue(0.25, ViewSpec::all(), 0);
-    ASSERT_NO_THROW(g.readerWhite->setExpression(0, readExpression(g.driver, kGradeParamWhite), false, true));
+    ASSERT_NO_THROW(g.readerWhite->setExpression(0, readExpression(g.driver, kGradeParamGain), false, true));
     ASSERT_TRUE(listens(g.driverWhite, g.readerWhite, 0));
     ASSERT_DOUBLE_EQ(0.25, readerWhite->getValue(0));
 
@@ -279,7 +279,7 @@ TEST_F(ProjectResetListenersTest, UndoingADriversDeletionRevivesTheReadersExpres
     ASSERT_TRUE(driverWhite != nullptr);
     ASSERT_TRUE(readerWhite != nullptr);
     driverWhite->setValue(0.25, ViewSpec::all(), 0);
-    ASSERT_NO_THROW(g.readerWhite->setExpression(0, readExpression(g.driver, kGradeParamWhite), false, true));
+    ASSERT_NO_THROW(g.readerWhite->setExpression(0, readExpression(g.driver, kGradeParamGain), false, true));
     ASSERT_DOUBLE_EQ(0.25, readerWhite->getValue(0));
 
     std::list<NodePtr> outputs;
@@ -327,12 +327,12 @@ TEST_F(ProjectResetListenersTest, DeletedDriverInvalidatesAReaderInAnotherGroup)
     const NodePtr reader = createIn(app, collection, PLUGINID_NATRON_GRADE, PLUGIN_MAJOR_NATRON_GRADE);
     ASSERT_TRUE(driver != nullptr);
     ASSERT_TRUE(reader != nullptr);
-    const KnobColorPtr driverWhite = colorKnob(driver->getKnobByName(kGradeParamWhite));
-    const KnobColorPtr readerWhite = colorKnob(reader->getKnobByName(kGradeParamWhite));
+    const KnobColorPtr driverWhite = colorKnob(driver->getKnobByName(kGradeParamGain));
+    const KnobColorPtr readerWhite = colorKnob(reader->getKnobByName(kGradeParamGain));
     ASSERT_TRUE(driverWhite != nullptr);
     ASSERT_TRUE(readerWhite != nullptr);
     driverWhite->setValue(0.25, ViewSpec::all(), 0);
-    ASSERT_NO_THROW(readerWhite->setExpression(0, app->getAppIDString() + "." + driver->getFullyQualifiedName() + "." + kGradeParamWhite + ".getValue(0)", false, true));
+    ASSERT_NO_THROW(readerWhite->setExpression(0, app->getAppIDString() + "." + driver->getFullyQualifiedName() + "." + kGradeParamGain + ".getValue(0)", false, true));
     ASSERT_TRUE(listens(driverWhite, readerWhite, 0));
     ASSERT_DOUBLE_EQ(0.25, readerWhite->getValue(0));
 
@@ -381,12 +381,12 @@ TEST_F(ProjectResetListenersTest, UndoingADriversDeletionRevivesAReaderInAnother
     const NodePtr reader = createIn(app, collection, PLUGINID_NATRON_GRADE, PLUGIN_MAJOR_NATRON_GRADE);
     ASSERT_TRUE(driver != nullptr);
     ASSERT_TRUE(reader != nullptr);
-    const KnobColorPtr driverWhite = colorKnob(driver->getKnobByName(kGradeParamWhite));
-    const KnobColorPtr readerWhite = colorKnob(reader->getKnobByName(kGradeParamWhite));
+    const KnobColorPtr driverWhite = colorKnob(driver->getKnobByName(kGradeParamGain));
+    const KnobColorPtr readerWhite = colorKnob(reader->getKnobByName(kGradeParamGain));
     ASSERT_TRUE(driverWhite != nullptr);
     ASSERT_TRUE(readerWhite != nullptr);
     driverWhite->setValue(0.25, ViewSpec::all(), 0);
-    ASSERT_NO_THROW(readerWhite->setExpression(0, app->getAppIDString() + "." + driver->getFullyQualifiedName() + "." + kGradeParamWhite + ".getValue(0)", false, true));
+    ASSERT_NO_THROW(readerWhite->setExpression(0, app->getAppIDString() + "." + driver->getFullyQualifiedName() + "." + kGradeParamGain + ".getValue(0)", false, true));
     ASSERT_TRUE(listens(driverWhite, readerWhite, 0));
     ASSERT_DOUBLE_EQ(0.25, readerWhite->getValue(0));
 
@@ -414,7 +414,7 @@ TEST_F(ProjectResetListenersTest, UndoingTheDeletionOfReaderAndDriverRevivesTheR
     ASSERT_TRUE(driverWhite != nullptr);
     ASSERT_TRUE(readerWhite != nullptr);
     driverWhite->setValue(0.25, ViewSpec::all(), 0);
-    ASSERT_NO_THROW(g.readerWhite->setExpression(0, readExpression(g.driver, kGradeParamWhite), false, true));
+    ASSERT_NO_THROW(g.readerWhite->setExpression(0, readExpression(g.driver, kGradeParamGain), false, true));
     ASSERT_DOUBLE_EQ(0.25, readerWhite->getValue(0));
 
     {
@@ -448,7 +448,7 @@ TEST_F(ProjectResetListenersTest, ReturningDriverRevivesAReaderUsingAHelper)
     driverWhite->setValue(0.25, ViewSpec::all(), 0);
     std::string error;
     std::string output;
-    const std::string driverWhitePath = app->getAppIDString() + "." + g.driver->getFullyQualifiedName() + "." + kGradeParamWhite;
+    const std::string driverWhitePath = app->getAppIDString() + "." + g.driver->getFullyQualifiedName() + "." + kGradeParamGain;
     const std::string define = "def resetListenersDriverWhite():\n    return " + driverWhitePath + ".getValue(0)\n";
     ASSERT_TRUE(interpretPythonScript(define, &error, &output)) << error;
     ASSERT_NO_THROW(g.readerWhite->setExpression(0, "resetListenersDriverWhite()", false, true));
@@ -577,7 +577,7 @@ TEST_F(ProjectResetListenersTest, ListenerOfADeletedKnobTakesANewExpression)
     ASSERT_TRUE(driverWhite != nullptr);
     ASSERT_TRUE(readerWhite != nullptr);
     driverWhite->setValue(0.75, ViewSpec::all(), 0);
-    ASSERT_NO_THROW(g.readerWhite->setExpression(0, readExpression(g.driver, kGradeParamWhite), false, true));
+    ASSERT_NO_THROW(g.readerWhite->setExpression(0, readExpression(g.driver, kGradeParamGain), false, true));
     EXPECT_TRUE(g.readerWhite->isExpressionValid(0, &error)) << error;
     EXPECT_TRUE(listens(g.driverWhite, g.readerWhite, 0));
     EXPECT_DOUBLE_EQ(0.75, readerWhite->getValue(0));
@@ -620,7 +620,7 @@ TEST_F(ProjectResetListenersTest, ListenerOfADeletedGroupsChildTakesANewExpressi
     ASSERT_TRUE(driverWhite != nullptr);
     ASSERT_TRUE(readerWhite != nullptr);
     driverWhite->setValue(0.75, ViewSpec::all(), 0);
-    ASSERT_NO_THROW(g.readerWhite->setExpression(0, readExpression(g.driver, kGradeParamWhite), false, true));
+    ASSERT_NO_THROW(g.readerWhite->setExpression(0, readExpression(g.driver, kGradeParamGain), false, true));
     EXPECT_TRUE(g.readerWhite->isExpressionValid(0, &error)) << error;
     EXPECT_TRUE(listens(g.driverWhite, g.readerWhite, 0));
     EXPECT_DOUBLE_EQ(0.75, readerWhite->getValue(0));
@@ -648,11 +648,11 @@ TEST_F(ProjectResetListenersTest, ReaderDestroyedInsideTheDriversTeardownEdit)
     NodePtr reader = createIn(app, app->getProject(), PLUGINID_NATRON_GRADE, PLUGIN_MAJOR_NATRON_GRADE);
     NodePtr driver = createIn(app, app->getProject(), PLUGINID_NATRON_GRADE, PLUGIN_MAJOR_NATRON_GRADE);
     ASSERT_TRUE(reader && driver);
-    const KnobIPtr readerWhite = reader->getKnobByName(kGradeParamWhite);
+    const KnobIPtr readerWhite = reader->getKnobByName(kGradeParamGain);
     const KnobColorPtr readerGamma = std::dynamic_pointer_cast<KnobColor>(reader->getKnobByName(kGradeParamGamma));
-    const KnobIPtr driverWhite = driver->getKnobByName(kGradeParamWhite);
+    const KnobIPtr driverWhite = driver->getKnobByName(kGradeParamGain);
     ASSERT_TRUE(readerWhite && readerGamma && driverWhite);
-    ASSERT_NO_THROW(readerWhite->setExpression(0, readExpression(driver, kGradeParamWhite), false, true));
+    ASSERT_NO_THROW(readerWhite->setExpression(0, readExpression(driver, kGradeParamGain), false, true));
     ASSERT_TRUE(listens(driverWhite, readerWhite, 0));
 
     const EffectInstanceWPtr readerEffect = reader->getEffectInstance();
@@ -723,11 +723,11 @@ TEST_F(ProjectResetListenersTest, RepeatedResetsWithCrossNodeReaders)
             ReaderOverDriver g;
             ASSERT_TRUE(build(app, &g)) << (scheduled ? "scheduled" : "direct") << " iteration " << iteration;
             ASSERT_NO_THROW(g.driverWhite->setExpression(0, "frame*0.1", false, true));
-            ASSERT_NO_THROW(g.readerWhite->setExpression(0, readExpression(g.driver, kGradeParamWhite), false, true));
+            ASSERT_NO_THROW(g.readerWhite->setExpression(0, readExpression(g.driver, kGradeParamGain), false, true));
             ASSERT_TRUE(g.readerGamma->slaveTo(0, g.driverGamma, 0));
             KnobDoublePtr extra = g.reader->getEffectInstance()->createDoubleKnob("extra", "Extra", 1);
             ASSERT_TRUE(extra != nullptr);
-            ASSERT_NO_THROW(extra->setExpression(0, readExpression(g.driver, kGradeParamWhite), false, true));
+            ASSERT_NO_THROW(extra->setExpression(0, readExpression(g.driver, kGradeParamGain), false, true));
 
             std::vector<KnobIPtr> held;
             held.push_back(g.readerWhite);

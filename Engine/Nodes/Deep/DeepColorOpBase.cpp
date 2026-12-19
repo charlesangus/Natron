@@ -172,8 +172,8 @@ DeepColorOpBase::initializeKnobs()
     _unpremultDeepMask = unpremultDeepMask;
 
     // The side mask's channel and enable switch are the Mask input's own selectors, which the
-    // host creates for every mask input; Invert Mask and Mix take the names it moves to the footer.
-    KnobBoolPtr maskInvert = createKnob<KnobBool>(tr("Invert Mask"));
+    // host creates for every mask input; Mask Invert and Mix take the names it moves to the footer.
+    KnobBoolPtr maskInvert = createKnob<KnobBool>(tr("Mask Invert"));
     maskInvert->setName(kOfxMaskInvertParamName);
     maskInvert->setDefaultValue(false);
     maskInvert->setHintToolTip(tr("Apply the effect where the side mask is 0 rather than where it is 1."));

@@ -2,6 +2,10 @@
 
 
 ### info — 2026-12-19 — natron-executor-5
+- refs: M324
+M324 - SplineWarp STMap And IDistort Outputs gate 1 (run 50519781382, ac676c3440): new `NativeSplineWarpOutputsTest` failed 3 cases (cubic STMap/IDistort rebuilds over a guessed tolerance; impulse exact; Black-crop expectations). Fixer on it; branch-only, not on main.
+
+### info — 2026-12-19 — natron-executor-5
 - refs: F25
 F25 - Overlay Flow gate 8 (run 50488061187, de1ec8f51d): GUI `m201_smear_stroke.py` failed on main's own content: M201 - Trimap Removal's script still read `hardnessSpinbox`/`opacitySpinbox`/`sizeSpinbox`, which M308 - Knob Label Cleanup renamed to `strokeHardness`/`strokeOpacity`/`strokeSize` (the two landed separately). main stays broken for that script until F25 lands (fixed in 68368d679f). `USDRenderMoonRayTest` failed once and passed on retry.
 

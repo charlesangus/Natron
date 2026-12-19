@@ -43,3 +43,4 @@ Adds a top-level Pyro toolbar entry with its own icon, replacing the VDB/Pyro su
 ## Decisions
 - 2026-12-18: T1 7308d48949, T2 cd117ff79d, test fix 350c055890 on milestone/m881-pyro-toolbar-group. Gate: fast build + full ctest + AppImage + m881/toolbar_modes/m546/m547 GUI scripts green (runs 50386863715 and GUI re-run 50410536132). Screenshots sent to the user for approval.
 - 2026-12-18 (user): toolbar screenshots approved.
+- 2026-12-19: merged into feature/f35-pyro via PR #717 (cfdee7b1c3) after green PR CI 50419957417.

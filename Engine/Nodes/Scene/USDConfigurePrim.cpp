@@ -53,7 +53,6 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
-// What the node authors on every configured prim. A field left unset authors nothing.
 struct PrimFields {
     std::optional<PXR_NS::TfToken> kind;
     std::optional<bool> active;
@@ -117,12 +116,16 @@ isModelKind(const PXR_NS::TfToken& kind)
  * kind after the node (authoredKind when set, its composed kind otherwise) is a model kind, every
  * ancestor whose composed kind is not group or assembly. Configured prims are never among them,
  * so the node's own Kind stays what the user set; neither are ancestors the stage does not
- * compose, such as those inside an unloaded payload, whose kind is unknown.
+ * compose, such as those inside an unloaded payload or below an inactive prim, whose kind is
+ * unknown. A configured prim listed in hidden, below an inactive ancestor, has no composed kind
+ * either: without authoredKind it goes to *uninspected instead.
  **/
 std::vector<PXR_NS::SdfPath>
 getAncestorsToGroup(const PXR_NS::UsdStageRefPtr& stage,
                     const std::vector<PXR_NS::SdfPath>& configured,
-                    const std::optional<PXR_NS::TfToken>& authoredKind)
+                    const std::optional<PXR_NS::TfToken>& authoredKind,
+                    const std::vector<std::string>& hidden,
+                    std::vector<std::string>* uninspected)
 {
     const std::set<PXR_NS::SdfPath> configuredSet(configured.begin(), configured.end());
     std::set<PXR_NS::SdfPath> ancestors;
@@ -134,6 +137,9 @@ getAncestorsToGroup(const PXR_NS::UsdStageRefPtr& stage,
         } else {
             const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
             if (!prim) {
+                if (std::find(hidden.begin(), hidden.end(), path.GetString()) != hidden.end()) {
+                    uninspected->push_back(path.GetString());
+                }
                 continue;
             }
             PXR_NS::UsdModelAPI(prim).GetKind(&kind);
@@ -183,32 +189,11 @@ appendOptionalBool(const std::optional<bool>& value,
 }
 
 /**
- * Whether a layer of the composed prim ancestor's index defines the prim at path below it. The
- * stage composes nothing below an inactive prim, so the ancestor's prim stack is the only record
- * of what lies there.
- **/
-bool
-isDefinedBelow(const PXR_NS::UsdPrim& ancestor,
-               const PXR_NS::SdfPath& path)
-{
-    for (const PXR_NS::SdfPrimSpecHandle& spec : ancestor.GetPrimStack()) {
-        if (!spec) {
-            continue;
-        }
-        const PXR_NS::SdfPrimSpecHandle below = spec->GetLayer()->GetPrimAtPath(path.ReplacePrefix(ancestor.GetPath(), spec->GetPath()));
-        if (below && (below->GetSpecifier() == PXR_NS::SdfSpecifierDef)) {
-            return true;
-        }
-    }
-
-    return false;
-}
-
-/**
  * The plain prim paths of a literal-only pattern that matchPattern() skips because they are
- * inactive or below an inactive ancestor, yet name a prim the input defines: naming a prim
- * explicitly is how Active on can bring it back. Those below an inactive ancestor also go to
- * *belowInactive.
+ * inactive or below an inactive ancestor: naming a prim explicitly is how Active on can bring it
+ * back. The stage composes nothing below an inactive prim, and what lies there may come from
+ * arcs on any prim in between, so a path below one is taken as is, as matchPattern() takes a
+ * path below an unloaded payload. Those below an inactive ancestor also go to *belowInactive.
  **/
 std::vector<PXR_NS::SdfPath>
 getInactiveLiterals(const PXR_NS::UsdStageRefPtr& stage,
@@ -234,9 +219,9 @@ getInactiveLiterals(const PXR_NS::UsdStageRefPtr& stage,
         for (PXR_NS::SdfPath ancestor = path.GetParentPath(); !ancestor.IsEmpty() && !ancestor.IsAbsoluteRootPath(); ancestor = ancestor.GetParentPath()) {
             const PXR_NS::UsdPrim above = stage->GetPrimAtPath(ancestor);
             if (above) {
-                if (!above.IsActive() && isDefinedBelow(above, path)) {
+                if (!above.IsActive()) {
                     found.push_back(path);
-                    belowInactive->push_back(literal);
+                    belowInactive->push_back(path.GetString());
                 }
                 break;
             }
@@ -332,7 +317,8 @@ USDConfigurePrim::initializeKnobs()
     fixKindHierarchy->setName(kUSDConfigurePrimParamFixKindHierarchy);
     fixKindHierarchy->setHintToolTip(tr("For each configured prim whose kind is Component, Group or Assembly, gives every "
                                         "ancestor not already a group or an assembly the Group kind, so the prim is a model "
-                                        "of a valid model hierarchy. The configured prims themselves keep their kind."));
+                                        "of a valid model hierarchy. The configured prims themselves keep their kind. Below an "
+                                        "inactive ancestor a prim's kind cannot be read: set Kind for its ancestors to be fixed."));
     fixKindHierarchy->setDefaultValue(false);
     fixKindHierarchy->setAnimationEnabled(false);
     page->addKnob(fixKindHierarchy);
@@ -342,7 +328,9 @@ USDConfigurePrim::initializeKnobs()
     active->setName(kUSDConfigurePrimParamActive);
     active->setHintToolTip(tr("Whether the prim is active. An inactive prim and everything below it leave the scene: "
                               "nodes after this one cannot match them. A Prim Pattern of plain prim paths still reaches an inactive "
-                              "prim, so Active on brings it back; a pattern with wildcards skips inactive prims."));
+                              "prim, so Active on brings it back; a pattern with wildcards skips inactive prims. A plain path "
+                              "below an inactive ancestor is configured as written, since the scene holds nothing there to "
+                              "check it against, and the node warns that it stays out of traversal."));
     active->setDefaultValue(true);
     active->setAnimationEnabled(false);
     _knobs->authored.add(this, page, active, AuthoredKnobSet::eSubjectMetadata);
@@ -581,6 +569,7 @@ USDConfigurePrim::renderScene(const SceneRenderActionArgs& args,
     std::vector<PXR_NS::SdfPath> ancestorsToGroup;
     std::vector<std::string> definedTyped;
     std::vector<std::string> belowInactive;
+    std::vector<std::string> uninspected;
     {
         SceneQueryPool::Lease lease;
         if (!SceneNodeAuthoring::matchPattern(&_knobs->matches, upstream, pattern, args.context, 0, SceneNodeAuthoring::PatternFilter(), &lease, &found, errorMessage)) {
@@ -606,7 +595,7 @@ USDConfigurePrim::renderScene(const SceneRenderActionArgs& args,
             found.paths.insert(found.paths.end(), inactive.begin(), inactive.end());
         }
         if (fixKindHierarchy) {
-            ancestorsToGroup = getAncestorsToGroup(stage, found.paths, fields.kind);
+            ancestorsToGroup = getAncestorsToGroup(stage, found.paths, fields.kind, belowInactive, &uninspected);
         }
         if (fields.specifier && (*fields.specifier == PXR_NS::SdfSpecifierDef)) {
             for (const PXR_NS::SdfPath& path : found.paths) {
@@ -625,9 +614,16 @@ USDConfigurePrim::renderScene(const SceneRenderActionArgs& args,
 
         return eStatusOK;
     }
+    const QString uninspectedWarning = tr("Fix Kind Hierarchy could not inspect %1: below an inactive ancestor a prim has no "
+                                          "composed kind, so its ancestors are left as they are unless Kind is set.")
+                                           .arg(joinPaths(uninspected));
     if (fields.isEmpty() && ancestorsToGroup.empty()) {
         *outputScene = upstream;
-        clearPersistentMessage(false);
+        if (uninspected.empty()) {
+            clearPersistentMessage(false);
+        } else {
+            setPersistentMessage(eMessageTypeWarning, uninspectedWarning.toStdString());
+        }
 
         return eStatusOK;
     }
@@ -716,6 +712,13 @@ USDConfigurePrim::renderScene(const SceneRenderActionArgs& args,
         warnings += tr("%1 sit below an inactive ancestor and stay out of traversal until that ancestor is activated; "
                        "Active on the prim itself does not bring it back.")
                         .arg(joinPaths(belowInactive));
+        if (fields.specifier && (*fields.specifier == PXR_NS::SdfSpecifierDef)) {
+            warnings += tr("Define cannot read the type of %1 below an inactive ancestor; a prim there that has a type keeps it.")
+                            .arg(joinPaths(belowInactive));
+        }
+    }
+    if (!uninspected.empty()) {
+        warnings += uninspectedWarning;
     }
     if (!definedTyped.empty()) {
         warnings += tr("Define does not change a prim's type: %1 keep their type.").arg(joinPaths(definedTyped));

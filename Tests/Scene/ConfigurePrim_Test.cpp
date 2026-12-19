@@ -82,6 +82,17 @@ const char* const kScene = "#usda 1.0\n"
                            "    def \"Bare\"\n    {\n    }\n"
                            "}\n";
 
+// Leaf reaches /World/A/Inst only through the reference on Inst.
+const char* const kReferencingScene = "#usda 1.0\n"
+                                      "def Xform \"Proto\"\n{\n"
+                                      "    def Cube \"Leaf\"\n    {\n    }\n"
+                                      "}\n"
+                                      "def Xform \"World\"\n{\n"
+                                      "    def Xform \"A\"\n    {\n"
+                                      "        def Xform \"Inst\" (\n            references = </Proto>\n        )\n        {\n        }\n"
+                                      "    }\n"
+                                      "}\n";
+
 PXR_NS::SdfLayerRefPtr
 getTopLayer(const ScenePayload& payload)
 {
@@ -270,6 +281,28 @@ protected:
         }
 
         return node;
+    }
+
+    NodePtr createReader(const char* name,
+                         const char* text)
+    {
+        const QString path = _dir.filePath(QString::fromUtf8(name));
+        {
+            QFile f(path);
+            EXPECT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write(text);
+        }
+        NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+        EXPECT_TRUE(reader != nullptr);
+        if (reader) {
+            KnobFilePtr file = getKnob<KnobFile>(reader, kUSDReadParamFile);
+            EXPECT_TRUE(file != nullptr);
+            if (file) {
+                file->setValue(path.toStdString());
+            }
+        }
+
+        return reader;
     }
 
     QTemporaryDir _dir;
@@ -719,7 +752,7 @@ TEST_F(ConfigurePrimTest, APlainPathBelowAnInactiveAncestorWarns)
     EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/A/B/C")).IsValid());
 }
 
-TEST_F(ConfigurePrimTest, APlainPathTheInputDoesNotDefineBelowAnInactiveAncestorMatchesNothing)
+TEST_F(ConfigurePrimTest, APlainPathBelowAnInactiveAncestorIsAuthoredAsWritten)
 {
     NodePtr node = createAfterInactiveB("/World/A/B/Missing");
     ASSERT_TRUE(node != nullptr);
@@ -728,8 +761,84 @@ TEST_F(ConfigurePrimTest, APlainPathTheInputDoesNotDefineBelowAnInactiveAncestor
     ScenePayload payload;
     ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
     const std::string message = getMessage(node);
-    EXPECT_NE(std::string::npos, message.find("matches no prim")) << message;
-    EXPECT_EQ(std::string::npos, message.find("inactive ancestor")) << message;
+    EXPECT_EQ(std::string::npos, message.find("matches no prim")) << message;
+    EXPECT_NE(std::string::npos, message.find("/World/A/B/Missing sit below an inactive ancestor")) << message;
+    const std::vector<std::string> fields = authoredFields(payload, "/World/A/B/Missing");
+    EXPECT_NE(fields.end(), std::find(fields.begin(), fields.end(), "active"));
+}
+
+TEST_F(ConfigurePrimTest, ADescendantAReferenceBringsBelowAnInactiveAncestorIsAuthoredAndWarned)
+{
+    NodePtr reader = createReader("referencing.usda", kReferencingScene);
+    ASSERT_TRUE(reader != nullptr);
+    NodePtr deactivate = createConfigure("/World/A");
+    ASSERT_TRUE(deactivate != nullptr);
+    ASSERT_TRUE(deactivate->replaceInput(reader, 0));
+    setBool(deactivate, kUSDConfigurePrimParamActive, false);
+    NodePtr node = createConfigure("/World/A/Inst/Leaf");
+    ASSERT_TRUE(node != nullptr);
+    ASSERT_TRUE(node->replaceInput(deactivate, 0));
+    setChoice(node, kUSDConfigurePrimParamKind, "component");
+
+    ScenePayload payload;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+    const std::string message = getMessage(node);
+    EXPECT_NE(std::string::npos, message.find("/World/A/Inst/Leaf sit below an inactive ancestor")) << message;
+    const std::vector<std::string> fields = authoredFields(payload, "/World/A/Inst/Leaf");
+    EXPECT_NE(fields.end(), std::find(fields.begin(), fields.end(), "kind"));
+
+    NodePtr reactivate = createConfigure("/World/A");
+    ASSERT_TRUE(reactivate != nullptr);
+    ASSERT_TRUE(reactivate->replaceInput(node, 0));
+    setBool(reactivate, kUSDConfigurePrimParamActive, true);
+    ScenePayload reactivated;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(reactivate, &reactivated));
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(reactivated);
+    ASSERT_TRUE(stage != nullptr);
+    EXPECT_EQ(std::string("Cube"), stage->GetPrimAtPath(PXR_NS::SdfPath("/World/A/Inst/Leaf")).GetTypeName().GetString());
+    EXPECT_EQ(std::string("component"), composedKind(stage, "/World/A/Inst/Leaf"));
+}
+
+TEST_F(ConfigurePrimTest, FixKindHierarchySkipsAPrimBelowAnInactiveAncestorWithoutKind)
+{
+    NodePtr node = createAfterInactiveB("/World/A/B/C");
+    ASSERT_TRUE(node != nullptr);
+    getKnob<KnobBool>(node, kUSDConfigurePrimParamFixKindHierarchy)->setValue(true);
+
+    ScenePayload payload;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+    std::string message = getMessage(node);
+    EXPECT_NE(std::string::npos, message.find("Fix Kind Hierarchy could not inspect /World/A/B/C")) << message;
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(stage != nullptr);
+    EXPECT_EQ(std::string(), composedKind(stage, "/World/A"));
+    EXPECT_EQ(std::string(), composedKind(stage, "/World/A/B"));
+
+    // With a field to author the prim is configured, and still named.
+    setBool(node, kUSDConfigurePrimParamActive, true);
+    ScenePayload configured;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &configured));
+    message = getMessage(node);
+    EXPECT_NE(std::string::npos, message.find("Fix Kind Hierarchy could not inspect /World/A/B/C")) << message;
+    EXPECT_NE(std::string::npos, message.find("/World/A/B/C sit below an inactive ancestor")) << message;
+    EXPECT_EQ(std::vector<std::string>(), authoredFields(configured, "/World/A"));
+}
+
+TEST_F(ConfigurePrimTest, DefineBelowAnInactiveAncestorNamesThePrim)
+{
+    NodePtr node = createAfterInactiveB("/World/A/B/C");
+    ASSERT_TRUE(node != nullptr);
+    setChoice(node, kUSDConfigurePrimParamSpecifier, "def");
+
+    ScenePayload payload;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+    const std::string message = getMessage(node);
+    EXPECT_NE(std::string::npos, message.find("Define cannot read the type of /World/A/B/C")) << message;
+    PXR_NS::SdfLayerRefPtr layer = getTopLayer(payload);
+    ASSERT_TRUE(layer != nullptr);
+    PXR_NS::SdfPrimSpecHandle spec = layer->GetPrimAtPath(PXR_NS::SdfPath("/World/A/B/C"));
+    ASSERT_TRUE(bool(spec));
+    EXPECT_EQ(PXR_NS::SdfSpecifierDef, spec->GetSpecifier());
 }
 
 TEST_F(ConfigurePrimTest, FixKindHierarchyGroupsAboveAPrimBelowAnInactiveAncestor)
@@ -746,6 +855,8 @@ TEST_F(ConfigurePrimTest, FixKindHierarchyGroupsAboveAPrimBelowAnInactiveAncesto
     EXPECT_EQ(std::string("group"), composedKind(stage, "/World/A"));
     EXPECT_EQ(std::string("group"), composedKind(stage, "/World/A/B"));
     EXPECT_EQ(std::string("assembly"), composedKind(stage, "/World"));
+    const std::string message = getMessage(node);
+    EXPECT_EQ(std::string::npos, message.find("could not inspect")) << message;
 }
 
 namespace {

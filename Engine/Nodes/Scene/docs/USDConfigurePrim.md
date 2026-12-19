@@ -27,14 +27,19 @@ passed through unchanged.
   Assembly, every ancestor whose kind is not already Group or Assembly is given
   the Group kind. The configured prims keep their kind. A prim with no kind, or
   of kind Subcomponent (which may sit under a component), changes nothing.
+  Below an inactive ancestor the scene does not compose a prim, so its kind
+  cannot be read: with Kind set, the ancestors that do compose are fixed for
+  that kind; without it the prim is skipped and the node warns.
   This control has no toggle: it applies when it is on.
 - **Active** (default on) is the `active` metadata. An inactive prim and
   everything below it leave the scene, so nodes after this one cannot match
   them. A plain prim path in Prim Pattern still reaches an inactive prim, so
   Active turned on with its toggle brings it back; a pattern with wildcards
   skips inactive prims and whatever is below them. A plain path below an
-  inactive ancestor is configured too, and the node warns that the prim stays
-  out of traversal until that ancestor is activated.
+  inactive ancestor is configured as written, whether or not the prim exists
+  there, since the scene composes nothing below an inactive prim to check it
+  against; the node warns that the prim stays out of traversal until that
+  ancestor is activated.
 - **Instanceable** (default off) lets the prim share what its references and
   payloads bring with other prims composing the same, as one instance. On a
   prim without references or payloads it has no effect.
@@ -42,7 +47,8 @@ passed through unchanged.
   scene graph views. The viewer and renders still draw it.
 - **Specifier** (Define, Over or Class; default Over) is the specifier of the
   node's own opinion on the prim. Define does not retype a prim: it keeps the
-  type it has, and the node warns when a matched prim already has one. Class
+  type it has, and the node warns when a matched prim already has one, or
+  when the type of a prim below an inactive ancestor cannot be read. Class
   makes the prim a class other prims can inherit from, which leaves the scene,
   so nodes after this one cannot match it; the node warns of that.
 

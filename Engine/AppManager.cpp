@@ -173,6 +173,7 @@
 #include "Engine/Nodes/NativeRegistry.h"
 #include "Engine/Nodes/NodeSpec.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
+#include "Engine/Nodes/Scene/MoonRayMaterialSettings.h"
 #include "Engine/Nodes/Scene/MoonRayRuntime.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxCyclesBackend.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxMoonRayBackend.h"
@@ -796,6 +797,7 @@ AppManager::loadFromArgs(const CLArgs& cl)
     registerMtlxCyclesBackend();
     registerMtlxMoonRayBackend();
     EngineLifecycle::addSceneIndexRegistration(&MtlxSceneIndex::registerForRenderers);
+    EngineLifecycle::addSceneIndexRegistration(&MoonRayMaterialSettings::registerForMoonRay);
     // After the plug-in registrations above: the scene index registry discovers its plug-ins once,
     // when first used.
     EngineLifecycle::registerAllSceneIndices();

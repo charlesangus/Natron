@@ -1005,7 +1005,7 @@ future core work has solid ground to build on.
 | M945 | Consistent No-Material Fallback | todo | - |  | E9 |  |  | [M945-consistent-no-material-fallback.md](PLAN/MILESTONES/M945-consistent-no-material-fallback.md) |
 | M946 | Docs Toolchain Successor | todo | - |  | E21 |  |  | [M946-docs-toolchain-successor.md](PLAN/MILESTONES/M946-docs-toolchain-successor.md) |
 | M947 | Optional Libgcc Glibc Floor | todo | - |  | E21 |  |  | [M947-optional-libgcc-glibc-floor.md](PLAN/MILESTONES/M947-optional-libgcc-glibc-floor.md) |
-| M948 | Renderer Material Settings Node | todo | - |  | E9 | F26 |  | [M948-renderer-material-settings-node.md](PLAN/MILESTONES/M948-renderer-material-settings-node.md) |
+| M948 | Renderer Material Settings Node | doing | - | natron-executor-7 | E9 | F26 |  | [M948-renderer-material-settings-node.md](PLAN/MILESTONES/M948-renderer-material-settings-node.md) |
 | M949 | Keyer Node Icons | todo | M317 |  | E3 |  |  | [M949-keyer-node-icons.md](PLAN/MILESTONES/M949-keyer-node-icons.md) |
 | M950 | Background Take Thumbnails | doing | - | natron-executor-7 | E29 | F45 |  | [M950-background-take-thumbnails.md](PLAN/MILESTONES/M950-background-take-thumbnails.md) |
 | M951 | Photo Print Colour Management Research | todo | M950 |  | E29 |  |  | [M951-photo-print-colour-management-research.md](PLAN/MILESTONES/M951-photo-print-colour-management-research.md) |
@@ -1075,7 +1075,7 @@ future core work has solid ground to build on.
 | F23 | Deep Nodes | landed | natron-executor-4 |  | feature/f23-deep-nodes | Native deep filtering, transform, inspection and tier-2 nodes on the existing deep transport: OpenDCX DeepBlur and DeepTransform, DeepSample and a chosen DeepC-style set. |
 | F24 | Deep Rendering | landed |  |  | feature/f24-deep-rendering | Render true deep images in process from Nucleon Utility, Cycles and MoonRay through one host-side deep render buffer, with DeepCompact. |
 | F25 | Overlay Flow | shipping | natron-executor-5 | | feature/f25-overlay-flow | Overlays deform through every warp and onto projected geometry, with CardProject25D's 2.5D projection carrying them through. |
-| F26 | MaterialX Rendering | open | | | feature/f26-materialx-rendering | Render MaterialX materials in Cycles and MoonRay through native translation, with .mtlx input and a USDOpenPBR lookdev node. |
+| F26 | MaterialX Rendering | open | natron-executor-7 | | feature/f26-materialx-rendering | Render MaterialX materials in Cycles and MoonRay through native translation, with .mtlx input and a USDOpenPBR lookdev node. |
 | F27 | USD Layer Authoring | landed | - |  | feature/f27-usd-layer-authoring | Control which USD layers an export writes: layer breaks for delta-only files, named and nested layer files from one USDWrite, and a live preview of what will be written. |
 | F28 | Colour Warp | landed | |  | feature/f28-colour-warp | A ColorWarp node: pick colours in the viewer and push them through colour space like warp pins, with a 3D colour-space view. |
 | F29 | UI Polish Batch | landed |  |  | feature/f29-ui-polish-batch | Ship five small UI fixes — snapped viewer zoom, node error and warning display, Roto insert-point drag, keyframe markers for visible pages and the file dialog toolbar — on one build and one merge. |

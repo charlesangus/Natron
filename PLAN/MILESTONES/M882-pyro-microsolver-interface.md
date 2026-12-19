@@ -50,7 +50,7 @@ Builds the connection, the engine interface, the chain walk and the stepper slot
     - The existing cases still pass.
     - A `NetworkNode` refuses a non-`NetworkNode` network upstream.
   - size: M
-- [ ] M882.P1.T3 — Engine microsolver interface and stepper slot
+- [x] M882.P1.T3 — Engine microsolver interface and stepper slot
   - files: `Engine/Geo/Pyro/PyroMicrosolver.h` (new), `Engine/Geo/Pyro/PyroStep.{h,cpp}`, `Tests/Native/PyroMicrosolverStep_Test.cpp` (new), Tests CMake
   - approach:
     - Declare `PyroMicrosolverStep` and `PyroMicrosolverGpu` per design call 6.
@@ -106,3 +106,4 @@ Builds the connection, the engine interface, the chain walk and the stepper slot
 
 ## Decisions
 - 2026-12-19 — P1.T1 knob map written to `.local/tmp/f35/knob-map.md` (not committed; counts PyroSolver 229, PyroSourceNode 21, PyroBakeVolume 73, PyroPostProcess 17). Open items it raised, routed to the milestones that place those knobs: Hourglass (4 knobs, projection not a force) stays on PyroSolver's Simulation page (M884/M887); the Create Cd And Alpha toggle is dropped, Cd arrives through sourcing (M884); Scaled/Absolute Forces lists map to the force microsolver's Force Volumes side input (M885, confirm there); Time Scale moves to Simulation, substeps/CFL/cache stay on Setup (M884); PyroBakeVolume look knobs that M893 places nowhere (smoke colour ramp, shadow, scatter modes and ramps, fire intensity mode, tone mapping, masks) need a user call at M893 start — a port keeps every control unless the user drops it.
+- 2026-12-19 — P1.T3 (4e2c31f116): a step without a GPU form makes the stepper solve that frame on the CPU itself, with the reason in `stats.cpuReason` (M884 only posts the note). The speed field is still computed after projection, so a microsolver reading speed sees last substep's value; design call 5 wants speed before the chain — M884 moves it (it changes round-1 results, so it belongs with the solver rework). Extra files: `Engine/Geo/Pyro/PyroMicrosolver.cpp` and the test-only kernel `Engine/Gpu/Kernels/pyro_microsolver_test.slang`.

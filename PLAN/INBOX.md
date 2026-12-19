@@ -84,3 +84,5 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 ### 2026-12-19T02:20:00Z — info
 - refs: M563
 - Flake (natron-executor-1): gate run 50426735009 on milestone/m563-usdsetattribute-tweak-modes (17426000c3), release, shard 2: `NatronUtilityRasterPart4` failed once and passed on retry. Unrelated to M563 - USDSetAttribute Tweak Modes.
+
+- **2026-12-18 · info · refs: M477** — Gate run 50426875492 (M477 - Lens Cross-Section Panel, d92050f004): the Test job's "Run ctest suite" step hit its 45-minute cap at 1348/1352 with no failing test (last running: NativeDenoiseProfiledReferenceTest; NativeDenoiseProfiledGpuTest took 86 s). The previous gate finished all 1350 inside the cap; the ctest leg is close enough to the limit that a slow runner trips it. Re-ran the failed jobs.

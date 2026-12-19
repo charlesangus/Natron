@@ -203,6 +203,23 @@ bool authorLens(const PXR_NS::UsdStageRefPtr& stage,
                 const LensValues& values,
                 AddMode mode,
                 std::string* error) WARN_UNUSED_RETURN;
+
+/**
+ * @brief authorLens() for a stage that may lack the camera, such as one holding only a node's
+ * layer over an input scene: the camera is authored as an over when the stage has no prim there,
+ * and natron:lenses is set to @p existingTargets (the camera's composed targets, which Append
+ * keeps first; Replace ignores them) plus the lens. The lens is checked against what this stage
+ * holds only, so a caller authoring over an input checks the input for another type at the lens
+ * path. Returns false, with *error set, when the stage is null, @p camera is no prim path, or as
+ * authorLens() does for the name, the lens path and @p values.
+ **/
+bool authorLensOver(const PXR_NS::UsdStageRefPtr& stage,
+                    const PXR_NS::SdfPath& camera,
+                    const std::string& name,
+                    const LensValues& values,
+                    AddMode mode,
+                    const std::vector<PXR_NS::SdfPath>& existingTargets,
+                    std::string* error) WARN_UNUSED_RETURN;
 } // namespace SceneLens
 
 NATRON_NAMESPACE_EXIT

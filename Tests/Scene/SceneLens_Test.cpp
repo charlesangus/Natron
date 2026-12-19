@@ -700,3 +700,51 @@ TEST_F(SceneLensTest, AuthoringRejectsABadCameraNameOrKeys)
     values.params[LensModelParams::eParamK1].times.push_back(3.);
     EXPECT_FALSE(SceneLens::authorLens(stage, kCamera, "lens", values, SceneLens::eAddModeAppend, &error));
 }
+
+TEST_F(SceneLensTest, AuthoringOverAnInputKeepsItsLensesFirstAndLeavesTheCameraAnOver)
+{
+    const PXR_NS::UsdStageRefPtr input = openStage("def Xform \"World\"\n{\n    def Camera \"cam\"\n    {\n"
+                                                   "        rel natron:lenses = </World/cam/plate>\n"
+                                                   "        def NatronLens \"plate\" {}\n"
+                                                   "    }\n}\n");
+    ASSERT_TRUE(input != nullptr);
+    PXR_NS::SdfPathVector existing;
+    ASSERT_TRUE(input->GetPrimAtPath(kCamera).GetRelationship(PXR_NS::TfToken(kSceneLensRelationship)).GetTargets(&existing));
+    ASSERT_EQ(1u, existing.size());
+
+    const PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    const PXR_NS::UsdStageRefPtr layerStage = PXR_NS::UsdStage::Open(layer);
+    ASSERT_TRUE(layerStage != nullptr);
+    std::string error;
+    ASSERT_TRUE(SceneLens::authorLensOver(layerStage, kCamera, "lens", keyedNukeValues(), SceneLens::eAddModeAppend, existing, &error)) << error;
+
+    const PXR_NS::SdfPrimSpecHandle cameraSpec = layer->GetPrimAtPath(kCamera);
+    ASSERT_TRUE(bool(cameraSpec));
+    EXPECT_EQ(PXR_NS::SdfSpecifierOver, cameraSpec->GetSpecifier());
+    EXPECT_TRUE(cameraSpec->GetTypeName().IsEmpty());
+    const PXR_NS::SdfPrimSpecHandle worldSpec = layer->GetPrimAtPath(PXR_NS::SdfPath("/World"));
+    ASSERT_TRUE(bool(worldSpec));
+    EXPECT_EQ(PXR_NS::SdfSpecifierOver, worldSpec->GetSpecifier());
+    const PXR_NS::SdfPrimSpecHandle lensSpec = layer->GetPrimAtPath(kCamera.AppendChild(PXR_NS::TfToken("lens")));
+    ASSERT_TRUE(bool(lensSpec));
+    EXPECT_EQ(PXR_NS::SdfSpecifierDef, lensSpec->GetSpecifier());
+    EXPECT_EQ(std::string(kLensTypeName), lensSpec->GetTypeName().GetString());
+
+    const PXR_NS::SdfLayerRefPtr root = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    root->SetSubLayerPaths({ layer->GetIdentifier(), input->GetRootLayer()->GetIdentifier() });
+    const PXR_NS::UsdStageRefPtr composed = PXR_NS::UsdStage::Open(root);
+    ASSERT_TRUE(composed != nullptr);
+    EXPECT_TRUE(PXR_NS::UsdGeomCamera(composed->GetPrimAtPath(kCamera)));
+    const std::vector<std::string> expected = { "/World/cam/plate", "/World/cam/lens" };
+    EXPECT_EQ(expected, candidateNames(composed, "/World/cam"));
+
+    SceneLens::LensSample sample;
+    std::string warning;
+    ASSERT_TRUE(SceneLens::resolve(composed, kCamera, named("lens"), PXR_NS::UsdTimeCode(1.), &sample, &warning, &error)) << error;
+    ASSERT_TRUE(sample.active);
+    EXPECT_NEAR(0.1, sample.params[LensModelParams::eParamK1][0], 1e-6);
+
+    ASSERT_TRUE(SceneLens::authorLensOver(layerStage, kCamera, "lens", keyedNukeValues(), SceneLens::eAddModeReplace, existing, &error)) << error;
+    const std::vector<std::string> replaced = { "/World/cam/lens" };
+    EXPECT_EQ(replaced, candidateNames(composed, "/World/cam"));
+}

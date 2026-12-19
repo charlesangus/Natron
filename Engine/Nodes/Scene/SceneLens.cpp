@@ -477,9 +477,34 @@ authorLens(const PXR_NS::UsdStageRefPtr& stage,
            AddMode mode,
            std::string* error)
 {
-    const char* const modelToken = LensModelParams::modelToken(values.model);
     if (!stage || !PXR_NS::UsdGeomCamera(stage->GetPrimAtPath(camera))) {
         *error = "The lens needs a camera on the stage.";
+
+        return false;
+    }
+    PXR_NS::SdfPathVector existing;
+    if (mode == eAddModeAppend) {
+        const PXR_NS::UsdRelationship lenses = stage->GetPrimAtPath(camera).GetRelationship(PXR_NS::TfToken(kSceneLensRelationship));
+        if (lenses) {
+            lenses.GetTargets(&existing);
+        }
+    }
+
+    return authorLensOver(stage, camera, name, values, mode, existing, error);
+}
+
+bool
+authorLensOver(const PXR_NS::UsdStageRefPtr& stage,
+               const PXR_NS::SdfPath& camera,
+               const std::string& name,
+               const LensValues& values,
+               AddMode mode,
+               const std::vector<PXR_NS::SdfPath>& existingTargets,
+               std::string* error)
+{
+    const char* const modelToken = LensModelParams::modelToken(values.model);
+    if (!stage || !camera.IsAbsolutePath() || !camera.IsPrimPath()) {
+        *error = "The lens needs a camera path on a stage.";
 
         return false;
     }
@@ -531,8 +556,16 @@ authorLens(const PXR_NS::UsdStageRefPtr& stage,
 
         return false;
     }
-    const PXR_NS::UsdPrim lens = stage->DefinePrim(lensPath, lensTypeToken());
-    if (!lens) {
+    const PXR_NS::UsdPrim cameraPrim = stage->OverridePrim(camera);
+    if (!cameraPrim) {
+        *error = "Could not author over " + camera.GetString() + ".";
+
+        return false;
+    }
+    // DefinePrim would turn a camera that is only an over here into a typeless def, so the lens
+    // is overridden and then given its specifier and type, leaving the camera as authored.
+    const PXR_NS::UsdPrim lens = stage->OverridePrim(lensPath);
+    if (!lens || !lens.SetSpecifier(PXR_NS::SdfSpecifierDef) || !lens.SetTypeName(lensTypeToken())) {
         *error = "Could not define " + lensPath.GetString() + ".";
 
         return false;
@@ -578,10 +611,10 @@ authorLens(const PXR_NS::UsdStageRefPtr& stage,
         return false;
     }
 
-    const PXR_NS::UsdRelationship lenses = stage->GetPrimAtPath(camera).CreateRelationship(PXR_NS::TfToken(kSceneLensRelationship), false);
+    const PXR_NS::UsdRelationship lenses = cameraPrim.CreateRelationship(PXR_NS::TfToken(kSceneLensRelationship), false);
     PXR_NS::SdfPathVector targets;
-    if (mode == eAddModeAppend && lenses) {
-        lenses.GetTargets(&targets);
+    if (mode == eAddModeAppend) {
+        targets = existingTargets;
     }
     if (std::find(targets.begin(), targets.end(), lensPath) == targets.end()) {
         targets.push_back(lensPath);

@@ -87,7 +87,7 @@
 #include "Engine/Gpu/GpuRuntime.h"
 #include "Engine/GpuContext.h"
 #include "Gpu/GpuTestDevice.h"
-#include "Gpu/GpuTestSelector.h"
+#include "UtilityGpuRuntime.h"
 #endif
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -843,51 +843,6 @@ cornerNormalCube(const char* scheme)
 }
 
 #ifdef NATRON_HAVE_GPU
-// Puts a GPU context of the test's own in the application's place while it lives, able to pick a
-// CPU-type device. Must outlive every SubdivRender of the test.
-class SubdivGpuRuntime {
-public:
-    SubdivGpuRuntime()
-    {
-        GpuContextOptions options;
-        std::shared_ptr<std::string> logged = std::make_shared<std::string>();
-
-        options.mode = GpuResolvedMode::Force;
-        options.device = gputest::cpuFallbackSelector();
-        options.infoLog = [logged](const std::string& line) {
-            *logged = line;
-        };
-
-        std::unique_ptr<GpuContext> own(new GpuContext(options));
-
-        if (!own->waitForInit(std::chrono::seconds(60)) || !own->isAvailable()) {
-            unavailable = logged->empty() ? std::string("the GPU context did not come up") : *logged;
-
-            return;
-        }
-        _saved = appPTR->swapGpuContextForTests(std::move(own));
-        _swapped = true;
-    }
-
-    ~SubdivGpuRuntime()
-    {
-        if (_swapped) {
-            appPTR->swapGpuContextForTests(std::move(_saved));
-        }
-    }
-
-    std::string missingSupport() const
-    {
-        return WavefrontGpu::missingSupport(*appPTR->getGpuContext()->runtime());
-    }
-
-    std::string unavailable;
-
-private:
-    std::unique_ptr<GpuContext> _saved;
-    bool _swapped = false;
-};
-
 // Holds the GPU's storage buffer range at bytes while it lives.
 class StorageRangeCap {
 public:
@@ -1611,7 +1566,7 @@ TEST(NatronUtilitySubdivRender, AuthoredCornerNormalsShadeTheUnsubdividedCageSmo
 #ifdef NATRON_HAVE_GPU
 TEST(NatronUtilitySubdivRender, GpuShadesTheSubdividedSphereAsTheCpuDoes)
 {
-    SubdivGpuRuntime runtime;
+    UtilityGpuRuntime runtime;
 
     GPUTEST_DEVICE_OR_SKIP(runtime.unavailable.empty(), runtime.unavailable);
 
@@ -1650,7 +1605,7 @@ TEST(NatronUtilitySubdivRender, GpuShadesTheSubdividedSphereAsTheCpuDoes)
 
 TEST(NatronUtilitySubdivRender, GpuShadesAMeshWhoseTablesRunPastTheStorageBufferRangeAsWithinIt)
 {
-    SubdivGpuRuntime runtime;
+    UtilityGpuRuntime runtime;
 
     GPUTEST_DEVICE_OR_SKIP(runtime.unavailable.empty(), runtime.unavailable);
 
@@ -1709,7 +1664,7 @@ TEST(NatronUtilitySubdivRender, GpuShadesAMeshWhoseTablesRunPastTheStorageBuffer
 // able to take it whole.
 TEST(NatronUtilitySubdivRender, GpuReadsATextureLargerThanTheStorageBufferRangeAtFullSize)
 {
-    SubdivGpuRuntime runtime;
+    UtilityGpuRuntime runtime;
 
     GPUTEST_DEVICE_OR_SKIP(runtime.unavailable.empty(), runtime.unavailable);
 
@@ -1779,7 +1734,7 @@ TEST(NatronUtilitySubdivRender, GpuReadsATextureLargerThanTheStorageBufferRangeA
 
 TEST(NatronUtilitySubdivRender, GpuShadesAuthoredCornerNormalsAsTheCpuDoes)
 {
-    SubdivGpuRuntime runtime;
+    UtilityGpuRuntime runtime;
 
     GPUTEST_DEVICE_OR_SKIP(runtime.unavailable.empty(), runtime.unavailable);
 
@@ -2111,7 +2066,7 @@ TEST(NatronUtilitySubdivRender, ADicedSphereShowsNoCracksOnTheCpu)
 #ifdef NATRON_HAVE_GPU
 TEST(NatronUtilitySubdivRender, ADicedSphereShowsNoCracksOnTheGpu)
 {
-    SubdivGpuRuntime runtime;
+    UtilityGpuRuntime runtime;
 
     GPUTEST_DEVICE_OR_SKIP(runtime.unavailable.empty(), runtime.unavailable);
 

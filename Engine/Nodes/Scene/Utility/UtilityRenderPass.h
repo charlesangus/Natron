@@ -191,6 +191,8 @@ private:
         bool raster = false;
         int rasterSamples = 0;
         WavefrontMotionVectors motionVectors = WavefrontMotionVectors::PixelsPerFrame;
+        WavefrontPointShape pointShape = WavefrontPointShape::Disc;
+        WavefrontPointBlend pointBlend = WavefrontPointBlend::Opaque;
         std::uint32_t cryptomatteDepth = 0;
         UtilityDeepSettings deep;
         UtilityUnwrapTarget unwrap;

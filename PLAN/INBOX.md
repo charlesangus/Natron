@@ -226,3 +226,8 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
   refs: M891
   date: 2026-12-19
   body: PR CI for M891 - Volume Visualize (run 50502882253, debug) failed on KnobLabelsTest.LabelsMatchScriptNames (pyro knobs on the F35 branch vs main's new label test; fix in progress on fix/f35-pyro-knob-labels), USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly (third debug failure of the 1 s abort bound, see the earlier entry), and NatronUtilityGoldenTest.TexturedSubdivisionGpu (122 s, new — check whether it is a timeout under debug/lavapipe).
+
+- type: change-request
+  refs: M897
+  date: 2026-12-19
+  body: Flakes in M897 - MoonRay In-Memory VDB Maps gate 4 (run 50528395892): NatronUtilityRasterPart4 and USDRenderNodeTest (FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory, 90 s) — the latter passed on one retry and failed on another this session; worth a look.

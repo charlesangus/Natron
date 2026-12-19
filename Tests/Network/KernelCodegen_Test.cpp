@@ -1437,7 +1437,8 @@ TEST_F(KernelCodegenTest, LoopPairsAreCreatedNamedWiredAndPlaced)
             pair.begin->getPosition(&beginX, &beginY);
             pair.begin->getSize(&beginWidth, &beginHeight);
             pair.end->getPosition(&endX, &endY);
-            EXPECT_GT(endY, beginY + beginHeight) << name;
+            EXPECT_GT(endX, beginX + beginWidth) << name;
+            EXPECT_DOUBLE_EQ(beginY, endY) << name;
         }
     }
 }

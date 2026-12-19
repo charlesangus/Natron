@@ -71,6 +71,33 @@ isBlockName(const std::string& name,
 }
 
 std::string
+capitalised(std::string s)
+{
+    if (!s.empty()) {
+        s[0] = (char)std::toupper((unsigned char)s[0]);
+    }
+
+    return s;
+}
+
+// Whether name is groupStem, a block number from 1 without leading zeros, then an upper-case letter.
+bool
+isGroupKnobName(const std::string& name,
+                const std::string& groupStem)
+{
+    if (groupStem.empty() || (name.compare(0, groupStem.size(), groupStem) != 0)) {
+        return false;
+    }
+    std::size_t i = groupStem.size();
+    const std::size_t digits = i;
+    while ((i < name.size()) && (name[i] >= '0') && (name[i] <= '9')) {
+        ++i;
+    }
+
+    return (i > digits) && (name[digits] != '0') && (i < name.size()) && std::isupper((unsigned char)name[i]);
+}
+
+std::string
 numberedLabel(const std::string& label,
               bool showsIndex,
               int block,
@@ -132,9 +159,7 @@ createRepeatedKnob(KnobHolder* holder,
     if (groupName.empty() || spec.stem.empty()) {
         name = NativeKnobRepeat::knobName(spec.stem, block);
     } else {
-        std::string stem = spec.stem;
-        stem[0] = (char)std::toupper((unsigned char)stem[0]);
-        name = groupName + stem;
+        name = groupName + capitalised(spec.stem);
     }
     const int dimension = std::max(1, spec.dimension);
     KnobIPtr knob;
@@ -402,6 +427,9 @@ NativeKnobRepeat::ownsKnobName(const std::string& name) const
     if ((name == _spec.countName) || isBlockName(name, _spec.groupStem)) {
         return true;
     }
+    if (_spec.knobNamesCarryGroup && isGroupKnobName(name, _spec.groupStem)) {
+        return true;
+    }
     for (const RepeatedKnobSpec& spec : _spec.knobs) {
         if (isBlockName(name, spec.stem)) {
             return true;
@@ -409,6 +437,14 @@ NativeKnobRepeat::ownsKnobName(const std::string& name) const
     }
 
     return false;
+}
+
+std::string
+NativeKnobRepeat::groupKnobName(const std::string& groupStem,
+                                int block,
+                                const std::string& stem)
+{
+    return knobName(groupStem, block) + capitalised(stem);
 }
 
 std::string

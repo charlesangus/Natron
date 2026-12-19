@@ -50,7 +50,7 @@ NATRON_NAMESPACE_ENTER
  * rebuilt each frame (sources, colliders, the advection-reflection velocity, substeps) or
  * follows from absolute time (noise), so nothing more is needed to go on.
  *
- * Files are named <Base Name>.v<Version>.<frame>.ngeo, the frame padded to 4 digits.
+ * Files are named <Checkpoint Base Name>.v<Checkpoint Version>.<frame>.ngeo, the frame padded to 4 digits.
  **/
 
 // The detail attributes a checkpoint file carries beside the solved fields.

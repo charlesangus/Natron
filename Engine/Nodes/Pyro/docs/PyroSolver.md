@@ -27,14 +27,14 @@ Solved frames are kept, in RAM and then on disk, so playing back or scrubbing do
   - **Dense** simulates every tile of the Size and Center box.
   - **Minimal GPU** keeps the Dense box on the GPU from frame to frame with fixed substeps and static bounds. It plays back fastest, but nothing is cached, so going back solves again from Start Frame. Sources and force volumes are read once per frame of Limit Source Range and cycled. Controls it cannot honour are disabled.
   Sparse by default.
-- **Use GPU** chooses where the simulation is solved:
+- **Use Gpu** chooses where the simulation is solved:
   - **Auto** uses the GPU when one is available and the field has at least 65536 active voxels.
   - **On** always uses the GPU. Without a usable GPU the CPU solves, with a warning.
   - **Off** always uses the CPU.
   Auto by default.
 - **Global Substeps** splits each frame into equal parts, each sourcing again. 1 by default.
-- **Max Substeps** is the most substeps a global substep is split into to stay within CFL Condition. Minimal GPU always takes this many. 1 by default.
-- **CFL Condition** is the most voxels the fastest smoke may move in one substep before the step is split further. 1 by default.
+- **Max Substeps** is the most substeps a global substep is split into to stay within Cfl Condition. Minimal GPU always takes this many. 1 by default.
+- **Cfl Condition** is the most voxels the fastest smoke may move in one substep before the step is split further. 1 by default.
 - **Advection Reflection** trades pressure solves for less energy lost when the fields move:
   - **Disabled** projects once per substep.
   - **Single Project** reflects the velocity about a half-step projection, keeping more of the swirl for one extra pressure solve.
@@ -45,9 +45,9 @@ Solved frames are kept, in RAM and then on disk, so playing back or scrubbing do
 - **Cache Memory** is the RAM, in MB, the solved frames may hold before the least recently used go to the disk cache. 4096 by default.
 - **Checkpoints** writes the simulation state to files the solver can go on from; see [Checkpoints](#checkpoints).
   - **Save Checkpoints** writes and reads checkpoints. Off by default.
-  - **Base Name** starts each file name. pyro by default.
-  - **Base Folder** is the folder the files go to, created when missing. Project path variables are expanded.
-  - **Version** is the version in the file names. 1 by default.
+  - **Checkpoint Base Name** starts each file name. pyro by default.
+  - **Checkpoint Folder** is the folder the files go to, created when missing. Project path variables are expanded.
+  - **Checkpoint Version** is the version in the file names. 1 by default.
   - **Checkpoint Trail Length** is how many of the newest checkpoints are kept; 0 keeps every one. 2 by default.
   - **Checkpoint Interval** is how many solved frames go between checkpoints, counted from Start Frame. 5 by default.
 
@@ -86,7 +86,7 @@ Colliders are solids the smoke flows around: the geometry or volumes on Volumes 
 
 The colliders become two fields the simulation holds while it collides: `collision`, the distance to the nearest collider, negative inside, and `collisionvel`, that collider's velocity. They are not output unless Export Fields names them.
 
-- **Limit Collision Range** collides only with some frames of the input:
+- **Collision Range** collides only with some frames of the input:
   - **Collision Range Type** Static Frame collides every frame with the input at **Collision Frame**.
   - **Collision Range Type** Frame Range collides with the input at the same frame within **Collision Frame Range**, and with nothing for the rest of each cycle of **Collision Cycle Length** frames.
   Off by default; Frame Range, 1, 1 to 24, cycle 24.
@@ -210,10 +210,10 @@ A field guide is geometry the 3D view draws over the output, as a guide, while t
 
 ### Advanced
 
-- **Minimal GPU Solve** and **Enable Sparse Solving** show whether Simulation Type is Minimal GPU or Sparse. They follow Simulation Type and cannot be changed here.
+- **Minimal Gpu Solve** and **Enable Sparse Solving** show whether Simulation Type is Minimal GPU or Sparse. They follow Simulation Type and cannot be changed here.
 - **Quantize To Max Substeps** makes every substep a whole number of 1 / Max Substeps of the global substep, so substeps land on the same times whatever the velocity. With Max Substeps 4 and 3 substeps needed, they last 1/4, 2/4 and 1/4. Off by default.
 - **Frames Before Solve** is the number of frames from Start Frame that only source and resize, with no forces, movement or pressure solve, so the sources fill the field before it moves. 0 by default.
-- **Single V-Cycle For Pressure Projection** solves the pressure with one multigrid V-cycle instead of iterating to the tolerance: faster, but the velocity keeps some divergence. Off by default.
+- **Single V Cycle For Pressure Projection** solves the pressure with one multigrid V-cycle instead of iterating to the tolerance: faster, but the velocity keeps some divergence. Off by default.
 - **Reset Rule** chooses, for Sparse, which tiles changed by the bounds have the **Fields To Reset** set back to their background value at each substep:
   - **Disabled** resets nothing.
   - **Newly Occupied** resets the tiles the bounds add, whatever Extrapolate Velocity Into New Tiles put there.
@@ -257,11 +257,11 @@ The Look page bakes the solved fields into the volumes a renderer reads, with th
 
 ### Post-Process
 
-The Output Post-Process group holds the controls of [PyroPostProcess](PyroPostProcess.md): wind added to the velocity, combining volumes, culling, resampling, flame folded into density, 16-bit floats and min/max metadata. It runs on the output after the Look bake and before the proxy-purpose copy is made. Its wind is the solver's own **Wind Speed** and **Wind Direction** from the Wind page, so the group has no wind controls of its own; **Add Wind To Velocity Field** and **Velocity Volume** are there.
+The Output Post Process group holds the controls of [PyroPostProcess](PyroPostProcess.md): wind added to the velocity, combining volumes, culling, resampling, flame folded into density, 16-bit floats and min/max metadata. It runs on the output after the Look bake and before the proxy-purpose copy is made. Its wind is the solver's own **Wind Speed** and **Wind Direction** from the Wind page, so the group has no wind controls of its own; **Add Wind To Velocity Field** and **Velocity Volume** are there.
 
 ## Checkpoints
 
-With **Save Checkpoints** on, every **Checkpoint Interval** solved frames the solver writes its whole state to `<Base Folder>/<Base Name>.v<Version>.<frame>.ngeo`, the frame padded to four digits: every scalar and vector field, the staggered velocity, the active tiles, the frame, and a hash of everything the simulation depends on. After writing one it deletes the oldest checkpoints beyond **Checkpoint Trail Length**, among the frames up to the one just written.
+With **Save Checkpoints** on, every **Checkpoint Interval** solved frames the solver writes its whole state to `<Checkpoint Folder>/<Checkpoint Base Name>.v<Checkpoint Version>.<frame>.ngeo`, the frame padded to four digits: every scalar and vector field, the staggered velocity, the active tiles, the frame, and a hash of everything the simulation depends on. After writing one it deletes the oldest checkpoints beyond **Checkpoint Trail Length**, among the frames up to the one just written.
 
 When a frame is asked for that is not in memory, as after reopening the project or once the cache has been purged, the solver goes on from the newest checkpoint at or before that frame whose hash matches the current simulation, rather than solving again from **Start Frame**. A checkpoint saved by a different simulation, with other parameters or inputs, is ignored, and the node's info says so. The checkpoint parameters do not change the simulation, so turning them on or changing them keeps every solved frame.
 

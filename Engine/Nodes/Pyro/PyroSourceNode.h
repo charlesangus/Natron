@@ -57,6 +57,7 @@
 #define kPyroSourceParamSeed "seed"
 #define kPyroSourceParamAttributes "attributes"
 
+#define kPyroSourceEntryGroup "attribute"
 #define kPyroSourceEntryAttribute "attribute"
 #define kPyroSourceEntryVectorAttribute "vectorAttribute"
 #define kPyroSourceEntryName "name"

@@ -20,7 +20,7 @@ Sections:
     the node's guides then holds points, the view paints it, and the output stage still holds no guide
     geometry. The view is shot.
 Screenshots: m544_pyro_shape_page.png, m544_pyro_shape_shaped_f24.png and m544_pyro_shape_guide_f24.png
-in $NATRON_GUI_TEST_OUT. Use GPU is On; without a usable GPU the CPU solves, which is noted from
+in $NATRON_GUI_TEST_OUT. Use Gpu is On; without a usable GPU the CPU solves, which is noted from
 natron.log and from the solver's warning, polled while each frame is shown.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/m544_pyro_shape.py
@@ -47,7 +47,7 @@ SCREEN_HEIGHT = 1080
 DISTURBANCE_AMOUNT = 5.0
 TURBULENCE_AMOUNT = 3.0
 SHREDDING_AMOUNT = 1.0
-# GeoPrimitive's Type, PyroSolver's Use GPU, a shaping force's mode, and PyroSolver's Shape Guide,
+# GeoPrimitive's Type, PyroSolver's Use Gpu, a shaping force's mode, and PyroSolver's Shape Guide,
 # Shape Guide Visualize As and Shape Guide Plane Orientation.
 SHAPE_SPHERE = 3
 USE_GPU_ON = 1
@@ -107,9 +107,9 @@ try:
     # The second source entry targets temperature; reading the density volume into it makes the smoke hot
     # and gives Shredding the temperature field its threshold reads.
     param(solver, "numberOfSources").setValue(2)
-    param(solver, "sourceVolume1").setValue("density")
-    param(solver, "sourceVolume2").setValue("density")
-    param(solver, "targetField2").setValue("temperature")
+    param(solver, "source1SourceVolume").setValue("density")
+    param(solver, "source2SourceVolume").setValue("density")
+    param(solver, "source2TargetField").setValue("temperature")
     param(solver, "useGpu").setValue(USE_GPU_ON)
     to_usd = make("GeoToUSD", 0, 300)
     require(to_usd.connectInput(0, solver), "connect the PyroSolver into the GeoToUSD")

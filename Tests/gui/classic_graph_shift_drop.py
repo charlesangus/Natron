@@ -14,9 +14,9 @@ generators and node types whose inputs cannot take the Constant's image, inserte
 cycling A -> B -> Mask and wrapping, Enter keeps; (b) undo and redo, no highlight left; (c) Escape;
 (d) a plain drop; (e) the same through a click pick-up and a Shift click; (f) a Constant's output
 stub shift-dropped, Grade chosen; (g) a lone Blur's unconnected input shift-dropped, Grade chosen:
-only the output is offered, the haloed pipe is drawn in another colour, and an undo while the cycle
-runs leaves no halo; (h) Shift+wheel steps, and a letter key or a click ends the cycle keeping the
-connection; (i) Tab while a Shift-drop cycle runs ends it, and the node Tab creates cycles alone,
+only the output can take it, so no cycle starts, nothing is highlighted, no hint shows, and one undo
+removes the Grade; (h) Shift+wheel steps, and a letter key or a click ends the cycle keeping the
+connection; the hint shows while the cycle runs, and a message shown over it outlives the cycle; (i) Tab while a Shift-drop cycle runs ends it, and the node Tab creates cycles alone,
 leaving no halo or dimmed edge once kept.
 
 Shots: classic_graph_shift_drop_cycle.png (Merge's offered inputs highlighted, mid-cycle) and
@@ -57,6 +57,8 @@ CANNOT_TAKE_IMAGE = ("Constant", "DeepToImage")
 # Above a node's top edge, on the stub of its one input drawn straight up.
 INPUT_STUB_PRESS = 15.0
 WHEEL_NOTCH = 120
+HINT = "Shift+scroll or Up/Down: move connection"
+OTHER_MESSAGE = "a message shown over the hint"
 
 try:
     import faulthandler
@@ -171,21 +173,9 @@ try:
                 lit.append((item.data(5), int(item.data(4)), item.data(3)))
         return lit
 
-    def patch_colour(graph, scene_pt, radius=2):
-        """The mean colour of the viewport's pixels around scene_pt, as an (r, g, b) tuple."""
-        img = graph.viewport().grab().toImage()
-        centre = graph.mapFromScene(QPointF(scene_pt[0], scene_pt[1]))
-        total, count = [0, 0, 0], 0
-        for dx in range(-radius, radius + 1):
-            for dy in range(-radius, radius + 1):
-                x, y = centre.x() + dx, centre.y() + dy
-                if 0 <= x < img.width() and 0 <= y < img.height():
-                    c = img.pixelColor(x, y)
-                    total[0] += c.red()
-                    total[1] += c.green()
-                    total[2] += c.blue()
-                    count += 1
-        return tuple(v / float(max(1, count)) for v in total)
+    def status_message():
+        win = sg.main_window()
+        return win.statusBar().currentMessage() if win is not None else None
 
     def connected_input(node, source):
         """The input numbers of node that source feeds."""
@@ -481,49 +471,19 @@ try:
         x, y, w, h = box(lone)
         stub_in = (x + w / 2.0, y - INPUT_STUB_PRESS)
         drop4 = (stub_in[0] + DROP_OFFSET[0], stub_in[1] - 120.0)
-        for attempt in ("kept", "undone"):
-            show(graph, [lone])
-            yield ("sleep", SETTLE_MS)
-            focused = yield from sg.focus_graph(graph)
-            require(focused, "the node graph has the focus")
-            shift_drag(graph.viewport(), to_vp(graph, stub_in), to_vp(graph, drop4))
-            grade4 = yield from pick(GRADE, "grade")
-            require(grade4 is not None, "(g) %s: a Shift-drop of the Blur's unconnected input created a Grade" % attempt)
-            check(same(lone.getInput(0), grade4), "(g) %s: the Grade feeds the Blur (got %s)" % (attempt, name_of(lone.getInput(0))))
-            check(highlight_of(graph, lone, 0) == "halo", "(g) %s: the pipe the Grade's output feeds has a halo" % attempt)
-            stub4 = highlight_of(graph, grade4, -1)
-            if stub4 is not None:
-                check(stub4 == "halo", "(g) %s: the Grade's output stub has a halo (got %r)" % (attempt, stub4))
-            check(highlight_of(graph, grade4, 0) == "dimmed", "(g) %s: the Grade's input, not offered, is dimmed" % attempt)
-            yield from key(graph, Qt.Key_Down)
-            check(same(lone.getInput(0), grade4), "(g) %s: Down leaves the Grade feeding the Blur" % attempt)
-            check(grade4.getInput(0) is None, "(g) %s: Down connects nothing to the Grade" % attempt)
-            if attempt == "kept":
-                gx, gy, gw, gh = box(grade4)
-                lx, ly, lw, lh = box(lone)
-                nub = (gx + gw / 2.0, gy + gh)
-                centre = (lx + lw / 2.0, ly + lh / 2.0)
-                on_pipe = (nub[0] + (centre[0] - nub[0]) * 0.4, nub[1] + (centre[1] - nub[1]) * 0.4)
-                haloed = patch_colour(graph, on_pipe)
-                yield from key(graph, Qt.Key_Return)
-                plain = patch_colour(graph, on_pipe)
-                check(max(abs(a - b) for a, b in zip(haloed, plain)) > 20.0,
-                      "(g) the haloed pipe is drawn in another colour than once kept (%r, then %r)" % (haloed, plain))
-                check(highlight_of(graph, lone, 0) == "", "(g) Enter clears the pipe's halo")
-                check(same(lone.getInput(0), grade4), "(g) Enter keeps the Grade feeding the Blur")
-                grade4 = None
-                trigger_edit("undo")
-                ok = yield ("until", lambda: lone.getInput(0) is None, POLL_TIMEOUT_S)
-                check(ok, "(g) undo removes the Grade")
-            else:
-                grade4 = None
-                trigger_edit("undo")
-                ok = yield ("until", lambda: lone.getInput(0) is None, POLL_TIMEOUT_S)
-                check(ok, "(g) an undo while the cycle runs removes the Grade")
-                yield ("sleep", SETTLE_MS)
-                check(highlight_of(graph, lone, 0) in ("", None),
-                      "(g) an undo while the cycle runs clears the Blur's pipe halo (got %r)" % highlight_of(graph, lone, 0))
-                check(not lit_edges(graph), "(g) no edge has a halo or is dimmed after the undo (got %r)" % lit_edges(graph))
+        focused = yield from sg.focus_graph(graph)
+        require(focused, "the node graph has the focus")
+        shift_drag(graph.viewport(), to_vp(graph, stub_in), to_vp(graph, drop4))
+        grade4 = yield from pick(GRADE, "grade")
+        require(grade4 is not None, "(g) a Shift-drop of the Blur's unconnected input created a Grade")
+        check(same(lone.getInput(0), grade4), "(g) the Grade feeds the Blur (got %s)" % name_of(lone.getInput(0)))
+        yield ("sleep", SETTLE_MS)
+        check(not lit_edges(graph), "(g) with one candidate, no edge has a halo or is dimmed (got %r)" % lit_edges(graph))
+        check(status_message() != HINT, "(g) with one candidate, no cycle hint shows (got %r)" % status_message())
+        grade4 = None
+        trigger_edit("undo")
+        ok = yield ("until", lambda: lone.getInput(0) is None, POLL_TIMEOUT_S)
+        check(ok, "(g) one undo removes the Grade")
         check_no_python_errors("(g)")
 
         gt.section("(h) the wheel, a letter key and a click")
@@ -539,6 +499,7 @@ try:
         check(connected_input(merge5, constant5) == [MERGE_B], "(h) a letter key keeps the connection on B (got %r)" % connected_input(merge5, constant5))
         check(all(v == "" for v in (highlight_of(graph, merge5, i) for i in (MERGE_B, MERGE_A, MERGE_MASK))),
               "(h) a letter key clears the highlights")
+        check(status_message() != HINT, "(h) a letter key clears the hint (got %r)" % status_message())
         yield from key(graph, Qt.Key_Down)
         check(connected_input(merge5, constant5) == [MERGE_B], "(h) Down after a letter key moves nothing (got %r)" % connected_input(merge5, constant5))
         check(same(blur5.getInput(0), merge5), "(h) the Blur is still fed by the Merge")
@@ -548,8 +509,10 @@ try:
         check(ok, "(h) undo restores Constant -> Blur")
 
         merge5 = yield from shift_drop_merge(graph, constant5, blur5, "(h) click")
+        check(status_message() == HINT, "(h) the hint shows while the cycle runs (got %r)" % status_message())
         yield from key(graph, Qt.Key_Down)
         check(connected_input(merge5, constant5) == [MERGE_B], "(h) Down moves the connection to B (got %r)" % connected_input(merge5, constant5))
+        sg.main_window().statusBar().showMessage(OTHER_MESSAGE)
         start5 = pipe_middle(constant5, blur5)
         empty = to_vp(graph, (start5[0] - DROP_OFFSET[0], start5[1] + GAP))
         vp = graph.viewport()
@@ -560,6 +523,8 @@ try:
         yield ("sleep", SETTLE_MS)
         check(connected_input(merge5, constant5) == [MERGE_B], "(h) a click keeps the connection on B (got %r)" % connected_input(merge5, constant5))
         check(not lit_edges(graph), "(h) a click clears the highlights (got %r)" % lit_edges(graph))
+        check(status_message() == OTHER_MESSAGE, "(h) ending the cycle leaves a message shown over the hint (got %r)" % status_message())
+        sg.main_window().statusBar().clearMessage()
         yield from key(graph, Qt.Key_Down)
         check(connected_input(merge5, constant5) == [MERGE_B], "(h) Down after a click moves nothing (got %r)" % connected_input(merge5, constant5))
         merge5 = None

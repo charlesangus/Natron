@@ -48,6 +48,12 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 constexpr int kStatusHintTimeoutMs = 0;
+
+QString
+hintText()
+{
+    return QObject::tr("Shift+scroll or Up/Down: move connection");
+}
 }
 
 std::vector<const NodeGui*>
@@ -63,19 +69,21 @@ ConnectorCycle::selectionSnapshot() const
 }
 
 void
-ConnectorCycle::showHint() const
+ConnectorCycle::showHint()
 {
-    if (_graph->getGui() && _graph->getGui()->statusBar()) {
-        _graph->getGui()->statusBar()->showMessage(QObject::tr("Shift+scroll or Up/Down: move connection"), kStatusHintTimeoutMs);
+    _hintBar = _graph->getGui() ? _graph->getGui()->statusBar() : NULL;
+    if (_hintBar) {
+        _hintBar->showMessage(hintText(), kStatusHintTimeoutMs);
     }
 }
 
 void
-ConnectorCycle::clearHint() const
+ConnectorCycle::clearHint()
 {
-    if (_graph->getGui() && _graph->getGui()->statusBar()) {
-        _graph->getGui()->statusBar()->clearMessage();
+    if (_hintBar && (_hintBar->currentMessage() == hintText())) {
+        _hintBar->clearMessage();
     }
+    _hintBar.clear();
 }
 
 void
@@ -89,11 +97,13 @@ ConnectorCycle::onSelectionChanged()
 ConnectorCycle::ConnectorCycle(NodeGraph* graph)
     : _graph(graph)
     , _state()
+    , _hintBar()
 {
 }
 
 ConnectorCycle::~ConnectorCycle()
 {
+    clearHint();
 }
 
 void
@@ -105,7 +115,7 @@ ConnectorCycle::prepare(const NodeGuiPtr& connected,
                         int liftedInput)
 {
     clear();
-    if (!connected || !rewire || (start >= candidates.size())) {
+    if (!connected || !rewire || (candidates.size() < 2) || (start >= candidates.size())) {
         return;
     }
     State state;
@@ -131,11 +141,8 @@ ConnectorCycle::clear()
         return;
     }
     NodeGuiPtr connected = _state->connected.lock();
-    const bool hinted = _state->entry && (_state->candidates.size() >= 2);
     _state.reset();
-    if (hinted) {
-        clearHint();
-    }
+    clearHint();
     ConnectorLayout* layout = connected ? connected->getConnectorLayout() : NULL;
     if (layout) {
         layout->clearConnectorHighlights();
@@ -177,9 +184,7 @@ ConnectorCycle::begin(const NodeGuiPtr& connected)
     _state->entry = entry;
     _state->selection = selectionSnapshot();
     highlight(connected);
-    if (_state->candidates.size() >= 2) {
-        showHint();
-    }
+    showHint();
     _graph->setFocus(Qt::OtherFocusReason);
     _graph->update();
 }
@@ -207,9 +212,6 @@ ConnectorCycle::step(int step)
         return;
     }
     const int count = (int)_state->candidates.size();
-    if (count < 2) {
-        return;
-    }
     // A refused candidate is skipped, so that current always names the connection made.
     for (int tried = 1; tried < count; ++tried) {
         int next = ((int)_state->current + step * tried) % count;
@@ -233,9 +235,7 @@ ConnectorCycle::end(bool keep)
     }
     State state = std::move(*_state);
     _state.reset();
-    if (state.candidates.size() >= 2) {
-        clearHint();
-    }
+    clearHint();
     NodeGuiPtr connected = state.connected.lock();
     ConnectorLayout* layout = connected ? connected->getConnectorLayout() : NULL;
     if (layout) {

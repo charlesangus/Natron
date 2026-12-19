@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <vector>
 
@@ -235,7 +236,8 @@ filterGrid(const GeoVDBGridBaseConstPtr& grid,
             return GeoVDBGridBaseConstPtr();
         }
     }
-    const openvdb::GridBase::Ptr placed = out->copyGridReplacingTransform(grid->transform().copy());
+    // The copy shares its tree with the local @c out, so only its metadata and transform are mutable here.
+    const openvdb::GridBase::Ptr placed = std::const_pointer_cast<openvdb::GridBase>(out->copyGridReplacingTransform(grid->transform().copy()));
     placed->insertMeta(*grid);
 
     return placed;

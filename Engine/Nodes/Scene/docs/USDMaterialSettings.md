@@ -93,6 +93,7 @@ hits, not from the materials a layer blends.
 - Volume Interpolation Method is how the volume's grids are read between their
   voxels: Linear, or Cubic, which is smoother and slower.
 - Volume Step Rate scales the distance between the steps Cycles takes through a
-  volume whose density varies. Lower is more accurate and slower.
+  volume whose density varies. Lower is more accurate and slower. It takes
+  effect only while the render's Volume Ray Marching is on.
 - Pass Id is the material's index. Read it with the Material Index output of an
   Object Info shader node in the material's shaders.

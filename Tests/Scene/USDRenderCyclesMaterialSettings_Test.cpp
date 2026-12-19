@@ -178,6 +178,30 @@ regionDifference(const Frame& a,
     return count ? sum / (double)count : -1.;
 }
 
+// The mean of the colour channels over the rectangle, clipped to the frame.
+double
+regionMean(const Frame& frame,
+           const Region& region)
+{
+    const int x0 = std::max(0, region.x0);
+    const int x1 = std::min(kWidth - 1, region.x1);
+    const int y0 = std::max(0, region.y0);
+    const int y1 = std::min(kHeight - 1, region.y1);
+    double sum = 0.;
+    std::size_t count = 0;
+    for (int y = y0; y <= y1; ++y) {
+        for (int x = x0; x <= x1; ++x) {
+            const std::size_t at = ((std::size_t)y * kWidth + (std::size_t)x) * 4;
+            for (std::size_t c = 0; c < 3; ++c) {
+                sum += frame.rgba[at + c];
+                ++count;
+            }
+        }
+    }
+
+    return count ? sum / (double)count : -1.;
+}
+
 double
 frameDifference(const Frame& a,
                 const Frame& b)
@@ -222,7 +246,7 @@ floorRed(const Frame& frame)
 enum class ProbeEffect {
     // The render differs over the box.
     Changes,
-    // The whole frame is darker.
+    // The box is darker.
     Darkens,
     // The floor shows the setting's value.
     FloorReads,
@@ -238,11 +262,14 @@ struct Probe {
     ProbeEffect effect;
     double box[6];
     double value;
+    // Renders both ways with the integrator's volume ray marching on.
+    bool rayMarching;
 };
 
 const Probe kProbes[] = {
     // A fully transparent veil between the lamp and the floor, which shadows the floor only when
-    // the veil's transparency does not reach shadow rays.
+    // the veil's transparency does not reach shadow rays. The box is a patch of floor in front of
+    // the spheres and clear of their shadows, which the veil hides from the lamp and much of the sky.
     {
         "use_transparent_shadow",
         "bool config:cycles:use_transparent_shadow = 0",
@@ -267,8 +294,9 @@ const Probe kProbes[] = {
             }
 )",
         ProbeEffect::Darkens,
-        { 0., 0., 0., 0., 0., 0. },
+        { -4.5, 0., 2.5, 0., 0., 5.5 },
         0.,
+        false,
     },
     // An emissive panel just above the floor: unsampled as a light, it lights the floor only where
     // diffuse bounces happen to hit it, with other noise.
@@ -299,6 +327,7 @@ const Probe kProbes[] = {
         ProbeEffect::Changes,
         { -3., 0., 3., 3., 1.2, 9. },
         0.,
+        false,
     },
     // A floor bumped steeply everywhere, seen at grazing angles, where uncorrected bumped normals
     // reflect below the surface.
@@ -344,6 +373,7 @@ const Probe kProbes[] = {
         ProbeEffect::Changes,
         { -20., 0., -20., 20., 0., 12. },
         0.,
+        false,
     },
     // A lit box of uniform fog: equiangular sampling picks other points along the rays through it.
     {
@@ -372,9 +402,11 @@ const Probe kProbes[] = {
         ProbeEffect::Changes,
         { -1.5, 0., 3.5, 1.5, 3., 6.5 },
         0.,
+        false,
     },
-    // The same box with a density that varies in space, which Cycles steps through at a distance
-    // the step rate scales.
+    // The same box with a density that varies in space. Cycles reads a shader's step rate only when
+    // it ray marches volumes, and otherwise integrates them with no fixed steps, so this probe turns
+    // ray marching on.
     {
         "volume_step_rate",
         "float config:cycles:volume_step_rate = 8",
@@ -413,6 +445,7 @@ const Probe kProbes[] = {
         ProbeEffect::Changes,
         { -1.5, 0., 3.5, 1.5, 3., 6.5 },
         0.,
+        true,
     },
     // A voxel grid scaled up three times: cubic interpolation reshapes the falloff at its edge.
     {
@@ -454,6 +487,7 @@ const Probe kProbes[] = {
         ProbeEffect::Changes,
         { -1.875, 0.5, 2.5, 1.125, 3.5, 5.5 },
         0.,
+        false,
     },
     // A floor that emits its material index, which Cycles takes from the pass id.
     {
@@ -483,6 +517,7 @@ const Probe kProbes[] = {
         ProbeEffect::FloorReads,
         { 0., 0., 0., 0., 0., 0. },
         3.,
+        false,
     },
 };
 
@@ -506,10 +541,18 @@ protected:
     virtual void SetUp() OVERRIDE
     {
         BaseTest::SetUp();
+        useRendererSettings(false);
+    }
+
+    static void useRendererSettings(bool rayMarching)
+    {
         std::map<std::string, PXR_NS::VtValue> settings = CyclesTestUtils::fixedSampling(kSamples);
         // A displaced plane only moves when it is subdivided and diced.
         settings[kCyclesSubdivisionSurfacesKey] = PXR_NS::VtValue(true);
         settings["natron:dicingRate"] = PXR_NS::VtValue(1.f);
+        if (rayMarching) {
+            settings["cycles:integrator:volume_ray_marching"] = PXR_NS::VtValue(true);
+        }
         HydraRender::setRendererSettings(kRenderDelegateCyclesId, settings);
     }
 
@@ -780,6 +823,7 @@ TEST_P(USDRenderCyclesMaterialSettingsProbeTest, TheSettingReachesTheCyclesShade
     }
     const Probe& probe = kProbes[GetParam()];
     SCOPED_TRACE(probe.key);
+    useRendererSettings(probe.rayMarching);
 
     Frame unset;
     Frame set;
@@ -795,10 +839,11 @@ TEST_P(USDRenderCyclesMaterialSettingsProbeTest, TheSettingReachesTheCyclesShade
         break;
     }
     case ProbeEffect::Darkens: {
-        const double before = frameSum(unset);
-        const double after = frameSum(set);
-        std::cout << probe.key << ": frame sum " << before << " unset, " << after << " set" << std::endl;
-        EXPECT_LT(after, 0.8 * before);
+        const double before = regionMean(unset, boxRegion(probe.box));
+        const double after = regionMean(set, boxRegion(probe.box));
+        std::cout << probe.key << ": region mean " << before << " unset, " << after << " set" << std::endl;
+        EXPECT_GT(before, 0.);
+        EXPECT_LT(after, 0.6 * before);
         break;
     }
     case ProbeEffect::FloorReads:

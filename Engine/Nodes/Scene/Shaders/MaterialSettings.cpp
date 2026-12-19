@@ -114,7 +114,8 @@ makeCycles()
 
     MaterialSetting stepRate = setting(kShaderTargetCycles, "volume_step_rate", "volumeStepRate", "Volume Step Rate", MaterialSettingType::Float,
                                        "Scales the distance between the steps Cycles takes through a volume whose "
-                                       "density varies. Lower is more accurate and slower.");
+                                       "density varies. Lower is more accurate and slower. It takes effect only while the "
+                                       "render's Volume Ray Marching is on.");
     stepRate.defaultValue = 1.;
     // Cycles divides the volume into steps of this times the voxel size and does not clamp it.
     stepRate.hasMinimum = true;

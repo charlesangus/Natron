@@ -25,6 +25,7 @@
 #include "MoonRayVolumeFields.h"
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <set>
@@ -32,17 +33,20 @@
 #include <vector>
 
 #include <pxr/base/gf/vec3f.h>
+#include <pxr/base/tf/stringUtils.h>
 #include <pxr/imaging/hd/containerDataSourceEditor.h>
 #include <pxr/imaging/hd/filteringSceneIndex.h>
 #include <pxr/imaging/hd/materialBindingSchema.h>
 #include <pxr/imaging/hd/materialBindingsSchema.h>
 #include <pxr/imaging/hd/materialConnectionSchema.h>
+#include <pxr/imaging/hd/materialInterfaceMappingSchema.h>
 #include <pxr/imaging/hd/materialNetworkSchema.h>
 #include <pxr/imaging/hd/materialNodeParameterSchema.h>
 #include <pxr/imaging/hd/materialNodeSchema.h>
 #include <pxr/imaging/hd/materialSchema.h>
 #include <pxr/imaging/hd/retainedDataSource.h>
 #include <pxr/imaging/hd/sceneIndexPluginRegistry.h>
+#include <pxr/imaging/hd/schemaTypeDefs.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hd/volumeFieldBindingSchema.h>
 #include <pxr/imaging/hd/volumeFieldSchema.h>
@@ -161,6 +165,255 @@ namespace {
         return HdMaterialBindingsSchema::BuildRetained(3, purposes, bindings);
     }
 
+    const std::string&
+    getCopyPrefix()
+    {
+        static const std::string prefix("__natronBoundVolume_");
+
+        return prefix;
+    }
+
+    const TfToken&
+    getVdbGeometryToken()
+    {
+        static const TfToken token("openvdb_geometry");
+
+        return token;
+    }
+
+    VtValue
+    parameterValue(const HdMaterialNodeSchema& node,
+                   const TfToken& name)
+    {
+        const HdMaterialNodeParameterContainerSchema parameters = node.GetParameters();
+        if (!parameters) {
+            return VtValue();
+        }
+        const HdSampledDataSourceHandle value = parameters.Get(name).GetValue();
+
+        return value ? value->GetValue(0.f) : VtValue();
+    }
+
+    bool
+    isUnset(const VtValue& value)
+    {
+        if (value.IsEmpty()) {
+            return true;
+        }
+        if (value.IsHolding<std::string>()) {
+            return value.UncheckedGet<std::string>().empty();
+        }
+        if (value.IsHolding<TfToken>()) {
+            return value.UncheckedGet<TfToken>().IsEmpty();
+        }
+        if (value.IsHolding<SdfPath>()) {
+            return value.UncheckedGet<SdfPath>().IsEmpty();
+        }
+
+        return false;
+    }
+
+    bool
+    isBoundVolumeMap(const HdMaterialNodeSchema& node)
+    {
+        static const TfToken kOpenVdbMap("OpenVdbMap");
+        static const TfToken kVdbSource("vdb_source");
+        const HdTokenDataSourceHandle identifier = node.GetNodeIdentifier();
+        if (!identifier || (identifier->GetTypedValue(0.f) != kOpenVdbMap)) {
+            return false;
+        }
+        const VtValue source = parameterValue(node, kVdbSource);
+        if (!source.CanCast<int>() || (VtValue::Cast<int>(source).UncheckedGet<int>() != 1)) {
+            return false;
+        }
+        if (!isUnset(parameterValue(node, getVdbGeometryToken()))) {
+            return false;
+        }
+        const HdMaterialConnectionVectorContainerSchema connections = node.GetInputConnections();
+
+        return !connections || (connections.Get(getVdbGeometryToken()).GetNumElements() == 0);
+    }
+
+    bool
+    hasBoundVolumeMap(const HdContainerDataSourceHandle& materialSource)
+    {
+        const HdMaterialSchema material = HdMaterialSchema::GetFromParent(materialSource);
+        if (!material) {
+            return false;
+        }
+        for (const TfToken& context : material.GetContainer()->GetNames()) {
+            const HdMaterialNetworkSchema network(HdContainerDataSource::Cast(material.GetContainer()->Get(context)));
+            const HdMaterialNodeContainerSchema nodes = network.GetNodes();
+            if (!nodes) {
+                continue;
+            }
+            for (const TfToken& name : nodes.GetNames()) {
+                if (isBoundVolumeMap(nodes.Get(name))) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    std::set<SdfPath>
+    boundMaterials(const HdContainerDataSourceHandle& primSource)
+    {
+        std::set<SdfPath> materials;
+        const HdMaterialBindingsSchema bindings = HdMaterialBindingsSchema::GetFromParent(primSource);
+        if (!bindings) {
+            return materials;
+        }
+        for (const TfToken& purpose : bindings.GetContainer()->GetNames()) {
+            const HdPathDataSourceHandle material = bindings.GetMaterialBinding(purpose).GetPath();
+            const SdfPath path = material ? material->GetTypedValue(0.f) : SdfPath();
+            if (!path.IsEmpty()) {
+                materials.insert(path);
+            }
+        }
+
+        return materials;
+    }
+
+    // A node of the source material keeps its place under the copy, as hdMoonray names a shader by
+    // its node's path and two materials' shaders of one name would be one shader.
+    TfToken
+    copiedNodeName(const TfToken& name,
+                   const SdfPath& material,
+                   const SdfPath& copy)
+    {
+        if (SdfPath::IsValidPathString(name.GetString())) {
+            const SdfPath path(name.GetString());
+            if (path.IsAbsolutePath() && path.HasPrefix(material)) {
+                return path.ReplacePrefix(material, copy).GetToken();
+            }
+        }
+
+        return copy.AppendChild(TfToken(TfMakeValidIdentifier(name.GetString()))).GetToken();
+    }
+
+    HdDataSourceBaseHandle
+    copiedConnection(const HdMaterialConnectionSchema& connection,
+                     const SdfPath& material,
+                     const SdfPath& copy)
+    {
+        const HdTokenDataSourceHandle upstream = connection.GetUpstreamNodePath();
+        if (!upstream) {
+            return connection.GetContainer();
+        }
+
+        return HdContainerDataSourceEditor(connection.GetContainer())
+            .Set(HdDataSourceLocator(HdMaterialConnectionSchemaTokens->upstreamNodePath),
+                 HdRetainedTypedSampledDataSource<TfToken>::New(copiedNodeName(upstream->GetTypedValue(0.f), material, copy)))
+            .Finish();
+    }
+
+    HdContainerDataSourceHandle
+    copiedNetwork(const HdMaterialNetworkSchema& network,
+                  const SdfPath& material,
+                  const SdfPath& copy,
+                  const SdfPath& volume)
+    {
+        HdContainerDataSourceEditor editor(network.GetContainer());
+        const HdMaterialNodeContainerSchema nodes = network.GetNodes();
+        if (nodes) {
+            TfTokenVector names;
+            std::vector<HdDataSourceBaseHandle> copied;
+            for (const TfToken& name : nodes.GetNames()) {
+                const HdMaterialNodeSchema node = nodes.Get(name);
+                if (!node) {
+                    continue;
+                }
+                HdContainerDataSourceEditor nodeEditor(node.GetContainer());
+                const HdMaterialConnectionVectorContainerSchema inputs = node.GetInputConnections();
+                if (inputs) {
+                    TfTokenVector inputNames;
+                    std::vector<HdDataSourceBaseHandle> inputConnections;
+                    for (const TfToken& input : inputs.GetNames()) {
+                        const HdMaterialConnectionVectorSchema connections = inputs.Get(input);
+                        std::vector<HdDataSourceBaseHandle> elements;
+                        for (size_t i = 0; i < connections.GetNumElements(); ++i) {
+                            elements.push_back(copiedConnection(connections.GetElement(i), material, copy));
+                        }
+                        inputNames.push_back(input);
+                        inputConnections.push_back(HdMaterialConnectionVectorSchema::BuildRetained(elements.size(), elements.data()));
+                    }
+                    nodeEditor.Set(HdDataSourceLocator(HdMaterialNodeSchemaTokens->inputConnections),
+                                   HdMaterialConnectionVectorContainerSchema::BuildRetained(inputNames.size(), inputNames.data(), inputConnections.data()));
+                }
+                if (isBoundVolumeMap(node)) {
+                    // A string, not an SdfPath: hdMoonray takes a string or token parameter that is
+                    // an absolute prim path for the rprim of that path.
+                    nodeEditor.Set(HdDataSourceLocator(HdMaterialNodeSchemaTokens->parameters, getVdbGeometryToken()), parameter(VtValue(volume.GetString())));
+                }
+                names.push_back(copiedNodeName(name, material, copy));
+                copied.push_back(nodeEditor.Finish());
+            }
+            editor.Set(HdDataSourceLocator(HdMaterialNetworkSchemaTokens->nodes), HdMaterialNodeContainerSchema::BuildRetained(names.size(), names.data(), copied.data()));
+        }
+        const HdMaterialConnectionContainerSchema terminals = network.GetTerminals();
+        if (terminals) {
+            TfTokenVector names;
+            std::vector<HdDataSourceBaseHandle> copied;
+            for (const TfToken& name : terminals.GetNames()) {
+                const HdMaterialConnectionSchema terminal = terminals.Get(name);
+                if (terminal) {
+                    names.push_back(name);
+                    copied.push_back(copiedConnection(terminal, material, copy));
+                }
+            }
+            editor.Set(HdDataSourceLocator(HdMaterialNetworkSchemaTokens->terminals), HdMaterialConnectionContainerSchema::BuildRetained(names.size(), names.data(), copied.data()));
+        }
+        const HdMaterialInterfaceMappingsContainerSchema mappings = network.GetInterfaceMappings();
+        if (mappings) {
+            TfTokenVector names;
+            std::vector<HdDataSourceBaseHandle> copied;
+            for (const TfToken& name : mappings.GetNames()) {
+                const HdMaterialInterfaceMappingVectorSchema targets = mappings.Get(name);
+                std::vector<HdDataSourceBaseHandle> elements;
+                for (size_t i = 0; i < targets.GetNumElements(); ++i) {
+                    const HdMaterialInterfaceMappingSchema target = targets.GetElement(i);
+                    const HdTokenDataSourceHandle nodePath = target.GetNodePath();
+                    if (!nodePath) {
+                        elements.push_back(target.GetContainer());
+                        continue;
+                    }
+                    elements.push_back(HdContainerDataSourceEditor(target.GetContainer())
+                                           .Set(HdDataSourceLocator(HdMaterialInterfaceMappingSchemaTokens->nodePath),
+                                                HdRetainedTypedSampledDataSource<TfToken>::New(copiedNodeName(nodePath->GetTypedValue(0.f), material, copy)))
+                                           .Finish());
+                }
+                names.push_back(name);
+                copied.push_back(HdMaterialInterfaceMappingVectorSchema::BuildRetained(elements.size(), elements.data()));
+            }
+            editor.Set(HdDataSourceLocator(HdMaterialNetworkSchemaTokens->interfaceMappings), HdMaterialInterfaceMappingsContainerSchema::BuildRetained(names.size(), names.data(), copied.data()));
+        }
+
+        return editor.Finish();
+    } // copiedNetwork
+
+    HdContainerDataSourceHandle
+    copiedMaterial(const HdContainerDataSourceHandle& materialSource,
+                   const SdfPath& material,
+                   const SdfPath& copy,
+                   const SdfPath& volume)
+    {
+        const HdMaterialSchema schema = HdMaterialSchema::GetFromParent(materialSource);
+        if (!schema) {
+            return materialSource;
+        }
+        HdContainerDataSourceEditor editor(materialSource);
+        for (const TfToken& context : schema.GetContainer()->GetNames()) {
+            const HdMaterialNetworkSchema network(HdContainerDataSource::Cast(schema.GetContainer()->Get(context)));
+            if (network) {
+                editor.Set(HdMaterialSchema::GetDefaultLocator().Append(context), copiedNetwork(network, material, copy, volume));
+            }
+        }
+
+        return editor.Finish();
+    }
+
     class FieldsFilter;
     typedef TfRefPtr<FieldsFilter> FieldsFilterRefPtr;
 
@@ -179,6 +432,12 @@ namespace {
             }
             if (path == getScopePath()) {
                 return { TfToken(), HdRetainedContainerDataSource::New() };
+            }
+            if (isCopyPath(path)) {
+                HdSceneIndexPrim copy = getCopy(path);
+                if (copy.dataSource) {
+                    return copy;
+                }
             }
             HdSceneIndexPrim prim = _GetInputSceneIndex()->GetPrim(path);
             if ((prim.primType != HdPrimTypeTokens->volume) || !prim.dataSource) {
@@ -210,7 +469,8 @@ namespace {
                 fieldPaths[kDensity] = fieldPaths[plan.density];
             }
             const bool bindEmission = fieldPaths.count(kEmission) && !hasBinding(prim.dataSource);
-            if (plan.leftOut.empty() && plan.density.IsEmpty() && !bindEmission) {
+            const std::map<SdfPath, SdfPath> copies = copiesFor(path, prim.dataSource);
+            if (plan.leftOut.empty() && plan.density.IsEmpty() && !bindEmission && copies.empty()) {
                 return prim;
             }
             HdContainerDataSourceEditor editor(prim.dataSource);
@@ -225,6 +485,17 @@ namespace {
             }
             if (bindEmission) {
                 editor.Set(HdMaterialBindingsSchema::GetDefaultLocator(), buildEmissionBindings());
+            }
+            if (!copies.empty()) {
+                const HdMaterialBindingsSchema bindings = HdMaterialBindingsSchema::GetFromParent(prim.dataSource);
+                for (const TfToken& purpose : bindings.GetContainer()->GetNames()) {
+                    const HdPathDataSourceHandle material = bindings.GetMaterialBinding(purpose).GetPath();
+                    const std::map<SdfPath, SdfPath>::const_iterator copy = material ? copies.find(material->GetTypedValue(0.f)) : copies.end();
+                    if (copy != copies.end()) {
+                        editor.Set(HdMaterialBindingsSchema::GetDefaultLocator().Append(purpose).Append(HdMaterialBindingSchemaTokens->path),
+                                   HdRetainedTypedSampledDataSource<SdfPath>::New(copy->second));
+                    }
+                }
             }
             prim.dataSource = editor.Finish();
 
@@ -243,6 +514,12 @@ namespace {
             if (path.IsAbsoluteRootPath() && (std::find(children.begin(), children.end(), getScopePath()) == children.end())) {
                 children.push_back(getScopePath());
             }
+            const HdSceneIndexPrim prim = _GetInputSceneIndex()->GetPrim(path);
+            if ((prim.primType == HdPrimTypeTokens->volume) && prim.dataSource) {
+                for (const std::pair<const SdfPath, SdfPath>& copy : copiesFor(path, prim.dataSource)) {
+                    children.push_back(copy.second);
+                }
+            }
 
             return children;
         }
@@ -252,15 +529,24 @@ namespace {
                          const HdSceneIndexObserver::AddedPrimEntries& entries) override
         {
             HdSceneIndexObserver::DirtiedPrimEntries dirtied;
+            std::set<SdfPath> addedVolumes;
+            std::set<SdfPath> changed;
             bool announce = false;
             {
                 std::lock_guard<std::mutex> lock(_mutex);
                 for (const HdSceneIndexObserver::AddedPrimEntry& entry : entries) {
-                    if (!_announced && (entry.primType == HdPrimTypeTokens->volume)) {
-                        _announced = true;
-                        announce = true;
+                    if (entry.primType == HdPrimTypeTokens->volume) {
+                        if (!_announced) {
+                            _announced = true;
+                            announce = true;
+                        }
+                        addedVolumes.insert(entry.primPath);
+                    } else if (_volumeMaterials.count(entry.primPath)) {
+                        changed.insert(entry.primPath);
                     }
                     dirtyUsersOf(entry.primPath, &dirtied);
+                    usersOfMaterial(entry.primPath, &changed);
+                    copiesOfFieldUsers(entry.primPath, &dirtied);
                 }
             }
             if (announce) {
@@ -271,6 +557,17 @@ namespace {
             } else {
                 _SendPrimsAdded(entries);
             }
+            Changes changes;
+            for (const SdfPath& volume : addedVolumes) {
+                restudy(volume, true, true, &changes);
+            }
+            for (const SdfPath& volume : changed) {
+                if (!addedVolumes.count(volume)) {
+                    restudy(volume, false, true, &changes);
+                }
+            }
+            dirtied.insert(dirtied.end(), changes.dirtied.begin(), changes.dirtied.end());
+            send(changes);
             if (!dirtied.empty()) {
                 _SendPrimsDirtied(dirtied);
             }
@@ -281,6 +578,7 @@ namespace {
         {
             _SendPrimsRemoved(entries);
             HdSceneIndexObserver::DirtiedPrimEntries dirtied;
+            std::set<SdfPath> changed;
             {
                 std::lock_guard<std::mutex> lock(_mutex);
                 for (const HdSceneIndexObserver::RemovedPrimEntry& entry : entries) {
@@ -293,13 +591,30 @@ namespace {
                         }
                         it = _volumeFields.erase(it);
                     }
+                    // The copies are below their volume, so they went with it.
+                    for (std::map<SdfPath, std::set<SdfPath>>::iterator it = _volumeMaterials.lower_bound(entry.primPath); (it != _volumeMaterials.end()) && it->first.HasPrefix(entry.primPath);) {
+                        for (const SdfPath& material : it->second) {
+                            forgetMaterialUser(material, it->first);
+                        }
+                        _volumeCopies.erase(it->first);
+                        it = _volumeMaterials.erase(it);
+                    }
                 }
                 for (const HdSceneIndexObserver::RemovedPrimEntry& entry : entries) {
                     for (std::map<SdfPath, std::set<SdfPath>>::const_iterator it = _fieldUsers.lower_bound(entry.primPath); (it != _fieldUsers.end()) && it->first.HasPrefix(entry.primPath); ++it) {
                         dirtyUsersOf(it->first, &dirtied);
                     }
+                    for (std::map<SdfPath, std::set<SdfPath>>::const_iterator it = _materialUsers.lower_bound(entry.primPath); (it != _materialUsers.end()) && it->first.HasPrefix(entry.primPath); ++it) {
+                        changed.insert(it->second.begin(), it->second.end());
+                    }
                 }
             }
+            Changes changes;
+            for (const SdfPath& volume : changed) {
+                restudy(volume, false, false, &changes);
+            }
+            dirtied.insert(dirtied.end(), changes.dirtied.begin(), changes.dirtied.end());
+            send(changes);
             if (!dirtied.empty()) {
                 _SendPrimsDirtied(dirtied);
             }
@@ -330,17 +645,35 @@ namespace {
                 _SendPrimsDirtied(entries);
             }
             HdSceneIndexObserver::DirtiedPrimEntries dirtied;
+            std::set<SdfPath> rebound;
+            std::set<SdfPath> changed;
             {
                 std::lock_guard<std::mutex> lock(_mutex);
-                if (_fieldUsers.empty()) {
-                    return;
-                }
                 for (const HdSceneIndexObserver::DirtiedPrimEntry& entry : entries) {
                     if (entry.dirtyLocators.Intersects(HdVolumeFieldSchema::GetDefaultLocator())) {
                         dirtyUsersOf(entry.primPath, &dirtied);
+                        copiesOfFieldUsers(entry.primPath, &dirtied);
+                    }
+                    if (entry.dirtyLocators.Intersects(kBindings) && _volumeMaterials.count(entry.primPath)) {
+                        // Another field is another grid for the copies' maps to sample.
+                        (entry.dirtyLocators.Intersects(HdVolumeFieldBindingSchema::GetDefaultLocator()) ? changed : rebound).insert(entry.primPath);
+                    }
+                    if (entry.dirtyLocators.Intersects(HdMaterialSchema::GetDefaultLocator())) {
+                        usersOfMaterial(entry.primPath, &changed);
                     }
                 }
             }
+            Changes changes;
+            for (const SdfPath& volume : changed) {
+                restudy(volume, false, true, &changes);
+            }
+            for (const SdfPath& volume : rebound) {
+                if (!changed.count(volume)) {
+                    restudy(volume, false, false, &changes);
+                }
+            }
+            dirtied.insert(dirtied.end(), changes.dirtied.begin(), changes.dirtied.end());
+            send(changes);
             if (!dirtied.empty()) {
                 _SendPrimsDirtied(dirtied);
             }
@@ -352,6 +685,184 @@ namespace {
             , _emissionMaterial(buildEmissionMaterial())
         {
             SetDisplayName("Natron: volume fields MoonRay can render");
+        }
+
+        struct Changes {
+            HdSceneIndexObserver::AddedPrimEntries added;
+            HdSceneIndexObserver::RemovedPrimEntries removed;
+            HdSceneIndexObserver::DirtiedPrimEntries dirtied;
+        };
+
+        void send(const Changes& changes)
+        {
+            if (!changes.removed.empty()) {
+                _SendPrimsRemoved(changes.removed);
+            }
+            if (!changes.added.empty()) {
+                _SendPrimsAdded(changes.added);
+            }
+        }
+
+        static bool isCopyPath(const SdfPath& path)
+        {
+            return path.IsPrimPath() && TfStringStartsWith(path.GetName(), getCopyPrefix());
+        }
+
+        // By material, the copy of it the volume is bound to instead.
+        std::map<SdfPath, SdfPath> copiesFor(const SdfPath& volume,
+                                             const HdContainerDataSourceHandle& volumeSource) const
+        {
+            std::map<SdfPath, SdfPath> copies;
+            const std::set<SdfPath> materials = boundMaterials(volumeSource);
+            noteMaterials(volume, materials);
+            for (const SdfPath& material : materials) {
+                const HdSceneIndexPrim prim = _GetInputSceneIndex()->GetPrim(material);
+                if ((prim.primType == HdPrimTypeTokens->material) && hasBoundVolumeMap(prim.dataSource)) {
+                    copies[material] = getBoundVolumeMaterialPath(material, volume);
+                }
+            }
+
+            return copies;
+        }
+
+        HdSceneIndexPrim getCopy(const SdfPath& path) const
+        {
+            const SdfPath volume = path.GetParentPath();
+            const HdSceneIndexPrim prim = _GetInputSceneIndex()->GetPrim(volume);
+            if ((prim.primType != HdPrimTypeTokens->volume) || !prim.dataSource) {
+                return HdSceneIndexPrim();
+            }
+            for (const std::pair<const SdfPath, SdfPath>& copy : copiesFor(volume, prim.dataSource)) {
+                if (copy.second == path) {
+                    return { HdPrimTypeTokens->material, copiedMaterial(_GetInputSceneIndex()->GetPrim(copy.first).dataSource, copy.first, path, volume) };
+                }
+            }
+
+            return HdSceneIndexPrim();
+        }
+
+        /*
+         * Brings what was announced of volume's copies up to date. A copy is announced again when
+         * the volume itself was added, as a volume added anew has none in the render index;
+         * refresh dirties the copies that are kept, for a change of their source material or of
+         * the volume's grids. The volume's bindings are dirtied when its copies change.
+         */
+        void restudy(const SdfPath& volume,
+                     bool volumeAdded,
+                     bool refresh,
+                     Changes* changes) const
+        {
+            const HdSceneIndexPrim prim = _GetInputSceneIndex()->GetPrim(volume);
+            std::map<SdfPath, SdfPath> copies;
+            if ((prim.primType == HdPrimTypeTokens->volume) && prim.dataSource) {
+                copies = copiesFor(volume, prim.dataSource);
+                std::map<TfToken, SdfPath> fieldPaths;
+                const HdVolumeFieldBindingSchema fieldBindings = HdVolumeFieldBindingSchema::GetFromParent(prim.dataSource);
+                for (const TfToken& name : fieldBindings.GetVolumeFieldBindingNames()) {
+                    const HdPathDataSourceHandle target = fieldBindings.GetVolumeFieldBinding(name);
+                    if (target && !target->GetTypedValue(0.f).IsEmpty()) {
+                        fieldPaths[name] = target->GetTypedValue(0.f);
+                    }
+                }
+                noteVolume(volume, fieldPaths);
+            }
+            std::lock_guard<std::mutex> lock(_mutex);
+            if (prim.primType != HdPrimTypeTokens->volume) {
+                std::map<SdfPath, std::set<SdfPath>>::iterator materials = _volumeMaterials.find(volume);
+                if (materials != _volumeMaterials.end()) {
+                    for (const SdfPath& material : materials->second) {
+                        forgetMaterialUser(material, volume);
+                    }
+                    _volumeMaterials.erase(materials);
+                }
+            }
+            std::map<SdfPath, SdfPath>& previous = _volumeCopies[volume];
+            for (const std::pair<const SdfPath, SdfPath>& copy : previous) {
+                const std::map<SdfPath, SdfPath>::const_iterator kept = copies.find(copy.first);
+                if ((kept == copies.end()) || (kept->second != copy.second)) {
+                    changes->removed.emplace_back(copy.second);
+                }
+            }
+            for (const std::pair<const SdfPath, SdfPath>& copy : copies) {
+                const std::map<SdfPath, SdfPath>::const_iterator old = previous.find(copy.first);
+                const bool known = (old != previous.end()) && (old->second == copy.second);
+                if (volumeAdded || !known) {
+                    changes->added.emplace_back(copy.second, HdPrimTypeTokens->material);
+                } else if (refresh) {
+                    changes->dirtied.emplace_back(copy.second, HdMaterialSchema::GetDefaultLocator());
+                }
+            }
+            if ((previous != copies) && !volumeAdded) {
+                changes->dirtied.emplace_back(volume, HdMaterialBindingsSchema::GetDefaultLocator());
+            }
+            if (copies.empty()) {
+                _volumeCopies.erase(volume);
+            } else {
+                previous = copies;
+            }
+        } // restudy
+
+        // Notes the materials bound to a volume, a change of which may change its copies.
+        void noteMaterials(const SdfPath& volume,
+                           const std::set<SdfPath>& materials) const
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            std::map<SdfPath, std::set<SdfPath>>::iterator previous = _volumeMaterials.find(volume);
+            if (previous != _volumeMaterials.end()) {
+                if (previous->second == materials) {
+                    return;
+                }
+                for (const SdfPath& material : previous->second) {
+                    forgetMaterialUser(material, volume);
+                }
+            }
+            for (const SdfPath& material : materials) {
+                _materialUsers[material].insert(volume);
+            }
+            _volumeMaterials[volume] = materials;
+        }
+
+        // Needs _mutex.
+        void forgetMaterialUser(const SdfPath& material,
+                                const SdfPath& volume) const
+        {
+            std::map<SdfPath, std::set<SdfPath>>::iterator users = _materialUsers.find(material);
+            if (users == _materialUsers.end()) {
+                return;
+            }
+            users->second.erase(volume);
+            if (users->second.empty()) {
+                _materialUsers.erase(users);
+            }
+        }
+
+        // Needs _mutex.
+        void usersOfMaterial(const SdfPath& material,
+                             std::set<SdfPath>* volumes) const
+        {
+            std::map<SdfPath, std::set<SdfPath>>::const_iterator users = _materialUsers.find(material);
+            if (users != _materialUsers.end()) {
+                volumes->insert(users->second.begin(), users->second.end());
+            }
+        }
+
+        // Needs _mutex.
+        void copiesOfFieldUsers(const SdfPath& field,
+                                HdSceneIndexObserver::DirtiedPrimEntries* dirtied) const
+        {
+            std::map<SdfPath, std::set<SdfPath>>::const_iterator users = _fieldUsers.find(field);
+            if (users == _fieldUsers.end()) {
+                return;
+            }
+            for (const SdfPath& volume : users->second) {
+                std::map<SdfPath, std::map<SdfPath, SdfPath>>::const_iterator copies = _volumeCopies.find(volume);
+                if (copies == _volumeCopies.end()) {
+                    continue;
+                }
+                for (const std::pair<const SdfPath, SdfPath>& copy : copies->second) {
+                    dirtied->emplace_back(copy.second, HdMaterialSchema::GetDefaultLocator());
+                }
+            }
         }
 
         // Notes a volume's fields, a change of whose grid may change what is kept of the volume.
@@ -411,6 +922,10 @@ namespace {
         // Ordered, so that everything below a removed prim is one range.
         mutable std::map<SdfPath, std::set<SdfPath>> _volumeFields;
         mutable std::map<SdfPath, std::set<SdfPath>> _fieldUsers;
+        mutable std::map<SdfPath, std::set<SdfPath>> _volumeMaterials;
+        mutable std::map<SdfPath, std::set<SdfPath>> _materialUsers;
+        // By volume, the copies announced for it, by source material.
+        mutable std::map<SdfPath, std::map<SdfPath, SdfPath>> _volumeCopies;
     };
 } // anonymous namespace
 
@@ -420,6 +935,15 @@ getEmissionMaterialPath()
     static const SdfPath path = getScopePath().AppendChild(TfToken("volumeEmission"));
 
     return path;
+}
+
+SdfPath
+getBoundVolumeMaterialPath(const SdfPath& material,
+                           const SdfPath& volume)
+{
+    const size_t hash = std::hash<std::string>()(material.GetString() + '\n' + volume.GetString());
+
+    return volume.AppendChild(TfToken(getCopyPrefix() + TfStringPrintf("%016zx", hash)));
 }
 
 void

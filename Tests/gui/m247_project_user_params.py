@@ -23,9 +23,10 @@ import guitest as gt
 from guitest import check
 import knob_edit_common as cm
 
-from PySide6.QtCore import QEvent, QMetaObject, QPoint, Qt, QTimer
+from PySide6.QtCore import QEvent, QMetaObject, QPoint, Qt
 from PySide6.QtGui import QFocusEvent
-from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QLineEdit, QPlainTextEdit, QTabWidget, QTextEdit
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QLabel, QLineEdit, QPlainTextEdit, QTabWidget,
+                               QToolButton, QWidget)
 import shiboken6
 
 PROJ = "project"
@@ -37,15 +38,84 @@ VARIABLES_GROUP = "projectVariables"
 VARIABLES_HEADER = "Project Variables"
 
 
-def modal_message_box():
-    w = QApplication.activeModalWidget()
-    return w if w is not None and gt.class_name(w) in ("MessageBox", "QMessageBox") else None
+NOTIFY_TIMEOUT_S = 5.0
 
 
-def dialog_text(dialog):
-    texts = [l.text() for l in dialog.findChildren(QLabel) if l.text()]
-    texts += [e.toPlainText() for e in dialog.findChildren(QTextEdit) if e.toPlainText()]
-    return "\n".join(texts)
+def named(name, kind=QWidget):
+    for w in QApplication.allWidgets():
+        try:
+            if w.objectName() == name and isinstance(w, kind):
+                return w
+        except RuntimeError:
+            continue
+    return None
+
+
+def unread_text():
+    b = named("notificationButton", QToolButton)
+    return b.text() if b is not None else None
+
+
+def notification_popup():
+    w = named("notificationPopup")
+    return w if (w is not None and w.isVisible()) else None
+
+
+def notification_rows():
+    """The visible rows, top to bottom, as {label objectName: text} snapshots."""
+    p = notification_popup()
+    if p is None:
+        return []
+    found = [r for r in p.findChildren(QWidget, "notificationRow") if r.isVisible()]
+    found.sort(key=lambda r: r.mapTo(p, r.rect().topLeft()).y())
+    # PySide invalidates child wrappers once the popup wrapper they were found through is freed, so
+    # the label texts are read while p is still held.
+    snapshots = []
+    for r in found:
+        labels = {}
+        for name in ("notificationTitle", "notificationCount", "notificationTime", "notificationMessage"):
+            label = r.findChild(QLabel, name)
+            labels[name] = label.text() if label is not None else None
+        snapshots.append(labels)
+    return snapshots
+
+
+def row_label(row, name):
+    return row.get(name)
+
+
+def open_notifications():
+    if notification_popup() is None:
+        b = named("notificationButton", QToolButton)
+        gt.require(b is not None, "found the notification button")
+        b.click()
+    ok = yield ("until", lambda: notification_popup() is not None, NOTIFY_TIMEOUT_S)
+    gt.require(ok, "the notification popup opened")
+    yield ("sleep", 300)
+
+
+def close_notifications():
+    p = notification_popup()
+    if p is not None:
+        p.hide()
+    yield ("sleep", 200)
+
+
+def click_notification_button(name):
+    p = notification_popup()
+    b = p.findChild(QAbstractButton, name) if p is not None else None
+    if b is None:
+        return False
+    b.click()
+    return True
+
+
+def clear_notifications():
+    yield from open_notifications()
+    gt.require(click_notification_button("notificationClear"), "the notification popup has a Clear button")
+    ok = yield ("until", lambda: not notification_rows() and not unread_text(), NOTIFY_TIMEOUT_S)
+    gt.require(ok, "Clear emptied the notifications (rows %d, button %r)" % (len(notification_rows()), unread_text()))
+    yield from close_notifications()
 
 
 def project_panel():
@@ -240,26 +310,20 @@ def steps():
     check(parent_of("float1") == VARIABLES_GROUP,
           "an add next to a variable joins the group (parent %r)" % parent_of("float1"))
 
-    # The refusal shows a modal error dialog, so the add runs from a timer and the step closes it.
-    refusal = {"returned": False}
-
-    def add_button():
-        try:
-            cm.add(PROJ, "Button")
-        finally:
-            refusal["returned"] = True
-
-    QTimer.singleShot(0, add_button)
-    ok = yield ("until", lambda: refusal["returned"] or modal_message_box() is not None, 5.0)
-    dialog = modal_message_box()
-    check(ok and dialog is not None, "adding a Button on the Variables page shows an error dialog")
-    if dialog is not None:
-        text = dialog_text(dialog)
-        check("holds only parameters that hold a value" in text,
-              "the error dialog says the Variables page holds only parameters that hold a value (%r)" % text)
-        dialog.reject()
-    ok = yield ("until", lambda: refusal["returned"], 5.0)
-    gt.require(ok and QApplication.activeModalWidget() is None, "the error dialog closed")
+    yield from clear_notifications()
+    cm.add(PROJ, "Button")
+    gt.require(QApplication.activeModalWidget() is None,
+               "adding a Button on the Variables page raises no modal dialog (%r)" % QApplication.activeModalWidget())
+    ok = yield ("until", lambda: unread_text() == "1", NOTIFY_TIMEOUT_S)
+    check(ok, "the refusal posts one notification (button shows %r)" % unread_text())
+    yield from open_notifications()
+    rows = notification_rows()
+    titles = [row_label(r, "notificationTitle") for r in rows]
+    texts = [row_label(r, "notificationMessage") or "" for r in rows]
+    check(titles == ["Add parameter"], "the notification is titled Add parameter (got %r)" % (titles,))
+    check(len(texts) == 1 and "holds only parameters that hold a value" in texts[0],
+          "the notification says the Variables page holds only parameters that hold a value (%r)" % (texts,))
+    yield from close_notifications()
     check(project_param(PROJ, "button1") is None, "a Button is refused on the Variables page")
     page_children = cm.child_names(PROJ, VARIABLES_PAGE)
     check(page_children == [VARIABLES_GROUP],

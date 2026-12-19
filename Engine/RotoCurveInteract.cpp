@@ -2990,7 +2990,7 @@ RotoCurveInteract::linkSelectedPointsToTrack(double time)
         }
     }
     if (markers.empty()) {
-        app->warningDialog(tr("Link To Track").toStdString(), tr("There is no track in the project to link to.").toStdString(), false);
+        Notifications::warning(tr("Link To Track").toStdString(), tr("There is no track in the project to link to.").toStdString());
 
         return false;
     }

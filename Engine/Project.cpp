@@ -372,7 +372,7 @@ Project::loadProject(const QString & path,
     OpenTarget target;
     QString refusal;
     if (!classifyOpenTarget(targetPath, &target, &refusal)) {
-        Dialogs::errorDialog(tr("Project loader").toStdString(), refusal.toStdString());
+        Notifications::error(tr("Project loader").toStdString(), refusal.toStdString());
 
         return false;
     }
@@ -438,7 +438,7 @@ Project::loadProject(const QString & path,
             }
         }
     } catch (const std::exception & e) {
-        Dialogs::errorDialog( tr("Project loader").toStdString(), tr("Error while loading project: %1").arg( QString::fromUtf8( e.what() ) ).toStdString() );
+        Notifications::error(tr("Project loader").toStdString(), tr("Error while loading project: %1").arg(QString::fromUtf8(e.what())).toStdString());
         if ( !getApp()->isBackground() ) {
             CreateNodeArgs args(PLUGINID_NATRON_VIEWER, shared_from_this() );
             args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
@@ -448,7 +448,7 @@ Project::loadProject(const QString & path,
 
         return false;
     } catch (...) {
-        Dialogs::errorDialog( tr("Project loader").toStdString(), tr("Unknown error while loading project.").toStdString() );
+        Notifications::error(tr("Project loader").toStdString(), tr("Unknown error while loading project.").toStdString());
         if ( !getApp()->isBackground() ) {
             CreateNodeArgs args(PLUGINID_NATRON_VIEWER, shared_from_this() );
             args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
@@ -1024,10 +1024,8 @@ Project::saveProject_imp(const QString& path,
     }
     Q_EMIT saveFinished();
 
-    // Shown once this save no longer counts as running: a save the dialog's event loop lets in,
-    // such as a render's, would otherwise be refused as re-entering it.
     if (!saved && !autoS) {
-        Dialogs::errorDialog(tr("Save").toStdString(), error);
+        Notifications::error(tr("Save").toStdString(), error);
     }
 
     ///Save caches ToC
@@ -1466,6 +1464,21 @@ Project::onNodeIdChanged(const NodePtr& node,
     _imp->nodesById[id] = node;
 }
 
+QString
+Project::describeLoadWarnings(const QStringList& warnings)
+{
+    // The error log already holds every warning, so the notification only summarises them.
+    const int shownCount = 5;
+    const int total = warnings.size();
+    QString message = (total == 1) ? tr("The project was loaded, but 1 problem was found:") : tr("The project was loaded, but %1 problems were found:").arg(total);
+    message += QLatin1Char('\n') + warnings.mid(0, shownCount).join(QLatin1Char('\n'));
+    if (total > shownCount) {
+        message += QLatin1Char('\n') + tr("... and %1 more, see the error log for all of them.").arg(total - shownCount);
+    }
+
+    return message;
+}
+
 void
 Project::reportLoadWarnings()
 {
@@ -1481,14 +1494,8 @@ Project::reportLoadWarnings()
 
         return;
     }
-    // A dialog cannot usefully show thousands of lines; the error log keeps every one.
-    const int shownCount = 20;
-    QStringList shown = warnings.mid(0, shownCount);
-    if (warnings.size() > shownCount) {
-        shown.push_back(tr("... and %1 more, see the error log.").arg(warnings.size() - shownCount));
-    }
-    const QString message = tr("The project was loaded, but some of it could not be restored:") + QLatin1Char('\n') + shown.join(QLatin1Char('\n'));
-    Dialogs::warningDialog(tr("Project loader").toStdString(), message.toStdString());
+    const QString message = describeLoadWarnings(warnings);
+    Notifications::warning(tr("Project loader").toStdString(), message.toStdString(), false, false);
 }
 
 void
@@ -2524,7 +2531,7 @@ Project::refreshColorManagement(bool warnOnFallback,
                 envOverrideError = message.toStdString();
             }
             appPTR->writeToErrorLog_mt_safe(tr("Color management"), QDateTime::currentDateTime(), message);
-            getApp()->errorDialog(tr("Color management").toStdString(), message.toStdString(), false);
+            Notifications::error(tr("Color management").toStdString(), message.toStdString(), false, false);
         }
     }
     {
@@ -2553,7 +2560,7 @@ Project::refreshColorManagement(bool warnOnFallback,
                                     .arg(QString::fromUtf8(cm.getConfigSource().c_str()))
                                     .arg(fallbacks.join(QString::fromUtf8("\n")));
         appPTR->writeToErrorLog_mt_safe(tr("Color management"), QDateTime::currentDateTime(), message);
-        getApp()->warningDialog(tr("Color management").toStdString(), message.toStdString(), false);
+        Notifications::warning(tr("Color management").toStdString(), message.toStdString(), false, false);
     }
 
     if (envOverride.empty()) {

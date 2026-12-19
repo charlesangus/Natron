@@ -173,7 +173,7 @@ Gui::reloadProject()
     ProjectPtr proj = getApp()->getProject();
 
     if ( !proj->hasProjectBeenSavedByUser() ) {
-        Dialogs::errorDialog( tr("Reload project").toStdString(), tr("This project has not been saved yet").toStdString() );
+        Notifications::error(tr("Reload project").toStdString(), tr("This project has not been saved yet").toStdString());
 
         return;
     }
@@ -921,7 +921,7 @@ Gui::openHelpDocumentation()
         QDesktopServices::openUrl( QUrl(remoteUrl) );
         break;
     case 2:
-        Dialogs::informationDialog(tr("Missing documentation").toStdString(), tr("Missing documentation, please go to settings and select local or online documentation source.").toStdString(), true);
+        Notifications::info(tr("Missing documentation").toStdString(), tr("Missing documentation, please go to settings and select local or online documentation source.").toStdString(), true);
         break;
     }
 #else

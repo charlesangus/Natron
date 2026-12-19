@@ -936,7 +936,7 @@ Gui::renderAllWriters()
     }
 
     if (writers.empty()) {
-        Dialogs::warningDialog(tr("Render").toStdString(), tr("Project file is missing a writer node. This project cannot render anything.").toStdString());
+        Notifications::warning(tr("Render").toStdString(), tr("Project file is missing a writer node. This project cannot render anything.").toStdString());
 
         return;
     }
@@ -956,7 +956,7 @@ Gui::renderSelectedNode()
     NodesGuiList selectedNodes = graph->getSelectedNodes();
 
     if ( selectedNodes.empty() ) {
-        Dialogs::warningDialog( tr("Render").toStdString(), tr("You must select a node to render first!").toStdString() );
+        Notifications::warning(tr("Render").toStdString(), tr("You must select a node to render first!").toStdString());
 
         return;
     }

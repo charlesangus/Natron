@@ -483,6 +483,9 @@ public:
                    U64* contentHash,
                    bool* varying = nullptr) const WARN_UNUSED_RETURN;
 
+    // What names node's current freeze among all freezes, which its pin keeps; 0 when not frozen.
+    U64 getFrozenGeneration(const Node* node) const WARN_UNUSED_RETURN;
+
     /**
      * @brief Ends freeze(). The patched textures stay under their URIs, for renderers still
      * reading them. They show what the strokes painted, so the node either keeps its frozen
@@ -496,14 +499,17 @@ public:
     /**
      * @brief As thaw(), but the textures of the frozen hash stay held for rewriteHeld() and
      * out of eviction until unpin(), and prepare() waits for unpin() before it serves them, as
-     * they lag the node's render until then. A node pinned again before unpin() keeps one pin
-     * per call, with what the latest one froze.
+     * they lag the node's render until then. Each freeze is pinned apart, under the generation
+     * getFrozenGeneration() gave it, which *generation receives, so that the pins of strokes
+     * overlapping in time hold and complete their own textures.
      **/
-    bool thawPinned(const Node* node);
-    // Drops one pin of thawPinned(). Returns whether every rewrite of the pin was written in full;
-    // true when node holds no pin.
-    bool unpin(const Node* node);
-    // Whether node holds a pin.
+    bool thawPinned(const Node* node,
+                    U64* generation = nullptr);
+    // Drops the pin of generation. Returns whether every rewrite of the pin was written in full;
+    // true when there is no such pin.
+    bool unpin(const Node* node,
+               U64 generation);
+    // Whether node holds any pin.
     bool isPinned(const Node* node) const;
 
     /**
@@ -549,8 +555,10 @@ public:
                               const RectI& rect,
                               const TexelRender& render,
                               const Rewritten& rewritten = Rewritten());
-    // As rewriteFrozen() while node is frozen, and for the textures its thawPinned() holds after.
+    // As rewriteFrozen(), for the freeze of generation while it is frozen and while it is pinned
+    // after; nothing once it is neither.
     std::size_t rewriteHeld(const Node* node,
+                            U64 generation,
                             double frame,
                             int tile,
                             bool untiled,
@@ -633,6 +641,7 @@ private:
     std::atomic<std::size_t> _maxConcurrentRenders { 0 };
     std::atomic<std::size_t> _peakConcurrentRenders { 0 };
     struct Frozen {
+        U64 generation = 0;
         U64 contentHash = 0;
         bool varying = false;
         // Set by freezeAtFrame(): the floored frame whose paint alone may be written.
@@ -647,13 +656,28 @@ private:
         std::set<std::string> targets;
     };
     std::map<const Node*, Frozen> _frozen;
-    // What thawPinned() kept of _frozen, and how many pins each holds.
-    std::map<const Node*, Frozen> _pins;
-    std::map<const Node*, int> _pinCounts;
+    // What thawPinned() kept of _frozen, by node and generation.
+    std::map<std::pair<const Node*, U64>, Frozen> _pins;
+    U64 _lastGeneration = 0;
     // Signalled under _mutex when a pin goes.
     std::condition_variable _unpinned;
-    // Rewrites in held, or with none in _frozen while node is frozen and in _pins after.
-    std::size_t rewriteLocked(std::map<const Node*, Frozen>* held,
+    /*
+     * The rewrites of each node's held textures of a content hash while prepare() renders a texture
+     * of it: a render that a rewrite overlapped may lack the rewrite's paint, the rewrite having
+     * found no entry to write before the render stored its own.
+     */
+    struct RewriteWatch {
+        U64 rewrites = 0;
+        int renders = 0;
+    };
+    std::map<std::pair<const Node*, U64>, RewriteWatch> _rewriteWatches;
+    // The freeze of node of generation, frozen or pinned; with generation 0 the current freeze.
+    Frozen* heldLocked(const Node* node,
+                       U64 generation);
+    // Whether node holds a pin of contentHash.
+    bool isPinnedLocked(const Node* node,
+                        U64 contentHash) const;
+    std::size_t rewriteLocked(U64 generation,
                               const Node* node,
                               double frame,
                               int tile,

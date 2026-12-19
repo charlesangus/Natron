@@ -682,6 +682,7 @@ struct TexturePaintPenUpSyncs {
     quint64 lastTicket = 0;
     struct Pin {
         const Node* node = nullptr;
+        U64 generation = 0;
         // The newest ticket running when the pin was taken.
         quint64 through = 0;
     };
@@ -771,7 +772,7 @@ endPenUpSync(TexturePaintPenUpSyncs& syncs,
     const quint64 oldest = syncs.tickets.empty() ? std::numeric_limits<quint64>::max() : *syncs.tickets.begin();
     for (std::vector<TexturePaintPenUpSyncs::Pin>::iterator pin = syncs.pinned.begin(); pin != syncs.pinned.end();) {
         if (pin->through < oldest) {
-            whole = LiveTextureStore::instance().unpin(pin->node) && whole;
+            whole = LiveTextureStore::instance().unpin(pin->node, pin->generation) && whole;
             pin = syncs.pinned.erase(pin);
         } else {
             ++pin;
@@ -4534,6 +4535,14 @@ struct TexturePaintDirectStrokeCounts {
     }
 };
 
+// The Base at another frame than the texture's, over the meshes' layout at that frame.
+struct USDTexturePaintFrameBase {
+    // Declared first: coverage reads it, and pages' fill holds coverage.
+    PaintMeshIndex index;
+    std::shared_ptr<const TexelSplat::Coverage> coverage;
+    std::unique_ptr<TexelPages> pages;
+};
+
 struct USDTexturePaintDirect {
     // A stroke laid into the pages, and the pages as they were before it, to take it off again.
     struct Laid {
@@ -4662,12 +4671,8 @@ struct USDTexturePaintDirect {
     // What Eraser restores, and Reveal and Clone from the background read: the base the tiles are
     // composed over, under the paint of every session laid.
     std::unique_ptr<TexelPages> base;
-    // What base's tiles without a file start from, which the bases at other frames start from too.
-    TexelPages::BaseFill baseColours;
-    // The meshes baseColours colours, in coverage's order, when it colours any.
-    std::vector<PXR_NS::SdfPath> baseMeshes;
     // The bases at the other frames Clone strokes from the base read, by frame: only those read.
-    std::map<double, std::unique_ptr<TexelPages>> frameBases;
+    std::map<double, std::unique_ptr<USDTexturePaintFrameBase>> frameBases;
     // The tiles whose base holds bit for bit what their file holds while no session is under this one.
     std::set<int> exactBaseTiles;
     // The tiles of the sessions under this one, as is every page's start.
@@ -4706,6 +4711,8 @@ struct USDTexturePaintDirect {
     // publishMutex.
     std::vector<TexelSplat::PageSyncPtr> syncs;
     bool rewriteOwed = false;
+    // The freezes, by store generation, whose textures the owed rewrite completes.
+    std::set<U64> rewriteGenerations;
     TexelPages::Painted rewriteFrom;
     std::set<TexelPages::PageKey> rewriteHanded;
     // A pen-up sync failed: the pages lack its stroke until every stroke is laid again.
@@ -5329,49 +5336,67 @@ TexturePaintBase::getDirectFrameBase(USDTexturePaintDirect& direct,
     if ((frame == direct.time) || !direct.coverage) {
         return direct.base.get();
     }
-    const std::map<double, std::unique_ptr<TexelPages>>::const_iterator known = direct.frameBases.find(frame);
+    const std::map<double, std::unique_ptr<USDTexturePaintFrameBase>>::const_iterator known = direct.frameBases.find(frame);
     if (known != direct.frameBases.end()) {
-        return known->second.get();
+        return known->second->pages.get();
+    }
+    // The meshes, their UVs and their colours may all differ at frame: its Base is laid out over
+    // them as they are there, never over the texture's frame's layout.
+    const AppInstancePtr app = getApp();
+    const double fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
+    const std::string primvar = getUvPrimvar();
+    std::shared_ptr<const PaintMeshSource> source;
+    if (!openMeshSource(getInput(meshInput()), frame, direct.view, fps, getPrimPatternExpression(), primvar.empty() ? std::string("st") : primvar, &source, error)) {
+        return nullptr;
+    }
+    std::unique_ptr<USDTexturePaintFrameBase> frameBase(new USDTexturePaintFrameBase);
+    std::vector<PXR_NS::SdfPath> meshes;
+    if (source) {
+        PaintMeshIndex::Key key;
+        key.sceneHash = source->hash();
+        key.stName = source->stName();
+        key.time = source->time();
+        key.meshes = source->targets();
+        meshes = key.meshes;
+        if (!meshes.empty()) {
+            if (!frameBase->index.buildFromSource(*source, key, 0, error)) {
+                return nullptr;
+            }
+            frameBase->coverage = std::make_shared<TexelSplat::Coverage>(frameBase->index, direct.size);
+        }
     }
     const bool paintOnly = getOutputMode() == eOutputModePaintOnly;
     const std::string purpose = planePurpose(direct.plane);
     std::map<int, std::string> basePaths;
-    for (int tile : direct.coverage->tiles()) {
-        if (cancelled && cancelled()) {
-            return nullptr;
+    TexelPages::BaseFill colours;
+    if (frameBase->coverage) {
+        for (int tile : frameBase->coverage->tiles()) {
+            if (cancelled && cancelled()) {
+                return nullptr;
+            }
+            const std::string output = getBakedOutputPath(purpose, tile, frame);
+            std::string baseWarning;
+            if (output.empty() && !paintOnly && !prepareFrameBase(tile, frame, direct.view, cancelled, &baseWarning, error)) {
+                return nullptr;
+            }
+            const std::string path = (output.empty() && !paintOnly) ? getFrameBasePath(purpose, tile, frame) : output;
+            if (!path.empty()) {
+                basePaths[tile] = path;
+            }
         }
-        const std::string output = getBakedOutputPath(purpose, tile, frame);
-        std::string baseWarning;
-        if (output.empty() && !paintOnly && !prepareFrameBase(tile, frame, direct.view, cancelled, &baseWarning, error)) {
-            return nullptr;
-        }
-        const std::string path = (output.empty() && !paintOnly) ? getFrameBasePath(purpose, tile, frame) : output;
-        if (!path.empty()) {
-            basePaths[tile] = path;
-        }
-    }
-    // The meshes' own colours may be animated too.
-    TexelPages::BaseFill colours = direct.baseColours;
-    if (colours) {
-        const AppInstancePtr app = getApp();
-        const double fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
-        const std::string primvar = getUvPrimvar();
-        std::shared_ptr<const PaintMeshSource> source;
-        if (!openMeshSource(getInput(meshInput()), frame, direct.view, fps, getPrimPatternExpression(), primvar.empty() ? std::string("st") : primvar, &source, error)) {
-            return nullptr;
-        }
-        if (source && (source->targets() == direct.baseMeshes)) {
+        if (!paintOnly && direct.plane.isColorLayer() && hasConstantBase()) {
             std::vector<PXR_NS::GfVec3f> meshColours;
-            for (std::size_t i = 0; i < direct.baseMeshes.size(); ++i) {
+            for (std::size_t i = 0; i < meshes.size(); ++i) {
                 meshColours.push_back(source->constantBase(i));
             }
-            colours = TexelSplat::meshColourBase(direct.coverage, meshColours);
+            colours = TexelSplat::meshColourBase(frameBase->coverage, meshColours);
         }
     }
-    std::unique_ptr<TexelPages>& pages = direct.frameBases[frame];
-    pages.reset(new TexelPages(direct.size, directBaseFill(basePaths, colours, direct.size)));
+    frameBase->pages.reset(new TexelPages(direct.size, directBaseFill(basePaths, colours, direct.size)));
+    TexelPages* const pages = frameBase->pages.get();
+    direct.frameBases[frame] = std::move(frameBase);
 
-    return pages.get();
+    return pages;
 }
 
 bool
@@ -5601,8 +5626,6 @@ TexturePaintBase::prepareDirectPaint(USDTexturePaintDirect& direct,
         }
     }
     const TexelPages::BaseFill baseFill = directBaseFill(basePaths, colours, size);
-    direct.baseColours = colours;
-    direct.baseMeshes = colours ? key.meshes : std::vector<PXR_NS::SdfPath>();
     direct.frameBases.clear();
     // A tile not built yet is noted for the painting thread to build, outside the splat's workers.
     USDTexturePaintDirect* const owner = &direct;
@@ -6708,7 +6731,7 @@ TexturePaintBase::landDirectPaint(bool final)
 
 namespace {
 /**
- * Rewrites the textures the store holds for node, frozen or pinned, where keys lie, from the pages
+ * Rewrites the textures the store holds for node's freeze of generation, frozen or pinned, where keys lie, from the pages
  * of after, handing the texels to the viewports showing them, with unlessShown only to those that
  * have yet to show a stroke's last device delivery of them, and as delivered after the stroke with
  * afterStroke. False when stopped returned true first; a null stopped never does.
@@ -6716,6 +6739,7 @@ namespace {
 bool
 rewriteHeldTextures(USDTexturePaintDirect& direct,
                     const Node* node,
+                    U64 generation,
                     const std::shared_ptr<const USDTexturePaintDirect::Published>& after,
                     const std::set<TexelPages::PageKey>& keys,
                     int untiledTile,
@@ -6789,7 +6813,7 @@ rewriteHeldTextures(USDTexturePaintDirect& direct,
                 targets[std::make_pair(at, 0)].push_back(feedTarget(target));
                 LivePaintFeed::instance().publishHost(node, std::vector<LivePaintFeed::ComposedRect>(1, composed), std::make_shared<const std::vector<float>>(rgba), targets, unlessShown, afterStroke);
             };
-            (void)LiveTextureStore::instance().rewriteHeld(node, direct.time, tile.first, tile.first == untiledTile, run, render, rewritten);
+            (void)LiveTextureStore::instance().rewriteHeld(node, generation, direct.time, tile.first, tile.first == untiledTile, run, render, rewritten);
         }
     }
 
@@ -6826,6 +6850,7 @@ landPenUpSyncs(USDTexturePaintDirect& direct,
     }
     paintPhaseCounters().syncLandedAtNs = steadyNowNs();
     bool rewrite = false;
+    std::set<U64> generations;
     TexelPages::Painted before;
     std::set<TexelPages::PageKey> handed;
     std::shared_ptr<USDTexturePaintDirect::Published> after = std::make_shared<USDTexturePaintDirect::Published>();
@@ -6844,6 +6869,7 @@ landPenUpSyncs(USDTexturePaintDirect& direct,
         }
         rewrite = direct.rewriteOwed;
         direct.rewriteOwed = false;
+        generations.swap(direct.rewriteGenerations);
         before.swap(direct.rewriteFrom);
         handed.swap(direct.rewriteHanded);
     }
@@ -6864,7 +6890,10 @@ landPenUpSyncs(USDTexturePaintDirect& direct,
         }
     }
 
-    const bool whole = rewriteHeldTextures(direct, node, after, shown, untiledTile, stopped, true, true) && rewriteHeldTextures(direct, node, after, keys, untiledTile, stopped, false, true);
+    bool whole = true;
+    for (U64 generation : generations) {
+        whole = whole && rewriteHeldTextures(direct, node, generation, after, shown, untiledTile, stopped, true, true) && rewriteHeldTextures(direct, node, generation, after, keys, untiledTile, stopped, false, true);
+    }
     paintPhaseCounters().syncRewrittenAtNs = steadyNowNs();
 
     return whole;
@@ -6893,6 +6922,7 @@ TexturePaintBase::rewriteFrozenTextures(USDTexturePaintDirect& direct,
         phase.reset(new PhaseTimer(paintPhaseCounters().penUpSyncNs));
     }
     const quint64 freezes = _strokeFreezes.load();
+    const U64 generation = _frozenGeneration.load();
     TexelPages::Painted before;
     std::shared_ptr<const USDTexturePaintDirect::Published> after;
     std::set<TexelPages::PageKey> handed;
@@ -6920,6 +6950,7 @@ TexturePaintBase::rewriteFrozenTextures(USDTexturePaintDirect& direct,
                 direct.rewriteFrom = before;
             }
             direct.rewriteOwed = true;
+            direct.rewriteGenerations.insert(generation);
             direct.rewriteHanded.insert(handed.begin(), handed.end());
         }
     }
@@ -6952,7 +6983,7 @@ TexturePaintBase::rewriteFrozenTextures(USDTexturePaintDirect& direct,
     }
     const KnobIntPtr outputTile = _outputTile.lock();
     const int untiledTile = outputTile ? outputTile->getValue() : 1001;
-    (void)rewriteHeldTextures(direct, node, after, keys, untiledTile, std::function<bool()>());
+    (void)rewriteHeldTextures(direct, node, generation, after, keys, untiledTile, std::function<bool()>());
 } // TexturePaintBase::rewriteFrozenTextures
 
 bool
@@ -6979,6 +7010,7 @@ TexturePaintBase::freezeStroke()
         }
         LiveTextureStore::instance().freeze(node.get(), address, isFrameVaryingOrAnimated_Recursive());
     }
+    _frozenGeneration = LiveTextureStore::instance().getFrozenGeneration(node.get());
     _frozenNode = node.get();
     // A viewport took a delivery while a hand-off waited for it: the pen's paint is asked again, on
     // the main thread as the pen asks it, so that what it owes shows with the pen held still.
@@ -7214,8 +7246,8 @@ TexturePaintBase::commitStroke(bool land,
         // until it lands.
         std::lock_guard<std::mutex> lock(_penUpSyncs->mutex);
         if (frozen && (_penUpSyncs->running > 0)) {
-            whole = LiveTextureStore::instance().thawPinned(frozen);
             TexturePaintPenUpSyncs::Pin pin;
+            whole = LiveTextureStore::instance().thawPinned(frozen, &pin.generation);
             pin.node = frozen;
             pin.through = _penUpSyncs->tickets.empty() ? _penUpSyncs->lastTicket : *_penUpSyncs->tickets.rbegin();
             _penUpSyncs->pinned.push_back(pin);
@@ -8057,8 +8089,11 @@ TexturePaintBase::getPaintMemoryStats()
                 ++stats.directBusy;
                 continue;
             }
-            for (const std::pair<const double, std::unique_ptr<TexelPages>>& frameBase : direct->frameBases) {
-                stats.baseResidentBytes += frameBase.second->residentPageCount() * TexelPages::kPageBytes;
+            for (const std::pair<const double, std::unique_ptr<USDTexturePaintFrameBase>>& frameBase : direct->frameBases) {
+                stats.baseResidentBytes += frameBase.second->pages->residentPageCount() * TexelPages::kPageBytes;
+                if (frameBase.second->coverage) {
+                    stats.coverageBytes += frameBase.second->coverage->byteSize();
+                }
             }
             if (direct->base) {
                 stats.baseResidentBytes += direct->base->residentPageCount() * TexelPages::kPageBytes;

@@ -1993,6 +1993,8 @@ private:
     // destructor thaws when quitBackgroundWork() did not.
     std::atomic<bool> _strokeFrozen { false };
     std::atomic<const Node*> _frozenNode { nullptr };
+    // The store's generation of that freeze, which the rewrites of its stroke name.
+    std::atomic<U64> _frozenGeneration { 0 };
     // Bumped by each freezeStroke(), so that a Direct paint knows where its rewrites start.
     std::atomic<quint64> _strokeFreezes { 0 };
     // Bumped by each commit, in the node's hash.

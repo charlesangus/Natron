@@ -6605,6 +6605,106 @@ TEST_F(USDTexturePaintTest, StaticCloneFromTheBaseAtZeroOffsetReadsTheTextureTim
     expectColor(texelAt(tile, 0.1, 0.5), 0.f, 0.f, 1.f, 1.f, "the texture's own base, at its frame 1");
 }
 
+// kTwoQuadsAnimatedRed whose red quad's UVs shrink to s < 0.25 from frame 2.
+const char* const kTwoQuadsAnimatedRedUvs = R"usda(#usda 1.0
+(
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    def Mesh "Red" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-2, -2, 0), (0, -2, 0), (0, 2, 0), (-2, 2, 0)]
+        texCoord2f[] primvars:st (
+            interpolation = "vertex"
+        )
+        texCoord2f[] primvars:st.timeSamples = {
+            1: [(0, 0), (1, 0), (1, 1), (0, 1)],
+            2: [(0, 0), (0.25, 0), (0.25, 1), (0, 1)],
+        }
+        rel material:binding = </World/Looks/Red>
+    }
+
+    def Mesh "Blue" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(0, -2, 0), (2, -2, 0), (2, 2, 0), (0, 2, 0)]
+        texCoord2f[] primvars:st = [(1, 0), (2, 0), (2, 1), (1, 1)] (
+            interpolation = "vertex"
+        )
+        rel material:binding = </World/Looks/Blue>
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Red"
+        {
+            token outputs:surface.connect = </World/Looks/Red/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor.timeSamples = {
+                    1: (0, 0, 1),
+                    2: (1, 0, 0),
+                    5: (0, 1, 0),
+                }
+                token outputs:surface
+            }
+        }
+
+        def Material "Blue"
+        {
+            token outputs:surface.connect = </World/Looks/Blue/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0, 0, 1)
+                token outputs:surface
+            }
+        }
+    }
+}
+)usda";
+
+TEST_F(USDTexturePaintTest, StaticCloneFromTheBaseUsesTheUvLayoutOfItsFrame)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedScene(dir, kTwoQuadsAnimatedRedUvs, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    getKnob<KnobChoice>(paint, kUSDTexturePaintParamTextureMode)->setValueFromID("static", 0);
+    getKnob<KnobChoice>(paint, kUSDTexturePaintParamOutputMode)->setValueFromID("overBase", 0);
+    USDTexturePaint::setSessionPaintModel(session, USDTexturePaint::ePaintModelDirect);
+    getApp()->getTimeLine()->seekFrame(5, false, NULL, eTimelineChangeReasonOtherSeek);
+
+    RotoStrokeItemPtr clone = addBrushStroke(paint, session, eRotoStrokeTypeClone, "clone", kRedU, 0.5);
+    clone->getBrushSourceTypeKnob()->setValue(1);
+    clone->getTimeOffsetModeKnob()->setValue(1);
+    clone->getTimeOffsetKnob()->setValue(2);
+    endStroke(paint);
+    awaitDirectCatchUp(paint, session);
+
+    RectI rendered;
+    const ImagePtr tile = renderNodeImage(paint, 5., ViewIdx(0), 0, RectI(0, 0, kSmallTile, kSmallTile), ImageLayerDesc::getRGBAComponents(), &rendered);
+    ASSERT_TRUE(bool(tile));
+    // At frame 2 the red quad covers only s < 0.25, so its red never reaches s = 0.5 there.
+    const BufferPixel cloned = texelAt(tile, 0.5, 0.5);
+    EXPECT_LT(cloned.rgba[0], 0.5f) << "the Base at frame 2 is laid out by frame 2's UVs, not the texture frame's";
+    expectColor(texelAt(tile, 0.1, 0.5), 0.f, 0.f, 1.f, 1.f, "the texture's own base, at its frame 1");
+}
+
 TEST_F(USDTexturePaintTest, AnimatedRevealThroughCameraFollowsTheCameraPerFrame)
 {
     PAINT_THROUGH_PROJECTOR_SETUP("animated");

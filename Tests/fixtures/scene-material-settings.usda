@@ -1,6 +1,8 @@
 #usda 1.0
 (
     defaultPrim = "World"
+    metersPerUnit = 1
+    renderSettingsPrimPath = "/Render/rendersettings"
     upAxis = "Y"
 )
 
@@ -20,7 +22,7 @@ def Xform "World"
         rel material:binding = </World/Materials/Floor>
     }
 
-    # Alone under the lamp: its caustic lands on the floor at the sphere's feet, clear of the overlapping pair.
+    # Alone under the lamp: its caustic lands on the floor just in front of it, clear of the overlapping pair.
     def Sphere "CausticGlass" (
         prepend apiSchemas = ["MaterialBindingAPI"]
     )
@@ -140,13 +142,22 @@ def Xform "World"
         }
     }
 
-    # A small, bright source keeps the glass caustic tight enough to read against the floor.
+    # Behind and above the caustic sphere, so its caustic lands on the floor in front of it, where the
+    # camera sees it past the sphere; just above the frame. The radius keeps the lamp's radiance low
+    # enough that MoonRay's default sample clamping does not swallow the caustic.
     def SphereLight "Lamp"
     {
-        float inputs:intensity = 600
-        float inputs:radius = 0.2
-        double3 xformOp:translate = (-2.2, 6, 0)
+        float inputs:intensity = 37.5
+        float inputs:radius = 0.8
+        double3 xformOp:translate = (-2.2, 6, -2)
         uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    # Without an environment the glass shows only the black sky it inverts, so it reads as opaque and
+    # the overlap's tint has nothing to colour.
+    def DomeLight "Sky"
+    {
+        float inputs:intensity = 0.3
     }
 
     def Camera "Cam"

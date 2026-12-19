@@ -160,6 +160,34 @@ regionDifference(const Frame& a,
     return count ? sum / (double)count : -1.;
 }
 
+// The sum over the colour channels of how far the channel's mean over region moves from a to b.
+// Per-pixel noise cancels in the means, so only a shift of the region's colour counts.
+double
+regionColourShift(const Frame& a,
+                  const Frame& b,
+                  const Region& region)
+{
+    if ((a.rgba.size() != b.rgba.size()) || a.rgba.empty()) {
+        return -1.;
+    }
+    double shift[3] = { 0., 0., 0. };
+    std::size_t count = 0;
+    for (int y = region.y0; y <= region.y1; ++y) {
+        for (int x = region.x0; x <= region.x1; ++x) {
+            const std::size_t at = ((std::size_t)y * kWidth + (std::size_t)x) * 4;
+            for (std::size_t c = 0; c < 3; ++c) {
+                shift[c] += b.rgba[at + c] - a.rgba[at + c];
+            }
+            ++count;
+        }
+    }
+    if (!count) {
+        return -1.;
+    }
+
+    return (std::fabs(shift[0]) + std::fabs(shift[1]) + std::fabs(shift[2])) / (double)count;
+}
+
 double
 regionMean(const Frame& frame,
            const Region& region)
@@ -312,6 +340,16 @@ expectNoRejection(const Frame& frame,
 class USDRenderMoonRayMaterialSettingsTest
     : public MoonRayShaderTest {
 protected:
+    // Clamping caps every sample after the first diffuse bounce, which is where a caustic's light
+    // arrives, so it would measure the clamp rather than the caustic.
+    virtual std::map<std::string, PXR_NS::VtValue> rendererSettings() const OVERRIDE
+    {
+        std::map<std::string, PXR_NS::VtValue> settings = MoonRayShaderTest::rendererSettings();
+        settings["moonray:sceneVariable:sample_clamping_value"] = PXR_NS::VtValue(0.f);
+
+        return settings;
+    }
+
     virtual void TearDown() OVERRIDE
     {
         _settings.reset();
@@ -327,7 +365,7 @@ protected:
                                  const std::string& world = std::string())
     {
         std::ostringstream text;
-        text << "#usda 1.0\n(\n    defaultPrim = \"World\"\n    upAxis = \"Y\"\n    subLayers = [@" << kFixture << "@]\n)\n\n"
+        text << "#usda 1.0\n(\n    defaultPrim = \"World\"\n    metersPerUnit = 1\n    upAxis = \"Y\"\n    subLayers = [@" << kFixture << "@]\n)\n\n"
              << "over \"World\"\n{\n"
              << world << "    over \"Materials\"\n    {\n";
         for (const std::pair<const std::string, std::vector<std::string>>& entry : configs) {
@@ -468,8 +506,10 @@ TEST_F(USDRenderMoonRayMaterialSettingsTest, CastsCausticsLightsTheFloorUnderThe
     if (!moonRayOrSkip()) {
         return;
     }
+    // The lamp at (-2.2, 6, -2) shines through the sphere's centre onto the floor at z 0.4; the ball
+    // lens gathers the light into a patch around there, which off is the sphere's shadow.
     Region region;
-    ASSERT_TRUE(projectedRegion(PXR_NS::GfVec3d(-3.6, 0., -1.4), PXR_NS::GfVec3d(-0.8, 2.2, 1.4), &region));
+    ASSERT_TRUE(projectedRegion(PXR_NS::GfVec3d(-3., 0., -0.4), PXR_NS::GfVec3d(-1.4, 0.1, 1.4), &region));
 
     Configs off;
     off["CausticGlass"].push_back("bool config:moonray:casts_caustics = 0");
@@ -482,10 +522,10 @@ TEST_F(USDRenderMoonRayMaterialSettingsTest, CastsCausticsLightsTheFloorUnderThe
     expectNoRejection(without, std::string(kMaterials) + "CausticGlass");
     expectNoRejection(with, std::string(kMaterials) + "CausticGlass");
 
-    const double difference = regionDifference(without, with, region);
-    std::cout << "[   INFO   ] casts_caustics off vs on over " << region << ": mean difference " << difference
+    const double brightening = regionMean(with, region) - regionMean(without, region);
+    std::cout << "[   INFO   ] casts_caustics off vs on over " << region << ": mean difference " << regionDifference(without, with, region)
               << ", mean off " << regionMean(without, region) << ", mean on " << regionMean(with, region) << std::endl;
-    EXPECT_GT(difference, kChangedMean) << "over " << region;
+    EXPECT_GT(brightening, kChangedMean) << "the caustic does not light the floor over " << region;
 }
 
 TEST_F(USDRenderMoonRayMaterialSettingsTest, SwappingPrioritiesChangesTheOverlap)
@@ -512,9 +552,11 @@ TEST_F(USDRenderMoonRayMaterialSettingsTest, SwappingPrioritiesChangesTheOverlap
         expectNoRejection(*frame, std::string(kMaterials) + "OverlapBlue");
     }
 
-    const double difference = regionDifference(red, blue, region);
-    std::cout << "[   INFO   ] priority red 1 / blue 2 vs red 2 / blue 1 over " << region << ": mean difference " << difference << std::endl;
-    EXPECT_GT(difference, kChangedMean) << "over " << region;
+    // Which sphere's surfaces count inside the overlap decides whose tint the light there takes.
+    const double shift = regionColourShift(red, blue, region);
+    std::cout << "[   INFO   ] priority red 1 / blue 2 vs red 2 / blue 1 over " << region << ": mean difference " << regionDifference(red, blue, region)
+              << ", colour shift " << shift << std::endl;
+    EXPECT_GT(shift, kChangedMean) << "over " << region;
 }
 
 TEST_F(USDRenderMoonRayMaterialSettingsTest, TheMoonRayTableHasNineSettings)
@@ -572,17 +614,22 @@ TEST_F(USDRenderMoonRayMaterialSettingsTest, CastsCausticsReachesBothBasesOfALay
 
     ASSERT_TRUE(QFileInfo::exists(QString::fromStdString(rdla))) << "MoonRay wrote no scene to " << rdla;
     const std::vector<RdlObject> objects = readRdla(rdla);
+    // hdMoonray makes one object per connected output of a node, named "<node path>.<output>".
     for (const char* base : { "/BaseA", "/BaseB" }) {
         const std::string name = layered + base;
-        const std::vector<RdlObject>::const_iterator found = std::find_if(objects.begin(), objects.end(), [&](const RdlObject& object) {
-            return object.name == name;
-        });
-        ASSERT_TRUE(found != objects.end()) << "the scene has no " << name << "; it has:\n"
-                                            << describe(objects);
-        EXPECT_EQ(std::string("DwaBaseMaterial"), found->className);
-        const std::map<std::string, std::string>::const_iterator value = found->values.find("casts_caustics");
-        ASSERT_TRUE(value != found->values.end()) << name << " does not cast caustics";
-        EXPECT_EQ(std::string("true"), value->second) << name;
+        std::size_t found = 0;
+        for (const RdlObject& object : objects) {
+            if ((object.name != name) && (object.name.compare(0, name.size() + 1, name + ".") != 0)) {
+                continue;
+            }
+            ++found;
+            EXPECT_EQ(std::string("DwaBaseMaterial"), object.className) << object.name;
+            const std::map<std::string, std::string>::const_iterator value = object.values.find("casts_caustics");
+            ASSERT_TRUE(value != object.values.end()) << object.name << " does not cast caustics";
+            EXPECT_EQ(std::string("true"), value->second) << object.name;
+        }
+        EXPECT_LT(0u, found) << "the scene has no " << name << "; it has:\n"
+                             << describe(objects);
     }
 }
 

@@ -226,13 +226,16 @@ protected:
 
     // The layer over the fixture: every entry of configs is an attribute line authored on the
     // Material prim of that name, and the displaced plane with its OpenPBR material is added when
-    // displaced is set.
+    // displaced is set. The fixture's MoonRay-only material is deactivated with the box bound to it:
+    // Cycles rightly warns that it finds no surface in it, which would hide a setting's rejection.
     static std::string layerText(const std::map<std::string, std::vector<std::string>>& configs,
                                  bool displaced)
     {
         std::ostringstream text;
-        text << "#usda 1.0\n(\n    defaultPrim = \"World\"\n    subLayers = [@" << kFixture << "@]\n)\n\n"
-             << "over \"World\"\n{\n    over \"Materials\"\n    {\n";
+        text << "#usda 1.0\n(\n    defaultPrim = \"World\"\n    metersPerUnit = 1\n    subLayers = [@" << kFixture << "@]\n)\n\n"
+             << "over \"World\"\n{\n    over \"ImportedBox\" (\n        active = false\n    )\n    {\n    }\n"
+             << "    over \"Materials\"\n    {\n"
+             << "        over \"ImportedMoonRay\" (\n            active = false\n        )\n        {\n        }\n";
         std::map<std::string, std::vector<std::string>> all = configs;
         for (const std::pair<const std::string, std::vector<std::string>>& entry : all) {
             if (entry.first == kDisplacedMaterial) {

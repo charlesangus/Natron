@@ -123,8 +123,9 @@ inline constexpr uint32_t kSplineWarpGpuChainCropWords = 5;
 // in place of a sample, as normalised UVs or as the backward displacement.
 inline constexpr uint32_t kSplineWarpGpuOutUV = 4096;
 inline constexpr uint32_t kSplineWarpGpuOutVector = 8192;
-// The data plane's coordinates are tested against the crop rect: outside it, under
-// kSplineWarpGpuCropBlack, the UVs' alpha is 0; otherwise the coordinate is clamped into it.
+// The data plane's coordinates are tested against the crop rect. Under kSplineWarpGpuCropBlack
+// the UVs' alpha is 0 where the averaged coordinate lies outside its half-open pixel rect;
+// otherwise each sub-frame's coordinate is clamped into it.
 inline constexpr uint32_t kSplineWarpGpuCrop = 16384;
 inline constexpr uint32_t kSplineWarpGpuCropBlack = 32768;
 
@@ -146,8 +147,8 @@ setSplineWarpGpuSample(uint64_t offsetFloats,
 }
 
 // A data plane: uv selects the UVs over the vectors, normalised to uvDomain. With crop the
-// coordinates are cropped to cropRect: one outside it keeps its place with a zero alpha under
-// blackCrop, and is clamped into it otherwise.
+// coordinates are cropped to cropRect: under blackCrop one outside it keeps its place with a zero
+// alpha, otherwise it is clamped into it.
 inline void
 setSplineWarpGpuData(bool uv,
                      const RectI& uvDomain,

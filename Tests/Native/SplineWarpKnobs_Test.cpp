@@ -504,3 +504,64 @@ TEST_F(SplineWarpKnobsTest, DataLayersStopFoldingAndIdentity)
         EXPECT_TRUE(effect->canOfferInverseWarp(kTime, ViewIdx(0), false, &inputNb)) << name << " off";
     }
 }
+
+// Either output knob stops folding and the identity while its layer selector names the colour
+// layer or a layer that does not resolve, where no data plane is produced.
+TEST_F(SplineWarpKnobsTest, DataOutputKnobsStopFoldingWithoutAProducedLayer)
+{
+    ProjectPtr project = getApp()->getProject();
+    project->setAutoSetProjectFormatEnabled(true);
+    project->setOrAddProjectFormat(Format(0, 0, kParitySourceWidth, kParitySourceHeight, "splineWarpKnobs64x48", 1.));
+
+    NodePtr source = createNodeAtMajor(getApp(), kTestPluginIDParitySource, -1);
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_SPLINEWARP), PLUGIN_MAJOR_NATRON_SPLINEWARP);
+    ASSERT_TRUE(source != nullptr);
+    ASSERT_TRUE(node != nullptr);
+    setParitySourceOrigin(source, 0, 0);
+    connectNodes(source, node, kSplineWarpInputSource, true);
+    EffectInstancePtr effect = node->getEffectInstance();
+    std::shared_ptr<SplineWarp> warp = std::dynamic_pointer_cast<SplineWarp>(effect);
+    ASSERT_TRUE(warp != nullptr);
+
+    const struct
+    {
+        const char* boolName;
+        const char* layerName;
+    } rows[] = {
+        { kSplineWarpParamOutputUV, kSplineWarpParamOutputUVLayer },
+        { kSplineWarpParamOutputVector, kSplineWarpParamOutputVectorLayer },
+    };
+    const std::string unproduced[] = { ImageLayerDesc::getRGBAComponents().getLayerID(), std::string("noSuchLayer") };
+    for (const auto& row : rows) {
+        KnobLayerSelectPtr layer = std::dynamic_pointer_cast<KnobLayerSelect>(node->getKnobByName(row.layerName));
+        ASSERT_TRUE(layer != nullptr) << row.layerName;
+        const std::string original = layer->getLayer();
+        ASSERT_TRUE(setKnobValues(node, row.boolName, { 1. }));
+        for (const std::string& layerID : unproduced) {
+            layer->setLayer(layerID);
+            const std::string what = std::string(row.boolName) + " on " + layerID;
+            EXPECT_FALSE(warp->hasDataPlane(kTime, ViewIdx(0))) << what;
+            EXPECT_FALSE(isIdentityOnSource(node)) << what;
+        }
+        ASSERT_TRUE(setKnobValues(node, row.boolName, { 0. }));
+        EXPECT_TRUE(isIdentityOnSource(node)) << row.boolName << " off";
+        layer->setLayer(original);
+    }
+
+    ASSERT_TRUE(linkQuad(contextOf(node), 20., 15., 16., 3.5, -2.25) != nullptr);
+    int inputNb = -1;
+    EXPECT_TRUE(effect->canOfferInverseWarp(kTime, ViewIdx(0), false, &inputNb));
+    for (const auto& row : rows) {
+        KnobLayerSelectPtr layer = std::dynamic_pointer_cast<KnobLayerSelect>(node->getKnobByName(row.layerName));
+        ASSERT_TRUE(layer != nullptr) << row.layerName;
+        const std::string original = layer->getLayer();
+        ASSERT_TRUE(setKnobValues(node, row.boolName, { 1. }));
+        for (const std::string& layerID : unproduced) {
+            layer->setLayer(layerID);
+            EXPECT_FALSE(effect->canOfferInverseWarp(kTime, ViewIdx(0), false, &inputNb)) << row.boolName << " on " << layerID;
+        }
+        ASSERT_TRUE(setKnobValues(node, row.boolName, { 0. }));
+        EXPECT_TRUE(effect->canOfferInverseWarp(kTime, ViewIdx(0), false, &inputNb)) << row.boolName << " off";
+        layer->setLayer(original);
+    }
+}

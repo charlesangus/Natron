@@ -366,10 +366,9 @@ float4 splineWarpSample(SplineWarpParams s, int2 p, SplineWarpMapSample ms)
     return v;
 }
 
-// SplineWarp::renderOp's data band for one field at p: the UVs as (U, V, 0, A) or the vectors as
-// (X, Y, 0, 0), in component order. The coordinate is the float the sampling path forms, cropped
-// as the CPU crops it.
-float4 splineWarpData(SplineWarpParams s, int2 p, SplineWarpMapSample ms)
+// SplineWarp::renderOp's data band for one field at p: the source coordinate, the float the
+// sampling path forms, clamped into the crop under Stretch and left in place under Black.
+float2 splineWarpCoord(SplineWarpParams s, int2 p, SplineWarpMapSample ms)
 {
     FF cx;
     FF cy;
@@ -380,45 +379,36 @@ float4 splineWarpData(SplineWarpParams s, int2 p, SplineWarpMapSample ms)
     scaleByMap(ms, p, false, cx, cy, J);
     float px = cx.hi;
     float py = cy.hi;
-    float alpha = 1.0;
     const bool inside = px >= float(s.crop.x) && px <= float(s.crop.z) && py >= float(s.crop.y) && py <= float(s.crop.w);
-    if ((s.flags & kSplineWarpCrop) != 0 && !inside)
+    if ((s.flags & kSplineWarpCrop) != 0 && (s.flags & kSplineWarpCropBlack) == 0 && !inside)
     {
-        if ((s.flags & kSplineWarpCropBlack) != 0)
-        {
-            alpha = 0.0;
-        }
-        else
-        {
-            px = min(max(px, float(s.crop.x) + 0.5), float(s.crop.z) - 0.5);
-            py = min(max(py, float(s.crop.y) + 0.5), float(s.crop.w) - 0.5);
-        }
+        px = min(max(px, float(s.crop.x) + 0.5), float(s.crop.z) - 0.5);
+        py = min(max(py, float(s.crop.y) + 0.5), float(s.crop.w) - 0.5);
     }
+    return float2(px, py);
+}
+
+// The data at p from its coordinate c, averaged over the sub-frames: the UVs as (U, V, 0, A) or
+// the vectors as (X, Y, 0, 0), in component order. Under the Black crop A is 1 only where c lies
+// in the crop's half-open pixel rect, as the CPU decides it.
+float4 splineWarpData(SplineWarpParams s, int2 p, float2 c)
+{
     float4 v = float4(0.0, 0.0, 0.0, 0.0);
     if ((s.flags & kSplineWarpOutUV) != 0)
     {
         const float w = float(s.dataDomain.z - s.dataDomain.x);
         const float h = float(s.dataDomain.w - s.dataDomain.y);
-        v.x = (w > 0.0) ? (px - float(s.dataDomain.x)) / w : 0.0;
-        v.y = (h > 0.0) ? (py - float(s.dataDomain.y)) / h : 0.0;
-        v.w = alpha;
+        v.x = (w > 0.0) ? (c.x - float(s.dataDomain.x)) / w : 0.0;
+        v.y = (h > 0.0) ? (c.y - float(s.dataDomain.y)) / h : 0.0;
+        const bool inside = c.x >= float(s.crop.x) && c.x < float(s.crop.z) && c.y >= float(s.crop.y) && c.y < float(s.crop.w);
+        const bool blackCrop = (s.flags & kSplineWarpCrop) != 0 && (s.flags & kSplineWarpCropBlack) != 0;
+        v.w = (blackCrop && !inside) ? 0.0 : 1.0;
     }
     else
     {
-        v.x = (px - (float(p.x) + 0.5)) / s.scale.x;
-        v.y = (py - (float(p.y) + 0.5)) / s.scale.y;
+        v.x = (c.x - (float(p.x) + 0.5)) / s.scale.x;
+        v.y = (c.y - (float(p.y) + 0.5)) / s.scale.y;
     }
-    return v;
-}
-
-// A sample, or under a data flag the data, at p.
-float4 splineWarpPixel(SplineWarpParams s, int2 p, SplineWarpMapSample ms)
-{
-    float4 v;
-    if ((s.flags & (kSplineWarpOutUV | kSplineWarpOutVector)) != 0)
-        v = splineWarpData(s, p, ms);
-    else
-        v = splineWarpSample(s, p, ms);
     return v;
 }
 
@@ -436,16 +426,33 @@ struct SplineWarpOp : IPixelOp
         // The Map is read once, at the render time, for every sub-frame.
         const SplineWarpMapSample ms = splineWarpMapSample(s, xy);
         float4 result;
-        if (s.subFrames == 0)
+        if ((s.flags & (kSplineWarpOutUV | kSplineWarpOutVector)) != 0)
         {
-            result = splineWarpPixel(s, xy, ms);
+            float2 c;
+            if (s.subFrames == 0)
+            {
+                c = splineWarpCoord(s, xy, ms);
+            }
+            else
+            {
+                // Summed in sub-frame order then divided, as SplineWarp::renderOp does.
+                float2 sum = splineWarpCoord(subFrameParams(s, 0), xy, ms);
+                for (uint i = 1; i < s.subFrames; ++i)
+                    sum += splineWarpCoord(subFrameParams(s, i), xy, ms);
+                c = sum / float(s.subFrames);
+            }
+            result = splineWarpData(s, xy, c);
+        }
+        else if (s.subFrames == 0)
+        {
+            result = splineWarpSample(s, xy, ms);
         }
         else
         {
             // Summed in sub-frame order then divided, as SplineWarp::renderOp does.
-            float4 sum = splineWarpPixel(subFrameParams(s, 0), xy, ms);
+            float4 sum = splineWarpSample(subFrameParams(s, 0), xy, ms);
             for (uint i = 1; i < s.subFrames; ++i)
-                sum += splineWarpPixel(subFrameParams(s, i), xy, ms);
+                sum += splineWarpSample(subFrameParams(s, i), xy, ms);
             result = sum / float(s.subFrames);
         }
         // A one-channel data layer holds the first value, which the wrap reads from alpha.

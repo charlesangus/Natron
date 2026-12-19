@@ -264,6 +264,9 @@ public:
     // Whether either data plane is produced at time.
     bool hasDataPlane(double time, ViewIdx view) const;
 
+    // Whether Output UV or Output Vector is on at time, whatever its layer selector resolves to.
+    bool isDataOutputOn(double time, ViewIdx view) const;
+
     // The default layer of kind, with its channels.
     static ImageLayerDesc defaultOutputDataLayer(DataPlaneEnum kind);
 

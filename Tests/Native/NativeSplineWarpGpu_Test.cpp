@@ -1670,3 +1670,38 @@ TEST_F(NativeSplineWarpGpuTest, CroppedDataLayersMatchTheCpu)
     ASSERT_TRUE(setKnobValue(warp, kEdgeModeParam, std::string("black")));
     expectDataLayerRunsOnTheGpu(source, warp, SplineWarp::eDataPlaneUV, "crop with a Map, UV layer");
 }
+
+// With motion blur across the Black crop the UVs' alpha follows the averaged coordinate, 0 or 1,
+// on either device. The translation is not a whole number of pixels, so no averaged coordinate
+// falls on the format's edge, where float rounding could decide the two devices differently.
+TEST_F(NativeSplineWarpGpuTest, MotionBlurAcrossTheBlackCropMatchesTheCpu)
+{
+    resetProject();
+    NodePtr source = makeSource();
+    ASSERT_TRUE(bool(source));
+    setParitySourceOrigin(source, -8, -8);
+    NodePtr warp = makeNode(PLUGINID_NATRON_SPLINEWARP, PLUGIN_MAJOR_NATRON_SPLINEWARP, source);
+    ASSERT_TRUE(bool(warp));
+    SplineWarpContextPtr ctx = contextOf(warp);
+    ASSERT_TRUE(bool(ctx));
+    BezierPtr from = makeQuad(ctx, 20., 15., 16.);
+    BezierPtr to = makeQuad(ctx, 20., 15., 16., 5.3, 0.);
+    ASSERT_TRUE(from && to);
+    ASSERT_TRUE(bool(ctx->linkWithAlignment(from, to, 0., false)));
+    ASSERT_TRUE(setKnobValues(warp, kSplineWarpParamCropToFormat, { 1. }));
+    ASSERT_TRUE(setKnobValue(warp, kEdgeModeParam, std::string("black")));
+    enableDataLayer(warp, SplineWarp::eDataPlaneUV);
+    enableDataLayer(warp, SplineWarp::eDataPlaneVector);
+    KnobDouble* amount = dynamic_cast<KnobDouble*>(warp->getKnobByName(kSplineWarpParamAmount).get());
+    ASSERT_TRUE(amount != NULL);
+    amount->setValueAtTime(kTime, 0., ViewSpec::all(), 0);
+    amount->setValueAtTime(kTime + 1., 1., ViewSpec::all(), 0);
+    ASSERT_TRUE(setKnobValues(warp, kSplineWarpParamMotionBlur, { 1. }));
+    ASSERT_TRUE(setKnobValues(warp, kSplineWarpParamShutter, { 1. }));
+    SplineWarp* effect = dynamic_cast<SplineWarp*>(warp->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+    ASSERT_GT(effect->getRenderTimes(kTime, ViewIdx(0)).size(), 1u);
+    for (SplineWarp::DataPlaneEnum kind : { SplineWarp::eDataPlaneUV, SplineWarp::eDataPlaneVector }) {
+        expectDataLayerRunsOnTheGpu(source, warp, kind, std::string("motion blur across the Black crop, ") + SplineWarp::defaultOutputDataLayer(kind).getLayerID());
+    }
+}

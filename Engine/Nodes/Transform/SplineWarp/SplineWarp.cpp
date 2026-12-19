@@ -1645,6 +1645,16 @@ SplineWarp::hasDataPlane(double time,
     return getOutputDataLayer(eDataPlaneUV, time, view, &layer) || getOutputDataLayer(eDataPlaneVector, time, view, &layer);
 }
 
+bool
+SplineWarp::isDataOutputOn(double time,
+                           ViewIdx view) const
+{
+    KnobBoolPtr outputUV = _outputUV.lock();
+    KnobBoolPtr outputVector = _outputVector.lock();
+
+    return (outputUV && outputUV->getValueAtTime(time, 0, view)) || (outputVector && outputVector->getValueAtTime(time, 0, view));
+}
+
 void
 SplineWarp::addProducedPlanes(double time,
                               ViewIdx view,
@@ -2260,7 +2270,7 @@ SplineWarp::canOfferInverseWarp(double time,
         }
     }
     ImageLayerDesc maskLayer;
-    if (getOutputMaskLayer(time, view, &maskLayer) || hasDataPlane(time, view)) {
+    if (getOutputMaskLayer(time, view, &maskLayer) || isDataOutputOn(time, view)) {
         return false;
     }
     if (inputNb) {
@@ -2593,7 +2603,7 @@ SplineWarp::isOpIdentity(double time,
     Settings settings;
     readSettings(time, view, &settings, isDraftRender());
     ImageLayerDesc maskLayer;
-    if (getOutputMaskLayer(time, view, &maskLayer) || hasDataPlane(time, view)) {
+    if (getOutputMaskLayer(time, view, &maskLayer) || isDataOutputOn(time, view)) {
         return false;
     }
     if (!settings.cropFormat.isNull() && !settings.cropFormat.contains(getSourceBounds(time, view))) {
@@ -2839,7 +2849,10 @@ SplineWarp::renderOp(const RenderActionArgs& args,
 
     RenderCancellation cancel(this);
     // A data plane's band: each pixel's source through the field, the Map and the crop, averaged
-    // over the sub-frames, unmasked and unmixed.
+    // over the sub-frames, unmasked and unmixed. Under the Black crop A is 1 only where the
+    // averaged coordinate lies in the format's half-open pixel rect, where an impulse resample of
+    // the cropped Source reads a pixel: a consumer gating on A > 0 then never reads a coordinate
+    // the crop blacks out, which a fractional average over the sub-frames would let through.
     const auto renderDataBand = [&](const Plane& plane, const RectI& band) {
         const int nComps = plane.nComps;
         const bool uv = plane.dataKind == eDataPlaneUV;
@@ -2849,8 +2862,8 @@ SplineWarp::renderOp(const RenderActionArgs& args,
         const double count = (double)fields.size();
         std::vector<float> sx(width);
         std::vector<float> sy(width);
-        // Per pixel, the sums of the first channel, the second and the alpha.
-        std::vector<double> sums((std::size_t)width * 3);
+        // Per pixel, the sums of the source coordinates.
+        std::vector<double> sums((std::size_t)width * 2);
         for (int y = band.y1; y < band.y2; ++y) {
             if ((((y - band.y1) % PassExec::kAbortCheckLines) == 0) && cancel.check()) {
                 return;
@@ -2868,36 +2881,29 @@ SplineWarp::renderOp(const RenderActionArgs& args,
                 for (int i = 0; i < width; ++i) {
                     double px = sx[i];
                     double py = sy[i];
-                    double alpha = 1.;
-                    if (crop && !((px >= formatPixels.x1) && (px <= formatPixels.x2) && (py >= formatPixels.y1) && (py <= formatPixels.y2))) {
-                        if (blackCrop) {
-                            alpha = 0.;
-                        } else {
-                            px = std::min(std::max(px, formatPixels.x1 + 0.5), formatPixels.x2 - 0.5);
-                            py = std::min(std::max(py, formatPixels.y1 + 0.5), formatPixels.y2 - 0.5);
-                        }
+                    if (crop && !blackCrop && !((px >= formatPixels.x1) && (px <= formatPixels.x2) && (py >= formatPixels.y1) && (py <= formatPixels.y2))) {
+                        px = std::min(std::max(px, formatPixels.x1 + 0.5), formatPixels.x2 - 0.5);
+                        py = std::min(std::max(py, formatPixels.y1 + 0.5), formatPixels.y2 - 0.5);
                     }
-                    double* sum = &sums[(std::size_t)i * 3];
-                    if (uv) {
-                        sum[0] += (domainWidth > 0.) ? (px - uvDomain.x1) / domainWidth : 0.;
-                        sum[1] += (domainHeight > 0.) ? (py - uvDomain.y1) / domainHeight : 0.;
-                    } else {
-                        sum[0] += (px - (roi.x1 + i + 0.5)) / s.x;
-                        sum[1] += (py - (y + 0.5)) / s.y;
-                    }
-                    sum[2] += alpha;
+                    sums[(std::size_t)i * 2] += px;
+                    sums[(std::size_t)i * 2 + 1] += py;
                 }
             }
             for (int i = 0; i < width; ++i, dstPix += nComps) {
-                const double* sum = &sums[(std::size_t)i * 3];
+                const double px = sums[(std::size_t)i * 2] / count;
+                const double py = sums[(std::size_t)i * 2 + 1] / count;
+                double values[4] = { 0., 0., 0., 0. };
+                if (uv) {
+                    values[0] = (domainWidth > 0.) ? (px - uvDomain.x1) / domainWidth : 0.;
+                    values[1] = (domainHeight > 0.) ? (py - uvDomain.y1) / domainHeight : 0.;
+                    const bool inside = (px >= formatPixels.x1) && (px < formatPixels.x2) && (py >= formatPixels.y1) && (py < formatPixels.y2);
+                    values[3] = (blackCrop && !inside) ? 0. : 1.;
+                } else {
+                    values[0] = (px - (roi.x1 + i + 0.5)) / s.x;
+                    values[1] = (py - (y + 0.5)) / s.y;
+                }
                 for (int c = 0; c < nComps; ++c) {
-                    double v = 0.;
-                    if (c < 2) {
-                        v = sum[c] / count;
-                    } else if (uv && (c == 3)) {
-                        v = sum[2] / count;
-                    }
-                    dstPix[c] = (float)v;
+                    dstPix[c] = (float)((c < 4) ? values[c] : 0.);
                 }
             }
         }

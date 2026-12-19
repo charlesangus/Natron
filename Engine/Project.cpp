@@ -1466,6 +1466,21 @@ Project::onNodeIdChanged(const NodePtr& node,
     _imp->nodesById[id] = node;
 }
 
+QString
+Project::describeLoadWarnings(const QStringList& warnings)
+{
+    // The error log already holds every warning, so the notification only summarises them.
+    const int shownCount = 5;
+    const int total = warnings.size();
+    QString message = (total == 1) ? tr("The project was loaded, but 1 problem was found:") : tr("The project was loaded, but %1 problems were found:").arg(total);
+    message += QLatin1Char('\n') + warnings.mid(0, shownCount).join(QLatin1Char('\n'));
+    if (total > shownCount) {
+        message += QLatin1Char('\n') + tr("... and %1 more, see the error log for all of them.").arg(total - shownCount);
+    }
+
+    return message;
+}
+
 void
 Project::reportLoadWarnings()
 {
@@ -1481,14 +1496,8 @@ Project::reportLoadWarnings()
 
         return;
     }
-    // A dialog cannot usefully show thousands of lines; the error log keeps every one.
-    const int shownCount = 20;
-    QStringList shown = warnings.mid(0, shownCount);
-    if (warnings.size() > shownCount) {
-        shown.push_back(tr("... and %1 more, see the error log.").arg(warnings.size() - shownCount));
-    }
-    const QString message = tr("The project was loaded, but some of it could not be restored:") + QLatin1Char('\n') + shown.join(QLatin1Char('\n'));
-    Dialogs::warningDialog(tr("Project loader").toStdString(), message.toStdString());
+    const QString message = describeLoadWarnings(warnings);
+    Notifications::warning(tr("Project loader").toStdString(), message.toStdString(), false, false);
 }
 
 void

@@ -33,11 +33,13 @@
 #include <gtest/gtest.h>
 
 #include <QString>
+#include <QStringList>
 
 #include "BaseTest.h"
 
 #include "Engine/AppManager.h"
 #include "Engine/NotificationCenter.h"
+#include "Engine/Project.h"
 
 NATRON_NAMESPACE_USING
 
@@ -171,5 +173,61 @@ TEST_F(NotificationCenterTest, NotificationsApiPostsToTheApplicationCenter)
     ASSERT_EQ(center.entries().size(), (size_t)1);
     EXPECT_EQ(center.entries().back().severity, eNotificationSeverityWarning);
     EXPECT_EQ(center.entries().back().title, QString::fromUtf8("api-title"));
+    center.clear();
+}
+
+namespace {
+QStringList
+makeWarnings(int count)
+{
+    QStringList warnings;
+    for (int i = 1; i <= count; ++i) {
+        warnings.push_back(QString::fromUtf8("warning-line-%1;").arg(i));
+    }
+
+    return warnings;
+}
+} // namespace
+
+TEST_F(NotificationCenterTest, LoadWarningSummarySingular)
+{
+    const QString text = Project::describeLoadWarnings(makeWarnings(1));
+    EXPECT_TRUE(text.contains(QString::fromUtf8("1 problem was found:")));
+    EXPECT_TRUE(text.contains(QString::fromUtf8("warning-line-1;")));
+    EXPECT_FALSE(text.contains(QString::fromUtf8(" more")));
+}
+
+TEST_F(NotificationCenterTest, LoadWarningSummaryListsAllUnderTheLimit)
+{
+    const QString text = Project::describeLoadWarnings(makeWarnings(3));
+    EXPECT_TRUE(text.contains(QString::fromUtf8("3 problems were found:")));
+    for (int i = 1; i <= 3; ++i) {
+        EXPECT_TRUE(text.contains(QString::fromUtf8("warning-line-%1;").arg(i)));
+    }
+    EXPECT_FALSE(text.contains(QString::fromUtf8(" more")));
+}
+
+TEST_F(NotificationCenterTest, LoadWarningSummaryCutsAfterFive)
+{
+    const QString text = Project::describeLoadWarnings(makeWarnings(7));
+    EXPECT_TRUE(text.contains(QString::fromUtf8("7 problems were found:")));
+    for (int i = 1; i <= 5; ++i) {
+        EXPECT_TRUE(text.contains(QString::fromUtf8("warning-line-%1;").arg(i)));
+    }
+    EXPECT_FALSE(text.contains(QString::fromUtf8("warning-line-6;")));
+    EXPECT_FALSE(text.contains(QString::fromUtf8("warning-line-7;")));
+    EXPECT_TRUE(text.contains(QString::fromUtf8("... and 2 more")));
+}
+
+TEST_F(NotificationCenterTest, LoadWarningSummaryPostsOneWarningAndNoLogEntry)
+{
+    NotificationCenter& center = appPTR->getNotificationCenter();
+    center.clear();
+    const QString text = Project::describeLoadWarnings(makeWarnings(2));
+    Notifications::warning("Project loader", text.toStdString(), false, false);
+    ASSERT_EQ(center.entries().size(), (size_t)1);
+    EXPECT_EQ(center.entries().back().severity, eNotificationSeverityWarning);
+    EXPECT_EQ(center.entries().back().message, text);
+    EXPECT_EQ(errorLogEntriesWith(QString::fromUtf8("warning-line-1;")), 0);
     center.clear();
 }

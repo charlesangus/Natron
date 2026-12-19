@@ -797,7 +797,11 @@ TEST_F(USDRenderGeometrySettingsTest, TheDefaultHoldoutLooksLikeNoMaterialInEach
     const PXR_NS::UsdShadeMaterial material(stage->GetPrimAtPath(defaultHoldoutUnder(PXR_NS::SdfPath::AbsoluteRootPath())));
     ASSERT_TRUE(material.GetPrim().IsValid());
 
-    EXPECT_FALSE(material.GetSurfaceOutput().GetAttr().IsValid());
+    // A material schema reports a universal outputs:surface even when none is authored, so what
+    // matters is that it reads no shader.
+    EXPECT_FALSE(material.GetSurfaceOutput().HasConnectedSource());
+    EXPECT_TRUE(material.GetSurfaceOutput(PXR_NS::TfToken("moonray")).HasConnectedSource());
+    EXPECT_TRUE(material.GetSurfaceOutput(PXR_NS::TfToken("cycles")).HasConnectedSource());
 
     const PXR_NS::UsdShadeShader moonray = material.ComputeSurfaceSource(PXR_NS::TfTokenVector { PXR_NS::TfToken("moonray") });
     ASSERT_EQ("UsdPreviewSurface", shaderIdOf(moonray));

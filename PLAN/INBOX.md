@@ -195,3 +195,8 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - Follow-up from M564 - USDConfigurePrim Node (natron-executor-1): the Scene Graph panel ignores USD `hidden` metadata (`Gui/SceneGraphModel.cpp` / `Gui/SceneGraphPanel.cpp` never read `UsdObject::IsHidden`). USDConfigurePrim's Hidden toggle authors `hidden`, which is meant to hide a prim in scene-graph trees while the viewer still draws it. New milestone "Scene Graph Honours Hidden Metadata": hide (or dim, with a "Show Hidden" toggle in the panel) prims whose composed `hidden` is true; GUI check that a USDConfigurePrim Hidden edit removes the prim from the panel and the toggle shows it again.
 
 - **2026-12-19 · info · refs: M498** — Remote build run 50512588152 (M498 - LensDistortion From Scene, 0a1ce23806) failed before building: the "Build · fast" job hit "Docker pull failed with exit code 1" starting the job container. Infrastructure, not code; relaunched.
+
+### 2026-12-19T18:30:00Z — change-request
+- refs: M568
+- from: natron-executor-7
+- Follow-up: MoonRay renders of camera projections warn "MoonRay could not render these prims as authored" for Natron's own `natronProjectionFrame` and `natronProjectionFrameColumn0..2` primvars when there is no frame hold (seen in gate 50513242381, shard 1, in a passing projection test). `MoonRayAovs.cpp` `isBenignNotice()` only exempts frame-hold primvars. Decide whether these Natron-internal primvars should be exempt as well (or not authored when unused), so the user doesn't get a spurious warning.

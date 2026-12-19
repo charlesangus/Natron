@@ -59,7 +59,7 @@
 #define kGeoFuseParamGridType "gridType"
 #define kGeoFuseParamGridSpacing "gridSpacing"
 #define kGeoFuseParamGridLines "gridLines"
-#define kGeoFuseParamGridPower2 "gridPower2"
+#define kGeoFuseParamGridPower2 "gridPowerTwo"
 #define kGeoFuseParamGridOffset "gridOffset"
 #define kGeoFuseParamGridRounding "gridRounding"
 #define kGeoFuseParamGridTolerance "gridTolerance"

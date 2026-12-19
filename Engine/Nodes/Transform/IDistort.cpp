@@ -120,7 +120,7 @@ IDistort::initializeKnobs()
 {
     const KnobPagePtr page = createControlsPage();
 
-    KnobChannelSelectPtr channelU = createKnob<KnobChannelSelect>(tr("U Channel"));
+    KnobChannelSelectPtr channelU = createKnob<KnobChannelSelect>(tr("Channel U"));
     channelU->setName(kIDistortParamChannelU);
     channelU->setAnimationEnabled(false);
     channelU->setDefaultValue(channelU->encode(std::string(kNatronColorViewRGBA) + ".R"));
@@ -129,7 +129,7 @@ IDistort::initializeKnobs()
     page->addKnob(channelU);
     _channelU = channelU;
 
-    KnobChannelSelectPtr channelV = createKnob<KnobChannelSelect>(tr("V Channel"));
+    KnobChannelSelectPtr channelV = createKnob<KnobChannelSelect>(tr("Channel V"));
     channelV->setName(kIDistortParamChannelV);
     channelV->setAnimationEnabled(false);
     channelV->setDefaultValue(channelV->encode(std::string(kNatronColorViewRGBA) + ".G"));

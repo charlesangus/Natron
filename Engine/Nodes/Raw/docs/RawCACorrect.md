@@ -12,7 +12,7 @@ in `RawCACorrectKernel.cpp`.
   with a persistent warning.
 - **Iterations**: once to five times, twice by default. Each pass measures what the previous one
   left.
-- **Avoid Colour Shift**: measures the ratio of red and blue before and after the correction,
+- **Avoid Color Shift**: measures the ratio of red and blue before and after the correction,
   blurs it (sigma 30 on the half-resolution grid) and divides it out.
 - Values are divided by the processed maximum (`raw/processed_maximum`) for the measurement and
   multiplied back, as darktable does with its pipe's.

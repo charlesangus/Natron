@@ -60,7 +60,7 @@
 #define kSplineWarpParamBoundaryCurveResolution "boundaryCurveResolution"
 #define kSplineWarpParamLayerAmount "layerAmount"
 #define kSplineWarpParamLinkAmount "linkAmount"
-#define kSplineWarpParamBoundaryBBox "boundaryBBox"
+#define kSplineWarpParamBoundaryBBox "boundaryBbox"
 #define kSplineWarpParamFieldResolution "fieldResolution"
 #define kSplineWarpParamPreviewResolution "previewResolution"
 #define kSplineWarpParamBBox "bbox"

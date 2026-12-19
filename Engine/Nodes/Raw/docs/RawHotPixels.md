@@ -10,7 +10,7 @@ only. It is a Passes op: one gather pass with a 2-photosite halo, 1 without a CF
 - **Strength**: a photosite is hot when strength / 2 times its value is above each of its
   neighbours of the same colour. It then becomes the largest of them. 0 is an identity, as it
   disables darktable's module.
-- **Detect By 3 Neighbours**: darktable's "permissive" mode. Three of the four neighbours are
+- **Permissive**: darktable's "permissive" mode. Three of the four neighbours are
   enough, which also catches two hot pixels side by side.
 - The neighbours, as in darktable:
   - On a Bayer mosaic, the photosites two away left, right, up and down.

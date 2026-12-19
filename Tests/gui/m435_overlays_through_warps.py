@@ -727,9 +727,9 @@ try:
         sx = abs(mapping()[2])
         big = half + PANELS_WARP_MARGIN_PX / sx
         roto, shape, warp = build_splinewarp(ax, ay, half, t, big, PANELS_WARP_SHIFT_PX / sx)
-        # The curves reach the format's edges, which Boundary BBox holds still; the thin-plate solve then
+        # The curves reach the format's edges, which Boundary Bbox holds still; the thin-plate solve then
         # folds the square instead of moving it. Without it a translated curve pair is an exact translation.
-        param(warp, "boundaryBBox").set(False)
+        param(warp, "boundaryBbox").set(False)
         show(warp)
         yield ("sleep", RENDER_MS)
         # A new Roto starts on its Bezier drawing tool, under which a press makes a point wherever it

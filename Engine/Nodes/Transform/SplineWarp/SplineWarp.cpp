@@ -388,7 +388,7 @@ SplineWarp::initializeKnobs()
     page->addKnob(linkAmount);
     _linkAmount = linkAmount;
 
-    KnobBoolPtr boundaryBBox = createKnob<KnobBool>(tr("Boundary BBox"));
+    KnobBoolPtr boundaryBBox = createKnob<KnobBool>(tr("Boundary Bbox"));
     boundaryBBox->setName(kSplineWarpParamBoundaryBBox);
     boundaryBBox->setHintToolTip(tr("Hold the edges of the Source's format still, without masking anything, so the warp "
                                     "eases out toward them instead of moving the whole image."));
@@ -556,7 +556,7 @@ SplineWarp::initializeKnobs()
 
     _filterKnobs.create(this, renderPage, filter, clamp);
 
-    KnobChoicePtr bbox = createKnob<KnobChoice>(tr("BBox"));
+    KnobChoicePtr bbox = createKnob<KnobChoice>(tr("Bbox"));
     bbox->setName(kSplineWarpParamBBox);
     bbox->setHintToolTip(tr("The region of definition of the output."));
     {

@@ -219,7 +219,7 @@ try:
         require(ok, "the settings' Camera menu lists /World/Cam")
         choose(settings.getParam("camera"), "/World/Cam")
         set_format(settings)
-        custom = settings.getParam("customAovs")
+        custom = settings.getParam("customAOVs")
         require(custom is not None, "the settings node has a Custom AOVs parameter")
         custom.setTable([["color", "raw", "", ""], [CRYPTO_SET + "00", "raw", "", ""]])
 

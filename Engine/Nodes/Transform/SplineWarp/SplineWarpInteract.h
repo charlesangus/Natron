@@ -136,7 +136,7 @@ public:
     virtual bool onKnobChanged(KnobI* k, double time, bool* ret) OVERRIDE FINAL;
 
     /**
-     * @brief Duplicate and Link on the one selected curve: the copy lands on it, just above it in
+     * @brief Duplicate And Link on the one selected curve: the copy lands on it, just above it in
      * its layer, as the destination of a link from it, and becomes the selection.
      **/
     std::string duplicateAndLink(UndoCommandPtr* pushed = 0);

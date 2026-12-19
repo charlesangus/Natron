@@ -29,7 +29,7 @@ WATCHDOG_S = 240
 DIALOG_TIMEOUT_S = 20.0
 SETTLE_MS = 500
 
-RFV_GROUP = "rfvVariables"
+RFV_GROUP = "projectVariables"
 DIALOG = "AddPathVariableDialog"
 ADD_ACTION = "Add Project Path..."
 

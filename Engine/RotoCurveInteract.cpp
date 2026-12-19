@@ -1269,7 +1269,7 @@ RotoCurveInteract::createToolbarKnobs(int toolSet)
         }
 
         {
-            KnobButtonPtr tool = AppManager::createKnob<KnobButton>(_host, tr(kRotoUIParamRemoveFeatherToolButtonAction));
+            KnobButtonPtr tool = AppManager::createKnob<KnobButton>(_host, tr(kRotoUIParamRemoveFeatherToolButtonActionLabel));
             tool->setName(kRotoUIParamRemoveFeatherToolButtonAction);
             tool->setHintToolTip(tr(kRotoUIParamRemoveFeatherToolButtonActionHint));
             tool->setCheckable(true);
@@ -1585,7 +1585,8 @@ RotoCurveInteract::onHostEffectCreated(const CreateNodeArgs& args)
 void
 RotoCurveInteract::createRightClickMenuKnobs(const KnobPagePtr& page)
 {
-    KnobChoicePtr rightClickMenu = AppManager::createKnob<KnobChoice>(_host, std::string(kRotoUIParamRightClickMenu));
+    KnobChoicePtr rightClickMenu = AppManager::createKnob<KnobChoice>(_host, tr(kRotoUIParamRightClickMenuLabel));
+    rightClickMenu->setName(kRotoUIParamRightClickMenu);
     rightClickMenu->setSecretByDefault(true);
     rightClickMenu->setEvaluateOnChange(false);
     page->addKnob(rightClickMenu);

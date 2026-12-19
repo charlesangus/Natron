@@ -348,7 +348,7 @@ def warp_chain(comp, middle):
 
 def spline_middle(src):
     warp = single("SplineWarp", "spline_warp", src)
-    p(warp, "boundaryBBox").set(False)
+    p(warp, "boundaryBbox").set(False)
     roto = warp.getRotoContext()
     sw = warp.getSplineWarp()
 

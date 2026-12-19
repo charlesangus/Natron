@@ -811,7 +811,7 @@ try:
 
     def stroke_op(sc, brush, events, pen_up):
         def setup(st):
-            sc.node.getParam("sizeSpinbox").setValue(float(brush))
+            sc.node.getParam("strokeSize").setValue(float(brush))
             yield ("sleep", SETTLE_MS)
 
         def events_gen(st, rep):

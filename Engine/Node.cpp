@@ -4333,7 +4333,7 @@ Node::findPluginFormatKnobs(const KnobsVec & knobs,
 void
 Node::createNodePage(const KnobPagePtr& settingsPage)
 {
-    KnobBoolPtr hideInputs = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Hide inputs"), 1, false);
+    KnobBoolPtr hideInputs = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Hide Inputs"), 1, false);
 
     hideInputs->setName("hideInputs");
     hideInputs->setHashExempt(true);
@@ -4346,8 +4346,7 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
     _imp->hideInputs = hideInputs;
     settingsPage->addKnob(hideInputs);
 
-
-    KnobBoolPtr fCaching = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Force caching"), 1, false);
+    KnobBoolPtr fCaching = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Force Caching"), 1, false);
     fCaching->setName("forceCaching");
     fCaching->setHashExempt(true);
     fCaching->setDefaultValue(false);
@@ -4360,7 +4359,7 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
     _imp->forceCaching = fCaching;
     settingsPage->addKnob(fCaching);
 
-    KnobBoolPtr previewEnabled = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Preview"), 1, false);
+    KnobBoolPtr previewEnabled = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Enable Preview"), 1, false);
     assert(previewEnabled);
     previewEnabled->setDefaultValue( makePreviewByDefault() );
     previewEnabled->setName(kEnablePreviewKnobName);
@@ -4389,7 +4388,7 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
         _imp->templateDisplayKnob = templateDisplay;
     }
 
-    KnobBoolPtr disableNodeKnob = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Disable"), 1, false);
+    KnobBoolPtr disableNodeKnob = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Disable Node"), 1, false);
     assert(disableNodeKnob);
     disableNodeKnob->setIsMetadataSlave(true);
     disableNodeKnob->setName(kDisableNodeKnobName);
@@ -4398,9 +4397,7 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
     settingsPage->addKnob(disableNodeKnob);
     _imp->disableNodeKnob = disableNodeKnob;
 
-
-
-    KnobBoolPtr useFullScaleImagesWhenRenderScaleUnsupported = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Render high def. upstream"), 1, false);
+    KnobBoolPtr useFullScaleImagesWhenRenderScaleUnsupported = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("High Def Upstream"), 1, false);
     useFullScaleImagesWhenRenderScaleUnsupported->setAnimationEnabled(false);
     useFullScaleImagesWhenRenderScaleUnsupported->setDefaultValue(false);
     useFullScaleImagesWhenRenderScaleUnsupported->setName("highDefUpstream");
@@ -4417,26 +4414,24 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
     settingsPage->addKnob(useFullScaleImagesWhenRenderScaleUnsupported);
     _imp->useFullScaleImagesWhenRenderScaleUnsupported = useFullScaleImagesWhenRenderScaleUnsupported;
 
-
-    KnobIntPtr lifeTimeKnob = AppManager::createKnob<KnobInt>(_imp->effect.get(), tr("Lifetime Range"), 2, false);
+    KnobIntPtr lifeTimeKnob = AppManager::createKnob<KnobInt>(_imp->effect.get(), tr("Node Life Time"), 2, false);
     assert(lifeTimeKnob);
     lifeTimeKnob->setAnimationEnabled(false);
     lifeTimeKnob->setIsMetadataSlave(true);
     lifeTimeKnob->setName(kLifeTimeNodeKnobName);
     lifeTimeKnob->setAddNewLine(false);
-    lifeTimeKnob->setHintToolTip( tr("This is the frame range during which the node will be active if Enable Lifetime is checked") );
+    lifeTimeKnob->setHintToolTip(tr("This is the frame range during which the node will be active if Enable Node Life Time is checked"));
     settingsPage->addKnob(lifeTimeKnob);
     _imp->lifeTimeKnob = lifeTimeKnob;
 
-
-    KnobBoolPtr enableLifetimeNodeKnob = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Enable Lifetime"), 1, false);
+    KnobBoolPtr enableLifetimeNodeKnob = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Enable Node Life Time"), 1, false);
     assert(enableLifetimeNodeKnob);
     enableLifetimeNodeKnob->setAnimationEnabled(false);
     enableLifetimeNodeKnob->setDefaultValue(false);
     enableLifetimeNodeKnob->setIsMetadataSlave(true);
     enableLifetimeNodeKnob->setName(kEnableLifeTimeNodeKnobName);
-    enableLifetimeNodeKnob->setHintToolTip( tr("When checked, the node is only active during the specified frame range by the Lifetime Range parameter. "
-                                               "Outside of this frame range, it behaves as if the Disable parameter is checked") );
+    enableLifetimeNodeKnob->setHintToolTip(tr("When checked, the node is only active during the specified frame range by the Node Life Time parameter. "
+                                              "Outside of this frame range, it behaves as if the Disable parameter is checked"));
     settingsPage->addKnob(enableLifetimeNodeKnob);
     _imp->enableLifeTimeKnob = enableLifetimeNodeKnob;
 
@@ -4463,8 +4458,7 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
         _imp->openglRenderingEnabledKnob = openglRenderingKnob;
     }
 
-
-    KnobStringPtr knobChangedCallback = AppManager::createKnob<KnobString>(_imp->effect.get(), tr("After param changed callback"), 1, false);
+    KnobStringPtr knobChangedCallback = AppManager::createKnob<KnobString>(_imp->effect.get(), tr("On Param Changed"), 1, false);
     knobChangedCallback->setHintToolTip( tr("Name of a Python function to be called at each  "
                                             "parameter change. Either define this function in the Script Editor "
                                             "or in the init.py script or even in the script of a Python group plug-in.\n"
@@ -4481,7 +4475,7 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
     settingsPage->addKnob(knobChangedCallback);
     _imp->knobChangedCallback = knobChangedCallback;
 
-    KnobStringPtr inputChangedCallback = AppManager::createKnob<KnobString>(_imp->effect.get(), tr("After input changed callback"), 1, false);
+    KnobStringPtr inputChangedCallback = AppManager::createKnob<KnobString>(_imp->effect.get(), tr("On Input Changed"), 1, false);
     inputChangedCallback->setHintToolTip( tr("Name of a Python function to be called after "
                                              "an input connection of the node is changed. "
                                              "Either define this function in the Script Editor "
@@ -4533,7 +4527,7 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
         settingsPage->addKnob(onNodeDeleted);
     }
     if (_imp->effect->isWriter()) {
-        KnobStringPtr beforeFrameRender =  AppManager::createKnob<KnobString>(_imp->effect.get(), tr("Before frame render"), 1, false);
+        KnobStringPtr beforeFrameRender = AppManager::createKnob<KnobString>(_imp->effect.get(), tr("Before Frame Render"), 1, false);
 
         beforeFrameRender->setName("beforeFrameRender");
         beforeFrameRender->setHashExempt(true);
@@ -4547,7 +4541,7 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
         settingsPage->addKnob(beforeFrameRender);
         _imp->beforeFrameRender = beforeFrameRender;
 
-        KnobStringPtr beforeRender =  AppManager::createKnob<KnobString>(_imp->effect.get(), tr("Before render"), 1, false);
+        KnobStringPtr beforeRender = AppManager::createKnob<KnobString>(_imp->effect.get(), tr("Before Render"), 1, false);
         beforeRender->setName("beforeRender");
         beforeRender->setHashExempt(true);
         beforeRender->setAnimationEnabled(false);
@@ -4559,7 +4553,7 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
         settingsPage->addKnob(beforeRender);
         _imp->beforeRender = beforeRender;
 
-        KnobStringPtr afterFrameRender =  AppManager::createKnob<KnobString>(_imp->effect.get(), tr("After frame render"), 1, false);
+        KnobStringPtr afterFrameRender = AppManager::createKnob<KnobString>(_imp->effect.get(), tr("After Frame Render"), 1, false);
         afterFrameRender->setName("afterFrameRender");
         afterFrameRender->setHashExempt(true);
         afterFrameRender->setAnimationEnabled(false);
@@ -4572,7 +4566,7 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
         settingsPage->addKnob(afterFrameRender);
         _imp->afterFrameRender = afterFrameRender;
 
-        KnobStringPtr afterRender =  AppManager::createKnob<KnobString>(_imp->effect.get(), tr("After render"), 1, false);
+        KnobStringPtr afterRender = AppManager::createKnob<KnobString>(_imp->effect.get(), tr("After Render"), 1, false);
         afterRender->setName("afterRender");
         afterRender->setHashExempt(true);
         afterRender->setAnimationEnabled(false);
@@ -4609,7 +4603,7 @@ Node::createInfoPage()
 
 
     KnobButtonPtr refreshInfoButton = AppManager::createKnob<KnobButton>(_imp->effect.get(), tr("Refresh Info"), 1, false);
-    refreshInfoButton->setName("refreshButton");
+    refreshInfoButton->setName("refreshInfo");
     refreshInfoButton->setEvaluateOnChange(false);
     infoPage->addKnob(refreshInfoButton);
     _imp->refreshInfoButton = refreshInfoButton;

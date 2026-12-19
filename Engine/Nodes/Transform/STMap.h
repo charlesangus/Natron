@@ -47,12 +47,12 @@
 
 #define kSTMapParamChannelU "channelU"
 #define kSTMapParamChannelV "channelV"
-#define kSTMapParamUVOffset "uvOffset"
-#define kSTMapParamUVScale "uvScale"
+#define kSTMapParamUVOffset "UVOffset"
+#define kSTMapParamUVScale "UVScale"
 #define kSTMapParamWrapU "wrapU"
 #define kSTMapParamWrapV "wrapV"
 #define kSTMapParamFormatFrom "formatFrom"
-#define kSTMapParamUVAlpha "uvAlpha"
+#define kSTMapParamUVAlpha "UVAlpha"
 
 #define kSTMapWrapClamp "clamp"
 #define kSTMapWrapRepeat "repeat"

@@ -431,7 +431,7 @@ SplineWarpInteract::swapSelected(UndoCommandPtr* pushed)
     SplineWarpContextPtr context = getWarpContext();
     const std::vector<SplineWarpLinkPtr> links = linksOf(*context, getSelectedBeziers());
     const double time = getCurrentTime();
-    push(std::make_shared<SplineWarpStateUndoCommand>(shared_from_this(), tr("Swap Source/Destination").toStdString(), [context, links, time]() {
+    push(std::make_shared<SplineWarpStateUndoCommand>(shared_from_this(), tr("Swap Source And Destination").toStdString(), [context, links, time]() {
              for (std::size_t i = 0; i < links.size(); ++i) {
                  const SplineWarpLinkPtr& link = links[i];
                  BezierPtr source = link->getSource();
@@ -468,7 +468,7 @@ SplineWarpInteract::getTransformLinkRefusal(bool link,
 
         return tr("Unlink Transform: none of the selected items is transform-linked.").toStdString();
     }
-    const QString name = tr("Link Transform to First");
+    const QString name = tr("Link Transform To First");
     if (!context || (items.size() < 2)) {
         return tr("%1 needs the curve or layer to follow, then the items that follow it.").arg(name).toStdString();
     }
@@ -534,9 +534,9 @@ SplineWarpInteract::getRefusal(SplineWarpActionEnum action,
     case eSplineWarpActionLink: {
         const bool duplicate = (action == eSplineWarpActionDuplicateAndLink);
         const std::size_t count = duplicate ? 1 : 2;
-        const QString name = duplicate ? tr("Duplicate and Link") : tr("Link");
+        const QString name = duplicate ? tr("Duplicate And Link") : tr("Link");
         if (!context || (curves.size() != count) || (items.size() != count)) {
-            return duplicate ? tr("Duplicate and Link needs exactly one selected curve.").toStdString()
+            return duplicate ? tr("Duplicate And Link needs exactly one selected curve.").toStdString()
                              : tr("Link needs exactly two selected curves: the source, then the destination.").toStdString();
         }
         for (std::list<BezierPtr>::const_iterator it = curves.begin(); it != curves.end(); ++it) {
@@ -621,13 +621,13 @@ const CurveMenuActionInfo kCurveMenuActions[] = {
     { eSplineWarpActionDuplicateAndLink, "duplicateAndLink" },
     { eSplineWarpActionLink, "link" },
     { eSplineWarpActionUnlink, "unlink" },
-    { eSplineWarpActionSwap, "swap" },
+    { eSplineWarpActionSwap, "swapSourceAndDestination" },
     { eSplineWarpActionToggleBoundary, "toggleBoundary" },
     { eSplineWarpActionToggleCookieCutter, "toggleCookieCutter" },
 };
 const std::size_t kCurveMenuActionCount = sizeof(kCurveMenuActions) / sizeof(kCurveMenuActions[0]);
 
-const char kLinkTransformId[] = "linkTransform";
+const char kLinkTransformId[] = "linkTransformToFirst";
 const char kUnlinkTransformId[] = "unlinkTransform";
 } // anonymous namespace
 
@@ -635,10 +635,10 @@ std::vector<RotoCurvePanelHook::MenuAction>
 SplineWarpInteract::getCurveMenuActions(const std::list<RotoItemPtr>& items) const
 {
     const QString labels[kCurveMenuActionCount] = {
-        tr("Duplicate and Link"),
+        tr("Duplicate And Link"),
         tr("Link"),
         tr("Unlink"),
-        tr("Swap Source/Destination"),
+        tr("Swap Source And Destination"),
         tr("Toggle Boundary"),
         tr("Toggle Cookie Cutter"),
     };
@@ -653,7 +653,7 @@ SplineWarpInteract::getCurveMenuActions(const std::list<RotoItemPtr>& items) con
     }
     RotoCurvePanelHook::MenuAction link;
     link.id = kLinkTransformId;
-    link.label = tr("Link Transform to First").toStdString();
+    link.label = tr("Link Transform To First").toStdString();
     link.enabled = getTransformLinkRefusal(true, items).empty();
     actions.push_back(link);
     RotoCurvePanelHook::MenuAction unlink;
@@ -706,7 +706,7 @@ SplineWarpInteract::createRightClickMenuKnobs(const KnobPagePtr& page)
     _curveMenuButtons.clear();
     for (std::size_t i = 0; i < actions.size(); ++i) {
         KnobButtonPtr button = AppManager::createKnob<KnobButton>(host, actions[i].label);
-        button->setName(actions[i].id + "MenuAction");
+        button->setName(actions[i].id);
         button->setSecretByDefault(true);
         button->setEvaluateOnChange(false);
         host->addOverlaySlaveParam(button);

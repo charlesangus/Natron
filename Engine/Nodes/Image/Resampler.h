@@ -67,7 +67,7 @@
 #define kResamplerParamShutterOffsetLabel "Shutter Offset"
 #define kResamplerParamShutterOffsetHint "Controls when the shutter should be open/closed. Ignored if there is no motion blur (i.e. shutter=0 or motionBlur=0)."
 #define kResamplerParamShutterCustomOffset "shutterCustomOffset"
-#define kResamplerParamShutterCustomOffsetLabel "Custom Offset"
+#define kResamplerParamShutterCustomOffsetLabel "Shutter Custom Offset"
 #define kResamplerParamShutterCustomOffsetHint "When custom is selected, the shutter is open at current time plus this offset (in frames). Ignored if there is no motion blur (i.e. shutter=0 or motionBlur=0)."
 
 NATRON_NAMESPACE_ENTER

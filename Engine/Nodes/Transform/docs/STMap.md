@@ -4,7 +4,7 @@ Moves pixels around the Source using a UV map. For each output pixel, the UV inp
 `channelU` and `channelV` give a normalized position in the Source format. Each knob names a
 layer and a channel, from any layer of the input, the same way as IDistort.
 (0,0) is the bottom-left corner of the format and (1,1) its top-right corner. That position is first offset and scaled
-(`(u - uvOffset) * uvScale`), then wrapped per axis (`wrapU`/`wrapV`: Clamp, Repeat, Mirror) into
+(`(u - UVOffset) * UVScale`), then wrapped per axis (`wrapU`/`wrapV`: Clamp, Repeat, Mirror) into
 the Source format, which falls back to the Source region of definition when the Source has no
 format. A pixel centre maps to itself when U = (x + 0.5) / width.
 

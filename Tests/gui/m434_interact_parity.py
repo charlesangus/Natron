@@ -386,7 +386,7 @@ try:
         node = create("RotoPaint", 0, 0)
         gt.require(node.connectInput(0, bg), "the Constant feeds the RotoPaint")
         gt.require(node.getRotoContext() is not None, "the RotoPaint node has a roto context")
-        param(node, "sizeSpinbox").setValue(4.0)
+        param(node, "strokeSize").setValue(4.0)
         show(node)
         yield ("sleep", RENDER_MS)
         events = 24

@@ -247,8 +247,8 @@ try:
               % (SCREEN[0], SCREEN[1], top_left.x(), top_left.y(), panel.width(), panel.height()))
         labels = [w.text() for w in panel.findChildren(QLabel) if w.isVisible()]
         for i in range(3):
-            check(any(t.startswith("Input %d" % i) for t in labels), "the panel labels row Input %d" % i)
-        check(not any(t.startswith("Input 3") for t in labels), "the panel hides row Input 3")
+            check(any(t.startswith("Input%d" % i) for t in labels), "the panel labels row Input%d" % i)
+        check(not any(t.startswith("Input3") for t in labels), "the panel hides row Input3")
         gt.shot("m72-rfvswitch-rows.png")
 
         faulthandler.cancel_dump_traceback_later()

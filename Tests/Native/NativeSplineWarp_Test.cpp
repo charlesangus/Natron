@@ -366,7 +366,7 @@ TEST_F(NativeSplineWarpTest, KnobsAndDefaults)
     KnobChoicePtr bbox = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kSplineWarpParamBBox));
     ASSERT_TRUE(bool(bbox));
     EXPECT_EQ(0, bbox->getValue());
-    EXPECT_EQ("BBox", bbox->getLabel());
+    EXPECT_EQ("Bbox", bbox->getLabel());
 
     KnobDoublePtr layerAmount = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kSplineWarpParamLayerAmount));
     ASSERT_TRUE(bool(layerAmount));
@@ -382,7 +382,7 @@ TEST_F(NativeSplineWarpTest, KnobsAndDefaults)
     EXPECT_FALSE(linkAmount->isEnabled(0));
     KnobBoolPtr boundaryBBox = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName(kSplineWarpParamBoundaryBBox));
     ASSERT_TRUE(bool(boundaryBBox));
-    EXPECT_EQ("Boundary BBox", boundaryBBox->getLabel());
+    EXPECT_EQ("Boundary Bbox", boundaryBBox->getLabel());
     // makeNode() turns it off for the render tests; its default is on.
     EXPECT_TRUE(boundaryBBox->getDefaultValue(0));
     KnobDoublePtr boundaryCurveResolution = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kSplineWarpParamBoundaryCurveResolution));

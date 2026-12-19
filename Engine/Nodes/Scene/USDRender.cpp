@@ -274,7 +274,7 @@ USDRender::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls"));
 
-    KnobChoicePtr outputKind = createKnob<KnobChoice>(tr("Output"));
+    KnobChoicePtr outputKind = createKnob<KnobChoice>(tr("Output Kind"));
     outputKind->setName(kUSDRenderParamOutputKind);
     outputKind->setHintToolTip(tr("What the node outputs. Image is the flat render. Deep is every surface a camera ray meets, "
                                   "as the samples of a deep image: the colour and alpha of each, with the selected AOVs as "

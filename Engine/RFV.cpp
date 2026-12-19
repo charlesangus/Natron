@@ -539,7 +539,7 @@ canPromoteToProject(const KnobIPtr& knob,
     ProjectPtr project = app ? app->getProject() : ProjectPtr();
 
     if (!isNodeVariable(knob) || !isVariableKnobType(knob) || !isValidVariableName(knob->getName()) || !project) {
-        error = "Only a variable of a node's Variables group can be added to the project variables";
+        error = "Only a variable of a node's Local Variables or Global Variables group can be added to the project variables";
     } else {
         const std::string& name = knob->getName();
         KnobIPtr existing = project->getKnobByName(name);

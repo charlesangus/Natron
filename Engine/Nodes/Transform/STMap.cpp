@@ -184,8 +184,8 @@ STMap::getInputHint(int inputNb) const
 {
     switch (inputNb) {
     case kSTMapInputUV:
-        return tr("The map: for each output pixel, the normalized position in the Source format to read, in the channels "
-                  "U Channel and V Channel name, from any of its layers. It sets the output format.")
+        return tr("The map: for each output pixel, the normalized position in the Source format to read, in the channels named by "
+                  "Channel U and Channel V, from any of its layers. It sets the output format.")
             .toStdString();
     case kSTMapInputSource:
         return tr("The image to distort.").toStdString();
@@ -207,7 +207,7 @@ STMap::initializeKnobs()
 {
     KnobPagePtr page = createControlsPage();
 
-    KnobChannelSelectPtr channelU = createKnob<KnobChannelSelect>(tr("U Channel"));
+    KnobChannelSelectPtr channelU = createKnob<KnobChannelSelect>(tr("Channel U"));
     channelU->setName(kSTMapParamChannelU);
     channelU->setAnimationEnabled(false);
     channelU->setDefaultValue(channelU->encode(std::string(kNatronColorViewRGBA) + ".R"));
@@ -217,7 +217,7 @@ STMap::initializeKnobs()
     page->addKnob(channelU);
     _channelU = channelU;
 
-    KnobChannelSelectPtr channelV = createKnob<KnobChannelSelect>(tr("V Channel"));
+    KnobChannelSelectPtr channelV = createKnob<KnobChannelSelect>(tr("Channel V"));
     channelV->setName(kSTMapParamChannelV);
     channelV->setAnimationEnabled(false);
     channelV->setDefaultValue(channelV->encode(std::string(kNatronColorViewRGBA) + ".G"));
@@ -256,7 +256,7 @@ STMap::initializeKnobs()
     wrapOptions.push_back(ChoiceOption(kSTMapWrapRepeat, "Repeat", tr("The Source format repeats: U - floor(U).").toStdString()));
     wrapOptions.push_back(ChoiceOption(kSTMapWrapMirror, "Mirror", tr("The Source format repeats mirrored.").toStdString()));
 
-    KnobChoicePtr wrapU = createKnob<KnobChoice>(tr("U Wrap Mode"));
+    KnobChoicePtr wrapU = createKnob<KnobChoice>(tr("Wrap U"));
     wrapU->setName(kSTMapParamWrapU);
     wrapU->populateChoices(wrapOptions);
     wrapU->setDefaultValue(0);
@@ -265,7 +265,7 @@ STMap::initializeKnobs()
     page->addKnob(wrapU);
     _wrapU = wrapU;
 
-    KnobChoicePtr wrapV = createKnob<KnobChoice>(tr("V Wrap Mode"));
+    KnobChoicePtr wrapV = createKnob<KnobChoice>(tr("Wrap V"));
     wrapV->setName(kSTMapParamWrapV);
     wrapV->populateChoices(wrapOptions);
     wrapV->setDefaultValue(0);
@@ -289,7 +289,7 @@ STMap::initializeKnobs()
     KnobBoolPtr uvAlpha = createKnob<KnobBool>(tr("UV Alpha"));
     uvAlpha->setName(kSTMapParamUVAlpha);
     uvAlpha->setDefaultValue(true);
-    uvAlpha->setHintToolTip(tr("When checked, the alpha of the layer U Channel reads from marks where the map holds a "
+    uvAlpha->setHintToolTip(tr("When checked, the alpha of the layer Channel U reads from marks where the map holds a "
                                "position: output pixels where it is 0 or less are black. A layer without alpha counts as "
                                "opaque. Outside the UV input's region of definition the alpha counts as opaque when the "
                                "UV input is black outside, and holds its nearest edge pixel when it stretches."));

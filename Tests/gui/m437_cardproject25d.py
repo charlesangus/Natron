@@ -602,7 +602,7 @@ try:
         # projection frame from no key at all: Remove Keyframe takes frame 1's key off first.
         label = "roto-hold-toolbar-key"
         gt.section(label)
-        param(roto, "selectAllAction").trigger()
+        param(roto, "selectAll").trigger()
         QApplication.processEvents()
         remove_key = viewer_button("Remove Keyframe")
         add_key = viewer_button("Add Keyframe")

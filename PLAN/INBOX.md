@@ -3,6 +3,10 @@
 
 ### info — 2026-12-19 — natron-executor-5
 - refs: M324
+M324 - SplineWarp STMap And IDistort Outputs gate 3 (run 50536294381, 6b801bae82) passed after retries of two unrelated tests: `NatronUtilityGoldenTest.TexturedSubdivisionGpu` (failed after 122 s, passed on retry) and `USDComponentThumbnailTest.ASecondWriteThumbnailCancelsTheFirst` (failed in 57 ms, passed on retry). Same gate: gate 2 (run 50527323329) only failed the branch's own new test.
+
+### info — 2026-12-19 — natron-executor-5
+- refs: M324
 M324 - SplineWarp STMap And IDistort Outputs gate 1 (run 50519781382, ac676c3440): new `NativeSplineWarpOutputsTest` failed 3 cases (cubic STMap/IDistort rebuilds over a guessed tolerance; impulse exact; Black-crop expectations). Fixer on it; branch-only, not on main.
 
 ### info — 2026-12-19 — natron-executor-5

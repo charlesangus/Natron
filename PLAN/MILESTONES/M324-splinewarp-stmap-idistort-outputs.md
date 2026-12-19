@@ -29,13 +29,13 @@ Let SplineWarp output its warp as data ready to drive an STMap and an IDistort: 
 
 ## Phase 324.1: CPU data layers
 
-- [ ] M324.P1.T1 — Declare the Output UV and Output Vector knobs and their produced planes
+- [x] M324.P1.T1 — Declare the Output UV and Output Vector knobs and their produced planes
   - files: Engine/Nodes/Transform/SplineWarp/SplineWarp.{h,cpp}
   - approach: Add `kSplineWarpParamOutputUV` and `kSplineWarpParamOutputVector` (default off, not animated) on the Warp page next to `outputMask`, each followed by a layer selector (`outputUVLayer`, `outputVectorLayer`) built the way other native nodes offer an output-layer choice with custom layers (find the existing pattern; reuse it, don't invent a new widget). The selector is greyed out while its bool is off. Register the default layers with `project->addLayer` the way `registerOutputMaskLayer` does. Extend `addProducedPlanes`, `canOfferInverseWarp` and `isOpIdentity`, and add an `isDataPlane()` helper. Mark both planes all-channels in `addProducedPlanesChannels`. Labels are the readable script names. Tooltips name no other software.
   - verify: SplineWarpKnobs_Test checks that the knobs exist, a custom layer picked in a selector is the produced plane, the layers appear in the produced planes only when their knob is on, folding is refused while either is on, and isOpIdentity is false.
   - size: M
 
-- [ ] M324.P1.T2 — Write the data planes in renderOp
+- [x] M324.P1.T2 — Write the data planes in renderOp
   - files: Engine/Nodes/Transform/SplineWarp/SplineWarp.cpp, Tests/Native/NativeSplineWarpOutputs_Test.cpp (new), Tests/Native/goldens/
   - approach: Add a data-plane branch in the `Plane` loop (around :2475) that reads no Source. Per pixel: field `getRow`, then `scaleRowByMap`, then the crop. Leave out the chain and the concatenated matrix. UV: U = (sx − F.x1)/F.w, V = (sy − F.y1)/F.h, where F is the Source format in pixels at render scale (its region of definition when there is no format), as `STMap::getSourceDomain`; B = 0; A = 0 where the crop sends the pixel outside under Black, otherwise 1. Vector: X = (sx − (x+0.5))/s.x, Y = (sy − (y+0.5))/s.y, in full-resolution pixels. Motion blur: average the coordinates over the sub-frames. Skip mask and mix.
   - verify: NativeSplineWarpOutputs_Test, with goldens as ≤256 px half-float crops: STMap(Source, UV layer) against the SplineWarp rgba, and IDistort(Source, Vector layer) likewise, exact for impulse and within resampling tolerance for cubic, on both solvers; Amount 0.5, Invert, a Map of 0.5, mip 1 (layer values do not depend on scale), and a Black-crop pixel whose A is 0; motion blur against hand-averaged coordinates.
@@ -73,3 +73,4 @@ Let SplineWarp output its warp as data ready to drive an STMap and an IDistort: 
   - `outputMask` is the precedent for a produced layer: `addProducedPlanes` (:1457-1466), blocks folding (:2025-2028) and identity (:2357-2359).
 - 2026-12-19 — **User answers (user, AskUserQuestion):** two opt-in bools, each with a layer selector for a custom channel layer ("As 1 but with layer selector for custom channel layer selection"); default own layers, not the motion layers; backward vectors only; motion blur averages the coordinates over the shutter. Mask/mix ignored on data layers and Black crop unsupported for IDistort stay as planner defaults (documented).
 - 2026-12-19 — **STMap gates on any 4-channel UV layer (user, AskUserQuestion: "Fix STMap").** STMap's UV Alpha only gated when Channel U read the colour layer (STMap.cpp ~423, `used.layer.isColorLayer()`), contrary to its tooltip, so the SplineWarpUV layer's A was ignored and the Black crop could not round-trip. STMap's UV Alpha now reads the alpha of whatever layer Channel U reads when that layer has 4 channels. The earlier Decisions note citing STMap.cpp:430 misread this.
+- 2026-12-19 — Phase 324.1 done: ac676c3440, b78f30adfa, 6b801bae82 on milestone/m324-splinewarp-stmap-idistort-outputs; gate 3 (run 50536294381) 1491/1491 with two retry flakes (NatronUtilityGoldenTest.TexturedSubdivisionGpu, USDComponentThumbnailTest.ASecondWriteThumbnailCancelsTheFirst).

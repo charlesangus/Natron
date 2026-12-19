@@ -61,7 +61,7 @@ A USDMaterialSettings node authors renderer material settings as `config:moonray
   - approach: use MoonRayShaderTestUtils.h / MoonRayTestProcesses.h, low sample counts, and mean-difference thresholds (no goldens, so no LFS). Casts Caustics on vs off changes the floor region under the sphere. Swapping priorities 1/2 between the overlapping spheres changes the overlap region. A parameterised case (INSTANTIATE_TEST_CASE_P) sets each of the 9 settings away from its default on the translated material and expects no rejection for it. Casts Caustics on a DwaLayerMaterial-terminated material reaches its base materials, with no rejection.
   - verify: passes at the gate; failures counted with grep FAILED
   - size: L
-- [ ] M948.P3.T3 — Cycles render tests
+- [x] M948.P3.T3 — Cycles render tests
   - files: Tests/Scene/USDRenderCyclesMaterialSettings_Test.cpp (new)
   - approach: through the node, each of the 8 settings on the MaterialX material and on the native material renders with no setting rejection. Displacement Method True vs Bump changes the render of the translated material. Disabling the setting restores the default render.
   - verify: passes at the gate
@@ -82,3 +82,4 @@ A USDMaterialSettings node authors renderer material settings as `config:moonray
 - 2026-12-19 — (user) Geometry-level renderer settings (ray visibility, side type, mesh resolution and the like) become a second F26 member before the next F26 UAT round. Filed to the inbox, not part of this milestone.
 - 2026-12-19 — MoonRay material classes in moonray.json number 23, not 22. `dwaBaseOnly` means "not on every material class" (HairDiffuseMaterial has casts_caustics too), so the filter checks the class it reaches. MoonRay `priority` (0–10) and `normal_AA_dial` (0–2) slider ranges are display ranges only, since the manifest has no range data.
 - 2026-12-19 — Override toggles follow the existing `AuthoredKnobSet` convention (`<scriptName>Authored`, as in USDEditPrim and USDConfigureLayer), not `...Enable`. Editing a value turns its toggle on. Node label `USDMaterialSettings`, like the other USD nodes.
+- 2026-12-19 — The MaterialX Cycles backend defaults `displacement_method` to `true` when nothing is authored (`MtlxCyclesBackend.cpp:580`), while Cycles' own default (the table's) is `bump`. The effective default therefore differs for translated MaterialX materials. Check this at review: the node's Displacement Method default and docs must not mislead.

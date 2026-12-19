@@ -1,6 +1,10 @@
 ## Pending
 
 
+### info — 2026-12-19 — natron-executor-5
+- refs: F25
+F25 - Overlay Flow gate 6 (run 50457699216, da299b323c, after merging main's M308 - Knob Label Cleanup): GUI `m434_interact_parity.py` ramp scene failed because M308 renamed Ramp's point labels to "Point0"/"Point1" and the reference still showed "Point 0"/"Point 1". main has the same stale reference until F25 lands (re-recorded in d4c82603ae). GUI `m148_splinewarp.py` "the slid correspondence changes the warp" failed once with no cause found in code (passed before the merge and in M308's own gate); the check now polls for the re-render. If it fails again, it's a real warp/viewer refresh bug.
+
 ### info — 2026-12-18 — natron-executor-5
 - refs: M491
 M491 - Extra Input Picker gate 1 (run 50430366020, eb35f82996): `NatronUtilityRasterPart4` failed and passed on retry (flake). Also: `Tests/gui/classic_graph_shift_drop.py` and `Tests/gui/port_graph_util.py` still build `QMouseEvent` with the deprecated PySide6 overload; any script that checks for Python errors fails on the DeprecationWarning (connection_cycle.py did). Move them to the local+global-position constructor.

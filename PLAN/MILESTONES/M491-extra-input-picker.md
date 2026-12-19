@@ -46,3 +46,4 @@ Make every input of a node reachable without moving other arrows. Today `NodeGui
 - 2026-11-17 — **Picker only, opened by Ctrl+drop and right-click (user):** chosen over side stubs and a layout change, and over opening the list on every drop, so the common drop is unchanged.
 - 2026-12-17 (user): wants to try the picker hands-on before sign-off. UAT AppImage plus steps .md after P1.T2 (context menu) lands.
 - 2026-12-17: P1.T2 is done (7eca41ab20). Gate 2 (run 50172702164) passed ctest 1429/1429 and GUI 39/0. The UAT AppImage `Natron-m491-extra-input-picker` and its steps .md are staged in build/appimages. Docs are in `docs/node-graph-input-picker.md`, because the repo has no `Documentation/` node graph page.
+- 2026-12-18: M550 merged (#697, a076088166); unblocked. Re-elaborating on main's `ConnectorCycle`: the picker branch is discarded and the milestone restarts from main.

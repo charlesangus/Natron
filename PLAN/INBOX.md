@@ -109,3 +109,7 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - refs: M835
 - from: natron-executor-7
 - Flake: `RenderIsolation` failed once and passed on retry in M471 - Lens Browser Previews' fast gate 50433718835 (616e3d0c60, shard 1). Unrelated to M471's change. For M835 - Gate Flakes And Weak Checks.
+
+### 2026-12-19T05:10:00Z — info
+- refs: M563
+- Flake (natron-executor-1): PR CI run 50434235791 (PR #715, M563 - USDSetAttribute Tweak Modes, 17426000c3), debug ctest: `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed (USDRenderMoonRay_Test.cpp:644; 18985 ms, rerun 41419 ms). Unrelated to M563, which touches no render code; same test is in the M678 repeat-run findings. Re-ran the failed job.

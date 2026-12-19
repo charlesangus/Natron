@@ -386,12 +386,6 @@ public:
     /// Mt-Safe actions cache
     ActionsCachePtr actionsCache;
 
-#if NATRON_ENABLE_TRIMAP
-    struct ImageReservationStripes;
-    static ImageReservationStripes& imageReservationStripes();
-    static ImageBeingRenderedPtr acquireImageBeingRendered(const ImagePtr& img);
-#endif
-
     ///A cache for components available
     std::list<KnobIWPtr> overlaySlaves;
     bool runningClipPreferences; //only used on main thread
@@ -446,21 +440,6 @@ public:
     void runChangedParamCallback(KnobI* k, bool userEdited, const std::string & callback);
 
     void setDuringInteractAction(bool b);
-
-#if NATRON_ENABLE_TRIMAP
-    /**
-     * @brief Marks, on every image of imgs, the union of what is left to render in roi across all of them,
-     * and returns it in restToRender as non-overlapping rectangles. renderedElsewhere is set if any image has a portion of
-     * roi being rendered by another thread. Each image must later be passed to unmarkImageAsBeingRendered with restToRender.
-     **/
-    void markImagesAsBeingRendered(const std::vector<ImagePtr>& imgs, const RectI& roi, std::list<RectI>* restToRender, bool* renderedElsewhere);
-
-    /// False if roi could not be completed; retracted then tells whether a render was retracted from the cache.
-    bool waitForImageBeingRenderedElsewhere(const RectI& roi, const ImagePtr& img, bool* retracted);
-
-    /// keepPixels leaves the rects marked rendered for the image's holders while waiters still see a failure.
-    void unmarkImageAsBeingRendered(const ImagePtr& img, const std::list<RectI>& rects, bool renderFailed, bool retracted, bool keepPixels);
-#endif
 
     /**
      * @brief This function sets on the thread storage given in parameter all the arguments which

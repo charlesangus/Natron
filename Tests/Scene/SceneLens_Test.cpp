@@ -734,7 +734,7 @@ TEST_F(SceneLensTest, AuthoringOverAnInputKeepsItsLensesFirstAndLeavesTheCameraA
     root->SetSubLayerPaths({ layer->GetIdentifier(), input->GetRootLayer()->GetIdentifier() });
     const PXR_NS::UsdStageRefPtr composed = PXR_NS::UsdStage::Open(root);
     ASSERT_TRUE(composed != nullptr);
-    EXPECT_TRUE(PXR_NS::UsdGeomCamera(composed->GetPrimAtPath(kCamera)));
+    EXPECT_TRUE(static_cast<bool>(PXR_NS::UsdGeomCamera(composed->GetPrimAtPath(kCamera))));
     const std::vector<std::string> expected = { "/World/cam/plate", "/World/cam/lens" };
     EXPECT_EQ(expected, candidateNames(composed, "/World/cam"));
 

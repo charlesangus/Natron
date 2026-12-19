@@ -78,10 +78,28 @@ const RectI kWideExtent(-8, -8, kParitySourceWidth + 8, kParitySourceHeight + 8)
 
 const char* const kFilters[] = { "impulse", "cubic" };
 
-// SplineWarp sizes a cubic's footprint from its field's exact Jacobian, STMap and IDistort from
-// the coordinates of neighbouring pixels, so the two filters differ slightly where the warp
-// squeezes.
+// A cubic widens its footprint per source axis by max(1, the norm of that row of the Jacobian).
+// SplineWarp takes its field's exact Jacobian, STMap and IDistort the central differences of
+// neighbouring pixels' coordinates, so where the warp squeezes the two footprints differ and so do
+// the results, while where it does not both read the same unwidened kernel at the same point. The
+// impulse rebuilds already prove the positions exact; the cubic ones check the two regimes apart.
 const double kCubicTolerance = 2e-3;
+
+// Differenced kernel scales up to this are 1 up to the float rounding of the layers.
+const double kUnwidenedScale = 1. + 1e-4;
+
+// A differenced Jacobian is the mean of the exact one over two pixels, so it can hide a squeeze
+// next to a stretch; requiring every one within this many pixels unwidened rules that out.
+const int kUnwidenedRadius = 2;
+
+// A cubic's weights are non-negative, so wherever its footprint lies, the result stays within the
+// range of the Source pixels it reads, up to float rounding.
+const double kRangeTolerance = 1e-5;
+
+// Fewer displaced pixels than this where the footprints agree, over all the cubic cases of a test,
+// would leave the tight comparison testing little beyond the identity. Invert may squeeze across
+// nearly all it moves, so the floor is not per case.
+const std::size_t kMinUnwidenedMoved = 200;
 
 // Coordinates written as floats and read back agree to well under this.
 const double kCoordTolerance = 1e-4;
@@ -202,6 +220,137 @@ samplesInside(const RenderedPlane& vectors,
     const double sy = y + 0.5 + v[1];
 
     return (sx >= margin) && (sx <= kParitySourceWidth - margin) && (sy >= margin) && (sy <= kParitySourceHeight - margin);
+}
+
+// The kernel scale STMap and IDistort give the full-resolution pixel (x, y), whose four neighbours
+// are in the frame: the larger of max(1, the norm of each row of the central differences of the
+// coordinates its vector layer holds).
+double
+differencedKernelScale(const RenderedPlane& vectors,
+                       int x,
+                       int y)
+{
+    const auto coord = [&vectors](int px, int py, int axis) {
+        return ((axis == 0) ? px : py) + 0.5 + (double)pixelAt(vectors, px, py)[axis];
+    };
+    double scale = 1.;
+
+    for (int axis = 0; axis < 2; ++axis) {
+        const double alongX = (coord(x + 1, y, axis) - coord(x - 1, y, axis)) / 2.;
+        const double alongY = (coord(x, y + 1, axis) - coord(x, y - 1, axis)) / 2.;
+        scale = std::max(scale, std::hypot(alongX, alongY));
+    }
+
+    return scale;
+}
+
+// The largest differenced kernel scale of the pixels within radius of (x, y) that have their four
+// neighbours in the frame.
+double
+largestKernelScaleNear(const RenderedPlane& vectors,
+                       int x,
+                       int y,
+                       int radius)
+{
+    double scale = 1.;
+
+    for (int j = std::max(y - radius, kFrame.y1 + 1); j <= std::min(y + radius, kFrame.y2 - 2); ++j) {
+        for (int i = std::max(x - radius, kFrame.x1 + 1); i <= std::min(x + radius, kFrame.x2 - 2); ++i) {
+            scale = std::max(scale, differencedKernelScale(vectors, i, j));
+        }
+    }
+
+    return scale;
+}
+
+// Whether every channel of value lies within the range of the frame's Source pixels at most
+// radius from the one holding (sx, sy), widened by tolerance.
+bool
+withinSourceRange(const RenderedPlane& source,
+                  double sx,
+                  double sy,
+                  int radius,
+                  const float* value,
+                  double tolerance)
+{
+    const int cx = (int)std::floor(sx);
+    const int cy = (int)std::floor(sy);
+    double lowest[4] = { HUGE_VAL, HUGE_VAL, HUGE_VAL, HUGE_VAL };
+    double highest[4] = { -HUGE_VAL, -HUGE_VAL, -HUGE_VAL, -HUGE_VAL };
+
+    for (int j = std::max(cy - radius, kFrame.y1); j <= std::min(cy + radius, kFrame.y2 - 1); ++j) {
+        for (int i = std::max(cx - radius, kFrame.x1); i <= std::min(cx + radius, kFrame.x2 - 1); ++i) {
+            const float* p = pixelAt(source, i, j);
+            for (int c = 0; c < 4; ++c) {
+                lowest[c] = std::min(lowest[c], (double)p[c]);
+                highest[c] = std::max(highest[c], (double)p[c]);
+            }
+        }
+    }
+    for (int c = 0; c < 4; ++c) {
+        if (!((value[c] >= lowest[c] - tolerance) && (value[c] <= highest[c] + tolerance))) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// Checks a cubic rebuild of warped away from the frame's edges, where the filters' edge handling
+// differs. Where no differenced kernel scale nearby widens, both filters read the same kernel at
+// the same point and agree to kCubicTolerance; elsewhere the footprints differ and the rebuild
+// need only stay within the Source pixels its footprint can reach. Returns how many displaced
+// pixels the tight comparison covered.
+std::size_t
+expectCubicRebuild(const RenderedPlane& warped,
+                   const RenderedPlane& rebuilt,
+                   const RenderedPlane& vectors,
+                   const RenderedPlane& source,
+                   const std::string& what)
+{
+    std::size_t unwidenedMoved = 0;
+    std::size_t unwidenedWrong = 0;
+    std::size_t outOfRange = 0;
+
+    for (int y = kFrame.y1 + 2; y < kFrame.y2 - 2; ++y) {
+        for (int x = kFrame.x1 + 2; x < kFrame.x2 - 2; ++x) {
+            if (!samplesInside(vectors, x, y, 3.)) {
+                continue;
+            }
+            const float* v = pixelAt(vectors, x, y);
+            const float* want = pixelAt(warped, x, y);
+            const float* got = pixelAt(rebuilt, x, y);
+            const double scale = largestKernelScaleNear(vectors, x, y, kUnwidenedRadius);
+            if (scale <= kUnwidenedScale) {
+                if ((std::abs(v[0]) > 0.5) || (std::abs(v[1]) > 0.5)) {
+                    ++unwidenedMoved;
+                }
+                for (int c = 0; c < 4; ++c) {
+                    if (!(std::abs((double)want[c] - (double)got[c]) <= kCubicTolerance)) {
+                        if (unwidenedWrong == 0) {
+                            ADD_FAILURE() << what << ": unwidened, first mismatch at (" << x << ", " << y << ") channel " << c << ": " << got[c] << " expected " << want[c];
+                        }
+                        ++unwidenedWrong;
+                        break;
+                    }
+                }
+                continue;
+            }
+            // The exact Jacobian may widen past the differenced one: twice its scale, plus a pixel
+            // for the kernel's own reach, bounds either footprint.
+            const int radius = (int)std::ceil(2. * scale) + 1;
+            if (!withinSourceRange(source, x + 0.5 + v[0], y + 0.5 + v[1], radius, got, kRangeTolerance)) {
+                if (outOfRange == 0) {
+                    ADD_FAILURE() << what << ": widened, (" << x << ", " << y << ") reads outside the Source within " << radius << " pixels of its position";
+                }
+                ++outOfRange;
+            }
+        }
+    }
+    EXPECT_EQ(0u, unwidenedWrong) << what;
+    EXPECT_EQ(0u, outOfRange) << what;
+
+    return unwidenedMoved;
 }
 
 double
@@ -502,6 +651,9 @@ TEST_F(NativeSplineWarpOutputsTest, STMapOfTheUVLayerRebuildsTheWarp)
 {
     NodePtr source = makeSource();
     ASSERT_TRUE(source != nullptr);
+    RenderedPlane sourcePixels;
+    ASSERT_TRUE(renderRGBA(source, kFrame, &sourcePixels));
+    std::size_t unwidenedMoved = 0;
 
     for (int solver = 0; solver < 2; ++solver) {
         for (const char* filter : kFilters) {
@@ -519,23 +671,24 @@ TEST_F(NativeSplineWarpOutputsTest, STMapOfTheUVLayerRebuildsTheWarp)
                 ASSERT_TRUE(renderLayer(warp, kTime, 0, kFrame, vectorLayer(), &vectors)) << what;
                 EXPECT_GT(maxAbsVector(vectors), 0.5) << what << ": the warp moved nothing";
 
-                std::function<bool(int, int)> keep = [](int, int) { return true; };
-                if (!impulse) {
-                    // Away from the format's edges, where the filters' edge handling differs.
-                    keep = [&vectors](int x, int y) {
-                        return (x >= 2) && (x < kParitySourceWidth - 2) && (y >= 2) && (y < kParitySourceHeight - 2) && samplesInside(vectors, x, y, 3.);
-                    };
+                if (impulse) {
+                    EXPECT_EQ(0u, countMismatches(warped, rebuilt, kFrame, 0., [](int, int) { return true; }, what)) << what;
+                } else {
+                    unwidenedMoved += expectCubicRebuild(warped, rebuilt, vectors, sourcePixels, what);
                 }
-                EXPECT_EQ(0u, countMismatches(warped, rebuilt, kFrame, impulse ? 0. : kCubicTolerance, keep, what)) << what;
             }
         }
     }
+    EXPECT_GE(unwidenedMoved, kMinUnwidenedMoved) << "too few moved pixels where the footprints agree";
 }
 
 TEST_F(NativeSplineWarpOutputsTest, IDistortOfTheVectorLayerRebuildsTheWarp)
 {
     NodePtr source = makeSource();
     ASSERT_TRUE(source != nullptr);
+    RenderedPlane sourcePixels;
+    ASSERT_TRUE(renderRGBA(source, kFrame, &sourcePixels));
+    std::size_t unwidenedMoved = 0;
 
     for (int solver = 0; solver < 2; ++solver) {
         for (const char* filter : kFilters) {
@@ -553,17 +706,17 @@ TEST_F(NativeSplineWarpOutputsTest, IDistortOfTheVectorLayerRebuildsTheWarp)
                 ASSERT_TRUE(renderLayer(warp, kTime, 0, kFrame, vectorLayer(), &vectors)) << what;
                 EXPECT_GT(maxAbsVector(vectors), 0.5) << what << ": the warp moved nothing";
 
-                // IDistort has no alpha to black out what the crop leaves outside the format.
-                std::function<bool(int, int)> keep = [&vectors](int x, int y) { return samplesInside(vectors, x, y, 0.); };
-                if (!impulse) {
-                    keep = [&vectors](int x, int y) {
-                        return (x >= 2) && (x < kParitySourceWidth - 2) && (y >= 2) && (y < kParitySourceHeight - 2) && samplesInside(vectors, x, y, 3.);
-                    };
+                if (impulse) {
+                    // IDistort has no alpha to black out what the crop leaves outside the format.
+                    const std::function<bool(int, int)> keep = [&vectors](int x, int y) { return samplesInside(vectors, x, y, 0.); };
+                    EXPECT_EQ(0u, countMismatches(warped, rebuilt, kFrame, 0., keep, what)) << what;
+                } else {
+                    unwidenedMoved += expectCubicRebuild(warped, rebuilt, vectors, sourcePixels, what);
                 }
-                EXPECT_EQ(0u, countMismatches(warped, rebuilt, kFrame, impulse ? 0. : kCubicTolerance, keep, what)) << what;
             }
         }
     }
+    EXPECT_GE(unwidenedMoved, kMinUnwidenedMoved) << "too few moved pixels where the footprints agree";
 }
 
 // The layers hold the same positions at every scale, so the rebuild holds at a reduced one too.
@@ -591,7 +744,8 @@ TEST_F(NativeSplineWarpOutputsTest, RebuildsHoldAtMipmapLevelOne)
 }
 
 // Under the Black edge mode a pixel Crop To Format sends outside the format has A = 0, and keeps
-// the coordinate it would have sampled; an STMap reading that alpha blacks it out as the warp does.
+// the coordinate it would have sampled, while the warp renders it black. The Source reaches past
+// the format's left edge, so only the crop blacks those pixels.
 TEST_F(NativeSplineWarpOutputsTest, BlackCropPixelHasZeroAlpha)
 {
     NodePtr source = makeSource();
@@ -601,6 +755,9 @@ TEST_F(NativeSplineWarpOutputsTest, BlackCropPixelHasZeroAlpha)
     NodePtr warp = makeWarp(source, "impulse");
     ASSERT_TRUE(warp != nullptr);
     ASSERT_TRUE(setKnobValues(warp, kEdgeModeParam, { (double)(int)EdgeModeChoice::Black }));
+    // With the format's boundary the warp would fade to nothing at the format's edge, where the
+    // crop acts; without it the link translates every pixel.
+    ASSERT_TRUE(setKnobValues(warp, kSplineWarpParamBoundaryBBox, { 0. }));
     ASSERT_TRUE(linkQuad(contextOf(warp), 20., 15., 16., 3., 0.) != nullptr);
 
     RenderedPlane uv, warped;
@@ -619,11 +776,22 @@ TEST_F(NativeSplineWarpOutputsTest, BlackCropPixelHasZeroAlpha)
     }
     EXPECT_EQ(1.f, pixelAt(uv, 32, 24)[3]);
 
+    // STMap gates on the alpha of the colour layer only, which the data layers never are, so it
+    // cannot black the cropped pixels. Its output also spans the UV input's format, past the
+    // warp's region of definition, where the rendered layer is 0 and A with it.
     NodePtr stmap = makeSTMap(source, warp, "impulse");
     ASSERT_TRUE(stmap != nullptr);
     RenderedPlane rebuilt;
     ASSERT_TRUE(renderRGBA(stmap, kFrame, &rebuilt));
-    EXPECT_EQ(0u, countMismatches(warped, rebuilt, kFrame, 0., [](int, int) { return true; }, "Black crop"));
+    std::size_t opaque = 0;
+    const std::function<bool(int, int)> keep = [&uv, &opaque](int x, int y) {
+        const bool kept = pixelAt(uv, x, y)[3] == 1.f;
+        opaque += kept ? 1 : 0;
+
+        return kept;
+    };
+    EXPECT_EQ(0u, countMismatches(warped, rebuilt, kFrame, 0., keep, "Black crop"));
+    EXPECT_GT(opaque, (std::size_t)kFrame.area() / 2);
 }
 
 // Motion blur averages the coordinates over the shutter's sub-frames: the layers equal the mean

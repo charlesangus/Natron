@@ -130,8 +130,7 @@ namespace {
 
         const PXR_NS::UsdGeomCamera geomCamera(prim);
         SceneLens::ParamValues params;
-        if (!SceneLens::modelParams(sample, geomCamera, time, frame, &params, &error)
-            || !SceneLens::buildModel(sample, geomCamera, time, frame, &resolved->model, &error)) {
+        if (!SceneLens::buildModel(sample, geomCamera, time, frame, &resolved->model, &error, &params)) {
             fail(error, resolved);
 
             return;

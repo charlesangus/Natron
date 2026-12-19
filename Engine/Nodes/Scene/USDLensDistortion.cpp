@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "Engine/AppInstance.h"
@@ -40,6 +41,7 @@
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/Nodes/Transform/LensDistortion.h"
+#include "Engine/PythonUndoCommands.h"
 #include "Engine/UndoRecorder.h"
 
 NATRON_NAMESPACE_ENTER
@@ -112,6 +114,7 @@ USDLensDistortion::initializeKnobs()
     sourceNode->setHintToolTip(tr("The LensDistortion node of this group to copy the lens from."));
     sourceNode->setAnimationEnabled(false);
     sourceNode->setEvaluateOnChange(false);
+    sourceNode->setHashExempt(true);
     page->addKnob(sourceNode);
     _sourceNode = sourceNode;
 
@@ -190,18 +193,25 @@ USDLensDistortion::copyFromSourceNode()
     }
 
     UndoStepGuard step(getApp(), tr("Copy From Lens Distortion").toStdString());
-    beginChanges();
     KnobChoicePtr model = _lens.model.lock();
-    if (model) {
-        model->setValueFromID(sourceModel->getActiveEntry().id, 0);
-    }
+    std::vector<std::tuple<KnobDoublePtr, KnobDoublePtr, int>> copies;
     for (const LensModelParams::ParamDef& def : LensModelParams::paramDefs()) {
         KnobDoublePtr dst = _lens.params[def.param].lock();
         KnobDoublePtr src = std::dynamic_pointer_cast<KnobDouble>(source->getKnobByName(def.name));
-        if (!dst || !src) {
-            continue;
+        if (dst && src) {
+            copies.emplace_back(dst, src, std::min(def.dimensions, std::min(dst->getDimension(), src->getDimension())));
         }
-        for (int d = 0; d < std::min(def.dimensions, std::min(dst->getDimension(), src->getDimension())); ++d) {
+    }
+    recordKnobEdit(model);
+    for (const std::tuple<KnobDoublePtr, KnobDoublePtr, int>& copy : copies) {
+        recordKnobEdit(std::get<0>(copy));
+    }
+    beginChanges();
+    if (model) {
+        model->setValueFromID(sourceModel->getActiveEntry().id, 0);
+    }
+    for (const auto& [dst, src, dimensions] : copies) {
+        for (int d = 0; d < dimensions; ++d) {
             dst->cloneAndUpdateGui(src.get(), d, d);
         }
     }

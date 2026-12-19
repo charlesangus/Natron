@@ -157,15 +157,16 @@ bool modelParams(const LensSample& sample,
 
 /**
  * @brief The model of an active sample over @p frame, through LensModelParams::buildModel, from
- * modelParams(). Returns false, with *error set, when modelParams() does or the model is not
- * valid.
+ * modelParams(), which it also stores in @p params when that is not null. Returns false, with
+ * *error set, when modelParams() does or the model is not valid.
  **/
 bool buildModel(const LensSample& sample,
                 const PXR_NS::UsdGeomCamera& camera,
                 PXR_NS::UsdTimeCode time,
                 const LensModels::Frame& frame,
                 LensModels::Model* model,
-                std::string* error) WARN_UNUSED_RETURN;
+                std::string* error,
+                ParamValues* params = nullptr) WARN_UNUSED_RETURN;
 
 /// A rectangle in the lens pixels of a LensModels::Frame: x is not scaled by the pixel aspect.
 struct Bounds {

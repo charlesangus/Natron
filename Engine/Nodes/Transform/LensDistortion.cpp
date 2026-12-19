@@ -913,15 +913,15 @@ void
 LensDistortion::postSceneMessage(MessageTypeEnum type,
                                  const std::string& message)
 {
-    std::string posted;
-    {
-        std::lock_guard<std::mutex> lock(_sceneMessageLock);
-        if (message == _postedSceneMessage) {
-            return;
-        }
-        posted.swap(_postedSceneMessage);
-        _postedSceneMessage = message;
+    // Held through the node update too: concurrent frames would otherwise post in another order
+    // than they recorded, leaving shown a message the record no longer names.
+    std::lock_guard<std::mutex> lock(_sceneMessageLock);
+    if (message == _postedSceneMessage) {
+        return;
     }
+    std::string posted;
+    posted.swap(_postedSceneMessage);
+    _postedSceneMessage = message;
     NodePtr node = getNode();
     // Only the message posted here is withdrawn; another one stays the user's to read.
     if (!posted.empty() && node) {

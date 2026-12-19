@@ -446,11 +446,15 @@ buildModel(const LensSample& sample,
            PXR_NS::UsdTimeCode time,
            const LensModels::Frame& frame,
            LensModels::Model* model,
-           std::string* error)
+           std::string* error,
+           ParamValues* paramsOut)
 {
     ParamValues params;
     if (!modelParams(sample, camera, time, frame, &params, error)) {
         return false;
+    }
+    if (paramsOut) {
+        *paramsOut = params;
     }
     *model = LensModelParams::buildModel(sample.model, frame, [&params](LensModelParams::Param param, int dimension) {
         return params[param][(dimension == 1) ? 1 : 0];

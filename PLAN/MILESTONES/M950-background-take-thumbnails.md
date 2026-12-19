@@ -36,7 +36,7 @@ This milestone makes takes generate their own thumbnails in the background, as a
 
 ## Phase 950.1: Background queue and scan
 
-- [ ] M950.P1.T1 — Catalog query for takes needing a thumbnail
+- [x] M950.P1.T1 — Catalog query for takes needing a thumbnail
   - files: Engine/Photo/PhotoCatalog.{h,cpp}, Tests/PhotoCatalog_Test.cpp
   - approach:
     - Add `PhotoCatalog::takesNeedingThumbnail(std::int64_t afterTakeId, int limit, std::vector<TakeThumbnailWork>* out)`. `TakeThumbnailWork` holds the image id, the take id and the take's latest version. It returns takes with no stored thumbnail at `PhotoThumbnailRenderer::kLongEdge`, ordered by take id, starting after the cursor.
@@ -47,7 +47,7 @@ This milestone makes takes generate their own thumbnails in the background, as a
     - A gtest (bundled old gtest: `INSTANTIATE_TEST_CASE_P` only, no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`) builds a catalog with several takes, stores a thumbnail for one, and checks the query returns the rest in order, honours the cursor and limit, and returns the take again after `setTakeLatestVersion(..., true)` dropped its thumbnail.
   - size: M
 
-- [ ] M950.P1.T2 — Background class in PhotoThumbnailRenderer
+- [x] M950.P1.T2 — Background class in PhotoThumbnailRenderer
   - files: Engine/Photo/PhotoThumbnailRenderer.{h,cpp}, Engine/Photo/PhotoThumbnailWorker.cpp, Tests/PhotoThumbnailRenderer_Test.cpp
   - approach:
     - Add `requestBackground(std::int64_t imageId, std::int64_t takeId)`, `setBackgroundEnabled(bool)` and `clearBackground()`, plus `backgroundQueued()` for the status line and tests.
@@ -60,7 +60,7 @@ This milestone makes takes generate their own thumbnails in the background, as a
     - Extend `PhotoThumbnailRenderer_Test.cpp` (same gtest rules): a visible request made while background requests wait is served first; with the option off background requests are ignored; `clearBackground` ends a running background job without emitting a failure and the next visible request still renders; the child's nice value is 19 (read from `/proc/<pid>/stat`); a busy check that turns true stops the child during a background job.
   - size: L
 
-- [ ] M950.P1.T3 — Model scan, save hook and status
+- [x] M950.P1.T3 — Model scan, save hook and status
   - files: Gui/PhotoLibraryModel.{h,cpp}, Engine/Photo/PhotoTakes.{h,cpp}, Gui/Gui20.cpp, Tests/PhotoLibraryModel_Test.cpp
   - approach:
     - In `PhotoLibraryModel`, add `startBackgroundScan()` and `stopBackgroundScan()`. The scan walks `takesNeedingThumbnail` in batches of 64 on a timer tick, feeding `requestBackground`, and pauses while `_loading` or `_thumbnailReadsHeld` (the same condition as `holdCatalog`).
@@ -73,7 +73,7 @@ This milestone makes takes generate their own thumbnails in the background, as a
 
 ## Phase 950.2: Option, menu and GUI check
 
-- [ ] M950.P2.T1 — Preferences knob and Library menu actions
+- [x] M950.P2.T1 — Preferences knob and Library menu actions
   - files: Engine/Settings.{h,cpp}, Gui/PhotoLibraryPanel.{h,cpp}, Gui/PhotoLibraryModel.{h,cpp}
   - approach:
     - Add the `photoBackgroundThumbnails` knob ("Photo Background Thumbnails", default on) on `_projectsPage` after `photoDefaultTemplate`, with a tooltip that says what runs, at what priority, and that it pauses while a viewer renders. Add `getPhotoBackgroundThumbnails()`. Settings are saved and restored through the same path as the neighbouring knobs.
@@ -85,7 +85,7 @@ This milestone makes takes generate their own thumbnails in the background, as a
     - Knob and action labels match the script names.
   - size: M
 
-- [ ] M950.P2.T2 — GUI script with screenshots
+- [x] M950.P2.T2 — GUI script with screenshots
   - files: new Tests/gui/photo_library_background_thumbnails.py (follows Tests/gui/photo_library_thumbnail_responsiveness.py and its guitest.py helpers)
   - approach:
     - Build a few dozen small JPEGs, each with its own take file, open a catalog and import them, with the grid not scrolled and the first rows only visible.
@@ -107,3 +107,5 @@ This milestone makes takes generate their own thumbnails in the background, as a
 
 - 2026-12-18 — Takes generate their Library thumbnails in the background on their own, as a low-priority process, for example one thread; it is a thumbnail/preview generation option and process, and it ships with F45 (user; `DECISIONS/2026-12-18-f45-uat-round-2.md`).
 - 2026-12-18 — The worker is the existing hidden NatronRenderer child, reniced, with the existing viewer-busy SIGSTOP hold as the yield rule (planner default, open to change at UAT).
+- 2026-12-19 — Two product gaps found by the GUI check and fixed here (ec99e267ee). Import now syncs the takes beside its images (`PhotoCatalog::syncFolderTakes`), so they get background thumbnails without a Rescan. Saving a take records its file mtime, so a Rescan no longer re-renders every Natron-saved take.
+- 2026-12-19 — Gate 50434264028 green: ctest 1428/1428 and 8 photo GUI scripts (background thumbnails 271/271; fill of 100 takes in 12.4 s, max UI gap 17 ms; the child is SIGSTOPped while a viewer renders).

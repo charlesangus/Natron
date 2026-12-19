@@ -114,19 +114,19 @@ Corrections to Scope:
 
 ## Phase 568.3: The node
 
-- [ ] M568.P3.T1 — USDRenderGeometrySettings class and knobs
+- [x] M568.P3.T1 — USDRenderGeometrySettings class and knobs
   - files: `Engine/Nodes/Scene/USDRenderGeometrySettings.{h,cpp}`, `Engine/Nodes/Scene/USDRenderGeometrySettings.reg.inc`
   - approach: a scene node on `AuthoredKnobSet`, like `USDSetAttribute`'s primvar path (`SceneNodeAuthoring::authorValue()`; constant interpolation through `UsdGeomPrimvarsAPI`). Knobs (labels equal the readable script names): Prim Pattern (`primPattern`); Subdivision group Dicing Rate (`dicingRate`), Max Subdivision Level (`maxSubdivisionLevel`), Mesh Resolution (`meshResolution`), Adaptive Error (`adaptiveError`); Visibility group Camera, Shadow, Diffuse, Glossy, Transmission, Volume Scatter (`visibleToCamera` ... ); Holdout (`holdout`); Shadow Catcher (`shadowCatcher`); Motion Blur (`motionBlur`); Cycles group Shadow Terminator Shading Offset, Shadow Terminator Geometry Offset, Caustics Caster, Caustics Receiver; MoonRay group Double Sided. A table maps each knob to its primvar names per delegate (from M568.P1.T1) and the node writes each mapped name. Tooltips say what each does and which delegates use it, and that Storm ignores them.
   - verify: gtest on an in-memory stage (the four dicing primvars included, as constant float or int primvars as M494 reads them) — each knob's authored toggle on writes exactly the mapped constant primvars with the right types; toggle off writes nothing; a parent setting is inherited by a child under `UsdGeomPrimvarsAPI::FindPrimvarWithInheritance`.
   - size: L
 
-- [ ] M568.P3.T2 — Docs, toolbar entry, icon
+- [x] M568.P3.T2 — Docs, toolbar entry, icon
   - files: `Engine/Nodes/Scene/docs/USDRenderGeometrySettings.md`, `Gui/Resources/Images/NativeNodes/USDRenderGeometrySettings.png`
   - approach: docs in the style of the other scene nodes: every knob with the delegates that use it (the Phase 1 table), inheritance, that Storm shows nothing; no reference-app names. Grouping `PLUGIN_GROUP_USD_Render` (M520), or `PLUGIN_GROUP_3D_USD` if M520 has not landed.
   - verify: the node shows in the submenu; the docs name every knob.
   - size: M
 
-- [ ] M568.P3.T3 — Params-to-knob audit
+- [x] M568.P3.T3 — Params-to-knob audit
   - files: this milestone file (a checked table)
   - approach: walk the Render Geometry Settings, Shadow Catcher and Background Plate control lists in Scope against the built knobs; each In control has a knob and a doc line.
   - verify: the table in the PR body maps every control.
@@ -164,3 +164,8 @@ Corrections to Scope:
   - Lights read `inputs:cycles:light:use_caustics`. The AOV `cycles:shadow_catcher` is offered.
   - The shadow-catcher matte is not offered as a separate AOV: once a catcher exists, Cycles already returns `color` from the matte pass, so the catcher is transparent there and its shadow is only in `cycles:shadow_catcher`, a multiplier where 1 means unshadowed.
   - The pin moved in pins-image.json (sha256 is of the GitHub archive), together with the manifest commit field.
+- 2026-12-19 — **P3 node** (a2e5b3bb7f):
+  - Knob script names are `camera`, `shadow`, `diffuse`, `glossy`, `transmission` and `volumeScatter` (not `visibleToCamera`), in the Render toolbar submenu, with no icon (USDMaterialSettings has none).
+  - Motion Blur off authors MoonRay `motion_blur_type` 0; on authors -1 ("best").
+  - Holdout is authored through a sibling `<material>_holdout` variant: it specializes the original and carries `config:moonray:holdout`, and the matched gprims are rebound to it. Unbound gprims share `/HoldoutMaterials/defaultMaterial_holdout`. A stronger ancestor binding or a collection binding can't be rebound and gets a warning.
+  - Double Sided is the three-value side_type menu.

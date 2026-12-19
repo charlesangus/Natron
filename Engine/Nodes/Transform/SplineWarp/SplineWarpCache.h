@@ -71,9 +71,7 @@ public:
                  const std::function<Value()>& compute,
                  const SplineWarpAbortProbe& aborted = SplineWarpAbortProbe())
     {
-        return get(key, std::function<bool(const Key&)>(), [&compute](const ValuePtr&) {
-            return compute();
-        }, aborted);
+        return get(key, std::function<bool(const Key&)>(), [&compute](const ValuePtr&) { return compute(); }, aborted);
     }
 
     /**

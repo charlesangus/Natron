@@ -769,8 +769,7 @@ SplineWarpFieldCache::get(const Key& key,
         }
         ++_solves;
 
-        return solve();
-    }, aborted);
+        return solve(); }, aborted);
 }
 
 SplineWarpFieldConstPtr
@@ -792,9 +791,7 @@ SplineWarpFieldCache::get(U64 warpHash,
     key.resolution = fieldResolution;
     key.window = window;
 
-    return get(key, [&]() {
-        return SplineWarpField(map, boundaries, window, scaleX, scaleY, fieldResolution, aborted);
-    }, aborted);
+    return get(key, [&]() { return SplineWarpField(map, boundaries, window, scaleX, scaleY, fieldResolution, aborted); }, aborted);
 }
 
 SplineWarpFieldConstPtr
@@ -816,9 +813,7 @@ SplineWarpFieldCache::get(U64 warpHash,
     key.resolution = fieldResolution;
     key.window = window;
 
-    return get(key, [&]() {
-        return SplineWarpField(mesh, boundaries, window, scaleX, scaleY, fieldResolution, aborted);
-    }, aborted);
+    return get(key, [&]() { return SplineWarpField(mesh, boundaries, window, scaleX, scaleY, fieldResolution, aborted); }, aborted);
 }
 
 NATRON_NAMESPACE_EXIT

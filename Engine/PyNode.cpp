@@ -857,6 +857,9 @@ Effect::createParamWrapperForKnob(const KnobIPtr& knob)
         return new ButtonParam(isButton);
     } else if (isSep) {
         return new SeparatorParam(isSep);
+    } else if (std::dynamic_pointer_cast<KnobLensDiagram>(knob)) {
+        // A display with no value: the base wrapper still gives scripts its label and visibility.
+        return new Param(knob);
     }
 
     return NULL;

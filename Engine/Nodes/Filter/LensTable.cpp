@@ -1458,6 +1458,233 @@ namespace LensTrace {
         k->shift = bx / rThinMm;
     }
 
+    namespace {
+
+        // A build up to its sensor plane, which LensTable::focus() shares so that a lens diagram's
+        // sensor is exactly the render's.
+        struct FocusedBuild {
+            LensTableParams p;
+            bool aniso = false;
+            std::vector<double> wavelengths;
+            Optics::Prescription work;
+            double squeeze = 1.;
+            double widestF = 1.;
+            double fNumber = 2.8;
+            double stopR = 0.;
+            double frontSemi = 0.;
+            std::vector<Optics::SurfaceLayout> layout;
+            double lastZ = 0.;
+            std::shared_ptr<const Optics::TraceSystem> shared;
+            double zEP = 0.;
+            double S = 0.;
+            double zBest = 0.;
+        };
+
+        bool
+        focusBuild(const Optics::Prescription& lens,
+                   const Optics::GlassCatalogue& catalogue,
+                   const LensTableParams& params,
+                   FocusedBuild* out,
+                   std::string* error)
+        {
+            LensTableParams p = params;
+            if (p.terms.chromatic()) {
+                p.colour = true;
+            }
+            auto fail = [&](const std::string& m) {
+                if (error) {
+                    *error = m;
+                }
+                return false;
+            };
+            if (lens.surfaces.size() < 2) {
+                return fail("the lens has no surfaces");
+            }
+            const bool aniso = LensTable::anamorphic(lens);
+            const int stop = lens.stopIndex();
+            if (stop < 0) {
+                return fail("the lens has no aperture stop");
+            }
+            if (!(p.focalLengthMm > 0.)) {
+                return fail("the focal length must be positive");
+            }
+
+            Optics::Prescription design = lens;
+            if (!p.useAspheric) {
+                for (Optics::Surface& s : design.surfaces) {
+                    if (s.isAspheric()) {
+                        s.type = Optics::SurfaceType::Standard;
+                        s.conic = 0.;
+                        s.coefficients.clear();
+                    }
+                }
+            }
+            std::vector<double> wavelengths;
+            if (p.colour) {
+                wavelengths = { p.wavelengthNm[0], p.wavelengthNm[1], p.wavelengthNm[2] };
+            } else {
+                wavelengths = { p.wavelengthNm[1] };
+            }
+
+            // Focal length, entrance pupil and focus come from the paraxial trace at the green
+            // wavelength, so that focus and the traced green channel agree.
+            std::vector<double> greenIor;
+            {
+                const Optics::TraceSystem media(design, catalogue, p.glassVendor, p.abbeOffset, { p.wavelengthNm[1] });
+                for (size_t i = 0; i < design.surfaces.size(); ++i) {
+                    greenIor.push_back(media.ior((int)i, 0));
+                }
+            }
+            std::string why;
+            Optics::ParaxialFacts unitFacts;
+            if (!Optics::paraxialFacts(design, &unitFacts, &why, greenIor)) {
+                return fail(why);
+            }
+            if (!(unitFacts.effectiveFocalLength > 0.)) {
+                return fail("the lens does not focus parallel light (diverging, or bad data)");
+            }
+            Optics::Prescription work = scaled(design, p.focalLengthMm / unitFacts.effectiveFocalLength);
+            Optics::ParaxialFacts facts;
+            if (!Optics::paraxialFacts(work, &facts, &why, greenIor)) {
+                return fail(why);
+            }
+            const double maxStop = work.surfaces[stop].semiDiameter;
+            if (!(maxStop > 0.) || !(facts.entrancePupilSemiDiameter > 0.)) {
+                return fail("the aperture stop has no semi-diameter");
+            }
+
+            double squeeze = 1.;
+            if (aniso) {
+                if (!Optics::squeeze(work, &squeeze, &why, greenIor)) {
+                    return fail(why);
+                }
+                if (!(squeeze > 0.)) {
+                    return fail("the lens does not focus parallel light in x (diverging, or bad data)");
+                }
+            }
+
+            // Iris: entrance pupil radius f / 2N, mapped to the stop by the paraxial pupil ratio.
+            const double ratio = maxStop / facts.entrancePupilSemiDiameter;
+            double stopR = p.focalLengthMm / (2. * std::max(0.1, p.fNumber)) * ratio;
+            const double widestF = p.focalLengthMm / (2. * maxStop / ratio);
+            stopR = std::min(stopR, maxStop);
+            const double fNumber = p.focalLengthMm / (2. * stopR / ratio);
+            const double frontSemi = work.surfaces[0].semiDiameter;
+            work.surfaces[stop].semiDiameter = stopR;
+
+            const std::vector<Optics::SurfaceLayout> layout = work.layout();
+            const double lastZ = layout.back().vertexZ;
+            double maxSemi = 0.;
+            for (const Optics::Surface& s : work.surfaces) {
+                maxSemi = std::max(maxSemi, s.semiDiameter);
+            }
+            auto system = std::make_shared<Optics::TraceSystem>(work, catalogue, p.glassVendor, p.abbeOffset, wavelengths);
+            // Past any last-surface sag, so the trace never ends behind its own last hit; hits are
+            // projected back to the sensor plane along the exit ray.
+            system->setImagePlaneZ(lastZ + maxSemi + 1.);
+            const std::shared_ptr<const Optics::TraceSystem> shared = system;
+
+            Channel g;
+            g.system = shared;
+            g.wavelength = p.colour ? 1 : 0;
+            g.stopRadius = stopR;
+            const double zEP = facts.entrancePupilZ;
+
+            // Focus: the sensor where an axial point at the focus distance images in green.
+            const double S = std::max(p.focusDistanceMm, 1.01 * p.focalLengthMm);
+            double zBest = 0.;
+            {
+                const Vec3 o { 0., 0., zEP - S };
+                double zc = 0.;
+                if (!Optics::focusTo(work, S, &zc, &why, greenIor)) {
+                    return fail("cannot focus at that distance: " + why);
+                }
+                if (!std::isfinite(zc) || zc <= lastZ) {
+                    return fail("cannot focus at that distance");
+                }
+                // Best focus, not paraxial: a camera focuses on the sharpest image, which with spherical
+                // aberration sits in front of the paraxial focus. Golden section on the RMS spot of the
+                // axial point over the open stop, around the paraxial position.
+                auto spotRms = [&](double zs) {
+                    Channel t = g;
+                    t.sensorZ = zs;
+                    double sum = 0.;
+                    int n = 0;
+                    const int G = 24;
+                    const double rep = 1.25 * p.focalLengthMm / (2. * fNumber);
+                    for (int gy = 0; gy < G; ++gy) {
+                        for (int gx = 0; gx < G; ++gx) {
+                            const double fx = rep * (2. * (gx + 0.5) / G - 1.), fy = rep * (2. * (gy + 0.5) / G - 1.);
+                            SensorHit hit;
+                            if (!t.trace(o, normalised(Vec3 { fx, fy, zEP - o.z }), &hit) || hit.blocked || hit.stopX * hit.stopX + hit.stopY * hit.stopY > 1.) {
+                                continue;
+                            }
+                            sum += hit.position.x * hit.position.x + hit.position.y * hit.position.y;
+                            ++n;
+                        }
+                    }
+                    return n > 4 ? sum / n : std::numeric_limits<double>::infinity();
+                };
+                double lo = zc - 0.03 * (zc - lastZ + p.focalLengthMm * 0.2), hi = zc + 0.01 * p.focalLengthMm;
+                const double gr = 0.6180339887;
+                double x1 = hi - gr * (hi - lo), x2 = lo + gr * (hi - lo);
+                double f1 = spotRms(x1), f2 = spotRms(x2);
+                for (int it = 0; it < 40; ++it) {
+                    if (f1 < f2) {
+                        hi = x2;
+                        x2 = x1;
+                        f2 = f1;
+                        x1 = hi - gr * (hi - lo);
+                        f1 = spotRms(x1);
+                    } else {
+                        lo = x1;
+                        x1 = x2;
+                        f1 = f2;
+                        x2 = lo + gr * (hi - lo);
+                        f2 = spotRms(x2);
+                    }
+                }
+                zBest = std::isfinite(f1) ? 0.5 * (lo + hi) : zc;
+            }
+
+            out->p = p;
+            out->aniso = aniso;
+            out->wavelengths = wavelengths;
+            out->work = work;
+            out->squeeze = squeeze;
+            out->widestF = widestF;
+            out->fNumber = fNumber;
+            out->stopR = stopR;
+            out->frontSemi = frontSemi;
+            out->layout = layout;
+            out->lastZ = lastZ;
+            out->shared = shared;
+            out->zEP = zEP;
+            out->S = S;
+            out->zBest = zBest;
+
+            return true;
+        }
+
+    } // namespace
+
+    bool
+    LensTable::focus(const Optics::Prescription& lens,
+                     const Optics::GlassCatalogue& catalogue,
+                     const LensTableParams& params,
+                     LensFocus* out,
+                     std::string* error)
+    {
+        FocusedBuild f;
+        if (!focusBuild(lens, catalogue, params, &f, error)) {
+            return false;
+        }
+        out->lens = f.work;
+        out->sensorZ = f.zBest;
+
+        return true;
+    }
+
     std::shared_ptr<LensTable>
     LensTable::buildTable(const Optics::Prescription& lens,
                           const Optics::GlassCatalogue& catalogue,
@@ -1466,71 +1693,26 @@ namespace LensTrace {
                           const std::function<bool()>& cancelled,
                           const LensGridTracer& gridTracer)
     {
-        LensTableParams p = params;
-        if (p.terms.chromatic()) {
-            p.colour = true;
-        }
         auto fail = [&](const std::string& m) {
             if (error) {
                 *error = m;
             }
             return std::shared_ptr<LensTable>();
         };
-        if (lens.surfaces.size() < 2) {
-            return fail("the lens has no surfaces");
+        FocusedBuild focused;
+        if (!focusBuild(lens, catalogue, params, &focused, error)) {
+            return std::shared_ptr<LensTable>();
         }
-        const bool aniso = anamorphic(lens);
-        const int stop = lens.stopIndex();
-        if (stop < 0) {
-            return fail("the lens has no aperture stop");
-        }
-        if (!(p.focalLengthMm > 0.)) {
-            return fail("the focal length must be positive");
-        }
-
-        Optics::Prescription design = lens;
-        if (!p.useAspheric) {
-            for (Optics::Surface& s : design.surfaces) {
-                if (s.isAspheric()) {
-                    s.type = Optics::SurfaceType::Standard;
-                    s.conic = 0.;
-                    s.coefficients.clear();
-                }
-            }
-        }
-        std::vector<double> wavelengths;
-        if (p.colour) {
-            wavelengths = { p.wavelengthNm[0], p.wavelengthNm[1], p.wavelengthNm[2] };
-        } else {
-            wavelengths = { p.wavelengthNm[1] };
-        }
-
-        // Focal length, entrance pupil and focus come from the paraxial trace at the green
-        // wavelength, so that focus and the traced green channel agree.
-        std::vector<double> greenIor;
-        {
-            const Optics::TraceSystem media(design, catalogue, p.glassVendor, p.abbeOffset, { p.wavelengthNm[1] });
-            for (size_t i = 0; i < design.surfaces.size(); ++i) {
-                greenIor.push_back(media.ior((int)i, 0));
-            }
-        }
-        std::string why;
-        Optics::ParaxialFacts unitFacts;
-        if (!Optics::paraxialFacts(design, &unitFacts, &why, greenIor)) {
-            return fail(why);
-        }
-        if (!(unitFacts.effectiveFocalLength > 0.)) {
-            return fail("the lens does not focus parallel light (diverging, or bad data)");
-        }
-        Optics::Prescription work = scaled(design, p.focalLengthMm / unitFacts.effectiveFocalLength);
-        Optics::ParaxialFacts facts;
-        if (!Optics::paraxialFacts(work, &facts, &why, greenIor)) {
-            return fail(why);
-        }
-        const double maxStop = work.surfaces[stop].semiDiameter;
-        if (!(maxStop > 0.) || !(facts.entrancePupilSemiDiameter > 0.)) {
-            return fail("the aperture stop has no semi-diameter");
-        }
+        const LensTableParams& p = focused.p;
+        const bool aniso = focused.aniso;
+        const std::vector<double>& wavelengths = focused.wavelengths;
+        const Optics::Prescription& work = focused.work;
+        const double stopR = focused.stopR;
+        const double frontSemi = focused.frontSemi;
+        const std::vector<Optics::SurfaceLayout>& layout = focused.layout;
+        const std::shared_ptr<const Optics::TraceSystem>& shared = focused.shared;
+        const double zEP = focused.zEP;
+        const double S = focused.S;
 
         std::shared_ptr<LensTable> tab(new LensTable());
         static std::atomic<uint64_t> serials { 0 };
@@ -1544,103 +1726,21 @@ namespace LensTrace {
         }
         tab->_fieldGrid = aniso || p.fieldGrid;
         if (aniso) {
-            if (!Optics::squeeze(work, &tab->_squeeze, &why, greenIor)) {
-                return fail(why);
-            }
-            if (!(tab->_squeeze > 0.)) {
-                return fail("the lens does not focus parallel light in x (diverging, or bad data)");
-            }
+            tab->_squeeze = focused.squeeze;
         }
-
-        // Iris: entrance pupil radius f / 2N, mapped to the stop by the paraxial pupil ratio.
-        const double ratio = maxStop / facts.entrancePupilSemiDiameter;
-        double stopR = p.focalLengthMm / (2. * std::max(0.1, p.fNumber)) * ratio;
-        tab->_widestF = p.focalLengthMm / (2. * maxStop / ratio);
-        stopR = std::min(stopR, maxStop);
-        tab->_fNumber = p.focalLengthMm / (2. * stopR / ratio);
-        const double frontSemi = work.surfaces[0].semiDiameter;
-        work.surfaces[stop].semiDiameter = stopR;
-
-        const std::vector<Optics::SurfaceLayout> layout = work.layout();
-        const double lastZ = layout.back().vertexZ;
-        double maxSemi = 0.;
-        for (const Optics::Surface& s : work.surfaces) {
-            maxSemi = std::max(maxSemi, s.semiDiameter);
-        }
-        auto system = std::make_shared<Optics::TraceSystem>(work, catalogue, p.glassVendor, p.abbeOffset, wavelengths);
-        // Past any last-surface sag, so the trace never ends behind its own last hit; hits are
-        // projected back to the sensor plane along the exit ray.
-        system->setImagePlaneZ(lastZ + maxSemi + 1.);
-        const std::shared_ptr<const Optics::TraceSystem> shared = system;
+        tab->_widestF = focused.widestF;
+        tab->_fNumber = focused.fNumber;
 
         Channel ch[3];
         for (int c = 0; c < 3; ++c) {
             ch[c].system = shared;
             ch[c].wavelength = p.colour ? c : 0;
             ch[c].stopRadius = stopR;
+            ch[c].sensorZ = focused.zBest;
         }
         Channel& g = ch[1];
-        const double zEP = facts.entrancePupilZ;
-
-        // Focus: the sensor where an axial point at the focus distance images in green.
-        const double S = std::max(p.focusDistanceMm, 1.01 * p.focalLengthMm);
-        {
-            const Vec3 o { 0., 0., zEP - S };
-            double zc = 0.;
-            if (!Optics::focusTo(work, S, &zc, &why, greenIor)) {
-                return fail("cannot focus at that distance: " + why);
-            }
-            if (!std::isfinite(zc) || zc <= lastZ) {
-                return fail("cannot focus at that distance");
-            }
-            // Best focus, not paraxial: a camera focuses on the sharpest image, which with spherical
-            // aberration sits in front of the paraxial focus. Golden section on the RMS spot of the
-            // axial point over the open stop, around the paraxial position.
-            auto spotRms = [&](double zs) {
-                Channel t = g;
-                t.sensorZ = zs;
-                double sum = 0.;
-                int n = 0;
-                const int G = 24;
-                const double rep = 1.25 * p.focalLengthMm / (2. * tab->_fNumber);
-                for (int gy = 0; gy < G; ++gy) {
-                    for (int gx = 0; gx < G; ++gx) {
-                        const double fx = rep * (2. * (gx + 0.5) / G - 1.), fy = rep * (2. * (gy + 0.5) / G - 1.);
-                        SensorHit hit;
-                        if (!t.trace(o, normalised(Vec3 { fx, fy, zEP - o.z }), &hit) || hit.blocked || hit.stopX * hit.stopX + hit.stopY * hit.stopY > 1.) {
-                            continue;
-                        }
-                        sum += hit.position.x * hit.position.x + hit.position.y * hit.position.y;
-                        ++n;
-                    }
-                }
-                return n > 4 ? sum / n : std::numeric_limits<double>::infinity();
-            };
-            double lo = zc - 0.03 * (zc - lastZ + p.focalLengthMm * 0.2), hi = zc + 0.01 * p.focalLengthMm;
-            const double gr = 0.6180339887;
-            double x1 = hi - gr * (hi - lo), x2 = lo + gr * (hi - lo);
-            double f1 = spotRms(x1), f2 = spotRms(x2);
-            for (int it = 0; it < 40; ++it) {
-                if (f1 < f2) {
-                    hi = x2;
-                    x2 = x1;
-                    f2 = f1;
-                    x1 = hi - gr * (hi - lo);
-                    f1 = spotRms(x1);
-                } else {
-                    lo = x1;
-                    x1 = x2;
-                    f1 = f2;
-                    x2 = lo + gr * (hi - lo);
-                    f2 = spotRms(x2);
-                }
-            }
-            const double zBest = std::isfinite(f1) ? 0.5 * (lo + hi) : zc;
-            for (int c = 0; c < 3; ++c) {
-                ch[c].sensorZ = zBest;
-            }
-            tab->_bfd = zBest - lastZ;
-        }
+        tab->_bfd = focused.zBest - focused.lastZ;
+        tab->_sensorZ = focused.zBest;
 
         // u = r / rInf: far side (0, 1), near side (-inf, 0).
         tab->_u = { -4., -3., -2., -1.5, -1., -0.7, -0.5, -0.35, -0.25, -0.15, -0.08,

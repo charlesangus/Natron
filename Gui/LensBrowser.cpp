@@ -72,6 +72,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/GuiAppInstance.h"
 #include "Gui/KnobGui.h"
 #include "Gui/KnobUndoCommand.h"
+#include "Gui/LensDiagramWidget.h"
 #include "Gui/NodeGui.h"
 
 NATRON_NAMESPACE_ENTER
@@ -165,214 +166,30 @@ protected:
             return false;
         }
 
-        return lens.focalLength >= focalMin && lens.focalLength <= focalMax && lens.fNumber >= fNumberMin && lens.fNumber <= fNumberMax && lens.elementCount >= elementsMin && lens.elementCount <= elementsMax && flagPasses(aspheric, lens.aspheric) && flagPasses(anamorphic, lens.anamorphic) && Optics::lensMatches(lens, query);
+        // A lens whose paraxial focal length comes out negative must still show while the lower bound is at its default.
+        return (focalMin <= 0. || lens.focalLength >= focalMin) && lens.focalLength <= focalMax && lens.fNumber >= fNumberMin && lens.fNumber <= fNumberMax && lens.elementCount >= elementsMin && lens.elementCount <= elementsMax && flagPasses(aspheric, lens.aspheric) && flagPasses(anamorphic, lens.anamorphic) && Optics::lensMatches(lens, query);
     }
 };
 
-struct RayPath {
-    std::vector<QPointF> points;
-    bool marginal = false;
-};
-
-// The meridional (y, z) profile of surface i, sampled across its clear aperture.
-std::vector<QPointF>
-surfaceProfile(const Optics::TraceSystem& system,
-               int i,
-               double semiDiameter)
-{
-    const double vertexZ = system.prescription().layout()[i].vertexZ;
-    std::vector<QPointF> points;
-    const int samples = 24;
-    for (int k = 0; k <= samples; ++k) {
-        const double y = semiDiameter * (2. * k / samples - 1.);
-        const Optics::Ray probe { Optics::Vec3 { 0., y, vertexZ - 1000. }, Optics::Vec3 { 0., 0., 1. } };
-        Optics::SurfaceHit hit;
-        const double z = system.intersect(i, probe, &hit) ? hit.position.z : vertexZ;
-        points.push_back(QPointF(z, y));
-    }
-
-    return points;
-}
-
-// The vertices of a sequential trace at the d line, ending on the image plane; the tracer itself only
-// reports where a ray lands.
-RayPath
-traceDrawn(const Optics::TraceSystem& system,
-           double height,
-           bool marginal)
-{
-    RayPath path;
-    path.marginal = marginal;
-    Optics::Ray ray = system.rayAtFrontSurface(0., height, Optics::Vec3 { 0., 0., 1. });
-    path.points.push_back(QPointF(ray.position.z, ray.position.y));
-    const int n = (int)system.prescription().surfaces.size();
-    for (int i = 0; i < n; ++i) {
-        Optics::SurfaceHit hit;
-        if (!system.intersect(i, ray, &hit)) {
-            return path;
-        }
-        ray.position = hit.position;
-        path.points.push_back(QPointF(ray.position.z, ray.position.y));
-        const double n1 = system.ior(i - 1, 0), n2 = system.ior(i, 0);
-        if (n1 != n2 && !Optics::refract(ray.direction, hit.normal, n1 / n2, &ray.direction)) {
-            return path;
-        }
-    }
-    if (std::abs(ray.direction.z) > 1e-9) {
-        const double t = (system.imagePlaneZ() - ray.position.z) / ray.direction.z;
-        if (t > 0.) {
-            path.points.push_back(QPointF(system.imagePlaneZ(), ray.position.y + ray.direction.y * t));
-        }
-    }
-
-    return path;
-}
-
-class LensDiagram
-    : public QWidget {
-public:
-    explicit LensDiagram(QWidget* parent)
-        : QWidget(parent)
-    {
-        setMinimumSize(480, 260);
-    }
-
-    void setLens(const Prescription* lens,
+void
+showCrossSection(LensDiagramWidget* diagram,
+                 const Prescription* lens,
                  const Optics::LensPreviewContext& context)
-    {
-        _context = context;
-        _elements.clear();
-        _stops.clear();
-        _rays.clear();
-        _valid = false;
-        if (lens && !lens->surfaces.empty()) {
-            build(*lens);
-        }
-        update();
+{
+    if (!lens || lens->surfaces.empty()) {
+        diagram->clear();
+
+        return;
     }
-
-protected:
-    virtual void paintEvent(QPaintEvent*) OVERRIDE FINAL
-    {
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing);
-        p.fillRect(rect(), QColor(32, 32, 32));
-        if (!_valid) {
-            return;
-        }
-        const double margin = 16.;
-        const double w = std::max(1., width() - 2. * margin), h = std::max(1., height() - 2. * margin);
-        const double spanZ = std::max(1e-6, _maxZ - _minZ), spanY = std::max(1e-6, 2. * _maxY);
-        const double scale = std::min(w / spanZ, h / spanY);
-        const double originX = margin + (w - spanZ * scale) / 2. - _minZ * scale;
-        const double originY = height() / 2.;
-        const auto map = [&](const QPointF& zy) { return QPointF(originX + zy.x() * scale, originY - zy.y() * scale); };
-
-        p.setPen(QPen(QColor(90, 90, 90), 1., Qt::DashLine));
-        p.drawLine(map(QPointF(_minZ, 0.)), map(QPointF(_maxZ, 0.)));
-        p.drawLine(map(QPointF(_imageZ, -_maxY)), map(QPointF(_imageZ, _maxY)));
-
-        p.setPen(QPen(QColor(150, 190, 230), 1.2));
-        p.setBrush(QColor(110, 150, 200, 90));
-        for (const QPolygonF& element : _elements) {
-            QPolygonF mapped;
-            for (const QPointF& zy : element) {
-                mapped << map(zy);
-            }
-            p.drawPolygon(mapped);
-        }
-
-        p.setPen(QPen(QColor(230, 230, 230), 2.));
-        for (const std::pair<double, double>& stop : _stops) {
-            const double bar = std::max(stop.second * 0.25, 1.);
-            p.drawLine(map(QPointF(stop.first, stop.second)), map(QPointF(stop.first, stop.second + bar)));
-            p.drawLine(map(QPointF(stop.first, -stop.second)), map(QPointF(stop.first, -stop.second - bar)));
-        }
-
-        p.setBrush(Qt::NoBrush);
-        for (const RayPath& ray : _rays) {
-            p.setPen(QPen(ray.marginal ? QColor(240, 150, 60) : QColor(240, 220, 110), 1.));
-            QPolygonF mapped;
-            for (const QPointF& zy : ray.points) {
-                mapped << map(zy);
-            }
-            p.drawPolyline(mapped);
-        }
-    }
-
-private:
-    void build(const Prescription& lens)
-    {
-        Optics::TraceSystem system(lens, Optics::GlassCatalogue::shared(), _context.glassVendor, _context.abbeOffset,
-                                   std::vector<double>(1, Optics::kWavelengthDNm));
-        system.setUseAspheric(_context.useAspheric);
-        const std::vector<Optics::SurfaceLayout> layout = lens.layout();
-        const int n = (int)lens.surfaces.size();
-        _minZ = 0.;
-        _maxZ = std::max(layout.back().vertexZ, system.imagePlaneZ());
-        _imageZ = system.imagePlaneZ();
-        _maxY = 0.;
-        for (const Optics::Surface& s : lens.surfaces) {
-            _maxY = std::max(_maxY, s.semiDiameter);
-        }
-        if (_maxY <= 0.) {
-            _maxY = std::max(1., lens.totalTrack() / 4.);
-        }
-
-        for (int i = 0; i < n; ++i) {
-            const Optics::Surface& s = lens.surfaces[i];
-            if (s.type == Optics::SurfaceType::Stop) {
-                _stops.push_back(std::make_pair(layout[i].vertexZ, s.semiDiameter > 0. ? s.semiDiameter : _maxY));
-                continue;
-            }
-            if (!s.isGlass() || i + 1 >= n) {
-                continue;
-            }
-            const Optics::Surface& next = lens.surfaces[i + 1];
-            const double front = s.semiDiameter > 0. ? s.semiDiameter : _maxY;
-            const double back = next.semiDiameter > 0. ? next.semiDiameter : front;
-            std::vector<QPointF> a = surfaceProfile(system, i, front);
-            std::vector<QPointF> b = surfaceProfile(system, i + 1, back);
-            QPolygonF element;
-            for (const QPointF& point : a) {
-                element << point;
-            }
-            for (auto it = b.rbegin(); it != b.rend(); ++it) {
-                element << *it;
-            }
-            _elements.push_back(element);
-            for (const QPointF& point : a) {
-                _minZ = std::min(_minZ, point.x());
-            }
-        }
-
-        Optics::ParaxialFacts facts;
-        std::string error;
-        double pupil = 0.;
-        if (Optics::paraxialFacts(lens, &facts, &error)) {
-            pupil = facts.entrancePupilSemiDiameter;
-        }
-        if (pupil <= 0.) {
-            pupil = lens.surfaces.front().semiDiameter * 0.5;
-        }
-        _minZ -= std::max(2., lens.totalTrack() * 0.15);
-        const double fractions[] = { -1., -0.5, 0., 0.5, 1. };
-        for (double f : fractions) {
-            _rays.push_back(traceDrawn(system, f * pupil * 0.999, std::abs(f) == 1.));
-        }
-        _valid = true;
-    }
-
-    std::vector<QPolygonF> _elements;
-    std::vector<std::pair<double, double>> _stops;
-    std::vector<RayPath> _rays;
-    Optics::LensPreviewContext _context;
-    double _minZ = 0.;
-    double _maxZ = 1.;
-    double _imageZ = 1.;
-    double _maxY = 1.;
-    bool _valid = false;
-};
+    LensDiagramInputs inputs;
+    auto system = std::make_shared<Optics::TraceSystem>(*lens, Optics::GlassCatalogue::shared(), context.glassVendor, context.abbeOffset,
+                                                        std::vector<double>(1, Optics::kWavelengthDNm));
+    system->setUseAspheric(context.useAspheric);
+    inputs.system = system;
+    inputs.rayStyle = LensDiagramInputs::eRayStyleSummary;
+    inputs.raysPerFan = 5;
+    diagram->setInputs(inputs);
+}
 
 struct PreviewTab {
     PreviewTab(const NamedProvider& p)
@@ -419,7 +236,7 @@ struct LensBrowserPrivate {
     QTableView* table = 0;
     QLabel* details = 0;
     QTabWidget* tabs = 0;
-    LensDiagram* diagram = 0;
+    LensDiagramWidget* diagram = 0;
     QDialogButtonBox* buttons = 0;
     std::vector<PreviewTab> previews;
     // The selected lens, kept so that a resized preview can be rendered again.
@@ -669,7 +486,7 @@ LensBrowser::LensBrowser(const KnobStringPtr& lens,
     rightLayout->setContentsMargins(0, 0, 0, 0);
     _imp->tabs = new QTabWidget(right);
     _imp->tabs->setObjectName(QString::fromUtf8("lensPreviews"));
-    _imp->diagram = new LensDiagram(_imp->tabs);
+    _imp->diagram = new LensDiagramWidget(_imp->tabs);
     _imp->diagram->setObjectName(QString::fromUtf8("lensDiagram"));
     _imp->tabs->addTab(_imp->diagram, tr("Cross Section"));
     for (const NamedProvider& p : previewProviders()) {
@@ -850,12 +667,12 @@ LensBrowser::onSelectionChanged()
     }
 
     if (!info) {
-        _imp->diagram->setLens(0, _imp->context);
+        _imp->diagram->clear();
         _imp->details->clear();
 
         return;
     }
-    _imp->diagram->setLens(loaded ? &lens : 0, _imp->context);
+    showCrossSection(_imp->diagram, loaded ? &lens : 0, _imp->context);
 
     QString text;
     text += QString::fromUtf8("<b>%1</b><br/>").arg(QString::fromStdString(info->name).toHtmlEscaped());

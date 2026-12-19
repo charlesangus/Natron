@@ -37,26 +37,26 @@ Lets USDMaterialBuilder networks for MoonRay sample in-memory VDB grids with `Op
   - size: M
 
 ## Phase 897.2: Bound-volume grids
-- [ ] M897.P2.T1 — Per-volume material copies in the MoonRay volume filter
+- [x] M897.P2.T1 — Per-volume material copies in the MoonRay volume filter
   - files: `Engine/Nodes/Scene/MoonRayVolumeFields.{h,cpp}`, `Engine/Nodes/Scene/DelegateSupport.{h,cpp}`, `Tests/Native/MoonRayVolumeFields_Test.cpp`
   - approach: Find materials that hold a bound-volume `OpenVdbMap`. For each bound volume, author a copy under a hashed path and fill the map by the spike's route. Rebind the volume. Mirror the existing emission-material binding.
     - Old gtest: `INSTANTIATE_TEST_CASE_P` only; no `GTEST_SKIP`; no `ASSERT_TRUE(ptr)`, compare with `nullptr`.
   - verify: the filtered render index has one copy per volume, each naming its own file and grid; a grid change re-dirties only that copy.
   - size: L
-- [ ] M897.P2.T2 — hdMoonray SceneObject binding (only if the spike chose a patched (a))
+- [x] M897.P2.T2 — hdMoonray SceneObject binding (only if the spike chose a patched (a))
   - files: `.local/forks/hdMoonray-*` (fork branch), `tools/ci/local/deps/pins-image.json`
   - approach: Resolve a material SceneObject parameter holding an rprim path to that rprim's rdl geometry. Commit it on the fork branch and bump the pin.
   - verify: the spike scene renders aligned in the published image.
   - size: L
 
 ## Phase 897.3: Graph VDB inputs
-- [ ] M897.P3.T1 — `natronvdb://` sources and filter substitution
+- [x] M897.P3.T1 — `natronvdb://` sources and filter substitution
   - files: `Engine/Nodes/Scene/Shaders/ShaderManifest.cpp` (`vdb_inputs`), `manifest/moonray_layout.json`, `Engine/Nodes/Scene/Shaders/ShaderAuthoring.cpp`, `Engine/Nodes/Scene/USDMaterialBuilder.cpp:157-176`, `Engine/Nodes/Scene/LiveTextureSceneIndex.cpp` (or a sibling `VdbMapSceneIndex.cpp`), `Tests/Native/USDMaterialBuilder_Test.cpp`
   - approach: Builder inputs connected to geometry hash their VDB primitives the way `LiveTextureSource` hashes images. A `texture` fed by one authors the URI, and the filter swaps in the `geoEnsureVDBFile()` path, holding it for the render, as `TextureHolds` does.
     - Old gtest rules as above.
   - verify: the authored USD carries the URI; the filtered network carries an existing `.vdb` path whose grid matches; an upstream edit changes the path.
   - size: L
-- [ ] M897.P3.T2 — USDWrite export of VDB URIs
+- [x] M897.P3.T2 — USDWrite export of VDB URIs
   - files: `Engine/Nodes/Scene/USDWriteFiles.cpp`, `Tests/Native/USDWriteFiles_Test.cpp`
   - approach: Mirror the live-texture branch at `:1351`, copying the cache file beside the layer.
   - verify: the exported layer names a sidecar `.vdb` that opens with the grid.
@@ -74,3 +74,4 @@ Lets USDMaterialBuilder networks for MoonRay sample in-memory VDB grids with `Op
 - 2026-12-19 — P2.T2: hdMoonray fork commit a653291045 (branch m897-sceneobject-prim-path, `Material.cc` resolves absolute prim paths in SceneObject params to the rprim's geometry); openmoonray ceb69635ba (branch natron/m897-sceneobject-prim-path); pin bump e089c3e5e2 on the milestone branch, snapshot uploaded; dev-image run 50501447525.
 - 2026-12-19 — P2.T1 implemented in 73b29667aa (uncompiled until the gate). Convention: a bound-volume map is an `OpenVdbMap` with `vdb_source == 1` and `openvdb_geometry` unset and unconnected; the copy sets it to the volume's absolute path. Copies live under the volume (`<volume>/__natronBoundVolume_<hash>`) so an existing render index finds them on traversal; copied nodes are renamed under the copy path so hdMoonray doesn't share shaders between copies. `OpenVdbMap_v2` (vector `openvdb_geometry`) is skipped. Open risk for the render verify: a grid change dirties the copy but keeps its path — check that OpenVdbMap reloads; if not, fold the field file and grid into the hash.
 - 2026-12-19 — P3.T1+T2 implemented in d51c33425c (uncompiled until the gate). URI: `natronvdb://<node>/<grid>?v=<16 hex content hash>` (Asset-typed so asset-path rewriting visits it); missing grid → `v=0` + node warning, the filter substitutes the map's default. New `VdbMapStore` (grids by URI) and `VdbMapSceneIndex` (MoonRay filter + holds). USDWrite copies the cache file to `<textures dir>/<node>_<grid>.vdb`. Small edit to `NetworkNode.{h,cpp}` (a `vdb` port kind takes geometry) — overlaps M482 - Geometry VOP Node's files; expect a trivial merge. Known gap: the disk cache can't pin files, so a file evicted mid-render isn't protected (the hold re-writes it on the next filter pass).
+- 2026-12-19 — Gate 5 (run 50536664178, 15e23fdc4f) green: full ctest incl. MoonRayVolumeFields_Test, USDMaterialBuilderVdbMap_Test, USDWrite_Test and the three MoonRayVdbMapRender Golden* tests (bound volume still/moved/moved-after-render, graph VDB); renders sent to the user. Fixes on the way: vdb_source is authored as a token (filter now accepts it); shader audit reads vdb_inputs; interface mappings left alone (USD 26.08 keeps them material-relative).

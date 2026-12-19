@@ -239,6 +239,8 @@ filterGrid(const GeoVDBGridBaseConstPtr& grid,
     // The copy shares its tree with the local @c out, so only its metadata and transform are mutable here.
     const openvdb::GridBase::Ptr placed = std::const_pointer_cast<openvdb::GridBase>(out->copyGridReplacingTransform(grid->transform().copy()));
     placed->insertMeta(*grid);
+    // The export named the grid after its working field, and the metadata merge does not restore the input's name.
+    placed->setName(grid->getName());
 
     return placed;
 }

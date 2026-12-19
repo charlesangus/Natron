@@ -172,10 +172,11 @@ with no settings says only that.
   - Clamping: the brightness limits on samples, against fireflies.
   - Caustics: reflective and refractive caustics, and Filter Glossy.
   - Fast GI: the approximation of distant indirect light.
-- Lights: Match Light Levels, Use Light Tree and Light Sampling Threshold.
-  Match Light Levels, on by default, lights the scene as brightly as Storm
-  does for the same lights and exposure. Off, dome lights are about 3.14 times
-  brighter and distant lights 4 times brighter.
+- Lights: Light Unit Parity, Use Light Tree and Light Sampling Threshold.
+  Light Unit Parity, on by default, lights the scene at the levels the lights'
+  USD intensity, exposure and normalization describe. Off, light values pass
+  to Cycles unchanged: dome lights are about 3.14 times brighter and distant
+  lights 4 times brighter.
 - Volumes: ray marching and its steps.
 - Subdivision: Subdivision Surfaces, and how finely the meshes are diced.
 - Path Guiding: this build of Cycles has no path guiding, so these controls
@@ -223,6 +224,10 @@ with no settings says only that.
   ray; lower merges more of them and gives smaller deep images, with a coarser
   fall-off of density inside the volume. It changes deep output only.
 - Scene Toggles: motion blur, lighting and how geometry and normals are read.
+  Light Unit Parity, on by default, lights normalized lights at the levels
+  their USD intensity describes. Off, light values pass to MoonRay unchanged,
+  and it lights them at its own levels: normalized distant lights about 3.14
+  times brighter, and normalized area lights far brighter still.
   MoonRay renders every mesh from both sides. Cull Backfaces, off by default,
   shows meshes not authored double-sided from the front only, for every ray,
   so closed glass loses its exit surface and no longer refracts.
@@ -258,6 +263,11 @@ which USDRender reads from the prim:
 
 The settings Storm declares follow in groups chosen from their names, as for
 the other renderers below: Volumes, Lights and Performance.
+
+Storm's Lights group also holds Light Unit Parity (`stormLightUnitParity`), on
+by default, which lights normalized sphere lights at the levels their USD
+intensity describes. Off, light values pass to Storm unchanged, and it lights a
+normalized sphere light 4 times brighter.
 
 ### Other renderers
 

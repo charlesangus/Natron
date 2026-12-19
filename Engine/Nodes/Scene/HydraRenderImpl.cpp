@@ -130,6 +130,7 @@
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/Nodes/Scene/StormGLSection.h"
 #include "Engine/Nodes/Scene/StormIdPass.h"
+#include "Engine/Nodes/Scene/StormLightUnitsFilter.h"
 #include "Engine/Nodes/Scene/StormPtexBindingFilter.h"
 #include "Engine/Nodes/Scene/StormPtexBudget.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
@@ -1471,6 +1472,18 @@ onlyUtilityFrameSettingsDiffer(const RendererSettings& a,
     return onlyFrameSettingsMissing(a, b) && onlyFrameSettingsMissing(b, a);
 }
 
+// Storm takes no light-level setting of its own; its light units filter does.
+void
+setRendererSetting(UsdImagingGLEngine* engine,
+                   const TfToken& key,
+                   const VtValue& value)
+{
+    engine->SetRendererSetting(key, value);
+    if (key == StormLightUnitsFilter::matchLightLevelsKey()) {
+        StormLightUnitsFilter::setMatchLightLevels(engine, !value.IsHolding<bool>() || value.UncheckedGet<bool>());
+    }
+}
+
 // Sets on engine each setting whose value differs from from to to, but those overrides holds, which the
 // engine already has in their place.
 void
@@ -1483,13 +1496,16 @@ applyChangedSettings(UsdImagingGLEngine* engine,
         const RendererSettings::const_iterator old = from.find(setting.first);
 
         if ((old == from.end() || old->second != setting.second) && !overrides.count(setting.first)) {
-            engine->SetRendererSetting(TfToken(setting.first), setting.second);
+            setRendererSetting(engine, TfToken(setting.first), setting.second);
         }
     }
     // A setting dropped from the map is back at the delegate's default, which the engine holds only once told.
     for (const std::pair<const std::string, VtValue>& setting : from) {
         if (to.count(setting.first) || overrides.count(setting.first)) {
             continue;
+        }
+        if (setting.first == StormLightUnitsFilter::matchLightLevelsKey().GetString()) {
+            StormLightUnitsFilter::setMatchLightLevels(engine, true);
         }
         for (const HdRenderSettingDescriptor& descriptor : UtilityRenderDelegate::settingDescriptors()) {
             if (descriptor.key.GetString() == setting.first) {
@@ -1672,7 +1688,7 @@ typedef std::unique_ptr<UsdImagingGLEngine, EngineDeleter> EnginePtr;
  * engine made with subdivides subdivides the meshes that author subdivision. A StormIdEngine
  * (stormIds) is made for Storm on the GPU. Only an engine made with wantFilter gets a
  * SceneDrawFilter, whose renderInstanceId goes to *filterId if given; the viewer's draw states
- * mean nothing to the others.
+ * mean nothing to the others. A Storm engine's light units filter starts with matchLightLevels.
  **/
 EnginePtr
 newEngine(const UsdImagingGLEngine::Parameters& parameters,
@@ -1680,10 +1696,12 @@ newEngine(const UsdImagingGLEngine::Parameters& parameters,
           int threads,
           bool subdivides,
           bool stormIds,
+          bool matchLightLevels,
           bool wantFilter,
           std::string* filterId = nullptr)
 {
     EnginePtr engine(nullptr, EngineDeleter { cycles, stormIds });
+    StormLightUnitsFilter::EngineScope lightUnits(matchLightLevels);
     std::unique_ptr<SceneDrawFilter::EngineScope> scope;
     if (wantFilter) {
         scope.reset(new SceneDrawFilter::EngineScope);
@@ -1700,6 +1718,7 @@ newEngine(const UsdImagingGLEngine::Parameters& parameters,
         if (scope && filterId) {
             *filterId = scope->getInstanceId();
         }
+        lightUnits.bind(engine.get());
     };
 
     if (!cycles) {
@@ -2530,7 +2549,7 @@ public:
         if ((found == _engines.end()) || !found->second.engine) {
             return false;
         }
-        found->second.engine->SetRendererSetting(key, value);
+        setRendererSetting(found->second.engine.get(), key, value);
         // The limit set replaces the one the pauses raised, and a restart must not put that back.
         if (key == cyclesTimeLimitKey()) {
             found->second.timeLimitRaise = 0.;
@@ -3463,7 +3482,7 @@ RenderThread::makeEngine(EngineEntry& entry,
     {
         TfErrorMark mark;
         const std::chrono::steady_clock::time_point engineStart = std::chrono::steady_clock::now();
-        entry.engine = newEngine(parameters, cycles, threads, cycles && CyclesAovs::subdivides(settings), _gl && RenderDelegates::isStorm(renderer), false);
+        entry.engine = newEngine(parameters, cycles, threads, cycles && CyclesAovs::subdivides(settings), _gl && RenderDelegates::isStorm(renderer), StormLightUnitsFilter::matchLightLevels(settings), false);
         gStartupEngineSeconds.store(secondsSince(engineStart), std::memory_order_relaxed);
         if (cancel && cancel->requested()) {
             gStartupCancelBits.fetch_or(2, std::memory_order_relaxed);
@@ -3828,6 +3847,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     entry.errors.clear();
     entry.device.clear();
     entry.trace = HydraRender::RenderTrace();
+    entry.trace.freshEngine = freshEngine;
     entry.samples = -1;
     entry.targetSamples = -1;
     entry.engineLost = false;
@@ -3936,7 +3956,6 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         } else {
             restartWatch.restart(!watchRestart);
         }
-        entry.trace.freshEngine = freshEngine;
         entry.trace.watched = watchFresh || watchRestart;
         if (watchRestart) {
             VtDictionary stats = engine->GetRenderStats();
@@ -6446,7 +6465,7 @@ buildCpuEngineForTests(const std::string& renderer,
     parameters.rendererPluginId = TfToken(renderer);
     parameters.gpuEnabled = false;
     TfErrorMark mark;
-    EnginePtr engine = newEngine(parameters, cycles, threads, false, false, false);
+    EnginePtr engine = newEngine(parameters, cycles, threads, false, false, true, false);
     ++gEngineBuilds;
     if (engine->GetCurrentRendererId() != TfToken(renderer)) {
         *error = "the renderer " + renderer + " could not be started";
@@ -6922,7 +6941,7 @@ struct ProgressiveRender::Implementation {
         std::string filterId;
         {
             TfErrorMark mark;
-            made = newEngine(parameters, cycles, threads, cycles && CyclesAovs::subdivides(settings), false, true, &filterId);
+            made = newEngine(parameters, cycles, threads, cycles && CyclesAovs::subdivides(settings), false, StormLightUnitsFilter::matchLightLevels(settings), true, &filterId);
             ++gEngineBuilds;
             if (made->GetCurrentRendererId() != TfToken(id)) {
                 std::string reasons;

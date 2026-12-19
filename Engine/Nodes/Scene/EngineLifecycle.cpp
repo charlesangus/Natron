@@ -40,6 +40,7 @@
 #include "Engine/Nodes/Scene/MoonRayVolumeFields.h"
 #include "Engine/Nodes/Scene/SceneDrawFilter.h"
 #include "Engine/Nodes/Scene/StormIdPass.h"
+#include "Engine/Nodes/Scene/StormLightUnitsFilter.h"
 #include "Engine/Nodes/Scene/StormPtexBindingFilter.h"
 #include "Engine/Nodes/Scene/StormTextureBudget.h"
 #include "Engine/Nodes/Scene/StormVolumeDefaultMaterial.h"
@@ -181,6 +182,7 @@ registerAllSceneIndices()
         CyclesAovs::registerSceneIndices();
         MoonRayAovs::registerSceneIndices();
         MoonRayVolumeFields::registerForMoonRay();
+        StormLightUnitsFilter::registerForStorm();
         StormPtexBindingFilter::registerForStorm();
         StormTextureBudget::registerForStorm();
         StormVolumeMaterialFilter::registerForStorm();

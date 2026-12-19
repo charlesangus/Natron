@@ -12,7 +12,7 @@
 #   --xvfb             start a private Xvfb and run the command on it with the natron-dev
 #                      container's software-GL recipe (as in build/deeprepro/run-gui.sh).
 #   --setting K=V      add K=V to [General] in the fresh Natron.conf, for example
-#                      --setting aiEnabled=true. checkForUpdates=false is always written, since a
+#                      --setting AIEnabled=true. checkForUpdates=false is always written, since a
 #                      first run otherwise stops on a modal question.
 #   --expect-ort       exit 2 unless check-no-network-load-ort.py reported a loaded ONNX Runtime
 #                      (the AI Detected Providers line starts with "ONNX Runtime"), so an AI
@@ -36,7 +36,7 @@
 # ONNX Runtime never starts its telemetry client, and the natron-dev container sets CI=True. The
 # program under test has to switch telemetry off itself.
 #
-# aiEnabled=true alone loads nothing: ONNX Runtime is loaded when the Preferences window opens or
+# AIEnabled=true alone loads nothing: ONNX Runtime is loaded when the Preferences window opens or
 # an AI node renders. Pass check-no-network-load-ort.py, beside this script, as the script to
 # run; it makes Natron load ONNX Runtime the way Preferences does, and in NatronRenderer -t it
 # then waits 30 s before exiting, since the telemetry client's first lookup comes about 8 s
@@ -46,10 +46,10 @@
 # (docker exec -u root) after `chmod 1777 /tmp/.X11-unix`.
 #
 # Examples, from the natron-dev container as root with LD_LIBRARY_PATH unset:
-#   tools/ci/local/check-no-network.sh --seconds 60 --setting aiEnabled=true --expect-ort \
+#   tools/ci/local/check-no-network.sh --seconds 60 --setting AIEnabled=true --expect-ort \
 #       --expect-exe NatronRenderer -- \
 #       squashfs-root/bin/NatronRenderer -t tools/ci/local/check-no-network-load-ort.py
-#   tools/ci/local/check-no-network.sh --seconds 60 --xvfb --setting aiEnabled=true --expect-ort \
+#   tools/ci/local/check-no-network.sh --seconds 60 --xvfb --setting AIEnabled=true --expect-ort \
 #       --expect-exe Natron -- \
 #       squashfs-root/AppRun tools/ci/local/check-no-network-load-ort.py
 #

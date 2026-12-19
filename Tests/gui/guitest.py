@@ -10,14 +10,16 @@ Steps run as a generator on the Qt event loop (see run()), so Natron keeps rende
 """
 import ctypes
 import ctypes.util
+import faulthandler
 import os
+import sys
 import time
 import traceback
 
 import NatronEngine
-from PySide6.QtCore import QTimer
-from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QApplication, QDialog, QLineEdit
+from PySide6.QtCore import QPointF, QTimer
+from PySide6.QtGui import QColor, QGuiApplication
+from PySide6.QtWidgets import QAbstractButton, QApplication, QDialog, QLabel, QLineEdit
 
 ROOT = os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd())
 OUT = os.environ.get("NATRON_GUI_TEST_OUT", os.path.join(ROOT, "build", "gui-test-out"))
@@ -80,6 +82,133 @@ def _disable_scene_stand_in():
 _disable_scene_stand_in()
 
 
+def _allow_stack_dumpers():
+    """run-gui-test.sh's native-stack dump attaches from a sibling of this process, which Yama's
+    default ptrace scope refuses unless the process names any tracer as allowed."""
+    pr_set_ptracer = 0x59616D61
+    try:
+        ctypes.CDLL(None, use_errno=True).prctl(pr_set_ptracer, ctypes.c_ulong(-1), ctypes.c_ulong(0),
+                                                 ctypes.c_ulong(0), ctypes.c_ulong(0))
+    except (AttributeError, OSError):
+        pass
+
+
+_allow_stack_dumpers()
+
+# The shell's native dump stops the process while it attaches, so the modal report keeps clear of it.
+_MODAL_REPORT_GAP_S = 10
+_real_dump_traceback_later = faulthandler.dump_traceback_later
+_real_cancel_dump_traceback_later = faulthandler.cancel_dump_traceback_later
+_modal_timers = []
+
+
+def _process_age_s():
+    with open("/proc/self/stat") as f:
+        after_comm = f.read().rsplit(")", 1)[1].split()
+    with open("/proc/uptime") as f:
+        uptime = float(f.read().split()[0])
+    # starttime is field 22 of stat; after_comm starts at field 3.
+    return uptime - int(after_comm[19]) / float(os.sysconf("SC_CLK_TCK"))
+
+
+def _harness_dump_lead_s():
+    try:
+        return float(os.environ.get("NATRON_GUI_TEST_DUMP_LEAD_S", "0"))
+    except ValueError:
+        return 0.0
+
+
+def _modal_report_delay_s(timeout):
+    """The script's own deadline, unless run-gui-test.sh dumps native stacks before it: then a little
+    before that dump, so both describe the same moment of a hang."""
+    try:
+        harness = float(os.environ.get("GUI_TEST_TIMEOUT", "0"))
+        lead = _harness_dump_lead_s()
+        if harness > 0 and lead > 0:
+            return min(float(timeout), max(1.0, harness - lead - _MODAL_REPORT_GAP_S - _process_age_s()))
+    except (ValueError, OSError, IndexError):
+        pass
+    return float(timeout)
+
+
+def _widget_text(w):
+    lines = []
+    text = getattr(w, "text", None)
+    if callable(text):
+        try:
+            lines.append("text: %r" % text())
+        except TypeError:
+            pass
+    for name in ("informativeText", "detailedText"):
+        extra = getattr(w, name, None)
+        if callable(extra) and extra():
+            lines.append("%s: %r" % (name, extra()))
+    if not lines:
+        lines.extend("label: %r" % label.text() for label in w.findChildren(QLabel) if label.text())
+    buttons = [b.text() for b in w.findChildren(QAbstractButton) if b.isVisible()]
+    if buttons:
+        lines.append("buttons: %s" % ", ".join(repr(b) for b in buttons))
+    return lines
+
+
+def _write_modal_report():
+    try:
+        f = open(os.path.join(OUT, "modal.txt"), "w")
+    except OSError as e:
+        sys.stderr.write("modal report not written: %s\n" % e)
+        return
+    with f:
+        try:
+            f.write("modal report %.1fs after Natron started\n" % _process_age_s())
+            modal = QApplication.activeModalWidget()
+            if modal is None:
+                f.write("no modal widget was active\n")
+            else:
+                f.write("active modal widget: %s, title %r\n" % (class_name(modal), modal.windowTitle()))
+                for line in _widget_text(modal):
+                    f.write("    " + line + "\n")
+            f.write("visible top-level widgets:\n")
+            for w in QApplication.topLevelWidgets():
+                if w.isVisible():
+                    f.write("    %s, title %r%s\n" % (class_name(w), w.windowTitle(), ", modal" if w.isModal() else ""))
+        except Exception:
+            f.write("modal report failed: " + traceback.format_exc())
+        f.write("python stacks:\n")
+        f.flush()
+        faulthandler.dump_traceback(file=f, all_threads=True)
+
+
+def _dump_traceback_later(timeout, repeat=False, file=None, exit=False):
+    """faulthandler.dump_traceback_later, except that under run-gui-test.sh's native dump exit=True
+    only dumps: the process is left for the harness to dump its native stacks and end, and a Qt timer,
+    which still fires inside a modal dialog's event loop, writes modal.txt. Without that dump coming,
+    exit=True keeps its meaning."""
+    if file is None:
+        file = sys.stderr
+    harness_dumps = _harness_dump_lead_s() > 0
+    _real_dump_traceback_later(timeout, repeat=repeat, file=file, exit=exit and not harness_dumps)
+    for timer in _modal_timers:
+        timer.stop()
+    del _modal_timers[:]
+    if exit and harness_dumps:
+        timer = QTimer()
+        timer.setSingleShot(True)
+        timer.timeout.connect(_write_modal_report)
+        timer.start(int(_modal_report_delay_s(timeout) * 1000))
+        _modal_timers[:] = [timer]
+
+
+def _cancel_dump_traceback_later():
+    for timer in _modal_timers:
+        timer.stop()
+    del _modal_timers[:]
+    _real_cancel_dump_traceback_later()
+
+
+faulthandler.dump_traceback_later = _dump_traceback_later
+faulthandler.cancel_dump_traceback_later = _cancel_dump_traceback_later
+
+
 _plugin_ids = set(NatronEngine.natron.getPluginIDs())
 
 
@@ -87,6 +216,14 @@ def plugin_problem(plugin_id):
     return "plugin %s; OFX_PLUGIN_PATH=%r" % (
         "registered but createNode returned None" if plugin_id in _plugin_ids else "not registered",
         os.environ.get("OFX_PLUGIN_PATH"))
+
+
+def node_error(node):
+    """The error or warning node shows, or "" when it shows none or only an info report."""
+    message = node.getPersistentMessage() or ""
+    if message and node.getPersistentMessageType() == NatronEngine.Natron.MessageTypeEnum.eMessageTypeInfo:
+        return ""
+    return message
 
 
 def class_name(w):
@@ -183,6 +320,35 @@ def viewer_centre_colour(offset=(0, 0)):
     image = QGuiApplication.primaryScreen().grabWindow(0).toImage()
     c = image.pixelColor(centre.x() + offset[0], centre.y() + offset[1])
     return (c.red(), c.green(), c.blue())
+
+
+WHITE_MIN = 235
+
+
+def is_white(c):
+    return c is not None and min(c.red(), c.green(), c.blue()) >= WHITE_MIN
+
+
+def grab_view(graph):
+    QApplication.processEvents()
+    return graph.viewport().grab().toImage()
+
+
+def device_scale(graph, image):
+    return abs(graph.transform().m11()) * image.devicePixelRatio()
+
+
+def to_device(graph, image, scene_x, scene_y):
+    """Where a scene point falls in the grab, in fractional image pixels."""
+    p = graph.viewportTransform().map(QPointF(scene_x, scene_y))
+    ratio = image.devicePixelRatio()
+    return p.x() * ratio, p.y() * ratio
+
+
+def pixel(image, x, y):
+    if x < 0 or y < 0 or x >= image.width() or y >= image.height():
+        return None
+    return QColor(image.pixel(x, y))
 
 
 def shot(name):

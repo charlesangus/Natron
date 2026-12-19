@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <map>
 #include <set>
@@ -47,6 +48,7 @@
 #include "Engine/OpenGLViewerI.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
+#include "Engine/PyRFV.h"
 #include "Engine/RectI.h"
 #include "Engine/RenderContext.h"
 #include "Engine/UndoKnobRef.h"
@@ -150,12 +152,31 @@ isAppAttributeName(const AppInstancePtr& app,
 bool
 isDeclaredOnApp(const KnobI& knob)
 {
-    if (knob.isDeclaredByPlugin()) {
+    if (knob.isDeclaredByPlugin() || knob.isUserKnob()) {
         return true;
     }
     KnobGroup* parent = dynamic_cast<KnobGroup*>(knob.getParentKnob().get());
 
     return parent && parent->isRFVGroup();
+}
+
+std::string
+getProjectParamNameError(const AppInstancePtr& app,
+                         const std::string& name)
+{
+    if (NATRON_PYTHON_NAMESPACE::isKeyword(name)) {
+        return "The script name " + name + " is a Python keyword.";
+    }
+    ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    KnobIPtr existing = project ? project->getKnobByName(name) : KnobIPtr();
+    if (existing && !existing->isUserKnob()) {
+        return "The script name " + name + " is a built-in project parameter.";
+    }
+    if (isAppAttributeName(app, name)) {
+        return "The script name " + name + " is already an attribute of app.";
+    }
+
+    return std::string();
 }
 
 std::vector<VariableDeclaration>
@@ -228,7 +249,7 @@ refreshDeclarationSnapshot(KnobHolder* holder)
         invalidateRenderContextReads();
         Project* isProject = dynamic_cast<Project*>(holder);
         if (isProject) {
-            isProject->onPathVariableDeclarationsChanged(previous);
+            isProject->onPathVariableDeclarationsChanged();
         }
     }
 }
@@ -518,7 +539,7 @@ canPromoteToProject(const KnobIPtr& knob,
     ProjectPtr project = app ? app->getProject() : ProjectPtr();
 
     if (!isNodeVariable(knob) || !isVariableKnobType(knob) || !isValidVariableName(knob->getName()) || !project) {
-        error = "Only a variable of a node's Variables group can be added to the project variables";
+        error = "Only a variable of a node's Local Variables or Global Variables group can be added to the project variables";
     } else {
         const std::string& name = knob->getName();
         KnobIPtr existing = project->getKnobByName(name);
@@ -839,6 +860,286 @@ choiceLabel(const RenderContextValue& value,
     *label = labels[(std::size_t)*index];
 
     return true;
+}
+
+namespace {
+
+    // The UTF-8 text of a str, through the calls the limited API offers.
+    bool
+    utf8Of(PyObject* object,
+           std::string* text)
+    {
+        if (!object || !PyUnicode_Check(object)) {
+            return false;
+        }
+        PyObject* bytes = PyUnicode_AsUTF8String(object);
+        if (!bytes) {
+            return false;
+        }
+        const char* data = PyBytes_AsString(bytes);
+        if (data) {
+            text->assign(data, (std::size_t)PyBytes_Size(bytes));
+        }
+        Py_DECREF(bytes);
+
+        return data != NULL;
+    }
+
+    // The text of the pending Python error, which it clears.
+    std::string
+    takePythonError()
+    {
+        PyObject* type = NULL;
+        PyObject* value = NULL;
+        PyObject* traceback = NULL;
+        PyErr_Fetch(&type, &value, &traceback);
+        std::string message;
+        if (value) {
+            PyObject* text = PyObject_Str(value);
+            utf8Of(text, &message);
+            Py_XDECREF(text);
+        }
+        Py_XDECREF(type);
+        Py_XDECREF(value);
+        Py_XDECREF(traceback);
+        PyErr_Clear();
+
+        return message;
+    }
+
+    // The text of a value as readVariableText() gives it. False when Python fails, its error pending.
+    bool
+    canonicalText(PyObject* object,
+                  std::string* text)
+    {
+        if (PyBool_Check(object)) {
+            *text = (object == Py_True) ? "True" : "False";
+
+            return true;
+        }
+        if (PyFloat_Check(object)) {
+            const double value = PyFloat_AsDouble(object);
+            // A whole number reads as an int would, so 5.0 matches the pattern 5.
+            if (std::isfinite(value) && (std::floor(value) == value) && (std::fabs(value) < 1e15)) {
+                *text = std::to_string((long long)value);
+
+                return true;
+            }
+            // repr() is the shortest text that reads back as the same double.
+            PyObject* repr = PyObject_Repr(object);
+            const bool done = utf8Of(repr, text);
+            Py_XDECREF(repr);
+
+            return done;
+        }
+        if (PyList_Check(object) || PyTuple_Check(object)) {
+            // No brackets: a [ in a glob opens a character class.
+            const Py_ssize_t size = PySequence_Size(object);
+            if (size < 0) {
+                return false;
+            }
+            text->clear();
+            for (Py_ssize_t i = 0; i < size; ++i) {
+                PyObject* item = PySequence_GetItem(object, i);
+                std::string itemText;
+                const bool done = item && canonicalText(item, &itemText);
+                Py_XDECREF(item);
+                if (!done) {
+                    return false;
+                }
+                if (i > 0) {
+                    text->append(", ");
+                }
+                text->append(itemText);
+            }
+
+            return true;
+        }
+        if (PyUnicode_Check(object)) {
+            return utf8Of(object, text);
+        }
+        PyObject* str = PyObject_Str(object);
+        const bool done = utf8Of(str, text);
+        Py_XDECREF(str);
+
+        return done;
+    }
+} // namespace
+
+RenderContextPtr
+readerContext(const KnobI* reader)
+{
+    RenderContextPtr context;
+    if (ActionContextScope::current(&context)) {
+        return context;
+    }
+    const EffectInstance* effect = reader ? dynamic_cast<const EffectInstance*>(reader->getHolder()) : NULL;
+    if (effect && effect->isRenderingTLS() && effect->getFrameArgs()) {
+        return effect->getCurrentRenderContext();
+    }
+
+    return RenderContextPtr();
+}
+
+namespace {
+    // The value of the binding's knob at time and view under the context it captured, as rfv
+    // reads it, with the labels of its options. False for a knob deleted since, or off its node.
+    bool
+    resolveBinding(const RenderContextBinding& binding,
+                   double time,
+                   ViewIdx view,
+                   RenderContextValue* value,
+                   std::vector<std::string>* labels)
+    {
+        const KnobIPtr knob = binding.knob.lock();
+        const KnobHolder* holder = knob ? knob->getHolder() : NULL;
+        const EffectInstance* effect = dynamic_cast<const EffectInstance*>(holder);
+        if (!holder || (effect && !effect->getNode())) {
+            return false;
+        }
+        ActionContextScope bindingContext(true, binding.captured);
+        if (!getVariableValue(knob, time, view, value)) {
+            return false;
+        }
+        *labels = getChoiceLabels(knob);
+
+        return true;
+    }
+
+    // The text of a string or of an integer, a Choice's as the label of its option.
+    bool
+    plainValueText(const RenderContextValue& value,
+                   const std::vector<std::string>& labels,
+                   std::string* text)
+    {
+        if (const std::string* string = std::get_if<std::string>(&value)) {
+            *text = *string;
+
+            return true;
+        }
+        const std::int64_t* integer = std::get_if<std::int64_t>(&value);
+        if (!integer) {
+            return false;
+        }
+        if (labels.empty() || !choiceLabel(value, labels, text)) {
+            *text = std::to_string((long long)*integer);
+        }
+
+        return true;
+    }
+} // namespace
+
+bool
+contextVariableText(const RenderContextPtr& context,
+                    const std::string& name,
+                    std::string* text)
+{
+    const RenderContextValue* value = context ? context->find(RenderContextName::plain(name)) : NULL;
+    if (!value) {
+        return false;
+    }
+    const RenderContextValue* labels = context->find(RenderContextName::choiceLabels(name));
+    const std::vector<std::string>* labelList = labels ? std::get_if<std::vector<std::string>>(labels) : NULL;
+
+    return plainValueText(*value, labelList ? *labelList : std::vector<std::string>(), text);
+}
+
+bool
+isContextBinding(const RenderContextPtr& context,
+                 const std::string& name)
+{
+    const RenderContextValue* value = context ? context->find(RenderContextName::plain(name)) : NULL;
+
+    return value && std::holds_alternative<RenderContextBinding>(*value);
+}
+
+bool
+pathVariableText(const RenderContextPtr& context,
+                 const std::string& name,
+                 double time,
+                 ViewIdx view,
+                 std::string* text)
+{
+    const RenderContextValue* value = context ? context->find(RenderContextName::plain(name)) : NULL;
+    const RenderContextBinding* binding = value ? std::get_if<RenderContextBinding>(value) : NULL;
+    if (!binding) {
+        return contextVariableText(context, name, text);
+    }
+    RenderContextValue bound;
+    std::vector<std::string> labels;
+    try {
+        if (!resolveBinding(*binding, time, view, &bound, &labels)) {
+            return false;
+        }
+    } catch (const std::exception&) {
+        return false;
+    }
+
+    return plainValueText(bound, labels, text);
+}
+
+bool
+readVariableText(const KnobI* reader,
+                 const std::string& name,
+                 double time,
+                 ViewIdx view,
+                 std::string* text,
+                 std::string* error)
+{
+    if (!reader || name.empty()) {
+        return false;
+    }
+    // A render thread reading a plain value never waits on the GIL another thread may hold.
+    const RenderContextPtr context = readerContext(reader);
+    if (contextVariableText(context, name, text)) {
+        return true;
+    }
+    const RenderContextValue* held = context ? context->find(RenderContextName::plain(name)) : NULL;
+    if (const RenderContextBinding* binding = held ? std::get_if<RenderContextBinding>(held) : NULL) {
+        RenderContextValue bound;
+        std::vector<std::string> labels;
+        try {
+            if (!resolveBinding(*binding, time, view, &bound, &labels)) {
+                return false;
+            }
+        } catch (const std::exception& e) {
+            *error = e.what();
+
+            return false;
+        }
+        if (plainValueText(bound, labels, text)) {
+            return true;
+        }
+        // Python spells a bool, a float or a list as rfv gives it; it reads the binding again.
+    }
+    PythonGILLocker pgl;
+    PyRFV::ExpressionScope scope(reader, time, view);
+    std::vector<std::string> labels;
+    PyObject* object = PyRFV::getVariable(name, &labels);
+    if (!object) {
+        *error = takePythonError();
+
+        return false;
+    }
+    bool found = false;
+    if (object != Py_None) {
+        const bool isIndex = !labels.empty() && PyLong_Check(object) && !PyBool_Check(object);
+        long long index = isIndex ? PyLong_AsLongLong(object) : -1;
+        if (isIndex && PyErr_Occurred()) {
+            PyErr_Clear();
+            index = -1;
+        }
+        if (isIndex && choiceLabel(RenderContextValue((std::int64_t)index), labels, text)) {
+            found = true;
+        } else if (canonicalText(object, text)) {
+            found = true;
+        } else {
+            *error = takePythonError();
+        }
+    }
+    Py_DECREF(object);
+
+    return found;
 }
 
 bool

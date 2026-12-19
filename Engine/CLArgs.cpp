@@ -334,7 +334,7 @@ CLArgs::printUsage(const std::string& programName)
                      "    Sets the named %1 setting to the given value. This is done after loading\n"
                      "    the settings and prior to executing Python commands or loading the project.\n"
                      "    For choice settings, the value may be an integer index for the option, or\n"
-                     "    a quoted string, as in: --setting gpuComputeMode=\\\"off\\\"\n"
+                     "    a quoted string, as in: --setting GPUComputeMode=\\\"off\\\"\n"
                      "  -c [ --cmd ] \"PythonCommand\"\n"
                      "    Execute custom Python code passed as a script prior to executing the Python\n"
                      "    script or loading the project passed as parameter. This option may be used\n"

@@ -277,7 +277,7 @@ try:
         check(bool(bake.getParam("readBack").getValue()), "the bake Write has Read Back on")
         bake_file = str(bake.getParam("filename").getValue())
         check(bake_file.endswith(FIRST + BAKE_SUFFIX), "the bake Write writes <image>.v001.develop.exr (%r)" % bake_file)
-        render_button = bake.getParam("startRender")
+        render_button = bake.getParam("render")
         check(render_button is not None and render_button.getIsEnabled(), "the Write's Render button is enabled")
         read_file = str(read.getParam("filename").getValue())
         check(read_file.endswith(FIRST), "the Read reads the first raw image (%r)" % read_file)

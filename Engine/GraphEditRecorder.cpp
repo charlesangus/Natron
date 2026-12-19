@@ -50,6 +50,8 @@
 #include "Engine/RotoCurveContext.h"
 #include "Engine/TrackMarker.h"
 #include "Engine/TrackerContext.h"
+#include "Serialization/Ops/OpsPrivate.h"
+#include "Serialization/ProjectSerialization.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -65,7 +67,8 @@ enum EntryKindEnum {
     eEntryKindUserKnobs,
     eEntryKindRoto,
     eEntryKindTracker,
-    eEntryKindProjectData
+    eEntryKindProjectData,
+    eEntryKindProjectUserKnobs
 };
 
 struct Entry {
@@ -76,6 +79,10 @@ struct Entry {
     const Node* subject = nullptr;
     NodeWPtr node;
     KnobIWPtr knob;
+    // For eEntryKindProjectUserKnobs: whether a change to the user pages themselves was reported,
+    // and the knobs reported while on no page, which a variable also is until its group takes it.
+    bool userPagesChanged = false;
+    std::vector<KnobIConstWPtr> unplacedKnobs;
 };
 
 // Every entry has the key (sequence number, 0). A creation scope reserves a sequence number
@@ -107,6 +114,25 @@ isProjectVariable(const KnobI& knob)
     KnobGroupPtr parent = std::dynamic_pointer_cast<KnobGroup>(knob.getParentKnob());
 
     return parent && parent->isRFVGroup();
+}
+
+bool
+isVariablesGroupOrVariable(const KnobI& knob,
+                           const KnobIPtr& parent)
+{
+    const KnobGroup* group = dynamic_cast<const KnobGroup*>(&knob);
+    const KnobGroup* parentGroup = dynamic_cast<const KnobGroup*>(parent.get());
+
+    return (group && group->isRFVGroup()) || (parentGroup && parentGroup->isRFVGroup());
+}
+
+// A knob on no page is left out of the saved user pages.
+bool
+isOnUserPages(const KnobI& knob)
+{
+    const KnobIPtr parent = knob.getParentKnob();
+
+    return parent && !isVariablesGroupOrVariable(knob, parent);
 }
 
 NodePtr
@@ -333,6 +359,34 @@ struct GraphEditRecorder::Implementation {
         scheduleFlush(recorder);
     }
 
+    void addProjectUserKnobs(GraphEditRecorder* recorder,
+                             const void* target,
+                             const KnobI* unplacedKnob)
+    {
+        std::lock_guard<std::mutex> l(lock);
+        const std::pair<int, const void*> key((int)eEntryKindProjectUserKnobs, target);
+        std::map<std::pair<int, const void*>, EntryKey>::iterator found = coalesced.find(key);
+        Entry* entry = nullptr;
+        if (found != coalesced.end()) {
+            std::map<EntryKey, Entry>::iterator existing = pending.find(found->second);
+            if (existing != pending.end()) {
+                entry = &existing->second;
+            }
+        }
+        if (!entry) {
+            const EntryKey entryKey(nextSeq++, 0);
+            entry = &pending[entryKey];
+            entry->kind = eEntryKindProjectUserKnobs;
+            coalesced[key] = entryKey;
+            scheduleFlush(recorder);
+        }
+        if (unplacedKnob) {
+            entry->unplacedKnobs.push_back(unplacedKnob->weak_from_this());
+        } else {
+            entry->userPagesChanged = true;
+        }
+    }
+
     bool isDeleted(const Node* node)
     {
         std::lock_guard<std::mutex> l(lock);
@@ -352,6 +406,25 @@ struct GraphEditRecorder::Implementation {
         }
         if (entry.kind == eEntryKindProjectData) {
             return Serialization::GraphOp(projectDataOp(*project));
+        }
+        if (entry.kind == eEntryKindProjectUserKnobs) {
+            bool changed = entry.userPagesChanged;
+            for (std::size_t i = 0; !changed && i < entry.unplacedKnobs.size(); ++i) {
+                const std::shared_ptr<const KnobI> knob = entry.unplacedKnobs[i].lock();
+                changed = knob && isOnUserPages(*knob);
+            }
+            if (!changed) {
+                return std::nullopt;
+            }
+            // The variables travel in SetProjectDataOp, so the op leaves them out as
+            // diffSnapshots does.
+            Serialization::ProjectSerialization serialization;
+            project->toSerialization(&serialization);
+            Serialization::SetUserKnobsOp op;
+            op.userPages = Serialization::OpsDetail::projectUserPagesWithoutVariablesGroup(serialization.userPages);
+            op.pagesOrder = serialization.pagesOrder;
+
+            return Serialization::GraphOp(op);
         }
         if (entry.kind == eEntryKindProjectKnob) {
             KnobIPtr knob = entry.knob.lock();
@@ -810,11 +883,23 @@ GraphEditRecorder::onKnobContentChanged(KnobI* knob)
 
         return;
     }
+    Project* project = dynamic_cast<Project*>(holder);
+    if (project && knob->isUserKnob() && dynamic_cast<KnobPage*>(knob) && knob->getName() != kProjectParamRFVPage) {
+        onProjectUserKnobsChanged(project);
+
+        return;
+    }
     if (!knob->getIsPersistent() || dynamic_cast<KnobPage*>(knob) || dynamic_cast<KnobButton*>(knob)) {
         return;
     }
-    if (Project* project = dynamic_cast<Project*>(holder)) {
-        if (dynamic_cast<KnobGroup*>(knob) || isSavedEachTime(*knob) || (knob->isUserKnob() && !isProjectVariable(*knob))) {
+    if (project) {
+        const KnobIPtr parent = knob->getParentKnob();
+        if (knob->isUserKnob() && !isVariablesGroupOrVariable(*knob, parent)) {
+            onProjectUserKnobsChanged(project, parent ? nullptr : knob);
+
+            return;
+        }
+        if (dynamic_cast<KnobGroup*>(knob) || isSavedEachTime(*knob)) {
             return;
         }
         if (isProjectVariable(*knob)) {
@@ -860,10 +945,25 @@ GraphEditRecorder::onKnobContentChanged(KnobI* knob)
 }
 
 void
-GraphEditRecorder::onKnobListChanged(KnobHolder* holder)
+GraphEditRecorder::onKnobListChanged(KnobHolder* holder,
+                                     const KnobI* knob,
+                                     const KnobIPtr& formerParent)
 {
     if (Project* project = dynamic_cast<Project*>(holder)) {
-        onProjectDataChanged(project);
+        if (!knob) {
+            onProjectDataChanged(project);
+            onProjectUserKnobsChanged(project);
+
+            return;
+        }
+        const KnobIPtr parent = formerParent ? formerParent : knob->getParentKnob();
+        if (isVariablesGroupOrVariable(*knob, parent)) {
+            onProjectDataChanged(project);
+
+            return;
+        }
+        const bool unplaced = !parent && !dynamic_cast<const KnobPage*>(knob);
+        onProjectUserKnobsChanged(project, unplaced ? knob : nullptr);
 
         return;
     }
@@ -925,6 +1025,17 @@ GraphEditRecorder::onProjectDataChanged(Project* project)
         return;
     }
     recorder->_imp->addCoalesced(recorder, eEntryKindProjectData, project, Entry());
+}
+
+void
+GraphEditRecorder::onProjectUserKnobsChanged(Project* project,
+                                             const KnobI* unplacedKnob)
+{
+    GraphEditRecorder* recorder = recorderFor(project->getApp().get());
+    if (!recorder) {
+        return;
+    }
+    recorder->_imp->addProjectUserKnobs(recorder, project, unplacedKnob);
 }
 
 NATRON_NAMESPACE_EXIT

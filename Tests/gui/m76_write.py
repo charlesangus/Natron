@@ -177,6 +177,10 @@ try:
         # from its enter event; Xvfb has no pointer to move there.
         centre = QPointF(view.rect().center())
         QApplication.sendEvent(view, QEnterEvent(centre, centre, QPointF(view.mapToGlobal(view.rect().center()))))
+        # The Tab shortcut is also ignored unless the graph has keyboard focus.
+        view.window().activateWindow()
+        view.setFocus()
+        QApplication.processEvents()
         QTest.keyClick(view, Qt.Key_Tab)
         ok = yield ("until", lambda: any(d.isVisible() for d in gt.widgets_of("TabTabTabWidget")), POLL_TIMEOUT_S)
         require(ok, "the Tab menu opens")
@@ -397,8 +401,8 @@ try:
         require(panel is not None, "the Write's panel is open")
         rows = panel_rows(panel)
         report("NOTE panel labels top to bottom: %r" % rows)
-        order = ["Filename", "Overwrite", "Clip To RoD", "Frame Range", "First Frame", "Last Frame",
-                 "Frame Increment", "Colorspace", "OCIO Context", "Compression", "Write Metadata",
+        order = ["Filename", "Overwrite", "Clip To ROD", "Frame Range", "First Frame", "Last Frame",
+                 "Frame Increment", "Colorspace", "Ocio Context", "Compression", "Metadata",
                  "Read Back"]
         ys = [first_y(rows, n) for n in order]
         check(all(y is not None for y in ys) and ys == sorted(ys),
@@ -438,7 +442,7 @@ try:
             return str(space.getOption(space.getValue()))
 
         report("NOTE Colorspace: %d entries, current %r, first entries %r" % (len(items), default_text, items[:12]))
-        check(default_text == "Project default", "a new Write follows the project default (%r)" % default_text)
+        check(default_text.startswith("Project default"), "a new Write follows the project default (%r)" % default_text)
         check(chosen_id() == "projectDefault", "the stored entry is Project default (%r)" % chosen_id())
 
         menu = {}
@@ -558,7 +562,7 @@ try:
         write.getParam("readBack").setValue(True)
         yield ("sleep", 1000)
         check(viewer_shows("blue"), "the files were written from the green input, so read back still shows the input, blue (%r)" % (gt.viewer_centre_colour(),))
-        check(write.getParam("startRender").getIsEnabled(), "the Render button stays enabled while reading back")
+        check(write.getParam("render").getIsEnabled(), "the Render button stays enabled while reading back")
         check(not (write.getPersistentMessage() or ""), "the Write reports no error (%r)" % write.getPersistentMessage())
         constant.getParam("color").set(GREEN[0], GREEN[1], GREEN[2], 1.0)
         ok = yield ("until", lambda: viewer_shows("green"), POLL_TIMEOUT_S)

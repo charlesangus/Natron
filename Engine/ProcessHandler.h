@@ -96,7 +96,7 @@ class ProcessHandler
     QLocalSocket* _bgProcessInputSocket;
     bool _earlyCancel; //< true if the user pressed cancel but the _bgProcessInput socket was not created yet
     QString _processLog; //< used to record the log of the process
-    QStringList _processArgs;
+    QStringList _processArgs; //< the writer is named by its group-qualified name, which the render process resolves from the project root
     QString _projectPath; //< the project file the process loads
     bool _failedToStart = false;
     qint64 _pid = 0;

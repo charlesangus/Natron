@@ -49,7 +49,7 @@
 #define kLensDistortionParamOutputMode "outputMode"
 #define kLensDistortionParamOverscan "overscan"
 #define kLensDistortionParamCropToFormat "cropToFormat"
-#define kLensDistortionParamUseRoD "useRoD"
+#define kLensDistortionParamUseRoD "useSourceROD"
 
 // Nuke
 #define kLensDistortionParamK1 "k1"

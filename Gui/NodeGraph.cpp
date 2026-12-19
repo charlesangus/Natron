@@ -139,6 +139,11 @@ NodeGraph::NodeGraph(Gui* gui,
     if (gui) {
         QObject::connect(this, &NodeGraph::selectionChanged, gui, &Gui::nodeSelectionChanged);
         QObject::connect(this, &NodeGraph::topologyChanged, gui, &Gui::nodeGraphTopologyChanged);
+        if (UndoHistory* history = gui->getUndoHistory()) {
+            _imp->_connectorCycleHistoryConnection = QObject::connect(history, &UndoHistory::changed, this, [this]() {
+                _imp->_connectorCycle.refresh();
+            });
+        }
     }
 
     _imp->overlayRefreshTimer.setSingleShot(true);
@@ -235,6 +240,8 @@ NodeGraph::NodeGraph(Gui* gui,
 
 NodeGraph::~NodeGraph()
 {
+    // QObject drops the connection only after _imp, which the history's handler uses, is gone.
+    QObject::disconnect(_imp->_connectorCycleHistoryConnection);
     for (NodesGuiList::iterator it = _imp->_nodes.begin();
          it != _imp->_nodes.end();
          ++it) {

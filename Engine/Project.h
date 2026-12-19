@@ -30,6 +30,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <list>
 #include <map>
 #include <optional>
 #include <set>
@@ -58,15 +59,12 @@ CLANG_DIAG_ON(uninitialized)
 
 #include "Serialization/SerializationFwd.h"
 
-// The project settings page and RFV group holding the project's Reverse-Flow Variables, see RFV.h.
-#define kProjectParamRFVPage "rfvPage"
+// The project's Variables page: the RFV group holding the project's Reverse-Flow Variables (see
+// RFV.h).
+#define kProjectParamRFVPage "variables"
 #define kProjectParamRFVPageLabel "Variables"
-#define kProjectParamRFVVariables "rfvVariables"
-#define kProjectParamRFVVariablesLabel "Variables"
-#define kProjectParamRFVEdit "editVariables"
-#define kProjectParamRFVEditLabel "Edit variables..."
-#define kProjectParamAddPathVariable "addPathVariable"
-#define kProjectParamAddPathVariableLabel "Add Path Variable..."
+#define kProjectParamRFVVariables "projectVariables"
+#define kProjectParamRFVVariablesLabel "Project Variables"
 
 NATRON_NAMESPACE_ENTER
 
@@ -571,11 +569,26 @@ public:
     virtual void onKnobContentChanged(const KnobI* knob) OVERRIDE FINAL;
 
     /**
-     * @brief The project paths by name, with their values as typed: every string variable of the
-     * project (see RFV::getDeclarationSnapshot()) and the built-in [Project] and [OCIO] paths, which
-     * take precedence. MT-safe.
+     * @brief The project paths by name, with what [name] expands to: every path variable (see
+     * isPathVariable()) at the current time and the built-in [Project] and [OCIO] paths, which
+     * take precedence. A string or path gives its text, an integer its decimal digits and a menu
+     * the label of its selected option. MT-safe.
      **/
     void getEnvironmentVariables(std::map<std::string, std::string>& env) const;
+
+    /**
+     * @brief getEnvironmentVariables(), or with pathValuedOnly only the built-in project paths and
+     * the string, file and path variables: the ones whose value can name a folder, so that matching
+     * a path against their prefix makes sense. MT-safe.
+     **/
+    void getPathVariableValues(bool pathValuedOnly, std::map<std::string, std::string>& env) const;
+
+    /**
+     * @brief Whether knob expands as [name] in file paths: a string, file, path (not a list of
+     * paths), one-dimension integer or menu knob of the variables page's RFV
+     * group. Only the string, file and path ones can name a folder (see getPathVariableTargets()).
+     **/
+    bool isPathVariable(const KnobI* knob) const;
 
     /**
      * @brief Whether name is a built-in project path, Project or OCIO, which no variable can take.
@@ -627,15 +640,14 @@ public:
     bool renamePathVariable(const std::string& oldName, const std::string& newName, const std::string& label);
 
     /**
-     * @brief Spells value through newName when it starts with the project path [oldName], the
-     * only place a project path is expanded in a file path. Returns whether value is different.
+     * @brief Spells value through newName wherever it spells the project path [oldName]. Returns
+     * whether value is different.
      **/
     static bool renamePathVariableInValue(const std::string& oldName, const std::string& newName, std::string* value);
 
     /**
-     * @brief The project paths the expansion of value goes through: the one value starts with,
-     * the one that path's value starts with, and so on, plus [Project] when the expansion is a
-     * relative path.
+     * @brief The project paths the expansion of value goes through: those value spells, those
+     * their values spell, and so on, plus [Project] when the expansion is a relative path.
      **/
     std::set<std::string> getPathVariablesUsedBy(const std::string& value) const;
 
@@ -648,7 +660,7 @@ public:
 
     /**
      * @brief The file-path parameters of the project's nodes and the string variables of the
-     * project whose value starts with [name], as the value is typed.
+     * project whose value spells [name] anywhere, as the value is typed.
      **/
     KnobsVec getKnobsSpellingPathVariable(const std::string& name) const;
 
@@ -659,24 +671,23 @@ public:
     void refreshFilePathKnobsUsingPathVariable(const std::string& name);
 
     /**
-     * @brief Refreshes, as refreshFilePathKnobsUsingPathVariable() does, the file-path parameters
-     * whose value used a string variable of previous, or uses a current declaration, where the two
-     * declaration sets differ (a name present in only one, or a different value). Does nothing while the
-     * project loads or closes. RFV::refreshDeclarationSnapshot() calls it when the project's
-     * declarations change.
+     * @brief Retakes the path variables getEnvironmentVariables() reads, then refreshes, as
+     * refreshFilePathKnobsUsingPathVariable() does, the file-path parameters that used or use a
+     * path variable added, removed or renamed since. Refreshes nothing while the project loads or
+     * closes. Called whenever the project's declarations or user knobs change.
      **/
-    void onPathVariableDeclarationsChanged(const RFVDeclarationsConstPtr& previous);
+    void onPathVariableDeclarationsChanged();
 
     /**
-     * @brief The folder each project path names: the name of every project path (see
-     * getEnvironmentVariables()) whose value, with the project paths it uses expanded, is an
+     * @brief The folder each project path names: the name of every string, file or path variable
+     * and built-in project path whose value, with the project paths it uses expanded, is an
      * absolute path, with that path cleaned of '.', '..' and a trailing '/'. A value that stays
      * relative, such as a text that is not a path, is left out. MT-safe.
      **/
     void getPathVariableTargets(std::map<std::string, std::string>& targets) const;
 
     /**
-     * @brief Rewrites each string variable of the project whose value starts with [projectPathName]
+     * @brief Rewrites each string, file or path variable of the project whose value starts with [projectPathName]
      * as fixFilePath() rewrites a file path, so that it keeps naming the same folder once
      * [projectPathName] is newProjectPath. File paths spelled through such a variable keep their
      * files with it.
@@ -684,9 +695,14 @@ public:
     void fixRelativePathVariables(const std::string& projectPathName, const std::string& newProjectPath);
 
     /**
-     * @brief Expands the environment variables in the given string that are found in env
+     * @brief Replaces every [name] in str, wherever it sits, by the value env gives name, then
+     * again in what that produced, up to NATRON_PROJECT_ENV_VAR_MAX_RECURSION times.
      **/
     static void expandVariable(const std::map<std::string, std::string>& env, std::string& str);
+
+    /**
+     * @brief Replaces every [varName] in str by varValue, and returns whether there was one.
+     **/
     static bool expandVariable(const std::string& varName, const std::string& varValue, std::string& str);
 
     /**
@@ -744,6 +760,31 @@ public:
     void canonicalizePath(std::string& str);
 
     /**
+     * @brief canonicalizePath() as reader's node reads the path: a variable spelled [name] that the
+     * context of the render reading the node sets (see RFV::readerContext()) expands to its value
+     * there at time and view (see RFV::pathVariableText()), and stays spelled when it is unset
+     * there or holds a kind of value that does not expand. A variable only a value set there
+     * spells takes its value there too. Outside a render, the same as canonicalizePath(). Never
+     * takes the Python GIL.
+     **/
+    void canonicalizePath(const KnobI* reader, std::string& str, double time, ViewIdx view) const;
+
+    /**
+     * @brief expandVariable() of str with the variables canonicalizePath(reader, ...) uses,
+     * leaving str otherwise as written.
+     **/
+    void expandPathFor(const KnobI* reader, std::string& str, double time, ViewIdx view) const;
+
+    /**
+     * @brief canonicalizePath() with every variable of str that context sets taking its value
+     * there, as canonicalizePath(reader, ...) would under context, without Python and without a
+     * render.
+     * @returns false, leaving str alone or partly expanded, when context sets one the expansion
+     * goes through as a binding, whose text depends on the time (see RFV::isContextBinding()).
+     **/
+    bool canonicalizePathUnder(const RenderContextPtr& context, std::string& str) const;
+
+    /**
      * @brief Tries to find any project path whose folder (see getPathVariableTargets()) str could
      * start with and simplify the given path with the longest one. It internally uses
      * findReplaceVariable
@@ -790,6 +831,32 @@ public:
      * saved with their definitions, recreated on load and deleted when the project is reset.
      **/
     KnobGroupPtr getRFVGroup() const;
+
+    /**
+     * @brief Whether knob is a project knob that is the variables page or sits on it.
+     **/
+    static bool isOnVariablesPage(const KnobIPtr& knob);
+
+    /**
+     * @brief Whether knob is the variables page or its RFV group, which every project has: they are never deleted, moved or rebuilt, and
+     * saved pages and undo snapshots are restored into them by name.
+     **/
+    bool isVariablesPageOrGroup(const KnobIPtr& knob) const;
+
+    /**
+     * @brief Appends the layout of every user page, the variables page included, in page order.
+     **/
+    void userPagesToSerialization(std::list<Serialization::GroupKnobSerialization>* userPages) const;
+
+    /**
+     * @brief Deletes every user page and knob but the variables page, its RFV group and the
+     * variables, then restores userPages in pagesOrder as a project load does and returns the
+     * pages it restored. Any RFV group in userPages is left out, so the live variables stay as they
+     * are, and the other knobs of a Variables page in userPages are restored onto the live one beside
+     * them. Links and expressions are not restored, and no app.<name> is declared.
+     **/
+    std::list<Serialization::GroupKnobSerialization> replaceUserPages(const std::list<Serialization::GroupKnobSerialization>& userPages,
+                                                                      const std::list<std::string>& pagesOrder);
 
     /**
      * @brief Has the variables, the only project knobs that can animate or hold an expression, tell
@@ -859,6 +926,13 @@ public:
                            bool* mustSave);
 
 private:
+    // getEnvironmentVariables() with the variables str spells that reader's render context sets
+    // taking their value there.
+    void getEnvironmentVariablesFor(const KnobI* reader,
+                                    const std::string& str,
+                                    double time,
+                                    ViewIdx view,
+                                    std::map<std::string, std::string>& env) const;
 
     Project(const Project&) = delete;
 
@@ -916,12 +990,6 @@ public Q_SLOTS:
 Q_SIGNALS:
 
     void mustCreateFormat();
-
-    // The user pressed the variables page's edit button.
-    void mustEditVariables();
-
-    // The user pressed the variables page's add path variable button.
-    void mustAddPathVariable();
 
     void formatChanged(Format);
 

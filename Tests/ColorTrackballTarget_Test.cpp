@@ -70,8 +70,8 @@ gradeKnobs()
 
     knobs.push_back(makeKnobInfo(kGradeParamBlackPoint));
     knobs.push_back(makeKnobInfo(kGradeParamWhitePoint));
-    knobs.push_back(makeKnobInfo(kGradeParamBlack));
-    knobs.push_back(makeKnobInfo(kGradeParamWhite));
+    knobs.push_back(makeKnobInfo(kGradeParamLift));
+    knobs.push_back(makeKnobInfo(kGradeParamGain));
     knobs.push_back(makeKnobInfo(kGradeParamMultiply));
     knobs.push_back(makeKnobInfo(kGradeParamOffset));
     knobs.push_back(makeKnobInfo(kGradeParamGamma));
@@ -104,7 +104,7 @@ TEST(ColorTrackballTarget, GradeWithNothingTouchedPicksGain)
     int idx = pickTargetIndex(PLUGINID_NATRON_GRADE, knobs, -1);
 
     ASSERT_GE(idx, 0);
-    EXPECT_EQ(std::string(kGradeParamWhite), knobs[idx].scriptName);
+    EXPECT_EQ(std::string(kGradeParamGain), knobs[idx].scriptName);
 }
 
 TEST(ColorTrackballTarget, ColorCorrectWithNothingTouchedPicksMasterGain)
@@ -158,7 +158,7 @@ TEST(ColorTrackballTarget, TouchedSecretKnobFallsThroughToPluginFallback)
     int idx = pickTargetIndex(PLUGINID_NATRON_GRADE, knobs, touchedIndex);
 
     ASSERT_GE(idx, 0);
-    EXPECT_EQ(std::string(kGradeParamWhite), knobs[idx].scriptName);
+    EXPECT_EQ(std::string(kGradeParamGain), knobs[idx].scriptName);
 }
 
 TEST(ColorTrackballTarget, TouchedDisabledKnobFallsThroughToPluginFallback)
@@ -171,7 +171,7 @@ TEST(ColorTrackballTarget, TouchedDisabledKnobFallsThroughToPluginFallback)
     int idx = pickTargetIndex(PLUGINID_NATRON_GRADE, knobs, touchedIndex);
 
     ASSERT_GE(idx, 0);
-    EXPECT_EQ(std::string(kGradeParamWhite), knobs[idx].scriptName);
+    EXPECT_EQ(std::string(kGradeParamGain), knobs[idx].scriptName);
 }
 
 TEST(ColorTrackballTarget, OutOfRangeTouchedIndexIsIgnored)
@@ -180,7 +180,7 @@ TEST(ColorTrackballTarget, OutOfRangeTouchedIndexIsIgnored)
     int idx = pickTargetIndex(PLUGINID_NATRON_GRADE, knobs, (int)knobs.size());
 
     ASSERT_GE(idx, 0);
-    EXPECT_EQ(std::string(kGradeParamWhite), knobs[idx].scriptName);
+    EXPECT_EQ(std::string(kGradeParamGain), knobs[idx].scriptName);
 }
 
 TEST(ColorTrackballTarget, SecretGainFallsThroughToFirstVisibleKnob)
@@ -188,7 +188,7 @@ TEST(ColorTrackballTarget, SecretGainFallsThroughToFirstVisibleKnob)
     std::vector<ColorKnobInfo> knobs = gradeKnobs();
 
     for (std::size_t i = 0; i < knobs.size(); ++i) {
-        if (knobs[i].scriptName == kGradeParamWhite) {
+        if (knobs[i].scriptName == kGradeParamGain) {
             knobs[i].visible = false;
         }
     }
@@ -217,7 +217,7 @@ TEST(ColorTrackballTarget, DisabledGainFallsThroughToFirstEnabledKnob)
     std::vector<ColorKnobInfo> knobs = gradeKnobs();
 
     for (std::size_t i = 0; i < knobs.size(); ++i) {
-        if ((knobs[i].scriptName == kGradeParamWhite) || (knobs[i].scriptName == kGradeParamBlackPoint)) {
+        if ((knobs[i].scriptName == kGradeParamGain) || (knobs[i].scriptName == kGradeParamBlackPoint)) {
             knobs[i].enabled = false;
         }
     }
@@ -226,7 +226,7 @@ TEST(ColorTrackballTarget, DisabledGainFallsThroughToFirstEnabledKnob)
 
     ASSERT_GE(idx, 0);
     EXPECT_TRUE(knobs[idx].enabled);
-    EXPECT_NE(std::string(kGradeParamWhite), knobs[idx].scriptName);
+    EXPECT_NE(std::string(kGradeParamGain), knobs[idx].scriptName);
     EXPECT_NE(std::string(kGradeParamBlackPoint), knobs[idx].scriptName);
 }
 

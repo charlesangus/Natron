@@ -65,7 +65,7 @@ CLANG_DIAG_ON(deprecated)
 #define kDisableNodeKnobName "disableNode"
 #define kLifeTimeNodeKnobName "nodeLifeTime"
 #define kEnableLifeTimeNodeKnobName "enableNodeLifeTime"
-#define kUserLabelKnobName "userTextArea"
+#define kUserLabelKnobName "label"
 #define kEnableMaskKnobName "enableMask"
 #define kEnableInputKnobName "enableInput"
 #define kMaskChannelKnobName "maskChannel"
@@ -78,6 +78,7 @@ CLANG_DIAG_ON(deprecated)
 #define kUnPremultByChannelPluginKnobName "unPremultByChannel"
 #define kInputChannelKnobName "inputChannel"
 #define kEnablePreviewKnobName "enablePreview"
+#define kTemplateDisplayKnobName "templateDisplay"
 #define kNodeParamChannelSet "channels"
 #define kNodeParamChannelSetLabel "Channels"
 #define kNodeParamLayerSelect "layer"
@@ -471,6 +472,14 @@ public:
      * invalidateRenderContextReads(), which every hash mark raises. MT-safe.
      **/
     RenderContextReadSetConstPtr getUpstreamContextReadSet() const;
+
+    /**
+     * @brief The file knobs whose value spells a project variable (see
+     * KnobFile::spellsPathVariables()) of this node and of every node its read-set folds in (see
+     * getContextReadSuccessors()), whose files a render under a context setting that variable
+     * reads at another path. Memoized until the next invalidateRenderContextReads(). MT-safe.
+     **/
+    std::shared_ptr<const std::vector<KnobFileWPtr>> getUpstreamPathVariableFiles() const;
 
     /**
      * @brief Context variables the node reads that no knob source reports. Defaults to the
@@ -1462,6 +1471,30 @@ public:
     bool isPreviewEnabled() const;
 
     /**
+     * @brief Whether this node's geometry is drawn as the template wireframe behind the viewed geometry.
+     * False for a node without the knob, which only geometry nodes have. MT-safe.
+     **/
+    bool isTemplateDisplayEnabled() const;
+
+    bool hasTemplateDisplayKnob() const;
+
+    /**
+     * @brief Writes the template flag on this node alone, without clearing the flag on the rest of its group.
+     * Does nothing on a node without the knob. NodeCollection::setTemplateNode() is the call that keeps one
+     * flagged node per group. With @p renderViewers false the caller renders the group's geometry viewers
+     * itself, once after all its writes. Returns whether the flag changed.
+     **/
+    bool setTemplateDisplayValue(bool enabled, bool renderViewers = true);
+
+    // Renders the viewers of this node's group that show geometry, since the flag is hash-exempt and no edit reaches them.
+    void renderGeometryViewersOfGroup();
+
+private:
+    // Clears the template flag restored on this node when another node of its group already holds it.
+    void yieldRestoredTemplateFlag();
+
+public:
+    /**
      * @brief Makes a small 8bits preview image of size width x height of format ARGB32.
      * Pre-condition:
      *  - buf has been allocated for the correct amount of memory needed to fill the buffer.
@@ -1963,8 +1996,12 @@ public:
 
     bool hasAnimatedKnob() const;
 
-
-    void setNodeIsRendering(std::list<NodeWPtr>& nodes);
+    /**
+     * @brief Marks this node and its inputs as rendering. With started, the render is marked as
+     * started (AbortableRenderInfo::markStarted()) at each node before the node counts it.
+     **/
+    void setNodeIsRendering(std::list<NodeWPtr>& nodes,
+                            const AbortableRenderInfoPtr& started = AbortableRenderInfoPtr());
     void unsetNodeIsRendering();
 
     /**
@@ -2313,6 +2350,14 @@ public:
      * or inside another refresh.
      **/
     void refreshPanelInputRelatedData();
+
+    /**
+     * @brief Runs refreshPanelInputRelatedData() on every node whose settings panel is shown, for
+     * metadata that moved under an unchanged hash: the metadata revision makes the nodes that read
+     * it rerun their current-frame hook, the others only compare. A hidden panel catches up when it
+     * is shown. Main thread only.
+     **/
+    static void refreshShownSettingsPanels();
 
     /**
      * @brief Whether a main-thread refresh of this node's metadata side effects (and an OpenFX
@@ -2796,6 +2841,7 @@ private:
     bool refreshShownInputRelatedData(std::set<Node*>& visited);
     static void refreshInputRelatedDataAfterInputChanges(const std::vector<NodePtr>& edited);
     static void refreshShownDownstreamInputRelatedData(const std::vector<NodePtr>& edited);
+    static void appendSettingsPanelCandidates(std::vector<std::pair<NodePtr, bool>>* candidates);
 
     // Drops the cached kinds of every node reached from starts both ways, without walking past a
     // node of concrete declared kind, then refreshes their diagnostics and emits their
@@ -2979,6 +3025,8 @@ Q_SIGNALS:
 
     void previewKnobToggled();
 
+    void templateDisplayChanged();
+
     void disabledKnobToggled(bool disabled);
 
     void streamWarningsChanged();
@@ -3008,7 +3056,8 @@ private:
 
     std::string makeCacheInfo() const;
 
-    void setNodeIsRenderingInternal(std::list<NodeWPtr>& markedNodes);
+    void setNodeIsRenderingInternal(std::list<NodeWPtr>& markedNodes,
+                                    const AbortableRenderInfoPtr& started);
 
     /**
      * @brief Sets ok to whether this node's hash depends on input's, as hashDependsOn() with no
@@ -3133,8 +3182,9 @@ class RenderingFlagSetter
     std::list<NodeWPtr> nodes;
 
 public:
-
-    RenderingFlagSetter(const NodePtr& n);
+    /** @brief started: the render setting the flag, marked as started once it holds each node. */
+    explicit RenderingFlagSetter(const NodePtr& n,
+                                 const AbortableRenderInfoPtr& started = AbortableRenderInfoPtr());
 
     ~RenderingFlagSetter();
 };

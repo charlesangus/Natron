@@ -75,18 +75,18 @@ public:
                                                                                     _directory.path().toStdString())));
         RawNeuralDenoise::setModelDownloaderForTests(_downloader.get());
         SettingsPtr settings = appPTR->getCurrentSettings();
-        settings->getKnobByNameAndType<KnobPath>("aiOrtLibraryPath")->setValue(std::string(NATRON_TESTS_ONNXRUNTIME_DIR));
-        settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValue((int)eAiDeviceCpu);
-        settings->getKnobByNameAndType<KnobBool>("aiEnabled")->setValue(true);
+        settings->getKnobByNameAndType<KnobPath>("AIOrtLibraryPath")->setValue(std::string(NATRON_TESTS_ONNXRUNTIME_DIR));
+        settings->getKnobByNameAndType<KnobChoice>("AIDevice")->setValue((int)eAiDeviceCpu);
+        settings->getKnobByNameAndType<KnobBool>("AIEnabled")->setValue(true);
     }
 
     ~RawNeuralDenoiseModels()
     {
         RawNeuralDenoise::setModelDownloaderForTests(nullptr);
         SettingsPtr settings = appPTR->getCurrentSettings();
-        settings->getKnobByNameAndType<KnobBool>("aiEnabled")->setValue(false);
-        settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValue(0);
-        settings->getKnobByNameAndType<KnobPath>("aiOrtLibraryPath")->setValue(std::string());
+        settings->getKnobByNameAndType<KnobBool>("AIEnabled")->setValue(false);
+        settings->getKnobByNameAndType<KnobChoice>("AIDevice")->setValue(0);
+        settings->getKnobByNameAndType<KnobPath>("AIOrtLibraryPath")->setValue(std::string());
         settings->setAiDefaultModel(AiModelTask::eDenoiseRawBayer, std::string());
     }
 

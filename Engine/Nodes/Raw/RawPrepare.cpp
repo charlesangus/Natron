@@ -194,7 +194,7 @@ RawPrepare::initializeKnobs()
 {
     KnobPagePtr page = createControlsPage();
 
-    KnobBoolPtr blackOverride = createKnob<KnobBool>(tr("Override Black Levels"));
+    KnobBoolPtr blackOverride = createKnob<KnobBool>(tr("Black Levels Override"));
     blackOverride->setName(kRawPrepareParamBlackOverride);
     blackOverride->setHintToolTip(tr("Use the black levels below instead of the ones the raw file gives."));
     blackOverride->setDefaultValue(false);
@@ -215,7 +215,7 @@ RawPrepare::initializeKnobs()
     page->addKnob(blackLevels);
     _blackLevels = blackLevels;
 
-    KnobBoolPtr whiteOverride = createKnob<KnobBool>(tr("Override White Level"));
+    KnobBoolPtr whiteOverride = createKnob<KnobBool>(tr("White Level Override"));
     whiteOverride->setName(kRawPrepareParamWhiteOverride);
     whiteOverride->setHintToolTip(tr("Use the white level below instead of the one the raw file gives."));
     whiteOverride->setDefaultValue(false);
@@ -235,7 +235,7 @@ RawPrepare::initializeKnobs()
     page->addKnob(whiteLevel);
     _whiteLevel = whiteLevel;
 
-    KnobBoolPtr cropOverride = createKnob<KnobBool>(tr("Override Crop"));
+    KnobBoolPtr cropOverride = createKnob<KnobBool>(tr("Crop Override"));
     cropOverride->setName(kRawPrepareParamCropOverride);
     cropOverride->setHintToolTip(tr("Crop by the margins below instead of to the active area the raw file gives."));
     cropOverride->setDefaultValue(false);

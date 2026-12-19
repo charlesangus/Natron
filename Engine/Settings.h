@@ -409,11 +409,11 @@ public:
     // "AI" pane
     bool isAiEnabled() const;
 
-    // The aiDevice choice, or NATRON_AI_DEVICE when that names one of its entries.
+    // The AIDevice choice, or NATRON_AI_DEVICE when that names one of its entries.
     AiDeviceEnum getAiDevice() const;
 
     /**
-     * @brief env, when it is the id of an aiDevice entry (auto, cpu, cuda, migraphx, rocm,
+     * @brief env, when it is the id of an AIDevice entry (auto, cpu, cuda, migraphx, rocm,
      * openvino; any case), else setting.
      **/
     static AiDeviceEnum resolveAiDevice(AiDeviceEnum setting, const char* env);
@@ -426,7 +426,7 @@ public:
     std::string getAiOrtLibraryPath() const;
 
     /**
-     * @brief Re-reads the ONNX Runtime the AI nodes would use into the read-only aiDetectedProviders
+     * @brief Re-reads the ONNX Runtime the AI nodes would use into the read-only AIDetectedProviders
      * line. Loads the library if AI is enabled and nothing has loaded it yet.
      **/
     void refreshAiDetectedProviders();

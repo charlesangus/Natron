@@ -194,7 +194,7 @@ ReformatOp::transform(const Params& params,
 bool
 ReformatOp::canConcatenate() const
 {
-    KnobBoolPtr knob = preserveBB.lock();
+    KnobBoolPtr knob = preserveBbox.lock();
 
     return knob && knob->getValue();
 }
@@ -222,7 +222,7 @@ Reformat::initializeKnobs()
 {
     const KnobPagePtr page = createControlsPage();
 
-    KnobBoolPtr useRoD = createKnob<KnobBool>(tr("Use Source RoD"));
+    KnobBoolPtr useRoD = createKnob<KnobBool>(tr("Use Source ROD"));
     useRoD->setName(kReformatParamUseRoD);
     useRoD->setHintToolTip(tr("Use the region of definition of the source as the source format."));
     useRoD->setDefaultValue(false);
@@ -292,7 +292,7 @@ Reformat::initializeKnobs()
     page->addKnob(formatPar);
     _formatPar = formatPar;
 
-    KnobIntPtr boxSize = createKnob<KnobInt>(tr("Size"), 2);
+    KnobIntPtr boxSize = createKnob<KnobInt>(tr("Box Size"), 2);
     boxSize->setName(kReformatParamBoxSize);
     boxSize->setHintToolTip(tr("The output dimensions of the image in pixels."));
     boxSize->setDefaultValue(200, 0);
@@ -313,7 +313,7 @@ Reformat::initializeKnobs()
     page->addKnob(boxFixed);
     _boxFixed = boxFixed;
 
-    KnobDoublePtr boxPar = createKnob<KnobDouble>(tr("Pixel Aspect Ratio"));
+    KnobDoublePtr boxPar = createKnob<KnobDouble>(tr("Box Pixel Aspect Ratio"));
     boxPar->setName(kReformatParamBoxPar);
     boxPar->setHintToolTip(tr("Output pixel aspect ratio."));
     boxPar->setMinimum(0.);
@@ -415,16 +415,16 @@ Reformat::initializeKnobs()
     page->addKnob(turn);
     op().turn = turn;
 
-    KnobBoolPtr preserveBB = createKnob<KnobBool>(tr("Preserve BBox"));
-    preserveBB->setName(kReformatParamPreserveBoundingBox);
-    preserveBB->setHintToolTip(tr("If checked, preserve the whole image bounding box and concatenate transforms downstream.\n"
-                                  "Normally, all pixels outside of the outside format are clipped off. If this is checked, the whole image RoD is kept.\n"
-                                  "By default, transforms are only concatenated upstream, i.e. the image is rendered by this effect by concatenating upstream transforms (e.g. CornerPin, Transform...), and the original image is resampled only once. If checked, and there are concatenating transform effects downstream, the image is rendered by the last consecutive concatenating effect."));
-    preserveBB->setDefaultValue(false);
-    preserveBB->setAnimationEnabled(false);
-    preserveBB->setIsMetadataSlave(true);
-    page->addKnob(preserveBB);
-    op().preserveBB = preserveBB;
+    KnobBoolPtr preserveBbox = createKnob<KnobBool>(tr("Preserve Bbox"));
+    preserveBbox->setName(kReformatParamPreserveBoundingBox);
+    preserveBbox->setHintToolTip(tr("If checked, preserve the whole image bounding box and concatenate transforms downstream.\n"
+                                    "Normally, all pixels outside of the outside format are clipped off. If this is checked, the whole image RoD is kept.\n"
+                                    "By default, transforms are only concatenated upstream, i.e. the image is rendered by this effect by concatenating upstream transforms (e.g. CornerPin, Transform...), and the original image is resampled only once. If checked, and there are concatenating transform effects downstream, the image is rendered by the last consecutive concatenating effect."));
+    preserveBbox->setDefaultValue(false);
+    preserveBbox->setAnimationEnabled(false);
+    preserveBbox->setIsMetadataSlave(true);
+    page->addKnob(preserveBbox);
+    op().preserveBbox = preserveBbox;
 
     KnobChoicePtr filter = createKnob<KnobChoice>(tr(kResamplerParamFilterTypeLabel));
     filter->setName(kResamplerParamFilterType);

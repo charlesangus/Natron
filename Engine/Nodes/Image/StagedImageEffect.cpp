@@ -204,8 +204,23 @@ StagedImageEffect::canRenderOnGpu(const GpuQuery& query) const
     if ((kind == OpKind::Composite) && (op.kind != GpuOpRef::Kind::Kernel)) {
         return false;
     }
+    if (kind == OpKind::Point) {
+        const bool custom = (op.kind == GpuOpRef::Kind::Custom);
+        if (custom != isCustomPointOpGpu()) {
+            return false;
+        }
+        if (custom) {
+            return op.acceptsComponents(query.nComps) && canRenderOpOnGpu(query);
+        }
+    }
 
     return op.acceptsComponents(query.nComps) && canRecordGpuOp(op, _gpuShaderGate, getNode());
+}
+
+bool
+StagedImageEffect::isCustomPointOpGpu() const
+{
+    return (imagePipelineSpec().op == OpKind::Point) && imagePipelineSpec().stages.empty() && opRendersCustomGpu();
 }
 
 RectI
@@ -234,7 +249,7 @@ StagedImageEffect::getGpuInputRoI(int inputNb,
     RenderScale roiScale = scale;
     if ((inputNb == source) && (kind == OpKind::Resample) && opResamplesOnGpu()) {
         roi = resampleGpuSourceRoI(*this, source, time, view, outputRect, scale);
-    } else if (kind == OpKind::Custom) {
+    } else if ((kind == OpKind::Custom) || isCustomPointOpGpu()) {
         roi = getOpGpuInputRoI(inputNb, time, view, outputRect, scale);
         roiScale = getOpGpuInputScale(inputNb, time, view, scale);
     } else {
@@ -253,7 +268,7 @@ StagedImageEffect::getGpuInputLayer(int inputNb,
 {
     const OpKind kind = imagePipelineSpec().op;
 
-    if (kind == OpKind::Custom) {
+    if ((kind == OpKind::Custom) || isCustomPointOpGpu()) {
         return getOpGpuInputLayer(inputNb, plane, time, view, layer);
     }
     if ((kind != OpKind::Point) && (kind != OpKind::Composite) && (kind != OpKind::Passes) && ((kind != OpKind::Resample) || !opResamplesOnGpu())) {
@@ -370,6 +385,13 @@ StagedImageEffect::renderGpu(const GpuRenderArgs& args)
     }
     const StagePlan plan = resolveGpuPlan(query);
     const GpuOpRef op = gpuOp(query.time, query.view, query.mappedScale);
+    if ((kind == OpKind::Point) && ((op.kind == GpuOpRef::Kind::Custom) || isCustomPointOpGpu())) {
+        if ((op.kind != GpuOpRef::Kind::Custom) || !isCustomPointOpGpu() || !canRunStagesGpu(plan, query) || !op.acceptsComponents(query.nComps)) {
+            return eStatusFailed;
+        }
+
+        return renderOpGpu(args);
+    }
     if (!canRunStagesGpu(plan, query) || !op.acceptsComponents(query.nComps) || !canRecordGpuOp(op, _gpuShaderGate, getNode())) {
         return eStatusFailed;
     }
@@ -378,6 +400,25 @@ StagedImageEffect::renderGpu(const GpuRenderArgs& args)
     }
 
     return recordStagesGpu(plan, args, op);
+}
+
+bool
+StagedImageEffect::gpuRecordsDraws(const GpuQuery& query) const
+{
+    const bool custom = (imagePipelineSpec().op == OpKind::Custom) || isCustomPointOpGpu();
+
+    return custom && opGpuRecordsDraws(query);
+}
+
+StatusEnum
+StagedImageEffect::prepareGpu(const GpuPrepareArgs& args,
+                              std::shared_ptr<const void>* prepared)
+{
+    if ((imagePipelineSpec().op != OpKind::Custom) && !isCustomPointOpGpu()) {
+        return eStatusOK;
+    }
+
+    return prepareOpGpu(args, prepared);
 }
 
 GpuStageSummary
@@ -425,7 +466,7 @@ StagedImageEffect::getMaskInput() const
 void
 StagedImageEffect::addMaskMixKnobs(const KnobPagePtr& page)
 {
-    KnobBoolPtr maskInvert = createKnob<KnobBool>(std::string("Invert Mask"));
+    KnobBoolPtr maskInvert = createKnob<KnobBool>(std::string("Mask Invert"));
 
     maskInvert->setName(kOfxMaskInvertParamName);
     maskInvert->setHintToolTip(tr("When checked, the effect is fully applied where the mask is 0."));

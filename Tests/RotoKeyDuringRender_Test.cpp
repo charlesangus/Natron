@@ -91,12 +91,6 @@ sampleTimes()
 }
 
 std::vector<double>
-keyFrameTimes()
-{
-    return std::vector<double>(kKeys, kKeys + sizeof(kKeys) / sizeof(kKeys[0]));
-}
-
-std::vector<double>
 sampleValues(const BezierCP& point,
              bool useGui,
              const std::vector<double>& times)
@@ -933,8 +927,7 @@ TEST_F(RotoKeyDuringRenderTest, SaveDuringARenderKeepsAnInsertedPoint)
         RenderingFlagSetter rendering(_roto);
         ASSERT_TRUE(_roto->isNodeRendering());
         ASSERT_TRUE(bool(shape->addControlPointAfterIndex(0, 0.5)));
-        // In-between frames are left out because reloading recomputes Smooth slopes in time order.
-        inserted = recordShape(shape, true, keyFrameTimes());
+        inserted = recordShape(shape, true);
         ASSERT_TRUE(project->saveProject(tmp.path() + QLatin1Char('/'), QString::fromUtf8("keyDuringRender.ntp"), &savedPath));
     }
     shape->dequeueGuiActions();

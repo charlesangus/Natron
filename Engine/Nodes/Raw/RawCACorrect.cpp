@@ -142,7 +142,7 @@ RawCACorrect::initializeKnobs()
     page->addKnob(iterations);
     _iterations = iterations;
 
-    KnobBoolPtr avoidShift = createKnob<KnobBool>(tr("Avoid Colour Shift"));
+    KnobBoolPtr avoidShift = createKnob<KnobBool>(tr("Avoid Color Shift"));
     avoidShift->setName(kRawCACorrectParamAvoidShift);
     avoidShift->setHintToolTip(tr("Measures the colour cast the correction leaves in red and blue, smooths it over a wide area "
                                   "and divides it out."));

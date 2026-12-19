@@ -100,8 +100,7 @@ ProcessHandler::ProcessHandler(const QString& projectPath,
     }
     _ipcServer->listen(tmpFileName);
 
-
-    _processArgs << QString::fromUtf8("-b") << QString::fromUtf8("-w") << QString::fromUtf8( writer->getScriptName_mt_safe().c_str() );
+    _processArgs << QString::fromUtf8("-b") << QString::fromUtf8("-w") << QString::fromUtf8(writer->getFullyQualifiedName().c_str());
     _processArgs << QString::fromUtf8("--IPCpipe") <<  tmpFileName;
     _processArgs << projectPath;
     // The command-line range syntax splits on '-', so a negative frame cannot be expressed; such a

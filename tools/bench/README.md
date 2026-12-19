@@ -59,7 +59,7 @@ Results land in `build/bench/results-<tag>.jsonl`, logs in `build/bench/logs/`.
 ### Expression evaluation
 
 Three topologies measure Python knob expressions, each a CheckerBoard followed by N Grades in
-series whose Gain (`white`, dimension 0) is an expression:
+series whose Gain (`gain`, dimension 0) is an expression:
 
 | Topology | Expressions |
 |---|---|
@@ -293,7 +293,8 @@ and n the strips (1 when unstripped). `--import-rate` takes a measured GpuBench 
 computes T as `(uploadBytes + downloadBytes) / rate` instead.
 
 Which fields lie in `wallMs`: `kernelMs`, `transferExposedMs`, `recordMs`, `acquireMs` and
-`submitWaitMs` are inside it; `planMs` is outside (a region costs `planMs + wallMs`);
+`submitWaitMs` are inside it; `planMs` and `prepareMs` are outside (a region costs
+`planMs + prepareMs + wallMs`);
 `transferHiddenMs` overlaps kernels, and `uploadMs`/`downloadMs` are transfer totals of which only the
 exposed part is in the wall. `other` = `wallMs` minus the five inside parts. Pipelined regions
 overlap recording and waiting with kernels, so `other` can go negative there. A node's kernel time is
@@ -565,7 +566,7 @@ outputs of an identical scene run before it.
 | `BENCH_ROTO_RES` | `2k uhd` | 2K_DCP (2048x1080) and UHD_4K (3840x2160) |
 | `BENCH_ROTO_STROKES` | `50 300` | stroke projects to render; empty for none |
 | `BENCH_FRAMES` | `12` | frames per scenario |
-| `BENCH_THREADS` | unset | `--setting noRenderThreads=N`, recorded as `settings` |
+| `BENCH_THREADS` | unset | `--setting renderThreads=N`, recorded as `settings` |
 | `BENCH_LABEL` | empty | free text in every record |
 | `BENCH_ROTO_PROFILE` | `0` | `1` writes `NATRON_ROTO_RENDER_PROFILE` per scenario to `<out>/profile/` |
 | `BENCH_PLATES_DIR`, `BENCH_ROTO_STROKES_DIR` | `build/bench/fixtures` | plates and stroke projects |

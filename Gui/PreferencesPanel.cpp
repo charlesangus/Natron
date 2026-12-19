@@ -827,9 +827,9 @@ PreferencesPanel::createGui()
         KnobPagePtr pageKnob = _imp->tabs[i].page.lock()->pageKnob.lock();
         if (pageKnob->getName() == "plugins") {
             pluginsFrameLayout = _imp->tabs[i].page.lock()->gridLayout;
-        } else if (pageKnob->getName() == "userInterfacePage") {
+        } else if (pageKnob->getName() == "userInterface") {
             uiTabTreeItem = _imp->tabs[i].treeItem;
-        } else if (pageKnob->getName() == "aiPage") {
+        } else if (pageKnob->getName() == "AI") {
             aiTabTreeItem = _imp->tabs[i].treeItem;
         }
         QString label = QString::fromUtf8( pageKnob->getLabel().c_str() );

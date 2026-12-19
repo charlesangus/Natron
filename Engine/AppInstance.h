@@ -600,9 +600,12 @@ public:
     virtual void showStatusMessage(const QString& /*message*/) { }
 
     std::string getAppIDString() const;
-
-    /// Whether callbacks of this instance should rebind the global `app` to it first. Headless, `app` stays the
-    /// first instance, so a scratch or secondary instance never leaves it pointing at itself.
+    // Script that runs a single-line callback statement with the module-level `app` and `root`
+    // naming this app. In a background session they name the first app again afterwards, even
+    // if the statement raises. A background instance inside a GUI session leaves them alone.
+    std::string moduleCallbackScript(const std::string& statement) const;
+    // False for a background instance, such as a scratch app, so that in a GUI session `app`
+    // keeps naming the user's project rather than the scratch one.
     bool rebindsAppVariable() const;
     const std::list<NodePtr>& getNodesBeingCreated() const;
     virtual bool isDraftRenderEnabled() const { return false; }

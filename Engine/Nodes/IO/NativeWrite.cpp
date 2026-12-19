@@ -986,7 +986,7 @@ NativeWrite::initializeKnobs()
     page->addKnob(overwrite);
     _overwrite = overwrite;
 
-    KnobBoolPtr clipToRoD = createKnob<KnobBool>(tr("Clip To RoD"));
+    KnobBoolPtr clipToRoD = createKnob<KnobBool>(tr("Clip To ROD"));
     clipToRoD->setName(kNatronWriteParamClipToRoD);
     clipToRoD->setHintToolTip(tr("When checked, the pixels written are the input's region of definition rather than its format.\n"
                                  "Formats with a display window, such as EXR, keep the input's format as the display window and its region of definition as the data window."));
@@ -1120,7 +1120,7 @@ NativeWrite::initializeKnobs()
     page->addKnob(quality);
     _quality = quality;
 
-    KnobDoublePtr dwa = createKnob<KnobDouble>(tr("DWA Compression Level"));
+    KnobDoublePtr dwa = createKnob<KnobDouble>(tr("Dwa Compression Level"));
     dwa->setName(kNatronWriteParamDWACompressionLevel);
     dwa->setHintToolTip(tr("Amount of compression when using Dreamworks DWAA or DWAB compression options. These lossy formats are variable in quality and can minimize the compression artifacts. Higher values will result in greater compression and likewise smaller file size, but increases the chance for artifacts. Values from 45 to 150 are usually correct for production shots, whereas HDR vacation photos could use up to 500. Values below 45 should give no visible improvement on photographs. [EXR w/ DWAa or DWAb comp.]"));
     dwa->setMinimum(0.);
@@ -1132,7 +1132,7 @@ NativeWrite::initializeKnobs()
     page->addKnob(dwa);
     _dwaCompressionLevel = dwa;
 
-    KnobIntPtr zip = createKnob<KnobInt>(tr("ZIP Compression Level"));
+    KnobIntPtr zip = createKnob<KnobInt>(tr("Zip Compression Level"));
     zip->setName(kNatronWriteParamZIPCompressionLevel);
     zip->setHintToolTip(tr("Compression level for zip/deflate compression, on a scale from 1 (fastest, minimal compression) to 9 (slowest, maximal compression) [EXR, TIFF or Zfile w/ zip or zips comp.]"));
     zip->setMinimum(1);

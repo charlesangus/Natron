@@ -24,19 +24,19 @@ lives in `OiioWriteSupport.*`; the output colourspace knobs reuse
   names `PLUGINID_NATRON_WRITE` directly. Don't hard-code an extension set elsewhere.
 - **Knobs.** Tests, `tools/bench` and host code look them up by name:
   `filename`, `overwrite`,
-  `clipToRoD`, `frameRange`, `firstFrame`, `lastFrame`, `frameIncrement`,
+  `clipToROD`, `frameRange`, `firstFrame`, `lastFrame`, `frameIncrement`,
   `bitDepth`, `compression`, `quality`, `dwaCompressionLevel`,
   `zipCompressionLevel`, `tileSize`, `partSplitting`, `views`,
   `outputTransform`, `outputDisplay`, `outputView`, `outputLook`,
   `colorspace`, the `ocioContext` group of `contextKey1`..`contextKey4` and
   `contextValue1`..`contextValue4`, the hidden `ocioConfigFile`
-  and `ocioWorkingSpace`, `startRender`, `metadata`, `readBack`,
+  and `ocioWorkingSpace`, `render`, `metadata`, `readBack`,
   and `reload` (a Reload button on the `readBack` row). The compression, bit-depth and per-format knobs follow the
   file name through `OiioWriteSupport::paramVisibility()`.
 - **Format.** The file always takes the input's format and pixel aspect
   (`NativeWrite::inputFormat()`), or the input's region of definition when that
   format is empty; there is no format choice, and a Reformat upstream changes
-  the size written. With `clipToRoD` on, formats with a display window (EXR)
+  the size written. With `clipToROD` on, formats with a display window (EXR)
   write the input's region of definition as the data window and its format as
   the display window; with it off the data window is the format.
 - **Encoder.** `OiioWriteSupport::writeFile()` pulls rows from a `RowSource` one

@@ -25,11 +25,13 @@
 
 #include "ConnectorCycle.h"
 
+#include <algorithm>
 #include <utility>
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
 #include <QKeyEvent>
+#include <QStatusBar>
 #include <QUndoCommand>
 #include <QWheelEvent>
 CLANG_DIAG_ON(deprecated)
@@ -44,6 +46,46 @@ CLANG_DIAG_ON(uninitialized)
 
 NATRON_NAMESPACE_ENTER
 
+namespace {
+constexpr int kStatusHintTimeoutMs = 0;
+}
+
+std::vector<const NodeGui*>
+ConnectorCycle::selectionSnapshot() const
+{
+    std::vector<const NodeGui*> ret;
+    for (const NodeGuiPtr& node : _graph->getSelectedNodes()) {
+        ret.push_back(node.get());
+    }
+    std::sort(ret.begin(), ret.end());
+
+    return ret;
+}
+
+void
+ConnectorCycle::showHint() const
+{
+    if (_graph->getGui() && _graph->getGui()->statusBar()) {
+        _graph->getGui()->statusBar()->showMessage(QObject::tr("Shift+scroll or Up/Down: move connection"), kStatusHintTimeoutMs);
+    }
+}
+
+void
+ConnectorCycle::clearHint() const
+{
+    if (_graph->getGui() && _graph->getGui()->statusBar()) {
+        _graph->getGui()->statusBar()->clearMessage();
+    }
+}
+
+void
+ConnectorCycle::onSelectionChanged()
+{
+    if (_state && _state->entry && (selectionSnapshot() != _state->selection)) {
+        end(true);
+    }
+}
+
 ConnectorCycle::ConnectorCycle(NodeGraph* graph)
     : _graph(graph)
     , _state()
@@ -55,7 +97,7 @@ ConnectorCycle::~ConnectorCycle()
 }
 
 void
-ConnectorCycle::prepare(const NodeGuiPtr& created,
+ConnectorCycle::prepare(const NodeGuiPtr& connected,
                         const std::vector<ConnectorHit>& candidates,
                         std::size_t start,
                         std::unique_ptr<Rewire> rewire,
@@ -63,11 +105,11 @@ ConnectorCycle::prepare(const NodeGuiPtr& created,
                         int liftedInput)
 {
     clear();
-    if (!created || !rewire || (start >= candidates.size())) {
+    if (!connected || !rewire || (start >= candidates.size())) {
         return;
     }
     State state;
-    state.created = created;
+    state.connected = connected;
     state.candidates = candidates;
     state.current = start;
     state.rewire = std::move(rewire);
@@ -88,9 +130,13 @@ ConnectorCycle::clear()
     if (!_state) {
         return;
     }
-    NodeGuiPtr created = _state->created.lock();
+    NodeGuiPtr connected = _state->connected.lock();
+    const bool hinted = _state->entry && (_state->candidates.size() >= 2);
     _state.reset();
-    ConnectorLayout* layout = created ? created->getConnectorLayout() : NULL;
+    if (hinted) {
+        clearHint();
+    }
+    ConnectorLayout* layout = connected ? connected->getConnectorLayout() : NULL;
     if (layout) {
         layout->clearConnectorHighlights();
     }
@@ -106,9 +152,9 @@ ConnectorCycle::refresh()
 }
 
 void
-ConnectorCycle::highlight(const NodeGuiPtr& created) const
+ConnectorCycle::highlight(const NodeGuiPtr& connected) const
 {
-    ConnectorLayout* layout = created ? created->getConnectorLayout() : NULL;
+    ConnectorLayout* layout = connected ? connected->getConnectorLayout() : NULL;
 
     if (layout && _state) {
         layout->highlightConnectors(_state->candidates);
@@ -116,20 +162,24 @@ ConnectorCycle::highlight(const NodeGuiPtr& created) const
 }
 
 void
-ConnectorCycle::begin(const NodeGuiPtr& created)
+ConnectorCycle::begin(const NodeGuiPtr& connected)
 {
     if (!_state) {
         return;
     }
     UndoHistory* history = _graph->getGui() ? _graph->getGui()->getUndoHistory() : NULL;
     const QUndoCommand* entry = history ? history->getLastCommand() : NULL;
-    if (!created || (_state->created.lock() != created) || !entry) {
+    if (!connected || (_state->connected.lock() != connected) || !entry) {
         clear();
 
         return;
     }
     _state->entry = entry;
-    highlight(created);
+    _state->selection = selectionSnapshot();
+    highlight(connected);
+    if (_state->candidates.size() >= 2) {
+        showHint();
+    }
     _graph->setFocus(Qt::OtherFocusReason);
     _graph->update();
 }
@@ -141,8 +191,8 @@ ConnectorCycle::isLive()
         return false;
     }
     UndoHistory* history = _graph->getGui() ? _graph->getGui()->getUndoHistory() : NULL;
-    NodeGuiPtr created = _state->created.lock();
-    if (history && created && _state->rewire && _state->entry && !history->isReplaying() && (history->getLastCommand() == _state->entry)) {
+    NodeGuiPtr connected = _state->connected.lock();
+    if (history && connected && _state->rewire && _state->entry && !history->isReplaying() && (history->getLastCommand() == _state->entry)) {
         return true;
     }
     clear();
@@ -171,7 +221,7 @@ ConnectorCycle::step(int step)
             break;
         }
     }
-    highlight(_state->created.lock());
+    highlight(_state->connected.lock());
     _graph->update();
 }
 
@@ -183,13 +233,16 @@ ConnectorCycle::end(bool keep)
     }
     State state = std::move(*_state);
     _state.reset();
-    NodeGuiPtr created = state.created.lock();
-    ConnectorLayout* layout = created ? created->getConnectorLayout() : NULL;
+    if (state.candidates.size() >= 2) {
+        clearHint();
+    }
+    NodeGuiPtr connected = state.connected.lock();
+    ConnectorLayout* layout = connected ? connected->getConnectorLayout() : NULL;
     if (layout) {
         layout->clearConnectorHighlights();
     }
     // Held here, the node would outlive the undo below that destroys it.
-    created.reset();
+    connected.reset();
     if (keep) {
         _graph->update();
 
@@ -260,7 +313,11 @@ ConnectorCycle::handleWheel(QWheelEvent* e)
     if (!isLive()) {
         return false;
     }
-    const int delta = e->angleDelta().y();
+    if (!(e->modifiers() & Qt::ShiftModifier)) {
+        return false;
+    }
+    const QPoint angle = e->angleDelta();
+    const int delta = (angle.y() != 0) ? angle.y() : angle.x();
     if (delta != 0) {
         step((delta < 0) ? 1 : -1);
     }

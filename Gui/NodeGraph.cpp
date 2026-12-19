@@ -138,6 +138,9 @@ NodeGraph::NodeGraph(Gui* gui,
     QObject::connect( &_imp->autoScrollTimer, SIGNAL(timeout()), this, SLOT(onAutoScrollTimerTriggered()) );
     if (gui) {
         QObject::connect(this, &NodeGraph::selectionChanged, gui, &Gui::nodeSelectionChanged);
+        QObject::connect(this, &NodeGraph::selectionChanged, this, [this]() {
+            _imp->_connectorCycle.onSelectionChanged();
+        });
         QObject::connect(this, &NodeGraph::topologyChanged, gui, &Gui::nodeGraphTopologyChanged);
         if (UndoHistory* history = gui->getUndoHistory()) {
             _imp->_connectorCycleHistoryConnection = QObject::connect(history, &UndoHistory::changed, this, [this]() {

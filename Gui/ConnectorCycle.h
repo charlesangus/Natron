@@ -43,7 +43,7 @@ class QWheelEvent;
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief After a gesture created a node and connected it, moves that connection among the node's
+ * @brief After a gesture connected a node and connected it, moves that connection among the node's
  * candidate connectors (wheel, Up and Down) until the user keeps it (Enter, a mouse press, any other
  * key, a new undo entry) or cancels (Escape). The creation and the connection are one undo entry,
  * which must stay the history's newest while the cycle lasts: each step re-points one command of
@@ -68,7 +68,7 @@ public:
 
         /**
          * @brief Disconnects inputNb of lifted, the input the gesture's pipe was picked up from,
-         * once a cancel undid and discarded the creation and that input is still connected.
+         * once a cancel undid and discarded a creation and that input is still connected.
          **/
         virtual void disconnectLifted(const NodeGuiPtr& lifted, int inputNb) = 0;
     };
@@ -78,12 +78,13 @@ public:
     ~ConnectorCycle();
 
     /**
-     * @brief Called while the creation's undo step is still open, once candidates[start] of created
+     * @brief Called while the gesture's undo step is still open, once candidates[start] of connected
      * is connected: records the cycle, which begin() starts after that step closes. Replaces any
-     * cycle recorded or running, keeping its connection and clearing its highlights. lifted is null
-     * when the gesture lifted no connection.
+     * cycle recorded or running, keeping its connection and clearing its highlights. lifted is set
+     * only by a gesture that created connected after lifting a connection; a cancel then
+     * disconnects it. Other gestures leave it null.
      **/
-    void prepare(const NodeGuiPtr& created,
+    void prepare(const NodeGuiPtr& connected,
                  const std::vector<ConnectorHit>& candidates,
                  std::size_t start,
                  std::unique_ptr<Rewire> rewire,
@@ -104,11 +105,13 @@ public:
     void refresh();
 
     /**
-     * @brief Starts the cycle prepare() recorded for created, highlighting its candidates and
-     * taking the keyboard focus, with the history's newest entry as the one it must stay. Forgets
-     * it instead when created is another node or the history is empty.
+     * @brief Starts the cycle prepare() recorded for connected, highlighting its candidates and
+     * taking the keyboard focus, with the history's newest entry as the one it must stay and the
+     * current selection as the one a later selection change is measured against. A cycle with two
+     * or more candidates shows a hint in the status bar until it ends. Forgets
+     * it instead when connected is another node or the history is empty.
      **/
-    void begin(const NodeGuiPtr& created);
+    void begin(const NodeGuiPtr& connected);
 
     /**
      * @brief Whether a cycle runs: its entry is still the history's newest, none is being undone or
@@ -129,6 +132,12 @@ public:
     void end(bool keep);
 
     /**
+     * @brief Keeps the connection and ends the cycle when the selection is no longer the one begin()
+     * saw; the selection signal is deferred, so the gesture's own selection never matches this.
+     **/
+    void onSelectionChanged();
+
+    /**
      * @brief Whether a ShortcutOverride for e must reach the graph's key press instead of an action.
      **/
     bool takesShortcut(const QKeyEvent* e);
@@ -140,13 +149,15 @@ public:
     bool handleKey(const QKeyEvent* e);
 
     /**
-     * @brief Whether e was the cycle's to take; the wheel steps while the cycle runs.
+     * @brief Whether e was the cycle's to take: only a wheel turned with Shift held steps, on
+     * whichever axis is non-zero. Any other wheel is left to zoom the graph.
      **/
     bool handleWheel(QWheelEvent* e);
 
 private:
     struct State {
-        NodeGuiWPtr created;
+        NodeGuiWPtr connected;
+        std::vector<const NodeGui*> selection;
         std::vector<ConnectorHit> candidates;
         std::size_t current = 0;
         std::unique_ptr<Rewire> rewire;
@@ -155,7 +166,11 @@ private:
         int liftedInput = -1;
     };
 
-    void highlight(const NodeGuiPtr& created) const;
+    std::vector<const NodeGui*> selectionSnapshot() const;
+    void showHint() const;
+    void clearHint() const;
+
+    void highlight(const NodeGuiPtr& connected) const;
 
     // Drops the state, clearing the highlights of the node it was recorded for.
     void clear();

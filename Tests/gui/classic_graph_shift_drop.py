@@ -15,7 +15,7 @@ cycling A -> B -> Mask and wrapping, Enter keeps; (b) undo and redo, no highligh
 (d) a plain drop; (e) the same through a click pick-up and a Shift click; (f) a Constant's output
 stub shift-dropped, Grade chosen; (g) a lone Blur's unconnected input shift-dropped, Grade chosen:
 only the output is offered, the haloed pipe is drawn in another colour, and an undo while the cycle
-runs leaves no halo; (h) the wheel steps, and a letter key or a click ends the cycle keeping the
+runs leaves no halo; (h) Shift+wheel steps, and a letter key or a click ends the cycle keeping the
 connection; (i) Tab while a Shift-drop cycle runs ends it, and the node Tab creates cycles alone,
 leaving no halo or dimmed edge once kept.
 
@@ -264,7 +264,7 @@ try:
         pos = QPointF(vp.rect().center())
         glob = QPointF(vp.mapToGlobal(pos.toPoint()))
         QApplication.sendEvent(vp, QWheelEvent(pos, glob, QPoint(0, 0), QPoint(0, notches * WHEEL_NOTCH),
-                                               Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False))
+                                               Qt.NoButton, Qt.ShiftModifier, Qt.NoScrollPhase, False))
         QApplication.processEvents()
         yield ("sleep", SETTLE_MS)
 

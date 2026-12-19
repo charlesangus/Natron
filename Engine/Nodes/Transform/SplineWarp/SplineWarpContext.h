@@ -122,7 +122,7 @@ private:
 
 /**
  * @brief The values of the Transform page's knobs, one per dimension of translate, rotate, scale,
- * uniform, skewx, skewy, skewOrder, center and extraMatrix, in that order. A layer holds one; a
+ * uniform, skewX, skewY, skewOrder, center and extraMatrix, in that order. A layer holds one; a
  * curve holds the same values in its own knobs. Not MT-safe on its own.
  **/
 class SplineWarpTransform {

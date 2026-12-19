@@ -43,7 +43,7 @@
 
 #define kMapInputLabel "Map"
 #define kMapInputParamChannel "mapChannel"
-#define kMapInputParamInvert "mapInvert"
+#define kMapInputParamInvert "invertMap"
 #define kMapInputParamResponse "mapResponse"
 #define kMapInputParamResponseLinear "linear"
 #define kMapInputParamResponseSmooth "smooth"

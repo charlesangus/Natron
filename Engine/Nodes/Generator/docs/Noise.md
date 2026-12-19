@@ -27,7 +27,7 @@ It changes only with the seed and the position unless `reseedPerFrame` is on, wh
 pattern on every frame.
 
 The noise value n, in [-1, 1], becomes t = (1 + `amplitude` n) / 2 + `offset`, and each channel is
-`color0` + (`color1` - `color0`) t, unclamped. With `decorrelate`, each channel computes its own
+`color0` + (`color1` - `color0`) t, unclamped. With `decorrelateChannels`, each channel computes its own
 noise from the seed plus a per-channel offset; otherwise one value fills every channel. The default
 extent is the project format.
 

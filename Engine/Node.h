@@ -65,7 +65,7 @@ CLANG_DIAG_ON(deprecated)
 #define kDisableNodeKnobName "disableNode"
 #define kLifeTimeNodeKnobName "nodeLifeTime"
 #define kEnableLifeTimeNodeKnobName "enableNodeLifeTime"
-#define kUserLabelKnobName "userTextArea"
+#define kUserLabelKnobName "label"
 #define kEnableMaskKnobName "enableMask"
 #define kEnableInputKnobName "enableInput"
 #define kMaskChannelKnobName "maskChannel"
@@ -1772,13 +1772,6 @@ public:
     void lock(const ImagePtr& entry);
     bool tryLock(const ImagePtr& entry);
     void unlock(const ImagePtr& entry);
-
-
-    /**
-     * @brief DO NOT EVER USE THIS FUNCTION. This is provided for compatibility with plug-ins that
-     * do not respect the OpenFX specification.
-     **/
-    ImagePtr getImageBeingRendered(double time, unsigned int mipmapLevel, ViewIdx view);
 
     void beginInputEdition();
 

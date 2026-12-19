@@ -57,10 +57,10 @@ testParameters()
     offset.components = 3;
     offset.values = { 0.5, -1., 2. };
     parameters["offset"] = offset;
-    GeoKernelParameter label;
-    label.kind = GeoKernelParameterKind::eString;
-    label.string = "x";
-    parameters["label"] = label;
+    GeoKernelParameter tagText;
+    tagText.kind = GeoKernelParameterKind::eString;
+    tagText.string = "x";
+    parameters["tag_text"] = tagText;
     return parameters;
 }
 
@@ -102,7 +102,7 @@ const CpuOnlyCase kCpuOnly[] = {
     { "i@near = nearpoint(0, @P);", "nearpoint" },
     { "@P = v@opinput1_P;", "@opinput1_P" },
     { "s@name = \"a\";", "@name" },
-    { "i@x = strlen(chs(\"label\"));", "chs" },
+    { "i@x = strlen(chs(\"tag_text\"));", "chs" },
     { "float vals[] = {1, 2, 3}; float sum = 0; foreach (float v; vals) sum += v; @sum = sum;", "array" },
     { "vector p = point(0, \"P\", 0); f@y = p.y;", "point" },
 };

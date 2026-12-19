@@ -55,7 +55,7 @@
 #define kGeoDisplaceParamNoiseOffset "noiseOffset"
 #define kGeoDisplaceParamEvolution "evolution"
 #define kGeoDisplaceParamChannel "channel"
-#define kGeoDisplaceParamUVAttribute "uvAttribute"
+#define kGeoDisplaceParamUVAttribute "UVAttribute"
 #define kGeoDisplaceParamRecomputeNormals "recomputeNormals"
 
 NATRON_NAMESPACE_ENTER

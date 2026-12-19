@@ -15,6 +15,8 @@ set(_natron_serial_suites
     # About 147 s alone, but every render clears the whole cache, which walks a 70-node Merge chain,
     # so beside other suites under `ctest -j` it passes the default timeout.
     RotoPaintDirectCompositeTest
+    # Prints wall times that are compared across runs, which neighbours under `ctest -j` skew by tens of percent.
+    TrimapPublishBenchTest
 )
 
 # Each suite below keeps every core busy for minutes: whole-frame darktable-parity denoises of

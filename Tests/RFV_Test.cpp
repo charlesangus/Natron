@@ -50,8 +50,8 @@ namespace {
 KnobGroupPtr
 createRFVGroup(const EffectInstancePtr& effect)
 {
-    KnobPagePtr page = effect->createPageKnob("rfvPage", "Variables");
-    KnobGroupPtr group = effect->createGroupKnob("rfvVariables", "Variables");
+    KnobPagePtr page = effect->createPageKnob("variables", "Variables");
+    KnobGroupPtr group = effect->createGroupKnob("localVariables", "Local Variables");
     page->addKnob(group);
     EXPECT_TRUE(group->setAsRFVGroup(true));
 
@@ -89,7 +89,7 @@ TEST_F(BaseTest, RFVGroupFlagSurvivesSaveAndLoad)
 
     // A plain user group next to it stays unflagged.
     KnobGroupPtr plain = effect->createGroupKnob("rfvPlain", "Plain");
-    std::dynamic_pointer_cast<KnobPage>(effect->getKnobByName("rfvPage"))->addKnob(plain);
+    std::dynamic_pointer_cast<KnobPage>(effect->getKnobByName("variables"))->addKnob(plain);
     EXPECT_FALSE(plain->isRFVGroup());
 
     QTemporaryDir tmp;
@@ -109,7 +109,7 @@ TEST_F(BaseTest, RFVGroupFlagSurvivesSaveAndLoad)
     NodePtr generator2 = project->getNodeByName(generatorName);
     ASSERT_TRUE(bool(generator2));
 
-    KnobGroup* group2 = dynamic_cast<KnobGroup*>(generator2->getKnobByName("rfvVariables").get());
+    KnobGroup* group2 = dynamic_cast<KnobGroup*>(generator2->getKnobByName("localVariables").get());
     ASSERT_TRUE(group2 != NULL);
     EXPECT_TRUE(group2->isRFVGroup());
 
@@ -134,8 +134,8 @@ TEST_F(BaseTest, RFVGroupFlagIsRefusedWhileAChildCannotBeAVariable)
     EffectInstancePtr effect = generator->getEffectInstance();
     ASSERT_TRUE(bool(effect));
 
-    KnobPagePtr page = effect->createPageKnob("rfvPage", "Variables");
-    KnobGroupPtr group = effect->createGroupKnob("rfvVariables", "Variables");
+    KnobPagePtr page = effect->createPageKnob("variables", "Variables");
+    KnobGroupPtr group = effect->createGroupKnob("localVariables", "Local Variables");
     page->addKnob(group);
     group->addKnob(effect->createDoubleKnob("rfvGain", "Gain", 1));
     KnobButtonPtr button = effect->createButtonKnob("rfvPress", "Press");
@@ -159,8 +159,8 @@ TEST_F(BaseTest, RFVGroupRefusesChildrenThatCannotBeAVariable)
     EffectInstancePtr effect = generator->getEffectInstance();
     ASSERT_TRUE(bool(effect));
 
-    KnobPagePtr page = effect->createPageKnob("rfvPage", "Variables");
-    KnobGroupPtr group = effect->createGroupKnob("rfvVariables", "Variables");
+    KnobPagePtr page = effect->createPageKnob("variables", "Variables");
+    KnobGroupPtr group = effect->createGroupKnob("localVariables", "Local Variables");
     page->addKnob(group);
     ASSERT_TRUE(group->setAsRFVGroup(true));
 
@@ -299,7 +299,7 @@ TEST_F(BaseTest, RFVDeclaredVariablesSkipsTheChildrenAGroupRefused)
     EXPECT_FALSE(RFV::isVariableKnobType(effect->getKnobByName("rfvPress")));
     EXPECT_FALSE(RFV::isVariableKnobType(effect->getKnobByName("rfvLine")));
     EXPECT_FALSE(RFV::isVariableKnobType(effect->getKnobByName("rfvInner")));
-    EXPECT_FALSE(RFV::isVariableKnobType(effect->getKnobByName("rfvPage")));
+    EXPECT_FALSE(RFV::isVariableKnobType(effect->getKnobByName("variables")));
     EXPECT_FALSE(RFV::isVariableKnobType(KnobIPtr()));
 
     std::vector<std::string> errors;

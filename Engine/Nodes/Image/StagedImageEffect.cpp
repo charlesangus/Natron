@@ -466,7 +466,7 @@ StagedImageEffect::getMaskInput() const
 void
 StagedImageEffect::addMaskMixKnobs(const KnobPagePtr& page)
 {
-    KnobBoolPtr maskInvert = createKnob<KnobBool>(std::string("Invert Mask"));
+    KnobBoolPtr maskInvert = createKnob<KnobBool>(std::string("Mask Invert"));
 
     maskInvert->setName(kOfxMaskInvertParamName);
     maskInvert->setHintToolTip(tr("When checked, the effect is fully applied where the mask is 0."));

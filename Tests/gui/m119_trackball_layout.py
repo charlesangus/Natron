@@ -42,7 +42,7 @@ What it covers, one section each:
   every panel wheel size and on the C reveal's wheel.
 
 Knob widgets carry no object name; KnobGui puts the knob's script name in bold at the start of its
-tooltip, so that is how a knob's widgets are found. The Grade's "Gain" knob is named "white".
+tooltip, so that is how a knob's widgets are found. The Grade's "Gain" knob is named "gain".
 """
 import os
 import sys
@@ -60,7 +60,7 @@ PAINT_SETTLE_MS = 700
 GRADE_ID = "Grade"
 CC_ID = "ColorCorrect"
 BLUR_ID = "Blur"
-GAIN = "white"
+GAIN = "gain"
 CC_GAIN = "MasterGain"
 
 T3_BIN_WIDTH = 500

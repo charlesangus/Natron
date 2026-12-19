@@ -2,6 +2,10 @@
 
 
 ### info — 2026-12-18 — natron-executor-5
+- refs: M201
+M201 - Trimap Removal gate 7 (run 50393846163, commit a239798a45): `RenderSchedulerConcurrentTest.ARenderWhoseEntryWasEvictedCachesWhatItCompleted` crashed with SIGSEGV on a worker thread, both on the first run and on rerun. The other 1436 tests and GUI `m201_smear_stroke.py` passed. Being fixed on the M201 branch.
+
+### info — 2026-12-18 — natron-executor-5
 - refs: M308
 Test failures in M308 - Knob Label Cleanup gate 8 (run 50395323599, commit 2aa661b776):
 - `USDRenderMoonRayTest` failed in both ctest shards and on rerun (known MoonRay deep flake).

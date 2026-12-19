@@ -190,7 +190,7 @@ it; an alpha-only input reads luminance 0.
 | Knob | Label | Default | Enabled when |
 |---|---|---|---|
 | `view` | View | Final Result | always |
-| `unpremultiplyResult` | Unpremultiply Result | on | View is Final Result |
+| `unpremultiplyResult` | Unpremultiply Result | off | View is Final Result |
 | `screenColor` | Screen Color | (0, 0, 0) | always |
 | `screenGain` | Screen Gain | 1 | always |
 | `screenBalance` | Screen Balance | 0.5 | always |

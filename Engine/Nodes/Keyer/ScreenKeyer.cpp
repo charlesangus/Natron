@@ -152,7 +152,7 @@ struct ScreenKeyerSettings {
 
     ScreenKeyerSettings()
         : view(eViewFinalResult)
-        , unpremultiplyResult(true)
+        , unpremultiplyResult(false)
         , screenGain(1.f)
         , screenBalance(0.5f)
         , despillUsesAlphaBias(true)
@@ -1016,7 +1016,7 @@ ScreenKeyer::initializeKnobs()
                            tr("What the node outputs. The matte views write the matte to all four channels, so it reads as luminance. The host mask and mix apply to every view.").toStdString(), views, (int)eViewFinalResult);
 
     _unpremultiplyResult = makeBoolKnob(this, page, top, kScreenKeyerParamUnpremultiplyResult, tr("Unpremultiply Result").toStdString(),
-                                        tr("On, the Final Result's colour is divided by its alpha, giving an unpremultiplied foreground. Off, the colour stays premultiplied by the matte. The other views are not premultiplied, so it applies to Final Result only.").toStdString(), true);
+                                        tr("On, the Final Result's colour is divided by its alpha, giving an unpremultiplied foreground. Off, the colour stays premultiplied by the matte. The other views are not premultiplied, so it applies to Final Result only.").toStdString(), false);
 
     const double black[3] = { 0., 0., 0. };
     _screenColor = makeColorKnob(this, page, top, kScreenKeyerParamScreenColor, tr("Screen Color").toStdString(),
@@ -1242,7 +1242,7 @@ ScreenKeyer::readSettings(double time,
                           ScreenKeyerSettings* s) const
 {
     s->view = (ViewEnum)readChoice(_view, time, view, (int)eViewFinalResult, (int)eViewFinalResult);
-    s->unpremultiplyResult = readBool(_unpremultiplyResult, time, view, true);
+    s->unpremultiplyResult = readBool(_unpremultiplyResult, time, view, false);
     readColor(_screenColor, time, view, s->screenColor);
     s->screenGain = readFloat(_screenGain, time, view, 1.);
     s->screenBalance = readFloat(_screenBalance, time, view, 0.5);

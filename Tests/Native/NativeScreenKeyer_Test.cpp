@@ -138,7 +138,7 @@ struct KeySettings {
     int outsideComponent;
 
     KeySettings()
-        : unpremultiplyResult(true)
+        : unpremultiplyResult(false)
         , screenGain(1.)
         , screenBalance(0.5)
         , useAlphaBiasForDespill(true)
@@ -1025,7 +1025,7 @@ TEST_F(NativeScreenKeyerTest, ControlsInputsDefaultsAndLabels)
         const char* name;
         bool value;
     } bools[] = {
-        { kScreenKeyerParamUnpremultiplyResult, true },
+        { kScreenKeyerParamUnpremultiplyResult, false },
         { kScreenKeyerParamUseAlphaBiasForDespill, true },
     };
     for (const auto& b : bools) {

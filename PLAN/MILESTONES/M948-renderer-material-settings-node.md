@@ -51,7 +51,7 @@ A USDMaterialSettings node authors renderer material settings as `config:moonray
   - size: M
 
 ## Phase 948.3: Render proof and GUI
-- [ ] M948.P3.T1 — Committed render fixture
+- [x] M948.P3.T1 — Committed render fixture
   - files: Tests/fixtures/scene-material-settings.usda (new)
   - approach: a small scene. A glass OpenPBR (MaterialX) sphere above a diffuse floor, lit by a small sphere light. Two overlapping glass spheres with different transmission colours. One native moonray-context DwaBaseMaterial material standing in for an imported USD material. A camera.
   - verify: opens cleanly with usdchecker in natron-dev

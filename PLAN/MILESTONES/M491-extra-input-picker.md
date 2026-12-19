@@ -63,3 +63,4 @@ Make every input of a node reachable without moving other arrows. Today `NodeGui
 - 2026-12-18: M550 merged (#697, a076088166); unblocked. Re-elaborating on main's `ConnectorCycle`: the picker branch is discarded and the milestone restarts from main.
 - 2026-12-18: all four tasks done (09d3975b10, 732ed3ea3c, eb35f82996). The phase-1 gate was cancelled while queued; gate 1 covers the whole milestone with six GUI scripts. Nothing compiled locally (Docker down).
 - 2026-12-18: gate 1 (run 50430366020) ctest 1453/1453 (NatronUtilityRasterPart4 retry flake), five GUI scripts green; connection_cycle needed two test-only fixes (f112268624, d1db50865b) and passed 133/0 in gate 3. Screenshots sent to the user. UAT round 2 staged: build/appimages/Natron-m491-extra-input-picker.{AppImage,md}. GUI bench still owed (Docker down after the reboot).
+- 2026-12-19: UAT round 2 approved (user). Remaining: GUI bench, review round, main merge, PR CI, merge.

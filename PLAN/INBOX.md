@@ -2,6 +2,14 @@
 
 
 ### info — 2026-12-18 — natron-executor-5
+- refs: M308
+Test failures in M308 - Knob Label Cleanup gate 10 (run 50412291549, commit 3416a71189):
+- `Backends/NatronUtilityCancelLatency.AStopCutsTheFrameOfManyMeshesShortWithinTheBound/4` failed, then passed on retry (flake).
+- `GeoWrangleParamsTest.CreateParametersPicksTheKnobTypeFromTheFunction` failed: its snippet's `chs("label")` now collides with the renamed built-in label knob.
+- GUI `m114_global_undo.py` step 5 again: the 1 key left the viewer unconnected.
+The last two are being fixed on the M308 branch.
+
+### info — 2026-12-18 — natron-executor-5
 - refs: M201
 M201 - Trimap Removal gate 7 (run 50393846163, commit a239798a45): `RenderSchedulerConcurrentTest.ARenderWhoseEntryWasEvictedCachesWhatItCompleted` crashed with SIGSEGV on a worker thread, both on the first run and on rerun. The other 1436 tests and GUI `m201_smear_stroke.py` passed. Being fixed on the M201 branch.
 

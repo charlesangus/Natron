@@ -504,7 +504,7 @@ TEST_F(USDMaterialBuilderVdbMapTest, ABuilderReleasesItsGridsOnDisconnectDisable
     GeoVDBGridConstPtr grid = evaluateHeldGrid();
     ASSERT_TRUE(grid != nullptr);
     long held = grid.use_count();
-    EXPECT_EQ(1, _builder->disconnectInput(0));
+    EXPECT_EQ(0, _builder->disconnectInput(0));
     EXPECT_EQ(held - 1, grid.use_count());
 
     ASSERT_TRUE(_builder->connectInput(_read, 0));

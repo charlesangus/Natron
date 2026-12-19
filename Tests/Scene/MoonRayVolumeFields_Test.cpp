@@ -821,3 +821,144 @@ TEST_P(MoonRayVolumeFieldsNoBoundVolumeMap, LeavesTheVolumeAndItsMaterialAlone)
 INSTANTIATE_TEST_CASE_P(MoonRayVolumeFields,
                         MoonRayVolumeFieldsNoBoundVolumeMap,
                         ::testing::Values(std::make_pair(kFromTexture, std::string()), std::make_pair(kFromGeometry, std::string("/Fire"))));
+
+namespace {
+
+// A MoonRay BaseVolume and nothing else, as most volumes' materials are.
+HdContainerDataSourceHandle
+plainMaterial()
+{
+    const HdDataSourceBaseHandle density = parameterOf(VtValue(2.f));
+    const TfToken densityName("attenuation_intensity");
+    const HdDataSourceBaseHandle volume = HdMaterialNodeSchema::Builder()
+                                              .SetNodeIdentifier(HdRetainedTypedSampledDataSource<TfToken>::New(TfToken("BaseVolume")))
+                                              .SetParameters(HdRetainedContainerDataSource::New(1, &densityName, &density))
+                                              .Build();
+    const HdDataSourceBaseHandle network = HdMaterialNetworkSchema::Builder()
+                                               .SetNodes(HdRetainedContainerDataSource::New(nodeOf(kMaterial, "Vol"), volume))
+                                               .SetTerminals(HdRetainedContainerDataSource::New(HdMaterialSchemaTokens->volume, connectionTo(nodeOf(kMaterial, "Vol"), HdMaterialSchemaTokens->volume)))
+                                               .Build();
+    const TfToken context("moonray");
+
+    return HdRetainedContainerDataSource::New(HdMaterialSchema::GetSchemaToken(), HdMaterialSchema::BuildRetained(1, &context, &network));
+}
+
+// Every notice a scene index sends, in order.
+class NoticeRecorder
+    : public HdSceneIndexObserver {
+public:
+    void PrimsAdded(const HdSceneIndexBase& /*sender*/,
+                    const AddedPrimEntries& entries) override
+    {
+        for (const AddedPrimEntry& entry : entries) {
+            added.emplace_back(entry.primPath, entry.primType);
+        }
+    }
+
+    void PrimsRemoved(const HdSceneIndexBase& /*sender*/,
+                      const RemovedPrimEntries& entries) override
+    {
+        for (const RemovedPrimEntry& entry : entries) {
+            removed.push_back(entry.primPath);
+        }
+    }
+
+    void PrimsDirtied(const HdSceneIndexBase& /*sender*/,
+                      const DirtiedPrimEntries& entries) override
+    {
+        for (const DirtiedPrimEntry& entry : entries) {
+            dirtied.emplace_back(entry.primPath, entry.dirtyLocators);
+        }
+    }
+
+    void PrimsRenamed(const HdSceneIndexBase& sender,
+                      const RenamedPrimEntries& entries) override
+    {
+        ConvertPrimsRenamedToRemovedAndAdded(sender, entries, this);
+    }
+
+    void clear()
+    {
+        added.clear();
+        removed.clear();
+        dirtied.clear();
+    }
+
+    std::vector<std::pair<SdfPath, TfToken>> added;
+    SdfPathVector removed;
+    std::vector<std::pair<SdfPath, HdDataSourceLocatorSet>> dirtied;
+};
+
+void
+expectSameNotices(const NoticeRecorder& input,
+                  const NoticeRecorder& output,
+                  const char* change)
+{
+    EXPECT_TRUE(input.added == output.added) << change;
+    EXPECT_TRUE(input.removed == output.removed) << change;
+    EXPECT_TRUE(input.dirtied == output.dirtied) << change;
+}
+} // anonymous namespace
+
+// A volume whose material has no bound-volume map reaches MoonRay exactly as its scene has it: the
+// same prims, the same data sources and the same notices, whatever changes.
+TEST(MoonRayVolumeFields, AVolumeWithAnOrdinaryMaterialPassesThroughUnchanged)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string file = writeFire(dir);
+    const HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    const HdSceneIndexBaseRefPtr filter = MoonRayVolumeFields::New(scene);
+    NoticeRecorder input;
+    NoticeRecorder output;
+    scene->AddObserver(HdSceneIndexObserverPtr(&input));
+    filter->AddObserver(HdSceneIndexObserverPtr(&output));
+    addVolumes(scene, file, "density", plainMaterial());
+
+    // The defaults scope and its emission material come with the first volume, map or not.
+    std::vector<std::pair<SdfPath, TfToken>> announced = input.added;
+    announced.emplace_back(MoonRayVolumeFields::getEmissionMaterialPath().GetParentPath(), TfToken());
+    announced.emplace_back(MoonRayVolumeFields::getEmissionMaterialPath(), HdPrimTypeTokens->material);
+    std::sort(announced.begin(), announced.end());
+    std::vector<std::pair<SdfPath, TfToken>> sent = output.added;
+    std::sort(sent.begin(), sent.end());
+    EXPECT_TRUE(announced == sent);
+    EXPECT_TRUE(output.removed.empty());
+    EXPECT_TRUE(output.dirtied.empty());
+
+    for (const SdfPath& path : { kMaterial, kFire, kSmoke, kFire.AppendChild(TfToken("density")), kSmoke.AppendChild(TfToken("density")) }) {
+        const HdSceneIndexPrim in = scene->GetPrim(path);
+        const HdSceneIndexPrim out = filter->GetPrim(path);
+        EXPECT_EQ(in.primType, out.primType) << path;
+        EXPECT_TRUE(in.dataSource == out.dataSource) << path;
+        EXPECT_EQ(scene->GetChildPrimPaths(path), filter->GetChildPrimPaths(path)) << path;
+    }
+
+    input.clear();
+    output.clear();
+    scene->DirtyPrims({ { kMaterial, HdMaterialSchema::GetDefaultLocator() } });
+    expectSameNotices(input, output, "material");
+
+    input.clear();
+    output.clear();
+    scene->DirtyPrims({ { kFire, HdXformSchema::GetDefaultLocator() } });
+    expectSameNotices(input, output, "transform");
+
+    input.clear();
+    output.clear();
+    scene->DirtyPrims({ { kFire, HdDataSourceLocatorSet { HdMaterialBindingsSchema::GetDefaultLocator(), HdVolumeFieldBindingSchema::GetDefaultLocator() } } });
+    expectSameNotices(input, output, "bindings");
+
+    input.clear();
+    output.clear();
+    scene->AddPrims({ { kMaterial, HdPrimTypeTokens->material, plainMaterial() } });
+    expectSameNotices(input, output, "material replaced");
+
+    input.clear();
+    output.clear();
+    scene->AddPrims({ { kFire, HdPrimTypeTokens->volume, volumeBoundTo(kFire, kMaterial) } });
+    expectSameNotices(input, output, "volume replaced");
+
+    filter->RemoveObserver(HdSceneIndexObserverPtr(&output));
+    scene->RemoveObserver(HdSceneIndexObserverPtr(&input));
+}

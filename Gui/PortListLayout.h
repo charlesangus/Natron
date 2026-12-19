@@ -38,12 +38,14 @@
 NATRON_NAMESPACE_ENTER
 
 class NetworkNode;
+class NetworkPorts;
 
 /**
- * @brief The layout of a network node: one row per port under a header, input ports down the
- * left side in the order of the node's attributes and named outputs down the right side in the order the node lists
- * them, PortNodeGui::portInset() inside the body's sides. Edges leave and reach a port
- * horizontally, and end on the port itself.
+ * @brief The layout of a node with ports, a network node or a Group nested in a network: one row
+ * per port under a header, input ports down the left side, in the order of a network node's
+ * attributes, and named outputs down the right side in the order the node lists them,
+ * PortNodeGui::portInset() inside the body's sides. Edges leave and reach a port horizontally,
+ * and end on the port itself.
  **/
 class PortListLayout
     : public ConnectorLayout {
@@ -56,7 +58,10 @@ public:
     static double rowHeight();
     static double portRadius();
 
-    // Null when the node is not a network node.
+    // The node's ports; null when it has none, as for a missing plug-in.
+    NetworkPorts* getNetworkPorts() const;
+
+    // Null when the node is not a network node: attributes, folds and port groups are theirs.
     NetworkNode* getNetworkNode() const;
 
     // Whether the node stands in for a network node whose plug-in is missing.

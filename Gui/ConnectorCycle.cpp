@@ -200,7 +200,7 @@ ConnectorCycle::end(bool keep)
     history->undo();
     history->discardUndone();
     NodeGuiPtr lifted = state.liftedNode.lock();
-    if (lifted && lifted->getNode()->getInput(state.liftedInput)) {
+    if (lifted && lifted->getNode()->getRealInput(state.liftedInput)) {
         state.rewire->disconnectLifted(lifted, state.liftedInput);
     }
     _graph->update();

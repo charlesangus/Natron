@@ -3199,19 +3199,13 @@ private:
         return emitCall(KernelFunctionProvider::eCore, sig, args, argLocs(e));
     }
 
-    // A float or vector position becomes a vector4 whose missing components are 0. The fractal forms
-    // take optional octaves, lacunarity and gain, which are always passed.
-    Value noise4Call(const Expr& e, KernelType expected)
+    // A float or vector position becomes a vector4 whose missing components are 0.
+    Value noisePosition(const Expr& e, Loc at)
     {
-        using F = KernelCoreFunction;
-        const std::string& n = e.text;
-        const bool fractal = n == "onoise" || n == "anoise" || n == "curlnoise";
-        arity(e, 1, fractal ? 4 : 1);
-        const std::vector<Loc> given = argLocs(e);
         const KernelType v4(B::eVector4);
         Value p = expr(*e.args[0]);
         if (isScalar(p.type)) {
-            const Value x = convert(p, KernelType(B::eFloat), given[0]);
+            const Value x = convert(p, KernelType(B::eFloat), at);
             const std::int32_t zero = constF(0.f);
             p = Value {};
             p.type = v4;
@@ -3220,10 +3214,79 @@ private:
             p.r[2] = zero;
             p.r[3] = zero;
         } else if (!p.type.array && kernelIsVector(p.type.base)) {
-            p = cast(p, v4, given[0]);
+            p = cast(p, v4, at);
         } else {
-            fail(given[0], "'" + n + "' takes a float or a vector, not " + article(p.type));
+            fail(at, "'" + e.text + "' takes a float or a vector, not " + article(p.type));
         }
+        return p;
+    }
+
+    // fullnoise(p[, type, seed, fractal, octaves, lacunarity, gain, weightedstrength, metric,
+    // output, jitter, smoothness, warp, warpamount, warpfrequency]): every argument left out takes
+    // the Noise generator's default, and every one is always passed.
+    Value fullNoiseCall(const Expr& e, KernelType expected)
+    {
+        struct Parameter {
+            bool integer;
+            double fallback;
+        };
+        static const Parameter kParameters[] = {
+            { true, 0. }, // type: Perlin
+            { true, 0. }, // seed
+            { true, 1. }, // fractal: fBm
+            { true, 4. }, // octaves
+            { false, 2. }, // lacunarity
+            { false, 0.5 }, // gain
+            { false, 0. }, // weighted strength
+            { true, 0. }, // metric: Euclidean
+            { true, 0. }, // output: F1
+            { false, 1. }, // jitter
+            { false, 0.1 }, // smoothness
+            { true, 0. }, // warp: none
+            { false, 0.5 }, // warp amount
+            { false, 1. }, // warp frequency
+        };
+        constexpr std::size_t kCount = sizeof(kParameters) / sizeof(kParameters[0]);
+        arity(e, 1, kCount + 1);
+        const std::vector<Loc> given = argLocs(e);
+        std::vector<Value> args { noisePosition(e, given[0]) };
+        std::vector<Loc> locs { given[0] };
+        std::vector<KernelType> params { KernelType(B::eVector4) };
+        for (std::size_t k = 0; k < kCount; ++k) {
+            const Parameter& prm = kParameters[k];
+            const KernelType t(prm.integer ? B::eInt : B::eFloat);
+            if (k + 1 < e.args.size()) {
+                const Value v = expr(*e.args[k + 1]);
+                args.push_back(prm.integer ? toInt(v, given[k + 1]) : convert(v, t, given[k + 1]));
+                locs.push_back(given[k + 1]);
+            } else {
+                args.push_back(prm.integer ? intLiteral(static_cast<std::int64_t>(prm.fallback)) : floatLiteral(prm.fallback));
+                locs.push_back(e.loc);
+            }
+            params.push_back(t);
+        }
+
+        const bool toVector = expected.is(B::eVector);
+        KernelFunctionSignature sig;
+        sig.name = e.text;
+        sig.result = KernelType(toVector ? B::eVector : B::eFloat);
+        for (KernelType t : params) {
+            sig.params.push_back(KernelParameter { t, false });
+        }
+        sig.id = static_cast<std::int32_t>(toVector ? KernelCoreFunction::eFullNoise4ToVector : KernelCoreFunction::eFullNoise4);
+        return emitCall(KernelFunctionProvider::eCore, sig, args, locs);
+    }
+
+    // The fractal forms take optional octaves, lacunarity and gain, which are always passed.
+    Value noise4Call(const Expr& e, KernelType expected)
+    {
+        using F = KernelCoreFunction;
+        const std::string& n = e.text;
+        const bool fractal = n == "onoise" || n == "anoise" || n == "curlnoise";
+        arity(e, 1, fractal ? 4 : 1);
+        const std::vector<Loc> given = argLocs(e);
+        const KernelType v4(B::eVector4);
+        const Value p = noisePosition(e, given[0]);
 
         const KernelType f(B::eFloat);
         const KernelType i(B::eInt);
@@ -3761,6 +3824,9 @@ private:
         if (n == "pnoise" || n == "xnoise" || n == "valuenoise" || n == "wnoise" || n == "onoise" || n == "anoise"
             || n == "curlnoise") {
             return noise4Call(e, expected);
+        }
+        if (n == "fullnoise") {
+            return fullNoiseCall(e, expected);
         }
         const KernelType s(B::eString);
         const KernelType i(B::eInt);

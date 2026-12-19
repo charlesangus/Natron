@@ -95,3 +95,4 @@ The code to reuse lives on `origin/feature/f2-native-shader-networks` until F2 -
 - 2026-12-18 — UAT AppImage staged from release run 50358568942 at cd2f5a29c7 (main merged), with steps in `build/appimages/Natron-m550-classic-graph-shift-drop.md`. GUI: classic_graph_shift_drop 209/209, classic_tab_cycle 84/84, shader_graph_shift_drop 51/51, pipe_shift_drop_create 31/31.
 - 2026-12-18 — UAT round 1 approved (user). PR #697 marked ready for the final PR CI.
 - 2026-12-18 — Merged as PR #697 (a076088166) after the user approved the UAT. PR CI was green at 0449b79365 (main with M323 merged in); the two later main commits touch no M550 files.
+- 2026-12-18 — Merged as PR #697 (a076088166) after the user approved the UAT. PR CI was green at 0449b79365 (main with M323 merged in); the two later main commits touch no M550 files.

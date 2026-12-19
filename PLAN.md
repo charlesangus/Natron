@@ -791,7 +791,7 @@ future core work has solid ground to build on.
 | M675 | Connector Goldens Follow-up | done | M351 |  | E9 | F2 | | [M675-connector-goldens-follow-up.md](PLAN/MILESTONES/M675-connector-goldens-follow-up.md) |
 | M676 | USDBakeTextures Binding Follow-ups | done | M313 | natron-executor-3 | E9 | F11 | | [M676-usdbaketextures-binding-follow-ups.md](PLAN/MILESTONES/M676-usdbaketextures-binding-follow-ups.md) |
 | M677 | Utility CPU Shade Profiling | todo | M650 |  | E19 |  | | [M677-utility-cpu-shade-profiling.md](PLAN/MILESTONES/M677-utility-cpu-shade-profiling.md) |
-| M678 | MoonRay Hang And SceneWorker Threads | doing | - | natron-executor-6 | E9 |  | | [M678-moonray-hang-and-sceneworker-threads.md](PLAN/MILESTONES/M678-moonray-hang-and-sceneworker-threads.md) |
+| M678 | MoonRay Hang And SceneWorker Threads | done | - | natron-executor-6 | E9 |  | | [M678-moonray-hang-and-sceneworker-threads.md](PLAN/MILESTONES/M678-moonray-hang-and-sceneworker-threads.md) |
 | M679 | Viewer Budget Orbit Performance | todo | M481 |  | E9 |  | | [M679-viewer-budget-orbit-performance.md](PLAN/MILESTONES/M679-viewer-budget-orbit-performance.md) |
 | M680 | CopyToPoints 2.0 Parity | done | - | bosley-executor-2 | E9 | F21 | | [M680-copytopoints-2-0-parity.md](PLAN/MILESTONES/M680-copytopoints-2-0-parity.md) |
 | M726 | Polymorphic FrameHold And TimeOffset | done | M416 | bosley-executor-2 | E9 | F21 | | [M726-polymorphic-frame-hold-and-time-offset.md](PLAN/MILESTONES/M726-polymorphic-frame-hold-and-time-offset.md) |

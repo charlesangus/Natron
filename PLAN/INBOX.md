@@ -193,3 +193,5 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 ### 2026-12-19T14:30:00Z — change-request
 - refs: M564
 - Follow-up from M564 - USDConfigurePrim Node (natron-executor-1): the Scene Graph panel ignores USD `hidden` metadata (`Gui/SceneGraphModel.cpp` / `Gui/SceneGraphPanel.cpp` never read `UsdObject::IsHidden`). USDConfigurePrim's Hidden toggle authors `hidden`, which is meant to hide a prim in scene-graph trees while the viewer still draws it. New milestone "Scene Graph Honours Hidden Metadata": hide (or dim, with a "Show Hidden" toggle in the panel) prims whose composed `hidden` is true; GUI check that a USDConfigurePrim Hidden edit removes the prim from the panel and the toggle shows it again.
+
+- **2026-12-19 · info · refs: M498** — Remote build run 50512588152 (M498 - LensDistortion From Scene, 0a1ce23806) failed before building: the "Build · fast" job hit "Docker pull failed with exit code 1" starting the job container. Infrastructure, not code; relaunched.

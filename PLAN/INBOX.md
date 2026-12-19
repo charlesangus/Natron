@@ -118,3 +118,7 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - refs: M835
 - from: natron-executor-7
 - Flake: `USDRenderViewerRefineTest` failed once and passed on retry in M948 - Renderer Material Settings Node's fast gate 50438421849 (785bf6ba2a, shard 2). Same test already filed from F45's gate. For M835 - Gate Flakes And Weak Checks.
+
+### 2026-12-19T06:30:00Z — info
+- refs: M590
+- Flake (natron-executor-1): gate run 50448330547 on milestone/m590-non-modal-notifications (b064c67003), fast, shard 1: `WarpChainAbortLatencyTest` failed once, passed on retry. Unrelated to M590 - Non-Modal Notifications.

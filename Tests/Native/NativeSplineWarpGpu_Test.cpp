@@ -718,12 +718,21 @@ setChannelSelect(const NodePtr& node,
     return true;
 }
 
+// The vector layer holds displacements in pixels, where the CPU and GPU sum the motion-blur
+// sub-frames in a different float order and differ by a few ulps at that magnitude.
+ParityTolerance
+vectorLayerTolerance()
+{
+    return ParityTolerance::make(1e-5, 1e-6);
+}
+
 void
 expectFramesMatch(const EndToEndResult& result,
-                  const std::string& what)
+                  const std::string& what,
+                  const ParityTolerance& tolerance = ParityTolerance::resampling())
 {
     ASSERT_EQ(result.cpu.size(), result.gpu.size()) << what;
-    const ImageDiff diff = compareImages(result.cpu, result.gpu, ParityTolerance::resampling());
+    const ImageDiff diff = compareImages(result.cpu, result.gpu, tolerance);
     EXPECT_EQ(0u, diff.mismatches) << what << ": worst " << diff.worstAbsolute << ", first at float " << diff.firstMismatchIndex;
 }
 
@@ -904,7 +913,7 @@ protected:
             }
         }
         EXPECT_GT(largest, (kind == SplineWarp::eDataPlaneUV) ? 0.5f : 0.25f) << what << ": the layer is empty";
-        expectFramesMatch(result, what);
+        expectFramesMatch(result, what, (kind == SplineWarp::eDataPlaneVector) ? vectorLayerTolerance() : ParityTolerance::resampling());
         disconnectNodes(warp, shuffle, true);
     }
 };

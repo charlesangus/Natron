@@ -35,3 +35,8 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - refs: M835
 - from: natron-executor-7
 - Flake: `USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples` failed on both attempts (including ctest's retry) in M950 - Background Take Thumbnails' fast gate 50410443192 (8a98ef6e58, shard 2). M950 and the F45 - Photo Library fixes under it touch no MoonRay or deep code. This is the same MoonRay deep family as the earlier entries for M835 - Gate Flakes And Weak Checks.
+
+### 2026-12-19T01:30:00Z — change-request
+- refs: M482
+- from: natron-executor-2
+- body: Test failure in the M482 - Geometry VOP Node gate g20 (run 50396462224, 9e833ea57f): `KernelCodegenTest.LoopPairsAreCreatedNamedWiredAndPlaced` failed both attempts — a stale expectation (End below Begin) after kernel loop pairs moved to left-to-right placement. Fixed in the lane; no main-side action.

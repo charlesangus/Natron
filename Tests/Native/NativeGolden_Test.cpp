@@ -72,10 +72,12 @@
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Image/Resampler.h"
-#include "Engine/Nodes/Keyer/ChromaKeyer.h"
+#include "Engine/Nodes/Keyer/ColorDifferenceKeyer.h"
 #include "Engine/Nodes/Keyer/Despill.h"
 #include "Engine/Nodes/Keyer/HSVKeyer.h"
 #include "Engine/Nodes/Keyer/Keyer.h"
+#include "Engine/Nodes/Keyer/ScreenKeyer.h"
+#include "Engine/Nodes/Keyer/ScreenPlate.h"
 #include "Engine/Nodes/Merge/Dissolve.h"
 #include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/Nodes/Time/FrameHold.h"
@@ -248,12 +250,6 @@ bool
 keyerGreen(const GoldenGraph& g)
 {
     return choice(g, kKeyerParamKeySource, "green") && num(g, kKeyerParamRange, keyerRange(0.1, 0.3, 0.7, 1.2));
-}
-
-bool
-chromaKey(const GoldenGraph& g)
-{
-    return num(g, kChromaKeyerParamKeyColor, { 0.1, 0.8, 0.2 });
 }
 
 GoldenNodeSpec
@@ -1090,22 +1086,72 @@ TEST_F(NativeGoldenTest, Keyer)
     run(spec, v);
 }
 
-TEST_F(NativeGoldenTest, ChromaKeyer)
+TEST_F(NativeGoldenTest, ColorDifferenceKeyer)
 {
-    GoldenNodeSpec spec = plainSpec("ChromaKeyer", PLUGINID_NATRON_CHROMAKEYER, PLUGIN_MAJOR_NATRON_CHROMAKEYER);
-    spec.maskInput = "Mask";
-    spec.extraInputs.push_back("Bg");
+    GoldenNodeSpec spec = plainSpec("ColorDifferenceKeyer", PLUGINID_NATRON_COLORDIFFERENCEKEYER, PLUGIN_MAJOR_NATRON_COLORDIFFERENCEKEYER);
     std::vector<GoldenVariant> v;
     v.push_back(variant("default"));
-    v.push_back(variant("green", chromaKey));
-    v.push_back(variant("premultiplied", [](const GoldenGraph& g) {
-        return chromaKey(g) && num(g, kChromaKeyerParamAcceptanceAngle, { 60. }) && num(g, kChromaKeyerParamKeyGain, { 1.5 }) && choice(g, kChromaKeyerParamShow, "premultiplied") && choice(g, kChromaKeyerParamSourceAlpha, "normal");
+    v.push_back(variant("green", [](const GoldenGraph& g) {
+        return choice(g, kColorDifferenceKeyerParamScreenType, "green");
     }));
-    v.push_back(variant("composite", [](const GoldenGraph& g) {
-        return chromaKey(g) && num(g, kChromaKeyerParamKeyLift, { 0.2 }) && choice(g, kChromaKeyerParamShow, "composite");
+    v.push_back(variant("pick", [](const GoldenGraph& g) {
+        return choice(g, kColorDifferenceKeyerParamScreenType, "pick") && num(g, kColorDifferenceKeyerParamScreenColor, { 0.1, 0.8, 0.2 });
     }));
-    v.push_back(maskVariant("maskmix", [](const GoldenGraph& g) {
-        return chromaKey(g) && choice(g, kChromaKeyerParamShow, "unpremultiplied") && num(g, kOfxMixParamName, { 0.6 });
+    v.push_back(variant("luminance", [](const GoldenGraph& g) {
+        return choice(g, kColorDifferenceKeyerParamScreenType, "green") && num(g, kColorDifferenceKeyerParamLuminanceMatch, { 1. }) && num(g, kColorDifferenceKeyerParamScreenRange, { 0.6 }) && num(g, kColorDifferenceKeyerParamLuminanceLevelEnable, { 1. }) && num(g, kColorDifferenceKeyerParamLuminanceLevel, { 0.3 });
+    }));
+    v.push_back(variant("nosubtraction", [](const GoldenGraph& g) {
+        return choice(g, kColorDifferenceKeyerParamScreenType, "green") && num(g, kColorDifferenceKeyerParamScreenSubtraction, { 0. });
+    }));
+    v.push_back(variant("mix", [](const GoldenGraph& g) {
+        return choice(g, kColorDifferenceKeyerParamScreenType, "green") && num(g, kOfxMixParamName, { 0.6 });
+    }));
+    run(spec, v);
+}
+
+TEST_F(NativeGoldenTest, ScreenPlate)
+{
+    GoldenNodeSpec spec = plainSpec("ScreenPlate", PLUGINID_NATRON_SCREENPLATE, PLUGIN_MAJOR_NATRON_SCREENPLATE);
+    const Apply green = [](const GoldenGraph& g) { return choice(g, kScreenPlateParamScreenType, "green"); };
+    std::vector<GoldenVariant> v;
+    v.push_back(variant("default"));
+    v.push_back(variant("green", green));
+    v.push_back(variant("erodepatch", [green](const GoldenGraph& g) {
+        return green(g) && num(g, kScreenPlateParamErode, { 1.5 }) && num(g, kScreenPlateParamPatchBlack, { 2. });
+    }));
+    run(spec, v);
+
+    spec.extraInputs.push_back("Inside Mask");
+    std::vector<GoldenVariant> inside;
+    inside.push_back(variant("insidemask", green));
+    run(spec, inside);
+}
+
+// The parity source's green leads in its upper left half, and its blue sits between its red and
+// green, so each screen colour matches a region of it and a balance near 1 keys blue there.
+TEST_F(NativeGoldenTest, ScreenKeyer)
+{
+    GoldenNodeSpec spec = plainSpec("ScreenKeyer", PLUGINID_NATRON_SCREENKEYER, PLUGIN_MAJOR_NATRON_SCREENKEYER);
+    const Apply green = [](const GoldenGraph& g) { return num(g, kScreenKeyerParamScreenColor, { 0.1, 1.4, 0.7 }); };
+    std::vector<GoldenVariant> v;
+    v.push_back(variant("green", green));
+    v.push_back(variant("blue", [](const GoldenGraph& g) {
+        return num(g, kScreenKeyerParamScreenColor, { 0.1, 0.2, 0.9 }) && num(g, kScreenKeyerParamScreenBalance, { 0.95 });
+    }));
+    v.push_back(variant("cliprollback", [green](const GoldenGraph& g) {
+        return green(g) && num(g, kScreenKeyerParamClipBlack, { 0.2 }) && num(g, kScreenKeyerParamClipWhite, { 0.8 }) && num(g, kScreenKeyerParamClipRollback, { 2. });
+    }));
+    v.push_back(variant("despotsoftness", [green](const GoldenGraph& g) {
+        return green(g) && num(g, kScreenKeyerParamScreenDespotBlack, { 2. }) && num(g, kScreenKeyerParamScreenDespotWhite, { 1. }) && num(g, kScreenKeyerParamScreenSoftness, { 1.5 });
+    }));
+    v.push_back(variant("status", [green](const GoldenGraph& g) {
+        return green(g) && choice(g, kScreenKeyerParamView, "status");
+    }));
+    v.push_back(variant("hardcolor", [green](const GoldenGraph& g) {
+        return green(g) && num(g, kScreenKeyerParamClipBlack, { 0.1 }) && num(g, kScreenKeyerParamClipWhite, { 0.7 }) && choice(g, kScreenKeyerParamScreenReplace, "hardColor") && num(g, kScreenKeyerParamScreenReplaceColor, { 0.9, 0.2, 0.6 });
+    }));
+    v.push_back(variant("mix", [green](const GoldenGraph& g) {
+        return green(g) && num(g, kOfxMixParamName, { 0.6 });
     }));
     run(spec, v);
 }

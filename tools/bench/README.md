@@ -252,12 +252,12 @@ every number. Kinds (`BENCH_KINDS`, run in this order):
 | `bc` | one session on the primed cache: the frame (`first`), `BENCH_RERENDERS` (default 4) re-renders of it after a small knob change (`b`), then a jump to `BENCH_JUMP_FRAME` (`c`) |
 | `playback` | `BENCH_PLAYBACK_FRAMES` (default 4) frames as one range in a fresh process; secondary |
 
-Cases: each of `BENCH_NODES` (default `erode40 blur100 ck xf`; `xfmb blur25 iir25 iir100 erode6` also
+Cases: each of `BENCH_NODES` (default `erode40 blur100 sk xf`; `xfmb blur25 iir25 iir100 erode6` also
 exist) alone (`node`) and between two Grades (`gxg`) at every size in `BENCH_SIZES` (default `uhd 7680x4320
 16384x16384 24576x24576`), then the comps in `BENCH_COMPS` (default the three in `comps/`) at
 `BENCH_COMP_SIZES` (default `uhd 7680x4320`). The 8K comps add a project format in-process; the comps'
 own coordinates (ramp points, box sizes) stay UHD-sized. The knob that changes between re-renders is the
-node's own (Transform scale, Blur size, Erode size, ChromaKeyer acceptanceAngle), or the first Grade's
+node's own (Transform scale, Blur size, Erode size, ScreenKeyer screenGain), or the first Grade's
 multiply if the node lacks it; for comps it is `fg_grade1`, `glow_thresh` or `plate_grade`.
 
 - The AppImage runs under `env -u LD_LIBRARY_PATH` with `--appimage-extract-and-run`

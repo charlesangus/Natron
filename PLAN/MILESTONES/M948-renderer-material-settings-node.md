@@ -39,7 +39,7 @@ A USDMaterialSettings node authors renderer material settings as `config:moonray
   - approach: model it on USDShaderTweak: Material Pattern with an isMaterial filter through SceneNodeAuthoring::matchPattern; a warning when nothing matches; PLUGIN_GROUP_USD_MATERIALS; `NATRON_NATIVE_NODE` reg.inc. Build a MoonRay group and a Cycles group from the MaterialSettings tables. Each setting is an enable toggle plus a value on one row. Script names are camelCase and labels match them (castsCaustics → "Casts Caustics", normalAAStrategy, materialLabel for `label`, displacementMethod, passId, ...). Animation off. For each enabled setting, author `config:<renderer>:<key>` with the table's USD type (token for Cycles enums, int for MoonRay enums) as an over in the node's layer; disabled settings author nothing. Tooltips come from the table.
   - verify: syntax-check
   - size: L
-- [ ] M948.P2.T2 — Authoring tests for USDMaterialSettings
+- [x] M948.P2.T2 — Authoring tests for USDMaterialSettings
   - files: Tests/Scene/USDMaterialSettings_Test.cpp (new)
   - approach: every table entry has a knob whose label matches its script name; enabled settings are authored with the right type and value; disabled settings are not; the node overrides a config value authored upstream; non-material matches are skipped; materials from a USDOpenPBR node and from a USDRead of a .usda both receive the settings; a knob edit changes the node's hash.
   - verify: the new test passes at the phase gate

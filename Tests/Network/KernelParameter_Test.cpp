@@ -311,7 +311,7 @@ TEST_F(KernelParameterTest, EveryTypeFillsItsKernelParameter)
     NodePtr toggle = createParameter(KernelParameterType::Toggle, "flag", false);
     NodePtr count = createParameter(KernelParameterType::Int, "count", false);
     NodePtr direction = createParameter(KernelParameterType::Vector, "direction", false);
-    NodePtr text = createParameter(KernelParameterType::String, "label", false);
+    NodePtr text = createParameter(KernelParameterType::String, "caption", false);
     NodePtr curve = createParameter(KernelParameterType::Ramp, "falloff", false);
     ASSERT_TRUE(toggle && count && direction && text && curve);
 
@@ -331,8 +331,8 @@ TEST_F(KernelParameterTest, EveryTypeFillsItsKernelParameter)
     EXPECT_EQ(3, parameters.at("direction").components);
     EXPECT_DOUBLE_EQ(2., parameters.at("direction").values[1]);
     EXPECT_DOUBLE_EQ(3., parameters.at("direction").values[2]);
-    EXPECT_EQ(GeoKernelParameterKind::eString, parameters.at("label").kind);
-    EXPECT_EQ(std::string("hello"), parameters.at("label").string);
+    EXPECT_EQ(GeoKernelParameterKind::eString, parameters.at("caption").kind);
+    EXPECT_EQ(std::string("hello"), parameters.at("caption").string);
     ASSERT_EQ(GeoKernelParameterKind::eRamp, parameters.at("falloff").kind);
     ASSERT_TRUE(bool(parameters.at("falloff").ramp));
     EXPECT_NEAR(0.25, parameters.at("falloff").ramp(0.25), 1e-6);

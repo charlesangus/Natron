@@ -166,7 +166,8 @@ protected:
             return false;
         }
 
-        return lens.focalLength >= focalMin && lens.focalLength <= focalMax && lens.fNumber >= fNumberMin && lens.fNumber <= fNumberMax && lens.elementCount >= elementsMin && lens.elementCount <= elementsMax && flagPasses(aspheric, lens.aspheric) && flagPasses(anamorphic, lens.anamorphic) && Optics::lensMatches(lens, query);
+        // A lens whose paraxial focal length comes out negative must still show while the lower bound is at its default.
+        return (focalMin <= 0. || lens.focalLength >= focalMin) && lens.focalLength <= focalMax && lens.fNumber >= fNumberMin && lens.fNumber <= fNumberMax && lens.elementCount >= elementsMin && lens.elementCount <= elementsMax && flagPasses(aspheric, lens.aspheric) && flagPasses(anamorphic, lens.anamorphic) && Optics::lensMatches(lens, query);
     }
 };
 

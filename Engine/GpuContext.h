@@ -195,7 +195,8 @@ public:
 
     /**
      * @brief Keeps recoverIfLost() from recreating the runtime until the returned token is gone, for a holder of
-     * handles or images of the runtime, which a recreation would invalidate. Null while unavailable.
+     * handles or images of the runtime, which a recreation would invalidate. Null while unavailable, and once the
+     * destructor started.
      **/
     std::shared_ptr<void> holdRuntime();
 
@@ -225,6 +226,8 @@ public:
      * @brief Adds a function the destructor calls before it destroys the runtime, for work on threads of its own
      * that may still use it. It waits, within a bound of its own, for that work to end, and returns false if some
      * still runs: the runtime then stays for the process instead of going under it. Waiters stay for the process.
+     * holdRuntime() returns null from before the first waiter runs, so work that counts itself in for its waiter
+     * first and then takes a token is either refused or waited for.
      **/
     typedef std::function<bool(const gpu::GpuRuntime& runtime)> TeardownWaiter;
     static void addTeardownWaiter(const TeardownWaiter& wait);

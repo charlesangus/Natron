@@ -33,6 +33,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
@@ -41,6 +42,7 @@
 #include "Engine/Optics/ApertureKnobs.h"
 #include "Engine/Optics/Coating.h"
 #include "Engine/Optics/LensKnobs.h"
+#include "Engine/Optics/Spectral.h"
 #include "Serialization/SerializationFwd.h"
 
 #define PLUGINID_NATRON_LENSFLARE "LensFlare"
@@ -363,6 +365,31 @@ private:
 
 static_assert(PointOp<LensFlareOp>);
 
+/**
+ * @brief What a LensFlare node's settings contribute to the lens browser's flare preview: its trace
+ * and starburst parameters, its lights placed over the film as fractions of its width and height, the
+ * coating seed and ranges, its apertures and the working-space matrix. Coatings are drawn again for
+ * the previewed lens, whose surfaces the node's table does not describe.
+ **/
+struct LensFlarePreviewSettings {
+    struct Light {
+        double u = 0.5;
+        double v = 0.5;
+        double intensity = 1.;
+        std::string illuminant;
+        Optics::Rgb tint { 1., 1., 1. };
+    };
+
+    LensFlareOp::Params params;
+    std::vector<Light> lights;
+    std::uint64_t coatingSeed = 0;
+    Optics::Range coatingWavelengthNm { 390., 730. };
+    Optics::Range coatingIor { 1.38, 2.2 };
+    Optics::ApertureParams ghostAperture;
+    Optics::ApertureParams starburstAperture;
+    Optics::Matrix3 xyzToWorking;
+};
+
 class LensFlareTraceCache;
 class LensFlareGridCache;
 
@@ -420,6 +447,30 @@ public:
      * single-channel images repeated in all three.
      **/
     static const ImageLayerDesc& outputLayer(LensFlareOutputEnum output);
+
+    /**
+     * @brief The settings of this node a preview of another lens renders with, as the browser's
+     * context carries them. Main thread only.
+     **/
+    std::shared_ptr<const LensFlarePreviewSettings> previewSettings(double time,
+                                                                    ViewIdx view);
+
+    /**
+     * @brief Renders the flare of context's lens as the node does, without a node, on the GPU when one
+     * is usable and else on the CPU: the lights, f-stop, apertures and coatings of context.nodeSettings,
+     * or one off-axis light with the node's defaults when that is empty or not a LensFlare's. It traces
+     * with 3 wavelengths and at most 32 divisions. Writes width x height interleaved linear RGB, the bottom row first, and,
+     * when lightPixels is given, the (x, y) pixel position of each light drawn, from the bottom left. False once
+     * aborted returns true, or when the lens cannot be traced; rgb and lightPixels are then unspecified. Safe to call
+     * from any thread.
+     **/
+    static bool renderPreview(const Optics::Prescription& lens,
+                              const Optics::LensPreviewContext& context,
+                              int width,
+                              int height,
+                              const std::function<bool()>& aborted,
+                              std::vector<float>* rgb,
+                              std::vector<std::pair<double, double>>* lightPixels = nullptr);
 
     virtual StatusEnum getRegionOfDefinition(U64 hash,
                                              double time,

@@ -27,6 +27,7 @@
 
 #include "Global/Macros.h"
 
+#include <any>
 #include <functional>
 #include <optional>
 #include <string>
@@ -69,6 +70,9 @@ struct LensPreviewContext {
     bool useAspheric = true;
     // Unset when the node has no aperture controls.
     std::optional<ApertureParams> aperture;
+    // What the owning node type's own preview provider renders from; empty when it has none, and
+    // to be read with std::any_cast by that provider only.
+    std::any nodeSettings;
 };
 
 /**
@@ -114,6 +118,10 @@ public:
     void setApertureKnobs(const ApertureKnobs& aperture) { _aperture = aperture; }
     LensPreviewContext previewContext(const KnobReader& reader) const WARN_UNUSED_RETURN;
 
+    // Makes previewContext() carry what settings returns as its nodeSettings.
+    using PreviewSettingsFn = std::function<std::any(const KnobReader& reader)>;
+    void setPreviewSettings(const PreviewSettingsFn& settings) { _previewSettings = settings; }
+
     // Refreshes visibility for lensModel and runs the browse handler for lensBrowse; true when k is one of these knobs.
     bool knobChanged(KnobI* k) const;
     // Shows lens, lensBrowse and lensFile for the active model; knobChanged() calls it.
@@ -133,6 +141,7 @@ private:
     KnobDoubleWPtr _abbeOffset;
     KnobBoolWPtr _useAspheric;
     std::optional<ApertureKnobs> _aperture;
+    PreviewSettingsFn _previewSettings;
 };
 
 } // namespace Optics

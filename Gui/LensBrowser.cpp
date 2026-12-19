@@ -28,9 +28,12 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <memory>
+#include <utility>
 #include <vector>
 
 CLANG_DIAG_OFF(uninitialized)
+#include <QApplication>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -40,17 +43,28 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QIcon>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListView>
 #include <QPainter>
+#include <QPixmap>
 #include <QPointer>
 #include <QPushButton>
+#include <QSettings>
 #include <QSortFilterProxyModel>
 #include <QSpinBox>
 #include <QSplitter>
+#include <QStackedWidget>
 #include <QStandardItemModel>
+#include <QStyle>
+#include <QStyledItemDelegate>
 #include <QTabWidget>
 #include <QTableView>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QtConcurrent/QtConcurrentRun>
@@ -60,6 +74,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Generator/LensFlare.h"
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/LensDatabase.h"
 #include "Engine/Optics/Paraxial.h"
@@ -69,6 +84,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/KnobGui.h"
 #include "Gui/KnobUndoCommand.h"
 #include "Gui/NodeGui.h"
+#include "Serialization/Bundle/ZipStore.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -251,17 +267,24 @@ protected:
     virtual void paintEvent(QPaintEvent*) OVERRIDE FINAL
     {
         QPainter p(this);
+        draw(p, size(), 16.);
+    }
+
+public:
+    void draw(QPainter& p,
+              const QSize& size,
+              double margin) const
+    {
         p.setRenderHint(QPainter::Antialiasing);
-        p.fillRect(rect(), QColor(32, 32, 32));
+        p.fillRect(QRect(QPoint(0, 0), size), QColor(32, 32, 32));
         if (!_valid) {
             return;
         }
-        const double margin = 16.;
-        const double w = std::max(1., width() - 2. * margin), h = std::max(1., height() - 2. * margin);
+        const double w = std::max(1., size.width() - 2. * margin), h = std::max(1., size.height() - 2. * margin);
         const double spanZ = std::max(1e-6, _maxZ - _minZ), spanY = std::max(1e-6, 2. * _maxY);
         const double scale = std::min(w / spanZ, h / spanY);
         const double originX = margin + (w - spanZ * scale) / 2. - _minZ * scale;
-        const double originY = height() / 2.;
+        const double originY = size.height() / 2.;
         const auto map = [&](const QPointF& zy) { return QPointF(originX + zy.x() * scale, originY - zy.y() * scale); };
 
         p.setPen(QPen(QColor(90, 90, 90), 1., Qt::DashLine));
@@ -370,6 +393,167 @@ private:
     bool _valid = false;
 };
 
+constexpr int kThumbnailWidth = 128;
+constexpr int kThumbnailHeight = 72;
+const int kThumbnailTextHeight = 22;
+
+// Flare thumbnails of the installed archive, decoded on first use; a lens without one, or every lens
+// when the archive is missing, gets its cross section drawn at thumbnail size.
+class ThumbnailSource {
+public:
+    explicit ThumbnailSource(LensDatabase* database)
+        : _database(database)
+    {
+        loadArchive();
+    }
+
+    bool hasArchive() const
+    {
+        return _zip != nullptr;
+    }
+
+    void setContext(const Optics::LensPreviewContext& context)
+    {
+        _context = context;
+        _diagrams.clear();
+    }
+
+    QPixmap pixmap(const QString& id)
+    {
+        const auto archived = _archived.find(id);
+        if (archived != _archived.end()) {
+            return archived->second;
+        }
+        const auto drawn = _diagrams.find(id);
+        if (drawn != _diagrams.end()) {
+            return drawn->second;
+        }
+        QPixmap image = decode(id);
+        if (!image.isNull()) {
+            _archived[id] = image;
+
+            return image;
+        }
+        image = drawDiagram(id);
+        _diagrams[id] = image;
+
+        return image;
+    }
+
+private:
+    void loadArchive()
+    {
+        const std::string path = Optics::opticsResourcePath("thumbnails.zip");
+        if (path.empty()) {
+            return;
+        }
+        try {
+            auto zip = std::make_unique<Serialization::ZipReader>(path);
+            const auto header = zip->data("header.json");
+            const QJsonObject head = QJsonDocument::fromJson(QByteArray((const char*)header.data(), (int)header.size())).object();
+            if (head.value(QString::fromUtf8("format")).toInt() != 1) {
+                return;
+            }
+            const auto index = zip->data("index.json");
+            const QJsonObject members = QJsonDocument::fromJson(QByteArray((const char*)index.data(), (int)index.size())).object();
+            for (auto it = members.begin(); it != members.end(); ++it) {
+                _members[it.key()] = it.value().toString().toStdString();
+            }
+            for (const QJsonValue& id : head.value(QString::fromUtf8("placeholders")).toArray()) {
+                _members.erase(id.toString());
+            }
+            _zip = std::move(zip);
+        } catch (const std::exception&) {
+            _zip.reset();
+            _members.clear();
+        }
+    }
+
+    QPixmap decode(const QString& id) const
+    {
+        const auto member = _members.find(id);
+        if (!_zip || member == _members.end()) {
+            return QPixmap();
+        }
+        try {
+            const auto bytes = _zip->data(member->second);
+            QImage image;
+            if (!image.loadFromData((const uchar*)bytes.data(), (int)bytes.size(), "PNG")) {
+                return QPixmap();
+            }
+
+            return QPixmap::fromImage(image);
+        } catch (const std::exception&) {
+            return QPixmap();
+        }
+    }
+
+    QPixmap drawDiagram(const QString& id)
+    {
+        QImage image(kThumbnailWidth, kThumbnailHeight, QImage::Format_RGB32);
+        Prescription lens;
+        std::string error;
+        const LensInfo* info = _database->find(id.toStdString());
+        LensDiagram diagram(0);
+        if (info && _database->prescription(info->id, &lens, &error)) {
+            diagram.setLens(&lens, _context);
+        }
+        QPainter p(&image);
+        diagram.draw(p, image.size(), 4.);
+        p.end();
+
+        return QPixmap::fromImage(image);
+    }
+
+    LensDatabase* _database;
+    Optics::LensPreviewContext _context;
+    std::unique_ptr<Serialization::ZipReader> _zip;
+    std::map<QString, std::string> _members;
+    std::map<QString, QPixmap> _archived;
+    std::map<QString, QPixmap> _diagrams;
+};
+
+class ThumbnailDelegate
+    : public QStyledItemDelegate {
+public:
+    ThumbnailDelegate(ThumbnailSource* source,
+                      QObject* parent)
+        : QStyledItemDelegate(parent)
+        , _source(source)
+    {
+    }
+
+    virtual QSize sizeHint(const QStyleOptionViewItem&,
+                           const QModelIndex&) const OVERRIDE FINAL
+    {
+        return QSize(kThumbnailWidth + 12, kThumbnailHeight + kThumbnailTextHeight + 10);
+    }
+
+    virtual void paint(QPainter* painter,
+                       const QStyleOptionViewItem& option,
+                       const QModelIndex& index) const OVERRIDE FINAL
+    {
+        QStyleOptionViewItem opt = option;
+        initStyleOption(&opt, index);
+        const QString name = opt.text;
+        opt.text.clear();
+        opt.icon = QIcon();
+        const QWidget* widget = option.widget;
+        (widget ? widget->style() : QApplication::style())->drawControl(QStyle::CE_ItemViewItem, &opt, painter, widget);
+
+        const QPixmap image = _source->pixmap(index.data(Qt::UserRole).toString());
+        const QRect area = option.rect.adjusted(6, 4, -6, -4);
+        painter->drawPixmap(area.left(), area.top(), image);
+        painter->setPen(option.state & QStyle::State_Selected ? option.palette.highlightedText().color() : option.palette.text().color());
+        const QRect textRect(area.left(), area.top() + kThumbnailHeight + 2, area.width(), kThumbnailTextHeight - 2);
+        painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter,
+                          painter->fontMetrics().elidedText(name, Qt::ElideRight, textRect.width()));
+    }
+
+private:
+    ThumbnailSource* _source;
+};
+
 struct PreviewTab {
     PreviewTab(const NamedProvider& p)
         : provider(p.provider)
@@ -380,6 +564,7 @@ struct PreviewTab {
     LensBrowser::PreviewProvider provider;
     QString name;
     QLabel* label = 0;
+    QLabel* caption = 0;
     QFutureWatcher<QImage>* watcher = 0;
     std::shared_ptr<std::atomic<bool>> cancelled;
     QString lensId;
@@ -411,6 +596,12 @@ struct LensBrowserPrivate {
     QComboBox* aspheric = 0;
     QComboBox* anamorphic = 0;
     QTableView* table = 0;
+    QListView* grid = 0;
+    QStackedWidget* views = 0;
+    QToolButton* tableButton = 0;
+    QToolButton* gridButton = 0;
+    std::unique_ptr<ThumbnailSource> thumbnails;
+    bool syncing = false;
     QLabel* details = 0;
     QTabWidget* tabs = 0;
     LensDiagram* diagram = 0;
@@ -423,6 +614,129 @@ LensBrowser::addPreviewProvider(const QString& name,
                                 const PreviewProvider& provider)
 {
     previewProviders().push_back(NamedProvider { name, provider });
+}
+
+namespace {
+
+// A provider hands the caption shown under its preview to the GUI thread as this QImage text entry.
+constexpr const char* kCaptionKey = "caption";
+constexpr int kFlarePreviewWidth = 480;
+constexpr int kFlarePreviewHeight = 270;
+constexpr double kFlareExposurePercentile = 0.99;
+constexpr double kFlareExposureTarget = 0.5;
+// The radius, as a fraction of the preview's width, of the disc around each light whose pixels do not
+// set the exposure.
+constexpr double kFlareExposureLightRadius = 0.05;
+
+double
+percentileOf(std::vector<float>& values)
+{
+    if (values.empty()) {
+        return 0.;
+    }
+    const std::size_t at = std::min(values.size() - 1, (std::size_t)(kFlareExposurePercentile * (double)values.size()));
+    std::nth_element(values.begin(), values.begin() + (std::ptrdiff_t)at, values.end());
+
+    return values[at];
+}
+
+double
+exposureReference(std::vector<float>& peaks)
+{
+    const double reference = percentileOf(peaks);
+    if (reference > 0.) {
+        return reference;
+    }
+    // Ghosts covering under a percent of the pixels are exposed among the lit pixels alone.
+    peaks.erase(std::remove(peaks.begin(), peaks.end(), 0.f), peaks.end());
+
+    return percentileOf(peaks);
+}
+
+// The flare is rendered in the node's units, where the ghosts of a light of Intensity 1 are a
+// thousandth of it or less and the light's own pixels are hundreds: shown as they are, only the
+// light is visible. The preview is there to compare the lenses' ghosts, so it scales the image so
+// that the brightest percent of the pixels away from the lights reach kFlareExposureTarget and the
+// light clips above it. Were the light's own pixels counted, a lens with small ghosts would be exposed
+// for the light and show nothing else. An image lit only near its lights is exposed for them.
+// tools/optics/render_thumbnails.py exposes the grid's thumbnails by the same rule.
+double
+flarePreviewExposure(const std::vector<float>& rgb,
+                     int width,
+                     int height,
+                     const std::vector<std::pair<double, double>>& lights)
+{
+    const double radius = kFlareExposureLightRadius * width;
+    std::vector<float> all;
+    std::vector<float> away;
+    all.reserve((std::size_t)width * height);
+    away.reserve((std::size_t)width * height);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const std::size_t i = ((std::size_t)y * width + x) * 3;
+            const float peak = std::max({ rgb[i], rgb[i + 1], rgb[i + 2] });
+            const float value = std::isfinite(peak) ? std::max(peak, 0.f) : 0.f;
+            all.push_back(value);
+            const bool nearLight = std::any_of(lights.begin(), lights.end(), [&](const std::pair<double, double>& light) {
+                return std::hypot(x + 0.5 - light.first, y + 0.5 - light.second) <= radius;
+            });
+            if (!nearLight) {
+                away.push_back(value);
+            }
+        }
+    }
+    double reference = exposureReference(away);
+    if (!(reference > 0.)) {
+        reference = exposureReference(all);
+    }
+
+    return reference > 0. ? kFlareExposureTarget / reference : 1.;
+}
+
+unsigned char
+displayByte(float linear)
+{
+    const double v = std::isfinite(linear) ? std::clamp((double)linear, 0., 1.) : 0.;
+    const double encoded = v <= 0.0031308 ? 12.92 * v : 1.055 * std::pow(v, 1. / 2.4) - 0.055;
+
+    return (unsigned char)std::lround(encoded * 255.);
+}
+
+QImage
+renderFlarePreview(const Optics::Prescription& lens,
+                   const Optics::LensPreviewContext& context,
+                   const QSize&,
+                   const std::atomic<bool>& cancelled)
+{
+    std::vector<float> rgb;
+    std::vector<std::pair<double, double>> lights;
+    const auto aborted = [&cancelled]() { return cancelled.load(); };
+
+    if (!LensFlare::renderPreview(lens, context, kFlarePreviewWidth, kFlarePreviewHeight, aborted, &rgb, &lights)) {
+        return QImage();
+    }
+    const float exposure = (float)flarePreviewExposure(rgb, kFlarePreviewWidth, kFlarePreviewHeight, lights);
+    QImage image(kFlarePreviewWidth, kFlarePreviewHeight, QImage::Format_RGB888);
+    const double stops = std::log2((double)exposure);
+    image.setText(QString::fromUtf8(kCaptionKey),
+                  QObject::tr("Auto exposure %1%2 stops").arg(stops < 0. ? QString(QChar(0x2212)) : QString::fromUtf8("+"), QString::number(std::fabs(stops), 'f', 1)));
+    for (int y = 0; y < kFlarePreviewHeight; ++y) {
+        const float* src = rgb.data() + (std::size_t)(kFlarePreviewHeight - 1 - y) * kFlarePreviewWidth * 3;
+        uchar* dst = image.scanLine(y);
+        for (int i = 0; i < kFlarePreviewWidth * 3; ++i) {
+            dst[i] = displayByte(src[i] * exposure);
+        }
+    }
+
+    return image;
+}
+
+} // namespace
+
+void
+LensBrowser::addFlarePreviewProvider()
+{
+    addPreviewProvider(QObject::tr("Flare"), renderFlarePreview);
 }
 
 LensBrowser*
@@ -501,7 +815,25 @@ LensBrowser::LensBrowser(const KnobStringPtr& lens,
     _imp->search->setObjectName(QString::fromUtf8("lensSearch"));
     _imp->search->setPlaceholderText(tr("Search names, patents and sources"));
     _imp->search->setClearButtonEnabled(true);
-    centreLayout->addWidget(_imp->search);
+    {
+        QWidget* bar = new QWidget(centre);
+        QHBoxLayout* barLayout = new QHBoxLayout(bar);
+        barLayout->setContentsMargins(0, 0, 0, 0);
+        barLayout->addWidget(_imp->search, 1);
+        const auto modeButton = [&](const char* name, const QString& text) {
+            QToolButton* button = new QToolButton(bar);
+            button->setObjectName(QString::fromUtf8(name));
+            button->setText(text);
+            button->setCheckable(true);
+            button->setAutoExclusive(true);
+            barLayout->addWidget(button);
+
+            return button;
+        };
+        _imp->tableButton = modeButton("lensViewTable", tr("Table"));
+        _imp->gridButton = modeButton("lensViewGrid", tr("Grid"));
+        centreLayout->addWidget(bar);
+    }
 
     QGroupBox* filters = new QGroupBox(tr("Filters"), centre);
     QFormLayout* filterLayout = new QFormLayout(filters);
@@ -606,7 +938,25 @@ LensBrowser::LensBrowser(const KnobStringPtr& lens,
     _imp->table->verticalHeader()->hide();
     _imp->table->horizontalHeader()->setSectionResizeMode(eColumnName, QHeaderView::Stretch);
     _imp->table->setAlternatingRowColors(true);
-    centreLayout->addWidget(_imp->table, 1);
+
+    _imp->thumbnails.reset(new ThumbnailSource(_imp->database));
+    _imp->grid = new QListView(centre);
+    _imp->grid->setObjectName(QString::fromUtf8("lensGrid"));
+    _imp->grid->setProperty("thumbnailsFromArchive", _imp->thumbnails->hasArchive());
+    _imp->grid->setModel(_imp->filter);
+    _imp->grid->setModelColumn(eColumnName);
+    _imp->grid->setViewMode(QListView::IconMode);
+    _imp->grid->setResizeMode(QListView::Adjust);
+    _imp->grid->setMovement(QListView::Static);
+    _imp->grid->setUniformItemSizes(true);
+    _imp->grid->setSelectionMode(QAbstractItemView::SingleSelection);
+    _imp->grid->setItemDelegate(new ThumbnailDelegate(_imp->thumbnails.get(), _imp->grid));
+
+    _imp->views = new QStackedWidget(centre);
+    _imp->views->setObjectName(QString::fromUtf8("lensViews"));
+    _imp->views->addWidget(_imp->table);
+    _imp->views->addWidget(_imp->grid);
+    centreLayout->addWidget(_imp->views, 1);
 
     QWidget* right = new QWidget(splitter);
     QVBoxLayout* rightLayout = new QVBoxLayout(right);
@@ -619,12 +969,21 @@ LensBrowser::LensBrowser(const KnobStringPtr& lens,
     for (const NamedProvider& p : previewProviders()) {
         _imp->previews.emplace_back(p);
         PreviewTab& tab = _imp->previews.back();
-        tab.label = new QLabel(_imp->tabs);
+        QWidget* page = new QWidget(_imp->tabs);
+        QVBoxLayout* pageLayout = new QVBoxLayout(page);
+        pageLayout->setContentsMargins(0, 0, 0, 0);
+        tab.label = new QLabel(page);
+        tab.label->setObjectName(QString::fromUtf8("lensPreviewImage"));
         tab.label->setAlignment(Qt::AlignCenter);
         tab.label->setMinimumSize(480, 260);
+        pageLayout->addWidget(tab.label, 1);
+        tab.caption = new QLabel(page);
+        tab.caption->setObjectName(QString::fromUtf8("lensFlareExposure"));
+        tab.caption->setAlignment(Qt::AlignCenter);
+        pageLayout->addWidget(tab.caption);
         tab.watcher = new QFutureWatcher<QImage>(this);
         QObject::connect(tab.watcher, SIGNAL(finished()), this, SLOT(onPreviewReady()));
-        _imp->tabs->addTab(tab.label, p.name);
+        _imp->tabs->addTab(page, p.name);
     }
     rightLayout->addWidget(_imp->tabs, 3);
     _imp->details = new QLabel(right);
@@ -659,6 +1018,14 @@ LensBrowser::LensBrowser(const KnobStringPtr& lens,
         QObject::connect(box, SIGNAL(currentIndexChanged(int)), this, SLOT(onFiltersChanged()));
     }
     QObject::connect(_imp->table->selectionModel(), SIGNAL(selectionChanged(QItemSelection, QItemSelection)), this, SLOT(onSelectionChanged()));
+    QObject::connect(_imp->grid->selectionModel(), SIGNAL(selectionChanged(QItemSelection, QItemSelection)), this, SLOT(onGridSelectionChanged()));
+    QObject::connect(_imp->gridButton, SIGNAL(toggled(bool)), this, SLOT(onViewModeChanged(bool)));
+    {
+        QSettings settings(QString::fromUtf8(NATRON_ORGANIZATION_NAME), QString::fromUtf8(NATRON_APPLICATION_NAME));
+        const bool useGrid = settings.value(QString::fromUtf8("LensBrowser/grid"), false).toBool();
+        (useGrid ? _imp->gridButton : _imp->tableButton)->setChecked(true);
+        _imp->views->setCurrentWidget(useGrid ? (QWidget*)_imp->grid : (QWidget*)_imp->table);
+    }
 
     resize(1500, 860);
 
@@ -676,13 +1043,14 @@ LensBrowser::LensBrowser(const KnobStringPtr& lens,
 
 LensBrowser::~LensBrowser()
 {
+    // A preview owns everything it renders from, so it is left to finish on the global pool, which the
+    // application drains before it tears down what a preview reaches.
     for (PreviewTab& tab : _imp->previews) {
         if (tab.cancelled) {
             *tab.cancelled = true;
         }
         if (tab.watcher) {
             QObject::disconnect(tab.watcher, 0, this, 0);
-            tab.watcher->waitForFinished();
         }
     }
 }
@@ -702,10 +1070,39 @@ void
 LensBrowser::setContext(const Optics::LensPreviewContext& context)
 {
     _imp->context = context;
+    _imp->thumbnails->setContext(context);
+    _imp->grid->viewport()->update();
     for (PreviewTab& tab : _imp->previews) {
         tab.lensId.clear();
     }
     onSelectionChanged();
+}
+
+void
+LensBrowser::onViewModeChanged(bool grid)
+{
+    _imp->views->setCurrentWidget(grid ? (QWidget*)_imp->grid : (QWidget*)_imp->table);
+    QSettings settings(QString::fromUtf8(NATRON_ORGANIZATION_NAME), QString::fromUtf8(NATRON_APPLICATION_NAME));
+    settings.setValue(QString::fromUtf8("LensBrowser/grid"), grid);
+    const QModelIndexList selected = _imp->table->selectionModel()->selectedRows(eColumnName);
+    if (!selected.isEmpty()) {
+        (grid ? (QAbstractItemView*)_imp->grid : (QAbstractItemView*)_imp->table)->scrollTo(selected.front(), QAbstractItemView::PositionAtCenter);
+    }
+}
+
+void
+LensBrowser::onGridSelectionChanged()
+{
+    if (_imp->syncing) {
+        return;
+    }
+    const QModelIndexList selected = _imp->grid->selectionModel()->selectedIndexes();
+    if (selected.isEmpty()) {
+        return;
+    }
+    _imp->syncing = true;
+    _imp->table->selectRow(selected.front().row());
+    _imp->syncing = false;
 }
 
 void
@@ -738,7 +1135,20 @@ void
 LensBrowser::onSelectionChanged()
 {
     const QString id = selectedId();
+    // Read by GUI test scripts, which see the browser only as a QDialog.
+    setProperty("selectedLensId", id);
     _imp->buttons->button(QDialogButtonBox::Ok)->setEnabled(!id.isEmpty());
+    if (!_imp->syncing) {
+        _imp->syncing = true;
+        const QModelIndexList rows = _imp->table->selectionModel()->selectedRows(eColumnName);
+        if (rows.isEmpty()) {
+            _imp->grid->selectionModel()->clearSelection();
+        } else {
+            _imp->grid->selectionModel()->select(rows.front(), QItemSelectionModel::ClearAndSelect);
+            _imp->grid->setCurrentIndex(rows.front());
+        }
+        _imp->syncing = false;
+    }
 
     Prescription lens;
     std::string error;
@@ -754,6 +1164,7 @@ LensBrowser::onSelectionChanged()
         }
         tab.lensId = id;
         tab.label->clear();
+        tab.caption->clear();
         if (!loaded) {
             continue;
         }
@@ -821,6 +1232,7 @@ LensBrowser::onPreviewReady()
         }
         const QImage image = watcher->result();
         tab.label->setPixmap(image.isNull() ? QPixmap() : QPixmap::fromImage(image));
+        tab.caption->setText(image.text(QString::fromUtf8(kCaptionKey)));
     }
 }
 

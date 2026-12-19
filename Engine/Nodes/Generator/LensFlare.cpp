@@ -26,6 +26,7 @@
 #include "LensFlare.h"
 
 #include <algorithm>
+#include <any>
 #include <array>
 #include <atomic>
 #include <cfloat>
@@ -39,6 +40,7 @@
 #include <functional>
 #include <limits>
 #include <list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <random>
@@ -389,6 +391,13 @@ LensFlareOp::createKnobs(KnobHolder* holder,
 
     lensOptions.defaultLens = kLensFlareDefaultLens;
     lensKnobs = Optics::LensKnobs::create(holder, lensPage, lensOptions);
+    lensKnobs.setPreviewSettings([holder](const KnobReader& reader) -> std::any {
+        if (LensFlare* flare = dynamic_cast<LensFlare*>(holder)) {
+            return std::any(flare->previewSettings(reader.time(), reader.view()));
+        }
+
+        return std::any();
+    });
     {
         KnobDoublePtr knob = addDouble(holder, lensPage, kLensFlareParamSensorSize, "Sensor Size",
                                        "The sensor's width and height in millimetres. Only the width is used: the film's height follows the format's aspect ratio, "
@@ -2352,6 +2361,127 @@ drawApertureCentred(const Optics::ApertureParams& params,
     return true;
 }
 
+struct FlareLightsJob {
+    const Optics::Prescription& lens;
+    const std::string& vendor;
+    double abbeOffset;
+    bool useAspheric;
+    const std::vector<Optics::Coating>& coatings;
+    const LensFlareOp::Params& params;
+    const LensFlareTraceCache::Key& baseKey;
+    double effectiveFocalLength;
+    const LensFlareGhosts::FilmFormat& film;
+    double par;
+    const LensFlareRaster::GhostImage& ghostImage;
+    const LensFlareRaster::RasterSettings& raster;
+    const Optics::Matrix3& xyzToWorking;
+    const LensFlareGhosts::PreprocessSettings& preprocess;
+    const LensFlareGhosts::TriangleSettings& triangles;
+    const LensFlareStarburst::Settings& starburst;
+    const LensFlareStarburst::ImageLoader& loadStarburst;
+    LensFlareTraceCache& traceCache;
+    // Off for work that is not a node's render, which the trace counters do not count.
+    bool counted;
+    int nThreads;
+};
+
+// A null ghosts or starbursts buffer is left undrawn rather than being an error.
+bool
+drawFlareLights(const FlareLightsJob& job,
+                const std::vector<LightValues>& lights,
+                const std::function<bool()>& aborted,
+                float* ghosts,
+                float* starbursts)
+{
+    const LensFlareOp::Params& params = job.params;
+    const LensFlareGhosts::FilmFormat& film = job.film;
+    const LensFlareRaster::RasterSettings& raster = job.raster;
+    const double par = job.par;
+    const int nThreads = job.nThreads;
+    LensFlareStarburst::Settings starburstSettings = job.starburst;
+
+    const LensFlareStarburst::Sampler starburstSampler = starburstSamplerOf(params);
+    const double formatWidth = film.x2 - film.x1;
+    const double formatHeight = film.y2 - film.y1;
+    const bool starburstOn = starburstDrawn(params, film, raster.renderScale, par);
+    // The traces' share of the RAM budget. Each light with aperture parallax has a texture of its
+    // own, so the cache keeps every texture of this render whatever the budget.
+    LensFlareStarburst::sharedCache().setByteBudget(LensFlareTraceCache::byteBudget());
+
+    for (const LightValues& light : lights) {
+        const Optics::Vec3 direction = lightDirectionOf(light, film, params.sensorWidth, job.effectiveFocalLength);
+        const LensFlareTraceCache::Key key = directionKey(job.baseKey, direction);
+
+        const std::function<LensFlareTraceCache::TracePtr()> trace = [&]() -> LensFlareTraceCache::TracePtr {
+            const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared();
+            Optics::TraceSystem single(job.lens, catalogue, job.vendor, job.abbeOffset, { LensFlareGhosts::kPreprocessWavelengthNm });
+            single.setUseAspheric(job.useAspheric);
+            single.setCoatings(job.coatings);
+            std::vector<LensFlareGhosts::GhostGrid> grids;
+            if (!LensFlareGhosts::preprocessGhosts(single, 0, direction, job.preprocess, nThreads, aborted, &grids)) {
+                return LensFlareTraceCache::TracePtr();
+            }
+            if (job.counted) {
+                ++lensFlarePreprocesses;
+            }
+            Optics::TraceSystem spectral(job.lens, catalogue, job.vendor, job.abbeOffset, Optics::sampleWavelengths(params.wavelengths));
+            spectral.setUseAspheric(job.useAspheric);
+            spectral.setCoatings(job.coatings);
+            std::shared_ptr<LensFlareTrace> traced = std::make_shared<LensFlareTrace>();
+            if (!LensFlareGhosts::traceGhostMeshes(spectral, grids, direction, job.triangles, nThreads, aborted, &traced->meshes)) {
+                return LensFlareTraceCache::TracePtr();
+            }
+            traced->wavelengthsNm = spectral.wavelengths();
+            if (job.counted) {
+                ++lensFlareTraces;
+            }
+
+            return traced;
+        };
+        if (ghosts) {
+            const LensFlareTraceCache::TracePtr traced = job.traceCache.get(key, trace, aborted, lights.size());
+            if (!traced) {
+                return false;
+            }
+            std::vector<Optics::Rgb> colours;
+            if (LensFlareRaster::sampleColours(traced->wavelengthsNm, params.subWavelengths, light.illuminant, job.xyzToWorking, light.white, light.tint, light.intensity, &colours)) {
+                if (job.counted) {
+                    ++lensFlareGhostRasters;
+                }
+                if (!LensFlareRaster::rasteriseGhosts(traced->meshes, job.ghostImage, colours, raster, nThreads, aborted, ghosts)) {
+                    return false;
+                }
+            }
+        }
+
+        if (!starbursts || !starburstOn) {
+            continue;
+        }
+        starburstSettings.lightX = 2. * (light.x - film.x1) / formatWidth - 1.;
+        starburstSettings.lightY = 2. * (light.y - film.y1) / formatHeight - 1.;
+        const std::shared_ptr<const LensFlareStarburst::Texture> starburst = LensFlareStarburst::sharedCache().get(starburstSettings, nThreads, aborted, job.loadStarburst, lights.size());
+        if (aborted()) {
+            return false;
+        }
+        std::vector<Optics::Rgb> table;
+        if (!starburst || !LensFlareStarburst::spectrumTable(light.illuminant, job.xyzToWorking, light.white, light.tint, light.intensity * params.starburstIntensity, &table)) {
+            continue;
+        }
+        LensFlareStarburst::Layout layout;
+        layout.window = raster.window;
+        layout.lightX = raster.renderScale * light.x / par;
+        layout.lightY = raster.renderScale * light.y;
+        layout.mmPerPixelY = params.sensorWidth / (raster.renderScale * formatWidth);
+        layout.mmPerPixelX = layout.mmPerPixelY * par;
+        layout.renderScale = raster.renderScale;
+        if (!LensFlareStarburst::rasteriseStarburst(*starburst, table, starburstSampler, layout, nThreads, aborted, starbursts)) {
+            return false;
+        }
+    }
+
+    return true;
+} // drawFlareLights
+
 } // namespace
 
 bool
@@ -2552,81 +2682,103 @@ LensFlare::drawFlare(const RenderActionArgs& args,
     if ((!buffers.ghosts && !buffers.starbursts) || lights.empty()) {
         return true;
     }
-    const LensFlareStarburst::Sampler starburstSampler = starburstSamplerOf(params);
-    const double formatWidth = film.x2 - film.x1;
-    const double formatHeight = film.y2 - film.y1;
-    const bool starburstOn = starburstDrawn(params, film, raster.renderScale, par);
-    // The traces' share of the RAM budget. Each light with aperture parallax has a texture of its
-    // own, so the cache keeps every texture of this render whatever the budget.
-    LensFlareStarburst::sharedCache().setByteBudget(LensFlareTraceCache::byteBudget());
+    const FlareLightsJob job {
+        lens,
+        vendor,
+        abbeOffset,
+        useAspheric,
+        coatings,
+        params,
+        baseKey,
+        facts.effectiveFocalLength,
+        film,
+        par,
+        ghostImage,
+        raster,
+        xyzToWorking,
+        preprocess,
+        triangles,
+        starburstSettings,
+        loadStarburst,
+        *_traceCache,
+        true,
+        nThreads,
+    };
 
-    for (const LightValues& light : lights) {
-        const Optics::Vec3 direction = lightDirectionOf(light, film, params.sensorWidth, facts.effectiveFocalLength);
-        const LensFlareTraceCache::Key key = directionKey(baseKey, direction);
-
-        const std::function<LensFlareTraceCache::TracePtr()> trace = [&]() -> LensFlareTraceCache::TracePtr {
-            const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared();
-            Optics::TraceSystem single(lens, catalogue, vendor, abbeOffset, { LensFlareGhosts::kPreprocessWavelengthNm });
-            single.setUseAspheric(useAspheric);
-            single.setCoatings(coatings);
-            std::vector<LensFlareGhosts::GhostGrid> grids;
-            if (!LensFlareGhosts::preprocessGhosts(single, 0, direction, preprocess, nThreads, aborted, &grids)) {
-                return LensFlareTraceCache::TracePtr();
-            }
-            ++lensFlarePreprocesses;
-            Optics::TraceSystem spectral(lens, catalogue, vendor, abbeOffset, Optics::sampleWavelengths(params.wavelengths));
-            spectral.setUseAspheric(useAspheric);
-            spectral.setCoatings(coatings);
-            std::shared_ptr<LensFlareTrace> traced = std::make_shared<LensFlareTrace>();
-            if (!LensFlareGhosts::traceGhostMeshes(spectral, grids, direction, triangles, nThreads, aborted, &traced->meshes)) {
-                return LensFlareTraceCache::TracePtr();
-            }
-            traced->wavelengthsNm = spectral.wavelengths();
-            ++lensFlareTraces;
-
-            return traced;
-        };
-        if (buffers.ghosts) {
-            const LensFlareTraceCache::TracePtr traced = _traceCache->get(key, trace, aborted, lights.size());
-            if (!traced) {
-                return false;
-            }
-            std::vector<Optics::Rgb> colours;
-            if (LensFlareRaster::sampleColours(traced->wavelengthsNm, params.subWavelengths, light.illuminant, xyzToWorking, light.white, light.tint, light.intensity, &colours)) {
-                ++lensFlareGhostRasters;
-                if (!LensFlareRaster::rasteriseGhosts(traced->meshes, ghostImage, colours, raster, nThreads, aborted, buffers.ghosts)) {
-                    return false;
-                }
-            }
-        }
-
-        if (!buffers.starbursts || !starburstOn) {
-            continue;
-        }
-        starburstSettings.lightX = 2. * (light.x - film.x1) / formatWidth - 1.;
-        starburstSettings.lightY = 2. * (light.y - film.y1) / formatHeight - 1.;
-        const std::shared_ptr<const LensFlareStarburst::Texture> starburst = LensFlareStarburst::sharedCache().get(starburstSettings, nThreads, aborted, loadStarburst, lights.size());
-        if (aborted()) {
-            return false;
-        }
-        std::vector<Optics::Rgb> table;
-        if (!starburst || !LensFlareStarburst::spectrumTable(light.illuminant, xyzToWorking, light.white, light.tint, light.intensity * params.starburstIntensity, &table)) {
-            continue;
-        }
-        LensFlareStarburst::Layout layout;
-        layout.window = raster.window;
-        layout.lightX = raster.renderScale * light.x / par;
-        layout.lightY = raster.renderScale * light.y;
-        layout.mmPerPixelY = params.sensorWidth / (raster.renderScale * formatWidth);
-        layout.mmPerPixelX = layout.mmPerPixelY * par;
-        layout.renderScale = raster.renderScale;
-        if (!LensFlareStarburst::rasteriseStarburst(*starburst, table, starburstSampler, layout, nThreads, aborted, buffers.starbursts)) {
-            return false;
-        }
-    }
-
-    return true;
+    return drawFlareLights(job, lights, aborted, buffers.ghosts, buffers.starbursts);
 } // LensFlare::drawFlare
+
+namespace {
+constexpr double kPreviewLightU = 0.72;
+constexpr double kPreviewLightV = 0.68;
+constexpr int kPreviewWavelengths = 3;
+constexpr int kPreviewMaxDivisions = 32;
+
+LensFlarePreviewSettings::Light
+defaultPreviewLight()
+{
+    LensFlarePreviewSettings::Light light;
+
+    light.u = kPreviewLightU;
+    light.v = kPreviewLightV;
+    light.intensity = 1.;
+    light.illuminant = kLensFlareDefaultIlluminant;
+
+    return light;
+}
+
+LensFlareTraceCache&
+previewTraceCache()
+{
+    static LensFlareTraceCache cache;
+
+    return cache;
+}
+} // namespace
+
+std::shared_ptr<const LensFlarePreviewSettings>
+LensFlare::previewSettings(double time,
+                           ViewIdx view)
+{
+    const LensFlareOp& flare = op();
+    const KnobReader reader(time, view);
+    std::shared_ptr<LensFlarePreviewSettings> settings = std::make_shared<LensFlarePreviewSettings>();
+
+    settings->params = bakeParams(flare, reader);
+    const RectD film = filmFormat(time, view);
+    const double filmWidth = film.x2 - film.x1;
+    const double filmHeight = film.y2 - film.y1;
+    if ((filmWidth > 0.) && (filmHeight > 0.)) {
+        for (const LightValues& light : knobLights(flare, reader)) {
+            LensFlarePreviewSettings::Light placed;
+            placed.u = (light.x - film.x1) / filmWidth;
+            placed.v = (light.y - film.y1) / filmHeight;
+            placed.intensity = light.intensity;
+            placed.illuminant = light.illuminant;
+            placed.tint = light.tint;
+            settings->lights.push_back(placed);
+        }
+    } else {
+        settings->lights.push_back(defaultPreviewLight());
+    }
+    settings->coatingSeed = (std::uint64_t)(std::uint32_t)reader.valueOr(flare.coatingSeed, 0);
+    const KnobDoublePtr wavelengthRange = flare.coatingWavelengthRange.lock();
+    const KnobDoublePtr iorRange = flare.coatingIorRange.lock();
+    if (wavelengthRange) {
+        settings->coatingWavelengthNm = { wavelengthRange->getValue(0), wavelengthRange->getValue(1) };
+    }
+    if (iorRange) {
+        settings->coatingIor = { iorRange->getValue(0), iorRange->getValue(1) };
+    }
+    settings->ghostAperture = flare.ghostAperture.params(reader);
+    settings->starburstAperture = flare.starburstAperture.params(reader);
+    const AppInstancePtr app = getApp();
+    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    const ProjectColorManagementPtr cm = project ? project->getColorManagement() : ProjectColorManagementPtr();
+    settings->xyzToWorking = Optics::xyzToWorkingSpace(cm ? cm->getConfig() : OCIO_NAMESPACE::ConstConfigRcPtr());
+
+    return settings;
+}
 
 namespace {
 
@@ -2815,9 +2967,728 @@ findPending(const std::vector<std::pair<std::vector<std::uint64_t>, std::shared_
 
     return std::shared_ptr<T>();
 }
+
+typedef std::function<gpu::GpuRecordContext*()> GpuFlareRecorder;
+typedef std::function<StatusEnum()> GpuFlareRecordFailure;
+typedef std::vector<std::pair<const GpuFlareStarburstBuild*, std::shared_ptr<gpu::GpuLensFlareStarburstTexture>>> GpuFlareBuiltTextures;
+
+void
+setGpuFlareSettings(const LensFlareOp::Params& params,
+                    const LensFlareGhosts::FilmFormat& film,
+                    double par,
+                    double renderScale,
+                    int isolateGhost,
+                    GpuFlarePrepared* result)
+{
+    const double formatWidth = film.x2 - film.x1;
+    LensFlareRaster::RasterSettings raster;
+
+    LensFlareGhostImage::applyStopScale(raster, params.fStop);
+    result->renderScale = renderScale;
+    result->raster.format = film;
+    result->raster.sensorWidthMm = params.sensorWidth;
+    result->raster.pixelAspectRatio = par;
+    result->raster.renderScale = renderScale;
+    result->raster.stopScale = raster.stopScale;
+    result->raster.subWavelengths = params.subWavelengths;
+    result->raster.supersample = params.supersample;
+    result->raster.wireframe = params.wireframe;
+    result->raster.isolateGhost = isolateGhost;
+    const LensFlareStarburst::Sampler sampler = starburstSamplerOf(params);
+    result->starburst.sampleBits = sampler.sampleBits;
+    result->starburst.scale = sampler.scale;
+    result->starburst.blur = sampler.blur;
+    result->starburst.rotation = sampler.rotation;
+    result->starburst.rotationWeight = sampler.rotationWeight;
+    result->starburst.vignetting = sampler.vignetting;
+    result->starburst.fNumber = sampler.fNumber;
+    result->starburst.renderScale = renderScale;
+    if (formatWidth > 0.) {
+        result->starburst.mmPerPixelY = params.sensorWidth / (renderScale * formatWidth);
+        result->starburst.mmPerPixelX = result->starburst.mmPerPixelY * par;
+    }
+}
+
+struct GpuFlareLightsJob {
+    const Optics::Prescription& lens;
+    const std::string& vendor;
+    double abbeOffset;
+    bool useAspheric;
+    const std::vector<Optics::Coating>& coatings;
+    const LensFlareOp::Params& params;
+    const LensFlareTraceCache::Key& baseKey;
+    double effectiveFocalLength;
+    const LensFlareGhosts::FilmFormat& film;
+    double par;
+    double renderScale;
+    const Optics::Matrix3& xyzToWorking;
+    const LensFlareGhosts::PreprocessSettings& preprocess;
+    const LensFlareGhosts::TriangleSettings& triangles;
+    const LensFlareStarburst::Settings& starburst;
+    bool ghostsWanted;
+    bool starburstOn;
+    // Null fits the grids again for every light.
+    LensFlareGridCache* gridCache;
+    // Null records every trace and texture again.
+    GpuFlareCaches* caches;
+    // Off for work that is not a node's render, which the trace counters do not count.
+    bool counted;
+    int nThreads;
+};
+
+// Kept apart from the caches until the device work is done, so no other render reuses an unfinished trace.
+struct GpuFlarePending {
+    std::vector<std::pair<std::vector<std::uint64_t>, std::shared_ptr<GpuFlareGhosts>>> ghosts;
+    std::vector<std::pair<std::vector<std::uint64_t>, std::shared_ptr<gpu::GpuLensFlareStarburstTexture>>> starbursts;
+    std::vector<std::pair<std::vector<std::uint64_t>, std::shared_ptr<GpuFlareStarburstBuild>>> starburstBuilds;
+};
+
+StatusEnum
+recordGpuFlareLights(const GpuFlareLightsJob& job,
+                     const std::vector<LightValues>& lights,
+                     const GpuFlareRecorder& recorderFor,
+                     const GpuFlareRecordFailure& recordFailed,
+                     const std::function<bool()>& aborted,
+                     GpuFlarePending* pending,
+                     GpuFlarePrepared* result)
+{
+    const LensFlareOp::Params& params = job.params;
+    const LensFlareGhosts::FilmFormat& film = job.film;
+    const double formatWidth = film.x2 - film.x1;
+    const double formatHeight = film.y2 - film.y1;
+    const int starburstSize = params.starburstResolution;
+    const bool starburstSizeValid = (starburstSize >= 2) && ((starburstSize & (starburstSize - 1)) == 0);
+    LensFlareStarburst::Settings starburstSettings = job.starburst;
+    std::string error;
+
+    for (const LightValues& light : lights) {
+        GpuFlareLight drawn;
+        const Optics::Vec3 direction = lightDirectionOf(light, film, params.sensorWidth, job.effectiveFocalLength);
+        const LensFlareTraceCache::Key key = directionKey(job.baseKey, direction);
+        if (job.ghostsWanted) {
+            LensFlareTraceCache::Key deviceKey = key;
+            deviceKey.push_back((std::uint64_t)params.subWavelengths);
+            std::shared_ptr<const GpuFlareGhosts> ghosts = job.caches ? job.caches->ghosts.find(deviceKey) : std::shared_ptr<const GpuFlareGhosts>();
+            if (!ghosts) {
+                ghosts = findPending(pending->ghosts, deviceKey);
+            }
+            if (!ghosts) {
+                LensFlareGridCache::GridsPtr grids = job.gridCache ? job.gridCache->find(key) : LensFlareGridCache::GridsPtr();
+                const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared();
+                if (!grids) {
+                    Optics::TraceSystem single(job.lens, catalogue, job.vendor, job.abbeOffset, { LensFlareGhosts::kPreprocessWavelengthNm });
+                    single.setUseAspheric(job.useAspheric);
+                    single.setCoatings(job.coatings);
+                    std::shared_ptr<std::vector<LensFlareGhosts::GhostGrid>> fitted = std::make_shared<std::vector<LensFlareGhosts::GhostGrid>>();
+                    if (!LensFlareGhosts::preprocessGhosts(single, 0, direction, job.preprocess, job.nThreads, aborted, fitted.get())) {
+                        return eStatusFailed;
+                    }
+                    if (job.counted) {
+                        ++lensFlarePreprocesses;
+                    }
+                    grids = fitted;
+                    if (job.gridCache) {
+                        job.gridCache->insert(key, grids);
+                    }
+                }
+                Optics::TraceSystem spectral(job.lens, catalogue, job.vendor, job.abbeOffset, Optics::sampleWavelengths(params.wavelengths));
+                spectral.setUseAspheric(job.useAspheric);
+                spectral.setCoatings(job.coatings);
+                std::shared_ptr<GpuFlareGhosts> traced = std::make_shared<GpuFlareGhosts>();
+                traced->wavelengthsNm = spectral.wavelengths();
+                traced->empty = grids->empty();
+                if (!traced->empty) {
+                    gpu::GpuLensFlareLensDesc desc;
+                    if (!gpu::describeLensFlareLens(spectral, desc, &error)) {
+                        return eStatusFailed;
+                    }
+                    gpu::GpuRecordContext* context = recorderFor();
+                    if (!context) {
+                        return eStatusFailed;
+                    }
+                    std::shared_ptr<gpu::GpuLensFlareLens> deviceLens = std::make_shared<gpu::GpuLensFlareLens>();
+                    // A stopped submit leaves the work running, which must not touch freed buffers.
+                    context->hold(deviceLens);
+                    context->hold(traced);
+                    if (!gpu::recordLensFlareLens(*context, desc, *deviceLens) || !gpu::recordLensFlareTrace(*context, *deviceLens, *grids, direction, params.fStop, traced->trace)) {
+                        return recordFailed();
+                    }
+                    context->computeBarrier();
+                    const uint32_t samples = gpu::lensFlareSampleCount((uint32_t)traced->wavelengthsNm.size(), params.subWavelengths);
+                    if (!gpu::recordLensFlareTriangles(*context, traced->trace, job.triangles, samples, traced->triangles)) {
+                        return recordFailed();
+                    }
+                }
+                pending->ghosts.emplace_back(deviceKey, traced);
+                ghosts = traced;
+            }
+            std::vector<Optics::Rgb> colours;
+            if (!ghosts->empty && LensFlareRaster::sampleColours(ghosts->wavelengthsNm, params.subWavelengths, light.illuminant, job.xyzToWorking, light.white, light.tint, light.intensity, &colours)) {
+                drawn.ghosts = ghosts;
+                drawn.colours.assign(colours.begin(), colours.end());
+            }
+        }
+
+        if (job.starburstOn && starburstSizeValid) {
+            starburstSettings.lightX = 2. * (light.x - film.x1) / formatWidth - 1.;
+            starburstSettings.lightY = 2. * (light.y - film.y1) / formatHeight - 1.;
+            const std::vector<std::uint64_t> textureKey = LensFlareStarburst::cacheKey(starburstSettings);
+            Optics::ApertureFrame frame;
+            frame.width = starburstSize;
+            frame.height = starburstSize;
+            if (LensFlareStarburst::parallaxApplies(starburstSettings.aperture)) {
+                frame.lightX = starburstSettings.lightX;
+                frame.lightY = starburstSettings.lightY;
+            }
+            std::shared_ptr<const gpu::GpuLensFlareStarburstTexture> texture;
+            std::shared_ptr<const GpuFlareStarburstBuild> build;
+            const bool fromInput = !result->starburstAperture.isNull();
+            if (fromInput) {
+                // The input's image is made in the region, so the texture is too, and is never cached.
+                build = findPending(pending->starburstBuilds, textureKey);
+                if (!build) {
+                    std::shared_ptr<GpuFlareStarburstBuild> made = std::make_shared<GpuFlareStarburstBuild>();
+                    made->tables = Optics::buildApertureTables(starburstSettings.aperture, frame, result->starburstAperture.width(), result->starburstAperture.height());
+                    made->size = (uint32_t)starburstSize;
+                    made->opening = LensFlareStarburst::apertureOpening(starburstSettings.aperture);
+                    // The CPU draws no starburst for settings the aperture rejects.
+                    if (Optics::apertureTablesValid(made->tables.data(), made->tables.size())) {
+                        pending->starburstBuilds.emplace_back(textureKey, made);
+                        build = made;
+                    }
+                }
+            } else {
+                texture = job.caches ? job.caches->starbursts.find(textureKey) : std::shared_ptr<const gpu::GpuLensFlareStarburstTexture>();
+                if (!texture) {
+                    texture = findPending(pending->starbursts, textureKey);
+                }
+            }
+            if (!fromInput && !texture) {
+                const std::vector<uint32_t> tables = Optics::buildApertureTables(starburstSettings.aperture, frame, 0, 0);
+                // The CPU draws no starburst for settings the aperture rejects.
+                if (Optics::apertureTablesValid(tables.data(), tables.size())) {
+                    gpu::GpuRecordContext* context = recorderFor();
+                    if (!context) {
+                        return eStatusFailed;
+                    }
+                    std::shared_ptr<gpu::GpuLensFlareStarburstTexture> made = std::make_shared<gpu::GpuLensFlareStarburstTexture>();
+                    context->hold(made);
+                    if (!gpu::recordLensFlareStarburstTexture(*context, tables, nullptr, (uint32_t)starburstSize, LensFlareStarburst::apertureOpening(starburstSettings.aperture), *made)) {
+                        return recordFailed();
+                    }
+                    pending->starbursts.emplace_back(textureKey, made);
+                    texture = made;
+                }
+            }
+            std::vector<Optics::Rgb> spectrum;
+            if ((texture || build) && LensFlareStarburst::spectrumTable(light.illuminant, job.xyzToWorking, light.white, light.tint, light.intensity * params.starburstIntensity, &spectrum)) {
+                drawn.starburst = texture;
+                drawn.starburstBuild = build;
+                drawn.spectrum.assign(spectrum.begin(), spectrum.end());
+                drawn.lightX = job.renderScale * light.x / job.par;
+                drawn.lightY = job.renderScale * light.y;
+            }
+        }
+        if (drawn.ghosts || drawn.starburst || drawn.starburstBuild) {
+            result->lights.push_back(std::move(drawn));
+        }
+    }
+
+    return eStatusOK;
+} // recordGpuFlareLights
+
+std::shared_ptr<gpu::GpuBuffer>
+recordGpuGhostImage(const std::vector<uint32_t>& tables,
+                    const LensFlareOp::Params& params,
+                    const GpuFlareRecorder& recorderFor,
+                    const GpuFlareRecordFailure& recordFailed,
+                    StatusEnum* failure)
+{
+    gpu::GpuRecordContext* context = recorderFor();
+    if (!context) {
+        *failure = eStatusFailed;
+
+        return std::shared_ptr<gpu::GpuBuffer>();
+    }
+    std::shared_ptr<gpu::GpuBuffer> made = std::make_shared<gpu::GpuBuffer>();
+    const VkDeviceSize bytes = (VkDeviceSize)params.ghostResolution * params.ghostResolution * sizeof(float);
+    if (!gpu::GpuBuffer::createDeviceLocal(context->device(), bytes, gpu::kGpuBufferDefaultUsage, *made)) {
+        *failure = eStatusOutOfMemory;
+
+        return std::shared_ptr<gpu::GpuBuffer>();
+    }
+    context->hold(made);
+    gpu::GpuLensFlareGhostImageSettings imageSettings;
+    imageSettings.resolution = (uint32_t)params.ghostResolution;
+    imageSettings.distance = params.ghostDistance;
+    imageSettings.vignette = params.ghostVignette;
+    imageSettings.wavelengthMetres = LensFlareGhostImage::kWavelengthMetres;
+    imageSettings.windowMetres = LensFlareGhostImage::kWindowMetres;
+    if (!gpu::recordLensFlareGhostImage(*context, tables, nullptr, imageSettings, *made)) {
+        *failure = recordFailed();
+
+        return std::shared_ptr<gpu::GpuBuffer>();
+    }
+
+    return made;
+}
+
+// builtTextures replace the starburst textures of the lights' starburstBuilds, which an input-made
+// starburst has instead of a cached texture.
+StatusEnum
+recordGpuFlareComp(gpu::GpuRecordContext& context,
+                   const GpuFlarePrepared& flare,
+                   const RectI& rect,
+                   const gpu::GpuBuffer* ghostImage,
+                   const GpuFlareBuiltTextures& builtTextures,
+                   gpu::GpuBuffer** image)
+{
+    const uint32_t width = (uint32_t)rect.width();
+    const uint32_t height = (uint32_t)rect.height();
+    std::vector<gpu::GpuLensFlareRasterLight> ghostLights;
+    for (const GpuFlareLight& light : flare.lights) {
+        if (light.ghosts) {
+            gpu::GpuLensFlareRasterLight drawn;
+            drawn.trace = &light.ghosts->trace;
+            drawn.triangles = &light.ghosts->triangles;
+            drawn.colours = light.colours;
+            ghostLights.push_back(std::move(drawn));
+        }
+    }
+    *image = nullptr;
+    if (!ghostLights.empty()) {
+        if (!context.isRaster()) {
+            return eStatusFailed;
+        }
+        gpu::GpuLensFlareRasterSettings settings = flare.raster;
+        settings.windowX1 = rect.x1;
+        settings.windowY1 = rect.y1;
+        settings.windowX2 = rect.x2;
+        settings.windowY2 = rect.y2;
+        std::shared_ptr<gpu::GpuLensFlareRaster> raster = std::make_shared<gpu::GpuLensFlareRaster>();
+        context.hold(raster);
+        if (!gpu::recordLensFlareRasterLights(context, ghostLights, ghostImage, ghostImage ? flare.ghostImageSize : 0, ghostImage ? flare.ghostImageSize : 0, settings, *raster)) {
+            return context.ranOutOfMemory() ? eStatusOutOfMemory : eStatusFailed;
+        }
+        *image = &raster->image;
+    } else {
+        gpu::GpuBuffer* black = nullptr;
+        const VkDeviceSize bytes = (VkDeviceSize)width * height * 4 * sizeof(float);
+        if (!context.scratch(bytes, black) || !black || !context.fillBuffer(*black, bytes, 0)) {
+            return context.ranOutOfMemory() ? eStatusOutOfMemory : eStatusFailed;
+        }
+        *image = black;
+    }
+
+    gpu::GpuLensFlareStarburstSettings starburst = flare.starburst;
+    starburst.windowX1 = rect.x1;
+    starburst.windowY1 = rect.y1;
+    starburst.windowX2 = rect.x2;
+    starburst.windowY2 = rect.y2;
+    for (const GpuFlareLight& light : flare.lights) {
+        const gpu::GpuLensFlareStarburstTexture* texture = light.starburst.get();
+        for (const auto& entry : builtTextures) {
+            if (entry.first == light.starburstBuild.get()) {
+                texture = entry.second.get();
+            }
+        }
+        if (!texture) {
+            continue;
+        }
+        starburst.lightX = light.lightX;
+        starburst.lightY = light.lightY;
+        context.computeBarrier();
+        if (!gpu::recordLensFlareStarburst(context, *texture, light.spectrum, starburst, **image)) {
+            return context.ranOutOfMemory() ? eStatusOutOfMemory : eStatusFailed;
+        }
+    }
+
+    return eStatusOK;
+} // recordGpuFlareComp
+
+struct PreviewGpuUsers {
+    std::mutex mutex;
+    std::condition_variable ended;
+    int running = 0;
+};
+
+PreviewGpuUsers&
+previewGpuUsers()
+{
+    // Never destroyed, since the runtime's teardown may run after static destruction began.
+    static PreviewGpuUsers* users = new PreviewGpuUsers;
+
+    return *users;
+}
+
+const std::chrono::seconds kPreviewTeardownWait(2);
+const uint64_t kPreviewGpuTimeoutNs = 30'000'000'000ull;
+
+// Waits for previews on every runtime, since a preview counts itself in before it knows its runtime.
+bool
+waitForPreviews(const gpu::GpuRuntime&)
+{
+    PreviewGpuUsers& users = previewGpuUsers();
+    std::unique_lock<std::mutex> lock(users.mutex);
+
+    return users.ended.wait_for(lock, kPreviewTeardownWait, [&]() { return users.running == 0; });
+}
+
+// Counts a preview in before it touches the runtime and takes its hold, which teardown refuses once it began: a
+// preview counted in after the teardown waiter looked finds no hold, and one counted in before is waited for.
+class PreviewGpuLease {
+public:
+    explicit PreviewGpuLease(GpuContext& context)
+    {
+        static std::once_flag registered;
+        std::call_once(registered, []() { GpuContext::addTeardownWaiter(waitForPreviews); });
+        PreviewGpuUsers& users = previewGpuUsers();
+        {
+            std::lock_guard<std::mutex> lock(users.mutex);
+            ++users.running;
+        }
+        _hold = context.holdRuntime();
+    }
+
+    ~PreviewGpuLease()
+    {
+        _hold.reset();
+        PreviewGpuUsers& users = previewGpuUsers();
+        {
+            std::lock_guard<std::mutex> lock(users.mutex);
+            --users.running;
+        }
+        users.ended.notify_all();
+    }
+
+    bool granted() const
+    {
+        return (bool)_hold;
+    }
+
+    void releaseHold()
+    {
+        _hold.reset();
+    }
+
+    void retakeHold(GpuContext& context)
+    {
+        _hold = context.holdRuntime();
+    }
+
+    PreviewGpuLease(const PreviewGpuLease&) = delete;
+    PreviewGpuLease& operator=(const PreviewGpuLease&) = delete;
+
+private:
+    std::shared_ptr<void> _hold;
+};
+
+enum class PreviewGpuOutcome {
+    Drawn,
+    Aborted,
+    Unavailable,
+};
+
+// Unavailable rather than failed, since the caller then draws the preview on the CPU.
+PreviewGpuOutcome
+renderPreviewGpu(const GpuFlareLightsJob& job,
+                 const std::vector<LightValues>& lights,
+                 const Optics::ApertureParams& ghostAperture,
+                 int width,
+                 int height,
+                 const std::function<bool()>& aborted,
+                 std::vector<float>* rgb)
+{
+    GpuContext* const gpuContext = appPTR ? appPTR->getGpuContext() : nullptr;
+    // A preview does not wait for a GPU that is still starting, since the CPU draws it meanwhile.
+    if (!gpuContext || gpuContext->isInitializing()) {
+        return PreviewGpuOutcome::Unavailable;
+    }
+    PreviewGpuLease lease(*gpuContext);
+    if (!lease.granted()) {
+        return PreviewGpuOutcome::Unavailable;
+    }
+    // Recovery refuses to recreate the runtime while any hold is alive, this one included.
+    lease.releaseHold();
+    if (!gpuContext->recoverIfLost() || !gpuContext->isAvailable()) {
+        return PreviewGpuOutcome::Unavailable;
+    }
+    lease.retakeHold(*gpuContext);
+    gpu::GpuRuntime* const runtime = lease.granted() ? gpuContext->runtime() : nullptr;
+    if (!runtime || runtime->isLost() || !runtime->device().rasterFloatBlend()) {
+        return PreviewGpuOutcome::Unavailable;
+    }
+    const auto failed = [&aborted]() {
+        return aborted() ? PreviewGpuOutcome::Aborted : PreviewGpuOutcome::Unavailable;
+    };
+
+    std::shared_ptr<GpuFlarePrepared> flare = std::make_shared<GpuFlarePrepared>();
+    const int isolateGhost = job.params.isolateGhost ? job.params.ghost : -1;
+    setGpuFlareSettings(job.params, job.film, job.par, job.renderScale, isolateGhost, flare.get());
+
+    std::unique_ptr<gpu::GpuRecordContext> recorder;
+    const auto recorderFor = [&]() -> gpu::GpuRecordContext* {
+        if (!recorder) {
+            if (!runtime->newRecordContext(recorder) || !recorder) {
+                recorder.reset();
+
+                return nullptr;
+            }
+            recorder->setAbortCheck(aborted);
+        }
+
+        return recorder.get();
+    };
+    const auto recordFailed = []() -> StatusEnum {
+        return eStatusFailed;
+    };
+    GpuFlarePending pending;
+    if (recordGpuFlareLights(job, lights, recorderFor, recordFailed, aborted, &pending, flare.get()) != eStatusOK) {
+        return failed();
+    }
+    bool anyGhosts = false;
+    for (const GpuFlareLight& light : flare->lights) {
+        anyGhosts = anyGhosts || light.ghosts;
+    }
+    if (anyGhosts && (job.params.ghostResolution > 0)) {
+        Optics::ApertureFrame frame;
+        frame.width = job.params.ghostResolution;
+        frame.height = job.params.ghostResolution;
+        const std::vector<uint32_t> tables = Optics::buildApertureTables(ghostAperture, frame, 0, 0);
+        // Settings the aperture rejects leave the ghosts unshaped rather than black, as on the CPU.
+        if (Optics::apertureTablesValid(tables.data(), tables.size())) {
+            StatusEnum failure = eStatusFailed;
+            const std::shared_ptr<gpu::GpuBuffer> made = recordGpuGhostImage(tables, job.params, recorderFor, recordFailed, &failure);
+            if (!made) {
+                return failed();
+            }
+            flare->ghostImage = made;
+            flare->ghostImageSize = (uint32_t)job.params.ghostResolution;
+        }
+    }
+    if (recorder && !recorder->submitAndWait(kPreviewGpuTimeoutNs, aborted)) {
+        return failed();
+    }
+
+    std::unique_ptr<gpu::GpuRecordContext> raster;
+    if (!runtime->newRasterRecordContext(raster) || !raster) {
+        return failed();
+    }
+    raster->setAbortCheck(aborted);
+    // A stopped submit leaves the work running, which must not touch freed buffers.
+    raster->hold(flare);
+    gpu::GpuBuffer* image = nullptr;
+    if ((recordGpuFlareComp(*raster, *flare, RectI(0, 0, width, height), flare->ghostImage.get(), GpuFlareBuiltTextures(), &image) != eStatusOK) || !image) {
+        return failed();
+    }
+    if (!raster->submitAndWait(kPreviewGpuTimeoutNs, aborted)) {
+        return failed();
+    }
+    std::vector<float> rgba((std::size_t)width * height * 4);
+    gpu::StreamOptions options;
+    options.family = raster->handoffFamily();
+    gpu::TimelineValue downloaded;
+    if (!runtime->download(*image, 0, gpu::HostRange { rgba.data(), (VkDeviceSize)(rgba.size() * sizeof(float)) }, downloaded, options) || !runtime->wait(downloaded)) {
+        return failed();
+    }
+    rgb->resize((std::size_t)width * height * 3);
+    for (std::size_t i = 0, n = (std::size_t)width * height; i < n; ++i) {
+        for (std::size_t c = 0; c < 3; ++c) {
+            (*rgb)[3 * i + c] = rgba[4 * i + c];
+        }
+    }
+
+    return PreviewGpuOutcome::Drawn;
+} // renderPreviewGpu
 #endif // NATRON_HAVE_GPU
 
 } // namespace
+
+bool
+LensFlare::renderPreview(const Optics::Prescription& lens,
+                         const Optics::LensPreviewContext& context,
+                         int width,
+                         int height,
+                         const std::function<bool()>& aborted,
+                         std::vector<float>* rgb,
+                         std::vector<std::pair<double, double>>* lightPixels)
+{
+    if (lightPixels) {
+        lightPixels->clear();
+    }
+    if ((width < 1) || (height < 1) || !rgb) {
+        return false;
+    }
+    std::shared_ptr<const LensFlarePreviewSettings> given;
+    if (const std::shared_ptr<const LensFlarePreviewSettings>* held = std::any_cast<std::shared_ptr<const LensFlarePreviewSettings>>(&context.nodeSettings)) {
+        given = *held;
+    }
+    LensFlarePreviewSettings settings;
+    if (given) {
+        settings = *given;
+    } else {
+        LensFlareOp defaults;
+        const KnobReader reader(0., ViewIdx(0));
+        settings.params = defaults.bake(reader);
+        settings.lights.push_back(defaultPreviewLight());
+        settings.ghostAperture.blades = kLensFlareDefaultGhostBlades;
+        settings.xyzToWorking = Optics::xyzToWorkingSpace(OCIO_NAMESPACE::ConstConfigRcPtr());
+    }
+    LensFlareOp::Params params = settings.params;
+    params.wavelengths = kPreviewWavelengths;
+    params.maxDivisions = kPreviewMaxDivisions;
+    params.minDivisions = std::min(params.minDivisions, params.maxDivisions);
+    params.supersample = false;
+    params.isolateGhost = false;
+    params.wireframe = false;
+    params.sensorWidth = std::max(params.sensorWidth, 0.1);
+    if (!settingsErrorMessage(params).empty()) {
+        return false;
+    }
+    Optics::ParaxialFacts facts;
+    std::string error;
+    if (!Optics::paraxialFacts(lens, &facts, &error)) {
+        return false;
+    }
+
+    const int nThreads = appPTR ? appPTR->getNCPUsAvailableForEffect() : 1;
+    const std::vector<Optics::Coating> coatings = Optics::generateCoatings(lens, settings.coatingSeed, settings.coatingWavelengthNm, settings.coatingIor);
+    const int isolateGhost = -1;
+    const LensFlareTraceCache::Key baseKey = traceBaseKey(lens, context.glassVendor, context.abbeOffset, context.useAspheric, coatings, params, isolateGhost);
+
+    LensFlareGhosts::FilmFormat film;
+    film.x1 = 0.;
+    film.y1 = 0.;
+    film.x2 = width;
+    film.y2 = height;
+    const double par = 1.;
+    const double renderScale = 1.;
+    std::vector<LightValues> lights;
+    for (const LensFlarePreviewSettings::Light& placed : settings.lights) {
+        if (!(placed.intensity > 0.)) {
+            continue;
+        }
+        LightValues light;
+        light.x = film.x1 + placed.u * width;
+        light.y = film.y1 + placed.v * height;
+        light.intensity = placed.intensity;
+        light.illuminant = placed.illuminant;
+        light.tint = placed.tint;
+        lights.push_back(light);
+        if (lightPixels) {
+            lightPixels->emplace_back(light.x, light.y);
+        }
+    }
+    rgb->assign((std::size_t)width * height * 3, 0.f);
+    if (lights.empty()) {
+        return true;
+    }
+
+    const LensFlareGhosts::PreprocessSettings preprocess = preprocessSettingsOf(params, isolateGhost);
+    const LensFlareGhosts::TriangleSettings triangles = triangleSettingsOf(params);
+    LensFlareStarburst::Settings starburstSettings;
+    starburstSettings.aperture = settings.starburstAperture;
+    starburstSettings.resolution = params.starburstResolution;
+
+#ifdef NATRON_HAVE_GPU
+    const GpuFlareLightsJob gpuJob {
+        lens,
+        context.glassVendor,
+        context.abbeOffset,
+        context.useAspheric,
+        coatings,
+        params,
+        baseKey,
+        facts.effectiveFocalLength,
+        film,
+        par,
+        renderScale,
+        settings.xyzToWorking,
+        preprocess,
+        triangles,
+        starburstSettings,
+        true,
+        starburstDrawn(params, film, renderScale, par),
+        nullptr,
+        nullptr,
+        false,
+        nThreads,
+    };
+    switch (renderPreviewGpu(gpuJob, lights, settings.ghostAperture, width, height, aborted, rgb)) {
+    case PreviewGpuOutcome::Drawn:
+        return true;
+    case PreviewGpuOutcome::Aborted:
+        return false;
+    case PreviewGpuOutcome::Unavailable:
+        break;
+    }
+#endif // NATRON_HAVE_GPU
+
+    LensFlareGhostImage::Settings ghostSettings;
+    ghostSettings.aperture = settings.ghostAperture;
+    ghostSettings.resolution = params.ghostResolution;
+    ghostSettings.distance = params.ghostDistance;
+    ghostSettings.vignette = params.ghostVignette;
+    const std::shared_ptr<const std::vector<float>> ghostPixels = LensFlareGhostImage::sharedCache().get(ghostSettings, nThreads, aborted, LensFlareGhostImage::ImageLoader());
+    if (aborted()) {
+        return false;
+    }
+    LensFlareRaster::GhostImage ghostImage;
+    if (ghostPixels && ((int)ghostPixels->size() == params.ghostResolution * params.ghostResolution)) {
+        ghostImage.pixels = ghostPixels->data();
+        ghostImage.width = params.ghostResolution;
+        ghostImage.height = params.ghostResolution;
+    }
+
+    LensFlareRaster::RasterSettings raster;
+    raster.format = film;
+    raster.sensorWidthMm = params.sensorWidth;
+    raster.pixelAspectRatio = par;
+    raster.renderScale = renderScale;
+    raster.window.x1 = 0;
+    raster.window.y1 = 0;
+    raster.window.x2 = width;
+    raster.window.y2 = height;
+    LensFlareGhostImage::applyStopScale(raster, params.fStop);
+    raster.subWavelengths = params.subWavelengths;
+    raster.supersample = params.supersample;
+    raster.wireframe = params.wireframe;
+    raster.isolateGhost = isolateGhost;
+
+    const LensFlareStarburst::ImageLoader loadStarburst;
+    const FlareLightsJob job {
+        lens,
+        context.glassVendor,
+        context.abbeOffset,
+        context.useAspheric,
+        coatings,
+        params,
+        baseKey,
+        facts.effectiveFocalLength,
+        film,
+        par,
+        ghostImage,
+        raster,
+        settings.xyzToWorking,
+        preprocess,
+        triangles,
+        starburstSettings,
+        loadStarburst,
+        previewTraceCache(),
+        false,
+        nThreads,
+    };
+    std::vector<float> ghosts((std::size_t)width * height * 3, 0.f);
+    std::vector<float> starbursts((std::size_t)width * height * 3, 0.f);
+    if (!drawFlareLights(job, lights, aborted, ghosts.data(), starbursts.data())) {
+        return false;
+    }
+    for (std::size_t i = 0; i < rgb->size(); ++i) {
+        (*rgb)[i] = ghosts[i] + starbursts[i];
+    }
+
+    return !aborted();
+} // LensFlare::renderPreview
 
 bool
 LensFlare::canRenderOpOnGpu(const GpuQuery& query) const
@@ -2969,54 +3840,25 @@ LensFlare::prepareOpGpu(const GpuPrepareArgs& args,
     double par = 1.;
     const LensFlareGhosts::FilmFormat film = filmOf(metadata, &par);
     const double renderScale = args.query.mappedScale.toOfxPointD().x;
-    const double formatWidth = film.x2 - film.x1;
-    const double formatHeight = film.y2 - film.y1;
 
     const AppInstancePtr app = getApp();
     const ProjectPtr project = app ? app->getProject() : ProjectPtr();
     const ProjectColorManagementPtr cm = project ? project->getColorManagement() : ProjectColorManagementPtr();
     const Optics::Matrix3 xyzToWorking = Optics::xyzToWorkingSpace(cm ? cm->getConfig() : OCIO_NAMESPACE::ConstConfigRcPtr());
 
-    LensFlareRaster::RasterSettings raster;
-    LensFlareGhostImage::applyStopScale(raster, params.fStop);
     std::shared_ptr<GpuFlarePrepared> result = std::make_shared<GpuFlarePrepared>();
     result->output = output;
-    result->renderScale = renderScale;
-    result->raster.format = film;
-    result->raster.sensorWidthMm = params.sensorWidth;
-    result->raster.pixelAspectRatio = par;
-    result->raster.renderScale = renderScale;
-    result->raster.stopScale = raster.stopScale;
-    result->raster.subWavelengths = params.subWavelengths;
-    result->raster.supersample = params.supersample;
-    result->raster.wireframe = params.wireframe;
-    result->raster.isolateGhost = isolateGhost;
-    const LensFlareStarburst::Sampler sampler = starburstSamplerOf(params);
-    result->starburst.sampleBits = sampler.sampleBits;
-    result->starburst.scale = sampler.scale;
-    result->starburst.blur = sampler.blur;
-    result->starburst.rotation = sampler.rotation;
-    result->starburst.rotationWeight = sampler.rotationWeight;
-    result->starburst.vignetting = sampler.vignetting;
-    result->starburst.fNumber = sampler.fNumber;
-    result->starburst.renderScale = renderScale;
-    if (formatWidth > 0.) {
-        result->starburst.mmPerPixelY = params.sensorWidth / (renderScale * formatWidth);
-        result->starburst.mmPerPixelX = result->starburst.mmPerPixelY * par;
-    }
+    setGpuFlareSettings(params, film, par, renderScale, isolateGhost, result.get());
     const bool starburstOn = starburstsWanted && starburstDrawn(params, film, renderScale, par);
     const LensFlareGhosts::PreprocessSettings preprocess = preprocessSettingsOf(params, isolateGhost);
     const LensFlareGhosts::TriangleSettings triangles = triangleSettingsOf(params);
     LensFlareStarburst::Settings starburstSettings;
     starburstSettings.aperture = flare.starburstAperture.params(reader);
     starburstSettings.resolution = params.starburstResolution;
-    const int starburstSize = params.starburstResolution;
-    const bool starburstSizeValid = (starburstSize >= 2) && ((starburstSize & (starburstSize - 1)) == 0);
     if (const EffectInstancePtr input = apertureInputUsed(flare, reader, kLensFlareInputStarburstAperture) ? getInput(kLensFlareInputStarburstAperture) : EffectInstancePtr()) {
         starburstSettings.imageKey = apertureImageKey(*input, time, view, args.query.mappedScale);
         result->starburstAperture = aperturePixels(*this, kLensFlareInputStarburstAperture, time, view, args.query.mappedScale);
     }
-    std::vector<std::pair<std::vector<std::uint64_t>, std::shared_ptr<GpuFlareStarburstBuild>>> starburstBuilds;
 
     const std::shared_ptr<GpuFlareCaches> caches = gpuFlareCaches(*runtime);
     std::unique_ptr<gpu::GpuRecordContext> recorder;
@@ -3030,137 +3872,35 @@ LensFlare::prepareOpGpu(const GpuPrepareArgs& args,
     const auto recordFailed = [&]() -> StatusEnum {
         return (recorder && recorder->ranOutOfMemory()) ? eStatusOutOfMemory : eStatusFailed;
     };
-    std::vector<std::pair<std::vector<std::uint64_t>, std::shared_ptr<GpuFlareGhosts>>> newGhosts;
-    std::vector<std::pair<std::vector<std::uint64_t>, std::shared_ptr<gpu::GpuLensFlareStarburstTexture>>> newStarbursts;
     std::vector<std::pair<std::vector<std::uint64_t>, std::shared_ptr<gpu::GpuBuffer>>> newGhostImages;
 
-    for (const LightValues& light : lights) {
-        GpuFlareLight drawn;
-        const Optics::Vec3 direction = lightDirectionOf(light, film, params.sensorWidth, facts.effectiveFocalLength);
-        const LensFlareTraceCache::Key key = directionKey(baseKey, direction);
-        if (ghostsWanted) {
-            LensFlareTraceCache::Key deviceKey = key;
-            deviceKey.push_back((std::uint64_t)params.subWavelengths);
-            std::shared_ptr<const GpuFlareGhosts> ghosts = caches->ghosts.find(deviceKey);
-            if (!ghosts) {
-                ghosts = findPending(newGhosts, deviceKey);
-            }
-            if (!ghosts) {
-                LensFlareGridCache::GridsPtr grids = _gridCache->find(key);
-                const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared();
-                if (!grids) {
-                    Optics::TraceSystem single(lens, catalogue, vendor, abbeOffset, { LensFlareGhosts::kPreprocessWavelengthNm });
-                    single.setUseAspheric(useAspheric);
-                    single.setCoatings(coatings);
-                    std::shared_ptr<std::vector<LensFlareGhosts::GhostGrid>> fitted = std::make_shared<std::vector<LensFlareGhosts::GhostGrid>>();
-                    if (!LensFlareGhosts::preprocessGhosts(single, 0, direction, preprocess, nThreads, aborted, fitted.get())) {
-                        return eStatusFailed;
-                    }
-                    ++lensFlarePreprocesses;
-                    grids = fitted;
-                    _gridCache->insert(key, grids);
-                }
-                Optics::TraceSystem spectral(lens, catalogue, vendor, abbeOffset, Optics::sampleWavelengths(params.wavelengths));
-                spectral.setUseAspheric(useAspheric);
-                spectral.setCoatings(coatings);
-                std::shared_ptr<GpuFlareGhosts> traced = std::make_shared<GpuFlareGhosts>();
-                traced->wavelengthsNm = spectral.wavelengths();
-                traced->empty = grids->empty();
-                if (!traced->empty) {
-                    gpu::GpuLensFlareLensDesc desc;
-                    if (!gpu::describeLensFlareLens(spectral, desc, &error)) {
-                        return eStatusFailed;
-                    }
-                    gpu::GpuRecordContext* context = recorderFor();
-                    if (!context) {
-                        return eStatusFailed;
-                    }
-                    std::shared_ptr<gpu::GpuLensFlareLens> deviceLens = std::make_shared<gpu::GpuLensFlareLens>();
-                    // A stopped submit leaves the work running, which must not touch freed buffers.
-                    context->hold(deviceLens);
-                    context->hold(traced);
-                    if (!gpu::recordLensFlareLens(*context, desc, *deviceLens) || !gpu::recordLensFlareTrace(*context, *deviceLens, *grids, direction, params.fStop, traced->trace)) {
-                        return recordFailed();
-                    }
-                    context->computeBarrier();
-                    const uint32_t samples = gpu::lensFlareSampleCount((uint32_t)traced->wavelengthsNm.size(), params.subWavelengths);
-                    if (!gpu::recordLensFlareTriangles(*context, traced->trace, triangles, samples, traced->triangles)) {
-                        return recordFailed();
-                    }
-                }
-                newGhosts.emplace_back(deviceKey, traced);
-                ghosts = traced;
-            }
-            std::vector<Optics::Rgb> colours;
-            if (!ghosts->empty && LensFlareRaster::sampleColours(ghosts->wavelengthsNm, params.subWavelengths, light.illuminant, xyzToWorking, light.white, light.tint, light.intensity, &colours)) {
-                drawn.ghosts = ghosts;
-                drawn.colours.assign(colours.begin(), colours.end());
-            }
-        }
-
-        if (starburstOn && starburstSizeValid) {
-            starburstSettings.lightX = 2. * (light.x - film.x1) / formatWidth - 1.;
-            starburstSettings.lightY = 2. * (light.y - film.y1) / formatHeight - 1.;
-            const std::vector<std::uint64_t> textureKey = LensFlareStarburst::cacheKey(starburstSettings);
-            Optics::ApertureFrame frame;
-            frame.width = starburstSize;
-            frame.height = starburstSize;
-            if (LensFlareStarburst::parallaxApplies(starburstSettings.aperture)) {
-                frame.lightX = starburstSettings.lightX;
-                frame.lightY = starburstSettings.lightY;
-            }
-            std::shared_ptr<const gpu::GpuLensFlareStarburstTexture> texture;
-            std::shared_ptr<const GpuFlareStarburstBuild> build;
-            const bool fromInput = !result->starburstAperture.isNull();
-            if (fromInput) {
-                // The input's image is made in the region, so the texture is too, and is never cached.
-                build = findPending(starburstBuilds, textureKey);
-                if (!build) {
-                    std::shared_ptr<GpuFlareStarburstBuild> made = std::make_shared<GpuFlareStarburstBuild>();
-                    made->tables = Optics::buildApertureTables(starburstSettings.aperture, frame, result->starburstAperture.width(), result->starburstAperture.height());
-                    made->size = (uint32_t)starburstSize;
-                    made->opening = LensFlareStarburst::apertureOpening(starburstSettings.aperture);
-                    // The CPU draws no starburst for settings the aperture rejects.
-                    if (Optics::apertureTablesValid(made->tables.data(), made->tables.size())) {
-                        starburstBuilds.emplace_back(textureKey, made);
-                        build = made;
-                    }
-                }
-            } else {
-                texture = caches->starbursts.find(textureKey);
-                if (!texture) {
-                    texture = findPending(newStarbursts, textureKey);
-                }
-            }
-            if (!fromInput && !texture) {
-                const std::vector<uint32_t> tables = Optics::buildApertureTables(starburstSettings.aperture, frame, 0, 0);
-                // The CPU draws no starburst for settings the aperture rejects.
-                if (Optics::apertureTablesValid(tables.data(), tables.size())) {
-                    gpu::GpuRecordContext* context = recorderFor();
-                    if (!context) {
-                        return eStatusFailed;
-                    }
-                    std::shared_ptr<gpu::GpuLensFlareStarburstTexture> made = std::make_shared<gpu::GpuLensFlareStarburstTexture>();
-                    context->hold(made);
-                    if (!gpu::recordLensFlareStarburstTexture(*context, tables, nullptr, (uint32_t)starburstSize, LensFlareStarburst::apertureOpening(starburstSettings.aperture), *made)) {
-                        return recordFailed();
-                    }
-                    newStarbursts.emplace_back(textureKey, made);
-                    texture = made;
-                }
-            }
-            std::vector<Optics::Rgb> spectrum;
-            if ((texture || build) && LensFlareStarburst::spectrumTable(light.illuminant, xyzToWorking, light.white, light.tint, light.intensity * params.starburstIntensity, &spectrum)) {
-                drawn.starburst = texture;
-                drawn.starburstBuild = build;
-                drawn.spectrum.assign(spectrum.begin(), spectrum.end());
-                drawn.lightX = renderScale * light.x / par;
-                drawn.lightY = renderScale * light.y;
-            }
-        }
-        if (drawn.ghosts || drawn.starburst || drawn.starburstBuild) {
-            result->lights.push_back(std::move(drawn));
-        }
+    GpuFlarePending pending;
+    const GpuFlareLightsJob lightsJob {
+        lens,
+        vendor,
+        abbeOffset,
+        useAspheric,
+        coatings,
+        params,
+        baseKey,
+        facts.effectiveFocalLength,
+        film,
+        par,
+        renderScale,
+        xyzToWorking,
+        preprocess,
+        triangles,
+        starburstSettings,
+        ghostsWanted,
+        starburstOn,
+        _gridCache.get(),
+        caches.get(),
+        true,
+        nThreads,
+    };
+    const StatusEnum lightsStatus = recordGpuFlareLights(lightsJob, lights, recorderFor, recordFailed, aborted, &pending, result.get());
+    if (lightsStatus != eStatusOK) {
+        return lightsStatus;
     }
 
     if ((output == eLensFlareOutputGhostAperture) || (output == eLensFlareOutputStarburstAperture)) {
@@ -3224,24 +3964,10 @@ LensFlare::prepareOpGpu(const GpuPrepareArgs& args,
             const std::vector<uint32_t> tables = Optics::buildApertureTables(ghostSettings.aperture, frame, 0, 0);
             // Settings the aperture rejects leave the ghosts unshaped rather than black, as on the CPU.
             if (Optics::apertureTablesValid(tables.data(), tables.size())) {
-                gpu::GpuRecordContext* context = recorderFor();
-                if (!context) {
-                    return eStatusFailed;
-                }
-                std::shared_ptr<gpu::GpuBuffer> made = std::make_shared<gpu::GpuBuffer>();
-                const VkDeviceSize bytes = (VkDeviceSize)params.ghostResolution * params.ghostResolution * sizeof(float);
-                if (!gpu::GpuBuffer::createDeviceLocal(context->device(), bytes, gpu::kGpuBufferDefaultUsage, *made)) {
-                    return eStatusOutOfMemory;
-                }
-                context->hold(made);
-                gpu::GpuLensFlareGhostImageSettings imageSettings;
-                imageSettings.resolution = (uint32_t)params.ghostResolution;
-                imageSettings.distance = params.ghostDistance;
-                imageSettings.vignette = params.ghostVignette;
-                imageSettings.wavelengthMetres = LensFlareGhostImage::kWavelengthMetres;
-                imageSettings.windowMetres = LensFlareGhostImage::kWindowMetres;
-                if (!gpu::recordLensFlareGhostImage(*context, tables, nullptr, imageSettings, *made)) {
-                    return recordFailed();
+                StatusEnum failure = eStatusFailed;
+                const std::shared_ptr<gpu::GpuBuffer> made = recordGpuGhostImage(tables, params, recorderFor, recordFailed, &failure);
+                if (!made) {
+                    return failure;
                 }
                 newGhostImages.emplace_back(imageKey, made);
                 image = made;
@@ -3255,13 +3981,13 @@ LensFlare::prepareOpGpu(const GpuPrepareArgs& args,
     if (recorder && !recorder->submitAndWait(30'000'000'000ull, aborted)) {
         return recordFailed();
     }
-    for (const std::pair<std::vector<std::uint64_t>, std::shared_ptr<GpuFlareGhosts>>& entry : newGhosts) {
+    for (const std::pair<std::vector<std::uint64_t>, std::shared_ptr<GpuFlareGhosts>>& entry : pending.ghosts) {
         caches->ghosts.insert(entry.first, entry.second);
         if (!entry.second->empty) {
             ++lensFlareGpuTraces;
         }
     }
-    for (const std::pair<std::vector<std::uint64_t>, std::shared_ptr<gpu::GpuLensFlareStarburstTexture>>& entry : newStarbursts) {
+    for (const std::pair<std::vector<std::uint64_t>, std::shared_ptr<gpu::GpuLensFlareStarburstTexture>>& entry : pending.starbursts) {
         caches->starbursts.insert(entry.first, entry.second);
     }
     for (const std::pair<std::vector<std::uint64_t>, std::shared_ptr<gpu::GpuBuffer>>& entry : newGhostImages) {
@@ -3352,7 +4078,7 @@ LensFlare::renderOpGpu(const GpuRenderArgs& args)
         }
     }
     const gpu::GpuBuffer* ghostImage = flare->ghostImage.get();
-    std::vector<std::pair<const GpuFlareStarburstBuild*, std::shared_ptr<gpu::GpuLensFlareStarburstTexture>>> starburstTextures;
+    GpuFlareBuiltTextures starburstTextures;
     if (ghostAperture || starburstAperture) {
         context.computeBarrier();
         if (ghostAperture) {
@@ -3432,62 +4158,10 @@ LensFlare::renderOpGpu(const GpuRenderArgs& args)
         return writeCentred(mask.get(), size);
     }
 
-    std::vector<gpu::GpuLensFlareRasterLight> ghostLights;
-    for (const GpuFlareLight& light : flare->lights) {
-        if (light.ghosts) {
-            gpu::GpuLensFlareRasterLight drawn;
-            drawn.trace = &light.ghosts->trace;
-            drawn.triangles = &light.ghosts->triangles;
-            drawn.colours = light.colours;
-            ghostLights.push_back(std::move(drawn));
-        }
-    }
-    const gpu::GpuBuffer* image = nullptr;
-    if (!ghostLights.empty()) {
-        if (!context.isRaster()) {
-            return eStatusFailed;
-        }
-        gpu::GpuLensFlareRasterSettings settings = flare->raster;
-        settings.windowX1 = rect.x1;
-        settings.windowY1 = rect.y1;
-        settings.windowX2 = rect.x2;
-        settings.windowY2 = rect.y2;
-        std::shared_ptr<gpu::GpuLensFlareRaster> raster = std::make_shared<gpu::GpuLensFlareRaster>();
-        context.hold(raster);
-        if (!gpu::recordLensFlareRasterLights(context, ghostLights, ghostImage, ghostImage ? flare->ghostImageSize : 0, ghostImage ? flare->ghostImageSize : 0, settings, *raster)) {
-            return context.ranOutOfMemory() ? eStatusOutOfMemory : eStatusFailed;
-        }
-        image = &raster->image;
-    } else {
-        gpu::GpuBuffer* black = nullptr;
-        const VkDeviceSize bytes = (VkDeviceSize)width * height * 4 * sizeof(float);
-        if (!context.scratch(bytes, black) || !black || !context.fillBuffer(*black, bytes, 0)) {
-            return context.ranOutOfMemory() ? eStatusOutOfMemory : eStatusFailed;
-        }
-        image = black;
-    }
-
-    gpu::GpuLensFlareStarburstSettings starburst = flare->starburst;
-    starburst.windowX1 = rect.x1;
-    starburst.windowY1 = rect.y1;
-    starburst.windowX2 = rect.x2;
-    starburst.windowY2 = rect.y2;
-    for (const GpuFlareLight& light : flare->lights) {
-        const gpu::GpuLensFlareStarburstTexture* texture = light.starburst.get();
-        for (const auto& entry : starburstTextures) {
-            if (entry.first == light.starburstBuild.get()) {
-                texture = entry.second.get();
-            }
-        }
-        if (!texture) {
-            continue;
-        }
-        starburst.lightX = light.lightX;
-        starburst.lightY = light.lightY;
-        context.computeBarrier();
-        if (!gpu::recordLensFlareStarburst(context, *texture, light.spectrum, starburst, *image)) {
-            return context.ranOutOfMemory() ? eStatusOutOfMemory : eStatusFailed;
-        }
+    gpu::GpuBuffer* image = nullptr;
+    const StatusEnum drawn = recordGpuFlareComp(context, *flare, rect, ghostImage, starburstTextures, &image);
+    if (drawn != eStatusOK) {
+        return drawn;
     }
 
     return writeOutput(*image);

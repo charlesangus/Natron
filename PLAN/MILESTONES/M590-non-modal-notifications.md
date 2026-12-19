@@ -90,7 +90,7 @@ Each task: inventory its files with `git grep -nE "Dialogs::(errorDialog|warning
   - verify: `ctest -R "KnobGui|NodeGraph|Roto"`; the GUI scripts that drove these dialogs pass under Xvfb (list them in the task report).
   - size: L
 
-- [ ] M590.P3.T3 — Remaining sites and the allowlist guard
+- [x] M590.P3.T3 — Remaining sites and the allowlist guard
   - files: `Gui/CurveWidget.cpp` (15 sites), `Gui/AddKnobDialog.cpp`, `Gui/ExportGroupTemplateDialog.cpp`, `Gui/ManageUserParamsDialog.cpp`, `Gui/PreferencesPanel.cpp`, `Gui/PyGlobalGui.h`, `Tests/ModalDialogSites_Test.cpp` (new), `Tests/ModalDialogSites.allowlist` (new)
   - approach: switch `CurveWidget` and the other free-standing sites; leave the in-modal-dialog sites and the Python API. The guard test scans the sources (path given by a compile definition, like other source-scanning tests; `git grep -ln "CMAKE_SOURCE_DIR" Tests/CMakeLists.txt` for the pattern) for `Dialogs::(error|warning|information)Dialog` and fails on any call site not in `Tests/ModalDialogSites.allowlist` (`file: reason`), and on an allowlist line with no matching call.
   - verify: `ctest -R "ModalDialogSites"` green; adding a stray `Dialogs::errorDialog` to an Engine file makes it fail.

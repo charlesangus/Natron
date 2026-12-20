@@ -22,13 +22,13 @@ CardProject25D and USDProjectUV take lens distortion from the scene (design: `PL
 
 ## Phase 499.1: CardProject25D
 
-- [ ] M499.P1.T1 — Scene lens menus and CPU path
+- [x] M499.P1.T1 — Scene lens menus and CPU path
   - files: `Engine/Nodes/Transform/CardProject25D.{h,cpp}`, `Tests/CardProject25D_Test.cpp`
   - approach: fill the lens menus with the camera menus (`SceneLens::menuEntries`, main thread, queued). In the render, when the Undistort input is unconnected and a projection lens resolves, undistort the plate lookup through the model's undistort direction in aperture space conformed by the Fit Mode. Do the same with the Redistort direction for the render lens. Lenses are resolved at the held or current time, and at the shutter times when motion blur is on. Return no `getTransform` while either lens is active.
   - verify: gtest: a scene lens gives output equal, within filter tolerance, to the same distortion as STMap inputs rendered by LensDistortion; a connected map overrides the lens; `getTransform` is absent with a lens.
   - size: L
 
-- [ ] M499.P1.T2 — GPU path
+- [x] M499.P1.T2 — GPU path
   - files: `Engine/Gpu/Kernels/cardproject.slang` (add `import lensmodels;`), `Engine/Nodes/Transform/CardProject25D.cpp` (`CardProjectGpuParams` ~:2578-2615 and its word-count asserts), `Engine/Nodes/Transform/LensModelsGpu.h` (include), `Tests/CardProject25D_Test.cpp`
   - approach: pass both models' parameter blocks through `LensModelsGpu.h` and evaluate them with `lensmodels.slang` in the kernel at the same stage as the CPU path.
   - verify: a GPU/CPU parity gtest with a 3DE anamorphic lens on both cameras, within the existing CardProject25D parity tolerance.
@@ -54,3 +54,6 @@ CardProject25D and USDProjectUV take lens distortion from the scene (design: `PL
 
 - 2026-11-22 — A connected Undistort/Redistort map input wins over the scene lens, silently (user, grilling): connecting a map is an explicit override.
 - 2026-12-20 — Freshness check at claim: M437 has landed. CardProject25D has Hold Source and Projection Frame knobs, which give the held projection frame. Its GPU params are asserted word for word against `cardproject.slang`, which does not yet import `lensmodels`. The USDProjectUV line references were updated.
+- 2026-12-20 — The projection lens maps an undistorted card position to the plate through the model's Distort direction, and the render lens through its Undistort direction. This matches LensDistortion's Undistort and Distort STMaps, which the parity tests compare against. The lens frame is the camera aperture placed by Fit Mode; aperture offsets are ignored.
+- 2026-12-20 — Only a lens the user named warns when it passes through. Default on a camera with no lens is silent. A chosen lens the camera lacks shows as "(missing)", as in LensDistortion.
+- 2026-12-20 — SceneLens has no map-only lens type yet, so there is nothing for these nodes to report until M501 - Lens Maps In The Scene adds one.

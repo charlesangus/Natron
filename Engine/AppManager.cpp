@@ -166,12 +166,19 @@
 #include "Engine/TrackerNode.h"
 
 #include "Engine/Nodes/Deep/DeepRead.h"
+#include "Engine/Nodes/Geometry/GeoKernelGraph.h"
 #include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
 #include "Engine/Nodes/IO/OiioReadSupport.h"
 #include "Engine/Nodes/IO/OiioWriteSupport.h"
 #include "Engine/Nodes/IO/RawExtensions.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeRegistry.h"
+#include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
+#include "Engine/Nodes/Network/Kernel/KernelGroup.h"
+#include "Engine/Nodes/Network/Kernel/KernelNodeLibrary.h"
+#include "Engine/Nodes/Network/Kernel/KernelParameter.h"
+#include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
+#include "Engine/Nodes/Network/Kernel/KernelStructureNodes.h"
 #include "Engine/Nodes/NodeSpec.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/MoonRayRuntime.h"
@@ -2321,6 +2328,10 @@ AppManager::loadBuiltinNodePlugins()
     registerBuiltInPlugin<TrackerNode>(QString::fromUtf8(NATRON_IMAGES_PATH "trackerNodeIcon.png"), false, false);
     registerBuiltInPlugin<USDMaterialBuilder>(QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/USDPreviewSurface.png"), false, false);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_USDMATERIALBUILDER, USDMaterialBuilder::builderTargets());
+    registerBuiltInPlugin<GeoKernelGraph>(QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/GeoWrangle.png"), false, false);
+    NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_GEOKERNELGRAPH, GeoKernelGraph::builderTargets());
+    registerBuiltInPlugin<KernelGroup>(QString::fromUtf8(NATRON_IMAGES_PATH "group_icon.png"), false, true);
+    NetworkBuilder::registerBuilderPlugin(PLUGINID_KERNEL_GROUP, KernelGroup::builderTargets(), true);
     registerBuiltInPlugin<JoinViewsNode>(QString::fromUtf8(NATRON_IMAGES_PATH "joinViewsNode.png"), false, false);
     registerBuiltInPlugin<OneViewNode>(QString::fromUtf8(NATRON_IMAGES_PATH "oneViewNode.png"), false, false);
 
@@ -2334,6 +2345,12 @@ AppManager::loadBuiltinNodePlugins()
 
     // One plug-in per shader of each renderer's manifest, created by ID and kept out of menus.
     (void)registerBuiltinShaderPlugins();
+    registerKernelPortTypes();
+    (void)registerBuiltinKernelPlugins();
+    registerKernelContextPlugins(GeoKernelContext::instance());
+    registerKernelParameterPlugin();
+    registerKernelStructurePlugins();
+    registerKernelGroupPlugins();
     registerShaderOutputPlugin();
     registerShaderParameterPlugin();
 

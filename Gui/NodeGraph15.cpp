@@ -833,8 +833,18 @@ NodeGraph::handlePickUpPress(QMouseEvent* e)
 
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
-NetworkNode*
+// The ports of the node of gui: a network node's, or a nested Group's.
+NetworkPorts*
 networkOf(const NodeGuiPtr& gui)
+{
+    NodePtr node = gui ? gui->getNode() : NodePtr();
+
+    return node ? networkPortsOf(node) : NULL;
+}
+
+// The network node of gui, for what only a network node's layout has; null for a Group.
+NetworkNode*
+networkNodeOf(const NodeGuiPtr& gui)
 {
     NodePtr node = gui ? gui->getNode() : NodePtr();
 
@@ -851,7 +861,7 @@ std::string
 outputNamedForInput(const NodeGuiPtr& dst,
                     int inputNb)
 {
-    NetworkNode* network = networkOf(dst);
+    NetworkPorts* network = networkOf(dst);
     NodePtr node = dst ? dst->getNode() : NodePtr();
 
     if (!network || (inputNb < 0) || (inputNb >= node->getNInputs())) {
@@ -868,7 +878,7 @@ outputReadByInput(const NodeGuiPtr& dst,
                   int inputNb,
                   const NodeGuiPtr& src)
 {
-    NetworkNode* source = networkOf(src);
+    NetworkPorts* source = networkOf(src);
     const std::string named = outputNamedForInput(dst, inputNb);
 
     if (!source || source->findOutput(named) || source->getOutputPorts().empty()) {
@@ -961,8 +971,8 @@ connectorsTakingPipe(const NodeGuiPtr& node,
                      int fixedInput)
 {
     std::vector<ConnectorHit> found;
-    NetworkNode* network = networkOf(node);
-    NetworkNode* fixedNetwork = networkOf(fixed);
+    NetworkPorts* network = networkOf(node);
+    NetworkPorts* fixedNetwork = networkOf(fixed);
 
     if (!network || !fixedNetwork) {
         return found;
@@ -1006,10 +1016,10 @@ isWired(const NodeGuiPtr& node,
         const ConnectorHit& hit)
 {
     if (fromOutput) {
-        return node->getNode()->getInput(hit.inputNb) == fixed->getNode();
+        return node->getNode()->getRealInput(hit.inputNb) == fixed->getNode();
     }
 
-    return (fixed->getNode()->getInput(fixedInput) == node->getNode()) && (outputReadByInput(fixed, fixedInput, node) == hit.outputName);
+    return (fixed->getNode()->getRealInput(fixedInput) == node->getNode()) && (outputReadByInput(fixed, fixedInput, node) == hit.outputName);
 }
 
 QPointF
@@ -1098,7 +1108,7 @@ portInputCandidates(const NodeGuiPtr& dst,
 
     for (const ConnectorHit& hit : connectorsTakingPipe(dst, src, true, output, -1)) {
         const bool freed = (lifted == dst) && (hit.inputNb == liftedInput);
-        if ((hit.inputNb == inputNb) || freed || !dst->getNode()->getInput(hit.inputNb)) {
+        if ((hit.inputNb == inputNb) || freed || !dst->getNode()->getRealInput(hit.inputNb)) {
             hits.push_back(hit);
         }
     }
@@ -1167,7 +1177,7 @@ NodeGraph::updatePortReveal()
 {
     const NodeGraphPrivate::PortPipe* pipe = _imp->_portPipe ? &*_imp->_portPipe : NULL;
     NodeGuiPtr anchor = pipe ? pipe->anchorNode.lock() : NodeGuiPtr();
-    NetworkNode* anchorNetwork = networkOf(anchor);
+    NetworkPorts* anchorNetwork = networkOf(anchor);
     if (!anchorNetwork) {
         endPortReveal();
 
@@ -1188,7 +1198,7 @@ NodeGraph::updatePortReveal()
         return;
     }
     NodeGuiPtr targetPtr = target->shared_from_this();
-    NetworkNode* network = networkOf(targetPtr);
+    NetworkPorts* network = networkOf(targetPtr);
     if (!network) {
         return;
     }
@@ -1373,7 +1383,7 @@ NodeGraph::dropPortPipe(const QPoint& viewportPos,
         return;
     }
     if (!onPort) {
-        if (lifted && lifted->getNode()->getInput(pipe.liftedInput)) {
+        if (lifted && lifted->getNode()->getRealInput(pipe.liftedInput)) {
             pushUndoCommand(new PortConnectCommand(this, lifted, pipe.liftedInput, NodeGuiPtr(), outputNamedForInput(lifted, pipe.liftedInput)),
                             NodesGuiList { lifted });
         }
@@ -1402,11 +1412,11 @@ NodeGraph::dropPortPipe(const QPoint& viewportPos,
         src = target;
         output = targetOutput;
     }
-    NetworkNode* network = networkOf(dst);
+    NetworkPorts* network = networkOf(dst);
     if (!network) {
         return;
     }
-    NodePtr current = dst->getNode()->getInput(inputNb);
+    NodePtr current = dst->getNode()->getRealInput(inputNb);
     const bool liftedElsewhere = lifted && ((lifted != dst) || (pipe.liftedInput != inputNb));
     if (!liftedElsewhere && (current == src->getNode()) && (outputReadByInput(dst, inputNb, src) == output)) {
         return;
@@ -1447,7 +1457,7 @@ NodeGraph::dropPortPipe(const QPoint& viewportPos,
     _imp->_connectorCycle.forget();
     NodesGuiList touched { dst, src };
     PortWireCommand* wire = NULL;
-    if (liftedElsewhere && lifted->getNode()->getInput(pipe.liftedInput)) {
+    if (liftedElsewhere && lifted->getNode()->getRealInput(pipe.liftedInput)) {
         QUndoCommand* move = new QUndoCommand(tr("Move connection"));
         new PortConnectCommand(this, lifted, pipe.liftedInput, NodeGuiPtr(), outputNamedForInput(lifted, pipe.liftedInput), move);
         wire = new PortWireCommand(this, fixed, fixedEnd, other, port, move);
@@ -1479,7 +1489,7 @@ NodeGraph::openPortAttributeList(const NodeGuiPtr& target,
 
         return;
     }
-    const NetworkNode* sourceNetwork = networkOf(source);
+    const NetworkPorts* sourceNetwork = networkOf(source);
     const OutputPortDescriptor* out = sourceNetwork ? sourceNetwork->findOutput(output) : NULL;
     QString sourceName = QString::fromUtf8(source->getNode()->getLabel().c_str());
     if (out && (sourceNetwork->getOutputPorts().size() > 1)) {
@@ -1497,7 +1507,7 @@ NodeGraph::openPortAttributeList(const NodeGuiPtr& target,
         NodeGuiPtr dst = targetRef.lock();
         NodeGuiPtr src = sourceRef.lock();
         NodeGuiPtr from = liftedRef.lock();
-        NetworkNode* network = networkOf(dst);
+        NetworkPorts* network = networkOf(dst);
         setFocus(Qt::PopupFocusReason);
         if (!network || !src) {
             return;
@@ -1505,7 +1515,7 @@ NodeGraph::openPortAttributeList(const NodeGuiPtr& target,
         const std::string attribute = picked.toStdString();
         _imp->_connectorCycle.forget();
         PortPromoteConnectCommand* promote = NULL;
-        if (from && from->getNode()->getInput(liftedInput)) {
+        if (from && from->getNode()->getRealInput(liftedInput)) {
             QUndoCommand* move = new QUndoCommand(tr("Move connection"));
             new PortConnectCommand(this, from, liftedInput, NodeGuiPtr(), outputNamedForInput(from, liftedInput), move);
             promote = new PortPromoteConnectCommand(this, dst, attribute, src, output, move);
@@ -1519,7 +1529,7 @@ NodeGraph::openPortAttributeList(const NodeGuiPtr& target,
         const std::vector<std::string> ports = network->getPorts();
         const std::vector<std::string>::const_iterator port = std::find(ports.begin(), ports.end(), attribute);
         const int inputNb = (port == ports.end()) ? -1 : (int)(port - ports.begin());
-        if ((inputNb < 0) || (dst->getNode()->getInput(inputNb) != src->getNode())) {
+        if ((inputNb < 0) || (dst->getNode()->getRealInput(inputNb) != src->getNode())) {
             return;
         }
         std::vector<ConnectorHit> candidates = portInputCandidates(dst, src, output, inputNb, from, liftedInput);
@@ -1618,7 +1628,7 @@ NodeGraph::setPortPipeHighlights(bool highlighted)
 {
     const NodeGraphPrivate::PortPipe* pipe = _imp->_portPipe ? &*_imp->_portPipe : NULL;
     NodeGuiPtr anchor = pipe ? pipe->anchorNode.lock() : NodeGuiPtr();
-    NetworkNode* anchorNetwork = networkOf(anchor);
+    NetworkPorts* anchorNetwork = networkOf(anchor);
 
     for (const NodeGuiPtr& gui : getAllActiveNodes()) {
         PortNodeGui* ports = dynamic_cast<PortNodeGui*>(gui.get());
@@ -1629,7 +1639,7 @@ NodeGraph::setPortPipeHighlights(bool highlighted)
             ports->clearPortHighlights();
             continue;
         }
-        NetworkNode* network = networkOf(gui);
+        NetworkPorts* network = networkOf(gui);
         const std::size_t inputCount = ports->getInputRows().size();
         for (std::size_t i = 0; i < inputCount; ++i) {
             PortHighlightEnum highlight = ePortHighlightDimmed;
@@ -1661,7 +1671,7 @@ NodeGraph::launchShiftDropMenu()
     }
     const NodeGraphPrivate::PortPipe pipe = *_imp->_portPipe;
     NodeGuiPtr anchor = pipe.anchorNode.lock();
-    NetworkNode* fixed = networkOf(anchor);
+    NetworkNode* fixed = networkNodeOf(anchor);
     std::optional<TabMenuBridge::NetworkFilter> filter = TabMenuBridge::networkFilterOf(this);
     if (!fixed || !filter) {
         return false;
@@ -1710,8 +1720,8 @@ NodeGraph::launchShiftDropMenu()
         if (!gui || !fixedGui) {
             return;
         }
-        NetworkNode* created = networkOf(gui);
-        NetworkNode* fixedNetwork = networkOf(fixedGui);
+        NetworkNode* created = networkNodeOf(gui);
+        NetworkNode* fixedNetwork = networkNodeOf(fixedGui);
         if (!pipe.anchorIsOutput && created && fixedNetwork && created->hasVaryingOutputs()) {
             const std::optional<PortDescriptor> input = fixedNetwork->getInputPortDescriptor(pipe.anchorInput);
             const NetworkAttribute* fixedAttribute = input ? fixedNetwork->findAttribute(input->attribute) : NULL;
@@ -1724,7 +1734,7 @@ NodeGraph::launchShiftDropMenu()
             return;
         }
         // The lifted input of a pipe held by its input end is that end, which the wire reconnects.
-        if (lifted && pipe.anchorIsOutput && lifted->getNode()->getInput(pipe.liftedInput)) {
+        if (lifted && pipe.anchorIsOutput && lifted->getNode()->getRealInput(pipe.liftedInput)) {
             pushUndoCommand(new PortConnectCommand(this, lifted, pipe.liftedInput, NodeGuiPtr(), outputNamedForInput(lifted, pipe.liftedInput)),
                             NodesGuiList { lifted });
         }

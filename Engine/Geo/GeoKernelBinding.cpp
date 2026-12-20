@@ -516,6 +516,39 @@ struct Source {
     Via via = Via::eSame;
 };
 
+// The attribute a read of name by a kernel over runOver finds in detail, falling back to coarser classes.
+Source
+findAttributeSource(const GeoDetail* detail, GeoAttribClassEnum runOver, std::string_view name)
+{
+    Source s;
+    s.detail = detail;
+    s.cls = runOver;
+    if (!detail) {
+        return s;
+    }
+    if ((s.attribute = detail->findAttribute(runOver, name))) {
+        return s;
+    }
+    if (runOver == eGeoAttribClassVertex) {
+        if ((s.attribute = detail->findAttribute(eGeoAttribClassPoint, name))) {
+            s.cls = eGeoAttribClassPoint;
+            s.via = Via::eVertexPoint;
+            return s;
+        }
+        if ((s.attribute = detail->findAttribute(eGeoAttribClassPrimitive, name))) {
+            s.cls = eGeoAttribClassPrimitive;
+            s.via = Via::eVertexPrimitive;
+            return s;
+        }
+    }
+    if (runOver != eGeoAttribClassDetail && (s.attribute = detail->findAttribute(eGeoAttribClassDetail, name))) {
+        s.cls = eGeoAttribClassDetail;
+        s.via = Via::eDetail;
+        return s;
+    }
+    return s;
+}
+
 struct Slot {
     const KernelProgramBinding* binding = nullptr;
     bool builtin = false;
@@ -725,33 +758,7 @@ GeoKernelRun::GeoKernelRun(const KernelProgram& program, GeoAttribClassEnum runO
 Source
 GeoKernelRun::findSource(const GeoDetail* detail, const std::string& name) const
 {
-    Source s;
-    s.detail = detail;
-    s.cls = _runOver;
-    if (!detail) {
-        return s;
-    }
-    if ((s.attribute = detail->findAttribute(_runOver, name))) {
-        return s;
-    }
-    if (_runOver == eGeoAttribClassVertex) {
-        if ((s.attribute = detail->findAttribute(eGeoAttribClassPoint, name))) {
-            s.cls = eGeoAttribClassPoint;
-            s.via = Via::eVertexPoint;
-            return s;
-        }
-        if ((s.attribute = detail->findAttribute(eGeoAttribClassPrimitive, name))) {
-            s.cls = eGeoAttribClassPrimitive;
-            s.via = Via::eVertexPrimitive;
-            return s;
-        }
-    }
-    if (_runOver != eGeoAttribClassDetail && (s.attribute = detail->findAttribute(eGeoAttribClassDetail, name))) {
-        s.cls = eGeoAttribClassDetail;
-        s.via = Via::eDetail;
-        return s;
-    }
-    return s;
+    return findAttributeSource(detail, _runOver, name);
 }
 
 void
@@ -2190,6 +2197,12 @@ geoKernelRunDense(const KernelProgram& program, const KernelGpuPlan& plan, GeoAt
         return failed(KernelRunStatus::eFailed, e.what());
     }
     return result;
+}
+
+bool
+geoKernelFindsAttribute(const GeoDetail& detail, GeoAttribClassEnum runOver, std::string_view name)
+{
+    return findAttributeSource(&detail, runOver, name).attribute != nullptr;
 }
 
 bool

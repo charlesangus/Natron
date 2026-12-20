@@ -190,6 +190,14 @@ public:
     Curve(const Curve & other);
 
     /**
+     * @brief An immutable copy that is safe to take on any thread. It is copied under this
+     * curve's lock and opens no KnobContentWrite, so it leaves content hashes alone. The copy has
+     * no owner knob: the owner's value range is folded into its own Y range, so evaluating it
+     * never touches the live knob and gives the same values as this curve.
+     **/
+    std::shared_ptr<const Curve> makeLockedCopy() const WARN_UNUSED_RETURN;
+
+    /**
      * @brief Set the curve to be periodic, i.e: the first keyframe is considered to be equal to the last keyframe.
      * Note that this will clear all existing keyframes when called.
      **/

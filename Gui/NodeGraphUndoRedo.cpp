@@ -726,11 +726,11 @@ PortConnectCommand::PortConnectCommand(NodeGraph* graph,
 {
     assert(dst);
     NodePtr node = dst->getNode();
-    NodePtr oldSrc = node->getInput(inputNb);
+    NodePtr oldSrc = node->getRealInput(inputNb);
     if (oldSrc) {
         _oldSrc = std::dynamic_pointer_cast<NodeGui>(oldSrc->getNodeGui());
     }
-    NetworkNode* network = dynamic_cast<NetworkNode*>(node->getEffectInstance().get());
+    const NetworkPorts* network = networkPortsOf(node);
     if (network && (inputNb >= 0) && (inputNb < node->getNInputs())) {
         _oldOutput = network->getOutputForInput(node->getInputLabel(inputNb));
     }
@@ -759,7 +759,7 @@ PortConnectCommand::apply(const NodeGuiWPtr& src,
                           const std::string& output)
 {
     NodeGuiPtr dst = _dst.lock();
-    NetworkNode* network = dst ? dynamic_cast<NetworkNode*>(dst->getNode()->getEffectInstance().get()) : NULL;
+    NetworkPorts* network = dst ? networkPortsOf(dst->getNode()) : NULL;
 
     if (!network || lostNode(_oldSrc) || lostNode(_newSrc)) {
         setObsolete(true);
@@ -2660,7 +2660,7 @@ InlineGroupCommand::InlineGroupCommand(NodeGraph* graph,
 
         std::list<NodeGuiPtr> nodesToCopy;
         for (NodesList::iterator it2 = nodes.begin(); it2 != nodes.end(); ++it2) {
-            GroupInput* inp = dynamic_cast<GroupInput*>( (*it2)->getEffectInstance().get() );
+            const bool inp = actsAsGroupInput((*it2)->getEffectInstance().get());
             GroupOutput* output = dynamic_cast<GroupOutput*>( (*it2)->getEffectInstance().get() );
             if ( !inp && !output && !(*it2)->getParentMultiInstance() ) {
                 NodeGuiIPtr gui_i = (*it2)->getNodeGui();

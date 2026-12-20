@@ -449,6 +449,56 @@ TEST(GeoWrangleGpuTest, TrigonometryOfLargeArgumentsMatchesTheCpu)
     expectSame(cpu.detail, gpu.result.detail, s);
 }
 
+// fullnoise() runs noisecore.slang's GLSL against NoiseCore's C++, so every basis, fractal and warp
+// matches to the noise core's own GPU tolerance. The cellular cell value and distance to edge
+// outputs are left out: they jump where two feature points tie, which the core's parity test
+// allows for and this comparison does not.
+TEST(GeoWrangleGpuTest, FullNoiseMatchesTheCpu)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const GeoKernelParameters parameters = testParameters();
+    const GeoDetail input = makePoints(kPointCount);
+    const GeoDetail* inputs[] = { &input };
+    const GeoKernelRunOptions options = runOptions(parameters);
+    const Snippet cases[] = {
+        { "vector4 q = set(@P.x * 0.37, @P.y * 0.61, @P.z * 0.29, @Time); f@a = fullnoise(q); f@b = fullnoise(q, 1, 7, 0); "
+          "f@c = fullnoise(q, 2, 3, 3, 5, 2.07, 0.55, 0.3); f@d = fullnoise(q, 4, 9, 0); f@e = fullnoise(q, 0, 11, 4, 6);",
+          { "a", "b", "c", "d", "e" } },
+        { "vector p = @P * 0.37; f@n = fullnoise(p, @ptnum % 4, @ptnum % 3, 1 + @ptnum % 4, 3 + @ptnum % 5, 2.07, 0.55, 0.3);",
+          { "n" } },
+        { "vector p = @P * 0.43; f@f1 = fullnoise(p, 3, 5, 0, 4, 2, 0.5, 0, 1, 0); f@f2 = fullnoise(p, 3, 5, 0, 4, 2, 0.5, 0, 2, 1, 0.8); "
+          "f@gap = fullnoise(p, 3, 5, 0, 4, 2, 0.5, 0, 0, 2); f@smooth = fullnoise(p, 3, 5, 0, 4, 2, 0.5, 0, 0, 5, 1, 0.25); "
+          "f@cfbm = fullnoise(p, 3, 1, 1, 3);",
+          { "f1", "f2", "gap", "smooth", "cfbm" } },
+        { "v@Cd = fullnoise(@P * 0.21, 1, 2, 1, 4, 2, 0.5, 0, 0, 0, 1, 0.1, 2, 0.75, 0.43); "
+          "vector v = @P * 0.3; v = fullnoise(v, 0, 4, 2, 3, 2, 0.5, 0, 0, 0, 1, 0.1, 1, 0.5, 0.7); v@w = v;",
+          { "Cd", "w" } },
+        { "float z = @ptnum * 0; f@x = fullnoise(@P * 0.2, -3, 0, 99, 99, 2, 0.5, 5, 0, 0, 1, 0.1, 9, 0.6, 0.5); "
+          "f@cell = fullnoise(@P * 0.2, 3, 4, -2, 3, 2, 0.5, 0, 7, -2, 2, -1); "
+          "f@nan = fullnoise(@P.x / z); f@fallback = fullnoise(@P * 0.2, 1, 0, 1, 4, @P.x / z, 0.5, 0, 0, 0, 1, 0.1, 1, 0.5, @P.y / z);",
+          { "x", "cell", "nan", "fallback" } },
+    };
+    for (const Snippet& s : cases) {
+        KernelProgram program;
+        if (!compileSnippet(s.source, parameters, program)) {
+            continue;
+        }
+        const KernelGpuPlan plan = kernelGpuPlan(program, geoKernelGpuTarget());
+        ASSERT_TRUE(plan.runsOnGpu()) << s.source << ": " << plan.cpuOnlyReason;
+        const GeoKernelRunResult cpu = geoKernelRun(program, eGeoAttribClassPoint, std::span<const GeoDetail* const>(inputs), options);
+        ASSERT_EQ(KernelRunStatus::eDone, cpu.status) << s.source << ": " << cpu.error;
+        const GeoKernelGpuRunResult gpu = geoKernelRunGpu(program, plan, eGeoAttribClassPoint, std::span<const GeoDetail* const>(inputs),
+                                                          options, &runtime->runtime());
+        ASSERT_EQ(KernelRunStatus::eDone, gpu.result.status) << s.source << ": " << gpu.result.error;
+        EXPECT_TRUE(gpu.ranOnGpu) << s.source << ": " << gpu.fallback;
+        EXPECT_TRUE(gpu.fallback.empty()) << s.source << ": " << gpu.fallback;
+        expectSame(cpu.detail, gpu.result.detail, s);
+    }
+}
+
 TEST(GeoWrangleGpuTest, APlanThatStoresNothingReturnsTheInput)
 {
     std::unique_ptr<GpuParityRuntime> runtime;

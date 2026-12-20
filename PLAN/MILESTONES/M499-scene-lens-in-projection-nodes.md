@@ -36,13 +36,13 @@ CardProject25D and USDProjectUV take lens distortion from the scene (design: `PL
 
 ## Phase 499.2: USDProjectUV
 
-- [ ] M499.P2.T1 — Per-vertex lens UVs
+- [x] M499.P2.T1 — Per-vertex lens UVs
   - files: `Engine/Nodes/Scene/USDProjectUV.{h,cpp}` (camera menu knob ~:450, menu refresh ~:702-765, camera sampled ~:958-1000, render key ~:900; hold knobs `useFrameHold`/`frameHold`), `Engine/Nodes/Scene/docs/USDProjectUV.md`, `Tests/Scene/USDProjectUV_Test.cpp`
   - approach: add the lens menu. For each vertex, after the camera projection gives an undistorted aperture position, apply the distort direction and write the distorted plate UV. The lens is resolved at the node's frame (and at its hold frame when held). The tooltip carries the dense-mesh note.
   - verify: gtest: for a barrel lens, a grid's vertex UVs equal the model's forward map within 1e-6; lens None gives today's UVs.
   - size: M
 
-- [ ] M499.P2.T2 — GUI check and docs
+- [x] M499.P2.T2 — GUI check and docs
   - files: new `Tests/gui/m499_projection_lens.py`, `Engine/Nodes/Transform/docs/CardProject25D.md`
   - approach: Xvfb script: USDCamera (lens on) into CardProject25D and USDProjectUV; pick lenses; render a frame; check no errors and that the menus list the lens names.
   - verify: the script passes locally and in the remote `--gui` gate.

@@ -119,8 +119,20 @@ try:
         return None
 
     def open_panel(node):
-        root = sg.show_root_graph(app)
-        require(root is not None, "the main graph is shown")
+        # The pane switches tabs through queued events, and the solver section's renders have just
+        # run; one immediate lookup can miss the root graph that a retry finds.
+        found = []
+
+        def root_shown():
+            root = sg.show_root_graph(app)
+            if root is not None:
+                found.append(hold(root))
+            return root is not None
+
+        ok = yield ("until", root_shown, POLL_TIMEOUT_S)
+        graphs = [(w.objectName(), w.isVisible()) for w in gt.widgets_of("NodeGraph")]
+        require(ok, "the main graph is shown (graphs: %r)" % graphs)
+        root = found[-1]
         app.selectNode(node, True)
         QMetaObject.invokeMethod(root, "showSelectedNodeSettingsPanel")
         ok = yield ("until", lambda: settings_panel(node) is not None, POLL_TIMEOUT_S)
@@ -259,9 +271,6 @@ try:
         sg.connect(add, "sum", output, "force")
         check(sg.input_source(output, "force") == add.getScriptName(), "Output force reads the Add")
         check(sg.input_source(curl, "position") == context.getScriptName(), "the Curl Noise reads Input 0")
-        ok = yield ("until", lambda: "curlnoise" in str(builder.getParam("generatedCode").get()), POLL_TIMEOUT_S)
-        check(ok, "the graph generates code that calls curlnoise")
-        check(int(builder.getParam("codeErrorLine").get()) == 0, "the generated code has no error line")
         graph = yield from pg.show_builder(app, builder)
         pg.frame(graph, add)
         yield ("sleep", SETTLE_MS)
@@ -281,6 +290,12 @@ try:
         again = read_positions(FINAL_FRAME)
         check(largest_difference(again, graph_on) <= 1e-6,
               "switching the graph on again gives the first positions back (difference %r)" % largest_difference(again, graph_on))
+
+        # Read once the solver has cooked the graph: a cook refreshes the knob with the code it ran.
+        ok = yield ("until", lambda: "curlnoise" in str(builder.getParam("generatedCode").get()), POLL_TIMEOUT_S)
+        check(ok, "the graph generates code that calls curlnoise (got %r)"
+              % str(builder.getParam("generatedCode").get())[:300])
+        check(int(builder.getParam("codeErrorLine").get()) == 0, "the generated code has no error line")
 
         gt.section("panel")
         panel = yield from open_panel(builder)

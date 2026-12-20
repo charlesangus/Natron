@@ -84,3 +84,4 @@ PyroSolver becomes the core solver with a Forces microsolver input. Every per-su
 ## Decisions
 - 2026-12-19 — The M882 knob map (`.local/tmp/f35/knob-map.md`, open items listed in M882's Decisions) assigns knobs to this milestone; read it at start.
 - 2026-12-19 — From M882 - Pyro Microsolver Interface: move the speed-field computation before the microsolver slot (design call 5); M882 left it after projection to keep round-1 results unchanged.
+- 2026-12-20 — From M883 - Pyro Field Pass Split: the wind step needs the field's velocity background set on the host before GPU recording; add a host-side prepare hook to PyroMicrosolverStep (or set it when wiring wind). Steps report missing-field notes through per-step note() methods; give the base step a note channel the node can post.

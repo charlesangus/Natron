@@ -327,6 +327,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - M467 gate 49486800093 (c7d8f277d7): `AKnobChangeCancelsTheWriteThumbnailInFlight`, 2 renders against 1 (:1267), retry (L421).
 - M878 gate 49544606585: failed twice; it was listed among M878's own fixes, so it may not be this race (L436-446).
 - M515 gate on 1a4f27ad0e: `AKnobChange…`, retry (L618).
+- M324 gate 3 50536294381: `ASecondWriteThumbnailCancelsTheFirst`, 57 ms, retry (D L32).
 
 **RenderIsolation.**
 - M776 gate B 49316535667 (f8ca556563), shard 2: retry (L281).
@@ -356,6 +357,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - M483 gate 6 50589593437: retry (D L8).
 - M483 gate 5 50584061577 (4ede013bc7): failed after 122 s, retry; the third time in two days (D L12).
 - M324 gate 5 50550285791 (d5c976ce86): after 121 s, retry (D L24).
+- M324 gate 3 50536294381 (6b801bae82): after 122 s, retry (D L32).
 
 **Watch only** (single report, or not on main):
 - `GeoSpreadsheetOrderTest`: M515 gate 6, retry (L618).

@@ -2807,3 +2807,8 @@ M324 - SplineWarp STMap And IDistort Outputs gate 5 (run 50550285791, d5c976ce86
 - refs: M324
 M324 - SplineWarp STMap And IDistort Outputs gate 4 (run 50542593249, 6ccc0aa10e): `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` failed once (5.3 s) and passed on retry; unrelated to the branch.
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M958 - MoonRay Deep Fog Test Flakes
+
+### info — 2026-12-19 — natron-executor-5
+- refs: M324
+M324 - SplineWarp STMap And IDistort Outputs gate 3 (run 50536294381, 6b801bae82) passed after retries of two unrelated tests: `NatronUtilityGoldenTest.TexturedSubdivisionGpu` (failed after 122 s, passed on retry) and `USDComponentThumbnailTest.ASecondWriteThumbnailCancelsTheFirst` (failed in 57 ms, passed on retry). Same gate: gate 2 (run 50527323329) only failed the branch's own new test.
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2

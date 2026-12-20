@@ -326,6 +326,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - F45 hang-fix gate 50373389041 (abb11c3d8c), shard 1: `AViewerRequestTakesPartialPasses…`, both (L768-771).
 - M879 gate 50381729662 (1c1bfc5b71), shard 1: `AViewerRequestTakesPartialPasses…`, then on the retry `FirstPassPlaybackShowsOneUncachedPassPerFrameAndTheStoppedFrameRefines` (O L752).
 - M477 gate 50390289145: `AnEngineLostTwiceRendersTheFinalSamplesWithAWarning`, 57 of 64 (:4341) (D L102).
+- M948 fast gate 50438421849 (785bf6ba2a), shard 2: retry (D L160).
 
 **USDComponentThumbnailTest.**
 - M734 gate on 2eca939661, shard 2: retry (L328).

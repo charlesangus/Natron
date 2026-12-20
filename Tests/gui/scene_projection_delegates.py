@@ -272,6 +272,7 @@ try:
         focal = param(camera, "focalLength")
         camera_path = str(param(camera, "primPath").getValue())
         focal.set(LENS_FOCAL_LENGTH)
+        project.disconnectInput(0)
         require(project.connectInput(0, checker), "connect CheckerBoard1 to USDProject3D1's Image input")
         looking = pick_view(camera_path)
         check(looking, "the view control lists %s" % camera_path)
@@ -283,6 +284,7 @@ try:
         if not ok or plain is None:
             if looking:
                 pick_view(FREE_CAMERA)
+            project.disconnectInput(0)
             project.connectInput(0, constant)
             focal.set(FOCAL_LENGTH)
             return
@@ -327,6 +329,7 @@ try:
         camera_lens.set(False)
         if looking:
             pick_view(FREE_CAMERA)
+        project.disconnectInput(0)
         project.connectInput(0, constant)
         focal.set(FOCAL_LENGTH)
         yield ("sleep", SETTLE_MS)

@@ -218,6 +218,14 @@ private:
     // Reselects the knob's group in the 3D view.
     void selectGeoGroupInViewer();
 
+    void createNameMenuButton(QHBoxLayout* layout);
+
+    // Opens the menu of the names the knob's provider lists, filled when its reply comes.
+    void openNameMenu();
+
+    // Replaces the field with name in one undo step.
+    void pickName(const QString& name);
+
 public:
 public Q_SLOTS:
 
@@ -309,6 +317,10 @@ private:
     Button* _geoGroupMenuButton; //< if single line with a geometry group hint
     Button* _geoSelectButton; //< if single line with a geometry group hint
     GeoGroupMenu* _geoGroupMenu;
+    Button* _nameMenuButton; //< if single line with a name menu provider
+    KnobNameMenu* _nameMenu;
+    // Tells the reply of the latest opening of the name menu from those of earlier ones.
+    int _nameMenuRequest;
     Label* _label; // if label and the actual label is an icon
     QWidget* _container; //< only used when multiline is on
     QVBoxLayout* _mainLayout; //< only used when multiline is on

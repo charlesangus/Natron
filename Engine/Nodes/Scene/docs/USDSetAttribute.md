@@ -119,6 +119,15 @@ not offer, such as an array attribute that is not a primvar, leaves Value Type
 as it is. Choosing a Value Type yourself cancels a lookup still running.
 Opening a project keeps the saved type.
 
+The button beside Attribute Name opens a list of the attributes the matched
+prims know, each with its type: those authored on them, primvars included, and
+those their schema and applied API schemas define. With Primvar on, it lists
+the primvars only, by their names after `primvars:`. It is gathered the same
+way as the lookup, so a viewer must be showing the node's scene, and a payload
+the viewer has not loaded stays unloaded and adds nothing. Type in the filter
+field to narrow it; picking a name fills Attribute Name, and the lookup then
+sets Value Type. Any other name can still be typed for a new attribute.
+
 If the type differs from what the prims have:
 
 - In Replace, a schema attribute (one the prim's schema defines) must be set

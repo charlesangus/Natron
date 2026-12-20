@@ -31,11 +31,14 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <list>
+#include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -54,6 +57,7 @@
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDSetAttribute.h"
+#include "Engine/Nodes/Scene/USDSetAttributeLookup.h"
 #include "Engine/Nodes/Scene/USDWrite.h"
 #include "Engine/Project.h"
 #include "Engine/SceneLoadSet.h"
@@ -986,4 +990,99 @@ TEST_F(SetAttribute3DTest, RemoveIgnoresTheValueType)
     const PXR_NS::UsdAttribute radius = PXR_NS::UsdGeomSphere(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Large"))).GetRadiusAttr();
     ASSERT_TRUE(bool(radius));
     EXPECT_FALSE(radius.HasAuthoredValue());
+}
+
+TEST_F(SetAttribute3DTest, TheKnownAttributesAreAuthoredSchemaAndPrimvarOnesWithTheirTypes)
+{
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory();
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdPrim ball = PXR_NS::UsdGeomSphere::Define(stage, PXR_NS::SdfPath("/World/Ball")).GetPrim();
+    ASSERT_TRUE(bool(ball));
+    ASSERT_TRUE(ball.CreateAttribute(PXR_NS::TfToken("userProperties:gain"), PXR_NS::SdfValueTypeNames->Float, true).Set(2.f));
+    PXR_NS::UsdGeomPrimvar weights = PXR_NS::UsdGeomPrimvarsAPI(ball).CreatePrimvar(PXR_NS::TfToken("weights"), PXR_NS::SdfValueTypeNames->FloatArray, PXR_NS::UsdGeomTokens->vertex);
+    ASSERT_TRUE(weights.Set(PXR_NS::VtFloatArray(std::size_t(4), 1.f)));
+    ASSERT_TRUE(weights.SetIndices(PXR_NS::VtIntArray(std::size_t(4), 0)));
+    PXR_NS::UsdLuxLightAPI::Apply(ball);
+    const PXR_NS::UsdPrim other = stage->DefinePrim(PXR_NS::SdfPath("/World/Other"));
+    ASSERT_TRUE(bool(other));
+    ASSERT_TRUE(other.CreateAttribute(PXR_NS::TfToken("userProperties:gain"), PXR_NS::SdfValueTypeNames->Double, true).Set(1.));
+    ASSERT_TRUE(other.CreateAttribute(PXR_NS::TfToken("userProperties:note"), PXR_NS::SdfValueTypeNames->String, true).Set(std::string("note")));
+    const std::vector<PXR_NS::SdfPath> prims = { PXR_NS::SdfPath("/World/Ball"), PXR_NS::SdfPath("/World/Other") };
+
+    const std::vector<USDSetAttributeLookup::KnownAttribute> attributes = USDSetAttributeLookup::listKnownAttributes(stage, prims, false);
+    std::vector<std::string> names;
+    std::map<std::string, std::string> types;
+    for (const USDSetAttributeLookup::KnownAttribute& attribute : attributes) {
+        names.push_back(attribute.name);
+        types[attribute.name] = attribute.typeName;
+    }
+    EXPECT_TRUE(std::is_sorted(names.begin(), names.end()));
+    EXPECT_EQ(names.size(), types.size());
+    // Defined by the Sphere schema and its bases, none authored.
+    EXPECT_EQ("double", types["radius"]);
+    EXPECT_EQ("float3[]", types["extent"]);
+    EXPECT_EQ("color3f[]", types["primvars:displayColor"]);
+    // Defined by the applied light API schema.
+    EXPECT_EQ("float", types["inputs:intensity"]);
+    // Authored; gain keeps the type of the first prim holding it.
+    EXPECT_EQ("float", types["userProperties:gain"]);
+    EXPECT_EQ("string", types["userProperties:note"]);
+    EXPECT_EQ("float[]", types["primvars:weights"]);
+    EXPECT_EQ("int[]", types["primvars:weights:indices"]);
+
+    const std::vector<USDSetAttributeLookup::KnownAttribute> primvars = USDSetAttributeLookup::listKnownAttributes(stage, prims, true);
+    std::map<std::string, std::string> primvarTypes;
+    for (const USDSetAttributeLookup::KnownAttribute& attribute : primvars) {
+        primvarTypes[attribute.name] = attribute.typeName;
+    }
+    EXPECT_EQ(primvars.size(), primvarTypes.size());
+    EXPECT_EQ("color3f[]", primvarTypes["displayColor"]);
+    EXPECT_EQ("float[]", primvarTypes["weights"]);
+    EXPECT_EQ(0u, primvarTypes.count("weights:indices"));
+    EXPECT_EQ(0u, primvarTypes.count("primvars:weights"));
+    EXPECT_EQ(0u, primvarTypes.count("radius"));
+
+    std::vector<USDSetAttributeLookup::KnownAttribute> matched;
+    std::string error;
+    ASSERT_TRUE(USDSetAttributeLookup::listKnownAttributesForPattern(stage, "/World/Ball", false, &matched, &error)) << error;
+    bool hasRadius = false;
+    bool hasNote = false;
+    for (const USDSetAttributeLookup::KnownAttribute& attribute : matched) {
+        hasRadius = hasRadius || (attribute.name == "radius");
+        hasNote = hasNote || (attribute.name == "userProperties:note");
+    }
+    EXPECT_TRUE(hasRadius);
+    EXPECT_FALSE(hasNote);
+}
+
+TEST_F(SetAttribute3DTest, TheKnownAttributesLeaveAnUnloadedPayloadUnloaded)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string payloadPath = (tmp.path() + QLatin1String("/payload.usda")).toStdString();
+    const std::string rootPath = (tmp.path() + QLatin1String("/root.usda")).toStdString();
+    {
+        const PXR_NS::UsdStageRefPtr payload = PXR_NS::UsdStage::CreateNew(payloadPath);
+        ASSERT_TRUE(bool(payload));
+        PXR_NS::UsdPrim box = payload->DefinePrim(PXR_NS::SdfPath("/Box"));
+        ASSERT_TRUE(box.CreateAttribute(PXR_NS::TfToken("userProperties:gain"), PXR_NS::SdfValueTypeNames->Float, true).Set(2.f));
+        ASSERT_TRUE(payload->GetRootLayer()->Save());
+    }
+    {
+        const PXR_NS::UsdStageRefPtr root = PXR_NS::UsdStage::CreateNew(rootPath);
+        ASSERT_TRUE(bool(root));
+        PXR_NS::UsdPrim heavy = root->DefinePrim(PXR_NS::SdfPath("/World/Heavy"));
+        ASSERT_TRUE(heavy.GetPayloads().AddPayload(payloadPath, PXR_NS::SdfPath("/Box")));
+        ASSERT_TRUE(root->GetRootLayer()->Save());
+    }
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(rootPath, PXR_NS::UsdStage::LoadNone);
+    ASSERT_TRUE(bool(stage));
+
+    std::vector<USDSetAttributeLookup::KnownAttribute> attributes;
+    std::string error;
+    ASSERT_TRUE(USDSetAttributeLookup::listKnownAttributesForPattern(stage, "/World/Heavy", false, &attributes, &error)) << error;
+    for (const USDSetAttributeLookup::KnownAttribute& attribute : attributes) {
+        EXPECT_NE("userProperties:gain", attribute.name);
+    }
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Heavy")).IsLoaded());
 }

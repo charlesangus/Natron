@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -155,6 +156,91 @@ getCombineAmount(const SchemaKnobMapper::AttributeKnob& description,
 
     return isInt ? PXR_NS::VtValue((int)isInt->getValueAtTime(frame)) : SchemaKnobMapper::getValue(description, value, frame);
 }
+
+typedef std::function<void(const PXR_NS::UsdStageRefPtr& stage)> StageWork;
+
+/**
+ * Runs work once on a worker, with the stage of effect's input at the current frame, or a null
+ * stage when the input is gone or cannot be composed. The stage takes the load set of the viewer
+ * showing effect, since a lookup must not load payloads the user has not. False, running nothing,
+ * without an input or such a viewer. Main thread.
+ **/
+bool
+runOnInputStage(EffectInstance* effect,
+                const StageWork& work)
+{
+    EffectInstancePtr input = effect->getInput(0);
+    SceneEvaluationContext context;
+
+    if (!input || !SceneNodeAuthoring::getShowingViewerContext(effect, &context)) {
+        return false;
+    }
+    const double time = effect->getCurrentTime();
+    const EffectInstanceWPtr weakInput = input;
+    input.reset();
+
+    QtConcurrent::run([weakInput, time, context, work]() {
+        // The worker may hold the last reference to the input; it is released on the main thread.
+        SceneNodeAuthoring::EffectReleasedOnMainThread held(weakInput.lock());
+        ScenePayload scene;
+        std::string error;
+        if (!held.get() || (held.get()->evaluateScene(EffectInstance::EvaluateSceneArgs(time, ViewIdx(0), context), &scene, &error) != EffectInstance::eRenderRoIRetCodeOk) || scene.isEmpty()) {
+            work(PXR_NS::UsdStageRefPtr());
+
+            return;
+        }
+        SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(scene, context.loadSet, &error);
+        work(lease.getStage());
+    });
+
+    return true;
+}
+
+// Gathers the attribute menu of the Attribute Name for the prims pattern matches, and replies on the main thread.
+void
+listAttributesForMenu(EffectInstance* effect,
+                      const std::string& pattern,
+                      bool primvar,
+                      const KnobString::NameMenuReply& reply)
+{
+    if (!effect->getInput(0)) {
+        reply(std::vector<KnobString::NameMenuEntry>(), EffectInstance::tr("Connect a scene to list its attributes.").toStdString());
+
+        return;
+    }
+    if (PrimSelector::isBlank(pattern)) {
+        reply(std::vector<KnobString::NameMenuEntry>(), EffectInstance::tr("Set the Prim Pattern to list the attributes of the prims it matches.").toStdString());
+
+        return;
+    }
+    const bool started = runOnInputStage(effect, [reply, pattern, primvar](const PXR_NS::UsdStageRefPtr& stage) {
+        std::vector<USDSetAttributeLookup::KnownAttribute> attributes;
+        std::string unavailable;
+        if (!stage) {
+            unavailable = EffectInstance::tr("USD could not compose the input scene.").toStdString();
+        } else if (!USDSetAttributeLookup::listKnownAttributesForPattern(stage, pattern, primvar, &attributes, &unavailable)) {
+            if (unavailable.empty()) {
+                unavailable = EffectInstance::tr("The Prim Pattern does not parse.").toStdString();
+            }
+        } else if (attributes.empty()) {
+            unavailable = (primvar ? EffectInstance::tr("The prims the Prim Pattern matches have no primvars.")
+                                   : EffectInstance::tr("The Prim Pattern matches no prim with attributes."))
+                              .toStdString();
+        }
+        std::vector<KnobString::NameMenuEntry> entries;
+        entries.reserve(attributes.size());
+        for (const USDSetAttributeLookup::KnownAttribute& attribute : attributes) {
+            entries.push_back(KnobString::NameMenuEntry { attribute.name, attribute.typeName });
+        }
+        if (!qApp) {
+            return;
+        }
+        QMetaObject::invokeMethod(qApp, [reply, entries, unavailable]() { reply(entries, unavailable); }, Qt::QueuedConnection);
+    });
+    if (!started) {
+        reply(std::vector<KnobString::NameMenuEntry>(), EffectInstance::tr("View this node, or a node below it, in a viewer to list the attributes of its input.").toStdString());
+    }
+}
 } // anonymous namespace
 
 USDSetAttribute::USDSetAttribute(NodePtr node)
@@ -193,8 +279,23 @@ USDSetAttribute::initializeKnobs()
     KnobStringPtr attributeName = createKnob<KnobString>(tr("Attribute Name"));
     attributeName->setName(kUSDSetAttributeParamAttributeName);
     attributeName->setHintToolTip(tr("The attribute's name, namespaces separated by colons (userProperties:shotName). As "
-                                     "a primvar, the name after primvars:."));
+                                     "a primvar, the name after primvars:. The button beside it lists the attributes the matched prims "
+                                     "have or their schemas define."));
     attributeName->setAnimationEnabled(false);
+    {
+        NodeWPtr weakNode = getNode();
+        attributeName->setNameMenuProvider([weakNode](const KnobString::NameMenuReply& reply) {
+            NodePtr node = weakNode.lock();
+            USDSetAttribute* effect = node ? dynamic_cast<USDSetAttribute*>(node->getEffectInstance().get()) : NULL;
+            if (!effect) {
+                reply(std::vector<KnobString::NameMenuEntry>(), std::string());
+
+                return;
+            }
+            KnobBoolPtr primvarKnob = effect->_primvar.lock();
+            listAttributesForMenu(effect, effect->_primPattern.getExpression(), primvarKnob && primvarKnob->getValue(), reply);
+        });
+    }
     page->addKnob(attributeName);
     _attributeName = attributeName;
 
@@ -425,37 +526,15 @@ USDSetAttribute::startTypeLookup()
     const std::string pattern = _primPattern.getExpression();
     const std::string name = nameKnob->getValue();
     const bool primvar = primvarKnob->getValue();
-    EffectInstancePtr input = getInput(0);
-    if (!input || PrimSelector::isBlank(pattern) || name.empty()) {
+    if (PrimSelector::isBlank(pattern) || name.empty()) {
         return;
     }
-    // Without a showing viewer there is no load set the user chose, and the lookup must not load payloads on its own.
-    SceneEvaluationContext context;
-    if (!SceneNodeAuthoring::getShowingViewerContext(this, &context)) {
-        return;
-    }
-    const double time = getCurrentTime();
     NodeWPtr weakNode = getNode();
-    const EffectInstanceWPtr weakInput = input;
-    input.reset();
-
-    QtConcurrent::run([weakInput, weakNode, generation, pattern, name, primvar, time, context]() {
+    (void)runOnInputStage(this, [weakNode, generation, pattern, name, primvar](const PXR_NS::UsdStageRefPtr& stage) {
         USDSetAttributeLookup::Result result;
-        {
-            // The worker may hold the last reference to the input; it is released on the main thread.
-            SceneNodeAuthoring::EffectReleasedOnMainThread held(weakInput.lock());
-            if (!held.get()) {
-                return;
-            }
-            ScenePayload scene;
-            std::string error;
-            if ((held.get()->evaluateScene(EvaluateSceneArgs(time, ViewIdx(0), context), &scene, &error) != eRenderRoIRetCodeOk) || scene.isEmpty()) {
-                return;
-            }
-            SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(scene, context.loadSet, &error);
-            if (!USDSetAttributeLookup::lookupExistingAttribute(lease.getStage(), pattern, name, primvar, &result, &error)) {
-                return;
-            }
+        std::string error;
+        if (!USDSetAttributeLookup::lookupExistingAttribute(stage, pattern, name, primvar, &result, &error)) {
+            return;
         }
         if (!result.found || result.unsupported || !qApp) {
             return;

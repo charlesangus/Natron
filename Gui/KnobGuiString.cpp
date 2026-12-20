@@ -79,6 +79,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/GuiDefines.h"
 #include "Gui/GuiMacros.h"
+#include "Gui/KnobNameMenu.h"
 #include "Gui/KnobUndoCommand.h"
 #include "Gui/KnobWidgetDnD.h"
 #include "Gui/Label.h"
@@ -422,6 +423,9 @@ KnobGuiString::KnobGuiString(KnobIPtr knob,
     , _geoGroupMenuButton(0)
     , _geoSelectButton(0)
     , _geoGroupMenu(0)
+    , _nameMenuButton(0)
+    , _nameMenu(0)
+    , _nameMenuRequest(0)
     , _label(0)
     , _container(0)
     , _mainLayout(0)
@@ -612,6 +616,9 @@ KnobGuiString::createWidget(QHBoxLayout* layout)
         if (knob->hasGeoGroupHint()) {
             createGeoGroupButtons(layout);
         }
+        if (knob->getNameMenuProvider()) {
+            createNameMenuButton(layout);
+        }
 
         ///set the copy/link actions in the right click menu
         enableRightClickMenu(_lineEdit, 0);
@@ -648,6 +655,9 @@ KnobGuiString::removeSpecificGui()
     }
     if (_geoSelectButton) {
         _geoSelectButton->deleteLater();
+    }
+    if (_nameMenuButton) {
+        _nameMenuButton->deleteLater();
     }
     if (_container) {
         _container->deleteLater();
@@ -861,6 +871,62 @@ KnobGuiString::selectGeoGroupInViewer()
     ViewerTab* viewer = SceneSelectionActions::selectionViewer(gui);
     if (!node || !viewer || !viewer->reselectGroupOf(node)) {
         SceneSelectionActions::showHint(gui, tr("Select in Viewer: no viewer is open."));
+    }
+}
+
+void
+KnobGuiString::createNameMenuButton(QHBoxLayout* layout)
+{
+    _nameMenuButton = new Button(layout->parentWidget());
+    _nameMenuButton->setObjectName(QString::fromUtf8("knobNameMenu"));
+    _nameMenuButton->setFixedSize(NATRON_MEDIUM_BUTTON_SIZE, NATRON_MEDIUM_BUTTON_SIZE);
+    _nameMenuButton->setIconSize(QSize(TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE), TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE)));
+    _nameMenuButton->setIcon(ThemedIcon::icon(QString::fromUtf8(NATRON_ICONS_PATH "lucide/chevron-down.svg"), TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE)));
+    _nameMenuButton->setToolTip(tr("Lists the names known for this field. Picking one replaces the field's text; any other name can still be typed."));
+    _nameMenuButton->setFocusPolicy(Qt::NoFocus);
+    _nameMenu = new KnobNameMenu(_nameMenuButton);
+    QPointer<KnobGuiString> self(this);
+    _nameMenu->setPickFunction([self](const QString& name) {
+        if (self) {
+            self->pickName(name);
+        }
+    });
+    QObject::connect(_nameMenuButton, &QAbstractButton::clicked, this, [this]() { openNameMenu(); });
+    layout->addWidget(_nameMenuButton);
+}
+
+void
+KnobGuiString::openNameMenu()
+{
+    KnobStringPtr knob = _knob.lock();
+
+    if (!knob || !_nameMenu || !_nameMenuButton || !knob->getNameMenuProvider()) {
+        return;
+    }
+    const int request = ++_nameMenuRequest;
+    QPointer<KnobGuiString> self(this);
+    _nameMenu->setListing();
+    _nameMenu->popup(_nameMenuButton->mapToGlobal(QPoint(0, _nameMenuButton->height())));
+    knob->getNameMenuProvider()([self, request](const std::vector<KnobString::NameMenuEntry>& entries, const std::string& unavailable) {
+        if (!self || !self->_nameMenu || (self->_nameMenuRequest != request)) {
+            return;
+        }
+        self->_nameMenu->setEntries(entries, QString::fromStdString(unavailable));
+    });
+}
+
+void
+KnobGuiString::pickName(const QString& name)
+{
+    KnobStringPtr knob = _knob.lock();
+
+    if (!knob || name.isEmpty() || !knob->isEnabled(0) || knob->isSlave(0) || !knob->getExpression(0).empty()) {
+        return;
+    }
+    const std::string oldText = knob->getValue(0);
+    const std::string newText = name.toStdString();
+    if (oldText != newText) {
+        pushUndoCommand(new KnobUndoCommand<std::string>(shared_from_this(), oldText, newText));
     }
 }
 

@@ -193,6 +193,7 @@ class KnobGuiTable;
 class KnobGuiWidgets;
 class KnobHolder;
 class KnobItemsTableGui;
+class KnobNameMenu;
 class KnobPageGui;
 class KnobWidgetDnD;
 class KnobsHolderAnimBase;

@@ -7,8 +7,11 @@ Graph: USDEditPrim (Define, schema Sphere, /ball) -> USDSetAttribute, with a Vie
  4. A missing attribute in Mode Add fails with a message naming it while Ignore Missing is off, and
     raises no error once it is on.
  5. Mode and Ignore Missing survive saving and reopening the project.
+Before these, the Attribute Name's picker (knobNameMenu) lists the Sphere's attributes with their
+types; picking radius fills the name, and the type lookup then sets Value Type to double.
 
-Screenshots: usd-setattribute-modes-add.png (the node's knob page in Add mode).
+Screenshots: usd-setattribute-picker.png (the open picker over the knob page),
+usd-setattribute-modes-add.png (the node's knob page in Add mode).
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/usd_setattribute_modes.py
 """
@@ -29,7 +32,7 @@ FALLBACK_RADIUS = 1.0
 try:
     from PySide6.QtCore import QMetaObject, QRect
     from PySide6.QtGui import QGuiApplication
-    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit
+    from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QLineEdit, QMenu
 
     import guitest as gt
     from guitest import check, plugin_problem, report, require, run
@@ -104,6 +107,51 @@ try:
         else:
             report("NOTE could not save screenshot " + path)
 
+    def picker_button(node):
+        panel = panel_of(node)
+        if panel is None:
+            return None
+        for w in panel.findChildren(QAbstractButton, "knobNameMenu"):
+            try:
+                if w.isVisible():
+                    return w
+            except RuntimeError:
+                continue
+        return None
+
+    def picker_menu():
+        for w in QApplication.allWidgets():
+            try:
+                if isinstance(w, QMenu) and w.objectName() == "knobNameMenuPopup" and w.isVisible():
+                    return w
+            except RuntimeError:
+                continue
+        return None
+
+    def picker_entry(name):
+        menu = picker_menu()
+        if menu is None:
+            return None
+        for a in menu.actions():
+            if a.objectName() == "knobNameMenuEntry" and a.data() == name:
+                return a
+        return None
+
+    def picker_shot(name, node):
+        QApplication.processEvents()
+        panel, menu = panel_of(node), picker_menu()
+        if panel is None or menu is None:
+            report("NOTE could not find the panel or the picker for " + name)
+            return
+        screen = QGuiApplication.primaryScreen().grabWindow(0)
+        rect = QRect(panel.mapToGlobal(panel.rect().topLeft()), panel.size()).united(menu.geometry())
+        rect = rect.intersected(QRect(0, 0, screen.width(), screen.height()))
+        path = os.path.join(gt.OUT, name)
+        if screen.copy(rect).save(path):
+            report("SHOT " + path)
+        else:
+            report("NOTE could not save screenshot " + path)
+
     def steps():
         viewer = app.getNode("Viewer1")
         if viewer is None:
@@ -124,6 +172,27 @@ try:
         require(ok, "the defined Sphere reads its fallback radius (got %r)" % (radius_of(define),))
 
         param(set_attr, "primPattern").setValue(SPHERE_PRIM)
+
+        gt.section("picker")
+        require(selected(set_attr, "valueType") == "float", "Value Type starts at float (got %r)" % (selected(set_attr, "valueType"),))
+        yield from open_panel(set_attr)
+        require(picker_button(set_attr) is not None, "the Attribute Name field has a picker button")
+        picker_button(set_attr).click()
+        ok = yield ("until", lambda: picker_entry("radius") is not None, POLL_TIMEOUT_S)
+        require(ok, "the picker lists radius (%r)"
+                % ([a.text() for a in picker_menu().actions()] if picker_menu() is not None else None,))
+        check(picker_entry("radius").text() == "radius  (double)", "radius shows its type (got %r)" % (picker_entry("radius").text(),))
+        check(picker_entry("primvars:displayColor") is not None, "the picker lists the schema's primvars:displayColor")
+        picker_shot("usd-setattribute-picker.png", set_attr)
+        picker_entry("radius").trigger()
+        picker_menu_open = picker_menu()
+        if picker_menu_open is not None:
+            picker_menu_open.close()
+        ok = yield ("until", lambda: param(set_attr, "attributeName").getValue() == "radius", POLL_TIMEOUT_S)
+        check(ok, "picking radius fills Attribute Name (got %r)" % (param(set_attr, "attributeName").getValue(),))
+        ok = yield ("until", lambda: selected(set_attr, "valueType") == "double", POLL_TIMEOUT_S)
+        check(ok, "picking radius sets Value Type to double (got %r)" % (selected(set_attr, "valueType"),))
+
         param(set_attr, "attributeName").setValue("radius")
         require(set_choice(param(set_attr, "valueType"), "double"), "Value Type lists double")
         yield ("sleep", SETTLE_MS)

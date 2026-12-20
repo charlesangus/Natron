@@ -51,6 +51,10 @@
 
 NATRON_NAMESPACE_ENTER
 
+namespace SceneLensMapBake {
+struct Request;
+}
+
 // What a live texture that exists but cannot be served shows in every renderer, bright so that it is
 // seen: linear RGBA.
 constexpr float kLiveTextureMissingColour[4] = { 1.f, 0.f, 1.f, 1.f };
@@ -162,12 +166,27 @@ struct LiveTextureWindow {
                         double translation[2]) const;
 };
 
+// One undistort map of a lens-map live texture, and the frame from which it is authored.
+struct LiveTextureLensMap {
+    double frame = 0.;
+    std::shared_ptr<const SceneLensMapBake::Request> request;
+};
+
 /**
  * @brief An image input a scene layer authors as a natron:// texture: which node's image, at
  * which frames, under which URI. Recorded in the layer's payload entry, so consumers find what
  * they must render before Hydra reads the stage, without traversing it.
+ *
+ * A lens-map source is baked from a lens model (SceneLensMapBake) instead of rendered from a node:
+ * it has no node, and lensMaps holds its maps.
  **/
 struct LiveTextureSource {
+    enum KindEnum {
+        eKindImage = 0,
+        eKindLensMap
+    };
+
+    KindEnum kind = eKindImage;
     NodeWPtr node;
     // The node whose layer authors the texture, which warns when it cannot be rendered.
     NodeWPtr consumer;
@@ -187,6 +206,12 @@ struct LiveTextureSource {
     // Filled by SceneNodeAuthoring::recordLiveTexture: one window per frame from firstFrame when
     // varying, else one. A texture is rendered over the window its layer authored coordinates for.
     std::vector<LiveTextureWindow> windows;
+    // A lens map's maps by ascending frame. At a frame the map is the last one at or before it,
+    // the first before them all, as USD holds an asset path's samples.
+    std::vector<LiveTextureLensMap> lensMaps;
+
+    // The lens map at frame, null for an image or a lens map without maps.
+    const SceneLensMapBake::Request* getLensMap(double frame) const;
 
     // The frame whose image the texture shows at frame: USD holds the sample at or before it.
     double getSourceFrame(double frame) const;

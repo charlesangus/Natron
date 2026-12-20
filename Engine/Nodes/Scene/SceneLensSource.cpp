@@ -112,77 +112,79 @@ namespace {
 
         return frame;
     } // conformedAperture
+} // namespace
 
-    void
-    resolveOnStage(const PXR_NS::UsdStageRefPtr& stage,
-                   const std::string& cameraPath,
-                   const std::string& lensId,
-                   PXR_NS::UsdTimeCode time,
-                   const LensModels::Frame& format,
-                   int fitMode,
-                   Resolved* resolved)
-    {
-        *resolved = Resolved();
-        std::string path = cameraPath;
-        if (path.empty()) {
-            const std::vector<PXR_NS::SdfPath> cameras = HydraRender::cameraPaths(stage);
-            if (cameras.empty()) {
-                passThrough("There is no camera to read a lens from.", resolved);
-
-                return;
-            }
-            path = cameras.front().GetString();
-        }
-        if (!PXR_NS::SdfPath::IsValidPathString(path) || !PXR_NS::SdfPath(path).IsAbsoluteRootOrPrimPath()) {
-            passThrough("\"" + path + "\" is not a valid camera path.", resolved);
+void
+resolveOnStage(const PXR_NS::UsdStageRefPtr& stage,
+               const std::string& cameraPath,
+               const std::string& lensId,
+               PXR_NS::UsdTimeCode time,
+               const LensModels::Frame& format,
+               int fitMode,
+               Resolved* resolved)
+{
+    *resolved = Resolved();
+    std::string path = cameraPath;
+    if (path.empty()) {
+        const std::vector<PXR_NS::SdfPath> cameras = HydraRender::cameraPaths(stage);
+        if (cameras.empty()) {
+            passThrough("There is no camera to read a lens from.", resolved);
 
             return;
         }
-        const PXR_NS::SdfPath camera(path);
-        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(camera);
-        if (!prim || !prim.IsA<PXR_NS::UsdGeomCamera>()) {
-            passThrough("There is no camera at " + path + ".", resolved);
+        path = cameras.front().GetString();
+    }
+    if (!PXR_NS::SdfPath::IsValidPathString(path) || !PXR_NS::SdfPath(path).IsAbsoluteRootOrPrimPath()) {
+        passThrough("\"" + path + "\" is not a valid camera path.", resolved);
 
-            return;
+        return;
+    }
+    const PXR_NS::SdfPath camera(path);
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(camera);
+    if (!prim || !prim.IsA<PXR_NS::UsdGeomCamera>()) {
+        passThrough("There is no camera at " + path + ".", resolved);
+
+        return;
+    }
+
+    const SceneLens::LensChoice choice = SceneLens::choiceFromId(lensId);
+    SceneLens::LensSample sample;
+    std::string warning;
+    std::string error;
+    if (!SceneLens::resolve(stage, camera, choice, time, &sample, &warning, &error)) {
+        fail(error.empty() ? std::string("The lens could not be read.") : error, resolved);
+
+        return;
+    }
+    if (!sample.active) {
+        if (!warning.empty()) {
+            passThrough(warning, resolved);
+        } else if (choice.kind == SceneLens::LensChoice::eKindNone) {
+            passThrough("The Lens is None.", resolved);
+        } else if (!sample.lens.IsEmpty()) {
+            passThrough("The lens " + sample.lens.GetString() + " has no model.", resolved);
+        } else {
+            passThrough("The camera " + path + " has no lens.", resolved);
         }
 
-        const SceneLens::LensChoice choice = SceneLens::choiceFromId(lensId);
-        SceneLens::LensSample sample;
-        std::string warning;
-        std::string error;
-        if (!SceneLens::resolve(stage, camera, choice, time, &sample, &warning, &error)) {
-            fail(error.empty() ? std::string("The lens could not be read.") : error, resolved);
+        return;
+    }
 
-            return;
-        }
-        if (!sample.active) {
-            if (!warning.empty()) {
-                passThrough(warning, resolved);
-            } else if (choice.kind == SceneLens::LensChoice::eKindNone) {
-                passThrough("The Lens is None.", resolved);
-            } else if (!sample.lens.IsEmpty()) {
-                passThrough("The lens " + sample.lens.GetString() + " has no model.", resolved);
-            } else {
-                passThrough("The camera " + path + " has no lens.", resolved);
-            }
+    const PXR_NS::UsdGeomCamera geomCamera(prim);
+    const LensModels::Frame frame = (fitMode < 0) ? format : conformedAperture(geomCamera, time, format, fitMode);
+    SceneLens::ParamValues params;
+    if (!SceneLens::buildModel(sample, geomCamera, time, frame, &resolved->model, &error, &params)) {
+        fail(error.empty() ? std::string("The lens could not be read.") : error, resolved);
 
-            return;
-        }
+        return;
+    }
+    resolved->status = Resolved::eStatusModel;
+    resolved->type = sample.model;
+    resolved->params = params;
+    resolved->message = warning;
+} // resolveOnStage
 
-        const PXR_NS::UsdGeomCamera geomCamera(prim);
-        const LensModels::Frame frame = (fitMode < 0) ? format : conformedAperture(geomCamera, time, format, fitMode);
-        SceneLens::ParamValues params;
-        if (!SceneLens::buildModel(sample, geomCamera, time, frame, &resolved->model, &error, &params)) {
-            fail(error.empty() ? std::string("The lens could not be read.") : error, resolved);
-
-            return;
-        }
-        resolved->status = Resolved::eStatusModel;
-        resolved->type = sample.model;
-        resolved->params = params;
-        resolved->message = warning;
-    } // resolveOnStage
-
+namespace {
     std::string
     formatDouble(double value)
     {

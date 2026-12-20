@@ -96,6 +96,20 @@ Controls:
   USDRender.
 - Use Frame Hold, Frame Hold: project through the camera as it is at Frame Hold on
   every frame. The image still plays.
+- Lens: the lens the projection follows. Default is the camera's own lens, the
+  one the camera's Lens Name names; the menu also lists the camera's other lenses by
+  name. None projects through the ideal camera, with no distortion. With a lens the
+  projection is the plate as a camera with that lens saw it: points of the scene fall
+  where the lens put them on the plate, and where the lens has no position for a point,
+  or puts it beyond the plate, the surface shows what lies outside the plate. A camera
+  without a lens distortion projects as None does. With Use Frame Hold on, the lens is
+  taken at Frame Hold, as the camera is. When the camera comes from downstream, the
+  lens is found on the camera there. The lens is baked internally into an undistort map
+  per lens sample, at the image's format and the overscan the lens needs, so a lens
+  that does not change is baked once and a lens animated over time is baked once per
+  frame, without Use Frame Hold. A baked export (USDWrite's Export Live Textures) writes
+  the map beside the other live textures, and a projection baked to UVs carries the lens
+  in its UVs.
 
 There is no occlusion: the image falls on every face in the frustum, hidden ones
 included. Without an Image input the projection is black, with a warning. If the

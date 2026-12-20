@@ -2897,6 +2897,15 @@ TEST_F(USDRenderMoonRayProjectionTest, Project3DMatchesStormsPlate)
     }
 }
 
+// Through a barrel lens the card shows the plate LensDistortion undistorts, as Storm does.
+TEST_F(USDRenderMoonRayProjectionTest, Project3DUndoesTheLens)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    expectALensUndoesTheDistortion(kStormMaxToleranceMoonRay);
+}
+
 // The plate's alpha is the card's opacity over what is behind it, its colour straight.
 TEST_F(USDRenderMoonRayProjectionTest, AHalfAlphaPlateBlendsOverTheBackground)
 {

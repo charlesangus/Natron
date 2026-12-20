@@ -54,6 +54,7 @@
 #include "Engine/Nodes/Scene/LiveTextureOiio/LiveTextureFile.h"
 #include "Engine/Nodes/Scene/LiveTextureSharedMemory.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
+#include "Engine/Nodes/Scene/SceneLensMapBake.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/RectI.h"
 
@@ -417,9 +418,34 @@ LiveTextureBuffer::parse(const char* bytes,
     return true;
 }
 
+static std::size_t
+lensMapIndex(const std::vector<LiveTextureLensMap>& lensMaps,
+             double frame)
+{
+    std::size_t index = 0;
+    while ((index + 1 < lensMaps.size()) && (lensMaps[index + 1].frame <= frame)) {
+        ++index;
+    }
+
+    return index;
+}
+
+const SceneLensMapBake::Request*
+LiveTextureSource::getLensMap(double frame) const
+{
+    if ((kind != eKindLensMap) || lensMaps.empty()) {
+        return nullptr;
+    }
+
+    return lensMaps[lensMapIndex(lensMaps, frame)].request.get();
+}
+
 double
 LiveTextureSource::getSourceFrame(double frame) const
 {
+    if (kind == eKindLensMap) {
+        return lensMaps.empty() ? frame : lensMaps[lensMapIndex(lensMaps, frame)].frame;
+    }
     const double first = std::ceil(firstFrame);
     const double last = std::max(first, std::floor(lastFrame));
 
@@ -429,6 +455,11 @@ LiveTextureSource::getSourceFrame(double frame) const
 std::string
 LiveTextureSource::getUri(double frame) const
 {
+    if (kind == eKindLensMap) {
+        const SceneLensMapBake::Request* request = getLensMap(frame);
+
+        return request ? SceneLensMapBake::getUri(*request) : std::string();
+    }
     if (!varying) {
         return makeUri(nodeName, layer, contentHash);
     }
@@ -442,6 +473,11 @@ LiveTextureSource::getUri(double frame) const
 LiveTextureWindow
 LiveTextureSource::getWindow(double frame) const
 {
+    if (kind == eKindLensMap) {
+        const SceneLensMapBake::Request* request = getLensMap(frame);
+
+        return request ? request->window : LiveTextureWindow();
+    }
     const double index = varying ? getSourceFrame(frame) - std::ceil(firstFrame) : 0.;
 
     if ((index < 0.) || (index >= (double)windows.size())) {
@@ -1024,7 +1060,16 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
                     try {
                         const utilityProfile::Span timed("live_texture_render", [&source]() { return source.nodeName; });
 
-                        running->buffer = renderSource(source, sourceFrame, kLiveTextureView, running->abortInfo, &running->failure);
+                        if (source.kind == LiveTextureSource::eKindLensMap) {
+                            const SceneLensMapBake::Request* request = source.getLensMap(sourceFrame);
+                            const AbortableRenderInfoPtr abortInfo = running->abortInfo;
+                            running->buffer = request ? SceneLensMapBake::bake(*request, [abortInfo]() { return abortInfo->isAborted(); }, &running->failure) : LiveTextureBufferConstPtr();
+                            if (!request) {
+                                running->failure = "the lens has no map at this frame";
+                            }
+                        } else {
+                            running->buffer = renderSource(source, sourceFrame, kLiveTextureView, running->abortInfo, &running->failure);
+                        }
                     } catch (const std::exception& e) {
                         running->buffer.reset();
                         running->failure = e.what();

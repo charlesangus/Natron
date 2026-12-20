@@ -84,6 +84,12 @@ SceneQueryPool::Lease::getUnresolvedProjections() const
     return _stage ? _stage->getUnresolvedProjections() : std::vector<SceneProjectionCameras::Unresolved>();
 }
 
+LiveTextureSourceList
+SceneQueryPool::Lease::getProjectionLensMaps() const
+{
+    return _stage ? _stage->getProjectionLensMaps() : LiveTextureSourceList();
+}
+
 U64
 SceneQueryPool::Lease::getLoadEditCount() const
 {

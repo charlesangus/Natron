@@ -28,6 +28,10 @@
 #include <pxr/usd/usd/primRange.h>
 
 #include "Engine/ContentHasher.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/SceneLens.h"
+#include "Engine/Nodes/Scene/SceneLensMapBake.h"
+#include "Engine/Nodes/Scene/SceneLensSource.h"
 #include "Engine/Nodes/Scene/USDProject3D.h"
 
 NATRON_NAMESPACE_ENTER
@@ -65,6 +69,11 @@ namespace {
         std::vector<PXR_NS::UsdTimeCode> times;
         std::vector<PXR_NS::GfMatrix4d> worldToProjector;
         std::vector<PXR_NS::GfVec4f> origin;
+        // The lens's undistort maps, empty without a lens; lensTimes empty for one map, authored as
+        // the default.
+        std::vector<PXR_NS::UsdTimeCode> lensTimes;
+        std::vector<SceneLensMapBake::Request> lensMaps;
+        std::vector<std::string> lensMapUris;
     };
 
     template <typename T>
@@ -111,9 +120,122 @@ namespace {
                 layer->SetTimeSample(attribute->GetPath(), projection.times[i].GetValue(), samples[i][v].value);
             }
         }
+        if (projection.lensMaps.empty()) {
+            return true;
+        }
+        std::vector<PXR_NS::SdfAttributeSpecHandle> files;
+        for (const PXR_NS::TfToken& name : lensMapTextures()) {
+            const PXR_NS::SdfPrimSpecHandle texture = PXR_NS::SdfCreatePrimInLayer(layer, material.AppendChild(name));
+            const PXR_NS::SdfAttributeSpecHandle file = texture ? PXR_NS::SdfAttributeSpec::New(texture, "inputs:file", PXR_NS::SdfValueTypeNames->Asset) : PXR_NS::SdfAttributeSpecHandle();
+            if (!file) {
+                return false;
+            }
+            files.push_back(file);
+        }
+        std::vector<std::vector<ShaderValue>> lensSamples;
+        for (const SceneLensMapBake::Request& request : projection.lensMaps) {
+            double scale[2];
+            double translation[2];
+            request.window.getUvTransform(scale, translation);
+            lensSamples.push_back(lensMapValues(PXR_NS::GfVec4f((float)scale[0], (float)scale[1], (float)translation[0], (float)translation[1]), true));
+        }
+        std::vector<PXR_NS::SdfAttributeSpecHandle> lensInputs;
+        for (const ShaderValue& value : lensSamples.front()) {
+            const PXR_NS::SdfPrimSpecHandle owner = PXR_NS::SdfCreatePrimInLayer(layer, material.AppendChild(value.shader));
+            const PXR_NS::SdfAttributeSpecHandle attribute = owner ? PXR_NS::SdfAttributeSpec::New(owner, "inputs:" + value.input.GetString(), value.type) : PXR_NS::SdfAttributeSpecHandle();
+            if (!attribute) {
+                return false;
+            }
+            lensInputs.push_back(attribute);
+        }
+        for (std::size_t i = 0; i < projection.lensMaps.size(); ++i) {
+            const PXR_NS::VtValue uri(PXR_NS::SdfAssetPath(projection.lensMapUris[i]));
+            for (const PXR_NS::SdfAttributeSpecHandle& file : files) {
+                if (projection.lensTimes.empty()) {
+                    if (!file->SetDefaultValue(uri)) {
+                        return false;
+                    }
+                } else {
+                    layer->SetTimeSample(file->GetPath(), projection.lensTimes[i].GetValue(), uri);
+                }
+            }
+            for (std::size_t v = 0; v < lensInputs.size(); ++v) {
+                if (projection.lensTimes.empty()) {
+                    if (!lensInputs[v]->SetDefaultValue(lensSamples[i][v].value)) {
+                        return false;
+                    }
+                } else {
+                    layer->SetTimeSample(lensInputs[v]->GetPath(), projection.lensTimes[i].GetValue(), lensSamples[i][v].value);
+                }
+            }
+        }
 
         return true;
     }
+
+    /**
+     * @brief The undistort maps of the lens the shader prim's kUSDProject3DAttrLens names on camera,
+     * read at times (one map when it does not vary); none when the lens is None or passes the
+     * image through, or the plate's format is not recorded. False, with *error set, when the lens
+     * cannot be resolved or its map cannot be made.
+     **/
+    bool
+    resolveLensMaps(const PXR_NS::UsdStageRefPtr& stage,
+                    const PXR_NS::UsdPrim& prim,
+                    const std::string& camera,
+                    int fitMode,
+                    const std::vector<PXR_NS::UsdTimeCode>& times,
+                    Projection* projection,
+                    std::string* error)
+    {
+        const PXR_NS::TfToken lensId = getValue<PXR_NS::TfToken>(prim, kUSDProject3DAttrLens, PXR_NS::TfToken());
+        const PXR_NS::GfVec4i bounds = getValue<PXR_NS::GfVec4i>(prim, kUSDProject3DAttrLensFormat, PXR_NS::GfVec4i(0));
+        const double par = getValue<double>(prim, kUSDProject3DAttrLensPixelAspect, 1.);
+        const RectI format(bounds[0], bounds[1], bounds[2], bounds[3]);
+        if (lensId.IsEmpty() || (lensId.GetString() == SceneLensSource::noneLensId()) || format.isNull() || !(par > 0.)) {
+            return true;
+        }
+        const LensModels::Frame frame = { (double)format.x1, (double)format.y1, (double)format.x2, (double)format.y2, par };
+        bool varies = false;
+        for (const PXR_NS::UsdTimeCode& time : times) {
+            SceneLensSource::Resolved resolved;
+            SceneLensSource::resolveOnStage(stage, camera, lensId.GetString(), time, frame, fitMode, &resolved);
+            if (resolved.status == SceneLensSource::Resolved::eStatusError) {
+                *error = resolved.message;
+                projection->lensMaps.clear();
+                projection->lensMapUris.clear();
+
+                return false;
+            }
+            // A lens's model and whether the camera has one never animate.
+            if (resolved.status != SceneLensSource::Resolved::eStatusModel) {
+                break;
+            }
+            SceneLensMapBake::Request request;
+            if (!SceneLensMapBake::makeRequest(resolved.model, format, par, &request, error)) {
+                projection->lensMaps.clear();
+                projection->lensMapUris.clear();
+
+                return false;
+            }
+            const std::string uri = SceneLensMapBake::getUri(request);
+            varies = varies || (!projection->lensMapUris.empty() && (uri != projection->lensMapUris.front()));
+            projection->lensMaps.push_back(request);
+            projection->lensMapUris.push_back(uri);
+        }
+        if (projection->lensMaps.size() != times.size()) {
+            projection->lensMaps.clear();
+            projection->lensMapUris.clear();
+        } else if (varies) {
+            projection->lensTimes = times;
+        } else {
+            projection->lensMaps.resize(1);
+            projection->lensMapUris.resize(1);
+        }
+
+        return true;
+    }
+
 } // anonymous namespace
 
 std::string
@@ -192,6 +314,39 @@ plateValues(const PXR_NS::GfVec4f& plateTransform)
         { PXR_NS::TfToken(kSceneProjectionMoonRayPlateScale), PXR_NS::TfToken("op2"), PXR_NS::SdfValueTypeNames->Color3f, PXR_NS::VtValue(PXR_NS::GfVec3f(plateTransform[0], plateTransform[1], 0.f)) },
         { PXR_NS::TfToken(kSceneProjectionMoonRayPlateOffset), PXR_NS::TfToken("op2"), PXR_NS::SdfValueTypeNames->Color3f, PXR_NS::VtValue(PXR_NS::GfVec3f(plateTransform[2], plateTransform[3], 0.f)) },
     };
+}
+
+std::vector<ShaderValue>
+lensMapValues(const PXR_NS::GfVec4f& lensMapTransform,
+              bool enabled)
+{
+    const float f = enabled ? 1.f : 0.f;
+    const PXR_NS::TfToken surface(kUSDProject3DShaderName);
+    const PXR_NS::TfToken window(kSceneProjectionCyclesLensMapTransform);
+    const PXR_NS::TfToken valid(kSceneProjectionCyclesLensMapValid);
+    const PXR_NS::GfVec3f scale(lensMapTransform[0], lensMapTransform[1], 0.f);
+    const PXR_NS::GfVec3f offset(lensMapTransform[2], lensMapTransform[3], 0.f);
+
+    return {
+        { surface, PXR_NS::TfToken(kUSDProject3DInputLensMapTransform), PXR_NS::SdfValueTypeNames->Float4, PXR_NS::VtValue(lensMapTransform) },
+        { surface, PXR_NS::TfToken(kUSDProject3DInputHasLensMap), PXR_NS::SdfValueTypeNames->Int, PXR_NS::VtValue(enabled ? 1 : 0) },
+        { window, PXR_NS::TfToken("vector2"), PXR_NS::SdfValueTypeNames->Vector3f, PXR_NS::VtValue(scale) },
+        { window, PXR_NS::TfToken("vector3"), PXR_NS::SdfValueTypeNames->Vector3f, PXR_NS::VtValue(offset) },
+        { PXR_NS::TfToken(kSceneProjectionCyclesLensMapSelect), PXR_NS::TfToken("vector2"), PXR_NS::SdfValueTypeNames->Vector3f, PXR_NS::VtValue(PXR_NS::GfVec3f(f, f, 0.f)) },
+        { valid, PXR_NS::TfToken("value2"), PXR_NS::SdfValueTypeNames->Float, PXR_NS::VtValue(f) },
+        { valid, PXR_NS::TfToken("value3"), PXR_NS::SdfValueTypeNames->Float, PXR_NS::VtValue(1.f - f) },
+        { PXR_NS::TfToken(kSceneProjectionMoonRayLensMapScale), PXR_NS::TfToken("op2"), PXR_NS::SdfValueTypeNames->Color3f, PXR_NS::VtValue(scale) },
+        { PXR_NS::TfToken(kSceneProjectionMoonRayLensMapOffset), PXR_NS::TfToken("op2"), PXR_NS::SdfValueTypeNames->Color3f, PXR_NS::VtValue(offset) },
+        { PXR_NS::TfToken(kSceneProjectionMoonRayLensMapSelect), PXR_NS::TfToken("op2"), PXR_NS::SdfValueTypeNames->Color3f, PXR_NS::VtValue(PXR_NS::GfVec3f(f, f, 0.f)) },
+        { PXR_NS::TfToken(kSceneProjectionMoonRayLensMapUse), PXR_NS::TfToken("op2"), PXR_NS::SdfValueTypeNames->Color3f, PXR_NS::VtValue(PXR_NS::GfVec3f(f)) },
+        { PXR_NS::TfToken(kSceneProjectionMoonRayLensMapValid), PXR_NS::TfToken("op2"), PXR_NS::SdfValueTypeNames->Color3f, PXR_NS::VtValue(PXR_NS::GfVec3f(1.f - f)) },
+    };
+}
+
+std::vector<PXR_NS::TfToken>
+lensMapTextures()
+{
+    return { PXR_NS::TfToken(kUSDProject3DLensMapTextureName), PXR_NS::TfToken(kSceneProjectionCyclesLensMapTexture), PXR_NS::TfToken(kSceneProjectionMoonRayLensMapTexture) };
 }
 
 std::string
@@ -290,6 +445,7 @@ U64
 resolve(const PXR_NS::UsdStageRefPtr& stage,
         const PXR_NS::SdfLayerRefPtr& layer,
         std::vector<Unresolved>* unresolved,
+        LiveTextureSourceList* lensMaps,
         U64 skipIfDigest)
 {
     if (!stage || !layer) {
@@ -308,7 +464,7 @@ resolve(const PXR_NS::UsdStageRefPtr& stage,
         const PXR_NS::UsdGeomCamera usdCamera = cameraPath.IsAbsolutePath() ? PXR_NS::UsdGeomCamera(stage->GetPrimAtPath(cameraPath)) : PXR_NS::UsdGeomCamera();
         if (!usdCamera) {
             if (unresolved) {
-                unresolved->push_back(Unresolved { prim.GetPath(), camera });
+                unresolved->push_back(Unresolved { prim.GetPath(), camera, std::string() });
             }
             continue;
         }
@@ -349,9 +505,28 @@ resolve(const PXR_NS::UsdStageRefPtr& stage,
         }
         if (!ok) {
             if (unresolved) {
-                unresolved->push_back(Unresolved { prim.GetPath(), camera });
+                unresolved->push_back(Unresolved { prim.GetPath(), camera, std::string() });
             }
             continue;
+        }
+        std::vector<PXR_NS::UsdTimeCode> lensTimes;
+        if (frames.empty()) {
+            lensTimes.push_back(PXR_NS::UsdTimeCode::Default());
+        } else {
+            for (double frame : frames) {
+                lensTimes.push_back(toTime(frame));
+            }
+        }
+        std::string lensError;
+        if (!resolveLensMaps(stage, prim, cameraPath.GetString(), fitValue, lensTimes, &projection, &lensError)) {
+            if (unresolved) {
+                unresolved->push_back(Unresolved { prim.GetPath(), camera, lensError.empty() ? std::string("The lens could not be resolved.") : lensError });
+            }
+            continue;
+        }
+        if (lensMaps && !projection.lensMaps.empty()) {
+            const std::vector<double> lensFrames = projection.lensTimes.empty() ? std::vector<double>() : std::vector<double>(frames.begin(), frames.end());
+            lensMaps->push_back(SceneLensMapBake::makeSource(lensFrames, projection.lensMaps));
         }
         projections.push_back(std::move(projection));
     }
@@ -370,6 +545,14 @@ resolve(const PXR_NS::UsdStageRefPtr& stage,
         for (std::size_t i = 0; i < projection.worldToProjector.size(); ++i) {
             hasher.appendBytes(projection.worldToProjector[i].GetArray(), 16 * sizeof(double));
             hasher.appendBytes(projection.origin[i].GetArray(), 4 * sizeof(float));
+        }
+        hasher.appendU64(projection.lensTimes.size());
+        for (const PXR_NS::UsdTimeCode& time : projection.lensTimes) {
+            hasher.appendDouble(time.GetValue());
+        }
+        hasher.appendU64(projection.lensMapUris.size());
+        for (const std::string& uri : projection.lensMapUris) {
+            hasher.appendString(uri);
         }
     }
     const U64 digest = hasher.finalize();

@@ -88,6 +88,9 @@ public:
         // The borrowed payload's projections whose camera the stage lacks.
         std::vector<SceneProjectionCameras::Unresolved> getUnresolvedProjections() const;
 
+        // The lens maps of the borrowed payload's projections the stage resolved.
+        LiveTextureSourceList getProjectionLensMaps() const;
+
         // How many times the stage's payload inclusion has changed in its life.
         U64 getLoadEditCount() const;
 

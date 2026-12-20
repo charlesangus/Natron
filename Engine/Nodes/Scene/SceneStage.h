@@ -126,6 +126,9 @@ public:
     // The projections of the payload whose camera the stage lacks, as last synced.
     const std::vector<SceneProjectionCameras::Unresolved>& getUnresolvedProjections() const;
 
+    // The lens maps of the projections the stage resolved, as last synced, for its readers to prepare.
+    const LiveTextureSourceList& getProjectionLensMaps() const;
+
     /**
      * @brief Draws each prim of deltas moved in the world by its matrix (a Gf matrix, so the
      * prim's world transform W becomes W * delta), until clearPreviewTransforms(): an op on the
@@ -368,6 +371,7 @@ private:
     // Of what resolve() last authored into _projections, 0 for nothing.
     U64 _projectionsDigest = 0;
     std::vector<SceneProjectionCameras::Unresolved> _unresolvedProjections;
+    LiveTextureSourceList _projectionLensMaps;
     // The layer a lineage (SceneLayerEntry::lineage) is composed through, and the payload's
     // layer whose content it holds.
     struct LineageLayer {

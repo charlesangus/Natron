@@ -50,6 +50,10 @@
 
 NATRON_NAMESPACE_ENTER
 
+namespace SceneProjectionCameras {
+struct Unresolved;
+}
+
 /**
  * @brief What a scene node's authoring function is handed: the fresh layer to author its edits
  * into, the payload it reads from (its input's), and the project time settings animated knobs
@@ -531,9 +535,13 @@ U64 getStageOpenCount();
  * @brief Composes payload into a new stage: an anonymous root layer carrying the payload's
  * metadata and sublayering its layers, strongest first. Each call opens a new stage, so it is
  * for one-off uses (tests, writing a file); consumers that follow a changing stack keep a
- * SceneStage, and nodes reading their upstream borrow one from SceneQueryPool.
+ * SceneStage, and nodes reading their upstream borrow one from SceneQueryPool. The lens maps of
+ * the projections it resolves go to projectionLensMaps, and those it cannot resolve to
+ * unresolvedProjections, when given (SceneProjectionCameras::resolve()).
  **/
-PXR_NS::UsdStageRefPtr compose(const ScenePayload& payload);
+PXR_NS::UsdStageRefPtr compose(const ScenePayload& payload,
+                               LiveTextureSourceList* projectionLensMaps = nullptr,
+                               std::vector<SceneProjectionCameras::Unresolved>* unresolvedProjections = nullptr);
 
 /**
  * @brief The payload asset paths layer authors anywhere in its prims and variants, as authored.

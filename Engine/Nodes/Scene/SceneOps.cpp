@@ -1522,7 +1522,9 @@ getStageOpenCount()
 }
 
 PXR_NS::UsdStageRefPtr
-compose(const ScenePayload& payload)
+compose(const ScenePayload& payload,
+        LiveTextureSourceList* projectionLensMaps,
+        std::vector<SceneProjectionCameras::Unresolved>* unresolvedProjections)
 {
     if (!checkUsdRuntime(nullptr)) {
         return PXR_NS::UsdStageRefPtr();
@@ -1547,7 +1549,7 @@ compose(const ScenePayload& payload)
     }
     resolved->SetSubLayerPaths(getSubLayerPaths(payload));
     writeRootMetadata(resolved, payload.getMetadata(), nullptr);
-    SceneProjectionCameras::resolve(stage, resolved, nullptr);
+    SceneProjectionCameras::resolve(stage, resolved, unresolvedProjections, projectionLensMaps);
     stage = PXR_NS::UsdStageRefPtr();
 
     return openStage(resolved);

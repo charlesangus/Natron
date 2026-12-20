@@ -54,6 +54,7 @@
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
+#include "Engine/Nodes/Scene/SceneSchemas.h"
 #include "Engine/Nodes/Scene/USDAssignMaterial.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDCard.h"
@@ -64,6 +65,9 @@
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDRender.h"
 #include "Engine/Nodes/Scene/USDRenderSettings.h"
+#include "Engine/Nodes/Transform/LensDistortion.h"
+#include "Engine/Nodes/Transform/LensModelParams.h"
+#include "Engine/Nodes/Transform/LensModels.h"
 #include "Engine/Project.h"
 #include "Engine/ViewIdx.h"
 #include "RenderBothWays.h"
@@ -417,6 +421,86 @@ matchStormReference(const RenderedPlane& rgba,
     EXPECT_LE(worstPerPixel.back(), maxTolerance) << stormCase;
     EXPECT_LE((double)over, kStormOverFraction * (double)worstPerPixel.size()) << stormCase << ": " << over << " of " << worstPerPixel.size() << " pixels over " << kStormOverThreshold;
 } // matchStormReference
+
+/**
+ * Compares two renders of stormScene() over region, as matchStormReference() does, on the pixels
+ * of expected whose neighbours within kLensEdgeRadius share their colour: the edges of a checker
+ * a lens has curved are nowhere matchStormReference() could predict them.
+ **/
+const int kLensEdgeRadius = 2;
+const float kLensEdgeStep = 0.02f;
+
+inline void
+matchAwayFromEdges(const RenderedPlane& rgba,
+                   const RenderedPlane& expected,
+                   const RectI& region,
+                   const char* what,
+                   float maxTolerance)
+{
+    ASSERT_EQ(4u, rgba.channels.size());
+    ASSERT_EQ(4u, expected.channels.size());
+    ASSERT_TRUE(rgba.window == expected.window);
+    const int width = expected.window.width();
+    const auto at = [&expected, width](int x, int y, int k) {
+        return expected.pixels[((std::size_t)(y - expected.window.y1) * (std::size_t)width + (std::size_t)(x - expected.window.x1)) * 4 + (std::size_t)k];
+    };
+    std::vector<float> worstPerPixel;
+    double sum = 0.;
+    std::size_t channels = 0;
+    for (int y = region.y1 + kLensEdgeRadius; y < region.y2 - kLensEdgeRadius; ++y) {
+        for (int x = region.x1 + kLensEdgeRadius; x < region.x2 - kLensEdgeRadius; ++x) {
+            bool flat = true;
+            for (int dy = -kLensEdgeRadius; flat && (dy <= kLensEdgeRadius); ++dy) {
+                for (int dx = -kLensEdgeRadius; flat && (dx <= kLensEdgeRadius); ++dx) {
+                    for (int k = 0; flat && (k < 4); ++k) {
+                        flat = std::fabs(at(x + dx, y + dy, k) - at(x, y, k)) <= kLensEdgeStep;
+                    }
+                }
+            }
+            if (!flat) {
+                continue;
+            }
+            const std::size_t i = ((std::size_t)(y - rgba.window.y1) * (std::size_t)width + (std::size_t)(x - rgba.window.x1)) * 4;
+            float worst = 0.f;
+            for (int k = 0; k < 4; ++k) {
+                const float d = std::fabs(rgba.pixels[i + (std::size_t)k] - at(x, y, k));
+                sum += d;
+                worst = std::max(worst, d);
+            }
+            channels += 4;
+            worstPerPixel.push_back(worst);
+        }
+    }
+    ASSERT_GT(worstPerPixel.size(), 500u) << what << ": too few pixels away from an edge";
+    std::sort(worstPerPixel.begin(), worstPerPixel.end());
+    const float p99 = worstPerPixel[(worstPerPixel.size() * 99) / 100];
+    const std::size_t over = (std::size_t)(worstPerPixel.end() - std::upper_bound(worstPerPixel.begin(), worstPerPixel.end(), kStormOverThreshold));
+    EXPECT_LE(sum / (double)channels, kStormMeanTolerance) << what;
+    EXPECT_LE(p99, kStormP99Tolerance) << what;
+    EXPECT_LE(worstPerPixel.back(), maxTolerance) << what;
+    EXPECT_LE((double)over, kStormOverFraction * (double)worstPerPixel.size()) << what << ": " << over << " of " << worstPerPixel.size() << " pixels over " << kStormOverThreshold;
+} // matchAwayFromEdges
+
+// The pixels of region where a and b differ by more than half in some channel.
+inline std::size_t
+countDiffering(const RenderedPlane& a,
+               const RenderedPlane& b,
+               const RectI& region)
+{
+    std::size_t differing = 0;
+    for (int y = region.y1; y < region.y2; ++y) {
+        for (int x = region.x1; x < region.x2; ++x) {
+            const std::size_t i = ((std::size_t)(y - a.window.y1) * (std::size_t)a.window.width() + (std::size_t)(x - a.window.x1)) * 4;
+            bool differs = false;
+            for (std::size_t k = 0; k < 4; ++k) {
+                differs = differs || (std::fabs(a.pixels[i + k] - b.pixels[i + k]) > 0.5f);
+            }
+            differing += differs ? 1 : 0;
+        }
+    }
+
+    return differing;
+}
 
 #define EXPECT_PROJECTS(check)                                                                   \
     do {                                                                                         \
@@ -838,6 +922,49 @@ protected:
         RenderedPlane rgba;
         ASSERT_TRUE(renderProjection(graph.render, 1., &rgba));
         matchStormReference(rgba, RectI(16, 6, 184, 94), "StormProject3DOverscan", 0., maxTolerance);
+    }
+
+    /**
+     * The checker taken as shot through a barrel lens, projected by a camera with that lens, shows
+     * on the card as the checker LensDistortion undistorts through the same lens, projected by
+     * the camera without it.
+     **/
+    void expectALensUndoesTheDistortion(float maxTolerance)
+    {
+        std::string error;
+        ASSERT_TRUE(SceneSchemas::registerLensSchema(&error)) << error;
+        const Graph graph = createProjectionGraph(stormScene());
+        ASSERT_TRUE(bool(graph.render));
+        const double k1 = -0.1;
+        KnobBool* lensDistortion = BASE::template knob<KnobBool>(graph.projectorCamera, kUSDCameraParamLensDistortion);
+        KnobDouble* cameraK1 = BASE::template knob<KnobDouble>(graph.projectorCamera, kLensDistortionParamK1);
+        NodePtr undistort = this->createNode(QString::fromUtf8(PLUGINID_NATRON_LENSDISTORTION), PLUGIN_MAJOR_NATRON_LENSDISTORTION);
+        ASSERT_TRUE(lensDistortion && cameraK1 && undistort);
+        KnobChoice* direction = BASE::template knob<KnobChoice>(undistort, kLensDistortionParamDirection);
+        KnobDouble* undistortK1 = BASE::template knob<KnobDouble>(undistort, kLensDistortionParamK1);
+        ASSERT_TRUE(direction && undistortK1);
+        direction->setValue((int)LensModels::eDirectionUndistort);
+        undistortK1->setValue(k1);
+        cameraK1->setValue(k1);
+        this->connectNodes(graph.plate, undistort, kLensDistortionInputSource, true);
+
+        // The projector's frame on the card.
+        const RectI frame(50, 25, 150, 75);
+        RenderedPlane straight;
+        ASSERT_TRUE(renderProjection(graph.render, 1., &straight));
+
+        lensDistortion->setValue(true);
+        RenderedPlane throughLens;
+        ASSERT_TRUE(renderProjection(graph.render, 1., &throughLens));
+
+        lensDistortion->setValue(false);
+        graph.projector->disconnectInput(kUSDProject3DInputImage);
+        this->connectNodes(undistort, graph.projector, kUSDProject3DInputImage, true);
+        RenderedPlane undistorted;
+        ASSERT_TRUE(renderProjection(graph.render, 1., &undistorted));
+
+        EXPECT_GT(countDiffering(straight, undistorted, frame), (std::size_t)100) << "the lens moves nothing on the card";
+        matchAwayFromEdges(throughLens, undistorted, frame, "through the lens", maxTolerance);
     }
 
     // A plate of straight red 0.4 at half alpha over a blue card behind: the plate's opacity is

@@ -2463,14 +2463,23 @@ struct USDRender::RenderSetup {
     bool stormMotionBlur = false;
     // Kept apart from warning because a camera-only change reads it again on a kept setup.
     std::string shutterWarning;
+    // The lens maps of the projections the stage resolved, and what the projections it could not
+    // resolve warn of: read with the stage, so again on a camera-only change.
+    LiveTextureSourceList lensMaps;
+    std::string projectionWarning;
+    // The lens maps that could not be baked, found again at every prepare.
+    std::string lensMapWarning;
 
     std::string warnings() const
     {
-        if (shutterWarning.empty()) {
-            return warning;
+        std::string all = warning;
+        for (const std::string* part : { &projectionWarning, &lensMapWarning, &shutterWarning }) {
+            if (!part->empty()) {
+                all = all.empty() ? *part : all + "\n" + *part;
+            }
         }
 
-        return warning.empty() ? shutterWarning : warning + "\n" + shutterWarning;
+        return all;
     }
 };
 
@@ -2678,16 +2687,41 @@ USDRender::renderSetupKey(double time,
 }
 
 void
-USDRender::prepareLiveTextures(const ActiveSettings& active,
+USDRender::prepareLiveTextures(ActiveSettings* active,
                                double time,
                                RenderSetup* setup)
 {
-    // Hydra reads live textures from the store and never renders them: render the frame's first.
-    const LiveTextureSourceList liveTextures = SceneOps::getLiveTextures(active.scene);
+    if (active->lease.isValid()) {
+        setup->lensMaps = active->lease.getProjectionLensMaps();
+        setup->projectionWarning.clear();
+        for (const SceneProjectionCameras::Unresolved& projection : active->lease.getUnresolvedProjections()) {
+            const QString shader = QString::fromStdString(projection.shader.GetString());
+            const QString camera = QString::fromStdString(projection.camera);
+            const std::string warning = projection.lensError.empty()
+                ? tr("%1 projects through %2, which the scene has no camera at: it projects nothing.").arg(shader).arg(camera).toStdString()
+                : tr("%1 projects through the lens of %2, which cannot be used: %3 It projects nothing.").arg(shader).arg(camera).arg(QString::fromStdString(projection.lensError)).toStdString();
+            setup->projectionWarning = setup->projectionWarning.empty() ? warning : setup->projectionWarning + "\n" + warning;
+        }
+        active->lease.release();
+        active->stage.Reset();
+    }
+    // Hydra reads live textures from the store and never renders them: render the frame's first,
+    // with the lens maps of the projections the stage resolved.
+    LiveTextureSourceList liveTextures = SceneOps::getLiveTextures(active->scene);
+    liveTextures.insert(liveTextures.end(), setup->lensMaps.begin(), setup->lensMaps.end());
     LiveTextureStore::instance().prepare(liveTextures, time, [this]() { return aborted(); });
     setup->liveTextureUris.clear();
     for (const LiveTextureSource& source : liveTextures) {
         setup->liveTextureUris.push_back(source.getUri(time));
+    }
+    // These have no node of their own to warn.
+    setup->lensMapWarning.clear();
+    for (const LiveTextureSource& lensMap : setup->lensMaps) {
+        const std::string failure = LiveTextureStore::instance().getFailure(lensMap.getUri(time));
+        if (!failure.empty()) {
+            const std::string warning = tr("A projection's lens map could not be baked: %1.").arg(QString::fromStdString(failure)).toStdString();
+            setup->lensMapWarning = setup->lensMapWarning.empty() ? warning : setup->lensMapWarning + "\n" + warning;
+        }
     }
 }
 
@@ -2777,11 +2811,10 @@ USDRender::prepareRender(double time,
             setup->request.owner = this;
             setup->request.aborted = [this]() { return aborted(); };
             setup->request.scene = active.scene;
-            {
-                const utilityProfile::Span texturesTimed("setup_live_textures");
-                prepareLiveTextures(active, time, setup);
-            }
             if (sameScene) {
+                const utilityProfile::Span texturesTimed("setup_live_textures");
+                prepareLiveTextures(&active, time, setup);
+
                 return true;
             }
             const utilityProfile::Span camera("setup_camera");
@@ -2805,6 +2838,10 @@ USDRender::prepareRender(double time,
             if (!cameraRead) {
                 return false;
             }
+            {
+                const utilityProfile::Span texturesTimed("setup_live_textures");
+                prepareLiveTextures(&active, time, setup);
+            }
             keep(keptStructure);
 
             return true;
@@ -2817,6 +2854,10 @@ USDRender::prepareRender(double time,
         if (!readRenderSetup(time, view, level, primIdPlane, &active, setup, error)) {
             return false;
         }
+    }
+    {
+        const utilityProfile::Span texturesTimed("setup_live_textures");
+        prepareLiveTextures(&active, time, setup);
     }
     keep(0);
 
@@ -2957,16 +2998,9 @@ USDRender::readRenderSetup(double time,
     const PXR_NS::UsdStageRefPtr& stage = active.stage;
     const QString primPath = active.prim ? QString::fromStdString(active.prim.GetPath().GetString()) : QString();
 
-    prepareLiveTextures(active, time, setup);
     auto addWarning = [setup](const std::string& warning) {
         setup->warning = setup->warning.empty() ? warning : setup->warning + "\n" + warning;
     };
-    for (const SceneProjectionCameras::Unresolved& projection : active.lease.getUnresolvedProjections()) {
-        addWarning(tr("%1 projects through %2, which the scene has no camera at: it projects nothing.")
-                       .arg(QString::fromStdString(projection.shader.GetString()))
-                       .arg(QString::fromStdString(projection.camera))
-                       .toStdString());
-    }
 
     RectI format;
     double par;

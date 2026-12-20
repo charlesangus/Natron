@@ -720,6 +720,10 @@ NetworkNode::getInputDataKind(int inputNb) const
     const std::optional<PortDescriptor> port = getInputPortDescriptor(inputNb);
     const NetworkAttribute* attribute = port ? findAttribute(port->attribute) : nullptr;
 
+    if (attribute && attribute->vdb) {
+        return eDataKindGeometry;
+    }
+
     return (attribute && attribute->image) ? eDataKindImage : eDataKindNetwork;
 }
 

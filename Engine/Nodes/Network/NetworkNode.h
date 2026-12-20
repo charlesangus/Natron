@@ -148,6 +148,10 @@ struct NetworkAttribute {
     // value as the manifest names it) so that its pixels reach the shader as they are.
     bool image = false;
     std::vector<std::pair<std::string, std::string>> imageSettings;
+    // An image attribute that names a VDB file: its port takes geometry, whose VDB grids reach
+    // the shader through a cache file, the grid read named by the attribute vdbGrid.
+    bool vdb = false;
+    std::string vdbGrid;
 };
 
 /**

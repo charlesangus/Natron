@@ -90,6 +90,20 @@
         }
       }
     },
+    "OpenVdbMap": {
+      "vdb_inputs": {
+        "texture": {
+          "grid": "grid_name"
+        }
+      }
+    },
+    "OpenVdbMap_v2": {
+      "vdb_inputs": {
+        "texture": {
+          "grid": "grid_name"
+        }
+      }
+    },
     "ImageNormalMap": {
       "image_inputs": {
         "tangent_space_normal_texture": {}

@@ -3107,3 +3107,9 @@ The two GUI failures are being fixed on the M308 branch.
 
 - **2026-12-19 · info · refs: M498** — PR CI run 50531454550 (PR #728, M498 - LensDistortion From Scene, a85c2aa1d7) failed in debug: 11 tests aborted on `KnobTypes.cpp:993` (`!newEntries[i].id.empty()`). The branch's USDLensDistortion Source Node menu had an empty "None" id; the remote fast gates are NDEBUG and missed it. Being fixed on the branch. Flakes in the same run: `NatronUtilityGoldenTest` failed (139.5 s, third time today); `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed, then passed on retry.
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2 and M908 - MoonRay First Pass Blocks Cancel; the debug assert was branch-only
+
+- type: change-request
+  refs: M897
+  date: 2026-12-19
+  body: Flake in M897 - MoonRay In-Memory VDB Maps gate 6 (run 50543524062): USDRenderMoonRayDeepTest failed once and passed on retry (seen before in M891 - Volume Visualize gates).
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M958 - MoonRay Deep Fog Test Flakes

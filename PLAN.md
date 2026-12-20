@@ -499,7 +499,7 @@ future core work has solid ground to build on.
 | M429 | GeoAttribPaint Node | done | M53, M359, M376 | - | E9 | F11 | | [M429-geoattribpaint-node.md](PLAN/MILESTONES/M429-geoattribpaint-node.md) |
 | M430 | Viewer 2D/3D Switch | done | M53, M376 | natron-executor-3 | E9 | F11 | | [M430-viewer-2d-3d-switch.md](PLAN/MILESTONES/M430-viewer-2d-3d-switch.md) |
 | M431 | Fast Panel Build | done | - | | E10 |  | | [M431-fast-panel-build.md](PLAN/MILESTONES/M431-fast-panel-build.md) |
-| M317 | Traditional Keyer | doing | M95 | natron-executor-3 | E3 | |  | [M317-traditional-keyer.md](PLAN/MILESTONES/M317-traditional-keyer.md) |
+| M317 | Traditional Keyer | done | M95 | natron-executor-3 | E3 | |  | [M317-traditional-keyer.md](PLAN/MILESTONES/M317-traditional-keyer.md) |
 | M318 | LensCorrect Bounded Input Region | done | M160 | bosley-native-nodes | E3 | | | [M318-lenscorrect-bounded-input-region.md](PLAN/MILESTONES/M318-lenscorrect-bounded-input-region.md) |
 | M319 | Group Node Direct Render | done | - | bosley-native-nodes | E14 | | | [M319-group-node-direct-render.md](PLAN/MILESTONES/M319-group-node-direct-render.md) |
 | M320 | Write All Input Metadata | done | - | misty-marten | E3 | | | [M320-write-all-input-metadata.md](PLAN/MILESTONES/M320-write-all-input-metadata.md) |

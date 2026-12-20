@@ -304,6 +304,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - Part4: retry in M491 gate 1 50430366020 (D L52).
 - Part4: retry in M471 fast gate 50379684734 (c8aff985bb), shard 1 (D L97).
 - Part4: retry in M563 gate 50426735009 (17426000c3), shard 2 (D L140).
+- Part4: 300 s timeout, 93.5 s on retry, in M498 gate 50512965154 (D L244).
 
 **Backends/NatronUtilityCancelLatency.**
 - F26 gate 48168001386: 300 s timeout (L173).
@@ -374,6 +375,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - F13 sync gate 50479254955 (2af4fb6edc): `NatronUtilityGoldenTest`, 138.96 s, retry (D L216).
 - M590 PR CI 50477620667, debug: `NatronUtilityGoldenTest`, retry (D L225).
 - M482 PR CI 50501220747 (9c484e6b20): 120 s, retry (D L240).
+- M498 gate 50512965154 (c2ce7d2a88): `NatronUtilityGoldenTest`, 139.9 s, retry (D L244).
 
 **USDRenderMoonRayTest, other than the abort case** (that one is M908 - MoonRay First Pass Blocks Cancel's).
 - F25 gate 8 50488061187: suite, retry (D L40).

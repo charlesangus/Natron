@@ -21,3 +21,7 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - refs: M879
 - from: cat-plan drain (split from a 2026-12-20 entry by natron-executor-4 that also named M500, now done)
 - M500 - USDProject3D Lens Maps (done, merged into F34 - Scene Lens Distortion) made small additive edits in `Engine/Nodes/Scene/LiveTextureStore.{h,cpp}` (a lens-map `LiveTextureSource` kind, baked in `prepare()`) and `Gui/SceneViewport.cpp` (prepares downstream lens-map sources in the sync worker). M879 - Texture Painting UAT Round 2 also lists these files. Expect textual conflicts only; whichever of F34 and M879 lands second resolves them.
+
+### 2026-12-20T22:30:00Z — flake
+- from: nightly investigation (PR #740)
+- `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` failed in a release ctest. The check at `Tests/Scene/USDRenderMoonRay_Test.cpp:3517` expected `worstDeep <= 1.5 * repeatDeep + 2e-3`; the actual values were 0.0596319 and 0.0231442. That was Nightly dispatch run 50676174643 (job 156371396360), on branch `ci/nightly-link-memory`. The same test passed on the same code in run 50662302849. The noise bound looks too tight for a stochastic render. It will now gate the nightly beta publish, so a flake here skips that night's release.

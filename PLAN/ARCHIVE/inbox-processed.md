@@ -3126,3 +3126,8 @@ The two GUI failures are being fixed on the M308 branch.
   date: 2026-12-19
   body: M897 - MoonRay In-Memory VDB Maps gate 7 (run 50550878598) failed USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples twice at exactly 0.125 (limit 0.01) and OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore once (0.074); USDRenderNodeTest passed on retry. The deep suite also flaked in gate 6 and in M891 - Volume Visualize gates. Code reading found no path from the M897 changes to that plain-volume scene; gate 8 re-checks. If it recurs, compare against the feature branch before calling it a flake.
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M958 - MoonRay Deep Fog Test Flakes and M906 - Gate Flakes Round 2
+
+### 2026-12-19T22:00:00Z — info
+- refs: M222
+- Test failure (natron-executor-2), M222 - User Control Of GPU Placement gate m222-g2 (run 50558803418, 7b02c14412): release build failed at `Engine/Node.cpp:537` — `GPUContextPool` used without including its header. Lane's own bug, being fixed in the lane.
+  - applied 2026-12-20 by cat-plan drain: the PM's own branch-only failure, archived

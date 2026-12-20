@@ -167,6 +167,7 @@ Failures of `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (Large) and
 - **50561731861:** M573 fast gate. Large 1.055 s, failed its rerun (D L312).
 - **50586776084:** M569 PR CI. Large failed (D L356).
 - **50600183791:** M524 gate. Large failed once, 93 s (D L370).
+- **50598279086:** M573 PR CI (debug, slow runner). Large 1.44 s, Deep 1.41 s; the 2048x2048 MoonRay render took 63 s against about 38 s elsewhere (D L379).
 
 ## Phase 908.1: Investigate immediate-abort options
 

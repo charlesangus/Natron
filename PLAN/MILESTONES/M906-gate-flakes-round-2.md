@@ -328,6 +328,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - Part4: retry in M222 gate 50577985105 (220e3eb970), shard 2 (D L340).
 - Part4: 300 s timeout, retry, in M500 gate 50583799830 (D L350).
 - Part4: 300 s timeout, retry, in M524 gate 50607428596 (D L374).
+- Part4 and AovFilm: timeouts on a slow runner in M573 PR CI 50598279086, debug (D L379).
 
 **Backends/NatronUtilityCancelLatency.**
 - F26 gate 48168001386: 300 s timeout (L173).
@@ -339,6 +340,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - M783 PR CI 49462813286 (6b64c7eba6): retry (L163).
 - M834 PR CI 49967211393: one-off timeout, retry (L72).
 - M308 gate 10 50412291549 (3416a71189): `AStopCutsTheFrameOfManyMeshesShortWithinTheBound/4`, retry (D L64).
+- M573 PR CI 50598279086, debug, slow runner: timeout (D L379).
 
 **USDRenderViewerRefineTest.** Every SHA checked lacks 0332904be6.
 - `AViewerRequestThroughAMergeRefinesAndCachesOnlyTheFinalPass`:
@@ -385,6 +387,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - M201 PR CI 50457116770, debug: timeout (D L44).
 - M590 PR CI 50477620667, debug: timeout, retry (D L225).
 - M498 PR CI 50546667954: 300 s timeout, 128.9 s on retry (D L303).
+- M573 PR CI 50598279086, debug, slow runner: timeout (D L379).
 
 **USDRenderRefineTest.MoonRayRefinesUpToTheSettingsSamples.**
 - M845 run 49392396971 (adec3cfeb0): both, `engineLost` true (:229) (L351).
@@ -425,6 +428,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - `Rows/EdgePolicyMatrixTest`: 300 s timeout, retry, in M500 gate 50583799830 (D L350).
 - `CardProject25DGpuTest`: 300.3 s timeout, retry, in M500 gate 50583799830; it gained scene-lens GPU cases in M499 - Scene Lens In Projection Nodes (D L350).
 - `Backends/NatronUtilityDeep`: 300 s timeout, retry, in M524 gate 50607428596 (D L374).
+- `Backends/NatronUtilityDeep` and `Backends/NatronUtilityProjection`: timeouts on a slow runner in M573 PR CI 50598279086, debug (D L379).
 
 **USDRenderNodeTest.**
 - M878 release gate 49617397065: retry (L460).

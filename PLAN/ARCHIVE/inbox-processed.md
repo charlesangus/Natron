@@ -3231,3 +3231,8 @@ The two GUI failures are being fixed on the M308 branch.
 
 - **2026-12-20 · change-request · refs: M524** — Run the GUI bench rule for M524 - Vertical Node Style (`tools/bench/gui/run.sh --xvfb` against a fresh main AppImage, both in one sitting) on a host with Docker. The milestone shipped without it because the natron-executor-4 host has no Docker. Look for regressions in drag/move and graph redraw with many nodes, now that Edge chooses between curves and straight lines per pipe and the graph runs connector hit tests on mouse move.
   - applied 2026-12-20 by cat-plan drain: new row M973 - Vertical Node Style GUI Bench
+
+### 2026-12-20T06:10:00Z — flake
+- refs: M573
+- M573 - USDLightMixer Node PR CI (run 50598279086, e64121bd2c) debug Test leg on a slow runner: timeouts in NatronUtilityRasterPart4, USDRenderMoonRayLooksTest, Backends/NatronUtilityAovFilm, Backends/NatronUtilityCancelLatency, Backends/NatronUtilityDeep, Backends/NatronUtilityProjection; abort-latency failures `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (1.44 s) and `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond` (1.41 s). The 2048x2048 MoonRay render took 63 s (passes elsewhere in ~38 s). Rerunning the failed job.
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M908 - MoonRay First Pass Blocks Cancel and M906 - Gate Flakes Round 2

@@ -82,3 +82,4 @@ Acceptance sketch:
 - 2026-12-19 — ParticleKernelGraph subclasses GeoKernelGraph (the ParticleWrangle precedent): View Code for free (KnobGuiButton.cpp:259), one cook.
 - 2026-12-19 — GPU path in: M409 is done and `planBody` accepts any `ParticleGpuForm` (ParticleSolverEnd.cpp:349).
 - 2026-12-19 — **User answers (AskUserQuestion):** renamed to Particle Kernel Graph Node; per-context Context/Input/Output nodes; a new graph is empty; the GPU form of `curlnoise()` is done here (P2.T3) rather than in a separate stub. Planner default kept: reuse the ParticleWrangle icon.
+- 2026-12-19 — "Empty" default read as the geometry graph's: Input 0, Input 1 and Output with no processing nodes. With no Input nodes the graph has no inputs and cannot sit in a solver chain (implementer, P1.T2).

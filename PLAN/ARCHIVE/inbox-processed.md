@@ -2996,3 +2996,9 @@ The two GUI failures are being fixed on the M308 branch.
 - refs: M590
 - Flakes (natron-executor-1): gate run 50468559031 on milestone/m590-non-modal-notifications (19dcfa5755), fast: `NatronUtilityGoldenTest` (shard 1) and `USDRenderMoonRayTest` (shard 2) each failed once and passed on retry. Unrelated to M590 - Non-Modal Notifications.
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2
+
+### 2026-12-19T15:40:00Z — change-request
+- refs: F45
+- from: natron-executor-7
+- Follow-up (diagnosability): the photo thumbnail renderer sends its NatronRenderer child's stdout and stderr to the null device (`Engine/Photo/PhotoThumbnailRenderer.cpp` ~814). After the F45 main merge, the child died at startup on a renamed `--setting` (main's knob-label cleanup renamed `noRenderThreads`/`gpuComputeMode`). The only symptom was "failed to start several times in a row", with the cause thrown away, and finding it took a code read. Forward the child's stderr, rate-limited, to the GUI's error log or the job's failure message. Also consider a test that launches the real child with the production arguments, so a renamed preference fails ctest by name.
+  - applied 2026-12-20 by cat-plan drain: new row M963 - Photo Thumbnail Renderer Surfaces Child Errors (F45 - Photo Library, user 2026-12-20)

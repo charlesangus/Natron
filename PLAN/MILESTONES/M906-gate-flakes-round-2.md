@@ -359,6 +359,9 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - M324 gate 5 50550285791 (d5c976ce86): after 121 s, retry (D L24).
 - M324 gate 3 50536294381 (6b801bae82): after 122 s, retry (D L32).
 
+**USDRenderMoonRayTest, other than the abort case** (that one is M908 - MoonRay First Pass Blocks Cancel's).
+- F25 gate 8 50488061187: suite, retry (D L40).
+
 **Watch only** (single report, or not on main):
 - `GeoSpreadsheetOrderTest`: M515 gate 6, retry (L618).
 - `USDRenderNodeTest`: M878 release gate 49617397065, retry (L460).

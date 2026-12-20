@@ -215,8 +215,8 @@ struct Masters {
 };
 
 bool
-isIdentity(const KnobDoublePtr& knob,
-           double identity)
+isIdentityValue(const KnobDoublePtr& knob,
+                double identity)
 {
     return !knob || (!SceneNodeAuthoring::isAnimated(knob) && (knob->getValue() == identity));
 }
@@ -1259,8 +1259,8 @@ USDLightMixer::renderScene(const SceneRenderActionArgs& args,
         collection.name = groups[g].name;
         collection.members = groupMembers[g];
         collections.push_back(collection);
-        const bool intensity = !isIdentity(knobs.masterIntensity, 1.);
-        const bool exposure = !isIdentity(knobs.masterExposure, 0.);
+        const bool intensity = !isIdentityValue(knobs.masterIntensity, 1.);
+        const bool exposure = !isIdentityValue(knobs.masterExposure, 0.);
         const bool tint = !isIdentityTint(knobs.tint);
         if (!intensity && !exposure && !tint) {
             continue;

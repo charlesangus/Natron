@@ -50,12 +50,6 @@ public:
 
     virtual ~VerticalNodeGui() OVERRIDE;
 
-    /**
-     * @brief Whether node is drawn in the vertical style. Dots, Backdrops and the nodes of a
-     * port network keep their own look.
-     **/
-    static bool usesVerticalStyle(const NodePtr& node);
-
     VerticalLayout* getVerticalLayout() const;
 
     // Names the connector hit under it and marks its dot, until hideConnectorName().

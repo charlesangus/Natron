@@ -1744,6 +1744,39 @@ Settings::initializeKnobsNodeGraph()
                                   "between two Classic nodes are always straight."));
     _nodegraphTab->addKnob(_pipeShape);
 
+    {
+        std::vector<ChoiceOption> styles;
+        styles.push_back(ChoiceOption("classic", "Classic", tr("A box holding the name, with inputs arriving from around it and the "
+                                                               "output leaving from below.")
+                                                                .toStdString()));
+        styles.push_back(ChoiceOption("ports", "Ports", tr("A box with a row per input on the left, labelled, and the output on "
+                                                           "the right.")
+                                                            .toStdString()));
+        styles.push_back(ChoiceOption("vertical", "Vertical", tr("A compact body with the name beside it, inputs entering from the "
+                                                                 "top, masks from the right and the output leaving from the bottom.")
+                                                                  .toStdString()));
+        const struct {
+            KnobChoicePtr* knob;
+            const char* name;
+            QString label;
+            QString family;
+        } families[] = {
+            { &_imageNodeStyle, "imageNodeStyle", tr("Image Node Style"), tr("image nodes, and every node that is neither a USD nor a geometry node") },
+            { &_usdNodeStyle, "usdNodeStyle", tr("USD Node Style"), tr("USD nodes") },
+            { &_geometryNodeStyle, "geometryNodeStyle", tr("Geometry Node Style"), tr("geometry nodes") },
+        };
+        for (const auto& family : families) {
+            *family.knob = AppManager::createKnob<KnobChoice>(this, family.label);
+            (*family.knob)->setName(family.name);
+            (*family.knob)->populateChoices(styles);
+            (*family.knob)->setHintToolTip(tr("How the node graph draws %1. Dots and Backdrops keep their own look, and the "
+                                              "nodes inside a shader or material network always show their ports. Changing it "
+                                              "redraws the open graphs; node positions are kept.")
+                                               .arg(family.family));
+            _nodegraphTab->addKnob(*family.knob);
+        }
+    }
+
     _useInputAForMergeAutoConnect = AppManager::createKnob<KnobBool>(this, tr("Merge Connect To A"));
     _useInputAForMergeAutoConnect->setName("mergeConnectToA");
     _useInputAForMergeAutoConnect->setHintToolTip( tr("If checked, upon creation of a new Merge node, or any other node with inputs named "
@@ -2222,6 +2255,9 @@ Settings::setDefaultValues()
     _outputStubLength->setDefaultValue(20);
     _outputStyle->setDefaultValue((int)eOutputStyleNub);
     _pipeShape->setDefaultValue((int)ePipeShapeBezier);
+    _imageNodeStyle->setDefaultValue((int)eNodeStyleClassic);
+    _usdNodeStyle->setDefaultValue((int)eNodeStyleClassic);
+    _geometryNodeStyle->setDefaultValue((int)eNodeStyleVertical);
     _useInputAForMergeAutoConnect->setDefaultValue(true);
     _showLinkLines->setDefaultValue(true);
     _showExpressionLines->setDefaultValue(true);
@@ -4214,6 +4250,19 @@ Settings::PipeShapeEnum
 Settings::getPipeShape() const
 {
     return (PipeShapeEnum)_pipeShape->getValue();
+}
+
+Settings::NodeStyleEnum
+Settings::getNodeStyle(NodeCategoryEnum category) const
+{
+    switch (category) {
+    case eNodeCategoryUsd3D:
+        return (NodeStyleEnum)_usdNodeStyle->getValue();
+    case eNodeCategoryNative3D:
+        return (NodeStyleEnum)_geometryNodeStyle->getValue();
+    default:
+        return (NodeStyleEnum)_imageNodeStyle->getValue();
+    }
 }
 
 std::string

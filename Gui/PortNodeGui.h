@@ -120,6 +120,11 @@ struct PortNodeRow {
     // Whether a port without a row of its own lands on the header's side rather than on its
     // group's row.
     bool onHeader = false;
+    // Whether the input has a port at all. A node that is not a network node lists neither its
+    // hidden inputs nor the variadic inputs past the one left free to connect next.
+    bool listed = true;
+    // Whether the input is a mask input.
+    bool mask = false;
 };
 
 /**
@@ -373,6 +378,10 @@ private:
 
     void refreshMissingPluginRows();
 
+    // The rows of a node that is not a network node: one per input, in input order, labelled
+    // with the input's label, and its single output, all in one neutral look.
+    void refreshClassicRows();
+
     void refreshDownstreamPipes();
 
     void rebuildPortItems();
@@ -417,6 +426,8 @@ private:
     bool _hasSummaries;
     bool _hasLabel;
     bool _hidesPorts;
+    // Whether the listed inputs follow the connections, as a variadic run's do.
+    bool _listFollowsConnections;
     bool _revealing;
     std::set<int> _revealedInputs;
     bool _revealedOutputs;

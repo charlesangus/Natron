@@ -56,6 +56,7 @@ try:
     RECORD_DIR = os.path.join(os.environ["NATRON_GOLDEN_RECORD_DIR"], "graph_connectors") \
         if os.environ.get("NATRON_GOLDEN_RECORD_DIR") else GOLDEN_DIR
     RECORDED_COPY_DIR = os.path.join(gt.OUT, "graph_connectors-recorded")
+    NODE_STYLE_CLASSIC = 0
 
     # Wrappers of widgets looked up here die with a temporary wrapper of their parent.
     _held = []
@@ -68,6 +69,27 @@ try:
         node.setLabel(name)
         node.setPosition(x, y)
         return node
+
+    settings = NatronEngine.natron.getSettings()
+    # (parameter, value before the case) of the preferences the current case changed.
+    _case_prefs = []
+
+    def set_case_pref(name, value):
+        param = settings.getParam(name)
+        gt.require(param is not None, "Preferences have a parameter named " + name)
+        _case_prefs.append((param, param.getValue()))
+        param.setValue(value)
+        settings.saveSettings()
+        QApplication.processEvents()
+
+    def restore_case_prefs():
+        if not _case_prefs:
+            return
+        while _case_prefs:
+            param, value = _case_prefs.pop()
+            param.setValue(value)
+        settings.saveSettings()
+        QApplication.processEvents()
 
     def connect(node, input_nb, source):
         return check(node.connectInput(input_nb, source),
@@ -283,6 +305,8 @@ try:
         return [prep, temp], None
 
     def build_kind_geometry():
+        # The golden shows geometry nodes in the classic style.
+        set_case_pref("geometryNodeStyle", NODE_STYLE_CLASSIC)
         prim = create("GeoPrimitive", "geoPrim", 0, 0)
         subdivide = create("GeoSubdivide", "geoSubdivide", 0, ROW_STEP)
         connect(subdivide, 0, prim)
@@ -393,6 +417,7 @@ try:
             names = clear_all(nodes)
             gone = yield ("until", lambda: all_gone(names), DESTROY_TIMEOUT_S)
             gt.require(gone, "case %s: its nodes are destroyed before the next case" % case)
+            restore_case_prefs()
             yield ("sleep", 200)
 
         faulthandler.cancel_dump_traceback_later()

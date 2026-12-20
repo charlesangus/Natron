@@ -321,6 +321,19 @@ public:
 
     virtual void destroyGui() OVERRIDE FINAL;
 
+    /**
+     * @brief Tears down this item so that another item can draw the same node in its place: like
+     * destroyGui(), but the node keeps its group's graph and its place in the clipboard, and this
+     * item stops following the node and leaves the scene.
+     **/
+    void destroyGuiForRestyle();
+
+    // Takes over the viewer overlay of from, the item this one replaces, which drew the same node.
+    void adoptHostOverlay(NodeGui* from);
+
+    // Deletes every link line and builds them again, so that none still ends on a replaced item.
+    void rebuildLinkLines();
+
     ~NodeGui() OVERRIDE;
 
     virtual void restoreStateAfterCreation() OVERRIDE FINAL;
@@ -652,6 +665,29 @@ public:
     static QPen missingPluginOutline();
 
     /**
+     * @brief Which item draws a node: a DotGui, a BackdropGui, a PortNodeGui, a VerticalNodeGui
+     * or a plain NodeGui.
+     **/
+    enum StyleEnum {
+        eStyleClassic = 0,
+        eStylePorts,
+        eStyleVertical,
+        eStyleDot,
+        eStyleBackdrop
+    };
+
+    /**
+     * @brief The item style node gets. Dots and Backdrops keep their own; network nodes, and a
+     * shader whose plug-in is missing inside a network builder, always show their ports, and the
+     * other nodes of a builder's graph stay Classic. Any other node takes the preference of its
+     * family: USD 3D, geometry (native 3D) or image (every other category).
+     **/
+    static StyleEnum styleFor(const NodePtr& node);
+
+    // The style of the item this is, as styleFor() names it.
+    StyleEnum getStyle() const;
+
+    /**
      * @brief Recomputes the data-kind colour of this node's input and output edges; @p force
      * recomputes it even when the kind itself is unchanged, e.g. after its colour preference changed.
      **/
@@ -968,6 +1004,10 @@ public:
 private:
     void syncStateIndicatorTransform();
     void syncStateIndicatorVisibility();
+
+    // The teardown destroyGui() and destroyGuiForRestyle() share; nodeDeleted also drops the
+    // group's graph and the clipboard entry.
+    void destroyGuiItems(bool nodeDeleted);
 
 private:
     /**

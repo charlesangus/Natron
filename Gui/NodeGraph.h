@@ -168,6 +168,22 @@ public:
     // node's input inputNb (-1 for its main output) from its connector layout. Empty when there is no
     // such node.
     Q_INVOKABLE QVariantList connectorAnchor(const QString& scriptName, int inputNb) const;
+
+    // Test hook for GUI scripts: [style, x, y, selected] of the named node's item, style being
+    // "classic", "ports", "vertical", "dot" or "backdrop" and x, y its position. Empty when no
+    // active node has that script name.
+    Q_INVOKABLE QVariantList nodeItemState(const QString& scriptName) const;
+
+    // Test hook for GUI scripts: the ports the named node's Ports item draws, inputs first in input
+    // order as "input:<label>" or "mask:<label>", then its outputs as "output:<label>". Inputs
+    // without a port are left out. Empty when the node has no Ports item.
+    Q_INVOKABLE QVariantList portRows(const QString& scriptName) const;
+
+    // Test hook for GUI scripts: [source, current, visible] of the named node's input edge
+    // inputNb: the script name of the node it is drawn from, empty when none, whether it is drawn
+    // from that node's item in this graph rather than from an item since replaced, and whether
+    // the edge is visible. Empty when the node or the edge is missing.
+    Q_INVOKABLE QVariantList inputEdgeState(const QString& scriptName, int inputNb) const;
     NodesGuiList getAllActiveNodes_mt_safe() const;
 
     void moveToTrash(NodeGui* node);
@@ -533,6 +549,14 @@ public Q_SLOTS:
 
 private:
     void postPanelBuildFlush();
+
+    /**
+     * @brief Replaces the item of every node of the graph whose style preference changed with one
+     * in the new style, keeping its position, selection, connections and panel. Undo entries
+     * touching a replaced node, or a node in the undo history whose style changed, are dropped:
+     * they would act on the items they were recorded with.
+     **/
+    void restyleNodes();
 
     NodeGraph(const NodeGraph&) = delete;
 

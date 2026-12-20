@@ -132,6 +132,13 @@ public:
         ePipeShapeBezier
     };
 
+    // How the node graph draws the nodes of a family; the values are the choices' indices.
+    enum NodeStyleEnum {
+        eNodeStyleClassic = 0,
+        eNodeStylePorts,
+        eNodeStyleVertical
+    };
+
     // When the 3D viewer draws boxes in place of the scene.
     enum SceneStandInModeEnum {
         eSceneStandInModeOff = 0,
@@ -306,6 +313,12 @@ public:
     OutputStyleEnum getOutputStyle() const;
 
     PipeShapeEnum getPipeShape() const;
+
+    /**
+     * @brief The style chosen for the family of nodes of category: USD 3D nodes, native 3D
+     * (geometry) nodes, or image nodes, which are all the others.
+     **/
+    NodeStyleEnum getNodeStyle(NodeCategoryEnum category) const;
 
     void getGeneratorColor(float *r, float *g, float *b) const;
     void getReaderColor(float *r, float *g, float *b) const;
@@ -856,6 +869,9 @@ private:
     KnobIntPtr _outputStubLength;
     KnobChoicePtr _outputStyle;
     KnobChoicePtr _pipeShape;
+    KnobChoicePtr _imageNodeStyle;
+    KnobChoicePtr _usdNodeStyle;
+    KnobChoicePtr _geometryNodeStyle;
     KnobBoolPtr _useInputAForMergeAutoConnect;
     KnobBoolPtr _showLinkLines;
     KnobBoolPtr _showExpressionLines;

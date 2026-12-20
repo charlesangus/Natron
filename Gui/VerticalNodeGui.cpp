@@ -41,11 +41,8 @@ CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
 #include "Engine/AppManager.h"
-#include "Engine/Backdrop.h"
-#include "Engine/Dot.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
-#include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/NetworkPorts.h"
 
 #include "Gui/GuiApplicationManager.h"
@@ -146,23 +143,6 @@ VerticalNodeGui::VerticalNodeGui(QGraphicsItem* parent)
 
 VerticalNodeGui::~VerticalNodeGui()
 {
-}
-
-bool
-VerticalNodeGui::usesVerticalStyle(const NodePtr& node)
-{
-    if (!node) {
-        return false;
-    }
-    const EffectInstancePtr effect = node->getEffectInstance();
-    if (!effect || dynamic_cast<Dot*>(effect.get()) || dynamic_cast<Backdrop*>(effect.get())) {
-        return false;
-    }
-    if (networkPortsOf(node) || dynamic_cast<NetworkBuilder*>(node->getGroup().get())) {
-        return false;
-    }
-
-    return node->getNodeCategory() == eNodeCategoryNative3D;
 }
 
 VerticalLayout*

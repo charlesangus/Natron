@@ -62,6 +62,7 @@ CLANG_DIAG_ON(uninitialized)
 #include <ofxNatron.h>
 
 #include "Engine/Backdrop.h"
+#include "Engine/Dot.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/GroupInput.h"
 #include "Engine/GroupOutput.h"
@@ -79,6 +80,8 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/Nodes/MissingPluginNode.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
+#include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/OfxEffectInstance.h"
 #include "Engine/OfxImageEffectInstance.h"
 #include "Engine/Plugin.h"
@@ -100,6 +103,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/CurveEditor.h"
 #include "Gui/DockablePanel.h"
 #include "Gui/DopeSheetEditor.h"
+#include "Gui/DotGui.h"
 #include "Gui/Edge.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
@@ -121,6 +125,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/NodeGraphTextItem.h"
 #include "Gui/NodeGraphUndoRedo.h"
 #include "Gui/NodeSettingsPanel.h"
+#include "Gui/PortNodeGui.h"
 #include "Gui/PreviewThread.h"
 #include "Gui/PythonPanels.h"
 #include "Gui/QtEnumConvert.h"
@@ -129,6 +134,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/SpinBox.h"
 #include "Gui/ThemedIcon.h"
 #include "Gui/UndoHistory.h"
+#include "Gui/VerticalNodeGui.h"
 #include "Gui/ViewerGL.h"
 #include "Gui/ViewerTab.h"
 
@@ -551,7 +557,8 @@ NodeGui::initialize(NodeGraph* dag,
 
     OutputEffectInstance* isOutput = dynamic_cast<OutputEffectInstance*>( internalNode->getEffectInstance().get() );
     if (isOutput) {
-        QObject::connect ( isOutput->getRenderEngine().get(), SIGNAL(refreshAllKnobs()), _graph, SLOT(refreshAllKnobsGui()) );
+        // Unique: a restyled node is initialized again with the same graph.
+        QObject::connect(isOutput->getRenderEngine().get(), SIGNAL(refreshAllKnobs()), _graph, SLOT(refreshAllKnobsGui()), Qt::UniqueConnection);
     }
 
     InspectorNode* isInspector = dynamic_cast<InspectorNode*>( internalNode.get() );
@@ -771,6 +778,56 @@ NodeGui::invalidateGraphNavigator()
         _graph->noteNodeGeometryChanged(this);
         _graph->invalidateNavigatorImage();
     }
+}
+
+NodeGui::StyleEnum
+NodeGui::styleFor(const NodePtr& node)
+{
+    const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+    if (!effect) {
+        return eStyleClassic;
+    }
+    if (dynamic_cast<Dot*>(effect.get())) {
+        return eStyleDot;
+    }
+    if (dynamic_cast<Backdrop*>(effect.get())) {
+        return eStyleBackdrop;
+    }
+    if (networkPortsOf(node)) {
+        return eStylePorts;
+    }
+    if (dynamic_cast<NetworkBuilder*>(node->getGroup().get())) {
+        // A shader whose plug-in is missing keeps its ports, so its pipes stay where they were.
+        return dynamic_cast<MissingPluginNode*>(effect.get()) ? eStylePorts : eStyleClassic;
+    }
+    switch (appPTR->getCurrentSettings()->getNodeStyle(node->getNodeCategory())) {
+    case Settings::eNodeStylePorts:
+        return eStylePorts;
+    case Settings::eNodeStyleVertical:
+        return eStyleVertical;
+    case Settings::eNodeStyleClassic:
+    default:
+        return eStyleClassic;
+    }
+}
+
+NodeGui::StyleEnum
+NodeGui::getStyle() const
+{
+    if (dynamic_cast<const DotGui*>(this)) {
+        return eStyleDot;
+    }
+    if (dynamic_cast<const BackdropGui*>(this)) {
+        return eStyleBackdrop;
+    }
+    if (dynamic_cast<const PortNodeGui*>(this)) {
+        return eStylePorts;
+    }
+    if (dynamic_cast<const VerticalNodeGui*>(this)) {
+        return eStyleVertical;
+    }
+
+    return eStyleClassic;
 }
 
 bool
@@ -3917,6 +3974,60 @@ NodeGui::refreshOutputEdgeVisibility()
 void
 NodeGui::destroyGui()
 {
+    destroyGuiItems(true);
+}
+
+void
+NodeGui::destroyGuiForRestyle()
+{
+    NodePtr internalNode = _internalNode.lock();
+    if (internalNode) {
+        QObject::disconnect(internalNode.get(), 0, this, 0);
+        KnobBoolPtr disabledKnob = internalNode->getDisabledKnob();
+        KnobSignalSlotHandler* disabledHandler = disabledKnob ? disabledKnob->getSignalSlotHandler().get() : 0;
+        if (disabledHandler) {
+            QObject::disconnect(disabledHandler, 0, this, 0);
+        }
+    }
+    destroyGuiItems(false);
+    // Whatever still holds this item, a pipe of a node in the undo history for one, must not draw it.
+    hide();
+    if (isStateIndicatorSibling()) {
+        _stateIndicator->hide();
+        if (_stateIndicator->scene()) {
+            _stateIndicator->scene()->removeItem(_stateIndicator);
+        }
+    }
+    setParentItem(0);
+    if (scene()) {
+        scene()->removeItem(this);
+    }
+}
+
+void
+NodeGui::adoptHostOverlay(NodeGui* from)
+{
+    if (!from || !from->_hostOverlay) {
+        return;
+    }
+    _hostOverlay = from->_hostOverlay;
+    from->_hostOverlay.reset();
+    _hostOverlay->setNode(shared_from_this());
+}
+
+void
+NodeGui::rebuildLinkLines()
+{
+    for (LinkLines::iterator it = _linkLines.begin(); it != _linkLines.end(); ++it) {
+        delete it->arrow;
+    }
+    _linkLines.clear();
+    onKnobsLinksChanged();
+}
+
+void
+NodeGui::destroyGuiItems(bool nodeDeleted)
+{
     Gui* guiObj = getDagGui()->getGui();
 
     if (!guiObj) {
@@ -3947,7 +4058,7 @@ NodeGui::destroyGui()
 
 
     //Remove nodegraph if group
-    if ( internalNode->getEffectInstance() ) {
+    if (nodeDeleted && internalNode->getEffectInstance()) {
         NodeGroup* isGrp = internalNode->isEffectGroup();
         if (isGrp) {
             NodeGraphI* graph_i = isGrp->getNodeGraph();
@@ -3961,9 +4072,8 @@ NodeGui::destroyGui()
         }
     }
 
-
     // remove from clipboard if existing
-    if (internalNode) {
+    if (nodeDeleted && internalNode) {
         ///remove the node from the clipboard if it is
         NodeClipBoard &cb = appPTR->getNodeClipBoard();
         std::list<Serialization::NodeSerializationPtr>::iterator itNode = cb.nodes.begin();
@@ -4013,7 +4123,7 @@ NodeGui::destroyGui()
     delete _settingsPanel;
     _settingsPanel = 0;
     _panelViewerStepPending = false;
-} // NodeGui::destroyGui
+} // NodeGui::destroyGuiItems
 
 QSize
 NodeGui::getSize() const

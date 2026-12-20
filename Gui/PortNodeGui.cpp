@@ -55,8 +55,10 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/MissingPluginNode.h"
+#include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Network/NetworkPorts.h"
+#include "Engine/Nodes/NodeSpec.h"
 #include "Engine/Settings.h"
 
 #include "Gui/Edge.h"
@@ -764,6 +766,7 @@ PortNodeGui::PortNodeGui(QGraphicsItem* parent)
     , _hasSummaries(false)
     , _hasLabel(false)
     , _hidesPorts(false)
+    , _listFollowsConnections(false)
     , _revealing(false)
     , _revealedInputs()
     , _revealedOutputs(false)
@@ -1004,6 +1007,53 @@ PortNodeGui::refreshMissingPluginRows()
 }
 
 void
+PortNodeGui::refreshClassicRows()
+{
+    _listFollowsConnections = false;
+    NodePtr node = getNode();
+    EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+    if (!effect) {
+        return;
+    }
+    NativeEffectBase* native = dynamic_cast<NativeEffectBase*>(effect.get());
+    const NodeSpec* spec = native ? native->nodeSpec() : 0;
+    const int inputCount = node->getNInputs();
+
+    // A variadic run lists the inputs up to its last connected one, then one spare to connect next.
+    int runFirst = -1;
+    int runLast = -1;
+    int lastConnected = -1;
+    for (int i = 0; i < inputCount; ++i) {
+        const NodeSpec::ResolvedInput resolved = spec ? spec->resolveInput(i) : NodeSpec::ResolvedInput { nullptr, 0 };
+        if (!resolved.spec || (resolved.spec->role != InputRole::Variadic)) {
+            continue;
+        }
+        if (runFirst < 0) {
+            runFirst = i;
+        }
+        runLast = i;
+        if (node->getRealInput(i)) {
+            lastConnected = i;
+        }
+    }
+    const int lastListed = (runFirst < 0) ? -1 : ((lastConnected < 0) ? runFirst : std::min(runLast, lastConnected + 1));
+    _listFollowsConnections = runFirst >= 0;
+
+    for (int i = 0; i < inputCount; ++i) {
+        PortNodeRow row;
+        row.name = node->getInputLabel(i);
+        row.label = QString::fromUtf8(row.name.c_str());
+        row.mask = effect->isInputMask(i);
+        row.listed = node->isInputVisible(i) && !effect->isInputRotoBrush(i) && ((runFirst < 0) || (i < runFirst) || (i > runLast) || (i <= lastListed));
+        row.row = i;
+        _inputs.push_back(row);
+    }
+    if (!node->isOutputNode()) {
+        _outputs.push_back(PortNodeRow());
+    }
+}
+
+void
 PortNodeGui::refreshDownstreamPipes()
 {
     NodePtr node = getNode();
@@ -1071,6 +1121,8 @@ PortNodeGui::refreshPorts()
         }
     } else if (isMissingPlugin()) {
         refreshMissingPluginRows();
+    } else {
+        refreshClassicRows();
     }
 
     for (std::size_t i = 0; i < _outputs.size(); ++i) {
@@ -1176,8 +1228,8 @@ PortNodeGui::assignRows(NetworkNode* network)
             hideOnHeader(&row);
         }
     } else {
-        const auto shown = [fold, &connected](std::size_t inputNb) {
-            return (fold == NetworkPortFold::All) || connected(inputNb);
+        const auto shown = [this, fold, &connected](std::size_t inputNb) {
+            return _inputs[inputNb].listed && ((fold == NetworkPortFold::All) || connected(inputNb));
         };
         // Groups mirror the pages of the node's knobs, in their order; a node whose ports all
         // sit on one page has none.
@@ -1276,7 +1328,7 @@ PortNodeGui::rowCount() const
 bool
 PortNodeGui::rowsFollowConnections() const
 {
-    if (getPortFold() == NetworkPortFold::Connected) {
+    if (_listFollowsConnections || (getPortFold() == NetworkPortFold::Connected)) {
         return true;
     }
 

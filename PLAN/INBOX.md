@@ -362,3 +362,5 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - M563 - USDSetAttribute Tweak Modes release gate (run 50587271009, e70f3439a0): `USDRenderMoonRayDeepTest` failed in shard 2 and passed on retry; the lane touches no MoonRay code.
 
 - **2026-12-20 · info · refs: M500** — PR CI run 50594338145, attempt 1 (M500 - USDProject3D Lens Maps), debug build: `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull` failed both the run and its retry (`USDRenderMoonRay_Test.cpp:3571`, worst 0.117781 > 0.01 at pixel 11,16, after "Message Dispatcher … socket was disconnected"). This is its fifth failure in two days, and the first to fail its retry as well. `NatronUtilityGoldenTest` also failed once and passed on retry. M500 does not touch deep or fog rendering.
+
+- **2026-12-20 · info · refs: M524** — Flakes in gate run 50600183791 (M524 - Vertical Node Style), which touches no renderer code: `USDRenderMoonRayDeepTest` failed both the run and its retry; `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed once (93 s).

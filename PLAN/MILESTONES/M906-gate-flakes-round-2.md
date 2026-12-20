@@ -366,6 +366,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 
 **USDRenderMoonRayTest, other than the abort case** (that one is M908 - MoonRay First Pass Blocks Cancel's).
 - F25 gate 8 50488061187: suite, retry (D L40).
+- M308 gate 8 50395323599 (2aa661b776): suite, both shards and the rerun (D L76).
 
 **Suites newly near the 300 s timeout:** `NatronUtilityLights`, `Backends/NatronUtilityDeep`, `Backends/NatronUtilityProjection`, `Rows/EdgePolicyMatrixTest`, `CardProject25DGpuTest`.
 - `NatronUtilityLights`: timeout in M201 PR CI 50457116770, debug (D L44).

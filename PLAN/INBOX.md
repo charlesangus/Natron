@@ -1,14 +1,6 @@
 ## Pending
 
 
-### info — 2026-12-18 — natron-executor-5
-- refs: M308
-Test failures in M308 - Knob Label Cleanup gate 8 (run 50395323599, commit 2aa661b776):
-- `USDRenderMoonRayTest` failed in both ctest shards and on rerun (known MoonRay deep flake).
-- GUI `m247_project_user_params.py`: "the Variables header is shown" failed (Variables header not found after the rename).
-- GUI `m114_global_undo.py`: "5: the 1 key connected the viewer to Blur2" failed (viewer input None).
-The two GUI failures are being fixed on the M308 branch.
-
 ### change-request — 2026-12-18 — natron-executor-3
 - refs: M317
 Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - Traditional Keyer's problem-pixel tests (ae3c2fcbd3):

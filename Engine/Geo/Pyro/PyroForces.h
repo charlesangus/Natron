@@ -32,6 +32,8 @@
 #include <string>
 #include <vector>
 
+#include "Engine/Geo/Pyro/PyroMicrosolver.h"
+#include "Engine/Geo/Pyro/PyroSideInputCache.h"
 #include "Engine/Geo/Pyro/PyroSource.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
 #include "Global/GlobalDefines.h"
@@ -45,7 +47,7 @@ NATRON_NAMESPACE_ENTER
 /** @brief Samples the Density Ramp is tabulated at, evenly over [0, 1]. */
 inline constexpr int kPyroDensityRampSamples = 256;
 
-struct PyroForceSettings {
+struct PyroBuoyancySettings {
     double buoyancyScale = 1.;
     // Kelvin: a temperature field value T stands for ambient + T * (reference - ambient).
     double ambientTemperature = 295.;
@@ -60,12 +62,21 @@ struct PyroForceSettings {
     std::vector<float> densityRamp;
     // Gravity stops pushing a face whose velocity along gravity has reached it; 0 never stops.
     double terminalVelocity = 0.;
+};
+
+struct PyroWindSettings {
     double windSpeed = 0.;
     std::array<double, 3> windDirection = { 1., 0., 0. };
 };
 
+/** @brief Buoyancy, gravity and wind together, as pyroApplyForces() applies them in one pass. */
+struct PyroForceSettings
+    : PyroBuoyancySettings,
+      PyroWindSettings {
+};
+
 /** @brief Wind Direction times Wind Speed. */
-SparseTileVec3f pyroWindVelocity(const PyroForceSettings& settings);
+SparseTileVec3f pyroWindVelocity(const PyroWindSettings& settings);
 
 /** @brief Whether the forces change a velocity at all. */
 bool pyroForcesActive(const PyroForceSettings& settings);
@@ -114,6 +125,144 @@ void pyroApplyForceVolumes(SparseTileField& field,
                            const PyroForceVolumes& forces,
                            const std::string& densityField);
 
+/**
+ * @brief The buoyancy and density-weighted gravity of pyroApplyForces() alone. The velocity
+ * background is left as it is.
+ **/
+void pyroApplyBuoyancy(SparseTileField& field,
+                       double dt,
+                       const PyroBuoyancySettings& settings);
+
+/** @brief The wind of pyroApplyForces() alone, which also makes the wind the velocity's background. */
+void pyroApplyWind(SparseTileField& field,
+                   double dt,
+                   const PyroWindSettings& settings);
+
+enum class PyroFieldForceMode {
+    // In proportion to the density.
+    eScaled,
+    eAbsolute,
+};
+
+struct PyroFieldForceSettings {
+    PyroFieldForceMode mode = PyroFieldForceMode::eAbsolute;
+    double scale = 1.;
+    std::string densityField = "density";
+    // Fields of the side input holding accelerations in world units per second squared: each a
+    // vector field, or else the scalar fields <name>.x, <name>.y and <name>.z. Empty takes every
+    // vector field.
+    std::vector<std::string> volumes;
+};
+
+/**
+ * @brief Adds scale * a * dt to every face of @p field's velocity, a being the sum of the force
+ * volumes of @p volumes at the face, times the density read from densityField at the face in the
+ * Scaled mode. The volumes are sampled at world positions, so @p volumes may hold other tiles than
+ * @p field. Names missing from @p volumes are left out, and the Scaled mode without the density
+ * field does nothing.
+ **/
+void pyroApplyFieldForce(SparseTileField& field,
+                         double dt,
+                         const PyroFieldForceSettings& settings,
+                         const SparseTileField& volumes);
+
+/** @brief pyroApplyBuoyancy() as a microsolver step. */
+class PyroBuoyancyStep : public PyroMicrosolverStep {
+public:
+    explicit PyroBuoyancyStep(PyroBuoyancySettings settings);
+
+    const PyroBuoyancySettings& settings() const { return _settings; }
+
+    /**
+     * @brief What the step leaves undone on @p field as it is before the stepper adds the resident
+     * fields: empty, or a sentence naming each missing field.
+     **/
+    std::string note(const SparseTileField& field) const;
+
+    /** @brief The temperature, at 0, when there is buoyancy. */
+    std::vector<PyroResidentField> residentFields() const override;
+
+    bool writesVelocity() const override;
+
+    bool gpuRuns(std::string* why) const override;
+
+    void applyCpu(SparseTileField& field,
+                  const PyroSubstep& sub) const override;
+
+#ifdef NATRON_HAVE_GPU
+    gpu::GpuStatus recordGpu(PyroMicrosolverGpu& recorder,
+                             const SparseTileField& field,
+                             SparseTileFieldGpu& device,
+                             const PyroSubstep& sub) const override;
+#endif
+
+private:
+    PyroBuoyancySettings _settings;
+};
+
+/**
+ * @brief pyroApplyWind() as a microsolver step. On the GPU the step cannot change the host
+ * field, so whoever runs it sets velocityBackground() on the host field before recording it.
+ **/
+class PyroWindStep : public PyroMicrosolverStep {
+public:
+    explicit PyroWindStep(PyroWindSettings settings);
+
+    const PyroWindSettings& settings() const { return _settings; }
+
+    /** @brief The wind velocity, which is the velocity background once the step has run. */
+    SparseTileVec3f velocityBackground() const;
+
+    bool writesVelocity() const override;
+
+    bool gpuRuns(std::string* why) const override;
+
+    void applyCpu(SparseTileField& field,
+                  const PyroSubstep& sub) const override;
+
+#ifdef NATRON_HAVE_GPU
+    /** @brief Fails unless @p field's velocity background is velocityBackground(). */
+    gpu::GpuStatus recordGpu(PyroMicrosolverGpu& recorder,
+                             const SparseTileField& field,
+                             SparseTileFieldGpu& device,
+                             const PyroSubstep& sub) const override;
+#endif
+
+private:
+    PyroWindSettings _settings;
+};
+
+/** @brief pyroApplyFieldForce() as a microsolver step, on a side input's tiles. */
+class PyroFieldForceStep : public PyroMicrosolverStep {
+public:
+    /** @brief @p volumes null makes the step do nothing. */
+    PyroFieldForceStep(PyroFieldForceSettings settings,
+                       PyroSideInputTilesConstPtr volumes);
+
+    const PyroFieldForceSettings& settings() const { return _settings; }
+
+    /** @brief What the step leaves undone on @p field: empty, or a sentence per cause. */
+    std::string note(const SparseTileField& field) const;
+
+    bool writesVelocity() const override;
+
+    bool gpuRuns(std::string* why) const override;
+
+    void applyCpu(SparseTileField& field,
+                  const PyroSubstep& sub) const override;
+
+#ifdef NATRON_HAVE_GPU
+    gpu::GpuStatus recordGpu(PyroMicrosolverGpu& recorder,
+                             const SparseTileField& field,
+                             SparseTileFieldGpu& device,
+                             const PyroSubstep& sub) const override;
+#endif
+
+private:
+    PyroFieldForceSettings _settings;
+    PyroSideInputTilesConstPtr _volumes;
+};
+
 #ifdef NATRON_HAVE_GPU
 /**
  * @brief Records pyroApplyForces() on @p device, @p field being the host field it was uploaded
@@ -125,6 +274,35 @@ gpu::GpuStatus pyroApplyForcesGpu(gpu::GpuRecordContext& ctx,
                                   SparseTileFieldGpu& device,
                                   double dt,
                                   const PyroForceSettings& settings);
+
+/** @brief Records pyroApplyBuoyancy() on @p device. Ends with a compute barrier. */
+gpu::GpuStatus pyroApplyBuoyancyGpu(gpu::GpuRecordContext& ctx,
+                                    const SparseTileField& field,
+                                    SparseTileFieldGpu& device,
+                                    double dt,
+                                    const PyroBuoyancySettings& settings);
+
+/**
+ * @brief Records pyroApplyWind() on @p device but for the background, which the caller sets on
+ * the host field. Ends with a compute barrier.
+ **/
+gpu::GpuStatus pyroApplyWindGpu(gpu::GpuRecordContext& ctx,
+                                const SparseTileField& field,
+                                SparseTileFieldGpu& device,
+                                double dt,
+                                const PyroWindSettings& settings);
+
+/**
+ * @brief Records pyroApplyFieldForce() on @p device, @p volumes being uploaded to @p runtime, the
+ * runtime of @p ctx, on first use. Ends with a compute barrier.
+ **/
+gpu::GpuStatus pyroApplyFieldForceGpu(gpu::GpuRuntime& runtime,
+                                      gpu::GpuRecordContext& ctx,
+                                      const SparseTileField& field,
+                                      SparseTileFieldGpu& device,
+                                      double dt,
+                                      const PyroFieldForceSettings& settings,
+                                      const PyroSideInputTiles& volumes);
 #endif
 
 NATRON_NAMESPACE_EXIT

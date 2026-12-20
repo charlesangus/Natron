@@ -2968,3 +2968,8 @@ The two GUI failures are being fixed on the M308 branch.
 
 - **2026-12-19 · info · refs: M477** — Gate run 50441692965 (M477 - Lens Cross-Section Panel, a1a3b9db93): the ctest leg hit the 45-minute step cap for the third run in a row at 1348/1352, all passing. Never reached: NativeDenoiseProfiledReferenceTest (174 s on the last full run), NativeLoopFoldGpuTest, NativeVectorGeneratorGpuTest, StagedImageEffectTiming. The full suite took 40.6 min on 2026-12-18, so the fast ctest leg needs a higher cap or a split; it is no longer a one-off.
   - applied 2026-12-20 by cat-plan drain: added to M962 - Fast Ctest Leg Within Its Step Cap
+
+### 2026-12-19T06:45:00Z — info
+- refs: M563
+- Flakes (natron-executor-1): PR CI run 50434235791 attempt 2 (PR #715, M563 - USDSetAttribute Tweak Modes, debug): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (1.588 s vs < 1 s, again), `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` (worstDeep 0.0737 vs 0.0231; two Full renders differed by 0.0141), `USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples`. M563 touches no render code; its release gate passed all MoonRay tests. Re-ran the failed job (attempt 3).
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M908 - MoonRay First Pass Blocks Cancel and M958 - MoonRay Deep Fog Test Flakes

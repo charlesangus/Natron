@@ -127,6 +127,7 @@ Every inbox report filed against these tests, by run id, moved here from M906 - 
   - M289 gate 1 50085967287: retry (L37).
   - M515 gate 8 on 346588155f: both (L635).
   - M950 fast gate 50410443192 (8a98ef6e58), shard 2: both (D L106).
+  - M563 PR CI 50434235791 attempt 2, debug (D L171).
 - `OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore`:
   - M776 gate C 49323580741 (f26fb320b5): both, worstDeep 0.0807 against 1.5×repeatDeep+2e-3 = 0.0231 (L288).
   - M776 re-gate 49335287459 (7721deb93f): both, the identical 0.0807453; gates A and B on the same base passed (L295).
@@ -140,6 +141,7 @@ Every inbox report filed against these tests, by run id, moved here from M906 - 
   - M324 gate 4 50542593249 (6ccc0aa10e): 5.3 s, retry (D L28).
   - M201 PR CI 50457116770, debug (D L44).
   - M563 gate 50411243449 (c1eb2d3a27), shard 2: worstDeep 0.0141 against 0.0125 (:3516) (D L116).
+  - M563 PR CI 50434235791 attempt 2, debug: worstDeep 0.0737 against 0.0231 (D L171).
 - `FogBehindAPresenceCardFlattensToTheColourOfTheSameRender`:
   - M777 PR CI 49538740955 (PR #664, fda19b05fd): both, rmse 0.00142882 against 6e-4 (:3750) (O L430-434).
   - M363 gate 15 50038311954: failed on the retry of HeldOut… below (O L46).

@@ -157,6 +157,7 @@ Failures of `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (Large) and
 - **50379153183:** M678 repeat run. Large failed on rerun, and the Deep repeat stopped at iteration 1. First pass 1.68-1.92 s under load, and the abort took 0.12 s on an idle runner.
 - **50457116770:** M201 PR CI (debug). Large returned 1.85 s after the abort (D L44).
 - **50434235791:** M563 PR CI (debug). Large failed, 18985 ms, rerun 41419 ms (D L156).
+- **50434235791, attempt 2:** M563 PR CI (debug). Large 1.588 s (D L171).
 
 ## Phase 908.1: Investigate immediate-abort options
 

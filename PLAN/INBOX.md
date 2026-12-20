@@ -10,8 +10,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
 
 
-- **2026-12-19 · info · refs: M498** — PR CI run 50531454550 (PR #728, M498 - LensDistortion From Scene, a85c2aa1d7) failed in debug: 11 tests aborted on `KnobTypes.cpp:993` (`!newEntries[i].id.empty()`). The branch's USDLensDistortion Source Node menu had an empty "None" id; the remote fast gates are NDEBUG and missed it. Being fixed on the branch. Flakes in the same run: `NatronUtilityGoldenTest` failed (139.5 s, third time today); `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed, then passed on retry.
-
 - type: change-request
   refs: M897
   date: 2026-12-19

@@ -26,7 +26,9 @@
 #include "USDProjectUV.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -41,11 +43,14 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
+#include "Engine/Nodes/Scene/SceneLens.h"
+#include "Engine/Nodes/Scene/SceneLensSource.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneProjectionCameras.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Engine/Nodes/Transform/LensModels.h"
 #include "Engine/Project.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
@@ -183,11 +188,64 @@ joinPaths(const std::vector<std::string>& paths)
 }
 
 const double kTwoPi = 2. * M_PI;
+
+// The lens menu, from a menu refresh's lens ids and labels.
+void
+applyLensMenu(const KnobChoicePtr& lens,
+              const std::vector<std::string>& ids,
+              const std::vector<std::string>& labels)
+{
+    if (!lens) {
+        return;
+    }
+    const std::string chosen = lens->getActiveEntry().id;
+    std::vector<ChoiceOption> options;
+    bool listed = false;
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        options.push_back(ChoiceOption(ids[i], (i < labels.size()) ? labels[i] : ids[i], ""));
+        listed = listed || (ids[i] == chosen);
+    }
+    if (options.empty()) {
+        options.push_back(ChoiceOption(SceneLensSource::defaultLensId(), "Default", ""));
+        options.push_back(ChoiceOption(SceneLensSource::noneLensId(), "None", ""));
+        listed = (chosen == SceneLensSource::defaultLensId()) || (chosen == SceneLensSource::noneLensId());
+    }
+    // A lens the camera lacks is kept, for a lens that arrives upstream later.
+    if (!chosen.empty() && !listed) {
+        options.push_back(ChoiceOption(chosen,
+                                       EffectInstance::tr("%1 (missing)").arg(QString::fromStdString(chosen)).toStdString(),
+                                       EffectInstance::tr("The camera has no lens of this name: nothing is distorted until it has one.").toStdString()));
+    }
+    // Repopulating an unchanged menu would move the node's hash and come back here.
+    const std::vector<ChoiceOption> current = lens->getEntries_mt_safe();
+    bool same = current.size() == options.size();
+    for (std::size_t i = 0; same && (i < options.size()); ++i) {
+        same = (current[i].id == options[i].id) && (current[i].label == options[i].label);
+    }
+    if (!same) {
+        lens->populateChoices(options);
+    }
+} // applyLensMenu
+
+// SceneLensSource words a pass-through for an image node, whose Source passes through; here the
+// UVs go undistorted.
+QString
+lensMessage(std::string message)
+{
+    const std::string suffix = " The Source passes through.";
+    if ((message.size() >= suffix.size()) && (message.compare(message.size() - suffix.size(), suffix.size(), suffix) == 0)) {
+        message.erase(message.size() - suffix.size());
+    }
+
+    return EffectInstance::tr("Lens: %1").arg(QString::fromStdString(message));
+}
 } // anonymous namespace
 
 struct USDProjectUV::Settings {
     std::string pattern;
     std::string cameraPath;
+    // A SceneLens menu id.
+    std::string lensId;
     ProjectionEnum projection = eProjectionPerspective;
     PlaneEnum plane = ePlaneXY;
     ProjectOnEnum projectOn = eProjectOnBoth;
@@ -198,6 +256,10 @@ struct USDProjectUV::Settings {
     double vScale = 1.;
     std::string primvarName;
     double aspect = 1.;
+    // The format in pixels, which the lens spans as Fit Mode places the camera's aperture over it.
+    double formatWidth = 1.;
+    double formatHeight = 1.;
+    double formatPar = 1.;
     HydraRender::FitModeEnum fit = HydraRender::eFitModeFill;
     bool useFrameHold = false;
     double frameHold = 1.;
@@ -233,6 +295,8 @@ struct USDProjectUV::Result {
     std::vector<std::string> nonMeshGprims;
     std::vector<std::string> malformedMeshes;
     std::size_t pointsBehind = 0;
+    // Points the lens has no distorted position for, whose UVs stay undistorted.
+    std::size_t pointsUndistorted = 0;
     // Camera Path, when the camera scene has no camera there: no mesh gets UVs.
     std::string missingCamera;
     // What the result's reads reach, given to every evaluation that takes the result.
@@ -248,6 +312,7 @@ struct USDProjectUV::Implementation {
     U64 resultKey = 0;
     std::shared_ptr<const Result> result;
     PrimPatternCache matches;
+    SceneLensSource::Cache lenses;
 };
 
 namespace {
@@ -455,6 +520,25 @@ USDProjectUV::initializeKnobs()
                       "not have yet is kept, with a warning, and the scene passes through unchanged until a camera at "
                       "that path reaches the node."));
 
+    KnobChoicePtr lens = createKnob<KnobChoice>(tr("Lens"));
+    lens->setName(kUSDProjectUVParamLens);
+    lens->setHintToolTip(tr("For Perspective: the camera's lens. Each point's UV is where the lens puts it on the distorted "
+                            "plate, its aperture conformed to the Format by Fit Mode and read at Frame Hold under Use Frame "
+                            "Hold. Only the points are distorted: the UVs are interpolated straight between them, so a "
+                            "mesh needs enough vertices to follow the lens's curvature. Default is the camera's first lens; "
+                            "None and a camera with no lens distort nothing."));
+    lens->setMatchesExactID(true);
+    lens->setAnimationEnabled(false);
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(SceneLensSource::defaultLensId(), "Default", ""));
+        options.push_back(ChoiceOption(SceneLensSource::noneLensId(), "None", ""));
+        lens->populateChoices(options);
+    }
+    lens->setDefaultValue(0);
+    page->addKnob(lens);
+    _lens = lens;
+
     _primPattern.create(this, page, kUSDProjectUVParamPrimPattern, tr("Prim Pattern"),
                         tr("The meshes to project onto. Matched prims that are not geometry are skipped; matched "
                            "geometry that is not a mesh is named in a warning."));
@@ -648,6 +732,7 @@ USDProjectUV::refreshProjectionKnobs()
     enable(_frustumCulling.lock(), perspective);
     enable(_format.lock(), perspective);
     enable(_fitMode.lock(), perspective);
+    enable(_lens.lock(), perspective);
     enable(_frameHold.lock(), useFrameHold->getValue());
 }
 
@@ -734,9 +819,10 @@ USDProjectUV::refreshCameraMenu()
         }
         context.reach = std::make_shared<SceneLoadReach>();
     }
-    SceneMenuRefresh::WorkFunc work = [weakInput = EffectInstanceWPtr(input), time, context](const SceneMenuJob& job,
-                                                                                             SceneMenuJob::Result* result) {
-        result->lists.resize(1);
+    SceneMenuRefresh::WorkFunc work = [weakInput = EffectInstanceWPtr(input), time, context, cameraPath = _camera.getPath()](const SceneMenuJob& job,
+                                                                                                                             SceneMenuJob::Result* result) {
+        // The cameras, then the ids and labels of the Lens menu.
+        result->lists.resize(3);
         // The menu lists what the whole stage holds.
         if (context.reach) {
             context.reach->add(std::vector<std::string>(1, std::string("/")));
@@ -750,6 +836,15 @@ USDProjectUV::refreshCameraMenu()
             result->lists[0].push_back(path.GetString());
         }
         result->unsearched = SceneNodeAuthoring::countMenuUnsearched(lease.getStage(), context);
+        std::string camera = cameraPath;
+        if (camera.empty() && !result->lists[0].empty()) {
+            camera = result->lists[0].front();
+        }
+        const bool validPath = PXR_NS::SdfPath::IsValidPathString(camera) && PXR_NS::SdfPath(camera).IsAbsoluteRootOrPrimPath();
+        for (const SceneLens::MenuEntry& entry : SceneLens::menuEntries(lease.getStage(), validPath ? PXR_NS::SdfPath(camera) : PXR_NS::SdfPath())) {
+            result->lists[1].push_back(entry.id);
+            result->lists[2].push_back(entry.label);
+        }
     };
 
     return _cameraMenuRefresh.start(this, context, noViewer, work, [this](const std::shared_ptr<SceneMenuJob>& job) { applyCameraMenu(job); });
@@ -762,29 +857,39 @@ USDProjectUV::applyCameraMenu(const std::shared_ptr<SceneMenuJob>& job)
         return false;
     }
     const SceneMenuJob::Result result = job->getResult();
-    _camera.refreshMenu(result.lists.empty() ? std::vector<std::string>() : result.lists[0], false, result.unsearched, job->hasNoViewer());
+    const std::vector<std::string> none;
+    _camera.refreshMenu(result.lists.empty() ? none : result.lists[0], false, result.unsearched, job->hasNoViewer());
+    applyLensMenu(_lens.lock(), (result.lists.size() > 1) ? result.lists[1] : none, (result.lists.size() > 2) ? result.lists[2] : none);
 
     return true;
 }
 
-double
-USDProjectUV::getFormatAspect() const
+void
+USDProjectUV::getFormat(double* width,
+                        double* height,
+                        double* par) const
 {
     KnobIntPtr size = _formatSize.lock();
-    KnobDoublePtr par = _formatPar.lock();
+    KnobDoublePtr parKnob = _formatPar.lock();
 
-    if (size && par) {
-        const int width = size->getValue(0);
-        const int height = size->getValue(1);
-        const double pixelAspect = par->getValue();
-        if ((width > 0) && (height > 0) && (pixelAspect > 0.)) {
-            return width * pixelAspect / height;
+    if (size && parKnob) {
+        const int w = size->getValue(0);
+        const int h = size->getValue(1);
+        const double pixelAspect = parKnob->getValue();
+        if ((w > 0) && (h > 0) && (pixelAspect > 0.)) {
+            *width = w;
+            *height = h;
+            *par = pixelAspect;
+
+            return;
         }
     }
     Format format;
     getApp()->getProject()->getProjectDefaultFormat(&format);
-
-    return (format.height() > 0) ? format.width() * format.getPixelAspectRatio() / format.height() : 1.;
+    const bool valid = (format.width() > 0) && (format.height() > 0) && (format.getPixelAspectRatio() > 0.);
+    *width = valid ? format.width() : 1.;
+    *height = valid ? format.height() : 1.;
+    *par = valid ? format.getPixelAspectRatio() : 1.;
 }
 
 SceneEvaluationContext
@@ -839,8 +944,9 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
     KnobChoicePtr fitKnob = _fitMode.lock();
     KnobBoolPtr useFrameHoldKnob = _useFrameHold.lock();
     KnobDoublePtr frameHoldKnob = _frameHold.lock();
+    KnobChoicePtr lensKnob = _lens.lock();
     if (!projectionKnob || !planeKnob || !projectOnKnob || !frustumCullingKnob || !invertUKnob || !invertVKnob
-        || !uScaleKnob || !vScaleKnob || !primvarKnob || !fitKnob || !useFrameHoldKnob || !frameHoldKnob) {
+        || !uScaleKnob || !vScaleKnob || !primvarKnob || !fitKnob || !useFrameHoldKnob || !frameHoldKnob || !lensKnob) {
         *errorMessage = tr("The node is being destroyed").toStdString();
 
         return eStatusFailed;
@@ -849,6 +955,10 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
     Settings settings;
     settings.pattern = _primPattern.getExpression();
     settings.cameraPath = _camera.getPath();
+    settings.lensId = lensKnob->getActiveEntry().id;
+    if (settings.lensId.empty()) {
+        settings.lensId = SceneLensSource::defaultLensId();
+    }
     settings.projection = (ProjectionEnum)std::clamp(projectionKnob->getValue(), (int)eProjectionOff, (int)eProjectionCylindrical);
     settings.plane = (PlaneEnum)std::clamp(planeKnob->getValue(), (int)ePlaneXY, (int)ePlaneZX);
     settings.projectOn = (ProjectOnEnum)std::clamp(projectOnKnob->getValue(), (int)eProjectOnBoth, (int)eProjectOnBack);
@@ -858,7 +968,8 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
     settings.uScale = std::max(uScaleKnob->getValue(), 1e-6);
     settings.vScale = std::max(vScaleKnob->getValue(), 1e-6);
     settings.primvarName = primvarKnob->getValue();
-    settings.aspect = getFormatAspect();
+    getFormat(&settings.formatWidth, &settings.formatHeight, &settings.formatPar);
+    settings.aspect = settings.formatWidth * settings.formatPar / settings.formatHeight;
     const int fitValue = fitKnob->getValue();
     settings.fit = (fitValue == (int)HydraRender::eFitModeHorizontal) ? HydraRender::eFitModeHorizontal : (fitValue == (int)HydraRender::eFitModeVertical) ? HydraRender::eFitModeVertical
                                                                                                                                                            : HydraRender::eFitModeFill;
@@ -889,6 +1000,37 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
         return eStatusFailed;
     }
 
+    // The lens at the node's frame, or at Frame Hold when held.
+    SceneLensSource::Resolved lens;
+    QStringList lensWarnings;
+    if ((settings.projection == eProjectionPerspective) && (settings.lensId != SceneLensSource::noneLensId()) && !cameraScene.isEmpty()) {
+        const bool cameraApart = cameraInput && !SceneNodeAuthoring::getCameraInputContext(SceneEvaluationContext(), settings.cameraPath).includesEverything();
+        const SceneEvaluationContext lensContext(args.context.id, cameraApart ? args.getInputContext(1).loadSet : args.context.loadSet, std::shared_ptr<SceneLoadReach>());
+        const SceneEvaluationContext::Scope scope(lensContext);
+        const LensModels::Frame format = { 0., 0., settings.formatWidth, settings.formatHeight, settings.formatPar };
+        lens = SceneLensSource::resolveScene(cameraScene, settings.useFrameHold ? settings.frameHold : args.time, layerKey.framesPerSecond,
+                                             settings.cameraPath, settings.lensId, format, (int)settings.fit, &_imp->lenses);
+        switch (lens.status) {
+        case SceneLensSource::Resolved::eStatusModel:
+            if (!lens.message.empty()) {
+                lensWarnings.push_back(lensMessage(lens.message));
+            }
+            break;
+        case SceneLensSource::Resolved::eStatusPassThrough:
+            // Most cameras have no lens: only a lens the user named is worth a warning.
+            if (settings.lensId != SceneLensSource::defaultLensId()) {
+                lensWarnings.push_back(lensMessage(lens.message));
+            }
+            break;
+        case SceneLensSource::Resolved::eStatusError:
+            *errorMessage = lens.message.empty() ? tr("Lens: the lens could not be read.").toStdString() : lensMessage(lens.message).toStdString();
+            setPersistentMessage(eMessageTypeError, *errorMessage);
+
+            return eStatusFailed;
+        }
+    }
+    const bool lensActive = lens.status == SceneLensSource::Resolved::eStatusModel;
+
     ContentHasher keyHasher;
     keyHasher.appendU64(layerKey.nodeDigest);
     keyHasher.appendDouble(layerKey.firstFrame);
@@ -899,6 +1041,19 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
     keyHasher.appendU64(cameraScene.getContentHash());
     keyHasher.appendString(settings.cameraPath);
     keyHasher.appendDouble(settings.aspect);
+    keyHasher.appendString(settings.lensId);
+    keyHasher.appendBool(lensActive);
+    if (lensActive) {
+        keyHasher.appendI64((std::int64_t)lens.type);
+        for (const std::array<double, 2>& values : lens.params) {
+            keyHasher.appendDouble(values[0]);
+            keyHasher.appendDouble(values[1]);
+        }
+        keyHasher.appendDouble(settings.formatWidth);
+        keyHasher.appendDouble(settings.formatHeight);
+        keyHasher.appendDouble(settings.formatPar);
+        keyHasher.appendI64((std::int64_t)settings.fit);
+    }
     keyHasher.appendBool(args.context.includesEverything());
     if (!args.context.includesEverything()) {
         keyHasher.appendU64(args.context.loadSet->getHash());
@@ -1101,6 +1256,17 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
                     bool isBehind = false;
                     unsigned int outcode = 0;
                     PXR_NS::GfVec2d uv = projectPoint(world[i], camera, settings.projection, settings.plane, settings.uScale, settings.vScale, &isBehind, &outcode);
+                    if (lensActive && !isBehind) {
+                        // The projection lands on the undistorted aperture; the plate is distorted.
+                        LensModels::Sample distorted;
+                        if (lens.model.map(LensModels::eDirectionDistort, uv[0] * settings.formatWidth, uv[1] * settings.formatHeight, &distorted)
+                            && std::isfinite(distorted.x) && std::isfinite(distorted.y)) {
+                            uv[0] = distorted.x / settings.formatWidth;
+                            uv[1] = distorted.y / settings.formatHeight;
+                        } else {
+                            ++computed->pointsUndistorted;
+                        }
+                    }
                     if (settings.invertU) {
                         uv[0] = 1. - uv[0];
                     }
@@ -1214,7 +1380,7 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
         args.context.reach->add(result->loadReach);
     }
 
-    QStringList warnings;
+    QStringList warnings = lensWarnings;
     if (!result->missingCamera.empty()) {
         warnings.push_back(tr("No camera at %1 on the camera scene yet; the scene is passed through unchanged.")
                                .arg(QString::fromStdString(result->missingCamera)));
@@ -1234,6 +1400,9 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
     }
     if (result->pointsBehind > 0) {
         warnings.push_back(tr("%n point(s) lie behind the camera; their UVs are clamped to the edge of the frame.", "", (int)result->pointsBehind));
+    }
+    if (result->pointsUndistorted > 0) {
+        warnings.push_back(tr("The lens has no distorted position for %n point sample(s); their UVs are left undistorted.", "", (int)result->pointsUndistorted));
     }
 
     if (result->meshes.empty()) {

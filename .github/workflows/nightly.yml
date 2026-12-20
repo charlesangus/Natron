@@ -165,6 +165,10 @@ jobs:
           git lfs install --local
           git lfs pull
 
+      # Before any ccache use: the secret's raw value is not a URL ccache accepts.
+      - name: Normalise remote ccache layout
+        run: tools/ci/ccache-remote-setup.sh
+
       # The -gpuoff suffix keeps these entries apart from the GPU-on release
       # family: objects compiled without NATRON_GPU differ, and sharing one
       # entry would make the two jobs evict each other's objects.

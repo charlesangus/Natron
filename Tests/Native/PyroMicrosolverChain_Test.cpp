@@ -34,6 +34,7 @@
 #include <QString>
 #include <QStringList>
 
+#include "Engine/KnobTypes.h"
 #include "Tests/BaseTest.h"
 #include "Tests/Scene/ShaderManifestTestUtils.h"
 #include "Tests/TestBuiltInPlugins.h"
@@ -279,7 +280,7 @@ TEST_F(PyroMicrosolverChainTest, AGroupIsEnteredThroughItsOutput)
     ASSERT_TRUE(group->connectInput(a, 0));
     NodePtr c = createChain(group);
 
-    ASSERT_TRUE(c);
+    ASSERT_TRUE(c != nullptr);
     expectChain(c, { a, b, c });
 }
 

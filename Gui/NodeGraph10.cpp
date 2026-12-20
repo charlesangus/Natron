@@ -64,6 +64,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/NodeSettingsPanel.h"
 #include "Gui/PortListLayout.h"
 #include "Gui/PortNodeGui.h"
+#include "Gui/VerticalNodeGui.h"
 
 #include "Global/QtCompat.h"
 
@@ -758,6 +759,54 @@ NodeGraph::portNearbyMouse(const QPoint& viewportPos,
     }
 
     return true;
+}
+
+void
+NodeGraph::refreshConnectorNameHover(const QPoint& viewportPos)
+{
+    const double tolerance = Edge::grabRadiusPixels(true);
+    const QRect toleranceRect(viewportPos.x() - tolerance, viewportPos.y() - tolerance, 2. * tolerance, 2. * tolerance);
+    std::vector<QGraphicsItem*> candidates;
+    _imp->getGridCandidatesForViewportRect(toleranceRect, &candidates);
+    const double zoomFactor = transform().mapRect(QRectF(0, 0, 1, 1)).width();
+    assert(zoomFactor != 0);
+    const double grabRadius = Edge::grabRadiusPixels(false) / zoomFactor;
+    const double danglingGrabRadius = Edge::grabRadiusPixels(true) / zoomFactor;
+    const QPointF scenePos = mapToScene(viewportPos);
+
+    std::set<NodeGui*> seen;
+    VerticalNodeGui* nearest = NULL;
+    ConnectorHit best;
+    for (QGraphicsItem* item : candidates) {
+        NodeGui* gui = isNodeGuiChild(item);
+        if (!gui || !gui->isVisible() || !seen.insert(gui).second) {
+            continue;
+        }
+        VerticalNodeGui* vertical = dynamic_cast<VerticalNodeGui*>(gui);
+        if (!vertical) {
+            continue;
+        }
+        const ConnectorHit hit = vertical->getConnectorLayout()->hitTest(scenePos, grabRadius, danglingGrabRadius);
+        if ((hit.kind == eConnectorKindNone) || (nearest && (hit.dist2 >= best.dist2))) {
+            continue;
+        }
+        nearest = vertical;
+        best = hit;
+    }
+
+    const NodeGuiPtr previous = _imp->_connectorNameNode.lock();
+    if (previous && (previous.get() != nearest)) {
+        if (VerticalNodeGui* shown = dynamic_cast<VerticalNodeGui*>(previous.get())) {
+            shown->hideConnectorName();
+        }
+    }
+    if (!nearest) {
+        _imp->_connectorNameNode.reset();
+
+        return;
+    }
+    nearest->showConnectorName(best);
+    _imp->_connectorNameNode = nearest->shared_from_this();
 }
 
 bool

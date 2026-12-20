@@ -114,6 +114,24 @@ public:
     }
 
     /**
+     * @brief Whether the layout draws input inputNb at all; the edge of one it does not draw is
+     * hidden.
+     **/
+    virtual bool showsInput(int /*inputNb*/) const
+    {
+        return true;
+    }
+
+    /**
+     * @brief Whether connecting or disconnecting an input can move the node's connectors, so that
+     * the node lays its inputs out again after every connection change.
+     **/
+    virtual bool layoutFollowsConnections() const
+    {
+        return false;
+    }
+
+    /**
      * @brief The node's connector nearest scenePos among those within reach of it, or a hit of
      * kind eConnectorKindNone. An unconnected input is reached from danglingGrabRadius, anything
      * else from grabRadius.

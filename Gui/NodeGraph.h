@@ -620,6 +620,9 @@ private:
 
     void setHoverEdge(Edge* edge);
 
+    // Names the vertical-node connector under viewportPos, and clears the name shown before.
+    void refreshConnectorNameHover(const QPoint& viewportPos);
+
     void dropPickedUpArrow();
 
     bool handlePickUpPress(QMouseEvent* e);

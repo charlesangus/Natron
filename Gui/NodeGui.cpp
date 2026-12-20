@@ -71,6 +71,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobLinkGroup.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Lut.h" // Color::floatToInt
 #include "Engine/MergingEnum.h"
 #include "Engine/Node.h"
 #include "Engine/NodeCreationStageLog.h"
@@ -154,6 +155,7 @@ static const double kStateIndicatorZ = 14;
 #define NATRON_MESSAGE_BADGE_DIAMETER 14
 #define NATRON_MESSAGE_BORDER_WIDTH 2
 #define NATRON_MESSAGE_CAPTION_GAP 4
+#define NATRON_NAME_BESIDE_BODY_GAP 6
 
 #define NATRON_PLUGIN_ICON_SIZE 20
 #define PLUGIN_ICON_OFFSET 2
@@ -1166,7 +1168,7 @@ NodeGui::createGui()
     if (!node) {
         return; // throw exception instead?
     }
-    int cornerRadiusPx = 0;
+    const int cornerRadiusPx = bodyCornerRadius();
     _boundingBox = new NodeGraphRectItem(this, cornerRadiusPx);
     _boundingBox->setZValue(depth);
     if (node->getPluginID() == PLUGINID_NATRON_MISSING_PLUGIN) {
@@ -1616,6 +1618,11 @@ NodeGui::adjustSizeToContent(int* w,
 int
 NodeGui::getPluginIconWidth() const
 {
+    // A body with its name beside it holds the icon alone, so the icon takes no width from text.
+    if (placesNameBesideBody()) {
+        return 0;
+    }
+
     return _pluginIcon  && _pluginIcon->isVisible() ? TO_DPIX(NATRON_PLUGIN_ICON_SIZE + PLUGIN_ICON_OFFSET * 2) : 0;
 }
 
@@ -1653,7 +1660,10 @@ NodeGui::refreshPreviewAndLabelPosition(const QRectF& bbox)
         double textX = bbox.x() + iconWidth + ((bbox.width() - iconWidth) / 2) - (nameWidth / 2);
         //double textY = topLeft.y() + labelHeight * 0.1;
         double textY;
-        if ( mustFrameName() ) {
+        if (placesNameBesideBody()) {
+            textX = bbox.right() + TO_DPIX(NATRON_NAME_BESIDE_BODY_GAP);
+            textY = bbox.center().y() - labelHeight / 2;
+        } else if (mustFrameName()) {
             double frameHeight = 1.5 * labelHeight;
             QRectF nameFrameBox(bbox.x(), bbox.y(), bbox.width(), frameHeight);
             _nameFrame->setRect(nameFrameBox);
@@ -1711,6 +1721,7 @@ NodeGui::resize(int width,
         int iconsYOffset = _presetIcon  && _presetIcon->isVisible() ? (height - 2 * iconSize) / 3. : (height - iconSize) / 2.;
         _pluginIcon->setY(topLeft.y() + iconsYOffset);
         _pluginIconFrame->setRect(topLeft.x(), topLeft.y(), iconWidth, height);
+        _pluginIconFrame->setVisible(iconWidth > 0);
     }
 
     if ( _presetIcon  && _presetIcon->isVisible() ) {
@@ -2259,6 +2270,24 @@ NodeGui::setConnectorLayout(std::unique_ptr<ConnectorLayout> layout)
     _connectorLayout = std::move(layout);
 }
 
+QColor
+NodeGui::getNameBackgroundColor() const
+{
+    if (!placesNameBesideBody()) {
+        return getDrawnBodyColor();
+    }
+    double r, g, b;
+    appPTR->getCurrentSettings()->getBaseColor(&r, &g, &b);
+
+    return QColor(Color::floatToInt<256>(r), Color::floatToInt<256>(g), Color::floatToInt<256>(b));
+}
+
+bool
+NodeGui::unfoldsInputs() const
+{
+    return dynamic_cast<const RadialLayout*>(_connectorLayout.get()) && RadialLayout::unfoldsInputs(getNode());
+}
+
 void
 NodeGui::initializeInputsForInspector()
 {
@@ -2323,7 +2352,7 @@ NodeGui::initializeInputs()
 
     refreshDashedStateOfEdges();
 
-    if (RadialLayout::unfoldsInputs(node)) {
+    if (unfoldsInputs()) {
         initializeInputsForInspector();
     } else {
         _connectorLayout->layoutInputs();
@@ -2404,7 +2433,7 @@ NodeGui::refreshEdgesVisility()
     }
 
     NodePtr node = getNode();
-    if (RadialLayout::unfoldsInputs(node)) {
+    if (unfoldsInputs()) {
         bool isViewer = node->isEffectViewer() != 0;
         int maxInitiallyOnTopVisibleInputs = isViewer ? 1 : 2;
         bool inputAsideDisplayed = false;
@@ -2542,7 +2571,7 @@ NodeGui::refreshNameItemTextColor()
     if (!_nameItem || _nameItemHasUserFontColor) {
         return;
     }
-    _nameItem->setDefaultTextColor(contrastingLabelTextColor(getDrawnBodyColor()));
+    _nameItem->setDefaultTextColor(contrastingLabelTextColor(getNameBackgroundColor()));
 }
 
 bool
@@ -2683,9 +2712,19 @@ NodeGui::refreshMessageGeometry(const QRectF& bbox)
         return;
     }
     const QFontMetricsF metrics(_messageCaption->font());
-    const QString elided = metrics.elidedText(_messageCaptionLine, Qt::ElideRight, 2. * bbox.width());
+    const bool besideBody = placesNameBesideBody() && _nameItem;
+    const double maxWidth = besideBody ? std::max(2. * bbox.width(), (double)TO_DPIX(NODE_MAX_WIDTH)) : 2. * bbox.width();
+    const QString elided = metrics.elidedText(_messageCaptionLine, Qt::ElideRight, maxWidth);
     if (_messageCaption->text() != elided) {
         _messageCaption->setText(elided);
+    }
+    if (besideBody) {
+        // Lined up with the name's text rather than its item, which starts at the document margin.
+        const QRectF name = _nameItem->mapRectToParent(_nameItem->boundingRect());
+        const double margin = _nameItem->document()->documentMargin();
+        _messageCaption->setPos(name.left() + margin, std::max(name.bottom() - margin, bbox.bottom()) + TO_DPIY(NATRON_MESSAGE_CAPTION_GAP));
+
+        return;
     }
     const double textWidth = _messageCaption->boundingRect().width();
     _messageCaption->setPos(bbox.center().x() - textWidth / 2., bbox.bottom() + TO_DPIY(NATRON_MESSAGE_CAPTION_GAP));
@@ -2831,8 +2870,10 @@ NodeGui::connectEdge(int edgeNumber)
     }
 
     assert(node);
-    if (RadialLayout::unfoldsInputs(node)) {
+    if (unfoldsInputs()) {
         initializeInputsForInspector();
+    } else if (_connectorLayout->layoutFollowsConnections()) {
+        _connectorLayout->layoutInputs();
     }
 
     refreshEdgesVisility();
@@ -4741,7 +4782,7 @@ NodeGui::setNameItemHtmlNow(const QString& name,
     inputs.applicationFont = QApplication::font();
     if (_nameItemInputsSet && (inputs == _nameItemInputs)) {
         // Same text, font and layout: only the body colour the text contrasts with may have moved.
-        const QColor color = _nameItemHasUserFontColor ? _nameItemInputs.userFontColor : contrastingLabelTextColor(getDrawnBodyColor());
+        const QColor color = _nameItemHasUserFontColor ? _nameItemInputs.userFontColor : contrastingLabelTextColor(getNameBackgroundColor());
         if (_nameItem->defaultTextColor() != color) {
             _nameItem->setDefaultTextColor(color);
             // A faded node's label ignores its own update().
@@ -4758,7 +4799,7 @@ NodeGui::setNameItemHtmlNow(const QString& name,
     _nameItemInputs = inputs;
     _nameItemInputsSet = true;
 
-    _nameItem->setDefaultTextColor(_nameItemHasUserFontColor ? text.userFontColor : contrastingLabelTextColor(getDrawnBodyColor()));
+    _nameItem->setDefaultTextColor(_nameItemHasUserFontColor ? text.userFontColor : contrastingLabelTextColor(getNameBackgroundColor()));
     _nameItem->setFont(text.font);
     _nameItem->setHtml(text.html);
     if (!mustFrameName()) {

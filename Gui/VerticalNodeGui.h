@@ -1,0 +1,98 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef NATRON_GUI_VERTICALNODEGUI_H
+#define NATRON_GUI_VERTICALNODEGUI_H
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include "Engine/EngineFwd.h"
+
+#include "Gui/ConnectorLayout.h"
+#include "Gui/GuiFwd.h"
+#include "Gui/NodeGui.h"
+
+NATRON_NAMESPACE_ENTER
+
+class VerticalLayout;
+class VerticalConnectorDots;
+
+/**
+ * @brief A node drawn as a compact rounded body holding its plug-in icon, with its name and label
+ * to the right, inputs entering from above, masks from the right and its output leaving below.
+ **/
+class VerticalNodeGui
+    : public NodeGui {
+public:
+    explicit VerticalNodeGui(QGraphicsItem* parent = 0);
+
+    virtual ~VerticalNodeGui() OVERRIDE;
+
+    /**
+     * @brief Whether node is drawn in the vertical style. Dots, Backdrops and the nodes of a
+     * port network keep their own look.
+     **/
+    static bool usesVerticalStyle(const NodePtr& node);
+
+    VerticalLayout* getVerticalLayout() const;
+
+    // Names the connector hit under it and marks its dot, until hideConnectorName().
+    void showConnectorName(const ConnectorHit& hit);
+    void hideConnectorName();
+
+private:
+    virtual void createGui() OVERRIDE FINAL;
+
+    virtual bool canMakePreview() OVERRIDE FINAL
+    {
+        return false;
+    }
+
+    virtual bool wantsLabelWrap() const OVERRIDE FINAL
+    {
+        return false;
+    }
+
+    virtual bool placesNameBesideBody() const OVERRIDE FINAL
+    {
+        return true;
+    }
+
+    virtual int bodyCornerRadius() const OVERRIDE FINAL;
+
+    virtual void getInitialSize(int* w, int* h) const OVERRIDE FINAL;
+    virtual void adjustSizeToContent(int* w, int* h, bool adjustToTextSize) OVERRIDE FINAL;
+    virtual void resizeExtraContent(int w, int h, bool forceResize) OVERRIDE FINAL;
+
+    void placeConnectorName();
+
+    VerticalConnectorDots* _dots;
+    NodeGraphSimpleTextItem* _connectorName;
+    ConnectorHit _shownConnector;
+};
+
+NATRON_NAMESPACE_EXIT
+
+#endif // NATRON_GUI_VERTICALNODEGUI_H

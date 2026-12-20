@@ -1238,6 +1238,8 @@ NodeGraph::mouseMoveEvent(QMouseEvent* e)
 
     // A held arrow follows the cursor, so the search would find the arrow itself.
     setHoverEdge((e->buttons() == Qt::NoButton && !hasPickedUpArrow()) ? hoverEdge : 0);
+    // Also while a pipe is carried, so the connector it would land on is named before the drop.
+    refreshConnectorNameHover(e->pos());
 
     // Runs after the switch so that a pan or zoom done by this same move is already applied.
     dragPickedUpArrowToCursor();

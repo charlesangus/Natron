@@ -77,6 +77,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/PortNodeGui.h"
 #include "Gui/TabMenuBridge.h"
 #include "Gui/UndoHistory.h"
+#include "Gui/VerticalNodeGui.h"
 
 #include "Global/QtCompat.h"
 
@@ -742,6 +743,8 @@ NodeGraph::createNodeGUI(const NodePtr & node,
         node_ui.reset( new BackdropGui(_imp->_nodeRoot) );
     } else if (isNetwork || isMissingShader) {
         node_ui.reset(new PortNodeGui(_imp->_nodeRoot));
+    } else if (VerticalNodeGui::usesVerticalStyle(node)) {
+        node_ui.reset(new VerticalNodeGui(_imp->_nodeRoot));
     } else {
         node_ui.reset( new NodeGui(_imp->_nodeRoot) );
     }

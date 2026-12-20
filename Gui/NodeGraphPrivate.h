@@ -422,6 +422,8 @@ public:
     // node and input number (-1 for the output stub), like the picked-up arrow.
     NodeGuiWPtr _hoverEdgeNode;
     int _hoverEdgeInput = -1;
+    // The vertical node whose connector name is shown under the cursor.
+    NodeGuiWPtr _connectorNameNode;
 
     NodeGuiPtr _backdropResized; //< the backdrop being resized
     UndoGesture _dragGesture; //< from a press to its release, so one resize drag is one undo step

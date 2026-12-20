@@ -578,6 +578,7 @@ set(GuiTests_SOURCES
     USDVolumeUndo_Test.cpp
     ValueKnobEditSession_Test.cpp
     ValueKnobGlobalModeTarget_Test.cpp
+    VerticalLayout_Test.cpp
     ViewerPixelGrid_Test.cpp
     ViewerStaleCueTiming_Test.cpp
     ViewerZoomLadder_Test.cpp

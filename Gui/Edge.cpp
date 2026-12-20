@@ -474,6 +474,9 @@ Edge::computeVisibility() const
     if (!_imp->isOutputEdge && !_imp->source.lock() && dynamic_cast<PortListLayout*>(dst->getConnectorLayout())) {
         return false;
     }
+    if (!_imp->isOutputEdge && !dst->getConnectorLayout()->showsInput(_imp->inputNb)) {
+        return false;
+    }
 
     bool inputVisibleInternally = dst ? dst->getNode()->isInputVisible(_imp->inputNb) : true;
     if (!inputVisibleInternally) {

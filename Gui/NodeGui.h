@@ -677,7 +677,22 @@ protected:
 
     virtual bool wantsLabelWrap() const { return true; }
 
+    // The rounding of the body's corners, in pixels at zoom 1, read once when the body is made.
+    virtual int bodyCornerRadius() const { return 0; }
+
+    /**
+     * @brief True when the name and label sit to the right of the body rather than on it, read
+     * against the graph's background, with the message caption under them.
+     **/
+    virtual bool placesNameBesideBody() const { return false; }
+
     NodeGraphTextItem* getNameItem() const { return _nameItem; }
+
+    // Null when the node shows no plug-in icon.
+    NodeGraphPixmapItem* getPluginIconItem() const { return _pluginIcon; }
+
+    // The colour the name item's text is picked to read against.
+    QColor getNameBackgroundColor() const;
 
     /**
      * @brief Text as the node graph draws it on a node: HTML for a text item, the font it is set
@@ -1013,6 +1028,9 @@ private:
     void refreshPanelColorIndicator();
 
     void initializeInputsForInspector();
+
+    // Whether the node's radial layout unfolds its inputs, as an inspector node's.
+    bool unfoldsInputs() const;
 
     /**
      * @brief Pushes to the window's history as an entry owned by this node, whether or not its

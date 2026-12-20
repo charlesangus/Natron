@@ -1636,6 +1636,78 @@ TEST_F(USDRenderMoonRayTest, CuratedKnobsReachTheDelegate)
     EXPECT_EQ(PXR_NS::VtValue(true), moonRayReported(node, "enableOIDN")) << error;
 }
 
+// A card lit by the fixture's sun and dome at 2 samples a pixel is noisy; the finished frame of a
+// denoised render is read, as the first image of a frame is never denoised. The card covers the
+// frame's centre, so the flat region is its middle.
+TEST_F(USDRenderMoonRayTest, DenoisingReducesTheNoiseOfAFlatRegion)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    HydraRender::setRendererSettings(kMoonRayRendererId, std::map<std::string, PXR_NS::VtValue>());
+    NodePtr node = createGraph(kLooksPlane);
+    ASSERT_TRUE(bool(node));
+    const RenderSettingsKnobs* settings = moonRaySettingsOf(node);
+    ASSERT_TRUE(settings != nullptr);
+    KnobInt* samples = dynamic_cast<KnobInt*>(settings->knob(kMoonRayRendererId, MoonRaySettings::samplesKey()).get());
+    KnobBool* enableDenoise = dynamic_cast<KnobBool*>(settings->knob(kMoonRayRendererId, "enableDenoise").get());
+    KnobBool* albedo = dynamic_cast<KnobBool*>(settings->knob(kMoonRayRendererId, "denoiseAlbedoGuiding").get());
+    KnobBool* normal = dynamic_cast<KnobBool*>(settings->knob(kMoonRayRendererId, "denoiseNormalGuiding").get());
+    ASSERT_TRUE(samples != nullptr);
+    ASSERT_TRUE(enableDenoise != nullptr);
+    ASSERT_TRUE(albedo != nullptr);
+    ASSERT_TRUE(normal != nullptr);
+    samples->setValue(2);
+
+    struct Setup {
+        const char* name;
+        bool denoise;
+        bool guides;
+    };
+    const Setup setups[] = { { "denoise off", false, false }, { "denoise on", true, false }, { "denoise on with guides", true, true } };
+    double variance[3] = { 0., 0., 0. };
+    double mean[3] = { 0., 0., 0. };
+    for (int i = 0; i < 3; ++i) {
+        enableDenoise->setValue(setups[i].denoise);
+        albedo->setValue(setups[i].guides);
+        normal->setValue(setups[i].guides);
+        std::vector<RenderedPlane> planes;
+        ASSERT_TRUE(renderAll(node, &planes, true)) << setups[i].name;
+
+        QString message;
+        int type = 0;
+        if (node->hasPersistentMessage()) {
+            node->getPersistentMessage(&message, &type, false);
+        }
+        EXPECT_FALSE(message.contains(QString::fromUtf8("optix"), Qt::CaseInsensitive)) << setups[i].name << ": " << message.toStdString();
+
+        const std::vector<float>& rgba = planes[0].pixels;
+        double sum = 0.;
+        double sumSquares = 0.;
+        int count = 0;
+        for (int row = 12; row < 20; ++row) {
+            for (int column = 12; column < 20; ++column) {
+                const std::size_t p = pixel(row, column) * 4;
+                const double luma = 0.2126 * rgba[p] + 0.7152 * rgba[p + 1] + 0.0722 * rgba[p + 2];
+                sum += luma;
+                sumSquares += luma * luma;
+                ++count;
+            }
+        }
+        mean[i] = sum / count;
+        variance[i] = sumSquares / count - mean[i] * mean[i];
+        std::printf("[ DENOISE  ] %s: mean %g, variance %g\n", setups[i].name, mean[i], variance[i]);
+    }
+
+    EXPECT_GT(mean[0], 0.) << "the card is black";
+    ASSERT_GT(variance[0], 0.) << "the undenoised render has no noise to remove";
+    EXPECT_LT(variance[1], variance[0] / 2.) << "denoise on: " << variance[1] << " against " << variance[0];
+    EXPECT_LT(variance[2], variance[0] / 2.) << "denoise on with guides: " << variance[2] << " against " << variance[0];
+    // The denoiser removes noise, not light.
+    EXPECT_NEAR(mean[0], mean[1], 0.25 * mean[0]);
+    EXPECT_NEAR(mean[0], mean[2], 0.25 * mean[0]);
+}
+
 namespace {
 // The value of variable in the SceneVariables block of the RDLA text at path; NaN if it is not there.
 double

@@ -2812,3 +2812,8 @@ M324 - SplineWarp STMap And IDistort Outputs gate 4 (run 50542593249, 6ccc0aa10e
 - refs: M324
 M324 - SplineWarp STMap And IDistort Outputs gate 3 (run 50536294381, 6b801bae82) passed after retries of two unrelated tests: `NatronUtilityGoldenTest.TexturedSubdivisionGpu` (failed after 122 s, passed on retry) and `USDComponentThumbnailTest.ASecondWriteThumbnailCancelsTheFirst` (failed in 57 ms, passed on retry). Same gate: gate 2 (run 50527323329) only failed the branch's own new test.
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2
+
+### info — 2026-12-19 — natron-executor-5
+- refs: M324
+M324 - SplineWarp STMap And IDistort Outputs gate 1 (run 50519781382, ac676c3440): new `NativeSplineWarpOutputsTest` failed 3 cases (cubic STMap/IDistort rebuilds over a guessed tolerance; impulse exact; Black-crop expectations). Fixer on it; branch-only, not on main.
+  - applied 2026-12-20 by cat-plan drain: the PM's own branch-only failure, archived

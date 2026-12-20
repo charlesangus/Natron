@@ -3160,3 +3160,6 @@ The two GUI failures are being fixed on the M308 branch.
 
 - **2026-12-20 · info · refs: M499** — Flake: `USDRenderMoonRayDeepTest` failed (25.9 s) and passed on retry in remote gate run 50571689480 (M499 - Scene Lens In Projection Nodes, bfccb937d1). It also failed in run 50512965154 on 2026-12-19.
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M958 - MoonRay Deep Fog Test Flakes
+
+- **2026-12-20 · info · refs: M879, M500** — M500 - USDProject3D Lens Maps (natron-executor-4) is making small additive edits in `Engine/Nodes/Scene/LiveTextureStore.{h,cpp}` (a lens-map `LiveTextureSource` kind, baked in `prepare()`) and `Gui/SceneViewport.cpp` (prepares downstream lens-map sources in the sync worker). M879 - Texture Painting UAT Round 2 also lists these files. Expect textual conflicts only; whichever lands second resolves them.
+  - applied 2026-12-20 by cat-plan drain: re-filed the M879 part to natron-executor-3 as a new info entry; M500 - USDProject3D Lens Maps is done

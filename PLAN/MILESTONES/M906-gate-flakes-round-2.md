@@ -405,6 +405,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - M878 release gate 49617397065: retry (L460).
 - M897 gate 3 50520277813: retry (D L250).
 - M897 gate 4 50528395892: `FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory`, 90 s; passed one retry and failed another (D L262).
+- M897 gate 7 50550878598: retry (D L294).
 
 **Watch only** (single report, or not on main):
 - `GeoSpreadsheetOrderTest`: M515 gate 6, retry (L618).

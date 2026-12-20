@@ -10,11 +10,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
 
 
-- type: change-request
-  refs: M897
-  date: 2026-12-19
-  body: M897 - MoonRay In-Memory VDB Maps gate 7 (run 50550878598) failed USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples twice at exactly 0.125 (limit 0.01) and OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore once (0.074); USDRenderNodeTest passed on retry. The deep suite also flaked in gate 6 and in M891 - Volume Visualize gates. Code reading found no path from the M897 changes to that plain-volume scene; gate 8 re-checks. If it recurs, compare against the feature branch before calling it a flake.
-
 ### 2026-12-19T22:00:00Z — info
 - refs: M222
 - Test failure (natron-executor-2), M222 - User Control Of GPU Placement gate m222-g2 (run 50558803418, 7b02c14412): release build failed at `Engine/Node.cpp:537` — `GPUContextPool` used without including its header. Lane's own bug, being fixed in the lane.

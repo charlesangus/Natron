@@ -1017,6 +1017,7 @@ future core work has solid ground to build on.
 | M963 | Photo Thumbnail Renderer Surfaces Child Errors | todo | - |  | E29 | F45 |  | [M963-photo-thumbnail-renderer-surfaces-child-errors.md](PLAN/MILESTONES/M963-photo-thumbnail-renderer-surfaces-child-errors.md) |
 | M964 | Scene Graph Honours Hidden Metadata | todo | M564 |  | E27 |  |  | [M964-scene-graph-honours-hidden-metadata.md](PLAN/MILESTONES/M964-scene-graph-honours-hidden-metadata.md) |
 | M965 | Cancellable Scene Stage Borrowing | todo | - |  | E9 | F34 |  | [M965-cancellable-scene-stage-borrowing.md](PLAN/MILESTONES/M965-cancellable-scene-stage-borrowing.md) |
+| M966 | Graph VDB Map Export Follow-ups | todo | M897 |  | E22 |  |  | [M966-graph-vdb-map-export-follow-ups.md](PLAN/MILESTONES/M966-graph-vdb-map-export-follow-ups.md) |
 
 # Epics
 

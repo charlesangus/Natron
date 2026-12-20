@@ -12,9 +12,12 @@ A renderer this build lacks is reported as SKIP.
 
 Then, in Storm and in each of those renderers, a lens on the projector: USDCamera1's Lens Distortion
 on, Radial with K1 -0.2, with a red and blue CheckerBoard as the plate and the view looking through
-that camera at a wider focal length that frames the card. The projection's Lens menu lists the
-camera's lens, and with it on Default the checker's lines bend against the lens-free ones; set to
-None, it is the lens-free picture again.
+that camera at a wider focal length that frames the card. USDCamera1 feeds only the projection's
+Camera input, so USDCard1's scene has no camera to look through: for this part Viewer1 shows
+USDMerge1, USDCard1 merged with USDCamera1. The projection's Lens menu lists the camera's lens, and
+with it on Default the checker's lines bend against the lens-free ones; set to None, it is the
+lens-free picture again. Both pictures compared are taken once two grabs a moment apart agree, as
+a progressive renderer that reports no sample count (MoonRay) may still be refining.
 
 The project format is small: every image lives in /dev/shm while a delegate may read it, and the 64 MB
 of a container's default holds only one 1920x1080 image with its mips.
@@ -87,6 +90,7 @@ try:
     camera = make("USDCamera", 200, 0)
     project = make("USDProject3D", 0, 100)
     card = make("USDCard", 0, 200)
+    merge = make("USDMerge", 200, 200)
     viewer = app.getNode("Viewer1")
     if viewer is None:
         viewer = app.createNode("Viewer")
@@ -259,6 +263,18 @@ try:
             QApplication.processEvents()
         yield ("until", lambda: state.get("closed", False), POLL_TIMEOUT_S)
 
+    def settled_cells():
+        """The view's red cells once two grabs SETTLE_MS apart differ in fewer than MIN_LENS_CELLS, or
+        None after POLL_TIMEOUT_S."""
+        last = None
+        for _ in range(int(POLL_TIMEOUT_S * 1000 / SETTLE_MS)):
+            yield ("sleep", SETTLE_MS)
+            now = cells("r", LENS_STEP_PX) if scene_drawn() else None
+            if now is not None and last is not None and len(now ^ last) < MIN_LENS_CELLS:
+                return now
+            last = now
+        return None
+
     def moved_right(before):
         after = patch("r")
         return after is not None and after[1] - before[1] >= MIN_SHIFT_PX
@@ -272,21 +288,33 @@ try:
         focal = param(camera, "focalLength")
         camera_path = str(param(camera, "primPath").getValue())
         focal.set(LENS_FOCAL_LENGTH)
+        renderer = prop("natronSceneRenderer")
         project.disconnectInput(0)
         require(project.connectInput(0, checker), "connect CheckerBoard1 to USDProject3D1's Image input")
-        looking = pick_view(camera_path)
-        check(looking, "the view control lists %s" % camera_path)
-        ok = yield ("until", lambda: scene_drawn() and patch("r") is not None
-                    and (not looking or prop("natronSceneLookThrough") == camera_path), POLL_TIMEOUT_S)
-        check(ok, "%s shows the checker before the lens (error %r)" % (label, prop("natronSceneError")))
-        yield ("sleep", SETTLE_MS)
-        plain = cells("r", LENS_STEP_PX)
-        if not ok or plain is None:
+        viewer.disconnectInput(0)
+        require(viewer.connectInput(0, merge), "connect the Viewer to USDMerge1")
+
+        def restore():
             if looking:
                 pick_view(FREE_CAMERA)
+            viewer.disconnectInput(0)
+            viewer.connectInput(0, card)
             project.disconnectInput(0)
             project.connectInput(0, constant)
             focal.set(FOCAL_LENGTH)
+
+        # The menu lists the cameras of the stage the view last composed, which the new input
+        # replaces only after a sync.
+        looking = yield ("until", lambda: pick_view(camera_path), POLL_TIMEOUT_S)
+        check(looking, "the view control lists %s" % camera_path)
+        ok = yield ("until", lambda: scene_drawn() and patch("r") is not None and prop("natronSceneRenderer") == renderer
+                    and (not looking or prop("natronSceneLookThrough") == camera_path), POLL_TIMEOUT_S)
+        check(ok, "%s shows the checker before the lens (error %r, renderer %r, looking through %r)"
+              % (label, prop("natronSceneError"), prop("natronSceneRenderer"), prop("natronSceneLookThrough")))
+        plain = (yield from settled_cells()) if ok else None
+        check(not ok or plain is not None, "the lens-free checker settles in %s" % label)
+        if not ok or plain is None:
+            restore()
             return
 
         param(camera, "model").set("Radial")
@@ -327,11 +355,7 @@ try:
             check(ok, "Lens None shows the lens-free picture again in %s" % label)
             lens_menu.setValue(0)
         camera_lens.set(False)
-        if looking:
-            pick_view(FREE_CAMERA)
-        project.disconnectInput(0)
-        project.connectInput(0, constant)
-        focal.set(FOCAL_LENGTH)
+        restore()
         yield ("sleep", SETTLE_MS)
 
     def exercise(label, slug, renderer_id):
@@ -389,6 +413,8 @@ try:
         require(project.connectInput(0, constant), "connect Constant1 to USDProject3D1's Image input")
         require(project.connectInput(1, camera), "connect USDCamera1 to USDProject3D1's Camera input")
         require(card.connectInput(0, project), "connect USDProject3D1 to USDCard1's Material input")
+        require(merge.connectInput(0, card), "connect USDCard1 to USDMerge1")
+        require(merge.connectInput(1, camera), "connect USDCamera1 to USDMerge1")
         viewer.disconnectInput(0)
         require(viewer.connectInput(0, card), "connect the Viewer to USDCard1")
         translate.set(0.0, 0.0, CAMERA_DISTANCE)

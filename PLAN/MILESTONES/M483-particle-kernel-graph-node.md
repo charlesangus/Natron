@@ -46,19 +46,19 @@ Acceptance sketch:
 
 ## Phase 483.2: GPU path
 
-- [ ] M483.P2.T1 — Extract ParticleWrangle's resident GPU form into a shared helper
+- [x] M483.P2.T1 — Extract ParticleWrangle's resident GPU form into a shared helper
   - files: Engine/Nodes/Particles/ParticleKernelGpuForm.{h,cpp} (new), Engine/Nodes/Particles/ParticleWrangle.{h,cpp}
   - approach: A pure refactor. The compile threads, teardown waiter and abort-polled wait (ParticleWrangle.cpp:38-172), the `Resident` plan memo (:174, :218) and the bodies of `gpuResidentAttributes`/`gpuReadsSideInputs`/`gpuFormRuns`/`gpuFormReady`/`recordGpuForm` (:239-420) move into a helper. The helper takes a setup callback that returns (program, options, blank, compileError) and the Second input. ParticleWrangle's behaviour and `delayGpuCompileForTests` stay exactly as they are.
   - verify: `ParticleWrangle*:ParticleSolverGpu*` unchanged and green under lavapipe.
   - size: M
 
-- [ ] M483.P2.T2 — ParticleKernelGraph as a `ParticleGpuForm`
+- [x] M483.P2.T2 — ParticleKernelGraph as a `ParticleGpuForm`
   - files: Engine/Nodes/Particles/ParticleKernelGraph.{h,cpp}, Engine/Nodes/Geometry/GeoKernelGraph.{h,cpp}, Tests/Native/ParticleSolverGpu_Test.cpp
   - approach: Add a `GeoKernelGraph::kernelSetup(time, view, attributeExists, …)` (codegen, parameters plus `nodeParameters`, `_cook.compile`, `fillRunOptions`) that both `renderGeometry` and the GPU form use. ParticleKernelGraph implements `ParticleGpuForm` through P2.T1's helper. `planBody` (ParticleSolverEnd.cpp:349) already picks it up through `dynamic_cast`. Codegen at record time uses `state.source()` attributes; `gpuFormRuns`/`gpuFormReady` use the cooked-attribute memo (`useCookedAttributes`, GeoKernelGraph.h:244). An inner node whose code has no GPU form produces the solver's "Ran on the CPU" note naming the graph.
   - verify: `ParticleSolverGpuGraphTest`: a graph adding a Noise node's output to force matches the CPU (`expectGpuSolveMatchesTheCpu`) and its GPU solved-frame count is > 0. A For Loop graph runs the block on the CPU with the message, as `AnUnsupportedWrangleRunsTheBlockOnTheCpu` (:2496) does. A graph reading Input 1 matches the CPU.
   - size: L
 
-- [ ] M483.P2.T3 — GPU form for `curlnoise()`
+- [x] M483.P2.T3 — GPU form for `curlnoise()`
   - files: Engine/Nodes/Network/Kernel/KernelGpuCodegen.cpp (curlnoise falls through to "has no GPU form" at :853), the kernel GPU noise include under Engine/Gpu/Kernels/ that holds `fullnoise`'s GPU form, Tests/Native/ParticleSolverGpu_Test.cpp, the kernel GPU codegen tests
   - approach: Port the CPU `curlnoise()` (find its implementation behind the kernel function table) to the GPU form, built on the same GPU noise `fullnoise` uses, with the same argument overloads and the same finite-difference or analytic derivative the CPU uses, so results match within the noise parity tolerance the `fullnoise` GPU form is held to. Mirror existing kernel structure; avoid lavapipe pitfalls (no push-constant-bounded loops with variable-index array fills, no early returns inside inlined helpers).
   - verify: kernel GPU codegen test: `curlnoise` compiles for the GPU and matches the CPU over a grid of inputs (all overloads) within the `fullnoise` GPU tolerance. `ParticleSolverGpuGraphTest`: the P1.T2 curl-noise graph and the equivalent ParticleWrangle snippet both run on the GPU (solved-frame count > 0) and match the CPU within that tolerance.
@@ -84,3 +84,4 @@ Acceptance sketch:
 - 2026-12-19 — **User answers (AskUserQuestion):** renamed to Particle Kernel Graph Node; per-context Context/Input/Output nodes; a new graph is empty; the GPU form of `curlnoise()` is done here (P2.T3) rather than in a separate stub. Planner default kept: reuse the ParticleWrangle icon.
 - 2026-12-19 — "Empty" default read as the geometry graph's: Input 0, Input 1 and Output with no processing nodes. With no Input nodes the graph has no inputs and cannot sit in a solver chain (implementer, P1.T2).
 - 2026-12-19 — Phase 483.1 done: 86c01417aa, 5fd2755ad4, 7072b0d0d4. Gate 3 (run 50576482666) 1509/1509 (USDRenderMoonRayDeepTest retry); gate 2 GUI m820/geo_kernel_graph_workflow/kernel_group_ports green. Emitters seed from the node's name (GeoParticleBirth.cpp ~187), so parity tests share one emitter and swap the body.
+- 2026-12-20 — Phase 483.2 done: 20c0ea410f, 4ede013bc7. Gate 5 (run 50584061577) 1509/1509 (NatronUtilityGoldenTest.TexturedSubdivisionGpu retry). curlnoise() GPU form follows the CPU line for line (central difference 1/1024); held to the fullnoise tolerance 1e-5.

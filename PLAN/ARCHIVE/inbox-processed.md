@@ -2847,3 +2847,12 @@ M308 - Knob Label Cleanup gate 11 (run 50423679686, commit 1c359b94cf): `RenderI
 - refs: M201
 Follow-up from M201 - Trimap Removal review finding 9: `RenderSchedulerConcurrentTest.ViewerAndWriterAtDifferentFramesShareOneEntry` (`Tests/RenderSchedulerConcurrent_Test.cpp`) has no latch. `control()` doesn't apply to Constant or Grade, so nothing makes the viewer and writer renders overlap, and the test can pass with them running one after the other. Put a latched test effect upstream of Grade, or assert overlap with an in-flight counter. Also: gate 8 (run 50422540675) had `RenderIsolation` fail once and pass on retry (flake).
   - applied 2026-12-20 by cat-plan drain: new row M959 - RenderScheduler Concurrent Test Latch; RenderIsolation flake added to the evidence of M906 - Gate Flakes Round 2
+
+### info — 2026-12-18 — natron-executor-5
+- refs: M308
+Test failures in M308 - Knob Label Cleanup gate 10 (run 50412291549, commit 3416a71189):
+- `Backends/NatronUtilityCancelLatency.AStopCutsTheFrameOfManyMeshesShortWithinTheBound/4` failed, then passed on retry (flake).
+- `GeoWrangleParamsTest.CreateParametersPicksTheKnobTypeFromTheFunction` failed: its snippet's `chs("label")` now collides with the renamed built-in label knob.
+- GUI `m114_global_undo.py` step 5 again: the 1 key left the viewer unconnected.
+The last two are being fixed on the M308 branch.
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2; the GeoWrangleParams and m114 failures were fixed on the M308 branch

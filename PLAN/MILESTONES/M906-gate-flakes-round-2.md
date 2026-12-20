@@ -311,6 +311,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - M852 gate 48484036067: timeout, shard 2 (L208).
 - M783 PR CI 49462813286 (6b64c7eba6): retry (L163).
 - M834 PR CI 49967211393: one-off timeout, retry (L72).
+- M308 gate 10 50412291549 (3416a71189): `AStopCutsTheFrameOfManyMeshesShortWithinTheBound/4`, retry (D L64).
 
 **USDRenderViewerRefineTest.** Every SHA checked lacks 0332904be6.
 - `AViewerRequestThroughAMergeRefinesAndCachesOnlyTheFinalPass`:

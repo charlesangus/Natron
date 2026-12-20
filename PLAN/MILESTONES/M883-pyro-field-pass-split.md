@@ -40,7 +40,7 @@ Splits round-1's fused per-voxel field update and force/shape passes into indepe
     - GPU matches CPU within 1e-5.
     - Dissipation matches exp(-rate·t) analytically.
   - size: L
-- [ ] M883.P1.T2 — Diffuse pass
+- [x] M883.P1.T2 — Diffuse pass
   - files: `Engine/Geo/Pyro/PyroDiffuse.{h,cpp}` (new, from `pyroDiffuseTemperature` and `_fields.diffuseGpu`), `Tests/Native/PyroFieldPasses_Test.cpp`
   - approach:
     - Generalise the temperature diffusion to any scalar field and to Cd per component.
@@ -78,3 +78,4 @@ Splits round-1's fused per-voxel field update and force/shape passes into indepe
 - 2026-12-20 — P1.T1 (a6033f8312, unbuilt): round-1 dissipation keeps (1 − rate)^t, so that is the oracle; the analytic test checks exp(−λt) with λ = −ln(1 − rate). Clamp Below is one setting per dissipate step and zeroes every listed scalar below it. Expansion reads flame before the burn, as round-1 did; feeding it to the projection's goal divergence is M884's. `PyroDensityEmission`/`PyroTemperatureEmission` moved to `PyroCombustion.h` (PyroFields.h includes it). Steps expose notes through a per-step `note(field)`; the base step class has no note channel yet — M884 decides how notes reach the node.
 - 2026-12-20 — P1.T3 (1287f56c99, unbuilt): PyroForceSettings now inherits PyroBuoyancySettings + PyroWindSettings so round-1 callers are unchanged. The stepper hands GPU steps a read-only host field, so the wind step cannot set the velocity background on the GPU itself; the GPU path refuses to record unless the caller set `velocityBackground()` first. M884 adds a stepper hook (a step's host-side prepare) or sets it when wiring wind. GPU field force accumulates in float (tested to 1e-4).
 - 2026-12-20 — P1.T4: shape steps write their applied mask through guideFields() (0 when the force is off); a guide named after a field the pass reads is refused. note() sits on PyroShapeStep for now (see the note-channel item handed to M884).
+- 2026-12-20 — P1.T2: a diffuse step whose listed field is missing does nothing and notes it (never creates it — a uniform background would not change under diffusion), matching the diffuse node's rule in M886. The Cd blur maps to diffusion rate s²/2 via pyroDiffusionForBlur. An optional shared PyroDiffuseCache keeps the solver setup between substeps.

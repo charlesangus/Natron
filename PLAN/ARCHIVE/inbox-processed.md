@@ -3075,3 +3075,9 @@ The two GUI failures are being fixed on the M308 branch.
 
 - **2026-12-19 · change-request · refs: M498** — Make stage borrowing from `SceneQueryPool` cancellable. `SceneQueryPool::borrow` (Engine/Nodes/Scene/SceneQueryPool.h:119) takes no cancellation token, so a render that is aborted while a stage is being composed or loaded waits for that to finish. Every scene consumer borrows this way: USDRender, GeoCameraProjection, USDLensDistortion, and LensDistortion with Model Source = Scene, added in M498 - LensDistortion From Scene. Raised in the PR #728 review. Goal: pass the render abort into borrow and the stage sync/load so an aborted render returns promptly (renders cancel fast).
   - applied 2026-12-20 by cat-plan drain: new row M965 - Cancellable Scene Stage Borrowing (F34 - Scene Lens Distortion)
+
+- type: change-request
+  refs: M891
+  date: 2026-12-19
+  body: PR CI for M891 - Volume Visualize (run 50502882253, debug) failed on KnobLabelsTest.LabelsMatchScriptNames (pyro knobs on the F35 branch vs main's new label test; fix in progress on fix/f35-pyro-knob-labels), USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly (third debug failure of the 1 s abort bound, see the earlier entry), and NatronUtilityGoldenTest.TexturedSubdivisionGpu (122 s, new — check whether it is a timeout under debug/lavapipe).
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M908 - MoonRay First Pass Blocks Cancel and M906 - Gate Flakes Round 2; the KnobLabels failure was branch-only

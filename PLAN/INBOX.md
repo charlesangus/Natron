@@ -1,10 +1,6 @@
 ## Pending
 
 
-### info — 2026-12-20 — natron-executor-5
-- refs: M483
-M483 - Particle Kernel Graph Node gate 5 (run 50584061577, 4ede013bc7): `NatronUtilityGoldenTest.TexturedSubdivisionGpu` failed after 122 s and passed on retry — the third time in two days (also M324 gates 3 and 5); looks like a timeout-scale flake worth a look. Gate 4 (run 50582929239) failed to compile on the branch's own new file (fixed).
-
 ### info — 2026-12-19 — natron-executor-5
 - refs: M483
 M483 - Particle Kernel Graph Node gate 3 (run 50576482666, 7072b0d0d4): `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull` failed once (1.8 s) and passed on retry; unrelated. Gate 2 (run 50570708714) failed only the branch's own new parity test (fixed).

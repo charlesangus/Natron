@@ -244,6 +244,20 @@ Moved to M958 - MoonRay Deep Fog Test Flakes (user, 2026-12-20): the suite now f
 
 **Phase 906.8 gate:** the three expected failures recorded.
 
+## Phase 906.9: NatronUtilityGoldenTest.TexturedSubdivisionGpu
+
+- [ ] M906.P9.T1 — Find why TexturedSubdivisionGpu takes 120-157 s and fails under load
+  - files: `Tests/Scene/NatronUtilityGolden_Test.cpp` (`TexturedSubdivisionGpu` ~548), `Tests/SuiteProperties.cmake`
+  - approach:
+    - Since 2026-12-18 the case (or the `NatronUtilityGoldenTest` suite) has failed after 120-157 s and passed on retry in fast gates and debug PR CI on branches that touch no utility-renderer code (see Evidence). The time points at an in-test wait or the suite timeout rather than a wrong image.
+    - Pull the failing assertion from two runs (`gh api .../jobs/<id>/logs`). Repeat `--repeat-test NatronUtilityGolden:20` on release at parallel 8 and on debug at parallel 4 with `NATRON_TEST_PROBE=1`, and record per-case times.
+    - Kernel compiles: P3.T1's per-device sharing applies. A wait with a fixed deadline: wait on the event, with a guard timeout. A long suite: apply the 3 × serial rule. A wrong image is a product bug: fix it, with a regression check.
+    - Record the cause in Decisions.
+  - verify: both repeats show zero FAILED lines, and two full fast gates show no NatronUtilityGoldenTest retry.
+  - size: M
+
+**Phase 906.9 gate:** P9.T1's repeats and gates, zero FAILED lines.
+
 **Verification gate:**
 - Every phase gate is met, counted in FAILED lines or "passed X of Y", never PASSED.
 - Two consecutive full fast gates (`build.sh --tests`) list none of this milestone's tests in `test.sh`'s retried-case summary.
@@ -339,6 +353,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 
 **NatronUtilityGoldenTest.TexturedSubdivisionGpu**, and `NatronUtilityGoldenTest` reports that name no case.
 - M483 gate 6 50589593437: retry (D L8).
+- M483 gate 5 50584061577 (4ede013bc7): failed after 122 s, retry; the third time in two days (D L12).
 
 **Watch only** (single report, or not on main):
 - `GeoSpreadsheetOrderTest`: M515 gate 6, retry (L618).

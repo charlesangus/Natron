@@ -2782,3 +2782,8 @@ M513 - MoonRay OIDN Denoiser: dev-image run 50603939639 built the image but fail
 - refs: M483
 M483 - Particle Kernel Graph Node gate 6 (run 50589593437): retries on NatronUtilityGoldenTest.TexturedSubdivisionGpu, USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull, NatronUtilityRasterPart4; the new particle_kernel_graph_workflow.py failed 2 script-side checks (generated-code poll before a cook; root-graph lookup without a wait), fixed in 3832819794. Gate 9 (run 50597054096): NatronUtilityRasterPart4 passed only on retry.
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2 and M958 - MoonRay Deep Fog Test Flakes; the workflow-script failures were branch-only
+
+### info — 2026-12-20 — natron-executor-5
+- refs: M483
+M483 - Particle Kernel Graph Node gate 5 (run 50584061577, 4ede013bc7): `NatronUtilityGoldenTest.TexturedSubdivisionGpu` failed after 122 s and passed on retry — the third time in two days (also M324 gates 3 and 5); looks like a timeout-scale flake worth a look. Gate 4 (run 50582929239) failed to compile on the branch's own new file (fixed).
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2 with new task M906.P9.T1 for TexturedSubdivisionGpu; gate 4 compile failure was branch-only

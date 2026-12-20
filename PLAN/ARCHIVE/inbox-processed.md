@@ -3206,3 +3206,8 @@ The two GUI failures are being fixed on the M308 branch.
 - refs: M569
 - M569 - USDInline Node PR CI (run 50586776084, 99873d7a96): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` and `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` failed; the lane touches no MoonRay code. Rerunning the failed job.
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M908 - MoonRay First Pass Blocks Cancel and M958 - MoonRay Deep Fog Test Flakes
+
+### 2026-12-20T03:40:00Z — flake
+- refs: M590
+- M590 - Non-Modal Notifications release gate (run 50587448289, 7a81109fa3): `USDRenderMoonRayTest` failed in shard 2 and passed on retry; the lane touches no MoonRay code.
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2

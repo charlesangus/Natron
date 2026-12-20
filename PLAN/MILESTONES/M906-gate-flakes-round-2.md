@@ -412,6 +412,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - M590 PR CI 50477620667, debug: retry (D L225).
 - M498 PR CI 50546667954: 143 s, retry (D L303).
 - M499 PR CI 50574807367: 58.3 s, retry (D L336).
+- M590 release gate 50587448289 (7a81109fa3), shard 2: retry (D L360).
 
 **Suites newly near the 300 s timeout:** `NatronUtilityLights`, `Backends/NatronUtilityDeep`, `Backends/NatronUtilityProjection`, `Rows/EdgePolicyMatrixTest`, `CardProject25DGpuTest`.
 - `NatronUtilityLights`: timeout in M201 PR CI 50457116770, debug (D L44).

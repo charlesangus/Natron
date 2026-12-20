@@ -10,8 +10,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
 
 
-- **2026-12-20 · change-request · refs: M498** — Test LensDistortion's overlay point map and warp-chain concatenation with Model Source = Scene. Merging main (F25 - Overlay Flow) into F34 - Scene Lens Distortion made `prepareOverlayMap` and `getInverseWarpMap` in LensDistortion.cpp use the scene lens; neither path is tested in Scene mode. Also decide whether a scene-lens error inside a concatenated chain should fail the consumer rather than render black. Today the chain reads no source and the error shows only on LensDistortion, because `canChainSource`/`canOfferInverseWarp` are const and the scene model needs non-const resolution.
-
 - type: change-request
   refs: none
   date: 2026-12-19

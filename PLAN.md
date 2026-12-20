@@ -1020,6 +1020,7 @@ future core work has solid ground to build on.
 | M966 | Graph VDB Map Export Follow-ups | todo | M897 |  | E22 |  |  | [M966-graph-vdb-map-export-follow-ups.md](PLAN/MILESTONES/M966-graph-vdb-map-export-follow-ups.md) |
 | M967 | Project Path Change Invalidates Anchored Nodes | todo | M569 |  | E27 |  |  | [M967-project-path-change-invalidates-anchored-nodes.md](PLAN/MILESTONES/M967-project-path-change-invalidates-anchored-nodes.md) |
 | M968 | hdMoonray Releases Dropped Volume Maps | todo | M897 |  | E22 |  |  | [M968-hdmoonray-releases-dropped-volume-maps.md](PLAN/MILESTONES/M968-hdmoonray-releases-dropped-volume-maps.md) |
+| M969 | LensDistortion Scene Mode Overlay And Chain Tests | todo | - |  | E9 | F34 |  | [M969-lensdistortion-scene-mode-overlay-and-chain-tests.md](PLAN/MILESTONES/M969-lensdistortion-scene-mode-overlay-and-chain-tests.md) |
 
 # Epics
 

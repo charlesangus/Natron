@@ -72,13 +72,13 @@ Add a third node draw style, Vertical, in the manner of Houdini's SOP networks: 
   - verify: the Xvfb script sets Image Node Style to Ports, asserts a Merge shows A, B and Mask ports with the right labels and its connections are drawn and editable; a screenshot goes to the user.
   - size: M
 
-- [ ] M524.P3.T3 — Main-graph gestures on Vertical and Ports nodes
+- [x] M524.P3.T3 — Main-graph gestures on Vertical and Ports nodes
   - files: `Gui/NodeGraph10.cpp`, `Gui/NodeGraph*.cpp` (kiss, shake, insert/splice, Dot insertion), `Gui/Edge.cpp`, `Tests/gui/vertical_node_gestures.py`
   - approach: route every gesture's hit tests and drop targets through the nodes' `ConnectorLayout`s (M351.P4.T2 moved the classic ones there); make kiss connect pick the nearest top connector of a Vertical node, insert/splice and Dot insertion work on bezier pipes (hit test against the curve), and shake disconnect behave as on Classic nodes.
   - verify: the Xvfb script performs kiss connect, shake disconnect, drop-to-insert on a bezier pipe, Dot insertion, adding a bend point, and copy/paste on Vertical and mixed graphs, asserting the resulting connections; existing `m118_click_after_reset.py`, `m121_routing_mix.py` and `m159_group_kinds.py` still pass.
   - size: L
 
-- [ ] M524.P3.T4 — Place Vertical nodes below their input
+- [x] M524.P3.T4 — Place Vertical nodes below their input
   - files: `Gui/NodeGraph*.cpp` (auto-placement on creation), `Tests/gui/vertical_node_gestures.py`
   - approach: when a node created connected to a selected node (toolbar, Tab, shortcut) is in Vertical style, place it below the upstream node's body plus its name/label height and the stub length; Ports style places it to the right; Classic is unchanged.
   - verify: the Xvfb script selects a GeoPrimitive, creates GeoTransform and GeoNormals from Tab, and asserts each lands below the previous with no overlap; a Classic image chain places as before.
@@ -96,3 +96,4 @@ Add a third node draw style, Vertical, in the manner of Houdini's SOP networks: 
 - 2026-11-22 — **Port networks stay Ports (user):** no Vertical inside builders.
 - 2026-12-20 — **Phase 1 extras:** `ConnectorLayout` gains hooks to hide an input and to re-lay out on connection changes. Hover labels are driven from `NodeGraph::mouseMoveEvent` (the graph does not forward hover to node items). GeoTransform has no scriptable error state, so the error shots use a GeoMerge warning and a GeoWrangle compile error. Code: 2d92cb9e9f on milestone/m524-vertical-node-style (not yet gated).
 - 2026-12-20 — **Restyle mechanics:** style and Pipe Shape changes apply when settings are saved (Preferences OK or `saveSettings()`), the same as colour changes. A restyle rebuilds the node item and keeps its position, selection, panel and viewer overlay. Undo entries that hold a restyled node's old item are dropped. `graph_connector_goldens.py`'s geometry case pins Geometry Node Style to Classic, so its golden stays valid. Code: 8ebc0e16c6 (pipes), ae5064fae1 (styles, Ports for classic nodes).
+- 2026-12-20 — **Gestures:** a press on a Vertical connector starts a pipe drag. A connected non-Classic node hides its output stub, which is shown only while a pipe is dragged from it. Ports nodes in the main graph cannot yet start a pipe from their output or take a press on an unconnected input: their connectors are hidden there. Code: 32c7d5f068.

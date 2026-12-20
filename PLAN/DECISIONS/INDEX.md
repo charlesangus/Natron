@@ -178,3 +178,4 @@
 - 2026-12-18 — f45-reset-hang-fix: resetProject hang = scheduler quit wait not servicing main-thread requests; fixed + loupe skips close re-render (abb11c3d8c) → DECISIONS/2026-12-18-f45-reset-hang-fix.md
 - 2026-12-18 — f45-uat-round-2: not accepted; 7 fixes on the branch (export bakes viewer view for display formats), background take thumbnails = new F45 member, print colour research = follow-up (user) → DECISIONS/2026-12-18-f45-uat-round-2.md
 - 2026-12-18 — merge-when-main-moved-disjointly: green PR merges without re-CI if main moved only in files the lane does not touch → DECISIONS/2026-12-18-merge-when-main-moved-disjointly.md
+- 2026-12-20 — kernel-catalogue-single-source: kernel builtins documented once in a bundled JSON catalogue, ctest-enforced; docs, highlighting, completion and signature help read it → DECISIONS/2026-12-20-kernel-catalogue-single-source.md

@@ -29,6 +29,8 @@
 #include <pxr/usd/sdf/variantSpec.h>
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usdGeom/basisCurves.h>
+#include <pxr/usd/usdGeom/mesh.h>
+#include <pxr/usd/usdGeom/xformCache.h>
 #include <pxr/usd/usdSkel/animation.h>
 
 #include "Global/Macros.h"
@@ -1343,8 +1345,8 @@ TEST_F(USDWriteProjectionTest, AProjectionIsBakedToUVsAndAPreviewSurface)
     EXPECT_FALSE(projection.IsActive());
 }
 
-// Through a lens, the baked UVs are where the lens puts the frame's corners on the plate, as the
-// shaders read them from the map, and the export carries no lens map.
+// Through a lens, every baked UV is where the lens puts that vertex's projected position on the
+// plate, as the shaders read it from the map, and the export carries no lens map.
 TEST_F(USDWriteProjectionTest, ABakedProjectionThroughALensBakesTheLensIntoItsUVs)
 {
     QTemporaryDir tmp;
@@ -1366,33 +1368,44 @@ TEST_F(USDWriteProjectionTest, ABakedProjectionThroughALensBakesTheLensIntoItsUV
         }
     }
 
-    const RectI& format = request.window.format;
-    std::vector<PXR_NS::GfVec2f> expected;
-    for (const PXR_NS::GfVec2f& corner : { PXR_NS::GfVec2f(0.f, 0.f), PXR_NS::GfVec2f(1.f, 0.f), PXR_NS::GfVec2f(1.f, 1.f), PXR_NS::GfVec2f(0.f, 1.f) }) {
-        LensModels::Sample sample;
-        ASSERT_TRUE(request.model.map(LensModels::eDirectionDistort, format.x1 + corner[0] * format.width(), format.y1 + corner[1] * format.height(), &sample));
-        const double u = (sample.x - format.x1) / format.width();
-        const double v = (sample.y - format.y1) / format.height();
-        const bool inside = (u >= 0.) && (u < 1.) && (v >= 0.) && (v < 1.);
-        expected.push_back(inside ? PXR_NS::GfVec2f((float)u, (float)v) : PXR_NS::GfVec2f(-16.f, -16.f));
-    }
     PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
     ASSERT_TRUE(bool(stage));
     const PXR_NS::UsdGeomPrimvar st = stOf(stage);
     ASSERT_TRUE(bool(st));
     PXR_NS::VtVec2fArray uvs;
     ASSERT_TRUE(st.ComputeFlattened(&uvs));
-    ASSERT_EQ((std::size_t)4, uvs.size());
-    bool moved = false;
-    for (const PXR_NS::GfVec2f& uv : uvs) {
-        bool found = false;
-        for (const PXR_NS::GfVec2f& corner : expected) {
-            found = found || ((std::fabs(uv[0] - corner[0]) < 1e-4f) && (std::fabs(uv[1] - corner[1]) < 1e-4f));
+    const PXR_NS::UsdGeomMesh mesh(stage->GetPrimAtPath(PXR_NS::SdfPath("/Card1")));
+    ASSERT_TRUE(static_cast<bool>(mesh));
+    PXR_NS::VtVec3fArray points;
+    PXR_NS::VtIntArray indices;
+    ASSERT_TRUE(mesh.GetPointsAttr().Get(&points, PXR_NS::UsdTimeCode(1.)));
+    ASSERT_TRUE(mesh.GetFaceVertexIndicesAttr().Get(&indices, PXR_NS::UsdTimeCode(1.)));
+    ASSERT_EQ(indices.size(), uvs.size());
+    ASSERT_GT(uvs.size(), (std::size_t)4);
+    const PXR_NS::GfMatrix4d toWorld = PXR_NS::UsdGeomXformCache(PXR_NS::UsdTimeCode(1.)).GetLocalToWorldTransform(mesh.GetPrim());
+
+    // The camera frames the card exactly, so a vertex's undistorted projected position is its
+    // world position over the card's 2 x 1 extent.
+    const RectI& format = request.window.format;
+    std::size_t movedCount = 0;
+    for (std::size_t i = 0; i < uvs.size(); ++i) {
+        ASSERT_LT((std::size_t)indices[i], points.size());
+        const PXR_NS::GfVec3d world = toWorld.Transform(PXR_NS::GfVec3d(points[indices[i]]));
+        const double frameX = (world[0] + 1.) / 2.;
+        const double frameY = world[1] + 0.5;
+        LensModels::Sample sample;
+        ASSERT_TRUE(request.model.map(LensModels::eDirectionDistort, format.x1 + frameX * format.width(), format.y1 + frameY * format.height(), &sample));
+        const double u = (sample.x - format.x1) / format.width();
+        const double v = (sample.y - format.y1) / format.height();
+        const bool inside = (u >= 0.) && (u < 1.) && (v >= 0.) && (v < 1.);
+        const PXR_NS::GfVec2f expected = inside ? PXR_NS::GfVec2f((float)u, (float)v) : PXR_NS::GfVec2f(-16.f, -16.f);
+        EXPECT_NEAR(expected[0], uvs[i][0], 1e-4f) << "vertex " << i;
+        EXPECT_NEAR(expected[1], uvs[i][1], 1e-4f) << "vertex " << i;
+        if ((std::fabs(uvs[i][0] - frameX) > 1e-3) || (std::fabs(uvs[i][1] - frameY) > 1e-3)) {
+            ++movedCount;
         }
-        EXPECT_TRUE(found) << uv[0] << " " << uv[1];
-        moved = moved || (std::fabs(uv[0] - std::floor(uv[0] + 0.5f)) > 1e-3f) || (std::fabs(uv[1] - std::floor(uv[1] + 0.5f)) > 1e-3f);
     }
-    EXPECT_TRUE(moved);
+    EXPECT_GT(movedCount, (std::size_t)0);
 }
 
 // A projection that stays live exports its lens map as an EXR the written texture reads, whose

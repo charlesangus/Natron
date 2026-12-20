@@ -1,5 +1,12 @@
 ## Pending
 
+### 2026-12-20 — MoonRay deep fog failure in M628 - Texture Budget For Small Devices gate g2
+- type: change-request
+- refs: M958
+- from: natron-executor-2
+
+Gate g2 (run 50683213507, release, 15bd968d97): `USDRenderMoonRayDeepTest.FogBehindAPresenceCardFlattensToTheColourOfTheSameRender` failed and failed again on rerun. M628 touches only the Storm texture budget, not MoonRay. Same family as M958 - MoonRay Deep Fog Test Flakes; add to its evidence.
+
 ### 2026-12-20 — retry flakes in M628 - Texture Budget For Small Devices gate g1
 - type: change-request
 - refs: M628

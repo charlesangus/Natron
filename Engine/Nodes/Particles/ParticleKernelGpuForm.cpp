@@ -381,11 +381,11 @@ ParticleKernelGpuForm::recordGpuForm(ParticleGpuState& state,
         RenderContextPtr renderContext;
         ActionContextScope::current(&renderContext);
         std::string inputError;
-        const RenderRoIRetCode code = input->evaluateGeometry(EvaluateGeometryArgs(time, viewIdx, byPassCache, renderContext), &second, &inputError);
-        if (code == eRenderRoIRetCodeAborted) {
+        const EffectInstance::RenderRoIRetCode code = input->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, viewIdx, byPassCache, renderContext), &second, &inputError);
+        if (code == EffectInstance::eRenderRoIRetCodeAborted) {
             return eParticleGpuAborted;
         }
-        if (code != eRenderRoIRetCodeOk) {
+        if (code != EffectInstance::eRenderRoIRetCodeOk) {
             if (error) {
                 *error = inputError;
             }

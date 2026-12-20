@@ -366,6 +366,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - M308 gate 11 50423679686 (1c359b94cf): `LoweringParallelRendersMidRenderFinishes`, retry (D L56).
 - M201 gate 8 50422540675: retry (D L60).
 - M471 fast gate 50433718835 (616e3d0c60), shard 1: retry (D L151).
+- M500 gate 50589758277 (dab818e478): 1.7 s, retry (D L352).
 
 **GeoWrangleGpuTest.**
 - M548 release gate 49343956030 (0f1437d142), shard 1: retry (L303).

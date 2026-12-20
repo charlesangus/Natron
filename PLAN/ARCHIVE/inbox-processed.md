@@ -3195,3 +3195,6 @@ The two GUI failures are being fixed on the M308 branch.
 
 - **2026-12-20 · info · refs: M500, M499** — Flakes in gate run 50583799830 (M500 - USDProject3D Lens Maps), all passed on retry: `USDRenderMoonRayDeepTest` failed (34.9 s; third time in two days); `Rows/EdgePolicyMatrixTest` timed out (300 s; second time today); `NatronUtilityRasterPart4` timed out (300 s; third time); `CardProject25DGpuTest` timed out (300.3 s). `CardProject25DGpuTest` gained scene-lens GPU tests in M499 - Scene Lens In Projection Nodes, so check whether it now runs close to the 300 s limit.
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2 (new task M906.P3.T3 for the suites newly at the timeout) and M958 - MoonRay Deep Fog Test Flakes
+
+- **2026-12-20 · info · refs: M500** — Flakes in gate run 50589758277 (M500 - USDProject3D Lens Maps, dab818e478), both passed on retry: `RenderIsolation` failed (1.7 s); `USDRenderMoonRayDeepTest` failed (24.5 s; fourth time in two days).
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2 and M958 - MoonRay Deep Fog Test Flakes

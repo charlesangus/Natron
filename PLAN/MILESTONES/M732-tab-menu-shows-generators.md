@@ -51,3 +51,4 @@ Code (origin/main, 2026-12-03):
 GUI script under Xvfb (`Tests/gui/m732_tab_generators.py`) selects a Blur on a Read, opens the Tab menu,
 types "Constant" and finds it listed, then selects a USD node and finds a USD primitive generator listed.
 UAT collected at F44 - UI Polish Batch III.
+- 2026-12-20 — **Generators also show with a network selected** (user, during the F26 - MaterialX Rendering ship). An older shader-graph check (`m350_shader_tab_menu.py`) expected a selected network to list only nodes that take one. That check now allows zero-input generators, and the generator rule has no exception for network selections.

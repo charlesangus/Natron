@@ -107,10 +107,15 @@ try:
         else:
             report("NOTE could not save screenshot " + path)
 
+    # PySide marks the wrappers findChildren and actions() return as deleted once their parent's
+    # wrapper is collected, although the C++ objects live on; holding the parent keeps them usable.
+    held = {}
+
     def picker_button(node):
         panel = panel_of(node)
         if panel is None:
             return None
+        held["panel"] = panel
         for w in panel.findChildren(QAbstractButton, "knobNameMenu"):
             try:
                 if w.isVisible():
@@ -120,7 +125,6 @@ try:
         return None
 
     def click_picker_button(node):
-        # Reporting spins the event loop, which can retire a button the panel is replacing.
         button = picker_button(node)
         if button is None:
             return False
@@ -134,6 +138,7 @@ try:
         for w in QApplication.allWidgets():
             try:
                 if isinstance(w, QMenu) and w.objectName() == "knobNameMenuPopup" and w.isVisible():
+                    held["menu"] = w
                     return w
             except RuntimeError:
                 continue
@@ -147,6 +152,17 @@ try:
             if a.objectName() == "knobNameMenuEntry" and a.data() == name:
                 return a
         return None
+
+    def picker_state(node):
+        button = picker_button(node)
+        menu = picker_menu()
+        if menu is None:
+            return "button %s, no picker menu on screen" % ("found" if button is not None else "not found")
+        entries = []
+        for a in menu.actions():
+            if a.objectName() in ("knobNameMenuEntry", "knobNameMenuUnavailable"):
+                entries.append("%s%s" % (a.text(), "" if a.isEnabled() else " [message]"))
+        return "picker shows %r" % (entries,)
 
     def picker_shot(name, node):
         QApplication.processEvents()
@@ -190,9 +206,9 @@ try:
         ok = yield ("until", lambda: picker_button(set_attr) is not None, POLL_TIMEOUT_S)
         require(ok, "the Attribute Name field has a picker button")
         ok = yield ("until", lambda: picker_menu() is not None or click_picker_button(set_attr), POLL_TIMEOUT_S)
+        require(ok, "clicking the picker button opens the picker (%s)" % (picker_state(set_attr),))
         ok = yield ("until", lambda: picker_entry("radius") is not None, POLL_TIMEOUT_S)
-        require(ok, "the picker lists radius (%r)"
-                % ([a.text() for a in picker_menu().actions()] if picker_menu() is not None else None,))
+        require(ok, "the picker lists radius (%s)" % (picker_state(set_attr),))
         check(picker_entry("radius").text() == "radius  (double)", "radius shows its type (got %r)" % (picker_entry("radius").text(),))
         check(picker_entry("primvars:displayColor") is not None, "the picker lists the schema's primvars:displayColor")
         picker_shot("usd-setattribute-picker.png", set_attr)

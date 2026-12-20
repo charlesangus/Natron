@@ -311,3 +311,8 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 ### 2026-12-19T22:40:00Z — flake
 - refs: M573
 - M573 - USDLightMixer Node release gate (run 50568191992, 2da14da3b0): `NatronUtilityRasterPart4` failed in shard 1 and passed on retry. The lane touches no utility/raster code.
+
+- type: change-request
+  refs: M897
+  date: 2026-12-19
+  body: PR CI for M897 - MoonRay In-Memory VDB Maps (run 50560112893) failed in Build · release: linking Tests/Tests killed (ld signal 9, runner OOM). Infra, not code; reran failed jobs.

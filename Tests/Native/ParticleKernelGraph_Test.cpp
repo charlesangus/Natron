@@ -334,8 +334,10 @@ protected:
     /**
      * @brief No particles -> ParticleSolverBegin -> ParticleEmit on a grid -> body ->
      * ParticleForce with its default gravity -> ParticleSolverEnd, solving two substeps a frame.
+     * gravityOut, when given, receives the ParticleForce.
      **/
-    NodePtr solverAround(const NodePtr& body)
+    NodePtr solverAround(const NodePtr& body,
+                         NodePtr* gravityOut = nullptr)
     {
         NodePtr empty = add(PLUGINID_NATRON_GEOWRANGLE);
         NodePtr source = cube();
@@ -362,6 +364,9 @@ protected:
         connectNodes(body, gravity, 0, true);
         connectNodes(gravity, end, 0, true);
         setInt(end, kGeoSolverEndParamSubsteps, 2);
+        if (gravityOut) {
+            *gravityOut = gravity;
+        }
 
         return end;
     }
@@ -506,7 +511,7 @@ TEST_F(ParticleKernelGraphTest, TheGraphAndItsGroupsHostOnlyParticleContextNodes
 /*
  * Input 0 P -> Curl Noise -> Add with Input 0 force -> Output force, and Input 0 TimeInc -> a Write
  * Attribute dt, against a Particle Wrangle running the Curl Noise node's code at its default controls:
- * the two solvers must give the same particles, bit for bit, on every frame.
+ * the same solver with either body must give the same particles, bit for bit, on every frame.
  */
 TEST_F(ParticleKernelGraphTest, InASolverMatchesTheWrangleSnippet)
 {
@@ -522,7 +527,6 @@ TEST_F(ParticleKernelGraphTest, InASolverMatchesTheWrangleSnippet)
     ASSERT_TRUE(curl != NULL);
     ASSERT_TRUE(sum != NULL);
     ASSERT_TRUE(dt != NULL);
-    choose(curl, kKernelNodeParamSignature, "vector_to_vector");
     choose(sum, kKernelNodeParamSignature, "vector");
     ASSERT_TRUE(connect(curl, "position", input, "P"));
     ASSERT_TRUE(connect(sum, "input1", input, kGeoParticleAttrForce));
@@ -537,21 +541,40 @@ TEST_F(ParticleKernelGraphTest, InASolverMatchesTheWrangleSnippet)
               "v@force += curlnoise(vector4(@P * {1, 1, 1} + {0, 0, 0}) + set(0, 0, 0, 0), 4, 2, 0.5) * 1;\n"
               "f@dt = @TimeInc;");
 
-    const NodePtr graphSim = solverAround(graph);
-    const NodePtr wrangleSim = solverAround(wrangle);
-    ASSERT_TRUE(graphSim != NULL);
-    ASSERT_TRUE(wrangleSim != NULL);
+    // Births are seeded by the emitter's node name, so a second solver would emit other particles:
+    // both bodies run in the one solver, the wrangle replacing the graph once its frames are kept.
+    NodePtr gravity;
+    const NodePtr sim = solverAround(graph, &gravity);
+    ASSERT_TRUE(sim != NULL);
+    ASSERT_TRUE(gravity != NULL);
+    const NodePtr emitter = graph->getInput(0);
+    ASSERT_TRUE(emitter != NULL);
+
+    const int firstFrame = 2;
+    const int lastFrame = 25;
+    std::vector<GeoDetailConstPtr> solved;
+    for (int frame = firstFrame; frame <= lastFrame; ++frame) {
+        GeoDetailConstPtr actual;
+        std::string error;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)frame, &actual, &error)) << "frame " << frame << ": " << error;
+        ASSERT_TRUE(actual != NULL);
+        solved.push_back(actual);
+    }
+
+    disconnectNodes(graph, gravity, true);
+    disconnectNodes(emitter, graph, true);
+    connectNodes(emitter, wrangle, 0, true);
+    connectNodes(wrangle, gravity, 0, true);
 
     const float substep = (float)(1. / (getApp()->getProjectFrameRate() * 2.));
-    for (int frame = 2; frame <= 25; ++frame) {
+    for (int frame = firstFrame; frame <= lastFrame; ++frame) {
         const std::string what = "frame " + std::to_string(frame);
-        GeoDetailConstPtr actual;
+        const GeoDetailConstPtr actual = solved[(std::size_t)(frame - firstFrame)];
         GeoDetailConstPtr expected;
         std::string error;
-        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(graphSim, (double)frame, &actual, &error)) << what << ": " << error;
-        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(wrangleSim, (double)frame, &expected, &error)) << what << ": " << error;
-        ASSERT_TRUE(actual != NULL);
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)frame, &expected, &error)) << what << ": " << error;
         ASSERT_TRUE(expected != NULL);
+        ASSERT_TRUE(expected != actual) << what;
         ASSERT_EQ(expected->pointCount(), actual->pointCount()) << what;
         for (const char* name : { "P", kGeoParticleAttrVelocity, kGeoParticleAttrForce }) {
             EXPECT_EQ(vectors(*expected, name), vectors(*actual, name)) << what << ", " << name;
@@ -559,7 +582,7 @@ TEST_F(ParticleKernelGraphTest, InASolverMatchesTheWrangleSnippet)
         const std::vector<float> steps = scalars(*actual, "dt");
         EXPECT_EQ(scalars(*expected, "dt"), steps) << what;
         EXPECT_EQ(scalars(*expected, kGeoParticleAttrAge), scalars(*actual, kGeoParticleAttrAge)) << what;
-        if (frame == 25) {
+        if (frame == lastFrame) {
             ASSERT_FALSE(steps.empty());
             EXPECT_TRUE(actual->findAttribute(eGeoAttribClassPoint, "dt") != nullptr);
             for (const float step : steps) {

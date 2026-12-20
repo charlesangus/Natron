@@ -1013,6 +1013,7 @@ future core work has solid ground to build on.
 | M959 | RenderScheduler Concurrent Test Latch | todo | - |  | E14 |  |  | [M959-renderscheduler-concurrent-test-latch.md](PLAN/MILESTONES/M959-renderscheduler-concurrent-test-latch.md) |
 | M960 | Volume Filter Memory And GPU Path | todo | - |  | E22 | F35 |  | [M960-volume-filter-memory-and-gpu-path.md](PLAN/MILESTONES/M960-volume-filter-memory-and-gpu-path.md) |
 | M961 | LensFlare Ghosts For Small-Pupil Lenses | todo | - |  | E24 | F31 |  | [M961-lensflare-ghosts-for-small-pupil-lenses.md](PLAN/MILESTONES/M961-lensflare-ghosts-for-small-pupil-lenses.md) |
+| M962 | Fast Ctest Leg Within Its Step Cap | todo | - |  | E2 |  |  | [M962-fast-ctest-leg-within-its-step-cap.md](PLAN/MILESTONES/M962-fast-ctest-leg-within-its-step-cap.md) |
 
 # Epics
 

@@ -29,7 +29,7 @@ Splits round-1's fused per-voxel field update and force/shape passes into indepe
 - A pass naming a missing field: the field is ensured at its background, or the step is a no-op for read-only fields. The step reports this as a note string.
 
 ## Phase 883.1: Passes
-- [ ] M883.P1.T1 — Combustion and dissipate passes
+- [x] M883.P1.T1 — Combustion and dissipate passes
   - files: `Engine/Geo/Pyro/PyroCombustion.{h,cpp}`, `Engine/Geo/Pyro/PyroDissipate.{h,cpp}` (new), `Engine/Gpu/Kernels/pyro_combustion.{slang,cmake}`, `pyro_dissipate.{slang,cmake}` (new), `Tests/Native/PyroFieldPasses_Test.cpp` (new)
   - approach:
     - Lift the pointwise kernel's flame section and the dissipation/Clamp Below/cooling/Cd-dissipation sections (`PyroFields.h` order comment, `pyroApplyFieldsPointwise`, `pyro_fields.slang`) into separate passes.
@@ -73,3 +73,6 @@ Splits round-1's fused per-voxel field update and force/shape passes into indepe
   - size: M
 
 **Verification gate:** full ctest green including `PyroFieldPasses_Test`, `PyroForces_Test` and `PyroShape_Test`, on CPU and the lavapipe GPU leg.
+
+## Decisions
+- 2026-12-20 — P1.T1 (a6033f8312, unbuilt): round-1 dissipation keeps (1 − rate)^t, so that is the oracle; the analytic test checks exp(−λt) with λ = −ln(1 − rate). Clamp Below is one setting per dissipate step and zeroes every listed scalar below it. Expansion reads flame before the burn, as round-1 did; feeding it to the projection's goal divergence is M884's. `PyroDensityEmission`/`PyroTemperatureEmission` moved to `PyroCombustion.h` (PyroFields.h includes it). Steps expose notes through a per-step `note(field)`; the base step class has no note channel yet — M884 decides how notes reach the node.

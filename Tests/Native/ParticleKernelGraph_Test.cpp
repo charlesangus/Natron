@@ -341,11 +341,11 @@ protected:
         NodePtr source = cube();
         NodePtr grid = add(PLUGINID_NATRON_GEOPRIMITIVE);
         NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
-        NodePtr emit = add(PLUGINID_NATRON_PARTICLEEMIT);
+        NodePtr emitter = add(PLUGINID_NATRON_PARTICLEEMIT);
         NodePtr gravity = add(PLUGINID_NATRON_PARTICLEFORCE);
         NodePtr end = add(PLUGINID_NATRON_PARTICLESOLVEREND);
 
-        if (!empty || !source || !grid || !begin || !emit || !gravity || !end) {
+        if (!empty || !source || !grid || !begin || !emitter || !gravity || !end) {
             return NodePtr();
         }
         connectNodes(source, empty, 0, true);
@@ -353,12 +353,12 @@ protected:
         setChoice(empty, kGeoWrangleParamRunOver, 0);
         setChoice(grid, kGeoPrimitiveParamType, (int)eGeoShapeGrid);
         connectNodes(empty, begin, 0, true);
-        connectNodes(begin, emit, 0, true);
-        connectNodes(grid, emit, 1, true);
-        setDouble(emit, kParticleEmitParamBirthRate, 2000.);
-        setDouble(emit, kParticleEmitParamLife, 0.5);
-        setDouble(emit, kParticleEmitParamLifeVariance, 0.2);
-        connectNodes(emit, body, 0, true);
+        connectNodes(begin, emitter, 0, true);
+        connectNodes(grid, emitter, 1, true);
+        setDouble(emitter, kParticleEmitParamBirthRate, 2000.);
+        setDouble(emitter, kParticleEmitParamLife, 0.5);
+        setDouble(emitter, kParticleEmitParamLifeVariance, 0.2);
+        connectNodes(emitter, body, 0, true);
         connectNodes(body, gravity, 0, true);
         connectNodes(gravity, end, 0, true);
         setInt(end, kGeoSolverEndParamSubsteps, 2);

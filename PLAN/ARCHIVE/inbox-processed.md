@@ -3177,3 +3177,6 @@ The two GUI failures are being fixed on the M308 branch.
 
 - **2026-12-20 · info · refs: M499** — Flake: `USDRenderMoonRayTest` failed and then passed on retry (58.3 s) in PR CI run 50574807367 (PR #735, M499 - Scene Lens In Projection Nodes).
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2
+
+- **2026-12-20 · info · refs: M500** — Gate run 50578353521 (M500 - USDProject3D Lens Maps, e04a1f14ff). `USDWriteProjectionTest.ABakedProjectionThroughALensBakesTheLensIntoItsUVs` failed because it expected 4 UVs and the mesh has 256; this is a branch test bug and is being fixed. Flake: `Rows/EdgePolicyMatrixTest` timed out (300.2 s) and passed on retry.
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2; the USDWriteProjection failure was branch-only

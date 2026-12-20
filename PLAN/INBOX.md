@@ -10,8 +10,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
 
 
-- **2026-12-20 · info · refs: M500** — Gate run 50578353521 (M500 - USDProject3D Lens Maps, e04a1f14ff). `USDWriteProjectionTest.ABakedProjectionThroughALensBakesTheLensIntoItsUVs` failed because it expected 4 UVs and the mesh has 256; this is a branch test bug and is being fixed. Flake: `Rows/EdgePolicyMatrixTest` timed out (300.2 s) and passed on retry.
-
 ### 2026-12-20T05:00:00Z — info
 - refs: none
 - Flake (natron-executor-2), M222 - User Control Of GPU Placement gate run 50577985105 (220e3eb970): `NatronUtilityRasterPart4` failed in ctest shard 2 and passed on retry. M222 touches no utility-renderer code.

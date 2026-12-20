@@ -407,6 +407,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - `NatronUtilityLights`: timeout, retry, in M590 PR CI 50477620667, debug (D L225).
 - `NatronUtilityLights`: 300 s timeout, 41 s on retry, in M482 PR CI 50501220747 (D L240).
 - `NatronUtilityLights`: 300 s timeout, 41.7 s on retry, in M498 PR CI 50546667954 (D L303).
+- `Rows/EdgePolicyMatrixTest`: 300.2 s timeout, retry, in M500 gate 50578353521 (e04a1f14ff) (D L338).
 
 **USDRenderNodeTest.**
 - M878 release gate 49617397065: retry (L460).
